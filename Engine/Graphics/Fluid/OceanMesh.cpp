@@ -7,7 +7,7 @@
 #include <cstring>
 #include <limits>
 
-namespace primal::graphics::fluid {
+namespace prism::graphics::fluid {
 namespace {
 constexpr u32 kSlotCount = 3;
 
@@ -65,8 +65,8 @@ bool BuildOceanGrid(const OceanGridDesc& desc, double seconds, OceanGridData& ou
         for (u32 x = 0; x <= desc.resolution; ++x) {
             const float u = float(x) / float(desc.resolution);
             const float wx = desc.minX + (desc.maxX - desc.minX) * u;
-            ::primal::fluid::OceanSample sample{};
-            if (!::primal::fluid::SampleOcean(desc.waves, desc.depthMeters,
+            ::prism::fluid::OceanSample sample{};
+            if (!::prism::fluid::SampleOcean(desc.waves, desc.depthMeters,
                     desc.flowX, desc.flowZ, wx, wz, seconds, sample, desc.flowMap ? &*desc.flowMap : nullptr)) return false;
             const float worldY = sample.position[1] + desc.baseY;
             if (!std::isfinite(worldY)) return false;
@@ -123,7 +123,7 @@ bool OceanMesh::Initialize(rhi::RHIDeviceBase* device, RenderScene* scene,
 
 bool OceanMesh::PublishFrame(rhi::RHIDeviceBase* device, RenderScene* scene,
                              rhi::RHICommandBuffer* command, u32 frameIndex,
-                             double seconds, std::span<const ::primal::fluid::OceanSample> samples) {
+                             double seconds, std::span<const ::prism::fluid::OceanSample> samples) {
     (void)scene;
     if (!initialized_ || !device || !command) return false;
     OceanGridData next{};
@@ -184,4 +184,4 @@ void OceanMesh::Shutdown(rhi::RHIDeviceBase* device, RenderScene* scene) {
     initialized_ = false;
 }
 
-} // namespace primal::graphics::fluid
+} // namespace prism::graphics::fluid

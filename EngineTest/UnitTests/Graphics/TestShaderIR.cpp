@@ -22,8 +22,8 @@
 #include <QuartzCore/QuartzCore.hpp>
 #endif
 
-using namespace primal::graphics::shader_ir;
-using namespace primal::graphics::material_graph;
+using namespace prism::graphics::shader_ir;
+using namespace prism::graphics::material_graph;
 
 #define TEST(name) std::cout << "[TEST] " << name << "..."
 #define PASS() std::cout << " PASS\n"
@@ -1279,7 +1279,7 @@ void test_compile_full_material() {
 
 void test_compiler_sync_basic() {
     TEST("ShaderCompiler: CompileSync basic MaterialGraph");
-    using namespace primal::graphics::material_graph;
+    using namespace prism::graphics::material_graph;
 
     MaterialGraph graph;
     auto color = std::make_unique<ConstantFloat4Node>();
@@ -1296,7 +1296,7 @@ void test_compiler_sync_basic() {
     graph.Connect(0, 0, 2, 0);
     graph.Connect(1, 0, 2, 1);
 
-    auto result = primal::graphics::shader_ir::ShaderCompiler::CompileSync(graph);
+    auto result = prism::graphics::shader_ir::ShaderCompiler::CompileSync(graph);
     assert(result.success);
     assert(!result.source.empty());
     assert(result.source.find("fragment FragmentOut fragmentMain") != std::string::npos);
@@ -1305,13 +1305,13 @@ void test_compiler_sync_basic() {
 
 void test_compiler_sync_empty_graph() {
     TEST("ShaderCompiler: CompileSync empty graph (output only)");
-    using namespace primal::graphics::material_graph;
+    using namespace prism::graphics::material_graph;
 
     MaterialGraph graph;
     auto output = std::make_unique<MaterialOutputNode>();
     graph.AddNode(std::move(output));
 
-    auto result = primal::graphics::shader_ir::ShaderCompiler::CompileSync(graph);
+    auto result = prism::graphics::shader_ir::ShaderCompiler::CompileSync(graph);
     assert(result.success);
     assert(result.source.find("float4(1.0f, 1.0f, 1.0f, 1.0f)") != std::string::npos);
     PASS();
@@ -1319,7 +1319,7 @@ void test_compiler_sync_empty_graph() {
 
 void test_compiler_sync_error_graph() {
     TEST("ShaderCompiler: CompileSync graph with unconnected required inputs");
-    using namespace primal::graphics::material_graph;
+    using namespace prism::graphics::material_graph;
 
     MaterialGraph graph;
     auto add = std::make_unique<AddNode>();
@@ -1331,7 +1331,7 @@ void test_compiler_sync_error_graph() {
     // Add node has no inputs connected — should report errors
     graph.Connect(0, 0, 1, 0);
 
-    auto result = primal::graphics::shader_ir::ShaderCompiler::CompileSync(graph);
+    auto result = prism::graphics::shader_ir::ShaderCompiler::CompileSync(graph);
     assert(!result.success);
     assert(!result.error.empty());
     PASS();
@@ -1339,7 +1339,7 @@ void test_compiler_sync_error_graph() {
 
 void test_compiler_sync_texture_material() {
     TEST("ShaderCompiler: CompileSync multiply two constants");
-    using namespace primal::graphics::material_graph;
+    using namespace prism::graphics::material_graph;
 
     MaterialGraph graph;
 
@@ -1361,7 +1361,7 @@ void test_compiler_sync_texture_material() {
     graph.Connect(1, 0, 2, 1);  // b → mul.B
     graph.Connect(2, 0, 3, 0);  // mul → output pin 0 (BaseColor)
 
-    auto result = primal::graphics::shader_ir::ShaderCompiler::CompileSync(graph);
+    auto result = prism::graphics::shader_ir::ShaderCompiler::CompileSync(graph);
     assert(result.success);
     assert(result.source.find("0.899") != std::string::npos || result.source.find("0.9") != std::string::npos);
     PASS();
@@ -1370,7 +1370,7 @@ void test_compiler_sync_texture_material() {
 #ifdef __APPLE__
 void test_compiler_sync_compile_verify() {
     TEST("ShaderCompiler: CompileSync output passes Metal compilation");
-    using namespace primal::graphics::material_graph;
+    using namespace prism::graphics::material_graph;
 
     MaterialGraph graph;
     auto color = std::make_unique<ConstantFloat4Node>();
@@ -1392,7 +1392,7 @@ void test_compiler_sync_compile_verify() {
     graph.Connect(1, 0, 3, 1);
     graph.Connect(2, 0, 3, 2);
 
-    auto result = primal::graphics::shader_ir::ShaderCompiler::CompileSync(graph);
+    auto result = prism::graphics::shader_ir::ShaderCompiler::CompileSync(graph);
     assert(result.success);
 
     std::string err;
@@ -1412,7 +1412,7 @@ void test_compiler_sync_compile_verify() {
 // emitted source must survive runtime Metal compilation.
 void test_compiler_sync_world_graph_material() {
     TEST("ShaderCompiler: world-mode Add(Sample,Sample) → GBuffer source + Metal compile");
-    using namespace primal::graphics::material_graph;
+    using namespace prism::graphics::material_graph;
 
     MaterialGraph graph;
     auto tex_a = std::make_unique<ConstantTextureNode>();
@@ -1446,7 +1446,7 @@ void test_compiler_sync_world_graph_material() {
     graph.Connect(3, 0, 4, 1);  // rgbaB → add.B
     graph.Connect(4, 0, 6, 0);  // add  → BaseColor
 
-    auto result = primal::graphics::shader_ir::ShaderCompiler::CompileSync(graph);
+    auto result = prism::graphics::shader_ir::ShaderCompiler::CompileSync(graph);
     assert(result.success);
     assert(result.source.find("FragmentOut") != std::string::npos);
     assert(result.source.find("[[color(3)]]") != std::string::npos);   // velocity RT present
@@ -1474,7 +1474,7 @@ void test_compiler_sync_world_graph_material() {
 
 void test_builder_const_float2() {
     TEST("Builder: ConstFloat2");
-    using namespace primal::graphics::shader_ir;
+    using namespace prism::graphics::shader_ir;
     ShaderIRFunction func;
     ShaderIRBuilder builder(func);
     auto r = builder.ConstFloat2(0.3f, 0.7f);
@@ -1495,7 +1495,7 @@ void test_builder_const_float2() {
 
 void test_builder_select() {
     TEST("Builder: Select");
-    using namespace primal::graphics::shader_ir;
+    using namespace prism::graphics::shader_ir;
     ShaderIRFunction func;
     ShaderIRBuilder builder(func);
     auto cond = builder.ConstFloat(1.0f);
@@ -1516,7 +1516,7 @@ void test_builder_select() {
 
 void test_builder_remap() {
     TEST("Builder: Remap");
-    using namespace primal::graphics::shader_ir;
+    using namespace prism::graphics::shader_ir;
     ShaderIRFunction func;
     ShaderIRBuilder builder(func);
     auto val = builder.ConstFloat(0.5f);
@@ -1539,7 +1539,7 @@ void test_builder_remap() {
 
 void test_emitter_const_float2() {
     TEST("Emitter: ConstFloat2 → float2 constructor");
-    using namespace primal::graphics::shader_ir;
+    using namespace prism::graphics::shader_ir;
     ShaderIRFunction func;
     ShaderIRBuilder builder(func);
     auto v = builder.ConstFloat2(0.3f, 0.7f);
@@ -1562,7 +1562,7 @@ void test_emitter_const_float2() {
 
 void test_emitter_select() {
     TEST("Emitter: Select → ternary expression");
-    using namespace primal::graphics::shader_ir;
+    using namespace prism::graphics::shader_ir;
     ShaderIRFunction func;
     ShaderIRBuilder builder(func);
     auto cond = builder.ConstFloat(1.0f);
@@ -1580,7 +1580,7 @@ void test_emitter_select() {
 
 void test_emitter_remap() {
     TEST("Emitter: Remap → arithmetic formula");
-    using namespace primal::graphics::shader_ir;
+    using namespace prism::graphics::shader_ir;
     ShaderIRFunction func;
     ShaderIRBuilder builder(func);
     auto val = builder.ConstFloat(0.5f);
@@ -1597,7 +1597,7 @@ void test_emitter_remap() {
 
 void test_translate_const_float2() {
     TEST("Translate: ConstantFloat2 node → CONST_FLOAT2 opcode");
-    using namespace primal::graphics;
+    using namespace prism::graphics;
     using namespace material_graph;
     using namespace shader_ir;
 
@@ -1622,7 +1622,7 @@ void test_translate_const_float2() {
 
 void test_translate_select() {
     TEST("Translate: Select node → SELECT opcode");
-    using namespace primal::graphics;
+    using namespace prism::graphics;
     using namespace material_graph;
     using namespace shader_ir;
 
@@ -1665,7 +1665,7 @@ void test_translate_select() {
 
 void test_translate_remap() {
     TEST("Translate: Remap node → REMAP opcode with constant pool");
-    using namespace primal::graphics;
+    using namespace prism::graphics;
     using namespace material_graph;
     using namespace shader_ir;
 
@@ -1709,7 +1709,7 @@ void test_translate_remap() {
 
 void test_translate_sample_texture() {
     TEST("Translate: SampleTexture node → SAMPLE opcode");
-    using namespace primal::graphics;
+    using namespace prism::graphics;
     using namespace material_graph;
     using namespace shader_ir;
 
@@ -1746,7 +1746,7 @@ void test_translate_sample_texture() {
 #ifdef __APPLE__
 void test_compile_select() {
     TEST("Compile: Select node");
-    using namespace primal::graphics::shader_ir;
+    using namespace prism::graphics::shader_ir;
     ShaderIRFunction func;
     ShaderIRBuilder builder(func);
     auto cond = builder.ConstFloat(1.0f);
@@ -1768,7 +1768,7 @@ void test_compile_select() {
 
 void test_compile_remap() {
     TEST("Compile: Remap node");
-    using namespace primal::graphics::shader_ir;
+    using namespace prism::graphics::shader_ir;
     ShaderIRFunction func;
     ShaderIRBuilder builder(func);
     auto val = builder.ConstFloat(0.5f);
@@ -1788,7 +1788,7 @@ void test_compile_remap() {
 
 void test_compile_const_float2() {
     TEST("Compile: ConstFloat2");
-    using namespace primal::graphics::shader_ir;
+    using namespace prism::graphics::shader_ir;
     ShaderIRFunction func;
     ShaderIRBuilder builder(func);
     auto v = builder.ConstFloat2(0.3f, 0.7f);
@@ -1812,7 +1812,7 @@ void test_compile_const_float2() {
 
 void test_curve_data_evaluate() {
     TEST("Curve: CurveData CPU evaluation");
-    using namespace primal::graphics::material_graph;
+    using namespace prism::graphics::material_graph;
     CurveData curve;
     curve.points[0] = {0.0f, 0.0f};
     curve.points[1] = {0.5f, 1.0f};
@@ -1832,7 +1832,7 @@ void test_curve_data_evaluate() {
 
 void test_translate_curve() {
     TEST("Translate: Curve node → CURVE_EVAL opcode");
-    using namespace primal::graphics;
+    using namespace prism::graphics;
     using namespace material_graph;
     using namespace shader_ir;
 
@@ -1877,7 +1877,7 @@ void test_translate_curve() {
 
 void test_emitter_curve() {
     TEST("Emitter: Curve → piecewise linear evaluation");
-    using namespace primal::graphics::shader_ir;
+    using namespace prism::graphics::shader_ir;
     ShaderIRFunction func;
     ShaderIRBuilder builder(func);
     auto x = builder.LoadTime();
@@ -1896,7 +1896,7 @@ void test_emitter_curve() {
 #ifdef __APPLE__
 void test_compile_curve() {
     TEST("Compile: Curve evaluation");
-    using namespace primal::graphics::shader_ir;
+    using namespace prism::graphics::shader_ir;
     ShaderIRFunction func;
     ShaderIRBuilder builder(func);
     auto x = builder.LoadTime();
@@ -1919,7 +1919,7 @@ void test_compile_curve() {
 
 void test_serializer_curve_roundtrip() {
     TEST("Serializer: Curve round-trip");
-    using namespace primal::graphics::material_graph;
+    using namespace prism::graphics::material_graph;
 
     MaterialGraph graph;
     auto curve_node = std::make_unique<CurveNode>();
@@ -1959,7 +1959,7 @@ void test_serializer_curve_roundtrip() {
 
 void test_select_float3() {
     TEST("Translate: Select node with Float3 values");
-    using namespace primal::graphics;
+    using namespace prism::graphics;
     using namespace material_graph;
     using namespace shader_ir;
 
@@ -2009,7 +2009,7 @@ void test_select_float3() {
 #endif // __APPLE__
 
 void test_emitter_preview_mode() {
-    using namespace primal::graphics;
+    using namespace prism::graphics;
     using namespace material_graph;
     using namespace shader_ir;
 
@@ -2046,7 +2046,7 @@ void test_emitter_preview_mode() {
 
 #ifdef __APPLE__
 void test_compile_preview() {
-    using namespace primal::graphics;
+    using namespace prism::graphics;
     using namespace material_graph;
     using namespace shader_ir;
 

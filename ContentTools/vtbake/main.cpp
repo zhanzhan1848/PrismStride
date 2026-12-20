@@ -20,7 +20,7 @@
 #include <string>
 #include <vector>
 
-using namespace primal::content::vt;
+using namespace prism::content::vt;
 
 static channel_kind infer_kind(const std::string& path) {
     std::string p = path;

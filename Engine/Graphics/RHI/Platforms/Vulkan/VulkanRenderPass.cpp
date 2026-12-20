@@ -15,7 +15,7 @@
 #include <iostream>
 #include <vector>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 namespace {
 
@@ -129,6 +129,6 @@ void VulkanRenderPass::destroyImpl() {
     renderPass_ = VK_NULL_HANDLE;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_VULKAN

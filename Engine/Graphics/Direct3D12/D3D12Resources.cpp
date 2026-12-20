@@ -1,7 +1,7 @@
 #include "D3D12Resources.h"
 #include "D3D12Core.h"
 
-namespace primal::graphics::d3d12
+namespace prism::graphics::d3d12
 {
 ////	DESCRIPTOR HEAP		///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 	bool descriptor_heap::initialize(u32 capacity, bool is_shader_visible)

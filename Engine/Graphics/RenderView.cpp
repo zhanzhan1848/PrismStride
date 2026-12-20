@@ -1,6 +1,6 @@
 #include "RenderView.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 RenderView::RenderView() 
     : viewMatrix_(rhi::math::MatrixIdentity()),
@@ -29,4 +29,4 @@ void RenderView::Cull(const RenderScene& scene) {
     scene.Cull(frustum_, visibleProxies_);
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

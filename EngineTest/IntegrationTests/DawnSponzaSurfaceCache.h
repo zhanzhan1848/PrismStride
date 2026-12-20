@@ -8,14 +8,14 @@
 #include "Engine/Content/ContentToEngine.h"
 #include "Engine/Graphics/RHI/Core/RHIMath.h"
 
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 // Static scene capture only. Lighting and consumers must not interpret these
 // material atlases as radiance; that is a separate producer.
 class SurfaceCacheCapture {
 public:
     SurfaceCacheCapture()=default;SurfaceCacheCapture(const SurfaceCacheCapture&)=delete;
     SurfaceCacheCapture& operator=(const SurfaceCacheCapture&)=delete;~SurfaceCacheCapture(){Shutdown();}
-    struct alignas(16) Params {primal::math::m4x4 viewProjection;float center[4],forward[4],tint[4];u32 meta[4];};
+    struct alignas(16) Params {prism::math::m4x4 viewProjection;float center[4],forward[4],tint[4];u32 meta[4];};
     static_assert(sizeof(Params)==128);
     bool Initialize(DawnDevice& device,std::span<const graphics::SceneDataMeshInfo> meshes,std::span<const ResourceHandle> albedos,SamplerHandle sampler,const char* capture=nullptr){
         if(device_||meshes.empty()||meshes.size()!=albedos.size())return false;device_=&device;
@@ -140,12 +140,12 @@ public:
     ResourceHandle GridCards()const{return ready_?generator_.GetGridCardsBuffer():handles::INVALID_RESOURCE;}
     static bool MakeParams(const graphics::lumen::SurfaceCacheCard& card,Params& p){
         namespace rm=graphics::rhi::math;const u32 axis=card.axis_direction&255u,dir=(card.axis_direction>>8u)&255u;if(axis>2||dir>1)return false;
-        primal::math::v3 fwd{},up{};float hu,hv,half;bool mirror;
+        prism::math::v3 fwd{},up{};float hu,hv,half;bool mirror;
         if(axis==0){fwd={dir?1.f:-1.f,0,0};up={0,0,-1};hu=card.extent.y;hv=card.extent.z;half=card.extent.x;mirror=!dir;}
         else if(axis==1){fwd={0,dir?1.f:-1.f,0};up={0,0,-1};hu=card.extent.x;hv=card.extent.z;half=card.extent.y;mirror=dir;}
         else{fwd={0,0,dir?1.f:-1.f};up={0,-1,0};hu=card.extent.x;hv=card.extent.y;half=card.extent.z;mirror=!dir;}
         if(hu<=0||hv<=0||half<=0||card.resolution==0||card.atlas_offset_x+card.resolution>2048||card.atlas_offset_y+card.resolution>2048)return false;
-        const primal::math::v3 center{card.center.x,card.center.y,card.center.z};const auto view=rm::CreateLookAtMatrix(center,center+fwd,up);
+        const prism::math::v3 center{card.center.x,card.center.y,card.center.z};const auto view=rm::CreateLookAtMatrix(center,center+fwd,up);
         const float far=2*half*graphics::rhi::card_surface_identity::CaptureFarScale+graphics::rhi::card_surface_identity::CaptureFarBias;
         p.viewProjection=rm::CreateOrthographicMatrix(mirror?hu:-hu,mirror?-hu:hu,-hv,hv,.05f,far)*view;
         p.center[0]=center.x;p.center[1]=center.y;p.center[2]=center.z;p.center[3]=1;p.forward[0]=fwd.x;p.forward[1]=fwd.y;p.forward[2]=fwd.z;return true;

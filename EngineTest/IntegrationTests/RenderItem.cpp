@@ -12,7 +12,7 @@
 
 #include <thread>
 
-using namespace primal;
+using namespace prism;
 
 bool read_file(std::filesystem::path, std::unique_ptr<u8[]>&, u64&);
 

@@ -10,7 +10,7 @@
 #include <iostream>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 MetalQueryPool::MetalQueryPool(MTL::Device* device, MetalQueryType type, u32 count)
     : type_(type), count_(count) {
@@ -100,4 +100,4 @@ bool MetalQueryPool::GetResults(u32 firstQuery, u32 queryCount, void* data, size
     return false;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

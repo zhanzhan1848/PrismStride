@@ -2,7 +2,7 @@
 #include "DawnSponzaTAA.h"
 #include "DawnSponzaGBufferFormats.h"
 
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 // Two ordered native WGSL dispatches on the caller's queue. The owner retains
 // its indirect writeback; sampled inputs and the final output are borrowed.
 class Fusion {

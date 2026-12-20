@@ -14,7 +14,7 @@
 #include <cstdio>
 #include <ctime>
 
-namespace primal::graphics::rhi::debug {
+namespace prism::graphics::rhi::debug {
 
 // === 计数器定义 ===
 
@@ -90,7 +90,7 @@ void OutputDebugMessage(DebugLevel level, const char* file, u32 line,
         char withLocation[1100];
         std::snprintf(withLocation, sizeof(withLocation), "%s:%u %s: %s",
                       ExtractFileName(file), static_cast<unsigned>(line), function, message);
-        primal::diag::Emit(static_cast<std::uint32_t>(level), "RHI", withLocation);
+        prism::diag::Emit(static_cast<std::uint32_t>(level), "RHI", withLocation);
     }
 
     // 根据输出目标进行处理
@@ -291,4 +291,4 @@ void DumpDiagnostics() {
     RHI_DEBUG("=== diagnostics dump done ===");
 }
 
-} // namespace primal::graphics::rhi::debug
+} // namespace prism::graphics::rhi::debug

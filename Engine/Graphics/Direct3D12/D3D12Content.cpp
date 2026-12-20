@@ -5,7 +5,7 @@
 #include "D3D12GPass.h"
 #include "D3D12Upload.h"
 
-namespace primal::graphics::d3d12::content
+namespace prism::graphics::d3d12::content
 {
 	namespace
 	{
@@ -54,7 +54,7 @@ namespace primal::graphics::d3d12::content
 
 		struct
 		{
-			utl::vector<primal::content::lod_offset>		lod_offsets;
+			utl::vector<prism::content::lod_offset>		lod_offsets;
 			utl::vector<id::id_type>						geometry_ids;
 		} frame_cache;
 
@@ -166,7 +166,7 @@ namespace primal::graphics::d3d12::content
 
 		constexpr D3D_PRIMITIVE_TOPOLOGY get_d3d_primitive_topology(primitive_topology::type type)
 		{
-			using namespace primal::content;
+			using namespace prism::content;
 			assert(type < primitive_topology::count);
 			switch (type)
 			{
@@ -223,7 +223,7 @@ namespace primal::graphics::d3d12::content
 
 			switch (type)
 			{
-			case primal::graphics::material_type::opauqe:
+			case prism::graphics::material_type::opauqe:
 			{
 				using params = gpass::opaque_root_parameter;
 				d3dx::d3d12_root_parameter parameters[params::count]{};
@@ -353,7 +353,7 @@ namespace primal::graphics::d3d12::content
 					// NOTE: each type of shader may have keys that are generated from different properties of the submesh or material.
 					//		 At the moment, we only have different kinds of vertex shaders depending on element_type
 					const u32 key{ get_shader_type(flags & (1 << i)) == shader_type::vertex ? elements_type : u32_invalid_id };
-					primal::content::compiled_shader_ptr shader{ primal::content::get_shader(material.shader_ids()[shader_index], key) };
+					prism::content::compiled_shader_ptr shader{ prism::content::get_shader(material.shader_ids()[shader_index], key) };
 					assert(shader);
 					shaders[i].pShaderBytecode = shader->byte_code();
 					shaders[i].BytecodeLength = shader->byte_code_size();
@@ -399,7 +399,7 @@ namespace primal::graphics::d3d12::content
 			const u32 flags{ blob.read<u32>() };
 			const u32 mip_levels{ blob.read<u32>() };
 			const DXGI_FORMAT format{ (DXGI_FORMAT)blob.read<u32>() };
-			const bool is_3d{ (flags & primal::content::texture_flags::is_volume_map) != 0 };
+			const bool is_3d{ (flags & prism::content::texture_flags::is_volume_map) != 0 };
 
 			assert(mip_levels <= d3d12_texture::max_mips);
 
@@ -456,7 +456,7 @@ namespace primal::graphics::d3d12::content
 			desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
 			desc.Flags = D3D12_RESOURCE_FLAG_NONE;
 
-			assert(!(flags & primal::content::texture_flags::is_cube_map && (array_size % 6)));
+			assert(!(flags & prism::content::texture_flags::is_cube_map && (array_size % 6)));
 			const u32 subresource_count{ array_size * mip_levels };
 			assert(subresource_count);
 			const u32 footprint_data_size{ (sizeof(D3D12_PLACED_SUBRESOURCE_FOOTPRINT) + sizeof(u32) + sizeof(u64)) * subresource_count };
@@ -528,7 +528,7 @@ namespace primal::graphics::d3d12::content
 			d3d12_texture_init_info info{};
 			info.resource = resource;
 
-			if (flags & primal::content::texture_flags::is_cube_map)
+			if (flags & prism::content::texture_flags::is_cube_map)
 			{
 				assert(array_size % 6 == 0);
 				srv_desc.Format = format;
@@ -777,7 +777,7 @@ namespace primal::graphics::d3d12::content
 			assert(id::is_valid(entity_id) && id::is_valid(geometry_content_id));
 			assert(material_count && material_ids);
 			id::id_type *const gpu_ids{ (id::id_type *const)alloca(material_count * sizeof(id::id_type)) };
-			primal::content::get_submesh_gpu_ids(geometry_content_id, material_count, gpu_ids);
+			prism::content::get_submesh_gpu_ids(geometry_content_id, material_count, gpu_ids);
 
 			submesh::views_cache views_cache
 			{
@@ -855,7 +855,7 @@ namespace primal::graphics::d3d12::content
 				frame_cache.geometry_ids.emplace_back(buffer[0]);
 			}
 
-			primal::content::get_lod_offsets(frame_cache.geometry_ids.data(), info.thresholds, count, frame_cache.lod_offsets);
+			prism::content::get_lod_offsets(frame_cache.geometry_ids.data(), info.thresholds, count, frame_cache.lod_offsets);
 
 			assert(frame_cache.lod_offsets.size() == count);
 
@@ -872,7 +872,7 @@ namespace primal::graphics::d3d12::content
 			for (u32 i{ 0 }; i < count; ++i)
 			{
 				const id::id_type *const item_ids{ &render_item_ids[info.render_item_ids[i]][1] };
-				const primal::content::lod_offset& lod_offset{ frame_cache.lod_offsets[i] };
+				const prism::content::lod_offset& lod_offset{ frame_cache.lod_offsets[i] };
 				memcpy(&d3d12_render_item_ids[item_index], &item_ids[lod_offset.offset], sizeof(id::id_type) * lod_offset.count);
 				item_index += lod_offset.count;
 				assert(item_index <= d3d12_render_item_count);

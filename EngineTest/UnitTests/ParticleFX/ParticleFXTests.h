@@ -16,7 +16,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::test {
+namespace prism::pfx::test {
 
 // ---- attribute_store --------------------------------------------------------
 
@@ -376,6 +376,6 @@ inline void run_all_tests() {
     std::cout << "All ParticleFX tests passed." << std::endl;
 }
 
-} // namespace primal::pfx::test
+} // namespace prism::pfx::test
 
 #endif // !DISABLE_PARTICLE_FX

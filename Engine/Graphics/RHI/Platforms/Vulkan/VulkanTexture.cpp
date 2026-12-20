@@ -26,7 +26,7 @@
 #include <cstdlib>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 namespace {
 
@@ -1078,4 +1078,4 @@ void VulkanTexture::destroyImpl() {
     arrayView_ = VK_NULL_HANDLE;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

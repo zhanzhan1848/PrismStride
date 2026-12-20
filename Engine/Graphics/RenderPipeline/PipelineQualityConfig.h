@@ -6,7 +6,7 @@
 #include "Graphics/Fluid/FluidTypes.h"
 #include "Utilities/MathTypes.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 // ============================================================================
 // [R3/R4/R5 2026-09-20] 反射档位（PRIMAL_REFL，SC 正确性 × Reflections 整合
@@ -225,4 +225,4 @@ struct ParamDescriptor {
 
 const ParamDescriptor* GetParamDescriptors(u32& out_count);
 
-} // namespace primal::graphics
+} // namespace prism::graphics

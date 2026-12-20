@@ -6,7 +6,7 @@
 
 #include "../../Core/RHIDevice.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class DawnDevice;
 
@@ -29,6 +29,6 @@ private:
     u32 queryCount_ = 0;
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_WEBGPU

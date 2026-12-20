@@ -4,7 +4,7 @@
 #include "WFCTypes.h"
 #include "WFCSocketOps.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 namespace {
 // Phase A.3 placeholder mesh handles. Phase A.4 replaces with register_mesh_asset results.
@@ -358,4 +358,4 @@ void WFCTileCatalog::Populate(WFCTileRegistry& registry, TileAdjacencyTable& adj
     adjacency.AddAutoFromSockets(registry, /*skip_existing=*/true);
 }
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

@@ -6,7 +6,7 @@
 #include "EngineTest/UnitTests/TestFramework.h"
 #include "Engine/Graphics/RHI/Components/GPUBufferComponent.h"
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 class TestGPUBufferComponent : public TestSuite {

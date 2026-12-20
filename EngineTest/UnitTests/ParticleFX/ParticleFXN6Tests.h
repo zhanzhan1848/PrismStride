@@ -20,7 +20,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::test {
+namespace prism::pfx::test {
 
 inline void test_geometry_cache_roundtrip() {
     std::cout << "Testing geometry cache (.pcache) round-trip..." << std::endl;
@@ -178,13 +178,13 @@ inline void test_emissive_gi_injector() {
 inline void test_convert_emits_overlife_modules() {
     std::cout << "Testing converted presets emit over-life modules..." << std::endl;
 
-    if (!primal::particles::preset_system::is_initialized()) {
-        primal::particles::preset_system::initialize();
-        primal::particles::default_presets::register_defaults(*primal::particles::preset_system::get());
+    if (!prism::particles::preset_system::is_initialized()) {
+        prism::particles::preset_system::initialize();
+        prism::particles::default_presets::register_defaults(*prism::particles::preset_system::get());
     }
     u32 with_blend = 0;
-    for (const auto& name : primal::particles::preset_system::get()->get_all_preset_names()) {
-        auto* preset = primal::particles::preset_system::get()->get_preset(name);
+    for (const auto& name : prism::particles::preset_system::get()->get_all_preset_names()) {
+        auto* preset = prism::particles::preset_system::get()->get_preset(name);
         if (!preset) continue;
         std::string json, err;
         assert(pfx::convert::convert_preset_to_json(*preset, json, err));
@@ -231,6 +231,6 @@ inline void run_all_n6_tests() {
     std::cout << "All ParticleFX N6 tests passed." << std::endl;
 }
 
-} // namespace primal::pfx::test
+} // namespace prism::pfx::test
 
 #endif // !DISABLE_PARTICLE_FX

@@ -9,8 +9,8 @@
 #include "../../TestFramework.h"
 #include "Graphics/RHI/Platforms/D3D12/D3D12Format.h"
 
-using namespace primal::graphics::rhi;
-using namespace primal::graphics::rhi::d3d12;
+using namespace prism::graphics::rhi;
+using namespace prism::graphics::rhi::d3d12;
 using namespace Engine::Test;
 
 // ToDxgiFormat：全部 DataFormat 枚举值逐一断言（含 Unknown 与不支持家族）

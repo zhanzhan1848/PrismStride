@@ -16,7 +16,7 @@ void require(bool condition, const char* message) {
     std::exit(1);
 }
 
-double weightedHeight(const primal::fluid::SmokeVolumeField::Snapshot& field) {
+double weightedHeight(const prism::fluid::SmokeVolumeField::Snapshot& field) {
     const double cellHeight = double(field.extentMeters[1]) / field.resolutionY;
     double mass = 0.0;
     double height = 0.0;
@@ -33,13 +33,13 @@ double weightedHeight(const primal::fluid::SmokeVolumeField::Snapshot& field) {
     return mass > 0.0 ? height/mass : 0.0;
 }
 
-std::size_t activeCells(const primal::fluid::SmokeVolumeField::Snapshot& field) {
+std::size_t activeCells(const prism::fluid::SmokeVolumeField::Snapshot& field) {
     std::size_t result = 0;
     for (float value : field.densityKgPerM3) if (value > 0.005f) ++result;
     return result;
 }
 
-std::size_t localDensityPeaks(const primal::fluid::SmokeVolumeField::Snapshot& field) {
+std::size_t localDensityPeaks(const prism::fluid::SmokeVolumeField::Snapshot& field) {
     std::size_t peaks = 0;
     for (std::uint32_t z=1; z+1<field.resolutionZ; ++z) {
         for (std::uint32_t y=1; y+1<field.resolutionY; ++y) {
@@ -60,7 +60,7 @@ std::size_t localDensityPeaks(const primal::fluid::SmokeVolumeField::Snapshot& f
     return peaks;
 }
 
-std::size_t connectedDensityComponents(const primal::fluid::SmokeVolumeField::Snapshot& field,
+std::size_t connectedDensityComponents(const prism::fluid::SmokeVolumeField::Snapshot& field,
                                        float threshold) {
     std::vector<unsigned char> visited(field.densityKgPerM3.size(),0);
     std::vector<std::size_t> pending;
@@ -92,7 +92,7 @@ std::size_t connectedDensityComponents(const primal::fluid::SmokeVolumeField::Sn
     return components;
 }
 
-std::uint32_t highestActiveRow(const primal::fluid::SmokeVolumeField::Snapshot& field) {
+std::uint32_t highestActiveRow(const prism::fluid::SmokeVolumeField::Snapshot& field) {
     for (std::uint32_t y=field.resolutionY; y-->0;) {
         for (std::uint32_t z=0; z<field.resolutionZ; ++z) {
             for (std::uint32_t x=0; x<field.resolutionX; ++x) {
@@ -104,7 +104,7 @@ std::uint32_t highestActiveRow(const primal::fluid::SmokeVolumeField::Snapshot& 
     return 0;
 }
 
-std::uint32_t horizontalActiveMargin(const primal::fluid::SmokeVolumeField::Snapshot& field,
+std::uint32_t horizontalActiveMargin(const prism::fluid::SmokeVolumeField::Snapshot& field,
                                     float threshold) {
     std::uint32_t minX = field.resolutionX, minZ = field.resolutionZ;
     std::uint32_t maxX = 0, maxZ = 0;
@@ -123,15 +123,15 @@ std::uint32_t horizontalActiveMargin(const primal::fluid::SmokeVolumeField::Snap
     return std::min({minX,minZ,field.resolutionX-1-maxX,field.resolutionZ-1-maxZ});
 }
 
-double densitySum(const primal::fluid::SmokeVolumeField::Snapshot& field) {
+double densitySum(const prism::fluid::SmokeVolumeField::Snapshot& field) {
     double result = 0.0;
     for (float value : field.densityKgPerM3) result += value;
     return result;
 }
 
-primal::fluid::Vec3 referenceRestAt(
-        const primal::fluid::SmokeVolumeField::Snapshot& field,
-        primal::fluid::Vec3 position) {
+prism::fluid::Vec3 referenceRestAt(
+        const prism::fluid::SmokeVolumeField::Snapshot& field,
+        prism::fluid::Vec3 position) {
     const float spacing[3] = {
         field.extentMeters[0]/float(field.resolutionX),
         field.extentMeters[1]/float(field.resolutionY),
@@ -146,7 +146,7 @@ primal::fluid::Vec3 referenceRestAt(
         upper[axis] = std::min(lower[axis]+1,dimensions[axis]-1);
         fraction[axis] = grid-float(lower[axis]);
     }
-    primal::fluid::Vec3 weightedOffset{};
+    prism::fluid::Vec3 weightedOffset{};
     float totalWeight = 0.0f;
     for (std::uint32_t iz=0; iz<2; ++iz)
         for (std::uint32_t iy=0; iy<2; ++iy)
@@ -165,7 +165,7 @@ primal::fluid::Vec3 referenceRestAt(
                 weightedOffset[1] += weight*field.materialOffsetMeters[index][1];
                 weightedOffset[2] += weight*field.materialOffsetMeters[index][2];
             }
-    primal::fluid::Vec3 rest{};
+    prism::fluid::Vec3 rest{};
     for (std::size_t axis=0; axis<3; ++axis) {
         rest[axis] = field.originMeters[axis]+
             (float(lower[axis])+fraction[axis]+0.5f)*spacing[axis];
@@ -174,9 +174,9 @@ primal::fluid::Vec3 referenceRestAt(
     return rest;
 }
 
-primal::fluid::Vec3 sampleVelocityAt(
-        const primal::fluid::SmokeVolumeField::Snapshot& field,
-        primal::fluid::Vec3 position) {
+prism::fluid::Vec3 sampleVelocityAt(
+        const prism::fluid::SmokeVolumeField::Snapshot& field,
+        prism::fluid::Vec3 position) {
     const float spacing[3] = {
         field.extentMeters[0]/float(field.resolutionX),
         field.extentMeters[1]/float(field.resolutionY),
@@ -191,7 +191,7 @@ primal::fluid::Vec3 sampleVelocityAt(
         upper[axis] = std::min(lower[axis]+1,dimensions[axis]-1);
         fraction[axis] = grid-float(lower[axis]);
     }
-    primal::fluid::Vec3 result{};
+    prism::fluid::Vec3 result{};
     for (std::uint32_t iz=0; iz<2; ++iz)
         for (std::uint32_t iy=0; iy<2; ++iy)
             for (std::uint32_t ix=0; ix<2; ++ix) {
@@ -208,8 +208,8 @@ primal::fluid::Vec3 sampleVelocityAt(
     return result;
 }
 
-float sampleDensityAt(const primal::fluid::SmokeVolumeField::Snapshot& field,
-                      primal::fluid::Vec3 position) {
+float sampleDensityAt(const prism::fluid::SmokeVolumeField::Snapshot& field,
+                      prism::fluid::Vec3 position) {
     const float spacing[3] = {
         field.extentMeters[0]/float(field.resolutionX),
         field.extentMeters[1]/float(field.resolutionY),
@@ -242,16 +242,16 @@ float sampleDensityAt(const primal::fluid::SmokeVolumeField::Snapshot& field,
 
 // Check both legs of the roll in each azimuthal section. Bulk ascent and
 // radial expansion alone would carry the two sample points together.
-void requireCrownCirculation(const primal::fluid::SmokeVolumeField::Snapshot& field,
+void requireCrownCirculation(const prism::fluid::SmokeVolumeField::Snapshot& field,
                              float crownRadius, float crownHeight, float expansionSpeed) {
     constexpr int sectors = 12;
     constexpr float crossSectionRadius = 0.46f;
     for (int sector=0; sector<sectors; ++sector) {
         const float angle = 2.0f*std::numbers::pi_v<float>*float(sector)/float(sectors);
         const float dx = std::cos(angle), dz = std::sin(angle);
-        const primal::fluid::Vec3 top{0.02f+dx*crownRadius, crownHeight+crossSectionRadius,
+        const prism::fluid::Vec3 top{0.02f+dx*crownRadius, crownHeight+crossSectionRadius,
                                       -0.03f+dz*crownRadius};
-        const primal::fluid::Vec3 outer{top[0]+dx*crossSectionRadius, crownHeight,
+        const prism::fluid::Vec3 outer{top[0]+dx*crossSectionRadius, crownHeight,
                                         top[2]+dz*crossSectionRadius};
         const auto topVelocity = sampleVelocityAt(field,top);
         const auto outerVelocity = sampleVelocityAt(field,outer);
@@ -265,7 +265,7 @@ void requireCrownCirculation(const primal::fluid::SmokeVolumeField::Snapshot& fi
     }
 }
 
-double radialRms(const primal::fluid::SmokeVolumeField::Snapshot& field, float y,
+double radialRms(const prism::fluid::SmokeVolumeField::Snapshot& field, float y,
                  float bandHalfWidth = 0.18f, float threshold = 0.005f) {
     const float dx = field.extentMeters[0]/float(field.resolutionX);
     const float dy = field.extentMeters[1]/float(field.resolutionY);
@@ -288,7 +288,7 @@ double radialRms(const primal::fluid::SmokeVolumeField::Snapshot& field, float y
     return weight>0.0 ? std::sqrt(weightedRadius2/weight) : 0.0;
 }
 
-double highestDensityY(const primal::fluid::SmokeVolumeField::Snapshot& field, float threshold=0.005f) {
+double highestDensityY(const prism::fluid::SmokeVolumeField::Snapshot& field, float threshold=0.005f) {
     const float dy=field.extentMeters[1]/float(field.resolutionY);
     for (std::uint32_t y=field.resolutionY; y-->0;)
         for (std::uint32_t z=0; z<field.resolutionZ; ++z)
@@ -300,7 +300,7 @@ double highestDensityY(const primal::fluid::SmokeVolumeField::Snapshot& field, f
     return field.originMeters[1];
 }
 
-double zIntegratedOpacity(const primal::fluid::SmokeVolumeField::Snapshot& field,
+double zIntegratedOpacity(const prism::fluid::SmokeVolumeField::Snapshot& field,
                           std::uint32_t x, std::uint32_t y) {
     const double dz=double(field.extentMeters[2])/field.resolutionZ;
     double opticalDepth=0.0;
@@ -311,7 +311,7 @@ double zIntegratedOpacity(const primal::fluid::SmokeVolumeField::Snapshot& field
     return 1.0-std::exp(-opticalDepth);
 }
 
-double opacityRadiusAtHeight(const primal::fluid::SmokeVolumeField::Snapshot& field,
+double opacityRadiusAtHeight(const prism::fluid::SmokeVolumeField::Snapshot& field,
                              float worldY, float threshold=0.30f, float band=0.10f) {
     const float dx=field.extentMeters[0]/float(field.resolutionX);
     const float dy=field.extentMeters[1]/float(field.resolutionY);
@@ -328,7 +328,7 @@ double opacityRadiusAtHeight(const primal::fluid::SmokeVolumeField::Snapshot& fi
     return any ? 0.5*double(maxX-minX+1)*dx : 0.0;
 }
 
-double centerlineTopOpacityY(const primal::fluid::SmokeVolumeField::Snapshot& field,
+double centerlineTopOpacityY(const prism::fluid::SmokeVolumeField::Snapshot& field,
                              float threshold=0.30f) {
     const float dx=field.extentMeters[0]/float(field.resolutionX);
     const float dy=field.extentMeters[1]/float(field.resolutionY);
@@ -340,7 +340,7 @@ double centerlineTopOpacityY(const primal::fluid::SmokeVolumeField::Snapshot& fi
     return field.originMeters[1];
 }
 
-double connectedCenterlineHeight(const primal::fluid::SmokeVolumeField::Snapshot& field,
+double connectedCenterlineHeight(const prism::fluid::SmokeVolumeField::Snapshot& field,
                                 float baseY=0.08f, float threshold=0.30f) {
     const float dx=field.extentMeters[0]/float(field.resolutionX);
     const float dy=field.extentMeters[1]/float(field.resolutionY);
@@ -356,7 +356,7 @@ double connectedCenterlineHeight(const primal::fluid::SmokeVolumeField::Snapshot
     return last;
 }
 
-void printShape(const char* label, const primal::fluid::SmokeVolumeField::Snapshot& field) {
+void printShape(const char* label, const prism::fluid::SmokeVolumeField::Snapshot& field) {
     std::fprintf(stderr,"%s t=%.2f centroidY=%.2f topY=%.2f mass=%.1f",label,field.timeSeconds,
                  weightedHeight(field),highestDensityY(field),densitySum(field));
     for (float y : {0.6f,1.0f,1.5f,2.0f,2.5f,3.0f,3.5f,4.0f,5.0f})
@@ -364,14 +364,14 @@ void printShape(const char* label, const primal::fluid::SmokeVolumeField::Snapsh
     std::fputc('\n',stderr);
 }
 
-void printOpticalShape(const char* label, const primal::fluid::SmokeVolumeField::Snapshot& field,
+void printOpticalShape(const char* label, const prism::fluid::SmokeVolumeField::Snapshot& field,
                        float expectedCrownY) {
     std::fprintf(stderr,"optical %s t=%.2f crownR=%.2f stemR@0.5=%.2f connectedTop=%.2f axisTop=%.2f\n",
         label,field.timeSeconds,opacityRadiusAtHeight(field,expectedCrownY),
         opacityRadiusAtHeight(field,0.5f),connectedCenterlineHeight(field),centerlineTopOpacityY(field));
 }
 
-void requireFiniteNonnegative(const primal::fluid::SmokeVolumeField::Snapshot& field) {
+void requireFiniteNonnegative(const prism::fluid::SmokeVolumeField::Snapshot& field) {
     for (std::size_t i=0; i<field.densityKgPerM3.size(); ++i) {
         require(std::isfinite(field.densityKgPerM3[i]) && field.densityKgPerM3[i] >= 0.0f,
                 "density stays finite and nonnegative");
@@ -386,7 +386,7 @@ void requireFiniteNonnegative(const primal::fluid::SmokeVolumeField::Snapshot& f
 }
 
 int main() {
-    using namespace primal::fluid;
+    using namespace prism::fluid;
     SmokeVolumeField::Config config;
     config.originMeters = {-2.8f,-0.4f,-2.8f};
     config.extentMeters = {5.6f,8.5f,5.6f};

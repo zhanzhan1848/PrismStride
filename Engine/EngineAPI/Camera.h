@@ -2,7 +2,7 @@
 
 #include "CommonHeaders.h"
 
-namespace primal::graphics
+namespace prism::graphics
 {
 	DEFINE_TYPED_ID(camera_id);
 

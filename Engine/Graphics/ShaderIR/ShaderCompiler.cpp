@@ -3,7 +3,7 @@
 #include "Graphics/ShaderIR/MetalEmitter.h"
 #include "JobSystem/JobSystem.h"
 
-namespace primal::graphics::shader_ir {
+namespace prism::graphics::shader_ir {
 
 u32 ShaderCompiler::next_id_{0};
 std::mutex ShaderCompiler::mutex_{};
@@ -69,4 +69,4 @@ void ShaderCompiler::Tick() {
     }
 }
 
-} // namespace primal::graphics::shader_ir
+} // namespace prism::graphics::shader_ir

@@ -15,7 +15,7 @@
 #include "Graphics/RHI/Core/RHIMeshAsset.h"
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 namespace {
 
@@ -1014,8 +1014,8 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::Load(rhi::RHIDeviceBase* device
             rhi::DataIndexType indexType = (indexSize == 2) ? rhi::DataIndexType::UInt16 : rhi::DataIndexType::UInt32;
 
             // Generate a unique ID for mesh registry lookup
-            static primal::id::id_type fallback_mesh_id = 0x80000000;
-            primal::id::id_type meshId = fallback_mesh_id++;
+            static prism::id::id_type fallback_mesh_id = 0x80000000;
+            prism::id::id_type meshId = fallback_mesh_id++;
 
             if (mesh->Create(device, meshId, 
                              interleavedData.data(), numVertices, vertexSize,
@@ -1815,4 +1815,4 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadPipelineFormat(
     return result;
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

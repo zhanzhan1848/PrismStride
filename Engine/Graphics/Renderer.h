@@ -7,13 +7,13 @@
 
 
 // Forward declarations for RHI path (sub-step 1.2.1+)
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
     struct DeviceDesc;
     class RHIDeviceBase;
     using ResourceHandle = u64;  // mirror of rhi::ResourceHandle for fwd-decl convenience
 }
 
-namespace primal::graphics
+namespace prism::graphics
 {
     namespace lighting { class LightProbeManager; }
 
@@ -57,7 +57,7 @@ namespace primal::graphics
 	struct render_surface
 	{
 		platform::window window{};
-		primal::graphics::surface surface{};
+		prism::graphics::surface surface{};
 	};
 
 	struct directional_light_params{};

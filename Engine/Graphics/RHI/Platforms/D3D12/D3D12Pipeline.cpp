@@ -18,7 +18,7 @@
 
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rhi::d3d12 {
+namespace prism::graphics::rhi::d3d12 {
 
 // ============================================================================
 // 枚举直译（全部经 D3D12Abi 常量，不写裸值）
@@ -1290,6 +1290,6 @@ void D3D12Pipeline::Destroy() {
     ownsLayout_ = false;
 }
 
-} // namespace primal::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi::d3d12
 
 #endif // defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12

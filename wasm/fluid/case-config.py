@@ -33,7 +33,7 @@ for key, smoke in smokes.items():
         raise ValueError(f'{key} must select a supported native volume style')
     if type(extinction) not in (int, float) or not math.isfinite(extinction) or extinction < 0:
         raise ValueError(f'{key} smokeExtinctionM2PerKg must be finite and nonnegative')
-    seed = 'primal::fluid::SmokeVolumeField::Config{}.seed'
+    seed = 'prism::fluid::SmokeVolumeField::Config{}.seed'
     if 'smokeSeed' in smoke:
         if type(smoke['smokeSeed']) is not int or not 0 <= smoke['smokeSeed'] <= 0xffffffff:
             raise ValueError(f'{key} smokeSeed must be a uint32')

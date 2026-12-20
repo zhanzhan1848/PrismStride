@@ -4,7 +4,7 @@
 
 #ifndef DISABLE_PARTICLE_SYSTEM
 
-namespace primal::particles {
+namespace prism::particles {
 
 bool initialize_compute();
 void shutdown_compute();
@@ -19,6 +19,6 @@ void* get_indirect_command_buffer(u32 frame_index);
 u32 get_particle_buffer_size();
 bool has_async_compute();
 
-} // namespace primal::particles
+} // namespace prism::particles
 
 #endif // !DISABLE_PARTICLE_SYSTEM

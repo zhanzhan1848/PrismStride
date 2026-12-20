@@ -3,7 +3,7 @@
 #include "WFCTileRegistry.h"
 #include <cassert>
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 void WaveGrid::Initialize(WFCGridCoord size, u32 max_tile_variants) {
     assert(size.x > 0 && size.y > 0 && size.z > 0);
@@ -84,4 +84,4 @@ bool WaveGrid::HasCandidateBit(WFCGridCoord c, u32 bit) const {
     return (cell.candidate_mask[w] & (1ULL << b)) != 0;
 }
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

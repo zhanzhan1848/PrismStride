@@ -2,7 +2,7 @@
 
 #include <cstring>
 
-namespace primal::audio {
+namespace prism::audio {
 namespace {
 
 constexpr u16 kFormatPcm = 1;
@@ -84,4 +84,4 @@ bool parse_wav_header(const void* data, std::size_t size, WavInfo& out)
     return true;
 }
 
-} // namespace primal::audio
+} // namespace prism::audio

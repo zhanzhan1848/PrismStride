@@ -6,7 +6,7 @@
 #include <cmath>
 #include <cstring>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 // Generates a point set by placing candidates on a jittered grid within a bounding
 // volume, then probabilistically keeping each based on a density field sample.
@@ -138,4 +138,4 @@ inline const PCGPinDescriptor FieldScatterNode::kPins[] = {
     {"points",        0, PCGDataType::PointSet, false},
 };
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

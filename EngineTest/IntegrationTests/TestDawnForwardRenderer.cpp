@@ -61,11 +61,11 @@ void EmscriptenInitInput();
 static Engine_Test* g_engineTest = nullptr;
 #endif
 
-using namespace primal;
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-using namespace primal::graphics::rhi::handles;
-namespace rhimath = primal::graphics::rhi::math;
+using namespace prism;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+using namespace prism::graphics::rhi::handles;
+namespace rhimath = prism::graphics::rhi::math;
 
 // ============================================================
 // Texture helpers (reused from TestDawnSponza)
@@ -193,7 +193,7 @@ bool Engine_Test::initialize() {
     std::cout << "[TestDawnFR] Init..." << std::endl;
 
     // Initialize JobSystem early — GPUMaterialRegistry::BuildAsync schedules on it.
-    if (!primal::jobsystem::JobSystem::Initialize(primal::jobsystem::JobSchedulerConfig::Default())) {
+    if (!prism::jobsystem::JobSystem::Initialize(prism::jobsystem::JobSchedulerConfig::Default())) {
         std::cerr << "[TestDawnFR] JobSystem init failed" << std::endl;
         return false;
     }
@@ -317,8 +317,8 @@ bool Engine_Test::initialize() {
 
     // Setup scene lights
     sunLight_.type = LightType::Directional;
-    sunLight_.direction = primal::math::v3{0.5f, -0.7f, 0.3f};
-    sunLight_.color = primal::math::v3{1.0f, 0.95f, 0.9f};
+    sunLight_.direction = prism::math::v3{0.5f, -0.7f, 0.3f};
+    sunLight_.color = prism::math::v3{1.0f, 0.95f, 0.9f};
     sunLight_.intensity = 3.0f;
     scene_.AddLight(sunLight_);
 
@@ -491,7 +491,7 @@ bool Engine_Test::LoadSponzaScene() {
     std::cerr << "[TestDawnFR] Material shaders set" << std::endl;
 
     // Vertex attributes (32-byte interleaved: pos + colorTSign + packedNormal + packedTangent + uv)
-    primal::utl::vector<VertexInputAttribute> attrs(5);
+    prism::utl::vector<VertexInputAttribute> attrs(5);
     attrs[0] = {0, 0, DataFormat::RGB32_Float, 0};   // position
     attrs[1] = {1, 0, DataFormat::R32_UInt, 12};      // colorTSign
     attrs[2] = {2, 0, DataFormat::R32_UInt, 16};      // packedNormal
@@ -499,7 +499,7 @@ bool Engine_Test::LoadSponzaScene() {
     attrs[4] = {4, 0, DataFormat::RG32_Float, 24};    // uv
     material->SetVertexAttributes(attrs);
 
-    primal::utl::vector<VertexInputBinding> bindings(1);
+    prism::utl::vector<VertexInputBinding> bindings(1);
     bindings[0] = {0, 32, true};
     material->SetVertexBindings(bindings);
 
@@ -517,7 +517,7 @@ bool Engine_Test::LoadSponzaScene() {
     material->SetRasterizerState(rasterState);
 
     // Render target format — HDR + velocity MRT for Phase 2 TAA/SSR
-    primal::utl::vector<DataFormat> rtFormats(2);
+    prism::utl::vector<DataFormat> rtFormats(2);
     rtFormats[0] = DataFormat::RGBA16_Float; // Render to HDR texture
     rtFormats[1] = DataFormat::RG16_Float;   // Velocity motion vectors
     material->SetRenderTargetFormats(rtFormats, DataFormat::D32_Float);
@@ -721,9 +721,9 @@ bool Engine_Test::LoadSponzaScene() {
         // Create Cluster component so RenderSceneSnapshot::ExtractSceneData can
         // resolve geometry_content_id for the meshlet pipeline. Without this,
         // cluster::get(proxy.meshId) returns nullptr and every proxy is skipped.
-        if (meshInfo.meshEntityId != primal::id::invalid_id) {
-            primal::game_entity::entity_info entInfo{};
-            primal::transform::init_info tfInfo{};
+        if (meshInfo.meshEntityId != prism::id::invalid_id) {
+            prism::game_entity::entity_info entInfo{};
+            prism::transform::init_info tfInfo{};
             tfInfo.position[0] = 0.0f;
             tfInfo.position[1] = 0.0f;
             tfInfo.position[2] = 0.0f;
@@ -735,12 +735,12 @@ bool Engine_Test::LoadSponzaScene() {
             tfInfo.rotation[2] = 0.0f;
             tfInfo.rotation[3] = 1.0f;
             entInfo.transform = &tfInfo;
-            primal::game_entity::entity entity = primal::game_entity::create(entInfo);
+            prism::game_entity::entity entity = prism::game_entity::create(entInfo);
             if (entity.is_valid()) {
-                primal::cluster::init_info clusterInit{};
+                prism::cluster::init_info clusterInit{};
                 clusterInit.geometry_content_id = meshInfo.meshEntityId;
-                primal::cluster::component clusterComp =
-                    primal::cluster::create(clusterInit, entity);
+                prism::cluster::component clusterComp =
+                    prism::cluster::create(clusterInit, entity);
                 // cluster::component == entity_id — set proxy.meshId so
                 // RenderSceneSnapshot can resolve the cluster.
                 proxy.meshId = clusterComp;
@@ -859,7 +859,7 @@ void Engine_Test::RenderFrame() {
     const bool meshletBypassTAA = (renderMode_ == DawnRenderMode::MeshletNoIBL ||
                                    renderMode_ == DawnRenderMode::Meshlet);
     if (meshletMode) {
-        auto& gpuDrawPipeline = primal::graphics::nanite::GPUDrivenDrawPipeline::Get();
+        auto& gpuDrawPipeline = prism::graphics::nanite::GPUDrivenDrawPipeline::Get();
         rhi::ResourceHandle meshletDepth = gpuDrawPipeline.GetFinalDepthTexture();
         if (meshletDepth != rhi::handles::INVALID_RESOURCE) {
             depthRG = renderGraph_->ImportTexture("MeshletDepth", meshletDepth, depthDescForRG);
@@ -924,7 +924,7 @@ void Engine_Test::RenderFrame() {
             ormDescForRG.format = meshletMode ? rhi::DataFormat::BGRA8_UNorm : rhi::DataFormat::RGBA8_UNorm;
             ormDescForRG.type = rhi::TextureType::Texture2D;
             ormDescForRG.usage = rhi::TextureUsage::RenderTarget | rhi::TextureUsage::ShaderResource;
-            auto orm = meshletMode ? primal::graphics::nanite::GPUDrivenDrawPipeline::Get().GetGBufferORM() : gbufferTextures_[3];
+            auto orm = meshletMode ? prism::graphics::nanite::GPUDrivenDrawPipeline::Get().GetGBufferORM() : gbufferTextures_[3];
             auto ormRG = renderGraph_->ImportTexture("GBufferORM_SSR", orm, ormDescForRG);
             const auto& ssrOut = PostProcess::AddSSRPass(*renderGraph_, taaHDR, depthRG, hzbHandle,
                                                           velMrtRG, ormRG, width_, height_, frameIndex_,
@@ -1314,7 +1314,7 @@ void Engine_Test::UpdateCamera(float dt) {
         bool pState = keyPressed(35);  // ANSI 'P'
         bool ctrlP = ctrlDown && pState;
         if (ctrlP && !prevCtrlPState_) {
-            auto& cullPipeline = primal::graphics::nanite::GPUCullingPipeline::Get();
+            auto& cullPipeline = prism::graphics::nanite::GPUCullingPipeline::Get();
             bool newVal = !cullPipeline.IsForcePassAll();
             cullPipeline.SetForcePassAll(newVal);
             std::fprintf(stderr, "[A2] force_pass_all = %s\n",
@@ -1378,8 +1378,8 @@ void Engine_Test::UpdateCamera(float dt) {
             u32 farCount = 0;
             for (u32 i = 0; i < instanceCount; ++i) {
                 const auto& b = instances[i];
-                const primal::math::v4 viewCenter =
-                    viewMat * primal::math::v4{b.bounds_center.x,
+                const prism::math::v4 viewCenter =
+                    viewMat * prism::math::v4{b.bounds_center.x,
                                                 b.bounds_center.y,
                                                 b.bounds_center.z, 1.0f};
                 const float vz = viewCenter.z;
@@ -1647,18 +1647,18 @@ void Engine_Test::UpdateCamera(float dt) {
 }
 
 void Engine_Test::UpdateCameraView() {
-    namespace rhimath = primal::graphics::rhi::math;
+    namespace rhimath = prism::graphics::rhi::math;
 
     // Build forward direction from yaw/pitch
     float cosPitch = cosf(cameraPitch_);
-    primal::math::v3 forward{
+    prism::math::v3 forward{
         -sinf(cameraYaw_) * cosPitch,
         sinf(cameraPitch_),
         -cosf(cameraYaw_) * cosPitch
     };
 
-    primal::math::v3 target = cameraPos_ + forward;
-    primal::math::v3 up{0.0f, 1.0f, 0.0f};
+    prism::math::v3 target = cameraPos_ + forward;
+    prism::math::v3 up{0.0f, 1.0f, 0.0f};
 
     rhimath::m4x4 viewMat = rhimath::CreateLookAtMatrix(cameraPos_, target, up);
     view_.SetViewMatrix(viewMat);
@@ -1760,14 +1760,14 @@ void Engine_Test::CreateShadowResources() {
         pipeDesc.depthFunc = rhi::ComparisonFunc::Less;
         pipeDesc.cullMode = rhi::CullMode::Front; // front-face culling reduces shadow acne
         // Same 32-byte interleaved vertex layout as ForwardPBR
-        primal::utl::vector<rhi::VertexInputAttribute> shadowAttrs(5);
+        prism::utl::vector<rhi::VertexInputAttribute> shadowAttrs(5);
         shadowAttrs[0] = {0, 0, rhi::DataFormat::RGB32_Float, 0};
         shadowAttrs[1] = {1, 0, rhi::DataFormat::R32_UInt, 12};
         shadowAttrs[2] = {2, 0, rhi::DataFormat::R32_UInt, 16};
         shadowAttrs[3] = {3, 0, rhi::DataFormat::R32_UInt, 20};
         shadowAttrs[4] = {4, 0, rhi::DataFormat::RG32_Float, 24};
         pipeDesc.vertexAttributes = shadowAttrs;
-        primal::utl::vector<rhi::VertexInputBinding> shadowBindings(1);
+        prism::utl::vector<rhi::VertexInputBinding> shadowBindings(1);
         shadowBindings[0] = {0, 32, true};
         pipeDesc.vertexBindings = shadowBindings;
         shadowPipeline_ = device_->CreateGraphicsPipeline(pipeDesc);
@@ -1819,14 +1819,14 @@ void Engine_Test::CreateShadowResources() {
     forwardRenderer_.SetDawnShadowResources(shadowDepthTexture_, shadowSampler_);
 }
 
-primal::math::m4x4 Engine_Test::ComputeLightViewProjection() const {
-    primal::math::v3 lightDir = currentSunDir_;
+prism::math::m4x4 Engine_Test::ComputeLightViewProjection() const {
+    prism::math::v3 lightDir = currentSunDir_;
     float len = sqrtf(lightDir.x * lightDir.x + lightDir.y * lightDir.y + lightDir.z * lightDir.z);
     lightDir = lightDir / len;
 
-    primal::math::v3 lightTarget = {0.0f, 5.0f, 0.0f};
-    primal::math::v3 lightEye = lightTarget - lightDir * 50.0f;
-    primal::math::v3 up{0.0f, 1.0f, 0.0f};
+    prism::math::v3 lightTarget = {0.0f, 5.0f, 0.0f};
+    prism::math::v3 lightEye = lightTarget - lightDir * 50.0f;
+    prism::math::v3 up{0.0f, 1.0f, 0.0f};
 
     rhimath::m4x4 lightView = rhimath::CreateLookAtMatrix(lightEye, lightTarget, up);
     float orthoSize = 25.0f;
@@ -1887,9 +1887,9 @@ void Engine_Test::RenderShadowPass(rhi::RHICommandBuffer* cmd) {
 
             if (shadowPerObjectMapped_) {
                 auto* p = static_cast<float*>(shadowPerObjectMapped_);
-                primal::math::m4x4 identity = rhimath::MatrixIdentity();
+                prism::math::m4x4 identity = rhimath::MatrixIdentity();
                 memcpy(p, &identity, 64);
-                primal::math::m4x4 worldLightVP = cascadeVPs_[cascade];
+                prism::math::m4x4 worldLightVP = cascadeVPs_[cascade];
                 memcpy(p + 16, &worldLightVP, 64);
                 device_->SetBufferDirtySize(shadowPerObjectBuf_, 128);
             }
@@ -2341,33 +2341,33 @@ void Engine_Test::UpdatePunctualLights() {
 
     // Green — left archway corridor
     greenLight.type = LightType::Point;
-    greenLight.position = primal::math::v3{-6.0f, 2.5f, 0.0f};
-    greenLight.color = primal::math::v3{0.1f, 1.0f, 0.3f};
+    greenLight.position = prism::math::v3{-6.0f, 2.5f, 0.0f};
+    greenLight.color = prism::math::v3{0.1f, 1.0f, 0.3f};
     greenLight.intensity = 4.0f;
     greenLight.range = 6.0f;
     scene_.AddLight(greenLight);
 
     // Orange — right archway corridor
     orangeLight.type = LightType::Point;
-    orangeLight.position = primal::math::v3{6.0f, 2.5f, 0.0f};
-    orangeLight.color = primal::math::v3{1.0f, 0.5f, 0.1f};
+    orangeLight.position = prism::math::v3{6.0f, 2.5f, 0.0f};
+    orangeLight.color = prism::math::v3{1.0f, 0.5f, 0.1f};
     orangeLight.intensity = 4.0f;
     orangeLight.range = 6.0f;
     scene_.AddLight(orangeLight);
 
     // Purple — under central upper gallery
     purpleLight.type = LightType::Point;
-    purpleLight.position = primal::math::v3{0.0f, 2.5f, 3.0f};
-    purpleLight.color = primal::math::v3{0.6f, 0.1f, 1.0f};
+    purpleLight.position = prism::math::v3{0.0f, 2.5f, 3.0f};
+    purpleLight.color = prism::math::v3{0.6f, 0.1f, 1.0f};
     purpleLight.intensity = 3.0f;
     purpleLight.range = 5.0f;
     scene_.AddLight(purpleLight);
 
     // Warm spot — inside arch pointing at back wall
     spotLight.type = LightType::Spot;
-    spotLight.position = primal::math::v3{0.0f, 6.0f, -3.0f};
-    spotLight.direction = primal::math::v3{0.0f, -1.0f, 1.0f};
-    spotLight.color = primal::math::v3{1.0f, 0.9f, 0.5f};
+    spotLight.position = prism::math::v3{0.0f, 6.0f, -3.0f};
+    spotLight.direction = prism::math::v3{0.0f, -1.0f, 1.0f};
+    spotLight.color = prism::math::v3{1.0f, 0.9f, 0.5f};
     spotLight.intensity = 5.0f;
     spotLight.range = 8.0f;
     spotLight.outerCone = 0.7f;
@@ -2394,7 +2394,7 @@ bool Engine_Test::InitializeMeshletPipeline() {
     //    instance ends up with cluster_count=0 — which makes UpdateGeometryData
     //    bail early (totalMeshlets == 0), so cluster_map_buffer_ and
     //    global_instance_data_buffer_ never get created.
-    auto& resourceManager = primal::graphics::nanite::NaniteResourceManager::Get();
+    auto& resourceManager = prism::graphics::nanite::NaniteResourceManager::Get();
     if (!resourceManager.Initialize(device_)) {
         std::cerr << "[Meshlet] NaniteResourceManager init failed" << std::endl;
         return false;
@@ -2408,7 +2408,7 @@ bool Engine_Test::InitializeMeshletPipeline() {
         u32 assetsUsable = 0;
         for (const auto& meshInfo : sceneMeshInfos_) {
             graphics::rhi::RHIMeshAsset asset;
-            if (!primal::content::get_rhi_mesh_asset(meshInfo.meshEntityId, asset)) continue;
+            if (!prism::content::get_rhi_mesh_asset(meshInfo.meshEntityId, asset)) continue;
             if (!asset.meshlets.empty() || asset.num_indices > 0) {
                 assetsUsable++;
             }
@@ -2425,14 +2425,14 @@ bool Engine_Test::InitializeMeshletPipeline() {
     }
 
     // 1. GPUDrivenDrawPipeline (singleton)
-    auto& gpuDrawPipeline = primal::graphics::nanite::GPUDrivenDrawPipeline::Get();
-    primal::graphics::nanite::BinningConfig binningConfig{};
+    auto& gpuDrawPipeline = prism::graphics::nanite::GPUDrivenDrawPipeline::Get();
+    prism::graphics::nanite::BinningConfig binningConfig{};
     binningConfig.bin_size = 64;
     binningConfig.max_bins_per_frame = 4096;
     binningConfig.max_clusters_per_bin = 256;
     binningConfig.enable_spatial_sorting = true;
 
-    primal::graphics::nanite::VisibilityBufferConfig visibilityConfig{};
+    prism::graphics::nanite::VisibilityBufferConfig visibilityConfig{};
     visibilityConfig.width = width_;
     visibilityConfig.height = height_;
     visibilityConfig.format = rhi::DataFormat::R32_UInt;
@@ -2448,8 +2448,8 @@ bool Engine_Test::InitializeMeshletPipeline() {
     // this test-side call; re-adding it now that the engine side is sound.
     // Spec: Docs/completed/superpowers/specs/2026-07-13-globalsdf-dawn-port-v2-design.md
     {
-        auto& globalSDF = primal::graphics::nanite::GlobalSDF::Get();
-        primal::graphics::nanite::GlobalSDFConfig sdfConfig;
+        auto& globalSDF = prism::graphics::nanite::GlobalSDF::Get();
+        prism::graphics::nanite::GlobalSDFConfig sdfConfig;
         sdfConfig.cascade_count = 3;
         sdfConfig.base_resolution = 60;        // matches native test (Apple Silicon budget)
         sdfConfig.cascade_scale_factor = 2;
@@ -2457,8 +2457,8 @@ bool Engine_Test::InitializeMeshletPipeline() {
 
         if (globalSDF.Initialize(device_, sdfConfig)) {
             // Phase 2: bind GPU geometry buffers from gpuDrawPipeline
-            auto& gpuDrawPipeline_forSDF = primal::graphics::nanite::GPUDrivenDrawPipeline::Get();
-            primal::graphics::nanite::SDFVoxelizationResources vox;
+            auto& gpuDrawPipeline_forSDF = prism::graphics::nanite::GPUDrivenDrawPipeline::Get();
+            prism::graphics::nanite::SDFVoxelizationResources vox;
             vox.vertex_buffer            = gpuDrawPipeline_forSDF.GetGlobalVertexBuffer();
             vox.meshlet_buffer           = gpuDrawPipeline_forSDF.GetGlobalMeshletBuffer();
             vox.meshlet_vertices_buffer  = gpuDrawPipeline_forSDF.GetGlobalMeshletVerticesBuffer();
@@ -2476,8 +2476,8 @@ bool Engine_Test::InitializeMeshletPipeline() {
     }
 
     // 2. GPUCullingPipeline (singleton)
-    auto& cullingPipeline = primal::graphics::nanite::GPUCullingPipeline::Get();
-    primal::graphics::nanite::CullingConfig cullingConfig;
+    auto& cullingPipeline = prism::graphics::nanite::GPUCullingPipeline::Get();
+    prism::graphics::nanite::CullingConfig cullingConfig;
     cullingConfig.max_clusters_per_dispatch = 100000;
     cullingConfig.max_instances_per_dispatch = 10000;
     cullingConfig.enable_streaming_feedback = false;
@@ -2497,8 +2497,8 @@ bool Engine_Test::InitializeMeshletPipeline() {
     cullingPipeline.SetGPUDrawPipeline(&gpuDrawPipeline);
 
     // 3. HZBSystem (owned by test)
-    meshletHZBSystem_ = new primal::graphics::nanite::HZBSystem();
-    primal::graphics::nanite::HZBSystem::Config hzbConfig;
+    meshletHZBSystem_ = new prism::graphics::nanite::HZBSystem();
+    prism::graphics::nanite::HZBSystem::Config hzbConfig;
     hzbConfig.max_width = width_;
     hzbConfig.max_height = height_;
     hzbConfig.min_mip_size = 8;
@@ -2517,12 +2517,12 @@ bool Engine_Test::InitializeMeshletPipeline() {
     cullingPipeline.SetHZBSystem(meshletHZBSystem_);
 
     // 4. Material registry — register all Sponza materials, build + upload.
-    meshletMaterialRegistry_ = new primal::graphics::nanite::GPUMaterialRegistry();
+    meshletMaterialRegistry_ = new prism::graphics::nanite::GPUMaterialRegistry();
     u32 registeredCount = 0;
     for (auto& meshInfo : sceneMeshInfos_) {
         if (meshInfo.materialInstance) {
             auto matID = meshletMaterialRegistry_->RegisterMaterial(meshInfo.materialInstance.get());
-            if (matID != primal::graphics::nanite::GPUMaterialRegistry::INVALID_MATERIAL_ID) {
+            if (matID != prism::graphics::nanite::GPUMaterialRegistry::INVALID_MATERIAL_ID) {
                 meshInfo.gpuMaterialId = matID;
                 registeredCount++;
             }
@@ -2536,7 +2536,7 @@ bool Engine_Test::InitializeMeshletPipeline() {
     // shader reads material_data[entity_id * 48] — OOB, returns zeros, and the
     // GBuffer albedo defaults to white (vec4(1.0)).
     for (auto& meshInfo : sceneMeshInfos_) {
-        if (meshInfo.materialInstance && meshInfo.gpuMaterialId != primal::id::invalid_id) {
+        if (meshInfo.materialInstance && meshInfo.gpuMaterialId != prism::id::invalid_id) {
             for (const auto& proxy : scene_.GetProxies()) {
                 if (proxy.entityId == meshInfo.meshEntityId) {
                     RenderProxy patched = proxy;
@@ -2558,10 +2558,10 @@ bool Engine_Test::InitializeMeshletPipeline() {
     // lookup; GBuffer/Meshlet modes (5-8) read the GPU material buffer directly
     // and were never affected.
     {
-        std::unordered_map<primal::id::id_type, std::shared_ptr<primal::graphics::MaterialInstance>> rebuilt;
+        std::unordered_map<prism::id::id_type, std::shared_ptr<prism::graphics::MaterialInstance>> rebuilt;
         rebuilt.reserve(materials_.size());
         for (auto& meshInfo : sceneMeshInfos_) {
-            if (meshInfo.materialInstance && meshInfo.gpuMaterialId != primal::id::invalid_id) {
+            if (meshInfo.materialInstance && meshInfo.gpuMaterialId != prism::id::invalid_id) {
                 rebuilt[meshInfo.gpuMaterialId] = meshInfo.materialInstance;
             }
         }
@@ -2623,10 +2623,10 @@ void Engine_Test::ShutdownMeshletPipeline() {
     // Shutdown GlobalSDF first — it holds GPU textures created from device_.
     // Singleton destructor races with device teardown (see memory entry
     // global-sdf-singleton-lifecycle). Explicit Shutdown() prevents UAF.
-    primal::graphics::nanite::GlobalSDF::Get().Shutdown();
+    prism::graphics::nanite::GlobalSDF::Get().Shutdown();
 
-    auto& gpuDrawPipeline = primal::graphics::nanite::GPUDrivenDrawPipeline::Get();
-    auto& cullingPipeline = primal::graphics::nanite::GPUCullingPipeline::Get();
+    auto& gpuDrawPipeline = prism::graphics::nanite::GPUDrivenDrawPipeline::Get();
+    auto& cullingPipeline = prism::graphics::nanite::GPUCullingPipeline::Get();
 
     gpuDrawPipeline.ShutdownShadowResources();
     meshletSceneSnapshot_.Shutdown();
@@ -2656,19 +2656,19 @@ void Engine_Test::ShutdownMeshletPipeline() {
 // to ProbeBakingScene remain valid for the duration of the blocking Bake()
 // call (Phase A only invokes this once per Mode 10 entry).
 
-void Engine_Test::BuildProbeBakingScene(primal::graphics::lumen::ProbeBakingScene& scene) {
+void Engine_Test::BuildProbeBakingScene(prism::graphics::lumen::ProbeBakingScene& scene) {
     // RHIMeshAsset.position_buffer is tightly packed f32x3 (12 bytes/vertex)
     // per ContentToEngine.cpp. Index buffer is u16 or u32 — normalize to u32.
-    static std::vector<primal::math::v3> merged_vertices;  // static: outlives the call
+    static std::vector<prism::math::v3> merged_vertices;  // static: outlives the call
     static std::vector<u32>              merged_indices;
     merged_vertices.clear();
     merged_indices.clear();
 
     for (const auto& meshInfo : sceneMeshInfos_) {
-        if (meshInfo.meshEntityId == primal::id::invalid_id) continue;
+        if (meshInfo.meshEntityId == prism::id::invalid_id) continue;
 
-        primal::graphics::rhi::RHIMeshAsset asset;
-        if (!primal::content::get_rhi_mesh_asset(meshInfo.meshEntityId, asset)) continue;
+        prism::graphics::rhi::RHIMeshAsset asset;
+        if (!prism::content::get_rhi_mesh_asset(meshInfo.meshEntityId, asset)) continue;
         if (asset.num_vertices == 0 || asset.num_indices == 0) continue;
 
         const u32 vertex_base = (u32)merged_vertices.size();
@@ -2682,7 +2682,7 @@ void Engine_Test::BuildProbeBakingScene(primal::graphics::lumen::ProbeBakingScen
         // the scene. Read as packed floats and expand element-by-element.
         const float* posF = reinterpret_cast<const float*>(asset.position_buffer.data());
         for (u32 i = 0; i < asset.num_vertices; ++i) {
-            merged_vertices.push_back(primal::math::v3{
+            merged_vertices.push_back(prism::math::v3{
                 posF[i * 3 + 0],
                 posF[i * 3 + 1],
                 posF[i * 3 + 2]});
@@ -2720,11 +2720,11 @@ void Engine_Test::BuildProbeBakingScene(primal::graphics::lumen::ProbeBakingScen
     scene.index_count   = (u32)merged_indices.size();
 
     // Match the directional light configured at TestDawnForwardRenderer.cpp:302-307.
-    scene.light_direction = primal::math::v3{0.5f, -0.7f, 0.3f};
-    scene.light_color     = primal::math::v3{1.0f, 0.95f, 0.9f};
+    scene.light_direction = prism::math::v3{0.5f, -0.7f, 0.3f};
+    scene.light_color     = prism::math::v3{1.0f, 0.95f, 0.9f};
     scene.light_intensity = 3.0f;
     // Matches DDGI_SKY_COLOR in Engine/Graphics/Dawn/shaders/Lumen/DDGITraceRays.wgsl:38.
-    scene.sky_color       = primal::math::v3{0.3f, 0.3f, 0.35f};
+    scene.sky_color       = prism::math::v3{0.3f, 0.3f, 0.35f};
 
     std::cout << "[Mode10] BuildProbeBakingScene: "
               << scene.vertex_count << " verts, "
@@ -2790,8 +2790,8 @@ void Engine_Test::PrebakeDDGICache() {
     // Mode 11's runtime DDGI trace converges from this seed within ~60
     // frames; Mode 10 displays it as uniform ambient sky light. Persists
     // to IDBFS so subsequent loads skip even this step.
-    auto temp_volume = std::make_unique<primal::graphics::lumen::StaticProbeVolume>();
-    primal::graphics::lumen::StaticProbeParams vol_params;
+    auto temp_volume = std::make_unique<prism::graphics::lumen::StaticProbeVolume>();
+    prism::graphics::lumen::StaticProbeParams vol_params;
     // WASM: 9x5x9 grid (405 probes vs native 16x8x16 = 2048) at spacing 8.
     // (count-1)*spacing = 64 on X/Z, 32 on Y → origin (-32,-16,-32) places
     // the last probe exactly at (+32,+16,+32), covering Sponza's full bounds.
@@ -2801,7 +2801,7 @@ void Engine_Test::PrebakeDDGICache() {
     vol_params.grid_dim_y = 5;
     vol_params.grid_dim_z = 9;
     vol_params.spacing    = 8.0f;
-    vol_params.origin     = primal::math::v3{-32.0f, -16.0f, -32.0f};
+    vol_params.origin     = prism::math::v3{-32.0f, -16.0f, -32.0f};
     if (!temp_volume->Initialize(device_, vol_params)) {
         std::cerr << "[Prebake] StaticProbeVolume init failed - Mode 10/11 will fallback to sky-seed on entry" << std::endl;
         return;
@@ -2811,7 +2811,7 @@ void Engine_Test::PrebakeDDGICache() {
     // default). Passed as the radiance seen by any ray that escapes the
     // scene, so probes in open air get full sky, probes under geometry get
     // attenuated at runtime by the SDF trace.
-    const primal::math::v3 sky_color{0.5f, 0.7f, 1.0f};
+    const prism::math::v3 sky_color{0.5f, 0.7f, 1.0f};
     temp_volume->FillWithSkySeed(sky_color, 50.0f);
     std::cerr << "[Prebake] Seeded DDGI volume with uniform sky (no bake). Mode 11 will converge at runtime." << std::endl;
 
@@ -2851,8 +2851,8 @@ void Engine_Test::InitializeDDGIForMode10() {
     std::cout << "[Mode10] Initializing DDGI..." << std::endl;
 
     // 1. Create + bake StaticProbeVolume (or load from cache).
-    staticProbeVolume_ = std::make_unique<primal::graphics::lumen::StaticProbeVolume>();
-    primal::graphics::lumen::StaticProbeParams vol_params;  // defaults: 16x8x16, spacing 4
+    staticProbeVolume_ = std::make_unique<prism::graphics::lumen::StaticProbeVolume>();
+    prism::graphics::lumen::StaticProbeParams vol_params;  // defaults: 16x8x16, spacing 4
     // Scene bounds are [-32,32]x[-16,16]x[-32,32] (user-confirmed). Default
     // origin (0,0,0) only covers scene's upper-right octant — most pixels
     // sample probes that never baked any scene geometry. Shift origin to
@@ -2860,7 +2860,7 @@ void Engine_Test::InitializeDDGIForMode10() {
     //   x: -32 + 16*4 = 32 ✓
     //   y: -16 + 8*4  = 16 ✓
     //   z: -32 + 16*4 = 32 ✓
-    vol_params.origin = primal::math::v3{-32.0f, -16.0f, -32.0f};
+    vol_params.origin = prism::math::v3{-32.0f, -16.0f, -32.0f};
 #ifdef __EMSCRIPTEN__
     // Match PrebakeDDGICache: 9x5x9 @ spacing 8 covers Sponza [-32,+32]³
     // exactly — (count-1)*spacing = 64 on X/Z, 32 on Y. Previous 8x4x8 left
@@ -2890,12 +2890,12 @@ void Engine_Test::InitializeDDGIForMode10() {
         // WASM fallback: the full CPU BVH bake is intractable (20+ min).
         // Use the same sky-seed as PrebakeDDGICache — Mode 11's runtime
         // trace converges from this seed within ~60 frames.
-        const primal::math::v3 sky_color{0.5f, 0.7f, 1.0f};
+        const prism::math::v3 sky_color{0.5f, 0.7f, 1.0f};
         staticProbeVolume_->FillWithSkySeed(sky_color, 50.0f);
         std::cout << "[Mode10] Sky-seeded DDGI volume (no bake). Mode 11 will converge at runtime." << std::endl;
         staticProbeVolume_->SaveToFile(cache_path);
 #else
-        primal::graphics::lumen::ProbeBakingScene scene;
+        prism::graphics::lumen::ProbeBakingScene scene;
         BuildProbeBakingScene(scene);
 
         if (scene.vertex_count == 0 || scene.index_count == 0) {
@@ -2904,14 +2904,14 @@ void Engine_Test::InitializeDDGIForMode10() {
             return;
         }
 
-        primal::graphics::lumen::ProbeBakingParams params;
+        prism::graphics::lumen::ProbeBakingParams params;
         params.rays_per_probe    = 64;       // match DDGIRuntimeParams default
         params.bounce_count      = 0;        // BakeProbeRadiance is single-bounce; field retained for future re-introduction
         params.ray_max_distance  = 50.0f;    // match DDGIRuntimeParams default
 
         std::cout << "[Mode10] Baking DDGI probes (CPU BVH, blocking)..." << std::endl;
         const auto bake_start = std::chrono::steady_clock::now();
-        bool ok = primal::graphics::lumen::StaticProbeBaker::Bake(*staticProbeVolume_, scene, params);
+        bool ok = prism::graphics::lumen::StaticProbeBaker::Bake(*staticProbeVolume_, scene, params);
         const auto bake_end = std::chrono::steady_clock::now();
         const double bake_seconds = std::chrono::duration<double>(bake_end - bake_start).count();
         std::cout << "[Mode10] Bake " << (ok ? "completed" : "FAILED")
@@ -2941,14 +2941,14 @@ void Engine_Test::InitializeDDGIForMode10() {
     // and leaving the runtime irradiance buffers at full sky*pi (≈3× sky_color).
     // Deriving params from vol_params keeps both stages on the same grid so
     // the copy branch runs and probe_origin_ syncs to the static bake origin.
-    ddgiPass_ = std::make_unique<primal::graphics::lumen::LumenDDGIPass>();
+    ddgiPass_ = std::make_unique<prism::graphics::lumen::LumenDDGIPass>();
     // Attach the static volume BEFORE Initialize — InitializeProbesFromStatic
     // seeds the runtime buffers from the cache at init time, so it needs
     // static_volume_ already set. Calling SetStaticProbeVolume after Initialize
     // leaves the runtime buffers on the sky-estimate fallback until the first
     // trace pass overwrites them, which produces a one-frame magenta flash.
     ddgiPass_->SetStaticProbeVolume(staticProbeVolume_.get());
-    primal::graphics::lumen::DDGIRuntimeParams ddgi_params;
+    prism::graphics::lumen::DDGIRuntimeParams ddgi_params;
     ddgi_params.probe_count_x = vol_params.grid_dim_x;
     ddgi_params.probe_count_y = vol_params.grid_dim_y;
     ddgi_params.probe_count_z = vol_params.grid_dim_z;
@@ -2964,7 +2964,7 @@ void Engine_Test::InitializeDDGIForMode10() {
     // each frame. Cannot share renderGraph_ because that one Executes at line
     // ~1103 (after deferred lighting), but DDGI must run between the meshlet
     // GBuffer draw and deferred lighting.
-    ddgiGraph_ = std::make_unique<primal::graphics::rendergraph::RenderGraph>(*device_);
+    ddgiGraph_ = std::make_unique<prism::graphics::rendergraph::RenderGraph>(*device_);
     if (!ddgiGraph_) {
         std::cerr << "[Mode10] DDGI RenderGraph allocation failed — DDGI disabled" << std::endl;
         ddgiPass_->Shutdown();
@@ -3023,7 +3023,7 @@ void Engine_Test::InitializeDDGIForMode10() {
     //      6: storage array<vec3>  (irradianceBuffer from LumenDDGIPass)
     //      7: storage array<f32>   (ddgiDepthBuffer from LumenDDGIPass)
     {
-        namespace rhi = primal::graphics::rhi;
+        namespace rhi = prism::graphics::rhi;
         std::string shaderSrc = LoadShaderSource("Engine/Graphics/Dawn/shaders/Lumen/DDGIGIGather.wgsl");
         if (shaderSrc.empty()) {
             std::cerr << "[Mode10] Failed to load DDGIGIGather.wgsl — DDGI disabled" << std::endl;
@@ -3209,7 +3209,7 @@ void Engine_Test::ShutdownDDGIForMode10() {
     std::cout << "[Mode10] DDGI shut down" << std::endl;
 }
 
-void Engine_Test::RenderMeshletDDGIFrame(primal::graphics::rhi::RHICommandBuffer* cmd) {
+void Engine_Test::RenderMeshletDDGIFrame(prism::graphics::rhi::RHICommandBuffer* cmd) {
     // Mode 10 = Mode 9 meshlet path + DDGI indirect lighting.
     // Task 11a stub: lazy-init DDGI on first Mode 10 entry, then run plain
     // Mode 9 meshlet path. Task 11b will add the per-frame DDGI pass + GIGather
@@ -3240,9 +3240,9 @@ void Engine_Test::RenderMeshletDDGIFrame(primal::graphics::rhi::RHICommandBuffer
     // radiance feedback. Skipped on frame 0 (no prior HDR content worth feeding
     // back) and when DDGI is disabled or prevHdrTexture_ wasn't allocated.
     if (ddgiEnabled_ && frameIndex_ > 0 &&
-        prevHdrTexture_ != primal::graphics::rhi::handles::INVALID_RESOURCE &&
-        hdrTexture_     != primal::graphics::rhi::handles::INVALID_RESOURCE) {
-        namespace rhi = primal::graphics::rhi;
+        prevHdrTexture_ != prism::graphics::rhi::handles::INVALID_RESOURCE &&
+        hdrTexture_     != prism::graphics::rhi::handles::INVALID_RESOURCE) {
+        namespace rhi = prism::graphics::rhi;
 
         // 1. Barrier hdrTexture_: RenderTarget → ShaderResource (blit source)
         rhi::ResourceBarrier hdrToSRV{};
@@ -3289,7 +3289,7 @@ void Engine_Test::RenderMeshletDDGIFrame(primal::graphics::rhi::RHICommandBuffer
     }
 }
 
-void Engine_Test::RenderMeshletFrame(primal::graphics::rhi::RHICommandBuffer* cmd) {
+void Engine_Test::RenderMeshletFrame(prism::graphics::rhi::RHICommandBuffer* cmd) {
     // ---- Diagnostic A3: scan instance bounds for NaN/Inf ----
     // If any instance has corrupt bounds, stage1 near/far tests pass (NaN
     // comparisons are false) but stage4 cluster expansion may still produce
@@ -3323,8 +3323,8 @@ void Engine_Test::RenderMeshletFrame(primal::graphics::rhi::RHICommandBuffer* cm
         }
     }
 
-    auto& gpuDrawPipeline = primal::graphics::nanite::GPUDrivenDrawPipeline::Get();
-    auto& cullingPipeline = primal::graphics::nanite::GPUCullingPipeline::Get();
+    auto& gpuDrawPipeline = prism::graphics::nanite::GPUDrivenDrawPipeline::Get();
+    auto& cullingPipeline = prism::graphics::nanite::GPUCullingPipeline::Get();
     const u32 fi = frameIndex_ % kFrameCount;
 
     // Sync CPU→GPU scene buffers (instance/cluster refs). No-op after first frame
@@ -3334,23 +3334,23 @@ void Engine_Test::RenderMeshletFrame(primal::graphics::rhi::RHICommandBuffer* cm
     // --- 1. Shadow cascade pass (2 cascades, matches ShadowFrameResources[2]) ---
     ComputeCSMViewProjections();
     for (u32 cascade = 0; cascade < 2; ++cascade) {
-        primal::graphics::nanite::GPUDrivenDrawPipeline::DirectionalLightData lightData{};
+        prism::graphics::nanite::GPUDrivenDrawPipeline::DirectionalLightData lightData{};
         // Demo: use currentSunDir_ (animated by L-key toggle) so the shadow /
         // direct-light pass tracks the rotating sun instead of the static
         // scene_'s first light.
-        lightData.direction = primal::math::v4{currentSunDir_.x, currentSunDir_.y, currentSunDir_.z, 0.0f};
+        lightData.direction = prism::math::v4{currentSunDir_.x, currentSunDir_.y, currentSunDir_.z, 0.0f};
         {
             const auto& lights = scene_.GetLights();
             if (!lights.empty()) {
-                lightData.color = primal::math::v4{lights[0].color.x, lights[0].color.y, lights[0].color.z, lights[0].intensity};
+                lightData.color = prism::math::v4{lights[0].color.x, lights[0].color.y, lights[0].color.z, lights[0].intensity};
             } else {
-                lightData.color = primal::math::v4{1.0f, 0.95f, 0.9f, 3.0f};
+                lightData.color = prism::math::v4{1.0f, 0.95f, 0.9f, 3.0f};
             }
         }
-        lightData.viewPos = primal::math::v4{cameraPos_.x, cameraPos_.y, cameraPos_.z, 1.0f};
+        lightData.viewPos = prism::math::v4{cameraPos_.x, cameraPos_.y, cameraPos_.z, 1.0f};
         lightData.shadowMatrix0 = cascadeVPs_[0];
         lightData.shadowMatrix1 = cascadeVPs_[1];
-        lightData.cascadeSplits = primal::math::v4{10.0f, 25.0f, 0.0f, 0.0f};
+        lightData.cascadeSplits = prism::math::v4{10.0f, 25.0f, 0.0f, 0.0f};
 
         gpuDrawPipeline.ExecuteShadowCulling(cmd, meshletSceneSnapshot_, lightData, cascade, fi);
         gpuDrawPipeline.ExecuteShadowRaster(cmd, cascadeVPs_[cascade], cascade, fi);
@@ -3378,10 +3378,10 @@ void Engine_Test::RenderMeshletFrame(primal::graphics::rhi::RHICommandBuffer* cm
     // Mode 10 (static) skips this — LumenDDGIPass early-returns anyway,
     // so voxelization would be wasted GPU work.
     if (renderMode_ == DawnRenderMode::MeshletDynamicDDGI) {
-        auto& globalSDF = primal::graphics::nanite::GlobalSDF::Get();
+        auto& globalSDF = prism::graphics::nanite::GlobalSDF::Get();
         if (globalSDF.IsInitialized() && globalSDF.IsVoxelizationReady()) {
             // Refresh buffer handles (geometry may have been uploaded after init)
-            primal::graphics::nanite::SDFVoxelizationResources fresh;
+            prism::graphics::nanite::SDFVoxelizationResources fresh;
             fresh.vertex_buffer            = gpuDrawPipeline.GetGlobalVertexBuffer();
             fresh.meshlet_buffer           = gpuDrawPipeline.GetGlobalMeshletBuffer();
             fresh.meshlet_vertices_buffer  = gpuDrawPipeline.GetGlobalMeshletVerticesBuffer();
@@ -3432,14 +3432,14 @@ void Engine_Test::RenderMeshletFrame(primal::graphics::rhi::RHICommandBuffer* cm
     if ((renderMode_ == DawnRenderMode::MeshletSSGISSRDDGI ||
          renderMode_ == DawnRenderMode::MeshletDynamicDDGI) &&
         ddgiEnabled_ && ddgiPass_ && ddgiGraph_ &&
-        giGatherPipeline_ != primal::graphics::rhi::handles::INVALID_PIPELINE &&
-        giIndirectTexture_ != primal::graphics::rhi::handles::INVALID_RESOURCE &&
-        prevHdrTexture_    != primal::graphics::rhi::handles::INVALID_RESOURCE &&
+        giGatherPipeline_ != prism::graphics::rhi::handles::INVALID_PIPELINE &&
+        giIndirectTexture_ != prism::graphics::rhi::handles::INVALID_RESOURCE &&
+        prevHdrTexture_    != prism::graphics::rhi::handles::INVALID_RESOURCE &&
         frameIndex_ > 0) {
 
-        namespace rhi = primal::graphics::rhi;
-        namespace rg  = primal::graphics::rendergraph;
-        using namespace primal::graphics::lumen;
+        namespace rhi = prism::graphics::rhi;
+        namespace rg  = prism::graphics::rendergraph;
+        using namespace prism::graphics::lumen;
 
         // 1. Fresh DDGI graph for this frame
         ddgiGraph_->Clear();
@@ -3462,9 +3462,9 @@ void Engine_Test::RenderMeshletFrame(primal::graphics::rhi::RHICommandBuffer* cm
         camData.prev_view_matrix  = camData.view_matrix;
         camData.prev_proj_matrix  = camData.proj_matrix;
         camData.light_direction   = rhi::math::Normalize(currentSunDir_);  // sun→scene direction (same convention as scene_'s dirLight.direction); WGSL negates internally
-        camData.light_color       = primal::math::v3{2.5f, 2.4f, 2.1f};
+        camData.light_color       = prism::math::v3{2.5f, 2.4f, 2.1f};
         camData.frame_index       = frameIndex_;
-        const auto& sdf = primal::graphics::nanite::GlobalSDF::Get();
+        const auto& sdf = prism::graphics::nanite::GlobalSDF::Get();
         const bool giReady = renderMode_ == DawnRenderMode::MeshletDynamicDDGI &&
             sdf.IsInitialized() && sdf.IsVoxelizationReady() &&
             meshletSceneSnapshot_.GetInstanceCount() > 0 &&
@@ -3499,7 +3499,7 @@ void Engine_Test::RenderMeshletFrame(primal::graphics::rhi::RHICommandBuffer* cm
                 auto cmd = context.cmdBuffer;
                 if (!cmd) return;
 
-                auto& gpuDraw = primal::graphics::nanite::GPUDrivenDrawPipeline::Get();
+                auto& gpuDraw = prism::graphics::nanite::GPUDrivenDrawPipeline::Get();
 
                 // Read buffer triple-buffering: pick the slot DDGI just wrote this frame.
                 // Per LumenDDGIPass, irradiance_buffers_[frame_idx % 3] is the freshest.
@@ -3522,19 +3522,19 @@ void Engine_Test::RenderMeshletFrame(primal::graphics::rhi::RHICommandBuffer* cm
 
                 // --- Update GIGather CB (96 bytes packed at offsets 0/64/80) ---
                 struct GIGatherCB {
-                    primal::math::m4x4 inv_view_projection;  // offset 0, 64 bytes
-                    primal::math::v4   probe_origin_spacing; // offset 64, 16 bytes
-                    primal::math::v4   probe_counts;         // offset 80, 16 bytes
+                    prism::math::m4x4 inv_view_projection;  // offset 0, 64 bytes
+                    prism::math::v4   probe_origin_spacing; // offset 64, 16 bytes
+                    prism::math::v4   probe_counts;         // offset 80, 16 bytes
                 };
                 GIGatherCB cbData{};
-                primal::math::m4x4 viewProj = view_.GetProjectionMatrix() * view_.GetViewMatrix();
-                cbData.inv_view_projection = primal::graphics::rhi::math::Inverse(viewProj);
+                prism::math::m4x4 viewProj = view_.GetProjectionMatrix() * view_.GetViewMatrix();
+                cbData.inv_view_projection = prism::graphics::rhi::math::Inverse(viewProj);
                 const auto& volData = ddgiPass_->GetVolumeData();
                 const auto& params  = ddgiPass_->GetParams();
-                cbData.probe_origin_spacing = primal::math::v4{
+                cbData.probe_origin_spacing = prism::math::v4{
                     volData.ProbeOrigin.x, volData.ProbeOrigin.y,
                     volData.ProbeOrigin.z, params.probe_spacing};
-                cbData.probe_counts = primal::math::v4{
+                cbData.probe_counts = prism::math::v4{
                     static_cast<f32>(params.probe_count_x),
                     static_cast<f32>(params.probe_count_y),
                     static_cast<f32>(params.probe_count_z), 0.0f};
@@ -3679,7 +3679,7 @@ void Engine_Test::RenderMeshletFrame(primal::graphics::rhi::RHICommandBuffer* cm
     forwardRenderer_.RenderDawnMeshletDeferredLighting(
         cmd, view_, meshletGBuffer, meshletDepth, hdrTexture_, scene_,
         frameIndex_, width_, height_,
-        applyDDGI ? giIndirectTexture_ : primal::graphics::rhi::handles::INVALID_RESOURCE);
+        applyDDGI ? giIndirectTexture_ : prism::graphics::rhi::handles::INVALID_RESOURCE);
 
     // Blit meshlet velocity (RG16_Float) → velocityTexture_ so downstream TAA
     // sees per-pixel motion vectors. RG16_Float on both sides
@@ -3843,7 +3843,7 @@ void Engine_Test::shutdown() {
         platform::remove_window(window_.get_id());
     }
 
-    primal::jobsystem::JobSystem::Shutdown();
+    prism::jobsystem::JobSystem::Shutdown();
 }
 
 #ifdef __APPLE__

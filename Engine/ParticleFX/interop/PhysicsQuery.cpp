@@ -5,7 +5,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::interop {
+namespace prism::pfx::interop {
 
 namespace {
 
@@ -23,6 +23,6 @@ bool sim_raycast(const math::v3& from, const math::v3& dir, f32 max_dist, raycas
 
 void install_simulation_adapter() { physics_query::install(sim_raycast, nullptr); }
 
-} // namespace primal::pfx::interop
+} // namespace prism::pfx::interop
 
 #endif // !DISABLE_PARTICLE_FX

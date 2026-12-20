@@ -2,7 +2,7 @@
 #include <cstdint>
 #include <cstring>
 
-namespace primal::graphics::workgroup_experiment {
+namespace prism::graphics::workgroup_experiment {
 struct Receipt {
     uint32_t requested=0, actual=0, local_x=0, local_y=0, group_x=0, group_y=0;
     uint32_t width=0, height=0, slot=0;

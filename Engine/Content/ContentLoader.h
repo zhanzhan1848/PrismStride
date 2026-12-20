@@ -2,7 +2,7 @@
 #include "CommonHeaders.h"
 
 #if !defined(SHIPPING)
-namespace primal::content
+namespace prism::content
 {
 	bool load_game();
 	void unload_game();

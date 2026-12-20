@@ -28,7 +28,7 @@
 #include <cstring>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 GPUMaterialRegistry::MaterialData MaterialDataBuilder::ExtractMaterialData(
     graphics::MaterialInstance* instance
@@ -408,7 +408,7 @@ void MaterialDataBuilder::CreatePlaceholderTextures(
         u32 blob_size = (6 * sizeof(u32)) + (2 * sizeof(u32) + slice_pitch);
 
         std::vector<u8> blob(blob_size);
-        primal::utl::blob_stream_writer writer(blob.data(), blob.size());
+        prism::utl::blob_stream_writer writer(blob.data(), blob.size());
 
         writer.write((u32)TARGET_SIZE);  // width
         writer.write((u32)TARGET_SIZE);  // height
@@ -429,10 +429,10 @@ void MaterialDataBuilder::CreatePlaceholderTextures(
         writer.write(reinterpret_cast<const char*>(pixels.data()), slice_pitch);
 
         PRIMAL_LOG_STREAM(Error, "Render") << "[MDB] Calling create_resource for " << name << std::endl;
-        primal::id::id_type id = primal::content::create_resource(blob.data(), primal::content::asset_type::texture);
+        prism::id::id_type id = prism::content::create_resource(blob.data(), prism::content::asset_type::texture);
         PRIMAL_LOG_STREAM(Error, "Render") << "[MDB] create_resource returned: id=" << id << " for " << name << std::endl;
-        if (primal::id::is_valid(id)) {
-            auto handle = primal::content::get_rhi_texture_handle(id);
+        if (prism::id::is_valid(id)) {
+            auto handle = prism::content::get_rhi_texture_handle(id);
             PRIMAL_LOG_STREAM(Error, "Render") << "[MDB] RHI handle=" << handle << " for " << name << std::endl;
             return handle;
         }
@@ -1022,4 +1022,4 @@ rhi::ResourceHandle MaterialDataBuilder::GetTextureSafe(
     return handle;
 }
 
-} // namespace primal::graphics::nanite
+} // namespace prism::graphics::nanite

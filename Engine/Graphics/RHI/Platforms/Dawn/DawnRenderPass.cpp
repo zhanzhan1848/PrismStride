@@ -15,7 +15,7 @@
 
 #if defined(ENABLE_WEBGPU) && ENABLE_WEBGPU
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 DawnRenderPass::DawnRenderPass(DawnDevice& device)
     : device_(device) {}
@@ -36,6 +36,6 @@ void DawnRenderPass::Destroy() {
     // will clean up automatically via their destructors.
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_WEBGPU

@@ -5,17 +5,17 @@
 #include <limits>
 #include <unordered_map>
 
-namespace primal::graphics::ray_geometry {
+namespace prism::graphics::ray_geometry {
 static bool finite(float f) { volatile u32 bits=std::bit_cast<u32>(f); return (bits&0x7f800000u)!=0x7f800000u; }
 std::shared_ptr<const MeshBLAS> BuildMeshBLAS(const rhi::RHIMeshAsset& m) {
     if (!m.num_vertices || !m.num_indices || m.num_indices%3 ||
         (m.index_size!=2 && m.index_size!=4) ||
         m.position_buffer.size()!=u64(m.num_vertices)*12 ||
         m.index_buffer.size()!=u64(m.num_indices)*m.index_size) return {};
-    primal::utl::vector<math::v3> positions; positions.resize(m.num_vertices);
+    prism::utl::vector<math::v3> positions; positions.resize(m.num_vertices);
     for(u32 i=0;i<m.num_vertices;++i) { float xyz[3]; std::memcpy(xyz,m.position_buffer.data()+u64(i)*12,12); positions[i]={xyz[0],xyz[1],xyz[2]}; }
     for (const auto& p:positions) if (!finite(p.x)||!finite(p.y)||!finite(p.z)) return {};
-    primal::utl::vector<u32> indices; indices.resize(m.num_indices);
+    prism::utl::vector<u32> indices; indices.resize(m.num_indices);
     for (u32 i=0;i<m.num_indices;++i) {
         u32 v=0; std::memcpy(&v,m.index_buffer.data()+u64(i)*m.index_size,m.index_size);
         if (v>=m.num_vertices) return {}; indices[i]=v;

@@ -7,7 +7,7 @@
 #include <vector>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 using namespace rhi;
 
@@ -384,4 +384,4 @@ void LineBatchRenderer::ensure_buffer(u32 required_vertices) {
     buffer_capacity_ = required_vertices;
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

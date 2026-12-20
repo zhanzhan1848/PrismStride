@@ -11,7 +11,7 @@
 #include "Camera.h"
 #include "SoftBody.h"
 
-namespace primal::game_entity {
+namespace prism::game_entity {
 
 	namespace {
 

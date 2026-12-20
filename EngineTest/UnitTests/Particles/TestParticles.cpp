@@ -1,6 +1,6 @@
 #include "ParticleTests.h"
 
 int main() {
-    primal::particles::test::run_all_tests();
+    prism::particles::test::run_all_tests();
     return 0;
 }

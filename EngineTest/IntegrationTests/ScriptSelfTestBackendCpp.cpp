@@ -52,11 +52,11 @@ void self_test_invoke_reflect(property_visitor_c visitor);
 namespace {
 
 // Helper: create a minimal entity (same pattern as TestScriptExternal).
-static primal::game_entity::entity make_test_entity() {
-    primal::transform::init_info tinfo{};
-    primal::game_entity::entity_info info{};
+static prism::game_entity::entity make_test_entity() {
+    prism::transform::init_info tinfo{};
+    prism::game_entity::entity_info info{};
     info.transform = &tinfo;
-    return primal::game_entity::create(info);
+    return prism::game_entity::create(info);
 }
 
 // ---------------------------------------------------------------------------
@@ -68,9 +68,9 @@ static primal::game_entity::entity make_test_entity() {
 // ---------------------------------------------------------------------------
 TestResult test_c_abi_full_lifecycle() {
     self_test_reset_counters();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = 0;
     u64 script_handle = 0;
@@ -78,13 +78,13 @@ TestResult test_c_abi_full_lifecycle() {
 
     if (!ok) {
         std::fprintf(stderr, "self_test_register_and_create failed\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
     // script_handle must not be the invalid sentinel
     if (script_handle == u64_invalid_id) {
         std::fprintf(stderr, "script_handle is invalid_id\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
@@ -92,12 +92,12 @@ TestResult test_c_abi_full_lifecycle() {
     if (self_test_get_begin_play_count() != 1) {
         std::fprintf(stderr, "begin_play_count=%d (expected 1)\n",
                      self_test_get_begin_play_count());
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     // Run one frame: update, fixed_update, late_update should each fire once.
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
     if (self_test_get_update_count() != 1 ||
         self_test_get_fixed_update_count() != 1 ||
         self_test_get_late_update_count() != 1) {
@@ -106,12 +106,12 @@ TestResult test_c_abi_full_lifecycle() {
                      self_test_get_update_count(),
                      self_test_get_fixed_update_count(),
                      self_test_get_late_update_count());
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     // Second frame_tick: each counter should be 2.
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
     if (self_test_get_update_count() != 2 ||
         self_test_get_fixed_update_count() != 2 ||
         self_test_get_late_update_count() != 2) {
@@ -120,20 +120,20 @@ TestResult test_c_abi_full_lifecycle() {
                      self_test_get_update_count(),
                      self_test_get_fixed_update_count(),
                      self_test_get_late_update_count());
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     // destroy: remove_for_entity triggers the destroy callback.
-    primal::script::remove_for_entity(entity.get_id());
+    prism::script::remove_for_entity(entity.get_id());
     if (self_test_get_destroy_count() != 1) {
         std::fprintf(stderr, "destroy_count=%d (expected 1)\n",
                      self_test_get_destroy_count());
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
-    primal::script::shutdown();
+    prism::script::shutdown();
     return TestResult::Passed;
 }
 
@@ -147,25 +147,25 @@ TestResult test_c_abi_full_lifecycle() {
 // ---------------------------------------------------------------------------
 TestResult test_c_abi_reflect_declares_properties() {
     self_test_reset_counters();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::script::property_collector collector;
+    prism::script::property_collector collector;
     property_visitor_c visitor;
     visitor.state = &collector;
     visitor.property = [](void* st, const char* name, int type, u32 offset) {
-        auto* pc = static_cast<primal::script::property_collector*>(st);
-        pc->property(name, (primal::script::property_type)type, offset);
+        auto* pc = static_cast<prism::script::property_collector*>(st);
+        pc->property(name, (prism::script::property_type)type, offset);
     };
     visitor.property_enum = [](void* st, const char* name, u32 offset,
                                 u32 count, const char** names) {
-        auto* pc = static_cast<primal::script::property_collector*>(st);
+        auto* pc = static_cast<prism::script::property_collector*>(st);
         pc->property_enum(name, offset, count, names);
     };
     visitor.property_with_accessor = [](void* st, const char* name, int type,
                                          void(*g)(void*, void*),
                                          void(*s)(void*, const void*)) {
-        auto* pc = static_cast<primal::script::property_collector*>(st);
-        pc->property_with_accessor(name, (primal::script::property_type)type, g, s);
+        auto* pc = static_cast<prism::script::property_collector*>(st);
+        pc->property_with_accessor(name, (prism::script::property_type)type, g, s);
     };
 
     // Drive the C reflect callback.
@@ -174,40 +174,40 @@ TestResult test_c_abi_reflect_declares_properties() {
     if (self_test_get_reflect_count() != 1) {
         std::fprintf(stderr, "reflect_count=%d (expected 1)\n",
                      self_test_get_reflect_count());
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     const auto& descs = collector.descriptors();
     if (descs.size() != 2) {
         std::fprintf(stderr, "descriptors.size()=%zu (expected 2)\n", descs.size());
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     // First descriptor: "speed" float32 at offset 0.
     if (std::string(descs[0].name) != "speed" ||
-        descs[0].type != primal::script::property_type::float32 ||
+        descs[0].type != prism::script::property_type::float32 ||
         descs[0].offset != 0) {
         std::fprintf(stderr,
                      "descs[0] mismatch: name=%s type=%d offset=%u\n",
                      descs[0].name, (int)descs[0].type, descs[0].offset);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     // Second descriptor: "count" int32 at offset 4.
     if (std::string(descs[1].name) != "count" ||
-        descs[1].type != primal::script::property_type::int32 ||
+        descs[1].type != prism::script::property_type::int32 ||
         descs[1].offset != 4) {
         std::fprintf(stderr,
                      "descs[1] mismatch: name=%s type=%d offset=%u\n",
                      descs[1].name, (int)descs[1].type, descs[1].offset);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
-    primal::script::shutdown();
+    prism::script::shutdown();
     return TestResult::Passed;
 }
 
@@ -220,17 +220,17 @@ TestResult test_c_abi_reflect_declares_properties() {
 // ---------------------------------------------------------------------------
 TestResult test_c_abi_user_data_propagation() {
     self_test_reset_counters();
-    primal::script::initialize();
+    prism::script::initialize();
 
     void* expected_marker = self_test_get_marker_address();
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
     u64 type_id = 0;
     u64 script_handle = 0;
     int ok = self_test_register_and_create((u64)entity.get_id(), &type_id, &script_handle);
     if (!ok) {
         std::fprintf(stderr, "self_test_register_and_create failed\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
@@ -238,29 +238,29 @@ TestResult test_c_abi_user_data_propagation() {
     if (self_test_get_last_user_data() != expected_marker) {
         std::fprintf(stderr, "after begin_play: last_user_data=%p expected=%p\n",
                      self_test_get_last_user_data(), expected_marker);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     // update must also see the same user_data.
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
     if (self_test_get_last_user_data() != expected_marker) {
         std::fprintf(stderr, "after update: last_user_data=%p expected=%p\n",
                      self_test_get_last_user_data(), expected_marker);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     // destroy must also see the same user_data.
-    primal::script::remove_for_entity(entity.get_id());
+    prism::script::remove_for_entity(entity.get_id());
     if (self_test_get_last_user_data() != expected_marker) {
         std::fprintf(stderr, "after destroy: last_user_data=%p expected=%p\n",
                      self_test_get_last_user_data(), expected_marker);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
-    primal::script::shutdown();
+    prism::script::shutdown();
     return TestResult::Passed;
 }
 

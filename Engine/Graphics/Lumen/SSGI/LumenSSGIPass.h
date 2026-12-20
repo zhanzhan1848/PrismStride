@@ -4,15 +4,15 @@
 #include "Graphics/RHI/Core/RHITypes.h"
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
     class RHIDeviceBase;
 }
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
     class RenderGraph;
 }
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 /// SSGI quality / performance tuning parameters.
 struct SSGIParams {
@@ -155,4 +155,4 @@ private:
     rhi::ResourceHandle filter_texture_{ rhi::handles::INVALID_RESOURCE };      // Full-res RGBA16F
 };
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

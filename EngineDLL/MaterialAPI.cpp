@@ -7,7 +7,7 @@
 #include "../Engine/Components/ComponentTraits.h"
 #include "../Engine/Graphics/Material/ShaderTechnique.h"
 
-using namespace primal;
+using namespace prism;
 
 namespace {
 

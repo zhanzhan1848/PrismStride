@@ -69,7 +69,7 @@ struct MurmurHash3Benchmark {
         u32 hashResult = 0;
         static constexpr u32 HASH_SEED = 42;
         
-        primal::utl::MurmurHash3_x86_32(&key, sizeof(BenchmarkRenderItemKey), HASH_SEED, &hashResult);
+        prism::utl::MurmurHash3_x86_32(&key, sizeof(BenchmarkRenderItemKey), HASH_SEED, &hashResult);
         
         return static_cast<size_t>(hashResult);
     }

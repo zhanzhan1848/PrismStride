@@ -19,7 +19,7 @@
 #include "RHIMpscQueue.h"
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // Helper function to get current time in milliseconds
 u64 GetCurrentTimeMs() {
@@ -1009,4 +1009,4 @@ void RHIMultiThreadedCommandGenerator::CleanupExpiredResources() {
     }
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

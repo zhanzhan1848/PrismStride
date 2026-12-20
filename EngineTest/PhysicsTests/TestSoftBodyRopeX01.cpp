@@ -5,8 +5,8 @@
 #include <cstdio>
 #include <vector>
 
-using namespace primal;
-using namespace primal::simulation;
+using namespace prism;
+using namespace prism::simulation;
 
 static int g_fails = 0;
 

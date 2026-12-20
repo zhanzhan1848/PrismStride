@@ -21,7 +21,7 @@ extern "C" {
 #include "lualib.h"
 }
 
-namespace primal::lua_backend {
+namespace prism::lua_backend {
 
 // === Adapter callbacks (forward decls; definitions below) ===
 static void my_begin_play(void* user_data);
@@ -77,7 +77,7 @@ void LuaBackend::shutdown() {
     // Phase 2b.9: shut down ScriptFilesystem BEFORE closing lua_State*s.
     // Pending async callbacks hold luaL_ref integers; if L is closed first,
     // the refs dangle and the worker thread can corrupt heap.
-    primal::script::filesystem().shutdown();
+    prism::script::filesystem().shutdown();
 
     // Phase 2b.2: clear bus state. Any remaining subscriptions are leaks
     // (my_destroy should have cleaned them; this is a safety net for tests
@@ -202,7 +202,7 @@ u64 LuaBackend::register_type(const char* type_name, const char* lua_file_path) 
     raw_type->type_id = type_id;
 
     // Phase 2b.8: register this type with ScriptState so state.types.<T>.* works.
-    primal::script::state().register_type(type_id, type_name);
+    prism::script::state().register_type(type_id, type_name);
 
     return type_id;
 }
@@ -474,7 +474,7 @@ static void lua_post_trampoline(LuaPostCapture* cap) {
 // cleanup MUST still run to avoid leaking the luaL_ref.
 static void release_sub_record(LuaSubRecord* rec) {
     if (!rec) return;
-    if (primal::script::is_initialized()) {
+    if (prism::script::is_initialized()) {
         script_event_unsubscribe(rec->sub_id);
     }
     if (rec->lua_state) {
@@ -619,7 +619,7 @@ static int lua_post(lua_State* L) {
     luaL_argcheck(L, lua_isfunction(L, 1), 1, "expected function");
     int ref = luaL_ref(L, LUA_REGISTRYINDEX);  // pops fn
     auto* cap = new LuaPostCapture{L, ref};
-    primal::script::post_to_main_thread([cap]() { lua_post_trampoline(cap); });
+    prism::script::post_to_main_thread([cap]() { lua_post_trampoline(cap); });
     return 0;
 }
 
@@ -638,7 +638,7 @@ static int lua_post_delayed(lua_State* L) {
     int ref = luaL_ref(L, LUA_REGISTRYINDEX);
     lua_pop(L, 1);
     auto* cap = new LuaPostCapture{L, ref};
-    primal::script::post_to_main_thread_delayed(seconds, [cap]() { lua_post_trampoline(cap); });
+    prism::script::post_to_main_thread_delayed(seconds, [cap]() { lua_post_trampoline(cap); });
     return 0;
 }
 
@@ -657,7 +657,7 @@ static int lua_post_delayed_wall(lua_State* L) {
     int ref = luaL_ref(L, LUA_REGISTRYINDEX);
     lua_pop(L, 1);
     auto* cap = new LuaPostCapture{L, ref};
-    primal::script::post_to_main_thread_delayed_wall(seconds, [cap]() { lua_post_trampoline(cap); });
+    prism::script::post_to_main_thread_delayed_wall(seconds, [cap]() { lua_post_trampoline(cap); });
     return 0;
 }
 
@@ -682,8 +682,8 @@ struct StateProxy {
 
 static const char* kStateProxyMetatableName = "PrimalStateProxy";
 
-static void state_push_value(lua_State* L, const primal::script::StateValue& v) {
-    using namespace primal::script;
+static void state_push_value(lua_State* L, const prism::script::StateValue& v) {
+    using namespace prism::script;
     switch (v.tag) {
         case StateValue::Tag::Nil:    lua_pushnil(L); break;
         case StateValue::Tag::Bool:   lua_pushboolean(L, v.b ? 1 : 0); break;
@@ -701,9 +701,9 @@ static void state_push_value(lua_State* L, const primal::script::StateValue& v) 
     }
 }
 
-static primal::script::StateValue state_to_value(lua_State* L, int idx, int depth,
+static prism::script::StateValue state_to_value(lua_State* L, int idx, int depth,
                                                   std::vector<const void*>& visited) {
-    using namespace primal::script;
+    using namespace prism::script;
     // depth here is table-nesting depth within a single value (table-in-table),
     // unrelated to StateProxy::MAX_DEPTH which limits proxy path segment traversal.
     if (depth > 32) throw std::runtime_error("state table exceeds max depth (32)");
@@ -742,7 +742,7 @@ static primal::script::StateValue state_to_value(lua_State* L, int idx, int dept
     }
 }
 
-static primal::script::StateValue state_to_value_top(lua_State* L) {
+static prism::script::StateValue state_to_value_top(lua_State* L) {
     std::vector<const void*> visited;
     return state_to_value(L, -1, 0, visited);
 }
@@ -802,11 +802,11 @@ static int state_proxy_index(lua_State* L) {
     std::vector<std::string> path(p->segs.begin(), p->segs.begin() + p->depth);
     path.push_back(seg);
 
-    primal::script::StateValue v;
-    try { v = primal::script::state().get(path); }
+    prism::script::StateValue v;
+    try { v = prism::script::state().get(path); }
     catch (const std::exception& e) { return luaL_error(L, "%s", e.what()); }
 
-    if (v.tag == primal::script::StateValue::Tag::Table ||
+    if (v.tag == prism::script::StateValue::Tag::Table ||
         is_root_namespace || is_bucket_level) {
         void* ud = lua_newuserdata(L, sizeof(StateProxy));
         auto* child = new (ud) StateProxy{};
@@ -840,11 +840,11 @@ static int state_proxy_newindex(lua_State* L) {
     std::vector<std::string> path(p->segs.begin(), p->segs.begin() + p->depth);
     path.push_back(seg);
 
-    primal::script::StateValue v;
+    prism::script::StateValue v;
     try { v = state_to_value_top(L); }
     catch (const std::exception& e) { return luaL_error(L, "%s", e.what()); }
 
-    try { primal::script::state().set(path, v, current_writer_entity_id_); }
+    try { prism::script::state().set(path, v, current_writer_entity_id_); }
     catch (const std::exception& e) { return luaL_error(L, "%s", e.what()); }
 
     return 0;
@@ -876,7 +876,7 @@ static int l_file_read(lua_State* L) {
     const char* vpath = luaL_checkstring(L, 1);
     size_t max_bytes = static_cast<size_t>(luaL_optinteger(L, 2, kLuaDefaultMaxBytes));
     if (max_bytes > kLuaAbsoluteMaxBytes) max_bytes = kLuaAbsoluteMaxBytes;
-    auto result = primal::script::filesystem().read(vpath, max_bytes);
+    auto result = prism::script::filesystem().read(vpath, max_bytes);
     if (result) {
         lua_pushlstring(L, result->data(), result->size());
     } else {
@@ -889,7 +889,7 @@ static int l_file_write(lua_State* L) {
     const char* vpath = luaL_checkstring(L, 1);
     size_t len = 0;
     const char* data = luaL_checklstring(L, 2, &len);
-    bool ok = primal::script::filesystem().write(vpath, std::string_view(data, len));
+    bool ok = prism::script::filesystem().write(vpath, std::string_view(data, len));
     lua_pushboolean(L, ok ? 1 : 0);
     return 1;
 }
@@ -898,21 +898,21 @@ static int l_file_append(lua_State* L) {
     const char* vpath = luaL_checkstring(L, 1);
     size_t len = 0;
     const char* data = luaL_checklstring(L, 2, &len);
-    bool ok = primal::script::filesystem().append(vpath, std::string_view(data, len));
+    bool ok = prism::script::filesystem().append(vpath, std::string_view(data, len));
     lua_pushboolean(L, ok ? 1 : 0);
     return 1;
 }
 
 static int l_file_exists(lua_State* L) {
     const char* vpath = luaL_checkstring(L, 1);
-    bool ok = primal::script::filesystem().exists(vpath);
+    bool ok = prism::script::filesystem().exists(vpath);
     lua_pushboolean(L, ok ? 1 : 0);
     return 1;
 }
 
 static int l_file_size(lua_State* L) {
     const char* vpath = luaL_checkstring(L, 1);
-    auto result = primal::script::filesystem().size(vpath);
+    auto result = prism::script::filesystem().size(vpath);
     if (result) {
         lua_pushinteger(L, static_cast<lua_Integer>(*result));
     } else {
@@ -923,11 +923,11 @@ static int l_file_size(lua_State* L) {
 
 static int l_file_list(lua_State* L) {
     const char* vpath = luaL_checkstring(L, 1);
-    auto entries = primal::script::filesystem().list(vpath);
+    auto entries = prism::script::filesystem().list(vpath);
     if (entries.empty()) {
         // Could be illegal path OR empty directory — return nil for illegal,
         // empty table for empty dir. Use resolve() to distinguish.
-        auto resolved = primal::script::filesystem().resolve(vpath);
+        auto resolved = prism::script::filesystem().resolve(vpath);
         if (!resolved) {
             lua_pushnil(L);
             return 1;
@@ -945,7 +945,7 @@ static int l_file_list(lua_State* L) {
 
 static int l_file_remove(lua_State* L) {
     const char* vpath = luaL_checkstring(L, 1);
-    bool ok = primal::script::filesystem().remove(vpath);
+    bool ok = prism::script::filesystem().remove(vpath);
     lua_pushboolean(L, ok ? 1 : 0);
     return 1;
 }
@@ -960,7 +960,7 @@ static int l_file_read_async(lua_State* L) {
     // luaL_ref pops the function; integer ref is safe to pass across threads.
     int ref = luaL_ref(L, LUA_REGISTRYINDEX);
 
-    primal::script::filesystem().read_async(vpath, max_bytes,
+    prism::script::filesystem().read_async(vpath, max_bytes,
         [L, ref](bool ok, std::string content) {
             // Runs on main thread (post_to_main_thread contract).
             lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
@@ -1004,7 +1004,7 @@ static void register_file_table(lua_State* L) {
 // Separate from state.engine (which exposes read-only value getters). This
 // table exposes function helpers: is_main_thread(), current_thread_id().
 static int l_engine_is_main_thread(lua_State* L) {
-    lua_pushboolean(L, primal::script::is_main_thread() ? 1 : 0);
+    lua_pushboolean(L, prism::script::is_main_thread() ? 1 : 0);
     return 1;
 }
 
@@ -1228,7 +1228,7 @@ static void my_destroy(void* user_data) {
     }
 
     // Phase 2b.8: Clear this entity's per-entity state from ScriptState.
-    primal::script::state().clear_entity(inst->entity_id);
+    prism::script::state().clear_entity(inst->entity_id);
 
     backend.current_instance_ = prev;
 
@@ -1437,4 +1437,4 @@ static void my_reflect(void* user_data, property_visitor_c visitor) {
     lua_pop(L, 2);  // visitor + instance
 }
 
-} // namespace primal::lua_backend
+} // namespace prism::lua_backend

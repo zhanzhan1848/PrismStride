@@ -16,7 +16,7 @@
 #include "RenderPipeline/RenderPasses/Debug/GeometryDebugPass.h"
 #include <unordered_map>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 class RenderScene;
 class RenderView;
@@ -239,8 +239,8 @@ private:
     // bindings 5 (cascade 0) and 14 (cascade 1) of DeferredLighting_Meshlet.
     rhi::ResourceHandle dawnMeshletShadowMap0_{rhi::handles::INVALID_RESOURCE};
     rhi::ResourceHandle dawnMeshletShadowMap1_{rhi::handles::INVALID_RESOURCE};
-    primal::math::m4x4 dawnShadowLightVP_{};
-    primal::math::m4x4 dawnCascadeVPs_[4]{};
+    prism::math::m4x4 dawnShadowLightVP_{};
+    prism::math::m4x4 dawnCascadeVPs_[4]{};
     float dawnCascadeSplits_[4]{};
 
     // Dawn IBL resources — bindings 15-18 in Group 0
@@ -268,8 +268,8 @@ private:
     rhi::ResourceHandle dawnDummy1x1Tex_{rhi::handles::INVALID_RESOURCE};
 
     // Phase 2: previous-frame state for velocity MRT
-    primal::math::m4x4 prevViewProjection_{};
-    std::unordered_map<id::id_type, primal::math::m4x4> prevWorldMap_;
+    prism::math::m4x4 prevViewProjection_{};
+    std::unordered_map<id::id_type, prism::math::m4x4> prevWorldMap_;
 
     // Dawn shadow pipeline (owned by ForwardRenderer)
     rhi::DescriptorSetLayoutHandle dawnShadowDSL_{rhi::handles::INVALID_RESOURCE};
@@ -350,8 +350,8 @@ public:
     }
 
     void SetDawnShadowResources(rhi::ResourceHandle depthTex, rhi::SamplerHandle sampler);
-    void SetDawnShadowLightVP(const primal::math::m4x4& vp) { dawnShadowLightVP_ = vp; }
-    void SetDawnCascadeVPs(const primal::math::m4x4 vps[4], const float splits[4]) {
+    void SetDawnShadowLightVP(const prism::math::m4x4& vp) { dawnShadowLightVP_ = vp; }
+    void SetDawnCascadeVPs(const prism::math::m4x4 vps[4], const float splits[4]) {
         memcpy(dawnCascadeVPs_, vps, sizeof(dawnCascadeVPs_));
         memcpy(dawnCascadeSplits_, splits, sizeof(dawnCascadeSplits_));
     }
@@ -393,4 +393,4 @@ public:
     rhi::DescriptorSetLayoutHandle GetPerObjectDescriptorSetLayout() const { return perObjectDescriptorSetLayout_; }
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

@@ -6,7 +6,7 @@
 
 #include "../../Core/RHIResource.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class DawnDevice;
 
@@ -76,6 +76,6 @@ private:
     u64 dirtySize_ = 0;           ///< Actual bytes written, for partial flush
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_WEBGPU

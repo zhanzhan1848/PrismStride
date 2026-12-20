@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 // ============================================================================
 // WRCFitGrid — [WRC] 场景贴合探针网格推导（A5 placement 自动化）。
@@ -63,4 +63,4 @@ inline WRCFitGrid WRCFitGridFromBounds(math::v3 bounds_min, math::v3 bounds_max,
     return g;
 }
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

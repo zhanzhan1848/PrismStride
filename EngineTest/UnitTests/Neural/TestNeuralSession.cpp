@@ -9,7 +9,7 @@
 #include <limits>
 #include <tuple>
 
-using namespace primal::neural;
+using namespace prism::neural;
 
 namespace {
 

@@ -3,12 +3,12 @@
 #include "DawnSponzaGeometry.h"
 #include "DawnSponzaTAA.h"
 #include "DawnSponzaGBufferFormats.h"
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 // Borrows one complete immutable geometry source and the current raster GBuffer.
 // Owns paired trace/resolve slots; submit in order on one queue. Save after wait.
 class EnvironmentVisibility {
 public:
- struct alignas(16) Params{primal::math::m4x4 inverseVP;float camera[4]{};u32 dimensions[4]{},policy[4]{};float parameters[4]{.002f,.02f,.95f,.05f};u32 target[4]{0,0,1,0};primal::math::m4x4 previousVP;};static_assert(sizeof(Params)==208);
+ struct alignas(16) Params{prism::math::m4x4 inverseVP;float camera[4]{};u32 dimensions[4]{},policy[4]{};float parameters[4]{.002f,.02f,.95f,.05f};u32 target[4]{0,0,1,0};prism::math::m4x4 previousVP;};static_assert(sizeof(Params)==208);
  struct Inputs{MeasuredGeometry::SceneView scene;ResourceHandle depth=handles::INVALID_RESOURCE,normal=handles::INVALID_RESOURCE,orm=handles::INVALID_RESOURCE;u32 width=0,height=0,targetWidth=0,targetHeight=0;};
  EnvironmentVisibility()=default;EnvironmentVisibility(const EnvironmentVisibility&)=delete;EnvironmentVisibility& operator=(const EnvironmentVisibility&)=delete;~EnvironmentVisibility(){Shutdown();}
  static std::string Source(){std::ifstream f("Engine/Graphics/Dawn/shaders/Lumen/EnvironmentVisibility.wgsl");return {(std::istreambuf_iterator<char>(f)),{}};}
@@ -26,9 +26,9 @@ public:
  }
  bool Record(DawnCommandBuffer& cmd,u32 frame,Params p,const TemporalAA::Raster& raster,const MeasuredGeometry::SceneView& scene){
   if(!ready_||frame!=nextFrame_||!raster.uploaded||raster.frame!=frame||raster.depth!=in_.depth||raster.width!=in_.width||raster.height!=in_.height||!scene.digest||scene.digest!=in_.scene.digest||scene.buffers!=in_.scene.buffers||scene.counts!=in_.scene.counts||!std::isfinite(raster.jitter.x)||!std::isfinite(raster.jitter.y))return false;
-  for(u32 c=0;c<4;++c)for(u32 r=0;r<4;++r)if(!std::isfinite(primal::math::elem(raster.baseVP,c,r)))return false;
+  for(u32 c=0;c<4;++c)for(u32 r=0;r<4;++r)if(!std::isfinite(prism::math::elem(raster.baseVP,c,r)))return false;
   p.inverseVP=graphics::rhi::math::Inverse(raster.baseVP);p.previousVP=frame?previousVP_:raster.baseVP;
-  for(u32 c=0;c<4;++c)for(u32 r=0;r<4;++r)if(!std::isfinite(primal::math::elem(p.inverseVP,c,r)))return false;
+  for(u32 c=0;c<4;++c)for(u32 r=0;r<4;++r)if(!std::isfinite(prism::math::elem(p.inverseVP,c,r)))return false;
   for(float v:p.camera)if(!std::isfinite(v))return false;for(float v:p.parameters)if(!std::isfinite(v))return false;
   p.camera[3]=raster.jitter.x;p.policy[2]=std::bit_cast<u32>(raster.jitter.y);p.policy[3]=frame;
   p.dimensions[0]=in_.width;p.dimensions[1]=in_.height;p.dimensions[2]=(in_.targetWidth+1)/2;p.dimensions[3]=(in_.targetHeight+1)/2;p.target[0]=in_.targetWidth;p.target[1]=in_.targetHeight;
@@ -56,6 +56,6 @@ public:
  void Shutdown(){if(!device_)return;for(auto& s:slots_){for(auto h:s.sets)if(h!=handles::INVALID_DESCRIPTOR_SET)device_->DestroyDescriptorSet(h);for(auto h:s.output)if(h!=handles::INVALID_RESOURCE)device_->DestroyTexture(h);if(s.params!=handles::INVALID_RESOURCE)device_->DestroyBuffer(s.params);s=Slot{};}for(u32 i=0;i<2;++i){if(pipelines_[i]!=handles::INVALID_PIPELINE)device_->DestroyPipeline(pipelines_[i]);if(shaders_[i]!=handles::INVALID_SHADER)device_->DestroyShader(shaders_[i]);}if(pipelineLayout_!=handles::INVALID_PIPELINE_LAYOUT)device_->DestroyPipelineLayout(pipelineLayout_);if(layout_!=handles::INVALID_DESCRIPTOR_SET_LAYOUT)device_->DestroyDescriptorSetLayout(layout_);if(readback_!=handles::INVALID_RESOURCE)device_->DestroyBuffer(readback_);device_=nullptr;ready_=false;nextFrame_=0;layout_=handles::INVALID_DESCRIPTOR_SET_LAYOUT;pipelineLayout_=handles::INVALID_PIPELINE_LAYOUT;shaders_.fill(handles::INVALID_SHADER);pipelines_.fill(handles::INVALID_PIPELINE);readback_=handles::INVALID_RESOURCE;}
 private:
  struct Slot{ResourceHandle params=handles::INVALID_RESOURCE,history=handles::INVALID_RESOURCE;std::array<ResourceHandle,2> output{handles::INVALID_RESOURCE,handles::INVALID_RESOURCE};std::array<DescriptorSetHandle,2> sets{handles::INVALID_DESCRIPTOR_SET,handles::INVALID_DESCRIPTOR_SET};u32 frame=~0u;Params cpu{};};
- DawnDevice* device_=nullptr;Inputs in_{};bool ready_=false;u32 nextFrame_=0,captured_=~0u;std::array<Slot,3> slots_{};primal::math::m4x4 previousVP_;Params capturedParams_{};DataFormat formats_[6]{};u32 bpp_[6]{};u32 widths_[6]{},heights_[6]{},pitch_[6]{};u64 offset_[6]{};ResourceHandle readback_=handles::INVALID_RESOURCE;DescriptorSetLayoutHandle layout_=handles::INVALID_DESCRIPTOR_SET_LAYOUT;PipelineLayoutHandle pipelineLayout_=handles::INVALID_PIPELINE_LAYOUT;std::array<ShaderHandle,2> shaders_{handles::INVALID_SHADER,handles::INVALID_SHADER};std::array<PipelineHandle,2> pipelines_{handles::INVALID_PIPELINE,handles::INVALID_PIPELINE};
+ DawnDevice* device_=nullptr;Inputs in_{};bool ready_=false;u32 nextFrame_=0,captured_=~0u;std::array<Slot,3> slots_{};prism::math::m4x4 previousVP_;Params capturedParams_{};DataFormat formats_[6]{};u32 bpp_[6]{};u32 widths_[6]{},heights_[6]{},pitch_[6]{};u64 offset_[6]{};ResourceHandle readback_=handles::INVALID_RESOURCE;DescriptorSetLayoutHandle layout_=handles::INVALID_DESCRIPTOR_SET_LAYOUT;PipelineLayoutHandle pipelineLayout_=handles::INVALID_PIPELINE_LAYOUT;std::array<ShaderHandle,2> shaders_{handles::INVALID_SHADER,handles::INVALID_SHADER};std::array<PipelineHandle,2> pipelines_{handles::INVALID_PIPELINE,handles::INVALID_PIPELINE};
 };
 }

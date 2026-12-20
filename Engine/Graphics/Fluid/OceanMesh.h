@@ -6,10 +6,10 @@
 #include <optional>
 #include <vector>
 
-namespace primal::graphics::rhi { class RHICommandBuffer; }
-namespace primal::graphics { class RenderScene; }
+namespace prism::graphics::rhi { class RHICommandBuffer; }
+namespace prism::graphics { class RenderScene; }
 
-namespace primal::graphics::fluid {
+namespace prism::graphics::fluid {
 
 struct OceanGridDesc {
     float minX{-100.0f};
@@ -21,8 +21,8 @@ struct OceanGridDesc {
     float flowX{0.0f};
     float flowZ{0.0f};
     u32 resolution{128}; // cells per side; 2..256
-    std::vector<::primal::fluid::OceanWave> waves;
-    std::optional<::primal::fluid::OceanFlowMap> flowMap;
+    std::vector<::prism::fluid::OceanWave> waves;
+    std::optional<::prism::fluid::OceanFlowMap> flowMap;
 };
 
 struct OceanGridVertex {
@@ -55,7 +55,7 @@ public:
                     const OceanGridDesc& desc);
     bool PublishFrame(rhi::RHIDeviceBase* device, RenderScene* scene,
                       rhi::RHICommandBuffer* command, u32 frameIndex,
-                      double seconds, std::span<const ::primal::fluid::OceanSample> samples = {});
+                      double seconds, std::span<const ::prism::fluid::OceanSample> samples = {});
     // Must be called after the GPU has completed use of all three slots.
     void Shutdown(rhi::RHIDeviceBase* device, RenderScene* scene);
 
@@ -80,4 +80,4 @@ private:
     bool initialized_{false};
 };
 
-} // namespace primal::graphics::fluid
+} // namespace prism::graphics::fluid

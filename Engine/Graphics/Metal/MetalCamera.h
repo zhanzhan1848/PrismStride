@@ -2,7 +2,7 @@
 
 #include "Graphics/Renderer.h"
 
-namespace primal::graphics::metal::camera
+namespace prism::graphics::metal::camera
 {
     // Destroy every live platform camera before the Metal backend and its
     // process-lifetime free-list are torn down.

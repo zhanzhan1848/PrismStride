@@ -5,7 +5,7 @@
 
 #include "MetalCommonHeaders.h"
 
-namespace primal::graphics::metal
+namespace prism::graphics::metal
 {
     struct metal_buffer_init_info
     {

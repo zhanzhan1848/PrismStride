@@ -1,7 +1,7 @@
 #include "MetalDevice.h"
 #include "MetalDescriptorSetLayout.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 MetalDescriptorSetLayout::MetalDescriptorSetLayout(MetalDevice& device, const DescriptorSetLayoutDesc& desc)
     : RHIDescriptorSetLayout(device, desc) {

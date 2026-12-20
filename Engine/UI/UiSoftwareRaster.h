@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace primal::ui
+namespace prism::ui
 {
     class UiFontAtlas;
     class UiImageStore;

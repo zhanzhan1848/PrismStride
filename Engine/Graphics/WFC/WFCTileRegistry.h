@@ -6,7 +6,7 @@
 #include <bit>
 #include <vector>
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 class WFCTileRegistry {
 public:
@@ -78,4 +78,4 @@ inline u32 CountrZeroU64(u64 v)
 #endif
 }
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

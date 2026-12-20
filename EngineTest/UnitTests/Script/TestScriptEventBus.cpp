@@ -45,21 +45,21 @@ struct OtherEvent {
 // Test 1: subscribe + emit + drain → handler 收到 payload
 // ----------------------------------------------------------------------------
 TestResult test_subscribe_emit_basic() {
-    primal::script::initialize();
-    auto& bus = primal::script::script_event_bus::instance();
+    prism::script::initialize();
+    auto& bus = prism::script::script_event_bus::instance();
     bus.reset();
 
     auto received = std::make_shared<int>(0);
     auto sub_id = bus.subscribe<TestEvent>(nullptr,
-        [received](primal::script::entity_script*, const TestEvent& e) {
+        [received](prism::script::entity_script*, const TestEvent& e) {
             *received = e.value;
         });
 
     bus.emit<TestEvent>({42});
-    primal::script::drain_events();
+    prism::script::drain_events();
 
     bus.unsubscribe(sub_id);
-    primal::script::shutdown();
+    prism::script::shutdown();
 
     return *received == 42 ? TestResult::Passed : TestResult::Failed;
 }
@@ -68,23 +68,23 @@ TestResult test_subscribe_emit_basic() {
 // Test 2: FIFO order — 3 events emitted in order arrive in order
 // ----------------------------------------------------------------------------
 TestResult test_fifo_order_preserved() {
-    primal::script::initialize();
-    auto& bus = primal::script::script_event_bus::instance();
+    prism::script::initialize();
+    auto& bus = prism::script::script_event_bus::instance();
     bus.reset();
 
     auto received_order = std::make_shared<std::vector<int>>();
     auto sub_id = bus.subscribe<TestEvent>(nullptr,
-        [received_order](primal::script::entity_script*, const TestEvent& e) {
+        [received_order](prism::script::entity_script*, const TestEvent& e) {
             received_order->push_back(e.value);
         });
 
     bus.emit<TestEvent>({1});
     bus.emit<TestEvent>({2});
     bus.emit<TestEvent>({3});
-    primal::script::drain_events();
+    prism::script::drain_events();
 
     bus.unsubscribe(sub_id);
-    primal::script::shutdown();
+    prism::script::shutdown();
 
     const std::vector<int> expected{1, 2, 3};
     return (*received_order == expected) ? TestResult::Passed : TestResult::Failed;
@@ -94,15 +94,15 @@ TestResult test_fifo_order_preserved() {
 // Test 3: emit with no subscribers → drain does not crash
 // ----------------------------------------------------------------------------
 TestResult test_no_loss_with_no_subscribers() {
-    primal::script::initialize();
-    auto& bus = primal::script::script_event_bus::instance();
+    prism::script::initialize();
+    auto& bus = prism::script::script_event_bus::instance();
     bus.reset();
 
     // No subscribers — drain must handle empty bucket gracefully.
     bus.emit<TestEvent>({999});
-    primal::script::drain_events();
+    prism::script::drain_events();
 
-    primal::script::shutdown();
+    prism::script::shutdown();
     return TestResult::Passed;
 }
 
@@ -118,8 +118,8 @@ TestResult test_no_loss_with_no_subscribers() {
 // 在第 N 次后停止 re-emit。
 // ----------------------------------------------------------------------------
 TestResult test_reemit_isolation() {
-    primal::script::initialize();
-    auto& bus = primal::script::script_event_bus::instance();
+    prism::script::initialize();
+    auto& bus = prism::script::script_event_bus::instance();
     bus.reset();
 
     // 直接调用 bus.drain() 测试 — 因为 drain_events() 走 frame_tick
@@ -129,7 +129,7 @@ TestResult test_reemit_isolation() {
 
     auto sub_id = bus.subscribe<TestEvent>(nullptr,
         [primary_received, reemit_received, &bus]
-        (primal::script::entity_script*, const TestEvent& e) {
+        (prism::script::entity_script*, const TestEvent& e) {
             // 第一个事件(value=1)触发 re-emit
             if (e.value == 1) {
                 ++*primary_received;
@@ -143,7 +143,7 @@ TestResult test_reemit_isolation() {
     bus.drain();  // 单次 drain 应该消耗 queue_ 和 re_emitted_(内部多 pass)
 
     bus.unsubscribe(sub_id);
-    primal::script::shutdown();
+    prism::script::shutdown();
 
     // primary 应该被调用 1 次(原事件),reemit 应该被调用 1 次(re-emitted 事件)
     if (*primary_received != 1) return TestResult::Failed;
@@ -164,14 +164,14 @@ TestResult test_reemit_isolation() {
 // 多次 re-emit 在 cap 内能正常工作。
 // ----------------------------------------------------------------------------
 TestResult test_reemit_depth_cap_within_bound() {
-    primal::script::initialize();
-    auto& bus = primal::script::script_event_bus::instance();
+    prism::script::initialize();
+    auto& bus = prism::script::script_event_bus::instance();
     bus.reset();
 
     auto call_count = std::make_shared<int>(0);
     auto sub_id = bus.subscribe<TestEvent>(nullptr,
         [call_count, &bus]
-        (primal::script::entity_script*, const TestEvent& e) {
+        (prism::script::entity_script*, const TestEvent& e) {
             ++*call_count;
             // Re-emit 5 次(value 递增),第 6 次后停止
             if (e.value < 5) {
@@ -183,7 +183,7 @@ TestResult test_reemit_depth_cap_within_bound() {
     bus.drain();
 
     bus.unsubscribe(sub_id);
-    primal::script::shutdown();
+    prism::script::shutdown();
 
     // value 0,1,2,3,4,5 → 6 次调用,6 个事件全部投递(depth 远低于 cap)
     // (value 0 是初始,1-5 是 re-emit)
@@ -202,8 +202,8 @@ TestResult test_reemit_depth_cap_within_bound() {
 //   - 应在 drain 结束后被加入,后续 emit 能正常投递
 // ----------------------------------------------------------------------------
 TestResult test_deferred_subscribe_during_drain() {
-    primal::script::initialize();
-    auto& bus = primal::script::script_event_bus::instance();
+    prism::script::initialize();
+    auto& bus = prism::script::script_event_bus::instance();
     bus.reset();
 
     // 先订阅一个"触发器",handler 内部 subscribe 第二个
@@ -211,17 +211,17 @@ TestResult test_deferred_subscribe_during_drain() {
     auto secondary_received = std::make_shared<int>(0);
 
     // 把 secondary sub id 存起来,以便后面 unsubscribe
-    auto secondary_sub_id = std::make_shared<primal::script::subscription_id_t>(0);
+    auto secondary_sub_id = std::make_shared<prism::script::subscription_id_t>(0);
 
     auto primary_sub_id = bus.subscribe<TestEvent>(nullptr,
         [primary_count, secondary_received, secondary_sub_id, &bus]
-        (primal::script::entity_script*, const TestEvent& e) {
+        (prism::script::entity_script*, const TestEvent& e) {
             ++*primary_count;
             // 第一次收到事件时,subscribe 一个新的 secondary handler
             if (e.value == 1 && *secondary_sub_id == 0) {
                 *secondary_sub_id = bus.subscribe<TestEvent>(nullptr,
                     [secondary_received]
-                    (primal::script::entity_script*, const TestEvent& ev) {
+                    (prism::script::entity_script*, const TestEvent& ev) {
                         *secondary_received = ev.value;
                     });
             }
@@ -235,7 +235,7 @@ TestResult test_deferred_subscribe_during_drain() {
     if (*secondary_received != 0) {
         bus.unsubscribe(primary_sub_id);
         if (*secondary_sub_id != 0) bus.unsubscribe(*secondary_sub_id);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
@@ -245,7 +245,7 @@ TestResult test_deferred_subscribe_during_drain() {
 
     bus.unsubscribe(primary_sub_id);
     if (*secondary_sub_id != 0) bus.unsubscribe(*secondary_sub_id);
-    primal::script::shutdown();
+    prism::script::shutdown();
 
     return (*secondary_received == 42) ? TestResult::Passed : TestResult::Failed;
 }
@@ -259,17 +259,17 @@ TestResult test_deferred_subscribe_during_drain() {
 // ----------------------------------------------------------------------------
 namespace {
 
-class stub_script : public primal::script::entity_script {
+class stub_script : public prism::script::entity_script {
 public:
-    explicit stub_script(primal::game_entity::entity e)
-        : primal::script::entity_script(e) {}
+    explicit stub_script(prism::game_entity::entity e)
+        : prism::script::entity_script(e) {}
 };
 
 std::unique_ptr<stub_script> make_stub_owner() {
-    primal::transform::init_info tinfo{};
-    primal::game_entity::entity_info info{};
+    prism::transform::init_info tinfo{};
+    prism::game_entity::entity_info info{};
     info.transform = &tinfo;
-    primal::game_entity::entity e = primal::game_entity::create(info);
+    prism::game_entity::entity e = prism::game_entity::create(info);
     return std::make_unique<stub_script>(e);
 }
 
@@ -284,8 +284,8 @@ std::unique_ptr<stub_script> make_stub_owner() {
 // for the I1 use-after-free fix.
 // ----------------------------------------------------------------------------
 TestResult test_unsubscribe_all_by_owner() {
-    primal::script::initialize();
-    auto& bus = primal::script::script_event_bus::instance();
+    prism::script::initialize();
+    auto& bus = prism::script::script_event_bus::instance();
     bus.reset();
 
     auto owner_a = make_stub_owner();
@@ -296,15 +296,15 @@ TestResult test_unsubscribe_all_by_owner() {
     auto b_e1_received = std::make_shared<int>(0);
 
     bus.subscribe<TestEvent>(owner_a.get(),
-        [a_e1_received](primal::script::entity_script*, const TestEvent& e) {
+        [a_e1_received](prism::script::entity_script*, const TestEvent& e) {
             *a_e1_received = e.value;
         });
     bus.subscribe<OtherEvent>(owner_a.get(),
-        [a_e2_received](primal::script::entity_script*, const OtherEvent& e) {
+        [a_e2_received](prism::script::entity_script*, const OtherEvent& e) {
             *a_e2_received = e.payload;
         });
     bus.subscribe<TestEvent>(owner_b.get(),
-        [b_e1_received](primal::script::entity_script*, const TestEvent& e) {
+        [b_e1_received](prism::script::entity_script*, const TestEvent& e) {
             *b_e1_received = e.value;
         });
 
@@ -319,7 +319,7 @@ TestResult test_unsubscribe_all_by_owner() {
     bus.emit<OtherEvent>({20});
     bus.drain();
 
-    primal::script::shutdown();
+    prism::script::shutdown();
 
     if (*a_e1_received != 0) {
         std::fprintf(stderr, "Owner A received E1 after unsubscribe_all\n");
@@ -349,8 +349,8 @@ TestResult test_unsubscribe_all_by_owner() {
 // code path could break without detection.
 // ----------------------------------------------------------------------------
 TestResult test_deferred_unsubscribe_during_drain() {
-    primal::script::initialize();
-    auto& bus = primal::script::script_event_bus::instance();
+    prism::script::initialize();
+    auto& bus = prism::script::script_event_bus::instance();
     bus.reset();
 
     auto owner_a = make_stub_owner();
@@ -360,13 +360,13 @@ TestResult test_deferred_unsubscribe_during_drain() {
     auto b_count = std::make_shared<int>(0);
 
     bus.subscribe<TestEvent>(owner_a.get(),
-        [a_count](primal::script::entity_script*, const TestEvent&) {
+        [a_count](prism::script::entity_script*, const TestEvent&) {
             ++*a_count;
         });
 
     bus.subscribe<TestEvent>(owner_b.get(),
         [b_count, &bus, owner_b_ptr = owner_b.get()]
-        (primal::script::entity_script*, const TestEvent&) {
+        (prism::script::entity_script*, const TestEvent&) {
             ++*b_count;
             // Unsubscribe self during drain. Since draining_ == true, this
             // goes through deferred_unsubscribe_owners_ and is applied after
@@ -383,7 +383,7 @@ TestResult test_deferred_unsubscribe_during_drain() {
     if (*a_count != 1 || *b_count != 1) {
         std::fprintf(stderr, "After first drain: a_count=%d (expected 1), b_count=%d (expected 1)\n",
                      *a_count, *b_count);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
@@ -391,7 +391,7 @@ TestResult test_deferred_unsubscribe_during_drain() {
     bus.emit<TestEvent>({2});
     bus.drain();
 
-    primal::script::shutdown();
+    prism::script::shutdown();
 
     if (*a_count != 2) {
         std::fprintf(stderr, "A should have been called 2 times total, got %d\n", *a_count);

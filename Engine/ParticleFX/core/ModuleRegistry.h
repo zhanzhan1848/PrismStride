@@ -15,7 +15,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx {
+namespace prism::pfx {
 
 struct exposed_param;   // EmitterProgram.h（此处仅指针形参，前置声明足够）
 struct emitter_program; // 同上（mesh 路径绑定编译环境用）
@@ -127,6 +127,6 @@ std::vector<exposed_param>* compile_env_exposed_get();
 // 此时引用 mesh 的参数报错。置 nullptr 即清除。
 void set_compile_env_meshes(emitter_program* program);
 
-} // namespace primal::pfx
+} // namespace prism::pfx
 
 #endif // !DISABLE_PARTICLE_FX

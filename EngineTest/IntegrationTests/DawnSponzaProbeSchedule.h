@@ -8,7 +8,7 @@
 #include <span>
 #include <vector>
 
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 // Host-side selection for the frozen near-volume policy. Grid positions are
 // UNRELOCATED: relocation belongs to ray generation, not distance priority.
 // GPU depth must arrive through a completed readback, never Map(storage).

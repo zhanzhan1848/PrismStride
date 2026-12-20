@@ -13,10 +13,10 @@
 #include <iostream>
 #include <string>
 
-using namespace primal;
-using namespace primal::tools;
-using namespace primal::math;
-using namespace primal::tools::meshlet;
+using namespace prism;
+using namespace prism::tools;
+using namespace prism::math;
+using namespace prism::tools::meshlet;
 
 namespace {
 
@@ -63,7 +63,7 @@ bool test_meshlet_caps_256_128() {
     ProcessableMesh m = make_uv_sphere(16, 16);   // ~480 tris
     Params p;   // defaults 256/128
     MeshletData out;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     if (!Run(m, p, out, errs)) return false;
     if (out.meshlets.empty()) return false;
     for (const auto& ml : out.meshlets) {
@@ -79,7 +79,7 @@ bool test_meshlet_caps_custom_64_32() {
     p.max_vertices  = 64;
     p.max_triangles = 32;
     MeshletData out;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     if (!Run(m, p, out, errs)) return false;
     if (out.meshlets.empty()) return false;
     for (const auto& ml : out.meshlets) {
@@ -100,7 +100,7 @@ bool test_meshlet_triangle_count_matches_input() {
     const u32 tris_in = (u32)m.indices.size() / 3;
     Params p;
     MeshletData out;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     if (!Run(m, p, out, errs)) return false;
     u32 tris_out = 0;
     for (const auto& ml : out.meshlets) tris_out += ml.triangle_count;
@@ -112,7 +112,7 @@ bool test_meshlet_vertex_refs_in_range() {
     const u32 nv = (u32)m.positions.size();
     Params p;
     MeshletData out;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     if (!Run(m, p, out, errs)) return false;
     for (const auto& ml : out.meshlets) {
         if (ml.vertex_offset + ml.vertex_count > out.meshlet_vertices.size()) return false;
@@ -131,7 +131,7 @@ bool test_meshlet_bounds_filled() {
     Params p;
     p.compute_bounds = true;
     MeshletData out;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     if (!Run(m, p, out, errs)) return false;
     for (const auto& ml : out.meshlets) {
         if (ml.radius <= 0.f) return false;       // sphere is non-degenerate
@@ -152,7 +152,7 @@ bool test_empty_mesh_returns_warning() {
     ProcessableMesh m;
     Params p;
     MeshletData out;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     bool ok = Run(m, p, out, errs);
     if (ok) return false;
     if (!out.meshlets.empty()) return false;

@@ -6,7 +6,7 @@
 // These stub implementations allow the Engine to compile without ImGui.
 // The actual UI should be provided by the Editor application.
 
-namespace primal::particles {
+namespace prism::particles {
 namespace curve_editor {
 
 void initialize() {
@@ -69,6 +69,6 @@ void draw_color_gradient_presets(color_gradient& /*gradient*/) {
 }
 
 } // namespace curve_editor
-} // namespace primal::particles
+} // namespace prism::particles
 
 #endif // !DISABLE_PARTICLE_SYSTEM

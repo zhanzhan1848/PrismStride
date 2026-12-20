@@ -17,10 +17,10 @@
 #include <string>
 #include <vector>
 
-using namespace primal;
-using namespace primal::graphics;
-using namespace primal::graphics::fluid;
-using namespace primal::graphics::rhi;
+using namespace prism;
+using namespace prism::graphics;
+using namespace prism::graphics::fluid;
+using namespace prism::graphics::rhi;
 
 namespace {
 constexpr u32 kWidth = 96;
@@ -166,13 +166,13 @@ bool run_backend(RHIDeviceBase& activeDevice) {
             "forward renderer initialize");
     renderer.SetOceanMesh(&ocean);
     const auto identity = rhi::math::MatrixIdentity();
-    const primal::math::v3 camera{0.0f, 0.4f, -0.5f};
+    const prism::math::v3 camera{0.0f, 0.4f, -0.5f};
     bool colorInitialized = false;
 
     auto renderFrame = [&](bool publish, float depthValue, double seconds,
                            const rhi::math::m4x4& view,
                            const rhi::math::m4x4& projection,
-                           const primal::math::v3& viewPosition) {
+                           const prism::math::v3& viewPosition) {
         const CommandBufferHandle handle = device->CreateCommandBuffer(CommandQueueType::Graphics);
         require(handle != handles::INVALID_COMMAND_BUFFER, "command allocation");
         RHICommandBuffer* cmd = GetCommandBuffer(handle);
@@ -212,9 +212,9 @@ bool run_backend(RHIDeviceBase& activeDevice) {
     // Exercise the native liquid draw path with a generated, indexed closed
     // surface. It shares the forward water shader family but has opaque depth
     // writes, so neither the front nor the back shell alpha-blends twice.
-    const primal::math::v3 liquidEye{0.0f, 1.55f, -1.8f};
+    const prism::math::v3 liquidEye{0.0f, 1.55f, -1.8f};
     const auto liquidView = rhi::math::CreateLookAtMatrix(
-        liquidEye, primal::math::v3{0.0f, 0.74f, 0.0f}, primal::math::v3{0, 1, 0});
+        liquidEye, prism::math::v3{0.0f, 0.74f, 0.0f}, prism::math::v3{0, 1, 0});
     const auto liquidProjection = rhi::math::CreatePerspectiveMatrix(
         48.0f * rhi::math::constants::DEG_TO_RAD, 1.0f, 0.1f, 10.0f);
     const auto oceanAtLiquidCamera = renderFrame(
@@ -224,7 +224,7 @@ bool run_backend(RHIDeviceBase& activeDevice) {
     renderer.SetOceanMesh(nullptr);
     LiquidMesh liquid;
     require(liquid.Initialize(device), "liquid mesh initialize");
-    std::vector<primal::fluid::Particle> liquidParticles;
+    std::vector<prism::fluid::Particle> liquidParticles;
     liquidParticles.reserve(343);
     for (u32 z = 0; z < 7; ++z) {
         for (u32 y = 0; y < 7; ++y) {
@@ -237,12 +237,12 @@ bool run_backend(RHIDeviceBase& activeDevice) {
             }
         }
     }
-    primal::fluid::LiquidSurfaceMeshData liquidSurface;
+    prism::fluid::LiquidSurfaceMeshData liquidSurface;
     std::string liquidError;
-    require(primal::fluid::BuildLiquidSurfaceMesh(
+    require(prism::fluid::BuildLiquidSurfaceMesh(
                 liquidParticles, {}, liquidSurface, &liquidError),
             "liquid surface generation");
-    require(primal::fluid::ValidateClosedLiquidSurface(liquidSurface, &liquidError),
+    require(prism::fluid::ValidateClosedLiquidSurface(liquidSurface, &liquidError),
             "liquid surface is closed");
     renderer.SetLiquidMesh(&liquid);
     auto renderLiquid = [&](float depthValue, double seconds) {

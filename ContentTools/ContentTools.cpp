@@ -41,7 +41,7 @@
 // on (repair / remesh / subdivide / uvatlas / derive / collision). Default
 // path (no opt-in flags) preserves byte-identical legacy output.
 
-namespace primal::tools {
+namespace prism::tools {
 
 // Forward-declared legacy importers (defined in FbxImporter.cpp /
 // ObjImporter.cpp / GltfImporter.cpp). Same signature: (file, scene_data*,
@@ -65,16 +65,16 @@ static std::string get_extension(const char* path) {
     return ext;
 }
 
-}  // namespace primal::tools
+}  // namespace prism::tools
 
 
 // Avalonia editor pipeline helpers (preserved from HEAD): model.json sidecar
 // writer + path derivation used by CookMeshWithSettings / WriteModelSidecar.
 namespace {
 
-using namespace primal::tools;
+using namespace prism::tools;
 
-void append_json_escaped(primal::utl::vector<char>& out, const std::string& s)
+void append_json_escaped(prism::utl::vector<char>& out, const std::string& s)
 {
     out.emplace_back('"');
     for (char c : s)
@@ -110,11 +110,11 @@ u32 write_model_sidecar(const u8* buffer, u32 buffer_size, const char* sidecar_p
 {
     if (!buffer || buffer_size == 0 || !sidecar_path) return 0;
 
-    primal::utl::vector<submesh_meta> metas;
-    primal::utl::vector<material_meta> materials;
+    prism::utl::vector<submesh_meta> metas;
+    prism::utl::vector<material_meta> materials;
     if (!extract_submesh_metadata(buffer, buffer_size, metas, &materials)) return 0;
 
-    primal::utl::vector<char> json;
+    prism::utl::vector<char> json;
     json.reserve(256 + metas.size() * 96 + materials.size() * 96);
 
     const char* header =
@@ -268,9 +268,9 @@ void derive_sidecar_path(const char* mesh_path, char* out, size_t out_size)
 
 namespace {
 
-using namespace primal;
-using namespace primal::tools;
-using namespace primal::tools::pipeline;
+using namespace prism;
+using namespace prism::tools;
+using namespace prism::tools::pipeline;
 
 // Match Geometry.cpp::pack_data's allocator (CoTaskMemAlloc on MSVC, malloc
 // elsewhere). Editor frees via Marshal.FreeCoTaskMem (Win) / free (other).
@@ -488,7 +488,7 @@ bool any_opt_in_module_on(const ai_asset_pipeline_params& p) {
 bool run_pipeline_and_reencode(ai_asset_pipeline_params* p) {
     // Step 1: decode the legacy blob into ProcessableScene IR.
     ProcessableScene scene;
-    primal::utl::vector<ErrorReport> decode_errs;
+    prism::utl::vector<ErrorReport> decode_errs;
     if (!DecodeScene(*p->out_data, scene, decode_errs)) {
         std::cerr << "ProcessAIAsset: DecodeScene failed; falling back to legacy buffer\n";
         for (const auto& e : decode_errs) {
@@ -519,7 +519,7 @@ bool run_pipeline_and_reencode(ai_asset_pipeline_params* p) {
         std::cerr << "ProcessAIAsset: alloc failed for " << new_size << " bytes\n";
         return false;
     }
-    primal::utl::blob_stream_writer blob{new_buffer, new_size};
+    prism::utl::blob_stream_writer blob{new_buffer, new_size};
     SerializeScene(result.scene.name, result.scene.materials,
                    result.packed, blob);
     if (blob.position() != new_buffer + new_size) {
@@ -544,7 +544,7 @@ EDITOR_INTERFACE void ProcessSceneData(ai_asset_pipeline_params* p);
 
 EDITOR_INTERFACE void ProcessAIAsset(ai_asset_pipeline_params* p)
 {
-    using namespace primal::tools;
+    using namespace prism::tools;
     assert(p && p->input_path && p->out_data);
 
     // Step 1: legacy import — fills p->out_data with the canonical
@@ -571,7 +571,7 @@ EDITOR_INTERFACE void ProcessAIAsset(ai_asset_pipeline_params* p)
 // .model/.bin assets whose source FBX is unavailable.
 EDITOR_INTERFACE void ProcessSceneData(ai_asset_pipeline_params* p)
 {
-    using namespace primal::tools;
+    using namespace prism::tools;
     assert(p && p->out_data && p->out_data->buffer && p->out_data->buffer_size > 0);
 
     // If any opt-in module is on, decode →
@@ -584,7 +584,7 @@ EDITOR_INTERFACE void ProcessSceneData(ai_asset_pipeline_params* p)
 
     // Validate the produced blob round-trips through the new
     // pipeline's SceneBlobReader.
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     pipeline::ValidationReport report;
     pipeline::ValidateSceneBlob(*p->out_data, report, errs);
 
@@ -596,7 +596,7 @@ EDITOR_INTERFACE void ProcessSceneData(ai_asset_pipeline_params* p)
 
 EDITOR_INTERFACE void ShutDownContentTools()
 {
-	using namespace primal::tools;
+	using namespace prism::tools;
 	ShutDownTextureTools();
 }
 
@@ -606,7 +606,7 @@ EDITOR_INTERFACE u32 CookMeshWithSettings(const char* input, const char* output,
 	u8 reverse_handedness, u8 import_embedded_textures,
 	u8 import_animations, u8 coalesce_meshes)
 {
-	using namespace primal::tools;
+	using namespace prism::tools;
 
 	if (!input || !output) return 0;
 
@@ -682,7 +682,7 @@ EDITOR_INTERFACE u32 CookMesh(const char* input, const char* output)
 EDITOR_INTERFACE u32 CookMeshWithPipeline(const char* input, const char* output,
                                           ai_asset_pipeline_params* params)
 {
-	using namespace primal::tools;
+	using namespace prism::tools;
 
 	if (!input || !output || !params) return 0;
 
@@ -729,7 +729,7 @@ EDITOR_INTERFACE u32 CookMeshWithPipeline(const char* input, const char* output,
 
 EDITOR_INTERFACE u32 WriteModelSidecar(const char* cooked_mesh_path, const char* sidecar_path)
 {
-	using namespace primal::tools;
+	using namespace prism::tools;
 
 	if (!cooked_mesh_path || !sidecar_path) return 0;
 
@@ -744,7 +744,7 @@ EDITOR_INTERFACE u32 WriteModelSidecar(const char* cooked_mesh_path, const char*
 		return 0;
 	}
 
-	primal::utl::vector<u8> buffer;
+	prism::utl::vector<u8> buffer;
 	buffer.resize(static_cast<u32>(size));
 	size_t r = std::fread(buffer.data(), 1, buffer.size(), f);
 	std::fclose(f);
@@ -762,7 +762,7 @@ EDITOR_INTERFACE u32 WriteModelSidecar(const char* cooked_mesh_path, const char*
 // -----------------------------------------------------------------------------
 EDITOR_INTERFACE u32 CookCharacter(const char* input, const char* output_prefix)
 {
-	using namespace primal::tools;
+	using namespace prism::tools;
 
 	if (!input || !output_prefix) return 0;
 

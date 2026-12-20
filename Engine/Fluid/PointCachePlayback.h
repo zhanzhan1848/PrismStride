@@ -1,12 +1,13 @@
 #pragma once
 
+#include "../Common/PrismNamespace.h"
 #include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
 
-namespace primal::fluid {
+namespace prism::fluid {
 
 struct PointCacheFrame {
     std::vector<std::array<float, 3>> positions;
@@ -42,4 +43,4 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-} // namespace primal::fluid
+} // namespace prism::fluid

@@ -1,12 +1,12 @@
 #pragma once
 #include "VulkanCommonHeaders.h"
 
-namespace primal::graphics::vulkan
+namespace prism::graphics::vulkan
 {
 	class vulkan_surface;
 }
 
-namespace primal::graphics::vulkan::light
+namespace prism::graphics::vulkan::light
 {
 	bool initialize();
 	void shutdown();

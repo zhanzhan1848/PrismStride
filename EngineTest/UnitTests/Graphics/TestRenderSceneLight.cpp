@@ -3,7 +3,7 @@
 #include "TestFramework.h"
 #include <iostream>
 
-using namespace primal::graphics;
+using namespace prism::graphics;
 using namespace Engine::Test;
 
 // --- Test Cases ---
@@ -14,13 +14,13 @@ TestResult TestRenderSceneLightAddRemove() {
     RenderLight l1;
     l1.entityId = 101;
     l1.type = LightType::Directional;
-    l1.color = primal::math::v3{1.0f, 0.0f, 0.0f};
+    l1.color = prism::math::v3{1.0f, 0.0f, 0.0f};
     l1.intensity = 10000.0f;
     
     RenderLight l2;
     l2.entityId = 102;
     l2.type = LightType::Point;
-    l2.color = primal::math::v3{0.0f, 1.0f, 0.0f};
+    l2.color = prism::math::v3{0.0f, 1.0f, 0.0f};
     l2.intensity = 500.0f;
     l2.range = 10.0f;
     
@@ -45,13 +45,13 @@ TestResult TestRenderSceneLightUpdate() {
     RenderLight l1;
     l1.entityId = 101;
     l1.type = LightType::Directional;
-    l1.color = primal::math::v3{1.0f, 0.0f, 0.0f};
+    l1.color = prism::math::v3{1.0f, 0.0f, 0.0f};
     
     scene.AddLight(l1);
     
     // Update color
     RenderLight l1_new = l1;
-    l1_new.color = primal::math::v3{0.0f, 0.0f, 1.0f};
+    l1_new.color = prism::math::v3{0.0f, 0.0f, 1.0f};
     
     scene.UpdateLight(101, l1_new);
     

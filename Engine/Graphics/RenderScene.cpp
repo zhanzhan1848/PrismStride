@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cstring>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 void RenderScene::AddProxy(const RenderProxy& proxy) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -211,4 +211,4 @@ void RenderScene::ClearTombstonedStreamingMeshes() {
     }
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

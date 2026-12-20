@@ -2,12 +2,12 @@
 
 #include "MetalCommonHeaders.h"
 
-namespace primal::graphics::metal
+namespace prism::graphics::metal
 {
 	struct metal_frame_info;
 }
 
-namespace primal::graphics::metal::gpass
+namespace prism::graphics::metal::gpass
 {
     constexpr MTL::PixelFormat main_buffer_format{ MTL::PixelFormatRGBA16Float };
     constexpr MTL::PixelFormat depth_buffer_format{ MTL::PixelFormatDepth32Float };

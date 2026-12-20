@@ -23,7 +23,7 @@
 #include <cstring>
 #include <optional>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 class GIAdaptiveGovernor {
 public:
@@ -99,4 +99,4 @@ private:
     f32 scale_ = 1.0f;
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

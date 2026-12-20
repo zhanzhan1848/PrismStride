@@ -10,7 +10,7 @@
 #include <array>
 #include <vector>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 using namespace rhi;
 using namespace rhi::math;
@@ -832,4 +832,4 @@ ShadowMapOutputs ShadowMapModule::AddPasses(rendergraph::RenderGraph& graph, con
     return outputs;
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

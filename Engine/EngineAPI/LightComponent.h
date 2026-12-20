@@ -3,7 +3,7 @@
 #include "Components/ComponentsCommon.h"
 #include "EngineAPI/Light.h"
 
-namespace primal::light {
+namespace prism::light {
 
 DEFINE_TYPED_ID(light_component_id);
 
@@ -52,4 +52,4 @@ private:
     light_component_id _id;
 };
 
-} // namespace primal::light
+} // namespace prism::light

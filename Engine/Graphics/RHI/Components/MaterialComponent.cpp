@@ -1,7 +1,7 @@
 #include "MaterialComponent.h"
 #include "Graphics/MaterialInstance.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
     MaterialComponent::MaterialComponent(std::shared_ptr<MaterialInstance> instance)
         : materialInstance(std::move(instance)) {
@@ -65,4 +65,4 @@ namespace primal::graphics::rhi {
         return nullptr;
     }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

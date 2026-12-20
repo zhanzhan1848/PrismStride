@@ -4,7 +4,7 @@
 #include "Graphics/RHI/Components/MaterialComponent.h"
 #include "Graphics/RHI/Components/GPUBufferComponent.h"
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 TestResult TestCreateAndDestroyEntity() {

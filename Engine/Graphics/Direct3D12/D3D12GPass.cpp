@@ -10,7 +10,7 @@
 #include "Components/Transform.h"
 
 
-namespace primal::graphics::d3d12::gpass
+namespace prism::graphics::d3d12::gpass
 {
 	namespace
 	{

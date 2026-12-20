@@ -7,7 +7,7 @@
 #include <cmath>
 #include <limits>
 
-namespace primal::neural {
+namespace prism::neural {
 namespace {
 
 std::vector<u8> AffineWeights() {
@@ -95,4 +95,4 @@ Status ForecastSession::Compare(const Forecast& prediction, const Observation& a
     return {};
 }
 
-} // namespace primal::neural
+} // namespace prism::neural

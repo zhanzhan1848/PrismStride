@@ -15,7 +15,7 @@
 #include "VulkanTexture.h"
 #include "VulkanBackendLinks.h"
 
-namespace primal::graphics::rhicapture {
+namespace prism::graphics::rhicapture {
 
 namespace {
 
@@ -41,9 +41,9 @@ const bool kVulkanTextureResolverRegistered =
 
 } // namespace
 
-} // namespace primal::graphics::rhicapture
+} // namespace prism::graphics::rhicapture
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 /// 链接锚点（见 VulkanBackendLinks.h）：静态注册对象无符号引用时会被
 /// 链接器从静态库裁剪，注册静默丢失（2026-11-03 实测）。引用本 TU 的
@@ -52,6 +52,6 @@ void EnsureVulkanCaptureBridgeLinked() {
     (void)rhicapture::kVulkanTextureResolverRegistered;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // defined(ENABLE_VULKAN) && ENABLE_VULKAN

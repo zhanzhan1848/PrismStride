@@ -10,7 +10,7 @@
 
 #include "Navigation/NavigationService.h"
 
-namespace primal::navigation::runtime {
+namespace prism::navigation::runtime {
 
 // 全局资产：烘焙（内存）或加载烘焙文件；失败保持原状。
 bool bake(const bake_input& in, const agent_profile& p);
@@ -35,4 +35,4 @@ void tick(f32 dt);
 void remove_entity(u64 entity_id);        // 实体销毁反注册
 void clear();                             // 资产 + 任务全清（宿主 teardown）
 
-} // namespace primal::navigation::runtime
+} // namespace prism::navigation::runtime

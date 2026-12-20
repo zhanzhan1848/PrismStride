@@ -13,7 +13,7 @@
 #include <iomanip>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
 
 static rhi::ShaderHandle CreateShaderFromSource(rhi::RHIDeviceBase& device, const std::string& source, rhi::ShaderStage stage, const char* entryPoint) {
     return device.CreateShader(source.data(), source.size(), stage, entryPoint);
@@ -87,7 +87,7 @@ RenderGraphDebug::~RenderGraphDebug() {
 }
 
 void RenderGraphDebug::CreatePipeline() {
-    using namespace primal::graphics::utils;
+    using namespace prism::graphics::utils;
     
     PRIMAL_LOG_STREAM(Info, "Render") << "Loading shader from: " << shaderPath_ << std::endl;
     std::string source = ShaderLoader::LoadShaderSource(shaderPath_);
@@ -202,7 +202,7 @@ void RenderGraphDebug::CreatePipeline() {
 }
 
 void RenderGraphDebug::Update(float deltaTime) {
-    using namespace primal::input;
+    using namespace prism::input;
     input_value val;
 
     // Toggle: F1
@@ -499,7 +499,7 @@ void RenderGraphDebug::Draw(rhi::RHICommandBuffer* cmdBuffer, const RenderGraph&
                     {
                         std::string name = pass->GetName();
                         if (name.size() < 30) name += std::string(30 - name.size(), ' ');
-                        PRIMAL_LOG_STREAM(Error, "Render") << name << ": " << primal::log::Fixed(3, t) << " ms" << std::endl;
+                        PRIMAL_LOG_STREAM(Error, "Render") << name << ": " << prism::log::Fixed(3, t) << " ms" << std::endl;
                     }
                     total += t;
                 }
@@ -510,7 +510,7 @@ void RenderGraphDebug::Draw(rhi::RHICommandBuffer* cmdBuffer, const RenderGraph&
                 if (label.size() < 30) label += std::string(30 - label.size(), ' ');
                 char fps[32];
                 std::snprintf(fps, sizeof(fps), "%.1g", total > 0.0 ? 1000.0 / total : 0.0);
-                PRIMAL_LOG_STREAM(Error, "Render") << label << ": " << primal::log::Fixed(3, total) << " ms"
+                PRIMAL_LOG_STREAM(Error, "Render") << label << ": " << prism::log::Fixed(3, total) << " ms"
                           << " (" << fps << " FPS)" << std::endl;
             }
             PRIMAL_LOG_STREAM(Info, "Render") << "===================================" << std::endl;

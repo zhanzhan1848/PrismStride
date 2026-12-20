@@ -41,16 +41,16 @@ extern "C" {
     void SetMaterialPreviewBackgroundColors(u32 preview_id, const f32* top_rgb, const f32* bot_rgb);
 }
 
-class MaterialPreviewEditorTestCase : public primal::test::RenderTestCase {
+class MaterialPreviewEditorTestCase : public prism::test::RenderTestCase {
 public:
     bool Initialize() override;
     void Run() override;
     void Shutdown() override;
 
 private:
-    std::unique_ptr<primal::graphics::rhi::RHIDeviceBase> device;
-    primal::platform::window window;
-    primal::graphics::RenderSystem renderSystem;
+    std::unique_ptr<prism::graphics::rhi::RHIDeviceBase> device;
+    prism::platform::window window;
+    prism::graphics::RenderSystem renderSystem;
 
     u32  preview_id_{0};
     u64  frame_count_{0};
@@ -71,7 +71,7 @@ private:
     bool JustPressed(u32 code_index);
 };
 
-class Engine_Test : public primal::test::RenderTestRunner {
+class Engine_Test : public prism::test::RenderTestRunner {
 public:
     Engine_Test();
 };

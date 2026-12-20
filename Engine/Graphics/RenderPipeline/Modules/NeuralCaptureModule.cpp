@@ -23,7 +23,7 @@
 #include "Graphics/RenderGraph/RenderGraph.h"
 #include "Graphics/RenderGraph/RenderGraphBuilder.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 using namespace rhi;
 using namespace rendergraph;
@@ -653,4 +653,4 @@ void NeuralCaptureModule::AddPass(RenderGraph& graph, const NeuralCaptureInputs&
     }
 }
 
-}  // namespace primal::graphics
+}  // namespace prism::graphics

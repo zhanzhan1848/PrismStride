@@ -13,7 +13,7 @@
 #include "RenderTestFramework.h"
 #include <memory>
 
-class Engine_Test : public primal::test::RenderTestRunner {
+class Engine_Test : public prism::test::RenderTestRunner {
 public:
     Engine_Test();
 };

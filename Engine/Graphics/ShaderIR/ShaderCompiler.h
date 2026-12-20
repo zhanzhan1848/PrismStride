@@ -6,7 +6,7 @@
 #include <mutex>
 #include <string>
 
-namespace primal::graphics::shader_ir {
+namespace prism::graphics::shader_ir {
 
 struct ShaderCompileResult {
     std::string source;
@@ -36,4 +36,4 @@ private:
     static utl::vector<PendingResult> completed_;
 };
 
-} // namespace primal::graphics::shader_ir
+} // namespace prism::graphics::shader_ir

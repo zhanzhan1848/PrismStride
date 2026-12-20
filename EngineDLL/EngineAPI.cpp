@@ -13,7 +13,7 @@
 #include <Windows.h>
 
 
-using namespace primal;
+using namespace prism;
 
 namespace {
 	HMODULE game_code_dll{ nullptr };
@@ -24,14 +24,14 @@ namespace {
 // 与 __clang__ 分支一致：把匿名命名空间的 surfaces 向量暴露给其它 API 编译
 // 单元（FrameAPI/CaptureAPI/RenderPipelineAPI 经 EngineAPIInternal.h 引用）。
 // 此前只存在于 clang 分支，MSVC 分支缺失 → EngineDLL.dll LNK2019/LNK1120。
-namespace primal::engine_dll {
+namespace prism::engine_dll {
 graphics::render_surface* GetSurface(u32 id) {
     return id < surfaces.size() ? &surfaces[id] : nullptr;
 }
 u32 GetSurfaceCount() {
     return static_cast<u32>(surfaces.size());
 }
-} // namespace primal::engine_dll
+} // namespace prism::engine_dll
 
 EDITOR_INTERFACE u32 LoadGameCodeDll(const char* dll_path)
 {
@@ -98,7 +98,7 @@ EDITOR_INTERFACE void ResizeRenderSurface(u32 id)
 #include <objc/message.h>
 #endif
 
-using namespace primal;
+using namespace prism;
 
 namespace {
 	void* game_code_dll{ nullptr };
@@ -106,7 +106,7 @@ namespace {
 	utl::vector<graphics::render_surface> surfaces;
 }// anonymous namespace
 
-namespace primal::engine_dll {
+namespace prism::engine_dll {
 // Expose the anonymous-namespace surfaces vector for other API translation units.
 graphics::render_surface* GetSurface(u32 id) {
     return id < surfaces.size() ? &surfaces[id] : nullptr;
@@ -114,7 +114,7 @@ graphics::render_surface* GetSurface(u32 id) {
 u32 GetSurfaceCount() {
     return static_cast<u32>(surfaces.size());
 }
-} // namespace primal::engine_dll
+} // namespace prism::engine_dll
 
 EDITOR_INTERFACE u32 LoadGameCodeDll(const char* dll_path)
 {
@@ -361,7 +361,7 @@ EDITOR_INTERFACE void ResizeRenderSurface(u32 id, u32 width, u32 height)
 #include "DiagnosticsAPI.h"
 #include "EngineAPIInternal.h"
 
-using namespace primal;
+using namespace prism;
 
 namespace {
 graphics::graphics_platform MapRHIPlatformToGraphicsPlatform(graphics::rhi::RHIPlatform p)
@@ -384,8 +384,8 @@ EDITOR_INTERFACE u32 InitializeEngine(u32 rhiPlatform, u32 enableDebug)
 
 	// 日志 L0：初始化失败细节经 diag::Emit 发射（ConsoleSink → stderr +
 	// RingBuffer 黑匣子 + 宿主回调），fprintf 直出的旧行为由 ConsoleSink 承接。
-	using primal::engine_dll::diag::Emit;
-	using primal::engine_dll::diag::kLevelError;
+	using prism::engine_dll::diag::Emit;
+	using prism::engine_dll::diag::kLevelError;
 
 	if (!graphics::initialize_with_device(desc)) {
 		Emit(kLevelError, "Engine", "[InitializeEngine] initialize_with_device failed");

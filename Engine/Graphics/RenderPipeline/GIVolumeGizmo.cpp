@@ -1,6 +1,6 @@
 #include "GIVolumeGizmo.h"
 // include 顺序契约（先例：GIEditorPanel.cpp 顶部注释）：StaticProbeBaker.h 经
-// BVH.hpp 打开 primal::graphics::utl 会遮蔽 primal::utl 的名字查找 —— 本 TU
+// BVH.hpp 打开 prism::graphics::utl 会遮蔽 prism::utl 的名字查找 —— 本 TU
 // 不 include StaticProbeBaker.h；若未来需要，必须放在下面所有 Engine 头之后。
 #include "Graphics/RenderPipeline/StandardRenderPipeline.h"
 #include "Graphics/RenderPipeline/GIEditorPanel.h"   // gi_panel::RegisterAction
@@ -9,7 +9,7 @@
 #include <cmath>
 #include <cstddef>
 
-namespace primal::graphics {
+namespace prism::graphics {
 namespace gi_gizmo {
 
 // ============================================================================
@@ -325,5 +325,5 @@ bool RegisterDefaultActions() {
     return true;
 }
 
-} // namespace primal::graphics::gi_gizmo
-} // namespace primal::graphics
+} // namespace prism::graphics::gi_gizmo
+} // namespace prism::graphics

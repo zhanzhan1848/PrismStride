@@ -1,5 +1,9 @@
 #pragma once
 
+#ifdef __cplusplus
+#include "../Engine/Common/PrismNamespace.h"
+#endif
+
 #if defined(_MSC_VER)
 #ifndef EDITOR_INTERFACE
 #define EDITOR_INTERFACE extern "C" __declspec(dllexport)

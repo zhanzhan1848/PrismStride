@@ -11,7 +11,7 @@
 #include <iostream>
 #include <cstring>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 DawnDescriptorSet::DawnDescriptorSet(DawnDevice& device)
     : device_(device) {}
@@ -276,6 +276,6 @@ bool DawnDescriptorSet::BuildBindGroup() {
     return true;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_WEBGPU

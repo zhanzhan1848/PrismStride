@@ -7,7 +7,7 @@
 #include <string_view>
 #include <vector>
 
-namespace primal::ui
+namespace prism::ui
 {
     inline constexpr int kUiThemeSchemaVersion = 1;
 

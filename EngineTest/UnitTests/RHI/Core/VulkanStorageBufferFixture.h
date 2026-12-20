@@ -5,7 +5,7 @@
 #include <fstream>
 #include <stdexcept>
 #include <vector>
-namespace primal::graphics::rhi::test_storage {
+namespace prism::graphics::rhi::test_storage {
 inline void check(bool ok,const char* msg){if(!ok)throw std::runtime_error(msg);}
 struct GPU {
     GPU(const GPU&) = delete;

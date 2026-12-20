@@ -6,7 +6,7 @@
 
 #include <cstring>
 
-namespace primal::pfx {
+namespace prism::pfx {
 
 module_registry& module_registry::get() {
     static module_registry instance;
@@ -33,6 +33,6 @@ const module_def* module_registry::find(u32 name_hash) const {
 
 const std::vector<module_def>& module_registry::all() const { return defs_; }
 
-} // namespace primal::pfx
+} // namespace prism::pfx
 
 #endif // !DISABLE_PARTICLE_FX

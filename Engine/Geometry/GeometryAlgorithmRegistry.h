@@ -3,7 +3,7 @@
 #include "Geometry/GeometryTypes.h"
 #include <vector>
 
-namespace primal::geometry {
+namespace prism::geometry {
 
 struct CurveAlgorithmEntry {
     // All functions take: control_points, opaque params pointer, and result/output params
@@ -36,4 +36,4 @@ struct CurveAlgorithmEntry {
 void register_algorithm(GeometryType type, const CurveAlgorithmEntry& entry);
 const CurveAlgorithmEntry* get_algorithm(GeometryType type);
 
-} // namespace primal::geometry
+} // namespace prism::geometry

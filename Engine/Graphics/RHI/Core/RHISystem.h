@@ -1,7 +1,7 @@
 #pragma once
 #include "RHITypes.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
     class RHIEntityManager;
     class RHIDeviceBase;
     class RHICommandBuffer;

@@ -24,8 +24,8 @@
 #include <vector>
 #include <zlib.h>
 
-using namespace primal::content;
-using namespace primal::content::vt;
+using namespace prism::content;
+using namespace prism::content::vt;
 using namespace Engine::Test;
 
 namespace {

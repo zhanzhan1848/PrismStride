@@ -6,10 +6,10 @@
 #include <string>
 #include <vector>
 
-namespace primal::graphics::rhi { class RHIDeviceBase; }
-namespace primal::graphics::fluid { class FluidComputeSession; class FluidExtrasComputeSession; }
+namespace prism::graphics::rhi { class RHIDeviceBase; }
+namespace prism::graphics::fluid { class FluidComputeSession; class FluidExtrasComputeSession; }
 
-namespace primal::fluid {
+namespace prism::fluid {
 
 struct CoupledWaterSphereConfig {
     LiquidConfig liquid{};
@@ -73,4 +73,4 @@ private:
     bool configured_{false};
 };
 
-} // namespace primal::fluid
+} // namespace prism::fluid

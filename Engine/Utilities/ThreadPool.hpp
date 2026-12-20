@@ -5,7 +5,7 @@
 #include <functional>
 #include <future>
 
-namespace primal::utl
+namespace prism::utl
 {
 	class ThreadPool
 	{

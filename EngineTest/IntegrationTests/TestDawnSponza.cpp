@@ -31,11 +31,11 @@ extern "C" bool EmscriptenGetMouseButton(int);
 extern "C" void EmscriptenGetMouseDelta(float*, float*);
 #endif
 
-using namespace primal;
-using namespace primal::graphics::rhi;
-using namespace primal::graphics::rhi::handles;
+using namespace prism;
+using namespace prism::graphics::rhi;
+using namespace prism::graphics::rhi::handles;
 
-namespace rhimath = primal::graphics::rhi::math;
+namespace rhimath = prism::graphics::rhi::math;
 
 static void CaptureRequire(bool ok, const char* message) {
     if (!ok) {
@@ -75,7 +75,7 @@ static std::string LoadShaderSource(const std::string& path) {
 
 ResourceHandle DawnSponzaRenderer::CreateTextureFromData(int w, int h, const unsigned char* data,
     DataFormat format) {
-    return primal::tests::dawn_sponza::CreateTexture(*device_, w, h, data, format);
+    return prism::tests::dawn_sponza::CreateTexture(*device_, w, h, data, format);
 }
 
 ResourceHandle DawnSponzaRenderer::LoadTextureFromFile(const std::string& path, DataFormat format) {
@@ -98,7 +98,7 @@ ResourceHandle DawnSponzaRenderer::LoadTextureFromFile(const std::string& path, 
     ResourceHandle tex = CreateTextureFromData(width, height, data, format);
 #ifdef __EMSCRIPTEN__
     if (playEnabled_ && format == DataFormat::RGBA8_sRGB &&
-        primal::tests::dawn_sponza::DawnPlayCloth::IsCloth(path)) {
+        prism::tests::dawn_sponza::DawnPlayCloth::IsCloth(path)) {
         // Moving fabric can leave its baked card. Sample a low-frequency
         // linear reflectance once from the very texture used by the raster pass.
         float sum[3]{};
@@ -730,7 +730,7 @@ void DawnSponzaRenderer::SetSunDirection(float yaw, float pitch) {
     }
     if (worldGIEnabled_ && !playEnabled_ && !worldLights_.empty()) {
         for (auto& l : worldLights_) {
-            if (l.type == primal::graphics::LightType::Directional) {
+            if (l.type == prism::graphics::LightType::Directional) {
                 l.direction = sunDirection_;
                 break;
             }
@@ -875,7 +875,7 @@ bool DawnSponzaRenderer::initialize() {
     }
 
 #ifdef __EMSCRIPTEN__
-    if (playEnabled_) play_ = std::make_unique<primal::tests::dawn_sponza::DawnPlayScene>();
+    if (playEnabled_) play_ = std::make_unique<prism::tests::dawn_sponza::DawnPlayScene>();
 #endif
     const char* tileMode=std::getenv("PRIMAL_DAWN_TILE_RADIOSITY");
     tileRadiosityEnabled_=screenGatherEnabled_ || (tileMode && std::strcmp(tileMode,"1")==0);
@@ -895,7 +895,7 @@ bool DawnSponzaRenderer::initialize() {
             if(!blas)return false;
 #ifdef __EMSCRIPTEN__
             if (play_) {
-                if (primal::tests::dawn_sponza::DawnPlayCloth::IsCloth(mesh.diffuseTexturePath)) {
+                if (prism::tests::dawn_sponza::DawnPlayCloth::IsCloth(mesh.diffuseTexturePath)) {
                     RHIMeshAsset asset{};
                     const auto color = clothAlbedos_.find(meshMaterials_[i].diffuseTex);
                     if (color == clothAlbedos_.end() ||
@@ -925,7 +925,7 @@ bool DawnSponzaRenderer::initialize() {
         if (play_ && !measuredGeometry_.EnableDeformation(play_->DynamicMeshes())) return false;
 #endif
         if(probeUpdateEnabled_){
-            primal::tests::dawn_sponza::ProbeSchedule::Grid scheduleGrid{{grid.count_x,grid.count_y,grid.count_z},{grid.origin.x,grid.origin.y,grid.origin.z},3.f};
+            prism::tests::dawn_sponza::ProbeSchedule::Grid scheduleGrid{{grid.count_x,grid.count_y,grid.count_z},{grid.origin.x,grid.origin.y,grid.origin.z},3.f};
             if(!probeSchedule_.Initialize(scheduleGrid)||!probeDepthHistory_.Initialize(*device_,probeCapacity_,measuredGeometry_.SceneDigest(),probeRelocation_.Generation()))return false;
         }
         if(const char* path=std::getenv("SPONZA_GEOMETRY_SCENE_CAPTURE"))
@@ -940,13 +940,13 @@ bool DawnSponzaRenderer::initialize() {
     }
 
     if(tileRadiosityEnabled_){
-        primal::tests::dawn_sponza::TileRadiosity::Inputs in{};in.cards=surfaceCache_.Cards();in.cardData=surfaceCache_.CardData();in.lookups=surfaceCache_.Directory();in.lookupCount=surfaceCache_.OwnerCount();
+        prism::tests::dawn_sponza::TileRadiosity::Inputs in{};in.cards=surfaceCache_.Cards();in.cardData=surfaceCache_.CardData();in.lookups=surfaceCache_.Directory();in.lookupCount=surfaceCache_.OwnerCount();
         for(u32 i=0;i<3;++i)in.material[i]=surfaceCache_.Atlas(i);in.sdf=probeRelocation_.Field();const auto& p=probeRelocation_.Parameters();
         std::copy_n(p.origin,3,in.params.origin);in.params.origin[3]=float(p.counts[0]);std::copy_n(p.extent,3,in.params.extent);
         if(!tileRadiosity_.Initialize(*device_,in))return false;
     }
     if(surfaceLightingEnabled_){
-        primal::tests::dawn_sponza::SurfaceCacheLighting::Inputs in{};
+        prism::tests::dawn_sponza::SurfaceCacheLighting::Inputs in{};
         in.cards=surfaceCache_.Cards();in.cardData=surfaceCache_.CardData();
         for(u32 i=0;i<3;++i)in.material[i]=surfaceCache_.Atlas(i);
         in.sdf=probeRelocation_.Field();const auto& p=probeRelocation_.Parameters();
@@ -959,7 +959,7 @@ bool DawnSponzaRenderer::initialize() {
     }
 
     if(measuredRadianceEnabled_){
-        primal::tests::dawn_sponza::MeasuredRadiance::Inputs in{};
+        prism::tests::dawn_sponza::MeasuredRadiance::Inputs in{};
         in.cards=surfaceCache_.Cards();in.directory=surfaceCache_.Directory();in.depth=surfaceCache_.Atlas(2);
         in.rayCount=measuredGeometry_.RayCount();in.cardCount=u32(surfaceCache_.CardData().size());in.ownerCount=surfaceCache_.OwnerCount();in.sceneDigest=measuredGeometry_.SceneDigest();
         in.play = playEnabled_;
@@ -968,11 +968,11 @@ bool DawnSponzaRenderer::initialize() {
     }
 
     if(probeUpdateEnabled_){
-        primal::tests::dawn_sponza::ProbeUpdate::Config c{};c.probes=u32(probeRelocation_.Points().size());c.budget=probeCapacity_;c.sceneDigest=measuredGeometry_.SceneDigest();c.voxel=probeRelocation_.Parameters().policy[1];
+        prism::tests::dawn_sponza::ProbeUpdate::Config c{};c.probes=u32(probeRelocation_.Points().size());c.budget=probeCapacity_;c.sceneDigest=measuredGeometry_.SceneDigest();c.voxel=probeRelocation_.Parameters().policy[1];
         if(!probeUpdate_.Initialize(*device_,c))return false;
     }
     if(screenGatherEnabled_){
-        primal::tests::dawn_sponza::ScreenGather::Inputs in{};in.scene=measuredGeometry_.GetSceneView();
+        prism::tests::dawn_sponza::ScreenGather::Inputs in{};in.scene=measuredGeometry_.GetSceneView();
         in.depth=depthTexture_;in.normal=normalTexture_;in.orm=ormTexture_;in.width=width_;in.height=height_;
         // Frozen Sponza: logical viewport / base divisor 2, then half-size gather.
         // Raster supersampling must not increase this independent GI lattice.
@@ -988,7 +988,7 @@ bool DawnSponzaRenderer::initialize() {
         const std::array<u32,4> auditRays{5981,11104,134273,51552};
         const bool audit=std::getenv("PRIMAL_DAWN_SPGI_SDF_AUDIT")!=nullptr;
         if(!screenProbeSDF_.Initialize(*device_,probeRelocation_.Field(),probeRelocation_.Parameters(),screenProbes_.ProbeCount(),16,audit?std::span<const u32>(auditRays):std::span<const u32>{}))return false;
-        primal::tests::dawn_sponza::ScreenProbeFinalize::Inputs in{};
+        prism::tests::dawn_sponza::ScreenProbeFinalize::Inputs in{};
         in.cards=surfaceCache_.Cards();in.grid=surfaceCache_.GridOffsets();in.gridCards=surfaceCache_.GridCards();in.depth=surfaceCache_.Atlas(2);in.albedo=surfaceCache_.Atlas(0);
         in.probes=screenProbes_.ProbeCount();in.rays=16;in.cardsCount=u32(surfaceCache_.CardData().size());in.worldProbes=u32(probeRelocation_.Points().size());in.sceneDigest=measuredGeometry_.SceneDigest();
         if(!screenProbeFinalize_.Initialize(*device_,in))return false;
@@ -999,10 +999,10 @@ bool DawnSponzaRenderer::initialize() {
     }
     if(taaEnabled_&&!temporalAA_.Initialize(*device_,width_,height_,depthTexture_))return false;
     if(screenProbePlacementEnabled_){
-        primal::tests::dawn_sponza::EnvironmentVisibility::Inputs in{};in.scene=measuredGeometry_.GetSceneView();in.depth=depthTexture_;in.normal=normalTexture_;in.orm=ormTexture_;in.width=width_;in.height=height_;in.targetWidth=(outputWidth_+1)/2;in.targetHeight=(outputHeight_+1)/2;
+        prism::tests::dawn_sponza::EnvironmentVisibility::Inputs in{};in.scene=measuredGeometry_.GetSceneView();in.depth=depthTexture_;in.normal=normalTexture_;in.orm=ormTexture_;in.width=width_;in.height=height_;in.targetWidth=(outputWidth_+1)/2;in.targetHeight=(outputHeight_+1)/2;
         if(!environmentVisibility_.Initialize(*device_,in))return false;
         int hdrW=0,hdrH=0,hdrChannels=0;stbi_set_flip_vertically_on_load(false);auto* hdr=stbi_loadf("EngineTest/assets/textures/hdr/sunset.hdr",&hdrW,&hdrH,&hdrChannels,4);if(!hdr||hdrW<=0||hdrH<=0)return false;
-        std::vector<u16> half(u64(hdrW)*hdrH*4);for(size_t i=0;i<half.size();++i)half[i]=primal::tests::dawn_sponza::EnvironmentIBL::FrozenHalf(hdr[i]);stbi_image_free(hdr);
+        std::vector<u16> half(u64(hdrW)*hdrH*4);for(size_t i=0;i<half.size();++i)half[i]=prism::tests::dawn_sponza::EnvironmentIBL::FrozenHalf(hdr[i]);stbi_image_free(hdr);
         if(!environmentIBL_.Initialize(*device_,hdrW,hdrH,half,{}))return false;
         if(const char* path=std::getenv("SPONZA_IBL_CAPTURE"))if(!environmentIBL_.Save(path))return false;
         if(!environmentColor_.Initialize(*device_,width_,height_,{depthTexture_,normalTexture_,ormTexture_,albedoTexture_,environmentIBL_.Prefilter(),environmentIBL_.BRDF()}))return false;
@@ -1020,7 +1020,7 @@ bool DawnSponzaRenderer::initialize() {
 #else
             false;
 #endif
-        auto tier = primal::tests::dawn_sponza::SelectDawnWorldGITier(*device_, isBrowser);
+        auto tier = prism::tests::dawn_sponza::SelectDawnWorldGITier(*device_, isBrowser);
         tier.dynamicReconstruction = playEnabled_;
         const auto sv = measuredGeometry_.GetSceneView();
         const auto cardSpan = surfaceCache_.CardData();
@@ -1036,7 +1036,7 @@ bool DawnSponzaRenderer::initialize() {
             std::cerr << "[DawnSponza] Failed to initialize WorldLightsPipeline" << std::endl;
             return false;
         }
-        std::vector<primal::tests::dawn_sponza::WorldLightsPipeline::BounceOwnerMaterial> ownerMats(sceneMeshes_.size());
+        std::vector<prism::tests::dawn_sponza::WorldLightsPipeline::BounceOwnerMaterial> ownerMats(sceneMeshes_.size());
         for (u32 i = 0; i < sceneMeshes_.size(); ++i) {
             ownerMats[i].albedoFlags[0] = ownerMats[i].albedoFlags[1] = ownerMats[i].albedoFlags[2] = 0.5f;
             ownerMats[i].emissiveMeta[3] = cardSpan.empty() ? 0.0f : 1.0f;
@@ -1071,12 +1071,12 @@ bool DawnSponzaRenderer::initialize() {
         }
         if (!playEnabled_) {
             if (lightFileEnv && *lightFileEnv)
-                worldLights_ = primal::tests::dawn_sponza::LoadWorldLightFile(lightFileEnv);
+                worldLights_ = prism::tests::dawn_sponza::LoadWorldLightFile(lightFileEnv);
             if (worldLights_.empty())
-                worldLights_ = primal::tests::dawn_sponza::MakeSponzaFourCornerLights();
+                worldLights_ = prism::tests::dawn_sponza::MakeSponzaFourCornerLights();
         }
         for (const auto& l : worldLights_) {
-            if (l.type == primal::graphics::LightType::Directional) {
+            if (l.type == prism::graphics::LightType::Directional) {
                 sunDirection_ = l.direction;
                 break;
             }
@@ -1146,8 +1146,8 @@ void DawnSponzaRenderer::run() {
     // helper has m[3][3]=1, which shifts clip.w and changes scene framing.
     rhimath::m4x4 projMatrix = rhimath::CreatePerspectiveMatrix(60.0f * rhimath::constants::DEG_TO_RAD, aspectRatio, 0.1f, 1000.0f);
     rhimath::m4x4 viewProj = projMatrix * viewMatrix;
-    const auto rasterJitter=taaEnabled_?graphics::utils::GetJitterOffset(frameIndex_,width_,height_):primal::math::v2{0,0};
-    primal::tests::dawn_sponza::TemporalAA::Raster raster{};raster.frame=frameIndex_;raster.width=width_;raster.height=height_;raster.depth=depthTexture_;raster.baseVP=viewProj;raster.jitter=rasterJitter;
+    const auto rasterJitter=taaEnabled_?graphics::utils::GetJitterOffset(frameIndex_,width_,height_):prism::math::v2{0,0};
+    prism::tests::dawn_sponza::TemporalAA::Raster raster{};raster.frame=frameIndex_;raster.width=width_;raster.height=height_;raster.depth=depthTexture_;raster.baseVP=viewProj;raster.jitter=rasterJitter;
 
     // Update per-frame uniform buffers
     u32 frameIdx = frameIndex_ % kFrameCount;
@@ -1194,7 +1194,7 @@ void DawnSponzaRenderer::run() {
 
     // A browser canvas texture expires when a pending map yields to the
     // event loop. Resolve N-2 history before acquiring this frame's image.
-    primal::tests::dawn_sponza::ProbeSchedule::DepthHistory depthHistory;
+    prism::tests::dawn_sponza::ProbeSchedule::DepthHistory depthHistory;
     if (probeUpdateEnabled_)
         CaptureRequire(probeDepthHistory_.Consume(frameIndex_, depthHistory), "N-2 probe depth readback failed");
 
@@ -1226,7 +1226,7 @@ void DawnSponzaRenderer::run() {
         if(ldrCapturePath&&ldrTexture_!=INVALID_RESOURCE){bd.size=u64(ldrPitch)*height_;ldrReadback=device_->CreateBuffer(bd);CaptureRequire(ldrReadback!=INVALID_RESOURCE,"LDR capture allocation failed");}
     }
 
-    primal::tests::dawn_sponza::ProbeSchedule::Plan probePlan;
+    prism::tests::dawn_sponza::ProbeSchedule::Plan probePlan;
     if(probeUpdateEnabled_){
         probeGovernor_.RecordFrame();
         const u32 budget=resetLighting ? probeCapacity_ : graphics::GIAdaptiveGovernor::ScaleBudget(probeCapacity_,probeGovernor_.Scale());
@@ -1281,7 +1281,7 @@ void DawnSponzaRenderer::run() {
         if(geometryCapture)CaptureRequire(measuredGeometry_.Capture(*dawnCmd,frameIndex_),"geometry readback encoding failed");
     }
 
-    primal::tests::dawn_sponza::ShadowParameters shadowParams{};
+    prism::tests::dawn_sponza::ShadowParameters shadowParams{};
     shadowParams.inverseViewProjection = rhimath::Inverse(viewProj);
     // Match the frozen pipeline normalization before the shadow module fit.
     const auto shadowLightDirection = rhimath::Normalize(sunDirection_);
@@ -1289,13 +1289,13 @@ void DawnSponzaRenderer::run() {
     shadowParams.width=width_; shadowParams.height=height_; shadowParams.depthTexelSize={1.f/width_,1.f/height_};
     shadowParams.sunTanHalfAngle=std::tan(0.5357f*0.5f*rhimath::constants::DEG_TO_RAD);
     shadowParams.quality=std::getenv("PRIMAL_SHADOW_WHITE")?255u:2u;
-    primal::tests::dawn_sponza::FitShadowCascades(shadowParams,shadowBounds_,2048);
+    prism::tests::dawn_sponza::FitShadowCascades(shadowParams,shadowBounds_,2048);
     if(frameIndex_==0){
         PRIMAL_LOG_STREAM(Info,"DawnSponza") << "Shadow fit: depth_span=" << shadowParams.cascade[0].y
             << " texel_world=" << shadowParams.cascade[0].x << " sun_tan_half=" << shadowParams.sunTanHalfAngle << std::endl;
         if(std::getenv("PRIMAL_DUMP_MATRIX"))for(u32 cascade=0;cascade<4;++cascade){
             std::ostringstream line;line<<"[DawnShadowMatrix] cascade="<<cascade<<std::setprecision(9);
-            for(int col=0;col<4;++col)for(int row=0;row<4;++row)line<<" "<<primal::math::elem(shadowParams.lightVP[cascade],col,row);
+            for(int col=0;col<4;++col)for(int row=0;row<4;++row)line<<" "<<prism::math::elem(shadowParams.lightVP[cascade],col,row);
             PRIMAL_LOG_STREAM(Info,"DawnSponza")<<line.str()<<std::endl;
         }
     }
@@ -1348,7 +1348,7 @@ void DawnSponzaRenderer::run() {
             dawnCmd->BindDescriptorSets(PipelineBindPoint::Graphics,pipelineLayout_,1,1,material,0,nullptr);
             u32 cloth = 0;
 #ifdef __EMSCRIPTEN__
-            if (play_) cloth = primal::tests::dawn_sponza::DawnPlayCloth::IsCloth(sceneMeshes_[i].diffuseTexturePath);
+            if (play_) cloth = prism::tests::dawn_sponza::DawnPlayCloth::IsCloth(sceneMeshes_[i].diffuseTexturePath);
 #endif
             sceneMeshes_[i].mesh->Draw(dawnCmd,1,cloth,0);
         }
@@ -1386,7 +1386,7 @@ void DawnSponzaRenderer::run() {
         if (worldGIEnabled_ && (!playEnabled_ || !worldLights_.empty())) {
             rhimath::v3 sunCol{1.0f, 0.96f, 0.90f};
             for (const auto& l : worldLights_) {
-                if (l.type == primal::graphics::LightType::Directional) { sunCol = l.color; break; }
+                if (l.type == prism::graphics::LightType::Directional) { sunCol = l.color; break; }
             }
             CaptureRequire(worldLightsPipeline_.RecordLightingAndBounce(
                 *dawnCmd, frameIndex_, viewProj, cameraPos_, !playEnabled_, !playEnabled_, sunDirection_, sunCol, true,
@@ -1394,7 +1394,7 @@ void DawnSponzaRenderer::run() {
                 "world multi-light deferred/bounce encoding failed");
         }
         if (!worldGIEnabled_ || playEnabled_) {
-            primal::tests::dawn_sponza::DeferredLighting::Params p{};p.camera[0]=cameraPos_.x;p.camera[1]=cameraPos_.y;p.camera[2]=cameraPos_.z;
+            prism::tests::dawn_sponza::DeferredLighting::Params p{};p.camera[0]=cameraPos_.x;p.camera[1]=cameraPos_.y;p.camera[2]=cameraPos_.z;
             p.lightDirection[0]=sunDirection_.x;p.lightDirection[1]=sunDirection_.y;p.lightDirection[2]=sunDirection_.z;p.lightDirection[3]=3;
             p.lightColor[0]=p.lightColor[1]=p.lightColor[2]=1;
             CaptureRequire(deferredLighting_.Record(*dawnCmd,frameIndex_,p,raster),"deferred direct encoding failed");
@@ -1407,7 +1407,7 @@ void DawnSponzaRenderer::run() {
     const bool averageCapture=placementCapture||(screenProbePlacementEnabled_&&averagePrefix&&frameIndex_+1==u32(captureFrame?std::atoi(captureFrame):350));
     const bool historyCapture=screenProbePlacementEnabled_&&placementPrefix&&(placementCapture||frameIndex_<4||frameIndex_+2==u32(captureFrame?std::atoi(captureFrame):350));
     if(screenProbePlacementEnabled_){
-        primal::tests::dawn_sponza::ScreenProbePlacement::Params p{};p.viewProjection=viewProj;p.inverseVP=rhimath::Inverse(viewProj);
+        prism::tests::dawn_sponza::ScreenProbePlacement::Params p{};p.viewProjection=viewProj;p.inverseVP=rhimath::Inverse(viewProj);
         p.camera[0]=cameraPos_.x;p.camera[1]=cameraPos_.y;p.camera[2]=cameraPos_.z;p.camera[3]=float(frameIndex_);
         p.trace[0]=50;p.trace[1]=2;p.cache[0]=30;p.cache[1]=1;p.cache[2]=.35f;p.hint[2]=1;
         const auto& sdf=probeRelocation_.Parameters();p.sdfVoxels[0][0]=std::max({sdf.extent[0],sdf.extent[1],sdf.extent[2]})/float(sdf.counts[0]);
@@ -1429,7 +1429,7 @@ void DawnSponzaRenderer::run() {
             if(placementCapture)CaptureRequire(screenProbeHZB_.Capture(*dawnCmd,frameIndex_),"SPGI HZB capture failed");
             CaptureRequire(screenProbeSDF_.Record(*dawnCmd,frameIndex_,screenProbes_.GetRays(frameIndex_),screenProbeHZB_.GetOutput(frameIndex_)),"SPGI SDF trace failed");
             if(placementCapture)CaptureRequire(screenProbeSDF_.Capture(*dawnCmd,frameIndex_),"SPGI SDF capture failed");
-            primal::tests::dawn_sponza::ScreenProbeFinalize::Frame sources{};
+            prism::tests::dawn_sponza::ScreenProbeFinalize::Frame sources{};
             sources.color=directTexture_;sources.colorFrame=frameIndex_;sources.lighting=surfaceLighting_.Radiance(frameIndex_);sources.lightingFrame=frameIndex_;
             sources.origins=probeRelocation_.Origins();sources.originsGeneration=probeRelocation_.Generation();sources.sceneDigest=measuredGeometry_.SceneDigest();sources.history=probeUpdate_.GetHistoryForFrame(frameIndex_);
             CaptureRequire(screenProbeFinalize_.Record(*dawnCmd,frameIndex_,screenProbes_.GetRays(frameIndex_),screenProbeSDF_.GetOutput(frameIndex_),sources),"SPGI Finalize failed");
@@ -1448,7 +1448,7 @@ void DawnSponzaRenderer::run() {
     const char* gatherCapturePrefix=std::getenv("SPONZA_GATHER_CAPTURE_PREFIX");
     const bool gatherCapture=screenGatherEnabled_&&gatherCapturePrefix&&frameIndex_+1==u32(captureFrame?std::atoi(captureFrame):350);
     if(screenGatherEnabled_){
-        primal::tests::dawn_sponza::ScreenGather::Params p{};p.inverseVP=rhimath::Inverse(viewProj);p.camera[0]=cameraPos_.x;p.camera[1]=cameraPos_.y;p.camera[2]=cameraPos_.z;
+        prism::tests::dawn_sponza::ScreenGather::Params p{};p.inverseVP=rhimath::Inverse(viewProj);p.camera[0]=cameraPos_.x;p.camera[1]=cameraPos_.y;p.camera[2]=cameraPos_.z;
         const auto grid=graphics::lumen::DDGIFitGridFromBounds({-19.21f,-1.26f,-11.83f},{18.00f,14.29f,11.05f},3.f);
         p.originSpacing[0]=grid.origin.x;p.originSpacing[1]=grid.origin.y;p.originSpacing[2]=grid.origin.z;p.originSpacing[3]=3;
         p.counts[0]=grid.count_x;p.counts[1]=grid.count_y;p.counts[2]=grid.count_z;
@@ -1464,12 +1464,12 @@ void DawnSponzaRenderer::run() {
     const char* environmentPrefix=std::getenv("SPONZA_ENVIRONMENT_CAPTURE_PREFIX");
     const bool environmentCapture=screenProbePlacementEnabled_&&environmentPrefix&&(frameIndex_==0||frameIndex_==4||frameIndex_+1==u32(captureFrame?std::atoi(captureFrame):350));
     if(screenProbePlacementEnabled_){
-        primal::tests::dawn_sponza::EnvironmentVisibility::Params p{};p.camera[0]=cameraPos_.x;p.camera[1]=cameraPos_.y;p.camera[2]=cameraPos_.z;p.policy[0]=1;
+        prism::tests::dawn_sponza::EnvironmentVisibility::Params p{};p.camera[0]=cameraPos_.x;p.camera[1]=cameraPos_.y;p.camera[2]=cameraPos_.z;p.policy[0]=1;
         if(const char* e=std::getenv("PRIMAL_ENV_VIS_TEMPORAL"))p.target[2]=std::strcmp(e,"0")!=0;
         if(const char* e=std::getenv("PRIMAL_ENV_VIS_BLEND"))p.target[3]=std::strcmp(e,"1")==0;
         CaptureRequire(environmentVisibility_.Record(*dawnCmd,frameIndex_,p,raster,measuredGeometry_.GetSceneView()),"environment visibility encoding failed");
         if(environmentCapture)CaptureRequire(environmentVisibility_.Capture(*dawnCmd,frameIndex_),"environment visibility capture failed");
-        primal::tests::dawn_sponza::EnvironmentColor::Params colorParams{};colorParams.inverseVP=rhimath::Inverse(viewProj);colorParams.camera[0]=cameraPos_.x;colorParams.camera[1]=cameraPos_.y;colorParams.camera[2]=cameraPos_.z;
+        prism::tests::dawn_sponza::EnvironmentColor::Params colorParams{};colorParams.inverseVP=rhimath::Inverse(viewProj);colorParams.camera[0]=cameraPos_.x;colorParams.camera[1]=cameraPos_.y;colorParams.camera[2]=cameraPos_.z;
         CaptureRequire(environmentColor_.Record(*dawnCmd,frameIndex_,colorParams,raster),"environment color encoding failed");
         DescriptorImageInfo image{handles::INVALID_SAMPLER,environmentVisibility_.Output(frameIndex_),ResourceState::ShaderResource};WriteDescriptorSet write{};write.dstSet=globalSets_[frameIdx];write.dstBinding=8;write.descriptorCount=1;write.descriptorType=DescriptorType::SampledImage;write.imageInfo=&image;device_->UpdateDescriptorSets(1,&write);
         if(environmentCapture)CaptureRequire(environmentColor_.Capture(*dawnCmd),"environment color capture failed");
@@ -1478,7 +1478,7 @@ void DawnSponzaRenderer::run() {
     const char* fusionPrefix=std::getenv("SPONZA_FUSION_CAPTURE_PREFIX");
     const bool fusionCapture=screenProbePlacementEnabled_ && fusionPrefix && frameIndex_+1==u32(captureFrame?std::atoi(captureFrame):350);
     if (screenProbePlacementEnabled_) {
-        using Fusion = primal::tests::dawn_sponza::Fusion;
+        using Fusion = prism::tests::dawn_sponza::Fusion;
         auto inputs=Fusion::EmptyInputs();
         const bool worldOnly = worldGIEnabled_ && !playEnabled_;
         inputs[Fusion::DDGI]=worldOnly ? worldLightsPipeline_.BounceIrradianceTexture() : screenGather_.Diffuse();
@@ -1512,7 +1512,7 @@ void DawnSponzaRenderer::run() {
         rpDesc.depthAttachment.clearValue.depth = 1.0f;
 
         rpDesc.viewport = ViewportDesc{{0.0f, 0.0f}, {(float)width_, (float)height_}, 0.0f, 1.0f};
-        rpDesc.scissor = primal::graphics::rhi::Rect{{0, 0}, {width_, height_}};
+        rpDesc.scissor = prism::graphics::rhi::Rect{{0, 0}, {width_, height_}};
 
         bindDeferredMaterials(true);
         dawnCmd->BeginRenderPass(rpDesc);
@@ -1531,7 +1531,7 @@ void DawnSponzaRenderer::run() {
     const float toneDt = frameIndex_ == 0 ? 0.016f : std::clamp(
         std::chrono::duration<float>(toneTime - previousToneTime).count(), 0.001f, 0.25f);
     previousToneTime = toneTime;
-    const primal::tests::dawn_sponza::AdaptParameters adapt{
+    const prism::tests::dawn_sponza::AdaptParameters adapt{
         resetLighting ? 1.f : 1.f - std::exp(-toneDt / 0.30f),
         resetLighting ? 1.f : 1.f - std::exp(-toneDt / 1.00f)};
     ResourceHandle bloom = INVALID_RESOURCE;

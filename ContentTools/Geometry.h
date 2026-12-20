@@ -4,7 +4,7 @@
 #include "ToolsCommon.h"
 #include "common/CardBake.h"  // mesh::card_bake（T4.2 离线卡片烘焙）
 
-namespace primal::tools {
+namespace prism::tools {
 
 	struct vertex
 	{

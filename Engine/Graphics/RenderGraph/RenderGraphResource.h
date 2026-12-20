@@ -3,7 +3,7 @@
 #include "RenderGraphDefinitions.h"
 #include "Graphics/RHI/Core/RHIResource.h"
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
 
 class RenderGraphPass;
 
@@ -104,4 +104,4 @@ private:
     rhi::BufferDesc desc_;
 };
 
-} // namespace primal::graphics::rendergraph
+} // namespace prism::graphics::rendergraph

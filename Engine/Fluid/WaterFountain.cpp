@@ -4,7 +4,7 @@
 #include <cmath>
 #include <limits>
 
-namespace primal::fluid {
+namespace prism::fluid {
 namespace {
 
 constexpr double kMaximumAdvanceSeconds = 0.25;
@@ -182,4 +182,4 @@ void WaterFountain::Reset() {
     configured_ = false;
 }
 
-} // namespace primal::fluid
+} // namespace prism::fluid

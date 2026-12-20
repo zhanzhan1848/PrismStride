@@ -10,8 +10,8 @@
 #include <unordered_map>
 
 using namespace Engine::Test;
-using namespace primal::graphics::nanite;
-using namespace primal::graphics;
+using namespace prism::graphics::nanite;
+using namespace prism::graphics;
 using Engine::Test::TestResult;
 using Engine::Test::TestSuite;
 using Engine::Test::TestCase;
@@ -156,7 +156,7 @@ bool test_lru_eviction_correctness() {
         std::cout << "  FAILED: Initialization failed\n";
         return false;
     }
-    primal::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
+    prism::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
     for (u32 i = 0; i < 10; ++i) {
         manager.RequestCluster(1, i, 100 - i, camera_pos);
     }
@@ -182,7 +182,7 @@ bool test_cluster_residency_bitmap() {
         std::cout << "  FAILED: Cluster should not be resident initially\n";
         return false;
     }
-    primal::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
+    prism::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
     manager.RequestCluster(1, 0, 100, camera_pos);
     manager.ProcessRequests(1);
     if (!manager.IsClusterResident(1, 0)) {
@@ -206,7 +206,7 @@ bool test_max_requests_per_frame_limit() {
         std::cout << "  FAILED: Initialization failed\n";
         return false;
     }
-    primal::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
+    prism::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
     for (u32 i = 0; i < 20; ++i) {
         manager.RequestCluster(1, i, i, camera_pos);
     }
@@ -318,7 +318,7 @@ bool test_use_after_shutdown() {
     
     manager.Shutdown();
     
-    primal::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
+    prism::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
     if (manager.RequestCluster(1, 0, 100, camera_pos)) {
         std::cout << "  FAILED: RequestCluster should return false after shutdown\n";
         return false;
@@ -342,7 +342,7 @@ bool test_eviction_at_threshold() {
     }
     SetupMockResourceManager(manager);
     
-    primal::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
+    prism::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
     
     for (u32 i = 0; i < 3; ++i) {
         manager.RequestCluster(1, i, 100 - i, camera_pos);
@@ -384,7 +384,7 @@ bool test_lru_ordering_correctness() {
     }
     SetupMockResourceManager(manager);
     
-    primal::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
+    prism::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
     
     for (u32 i = 0; i < 4; ++i) {
         manager.RequestCluster(1, i, 100, camera_pos);
@@ -431,7 +431,7 @@ bool test_max_requests_limit_enforcement() {
     }
     SetupMockResourceManager(manager);
     
-    primal::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
+    prism::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
     
     for (u32 i = 0; i < 20; ++i) {
         manager.RequestCluster(1, i, i, camera_pos);
@@ -473,7 +473,7 @@ bool test_statistics_tracking() {
     }
     SetupMockResourceManager(manager);
     
-    primal::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
+    prism::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
     
     const StreamingStats& initial_stats = manager.GetStats();
     if (initial_stats.total_clusters_streamed != 0 || 
@@ -528,7 +528,7 @@ bool test_pool_usage_tracking() {
     }
     SetupMockResourceManager(manager);
     
-    primal::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
+    prism::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
     
     manager.RequestCluster(1, 0, 100, camera_pos);
     manager.RequestCluster(1, 1, 90, camera_pos);
@@ -599,7 +599,7 @@ bool test_large_cluster_index() {
         return false;
     }
     
-    primal::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
+    prism::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
     
     u32 large_index = 1000000;
     if (!manager.RequestCluster(1, large_index, 100, camera_pos)) {
@@ -629,7 +629,7 @@ bool test_empty_pool_handling() {
     }
     SetupMockResourceManager(manager);
     
-    primal::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
+    prism::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
     
     manager.RequestCluster(1, 0, 100, camera_pos);
     manager.ProcessRequests(1);
@@ -667,7 +667,7 @@ bool test_residency_bitmap_manipulation() {
     }
     SetupMockResourceManager(manager);
     
-    primal::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
+    prism::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
     
     manager.RequestCluster(1, 0, 100, camera_pos);
     manager.ProcessRequests(1);
@@ -694,7 +694,7 @@ bool test_resource_manager_dependency() {
         return false;
     }
     
-    primal::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
+    prism::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
     manager.RequestCluster(1, 0, 100, camera_pos);
     manager.ProcessRequests(1);
     

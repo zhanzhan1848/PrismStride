@@ -44,7 +44,7 @@
 // Engine/ 与 Engine/Common/ 两个 include 根由构建系统注入）。
 #include "Common/PrimitiveTypes.h"
 
-namespace primal::graphics::rhi::d3d12 {
+namespace prism::graphics::rhi::d3d12 {
 
 // The RHI accepts 0 or UINT64_MAX for the remaining logical buffer. Resolve the
 // range before rounding, then check the native (padded) allocation bounds.
@@ -331,4 +331,4 @@ private:
     std::vector<Entry> entries_;
 };
 
-} // namespace primal::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi::d3d12

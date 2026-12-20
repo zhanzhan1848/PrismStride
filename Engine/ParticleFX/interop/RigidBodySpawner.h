@@ -17,7 +17,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::interop {
+namespace prism::pfx::interop {
 
 struct rigid_spawn_policy {
     simulation::body_desc::shape shape{ simulation::body_desc::shape::box };
@@ -38,7 +38,7 @@ struct rigid_spawn_policy {
 
     // 对象层(P2):kDynamic=自碰开(堆叠弹开)/ kParticle=只碰世界、互相穿透。
     // 层语义见 SimulationAPI.h layers::can_collide(单一事实源)。
-    u32 layer{ primal::simulation::layers::kDynamic };
+    u32 layer{ prism::simulation::layers::kDynamic };
 
     enum class on_death : u8 { destroy = 0, freeze = 1, orphan = 2 };
     on_death death_action{ on_death::destroy };
@@ -89,6 +89,6 @@ private:
     u32                       _retired{ 0 };
 };
 
-} // namespace primal::pfx::interop
+} // namespace prism::pfx::interop
 
 #endif // !DISABLE_PARTICLE_FX

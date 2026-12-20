@@ -7,7 +7,7 @@
 
 #include <windows.h>
 
-namespace primal::graphics::rhi::d3d12 {
+namespace prism::graphics::rhi::d3d12 {
 
 D3D12SyncObject::~D3D12SyncObject() { Shutdown(); }
 
@@ -47,6 +47,6 @@ bool D3D12SyncObject::Wait(u64 target, u32 timeoutMs) {
     return ::WaitForSingleObject(static_cast<HANDLE>(event_), timeoutMs) == WAIT_OBJECT_0;
 }
 
-} // namespace primal::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi::d3d12
 
 #endif // defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12

@@ -44,10 +44,10 @@
 #include <sstream>
 #include <iostream>
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-using namespace primal::math;
-namespace simulation = primal::simulation;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+using namespace prism::math;
+namespace simulation = prism::simulation;
 
 namespace {
 
@@ -74,7 +74,7 @@ struct multibody_channel
 {
     StandardRenderPipeline* pipeline = nullptr;
     RenderScene* scene = nullptr;
-    std::vector<primal::id::id_type> proxies;   // 与 body specs 顺序一一对应
+    std::vector<prism::id::id_type> proxies;   // 与 body specs 顺序一一对应
 
     bool init(rhi::RHIDeviceBase* device, u32 w, u32 h)
     {
@@ -89,15 +89,15 @@ struct multibody_channel
         return true;
     }
 
-    primal::id::id_type add_proxy(primal::id::id_type geometry_content_id, const v3& pos)
+    prism::id::id_type add_proxy(prism::id::id_type geometry_content_id, const v3& pos)
     {
-        const primal::id::id_type noTex[3] = {
-            primal::id::invalid_id, primal::id::invalid_id, primal::id::invalid_id
+        const prism::id::id_type noTex[3] = {
+            prism::id::invalid_id, prism::id::invalid_id, prism::id::invalid_id
         };
-        primal::id::id_type eid = pipeline->RegisterMeshEntity(geometry_content_id, noTex, 3);
-        if (eid != primal::id::invalid_id) {
-            primal::transform::component tc{ primal::transform::transform_id{ eid } };
-            primal::transform::set_position(tc, pos);
+        prism::id::id_type eid = pipeline->RegisterMeshEntity(geometry_content_id, noTex, 3);
+        if (eid != prism::id::invalid_id) {
+            prism::transform::component tc{ prism::transform::transform_id{ eid } };
+            prism::transform::set_position(tc, pos);
             proxies.push_back(eid);
         }
         return eid;
@@ -216,7 +216,7 @@ void make_ladder(std::vector<body_spec>& out, std::vector<f32>& restitutions,
 // ============================================================================
 
 Engine_Test::Engine_Test()
-    : primal::test::RenderTestRunner(std::make_unique<PhysicsMultiBodyTestCase>())
+    : prism::test::RenderTestRunner(std::make_unique<PhysicsMultiBodyTestCase>())
 {}
 
 bool PhysicsMultiBodyTestCase::Initialize()
@@ -224,11 +224,11 @@ bool PhysicsMultiBodyTestCase::Initialize()
     std::cout << "[TestPhysicsMultiBody] Initializing..." << std::endl;
 
     // 1. 窗口
-    primal::platform::window_init_info winInfo{};
+    prism::platform::window_init_info winInfo{};
     winInfo.caption = "TestPhysicsMultiBody - T1";
     winInfo.width = window_width_;
     winInfo.height = window_height_;
-    window = primal::platform::create_window(&winInfo);
+    window = prism::platform::create_window(&winInfo);
     if (!window.is_valid()) return false;
 
     // 2. Metal device
@@ -348,18 +348,18 @@ void PhysicsMultiBodyTestCase::start_scenario(u32 index)
 
     for (size_t i = 0; i < specs.size(); ++i) {
         const bool is_sphere = specs[i].desc.s == simulation::body_desc::shape::sphere;
-        const primal::id::id_type geo = is_sphere
-            ? primal::content::create_sphere_mesh(specs[i].desc.half_extents.x, 24, 12)
-            : primal::content::create_box_mesh(specs[i].desc.half_extents.x * 2.f,
+        const prism::id::id_type geo = is_sphere
+            ? prism::content::create_sphere_mesh(specs[i].desc.half_extents.x, 24, 12)
+            : prism::content::create_box_mesh(specs[i].desc.half_extents.x * 2.f,
                                                specs[i].desc.half_extents.y * 2.f,
                                                specs[i].desc.half_extents.z * 2.f);
         const u64 main_eid = main_ch->add_proxy(geo, specs[i].proxy_pos);
         cap_ch->add_proxy(geo, specs[i].proxy_pos);
 
         simulation::body_desc d = specs[i].desc;
-        if (i > 0 && main_eid != primal::id::invalid_id) {
+        if (i > 0 && main_eid != prism::id::invalid_id) {
             // owner 绑定：物理 tick 自动回写主通道代理的 ECS transform
-            d.owner = primal::game_entity::entity{ primal::game_entity::entity_id{ static_cast<primal::id::id_type>(main_eid) } };
+            d.owner = prism::game_entity::entity{ prism::game_entity::entity_id{ static_cast<prism::id::id_type>(main_eid) } };
         }
         const u64 bid = simulation::body_create(d);
         if (i == static_cast<size_t>(apex_spec_index)) {
@@ -537,8 +537,8 @@ void PhysicsMultiBodyTestCase::Run()
         // Tower：重球侧击（50kg @ 30 m/s）撞碎塔身；Pyramid：底层统一冲量（连贯平移）
         if (scenario_index_ == 0) {
             if (!ball_spawned_) {
-                const primal::id::id_type ball_geo =
-                    primal::content::create_sphere_mesh(1.0f, 24, 12);
+                const prism::id::id_type ball_geo =
+                    prism::content::create_sphere_mesh(1.0f, 24, 12);
                 const v3 ball_pos{ -15.f, 4.5f, 0.f };
                 const u64 ball_eid = main_ch->add_proxy(ball_geo, ball_pos);
                 cap_ch->add_proxy(ball_geo, ball_pos);
@@ -549,9 +549,9 @@ void PhysicsMultiBodyTestCase::Run()
                 bd.position = ball_pos;
                 bd.mass = 50.f;
                 bd.restitution = 0.1f;
-                if (ball_eid != primal::id::invalid_id) {
-                    bd.owner = primal::game_entity::entity{
-                        primal::game_entity::entity_id{ static_cast<primal::id::id_type>(ball_eid) } };
+                if (ball_eid != prism::id::invalid_id) {
+                    bd.owner = prism::game_entity::entity{
+                        prism::game_entity::entity_id{ static_cast<prism::id::id_type>(ball_eid) } };
                 }
                 tower_ball_body_ = simulation::body_create(bd);
                 simulation::body_set_linear_velocity(tower_ball_body_, v3{ 30.f, 0.f, 0.f });
@@ -655,10 +655,10 @@ void PhysicsMultiBodyTestCase::Shutdown()
     cap_ch = nullptr;
     if (view) { delete view; view = nullptr; }
     if (window.is_valid()) {
-        primal::platform::remove_window(window.get_id());
+        prism::platform::remove_window(window.get_id());
     }
     capture_rt_.reset();
     capture_target = handles::INVALID_RESOURCE;
     device.reset();
-    primal::content::shutdown();
+    prism::content::shutdown();
 }

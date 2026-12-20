@@ -1,7 +1,7 @@
 #include "../../TestFramework.h"
 #include "Engine/Graphics/RHI/Components/RenderLayerComponent.h"
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 
 Engine::Test::TestResult TestRenderLayerComponent_Construction() {
     RenderLayerComponent component;

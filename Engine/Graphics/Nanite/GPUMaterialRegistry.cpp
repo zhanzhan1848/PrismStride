@@ -12,7 +12,7 @@
 #include <unordered_map>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 GPUMaterialRegistry::GPUMaterialRegistry() {
 //    std::cout << "[GPUMaterialRegistry] Initialized" << std::endl;
@@ -477,4 +477,4 @@ bool GPUMaterialRegistry::IsValid() const {
     return buildComplete_ && buildError_.empty() && !materials_.empty();
 }
 
-} // namespace primal::graphics::nanite
+} // namespace prism::graphics::nanite

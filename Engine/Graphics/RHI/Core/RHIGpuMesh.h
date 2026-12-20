@@ -3,7 +3,7 @@
 #include "RHIDevice.h"
 #include "RHIMeshAsset.h"
 
-namespace primal::graphics::rhi
+namespace prism::graphics::rhi
 {
     class RHIGpuMesh
     {

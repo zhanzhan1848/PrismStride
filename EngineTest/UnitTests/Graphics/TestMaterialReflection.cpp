@@ -20,8 +20,8 @@
 #include <string>
 #include <vector>
 
-using namespace primal;
-using namespace primal::graphics::material_graph;
+using namespace prism;
+using namespace prism::graphics::material_graph;
 
 // --- C ABI declarations (we test both engine-level and C ABI) ---
 // These are declared extern "C" in the DLL, but we just declare them here

@@ -32,8 +32,8 @@ extern "C" {
 EDITOR_INTERFACE u32 AudioParseWavHeader(const void* data, u64 size, AudioWavInfoPod* out)
 {
     if (!data || !out || size == 0) return 0;
-    primal::audio::WavInfo info{};
-    if (!primal::audio::parse_wav_header(data, static_cast<std::size_t>(size), info))
+    prism::audio::WavInfo info{};
+    if (!prism::audio::parse_wav_header(data, static_cast<std::size_t>(size), info))
         return 0;
     out->format_tag = info.format_tag;
     out->channels = info.channels;
@@ -54,7 +54,7 @@ EDITOR_INTERFACE u32 AudioParseWavHeader(const void* data, u64 size, AudioWavInf
 // 持有音频设备。
 
 namespace {
-primal::audio::spatial::bus_mixer g_mixer;
+prism::audio::spatial::bus_mixer g_mixer;
 
 // 宿主播放回调（进程内唯一；nullptr = 未注册——audio.play 返回失败）
 using host_play_fn = u32 (*)(const char* path, f32 gain, f32 pan, u32 loop);
@@ -69,7 +69,7 @@ EDITOR_INTERFACE u32 AudioComputeSpatial(const f32* listener_pos_xyz, f32 listen
                                          f32* out_gain, f32* out_pan)
 {
     if (!listener_pos_xyz || !source_pos_xyz || !out_gain || !out_pan) return 0;
-    primal::audio::spatial::spatial_params p{};
+    prism::audio::spatial::spatial_params p{};
     if (params5)
     {
         p.reference_distance = params5[0];
@@ -79,13 +79,13 @@ EDITOR_INTERFACE u32 AudioComputeSpatial(const f32* listener_pos_xyz, f32 listen
         p.min_gain = params5[4];
     }
     if (!p.valid()) return 0;
-    primal::audio::spatial::listener l{};
+    prism::audio::spatial::listener l{};
     l.position[0] = listener_pos_xyz[0];
     l.position[1] = listener_pos_xyz[1];
     l.position[2] = listener_pos_xyz[2];
     l.yaw_deg = listener_yaw_deg;
-    *out_gain = primal::audio::spatial::distance_gain(p, source_pos_xyz, l.position);
-    *out_pan = primal::audio::spatial::stereo_pan(l, source_pos_xyz);
+    *out_gain = prism::audio::spatial::distance_gain(p, source_pos_xyz, l.position);
+    *out_pan = prism::audio::spatial::stereo_pan(l, source_pos_xyz);
     return 1;
 }
 

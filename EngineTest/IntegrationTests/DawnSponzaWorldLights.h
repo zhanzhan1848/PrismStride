@@ -23,11 +23,11 @@
 #include <string>
 #include <vector>
 
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-namespace rhimath = primal::graphics::rhi::math;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+namespace rhimath = prism::graphics::rhi::math;
 
 struct DawnWorldGITier {
     const char* name = "High";
@@ -709,13 +709,13 @@ public:
             if (l.identity[1] != 1u && l.identity[1] != 2u) continue;
             const u32 count = (l.identity[1] == 1u) ? 6u : 1u;
             if (activePages_.size() + count > tier_.shadowPageBudget) continue;
-            const primal::math::v3 pos{l.position_range.x, l.position_range.y, l.position_range.z};
+            const prism::math::v3 pos{l.position_range.x, l.position_range.y, l.position_range.z};
             const float farPlane = (l.position_range.w > 0.1f) ? l.position_range.w : std::max(sceneRadius, 12.0f);
-            primal::utl::vector<RenderView> views;
+            prism::utl::vector<RenderView> views;
             if (count == 6) {
                 utils::CreatePointShadowViews(pos, farPlane, tier_.shadowPageSide, views);
             } else {
-                const primal::math::v3 dir{l.direction_outer.x, l.direction_outer.y, l.direction_outer.z};
+                const prism::math::v3 dir{l.direction_outer.x, l.direction_outer.y, l.direction_outer.z};
                 if (rhimath::Dot(dir, dir) < 1e-12f) continue;
                 views.resize(1);
                 utils::CreateSpotShadowView(pos, rhimath::Normalize(dir), l.direction_outer.w, farPlane, tier_.shadowPageSide, views[0]);
@@ -812,8 +812,8 @@ public:
             dp.inverseVP = invVP;
             if (jitter[0] != 0 || jitter[1] != 0) {
                 auto unjitter = rhimath::MatrixIdentity();
-                primal::math::set_elem(unjitter, 3, 0, -jitter[0]);
-                primal::math::set_elem(unjitter, 3, 1, -jitter[1]);
+                prism::math::set_elem(unjitter, 3, 0, -jitter[0]);
+                prism::math::set_elem(unjitter, 3, 1, -jitter[1]);
                 dp.inverseVP = invVP * unjitter;
             }
             dp.camera[0] = cameraPos.x; dp.camera[1] = cameraPos.y; dp.camera[2] = cameraPos.z;
@@ -1094,6 +1094,6 @@ private:
     std::array<bool, 16> historyValid_{};
 };
 
-} // namespace primal::tests::dawn_sponza
+} // namespace prism::tests::dawn_sponza
 
 #endif // ENABLE_WEBGPU

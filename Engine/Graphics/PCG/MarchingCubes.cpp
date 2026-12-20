@@ -4,7 +4,7 @@
 #include <unordered_map>
 #include <cstdint>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 namespace {
 
@@ -283,4 +283,4 @@ MarchingCubesResult GenerateSurfaceNetsCPU(
     return result;
 }
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

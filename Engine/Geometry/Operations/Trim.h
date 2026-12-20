@@ -4,7 +4,7 @@
 #include <vector>
 #include <cmath>
 
-namespace primal::geometry {
+namespace prism::geometry {
 
 // Keep only the portion of the curve in [t_start, t_end] where t ∈ [0,1].
 // Samples the source curve and creates a new Spline from the clipped segment.
@@ -25,4 +25,4 @@ inline GeometryHandle trim(GeometryHandle source, f32 t_start, f32 t_end) {
     return create_spline(pts, false);
 }
 
-} // namespace primal::geometry
+} // namespace prism::geometry

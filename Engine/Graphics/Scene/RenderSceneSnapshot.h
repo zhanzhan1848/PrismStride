@@ -7,11 +7,11 @@
 #include "../../EngineAPI/GameEntity.h"
 #include <mutex>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
     class RHIDeviceBase;
 }
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 class RenderScene;
 
@@ -112,4 +112,4 @@ private:
                         utl::vector<ClusterRef>& cluster_refs);
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

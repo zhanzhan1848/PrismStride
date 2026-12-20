@@ -4,7 +4,7 @@
 #include <string>
 #include <unordered_map>
 
-namespace primal::ui
+namespace prism::ui
 {
     enum class UiPointerPhase : std::uint8_t { Move, Down, Up };
 

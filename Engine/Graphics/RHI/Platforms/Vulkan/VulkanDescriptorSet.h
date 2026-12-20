@@ -16,7 +16,7 @@
 
 #include "../../Core/RHIDescriptorSet.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class VulkanDevice;
 
@@ -47,6 +47,6 @@ private:
     VkDescriptorSet set_{VK_NULL_HANDLE};
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_VULKAN

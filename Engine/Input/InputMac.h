@@ -5,7 +5,7 @@
 #include <Cocoa/Cocoa.h>
 
 
-namespace primal::input 
+namespace prism::input
 {
     class InputProessMacOS;
 

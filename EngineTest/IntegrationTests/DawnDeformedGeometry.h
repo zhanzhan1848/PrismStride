@@ -10,7 +10,7 @@
 #include <utility>
 #include <vector>
 
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 
 struct DeformedMesh {
     u32 owner;
@@ -184,4 +184,4 @@ private:
     u32 nodeCount_ = 0;
 };
 
-} // namespace primal::tests::dawn_sponza
+} // namespace prism::tests::dawn_sponza

@@ -11,13 +11,13 @@
 #include <string_view>
 #include <vector>
 
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 
 // Display binding for an engine cloth body in the Play physics world.
 // Each Sponza curtain/valance is a separate mesh aligned with the XY plane.
 // Preserve the original folds and UV seams using rest-space grid weights.
 class DawnPlayCloth {
-    using Vec = primal::math::v3;
+    using Vec = prism::math::v3;
 public:
     // Same layout as SceneDataAdapter's interleaved RenderMesh.
     struct Vertex {
@@ -185,7 +185,7 @@ private:
     // ForwardPBR.wgsl reads XY as UNORM16 and reconstructs Z. Keep the
     // rounded pair inside the unit disk even for grazing normals.
     static u32 PackXY(Vec v) {
-        auto pack = [](float f) { return primal::math::pack_unit_float<16>(.5f + f * .49998f); };
+        auto pack = [](float f) { return prism::math::pack_unit_float<16>(.5f + f * .49998f); };
         return pack(v.x) | (pack(v.y) << 16);
     }
     void Deform() {
@@ -225,4 +225,4 @@ private:
     }
 };
 
-} // namespace primal::tests::dawn_sponza
+} // namespace prism::tests::dawn_sponza

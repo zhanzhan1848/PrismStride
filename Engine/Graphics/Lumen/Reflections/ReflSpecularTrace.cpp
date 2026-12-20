@@ -11,7 +11,7 @@
 #include <vector>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 using namespace rhi;
 using namespace rendergraph;
@@ -372,4 +372,4 @@ RGResourceHandle ReflSpecularTracePass::AddPass(RenderGraph& graph, const FrameD
     return outRG;
 }
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

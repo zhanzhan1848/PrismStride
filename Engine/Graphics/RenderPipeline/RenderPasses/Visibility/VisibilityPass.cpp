@@ -3,7 +3,7 @@
 #include "Graphics/RenderGraph/RenderGraphBuilder.h"
 #include "Graphics/RHI/Core/RHIDevice.h"
 
-namespace primal::graphics::Visibility {
+namespace prism::graphics::Visibility {
 
 using namespace rendergraph;
 using namespace rhi;
@@ -86,4 +86,4 @@ const VisibilityPassData& AddVisibilityPass(RenderGraph& graph) {
     );
 }
 
-} // namespace primal::graphics::Visibility
+} // namespace prism::graphics::Visibility

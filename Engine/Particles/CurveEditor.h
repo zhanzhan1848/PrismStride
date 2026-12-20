@@ -6,7 +6,7 @@
 
 #ifndef DISABLE_PARTICLE_SYSTEM
 
-namespace primal::particles {
+namespace prism::particles {
 
 // -----------------------------------------------------------------------------
 // Curve Editor Widget (ImGui-based)
@@ -69,12 +69,12 @@ void draw_color_gradient_presets(color_gradient& gradient);
 
 } // namespace curve_editor
 
-} // namespace primal::particles
+} // namespace prism::particles
 
 #else
 
 // Stub implementation when particle system is disabled
-namespace primal::particles {
+namespace prism::particles {
 
 namespace curve_editor {
 
@@ -89,6 +89,6 @@ inline void draw_color_gradient_presets(color_gradient&) {}
 
 } // namespace curve_editor
 
-} // namespace primal::particles
+} // namespace prism::particles
 
 #endif // !DISABLE_PARTICLE_SYSTEM

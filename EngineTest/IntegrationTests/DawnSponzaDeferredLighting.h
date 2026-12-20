@@ -1,13 +1,13 @@
 #pragma once
 #include "DawnSponzaTAA.h"
 #include "DawnSponzaGBufferFormats.h"
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 // Borrows immutable GBuffer/shadow/output identities. The host retains them
 // until Shutdown; only parameters, descriptors and capture resources are owned.
 class DeferredLighting {
 public:
     struct Params {
-        primal::math::m4x4 inverseVP;
+        prism::math::m4x4 inverseVP;
         float camera[4]{},lightDirection[4]{},lightColor[4]{};
     };
     static_assert(sizeof(Params)==112);
@@ -56,7 +56,7 @@ public:
         // Frozen deferred reconstruction uses the base inverse, unlike TAA's
         // explicit jitter compensation. Derive it from the uploaded raster.
         p.inverseVP=graphics::rhi::math::Inverse(raster.baseVP);
-        for(u32 c=0;c<4;++c)for(u32 r=0;r<4;++r)if(!std::isfinite(primal::math::elem(p.inverseVP,c,r)))return false;
+        for(u32 c=0;c<4;++c)for(u32 r=0;r<4;++r)if(!std::isfinite(prism::math::elem(p.inverseVP,c,r)))return false;
         for(const auto* row:{p.camera,p.lightDirection,p.lightColor})for(u32 i=0;i<4;++i)if(!std::isfinite(row[i]))return false;
         if(p.lightDirection[0]*p.lightDirection[0]+p.lightDirection[1]*p.lightDirection[1]+p.lightDirection[2]*p.lightDirection[2]<=1e-12f)return false;
         const u32 slot=frame%3;if(!device_->UpdateBufferData(params_[slot],&p,sizeof(p)))return false;

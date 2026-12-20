@@ -4,7 +4,7 @@
 #include <vector>
 #include <cmath>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 struct MeshSurfaceData {
     struct Triangle {
@@ -125,4 +125,4 @@ struct MeshSurfaceData {
     }
 };
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

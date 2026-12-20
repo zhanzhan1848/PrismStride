@@ -15,7 +15,7 @@
 #include "ComponentsCommon.h"
 #include "EngineAPI/GameEntity.h"
 
-namespace primal::cluster {
+namespace prism::cluster {
 
     // Component initialization information
     struct init_info
@@ -85,4 +85,4 @@ namespace primal::cluster {
     // Batch update multiple component caches (for system-level updates)
     void update(const component_cache* caches, u32 count);
 
-} // namespace primal::cluster
+} // namespace prism::cluster

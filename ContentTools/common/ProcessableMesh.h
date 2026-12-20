@@ -18,9 +18,9 @@
 // default). Lightmap / Detail UVs stay in IR for runtime-side consumption.
 
 #include "ToolsCommon.h"
-#include "Geometry.h"  // reuses primal::tools::material
+#include "Geometry.h"  // reuses prism::tools::material
 
-namespace primal::tools {
+namespace prism::tools {
 
 // Tag identifying a UV set's intended use. Drives uvatlas generation strategy
 // (M6) and SceneBlobWriter output slot selection (M8).
@@ -108,4 +108,4 @@ inline UVSet* find_uv_set(ProcessableMesh& m, UVSetPurpose purpose) {
 // validation.
 bool validate_invariants(const ProcessableMesh& m);
 
-}  // namespace primal::tools
+}  // namespace prism::tools

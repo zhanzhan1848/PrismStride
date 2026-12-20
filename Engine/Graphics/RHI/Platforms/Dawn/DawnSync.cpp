@@ -6,7 +6,7 @@
 #include <chrono>
 #include <iostream>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 DawnSync::DawnSync(DawnDevice& device)
     : device_(device) {}
@@ -37,6 +37,6 @@ bool DawnSync::Wait(u64 value, u32 timeoutMs) {
     return true;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_WEBGPU

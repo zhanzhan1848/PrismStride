@@ -13,7 +13,7 @@
 #include <utility>
 #include <vector>
 
-namespace primal::experimental_bvh {
+namespace prism::experimental_bvh {
 struct Bounds {
     std::array<float, 3> lo, hi;
 };
@@ -148,4 +148,4 @@ inline bool build_binned_sah(const std::vector<Bounds>& input, Tree& out) {
     out = std::move(candidate);
     return true;
 }
-} // namespace primal::experimental_bvh
+} // namespace prism::experimental_bvh

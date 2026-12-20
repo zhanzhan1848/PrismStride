@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-namespace primal::ui
+namespace prism::ui
 {
     enum class UiDrawCmdType : std::uint8_t
     {

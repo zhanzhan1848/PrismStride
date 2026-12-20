@@ -21,7 +21,7 @@
 //   * IK 在烘焙时求解并写入逐帧 locals（需 RigProfile）；文件不保留 IK 元数据，重导入不再求解。
 //   * 失配（缺失节点 / 多余节点 / 图层遮罩关节缺失）→ 结构化修复表；图层保持原样，不清零。
 
-namespace primal::animation
+namespace prism::animation
 {
 	constexpr u32 gltf_ok{ 0 };
 	constexpr u32 gltf_err_input{ 1 };			// 参数非法（fps / 索引越界 / 非有限值 / 帧数超限）
@@ -108,4 +108,4 @@ namespace primal::animation
 
 	// 报告 → JSON（CLI 与 ABI 共用的稳定输出格式；字段名为公开契约）。
 	std::string gltf_check_report_to_json(const gltf_check_report& report);
-} // namespace primal::animation
+} // namespace prism::animation

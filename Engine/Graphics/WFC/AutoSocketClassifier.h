@@ -6,7 +6,7 @@
 #include "../RHI/Core/RHIMeshAsset.h"
 #include "WFCTypes.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 class WFCTileRegistry;
 
@@ -68,4 +68,4 @@ public:
         const math::m4x4& variant_transform);
 };
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

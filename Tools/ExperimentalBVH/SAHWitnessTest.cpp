@@ -19,7 +19,7 @@
 
 struct View { uint64_t buffers[4]{1,2,3,4}, sizes[4]{48,48,48,64}, scene_epoch=9, slot_epoch=9, source_digest=123; unsigned slot=1; bool ready=true; };
 int main() {
-    using primal::graphics::experimental_sah::WitnessStillCurrent;
+    using prism::graphics::experimental_sah::WitnessStillCurrent;
     View baseline, changed=baseline;
     CHECK(WitnessStillCurrent(baseline,changed,uint64_t(123)));
     CHECK(!WitnessStillCurrent(baseline,changed,uint64_t(0)));
@@ -33,16 +33,16 @@ int main() {
         changed.sizes[i]=0;CHECK(!WitnessStillCurrent(baseline,changed,uint64_t(123)));changed=baseline;
     }
     uint32_t policy[]{1u,2u,123u,456u};
-    primal::graphics::experimental_sah::InvalidateProvenance(policy);
+    prism::graphics::experimental_sah::InvalidateProvenance(policy);
     CHECK(policy[0]==0u && policy[1]==0x80000002u && policy[2]==123u && policy[3]==456u);
-    primal::graphics::experimental_sah::FailureMemo memo;
+    prism::graphics::experimental_sah::FailureMemo memo;
     CHECK(!memo.Blocks(123,9));memo.Record(123,9);
     CHECK(memo.Blocks(123,9) && !memo.Blocks(123,10) && !memo.Blocks(124,9));
     // Success of a new identity resets failure; the prior pair can then retry.
     memo.Reset();CHECK(!memo.Blocks(123,9));
-    primal::graphics::rhi::FrameSlotCompletion completions;
+    prism::graphics::rhi::FrameSlotCompletion completions;
     uint64_t consumed[3]{};
-    using primal::graphics::experimental_sah::TryConsumeSlot;
+    using prism::graphics::experimental_sah::TryConsumeSlot;
     CHECK(!TryConsumeSlot(completions,0,consumed));
     CHECK(completions.Publish(0) && TryConsumeSlot(completions,0,consumed));
     CHECK(!TryConsumeSlot(completions,0,consumed));

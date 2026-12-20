@@ -15,7 +15,7 @@
 
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rhi::d3d12 {
+namespace prism::graphics::rhi::d3d12 {
 
 namespace {
 
@@ -697,6 +697,6 @@ u64 D3D12Texture::BytesPerTexel() const {
     return DataFormatBytesPerTexel(texDesc_.format);
 }
 
-} // namespace primal::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi::d3d12
 
 #endif // defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12

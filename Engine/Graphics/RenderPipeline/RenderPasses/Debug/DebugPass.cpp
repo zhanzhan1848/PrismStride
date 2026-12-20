@@ -1,7 +1,7 @@
 #include "DebugPass.h"
 #include "Graphics/RenderGraph/RenderGraphDebug.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 static std::unique_ptr<rendergraph::RenderGraphDebug> s_DebugRenderer;
 static rhi::RHIDeviceBase* s_Device = nullptr;

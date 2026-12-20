@@ -7,7 +7,7 @@
 #include <vector>
 #include <cmath>
 
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 
 class Shadows {
 public:

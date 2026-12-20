@@ -3,7 +3,7 @@
 #include "DawnSponzaSurfaceLighting.h"
 #include "Engine/Graphics/Lumen/SurfaceCache/CardTileOwners.h"
 
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 // Frozen default static/offline profile: tile=8, rays=32, stride=2,
 // N-2 lighting, N-1 tile EMA. LightEval consumes the write slot BEFORE this
 // frame overwrites it (N-3 tile output), matching SurfaceCachePass ordering.

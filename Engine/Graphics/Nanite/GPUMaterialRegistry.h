@@ -8,15 +8,15 @@
 #include <memory>
 #include <cstddef>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
     class RHIDeviceBase;
 }
 
-namespace primal::graphics {
+namespace prism::graphics {
     class MaterialInstance;
 }
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 class GPUMaterialRegistry {
 public:
@@ -185,4 +185,4 @@ private:
     std::string buildError_;
 };
 
-} // namespace primal::graphics::nanite
+} // namespace prism::graphics::nanite

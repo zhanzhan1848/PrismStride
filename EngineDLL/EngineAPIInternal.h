@@ -4,10 +4,10 @@
 
 #include "CommonHeaders.h"
 
-namespace primal::graphics { struct render_surface; }
-namespace primal::graphics { class RenderTexture; }
+namespace prism::graphics { struct render_surface; }
+namespace prism::graphics { class RenderTexture; }
 
-namespace primal::engine_dll {
+namespace prism::engine_dll {
 
 // The DLL owns the shared fallback material and both shader groups. Release
 // them before shutting down either the legacy graphics backend or content.
@@ -28,4 +28,4 @@ struct RenderTargetEntry {
 // 1-based handle → entry. nullptr if out-of-range or destroyed.
 RenderTargetEntry* GetRenderTarget(u64 handle);
 
-} // namespace primal::engine_dll
+} // namespace prism::engine_dll

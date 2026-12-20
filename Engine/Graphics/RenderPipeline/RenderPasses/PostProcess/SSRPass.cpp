@@ -13,7 +13,7 @@
 #include <cstdlib>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::PostProcess {
+namespace prism::graphics::PostProcess {
 
 using namespace rhi;
 
@@ -663,4 +663,4 @@ const SSRPassData& AddSSRPass(RenderGraph& graph,
     );
 }
 
-} // namespace primal::graphics::PostProcess
+} // namespace prism::graphics::PostProcess

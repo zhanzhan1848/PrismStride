@@ -22,7 +22,7 @@
 #include <iterator>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 using namespace rhi;
 
@@ -1381,4 +1381,4 @@ void LightmapModule::DumpUvRT(const FrameInputs& inputs) {
     }
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

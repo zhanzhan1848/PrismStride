@@ -3,7 +3,7 @@
 #pragma once
 #include "VulkanCommonHeaders.h"
 
-namespace primal::graphics::vulkan
+namespace prism::graphics::vulkan
 {
 vulkan_cmd_buffer allocate_cmd_buffer(VkDevice device, VkCommandPool cmd_pool, bool primary);
 void free_cmd_buffer(VkDevice device, VkCommandPool cmd_pool, vulkan_cmd_buffer& cmd_buffer);

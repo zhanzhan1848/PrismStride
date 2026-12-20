@@ -144,7 +144,7 @@ namespace PrimalEditor.Content
         DXGI_FORMAT_FORCE_UINT = -1
     }
 
-    // NOTE: should be the same as primal::content::texture_flags::flags enumeration in ContentToEngine.h
+    // NOTE: should be the same as prism::content::texture_flags::flags enumeration in ContentToEngine.h
     [Flags]
     enum TextureFlags : int
     {

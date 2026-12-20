@@ -36,7 +36,7 @@
 
 class TestParticleSponza;
 
-class Engine_Test : public primal::test::RenderTestRunner {
+class Engine_Test : public prism::test::RenderTestRunner {
 public:
     Engine_Test();
 };
@@ -44,12 +44,12 @@ public:
 struct StringHash {
     size_t operator()(const std::string& key) const {
         uint32_t hash;
-        primal::utl::MurmurHash3_x86_32(key.c_str(), (int)key.length(), 0, &hash);
+        prism::utl::MurmurHash3_x86_32(key.c_str(), (int)key.length(), 0, &hash);
         return hash;
     }
 };
 
-class TestParticleSponza : public primal::test::RenderTestCase {
+class TestParticleSponza : public prism::test::RenderTestCase {
 public:
     virtual ~TestParticleSponza();
     bool Initialize() override;
@@ -61,42 +61,42 @@ private:
     bool isShutdown = false;
     
     // Core RHI & System
-    primal::graphics::rhi::RHIDeviceBase* device = nullptr;
-    std::unique_ptr<primal::graphics::rhi::RHIDeviceBase> device_ownership;
-    primal::platform::window window;
-    primal::graphics::RenderSystem renderSystem;
-    std::unique_ptr<primal::graphics::rendergraph::RenderGraph> renderGraph;
+    prism::graphics::rhi::RHIDeviceBase* device = nullptr;
+    std::unique_ptr<prism::graphics::rhi::RHIDeviceBase> device_ownership;
+    prism::platform::window window;
+    prism::graphics::RenderSystem renderSystem;
+    std::unique_ptr<prism::graphics::rendergraph::RenderGraph> renderGraph;
     
     // Camera
     RHICamera m_camera;
     
     // Scene Assets
-    primal::graphics::RenderScene scene;
-    primal::graphics::RenderView view;
-    primal::utl::vector<primal::graphics::SceneDataMeshInfo> sceneMeshes;
+    prism::graphics::RenderScene scene;
+    prism::graphics::RenderView view;
+    prism::utl::vector<prism::graphics::SceneDataMeshInfo> sceneMeshes;
     
     // Shader Management
-    std::unordered_map<std::string, primal::graphics::rhi::ShaderHandle, StringHash> shaderVariantMap;
+    std::unordered_map<std::string, prism::graphics::rhi::ShaderHandle, StringHash> shaderVariantMap;
     
     // Pass Resources
-    primal::graphics::rhi::ResourceHandle skyboxTexture = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    std::unique_ptr<primal::graphics::rhi::IBLPrecomputer> iblPrecomputer;
-    primal::graphics::rhi::ResourceHandle irradianceMap = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle prefilteredMap = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle brdfLUT = primal::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle skyboxTexture = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    std::unique_ptr<prism::graphics::rhi::IBLPrecomputer> iblPrecomputer;
+    prism::graphics::rhi::ResourceHandle irradianceMap = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle prefilteredMap = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle brdfLUT = prism::graphics::rhi::handles::INVALID_RESOURCE;
     
     // Persistent Resources
-    primal::graphics::rhi::ResourceHandle depthTexture = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle whiteTexture = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle normalTexture = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle shadowMap0 = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle shadowMap1 = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle envCubemap = primal::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle depthTexture = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle whiteTexture = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle normalTexture = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle shadowMap0 = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle shadowMap1 = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle envCubemap = prism::graphics::rhi::handles::INVALID_RESOURCE;
 
     // Samplers
-    primal::graphics::rhi::SamplerHandle defaultSampler = primal::graphics::rhi::handles::INVALID_SAMPLER;
-    primal::graphics::rhi::SamplerHandle brdfSampler = primal::graphics::rhi::handles::INVALID_SAMPLER;
-    primal::graphics::rhi::SamplerHandle debugSampler = primal::graphics::rhi::handles::INVALID_SAMPLER;
+    prism::graphics::rhi::SamplerHandle defaultSampler = prism::graphics::rhi::handles::INVALID_SAMPLER;
+    prism::graphics::rhi::SamplerHandle brdfSampler = prism::graphics::rhi::handles::INVALID_SAMPLER;
+    prism::graphics::rhi::SamplerHandle debugSampler = prism::graphics::rhi::handles::INVALID_SAMPLER;
 
     // Test State
     uint32_t frameCount = 0;
@@ -104,26 +104,26 @@ private:
     uint32_t renderHeight = 0;
     
     // Geometry Debug Settings
-    primal::graphics::GeometryDebugSettings debugSettings;
+    prism::graphics::GeometryDebugSettings debugSettings;
     
     // Particle System
-    primal::particles::emitter_id particleEmitter{ primal::particles::invalid_id };
-    primal::graphics::ParticlePass particlePass_;
-    primal::graphics::ParticleFXMeshPass particleFXMeshPass_;
-    primal::graphics::ParticleFXRibbonPass particleFXRibbonPass_;
-    primal::graphics::ParticleFXLightPass particleFXLightPass_;
-    primal::graphics::ParticleFXDecalPass particleFXDecalPass_;
-    primal::pfx::emitter_id pfxDecalEmitter_{ 0 };
-    primal::pfx::render::ribbon_trail pfxTrail_;
-    primal::pfx::emitter_id pfxEmitter_{ 0 };
-    primal::pfx::emitter_id pfxTrailEmitter_{ 0 };
-    primal::pfx::particle_handle pfxTrailHandle_{};
-    primal::pfx::emitter_id pfxWaterEmitter_{ 0 };
-    primal::graphics::fluid::FluidRenderPass fluidPass_;
+    prism::particles::emitter_id particleEmitter{ prism::particles::invalid_id };
+    prism::graphics::ParticlePass particlePass_;
+    prism::graphics::ParticleFXMeshPass particleFXMeshPass_;
+    prism::graphics::ParticleFXRibbonPass particleFXRibbonPass_;
+    prism::graphics::ParticleFXLightPass particleFXLightPass_;
+    prism::graphics::ParticleFXDecalPass particleFXDecalPass_;
+    prism::pfx::emitter_id pfxDecalEmitter_{ 0 };
+    prism::pfx::render::ribbon_trail pfxTrail_;
+    prism::pfx::emitter_id pfxEmitter_{ 0 };
+    prism::pfx::emitter_id pfxTrailEmitter_{ 0 };
+    prism::pfx::particle_handle pfxTrailHandle_{};
+    prism::pfx::emitter_id pfxWaterEmitter_{ 0 };
+    prism::graphics::fluid::FluidRenderPass fluidPass_;
     bool fluidWired_{ false };
     float particleSpawnRate = 15.0f;
     float particleLifetime = 1.5f;
-    primal::math::v3 emitterPosition{ 0.0f, 5.0f, 0.0f };
+    prism::math::v3 emitterPosition{ 0.0f, 5.0f, 0.0f };
     bool particlesEnabled = true;
     
     // Key State Tracking (for reliable edge detection)
@@ -145,54 +145,54 @@ private:
     bool SetupPipelines();
     bool LoadScene();
     bool SetupIBL();
-    void BuildRenderGraph(primal::graphics::rendergraph::RenderGraph& graph, primal::graphics::rhi::ResourceHandle backBuffer);
+    void BuildRenderGraph(prism::graphics::rendergraph::RenderGraph& graph, prism::graphics::rhi::ResourceHandle backBuffer);
     void UpdateScene();
     bool CreateUniformBuffers();
     bool CreateDescriptorSets();
     bool CreatePersistentResources();
     
-    primal::graphics::rhi::ResourceHandle defaultMaterialSet = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
+    prism::graphics::rhi::ResourceHandle defaultMaterialSet = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
     
     // Pipelines (reused from Sponza test for basic rendering)
-    primal::graphics::rhi::PipelineHandle gbufferPipeline = primal::graphics::rhi::handles::INVALID_PIPELINE;
-    primal::graphics::rhi::PipelineHandle lightingPipeline = primal::graphics::rhi::handles::INVALID_PIPELINE;
-    primal::graphics::rhi::PipelineHandle skyboxPipeline = primal::graphics::rhi::handles::INVALID_PIPELINE;
-    primal::graphics::rhi::PipelineHandle shadowPipeline = primal::graphics::rhi::handles::INVALID_PIPELINE;
-    primal::graphics::rhi::PipelineHandle blitPipeline = primal::graphics::rhi::handles::INVALID_PIPELINE;
+    prism::graphics::rhi::PipelineHandle gbufferPipeline = prism::graphics::rhi::handles::INVALID_PIPELINE;
+    prism::graphics::rhi::PipelineHandle lightingPipeline = prism::graphics::rhi::handles::INVALID_PIPELINE;
+    prism::graphics::rhi::PipelineHandle skyboxPipeline = prism::graphics::rhi::handles::INVALID_PIPELINE;
+    prism::graphics::rhi::PipelineHandle shadowPipeline = prism::graphics::rhi::handles::INVALID_PIPELINE;
+    prism::graphics::rhi::PipelineHandle blitPipeline = prism::graphics::rhi::handles::INVALID_PIPELINE;
     
     // Pipeline Layouts
-    primal::graphics::rhi::PipelineLayoutHandle gbufferLayout = primal::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT;
-    primal::graphics::rhi::PipelineLayoutHandle lightingLayout = primal::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT;
-    primal::graphics::rhi::PipelineLayoutHandle skyboxLayout = primal::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT;
-    primal::graphics::rhi::PipelineLayoutHandle shadowLayout = primal::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT;
-    primal::graphics::rhi::PipelineLayoutHandle blitLayout = primal::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT;
+    prism::graphics::rhi::PipelineLayoutHandle gbufferLayout = prism::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT;
+    prism::graphics::rhi::PipelineLayoutHandle lightingLayout = prism::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT;
+    prism::graphics::rhi::PipelineLayoutHandle skyboxLayout = prism::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT;
+    prism::graphics::rhi::PipelineLayoutHandle shadowLayout = prism::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT;
+    prism::graphics::rhi::PipelineLayoutHandle blitLayout = prism::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT;
 
     // Descriptor Set Layouts
-    primal::graphics::rhi::DescriptorSetLayoutHandle globalSetLayout = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
-    primal::graphics::rhi::DescriptorSetLayoutHandle materialSetLayout = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
-    primal::graphics::rhi::DescriptorSetLayoutHandle lightingSetLayout = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
-    primal::graphics::rhi::DescriptorSetLayoutHandle skyboxSetLayout = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
-    primal::graphics::rhi::DescriptorSetLayoutHandle blitSetLayout = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
+    prism::graphics::rhi::DescriptorSetLayoutHandle globalSetLayout = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
+    prism::graphics::rhi::DescriptorSetLayoutHandle materialSetLayout = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
+    prism::graphics::rhi::DescriptorSetLayoutHandle lightingSetLayout = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
+    prism::graphics::rhi::DescriptorSetLayoutHandle skyboxSetLayout = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
+    prism::graphics::rhi::DescriptorSetLayoutHandle blitSetLayout = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
 
     // Descriptor Sets
-    primal::graphics::rhi::DescriptorSetHandle globalDescriptorSet = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
-    primal::graphics::rhi::DescriptorSetHandle lightingDescriptorSet = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
-    primal::graphics::rhi::DescriptorSetHandle skyboxDescriptorSet = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
-    primal::graphics::rhi::DescriptorSetHandle blitDescriptorSet = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
+    prism::graphics::rhi::DescriptorSetHandle globalDescriptorSet = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
+    prism::graphics::rhi::DescriptorSetHandle lightingDescriptorSet = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
+    prism::graphics::rhi::DescriptorSetHandle skyboxDescriptorSet = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
+    prism::graphics::rhi::DescriptorSetHandle blitDescriptorSet = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
 
     // Buffers
-    primal::graphics::rhi::ResourceHandle viewDataBuffer = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle sceneDataBuffer = primal::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle viewDataBuffer = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle sceneDataBuffer = prism::graphics::rhi::handles::INVALID_RESOURCE;
 
     // Shadow Matrices
-    primal::math::m4x4 lightVP0;
-    primal::math::m4x4 lightVP1;
+    prism::math::m4x4 lightVP0;
+    prism::math::m4x4 lightVP1;
 
     // Static singleton for main entry
     static TestParticleSponza* instance;
     
     // Resource Management
-    std::vector<primal::graphics::rhi::ResourceHandle> createdResources;
+    std::vector<prism::graphics::rhi::ResourceHandle> createdResources;
     
     // ============================================
     // Async Texture Loading Support
@@ -201,11 +201,11 @@ private:
     void UpdateAsyncTextures();
     
     // Async loading state
-    std::unordered_map<std::string, primal::graphics::rhi::ResourceHandle> _asyncTextureMap;
-    primal::utl::vector<std::string> _pendingTexturePaths;
+    std::unordered_map<std::string, prism::graphics::rhi::ResourceHandle> _asyncTextureMap;
+    prism::utl::vector<std::string> _pendingTexturePaths;
     std::atomic<bool> _asyncTexturesLoaded{false};
     std::atomic<u32> _asyncTexturesLoadedCount{0};
     std::atomic<u32> _asyncTexturesTotalCount{0};
-    primal::jobsystem::JobHandle _asyncLoadHandle;
+    prism::jobsystem::JobHandle _asyncLoadHandle;
     bool _asyncLoadStarted{false};
 };

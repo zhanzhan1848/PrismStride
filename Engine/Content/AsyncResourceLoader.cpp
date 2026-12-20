@@ -17,7 +17,7 @@
 #include <vector>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::content {
+namespace prism::content {
 
 AsyncResourceLoader* AsyncResourceLoader::s_instance = nullptr;
 
@@ -385,4 +385,4 @@ u32 AsyncResourceLoader::GetPendingUploadCount() const
     return _pending_upload_count.load();
 }
 
-} // namespace primal::content
+} // namespace prism::content

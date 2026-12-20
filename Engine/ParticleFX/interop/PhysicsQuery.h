@@ -8,7 +8,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::interop {
+namespace prism::pfx::interop {
 
 struct raycast_hit {
     math::v3 point{};
@@ -38,9 +38,9 @@ private:
     inline static void* s_user{ nullptr };
 };
 
-// 把 primal::simulation::raycast 适配并安装为当前实现（interop 层职责）。
+// 把 prism::simulation::raycast 适配并安装为当前实现（interop 层职责）。
 void install_simulation_adapter();
 
-} // namespace primal::pfx::interop
+} // namespace prism::pfx::interop
 
 #endif // !DISABLE_PARTICLE_FX

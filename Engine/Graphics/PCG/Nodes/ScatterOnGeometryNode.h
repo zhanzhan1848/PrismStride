@@ -5,7 +5,7 @@
 #include "Geometry/Geometry.h"
 #include <cstring>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 // Precisely scatters points along geometry curves using arc-length parameterization.
 // For each point, computes position via compute_point_at(t) and rotation via
@@ -24,7 +24,7 @@ namespace primal::graphics::pcg {
 // RotationY convention: atan2(-tangent.z, tangent.x) — CCW around +Y, forward=+X at angle=0.
 class ScatterOnGeometryNode : public PCGNode {
 public:
-    std::vector<primal::geometry::GeometryHandle> geometry_handles;
+    std::vector<prism::geometry::GeometryHandle> geometry_handles;
     u32 target_count{100};
     f32 position_jitter{0.0f};
     u32 seed{0};
@@ -43,7 +43,7 @@ public:
         f32 total_length = 0.0f;
         std::vector<f32> lengths(geometry_handles.size());
         for (size_t i = 0; i < geometry_handles.size(); ++i) {
-            lengths[i] = primal::geometry::compute_total_length(geometry_handles[i]);
+            lengths[i] = prism::geometry::compute_total_length(geometry_handles[i]);
             total_length += lengths[i];
         }
         if (total_length < 1e-6f) return;
@@ -65,8 +65,8 @@ public:
                 f32 t = (static_cast<f32>(i) + 0.5f) / static_cast<f32>(count);
                 t = std::clamp(t, 0.0f, 1.0f);
 
-                math::v3 pos = primal::geometry::compute_point_at(geometry_handles[ci], t);
-                math::v3 tangent = primal::geometry::compute_tangent_at(geometry_handles[ci], t);
+                math::v3 pos = prism::geometry::compute_point_at(geometry_handles[ci], t);
+                math::v3 tangent = prism::geometry::compute_tangent_at(geometry_handles[ci], t);
 
                 f32 angle = std::atan2(-tangent.z, tangent.x);
 
@@ -134,4 +134,4 @@ inline const PCGPinDescriptor ScatterOnGeometryNode::kPins[] = {
     {"curve_points", 0, PCGDataType::PointSet, false},
 };
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

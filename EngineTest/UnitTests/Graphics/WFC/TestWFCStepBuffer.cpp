@@ -5,7 +5,7 @@
 #include <atomic>
 #include <vector>
 
-using namespace primal::graphics::wfc;
+using namespace prism::graphics::wfc;
 using namespace Engine::Test;
 
 TestResult TestWFCStepBuffer_Push_And_Consume_Single() {

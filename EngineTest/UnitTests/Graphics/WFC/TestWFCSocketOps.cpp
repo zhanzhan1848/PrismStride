@@ -6,7 +6,7 @@
 #include <cmath>
 #include <cstring>
 
-using namespace primal::graphics::wfc;
+using namespace prism::graphics::wfc;
 using namespace Engine::Test;
 
 // Produce NaN/Inf via bit pattern so we don't trip -Wnan-infinity-disabled,
@@ -25,8 +25,8 @@ static f32 MakePosInf() {
 }
 
 TestResult TestGetFaceCorners_AllFaces() {
-    primal::math::v3 extent{1.0f, 2.0f, 3.0f};
-    primal::math::v3 c[4]{};
+    prism::math::v3 extent{1.0f, 2.0f, 3.0f};
+    prism::math::v3 c[4]{};
     const f32 eps = 0.001f;
 
     // +X face: all 4 corners must have x == +hx
@@ -109,7 +109,7 @@ TestResult TestQuantizeTo2Bit_OutOfRange() {
 // derivation above so future readers can audit it.
 TestResult TestComputeFaceSignature_CubePosZ_KnownPattern() {
     WFCTile tile{};
-    tile.bounds_extents = primal::math::v3{1.0f, 1.0f, 1.0f};
+    tile.bounds_extents = prism::math::v3{1.0f, 1.0f, 1.0f};
     u8 sig = ComputeFaceSignature(tile, /*variant*/ 0, WFCFace::PosZ);
     TEST_ASSERT_EQ(0x3Cu, static_cast<u32>(sig), "cube +Z = 0x3C (2 high + 2 low)");
     return TestResult::Passed;
@@ -122,7 +122,7 @@ TestResult TestComputeFaceSignature_CubePosZ_KnownPattern() {
 // change corner Y values for an axis-aligned box, by definition).
 TestResult TestComputeFaceSignature_CubeVariantInvariant() {
     WFCTile tile{};
-    tile.bounds_extents = primal::math::v3{1.0f, 1.0f, 1.0f};
+    tile.bounds_extents = prism::math::v3{1.0f, 1.0f, 1.0f};
     u8 sig_v0 = ComputeFaceSignature(tile, 0, WFCFace::PosZ);
     u8 sig_v1 = ComputeFaceSignature(tile, 1, WFCFace::PosZ);
     u8 sig_v2 = ComputeFaceSignature(tile, 2, WFCFace::PosZ);
@@ -167,7 +167,7 @@ TestResult TestComputeFaceSignature_CubeVariantInvariant() {
 // 0x00003C3CFF3C3C (bytes [0..5] = 3C,3C,FF,00,3C,3C, top 16 bits zero).
 TestResult TestDeriveSocketEncoding_CubeKnownLayout() {
     WFCTile tile{};
-    tile.bounds_extents = primal::math::v3{1.0f, 1.0f, 1.0f};
+    tile.bounds_extents = prism::math::v3{1.0f, 1.0f, 1.0f};
     SocketEncoding enc = DeriveSocketEncoding(tile, /*variant*/ 0);
 
     // Unpack byte f into bytes[f] (byte 0 = PosX, ..., byte 5 = NegZ).
@@ -195,7 +195,7 @@ TestResult TestDeriveSocketEncoding_CubeKnownLayout() {
 // They must be 0 today so the encoding is exactly 48 bits + 16 reserved.
 TestResult TestDeriveSocketEncoding_Top16BitsReserved() {
     WFCTile tile{};
-    tile.bounds_extents = primal::math::v3{1.0f, 1.0f, 1.0f};
+    tile.bounds_extents = prism::math::v3{1.0f, 1.0f, 1.0f};
     SocketEncoding enc = DeriveSocketEncoding(tile, /*variant*/ 0);
     TEST_ASSERT_EQ(0u, static_cast<u32>(enc >> 48), "top 16 bits reserved");
     return TestResult::Passed;
@@ -282,7 +282,7 @@ TestResult TestAddAutoFromSockets_CubeToCubeStrict() {
     WFCTileRegistry reg;
     WFCTile cube{};
     cube.name = "cube";
-    cube.bounds_extents = primal::math::v3{1, 1, 1};
+    cube.bounds_extents = prism::math::v3{1, 1, 1};
     cube.variant_count = 1;
     cube.category = WFCCategory::Primitive;
     reg.Register(cube);

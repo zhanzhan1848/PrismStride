@@ -5,8 +5,8 @@
 #include <vector>
 
 InstanceDataODRProbeResult ProbeSnapshotThenForward() {
-    std::vector<primal::graphics::InstanceData> snapshot(4);
-    std::vector<primal::graphics::ForwardInstanceData> forward(4);
+    std::vector<prism::graphics::InstanceData> snapshot(4);
+    std::vector<prism::graphics::ForwardInstanceData> forward(4);
     snapshot[3].geometry_id = 91;
     forward[3].roughness = 0.75f;
     return {

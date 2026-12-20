@@ -33,7 +33,7 @@
 
 #include <memory>
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 class WaveGrid;
 class TileAdjacencyTable;
@@ -137,4 +137,4 @@ private:
     u64             last_populated_mask_[WFCCell::kMaskWords] = {0, 0, 0, 0};
 };
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

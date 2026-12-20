@@ -10,7 +10,7 @@
 #include <cstring>
 #include <iostream>
 
-namespace primal::particles::gpu {
+namespace prism::particles::gpu {
 
 // Embedded vertex/fragment shader for GPU particle rendering
 static const char* gpu_particle_render_shader = R"(
@@ -449,6 +449,6 @@ rhi::PipelineHandle gpu_particle_pass::get_current_pipeline() const {
     return pipelines_[static_cast<u32>(current_blend_mode_)];
 }
 
-} // namespace primal::particles::gpu
+} // namespace prism::particles::gpu
 
 #endif // !DISABLE_PARTICLE_SYSTEM

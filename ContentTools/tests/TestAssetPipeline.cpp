@@ -22,10 +22,10 @@
 #include <iostream>
 #include <string>
 
-using namespace primal;
-using namespace primal::tools;
-using namespace primal::math;
-using namespace primal::tools::pipeline;
+using namespace prism;
+using namespace prism::tools;
+using namespace prism::math;
+using namespace prism::tools::pipeline;
 
 namespace {
 

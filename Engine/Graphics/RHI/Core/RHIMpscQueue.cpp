@@ -20,7 +20,7 @@
 #include <algorithm>
 #include <condition_variable>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // === RHIMpscQueue基类方法实现 ===
 
@@ -476,7 +476,7 @@ void DefaultMpscQueue::workerThreadFunc() {
     
 }
 
-void primal::graphics::rhi::DefaultMpscQueue::processWorkItem(const WorkItem& workItem) {
+void prism::graphics::rhi::DefaultMpscQueue::processWorkItem(const WorkItem& workItem) {
     switch (workItem.type) {
         case WorkItemType::CommandBuffer:
             processCommandBuffer(workItem);
@@ -503,31 +503,31 @@ void primal::graphics::rhi::DefaultMpscQueue::processWorkItem(const WorkItem& wo
     }
 }
 
-void primal::graphics::rhi::DefaultMpscQueue::processCommandBuffer(const WorkItem& workItem) {
+void prism::graphics::rhi::DefaultMpscQueue::processCommandBuffer(const WorkItem& workItem) {
     
     // TODO: 调用RHI命令系统的相关接口
     // 例如：提交命令缓冲区到GPU
 }
 
-void primal::graphics::rhi::DefaultMpscQueue::processResourceUpdate(const WorkItem& workItem) {
+void prism::graphics::rhi::DefaultMpscQueue::processResourceUpdate(const WorkItem& workItem) {
     
     // TODO: 调用RHI资源系统的相关接口
     // 例如：更新纹理数据、缓冲区数据等
 }
 
-void primal::graphics::rhi::DefaultMpscQueue::processMemoryOperation(const WorkItem& workItem) {
+void prism::graphics::rhi::DefaultMpscQueue::processMemoryOperation(const WorkItem& workItem) {
     
     // TODO: 调用RHI内存池系统的相关接口
     // 例如：分配GPU内存、释放GPU内存等
 }
 
-void primal::graphics::rhi::DefaultMpscQueue::processSyncOperation(const WorkItem& workItem) {
+void prism::graphics::rhi::DefaultMpscQueue::processSyncOperation(const WorkItem& workItem) {
     
     // TODO: 调用RHI同步系统的相关接口
     // 例如：创建Fence、等待Fence等
 }
 
-void primal::graphics::rhi::DefaultMpscQueue::processCustomCallback(const WorkItem& workItem) {
+void prism::graphics::rhi::DefaultMpscQueue::processCustomCallback(const WorkItem& workItem) {
     
     // 调用用户自定义的回调函数
     if (workItem.callbackData.callback) {
@@ -537,7 +537,7 @@ void primal::graphics::rhi::DefaultMpscQueue::processCustomCallback(const WorkIt
 
 // === 工厂函数实现 ===
 
-std::unique_ptr<primal::graphics::rhi::RHIMpscQueue> primal::graphics::rhi::MpscQueueFactory::CreateQueue(RHIDeviceBase& device, const QueueConfig& config) {
+std::unique_ptr<prism::graphics::rhi::RHIMpscQueue> prism::graphics::rhi::MpscQueueFactory::CreateQueue(RHIDeviceBase& device, const QueueConfig& config) {
     auto queue = std::make_unique<DefaultMpscQueue>(device, config);
     
     if (!queue->Initialize()) {
@@ -547,7 +547,7 @@ std::unique_ptr<primal::graphics::rhi::RHIMpscQueue> primal::graphics::rhi::Mpsc
     return queue;
 }
 
-primal::graphics::rhi::QueueConfig primal::graphics::rhi::MpscQueueFactory::GetRecommendedConfig(const char* usage, const char* expectedLoad) {
+prism::graphics::rhi::QueueConfig prism::graphics::rhi::MpscQueueFactory::GetRecommendedConfig(const char* usage, const char* expectedLoad) {
     QueueConfig config;
     
     // 根据使用场景推荐配置
@@ -587,4 +587,4 @@ primal::graphics::rhi::QueueConfig primal::graphics::rhi::MpscQueueFactory::GetR
     return config;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

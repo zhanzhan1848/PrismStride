@@ -5,7 +5,7 @@
 
 int main() {
     using namespace std::chrono_literals;
-    primal::graphics::GIAdaptiveGovernor governor;
+    prism::graphics::GIAdaptiveGovernor governor;
     std::chrono::steady_clock::time_point now{};
     governor.RecordFrame(now);
     const auto frames = [&](int count, std::chrono::milliseconds interval) {

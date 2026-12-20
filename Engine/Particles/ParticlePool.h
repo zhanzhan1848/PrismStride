@@ -7,7 +7,7 @@
 #include <atomic>
 #include <memory>
 
-namespace primal::particles {
+namespace prism::particles {
 
 class particle_pool {
 public:
@@ -66,6 +66,6 @@ private:
     bool _initialized{ false };
 };
 
-} // namespace primal::particles
+} // namespace prism::particles
 
 #endif // !DISABLE_PARTICLE_SYSTEM

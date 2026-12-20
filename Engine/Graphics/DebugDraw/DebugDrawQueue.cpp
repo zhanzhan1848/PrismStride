@@ -7,7 +7,7 @@
 #include "DebugDrawQueue.h"
 #include <mutex>
 
-namespace primal::graphics::debug_draw {
+namespace prism::graphics::debug_draw {
 
 namespace {
 
@@ -53,4 +53,4 @@ u32 line_count() {
     return static_cast<u32>(queue_impl().size());
 }
 
-} // namespace primal::graphics::debug_draw
+} // namespace prism::graphics::debug_draw

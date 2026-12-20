@@ -3,7 +3,7 @@
 #include "../../Core/RHIResource.h"
 #include "MetalCommon.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class MetalDevice;
 
@@ -77,4 +77,4 @@ private:
     MTL::ResourceOptions getResourceOptions() const;
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

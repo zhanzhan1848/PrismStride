@@ -5,7 +5,7 @@
 #include <cmath>
 
 #ifndef DISABLE_PARTICLE_SYSTEM
-namespace primal::particles {
+namespace prism::particles {
 
 // -----------------------------------------------------------------------------
 // Curve Keyframe
@@ -222,6 +222,6 @@ namespace curve_presets {
     color_gradient explosion_gradient();
 }
 
-} // namespace primal::particles
+} // namespace prism::particles
 
 #endif // !DISABLE_PARTICLE_SYSTEM

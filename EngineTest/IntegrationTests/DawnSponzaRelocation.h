@@ -11,7 +11,7 @@
 #include <span>
 #include <vector>
 
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 using namespace graphics::rhi;
 using ProbePoint=std::array<float,4>;
 struct RelocationParameters {float origin[4]{},extent[4]{},policy[4]{};u32 counts[4]{};};

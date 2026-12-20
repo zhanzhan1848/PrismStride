@@ -4,7 +4,7 @@
 #include "WFCFaceCorners.h"
 #include <cassert>
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 // Rotate a corner position about the Y axis by (variant * 90) degrees.
 // variant 0 = identity
@@ -86,4 +86,4 @@ bool AreSocketsCompatible(u8 sig_a, u8 sig_b, WFCFace /*face*/) {
     return false;
 }
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

@@ -60,7 +60,7 @@
 #include <zlib.h>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 using namespace rhi;
 using namespace rhi::math;
@@ -1883,7 +1883,7 @@ void ForwardSceneRenderer::UnloadScene() {
         // 释放 content 侧注册的 RHIMeshAsset(SceneDataAdapter 注册,
         // 不释放则 rhi_mesh_assets free_list 在进程退出时 assert)
         if (mi.ownsMeshContentResource &&
-            mi.meshEntityId != primal::id::invalid_id) {
+            mi.meshEntityId != prism::id::invalid_id) {
             // meshEntityId 是 register_mesh_asset 返回的 geometry_hierarchies
             // 包装 id(内含 single_mesh_marker 假指针)— 走 destroy_resource
             content::destroy_resource(mi.meshEntityId, content::asset_type::mesh,
@@ -4286,7 +4286,7 @@ void ForwardSceneRenderer::RenderParticlePass(rhi::RHICommandBuffer* cmd, u32 fr
     // PFX 渲染兼容桥：喂入按混合模式分桶的 PFX 粒子缓冲（§7-N2 前置）
     u32 pfx_total = 0;
     u32 pfx_blend_counts[4] = { 0, 0, 0, 0 };
-    const auto* pfx_data = primal::pfx::packed_frame_pool(idx, &pfx_total, pfx_blend_counts);
+    const auto* pfx_data = prism::pfx::packed_frame_pool(idx, &pfx_total, pfx_blend_counts);
     // packed_frame_pool groups contiguous sprites by blend mode. Trim only the
     // rendered prefix, keeping every emitter, simulation row and event intact.
     last_omitted_sprites_ = pfx_total > sprite_draw_limit_ ? pfx_total - sprite_draw_limit_ : 0u;
@@ -4303,12 +4303,12 @@ void ForwardSceneRenderer::RenderParticlePass(rhi::RHICommandBuffer* cmd, u32 fr
     // mesh 渲染器：renderer_type=mesh 的发射器 → 48B 实例（几何源 = instance 声明
     // 或内置立方体）。同发射器实例同槽且连续，pass 侧扫描分组绘制。
     {
-        using primal::pfx::render::mesh_instance_data;
-        using RendererType = primal::pfx::emitter_program;
+        using prism::pfx::render::mesh_instance_data;
+        using RendererType = prism::pfx::emitter_program;
         static thread_local mesh_instance_data mesh_buf[ParticleFXMeshPass::max_instances()];
         static thread_local u32 mesh_slots[ParticleFXMeshPass::max_instances()];
         u32 mesh_count = 0;
-        primal::pfx::for_each_emitter([&](primal::pfx::pfx_emitter& em) {
+        prism::pfx::for_each_emitter([&](prism::pfx::pfx_emitter& em) {
             if (mesh_count >= ParticleFXMeshPass::max_instances()) return;
             if (em.editor_preview()) return;   // 编辑器私有预览不进世界场景
             if (!em.has_program() ||
@@ -4325,9 +4325,9 @@ void ForwardSceneRenderer::RenderParticlePass(rhi::RHICommandBuffer* cmd, u32 fr
                            it != pfx_instance_geometry_slots_.end()) {
                     slot = it->second;
                 } else {
-                    primal::pfx::render::instance_geometry geom;
+                    prism::pfx::render::instance_geometry geom;
                     std::string geom_err;
-                    if (primal::pfx::render::load_instance_geometry(mesh_path.c_str(), geom,
+                    if (prism::pfx::render::load_instance_geometry(mesh_path.c_str(), geom,
                                                                     geom_err)) {
                         slot = particle_fx_mesh_pass_.register_geometry(
                             geom.positions.data(), geom.normals.data(),
@@ -4344,7 +4344,7 @@ void ForwardSceneRenderer::RenderParticlePass(rhi::RHICommandBuffer* cmd, u32 fr
             }
 
             const u32 base = mesh_count;
-            mesh_count += primal::pfx::render::pack_mesh_instances(
+            mesh_count += prism::pfx::render::pack_mesh_instances(
                 em.store(), mesh_buf + mesh_count,
                 ParticleFXMeshPass::max_instances() - mesh_count);
             for (u32 i = base; i < mesh_count; ++i) mesh_slots[i] = slot;
@@ -4362,16 +4362,16 @@ void ForwardSceneRenderer::RenderParticlePass(rhi::RHICommandBuffer* cmd, u32 fr
 #ifndef DISABLE_PARTICLE_FX
     // §7-N6 light 渲染器：亮粒子 → 加色 HDR billboard 灯（同一 lighting 输出）
     {
-        constexpr u32 kMaxLights = primal::graphics::ParticleFXLightPass::max_lights();
+        constexpr u32 kMaxLights = prism::graphics::ParticleFXLightPass::max_lights();
         float staged[kMaxLights * 8] = {};
         u32 n = 0;
-        primal::pfx::for_each_emitter([&](primal::pfx::pfx_emitter& em) {
+        prism::pfx::for_each_emitter([&](prism::pfx::pfx_emitter& em) {
             if (em.editor_preview()) return;   // 编辑器私有预览不进世界场景
             auto& store = em.store();
             const u32 capacity = store.capacity();
             if (store.alive_count() == 0 || n >= kMaxLights) return;
-            const math::v4* pos = store.v4_channel(primal::pfx::attr::position);
-            const math::v4* col = store.v4_channel(primal::pfx::attr::color);
+            const math::v4* pos = store.v4_channel(prism::pfx::attr::position);
+            const math::v4* col = store.v4_channel(prism::pfx::attr::color);
             if (!pos || !col) return;
             for (u32 row = 0; row < capacity && n < kMaxLights; ++row) {
                 if (!store.is_row_alive(row)) continue;
@@ -4391,4 +4391,4 @@ void ForwardSceneRenderer::RenderParticlePass(rhi::RHICommandBuffer* cmd, u32 fr
 }
 #endif // DISABLE_PARTICLE_SYSTEM
 
-} // namespace primal::graphics
+} // namespace prism::graphics

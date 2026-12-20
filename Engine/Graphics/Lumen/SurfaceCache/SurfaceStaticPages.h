@@ -25,7 +25,7 @@
 // CPU 侧按需 fread 单卡页平面，无全量驻留。
 // ============================================================================
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 // 与离线端 ScsHeader/ScsMeshRecord/ScsCardPageEntry 逐字节镜像。
 struct ScsHeaderRT
@@ -125,4 +125,4 @@ private:
     std::vector<MeshEntry> meshes_;
 };
 
-}  // namespace primal::graphics::lumen
+}  // namespace prism::graphics::lumen

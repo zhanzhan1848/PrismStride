@@ -15,12 +15,12 @@
 #include <string>
 #include <cmath>
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-using input_code = primal::input::input_code;  // struct alias (struct input_code { enum code : u32 {...}; })
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+using input_code = prism::input::input_code;  // struct alias (struct input_code { enum code : u32 {...}; })
 
 Engine_Test::Engine_Test()
-    : primal::test::RenderTestRunner(std::make_unique<MaterialPreviewEditorTestCase>())
+    : prism::test::RenderTestRunner(std::make_unique<MaterialPreviewEditorTestCase>())
 {}
 
 bool MaterialPreviewEditorTestCase::Initialize() {
@@ -28,11 +28,11 @@ bool MaterialPreviewEditorTestCase::Initialize() {
 
     monitorKeyboardInput();
 
-    primal::platform::window_init_info winInfo{};
+    prism::platform::window_init_info winInfo{};
     winInfo.caption = "Material Preview Editor (C API)";
     winInfo.width = 512;
     winInfo.height = 512;
-    window = primal::platform::create_window(&winInfo);
+    window = prism::platform::create_window(&winInfo);
     if (!window.is_valid()) {
         std::cerr << "Failed to create window!" << std::endl;
         return false;
@@ -71,7 +71,7 @@ bool MaterialPreviewEditorTestCase::Initialize() {
 
     // 2. Build a MaterialGraph in C++, serialize to JSON, hand to C API.
     //    This is exactly the data path an external editor would take.
-    using namespace primal::graphics::material_graph;
+    using namespace prism::graphics::material_graph;
     MaterialGraph graph;
     auto c = std::make_unique<ConstantFloat4Node>();
     c->value = {0.85f, 0.35f, 0.15f, 1.0f};  // warm orange (matches TestMaterialPreview)
@@ -104,9 +104,9 @@ bool MaterialPreviewEditorTestCase::Initialize() {
 }
 
 bool MaterialPreviewEditorTestCase::JustPressed(u32 code_index) {
-    primal::input::input_value val;
-    primal::input::get(primal::input::input_source::keyboard,
-                       static_cast<primal::input::input_code::code>(code_index), val);
+    prism::input::input_value val;
+    prism::input::get(prism::input::input_source::keyboard,
+                       static_cast<prism::input::input_code::code>(code_index), val);
     const bool down = val.current.x > 0.0f;
     const bool edge = down && !prev_key_down_[code_index];
     prev_key_down_[code_index] = down;
@@ -136,7 +136,7 @@ void MaterialPreviewEditorTestCase::Run() {
 
     if (JustPressed(static_cast<u32>(input_code::key_m))) {
         // Register a sphere asset and feed its content id to the preview.
-        const primal::id::id_type gid = primal::content::create_sphere_mesh(0.9f, 32, 16);
+        const prism::id::id_type gid = prism::content::create_sphere_mesh(0.9f, 32, 16);
         const u32 ok = SetMaterialPreviewMesh(preview_id_, static_cast<u64>(gid));
         std::cout << "[TestMaterialPreviewEditor] SetPreviewMesh gid=" << gid << " ok=" << ok << std::endl;
     }
@@ -265,11 +265,11 @@ void MaterialPreviewEditorTestCase::Shutdown() {
     renderSystem.Shutdown();
 
     if (window.is_valid()) {
-        primal::platform::remove_window(window.get_id());
+        prism::platform::remove_window(window.get_id());
     }
 
     // Clear procedural meshes from rhi_mesh_assets so ~free_list does not assert.
-    primal::content::shutdown();
+    prism::content::shutdown();
 
     device.reset();
     std::cout << "[TestMaterialPreviewEditor] Shutdown complete." << std::endl;

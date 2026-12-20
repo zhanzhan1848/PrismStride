@@ -11,7 +11,7 @@
 #include <dispatch/dispatch.h>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::metal
+namespace prism::graphics::metal
 {
     namespace
     {
@@ -309,4 +309,4 @@ namespace primal::graphics::metal
         // MetalPostProcess.cpp, MetalCommandBuffer.cpp) correctly
         // do NOT call release() — see them for the canonical pattern.
     }
-} // namespace primal::graphics::metal
+} // namespace prism::graphics::metal

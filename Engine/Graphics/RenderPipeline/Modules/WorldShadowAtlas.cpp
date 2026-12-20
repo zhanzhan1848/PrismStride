@@ -11,7 +11,7 @@
 #include <numeric>
 #include <bit>
 
-namespace primal::graphics {
+namespace prism::graphics {
 using namespace rhi;
 using namespace rendergraph;
 namespace {
@@ -224,4 +224,4 @@ void WorldShadowAtlas::Shutdown(RHIDeviceBase& d) {
         slot = {};
     }
 }
-} // namespace primal::graphics
+} // namespace prism::graphics

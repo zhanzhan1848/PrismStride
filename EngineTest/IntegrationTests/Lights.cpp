@@ -6,7 +6,7 @@
 #define CULLABLE_LIGHTS 0
 #define RANDOM_LIGHTS 1
 
-using namespace primal;
+using namespace prism;
 
 game_entity::entity create_one_game_entity(math::v3 position, math::v3 rotation, const char* name);
 void remove_game_entity(game_entity::entity_id id);

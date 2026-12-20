@@ -3,7 +3,7 @@
 #include <random>
 #include <cmath>
 
-namespace primal::graphics::utl
+namespace prism::graphics::utl
 {
     // Helper for Dot product
     inline float Dot(const math::v3& a, const math::v3& b)
@@ -22,16 +22,16 @@ namespace primal::graphics::utl
         return math::v3{a.x * s, a.y * s, a.z * s};
     }
 
-    bool PRTBaker::BakeShadowedTransfer(const PRTBakingDesc& desc, primal::utl::vector<math::sh::SH9>& out_coeffs)
+    bool PRTBaker::BakeShadowedTransfer(const PRTBakingDesc& desc, prism::utl::vector<math::sh::SH9>& out_coeffs)
     {
         if (!desc.positions || !desc.normals || desc.vertex_count == 0)
             return false;
 
         // 1. Build BVH
-        primal::utl::vector<math::v3> vertices(desc.vertex_count);
+        prism::utl::vector<math::v3> vertices(desc.vertex_count);
         for(u32 i=0; i<desc.vertex_count; ++i) vertices[i] = desc.positions[i];
         
-        primal::utl::vector<u32> indices;
+        prism::utl::vector<u32> indices;
         if (desc.indices && desc.index_count > 0)
         {
             indices.resize(desc.index_count);
@@ -45,7 +45,7 @@ namespace primal::graphics::utl
         out_coeffs.resize(desc.vertex_count);
 
         // 3. Precompute uniform spherical samples
-        primal::utl::vector<math::v3> sample_dirs;
+        prism::utl::vector<math::v3> sample_dirs;
         sample_dirs.reserve(desc.num_samples);
         
         std::mt19937 rng(12345);

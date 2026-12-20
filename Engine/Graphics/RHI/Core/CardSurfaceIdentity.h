@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace primal::graphics::rhi::card_surface_identity {
+namespace prism::graphics::rhi::card_surface_identity {
 inline constexpr float CaptureNear = .05f;
 inline constexpr float CaptureFarScale = 1.f;
 inline constexpr float CaptureFarBias = .5f;

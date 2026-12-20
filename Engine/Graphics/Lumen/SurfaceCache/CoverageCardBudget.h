@@ -7,7 +7,7 @@
 #include <span>
 #include <vector>
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 struct CoverageCardRequest {
     uint32_t pool_index, rank, requested_resolution;
     float projected_area;
@@ -98,4 +98,4 @@ inline bool PlanCoverageCards(std::span<const CoverageCardRequest> requests,
     out.cursor_x=0;out.row_height=0;
     return true;
 }
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

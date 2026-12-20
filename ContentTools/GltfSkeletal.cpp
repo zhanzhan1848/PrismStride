@@ -30,7 +30,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace primal::tools
+namespace prism::tools
 {
 	using namespace skeletal_math;
 	namespace
@@ -992,4 +992,4 @@ namespace primal::tools
 			}
 		}
 	}
-} // primal::tools
+} // prism::tools

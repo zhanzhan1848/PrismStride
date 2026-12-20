@@ -17,7 +17,7 @@
 #include <chrono>
 #include <thread>
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 // 辅助函数：创建 Metal 设备

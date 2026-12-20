@@ -8,7 +8,7 @@
 
 #include <map>
 
-namespace primal::graphics::vulkan
+namespace prism::graphics::vulkan
 {
 
 	namespace textures

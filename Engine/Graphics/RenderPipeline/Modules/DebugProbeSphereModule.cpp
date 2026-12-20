@@ -8,7 +8,7 @@
 #include <iostream>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 using namespace rhi;
 using namespace rendergraph;
@@ -610,4 +610,4 @@ void DebugProbeSphereModule::AddPass(RenderGraph& graph,
     );
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

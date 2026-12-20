@@ -68,7 +68,7 @@
         drag_light_entity=kInvalidEntityId;
 #endif
 #endif
-        visualBudget=primal::player::VisualWorkBudget(scene.visual_budget);
+        visualBudget=prism::player::VisualWorkBudget(scene.visual_budget);
         measureVisualWork=!headless && scene.visual_budget.targetWorkUs;
         previousWorkUs=0;
         logic_clock.Reset();

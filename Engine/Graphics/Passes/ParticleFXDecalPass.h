@@ -10,7 +10,7 @@
 
 #ifndef DISABLE_PARTICLE_SYSTEM
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 class ParticleFXDecalPass {
 public:
@@ -60,6 +60,6 @@ private:
     bool first_draw_logged_{ false };
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics
 
 #endif // !DISABLE_PARTICLE_SYSTEM

@@ -19,7 +19,7 @@
 #include "VulkanCompute.h"
 
 
-namespace primal::graphics::vulkan::core
+namespace prism::graphics::vulkan::core
 {
 namespace
 {
@@ -653,7 +653,7 @@ initialize()
     VkApplicationInfo app_info{ VK_STRUCTURE_TYPE_APPLICATION_INFO };
     app_info.pApplicationName = "Application Name";				// custom name of app
     app_info.applicationVersion = VK_MAKE_VERSION(1, 0, 0);		// custom version of app
-    app_info.pEngineName = "Primal";							//custom name of engine
+    app_info.pEngineName = "Prism";							//custom name of engine
     app_info.engineVersion = VK_MAKE_VERSION(1, 0, 0);			// custom version of engine
     app_info.apiVersion = VK_API_VERSION_1_3;					// Version of Vulkan API
 

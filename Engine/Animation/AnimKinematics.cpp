@@ -6,7 +6,7 @@
 #include <cmath>
 #include <cstdio>
 
-namespace primal::animation
+namespace prism::animation
 {
 	namespace
 	{

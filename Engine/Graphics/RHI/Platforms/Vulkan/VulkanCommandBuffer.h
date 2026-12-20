@@ -22,7 +22,7 @@
 
 #include "../../Core/RHICommand.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class VulkanDevice;
 class VulkanTexture;
@@ -183,6 +183,6 @@ bool CopyAlbedoMip0Layer(VulkanDevice&, VulkanCommandBuffer&, ResourceHandle src
 bool GenerateAlbedoMipChain(VulkanDevice&, VulkanCommandBuffer&, ResourceHandle texture);
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_VULKAN

@@ -11,7 +11,7 @@
 
 #include "../Core/RHITypes.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 /**
  * @brief 渲染层级组件
@@ -68,4 +68,4 @@ struct RenderLayerComponent {
     bool Match(u32 mask) const;
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

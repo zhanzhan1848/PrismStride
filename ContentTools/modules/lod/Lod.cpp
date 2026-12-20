@@ -6,7 +6,7 @@
 #include <cmath>
 #include <vector>
 
-namespace primal::tools::lod {
+namespace prism::tools::lod {
 namespace {
 
 // Remove unreferenced vertices from the pool, remap indices, and carry
@@ -148,4 +148,4 @@ utl::vector<ProcessableMesh> Run(const ProcessableMesh& hi,
     return lods;
 }
 
-}  // namespace primal::tools::lod
+}  // namespace prism::tools::lod

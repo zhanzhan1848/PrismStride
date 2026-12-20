@@ -3,7 +3,7 @@
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 namespace rendergraph { class RenderGraph; }
 
 /// Inputs for the real-mesh DDGI probe sphere overlay.
@@ -127,4 +127,4 @@ private:
     u32 origin_states_count_ = 0;
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

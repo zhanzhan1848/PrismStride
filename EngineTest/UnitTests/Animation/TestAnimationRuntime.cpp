@@ -121,8 +121,8 @@ namespace
 
 int main()
 {
-	using namespace primal;
-	using namespace primal::animation;
+	using namespace prism;
+	using namespace prism::animation;
 
 	// -----------------------------------------------------------------------
 	// 1) blob 解析往返

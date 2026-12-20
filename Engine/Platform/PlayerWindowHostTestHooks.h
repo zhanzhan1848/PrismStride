@@ -3,7 +3,7 @@
 #include "PlayerWindowHost.h"
 #include <string>
 
-namespace primal::platform
+namespace prism::platform
 {
     void PlayerWindowHostHeadlessInjectResize(PlayerWindowHost* host, int w, int h, float sx, float sy);
     void PlayerWindowHostHeadlessRequestClose(PlayerWindowHost* host);

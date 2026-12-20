@@ -2,9 +2,9 @@
 """scan_include_in_namespace.py — 扫描 "#include 出现在 namespace 深度>0 处"的源文件。
 
 背景（D3D12 R7，2026-11-04）：SimulationLayers.h 曾把 #include <optional> 放在
-namespace primal::simulation::layers { } 内部。macOS/libc++ 因前缀头链已全局包含过
+namespace prism::simulation::layers { } 内部。macOS/libc++ 因前缀头链已全局包含过
 <optional>，include guard 掩蔽了错误；MSVC STL 传递闭包不同，首次包含落在 namespace
-内，std 全部声明污染进 primal::simulation::layers::std → 94 条级联编译错。
+内，std 全部声明污染进 prism::simulation::layers::std → 94 条级联编译错。
 
 判定原理：剥离注释/字符串/字符字面量后，跟踪花括号栈；每个 '{' 若由
 namespace 声明引导则入 'namespace' 桶，否则入 'other' 桶；namespace 深度 =

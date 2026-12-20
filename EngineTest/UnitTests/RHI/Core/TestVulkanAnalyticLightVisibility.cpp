@@ -6,9 +6,9 @@
 #include <cstring>
 #include <numbers>
 
-using namespace primal;
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
+using namespace prism;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 namespace {
 using test_storage::check;
@@ -48,8 +48,8 @@ ray_geometry::SceneBVH makeScene(float panelX=0.f) {
     std::memcpy(mesh.index_buffer.data(), indices, sizeof(indices));
     auto blas = ray_geometry::BuildMeshBLAS(mesh);
     check(bool(blas), "Build fixture BLAS");
-    auto matrix = primal::math::make_m4x4(primal::math::v4{-2,0,0,0}, primal::math::v4{0,3,0,0},
-                                  primal::math::v4{0,0,.25f,0}, primal::math::v4{panelX,0,2,1});
+    auto matrix = prism::math::make_m4x4(prism::math::v4{-2,0,0,0}, prism::math::v4{0,3,0,0},
+                                  prism::math::v4{0,0,.25f,0}, prism::math::v4{panelX,0,2,1});
     const ray_geometry::InstanceInput instances[] = {{blas, matrix, 17}};
     ray_geometry::SceneBVH scene;
     check(scene.Build(instances), "Build fixture TLAS");
@@ -127,7 +127,7 @@ TestResult run() {
     std::cout << "Opaque analytic light queries passed " << queries.size() + 2 << '\n';
     return TestResult::Passed;
 }
-struct alignas(16) Receiver { primal::math::v4 position, normal; };
+struct alignas(16) Receiver { prism::math::v4 position, normal; };
 static_assert(sizeof(Receiver) == 32);
 
 void verifyLightValues(const char* label, const ray_geometry::SceneBVH& scene,

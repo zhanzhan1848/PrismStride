@@ -1,7 +1,7 @@
 #pragma once
 #include "D3D12CommonHeaders.h"
 
-namespace primal::graphics::d3d12::shaders
+namespace prism::graphics::d3d12::shaders
 {
 	//struct shader_type
 	//{

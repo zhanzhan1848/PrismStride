@@ -4,7 +4,7 @@
 
 #include "ParticleSystem.h"
 
-namespace primal::particles {
+namespace prism::particles {
 
 namespace {
 
@@ -108,6 +108,6 @@ bool has_async_compute() {
     return g_compute->async_compute_available;
 }
 
-} // namespace primal::particles
+} // namespace prism::particles
 
 #endif // !DISABLE_PARTICLE_SYSTEM

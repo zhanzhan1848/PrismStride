@@ -15,7 +15,7 @@
 #include "common/ProcessableMesh.h"
 #include "common/ErrorReport.h"
 
-namespace primal::tools::collision {
+namespace prism::tools::collision {
 
 // One convex hull produced by VHACD.
 struct Hull {
@@ -59,4 +59,4 @@ struct Params {
 utl::vector<Hull> Run(const ProcessableMesh& m, const Params& params,
                       utl::vector<ErrorReport>& errors);
 
-}  // namespace primal::tools::collision
+}  // namespace prism::tools::collision

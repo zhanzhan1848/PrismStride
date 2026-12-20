@@ -6,7 +6,7 @@
 
 #ifndef DISABLE_PARTICLE_SYSTEM
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 class ParticleMaterial {
 public:
@@ -81,11 +81,11 @@ u32 get_cached_count();
 
 } // namespace particle_material
 
-} // namespace primal::graphics
+} // namespace prism::graphics
 
 #else
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 // Stub types used when DISABLE_PARTICLE_SYSTEM is defined — particles::blend_mode
 // and particles::emitter_config are not visible (ParticleTypes.h guards them).
@@ -117,6 +117,6 @@ namespace particle_material {
     inline ParticleMaterial* get(material_id) { return nullptr; }
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics
 
 #endif // !DISABLE_PARTICLE_SYSTEM

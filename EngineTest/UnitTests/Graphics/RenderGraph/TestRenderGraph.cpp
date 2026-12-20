@@ -6,8 +6,8 @@
 #include <cstdlib>
 #include <cstring>
 
-using namespace primal::graphics::rendergraph;
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rendergraph;
+using namespace prism::graphics::rhi;
 
 // Mock RHI Device
 class MockRHICommandBuffer : public RHICommandBuffer {

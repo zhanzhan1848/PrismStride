@@ -7,7 +7,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-using namespace primal;using namespace primal::graphics;
+using namespace prism;using namespace prism::graphics;
 void check(bool ok,const char* message){if(!ok)throw std::runtime_error(message);}
 // R4: 成员/局部变量避开 near/far 名字（rpcndr.h 空宏）——far→farT、near→nearHit。
 struct Ray {double o[3],d[3],farT;};

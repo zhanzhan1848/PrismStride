@@ -3,7 +3,7 @@
 // Task 1 (Phase A.2): xorshift32* implementation.
 #include "WFCRandom.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 u32 WFCRandom::NextU32() {
     // xorshift32* (Marsaglia): one shift triple, then multiply by constant.
@@ -39,4 +39,4 @@ bool WFCRandom::NextBool(f32 p_true) {
     return NextF32() < p_true;
 }
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

@@ -2,11 +2,11 @@
 
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
     class RenderGraph;
 }
 
-namespace primal::graphics::PostProcess {
+namespace prism::graphics::PostProcess {
 
 using namespace rendergraph;
 
@@ -18,4 +18,4 @@ struct HZBPassData {
 const HZBPassData& AddHZBPass(RenderGraph& graph, RGResourceHandle depthTexture,
                                 u32 width, u32 height);
 
-} // namespace primal::graphics::PostProcess
+} // namespace prism::graphics::PostProcess

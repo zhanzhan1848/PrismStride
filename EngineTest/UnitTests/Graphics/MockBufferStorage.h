@@ -10,7 +10,7 @@ namespace Engine::Test {
 // Per-device CPU backing for RHI fixtures. Each buffer keeps its mapped
 // address while the renderer creates additional buffers.
 class MockBufferStorage {
-    using Handle = primal::graphics::rhi::ResourceHandle;
+    using Handle = prism::graphics::rhi::ResourceHandle;
 public:
     Handle Create(u64 size) {
         const auto handle = next_++;

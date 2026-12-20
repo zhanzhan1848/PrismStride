@@ -25,7 +25,7 @@
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 namespace rendergraph { class RenderGraph; }
 
 struct NeuralFrameGenInputs {
@@ -103,4 +103,4 @@ private:
     f32 encode_ms_ = 0.0f;
 };
 
-}  // namespace primal::graphics
+}  // namespace prism::graphics

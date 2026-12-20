@@ -15,7 +15,7 @@
 
 #include <cmath>
 
-namespace primal::pfx {
+namespace prism::pfx {
 
 namespace {
 
@@ -157,6 +157,6 @@ void register_physics_collision_module() {
     r.register_module(def);
 }
 
-} // namespace primal::pfx
+} // namespace prism::pfx
 
 #endif // !DISABLE_PARTICLE_FX

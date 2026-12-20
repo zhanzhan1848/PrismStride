@@ -3,7 +3,7 @@
 #include <vector>
 #include <cstddef>
 
-namespace primal::script {
+namespace prism::script {
 
 // 属性类型枚举(Phase 1 内建类型 + 预留扩展)
 // 10-255 reserved for future built-in types
@@ -95,4 +95,4 @@ private:
     std::vector<property_descriptor> descriptors_;
 };
 
-} // namespace primal::script
+} // namespace prism::script

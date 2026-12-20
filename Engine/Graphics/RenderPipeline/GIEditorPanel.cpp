@@ -1,7 +1,7 @@
 #include "GIEditorPanel.h"
 // include 顺序敏感：StandardRenderPipeline.h（及其 utl::vector 消费链）必须在
-// StaticProbeBaker.h 之前 —— 后者经 BVH.hpp 打开 primal::graphics::utl，会遮蔽
-// 后续头文件里 primal::utl 的名字查找（RenderSceneSnapshot/RenderGraph 同理）。
+// StaticProbeBaker.h 之前 —— 后者经 BVH.hpp 打开 prism::graphics::utl，会遮蔽
+// 后续头文件里 prism::utl 的名字查找（RenderSceneSnapshot/RenderGraph 同理）。
 #include "Graphics/RenderPipeline/StandardRenderPipeline.h"
 #include "Graphics/Lumen/DDGIFitGrid.h"
 #include "Graphics/Lumen/StaticProbe/StaticProbeBaker.h"
@@ -13,7 +13,7 @@
 #include <cstring>
 #include <vector>
 
-namespace primal::graphics {
+namespace prism::graphics {
 namespace gi_panel {
 
 // ============================================================================
@@ -429,5 +429,5 @@ bool InvokeAction(const char* id) {
     return a->fn(a->user_data);
 }
 
-} // namespace primal::graphics::gi_panel
-} // namespace primal::graphics
+} // namespace prism::graphics::gi_panel
+} // namespace prism::graphics

@@ -13,7 +13,7 @@
 #include <functional>
 #include <memory>
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 struct GlobalSDFConfig {
     u32 cascade_count{ 3 };
@@ -202,4 +202,4 @@ private:
     f32 CalculateCascadeVoxelSize(u32 cascade_index) const;
 };
 
-} // namespace primal::graphics::nanite
+} // namespace prism::graphics::nanite

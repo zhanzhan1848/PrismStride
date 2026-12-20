@@ -13,7 +13,7 @@ static bool RunSCMaterialSampleProof(RHIDeviceBase* device,const char* prefix) {
         if(std::abs(bary[0]+bary[1]+bary[2]-1.f)>2e-5f) return false;
     }
     auto* vk=static_cast<VulkanDevice*>(device);
-    auto& draw=primal::graphics::nanite::GPUDrivenDrawPipeline::Get();
+    auto& draw=prism::graphics::nanite::GPUDrivenDrawPipeline::Get();
     const ResourceHandle source[4]={draw.GetGlobalVertexBuffer(),draw.GetGlobalElementBuffer(),draw.GetGlobalInstanceDataBuffer(),draw.GetMaterialDataBuffer()};
     u64 sizes[4]{};
     for(u32 i=0;i<4;i++) if(!vk->GetBufferByteSize(source[i],sizes[i]) || sizes[i]>64u*1024u*1024u) return false;

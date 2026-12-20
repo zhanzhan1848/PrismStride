@@ -17,7 +17,7 @@
 
 #include "../../Core/RHIResource.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class VulkanDevice;
 
@@ -55,6 +55,6 @@ private:
     VkBufferUsageFlags vkUsageFlags_{0};
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_VULKAN

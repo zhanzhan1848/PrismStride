@@ -1,7 +1,7 @@
 #include "Camera.h"
 #include "Entity.h"
 
-namespace primal::camera {
+namespace prism::camera {
 
 namespace {
     utl::vector<u8>                         exists_flags;
@@ -219,4 +219,4 @@ void component::set_view_width(f32 width) { camera::set_view_width(*this, width)
 void component::set_view_height(f32 height) { camera::set_view_height(*this, height); }
 void component::set_range(f32 nz, f32 fz) { camera::set_range(*this, nz, fz); }
 
-} // namespace primal::camera
+} // namespace prism::camera

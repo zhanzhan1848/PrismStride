@@ -4,7 +4,7 @@
 
 #include <string_view>
 
-namespace primal::fluid {
+namespace prism::fluid {
 
 inline bool ParseSmokeVolumeStyle(std::string_view name, SmokeVolumeField::Style& result) {
     using Style = SmokeVolumeField::Style;
@@ -27,4 +27,4 @@ inline SmokeVolumeField::Config DesktopSmokeVolumeConfig(SmokeVolumeField::Style
     return config;
 }
 
-} // namespace primal::fluid
+} // namespace prism::fluid

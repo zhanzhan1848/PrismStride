@@ -13,7 +13,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::test {
+namespace prism::pfx::test {
 
 inline void test_editor_preview_emitter_excluded_from_bridge() {
     std::cout << "Testing editor-preview emitter excluded from render bridge..." << std::endl;
@@ -59,6 +59,6 @@ inline void run_all_editor_preview_tests() {
     test_editor_preview_emitter_excluded_from_bridge();
 }
 
-} // namespace primal::pfx::test
+} // namespace prism::pfx::test
 
 #endif // DISABLE_PARTICLE_FX

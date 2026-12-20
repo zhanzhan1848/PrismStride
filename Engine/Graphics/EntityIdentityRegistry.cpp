@@ -8,7 +8,7 @@
 #include <mutex>
 #include <unordered_map>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 namespace {
 
@@ -71,4 +71,4 @@ bool GetStableKey(u32 native_entity_id, std::string& out) {
     return true;
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

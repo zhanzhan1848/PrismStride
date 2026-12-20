@@ -28,7 +28,7 @@
 #include <iostream>
 #include <vector>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 ParticlePass::ParticlePass() = default;
 ParticlePass::~ParticlePass() = default;
@@ -814,6 +814,6 @@ void ParticlePass::create_default_texture() {
     }
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics
 
 #endif // !DISABLE_PARTICLE_SYSTEM

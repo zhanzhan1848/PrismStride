@@ -4,7 +4,7 @@
 #include <iostream>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 MetalDescriptorSet::MetalDescriptorSet(MetalDevice& device, const DescriptorSetDesc& desc)
     : RHIDescriptorSet(device, desc) {

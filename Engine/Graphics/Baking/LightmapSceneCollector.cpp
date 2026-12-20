@@ -12,7 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 
-namespace primal::graphics::baking {
+namespace prism::graphics::baking {
 
 bool CollectBakeScene(const RenderScene& renderScene, CollectedBakeScene& out,
                       std::string& err) {
@@ -192,4 +192,4 @@ bool CollectBakeScene(const RenderScene& renderScene, CollectedBakeScene& out,
     return true;
 }
 
-} // namespace primal::graphics::baking
+} // namespace prism::graphics::baking

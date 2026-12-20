@@ -2,11 +2,11 @@
 
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
     class RenderGraph;
 }
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 using namespace rendergraph;
 
@@ -27,4 +27,4 @@ const LumenSSGIData& AddLumenSSGIPass(RenderGraph& graph,
 void ShutdownLumenSSGIPass();
 
 } // namespace PostProcess
-} // namespace primal::graphics
+} // namespace prism::graphics

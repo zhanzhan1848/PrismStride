@@ -7,7 +7,7 @@
 #include "Graphics/Renderer.h"
 #include "Content/ContentToEngine.h"
 
-namespace primal::content
+namespace prism::content
 {
     // 说明: 单个子网格的 CPU 数据（位置流 + 其他元素流 + 索引）
     struct SubmeshCPU

@@ -22,7 +22,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace primal::content::vt {
+namespace prism::content::vt {
 
 // ============================================================================
 // VTEX 容器结构(与 RHI DataFormat 枚举值镜像;数值见 RHITypes.h,勿改动)
@@ -160,4 +160,4 @@ bool bake_layers(const uint8_t* const* layer_rgba, uint32_t width, uint32_t heig
                  const bake_layers_config& cfg, std::vector<uint8_t>& out_vtex,
                  bake_stats* stats = nullptr);
 
-} // namespace primal::content::vt
+} // namespace prism::content::vt

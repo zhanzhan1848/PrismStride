@@ -5,7 +5,7 @@
 #include <functional>
 
 #ifndef DISABLE_PARTICLE_SYSTEM
-namespace primal::particles {
+namespace prism::particles {
 
 // -----------------------------------------------------------------------------
 // Particle Sorter
@@ -70,6 +70,6 @@ private:
     utl::vector<u32> sorted_indices_;
 };
 
-} // namespace primal::particles
+} // namespace prism::particles
 
 #endif // !DISABLE_PARTICLE_SYSTEM

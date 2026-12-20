@@ -18,7 +18,7 @@
 #include <cmath>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::volume {
+namespace prism::graphics::volume {
 
 using namespace rhi;
 using namespace rendergraph;
@@ -1345,4 +1345,4 @@ FroxelOutput FroxelFogPass::AddPass(RenderGraph& graph, const FroxelInputs& inpu
     return output;
 }
 
-} // namespace primal::graphics::volume
+} // namespace prism::graphics::volume

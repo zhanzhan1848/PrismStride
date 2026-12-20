@@ -8,7 +8,7 @@
 #include <fstream>
 #include <iostream>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 MaterialInstance::MaterialInstance(Material* material)
     : material_(material) {
@@ -423,4 +423,4 @@ void MaterialInstance::GetBoundTextures(
 // END NEW METHODS
 // ============================================================================
 
-} // namespace primal::graphics
+} // namespace prism::graphics

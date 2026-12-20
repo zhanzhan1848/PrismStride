@@ -1,7 +1,7 @@
 #pragma once
 #include "GameEntity.h"
 
-namespace primal::command_buffer {
+namespace prism::command_buffer {
     DEFINE_TYPED_ID(command_buffer_id);
     
     class component final {

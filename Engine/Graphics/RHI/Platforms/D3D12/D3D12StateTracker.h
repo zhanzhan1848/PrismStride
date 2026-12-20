@@ -42,7 +42,7 @@
 #include "D3D12Abi.h"
 #include "D3D12StateMapping.h"
 
-namespace primal::graphics::rhi::d3d12 {
+namespace prism::graphics::rhi::d3d12 {
 
 /// 子资源坐标。resource 是调用方分配的稳定 id（如物理句柄数值）；
 /// buffer 用 isTexture=false（subresource 恒 0 / kAllSubresources 等价）；
@@ -181,4 +181,4 @@ private:
     utl::vector<std::pair<u64, ResourceEntry>> entries_;  ///< 插入序（确定性遍历）
 };
 
-} // namespace primal::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi::d3d12

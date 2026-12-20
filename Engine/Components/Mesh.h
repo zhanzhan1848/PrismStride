@@ -7,7 +7,7 @@
 #include "EngineAPI/GameEntity.h"
 #include "EngineAPI/MeshComponent.h"
 
-namespace primal::mesh {
+namespace prism::mesh {
 
     // 组件初始化信息
     struct init_info

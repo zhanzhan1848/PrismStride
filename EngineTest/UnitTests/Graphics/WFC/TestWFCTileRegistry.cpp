@@ -3,7 +3,7 @@
 
 #include <vector>
 
-using namespace primal::graphics::wfc;
+using namespace prism::graphics::wfc;
 using namespace Engine::Test;
 
 TestResult TestWFCTileRegistry_Register_And_Get() {

@@ -37,10 +37,10 @@
 #include <cstring>
 #include <iostream>
 
-using namespace primal;
-using namespace primal::tools;
-using namespace primal::tools::card_bake;
-using namespace primal::tools::pipeline;
+using namespace prism;
+using namespace prism::tools;
+using namespace prism::tools::card_bake;
+using namespace prism::tools::pipeline;
 
 namespace {
 
@@ -159,7 +159,7 @@ bool is_inner_local_card(const card& c) {
 
 u32 axis_of(const card& c) { return c.axis_direction & 0xFF; }
 
-void dump_errors(const primal::utl::vector<ErrorReport>& errs) {
+void dump_errors(const prism::utl::vector<ErrorReport>& errs) {
     for (const auto& e : errs)
         std::cout << "    [" << (int)e.severity << "] " << e.message << "\n";
 }
@@ -325,7 +325,7 @@ bool test_card_bake_blob_round_trip() {
 
     u32 visited = 0;
     bool ok = true;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     WalkSceneBlob(sd, [&](u32, const PackedMeshView& view) {
         ++visited;
         if (view.card_bake_card_count != (u32)f.baked.cards.size()) { ok = false; return; }
@@ -370,7 +370,7 @@ bool test_no_card_bake_section_when_empty() {
     sd.buffer = buf.data();
     sd.buffer_size = (u32)sz;
     u32 visited = 0;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     WalkSceneBlob(sd, [&](u32, const PackedMeshView& view) {
         ++visited;
         if (view.card_bake_card_count != 0 || view.card_bake_surfel_count != 0) { /* legacy blob: no bake */ }
@@ -544,7 +544,7 @@ bool test_v1_card_bake_section_parses() {
     sd.buffer_size = (u32)w.offset();
     u32 visited = 0;
     bool ok = true;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     WalkSceneBlob(sd, [&](u32, const PackedMeshView& view) {
         ++visited;
         if (view.card_bake_card_count != 2) { ok = false; return; }
@@ -856,7 +856,7 @@ bool test_surface_bake_digests_stability() {
 }
 
 bool test_surface_texture_variant_contract() {
-    namespace identity = primal::graphics::rhi::card_surface_identity;
+    namespace identity = prism::graphics::rhi::card_surface_identity;
     // Compare the shared LUT against the previous runtime scalar expression
     // for every byte, including low sRGB values, saturation and alpha.
     for (float scale : {0.f, .5f, 1.f, 1.5f}) {
@@ -994,7 +994,7 @@ bool test_boundary_samples_budget_and_owner_isolation() {
 }
 
 bool test_boundary_sidecar_roundtrip() {
-    namespace boundary=primal::graphics::rhi::card_boundary;
+    namespace boundary=prism::graphics::rhi::card_boundary;
     Fixture fixture=surface_bake_fixture(.25f,.05f,.5f);
     if (!fixture.ok) return false;
     std::vector<f32> pos; std::vector<u32> indices;

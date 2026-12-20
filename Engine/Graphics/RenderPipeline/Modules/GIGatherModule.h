@@ -9,7 +9,7 @@
 #include "Graphics/Lumen/GICacheView.h"
 #include <functional>
 
-namespace primal::graphics {
+namespace prism::graphics {
 namespace rendergraph { class RenderGraph; }
 
 namespace lumen { class LumenDDGIPass; class StaticProbeVolume; }
@@ -305,4 +305,4 @@ private:
     u32  out_dump_frame_ = 0xFFFFFFFFu;
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

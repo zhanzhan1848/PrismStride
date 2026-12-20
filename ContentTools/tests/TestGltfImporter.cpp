@@ -29,8 +29,8 @@
 
 // ContentTools.cpp ABI (global scope, extern "C").
 extern "C" u32 WriteModelSidecar(const char* cooked_mesh_path, const char* sidecar_path);
-// ObjImporter.cpp ABI (defined inside primal::tools, extern "C" linkage).
-extern "C" void ImportObjAPI(const char* file, primal::tools::scene_data* data, void(*callback)(s32, s32));
+// ObjImporter.cpp ABI (defined inside prism::tools, extern "C" linkage).
+extern "C" void ImportObjAPI(const char* file, prism::tools::scene_data* data, void(*callback)(s32, s32));
 
 namespace fs = std::filesystem;
 
@@ -141,10 +141,10 @@ namespace
 		return out;
 	}
 
-	primal::tools::geometry_import_settings default_settings()
+	prism::tools::geometry_import_settings default_settings()
 	{
 		// CookMesh short-form defaults (178.0f, 1, 1, 0, 0, 0, 1).
-		primal::tools::geometry_import_settings s{};
+		prism::tools::geometry_import_settings s{};
 		s.smoothing_angle = 178.f;
 		s.calculate_normals = 1;
 		s.calculate_tangents = 1;
@@ -155,21 +155,21 @@ namespace
 		return s;
 	}
 
-	u32 run_import(const fs::path& source, primal::tools::scene_data& data)
+	u32 run_import(const fs::path& source, prism::tools::scene_data& data)
 	{
-		using namespace primal::tools;
+		using namespace prism::tools;
 		data.settings = default_settings();
 		ImportGltfAPI(source.string().c_str(), &data, nullptr);
 		return data.buffer_size;
 	}
 
 	// Walks the blob and returns the mesh whose lod_id matches (first hit).
-	bool find_mesh(primal::tools::scene_data& data, u32 lod_id,
-		primal::tools::pipeline::PackedMeshView& out)
+	bool find_mesh(prism::tools::scene_data& data, u32 lod_id,
+		prism::tools::pipeline::PackedMeshView& out)
 	{
-		using namespace primal::tools;
+		using namespace prism::tools;
 		bool found{ false };
-		primal::utl::vector<primal::tools::ErrorReport> walk_errors;
+		prism::utl::vector<prism::tools::ErrorReport> walk_errors;
 		pipeline::WalkSceneBlob(data, [&](u32, const pipeline::PackedMeshView& m)
 		{
 			if (!found && m.lod_id == lod_id)
@@ -185,8 +185,8 @@ namespace
 
 int main()
 {
-	using namespace primal::tools;
-	namespace pipeline = primal::tools::pipeline;
+	using namespace prism::tools;
+	namespace pipeline = prism::tools::pipeline;
 
 	const fs::path root{ "/tmp/primal_test_gltf" };
 	fs::remove_all(root);
@@ -205,7 +205,7 @@ int main()
 
 		// Base (coalesced) mesh + 5 OBJ-parity LOD chain levels.
 		pipeline::ValidationReport report;
-		primal::utl::vector<primal::tools::ErrorReport> errors;
+		prism::utl::vector<prism::tools::ErrorReport> errors;
 		CHECK(pipeline::ValidateSceneBlob(data, report, errors), "glb blob validates");
 		CHECK(report.total_errors == 0, "glb blob has no validation errors");
 		std::cout << "  diag: glb mesh_count=" << report.mesh_count << "\n";
@@ -242,7 +242,7 @@ int main()
 			CHECK(obj_data.buffer_size > 0, "obj oracle import produced a buffer");
 
 			pipeline::ValidationReport obj_report;
-			primal::utl::vector<primal::tools::ErrorReport> obj_errors;
+			prism::utl::vector<prism::tools::ErrorReport> obj_errors;
 			pipeline::ValidateSceneBlob(obj_data, obj_report, obj_errors);
 			std::cout << "  diag: obj oracle mesh_count=" << obj_report.mesh_count
 				      << "\n";

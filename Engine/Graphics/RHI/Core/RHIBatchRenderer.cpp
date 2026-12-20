@@ -15,7 +15,7 @@
 #include <chrono>
 #include <cstring>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // === RHIBatchRenderer 类实现 ===
 
@@ -588,4 +588,4 @@ bool RHIBatchRenderer::ValidateBatches() const {
     return true;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

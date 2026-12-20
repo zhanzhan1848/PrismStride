@@ -4,7 +4,7 @@
 #include "Graphics/RHI/Core/RHITypes.h"
 #include "EngineAPI/GameEntity.h"
 
-using namespace primal;
+using namespace prism;
 using namespace Engine::Test;
 
 class TestCommandBufferComponent : public Engine::Test::TestSuite {

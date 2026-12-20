@@ -13,7 +13,7 @@
 extern "C" {
 std::uint32_t NeuralReadRigidObservationV1(std::uint32_t entity_id, NeuralRigidObservationV1* out);
 std::uint32_t NeuralReadFluidObservationV1(NeuralFluidObservationV1* out);
-std::uint32_t PhysicsSoftGetStateV1(std::uint64_t soft_id, primal::simulation::soft_abi_v1::SoftBodyStateV1* out);
+std::uint32_t PhysicsSoftGetStateV1(std::uint64_t soft_id, prism::simulation::soft_abi_v1::SoftBodyStateV1* out);
 std::uint32_t PhysicsSoftCopyPositionsV1(std::uint64_t soft_id, float* xyz_world_m,
                                        std::uint32_t capacity_vertices, std::uint32_t* required_vertices);
 }
@@ -30,7 +30,7 @@ public:
     void NewScene() { histories_.clear(); }
 
     void Rigid(std::uint64_t step, std::uint32_t entity) {
-        using namespace primal::neural;
+        using namespace prism::neural;
         NeuralRigidObservationV1 sample{};
         if (!NeuralReadRigidObservationV1(entity, &sample)) {
             Missing(ObservationDomain::Rigid, entity, step);
@@ -41,8 +41,8 @@ public:
     }
 
     void Cloth(std::uint64_t step, std::uint64_t softId, double fixedSeconds) {
-        using namespace primal::neural;
-        primal::simulation::soft_abi_v1::SoftBodyStateV1 first{}, last{};
+        using namespace prism::neural;
+        prism::simulation::soft_abi_v1::SoftBodyStateV1 first{}, last{};
         if (!PhysicsSoftGetStateV1(softId, &first)) {
             Missing(ObservationDomain::Cloth, softId, step);
             return;
@@ -64,7 +64,7 @@ public:
     }
 
     void Fluid(std::uint64_t step) {
-        using namespace primal::neural;
+        using namespace prism::neural;
         NeuralFluidObservationV1 sample{};
         if (!NeuralReadFluidObservationV1(&sample)) {
             Missing(ObservationDomain::Water, 0, step);
@@ -83,15 +83,15 @@ public:
 
 private:
     struct History {
-        primal::neural::ObservationOrigin origin;
+        prism::neural::ObservationOrigin origin;
         std::uint64_t touched = 0, step = 0, domainStep = 0;
         double seconds = 0;
         std::vector<float> previous;
-        std::optional<primal::neural::Forecast> forecast;
+        std::optional<prism::neural::Forecast> forecast;
     };
 
-    static std::string_view Name(primal::neural::ObservationDomain domain) {
-        using primal::neural::ObservationDomain;
+    static std::string_view Name(prism::neural::ObservationDomain domain) {
+        using prism::neural::ObservationDomain;
         switch (domain) {
             case ObservationDomain::Rigid: return "rigid_position_m";
             case ObservationDomain::Cloth: return "cloth_position_m";
@@ -101,13 +101,13 @@ private:
         return {};
     }
 
-    void Missing(primal::neural::ObservationDomain domain, std::uint64_t owner, std::uint64_t step) {
+    void Missing(prism::neural::ObservationDomain domain, std::uint64_t owner, std::uint64_t step) {
         histories_.erase({domain, owner});
         trace_ << Name(domain) << ',' << owner << ',' << step << ",,,,unavailable,,,0,,\n";
     }
 
-    void Observe(const primal::neural::Observation& sample) {
-        using namespace primal::neural;
+    void Observe(const prism::neural::Observation& sample) {
+        using namespace prism::neural;
         auto& history = histories_[{sample.origin.domain, sample.origin.owner}];
         history.touched = sample.worldStep;
         if (!history.previous.empty() && history.origin == sample.origin && history.domainStep == sample.domainStep)
@@ -142,7 +142,7 @@ private:
     }
 
     std::ofstream trace_;
-    primal::neural::ForecastSession session_;
+    prism::neural::ForecastSession session_;
     std::vector<float> scratch_;
-    std::map<std::pair<primal::neural::ObservationDomain, std::uint64_t>, History> histories_;
+    std::map<std::pair<prism::neural::ObservationDomain, std::uint64_t>, History> histories_;
 };

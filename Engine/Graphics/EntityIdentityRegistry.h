@@ -36,7 +36,7 @@
 
 #include <string>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 // C ABI 镜像 EntityIdentityC（EngineDLL/EntityIdentityAPI.h）逐字节同构；
 // 布局一致性由 EntityIdentityAPI.cpp 的 static_assert 双向锁死。
@@ -67,4 +67,4 @@ inline std::string ResolveLightmapInstanceKey(u32 entity_id, id::id_type mesh_ke
     return "mesh_" + std::to_string(mesh_key_id) + "_e" + std::to_string(entity_id);
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

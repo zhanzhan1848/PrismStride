@@ -7,7 +7,7 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <vector>
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 namespace {
 void check(bool ok,const char* msg){if(!ok)throw std::runtime_error(msg);}
 struct Unsupported : std::runtime_error { using std::runtime_error::runtime_error; };
@@ -15,7 +15,7 @@ struct GPU {
  VulkanDevice* d=nullptr;VulkanQueryPool* q=nullptr;CommandBufferHandle cmds[4]{handles::INVALID_COMMAND_BUFFER,handles::INVALID_COMMAND_BUFFER,handles::INVALID_COMMAND_BUFFER,handles::INVALID_COMMAND_BUFFER};
  GPU(){DeviceDesc desc{};desc.platform=RHIPlatform::Vulkan;desc.enableValidation=true;desc.enableDebug=true;d=new VulkanDevice(desc);check(d->Initialize(),"initialize device");q=new VulkanQueryPool(d->GetNativeDevice(),QueryType::Timestamp,2);check(q->GetNativePool()!=VK_NULL_HANDLE,"query pool");}
  ~GPU(){if(!d)return;d->WaitIdle();if(d->GetLastWaitIdleResult()!=VK_SUCCESS)std::_Exit(7);for(auto c:cmds)if(c!=handles::INVALID_COMMAND_BUFFER)d->DestroyCommandBuffer(c);delete q;d->Shutdown();delete d;}
- VulkanCommandBuffer* begin(int n){cmds[n]=d->CreateCommandBuffer(CommandQueueType::Graphics);auto* c=static_cast<VulkanCommandBuffer*>(primal::graphics::rhi::GetCommandBuffer(cmds[n]));check(c&&c->Reset()&&c->Begin()&&c->GetNativeCmdBuffer(),"begin graphics");return c;}
+ VulkanCommandBuffer* begin(int n){cmds[n]=d->CreateCommandBuffer(CommandQueueType::Graphics);auto* c=static_cast<VulkanCommandBuffer*>(prism::graphics::rhi::GetCommandBuffer(cmds[n]));check(c&&c->Reset()&&c->Begin()&&c->GetNativeCmdBuffer(),"begin graphics");return c;}
  void complete(VulkanCommandBuffer* c){check(c->End(),"end");check(c->Submit(0),"submit");if(!c->WaitForCompletion())std::_Exit(7);}
 };
 struct Query {uint64_t tick=0,available=0;};

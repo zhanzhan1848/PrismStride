@@ -22,9 +22,9 @@
 #include <string>
 #include <vector>
 
-namespace primal::graphics { class StandardRenderPipeline; }
+namespace prism::graphics { class StandardRenderPipeline; }
 
-namespace primal::test::kenney {
+namespace prism::test::kenney {
 
 class KenneyDungeonStyle final : public graphics::wfc::IWFCTileStyle {
 public:
@@ -54,4 +54,4 @@ private:
     mutable bool                                  loaded_{false};
 };
 
-} // namespace primal::test::kenney
+} // namespace prism::test::kenney

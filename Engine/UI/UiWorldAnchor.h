@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-namespace primal::ui
+namespace prism::ui
 {
     struct UiWorldAnchorPose
     {

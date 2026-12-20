@@ -7,7 +7,7 @@
 #include <thread>
 #include <atomic>
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 class TestMetalResourceBindingSuite : public TestSuite {

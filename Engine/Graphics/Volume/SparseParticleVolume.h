@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-namespace primal::graphics::volume {
+namespace prism::graphics::volume {
 // World-space sphere. Density is extinction-source density, not alpha.
 struct VolumeParticle { float x, y, z, radius, density; };
 struct SparseVolumeConfig {

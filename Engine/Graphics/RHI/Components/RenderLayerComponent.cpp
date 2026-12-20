@@ -8,7 +8,7 @@
 
 #include "RenderLayerComponent.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 RenderLayerComponent::RenderLayerComponent()
     : layerMask(1) // 默认 Layer 0 (Bit 0)
@@ -42,4 +42,4 @@ bool RenderLayerComponent::Match(u32 mask) const {
     return (layerMask & mask) != 0;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

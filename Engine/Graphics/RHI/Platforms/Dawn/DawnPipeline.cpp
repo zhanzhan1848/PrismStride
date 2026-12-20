@@ -10,7 +10,7 @@
 #include <cstring>
 #include <vector>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 DawnPipeline::DawnPipeline(DawnDevice& device)
     : device_(device) {
@@ -276,6 +276,6 @@ void DawnPipeline::Destroy() {
     }
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_WEBGPU

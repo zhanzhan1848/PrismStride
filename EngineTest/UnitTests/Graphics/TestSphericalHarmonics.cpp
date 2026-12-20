@@ -4,10 +4,10 @@
 #include "../../../Engine/Utilities/Math.h"
 #include <iostream>
 
-using namespace primal::math;
-using namespace primal::math::sh;
+using namespace prism::math;
+using namespace prism::math::sh;
 
-namespace primal::test
+namespace prism::test
 {
     // 测试 SH 系数结构体大小和对齐
     Engine::Test::TestResult TestSHDataStructures()
@@ -217,7 +217,7 @@ int main()
 {
     Engine::Test::TestSuite suite("Spherical Harmonics Tests");
     
-    primal::test::RegisterSHTests(suite);
+    prism::test::RegisterSHTests(suite);
 
     const auto runStats = suite.RunAllTests();
 

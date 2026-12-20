@@ -6,9 +6,9 @@
 #include <iostream>
 #include <cmath>
 
-using namespace primal::graphics::rhi;
-using namespace primal::graphics::rhi::handles;
-using namespace primal::graphics::rendergraph;
+using namespace prism::graphics::rhi;
+using namespace prism::graphics::rhi::handles;
+using namespace prism::graphics::rendergraph;
 
 // ============================================================
 // Construction / Destruction
@@ -60,12 +60,12 @@ bool Engine_Test::initialize() {
     std::cout << "[DawnRenderGraph] Initializing..." << std::endl;
 
     // 1. Create platform window
-    primal::platform::window_init_info windowInfo{
+    prism::platform::window_init_info windowInfo{
         nullptr, nullptr,
         "Dawn WebGPU RenderGraph Test",
         100, 100, WIDTH, HEIGHT
     };
-    window_ = primal::platform::create_window(&windowInfo);
+    window_ = prism::platform::create_window(&windowInfo);
     if (!window_.is_valid()) {
         std::cerr << "[DawnRenderGraph] Failed to create window" << std::endl;
         return false;
@@ -194,7 +194,7 @@ void Engine_Test::run() {
             color.texture = data.hdrTarget;
             color.loadOp = LoadAction::Clear;
             color.storeOp = StoreAction::Store;
-            color.clearColor = ClearValue{primal::math::v4{0.05f, 0.05f, 0.1f, 1.0f}};
+            color.clearColor = ClearValue{prism::math::v4{0.05f, 0.05f, 0.1f, 1.0f}};
             builder.DeclareRenderPass(rpDesc);
         },
         [this](const HDRPassData& data, RenderGraphContext& ctx) {
@@ -207,7 +207,7 @@ void Engine_Test::run() {
     );
 
     // 4. Pass 2: ToneMapping (HDR -> LDR)
-    auto tonemapResult = primal::graphics::PostProcess::AddToneMappingPass(*renderGraph_, hdrResult.hdrTarget);
+    auto tonemapResult = prism::graphics::PostProcess::AddToneMappingPass(*renderGraph_, hdrResult.hdrTarget);
 
     // 5. Pass 3: Blit ToneMapping output to backbuffer
     struct BlitPassData {
@@ -320,7 +320,7 @@ void Engine_Test::shutdown() {
     }
 
     if (window_.is_valid()) {
-        primal::platform::remove_window(window_.get_id());
+        prism::platform::remove_window(window_.get_id());
     }
 
     std::cout << "[DawnRenderGraph] Shutdown complete" << std::endl;

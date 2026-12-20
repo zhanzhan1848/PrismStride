@@ -7,7 +7,7 @@
 #include <cstddef>
 #include <span>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 // std430 mirrors WorldLights.glsl. identity[0] preserves the complete ECS
 // entity ID (including generation), never the compact index in this array.
@@ -89,4 +89,4 @@ inline std::vector<WorldLightRecord> PackWorldLights(std::span<const RenderLight
     return packed;
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

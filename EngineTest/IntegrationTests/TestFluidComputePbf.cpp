@@ -10,9 +10,9 @@
 #include <cmath>
 #include <cstdio>
 
-using namespace primal::fluid;
-using namespace primal::graphics::fluid;
-using namespace primal::graphics::rhi;
+using namespace prism::fluid;
+using namespace prism::graphics::fluid;
+using namespace prism::graphics::rhi;
 
 namespace {
 
@@ -165,8 +165,8 @@ bool check_full_coupled_cpu_gpu_probe(RHIDeviceBase& device) {
         std::fprintf(stderr, "[FluidCompute] full coupled probe seed failed: %s\n", error.c_str());
         return false;
     }
-    primal::graphics::fluid::FluidComputeSession liquidGpu;
-    primal::graphics::fluid::FluidExtrasComputeSession extrasGpu;
+    prism::graphics::fluid::FluidComputeSession liquidGpu;
+    prism::graphics::fluid::FluidExtrasComputeSession extrasGpu;
     constexpr unsigned steps = 36;
     double maxWaterPositionError = 0.0, maxWaterVelocityError = 0.0;
     double maxSpherePositionError = 0.0, maxSphereVelocityError = 0.0;

@@ -21,7 +21,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace primal::gameplay::runtime {
+namespace prism::gameplay::runtime {
 
 // ---- 生命周期 ----
 // 清空全部实例/构建器/名字表/订阅/trace（场景卸载或测试隔离时调）。
@@ -91,4 +91,4 @@ u32  trace_record_count();
 bool trace_get(u32 index, u32& out_frame, trace_kind& out_kind,
                u64& out_entity, std::string& out_detail);
 
-}  // namespace primal::gameplay::runtime
+}  // namespace prism::gameplay::runtime

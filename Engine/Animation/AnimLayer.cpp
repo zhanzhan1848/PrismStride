@@ -8,7 +8,7 @@
 #include <cmath>
 #include <cstring>
 
-namespace primal::animation
+namespace prism::animation
 {
 	namespace
 	{
@@ -617,4 +617,4 @@ namespace primal::animation
 			if (hit) out_indices.push_back(i);
 		}
 	}
-} // namespace primal::animation
+} // namespace prism::animation

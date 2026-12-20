@@ -13,7 +13,7 @@
 #include <unordered_map>
 #include <mutex>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // === 全局设备管理器 ===
 
@@ -386,4 +386,4 @@ RHIDeviceBase* RHIDeviceManager::GetActiveDevice() const {
     return devices_.back().second;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

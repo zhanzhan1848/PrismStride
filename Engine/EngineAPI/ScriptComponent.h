@@ -2,7 +2,7 @@
 
 #include "Components/ComponentsCommon.h"
 
-namespace primal::script {
+namespace prism::script {
 
 	DEFINE_TYPED_ID(script_id);
 

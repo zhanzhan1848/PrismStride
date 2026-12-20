@@ -4,11 +4,12 @@
 // 纯 CPU、无图形 API 依赖。坐标系：屏幕像素，原点左上，x 向右、y 向下。
 // 文档里的所有长度单位是 dp（逻辑像素）；布局阶段 × contentScale 转为物理像素，
 // 布局结果 / 绘制指令 / 命中测试一律为物理像素。
+#include "../Common/PrismNamespace.h"
 #include <cstdint>
 #include <cstring>
 #include <string>
 
-namespace primal::ui
+namespace prism::ui
 {
     /// 节点 ID：文档内唯一的字符串（诊断/命中/状态都以它为键）。
     using UiNodeId = std::string;

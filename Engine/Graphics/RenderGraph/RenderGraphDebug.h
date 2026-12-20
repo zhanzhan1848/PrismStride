@@ -4,7 +4,7 @@
 #include "Graphics/RHI/Core/RHIGeometry.h"
 #include "Graphics/RHI/Core/RHIMath.h"
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
 
 class RenderGraphDebug {
 public:

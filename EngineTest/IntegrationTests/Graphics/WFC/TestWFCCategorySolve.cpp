@@ -29,7 +29,7 @@
 #include "Engine/Graphics/WFC/TileAdjacency.h"
 #include "Engine/Graphics/WFC/WFCTypes.h"
 
-using namespace primal::graphics::wfc;
+using namespace prism::graphics::wfc;
 using namespace Engine::Test;
 
 TestResult TestCategorySolve_RuinsOnly_AllCollapsedTilesAreRuins() {

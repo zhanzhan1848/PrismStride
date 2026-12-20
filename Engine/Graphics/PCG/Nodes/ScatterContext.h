@@ -4,7 +4,7 @@
 #include <cmath>
 #include <cstdlib>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 // Shared utility functions for scatter-related nodes.
 // Called internally by FieldScatterNode and DensityFilterNode.
@@ -66,4 +66,4 @@ struct ScatterContext {
     }
 };
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

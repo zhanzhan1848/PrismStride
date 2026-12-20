@@ -3,9 +3,9 @@
 #include "Engine/Utilities/Math.h"
 #include "MetalCommon.h"
 
-namespace primal::graphics::rhi::metal {
+namespace prism::graphics::rhi::metal {
 
-    using namespace primal::math;
+    using namespace prism::math;
 
     /**
      * @brief Metal平台特定的透视投影矩阵 (右手坐标系, Y向下, Z: 0-1)

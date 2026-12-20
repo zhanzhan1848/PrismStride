@@ -2,7 +2,7 @@
 #include "Content/ContentLoader.h"
 #include "Content/ContentToEngine.h"
 
-namespace primal::graphics::d3d12::shaders
+namespace prism::graphics::d3d12::shaders
 {
 	namespace {
 

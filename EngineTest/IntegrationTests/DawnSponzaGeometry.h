@@ -13,7 +13,7 @@
 #include <bit>
 #include <limits>
 
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 using namespace graphics::rhi;
 namespace geometry=graphics::ray_geometry;
 struct MeasuredRay { float origin[4],direction[4]; };

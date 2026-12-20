@@ -19,16 +19,16 @@
 
 #include <cmath>
 
-using namespace primal::content;
-using namespace primal::math;
+using namespace prism::content;
+using namespace prism::math;
 using namespace Engine::Test;
 
 TestResult TestCornerIn_Registration_Succeeds() {
     // create_corner_in_mesh builds an L-shape with 12 verts and 60 indices.
     // Coverage: registration returns a valid handle. Geometry counts are
     // indirectly exercised by TestWFCRendering rendering the catalog.
-    primal::id::id_type handle = create_corner_in_mesh(1.0f, 1.0f, 1.0f);
-    TEST_ASSERT(handle != primal::id::invalid_id, "Registration returns valid id");
+    prism::id::id_type handle = create_corner_in_mesh(1.0f, 1.0f, 1.0f);
+    TEST_ASSERT(handle != prism::id::invalid_id, "Registration returns valid id");
     return TestResult::Passed;
 }
 
@@ -56,8 +56,8 @@ TestResult TestCornerIn_First_Triangle_Non_Degenerate() {
 TestResult TestCornerOut_Registration_Succeeds() {
     // create_corner_out_mesh builds an octant frame with 12 verts and 18 idx.
     // Same readback limitation as corner_in — coverage is via TestWFCRendering.
-    primal::id::id_type handle = create_corner_out_mesh(1.0f, 1.0f, 1.0f);
-    TEST_ASSERT(handle != primal::id::invalid_id, "Registration returns valid id");
+    prism::id::id_type handle = create_corner_out_mesh(1.0f, 1.0f, 1.0f);
+    TEST_ASSERT(handle != prism::id::invalid_id, "Registration returns valid id");
     return TestResult::Passed;
 }
 
@@ -95,6 +95,6 @@ int main() {
     const auto runStats = suite.RunAllTests();
     // Release registered mesh assets so engine free_lists don't assert at
     // program exit (matches the Shutdown pattern in TestWFCRendering).
-    primal::content::shutdown();
+    prism::content::shutdown();
     return runStats.failedTests == 0 ? 0 : 1;
 }

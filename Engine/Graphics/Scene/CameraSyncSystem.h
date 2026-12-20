@@ -2,7 +2,7 @@
 
 #include "CommonHeaders.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
     class RenderView;
 
     namespace scene_sync {
@@ -25,4 +25,4 @@ namespace primal::graphics {
         void SyncCamerasFromECS(RenderView& view, id::id_type preferred_entity_id = id::invalid_id);
 
     } // namespace scene_sync
-} // namespace primal::graphics
+} // namespace prism::graphics

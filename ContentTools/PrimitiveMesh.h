@@ -2,7 +2,7 @@
 
 #include "ToolsCommon.h"
 
-namespace primal::tools {
+namespace prism::tools {
 
 	enum primitive_mesh_type : u32
 	{

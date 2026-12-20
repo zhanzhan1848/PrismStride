@@ -10,7 +10,7 @@
 #include <cstdio>
 #include <limits>
 
-using namespace primal::fluid;
+using namespace prism::fluid;
 
 namespace {
 

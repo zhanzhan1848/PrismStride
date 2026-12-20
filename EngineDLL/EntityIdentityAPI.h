@@ -3,7 +3,7 @@
 // EntityIdentity C ABI（2026-11-05 lightmap 稳定键轮）。
 //
 // 契约：导出只增不改；EntityIdentityC 与引擎侧
-// primal::graphics::EntityIdentity（Engine/Graphics/EntityIdentityRegistry.h）
+// prism::graphics::EntityIdentity（Engine/Graphics/EntityIdentityRegistry.h）
 // 逐字节同构，布局由 EntityIdentityAPI.cpp 的 static_assert 双向锁死
 //（沿 AssetAPI.h / LightmapAPI.h 惯例）。C# 侧镜像必须逐字段对齐。
 //
@@ -15,7 +15,7 @@
 
 #include "Common.h"
 
-// 与 primal::graphics::EntityIdentity 逐字节同构（68B）。
+// 与 prism::graphics::EntityIdentity 逐字节同构（68B）。
 struct EntityIdentityC {
     unsigned int native_entity_id;
     char stable_key[64];

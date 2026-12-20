@@ -14,7 +14,7 @@
 
 #include "RHIMemoryPool.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // === 前向声明 ===
 
@@ -333,7 +333,7 @@ public:
      * @brief 获取热点内存块列表
      * @return 热点内存块句柄列表
      */
-    const primal::utl::vector<u32>& GetHotspotBlocks() const { return hotspotBlocks_; }
+    const prism::utl::vector<u32>& GetHotspotBlocks() const { return hotspotBlocks_; }
     
     // === 调试和诊断方法 ===
     
@@ -379,21 +379,21 @@ private:
     u64 lastPatternAnalysis_;                       ///< 上次模式分析时间
     
     // 实际内存管理
-    primal::utl::vector<MemoryBlock> memoryBlocks_; ///< 内存块列表
-    primal::utl::vector<u32> freeBlocks_;           ///< 空闲块列表
+    prism::utl::vector<MemoryBlock> memoryBlocks_; ///< 内存块列表
+    prism::utl::vector<u32> freeBlocks_;           ///< 空闲块列表
     u64 nextBlockHandle_;                            ///< 下一个块句柄
     
     // 分配记录跟踪
     std::unordered_map<u32, AllocationRecord> allocationRecords_; ///< 分配记录映射
     std::unordered_map<u32, u32> handleToBlockIndex_;             ///< 句柄到内存块索引的映射
-    primal::utl::vector<u32> activeAllocations_;   ///< 活跃分配列表
+    prism::utl::vector<u32> activeAllocations_;   ///< 活跃分配列表
     u64 totalAllocationTime_;                       ///< 总分配时间
     u64 totalDeallocationTime_;                     ///< 总释放时间
     
     // 热点内存管理
-    primal::utl::vector<u32> hotspotBlocks_;        ///< 热点内存块列表
+    prism::utl::vector<u32> hotspotBlocks_;        ///< 热点内存块列表
     std::unordered_map<u32, u64> accessTimestamps_; ///< 访问时间戳映射
-    primal::utl::vector<u32> preallocatedBlocks_;    ///< 预分配块列表
+    prism::utl::vector<u32> preallocatedBlocks_;    ///< 预分配块列表
     
     // 自适应调整
     u64 lastResizeTime_;                            ///< 上次调整时间
@@ -444,4 +444,4 @@ private:
     void logAdaptiveEvent(const char* event, const char* details = nullptr) const;
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

@@ -1,9 +1,9 @@
 #include "EngineTest/IntegrationTests/DawnDeformedGeometry.h"
 #include <iostream>
 
-using namespace primal;
-using namespace primal::tests::dawn_sponza;
-namespace ray = primal::graphics::ray_geometry;
+using namespace prism;
+using namespace prism::tests::dawn_sponza;
+namespace ray = prism::graphics::ray_geometry;
 
 struct Vertex { float x, y, z; u32 color; };
 

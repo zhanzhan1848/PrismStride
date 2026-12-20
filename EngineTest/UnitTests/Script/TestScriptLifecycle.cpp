@@ -38,7 +38,7 @@ using Engine::Test::TestSuite;
 namespace {
 
 // 测试脚本:记录每次生命周期回调的顺序
-class lifecycle_test_script : public primal::script::entity_script {
+class lifecycle_test_script : public prism::script::entity_script {
 public:
     static std::vector<std::string> call_log;
 
@@ -48,47 +48,47 @@ public:
     void late_update(float) override { call_log.push_back("late_update"); }
     void destroy() override { call_log.push_back("destroy"); }
 
-    explicit lifecycle_test_script(primal::game_entity::entity e)
-        : primal::script::entity_script(e) {}
+    explicit lifecycle_test_script(prism::game_entity::entity e)
+        : prism::script::entity_script(e) {}
 };
 
 std::vector<std::string> lifecycle_test_script::call_log;
 
 // 手动 creator(测试用,不走 REGISTER_SCRIPT 宏避免全局静态初始化顺序问题)
-primal::script::detail::script_ptr make_lifecycle_script(
-    primal::game_entity::entity e) {
+prism::script::detail::script_ptr make_lifecycle_script(
+    prism::game_entity::entity e) {
     return std::make_unique<lifecycle_test_script>(e);
 }
 
 // Helper: 创建一个带最小化 transform 的 entity
-static primal::game_entity::entity make_test_entity() {
-    primal::transform::init_info tinfo{};
+static prism::game_entity::entity make_test_entity() {
+    prism::transform::init_info tinfo{};
     // identity quaternion (0,0,0,1) — 默认 tinfo.rotation 是 zero-init,
     // 但 transform::create 接受默认 scale=(1,1,1),rotation=(0,0,0,0) 也能 create,
     // 不参与矩阵计算直到 transform::update,所以本测试不需要 Identity quaternion。
-    primal::game_entity::entity_info info{};
+    prism::game_entity::entity_info info{};
     info.transform = &tinfo;
-    return primal::game_entity::create(info);
+    return prism::game_entity::create(info);
 }
 
 // 主测试:create() 触发 begin_play,然后 fixed/update/late_update 按序,remove 触发 destroy。
 TestResult test_lifecycle_hooks_called_in_order() {
-    primal::script::initialize();
+    prism::script::initialize();
     lifecycle_test_script::call_log.clear();
 
     // 构造 entity + script
-    primal::game_entity::entity entity = make_test_entity();
-    primal::script::init_info sinfo{};
+    prism::game_entity::entity entity = make_test_entity();
+    prism::script::init_info sinfo{};
     sinfo.script_creator = &make_lifecycle_script;
-    primal::script::component sc = primal::script::create(sinfo, entity);
+    prism::script::component sc = prism::script::create(sinfo, entity);
 
     // begin_play 应该已经被 create() 自动调用
-    primal::script::fixed_update(0.016f);
-    primal::script::update(0.016f);
-    primal::script::late_update(0.016f);
-    primal::script::remove(sc);
+    prism::script::fixed_update(0.016f);
+    prism::script::update(0.016f);
+    prism::script::late_update(0.016f);
+    prism::script::remove(sc);
 
-    primal::script::shutdown();
+    prism::script::shutdown();
 
     // 验证调用顺序
     const std::vector<std::string> expected = {
@@ -111,25 +111,25 @@ TestResult test_lifecycle_hooks_called_in_order() {
 TestResult test_minimal_script_create_remove_no_crash() {
     // 这个测试验证即使不重写任何虚函数,默认实现也都能正确工作。
     // 实际热重载语义由 Task 7 测试。
-    class minimal_script : public primal::script::entity_script {
+    class minimal_script : public prism::script::entity_script {
     public:
-        explicit minimal_script(primal::game_entity::entity e)
-            : primal::script::entity_script(e) {}
+        explicit minimal_script(prism::game_entity::entity e)
+            : prism::script::entity_script(e) {}
     };
 
-    primal::script::initialize();
+    prism::script::initialize();
     auto entity = make_test_entity();
-    primal::script::init_info sinfo{};
-    sinfo.script_creator = [](primal::game_entity::entity e)
-        -> primal::script::detail::script_ptr {
+    prism::script::init_info sinfo{};
+    sinfo.script_creator = [](prism::game_entity::entity e)
+        -> prism::script::detail::script_ptr {
         return std::make_unique<minimal_script>(e);
     };
-    auto sc = primal::script::create(sinfo, entity);
+    auto sc = prism::script::create(sinfo, entity);
     // 默认 on_reload 不会被自动调用,但通过虚函数指针触发一次确保 default impl 不炸
     // (这里只能间接验证——下个测试 ensure reflect default impl 也 OK)
 
-    primal::script::remove(sc);
-    primal::script::shutdown();
+    prism::script::remove(sc);
+    prism::script::shutdown();
     return TestResult::Passed;
 }
 
@@ -144,25 +144,25 @@ TestResult test_minimal_script_create_remove_no_crash() {
 // process_deferred_reloads / apply_deferred_subscriptions,但这些都是
 // 占位空实现(后续 Task 5/7/8 填充),本测试只验证脚本可见的 hook 序列。
 TestResult test_frame_tick_calls_all_phases() {
-    primal::script::initialize();
+    prism::script::initialize();
     lifecycle_test_script::call_log.clear();
 
     // 构造 entity + script。create() 内部会自动调用 begin_play,
     // 所以 call_log 此时为 ["begin_play"]。
-    primal::game_entity::entity entity = make_test_entity();
-    primal::script::init_info sinfo{};
+    prism::game_entity::entity entity = make_test_entity();
+    prism::script::init_info sinfo{};
     sinfo.script_creator = &make_lifecycle_script;
-    primal::script::component sc = primal::script::create(sinfo, entity);
+    prism::script::component sc = prism::script::create(sinfo, entity);
 
     // 一次 frame_tick 内部按 spec §5.1 顺序:
     //   drain_callbacks → fixed_update → update → late_update → drain_events
     //   → process_deferred_reloads → apply_deferred_subscriptions
     // 脚本可见的 hook 只有 fixed/update/late(drain_*_impl 当前为空)。
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
 
     // remove() 触发 destroy。
-    primal::script::remove(sc);
-    primal::script::shutdown();
+    prism::script::remove(sc);
+    prism::script::shutdown();
 
     // 验证调用顺序。begin_play 在 create 期间触发;destroy 在 remove 期间触发。
     const std::vector<std::string> expected = {

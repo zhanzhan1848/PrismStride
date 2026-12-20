@@ -29,9 +29,9 @@ namespace
 	}
 
 	// pelvis(root) ─ upper_arm(bind ty=1)
-	primal::animation::skeleton_data MakeSkeleton()
+	prism::animation::skeleton_data MakeSkeleton()
 	{
-		using namespace primal::animation;
+		using namespace prism::animation;
 		skeleton_data sk{};
 		sk.joints.resize(2);
 		auto init_joint = [](skeleton_joint& j, const char* name, u32 parent, float ty) {
@@ -49,9 +49,9 @@ namespace
 	}
 
 	// 基础 clip：pelvis 平移 0→1、缩放 1→2；upper_arm 绕 Z 旋转 90°（线性键）。
-	primal::animation::clip_data MakeBaseClip(float duration)
+	prism::animation::clip_data MakeBaseClip(float duration)
 	{
-		using namespace primal::animation;
+		using namespace prism::animation;
 		clip_data c{};
 		std::strncpy(c.name, "base", sizeof(c.name) - 1);
 		c.duration = duration;
@@ -78,9 +78,9 @@ namespace
 	}
 
 	// 叠加 clip：upper_arm 平移固定到 (2,0,0)（Override 目标）。
-	primal::animation::clip_data MakeArmTranslateClip(float x, float y, float z)
+	prism::animation::clip_data MakeArmTranslateClip(float x, float y, float z)
 	{
-		using namespace primal::animation;
+		using namespace prism::animation;
 		clip_data c{};
 		std::strncpy(c.name, "layer", sizeof(c.name) - 1);
 		c.duration = 1.f;
@@ -93,9 +93,9 @@ namespace
 	}
 
 	// 仅含一个 pelvis 平移轨（常量 x）的 clip：用作 crossfade 目标。
-	primal::animation::clip_data MakeConstPelvisClip(float x)
+	prism::animation::clip_data MakeConstPelvisClip(float x)
 	{
-		using namespace primal::animation;
+		using namespace prism::animation;
 		clip_data c{};
 		std::strncpy(c.name, "to", sizeof(c.name) - 1);
 		c.duration = 1.f;
@@ -108,9 +108,9 @@ namespace
 	}
 
 	// 无轨道 clip：姿态 = bind（IK 测试的基底）。
-	primal::animation::clip_data MakeRestClip(float duration)
+	prism::animation::clip_data MakeRestClip(float duration)
 	{
-		using namespace primal::animation;
+		using namespace prism::animation;
 		clip_data c{};
 		std::strncpy(c.name, "rest", sizeof(c.name) - 1);
 		c.duration = duration;
@@ -118,9 +118,9 @@ namespace
 	}
 
 	// 三关节臂：shoulder(root) ─ elbow(bind ty=1) ─ hand(bind ty=1)；bind 末端 (0,2,0)。
-	primal::animation::skeleton_data MakeArmSkeleton()
+	prism::animation::skeleton_data MakeArmSkeleton()
 	{
-		using namespace primal::animation;
+		using namespace prism::animation;
 		skeleton_data sk{};
 		sk.joints.resize(3);
 		auto init_joint = [](skeleton_joint& j, const char* name, u32 parent, float ty) {
@@ -139,9 +139,9 @@ namespace
 	}
 
 	// RigProfile：单条 IK 链 {0,1,2}（twoBone=0 / fabrik=1 / ccd=2）。
-	primal::animation::rig_profile MakeArmRig(const char* chain_name, u32 solver)
+	prism::animation::rig_profile MakeArmRig(const char* chain_name, u32 solver)
 	{
-		using namespace primal::animation;
+		using namespace prism::animation;
 		rig_profile rig{};
 		rig_ik_chain c{};
 		std::strncpy(c.name, chain_name, sizeof(c.name) - 1);
@@ -154,9 +154,9 @@ namespace
 
 	struct IkKeyDef { float time, x, y, z, weight; };
 
-	primal::animation::anim_layer_entry MakeIkLayer(const char* name, const char* chain, const std::vector<IkKeyDef>& keys)
+	prism::animation::anim_layer_entry MakeIkLayer(const char* name, const char* chain, const std::vector<IkKeyDef>& keys)
 	{
-		using namespace primal::animation;
+		using namespace prism::animation;
 		anim_layer_entry e{};
 		e.kind = anim_layer_kind::ik;
 		std::strncpy(e.name, name, sizeof(e.name) - 1);
@@ -193,11 +193,11 @@ namespace
 	}
 
 	// 烘焙 + 写出（辅助）；失败时直接 CHECK 报错并返回 false。
-	bool BakeAndWrite(const primal::animation::skeleton_data& sk, const std::vector<primal::animation::clip_data>& clips,
-		u32 base_index, const primal::animation::anim_layer_doc* layers, float fps,
-		primal::animation::baked_clip& baked, std::string& json)
+	bool BakeAndWrite(const prism::animation::skeleton_data& sk, const std::vector<prism::animation::clip_data>& clips,
+		u32 base_index, const prism::animation::anim_layer_doc* layers, float fps,
+		prism::animation::baked_clip& baked, std::string& json)
 	{
-		using namespace primal::animation;
+		using namespace prism::animation;
 		gltf_error err{};
 		CHECK(bake_layered_clip(sk, clips, base_index, layers, nullptr, fps, baked, err), "bake ok");
 		if (err.code != gltf_ok) std::cerr << "  bake error: " << err.message << "\n";
@@ -210,7 +210,7 @@ namespace
 
 int main()
 {
-	using namespace primal::animation;
+	using namespace prism::animation;
 
 	// ---- A01：往返（导出 → 重导入）姿态误差 ≤ 1e-4 ----
 	{

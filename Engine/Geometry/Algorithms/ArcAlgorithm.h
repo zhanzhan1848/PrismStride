@@ -6,7 +6,7 @@
 #include <cfloat>
 #include <algorithm>
 
-namespace primal::geometry::algorithms::arc {
+namespace prism::geometry::algorithms::arc {
 
 struct ArcParams {
     f32  radius{0.0f};
@@ -183,4 +183,4 @@ inline CurveAlgorithmEntry make_entry() {
     return e;
 }
 
-} // namespace primal::geometry::algorithms::arc
+} // namespace prism::geometry::algorithms::arc

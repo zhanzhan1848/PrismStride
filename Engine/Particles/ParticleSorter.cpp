@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace primal::particles {
+namespace prism::particles {
 
 f32 particle_sorter::calculate_distance_sq(
     const particle_data& p,
@@ -63,13 +63,13 @@ void particle_sorter::sort_parallel(
     utl::vector<f32> distances(count);
 
     // Use ParallelFor for distance calculation
-    auto handle = primal::jobsystem::JobSystem::ParallelFor(count,
+    auto handle = prism::jobsystem::JobSystem::ParallelFor(count,
         [&](u32 i) {
             distances[i] = calculate_distance_sq(particles[i], camera_position);
         }
     );
 
-    primal::jobsystem::JobSystem::Wait(handle);
+    prism::jobsystem::JobSystem::Wait(handle);
 
     // Build pairs and sort (sequential for now - could use parallel sort)
     utl::vector<std::pair<f32, u32>> pairs;
@@ -194,6 +194,6 @@ void sorted_index_buffer::update(
     std::copy(sorted_indices_.begin(), sorted_indices_.begin() + count, indices_.begin());
 }
 
-} // namespace primal::particles
+} // namespace prism::particles
 
 #endif // !DISABLE_PARTICLE_SYSTEM

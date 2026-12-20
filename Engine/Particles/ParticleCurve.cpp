@@ -4,7 +4,7 @@
 
 #include <cmath>
 
-namespace primal::particles {
+namespace prism::particles {
 
 // -----------------------------------------------------------------------------
 // Float Curve Implementation
@@ -548,6 +548,6 @@ color_gradient explosion_gradient() {
 
 } // namespace curve_presets
 
-} // namespace primal::particles
+} // namespace prism::particles
 
 #endif // !DISABLE_PARTICLE_SYSTEM

@@ -14,7 +14,7 @@
 
 namespace
 {
-    std::unique_ptr<primal::platform::PlayerWindowHost> g_host;
+    std::unique_ptr<prism::platform::PlayerWindowHost> g_host;
     PlayerActivity g_activity;
     PlayerInputState g_input{};
     float g_look_dx = 0.f;
@@ -34,7 +34,7 @@ namespace
 
     unsigned ToPlayerKeys(unsigned hostBits)
     {
-        using namespace primal::platform;
+        using namespace prism::platform;
         unsigned out = hostBits & ((1u << 11) - 1u); // WASD…arrows
         if (hostBits & kPwhKeyTab) out |= kPlayerKeyTab;
         if (hostBits & kPwhKeyShift) out |= kPlayerKeyShift;
@@ -46,14 +46,14 @@ extern "C" {
 
 void* PlayerWindowCreate(int width, int height, const char* title, int resizable)
 {
-    primal::platform::PlayerWindowDesc desc;
+    prism::platform::PlayerWindowDesc desc;
     desc.width = width > 0 ? width : 1280;
     desc.height = height > 0 ? height : 720;
-    desc.title = title ? title : "PrimalPlayer";
+    desc.title = title ? title : "Prism Player";
     desc.resizable = resizable != 0;
     desc.backend = "auto";
     std::string err;
-    g_host = primal::platform::CreatePlayerWindowHost(desc, err);
+    g_host = prism::platform::CreatePlayerWindowHost(desc, err);
     if (!g_host)
     {
         std::fprintf(stderr, "[player] PlayerWindowCreate failed: %s\n", err.c_str());
@@ -73,11 +73,11 @@ void* PlayerWindowCreate(int width, int height, const char* title, int resizable
 int PlayerWindowPump(void)
 {
     if (!g_host) return 0;
-    std::vector<primal::platform::PlayerWindowEvent> ev;
+    std::vector<prism::platform::PlayerWindowEvent> ev;
     const bool open = g_host->PumpEvents(ev);
     for (const auto& e : ev)
     {
-        using ET = primal::platform::PlayerWindowEventType;
+        using ET = prism::platform::PlayerWindowEventType;
         switch (e.type)
         {
         case ET::Suspend:
@@ -104,7 +104,7 @@ int PlayerWindowPump(void)
         case ET::PointerDown:
             g_pointer_x = e.x;
             g_pointer_y = e.y;
-            if (e.button == primal::platform::PlayerPointerButton::Left)
+            if (e.button == prism::platform::PlayerPointerButton::Left)
             {
                 g_dragging = 1;
                 g_pointer_buttons |= 1;
@@ -114,7 +114,7 @@ int PlayerWindowPump(void)
         case ET::PointerUp:
             g_pointer_x = e.x;
             g_pointer_y = e.y;
-            if (e.button == primal::platform::PlayerPointerButton::Left)
+            if (e.button == prism::platform::PlayerPointerButton::Left)
             {
                 g_dragging = 0;
                 g_pointer_buttons &= ~1;
@@ -125,9 +125,9 @@ int PlayerWindowPump(void)
             g_scroll += e.wheelY;
             break;
         case ET::KeyDown:
-            if (e.keyBits & primal::platform::kPwhKeyTab)
+            if (e.keyBits & prism::platform::kPwhKeyTab)
             {
-                if (g_host && (g_host->KeysHeld() & primal::platform::kPwhKeyShift))
+                if (g_host && (g_host->KeysHeld() & prism::platform::kPwhKeyShift))
                     g_ui_shift_tab_pressed = 1;
                 else
                     g_ui_tab_pressed = 1;
@@ -174,7 +174,7 @@ void PlayerWindowPollInput(PlayerInputState* out)
 unsigned PlayerWindowKeysAtTime(int64_t boundary_ns)
 {
     if (!g_host) return 0;
-    return ToPlayerKeys(g_host->KeysAtTime(primal::platform::SteadyNs{ boundary_ns }));
+    return ToPlayerKeys(g_host->KeysAtTime(prism::platform::SteadyNs{ boundary_ns }));
 }
 
 void PlayerWindowDestroy(void)

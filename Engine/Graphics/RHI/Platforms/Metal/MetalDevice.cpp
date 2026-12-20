@@ -27,7 +27,7 @@
 #include "Engine/Common/CoreLogStream.h"
 #include "Graphics/RenderGraph/RHICaptureBridge.h"
 
-namespace primal::graphics::rhicapture {
+namespace prism::graphics::rhicapture {
 namespace {
 bool ResolveTextureMetal(rhi::RHIDeviceBase& base, rhi::ResourceHandle handle, TextureResolve& out) {
     if (base.GetPlatform() != rhi::RHIPlatform::Metal) return false;
@@ -43,9 +43,9 @@ bool ResolveTextureMetal(rhi::RHIDeviceBase& base, rhi::ResourceHandle handle, T
 const bool kMetalTextureResolverRegistered =
     (RegisterTextureResolver(rhi::RHIPlatform::Metal, &ResolveTextureMetal), true);
 } // namespace
-} // namespace primal::graphics::rhicapture
+} // namespace prism::graphics::rhicapture
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 MetalDevice::MetalDevice(const DeviceDesc& desc, MTL::Device* external_device)
     : RHIDevice(desc), mtlDevice_(nullptr) {
@@ -1151,4 +1151,4 @@ void MetalDevice::destroyRenderPassImpl(RenderPassHandle handle) {
 }
 
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

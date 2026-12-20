@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 // ============================================================================
 // DDGI scene-fit probe grid derivation (pure arithmetic — shared by
@@ -58,4 +58,4 @@ inline DDGIFitGrid DDGIFitGridFromBounds(math::v3 bounds_min, math::v3 bounds_ma
     return g;
 }
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

@@ -10,7 +10,7 @@
 #include <cstdio>
 #include <cstring>
 
-namespace primal::animation
+namespace prism::animation
 {
 	namespace
 	{
@@ -615,7 +615,7 @@ namespace primal::animation
 		std::vector<std::string> view_json{ views };
 		std::vector<std::string> accessor_json{ accessors };
 
-		out_json = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"PrimalEngine character-animation S3-T3.3\"}";
+		out_json = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"PrismStride character-animation S3-T3.3\"}";
 		out_json += ",\"scene\":0,\"scenes\":[{\"nodes\":[" + join(root_indices) + "]}]";
 		out_json += ",\"nodes\":[" + join(nodes) + "]";
 		out_json += ",\"skins\":[" + skin + "]";
@@ -997,4 +997,4 @@ namespace primal::animation
 		s += "}";
 		return s;
 	}
-} // namespace primal::animation
+} // namespace prism::animation

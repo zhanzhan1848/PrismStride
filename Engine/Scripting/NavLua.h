@@ -14,7 +14,7 @@ extern "C" {
 }
 #include "Navigation/NavigationRuntime.h"
 
-namespace primal::scripting {
+namespace prism::scripting {
 
 inline int lua_nav_move_to(lua_State* L)
 {
@@ -82,4 +82,4 @@ inline void register_nav_table(lua_State* L)
     lua_setglobal(L, "nav");
 }
 
-} // namespace primal::scripting
+} // namespace prism::scripting

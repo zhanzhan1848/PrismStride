@@ -1,7 +1,7 @@
 #pragma once
 #include "DawnSponzaTAA.h"
 #include <span>
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 // Native WGSL bake of the frozen equirect/cube, irradiance, full roughness mip
 // chain and BRDF LUT. Immutable after initialization; no CPU approximation.
 class EnvironmentIBL {

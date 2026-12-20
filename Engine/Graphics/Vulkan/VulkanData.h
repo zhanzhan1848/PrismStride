@@ -1,7 +1,7 @@
 #pragma once
 #include "VulkanCommonHeaders.h"
 
-namespace primal::graphics::vulkan::data
+namespace prism::graphics::vulkan::data
 {
 	// Vulkan :: Descriptor Pool Set SetLayout / Pipeline layout / Renderpass / framebuffer 等都放在这里
 

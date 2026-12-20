@@ -17,7 +17,7 @@
 #include "Graphics/RenderGraph/RenderGraphBuilder.h"
 #include "Graphics/RenderGraph/RenderGraphResource.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 using namespace rhi;
 using namespace rendergraph;
@@ -379,4 +379,4 @@ bool NeuralFrameGenModule::ProcessPair(u32 slot, u32 w, u32 h) {
     return true;
 }
 
-}  // namespace primal::graphics
+}  // namespace prism::graphics

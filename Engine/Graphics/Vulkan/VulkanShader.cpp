@@ -4,7 +4,7 @@
 #include <filesystem>
 #include "VulkanCore.h"
 
-namespace primal::graphics::vulkan::shaders
+namespace prism::graphics::vulkan::shaders
 {
 	namespace
 	{

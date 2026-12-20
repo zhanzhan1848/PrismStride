@@ -1,6 +1,6 @@
 // Opt-in Vulkan proof. Does not bind auxiliary radiance to production lookup.
 static bool RunSCBoundaryIndexTest(RHIDeviceBase* device) {
-    using Index=primal::graphics::lumen::BoundaryPointIndex;
+    using Index=prism::graphics::lumen::BoundaryPointIndex;
     std::vector<Index::Group> groups{{0,7,{}},{1,7,{}},{0,8,{}},{0,9,{}}};
     uint32_t seed=123456789;
     auto random=[&](){seed^=seed<<13;seed^=seed>>17;seed^=seed<<5;return float(seed&65535)/32768.f-1.f;};

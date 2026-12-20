@@ -7,7 +7,7 @@
 #include <cstring>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::neural {
+namespace prism::graphics::neural {
 
 using namespace rhi;
 
@@ -68,4 +68,4 @@ void NeuralRuntime::Shutdown() {
     total_float_count_ = 0;
 }
 
-}  // namespace primal::graphics::neural
+}  // namespace prism::graphics::neural

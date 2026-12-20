@@ -1,10 +1,10 @@
 #pragma once
 #include "DawnSponzaIBL.h"
 #include "DawnSponzaGBufferFormats.h"
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 class EnvironmentColor {
 public:
- struct Params{primal::math::m4x4 inverseVP;float camera[4]{};};static_assert(sizeof(Params)==80);
+ struct Params{prism::math::m4x4 inverseVP;float camera[4]{};};static_assert(sizeof(Params)==80);
  EnvironmentColor()=default;EnvironmentColor(const EnvironmentColor&)=delete;EnvironmentColor& operator=(const EnvironmentColor&)=delete;~EnvironmentColor(){Shutdown();}
  static std::string Source(){std::ifstream f("Engine/Graphics/Dawn/shaders/MeasuredEnvironmentColor.wgsl");return {(std::istreambuf_iterator<char>(f)),{}};}
  bool Initialize(DawnDevice& device,u32 width,u32 height,std::array<ResourceHandle,6> inputs){
@@ -17,7 +17,7 @@ public:
   }ready_=true;return true;
  }
  bool Record(DawnCommandBuffer& cmd,u32 frame,const Params& p,const TemporalAA::Raster& raster){
-  if(!ready_||frame!=nextFrame_||raster.frame!=frame||!raster.uploaded||raster.width!=width_||raster.height!=height_||raster.depth!=inputs_[0])return false;for(u32 c=0;c<4;++c)for(u32 r=0;r<4;++r)if(!std::isfinite(primal::math::elem(p.inverseVP,c,r)))return false;for(float v:p.camera)if(!std::isfinite(v))return false;
+  if(!ready_||frame!=nextFrame_||raster.frame!=frame||!raster.uploaded||raster.width!=width_||raster.height!=height_||raster.depth!=inputs_[0])return false;for(u32 c=0;c<4;++c)for(u32 r=0;r<4;++r)if(!std::isfinite(prism::math::elem(p.inverseVP,c,r)))return false;for(float v:p.camera)if(!std::isfinite(v))return false;
   const u32 slot=frame%3;if(!device_->UpdateBufferData(params_[slot],&p,sizeof(p)))return false;cmd.MemoryBarrier(PipelineStage::AllCommands,PipelineStage::ComputeShader,AccessFlag::MemoryWrite,AccessFlag::ShaderRead);cmd.BindComputePipeline(pipeline_);cmd.BindDescriptorSets(PipelineBindPoint::Compute,pipelineLayout_,0,1,&sets_[slot],0,nullptr);cmd.Dispatch((width_+7)/8,(height_+7)/8,1);cmd.MemoryBarrier(PipelineStage::ComputeShader,PipelineStage::AllCommands,AccessFlag::ShaderWrite,AccessFlag::MemoryRead);last_=p;++nextFrame_;return true;
  }
  ResourceHandle Output()const{return ready_?output_:handles::INVALID_RESOURCE;}

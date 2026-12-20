@@ -14,7 +14,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx {
+namespace prism::pfx {
 
 class volume_grid {
 public:
@@ -67,6 +67,6 @@ private:
     std::vector<f32> _data;   // 标量: n 项；向量: 3n 项（x,y,z 连续）
 };
 
-} // namespace primal::pfx
+} // namespace prism::pfx
 
 #endif // !DISABLE_PARTICLE_FX

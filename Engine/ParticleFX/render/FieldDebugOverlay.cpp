@@ -6,7 +6,7 @@
 
 #include <cmath>
 
-namespace primal::pfx::render {
+namespace prism::pfx::render {
 
 void append_box_wireframe(math::v3 center, math::v3 half, math::v4 color,
                           std::vector<debug_line>& out) {
@@ -56,6 +56,6 @@ void append_sphere_wireframe(math::v3 center, f32 radius, math::v4 color,
     }
 }
 
-} // namespace primal::pfx::render
+} // namespace prism::pfx::render
 
 #endif // !DISABLE_PARTICLE_FX

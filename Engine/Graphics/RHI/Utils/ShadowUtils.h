@@ -4,7 +4,7 @@
 #include "Graphics/RHI/Core/RHIMath.h"
 #include <vector>
 
-namespace primal::graphics::utils {
+namespace prism::graphics::utils {
 
 struct CascadeConfig {
     u32 cascadeCount{3};
@@ -67,4 +67,4 @@ void CreatePointShadowViews(
     utl::vector<RenderView>& outViews
 );
 
-} // namespace primal::graphics::utils
+} // namespace prism::graphics::utils

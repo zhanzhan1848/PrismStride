@@ -9,9 +9,9 @@
 #include <cmath>
 #include <iostream>
 
-using namespace primal::navigation;
-namespace math = primal::math;
-namespace ntest = primal::navigation::test;
+using namespace prism::navigation;
+namespace math = prism::math;
+namespace ntest = prism::navigation::test;
 
 namespace {
 

@@ -6,7 +6,7 @@
 // These stub implementations allow the Engine to compile without ImGui.
 // The actual UI should be provided by the Editor application.
 
-namespace primal::particles {
+namespace prism::particles {
 namespace preset_browser {
 
 namespace {
@@ -93,6 +93,6 @@ bool has_selection() {
 }
 
 } // namespace preset_browser
-} // namespace primal::particles
+} // namespace prism::particles
 
 #endif // !DISABLE_PARTICLE_SYSTEM

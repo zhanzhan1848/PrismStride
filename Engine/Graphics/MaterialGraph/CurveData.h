@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace primal::graphics::material_graph {
+namespace prism::graphics::material_graph {
 
 struct CurveControlPoint {
     f32 time{0.0f};
@@ -34,4 +34,4 @@ struct CurveData {
     }
 };
 
-} // namespace primal::graphics::material_graph
+} // namespace prism::graphics::material_graph

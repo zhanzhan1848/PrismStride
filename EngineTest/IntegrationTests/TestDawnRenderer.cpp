@@ -9,10 +9,10 @@
 #include <cassert>
 #include <cmath>
 
-namespace primal::test {
+namespace prism::test {
 
-using namespace primal::graphics::rhi;
-using namespace primal::graphics::rhi::handles;
+using namespace prism::graphics::rhi;
+using namespace prism::graphics::rhi::handles;
 
 // ============================================================
 // Helper
@@ -542,6 +542,6 @@ bool DawnRendererTest::TestMultiFrame() {
     return true;
 }
 
-} // namespace primal::test
+} // namespace prism::test
 
 #endif // ENABLE_WEBGPU

@@ -17,7 +17,7 @@
 #include <cstring>
 #include <string>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 namespace detail {
 
@@ -197,6 +197,6 @@ bool VulkanShader::Reload(const void* data, size_t size) {
     return Initialize();
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_VULKAN

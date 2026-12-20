@@ -12,7 +12,7 @@
 #include "MetalPreProcess.h"
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::metal::fx
+namespace prism::graphics::metal::fx
 {
     namespace
     {

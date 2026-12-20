@@ -4,11 +4,11 @@
 #include "../TileAdjacency.h"
 #include "../WFCTypes.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
-using primal::graphics::pcg::PCGAttr;
-using primal::graphics::pcg::PCGDataType;
-using primal::graphics::pcg::PCGPointSet;
+using prism::graphics::pcg::PCGAttr;
+using prism::graphics::pcg::PCGDataType;
+using prism::graphics::pcg::PCGPointSet;
 
 ParametricTileNode::ParametricTileNode() {
     outputs.resize(1);
@@ -41,4 +41,4 @@ void ParametricTileNode::BuildCatalogPointSet() {
     }
 }
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

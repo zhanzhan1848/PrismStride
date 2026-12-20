@@ -26,16 +26,16 @@ namespace
         }
     }
 
-    bool FormatStateValue(const primal::script::StateValue& v, std::string& out)
+    bool FormatStateValue(const prism::script::StateValue& v, std::string& out)
     {
-        using Tag = primal::script::StateValue::Tag;
+        using Tag = prism::script::StateValue::Tag;
         switch (v.tag)
         {
         case Tag::Bool:
-            out = primal::ui::FormatBindingBool(v.b);
+            out = prism::ui::FormatBindingBool(v.b);
             return true;
         case Tag::Number:
-            out = primal::ui::FormatBindingNumber(v.n);
+            out = prism::ui::FormatBindingNumber(v.n);
             return true;
         case Tag::String:
             out = v.s;
@@ -54,13 +54,13 @@ EDITOR_INTERFACE std::uint32_t ScriptStateTryGetPath(const char* dot_path,
     if (!dst || capacity == 0) return 0;
     dst[0] = '\0';
     if (!dot_path || !*dot_path) return 0;
-    if (!primal::script::state().is_initialized()) return 0;
+    if (!prism::script::state().is_initialized()) return 0;
 
     std::vector<std::string> segs;
     SplitDot(dot_path, segs);
     if (segs.empty()) return 0;
 
-    const primal::script::StateValue v = primal::script::state().get(segs);
+    const prism::script::StateValue v = prism::script::state().get(segs);
     std::string formatted;
     if (!FormatStateValue(v, formatted)) return 0;
 

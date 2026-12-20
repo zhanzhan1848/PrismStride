@@ -1,6 +1,6 @@
 #include "RHIEntityManager.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 RHIEntityID RHIEntityManager::CreateEntity() {
     u32 index;
@@ -86,4 +86,4 @@ void RHIEntityManager::EnsureCapacity(u32 index) {
     }
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

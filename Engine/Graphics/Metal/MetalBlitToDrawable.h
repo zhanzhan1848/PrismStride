@@ -32,7 +32,7 @@
 
 #include <unordered_map>
 
-namespace primal::graphics::metal
+namespace prism::graphics::metal
 {
     class MetalBlitToDrawable
     {
@@ -89,4 +89,4 @@ namespace primal::graphics::metal
         // Borrowed, not retained. Caller (metal::core) owns the device.
         MTL::Device*              device_{ nullptr };
     };
-} // namespace primal::graphics::metal
+} // namespace prism::graphics::metal

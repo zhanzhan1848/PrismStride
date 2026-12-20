@@ -1,7 +1,7 @@
 #include "DawnInterface.h"
 #include "Graphics/GraphicsPlatformInterface.h"
 
-namespace primal::graphics::dawn
+namespace prism::graphics::dawn
 {
     // Phase 0: Stub implementations for platform interface.
     // Full implementations will be provided in later phases as the

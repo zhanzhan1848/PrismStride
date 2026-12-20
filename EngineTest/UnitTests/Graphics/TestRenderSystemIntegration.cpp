@@ -18,8 +18,8 @@
 #include <unordered_map>
 #include <cstring>
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
 
 // Mock CommandBuffer for Integration Test
 class MockCommandBufferIntegration : public RHICommandBuffer {
@@ -386,7 +386,7 @@ public:
         RenderProxy proxy;
         
         // Fix: Assign a valid Entity ID to the mesh so it can be found by RenderSystem
-        primal::id::id_type meshId = primal::id::new_generation(2);
+        prism::id::id_type meshId = prism::id::new_generation(2);
         meshes[0].mesh->SetEntityId(meshId);
         proxy.meshId = meshId;
 
@@ -397,28 +397,28 @@ public:
         // It registers MaterialInstance.
         
         // Let's assume for now we use an arbitrary ID and register it.
-        primal::id::id_type matId = primal::id::new_generation(0); // Using simple generation
+        prism::id::id_type matId = prism::id::new_generation(0); // Using simple generation
         // Actually, let's use a dummy ID.
         matId = 12345;
         
         renderSystem.RegisterMaterialInstance(matId, meshes[0].materialInstance);
         proxy.materialId = matId;
         
-        proxy.transform = primal::graphics::rhi::math::MatrixIdentity();
+        proxy.transform = prism::graphics::rhi::math::MatrixIdentity();
         proxy.worldAABB.min = {-100, -100, -100};
         proxy.worldAABB.max = {100, 100, 100};
         // stale-test port: the render loop resolves proxies through the ECS
         // transform registry; a fabricated entity id fails the is_valid
         // assert in get_updated_components_flags. Create a real entity.
         {
-            static primal::transform::init_info tfInfo = []{
-                primal::transform::init_info t{};
+            static prism::transform::init_info tfInfo = []{
+                prism::transform::init_info t{};
                 t.rotation[3] = 1.0f;  // identity quaternion {x,y,z,w}
                 return t;
             }();
-            primal::game_entity::entity_info entInfo{};
+            prism::game_entity::entity_info entInfo{};
             entInfo.transform = &tfInfo;
-            static primal::game_entity::entity renderEntity = primal::game_entity::create(entInfo);
+            static prism::game_entity::entity renderEntity = prism::game_entity::create(entInfo);
             proxy.entityId = renderEntity.get_id();
         }
 
@@ -429,8 +429,8 @@ public:
         MockCommandBufferIntegration* cmdBuffer = device.mockCmdBuffer;
 
         RenderView view;
-        view.SetViewMatrix(primal::graphics::rhi::math::CreateLookAtMatrix({0, 0, 5}, {0, 0, 0}, {0, 1, 0}));
-        view.SetProjectionMatrix(primal::graphics::rhi::math::CreatePerspectiveMatrix(45.0f * primal::graphics::rhi::math::constants::DEG_TO_RAD, 800.0f/600.0f, 0.1f, 100.0f));
+        view.SetViewMatrix(prism::graphics::rhi::math::CreateLookAtMatrix({0, 0, 5}, {0, 0, 0}, {0, 1, 0}));
+        view.SetProjectionMatrix(prism::graphics::rhi::math::CreatePerspectiveMatrix(45.0f * prism::graphics::rhi::math::constants::DEG_TO_RAD, 800.0f/600.0f, 0.1f, 100.0f));
         // stale-test port: viewport/scissor are now rhi::ViewportDesc / rhi::Rect aggregates
         view.SetViewport({{0.0f, 0.0f}, {800.0f, 600.0f}, 0.0f, 1.0f});
         view.SetScissor({{0, 0}, {800, 600}});

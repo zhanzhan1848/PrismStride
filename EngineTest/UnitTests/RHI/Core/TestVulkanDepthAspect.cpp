@@ -29,7 +29,7 @@
 #include <iostream>
 #include <vector>
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN

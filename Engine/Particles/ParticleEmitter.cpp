@@ -7,7 +7,7 @@
 #include <algorithm>
 #include <unordered_map>
 
-namespace primal::particles {
+namespace prism::particles {
 
 // Per-particle curve state (stored separately from GPU data)
 struct particle_curve_state {
@@ -164,7 +164,7 @@ void particle_emitter::set_active(bool active) {
     _is_active = active;
 }
 
-void particle_emitter::set_texture(primal::graphics::rhi::ResourceHandle texture) {
+void particle_emitter::set_texture(prism::graphics::rhi::ResourceHandle texture) {
     _texture = texture;
 }
 
@@ -276,6 +276,6 @@ math::v3 particle_emitter::random_direction() {
     };
 }
 
-} // namespace primal::particles
+} // namespace prism::particles
 
 #endif // !DISABLE_PARTICLE_SYSTEM

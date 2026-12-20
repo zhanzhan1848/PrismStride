@@ -7,7 +7,7 @@
 #include <atomic>
 
 using namespace Engine::Test;
-using namespace primal::jobsystem;
+using namespace prism::jobsystem;
 
 namespace {
 

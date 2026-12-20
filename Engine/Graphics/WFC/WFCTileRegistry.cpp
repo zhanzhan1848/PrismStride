@@ -1,7 +1,7 @@
 #include "WFCTileRegistry.h"
 #include <cassert>
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 wfc_tile_id WFCTileRegistry::Register(const WFCTile& tile) {
     assert(tile.variant_count <= MaxVariantsPerTile &&
@@ -35,4 +35,4 @@ WFCTile& WFCTileRegistry::GetMutable(wfc_tile_id id) {
     return tiles_[static_cast<u32>(id)];
 }
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

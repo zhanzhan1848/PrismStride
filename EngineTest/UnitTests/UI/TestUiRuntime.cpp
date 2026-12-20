@@ -91,7 +91,7 @@ namespace
 
 int main(int argc, char** argv)
 {
-    using namespace primal::ui;
+    using namespace prism::ui;
 
     // ---- schema 过高拒绝 ----
     {

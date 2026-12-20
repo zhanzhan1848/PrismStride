@@ -4,7 +4,7 @@
 #include "Graphics/PCG/PCGTypes.h"
 #include <vector>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 // Output buffers from a Marching Cubes / SurfaceNets extraction.
 // All buffers are interleaved (xyz for positions/normals, uv for uvs).
@@ -44,4 +44,4 @@ MarchingCubesResult GenerateSurfaceNetsCPU(
     u32 resolution,
     f32 iso_value = 0.0f);
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

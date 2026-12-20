@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace primal::fluid {
+namespace prism::fluid {
 
 // Broad open-water patch sampled in metres. The default 24 m by 18 m footprint
 // uses a 0.28 m grid, which stays inexpensive in both native and WebAssembly builds.
@@ -80,4 +80,4 @@ private:
     bool configured_{};
 };
 
-} // namespace primal::fluid
+} // namespace prism::fluid

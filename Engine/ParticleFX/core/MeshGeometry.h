@@ -17,7 +17,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx {
+namespace prism::pfx {
 
 struct mesh_geometry {
     std::vector<math::v3> positions;
@@ -60,6 +60,6 @@ struct mesh_geometry {
     void bake_interior_points(u32 candidates, u32 cap);
 };
 
-} // namespace primal::pfx
+} // namespace prism::pfx
 
 #endif // !DISABLE_PARTICLE_FX

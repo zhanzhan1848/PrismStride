@@ -32,14 +32,14 @@
 
 #include "../../Core/RHISwapChain.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class D3D12Device;
 
 namespace d3d12 {
 
 class D3D12SwapChain : public RHISwapChain {
-    friend class primal::graphics::rhi::D3D12Device;
+    friend class prism::graphics::rhi::D3D12Device;
 public:
     D3D12SwapChain(D3D12Device& device, const SwapChainDesc& desc);
     virtual ~D3D12SwapChain();
@@ -73,7 +73,7 @@ private:
     bool warnedSemaphoreIgnored_ = false;
 };
 
-} // namespace primal::graphics::rhi::d3d12
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi
 
 #endif // defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12

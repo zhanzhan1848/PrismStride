@@ -12,7 +12,7 @@
 // 符号引用强制拉入注册 TU。调用幂等（注册覆盖同指针）。
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 /// 强制拉入 VulkanCaptureBridge.cpp（RHICaptureBridge 纹理解析特化注册）。
 void EnsureVulkanCaptureBridgeLinked();
@@ -22,6 +22,6 @@ namespace pass_timestamp {
 void EnsureVulkanPassTimestampEntryLinked();
 } // namespace pass_timestamp
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // defined(ENABLE_VULKAN) && ENABLE_VULKAN

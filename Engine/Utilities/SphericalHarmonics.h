@@ -13,7 +13,7 @@
 #include "Math.h"
 #include "MathTypes.h"
 
-namespace primal::math::sh
+namespace prism::math::sh
 {
     // =================================================================================================
     // Constants & Helper Macros

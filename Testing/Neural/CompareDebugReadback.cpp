@@ -46,9 +46,9 @@ int main(int argc, char** argv) {
         std::cerr << "Usage: CompareDebugReadback <v1.pnn> <dump.raw> <width> <height>\n";
         return 2;
     }
-    primal::neural::NeuralNetwork model;
+    prism::neural::NeuralNetwork model;
     std::string error;
-    if (!primal::neural::LoadPnnFile(argv[1], model, &error) || model.output_dim != 3) {
+    if (!prism::neural::LoadPnnFile(argv[1], model, &error) || model.output_dim != 3) {
         std::cerr << "Expected a trained RGB model: " << error << '\n';
         return 2;
     }
@@ -70,7 +70,7 @@ int main(int argc, char** argv) {
             std::array<float, 3> expected{};
             const bool modelHalf = x < width / 2;
             if (modelHalf) {
-                if (!primal::neural::ReferenceForward(model, uv.data(), expected.data(), scratch)) return 1;
+                if (!prism::neural::ReferenceForward(model, uv.data(), expected.data(), scratch)) return 1;
             } else {
                 expected = GroundTruth(uv[0], uv[1]);
             }

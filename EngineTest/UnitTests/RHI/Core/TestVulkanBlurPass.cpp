@@ -44,8 +44,8 @@
 #include <iostream>
 #include <vector>
 
-using namespace primal::graphics::rhi;
-using namespace primal::math;
+using namespace prism::graphics::rhi;
+using namespace prism::math;
 using namespace Engine::Test;
 namespace et = EngineTest;
 
@@ -264,7 +264,7 @@ TestResult TestBlurPass_DispatchAndCompare() {
     TEST_ASSERT(fx.Init(), "Vulkan device init");
 
     // ----- 1. Shader -----
-    using primal::graphics::utils::ShaderRegistry;
+    using prism::graphics::utils::ShaderRegistry;
     const auto path = ShaderRegistry::ResolveShaderPath(
         ShaderRegistry::GetShaderPath(RHIPlatform::Vulkan, "BlurPass"));
     auto cs = ReadSPV(path.c_str());

@@ -7,12 +7,12 @@
 #include <cmath>
 #include <cstdio>
 
-using primal::graphics::rhi::RHIMeshAsset;
-using primal::tests::dawn_sponza::DawnPlayCloth;
+using prism::graphics::rhi::RHIMeshAsset;
+using prism::tests::dawn_sponza::DawnPlayCloth;
 
 namespace {
 constexpr u32 columns = 27, rows = 29;
-namespace sim = primal::simulation;
+namespace sim = prism::simulation;
 constexpr float dt = 1.f / 60;
 
 // Both engine vertex-element layouts. Use the same height, spacing, fold

@@ -10,7 +10,7 @@
 
 #include <iostream>
 
-namespace primal::test::kenney {
+namespace prism::test::kenney {
 
 namespace {
 
@@ -67,7 +67,7 @@ u32 KenneyDungeonStyle::AppendTiles(
                 break;
             }
             const auto geo_id = catalog_.Get(slot_idx).geometry_content_id;
-            if (!primal::content::get_rhi_mesh_asset(geo_id, meshes_[i])) {
+            if (!prism::content::get_rhi_mesh_asset(geo_id, meshes_[i])) {
                 std::cerr << "[KenneyDungeonStyle] get_rhi_mesh_asset failed for '"
                           << kSpecs[i].name << "' (geo_id=" << geo_id << ")" << std::endl;
                 all_loaded = false;
@@ -93,13 +93,13 @@ u32 KenneyDungeonStyle::AppendTiles(
         t.name          = kSpecs[i].name;
         t.category      = graphics::wfc::WFCCategory::Dungeon;
         t.variant_count = kSpecs[i].variant_count;
-        t.bounds_extents = primal::math::v3{0.5f, 0.5f, 0.5f};
+        t.bounds_extents = prism::math::v3{0.5f, 0.5f, 0.5f};
 
         const s32 slot_idx = catalog_.FindSlotByName(kSpecs[i].name);
         if (slot_idx >= 0) {
             const u32 render_slot = catalog_.Get(slot_idx).render_slot;
             for (u32 v = 0; v < graphics::wfc::WFCTile::MaxVariants; ++v) {
-                t.mesh_handles[v] = primal::geometry::geometry_id{render_slot};
+                t.mesh_handles[v] = prism::geometry::geometry_id{render_slot};
             }
         }
         registry.Register(t);
@@ -119,4 +119,4 @@ u32 KenneyDungeonStyle::AppendTiles(
     return added;
 }
 
-} // namespace primal::test::kenney
+} // namespace prism::test::kenney

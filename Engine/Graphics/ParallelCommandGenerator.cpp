@@ -1,7 +1,7 @@
 #include "ParallelCommandGenerator.h"
 #include <algorithm>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 ParallelCommandGenerator* ParallelCommandGenerator::s_instance = nullptr;
 
@@ -258,4 +258,4 @@ void ParallelCommandGenerator::GenerateCommands(
     }
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

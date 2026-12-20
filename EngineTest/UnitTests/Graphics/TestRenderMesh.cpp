@@ -15,8 +15,8 @@
 #include <cstring>
 #include <iostream>
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 // Mock Classes
@@ -209,7 +209,7 @@ TestResult TestRenderMeshCreation() {
     std::vector<Vertex> vertices = {{0,0,0}, {1,1,1}, {2,2,2}};
     
     // Create Mesh
-    primal::id::id_type testEntityId = 1001;
+    prism::id::id_type testEntityId = 1001;
     bool result = mesh.Create(&device, testEntityId, vertices.data(), vertices.size(), sizeof(Vertex));
     
     TEST_ASSERT(result, "RenderMesh creation should succeed");
@@ -297,8 +297,8 @@ TestResult TestRenderMeshRegistry() {
     struct Vertex { float x, y, z; };
     std::vector<Vertex> vertices = {{0,0,0}, {1,1,1}, {2,2,2}};
     
-    primal::id::id_type id1 = 1001;
-    primal::id::id_type id2 = 1002;
+    prism::id::id_type id1 = 1001;
+    prism::id::id_type id2 = 1002;
     
     // Before creation, should be nullptr
     TEST_ASSERT(RenderMesh::GetByEntityId(id1) == nullptr, "Should be nullptr before creation");
@@ -325,7 +325,7 @@ TestResult TestRenderMeshRegistry() {
     // We can't easily test this side effect inside this function without a nested scope
     {
         RenderMesh mesh3;
-        primal::id::id_type id3 = 1003;
+        prism::id::id_type id3 = 1003;
         mesh3.Create(&device, id3, vertices.data(), vertices.size(), sizeof(Vertex));
         TEST_ASSERT(RenderMesh::GetByEntityId(id3) == &mesh3, "Should find mesh3");
     } // mesh3 destructor called here

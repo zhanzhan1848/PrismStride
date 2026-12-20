@@ -9,18 +9,18 @@
 #include <iostream>
 
 using namespace Engine::Test;
-using namespace primal::cluster;
-using namespace primal::game_entity;
-using namespace primal::graphics::nanite;
-using namespace primal::id;
+using namespace prism::cluster;
+using namespace prism::game_entity;
+using namespace prism::graphics::nanite;
+using namespace prism::id;
 using Engine::Test::TestResult;
 using Engine::Test::TestSuite;
 using Engine::Test::TestCase;
 using Engine::Test::TestStats;
 
-entity create_one_game_entity(primal::math::v3 position = {0, 0, 0}, primal::math::v3 rotation = {0, 0, 0})
+entity create_one_game_entity(prism::math::v3 position = {0, 0, 0}, prism::math::v3 rotation = {0, 0, 0})
 {
-    primal::transform::init_info transform_info{};
+    prism::transform::init_info transform_info{};
 
     simd_quatf quat_y = simd_quaternion(rotation.y, simd_make_float3(0, 1, 0)); // yaw
     simd_quatf quat_x = simd_quaternion(rotation.x, simd_make_float3(1, 0, 0)); // pitch
@@ -28,26 +28,26 @@ entity create_one_game_entity(primal::math::v3 position = {0, 0, 0}, primal::mat
     // roll
     simd_quatf quat = simd_mul(quat_z, simd_mul(quat_x, quat_y));
 
-    primal::math::v4 rot_quat{
+    prism::math::v4 rot_quat{
         quat.vector.x,
         quat.vector.y,
         quat.vector.z,
     };
 
-    primal::script::init_info script_info{};
+    prism::script::init_info script_info{};
 
-    primal::game_entity::entity_info entity_info{};
+    prism::game_entity::entity_info entity_info{};
     entity_info.transform = &transform_info;
     entity_info.script = &script_info;
 
-    primal::game_entity::entity ntt{ primal::game_entity::create(entity_info) };
+    prism::game_entity::entity ntt{ prism::game_entity::create(entity_info) };
     assert(ntt.is_valid());
     return ntt;
 }
 
-void remove_game_entity(primal::game_entity::entity_id id)
+void remove_game_entity(prism::game_entity::entity_id id)
 {
-    primal::game_entity::remove(id);
+    prism::game_entity::remove(id);
 }
 
 TestResult TestEntityDestroyDoesNotImmediatelyFreeResources() {
@@ -73,7 +73,7 @@ TestResult TestEntityDestroyDoesNotImmediatelyFreeResources() {
     TEST_ASSERT_EQ(resource, resourceAfterCreate, "Should reuse existing resource");
     TEST_ASSERT_EQ(2u, resource->ref_count.load(), "Ref count should be 2 after component create");
 
-    primal::cluster::remove(c1);
+    prism::cluster::remove(c1);
     TEST_ASSERT_EQ(1u, resource->ref_count.load(), 
         "Ref count should be 1 after component remove (resource still alive)");
 
@@ -103,8 +103,8 @@ TestResult TestMultipleEntitiesShareOneResource() {
     TEST_ASSERT_NOT_NULL(sharedResource, "Shared resource should be created");
     TEST_ASSERT_EQ(1u, sharedResource->ref_count.load(), "Initial ref count should be 1");
 
-    primal::utl::vector<entity> entities;
-    primal::utl::vector<component> components;
+    prism::utl::vector<entity> entities;
+    prism::utl::vector<component> components;
 
     for (u32 i = 0; i < num_entities; ++i) {
         entity e = create_one_game_entity();
@@ -125,7 +125,7 @@ TestResult TestMultipleEntitiesShareOneResource() {
 
     for (u32 i = 0; i < num_entities / 2; ++i)
  {
-        primal::cluster::remove(components[i]);
+        prism::cluster::remove(components[i]);
     }
 
     TEST_ASSERT_EQ(1u + num_entities - (num_entities / 2), sharedResource->ref_count.load(),
@@ -133,7 +133,7 @@ TestResult TestMultipleEntitiesShareOneResource() {
 
     for (u32 i = num_entities / 2; i < num_entities; ++i)
  {
-        primal::cluster::remove(components[i]);
+        prism::cluster::remove(components[i]);
     }
 
     TEST_ASSERT_EQ(1u, sharedResource->ref_count.load(),
@@ -194,7 +194,7 @@ TestResult TestComponentGeometryBindingUpdate() {
     TEST_ASSERT_EQ(geometry_id_2, cache->geometry_content_id, 
         "Cache should reflect new geometry ID");
 
-    primal::cluster::remove(c);
+    prism::cluster::remove(c);
     TEST_ASSERT_EQ(1u, resource2->ref_count.load(), 
         "Resource 2 ref count should be 1 after component removal");
 
@@ -219,7 +219,7 @@ TestResult TestInvalidComponentOperations() {
     const component_cache* cache = get(invalid_c);
     TEST_ASSERT_EQ(cache, nullptr, "Invalid component should return null cache");
 
-    primal::cluster::remove(invalid_c);
+    prism::cluster::remove(invalid_c);
 
     manager.Shutdown();
 
@@ -264,7 +264,7 @@ TestResult TestLODPolicyUpdate() {
     TEST_ASSERT_EQ(-00.5f, cache->lod_bias, "LOD bias should handle negative values");
     TEST_ASSERT_EQ(0, cache->forced_lod, "Forced LOD should handle 0");
 
-    primal::cluster::remove(c);
+    prism::cluster::remove(c);
     manager.ReleaseGeometryRef(test_geometry_id);
     remove_game_entity(e.get_id());
     manager.Shutdown();
@@ -308,7 +308,7 @@ TestResult TestVisibilityFlagsUpdate() {
     cache = get(c);
     TEST_ASSERT_EQ(0xABCDEF12, cache->visibility_flags, "Visibility flags should handle arbitrary values");
 
-    primal::cluster::remove(c);
+    prism::cluster::remove(c);
     manager.ReleaseGeometryRef(test_geometry_id);
     remove_game_entity(e.get_id());
     manager.Shutdown();
@@ -323,8 +323,8 @@ TestResult TestBatchUpdate() {
     constexpr u32 num_components = 10;
     constexpr id_type base_geometry_id = 900;
 
-    primal::utl::vector<entity> entities;
-    primal::utl::vector<component> components;
+    prism::utl::vector<entity> entities;
+    prism::utl::vector<component> components;
 
     for (u32 i = 0; i < num_components; ++i) {
         entity e = create_one_game_entity();
@@ -362,7 +362,7 @@ TestResult TestBatchUpdate() {
 
     for (u32 i = 0; i < num_components; ++i)
     {
-        primal::cluster::remove(components[i]);
+        prism::cluster::remove(components[i]);
         manager.ReleaseGeometryRef(base_geometry_id + i);
         remove_game_entity(entities[i].get_id());
     }
@@ -411,7 +411,7 @@ TestResult TestGetReturnsCorrectCacheData() {
     cache = get(c);
     TEST_ASSERT_EQ(0x87654321u, cache->visibility_flags, "Cache should reflect visibility flags update");
 
-    primal::cluster::remove(c);
+    prism::cluster::remove(c);
     cache = get(c);
     TEST_ASSERT(cache == nullptr, "get() should return nullptr after component removal");
     
@@ -445,7 +445,7 @@ TestResult TestResourceDestructionWhenRefCountReachesZero() {
     TEST_ASSERT_EQ(resource, resourceAfterCreate, "Should reuse existing resource");
     TEST_ASSERT_EQ(2u, resource->ref_count.load(), "Ref count should be 2 after component create");
 
-    primal::cluster::remove(c);
+    prism::cluster::remove(c);
     TEST_ASSERT_EQ(1u, resource->ref_count.load(), 
         "Ref count should be 1 after component remove (resource still alive)");
 
@@ -487,7 +487,7 @@ TestResult TestDuplicateCreateOperations() {
     TEST_ASSERT_NOT_NULL(resource, "Resource should exist");
     TEST_ASSERT_EQ(1u, resource->ref_count.load(), "Ref count should remain 1 (component creation doesn't increase ref count)");
 
-    primal::cluster::remove(c1);
+    prism::cluster::remove(c1);
     manager.ReleaseGeometryRef(geometry_id);
     remove_game_entity(e.get_id());
     manager.Shutdown();
@@ -514,10 +514,10 @@ TestResult TestDuplicateRemoveOperations() {
     TEST_ASSERT(c != invalid_id, "Component should be created");
     TEST_ASSERT_EQ(2u, resource->ref_count.load(), "Ref count should be 2");
 
-    primal::cluster::remove(c);
+    prism::cluster::remove(c);
     TEST_ASSERT_EQ(1u, resource->ref_count.load(), "Ref count should be 1 after first remove");
 
-    primal::cluster::remove(c);
+    prism::cluster::remove(c);
     TEST_ASSERT_EQ(1u, resource->ref_count.load(), "Duplicate remove should not affect ref count");
 
     manager.ReleaseGeometryRef(geometry_id);
@@ -567,8 +567,8 @@ TestResult TestPerformanceLargeScaleCreate() {
 
     auto start = std::chrono::high_resolution_clock::now();
 
-    primal::utl::vector<entity> entities;
-    primal::utl::vector<component> components;
+    prism::utl::vector<entity> entities;
+    prism::utl::vector<component> components;
 
     for (u32 i = 0; i < num_entities; ++i) {
         entity e = create_one_game_entity();
@@ -593,7 +593,7 @@ TestResult TestPerformanceLargeScaleCreate() {
     TEST_ASSERT_EQ(1u + num_entities, resource->ref_count.load(), "All components should reference resource");
 
     for (u32 i = 0; i < num_entities; ++i)    {
-        primal::cluster::remove(components[i]);
+        prism::cluster::remove(components[i]);
         remove_game_entity(entities[i].get_id());
     }
 
@@ -613,8 +613,8 @@ TestResult TestPerformanceLargeScaleRemove() {
     auto* resource = manager.GetOrCreateResource(shared_geometry_id);
     TEST_ASSERT_NOT_NULL(resource, "Resource should be created");
 
-    primal::utl::vector<entity> entities;
-    primal::utl::vector<component> components;
+    prism::utl::vector<entity> entities;
+    prism::utl::vector<component> components;
 
     for (u32 i = 0; i < num_entities; ++i)    {
         entity e = create_one_game_entity();
@@ -629,7 +629,7 @@ TestResult TestPerformanceLargeScaleRemove() {
 
     for (u32 i = 0; i < num_entities; ++i)
     {
-        primal::cluster::remove(components[i]);
+        prism::cluster::remove(components[i]);
     }
 
     auto end = std::chrono::high_resolution_clock::now();
@@ -684,7 +684,7 @@ TestResult TestPerformanceGeometryBindingSwitch() {
     TEST_ASSERT(duration.count() < 50, "1000 geometry switches should take < 50ms");
     std::cout << "    [PERF] 1000 geometry switches took " << duration.count() << "ms" << std::endl;
 
-    primal::cluster::remove(c);
+    prism::cluster::remove(c);
     manager.ReleaseGeometryRef(geometry_id_1);
     manager.ReleaseGeometryRef(geometry_id_2);
     remove_game_entity(e.get_id());

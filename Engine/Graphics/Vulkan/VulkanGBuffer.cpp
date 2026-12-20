@@ -18,7 +18,7 @@
 #include <array>
 #include <random>
 
-namespace primal::graphics::vulkan
+namespace prism::graphics::vulkan
 {
 	namespace
 	{

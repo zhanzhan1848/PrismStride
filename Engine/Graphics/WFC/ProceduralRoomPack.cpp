@@ -4,7 +4,7 @@
 #include "../../Content/ProceduralMesh.h"
 #include <cassert>
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 namespace {
 
@@ -208,4 +208,4 @@ void ProceduralRoomPack::GenerateTileMesh(u32 tile_index, graphics::rhi::RHIMesh
     assert(ii == idx_count);
 }
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

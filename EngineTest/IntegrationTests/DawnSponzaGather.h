@@ -1,13 +1,13 @@
 #pragma once
 #include "DawnSponzaHalf.h"
 #include "DawnSponzaProbeUpdate.h"
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 // Native mode-7 consumer. All input buffers are borrowed and frame-qualified;
 // this owner only owns its pipeline, per-frame descriptors/UBOs and two outputs.
 class ScreenGather {
 public:
     struct Params {
-        primal::math::m4x4 inverseVP;
+        prism::math::m4x4 inverseVP;
         float camera[4]{},originSpacing[4]{};
         u32 counts[4]{};
         float jitterPolicy[4]{0,0,1,1};

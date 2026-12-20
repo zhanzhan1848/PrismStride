@@ -3,7 +3,7 @@
 #include "CommonHeaders.h"
 #include "Utilities/MathTypes.h"
 
-namespace primal::geometry {
+namespace prism::geometry {
 
 // --- Inline math helpers for geometry algorithms ---
 // These are needed because the RHI math namespace is not always available
@@ -49,4 +49,4 @@ struct GeometryHandle {
     bool operator!=(const GeometryHandle& other) const { return id != other.id; }
 };
 
-} // namespace primal::geometry
+} // namespace prism::geometry

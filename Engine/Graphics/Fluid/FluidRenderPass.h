@@ -9,10 +9,10 @@
 #include <span>
 #include <vector>
 
-namespace primal::graphics::rhi { class RHIDeviceBase; }
-namespace primal::graphics::rendergraph { class RenderGraph; }
+namespace prism::graphics::rhi { class RHIDeviceBase; }
+namespace prism::graphics::rendergraph { class RenderGraph; }
 
-namespace primal::graphics::fluid {
+namespace prism::graphics::fluid {
 
 struct FluidInputs {
     // Optional caller-owned float4 SSBO. When omitted, SetParticles supplies the
@@ -112,4 +112,4 @@ private:
         rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE};
 };
 
-} // namespace primal::graphics::fluid
+} // namespace prism::graphics::fluid

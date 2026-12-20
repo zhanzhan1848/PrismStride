@@ -3,7 +3,7 @@
 #include "VulkanResources.h"
 #include "VulkanCore.h"
 
-namespace primal::graphics::vulkan
+namespace prism::graphics::vulkan
 {
 namespace
 {

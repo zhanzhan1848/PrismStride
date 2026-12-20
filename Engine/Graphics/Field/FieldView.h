@@ -4,11 +4,11 @@
 #include "Graphics/Field/FieldDescriptor.h"
 
 // Forward declarations — consumers include their own headers
-namespace primal::graphics::volume { struct VolumeParams; }
-namespace primal::graphics::lumen { struct DDGIVolumeData; }
-namespace primal::graphics::lumen { struct ScreenProbeGlobalData; }
+namespace prism::graphics::volume { struct VolumeParams; }
+namespace prism::graphics::lumen { struct DDGIVolumeData; }
+namespace prism::graphics::lumen { struct ScreenProbeGlobalData; }
 
-namespace primal::graphics::field {
+namespace prism::graphics::field {
 
 struct FieldView {
     // ---- VolumeParams (VolumeTypes.h) ----
@@ -34,4 +34,4 @@ struct FieldView {
         lumen::ScreenProbeGlobalData& out);
 };
 
-} // namespace primal::graphics::field
+} // namespace prism::graphics::field

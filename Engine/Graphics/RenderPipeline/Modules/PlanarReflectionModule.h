@@ -5,7 +5,7 @@
 
 #include <memory>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 class RenderSceneSnapshot;
 namespace nanite { class GPUDrivenDrawPipeline; }
@@ -90,4 +90,4 @@ private:
     rhi::SamplerHandle composite_sampler_{rhi::handles::INVALID_SAMPLER};
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

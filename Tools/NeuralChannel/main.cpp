@@ -14,9 +14,9 @@ int Predict(const char* modelPath, const char* inputPath) {
         std::cerr << "Cannot open model or channel points\n";
         return 2;
     }
-    const std::vector<primal::neural::u8> bytes{
+    const std::vector<prism::neural::u8> bytes{
         std::istreambuf_iterator<char>(model), std::istreambuf_iterator<char>()};
-    const auto status = primal::neural::channel::PredictField(input, bytes, std::cout);
+    const auto status = prism::neural::channel::PredictField(input, bytes, std::cout);
     if (!status) {
         std::cerr << status.reason << '\n';
         return 1;
@@ -40,8 +40,8 @@ int main(int argc, char** argv) {
         std::cerr << "Cannot open reference field\n";
         return 2;
     }
-    primal::neural::channel::ReferenceMetrics metrics;
-    const auto status = primal::neural::channel::CheckReferenceField(field, metrics);
+    prism::neural::channel::ReferenceMetrics metrics;
+    const auto status = prism::neural::channel::CheckReferenceField(field, metrics);
     if (!status) {
         std::cerr << status.reason << '\n';
         return 1;

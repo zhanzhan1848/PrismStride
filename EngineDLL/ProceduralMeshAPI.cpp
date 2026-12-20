@@ -1,6 +1,6 @@
 // ProceduralMeshAPI.cpp - procedural mesh creation C ABI for UI layer.
 //
-// Phase 5.1: Bridges primal::content::create_*_mesh inline generators to C ABI,
+// Phase 5.1: Bridges prism::content::create_*_mesh inline generators to C ABI,
 // letting the UI create procedural geometry (sphere/cylinder/cone/box/torus/etc.)
 // and register them with the content system to obtain geometry_content_id.
 //
@@ -23,7 +23,7 @@
 #include "Content/ProceduralMesh.h"
 #include "Content/ContentToEngine.h"
 
-using namespace primal;
+using namespace prism;
 
 namespace {
 
@@ -101,8 +101,8 @@ EDITOR_INTERFACE u64 ProceduralMeshCreate(u32 mesh_type, const f32* params, u32 
 
 EDITOR_INTERFACE void ProceduralMeshDestroy(u64 content_id) {
     if (content_id == 0) return;
-    primal::content::destroy_resource(static_cast<id::id_type>(content_id),
-                                       primal::content::asset_type::mesh);
+    prism::content::destroy_resource(static_cast<id::id_type>(content_id),
+                                       prism::content::asset_type::mesh);
 }
 
 // Player scene caches own both imported and procedural mesh IDs. Slot zero is
@@ -110,7 +110,7 @@ EDITOR_INTERFACE void ProceduralMeshDestroy(u64 content_id) {
 EDITOR_INTERFACE void PlayerReleaseMeshAsset(u64 content_id) {
     const auto geometry = static_cast<id::id_type>(content_id);
     if (id::is_valid(geometry))
-        primal::content::destroy_resource(geometry, primal::content::asset_type::mesh);
+        prism::content::destroy_resource(geometry, prism::content::asset_type::mesh);
 }
 
 // Release all engine-side content-system resources (meshes, shaders, textures).
@@ -120,7 +120,7 @@ EDITOR_INTERFACE void PlayerReleaseMeshAsset(u64 content_id) {
 // PipelineRegisterMeshEntity path are not released by ShutdownEngine alone.
 // Idempotent.
 EDITOR_INTERFACE void ShutdownContentSystem() {
-    primal::content::shutdown();
+    prism::content::shutdown();
 }
 
 } // extern "C"

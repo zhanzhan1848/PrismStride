@@ -9,7 +9,7 @@
 #include "Utilities/Vector.h"
 #include <string>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 struct SceneDataMeshInfo {
     std::string name;
@@ -30,13 +30,13 @@ struct SceneDataMeshInfo {
     bool texturesLoaded{false};
 
     // Meshlet/Debug support - content system entity ID
-    primal::id::id_type meshEntityId{primal::id::invalid_id};
+    prism::id::id_type meshEntityId{prism::id::invalid_id};
     // True only when this scene adapter registered meshEntityId in the content
     // system and owns the corresponding geometry hierarchy slot.
     bool ownsMeshContentResource{false};
 
     // 🔥 NEW: GPU Material Registry MaterialID (for GPU-driven rendering)
-    primal::id::id_type gpuMaterialId{primal::id::invalid_id};
+    prism::id::id_type gpuMaterialId{prism::id::invalid_id};
 };
 
 // Phase 4: Resource import result — content IDs only, no GPU objects
@@ -114,4 +114,4 @@ private:
         rhi::RHIDeviceBase* device, const void* data, u32 size, bool& cardBakeError, bool baseLodOnly);
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

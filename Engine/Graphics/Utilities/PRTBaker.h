@@ -2,10 +2,10 @@
 #include "CommonHeaders.h"
 #include "Utilities/SphericalHarmonics.h"
 
-namespace primal::graphics::utl
+namespace prism::graphics::utl
 {
-    // 同 BVH.hpp:命名空间打开会遮蔽 primal::utl,显式引入 vector 使遮蔽无害化。
-    using primal::utl::vector;
+    // 同 BVH.hpp:命名空间打开会遮蔽 prism::utl,显式引入 vector 使遮蔽无害化。
+    using prism::utl::vector;
 
     struct PRTBakingDesc
     {
@@ -22,6 +22,6 @@ namespace primal::graphics::utl
     public:
         // Bake shadowed transfer (AO-like, projected to SH)
         // Output: vector of SH9 coefficients (one per vertex)
-        static bool BakeShadowedTransfer(const PRTBakingDesc& desc, primal::utl::vector<math::sh::SH9>& out_coeffs);
+        static bool BakeShadowedTransfer(const PRTBakingDesc& desc, prism::utl::vector<math::sh::SH9>& out_coeffs);
     };
 }

@@ -23,7 +23,7 @@
 #include <limits>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 using namespace rhi;
 using namespace rendergraph;
@@ -3152,4 +3152,4 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
     return output;
 }
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

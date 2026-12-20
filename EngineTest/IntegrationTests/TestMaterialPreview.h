@@ -6,23 +6,23 @@
 #include "Engine/Platform/Platform.h"
 #include "Engine/Graphics/RHI/Systems/RenderSystem.h"
 
-class MaterialPreviewTestCase : public primal::test::RenderTestCase {
+class MaterialPreviewTestCase : public prism::test::RenderTestCase {
 public:
     bool Initialize() override;
     void Run() override;
     void Shutdown() override;
 
 private:
-    std::unique_ptr<primal::graphics::rhi::RHIDeviceBase> device;
-    primal::platform::window window;
-    primal::graphics::RenderSystem renderSystem;
-    primal::graphics::MaterialPreviewRenderer preview;
+    std::unique_ptr<prism::graphics::rhi::RHIDeviceBase> device;
+    prism::platform::window window;
+    prism::graphics::RenderSystem renderSystem;
+    prism::graphics::MaterialPreviewRenderer preview;
 
     u64 frame_count_{0};
     f32 total_time_{0.0f};
 };
 
-class Engine_Test : public primal::test::RenderTestRunner {
+class Engine_Test : public prism::test::RenderTestRunner {
 public:
     Engine_Test();
 };

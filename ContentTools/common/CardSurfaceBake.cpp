@@ -8,7 +8,7 @@
 #include <cstring>
 #include <vector>
 
-namespace primal::tools::card_surface {
+namespace prism::tools::card_surface {
 
 namespace {
 
@@ -753,4 +753,4 @@ bool read_sidecar_records(const char* path, const ScsHeader& header,
     return ok;
 }
 
-}  // namespace primal::tools::card_surface
+}  // namespace prism::tools::card_surface

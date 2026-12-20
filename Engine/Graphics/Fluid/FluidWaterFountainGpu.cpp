@@ -2,7 +2,7 @@
 
 #include "Graphics/Fluid/FluidCompute.h"
 
-namespace primal::fluid {
+namespace prism::fluid {
 
 bool WaterFountain::AdvanceFixedStepGpu(graphics::rhi::RHIDeviceBase& device,
                                         graphics::fluid::FluidComputeSession& compute,
@@ -55,4 +55,4 @@ bool WaterFountain::AdvanceFixedStepGpu(graphics::rhi::RHIDeviceBase& device,
     return true;
 }
 
-} // namespace primal::fluid
+} // namespace prism::fluid

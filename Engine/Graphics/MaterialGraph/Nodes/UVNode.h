@@ -2,7 +2,7 @@
 
 #include "Graphics/MaterialGraph/MaterialNode.h"
 
-namespace primal::graphics::material_graph {
+namespace prism::graphics::material_graph {
 
 class UVNode : public MaterialNode {
 public:
@@ -30,4 +30,4 @@ inline const MaterialPinDescriptor UVNode::kPins[] = {
     {"uv", 0, MaterialDataType::Float2, false},
 };
 
-} // namespace primal::graphics::material_graph
+} // namespace prism::graphics::material_graph

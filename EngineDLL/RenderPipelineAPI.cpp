@@ -38,8 +38,8 @@
 #include "Graphics/RenderTexture.h"      // for RenderTexture::GetDesc/GetHandle
 #include "Graphics/Renderer.h"           // for graphics::render_surface definition
 #include "EngineAPIInternal.h"           // for engine_dll::GetRenderTarget/GetSurface
-// include 顺序敏感：StaticProbeBaker.h 经 BVH.hpp 打开 primal::graphics::utl，
-// 遮蔽后续头文件对 primal::utl（vector）的名字查找——必须放在上面所有 Engine
+// include 顺序敏感：StaticProbeBaker.h 经 BVH.hpp 打开 prism::graphics::utl，
+// 遮蔽后续头文件对 prism::utl（vector）的名字查找——必须放在上面所有 Engine
 // 头之后。其完整类型仅为下方 GIBakeStaticProbes 的 ProbeBakingScene/Params。
 #include "Graphics/Lumen/StaticProbe/StaticProbeBaker.h"
 #include "Content/ContentToEngine.h"
@@ -62,8 +62,8 @@
 #pragma comment(lib, "Engine.lib")
 #endif
 
-using namespace primal;
-using namespace primal::graphics;
+using namespace prism;
+using namespace prism::graphics;
 
 // Existing EngineDLL entry points used for the opaque buoyancy-body mesh.
 EDITOR_INTERFACE u64 ProceduralMeshCreate(u32 mesh_type, const f32* params, u32 param_count);
@@ -99,21 +99,21 @@ StandardRenderPipeline* GetStdPipeline() {
 // Used to translate a PipelineLightDesc direction vector into the Transform
 // component rotation that the engine's forward-render / deferred lighting
 // expects (lights face down +Z by convention in this engine).
-primal::math::v4 quat_from_forward(primal::math::v3 fwd) {
+prism::math::v4 quat_from_forward(prism::math::v3 fwd) {
     // Clamp tiny vectors to a default to avoid NaN.
     float len_sq = fwd.x * fwd.x + fwd.y * fwd.y + fwd.z * fwd.z;
     if (len_sq < 1e-10f) {
-        return primal::math::v4{0.f, 0.f, 0.f, 1.f};  // identity
+        return prism::math::v4{0.f, 0.f, 0.f, 1.f};  // identity
     }
     float inv = 1.f / std::sqrt(len_sq);
     fwd.x *= inv; fwd.y *= inv; fwd.z *= inv;
 
-    primal::math::v3 axis{0.f, 0.f, 1.f};
+    prism::math::v3 axis{0.f, 0.f, 1.f};
     float d = axis.x * fwd.x + axis.y * fwd.y + axis.z * fwd.z;
-    if (d > 0.99999f) return primal::math::v4{0.f, 0.f, 0.f, 1.f};       // identity
-    if (d < -0.99999f) return primal::math::v4{0.f, 1.f, 0.f, 0.f};      // 180° around Y
+    if (d > 0.99999f) return prism::math::v4{0.f, 0.f, 0.f, 1.f};       // identity
+    if (d < -0.99999f) return prism::math::v4{0.f, 1.f, 0.f, 0.f};      // 180° around Y
 
-    primal::math::v3 xyz{
+    prism::math::v3 xyz{
         axis.y * fwd.z - axis.z * fwd.y,
         axis.z * fwd.x - axis.x * fwd.z,
         axis.x * fwd.y - axis.y * fwd.x
@@ -121,15 +121,15 @@ primal::math::v4 quat_from_forward(primal::math::v3 fwd) {
     float w = 1.f + d;
     // Normalize
     float n = std::sqrt(xyz.x * xyz.x + xyz.y * xyz.y + xyz.z * xyz.z + w * w);
-    return primal::math::v4{xyz.x / n, xyz.y / n, xyz.z / n, w / n};
+    return prism::math::v4{xyz.x / n, xyz.y / n, xyz.z / n, w / n};
 }
 
 // Apply position + optional rotation (from forward direction) to the light
 // entity's Transform component via the public component_cache + update() API.
 // The transform_id is derived from entity_id (same underlying value).
 void apply_light_transform(id::id_type entity_id,
-                           const primal::math::v3& position,
-                           const primal::math::v3* fwd_optional) {
+                           const prism::math::v3& position,
+                           const prism::math::v3* fwd_optional) {
     transform::component_cache cache{};
     cache.id = transform::transform_id{ entity_id };
     cache.flags = transform::component_flags::position;
@@ -403,7 +403,7 @@ EDITOR_INTERFACE void PipelineClearEntityMaterialGraph(u32 entity_id) {
 // GPU buffers; the pipeline holds only a non-owning pointer.
 
 EDITOR_INTERFACE u64 PipelineRegisterStreamingMeshEntity(
-    primal::graphics::StreamingMesh* streaming_mesh,
+    prism::graphics::StreamingMesh* streaming_mesh,
     const f32* bounds_min,
     const f32* bounds_max)
 {
@@ -413,14 +413,14 @@ EDITOR_INTERFACE u64 PipelineRegisterStreamingMeshEntity(
     auto* scene = p->GetCurrentScene();
     if (scene == nullptr) return 0;
 
-    primal::math::v3 bmin{bounds_min[0], bounds_min[1], bounds_min[2]};
-    primal::math::v3 bmax{bounds_max[0], bounds_max[1], bounds_max[2]};
+    prism::math::v3 bmin{bounds_min[0], bounds_min[1], bounds_min[2]};
+    prism::math::v3 bmax{bounds_max[0], bounds_max[1], bounds_max[2]};
     // C ABI clients are single-buffered (no triple-buffering) — slot=0.
     const id::id_type eid = scene->RegisterStreamingMesh(streaming_mesh, 0, bmin, bmax);
     return eid == id::invalid_id ? 0u : static_cast<u64>(eid);
 }
 
-EDITOR_INTERFACE u64 PipelineRegisterPublishedStreamingMesh(primal::graphics::PublishedStreamingMesh* mesh,
+EDITOR_INTERFACE u64 PipelineRegisterPublishedStreamingMesh(prism::graphics::PublishedStreamingMesh* mesh,
                                                           const f32* lo, const f32* hi) {
     auto* p = GetStdPipeline();
     auto* scene = p ? p->GetCurrentScene() : nullptr;
@@ -431,7 +431,7 @@ EDITOR_INTERFACE u64 PipelineRegisterPublishedStreamingMesh(primal::graphics::Pu
 EDITOR_INTERFACE u64 PipelineCreateStreamingMaterial(u64 albedo) {
     auto* p = GetStdPipeline();
     auto* fwd = p ? p->GetForwardRenderer() : nullptr;
-    return fwd ? fwd->CreateStreamingMaterial(albedo) : primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
+    return fwd ? fwd->CreateStreamingMaterial(albedo) : prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
 }
 
 EDITOR_INTERFACE void PipelineUpdateStreamingMeshEntity(
@@ -446,8 +446,8 @@ EDITOR_INTERFACE void PipelineUpdateStreamingMeshEntity(
     auto* scene = p->GetCurrentScene();
     if (scene == nullptr) return;
 
-    primal::math::v3 bmin{bounds_min[0], bounds_min[1], bounds_min[2]};
-    primal::math::v3 bmax{bounds_max[0], bounds_max[1], bounds_max[2]};
+    prism::math::v3 bmin{bounds_min[0], bounds_min[1], bounds_min[2]};
+    prism::math::v3 bmax{bounds_max[0], bounds_max[1], bounds_max[2]};
     scene->UpdateStreamingMesh(static_cast<id::id_type>(entity_id), generation, bmin, bmax);
 }
 
@@ -488,19 +488,19 @@ EDITOR_INTERFACE u64 PipelineCreatePlayMeshBody(const u32* meshes, u32 count) {
     auto* pipeline = GetStdPipeline();
     if (!pipeline || !meshes || !count) return 0;
     const auto geometry = pipeline->CollectPlayGeometry({meshes, count});
-    std::vector<primal::math::v3> vertices;
+    std::vector<prism::math::v3> vertices;
     std::vector<u32> indices;
     for (const auto& instance : geometry) {
         if (!instance.mesh) return 0;
         for (const auto& triangle : instance.mesh->triangles) {
-            const primal::math::v4 corner{triangle.a[0], triangle.a[1], triangle.a[2], 1.f};
+            const prism::math::v4 corner{triangle.a[0], triangle.a[1], triangle.a[2], 1.f};
             const auto a = instance.world * corner;
-            const auto b = instance.world * (corner + primal::math::v4{triangle.e1[0], triangle.e1[1], triangle.e1[2], 0.f});
-            const auto c = instance.world * (corner + primal::math::v4{triangle.e2[0], triangle.e2[1], triangle.e2[2], 0.f});
+            const auto b = instance.world * (corner + prism::math::v4{triangle.e1[0], triangle.e1[1], triangle.e1[2], 0.f});
+            const auto c = instance.world * (corner + prism::math::v4{triangle.e2[0], triangle.e2[1], triangle.e2[2], 0.f});
             const auto base = static_cast<u32>(vertices.size());
-            vertices.push_back(primal::math::v3{a.x, a.y, a.z});
-            vertices.push_back(primal::math::v3{b.x, b.y, b.z});
-            vertices.push_back(primal::math::v3{c.x, c.y, c.z});
+            vertices.push_back(prism::math::v3{a.x, a.y, a.z});
+            vertices.push_back(prism::math::v3{b.x, b.y, b.z});
+            vertices.push_back(prism::math::v3{c.x, c.y, c.z});
             indices.insert(indices.end(), {base, base + 1, base + 2});
         }
     }
@@ -731,7 +731,7 @@ EDITOR_INTERFACE u32 EntityGetWorldAABB(id::id_type id, f32* out_min, f32* out_m
     // No proxy (or invalid bounds): small cube around the entity position.
     game_entity::entity entity{ game_entity::entity_id{id} };
     if (!entity.is_valid()) return 0;
-    const primal::math::v3 pos{ entity.position() };
+    const prism::math::v3 pos{ entity.position() };
     out_min[0] = pos.x - 0.5f; out_min[1] = pos.y - 0.5f; out_min[2] = pos.z - 0.5f;
     out_max[0] = pos.x + 0.5f; out_max[1] = pos.y + 0.5f; out_max[2] = pos.z + 0.5f;
     return 1;
@@ -781,13 +781,13 @@ private:
     StandardRenderPipeline* pipeline_;
     bool active_{false};
 };
-std::unique_ptr<primal::fluid::FluidSession> g_fluid_session;
+std::unique_ptr<prism::fluid::FluidSession> g_fluid_session;
 u64 g_fluid_observation_generation = 0;
-std::unique_ptr<primal::fluid::PointCachePlayback> g_point_cache_playback;
+std::unique_ptr<prism::fluid::PointCachePlayback> g_point_cache_playback;
 double g_point_cache_elapsed_seconds = 0.0;
 std::unique_ptr<graphics::fluid::OceanMesh> g_fluid_ocean_mesh;
 std::unique_ptr<graphics::fluid::LiquidMesh> g_fluid_liquid_mesh;
-primal::fluid::LiquidSurfaceMeshData g_fluid_liquid_surface;
+prism::fluid::LiquidSurfaceMeshData g_fluid_liquid_surface;
 bool g_fluid_restore_physics_paused = false;
 std::string g_fluid_backend_status;
 bool g_fluid_restore_pass_flags = false;
@@ -823,7 +823,7 @@ void destroy_float_sphere_mesh_cache() {
 }
 
 bool publish_float_sphere_pose(StandardRenderPipeline* pipeline,
-                               const primal::fluid::SessionSnapshot& snapshot) {
+                               const prism::fluid::SessionSnapshot& snapshot) {
     if (!pipeline || snapshot.positions.empty()) return true;
     // Defer registration until the Player has created its scene. The following
     // update republishes the live body pose and creates the opaque entity.
@@ -841,7 +841,7 @@ bool publish_float_sphere_pose(StandardRenderPipeline* pipeline,
     }
     const auto& p = snapshot.coupledBody ? snapshot.coupledBody->spherePositionMeters : snapshot.positions.front();
     const auto orientation = snapshot.orientations.empty()
-        ? primal::fluid::Vec3{0.0f, 0.0f, 0.0f}
+        ? prism::fluid::Vec3{0.0f, 0.0f, 0.0f}
         : snapshot.orientations.front();
     const f32 position[] = {p[0], p[1], p[2]};
     const f32 rotation[] = {orientation[0], orientation[1], orientation[2]};
@@ -873,12 +873,12 @@ void stop_fluid_session() {
             pipeline->ClearFluidVolumeGrid();
             pipeline->SetFluidParticles({});
         }
-        if (primal::fluid::HasLiquidSurface(g_fluid_session->preset()))
+        if (prism::fluid::HasLiquidSurface(g_fluid_session->preset()))
             pipeline->SetFluidParticles({});
-        if (g_fluid_session->preset() == primal::fluid::SessionPreset::floating_sphere ||
-            g_fluid_session->preset() == primal::fluid::SessionPreset::coupled)
+        if (g_fluid_session->preset() == prism::fluid::SessionPreset::floating_sphere ||
+            g_fluid_session->preset() == prism::fluid::SessionPreset::coupled)
             unregister_float_sphere_entity();
-        if (g_fluid_session->preset() == primal::fluid::SessionPreset::smoke) {
+        if (g_fluid_session->preset() == prism::fluid::SessionPreset::smoke) {
             pipeline->SetFluidParticles({});
             if (auto* pass = pipeline->GetFroxelFogPass()) {
                 volume::SparseVolumeConfig emptyConfig;
@@ -920,8 +920,8 @@ void stop_fluid_session() {
         pipeline->SetPassEnabled(RenderPassID::FroxelFog, g_previous_froxel_pass_enabled);
     }
     g_fluid_restore_pass_flags = false;
-    if (g_fluid_restore_physics_paused && primal::simulation::is_initialized())
-        primal::simulation::set_running(false);
+    if (g_fluid_restore_physics_paused && prism::simulation::is_initialized())
+        prism::simulation::set_running(false);
     g_fluid_restore_physics_paused = false;
     g_fluid_session.reset();
     g_fluid_backend_status.clear();
@@ -991,7 +991,7 @@ bool publish_fluid_volume(StandardRenderPipeline* pipeline, u32 frameIndex) {
 bool set_fluid_snapshot() {
     auto* pipeline = GetStdPipeline();
     if (!pipeline || !g_fluid_session) return false;
-    primal::fluid::SessionSnapshot snapshot;
+    prism::fluid::SessionSnapshot snapshot;
     std::string error;
     if (!g_fluid_session->Sample(snapshot, error)) {
         PRIMAL_LOG_STREAM(Error, "Engine") << "[FluidSession] sample failed: " << error << std::endl;
@@ -1005,10 +1005,10 @@ bool set_fluid_snapshot() {
         PRIMAL_LOG_STREAM(Info, "Engine") << "[FluidSession] solver backend " << backendStatus << std::endl;
     }
     if (g_fluid_session->smokeVolume()) return true;
-    if (primal::fluid::HasLiquidSurface(g_fluid_session->preset())) {
-        primal::fluid::LiquidSurfaceMeshData surface;
+    if (prism::fluid::HasLiquidSurface(g_fluid_session->preset())) {
+        prism::fluid::LiquidSurfaceMeshData surface;
         std::string surfaceError;
-        if (!primal::fluid::BuildLiquidSurfaceMesh(
+        if (!prism::fluid::BuildLiquidSurfaceMesh(
                 g_fluid_session->liquidParticles(), snapshot.liquidSurfaceMesh,
                 surface, &surfaceError)) {
             PRIMAL_LOG_STREAM(Error, "Engine") << "[FluidSession] liquid mesh build failed: "
@@ -1019,7 +1019,7 @@ bool set_fluid_snapshot() {
         g_fluid_liquid_surface = std::move(surface);
         return pipeline->SetFluidParticles({});
     }
-    if (g_fluid_session->preset() == primal::fluid::SessionPreset::smoke) {
+    if (g_fluid_session->preset() == prism::fluid::SessionPreset::smoke) {
         auto* device = pipeline->GetDevice();
         if (device && device->GetPlatform() == graphics::rhi::RHIPlatform::Dawn) {
             std::vector<graphics::fluid::FluidParticle> particles;
@@ -1031,7 +1031,7 @@ bool set_fluid_snapshot() {
                 const float rho = i < snapshot.densityKgPerM3.size() ? snapshot.densityKgPerM3[i] : 0.0f;
                 const float extinction = std::max(0.0f, rho) * extinctionAreaM2PerKg;
                 hasExtinction = hasExtinction || extinction > 0.0f;
-                particles.push_back({primal::math::v3{p[0], p[1], p[2]}, 0.18f,
+                particles.push_back({prism::math::v3{p[0], p[1], p[2]}, 0.18f,
                                      extinction});
             }
             if (!hasExtinction) particles.clear();
@@ -1083,7 +1083,7 @@ bool set_fluid_snapshot() {
         }
         return true;
     }
-    if (g_fluid_session->preset() == primal::fluid::SessionPreset::floating_sphere) {
+    if (g_fluid_session->preset() == prism::fluid::SessionPreset::floating_sphere) {
         return publish_float_sphere_pose(pipeline, snapshot);
     }
     return true;
@@ -1092,7 +1092,7 @@ bool set_fluid_snapshot() {
 bool set_point_cache_snapshot(double seconds) {
     auto* pipeline = GetStdPipeline();
     if (!pipeline || !g_point_cache_playback) return false;
-    primal::fluid::PointCacheFrame frame;
+    prism::fluid::PointCacheFrame frame;
     std::string error;
     if (!g_point_cache_playback->Sample(seconds, frame, error)) {
         PRIMAL_LOG_STREAM(Error, "Engine") << "[PointCachePlayback] sample failed: " << error << std::endl;
@@ -1102,7 +1102,7 @@ bool set_point_cache_snapshot(double seconds) {
     std::vector<graphics::fluid::FluidParticle> particles;
     particles.reserve(frame.positions.size());
     for (const auto& p : frame.positions)
-        particles.push_back({primal::math::v3{p[0],p[1],p[2]},0.08f});
+        particles.push_back({prism::math::v3{p[0],p[1],p[2]},0.08f});
     if (!pipeline->SetFluidParticles(particles)) {
         PRIMAL_LOG_STREAM(Error, "Engine") << "[PointCachePlayback] particle upload rejected at frame "
             << frame.frameId << " (" << particles.size() << " points)" << std::endl;
@@ -1190,22 +1190,22 @@ EDITOR_INTERFACE void DestroyStandardRenderPipeline() {
 EDITOR_INTERFACE u32 FluidSessionStartCase(const char* case_file) {
     auto* pipeline = GetStdPipeline();
     if (!pipeline || !case_file || !*case_file) return 0;
-    primal::fluid::SessionConfig config;
+    prism::fluid::SessionConfig config;
     std::string error;
-    if (!primal::fluid::ParseFluidSessionCase(case_file, config, error)) {
+    if (!prism::fluid::ParseFluidSessionCase(case_file, config, error)) {
         PRIMAL_LOG_STREAM(Error, "Engine") << "[FluidSession] invalid case: " << error << std::endl;
         return 0;
     }
-    if (config.preset == primal::fluid::SessionPreset::grid) {
+    if (config.preset == prism::fluid::SessionPreset::grid) {
         PRIMAL_LOG_STREAM(Error, "Engine") << "[FluidSession] grid caches are viewed in the Fluid Workbench" << std::endl;
         return 0;
     }
-    if (config.preset == primal::fluid::SessionPreset::points) {
-        auto playback = std::make_unique<primal::fluid::PointCachePlayback>();
+    if (config.preset == prism::fluid::SessionPreset::points) {
+        auto playback = std::make_unique<prism::fluid::PointCachePlayback>();
         std::filesystem::path cachePath = std::filesystem::u8path(config.cachePath);
         if (cachePath.is_relative())
             cachePath = std::filesystem::u8path(case_file).parent_path() / cachePath;
-        if (!playback->Load(primal::pfx::cache_file::utf8(cachePath).c_str(), config.fps, config.metersPerUnit,
+        if (!playback->Load(prism::pfx::cache_file::utf8(cachePath).c_str(), config.fps, config.metersPerUnit,
                             config.upAxis.c_str(), error)) {
             PRIMAL_LOG_STREAM(Error, "Engine") << "[PointCachePlayback] load failed: " << error << std::endl;
             return 0;
@@ -1240,7 +1240,7 @@ EDITOR_INTERFACE u32 FluidSessionStartCase(const char* case_file) {
     g_previous_fluid_pass_enabled = pipeline->IsPassEnabled(RenderPassID::FluidRender);
     g_previous_froxel_pass_enabled = pipeline->IsPassEnabled(RenderPassID::FroxelFog);
     g_fluid_restore_pass_flags = true;
-    if (config.preset == primal::fluid::SessionPreset::smoke) {
+    if (config.preset == prism::fluid::SessionPreset::smoke) {
         // Native smoke owns a temporary visible Froxel medium. A standalone
         // Player scene commonly has fog disabled and zero fog RGB; the scene
         // environment bridge maps those values to extinction/albedo zero,
@@ -1259,28 +1259,28 @@ EDITOR_INTERFACE u32 FluidSessionStartCase(const char* case_file) {
             << settings.froxel.extinction_scale << " albedo=" << settings.froxel.scattering_albedo
             << " ambient=" << settings.froxel.ambient_intensity << ")" << std::endl;
     }
-    const bool worldWasInitialized = primal::simulation::is_initialized();
-    const bool wasRunning = worldWasInitialized && primal::simulation::running();
-    auto session = std::make_unique<primal::fluid::FluidSession>();
-    const bool initializeWorld = config.preset == primal::fluid::SessionPreset::floating_sphere &&
+    const bool worldWasInitialized = prism::simulation::is_initialized();
+    const bool wasRunning = worldWasInitialized && prism::simulation::running();
+    auto session = std::make_unique<prism::fluid::FluidSession>();
+    const bool initializeWorld = config.preset == prism::fluid::SessionPreset::floating_sphere &&
                                  !worldWasInitialized;
     if (!session->Configure(config, initializeWorld, error, pipeline->GetDevice(), true)) {
         PRIMAL_LOG_STREAM(Error, "Engine") << "[FluidSession] configure failed: " << error << std::endl;
         stop_fluid_session();
         return 0;
     }
-    if (config.preset == primal::fluid::SessionPreset::ocean ||
-        config.preset == primal::fluid::SessionPreset::floating_sphere) {
+    if (config.preset == prism::fluid::SessionPreset::ocean ||
+        config.preset == prism::fluid::SessionPreset::floating_sphere) {
         auto* scene = pipeline->GetCurrentScene();
         auto* device = pipeline->GetDevice();
         auto mesh = std::make_unique<graphics::fluid::OceanMesh>();
         graphics::fluid::OceanGridDesc desc;
-        const float extent = primal::fluid::FluidSession::OceanPatchHalfWidth;
+        const float extent = prism::fluid::FluidSession::OceanPatchHalfWidth;
         desc.minX = -extent; desc.maxX = extent; desc.minZ = -extent; desc.maxZ = extent;
-        desc.baseY = config.preset == primal::fluid::SessionPreset::floating_sphere ? 0.4f : 0.0f;
-        desc.depthMeters = 3.0f; desc.flowX = config.flowMetersPerSecond; desc.resolution = primal::fluid::FluidSession::OceanPatchCells;
-        if (config.preset == primal::fluid::SessionPreset::ocean) {
-            const auto& waves = primal::fluid::kOceanPresetWaves;
+        desc.baseY = config.preset == prism::fluid::SessionPreset::floating_sphere ? 0.4f : 0.0f;
+        desc.depthMeters = 3.0f; desc.flowX = config.flowMetersPerSecond; desc.resolution = prism::fluid::FluidSession::OceanPatchCells;
+        if (config.preset == prism::fluid::SessionPreset::ocean) {
+            const auto& waves = prism::fluid::kOceanPresetWaves;
             desc.waves.assign(waves.begin(), waves.end());
             desc.flowMap = config.flowMap;
         }
@@ -1294,7 +1294,7 @@ EDITOR_INTERFACE u32 FluidSessionStartCase(const char* case_file) {
         if (auto* renderer = pipeline->GetForwardRenderer())
             renderer->SetOceanMesh(g_fluid_ocean_mesh.get());
     }
-    if (primal::fluid::HasLiquidSurface(config.preset)) {
+    if (prism::fluid::HasLiquidSurface(config.preset)) {
         auto* device = pipeline->GetDevice();
         auto mesh = std::make_unique<graphics::fluid::LiquidMesh>();
         if (!device || !mesh->Initialize(device)) {
@@ -1306,12 +1306,12 @@ EDITOR_INTERFACE u32 FluidSessionStartCase(const char* case_file) {
         if (auto* renderer = pipeline->GetForwardRenderer())
             renderer->SetLiquidMesh(g_fluid_liquid_mesh.get());
         pipeline->SetPassEnabled(RenderPassID::FluidRender, false);
-    } else if (config.preset == primal::fluid::SessionPreset::explosion) {
+    } else if (config.preset == prism::fluid::SessionPreset::explosion) {
         pipeline->SetPassEnabled(RenderPassID::FluidRender, true);
-    } else if (config.preset == primal::fluid::SessionPreset::smoke)
+    } else if (config.preset == prism::fluid::SessionPreset::smoke)
         pipeline->SetPassEnabled(RenderPassID::FroxelFog, true);
-    if (config.preset == primal::fluid::SessionPreset::floating_sphere && !wasRunning) {
-        primal::simulation::set_running(true);
+    if (config.preset == prism::fluid::SessionPreset::floating_sphere && !wasRunning) {
+        prism::simulation::set_running(true);
         g_fluid_restore_physics_paused = worldWasInitialized;
     }
     g_fluid_session = std::move(session);
@@ -1375,7 +1375,7 @@ EDITOR_INTERFACE u32 FluidSessionReadClockSample(FluidClockSample* sample) {
     };
     std::string error;
     if (g_point_cache_playback) {
-        primal::fluid::PointCacheFrame frame;
+        prism::fluid::PointCacheFrame frame;
         if (!g_point_cache_playback->Sample(g_point_cache_elapsed_seconds, frame, error)) return 0;
         result.seconds = g_point_cache_elapsed_seconds;
         result.count = static_cast<u32>(frame.positions.size());
@@ -1388,7 +1388,7 @@ EDITOR_INTERFACE u32 FluidSessionReadClockSample(FluidClockSample* sample) {
         hashValues(volume->temperatureKelvin);
         hashValues(volume->velocityMetersPerSecond);
     } else {
-        primal::fluid::SessionSnapshot state;
+        prism::fluid::SessionSnapshot state;
         if (!g_fluid_session->Sample(state, error)) return 0;
         result.seconds = state.seconds;
         result.count = static_cast<u32>(state.positions.size());
@@ -1426,7 +1426,7 @@ EDITOR_INTERFACE u32 NeuralReadFluidObservationV1(NeuralFluidObservationV1* out)
             const auto index = (static_cast<std::size_t>(z) * smoke->resolutionY + y) * smoke->resolutionX + x;
             result.values[i] = smoke->densityKgPerM3[index];
         }
-    } else if (primal::fluid::HasLiquidSurface(session.preset())) {
+    } else if (prism::fluid::HasLiquidSurface(session.preset())) {
         const auto& particles = session.liquidParticles();
         if (particles.empty()) return 0;
         result.kind = 1;
@@ -1492,7 +1492,7 @@ EDITOR_INTERFACE u32 FluidSessionGetPreviewBounds(f32* minimum, f32* maximum) {
         }
         return 2;
     }
-    if (!primal::fluid::HasLiquidSurface(g_fluid_session->preset())) return 0;
+    if (!prism::fluid::HasLiquidSurface(g_fluid_session->preset())) return 0;
     // Includes the initial block, landing area and subsequent spread across the basin.
     const float halfWidth = g_fluid_session->liquidBasinHalfWidthMeters() + 0.10f;
     const std::array<f32,3> low{-halfWidth,0.0f,-halfWidth},
@@ -1527,26 +1527,26 @@ EDITOR_INTERFACE u64 PipelineRegisterLightEntity(const PipelineLightDesc* desc) 
     light_init_info li{};
     li.entity_id = id::invalid_id;  // pipeline creates entity internally
     li.type = static_cast<graphics::light::type>(desc->type);
-    li.color = primal::math::v3{desc->color[0], desc->color[1], desc->color[2]};
+    li.color = prism::math::v3{desc->color[0], desc->color[1], desc->color[2]};
     li.intensity = desc->intensity;
     li.is_enabled = desc->is_enabled != 0;
     if (desc->type == 1) {  // point
         li.point_param.range = desc->range;
-        li.point_param.attenuation = primal::math::v3{1.f, 0.f, 0.f};
+        li.point_param.attenuation = prism::math::v3{1.f, 0.f, 0.f};
     } else if (desc->type == 2) {  // spot
         li.spot_param.range = desc->range;
         li.spot_param.umbra = desc->umbra;
         li.spot_param.penumbra = desc->penumbra;
-        li.spot_param.attenuation = primal::math::v3{1.f, 0.f, 0.f};
+        li.spot_param.attenuation = prism::math::v3{1.f, 0.f, 0.f};
     }
 
     id::id_type eid = p->RegisterLightEntity(li);
     if (eid == id::invalid_id) return kInvalid;
 
     // Apply transform: position + rotation (from forward direction)
-    primal::math::v3 pos{desc->position[0], desc->position[1], desc->position[2]};
+    prism::math::v3 pos{desc->position[0], desc->position[1], desc->position[2]};
     if (desc->type == 0 || desc->type == 2) {
-        primal::math::v3 fwd{desc->direction[0], desc->direction[1], desc->direction[2]};
+        prism::math::v3 fwd{desc->direction[0], desc->direction[1], desc->direction[2]};
         apply_light_transform(eid, pos, &fwd);
     } else {
         apply_light_transform(eid, pos, nullptr);
@@ -1567,26 +1567,26 @@ EDITOR_INTERFACE u32 PipelineUpdateLightEntity(u64 entity_id, const PipelineLigh
     light_init_info li{};
     li.entity_id = id::invalid_id;
     li.type = static_cast<graphics::light::type>(desc->type);
-    li.color = primal::math::v3{desc->color[0], desc->color[1], desc->color[2]};
+    li.color = prism::math::v3{desc->color[0], desc->color[1], desc->color[2]};
     li.intensity = desc->intensity;
     li.is_enabled = desc->is_enabled != 0;
     if (desc->type == 1) {
         li.point_param.range = desc->range;
-        li.point_param.attenuation = primal::math::v3{1.f, 0.f, 0.f};
+        li.point_param.attenuation = prism::math::v3{1.f, 0.f, 0.f};
     } else if (desc->type == 2) {
         li.spot_param.range = desc->range;
         li.spot_param.umbra = desc->umbra;
         li.spot_param.penumbra = desc->penumbra;
-        li.spot_param.attenuation = primal::math::v3{1.f, 0.f, 0.f};
+        li.spot_param.attenuation = prism::math::v3{1.f, 0.f, 0.f};
     }
 
     const id::id_type eid = static_cast<id::id_type>(entity_id);
     if (!p->UpdateLightEntity(eid, li)) return 0;
 
     // Update transform
-    primal::math::v3 pos{desc->position[0], desc->position[1], desc->position[2]};
+    prism::math::v3 pos{desc->position[0], desc->position[1], desc->position[2]};
     if (desc->type == 0 || desc->type == 2) {
-        primal::math::v3 fwd{desc->direction[0], desc->direction[1], desc->direction[2]};
+        prism::math::v3 fwd{desc->direction[0], desc->direction[1], desc->direction[2]};
         apply_light_transform(eid, pos, &fwd);
     } else {
         apply_light_transform(eid, pos, nullptr);
@@ -1613,7 +1613,7 @@ EDITOR_INTERFACE void PipelineUnregisterLightEntity(u64 entity_id) {
 // surface-size sanity check (headless tests with no drawable).
 
 EDITOR_INTERFACE u32 PipelineRenderFrame(u64 target_handle, u32 camera_id_in, u32 surface_id) {
-    primal::engine_dll::diag::AdvanceFrameCounter();
+    prism::engine_dll::diag::AdvanceFrameCounter();
     PlayerGraphCapture capture(GetStdPipeline());
     return capture.Finish(PipelineRenderFrameInternal(target_handle, camera_id_in, surface_id, false, id::invalid_id) != 0);
 }
@@ -1625,7 +1625,7 @@ EDITOR_INTERFACE u32 PipelineRenderFrameForEditorCamera(u64 target_handle, u32 c
 EDITOR_INTERFACE u32 PipelineRenderFrameForSceneCamera(u64 target_handle, u32 camera_id_in,
                                                        u32 surface_id, u32 scene_camera_entity_id) {
     if (!id::is_valid(scene_camera_entity_id)) return 0;
-    primal::engine_dll::diag::AdvanceFrameCounter();
+    prism::engine_dll::diag::AdvanceFrameCounter();
     PlayerGraphCapture capture(GetStdPipeline());
     return capture.Finish(PipelineRenderFrameInternal(target_handle, camera_id_in, surface_id, false,
                                                       scene_camera_entity_id) != 0);
@@ -2099,13 +2099,13 @@ EDITOR_INTERFACE u32 GIBakeStaticProbes(const f32* vertices, u32 vertex_count,
         return 0;
     }
 
-    // f32 三元组 → primal::math::v3（保持 ProbeBakingScene 的 v3 指针布局）
-    std::vector<primal::math::v3> verts;
+    // f32 三元组 → prism::math::v3（保持 ProbeBakingScene 的 v3 指针布局）
+    std::vector<prism::math::v3> verts;
     std::vector<u32> idx;
     if (vertex_count) {
         verts.reserve(vertex_count);
         for (u32 i = 0; i < vertex_count; ++i)
-            verts.push_back(primal::math::v3{vertices[i * 3], vertices[i * 3 + 1], vertices[i * 3 + 2]});
+            verts.push_back(prism::math::v3{vertices[i * 3], vertices[i * 3 + 1], vertices[i * 3 + 2]});
         idx.assign(indices, indices + index_count);
     }
 
@@ -2116,10 +2116,10 @@ EDITOR_INTERFACE u32 GIBakeStaticProbes(const f32* vertices, u32 vertex_count,
         scene.vertex_count = vertex_count;
         scene.index_count = index_count;
     }
-    if (light_dir)   scene.light_direction = primal::math::v3{light_dir[0], light_dir[1], light_dir[2]};
-    if (light_color) scene.light_color = primal::math::v3{light_color[0], light_color[1], light_color[2]};
+    if (light_dir)   scene.light_direction = prism::math::v3{light_dir[0], light_dir[1], light_dir[2]};
+    if (light_color) scene.light_color = prism::math::v3{light_color[0], light_color[1], light_color[2]};
     scene.light_intensity = light_intensity;
-    if (sky_color)   scene.sky_color = primal::math::v3{sky_color[0], sky_color[1], sky_color[2]};
+    if (sky_color)   scene.sky_color = prism::math::v3{sky_color[0], sky_color[1], sky_color[2]};
 
     lumen::ProbeBakingParams params{};
     if (rays_per_probe) params.rays_per_probe = rays_per_probe;
@@ -2213,11 +2213,11 @@ EDITOR_INTERFACE u32 GIGizmoPick(f32 screenX, f32 screenY,
                                  const f32* invViewProj, const f32* viewOrigin,
                                  u32* outVolumeIndex, f32* outTMin) {
     if (!invViewProj || !viewOrigin) return 0;
-    primal::math::m4x4 m{};
+    prism::math::m4x4 m{};
     for (u32 c = 0; c < 4; ++c)
-        primal::math::set_column(m, c, primal::math::v4{invViewProj[c * 4 + 0], invViewProj[c * 4 + 1],
+        prism::math::set_column(m, c, prism::math::v4{invViewProj[c * 4 + 0], invViewProj[c * 4 + 1],
                                 invViewProj[c * 4 + 2], invViewProj[c * 4 + 3]});
-    const primal::math::v3 origin{viewOrigin[0], viewOrigin[1], viewOrigin[2]};
+    const prism::math::v3 origin{viewOrigin[0], viewOrigin[1], viewOrigin[2]};
 
     auto* p = GetStdPipeline();
     const gi_gizmo::GIVolumeHit h =
@@ -2244,7 +2244,7 @@ EDITOR_INTERFACE u32 GIGizmoTranslate(u32 index, const f32* delta) {
     if (!delta) return 0;
     auto* p = GetStdPipeline();
     if (!p) return 0;
-    const primal::math::v3 d{delta[0], delta[1], delta[2]};
+    const prism::math::v3 d{delta[0], delta[1], delta[2]};
     return gi_gizmo::TranslateVolume(p, index, d) ? 1u : 0u;
 }
 
@@ -2268,7 +2268,7 @@ EDITOR_INTERFACE u32 GIGizmoGetWireframe(u32 index, f32* outEndpoints,
     }
     auto* p = GetStdPipeline();
     if (!p) return 0;
-    primal::math::v3 endpoints[gi_gizmo::kWireframeEndpointCount];
+    prism::math::v3 endpoints[gi_gizmo::kWireframeEndpointCount];
     if (!gi_gizmo::GetPipelineVolumeWireframe(p, index, endpoints)) return 0;
     for (u32 i = 0; i < gi_gizmo::kWireframeEndpointCount; ++i) {
         outEndpoints[i * 3 + 0] = endpoints[i].x;

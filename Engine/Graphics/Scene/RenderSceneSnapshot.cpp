@@ -20,7 +20,7 @@
 #include <unordered_map>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 id::id_type InstanceData::ResolveRHIMeshId() const {
     return content::get_rhi_mesh_id(geometry_id);
@@ -114,8 +114,8 @@ LocalBounds ComputeLocalBounds(nanite::NaniteRuntimeResource* resource,
         // [PassDebugView 排查] geometry_id 是 hierarchy ID 空间，须
         // get_rhi_mesh_id 两步解析后才能查 rhi_mesh_assets。
         graphics::rhi::RHIMeshAsset asset;
-        if (primal::content::get_rhi_mesh_asset(
-                primal::content::get_rhi_mesh_id(geometry_id), asset)
+        if (prism::content::get_rhi_mesh_asset(
+                prism::content::get_rhi_mesh_id(geometry_id), asset)
             && asset.num_vertices > 0
             && asset.position_buffer.size() >= asset.num_vertices * sizeof(f32) * 3) {
             const f32* pos = reinterpret_cast<const f32*>(asset.position_buffer.data());
@@ -735,4 +735,4 @@ bool RenderSceneSnapshot::UploadToGPUBuffers(rhi::RHICommandBuffer* cmd_buffer) 
     return true;
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

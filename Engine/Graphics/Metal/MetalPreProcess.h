@@ -2,12 +2,12 @@
 
 #include "MetalCommonHeaders.h"
 
-namespace primal::graphics::metal
+namespace prism::graphics::metal
 {
     struct metal_frame_info;
 }
 
-namespace primal::graphics::metal::prepass
+namespace prism::graphics::metal::prepass
 {
     bool initialize();
     void shutdown();

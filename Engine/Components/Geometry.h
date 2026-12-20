@@ -5,7 +5,7 @@
 #include "EngineAPI/GameEntity.h"
 #include "Utilities/Vector.h"
 
-namespace primal {
+namespace prism {
 
 namespace geometry {
 namespace component {
@@ -45,7 +45,7 @@ geometry get(game_entity::entity_id id);
 } // namespace component
 } // namespace geometry
 
-// Must be in primal namespace for component_init_info to find it
+// Must be in prism namespace for component_init_info to find it
 namespace geometry_comp = geometry::component;
 
-} // namespace primal
+} // namespace prism

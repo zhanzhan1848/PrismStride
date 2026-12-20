@@ -21,7 +21,7 @@
 // 把开括号放在 __APPLE__ 分支内、闭括号在 #endif 之后，非 Apple 编译时 stub
 // 定义裸露全局作用域（MSVC C2653 "NeuralNRBackend 不是类或命名空间名称"
 // + 级联 C2059/C2143）。头文件 include 不能进 namespace，故拆两段 #if。
-namespace primal::graphics::neural {
+namespace prism::graphics::neural {
 
 #if defined(__APPLE__)
 
@@ -41,7 +41,7 @@ std::string CandidateWithRoot(const std::string& rel) {
 
 }  // namespace
 
-std::string NeuralNRBackend::FindDylib() { return primal::neural::ShimLibrary::Find(); }
+std::string NeuralNRBackend::FindDylib() { return prism::neural::ShimLibrary::Find(); }
 
 std::string NeuralNRBackend::FindPackage() {
     if (const char* e = std::getenv("PRIMAL_NEURAL_NR_PACKAGE")) {
@@ -148,4 +148,4 @@ bool NeuralNRBackend::Infer(const f32*, u32, u32, u32, f32*, std::string* err) {
 
 #endif  // defined(__APPLE__)
 
-}  // namespace primal::graphics::neural
+}  // namespace prism::graphics::neural

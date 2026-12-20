@@ -2,9 +2,9 @@
 
 #include "Components/ComponentsCommon.h"
 
-namespace primal::graphics { enum class ShaderTechnique : u8; }
+namespace prism::graphics { enum class ShaderTechnique : u8; }
 
-namespace primal::material {
+namespace prism::material {
 
 DEFINE_TYPED_ID(material_component_id);
 
@@ -40,4 +40,4 @@ private:
     material_component_id _id;
 };
 
-} // namespace primal::material
+} // namespace prism::material

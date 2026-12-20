@@ -10,8 +10,8 @@
 #include <vector>
 
 namespace {
-namespace fluid = primal::fluid;
-namespace sim = primal::simulation;
+namespace fluid = prism::fluid;
+namespace sim = prism::simulation;
 using Clock = sim::RuntimeClock;
 using namespace std::chrono;
 
@@ -97,7 +97,7 @@ std::vector<State> referenceTrajectory() {
     return states;
 }
 
-bool sameVector(const primal::math::v3& a, const primal::math::v3& b) {
+bool sameVector(const prism::math::v3& a, const prism::math::v3& b) {
     return a.x == b.x && a.y == b.y && a.z == b.z;
 }
 

@@ -2,7 +2,7 @@
 
 #include "Components/ComponentsCommon.h"
 
-namespace primal::softbody {
+namespace prism::softbody {
 
 DEFINE_TYPED_ID(softbody_component_id);
 
@@ -26,4 +26,4 @@ private:
     softbody_component_id _id;
 };
 
-} // namespace primal::softbody
+} // namespace prism::softbody

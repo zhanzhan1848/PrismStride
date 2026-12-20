@@ -45,14 +45,14 @@
 
 #include "D3D12MemAlloc.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class D3D12Device;
 
 namespace d3d12 {
 
 class D3D12Buffer : public RHIResource {
-    friend class primal::graphics::rhi::D3D12Device;
+    friend class prism::graphics::rhi::D3D12Device;
 public:
     D3D12Buffer(D3D12Device& device, const BufferDesc& desc);
     D3D12Buffer(D3D12Buffer&& other) noexcept;
@@ -92,7 +92,7 @@ private:
     BufferDesc bufferDesc_{};               // 原始 desc（size/usage/类型信息）
 };
 
-} // namespace primal::graphics::rhi::d3d12
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi
 
 #endif // defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12

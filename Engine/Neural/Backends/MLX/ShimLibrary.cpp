@@ -10,7 +10,7 @@
 #endif
 #endif
 
-namespace primal::neural {
+namespace prism::neural {
 
 ShimLibrary::~ShimLibrary() { Close(); }
 
@@ -85,4 +85,4 @@ void* ShimLibrary::Symbol(const char* name) const {
 #endif
 }
 
-} // namespace primal::neural
+} // namespace prism::neural

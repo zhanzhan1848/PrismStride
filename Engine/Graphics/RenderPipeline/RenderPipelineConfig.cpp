@@ -1,7 +1,7 @@
 #include "PipelineQualityConfig.h"
 #include <cstddef>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 // ============================================================================
 // RenderPassInfo
@@ -343,4 +343,4 @@ const ParamDescriptor* GetParamDescriptors(u32& out_count) {
     return kParams;
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

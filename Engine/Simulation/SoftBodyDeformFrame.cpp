@@ -4,7 +4,7 @@
 #include <cmath>
 #include <cstring>
 
-namespace primal::simulation {
+namespace prism::simulation {
 namespace {
 
 constexpr u32 k_magic = 0x31464453u; // 'SDF1' LE
@@ -330,4 +330,4 @@ soft_deform_error soft_deform_decode_replay(const u8* bytes, u32 size,
     return soft_deform_unpack(out);
 }
 
-} // namespace primal::simulation
+} // namespace prism::simulation

@@ -12,7 +12,7 @@
 #include "../../RHI/Core/RHIMeshAsset.h"
 #include <vector>
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 class ProceduralRoomPackStyle final : public IWFCTileStyle {
 public:
@@ -29,4 +29,4 @@ private:
     mutable std::vector<rhi::RHIMeshAsset> pack_meshes_;
 };
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

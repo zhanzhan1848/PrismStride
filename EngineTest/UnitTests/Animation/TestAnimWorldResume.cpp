@@ -45,7 +45,7 @@ namespace
 	// 构造 2 关节骨架 PRIMALSKEL1：pelvis(0) -> tip(1, bind ty=1.0)
 	std::vector<u8> MakeSkeletonBlob()
 	{
-		using namespace primal;
+		using namespace prism;
 		std::vector<u8> out;
 		wr_u32(out, 0x314C4B53u); // SKL1
 		wr_u32(out, 1u);          // version
@@ -73,8 +73,8 @@ namespace
 	// 构造 1 clip 容器（anims_container_magic + offset table + anim_clip_magic）：duration = 1.0s
 	std::vector<u8> MakeAnimsBlob()
 	{
-		using namespace primal;
-		using namespace primal::animation;
+		using namespace prism;
+		using namespace prism::animation;
 		std::vector<u8> out;
 		wr_u32(out, anims_container_magic);
 		wr_u32(out, skeleton_schema_version);
@@ -113,9 +113,9 @@ namespace
 		std::vector<std::string> events;
 	};
 
-	primal::game_entity::entity CreateAnimEntity(u64 skel_id, u64 clip_id, u64 rig_id)
+	prism::game_entity::entity CreateAnimEntity(u64 skel_id, u64 clip_id, u64 rig_id)
 	{
-		using namespace primal;
+		using namespace prism;
 		transform::init_info ti{};
 		game_entity::entity_info ei{};
 		ei.transform = &ti;
@@ -143,9 +143,9 @@ namespace
 		return ent;
 	}
 
-	StepRecord StepAndSample(primal::game_entity::entity ent, f32 dt)
+	StepRecord StepAndSample(prism::game_entity::entity ent, f32 dt)
 	{
-		using namespace primal;
+		using namespace prism;
 		animation_player::tick(dt);
 		animation_player::component c{ animation_player::animation_player_component_id{ ent.get_id() } };
 		StepRecord rec{};
@@ -166,7 +166,7 @@ namespace
 
 int main()
 {
-	using namespace primal;
+	using namespace prism;
 	constexpr f32 dt = 1.f / 60.f;
 	constexpr int kSplitStep = 40;
 	constexpr int kTotalSteps = 100;

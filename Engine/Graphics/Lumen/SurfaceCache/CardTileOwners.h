@@ -4,7 +4,7 @@
 #include <span>
 #include <vector>
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 // Exact ownership at the trace's tile center; no card-count cap or scene scan on GPU.
 // Ambiguous placement fails closed instead of choosing an arbitrary owner.
 template<class Card>

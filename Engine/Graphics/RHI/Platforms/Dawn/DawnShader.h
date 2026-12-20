@@ -7,7 +7,7 @@
 #include "../../Core/RHITypes.h"
 #include <string>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class DawnDevice;
 
@@ -32,6 +32,6 @@ private:
     std::string entryPoint_;
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_WEBGPU

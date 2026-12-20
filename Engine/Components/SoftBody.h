@@ -4,7 +4,7 @@
 #include "EngineAPI/GameEntity.h"
 #include "EngineAPI/SoftBodyComponent.h"
 
-namespace primal::softbody {
+namespace prism::softbody {
 
 // Soft-body ECS component (SB3). Stores runtime soft_id / cooked asset handle.
 // Creation of the soft instance is via SoftBodyRuntime / PhysicsSoftCreateV1;
@@ -28,4 +28,4 @@ void set_soft_id(component c, u64 id);
 void set_asset_id(component c, u64 id);
 void set_mode(component c, u32 mode);
 
-} // namespace primal::softbody
+} // namespace prism::softbody

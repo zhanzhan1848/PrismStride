@@ -8,7 +8,7 @@
 #include <string>
 #include <cassert>
 
-namespace primal::graphics::material_graph {
+namespace prism::graphics::material_graph {
 
 enum class MaterialDataType : u8 {
     Float,
@@ -88,4 +88,4 @@ struct MaterialPin {
     }
 };
 
-} // namespace primal::graphics::material_graph
+} // namespace prism::graphics::material_graph

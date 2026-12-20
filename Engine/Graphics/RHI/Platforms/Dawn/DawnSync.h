@@ -9,7 +9,7 @@
 #include <mutex>
 #include <condition_variable>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class DawnDevice;
 
@@ -30,6 +30,6 @@ public:
     std::condition_variable cv_;
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_WEBGPU

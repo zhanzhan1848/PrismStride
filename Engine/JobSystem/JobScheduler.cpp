@@ -1,7 +1,7 @@
 #include "JobScheduler.h"
 #include <algorithm>
 
-namespace primal::jobsystem {
+namespace prism::jobsystem {
 
 thread_local u32 JobScheduler::t_thread_index = u32_invalid_id;
 
@@ -409,4 +409,4 @@ void JobScheduler::EnqueueJob(Job* job, u32 preferred_thread)
     _queues[target]->Push(job);
 }
 
-} // namespace primal::jobsystem
+} // namespace prism::jobsystem

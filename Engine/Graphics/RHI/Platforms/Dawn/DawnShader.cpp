@@ -7,7 +7,7 @@
 #include <iostream>
 #include <cstring>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 DawnShader::DawnShader(DawnDevice& device)
     : device_(device) {
@@ -155,6 +155,6 @@ void DawnShader::Destroy() {
     }
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_WEBGPU

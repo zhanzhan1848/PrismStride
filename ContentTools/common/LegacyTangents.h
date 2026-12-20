@@ -10,7 +10,7 @@
 #include <algorithm>
 #include <type_traits>
 
-namespace primal::tools::geometry_detail {
+namespace prism::tools::geometry_detail {
 struct TangentStats { size_t fallback_corners=0, rejected_faces=0; bool imported=false, import_rejected=false, mikk_failed=false; };
 inline bool finite_bits(float f) { uint32_t u; std::memcpy(&u,&f,4); return (u & 0x7f800000u)!=0x7f800000u; }
 struct Tangent4 { float x,y,z,w; };

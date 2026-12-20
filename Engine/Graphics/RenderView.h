@@ -7,7 +7,7 @@
 #include "Graphics/RenderScene.h"
 #include <vector>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 /**
  * @brief 渲染视图类型
@@ -128,4 +128,4 @@ private:
     utl::vector<const RenderProxy*> visibleProxies_;
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

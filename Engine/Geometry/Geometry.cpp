@@ -8,7 +8,7 @@
 #include "Utilities/Vector.h"
 #include "Id.h"
 
-namespace primal::geometry {
+namespace prism::geometry {
 
 // ---------------------------------------------------------------------------
 // Algorithm registry implementation (inline with static storage)
@@ -363,4 +363,4 @@ void init() {
     register_algorithm(GeometryType::Polyline, algorithms::polyline::make_entry());
 }
 
-} // namespace primal::geometry
+} // namespace prism::geometry

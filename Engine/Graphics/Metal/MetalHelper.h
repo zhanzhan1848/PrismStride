@@ -2,7 +2,7 @@
 
 #include "MetalCommonHeaders.h"
 
-namespace primal::graphics::metal
+namespace prism::graphics::metal
 {
     constexpr u64 align_size_for_constant_buffer(u64 size)
 	{

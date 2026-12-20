@@ -15,7 +15,7 @@
 #include <cstdio>
 #include <memory>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 /**
  * @brief 获取数据格式的字节大小
@@ -510,4 +510,4 @@ void PrintResourceStats(const ResourceStats& stats) {
            stats.totalMemoryUsage / (1024.0f * 1024.0f));
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

@@ -1,7 +1,7 @@
 #include "RenderProxy.h"
 #include "RenderMesh.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 RenderProxy::RenderProxy()
     : transform(rhi::math::CreateTranslationMatrix(math::v3{0.f, 0.f, 0.f})),
@@ -49,4 +49,4 @@ void RenderProxy::RecalculateWorldAABB() {
     }
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

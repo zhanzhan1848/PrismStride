@@ -39,11 +39,11 @@
 
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
 
-using namespace primal;
-using namespace primal::graphics::rhi;
-using namespace primal::graphics::rhi;
-using namespace primal::graphics::vt;
-using namespace primal::content;
+using namespace prism;
+using namespace prism::graphics::rhi;
+using namespace prism::graphics::rhi;
+using namespace prism::graphics::vt;
+using namespace prism::content;
 using namespace Engine::Test;
 
 namespace {

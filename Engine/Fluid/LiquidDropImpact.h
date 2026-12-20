@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace primal::fluid {
+namespace prism::fluid {
 
 // Seed the water-release case from its SI dimensions at the requested sample spacing.
 inline void AppendDropImpactParticles(std::vector<Particle>& seed, float radius, float depth,
@@ -81,4 +81,4 @@ inline void AppendDropImpactParticles(std::vector<Particle>& seed, float radius,
     }
 }
 
-} // namespace primal::fluid
+} // namespace prism::fluid

@@ -60,14 +60,14 @@ extern "C" {
 #include "lauxlib.h"
 }
 
-namespace id = primal::id;
-namespace math = primal::math;
-namespace game_entity = primal::game_entity;
-namespace transform = primal::transform;
+namespace id = prism::id;
+namespace math = prism::math;
+namespace game_entity = prism::game_entity;
+namespace transform = prism::transform;
 
 EDITOR_INTERFACE void WorldSetScriptHost(WorldScriptRequest callback, void* context)
 {
-    primal::scripting::world_bridge = {callback, context};
+    prism::scripting::world_bridge = {callback, context};
 }
 
 namespace {
@@ -221,22 +221,22 @@ void register_script_globals(void* lua_state)
     lua_pushcfunction(L, self_scale);         lua_setfield(L, -2, "scale");
     lua_pushcfunction(L, self_set_scale);     lua_setfield(L, -2, "set_scale");
     lua_setglobal(L, "entity");
-    primal::scripting::register_input_table(L);
+    prism::scripting::register_input_table(L);
     // ai-navigation S1：脚本侧导航任务表（同一运行态，宿主/脚本共用）
-    primal::scripting::register_nav_table(L);
+    prism::scripting::register_nav_table(L);
     // physics S2：脚本侧角色移动表（同一实体绑定运行态）
-    primal::scripting::g_character_bridge.move = &CharacterMoveBridge;
-    primal::scripting::g_character_bridge.state = &CharacterStateBridge;
-    primal::scripting::register_character_table(L);
+    prism::scripting::g_character_bridge.move = &CharacterMoveBridge;
+    prism::scripting::g_character_bridge.state = &CharacterStateBridge;
+    prism::scripting::register_character_table(L);
     // audio S2：脚本侧音频事件表（播放经宿主回调——引擎不持设备）
-    primal::scripting::g_audio_bridge.play = &AudioPlay;
-    primal::scripting::g_audio_bridge.set_group = &AudioSetGroupGain;
-    primal::scripting::g_audio_bridge.set_master = &AudioSetMasterGain;
-    primal::scripting::register_audio_table(L);
+    prism::scripting::g_audio_bridge.play = &AudioPlay;
+    prism::scripting::g_audio_bridge.set_group = &AudioSetGroupGain;
+    prism::scripting::g_audio_bridge.set_master = &AudioSetMasterGain;
+    prism::scripting::register_audio_table(L);
     // gameplay S1：玩法规则受控写入口（game.state.get/transition——同一
     // gameplay::runtime 运行态，宿主 ABI 与脚本共用单份实现）
-    primal::scripting::register_game_table(L);
-    primal::scripting::register_world_table(L);
+    prism::scripting::register_game_table(L);
+    prism::scripting::register_world_table(L);
 }
 
 // ---------------------------------------------------------------------------
@@ -255,7 +255,7 @@ u64 find_or_register_type(const char* lua_path)
 
     // type_name 用规范化路径——跨运行稳定（ScriptState types.<T> 命名空间
     // 需要），同文件多实例共享一个 lua_State/类型槽。
-    u64 type_id = primal::lua_backend::LuaBackend::instance().register_type(key.c_str(), lua_path);
+    u64 type_id = prism::lua_backend::LuaBackend::instance().register_type(key.c_str(), lua_path);
     if (type_id == u64_invalid_id) return u64_invalid_id;
     g_type_by_path[key] = type_id;
     return type_id;
@@ -272,8 +272,8 @@ EDITOR_INTERFACE u32 ScriptEnsureSystems()
 {
     std::lock_guard<std::mutex> lock(g_script_mutex);
     if (g_systems_ready) return 1u;
-    primal::script::initialize();
-    if (!primal::script::is_initialized()) {
+    prism::script::initialize();
+    if (!prism::script::is_initialized()) {
         std::fprintf(stderr, "[ScriptAPI] script::initialize failed\n");
         return 0u;
     }
@@ -282,8 +282,8 @@ EDITOR_INTERFACE u32 ScriptEnsureSystems()
     // 顺序前缀比对，"." 会把所有路径先吸进只读 Data 根（log:// 拒写实测）。
     {
         namespace fs = std::filesystem;
-        auto& sandbox = primal::script::filesystem();
-        using RK = primal::script::RootKind;
+        auto& sandbox = prism::script::filesystem();
+        using RK = prism::script::RootKind;
         fs::create_directories("./ScriptsData");
         fs::create_directories("./ScriptsSave");
         fs::create_directories("./ScriptsLog");
@@ -293,7 +293,7 @@ EDITOR_INTERFACE u32 ScriptEnsureSystems()
         sandbox.set_root(RK::Log, "./ScriptsLog");
         sandbox.set_root(RK::Cache, "./ScriptsCache");
     }
-    auto& backend = primal::lua_backend::LuaBackend::instance();
+    auto& backend = prism::lua_backend::LuaBackend::instance();
     backend.initialize();
     backend.set_extra_globals_registrar(&register_script_globals);
     g_systems_ready = true;
@@ -328,7 +328,7 @@ EDITOR_INTERFACE u64 ScriptCreateForEntity(u32 entity_id, const char* lua_path,
         return kInvalidScriptHandle;
     }
 
-    const u64 script_id = primal::lua_backend::LuaBackend::instance().create_instance(
+    const u64 script_id = prism::lua_backend::LuaBackend::instance().create_instance(
         type_id, entity_id, param_keys, param_values, param_count);
     if (script_id == u64_invalid_id) {
         std::fprintf(stderr, "[ScriptAPI] create_instance failed: entity=%u path=%s\n",
@@ -347,8 +347,8 @@ EDITOR_INTERFACE void ScriptDestroyForEntity(u64 script_id)
     std::lock_guard<std::mutex> lock(g_script_mutex);
     const auto it = g_entity_by_script.find(script_id);
     if (it == g_entity_by_script.end()) return;
-    if (primal::script::is_initialized())
-        primal::script::remove_for_entity(game_entity::entity_id(it->second));
+    if (prism::script::is_initialized())
+        prism::script::remove_for_entity(game_entity::entity_id(it->second));
     g_entity_by_script.erase(it);
 }
 
@@ -359,19 +359,19 @@ EDITOR_INTERFACE void ScriptEndPlaySession()
 {
     std::lock_guard<std::mutex> lock(g_script_mutex);
     for (const auto& [handle, entity] : g_entity_by_script) {
-        primal::script::remove_for_entity(game_entity::entity_id(entity));
+        prism::script::remove_for_entity(game_entity::entity_id(entity));
     }
     g_entity_by_script.clear();
     // A destroy callback can emit a Lua table. Its queued payload owns a
     // registry reference and must be released while that VM is still alive.
-    primal::script::script_event_bus::instance().discard_pending_events();
+    prism::script::script_event_bus::instance().discard_pending_events();
     if (g_systems_ready) {
-        primal::lua_backend::LuaBackend::instance().shutdown();
-        primal::script::shutdown();
+        prism::lua_backend::LuaBackend::instance().shutdown();
+        prism::script::shutdown();
         g_type_by_path.clear();
         g_systems_ready = false;
     }
-    primal::scripting::InputState::instance().clear();
+    prism::scripting::InputState::instance().clear();
 }
 
 // input-camera S1：宿主每帧写入动作状态（键位→动作映射在宿主侧完成）。
@@ -380,14 +380,14 @@ EDITOR_INTERFACE void ScriptEndPlaySession()
 EDITOR_INTERFACE void ScriptSetInputState(const char* action, u32 down)
 {
     if (!action || !*action) return;
-    primal::scripting::InputState::instance().set(action, down != 0u);
+    prism::scripting::InputState::instance().set(action, down != 0u);
 }
 
 // Deliver a committed host action through the same serializable event queue as gameplay rules.
 EDITOR_INTERFACE void ScriptEmitEntityEvent(const char* event_name, u32 entity)
 {
-    if (event_name && *event_name && primal::script::is_initialized())
-        primal::script::script_event_bus::instance().emit_portable_bytes(event_name, std::to_string(entity));
+    if (event_name && *event_name && prism::script::is_initialized())
+        prism::script::script_event_bus::instance().emit_portable_bytes(event_name, std::to_string(entity));
 }
 
 // S1 实现 = 同实体销毁重建（begin_play 会以新 params 重放）。返回新 handle；
@@ -406,14 +406,14 @@ EDITOR_INTERFACE u64 ScriptSetParamsForEntity(u64 script_id,
     if (it == g_entity_by_script.end()) return kInvalidScriptHandle;
     const id::id_type entity = it->second;
 
-    auto* inst = primal::lua_backend::LuaBackend::instance().find_instance(script_id);
+    auto* inst = prism::lua_backend::LuaBackend::instance().find_instance(script_id);
     if (!inst || !inst->type) return kInvalidScriptHandle;
     const u64 type_id = inst->type->type_id;
 
-    primal::script::remove_for_entity(game_entity::entity_id(entity));
+    prism::script::remove_for_entity(game_entity::entity_id(entity));
     g_entity_by_script.erase(it);
 
-    const u64 fresh = primal::lua_backend::LuaBackend::instance().create_instance(
+    const u64 fresh = prism::lua_backend::LuaBackend::instance().create_instance(
         type_id, entity, param_keys, param_values, param_count);
     if (fresh == u64_invalid_id) {
         std::fprintf(stderr, "[ScriptAPI] set-params recreate failed (entity=%llu)\n",

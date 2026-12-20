@@ -8,7 +8,7 @@
 #include "Engine/Graphics/RHI/Platforms/Dawn/DawnCommandBuffer.h"
 #include "Engine/Graphics/RenderScene.h"
 
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 using namespace graphics::rhi;
 
 // Per-page state. Static geometry is borrowed from the Sponza renderer and
@@ -83,4 +83,4 @@ private:
     std::vector<DescriptorSetHandle> compositeSets_;
     std::vector<ShaderHandle> shaders_;
 };
-} // namespace primal::tests::dawn_sponza
+} // namespace prism::tests::dawn_sponza

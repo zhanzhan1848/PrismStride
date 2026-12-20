@@ -5,7 +5,7 @@
 //
 // 依赖倒置边界：EngineDLL（本文件 + DiagnosticsAPI.cpp）持有 LogDispatch 与
 // 三个 sink（Console/RingBuffer/Callback）；核心层将来只依赖一个发射函数
-// primal::engine_dll::diag::Emit（见 §11.3 轨道 B/C 的重定向），对宿主、
+// prism::engine_dll::diag::Emit（见 §11.3 轨道 B/C 的重定向），对宿主、
 // sink、回调一无所知。宿主（编辑器/CLI/脚本）通过下面的 C ABI 三件套接管
 // 日志去向，全部为追加导出，不改动任何既有导出签名。
 //
@@ -18,14 +18,14 @@
 #include <cstdint>
 
 // 日志级别常量（与引擎 RHIDebug.h 的 DebugLevel 数值一致）。
-namespace primal::engine_dll::diag {
+namespace prism::engine_dll::diag {
 inline constexpr std::uint32_t kLevelTrace = 0;
 inline constexpr std::uint32_t kLevelDebug = 1;
 inline constexpr std::uint32_t kLevelInfo  = 2;
 inline constexpr std::uint32_t kLevelWarn  = 3;
 inline constexpr std::uint32_t kLevelError = 4;
 inline constexpr std::uint32_t kLevelFatal = 5;
-} // namespace primal::engine_dll::diag
+} // namespace prism::engine_dll::diag
 
 // 宿主回调。线程契约：在引擎发出日志的线程上同步触发（任意线程）；不得阻塞、
 // 不得重入本模块（Install/SetLevel/SetFilter/CopyRecentLogs）；不得抛异常跨越
@@ -63,14 +63,14 @@ EDITOR_INTERFACE void FlushLogQueue();
 
 } // extern "C"
 
-namespace primal::engine_dll::diag {
+namespace prism::engine_dll::diag {
 
 // 核心层（轨道 B/C 迁移后）唯一的发射入口。没人装回调时它也不是空操作——
 // ConsoleSink/RingBuffer 常开。level 取值为文件头注释的 0..5。
 void Emit(std::uint32_t level, const char* category, const char* fmt, ...);
 
 // 库加载时（DllMain.cpp constructor/DllMain）把本模块的分发器注入核心的
-// primal::diag 插槽——此后核心层的 primal::diag::Emit 直达本模块三 sink。
+// prism::diag 插槽——此后核心层的 prism::diag::Emit 直达本模块三 sink。
 void RegisterCoreEmitter();
 
 // EngineDLL 每渲染一帧推进一次（FrameAPI.RenderFrame / PipelineRenderFrame*
@@ -97,4 +97,4 @@ const char* GetCrashPathPrefix();
 // 写黑匣子快照 → on_crash → 恢复默认处置 re-raise。
 void InstallCrashHandler();
 
-} // namespace primal::engine_dll::diag
+} // namespace prism::engine_dll::diag

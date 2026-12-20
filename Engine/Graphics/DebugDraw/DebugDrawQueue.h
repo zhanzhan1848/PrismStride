@@ -13,7 +13,7 @@
 #include "Utilities/MathTypes.h"
 #include <vector>
 
-namespace primal::graphics::debug_draw {
+namespace prism::graphics::debug_draw {
 
 struct DebugLine {
     math::v3 a;
@@ -34,4 +34,4 @@ u32 drain_into(std::vector<DebugLine>& out);
 
 u32 line_count();
 
-} // namespace primal::graphics::debug_draw
+} // namespace prism::graphics::debug_draw

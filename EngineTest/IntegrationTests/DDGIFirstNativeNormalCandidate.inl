@@ -21,7 +21,7 @@ static bool DDGIFirstNativeFinite(float value) {
 // intentionally reads only positions/elements needed to establish identity;
 // it does not turn the candidate into a full UV upload audit.
 static bool BuildDDGIFirstNativeTriangleMapping(
-    const primal::utl::vector<SceneDataMeshInfo>& sceneMeshes,
+    const prism::utl::vector<SceneDataMeshInfo>& sceneMeshes,
     const std::vector<SCProofTriangle>& firstScene,
     std::vector<u8>& mappingBytes,
     std::string& error) {
@@ -51,7 +51,7 @@ static bool BuildDDGIFirstNativeTriangleMapping(
             meshes[mi] = meshes[previous];
             meshes[mi].instanceIndex = mi;
         } else {
-            if (!primal::content::get_rhi_mesh_asset(sceneMeshes[mi].meshEntityId,
+            if (!prism::content::get_rhi_mesh_asset(sceneMeshes[mi].meshEntityId,
                                                      meshes[mi].asset) ||
                 (meshes[mi].asset.index_size != 2u &&
                  meshes[mi].asset.index_size != 4u) ||
@@ -160,7 +160,7 @@ static bool RunDDGIFirstNativeNormalCandidate(
     const std::vector<math::v4>& raySourceRecords,
     u32 fullRayCapacity,
     u32 raysPerProbe,
-    const primal::utl::vector<SceneDataMeshInfo>& sceneMeshes,
+    const prism::utl::vector<SceneDataMeshInfo>& sceneMeshes,
     const nanite::GPUMaterialRegistry* materialRegistry) {
     const char* prefix = std::getenv("DDGI_FIRST_NATIVE_NORMAL_PREFIX");
     if (!prefix || !prefix[0]) return true;

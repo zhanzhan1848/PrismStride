@@ -2,18 +2,18 @@
 #include "Graphics/Utilities/PRTBaker.h"
 #include "Graphics/Utilities/BVH.hpp"
 
-using namespace primal::graphics::utl;
-using namespace primal::math;
+using namespace prism::graphics::utl;
+using namespace prism::math;
 
 Engine::Test::TestResult TestBVHIntersection()
 {
     // Create a single triangle
-    primal::utl::vector<primal::math::v3> vertices;
-    vertices.push_back(primal::math::v3{-1.0f, 0.0f, -1.0f});
-    vertices.push_back(primal::math::v3{ 1.0f, 0.0f, -1.0f});
-    vertices.push_back(primal::math::v3{ 0.0f, 0.0f,  1.0f});
+    prism::utl::vector<prism::math::v3> vertices;
+    vertices.push_back(prism::math::v3{-1.0f, 0.0f, -1.0f});
+    vertices.push_back(prism::math::v3{ 1.0f, 0.0f, -1.0f});
+    vertices.push_back(prism::math::v3{ 0.0f, 0.0f,  1.0f});
 
-    primal::utl::vector<u32> indices;
+    prism::utl::vector<u32> indices;
     indices.push_back(0);
     indices.push_back(1);
     indices.push_back(2);
@@ -22,7 +22,7 @@ Engine::Test::TestResult TestBVHIntersection()
     bvh.Build(vertices, indices);
 
     // Test hit
-    BVH::Ray ray_hit(primal::math::v3{0.0f, 1.0f, 0.0f}, primal::math::v3{0.0f, -1.0f, 0.0f});
+    BVH::Ray ray_hit(prism::math::v3{0.0f, 1.0f, 0.0f}, prism::math::v3{0.0f, -1.0f, 0.0f});
     BVH::HitInfo hit;
     bool result = bvh.Intersect(ray_hit, hit);
     
@@ -30,7 +30,7 @@ Engine::Test::TestResult TestBVHIntersection()
     TEST_ASSERT(is_equal(hit.t, 1.0f), "Hit distance should be 1.0");
 
     // Test miss
-    BVH::Ray ray_miss(primal::math::v3{2.0f, 1.0f, 0.0f}, primal::math::v3{0.0f, -1.0f, 0.0f});
+    BVH::Ray ray_miss(prism::math::v3{2.0f, 1.0f, 0.0f}, prism::math::v3{0.0f, -1.0f, 0.0f});
     result = bvh.Intersect(ray_miss, hit);
     TEST_ASSERT(!result, "Ray should miss the triangle");
 
@@ -55,7 +55,7 @@ Engine::Test::TestResult TestPRTBaking_Unoccluded()
     desc.index_count = 0; // Empty geometry
     desc.num_samples = 8192; // Higher samples for better convergence
 
-    primal::utl::vector<sh::SH9> results;
+    prism::utl::vector<sh::SH9> results;
     bool success = PRTBaker::BakeShadowedTransfer(desc, results);
 
     TEST_ASSERT(success, "Baking should succeed");
@@ -93,7 +93,7 @@ Engine::Test::TestResult TestPRTBaking_Unoccluded()
     return Engine::Test::TestResult::Passed;
 }
 
-namespace primal::test
+namespace prism::test
 {
     void RegisterPRTTests(Engine::Test::TestSuite& suite)
     {
@@ -105,7 +105,7 @@ namespace primal::test
 int main()
 {
     Engine::Test::TestSuite suite("PRT Baker Tests");
-    primal::test::RegisterPRTTests(suite);
+    prism::test::RegisterPRTTests(suite);
     const auto runStats = suite.RunAllTests();
     return runStats.failedTests == 0 ? 0 : 1;
 }

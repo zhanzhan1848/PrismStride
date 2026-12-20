@@ -15,9 +15,9 @@
 #include <iostream>
 #include <string>
 
-using namespace primal::tools;
-using namespace primal::math;
-using namespace primal::tools::repair;
+using namespace prism::tools;
+using namespace prism::math;
+using namespace prism::tools::repair;
 
 namespace {
 
@@ -84,7 +84,7 @@ bool test_bridge_roundtrip_preserves_topology() {
     ProcessableMesh original = make_quad();
     ProcessableMesh working   = make_quad();
     Params p; p.ops = static_cast<u8>(Op::None);
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     bool modified = Run(working, p, errs);
 
     if (modified) return false;
@@ -106,7 +106,7 @@ bool test_bridge_drops_auxiliary_arrays_when_no_op() {
     m.indices.emplace_back(0); m.indices.emplace_back(2); m.indices.emplace_back(3);
 
     Params p; p.ops = static_cast<u8>(Op::None);
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     Run(m, p, errs);   // no-op: bridge should still preserve normals/UVs
 
     if (m.positions.size() != 4) return false;
@@ -125,7 +125,7 @@ bool test_remove_degenerate_face() {
 
     Params p;
     p.ops = static_cast<u8>(Op::RemoveDegenerateFaces);
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     bool modified = Run(m, p, errs);
 
     if (!modified) return false;
@@ -146,7 +146,7 @@ bool test_fill_hole_in_open_strip() {
     Params p;
     p.ops = static_cast<u8>(Op::FillHoles);
     p.max_hole_size = 0;        // unlimited — our hole has 10 boundary edges
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     bool modified = Run(m, p, errs);
 
     if (!modified) return false;
@@ -163,7 +163,7 @@ bool test_fill_hole_respects_max_size() {
     Params p;
     p.ops = static_cast<u8>(Op::FillHoles);
     p.max_hole_size = 1;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     bool modified = Run(m, p, errs);
 
     if (modified) return false;        // expected skipped
@@ -179,7 +179,7 @@ bool test_stitch_borders_noop_when_distance_zero() {
     Params p;
     p.ops = static_cast<u8>(Op::StitchBorders);
     p.stitch_distance = 0.f;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     bool modified = Run(m, p, errs);
     return !modified;
 }
@@ -194,7 +194,7 @@ bool test_orient_outward_runs_without_crash() {
 
     Params p;
     p.ops = static_cast<u8>(Op::OrientOutward);
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     Run(m, p, errs);
 
     // A consistently-wound input should remain a quad.
@@ -219,7 +219,7 @@ bool test_run_all_on_clean_mesh_is_noop() {
     const u32 tris_before = count_unique_triangles(m);
 
     Params p;   // Op::All
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     bool modified = Run(m, p, errs);
 
     // Tetrahedron is already clean → ideally no-op. We tolerate either result

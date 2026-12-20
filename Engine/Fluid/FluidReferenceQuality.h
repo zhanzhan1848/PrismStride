@@ -4,7 +4,7 @@
 
 #include <cstdint>
 
-namespace primal::fluid {
+namespace prism::fluid {
 
 enum class FluidReferenceQuality : std::uint8_t {
     Standard,
@@ -40,4 +40,4 @@ constexpr WaterReferenceResolution DamBreakReferenceResolution(FluidReferenceQua
         : WaterReferenceResolution{0.090f, {0.040f, 0.175f, 0.65f}};
 }
 
-} // namespace primal::fluid
+} // namespace prism::fluid

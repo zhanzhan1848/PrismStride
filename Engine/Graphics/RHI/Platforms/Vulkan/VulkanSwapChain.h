@@ -21,7 +21,7 @@
 
 #include <vector>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class VulkanDevice;
 
@@ -88,6 +88,6 @@ private:
     bool needsRecreate_{false};
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_VULKAN

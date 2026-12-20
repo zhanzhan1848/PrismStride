@@ -133,12 +133,12 @@ int main(int argc, char** argv)
     std::vector<std::uint8_t> geometry;
     std::string error;
 
-    assert(primal::content::normalize_cooked_mesh_scene(
+    assert(prism::content::normalize_cooked_mesh_scene(
         scene.data(), scene.size(), geometry, &error));
     assert(error.empty());
     assert(read_u32(geometry, 0) == 1);  // normalized lod_count
     assert(read_u32(geometry, 8) == 1);  // submesh_count
-    assert(!primal::content::normalize_cooked_mesh_scene(
+    assert(!prism::content::normalize_cooked_mesh_scene(
         scene.data(), scene.size() - 1, geometry, &error));
     assert(geometry.empty());
 
@@ -156,12 +156,12 @@ int main(int argc, char** argv)
             write_mesh(model, 1, 20.0f);
         }
         std::vector<std::uint8_t> normalized;
-        assert(primal::content::normalize_cooked_mesh_scene(model.data(), model.size(), normalized));
+        assert(prism::content::normalize_cooked_mesh_scene(model.data(), model.size(), normalized));
         assert(read_u32(normalized, 0) == 2 && read_u32(normalized, 8) == 2);
         const auto second = 16 + read_u32(normalized, 12);
         assert(read_u32(normalized, second + 4) == 2);
         std::vector<std::uint8_t> legacy;
-        assert(primal::content::normalize_cooked_mesh_scene(normalized.data(), normalized.size(), legacy));
+        assert(prism::content::normalize_cooked_mesh_scene(normalized.data(), normalized.size(), legacy));
         assert(legacy == normalized);
     }
 
@@ -172,7 +172,7 @@ int main(int argc, char** argv)
                         // intentional truncated-blob failure above.
         auto lm_scene = make_scene_with_lightmap_uvs();
         std::vector<std::uint8_t> lm_geometry;
-        assert(primal::content::normalize_cooked_mesh_scene(
+        assert(prism::content::normalize_cooked_mesh_scene(
             lm_scene.data(), lm_scene.size(), lm_geometry, &error));
         assert(error.empty());
         assert(!lm_geometry.empty());
@@ -191,7 +191,7 @@ int main(int argc, char** argv)
         file.seekg(0, std::ios::beg);
         std::vector<std::uint8_t> real_blob(static_cast<std::size_t>(size));
         assert(file.read(reinterpret_cast<char*>(real_blob.data()), size));
-        if (!primal::content::normalize_cooked_mesh_scene(
+        if (!prism::content::normalize_cooked_mesh_scene(
             real_blob.data(), real_blob.size(), geometry, &error))
         {
             std::cerr << "Real cooked mesh rejected: " << error << '\n';

@@ -6,7 +6,7 @@
 
 #include <vector>
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 namespace {
 
@@ -123,4 +123,4 @@ WFCStreamDrainResult WFCOutput::DrainStream(WFCStepBuffer& buf,
     return result;
 }
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

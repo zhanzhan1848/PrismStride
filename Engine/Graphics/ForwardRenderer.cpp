@@ -46,7 +46,7 @@
 #include "Graphics/Dawn/ShaderLoader.h"
 #endif
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 constexpr u32 MAX_CSM_CASCADES = 4;
 constexpr u32 MAX_SPOT_SHADOWS = 4;
@@ -1463,7 +1463,7 @@ void ForwardRenderer::RenderDawnDepthPrepass(rhi::RHICommandBuffer* cmdBuffer,
     cmdBuffer->BindGraphicsPipeline(dawnPrepassPipeline_);
 
     // Camera view-projection (no jitter — this is the whole point of the pass).
-    const primal::math::m4x4 viewProj = view.GetViewProjectionMatrix();
+    const prism::math::m4x4 viewProj = view.GetViewProjectionMatrix();
 
     // Per-frame bump allocator: 256B aligned slots carved from the mapped pool.
     u32 offset = 0;
@@ -1477,7 +1477,7 @@ void ForwardRenderer::RenderDawnDepthPrepass(rhi::RHICommandBuffer* cmdBuffer,
         if (!proxy) continue;
         if (offset + DAWN_PREPASS_PER_OBJECT_ALIGN > DAWN_PREPASS_PER_OBJECT_ALIGN * DAWN_PREPASS_MAX_OBJECTS) break;
 
-        auto* perObject = reinterpret_cast<primal::math::m4x4*>(base + offset);
+        auto* perObject = reinterpret_cast<prism::math::m4x4*>(base + offset);
         *perObject = viewProj * proxy->transform;
 
         u32 dynamicOffset = offset;
@@ -1672,14 +1672,14 @@ void ForwardRenderer::RenderDawnGBuffer(rhi::RHICommandBuffer* cmdBuffer,
 
         // Per-frame bump allocator: 256B aligned slots carved from the mapped pool.
         // Matches RenderDawnDepthPrepass's allocator pattern.
-        const primal::math::m4x4 viewProj = view.GetViewProjectionMatrix();
+        const prism::math::m4x4 viewProj = view.GetViewProjectionMatrix();
         u32 offset = 0;
         u8* base = static_cast<u8*>(dawnGBufferPerObjectMapped_[fi]);
         if (base) {
             struct GBufferPerObjectGPU {
-                primal::math::m4x4 world;
-                primal::math::m4x4 worldViewProjection;
-                primal::math::m4x4 prevWorldViewProjection;
+                prism::math::m4x4 world;
+                prism::math::m4x4 worldViewProjection;
+                prism::math::m4x4 prevWorldViewProjection;
             };
             static_assert(sizeof(GBufferPerObjectGPU) <= DAWN_GBUFFER_PER_OBJECT_ALIGN,
                           "GBufferPerObjectGPU must fit in one slot");
@@ -2927,4 +2927,4 @@ void ForwardRenderer::SetDawnDebugParam(u32 index, float value) {
     }
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

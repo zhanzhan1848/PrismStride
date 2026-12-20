@@ -364,7 +364,7 @@ static int TestPerf() {
 // Phase 9.3b — Headless sub-tests (Task 11)
 // ============================================================================
 // These exercise the GPU SurfaceNets-from-GlobalSDF path without the full
-// render pipeline. Device access comes from primal::graphics::get_rhi_device()
+// render pipeline. Device access comes from prism::graphics::get_rhi_device()
 // (available after InitializeEngine succeeds). If GlobalSDF lacks a debug-fill
 // path (the current state — no DebugFill / AddMeshSource API is exposed), the
 // geometry-producing sub-tests skip gracefully and rely on Task 12's render
@@ -386,8 +386,8 @@ static int TestPerf() {
 //   gracefully (return true with stderr note)." Task 12's render sub-test is
 //   the authoritative coverage path — it runs GlobalSDF through the full
 //   StandardRenderPipeline which does voxelization before meshing.
-static int TestGPUSurfaceNetsFromGlobalSDF(primal::graphics::rhi::RHIDeviceBase* device) {
-    using namespace primal::graphics;
+static int TestGPUSurfaceNetsFromGlobalSDF(prism::graphics::rhi::RHIDeviceBase* device) {
+    using namespace prism::graphics;
     std::cout << "\n--- TestGPUSurfaceNetsFromGlobalSDF ---\n";
 
     if (!device) {
@@ -409,19 +409,19 @@ static int TestGPUSurfaceNetsFromGlobalSDF(primal::graphics::rhi::RHIDeviceBase*
 
     // Populate cascade 0 with a sphere SDF (radius 8 at origin).
     // DebugFill samples the callback on CPU and uploads via staging buffer.
-    const bool filled = sdf.DebugFill([](const primal::math::v3& p) {
+    const bool filled = sdf.DebugFill([](const prism::math::v3& p) {
         return std::sqrt(p.x*p.x + p.y*p.y + p.z*p.z) - 8.0f;
     });
     CHECK(filled, "GlobalSDF::DebugFill populated cascades");
     if (!filled) { sdf.Shutdown(); return 0; }
 
     StreamingMesh sm = CreateStreamingMesh(
-        device, 32, primal::math::v3{-16.f, -16.f, -16.f}, primal::math::v3{16.f, 16.f, 16.f});
+        device, 32, prism::math::v3{-16.f, -16.f, -16.f}, prism::math::v3{16.f, 16.f, 16.f});
     CHECK(sm.IsValid(), "CreateStreamingMesh valid");
     if (!sm.IsValid()) { sdf.Shutdown(); return 0; }
 
     const bool ok = pcg::GPUMesher::Get().GenerateSurfaceNetsFromGlobalSDF(
-        sdf, primal::math::v3{-16.f, -16.f, -16.f}, primal::math::v3{16.f, 16.f, 16.f},
+        sdf, prism::math::v3{-16.f, -16.f, -16.f}, prism::math::v3{16.f, 16.f, 16.f},
         32, 0.0f, sm);
     CHECK(ok, "GenerateSurfaceNetsFromGlobalSDF dispatch succeeded");
     if (!ok) { DestroyStreamingMesh(device, sm); sdf.Shutdown(); return 0; }
@@ -450,8 +450,8 @@ static int TestGPUSurfaceNetsFromGlobalSDF(primal::graphics::rhi::RHIDeviceBase*
 //
 //   Same constraint as sub-test 4: requires populated GlobalSDF cascade
 //   textures. Skip gracefully and defer to Task 12.
-static int TestStreamingMeshBufferPersistence(primal::graphics::rhi::RHIDeviceBase* device) {
-    using namespace primal::graphics;
+static int TestStreamingMeshBufferPersistence(prism::graphics::rhi::RHIDeviceBase* device) {
+    using namespace prism::graphics;
     std::cout << "\n--- TestStreamingMeshBufferPersistence ---\n";
 
     if (!device) {
@@ -471,14 +471,14 @@ static int TestStreamingMeshBufferPersistence(primal::graphics::rhi::RHIDeviceBa
         if (!ok) return 0;
     }
 
-    const bool filled = sdf.DebugFill([](const primal::math::v3& p) {
+    const bool filled = sdf.DebugFill([](const prism::math::v3& p) {
         return std::sqrt(p.x*p.x + p.y*p.y + p.z*p.z) - 8.0f;
     });
     CHECK(filled, "GlobalSDF::DebugFill populated cascades");
     if (!filled) { sdf.Shutdown(); return 0; }
 
     StreamingMesh sm = CreateStreamingMesh(
-        device, 32, primal::math::v3{-16.f, -16.f, -16.f}, primal::math::v3{16.f, 16.f, 16.f});
+        device, 32, prism::math::v3{-16.f, -16.f, -16.f}, prism::math::v3{16.f, 16.f, 16.f});
     CHECK(sm.IsValid(), "CreateStreamingMesh valid");
     if (!sm.IsValid()) { sdf.Shutdown(); return 0; }
 
@@ -527,12 +527,12 @@ static int TestGlobalSDFMeshNodeFallback() {
     // RenderPipeline::Get() returns nullptr in this test context (we never
     // constructed a StandardRenderPipeline). GlobalSDFMeshNode::Execute checks
     // that first and emits the sentinel.
-    primal::graphics::pcg::GlobalSDFMeshNode node;
+    prism::graphics::pcg::GlobalSDFMeshNode node;
     node.Execute();
 
     // Output pin should carry PCGGeometryData with content_id == invalid_id.
     auto* out = node.outputs[0].AsGeometry();
-    const bool fallback_ok = (out != nullptr && out->content_id == primal::id::invalid_id);
+    const bool fallback_ok = (out != nullptr && out->content_id == prism::id::invalid_id);
     CHECK(fallback_ok, "GlobalSDFMeshNode emitted invalid_id sentinel when pipeline unavailable");
 
     return 0;
@@ -542,7 +542,7 @@ static int TestGlobalSDFMeshNodeFallback() {
 //   Headless: CreateStreamingMesh + DestroyStreamingMesh, verify no UAF and
 //   that the struct is reset to invalid handles. Registration requires the
 //   full pipeline — that path is covered by Task 12.
-static int TestStreamingMeshUnregisterTombstone(primal::graphics::rhi::RHIDeviceBase* device) {
+static int TestStreamingMeshUnregisterTombstone(prism::graphics::rhi::RHIDeviceBase* device) {
     std::cout << "\n--- TestStreamingMeshUnregisterTombstone ---\n";
 
     if (!device) {
@@ -551,12 +551,12 @@ static int TestStreamingMeshUnregisterTombstone(primal::graphics::rhi::RHIDevice
         return 0;
     }
 
-    primal::graphics::StreamingMesh sm = primal::graphics::CreateStreamingMesh(
-        device, 32, primal::math::v3{-16.f, -16.f, -16.f}, primal::math::v3{16.f, 16.f, 16.f});
+    prism::graphics::StreamingMesh sm = prism::graphics::CreateStreamingMesh(
+        device, 32, prism::math::v3{-16.f, -16.f, -16.f}, prism::math::v3{16.f, 16.f, 16.f});
     CHECK(sm.IsValid(), "CreateStreamingMesh valid");
     if (!sm.IsValid()) return 0;
 
-    primal::graphics::DestroyStreamingMesh(device, sm);
+    prism::graphics::DestroyStreamingMesh(device, sm);
     CHECK(!sm.IsValid(), "DestroyStreamingMesh reset all handles to invalid");
     // If we got here without a crash, no UAF occurred.
 
@@ -597,8 +597,8 @@ static int TestGlobalSDFMeshNodeVisual() {
 //   Wall-clock budget for GPU SurfaceNets-from-GlobalSDF dispatch.
 //   Budget: <3ms @ 64³ (spec §2). Uses DebugFill to populate cascade 0 with
 //   a sphere SDF, then dispatches once and measures wall-clock time.
-static int TestGlobalSDFMeshPerf(primal::graphics::rhi::RHIDeviceBase* device) {
-    using namespace primal::graphics;
+static int TestGlobalSDFMeshPerf(prism::graphics::rhi::RHIDeviceBase* device) {
+    using namespace prism::graphics;
     std::cout << "\n--- TestGlobalSDFMeshPerf ---\n";
 
     if (!device) {
@@ -621,7 +621,7 @@ static int TestGlobalSDFMeshPerf(primal::graphics::rhi::RHIDeviceBase* device) {
           "GlobalSDF cascade 0 texture allocated");
 
     // Populate cascades with a sphere SDF so dispatch reads real data.
-    const bool filled = sdf.DebugFill([](const primal::math::v3& p) {
+    const bool filled = sdf.DebugFill([](const prism::math::v3& p) {
         return std::sqrt(p.x*p.x + p.y*p.y + p.z*p.z) - 8.0f;
     });
     CHECK(filled, "GlobalSDF::DebugFill populated cascades");
@@ -739,7 +739,7 @@ int main() {
     // GetEngineDeviceHandle (crosses dylib boundary correctly) — calling
     // get_rhi_device() directly hits the exe's static copy of g_rhiDevice
     // which stays null (see note above the 9.3b includes).
-    auto* rhi_device = reinterpret_cast<primal::graphics::rhi::RHIDeviceBase*>(
+    auto* rhi_device = reinterpret_cast<prism::graphics::rhi::RHIDeviceBase*>(
         GetEngineDeviceHandle ? GetEngineDeviceHandle() : 0);
     if (rhi_device) {
         std::cout << "[INFO] RHI device resolved via GetEngineDeviceHandle: "

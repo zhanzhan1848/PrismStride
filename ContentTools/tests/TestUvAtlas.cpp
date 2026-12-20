@@ -17,9 +17,9 @@
 #include <iostream>
 #include <string>
 
-using namespace primal::tools;
-using namespace primal::math;
-using namespace primal::tools::uvatlas;
+using namespace prism::tools;
+using namespace prism::math;
+using namespace prism::tools::uvatlas;
 
 namespace {
 
@@ -69,7 +69,7 @@ bool test_texture_uv_cube_runs_and_normalizes() {
     ProcessableMesh m = make_cube();
     const u32 tris_before = (u32)m.indices.size() / 3;
     Params p = ForTexture();
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     if (!Run(m, p, errs)) return false;
 
     const UVSet* tex = find_uv_set(m, UVSetPurpose::Texture);
@@ -89,7 +89,7 @@ bool test_texture_uv_cube_runs_and_normalizes() {
 bool test_lightmap_uv_cube_strict_in_range() {
     ProcessableMesh m = make_cube();
     Params p = ForLightmap();
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     if (!Run(m, p, errs)) return false;
 
     const UVSet* lm = find_uv_set(m, UVSetPurpose::Lightmap);
@@ -130,7 +130,7 @@ bool test_multi_uvset_preservation_through_xref() {
     }
 
     Params p = ForTexture();
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     if (!Run(m, p, errs)) return false;
 
     // After Run: the Lightmap UVSet (not the target) must still be present,
@@ -163,7 +163,7 @@ bool test_normals_preserved_through_xref() {
         m.normals.emplace_back(v3{(f32)i, (f32)i + 0.5f, (f32)i + 0.25f});
     }
     Params p = ForTexture();
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     if (!Run(m, p, errs)) return false;
     if (m.normals.size() != m.positions.size()) return false;
     // Every output normal must be one of the original sentinels.
@@ -185,7 +185,7 @@ bool test_normals_preserved_through_xref() {
 bool test_empty_mesh_returns_warning() {
     ProcessableMesh m;   // empty
     Params p;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     bool ok = Run(m, p, errs);
     if (ok) return false;
     bool found = false;
@@ -199,7 +199,7 @@ bool test_triangle_count_preserved_for_closed_mesh() {
     ProcessableMesh m = make_cube();
     const u32 tris_before = (u32)m.indices.size() / 3;
     Params p = ForTexture();
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     if (!Run(m, p, errs)) return false;
     const u32 tris_after = (u32)m.indices.size() / 3;
     // For a closed, clean manifold xatlas should not drop triangles.

@@ -5,7 +5,7 @@
 #include "../RHI/Core/RHIMeshAsset.h"
 #include "../Utilities/Vector.h"
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 // Meshlet vertex/triangle limits. The triangle cap MUST match the vertex_count
 // written by stage7_build_indirect_commands (384 = 128 * 3). If triangle_count
@@ -27,4 +27,4 @@ struct SynthesizedMeshlets {
 // generates it on demand from position + index buffers.
 void SynthesizeMeshlets(const rhi::RHIMeshAsset& asset, SynthesizedMeshlets& out);
 
-} // namespace primal::graphics::nanite
+} // namespace prism::graphics::nanite

@@ -10,7 +10,7 @@
 #include "WFCTypes.h"
 #include "WFCObserver.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 class WFCDistanceObserver : public WFCObserver {
 public:
@@ -27,4 +27,4 @@ private:
     bool empty_{false};
 };
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

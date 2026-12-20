@@ -1,7 +1,7 @@
 #include "JobSystem.h"
 #include <queue>
 
-namespace primal::jobsystem {
+namespace prism::jobsystem {
 
 JobSystem* JobSystem::s_instance = nullptr;
 
@@ -138,4 +138,4 @@ u32 JobSystem::GetCurrentThreadIndex()
     return u32_invalid_id;
 }
 
-} // namespace primal::jobsystem
+} // namespace prism::jobsystem

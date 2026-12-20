@@ -6,7 +6,7 @@
 #include <vector>
 
 int main() {
-    using namespace primal;
+    using namespace prism;
     std::vector<cluster::component> retired;
     cluster::init_info info{};
     info.geometry_content_id = 17;

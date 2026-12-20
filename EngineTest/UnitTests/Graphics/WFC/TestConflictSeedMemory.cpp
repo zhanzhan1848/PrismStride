@@ -6,7 +6,7 @@
 #include "../../TestFramework.h"
 #include "Engine/Graphics/WFC/RestartPolicy.h"
 
-using namespace primal::graphics::wfc;
+using namespace prism::graphics::wfc;
 using namespace Engine::Test;
 
 // Same (coord, tile) called twice should dedupe — one record, occurrence_count=2.

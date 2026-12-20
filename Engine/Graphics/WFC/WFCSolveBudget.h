@@ -20,7 +20,7 @@
 #include "../../Common/PrimitiveTypes.h"
 #include <chrono>
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 class WFCSolveBudget {
 public:
@@ -46,4 +46,4 @@ private:
     std::chrono::steady_clock::time_point frame_start_;
 };
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

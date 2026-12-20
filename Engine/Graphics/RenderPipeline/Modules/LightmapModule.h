@@ -9,7 +9,7 @@
 
 #include "Common/Id.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 namespace rendergraph { class RenderGraph; }
 class RenderScene;
 
@@ -191,4 +191,4 @@ private:
     std::vector<std::uint64_t> matchedEntities_;  // 已建实体的 (meshId<<32|entityId)
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

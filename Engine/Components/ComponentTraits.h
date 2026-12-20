@@ -1,7 +1,7 @@
 #pragma once
 #include "CommonHeaders.h"
 
-namespace primal {
+namespace prism {
 
 // Tag types for template-based component access.
 // Usage: entity.Has<component::Transform>(), entity.Get<component::Mesh>(), etc.
@@ -68,10 +68,10 @@ constexpr component_bit component_bit_of() {
     else static_assert(!std::is_same_v<T, T>, "Unknown component type");
 }
 
-} // namespace primal
+} // namespace prism
 
 // Primary template for component_init_info<T> — maps tag type to init_info type.
 // Specializations are in GameEntity_impl.h (after all component headers are available).
-namespace primal {
+namespace prism {
 template<typename T> struct component_init_info;
-} // namespace primal
+} // namespace prism

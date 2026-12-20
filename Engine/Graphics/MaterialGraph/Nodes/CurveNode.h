@@ -4,7 +4,7 @@
 #include "Graphics/MaterialGraph/CurveData.h"
 #include <cstring>
 
-namespace primal::graphics::material_graph {
+namespace prism::graphics::material_graph {
 
 class CurveNode : public MaterialNode {
 public:
@@ -50,4 +50,4 @@ inline const MaterialPinDescriptor CurveNode::kPins[] = {
     {"result", 0, MaterialDataType::Float, false},
 };
 
-} // namespace primal::graphics::material_graph
+} // namespace prism::graphics::material_graph

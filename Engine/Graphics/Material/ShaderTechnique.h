@@ -1,7 +1,7 @@
 #pragma once
 #include "CommonHeaders.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 enum class ShaderTechnique : u8 {
     Opaque = 0,
@@ -16,4 +16,4 @@ enum class ShaderTechnique : u8 {
 
 constexpr u32 TechniqueCount = static_cast<u32>(ShaderTechnique::Count);
 
-} // namespace primal::graphics
+} // namespace prism::graphics

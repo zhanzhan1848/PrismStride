@@ -9,7 +9,7 @@
 #include "Graphics/RHI/Core/RHIPassTimestampAudit.h"
 #include "Graphics/RenderGraph/RHICaptureBridge.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // ============================================================================
 // RHIPassTimestampAudit：显式 not-supported Entry
@@ -55,6 +55,6 @@ void EnsureD3D12BackendLinksLinked() {
     }
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12

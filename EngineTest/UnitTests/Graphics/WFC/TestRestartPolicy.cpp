@@ -1,7 +1,7 @@
 #include "../../TestFramework.h"
 #include "Engine/Graphics/WFC/RestartPolicy.h"
 
-using namespace primal::graphics::wfc;
+using namespace prism::graphics::wfc;
 using namespace Engine::Test;
 
 TestResult TestRestartPolicy_First_Contradiction_Returns_Restart() {

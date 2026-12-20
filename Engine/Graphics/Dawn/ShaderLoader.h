@@ -8,7 +8,7 @@
 #include <sstream>
 #include <unordered_map>
 
-namespace primal::graphics::dawn {
+namespace prism::graphics::dawn {
 
 #ifdef __EMSCRIPTEN__
 
@@ -2311,4 +2311,4 @@ inline std::string LoadWGSL(const std::string& path) {
 
 #endif // __EMSCRIPTEN__
 
-} // namespace primal::graphics::dawn
+} // namespace prism::graphics::dawn

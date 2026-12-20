@@ -19,7 +19,7 @@
 #include "../RHI/Core/RHITypes.h"
 #include "../RHI/Core/RHICommand.h"
 
-namespace primal::graphics::vt {
+namespace prism::graphics::vt {
 
 class runtime_vt_volume : public IVTProducer {
 public:
@@ -68,4 +68,4 @@ private:
     u32 produced_pages_ = 0;
 };
 
-} // namespace primal::graphics::vt
+} // namespace prism::graphics::vt

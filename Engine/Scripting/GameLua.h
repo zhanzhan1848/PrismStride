@@ -19,7 +19,7 @@ extern "C" {
 
 #include <string>
 
-namespace primal::scripting {
+namespace prism::scripting {
 
 inline u64 lua_self_entity(lua_State* L)
 {
@@ -96,4 +96,4 @@ inline void register_game_table(lua_State* L)
     lua_setglobal(L, "game");
 }
 
-}  // namespace primal::scripting
+}  // namespace prism::scripting

@@ -6,7 +6,7 @@
 #include "D3D12LightCulling.h"
 
 
-namespace primal::graphics::d3d12::fx
+namespace prism::graphics::d3d12::fx
 {
 	namespace {
 

@@ -6,7 +6,7 @@
 
 #include <optional>
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
 
 class RenderGraph;
 class RenderGraphBuilder;
@@ -113,4 +113,4 @@ private:
     ExecuteFunc execute_;
 };
 
-} // namespace primal::graphics::rendergraph
+} // namespace prism::graphics::rendergraph

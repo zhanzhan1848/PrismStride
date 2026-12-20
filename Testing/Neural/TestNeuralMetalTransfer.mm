@@ -7,7 +7,7 @@
 #include <chrono>
 #include <iostream>
 
-using namespace primal::neural;
+using namespace prism::neural;
 
 namespace {
 

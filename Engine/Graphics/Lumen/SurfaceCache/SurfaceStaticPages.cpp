@@ -6,7 +6,7 @@
 #include <cmath>
 #include <vector>   // R3 IWYU: std::vector 使用点直接补齐
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 SurfaceStaticPages::~SurfaceStaticPages()
 {
@@ -171,4 +171,4 @@ bool SurfaceStaticPages::ReadCardPlanes(u32 slot, u32 page_card,
     return true;
 }
 
-}  // namespace primal::graphics::lumen
+}  // namespace prism::graphics::lumen

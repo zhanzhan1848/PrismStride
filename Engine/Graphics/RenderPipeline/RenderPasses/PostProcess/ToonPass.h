@@ -2,11 +2,11 @@
 
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
     class RenderGraph;
 }
 
-namespace primal::graphics::renderpass {
+namespace prism::graphics::renderpass {
 
 using namespace rendergraph;
 
@@ -29,4 +29,4 @@ const ToonPassData& AddToonPass(RenderGraph& graph, RGResourceHandle inputColor,
                                 const ToonParams& params, u32 bufferIndex,
                                 u32 width, u32 height);
 
-} // namespace primal::graphics::renderpass
+} // namespace prism::graphics::renderpass

@@ -1,7 +1,7 @@
 #include "RigidBody.h"
 #include "Entity.h"
 
-namespace primal::rigidbody {
+namespace prism::rigidbody {
 
 namespace {
     utl::vector<u8>      exists_flags;
@@ -121,4 +121,4 @@ void component::set_restitution(f32 restitution_v) { rigidbody::set_restitution(
 void component::set_friction(f32 friction_v) { rigidbody::set_friction(*this, friction_v); }
 void component::set_linear_velocity(math::v3 velocity) { rigidbody::set_linear_velocity(*this, velocity); }
 
-} // namespace primal::rigidbody
+} // namespace prism::rigidbody

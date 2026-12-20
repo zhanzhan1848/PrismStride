@@ -31,7 +31,7 @@
 #include <cstdlib>
 #include <typeinfo>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 /**
  * @brief 分配器统计信息
@@ -414,9 +414,9 @@ private:
     u64 _retire_frame_ = 0;                      // retire 时钟（TickRetires 推进）
     std::vector<u32> _generations;               // guarded by _mutex; slot id → generation
 
-    primal::utl::free_list<T> _pool;
+    prism::utl::free_list<T> _pool;
     mutable std::shared_mutex _mutex;
     AllocatorStats _stats;
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

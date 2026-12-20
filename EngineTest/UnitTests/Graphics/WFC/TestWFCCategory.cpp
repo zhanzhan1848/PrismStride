@@ -2,7 +2,7 @@
 #include "Engine/Graphics/WFC/WFCCategory.h"
 #include "Engine/Graphics/WFC/WFCTypes.h"
 
-using namespace primal::graphics::wfc;
+using namespace prism::graphics::wfc;
 using namespace Engine::Test;
 
 TestResult TestWFCCategory_EnumValues() {

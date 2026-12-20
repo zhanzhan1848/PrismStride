@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <limits>
 
-namespace primal::player {
+namespace prism::player {
 struct VisualWorkPolicy {
     std::uint32_t targetWorkUs{};
     std::uint32_t recoveryFrames{};

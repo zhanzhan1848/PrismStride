@@ -20,7 +20,7 @@
 
 #include "../../Core/RHITypes.h"
 
-namespace primal::graphics::rhi::d3d12 {
+namespace prism::graphics::rhi::d3d12 {
 
 class D3D12MipGenerator {
 public:
@@ -48,6 +48,6 @@ private:
     utl::vector<std::pair<UINT, Microsoft::WRL::ComPtr<ID3D12PipelineState>>> pipelines_;
 };
 
-} // namespace primal::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi::d3d12
 
 #endif // defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12

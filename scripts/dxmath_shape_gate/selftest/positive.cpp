@@ -1,7 +1,7 @@
 // 正例：全部走 P1 契约的合法写法，门禁必须零错误通过。
 #include "mini_contract.h"
 
-using namespace primal::math;
+using namespace prism::math;
 using namespace DirectX; // 与 EngineDLL/EntityAPI.cpp 的 _MSC_VER 分支同款
 
 void ok() {

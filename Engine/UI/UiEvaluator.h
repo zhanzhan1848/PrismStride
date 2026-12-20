@@ -8,7 +8,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace primal::ui
+namespace prism::ui
 {
     /// 嵌套字典上下文：叶为字符串（调用方已格式化）或再嵌套表。
     struct UiBindingContext

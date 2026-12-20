@@ -10,7 +10,7 @@
 #include <iostream>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::PostProcess {
+namespace prism::graphics::PostProcess {
 
 using namespace rhi;
 
@@ -171,4 +171,4 @@ const VelocityPassData& AddVelocityPass(RenderGraph& graph, RGResourceHandle dep
     );
 }
 
-} // namespace primal::graphics::PostProcess
+} // namespace prism::graphics::PostProcess

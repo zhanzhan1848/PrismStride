@@ -31,8 +31,8 @@
 #endif
 
 using namespace Engine::Test;
-using namespace primal::graphics;
-using namespace primal::id;
+using namespace prism::graphics;
+using namespace prism::id;
 using Engine::Test::TestResult;
 using Engine::Test::TestSuite;
 using Engine::Test::TestCase;
@@ -144,8 +144,8 @@ namespace {
         }
     }
     
-    primal::game_entity::entity create_one_game_entity(primal::math::v3 position = {0, 0, 0}, primal::math::v3 rotation = {0, 0, 0}, primal::math::v3 scale = {1, 1, 1}) {
-        primal::transform::init_info transform_info{};
+    prism::game_entity::entity create_one_game_entity(prism::math::v3 position = {0, 0, 0}, prism::math::v3 rotation = {0, 0, 0}, prism::math::v3 scale = {1, 1, 1}) {
+        prism::transform::init_info transform_info{};
         transform_info.position[0] = position.x;
         transform_info.position[1] = position.y;
         transform_info.position[2] = position.z;
@@ -166,36 +166,36 @@ namespace {
         transform_info.rotation[3] = quat.vector.w;
 #endif
 
-        primal::script::init_info script_info{};
+        prism::script::init_info script_info{};
         script_info.script_creator = nullptr;
         
-        primal::game_entity::entity_info entity_info{};
+        prism::game_entity::entity_info entity_info{};
         entity_info.transform = &transform_info;
         entity_info.script = &script_info;
         
-        primal::game_entity::entity ntt{ primal::game_entity::create(entity_info) };
+        prism::game_entity::entity ntt{ prism::game_entity::create(entity_info) };
         assert(ntt.is_valid());
         return ntt;
     }
     
-    primal::utl::vector<primal::game_entity::entity> create_entities_with_transforms(u32 count) {
-        primal::utl::vector<primal::game_entity::entity> entities;
+    prism::utl::vector<prism::game_entity::entity> create_entities_with_transforms(u32 count) {
+        prism::utl::vector<prism::game_entity::entity> entities;
         entities.reserve(count);
         
         for (u32 i = 0; i < count; ++i) {
             entities.push_back(create_one_game_entity(
-                primal::math::v3{(float)i * 10.0f, 0.0f, 0.0f},
-                primal::math::v3{0.0f, 0.0f, 0.0f},
-                primal::math::v3{1.0f, 1.0f, 1.0f}
+                prism::math::v3{(float)i * 10.0f, 0.0f, 0.0f},
+                prism::math::v3{0.0f, 0.0f, 0.0f},
+                prism::math::v3{1.0f, 1.0f, 1.0f}
             ));
         }
         
         return entities;
     }
     
-    void remove_entities_with_transforms(const primal::utl::vector<primal::game_entity::entity>& entities) {
+    void remove_entities_with_transforms(const prism::utl::vector<prism::game_entity::entity>& entities) {
         for (auto& entity : entities) {
-            primal::game_entity::remove(entity.get_id());
+            prism::game_entity::remove(entity.get_id());
         }
     }
     
@@ -311,7 +311,7 @@ namespace {
         RenderScene scene;
         PopulateScene(scene, 100);
         TEST_ASSERT(snapshot.Rebind(scene), "Rebind should succeed");
-        primal::utl::vector<primal::game_entity::entity_id> empty_dirty;
+        prism::utl::vector<prism::game_entity::entity_id> empty_dirty;
         TEST_ASSERT(snapshot.PartialUpdate(scene, empty_dirty), 
                     "PartialUpdate should succeed with empty dirty list");
         snapshot.Shutdown();
@@ -332,11 +332,11 @@ namespace {
         PopulateScene(scene, total_entities);
         TEST_ASSERT(snapshot.Rebind(scene), "Initial Rebind should succeed");
         snapshot.ClearFullRebuildFlag();
-        primal::utl::vector<primal::game_entity::entity_id> dirty_entities;
+        prism::utl::vector<prism::game_entity::entity_id> dirty_entities;
         const u32 dirty_count = 100;
         dirty_entities.reserve(dirty_count);
         for (u32 i = 0; i < dirty_count; ++i) {
-            dirty_entities.push_back(primal::game_entity::entity_id{static_cast<primal::game_entity::entity_id>(i)});
+            dirty_entities.push_back(prism::game_entity::entity_id{static_cast<prism::game_entity::entity_id>(i)});
         }
         auto start = std::chrono::high_resolution_clock::now();
         bool result = snapshot.PartialUpdate(scene, dirty_entities);
@@ -360,8 +360,8 @@ namespace {
                     "Initialize should succeed");
         RenderScene scene;
         PopulateScene(scene, 100);
-        primal::utl::vector<primal::game_entity::entity_id> dirty_entities;
-        dirty_entities.push_back(primal::game_entity::entity_id{0});
+        prism::utl::vector<prism::game_entity::entity_id> dirty_entities;
+        dirty_entities.push_back(prism::game_entity::entity_id{0});
         TEST_ASSERT(snapshot.PartialUpdate(scene, dirty_entities), 
                     "PartialUpdate should succeed even when triggering full rebuild");
         snapshot.Shutdown();
@@ -520,9 +520,9 @@ namespace {
         PopulateScene(scene, entity_count);
         TEST_ASSERT(system.ExtractScene(scene, true), 
                     "Initial ExtractScene should succeed");
-        primal::utl::vector<primal::game_entity::entity_id> dirty_entities;
+        prism::utl::vector<prism::game_entity::entity_id> dirty_entities;
         for (u32 i = 0; i < 100; ++i) {
-            dirty_entities.push_back(primal::game_entity::entity_id{static_cast<primal::game_entity::entity_id>(i)});
+            dirty_entities.push_back(prism::game_entity::entity_id{static_cast<prism::game_entity::entity_id>(i)});
         }
         system.SetDirtyEntities(dirty_entities);
         TEST_ASSERT(system.ExtractScene(scene, false), 
@@ -565,11 +565,11 @@ namespace {
         PopulateScene(scene, total_entities);
         TEST_ASSERT(system.ExtractScene(scene, true), 
                     "Initial ExtractScene should succeed");
-        primal::utl::vector<primal::game_entity::entity_id> dirty_entities;
+        prism::utl::vector<prism::game_entity::entity_id> dirty_entities;
         const u32 dirty_count = 100;
         dirty_entities.reserve(dirty_count);
         for (u32 i = 0; i < dirty_count; ++i) {
-            dirty_entities.push_back(primal::game_entity::entity_id{static_cast<primal::game_entity::entity_id>(i)});
+            dirty_entities.push_back(prism::game_entity::entity_id{static_cast<prism::game_entity::entity_id>(i)});
         }
         auto start = std::chrono::high_resolution_clock::now();
         bool result = system.UpdateDirtyEntities(scene, dirty_entities);
@@ -594,7 +594,7 @@ namespace {
         RenderScene scene;
         PopulateScene(scene, 100);
         system.ExtractScene(scene, true);;
-        primal::utl::vector<primal::game_entity::entity_id> empty_dirty;
+        prism::utl::vector<prism::game_entity::entity_id> empty_dirty;
         TEST_ASSERT(system.UpdateDirtyEntities(scene, empty_dirty), 
                     "UpdateDirtyEntities with empty list should succeed");
         system.Shutdown();
@@ -610,9 +610,9 @@ namespace {
         SceneExtractionSystem system;
         TEST_ASSERT(system.Initialize(device, 1000, 10000), 
                     "Initialize should succeed");
-        primal::utl::vector<primal::game_entity::entity_id> dirty_entities;
+        prism::utl::vector<prism::game_entity::entity_id> dirty_entities;
         for (u32 i = 0; i < 50; ++i) {
-            dirty_entities.push_back(primal::game_entity::entity_id{static_cast<primal::game_entity::entity_id>(i)});
+            dirty_entities.push_back(prism::game_entity::entity_id{static_cast<prism::game_entity::entity_id>(i)});
         }
         system.SetDirtyEntities(dirty_entities);
         system.Shutdown();
@@ -628,9 +628,9 @@ namespace {
         SceneExtractionSystem system;
         TEST_ASSERT(system.Initialize(device, 1000, 10000), 
                     "Initialize should succeed");
-        primal::utl::vector<primal::game_entity::entity_id> dirty_entities;
+        prism::utl::vector<prism::game_entity::entity_id> dirty_entities;
         for (u32 i = 0; i < 50; ++i) {
-            dirty_entities.push_back(primal::game_entity::entity_id{static_cast<primal::game_entity::entity_id>(i)});
+            dirty_entities.push_back(prism::game_entity::entity_id{static_cast<prism::game_entity::entity_id>(i)});
         }
         system.SetDirtyEntities(dirty_entities);
         system.ClearDirtyEntities();
@@ -717,7 +717,7 @@ namespace {
                     "Initialize should succeed");
         
         const u32 entity_count = 10;
-        primal::utl::vector<primal::game_entity::entity> entities = create_entities_with_transforms(entity_count);
+        prism::utl::vector<prism::game_entity::entity> entities = create_entities_with_transforms(entity_count);
         
         RenderScene scene;
         for (u32 i = 0; i < entity_count; ++i) {
@@ -733,11 +733,11 @@ namespace {
                     "Initial ExtractScene should succeed");
         
         for (u32 i = 0; i < entity_count / 2; ++i) {
-            primal::transform::component_cache cache{};
+            prism::transform::component_cache cache{};
             cache.id = entities[i].transform().get_id();
-            cache.flags = primal::transform::component_flags::position;
+            cache.flags = prism::transform::component_flags::position;
             cache.position = {static_cast<float>(i) * 10.0f, 0.0f, 0.0f};
-            primal::transform::update(&cache, 1);
+            prism::transform::update(&cache, 1);
         }
         
         system.QueryDirtyTransforms(scene);
@@ -795,11 +795,11 @@ namespace {
         const u32 total_entities = 1000;
         PopulateScene(scene, total_entities);
         system.ExtractScene(scene, true);;
-        primal::utl::vector<primal::game_entity::entity_id> dirty_entities;
+        prism::utl::vector<prism::game_entity::entity_id> dirty_entities;
         const u32 dirty_count = 100;
         dirty_entities.reserve(dirty_count);
         for (u32 i = 0; i < dirty_count; ++i) {
-            dirty_entities.push_back(primal::game_entity::entity_id{static_cast<primal::game_entity::entity_id>(i)});
+            dirty_entities.push_back(prism::game_entity::entity_id{static_cast<prism::game_entity::entity_id>(i)});
         }
         const u32 iterations = 3;
         u64 total_time_us = 0;

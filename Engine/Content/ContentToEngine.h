@@ -2,16 +2,16 @@
 #include <vector>
 #include "CommonHeaders.h"
 #include <unordered_map>
-namespace primal::graphics { struct WorldSurfaceMaterial; }
+namespace prism::graphics { struct WorldSurfaceMaterial; }
 #include "Graphics/RHI/Core/RHITypes.h"
 #include "Graphics/RHI/Core/RHIMeshAsset.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
     class RHIGpuMesh;
     class RHIDeviceBase;
 }
 
-namespace primal::content
+namespace prism::content
 {
 	struct asset_type
 	{

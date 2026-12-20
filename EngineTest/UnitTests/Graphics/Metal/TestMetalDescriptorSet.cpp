@@ -12,7 +12,7 @@
 #include "Engine/Graphics/RHI/Platforms/Metal/MetalDescriptorSet.h"
 #include "Engine/Graphics/RHI/Platforms/Metal/MetalCommandBuffer.h"
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 TestResult TestDescriptorSetUpdate() {

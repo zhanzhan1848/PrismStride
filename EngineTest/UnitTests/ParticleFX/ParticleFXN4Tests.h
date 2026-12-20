@@ -15,7 +15,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::test {
+namespace prism::pfx::test {
 
 inline emitter_id make_emitter_from_text(const char* text, u32 seed) {
     emitter_program prog;
@@ -222,6 +222,6 @@ inline void run_all_n4_tests() {
     std::cout << "All ParticleFX N4 tests passed." << std::endl;
 }
 
-} // namespace primal::pfx::test
+} // namespace prism::pfx::test
 
 #endif // !DISABLE_PARTICLE_FX

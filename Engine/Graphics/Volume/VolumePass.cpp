@@ -17,7 +17,7 @@
 #include <cmath>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::volume {
+namespace prism::graphics::volume {
 
 using namespace rhi;
 using namespace rendergraph;
@@ -714,4 +714,4 @@ VolumeOutput VolumePass::AddPass(RenderGraph& graph, const VolumeInputs& inputs)
     return output;
 }
 
-} // namespace primal::graphics::volume
+} // namespace prism::graphics::volume

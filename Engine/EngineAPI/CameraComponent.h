@@ -3,7 +3,7 @@
 #include "Components/ComponentsCommon.h"
 #include "EngineAPI/Camera.h"
 
-namespace primal::camera {
+namespace prism::camera {
 
 DEFINE_TYPED_ID(camera_component_id);
 
@@ -43,4 +43,4 @@ private:
     camera_component_id _id;
 };
 
-} // namespace primal::camera
+} // namespace prism::camera

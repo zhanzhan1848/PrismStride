@@ -6,7 +6,7 @@
 #include "DawnDevice.h"
 #include <iostream>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // ============================================================
 // Construction / Destruction
@@ -291,6 +291,6 @@ void DawnTexture::ReleaseWrappedHandles() {
     wgpuTexture_ = nullptr;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_WEBGPU

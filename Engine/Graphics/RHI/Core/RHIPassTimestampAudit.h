@@ -21,7 +21,7 @@
 #include "RHICommand.h"
 #include <cstdint>
 
-namespace primal::graphics::rhi::pass_timestamp {
+namespace prism::graphics::rhi::pass_timestamp {
 
 /// 平台中立审计入口。方法语义与 Vulkan Audit 类同名方法一一对应；
 /// 返回值语义见 VulkanPassTimestampAudit.h（Begin 返回 0 = 未启用/被拒）。
@@ -56,4 +56,4 @@ inline void RegisterEntry(Entry* entry) { RegisteredEntry() = entry; }
 /// 便捷入口：未注册时返回 nullptr。
 inline Entry* GetEntry() { return RegisteredEntry(); }
 
-} // namespace primal::graphics::rhi::pass_timestamp
+} // namespace prism::graphics::rhi::pass_timestamp

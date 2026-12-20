@@ -13,7 +13,7 @@
 #include "RHITypes.h"
 
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // === 前向声明 ===
 class RHIDeviceBase;
@@ -392,4 +392,4 @@ private:
     mutable std::mutex mutex_;  ///< 线程安全互斥锁
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

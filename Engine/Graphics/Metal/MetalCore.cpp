@@ -22,7 +22,7 @@
 #include "Graphics/RHI/Platforms/Metal/MetalTexture.h"
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::metal::core
+namespace prism::graphics::metal::core
 {
     namespace
     {

@@ -22,7 +22,7 @@
 #include <atomic>
 
 using namespace Engine::Test;
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 
 // === 模拟设备类 ===
 
@@ -334,17 +334,17 @@ RenderItem CreateTestRenderItem(u32 id, bool isInstanced = false) {
     item.key.renderTarget = id % 2;
     
     // 变换矩阵
-    item.worldMatrix = primal::graphics::rhi::math::MatrixIdentity();
+    item.worldMatrix = prism::graphics::rhi::math::MatrixIdentity();
     // simd::float3 是 Apple 专属类型；rhi::math::v3 跨平台（Apple 上即 simd::float3）
-    item.worldMatrix = primal::graphics::rhi::math::MatrixTranslation(
-        primal::graphics::rhi::math::v3{
+    item.worldMatrix = prism::graphics::rhi::math::MatrixTranslation(
+        prism::graphics::rhi::math::v3{
             static_cast<f32>(id * 10.0f),
             static_cast<f32>(id * 5.0f),
             static_cast<f32>(id * 2.0f)
         }
     );
     
-    item.color = primal::math::v4{1.0f, 1.0f, 1.0f, 1.0f};
+    item.color = prism::math::v4{1.0f, 1.0f, 1.0f, 1.0f};
     item.startVertex = id * 4;
     item.vertexCount = 4 + id % 8;
     item.startIndex = id * 6;
@@ -379,8 +379,8 @@ TestResult TestBatchRendererBasicFunctionality() {
     batchRenderer.AddRenderItem(item);
     
     // 测试处理批次
-    primal::math::m4x4 viewMatrix = primal::graphics::rhi::math::MatrixIdentity();
-    primal::math::m4x4 projMatrix = primal::graphics::rhi::math::MatrixIdentity();
+    prism::math::m4x4 viewMatrix = prism::graphics::rhi::math::MatrixIdentity();
+    prism::math::m4x4 projMatrix = prism::graphics::rhi::math::MatrixIdentity();
     
     u32 batchCount = batchRenderer.ProcessBatches(viewMatrix, projMatrix);
     (void)batchCount;
@@ -417,8 +417,8 @@ TestResult TestRenderItemClassification() {
     batchRenderer.AddRenderItems(items.data(), static_cast<u32>(items.size()));
     
     // 处理批次
-    primal::math::m4x4 viewMatrix = primal::graphics::rhi::math::MatrixIdentity();
-    primal::math::m4x4 projMatrix = primal::graphics::rhi::math::MatrixIdentity();
+    prism::math::m4x4 viewMatrix = prism::graphics::rhi::math::MatrixIdentity();
+    prism::math::m4x4 projMatrix = prism::graphics::rhi::math::MatrixIdentity();
     
     batchRenderer.ProcessBatches(viewMatrix, projMatrix);
     
@@ -465,8 +465,8 @@ TestResult TestBatchOptimization() {
     batchRenderer.AddRenderItems(items.data(), static_cast<u32>(items.size()));
     
     // 处理批次
-    primal::math::m4x4 viewMatrix = primal::graphics::rhi::math::MatrixIdentity();
-    primal::math::m4x4 projMatrix = primal::graphics::rhi::math::MatrixIdentity();
+    prism::math::m4x4 viewMatrix = prism::graphics::rhi::math::MatrixIdentity();
+    prism::math::m4x4 projMatrix = prism::graphics::rhi::math::MatrixIdentity();
     
     batchRenderer.ProcessBatches(viewMatrix, projMatrix);
     
@@ -506,8 +506,8 @@ TestResult TestInstancedRendering() {
     batchRenderer.AddRenderItems(items.data(), static_cast<u32>(items.size()));
     
     // 处理批次
-    primal::math::m4x4 viewMatrix = primal::graphics::rhi::math::MatrixIdentity();
-    primal::math::m4x4 projMatrix = primal::graphics::rhi::math::MatrixIdentity();
+    prism::math::m4x4 viewMatrix = prism::graphics::rhi::math::MatrixIdentity();
+    prism::math::m4x4 projMatrix = prism::graphics::rhi::math::MatrixIdentity();
     
     batchRenderer.ProcessBatches(viewMatrix, projMatrix);
     
@@ -547,8 +547,8 @@ TestResult TestFrustumCulling() {
         RenderItem item = CreateTestRenderItem(i);
         // 将一半的物体放在很远的地方（会被剔除）
         if (i >= 5) {
-            item.worldMatrix = primal::graphics::rhi::math::MatrixTranslation(
-                primal::graphics::rhi::math::v3{10000.0f, 0.0f, 0.0f});
+            item.worldMatrix = prism::graphics::rhi::math::MatrixTranslation(
+                prism::graphics::rhi::math::v3{10000.0f, 0.0f, 0.0f});
         }
         items.push_back(item);
     }
@@ -556,8 +556,8 @@ TestResult TestFrustumCulling() {
     batchRenderer.AddRenderItems(items.data(), static_cast<u32>(items.size()));
     
     // 设置视锥（默认在原点附近）
-    primal::math::m4x4 viewMatrix = primal::graphics::rhi::math::MatrixIdentity();
-    primal::math::m4x4 projMatrix = primal::graphics::rhi::math::MatrixPerspective(
+    prism::math::m4x4 viewMatrix = prism::graphics::rhi::math::MatrixIdentity();
+    prism::math::m4x4 projMatrix = prism::graphics::rhi::math::MatrixPerspective(
         45.0f, 1.0f, 0.1f, 100.0f);
     
     batchRenderer.ProcessBatches(viewMatrix, projMatrix);
@@ -596,8 +596,8 @@ TestResult TestDepthSorting() {
     batchRenderer.AddRenderItems(items.data(), static_cast<u32>(items.size()));
     
     // 处理批次
-    primal::math::m4x4 viewMatrix = primal::graphics::rhi::math::MatrixIdentity();
-    primal::math::m4x4 projMatrix = primal::graphics::rhi::math::MatrixIdentity();
+    prism::math::m4x4 viewMatrix = prism::graphics::rhi::math::MatrixIdentity();
+    prism::math::m4x4 projMatrix = prism::graphics::rhi::math::MatrixIdentity();
     
     batchRenderer.ProcessBatches(viewMatrix, projMatrix);
     
@@ -639,8 +639,8 @@ TestResult TestCommandSubmission() {
     batchRenderer.AddRenderItems(items.data(), static_cast<u32>(items.size()));
     
     // 处理批次
-    primal::math::m4x4 viewMatrix = primal::graphics::rhi::math::MatrixIdentity();
-    primal::math::m4x4 projMatrix = primal::graphics::rhi::math::MatrixIdentity();
+    prism::math::m4x4 viewMatrix = prism::graphics::rhi::math::MatrixIdentity();
+    prism::math::m4x4 projMatrix = prism::graphics::rhi::math::MatrixIdentity();
     
     u32 batchCount = batchRenderer.ProcessBatches(viewMatrix, projMatrix);
     
@@ -688,8 +688,8 @@ TestResult TestPerformanceAndStatistics() {
     batchRenderer.AddRenderItems(items.data(), static_cast<u32>(items.size()));
     
     // 处理批次
-    primal::math::m4x4 viewMatrix = primal::graphics::rhi::math::MatrixIdentity();
-    primal::math::m4x4 projMatrix = primal::graphics::rhi::math::MatrixIdentity();
+    prism::math::m4x4 viewMatrix = prism::graphics::rhi::math::MatrixIdentity();
+    prism::math::m4x4 projMatrix = prism::graphics::rhi::math::MatrixIdentity();
     
     u32 batchCount = batchRenderer.ProcessBatches(viewMatrix, projMatrix);
     (void)batchCount;
@@ -827,8 +827,8 @@ TestResult TestEdgeCasesAndErrorHandling() {
     // 测试未初始化的操作
     batchRenderer.AddRenderItem(CreateTestRenderItem(1));
     
-    primal::math::m4x4 viewMatrix = primal::graphics::rhi::math::MatrixIdentity();
-    primal::math::m4x4 projMatrix = primal::graphics::rhi::math::MatrixIdentity();
+    prism::math::m4x4 viewMatrix = prism::graphics::rhi::math::MatrixIdentity();
+    prism::math::m4x4 projMatrix = prism::graphics::rhi::math::MatrixIdentity();
     
     u32 batchCount = batchRenderer.ProcessBatches(viewMatrix, projMatrix);
     TEST_ASSERT(batchCount == 0, "未初始化时应该返回0个批次");

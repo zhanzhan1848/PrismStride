@@ -53,7 +53,7 @@
 #include "Graphics/RenderPipeline/Modules/LightmapModule.h"
 #include "Graphics/Baking/LightmapBaker.h"
 // PrepareBakeScene 引用参数所需（定义在 LightmapSceneCollector.h——cpp 内包含）。
-namespace primal::graphics::baking { struct CollectedBakeScene; }
+namespace prism::graphics::baking { struct CollectedBakeScene; }
 #include "Graphics/RenderPipeline/Modules/SCDDGIIntegrationModule.h"
 #include "Graphics/Nanite/DepthHistoryManager.h"
 #include "Graphics/Nanite/ColorHistoryManager.h"
@@ -62,7 +62,7 @@ namespace primal::graphics::baking { struct CollectedBakeScene; }
 #include "Graphics/Renderer.h"  // for light_init_info
 #include <memory>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 namespace ray_geometry { struct InstanceInput; }
 
@@ -1044,4 +1044,4 @@ private:
     const lumen::LumenConfig& lc() const { return settings_.lumen; }
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

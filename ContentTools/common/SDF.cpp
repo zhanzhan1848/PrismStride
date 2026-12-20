@@ -12,11 +12,11 @@
 
 #include "../Engine/Graphics/RHI/Core/RHIMath.h"
 
-namespace primal::tools {
+namespace prism::tools {
 namespace {
 
-using namespace primal::math;
-using namespace primal::graphics::rhi::math;
+using namespace prism::math;
+using namespace prism::graphics::rhi::math;
 
 // Per-component min/max — Geometry.cpp has identical helpers in its own
 // anonymous namespace; duplicating here avoids coupling SDF.cpp to that file.
@@ -30,7 +30,7 @@ inline v3 Max(const v3& a, const v3& b) {
 
 // Closest point on triangle abc to point p. Ericson, Real-Time Collision
 // Detection. Identical to the copy in Geometry.cpp's anonymous namespace;
-// kept file-local to avoid leaking into the public primal::tools API.
+// kept file-local to avoid leaking into the public prism::tools API.
 math::v3 closest_point_triangle(const math::v3& p, const math::v3& a,
                                 const math::v3& b, const math::v3& c) {
     math::v3 ab = b - a;
@@ -75,9 +75,9 @@ math::v3 closest_point_triangle(const math::v3& p, const math::v3& a,
 }
 
 }  // namespace
-}  // namespace primal::tools
+}  // namespace prism::tools
 
-namespace primal::tools {
+namespace prism::tools {
 
 void generate_sdf(mesh& m, u32 resolution) {
     // Clamp caller-supplied resolution: 0 = "use default". Upper bound 256
@@ -370,4 +370,4 @@ void generate_sdf(mesh& m, u32 resolution) {
     }
 }
 
-}  // namespace primal::tools
+}  // namespace prism::tools

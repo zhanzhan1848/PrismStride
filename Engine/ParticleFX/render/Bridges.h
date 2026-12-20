@@ -11,7 +11,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::render {
+namespace prism::pfx::render {
 
 // 把 store 中全部活行按行序打包为旧交错布局。返回打包行数（≤ cap）。
 // out 为 nullptr 或 cap 不足时返回需要的行数（探测用法）。
@@ -48,6 +48,6 @@ struct instance_geometry {
 };
 bool load_instance_geometry(const char* cooked_mesh_path, instance_geometry& out, std::string& err);
 
-} // namespace primal::pfx::render
+} // namespace prism::pfx::render
 
 #endif // !DISABLE_PARTICLE_FX

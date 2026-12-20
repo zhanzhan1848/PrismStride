@@ -14,7 +14,7 @@
 
 #include <iostream>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 namespace {
 
@@ -100,6 +100,6 @@ void VulkanPipelineLayout::destroyImpl() {
     layout_ = VK_NULL_HANDLE;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_VULKAN

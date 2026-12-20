@@ -29,7 +29,7 @@
 #include "common/ErrorReport.h"
 #include "SceneBlobReader.h"
 
-namespace primal::tools::pipeline {
+namespace prism::tools::pipeline {
 
 // Decode a single PackedMeshView into a ProcessableMesh. Caller first calls
 // ReadNextPackedMesh to obtain the view (zero-copy slice into the blob),
@@ -53,4 +53,4 @@ bool DecodePackedMesh(const PackedMeshView& src, ProcessableMesh& dst,
 bool DecodeScene(const scene_data& src, ProcessableScene& dst,
                  utl::vector<ErrorReport>& errors);
 
-}  // namespace primal::tools::pipeline
+}  // namespace prism::tools::pipeline

@@ -29,25 +29,25 @@
 // 一条渲染通道（管线 + 场景 + 代理实体表）；定义在 TestPhysicsMultiBody.cpp。
 struct multibody_channel;
 
-class PhysicsMultiBodyTestCase : public primal::test::RenderTestCase {
+class PhysicsMultiBodyTestCase : public prism::test::RenderTestCase {
 public:
     bool Initialize() override;
     void Run() override;
     void Shutdown() override;
 
 private:
-    std::unique_ptr<primal::graphics::rhi::RHIDeviceBase> device;
-    primal::platform::window window;
-    primal::graphics::RenderSystem renderSystem;
-    primal::graphics::RenderView* view = nullptr;
+    std::unique_ptr<prism::graphics::rhi::RHIDeviceBase> device;
+    prism::platform::window window;
+    prism::graphics::RenderSystem renderSystem;
+    prism::graphics::RenderView* view = nullptr;
 
     multibody_channel* main_ch{ nullptr };   // 窗口通道
     multibody_channel* cap_ch{ nullptr };    // 捕获通道
 
     // 离屏捕获 RT
-    primal::graphics::rhi::ResourceHandle capture_target;
-    primal::graphics::rhi::TextureDesc capture_desc{};
-    std::unique_ptr<primal::graphics::RenderTexture> capture_rt_;
+    prism::graphics::rhi::ResourceHandle capture_target;
+    prism::graphics::rhi::TextureDesc capture_desc{};
+    std::unique_ptr<prism::graphics::RenderTexture> capture_rt_;
 
     // 场景推进状态
     u32 scenario_index_{ 0 };
@@ -82,7 +82,7 @@ private:
     std::string baseline_path() const;
 };
 
-class Engine_Test : public primal::test::RenderTestRunner {
+class Engine_Test : public prism::test::RenderTestRunner {
 public:
     Engine_Test();
 };

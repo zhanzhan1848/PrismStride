@@ -12,7 +12,7 @@
 #include "Engine/Common/CoreLogStream.h"
 
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 SSRPass::SSRPass() {
     // r9: Shutdown() runs even when Initialize() failed early (or never ran) —
@@ -263,4 +263,4 @@ void SSRPass::Execute(rhi::RHICommandBuffer* cmdBuffer,
     cmdBuffer->Dispatch(groupCountX, groupCountY, 1);
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

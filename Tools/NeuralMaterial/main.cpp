@@ -12,7 +12,7 @@
 
 namespace {
 
-using namespace primal::neural;
+using namespace prism::neural;
 constexpr u32 kMagic = 0x544d4e50;
 constexpr u32 kBlock = 4;
 constexpr u32 kLatents = 8;

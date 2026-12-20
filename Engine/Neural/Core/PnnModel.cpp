@@ -7,7 +7,7 @@
 #include <fstream>
 #include <utility>
 
-namespace primal::neural {
+namespace prism::neural {
 namespace {
 
 static_assert(std::endian::native == std::endian::little);
@@ -203,4 +203,4 @@ bool LoadPnnFile(const std::string& path, NeuralNetwork& out, std::string* err) 
     return ParsePnn(bytes.data(), bytes.size(), out, err);
 }
 
-} // namespace primal::neural
+} // namespace prism::neural

@@ -36,7 +36,7 @@
 #include <string>
 #include <vector>
 
-using namespace primal::graphics::neural;
+using namespace prism::graphics::neural;
 
 namespace {
 

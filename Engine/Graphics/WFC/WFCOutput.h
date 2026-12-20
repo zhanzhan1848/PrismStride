@@ -3,7 +3,7 @@
 #include "../../Common/CommonHeaders.h"
 #include "../PCG/PCGTypes.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 class WFCTileRegistry;
 class WFCStepBuffer;
@@ -33,4 +33,4 @@ public:
                                             f32 cell_size);
 };
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

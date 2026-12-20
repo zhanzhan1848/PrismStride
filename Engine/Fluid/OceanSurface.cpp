@@ -3,7 +3,7 @@
 #include <cmath>
 #include <numbers>
 
-namespace primal::fluid {
+namespace prism::fluid {
 bool OceanFlowMap::valid() const {
     if (!std::isfinite(minX) || !std::isfinite(maxX) || maxX <= minX ||
         !std::isfinite(minZ) || !std::isfinite(maxZ) || maxZ <= minZ) return false;

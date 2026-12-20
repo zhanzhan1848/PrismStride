@@ -8,7 +8,7 @@
 #include <filesystem>
 #include <Windows.h>
 
-namespace primal::content
+namespace prism::content
 {
 	namespace
 	{

@@ -20,11 +20,11 @@
 #include <string>
 #include <vector>
 
-using namespace primal;
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-using namespace primal::tests::dawn_sponza;
-namespace rhimath = primal::graphics::rhi::math;
+using namespace prism;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+using namespace prism::tests::dawn_sponza;
+namespace rhimath = prism::graphics::rhi::math;
 
 namespace {
 

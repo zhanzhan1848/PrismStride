@@ -7,7 +7,7 @@
 #include <limits>
 #include <numbers>
 
-namespace primal::fluid {
+namespace prism::fluid {
 namespace {
 
 constexpr float kPi = std::numbers::pi_v<float>;
@@ -378,4 +378,4 @@ void CoupledWaterSphere::Reset() {
     configured_ = false;
 }
 
-} // namespace primal::fluid
+} // namespace prism::fluid

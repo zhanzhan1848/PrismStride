@@ -6,7 +6,7 @@
 #include <unordered_map>
 #include <string>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 struct PipelineStatistics {
     double cpuFrameTimeMs{0.0};
@@ -64,6 +64,6 @@ protected:
     static RenderPipeline* s_instance;
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics
 
-#define g_RenderPipeline primal::graphics::RenderPipeline::Get()
+#define g_RenderPipeline prism::graphics::RenderPipeline::Get()

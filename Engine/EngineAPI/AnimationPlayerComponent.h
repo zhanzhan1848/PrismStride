@@ -2,7 +2,7 @@
 
 #include "Components/ComponentsCommon.h"
 
-namespace primal::animation_player {
+namespace prism::animation_player {
 
 DEFINE_TYPED_ID(animation_player_component_id);
 
@@ -33,4 +33,4 @@ private:
     animation_player_component_id _id;
 };
 
-} // namespace primal::animation_player
+} // namespace prism::animation_player

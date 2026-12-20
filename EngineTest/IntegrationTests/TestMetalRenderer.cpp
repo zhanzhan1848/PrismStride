@@ -23,10 +23,10 @@
 #include <fstream>
 #include <vector>
 
-using namespace primal;
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-using namespace primal::graphics::rhi::math;
+using namespace prism;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+using namespace prism::graphics::rhi::math;
 
 // Define the shader source here or load from file
 const char* kSimpleColorShader = nullptr; // Loaded from file
@@ -285,9 +285,9 @@ bool Engine_Test::initialize() {
         20, 21, 22, 22, 23, 20  // Bottom
     };
     
-    primal::id::id_type meshId = 100;
-    primal::id::id_type entityId = 200;
-    primal::id::id_type materialId = 300;
+    prism::id::id_type meshId = 100;
+    prism::id::id_type entityId = 200;
+    prism::id::id_type materialId = 300;
 
     g_Test->mesh = new RenderMesh();
     if (!g_Test->mesh->Create(g_Test->device.get(), meshId, cubeVertices, 24, 36, indices, 36, DataIndexType::UInt32)) {
@@ -300,10 +300,10 @@ bool Engine_Test::initialize() {
     g_Test->scene.AddProxy(proxy);
 
     // Second Proxy (Moving Cube)
-    primal::id::id_type entityId2 = 201;
+    prism::id::id_type entityId2 = 201;
     RenderProxy proxy2 = RenderProxy::Create(entityId2, meshId, materialId);
     // Initial transform off-screen
-    proxy2.transform = CreateTranslationMatrix(primal::math::v3{10.0f, 0.0f, 0.0f}); 
+    proxy2.transform = CreateTranslationMatrix(prism::math::v3{10.0f, 0.0f, 0.0f});
     g_Test->scene.AddProxy(proxy2);
     
     // Add Light
@@ -330,18 +330,18 @@ bool Engine_Test::initialize() {
     g_Test->scene.AddLight(pointLight);
 
     // Transparent Proxies
-    primal::id::id_type transMaterialId = 301;
+    prism::id::id_type transMaterialId = 301;
     
     // Transparent Proxy 1 (Left-Up)
-    primal::id::id_type entityId3 = 202;
+    prism::id::id_type entityId3 = 202;
     RenderProxy proxy3 = RenderProxy::Create(entityId3, meshId, transMaterialId);
-    proxy3.transform = CreateTranslationMatrix(primal::math::v3{-3.0f, 2.0f, 0.0f}); 
+    proxy3.transform = CreateTranslationMatrix(prism::math::v3{-3.0f, 2.0f, 0.0f});
     g_Test->scene.AddProxy(proxy3);
 
     // Transparent Proxy 2 (Right-Down)
-    primal::id::id_type entityId4 = 203;
+    prism::id::id_type entityId4 = 203;
     RenderProxy proxy4 = RenderProxy::Create(entityId4, meshId, transMaterialId);
-    proxy4.transform = CreateTranslationMatrix(primal::math::v3{3.0f, -2.0f, 0.0f}); 
+    proxy4.transform = CreateTranslationMatrix(prism::math::v3{3.0f, -2.0f, 0.0f});
     g_Test->scene.AddProxy(proxy4);
 
     // Register Material
@@ -358,7 +358,7 @@ bool Engine_Test::initialize() {
     v3 up = {0.0f, 1.0f, 0.0f};
     
     m4x4 viewMat = CreateLookAtMatrix(eye, target, up);
-    m4x4 projMat = CreatePerspectiveMatrix(60.0f * primal::graphics::rhi::math::constants::DEG_TO_RAD, 1280.0f/720.0f, 0.1f, 100.0f);
+    m4x4 projMat = CreatePerspectiveMatrix(60.0f * prism::graphics::rhi::math::constants::DEG_TO_RAD, 1280.0f/720.0f, 0.1f, 100.0f);
     
     g_Test->view.SetViewMatrix(viewMat);
     g_Test->view.SetProjectionMatrix(projMat);
@@ -495,7 +495,7 @@ void Engine_Test::run() {
 
     // Set current frame for MaterialInstance before updating uniforms
     static uint32_t frameIndex = 0;
-    frameIndex = (frameIndex + 1) % primal::graphics::rhi::MAX_FRAMES_IN_FLIGHT;
+    frameIndex = (frameIndex + 1) % prism::graphics::rhi::MAX_FRAMES_IN_FLIGHT;
     
     // Wait for previous frame resources to be available
     // auto startWait = std::chrono::high_resolution_clock::now();

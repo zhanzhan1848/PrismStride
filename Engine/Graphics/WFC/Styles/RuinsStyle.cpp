@@ -5,7 +5,7 @@
 #include "../WFCTileRegistry.h"
 #include "../../../Content/ProceduralMesh.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 namespace {
 
@@ -19,7 +19,7 @@ namespace {
 //   12 broken_corner_in (stub), 13 broken_corner_out (stub),
 //   14 debris_small.
 void BuildRuinsTileAsset(rhi::RHIMeshAsset& out, u32 tid) {
-    using namespace primal::content;
+    using namespace prism::content;
     switch (tid) {
         case 0:
             create_weathered_cube_mesh(out, 1, 1, 1, 100u, 0.020f);
@@ -119,4 +119,4 @@ u32 RuinsStyle::AppendTiles(WFCTileRegistry& registry,
     return added;
 }
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

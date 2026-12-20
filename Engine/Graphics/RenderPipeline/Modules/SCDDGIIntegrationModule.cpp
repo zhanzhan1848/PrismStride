@@ -15,7 +15,7 @@
 #include <vector>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 using namespace rhi;
 
@@ -1207,4 +1207,4 @@ void SCDDGIIntegrationModule::AddPass(rendergraph::RenderGraph& graph, const SCD
     );
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

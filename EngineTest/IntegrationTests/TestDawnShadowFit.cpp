@@ -7,11 +7,11 @@
 #include <fstream>
 #include <string>
 
-using namespace primal::tests::dawn_sponza;
+using namespace prism::tests::dawn_sponza;
 
 static void Require(bool condition, const char* message) {
     if (!condition) {
-        primal::diag::Emit(primal::diag::kLevelError, "DawnShadowFit", message);
+        prism::diag::Emit(prism::diag::kLevelError, "DawnShadowFit", message);
         std::exit(1);
     }
 }
@@ -40,7 +40,7 @@ int main() {
         for (unsigned column = 0; column < 4; ++column) {
             for (unsigned row = 0; row < 4; ++row) {
                 const unsigned index = cascade * 16 + column * 4 + row;
-                const float actual = primal::math::elem(params.lightVP[cascade], column, row);
+                const float actual = prism::math::elem(params.lightVP[cascade], column, row);
                 if (std::bit_cast<unsigned>(actual) != std::bit_cast<unsigned>(expected[index])) {
                     char message[160];
                     std::snprintf(message, sizeof(message),

@@ -9,7 +9,7 @@
 
 #include "CommonHeaders.h"
 
-namespace primal::audio::spatial {
+namespace prism::audio::spatial {
 
 // ---- 空间参数（声源侧，S2 固定曲线族；自定义曲线是 S3 适配接口）----
 struct spatial_params
@@ -84,4 +84,4 @@ private:
     group groups_[max_groups]{};
 };
 
-} // namespace primal::audio::spatial
+} // namespace prism::audio::spatial

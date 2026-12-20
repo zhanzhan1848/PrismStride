@@ -18,7 +18,7 @@
 
 #if TEST_RENDERER
 
-using namespace primal;
+using namespace prism;
 
 /// Multithreading test worker spawn code  ////////////////////////////////////////////////////////////////////////////////////////////////////////////
 #define ENABLE_TEST_WORK 0
@@ -66,8 +66,8 @@ struct camera_surface
 	graphics::render_surface surface{};
 };
 
-primal::id::id_type item_id{ primal::id::invalid_id };
-primal::id::id_type model_id{ primal::id::invalid_id };
+prism::id::id_type item_id{ prism::id::invalid_id };
+prism::id::id_type model_id{ prism::id::invalid_id };
 
 camera_surface _surfaces[1]{};
 time_it timer{};
@@ -77,8 +77,8 @@ bool is_restarting{ false };
 void destroy_camera_surface(camera_surface& surface);
 bool test_initialize();
 void test_shutdown();
-primal::id::id_type create_render_item(primal::id::id_type entity_id);
-void destory_render_item(primal::id::id_type item_id);
+prism::id::id_type create_render_item(prism::id::id_type entity_id);
+void destory_render_item(prism::id::id_type item_id);
 void generate_lights();
 void remove_lights();
 void test_lights(f32 dt);
@@ -358,7 +358,7 @@ void test_shutdown()
 	destory_render_item(item_id);
 	join_test_workers();
 
-	if (primal::id::is_valid(model_id))
+	if (prism::id::is_valid(model_id))
 	{
 		content::destroy_resource(model_id, content::asset_type::mesh);
 	}

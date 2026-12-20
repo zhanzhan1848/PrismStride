@@ -15,7 +15,7 @@
 #include "Graphics/Neural/NeuralWeights.h"
 #include "Graphics/RHI/Core/RHIDevice.h"
 
-namespace primal::graphics::neural {
+namespace prism::graphics::neural {
 
 /// 与 shader 侧数组容量对齐（NeuralDebugCB.layers[8]、feat[64]）。
 constexpr u32 kMaxLayers = 8;
@@ -38,4 +38,4 @@ private:
     u32 total_float_count_ = 0;
 };
 
-}  // namespace primal::graphics::neural
+}  // namespace prism::graphics::neural

@@ -30,11 +30,11 @@ extern "C" void ProcessAIAsset(ai_asset_pipeline_params*);
 extern "C" void ProcessSceneData(ai_asset_pipeline_params*);
 
 // Legacy importers (used by the default 2-arg path).
-extern "C" void ImportFbx(const char* file, primal::tools::scene_data* data, void(*cb)(s32, s32));
+extern "C" void ImportFbx(const char* file, prism::tools::scene_data* data, void(*cb)(s32, s32));
 
 namespace {
 
-void configure_defaults(primal::tools::scene_data& data) {
+void configure_defaults(prism::tools::scene_data& data) {
     data.settings.calculate_normals = true;
     data.settings.calculate_tangents = true;
     data.settings.reverse_handedness = false;
@@ -42,7 +42,7 @@ void configure_defaults(primal::tools::scene_data& data) {
     data.settings.import_animations = false;
 }
 
-bool write_file(const char* path, const primal::tools::scene_data& data) {
+bool write_file(const char* path, const prism::tools::scene_data& data) {
     std::ofstream out(path, std::ios::binary);
     if (!out) {
         std::cerr << "Failed to open output file: " << path << "\n";
@@ -54,7 +54,7 @@ bool write_file(const char* path, const primal::tools::scene_data& data) {
 }
 
 // Read a binary file into a scene_data buffer. Caller frees data.buffer.
-bool read_file(const char* path, primal::tools::scene_data& data) {
+bool read_file(const char* path, prism::tools::scene_data& data) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) {
         std::cerr << "Failed to open input file: " << path << "\n";
@@ -74,7 +74,7 @@ bool read_file(const char* path, primal::tools::scene_data& data) {
     return true;
 }
 
-bool repair_normal_z_signs(primal::tools::scene_data& data) {
+bool repair_normal_z_signs(prism::tools::scene_data& data) {
     struct Vec3 { f32 x, y, z; };
     struct Vec2 { f32 x, y; };
     auto sub = [](const Vec3& a, const Vec3& b) {
@@ -94,11 +94,11 @@ bool repair_normal_z_signs(primal::tools::scene_data& data) {
     u64 changed = 0;
     u64 tangentPositive = 0;
     u64 negativeHandedness = 0;
-    primal::utl::vector<primal::tools::ErrorReport> errors;
-    const u32 meshes = primal::tools::pipeline::WalkSceneBlob(
+    prism::utl::vector<prism::tools::ErrorReport> errors;
+    const u32 meshes = prism::tools::pipeline::WalkSceneBlob(
         data,
-        [&](u32, const primal::tools::pipeline::PackedMeshView& view) {
-            using primal::tools::elements::elements_type;
+        [&](u32, const prism::tools::pipeline::PackedMeshView& view) {
+            using prism::tools::elements::elements_type;
             if (view.elements_type != elements_type::static_normal &&
                 view.elements_type != elements_type::static_normal_texture) {
                 return;
@@ -220,7 +220,7 @@ int run_legacy_default(int argc, char* argv[]) {
     const char* input_file = argv[1];
     const char* output_file = argv[2];
 
-    primal::tools::scene_data data{};
+    prism::tools::scene_data data{};
     configure_defaults(data);
 
     std::cout << "Importing FBX: " << input_file << "...\n";
@@ -361,7 +361,7 @@ int run_pipeline(int argc, char* argv[]) {
         }
     }
 
-    primal::tools::scene_data data{};
+    prism::tools::scene_data data{};
     configure_defaults(data);
     params.out_data = &data;
 
@@ -410,12 +410,12 @@ int run_validate(int argc, char* argv[]) {
     }
     const char* input_file = argv[2];
 
-    primal::tools::scene_data data{};
+    prism::tools::scene_data data{};
     if (!read_file(input_file, data)) return 1;
 
-    primal::tools::pipeline::ValidationReport report;
-    primal::utl::vector<primal::tools::ErrorReport> errors;
-    const bool ok = primal::tools::pipeline::ValidateSceneBlob(data, report, errors);
+    prism::tools::pipeline::ValidationReport report;
+    prism::utl::vector<prism::tools::ErrorReport> errors;
+    const bool ok = prism::tools::pipeline::ValidateSceneBlob(data, report, errors);
 
     std::cout << "=== Validation: " << input_file << " ===\n";
     std::cout << "Meshes:           " << report.mesh_count << "\n";
@@ -433,7 +433,7 @@ int run_validate(int argc, char* argv[]) {
     // Print up to 10 detailed error reports.
     u32 shown = 0;
     for (const auto& e : errors) {
-        if (e.severity == primal::tools::Severity::Error) {
+        if (e.severity == prism::tools::Severity::Error) {
             std::cout << "  ERROR  " << e.code << ": " << e.message << "\n";
             if (++shown >= 10) { std::cout << "  ... (truncated)\n"; break; }
         }

@@ -24,7 +24,7 @@
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 namespace rendergraph { class RenderGraph; }
 
 struct NeuralNRInputs {
@@ -118,4 +118,4 @@ private:
     u64 dump_serial_ = 0;
 };
 
-}  // namespace primal::graphics
+}  // namespace prism::graphics

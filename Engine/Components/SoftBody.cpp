@@ -2,7 +2,7 @@
 #include "Entity.h"
 #include "Simulation/SimulationAPI.h"
 
-namespace primal::softbody {
+namespace prism::softbody {
 
 namespace {
     utl::vector<u8>  exists_flags;
@@ -99,4 +99,4 @@ void component::set_soft_id(u64 id) { softbody::set_soft_id(*this, id); }
 void component::set_asset_id(u64 id) { softbody::set_asset_id(*this, id); }
 void component::set_mode(u32 mode) { softbody::set_mode(*this, mode); }
 
-} // namespace primal::softbody
+} // namespace prism::softbody

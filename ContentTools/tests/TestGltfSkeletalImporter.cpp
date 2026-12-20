@@ -45,9 +45,9 @@ namespace
 		CHECK(f.good(), ("write " + path.string()).c_str());
 	}
 
-	primal::tools::geometry_import_settings skeletal_settings()
+	prism::tools::geometry_import_settings skeletal_settings()
 	{
-		primal::tools::geometry_import_settings s{};
+		prism::tools::geometry_import_settings s{};
 		s.smoothing_angle = 178.f;
 		s.calculate_normals = 1;
 		s.calculate_tangents = 1;
@@ -58,7 +58,7 @@ namespace
 		return s;
 	}
 
-	bool run_import(const fs::path& source, primal::tools::skeletal_import_result& out)
+	bool run_import(const fs::path& source, prism::tools::skeletal_import_result& out)
 	{
 		ImportGltfSkeletal(source.string().c_str(), &out, nullptr);
 		return out.error.code == 0;
@@ -116,7 +116,7 @@ namespace
 
 int main()
 {
-	using namespace primal::tools;
+	using namespace prism::tools;
 	using namespace skeletal_fixtures;
 
 	const fs::path root{ fs::temp_directory_path() / "primal_test_gltf_skeletal" };
@@ -231,7 +231,7 @@ int main()
 			blob.buffer = result.mesh_blob;		// 只读复用（不 free）
 			blob.buffer_size = result.mesh_blob_size;
 			bool found{ false };
-			primal::utl::vector<primal::tools::ErrorReport> errors;
+			prism::utl::vector<prism::tools::ErrorReport> errors;
 			pipeline::WalkSceneBlob(blob, [&](u32, const pipeline::PackedMeshView& m)
 			{
 				if (found || m.lod_id != 0) return;
@@ -335,7 +335,7 @@ int main()
 			blob.buffer = result.mesh_blob;
 			blob.buffer_size = result.mesh_blob_size;
 			bool found{ false };
-			primal::utl::vector<ErrorReport> errors;
+			prism::utl::vector<ErrorReport> errors;
 			pipeline::WalkSceneBlob(blob, [&](u32, const pipeline::PackedMeshView& m)
 			{
 				if (m.lod_id != 0) return;

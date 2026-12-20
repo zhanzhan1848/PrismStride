@@ -6,7 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-namespace primal::graphics::cpu_stall_audit {
+namespace prism::graphics::cpu_stall_audit {
 using Clock=std::chrono::steady_clock;
 inline bool Flag(const char* name){const char* p=std::getenv(name);return p&&std::strcmp(p,"1")==0;}
 inline bool Timing(){static const bool v=Flag("PRIMAL_CPU_STALL_AUDIT");return v;}
@@ -58,7 +58,7 @@ struct RunGuard {
         for(uint32_t i=0;i<state.hcount;++i){const auto& h=state.history[i];append("%s{\"volume\":\"%s\",\"probe_count\":%u,\"volume_frame\":%u,\"slot\":%u,\"ring_slot\":%u,\"ring_recorded\":%u,\"ring_recorded_native\":%llu,\"ring_expected_frame\":%u,\"variance_fenced\":%u,\"variance_accepted\":%u,\"variance_confirmed\":%u,\"variance_skip\":%u,\"variance_source_frame\":%u,\"variance_source_native\":%llu,\"variance_source_ticket\":%llu,\"variance_completed_serial\":%llu,\"copies\":%u,\"frame_slot_serial_no_copy_proof\":%llu,\"updates\":%u,\"rays_per_probe\":%u,\"mode\":%u,\"budget\":%u,\"gi_frame\":%u,\"delta_bits\":%u,\"volume_uploaded\":%u,\"copy_completion\":\"%s\",\"warmup\":%u,\"far_policy\":%u,\"first\":%u,\"ready\":%u,\"map_ok\":%u,\"list_ok\":%u,\"seed_valid\":%u,\"scores_valid\":%u,\"max_hash\":%llu,\"score_hash\":%llu,\"list_hash\":%llu,\"age_hash\":%llu,\"seed_hash\":%llu}",i?",":"",h.volume,h.probe_count,h.volume_frame,h.slot,h.ring_slot,h.ring_recorded,(unsigned long long)h.ring_recorded_native,(h.variance_fenced?~0u:(h.volume_frame>=2?h.volume_frame-2:~0u)),unsigned(h.variance_fenced),unsigned(h.variance_accepted),unsigned(h.variance_confirmed),h.variance_skip,h.variance_source_frame,(unsigned long long)h.variance_source_native,(unsigned long long)h.variance_source_ticket,(unsigned long long)h.variance_completed_serial,h.copies,(unsigned long long)h.completion_serial,h.updates,h.rays,h.mode,h.budget,h.gi_frame,h.delta_bits,unsigned(h.volume_uploaded),h.variance_accepted?"certified":"unknown",unsigned(h.warmup),unsigned(h.far_policy),unsigned(h.first),unsigned(h.ready),unsigned(h.map_ok),unsigned(h.list_ok),unsigned(h.list_ok && h.volume_uploaded && h.mode==7),unsigned(h.scores_valid),(unsigned long long)h.max_hash,(unsigned long long)h.score_hash,(unsigned long long)h.list_hash,(unsigned long long)h.age_hash,(unsigned long long)h.seed_hash);}append("]}");
         if(truncated)std::snprintf(out,sizeof(out),"[CPU_STALL_AUDIT] {\"frame\":%llu,\"overflow\":true,\"record_truncated\":true,\"frame_complete\":%u}",
             (unsigned long long)state.frame,unsigned(frame_complete));
-        const auto emitStart=Clock::now();primal::diag::Emit(primal::diag::kLevelInfo,"Render",out);last_emit=std::chrono::duration<double,std::milli>(Clock::now()-emitStart).count();
+        const auto emitStart=Clock::now();prism::diag::Emit(prism::diag::kLevelInfo,"Render",out);last_emit=std::chrono::duration<double,std::milli>(Clock::now()-emitStart).count();
     }
     ~RunGuard(){Finish();}
 };

@@ -8,9 +8,9 @@
 #include <iostream>
 
 using namespace Engine::Test;
-using namespace primal::game_entity;
-using namespace primal::light;
-using namespace primal::component;
+using namespace prism::game_entity;
+using namespace prism::light;
+using namespace prism::component;
 using Engine::Test::TestResult;
 using Engine::Test::TestSuite;
 using Engine::Test::TestCase;
@@ -18,15 +18,15 @@ using Engine::Test::TestStats;
 
 entity create_one_game_entity()
 {
-    primal::transform::init_info transform_info{};
-    primal::game_entity::entity_info entity_info{};
+    prism::transform::init_info transform_info{};
+    prism::game_entity::entity_info entity_info{};
     entity_info.transform = &transform_info;
-    return primal::game_entity::create(entity_info);
+    return prism::game_entity::create(entity_info);
 }
 
 void remove_game_entity(entity_id id)
 {
-    primal::game_entity::remove(id);
+    prism::game_entity::remove(id);
 }
 
 TestResult TestLightCreateAndGet()
@@ -35,7 +35,7 @@ TestResult TestLightCreateAndGet()
     TEST_ASSERT(e.is_valid(), "Entity should be valid");
 
     init_info info{};
-    info.type = primal::graphics::light::directional;
+    info.type = prism::graphics::light::directional;
     info.intensity = 2.5f;
     info.color = {1.0f, 0.5f, 0.2f};
     info.is_enabled = true;
@@ -44,7 +44,7 @@ TestResult TestLightCreateAndGet()
     TEST_ASSERT(lc.is_valid(), "Light component should be valid");
 
     // Verify reads match writes
-    TEST_ASSERT_EQ(static_cast<u32>(primal::graphics::light::directional), static_cast<u32>(lc.light_type()), "Type should match");
+    TEST_ASSERT_EQ(static_cast<u32>(prism::graphics::light::directional), static_cast<u32>(lc.light_type()), "Type should match");
     TEST_ASSERT(std::abs(2.5f - lc.intensity()) < 0.001f, "Intensity should match");
     TEST_ASSERT(std::abs(1.0f - lc.color().x) < 0.001f, "Color R should match");
     TEST_ASSERT(std::abs(0.5f - lc.color().y) < 0.001f, "Color G should match");
@@ -62,7 +62,7 @@ TestResult TestLightSetters()
     TEST_ASSERT(e.is_valid(), "Entity should be valid");
 
     init_info info{};
-    info.type = primal::graphics::light::point;
+    info.type = prism::graphics::light::point;
     component lc = create(info, e);
     TEST_ASSERT(lc.is_valid(), "Light component should be valid");
 
@@ -72,7 +72,7 @@ TestResult TestLightSetters()
     lc.set_range(25.0f);
     lc.set_cone_angles(0.5f, 1.0f);
     lc.set_enabled(false);
-    lc.set_light_type(primal::graphics::light::spot);
+    lc.set_light_type(prism::graphics::light::spot);
 
     TEST_ASSERT(std::abs(5.0f - lc.intensity()) < 0.001f, "Intensity after set");
     TEST_ASSERT(std::abs(0.1f - lc.color().x) < 0.001f, "Color R after set");
@@ -82,7 +82,7 @@ TestResult TestLightSetters()
     TEST_ASSERT(std::abs(0.5f - lc.umbra()) < 0.001f, "Umbra after set");
     TEST_ASSERT(std::abs(1.0f - lc.penumbra()) < 0.001f, "Penumbra after set");
     TEST_ASSERT(!lc.is_enabled(), "Should be disabled");
-    TEST_ASSERT_EQ(static_cast<u32>(primal::graphics::light::spot), static_cast<u32>(lc.light_type()), "Type should be spot");
+    TEST_ASSERT_EQ(static_cast<u32>(prism::graphics::light::spot), static_cast<u32>(lc.light_type()), "Type should be spot");
 
     remove(lc);
     remove_game_entity(e.get_id());

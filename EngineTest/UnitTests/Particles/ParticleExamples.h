@@ -8,7 +8,7 @@
 
 #ifndef DISABLE_PARTICLE_SYSTEM
 
-namespace primal::particles::examples {
+namespace prism::particles::examples {
 
 inline void example_basic_emitter() {
     initialize();
@@ -187,6 +187,6 @@ inline void run_all_examples() {
     example_spawn_queue();
 }
 
-} // namespace primal::particles::examples
+} // namespace prism::particles::examples
 
 #endif // !DISABLE_PARTICLE_SYSTEM

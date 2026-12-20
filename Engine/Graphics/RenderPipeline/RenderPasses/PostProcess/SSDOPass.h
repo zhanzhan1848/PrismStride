@@ -2,11 +2,11 @@
 
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
     class RenderGraph;
 }
 
-namespace primal::graphics::renderpass {
+namespace prism::graphics::renderpass {
 
 using namespace rendergraph;
 
@@ -17,4 +17,4 @@ struct SSDOPassData {
 // Screen Space Directional Occlusion
 const SSDOPassData& AddSSDOPass(RenderGraph& graph, RGResourceHandle depth, RGResourceHandle normal, RGResourceHandle color);
 
-} // namespace primal::graphics::renderpass
+} // namespace prism::graphics::renderpass

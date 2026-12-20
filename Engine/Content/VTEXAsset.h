@@ -16,7 +16,7 @@
 #include <cstdint>
 #include <cstring>
 
-namespace primal::content {
+namespace prism::content {
 
 class vtex_asset {
 public:
@@ -84,4 +84,4 @@ private:
     const vt::vtex_header* _header = nullptr;
 };
 
-} // namespace primal::content
+} // namespace prism::content

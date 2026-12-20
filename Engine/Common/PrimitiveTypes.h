@@ -24,6 +24,7 @@ typedef float f32;
 
 #else // __cplusplus
 
+#include "PrismNamespace.h"
 #include <cstdint>
 
 // unsigned intergers

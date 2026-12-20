@@ -19,10 +19,10 @@
 #include <algorithm>
 #include "Utilities/IOStream.h"
 
-using namespace primal;
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-using namespace primal::graphics::rendergraph;
+using namespace prism;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+using namespace prism::graphics::rendergraph;
 
 #include "Engine/Graphics/RHI/Platforms/Metal/MetalCommandBuffer.h"
 #include "Engine/Graphics/RHI/Platforms/Metal/MetalMath.h"
@@ -32,7 +32,7 @@ TestGeometryDebugSponza* TestGeometryDebugSponza::instance = nullptr;
 
 #ifdef TEST_GEOMETRY_DEBUG_SPONZA
 Engine_Test::Engine_Test() 
-    : primal::test::RenderTestRunner(std::make_unique<TestGeometryDebugSponza>()) 
+    : prism::test::RenderTestRunner(std::make_unique<TestGeometryDebugSponza>())
 {}
 #endif
 
@@ -114,7 +114,7 @@ namespace {
         return NormalizePath(assetBaseDir + cleanName);
     }
 
-    primal::graphics::rhi::ResourceHandle CreateTextureFromData(RHIDeviceBase* /*device*/, uint32_t width, uint32_t height, const unsigned char* data, bool isSRGB) {
+    prism::graphics::rhi::ResourceHandle CreateTextureFromData(RHIDeviceBase* /*device*/, uint32_t width, uint32_t height, const unsigned char* data, bool isSRGB) {
         // Use correct DataFormat enums instead of hardcoded values
         // RGBA8_UNorm = 36, RGBA8_sRGB = 40
         DataFormat format = isSRGB ? DataFormat::RGBA8_sRGB : DataFormat::RGBA8_UNorm; 
@@ -135,14 +135,14 @@ namespace {
         writer.write(slice_pitch);
         writer.write(data, slice_pitch);
 
-        primal::id::id_type id = primal::content::create_resource(blob.data(), primal::content::asset_type::texture);
-        if (primal::id::is_valid(id)) {
-            return primal::content::get_rhi_texture_handle(id);
+        prism::id::id_type id = prism::content::create_resource(blob.data(), prism::content::asset_type::texture);
+        if (prism::id::is_valid(id)) {
+            return prism::content::get_rhi_texture_handle(id);
         }
         return handles::INVALID_RESOURCE;
     }
 
-    primal::graphics::rhi::ResourceHandle LoadTextureFromFile(RHIDeviceBase* device, const std::string& path, bool isNormalMap, bool isSRGB = true) {
+    prism::graphics::rhi::ResourceHandle LoadTextureFromFile(RHIDeviceBase* device, const std::string& path, bool isNormalMap, bool isSRGB = true) {
         int width, height, channels;
         unsigned char* data = stbi_load(path.c_str(), &width, &height, &channels, 4);
         if (!data) {
@@ -196,25 +196,25 @@ namespace {
 
 // Shader Buffer Structs
 struct SceneData {
-    primal::math::m4x4 model;
-    primal::math::v4 lightPos;
-    primal::math::v4 lightColor;
-    primal::math::v4 reflectionPlane;
-    primal::math::v4 reflectionPlane2;
-    primal::math::v4 reflectionPlane3;
-    primal::math::m4x4 previousModel;
-    primal::math::v2 jitter;
-    primal::math::v2 previousJitter;
-    primal::math::v2 padding;
-    primal::math::v4 viewPos;
-    primal::math::m4x4 shadowMatrix0;
-    primal::math::m4x4 shadowMatrix1;
+    prism::math::m4x4 model;
+    prism::math::v4 lightPos;
+    prism::math::v4 lightColor;
+    prism::math::v4 reflectionPlane;
+    prism::math::v4 reflectionPlane2;
+    prism::math::v4 reflectionPlane3;
+    prism::math::m4x4 previousModel;
+    prism::math::v2 jitter;
+    prism::math::v2 previousJitter;
+    prism::math::v2 padding;
+    prism::math::v4 viewPos;
+    prism::math::m4x4 shadowMatrix0;
+    prism::math::m4x4 shadowMatrix1;
 };
 
 struct ViewData {
-    primal::math::m4x4 viewProjection;
-    primal::math::m4x4 invViewProjection;
-    primal::math::m4x4 previousViewProjection;
+    prism::math::m4x4 viewProjection;
+    prism::math::m4x4 invViewProjection;
+    prism::math::m4x4 previousViewProjection;
 };
 
 // Pass Data Structs
@@ -255,23 +255,23 @@ bool TestGeometryDebugSponza::Initialize() {
     instance = this;
     
     // 0. Initialize JobSystem and AsyncResourceLoader
-    if (!primal::jobsystem::JobSystem::Initialize(primal::jobsystem::JobSchedulerConfig::Default())) {
+    if (!prism::jobsystem::JobSystem::Initialize(prism::jobsystem::JobSchedulerConfig::Default())) {
         std::cerr << "Failed to initialize JobSystem" << std::endl;
         return false;
     }
-    std::cout << "JobSystem initialized with " << primal::jobsystem::JobSystem::GetWorkerCount() << " workers" << std::endl;
+    std::cout << "JobSystem initialized with " << prism::jobsystem::JobSystem::GetWorkerCount() << " workers" << std::endl;
     
-    if (!primal::content::AsyncResourceLoader::Initialize()) {
+    if (!prism::content::AsyncResourceLoader::Initialize()) {
         std::cerr << "Failed to initialize AsyncResourceLoader" << std::endl;
         return false;
     }
     std::cout << "AsyncResourceLoader initialized" << std::endl;
     
     // 1. Initialize Device (Metal)
-    primal::graphics::rhi::DeviceDesc deviceDesc;
-    deviceDesc.platform = primal::graphics::rhi::RHIPlatform::Metal;
+    prism::graphics::rhi::DeviceDesc deviceDesc;
+    deviceDesc.platform = prism::graphics::rhi::RHIPlatform::Metal;
     deviceDesc.enableDebug = true;
-    auto metalDevice = std::make_unique<primal::graphics::rhi::MetalDevice>(deviceDesc);
+    auto metalDevice = std::make_unique<prism::graphics::rhi::MetalDevice>(deviceDesc);
     
     if (!metalDevice->Initialize()) {
         std::cerr << "Failed to initialize Metal Device" << std::endl;
@@ -279,15 +279,15 @@ bool TestGeometryDebugSponza::Initialize() {
     }
     
     device = metalDevice.get();    
-    primal::graphics::rhi::g_deviceManager.RegisterDevice(device);
+    prism::graphics::rhi::g_deviceManager.RegisterDevice(device);
     device_ownership = std::move(metalDevice);
 
     // 2. Initialize Window & RenderSystem
-    primal::platform::window_init_info winInfo{
+    prism::platform::window_init_info winInfo{
         nullptr, nullptr,
         "TestGeometryDebugSponza", 100, 100, 1280, 720
     };
-    window = primal::platform::create_window(&winInfo);
+    window = prism::platform::create_window(&winInfo);
     
     renderWidth = window.width();
     renderHeight = window.height();
@@ -296,7 +296,7 @@ bool TestGeometryDebugSponza::Initialize() {
     renderHeight *= 2;
 #endif
 
-    primal::graphics::RenderSystemInitInfo sysInfo;
+    prism::graphics::RenderSystemInitInfo sysInfo;
     sysInfo.device = device;
     sysInfo.window = window.handle();
     sysInfo.width = renderWidth;
@@ -424,16 +424,16 @@ void TestGeometryDebugSponza::Resize(uint32_t width, uint32_t height) {
 
 void TestGeometryDebugSponza::Run() {
     // Update Camera & Input
-    // primal::input::input::update(); // Handled by engine/platform
+    // prism::input::input::update(); // Handled by engine/platform
     m_camera.Update(0.016f); // Fixed dt for test
     
     // Process main thread callbacks (for async resource loading)
     jobsystem::JobSystem::ProcessMainThreadJobs();
     
-    primal::input::input_value val;
+    prism::input::input_value val;
 
     // F1: Meshlet Mode
-    primal::input::get(primal::input::input_source::keyboard, primal::input::input_code::key_f1, val);
+    prism::input::get(prism::input::input_source::keyboard, prism::input::input_code::key_f1, val);
     if (val.current.x > 0.0f) {
         debugSettings.enable = true;
         debugSettings.mode = GeometryDebugMode::Meshlet;
@@ -445,7 +445,7 @@ void TestGeometryDebugSponza::Run() {
     }
 
     // F2: SDF Mode
-    primal::input::get(primal::input::input_source::keyboard, primal::input::input_code::key_f2, val);
+    prism::input::get(prism::input::input_source::keyboard, prism::input::input_code::key_f2, val);
     if (val.current.x > 0.0f) {
         debugSettings.enable = true;
         debugSettings.mode = GeometryDebugMode::SDF;
@@ -457,7 +457,7 @@ void TestGeometryDebugSponza::Run() {
     }
 
     // F3: Voxel Mode
-    primal::input::get(primal::input::input_source::keyboard, primal::input::input_code::key_f3, val);
+    prism::input::get(prism::input::input_source::keyboard, prism::input::input_code::key_f3, val);
     if (val.current.x > 0.0f) {
         debugSettings.enable = true;
         debugSettings.mode = GeometryDebugMode::Voxel;
@@ -469,7 +469,7 @@ void TestGeometryDebugSponza::Run() {
     }
 
     // F4: Vector Field Mode
-    primal::input::get(primal::input::input_source::keyboard, primal::input::input_code::key_f4, val);
+    prism::input::get(prism::input::input_source::keyboard, prism::input::input_code::key_f4, val);
     if (val.current.x > 0.0f) {
         debugSettings.enable = true;
         debugSettings.mode = GeometryDebugMode::VectorField;
@@ -481,20 +481,20 @@ void TestGeometryDebugSponza::Run() {
     }
     
     // F5: Toggle Enable/Disable
-    primal::input::get(primal::input::input_source::keyboard, primal::input::input_code::key_f5, val);
+    prism::input::get(prism::input::input_source::keyboard, prism::input::input_code::key_f5, val);
     if (val.current.x > 0.0f && val.previous.x == 0.0f) { // Trigger on press
         debugSettings.enable = !debugSettings.enable;
         std::cout << "Debug Mode: " << (debugSettings.enable ? "Enabled" : "Disabled") << std::endl;
     }
 
     // Up/Down: Change Slice Depth
-    primal::input::get(primal::input::input_source::keyboard, primal::input::input_code::key_up, val);
+    prism::input::get(prism::input::input_source::keyboard, prism::input::input_code::key_up, val);
     if (val.current.x > 0.0f) {
         debugSettings.slice_depth += 0.01f;
         if (debugSettings.slice_depth > 1.0f) debugSettings.slice_depth = 1.0f;
         std::cout << "Slice Depth: " << debugSettings.slice_depth << std::endl;
     }
-    primal::input::get(primal::input::input_source::keyboard, primal::input::input_code::key_down, val);
+    prism::input::get(prism::input::input_source::keyboard, prism::input::input_code::key_down, val);
     if (val.current.x > 0.0f) {
         debugSettings.slice_depth -= 0.01f;
         if (debugSettings.slice_depth < 0.0f) debugSettings.slice_depth = 0.0f;
@@ -650,15 +650,15 @@ void TestGeometryDebugSponza::Shutdown() {
     instance = nullptr;
 
     if (window.is_valid()) {
-        primal::platform::remove_window(window.get_id());
+        prism::platform::remove_window(window.get_id());
     }
     
     // Cleanup Global Content Resources (GPU Meshes)
-    primal::content::shutdown();
+    prism::content::shutdown();
     
     // Shutdown JobSystem and AsyncResourceLoader
-    primal::content::AsyncResourceLoader::Shutdown();
-    primal::jobsystem::JobSystem::Shutdown();
+    prism::content::AsyncResourceLoader::Shutdown();
+    prism::jobsystem::JobSystem::Shutdown();
     
     std::cout << "TestGeometryDebugSponza::Shutdown End" << std::endl;
 }
@@ -754,7 +754,7 @@ bool TestGeometryDebugSponza::SetupPipelines() {
     {
         DescriptorSetLayoutHandle setLayouts[] = { globalSetLayout, materialSetLayout };
         PushConstantRange pushConstantRanges[] = {
-            { ShaderStage::Vertex, 2, sizeof(primal::math::m4x4) }
+            { ShaderStage::Vertex, 2, sizeof(prism::math::m4x4) }
         };
         PipelineLayoutDesc plDesc{
             .setLayoutCount = 2,
@@ -832,7 +832,7 @@ bool TestGeometryDebugSponza::SetupPipelines() {
     {
         DescriptorSetLayoutHandle setLayous[]{ globalSetLayout, materialSetLayout };
         PushConstantRange pushConstantRanges[] = {
-            { ShaderStage::Vertex, 2, sizeof(primal::math::m4x4) }
+            { ShaderStage::Vertex, 2, sizeof(prism::math::m4x4) }
         };
         PipelineLayoutDesc plDesc{
             .setLayoutCount = 2,
@@ -894,8 +894,8 @@ bool TestGeometryDebugSponza::SetupPipelines() {
     return true; 
 }
 
-void CompareModelFiles(primal::graphics::rhi::RHIDeviceBase* device) {
-    using namespace primal::graphics;
+void CompareModelFiles(prism::graphics::rhi::RHIDeviceBase* device) {
+    using namespace prism::graphics;
     std::cout << "\n========== Model Analysis Start ==========\n";
 
     std::string baseDir = "/Users/zhanyuanwei/Desktop/GameEngine_VulkanCPP/EngineTest/assets/";
@@ -954,7 +954,7 @@ void CompareModelFiles(primal::graphics::rhi::RHIDeviceBase* device) {
     }
 
     // Logical Comparison via SceneDataAdapter
-    auto LoadMeshes = [&](const std::vector<uint8_t>& data) -> primal::utl::vector<SceneDataMeshInfo> { // stale-test port: adapter returns utl::vector
+    auto LoadMeshes = [&](const std::vector<uint8_t>& data) -> prism::utl::vector<SceneDataMeshInfo> { // stale-test port: adapter returns utl::vector
         if (data.empty()) return {};
         SceneDataAdapter adapter;
         return adapter.LoadRenderItemData(device, data.data(), (uint32_t)data.size());
@@ -991,7 +991,7 @@ bool TestGeometryDebugSponza::LoadScene() {
         std::vector<char> buffer(size);
         if (!file.read(buffer.data(), size)) return false;
         
-        primal::graphics::SceneDataAdapter adapter;
+        prism::graphics::SceneDataAdapter adapter;
         sceneMeshes = adapter.LoadRenderItemData(device, buffer.data(), (uint32_t)buffer.size());
         return !sceneMeshes.empty();
     };
@@ -1004,7 +1004,7 @@ bool TestGeometryDebugSponza::LoadScene() {
         // Pre-create RHIGpuMesh objects for debug visualization
         int gpuMeshCount = 0;
         for (const auto& meshInfo : sceneMeshes) {
-            if (meshInfo.meshEntityId != primal::id::invalid_id) {
+            if (meshInfo.meshEntityId != prism::id::invalid_id) {
                 auto* gpuMesh = content::get_rhi_gpu_mesh(
                     content::get_rhi_mesh_id(meshInfo.meshEntityId));
                 if (gpuMesh) {
@@ -1030,7 +1030,7 @@ bool TestGeometryDebugSponza::LoadScene() {
         // Pre-create RHIGpuMesh objects for debug visualization
         int gpuMeshCount = 0;
         for (const auto& meshInfo : sceneMeshes) {
-            if (meshInfo.meshEntityId != primal::id::invalid_id) {
+            if (meshInfo.meshEntityId != prism::id::invalid_id) {
                 auto* gpuMesh = content::get_rhi_gpu_mesh(
                     content::get_rhi_mesh_id(meshInfo.meshEntityId));
                 if (gpuMesh) {
@@ -1097,9 +1097,9 @@ bool TestGeometryDebugSponza::LoadScene() {
             }
         }
         
-        primal::graphics::RenderProxy proxy = primal::graphics::RenderProxy::Create(
-            primal::id::invalid_id, primal::id::invalid_id, primal::id::invalid_id);
-        proxy.transform = primal::graphics::rhi::math::MatrixIdentity();
+        prism::graphics::RenderProxy proxy = prism::graphics::RenderProxy::Create(
+            prism::id::invalid_id, prism::id::invalid_id, prism::id::invalid_id);
+        proxy.transform = prism::graphics::rhi::math::MatrixIdentity();
         scene.AddProxy(proxy);
     }
     
@@ -1116,7 +1116,7 @@ bool TestGeometryDebugSponza::LoadScene() {
 }
 
 bool TestGeometryDebugSponza::SetupIBL() {
-    iblPrecomputer = std::make_unique<primal::graphics::rhi::IBLPrecomputer>(device);
+    iblPrecomputer = std::make_unique<prism::graphics::rhi::IBLPrecomputer>(device);
     if (!iblPrecomputer->Initialize()) return false;
 
     TextureDesc cubeDesc{
@@ -1160,17 +1160,17 @@ bool TestGeometryDebugSponza::SetupIBL() {
 
 void TestGeometryDebugSponza::UpdateScene() {
     // Calculate Projection Matrix
-    float fov = 60.0f * primal::graphics::rhi::math::constants::DEG_TO_RAD;
+    float fov = 60.0f * prism::graphics::rhi::math::constants::DEG_TO_RAD;
     float aspect = (float)renderWidth / (float)renderHeight;
-    primal::graphics::rhi::math::m4x4 proj = primal::graphics::rhi::math::CreatePerspectiveMatrix(fov, aspect, 0.1f, 1000.0f);
+    prism::graphics::rhi::math::m4x4 proj = prism::graphics::rhi::math::CreatePerspectiveMatrix(fov, aspect, 0.1f, 1000.0f);
     
     // Calculate View Matrix
-    primal::graphics::rhi::math::m4x4 viewMat = m_camera.GetViewMatrix();
+    prism::graphics::rhi::math::m4x4 viewMat = m_camera.GetViewMatrix();
 
     // Update Camera Uniforms
     ViewData viewData;
     viewData.viewProjection = proj * viewMat;
-    viewData.invViewProjection = primal::graphics::rhi::math::Inverse(viewData.viewProjection);
+    viewData.invViewProjection = prism::graphics::rhi::math::Inverse(viewData.viewProjection);
     viewData.previousViewProjection = viewData.viewProjection;
     
     void* mapped = device->MapBuffer(viewDataBuffer);
@@ -1178,21 +1178,21 @@ void TestGeometryDebugSponza::UpdateScene() {
     device->UnmapBuffer(viewDataBuffer);
     
     // --- Light & Shadow Setup ---
-    primal::math::v4 lightPos = {100.0f, 150.0f, 50.0f, 0.0f}; 
-    primal::math::v3 lightDir = primal::graphics::rhi::math::Normalize(primal::math::v3{-lightPos.x, -lightPos.y, -lightPos.z}); 
-    primal::math::v3 lightUp = {0.0f, 1.0f, 0.0f};
+    prism::math::v4 lightPos = {100.0f, 150.0f, 50.0f, 0.0f};
+    prism::math::v3 lightDir = prism::graphics::rhi::math::Normalize(prism::math::v3{-lightPos.x, -lightPos.y, -lightPos.z});
+    prism::math::v3 lightUp = {0.0f, 1.0f, 0.0f};
     if (abs(lightDir.y) > 0.9f) lightUp = {1.0f, 0.0f, 0.0f};
     
     // Cascade 0
-    primal::math::v3 lightEye0 = {-lightDir.x * 200.0f, -lightDir.y * 200.0f, -lightDir.z * 200.0f};
-    primal::math::m4x4 lightView0 = primal::graphics::rhi::math::CreateLookAtMatrix(lightEye0, {0,0,0}, lightUp);
-    primal::math::m4x4 lightProj0 = primal::graphics::rhi::math::CreateOrthographicMatrix(-30.0f, 30.0f, 30.0f, -30.0f, 0.1f, 1000.0f);
+    prism::math::v3 lightEye0 = {-lightDir.x * 200.0f, -lightDir.y * 200.0f, -lightDir.z * 200.0f};
+    prism::math::m4x4 lightView0 = prism::graphics::rhi::math::CreateLookAtMatrix(lightEye0, {0,0,0}, lightUp);
+    prism::math::m4x4 lightProj0 = prism::graphics::rhi::math::CreateOrthographicMatrix(-30.0f, 30.0f, 30.0f, -30.0f, 0.1f, 1000.0f);
     
     lightVP0 = lightProj0 * lightView0;
     
     // Cascade 1 (Far)
-    primal::math::m4x4 lightView1 = lightView0;
-    primal::math::m4x4 lightProj1 = primal::graphics::rhi::math::CreateOrthographicMatrix(-500.0f, 500.0f, 500.0f, -500.0f, 0.1f, 5000.0f);
+    prism::math::m4x4 lightView1 = lightView0;
+    prism::math::m4x4 lightProj1 = prism::graphics::rhi::math::CreateOrthographicMatrix(-500.0f, 500.0f, 500.0f, -500.0f, 0.1f, 5000.0f);
     lightVP1 = lightProj1 * lightView1;
 
     // Update Scene Uniforms
@@ -1202,8 +1202,8 @@ void TestGeometryDebugSponza::UpdateScene() {
     sceneData.viewPos = { m_camera.GetPosition().x, m_camera.GetPosition().y, m_camera.GetPosition().z, 1.0f };
     sceneData.shadowMatrix0 = lightVP0;
     sceneData.shadowMatrix1 = lightVP1;
-    sceneData.model = primal::graphics::rhi::math::MatrixIdentity();
-    sceneData.previousModel = primal::graphics::rhi::math::MatrixIdentity();
+    sceneData.model = prism::graphics::rhi::math::MatrixIdentity();
+    sceneData.previousModel = prism::graphics::rhi::math::MatrixIdentity();
     
     mapped = device->MapBuffer(sceneDataBuffer);
     memcpy(mapped, &sceneData, sizeof(SceneData));
@@ -1367,8 +1367,8 @@ void TestGeometryDebugSponza::BuildRenderGraph(RenderGraph& graph, ResourceHandl
                 }
 
                 // Currently using Identity as we don't load node transforms yet
-                primal::math::m4x4 model = primal::graphics::rhi::math::MatrixIdentity();
-                primal::math::m4x4 mvp = lightVP0 * model;
+                prism::math::m4x4 model = prism::graphics::rhi::math::MatrixIdentity();
+                prism::math::m4x4 mvp = lightVP0 * model;
                 cmd->PushConstants(shadowLayout, ShaderStage::Vertex, 2, sizeof(mvp), &mvp);
                 
                 // Draw Mesh
@@ -1410,8 +1410,8 @@ void TestGeometryDebugSponza::BuildRenderGraph(RenderGraph& graph, ResourceHandl
                     cmd->BindDescriptorSets(PipelineBindPoint::Graphics, shadowLayout, 1, 1, matSets, 0, nullptr);
                 }
 
-                primal::math::m4x4 model = primal::graphics::rhi::math::MatrixIdentity();
-                primal::math::m4x4 mvp = lightVP1 * model;
+                prism::math::m4x4 model = prism::graphics::rhi::math::MatrixIdentity();
+                prism::math::m4x4 mvp = lightVP1 * model;
                 cmd->PushConstants(shadowLayout, ShaderStage::Vertex, 2, sizeof(mvp), &mvp);
                 
                 meshInfo.mesh->Draw(cmd, 1, 0, 20);
@@ -1442,10 +1442,10 @@ void TestGeometryDebugSponza::BuildRenderGraph(RenderGraph& graph, ResourceHandl
             
             RGRenderPassDesc rpDesc;
             rpDesc.colors.resize(4);
-            rpDesc.colors[0] = RGAttachmentDesc{ .texture = data.albedo, .loadOp = LoadAction::Clear, .storeOp = StoreAction::Store, .clearColor = { primal::math::v4{0,0,0,0} } };
-            rpDesc.colors[1] = RGAttachmentDesc{ .texture = data.normal, .loadOp = LoadAction::Clear, .storeOp = StoreAction::Store, .clearColor = { primal::math::v4{0,0,0,0} } };
-            rpDesc.colors[2] = RGAttachmentDesc{ .texture = data.orm, .loadOp = LoadAction::Clear, .storeOp = StoreAction::Store, .clearColor = { primal::math::v4{1.0f,1.0f,1.0f,1.0f} } };
-            rpDesc.colors[3] = RGAttachmentDesc{ .texture = data.velocity, .loadOp = LoadAction::Clear, .storeOp = StoreAction::Store, .clearColor = { primal::math::v4{0,0,0,0} } };
+            rpDesc.colors[0] = RGAttachmentDesc{ .texture = data.albedo, .loadOp = LoadAction::Clear, .storeOp = StoreAction::Store, .clearColor = { prism::math::v4{0,0,0,0} } };
+            rpDesc.colors[1] = RGAttachmentDesc{ .texture = data.normal, .loadOp = LoadAction::Clear, .storeOp = StoreAction::Store, .clearColor = { prism::math::v4{0,0,0,0} } };
+            rpDesc.colors[2] = RGAttachmentDesc{ .texture = data.orm, .loadOp = LoadAction::Clear, .storeOp = StoreAction::Store, .clearColor = { prism::math::v4{1.0f,1.0f,1.0f,1.0f} } };
+            rpDesc.colors[3] = RGAttachmentDesc{ .texture = data.velocity, .loadOp = LoadAction::Clear, .storeOp = StoreAction::Store, .clearColor = { prism::math::v4{0,0,0,0} } };
             rpDesc.depthStencil = RGAttachmentDesc{ .texture = data.depth, .depthLoadOp = LoadAction::Clear, .depthStoreOp = StoreAction::Store, .clearDepth = 1.0f };
             
             builder.DeclareRenderPass(rpDesc);
@@ -1472,7 +1472,7 @@ void TestGeometryDebugSponza::BuildRenderGraph(RenderGraph& graph, ResourceHandl
                     cmd->BindDescriptorSets(PipelineBindPoint::Graphics, gbufferLayout, 1, 1, matSets, 0, nullptr);
                 }
 
-                primal::math::m4x4 model = primal::graphics::rhi::math::MatrixIdentity();
+                prism::math::m4x4 model = prism::graphics::rhi::math::MatrixIdentity();
                 cmd->PushConstants(gbufferLayout, ShaderStage::Vertex, 2, sizeof(model), &model);
                 
                 meshInfo.mesh->Draw(cmd, 1, 0, 20);
@@ -1492,7 +1492,7 @@ void TestGeometryDebugSponza::BuildRenderGraph(RenderGraph& graph, ResourceHandl
             builder.Write(depth, ResourceState::DepthStencil); 
             
             RGRenderPassDesc rpDesc;
-            rpDesc.colors.push_back({ .texture = data.output, .loadOp = LoadAction::Clear, .storeOp = StoreAction::Store, .clearColor = { primal::math::v4{0,0,0,0} } });
+            rpDesc.colors.push_back({ .texture = data.output, .loadOp = LoadAction::Clear, .storeOp = StoreAction::Store, .clearColor = { prism::math::v4{0,0,0,0} } });
             rpDesc.depthStencil = { .texture = depth, .depthLoadOp = LoadAction::Load, .depthStoreOp = StoreAction::Store };
             builder.DeclareRenderPass(rpDesc);
         },
@@ -1570,7 +1570,7 @@ void TestGeometryDebugSponza::BuildRenderGraph(RenderGraph& graph, ResourceHandl
             data.output = builder.Write(finalOutput, ResourceState::RenderTarget);
             
             RGRenderPassDesc rpDesc;
-            rpDesc.colors.push_back({ .texture = data.output, .loadOp = LoadAction::Clear, .storeOp = StoreAction::Store, .clearColor = { primal::math::v4{0,0,0,1} } });
+            rpDesc.colors.push_back({ .texture = data.output, .loadOp = LoadAction::Clear, .storeOp = StoreAction::Store, .clearColor = { prism::math::v4{0,0,0,1} } });
             builder.DeclareRenderPass(rpDesc);
         },
         [&](const BlitData& data, RenderGraphContext& context) {
@@ -1610,7 +1610,7 @@ void TestGeometryDebugSponza::StartAsyncTextureLoading()
     // Start async loading using JobSystem
     _asyncLoadHandle = content::AsyncResourceLoader::Get()->LoadTexturesAsync(
         _pendingTexturePaths,
-        [this](const primal::utl::vector<content::TextureLoadResult>& results) // stale-test port: callback takes utl::vector
+        [this](const prism::utl::vector<content::TextureLoadResult>& results) // stale-test port: callback takes utl::vector
         {
             // This callback runs on main thread
             std::cout << "[Async] Texture loading complete!" << std::endl;

@@ -2,7 +2,7 @@
 
 #include "Runtime/Session.h"
 
-namespace primal::neural {
+namespace prism::neural {
 
 enum class ObservationDomain { Rigid, Cloth, Water, Smoke };
 
@@ -50,4 +50,4 @@ private:
     Status prepared_;
 };
 
-} // namespace primal::neural
+} // namespace prism::neural

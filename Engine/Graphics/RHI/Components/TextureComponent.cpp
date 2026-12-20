@@ -1,7 +1,7 @@
 #include "TextureComponent.h"
 #include <cassert>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 bool TextureComponent::Create(RHIDeviceBase* device, bool createDefaultView) {
     if (!device) return false;
@@ -60,4 +60,4 @@ ResourceHandle TextureComponent::CreateView(RHIDeviceBase* device, const Texture
     return device->CreateTextureView(finalDesc);
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

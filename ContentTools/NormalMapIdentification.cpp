@@ -9,7 +9,7 @@ using namespace Microsoft::WRL;
 #include "NormalMapIdentification.h"
 #endif
 
-namespace primal::tools
+namespace prism::tools
 {
 
 	constexpr f32 inv255{ 1.f / 255.f };

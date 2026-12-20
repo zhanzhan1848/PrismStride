@@ -3,7 +3,7 @@
 #include "CommonHeaders.h"
 #include "Graphics/RHI/Core/RHITypes.h"
 
-namespace primal::graphics::volume {
+namespace prism::graphics::volume {
 
 // ============================================================================
 // VolumeParams — GPU constant buffer struct (must match Metal shader)
@@ -75,4 +75,4 @@ struct VolumeCameraData {
     u32        frame_index;
 };
 
-} // namespace primal::graphics::volume
+} // namespace prism::graphics::volume

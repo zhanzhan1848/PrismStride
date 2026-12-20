@@ -10,7 +10,7 @@
 #include <vector>
 #include <utility>
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 class WaveGrid;
 
@@ -25,4 +25,4 @@ private:
     std::vector<std::pair<u8, WFCGridCoord>> heap_;
 };
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

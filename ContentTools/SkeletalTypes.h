@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-namespace primal::tools
+namespace prism::tools
 {
 	// ---------------------------------------------------------------------------
 	// character-animation S1 (2026-12-07)：双格式（glTF 2.0 / FBX）角色导入共享

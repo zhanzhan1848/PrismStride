@@ -25,12 +25,12 @@
 #include <random>
 #include <vector>
 
-using primal::graphics::lumen::DDGIProbePriority;
-using primal::graphics::lumen::DDGIProbePriorityBefore;
-using primal::graphics::lumen::DDGIVarianceScore;
-using primal::graphics::lumen::DDGIPriorityScore;
-using primal::graphics::lumen::DDGISelectTopProbes;
-using primal::graphics::lumen::DDGIFnv1aU32;
+using prism::graphics::lumen::DDGIProbePriority;
+using prism::graphics::lumen::DDGIProbePriorityBefore;
+using prism::graphics::lumen::DDGIVarianceScore;
+using prism::graphics::lumen::DDGIPriorityScore;
+using prism::graphics::lumen::DDGISelectTopProbes;
+using prism::graphics::lumen::DDGIFnv1aU32;
 
 namespace {
 int tests = 0;

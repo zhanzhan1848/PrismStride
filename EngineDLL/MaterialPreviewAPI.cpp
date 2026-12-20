@@ -16,8 +16,8 @@
 #include <new>
 #include "Engine/Common/CoreLogStream.h"
 
-using namespace primal;
-using namespace primal::graphics;
+using namespace prism;
+using namespace prism::graphics;
 
 namespace {
 
@@ -79,7 +79,7 @@ EDITOR_INTERFACE void DestroyAllMaterialPreviews() {
     // Procedural meshes created by MaterialPreviewRenderer::CreateMeshes live in
     // this dylib's rhi_mesh_assets free_list. Clear them here so the dylib's
     // static destructors don't trip the ~free_list _size != 0 assertion.
-    primal::content::shutdown();
+    prism::content::shutdown();
 }
 
 // --- Configuration ---

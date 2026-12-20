@@ -3,7 +3,7 @@
 #include "CommonHeaders.h"
 #include "Graphics/RHI/Core/RHITypes.h"
 
-namespace primal::graphics::field {
+namespace prism::graphics::field {
 
 // ---- 枚举定义 ----
 
@@ -181,4 +181,4 @@ private:
     }
 };
 
-} // namespace primal::graphics::field
+} // namespace prism::graphics::field

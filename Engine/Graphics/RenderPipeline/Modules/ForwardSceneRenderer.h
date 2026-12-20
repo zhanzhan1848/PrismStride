@@ -17,7 +17,7 @@
 #include <memory>
 #include <string>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 class RenderScene;
 namespace fluid { class OceanMesh; class LiquidMesh; }
@@ -545,4 +545,4 @@ private:
     std::vector<debug_draw::DebugLine> frame_local_debug_lines_;
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

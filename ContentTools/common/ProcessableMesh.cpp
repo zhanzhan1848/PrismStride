@@ -1,6 +1,6 @@
 #include "ProcessableMesh.h"
 
-namespace primal::tools {
+namespace prism::tools {
 
 // Sanity check the IR invariants documented on ProcessableMesh. Returns false
 // on the first violated invariant; does not attempt to fix anything. Called
@@ -24,4 +24,4 @@ bool validate_invariants(const ProcessableMesh& m) {
     return true;
 }
 
-}  // namespace primal::tools
+}  // namespace prism::tools

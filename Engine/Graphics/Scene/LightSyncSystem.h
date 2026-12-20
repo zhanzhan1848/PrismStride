@@ -2,7 +2,7 @@
 
 #include "CommonHeaders.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
     class RenderScene;
 
     namespace scene_sync {
@@ -12,4 +12,4 @@ namespace primal::graphics {
         void SyncLightsFromECS(RenderScene& scene);
 
     } // namespace scene_sync
-} // namespace primal::graphics
+} // namespace prism::graphics

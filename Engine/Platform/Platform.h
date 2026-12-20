@@ -2,7 +2,7 @@
 #include "Window.h"
 #include "PlatformTypes.h"
 
-namespace primal::platform
+namespace prism::platform
 {
 	struct window_init_info;
 

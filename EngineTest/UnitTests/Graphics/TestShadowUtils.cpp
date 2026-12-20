@@ -5,9 +5,9 @@
 #include "CommonHeaders.h"
 #include <iostream>
 
-using namespace primal::graphics;
-using namespace primal::graphics::utils;
-using namespace primal::graphics::rhi;
+using namespace prism::graphics;
+using namespace prism::graphics::utils;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 TestResult TestCalculateCascadeSplits() {
@@ -17,7 +17,7 @@ TestResult TestCalculateCascadeSplits() {
     config.farClip = 100.0f;
     config.splitLambda = 0.5f;
 
-    primal::utl::vector<float> splits;
+    prism::utl::vector<float> splits;
     CalculateCascadeSplits(config, splits);
 
     if(splits.size() != 4) {
@@ -70,7 +70,7 @@ TestResult TestCreateCascadeViews() {
     
     math::v3 lightDir = math::Normalize(math::v3{1.0f, -1.0f, 1.0f});
     
-    primal::utl::vector<RenderView> shadowViews;
+    prism::utl::vector<RenderView> shadowViews;
     CreateCascadeViews(mainView, lightDir, config, shadowViews);
     
     if(shadowViews.size() != 3) {
@@ -102,8 +102,8 @@ TestResult TestCreateCascadeViews() {
         // Verify Projection is Ortho
         // m[3][3] should be 1 for Ortho usually
         const auto& p = shadowViews[i].GetProjectionMatrix();
-        if(std::abs(primal::math::elem(p, 3, 3) - 1.0f) >= 0.001f) {
-            std::cout << "View " << i << " projection not ortho (m33=" << primal::math::elem(p, 3, 3) << ")" << std::endl;
+        if(std::abs(prism::math::elem(p, 3, 3) - 1.0f) >= 0.001f) {
+            std::cout << "View " << i << " projection not ortho (m33=" << prism::math::elem(p, 3, 3) << ")" << std::endl;
             return TestResult::Failed;
         }
     }

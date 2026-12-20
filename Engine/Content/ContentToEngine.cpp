@@ -35,11 +35,11 @@
 #include <Metal/Metal.hpp>
 #endif
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
     extern RHIDeviceManager g_deviceManager;
 }
 
-namespace primal::content
+namespace prism::content
 {
 	namespace
 	{

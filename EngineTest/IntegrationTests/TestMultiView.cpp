@@ -29,10 +29,10 @@
 #include <fstream>
 #include <sstream>
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-using namespace primal::graphics::rendergraph;
-using namespace primal::graphics::rhi::math;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+using namespace prism::graphics::rendergraph;
+using namespace prism::graphics::rhi::math;
 
 void MultiViewTestCase::ProjectCubemapToSH(unsigned char* pixels[6], int width, int height) {
     // Initialize coefficients
@@ -167,8 +167,8 @@ void MultiViewTestCase::ProjectCubemapToSH(unsigned char* pixels[6], int width, 
     }
 }
 
-primal::graphics::rhi::ResourceHandle MultiViewTestCase::LoadCubemap(const std::vector<std::string>& filenames) {
-    if (filenames.size() != 6) return primal::graphics::rhi::handles::INVALID_RESOURCE;
+prism::graphics::rhi::ResourceHandle MultiViewTestCase::LoadCubemap(const std::vector<std::string>& filenames) {
+    if (filenames.size() != 6) return prism::graphics::rhi::handles::INVALID_RESOURCE;
 
     int width, height, channels;
     stbi_uc* pixels[6];
@@ -179,7 +179,7 @@ primal::graphics::rhi::ResourceHandle MultiViewTestCase::LoadCubemap(const std::
             std::cout << "Failed to load cubemap face: " << filenames[i] << std::endl;
             // Cleanup previous
             for(int j=0; j<i; ++j) stbi_image_free(pixels[j]);
-            return primal::graphics::rhi::handles::INVALID_RESOURCE;
+            return prism::graphics::rhi::handles::INVALID_RESOURCE;
         }
     }
     
@@ -187,15 +187,15 @@ primal::graphics::rhi::ResourceHandle MultiViewTestCase::LoadCubemap(const std::
     ProjectCubemapToSH(pixels, width, height);
 
     // Create Texture
-    primal::graphics::rhi::TextureDesc desc{};
-    desc.type = primal::graphics::rhi::TextureType::TextureCube;
+    prism::graphics::rhi::TextureDesc desc{};
+    desc.type = prism::graphics::rhi::TextureType::TextureCube;
     desc.size = {(uint32_t)width, (uint32_t)height, 1};
     desc.mipLevels = 1;
     desc.arraySize = 1; // For TextureCube, arraySize is 1 (it has 6 faces implicit)
-    desc.format = primal::graphics::rhi::DataFormat::RGBA8_UNorm;
-    desc.usage = primal::graphics::rhi::TextureUsage::ShaderResource | primal::graphics::rhi::TextureUsage::CopyDest;
+    desc.format = prism::graphics::rhi::DataFormat::RGBA8_UNorm;
+    desc.usage = prism::graphics::rhi::TextureUsage::ShaderResource | prism::graphics::rhi::TextureUsage::CopyDest;
 
-    primal::graphics::rhi::ResourceHandle texture = device->CreateTexture(desc);
+    prism::graphics::rhi::ResourceHandle texture = device->CreateTexture(desc);
 
     // Upload Data
     // For simplicity, we create a staging buffer for all faces or one by one.
@@ -203,12 +203,12 @@ primal::graphics::rhi::ResourceHandle MultiViewTestCase::LoadCubemap(const std::
     uint64_t faceSize = width * height * 4;
     uint64_t totalSize = faceSize * 6;
 
-    primal::graphics::rhi::BufferDesc stageDesc{};
+    prism::graphics::rhi::BufferDesc stageDesc{};
     stageDesc.size = totalSize;
-    stageDesc.usage = primal::graphics::rhi::GPUMemoryUsage::Staging; // Correct usage for CPU->GPU upload
-    stageDesc.bindFlags = (uint32_t)primal::graphics::rhi::BufferUsageFlags::TransferSrc; // Correct binding flag
+    stageDesc.usage = prism::graphics::rhi::GPUMemoryUsage::Staging; // Correct usage for CPU->GPU upload
+    stageDesc.bindFlags = (uint32_t)prism::graphics::rhi::BufferUsageFlags::TransferSrc; // Correct binding flag
     
-    primal::graphics::rhi::ResourceHandle stagingBuffer = device->CreateBuffer(stageDesc);
+    prism::graphics::rhi::ResourceHandle stagingBuffer = device->CreateBuffer(stageDesc);
     
     void* data = device->MapBuffer(stagingBuffer);
     if (data) {
@@ -220,13 +220,13 @@ primal::graphics::rhi::ResourceHandle MultiViewTestCase::LoadCubemap(const std::
     }
 
     // Copy Command
-    primal::graphics::rhi::CommandBufferHandle cmdHandle = device->CreateCommandBuffer(primal::graphics::rhi::CommandQueueType::Graphics);
-    primal::graphics::rhi::RHICommandBuffer* cmd = primal::graphics::rhi::GetCommandBuffer(cmdHandle);
+    prism::graphics::rhi::CommandBufferHandle cmdHandle = device->CreateCommandBuffer(prism::graphics::rhi::CommandQueueType::Graphics);
+    prism::graphics::rhi::RHICommandBuffer* cmd = prism::graphics::rhi::GetCommandBuffer(cmdHandle);
     
     if (cmd && cmd->Begin()) {
-        std::vector<primal::graphics::rhi::BufferTextureCopyRegion> regions;
+        std::vector<prism::graphics::rhi::BufferTextureCopyRegion> regions;
         for (int i = 0; i < 6; ++i) {
-            primal::graphics::rhi::BufferTextureCopyRegion region{};
+            prism::graphics::rhi::BufferTextureCopyRegion region{};
             region.bufferOffset = i * faceSize;
             region.imageSubresource.mipLevel = 0;
             region.imageSubresource.baseArrayLayer = i;
@@ -238,11 +238,11 @@ primal::graphics::rhi::ResourceHandle MultiViewTestCase::LoadCubemap(const std::
         cmd->CopyBufferToTexture(stagingBuffer, texture, regions.data(), 6);
         
         // Transition to Shader Read
-        primal::graphics::rhi::ResourceBarrier barrier{};
+        prism::graphics::rhi::ResourceBarrier barrier{};
         barrier.resource = texture;
-        barrier.beforeState = primal::graphics::rhi::ResourceState::CopyDest;
-        barrier.afterState = primal::graphics::rhi::ResourceState::ShaderResource;
-        barrier.subresource = primal::graphics::rhi::RHI_ALL_SUBRESOURCES;
+        barrier.beforeState = prism::graphics::rhi::ResourceState::CopyDest;
+        barrier.afterState = prism::graphics::rhi::ResourceState::ShaderResource;
+        barrier.subresource = prism::graphics::rhi::RHI_ALL_SUBRESOURCES;
         
         cmd->InsertBarrier(&barrier, 1);
         
@@ -293,11 +293,11 @@ primal::graphics::rhi::ResourceHandle MultiViewTestCase::LoadCubemap(const std::
     // Helper Math Functions for Metal (Column-Major)
     m4x4 CreatePerspective(float fov, float aspect, float zNear, float zFar) {
         float tanHalfFov = tan(fov / 2.0f);
-        primal::math::m4x4 result = simd_matrix(
-            primal::math::v4{1.0f / (aspect * tanHalfFov), 0.0f, 0.0f, 0.0f},
-            primal::math::v4{0.0f, 1.0f / tanHalfFov, 0.0f, 0.0f},
-            primal::math::v4{0.0f, 0.0f, zFar / (zNear - zFar), -1.0f},
-            primal::math::v4{0.0f, 0.0f, -(zFar * zNear) / (zFar - zNear), 0.0f}
+        prism::math::m4x4 result = simd_matrix(
+            prism::math::v4{1.0f / (aspect * tanHalfFov), 0.0f, 0.0f, 0.0f},
+            prism::math::v4{0.0f, 1.0f / tanHalfFov, 0.0f, 0.0f},
+            prism::math::v4{0.0f, 0.0f, zFar / (zNear - zFar), -1.0f},
+            prism::math::v4{0.0f, 0.0f, -(zFar * zNear) / (zFar - zNear), 0.0f}
         );
         return result;
     }
@@ -306,19 +306,19 @@ primal::graphics::rhi::ResourceHandle MultiViewTestCase::LoadCubemap(const std::
         float c = cos(angle);
         float s = sin(angle);
         return simd_matrix(
-            primal::math::v4{c, 0.0f, -s, 0.0f},
-            primal::math::v4{0.0f, 1.0f, 0.0f, 0.0f},
-            primal::math::v4{s, 0.0f, c, 0.0f},
-            primal::math::v4{0.0f, 0.0f, 0.0f, 1.0f}
+            prism::math::v4{c, 0.0f, -s, 0.0f},
+            prism::math::v4{0.0f, 1.0f, 0.0f, 0.0f},
+            prism::math::v4{s, 0.0f, c, 0.0f},
+            prism::math::v4{0.0f, 0.0f, 0.0f, 1.0f}
         );
     }
 
     m4x4 CreateTranslation(v3 t) {
         return simd_matrix(
-            primal::math::v4{1.0f, 0.0f, 0.0f, 0.0f},
-            primal::math::v4{0.0f, 1.0f, 0.0f, 0.0f},
-            primal::math::v4{0.0f, 0.0f, 1.0f, 0.0f},
-            primal::math::v4{t.x, t.y, t.z, 1.0f}
+            prism::math::v4{1.0f, 0.0f, 0.0f, 0.0f},
+            prism::math::v4{0.0f, 1.0f, 0.0f, 0.0f},
+            prism::math::v4{0.0f, 0.0f, 1.0f, 0.0f},
+            prism::math::v4{t.x, t.y, t.z, 1.0f}
         );
     }
     
@@ -517,12 +517,12 @@ void MultiViewTestCase::CreateCubeMesh() {
     // Add a floating small cube at (0, 0, 5) inside the +Z view
         {
             float sd = 1.0f; // Small cube size
-            primal::math::v3 center = {0.0f, 0.0f, 5.0f};
+            prism::math::v3 center = {0.0f, 0.0f, 5.0f};
             
             // Define Rotated Basis Vectors (45 deg around Y and X)
             // Approx values for normalized vectors
             // Right (X')
-            // primal::math::v3 right = {0.707f, 0.0f, -0.707f};
+            // prism::math::v3 right = {0.707f, 0.0f, -0.707f};
             // Up (Y') - Rotated 45 deg around X axis relative to world? 
             // Let's just use an arbitrary rotation matrix manually
             // Rot Y 45: X=(0.707, 0, -0.707), Y=(0,1,0), Z=(0.707, 0, 0.707)
@@ -534,11 +534,11 @@ void MultiViewTestCase::CreateCubeMesh() {
             // Re-normalizing to be safe
             // Standard Axis Aligned Cornell Box
             // X axis
-            primal::math::v3 X = {1.0f, 0.0f, 0.0f};
+            prism::math::v3 X = {1.0f, 0.0f, 0.0f};
             // Y axis
-            primal::math::v3 Y = {0.0f, 1.0f, 0.0f};
+            prism::math::v3 Y = {0.0f, 1.0f, 0.0f};
             // Z axis
-            primal::math::v3 Z = {0.0f, 0.0f, 1.0f};
+            prism::math::v3 Z = {0.0f, 0.0f, 1.0f};
             
             // Scale
             X.x *= sd; X.y *= sd; X.z *= sd;
@@ -550,15 +550,15 @@ void MultiViewTestCase::CreateCubeMesh() {
             
             // Back (-Z) - Green Wall (using Color attribute logic in addFace?)
             // Actually addFace uses normal to determine color in current implementation
-            addFace(primal::math::v3{-Z.x, -Z.y, -Z.z}, primal::math::v3{-X.x, -X.y, -X.z}, Y, center - Z);
+            addFace(prism::math::v3{-Z.x, -Z.y, -Z.z}, prism::math::v3{-X.x, -X.y, -X.z}, Y, center - Z);
             // Right (+X) - Red
-            addFace(X, primal::math::v3{-Z.x, -Z.y, -Z.z}, Y, center + X);
+            addFace(X, prism::math::v3{-Z.x, -Z.y, -Z.z}, Y, center + X);
             // Left (-X) - Blue/Green?
-            addFace(primal::math::v3{-X.x, -X.y, -X.z}, Z, Y, center - X);
+            addFace(prism::math::v3{-X.x, -X.y, -X.z}, Z, Y, center - X);
             // Top (+Y) - White
-            addFace(Y, X, primal::math::v3{-Z.x, -Z.y, -Z.z}, center + Y);
+            addFace(Y, X, prism::math::v3{-Z.x, -Z.y, -Z.z}, center + Y);
             // Bottom (-Y) - White
-            addFace(primal::math::v3{-Y.x, -Y.y, -Y.z}, X, Z, center - Y);
+            addFace(prism::math::v3{-Y.x, -Y.y, -Y.z}, X, Z, center - Y);
         }
 
     // Create RHI Buffers for Cube
@@ -988,13 +988,13 @@ bool MultiViewTestCase::CreatePBRResources() {
 bool MultiViewTestCase::Initialize() {
     std::cout << ">>> STARTING MULTI-VIEW TEST (DIRECT RENDER MODE - DEBUG) <<<" << std::endl;
     // 1. Initialize Window
-    primal::platform::window_init_info info{};
+    prism::platform::window_init_info info{};
     info.caption = "Multi-View Integration Test (Grid Shader)";
     info.width = 1280;
     info.height = 720;
     info.left = 200;
     info.top = 200;
-    window = primal::platform::create_window(&info);
+    window = prism::platform::create_window(&info);
     
     if (!window.is_valid()) return false;
 
@@ -1383,7 +1383,7 @@ bool MultiViewTestCase::Initialize() {
             m4x4 proj = CreatePerspective(math::constants::HALF_PI, 1.0f, 0.1f, 100.0f);
             
             // 6 Faces
-            v3 eye = primal::math::v3{0, 0, 0};
+            v3 eye = prism::math::v3{0, 0, 0};
             
             // DEBUG: Print Matrices
             std::cout << "DEBUG: Projection Matrix:" << std::endl;
@@ -1391,17 +1391,17 @@ bool MultiViewTestCase::Initialize() {
 
             // Current Frame Matrices
             // +X
-            matrices[0] = proj * CreateLookAt(eye, primal::math::v3{1, 0, 0}, primal::math::v3{0, -1, 0});
+            matrices[0] = proj * CreateLookAt(eye, prism::math::v3{1, 0, 0}, prism::math::v3{0, -1, 0});
             // -X
-            matrices[1] = proj * CreateLookAt(eye, primal::math::v3{-1, 0, 0}, primal::math::v3{0, -1, 0});
+            matrices[1] = proj * CreateLookAt(eye, prism::math::v3{-1, 0, 0}, prism::math::v3{0, -1, 0});
             // +Y
-            matrices[2] = proj * CreateLookAt(eye, primal::math::v3{0, 1, 0}, primal::math::v3{0, 0, 1});
+            matrices[2] = proj * CreateLookAt(eye, prism::math::v3{0, 1, 0}, prism::math::v3{0, 0, 1});
             // -Y
-            matrices[3] = proj * CreateLookAt(eye, primal::math::v3{0, -1, 0}, primal::math::v3{0, 0, -1});
+            matrices[3] = proj * CreateLookAt(eye, prism::math::v3{0, -1, 0}, prism::math::v3{0, 0, -1});
             // +Z
-            matrices[4] = proj * CreateLookAt(eye, primal::math::v3{0, 0, 1}, primal::math::v3{0, -1, 0});
+            matrices[4] = proj * CreateLookAt(eye, prism::math::v3{0, 0, 1}, prism::math::v3{0, -1, 0});
             // -Z
-            matrices[5] = proj * CreateLookAt(eye, primal::math::v3{0, 0, -1}, primal::math::v3{0, -1, 0});
+            matrices[5] = proj * CreateLookAt(eye, prism::math::v3{0, 0, -1}, prism::math::v3{0, -1, 0});
 
             // Previous Frame Matrices (Initialize to same as Current)
             for(int i=0; i<6; ++i) {
@@ -1487,7 +1487,7 @@ bool MultiViewTestCase::Initialize() {
             SceneData* sceneData = static_cast<SceneData*>(data);
             
             // Calculate Model Matrix: Translation * Rotation
-            sceneData->model = primal::graphics::rhi::math::MatrixIdentity();
+            sceneData->model = prism::graphics::rhi::math::MatrixIdentity();
             sceneData->lightPos = {0.0f, 4.0f, 0.0f, 1.0f}; // Top Light
             sceneData->lightColor = {1.0f, 1.0f, 1.0f, 1.0f}; // White
             
@@ -1568,7 +1568,7 @@ bool MultiViewTestCase::Initialize() {
     // }
 
     // 12. Setup Input for Debug Toggle
-    using namespace primal::input;
+    using namespace prism::input;
     input_source source{};
     source.binding = std::hash<std::string>()("debug_toggle");
     source.source_type = input_source::keyboard;
@@ -1593,8 +1593,8 @@ bool MultiViewTestCase::Initialize() {
         "/Users/zhanyuanwei/Desktop/GameEngine_VulkanCPP/EngineTest/assets/images/skybox_b.jpg"  // -Z
     };
     
-    primal::graphics::rhi::ResourceHandle skyboxTexture = LoadCubemap(skyboxFaces);
-    if (skyboxTexture == primal::graphics::rhi::handles::INVALID_RESOURCE) {
+    prism::graphics::rhi::ResourceHandle skyboxTexture = LoadCubemap(skyboxFaces);
+    if (skyboxTexture == prism::graphics::rhi::handles::INVALID_RESOURCE) {
         std::cout << "Failed to load Skybox Texture!" << std::endl;
     } else {
         std::cout << "Skybox Texture Loaded Successfully." << std::endl;
@@ -1642,7 +1642,7 @@ bool MultiViewTestCase::Initialize() {
         skyboxPipeDesc.cullMode = CullMode::None; // Render inside
         skyboxPipeDesc.enableDepthTest = true;
         skyboxPipeDesc.enableDepthWrite = false; // Background
-        skyboxPipeDesc.depthFunc = primal::graphics::rhi::ComparisonFunc::LessEqual;
+        skyboxPipeDesc.depthFunc = prism::graphics::rhi::ComparisonFunc::LessEqual;
         
         skyboxPipeline = device->CreateGraphicsPipeline(skyboxPipeDesc);
         
@@ -1970,7 +1970,7 @@ bool MultiViewTestCase::CreateReflectionResources() {
         void* data = device->MapBuffer(mirrorUniformBuffer);
         if (data) {
             SceneData* sceneData = static_cast<SceneData*>(data);
-            sceneData->model = primal::graphics::rhi::math::MatrixIdentity();
+            sceneData->model = prism::graphics::rhi::math::MatrixIdentity();
             sceneData->lightPos = {0.0f, 4.0f, 0.0f, 1.0f};
             sceneData->lightColor = {1.0f, 1.0f, 1.0f, 1.0f};
             sceneData->reflectionPlane = {0.0f, 1.0f, 0.0f, 0.0f}; // Default Plane
@@ -2197,7 +2197,7 @@ void MultiViewTestCase::Run() {
 
     {
         // Toggle Debug Overlay with F1
-        using namespace primal::input;
+        using namespace prism::input;
         input_value val;
         get(std::hash<std::string>()("debug_toggle"), val);
         
@@ -2228,7 +2228,7 @@ void MultiViewTestCase::Run() {
         // Define struct again or move to header (local is fine) - REMOVED (Using global definition)
         // struct SceneData { ... };
 
-        static m4x4 s_previousModel = primal::graphics::rhi::math::MatrixIdentity();
+        static m4x4 s_previousModel = prism::graphics::rhi::math::MatrixIdentity();
 
         void* data = device->MapBuffer(instanceUniformBuffer);
         if (data) {
@@ -2265,7 +2265,7 @@ void MultiViewTestCase::Run() {
     }
     
     // Update ShortBox Uniform Buffer (Animation + SH)
-    if (shortBoxUniformBuffer != primal::graphics::rhi::handles::INVALID_RESOURCE) {
+    if (shortBoxUniformBuffer != prism::graphics::rhi::handles::INVALID_RESOURCE) {
         void* data = device->MapBuffer(shortBoxUniformBuffer);
         if (data) {
             SceneData* sd = static_cast<SceneData*>(data);
@@ -2546,9 +2546,9 @@ void MultiViewTestCase::Run() {
             jitteredProj.columns[2][0] += jitter.x;
             jitteredProj.columns[2][1] += jitter.y;
             
-            v3 eye = primal::math::v3{0, 0, 18.0f}; 
-            v3 center = primal::math::v3{0, 0, 0};
-            v3 up = primal::math::v3{0, 1, 0};
+            v3 eye = prism::math::v3{0, 0, 18.0f};
+            v3 center = prism::math::v3{0, 0, 0};
+            v3 up = prism::math::v3{0, 1, 0};
             
             m4x4 view = CreateLookAt(eye, center, up);
             
@@ -2923,15 +2923,15 @@ void MultiViewTestCase::Run() {
             
             // Set Viewport & Scissor for CubeMap (512x512)
             rhi::ViewportDesc viewport;
-            viewport.topLeft = primal::math::v2{0, 0};
-            viewport.size = primal::math::v2{512, 512};
+            viewport.topLeft = prism::math::v2{0, 0};
+            viewport.size = prism::math::v2{512, 512};
             viewport.minDepth = 0.0f;
             viewport.maxDepth = 1.0f;
             cmd->SetViewport(viewport);
 
             rhi::Rect scissor;
-            scissor.offset = primal::math::s32v2{0, 0};
-            scissor.extent = primal::math::u32v2{512, 512};
+            scissor.offset = prism::math::s32v2{0, 0};
+            scissor.extent = prism::math::u32v2{512, 512};
             cmd->SetScissor(scissor);
             
             // Bind Pipeline
@@ -3030,8 +3030,8 @@ void MultiViewTestCase::Run() {
             
             // Viewport & Scissor
             rhi::ViewportDesc viewport;
-            viewport.topLeft = primal::math::v2{0, 0};
-            viewport.size = primal::math::v2{(float)backBufferDesc.size.x, (float)backBufferDesc.size.y};
+            viewport.topLeft = prism::math::v2{0, 0};
+            viewport.size = prism::math::v2{(float)backBufferDesc.size.x, (float)backBufferDesc.size.y};
             viewport.minDepth = 0.0f; viewport.maxDepth = 1.0f;
             cmd->SetViewport(viewport);
             
@@ -3040,8 +3040,8 @@ void MultiViewTestCase::Run() {
             // The jitter is already applied in the SceneData uniform buffer (sceneData->jitter).
             
             rhi::Rect scissor;
-            scissor.offset = primal::math::s32v2{0, 0};
-            scissor.extent = primal::math::u32v2{backBufferDesc.size.x, backBufferDesc.size.y};
+            scissor.offset = prism::math::s32v2{0, 0};
+            scissor.extent = prism::math::u32v2{backBufferDesc.size.x, backBufferDesc.size.y};
             cmd->SetScissor(scissor);
 
 
@@ -3098,9 +3098,9 @@ void MultiViewTestCase::Run() {
             float aspect = (float)backBufferDesc.size.x / (float)backBufferDesc.size.y;
             if (aspect < 0.1f) aspect = 1280.0f / 720.0f;
             m4x4 projMatrix = CreatePerspective(math::constants::PI / 4.0f, aspect, 0.1f, 100.0f);
-            v3 eye = primal::math::v3{0, 0, 18.0f}; 
-            v3 center = primal::math::v3{0, 0, 0};
-            v3 up = primal::math::v3{0, 1, 0};
+            v3 eye = prism::math::v3{0, 0, 18.0f};
+            v3 center = prism::math::v3{0, 0, 0};
+            v3 up = prism::math::v3{0, 1, 0};
             m4x4 viewMatrix = CreateLookAt(eye, center, up);
 
             ssrPass.Execute(context.cmdBuffer, 
@@ -3145,14 +3145,14 @@ void MultiViewTestCase::Run() {
             
             // Viewport
             rhi::ViewportDesc viewport;
-            viewport.topLeft = primal::math::v2{0, 0};
-            viewport.size = primal::math::v2{(float)backBufferDesc.size.x, (float)backBufferDesc.size.y};
+            viewport.topLeft = prism::math::v2{0, 0};
+            viewport.size = prism::math::v2{(float)backBufferDesc.size.x, (float)backBufferDesc.size.y};
             viewport.minDepth = 0.0f; viewport.maxDepth = 1.0f;
             cmd->SetViewport(viewport);
 
             rhi::Rect scissor;
-            scissor.offset = primal::math::s32v2{0, 0};
-            scissor.extent = primal::math::u32v2{backBufferDesc.size.x, backBufferDesc.size.y};
+            scissor.offset = prism::math::s32v2{0, 0};
+            scissor.extent = prism::math::u32v2{backBufferDesc.size.x, backBufferDesc.size.y};
             cmd->SetScissor(scissor);
 
             // 1. Draw Main Color (Opaque)
@@ -3280,14 +3280,14 @@ void MultiViewTestCase::Run() {
             RHICommandBuffer* cmd = context.cmdBuffer;
             
             rhi::ViewportDesc viewport;
-            viewport.topLeft = primal::math::v2{0, 0};
-            viewport.size = primal::math::v2{(float)backBufferDesc.size.x, (float)backBufferDesc.size.y};
+            viewport.topLeft = prism::math::v2{0, 0};
+            viewport.size = prism::math::v2{(float)backBufferDesc.size.x, (float)backBufferDesc.size.y};
             viewport.minDepth = 0.0f; viewport.maxDepth = 1.0f;
             cmd->SetViewport(viewport);
 
             rhi::Rect scissor;
-            scissor.offset = primal::math::s32v2{0, 0};
-            scissor.extent = primal::math::u32v2{backBufferDesc.size.x, backBufferDesc.size.y};
+            scissor.offset = prism::math::s32v2{0, 0};
+            scissor.extent = prism::math::u32v2{backBufferDesc.size.x, backBufferDesc.size.y};
             cmd->SetScissor(scissor);
             
             // Use Blit Pipeline
@@ -3358,7 +3358,7 @@ void MultiViewTestCase::Run() {
  */
 void MultiViewTestCase::Shutdown() {
     // Unbind Input
-    primal::input::unbind(std::hash<std::string>()("debug_toggle"));
+    prism::input::unbind(std::hash<std::string>()("debug_toggle"));
 
     // 1. Destroy scene resources
     if (cubeMesh) {
@@ -3468,7 +3468,7 @@ void MultiViewTestCase::Shutdown() {
     device_ownership.reset();
     
     // 9. Close Window
-    primal::platform::remove_window(window.get_id());
+    prism::platform::remove_window(window.get_id());
 }
 
 

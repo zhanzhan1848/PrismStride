@@ -10,7 +10,7 @@
 #include <set>
 #include <sstream>
 
-namespace primal::ui
+namespace prism::ui
 {
     namespace
     {

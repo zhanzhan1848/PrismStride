@@ -4,7 +4,7 @@
 #include "Engine/EngineAPI/Input.h"
 #include "Engine/Graphics/RHI/Core/RHIMath.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
     /**
      * @brief RHI层相机组件
@@ -75,7 +75,7 @@ namespace primal::graphics::rhi {
          * @brief 处理输入
          */
         void HandleInput(float dt) {
-            using namespace primal::input;
+            using namespace prism::input;
 
             // 1. Mouse Rotation (Right Mouse Button Hold)
             input_value mouseRight;
@@ -155,4 +155,4 @@ namespace primal::graphics::rhi {
         }
     };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

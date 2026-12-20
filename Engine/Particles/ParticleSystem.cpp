@@ -7,7 +7,7 @@
 #include <mutex>
 #include <deque>
 
-namespace primal::particles {
+namespace prism::particles {
 
 namespace {
 
@@ -181,6 +181,6 @@ particle_pool& get_frame_pool(u32 frame_index) {
     return g_state->pool_buffer.get_frame_pool(frame_index % max_frames_in_flight);
 }
 
-} // namespace primal::particles
+} // namespace prism::particles
 
 #endif // !DISABLE_PARTICLE_SYSTEM

@@ -7,7 +7,7 @@
 #endif
 #include <iostream>
 
-namespace primal::test {
+namespace prism::test {
 
 /**
  * @brief 渲染测试用例基类
@@ -149,4 +149,4 @@ private:
 };
 #endif
 
-} // namespace primal::test
+} // namespace prism::test

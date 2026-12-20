@@ -26,7 +26,7 @@
 #include <iostream>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 VulkanStagingAllocator::~VulkanStagingAllocator() {
     Shutdown();
@@ -325,4 +325,4 @@ bool VulkanStagingAllocator::HasPendingBlits() const {
     return initialized_ && !pools_[currentFrame_].pending.empty();
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

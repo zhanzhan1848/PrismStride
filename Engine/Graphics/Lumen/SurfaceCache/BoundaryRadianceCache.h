@@ -2,7 +2,7 @@
 #include "BoundaryLightingPoints.h"
 #include <span>
 #include <cstring>
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 // Internal current-frame cache. No history reuse: a failed/skipped refresh never
 // turns the previous frame's measurement into valid light.
 struct BoundaryRadianceEntry {

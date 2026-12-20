@@ -12,7 +12,7 @@
 
 // Shared offline/runtime codec. Separate from SCS1: samples carry real positions
 // and have no atlas coordinates, evaluated radiance, or visibility certificate.
-namespace primal::graphics::rhi::card_boundary {
+namespace prism::graphics::rhi::card_boundary {
 struct Sample {
     uint32_t triangle_id{0xffffffffu};
     float position[3]{}, normal[3]{};
@@ -170,4 +170,4 @@ inline uint32_t FindMesh(const std::vector<Mesh>& meshes, uint64_t geometry, uin
     const auto it=std::lower_bound(meshes.begin(),meshes.end(),key,[](const Mesh& m,const auto& k){return Key(m)<k;});
     return it!=meshes.end() && Key(*it)==key ? static_cast<uint32_t>(it-meshes.begin()) : 0xffffffffu;
 }
-} // namespace primal::graphics::rhi::card_boundary
+} // namespace prism::graphics::rhi::card_boundary

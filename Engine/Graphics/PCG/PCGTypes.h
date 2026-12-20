@@ -10,7 +10,7 @@
 #include <memory>
 #include <cassert>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 // PCG data type discriminant — identifies what a PCGData-derived object contains.
 enum class PCGDataType : u8 {
@@ -255,4 +255,4 @@ struct PCGPin {
     }
 };
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

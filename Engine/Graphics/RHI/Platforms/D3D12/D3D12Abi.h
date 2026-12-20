@@ -32,7 +32,7 @@
 
 #include "Common/PrimitiveTypes.h"
 
-namespace primal::graphics::rhi::d3d12 {
+namespace prism::graphics::rhi::d3d12 {
 
 // ============================================================================
 // DXGI_FORMAT（值 = dxgiformat.h 公开 ABI；仅收录 RHI DataFormat 映射所需 +
@@ -359,7 +359,7 @@ constexpr u32 kD3D12ResourceBarrierAllSubresources = 0xFFFFFFFFu;
 /// Root signature 硬上限（d3d12.h：MaxRootSignatureDWORDs = 64）
 constexpr u32 kD3D12RootSignatureMaxDwords = 64;
 
-} // namespace primal::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi::d3d12
 
 // ============================================================================
 // PRIMAL_D3D12_ABI_CHECKS —— 已于 M7 F7-7 落为真实核对单元：

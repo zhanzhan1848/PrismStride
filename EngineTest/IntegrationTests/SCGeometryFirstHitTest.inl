@@ -1,6 +1,6 @@
 // Exercises the actual software GPU traversal with analytic transformed fixtures.
 static bool RunSCGeometryFirstHitTest(RHIDeviceBase* device) {
-    using namespace primal::graphics::ray_geometry;
+    using namespace prism::graphics::ray_geometry;
     rhi::RHIMeshAsset mesh{}; mesh.num_vertices=6;mesh.num_indices=6;mesh.index_size=4;
     const float vertices[18]={-2,-2,100,2,-2,100,0,2,100,-2,-2,0,2,-2,0,0,2,0};const u32 indices[6]={0,1,2,3,4,5};
     mesh.position_buffer.resize(sizeof(vertices));std::memcpy(mesh.position_buffer.data(),vertices,sizeof(vertices));

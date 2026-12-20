@@ -12,7 +12,7 @@
 #define TINYOBJLOADER_IMPLEMENTATION
 #include "Content/tiny_obj_loader.h"
 
-namespace primal::pfx {
+namespace prism::pfx {
 
 namespace {
 
@@ -183,6 +183,6 @@ void mesh_geometry::bake_interior_points(u32 candidates, u32 cap) {
     }
 }
 
-} // namespace primal::pfx
+} // namespace prism::pfx
 
 #endif // !DISABLE_PARTICLE_FX

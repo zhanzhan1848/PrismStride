@@ -13,7 +13,7 @@
  * @brief CSM (Cascaded Shadow Maps) 集成测试用例
  * @details 验证 CSM 阴影渲染流程，包括 Shadow Pass 和新的 CSM Shader
  */
-class CSMIntegrationTestCase : public primal::test::RenderTestCase {
+class CSMIntegrationTestCase : public prism::test::RenderTestCase {
 public:
     bool Initialize() override;
     void Run() override;
@@ -21,23 +21,23 @@ public:
 
 protected:
     // 基础资源
-    std::unique_ptr<primal::graphics::rhi::RHIDeviceBase> device = nullptr;
-    primal::platform::window window;
-    primal::graphics::RenderSystem renderSystem;
+    std::unique_ptr<prism::graphics::rhi::RHIDeviceBase> device = nullptr;
+    prism::platform::window window;
+    prism::graphics::RenderSystem renderSystem;
     
     // 场景对象
-    primal::graphics::RenderScene scene;
-    primal::graphics::RenderView view;
+    prism::graphics::RenderScene scene;
+    prism::graphics::RenderView view;
     
     // 渲染资源
-    primal::graphics::RenderMesh* cubeMesh = nullptr;
-    primal::graphics::Material* material = nullptr;
-    primal::graphics::MaterialInstance* materialInstance = nullptr;
-    primal::graphics::MaterialInstance* floorMaterialInstance = nullptr;
+    prism::graphics::RenderMesh* cubeMesh = nullptr;
+    prism::graphics::Material* material = nullptr;
+    prism::graphics::MaterialInstance* materialInstance = nullptr;
+    prism::graphics::MaterialInstance* floorMaterialInstance = nullptr;
     
     // RHI 资源
-    primal::graphics::rhi::DescriptorSetLayoutHandle dsLayout = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::PipelineLayoutHandle pipelineLayout = primal::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::DescriptorSetLayoutHandle dsLayout = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::PipelineLayoutHandle pipelineLayout = prism::graphics::rhi::handles::INVALID_RESOURCE;
     
     // 测试状态
     float rotationAngle = 0.0f;
@@ -49,7 +49,7 @@ protected:
 /**
  * @brief 测试入口类
  */
-class Engine_Test : public primal::test::RenderTestRunner {
+class Engine_Test : public prism::test::RenderTestRunner {
 public:
     Engine_Test();
 };

@@ -2,7 +2,7 @@
 #include <chrono>
 #include <iomanip>
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 // Additional implementation methods if needed
 void HZBTestUtils::RunComprehensiveHZBTests(
@@ -49,4 +49,4 @@ void HZBTestUtils::RunComprehensiveHZBTests(
     std::cout << std::endl;
 }
 
-} // namespace primal::graphics::nanite
+} // namespace prism::graphics::nanite

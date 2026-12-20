@@ -21,7 +21,7 @@ namespace
 
 int main(int argc, char** argv)
 {
-    using namespace primal::platform;
+    using namespace prism::platform;
     bool want_native = false;
     for (int i = 1; i < argc; ++i)
         if (std::string(argv[i]) == "--native") want_native = true;

@@ -8,7 +8,7 @@
 #include "../Graphics/RHI/Core/RHITypes.h"
 #include <random>
 
-namespace primal::particles {
+namespace prism::particles {
 
 class particle_emitter {
 public:
@@ -28,8 +28,8 @@ public:
     void set_active(bool active);
     bool is_active() const { return _is_active; }
 
-    void set_texture(primal::graphics::rhi::ResourceHandle texture);
-    primal::graphics::rhi::ResourceHandle get_texture() const { return _texture; }
+    void set_texture(prism::graphics::rhi::ResourceHandle texture);
+    prism::graphics::rhi::ResourceHandle get_texture() const { return _texture; }
 
     void set_position(const math::v3& position);
     const math::v3& get_position() const { return _position; }
@@ -49,7 +49,7 @@ private:
 
     emitter_config _config;
     emitter_id _id;
-    primal::graphics::rhi::ResourceHandle _texture{ primal::graphics::rhi::handles::INVALID_RESOURCE };
+    prism::graphics::rhi::ResourceHandle _texture{ prism::graphics::rhi::handles::INVALID_RESOURCE };
 
     math::v3 _position{ 0.0f, 0.0f, 0.0f };
     math::v4 _rotation{ 0.0f, 0.0f, 0.0f, 1.0f };
@@ -62,6 +62,6 @@ private:
     std::uniform_real_distribution<f32> _dist{ 0.0f, 1.0f };
 };
 
-} // namespace primal::particles
+} // namespace prism::particles
 
 #endif // !DISABLE_PARTICLE_SYSTEM

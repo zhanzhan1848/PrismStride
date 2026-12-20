@@ -4,7 +4,7 @@
 #include "Graphics/RHI/Platforms/Metal/MetalBuffer.h"
 #include "Graphics/RHI/Platforms/Metal/MetalPipeline.h"
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 class TestMetalCommandEncodingSuite : public TestSuite {
@@ -71,7 +71,7 @@ private:
         colorAtt.texture = texHandle;
         colorAtt.loadOp = LoadAction::Clear;
         colorAtt.storeOp = StoreAction::Store;
-        colorAtt.clearValue = ClearValue{primal::math::v4{0.0f, 0.0f, 0.0f, 1.0f}};
+        colorAtt.clearValue = ClearValue{prism::math::v4{0.0f, 0.0f, 0.0f, 1.0f}};
         passDesc.colorAttachments.push_back(colorAtt);
 
         passDesc.viewport.topLeft = { 0, 0 };
@@ -176,7 +176,7 @@ private:
         colorAtt.texture = texHandle;
         colorAtt.loadOp = LoadAction::Clear;
         colorAtt.storeOp = StoreAction::Store;
-        colorAtt.clearValue = ClearValue{primal::math::v4{0.0f, 0.0f, 0.0f, 1.0f}};
+        colorAtt.clearValue = ClearValue{prism::math::v4{0.0f, 0.0f, 0.0f, 1.0f}};
         passDesc.colorAttachments.push_back(colorAtt);
         
         passDesc.viewport.topLeft = { 0, 0 };

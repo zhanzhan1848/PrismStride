@@ -11,7 +11,7 @@
 #include "../../Core/RHIAdaptiveMemoryPool.h"
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // 辅助函数：将 BufferType 转换为 ResourceUsage
 static ResourceUsage GetResourceUsageFromBufferType(BufferType type, u32 bindFlags) {
@@ -341,4 +341,4 @@ MTL::ResourceOptions MetalBuffer::getResourceOptions() const {
     return options;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

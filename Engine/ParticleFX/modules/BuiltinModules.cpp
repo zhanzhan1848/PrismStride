@@ -15,7 +15,7 @@
 #include <cmath>
 #include <cstring>
 
-namespace primal::pfx {
+namespace prism::pfx {
 
 namespace {
 
@@ -1293,6 +1293,6 @@ void register_builtin_modules() {
                            (void*)kill_speed_exec, kill_speed_hints, 1);
 }
 
-} // namespace primal::pfx
+} // namespace prism::pfx
 
 #endif // !DISABLE_PARTICLE_FX

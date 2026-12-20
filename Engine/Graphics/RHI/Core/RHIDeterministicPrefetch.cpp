@@ -29,7 +29,7 @@
 // 类型别名
 using f64 = double;
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // ============================================================================
 // 工具函数实现
@@ -948,4 +948,4 @@ u64 GetCurrentTimestamp() {
 }
 
 } // namespace deterministic_prefetch
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

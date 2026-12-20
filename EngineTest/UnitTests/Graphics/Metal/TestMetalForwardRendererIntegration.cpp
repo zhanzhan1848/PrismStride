@@ -28,14 +28,14 @@
 #include <memory>
 #include <unordered_map>
 
-using namespace primal::graphics::rhi;
-using namespace primal::math;
-using primal::graphics::ForwardRenderer;
-using primal::graphics::RenderScene;
-using primal::graphics::RenderLight;
-using primal::graphics::RenderView;
-using primal::graphics::LightType;
-using primal::graphics::MaterialInstance;
+using namespace prism::graphics::rhi;
+using namespace prism::math;
+using prism::graphics::ForwardRenderer;
+using prism::graphics::RenderScene;
+using prism::graphics::RenderLight;
+using prism::graphics::RenderView;
+using prism::graphics::LightType;
+using prism::graphics::MaterialInstance;
 using namespace Engine::Test;
 
 namespace {
@@ -109,7 +109,7 @@ TestResult TestForwardRendererIntegration_FrameTiming_Metal() {
     MetalCommandBuffer* mcmd = device.GetCommandBuffer(cmd);
     TEST_ASSERT(mcmd != nullptr, "GetCommandBuffer");
 
-    std::unordered_map<primal::id::id_type, std::shared_ptr<MaterialInstance>> emptyMaterials;
+    std::unordered_map<prism::id::id_type, std::shared_ptr<MaterialInstance>> emptyMaterials;
     auto renderOneFrame = [&]() {
         TEST_ASSERT(mcmd->Reset() && mcmd->Begin(), "Begin");
         renderer.Render(mcmd, scene, view, renderTarget,

@@ -6,7 +6,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::render {
+namespace prism::pfx::render {
 
 void ribbon_trail::configure(u32 samples, f32 sample_interval, f32 width) {
     if (samples == 0) samples = 1;
@@ -98,6 +98,6 @@ bool ribbon_trail::head_position(math::v3& out) const {
     return true;
 }
 
-} // namespace primal::pfx::render
+} // namespace prism::pfx::render
 
 #endif // !DISABLE_PARTICLE_FX

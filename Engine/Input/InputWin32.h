@@ -8,7 +8,7 @@
 
 #include <Windows.h>
 
-namespace primal::input
+namespace prism::input
 {
 	HRESULT process_input_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
 }

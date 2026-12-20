@@ -7,9 +7,9 @@
 
 #include <cmath>
 
-using namespace primal::geometry;
-using namespace primal::graphics::wfc;
-using namespace primal::graphics::pcg;
+using namespace prism::geometry;
+using namespace prism::graphics::wfc;
+using namespace prism::graphics::pcg;
 using namespace Engine::Test;
 
 TestResult TestWFCOutput_Empty_Step_Buffer_Produces_Empty_Point_Set() {

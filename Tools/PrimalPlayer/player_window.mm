@@ -153,9 +153,9 @@ void PlayerWorldMenuInstall(const char* const* ids,const char* const* names,unsi
     NSMenu* bar=NSApp.mainMenu;
     if (!bar) {
         bar=[[[NSMenu alloc] init] autorelease];
-        NSMenuItem* app=[bar addItemWithTitle:@"Primal Player" action:nil keyEquivalent:@""];
+        NSMenuItem* app=[bar addItemWithTitle:@"Prism Player" action:nil keyEquivalent:@""];
         app.submenu=[[[NSMenu alloc] initWithTitle:app.title] autorelease];
-        [app.submenu addItemWithTitle:@"Quit Primal Player" action:@selector(terminate:) keyEquivalent:@"q"];
+        [app.submenu addItemWithTitle:@"Quit Prism Player" action:@selector(terminate:) keyEquivalent:@"q"];
         NSApp.mainMenu=bar;
     }
     worldMenuTarget=[[PlayerWorldMenuTarget alloc] init];
@@ -179,7 +179,7 @@ void PlayerWorldMenuInstall(const char* const* ids,const char* const* names,unsi
     }
 }
 void PlayerWorldMenuStatus(const char* text) {
-    if (g_window && text) g_window.title=[@"Primal Player — " stringByAppendingString:[NSString stringWithUTF8String:text]];
+    if (g_window && text) g_window.title=[@"Prism Player — " stringByAppendingString:[NSString stringWithUTF8String:text]];
 }
 
 // 输入视图：吃掉内容区全部键鼠事件（hitTest 返回 self，引擎挂进来的
@@ -296,7 +296,7 @@ void* PlayerWindowCreate(int width, int height, const char* title, int resizable
                                                styleMask:style
                                                  backing:NSBackingStoreBuffered
                                                    defer:NO];
-        NSString* nsTitle = [NSString stringWithUTF8String: title ? title : "Primal Player"];
+        NSString* nsTitle = [NSString stringWithUTF8String: title ? title : "Prism Player"];
         [g_window setTitle:nsTitle];
         if (resizable) [g_window setContentMinSize:NSMakeSize(320, 240)];
         [g_window center];

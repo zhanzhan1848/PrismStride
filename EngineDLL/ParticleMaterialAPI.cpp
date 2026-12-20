@@ -10,8 +10,8 @@
 #include <iostream>
 #include "Engine/Common/CoreLogStream.h"
 
-using namespace primal;
-using namespace primal::graphics;
+using namespace prism;
+using namespace prism::graphics;
 
 extern "C" {
 

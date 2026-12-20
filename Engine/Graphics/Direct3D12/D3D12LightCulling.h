@@ -1,12 +1,12 @@
 #pragma once
 #include "D3D12CommonHeaders.h"
 
-namespace primal::graphics::d3d12
+namespace prism::graphics::d3d12
 {
 	struct d3d12_frame_info;
 }
 
-namespace primal::graphics::d3d12::delight
+namespace prism::graphics::d3d12::delight
 {
 	constexpr u32 light_culling_tile_szie{ 32 };
 

@@ -5,7 +5,7 @@
 #include <memory>
 #include <string>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 // Directed acyclic graph of PCG nodes. Supports topological execution with
 // automatic data propagation between connected pins.
@@ -133,4 +133,4 @@ private:
     std::vector<u32> TopologicalSort() const;
 };
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

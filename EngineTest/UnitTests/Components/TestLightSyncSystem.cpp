@@ -22,13 +22,13 @@
 #include <iostream>
 
 using namespace Engine::Test;
-using namespace primal::game_entity;
-using namespace primal::light;
-using namespace primal::component;
-using primal::graphics::RenderScene;
-using primal::graphics::RenderLight;
-using primal::graphics::LightType;
-using primal::graphics::scene_sync::SyncLightsFromECS;
+using namespace prism::game_entity;
+using namespace prism::light;
+using namespace prism::component;
+using prism::graphics::RenderScene;
+using prism::graphics::RenderLight;
+using prism::graphics::LightType;
+using prism::graphics::scene_sync::SyncLightsFromECS;
 using Engine::Test::TestResult;
 using Engine::Test::TestSuite;
 using Engine::Test::TestCase;
@@ -36,13 +36,13 @@ using Engine::Test::TestCase;
 // Helper: create entity with transform at given position
 static entity create_entity_at(f32 x, f32 y, f32 z)
 {
-    primal::transform::init_info tinfo{};
+    prism::transform::init_info tinfo{};
     tinfo.position[0] = x;
     tinfo.position[1] = y;
     tinfo.position[2] = z;
-    primal::game_entity::entity_info info{};
+    prism::game_entity::entity_info info{};
     info.transform = &tinfo;
-    return primal::game_entity::create(info);
+    return prism::game_entity::create(info);
 }
 
 // === Test 1: 单个 directional light 同步 ===
@@ -52,7 +52,7 @@ TestResult TestSyncOneDirectionalLight()
     TEST_ASSERT(e.is_valid(), "Entity should be valid");
 
     init_info linfo{};
-    linfo.type = primal::graphics::light::directional;
+    linfo.type = prism::graphics::light::directional;
     linfo.intensity = 2.5f;
     linfo.color = {0.8f, 0.6f, 0.4f};
     linfo.is_enabled = true;
@@ -80,7 +80,7 @@ TestResult TestSyncOneDirectionalLight()
     }
 
     e.Remove<Light>();
-    primal::game_entity::remove(e.get_id());
+    prism::game_entity::remove(e.get_id());
     return TestResult::Passed;
 }
 
@@ -100,7 +100,7 @@ TestResult TestDisabledLightSkipped()
                    "Disabled light should be skipped");
 
     e.Remove<Light>();
-    primal::game_entity::remove(e.get_id());
+    prism::game_entity::remove(e.get_id());
     return TestResult::Passed;
 }
 
@@ -109,13 +109,13 @@ TestResult TestSyncMultipleLightsAndClear()
 {
     entity e1 = create_entity_at(1.f, 2.f, 3.f);
     init_info linfo1{};
-    linfo1.type = primal::graphics::light::directional;
+    linfo1.type = prism::graphics::light::directional;
     linfo1.color = {1.f, 0.f, 0.f};
     e1.Add<Light>(linfo1);
 
     entity e2 = create_entity_at(4.f, 5.f, 6.f);
     init_info linfo2{};
-    linfo2.type = primal::graphics::light::point;
+    linfo2.type = prism::graphics::light::point;
     linfo2.color = {0.f, 1.f, 0.f};
     linfo2.range = 15.f;
     e2.Add<Light>(linfo2);
@@ -139,8 +139,8 @@ TestResult TestSyncMultipleLightsAndClear()
     }
 
     e2.Remove<Light>();
-    primal::game_entity::remove(e1.get_id());
-    primal::game_entity::remove(e2.get_id());
+    prism::game_entity::remove(e1.get_id());
+    prism::game_entity::remove(e2.get_id());
     return TestResult::Passed;
 }
 
@@ -161,8 +161,8 @@ TestResult TestEntityWithoutLightIgnored()
                    "Only entities with Light component should be synced");
 
     e_with.Remove<Light>();
-    primal::game_entity::remove(e_with.get_id());
-    primal::game_entity::remove(e_without.get_id());
+    prism::game_entity::remove(e_with.get_id());
+    prism::game_entity::remove(e_without.get_id());
     return TestResult::Passed;
 }
 
@@ -171,10 +171,10 @@ TestResult TestSpotSnapshotAndReuse()
     RenderScene scene;
     std::vector<entity> batch;
     // Fill beyond the ECS free-list quarantine so an actual generation gets reused.
-    for (u32 i = 0; i < primal::id::min_deleted_elements + 16; ++i)
+    for (u32 i = 0; i < prism::id::min_deleted_elements + 16; ++i)
         batch.push_back(create_entity_at(0, 0, 0));
     init_info spot{};
-    spot.type = primal::graphics::light::spot;
+    spot.type = prism::graphics::light::spot;
     spot.umbra = 0.34906585f;
     spot.penumbra = 0.52359878f;
     spot.photometric = spot.cast_shadow = true;
@@ -185,7 +185,7 @@ TestResult TestSpotSnapshotAndReuse()
     TEST_ASSERT(light.entityId == batch[64].get_id() && light.castShadow && light.photometric, "Authored flags and stable ID");
     TEST_ASSERT(std::abs(light.innerCone - 0.93969262f) < 0.00001f &&
                 std::abs(light.outerCone - 0.8660254f) < 0.00001f, "Half-angle cosine decoded once");
-    for (auto e : batch) primal::game_entity::remove(e.get_id());
+    for (auto e : batch) prism::game_entity::remove(e.get_id());
     SyncLightsFromECS(scene);
     TEST_ASSERT(scene.GetLights().empty(), "Deleted lights leave an explicit empty list");
 
@@ -195,7 +195,7 @@ TestResult TestSpotSnapshotAndReuse()
         auto e = create_entity_at(0, 0, 0);
         replacements.push_back(e);
         for (u32 j = 0; j < 65; ++j) {
-            if (primal::id::index(batch[j].get_id()) != primal::id::index(e.get_id())) continue;
+            if (prism::id::index(batch[j].get_id()) != prism::id::index(e.get_id())) continue;
             TEST_ASSERT(e.get_id() != batch[j].get_id(), "Reused slot has a new generation");
             e.Add<Light>(init_info{});
             SyncLightsFromECS(scene);
@@ -206,14 +206,14 @@ TestResult TestSpotSnapshotAndReuse()
             break;
         }
     }
-    for (auto e : replacements) primal::game_entity::remove(e.get_id());
+    for (auto e : replacements) prism::game_entity::remove(e.get_id());
     TEST_ASSERT(reused_spot, "Fixture must observe a spot slot getting reused");
     return TestResult::Passed;
 }
 
 static TestResult TestPackedLightList()
 {
-    using primal::graphics::PackWorldLights;
+    using prism::graphics::PackWorldLights;
     constexpr float pi = 3.14159265359f;
     std::vector<RenderLight> lights(256);
     for (u32 i = 0; i < lights.size(); ++i) {
@@ -251,7 +251,7 @@ static TestResult TestPackedLightList()
 }
 
 static TestResult TestWorldGridCoordinateRounding() {
-    using namespace primal::graphics;
+    using namespace prism::graphics;
     std::array<InstanceData,2> instances{};
     instances[0].bounds_center = {121.221146f, 0.f, 0.f};
     instances[1].bounds_center = {53549.36f, 0.f, 0.f};

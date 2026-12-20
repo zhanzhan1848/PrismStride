@@ -2,7 +2,7 @@
 #include <queue>
 #include <algorithm>
 
-namespace primal::graphics::material_graph {
+namespace prism::graphics::material_graph {
 
 u32 MaterialGraph::AddNode(std::unique_ptr<MaterialNode> node) {
     u32 id = static_cast<u32>(nodes_.size());
@@ -129,4 +129,4 @@ void MaterialGraph::ClearErrors() {
     errors_.clear();
 }
 
-} // namespace primal::graphics::material_graph
+} // namespace prism::graphics::material_graph

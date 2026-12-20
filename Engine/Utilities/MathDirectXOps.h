@@ -4,7 +4,7 @@
 //
 // 为什么放在 namespace DirectX：DirectXMath 的 XMFLOAT* 是无运算符的 POD，
 // 引擎代码写的 `a + b`、`m1 * m2` 必须经参数相关查找（ADL）在实参类型
-// 所属命名空间（DirectX）里找到这些运算符。放进 primal::math 则 ADL 找不到。
+// 所属命名空间（DirectX）里找到这些运算符。放进 prism::math 则 ADL 找不到。
 //
 // 第三方命名空间带来的风险：
 //  - 这些运算符对本编译单元内所有可见的 XMFLOAT2/2A/3A/4A/4X4A 实参全局生效，

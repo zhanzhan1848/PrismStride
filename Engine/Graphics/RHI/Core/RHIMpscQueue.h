@@ -21,7 +21,7 @@
 #include "../../../../third_party/moodycamel-ConcurrentQueue/concurrentqueue.h"
 #endif
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 
 // 前向声明
@@ -954,4 +954,4 @@ public:
     static QueueConfig GetRecommendedConfig(const char* usage, const char* expectedLoad);
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

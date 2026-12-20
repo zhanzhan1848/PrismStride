@@ -2,7 +2,7 @@
 #include "Engine/Graphics/Lumen/StaticProbe/StaticProbeVolume.h"
 #include "Engine/Graphics/Utilities/BVH.hpp"
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 struct ProbeBakingScene {
     const math::v3* vertices{nullptr};
@@ -77,4 +77,4 @@ private:
     static math::v3 OctahedralDirection(u32 oct_index);
 };
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

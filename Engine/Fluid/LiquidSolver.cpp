@@ -9,7 +9,7 @@
 #include <unordered_map>
 #include <utility>
 
-namespace primal::fluid {
+namespace prism::fluid {
 namespace {
 
 constexpr float kPi = 3.14159265358979323846f;
@@ -667,4 +667,4 @@ bool SphereFloatingCenterY(float sphereRadiusMeters,
     return true;
 }
 
-} // namespace primal::fluid
+} // namespace prism::fluid

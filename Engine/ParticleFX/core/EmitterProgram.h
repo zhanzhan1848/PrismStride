@@ -9,7 +9,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx {
+namespace prism::pfx {
 
 struct user_attr {
     u32 name_hash{ 0 };
@@ -96,6 +96,6 @@ bool load_emitter_asset(const char* path, emitter_program& out, std::string& err
 // schema 反射 JSON（§6 PfxGetEmitterSchema 内容；编辑器表单与 CLI 校验的单一事实源）。
 std::string build_schema_json();
 
-} // namespace primal::pfx
+} // namespace prism::pfx
 
 #endif // !DISABLE_PARTICLE_FX

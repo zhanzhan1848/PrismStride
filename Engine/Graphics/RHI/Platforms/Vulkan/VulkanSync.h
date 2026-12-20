@@ -16,7 +16,7 @@
 
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class VulkanSync {
 public:
@@ -49,6 +49,6 @@ private:
     bool signaled_{false};
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_VULKAN

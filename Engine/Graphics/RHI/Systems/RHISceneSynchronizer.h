@@ -6,7 +6,7 @@
 #include <unordered_map>
 #include "Engine/Utilities/Vector.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
     class RenderScene;
     class RenderSystem;
 

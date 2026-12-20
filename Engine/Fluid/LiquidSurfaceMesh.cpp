@@ -9,7 +9,7 @@
 #include <unordered_map>
 #include <utility>
 
-namespace primal::fluid {
+namespace prism::fluid {
 namespace {
 
 struct GridShape {
@@ -707,4 +707,4 @@ bool ValidateClosedLiquidSurface(const LiquidSurfaceMeshData& mesh,
     return true;
 }
 
-} // namespace primal::fluid
+} // namespace prism::fluid

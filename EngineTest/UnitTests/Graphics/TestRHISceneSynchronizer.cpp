@@ -21,8 +21,8 @@
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include "Graphics/RHI/Core/RHICommand.h"
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 // --- Mock Classes (Copied/Adapted from TestRenderMesh.cpp) ---
@@ -171,17 +171,17 @@ private:
         RenderMesh mesh;
         struct Vertex { float x, y, z; };
         std::vector<Vertex> vertices = {{0,0,0}, {1,1,1}, {2,2,2}};
-        primal::id::id_type meshId = 2001;
+        prism::id::id_type meshId = 2001;
         mesh.Create(&device, meshId, vertices.data(), vertices.size(), sizeof(Vertex));
         
-        primal::id::id_type materialId = 3001;
+        prism::id::id_type materialId = 3001;
         MaterialInstance materialInstance(nullptr); // Using default constructor for test
         // stale-test port: RegisterMaterialInstance now owns via shared_ptr
         renderSystem.RegisterMaterialInstance(materialId, std::make_shared<MaterialInstance>(nullptr));
         
         // Create Scene and Proxy
         RenderScene scene;
-        primal::id::id_type entityId = 1001;
+        prism::id::id_type entityId = 1001;
         RenderProxy proxy = RenderProxy::Create(entityId, meshId, materialId);
         
         math::m4x4 transform = math::MatrixIdentity();
@@ -249,8 +249,8 @@ private:
         
         // Setup
         RenderScene scene;
-        primal::id::id_type entityId = 1002;
-        RenderProxy proxy = RenderProxy::Create(entityId, primal::id::invalid_id, primal::id::invalid_id);
+        prism::id::id_type entityId = 1002;
+        RenderProxy proxy = RenderProxy::Create(entityId, prism::id::invalid_id, prism::id::invalid_id);
         scene.AddProxy(proxy);
         
         // First Sync
@@ -285,8 +285,8 @@ private:
         synchronizer.Initialize(&entityManager, &device, &renderSystem);
         
         RenderScene scene;
-        primal::id::id_type entityId = 1003;
-        RenderProxy proxy = RenderProxy::Create(entityId, primal::id::invalid_id, primal::id::invalid_id);
+        prism::id::id_type entityId = 1003;
+        RenderProxy proxy = RenderProxy::Create(entityId, prism::id::invalid_id, prism::id::invalid_id);
         scene.AddProxy(proxy);
         
         synchronizer.Synchronize(scene);

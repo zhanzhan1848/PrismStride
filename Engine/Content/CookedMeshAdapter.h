@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-namespace primal::content
+namespace prism::content
 {
     struct CookedSurfaceEntry {
         std::string name;

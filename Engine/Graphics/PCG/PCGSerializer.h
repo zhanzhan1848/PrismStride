@@ -17,7 +17,7 @@
 #include <sstream>
 #include <string>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 // Serialize/deserialize PCGGraph to/from JSON format.
 // Lightweight, no external JSON library dependency.
@@ -516,4 +516,4 @@ private:
     }
 };
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

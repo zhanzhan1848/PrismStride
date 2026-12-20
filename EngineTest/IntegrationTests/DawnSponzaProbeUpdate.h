@@ -1,7 +1,7 @@
 #pragma once
 #include "DawnSponzaMeasuredRadiance.h"
 #include <iomanip>
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 class ProbeUpdate {
 public:
     struct Params {u32 counts[4];float policy[4];};static_assert(sizeof(Params)==32);

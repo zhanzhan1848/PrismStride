@@ -6,7 +6,7 @@
 #include <cfloat>
 #include <algorithm>
 
-namespace primal::geometry::algorithms::line {
+namespace prism::geometry::algorithms::line {
 
 // Line has no extra params -- pass nullptr for params
 
@@ -99,4 +99,4 @@ inline CurveAlgorithmEntry make_entry() {
     return e;
 }
 
-} // namespace primal::geometry::algorithms::line
+} // namespace prism::geometry::algorithms::line

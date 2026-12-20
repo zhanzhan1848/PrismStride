@@ -20,8 +20,8 @@
 
 #endif
 
-using namespace primal;
-using namespace primal::graphics;
+using namespace prism;
+using namespace prism::graphics;
 
 namespace {
 

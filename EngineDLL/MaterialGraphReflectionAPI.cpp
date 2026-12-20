@@ -20,8 +20,8 @@
 #include <iostream>
 #include <new>
 
-using namespace primal;
-using namespace primal::graphics::material_graph;
+using namespace prism;
+using namespace prism::graphics::material_graph;
 
 // ============================================================================
 // C struct types returned to C# (mirrors engine structs in a POD-friendly way)

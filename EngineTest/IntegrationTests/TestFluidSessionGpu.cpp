@@ -10,8 +10,8 @@
 #include <string>
 #include <vector>
 
-using namespace primal::fluid;
-using namespace primal::graphics::rhi;
+using namespace prism::fluid;
+using namespace prism::graphics::rhi;
 
 namespace {
 

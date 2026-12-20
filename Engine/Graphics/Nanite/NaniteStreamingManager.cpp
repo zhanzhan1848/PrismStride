@@ -4,7 +4,7 @@
 #include "../RHI/Core/RHIResource.h"
 #include <algorithm>
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 namespace {
     constexpr u64 RESIDENCY_BUFFER_SIZE = 1024 * 1024;
@@ -289,4 +289,4 @@ void NaniteStreamingManager::UpdateResidency(id::id_type geometry_id, u32 cluste
     }
 }
 
-} // namespace primal::graphics::nanite
+} // namespace prism::graphics::nanite

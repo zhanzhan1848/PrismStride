@@ -11,7 +11,7 @@
 #endif
 #include <iostream>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // ============================================================
 // Construction / Destruction
@@ -339,6 +339,6 @@ void DawnBuffer::destroyImpl() {
     }
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_WEBGPU

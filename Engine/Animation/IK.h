@@ -14,7 +14,7 @@
 // 跨帧率一致。不可达 → 伸展到极限 + unreachable 状态；奇异 → 极向量正交化
 // 回退；绝不产生 NaN（A02）。
 
-namespace primal::animation
+namespace prism::animation
 {
 	constexpr u32 ik_max_iterations{ 16 };
 	constexpr f32 ik_position_tolerance{ 1e-4f };	// 米

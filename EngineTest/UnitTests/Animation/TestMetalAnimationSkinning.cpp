@@ -2,7 +2,7 @@
 //
 //   * CPU 参考 = Engine/Animation/AnimationRuntime.cpp::skin_vertices_cpu
 //     （直接调用；骨架 2 关节 root identity / tip T(1,0,0)）。
-//   * GPU 路径 = primal::graphics::animation::dispatch_skinning（统一 RHI
+//   * GPU 路径 = prism::graphics::animation::dispatch_skinning（统一 RHI
 //     compute pass；MSL kernel 数学与 CPU 逐项一致）。
 //   * 夹具：12 顶点 × 2 关节，蒙皮矩阵手写 f32[32]（Rz 37°/Ry -24° 旋转 +
 //     平移，列主序；不跑 FK）。权重覆盖 root-only / 0.5+0.5 混合 / tip-only /
@@ -28,13 +28,13 @@
 #include <string>
 #include <vector>
 
-using namespace primal;
-using namespace primal::graphics::rhi;
+using namespace prism;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
-// 注意：primal::animation（CPU 运行时）与 primal::graphics::animation（GPU
-// pass）同名——本文件不引 using namespace primal::graphics，CPU 侧统一用
-// `animation::`（经 primal 解析），GPU pass 侧全限定，避免二义性。
+// 注意：prism::animation（CPU 运行时）与 prism::graphics::animation（GPU
+// pass）同名——本文件不引 using namespace prism::graphics，CPU 侧统一用
+// `animation::`（经 prism 解析），GPU pass 侧全限定，避免二义性。
 
 namespace
 {
@@ -165,7 +165,7 @@ namespace
 		~SkinningGPU()
 		{
 			if (!base) return;
-			primal::graphics::animation::shutdown_skinning_pass(base);
+			prism::graphics::animation::shutdown_skinning_pass(base);
 			for (auto b : buffers) base->DestroyBuffer(b);
 			DestroyRHIDevice(base);
 		}
@@ -289,7 +289,7 @@ namespace
 		const auto outPos = gpu.buffer(poison.size() * sizeof(f32), GPUMemoryUsage::Dynamic, poison.data(), true);
 		const auto outNor = gpu.buffer(normals.size() * sizeof(f32), GPUMemoryUsage::Dynamic, normals.data(), true);
 
-		primal::graphics::animation::SkinningDispatchInputs inputs{};
+		prism::graphics::animation::SkinningDispatchInputs inputs{};
 		inputs.positions = posBuf;
 		inputs.skin = skinBuf;
 		inputs.matrices = matBuf;
@@ -298,7 +298,7 @@ namespace
 		inputs.vertex_count = kVertexCount;
 		inputs.joint_count = kJointCount;
 
-		check(primal::graphics::animation::dispatch_skinning(gpu.base, inputs), "dispatch_skinning #1");
+		check(prism::graphics::animation::dispatch_skinning(gpu.base, inputs), "dispatch_skinning #1");
 		auto gpuPos = gpu.readback(outPos, kVertexCount * 3);
 		auto gpuNor = gpu.readback(outNor, kVertexCount * 3);
 
@@ -306,7 +306,7 @@ namespace
 		// out_normals 是就地输入：重灌源法线（否则二次变换已变换的法线）。
 		check(gpu.base->UpdateBufferData(outPos, poison.data(), poison.size() * sizeof(f32), 0), "re-poison out_positions");
 		check(gpu.base->UpdateBufferData(outNor, normals.data(), normals.size() * sizeof(f32), 0), "re-upload source normals");
-		check(primal::graphics::animation::dispatch_skinning(gpu.base, inputs), "dispatch_skinning #2 (cached pipeline)");
+		check(prism::graphics::animation::dispatch_skinning(gpu.base, inputs), "dispatch_skinning #2 (cached pipeline)");
 		gpuPos = gpu.readback(outPos, kVertexCount * 3);
 		gpuNor = gpu.readback(outNor, kVertexCount * 3);
 
@@ -352,7 +352,7 @@ namespace
 		const auto pose = gpu.buffer(matrices.size() * sizeof(f32), GPUMemoryUsage::Static, matrices.data());
 		const auto output = gpu.buffer(vertices.size() * sizeof(Vertex), GPUMemoryUsage::Dynamic, nullptr, true);
 		const auto scratch = gpu.buffer(16, GPUMemoryUsage::Dynamic, nullptr, true);
-		check(primal::graphics::animation::dispatch_skinning(gpu.base,
+		check(prism::graphics::animation::dispatch_skinning(gpu.base,
 			{input, weights, pose, output, scratch, kVertexCount, kJointCount, true}), "dispatch packed vertices");
 		const auto packed = gpu.readback(output, kVertexCount * 8);
 		for (u32 i = 0; i < kVertexCount; ++i) {
@@ -374,7 +374,7 @@ namespace
 		const std::vector<f32> staticElements(total * 6, 12.0f);
 		const auto positionsOut = gpu.buffer(total * 12, GPUMemoryUsage::Dynamic, staticPositions.data(), true);
 		const auto elementsOut = gpu.buffer(total * 24, GPUMemoryUsage::Dynamic, staticElements.data(), true);
-		check(primal::graphics::animation::dispatch_skinning(gpu.base,
+		check(prism::graphics::animation::dispatch_skinning(gpu.base,
 			{input, weights, pose, positionsOut, elementsOut, kVertexCount, kJointCount, true, first}),
 			"dispatch into merged draw buffers");
 		const auto mergedPositions = gpu.readback(positionsOut, total * 3);

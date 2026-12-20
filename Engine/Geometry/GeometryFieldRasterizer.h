@@ -3,7 +3,7 @@
 #include "Geometry/GeometryTypes.h"
 #include <vector>
 
-namespace primal::geometry {
+namespace prism::geometry {
 
 struct FieldRasterizeParams {
     math::v3 bounds_min{};
@@ -25,4 +25,4 @@ struct FieldOutput {
 FieldOutput rasterize(const std::vector<GeometryHandle>& handles,
                       const FieldRasterizeParams& params);
 
-} // namespace primal::geometry
+} // namespace prism::geometry

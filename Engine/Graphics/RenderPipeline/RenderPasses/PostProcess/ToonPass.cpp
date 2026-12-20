@@ -9,7 +9,7 @@
 #include <iostream>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::renderpass {
+namespace prism::graphics::renderpass {
 
 using namespace rendergraph;
 using namespace rhi;
@@ -226,4 +226,4 @@ const ToonPassData& AddToonPass(RenderGraph& graph, RGResourceHandle inputColor,
     );
 }
 
-} // namespace primal::graphics::renderpass
+} // namespace prism::graphics::renderpass

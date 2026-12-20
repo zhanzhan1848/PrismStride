@@ -16,7 +16,7 @@ extern "C" { __declspec(dllexport) extern const char* D3D12SDKPath = u8".\\D3D12
 
 using namespace Microsoft::WRL;
 
-namespace primal::graphics::d3d12::core
+namespace prism::graphics::d3d12::core
 {
 	namespace
 	{

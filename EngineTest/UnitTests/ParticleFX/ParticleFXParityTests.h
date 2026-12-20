@@ -14,7 +14,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::test {
+namespace prism::pfx::test {
 
 inline void test_point_force_attracts() {
     std::cout << "Testing PointForce attraction..." << std::endl;
@@ -221,9 +221,9 @@ inline void test_mesh_renderer_type_routing() {
     [[maybe_unused]] const auto* data = packed_frame_pool(0, &total, counts);
     assert(total == 1);   // 只有 sprite 进 billboard 桥
 
-    using primal::pfx::render::mesh_instance_data;
+    using prism::pfx::render::mesh_instance_data;
     mesh_instance_data inst[8] = {};
-    const u32 packed = primal::pfx::render::pack_mesh_instances(
+    const u32 packed = prism::pfx::render::pack_mesh_instances(
         emitter_get(mesh)->store(), inst, 8);
     assert(packed == 1);
     emitter_destroy(mesh);
@@ -243,6 +243,6 @@ inline void run_all_parity_tests() {
     test_mesh_renderer_type_routing();
 }
 
-} // namespace primal::pfx::test
+} // namespace prism::pfx::test
 
 #endif // !DISABLE_PARTICLE_FX

@@ -5,15 +5,15 @@
 #include "Graphics/RHI/Core/RHITypes.h"
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
     class RHIDeviceBase;
 }
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
     class RenderGraph;
 }
 
-namespace primal::graphics::volume {
+namespace prism::graphics::volume {
 
 /// Per-frame inputs provided by the caller (StandardRenderPipeline).
 struct VolumeInputs {
@@ -114,4 +114,4 @@ private:
     };
 };
 
-} // namespace primal::graphics::volume
+} // namespace prism::graphics::volume

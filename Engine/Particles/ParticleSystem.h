@@ -5,7 +5,7 @@
 
 #ifndef DISABLE_PARTICLE_SYSTEM
 
-namespace primal::particles {
+namespace prism::particles {
 
 class particle_emitter;
 
@@ -30,6 +30,6 @@ u32 get_frame_index();
 
 particle_pool& get_frame_pool(u32 frame_index);
 
-} // namespace primal::particles
+} // namespace prism::particles
 
 #endif // !DISABLE_PARTICLE_SYSTEM

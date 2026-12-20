@@ -3,7 +3,7 @@
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 namespace rendergraph { class RenderGraph; }
 
 /// Inputs for the SDF visualization pass.
@@ -83,4 +83,4 @@ private:
     };
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

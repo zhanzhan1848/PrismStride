@@ -21,7 +21,7 @@
 #define PRIMAL_DEV_ROOT "/Users/zhanyuanwei/Desktop/GameEngine_VulkanCPP/"
 #endif
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 HZBSystem::~HZBSystem() {
     Shutdown();
@@ -899,4 +899,4 @@ HZBOcclusionResult HZBOcclusionCulling::TestBatch(const std::vector<std::pair<ma
     return result;
 }
 
-} // namespace primal::graphics::nanite
+} // namespace prism::graphics::nanite

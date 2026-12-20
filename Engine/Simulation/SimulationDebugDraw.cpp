@@ -6,13 +6,13 @@
 // （Utilities/FreeList.h 用 typeid）。引擎类型一律用 Jolt 同尺寸类型；
 // debug_draw::add_line 以手写原型解耦——签名变更时必须同步
 // Graphics/DebugDraw/DebugDrawQueue.h。
-namespace primal::graphics::debug_draw {
+namespace prism::graphics::debug_draw {
 void add_line(float x0, float y0, float z0, float x1, float y1, float z1, unsigned int rgb);
 }
 
-using primal::graphics::debug_draw::add_line;
+using prism::graphics::debug_draw::add_line;
 
-namespace primal::simulation {
+namespace prism::simulation {
 
 using graphics::debug_draw::add_line;
 
@@ -24,6 +24,6 @@ void simulation_debug_renderer::DrawLine(JPH::RVec3Arg inFrom, JPH::RVec3Arg inT
     ++_lines_forwarded;
 }
 
-} // namespace primal::simulation
+} // namespace prism::simulation
 
 #endif // JPH_DEBUG_RENDERER

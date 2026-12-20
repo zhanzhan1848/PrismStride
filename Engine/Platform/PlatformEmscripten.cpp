@@ -2,7 +2,7 @@
 #include "Platform.h"
 #include "PlatformTypes.h"
 
-namespace primal::platform
+namespace prism::platform
 {
     namespace {
         struct window_info {

@@ -3,7 +3,7 @@
 #pragma once
 #include "VulkanCommonHeaders.h"
 
-namespace primal::graphics::vulkan::renderpass
+namespace prism::graphics::vulkan::renderpass
 {
 vulkan_renderpass create_renderpass(VkDevice device, VkFormat swapchain_image_format, VkFormat depth_format, math::u32v4 render_area, math::v4 clear_color, f32 depth, u32 stencil);
 void destroy_renderpass(VkDevice device, vulkan_renderpass& renderpass);

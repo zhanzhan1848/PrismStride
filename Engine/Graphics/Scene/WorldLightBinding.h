@@ -6,7 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 inline bool WantsWorldLights(rhi::RHIPlatform platform) {
     if (const char* shared = std::getenv("PRIMAL_WORLD_LIGHTS");
@@ -77,4 +77,4 @@ struct WorldLightBinding {
     rhi::ResourceHandle metal_meta{rhi::handles::INVALID_RESOURCE};
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

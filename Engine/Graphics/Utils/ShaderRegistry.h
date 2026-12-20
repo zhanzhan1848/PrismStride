@@ -3,7 +3,7 @@
 #include <string>
 #include "Graphics/RHI/Core/RHITypes.h"
 
-namespace primal::graphics::utils {
+namespace prism::graphics::utils {
 
 // iOS（LiveScanRelighting，2026-11-27）：dev 绝对路径候选一律不试——真机缺
 // 文件本会快速失败，但模拟器共享 Mac 文件系统，读 ~/Desktop（TCC 保护目录）
@@ -93,4 +93,4 @@ public:
                                          const std::string& relPath);
 };
 
-} // namespace primal::graphics::utils
+} // namespace prism::graphics::utils

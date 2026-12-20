@@ -16,7 +16,7 @@
 #include "RHIMpscQueue.h"
 #include "RHIBatchRenderer.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // === 前向声明 ===
 class WorkerThreadPool;
@@ -457,4 +457,4 @@ private:
     DISABLE_COPY_AND_MOVE(RHIMultiThreadedCommandGenerator);
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

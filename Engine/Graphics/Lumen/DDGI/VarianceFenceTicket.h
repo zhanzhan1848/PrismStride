@@ -5,7 +5,7 @@
 #include <cstring>
 #include <cstdint>
 #include <limits>
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 enum class VarianceReadbackMode { Legacy, CompletedSlot, SourceFrame };
 
 inline VarianceReadbackMode GetVarianceReadbackMode() {

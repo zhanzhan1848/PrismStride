@@ -17,7 +17,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::interop {
+namespace prism::pfx::interop {
 
 struct geometry_cache_limits {
     u32 max_frames = std::numeric_limits<u32>::max();
@@ -55,6 +55,6 @@ private:
     std::vector<f32> _data;   // 全帧连续 [frame][point*3]
 };
 
-} // namespace primal::pfx::interop
+} // namespace prism::pfx::interop
 
 #endif // !DISABLE_PARTICLE_FX

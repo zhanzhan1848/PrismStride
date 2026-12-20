@@ -13,7 +13,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <chrono>
-namespace primal::graphics::passcapture {
+namespace prism::graphics::passcapture {
 using namespace rhi;
 using namespace rendergraph;
 inline bool Requested(u32 frame) {

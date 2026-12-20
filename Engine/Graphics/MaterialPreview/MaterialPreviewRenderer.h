@@ -7,7 +7,7 @@
 #include "Graphics/RHI/Core/RHICommand.h"
 #include "Graphics/RHI/Core/RHIMath.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 class RenderMesh;
 namespace material_graph { class MaterialGraph; }
@@ -207,4 +207,4 @@ private:
     rhi::math::v3 bg_bot_color_{0.12f, 0.12f, 0.18f};
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

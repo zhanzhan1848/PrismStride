@@ -5,7 +5,7 @@
 #include <cstdio>
 #include <vector>
 
-using namespace primal;
+using namespace prism;
 
 static int g_fails = 0;
 

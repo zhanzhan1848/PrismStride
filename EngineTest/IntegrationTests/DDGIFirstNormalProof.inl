@@ -37,7 +37,7 @@ static bool RunDDGIFirstNormalProof(
     const std::vector<math::v4>& raySourceRecords,
     u32 fullRayCapacity,
     u32 raysPerProbe,
-    const primal::utl::vector<SceneDataMeshInfo>& sceneMeshes,
+    const prism::utl::vector<SceneDataMeshInfo>& sceneMeshes,
     const nanite::GPUMaterialRegistry* materialRegistry) {
     const char* prefix = std::getenv("DDGI_FIRST_NORMAL_PROOF_PREFIX");
     if (!prefix || !prefix[0]) return true;
@@ -148,7 +148,7 @@ static bool RunDDGIFirstNormalProof(
             continue;
         }
         rhi::RHIMeshAsset asset{};
-        if (!primal::content::get_rhi_mesh_asset(info.meshEntityId, asset) ||
+        if (!prism::content::get_rhi_mesh_asset(info.meshEntityId, asset) ||
             asset.index_size != 2u && asset.index_size != 4u ||
             asset.num_indices == 0 || asset.num_indices % 3u != 0u ||
             asset.num_vertices == 0 ||

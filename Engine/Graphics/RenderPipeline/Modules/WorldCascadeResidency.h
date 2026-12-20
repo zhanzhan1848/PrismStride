@@ -2,7 +2,7 @@
 #include <array>
 #include <cstdint>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 // CPU identity of one published opaque depth cascade, scoped to one frame slot.
 struct WorldCascadeSource {

@@ -33,7 +33,7 @@
 #include <vulkan/vulkan_xlib.h>
 #endif // _WIN32
 
-namespace primal::graphics::vulkan {
+namespace prism::graphics::vulkan {
 
 constexpr u32 frame_buffer_count{ 3 };
 

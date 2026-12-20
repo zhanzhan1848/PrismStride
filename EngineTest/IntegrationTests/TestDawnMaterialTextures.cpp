@@ -6,10 +6,10 @@
 #include <cstdlib>
 #include <thread>
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 static void Require(bool ok, const char* message) {
     if (!ok) {
-        primal::diag::Emit(primal::diag::kLevelError, "DawnMaterialTextures", message);
+        prism::diag::Emit(prism::diag::kLevelError, "DawnMaterialTextures", message);
         std::exit(1);
     }
 }
@@ -68,7 +68,7 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
                     ? (c == 3 ? 64 : 128) : (white ? 255 : 0);
         }
         const auto format = test.srgb ? DataFormat::RGBA8_sRGB : DataFormat::RGBA8_UNorm;
-        auto texture = primal::tests::dawn_sponza::CreateTexture(device, test.w, test.h, pixels.data(), format);
+        auto texture = prism::tests::dawn_sponza::CreateTexture(device, test.w, test.h, pixels.data(), format);
         Require(texture != handles::INVALID_RESOURCE, "Sponza upload failed");
         auto* wrapped = device.GetTexture(texture);
         auto actual = wrapped->GetNativeTexture();
@@ -160,10 +160,10 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
         ++cases;
     }
     const unsigned char pixel[4]{};
-    Require(primal::tests::dawn_sponza::CreateTexture(device, 0, 1, pixel, DataFormat::RGBA8_sRGB) == handles::INVALID_RESOURCE, "zero dimension accepted");
-    Require(primal::tests::dawn_sponza::CreateTexture(device, -1, 1, pixel, DataFormat::RGBA8_sRGB) == handles::INVALID_RESOURCE, "negative dimension accepted");
-    Require(primal::tests::dawn_sponza::CreateTexture(device, 1, 1, nullptr, DataFormat::RGBA8_sRGB) == handles::INVALID_RESOURCE, "null pixels accepted");
-    Require(primal::tests::dawn_sponza::CreateTexture(device, 1, 1, pixel, DataFormat::RGBA16_Float) == handles::INVALID_RESOURCE, "unsupported format accepted");
+    Require(prism::tests::dawn_sponza::CreateTexture(device, 0, 1, pixel, DataFormat::RGBA8_sRGB) == handles::INVALID_RESOURCE, "zero dimension accepted");
+    Require(prism::tests::dawn_sponza::CreateTexture(device, -1, 1, pixel, DataFormat::RGBA8_sRGB) == handles::INVALID_RESOURCE, "negative dimension accepted");
+    Require(prism::tests::dawn_sponza::CreateTexture(device, 1, 1, nullptr, DataFormat::RGBA8_sRGB) == handles::INVALID_RESOURCE, "null pixels accepted");
+    Require(prism::tests::dawn_sponza::CreateTexture(device, 1, 1, pixel, DataFormat::RGBA16_Float) == handles::INVALID_RESOURCE, "unsupported format accepted");
     bool checked = false;
     WGPUPopErrorScopeCallbackInfo errorCallback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
     errorCallback.mode = WGPUCallbackMode_AllowProcessEvents; errorCallback.userdata1 = &checked;

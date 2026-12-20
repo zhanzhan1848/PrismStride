@@ -1,7 +1,7 @@
 #pragma once
 #include "Engine/Graphics/RHI/Core/RHITypes.h"
 
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 // The frozen Sponza GPU-driven path stores normals and ORM in BGRA8_UNorm.
 // RGBA16F remains accepted for independent numerical fixtures, not the scene.
 inline bool IsGBufferAttributeFormat(graphics::rhi::DataFormat format) {

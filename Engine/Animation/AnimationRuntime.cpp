@@ -5,7 +5,7 @@
 #include <mutex>
 #include <unordered_map>
 
-namespace primal::animation
+namespace prism::animation
 {
 	namespace
 	{
@@ -526,4 +526,4 @@ namespace primal::animation
 			}
 		}
 	}
-} // namespace primal::animation
+} // namespace prism::animation

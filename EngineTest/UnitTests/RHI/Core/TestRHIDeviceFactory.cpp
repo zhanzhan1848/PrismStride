@@ -14,7 +14,7 @@
 #include "Graphics/RHI/Platforms/Metal/MetalDevice.h"
 #endif
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 // 验证 Metal 平台能创建非空 device，且原生 MTL::Device* 可访问。

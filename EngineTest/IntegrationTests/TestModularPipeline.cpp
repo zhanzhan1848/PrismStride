@@ -40,14 +40,14 @@
 #define GI_VERIFY_FRAME 90
 #endif
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-using namespace primal::graphics::rhi::math;
-using namespace primal::graphics::nanite;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+using namespace prism::graphics::rhi::math;
+using namespace prism::graphics::nanite;
 
 #ifdef TEST_MODULAR_PIPELINE
 Engine_Test::Engine_Test()
-    : primal::test::RenderTestRunner(std::make_unique<TestModularPipeline>())
+    : prism::test::RenderTestRunner(std::make_unique<TestModularPipeline>())
 {}
 #endif
 
@@ -136,7 +136,7 @@ namespace {
         size_t blob_size = (6 * sizeof(uint32_t)) + (2 * sizeof(uint32_t) + slice_pitch);
 
         std::vector<uint8_t> blob(blob_size);
-        primal::utl::blob_stream_writer writer(blob.data(), blob.size());
+        prism::utl::blob_stream_writer writer(blob.data(), blob.size());
 
         writer.write((uint32_t)width);
         writer.write((uint32_t)height);
@@ -148,9 +148,9 @@ namespace {
         writer.write(slice_pitch);
         writer.write(data, slice_pitch);
 
-        primal::id::id_type id = primal::content::create_resource(blob.data(), primal::content::asset_type::texture);
-        if (primal::id::is_valid(id)) {
-            return primal::content::get_rhi_texture_handle(id);
+        prism::id::id_type id = prism::content::create_resource(blob.data(), prism::content::asset_type::texture);
+        if (prism::id::is_valid(id)) {
+            return prism::content::get_rhi_texture_handle(id);
         }
         return handles::INVALID_RESOURCE;
     }
@@ -184,12 +184,12 @@ namespace {
         return "";
     }
 
-    primal::game_entity::entity create_game_entity(primal::math::v3 position = {}) {
-        primal::transform::init_info transform_info{};
+    prism::game_entity::entity create_game_entity(prism::math::v3 position = {}) {
+        prism::transform::init_info transform_info{};
         memcpy(&transform_info.position[0], &position, sizeof(transform_info.position));
-        primal::game_entity::entity_info entity_info{};
+        prism::game_entity::entity_info entity_info{};
         entity_info.transform = &transform_info;
-        return primal::game_entity::create(entity_info);
+        return prism::game_entity::create(entity_info);
     }
 }
 
@@ -218,8 +218,8 @@ bool TestModularPipeline::Initialize() {
     std::cout << "[TestModularPipeline] Initializing..." << std::endl;
 
     // Initialize subsystems needed for content loading
-    primal::jobsystem::JobSystem::Initialize();
-    primal::content::AsyncResourceLoader::Initialize();
+    prism::jobsystem::JobSystem::Initialize();
+    prism::content::AsyncResourceLoader::Initialize();
 
     if (!InitializeDevice()) return false;
     if (!CompileShaders()) return false;
@@ -238,11 +238,11 @@ bool TestModularPipeline::Initialize() {
 }
 
 bool TestModularPipeline::InitializeDevice() {
-    primal::platform::window_init_info winInfo{};
+    prism::platform::window_init_info winInfo{};
     winInfo.caption = "TestModularPipeline";
     winInfo.width = renderWidth_;
     winInfo.height = renderHeight_;
-    window_ = primal::platform::create_window(&winInfo);
+    window_ = prism::platform::create_window(&winInfo);
     if (!window_.is_valid()) {
         std::cerr << "[TestModularPipeline] Failed to create window!" << std::endl;
         return false;
@@ -297,7 +297,7 @@ bool TestModularPipeline::CompileShaders() {
     }
 
     auto CompileOne = [&](const shader_file_info& info) -> ShaderHandle {
-        primal::utl::vector<std::wstring> extraArgs;
+        prism::utl::vector<std::wstring> extraArgs;
         // GI_DEBUG_STRIP=1: fusion indirect outputs each GI input in vertical
         // strips (ddgi/ssgi/spgi/full) for washout diagnosis. Temp knob.
         if (std::getenv("GI_DEBUG_STRIP"))
@@ -366,7 +366,7 @@ bool TestModularPipeline::CompileShaders() {
     {
         const std::string engineLumenDir =
             "/Users/zhanyuanwei/Desktop/GameEngine_VulkanCPP/Engine/Graphics/Metal/shaders/Lumen/";
-        primal::utl::vector<std::wstring> noArgs;
+        prism::utl::vector<std::wstring> noArgs;
         auto compiled = compile_shader(kGIGather, engineLumenDir.c_str(), noArgs);
         if (compiled) {
             u64 sz = *reinterpret_cast<u64*>(compiled.get());
@@ -388,7 +388,7 @@ bool TestModularPipeline::CompileShaders() {
             "/Users/zhanyuanwei/Desktop/GameEngine_VulkanCPP/Engine/Graphics/Metal/shaders/Lumen/";
         shader_file_info info = kGIGather;
         info.file_name = gatherOverride;
-        primal::utl::vector<std::wstring> noArgs;
+        prism::utl::vector<std::wstring> noArgs;
         auto compiled = compile_shader(info, engineLumenDir.c_str(), noArgs);
         if (compiled) {
             u64 sz = *reinterpret_cast<u64*>(compiled.get());
@@ -460,7 +460,7 @@ bool TestModularPipeline::InitializePipeline() {
             "/Users/zhanyuanwei/Desktop/GameEngine_VulkanCPP/EngineTest/assets/Sponza_global_sdf.v3.cache";
         const std::string pipeModelPath =
             "/Users/zhanyuanwei/Desktop/GameEngine_VulkanCPP/EngineTest/assets/Sponza_pipeline_signed_v5.model";
-        offline_sdf_merger_ = new primal::graphics::nanite::OfflineSDFMerger();
+        offline_sdf_merger_ = new prism::graphics::nanite::OfflineSDFMerger();
         if (!offline_sdf_merger_->LoadFromCache(device_.get(), sdfCache.c_str())) {
             u32 sdfCount = offline_sdf_merger_->LoadFromPipelineModel(pipeModelPath.c_str(), /*signed_encoding=*/true);
             if (sdfCount > 0) {
@@ -937,7 +937,7 @@ void TestModularPipeline::RegisterSceneCardsWithSurfaceCache() {
                 const auto& localAABB = meshInfo.mesh->GetLocalAABB();
                 m4x4 worldMat = MatrixIdentity(); // all proxies use identity transform
 
-                primal::math::v3 corners[8] = {
+                prism::math::v3 corners[8] = {
                     {localAABB.min.x, localAABB.min.y, localAABB.min.z},
                     {localAABB.max.x, localAABB.min.y, localAABB.min.z},
                     {localAABB.min.x, localAABB.max.y, localAABB.min.z},
@@ -947,8 +947,8 @@ void TestModularPipeline::RegisterSceneCardsWithSurfaceCache() {
                     {localAABB.min.x, localAABB.max.y, localAABB.max.z},
                     {localAABB.max.x, localAABB.max.y, localAABB.max.z},
                 };
-                primal::math::v3 worldMin{FLT_MAX, FLT_MAX, FLT_MAX};
-                primal::math::v3 worldMax{-FLT_MAX, -FLT_MAX, -FLT_MAX};
+                prism::math::v3 worldMin{FLT_MAX, FLT_MAX, FLT_MAX};
+                prism::math::v3 worldMax{-FLT_MAX, -FLT_MAX, -FLT_MAX};
                 for (int c = 0; c < 8; ++c) {
                     v4 worldPt = worldMat * v4{corners[c].x, corners[c].y, corners[c].z, 1.0f};
                     worldMin.x = std::min(worldMin.x, worldPt.x);
@@ -990,7 +990,7 @@ bool TestModularPipeline::LoadSponzaScene() {
             return false;
         }
 
-        primal::graphics::SceneDataAdapter adapter;
+        prism::graphics::SceneDataAdapter adapter;
         sceneMeshes_ = adapter.LoadRenderItemData(device_.get(), buffer.data(), (uint32_t)buffer.size());
         if (sceneMeshes_.empty()) {
             std::cerr << "[TestModularPipeline] No meshes loaded!" << std::endl;
@@ -1060,14 +1060,14 @@ bool TestModularPipeline::LoadSponzaScene() {
 
     // Create game entities, cluster components, and render proxies
     for (const auto& meshInfo : sceneMeshes_) {
-        if (!meshInfo.mesh || meshInfo.meshEntityId == primal::id::invalid_id) continue;
+        if (!meshInfo.mesh || meshInfo.meshEntityId == prism::id::invalid_id) continue;
 
         auto entity = create_game_entity();
         auto entityId = entity.get_id();
 
-        primal::cluster::init_info clusterInit{};
+        prism::cluster::init_info clusterInit{};
         clusterInit.geometry_content_id = meshInfo.meshEntityId;
-        primal::cluster::create(clusterInit, entity);
+        prism::cluster::create(clusterInit, entity);
 
         auto proxy = RenderProxy::Create(entityId, meshInfo.meshEntityId, meshInfo.gpuMaterialId);
         proxy.transform = MatrixIdentity();
@@ -1167,7 +1167,7 @@ void TestModularPipeline::Run() {
     }
     cameraView_ = camera_.GetViewMatrix();
     float fov = sponza_reference::FovDegrees() *
-                primal::graphics::rhi::math::constants::DEG_TO_RAD;
+                prism::graphics::rhi::math::constants::DEG_TO_RAD;
     float aspect = (float)renderWidth_ / (float)renderHeight_;
     cameraProj_ = CreatePerspectiveMatrix(fov, aspect, 0.1f, 1000.0f);
 
@@ -1282,7 +1282,7 @@ void TestModularPipeline::Run() {
                         char rgb[3];
                         if (targetIs16f) {
                             // RGBA16F has RGB channel order; only BGRA8 below is swizzled.
-                            auto half2float = primal::graphics::pcg::PCGSDFReadbackManager::HalfToFloat;
+                            auto half2float = prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat;
                             const u16* px = reinterpret_cast<const u16*>(pixels + i * 8);
                             auto to8 = [&](float v) {
                                 return static_cast<char>(std::clamp(v, 0.0f, 1.0f) * 255.0f);
@@ -1377,7 +1377,7 @@ void TestModularPipeline::Run() {
 }
 
 bool TestModularPipeline::CaptureDDGI(const std::string& prefix, u32 pipelineFrame) {
-    using namespace primal::graphics::rhi;
+    using namespace prism::graphics::rhi;
     auto* ddgi=pipeline_->GetDDGIPass();
     if (!ddgi) return false;
     const ResourceHandle sources[]={ddgi->GetVolumeUniformBuffer(pipelineFrame),
@@ -1428,7 +1428,7 @@ bool TestModularPipeline::CaptureDDGI(const std::string& prefix, u32 pipelineFra
 }
 
 bool TestModularPipeline::CaptureScreenProbeRays(const std::string& prefix, u32 pipelineFrame) {
-    using namespace primal::graphics::rhi;
+    using namespace prism::graphics::rhi;
     auto* spgi=pipeline_->GetScreenProbePass();
     if (!spgi || !spgi->IsInitialized()) return false;
     const auto view=spgi->GetCompletedProbeView(pipelineFrame);
@@ -1481,7 +1481,7 @@ bool TestModularPipeline::CaptureScreenProbeRays(const std::string& prefix, u32 
 }
 
 bool TestModularPipeline::CaptureScreenProbeSlices(const std::string& prefix, u32 pipelineFrame) {
-    using namespace primal::graphics::rhi;
+    using namespace prism::graphics::rhi;
     auto* spgi=pipeline_->GetScreenProbePass();
     if (!spgi || !spgi->IsInitialized() || spgi->Tier3Enabled()) return false;
     const u32 width=spgi->GetGridWidth(), height=spgi->GetGridHeight();
@@ -1561,7 +1561,7 @@ bool TestModularPipeline::CaptureScreenProbeSlices(const std::string& prefix, u3
 }
 
 bool TestModularPipeline::CaptureScreenProbeHZB(const std::string& prefix, u32 pipelineFrame) {
-    using namespace primal::graphics::rhi;
+    using namespace prism::graphics::rhi;
     auto* spgi=pipeline_->GetScreenProbePass();if (!spgi || !spgi->IsInitialized()) return false;
     const auto texture=spgi->GetTraceHZBTexture();const u32 levels=spgi->GetTraceHZBMipCount();
     u32 width=0,height=0;
@@ -1822,15 +1822,15 @@ bool TestModularPipeline::CaptureGBuffer(const std::string& prefix) {
 
 #ifdef TEST_METAL_GI_FUSION
 void TestModularPipeline::RunGIFusionVerification(ResourceHandle backBuffer) {
-    using primal::graphics::rhi::BufferDesc;
-    using primal::graphics::rhi::BufferType;
-    using primal::graphics::rhi::CommandBufferHandle;
-    using primal::graphics::rhi::CommandQueueType;
-    using primal::graphics::rhi::ResourceBarrier;
-    using primal::graphics::rhi::ResourceState;
-    using primal::graphics::rhi::BufferTextureCopyRegion;
-    using primal::graphics::rhi::handles::INVALID_RESOURCE;
-    auto h2f = primal::graphics::pcg::PCGSDFReadbackManager::HalfToFloat;
+    using prism::graphics::rhi::BufferDesc;
+    using prism::graphics::rhi::BufferType;
+    using prism::graphics::rhi::CommandBufferHandle;
+    using prism::graphics::rhi::CommandQueueType;
+    using prism::graphics::rhi::ResourceBarrier;
+    using prism::graphics::rhi::ResourceState;
+    using prism::graphics::rhi::BufferTextureCopyRegion;
+    using prism::graphics::rhi::handles::INVALID_RESOURCE;
+    auto h2f = prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat;
 
     bool pass = true;
     auto lum = [](float r, float g, float b) {
@@ -1848,11 +1848,11 @@ void TestModularPipeline::RunGIFusionVerification(ResourceHandle backBuffer) {
         BufferDesc bd{};
         bd.size = (u64)tw * th * strideBytes;
         bd.type = BufferType::Raw;
-        bd.memoryUsage = primal::graphics::rhi::GPUMemoryUsage::Readback;
+        bd.memoryUsage = prism::graphics::rhi::GPUMemoryUsage::Readback;
         auto buf = device_->CreateBuffer(bd);
         if (buf == INVALID_RESOURCE) return false;
         auto cmdH = device_->CreateCommandBuffer(CommandQueueType::Graphics);
-        auto* cmd = primal::graphics::rhi::GetCommandBuffer(cmdH);
+        auto* cmd = prism::graphics::rhi::GetCommandBuffer(cmdH);
         if (!cmd || !cmd->Begin()) { device_->DestroyBuffer(buf); return false; }
         ResourceBarrier bk{};
         bk.resource = tex; bk.beforeState = ResourceState::ShaderResource;
@@ -1864,7 +1864,7 @@ void TestModularPipeline::RunGIFusionVerification(ResourceHandle backBuffer) {
         gn.imageExtent = {tw, th, 1};
         cmd->CopyTextureToBuffer(tex, buf, &gn, 1);
         cmd->End();
-        primal::graphics::rhi::QueueSubmitInfo si{};
+        prism::graphics::rhi::QueueSubmitInfo si{};
         si.cmdBuffer = cmdH;
         device_->Submit(si);
         cmd->WaitForCompletion();
@@ -2212,7 +2212,7 @@ void TestModularPipeline::Resize(uint32_t width, uint32_t height) {
     view_.SetViewport(viewport);
 
     float fov = sponza_reference::FovDegrees() *
-                primal::graphics::rhi::math::constants::DEG_TO_RAD;
+                prism::graphics::rhi::math::constants::DEG_TO_RAD;
     float aspect = (float)width / (float)height;
     cameraProj_ = CreatePerspectiveMatrix(fov, aspect, 0.1f, 1000.0f);
     view_.SetProjectionMatrix(cameraProj_);
@@ -2252,11 +2252,11 @@ void TestModularPipeline::Shutdown() {
     renderSystem_.Shutdown();
 
     if (window_.is_valid()) {
-        primal::platform::remove_window(window_.get_id());
+        prism::platform::remove_window(window_.get_id());
     }
 
     device_.reset();
-    primal::content::shutdown();
-    primal::content::AsyncResourceLoader::Shutdown();
-    primal::jobsystem::JobSystem::Shutdown();
+    prism::content::shutdown();
+    prism::content::AsyncResourceLoader::Shutdown();
+    prism::jobsystem::JobSystem::Shutdown();
 }

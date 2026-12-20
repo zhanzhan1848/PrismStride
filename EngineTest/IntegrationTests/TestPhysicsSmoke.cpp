@@ -33,10 +33,10 @@
 #include <filesystem>
 #include <iostream>
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-using namespace primal::math;
-namespace simulation = primal::simulation;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+using namespace prism::math;
+namespace simulation = prism::simulation;
 
 namespace {
 
@@ -76,11 +76,11 @@ struct render_channel
 {
     StandardRenderPipeline* pipeline = nullptr;
     RenderScene* scene = nullptr;
-    primal::id::id_type ground_proxy{ 0 };
-    primal::id::id_type box_proxy{ 0 };
-    primal::id::id_type sphere_proxy{ 0 };
+    prism::id::id_type ground_proxy{ 0 };
+    prism::id::id_type box_proxy{ 0 };
+    prism::id::id_type sphere_proxy{ 0 };
 
-    bool init(primal::graphics::rhi::RHIDeviceBase* device, u32 w, u32 h, bool add_light)
+    bool init(prism::graphics::rhi::RHIDeviceBase* device, u32 w, u32 h, bool add_light)
     {
         pipeline = new StandardRenderPipeline();
         if (!pipeline->Initialize(device)) return false;
@@ -100,25 +100,25 @@ struct render_channel
             scene->AddLight(sun);
         }
 
-        const primal::id::id_type noTex[3] = {
-            primal::id::invalid_id, primal::id::invalid_id, primal::id::invalid_id
+        const prism::id::id_type noTex[3] = {
+            prism::id::invalid_id, prism::id::invalid_id, prism::id::invalid_id
         };
-        auto ground_geo = primal::content::create_box_mesh(20.f, 1.f, 20.f);
-        auto box_geo = primal::content::create_box_mesh(1.f, 1.f, 1.f);
-        auto sphere_geo = primal::content::create_sphere_mesh(0.5f, 24, 12);
+        auto ground_geo = prism::content::create_box_mesh(20.f, 1.f, 20.f);
+        auto box_geo = prism::content::create_box_mesh(1.f, 1.f, 1.f);
+        auto sphere_geo = prism::content::create_sphere_mesh(0.5f, 24, 12);
         ground_proxy = pipeline->RegisterMeshEntity(ground_geo, noTex, 3);
         box_proxy = pipeline->RegisterMeshEntity(box_geo, noTex, 3);
         sphere_proxy = pipeline->RegisterMeshEntity(sphere_geo, noTex, 3);
-        return ground_proxy != primal::id::invalid_id &&
-               box_proxy != primal::id::invalid_id &&
-               sphere_proxy != primal::id::invalid_id;
+        return ground_proxy != prism::id::invalid_id &&
+               box_proxy != prism::id::invalid_id &&
+               sphere_proxy != prism::id::invalid_id;
     }
 
     void set_positions(const v3& ground, const v3& box, const v3& sphere)
     {
-        auto set = [](primal::id::id_type eid, const v3& p) {
-            primal::transform::component tc{ primal::transform::transform_id{ eid } };
-            primal::transform::set_position(tc, p);
+        auto set = [](prism::id::id_type eid, const v3& p) {
+            prism::transform::component tc{ prism::transform::transform_id{ eid } };
+            prism::transform::set_position(tc, p);
         };
         set(ground_proxy, ground);
         set(box_proxy, box);
@@ -139,7 +139,7 @@ struct render_channel
 // ============================================================================
 
 Engine_Test::Engine_Test()
-    : primal::test::RenderTestRunner(std::make_unique<PhysicsSmokeTestCase>())
+    : prism::test::RenderTestRunner(std::make_unique<PhysicsSmokeTestCase>())
 {}
 
 bool PhysicsSmokeTestCase::Initialize()
@@ -153,11 +153,11 @@ bool PhysicsSmokeTestCase::Initialize()
     }
 
     // 1. 窗口（主管线呈现目标）
-    primal::platform::window_init_info winInfo{};
+    prism::platform::window_init_info winInfo{};
     winInfo.caption = "TestPhysicsSmoke - T0 (rigid body fall + bounce)";
     winInfo.width = window_width_;
     winInfo.height = window_height_;
-    window = primal::platform::create_window(&winInfo);
+    window = prism::platform::create_window(&winInfo);
     if (!window.is_valid()) return false;
 
     // 2. Metal device
@@ -432,10 +432,10 @@ void PhysicsSmokeTestCase::Shutdown()
     cap_ch = nullptr;
     if (view) { delete view; view = nullptr; }
     if (window.is_valid()) {
-        primal::platform::remove_window(window.get_id());
+        prism::platform::remove_window(window.get_id());
     }
     capture_rt_.reset();
     capture_target = handles::INVALID_RESOURCE;
     device.reset();
-    primal::content::shutdown();
+    prism::content::shutdown();
 }

@@ -13,7 +13,7 @@
 #include <sstream>
 #include <iomanip>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // === 内存池工厂实现 ===
 
@@ -385,4 +385,4 @@ MemoryAllocationStrategy GetRecommendedAllocationStrategy(GPUMemoryUsage usage,
     }
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

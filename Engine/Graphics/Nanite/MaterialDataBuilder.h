@@ -7,12 +7,12 @@
 #include <vector>
 #include <unordered_map>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
     class RHIDeviceBase;
     class RHICommandBuffer;
 }
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 enum class TextureArrayChannel { Generic, Albedo, Normal, ORM };
 
@@ -99,4 +99,4 @@ private:
     static rhi::ResourceHandle GetTextureSafe(graphics::MaterialInstance* instance, u32 binding);
 };
 
-} // namespace primal::graphics::nanite
+} // namespace prism::graphics::nanite

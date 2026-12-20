@@ -3,7 +3,7 @@
 #include <cstdio>
 #include <cstring>
 
-namespace primal::animation
+namespace prism::animation
 {
 	namespace
 	{
@@ -252,4 +252,4 @@ namespace primal::animation
 		error = parse_error{};
 		return true;
 	}
-} // namespace primal::animation
+} // namespace prism::animation

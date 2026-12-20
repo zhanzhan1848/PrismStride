@@ -19,7 +19,7 @@
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
 
-namespace primal::test::kenney {
+namespace prism::test::kenney {
 
 namespace fs = std::filesystem;
 
@@ -40,13 +40,13 @@ bool ReadFileToBuffer(const fs::path& path, std::vector<u8>& out) {
 //  u32 format | per-mip: u32 row_pitch | u32 slice_pitch | pixel bytes),
 // and register via content::create_resource(asset_type::texture).
 // Returns invalid_id on failure.
-primal::id::id_type LoadTextureContentId(const std::string& path, bool is_srgb) {
+prism::id::id_type LoadTextureContentId(const std::string& path, bool is_srgb) {
     int width = 0, height = 0, channels = 0;
     unsigned char* data = stbi_load(path.c_str(), &width, &height, &channels, 4);
     if (!data || width <= 0 || height <= 0) {
         std::cerr << "[KenneyTileCatalog] stbi_load failed: " << path << std::endl;
         if (data) stbi_image_free(data);
-        return primal::id::invalid_id;
+        return prism::id::invalid_id;
     }
 
     constexpr u32 kArraySize = 1;
@@ -76,9 +76,9 @@ primal::id::id_type LoadTextureContentId(const std::string& path, bool is_srgb) 
 
     stbi_image_free(data);
 
-    const primal::id::id_type tex_id = primal::content::create_resource(
-        blob.data(), primal::content::asset_type::texture);
-    if (tex_id == primal::id::invalid_id) {
+    const prism::id::id_type tex_id = prism::content::create_resource(
+        blob.data(), prism::content::asset_type::texture);
+    if (tex_id == prism::id::invalid_id) {
         std::cerr << "[KenneyTileCatalog] create_resource(texture) failed: " << path << std::endl;
     }
     return tex_id;
@@ -87,7 +87,7 @@ primal::id::id_type LoadTextureContentId(const std::string& path, bool is_srgb) 
 } // namespace
 
 u32 KenneyTileCatalog::LoadFromDirectory(
-    primal::graphics::StandardRenderPipeline* pipeline,
+    prism::graphics::StandardRenderPipeline* pipeline,
     const std::string& dir_path,
     const std::string& colormap_path) {
 
@@ -102,10 +102,10 @@ u32 KenneyTileCatalog::LoadFromDirectory(
     }
 
     // Load colormap atlas once. All tiles share this texture_content_id.
-    primal::id::id_type colormap_id = primal::id::invalid_id;
+    prism::id::id_type colormap_id = prism::id::invalid_id;
     if (!colormap_path.empty()) {
         colormap_id = LoadTextureContentId(colormap_path, /*is_srgb=*/true);
-        if (colormap_id != primal::id::invalid_id) {
+        if (colormap_id != prism::id::invalid_id) {
             std::cout << "[KenneyTileCatalog] colormap atlas loaded: "
                       << colormap_path << " (tex_id=" << colormap_id << ")" << std::endl;
         }
@@ -134,10 +134,10 @@ u32 KenneyTileCatalog::LoadFromDirectory(
     // Texture set: colormap atlas as albedo (slot 0). Slots 1/2 (normal/ORM)
     // remain invalid_id — renderer falls back to default normal-up/neutral ORM.
     // This gives every tile proper UV-mapped albedo instead of flat white.
-    primal::id::id_type tex_ids[3] = {
+    prism::id::id_type tex_ids[3] = {
         colormap_id,
-        primal::id::invalid_id,
-        primal::id::invalid_id,
+        prism::id::invalid_id,
+        prism::id::invalid_id,
     };
 
     u32 loaded = 0;
@@ -154,7 +154,7 @@ u32 KenneyTileCatalog::LoadFromDirectory(
         // + LODs + submeshes + MSHL sections) and registers RHIMeshAssets
         // with the content system. Returns content IDs compatible with
         // StandardRenderPipeline::RegisterMeshEntity.
-        auto imported = primal::graphics::SceneDataAdapter::ImportResources(
+        auto imported = prism::graphics::SceneDataAdapter::ImportResources(
             buffer.data(), static_cast<u32>(buffer.size()));
         if (imported.meshes.empty()) {
             std::cerr << "[KenneyTileCatalog] ImportResources returned 0 meshes: "
@@ -165,8 +165,8 @@ u32 KenneyTileCatalog::LoadFromDirectory(
 
         // One slot per file. If the file has multiple submeshes we only render
         // the first; tile-level multi-mesh support is a follow-up.
-        const primal::id::id_type geo_id = imported.meshes[0].mesh_content_id;
-        if (geo_id == primal::id::invalid_id) {
+        const prism::id::id_type geo_id = imported.meshes[0].mesh_content_id;
+        if (geo_id == prism::id::invalid_id) {
             std::cerr << "[KenneyTileCatalog] invalid mesh_content_id: " << path << std::endl;
             ++failed;
             continue;
@@ -191,7 +191,7 @@ u32 KenneyTileCatalog::LoadFromDirectory(
         slot.file_path           = path.string();
         slot.geometry_content_id = geo_id;
         slot.texture_content_id  = colormap_id;
-        slot.entity_id           = primal::id::invalid_id;  // unused — see comment above
+        slot.entity_id           = prism::id::invalid_id;  // unused — see comment above
         slot.render_slot         = slot_index;
         slots_.push_back(std::move(slot));
         ++loaded;
@@ -291,8 +291,8 @@ SideSockets RotateVariant(SideSockets base, u32 variant) {
 // dungeon, and the showcase reads as N stacked floors. To enforce vertical
 // roles (e.g. floor-below-wall-only), introduce more sentinels here and per
 // tile — see TestWFCRuinsRendering for the strict-vertical pattern.
-primal::graphics::wfc::SocketEncoding EncodeSockets(SideSockets sides) {
-    using primal::graphics::wfc::SocketEncoding;
+prism::graphics::wfc::SocketEncoding EncodeSockets(SideSockets sides) {
+    using prism::graphics::wfc::SocketEncoding;
     constexpr u8 kLayerStack = 0xAA;  // self-matching sentinel for vertical faces
     SocketEncoding enc = 0;
     enc |= static_cast<SocketEncoding>(sides.pos_x) << 0;   // PosX
@@ -307,10 +307,10 @@ primal::graphics::wfc::SocketEncoding EncodeSockets(SideSockets sides) {
 } // namespace
 
 u32 KenneyTileCatalog::BuildWFCRegistry(
-    primal::graphics::wfc::WFCTileRegistry& registry,
-    primal::graphics::wfc::TileAdjacencyTable& adjacency) const {
+    prism::graphics::wfc::WFCTileRegistry& registry,
+    prism::graphics::wfc::TileAdjacencyTable& adjacency) const {
 
-    using namespace primal::graphics::wfc;
+    using namespace prism::graphics::wfc;
     constexpr u32 kSpecCount = sizeof(kSpecs) / sizeof(kSpecs[0]);
 
     // Spec index → registered tile id. We register in spec order so they line up.
@@ -332,14 +332,14 @@ u32 KenneyTileCatalog::BuildWFCRegistry(
         tile.is_organic          = false;
         tile.is_rotationally_symmetric = spec.is_rotationally_symmetric;
         tile.variant_count       = spec.variant_count;
-        tile.bounds_extents      = primal::math::v3{0.5f, 0.5f, 0.5f};
+        tile.bounds_extents      = prism::math::v3{0.5f, 0.5f, 0.5f};
 
         // All variants of a tile point at the same render slot. The variant
         // index still rotates the WFC socket signature for adjacency purposes;
         // the renderer also rotates the entity by variant * 90° via
         // PCGAttr::RotationY (unless is_rotationally_symmetric).
         for (u32 v = 0; v < WFCTile::MaxVariants; ++v) {
-            tile.mesh_handles[v] = primal::geometry::geometry_id{slot.render_slot};
+            tile.mesh_handles[v] = prism::geometry::geometry_id{slot.render_slot};
         }
         // sockets[v] stored for future engine use, but the current engine
         // AddAutoFromSockets recomputes signatures from bounds_extents.y
@@ -414,4 +414,4 @@ u32 KenneyTileCatalog::BuildWFCRegistry(
     return registered;
 }
 
-} // namespace primal::test::kenney
+} // namespace prism::test::kenney

@@ -1,7 +1,7 @@
 #pragma once
 #include "CommonHeaders.h"
 
-namespace primal::graphics::shader_ir {
+namespace prism::graphics::shader_ir {
 
 enum class ShaderIROpcode : u8 {
     NOP          = 0x00,
@@ -48,4 +48,4 @@ struct ShaderIRInstruction {
 
 static_assert(sizeof(ShaderIRInstruction) == 12, "ShaderIRInstruction must be 12 bytes");
 
-} // namespace primal::graphics::shader_ir
+} // namespace prism::graphics::shader_ir

@@ -2,14 +2,14 @@
 
 #include "MetalCommonHeaders.h"
 
-namespace primal::graphics::metal
+namespace prism::graphics::metal
 {
     struct metal_frame_info;
     class metal_surface;
     class constant_buffer;
 }
 
-namespace primal::graphics::metal::fx
+namespace prism::graphics::metal::fx
 {
     bool initialize();
     void shutdown();
@@ -28,7 +28,7 @@ namespace primal::graphics::metal::fx
     void set_editor_draw_hook(editor_draw_hook hook);
 }
 
-namespace primal::graphics::metal::ssao
+namespace prism::graphics::metal::ssao
 {
     constexpr u32 ssao_tile_size{ 32 };
     constexpr MTL::PixelFormat ssao_texture_format{ MTL::PixelFormatRGBA16Float };
@@ -44,7 +44,7 @@ namespace primal::graphics::metal::ssao
     void ssao_blur(MTL::CommandBuffer* buffer, const metal_frame_info& metal_info);
 }
 
-namespace primal::graphics::metal::ssgi
+namespace prism::graphics::metal::ssgi
 {
     constexpr u32 ssgi_tile_size{ 32 };
     constexpr MTL::PixelFormat ssgi_texture_format{ MTL::PixelFormatRGBA16Float };
@@ -60,7 +60,7 @@ namespace primal::graphics::metal::ssgi
     void ssgi_blur(MTL::CommandBuffer* buffer, const metal_frame_info& metal_info);
 }
 
-namespace primal::graphics::metal::taa
+namespace prism::graphics::metal::taa
 {
     bool initialize();
     void shutdown();

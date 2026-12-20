@@ -20,7 +20,7 @@
 #include "common/ProcessableMesh.h"
 #include "common/ErrorReport.h"
 
-namespace primal::tools::lod {
+namespace prism::tools::lod {
 
 struct Params {
     // Target index_count for level N = ratio * index_count of level N-1.
@@ -50,4 +50,4 @@ utl::vector<ProcessableMesh> Run(const ProcessableMesh& hi,
                                  const Params& params,
                                  utl::vector<ErrorReport>& errors);
 
-}  // namespace primal::tools::lod
+}  // namespace prism::tools::lod

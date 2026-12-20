@@ -4,7 +4,7 @@
 
 #include <vector>
 
-namespace primal::tools::meshlet {
+namespace prism::tools::meshlet {
 namespace {
 
 // meshopt packs triangle bytes aligned to 4 — compute the byte length of
@@ -132,4 +132,4 @@ bool Run(const ProcessableMesh& m, const Params& params,
     return true;
 }
 
-}  // namespace primal::tools::meshlet
+}  // namespace prism::tools::meshlet

@@ -31,11 +31,11 @@ using Engine::Test::TestSuite;
 namespace {
 
 // Helper: 创建一个带最小化 transform 的 entity(与 TestScriptLifecycle 同模式)
-static primal::game_entity::entity make_test_entity() {
-    primal::transform::init_info tinfo{};
-    primal::game_entity::entity_info info{};
+static prism::game_entity::entity make_test_entity() {
+    prism::transform::init_info tinfo{};
+    prism::game_entity::entity_info info{};
     info.transform = &tinfo;
-    return primal::game_entity::create(info);
+    return prism::game_entity::create(info);
 }
 
 // ----------------------------------------------------------------------------
@@ -73,7 +73,7 @@ void test1_destroy(void* ud) {
 }
 
 TestResult test_register_external_basic_dispatch() {
-    primal::script::initialize();
+    prism::script::initialize();
 
     counters_state state{0, 0, 0, 0.0f};
 
@@ -85,44 +85,44 @@ TestResult test_register_external_basic_dispatch() {
     u64 type_id = script_register_external("test_basic", &state, &cbs);
     if (type_id == u64_invalid_id) {
         std::fprintf(stderr, "script_register_external returned invalid_id\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     // Create entity + external script
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
     u64 script_id = script_create_external(type_id, (u64)entity.get_id(), nullptr);
     if (script_id == u64_invalid_id) {
         std::fprintf(stderr, "script_create_external returned invalid_id\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     // begin_play should have fired during create
     if (state.begin_play_calls != 1) {
         std::fprintf(stderr, "begin_play_calls=%d (expected 1)\n", state.begin_play_calls);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     // update
-    primal::script::update(0.016f);
+    prism::script::update(0.016f);
     if (state.update_calls != 1 || state.last_dt != 0.016f) {
         std::fprintf(stderr, "update_calls=%d last_dt=%f (expected 1, 0.016)\n",
                      state.update_calls, state.last_dt);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     // destroy via remove_for_entity
-    primal::script::remove_for_entity(entity.get_id());
+    prism::script::remove_for_entity(entity.get_id());
     if (state.destroy_calls != 1) {
         std::fprintf(stderr, "destroy_calls=%d (expected 1)\n", state.destroy_calls);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
-    primal::script::shutdown();
+    prism::script::shutdown();
     return TestResult::Passed;
 }
 
@@ -133,32 +133,32 @@ TestResult test_register_external_basic_dispatch() {
 // user_data. Create + run frame_tick + remove. Must not crash.
 // ----------------------------------------------------------------------------
 TestResult test_null_callbacks_are_noop() {
-    primal::script::initialize();
+    prism::script::initialize();
 
     script_external_callbacks cbs{};  // all fields zero-initialized = all NULL
 
     u64 type_id = script_register_external("test_null", nullptr, &cbs);
     if (type_id == u64_invalid_id) {
         std::fprintf(stderr, "script_register_external returned invalid_id for null test\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
     u64 script_id = script_create_external(type_id, (u64)entity.get_id(), nullptr);
     if (script_id == u64_invalid_id) {
         std::fprintf(stderr, "script_create_external returned invalid_id for null test\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     // Run a frame — all callbacks are null, adapter should silently skip
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
 
     // Remove must also be safe with null destroy
-    primal::script::remove_for_entity(entity.get_id());
+    prism::script::remove_for_entity(entity.get_id());
 
-    primal::script::shutdown();
+    prism::script::shutdown();
     return TestResult::Passed;
 }
 
@@ -198,7 +198,7 @@ void test3_reflect(void* ud, property_visitor_c visitor) {
 }
 
 TestResult test_c_visitor_to_property_collector_bridge() {
-    primal::script::initialize();
+    prism::script::initialize();
 
     reflect_test_state state{0, 0, 0};
 
@@ -208,39 +208,39 @@ TestResult test_c_visitor_to_property_collector_bridge() {
     u64 type_id = script_register_external("test_reflect", &state, &cbs);
     if (type_id == u64_invalid_id) {
         std::fprintf(stderr, "script_register_external returned invalid_id for reflect test\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     // Create entity + external script
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
     u64 script_id = script_create_external(type_id, (u64)entity.get_id(), nullptr);
     if (script_id == u64_invalid_id) {
         std::fprintf(stderr, "script_create_external returned invalid_id for reflect test\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     // Build a property_collector and a C visitor that forwards into it,
     // then manually drive the reflect callback. This tests the C visitor →
     // property_collector bridging logic in isolation.
-    primal::script::property_collector collector;
+    prism::script::property_collector collector;
     property_visitor_c visitor;
     visitor.state = &collector;
     visitor.property = [](void* st, const char* name, int type, u32 offset) {
-        auto* pc = static_cast<primal::script::property_collector*>(st);
-        pc->property(name, (primal::script::property_type)type, offset);
+        auto* pc = static_cast<prism::script::property_collector*>(st);
+        pc->property(name, (prism::script::property_type)type, offset);
     };
     visitor.property_enum = [](void* st, const char* name, u32 offset,
                                 u32 count, const char** names) {
-        auto* pc = static_cast<primal::script::property_collector*>(st);
+        auto* pc = static_cast<prism::script::property_collector*>(st);
         pc->property_enum(name, offset, count, names);
     };
     visitor.property_with_accessor = [](void* st, const char* name, int type,
                                          void(*g)(void*, void*),
                                          void(*s)(void*, const void*)) {
-        auto* pc = static_cast<primal::script::property_collector*>(st);
-        pc->property_with_accessor(name, (primal::script::property_type)type, g, s);
+        auto* pc = static_cast<prism::script::property_collector*>(st);
+        pc->property_with_accessor(name, (prism::script::property_type)type, g, s);
     };
 
     // Drive the C reflect callback with our visitor
@@ -249,7 +249,7 @@ TestResult test_c_visitor_to_property_collector_bridge() {
     // Verify the reflect callback was invoked
     if (state.reflect_calls != 1) {
         std::fprintf(stderr, "reflect_calls=%d (expected 1)\n", state.reflect_calls);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
@@ -257,34 +257,34 @@ TestResult test_c_visitor_to_property_collector_bridge() {
     const auto& descs = collector.descriptors();
     if (descs.size() != 2) {
         std::fprintf(stderr, "descriptors.size()=%zu (expected 2)\n", descs.size());
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     // Check first descriptor: "speed" float32 at offset 0
     if (std::string(descs[0].name) != "speed" ||
-        descs[0].type != primal::script::property_type::float32 ||
+        descs[0].type != prism::script::property_type::float32 ||
         descs[0].offset != 0) {
         std::fprintf(stderr, "descs[0] mismatch: name=%s type=%d offset=%u\n",
                      descs[0].name, (int)descs[0].type, descs[0].offset);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     // Check second descriptor: "mode" enum at offset 4 with 3 names
     if (std::string(descs[1].name) != "mode" ||
-        descs[1].type != primal::script::property_type::enum_ ||
+        descs[1].type != prism::script::property_type::enum_ ||
         descs[1].offset != 4 ||
         descs[1].enum_count != 3) {
         std::fprintf(stderr, "descs[1] mismatch: name=%s type=%d offset=%u enum_count=%u\n",
                      descs[1].name, (int)descs[1].type, descs[1].offset, descs[1].enum_count);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     // Clean up
-    primal::script::remove_for_entity(entity.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(entity.get_id());
+    prism::script::shutdown();
     return TestResult::Passed;
 }
 
@@ -295,7 +295,7 @@ TestResult test_c_visitor_to_property_collector_bridge() {
 // Verify all three invalid-arg combinations are rejected.
 // ----------------------------------------------------------------------------
 TestResult test_register_external_rejects_invalid_args() {
-    primal::script::initialize();
+    prism::script::initialize();
 
     counters_state state{0, 0, 0, 0.0f};
 
@@ -309,7 +309,7 @@ TestResult test_register_external_rejects_invalid_args() {
     if (id1 != u64_invalid_id) {
         std::fprintf(stderr, "null type_name should return invalid_id, got %llu\n",
                      (unsigned long long)id1);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
@@ -318,7 +318,7 @@ TestResult test_register_external_rejects_invalid_args() {
     if (id2 != u64_invalid_id) {
         std::fprintf(stderr, "empty type_name should return invalid_id, got %llu\n",
                      (unsigned long long)id2);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
@@ -327,11 +327,11 @@ TestResult test_register_external_rejects_invalid_args() {
     if (id3 != u64_invalid_id) {
         std::fprintf(stderr, "null callbacks should return invalid_id, got %llu\n",
                      (unsigned long long)id3);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
-    primal::script::shutdown();
+    prism::script::shutdown();
     return TestResult::Passed;
 }
 

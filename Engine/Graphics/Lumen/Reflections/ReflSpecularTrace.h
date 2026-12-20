@@ -7,15 +7,15 @@
 #include "Graphics/Lumen/GICacheView.h"
 #include "Graphics/RenderPipeline/PipelineQualityConfig.h"   // ReflProbeEnabled
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
     class RHIDeviceBase;
 }
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
     class RenderGraph;
 }
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 // ============================================================================
 // ReflSpecularTracePass — [REFL] 屏幕外 specular 兜底（SC 正确性 ×
@@ -106,4 +106,4 @@ private:
     bool dummy_transitioned_{false};
 };
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

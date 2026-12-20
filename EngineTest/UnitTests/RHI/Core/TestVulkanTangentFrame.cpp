@@ -12,7 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-using namespace primal; using namespace primal::graphics; using namespace primal::graphics::rhi;
+using namespace prism; using namespace prism::graphics; using namespace prism::graphics::rhi;
 namespace {
 void require(bool v,const char* s){if(!v)throw std::runtime_error(s);}
 struct V {float x,y,z;};

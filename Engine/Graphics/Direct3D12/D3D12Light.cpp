@@ -4,7 +4,7 @@
 #include "EngineAPI/GameEntity.h"
 #include "Components/Transform.h"
 
-namespace primal::graphics::d3d12::light
+namespace prism::graphics::d3d12::light
 {
 	namespace 
 	{

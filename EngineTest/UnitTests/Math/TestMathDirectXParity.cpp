@@ -54,11 +54,11 @@
 #include <sstream>
 #include <vector>
 
-using namespace primal::math;
+using namespace prism::math;
 using Engine::Test::TestCase;
 using Engine::Test::TestResult;
 using Engine::Test::TestSuite;
-namespace rhi_math = primal::graphics::rhi::math;
+namespace rhi_math = prism::graphics::rhi::math;
 
 // ==== TOLERANCES (frozen before first run; do not tune after results) ====
 constexpr int   kTolTrigUlp = 8;          // 't'
@@ -499,9 +499,9 @@ inline std::vector<Sample> make() {
     b.angle = 0.f; b.fov = 1.04719755f; b.aspect = 1.7777777f; b.znear = 0.1f; b.zfar = 100.f;
     b.l = -1.5f; b.r = 2.5f; b.bot = -0.75f; b.top = 1.25f;
     out.push_back(b);                                           // 角 0、零向量
-    Sample b2 = b; b2.angle = primal::math::half_pi; out.push_back(b2);   // 90°
-    Sample b3 = b; b3.angle = primal::math::pi; out.push_back(b3);        // 180°
-    Sample b4 = b; b4.angle = -primal::math::half_pi; b4.axis = v3{ 0.6f, 0.8f, 0.f }; out.push_back(b4);
+    Sample b2 = b; b2.angle = prism::math::half_pi; out.push_back(b2);   // 90°
+    Sample b3 = b; b3.angle = prism::math::pi; out.push_back(b3);        // 180°
+    Sample b4 = b; b4.angle = -prism::math::half_pi; b4.axis = v3{ 0.6f, 0.8f, 0.f }; out.push_back(b4);
     Sample b5 = b; b5.fov = 0.05f; b5.znear = 0.01f; b5.zfar = 1000.f; out.push_back(b5); // far/near=1e5
     Sample b6 = b; b6.l = -2.f; b6.r = 2.f; b6.bot = -1.f; b6.top = 1.f; out.push_back(b6); // 对称正交（±0）
     return out;
@@ -580,7 +580,7 @@ TestResult TestNegativeControls() {
     // 2) RH 透视 vs LH 透视：LH 结果对 ref RH 必须不一致
     {
         cmp::Report rep;
-        const m4x4 lh = primal::math::createPerspectiveFovLH(1.05f, 1.5f, 0.1f, 100.f);
+        const m4x4 lh = prism::math::createPerspectiveFovLH(1.05f, 1.5f, 0.1f, 100.f);
         TEST_ASSERT(!cmp::mat_ok(lh, ref::CreatePerspectiveMatrix(1.05f, 1.5f, 0.1f, 100.f), cmp::kPersp, rep, "negctl-rh-lh"),
                     "comparator must flag RH-vs-LH perspective swap");
     }
@@ -694,14 +694,14 @@ TestResult TestProjectionAndView() {
         TEST_ASSERT(elem(p, 2, 3) == -1.f, "RH persp col2.w == -1");
 
         // LH 家族（Math.h）
-        const m4x4 plh = primal::math::createPerspectiveFovLH(s.fov, s.aspect, s.znear, s.zfar);
+        const m4x4 plh = prism::math::createPerspectiveFovLH(s.fov, s.aspect, s.znear, s.zfar);
         TEST_ASSERT(cmp::mat_ok(plh, ref::createPerspectiveFovLH(s.fov, s.aspect, s.znear, s.zfar), cmp::kPersp, rep, "persp_lh"), rep.first.c_str());
         TEST_ASSERT(cmp::bits(elem(plh, 2, 3)) == cmp::bits(1.0f), "LH persp col2.w == +1");
         const v4 ln = plh * v4{ 0.f, 0.f, s.znear, 1.f };
         const v4 lf = plh * v4{ 0.f, 0.f, s.zfar, 1.f };
         TEST_ASSERT(std::fabs(ln.z / ln.w) <= kTolDepthNdc, "LH persp near -> 0");
         TEST_ASSERT(std::fabs(lf.z / lf.w - 1.f) <= kTolDepthNdc, "LH persp far -> 1");
-        TEST_ASSERT(cmp::mat_ok(primal::math::createOrthographicLH(s.r - s.l, s.top - s.bot, s.znear, s.zfar),
+        TEST_ASSERT(cmp::mat_ok(prism::math::createOrthographicLH(s.r - s.l, s.top - s.bot, s.znear, s.zfar),
                                 ref::createOrthographicLH(s.r - s.l, s.top - s.bot, s.znear, s.zfar), cmp::kOrthoLH, rep, "ortho_lh"), rep.first.c_str());
 
         // LookAt（RH）：基向量块 + w 行对 ref；平移列按 -dot(axis_i, eye) 语义
@@ -717,7 +717,7 @@ TestResult TestProjectionAndView() {
         const v3 dir = rhi_math::Normalize(v3{ s.target.x - s.eye.x, s.target.y - s.eye.y, s.target.z - s.eye.z });
         const v3 dirs[2] = { dir, v3{ 0.f, 1.f, 0.f } };
         for (int k = 0; k < 2; ++k) {
-            const m4x4 lt = primal::math::createLookToLH(s.eye, dirs[k], up);
+            const m4x4 lt = prism::math::createLookToLH(s.eye, dirs[k], up);
             const ref::m4x4r rlt = ref::createLookToLH(conv::r3(s.eye), conv::r3(dirs[k]), ref::v3r{ 0.f, 1.f, 0.f });
             const char* tag = k == 0 ? "lookto_basis" : "lookto_degenerate_basis";
 #if defined(PRIMAL_MATH_BACKEND_SIMD)

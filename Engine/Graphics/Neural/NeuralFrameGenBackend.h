@@ -18,7 +18,7 @@
 
 #include "Graphics/Neural/NeuralWeights.h"   // f32/u32 基础类型（同 NeuralMLXBackend）
 
-namespace primal::graphics::neural {
+namespace prism::graphics::neural {
 
 class NeuralFrameGenBackend {
 public:
@@ -40,7 +40,7 @@ public:
     static std::string FindWeights();
 
 private:
-    primal::neural::ShimLibrary library_;
+    prism::neural::ShimLibrary library_;
     void* model_ = nullptr;
     std::string weights_path_;
 
@@ -54,4 +54,4 @@ private:
     FnInterpolate fn_interpolate_ = nullptr;
 };
 
-}  // namespace primal::graphics::neural
+}  // namespace prism::graphics::neural

@@ -2,7 +2,7 @@
 #include "D3D12Core.h"
 #include "D3D12LightCulling.h"
 
-namespace primal::graphics::d3d12
+namespace prism::graphics::d3d12
 {
 	namespace
 	{

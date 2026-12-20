@@ -5,7 +5,7 @@
 #include "JobSystem/JobSystem.h"
 #include "Utilities/Vector.h"
 
-namespace primal::particles {
+namespace prism::particles {
 
 namespace {
 particle_cpu_processor* g_cpu_processor{ nullptr };
@@ -91,13 +91,13 @@ void particle_cpu_processor::process_spawn_queue() {
     particle_pool& pool = get_frame_pool(get_frame_index());
 
     // Check if JobSystem is available
-    if (primal::jobsystem::JobSystem::Get() && primal::jobsystem::JobSystem::IsRunning()) {
+    if (prism::jobsystem::JobSystem::Get() && prism::jobsystem::JobSystem::IsRunning()) {
         // Use JobSystem for parallel spawn processing
         // We process in batches to minimize contention on the pool allocator
         constexpr u32 batch_size = 64;
         const u32 num_batches = (total_count + batch_size - 1) / batch_size;
 
-        auto job_handle = primal::jobsystem::JobSystem::ParallelFor(
+        auto job_handle = prism::jobsystem::JobSystem::ParallelFor(
             num_batches,
             [&pool, &requests, batch_size, total_count](u32 batch_index) {
                 const u32 start = batch_index * batch_size;
@@ -129,7 +129,7 @@ void particle_cpu_processor::process_spawn_queue() {
                     p.scale_rotation.w = 0.0f;
                 }
             },
-            primal::jobsystem::JobPriority::Normal
+            prism::jobsystem::JobPriority::Normal
         );
 
         // Wait for all spawn jobs to complete
@@ -219,6 +219,6 @@ void sync_frame(u32 frame_index) {
     }
 }
 
-} // namespace primal::particles
+} // namespace prism::particles
 
 #endif // !DISABLE_PARTICLE_SYSTEM

@@ -12,9 +12,9 @@
 #include <iostream>
 #include <string>
 
-using namespace primal;
-namespace gprt = primal::gameplay::runtime;
-namespace gpsm = primal::script;
+using namespace prism;
+namespace gprt = prism::gameplay::runtime;
+namespace gpsm = prism::script;
 
 namespace {
 

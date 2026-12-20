@@ -7,7 +7,7 @@
 #include <iostream>
 #include <cstring>
 
-namespace primal::particles::gpu {
+namespace prism::particles::gpu {
 
 // Embedded Metal compute shader source for particle update
 static const char* gpu_particle_compute_source = R"(
@@ -703,6 +703,6 @@ bool is_initialized() {
 
 } // namespace system
 
-} // namespace primal::particles::gpu
+} // namespace prism::particles::gpu
 
 #endif // !DISABLE_PARTICLE_SYSTEM

@@ -11,18 +11,18 @@
 #include <cstdio>
 #include <string>
 
-namespace sim = primal::simulation;
-using World = primal::tests::dawn_sponza::DawnPlayWorld;
-using primal::math::v3;
-using primal::utl::vector;
-using primal::graphics::ray_geometry::MeshBLAS;
+namespace sim = prism::simulation;
+using World = prism::tests::dawn_sponza::DawnPlayWorld;
+using prism::math::v3;
+using prism::utl::vector;
+using prism::graphics::ray_geometry::MeshBLAS;
 constexpr float frame = 1.f / 60;
 // Jolt allows a small penetration slop and CharacterVirtual uses skin padding.
 constexpr float margin = .03f;
 
 static void Add(World& world, const vector<v3>& points, const vector<u32>& indices,
                 std::string_view diffusePath = {}) {
-    primal::graphics::utl::BVH bvh;
+    prism::graphics::utl::BVH bvh;
     auto mesh = std::make_shared<MeshBLAS>();
     bvh.Build(points, indices);
     bvh.Export(mesh->nodes, mesh->triangles);
@@ -59,7 +59,7 @@ static void Controls() {
     assert(std::abs(std::hypot(s.feet.x, s.feet.z) - 2.4f) < .01f);
     assert(std::abs(s.feet.x - s.feet.z) < .001f);
     assert(world.Start(11));
-    assert(world.Update(0, {.yawDelta = -primal::math::half_pi}));
+    assert(world.Update(0, {.yawDelta = -prism::math::half_pi}));
     Run(world, 60, {.forward = 1});
     assert(std::abs(s.feet.x) < .01f && std::abs(s.feet.z - 2.4f) < .01f);
     assert(world.Update(frame, {.jump = true}));
@@ -155,14 +155,14 @@ static void ObstaclesAndOrbs() {
 // the original vertex elements for meshes attached to the soft-body solver.
 static void Sponza() {
     World world;
-    std::vector<primal::tests::dawn_sponza::DawnPlayCloth> drapes;
+    std::vector<prism::tests::dawn_sponza::DawnPlayCloth> drapes;
     u32 counts[5];
     while (std::fread(counts, sizeof(u32), 5, stdin) == 5) {
         assert(counts[2] == 2 || counts[2] == 4);
         std::string diffusePath(counts[4], ' ');
         assert(std::fread(diffusePath.data(), 1, counts[4], stdin) == counts[4]);
         if (counts[3]) {
-            primal::graphics::rhi::RHIMeshAsset m{};
+            prism::graphics::rhi::RHIMeshAsset m{};
             m.num_vertices = counts[0];
             m.num_indices = counts[1];
             m.index_size = counts[2];
@@ -200,7 +200,7 @@ static void Sponza() {
 
     assert(drapes.size() == 18 && world.Start(7));
     for (auto& cloth : drapes) assert(cloth.Start());
-    assert(world.Update(frame, {.yawDelta = -primal::math::half_pi, .throwOrb = true}));
+    assert(world.Update(frame, {.yawDelta = -prism::math::half_pi, .throwOrb = true}));
     bool orbContact = false;
     for (int i = 0; i < 20; ++i) {
         assert(world.Update(frame, {}));

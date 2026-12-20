@@ -18,8 +18,8 @@
 #include "Components/Entity.h"
 #include "Components/Transform.h"
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
 
 class MockRHISwapChain : public RHISwapChain {
 public:
@@ -44,7 +44,7 @@ public:
     bool presentCalled = false;
 };
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 
 // Mock CommandBuffer
 class MockCommandBuffer : public RHICommandBuffer {
@@ -249,7 +249,7 @@ TestResult TestRenderSystemInit() {
     
     RenderSystemInitInfo initInfo;
     initInfo.device = &mockDevice;
-    initInfo.window = (primal::platform::window_handle)1; // Mock window
+    initInfo.window = (prism::platform::window_handle)1; // Mock window
     initInfo.width = 800;
     initInfo.height = 600;
 
@@ -266,7 +266,7 @@ TestResult TestRenderSystemRender() {
     
     RenderSystemInitInfo initInfo;
     initInfo.device = &mockDevice;
-    initInfo.window = (primal::platform::window_handle)1;
+    initInfo.window = (prism::platform::window_handle)1;
     initInfo.width = 800;
     initInfo.height = 600;
 
@@ -281,7 +281,7 @@ TestResult TestRenderSystemRender() {
     // Create a mesh
     RenderMesh mesh;
     float vertices[] = { 0.0f, 0.5f, 0.0f, 0.5f, -0.5f, 0.0f, -0.5f, -0.5f, 0.0f };
-    primal::id::id_type meshEntityId = (primal::id::id_type)100;
+    prism::id::id_type meshEntityId = (prism::id::id_type)100;
     if (!mesh.Create(&mockDevice, meshEntityId, vertices, 3, sizeof(float) * 3)) {
         return TestResult::Failed;
     }
@@ -298,7 +298,7 @@ TestResult TestRenderSystemRender() {
     std::cout << "TestRenderSystem: Material Initialized" << std::endl;
     
     // Register Material
-    primal::id::id_type materialId = (primal::id::id_type)300;
+    prism::id::id_type materialId = (prism::id::id_type)300;
     // stale-test port: RegisterMaterialInstance now owns via shared_ptr
     system.RegisterMaterialInstance(materialId, std::make_shared<MaterialInstance>(&material));
     
@@ -306,11 +306,11 @@ TestResult TestRenderSystemRender() {
     // stale-test port: create a real ECS entity (identity transform) instead
     // of a fabricated id — QueryDirtyTransforms indexes the transform
     // component registry with the proxy's entity id and asserts validity.
-    primal::transform::init_info tfInfo{};
+    prism::transform::init_info tfInfo{};
     tfInfo.rotation[3] = 1.0f;  // identity quaternion {x,y,z,w}
-    primal::game_entity::entity_info entInfo{};
+    prism::game_entity::entity_info entInfo{};
     entInfo.transform = &tfInfo;
-    primal::game_entity::entity renderEntity = primal::game_entity::create(entInfo);
+    prism::game_entity::entity renderEntity = prism::game_entity::create(entInfo);
     if (!renderEntity.is_valid()) {
         return TestResult::Failed;
     }
@@ -322,7 +322,7 @@ TestResult TestRenderSystemRender() {
     // This should not crash and should internally cull and iterate
     system.Render(scene, view);
     std::cout << "TestRenderSystem: Render Completed" << std::endl;
-    primal::game_entity::remove(renderEntity.get_id());
+    prism::game_entity::remove(renderEntity.get_id());
     
     // Verify command buffer calls
     if (mockDevice.mockCmdBuffer) {

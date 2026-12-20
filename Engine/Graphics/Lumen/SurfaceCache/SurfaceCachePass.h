@@ -19,20 +19,20 @@
 #include "../LumenTypes.h"
 #include "../GICacheView.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
     class RHIDeviceBase;
     class RHICommandBuffer;
 }
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
     class RenderGraph;
 }
 
-namespace primal::graphics {
+namespace prism::graphics {
 class RenderSceneSnapshot;
 }
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 // ============================================================================
 // SurfaceCachePass — orchestrates all surface cache sub-passes
@@ -690,4 +690,4 @@ private:
     std::vector<SurfaceCacheCard> card_fill_audit_cards_;
 };
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

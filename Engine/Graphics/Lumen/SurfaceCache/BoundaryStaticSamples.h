@@ -2,7 +2,7 @@
 #include "SurfaceStaticPages.h"
 #include "Engine/Graphics/RHI/Core/CardBoundarySidecar.h"
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 // CPU attachment only. Records must match an already attached primary page
 // triple. Instance transforms and lighting are deliberately left to consumers.
 class BoundaryStaticSamples {
@@ -36,4 +36,4 @@ private:
     std::vector<Mesh> meshes_;
     std::vector<u32> slots_;
 };
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

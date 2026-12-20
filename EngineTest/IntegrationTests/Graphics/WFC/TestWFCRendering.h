@@ -23,7 +23,7 @@
 #include "Engine/Graphics/WFC/WFCConfig.h"
 #include <memory>
 
-class WFCRenderingTestCase : public primal::test::RenderTestCase {
+class WFCRenderingTestCase : public prism::test::RenderTestCase {
 public:
     WFCRenderingTestCase();  // Phase B.2: constructs budget_ (no default ctor).
     bool Initialize() override;
@@ -60,7 +60,7 @@ private:
     void DestroyAllSpawnedEntities();
     // CellSizeForCurrentMode / GridSizeForCurrentMode: per-mode constants.
     f32  CellSizeForCurrentMode() const;
-    primal::graphics::wfc::WFCGridCoord GridSizeForCurrentMode() const;
+    prism::graphics::wfc::WFCGridCoord GridSizeForCurrentMode() const;
     // Per-frame streaming step. Returns the DrainStream result.
     void PumpSolverFrame();
 
@@ -68,33 +68,33 @@ private:
     void CycleMode();
     void SnapCameraForCurrentMode();
 
-    std::unique_ptr<primal::graphics::rhi::RHIDeviceBase> device;
-    primal::platform::window window;
-    primal::graphics::RenderSystem renderSystem;
-    primal::graphics::StandardRenderPipeline* pipeline = nullptr;
-    primal::graphics::RenderScene* scene = nullptr;
-    primal::graphics::RenderView* view = nullptr;
+    std::unique_ptr<prism::graphics::rhi::RHIDeviceBase> device;
+    prism::platform::window window;
+    prism::graphics::RenderSystem renderSystem;
+    prism::graphics::StandardRenderPipeline* pipeline = nullptr;
+    prism::graphics::RenderScene* scene = nullptr;
+    prism::graphics::RenderView* view = nullptr;
 
     // Phase B.1: catalog owned by test case (rebuilt only on Initialize).
-    std::unique_ptr<primal::graphics::wfc::WFCTileRegistry> registry_;
-    std::unique_ptr<primal::graphics::wfc::TileAdjacencyTable> adjacency_;
+    std::unique_ptr<prism::graphics::wfc::WFCTileRegistry> registry_;
+    std::unique_ptr<prism::graphics::wfc::TileAdjacencyTable> adjacency_;
 
     // Phase B.2: streaming solver state. Recreated on ReseedSolver.
-    std::unique_ptr<primal::graphics::wfc::WaveGrid>      grid_;
-    std::unique_ptr<primal::graphics::wfc::WFCStepBuffer> buf_;
-    std::unique_ptr<primal::graphics::wfc::WFCSolver>     solver_;
-    primal::graphics::wfc::WFCSolveBudget                 budget_;
+    std::unique_ptr<prism::graphics::wfc::WaveGrid>      grid_;
+    std::unique_ptr<prism::graphics::wfc::WFCStepBuffer> buf_;
+    std::unique_ptr<prism::graphics::wfc::WFCSolver>     solver_;
+    prism::graphics::wfc::WFCSolveBudget                 budget_;
 
     // Phase B.2: solver run state. StepResult is a nested enum on WFCSolver.
-    primal::graphics::wfc::WFCSolver::StepResult solver_state_{
-        primal::graphics::wfc::WFCSolver::StepResult::InProgress};
+    prism::graphics::wfc::WFCSolver::StepResult solver_state_{
+        prism::graphics::wfc::WFCSolver::StepResult::InProgress};
     bool solver_done_{false};
     u32  total_collapses_{0};
     u32  total_restarts_{0};
     u32  rng_seed_{7};  // Phase B.1 used fixed seed 7; B.2 increments on each re-seed
 
     // Camera state.
-    primal::math::v3 camera_pos_{8.0f, 8.0f, 8.0f};
+    prism::math::v3 camera_pos_{8.0f, 8.0f, 8.0f};
     float camera_yaw_{0.0f};
     float camera_pitch_{-0.4f};
 
@@ -104,7 +104,7 @@ private:
     static constexpr u64 kHeadlessFrameCap = 60;
 
     // Phase B.2: cumulative spawned entities. Cleared on Restart / re-seed.
-    std::vector<primal::id::id_type> wfc_entity_ids;
+    std::vector<prism::id::id_type> wfc_entity_ids;
     std::vector<u32>                 wfc_mesh_slots;
 
     // Slot indices for the 5 catalog tile types (Phase B.1).
@@ -115,7 +115,7 @@ private:
     u32 slot_pillar{0};
 };
 
-class Engine_Test : public primal::test::RenderTestRunner {
+class Engine_Test : public prism::test::RenderTestRunner {
 public:
     Engine_Test();
 };

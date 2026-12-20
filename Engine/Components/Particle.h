@@ -3,15 +3,15 @@
 #include "ComponentsCommon.h"
 #include "Particles/ParticleTypes.h"
 
-namespace primal::game_entity { class entity; }
+namespace prism::game_entity { class entity; }
 
-namespace primal::particle {
+namespace prism::particle {
     DEFINE_TYPED_ID(particle_id);
 }
 
 #ifndef DISABLE_PARTICLE_SYSTEM
 
-namespace primal::particle {
+namespace prism::particle {
 
 // particle_id is an alias of id_type (u32), so std::hash<particle_id> would
 // respecialize std::hash<unsigned int>, which libc++ (C++20) rejects after
@@ -79,11 +79,11 @@ void set_spawn_rate(component& c, f32 rate);
 
 u32 get_active_particle_count(const component& c);
 
-} // namespace primal::particle
+} // namespace prism::particle
 
 #else // DISABLE_PARTICLE_SYSTEM
 
-namespace primal::particle {
+namespace prism::particle {
 
 struct init_info {};
 struct component_cache {};
@@ -99,6 +99,6 @@ inline component create(init_info, const game_entity::entity&) { return componen
 inline void remove(component) {}
 inline void update(const component_cache*, u32) {}
 
-} // namespace primal::particle
+} // namespace prism::particle
 
 #endif // !DISABLE_PARTICLE_SYSTEM

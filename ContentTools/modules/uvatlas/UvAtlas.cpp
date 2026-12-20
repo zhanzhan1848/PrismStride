@@ -5,7 +5,7 @@
 #include <cmath>
 #include <vector>
 
-namespace primal::tools::uvatlas {
+namespace prism::tools::uvatlas {
 namespace {
 
 // ---- IR ↔ xatlas bridge --------------------------------------------------
@@ -261,4 +261,4 @@ bool Run(ProcessableMesh& io, const Params& params,
     return true;
 }
 
-}  // namespace primal::tools::uvatlas
+}  // namespace prism::tools::uvatlas

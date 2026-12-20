@@ -5,7 +5,7 @@
 #include <functional>
 #include <utility>
 
-namespace primal::neural {
+namespace prism::neural {
 namespace {
 
 bool ValidPort(const Port& port, u32 width) {
@@ -114,4 +114,4 @@ void Session::Close() {
     std::vector<f32>{}.swap(staged_);
 }
 
-} // namespace primal::neural
+} // namespace prism::neural

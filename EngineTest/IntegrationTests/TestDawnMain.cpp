@@ -57,7 +57,7 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char* argv[]) {
         if (tierCode == 1) setenv("PRIMAL_DAWN_GI_TIER", "high", 1);
         else if (tierCode == 2) setenv("PRIMAL_DAWN_GI_TIER", "constrained", 1);
         else setenv("PRIMAL_DAWN_GI_TIER", "balanced", 1);
-        static primal::tests::dawn_web_gi::DawnWebWorldGISuite suite;
+        static prism::tests::dawn_web_gi::DawnWebWorldGISuite suite;
         if (!suite.Initialize()) {
             std::cerr << "Failed to initialize Mode 12 (WebGPU World GI Suite)" << std::endl;
             return 1;

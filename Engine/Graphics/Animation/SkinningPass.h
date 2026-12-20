@@ -26,12 +26,12 @@
 // WaitForCompletion 后返回（离线/编辑器预览/单测路径）。渲染图内的异步录制
 // 接入留给后续阶段（届时以 frame cmd buffer 替换内部创建）。
 
-namespace primal::graphics::rhi
+namespace prism::graphics::rhi
 {
 	class RHIDeviceBase;
 }
 
-namespace primal::graphics::animation
+namespace prism::graphics::animation
 {
 	// 蒙皮 dispatch 输入（全部缓冲由调用方创建/持有；本 pass 只创建/缓存
 	// 管线与计数控件，见 shutdown_skinning_pass）。
@@ -65,4 +65,4 @@ namespace primal::graphics::animation
 	// 释放该设备缓存的 skinning 管线/布局/计数缓冲。device Shutdown 前调用；
 	// 同一设备随后再 dispatch_skinning 会自动重建缓存。
 	void shutdown_skinning_pass(rhi::RHIDeviceBase* device);
-} // namespace primal::graphics::animation
+} // namespace prism::graphics::animation

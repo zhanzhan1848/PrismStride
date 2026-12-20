@@ -12,8 +12,8 @@
 
 #include <vector>
 
-using namespace primal;
-namespace rhi = primal::graphics::rhi;
+using namespace prism;
+namespace rhi = prism::graphics::rhi;
 
 namespace {
 struct ImageSubmission {

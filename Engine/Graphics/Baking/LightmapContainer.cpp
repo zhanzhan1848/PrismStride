@@ -6,7 +6,7 @@
 #include <cstdio>
 #include <cstring>
 
-namespace primal::graphics::baking {
+namespace prism::graphics::baking {
 
 namespace {
 
@@ -108,4 +108,4 @@ bool LoadLightmapContainer(const std::string& path, LightmapContainer& out) {
     return ok;
 }
 
-} // namespace primal::graphics::baking
+} // namespace prism::graphics::baking

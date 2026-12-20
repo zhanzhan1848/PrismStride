@@ -7,7 +7,7 @@
 #include <fstream>
 #include <cstring>
 #include <limits>
-namespace primal::graphics {
+namespace prism::graphics {
 using namespace rhi;
 bool InstanceNormalCache::Initialize(RHIDeviceBase* d,const DescriptorSetLayoutBinding* bindings,u32 count) try {
     if(!d || d->GetPlatform()!=RHIPlatform::Vulkan)return false;

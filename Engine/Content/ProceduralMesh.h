@@ -5,7 +5,7 @@
 #include <cmath>
 #include <cstring>
 
-namespace primal::content {
+namespace prism::content {
 
 // Elements: ColorTSign(4) + Normal u16[2](4) + Tangent u16[2](4) + UV f32[2](8) = 20B,
 // matching engine `static_normal_texture` format consumed directly by Metal vertex
@@ -1686,4 +1686,4 @@ inline id::id_type create_teapot_mesh(f32 size = 1.0f, u32 tessellation = 16) {
     return RegisterProceduralMesh(asset);
 }
 
-} // namespace primal::content
+} // namespace prism::content

@@ -13,9 +13,9 @@
 #include <iostream>
 #include <stdexcept>
 #include <vector>
-using namespace primal;
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
+using namespace prism;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
 namespace {
 void check(bool value,const char* msg){if(!value)throw std::runtime_error(msg);}
 constexpr u32 W=13,H=11,D=8,GW=2,GH=2;

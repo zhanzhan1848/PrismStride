@@ -4,7 +4,7 @@
 #include "../../Utilities/Vector.h"
 #include "../../Components/Transform.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 class RenderScene;
 
@@ -64,4 +64,4 @@ private:
     bool initialized_{ false };
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

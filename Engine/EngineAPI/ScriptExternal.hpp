@@ -15,7 +15,7 @@
 
 #include "Components/ScriptExternal.h"
 
-namespace primal::script {
+namespace prism::script {
 
 // Convenience: register an external script type from C++.
 // Returns type_id or (u64)-1 on failure.
@@ -35,4 +35,4 @@ inline u64 create_external(u64 type_id, u64 entity_id, void* instance_user_data 
     return script_create_external(type_id, entity_id, instance_user_data);
 }
 
-} // namespace primal::script
+} // namespace prism::script

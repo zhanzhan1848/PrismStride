@@ -4,7 +4,7 @@
 #include "Graphics/RenderView.h"
 #include "EngineAPI/Camera.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 // Build a RenderView from a camera_id and viewport. Pulls view/projection
 // matrices from the engine camera registry via the public camera class.
@@ -12,4 +12,4 @@ namespace primal::graphics {
 // matrices default to identity.
 RenderView BuildRenderViewFromCameraId(camera_id id, const rhi::ViewportDesc& viewport);
 
-} // namespace primal::graphics
+} // namespace prism::graphics

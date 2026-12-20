@@ -3,7 +3,7 @@
 #include "Graphics/PCG/PCGNode.h"
 #include <cstring>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 // Filters a point set by signed distance field values. Keeps points whose SDF
 // distance falls within [min_dist, max_dist].
@@ -98,4 +98,4 @@ inline const PCGPinDescriptor SDFConstraintNode::kPins[] = {
     {"points", 0, PCGDataType::PointSet, false},
 };
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

@@ -5,8 +5,8 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
-using namespace primal;
-using namespace primal::graphics::rhi;
+using namespace prism;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 namespace {
 using test_storage::check;

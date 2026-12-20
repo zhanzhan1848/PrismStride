@@ -22,7 +22,7 @@
 #include <iostream>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 using namespace rhi;
 using namespace rhi::math;
@@ -2475,4 +2475,4 @@ GIGatherOutputs GIGatherModule::AddPasses(rendergraph::RenderGraph& graph, const
     return outputs;
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

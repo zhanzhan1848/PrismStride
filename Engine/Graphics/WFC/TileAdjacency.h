@@ -8,7 +8,7 @@
 #include <functional>
 #include <unordered_set>
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 class WFCTileRegistry;  // forward decl — full definition in WFCTileRegistry.h
 
@@ -101,4 +101,4 @@ private:
     std::unordered_set<u64> compatibility_set_;
 };
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

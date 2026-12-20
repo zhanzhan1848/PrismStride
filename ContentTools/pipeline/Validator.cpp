@@ -3,7 +3,7 @@
 
 #include <cmath>
 
-namespace primal::tools::pipeline {
+namespace prism::tools::pipeline {
 namespace {
 
 bool is_zero_bounds(const mesh::meshlet& m) {
@@ -106,4 +106,4 @@ bool ValidateSceneBlob(const scene_data& data,
     return true;
 }
 
-}  // namespace primal::tools::pipeline
+}  // namespace prism::tools::pipeline

@@ -17,7 +17,7 @@
 #include "Components/AnimationPlayer.h"
 #include "Components/SoftBody.h"
 
-namespace primal {
+namespace prism {
 
 // component_init_info<T> specializations: map tag types to init_info types
 template<> struct component_init_info<component::Transform>     { using type = transform::init_info; };
@@ -39,29 +39,29 @@ namespace game_entity {
 template<typename T>
 [[nodiscard]] auto entity::Get() const {
     if constexpr (std::is_same_v<T, component::Transform>) {
-        return primal::transform::component{ primal::transform::transform_id{_id} };
+        return prism::transform::component{ prism::transform::transform_id{_id} };
     } else if constexpr (std::is_same_v<T, component::Script>) {
-        return primal::script::get_component_for_entity(_id);
+        return prism::script::get_component_for_entity(_id);
     } else if constexpr (std::is_same_v<T, component::Mesh>) {
-        return primal::mesh::component{ primal::mesh::mesh_id{_id} };
+        return prism::mesh::component{ prism::mesh::mesh_id{_id} };
     } else if constexpr (std::is_same_v<T, component::Particle>) {
-        return primal::particle::get_component_for_entity(_id);
+        return prism::particle::get_component_for_entity(_id);
     } else if constexpr (std::is_same_v<T, component::Geometry>) {
-        return primal::geometry::component::get(_id);
+        return prism::geometry::component::get(_id);
     } else if constexpr (std::is_same_v<T, component::Material>) {
-        return primal::material::component{ primal::material::material_component_id{_id} };
+        return prism::material::component{ prism::material::material_component_id{_id} };
     } else if constexpr (std::is_same_v<T, component::Light>) {
-        return primal::light::component{ primal::light::light_component_id{_id} };
+        return prism::light::component{ prism::light::light_component_id{_id} };
     } else if constexpr (std::is_same_v<T, component::Camera>) {
-        return primal::camera::component{ primal::camera::camera_component_id{_id} };
+        return prism::camera::component{ prism::camera::camera_component_id{_id} };
     } else if constexpr (std::is_same_v<T, component::Collider>) {
-        return primal::collider::component{ primal::collider::collider_component_id{_id} };
+        return prism::collider::component{ prism::collider::collider_component_id{_id} };
     } else if constexpr (std::is_same_v<T, component::RigidBody>) {
-        return primal::rigidbody::component{ primal::rigidbody::rigidbody_component_id{_id} };
+        return prism::rigidbody::component{ prism::rigidbody::rigidbody_component_id{_id} };
     } else if constexpr (std::is_same_v<T, component::AnimationPlayer>) {
-        return primal::animation_player::component{ primal::animation_player::animation_player_component_id{_id} };
+        return prism::animation_player::component{ prism::animation_player::animation_player_component_id{_id} };
     } else if constexpr (std::is_same_v<T, component::SoftBody>) {
-        return primal::softbody::component{ primal::softbody::softbody_component_id{_id} };
+        return prism::softbody::component{ prism::softbody::softbody_component_id{_id} };
     }
 }
 
@@ -176,4 +176,4 @@ void entity::Remove() {
 }
 
 } // namespace game_entity
-} // namespace primal
+} // namespace prism

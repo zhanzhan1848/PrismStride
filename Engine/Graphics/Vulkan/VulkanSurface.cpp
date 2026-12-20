@@ -20,7 +20,7 @@
 #include <filesystem>
 #include <exception>
 
-namespace primal::graphics::vulkan
+namespace prism::graphics::vulkan
 {
 namespace
 {

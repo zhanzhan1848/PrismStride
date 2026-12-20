@@ -14,8 +14,8 @@
 #include <vector>
 
 namespace {
-using namespace primal;
-using namespace primal::graphics;
+using namespace prism;
+using namespace prism::graphics;
 
 using Point = std::array<float, 3>;
 using Triangle = std::array<Point, 3>;

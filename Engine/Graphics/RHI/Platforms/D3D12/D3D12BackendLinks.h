@@ -17,12 +17,12 @@
 //     = "未启用/被拒" 契约语义；其余方法 no-op）——调用方可观测非静默。
 #if defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 /// 强制拉入 D3D12BackendLinks.cpp（capture 状态声明 + timestamp
 /// not-supported Entry 注册）。幂等；initializeImpl 调用。
 void EnsureD3D12BackendLinksLinked();
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12

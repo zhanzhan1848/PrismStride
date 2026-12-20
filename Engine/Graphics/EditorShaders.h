@@ -1,6 +1,6 @@
 #pragma once
 
-namespace primal::editor_shaders
+namespace prism::editor_shaders
 {
     // Editor-side Metal shader sources. PR 3 paths use these to drive
     // xcrun metal -c to produce a metallib. PR 2 inline-MSL strings live

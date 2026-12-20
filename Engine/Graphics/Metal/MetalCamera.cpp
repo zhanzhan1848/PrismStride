@@ -5,7 +5,7 @@
 #include "Graphics/RHI/Core/RHIMath.h"
 #include <numbers>
 
-namespace primal::graphics::metal::camera
+namespace prism::graphics::metal::camera
 {
     namespace
     {

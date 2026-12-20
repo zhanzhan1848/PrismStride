@@ -13,7 +13,7 @@
 // 纯函数确定性求值：输入/输出局部姿态缓冲均为 joints*10 f32（T3 R4 S3），
 // 与 AnimationRuntime::evaluate_fk_locals / compute_skinning_from_locals 共用布局。
 
-namespace primal::animation
+namespace prism::animation
 {
 	enum class anim_layer_mode : u32
 	{
@@ -124,4 +124,4 @@ namespace primal::animation
 	void collect_triggered_events(const std::vector<anim_event>& events,
 		f32 prev_time, f32 curr_time, f32 duration, bool loop,
 		std::vector<u32>& out_indices);
-} // namespace primal::animation
+} // namespace prism::animation

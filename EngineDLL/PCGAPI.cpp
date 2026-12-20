@@ -60,7 +60,7 @@
 
 #endif
 
-using namespace primal::graphics::pcg;
+using namespace prism::graphics::pcg;
 
 namespace {
 // Single global graph instance. PCGCreateGraph/PCGDestroyGraph manage lifetime.
@@ -170,7 +170,7 @@ EDITOR_INTERFACE u32 PCGSetNodeParamFloat(u32 node_id, const char* name, f32 val
 // Returns 1 if the parameter was found and set, 0 otherwise.
 EDITOR_INTERFACE u32 PCGSetNodeParamVec3(u32 node_id, const char* name, f32 x, f32 y, f32 z) {
     if (!g_pcg_graph || node_id >= g_pcg_graph->GetNodes().size() || !name) return 0;
-    return g_pcg_graph->GetNodes()[node_id]->SetParamByName(name, primal::math::v3{x, y, z}) ? 1u : 0u;
+    return g_pcg_graph->GetNodes()[node_id]->SetParamByName(name, prism::math::v3{x, y, z}) ? 1u : 0u;
 }
 
 // Set a float array parameter by name (e.g. MeshAssignNode "weights").
@@ -299,8 +299,8 @@ EDITOR_INTERFACE u32 PCGGetOutputTransforms(u32 node_id, f32* out_scale_xyz_rot_
 }
 
 // Read the mesh content_id produced by a MarchingCubes node after PCGExecute().
-// Returns the geometry_content_id (cast from primal::id::id_type) on success, or
-// static_cast<u64>(primal::id::invalid_id) = 4294967295 on any failure:
+// Returns the geometry_content_id (cast from prism::id::id_type) on success, or
+// static_cast<u64>(prism::id::invalid_id) = 4294967295 on any failure:
 //   - graph not initialized
 //   - node_id out of range
 //   - node is not a MarchingCubes node
@@ -310,7 +310,7 @@ EDITOR_INTERFACE u32 PCGGetOutputTransforms(u32 node_id, f32* out_scale_xyz_rot_
 // an ECS entity for rendering, and must call PipelineUnregisterMeshEntity before
 // triggering re-execution (the node destroys and recreates the asset on Execute).
 EDITOR_INTERFACE u64 PCGGetOutputGeometry(u32 node_id) {
-    constexpr u64 INVALID_CID = static_cast<u64>(primal::id::invalid_id);
+    constexpr u64 INVALID_CID = static_cast<u64>(prism::id::invalid_id);
     if (!g_pcg_graph || node_id >= g_pcg_graph->GetNodes().size()) return INVALID_CID;
     auto* node = g_pcg_graph->GetNodes()[node_id].get();
     if (!node || std::strcmp(node->TypeName(), "MarchingCubes") != 0) return INVALID_CID;

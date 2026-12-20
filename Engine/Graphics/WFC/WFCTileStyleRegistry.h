@@ -22,9 +22,9 @@
 #include <memory>
 #include <vector>
 
-namespace primal::graphics::rhi { struct RHIMeshAsset; }
+namespace prism::graphics::rhi { struct RHIMeshAsset; }
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 class IWFCTileStyle;
 class TileAdjacencyTable;
@@ -75,4 +75,4 @@ private:
     std::vector<std::unique_ptr<IWFCTileStyle>> styles_;
 };
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

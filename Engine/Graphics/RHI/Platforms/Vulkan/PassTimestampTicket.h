@@ -4,7 +4,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
-namespace primal::graphics::rhi::pass_timestamp {
+namespace prism::graphics::rhi::pass_timestamp {
 inline bool FiniteDouble(double value){volatile uint64_t bits=std::bit_cast<uint64_t>(value);return (bits&0x7ff0000000000000ull)!=0x7ff0000000000000ull;}
 struct Evaluation {bool accepted=false;const char* reason="invalid";long double nanoseconds=0;};
 inline Evaluation Evaluate(int32_t result,uint64_t startAvailable,uint64_t endAvailable,

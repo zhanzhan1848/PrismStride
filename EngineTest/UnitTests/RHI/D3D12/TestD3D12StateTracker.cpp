@@ -32,8 +32,8 @@
 #include "../../TestFramework.h"
 #include "Graphics/RHI/Platforms/D3D12/D3D12StateTracker.h"
 
-using namespace primal::graphics::rhi;
-using namespace primal::graphics::rhi::d3d12;
+using namespace prism::graphics::rhi;
+using namespace prism::graphics::rhi::d3d12;
 using namespace Engine::Test;
 
 // ===== ① 状态映射 =====
@@ -954,7 +954,7 @@ TestResult TestUnsupportedUavDoesNotChangeState() {
     const D3D12SubresourceKey mip1{1, 1, true};
     const D3D12SubresourceKey all{1, kD3D12ResourceBarrierAllSubresources, true};
     const u32 noUav = kD3D12ResourceState_UnorderedAccess;
-    primal::utl::vector<D3D12ResourceBarrierOp> ops;
+    prism::utl::vector<D3D12ResourceBarrierOp> ops;
     TEST_ASSERT(tracker.TransitionWithResourceFlags(mip0, ResourceState::ShaderResource, noUav, ops)
                 && ops.size() == 1, "RT to SRV");
     TEST_ASSERT(!tracker.TransitionWithResourceFlags(all, ResourceState::UnorderedAccess, noUav, ops)

@@ -68,7 +68,7 @@ EDITOR_INTERFACE std::uint32_t InstallEngineEvents(const primal_engine_events_v1
 
 } // extern "C"
 
-namespace primal::engine_dll::events {
+namespace prism::engine_dll::events {
 
 // DiagnosticsAPI 的 flush 线程转发：每条日志（已达级别/类别过滤）都会走这里。
 // frame 为 EngineDLL 帧计数（RenderFrame 导出推进；0 = 与帧无关）。
@@ -82,4 +82,4 @@ void FireDeviceLost(const char* backend, const char* detail);
 // async-signal-safe）。info 的 blackbox 指向崩溃快照，仅在本次调用内有效。
 void FireCrash(const primal_crash_info* info);
 
-} // namespace primal::engine_dll::events
+} // namespace prism::engine_dll::events

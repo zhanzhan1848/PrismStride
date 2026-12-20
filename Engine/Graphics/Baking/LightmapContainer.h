@@ -27,7 +27,7 @@
 #include <string>
 #include <vector>
 
-namespace primal::graphics::baking {
+namespace prism::graphics::baking {
 
 constexpr std::uint32_t kLightmapMagic = 0x50414D4C;  // 'LMAP' little-endian
 constexpr std::uint32_t kLightmapVersion = 1;
@@ -72,4 +72,4 @@ bool SaveLightmapContainer(const std::string& path, const LightmapContainer& c);
 // 读容器。返回 false = 文件缺失 / 坏 magic / 坏版本 / 截断 / 校验不符。
 bool LoadLightmapContainer(const std::string& path, LightmapContainer& out);
 
-} // namespace primal::graphics::baking
+} // namespace prism::graphics::baking

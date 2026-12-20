@@ -19,11 +19,11 @@
 #include <string>
 #include <vector>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 class RHIDeviceBase;
 }
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 struct DDGIRuntimeParams;
 struct DDGIVolumeData;
@@ -37,4 +37,4 @@ std::vector<u8> LoadShaderBytecode(const char* shaderName, rhi::RHIDeviceBase* d
 void DumpRelocatedOriginStats(rhi::RHIDeviceBase* device, rhi::ResourceHandle originsBuf,
                               const DDGIRuntimeParams& params, const DDGIVolumeData& volume);
 
-}  // namespace primal::graphics::lumen
+}  // namespace prism::graphics::lumen

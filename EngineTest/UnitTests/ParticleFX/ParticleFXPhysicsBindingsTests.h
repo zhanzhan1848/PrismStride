@@ -18,9 +18,9 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::test {
+namespace prism::pfx::test {
 
-namespace sim = primal::simulation;
+namespace sim = prism::simulation;
 using interop::physics_bindings;
 using interop::rigid_body_spawner;
 using interop::rigid_spawn_policy;
@@ -279,6 +279,6 @@ inline void run_all_physics_bindings_tests() {
     std::cout << "All ParticleFX physics bindings tests passed." << std::endl;
 }
 
-} // namespace primal::pfx::test
+} // namespace prism::pfx::test
 
 #endif // !DISABLE_PARTICLE_FX

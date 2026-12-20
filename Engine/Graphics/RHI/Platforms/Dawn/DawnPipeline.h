@@ -7,7 +7,7 @@
 #include "../../Core/RHITypes.h"
 #include "../../Core/RHIDevice.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class DawnDevice;
 
@@ -35,6 +35,6 @@ private:
     PipelineLayoutHandle layout_ = handles::INVALID_PIPELINE_LAYOUT;
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_WEBGPU

@@ -1,7 +1,7 @@
 // Strict opt-in: post-frame query on the live SC-owned buffers, no scene rebuild.
 static bool RunSCBoundGeometryWitness(RHIDeviceBase* device,
-    primal::graphics::lumen::SurfaceCachePass* sc,
-    primal::graphics::lumen::LumenDDGIPass* ddgi,u32 frame,const char* prefix,const char* queryPath,
+    prism::graphics::lumen::SurfaceCachePass* sc,
+    prism::graphics::lumen::LumenDDGIPass* ddgi,u32 frame,const char* prefix,const char* queryPath,
     bool sceneOnly=false) {
     if (!device || !sc || !ddgi || !prefix) return false;
     const bool d3d12 = device->GetPlatform() == RHIPlatform::D3D12;
@@ -99,7 +99,7 @@ static bool RunSCBoundGeometryWitness(RHIDeviceBase* device,
     if (includeSurface) {
         if (!cache.card_count || !cache.lookup_count ||
             cache.depth_atlas == handles::INVALID_RESOURCE || cache.lighting_atlas == handles::INVALID_RESOURCE) return false;
-        using namespace primal::graphics::lumen;
+        using namespace prism::graphics::lumen;
         infos[6]={cache.card_data,0,u64(cache.card_count)*sizeof(SurfaceCacheCard)};
         infos[7]={cache.card_lookup,0,u64(cache.lookup_count)*sizeof(SurfaceCacheCardLookup)};
         for (u32 i=6; i<8; ++i) {
@@ -115,7 +115,7 @@ static bool RunSCBoundGeometryWitness(RHIDeviceBase* device,
                    i<8 ? &infos[i] : nullptr};
     device->UpdateDescriptorSets(bindingCount,writes);
     ComputePipelineDesc pd{};pd.computeShader=r.shader;pd.layout=r.pl;r.pipe=device->CreateComputePipeline(pd);if(r.pipe==handles::INVALID_PIPELINE)return false;
-    r.cmd=device->CreateCommandBuffer(CommandQueueType::Graphics);auto* cmd=primal::graphics::rhi::GetCommandBuffer(r.cmd);if(!cmd||!cmd->Begin())return false;
+    r.cmd=device->CreateCommandBuffer(CommandQueueType::Graphics);auto* cmd=prism::graphics::rhi::GetCommandBuffer(r.cmd);if(!cmd||!cmd->Begin())return false;
     cmd->MemoryBarrier(PipelineStage::Host|PipelineStage::ComputeShader,PipelineStage::ComputeShader,AccessFlag::HostWrite|AccessFlag::ShaderWrite,AccessFlag::ShaderRead);
     if (d3d12 && includeSurface) {
         cmd->RequireBufferState(cache.card_data, ResourceState::ShaderResource);

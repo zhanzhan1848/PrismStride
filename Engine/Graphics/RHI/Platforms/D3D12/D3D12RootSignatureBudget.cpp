@@ -6,7 +6,7 @@
 
 #include "D3D12RootSignatureBudget.h"
 
-namespace primal::graphics::rhi::d3d12 {
+namespace prism::graphics::rhi::d3d12 {
 
 u32 RootParameterCostDwords(const D3D12RootParameterDesc& param) {
     switch (param.kind) {
@@ -83,4 +83,4 @@ D3D12RootSignatureBudget EstimateRootSignatureForLayouts(
     return EvaluateRootSignature(params);
 }
 
-} // namespace primal::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi::d3d12

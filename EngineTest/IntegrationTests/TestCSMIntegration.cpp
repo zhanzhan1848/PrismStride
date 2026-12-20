@@ -6,10 +6,10 @@
 #include <fstream>
 #include <sstream>
 
-using namespace primal;
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-using namespace primal::graphics::rhi::math;
+using namespace prism;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+using namespace prism::graphics::rhi::math;
 
 // Material Uniform Data (Color)
 struct MaterialUniformData {
@@ -18,7 +18,7 @@ struct MaterialUniformData {
 
 // Engine_Test Implementation
 Engine_Test::Engine_Test() 
-    : primal::test::RenderTestRunner(std::make_unique<CSMIntegrationTestCase>()) 
+    : prism::test::RenderTestRunner(std::make_unique<CSMIntegrationTestCase>())
 {}
 
 // Helper Implementation
@@ -173,8 +173,8 @@ bool CSMIntegrationTestCase::Initialize() {
     MaterialUniformData floorUniforms{0.5f, 0.5f, 0.5f, 1.0f};
     floorMaterialInstance->SetUniformData(0, &floorUniforms, sizeof(MaterialUniformData));
 
-    primal::id::id_type cubeMaterialId = 300;
-    primal::id::id_type floorMaterialId = 301;
+    prism::id::id_type cubeMaterialId = 300;
+    prism::id::id_type floorMaterialId = 301;
     
     // Register Materials
     // stale-test port: RegisterMaterialInstance takes shared_ptr; the test keeps raw
@@ -232,7 +232,7 @@ bool CSMIntegrationTestCase::Initialize() {
         20, 21, 22, 22, 23, 20  // Bottom
     };
     
-    primal::id::id_type meshId = 100;
+    prism::id::id_type meshId = 100;
 
     cubeMesh = new RenderMesh();
     if (!cubeMesh->Create(device.get(), meshId, cubeVertices, 24, 36, indices, 36, DataIndexType::UInt32)) {
@@ -243,7 +243,7 @@ bool CSMIntegrationTestCase::Initialize() {
     // 6. Setup Scene
     
     // 6.1 Floor Plane (Scaled Cube)
-    primal::id::id_type floorEntityId = 200;
+    prism::id::id_type floorEntityId = 200;
     RenderProxy floorProxy = RenderProxy::Create(floorEntityId, meshId, floorMaterialId);
     // Scale then Translate (T * S)
     floorProxy.transform = CreateTranslationMatrix(v3{0.0f, -2.0f, 0.0f}) * CreateScaleMatrix(v3{10.0f, 0.1f, 10.0f});
@@ -251,7 +251,7 @@ bool CSMIntegrationTestCase::Initialize() {
     scene.AddProxy(floorProxy);
     
     // 6.2 Floating Cube (Shadow Caster)
-    primal::id::id_type cubeEntityId = 201;
+    prism::id::id_type cubeEntityId = 201;
     RenderProxy cubeProxy = RenderProxy::Create(cubeEntityId, meshId, cubeMaterialId);
     cubeProxy.transform = CreateTranslationMatrix(v3{0.0f, 1.0f, 0.0f});
     cubeProxy.worldAABB = rhi::AABB(v3{-0.5f, 0.5f, -0.5f}, v3{0.5f, 1.5f, 0.5f});
@@ -297,7 +297,7 @@ bool CSMIntegrationTestCase::Initialize() {
     v3 up = {0.0f, 1.0f, 0.0f};
     
     m4x4 viewMat = CreateLookAtMatrix(eye, target, up);
-    m4x4 projMat = rhi::metal::CreatePerspectiveMatrix(60.0f * primal::graphics::rhi::math::constants::DEG_TO_RAD, 1280.0f/720.0f, 0.1f, 100.0f);
+    m4x4 projMat = rhi::metal::CreatePerspectiveMatrix(60.0f * prism::graphics::rhi::math::constants::DEG_TO_RAD, 1280.0f/720.0f, 0.1f, 100.0f);
     
     view.SetViewMatrix(viewMat);
     view.SetProjectionMatrix(projMat);

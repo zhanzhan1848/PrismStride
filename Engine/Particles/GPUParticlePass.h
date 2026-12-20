@@ -7,10 +7,10 @@
 
 #ifndef DISABLE_PARTICLE_SYSTEM
 
-namespace primal::particles::gpu {
+namespace prism::particles::gpu {
 
 // Import RHI namespace for convenience
-namespace rhi = primal::graphics::rhi;
+namespace rhi = prism::graphics::rhi;
 
 // -----------------------------------------------------------------------------
 // GPU Particle Render Pass
@@ -87,12 +87,12 @@ private:
     bool depth_test_enabled_{ true };
 };
 
-} // namespace primal::particles::gpu
+} // namespace prism::particles::gpu
 
 #else
 
 // Stub
-namespace primal::particles::gpu {
+namespace prism::particles::gpu {
 
 class gpu_particle_pass {
 public:
@@ -102,6 +102,6 @@ public:
                  rhi::ResourceHandle, rhi::ResourceHandle, u32) {}
 };
 
-} // namespace primal::particles::gpu
+} // namespace prism::particles::gpu
 
 #endif // !DISABLE_PARTICLE_SYSTEM

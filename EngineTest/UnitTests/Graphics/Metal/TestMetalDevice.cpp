@@ -1,7 +1,7 @@
 #include "../../TestFramework.h"
 #include "Graphics/RHI/Platforms/Metal/MetalDevice.h"
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 TestResult TestCreateDevice() {

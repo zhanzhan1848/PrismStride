@@ -5,7 +5,7 @@
 #include "Engine/Graphics/RHI/Core/RHITypes.h"
 #include <iostream>
 
-using namespace primal;
+using namespace prism;
 
 class TestPipelineComponent : public Engine::Test::TestSuite {
 public:

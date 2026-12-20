@@ -13,7 +13,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace primal::tools::remesh {
+namespace prism::tools::remesh {
 namespace {
 
 using pmp::SurfaceMesh;
@@ -578,4 +578,4 @@ bool Run(ProcessableMesh& io, const Params& params,
     return true;
 }
 
-}  // namespace primal::tools::remesh
+}  // namespace prism::tools::remesh

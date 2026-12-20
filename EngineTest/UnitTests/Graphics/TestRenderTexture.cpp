@@ -9,8 +9,8 @@
 #include <cstring>
 #include <cassert>
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
 
 // === Mock Classes ===
 
@@ -334,7 +334,7 @@ TEST_CASE(TestRenderTextureCreation) {
     desc.size = {1024, 768, 1};
     desc.format = DataFormat::RG8B8A8_UNorm;
     
-    ASSERT(texture.Create(&device, primal::id::invalid_id, desc));
+    ASSERT(texture.Create(&device, prism::id::invalid_id, desc));
     ASSERT(texture.IsValid());
     ASSERT(texture.GetWidth() == 1024);
     ASSERT(texture.GetHeight() == 768);
@@ -348,7 +348,7 @@ TEST_CASE(TestRenderTextureUploadAsync) {
     desc.format = DataFormat::RG8B8A8_UNorm;
     desc.memoryUsage = GPUMemoryUsage::Static; // Destination
     
-    ASSERT(texture.Create(&device, primal::id::invalid_id, desc));
+    ASSERT(texture.Create(&device, prism::id::invalid_id, desc));
     
     uint32_t data[16];
     memset(data, 0xFF, sizeof(data));
@@ -366,7 +366,7 @@ TEST_CASE(TestRenderTextureGenerateMipmaps) {
     desc.mipLevels = 8;
     desc.usage = (TextureUsage)((uint32_t)TextureUsage::CopySource | (uint32_t)TextureUsage::CopyDest | (uint32_t)TextureUsage::ShaderResource);
     
-    ASSERT(texture.Create(&device, primal::id::invalid_id, desc));
+    ASSERT(texture.Create(&device, prism::id::invalid_id, desc));
     ASSERT(texture.GenerateMipmaps(&device));
 }
 
@@ -379,7 +379,7 @@ TEST_CASE(TestRenderTextureReadBack) {
     desc.usage = TextureUsage::CopySource;
     desc.memoryUsage = GPUMemoryUsage::Static;
     
-    ASSERT(texture.Create(&device, primal::id::invalid_id, desc));
+    ASSERT(texture.Create(&device, prism::id::invalid_id, desc));
     
     uint32_t data[16]{};
     ASSERT(texture.ReadBack(&device, data, sizeof(data)));

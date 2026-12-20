@@ -38,29 +38,29 @@ using Engine::Test::TestSuite;
 namespace {
 
 // 测试脚本:声明 3 个属性(float / int / bool)
-class reflect_test_script : public primal::script::entity_script {
+class reflect_test_script : public prism::script::entity_script {
 public:
     float speed = 5.0f;
     int count = 3;
     bool active = true;
 
-    void reflect(primal::script::property_reflector& r) override {
-        r.property("speed", primal::script::property_type::float32,
+    void reflect(prism::script::property_reflector& r) override {
+        r.property("speed", prism::script::property_type::float32,
                    static_cast<u32>(offsetof(reflect_test_script, speed)));
-        r.property("count", primal::script::property_type::int32,
+        r.property("count", prism::script::property_type::int32,
                    static_cast<u32>(offsetof(reflect_test_script, count)));
-        r.property("active", primal::script::property_type::boolean,
+        r.property("active", prism::script::property_type::boolean,
                    static_cast<u32>(offsetof(reflect_test_script, active)));
     }
 
-    explicit reflect_test_script(primal::game_entity::entity e)
-        : primal::script::entity_script(e) {}
+    explicit reflect_test_script(prism::game_entity::entity e)
+        : prism::script::entity_script(e) {}
 };
 
 // 主测试:reflect() 收集 3 个属性,顺序与声明一致,offset 正确。
 TestResult test_reflect_collects_all_properties() {
-    reflect_test_script s{primal::game_entity::entity{}};
-    primal::script::property_collector collector;
+    reflect_test_script s{prism::game_entity::entity{}};
+    prism::script::property_collector collector;
     s.reflect(collector);
 
     const auto& descs = collector.descriptors();
@@ -68,15 +68,15 @@ TestResult test_reflect_collects_all_properties() {
 
     // 顺序应与 reflect() 声明一致
     if (std::string(descs[0].name) != "speed") return TestResult::Failed;
-    if (descs[0].type != primal::script::property_type::float32) return TestResult::Failed;
+    if (descs[0].type != prism::script::property_type::float32) return TestResult::Failed;
     if (descs[0].offset != static_cast<u32>(offsetof(reflect_test_script, speed)))
         return TestResult::Failed;
 
     if (std::string(descs[1].name) != "count") return TestResult::Failed;
-    if (descs[1].type != primal::script::property_type::int32) return TestResult::Failed;
+    if (descs[1].type != prism::script::property_type::int32) return TestResult::Failed;
 
     if (std::string(descs[2].name) != "active") return TestResult::Failed;
-    if (descs[2].type != primal::script::property_type::boolean) return TestResult::Failed;
+    if (descs[2].type != prism::script::property_type::boolean) return TestResult::Failed;
 
     return TestResult::Passed;
 }
@@ -84,11 +84,11 @@ TestResult test_reflect_collects_all_properties() {
 // 同类型不同实例 reflect() 输出应一致 — 这是 schema 可缓存性的前提。
 // reflect() 描述的是类的内存布局(offset / type),与实例的值无关。
 TestResult test_reflect_same_for_same_type() {
-    reflect_test_script a{primal::game_entity::entity{}};
-    reflect_test_script b{primal::game_entity::entity{}};
+    reflect_test_script a{prism::game_entity::entity{}};
+    reflect_test_script b{prism::game_entity::entity{}};
     a.speed = 1.0f; b.speed = 99.0f;  // 实例值不同 — 不应影响 schema
 
-    primal::script::property_collector ca, cb;
+    prism::script::property_collector ca, cb;
     a.reflect(ca);
     b.reflect(cb);
 
@@ -103,30 +103,30 @@ TestResult test_reflect_same_for_same_type() {
 }
 
 // 测试脚本:通过 property_enum() 声明一个 enum 风格属性。
-class enum_test_script : public primal::script::entity_script {
+class enum_test_script : public prism::script::entity_script {
 public:
     int state = 0;  // 0=Idle, 1=Active, 2=Paused
 
     static inline constexpr const char* state_names[3] = {"Idle", "Active", "Paused"};
 
-    void reflect(primal::script::property_reflector& r) override {
+    void reflect(prism::script::property_reflector& r) override {
         r.property_enum("state", static_cast<u32>(offsetof(enum_test_script, state)),
                         3, const_cast<const char**>(state_names));
     }
 
-    explicit enum_test_script(primal::game_entity::entity e)
-        : primal::script::entity_script(e) {}
+    explicit enum_test_script(prism::game_entity::entity e)
+        : prism::script::entity_script(e) {}
 };
 
 // property_enum() 应设置 type=enum_, enum_count, enum_names, offset。
 TestResult test_reflect_enum_property() {
-    enum_test_script s{primal::game_entity::entity{}};
-    primal::script::property_collector collector;
+    enum_test_script s{prism::game_entity::entity{}};
+    prism::script::property_collector collector;
     s.reflect(collector);
 
     const auto& descs = collector.descriptors();
     if (descs.size() != 1) return TestResult::Failed;
-    if (descs[0].type != primal::script::property_type::enum_) return TestResult::Failed;
+    if (descs[0].type != prism::script::property_type::enum_) return TestResult::Failed;
     if (descs[0].enum_count != 3) return TestResult::Failed;
     if (std::string(descs[0].enum_names[0]) != "Idle") return TestResult::Failed;
     if (std::string(descs[0].enum_names[2]) != "Paused") return TestResult::Failed;
@@ -137,7 +137,7 @@ TestResult test_reflect_enum_property() {
 }
 
 // 测试脚本:通过 property_with_accessor() 声明带 getter/setter 的属性。
-class accessor_test_script : public primal::script::entity_script {
+class accessor_test_script : public prism::script::entity_script {
 public:
     float hp = 100.0f;  // backing field
 
@@ -150,25 +150,25 @@ public:
         self->hp = *static_cast<const float*>(in);
     }
 
-    void reflect(primal::script::property_reflector& r) override {
-        r.property_with_accessor("hp", primal::script::property_type::float32,
+    void reflect(prism::script::property_reflector& r) override {
+        r.property_with_accessor("hp", prism::script::property_type::float32,
                                  &accessor_test_script::get_hp,
                                  &accessor_test_script::set_hp);
     }
 
-    explicit accessor_test_script(primal::game_entity::entity e)
-        : primal::script::entity_script(e) {}
+    explicit accessor_test_script(prism::game_entity::entity e)
+        : prism::script::entity_script(e) {}
 };
 
 // property_with_accessor() 应设置 getter/setter,offset 留为默认 0(invariant)。
 TestResult test_reflect_with_accessor() {
-    accessor_test_script s{primal::game_entity::entity{}};
-    primal::script::property_collector collector;
+    accessor_test_script s{prism::game_entity::entity{}};
+    prism::script::property_collector collector;
     s.reflect(collector);
 
     const auto& descs = collector.descriptors();
     if (descs.size() != 1) return TestResult::Failed;
-    if (descs[0].type != primal::script::property_type::float32) return TestResult::Failed;
+    if (descs[0].type != prism::script::property_type::float32) return TestResult::Failed;
     if (descs[0].getter == nullptr) return TestResult::Failed;
     if (descs[0].setter == nullptr) return TestResult::Failed;
     if (descs[0].offset != 0) return TestResult::Failed;  // accessor path leaves offset unused

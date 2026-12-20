@@ -3,7 +3,7 @@
 #include <cmath>
 #include <limits>
 
-namespace primal::graphics::utils {
+namespace prism::graphics::utils {
 
 using namespace rhi;
 
@@ -267,4 +267,4 @@ void CreatePointShadowViews(
     }
 }
 
-} // namespace primal::graphics::utils
+} // namespace prism::graphics::utils

@@ -29,7 +29,7 @@
 #pragma comment(lib, "Engine.lib")
 #endif
 
-using namespace primal;
+using namespace prism;
 
 namespace {
 game_entity::entity entity_from_id(id::id_type id)

@@ -56,7 +56,7 @@
 #include <typeinfo>
 #include <algorithm>
 
-namespace primal::script {
+namespace prism::script {
 
 // Event type identifier — FNV-1a hash of typeid(E).name().
 // 64-bit hash collision 概率极低(~2^-64),且事件类型数量有限(几十个),
@@ -566,4 +566,4 @@ private:
     subscription_id_t next_sub_id_ = 1;  // 0 是 invalid sentinel
 };
 
-} // namespace primal::script
+} // namespace prism::script

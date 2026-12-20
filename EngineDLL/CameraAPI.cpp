@@ -28,8 +28,8 @@
 #include "EngineAPI/Camera.h"
 #include "Graphics/RHI/Core/RHIMath.h"
 
-using namespace primal;
-using primal::component::Camera;
+using namespace prism;
+using prism::component::Camera;
 
 namespace {
 

@@ -25,7 +25,7 @@
 #include "Graphics/Neural/NeuralRuntime.h"
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 namespace rendergraph { class RenderGraph; }
 
 /// AddPass 输入（backbuffer 由调用方 import，仿 SDFVisualizationInputs）。
@@ -89,4 +89,4 @@ private:
     bool dump_done_ = false;
 };
 
-}  // namespace primal::graphics
+}  // namespace prism::graphics

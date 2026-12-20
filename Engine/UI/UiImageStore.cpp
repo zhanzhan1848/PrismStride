@@ -12,7 +12,7 @@
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
 
-namespace primal::ui
+namespace prism::ui
 {
     namespace fs = std::filesystem;
 

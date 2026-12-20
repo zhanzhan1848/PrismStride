@@ -41,8 +41,8 @@
 #include "stb_image.h"
 #include "VTBaker.h"
 
-using namespace primal;
-using namespace primal::graphics;
+using namespace prism;
+using namespace prism::graphics;
 using namespace Engine::Test;
 
 namespace {
@@ -181,8 +181,8 @@ TestResult TestSponzaVT_Integration() {
     graphics::RenderScene scene;
     for (size_t i = 0; i < statics.entity_ids.size(); ++i) {
         const id::id_type eid = statics.entity_ids[i];
-        primal::math::m4x4 world, invWorld;
-        primal::transform::get_transform_matrices(game_entity::entity_id{eid}, world, invWorld);
+        prism::math::m4x4 world, invWorld;
+        prism::transform::get_transform_matrices(game_entity::entity_id{eid}, world, invWorld);
         const auto* mi = fr->GetMeshInfo(statics.mesh_slot_indices[i]);
         if (!mi || !mi->mesh) continue;
         auto proxy = graphics::RenderProxy::Create(
@@ -194,13 +194,13 @@ TestResult TestSponzaVT_Integration() {
     {
         graphics::RenderLight sun{};
         sun.type = graphics::LightType::Directional;
-        sun.color = primal::math::v3{1.0f, 0.96f, 0.9f};
+        sun.color = prism::math::v3{1.0f, 0.96f, 0.9f};
         sun.intensity = 3.0f;
         scene.AddLight(sun);
     }
     graphics::RenderView view;
     {
-        namespace rhimath = primal::graphics::rhi::math;
+        namespace rhimath = prism::graphics::rhi::math;
         view.SetViewMatrix(rhimath::CreateLookAtMatrix(
             rhimath::v3{0.0f, 2.0f, -8.0f}, rhimath::v3{0.0f, 2.0f, 0.0f},
             rhimath::v3{0.0f, 1.0f, 0.0f}));

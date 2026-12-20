@@ -5,7 +5,7 @@
 #define TINYOBJLOADER_IMPLEMENTATION
 #include "Content/tiny_obj_loader.h"
 
-namespace primal::tools
+namespace prism::tools
 {
     struct scene_data;
     struct scene;

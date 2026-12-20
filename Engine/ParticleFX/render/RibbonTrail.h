@@ -14,7 +14,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::render {
+namespace prism::pfx::render {
 
 // 条带顶点（32B，与 ParticleFXRibbon.metal 的 RibbonPackedVertex 对齐）
 struct ribbon_vertex {
@@ -71,6 +71,6 @@ private:
     const attribute_store* store_{ nullptr };
 };
 
-} // namespace primal::pfx::render
+} // namespace prism::pfx::render
 
 #endif // !DISABLE_PARTICLE_FX

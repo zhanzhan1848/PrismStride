@@ -6,7 +6,7 @@
 
 #include "../../Core/RHIResource.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class DawnDevice;
 
@@ -84,6 +84,6 @@ private:
     TextureDesc textureDesc_;
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_WEBGPU

@@ -4,7 +4,7 @@
 
 #include "VulkanCommonHeaders.h"
 
-namespace primal::graphics::vulkan::core
+namespace prism::graphics::vulkan::core
 {
 bool initialize();
 void shutdown();

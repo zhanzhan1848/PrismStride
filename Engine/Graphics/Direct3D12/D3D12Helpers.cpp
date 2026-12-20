@@ -3,7 +3,7 @@
 #include "D3D12Upload.h"
 
 
-namespace primal::graphics::d3d12::d3dx
+namespace prism::graphics::d3d12::d3dx
 {
 	namespace
 	{

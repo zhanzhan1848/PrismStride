@@ -6,7 +6,7 @@
 #include <sys/wait.h>
 #endif
 
-namespace w = primal::player::world;
+namespace w = prism::player::world;
 namespace fs = std::filesystem;
 
 void require(bool ok, const char* what) {

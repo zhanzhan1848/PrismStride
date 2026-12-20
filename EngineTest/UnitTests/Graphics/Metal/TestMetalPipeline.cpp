@@ -17,7 +17,7 @@
 #include <cassert>
 #include <vector>
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 
 // 简单的测试框架宏
 #define TEST_ASSERT(condition, message) \

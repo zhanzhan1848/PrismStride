@@ -22,7 +22,7 @@
 #include <string>
 #include <unordered_map>
 
-class TestModularPipeline : public primal::test::RenderTestCase {
+class TestModularPipeline : public prism::test::RenderTestCase {
 public:
     bool Initialize() override;
     void Resize(uint32_t width, uint32_t height) override;
@@ -31,42 +31,42 @@ public:
 
 private:
     // Core RHI
-    std::unique_ptr<primal::graphics::rhi::RHIDeviceBase> device_;
-    primal::platform::window window_;
-    primal::graphics::RenderSystem renderSystem_;
+    std::unique_ptr<prism::graphics::rhi::RHIDeviceBase> device_;
+    prism::platform::window window_;
+    prism::graphics::RenderSystem renderSystem_;
 
     // Modular pipeline
-    std::unique_ptr<primal::graphics::StandardRenderPipeline> pipeline_;
+    std::unique_ptr<prism::graphics::StandardRenderPipeline> pipeline_;
     // T8.13 Vulkan↔Metal sync: the Vulkan reference app traces DDGI/SPGI probes
     // against the precomputed 384³ offline merged SDF — the runtime cascades
     // (1m/2m/4m) misplace hits and skew the GI distribution. Same source here.
-    primal::graphics::nanite::OfflineSDFMerger* offline_sdf_merger_ = nullptr;
+    prism::graphics::nanite::OfflineSDFMerger* offline_sdf_merger_ = nullptr;
 
     // Scene
-    primal::graphics::RenderScene scene_;
-    primal::graphics::RenderView view_;
+    prism::graphics::RenderScene scene_;
+    prism::graphics::RenderView view_;
 
     // Camera
-    primal::graphics::rhi::RHICamera camera_;
-    primal::math::m4x4 cameraView_;
-    primal::math::m4x4 cameraProj_;
+    prism::graphics::rhi::RHICamera camera_;
+    prism::math::m4x4 cameraView_;
+    prism::math::m4x4 cameraProj_;
 
     // Material system
-    std::unique_ptr<primal::graphics::nanite::GPUMaterialRegistry> gpuMaterialRegistry_;
-    primal::utl::vector<primal::graphics::SceneDataMeshInfo> sceneMeshes_;
+    std::unique_ptr<prism::graphics::nanite::GPUMaterialRegistry> gpuMaterialRegistry_;
+    prism::utl::vector<prism::graphics::SceneDataMeshInfo> sceneMeshes_;
 
     // Shader handles (stashed between CompileShaders and InitializePipeline)
-    primal::graphics::StandardRenderPipeline::ShaderHandles shaderHandles_;
+    prism::graphics::StandardRenderPipeline::ShaderHandles shaderHandles_;
 
     // Shader cache
     struct StringHash {
         size_t operator()(const std::string& key) const {
             uint32_t hash;
-            primal::utl::MurmurHash3_x86_32(key.c_str(), (int)key.length(), 0, &hash);
+            prism::utl::MurmurHash3_x86_32(key.c_str(), (int)key.length(), 0, &hash);
             return hash;
         }
     };
-    std::unordered_map<std::string, primal::graphics::rhi::ShaderHandle, StringHash> shaderMap_;
+    std::unordered_map<std::string, prism::graphics::rhi::ShaderHandle, StringHash> shaderMap_;
 
     // State
     uint32_t frameCount_ = 0;
@@ -94,20 +94,20 @@ private:
     // Vulkan-reference IBL resources (sunset.hdr -> cubemap -> irradiance /
     // prefilter / BRDF LUT). The generated maps remain alive while the pipeline
     // samples them and are released before the Metal device is destroyed.
-    std::unique_ptr<primal::graphics::rhi::IBLPrecomputer> iblPrecomputer_;
-    primal::graphics::rhi::ResourceHandle envCube_ = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle iblIrradiance_ = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle iblPrefilter_ = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle iblBrdfLUT_ = primal::graphics::rhi::handles::INVALID_RESOURCE;
+    std::unique_ptr<prism::graphics::rhi::IBLPrecomputer> iblPrecomputer_;
+    prism::graphics::rhi::ResourceHandle envCube_ = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle iblIrradiance_ = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle iblPrefilter_ = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle iblBrdfLUT_ = prism::graphics::rhi::handles::INVALID_RESOURCE;
 
 #ifdef TEST_METAL_GI_FUSION
     // GI composite alignment verification (frame GI_VERIFY_FRAME).
-    void RunGIFusionVerification(primal::graphics::rhi::ResourceHandle backBuffer);
+    void RunGIFusionVerification(prism::graphics::rhi::ResourceHandle backBuffer);
 #endif
 };
 
 #if defined(TEST_MODULAR_PIPELINE) || defined(TEST_METAL_GI_FUSION)
-class Engine_Test : public primal::test::RenderTestRunner {
+class Engine_Test : public prism::test::RenderTestRunner {
 public:
     Engine_Test();
 };

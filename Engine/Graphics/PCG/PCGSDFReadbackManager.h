@@ -6,7 +6,7 @@
 #include "Utilities/Math.h"
 #include <cstring>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 // Manages async GPU→CPU readback of GlobalSDF cascade 0 for PCG sampling.
 // The PCGReferenceField queries this manager instead of using an analytic SDF.
@@ -171,4 +171,4 @@ private:
     bool data_ready_{false};
 };
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

@@ -64,7 +64,7 @@
 #pragma once
 #include <cstdint>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 namespace d3d12 {
 
 /// 命令列表槽位绑定镜像小模型（R21-B；纯 C++，无 D3D12 类型——macOS 单测
@@ -94,7 +94,7 @@ struct D3D12BindSlotMirror {
 };
 
 } // namespace d3d12
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #if defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12
 
@@ -105,7 +105,7 @@ struct D3D12BindSlotMirror {
 #include "../../Core/RHICommand.h"
 #include "D3D12StateTracker.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class D3D12Device;
 
@@ -122,7 +122,7 @@ class D3D12PipelineLayout;
 class D3D12Texture;
 
 class D3D12CommandBufferImpl : public RHICommandBuffer {
-    friend class primal::graphics::rhi::D3D12Device;
+    friend class prism::graphics::rhi::D3D12Device;
 public:
     D3D12CommandBufferImpl(D3D12Device& device, CommandQueueType type);
     D3D12CommandBufferImpl(D3D12CommandBufferImpl&& other) noexcept;
@@ -265,7 +265,7 @@ private:
     bool hasCurrentDsv_ = false;
 };
 
-} // namespace primal::graphics::rhi::d3d12
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi
 
 #endif // defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12

@@ -8,9 +8,9 @@
 #include <iostream>
 
 using namespace Engine::Test;
-using namespace primal::game_entity;
-using namespace primal::camera;
-using namespace primal::component;
+using namespace prism::game_entity;
+using namespace prism::camera;
+using namespace prism::component;
 using Engine::Test::TestResult;
 using Engine::Test::TestSuite;
 using Engine::Test::TestCase;
@@ -18,15 +18,15 @@ using Engine::Test::TestStats;
 
 entity create_one_game_entity()
 {
-    primal::transform::init_info transform_info{};
-    primal::game_entity::entity_info entity_info{};
+    prism::transform::init_info transform_info{};
+    prism::game_entity::entity_info entity_info{};
     entity_info.transform = &transform_info;
-    return primal::game_entity::create(entity_info);
+    return prism::game_entity::create(entity_info);
 }
 
 void remove_game_entity(entity_id id)
 {
-    primal::game_entity::remove(id);
+    prism::game_entity::remove(id);
 }
 
 TestResult TestCameraCreateAndGet()
@@ -35,7 +35,7 @@ TestResult TestCameraCreateAndGet()
     TEST_ASSERT(e.is_valid(), "Entity should be valid");
 
     init_info info{};
-    info.type = primal::graphics::camera::perspective;
+    info.type = prism::graphics::camera::perspective;
     info.up = {0.0f, 1.0f, 0.0f};
     info.field_of_view = 0.5f;
     info.aspect_ratio = 2.0f;
@@ -46,7 +46,7 @@ TestResult TestCameraCreateAndGet()
     TEST_ASSERT(cc.is_valid(), "Camera component should be valid");
 
     // Verify reads match writes
-    TEST_ASSERT_EQ(static_cast<u32>(primal::graphics::camera::perspective), static_cast<u32>(cc.projection_type()), "Type should match");
+    TEST_ASSERT_EQ(static_cast<u32>(prism::graphics::camera::perspective), static_cast<u32>(cc.projection_type()), "Type should match");
     TEST_ASSERT(std::abs(0.0f - cc.up_vector().x) < 0.001f, "Up X should match");
     TEST_ASSERT(std::abs(1.0f - cc.up_vector().y) < 0.001f, "Up Y should match");
     TEST_ASSERT(std::abs(0.0f - cc.up_vector().z) < 0.001f, "Up Z should match");
@@ -66,7 +66,7 @@ TestResult TestCameraSetters()
     TEST_ASSERT(e.is_valid(), "Entity should be valid");
 
     init_info info{};
-    info.type = primal::graphics::camera::orthographic;
+    info.type = prism::graphics::camera::orthographic;
     component cc = create(info, e);
     TEST_ASSERT(cc.is_valid(), "Camera component should be valid");
 

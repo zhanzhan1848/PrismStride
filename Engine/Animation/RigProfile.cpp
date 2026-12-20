@@ -12,7 +12,7 @@
 #include <mutex>
 #include <unordered_map>
 
-namespace primal::animation
+namespace prism::animation
 {
 	namespace
 	{
@@ -347,4 +347,4 @@ namespace primal::animation
 		auto it{ rigs().find(id) };
 		return it != rigs().end() ? it->second.get() : nullptr;
 	}
-} // namespace primal::animation
+} // namespace prism::animation

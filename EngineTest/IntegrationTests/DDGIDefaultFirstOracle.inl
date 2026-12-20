@@ -51,9 +51,9 @@ static bool DDGIFirstOracleEnvIsOne(const char* name) {
 }
 
 static bool DDGIFirstOracleBuildScene(
-    const primal::utl::vector<SceneDataMeshInfo>& sceneMeshes,
+    const prism::utl::vector<SceneDataMeshInfo>& sceneMeshes,
     const nanite::GPUMaterialRegistry* materialRegistry,
-    const primal::utl::vector<RenderProxy>& proxies,
+    const prism::utl::vector<RenderProxy>& proxies,
     std::vector<SCProofTriangle>& original,
     std::vector<SCProofTriangle>& triangles,
     std::vector<SCProofNode>& nodes,
@@ -97,7 +97,7 @@ static bool DDGIFirstOracleBuildScene(
             }
         }
         rhi::RHIMeshAsset asset{};
-        if (!primal::content::get_rhi_mesh_asset(
+        if (!prism::content::get_rhi_mesh_asset(
                 info.meshEntityId, asset) ||
             (asset.index_size != 2u && asset.index_size != 4u) ||
             asset.num_vertices == 0u || asset.num_indices == 0u ||
@@ -193,9 +193,9 @@ static bool RunDDGIFirstDefaultOracle(
     const std::vector<math::v4>& raySourceRecords,
     u32 fullRayCapacity,
     u32 raysPerProbe,
-    const primal::utl::vector<SceneDataMeshInfo>& sceneMeshes,
+    const prism::utl::vector<SceneDataMeshInfo>& sceneMeshes,
     const nanite::GPUMaterialRegistry* materialRegistry,
-    const primal::utl::vector<RenderProxy>& proxies) {
+    const prism::utl::vector<RenderProxy>& proxies) {
     const char* prefixValue = std::getenv("DDGI_DEFAULT_FIRST_ORACLE_PREFIX");
     if (!prefixValue || !prefixValue[0]) return true;
     const std::string prefix(prefixValue);

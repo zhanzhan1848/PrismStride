@@ -14,7 +14,7 @@
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 #endif
 
-namespace primal::graphics::d3d12
+namespace prism::graphics::d3d12
 {
 
 	void get_platform_interface(platform_interface& pi)

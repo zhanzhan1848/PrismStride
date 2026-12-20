@@ -6,7 +6,7 @@
 
 #define SHADOW_MAPPING 1
 
-namespace primal::graphics::metal::light
+namespace prism::graphics::metal::light
 {
     namespace
     {

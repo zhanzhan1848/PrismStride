@@ -1,6 +1,6 @@
 #pragma once
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // Live-tunable debug parameters exposed via the WASM HTML sidebar.
 // Sliders in shell.html call setDebugParam(idx, val) which routes here.
@@ -27,4 +27,4 @@ struct DawnDebugParams {
     float probeHysteresis    = 0.2f;
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

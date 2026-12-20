@@ -4,8 +4,8 @@
 #include <span>
 #include <string>
 
-namespace primal::neural {
+namespace prism::neural {
 
 std::string Sha256(std::span<const std::uint8_t> bytes);
 
-} // namespace primal::neural
+} // namespace prism::neural

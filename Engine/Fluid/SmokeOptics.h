@@ -1,9 +1,10 @@
 #pragma once
 
+#include "../Common/PrismNamespace.h"
 #include <algorithm>
 #include <cmath>
 
-namespace primal::fluid {
+namespace prism::fluid {
 
 // The thin, hot perimeter of newly burning gas has little scattering soot.
 inline float FlameScatteringDensity(float density, float temperatureKelvin) {
@@ -16,4 +17,4 @@ inline float FlameScatteringDensity(float density, float temperatureKelvin) {
     return density * std::lerp(1.0f, body * body, smooth((temperatureKelvin - 720.0f) / 330.0f));
 }
 
-} // namespace primal::fluid
+} // namespace prism::fluid

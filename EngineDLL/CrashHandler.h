@@ -7,8 +7,8 @@
 
 #include "Common.h"
 
-namespace primal::engine_dll::diag {
+namespace prism::engine_dll::diag {
 
 void InstallCrashHandler();
 
-} // namespace primal::engine_dll::diag
+} // namespace prism::engine_dll::diag

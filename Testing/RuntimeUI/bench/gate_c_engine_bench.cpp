@@ -121,11 +121,11 @@ namespace
 int main(int argc, char** argv)
 {
     const char* build = argc > 1 ? argv[1] : "unknown";
-    const primal::ui::UiLayoutViewport vp{ 1280, 720, 1.f, {} };
+    const prism::ui::UiLayoutViewport vp{ 1280, 720, 1.f, {} };
 
     // ---- S1 C01 ----
     {
-        primal::ui::UiRuntime rt;
+        prism::ui::UiRuntime rt;
         std::string err;
         if (!rt.LoadDocumentJson(BuildControlsDoc(), err))
         {
@@ -135,7 +135,7 @@ int main(int argc, char** argv)
         // 未变化的帧只会跳过布局（vpChanged/layout_dirty_ 均为 false），不代表布局成本。
         // 这里每帧把视口宽度在 1280/1279 间切换，强制完整布局 + 指令重建（最坏单帧）。
         auto frameVp = [&](int i) {
-            primal::ui::UiLayoutViewport v = vp;
+            prism::ui::UiLayoutViewport v = vp;
             v.widthPx = (i % 2) ? 1279.f : 1280.f;
             return v;
         };
@@ -164,7 +164,7 @@ int main(int argc, char** argv)
 
     // ---- S2 C01 ----
     {
-        primal::ui::UiRuntime rt;
+        prism::ui::UiRuntime rt;
         std::string err;
         if (!rt.LoadDocumentJson(BuildAnchorsDoc(), err))
         {

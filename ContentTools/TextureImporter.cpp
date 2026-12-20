@@ -9,7 +9,7 @@
 using namespace DirectX;
 using namespace Microsoft::WRL;
 
-namespace primal::tools
+namespace prism::tools
 {
 
 	bool is_normal_map(const Image *const image);
@@ -192,7 +192,7 @@ namespace primal::tools
 
 		void texture_info_from_metadata(const TexMetadata& metadata, texture_info& info)
 		{
-			using namespace primal::content;
+			using namespace prism::content;
 			const DXGI_FORMAT format{ metadata.format };
 			info.format = format;
 			info.width = (u32)metadata.width;
@@ -314,7 +314,7 @@ namespace primal::tools
 
 		[[nodiscard]] ScratchImage load_from_file(texture_data *const data, const char* file_name)
 		{
-			using namespace primal::content;
+			using namespace prism::content;
 			assert(file_exists(file_name));
 			if (!file_exists(file_name))
 			{
@@ -457,7 +457,7 @@ namespace primal::tools
 		DXGI_FORMAT determine_output_format(texture_data *const data, ScratchImage& scratch, const Image *const image)
 		{
 			assert(data && data->import_settings.compress);
-			using namespace primal::content;
+			using namespace prism::content;
 			const DXGI_FORMAT image_format{ image->format };
 			DXGI_FORMAT output_format{ (DXGI_FORMAT)data->import_settings.output_format };
 
@@ -597,7 +597,7 @@ namespace primal::tools
 
 	EDITOR_INTERFACE void Decompress(texture_data *const data)
 	{
-		using namespace primal::content;
+		using namespace prism::content;
 		assert(data->import_settings.compress);
 		texture_info& info{ data->info };
 		const DXGI_FORMAT format{ (DXGI_FORMAT)info.format };
@@ -908,7 +908,7 @@ namespace primal::tools
 
 #include "NormalMapIdentification.h"
 
-namespace primal::tools
+namespace prism::tools
 {
 	namespace
 	{
@@ -1584,7 +1584,7 @@ namespace primal::tools
 
 		void texture_info_from_metadata(const TexMetadata& metadata, texture_info& info)
 		{
-			using namespace primal::content;
+			using namespace prism::content;
 			const tools::MTLPixelFormat format{ metadata.format };
 			info.format = (u32)format;
 			info.width = (u32)metadata.width;
@@ -1703,7 +1703,7 @@ namespace primal::tools
 
 		[[nodiscard]] ScratchImage load_from_file(texture_data *const data, const char *const file_name)
 		{
-			using namespace primal::content;
+			using namespace prism::content;
 			assert(file_exists(file_name));
 			if(!file_exists(file_name))
 			{
@@ -2121,7 +2121,7 @@ namespace primal::tools
 	tools::MTLPixelFormat determine_output_format_metal(texture_data *const data, ScratchImage& scratch, const tools::Image *const image)
 	{
 		assert(data && data->import_settings.compress);
-		using namespace primal::content;
+		using namespace prism::content;
 		tools::MTLPixelFormat output_format{ (tools::MTLPixelFormat)data->import_settings.output_format };
 
 		// compress_with_astcenc 仅支持以下 ASTC 块大小
@@ -2642,7 +2642,7 @@ namespace primal::tools
 
 	EDITOR_INTERFACE void Decompress(texture_data *const data)
 	{
-		using namespace primal::content;
+		using namespace prism::content;
 		assert(data->import_settings.compress);
 		texture_info& info{ data->info };
 		const tools::MTLPixelFormat format{ (tools::MTLPixelFormat)info.format };
@@ -2791,7 +2791,7 @@ namespace primal::tools
 			// The macOS compressor only emits ASTC LDR. Feeding an HDR source
 			// through it clips the radiance range even though the source was
 			// decoded as RGBA32Float, so preserve HDR textures uncompressed.
-			if ((data->info.flags & primal::content::texture_flags::is_hdr) != 0)
+			if ((data->info.flags & prism::content::texture_flags::is_hdr) != 0)
 			{
 				data->import_settings.compress = 0;
 			}

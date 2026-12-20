@@ -1,7 +1,7 @@
 #pragma once
 #include "D3D12CommonHeaders.h"
 
-namespace primal::graphics::d3d12
+namespace prism::graphics::d3d12
 {
 	namespace camera { class d3d12_camera; }
 
@@ -18,7 +18,7 @@ namespace primal::graphics::d3d12
 	};
 }
 
-namespace primal::graphics::d3d12::core
+namespace prism::graphics::d3d12::core
 {
 	bool initialize();
 	void shutdown();

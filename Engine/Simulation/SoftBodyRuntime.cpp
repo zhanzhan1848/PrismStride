@@ -16,7 +16,7 @@
 #include <Jolt/Physics/SoftBody/SoftBodySharedSettings.h>
 #endif
 
-namespace primal::simulation {
+namespace prism::simulation {
 
 soft_caps soft_capabilities()
 {
@@ -891,4 +891,4 @@ soft_result soft_get_rope_length(soft_id, f32*) { return soft_result::unavailabl
 
 #endif
 
-} // namespace primal::simulation
+} // namespace prism::simulation

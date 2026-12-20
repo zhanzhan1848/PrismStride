@@ -6,7 +6,7 @@
 #include <string>
 #include <unordered_map>
 
-namespace primal::graphics::shader_ir {
+namespace prism::graphics::shader_ir {
 
 struct EmitterOutput {
     std::string source;
@@ -401,4 +401,4 @@ private:
     }
 };
 
-} // namespace primal::graphics::shader_ir
+} // namespace prism::graphics::shader_ir

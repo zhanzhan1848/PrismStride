@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-namespace primal::graphics {
+namespace prism::graphics {
 namespace {
 // ShaderCompilerAPI.cpp 同款访问器（RenderPipeline::Get() 单例；渲染帧外
 // 调用安全）。
@@ -28,9 +28,9 @@ void AppendEscaped(std::string& out, const std::string& s) {
 }
 
 } // namespace
-} // namespace primal::graphics
+} // namespace prism::graphics
 
-using namespace primal::graphics;
+using namespace prism::graphics;
 
 EDITOR_INTERFACE unsigned int LightmapBake(const struct LightmapBakeSettingsC* settings,
                                            LightmapProgressCallbackC progress,

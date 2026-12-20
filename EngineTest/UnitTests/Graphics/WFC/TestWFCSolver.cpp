@@ -23,7 +23,7 @@
 #include <cstdio>
 #include <memory>
 
-using namespace primal::graphics::wfc;
+using namespace prism::graphics::wfc;
 using namespace Engine::Test;
 
 namespace {
@@ -302,13 +302,13 @@ TestResult TestWFCSolver_Initialize_Populates_Multi_Tile_Candidates() {
     WFCTile cube{};
     cube.name = "cube";
     cube.variant_count = 1;
-    cube.mesh_handles[0] = primal::geometry::geometry_id{0};
+    cube.mesh_handles[0] = prism::geometry::geometry_id{0};
     reg.Register(cube);
 
     WFCTile ramp{};
     ramp.name = "ramp";
     ramp.variant_count = 4;
-    ramp.mesh_handles[0] = primal::geometry::geometry_id{1};
+    ramp.mesh_handles[0] = prism::geometry::geometry_id{1};
     reg.Register(ramp);
 
     WFCSolver solver;
@@ -365,13 +365,13 @@ TestResult TestWFCSolver_CollapseCell_Decodes_Multi_Tile() {
     WFCTile cube{};
     cube.name = "cube";
     cube.variant_count = 1;
-    cube.mesh_handles[0] = primal::geometry::geometry_id{100};
+    cube.mesh_handles[0] = prism::geometry::geometry_id{100};
     reg.Register(cube);
 
     WFCTile ramp{};
     ramp.name = "ramp";
     ramp.variant_count = 4;
-    ramp.mesh_handles[0] = primal::geometry::geometry_id{200};
+    ramp.mesh_handles[0] = prism::geometry::geometry_id{200};
     reg.Register(ramp);
 
     WFCSolver solver;
@@ -436,7 +436,7 @@ TestResult TestWFCSolver_PopulateRespectsCategoryMask() {
         t.name = name;
         t.category = cat;
         t.variant_count = vc;
-        t.bounds_extents = primal::math::v3{1.0f, 1.0f, 1.0f};
+        t.bounds_extents = prism::math::v3{1.0f, 1.0f, 1.0f};
         return t;
     };
     reg.Register(makeTile("prim_a", WFCCategory::Primitive, 1));
@@ -668,7 +668,7 @@ TestResult TestWFCSolver_HandlesTile63() {
         std::snprintf(tile_names[t], sizeof(tile_names[t]), "tile_%u", t);
         tile.name = tile_names[t];
         tile.variant_count = 1;
-        tile.bounds_extents = primal::math::v3{1.0f, 1.0f, 1.0f};
+        tile.bounds_extents = prism::math::v3{1.0f, 1.0f, 1.0f};
         reg.Register(tile);
     }
     TEST_ASSERT_EQ(WFCTileRegistry::MaxTiles, reg.Count(),

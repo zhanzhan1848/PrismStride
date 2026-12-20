@@ -5,12 +5,12 @@
 #include <array>
 #include <mutex>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
     class RHIDeviceBase;
     class RHICommandBuffer;
 }
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 /**
  * @brief Depth History Manager for Triple-Buffered Depth Management
@@ -129,4 +129,4 @@ private:
     bool CreateCopyPipeline();
 };
 
-} // namespace primal::graphics::nanite
+} // namespace prism::graphics::nanite

@@ -5,7 +5,7 @@
 #include "EngineAPI/MaterialComponent.h"
 #include "Graphics/Material/ShaderTechnique.h"
 
-namespace primal::material {
+namespace prism::material {
 
 struct init_info
 {
@@ -40,4 +40,4 @@ void set_albedo_texture(component c, id::id_type texture_id);
 void set_normal_texture(component c, id::id_type texture_id);
 void set_orm_texture(component c, id::id_type texture_id);
 
-} // namespace primal::material
+} // namespace prism::material

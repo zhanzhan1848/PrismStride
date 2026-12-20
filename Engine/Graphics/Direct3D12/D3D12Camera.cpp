@@ -1,7 +1,7 @@
 #include "D3D12Camera.h"
 #include "EngineAPI/GameEntity.h"
 
-namespace primal::graphics::d3d12::camera
+namespace prism::graphics::d3d12::camera
 {
 	namespace
 	{

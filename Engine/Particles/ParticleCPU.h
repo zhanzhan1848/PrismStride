@@ -8,7 +8,7 @@
 #include <mutex>
 #include <deque>
 
-namespace primal::particles {
+namespace prism::particles {
 
 class spawn_request_queue {
 public:
@@ -55,6 +55,6 @@ u32 get_pending_spawn_count();
 
 void sync_frame(u32 frame_index);
 
-} // namespace primal::particles
+} // namespace prism::particles
 
 #endif // !DISABLE_PARTICLE_SYSTEM

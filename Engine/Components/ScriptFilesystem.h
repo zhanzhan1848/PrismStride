@@ -14,7 +14,7 @@
 #include <thread>
 #include <vector>
 
-namespace primal::script {
+namespace prism::script {
 
 enum class RootKind { Data, Save, Log, Cache };
 
@@ -74,4 +74,4 @@ private:
 
 ScriptFilesystem& filesystem();
 
-}  // namespace primal::script
+}  // namespace prism::script

@@ -3,7 +3,7 @@
 #include "Geometry/GeometryTypes.h"
 #include <vector>
 
-namespace primal::geometry {
+namespace prism::geometry {
 
 // Lifecycle
 GeometryHandle create(GeometryType type, const std::vector<math::v3>& points);
@@ -36,4 +36,4 @@ const std::vector<math::v3>& tessellate(GeometryHandle h, f32 tolerance = 0.01f)
 // Algorithm registration (call once at startup)
 void init();
 
-} // namespace primal::geometry
+} // namespace prism::geometry

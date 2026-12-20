@@ -16,7 +16,7 @@
 
 #include "../../Core/RHITypes.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class DawnDevice;
 
@@ -37,6 +37,6 @@ private:
     RenderPassDesc desc_;
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_WEBGPU

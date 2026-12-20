@@ -19,7 +19,7 @@
 
 #define USE_TRANSFORM_CACHE_MAP 1
 
-namespace primal::script {
+namespace prism::script {
 	namespace {
 		utl::vector<detail::script_ptr>				entity_scripts;
 		utl::vector<script_id>							dense_script_ids;
@@ -645,8 +645,8 @@ namespace primal::script {
 
 		script_creator get_script_creator(size_t tag)
 		{
-			auto script = primal::script::registry().find(tag);
-			assert(script != primal::script::registry().end() && script->first == tag);
+			auto script = prism::script::registry().find(tag);
+			assert(script != prism::script::registry().end() && script->first == tag);
 			return script->second;
 		}
 
@@ -1054,7 +1054,7 @@ namespace primal::script {
 		cache.scale = scale;
 	}
 
-} // namespace primal::script
+} // namespace prism::script
 
 #ifdef USE_WITH_EDITOR
 #include <atlsafe.h>
@@ -1062,12 +1062,12 @@ namespace primal::script {
 extern "C" __declspec(dllexport)
 LPSAFEARRAY get_script_names()
 {
-	const u32 size{ (u32)primal::script::script_names().size() };
+	const u32 size{ (u32)prism::script::script_names().size() };
 	if (!size) return nullptr;
 	CComSafeArray<BSTR> names(size);
 	for (u32 i{ 0 }; i < size; ++i)
 	{
-		names.SetAt(i, A2BSTR_EX(primal::script::script_names()[i].c_str()), false);
+		names.SetAt(i, A2BSTR_EX(prism::script::script_names()[i].c_str()), false);
 	}
 	return names.Detach();
 }
@@ -1076,10 +1076,10 @@ LPSAFEARRAY get_script_names()
 // === Phase 1 Task 6: register_external C ABI ===
 //
 // extern "C" implementations. These are file-scope functions (not in
-// primal::script namespace) because the C ABI requires unmangled names.
+// prism::script namespace) because the C ABI requires unmangled names.
 //
 // They access anonymous-namespace state (external_types_, external_script)
-// via fully-qualified path primal::script::external_types_ — anonymous
+// via fully-qualified path prism::script::external_types_ — anonymous
 // namespace members are accessible through the enclosing namespace within
 // the same translation unit.
 //
@@ -1102,14 +1102,14 @@ u64 script_register_external(
         std::fprintf(stderr, "script_register_external: invalid args\n");
         return u64_invalid_id;
     }
-    primal::script::detail::check_main_thread();
+    prism::script::detail::check_main_thread();
 
-    const u64 type_id = primal::script::external_types_.size();
-    primal::script::external_type_info info{};
+    const u64 type_id = prism::script::external_types_.size();
+    prism::script::external_type_info info{};
     info.name = type_name;
     info.user_data = user_data;
     info.callbacks = *callbacks;  // copy struct by value
-    primal::script::external_types_.push_back(info);
+    prism::script::external_types_.push_back(info);
 
     return type_id;
 }
@@ -1118,30 +1118,30 @@ u64 script_create_external(u64 type_id, u64 entity_id, void* instance_user_data)
 {
     // Arg validation first — same ordering as script_register_external.
     // A bogus type_id fails cleanly even if script::initialize() was never called.
-    if (type_id >= primal::script::external_types_.size()) {
+    if (type_id >= prism::script::external_types_.size()) {
         std::fprintf(stderr, "script_create_external: type_id out of range\n");
         return u64_invalid_id;
     }
-    primal::script::detail::check_main_thread();
+    prism::script::detail::check_main_thread();
 
     // Validate entity
-    const primal::game_entity::entity_id eid{ static_cast<primal::id::id_type>(entity_id) };
-    if (!primal::game_entity::is_alive(eid)) {
+    const prism::game_entity::entity_id eid{ static_cast<prism::id::id_type>(entity_id) };
+    if (!prism::game_entity::is_alive(eid)) {
         std::fprintf(stderr, "script_create_external: entity %llu is not alive\n",
                      (unsigned long long)entity_id);
         return u64_invalid_id;
     }
 
-    const auto& info = primal::script::external_types_[type_id];
-    primal::game_entity::entity entity{ eid };
+    const auto& info = prism::script::external_types_[type_id];
+    prism::game_entity::entity entity{ eid };
 
     // Construct the adapter. Both user_data channels propagated: type-level
     // from registration, instance-level from this call. Callbacks dispatch
     // via external_script::effective_user_data() (instance wins, NULL→type).
-    auto instance = std::make_unique<primal::script::external_script>(
+    auto instance = std::make_unique<prism::script::external_script>(
         info.user_data, instance_user_data, info.callbacks, entity);
 
-    primal::script::component sc = primal::script::create(std::move(instance), entity);
+    prism::script::component sc = prism::script::create(std::move(instance), entity);
     return static_cast<u64>(sc.get_id());
 }
 
@@ -1158,24 +1158,24 @@ u64 script_event_subscribe(
         std::fprintf(stderr, "script_event_subscribe: invalid args\n");
         return 0;
     }
-    primal::script::detail::check_main_thread();
+    prism::script::detail::check_main_thread();
 
     auto dispatcher = [handler](void* ud, const void* payload, u64 size) {
         handler(ud, payload, size);
     };
-    return primal::script::script_event_bus::instance().subscribe_by_name(
+    return prism::script::script_event_bus::instance().subscribe_by_name(
         event_name, user_data, std::move(dispatcher));
 }
 
 void script_event_unsubscribe(u64 subscription_id) {
     if (subscription_id == 0) return;
-    primal::script::detail::check_main_thread();
-    primal::script::script_event_bus::instance().unsubscribe(subscription_id);
+    prism::script::detail::check_main_thread();
+    prism::script::script_event_bus::instance().unsubscribe(subscription_id);
 }
 
 void script_event_unsubscribe_all(void* user_data) {
-    primal::script::detail::check_main_thread();
-    primal::script::script_event_bus::instance().unsubscribe_all_by_data(user_data);
+    prism::script::detail::check_main_thread();
+    prism::script::script_event_bus::instance().unsubscribe_all_by_data(user_data);
 }
 
 void script_event_emit(
@@ -1189,8 +1189,8 @@ void script_event_emit(
         if (deleter && payload) deleter(payload);
         return;
     }
-    primal::script::detail::check_main_thread();
-    primal::script::script_event_bus::instance().emit_by_name(
+    prism::script::detail::check_main_thread();
+    prism::script::script_event_bus::instance().emit_by_name(
         event_name, payload, payload_size, deleter);
 }
 

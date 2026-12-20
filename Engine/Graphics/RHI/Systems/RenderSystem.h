@@ -13,7 +13,7 @@
 #include "Graphics/RHI/Core/RHISystem.h"
 #include "Graphics/RHI/Core/RHIEntityManager.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 struct RenderSystemInitInfo {
     rhi::RHIDeviceBase* device{nullptr};
@@ -205,4 +205,4 @@ private:
     rhi::RenderPassHandle currentRenderPass_{rhi::handles::INVALID_RESOURCE};
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

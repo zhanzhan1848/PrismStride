@@ -3,7 +3,7 @@
 #include <cstring>
 #include <iostream>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 Material::Material() = default;
 
@@ -278,4 +278,4 @@ void Material::InvalidatePipelinesLocked() {
     pipelineCache_.clear();
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

@@ -18,7 +18,7 @@
 
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rhi::d3d12 {
+namespace prism::graphics::rhi::d3d12 {
 
 // ============================================================================
 // SlotPool：持久槽位 free-list
@@ -972,6 +972,6 @@ void D3D12Sampler::Destroy(D3D12DescriptorHeapManager& heaps) {
     }
 }
 
-} // namespace primal::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi::d3d12
 
 #endif // defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12

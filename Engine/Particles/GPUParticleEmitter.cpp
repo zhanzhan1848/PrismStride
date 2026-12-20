@@ -2,7 +2,7 @@
 #include "Graphics/RHI/Core/RHIMath.h"
 #ifndef DISABLE_PARTICLE_SYSTEM
 
-namespace primal::particles::gpu {
+namespace prism::particles::gpu {
 
 gpu_emitter::gpu_emitter(gpu_emitter_id id, const emitter_config& config)
     : id_(id)
@@ -92,6 +92,6 @@ gpu_emitter_config gpu_emitter::get_gpu_config() const {
     return gpu_config;
 }
 
-} // namespace primal::particles::gpu
+} // namespace prism::particles::gpu
 
 #endif // !DISABLE_PARTICLE_SYSTEM

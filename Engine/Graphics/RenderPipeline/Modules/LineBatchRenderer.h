@@ -4,7 +4,7 @@
 #include "Utilities/MathTypes.h"
 #include <vector>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 class LineBatchRenderer {
 public:
@@ -52,4 +52,4 @@ private:
     bool                       initialized_{false};
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

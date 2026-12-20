@@ -3,7 +3,7 @@
 #include "Graphics/MaterialGraph/MaterialNode.h"
 #include <cstring>
 
-namespace primal::graphics::material_graph {
+namespace prism::graphics::material_graph {
 
 class ConstantFloatNode : public MaterialNode {
 public:
@@ -196,4 +196,4 @@ inline const MaterialPinDescriptor ConstantTextureNode::kPins[] = {
     {"texture", 0, MaterialDataType::Texture2D, false},
 };
 
-} // namespace primal::graphics::material_graph
+} // namespace prism::graphics::material_graph

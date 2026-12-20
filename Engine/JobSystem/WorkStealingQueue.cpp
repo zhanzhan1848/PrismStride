@@ -1,6 +1,6 @@
 #include "WorkStealingQueue.h"
 
-namespace primal::jobsystem {
+namespace prism::jobsystem {
 
 // ============================================================================
 // Simple Mutex-Protected Work-Stealing Queue
@@ -87,4 +87,4 @@ template class WorkStealingQueue<Job*>;
 // Explicit template instantiation for unsigned int (used in tests)
 template class WorkStealingQueue<unsigned int>;
 
-} // namespace primal::jobsystem
+} // namespace prism::jobsystem

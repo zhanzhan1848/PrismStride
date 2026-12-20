@@ -2,7 +2,7 @@
 #include "CommonHeaders.h"
 #include "Graphics/ShaderIR/ShaderIROpcode.h"
 
-namespace primal::graphics::shader_ir {
+namespace prism::graphics::shader_ir {
 
 class ShaderIRFunction {
 public:
@@ -59,4 +59,4 @@ private:
     u16 register_count_{0};
 };
 
-} // namespace primal::graphics::shader_ir
+} // namespace prism::graphics::shader_ir

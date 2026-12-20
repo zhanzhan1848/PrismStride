@@ -83,17 +83,17 @@ EMSCRIPTEN_KEEPALIVE void wfc_reseed_new() {
 // WFCTileStyleRegistry::Compose — heavier than a reseed.
 EMSCRIPTEN_KEEPALIVE int wfc_get_style_count() {
     return static_cast<int>(
-        primal::graphics::wfc::WFCTileStyleRegistry::Instance().GetStyleCount());
+        prism::graphics::wfc::WFCTileStyleRegistry::Instance().GetStyleCount());
 }
 
 EMSCRIPTEN_KEEPALIVE const char* wfc_get_style_name(int idx) {
-    auto* s = primal::graphics::wfc::WFCTileStyleRegistry::Instance().GetStyle(
+    auto* s = prism::graphics::wfc::WFCTileStyleRegistry::Instance().GetStyle(
         static_cast<u32>(idx));
     return s ? s->GetName() : "";
 }
 
 EMSCRIPTEN_KEEPALIVE const char* wfc_get_style_display_name(int idx) {
-    auto* s = primal::graphics::wfc::WFCTileStyleRegistry::Instance().GetStyle(
+    auto* s = prism::graphics::wfc::WFCTileStyleRegistry::Instance().GetStyle(
         static_cast<u32>(idx));
     return s ? s->GetDisplayName() : "";
 }

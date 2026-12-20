@@ -34,7 +34,7 @@
 #include "Engine/Geometry/Operations/Trim.h"
 #include "Engine/JobSystem/JobSystem.h"
 
-class PCGScatterTestCase : public primal::test::RenderTestCase {
+class PCGScatterTestCase : public prism::test::RenderTestCase {
 public:
     bool Initialize() override;
     void Run() override;
@@ -53,21 +53,21 @@ private:
     void UpdateCamera();
     void UpdatePCGMaterialParams();
 
-    std::unique_ptr<primal::graphics::rhi::RHIDeviceBase> device;
-    primal::platform::window window;
-    primal::graphics::RenderSystem renderSystem;
-    primal::graphics::StandardRenderPipeline* pipeline = nullptr;
-    primal::graphics::RenderScene* scene = nullptr;
-    primal::graphics::RenderView* view = nullptr;
+    std::unique_ptr<prism::graphics::rhi::RHIDeviceBase> device;
+    prism::platform::window window;
+    prism::graphics::RenderSystem renderSystem;
+    prism::graphics::StandardRenderPipeline* pipeline = nullptr;
+    prism::graphics::RenderScene* scene = nullptr;
+    prism::graphics::RenderView* view = nullptr;
 
-    primal::math::v3 camera_pos_{0, 10, 25};
+    prism::math::v3 camera_pos_{0, 10, 25};
     float camera_yaw_{0.f};
     float camera_pitch_{-0.3f};
     float move_speed_{10.f};
     float rotate_speed_{2.f};
     time_it timer_;
     u64 frame_count_{0};
-    primal::geometry::GeometryHandle curve_handle_{};
+    prism::geometry::GeometryHandle curve_handle_{};
 
     // Procedural mesh slot offsets (registered after Sponza)
     u32 procedural_slot_base_{0};  // First procedural mesh slot index
@@ -82,26 +82,26 @@ private:
     u32 slot_plane_{0};
 
     // Hot-reload: persistent PCG graph for scatter
-    std::unique_ptr<primal::graphics::pcg::PCGGraph> pcg_graph_;
+    std::unique_ptr<prism::graphics::pcg::PCGGraph> pcg_graph_;
     u32 pcg_scatter_node_id_{0};
     u32 pcg_noise_node_id_{0};
     u32 pcg_mesh_node_id_{0};
-    std::vector<primal::id::id_type> pcg_entity_ids_;
+    std::vector<prism::id::id_type> pcg_entity_ids_;
     std::vector<u32> pcg_mesh_slots_;
     u32 pcg_target_count_{2000};
 
     // MarchingCubes demo (Phase 9.1): separate persistent graph so re-execute
     // doesn't re-run the main scatter graph (and vice versa).
-    std::unique_ptr<primal::graphics::pcg::PCGGraph> mc_graph_;
+    std::unique_ptr<prism::graphics::pcg::PCGGraph> mc_graph_;
     u32 mc_node_id_{0};
-    primal::id::id_type mc_entity_id_{primal::id::invalid_id};
+    prism::id::id_type mc_entity_id_{prism::id::invalid_id};
     f32 mc_iso_value_{0.0f};
     u32  mc_algorithm_{0};  // 0=SurfaceNets_CPU, 1=SurfaceNets_GPU (Phase 9.3a)
 
     // GlobalSDFMeshNode demo (Phase 9.3b): GPU-resident streaming terrain.
     // Held outside any PCGGraph because Execute() uses RenderPipeline::Get()
     // singleton + GPUMesher — no upstream nodes required. B toggles visibility.
-    std::unique_ptr<primal::graphics::pcg::GlobalSDFMeshNode> global_sdf_mesh_node_;
+    std::unique_ptr<prism::graphics::pcg::GlobalSDFMeshNode> global_sdf_mesh_node_;
     bool global_sdf_mesh_visible_{false};
 
     // True after ForwardSceneRenderer::SetLightColor has dimmed the default
@@ -134,7 +134,7 @@ private:
     bool key_0_pressed_{false};
 };
 
-class Engine_Test : public primal::test::RenderTestRunner {
+class Engine_Test : public prism::test::RenderTestRunner {
 public:
     Engine_Test();
 };

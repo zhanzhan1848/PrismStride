@@ -6,7 +6,7 @@
 #include "Engine/Graphics/WFC/WFCTypes.h"
 #include "Engine/Graphics/WFC/WFCTileRegistry.h"
 
-using namespace primal::graphics::wfc;
+using namespace prism::graphics::wfc;
 using namespace Engine::Test;
 
 TestResult TestMaskArraySize() {

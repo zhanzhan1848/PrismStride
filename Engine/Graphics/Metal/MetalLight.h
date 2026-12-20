@@ -1,12 +1,12 @@
 #pragma once
 #include "MetalCommonHeaders.h"
 
-namespace primal::graphics::metal
+namespace prism::graphics::metal
 {
     struct metal_frame_info;
 }
 
-namespace primal::graphics::metal::light
+namespace prism::graphics::metal::light
 {
     bool initialize();
     void shutdown();

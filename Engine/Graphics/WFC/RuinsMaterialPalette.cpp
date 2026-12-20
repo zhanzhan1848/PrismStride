@@ -11,7 +11,7 @@
 
 #include "../../Common/CommonHeaders.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 const RuinsMaterial kRuinsPalette[kRuinsPaletteCount] = {
     /* 0 stone_gray        */ {math::v3{0.45f, 0.45f, 0.45f}, 0.0f, 0.85f},
@@ -56,4 +56,4 @@ const RuinsMaterial* GetRuinsMaterialForTile(u32 tile_id) {
     }
 }
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

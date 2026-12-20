@@ -4,7 +4,7 @@
 #include <cstring>
 #include <fstream>
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 static constexpr float PI_F{3.14159265358979323846f};
 // SH9 DC coefficient for a uniform radiance L projected over the sphere:
@@ -381,4 +381,4 @@ void StaticProbeVolume::FillWithSkySeed(const math::v3& sky_color, float ray_max
     gpu_uploaded_ = false;
 }
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

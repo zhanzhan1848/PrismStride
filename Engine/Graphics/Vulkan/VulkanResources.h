@@ -3,7 +3,7 @@
 #pragma once
 #include "VulkanCommonHeaders.h"
 
-namespace primal::graphics::vulkan
+namespace prism::graphics::vulkan
 {
 
     struct image_init_info

@@ -39,7 +39,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace primal::tools
+namespace prism::tools
 {
 	namespace
 	{
@@ -606,4 +606,4 @@ namespace primal::tools
 		fbx_scene->Destroy();
 		manager->Destroy();
 	}
-} // primal::tools
+} // prism::tools

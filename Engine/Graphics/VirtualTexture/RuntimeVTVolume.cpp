@@ -12,9 +12,9 @@
 #include <iostream>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::vt {
+namespace prism::graphics::vt {
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 
 namespace {
 std::vector<char> readSpv(const char* path) {
@@ -328,4 +328,4 @@ bool runtime_vt_volume::produce_page(RHIDeviceBase* device, u32 vt_id, u32 page,
     return true;
 }
 
-} // namespace primal::graphics::vt
+} // namespace prism::graphics::vt

@@ -20,7 +20,7 @@
 #include "../../Core/RHITypes.h"
 #include "D3D12Abi.h"
 
-namespace primal::graphics::rhi::d3d12 {
+namespace prism::graphics::rhi::d3d12 {
 
 /// Root parameter 种类（预算相关的最小面）。
 struct D3D12RootParameterDesc {
@@ -67,4 +67,4 @@ D3D12RootSignatureBudget EstimateRootSignatureForLayouts(
         const DescriptorSetLayoutDesc* layouts, u32 layoutCount,
         u32 pushConstantSizeBytes = 0);
 
-} // namespace primal::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi::d3d12

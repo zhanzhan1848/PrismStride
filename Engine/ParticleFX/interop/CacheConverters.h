@@ -18,7 +18,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::convert {
+namespace prism::pfx::convert {
 
 // 明确的"库未接入"失败语义（宿主调用可探测能力）。
 bool vdb_converter_available();     // 当前恒 false
@@ -29,6 +29,6 @@ bool vdb_to_pgrid(const char* vdb_path, const char* grid_name, const char* out_p
 bool alembic_to_pcache(const char* abc_path, const char* object_path, f32 fps, const char* out_pcache,
                        std::string& err);
 
-} // namespace primal::pfx::convert
+} // namespace prism::pfx::convert
 
 #endif // !DISABLE_PARTICLE_FX

@@ -41,16 +41,16 @@
 #include <cmath>
 #include <cassert>
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-using namespace primal::math;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+using namespace prism::math;
 
 // ============================================================================
 // Engine_Test
 // ============================================================================
 
 Engine_Test::Engine_Test()
-    : primal::test::RenderTestRunner(std::make_unique<WFCRenderingTestCase>())
+    : prism::test::RenderTestRunner(std::make_unique<WFCRenderingTestCase>())
 {}
 
 // ============================================================================
@@ -73,11 +73,11 @@ bool WFCRenderingTestCase::Initialize() {
     std::cout << "[TestWFCRendering] Initializing..." << std::endl;
 
     // 1. Window
-    primal::platform::window_init_info winInfo{};
+    prism::platform::window_init_info winInfo{};
     winInfo.caption = "TestWFCRendering - WFC Phase B.1";
     winInfo.width = window_width_;
     winInfo.height = window_height_;
-    window = primal::platform::create_window(&winInfo);
+    window = prism::platform::create_window(&winInfo);
     if (!window.is_valid()) return false;
 
     // 2. Metal device + register with global device manager (pipeline lookups
@@ -163,7 +163,7 @@ bool WFCRenderingTestCase::Initialize() {
 // procedural meshes.
 
 void WFCRenderingTestCase::RegisterWFCCatalogMeshes() {
-    using namespace primal::content;
+    using namespace prism::content;
 
     // Capture the slot base BEFORE registering so we can offset the 5 new
     // meshes regardless of how many meshes were already registered.
@@ -171,8 +171,8 @@ void WFCRenderingTestCase::RegisterWFCCatalogMeshes() {
     const u32 slot_base = fwd ? fwd->GetMeshInfoCount() : 0;
 
     // No-texture fallback (same as TestPCGScatter's procedural registration).
-    primal::id::id_type noTex[3] = {
-        primal::id::invalid_id, primal::id::invalid_id, primal::id::invalid_id
+    prism::id::id_type noTex[3] = {
+        prism::id::invalid_id, prism::id::invalid_id, prism::id::invalid_id
     };
 
     // Order MUST match the WFCTileCatalog tile_id assignment (0..4):
@@ -218,7 +218,7 @@ void WFCRenderingTestCase::RegisterWFCCatalogMeshes() {
 // CycleMode can re-solve without rebuilding the catalog each toggle.
 
 void WFCRenderingTestCase::SetupWFCCatalog() {
-    using namespace primal::graphics::wfc;
+    using namespace prism::graphics::wfc;
     registry_ = std::make_unique<WFCTileRegistry>();
     adjacency_ = std::make_unique<TileAdjacencyTable>();
     WFCTileCatalog::Populate(*registry_, *adjacency_);
@@ -227,15 +227,15 @@ void WFCRenderingTestCase::SetupWFCCatalog() {
     // RegisterWFCCatalogMeshes. Same logic as the old RunSolverAndEmit lines
     // 269-278, but now runs once and is reused by CycleMode.
     registry_->GetMutable(wfc_tile_id{0}).mesh_handles[0] =
-        primal::geometry::geometry_id{slot_cube};
+        prism::geometry::geometry_id{slot_cube};
     registry_->GetMutable(wfc_tile_id{1}).mesh_handles[0] =
-        primal::geometry::geometry_id{slot_ramp};
+        prism::geometry::geometry_id{slot_ramp};
     registry_->GetMutable(wfc_tile_id{2}).mesh_handles[0] =
-        primal::geometry::geometry_id{slot_corner_in};
+        prism::geometry::geometry_id{slot_corner_in};
     registry_->GetMutable(wfc_tile_id{3}).mesh_handles[0] =
-        primal::geometry::geometry_id{slot_corner_out};
+        prism::geometry::geometry_id{slot_corner_out};
     registry_->GetMutable(wfc_tile_id{4}).mesh_handles[0] =
-        primal::geometry::geometry_id{slot_pillar};
+        prism::geometry::geometry_id{slot_pillar};
 
     std::cout << "[TestWFCRendering] Catalog ready (5 tiles, "
               << registry_->Count() << " registered)" << std::endl;
@@ -253,9 +253,9 @@ f32 WFCRenderingTestCase::CellSizeForCurrentMode() const {
     return 1.0f;  // tiles are 1×1×1 world units
 }
 
-primal::graphics::wfc::WFCGridCoord
+prism::graphics::wfc::WFCGridCoord
 WFCRenderingTestCase::GridSizeForCurrentMode() const {
-    using namespace primal::graphics::wfc;
+    using namespace prism::graphics::wfc;
     if (mode_ == RenderMode::TwoD) {
         return WFCGridCoord{4, 4, 1};
     }
@@ -272,7 +272,7 @@ WFCRenderingTestCase::GridSizeForCurrentMode() const {
 // start from a clean scene), and on Shutdown.
 
 void WFCRenderingTestCase::DestroyAllSpawnedEntities() {
-    using namespace primal::graphics::pcg;
+    using namespace prism::graphics::pcg;
     if (!wfc_entity_ids.empty()) {
         PCGEntityFactory::DestroyEntities(wfc_entity_ids);
     }
@@ -297,7 +297,7 @@ void WFCRenderingTestCase::DestroyAllSpawnedEntities() {
 //     be called once per frame from PumpSolverFrame.
 
 void WFCRenderingTestCase::ReseedSolver() {
-    using namespace primal::graphics::wfc;
+    using namespace prism::graphics::wfc;
 
     DestroyAllSpawnedEntities();
 
@@ -341,8 +341,8 @@ void WFCRenderingTestCase::ReseedSolver() {
 //   5. Detect completion (Done / GivenUp).
 
 void WFCRenderingTestCase::PumpSolverFrame() {
-    using namespace primal::graphics::wfc;
-    using namespace primal::graphics::pcg;
+    using namespace prism::graphics::wfc;
+    using namespace prism::graphics::pcg;
 
     if (solver_done_ || !solver_) return;
 
@@ -416,7 +416,7 @@ void WFCRenderingTestCase::Run() {
     // Phase B.1: key M cycles between 3D (4x4x4) and 2D (4x4x1) modes.
     // Rising-edge detection — one cycle per key press, not per frame.
     {
-        using namespace primal::input;
+        using namespace prism::input;
         input_value val{};
         get(input_source::keyboard, input_code::key_m, val);
         if (val.current.x > 0.0f) {
@@ -431,7 +431,7 @@ void WFCRenderingTestCase::Run() {
 
     // Phase B.2: 'R' re-seeds the solver with a new RNG seed.
     {
-        using namespace primal::input;
+        using namespace prism::input;
         input_value val{};
         get(input_source::keyboard, input_code::key_r, val);
         if (val.current.x > 0.0f) {
@@ -447,7 +447,7 @@ void WFCRenderingTestCase::Run() {
 
     // Phase B.2: 'Space' pauses/resumes streaming.
     {
-        using namespace primal::input;
+        using namespace prism::input;
         input_value val{};
         get(input_source::keyboard, input_code::key_space, val);
         if (val.current.x > 0.0f) {
@@ -557,12 +557,12 @@ void WFCRenderingTestCase::Shutdown() {
     if (scene) { delete scene; scene = nullptr; }
     if (view)  { delete view;  view = nullptr; }
     if (window.is_valid()) {
-        primal::platform::remove_window(window.get_id());
+        prism::platform::remove_window(window.get_id());
     }
     device.reset();
     // Mirror TestPCGScatter teardown: content subsystem holds free_lists that
     // assert on destruction if entries remain.
-    primal::content::shutdown();
+    prism::content::shutdown();
 }
 
 // ============================================================================
@@ -576,11 +576,11 @@ void WFCRenderingTestCase::SnapCameraForCurrentMode() {
     if (mode_ == RenderMode::TwoD) {
         // 2D grid on XY plane (z=0). View from +Z toward origin.
         // pos (2,2,6) -> forward = (0,0,-1). yaw=0, pitch=0.
-        camera_pos_ = primal::math::v3{2.0f, 2.0f, 6.0f};
+        camera_pos_ = prism::math::v3{2.0f, 2.0f, 6.0f};
         camera_yaw_ = 0.0f;
         camera_pitch_ = 0.0f;
     } else {
-        camera_pos_ = primal::math::v3{8.0f, 8.0f, 8.0f};
+        camera_pos_ = prism::math::v3{8.0f, 8.0f, 8.0f};
         camera_yaw_ = 0.0f;
         camera_pitch_ = -0.4f;
     }

@@ -22,8 +22,8 @@ BOOL APIENTRY DllMain( HMODULE hModule,
         _CrtSetDbgFlag(_CRTDBG_ALLOC_MEM_DF | _CRTDBG_LEAK_CHECK_DF);// 检测内存泄露
 #endif
         // 日志 L1：注入核心诊断插槽（DLL_PROCESS_ATTACH 单线程一次性，安全）。
-        primal::engine_dll::diag::RegisterCoreEmitter();
-        primal::engine_dll::diag::InstallCrashHandler();
+        prism::engine_dll::diag::RegisterCoreEmitter();
+        prism::engine_dll::diag::InstallCrashHandler();
         break;
     case DLL_THREAD_ATTACH:
     case DLL_THREAD_DETACH:
@@ -49,9 +49,9 @@ BOOL APIENTRY DllMain( HMODULE hModule,
 __attribute__((constructor)) static void library_init()
 {
     // 日志 L1（CLI 规划 §11.2/§11.4 轨道 B）：库加载即把本模块的诊断分发器
-    // 注入核心插槽——核心层的 primal::diag::Emit 由此直达三 sink。
-    primal::engine_dll::diag::RegisterCoreEmitter();
-    primal::engine_dll::diag::InstallCrashHandler();
+    // 注入核心插槽——核心层的 prism::diag::Emit 由此直达三 sink。
+    prism::engine_dll::diag::RegisterCoreEmitter();
+    prism::engine_dll::diag::InstallCrashHandler();
 
     PRIMAL_LOG_STREAM(Error, "Engine") << "Library is being loaded." << std::endl;
 #if _DEBUG

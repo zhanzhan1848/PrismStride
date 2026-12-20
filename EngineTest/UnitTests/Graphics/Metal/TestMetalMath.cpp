@@ -3,8 +3,8 @@
 #include <cassert>
 #include <cmath>
 
-using namespace primal::graphics::rhi::metal;
-using namespace primal::math;
+using namespace prism::graphics::rhi::metal;
+using namespace prism::math;
 
 // Helper to print vector
 void print_vec4(const char* name, simd::float4 v) {

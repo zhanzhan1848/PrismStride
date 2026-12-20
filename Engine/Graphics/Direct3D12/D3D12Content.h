@@ -1,7 +1,7 @@
 #pragma once
 #include "D3D12CommonHeaders.h"
 
-namespace primal::graphics::d3d12::content 
+namespace prism::graphics::d3d12::content
 {
 	bool initialize();
 	void shutdown();

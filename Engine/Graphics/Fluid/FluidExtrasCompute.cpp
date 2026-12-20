@@ -12,9 +12,9 @@
 #include <limits>
 #include <type_traits>
 
-namespace primal::graphics::fluid {
+namespace prism::graphics::fluid {
 namespace {
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 
 struct OceanGpuParams {
     std::array<float, 4> metadata{};
@@ -38,7 +38,7 @@ struct CoupledGpuParams {
 
 static_assert(sizeof(OceanGpuParams) == 4 * (4 + 4 + 16 + 16 + 16) + 16);
 static_assert(sizeof(CoupledGpuParams) == 8 * 4 * sizeof(float));
-static_assert(sizeof(primal::fluid::Particle) == 7 * sizeof(float));
+static_assert(sizeof(prism::fluid::Particle) == 7 * sizeof(float));
 
 struct DeviceKernel {
     RHIDeviceBase* device{};
@@ -313,16 +313,16 @@ bool ensure_coupled_buffers(RHIDeviceBase& device, DeviceKernel& kernel, Coupled
     if (buffers.device) buffers.Reset();
     buffers.device = &device;
     const std::size_t capacity = std::max<std::size_t>(64, std::bit_ceil(count));
-    const std::size_t particleBytes = capacity * sizeof(primal::fluid::Particle);
+    const std::size_t particleBytes = capacity * sizeof(prism::fluid::Particle);
     constexpr std::uint32_t uploadFlags=std::uint32_t(BufferUsageFlags::TransferSrc);
     constexpr std::uint32_t storageFlags=std::uint32_t(BufferUsageFlags::Storage)|
         std::uint32_t(BufferUsageFlags::TransferDst)|std::uint32_t(BufferUsageFlags::TransferSrc);
     buffers.inputUpload=make_buffer(device,particleBytes,GPUMemoryUsage::Dynamic,uploadFlags);
     buffers.parameterUpload=make_buffer(device,sizeof(CoupledGpuParams),GPUMemoryUsage::Dynamic,uploadFlags);
     buffers.inputStorage=make_buffer(device,particleBytes,GPUMemoryUsage::Static,storageFlags,
-        static_cast<std::uint32_t>(capacity),sizeof(primal::fluid::Particle));
+        static_cast<std::uint32_t>(capacity),sizeof(prism::fluid::Particle));
     buffers.outputStorage=make_buffer(device,particleBytes,GPUMemoryUsage::Static,storageFlags,
-        static_cast<std::uint32_t>(capacity),sizeof(primal::fluid::Particle));
+        static_cast<std::uint32_t>(capacity),sizeof(prism::fluid::Particle));
     buffers.parameterStorage=make_buffer(device,sizeof(CoupledGpuParams),GPUMemoryUsage::Static,storageFlags,
         1,static_cast<std::uint32_t>(sizeof(CoupledGpuParams)));
     buffers.stateStorage=make_buffer(device,sizeof(float)*20,GPUMemoryUsage::Static,storageFlags,20,sizeof(float));
@@ -458,10 +458,10 @@ bool dispatch_ocean(RHIDeviceBase& device, DeviceKernel& kernel, OceanBuffers& b
 }
 
 bool dispatch_coupled(RHIDeviceBase& device, DeviceKernel& kernel, CoupledBuffers& buffers,
-                      const std::vector<primal::fluid::Particle>& particles,
-                      const CoupledGpuParams& params, std::vector<primal::fluid::Particle>& output,
+                      const std::vector<prism::fluid::Particle>& particles,
+                      const CoupledGpuParams& params, std::vector<prism::fluid::Particle>& output,
                       std::array<float, 20>& state, FluidExtrasReport& report) {
-    using namespace primal::fluid;
+    using namespace prism::fluid;
     if (!initialize_coupled_kernel(device, kernel, report)) return false;
     if (!ensure_coupled_buffers(device, kernel, buffers, particles.size(), report)) return false;
     const std::size_t particleBytes = particles.size() * sizeof(Particle);
@@ -545,10 +545,10 @@ FluidExtrasComputeSession& FluidExtrasComputeSession::operator=(FluidExtrasCompu
 FluidExtrasReport FluidExtrasComputeSession::DispatchOceanGrid(
     rhi::RHIDeviceBase& device, float originX, float originZ,
     float stepX, float stepZ, std::uint32_t nx, std::uint32_t nz,
-    std::span<const primal::fluid::OceanWave> waves, float depthMeters,
+    std::span<const prism::fluid::OceanWave> waves, float depthMeters,
     float flowX, float flowZ, double seconds,
-    const primal::fluid::OceanFlowMap* flowMap,
-    std::vector<primal::fluid::OceanSample>& samples) {
+    const prism::fluid::OceanFlowMap* flowMap,
+    std::vector<prism::fluid::OceanSample>& samples) {
     FluidExtrasReport report;
     report.deviceName = device.GetDeviceInfo().deviceName;
     if (!std::isfinite(originX) || !std::isfinite(originZ) || !std::isfinite(stepX) ||
@@ -567,10 +567,10 @@ FluidExtrasReport FluidExtrasComputeSession::DispatchOceanGrid(
 
 FluidExtrasReport FluidExtrasComputeSession::DispatchOceanSamples(
     rhi::RHIDeviceBase& device, std::span<const std::array<float, 2>> coordinates,
-    std::span<const primal::fluid::OceanWave> waves, float depthMeters,
+    std::span<const prism::fluid::OceanWave> waves, float depthMeters,
     float flowX, float flowZ, double seconds,
-    const primal::fluid::OceanFlowMap* flowMap,
-    std::vector<primal::fluid::OceanSample>& samples) {
+    const prism::fluid::OceanFlowMap* flowMap,
+    std::vector<prism::fluid::OceanSample>& samples) {
     FluidExtrasReport report;
     report.deviceName = device.GetDeviceInfo().deviceName;
     if (impl_->owner && impl_->owner != &device) {
@@ -604,8 +604,8 @@ FluidExtrasReport FluidExtrasComputeSession::DispatchOceanSamples(
         params.waves[i] = {wave.wavelength, wave.amplitude, wave.directionX, wave.directionZ};
         params.waveInfo[i] = {wave.steepness, wave.phase, 0, 0};
     }
-    primal::fluid::OceanSample validationSample{};
-    if (!primal::fluid::SampleOcean(waves, depthMeters, flowX, flowZ,
+    prism::fluid::OceanSample validationSample{};
+    if (!prism::fluid::SampleOcean(waves, depthMeters, flowX, flowZ,
             coordinates.front()[0], coordinates.front()[1], seconds, validationSample, flowMap)) {
         report.detail = "CPU reference rejected GPU ocean inputs";
         return report;
@@ -613,7 +613,7 @@ FluidExtrasReport FluidExtrasComputeSession::DispatchOceanSamples(
     std::vector<float> values(count * 9);
     if (!dispatch_ocean(device, impl_->ocean, impl_->oceanBuffers,
                         coordinates, params, values, report)) return report;
-    std::vector<primal::fluid::OceanSample> next(count);
+    std::vector<prism::fluid::OceanSample> next(count);
     for (std::size_t i = 0; i < count; ++i) {
         auto& sample = next[i];
         for (std::size_t axis = 0; axis < 3; ++axis) {
@@ -634,13 +634,13 @@ FluidExtrasReport FluidExtrasComputeSession::DispatchOceanSamples(
 }
 
 FluidExtrasReport FluidExtrasComputeSession::DispatchCoupledSphereStep(
-    rhi::RHIDeviceBase& device, const primal::fluid::CoupledWaterSphereConfig& config,
-    const primal::fluid::CoupledWaterSphereState& currentState, float initialWaterSurfaceYMeters,
-    const std::vector<primal::fluid::Particle>& gpuSolvedWater, float deltaSeconds,
-    std::vector<primal::fluid::Particle>& waterWithReaction,
-    primal::fluid::CoupledWaterSphereState& nextState,
-    const primal::fluid::CoupledWaterSphereState& previousState,
-    const primal::fluid::Vec3& contactImpulseNewtonSeconds) {
+    rhi::RHIDeviceBase& device, const prism::fluid::CoupledWaterSphereConfig& config,
+    const prism::fluid::CoupledWaterSphereState& currentState, float initialWaterSurfaceYMeters,
+    const std::vector<prism::fluid::Particle>& gpuSolvedWater, float deltaSeconds,
+    std::vector<prism::fluid::Particle>& waterWithReaction,
+    prism::fluid::CoupledWaterSphereState& nextState,
+    const prism::fluid::CoupledWaterSphereState& previousState,
+    const prism::fluid::Vec3& contactImpulseNewtonSeconds) {
     FluidExtrasReport report;
     report.deviceName = device.GetDeviceInfo().deviceName;
     if (impl_->owner && impl_->owner != &device) {
@@ -691,7 +691,7 @@ FluidExtrasReport FluidExtrasComputeSession::DispatchCoupledSphereStep(
     // counts.y is the runtime-zero XOR mask used by WGSL's binary32 round trip.
     params.counts={static_cast<std::uint32_t>(gpuSolvedWater.size()),0,0,0};
     std::array<float,20> outputState{};
-    std::vector<primal::fluid::Particle> output;
+    std::vector<prism::fluid::Particle> output;
     if (!dispatch_coupled(device,impl_->coupled,impl_->coupledBuffers,gpuSolvedWater,params,output,outputState,report)) return report;
     for (float value : outputState) if (!std::isfinite(value)) {
         report.detail="GPU coupled-sphere returned non-finite state";
@@ -728,4 +728,4 @@ void FluidExtrasComputeSession::Reset() {
     impl_->owner = nullptr;
 }
 
-} // namespace primal::graphics::fluid
+} // namespace prism::graphics::fluid

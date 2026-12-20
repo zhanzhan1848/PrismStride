@@ -11,11 +11,11 @@
 #include "../../../Engine/Utilities/SphericalHarmonics.h"
 #include <iostream>
 
-using namespace primal::math;
-using namespace primal::math::sh;
-using namespace primal::graphics::lighting;
+using namespace prism::math;
+using namespace prism::math::sh;
+using namespace prism::graphics::lighting;
 
-namespace primal::test
+namespace prism::test
 {
     // 辅助函数：创建纯色 SH
     SH9Color CreateSolidColorSH(const v3& color)
@@ -82,7 +82,7 @@ namespace primal::test
 int main()
 {
     Engine::Test::TestSuite suite("Light Probe Tests");
-    suite.AddTestCase(Engine::Test::TestCase("Light Probe Interpolation", primal::test::TestLightProbeInterpolation));
+    suite.AddTestCase(Engine::Test::TestCase("Light Probe Interpolation", prism::test::TestLightProbeInterpolation));
     
     auto stats = suite.RunAllTests();
     return stats.failedTests > 0 ? 1 : 0;

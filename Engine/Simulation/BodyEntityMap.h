@@ -10,7 +10,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace primal::simulation {
+namespace prism::simulation {
 
 class body_entity_map
 {
@@ -49,4 +49,4 @@ private:
     u64                                  _next_id{ 1 };
 };
 
-} // namespace primal::simulation
+} // namespace prism::simulation

@@ -11,7 +11,7 @@
 #include <dispatch/dispatch.h>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 MetalSync::MetalSync(MTL::Device* device) {
     if (device) {
@@ -120,4 +120,4 @@ MTL::SharedEvent* MetalSync::DetachNativeEvent() {
     return temp;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

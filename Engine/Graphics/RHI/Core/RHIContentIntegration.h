@@ -14,7 +14,7 @@
 #include <unordered_map>
 #include <memory>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // 前向声明
 class RHIDeterministicPrefetchManager;
@@ -406,4 +406,4 @@ bool ConfigureContentPrefetchLimits(
 
 } // namespace content_integration
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

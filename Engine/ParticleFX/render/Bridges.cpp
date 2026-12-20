@@ -14,9 +14,9 @@
 #include <mutex>
 #include <unordered_map>
 
-namespace primal::pfx::render {
+namespace prism::pfx::render {
 
-namespace rhi = primal::graphics::rhi;
+namespace rhi = prism::graphics::rhi;
 
 std::vector<graphics::volume::VolumeParticle> pack_volume_particles(
     const attribute_store& store, f32 radius_at_scale_one, f32 density_scale) {
@@ -260,6 +260,6 @@ bool load_instance_geometry(const char* cooked_mesh_path, instance_geometry& out
     return true;
 }
 
-} // namespace primal::pfx::render
+} // namespace prism::pfx::render
 
 #endif // !DISABLE_PARTICLE_FX

@@ -9,13 +9,13 @@
 #include <vector>
 
 namespace {
-using primal::fluid::BuildLiquidSurfaceMesh;
-using primal::fluid::LiquidSurfaceMeshConfig;
-using primal::fluid::LiquidSurfaceMeshData;
-using primal::fluid::LiquidConfig;
-using primal::fluid::LiquidSolver;
-using primal::fluid::Particle;
-using primal::fluid::ValidateClosedLiquidSurface;
+using prism::fluid::BuildLiquidSurfaceMesh;
+using prism::fluid::LiquidSurfaceMeshConfig;
+using prism::fluid::LiquidSurfaceMeshData;
+using prism::fluid::LiquidConfig;
+using prism::fluid::LiquidSolver;
+using prism::fluid::Particle;
+using prism::fluid::ValidateClosedLiquidSurface;
 
 bool build_block(std::uint32_t side, LiquidSurfaceMeshData& mesh,
                  std::string& error) {

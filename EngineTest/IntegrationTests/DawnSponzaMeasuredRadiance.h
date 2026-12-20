@@ -2,7 +2,7 @@
 #include "DawnSponzaGeometry.h"
 #include "DawnSponzaShadowFit.h"
 #include "Engine/Graphics/Lumen/DDGISlotMap.h"
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 // Borrowed inputs must outlive this producer. Its compact ray
 // order is the measured update-list order, not the full probe-array order.
 class MeasuredRadiance {

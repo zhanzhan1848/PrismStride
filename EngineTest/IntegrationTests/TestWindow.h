@@ -6,7 +6,7 @@
 #include "../Platform/PlatformTypes.h"
 #include "../Platform/Platform.h"
 
-using namespace primal;
+using namespace prism;
 
 platform::window _windows[4];
 

@@ -19,7 +19,7 @@
 #include "EngineAPI/CameraComponent.h"
 #include "Graphics/RHI/Core/RHIMath.h"
 
-namespace primal::graphics::scene_sync {
+namespace prism::graphics::scene_sync {
 
 void SyncCamerasFromECS(RenderView& view, id::id_type preferred_entity_id) {
     const u64 count = game_entity::entity_count();
@@ -29,8 +29,8 @@ void SyncCamerasFromECS(RenderView& view, id::id_type preferred_entity_id) {
         if (!game_entity::is_alive(eid)) return false;
         if ((game_entity::get_component_mask(eid) & camera_mask) == 0) return false;
 
-        primal::camera::component cc{
-            primal::camera::camera_component_id{ static_cast<id::id_type>(eid) }
+        prism::camera::component cc{
+            prism::camera::camera_component_id{ static_cast<id::id_type>(eid) }
         };
         if (!cc.is_valid()) return false;
 
@@ -72,10 +72,10 @@ const component_mask mask = game_entity::get_component_mask(eid);
 if ((mask & camera_mask) == 0) continue;
 
 // 找到了 — 构造 ECS Camera 组件 handle。
-// 注意：必须是 primal::camera::component（ECS 组件），不是
-// primal::graphics::camera（旧 platform_interface handle）。
-primal::camera::component cc{
-    primal::camera::camera_component_id{ static_cast<id::id_type>(eid) }
+// 注意：必须是 prism::camera::component（ECS 组件），不是
+// prism::graphics::camera（旧 platform_interface handle）。
+prism::camera::component cc{
+    prism::camera::camera_component_id{ static_cast<id::id_type>(eid) }
 };
 if (!cc.is_valid()) return;  // 不太可能，但防御性返回避免后续崩溃
 
@@ -116,4 +116,4 @@ return;  // 第一个 Camera 胜出，无需继续遍历
 // 没有 Camera entity — no-op。
 }
 
-} // namespace primal::graphics::scene_sync
+} // namespace prism::graphics::scene_sync

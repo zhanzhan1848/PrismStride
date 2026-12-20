@@ -1,11 +1,12 @@
 #pragma once
 
+#include "../../Common/PrismNamespace.h"
 #include <cstdint>
 #include <cstddef>
 #include <string>
 #include <vector>
 
-namespace primal::neural {
+namespace prism::neural {
 
 using u8 = std::uint8_t;
 using u16 = std::uint16_t;
@@ -66,4 +67,4 @@ bool ParsePnn(const u8* data, size_t size, NeuralNetwork& out, std::string* err)
 /// 文件加载便捷封装（内部读全量后走 ParsePnn）。
 bool LoadPnnFile(const std::string& path, NeuralNetwork& out, std::string* err);
 
-} // namespace primal::neural
+} // namespace prism::neural

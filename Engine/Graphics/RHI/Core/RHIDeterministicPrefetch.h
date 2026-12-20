@@ -23,7 +23,7 @@
 #include <chrono>
 #include <memory>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // 编译开关：确定性预取系统（默认启用）
 #ifndef RHI_DETERMINISTIC_PREFETCH_ENABLED
@@ -556,4 +556,4 @@ u64 GetSystemMemorySize();
  */
 u64 GetCurrentTimestamp();
 } // namespace deterministic_prefetch
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

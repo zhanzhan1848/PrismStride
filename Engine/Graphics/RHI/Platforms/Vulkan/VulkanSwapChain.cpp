@@ -24,7 +24,7 @@
 #include <iostream>
 #include <cstring>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 VulkanSwapChain::VulkanSwapChain(VulkanDevice& device, const SwapChainDesc& desc)
     : RHISwapChain(device, desc) {
@@ -504,6 +504,6 @@ void VulkanSwapChain::Resize(u32 width, u32 height) {
     if (!Recreate()) return;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_VULKAN

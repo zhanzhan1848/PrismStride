@@ -34,12 +34,12 @@
 #include <vector>
 #include <fstream>
 
-using namespace primal;
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-using namespace primal::graphics::lumen;
-using namespace primal::graphics::rendergraph;
-using namespace primal::math;
+using namespace prism;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+using namespace prism::graphics::lumen;
+using namespace prism::graphics::rendergraph;
+using namespace prism::math;
 using namespace Engine::Test;
 
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN

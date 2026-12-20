@@ -9,7 +9,7 @@
 
 
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 class ParticlePass {
 public:
@@ -120,11 +120,11 @@ private:
     void update_descriptor_set(u32 frame_index);
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics
 
 #else
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 // Stub types used when DISABLE_PARTICLE_SYSTEM is defined.
 namespace particles {
@@ -144,6 +144,6 @@ public:
     void set_depth_write_enabled(bool) {}
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics
 
 #endif // !DISABLE_PARTICLE_SYSTEM

@@ -23,8 +23,8 @@
 #include "EngineAPI/GameEntity_impl.h"
 #include "EngineAPI/Light.h"
 
-using namespace primal;
-using primal::component::Light;
+using namespace prism;
+using prism::component::Light;
 
 namespace {
 

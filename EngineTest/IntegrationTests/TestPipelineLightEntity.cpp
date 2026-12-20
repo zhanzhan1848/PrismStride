@@ -34,8 +34,8 @@
 #include <cmath>
 #include <iostream>
 
-using namespace primal;
-using namespace primal::graphics;
+using namespace prism;
+using namespace prism::graphics;
 
 static int g_failures = 0;
 

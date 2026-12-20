@@ -4,7 +4,7 @@
 #include <vector>
 #include "Graphics/RHI/Core/RHIDevice.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 // Persistent GPU buffer bundle for a streaming mesh entity. Allocated once at
 // node creation; reused across re-executes (only the counters buffer is zeroed
@@ -60,4 +60,4 @@ StreamingMesh CreateStreamingMesh(
 // Does NOT unregister the entity - caller must do that first.
 void DestroyStreamingMesh(rhi::RHIDeviceBase* device, StreamingMesh& sm);
 
-} // namespace primal::graphics
+} // namespace prism::graphics

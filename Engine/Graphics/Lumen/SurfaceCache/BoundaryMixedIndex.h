@@ -1,7 +1,7 @@
 #pragma once
 #include "BoundaryLightingPoints.h"
 #include <map>
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 // Mirror a same-resolution static composite for positive diagonal transforms.
 // The GPU consumer still verifies actual ID/depth/position before using a source.
 template<class Card,class Matrix>

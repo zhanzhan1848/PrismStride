@@ -59,12 +59,12 @@
 
 class TestVulkanFroxelRenderGraph;
 
-class Engine_Test : public primal::test::RenderTestRunner {
+class Engine_Test : public prism::test::RenderTestRunner {
 public:
     Engine_Test();
 };
 
-class TestVulkanFroxelRenderGraph : public primal::test::RenderTestCase {
+class TestVulkanFroxelRenderGraph : public prism::test::RenderTestCase {
 public:
     TestVulkanFroxelRenderGraph() = default;
     ~TestVulkanFroxelRenderGraph() override;
@@ -87,9 +87,9 @@ private:
     void RunFroxelGate(u64 frameNo);
     // 3D 纹理读回（staging copy + half-float 解码，复用 FROXEL_DUMP 已验证
     // 路径：CopyTextureToBuffer 直拷、独立 cmd buffer、WaitForCompletion）。
-    bool ReadGridRGBA16F(primal::graphics::rhi::ResourceHandle tex, u32 w, u32 h, u32 d,
+    bool ReadGridRGBA16F(prism::graphics::rhi::ResourceHandle tex, u32 w, u32 h, u32 d,
                          std::vector<float>& out);
-    bool ReadGridR16F(primal::graphics::rhi::ResourceHandle tex, u32 w, u32 h, u32 d,
+    bool ReadGridR16F(prism::graphics::rhi::ResourceHandle tex, u32 w, u32 h, u32 d,
                       std::vector<float>& out);
     // 半分辨率 resolve 散射图读回（RGB=scatter, A=transmittance），存 PPM。
     bool CaptureFinalPPM(const char* tag);
@@ -121,54 +121,54 @@ private:
     double gateFrameTimeAccumMs_{0.0};
     u32 gateFrameTimeFrames_{0};
 
-    primal::platform::window window_;
-    primal::graphics::rhi::RHIDeviceBase* device_{nullptr};
-    std::unique_ptr<primal::graphics::rhi::RHIDeviceBase> deviceOwnership_;
-    primal::graphics::RenderSystem renderSystem_;
-    std::unique_ptr<primal::graphics::StandardRenderPipeline> pipeline_;
-    primal::graphics::RenderScene scene_;
-    primal::graphics::RenderView view_;
+    prism::platform::window window_;
+    prism::graphics::rhi::RHIDeviceBase* device_{nullptr};
+    std::unique_ptr<prism::graphics::rhi::RHIDeviceBase> deviceOwnership_;
+    prism::graphics::RenderSystem renderSystem_;
+    std::unique_ptr<prism::graphics::StandardRenderPipeline> pipeline_;
+    prism::graphics::RenderScene scene_;
+    prism::graphics::RenderView view_;
 
     // Sponza scene state — mirrors TestVulkanStandardPipelineRender_NonEditor.
-    primal::utl::vector<primal::graphics::SceneDataMeshInfo> sceneMeshes_;
-    std::vector<std::shared_ptr<primal::graphics::MaterialInstance>> materialInstances_;
-    std::vector<primal::game_entity::entity> entities_;
-    std::vector<primal::cluster::component> clusterComps_;
-    std::shared_ptr<primal::graphics::Material> sharedMaterial_;
-    primal::graphics::nanite::GPUMaterialRegistry* materialRegistry_{nullptr};
+    prism::utl::vector<prism::graphics::SceneDataMeshInfo> sceneMeshes_;
+    std::vector<std::shared_ptr<prism::graphics::MaterialInstance>> materialInstances_;
+    std::vector<prism::game_entity::entity> entities_;
+    std::vector<prism::cluster::component> clusterComps_;
+    std::shared_ptr<prism::graphics::Material> sharedMaterial_;
+    prism::graphics::nanite::GPUMaterialRegistry* materialRegistry_{nullptr};
 
     // Offline SDF merger — loads per-mesh SDF from pipeline model for visualization.
-    primal::graphics::nanite::OfflineSDFMerger* offlineSDFMerger_{nullptr};
+    prism::graphics::nanite::OfflineSDFMerger* offlineSDFMerger_{nullptr};
 
-    primal::graphics::rhi::ResourceHandle fallbackDiffuse_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    primal::graphics::rhi::ResourceHandle fallbackNormal_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    primal::graphics::rhi::ResourceHandle fallbackORM_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    primal::graphics::rhi::SamplerHandle materialSampler_{primal::graphics::rhi::handles::INVALID_SAMPLER};
-    primal::graphics::rhi::SamplerHandle texSampler_{primal::graphics::rhi::handles::INVALID_SAMPLER};
+    prism::graphics::rhi::ResourceHandle fallbackDiffuse_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::ResourceHandle fallbackNormal_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::ResourceHandle fallbackORM_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::SamplerHandle materialSampler_{prism::graphics::rhi::handles::INVALID_SAMPLER};
+    prism::graphics::rhi::SamplerHandle texSampler_{prism::graphics::rhi::handles::INVALID_SAMPLER};
 
-    primal::math::m4x4 viewMatrix_{primal::graphics::rhi::math::MatrixIdentity()};
-    primal::math::m4x4 projMatrix_{primal::graphics::rhi::math::MatrixIdentity()};
+    prism::math::m4x4 viewMatrix_{prism::graphics::rhi::math::MatrixIdentity()};
+    prism::math::m4x4 projMatrix_{prism::graphics::rhi::math::MatrixIdentity()};
 
     // IBL resources (Tier 5 visual fidelity) — sunset.hdr → cubes + brdfLUT.
-    std::unique_ptr<primal::graphics::rhi::IBLPrecomputer> iblPrecomputer_;
-    primal::graphics::rhi::ResourceHandle iblIrradiance_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    primal::graphics::rhi::ResourceHandle iblPrefilter_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    primal::graphics::rhi::ResourceHandle iblBrdfLUT_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    primal::graphics::rhi::ResourceHandle envCube_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    primal::graphics::rhi::ResourceHandle envCubeArrayView_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    primal::graphics::rhi::ResourceHandle equirectTex_{primal::graphics::rhi::handles::INVALID_RESOURCE};
+    std::unique_ptr<prism::graphics::rhi::IBLPrecomputer> iblPrecomputer_;
+    prism::graphics::rhi::ResourceHandle iblIrradiance_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::ResourceHandle iblPrefilter_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::ResourceHandle iblBrdfLUT_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::ResourceHandle envCube_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::ResourceHandle envCubeArrayView_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::ResourceHandle equirectTex_{prism::graphics::rhi::handles::INVALID_RESOURCE};
 
     // WASD + right-mouse-look camera。门禁模式（默认）相机锁定参考机位；
     // FROXEL_GATE=0 观景模式恢复自由相机。
-    primal::graphics::rhi::RHICamera camera_;
+    prism::graphics::rhi::RHICamera camera_;
     bool cameraInitialized_{false};
     std::chrono::steady_clock::time_point lastFrameTime_;
 
     static constexpr u32 kMaxSwapchainImages = 3;
-    primal::graphics::rhi::SyncHandle renderDoneSemaphores_[kMaxSwapchainImages] = {
-        primal::graphics::rhi::handles::INVALID_SYNC,
-        primal::graphics::rhi::handles::INVALID_SYNC,
-        primal::graphics::rhi::handles::INVALID_SYNC
+    prism::graphics::rhi::SyncHandle renderDoneSemaphores_[kMaxSwapchainImages] = {
+        prism::graphics::rhi::handles::INVALID_SYNC,
+        prism::graphics::rhi::handles::INVALID_SYNC,
+        prism::graphics::rhi::handles::INVALID_SYNC
     };
 
     u64 frameCount_{0};

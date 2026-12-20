@@ -8,11 +8,11 @@
 #include <cmath>
 #include <limits>
 
-namespace primal::fluid {
+namespace prism::fluid {
 
 struct PointCachePlayback::Impl {
 #ifndef DISABLE_PARTICLE_FX
-    primal::pfx::interop::geometry_cache cache;
+    prism::pfx::interop::geometry_cache cache;
 #endif
     float fps{0.0f};
     float metersPerUnit{1.0f};
@@ -90,7 +90,7 @@ bool PointCachePlayback::Sample(double seconds, PointCacheFrame& frame,
         return true;
     }
 
-    std::vector<primal::math::v3> raw(impl_->pointCount);
+    std::vector<prism::math::v3> raw(impl_->pointCount);
     if (!impl_->cache.sample_frame(requested, raw.data(), impl_->pointCount, error)) {
         if (error == "pcache frame ID is missing") {
             // A real timeline gap is intentionally empty. Do not synthesize or
@@ -126,4 +126,4 @@ std::uint32_t PointCachePlayback::pointCount() const { return impl_ ? impl_->poi
 std::uint32_t PointCachePlayback::firstFrameId() const { return impl_ ? impl_->firstFrameId : 0; }
 std::uint32_t PointCachePlayback::lastFrameId() const { return impl_ ? impl_->lastFrameId : 0; }
 
-} // namespace primal::fluid
+} // namespace prism::fluid

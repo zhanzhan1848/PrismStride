@@ -8,7 +8,7 @@
 
 #include <vector>
 
-namespace primal::simulation {
+namespace prism::simulation {
 
 #pragma pack(push, 1)
 struct soft_packed_vertex32 {
@@ -84,4 +84,4 @@ soft_deform_error soft_deform_capture_cloth(
     soft_deform_frame& out);
 #endif
 
-} // namespace primal::simulation
+} // namespace prism::simulation

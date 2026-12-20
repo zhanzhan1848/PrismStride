@@ -16,7 +16,7 @@
 // 最小子集：wl_display + wl_compositor + xdg_wm_base + wl_seat（指针/键盘）。
 // 完整协议生成文件后续可替换；本实现用手工绑定的稳定 opcode。
 
-namespace primal::platform
+namespace prism::platform
 {
     namespace
     {
@@ -62,7 +62,7 @@ namespace primal::platform
                 screen_ = DefaultScreen(display_);
                 content_w_ = desc.width > 0 ? desc.width : 1280;
                 content_h_ = desc.height > 0 ? desc.height : 720;
-                title_ = desc.title ? desc.title : "PrimalPlayer";
+                title_ = desc.title ? desc.title : "Prism Player";
 
                 XSetWindowAttributes attrs{};
                 attrs.event_mask = ExposureMask | KeyPressMask | KeyReleaseMask |
@@ -402,7 +402,7 @@ namespace primal::platform
                 }
                 content_w_ = desc.width > 0 ? desc.width : 1280;
                 content_h_ = desc.height > 0 ? desc.height : 720;
-                title_ = desc.title ? desc.title : "PrimalPlayer";
+                title_ = desc.title ? desc.title : "Prism Player";
                 scale_ = 1.f;
                 UpdateFb();
 

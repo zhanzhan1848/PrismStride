@@ -20,7 +20,7 @@ inline f32 lerp_m(f32 a, f32 b, f32 t) { return a + (b - a) * t; }
 
 #include <cstring>
 
-namespace primal::pfx {
+namespace prism::pfx {
 
 volume_grid::~volume_grid() { shutdown(); }
 
@@ -299,6 +299,6 @@ bool volume_grid::read_pgrid(const char* path, std::string& err) {
     return true;
 }
 
-} // namespace primal::pfx
+} // namespace prism::pfx
 
 #endif // !DISABLE_PARTICLE_FX

@@ -2,7 +2,7 @@
 
 #include "CommonHeaders.h"
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 // ============================================================================
 // WRCTypes — World Space Radiance Cache（[WRC]）核心常量与参数。
@@ -176,4 +176,4 @@ struct WRCVolumeData {
 
 static_assert(sizeof(WRCVolumeData) == 304, "WRCVolumeData std140 layout drift");
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

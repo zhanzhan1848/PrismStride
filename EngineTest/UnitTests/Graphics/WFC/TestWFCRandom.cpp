@@ -1,7 +1,7 @@
 #include "../../TestFramework.h"
 #include "Engine/Graphics/WFC/WFCRandom.h"
 
-using namespace primal::graphics::wfc;
+using namespace prism::graphics::wfc;
 using namespace Engine::Test;
 
 TestResult TestWFCRandom_Same_Seed_Produces_Same_Sequence() {

@@ -4,7 +4,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::host {
+namespace prism::pfx::host {
 
 f32 budget_manager::lod_factor(f32 distance_to_camera) const {
     const f32 d = distance_to_camera < 0.f ? 0.f : distance_to_camera;
@@ -14,6 +14,6 @@ f32 budget_manager::lod_factor(f32 distance_to_camera) const {
     return 1.f - t * (1.f - _config.min_factor);
 }
 
-} // namespace primal::pfx::host
+} // namespace prism::pfx::host
 
 #endif // !DISABLE_PARTICLE_FX

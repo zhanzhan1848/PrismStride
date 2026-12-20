@@ -24,9 +24,9 @@
 #include <iostream>
 #include <string>
 
-using namespace primal::tools;
-using namespace primal::math;
-using namespace primal::tools::remesh;
+using namespace prism::tools;
+using namespace prism::math;
+using namespace prism::tools::remesh;
 
 namespace {
 
@@ -51,17 +51,17 @@ ProcessableMesh make_plane_grid(u32 n = 4) {
 }
 
 // UV sphere — closed, edge-manifold, dense enough for qslim to chew on.
-// （primal::math::pi 替代 M_PI：MSVC <cmath> 不定义 POSIX 扩展 M_PI，
+// （prism::math::pi 替代 M_PI：MSVC <cmath> 不定义 POSIX 扩展 M_PI，
 //  常量经 ToolsCommon.h → CommonHeaders.h → Utilities/MathTypes.h 传递）
 ProcessableMesh make_uv_sphere(u32 stacks = 16, u32 slices = 16) {
     ProcessableMesh m;
     m.positions.emplace_back(v3{0.f, 1.f, 0.f});   // north pole
     for (u32 i = 1; i < stacks; ++i) {
-        const f32 phi = primal::math::pi * (f32)i / (f32)stacks;
+        const f32 phi = prism::math::pi * (f32)i / (f32)stacks;
         const f32 y = std::cos(phi);
         const f32 r = std::sin(phi);
         for (u32 j = 0; j < slices; ++j) {
-            const f32 theta = 2.f * primal::math::pi * (f32)j / (f32)slices;
+            const f32 theta = 2.f * prism::math::pi * (f32)j / (f32)slices;
             m.positions.emplace_back(
                 v3{r * std::cos(theta), y, r * std::sin(theta)});
         }
@@ -121,7 +121,7 @@ bool test_isotropic_preserves_face_count_at_native_edge_length() {
     p.mode = Mode::Isotropic;
     p.target_edge_length = 1.0f;       // native grid spacing
     p.iterations = 5;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     if (!Run(m, p, errs)) return false;
     if (face_count(m) == 0) return false;
     if (m.positions.empty()) return false;
@@ -138,7 +138,7 @@ bool test_isotropic_keeps_topology_above_native_edge_length() {
     p.mode = Mode::Isotropic;
     p.target_edge_length = 2.0f;
     p.iterations = 5;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     if (!Run(m, p, errs)) return false;
     return face_count(m) == faces_before &&
            m.positions.size() == vertices_before;
@@ -152,7 +152,7 @@ bool test_adaptive_runs_without_crash() {
     p.mode = Mode::Adaptive;
     p.target_edge_length = 1.0f;
     p.iterations = 5;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     if (!Run(m, p, errs)) return false;
     return face_count(m) > 0;
 }
@@ -176,7 +176,7 @@ bool test_split_vertices_stay_inside_source_bounds_with_attributes() {
     Params p;
     p.mode = Mode::Isotropic;
     p.target_edge_length = 0.6f;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     if (!Run(m, p, errs)) return false;
     if (m.positions.size() <= vertices_before) return false;
     if (m.normals.size() != m.positions.size() ||
@@ -197,7 +197,7 @@ bool test_decimate_halves_face_count() {
     Params p;
     p.mode = Mode::Decimate;
     p.ratio = 0.5f;                                // target = 240 faces
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     if (!Run(m, p, errs)) return false;
     const u32 faces_after = face_count(m);
     // Allow generous tolerance — qslim's stopping condition isn't exact on a
@@ -217,7 +217,7 @@ bool test_decimate_drops_aux_attributes_with_warning() {
     Params p;
     p.mode = Mode::Decimate;
     p.ratio = 0.5f;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     if (!Run(m, p, errs)) return false;
 
     bool found_warning = false;
@@ -237,7 +237,7 @@ bool test_decimate_drops_aux_attributes_with_warning() {
 bool test_empty_mesh_returns_warning() {
     ProcessableMesh m;   // empty
     Params p;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     bool ok = Run(m, p, errs);
     if (ok) return false;
     bool found = false;

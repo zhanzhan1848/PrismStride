@@ -46,7 +46,7 @@
 #include <mutex>
 #include <thread>
 
-namespace primal::graphics::rhi::hangdiag {
+namespace prism::graphics::rhi::hangdiag {
 
 // ---------------------------------------------------------------------------
 // 门控与参数
@@ -350,7 +350,7 @@ inline void NotePresentOk(uint32_t imageIndex) {
     g_lastPresentImage.store(imageIndex);
 }
 
-}  // namespace primal::graphics::rhi::hangdiag
+}  // namespace prism::graphics::rhi::hangdiag
 
 #endif  // ENABLE_VULKAN
 #endif  // PRIMAL_GRAPHICS_RHI_VULKAN_HANG_DIAG_H

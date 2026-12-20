@@ -9,7 +9,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::host {
+namespace prism::pfx::host {
 
 struct budget_config {
     u32 max_emitters{ 32 };             // 并发发射器上限（超出者按优先级拒新）
@@ -45,6 +45,6 @@ private:
     budget_config _config;
 };
 
-} // namespace primal::pfx::host
+} // namespace prism::pfx::host
 
 #endif // !DISABLE_PARTICLE_FX

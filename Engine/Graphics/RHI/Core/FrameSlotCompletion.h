@@ -1,7 +1,7 @@
 #pragma once
 #include <array>
 #include <cstdint>
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 // Render-thread contract: publish only after the host's slot fence succeeded.
 // A frame number or device BeginFrame by itself never proves completion.
 class FrameSlotCompletion {

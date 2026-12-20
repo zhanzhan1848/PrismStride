@@ -6,7 +6,7 @@
 #include <limits>
 #include <vector>
 
-namespace primal::ui
+namespace prism::ui
 {
     void UiInputRouter::Reset()
     {

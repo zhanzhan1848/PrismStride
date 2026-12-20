@@ -13,9 +13,9 @@
 #include <iostream>
 #include <vector>
 
-using namespace primal::simulation;
-namespace math = primal::math;
-namespace simulation = primal::simulation;
+using namespace prism::simulation;
+namespace math = prism::math;
+namespace simulation = prism::simulation;
 
 namespace {
 

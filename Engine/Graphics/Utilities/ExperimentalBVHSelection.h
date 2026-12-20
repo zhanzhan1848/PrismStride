@@ -19,7 +19,7 @@
 #include <cstring>
 #include <optional>
 
-namespace primal::graphics::ray_geometry {
+namespace prism::graphics::ray_geometry {
 
 enum class BvhImpl { Median, Sah12, Lbvh, Hlbvh };
 
@@ -51,4 +51,4 @@ inline const char* BvhImplName(BvhImpl impl) {
     return "median";
 }
 
-} // namespace primal::graphics::ray_geometry
+} // namespace prism::graphics::ray_geometry

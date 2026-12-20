@@ -15,7 +15,7 @@
 #include "common/PipelineTypes.h"
 #include "common/ErrorReport.h"
 
-namespace primal::tools::meshlet {
+namespace prism::tools::meshlet {
 
 struct Params {
     // Hard upper bounds. meshopt_buildMeshlets may produce meshlets with
@@ -43,4 +43,4 @@ bool Run(const ProcessableMesh& m, const Params& params,
          MeshletData& out,
          utl::vector<ErrorReport>& errors);
 
-}  // namespace primal::tools::meshlet
+}  // namespace prism::tools::meshlet

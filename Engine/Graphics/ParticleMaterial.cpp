@@ -5,7 +5,7 @@
 #include <unordered_map>
 #include <mutex>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 namespace {
 
@@ -205,6 +205,6 @@ u32 get_cached_count() {
 
 } // namespace particle_material
 
-} // namespace primal::graphics
+} // namespace prism::graphics
 
 #endif // !DISABLE_PARTICLE_SYSTEM

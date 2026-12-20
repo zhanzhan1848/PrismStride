@@ -4,7 +4,7 @@
 #include <cstring>
 #include <vector>
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 struct GeometrySurfacePage {
     std::vector<uint8_t> albedo,normal;
     std::vector<float> depth;

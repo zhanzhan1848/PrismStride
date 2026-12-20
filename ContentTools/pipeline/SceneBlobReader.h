@@ -17,7 +17,7 @@
 #include "common/PipelineTypes.h"
 #include "common/ErrorReport.h"
 
-namespace primal::tools::pipeline {
+namespace prism::tools::pipeline {
 
 // Read-only view over one mesh's packed serialization. All byte ranges
 // (position_buffer, element_buffer, indices, meshlet_*) are unowned.
@@ -108,4 +108,4 @@ bool ReadSceneHeader(const u8*& cursor, const u8* end, SceneHeader& out,
 bool ReadSceneHeader(const scene_data& data, SceneHeader& out,
                      utl::vector<ErrorReport>& errors);
 
-}  // namespace primal::tools::pipeline
+}  // namespace prism::tools::pipeline

@@ -4,7 +4,7 @@
 #include <fstream>
 #include <sstream>
 
-namespace primal::ui
+namespace prism::ui
 {
     bool LoadUiThemeFile(const char* path, UiTheme& out, std::string& error)
     {

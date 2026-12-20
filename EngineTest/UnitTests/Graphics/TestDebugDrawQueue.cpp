@@ -9,11 +9,11 @@
 #include <vector>
 
 using namespace Engine::Test;
-using primal::graphics::debug_draw::DebugLine;
-using primal::graphics::debug_draw::add_line;
-using primal::graphics::debug_draw::clear;
-using primal::graphics::debug_draw::drain_into;
-using primal::graphics::debug_draw::line_count;
+using prism::graphics::debug_draw::DebugLine;
+using prism::graphics::debug_draw::add_line;
+using prism::graphics::debug_draw::clear;
+using prism::graphics::debug_draw::drain_into;
+using prism::graphics::debug_draw::line_count;
 using Engine::Test::TestResult;
 using Engine::Test::TestSuite;
 using Engine::Test::TestCase;

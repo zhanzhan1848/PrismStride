@@ -25,5 +25,5 @@ struct shader_file_info
 	shader_type::type		type;
 };
 
-std::unique_ptr<u8[]> compile_shader(shader_file_info info, const char* file_path, primal::utl::vector<std::wstring>& extra_args);
+std::unique_ptr<u8[]> compile_shader(shader_file_info info, const char* file_path, prism::utl::vector<std::wstring>& extra_args);
 bool compile_shaders();

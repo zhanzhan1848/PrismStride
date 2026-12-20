@@ -8,7 +8,7 @@
 #include <iostream>
 #include <vector>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 DawnPipelineLayout::DawnPipelineLayout(DawnDevice& device)
     : device_(device) {
@@ -95,6 +95,6 @@ void DawnPipelineLayout::Destroy() {
     }
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_WEBGPU

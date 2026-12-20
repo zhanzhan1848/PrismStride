@@ -7,7 +7,7 @@
 #include <iostream>
 #include <ctime>
 
-using namespace primal;
+using namespace prism;
 
 class Engine_Test : public Test
 {

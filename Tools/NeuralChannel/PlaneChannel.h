@@ -4,7 +4,7 @@
 
 #include <iosfwd>
 
-namespace primal::neural::channel {
+namespace prism::neural::channel {
 
 struct Case {
     double height;
@@ -41,4 +41,4 @@ struct ReferenceMetrics {
 Status CheckReferenceField(std::istream& field, ReferenceMetrics& out);
 Status PredictField(std::istream& input, std::span<const u8> model, std::ostream& output);
 
-} // namespace primal::neural::channel
+} // namespace prism::neural::channel

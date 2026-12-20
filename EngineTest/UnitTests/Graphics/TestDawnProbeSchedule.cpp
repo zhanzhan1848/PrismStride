@@ -5,7 +5,7 @@
 #ifdef DAWN_PROBE_SCHEDULE_FROZEN_ORACLE
 #include DAWN_PROBE_SCHEDULE_FROZEN_ORACLE
 #endif
-using primal::tests::dawn_sponza::ProbeSchedule;
+using prism::tests::dawn_sponza::ProbeSchedule;
 static void Require(bool value, const char* message) {
     if (!value) { std::fprintf(stderr, "ProbeSchedule: %s\n", message); std::exit(1); }
 }

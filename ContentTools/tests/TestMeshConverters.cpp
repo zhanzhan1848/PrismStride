@@ -15,25 +15,25 @@
 #include <iostream>
 #include <string>
 
-using namespace primal::tools;
-using namespace primal::math;
+using namespace prism::tools;
+using namespace prism::math;
 
 namespace {
 
 // Element-wise comparison helpers — utl::vector has no operator==.
-bool vec_eq_u32(const primal::utl::vector<u32>& a, const primal::utl::vector<u32>& b) {
+bool vec_eq_u32(const prism::utl::vector<u32>& a, const prism::utl::vector<u32>& b) {
     if (a.size() != b.size()) return false;
     for (u32 i = 0; i < (u32)a.size(); ++i) if (a[i] != b[i]) return false;
     return true;
 }
-bool vec_eq_v3(const primal::utl::vector<v3>& a, const primal::utl::vector<v3>& b) {
+bool vec_eq_v3(const prism::utl::vector<v3>& a, const prism::utl::vector<v3>& b) {
     if (a.size() != b.size()) return false;
     for (u32 i = 0; i < (u32)a.size(); ++i) {
         if (a[i].x != b[i].x || a[i].y != b[i].y || a[i].z != b[i].z) return false;
     }
     return true;
 }
-bool vec_eq_v4(const primal::utl::vector<v4>& a, const primal::utl::vector<v4>& b) {
+bool vec_eq_v4(const prism::utl::vector<v4>& a, const prism::utl::vector<v4>& b) {
     if (a.size() != b.size()) return false;
     for (u32 i = 0; i < (u32)a.size(); ++i) {
         if (a[i].x != b[i].x || a[i].y != b[i].y ||
@@ -41,7 +41,7 @@ bool vec_eq_v4(const primal::utl::vector<v4>& a, const primal::utl::vector<v4>& 
     }
     return true;
 }
-bool vec_eq_v2(const primal::utl::vector<v2>& a, const primal::utl::vector<v2>& b) {
+bool vec_eq_v2(const prism::utl::vector<v2>& a, const prism::utl::vector<v2>& b) {
     if (a.size() != b.size()) return false;
     for (u32 i = 0; i < (u32)a.size(); ++i) {
         if (a[i].x != b[i].x || a[i].y != b[i].y) return false;

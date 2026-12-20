@@ -36,14 +36,14 @@
 
 #include "D3D12MemAlloc.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class D3D12Device;
 
 namespace d3d12 {
 
 class D3D12Texture : public RHIResource {
-    friend class primal::graphics::rhi::D3D12Device;
+    friend class prism::graphics::rhi::D3D12Device;
 public:
     /// 常规构造（D3D12MA CreateResource）。
     D3D12Texture(D3D12Device& device, const TextureDesc& desc);
@@ -129,7 +129,7 @@ private:
     TextureDesc texDesc_{};
 };
 
-} // namespace primal::graphics::rhi::d3d12
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi
 
 #endif // defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12

@@ -10,7 +10,7 @@
 #include <vector>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 using namespace rhi;
 using namespace rendergraph;
@@ -546,4 +546,4 @@ void SDFVisualizationModule::AddPass(RenderGraph& graph,
     );
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

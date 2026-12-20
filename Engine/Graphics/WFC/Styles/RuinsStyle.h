@@ -19,7 +19,7 @@
 #include "../../RHI/Core/RHIMeshAsset.h"
 #include <vector>
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 class RuinsStyle final : public IWFCTileStyle {
 public:
@@ -38,4 +38,4 @@ private:
     mutable std::vector<rhi::RHIMeshAsset> ruins_meshes_;
 };
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

@@ -8,7 +8,7 @@
 #include "Common/PrimitiveTypes.h"
 #include <cstddef>
 
-namespace primal::audio {
+namespace prism::audio {
 
 struct WavInfo {
     u16 format_tag;        // 1=PCM, 3=IEEE float（extensible 已解包为其有效值）
@@ -39,4 +39,4 @@ struct WavInfo {
 /// 为有效格式码）。
 bool parse_wav_header(const void* data, std::size_t size, WavInfo& out);
 
-} // namespace primal::audio
+} // namespace prism::audio

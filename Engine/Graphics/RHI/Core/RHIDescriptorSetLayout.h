@@ -2,7 +2,7 @@
 #include "CommonHeaders.h"
 #include "RHIResource.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class RHIDescriptorSetLayout : public RHIResource {
 public:

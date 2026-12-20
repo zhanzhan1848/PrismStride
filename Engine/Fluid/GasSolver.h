@@ -1,10 +1,11 @@
 #pragma once
 
+#include "../Common/PrismNamespace.h"
 #include <array>
 #include <cstddef>
 #include <vector>
 
-namespace primal::fluid {
+namespace prism::fluid {
 
 // CPU reference solver for a Lagrangian smoke representation. Positions are
 // world-space metres, velocities are metres per second, and +Y is up.
@@ -81,4 +82,4 @@ private:
     GasError error_{GasError::none};
 };
 
-} // namespace primal::fluid
+} // namespace prism::fluid

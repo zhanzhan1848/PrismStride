@@ -5,15 +5,15 @@
 #include "Engine/Graphics/RHI/Core/RHIMath.h"
 #include "Engine/Graphics/Utils/HaltonSequence.h"
 #include <filesystem>
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 // Color, depth and actual uploaded raster matrices share a slot/generation.
 // Submit frames in order on the same queue; wait for completion before Save.
 class TemporalAA {
 public:
-    struct alignas(16) Params {float screen[4]{};float reset=1;u32 depthValid=0,pad0=0,pad1=0;primal::math::m4x4 currentInverse,previousVP;};static_assert(sizeof(Params)==160);
-    struct Raster {u32 frame=~0u,width=0,height=0;ResourceHandle depth=handles::INVALID_RESOURCE;primal::math::m4x4 baseVP;primal::math::v2 jitter{};bool uploaded=false;};
+    struct alignas(16) Params {float screen[4]{};float reset=1;u32 depthValid=0,pad0=0,pad1=0;prism::math::m4x4 currentInverse,previousVP;};static_assert(sizeof(Params)==160);
+    struct Raster {u32 frame=~0u,width=0,height=0;ResourceHandle depth=handles::INVALID_RESOURCE;prism::math::m4x4 baseVP;prism::math::v2 jitter{};bool uploaded=false;};
     TemporalAA()=default;TemporalAA(const TemporalAA&)=delete;TemporalAA& operator=(const TemporalAA&)=delete;~TemporalAA(){Shutdown();}
-    static primal::math::m4x4 ClipJitter(primal::math::v2 j){auto m=graphics::rhi::math::MatrixIdentity();primal::math::set_elem(m,3,0,j.x);primal::math::set_elem(m,3,1,j.y);return m;}
+    static prism::math::m4x4 ClipJitter(prism::math::v2 j){auto m=graphics::rhi::math::MatrixIdentity();prism::math::set_elem(m,3,0,j.x);prism::math::set_elem(m,3,1,j.y);return m;}
     static std::string Source(u32 stage){std::ifstream f(stage?"Engine/Graphics/Dawn/shaders/TAAHistoryDepth.wgsl":"Engine/Graphics/Dawn/shaders/MeasuredTAA.wgsl");return {(std::istreambuf_iterator<char>(f)),{}};}
     bool Initialize(DawnDevice& device,u32 width,u32 height,ResourceHandle depth){
         if(device_||!width||!height||depth==handles::INVALID_RESOURCE)return false;const auto* dt=device.GetTexture(depth);if(!dt||dt->GetTextureDesc().size.x!=width||dt->GetTextureDesc().size.y!=height||dt->GetTextureDesc().format!=DataFormat::D32_Float)return false;
@@ -31,13 +31,13 @@ public:
     void Reset(){++generation_;}
     bool Record(DawnCommandBuffer& cmd,u32 frame,ResourceHandle current,const Raster& raster){
         if(!ready_||frame!=nextFrame_||raster.frame!=frame||!raster.uploaded||raster.depth!=depth_||raster.width!=width_||raster.height!=height_||!std::isfinite(raster.jitter.x)||!std::isfinite(raster.jitter.y))return false;
-        for(u32 c=0;c<4;++c)for(u32 r=0;r<4;++r)if(!std::isfinite(primal::math::elem(raster.baseVP,c,r)))return false;
+        for(u32 c=0;c<4;++c)for(u32 r=0;r<4;++r)if(!std::isfinite(prism::math::elem(raster.baseVP,c,r)))return false;
         const auto* ct=device_->GetTexture(current);if(!ct||ct->GetTextureDesc().size.x!=width_||ct->GetTextureDesc().size.y!=height_||ct->GetTextureDesc().format!=DataFormat::RGBA16_Float)return false;
         auto& s=slots_[frame%3];const auto& previous=slots_[(frame+2)%3];if(current==s.color||current==previous.color)return false;
         const bool valid=frame>0&&previous.frame==frame-1&&previous.generation==generation_&&previous.raster.depth==depth_&&previous.raster.uploaded;
         Params p{};p.screen[0]=float(width_);p.screen[1]=float(height_);p.screen[2]=1.f/width_;p.screen[3]=1.f/height_;p.reset=valid?0.f:1.f;p.depthValid=valid?1:0;
         p.currentInverse=graphics::rhi::math::Inverse(raster.baseVP)*ClipJitter({-raster.jitter.x,-raster.jitter.y});p.previousVP=valid?ClipJitter(previous.raster.jitter)*previous.raster.baseVP:raster.baseVP;
-        for(u32 c=0;c<4;++c)for(u32 r=0;r<4;++r)if(!std::isfinite(primal::math::elem(p.currentInverse,c,r))||!std::isfinite(primal::math::elem(p.previousVP,c,r)))return false;
+        for(u32 c=0;c<4;++c)for(u32 r=0;r<4;++r)if(!std::isfinite(prism::math::elem(p.currentInverse,c,r))||!std::isfinite(prism::math::elem(p.previousVP,c,r)))return false;
         if(!device_->UpdateBufferData(s.params,&p,sizeof(p)))return false;
         const ResourceHandle textures[]{current,valid?previous.color:current,zeroVelocity_,s.color,handles::INVALID_RESOURCE,depth_,previous.depth};DescriptorImageInfo images[7]{};DescriptorBufferInfo bi{s.params,0,sizeof(p)};WriteDescriptorSet writes[7]{};
         for(u32 i=0;i<7;++i){auto& v=writes[i];v.dstSet=s.sets[0];v.dstBinding=i;v.descriptorCount=1;v.descriptorType=i==3?DescriptorType::StorageImage:i==4?DescriptorType::UniformBuffer:i==5?DescriptorType::SampledDepthImage:DescriptorType::SampledImage;if(i==4)v.bufferInfo=&bi;else{images[i]={handles::INVALID_SAMPLER,textures[i],i==3?ResourceState::UnorderedAccess:ResourceState::ShaderResource};v.imageInfo=&images[i];}}

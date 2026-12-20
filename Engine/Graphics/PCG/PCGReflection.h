@@ -4,7 +4,7 @@
 #include "Graphics/PCG/PCGTypes.h"
 #include <cstddef>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 // Parameter types recognized by the reflection system.
 // Each type maps to a specific C++ storage and UI control:
@@ -81,4 +81,4 @@ struct PCGPinDescriptor {
 // (after closing brace) because offsetof requires a complete type.
 #define PCG_OFFSETOF(T, m) static_cast<u32>(offsetof(T, m))
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

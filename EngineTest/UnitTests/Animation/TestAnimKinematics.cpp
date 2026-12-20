@@ -24,7 +24,7 @@ namespace
 		}                                                                    \
 	} while (0)
 
-	using namespace primal::animation;
+	using namespace prism::animation;
 
 	// 三关节臂：shoulder(root, y=0) ─ elbow(bind ty=1) ─ hand(bind ty=1)
 	skeleton_data MakeArmSkeleton()

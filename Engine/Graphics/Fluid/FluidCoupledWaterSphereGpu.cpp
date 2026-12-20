@@ -6,7 +6,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace primal::fluid {
+namespace prism::fluid {
 
 bool CoupledWaterSphere::AdvanceFixedStepGpu(
     graphics::rhi::RHIDeviceBase& device,
@@ -85,4 +85,4 @@ bool CoupledWaterSphere::AdvanceFixedStepGpu(
     return true;
 }
 
-} // namespace primal::fluid
+} // namespace prism::fluid

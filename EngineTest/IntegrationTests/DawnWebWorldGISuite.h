@@ -27,12 +27,12 @@
 #include <string>
 #include <vector>
 
-namespace primal::tests::dawn_web_gi {
+namespace prism::tests::dawn_web_gi {
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-using namespace primal::tests::dawn_sponza;
-namespace rhimath = primal::graphics::rhi::math;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+using namespace prism::tests::dawn_sponza;
+namespace rhimath = prism::graphics::rhi::math;
 
 inline float HalfToFloat(u16 bits) {
     const u32 sign = u32(bits & 0x8000u) << 16u;
@@ -637,6 +637,6 @@ private:
     std::chrono::steady_clock::time_point liveStart_;
 };
 
-} // namespace primal::tests::dawn_web_gi
+} // namespace prism::tests::dawn_web_gi
 
 #endif // ENABLE_WEBGPU && __EMSCRIPTEN__

@@ -8,7 +8,7 @@
 #include <cstdlib>
 #include <cstdio>
 
-using namespace primal::fluid;
+using namespace prism::fluid;
 
 namespace {
 

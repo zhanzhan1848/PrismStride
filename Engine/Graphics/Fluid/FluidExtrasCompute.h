@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-namespace primal::graphics::fluid {
+namespace prism::graphics::fluid {
 
 struct FluidExtrasReport {
     bool success{false};
@@ -32,30 +32,30 @@ public:
     FluidExtrasReport DispatchOceanGrid(
         rhi::RHIDeviceBase& device, float originX, float originZ,
         float stepX, float stepZ, std::uint32_t nx, std::uint32_t nz,
-        std::span<const primal::fluid::OceanWave> waves, float depthMeters,
+        std::span<const prism::fluid::OceanWave> waves, float depthMeters,
         float flowX, float flowZ, double seconds,
-        const primal::fluid::OceanFlowMap* flowMap,
-        std::vector<primal::fluid::OceanSample>& samples);
+        const prism::fluid::OceanFlowMap* flowMap,
+        std::vector<prism::fluid::OceanSample>& samples);
 
     FluidExtrasReport DispatchOceanSamples(
         rhi::RHIDeviceBase& device,
         std::span<const std::array<float, 2>> coordinates,
-        std::span<const primal::fluid::OceanWave> waves, float depthMeters,
+        std::span<const prism::fluid::OceanWave> waves, float depthMeters,
         float flowX, float flowZ, double seconds,
-        const primal::fluid::OceanFlowMap* flowMap,
-        std::vector<primal::fluid::OceanSample>& samples);
+        const prism::fluid::OceanFlowMap* flowMap,
+        std::vector<prism::fluid::OceanSample>& samples);
 
     FluidExtrasReport DispatchCoupledSphereStep(
         rhi::RHIDeviceBase& device,
-        const primal::fluid::CoupledWaterSphereConfig& config,
-        const primal::fluid::CoupledWaterSphereState& currentState,
+        const prism::fluid::CoupledWaterSphereConfig& config,
+        const prism::fluid::CoupledWaterSphereState& currentState,
         float initialWaterSurfaceYMeters,
-        const std::vector<primal::fluid::Particle>& gpuSolvedWater,
+        const std::vector<prism::fluid::Particle>& gpuSolvedWater,
         float deltaSeconds,
-        std::vector<primal::fluid::Particle>& waterWithReaction,
-        primal::fluid::CoupledWaterSphereState& nextState,
-        const primal::fluid::CoupledWaterSphereState& previousState,
-        const primal::fluid::Vec3& contactImpulseNewtonSeconds = {});
+        std::vector<prism::fluid::Particle>& waterWithReaction,
+        prism::fluid::CoupledWaterSphereState& nextState,
+        const prism::fluid::CoupledWaterSphereState& previousState,
+        const prism::fluid::Vec3& contactImpulseNewtonSeconds = {});
 
     void Reset();
 
@@ -64,4 +64,4 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-} // namespace primal::graphics::fluid
+} // namespace prism::graphics::fluid

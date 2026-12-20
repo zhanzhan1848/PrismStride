@@ -18,7 +18,7 @@
 #include <algorithm>
 #include <cstdlib>
 
-namespace primal::graphics::PostProcess {
+namespace prism::graphics::PostProcess {
 
 using namespace rhi;
 
@@ -538,7 +538,7 @@ static void EnsurePipeline(RHIDeviceBase& device) {
                         TextureRegionUpdate region{}; region.width = region.height = 1;
                         if (s_AdaptState[i] == handles::INVALID_RESOURCE ||
                             !device.UpdateTextureRegion(s_AdaptState[i], &initialLogLum, sizeof(float), region))
-                            primal::diag::FatalPipelineExit("[TONE] Metal adaptation state initialization failed");
+                            prism::diag::FatalPipelineExit("[TONE] Metal adaptation state initialization failed");
                     }
                 }
                 for (u32 f = 0; f < MAX_FRAMES; ++f) {
@@ -564,8 +564,8 @@ static void EnsurePipeline(RHIDeviceBase& device) {
         for (u32 i = 0; i < MAX_FRAMES; ++i)
             ready = ready && s_AdaptSets[i] != handles::INVALID_DESCRIPTOR_SET &&
                     s_AdaptParamsBuf[i] != handles::INVALID_RESOURCE;
-        if (!ready) primal::diag::FatalPipelineExit("[TONE] required native Metal adaptation unavailable");
-        primal::diag::Emit(primal::diag::kLevelInfo, "ToneMapping", "Native Metal adaptation: MSL, 4096 samples, initialized R32 state, HDR consumer");
+        if (!ready) prism::diag::FatalPipelineExit("[TONE] required native Metal adaptation unavailable");
+        prism::diag::Emit(prism::diag::kLevelInfo, "ToneMapping", "Native Metal adaptation: MSL, 4096 samples, initialized R32 state, HDR consumer");
     }
 }
 
@@ -660,7 +660,7 @@ const ToneMappingPassData& AddToneMappingPass(RenderGraph& graph, RGResourceHand
                 std::ostringstream fatal;
                 fatal << "[TONE-EXEC] fatal: ToneMapping pipeline INVALID — this pass is "
                          "required for the frame output; failing fast (exit "
-                      << primal::diag::kFatalPipelineExitCode << ")\n"
+                      << prism::diag::kFatalPipelineExitCode << ")\n"
                       << "  last module: "
                       << (s_LastShaderPath.empty() ? "(d3d12 per-entry .cso — see [ToneMapping] cso logs)"
                                                    : s_LastShaderPath)
@@ -669,7 +669,7 @@ const ToneMappingPassData& AddToneMappingPass(RenderGraph& graph, RGResourceHand
                          "[VulkanShader] reject lines above — common causes: truncated/absent "
                          ".spv on disk, or a text-mode read that stopped at a 0x1A byte)\n"
                       << "  frameIndex=" << frameIndex;
-                primal::diag::FatalPipelineExit(fatal.str().c_str());
+                prism::diag::FatalPipelineExit(fatal.str().c_str());
             }
 
             auto& device = context.graph->GetDevice();
@@ -1015,4 +1015,4 @@ rhi::ResourceHandle GetToneMappingOutputTexture(u32 frameIndex) {
     return s_OutputTex[frameIndex % MAX_FRAMES];
 }
 
-} // namespace primal::graphics::PostProcess
+} // namespace prism::graphics::PostProcess

@@ -55,7 +55,7 @@
     } while(0)
 
 // 模拟RHI类型定义
-namespace primal {
+namespace prism {
 namespace graphics {
 namespace rhi {
 
@@ -352,9 +352,9 @@ public:
 
 } // namespace rhi
 } // namespace graphics
-} // namespace primal
+} // namespace prism
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 
 // 测试函数声明
 bool TestResourceDesc(std::ofstream& output);

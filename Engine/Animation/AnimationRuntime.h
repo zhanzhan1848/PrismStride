@@ -13,7 +13,7 @@
 //
 // 输出矩阵为 f32[16] 列主序（跨后端可移植；EngineDLL/GPU 共享同一布局）。
 
-namespace primal::animation
+namespace prism::animation
 {
 	// 每关节蒙皮矩阵 = 全局 · inverseBind（模型空间），f32[16] 列主序。
 	// time 为已换算的相位（秒，不自动循环；见 wrap_time）。
@@ -70,4 +70,4 @@ namespace primal::animation
 
 	// 蒙皮顶点数 ↔ mesh 顶点数的一致性校验（契约 §2.1；编辑器/Player 加载时调用）。
 	bool skin_matches_mesh(const skeleton_data& skeleton, u32 mesh_vertex_count);
-} // namespace primal::animation
+} // namespace prism::animation

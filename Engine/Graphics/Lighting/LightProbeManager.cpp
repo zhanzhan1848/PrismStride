@@ -11,7 +11,7 @@
 #include <cmath>
 #include <limits>
 
-namespace primal::graphics::lighting
+namespace prism::graphics::lighting
 {
     static const size_t MAX_PROBES_PER_NODE = 8;
     static const int MAX_OCTREE_DEPTH = 6;

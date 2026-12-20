@@ -5,7 +5,7 @@
 
 #include <cstdlib>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 using namespace rhi;
 
@@ -202,4 +202,4 @@ void FinalBlitModule::AddPass(rendergraph::RenderGraph& graph, const FinalBlitIn
     );
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

@@ -5,7 +5,7 @@
 #include <map>
 #include <limits>
 
-namespace primal::graphics::volume {
+namespace prism::graphics::volume {
 namespace {
 bool finite(const float& f) { return (std::bit_cast<uint32_t>(f) & 0x7f800000u) != 0x7f800000u; }
 int32_t brick(int32_t v) { return int32_t(std::floor(double(v) / 8.0)); }

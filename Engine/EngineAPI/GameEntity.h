@@ -11,7 +11,7 @@
 #include "MaterialComponent.h"
 #include "Engine/Utilities/Hash.h"
 
-namespace primal {
+namespace prism {
 
 	namespace game_entity {
 
@@ -138,7 +138,7 @@ namespace primal {
             struct string_hash {
                 size_t operator()(const std::string& s) const {
                     uint32_t hashOut;
-                    primal::utl::MurmurHash3_x86_32(s.data(), (int)s.length(), 0x9e3779b9, &hashOut);
+                    prism::utl::MurmurHash3_x86_32(s.data(), (int)s.length(), 0x9e3779b9, &hashOut);
                     return hashOut;
                 }
             };
@@ -150,19 +150,19 @@ namespace primal {
 #define REGISTER_SCRIPT(TYPE)													\
 		namespace {																\
 		const u8 _reg_##TYPE													\
-		{ primal::script::detail::register_script(								\
-				primal::script::detail::string_hash()(#TYPE),					\
-				&primal::script::detail::create_script<TYPE>) };				\
+		{ prism::script::detail::register_script(								\
+				prism::script::detail::string_hash()(#TYPE),					\
+				&prism::script::detail::create_script<TYPE>) };				\
 		const u8 _name_##TYPE													\
-		{ primal::script::detail::add_script_name(#TYPE) };						\
+		{ prism::script::detail::add_script_name(#TYPE) };						\
 		}
 #else
 #define REGISTER_SCRIPT(TYPE)													\
 		namespace {																\
 		const u8 _reg_##TYPE													\
-		{ primal::script::detail::register_script(								\
-				primal::script::detail::string_hash()(#TYPE),					\
-				&primal::script::detail::create_script<TYPE>) };				\
+		{ prism::script::detail::register_script(								\
+				prism::script::detail::string_hash()(#TYPE),					\
+				&prism::script::detail::create_script<TYPE>) };				\
 		}
 #endif
 
@@ -174,4 +174,4 @@ namespace primal {
 			}
 		} // namespace detail
 	} // namespace script
-} // namespace primal
+} // namespace prism

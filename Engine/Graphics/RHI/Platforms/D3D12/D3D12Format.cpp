@@ -7,7 +7,7 @@
 
 #include "D3D12Format.h"
 
-namespace primal::graphics::rhi::d3d12 {
+namespace prism::graphics::rhi::d3d12 {
 
 u32 ToDxgiFormat(DataFormat format) {
     switch (format) {
@@ -322,4 +322,4 @@ bool IsSrgbDxgiFormat(u32 dxgiFormat) {
     }
 }
 
-} // namespace primal::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi::d3d12

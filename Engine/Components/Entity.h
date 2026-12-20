@@ -4,7 +4,7 @@
 #include "ComponentTraits.h"
 
 
-namespace primal {
+namespace prism {
 
 	namespace game_entity {
 

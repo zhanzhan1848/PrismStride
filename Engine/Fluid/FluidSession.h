@@ -14,10 +14,10 @@
 #include <optional>
 #include <vector>
 
-namespace primal::graphics::rhi { class RHIDeviceBase; }
-namespace primal::graphics::fluid { class FluidComputeSession; class FluidExtrasComputeSession; }
+namespace prism::graphics::rhi { class RHIDeviceBase; }
+namespace prism::graphics::fluid { class FluidComputeSession; class FluidExtrasComputeSession; }
 
-namespace primal::fluid {
+namespace prism::fluid {
 
 enum class SessionPreset { smoke, pour, floating_sphere, ocean, points, grid, explosion, fountain, coupled, dam_break };
 
@@ -167,4 +167,4 @@ private:
     std::vector<SphereObstacle> liquidObstacles_;
 };
 
-} // namespace primal::fluid
+} // namespace prism::fluid

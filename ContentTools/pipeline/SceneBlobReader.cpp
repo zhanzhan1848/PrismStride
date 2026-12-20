@@ -2,7 +2,7 @@
 
 #include <cstring>
 
-namespace primal::tools::pipeline {
+namespace prism::tools::pipeline {
 namespace {
 
 // Bounds-checked blob reader. Every read advances the cursor and verifies
@@ -556,4 +556,4 @@ bool ReadSceneHeader(const scene_data& data, SceneHeader& out,
     return ReadSceneHeader(p, end, out, errors);
 }
 
-}  // namespace primal::tools::pipeline
+}  // namespace prism::tools::pipeline

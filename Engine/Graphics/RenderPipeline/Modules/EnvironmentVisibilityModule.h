@@ -10,7 +10,7 @@
 #include "ExperimentalSAHState.h"
 #include "Graphics/Utilities/ComputeWorkgroupExperiment.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 namespace rendergraph { class RenderGraph; }
 
 struct EnvironmentVisibilityInputs {
@@ -137,4 +137,4 @@ private:
     rhi::ResourceHandle unsupported_cb_{rhi::handles::INVALID_RESOURCE};
     rhi::ResourceHandle dummy_geometry_{rhi::handles::INVALID_RESOURCE};
 };
-} // namespace primal::graphics
+} // namespace prism::graphics

@@ -5,8 +5,8 @@
 #include "Engine/Graphics/WFC/WFCTileRegistry.h"
 #include "Engine/Graphics/WFC/TileAdjacency.h"
 
-using namespace primal::graphics::wfc;
-using namespace primal::graphics::pcg;
+using namespace prism::graphics::wfc;
+using namespace prism::graphics::pcg;
 using namespace Engine::Test;
 
 TestResult TestParametricTileNode_Execute_Emits_Catalog_PointSet() {

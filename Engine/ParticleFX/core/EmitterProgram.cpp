@@ -8,7 +8,7 @@
 #include <cstdio>
 #include <cstring>
 
-namespace primal::pfx {
+namespace prism::pfx {
 
 namespace {
 
@@ -443,6 +443,6 @@ std::string build_schema_json() {
     return s;
 }
 
-} // namespace primal::pfx
+} // namespace prism::pfx
 
 #endif // !DISABLE_PARTICLE_FX

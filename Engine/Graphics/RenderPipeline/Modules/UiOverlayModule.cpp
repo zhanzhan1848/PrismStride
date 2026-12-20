@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace primal::graphics
+namespace prism::graphics
 {
     using namespace rhi;
     using namespace rendergraph;

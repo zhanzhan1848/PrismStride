@@ -45,12 +45,12 @@
 
 class TestVulkanSponzaRenderGraph;
 
-class Engine_Test : public primal::test::RenderTestRunner {
+class Engine_Test : public prism::test::RenderTestRunner {
 public:
     Engine_Test();
 };
 
-class TestVulkanSponzaRenderGraph : public primal::test::RenderTestCase {
+class TestVulkanSponzaRenderGraph : public prism::test::RenderTestCase {
 public:
     TestVulkanSponzaRenderGraph() = default;
     ~TestVulkanSponzaRenderGraph() override;
@@ -60,7 +60,7 @@ public:
     void Shutdown() override;
 
 private:
-    std::optional<primal::graphics::RenderProxy> removedFixtureProxy_;
+    std::optional<prism::graphics::RenderProxy> removedFixtureProxy_;
     bool InitializeDevice();
     bool InitializeWindowAndRenderSystem();
     bool InitializePipeline();
@@ -81,7 +81,7 @@ private:
     u32 giHalflifeToggleFrame_{0};
     double giHalflifeStartLum_{-1.0};
     std::vector<double> giHalflifeSamples_;
-    primal::graphics::RenderLight giHalflifeSun_{};
+    prism::graphics::RenderLight giHalflifeSun_{};
     double ReadCamCellProbeL0();
     // C2.3 (2026-09-10): response-metric instrument — strided u16 bit-sample
     // of the SC lighting atlas (same recipe as DDGI_DUMP=4). The halflife
@@ -94,41 +94,41 @@ private:
     // T4.6.5 part 37: load HDR + equirect→cube + IBL precompute + SetIBLResources.
     bool InitializeIBL();
 
-    primal::platform::window window_;
-    primal::graphics::rhi::RHIDeviceBase* device_{nullptr};
-    std::unique_ptr<primal::graphics::rhi::RHIDeviceBase> deviceOwnership_;
-    primal::graphics::RenderSystem renderSystem_;
-    std::unique_ptr<primal::graphics::StandardRenderPipeline> pipeline_;
-    primal::graphics::RenderScene scene_;
+    prism::platform::window window_;
+    prism::graphics::rhi::RHIDeviceBase* device_{nullptr};
+    std::unique_ptr<prism::graphics::rhi::RHIDeviceBase> deviceOwnership_;
+    prism::graphics::RenderSystem renderSystem_;
+    std::unique_ptr<prism::graphics::StandardRenderPipeline> pipeline_;
+    prism::graphics::RenderScene scene_;
     // Test-only alternate identity; both scenes survive every in-flight frame.
-    std::unique_ptr<primal::graphics::RenderScene> farSwitchScene_;
-    primal::graphics::RenderScene* activeScene_{nullptr};
-    primal::graphics::RenderView view_;
+    std::unique_ptr<prism::graphics::RenderScene> farSwitchScene_;
+    prism::graphics::RenderScene* activeScene_{nullptr};
+    prism::graphics::RenderView view_;
 
     // Sponza scene state — mirrors TestVulkanStandardPipelineRender_NonEditor.
-    primal::utl::vector<primal::graphics::SceneDataMeshInfo> sceneMeshes_;
-    std::vector<std::shared_ptr<primal::graphics::MaterialInstance>> materialInstances_;
-    std::vector<primal::game_entity::entity> entities_;
-    std::vector<primal::cluster::component> clusterComps_;
+    prism::utl::vector<prism::graphics::SceneDataMeshInfo> sceneMeshes_;
+    std::vector<std::shared_ptr<prism::graphics::MaterialInstance>> materialInstances_;
+    std::vector<prism::game_entity::entity> entities_;
+    std::vector<prism::cluster::component> clusterComps_;
     // §14 方案 B：per-mesh 烘焙贴图 albedo（≤256² 盒滤波 u8 sRGB RGB，
     // stbi 释放前计算，烘焙 hook 期注册给管道）。
     std::unordered_map<u32, std::vector<unsigned char>> lmBakeAlbedoTex_;
     std::unordered_map<u32, std::pair<int, int>> lmBakeAlbedoDims_;
-    std::shared_ptr<primal::graphics::Material> sharedMaterial_;
-    primal::graphics::nanite::GPUMaterialRegistry* materialRegistry_{nullptr};
+    std::shared_ptr<prism::graphics::Material> sharedMaterial_;
+    prism::graphics::nanite::GPUMaterialRegistry* materialRegistry_{nullptr};
 
     // Offline SDF merger — loads per-mesh SDF from pipeline model for visualization.
-    primal::graphics::nanite::OfflineSDFMerger* offlineSDFMerger_{nullptr};
+    prism::graphics::nanite::OfflineSDFMerger* offlineSDFMerger_{nullptr};
 
     // Cached handles for cleanup.
-    primal::graphics::rhi::ResourceHandle fallbackDiffuse_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    primal::graphics::rhi::ResourceHandle fallbackNormal_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    primal::graphics::rhi::ResourceHandle fallbackORM_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    primal::graphics::rhi::SamplerHandle materialSampler_{primal::graphics::rhi::handles::INVALID_SAMPLER};
-    primal::graphics::rhi::SamplerHandle texSampler_{primal::graphics::rhi::handles::INVALID_SAMPLER};
+    prism::graphics::rhi::ResourceHandle fallbackDiffuse_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::ResourceHandle fallbackNormal_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::ResourceHandle fallbackORM_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::SamplerHandle materialSampler_{prism::graphics::rhi::handles::INVALID_SAMPLER};
+    prism::graphics::rhi::SamplerHandle texSampler_{prism::graphics::rhi::handles::INVALID_SAMPLER};
 
-    primal::math::m4x4 viewMatrix_{primal::graphics::rhi::math::MatrixIdentity()};
-    primal::math::m4x4 projMatrix_{primal::graphics::rhi::math::MatrixIdentity()};
+    prism::math::m4x4 viewMatrix_{prism::graphics::rhi::math::MatrixIdentity()};
+    prism::math::m4x4 projMatrix_{prism::graphics::rhi::math::MatrixIdentity()};
 
     // T4.6.5 part 37: IBL resources (Tier 5 visual fidelity). sunset.hdr →
     // envCube (TextureCube) → irradiance/prefilter cubes + brdfLUT 2D via
@@ -136,20 +136,20 @@ private:
     // pipeline_->SetIBLResources(). precomputer_ must outlive pipeline_ since
     // the generated ResourceHandles are owned by the device, but the
     // precomputer object manages pipeline/layout state used during generation.
-    std::unique_ptr<primal::graphics::rhi::IBLPrecomputer> iblPrecomputer_;
-    primal::graphics::rhi::ResourceHandle iblIrradiance_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    primal::graphics::rhi::ResourceHandle iblPrefilter_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    primal::graphics::rhi::ResourceHandle iblBrdfLUT_{primal::graphics::rhi::handles::INVALID_RESOURCE};
+    std::unique_ptr<prism::graphics::rhi::IBLPrecomputer> iblPrecomputer_;
+    prism::graphics::rhi::ResourceHandle iblIrradiance_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::ResourceHandle iblPrefilter_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::ResourceHandle iblBrdfLUT_{prism::graphics::rhi::handles::INVALID_RESOURCE};
     // Intermediate envCube + its 2DArray storage view (for equirect→cube write).
-    primal::graphics::rhi::ResourceHandle envCube_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    primal::graphics::rhi::ResourceHandle envCubeArrayView_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    primal::graphics::rhi::ResourceHandle equirectTex_{primal::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::ResourceHandle envCube_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::ResourceHandle envCubeArrayView_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::ResourceHandle equirectTex_{prism::graphics::rhi::handles::INVALID_RESOURCE};
 
     // T4.6.5 part 31: WASD + right-mouse-look camera. Lazy-initialized on first
     // Run() to the same view {0,5,-10} looking +Z and slightly down that
     // LoadSponzaScene hard-coded before. Each frame: camera_.Update(1/60) +
     // view_.SetViewMatrix(camera_.GetViewMatrix()) + view_.UpdateFrustum().
-    primal::graphics::rhi::RHICamera camera_;
+    prism::graphics::rhi::RHICamera camera_;
     bool cameraInitialized_{false};
     std::chrono::steady_clock::time_point lastFrameTime_;
 
@@ -160,10 +160,10 @@ private:
     // semaphore cycles too fast under FIFO; per-image index guarantees the
     // semaphore isn't reused until that image comes back via AcquireNextImage.
     static constexpr u32 kMaxSwapchainImages = 3;
-    primal::graphics::rhi::SyncHandle renderDoneSemaphores_[kMaxSwapchainImages] = {
-        primal::graphics::rhi::handles::INVALID_SYNC,
-        primal::graphics::rhi::handles::INVALID_SYNC,
-        primal::graphics::rhi::handles::INVALID_SYNC
+    prism::graphics::rhi::SyncHandle renderDoneSemaphores_[kMaxSwapchainImages] = {
+        prism::graphics::rhi::handles::INVALID_SYNC,
+        prism::graphics::rhi::handles::INVALID_SYNC,
+        prism::graphics::rhi::handles::INVALID_SYNC
     };
 
     u64 frameCount_{0};
@@ -174,6 +174,6 @@ private:
     // Emitter is config-driven (no per-frame emit() call needed); update(dt)
     // advances simulation. RenderWithCommandBuffer → ForwardSceneRenderer::Render
     // → Pass 4c → particle_pass_.execute drains the per-frame pool.
-    primal::particles::emitter_id particleEmitter_{primal::particles::invalid_id};
+    prism::particles::emitter_id particleEmitter_{prism::particles::invalid_id};
     bool particlesInitialized_{false};
 };

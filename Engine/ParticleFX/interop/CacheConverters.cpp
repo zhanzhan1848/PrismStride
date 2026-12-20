@@ -4,7 +4,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::convert {
+namespace prism::pfx::convert {
 
 bool vdb_converter_available() { return false; }
 bool alembic_converter_available() { return false; }
@@ -29,6 +29,6 @@ bool alembic_to_pcache(const char* abc_path, const char* object_path, f32 fps, c
     return false;
 }
 
-} // namespace primal::pfx::convert
+} // namespace prism::pfx::convert
 
 #endif // !DISABLE_PARTICLE_FX

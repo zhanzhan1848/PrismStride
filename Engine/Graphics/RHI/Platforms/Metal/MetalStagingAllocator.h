@@ -30,7 +30,7 @@
 #include "../../Core/RHITypes.h"
 #include <vector>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class MetalStagingAllocator {
 public:
@@ -169,4 +169,4 @@ private:
     bool                 initialized_      = false;
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

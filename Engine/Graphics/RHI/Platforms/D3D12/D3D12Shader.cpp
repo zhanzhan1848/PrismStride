@@ -9,7 +9,7 @@
 
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rhi::d3d12 {
+namespace prism::graphics::rhi::d3d12 {
 
 D3D12Shader::D3D12Shader(D3D12Device& device, const void* data, size_t size,
                          ShaderStage stage, const char* /*entryPoint*/)
@@ -84,6 +84,6 @@ D3D12_SHADER_BYTECODE D3D12Shader::ByteCode() const {
     return bc;
 }
 
-} // namespace primal::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi::d3d12
 
 #endif // defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12

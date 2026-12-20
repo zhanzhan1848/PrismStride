@@ -2,7 +2,7 @@
 
 #include <string>
 
-namespace primal::neural {
+namespace prism::neural {
 
 class ShimLibrary final {
 public:
@@ -22,4 +22,4 @@ private:
     std::string path_;
 };
 
-} // namespace primal::neural
+} // namespace prism::neural

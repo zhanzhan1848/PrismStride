@@ -11,7 +11,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace primal::graphics::baking {
+namespace prism::graphics::baking {
 
 struct PackRequest {
     std::uint32_t id = 0;
@@ -52,4 +52,4 @@ private:
     std::vector<FreeRect> free_;
 };
 
-} // namespace primal::graphics::baking
+} // namespace prism::graphics::baking

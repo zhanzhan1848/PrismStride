@@ -4,7 +4,7 @@
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include "Utilities/Math.h"
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 class AnalyticSDFProvider : public ISDFDataProvider {
 public:
@@ -47,4 +47,4 @@ private:
     SphereParams sphere_{};
 };
 
-} // namespace primal::graphics::nanite
+} // namespace prism::graphics::nanite

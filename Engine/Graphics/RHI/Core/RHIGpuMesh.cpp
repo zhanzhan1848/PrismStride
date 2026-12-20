@@ -4,7 +4,7 @@
 #include <iostream>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rhi
+namespace prism::graphics::rhi
 {
     RHIGpuMesh::RHIGpuMesh(RHIGpuMesh&& other) noexcept
         : device_(other.device_)

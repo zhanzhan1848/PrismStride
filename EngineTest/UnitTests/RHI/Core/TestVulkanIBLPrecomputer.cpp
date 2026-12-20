@@ -39,8 +39,8 @@
 #include <cstring>
 #include <iostream>
 
-using namespace primal::graphics::rhi;
-using namespace primal::math;
+using namespace prism::graphics::rhi;
+using namespace prism::math;
 using namespace Engine::Test;
 namespace et = EngineTest;
 

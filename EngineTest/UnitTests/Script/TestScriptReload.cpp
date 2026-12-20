@@ -30,11 +30,11 @@ using Engine::Test::TestSuite;
 namespace {
 
 // Helper: 创建一个带最小化 transform 的 entity
-static primal::game_entity::entity make_test_entity() {
-    primal::transform::init_info tinfo{};
-    primal::game_entity::entity_info info{};
+static prism::game_entity::entity make_test_entity() {
+    prism::transform::init_info tinfo{};
+    prism::game_entity::entity_info info{};
     info.transform = &tinfo;
-    return primal::game_entity::create(info);
+    return prism::game_entity::create(info);
 }
 
 // ----------------------------------------------------------------------------
@@ -94,84 +94,84 @@ static u64 register_reload_test_type(reload_counters* state, const char* name) {
 //   - update called twice total (one per frame_tick, new instance ticks on 2nd)
 // ----------------------------------------------------------------------------
 TestResult test_external_reload_replaces_instance() {
-    primal::script::initialize();
+    prism::script::initialize();
 
     reload_counters state{0, 0, 0, 0, nullptr};
 
     u64 type_id = register_reload_test_type(&state, "reload_replaces");
     if (type_id == u64_invalid_id) {
         std::fprintf(stderr, "script_register_external failed\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
     u64 script_id = script_create_external(type_id, (u64)entity.get_id(), nullptr);
     if (script_id == u64_invalid_id) {
         std::fprintf(stderr, "script_create_external failed\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     // begin_play fired at create time
     if (state.begin_play != 1) {
         std::fprintf(stderr, "after create: begin_play=%d (expected 1)\n", state.begin_play);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     // frame_tick 1: update fires
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
     if (state.update != 1) {
         std::fprintf(stderr, "after frame 1: update=%d (expected 1)\n", state.update);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     // Request reload
-    primal::script::reload(entity.get_id());
+    prism::script::reload(entity.get_id());
 
     // frame_tick 2: deferred reload processes at end of frame
     // Sequence: drain_callbacks → fixed_update → update (old instance, update=2) →
     //           late_update → drain_events → process_deferred_reloads
     //           (destroy old, begin_play new, on_reload new)
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
 
     // After reload: destroy called once (old instance), begin_play total 2,
     // on_reload called once with nullptr
     if (state.destroy != 1) {
         std::fprintf(stderr, "after reload: destroy=%d (expected 1)\n", state.destroy);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
     if (state.begin_play != 2) {
         std::fprintf(stderr, "after reload: begin_play=%d (expected 2)\n", state.begin_play);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
     if (state.on_reload != 1) {
         std::fprintf(stderr, "after reload: on_reload=%d (expected 1)\n", state.on_reload);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
     if (state.last_old_state != nullptr) {
         std::fprintf(stderr, "after reload: last_old_state=%p (expected nullptr, Phase 1 limit)\n",
                      state.last_old_state);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     // frame_tick 3: new instance should update (update=3 total: 1 old + 1 during reload frame + 1 new)
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
     if (state.update != 3) {
         std::fprintf(stderr, "after frame 3: update=%d (expected 3)\n", state.update);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     // Cleanup
-    primal::script::remove_for_entity(entity.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(entity.get_id());
+    prism::script::shutdown();
     return TestResult::Passed;
 }
 
@@ -182,60 +182,60 @@ TestResult test_external_reload_replaces_instance() {
 // queue. Verify only ONE destroy/begin_play/on_reload cycle (not 3).
 // ----------------------------------------------------------------------------
 TestResult test_reload_deduped_same_frame() {
-    primal::script::initialize();
+    prism::script::initialize();
 
     reload_counters state{0, 0, 0, 0, nullptr};
 
     u64 type_id = register_reload_test_type(&state, "reload_dedup");
     if (type_id == u64_invalid_id) {
         std::fprintf(stderr, "script_register_external failed\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
     u64 script_id = script_create_external(type_id, (u64)entity.get_id(), nullptr);
     if (script_id == u64_invalid_id) {
         std::fprintf(stderr, "script_create_external failed\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     // begin_play from create
     if (state.begin_play != 1) {
         std::fprintf(stderr, "after create: begin_play=%d (expected 1)\n", state.begin_play);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     // Request reload 3 times
-    primal::script::reload(entity.get_id());
-    primal::script::reload(entity.get_id());
-    primal::script::reload(entity.get_id());
+    prism::script::reload(entity.get_id());
+    prism::script::reload(entity.get_id());
+    prism::script::reload(entity.get_id());
 
     // frame_tick: deferred dedup should collapse 3 → 1
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
 
     // Only one reload cycle should have happened
     if (state.destroy != 1) {
         std::fprintf(stderr, "after dedup: destroy=%d (expected 1)\n", state.destroy);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
     if (state.begin_play != 2) {
         std::fprintf(stderr, "after dedup: begin_play=%d (expected 2: 1 create + 1 reload)\n",
                      state.begin_play);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
     if (state.on_reload != 1) {
         std::fprintf(stderr, "after dedup: on_reload=%d (expected 1)\n", state.on_reload);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
-    primal::script::remove_for_entity(entity.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(entity.get_id());
+    prism::script::shutdown();
     return TestResult::Passed;
 }
 
@@ -252,67 +252,67 @@ TestResult test_reload_deduped_same_frame() {
 // removal path). The reload path contributes 0 because entity is gone.
 // ----------------------------------------------------------------------------
 TestResult test_reload_and_remove_same_frame() {
-    primal::script::initialize();
+    prism::script::initialize();
 
     reload_counters state{0, 0, 0, 0, nullptr};
 
     u64 type_id = register_reload_test_type(&state, "reload_remove");
     if (type_id == u64_invalid_id) {
         std::fprintf(stderr, "script_register_external failed\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
     u64 script_id = script_create_external(type_id, (u64)entity.get_id(), nullptr);
     if (script_id == u64_invalid_id) {
         std::fprintf(stderr, "script_create_external failed\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     // begin_play from create
     if (state.begin_play != 1) {
         std::fprintf(stderr, "after create: begin_play=%d (expected 1)\n", state.begin_play);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     // Reload then remove before frame_tick
-    primal::script::reload(entity.get_id());
-    primal::script::remove_for_entity(entity.get_id());
+    prism::script::reload(entity.get_id());
+    prism::script::remove_for_entity(entity.get_id());
 
     // remove_for_entity called destroy() → state.destroy == 1
     if (state.destroy != 1) {
         std::fprintf(stderr, "after remove: destroy=%d (expected 1 from removal)\n", state.destroy);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     // frame_tick: deferred reload tries but entity_to_script is invalid → skip
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
 
     // Reload path should NOT have fired again
     if (state.destroy != 1) {
         std::fprintf(stderr, "after frame: destroy=%d (expected still 1, reload no-op)\n",
                      state.destroy);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
     if (state.begin_play != 1) {
         std::fprintf(stderr, "after frame: begin_play=%d (expected still 1, no reload)\n",
                      state.begin_play);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
     if (state.on_reload != 0) {
         std::fprintf(stderr, "after frame: on_reload=%d (expected 0, remove wins)\n",
                      state.on_reload);
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
-    primal::script::shutdown();
+    prism::script::shutdown();
     return TestResult::Passed;
 }
 

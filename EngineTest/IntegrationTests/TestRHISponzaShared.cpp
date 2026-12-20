@@ -127,10 +127,10 @@
 #include <unordered_set>
 #include <vector>
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-namespace rhimath = primal::graphics::rhi::math;
-namespace pfxjson = primal::pfx::json;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+namespace rhimath = prism::graphics::rhi::math;
+namespace pfxjson = prism::pfx::json;
 
 namespace {
 
@@ -3935,7 +3935,7 @@ int RunHost(RHIDeviceBase* device, const RunConfig& cfg) {
     // 理时逐位相同）。销毁：句柄由本表统一持有，退出时每唯一纹理销毁一次
     //（逐 mesh 销毁=对共享句柄重复销毁，禁止）。
     std::unordered_map<std::string, ResourceHandle> albedoBySource;
-    primal::utl::vector<SceneDataMeshInfo> sceneInfos;
+    prism::utl::vector<SceneDataMeshInfo> sceneInfos;
     if (ok) {
         std::vector<u8> modelBytes = ReadFileRel(traj.assetPath);
         if (modelBytes.empty()) {
@@ -5611,10 +5611,10 @@ int RunHost(RHIDeviceBase* device, const RunConfig& cfg) {
     albedoBySource.clear();
     for (auto& info : sceneInfos) {
         if (info.ownsMeshContentResource &&
-            info.meshEntityId != primal::id::invalid_id)
-            primal::content::destroy_resource(
-                info.meshEntityId, primal::content::asset_type::mesh,
-                primal::content::GraphicsAPI::RHI);
+            info.meshEntityId != prism::id::invalid_id)
+            prism::content::destroy_resource(
+                info.meshEntityId, prism::content::asset_type::mesh,
+                prism::content::GraphicsAPI::RHI);
     }
     sceneInfos.clear();
     if (cfg.gpudriven) {

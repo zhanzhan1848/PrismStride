@@ -4,7 +4,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::render {
+namespace prism::pfx::render {
 
 u32 pack_decal_instances(const attribute_store& store, f32 radius, f32 intensity,
                          decal_instance_data* out, u32 cap) {
@@ -31,6 +31,6 @@ u32 pack_decal_instances(const attribute_store& store, f32 radius, f32 intensity
     return n;
 }
 
-} // namespace primal::pfx::render
+} // namespace prism::pfx::render
 
 #endif // !DISABLE_PARTICLE_FX

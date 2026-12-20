@@ -6,15 +6,15 @@
 #include "TestFramework.h"
 #include <iostream>
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 // --- Helper for mocking RenderMesh ---
-namespace primal::graphics {
+namespace prism::graphics {
     class RenderMeshTestHelper {
     public:
-        static RenderMesh* CreateMockMesh(primal::id::id_type entityId, const AABB& localAABB) {
+        static RenderMesh* CreateMockMesh(prism::id::id_type entityId, const AABB& localAABB) {
             RenderMesh* mesh = new RenderMesh();
             mesh->entityId_ = entityId;
             mesh->localAABB_ = localAABB;
@@ -36,9 +36,9 @@ namespace primal::graphics {
 TestResult TestRenderProxyCreation() {
     RenderProxy proxy;
     
-    TEST_ASSERT(proxy.meshId == primal::id::invalid_id, "Default meshId should be invalid");
-    TEST_ASSERT(proxy.materialId == primal::id::invalid_id, "Default materialId should be invalid");
-    TEST_ASSERT(proxy.entityId == primal::id::invalid_id, "Default entityId should be invalid");
+    TEST_ASSERT(proxy.meshId == prism::id::invalid_id, "Default meshId should be invalid");
+    TEST_ASSERT(proxy.materialId == prism::id::invalid_id, "Default materialId should be invalid");
+    TEST_ASSERT(proxy.entityId == prism::id::invalid_id, "Default entityId should be invalid");
     
     math::v3 translation{1.0f, 2.0f, 3.0f};
     proxy.transform = math::CreateTranslationMatrix(translation);
@@ -47,9 +47,9 @@ TestResult TestRenderProxyCreation() {
 }
 
 TestResult TestRenderProxyValues() {
-    primal::id::id_type entity = 100;
-    primal::id::id_type mesh = 200;
-    primal::id::id_type material = 300;
+    prism::id::id_type entity = 100;
+    prism::id::id_type mesh = 200;
+    prism::id::id_type material = 300;
     
     RenderProxy proxy(entity, mesh, material);
     
@@ -61,9 +61,9 @@ TestResult TestRenderProxyValues() {
 }
 
 TestResult TestRenderProxyFactory() {
-    primal::id::id_type entity = 101;
-    primal::id::id_type mesh = 201;
-    primal::id::id_type material = 301;
+    prism::id::id_type entity = 101;
+    prism::id::id_type mesh = 201;
+    prism::id::id_type material = 301;
     
     RenderProxy proxy = RenderProxy::Create(entity, mesh, material);
     
@@ -94,9 +94,9 @@ TestResult TestRenderProxyUpdateTransform() {
 
 TestResult TestRenderProxySetMaterial() {
     RenderProxy proxy;
-    primal::id::id_type newMaterial = 500;
+    prism::id::id_type newMaterial = 500;
     
-    TEST_ASSERT(proxy.materialId == primal::id::invalid_id, "Initial material should be invalid");
+    TEST_ASSERT(proxy.materialId == prism::id::invalid_id, "Initial material should be invalid");
     
     proxy.SetMaterial(newMaterial);
     TEST_ASSERT(proxy.materialId == newMaterial, "Material ID update failed");
@@ -121,7 +121,7 @@ TestResult TestRenderProxyAABB() {
 
     // 2. Test AABB with Mock Mesh
     {
-        primal::id::id_type meshId = 888;
+        prism::id::id_type meshId = 888;
         // Create a mesh with known AABB: [-1, -1, -1] to [1, 1, 1]
         AABB localAABB(math::v3{-1.f, -1.f, -1.f}, math::v3{1.f, 1.f, 1.f});
         RenderMesh* mockMesh = RenderMeshTestHelper::CreateMockMesh(meshId, localAABB);

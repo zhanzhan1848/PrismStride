@@ -6,7 +6,7 @@
 static const float PI = 3.1415926535897932384626433832795f;
 
 // Light types
-// NORE: these to be the same as primal::graphics::light::type enumeration!
+// NORE: these to be the same as prism::graphics::light::type enumeration!
 static const uint LIGHT_TYPE_DIRECTIONAL_LIGHT = 0;
 static const uint LIGHT_TYPE_POINT_LIGHT = 1;
 static const uint LIGHT_TYPE_SPOT_LIGHT = 2;

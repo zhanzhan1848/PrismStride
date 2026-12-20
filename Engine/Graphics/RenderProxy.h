@@ -4,7 +4,7 @@
 #include "Graphics/RHI/Core/RHIGeometry.h"
 #include "Graphics/Material/ShaderTechnique.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 /**
  * @brief 渲染场景代理
@@ -64,4 +64,4 @@ private:
     void RecalculateWorldAABB();
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

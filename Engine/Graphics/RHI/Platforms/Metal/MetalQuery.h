@@ -12,7 +12,7 @@
 #include "MetalCommon.h"
 #include "../../Core/RHITypes.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 /**
  * @brief Metal 查询类型
@@ -79,4 +79,4 @@ private:
     u32 count_;                            ///< 查询数量
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

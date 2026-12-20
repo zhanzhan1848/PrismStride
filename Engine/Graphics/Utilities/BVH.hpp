@@ -3,12 +3,12 @@
 
 #include <limits>
 
-namespace primal::graphics::utl
+namespace prism::graphics::utl
 {
-	// 本命名空间的打开会在名字查找时遮蔽 primal::utl（C++ 限定名规则）：
+	// 本命名空间的打开会在名字查找时遮蔽 prism::utl（C++ 限定名规则）：
 	// 任何 TU 在包含 RHI 头之前包含本头，RHITypes.h / RHIMeshAsset.h 中的
 	// utl::vector 即解析到此处而失败。显式引入 vector 模板使遮蔽无害化。
-	using primal::utl::vector;
+	using prism::utl::vector;
 
 	constexpr float INF_FLOAT{ 3.4E38f };
 
@@ -73,12 +73,12 @@ namespace primal::graphics::utl
         struct PackedNode { float lo[4]{}, hi[4]{}; u32 links[4]{}; };
         struct PackedTriangle { float a[4]{}, e1[4]{}, e2[4]{}; };
         static_assert(sizeof(PackedNode) == 48 && sizeof(PackedTriangle) == 48);
-        void Export(primal::utl::vector<PackedNode>& nodes,
-                    primal::utl::vector<PackedTriangle>& triangles) const;
+        void Export(prism::utl::vector<PackedNode>& nodes,
+                    prism::utl::vector<PackedTriangle>& triangles) const;
 
         BVH() = default;
 
-		void Build(const primal::utl::vector<math::v3>& vertices, const primal::utl::vector<u32>& indices);
+		void Build(const prism::utl::vector<math::v3>& vertices, const prism::utl::vector<u32>& indices);
 		bool Intersect(const Ray& ray, HitInfo& out_hit) const;
         // 快速遮挡检测 (Any Hit)
         bool IntersectAny(const Ray& ray, float max_dist) const;
@@ -109,9 +109,9 @@ namespace primal::graphics::utl
             u32 original_index; // Index in the input index buffer / 3
 		};
 
-		primal::utl::vector<BVHNode> m_nodes;
-		primal::utl::vector<Triangle> m_triangles;
-        primal::utl::vector<u32> m_primitive_indices; // Indirection to m_triangles
+		prism::utl::vector<BVHNode> m_nodes;
+		prism::utl::vector<Triangle> m_triangles;
+        prism::utl::vector<u32> m_primitive_indices; // Indirection to m_triangles
 
 		void UpdateNodeBounds(u32 node_index);
 		void Subdivide(u32 node_index);

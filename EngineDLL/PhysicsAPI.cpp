@@ -32,14 +32,14 @@
 
 #include <unordered_map>
 
-namespace simulation = primal::simulation;
-namespace pfx = primal::pfx;
-namespace math = primal::math;
-namespace id = primal::id;
-namespace game_entity = primal::game_entity;
-namespace collider = primal::collider;
-namespace rigidbody = primal::rigidbody;
-namespace softbody = primal::softbody;
+namespace simulation = prism::simulation;
+namespace pfx = prism::pfx;
+namespace math = prism::math;
+namespace id = prism::id;
+namespace game_entity = prism::game_entity;
+namespace collider = prism::collider;
+namespace rigidbody = prism::rigidbody;
+namespace softbody = prism::softbody;
 
 // ---------------------------------------------------------------------------
 // POD ABI 镜像（只许用 C 标量数组，不用 math::v3 —— 后者按 SIMD 对齐）
@@ -150,7 +150,7 @@ u64 materialize_body(id::id_type entity_id, game_entity::entity entity,
     if (entity.is_valid()) {
         d.owner = entity;
         d.position = entity.position();
-        if (primal::transform::participates_in_hierarchy(primal::transform::component{primal::transform::transform_id{entity_id}}))
+        if (prism::transform::participates_in_hierarchy(prism::transform::component{prism::transform::transform_id{entity_id}}))
             d.orientation_euler = hierarchy_body_euler(entity);
     }
     d.mass = mass;
@@ -223,7 +223,7 @@ static bool emitter_owner_position(u32 owner, math::v3& position)
 {
     const game_entity::entity_id id{owner};
     if (!game_entity::entity_exists(id) || !game_entity::has_component_bit(id,
-            static_cast<u8>(primal::component_bit::Transform))) return false;
+            static_cast<u8>(prism::component_bit::Transform))) return false;
     position = game_entity::entity{id}.position();
     return true;
 }
@@ -258,18 +258,18 @@ EDITOR_INTERFACE u32 PfxBindEmitterEntity(u32 emitter_id, u32 owner)
 // g_initialized——无守卫时编辑器视口首帧即 SIGABRT（2026-10-12 实测）。
 EDITOR_INTERFACE void PipelineTick(f32 dt_seconds)
 {
-    if (primal::script::is_initialized())
-        primal::script::frame_tick(dt_seconds);
-    primal::gameplay::runtime::tick(dt_seconds);
-    primal::navigation::runtime::tick(dt_seconds);
+    if (prism::script::is_initialized())
+        prism::script::frame_tick(dt_seconds);
+    prism::gameplay::runtime::tick(dt_seconds);
+    prism::navigation::runtime::tick(dt_seconds);
     // character-animation S1：动画播放器推进固定逻辑步（相位累计；求值在
     // 消费端按需做——蒙皮矩阵写 GPU 或 headless trace）。编辑器预览 / Player
     // / --headless 共用这一个入口，跨帧率同逻辑步可复现。
-    primal::animation_player::tick(dt_seconds);
+    prism::animation_player::tick(dt_seconds);
     // character-animation S2：有刚体绑定的播放器做 FK→IK 求值并把关节世界
     // TRS 写回绑定实体（InheritParentTransform 链；物理 step 之前——运动学
     // 刚体读到解算后位姿，与 S1 门厅父子回写同构）。
-    primal::animation_player::evaluate_all_writebacks();
+    prism::animation_player::evaluate_all_writebacks();
     simulation::step(dt_seconds);
     pfx::tick(dt_seconds, emitter_owner_position);
     // P2:逐粒子刚体绑定——drain 事件一次、路由、物理 transform 回写
@@ -310,7 +310,7 @@ simulation::character_desc to_character_desc(id::id_type entity_id, const f32* p
 
 EDITOR_INTERFACE u64 PhysicsCharacterCreateEntity(id::id_type entity_id, const f32* characterParams)
 {
-    if (!characterParams || !primal::id::is_valid(entity_id)) return 0;
+    if (!characterParams || !prism::id::is_valid(entity_id)) return 0;
     if (!simulation::is_initialized()) return 0;
     game_entity::entity e{ game_entity::entity_id{ entity_id } };
     if (!e.is_valid()) return 0;
@@ -334,7 +334,7 @@ EDITOR_INTERFACE u32 PhysicsCharacterMoveEntity(id::id_type entity_id, f32 dir_x
 // interpreted as a spawn foot position. Returns unavailable/ready/no floor/blocked (0..3).
 EDITOR_INTERFACE u32 PhysicsCharacterSpawnEntity(id::id_type entity_id, const f32* characterParams)
 {
-    if (!characterParams || !primal::id::is_valid(entity_id) ||
+    if (!characterParams || !prism::id::is_valid(entity_id) ||
         !game_entity::entity{ game_entity::entity_id{ entity_id } }.is_valid() ||
         g_entity_characters.count(id::index(entity_id))) return 0;
     u64 cid{};
@@ -544,7 +544,7 @@ EDITOR_INTERFACE u32 NeuralReadRigidObservationV1(u32 entity_id, NeuralRigidObse
 {
     if (!out || !id::is_valid(entity_id)) return 0;
     game_entity::entity entity{game_entity::entity_id{entity_id}};
-    if (!entity.is_valid() || !entity.Has<primal::component::RigidBody>()) return 0;
+    if (!entity.is_valid() || !entity.Has<prism::component::RigidBody>()) return 0;
     const auto body = g_materialized_bodies.find(id::index(entity_id));
     simulation::body_transform transform;
     if (body == g_materialized_bodies.end() || !simulation::body_get_transform(body->second, transform)) return 0;
@@ -558,9 +558,9 @@ EDITOR_INTERFACE u32 AddEntityCollider(id::id_type entity_id, u32 shape,
                                        const f32* half_extents, const f32* offset,
                                        u32 is_trigger, u32 layer)
 {
-    if (!half_extents || !offset || !primal::id::is_valid(entity_id)) return 0;
+    if (!half_extents || !offset || !prism::id::is_valid(entity_id)) return 0;
     game_entity::entity e{ game_entity::entity_id{ entity_id } };
-    if (!e.is_valid() || e.Has<primal::component::Collider>()) return 0;
+    if (!e.is_valid() || e.Has<prism::component::Collider>()) return 0;
 
     collider::init_info info{};
     info.shape = shape;
@@ -568,10 +568,10 @@ EDITOR_INTERFACE u32 AddEntityCollider(id::id_type entity_id, u32 shape,
     info.offset = math::v3{ offset[0], offset[1], offset[2] };
     info.is_trigger = is_trigger != 0;
     info.layer = layer;
-    e.Add<primal::component::Collider>(info);
+    e.Add<prism::component::Collider>(info);
 
     // 无 RigidBody 的 Collider = 静态体，立即物化（编辑态即有碰撞；M3 引入 play 态后调整）
-    if (!e.Has<primal::component::RigidBody>() && simulation::is_initialized()) {
+    if (!e.Has<prism::component::RigidBody>() && simulation::is_initialized()) {
         const collider::component cc{ collider::collider_component_id{ entity_id } };
         materialize_body(entity_id, e, collider::shape(cc), 0 /*static*/,
                          collider::half_extents(cc), 1.f, 0.05f, 0.5f, collider::layer(cc),
@@ -582,11 +582,11 @@ EDITOR_INTERFACE u32 AddEntityCollider(id::id_type entity_id, u32 shape,
 
 EDITOR_INTERFACE u32 RemoveEntityCollider(id::id_type entity_id)
 {
-    if (!primal::id::is_valid(entity_id)) return 0;
+    if (!prism::id::is_valid(entity_id)) return 0;
     game_entity::entity e{ game_entity::entity_id{ entity_id } };
-    if (!e.is_valid() || !e.Has<primal::component::Collider>()) return 0;
+    if (!e.is_valid() || !e.Has<prism::component::Collider>()) return 0;
 
-    e.Remove<primal::component::Collider>();
+    e.Remove<prism::component::Collider>();
     dematerialize_body(entity_id);
     return 1;
 }
@@ -594,10 +594,10 @@ EDITOR_INTERFACE u32 RemoveEntityCollider(id::id_type entity_id)
 EDITOR_INTERFACE u32 AddEntityRigidBody(id::id_type entity_id, u32 mode, f32 mass,
                                         f32 restitution, f32 friction, const f32* velocity)
 {
-    if (!velocity || !primal::id::is_valid(entity_id)) return 0;
+    if (!velocity || !prism::id::is_valid(entity_id)) return 0;
     game_entity::entity e{ game_entity::entity_id{ entity_id } };
-    if (!e.is_valid() || e.Has<primal::component::RigidBody>()) return 0;
-    if (!e.Has<primal::component::Collider>()) return 0;   // RigidBody 依赖 Collider
+    if (!e.is_valid() || e.Has<prism::component::RigidBody>()) return 0;
+    if (!e.Has<prism::component::Collider>()) return 0;   // RigidBody 依赖 Collider
 
     rigidbody::init_info info{};
     info.mode = mode;
@@ -605,7 +605,7 @@ EDITOR_INTERFACE u32 AddEntityRigidBody(id::id_type entity_id, u32 mode, f32 mas
     info.restitution = restitution;
     info.friction = friction;
     info.linear_velocity = math::v3{ velocity[0], velocity[1], velocity[2] };
-    e.Add<primal::component::RigidBody>(info);
+    e.Add<prism::component::RigidBody>(info);
 
     if (simulation::is_initialized()) {
         const collider::component cc{ collider::collider_component_id{ entity_id } };
@@ -621,23 +621,23 @@ EDITOR_INTERFACE u32 AddEntityRigidBody(id::id_type entity_id, u32 mode, f32 mas
 
 EDITOR_INTERFACE u32 RemoveEntityRigidBody(id::id_type entity_id)
 {
-    if (!primal::id::is_valid(entity_id)) return 0;
+    if (!prism::id::is_valid(entity_id)) return 0;
     game_entity::entity e{ game_entity::entity_id{ entity_id } };
-    if (!e.is_valid() || !e.Has<primal::component::RigidBody>()) return 0;
+    if (!e.is_valid() || !e.Has<prism::component::RigidBody>()) return 0;
 
-    e.Remove<primal::component::RigidBody>();
+    e.Remove<prism::component::RigidBody>();
     dematerialize_body(entity_id);
     return 1;
 }
 
 EDITOR_INTERFACE u32 EntityHasCollider(id::id_type entity_id)
 {
-    return entity_has_component_raw(entity_id, static_cast<u8>(primal::component_bit::Collider)) ? 1u : 0u;
+    return entity_has_component_raw(entity_id, static_cast<u8>(prism::component_bit::Collider)) ? 1u : 0u;
 }
 
 EDITOR_INTERFACE u32 EntityHasRigidBody(id::id_type entity_id)
 {
-    return entity_has_component_raw(entity_id, static_cast<u8>(primal::component_bit::RigidBody)) ? 1u : 0u;
+    return entity_has_component_raw(entity_id, static_cast<u8>(prism::component_bit::RigidBody)) ? 1u : 0u;
 }
 
 EDITOR_INTERFACE u64 PhysicsEntityBody(id::id_type entity_id)
@@ -658,12 +658,12 @@ EDITOR_INTERFACE u32 PhysicsMaterializeAll(void)
     {
         const game_entity::entity_id eid = game_entity::entity_id_from_index(i);
         if (!game_entity::is_alive(eid)) continue;
-        if (!entity_has_component_raw(i, static_cast<u8>(primal::component_bit::Collider))) continue;
+        if (!entity_has_component_raw(i, static_cast<u8>(prism::component_bit::Collider))) continue;
         if (g_materialized_bodies.count(i)) continue;
 
         game_entity::entity e{ eid };
         const collider::component cc{ collider::collider_component_id{ i } };
-        const bool has_rb = entity_has_component_raw(i, static_cast<u8>(primal::component_bit::RigidBody));
+        const bool has_rb = entity_has_component_raw(i, static_cast<u8>(prism::component_bit::RigidBody));
         const rigidbody::component rc{ rigidbody::rigidbody_component_id{ i } };
 
         simulation::body_desc d{};
@@ -672,7 +672,7 @@ EDITOR_INTERFACE u32 PhysicsMaterializeAll(void)
                      : simulation::body_desc::mode::static_body;
         d.half_extents = collider::half_extents(cc);
         d.position = e.position();
-        if (primal::transform::participates_in_hierarchy(primal::transform::component{primal::transform::transform_id{e.get_id()}}))
+        if (prism::transform::participates_in_hierarchy(prism::transform::component{prism::transform::transform_id{e.get_id()}}))
             d.orientation_euler = hierarchy_body_euler(e);
         d.layer = collider::layer(cc);
         d.restitution = has_rb ? rigidbody::restitution(rc) : 0.05f;
@@ -867,24 +867,24 @@ EDITOR_INTERFACE u32 PhysicsSoftSetWindWorldMpsV1(u64 soft_id, const f32* wind_x
 // Bind / create soft on an entity (single path vs free PhysicsSoftCreateV1).
 EDITOR_INTERFACE u32 AddEntitySoftBodyV1(id::id_type entity_id, u64 soft_id, u64 asset_id, u32 mode)
 {
-    if (!primal::id::is_valid(entity_id) || soft_id == 0) return 0;
+    if (!prism::id::is_valid(entity_id) || soft_id == 0) return 0;
     game_entity::entity e{ game_entity::entity_id{ entity_id } };
-    if (!e.is_valid() || e.Has<primal::component::SoftBody>()) return 0;
+    if (!e.is_valid() || e.Has<prism::component::SoftBody>()) return 0;
 
     softbody::init_info info{};
     info.soft_id = soft_id;
     info.asset_id = asset_id;
     info.mode = mode == 0 ? 1u : mode;
-    e.Add<primal::component::SoftBody>(info);
+    e.Add<prism::component::SoftBody>(info);
     return 1;
 }
 
 EDITOR_INTERFACE u32 RemoveEntitySoftBodyV1(id::id_type entity_id)
 {
-    if (!primal::id::is_valid(entity_id)) return 0;
+    if (!prism::id::is_valid(entity_id)) return 0;
     game_entity::entity e{ game_entity::entity_id{ entity_id } };
-    if (!e.is_valid() || !e.Has<primal::component::SoftBody>()) return 0;
-    e.Remove<primal::component::SoftBody>();
+    if (!e.is_valid() || !e.Has<prism::component::SoftBody>()) return 0;
+    e.Remove<prism::component::SoftBody>();
     return 1;
 }
 
@@ -892,9 +892,9 @@ EDITOR_INTERFACE u32 AddEntitySoftBodyFromGridV1(id::id_type entity_id,
                                                 const SoftBodyClothGridV1* cook,
                                                 SoftBodyDescV1* desc)
 {
-    if (!cook || !desc || !primal::id::is_valid(entity_id)) return 0;
+    if (!cook || !desc || !prism::id::is_valid(entity_id)) return 0;
     game_entity::entity e{ game_entity::entity_id{ entity_id } };
-    if (!e.is_valid() || e.Has<primal::component::SoftBody>()) return 0;
+    if (!e.is_valid() || e.Has<prism::component::SoftBody>()) return 0;
 
     u64 asset = 0;
     if (!PhysicsSoftLoadClothGridV1(cook, &asset) || asset == 0) return 0;

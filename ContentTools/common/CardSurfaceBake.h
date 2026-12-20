@@ -31,7 +31,7 @@
 #include "Engine/Graphics/RHI/Core/CardSurfaceIdentity.h"
 #include "Engine/Graphics/RHI/Core/CardBoundarySidecar.h"
 
-namespace primal::tools::card_surface {
+namespace prism::tools::card_surface {
 
 // ---- 摘要（§3.1 MeshAssetID+GeometryVersion / CardID+LayoutVersion 的落地）----
 // geometry: 顶点数/索引数/位置字节/索引字节/element 字节 逐字节 FNV-1a64。
@@ -195,4 +195,4 @@ bool read_sidecar_records(const char* path, const ScsHeader& header,
                           std::vector<std::vector<ScsCardPageEntry>>& out_pages,
                           std::vector<u64>* out_record_file_offsets = nullptr);
 
-}  // namespace primal::tools::card_surface
+}  // namespace prism::tools::card_surface

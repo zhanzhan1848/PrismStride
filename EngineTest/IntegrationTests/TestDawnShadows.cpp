@@ -4,9 +4,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <thread>
-using namespace primal::graphics::rhi;
-using namespace primal::tests::dawn_sponza;
-static void Require(bool ok,const char* text){if(!ok){primal::diag::Emit(primal::diag::kLevelError,"DawnShadows",text);std::exit(1);}}
+using namespace prism::graphics::rhi;
+using namespace prism::tests::dawn_sponza;
+static void Require(bool ok,const char* text){if(!ok){prism::diag::Emit(prism::diag::kLevelError,"DawnShadows",text);std::exit(1);}}
 static void Near(double actual,double expected,double tolerance,const char* label){
     if(!std::isfinite(actual)||std::abs(actual-expected)>tolerance){
         char message[256];std::snprintf(message,sizeof(message),"%s actual=%.9g expected=%.9g",label,actual,expected);Require(false,message);
@@ -34,7 +34,7 @@ int main(){
     auto run=[&](int selected,u32 quality,bool sky,bool blocked,float expected=-1.f,float sun=0.f){
         ShadowParameters p{};p.inverseViewProjection=smath::MatrixIdentity();p.lightDirection={0,0,1,0};p.width=p.height=2;
         p.quality=quality;p.texelSize={1.f/mapSize,1.f/mapSize};p.depthTexelSize={.5f,.5f};p.sunTanHalfAngle=sun;
-        for(u32 c=0;c<4;++c){p.lightVP[c]=smath::MatrixIdentity();if(int(c)!=selected)primal::math::set_elem(p.lightVP[c],3,0,4);
+        for(u32 c=0;c<4;++c){p.lightVP[c]=smath::MatrixIdentity();if(int(c)!=selected)prism::math::set_elem(p.lightVP[c],3,0,4);
             p.cascade[c]={.001f,1,1,0};}
         auto command=device.CreateCommandBuffer(CommandQueueType::Graphics);auto* cmd=device.GetCommandBuffer(command);Require(cmd&&cmd->Begin(),"begin failed");
         clear(*cmd,depth,sky?1.f:.5f);
@@ -62,7 +62,7 @@ int main(){
     float vertices[6][8]{{-1,-1,.25f},{1,-1,.25f},{1,1,.25f},{-1,-1,.25f},{1,1,.25f},{-1,1,.25f}};
     BufferDesc vb{};vb.size=sizeof(vertices);vb.type=BufferType::Vertex;vb.memoryUsage=GPUMemoryUsage::Dynamic;
     auto vertex=device.CreateBuffer(vb);Require(device.UpdateBufferData(vertex,vertices,sizeof(vertices)),"vertex upload failed");
-    ShadowParameters raster{};for(u32 c=0;c<4;++c){raster.lightVP[c]=smath::MatrixIdentity();primal::math::set_elem(raster.lightVP[c],3,2,.1f*c);}
+    ShadowParameters raster{};for(u32 c=0;c<4;++c){raster.lightVP[c]=smath::MatrixIdentity();prism::math::set_elem(raster.lightVP[c],3,2,.1f*c);}
     std::array<ResourceHandle,4> mapReadbacks;
     bd.size=mapSize*mapSize*4;for(auto& h:mapReadbacks)h=device.CreateBuffer(bd);
     auto command=device.CreateCommandBuffer(CommandQueueType::Graphics);auto* cmd=device.GetCommandBuffer(command);Require(cmd&&cmd->Begin(),"raster begin failed");
@@ -87,7 +87,7 @@ int main(){
         {2,.001f,.0046749f,.625f},{2,.004f,.0046749f,1}};
     for(const auto& edge:edges){
         ShadowParameters p{};p.inverseViewProjection=smath::MatrixIdentity();
-        primal::math::set_elem(p.inverseViewProjection,3,0,edge.shift*2);
+        prism::math::set_elem(p.inverseViewProjection,3,0,edge.shift*2);
         p.lightDirection={0,0,1,0};p.width=p.height=2;p.quality=edge.quality;
         p.texelSize={1.f/mapSize,1.f/mapSize};p.depthTexelSize={.5f,.5f};p.sunTanHalfAngle=edge.sun;
         for(u32 c=0;c<4;++c){p.lightVP[c]=smath::MatrixIdentity();p.cascade[c]={.001f,1,1,0};}

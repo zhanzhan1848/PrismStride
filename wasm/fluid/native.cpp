@@ -19,7 +19,7 @@
 #include <vector>
 
 namespace {
-using namespace primal::fluid;
+using namespace prism::fluid;
 
 enum class Example { water, explosion, sphere, fountain, ocean, damBreak, trailBurst, clusterBloom };
 constexpr double frameSeconds = 1.0 / 30.0;

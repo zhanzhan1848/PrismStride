@@ -2,11 +2,11 @@
 
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
     class RenderGraph;
 }
 
-namespace primal::graphics::Visibility {
+namespace prism::graphics::Visibility {
 
 using namespace rendergraph;
 
@@ -20,4 +20,4 @@ struct VisibilityPassData {
  */
 const VisibilityPassData& AddVisibilityPass(RenderGraph& graph);
 
-} // namespace primal::graphics::Visibility
+} // namespace prism::graphics::Visibility

@@ -16,7 +16,7 @@
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 #endif
 
-namespace primal::graphics::vulkan {
+namespace prism::graphics::vulkan {
 
     void get_platform_interface(platform_interface& pi)
     {

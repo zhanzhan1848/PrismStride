@@ -15,7 +15,7 @@
 // MSVC 首次包含落点在 namespace 内，std 声明全部污染进 layers::std（R7，94 条级联错）。
 #include <optional>
 
-namespace primal::simulation::layers {
+namespace prism::simulation::layers {
 
 // 三张表 + ObjectVsBroadPhaseLayerFilterTable 持有前两张的引用。
 // 注意构造顺序：bp_filter 的位表在构造时从 bp_interface/object_filter **快照**，
@@ -29,4 +29,4 @@ struct jolt_tables {
     jolt_tables();
 };
 
-} // namespace primal::simulation::layers
+} // namespace prism::simulation::layers

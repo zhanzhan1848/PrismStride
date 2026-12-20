@@ -18,7 +18,7 @@
 #include "Engine/Common/CoreLogStream.h"
 #include "Graphics/RenderGraph/RenderGraph.h"
 #include "Graphics/RenderGraph/RenderGraphBuilder.h"
-namespace primal::graphics {
+namespace prism::graphics {
 
 using namespace rhi;
 using namespace rendergraph;
@@ -850,4 +850,4 @@ bool NeuralDenoiseModule::MlxProcessSlot(u32 slot, u32 w, u32 h) {
     return true;
 }
 
-}  // namespace primal::graphics
+}  // namespace prism::graphics

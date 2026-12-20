@@ -4,7 +4,7 @@
 #include "Engine/Graphics/RHI/Core/RHIDevice.h"
 #include <vector>
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 struct ProbeCacheHeader {
     static constexpr u32 MAGIC{0x53504348}; // 'SPCH'
@@ -125,4 +125,4 @@ private:
     rhi::ResourceHandle static_sky_factor_{rhi::handles::INVALID_RESOURCE};
 };
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

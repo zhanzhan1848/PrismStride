@@ -23,7 +23,7 @@
 #include <deque>
 #include <shared_mutex>
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 class WFCStepBuffer {
 public:
@@ -43,4 +43,4 @@ private:
     std::deque<WFCStep>            queue_;
 };
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

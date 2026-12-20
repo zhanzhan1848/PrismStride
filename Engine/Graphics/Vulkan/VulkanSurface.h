@@ -7,7 +7,7 @@
 #include "VulkanHelpers.h"
 #include "VulkanGBuffer.h"
 
-namespace primal::graphics::vulkan
+namespace prism::graphics::vulkan
 {
     class vulkan_shadowmapping;
 

@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 // Transactional CPU selection only. Commit means commands were recorded, never
 // GPU completion. The caller owns source readiness, uploads and fenced slot reuse.
 class FarUpdatePolicy {

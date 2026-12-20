@@ -48,9 +48,9 @@
 #include <cstring>
 #include <vector>
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-using namespace primal::math;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+using namespace prism::math;
 using namespace Engine::Test;
 namespace et = EngineTest;
 
@@ -159,7 +159,7 @@ TestResult TestForwardRendererIntegration_Smoke() {
     VulkanCommandBuffer* vcmd = fx.vk->GetCommandBuffer(cmd);
     TEST_ASSERT(vcmd->Reset() && vcmd->Begin(), "Begin");
 
-    std::unordered_map<primal::id::id_type, std::shared_ptr<MaterialInstance>> emptyMaterials;
+    std::unordered_map<prism::id::id_type, std::shared_ptr<MaterialInstance>> emptyMaterials;
     renderer.Render(vcmd, scene, view, renderTarget,
                     handles::INVALID_RESOURCE /*velocityTarget*/,
                     depth, emptyMaterials, 0, W, H);
@@ -313,7 +313,7 @@ TestResult TestForwardRendererIntegration_FrameTiming() {
     VulkanCommandBuffer* vcmd = fx.vk->GetCommandBuffer(cmd);
     TEST_ASSERT(vcmd != nullptr, "GetCommandBuffer");
 
-    std::unordered_map<primal::id::id_type, std::shared_ptr<MaterialInstance>> emptyMaterials;
+    std::unordered_map<prism::id::id_type, std::shared_ptr<MaterialInstance>> emptyMaterials;
     auto renderOneFrame = [&]() {
         TEST_ASSERT(vcmd->Reset() && vcmd->Begin(), "Begin");
         renderer.Render(vcmd, scene, view, renderTarget,

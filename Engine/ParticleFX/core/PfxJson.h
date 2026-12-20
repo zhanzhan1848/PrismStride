@@ -16,7 +16,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::json {
+namespace prism::pfx::json {
 
 class value {
 public:
@@ -73,6 +73,6 @@ struct parse_result {
 // 解析 UTF-8 JSON 文本。根必须是 object/array/任意值均可。
 parse_result parse(const char* text, size_t length);
 
-} // namespace primal::pfx::json
+} // namespace prism::pfx::json
 
 #endif // !DISABLE_PARTICLE_FX

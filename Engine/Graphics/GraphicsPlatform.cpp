@@ -19,7 +19,7 @@
 #include "Dawn/DawnInterface.h"
 #endif
 
-namespace primal::graphics {
+namespace prism::graphics {
 #include "GraphicsPlatform.h"
 
 bool

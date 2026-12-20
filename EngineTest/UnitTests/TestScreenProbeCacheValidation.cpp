@@ -2,7 +2,7 @@
 #include <iostream>
 #include <limits>
 
-using namespace primal::graphics;
+using namespace prism::graphics;
 int main() {
     int failures = 0;
     auto check = [&](bool ok, const char* name) {

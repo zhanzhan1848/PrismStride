@@ -11,7 +11,7 @@
 #include <cmath>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::volume {
+namespace prism::graphics::volume {
 
 using namespace rhi;
 
@@ -548,4 +548,4 @@ void VolumeRenderer::Render(rhi::RHICommandBuffer* cmd,
     }
 }
 
-} // namespace primal::graphics::volume
+} // namespace prism::graphics::volume

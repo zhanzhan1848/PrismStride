@@ -3,7 +3,7 @@
 #include "Utilities/Vector.h"
 #include <vector>
 
-namespace primal::command_buffer {
+namespace prism::command_buffer {
     namespace {
         utl::vector<graphics::rhi::CommandBufferHandle> handles;
         utl::vector<graphics::rhi::SyncHandle> sync_handles;

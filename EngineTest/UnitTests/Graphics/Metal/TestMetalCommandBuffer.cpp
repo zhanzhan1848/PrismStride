@@ -7,7 +7,7 @@
 #include "Graphics/RHI/Platforms/Metal/MetalPipeline.h"
 #include "Graphics/RHI/Platforms/Metal/MetalDescriptorSet.h"
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 // ... existing code ...
@@ -205,7 +205,7 @@ TestResult TestRenderPassEncoding() {
     passDesc.colorAttachments[0].texture = colorTex;
     passDesc.colorAttachments[0].loadOp = LoadAction::Clear;
     passDesc.colorAttachments[0].storeOp = StoreAction::Store;
-    passDesc.colorAttachments[0].clearValue = ClearValue{primal::math::v4{0.0f, 0.0f, 0.0f, 1.0f}};
+    passDesc.colorAttachments[0].clearValue = ClearValue{prism::math::v4{0.0f, 0.0f, 0.0f, 1.0f}};
     
     passDesc.viewport.size = {800.0f, 600.0f};
     passDesc.scissor.extent = {800, 600};
@@ -222,7 +222,7 @@ TestResult TestRenderPassEncoding() {
     vp.size = {400.0f, 300.0f};
     cmdBuf->SetViewport(vp);
     
-    primal::graphics::rhi::Rect scissor;
+    prism::graphics::rhi::Rect scissor;
     scissor.extent = {400, 300};
     cmdBuf->SetScissor(scissor);
     
@@ -517,7 +517,7 @@ TestResult TestDescriptorArrayBinding() {
     passDesc.colorAttachments[0].texture = rt;
     passDesc.colorAttachments[0].loadOp = LoadAction::Clear;
     passDesc.colorAttachments[0].storeOp = StoreAction::Store;
-    passDesc.colorAttachments[0].clearValue = ClearValue{primal::math::v4{0.0f, 0.0f, 0.0f, 1.0f}};
+    passDesc.colorAttachments[0].clearValue = ClearValue{prism::math::v4{0.0f, 0.0f, 0.0f, 1.0f}};
     passDesc.viewport.size = {64.0f, 64.0f};
     passDesc.scissor.extent = {64, 64};
 

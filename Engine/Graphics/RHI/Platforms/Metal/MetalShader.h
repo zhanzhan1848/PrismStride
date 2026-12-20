@@ -11,7 +11,7 @@
 #include "MetalCommon.h"
 #include "../../Core/RHITypes.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class MetalDevice;
 
@@ -48,4 +48,4 @@ private:
     MTL::Function* function_ = nullptr;
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

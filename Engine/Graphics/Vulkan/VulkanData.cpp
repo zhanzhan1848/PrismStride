@@ -7,7 +7,7 @@
 
 #include <type_traits>
 
-namespace primal::graphics::vulkan::data
+namespace prism::graphics::vulkan::data
 {
 	namespace
 	{
@@ -290,19 +290,19 @@ namespace primal::graphics::vulkan::data
 	{
 		switch (type)
 		{
-		case primal::graphics::vulkan::data::vulkan_buffer::static_vertex_buffer:							this->flags = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+		case prism::graphics::vulkan::data::vulkan_buffer::static_vertex_buffer:							this->flags = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 			break;
-		case primal::graphics::vulkan::data::vulkan_buffer::static_index_buffer:							this->flags = VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+		case prism::graphics::vulkan::data::vulkan_buffer::static_index_buffer:							this->flags = VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 			break;
-		case primal::graphics::vulkan::data::vulkan_buffer::static_instance_buffer:							this->flags = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+		case prism::graphics::vulkan::data::vulkan_buffer::static_instance_buffer:							this->flags = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 			break;
-		case primal::graphics::vulkan::data::vulkan_buffer::static_uniform_buffer:							this->flags = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+		case prism::graphics::vulkan::data::vulkan_buffer::static_uniform_buffer:							this->flags = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 			break;
-		case primal::graphics::vulkan::data::vulkan_buffer::per_frame_update_uniform_buffer:				this->flags = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+		case prism::graphics::vulkan::data::vulkan_buffer::per_frame_update_uniform_buffer:				this->flags = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 			break;
-		case primal::graphics::vulkan::data::vulkan_buffer::static_storage_buffer:							this->flags = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+		case prism::graphics::vulkan::data::vulkan_buffer::static_storage_buffer:							this->flags = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 			break;
-		case primal::graphics::vulkan::data::vulkan_buffer::per_frame_update_storage_buffer:				this->flags = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+		case prism::graphics::vulkan::data::vulkan_buffer::per_frame_update_storage_buffer:				this->flags = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 			break;
 		}
 
@@ -313,14 +313,14 @@ namespace primal::graphics::vulkan::data
 
 		switch (type)
 		{
-		case primal::graphics::vulkan::data::vulkan_buffer::static_vertex_buffer:
-		case primal::graphics::vulkan::data::vulkan_buffer::static_index_buffer:
-		case primal::graphics::vulkan::data::vulkan_buffer::static_instance_buffer:
-		case primal::graphics::vulkan::data::vulkan_buffer::static_uniform_buffer:
-		case primal::graphics::vulkan::data::vulkan_buffer::static_storage_buffer:
-		case primal::graphics::vulkan::data::vulkan_buffer::per_frame_update_storage_buffer:
+		case prism::graphics::vulkan::data::vulkan_buffer::static_vertex_buffer:
+		case prism::graphics::vulkan::data::vulkan_buffer::static_index_buffer:
+		case prism::graphics::vulkan::data::vulkan_buffer::static_instance_buffer:
+		case prism::graphics::vulkan::data::vulkan_buffer::static_uniform_buffer:
+		case prism::graphics::vulkan::data::vulkan_buffer::static_storage_buffer:
+		case prism::graphics::vulkan::data::vulkan_buffer::per_frame_update_storage_buffer:
 			break;
-		case primal::graphics::vulkan::data::vulkan_buffer::per_frame_update_uniform_buffer:
+		case prism::graphics::vulkan::data::vulkan_buffer::per_frame_update_uniform_buffer:
 		{
 			//vkMapMemory(core::logical_device(), this->cpu_memory, 0, this->size, 0, &this->data);
 		}	break;
@@ -334,11 +334,11 @@ namespace primal::graphics::vulkan::data
 
 		switch (this->own_type)
 		{
-		case primal::graphics::vulkan::data::vulkan_buffer::static_vertex_buffer:
-		case primal::graphics::vulkan::data::vulkan_buffer::static_index_buffer:
-		case primal::graphics::vulkan::data::vulkan_buffer::static_uniform_buffer:
-		case primal::graphics::vulkan::data::vulkan_buffer::static_storage_buffer:
-		case primal::graphics::vulkan::data::vulkan_buffer::per_frame_update_storage_buffer:
+		case prism::graphics::vulkan::data::vulkan_buffer::static_vertex_buffer:
+		case prism::graphics::vulkan::data::vulkan_buffer::static_index_buffer:
+		case prism::graphics::vulkan::data::vulkan_buffer::static_uniform_buffer:
+		case prism::graphics::vulkan::data::vulkan_buffer::static_storage_buffer:
+		case prism::graphics::vulkan::data::vulkan_buffer::per_frame_update_storage_buffer:
 		{
 			//this->data = (void*)malloc(size);
 
@@ -348,7 +348,7 @@ namespace primal::graphics::vulkan::data
 
 			vkUnmapMemory(core::logical_device(), this->cpu_memory);
 		}	break;
-		case primal::graphics::vulkan::data::vulkan_buffer::per_frame_update_uniform_buffer:
+		case prism::graphics::vulkan::data::vulkan_buffer::per_frame_update_uniform_buffer:
 		{
 			//memcpy(this->data, data, size);
 
@@ -366,19 +366,19 @@ namespace primal::graphics::vulkan::data
 		u32 flag = VK_BUFFER_USAGE_FLAG_BITS_MAX_ENUM;
 		switch (this->own_type)
 		{
-		case primal::graphics::vulkan::data::vulkan_buffer::static_vertex_buffer:							flag = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+		case prism::graphics::vulkan::data::vulkan_buffer::static_vertex_buffer:							flag = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 			break;
-		case primal::graphics::vulkan::data::vulkan_buffer::static_index_buffer:							flag = VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+		case prism::graphics::vulkan::data::vulkan_buffer::static_index_buffer:							flag = VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 			break;
-		case primal::graphics::vulkan::data::vulkan_buffer::static_instance_buffer:							flag = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+		case prism::graphics::vulkan::data::vulkan_buffer::static_instance_buffer:							flag = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 			break;
-		case primal::graphics::vulkan::data::vulkan_buffer::static_uniform_buffer:							flag = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+		case prism::graphics::vulkan::data::vulkan_buffer::static_uniform_buffer:							flag = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 			break;
-		case primal::graphics::vulkan::data::vulkan_buffer::per_frame_update_uniform_buffer:				flag = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+		case prism::graphics::vulkan::data::vulkan_buffer::per_frame_update_uniform_buffer:				flag = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
 			break;
-		case primal::graphics::vulkan::data::vulkan_buffer::static_storage_buffer:							flag = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+		case prism::graphics::vulkan::data::vulkan_buffer::static_storage_buffer:							flag = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 			break;
-		case primal::graphics::vulkan::data::vulkan_buffer::per_frame_update_storage_buffer:				flag = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+		case prism::graphics::vulkan::data::vulkan_buffer::per_frame_update_storage_buffer:				flag = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 			break;
 		}
 

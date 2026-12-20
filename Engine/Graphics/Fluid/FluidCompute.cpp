@@ -12,11 +12,11 @@
 #include <iterator>
 #include <type_traits>
 
-namespace primal::graphics::fluid {
+namespace prism::graphics::fluid {
 namespace {
 
-using namespace primal::graphics::rhi;
-using namespace primal::fluid;
+using namespace prism::graphics::rhi;
+using namespace prism::fluid;
 
 constexpr std::size_t kMaximumGasParticles = 256;
 constexpr std::size_t kMaximumGasObstacles = 1;
@@ -1214,4 +1214,4 @@ FluidComputeReport DispatchLiquidStep(RHIDeviceBase& device, const LiquidConfig&
                                        obstacleImpulses);
 }
 
-} // namespace primal::graphics::fluid
+} // namespace prism::graphics::fluid

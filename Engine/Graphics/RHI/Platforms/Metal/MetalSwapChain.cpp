@@ -21,7 +21,7 @@
 #include <objc/message.h>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 namespace {
     bool IsMTKView(NS::View* view) {
@@ -288,4 +288,4 @@ bool MetalSwapChain::updateDataImpl(const void* data, u64 size, u64 offset) {
     return false;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

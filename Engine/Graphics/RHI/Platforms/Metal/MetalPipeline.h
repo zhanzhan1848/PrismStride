@@ -12,7 +12,7 @@
 #include "../../Core/RHITypes.h"
 #include "../../Core/RHIDevice.h" // For GraphicsPipelineDesc/ComputePipelineDesc
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class MetalDevice;
 class MetalShader;
@@ -77,4 +77,4 @@ private:
     MTL::DepthStencilState* depthStencilState_ = nullptr;
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

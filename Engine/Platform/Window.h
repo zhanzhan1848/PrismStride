@@ -3,7 +3,7 @@
 #pragma once
 #include "CommonHeaders.h"
 
-namespace primal::platform {
+namespace prism::platform {
 
 DEFINE_TYPED_ID(window_id);
 

@@ -14,7 +14,7 @@
 #include "RHITypes.h"
 #include "RHIGarbageCollector.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // === 前向声明 ===
 
@@ -936,4 +936,4 @@ private:
 // 全局设备管理器实例
 extern RHIDeviceManager g_deviceManager;
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

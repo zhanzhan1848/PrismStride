@@ -5,7 +5,7 @@
 #include "Graphics/RHI/Core/RHITypes.h"
 #include <string>
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 // Loads per-mesh offline SDF data from a pipeline model file, merges all
 // mesh-level SDFs into a single high-resolution global SDF volume (384³),
@@ -116,4 +116,4 @@ private:
     bool UploadGlobal(rhi::RHIDeviceBase* device, const u16* data);
 };
 
-} // namespace primal::graphics::nanite
+} // namespace prism::graphics::nanite

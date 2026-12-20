@@ -16,7 +16,7 @@
 
 #include "../../Core/RHITypes.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class VulkanDevice;
 
@@ -65,6 +65,6 @@ std::string DescribeBadSpirvBytes(const void* data, size_t size);
 
 } // namespace detail
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_VULKAN

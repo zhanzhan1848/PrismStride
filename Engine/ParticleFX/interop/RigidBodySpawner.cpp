@@ -5,7 +5,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::interop {
+namespace prism::pfx::interop {
 
 rigid_body_spawner::rigid_body_spawner(emitter_id source, const rigid_spawn_policy& policy)
     : _source(source), _policy(policy) {}
@@ -151,6 +151,6 @@ void rigid_body_spawner::writeback(attribute_store& store) {
     }
 }
 
-} // namespace primal::pfx::interop
+} // namespace prism::pfx::interop
 
 #endif // !DISABLE_PARTICLE_FX

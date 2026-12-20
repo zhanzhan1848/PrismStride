@@ -17,10 +17,10 @@
 #include <fstream>
 #include <vector>
 
-using namespace primal;
-using namespace primal::graphics;
-using namespace primal::graphics::fluid;
-using namespace primal::graphics::rhi;
+using namespace prism;
+using namespace prism::graphics;
+using namespace prism::graphics::fluid;
+using namespace prism::graphics::rhi;
 
 namespace {
 constexpr u32 kWidth = 64;
@@ -567,7 +567,7 @@ bool ocean_composite(RHIDeviceBase& device) {
     return true;
 }
 
-bool render_pbf_camera(RHIDeviceBase& device, const std::vector<primal::fluid::Particle>& source,
+bool render_pbf_camera(RHIDeviceBase& device, const std::vector<prism::fluid::Particle>& source,
                        u32 cameraIndex, const rhi::math::v3& eye,
                        const rhi::math::v3& target,
                        const std::filesystem::path& captureDirectory) {
@@ -713,15 +713,15 @@ bool render_pbf_camera(RHIDeviceBase& device, const std::vector<primal::fluid::P
 }
 
 bool pbf_composite(RHIDeviceBase& device) {
-    primal::fluid::LiquidSolver solver;
-    primal::fluid::LiquidConfig config;
+    prism::fluid::LiquidSolver solver;
+    prism::fluid::LiquidConfig config;
     config.bounds = {{-1.0f, 0.0f, -1.0f}, {1.5f, 1.5f, 1.0f}};
     config.smoothingRadiusMeters = 0.16f;
     config.particleRadiusMeters = 0.04f;
     config.maximumStepSeconds = 1.0f / 120.0f;
     config.solverIterations = 4;
     require(solver.Configure(config), "pbf reference solver configure");
-    std::vector<primal::fluid::Particle> initial;
+    std::vector<prism::fluid::Particle> initial;
     constexpr float spacing = 0.08f;
     constexpr float mass = 1000.0f * spacing * spacing * spacing;
     for (int y = 0; y < 6; ++y)

@@ -13,7 +13,7 @@
 #include "ToolsCommon.h"
 #include "Geometry.h"  // mesh::sdf_data + mesh::vertices + mesh::indices
 
-namespace primal::tools {
+namespace prism::tools {
 
 namespace sdf {
 
@@ -33,4 +33,4 @@ struct Params {
 // the longest dimension. No-op safe if m.vertices is empty.
 void generate_sdf(mesh& m, u32 resolution = 32);
 
-}  // namespace primal::tools
+}  // namespace prism::tools

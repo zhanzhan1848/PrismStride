@@ -39,7 +39,7 @@
 // WIN32+ENABLE_D3D12 分支注入）。
 #include "D3D12MemAlloc.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class D3D12Device;
 
@@ -185,7 +185,7 @@ private:
     u32 currentSlot_ = 0;
 };
 
-} // namespace primal::graphics::rhi::d3d12
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi
 
 #endif // defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12

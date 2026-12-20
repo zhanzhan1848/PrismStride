@@ -11,7 +11,7 @@
 #include <mutex>
 #include <unordered_map>
 
-namespace primal::graphics::animation
+namespace prism::graphics::animation
 {
 	using namespace rhi;
 
@@ -19,7 +19,7 @@ namespace primal::graphics::animation
 	{
 		// GPU/CPU ABI 对账锚：MSL SkinVertex 与 AnimationAssets.h skin_vertex
 		// 必须同布局（u16 joints[4] + f32 weights[4] = 24 B，对齐 4）。
-		static_assert(sizeof(primal::animation::skin_vertex) == 24,
+		static_assert(sizeof(prism::animation::skin_vertex) == 24,
 			"skin_vertex layout must match the MSL SkinVertex ABI (24 bytes)");
 
 		// ---- Skinning kernel（MSL 文本；Metal 后端 CreateShader 从源编译，
@@ -31,7 +31,7 @@ namespace primal::graphics::animation
 #include <metal_stdlib>
 using namespace metal;
 
-// ABI == primal::animation::skin_vertex（u16 joints[4] + f32 weights[4]）
+// ABI == prism::animation::skin_vertex（u16 joints[4] + f32 weights[4]）
 struct SkinVertex {
     ushort joints[4];
     float  weights[4];
@@ -325,7 +325,7 @@ kernel void skinVerticesKernel(
 		const auto mergedEnd = u64(inputs.first_merged_vertex) + inputs.vertex_count;
 		const DescriptorBufferInfo bufferInfos[6] = {
 			{ inputs.positions,     0, vertexBytes },
-			{ inputs.skin,          0, min_buffer_range((u64)inputs.vertex_count * sizeof(primal::animation::skin_vertex)) },
+			{ inputs.skin,          0, min_buffer_range((u64)inputs.vertex_count * sizeof(prism::animation::skin_vertex)) },
 			{ inputs.matrices,      0, min_buffer_range((u64)inputs.joint_count * 16 * sizeof(f32)) },
 			{ inputs.out_positions, 0, merged ? min_buffer_range(mergedEnd * 12) : vertexBytes },
 			{ inputs.out_normals,   0, merged ? min_buffer_range(mergedEnd * 24) : (inputs.packed_vertices ? 16 : vertexBytes) },
@@ -393,4 +393,4 @@ kernel void skinVerticesKernel(
 		destroy_cache(device, it->second);
 		caches.erase(it);
 	}
-} // namespace primal::graphics::animation
+} // namespace prism::graphics::animation

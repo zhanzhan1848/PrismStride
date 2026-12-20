@@ -28,17 +28,17 @@
 // 一条渲染通道的专属状态（管线 + 场景 + 代理实体）；定义在 TestPhysicsSmoke.cpp。
 struct render_channel;
 
-class PhysicsSmokeTestCase : public primal::test::RenderTestCase {
+class PhysicsSmokeTestCase : public prism::test::RenderTestCase {
 public:
     bool Initialize() override;
     void Run() override;
     void Shutdown() override;
 
 private:
-    std::unique_ptr<primal::graphics::rhi::RHIDeviceBase> device;
-    primal::platform::window window;
-    primal::graphics::RenderSystem renderSystem;
-    primal::graphics::RenderView* view = nullptr;
+    std::unique_ptr<prism::graphics::rhi::RHIDeviceBase> device;
+    prism::platform::window window;
+    prism::graphics::RenderSystem renderSystem;
+    prism::graphics::RenderView* view = nullptr;
 
     render_channel* main_ch{ nullptr };   // 窗口通道
     render_channel* cap_ch{ nullptr };    // 捕获通道
@@ -52,9 +52,9 @@ private:
     f32  sphere_bounce_peak_{ 0.f };
 
     // 离屏捕获 RT
-    primal::graphics::rhi::ResourceHandle capture_target;
-    primal::graphics::rhi::TextureDesc capture_desc{};
-    std::unique_ptr<primal::graphics::RenderTexture> capture_rt_;
+    prism::graphics::rhi::ResourceHandle capture_target;
+    prism::graphics::rhi::TextureDesc capture_desc{};
+    std::unique_ptr<prism::graphics::RenderTexture> capture_rt_;
     f32 luma_first_{ -1.f };
     f32 luma_last_{ -1.f };
     std::vector<u8> diff_ref_pixels_;   // 帧间逐像素对比基准（frame-30）
@@ -70,7 +70,7 @@ private:
     static constexpr u32 kPhysicsStepsPerFrame = 1;  // 固定 1/60，确定性优先
 };
 
-class Engine_Test : public primal::test::RenderTestRunner {
+class Engine_Test : public prism::test::RenderTestRunner {
 public:
     Engine_Test();
 };

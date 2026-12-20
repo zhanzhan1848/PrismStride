@@ -13,7 +13,7 @@
 #include "Engine/Common/PrimitiveTypes.h"
 #include "Engine/Common/Id.h"
 
-using namespace primal;
+using namespace prism;
 
 // EngineDLL C ABI (linked directly via EngineDLL target)
 extern "C" {

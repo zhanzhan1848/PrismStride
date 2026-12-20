@@ -1,7 +1,7 @@
 #include "VulkanCamera.h"
 #include "EngineAPI/GameEntity.h"
 
-namespace primal::graphics::vulkan::camera
+namespace prism::graphics::vulkan::camera
 {
 	namespace
 	{

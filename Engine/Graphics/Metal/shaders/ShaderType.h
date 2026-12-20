@@ -2,7 +2,7 @@
 
 #include "Graphics/Metal/MetalCommonHeaders.h"
 
-namespace primal::graphics::metal::msl
+namespace prism::graphics::metal::msl
 {
 	using float4x4 = math::m4x4a;
 	using float4 = math::v4;

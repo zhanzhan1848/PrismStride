@@ -11,7 +11,7 @@
 #include <cstddef>
 #include <vector>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 class BlurPass {
 public:
@@ -81,4 +81,4 @@ private:
                                             u32 paramOffset);
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

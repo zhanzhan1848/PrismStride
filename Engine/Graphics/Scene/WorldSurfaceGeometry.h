@@ -11,7 +11,7 @@
 #include <vector>
 #include <unordered_map>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 // Instance identity and primitive identity come directly from the current
 // scene TLAS and the unsorted source index buffer, independent of BLAS order.
@@ -103,4 +103,4 @@ inline bool BuildWorldSurfaceGeometry(const RenderSceneSnapshot& scene,
     return true;
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

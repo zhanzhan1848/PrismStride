@@ -14,11 +14,11 @@
 #include <cmath>
 #include <iostream>
 
-using namespace primal;
-using namespace primal::navigation;
-namespace math = primal::math;
-namespace navrt = primal::navigation::runtime;
-namespace ntest = primal::navigation::test;
+using namespace prism;
+using namespace prism::navigation;
+namespace math = prism::math;
+namespace navrt = prism::navigation::runtime;
+namespace ntest = prism::navigation::test;
 
 namespace {
 
@@ -50,7 +50,7 @@ bool bake_flat_runtime()
 {
     ntest::mesh_builder mb;
     mb.quad_y(0.f, 0.f, 0.f, 12.f, 12.f);
-    return navrt::bake(mb.input(), primal::navigation::agent_profile{});
+    return navrt::bake(mb.input(), prism::navigation::agent_profile{});
 }
 
 void test_entity_driven_movement()
@@ -112,7 +112,7 @@ void test_typed_failures_and_stale()
         isl.quad_y(0.f, 0.f, 0.f, 2.f, 2.f);
         isl.quad_y(0.f, 5.f, 0.f, 7.f, 2.f);
         // 换成断开场景资产（替换全局资产）
-        check(navrt::bake(isl.input(), primal::navigation::agent_profile{}), "typed: bake islands");
+        check(navrt::bake(isl.input(), prism::navigation::agent_profile{}), "typed: bake islands");
         game_entity::entity walker = make_entity(math::v3{ 1.f, 0.f, 1.f });
         check(navrt::move_to(walker.get_id(), math::v3{ 6.f, 0.f, 1.f }, 2.f) == nav_error::unreachable,
               "typed: unreachable across islands");

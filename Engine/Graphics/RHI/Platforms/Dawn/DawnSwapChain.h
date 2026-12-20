@@ -6,7 +6,7 @@
 
 #include "../../Core/RHISwapChain.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class DawnDevice;
 
@@ -44,6 +44,6 @@ private:
     u32 height_ = 0;
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_WEBGPU

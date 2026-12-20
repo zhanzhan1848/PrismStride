@@ -5,8 +5,8 @@
 #include <iostream>
 #include <initializer_list>
 #include <limits>
-using primal::tools::geometry_detail::CalculateTriangleNormal;
-using primal::tools::geometry_detail::TriangleNormal;
+using prism::tools::geometry_detail::CalculateTriangleNormal;
+using prism::tools::geometry_detail::TriangleNormal;
 namespace {
 int checks=0, failures=0;
 void check(bool condition,const char* name){++checks;if(!condition){++failures;std::cerr<<"FAIL "<<name<<'\n';}}

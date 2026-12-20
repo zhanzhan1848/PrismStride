@@ -8,7 +8,7 @@
 #include "../Platform/PlatformTypes.h"
 #include "../Platform/PlatformLinux.h"
 
-using namespace primal;
+using namespace prism;
 
 platform::window _windows[4];
 

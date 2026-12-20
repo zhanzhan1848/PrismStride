@@ -5,7 +5,7 @@
 #include <cstring>
 #include <utility>
 
-namespace primal::neural {
+namespace prism::neural {
 namespace {
 
 // PRIMAL NEURAL SPEC v1 — hash 常量（勿改，四处同步）。
@@ -199,4 +199,4 @@ bool ReferenceForwardConv(const NeuralNetwork& net, const f32* planes_in,
     return true;
 }
 
-}  // namespace primal::neural
+}  // namespace prism::neural

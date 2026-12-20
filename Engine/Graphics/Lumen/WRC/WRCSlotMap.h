@@ -2,7 +2,7 @@
 
 #include "CommonHeaders.h"
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 // ============================================================================
 // WRCSlotMap — [WRC] 三缓冲槽位派生。
@@ -31,4 +31,4 @@ inline WRCFrameResources WRCSlotsForFrame(u32 frame) {
     return { w, w, (frame + 2u) % 3u };
 }
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

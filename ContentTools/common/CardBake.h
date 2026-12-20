@@ -21,7 +21,7 @@
 
 #include "ToolsCommon.h"
 
-namespace primal::tools {
+namespace prism::tools {
 
 // 与 Engine RHICardBakeCard / RHICardBakeSurfel（RHIMeshAsset.h）逐字节同布局。
 // blob 段按 32 B/条 memcpy 序列化，两侧 static_assert 锁尺寸。
@@ -110,4 +110,4 @@ void bake_v1(const OccupancyGrid& grid, const Params& params, data& out);
 void bake_v2(const OccupancyGrid& grid, const Params& params, data& out);
 
 }  // namespace card_bake
-}  // namespace primal::tools
+}  // namespace prism::tools

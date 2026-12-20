@@ -3,7 +3,7 @@
 
 #include "../../Common/CommonHeaders.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 // Tile category for grouping tiles into thematic sets (Phase C.1).
 // Used by category-mask filtering during tile candidate selection so that
@@ -28,4 +28,4 @@ constexpr bool CategoryInMask(WFCCategory c, u64 mask) {
     return (mask & CategoryMaskFor(c)) != 0;
 }
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

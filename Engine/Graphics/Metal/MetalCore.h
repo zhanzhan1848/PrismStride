@@ -2,7 +2,7 @@
 
 #include "MetalCommonHeaders.h"
 
-namespace primal::graphics::metal
+namespace prism::graphics::metal
 {
     namespace camera { class metal_camera; }
 
@@ -27,7 +27,7 @@ namespace primal::graphics::metal
     };
 }
 
-namespace primal::graphics::metal::core
+namespace prism::graphics::metal::core
 {
     bool initialize();
     void shutdown();

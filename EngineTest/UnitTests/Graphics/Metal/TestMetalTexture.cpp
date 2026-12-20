@@ -2,7 +2,7 @@
 #include "Engine/Graphics/RHI/Platforms/Metal/MetalDevice.h"
 #include "Engine/Graphics/RHI/Platforms/Metal/MetalTexture.h"
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 TestResult TestTextureCreation() {

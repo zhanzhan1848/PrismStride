@@ -13,7 +13,7 @@
 #include "Graphics/RHI/Core/RHIMath.h"
 #include <cstdint>
 
-namespace primal::graphics::utils {
+namespace prism::graphics::utils {
 
 /**
  * @brief 采样工具类
@@ -42,4 +42,4 @@ public:
     static utl::vector<u8> GenerateNoiseTexture(u32 size);
 };
 
-} // namespace primal::graphics::utils
+} // namespace prism::graphics::utils

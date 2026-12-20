@@ -3,7 +3,7 @@
 #include <cstdlib>
 #include <cstring>
 
-namespace primal::platform
+namespace prism::platform
 {
     namespace
     {
@@ -14,7 +14,7 @@ namespace primal::platform
             explicit HeadlessPlayerWindowHost(PlayerWindowDesc desc)
                 : width_(desc.width > 0 ? desc.width : 1280)
                 , height_(desc.height > 0 ? desc.height : 720)
-                , title_(desc.title ? desc.title : "PrimalPlayer")
+                , title_(desc.title ? desc.title : "Prism Player")
                 , fullscreen_(desc.fullscreen)
             {
             }

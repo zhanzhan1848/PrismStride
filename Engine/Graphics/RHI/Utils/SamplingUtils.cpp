@@ -11,7 +11,7 @@
 #include <cmath>
 #include <limits>
 
-namespace primal::graphics::utils {
+namespace prism::graphics::utils {
 
 utl::vector<rhi::math::v2> SamplingUtils::GeneratePoissonDiskSamples(u32 count, u32 numRetries) {
     utl::vector<rhi::math::v2> samples;
@@ -101,4 +101,4 @@ utl::vector<u8> SamplingUtils::GenerateNoiseTexture(u32 size) {
     return data;
 }
 
-} // namespace primal::graphics::utils
+} // namespace prism::graphics::utils

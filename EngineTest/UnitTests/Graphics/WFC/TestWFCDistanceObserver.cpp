@@ -2,7 +2,7 @@
 #include "Engine/Graphics/WFC/WFCDistanceObserver.h"
 #include "Engine/Graphics/WFC/WaveGrid.h"
 
-using namespace primal::graphics::wfc;
+using namespace prism::graphics::wfc;
 using namespace Engine::Test;
 
 namespace {

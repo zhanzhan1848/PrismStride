@@ -7,9 +7,9 @@
 #include <string>
 #include <vector>
 
-namespace primal::graphics::rhi { class RHIDeviceBase; }
+namespace prism::graphics::rhi { class RHIDeviceBase; }
 
-namespace primal::fluid {
+namespace prism::fluid {
 
 // Dense, world-space scalar/vector field for a deterministic volumetric VFX
 // puff. Coordinates use metres with +Y up. Samples are stored X-fastest.
@@ -110,4 +110,4 @@ private:
     std::shared_ptr<GpuCompute> gpuCompute_;
 };
 
-} // namespace primal::fluid
+} // namespace prism::fluid

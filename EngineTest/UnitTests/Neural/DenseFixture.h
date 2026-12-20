@@ -5,7 +5,7 @@
 #include <array>
 #include <bit>
 
-namespace primal::neural::test {
+namespace prism::neural::test {
 
 // A one-layer v2 dense model with identity encoding: [x+2y, x-y, 1-x].
 inline std::vector<u8> AffineFixture() {
@@ -26,4 +26,4 @@ inline std::vector<u8> AffineFixture() {
     return bytes;
 }
 
-} // namespace primal::neural::test
+} // namespace prism::neural::test

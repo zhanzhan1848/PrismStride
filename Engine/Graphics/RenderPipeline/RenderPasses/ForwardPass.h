@@ -2,18 +2,18 @@
 
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
     class RenderGraph;
 }
 
-namespace primal::graphics {
+namespace prism::graphics {
     class RenderScene;
     class RenderView;
     class ForwardRenderer;
     class MaterialInstance;
 }
 
-namespace primal::graphics::ForwardPass {
+namespace prism::graphics::ForwardPass {
 
 using namespace rendergraph;
 
@@ -45,4 +45,4 @@ const ForwardPassOutput& AddPass(
     u32 width,
     u32 height);
 
-} // namespace primal::graphics::ForwardPass
+} // namespace prism::graphics::ForwardPass

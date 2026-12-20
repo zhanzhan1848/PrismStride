@@ -27,7 +27,7 @@
 // Repair.cpp is the single TU that actually #includes pmp/surface_mesh.h.
 namespace pmp { class SurfaceMesh; }
 
-namespace primal::tools::repair {
+namespace prism::tools::repair {
 
 // Bitfield-composable operation selector.
 enum class Op : u8 {
@@ -77,4 +77,4 @@ u32 fill_holes(class pmp::SurfaceMesh& m, u32 max_hole_size);
 // flipped. Returns the number of faces flipped.
 u32 orient_outward(class pmp::SurfaceMesh& m);
 
-}  // namespace primal::tools::repair
+}  // namespace prism::tools::repair

@@ -8,7 +8,7 @@
 #include "Utilities/Vector.h"
 #include <random>
 
-namespace primal::jobsystem {
+namespace prism::jobsystem {
 
 class JobScheduler
 {
@@ -99,4 +99,4 @@ private:
     std::atomic<u32> _next_queue{ 0 };  // For round-robin job distribution
 };
 
-} // namespace primal::jobsystem
+} // namespace prism::jobsystem

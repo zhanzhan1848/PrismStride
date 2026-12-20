@@ -18,7 +18,7 @@
 #include "Graphics/RenderGraph/RenderGraph.h"
 #include "Graphics/RenderGraph/RenderGraphBuilder.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 using namespace rhi;
 using namespace rendergraph;
@@ -456,4 +456,4 @@ void NeuralDebugModule::AddPass(RenderGraph& graph, const NeuralDebugInputs& inp
         });
 }
 
-}  // namespace primal::graphics
+}  // namespace prism::graphics

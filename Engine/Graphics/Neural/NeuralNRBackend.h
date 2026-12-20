@@ -15,7 +15,7 @@
 
 #include "Graphics/Neural/NeuralWeights.h"
 
-namespace primal::graphics::neural {
+namespace prism::graphics::neural {
 
 class NeuralNRBackend {
 public:
@@ -39,7 +39,7 @@ public:
     static std::string FindPackage();
 
 private:
-    primal::neural::ShimLibrary library_;
+    prism::neural::ShimLibrary library_;
     void* model_ = nullptr;
     std::string package_path_;
 
@@ -52,4 +52,4 @@ private:
     FnInfer fn_infer_ = nullptr;
 };
 
-}  // namespace primal::graphics::neural
+}  // namespace prism::graphics::neural

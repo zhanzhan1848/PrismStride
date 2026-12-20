@@ -2,7 +2,7 @@
 #include <array>
 #include <vector>
 #include <cstdio>
-using namespace primal::graphics::workgroup_experiment;
+using namespace prism::graphics::workgroup_experiment;
 int main() {
     uint32_t parsed=99;
     if(!Parse(nullptr,true,parsed)||parsed || !Parse("32",false,parsed)||parsed!=32 || Parse("64",false,parsed) || Parse("32x",true,parsed))return 1;

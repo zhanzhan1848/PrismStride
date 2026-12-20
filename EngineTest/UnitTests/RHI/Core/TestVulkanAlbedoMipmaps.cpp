@@ -14,9 +14,9 @@
 #include <iostream>
 #include <stdexcept>
 #include <vector>
-using namespace primal;
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
+using namespace prism;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 namespace {
 void require(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}

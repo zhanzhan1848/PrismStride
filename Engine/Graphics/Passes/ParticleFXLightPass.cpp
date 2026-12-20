@@ -22,7 +22,7 @@
 #include <fstream>
 #include <iterator>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 namespace {
 
@@ -62,7 +62,7 @@ bool ParticleFXLightPass::initialize(rhi::RHIDeviceBase* device) {
         auto loadSpvBinary = [platform_](const char* relPath) -> std::vector<u8> {
             if (platform_ == rhi::RHIPlatform::D3D12) {
                 const std::string resolved =
-                    primal::graphics::utils::ShaderRegistry::ResolveShaderPath(platform_, relPath);
+                    prism::graphics::utils::ShaderRegistry::ResolveShaderPath(platform_, relPath);
                 std::ifstream fd(resolved, std::ios::ate | std::ios::binary);
                 if (fd.is_open()) {
                     const std::streamsize sz = fd.tellg();
@@ -276,6 +276,6 @@ void ParticleFXLightPass::execute(rhi::RHICommandBuffer* cmd_buffer,
     }
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics
 
 #endif // !DISABLE_PARTICLE_SYSTEM

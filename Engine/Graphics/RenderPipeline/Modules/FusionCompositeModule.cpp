@@ -19,7 +19,7 @@
 #include <fstream>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 using namespace rhi;
 
@@ -1673,4 +1673,4 @@ FusionOutputs FusionCompositeModule::AddPasses(rendergraph::RenderGraph& graph, 
     return outputs;
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

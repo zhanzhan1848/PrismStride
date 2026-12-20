@@ -59,15 +59,15 @@ namespace
 		for (u32 j{ 1 }; j < count; ++j) locals[j * 10 + 0] = 1.f;	// 链骨平移
 	}
 
-	primal::animation::skeleton_data build_skeleton()
+	prism::animation::skeleton_data build_skeleton()
 	{
-		primal::animation::skeleton_data sk{};
+		prism::animation::skeleton_data sk{};
 		sk.joints.resize(kJointCount);
 		for (u32 j{ 0 }; j < kJointCount; ++j)
 		{
 			auto& joint{ sk.joints[j] };
 			snprintf(joint.name, sizeof(joint.name), "joint_%u", j);
-			joint.parent = j == 0 ? primal::animation::invalid_joint : 0;
+			joint.parent = j == 0 ? prism::animation::invalid_joint : 0;
 			joint.bind_translation[0] = j == 1 ? 1.f : 0.f;
 			joint.bind_rotation[3] = 1.f;
 			joint.bind_scale[0] = joint.bind_scale[1] = joint.bind_scale[2] = 1.f;
@@ -91,7 +91,7 @@ namespace
 	}
 
 	// FK 重算末端位置
-	void effector_position(const primal::animation::skeleton_data& sk, const f32* locals, f32 out[3])
+	void effector_position(const prism::animation::skeleton_data& sk, const f32* locals, f32 out[3])
 	{
 		std::vector<f32> globals((size_t)kJointCount * 16);
 		// 直接复用 IK 内部语义：root 全局 = root 局部；tip = root · tip局部
@@ -147,8 +147,8 @@ namespace
 
 int main()
 {
-	using namespace primal::animation;
-	using namespace primal;	// 写回用例的 id::/game_entity::/transform:: 全限定段名
+	using namespace prism::animation;
+	using namespace prism;	// 写回用例的 id::/game_entity::/transform:: 全限定段名
 	const skeleton_data sk{ build_skeleton() };
 	std::vector<f32> locals(3 * 10);	// 三关节（twoBone 链 root/mid/tip）
 	std::vector<f32> locals_backup{ locals };

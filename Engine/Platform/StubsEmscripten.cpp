@@ -19,7 +19,7 @@
 #include <memory>
 #include <mutex>
 
-namespace primal::content {
+namespace prism::content {
 namespace {
 
 // Side-tables replacing ContentToEngine.cpp's free_list + pointer-tagging
@@ -284,7 +284,7 @@ void shutdown() {
     // cleaned up by their destructors at static-storage teardown.
 }
 
-} // namespace primal::content
+} // namespace prism::content
 
 // NaniteResourceManager is now compiled for WASM (CMakeLists filter removed);
 // AddGeometryRef / ReleaseGeometryRef / GetOrCreateResource have real impls.

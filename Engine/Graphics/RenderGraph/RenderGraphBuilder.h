@@ -4,7 +4,7 @@
 #include "RenderGraphResource.h"
 #include "RenderGraphPass.h"
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
 
 class RenderGraph;
 
@@ -43,4 +43,4 @@ private:
     RenderGraphPass* pass_;
 };
 
-} // namespace primal::graphics::rendergraph
+} // namespace prism::graphics::rendergraph

@@ -18,7 +18,7 @@
 #include <iostream>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // macOS 26 SDK 引入的 enum(值 5002)。在旧 SDK 下编译时 fallback 到字面量。
 // 不能直接引用符号 GPUFamilyMetal4,因为 deployment target 14 的 SDK 可能没定义。
@@ -90,4 +90,4 @@ void MetalNeuralWrapper::Shutdown() {
     available_ = {};
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

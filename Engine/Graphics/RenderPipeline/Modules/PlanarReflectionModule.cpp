@@ -11,7 +11,7 @@
 #include <sstream>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 using namespace rhi;
 using namespace rhi::math;
@@ -357,4 +357,4 @@ void PlanarReflectionModule::AddPasses(rendergraph::RenderGraph& graph,
     );
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

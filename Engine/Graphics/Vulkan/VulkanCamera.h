@@ -1,7 +1,7 @@
 #pragma once
 #include "VulkanCommonHeaders.h"
 
-namespace primal::graphics::vulkan::camera
+namespace prism::graphics::vulkan::camera
 {
 	class vulkan_camera
 	{

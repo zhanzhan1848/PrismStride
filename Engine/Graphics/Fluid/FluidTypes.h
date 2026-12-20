@@ -8,7 +8,7 @@
 #include <span>
 #include <vector>
 
-namespace primal::graphics::fluid {
+namespace prism::graphics::fluid {
 
 struct FluidParams {
     math::v4 CameraPos;
@@ -59,4 +59,4 @@ struct FluidConfig {
     u32 maximum_particle_count = 4096;
 };
 
-} // namespace primal::graphics::fluid
+} // namespace prism::graphics::fluid

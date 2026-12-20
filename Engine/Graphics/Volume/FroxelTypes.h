@@ -3,7 +3,7 @@
 #include "CommonHeaders.h"
 #include "Graphics/RHI/Core/RHITypes.h"
 
-namespace primal::graphics::volume {
+namespace prism::graphics::volume {
 
 // ============================================================================
 // FroxelParams — GPU constant buffer struct (must match Metal shader)
@@ -120,4 +120,4 @@ struct FroxelGridConfig {
 
 // Reuse VolumeCameraData from VolumeTypes.h for per-frame camera/light input.
 
-} // namespace primal::graphics::volume
+} // namespace prism::graphics::volume

@@ -4,10 +4,10 @@
 #include "Engine/Graphics/RHI/Core/RHIMath.h"
 #include "Engine/Graphics/RHI/Core/RHIMeshAsset.h"
 
-using namespace primal::math;
-using namespace primal::graphics::wfc;
-using namespace primal::graphics::rhi;
-using namespace primal::content;
+using namespace prism::math;
+using namespace prism::graphics::wfc;
+using namespace prism::graphics::rhi;
+using namespace prism::content;
 using namespace Engine::Test;
 
 // Triangle in XY plane facing +Z, vertices CCW from +Z.
@@ -54,7 +54,7 @@ TestResult TestClassifyFaceSolidCube() {
 
     // matrix_identity_float4x4 是 Apple <simd/simd.h> 的全局量，Windows 无此符号；
     // RHIMath::MatrixIdentity() 内部做了平台分支。
-    const m4x4 identity = primal::graphics::rhi::math::MatrixIdentity();
+    const m4x4 identity = prism::graphics::rhi::math::MatrixIdentity();
     const SocketEncoding sig = AutoSocketClassifier::ClassifyFace(
         cube, WFCFace::PosX, identity);
     TEST_ASSERT_EQ(0xFFFFFFFFFFFFFFFFULL, sig,
@@ -68,7 +68,7 @@ TestResult TestClassifyFaceEmptyMesh() {
     RHIMeshAsset empty;  // default-constructed: zero-sized buffers
     // matrix_identity_float4x4 是 Apple <simd/simd.h> 的全局量，Windows 无此符号；
     // RHIMath::MatrixIdentity() 内部做了平台分支。
-    const m4x4 identity = primal::graphics::rhi::math::MatrixIdentity();
+    const m4x4 identity = prism::graphics::rhi::math::MatrixIdentity();
     const SocketEncoding sig = AutoSocketClassifier::ClassifyFace(
         empty, WFCFace::PosX, identity);
     TEST_ASSERT_EQ(0ULL, sig, "empty mesh face must be all zeros");
@@ -94,7 +94,7 @@ TestResult TestClassifyTileReturnsSixFaces() {
     emit_box_geometry(cube, 1.0f, 1.0f, 1.0f);
 
     AutoSocketClassifier::FaceSignatures sigs =
-        AutoSocketClassifier::ClassifyTile(cube, primal::graphics::rhi::math::MatrixIdentity());
+        AutoSocketClassifier::ClassifyTile(cube, prism::graphics::rhi::math::MatrixIdentity());
     for (u32 f = 0; f < 6; ++f) {
         TEST_ASSERT_EQ(0xFFFFFFFFFFFFFFFFULL, sigs.face[f], "all faces solid");
     }
@@ -109,7 +109,7 @@ TestResult TestClassifyDoorwayCube() {
     emit_doorway_cube_geometry(doorway, 1.0f, 1.0f, 1.0f);
 
     const SocketEncoding sig = AutoSocketClassifier::ClassifyFace(
-        doorway, WFCFace::PosX, primal::graphics::rhi::math::MatrixIdentity());
+        doorway, WFCFace::PosX, prism::graphics::rhi::math::MatrixIdentity());
 
     // Corners solid (row 0/7, col 0/7)
     TEST_ASSERT((sig & (SocketEncoding{1} << 0))  != 0, "(0,0) solid");

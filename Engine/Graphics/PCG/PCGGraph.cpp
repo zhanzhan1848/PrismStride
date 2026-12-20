@@ -2,7 +2,7 @@
 #include <queue>
 #include <algorithm>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 u32 PCGGraph::AddNode(std::unique_ptr<PCGNode> node) {
     u32 id = static_cast<u32>(nodes_.size());
@@ -151,4 +151,4 @@ void PCGGraph::ClearErrors() {
     errors_.clear();
 }
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

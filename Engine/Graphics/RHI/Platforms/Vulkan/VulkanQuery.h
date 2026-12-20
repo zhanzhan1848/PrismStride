@@ -15,7 +15,7 @@
 
 #include "../../Core/RHITypes.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class VulkanQueryPool {
 public:
@@ -68,6 +68,6 @@ private:
     u32 count_{0};
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_VULKAN

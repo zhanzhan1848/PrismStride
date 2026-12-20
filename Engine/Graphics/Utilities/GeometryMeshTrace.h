@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <bit>
 
-namespace primal::graphics::ray_geometry {
+namespace prism::graphics::ray_geometry {
 // Owner-only BLAS query in mesh coordinates. No normalization or TLAS walk.
 // 0 miss, 1 closest two-sided primitive, -1 unavailable/invalid/overflow.
 inline int TraceMesh(std::span<const Node> nodes, std::span<const Triangle> triangles,

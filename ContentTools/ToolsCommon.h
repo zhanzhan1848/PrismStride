@@ -61,12 +61,12 @@ inline std::wstring to_wstring(const char* cstr)
 	return { s.begin(), s.end() };
 }
 
-inline primal::utl::vector<std::string> split(std::string s, char delimiter)
+inline prism::utl::vector<std::string> split(std::string s, char delimiter)
 {
 	size_t start{ 0 };
 	size_t end{ 0 };
 	std::string substring;
-	primal::utl::vector<std::string> strings;
+	prism::utl::vector<std::string> strings;
 
 	while ((end = s.find(delimiter, start)) != std::string::npos)
 	{

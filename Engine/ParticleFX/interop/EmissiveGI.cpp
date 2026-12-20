@@ -6,7 +6,7 @@
 
 #include <cmath>
 
-namespace primal::pfx::interop {
+namespace prism::pfx::interop {
 
 bool emissive_gi_injector::aggregate(const std::vector<light_sample>& lights,
                                      math::v3& out_radiance) const {
@@ -36,6 +36,6 @@ bool emissive_gi_injector::tick(const std::vector<light_sample>& lights, emissiv
     return true;
 }
 
-} // namespace primal::pfx::interop
+} // namespace prism::pfx::interop
 
 #endif // !DISABLE_PARTICLE_FX

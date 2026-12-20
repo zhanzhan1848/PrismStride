@@ -35,8 +35,8 @@
 
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
 
-using namespace primal;
-using namespace primal::graphics::rhi;
+using namespace prism;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 namespace {
@@ -158,8 +158,8 @@ TestResult TestVT_ReadbackRing() {
     TEST_ASSERT(ring.initialize(fx.base, bufBytes, rhi_readback_ring::kDefaultRingSize),
                 "readback ring initialize");
 
-    primal::graphics::lumen::VarianceFenceTicket varianceTicket;
-    primal::graphics::rhi::FrameSlotCompletion completion;
+    prism::graphics::lumen::VarianceFenceTicket varianceTicket;
+    prism::graphics::rhi::FrameSlotCompletion completion;
     const u32 kFrames = 7;  // > ringSize(3),覆盖 slot 复用
     for (u32 frame = 0; frame < kFrames; ++frame) {
         const u32 tag = 0xA0 + frame;

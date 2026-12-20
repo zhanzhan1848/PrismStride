@@ -4,7 +4,7 @@
 #include "DawnSponzaShadows.h"
 #include "Engine/Graphics/Lumen/DDGISlotMap.h"
 
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 // Static material-card radiance producer. Borrowed material/SDF/CSM resources
 // must outlive this object. Record publishes encoded output, not CPU completion.
 // Full-card refresh is deliberate here; the production amortized scheduler and
@@ -14,7 +14,7 @@ class SurfaceCacheLighting {
 public:
     struct alignas(16) ShadowUniform {
         float origin[4]{},extent[4]{},toward[4]{},policy[4]{50,1.5f,0,0};u32 counts[4]{};
-        primal::math::m4x4 matrices[4]{};float shadowMeta[4]{4,.75f,0,0};
+        prism::math::m4x4 matrices[4]{};float shadowMeta[4]{4,.75f,0,0};
     };
     struct alignas(16) LightUniform {u32 counts[4]{};float grid[4]{};u32 probes[4]{},gates[4]{};float policy[4]{};};
     struct alignas(16) Light {float position[4]{},color[4]{150,150,150,0},direction[4]{.5f,-.7f,.3f,1};};
@@ -95,7 +95,7 @@ public:
         }
         ready_=true;PRIMAL_LOG_STREAM(Info,"DawnSurfaceLighting") << "cards=" << cards_ << " texels=" << texels_ << " atlas=" << size_ << " full_refresh=1 probe_feedback=0 radiosity_solo=" << in.radiositySolo << " tile_radiosity=0";return true;
     }
-    bool SetSunDirection(const primal::math::v3& direction) {
+    bool SetSunDirection(const prism::math::v3& direction) {
         if (!ready_) return false;
         const auto toward = graphics::rhi::math::Normalize(direction);
         shadow_.toward[0] = -toward.x;
@@ -106,7 +106,7 @@ public:
         sunLight_.direction[2] = direction.z;
         return device_->UpdateBufferData(sunBuffer_, &sunLight_, sizeof(sunLight_));
     }
-    bool Record(DawnCommandBuffer& cmd,u32 frame,const primal::math::m4x4* matrices,ResourceHandle indirect=handles::INVALID_RESOURCE,bool indirectEnabled=false){
+    bool Record(DawnCommandBuffer& cmd,u32 frame,const prism::math::m4x4* matrices,ResourceHandle indirect=handles::INVALID_RESOURCE,bool indirectEnabled=false){
         if(!ready_||frame!=nextFrame_||(indirectEnabled&&indirect==handles::INVALID_RESOURCE))return false;const u32 slot=graphics::lumen::DDGISlotsForFrame(frame).writeIndex;
         if(matrices)std::copy_n(matrices,4,shadow_.matrices);
         light_.gates[0]=indirectEnabled?1u:0u;

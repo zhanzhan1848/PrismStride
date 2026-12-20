@@ -77,12 +77,12 @@
 #include <memory>
 #include <string>
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-using namespace primal::math;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+using namespace prism::math;
 using namespace Engine::Test;
 
-namespace rhimath = primal::graphics::rhi::math;
+namespace rhimath = prism::graphics::rhi::math;
 
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
 
@@ -123,7 +123,7 @@ m4x4 make_identity_m4x4() {
 
 ResourceHandle CreateTextureFromData(RHIDeviceBase* device, int w, int h,
     const unsigned char* data, DataFormat format = DataFormat::RGBA8_UNorm) {
-    using namespace primal::graphics::rhi;
+    using namespace prism::graphics::rhi;
     u32 mipLevels = 1;
     { u32 maxDim = std::max((u32)w, (u32)h); while (maxDim > 1) { mipLevels++; maxDim /= 2; } }
 
@@ -416,8 +416,8 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
     TEST_ASSERT(fx.Init(), "Vulkan device init");
 
     // JobSystem is required by GPUMaterialRegistry::BuildAsync.
-    if (!primal::jobsystem::JobSystem::Initialize(
-            primal::jobsystem::JobSchedulerConfig::Default())) {
+    if (!prism::jobsystem::JobSystem::Initialize(
+            prism::jobsystem::JobSchedulerConfig::Default())) {
         std::cerr << "[Part26] JobSystem init failed" << std::endl;
         return TestResult::Failed;
     }
@@ -576,8 +576,8 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
     RenderScene scene;
     u32 texLoaded = 0, texFailed = 0;
     std::vector<std::shared_ptr<MaterialInstance>> materialInstances;
-    std::vector<primal::game_entity::entity> entities;
-    std::vector<primal::cluster::component> clusterComps;
+    std::vector<prism::game_entity::entity> entities;
+    std::vector<prism::cluster::component> clusterComps;
 
     for (u32 i = 0; i < sceneMeshes.size(); ++i) {
         auto& meshInfo = sceneMeshes[i];
@@ -616,8 +616,8 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
         materialInstances.push_back(matInst);
 
         // Create game_entity + cluster component for meshlet pipeline.
-        primal::game_entity::entity_info entInfo{};
-        primal::transform::init_info tfInfo{};
+        prism::game_entity::entity_info entInfo{};
+        prism::transform::init_info tfInfo{};
         tfInfo.position[0] = 0.0f;
         tfInfo.position[1] = 0.0f;
         tfInfo.position[2] = 0.0f;
@@ -626,13 +626,13 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
         tfInfo.rotation[2] = 0.0f;
         tfInfo.rotation[3] = 1.0f;  // identity quaternion
         entInfo.transform = &tfInfo;
-        primal::game_entity::entity entity = primal::game_entity::create(entInfo);
+        prism::game_entity::entity entity = prism::game_entity::create(entInfo);
         TEST_ASSERT(entity.is_valid(), "game_entity::create");
         entities.push_back(entity);
 
-        primal::cluster::init_info clusterInit{};
+        prism::cluster::init_info clusterInit{};
         clusterInit.geometry_content_id = meshInfo.meshEntityId;
-        primal::cluster::component clusterComp = primal::cluster::create(clusterInit, entity);
+        prism::cluster::component clusterComp = prism::cluster::create(clusterInit, entity);
         clusterComps.push_back(clusterComp);
 
         RenderProxy proxy;
@@ -651,12 +651,12 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
     // -------------------------------------------------------------
     // Step 4: GPUMaterialRegistry wiring.
     // -------------------------------------------------------------
-    auto* registry = new primal::graphics::nanite::GPUMaterialRegistry();
+    auto* registry = new prism::graphics::nanite::GPUMaterialRegistry();
     u32 registeredCount = 0;
     for (auto& meshInfo : sceneMeshes) {
         if (meshInfo.materialInstance) {
             auto matID = registry->RegisterMaterial(meshInfo.materialInstance.get());
-            if (matID != primal::graphics::nanite::GPUMaterialRegistry::INVALID_MATERIAL_ID) {
+            if (matID != prism::graphics::nanite::GPUMaterialRegistry::INVALID_MATERIAL_ID) {
                 meshInfo.gpuMaterialId = matID;
                 registeredCount++;
             }
@@ -666,7 +666,7 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
 
     // Patch proxy.materialId from entity_id → gpuMaterialId.
     for (auto& meshInfo : sceneMeshes) {
-        if (meshInfo.materialInstance && meshInfo.gpuMaterialId != primal::id::invalid_id) {
+        if (meshInfo.materialInstance && meshInfo.gpuMaterialId != prism::id::invalid_id) {
             for (const auto& proxy : scene.GetProxies()) {
                 if (proxy.entityId == meshInfo.meshEntityId) {
                     RenderProxy patched = proxy;
@@ -684,7 +684,7 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
     std::cout << "[Part26] Materials uploaded to GPU" << std::endl;
 
     // Wire to GPUDrivenDrawPipeline singleton (created by InitializeSubsystems).
-    auto& gpuDraw = primal::graphics::nanite::GPUDrivenDrawPipeline::Get();
+    auto& gpuDraw = prism::graphics::nanite::GPUDrivenDrawPipeline::Get();
     gpuDraw.SetMaterialDataBuffer(registry->GetMaterialDataBuffer());
     SamplerDesc texSamplerDesc{};
     texSamplerDesc.minFilter = FilterMode::Linear;
@@ -752,10 +752,10 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
 
     // CPU reference reconstruction for convention diagnosis.
     {
-        primal::graphics::rhi::math::m4x4 vp = projMat * viewMat;
-        auto inv = primal::graphics::rhi::math::Inverse(vp);
+        prism::graphics::rhi::math::m4x4 vp = projMat * viewMat;
+        auto inv = prism::graphics::rhi::math::Inverse(vp);
         float depthMid = 0.955f;
-        auto wh = inv * primal::graphics::rhi::math::v4{0.f, 0.f, depthMid, 1.f};
+        auto wh = inv * prism::graphics::rhi::math::v4{0.f, 0.f, depthMid, 1.f};
         auto wp = wh / wh.w;
         std::cout << "[CPUScreenRecon] center@0.955: world=(" << wp.x << "," << wp.y << "," << wp.z << ")" << std::endl;
     }
@@ -801,7 +801,7 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
             auto* m = static_cast<u8*>(fx.base->MapBuffer(db, 0, bDesc.size));
             if (m) {
                 double sum = 0.0, mx = 0.0; u64 n = 0, over1 = 0;
-                auto h2f = primal::graphics::pcg::PCGSDFReadbackManager::HalfToFloat;
+                auto h2f = prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat;
                 for (u32 y = 0; y < th; y += 4) {
                     for (u32 x = 0; x < tw; x += 4) {
                         float r, g, b;
@@ -850,7 +850,7 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
                 fx.base->DestroyCommandBuffer(gc);
                 auto* gm = static_cast<u8*>(fx.base->MapBuffer(gb, 0, gbDesc.size));
                 if (gm) {
-                    auto h2f = primal::graphics::pcg::PCGSDFReadbackManager::HalfToFloat;
+                    auto h2f = prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat;
                     std::cout << "[GatherPixels]";
                     for (u32 i = 0; i < 5; ++i) {
                         u32 x = 40 + i * 100, y = 100 + i * 60;
@@ -866,7 +866,7 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
         }
         // Raw depth content stats (D32, 4 bytes/texel) after the full render.
         {
-            auto& gpuDrawD = primal::graphics::nanite::GPUDrivenDrawPipeline::Get();
+            auto& gpuDrawD = prism::graphics::nanite::GPUDrivenDrawPipeline::Get();
             rhi::ResourceHandle dt = gpuDrawD.GetGBufferDepthSampleable();
             if (dt != rhi::handles::INVALID_RESOURCE) {
                 BufferDesc dbDesc{};
@@ -950,7 +950,7 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
         // GBuffer normal samples: decode a grid of world normals (BGRA8, *2-1).
         {
             // TEMP-DIAG: in mode 4 the ALBEDO holds the geometric world normal.
-            auto& gpuDrawNS = primal::graphics::nanite::GPUDrivenDrawPipeline::Get();
+            auto& gpuDrawNS = prism::graphics::nanite::GPUDrivenDrawPipeline::Get();
             rhi::ResourceHandle nt = gpuDrawNS.GetGBufferAlbedo();
             if (nt != rhi::handles::INVALID_RESOURCE) {
                 BufferDesc nbDesc{};
@@ -1104,10 +1104,10 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
                     for (u32 y = 0; y < AH; ++y) {
                         for (u32 x = 0; x < AW; ++x) {
                             const u16* px = reinterpret_cast<const u16*>(&amapped[((u64)y * AW + x) * 8]);
-                            float r = primal::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[0]), g = primal::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[1]), b = primal::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[2]);
+                            float r = prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[0]), g = prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[1]), b = prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[2]);
                             // Count texels LightEval actually wrote: alpha=1.0
                             // marks written texels even when rgb == 0 (NdotL=0).
-                            if (r > 0.0f || g > 0.0f || b > 0.0f || primal::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[3]) > 0.5f) ++nonZero;
+                            if (r > 0.0f || g > 0.0f || b > 0.0f || prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[3]) > 0.5f) ++nonZero;
                             lumSum += (r + g + b) / 3.0f;
                             u8* dst = &rgb[((u64)y * AW + x) * 4];
                             dst[0] = (u8)std::min(255.0f, r * 255.0f);
@@ -1174,7 +1174,7 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
                     for (u32 y = 0; y < H; y += 4) {
                         for (u32 x = 0; x < W; x += 4) {
                             const u16* px = reinterpret_cast<const u16*>(&dm[((u64)y * W + x) * 8]);
-                            rSum += primal::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[0]); gSum += primal::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[1]); bSum += primal::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[2]); ++n;
+                            rSum += prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[0]); gSum += prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[1]); bSum += prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[2]); ++n;
                         }
                     }
                     std::cout << "[DLDump] slot " << slot
@@ -1227,8 +1227,8 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
                     for (u32 y = 0; y < ti.th; y += 8) {
                         for (u32 x = 0; x < ti.tw; x += 8) {
                             const u16* px = reinterpret_cast<const u16*>(&tm[((u64)y * ti.tw + x) * 8]);
-                            rSum += primal::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[0]); gSum += primal::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[1]);
-                            if (primal::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[0]) > 0.001f) ++nz;
+                            rSum += prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[0]); gSum += prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[1]);
+                            if (prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[0]) > 0.001f) ++nz;
                         }
                     }
                     std::cout << "[SSGIDump] " << ti.name
@@ -1269,9 +1269,9 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
                     for (u32 y = 0; y < H; y += 8) {
                         for (u32 x = 0; x < W; x += 8) {
                             const u16* px = reinterpret_cast<const u16*>(&sm[((u64)y * W + x) * 8]);
-                            rSum += primal::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[0]); gSum += primal::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[1]);
-                            bSum += primal::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[2]); aSum += primal::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[3]);
-                            if (primal::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[0]) > 0.001f || primal::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[1]) > 0.001f || primal::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[2]) > 0.001f) ++nz;
+                            rSum += prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[0]); gSum += prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[1]);
+                            bSum += prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[2]); aSum += prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[3]);
+                            if (prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[0]) > 0.001f || prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[1]) > 0.001f || prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[2]) > 0.001f) ++nz;
                         }
                     }
                     u64 total = ((H+7)/8) * ((W+7)/8);
@@ -1411,8 +1411,8 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
     delete registry;
 
     // Remove cluster components + entities (reverse order).
-    for (auto& c : clusterComps) primal::cluster::remove(c);
-    for (auto& e : entities) { if (e.is_valid()) primal::game_entity::remove(e.get_id()); }
+    for (auto& c : clusterComps) prism::cluster::remove(c);
+    for (auto& e : entities) { if (e.is_valid()) prism::game_entity::remove(e.get_id()); }
 
     fx.base->DestroyBuffer(readback);
     fx.base->DestroyTexture(renderTarget);
@@ -1423,7 +1423,7 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
     fx.base->DestroyTexture(fallbackNormal);
     fx.base->DestroyTexture(fallbackORM);
 
-    primal::jobsystem::JobSystem::Shutdown();
+    prism::jobsystem::JobSystem::Shutdown();
     return TestResult::Passed;
 }
 
@@ -1448,7 +1448,7 @@ int main() {
     // Without this explicit drain the static free_list destructs non-empty at
     // process exit and asserts !_size (FreeList.h:27). RHIGpuMesh cleanup is
     // device-independent-safe per ContentToEngine.cpp shutdown().
-    primal::content::shutdown();
+    prism::content::shutdown();
     return runStats.failedTests == 0 ? 0 : 1;
 }
 

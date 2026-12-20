@@ -23,7 +23,7 @@
 #include "Engine/Graphics/RHI/Platforms/Metal/MetalCommon.h"
 #include "Engine/Graphics/RHI/Core/RHITypes.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 /**
  * @brief MTL4 / 神经渲染 wrapper(占位)
@@ -86,4 +86,4 @@ private:
     Availability  available_{};
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

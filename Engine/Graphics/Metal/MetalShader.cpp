@@ -12,7 +12,7 @@
 #include <unistd.h>
 #include <limits.h>
 
-namespace primal::graphics::metal::shader 
+namespace prism::graphics::metal::shader
 {
     namespace 
     {

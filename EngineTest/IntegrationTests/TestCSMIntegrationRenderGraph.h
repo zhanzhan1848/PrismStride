@@ -13,7 +13,7 @@
  * @brief CSM Integration Test using RenderGraph
  * @details Re-implementation of TestCSMIntegration using RenderGraph for pass management
  */
-class CSMIntegrationRenderGraphTestCase : public primal::test::RenderTestCase {
+class CSMIntegrationRenderGraphTestCase : public prism::test::RenderTestCase {
 public:
     bool Initialize() override;
     void Run() override;
@@ -24,49 +24,49 @@ protected:
     std::string ReadShaderFile(const std::string& filepath);
     
     // Helper to draw scene
-    void DrawScene(primal::graphics::rhi::RHICommandBuffer* cmdBuffer, 
-                   primal::graphics::rhi::RenderPassHandle renderPass,
+    void DrawScene(prism::graphics::rhi::RHICommandBuffer* cmdBuffer,
+                   prism::graphics::rhi::RenderPassHandle renderPass,
                    uint32_t permutationId,
-                   primal::graphics::PipelineFlags flags = primal::graphics::PipelineFlags::None,
+                   prism::graphics::PipelineFlags flags = prism::graphics::PipelineFlags::None,
                    uint32_t instanceCount = 1);
 
     // Rendering Resources
-    std::unique_ptr<primal::graphics::rhi::RHIDeviceBase> device = nullptr;
-    primal::platform::window window;
-    primal::graphics::RenderSystem renderSystem; // Still needed for some basics like SwapChain/Window interaction
+    std::unique_ptr<prism::graphics::rhi::RHIDeviceBase> device = nullptr;
+    prism::platform::window window;
+    prism::graphics::RenderSystem renderSystem; // Still needed for some basics like SwapChain/Window interaction
     
     // Render Graph
-    std::unique_ptr<primal::graphics::rendergraph::RenderGraph> renderGraph;
+    std::unique_ptr<prism::graphics::rendergraph::RenderGraph> renderGraph;
 
     // Scene Objects
-    primal::graphics::RenderScene scene;
-    primal::graphics::RenderView view;
+    prism::graphics::RenderScene scene;
+    prism::graphics::RenderView view;
     
     // Assets
-    primal::graphics::RenderMesh* cubeMesh = nullptr;
-    primal::graphics::Material* material = nullptr;
-    primal::graphics::MaterialInstance* materialInstance = nullptr; // Cube
-    primal::graphics::MaterialInstance* floorMaterialInstance = nullptr; // Floor
+    prism::graphics::RenderMesh* cubeMesh = nullptr;
+    prism::graphics::Material* material = nullptr;
+    prism::graphics::MaterialInstance* materialInstance = nullptr; // Cube
+    prism::graphics::MaterialInstance* floorMaterialInstance = nullptr; // Floor
     
-    primal::graphics::rhi::DescriptorSetLayoutHandle materialSetLayout = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::PipelineLayoutHandle pipelineLayout = primal::graphics::rhi::handles::INVALID_RESOURCE; // Global (Main)
-    primal::graphics::rhi::PipelineLayoutHandle shadowPipelineLayout = primal::graphics::rhi::handles::INVALID_RESOURCE; // Shadow Only
-    primal::graphics::rhi::PipelineHandle shadowPipeline = primal::graphics::rhi::handles::INVALID_PIPELINE; // Shadow Pipeline Handle
-    primal::graphics::rhi::ShaderHandle shadowVS = primal::graphics::rhi::handles::INVALID_SHADER;
-    primal::graphics::rhi::ShaderHandle shadowPS = primal::graphics::rhi::handles::INVALID_SHADER;
+    prism::graphics::rhi::DescriptorSetLayoutHandle materialSetLayout = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::PipelineLayoutHandle pipelineLayout = prism::graphics::rhi::handles::INVALID_RESOURCE; // Global (Main)
+    prism::graphics::rhi::PipelineLayoutHandle shadowPipelineLayout = prism::graphics::rhi::handles::INVALID_RESOURCE; // Shadow Only
+    prism::graphics::rhi::PipelineHandle shadowPipeline = prism::graphics::rhi::handles::INVALID_PIPELINE; // Shadow Pipeline Handle
+    prism::graphics::rhi::ShaderHandle shadowVS = prism::graphics::rhi::handles::INVALID_SHADER;
+    prism::graphics::rhi::ShaderHandle shadowPS = prism::graphics::rhi::handles::INVALID_SHADER;
     
     // Custom Descriptor Sets
-    primal::graphics::rhi::DescriptorSetLayoutHandle globalSetLayout = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::DescriptorSetLayoutHandle perObjectSetLayout = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::DescriptorSetHandle globalSet = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::DescriptorSetHandle shadowGlobalSet = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::DescriptorSetHandle perObjectSet = primal::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::DescriptorSetLayoutHandle globalSetLayout = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::DescriptorSetLayoutHandle perObjectSetLayout = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::DescriptorSetHandle globalSet = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::DescriptorSetHandle shadowGlobalSet = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::DescriptorSetHandle perObjectSet = prism::graphics::rhi::handles::INVALID_RESOURCE;
     
-    primal::graphics::rhi::ResourceHandle globalBuffer = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle shadowGlobalBuffer = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle lightBuffer = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle perObjectBuffer = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::SamplerHandle shadowSampler = primal::graphics::rhi::handles::INVALID_SAMPLER;
+    prism::graphics::rhi::ResourceHandle globalBuffer = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle shadowGlobalBuffer = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle lightBuffer = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle perObjectBuffer = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::SamplerHandle shadowSampler = prism::graphics::rhi::handles::INVALID_SAMPLER;
     void* perObjectBufferMapped = nullptr;
     void* globalBufferMapped = nullptr;
     void* shadowGlobalBufferMapped = nullptr;
@@ -82,7 +82,7 @@ protected:
 /**
  * @brief Test Entry Point
  */
-class Engine_Test : public primal::test::RenderTestRunner {
+class Engine_Test : public prism::test::RenderTestRunner {
 public:
     Engine_Test();
 };

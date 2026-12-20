@@ -17,7 +17,7 @@
 #include <cstdio>
 #include <vector>
 
-using namespace primal;
+using namespace prism;
 
 namespace {
 
@@ -27,7 +27,7 @@ u32 g_rt_entity_counter{ 0x80000000 }; // high bit set to avoid collision
 
 } // anonymous namespace
 
-namespace primal::engine_dll {
+namespace prism::engine_dll {
 
 // Backing storage for the render target registry. Exposed to other EngineDLL
 // translation units via GetRenderTarget() declared in EngineAPIInternal.h.
@@ -45,7 +45,7 @@ RenderTargetEntry* GetRenderTarget(u64 handle) {
     return e.texture ? &e : nullptr;
 }
 
-} // namespace primal::engine_dll
+} // namespace prism::engine_dll
 
 EDITOR_INTERFACE u64 CreateRenderTarget(u32 width, u32 height, u32 format)
 {

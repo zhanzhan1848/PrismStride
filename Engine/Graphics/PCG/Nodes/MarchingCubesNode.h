@@ -9,7 +9,7 @@
 #include "Content/ProceduralMesh.h"
 #include <cstring>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 // Generates a mesh asset from a scalar field via SurfaceNets.
 //
@@ -191,4 +191,4 @@ inline const PCGPinDescriptor MarchingCubesNode::kPins[] = {
     {"geometry", 0, PCGDataType::Geometry, false},
 };
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

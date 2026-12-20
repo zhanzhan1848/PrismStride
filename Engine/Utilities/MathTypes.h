@@ -23,12 +23,12 @@
 #include <DirectXMath.h>
 // XMFLOAT* 类型没有运算符：MathDirectXOps.h 在 namespace DirectX 中补齐与
 // 可移植结构体一一对应的运算符（靠参数相关查找 ADL 生效）。必须在全局作用域
-// include——若放进 namespace primal::math 内，会错误地创建嵌套命名空间
-// primal::math::DirectX，ADL 将找不到这些运算符。
+// include——若放进 namespace prism::math 内，会错误地创建嵌套命名空间
+// prism::math::DirectX，ADL 将找不到这些运算符。
 #include "MathDirectXOps.h"
 #endif
 
-namespace primal::math {
+namespace prism::math {
 constexpr f32 pi{ 3.1415926535897932384626433832795f };
 constexpr f32 half_pi{ pi * 0.5f };
 constexpr f32 two_pi{ 2.f * pi };

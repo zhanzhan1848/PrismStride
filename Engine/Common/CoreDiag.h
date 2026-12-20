@@ -14,12 +14,13 @@
 // 无发射器时的 stderr 回退，见 Emit 注释）。
 // =============================================================================
 
+#include "PrismNamespace.h"
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 
-namespace primal::diag {
+namespace prism::diag {
 
 // 与 EngineDLL/DiagnosticsAPI.h 的级别枚举一致：0=TRACE..5=FATAL
 inline constexpr std::uint32_t kLevelTrace = 0;
@@ -75,4 +76,4 @@ inline void FatalPipelineExit(const char* message)
     std::_Exit(kFatalPipelineExitCode);
 }
 
-} // namespace primal::diag
+} // namespace prism::diag

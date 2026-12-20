@@ -4,7 +4,7 @@
 #include <vector>
 #include <cmath>
 
-namespace primal::geometry {
+namespace prism::geometry {
 
 // Create a parallel curve offset by `distance` in the XY plane (along perpendicular to tangent).
 // Positive distance = offset to the left of the curve direction.
@@ -39,4 +39,4 @@ inline GeometryHandle offset(GeometryHandle source, f32 distance) {
     return create_spline(offsetPts, false);
 }
 
-} // namespace primal::geometry
+} // namespace prism::geometry

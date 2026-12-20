@@ -17,7 +17,7 @@
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "d3d12.lib")
 
-namespace primal::graphics::d3d12
+namespace prism::graphics::d3d12
 {
 	constexpr u32 frame_buffer_count{ 3 };
 	using id3d12_device = ID3D12Device8;

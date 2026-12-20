@@ -6,7 +6,7 @@
 #include "JobScheduler.h"
 #include <queue>  // MSVC 不会间接提供 std::queue，需显式包含
 
-namespace primal::jobsystem {
+namespace prism::jobsystem {
 
 class JobSystem
 {
@@ -108,6 +108,6 @@ private:
     std::mutex _main_thread_mutex;
 };
 
-#define g_JobSystem primal::jobsystem::JobSystem::Get()
+#define g_JobSystem prism::jobsystem::JobSystem::Get()
 
-} // namespace primal::jobsystem
+} // namespace prism::jobsystem

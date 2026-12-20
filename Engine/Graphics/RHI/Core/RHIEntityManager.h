@@ -10,7 +10,7 @@
 #include <queue>
 #include <type_traits>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
     /**
      * @brief RHI 实体管理器
@@ -183,4 +183,4 @@ namespace primal::graphics::rhi {
         return false;
     }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

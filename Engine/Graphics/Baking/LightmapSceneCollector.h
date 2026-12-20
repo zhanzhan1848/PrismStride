@@ -18,7 +18,7 @@
 #include <string>
 #include <vector>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 class RenderScene;
 
@@ -40,4 +40,4 @@ bool CollectBakeScene(const RenderScene& renderScene, CollectedBakeScene& out,
                       std::string& err);
 
 } // namespace baking
-} // namespace primal::graphics
+} // namespace prism::graphics

@@ -1,13 +1,13 @@
 #pragma once
 #include "VulkanCommonHeaders.h"
 
-namespace primal::graphics::vulkan
+namespace prism::graphics::vulkan
 {
 	class vulkan_surface;
 	class vulkan_geometry_pass;
 }
 
-namespace primal::graphics::vulkan::compute
+namespace prism::graphics::vulkan::compute
 {
 	struct compute_pass_type
 	{

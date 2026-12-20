@@ -17,7 +17,7 @@
 #include <emscripten.h>
 #endif
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // === Helper: index format conversion ===
 
@@ -1011,6 +1011,6 @@ void DawnCommandBuffer::EndCurrentEncoder() {
     currentEncoderType_ = EncoderType::None;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_WEBGPU

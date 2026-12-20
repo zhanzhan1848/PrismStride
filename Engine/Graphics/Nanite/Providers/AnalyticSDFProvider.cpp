@@ -19,7 +19,7 @@
 #define PRIMAL_DEV_ROOT "/Users/zhanyuanwei/Desktop/GameEngine_VulkanCPP/"
 #endif
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 namespace {
 
@@ -240,4 +240,4 @@ void AnalyticSDFProvider::DispatchCascade(rhi::RHICommandBuffer* cmd,
     cmd->InsertBarrier(&barrier, 1);
 }
 
-} // namespace primal::graphics::nanite
+} // namespace prism::graphics::nanite

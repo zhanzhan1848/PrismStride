@@ -4,7 +4,7 @@
 #include <cmath>
 #include <optional>
 
-namespace primal::ui
+namespace prism::ui
 {
     struct UiScreenPoint
     {

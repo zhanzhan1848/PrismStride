@@ -9,7 +9,7 @@
 //
 // 语义（对齐"行为零变化"目标）：
 //   · 消息在语句结束（析构）或 std::endl/std::flush 处一次性进入
-//     primal::diag::Emit——ConsoleSink 同步直写 stderr，格式带
+//     prism::diag::Emit——ConsoleSink 同步直写 stderr，格式带
 //     [PRIMAL:LEVEL][category] 前缀（迁移的预期产物）；
 //   · 算术/bool/指针走快路径；其余类型回落 ostringstream（与 ostream
 //     输出一致，自定义类型带 operator<< 也照常工作）；
@@ -25,7 +25,7 @@
 #include <string>
 #include <thread>
 
-namespace primal::log {
+namespace prism::log {
 
 class LogStream
 {
@@ -107,7 +107,7 @@ public:
     {
         if (flushed_) return;
         flushed_ = true;
-        primal::diag::Emit(level_, category_, buffer_.c_str());
+        prism::diag::Emit(level_, category_, buffer_.c_str());
     }
 
     ~LogStream() { flush(); }
@@ -153,7 +153,7 @@ private:
 };
 
 // std::fixed + std::setprecision(n) 的等价格式化（%.*f）。
-// 迁移人工批次用：`<< std::fixed << std::setprecision(2) << v` → `<< primal::log::Fixed(2, v)`。
+// 迁移人工批次用：`<< std::fixed << std::setprecision(2) << v` → `<< prism::log::Fixed(2, v)`。
 inline std::string Fixed(int precision, double v)
 {
     char text[128];
@@ -161,8 +161,8 @@ inline std::string Fixed(int precision, double v)
     return std::string(text);
 }
 
-} // namespace primal::log
+} // namespace prism::log
 
 // category 必须显式给出（脚本按目录注入；与命令命名空间对齐，规划 §11.2）。
 #define PRIMAL_LOG_STREAM(level, category) \
-    ::primal::log::LogStream(::primal::diag::kLevel##level, category)
+    ::prism::log::LogStream(::prism::diag::kLevel##level, category)

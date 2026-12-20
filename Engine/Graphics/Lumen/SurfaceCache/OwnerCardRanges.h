@@ -5,7 +5,7 @@
 #include <limits>
 #include <utility>
 #include <vector>
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 // Enable bounded shader owner searches only if lookups partition ALL cards
 // and every range has a single owner. Never infer ownership from an AABB.
 template<class Card,class Lookup>

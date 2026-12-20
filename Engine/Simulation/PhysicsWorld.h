@@ -5,9 +5,9 @@
 
 #include "SimulationAPI.h"
 
-namespace primal::simulation {
+namespace prism::simulation {
 
 // 供 L0 单测直接覆盖的纯逻辑实现在 SimulationAPI.h 内联/编译单元中：
 // fixed_step_accumulator::advance 的实现放在 PhysicsWorld.cpp（引擎内），单测通过链接 Engine 复用。
 
-} // namespace primal::simulation
+} // namespace prism::simulation

@@ -4,11 +4,11 @@
 #include "Graphics/RHI/Core/RHIMath.h"
 #include "Graphics/RenderPipeline/PipelineQualityConfig.h"  // SSRConfig
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
     class RenderGraph;
 }
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 using namespace rendergraph;
 
@@ -50,4 +50,4 @@ const SSRPassData& AddSSRPass(RenderGraph& graph,
                               const SSRConfig& params);
 
 } // namespace PostProcess
-} // namespace primal::graphics
+} // namespace prism::graphics

@@ -13,16 +13,16 @@
 #include <vector>
 #include <memory>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
     class RHIDeviceBase;
     class RHICommandBuffer;
 }
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
     class RenderGraph;
 }
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 // Forward declaration
 class StaticProbeVolume;
@@ -1031,4 +1031,4 @@ private:
     u32                 offline_sdf_resolution_{ 0 };
 };
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

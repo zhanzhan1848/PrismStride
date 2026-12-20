@@ -3,7 +3,7 @@
 // Task 9 (Phase A.1): Frame-time budget primitive for the WFC solver.
 #include "WFCSolveBudget.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 WFCSolveBudget::WFCSolveBudget(u32 max_cells_per_frame, u32 max_ms_per_frame)
     : max_cells_per_frame_(max_cells_per_frame),
@@ -35,4 +35,4 @@ bool WFCSolveBudget::ShouldContinue() const {
     return true;
 }
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

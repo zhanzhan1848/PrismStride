@@ -8,7 +8,7 @@
 #include "Engine/Graphics/RHI/Core/RHIPipelineLayout.h"
 #include "Engine/Graphics/RHI/Core/RHIMath.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 class TAAPass {
 public:
@@ -52,4 +52,4 @@ private:
     void* uniformBuffersMapped_[rhi::MAX_FRAMES_IN_FLIGHT];
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

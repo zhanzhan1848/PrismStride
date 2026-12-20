@@ -13,7 +13,7 @@
 #include <objc/runtime.h>
 #endif
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // Helper to call Objective-C methods via objc_msgSend on macOS
 #ifdef __APPLE__
@@ -291,6 +291,6 @@ ResourceHandle DawnSwapChain::GetBackBuffer(u32 index) const {
     return handles::INVALID_RESOURCE;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_WEBGPU

@@ -5,7 +5,7 @@
 #include <cmath>
 #include <cstdio>
 
-using namespace primal;
+using namespace prism;
 namespace {
 game_entity::entity make(math::v3 p)
 {

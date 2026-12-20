@@ -60,7 +60,7 @@
 #include <unordered_map>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 // Lightmap UV pre-pass 的重绘匹配 view-projection（2026-10-20 近场覆盖根因）。
 // GBuffer 深度由 GPUDrivenDraw 按实例矩阵三段式 GPU 链光栅化（world→view→proj，
@@ -1589,7 +1589,7 @@ EnvironmentVisibilityOutputs StandardRenderPipeline::AddEnvironmentVisibility(
             const auto& source=scene_snapshot_->GetInstanceData();instances.reserve(source.size());
             complete &= !source.empty();
             for(u32 i=0;i<source.size();++i) {
-                auto mesh=primal::content::get_rhi_mesh_blas(source[i].ResolveRHIMeshId());
+                auto mesh=prism::content::get_rhi_mesh_blas(source[i].ResolveRHIMeshId());
                 complete &= mesh!=nullptr;instances.push_back({mesh,source[i].world_matrix,i});
             }
         }
@@ -1606,7 +1606,7 @@ EnvironmentVisibilityOutputs StandardRenderPipeline::AddEnvironmentVisibility(
             const auto& source=scene_snapshot_->GetInstanceData();currentInstances.reserve(source.size());
             if(source.empty())return false;
             for(u32 i=0;i<source.size();++i) {
-                auto mesh=primal::content::get_rhi_mesh_blas(source[i].ResolveRHIMeshId());
+                auto mesh=prism::content::get_rhi_mesh_blas(source[i].ResolveRHIMeshId());
                 if(!mesh)return false;
                 currentInstances.push_back({mesh,source[i].world_matrix,i});
             }
@@ -1634,7 +1634,7 @@ EnvironmentVisibilityOutputs StandardRenderPipeline::AddEnvironmentVisibility(
         const auto& source=scene_snapshot_->GetInstanceData();instances.reserve(source.size());
         bool complete=!source.empty();
         for(u32 i=0;i<source.size();++i) {
-            auto mesh=primal::content::get_rhi_mesh_blas(source[i].ResolveRHIMeshId());complete &= mesh!=nullptr;
+            auto mesh=prism::content::get_rhi_mesh_blas(source[i].ResolveRHIMeshId());complete &= mesh!=nullptr;
             instances.push_back({mesh,source[i].world_matrix,i});
         }
         const u64 digest=complete?ray_geometry::SceneSourceDigest(instances):0;
@@ -3683,9 +3683,9 @@ void StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                     bool allContentReady = !instances.empty();
                     for (u32 i = 0; i < instances.size() && allContentReady; ++i) {
                         const auto& inst = instances[i];
-                        if (primal::content::has_rhi_mesh_card_bake(inst.ResolveRHIMeshId()))
+                        if (prism::content::has_rhi_mesh_card_bake(inst.ResolveRHIMeshId()))
                             continue;
-                        rhi::RHIGpuMesh* gateMesh = primal::content::get_rhi_gpu_mesh(inst.ResolveRHIMeshId());
+                        rhi::RHIGpuMesh* gateMesh = prism::content::get_rhi_gpu_mesh(inst.ResolveRHIMeshId());
                         const f32* gbmin = gateMesh ? gateMesh->GetBoundsMin() : nullptr;
                         const f32* gbmax = gateMesh ? gateMesh->GetBoundsMax() : nullptr;
                         // [R2.3 2026-09-20] 门禁判据收口：只等"mesh 未加载"
@@ -3792,7 +3792,7 @@ void StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                     // the sphere-derived cube AABB when absent (procedural
                     // meshes, pre-T4.2 blobs, zero-occupancy geometry).
                     rhi::RHICardBakeData bake;
-                    if (primal::content::get_rhi_mesh_card_bake(inst.ResolveRHIMeshId(), bake)) {
+                    if (prism::content::get_rhi_mesh_card_bake(inst.ResolveRHIMeshId(), bake)) {
                         // [SC per-mesh 计划 P2] 双摘要键控静态页槽位；无页/
                         // 无合成能力 = INVALID → 原 capture 路径。
                         const u32 staticSlot = surface_cache_pass_
@@ -3808,7 +3808,7 @@ void StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                         // 卡片分辨率与覆盖都被球半径主导。无 mesh bounds 时
                         // 保留球转立方体回退。
                         bool tightApplied = false;
-                        if (rhi::RHIGpuMesh* mesh = primal::content::get_rhi_gpu_mesh(inst.ResolveRHIMeshId())) {
+                        if (rhi::RHIGpuMesh* mesh = prism::content::get_rhi_gpu_mesh(inst.ResolveRHIMeshId())) {
                             const f32* bmin = mesh->GetBoundsMin();
                             const f32* bmax = mesh->GetBoundsMax();
                             // [R1.3/R2.3 2026-09-20] 与 content-ready 门禁同判据：
@@ -3852,7 +3852,7 @@ void StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                         geometryInstances.reserve(instances.size());
                         for(u32 id=0;id<instances.size();++id) {
                             const auto& item=instances[id];
-                            geometryInstances.push_back({primal::content::get_rhi_mesh_blas(item.ResolveRHIMeshId()),item.world_matrix,id});
+                            geometryInstances.push_back({prism::content::get_rhi_mesh_blas(item.ResolveRHIMeshId()),item.world_matrix,id});
                         }
                         if (!surface_cache_pass_->SetGeometryScene(geometryInstances, !movingGeometry) &&
                             world_lights_enabled_ && !geometryInstances.empty())
@@ -3909,7 +3909,7 @@ void StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                         const auto& inst = instances[pi];
                         math::v3 mn = inst.bounds_center - math::v3{inst.bounds_radius, inst.bounds_radius, inst.bounds_radius};
                         math::v3 mx = inst.bounds_center + math::v3{inst.bounds_radius, inst.bounds_radius, inst.bounds_radius};
-                        if (rhi::RHIGpuMesh* mesh = primal::content::get_rhi_gpu_mesh(inst.ResolveRHIMeshId())) {
+                        if (rhi::RHIGpuMesh* mesh = prism::content::get_rhi_gpu_mesh(inst.ResolveRHIMeshId())) {
                             const f32* bmin = mesh->GetBoundsMin();
                             const f32* bmax = mesh->GetBoundsMax();
                             if (bmin && bmax && bmax[0] > bmin[0] && bmax[1] > bmin[1] && bmax[2] > bmin[2]) {
@@ -3976,7 +3976,7 @@ void StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             const auto& instances = scene_snapshot_->GetInstanceData();
             for (u32 i = 0; i < instances.size(); ++i) {
                 const auto& inst = instances[i];
-                rhi::RHIGpuMesh* mesh = primal::content::get_rhi_gpu_mesh(inst.ResolveRHIMeshId());
+                rhi::RHIGpuMesh* mesh = prism::content::get_rhi_gpu_mesh(inst.ResolveRHIMeshId());
                 if (!mesh || mesh->GetSDFTexture() == handles::INVALID_RESOURCE) continue;
 
                 // Mesh-local SDF bounds → world AABB (axis-expanded extents
@@ -4031,7 +4031,7 @@ void StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                     handles::INVALID_RESOURCE, handles::INVALID_RESOURCE };
                 for (u32 s = 0; s < candCount; ++s) {
                     const auto& inst = instances[cands[s].index];
-                    rhi::RHIGpuMesh* mesh = primal::content::get_rhi_gpu_mesh(inst.ResolveRHIMeshId());
+                    rhi::RHIGpuMesh* mesh = prism::content::get_rhi_gpu_mesh(inst.ResolveRHIMeshId());
                     if (!mesh) continue;
 
                     slots[s].inv_world = Inverse(inst.world_matrix);
@@ -4087,7 +4087,7 @@ void StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                     const auto& insts = scene_snapshot_->GetInstanceData();
                     for (u32 i = 0; i < insts.size(); ++i) {
                         ++total;
-                        rhi::RHIGpuMesh* mesh = primal::content::get_rhi_gpu_mesh(insts[i].ResolveRHIMeshId());
+                        rhi::RHIGpuMesh* mesh = prism::content::get_rhi_gpu_mesh(insts[i].ResolveRHIMeshId());
                         if (!mesh) { ++meshNull; continue; }
                         if (mesh->GetSDFTexture() == handles::INVALID_RESOURCE) ++texInvalid;
                     }
@@ -4408,7 +4408,7 @@ id::id_type StandardRenderPipeline::RegisterLightEntity(const light_init_info& i
     tf.scale[0] = 1.f; tf.scale[1] = 1.f; tf.scale[2] = 1.f;
 
     // Map graphics::light_init_info → light::init_info (component).
-    primal::light::init_info linfo{};
+    prism::light::init_info linfo{};
     linfo.light_set_key = info.light_set_key;
     linfo.type = info.type;
     linfo.intensity = info.intensity;
@@ -4451,7 +4451,7 @@ bool StandardRenderPipeline::UpdateLightEntity(id::id_type entity_id, const ligh
     if ((mask & bit_mask(component_bit::Light)) == 0) return false;
 
     // Route through Light component setters (EngineAPI/LightComponent.h).
-    primal::light::component lc{ primal::light::light_component_id{ entity_id } };
+    prism::light::component lc{ prism::light::light_component_id{ entity_id } };
     if (!lc.is_valid()) return false;
 
     lc.set_color(info.color);
@@ -9993,4 +9993,4 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     stats_.cpuFrameTimeMs = std::chrono::duration<double, std::milli>(endTime - startTime).count();
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

@@ -9,7 +9,7 @@
 #include <cmath>
 #include <cstdio>
 
-using namespace primal::fluid;
+using namespace prism::fluid;
 
 namespace {
 
@@ -176,11 +176,11 @@ void test_atomic_failure_and_extreme_inputs() {
 }
 
 void test_job_system_parallel_matches_serial() {
-    primal::jobsystem::JobSchedulerConfig jobs_config{};
+    prism::jobsystem::JobSchedulerConfig jobs_config{};
     jobs_config.core_thread_count = 2;
     jobs_config.max_thread_count = 2;
-    const bool owns_jobs = primal::jobsystem::JobSystem::Get() == nullptr;
-    if (owns_jobs) assert(primal::jobsystem::JobSystem::Initialize(jobs_config));
+    const bool owns_jobs = prism::jobsystem::JobSystem::Get() == nullptr;
+    if (owns_jobs) assert(prism::jobsystem::JobSystem::Initialize(jobs_config));
     GasConfig config = make_config();
     GasSolver parallel;
     assert(parallel.initialize(config));
@@ -191,7 +191,7 @@ void test_job_system_parallel_matches_serial() {
     }
     for (const GasParticle& particle : particles) assert(parallel.add_particle(particle));
     assert(parallel.step(config.fixed_time_step_seconds));
-    if (owns_jobs) primal::jobsystem::JobSystem::Shutdown();
+    if (owns_jobs) prism::jobsystem::JobSystem::Shutdown();
     GasSolver serial;
     assert(serial.initialize(config));
     for (const GasParticle& particle : particles) assert(serial.add_particle(particle));

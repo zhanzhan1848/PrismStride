@@ -4,7 +4,7 @@
 #include "../../Common/CommonHeaders.h"
 #include "../../Utilities/MathTypes.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 // Flat-color material descriptor for ruins tiles (Phase C.1 §4).
 // `albedo_tint` is the linear RGB flat color (no texture); `metallic` and
@@ -66,4 +66,4 @@ u32 GetRuinsMaterialId(u32 palette_idx);
 //   14 debris_small      → 4 rubble_earth
 const RuinsMaterial* GetRuinsMaterialForTile(u32 tile_id);
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

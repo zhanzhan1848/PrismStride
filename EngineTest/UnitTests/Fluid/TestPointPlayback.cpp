@@ -13,9 +13,9 @@
 #include <string>
 #include <vector>
 
-using primal::fluid::PointCacheFrame;
-using primal::fluid::PointCachePlayback;
-using primal::pfx::interop::geometry_cache;
+using prism::fluid::PointCacheFrame;
+using prism::fluid::PointCachePlayback;
+using prism::pfx::interop::geometry_cache;
 
 namespace {
 bool make_cache(const std::filesystem::path& path, std::uint32_t point_count,

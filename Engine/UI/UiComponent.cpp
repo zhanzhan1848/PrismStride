@@ -3,7 +3,7 @@
 #include <fstream>
 #include <sstream>
 
-namespace primal::ui
+namespace prism::ui
 {
     namespace
     {

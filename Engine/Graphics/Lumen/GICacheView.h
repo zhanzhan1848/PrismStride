@@ -4,7 +4,7 @@
 #include "Graphics/RHI/Core/RHITypes.h"
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 // ============================================================================
 // GICacheView — GI 三缓存统一 Cache View 接口（轴化重构轮 X2/A3）
@@ -98,4 +98,4 @@ inline const char* GITemporalStrategyName(GITemporalStrategy s) {
     return "<unknown>";
 }
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

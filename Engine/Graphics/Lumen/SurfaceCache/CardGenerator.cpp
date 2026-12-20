@@ -10,7 +10,7 @@
 #include <limits>
 #include <vector>
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 void CardGenerator::Initialize(rhi::RHIDeviceBase* device, uint32_t atlas_size, uint32_t page_size, uint32_t max_cards,
                                float fallback_capture_near) {

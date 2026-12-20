@@ -3,7 +3,7 @@
 #include <cstring>
 #include <iostream>
 #include <limits>
-using namespace primal::graphics::volume;
+using namespace prism::graphics::volume;
 int main() {
     int errors=0;
     auto check=[&](bool ok,const char* message){if(!ok){++errors;std::cerr<<"FAIL "<<message<<'\n';}};

@@ -9,7 +9,7 @@
 #include <tuple>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::vulkan
+namespace prism::graphics::vulkan
 {
 
     namespace descriptor

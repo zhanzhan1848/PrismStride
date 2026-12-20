@@ -1,6 +1,6 @@
 #pragma once
 #include "DawnSponzaScreenProbes.h"
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 // Native R32F min pyramid and frozen-profile near-field trace. Owns only its
 // outputs; placement/rays and the depth image remain borrowed.
 class ScreenProbeHZB {

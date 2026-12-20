@@ -24,7 +24,7 @@
 
 #include "Graphics/Neural/NeuralWeights.h"
 
-namespace primal::graphics::neural {
+namespace prism::graphics::neural {
 
 class NeuralMLXBackend {
 public:
@@ -53,7 +53,7 @@ public:
     static std::string FindWeights();
 
 private:
-    primal::neural::ShimLibrary library_;
+    prism::neural::ShimLibrary library_;
     void* model_ = nullptr;
     u32 input_dim_ = 0;
     u32 output_dim_ = 0;
@@ -73,4 +73,4 @@ private:
     FnCapabilities fn_capabilities_ = nullptr;
 };
 
-}  // namespace primal::graphics::neural
+}  // namespace prism::graphics::neural

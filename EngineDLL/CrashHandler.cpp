@@ -23,7 +23,7 @@
 #include <windows.h>
 #endif
 
-namespace primal::engine_dll::diag {
+namespace prism::engine_dll::diag {
 
 #if !defined(_WIN32)
 void OnFatalSignal(int signal, siginfo_t* info, void*)
@@ -60,4 +60,4 @@ void InstallCrashHandler()
 #endif
 }
 
-} // namespace primal::engine_dll::diag
+} // namespace prism::engine_dll::diag

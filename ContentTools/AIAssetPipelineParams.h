@@ -12,7 +12,7 @@
 
 #include <cstddef>
 
-namespace primal::tools { struct scene_data; }
+namespace prism::tools { struct scene_data; }
 
 struct ai_asset_pipeline_params
 {
@@ -29,7 +29,7 @@ struct ai_asset_pipeline_params
     u8                          legacy_import_animations;
     u8                          legacy_coalesce_meshes;
     const char*                 input_path;                       // .fbx or .obj
-    primal::tools::scene_data*  out_data;                         // rewritten with serialized blob
+    prism::tools::scene_data*  out_data;                         // rewritten with serialized blob
     u8                          enable_repair;
     u8                          enable_remesh;
     u8                          enable_subdivide;

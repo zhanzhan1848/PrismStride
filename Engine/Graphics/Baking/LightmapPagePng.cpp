@@ -20,7 +20,7 @@
 
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::baking {
+namespace prism::graphics::baking {
 
 bool WriteLightmapPagePng(const std::string& path,
                           const float* rgb,
@@ -74,4 +74,4 @@ bool WriteLightmapPagePng(const std::string& path,
     return true;
 }
 
-} // namespace primal::graphics::baking
+} // namespace prism::graphics::baking

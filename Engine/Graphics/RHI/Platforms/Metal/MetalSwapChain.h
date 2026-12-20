@@ -12,7 +12,7 @@
 #include "MetalCommon.h"
 #include "Utilities/Vector.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class MetalDevice;
 
@@ -73,4 +73,4 @@ private:
     u32 currentFrameIndex_{0};
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

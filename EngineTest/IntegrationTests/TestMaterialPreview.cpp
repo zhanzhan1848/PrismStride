@@ -13,11 +13,11 @@
 #include <iostream>
 #include <cmath>
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
 
 Engine_Test::Engine_Test()
-    : primal::test::RenderTestRunner(std::make_unique<MaterialPreviewTestCase>())
+    : prism::test::RenderTestRunner(std::make_unique<MaterialPreviewTestCase>())
 {}
 
 bool MaterialPreviewTestCase::Initialize() {
@@ -27,11 +27,11 @@ bool MaterialPreviewTestCase::Initialize() {
     monitorKeyboardInput();
 
     // 2. Create window sized to the preview (512x512) plus some chrome
-    primal::platform::window_init_info winInfo{};
+    prism::platform::window_init_info winInfo{};
     winInfo.caption = "Material Preview";
     winInfo.width = 512;
     winInfo.height = 512;
-    window = primal::platform::create_window(&winInfo);
+    window = prism::platform::create_window(&winInfo);
     if (!window.is_valid()) {
         std::cerr << "Failed to create window!" << std::endl;
         return false;
@@ -68,7 +68,7 @@ bool MaterialPreviewTestCase::Initialize() {
 
     // 6. Set a default material graph (ConstantFloat4 → MaterialOutput)
     {
-        using namespace primal::graphics::material_graph;
+        using namespace prism::graphics::material_graph;
         MaterialGraph graph;
         auto c = std::make_unique<ConstantFloat4Node>();
         c->value = {0.85f, 0.35f, 0.15f, 1.0f};  // warm orange
@@ -83,7 +83,7 @@ bool MaterialPreviewTestCase::Initialize() {
         }
     }
 
-    preview.SetPreviewModel(primal::graphics::PreviewModelType::Teapot);
+    preview.SetPreviewModel(prism::graphics::PreviewModelType::Teapot);
 
     std::cout << "[TestMaterialPreview] Initialization complete." << std::endl;
     std::cout << "[TestMaterialPreview] Controls: ESC=Quit" << std::endl;
@@ -95,9 +95,9 @@ void MaterialPreviewTestCase::Run() {
     total_time_ += dt;
 
     // ESC to quit
-    primal::input::input_value val;
-    primal::input::get(primal::input::input_source::keyboard,
-                       primal::input::input_code::key_escape, val);
+    prism::input::input_value val;
+    prism::input::get(prism::input::input_source::keyboard,
+                       prism::input::input_code::key_escape, val);
     if (val.current.x > 0.0f) {
         // Delegate quit to platform window close (handled by RenderTestRunner)
     }
@@ -144,13 +144,13 @@ void MaterialPreviewTestCase::Shutdown() {
     renderSystem.Shutdown();
 
     if (window.is_valid()) {
-        primal::platform::remove_window(window.get_id());
+        prism::platform::remove_window(window.get_id());
     }
 
     // Clear procedural meshes from global rhi_mesh_assets before static destructors
     // fire — otherwise ~free_list asserts _size != 0. Must run before device.reset()
     // since GPU resources already destroyed above.
-    primal::content::shutdown();
+    prism::content::shutdown();
 
     device.reset();
     std::cout << "[TestMaterialPreview] Shutdown complete." << std::endl;

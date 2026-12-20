@@ -12,7 +12,7 @@
 #include "MetalCommon.h"
 #include "../../Core/RHITypes.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 /**
  * @brief Metal 同步对象
@@ -105,4 +105,4 @@ private:
     u64 reportedTimeoutTarget_{0};
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

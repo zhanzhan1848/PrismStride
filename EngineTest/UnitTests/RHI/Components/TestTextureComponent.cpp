@@ -5,7 +5,7 @@
 #include <vector>
 #include <map>
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 // === Mock Classes (Simplified for Texture) ===

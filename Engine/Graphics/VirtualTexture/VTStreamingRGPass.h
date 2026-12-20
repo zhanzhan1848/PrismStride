@@ -22,7 +22,7 @@
 #include "../RenderGraph/RenderGraph.h"
 #include "../RenderGraph/RenderGraphBuilder.h"
 
-namespace primal::graphics::vt {
+namespace prism::graphics::vt {
 
 struct VTStreamingPassInputs {
     u32 frame_index = 0;
@@ -54,4 +54,4 @@ inline void AddVTStreamingPass(rendergraph::RenderGraph& graph,
         });
 }
 
-} // namespace primal::graphics::vt
+} // namespace prism::graphics::vt

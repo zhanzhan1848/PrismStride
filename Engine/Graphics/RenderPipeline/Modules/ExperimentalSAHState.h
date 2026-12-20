@@ -2,7 +2,7 @@
 #include <cstdint>
 #include "../../RHI/Core/FrameSlotCompletion.h"
 
-namespace primal::graphics::experimental_sah {
+namespace prism::graphics::experimental_sah {
 // Preserve existing policy bits while rejecting receiver reconstruction in
 // both trace and resolve. Resolve must not borrow a previously valid half map.
 inline void InvalidateProvenance(uint32_t* policy) {

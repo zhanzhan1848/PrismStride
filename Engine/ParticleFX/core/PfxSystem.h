@@ -19,7 +19,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx {
+namespace prism::pfx {
 
 struct system_config {
     u32 max_emitters{ 64 };       // 上限只约束并发存活数；id 单调递增不复用
@@ -102,7 +102,7 @@ private:
     bool               _editor_preview{ false };
 };
 
-// ---- 系统级 API（模式沿 primal::particles 的自由函数门面）------------------
+// ---- 系统级 API（模式沿 prism::particles 的自由函数门面）------------------
 
 bool initialize(const system_config& config = {});
 void shutdown();
@@ -152,10 +152,10 @@ void for_each_emitter(const std::function<void(pfx_emitter&)>& fn);
 // TestParticleFX 锁定）。ParticlePass 逐桶 draw（4 条混合管线就绪），
 // 不再共享 legacy 帧池（解除 10k 容量耦合与自由表索引纠纷）。
 // 须在 pfx::tick 之后、渲染之前由渲染端调用。
-const primal::particles::particle_data* packed_frame_pool(
+const prism::particles::particle_data* packed_frame_pool(
     u32 frame_index, u32* out_count, u32 blend_counts_out[4]);
 #endif
 
-} // namespace primal::pfx
+} // namespace prism::pfx
 
 #endif // !DISABLE_PARTICLE_FX

@@ -35,7 +35,7 @@ bool load_and_extract(const char* path,
     while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0)
         bytes.insert(bytes.end(), buf, buf + n);
     std::fclose(f);
-    return primal::content::extract_cooked_mesh_triangles(
+    return prism::content::extract_cooked_mesh_triangles(
         bytes.data(), bytes.size(), positions, indices, &error);
 }
 

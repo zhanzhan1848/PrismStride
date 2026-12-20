@@ -4,7 +4,7 @@
 #include <bit>
 #include <memory>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 struct WorldSurfaceImage {
     uint32_t width{}, height{};
@@ -62,4 +62,4 @@ inline bool AppendWorldSurfaceMaterials(std::span<const std::shared_ptr<const Wo
     return true;
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

@@ -5,7 +5,7 @@
 
 #ifndef DISABLE_PARTICLE_SYSTEM
 
-namespace primal::graphics::metal::particle {
+namespace prism::graphics::metal::particle {
 
 struct metal_particle_data {
     math::v4 position;

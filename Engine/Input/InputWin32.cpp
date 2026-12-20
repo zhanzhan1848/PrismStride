@@ -3,7 +3,7 @@
 #include "InputWin32.h"
 #include "Input.h"
 
-namespace primal::input
+namespace prism::input
 {
 	namespace
 	{

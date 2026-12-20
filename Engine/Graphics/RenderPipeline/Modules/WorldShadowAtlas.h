@@ -4,7 +4,7 @@
 #include "Graphics/Scene/WorldLightSnapshot.h"
 #include <array>
 
-namespace primal::graphics {
+namespace prism::graphics {
 class RenderSceneSnapshot;
 namespace rhi { class RHIDeviceBase; }
 namespace rendergraph { class RenderGraph; }
@@ -48,4 +48,4 @@ private:
     };
     std::array<Slot, 3> slots_;
 };
-} // namespace primal::graphics
+} // namespace prism::graphics

@@ -8,7 +8,7 @@
 #include <vector>
 #include <mutex>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
     class MaterialInstance {
     public:

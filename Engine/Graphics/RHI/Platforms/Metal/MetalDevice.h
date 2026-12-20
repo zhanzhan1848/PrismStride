@@ -30,7 +30,7 @@
 #include <iostream>
 #include <atomic>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 /**
  * @brief Metal 设备实现类
@@ -400,4 +400,4 @@ private:
     void shutdownMemoryPool();
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

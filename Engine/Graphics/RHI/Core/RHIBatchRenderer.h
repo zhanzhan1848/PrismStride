@@ -13,7 +13,7 @@
 #include "RHIMath.h"
 #include "RHIGeometry.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // === 前向声明 ===
 class RHIDeviceBase;
@@ -87,7 +87,7 @@ struct RenderItemKeyHash {
         static constexpr u32 HASH_SEED = 42; // 固定种子值确保一致性
         
         // 使用 MurmurHash3_x86_32 对整个结构体进行哈希
-        primal::utl::MurmurHash3_x86_32(&key, sizeof(RenderItemKey), HASH_SEED, &hashResult);
+        prism::utl::MurmurHash3_x86_32(&key, sizeof(RenderItemKey), HASH_SEED, &hashResult);
         
         return static_cast<size_t>(hashResult);
     }
@@ -417,4 +417,4 @@ private:
     utl::vector<RenderBatch> tempBatches_;           ///< 临时批次缓冲区
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

@@ -8,7 +8,7 @@
 #include <memory>
 #include <vector>
 
-namespace primal::graphics::fluid {
+namespace prism::graphics::fluid {
 
 enum class FluidComputeStatus {
     success,
@@ -42,17 +42,17 @@ public:
 
     FluidComputeReport DispatchGasStep(
         rhi::RHIDeviceBase& device,
-        const primal::fluid::GasConfig& config,
-        const std::vector<primal::fluid::GasObstacle>& obstacles,
-        const std::vector<primal::fluid::GasParticle>& particles,
-        std::vector<primal::fluid::GasParticle>& gpu_particles);
+        const prism::fluid::GasConfig& config,
+        const std::vector<prism::fluid::GasObstacle>& obstacles,
+        const std::vector<prism::fluid::GasParticle>& particles,
+        std::vector<prism::fluid::GasParticle>& gpu_particles);
     FluidComputeReport DispatchLiquidStep(
         rhi::RHIDeviceBase& device,
-        const primal::fluid::LiquidConfig& config,
-        const std::vector<primal::fluid::SphereObstacle>& obstacles,
-        const std::vector<primal::fluid::Particle>& particles,
-        std::vector<primal::fluid::Particle>& gpu_particles,
-        std::vector<primal::fluid::Vec3>* obstacle_impulses_newton_seconds = nullptr);
+        const prism::fluid::LiquidConfig& config,
+        const std::vector<prism::fluid::SphereObstacle>& obstacles,
+        const std::vector<prism::fluid::Particle>& particles,
+        std::vector<prism::fluid::Particle>& gpu_particles,
+        std::vector<prism::fluid::Vec3>* obstacle_impulses_newton_seconds = nullptr);
     void Reset();
 
 private:
@@ -64,19 +64,19 @@ private:
 // Unsupported inputs fail explicitly so the caller can retain the CPU path.
 FluidComputeReport DispatchGasStep(
     rhi::RHIDeviceBase& device,
-    const primal::fluid::GasConfig& config,
-    const std::vector<primal::fluid::GasObstacle>& obstacles,
-    const std::vector<primal::fluid::GasParticle>& particles,
-    std::vector<primal::fluid::GasParticle>& gpu_particles);
+    const prism::fluid::GasConfig& config,
+    const std::vector<prism::fluid::GasObstacle>& obstacles,
+    const std::vector<prism::fluid::GasParticle>& particles,
+    std::vector<prism::fluid::GasParticle>& gpu_particles);
 
 // The small PBF path shares particle positions and multipliers across one
 // 64-lane workgroup. Larger particle sets use a spatial-grid multi-pass path.
 FluidComputeReport DispatchLiquidStep(
     rhi::RHIDeviceBase& device,
-    const primal::fluid::LiquidConfig& config,
-    const std::vector<primal::fluid::SphereObstacle>& obstacles,
-    const std::vector<primal::fluid::Particle>& particles,
-    std::vector<primal::fluid::Particle>& gpu_particles,
-    std::vector<primal::fluid::Vec3>* obstacle_impulses_newton_seconds = nullptr);
+    const prism::fluid::LiquidConfig& config,
+    const std::vector<prism::fluid::SphereObstacle>& obstacles,
+    const std::vector<prism::fluid::Particle>& particles,
+    std::vector<prism::fluid::Particle>& gpu_particles,
+    std::vector<prism::fluid::Vec3>* obstacle_impulses_newton_seconds = nullptr);
 
-} // namespace primal::graphics::fluid
+} // namespace prism::graphics::fluid

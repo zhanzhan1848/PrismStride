@@ -17,7 +17,7 @@
 //   * 抽搐：相邻帧局部旋转角速度 > max_angular_speed（每帧每关节，首帧不判）。
 // 说明：限位只针对 RigProfile 显式声明的 hinge 限位；未提供 rig 时 limit_checked=false。
 
-namespace primal::animation
+namespace prism::animation
 {
 	struct kinematic_thresholds
 	{

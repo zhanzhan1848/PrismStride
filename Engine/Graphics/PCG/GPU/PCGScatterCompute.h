@@ -12,7 +12,7 @@
 #include <fstream>
 #include <sstream>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 // GPU-accelerated scatter pass for PCG point generation.
 // Dispatches a compute shader that evaluates noise density per grid cell
@@ -235,4 +235,4 @@ private:
 
 #endif // defined(__APPLE__)
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

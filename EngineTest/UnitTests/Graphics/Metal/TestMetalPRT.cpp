@@ -15,9 +15,9 @@
 #include <simd/simd.h>
 #endif
 
-using namespace primal::graphics::rhi;
-using namespace primal::graphics::utl;
-using namespace primal::math::sh;
+using namespace prism::graphics::rhi;
+using namespace prism::graphics::utl;
+using namespace prism::math::sh;
 using namespace Engine::Test;
 
 namespace
@@ -316,7 +316,7 @@ namespace
         attachment.texture = texHandle;
         attachment.loadOp = LoadAction::Clear;
         attachment.storeOp = StoreAction::Store;
-        attachment.clearValue = ClearValue{primal::math::v4{0, 0, 0, 1}};
+        attachment.clearValue = ClearValue{prism::math::v4{0, 0, 0, 1}};
         passDesc.colorAttachments.push_back(attachment);
         
         cmdBuffer->BeginRenderPass(passDesc);
@@ -480,8 +480,8 @@ namespace
         CreateSphere(0.5f, 16, 16, vertices, indices);
 
         // Convert for Baker
-        std::vector<primal::math::v3> bakerPos;
-        std::vector<primal::math::v3> bakerNorm;
+        std::vector<prism::math::v3> bakerPos;
+        std::vector<prism::math::v3> bakerNorm;
         for(const auto& v : vertices) {
             bakerPos.push_back(v.position);
             bakerNorm.push_back(v.normal);
@@ -495,7 +495,7 @@ namespace
         bakeDesc.index_count = (uint32_t)indices.size();
         bakeDesc.num_samples = 100; // Fast bake for test
 
-        primal::utl::vector<SH9> bakedCoeffs;
+        prism::utl::vector<SH9> bakedCoeffs;
         bool bakeResult = PRTBaker::BakeShadowedTransfer(bakeDesc, bakedCoeffs);
         TEST_ASSERT(bakeResult, "PRT Baking failed");
 
@@ -620,7 +620,7 @@ namespace
         attachment.texture = texHandle;
         attachment.loadOp = LoadAction::Clear;
         attachment.storeOp = StoreAction::Store;
-        attachment.clearValue = ClearValue{primal::math::v4{0, 0, 0, 1}};
+        attachment.clearValue = ClearValue{prism::math::v4{0, 0, 0, 1}};
         passDesc.colorAttachments.push_back(attachment);
         
         cmdBuffer->BeginRenderPass(passDesc);

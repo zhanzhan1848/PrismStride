@@ -6,7 +6,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace primal::ui
+namespace prism::ui
 {
     class UiImageStore
     {

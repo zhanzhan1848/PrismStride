@@ -1,7 +1,7 @@
 #pragma once
 
 #if defined(__APPLE__)
-namespace primal::tools
+namespace prism::tools
 {
     typedef enum MTLPixelFormat {
 		MTLPixelFormatInvalid = 0,

@@ -3,7 +3,7 @@
 #include "../../Common/CommonHeaders.h"
 #include "WFCTypes.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 class WFCTileRegistry;
 class TileAdjacencyTable;
@@ -35,4 +35,4 @@ WFCTile MakeDebrisSmallTile();
 WFCTile MakeBrokenCornerInTile();
 WFCTile MakeBrokenCornerOutTile();
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

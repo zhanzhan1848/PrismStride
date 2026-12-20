@@ -20,7 +20,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::test {
+namespace prism::pfx::test {
 
 using json::value;
 
@@ -468,6 +468,6 @@ inline void run_all_n1_tests() {
     std::cout << "All ParticleFX N1 tests passed." << std::endl;
 }
 
-} // namespace primal::pfx::test
+} // namespace prism::pfx::test
 
 #endif // !DISABLE_PARTICLE_FX

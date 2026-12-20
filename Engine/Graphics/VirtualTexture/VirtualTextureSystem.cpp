@@ -16,9 +16,9 @@
 #include <zlib.h>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::vt {
+namespace prism::graphics::vt {
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 
 // ============================================================================
 // Metal 版页表更新 kernel(嵌入源码;Vulkan 走 VTSys_UpdatePageTable.comp.spv)
@@ -1065,4 +1065,4 @@ u32 virtual_texture_system::vt_avg_color(u32 vt_id) const {
     return it == vts_.end() ? 0u : it->second.asset.header().avg_color;
 }
 
-} // namespace primal::graphics::vt
+} // namespace prism::graphics::vt

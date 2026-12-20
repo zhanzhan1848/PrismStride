@@ -13,7 +13,7 @@ int fluid_push();
 double fluid_time();
 const float* fluid_stats();
 float fluid_floor_clearance();
-const primal::fluid::LiquidSurfaceVertex* fluid_vertices();
+const prism::fluid::LiquidSurfaceVertex* fluid_vertices();
 unsigned fluid_vertex_count();
 unsigned fluid_index_count();
 unsigned fluid_nx();

@@ -28,7 +28,7 @@ void write_bytes(const std::filesystem::path& path, const void* bytes, size_t si
 }
 
 void test_pcache_contract(const std::filesystem::path& directory) {
-    using primal::pfx::interop::geometry_cache;
+    using prism::pfx::interop::geometry_cache;
     const auto path = directory / "timeline.pcache";
     const float frame3[] = { 1.f, 2.f, 3.f, 4.f, 5.f, 6.f };
     const float frame5[] = { 7.f, 8.f, 9.f, 10.f, 11.f, 12.f };
@@ -43,7 +43,7 @@ void test_pcache_contract(const std::filesystem::path& directory) {
     assert(loaded.frame_count() == 2 && loaded.point_count() == 2);
     uint32_t frame_id = 0;
     assert(loaded.frame_id_at(1, frame_id) && frame_id == 5);
-    primal::math::v3 points[2]{};
+    prism::math::v3 points[2]{};
     assert(loaded.sample_frame(5, points, 2, error));
     assert(points[0].x == 7.f && points[1].z == 12.f);
     assert(!loaded.sample_frame(4, points, 2, error));
@@ -66,7 +66,7 @@ void test_pcache_contract(const std::filesystem::path& directory) {
 }
 
 void test_pgrid_contract(const std::filesystem::path& directory) {
-    using primal::pfx::volume_grid;
+    using prism::pfx::volume_grid;
     volume_grid field;
     assert(field.init_scalar(3, 3, 3, { -1.f, 2.f, 0.f }, 0.5f, 4.f));
     field.set_scalar(1, 1, 1, 9.f);
@@ -78,7 +78,7 @@ void test_pgrid_contract(const std::filesystem::path& directory) {
     assert(loaded.init_scalar(2, 2, 2, { 0.f, 0.f, 0.f }, 1.f, 6.f));
     assert(loaded.read_pgrid(path.string().c_str(), error));
     assert(loaded.dim(0) == 3 && loaded.origin().x == -1.f && loaded.cell() == 0.5f);
-    primal::math::v3 value{};
+    prism::math::v3 value{};
     assert(loaded.voxel(1, 1, 1, value) && value.x == 9.f && value.y == 0.f);
     assert(loaded.voxel(2, 2, 2, value));
     assert(!loaded.voxel(3, 0, 0, value));

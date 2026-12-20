@@ -5,7 +5,7 @@
 #include "../../Utilities/Vector.h"
 #include "WFCTypes.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 // Per-conflict record kept by RestartPolicy so the observer can bias future
 // restarts away from historically-failing (cell, tile) pairs.
@@ -85,4 +85,4 @@ private:
     u32                         max_generations_;
 };
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

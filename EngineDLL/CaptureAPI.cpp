@@ -59,15 +59,15 @@ typedef uint32_t CGWindowImageOption;
 
 #endif
 
-using namespace primal;
+using namespace prism;
 
 #if defined(__APPLE__)
 namespace {
 
 // NS::Window (Metal-cpp bindings) does not wrap -[NSWindow windowNumber].
 // Use objc_msgSend directly. Stays in .cpp (no .mm needed).
-// Note: `id` and `NSInteger` must be qualified — `using namespace primal`
-// pulls in `primal::id`, making bare `id` ambiguous.
+// Note: `id` and `NSInteger` must be qualified — `using namespace prism`
+// pulls in `prism::id`, making bare `id` ambiguous.
 long ns_window_window_number(void* ns_window_handle) {
     SEL sel = sel_registerName("windowNumber");
     using ObjcMsgSend = long (*)(::id, SEL);

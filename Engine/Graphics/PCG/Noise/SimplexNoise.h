@@ -4,7 +4,7 @@
 #include <cmath>
 #include <algorithm>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 // Standard 2D Simplex noise implementation
 // Output range: approximately [-1, 1]
@@ -116,4 +116,4 @@ inline f32 FBM2D(f32 x, f32 y, u32 octaves = 6, f32 lacunarity = 2.0f,
     return value / max_amp;
 }
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

@@ -4,7 +4,7 @@
 
 #include "VulkanCommonHeaders.h"
 
-namespace primal::graphics::vulkan
+namespace prism::graphics::vulkan
 {
 // List of validation layers to use
 // VK_LAYER_KHRONOS_validation = All standard validation layers

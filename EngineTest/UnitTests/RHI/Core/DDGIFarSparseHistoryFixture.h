@@ -26,7 +26,7 @@ TestResult TestFarSparseHistoryGPU() {
         shSlots[i]=gpu.buffer(sh.size()*4,BufferType::Structured,GPUMemoryUsage::Dynamic,sh.data());
         depSlots[i]=gpu.buffer(depth.size()*4,BufferType::Structured,GPUMemoryUsage::Dynamic,depth.data());
     }
-    primal::graphics::lumen::FarUpdatePolicy policy;policy.Initialize(n,2);
+    prism::graphics::lumen::FarUpdatePolicy policy;policy.Initialize(n,2);
     std::vector<u8> prevSh(sh.size()*4),prevDep(depth.size()*4),prevConf(confidence.size()*4),prevSky(sky.size()*4);
     std::memcpy(prevDep.data(),depth.data(),prevDep.size());std::memcpy(prevConf.data(),confidence.data(),prevConf.size());
     u32 unchangedChecks=0;

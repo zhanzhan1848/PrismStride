@@ -2,7 +2,7 @@
 #include "D3D12Core.h"
 
 
-namespace primal::graphics::d3d12::upload
+namespace prism::graphics::d3d12::upload
 {
 	namespace
 	{

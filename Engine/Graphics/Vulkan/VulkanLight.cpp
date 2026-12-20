@@ -8,7 +8,7 @@
 #include "VulkanSurface.h"
 #include "Components/Transform.h"
 
-namespace primal::graphics::vulkan::light
+namespace prism::graphics::vulkan::light
 {
 	namespace 
 	{

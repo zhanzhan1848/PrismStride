@@ -13,7 +13,7 @@
 #include "Graphics/RHI/Platforms/Metal/MetalPipeline.h"
 #include "Graphics/RHI/Platforms/Metal/MetalSampler.h"
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 // Simple MSL Shader Source for testing
@@ -188,7 +188,7 @@ TestResult TestCreateComputePipeline() {
 
     ComputePipelineDesc computePipelineDesc;
     computePipelineDesc.computeShader = csHandle;
-    computePipelineDesc.threadGroupSize = primal::math::u32v3{1, 1, 1};
+    computePipelineDesc.threadGroupSize = prism::math::u32v3{1, 1, 1};
     
     PipelineHandle computePipeline = device.CreateComputePipeline(computePipelineDesc);
     TEST_ASSERT(computePipeline != handles::INVALID_PIPELINE, "Failed to create compute pipeline");

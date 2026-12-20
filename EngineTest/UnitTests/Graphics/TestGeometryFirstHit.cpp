@@ -7,8 +7,8 @@
 #include <chrono>
 #include <iostream>
 #include <bit>
-using namespace primal;
-using namespace primal::graphics;
+using namespace prism;
+using namespace prism::graphics;
 int main() {
     int tests=0,fail=0;
     auto check=[&](bool ok,const char* name){++tests;if(!ok){++fail;std::cerr<<"FAIL "<<name<<'\n';}};

@@ -15,7 +15,7 @@ Chain (profile selection recorded in runbook section 23-2):
     -> rewrite Engine/Graphics/RHI/Platforms/D3D12/D3D12MipGenShaders.h
        (checked-in static header consumed by D3D12Mipgen.cpp: byte arrays
        kMipGenVsBytes/kMipGenPsBytes + size constants in namespace
-       primal::graphics::rhi::d3d12)
+       prism::graphics::rhi::d3d12)
 
 The header records source SHA256 and both cso SHA256 values (manifest style
 aligned with scripts/build_d3d12_shaders.py: source SHA -> product SHA).
@@ -135,7 +135,7 @@ def build_header_text(src_sha, stage_info, dxc_ver, generated_utc):
         "// consumer: D3D12MipGen.cpp (kMipGen*Bytes + kMipGen*Size).",
         "#pragma once",
         "#include <cstddef>",
-        "namespace primal::graphics::rhi::d3d12 {",
+        "namespace prism::graphics::rhi::d3d12 {",
     ]
     for stage, profile, entry, arr, size_const in STAGES:
         info = stage_info[stage]
@@ -144,7 +144,7 @@ def build_header_text(src_sha, stage_info, dxc_ver, generated_utc):
                      f"({len(info['bytes'])} bytes, sha256 {info['sha']})")
         lines.append(format_array(info["bytes"], arr))
         lines.append(f"constexpr std::size_t {size_const} = {len(info['bytes'])};")
-    lines.append("} // namespace primal::graphics::rhi::d3d12")
+    lines.append("} // namespace prism::graphics::rhi::d3d12")
     return "\n".join(lines) + "\n"
 
 

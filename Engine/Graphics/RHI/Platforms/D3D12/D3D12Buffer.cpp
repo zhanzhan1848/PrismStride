@@ -13,7 +13,7 @@
 
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rhi::d3d12 {
+namespace prism::graphics::rhi::d3d12 {
 
 namespace {
 /// R16 埋点开关（默认关；PRIMAL_D3D12_API_TRACE=1 开）：buffer 资源创建
@@ -290,6 +290,6 @@ bool D3D12Buffer::updateDataImpl(const void* data, u64 size, u64 offset) {
     return dev.UploadBufferDataViaRing(resource_.Get(), data, size, offset);
 }
 
-} // namespace primal::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi::d3d12
 
 #endif // defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12

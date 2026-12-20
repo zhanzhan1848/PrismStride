@@ -12,7 +12,7 @@
 #define CLUSTER_LOG(msg) ((void)0)
 #endif
 
-namespace primal::cluster {
+namespace prism::cluster {
 
     namespace {
         // The low bits select storage. Keep the full ID in each slot so a

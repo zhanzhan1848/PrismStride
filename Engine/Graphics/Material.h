@@ -3,7 +3,7 @@
 #include "CommonHeaders.h"
 #include "Graphics/RHI/Core/RHITypes.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 enum class PipelineFlags : u8 {
     None = 0,
@@ -111,7 +111,7 @@ private:
             packed.flags = k.flags;
             
             u32 hashOut;
-            primal::utl::MurmurHash3_x86_32(&packed, sizeof(packed), 0x9e3779b9, &hashOut);
+            prism::utl::MurmurHash3_x86_32(&packed, sizeof(packed), 0x9e3779b9, &hashOut);
             return hashOut;
         }
     };
@@ -123,4 +123,4 @@ private:
     void InvalidatePipelinesLocked();
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

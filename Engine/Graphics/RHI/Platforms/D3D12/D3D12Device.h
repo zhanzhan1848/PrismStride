@@ -62,7 +62,7 @@
 #include "D3D12Texture.h"
 #include "D3D12Upload.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class D3D12Device final : public RHIDevice<D3D12Device> {
     friend class RHIDevice<D3D12Device>;
@@ -348,6 +348,6 @@ private:
     bool typedUavAdditionalFormats_ = false;    // M6：OPTIONS(v1).TypedUAVLoadAdditionalFormats
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12

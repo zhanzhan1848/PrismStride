@@ -5,7 +5,7 @@
 #include "Engine/Common/CoreLogStream.h"
 
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 TAAPass::TAAPass() {
     for (u32 i = 0; i < rhi::MAX_FRAMES_IN_FLIGHT; ++i) {
@@ -289,4 +289,4 @@ void TAAPass::Execute(rhi::RHICommandBuffer* cmdBuffer,
     // cmdBuffer->EndRenderPass();
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

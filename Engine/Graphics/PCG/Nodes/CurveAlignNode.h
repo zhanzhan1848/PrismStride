@@ -4,7 +4,7 @@
 #include "Geometry/Geometry.h"
 #include <cstring>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 // Aligns scattered points to geometry curve tangents by overwriting RotationY.
 // Used after field-based scatter to orient instances along the curve direction.
@@ -23,7 +23,7 @@ namespace primal::graphics::pcg {
 //   // outputs[1].AsPointSet()->GetAttr(i, PCGAttr::RotationY) is curve-aligned
 class CurveAlignNode : public PCGNode {
 public:
-    std::vector<primal::geometry::GeometryHandle> geometry_handles;
+    std::vector<prism::geometry::GeometryHandle> geometry_handles;
 
     CurveAlignNode() {
         inputs.resize(1);
@@ -46,7 +46,7 @@ public:
 
         // Pre-tessellate all curves for nearest-point lookup
         struct CurveData {
-            primal::geometry::GeometryHandle handle;
+            prism::geometry::GeometryHandle handle;
             const std::vector<math::v3>* tess;
             std::vector<f32> cumLength; // cumulative arc length at each tess point
         };
@@ -54,7 +54,7 @@ public:
         for (auto& h : geometry_handles) {
             CurveData cd;
             cd.handle = h;
-            cd.tess = &primal::geometry::tessellate(h, 0.05f);
+            cd.tess = &prism::geometry::tessellate(h, 0.05f);
             cd.cumLength.resize(cd.tess->size(), 0.0f);
             for (size_t j = 1; j < cd.tess->size(); ++j) {
                 math::v3 diff = (*cd.tess)[j] - (*cd.tess)[j - 1];
@@ -121,4 +121,4 @@ inline const PCGPinDescriptor CurveAlignNode::kPins[] = {
     {"points_out", 0, PCGDataType::PointSet, false},
 };
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

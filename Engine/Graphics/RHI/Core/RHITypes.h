@@ -14,7 +14,7 @@
 
 #include "../../../Platform/PlatformTypes.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // === 常量定义 ===
 
@@ -1149,4 +1149,4 @@ struct SecondaryCommandBufferDesc {
     u32 subpass{ 0 };
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

@@ -4,7 +4,7 @@
 #include "Graphics/Material/ShaderTechnique.h"
 #include <cstring>
 
-namespace primal::graphics::material_graph {
+namespace prism::graphics::material_graph {
 
 class MaterialOutputNode : public MaterialNode {
 public:
@@ -54,4 +54,4 @@ inline const MaterialPinDescriptor MaterialOutputNode::kPins[] = {
     {"Technique",   7, MaterialDataType::Float,     true},
 };
 
-} // namespace primal::graphics::material_graph
+} // namespace prism::graphics::material_graph

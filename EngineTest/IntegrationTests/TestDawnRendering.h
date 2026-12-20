@@ -37,12 +37,12 @@ private:
     void SetupRenderLoop();
     static void DisplayLinkCallback(CFRunLoopTimerRef timer, void* info);
 
-    primal::graphics::rhi::DawnDevice* device_{nullptr};
-    primal::graphics::rhi::RHISwapChain* swapchain_{nullptr};
-    primal::graphics::rhi::ShaderHandle vs_{primal::graphics::rhi::handles::INVALID_SHADER};
-    primal::graphics::rhi::ShaderHandle fs_{primal::graphics::rhi::handles::INVALID_SHADER};
-    primal::graphics::rhi::PipelineHandle pipeline_{primal::graphics::rhi::handles::INVALID_PIPELINE};
-    primal::platform::window window_;
+    prism::graphics::rhi::DawnDevice* device_{nullptr};
+    prism::graphics::rhi::RHISwapChain* swapchain_{nullptr};
+    prism::graphics::rhi::ShaderHandle vs_{prism::graphics::rhi::handles::INVALID_SHADER};
+    prism::graphics::rhi::ShaderHandle fs_{prism::graphics::rhi::handles::INVALID_SHADER};
+    prism::graphics::rhi::PipelineHandle pipeline_{prism::graphics::rhi::handles::INVALID_PIPELINE};
+    prism::platform::window window_;
     u32 frameIndex_{0};
     bool shuttingDown_{false};
     static constexpr u32 MAX_FRAMES = 300;

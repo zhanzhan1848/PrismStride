@@ -1,7 +1,7 @@
 #include "UiDrawList.h"
 #include "UiFontAtlas.h"
 
-namespace primal::ui
+namespace prism::ui
 {
     void UiDrawList::Clear()
     {

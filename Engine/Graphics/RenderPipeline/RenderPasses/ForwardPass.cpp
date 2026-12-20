@@ -7,7 +7,7 @@
 #include "Graphics/MaterialInstance.h"
 #include "Graphics/RHI/Core/RHICommand.h"
 
-namespace primal::graphics::ForwardPass {
+namespace prism::graphics::ForwardPass {
 
 struct ForwardPassData {
     ForwardPassOutput output;
@@ -91,4 +91,4 @@ const ForwardPassOutput& AddPass(
     ).output;
 }
 
-} // namespace primal::graphics::ForwardPass
+} // namespace prism::graphics::ForwardPass

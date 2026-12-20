@@ -75,13 +75,13 @@ std::vector<unsigned char> make_wav(unsigned format_tag, unsigned channels,
 
 int main()
 {
-    using primal::audio::WavInfo;
+    using prism::audio::WavInfo;
 
     // PCM16 立体声 44.1kHz 1 秒
     {
         const auto wav = make_wav(1, 2, 44100, 16, 44100);
         WavInfo info{};
-        check(primal::audio::parse_wav_header(wav.data(), wav.size(), info),
+        check(prism::audio::parse_wav_header(wav.data(), wav.size(), info),
               "PCM16 stereo 解析成功");
         check(info.format_tag == 1 && info.channels == 2 && info.sample_rate == 44100
               && info.bits_per_sample == 16 && info.block_align == 4,
@@ -94,7 +94,7 @@ int main()
     {
         const auto wav = make_wav(3, 1, 48000, 32, 24000);
         WavInfo info{};
-        check(primal::audio::parse_wav_header(wav.data(), wav.size(), info) &&
+        check(prism::audio::parse_wav_header(wav.data(), wav.size(), info) &&
               info.format_tag == 3 && info.channels == 1 &&
               info.sample_rate == 48000 && info.bits_per_sample == 32,
               "float32 mono 元信息");
@@ -103,7 +103,7 @@ int main()
     {
         const auto wav = make_wav(0xFFFE, 2, 48000, 24, 480);
         WavInfo info{};
-        check(primal::audio::parse_wav_header(wav.data(), wav.size(), info) &&
+        check(prism::audio::parse_wav_header(wav.data(), wav.size(), info) &&
               info.format_tag == 1 && info.bits_per_sample == 24,
               "extensible 解包为有效格式码");
     }
@@ -111,12 +111,12 @@ int main()
     {
         WavInfo info{};
         std::vector<unsigned char> junk(64, 0x7F);
-        check(!primal::audio::parse_wav_header(junk.data(), junk.size(), info),
+        check(!prism::audio::parse_wav_header(junk.data(), junk.size(), info),
               "非 RIFF 拒绝");
-        check(!primal::audio::parse_wav_header(nullptr, 0, info), "空输入拒绝");
+        check(!prism::audio::parse_wav_header(nullptr, 0, info), "空输入拒绝");
         auto riff_only = make_wav(1, 2, 44100, 16, 10);
         std::memcpy(riff_only.data() + 8, "JUNK", 4);  // 破坏 WAVE 四字母
-        check(!primal::audio::parse_wav_header(riff_only.data(), riff_only.size(), info),
+        check(!prism::audio::parse_wav_header(riff_only.data(), riff_only.size(), info),
               "非 WAVE 拒绝");
     }
     // 奇数 data size 的 RIFF 偶对齐（下一个 chunk 起点正确——用 fmt 在 data 后的
@@ -124,7 +124,7 @@ int main()
     {
         auto wav = make_wav(1, 1, 22050, 8, 3);   // data = 3 字节（奇数）
         WavInfo info{};
-        check(primal::audio::parse_wav_header(wav.data(), wav.size(), info) &&
+        check(prism::audio::parse_wav_header(wav.data(), wav.size(), info) &&
               info.frame_count == 3,
               "奇数 data 尺寸对齐遍历");
     }

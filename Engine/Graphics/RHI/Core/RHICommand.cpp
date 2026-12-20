@@ -14,7 +14,7 @@
 #include <unordered_map>
 #include <mutex>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // === 前向声明 ===
 bool IsValidStateTransition(ResourceState from, ResourceState to);
@@ -521,4 +521,4 @@ void UnregisterCommandBuffer(CommandBufferHandle handle) {
     CommandBufferManager::Instance().UnregisterCommandBuffer(handle);
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

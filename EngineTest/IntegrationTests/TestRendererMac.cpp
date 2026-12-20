@@ -24,7 +24,7 @@
 
 #endif
 
-using namespace primal;
+using namespace prism;
 
 /// Multithreading test worker spawn code  ////////////////////////////////////////////////////////////////////////////////////////////////////////////
 #define ENABLE_TEST_WORK 0
@@ -45,15 +45,15 @@ struct camera_surface
 	graphics::render_surface surface{};
 };
 
-primal::id::id_type item_id{ primal::id::invalid_id };
-primal::id::id_type model_id{ primal::id::invalid_id };
+prism::id::id_type item_id{ prism::id::invalid_id };
+prism::id::id_type model_id{ prism::id::invalid_id };
 
 camera_surface _surfaces[1]{};
 
-primal::id::id_type create_render_item(primal::id::id_type entity_id);
-void destory_render_item(primal::id::id_type item_id);
-void get_render_items(primal::id::id_type* items, [[maybe_unused]] u32 count);
-primal::id::id_type create_metarial(primal::id::id_type item_id);
+prism::id::id_type create_render_item(prism::id::id_type entity_id);
+void destory_render_item(prism::id::id_type item_id);
+void get_render_items(prism::id::id_type* items, [[maybe_unused]] u32 count);
+prism::id::id_type create_metarial(prism::id::id_type item_id);
 void generate_lights();
 void remove_lights();
 
@@ -189,13 +189,13 @@ bool test_initialize()
 	// if (!read_file("model.model", model, size)) return false;
 
 	// model_id = content::create_resource(model.get(), content::asset_type::mesh);
-	// if (!primal::id::is_valid(model_id)) return false;
+	// if (!prism::id::is_valid(model_id)) return false;
 
 	// model shader material
 	// auto material_id = create_metarial();
 
 	item_id = create_metarial(create_one_game_entity(math::v3{ 0.f, 0.f, 0.f }, math::v3{ 0.f, 0.f, 0.f }, nullptr).get_id());
-	assert(primal::id::is_valid(item_id));
+	assert(prism::id::is_valid(item_id));
 
 	// Lights
 	generate_lights();
@@ -241,7 +241,7 @@ void test_shutdown()
 	input::unbind(std::hash<std::string>()("move"));
 	destory_render_item(item_id);
 
-	if (primal::id::is_valid(model_id))
+	if (prism::id::is_valid(model_id))
 	{
 		content::destroy_resource(model_id, content::asset_type::mesh);
 	}

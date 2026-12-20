@@ -15,7 +15,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <vector>
-using namespace primal;using namespace primal::graphics;using namespace primal::graphics::rhi;
+using namespace prism;using namespace prism::graphics;using namespace prism::graphics::rhi;
 void require(bool ok,const char* message){if(!ok)throw std::runtime_error(message);}
 struct GPU {
     RHIDeviceBase* d=nullptr;VulkanDevice* vk=nullptr;

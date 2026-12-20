@@ -14,7 +14,7 @@
 #include <unistd.h>
 #endif
 
-namespace primal::pfx::cache_file {
+namespace prism::pfx::cache_file {
 
 inline std::string utf8(const std::filesystem::path& path) {
     const auto encoded = path.u8string();

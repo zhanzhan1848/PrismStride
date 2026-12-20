@@ -2,7 +2,7 @@
 #include "EngineAPI/Camera.h"
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 RenderView BuildRenderViewFromCameraId(camera_id id, const rhi::ViewportDesc& viewport) {
     RenderView view;
@@ -75,4 +75,4 @@ RenderView BuildRenderViewFromCameraId(camera_id id, const rhi::ViewportDesc& vi
     return view;
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

@@ -32,9 +32,9 @@
 #include "Engine/Graphics/Lumen/StaticProbe/StaticProbeVolume.h"
 
 // Forward-declare ProbeBakingScene instead of including StaticProbeBaker.h,
-// which transitively pulls in BVH.hpp and its primal::graphics::utl namespace
-// (conflicts with primal::utl used elsewhere in this file).
-namespace primal::graphics::lumen { struct ProbeBakingScene; }
+// which transitively pulls in BVH.hpp and its prism::graphics::utl namespace
+// (conflicts with prism::utl used elsewhere in this file).
+namespace prism::graphics::lumen { struct ProbeBakingScene; }
 #include "Engine/Platform/Platform.h"
 #include <unordered_map>
 
@@ -61,8 +61,8 @@ public:
     // Public accessors for WASM↔JS bridge (extern "C" exports at the bottom
     // of TestDawnForwardRenderer.cpp access these via g_engineTest). Native
     // builds don't use them.
-    primal::graphics::ForwardRenderer& GetForwardRenderer() { return forwardRenderer_; }
-    primal::graphics::lumen::LumenDDGIPass* GetDDGIPass() { return ddgiPass_.get(); }
+    prism::graphics::ForwardRenderer& GetForwardRenderer() { return forwardRenderer_; }
+    prism::graphics::lumen::LumenDDGIPass* GetDDGIPass() { return ddgiPass_.get(); }
     void SetSunDirection(float yaw, float pitch);
     void SetSunAutoRotate(bool enabled) { autoRotateSun_ = enabled; }
 
@@ -78,8 +78,8 @@ private:
     void CreatePrepassDepthTexture();
     void DestroyPrepassDepthTexture();
     void CreateShadowResources();
-    void RenderShadowPass(primal::graphics::rhi::RHICommandBuffer* cmd);
-    primal::math::m4x4 ComputeLightViewProjection() const;
+    void RenderShadowPass(prism::graphics::rhi::RHICommandBuffer* cmd);
+    prism::math::m4x4 ComputeLightViewProjection() const;
     void ComputeCSMViewProjections();
     void CreateIBLResources();
     void RunIBLCompute(ResourceHandle envCubeTex, u32 cubeSize);
@@ -88,91 +88,91 @@ private:
     // Meshlet pipeline (mode 7) — init, per-frame dispatch, shutdown.
     bool InitializeMeshletPipeline();
     void ShutdownMeshletPipeline();
-    void RenderMeshletFrame(primal::graphics::rhi::RHICommandBuffer* cmd);
+    void RenderMeshletFrame(prism::graphics::rhi::RHICommandBuffer* cmd);
     // Mode 10 = Mode 9 meshlet path + DDGI indirect. Implemented in Task 11.
-    void RenderMeshletDDGIFrame(primal::graphics::rhi::RHICommandBuffer* cmd);
+    void RenderMeshletDDGIFrame(prism::graphics::rhi::RHICommandBuffer* cmd);
     void InitializeDDGIForMode10();   // called once on first Mode 10 entry
     void ShutdownDDGIForMode10();     // releases DDGI resources
-    void BuildProbeBakingScene(primal::graphics::lumen::ProbeBakingScene& scene);
+    void BuildProbeBakingScene(prism::graphics::lumen::ProbeBakingScene& scene);
     // WASM only: bakes DDGI cache at startup so first Mode 10/11 entry is
     // instant. Native loads the existing on-disk cache lazily on entry.
     void PrebakeDDGICache();
 
-    primal::graphics::rhi::DawnDevice* device_{nullptr};
-    primal::graphics::rhi::RHISwapChain* swapchain_{nullptr};
-    primal::platform::window window_;
+    prism::graphics::rhi::DawnDevice* device_{nullptr};
+    prism::graphics::rhi::RHISwapChain* swapchain_{nullptr};
+    prism::platform::window window_;
     bool shuttingDown_{false};
 
-    primal::graphics::ForwardRenderer forwardRenderer_;
-    primal::graphics::RenderScene scene_;
-    primal::graphics::RenderView view_;
+    prism::graphics::ForwardRenderer forwardRenderer_;
+    prism::graphics::RenderScene scene_;
+    prism::graphics::RenderView view_;
 
     // Camera — outside Sponza, looking toward origin (same as macOS verified view)
 #ifdef __EMSCRIPTEN__
     // Start in the Sponza atrium looking along its long axis, so the web
     // demo opens on the scene instead of immediately facing a side wall.
-    primal::math::v3 cameraPos_{0.0f, 5.0f, 0.0f};
+    prism::math::v3 cameraPos_{0.0f, 5.0f, 0.0f};
     float cameraYaw_{1.57079633f};
 #else
-    primal::math::v3 cameraPos_{0.0f, 5.0f, -10.0f};
+    prism::math::v3 cameraPos_{0.0f, 5.0f, -10.0f};
     float cameraYaw_{3.14159265f};
 #endif
     float cameraPitch_{-0.291f};
     float cameraSpeed_{5.0f};
 
     // Sponza scene data
-    primal::utl::vector<primal::graphics::SceneDataMeshInfo> sceneMeshInfos_;
-    std::unordered_map<primal::id::id_type, std::shared_ptr<primal::graphics::MaterialInstance>> materials_;
+    prism::utl::vector<prism::graphics::SceneDataMeshInfo> sceneMeshInfos_;
+    std::unordered_map<prism::id::id_type, std::shared_ptr<prism::graphics::MaterialInstance>> materials_;
 
     // Shared resources
-    primal::graphics::rhi::PipelineLayoutHandle pipelineLayout_{primal::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT};
-    primal::graphics::rhi::DescriptorSetLayoutHandle materialSetLayout_{primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT};
-    primal::graphics::rhi::SamplerHandle materialSampler_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    primal::graphics::rhi::ResourceHandle depthTexture_{primal::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::PipelineLayoutHandle pipelineLayout_{prism::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT};
+    prism::graphics::rhi::DescriptorSetLayoutHandle materialSetLayout_{prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT};
+    prism::graphics::rhi::SamplerHandle materialSampler_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::ResourceHandle depthTexture_{prism::graphics::rhi::handles::INVALID_RESOURCE};
     // Non-jittered depth from ForwardRenderer::RenderDawnDepthPrepass — feeds HZB/SSR/SSAO
     // so downstream passes don't see the per-frame TAA jitter that the forward pass writes.
-    primal::graphics::rhi::ResourceHandle prepassDepthTexture_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    primal::graphics::rhi::ResourceHandle hdrTexture_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    primal::graphics::rhi::ResourceHandle velocityTexture_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    primal::graphics::rhi::TextureDesc hdrDesc_{};
+    prism::graphics::rhi::ResourceHandle prepassDepthTexture_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::ResourceHandle hdrTexture_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::ResourceHandle velocityTexture_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::TextureDesc hdrDesc_{};
 
     // G-Buffer textures for Deferred mode (Phase 3b)
     // RT0: WorldPos  RGBA16F, RT1: Normal+linearDepth RGBA16F,
     // RT2: Albedo+Metallic RGBA8_sRGB, RT3: ORM RGBA8, RT4: Velocity RG16F
     static constexpr u32 kGBufferRTCount = 5;
-    primal::graphics::rhi::ResourceHandle gbufferTextures_[kGBufferRTCount] = {
-        primal::graphics::rhi::handles::INVALID_RESOURCE,
-        primal::graphics::rhi::handles::INVALID_RESOURCE,
-        primal::graphics::rhi::handles::INVALID_RESOURCE,
-        primal::graphics::rhi::handles::INVALID_RESOURCE,
-        primal::graphics::rhi::handles::INVALID_RESOURCE
+    prism::graphics::rhi::ResourceHandle gbufferTextures_[kGBufferRTCount] = {
+        prism::graphics::rhi::handles::INVALID_RESOURCE,
+        prism::graphics::rhi::handles::INVALID_RESOURCE,
+        prism::graphics::rhi::handles::INVALID_RESOURCE,
+        prism::graphics::rhi::handles::INVALID_RESOURCE,
+        prism::graphics::rhi::handles::INVALID_RESOURCE
     };
 
     // Shadow map resources (depth-only pass)
-    primal::graphics::rhi::ResourceHandle shadowDepthTexture_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    primal::graphics::rhi::PipelineHandle shadowPipeline_{primal::graphics::rhi::handles::INVALID_PIPELINE};
-    primal::graphics::rhi::PipelineLayoutHandle shadowPipelineLayout_{primal::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT};
-    primal::graphics::rhi::DescriptorSetLayoutHandle shadowDSL_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    primal::graphics::rhi::SamplerHandle shadowSampler_{primal::graphics::rhi::handles::INVALID_SAMPLER};
-    primal::graphics::rhi::ResourceHandle shadowPerObjectBuf_{primal::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::ResourceHandle shadowDepthTexture_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::PipelineHandle shadowPipeline_{prism::graphics::rhi::handles::INVALID_PIPELINE};
+    prism::graphics::rhi::PipelineLayoutHandle shadowPipelineLayout_{prism::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT};
+    prism::graphics::rhi::DescriptorSetLayoutHandle shadowDSL_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::SamplerHandle shadowSampler_{prism::graphics::rhi::handles::INVALID_SAMPLER};
+    prism::graphics::rhi::ResourceHandle shadowPerObjectBuf_{prism::graphics::rhi::handles::INVALID_RESOURCE};
     void* shadowPerObjectMapped_{nullptr};
-    primal::graphics::rhi::DescriptorSetHandle shadowPerObjectSet_{primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET};
-    primal::math::m4x4 lightVP_{};
-    primal::math::m4x4 cascadeVPs_[4]{};
+    prism::graphics::rhi::DescriptorSetHandle shadowPerObjectSet_{prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET};
+    prism::math::m4x4 lightVP_{};
+    prism::math::m4x4 cascadeVPs_[4]{};
     float cascadeSplits_[5]{}; // 5 split distances for 4 cascades
     static constexpr u32 kCascadeCount = 4;
 
     // IBL resources
-    primal::graphics::rhi::ResourceHandle iblIrradianceTex_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    primal::graphics::rhi::ResourceHandle iblPrefilterTex_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    primal::graphics::rhi::ResourceHandle iblBRDFLUTTex_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    primal::graphics::rhi::SamplerHandle iblSampler_{primal::graphics::rhi::handles::INVALID_SAMPLER};
-    std::unique_ptr<primal::graphics::rendergraph::RenderGraph> renderGraph_;
+    prism::graphics::rhi::ResourceHandle iblIrradianceTex_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::ResourceHandle iblPrefilterTex_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::ResourceHandle iblBRDFLUTTex_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::SamplerHandle iblSampler_{prism::graphics::rhi::handles::INVALID_SAMPLER};
+    std::unique_ptr<prism::graphics::rendergraph::RenderGraph> renderGraph_;
     // Separate RenderGraph for DDGI passes — built per frame inside RenderMeshletFrame
     // between the meshlet GBuffer draw and the deferred lighting pass. Cannot share
     // renderGraph_ because that one executes at line 1103 AFTER deferred lighting.
-    std::unique_ptr<primal::graphics::rendergraph::RenderGraph> ddgiGraph_;
-    primal::graphics::rhi::CommandBufferHandle cmdBuffer_{primal::graphics::rhi::handles::INVALID_COMMAND_BUFFER};
+    std::unique_ptr<prism::graphics::rendergraph::RenderGraph> ddgiGraph_;
+    prism::graphics::rhi::CommandBufferHandle cmdBuffer_{prism::graphics::rhi::handles::INVALID_COMMAND_BUFFER};
 
     // Render mode switching (Tab key)
     enum class DawnRenderMode : u8 { NoEffects = 0, ShadowOnly = 1, ShadowAndIBL = 2, Full = 3, FullPlusSSR = 4, Deferred = 5, LumenDDGI = 6, MeshletNoIBL = 7, Meshlet = 8, MeshletSSGISSR = 9, MeshletSSGISSRDDGI = 10, MeshletDynamicDDGI = 11, Count };
@@ -188,9 +188,9 @@ private:
     // tracking a moving sun vs static cache (Mode 10) frozen at bake time.
     bool autoRotateSun_{false};
     bool prevLState_{false};
-    primal::math::v3 currentSunDir_{0.5f, -0.7f, 0.3f};  // matches initial scene light + static cache bake direction
+    prism::math::v3 currentSunDir_{0.5f, -0.7f, 0.3f};  // matches initial scene light + static cache bake direction
     bool initialModeBroadcast_{false};  // EM_ASM setRenderMode emitted once after first frame
-    primal::graphics::RenderLight sunLight_{};  // mirrors scene_.lights[0] so we can UpdateLight per-frame
+    prism::graphics::RenderLight sunLight_{};  // mirrors scene_.lights[0] so we can UpdateLight per-frame
     u32 meshletDebugMode_{0};   // 0=off, 1=meshlet_id, 2=triangle_id, 3=mesh_id
     // Mode 9 sub-mode: which screen-space effect(s) to apply.
     // V key cycles Off → SSGIOnly → SSROnly → Both → Off ...
@@ -203,35 +203,35 @@ private:
     // (GPUDrivenDrawPipeline::Get() / GPUCullingPipeline::Get()) are accessed
     // via ::Get() and have their lifetime managed by the singleton itself —
     // we only call Initialize/Shutdown on them.
-    primal::graphics::nanite::GPUMaterialRegistry* meshletMaterialRegistry_{nullptr};
-    primal::graphics::nanite::HZBSystem* meshletHZBSystem_{nullptr};
-    primal::graphics::RenderSceneSnapshot meshletSceneSnapshot_;
+    prism::graphics::nanite::GPUMaterialRegistry* meshletMaterialRegistry_{nullptr};
+    prism::graphics::nanite::HZBSystem* meshletHZBSystem_{nullptr};
+    prism::graphics::RenderSceneSnapshot meshletSceneSnapshot_;
     bool meshletInitialized_{false};
 
     // ---- Mode 10: DDGI (Phase A) ----
     // RenderPipeline passes owned by the test harness. LumenDDGIPass is
     // backend-agnostic C++; StaticProbeVolume holds the CPU bake.
-    std::unique_ptr<primal::graphics::lumen::LumenDDGIPass> ddgiPass_;
-    std::unique_ptr<primal::graphics::lumen::StaticProbeVolume> staticProbeVolume_;
+    std::unique_ptr<prism::graphics::lumen::LumenDDGIPass> ddgiPass_;
+    std::unique_ptr<prism::graphics::lumen::StaticProbeVolume> staticProbeVolume_;
 
     // Half-res RGBA16F indirect-lighting texture, written by DDGIGIGather.wgsl
     // and read by DeferredLighting_Meshlet.wgsl at binding 13.
-    primal::graphics::rhi::ResourceHandle giIndirectTexture_{primal::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::ResourceHandle giIndirectTexture_{prism::graphics::rhi::handles::INVALID_RESOURCE};
 
     // Previous frame's lit HDR color, fed back into DDGI trace as radiance cache.
-    primal::graphics::rhi::ResourceHandle prevHdrTexture_{primal::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::ResourceHandle prevHdrTexture_{prism::graphics::rhi::handles::INVALID_RESOURCE};
 
     // Inline GIGather compute pipeline (mirrors TestNaniteStreamingPipeline pattern).
-    primal::graphics::rhi::PipelineHandle giGatherPipeline_{primal::graphics::rhi::handles::INVALID_PIPELINE};
-    primal::graphics::rhi::PipelineLayoutHandle giGatherPipelineLayout_{primal::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT};
-    primal::graphics::rhi::DescriptorSetLayoutHandle giGatherDsl_{primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT};
-    primal::graphics::rhi::DescriptorSetHandle giGatherDescriptorSet_{primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET};
+    prism::graphics::rhi::PipelineHandle giGatherPipeline_{prism::graphics::rhi::handles::INVALID_PIPELINE};
+    prism::graphics::rhi::PipelineLayoutHandle giGatherPipelineLayout_{prism::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT};
+    prism::graphics::rhi::DescriptorSetLayoutHandle giGatherDsl_{prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT};
+    prism::graphics::rhi::DescriptorSetHandle giGatherDescriptorSet_{prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET};
 
     // 3-frame rotating constant buffer for GatherCB (camera + dims).
-    primal::graphics::rhi::ResourceHandle giGatherCbBuffers_[3] = {
-        primal::graphics::rhi::handles::INVALID_RESOURCE,
-        primal::graphics::rhi::handles::INVALID_RESOURCE,
-        primal::graphics::rhi::handles::INVALID_RESOURCE
+    prism::graphics::rhi::ResourceHandle giGatherCbBuffers_[3] = {
+        prism::graphics::rhi::handles::INVALID_RESOURCE,
+        prism::graphics::rhi::handles::INVALID_RESOURCE,
+        prism::graphics::rhi::handles::INVALID_RESOURCE
     };
 
     bool ddgiEnabled_{false};

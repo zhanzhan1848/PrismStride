@@ -8,7 +8,7 @@
 #include <cmath>
 #include <numbers>
 
-using primal::tests::dawn_sponza::DawnPlayRobot;
+using prism::tests::dawn_sponza::DawnPlayRobot;
 
 static void CheckPose(const DawnPlayRobot& robot, float floor, bool grounded, unsigned power) {
     float sole = 10.f;

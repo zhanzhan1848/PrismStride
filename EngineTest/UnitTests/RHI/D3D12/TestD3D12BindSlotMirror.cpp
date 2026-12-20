@@ -16,7 +16,7 @@
 
 #include <cstdint>
 
-using namespace primal::graphics::rhi::d3d12;
+using namespace prism::graphics::rhi::d3d12;
 using namespace Engine::Test;
 
 namespace {

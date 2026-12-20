@@ -17,7 +17,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::interop {
+namespace prism::pfx::interop {
 
 class physics_bindings {
 public:
@@ -44,6 +44,6 @@ private:
 // EngineDLL PipelineTick 尾部的便捷入口（安全：无绑定时零开销）。
 void physics_bindings_tick();
 
-} // namespace primal::pfx::interop
+} // namespace prism::pfx::interop
 
 #endif // !DISABLE_PARTICLE_FX

@@ -4,7 +4,7 @@
 #include <cstdio>
 #include <algorithm>
 
-namespace primal::utl
+namespace prism::utl
 {
 
 #if USE_STL_VECTOR

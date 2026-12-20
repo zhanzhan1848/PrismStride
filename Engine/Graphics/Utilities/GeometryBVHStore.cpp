@@ -12,7 +12,7 @@
 #include <cmath>
 #include <cstring>
 
-namespace primal::graphics::ray_geometry {
+namespace prism::graphics::ray_geometry {
 using rhi::card_surface_identity::Hash;
 struct Header {
     char magic[8]{'P','B','V','H','0','0','0','1'};

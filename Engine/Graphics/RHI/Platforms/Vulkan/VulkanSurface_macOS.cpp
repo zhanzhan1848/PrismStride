@@ -13,7 +13,7 @@
 #include <objc/runtime.h>
 #include <cstdio>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 namespace {
 
@@ -110,6 +110,6 @@ bool CreateVulkanSurface(VkInstance instance, void* window, VkSurfaceKHR* outSur
     return true;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_VULKAN && __APPLE__

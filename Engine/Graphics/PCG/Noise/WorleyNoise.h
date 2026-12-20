@@ -4,7 +4,7 @@
 #include <cmath>
 #include <algorithm>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 // 2D Worley (cellular) noise — returns distance to the closest feature point (F1).
 // Output range: [0, ~1.1] (unnormalized, distance in grid space)
@@ -143,4 +143,4 @@ inline f32 RidgedFBM2D(f32 x, f32 y, u32 octaves = 6, f32 lacunarity = 2.0f,
     return std::clamp(value * 0.5f, 0.0f, 1.0f);
 }
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

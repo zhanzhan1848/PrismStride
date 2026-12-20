@@ -14,7 +14,7 @@
 #include <vector>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 // ============================================================================
 // LumenWRCPass — [WRC] World Space Radiance Cache 实现。
@@ -1467,4 +1467,4 @@ cmd->BindComputePipeline(prefilter_pipeline_);
         });
 }
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

@@ -1,7 +1,7 @@
 #pragma once
 #include "MetalCommonHeaders.h"
 
-namespace primal::graphics::metal
+namespace prism::graphics::metal
 {
 
     class metal_surface

@@ -17,114 +17,114 @@
 #include "Graphics/RHI/Utils/IBLPrecomputer.h"
 #include "Graphics/MaterialInstance.h"
 
-class MultiViewTestCase : public primal::test::RenderTestCase {
+class MultiViewTestCase : public prism::test::RenderTestCase {
 public:
     bool Initialize() override;
     void Run() override;
     void Shutdown() override;
 
 protected:
-    primal::graphics::rhi::RHIDeviceBase* device = nullptr;
-    std::unique_ptr<primal::graphics::rhi::RHIDeviceBase> device_ownership;
-    primal::platform::window window;
-    primal::graphics::RenderSystem renderSystem;
-    std::unique_ptr<primal::graphics::rendergraph::RenderGraph> renderGraph;
+    prism::graphics::rhi::RHIDeviceBase* device = nullptr;
+    std::unique_ptr<prism::graphics::rhi::RHIDeviceBase> device_ownership;
+    prism::platform::window window;
+    prism::graphics::RenderSystem renderSystem;
+    std::unique_ptr<prism::graphics::rendergraph::RenderGraph> renderGraph;
     
     // Scene Assets
-    primal::graphics::RenderScene scene;
-    primal::graphics::RenderView view;
-    primal::graphics::RenderMesh* cubeMesh = nullptr;
+    prism::graphics::RenderScene scene;
+    prism::graphics::RenderView view;
+    prism::graphics::RenderMesh* cubeMesh = nullptr;
     
     // Pipeline Resources
-    primal::graphics::rhi::PipelineLayoutHandle pipelineLayout = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::PipelineHandle pipeline = primal::graphics::rhi::handles::INVALID_PIPELINE;
-    primal::graphics::rhi::ShaderHandle vertexShader = primal::graphics::rhi::handles::INVALID_SHADER;
-    primal::graphics::rhi::ShaderHandle pixelShader = primal::graphics::rhi::handles::INVALID_SHADER;
-    primal::graphics::rhi::DescriptorSetLayoutHandle dsLayout = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
-    primal::graphics::rhi::DescriptorSetHandle descriptorSet = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
+    prism::graphics::rhi::PipelineLayoutHandle pipelineLayout = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::PipelineHandle pipeline = prism::graphics::rhi::handles::INVALID_PIPELINE;
+    prism::graphics::rhi::ShaderHandle vertexShader = prism::graphics::rhi::handles::INVALID_SHADER;
+    prism::graphics::rhi::ShaderHandle pixelShader = prism::graphics::rhi::handles::INVALID_SHADER;
+    prism::graphics::rhi::DescriptorSetLayoutHandle dsLayout = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
+    prism::graphics::rhi::DescriptorSetHandle descriptorSet = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
     
     // Mesh Resources
-    primal::graphics::rhi::ResourceHandle vertexBuffer = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle indexBuffer = primal::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle vertexBuffer = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle indexBuffer = prism::graphics::rhi::handles::INVALID_RESOURCE;
     uint32_t indexCount = 0;
     
     // Uniform Buffers
-    primal::graphics::rhi::ResourceHandle viewUniformBuffer = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle instanceUniformBuffer = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle multiViewDepthTexture = primal::graphics::rhi::handles::INVALID_RESOURCE; // Depth for CubeMap
+    prism::graphics::rhi::ResourceHandle viewUniformBuffer = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle instanceUniformBuffer = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle multiViewDepthTexture = prism::graphics::rhi::handles::INVALID_RESOURCE; // Depth for CubeMap
 
     // Main View Resources
-    primal::graphics::rhi::ResourceHandle mainViewUniformBuffer = primal::graphics::rhi::handles::INVALID_RESOURCE; // Main Camera
-    primal::graphics::rhi::ResourceHandle mainColorTexture = primal::graphics::rhi::handles::INVALID_RESOURCE; // Main Scene Color
-    primal::graphics::rhi::ResourceHandle mainDepthTexture = primal::graphics::rhi::handles::INVALID_RESOURCE; // Depth for Main Window
-    primal::graphics::rhi::DescriptorSetHandle mainDescriptorSet = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET; // Set for Main View
+    prism::graphics::rhi::ResourceHandle mainViewUniformBuffer = prism::graphics::rhi::handles::INVALID_RESOURCE; // Main Camera
+    prism::graphics::rhi::ResourceHandle mainColorTexture = prism::graphics::rhi::handles::INVALID_RESOURCE; // Main Scene Color
+    prism::graphics::rhi::ResourceHandle mainDepthTexture = prism::graphics::rhi::handles::INVALID_RESOURCE; // Depth for Main Window
+    prism::graphics::rhi::DescriptorSetHandle mainDescriptorSet = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET; // Set for Main View
     
     // Reflection Resources
-    primal::graphics::rhi::ResourceHandle reflectionTexture = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle reflectionDepthTexture = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle reflectionUniformBuffer = primal::graphics::rhi::handles::INVALID_RESOURCE; // Reflection Camera
-    primal::graphics::rhi::ResourceHandle reflectionPlaneBuffer = primal::graphics::rhi::handles::INVALID_RESOURCE; // Plane Eq
-    primal::graphics::rhi::ResourceHandle mirrorUniformBuffer = primal::graphics::rhi::handles::INVALID_RESOURCE; // Mirror Instance Data (Dynamic)
-    primal::graphics::rhi::DescriptorSetHandle reflectionDescriptorSet = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
-    primal::graphics::rhi::DescriptorSetHandle mirrorDescriptorSet = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
+    prism::graphics::rhi::ResourceHandle reflectionTexture = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle reflectionDepthTexture = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle reflectionUniformBuffer = prism::graphics::rhi::handles::INVALID_RESOURCE; // Reflection Camera
+    prism::graphics::rhi::ResourceHandle reflectionPlaneBuffer = prism::graphics::rhi::handles::INVALID_RESOURCE; // Plane Eq
+    prism::graphics::rhi::ResourceHandle mirrorUniformBuffer = prism::graphics::rhi::handles::INVALID_RESOURCE; // Mirror Instance Data (Dynamic)
+    prism::graphics::rhi::DescriptorSetHandle reflectionDescriptorSet = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
+    prism::graphics::rhi::DescriptorSetHandle mirrorDescriptorSet = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
     
     // Second Reflection Plane Resources
-    primal::graphics::rhi::ResourceHandle reflectionTexture2 = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle reflectionDepthTexture2 = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle reflectionUniformBuffer2 = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle reflectionPlaneBuffer2 = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::DescriptorSetHandle reflectionDescriptorSet2 = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
+    prism::graphics::rhi::ResourceHandle reflectionTexture2 = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle reflectionDepthTexture2 = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle reflectionUniformBuffer2 = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle reflectionPlaneBuffer2 = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::DescriptorSetHandle reflectionDescriptorSet2 = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
     
     // Third Reflection Plane Resources (Top Face)
-    primal::graphics::rhi::ResourceHandle reflectionTexture3 = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle reflectionDepthTexture3 = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle reflectionUniformBuffer3 = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle reflectionPlaneBuffer3 = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::DescriptorSetHandle reflectionDescriptorSet3 = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
+    prism::graphics::rhi::ResourceHandle reflectionTexture3 = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle reflectionDepthTexture3 = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle reflectionUniformBuffer3 = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle reflectionPlaneBuffer3 = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::DescriptorSetHandle reflectionDescriptorSet3 = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
     
-    primal::graphics::rhi::PipelineHandle reflectionPipeline = primal::graphics::rhi::handles::INVALID_PIPELINE;
-    primal::graphics::rhi::PipelineLayoutHandle reflectionPipelineLayout = primal::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT;
-    primal::graphics::rhi::PipelineHandle mirrorPipeline = primal::graphics::rhi::handles::INVALID_PIPELINE;
-    primal::graphics::rhi::PipelineLayoutHandle mirrorPipelineLayout = primal::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT;
+    prism::graphics::rhi::PipelineHandle reflectionPipeline = prism::graphics::rhi::handles::INVALID_PIPELINE;
+    prism::graphics::rhi::PipelineLayoutHandle reflectionPipelineLayout = prism::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT;
+    prism::graphics::rhi::PipelineHandle mirrorPipeline = prism::graphics::rhi::handles::INVALID_PIPELINE;
+    prism::graphics::rhi::PipelineLayoutHandle mirrorPipelineLayout = prism::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT;
     
-    primal::graphics::rhi::ShaderHandle reflectionVertexShader = primal::graphics::rhi::handles::INVALID_SHADER;
-    primal::graphics::rhi::ShaderHandle mirrorVertexShader = primal::graphics::rhi::handles::INVALID_SHADER;
-    primal::graphics::rhi::ShaderHandle mirrorPixelShader = primal::graphics::rhi::handles::INVALID_SHADER;
+    prism::graphics::rhi::ShaderHandle reflectionVertexShader = prism::graphics::rhi::handles::INVALID_SHADER;
+    prism::graphics::rhi::ShaderHandle mirrorVertexShader = prism::graphics::rhi::handles::INVALID_SHADER;
+    prism::graphics::rhi::ShaderHandle mirrorPixelShader = prism::graphics::rhi::handles::INVALID_SHADER;
 
 
     // Skybox Resources
-    primal::graphics::rhi::ResourceHandle skyboxTexture = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::PipelineHandle skyboxPipeline = primal::graphics::rhi::handles::INVALID_PIPELINE;
-    primal::graphics::rhi::PipelineLayoutHandle skyboxPipelineLayout = primal::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT;
-    primal::graphics::rhi::DescriptorSetLayoutHandle skyboxDSLayout = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
-    primal::graphics::rhi::DescriptorSetHandle skyboxDescriptorSet = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
-    primal::graphics::rhi::DescriptorSetHandle skyboxReflDescriptorSet1 = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
-    primal::graphics::rhi::DescriptorSetHandle skyboxReflDescriptorSet2 = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
-    primal::graphics::rhi::DescriptorSetHandle skyboxReflDescriptorSet3 = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
+    prism::graphics::rhi::ResourceHandle skyboxTexture = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::PipelineHandle skyboxPipeline = prism::graphics::rhi::handles::INVALID_PIPELINE;
+    prism::graphics::rhi::PipelineLayoutHandle skyboxPipelineLayout = prism::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT;
+    prism::graphics::rhi::DescriptorSetLayoutHandle skyboxDSLayout = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
+    prism::graphics::rhi::DescriptorSetHandle skyboxDescriptorSet = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
+    prism::graphics::rhi::DescriptorSetHandle skyboxReflDescriptorSet1 = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
+    prism::graphics::rhi::DescriptorSetHandle skyboxReflDescriptorSet2 = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
+    prism::graphics::rhi::DescriptorSetHandle skyboxReflDescriptorSet3 = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
 
     // ShortBox Descriptor Sets
-    primal::graphics::rhi::DescriptorSetHandle shortBoxMainDescriptorSet = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
-    primal::graphics::rhi::DescriptorSetHandle shortBoxReflDescriptorSet = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
-    primal::graphics::rhi::DescriptorSetHandle shortBoxReflDescriptorSet2 = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
-    primal::graphics::rhi::DescriptorSetHandle shortBoxReflDescriptorSet3 = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
-    primal::graphics::rhi::ResourceHandle skyboxUniformBuffer = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ShaderHandle skyboxVertexShader = primal::graphics::rhi::handles::INVALID_SHADER;
-    primal::graphics::rhi::ShaderHandle skyboxPixelShader = primal::graphics::rhi::handles::INVALID_SHADER;
+    prism::graphics::rhi::DescriptorSetHandle shortBoxMainDescriptorSet = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
+    prism::graphics::rhi::DescriptorSetHandle shortBoxReflDescriptorSet = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
+    prism::graphics::rhi::DescriptorSetHandle shortBoxReflDescriptorSet2 = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
+    prism::graphics::rhi::DescriptorSetHandle shortBoxReflDescriptorSet3 = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
+    prism::graphics::rhi::ResourceHandle skyboxUniformBuffer = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ShaderHandle skyboxVertexShader = prism::graphics::rhi::handles::INVALID_SHADER;
+    prism::graphics::rhi::ShaderHandle skyboxPixelShader = prism::graphics::rhi::handles::INVALID_SHADER;
 
     // ShortBox Resources
-    primal::graphics::rhi::ResourceHandle shortBoxUniformBuffer = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::DescriptorSetHandle shortBoxDescriptorSet = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
+    prism::graphics::rhi::ResourceHandle shortBoxUniformBuffer = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::DescriptorSetHandle shortBoxDescriptorSet = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
     
     // TAA Resources
-    primal::graphics::TAAPass taaPass;
-    primal::graphics::rhi::ResourceHandle taaHistoryTexture = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle taaResultTexture = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle mainVelocityTexture = primal::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::TAAPass taaPass;
+    prism::graphics::rhi::ResourceHandle taaHistoryTexture = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle taaResultTexture = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle mainVelocityTexture = prism::graphics::rhi::handles::INVALID_RESOURCE;
     
     // TAA State
     uint64_t frameCount = 0;
-    primal::math::m4x4 previousViewProjection;
-    std::vector<primal::graphics::rhi::math::v2> jitterSamples;
+    prism::math::m4x4 previousViewProjection;
+    std::vector<prism::graphics::rhi::math::v2> jitterSamples;
 
     // Draw Ranges
     struct DrawRange {
@@ -134,75 +134,75 @@ protected:
     std::map<std::string, DrawRange> drawRanges;
 
     // Simple Pipeline Resources (Direct Render)
-    primal::graphics::rhi::PipelineHandle simplePipeline = primal::graphics::rhi::handles::INVALID_PIPELINE;
-    primal::graphics::rhi::PipelineHandle mainPipeline = primal::graphics::rhi::handles::INVALID_PIPELINE; // New Pipeline for BackBuffer
-    primal::graphics::rhi::ShaderHandle simpleVertexShader = primal::graphics::rhi::handles::INVALID_SHADER;
-    primal::graphics::rhi::ShaderHandle simplePixelShader = primal::graphics::rhi::handles::INVALID_SHADER;
+    prism::graphics::rhi::PipelineHandle simplePipeline = prism::graphics::rhi::handles::INVALID_PIPELINE;
+    prism::graphics::rhi::PipelineHandle mainPipeline = prism::graphics::rhi::handles::INVALID_PIPELINE; // New Pipeline for BackBuffer
+    prism::graphics::rhi::ShaderHandle simpleVertexShader = prism::graphics::rhi::handles::INVALID_SHADER;
+    prism::graphics::rhi::ShaderHandle simplePixelShader = prism::graphics::rhi::handles::INVALID_SHADER;
 
     // Blit / Debug Pass Resources
-    primal::graphics::rhi::PipelineHandle blitPipeline = primal::graphics::rhi::handles::INVALID_PIPELINE;
-    primal::graphics::rhi::PipelineLayoutHandle blitPipelineLayout = primal::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT;
-    primal::graphics::rhi::ShaderHandle blitVertexShader = primal::graphics::rhi::handles::INVALID_SHADER;
-    primal::graphics::rhi::ShaderHandle blitPixelShader = primal::graphics::rhi::handles::INVALID_SHADER;
-    primal::graphics::rhi::DescriptorSetLayoutHandle blitDSLayout = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
-    std::vector<primal::graphics::rhi::DescriptorSetHandle> blitDescriptorSets;
-    primal::graphics::rhi::ResourceHandle blitUniformBuffer = primal::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::PipelineHandle blitPipeline = prism::graphics::rhi::handles::INVALID_PIPELINE;
+    prism::graphics::rhi::PipelineLayoutHandle blitPipelineLayout = prism::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT;
+    prism::graphics::rhi::ShaderHandle blitVertexShader = prism::graphics::rhi::handles::INVALID_SHADER;
+    prism::graphics::rhi::ShaderHandle blitPixelShader = prism::graphics::rhi::handles::INVALID_SHADER;
+    prism::graphics::rhi::DescriptorSetLayoutHandle blitDSLayout = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
+    std::vector<prism::graphics::rhi::DescriptorSetHandle> blitDescriptorSets;
+    prism::graphics::rhi::ResourceHandle blitUniformBuffer = prism::graphics::rhi::handles::INVALID_RESOURCE;
 
     // SH Coefficients
-    primal::math::v4 computedSH[9];
+    prism::math::v4 computedSH[9];
     void ProjectCubemapToSH(unsigned char* pixels[6], int width, int height);
 
     // Debug Overlay Pipeline Resources
-    primal::graphics::rhi::PipelineHandle debugPipeline = primal::graphics::rhi::handles::INVALID_PIPELINE;
-    primal::graphics::rhi::ShaderHandle debugVertexShader = primal::graphics::rhi::handles::INVALID_SHADER;
-    primal::graphics::rhi::ShaderHandle debugPixelShader = primal::graphics::rhi::handles::INVALID_SHADER;
+    prism::graphics::rhi::PipelineHandle debugPipeline = prism::graphics::rhi::handles::INVALID_PIPELINE;
+    prism::graphics::rhi::ShaderHandle debugVertexShader = prism::graphics::rhi::handles::INVALID_SHADER;
+    prism::graphics::rhi::ShaderHandle debugPixelShader = prism::graphics::rhi::handles::INVALID_SHADER;
 
     // Debug Overlay State
     bool showDebugOverlay = true;
 
     // SSR Resources
-    primal::graphics::SSRPass ssrPass;
-    primal::graphics::RenderScene::RenderReflectionPlane reflectionPlane;
-    primal::graphics::rhi::ResourceHandle sceneColorTexture = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle ssrOutputTexture = primal::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::SSRPass ssrPass;
+    prism::graphics::RenderScene::RenderReflectionPlane reflectionPlane;
+    prism::graphics::rhi::ResourceHandle sceneColorTexture = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle ssrOutputTexture = prism::graphics::rhi::handles::INVALID_RESOURCE;
 
-    primal::graphics::rhi::PipelineHandle ssrCompositePipeline = primal::graphics::rhi::handles::INVALID_PIPELINE;
-    primal::graphics::rhi::DescriptorSetHandle mainCompositeDescriptorSet = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
-    primal::graphics::rhi::DescriptorSetHandle ssrCompositeDescriptorSet = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
+    prism::graphics::rhi::PipelineHandle ssrCompositePipeline = prism::graphics::rhi::handles::INVALID_PIPELINE;
+    prism::graphics::rhi::DescriptorSetHandle mainCompositeDescriptorSet = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
+    prism::graphics::rhi::DescriptorSetHandle ssrCompositeDescriptorSet = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET;
 
     // Command Buffer
-    std::vector<primal::graphics::rhi::CommandBufferHandle> commandBuffers;
+    std::vector<prism::graphics::rhi::CommandBufferHandle> commandBuffers;
 
     // IBL Resources
-    std::unique_ptr<primal::graphics::rhi::IBLPrecomputer> iblPrecomputer;
-    primal::graphics::rhi::ResourceHandle envMap = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle irradianceMap = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle prefilteredMap = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle brdfLUT = primal::graphics::rhi::handles::INVALID_RESOURCE;
+    std::unique_ptr<prism::graphics::rhi::IBLPrecomputer> iblPrecomputer;
+    prism::graphics::rhi::ResourceHandle envMap = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle irradianceMap = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle prefilteredMap = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle brdfLUT = prism::graphics::rhi::handles::INVALID_RESOURCE;
     
     // PBR Material
-    std::unique_ptr<primal::graphics::Material> pbrMaterial;
-    std::unique_ptr<primal::graphics::MaterialInstance> pbrMaterialInstance;
+    std::unique_ptr<prism::graphics::Material> pbrMaterial;
+    std::unique_ptr<prism::graphics::MaterialInstance> pbrMaterialInstance;
     
     // PBR Resources (Buffers)
-    primal::graphics::rhi::PipelineHandle pbrPipeline = primal::graphics::rhi::handles::INVALID_PIPELINE;
-    primal::graphics::rhi::PipelineLayoutHandle pbrPipelineLayout = primal::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT;
-    primal::graphics::rhi::DescriptorSetLayoutHandle pbrDSLayout = primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
-    primal::graphics::rhi::ResourceHandle pbrSpherePerObjectBuffer = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle pbrLightBuffer = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::SamplerHandle pbrDefaultSampler = primal::graphics::rhi::handles::INVALID_SAMPLER;
-    primal::graphics::rhi::SamplerHandle pbrBRDFSampler = primal::graphics::rhi::handles::INVALID_SAMPLER;
+    prism::graphics::rhi::PipelineHandle pbrPipeline = prism::graphics::rhi::handles::INVALID_PIPELINE;
+    prism::graphics::rhi::PipelineLayoutHandle pbrPipelineLayout = prism::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT;
+    prism::graphics::rhi::DescriptorSetLayoutHandle pbrDSLayout = prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
+    prism::graphics::rhi::ResourceHandle pbrSpherePerObjectBuffer = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle pbrLightBuffer = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::SamplerHandle pbrDefaultSampler = prism::graphics::rhi::handles::INVALID_SAMPLER;
+    prism::graphics::rhi::SamplerHandle pbrBRDFSampler = prism::graphics::rhi::handles::INVALID_SAMPLER;
     
     // Sphere Mesh for PBR
-    primal::graphics::rhi::ResourceHandle sphereVertexBuffer = primal::graphics::rhi::handles::INVALID_RESOURCE;
-    primal::graphics::rhi::ResourceHandle sphereIndexBuffer = primal::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle sphereVertexBuffer = prism::graphics::rhi::handles::INVALID_RESOURCE;
+    prism::graphics::rhi::ResourceHandle sphereIndexBuffer = prism::graphics::rhi::handles::INVALID_RESOURCE;
     uint32_t sphereIndexCount = 0;
 
 private:
     bool CreateReflectionResources();
 
     // Helper to load Cubemap
-    primal::graphics::rhi::ResourceHandle LoadCubemap(const std::vector<std::string>& filenames);
+    prism::graphics::rhi::ResourceHandle LoadCubemap(const std::vector<std::string>& filenames);
 
     void CreateCubeMesh();
     void CreateSphereMesh();
@@ -211,7 +211,7 @@ private:
     std::string ReadShaderFile(const std::string& filepath);
 };
 
-class Engine_Test : public primal::test::RenderTestRunner {
+class Engine_Test : public prism::test::RenderTestRunner {
 public:
     Engine_Test();
 };

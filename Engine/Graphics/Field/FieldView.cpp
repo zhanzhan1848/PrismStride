@@ -3,7 +3,7 @@
 #include "Graphics/Lumen/DDGI/LumenDDGIPass.h"
 #include "Graphics/Lumen/ScreenProbes/ScreenProbeGIPass.h"
 
-namespace primal::graphics::field {
+namespace prism::graphics::field {
 
 void FieldView::WriteSDFToVolumeParams(
     const FieldDescriptor* cascades, u32 cascade_count,
@@ -55,4 +55,4 @@ void FieldView::WriteSDFToScreenProbe(
     };
 }
 
-} // namespace primal::graphics::field
+} // namespace prism::graphics::field

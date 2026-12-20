@@ -41,7 +41,7 @@
 #include "Engine/Platform/Platform.h"
 #include <unordered_map>
 #ifdef __EMSCRIPTEN__
-namespace primal::tests::dawn_sponza { class DawnPlayScene; }
+namespace prism::tests::dawn_sponza { class DawnPlayScene; }
 #endif
 
 class DawnSponzaRenderer : public Test
@@ -75,117 +75,117 @@ private:
     bool LoadScene();
     bool CreatePipelines();
     bool CreateResources();
-    primal::graphics::rhi::ResourceHandle LoadTextureFromFile(const std::string& path,
-        primal::graphics::rhi::DataFormat format = primal::graphics::rhi::DataFormat::RGBA8_UNorm);
-    primal::graphics::rhi::ResourceHandle CreateTextureFromData(int w, int h, const unsigned char* data,
-        primal::graphics::rhi::DataFormat format = primal::graphics::rhi::DataFormat::RGBA8_UNorm);
+    prism::graphics::rhi::ResourceHandle LoadTextureFromFile(const std::string& path,
+        prism::graphics::rhi::DataFormat format = prism::graphics::rhi::DataFormat::RGBA8_UNorm);
+    prism::graphics::rhi::ResourceHandle CreateTextureFromData(int w, int h, const unsigned char* data,
+        prism::graphics::rhi::DataFormat format = prism::graphics::rhi::DataFormat::RGBA8_UNorm);
     void UpdateCamera(float dt);
 
-    primal::tests::dawn_sponza::DeferredLighting deferredLighting_;
-    primal::tests::dawn_sponza::WorldLightsPipeline worldLightsPipeline_;
-    std::vector<primal::graphics::RenderLight> worldLights_;
+    prism::tests::dawn_sponza::DeferredLighting deferredLighting_;
+    prism::tests::dawn_sponza::WorldLightsPipeline worldLightsPipeline_;
+    std::vector<prism::graphics::RenderLight> worldLights_;
     bool worldGIEnabled_{false};
     bool playEnabled_{false};
 #ifdef __EMSCRIPTEN__
-    std::unique_ptr<primal::tests::dawn_sponza::DawnPlayScene> play_;
-    std::unordered_map<primal::graphics::rhi::ResourceHandle, u32> clothAlbedos_;
+    std::unique_ptr<prism::tests::dawn_sponza::DawnPlayScene> play_;
+    std::unordered_map<prism::graphics::rhi::ResourceHandle, u32> clothAlbedos_;
 #endif
 
     // Device & Window
-    primal::graphics::rhi::DawnDevice* device_{nullptr};
-    primal::graphics::rhi::RHISwapChain* swapchain_{nullptr};
-    primal::platform::window window_;
+    prism::graphics::rhi::DawnDevice* device_{nullptr};
+    prism::graphics::rhi::RHISwapChain* swapchain_{nullptr};
+    prism::platform::window window_;
     bool shuttingDown_{false};
-    primal::math::v3 sunDirection_{.5f, -.7f, .3f};
+    prism::math::v3 sunDirection_{.5f, -.7f, .3f};
 #ifdef __EMSCRIPTEN__
     bool rotateSun_{false}, lastLightKey_{false};
 #endif
 
     // Shaders & Pipeline
-    primal::graphics::rhi::ShaderHandle vs_{primal::graphics::rhi::handles::INVALID_SHADER};
-    primal::graphics::rhi::ShaderHandle fs_{primal::graphics::rhi::handles::INVALID_SHADER};
-    primal::graphics::rhi::PipelineHandle pipeline_{primal::graphics::rhi::handles::INVALID_PIPELINE};
-    primal::graphics::rhi::PipelineLayoutHandle pipelineLayout_{primal::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT};
-    primal::graphics::rhi::DescriptorSetLayoutHandle globalLayout_{primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT};
-    primal::graphics::rhi::DescriptorSetLayoutHandle materialLayout_{primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT};
-    primal::graphics::rhi::SamplerHandle defaultSampler_{primal::graphics::rhi::handles::INVALID_SAMPLER};
+    prism::graphics::rhi::ShaderHandle vs_{prism::graphics::rhi::handles::INVALID_SHADER};
+    prism::graphics::rhi::ShaderHandle fs_{prism::graphics::rhi::handles::INVALID_SHADER};
+    prism::graphics::rhi::PipelineHandle pipeline_{prism::graphics::rhi::handles::INVALID_PIPELINE};
+    prism::graphics::rhi::PipelineLayoutHandle pipelineLayout_{prism::graphics::rhi::handles::INVALID_PIPELINE_LAYOUT};
+    prism::graphics::rhi::DescriptorSetLayoutHandle globalLayout_{prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT};
+    prism::graphics::rhi::DescriptorSetLayoutHandle materialLayout_{prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT};
+    prism::graphics::rhi::SamplerHandle defaultSampler_{prism::graphics::rhi::handles::INVALID_SAMPLER};
 
-    primal::tests::dawn_sponza::Shadows shadows_;
-    primal::tests::dawn_sponza::MeasuredGeometry measuredGeometry_;
-    primal::tests::dawn_sponza::ProbeRelocation probeRelocation_;
+    prism::tests::dawn_sponza::Shadows shadows_;
+    prism::tests::dawn_sponza::MeasuredGeometry measuredGeometry_;
+    prism::tests::dawn_sponza::ProbeRelocation probeRelocation_;
     bool measuredGeometryEnabled_=false;
-    primal::tests::dawn_sponza::SurfaceCacheCapture surfaceCache_;
+    prism::tests::dawn_sponza::SurfaceCacheCapture surfaceCache_;
     bool surfaceCacheEnabled_=false;
-    primal::tests::dawn_sponza::SurfaceCacheLighting surfaceLighting_;
+    prism::tests::dawn_sponza::SurfaceCacheLighting surfaceLighting_;
     bool surfaceLightingEnabled_=false;
-    primal::tests::dawn_sponza::TileRadiosity tileRadiosity_;
+    prism::tests::dawn_sponza::TileRadiosity tileRadiosity_;
     bool tileRadiosityEnabled_=false;
-    primal::tests::dawn_sponza::MeasuredRadiance measuredRadiance_;
+    prism::tests::dawn_sponza::MeasuredRadiance measuredRadiance_;
     bool measuredRadianceEnabled_=false;
-    primal::tests::dawn_sponza::ProbeUpdate probeUpdate_;
+    prism::tests::dawn_sponza::ProbeUpdate probeUpdate_;
     bool probeUpdateEnabled_=false;
-    primal::tests::dawn_sponza::ProbeSchedule probeSchedule_;
-    primal::tests::dawn_sponza::DepthHistory probeDepthHistory_;
-    primal::graphics::GIAdaptiveGovernor probeGovernor_;
+    prism::tests::dawn_sponza::ProbeSchedule probeSchedule_;
+    prism::tests::dawn_sponza::DepthHistory probeDepthHistory_;
+    prism::graphics::GIAdaptiveGovernor probeGovernor_;
     u32 probeCapacity_=0;
     u64 probeUpdatesTotal_=0;
-    primal::tests::dawn_sponza::ScreenGather screenGather_;
+    prism::tests::dawn_sponza::ScreenGather screenGather_;
     bool screenGatherEnabled_=false;
-    primal::tests::dawn_sponza::ScreenProbePlacement screenProbes_;
-    primal::tests::dawn_sponza::ScreenProbeHZB screenProbeHZB_;
-    primal::tests::dawn_sponza::ScreenProbeSDF screenProbeSDF_;
-    primal::tests::dawn_sponza::ScreenProbeFinalize screenProbeFinalize_;
-    primal::tests::dawn_sponza::ScreenProbeAverage screenProbeAverage_;
-    primal::tests::dawn_sponza::ScreenProbeHistory screenProbeHistory_;
-    primal::tests::dawn_sponza::ScreenProbeGather screenProbeGather_;
-    primal::graphics::rhi::ResourceHandle directTexture_{primal::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::tests::dawn_sponza::ScreenProbePlacement screenProbes_;
+    prism::tests::dawn_sponza::ScreenProbeHZB screenProbeHZB_;
+    prism::tests::dawn_sponza::ScreenProbeSDF screenProbeSDF_;
+    prism::tests::dawn_sponza::ScreenProbeFinalize screenProbeFinalize_;
+    prism::tests::dawn_sponza::ScreenProbeAverage screenProbeAverage_;
+    prism::tests::dawn_sponza::ScreenProbeHistory screenProbeHistory_;
+    prism::tests::dawn_sponza::ScreenProbeGather screenProbeGather_;
+    prism::graphics::rhi::ResourceHandle directTexture_{prism::graphics::rhi::handles::INVALID_RESOURCE};
     bool screenProbePlacementEnabled_=false;
-    primal::graphics::rhi::ResourceHandle ormTexture_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    std::vector<primal::tests::dawn_sponza::ShadowBounds> shadowBounds_;
-    primal::graphics::rhi::ShaderHandle normalShader_{primal::graphics::rhi::handles::INVALID_SHADER};
-    primal::graphics::rhi::PipelineHandle normalPipeline_{primal::graphics::rhi::handles::INVALID_PIPELINE};
-    primal::graphics::rhi::ResourceHandle normalTexture_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    primal::tests::dawn_sponza::PostProcess postProcess_;
-    primal::tests::dawn_sponza::Fusion fusion_;
-    primal::tests::dawn_sponza::Fusion::Params fusionParameters_;
-    primal::tests::dawn_sponza::TemporalAA temporalAA_;
+    prism::graphics::rhi::ResourceHandle ormTexture_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    std::vector<prism::tests::dawn_sponza::ShadowBounds> shadowBounds_;
+    prism::graphics::rhi::ShaderHandle normalShader_{prism::graphics::rhi::handles::INVALID_SHADER};
+    prism::graphics::rhi::PipelineHandle normalPipeline_{prism::graphics::rhi::handles::INVALID_PIPELINE};
+    prism::graphics::rhi::ResourceHandle normalTexture_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::tests::dawn_sponza::PostProcess postProcess_;
+    prism::tests::dawn_sponza::Fusion fusion_;
+    prism::tests::dawn_sponza::Fusion::Params fusionParameters_;
+    prism::tests::dawn_sponza::TemporalAA temporalAA_;
     bool taaEnabled_=false;
-    primal::tests::dawn_sponza::EnvironmentVisibility environmentVisibility_;
-    primal::tests::dawn_sponza::EnvironmentIBL environmentIBL_;
-    primal::tests::dawn_sponza::EnvironmentColor environmentColor_;
-    primal::graphics::rhi::ResourceHandle environmentPolicy_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    primal::graphics::rhi::ResourceHandle albedoTexture_{primal::graphics::rhi::handles::INVALID_RESOURCE};
-    primal::tests::dawn_sponza::ToneParameters toneParameters_;
-    primal::graphics::rhi::ResourceHandle hdrTexture_{primal::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::tests::dawn_sponza::EnvironmentVisibility environmentVisibility_;
+    prism::tests::dawn_sponza::EnvironmentIBL environmentIBL_;
+    prism::tests::dawn_sponza::EnvironmentColor environmentColor_;
+    prism::graphics::rhi::ResourceHandle environmentPolicy_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::ResourceHandle albedoTexture_{prism::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::tests::dawn_sponza::ToneParameters toneParameters_;
+    prism::graphics::rhi::ResourceHandle hdrTexture_{prism::graphics::rhi::handles::INVALID_RESOURCE};
 
     // Depth texture
-    primal::graphics::rhi::ResourceHandle depthTexture_{primal::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::graphics::rhi::ResourceHandle depthTexture_{prism::graphics::rhi::handles::INVALID_RESOURCE};
 
     // Scene
-    primal::utl::vector<primal::graphics::SceneDataMeshInfo> sceneMeshes_;
-    primal::graphics::RenderScene scene_;
-    primal::graphics::RenderView view_;
+    prism::utl::vector<prism::graphics::SceneDataMeshInfo> sceneMeshes_;
+    prism::graphics::RenderScene scene_;
+    prism::graphics::RenderView view_;
 
     // Per-frame uniform buffers (triple buffered)
     static constexpr u32 kFrameCount = 3;
-    primal::graphics::rhi::ResourceHandle viewBuffers_[kFrameCount]{};
-    primal::graphics::rhi::ResourceHandle lightBuffers_[kFrameCount]{};
-    primal::graphics::rhi::DescriptorSetHandle globalSets_[kFrameCount]{};
+    prism::graphics::rhi::ResourceHandle viewBuffers_[kFrameCount]{};
+    prism::graphics::rhi::ResourceHandle lightBuffers_[kFrameCount]{};
+    prism::graphics::rhi::DescriptorSetHandle globalSets_[kFrameCount]{};
 
     // Per-mesh material resources
     struct MeshMaterial {
-        primal::graphics::rhi::ResourceHandle diffuseTex{primal::graphics::rhi::handles::INVALID_RESOURCE};
-        primal::graphics::rhi::ResourceHandle normalTex{primal::graphics::rhi::handles::INVALID_RESOURCE};
-        primal::graphics::rhi::ResourceHandle ormTex{primal::graphics::rhi::handles::INVALID_RESOURCE};
-        primal::graphics::rhi::DescriptorSetHandle materialSet{primal::graphics::rhi::handles::INVALID_DESCRIPTOR_SET};
+        prism::graphics::rhi::ResourceHandle diffuseTex{prism::graphics::rhi::handles::INVALID_RESOURCE};
+        prism::graphics::rhi::ResourceHandle normalTex{prism::graphics::rhi::handles::INVALID_RESOURCE};
+        prism::graphics::rhi::ResourceHandle ormTex{prism::graphics::rhi::handles::INVALID_RESOURCE};
+        prism::graphics::rhi::DescriptorSetHandle materialSet{prism::graphics::rhi::handles::INVALID_DESCRIPTOR_SET};
     };
     std::vector<MeshMaterial> meshMaterials_;
 
     // Texture cache: path -> ResourceHandle (avoid loading same texture hundreds of times)
-    std::unordered_map<std::string, primal::graphics::rhi::ResourceHandle> textureCache_;
+    std::unordered_map<std::string, prism::graphics::rhi::ResourceHandle> textureCache_;
 
     // Camera
-    primal::math::v3 cameraPos_{0.0f, 5.0f, 0.0f};
+    prism::math::v3 cameraPos_{0.0f, 5.0f, 0.0f};
     float cameraYaw_{1.57079632679f}; // This host uses sin/cos yaw; +X matches the reference.
     float cameraPitch_{0.0f};
     float cameraSpeed_{10.0f};
@@ -195,8 +195,8 @@ private:
     float lastMouseY_{0.0f};
 
     u32 frameIndex_{0};
-    primal::tests::dawn_sponza::Present present_;
-    primal::graphics::rhi::ResourceHandle ldrTexture_{primal::graphics::rhi::handles::INVALID_RESOURCE};
+    prism::tests::dawn_sponza::Present present_;
+    prism::graphics::rhi::ResourceHandle ldrTexture_{prism::graphics::rhi::handles::INVALID_RESOURCE};
     u32 outputWidth_{1280},outputHeight_{720};
     u32 probeSpacing_{8};
     u32 width_{1280};

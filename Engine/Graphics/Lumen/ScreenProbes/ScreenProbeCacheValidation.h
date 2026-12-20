@@ -5,7 +5,7 @@
 #include <cstring>
 #include <limits>
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 // Inspect IEEE-754 exponent bits: std::isfinite may be folded to true under
 // the Engine target's -ffast-math flags.
@@ -39,4 +39,4 @@ inline bool IsScreenProbeDDGIValid(const DDGIVolumeView& view) {
     return probes <= static_cast<double>(std::numeric_limits<uint32_t>::max()) / 9.0;
 }
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

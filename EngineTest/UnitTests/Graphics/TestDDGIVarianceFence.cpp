@@ -1,7 +1,7 @@
 #include "Graphics/Lumen/DDGI/VarianceFenceTicket.h"
 #include <cstdio>
-using primal::graphics::lumen::VarianceFenceTicket;
-using primal::graphics::rhi::FrameSlotCompletion;
+using prism::graphics::lumen::VarianceFenceTicket;
+using prism::graphics::rhi::FrameSlotCompletion;
 int main(){int tests=0,fail=0;auto check=[&](bool ok,const char* label){++tests;if(!ok){++fail;std::fprintf(stderr,"FAIL %s\n",label);}};
  FrameSlotCompletion c;VarianceFenceTicket t,other;constexpr auto invalid=VarianceFenceTicket::Invalid;
  check(!t.Begin(c,0,1,2,0,1),"no completion proof");c.Publish(0);
@@ -22,8 +22,8 @@ int main(){int tests=0,fail=0;auto check=[&](bool ok,const char* label){++tests;
  check(!t.Commit(0,7,2,1000,6,true)&&!t.Commit(0,7,2,1000,7,true),"old ticket invalidates new recording");
  check(other.Begin(c,0,55,2,1000,7)&&!other.Take(10,64),"separate volume has no other ticket");
  {
-    using primal::graphics::lumen::VarianceSceneIdentity;
-    using primal::graphics::lumen::ReconcileVarianceScene;
+    using prism::graphics::lumen::VarianceSceneIdentity;
+    using prism::graphics::lumen::ReconcileVarianceScene;
     struct Probe {float max_depth_variance;};std::array<Probe,2> p{{{2.f},{3.f}}};
     VarianceSceneIdentity identity;VarianceFenceTicket tickets;bool confirmed=true;
     ReconcileVarianceScene(identity,tickets,confirmed,p,4,100);

@@ -15,7 +15,7 @@
 
 #include "Common.h"
 
-// 与 primal::graphics::baking::LightmapBakeSettings 逐字节同构（280B，
+// 与 prism::graphics::baking::LightmapBakeSettings 逐字节同构（280B，
 // static_assert 在 LightmapBaker.h；此处 C 镜像供宿主直接构造）。
 struct LightmapBakeSettingsC {
     unsigned int atlas_size;

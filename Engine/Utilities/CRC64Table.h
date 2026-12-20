@@ -2,7 +2,7 @@
 
 #include "CommonHeaders.h"
 
-namespace primal::math {
+namespace prism::math {
     // CRC64-ECMA查找表
     constexpr u64 crc64_tab[256] = {
         0x0000000000000000ULL, 0x42F0E1EBA9EA3693ULL, 0x85E1C3D753D46D26ULL, 0xC711223CFA3E5BB5ULL,
@@ -38,4 +38,4 @@ namespace primal::math {
         0xE224479F47CB76A0ULL, 0xA0D4A674EE214033ULL, 0x67C58448141F1B86ULL, 0x253565A3BDF52D15ULL,
         0xAB1721DA49899A7FULL, 0xE9E7C031E063ACECULL, 0x2EF6E20D1A5DF759ULL, 0x6C0603E6B3B7C1CAULL
     };
-}  // namespace primal::math
+}  // namespace prism::math

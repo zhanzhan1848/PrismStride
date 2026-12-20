@@ -4,7 +4,7 @@
 #include "Platform.h"
 #include "PlatformTypes.h"
 
-namespace primal::platform {
+namespace prism::platform {
 
 namespace {
 // Linux OS specific window info

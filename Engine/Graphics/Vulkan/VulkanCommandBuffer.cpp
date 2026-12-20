@@ -2,7 +2,7 @@
 // Distributed under the MIT license. See the LICENSE file in the project root for more information.
 #include "VulkanCommandBuffer.h"
 
-namespace primal::graphics::vulkan
+namespace prism::graphics::vulkan
 {
 vulkan_cmd_buffer
 allocate_cmd_buffer(VkDevice device, VkCommandPool cmd_pool, bool primary)

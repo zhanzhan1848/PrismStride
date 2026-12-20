@@ -9,7 +9,7 @@
 #include "Graphics/Lumen/SSAO/LumenSSAOPass.h"
 #include <cstring>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 using namespace rhi;
 using namespace rhi::math;
@@ -1099,4 +1099,4 @@ DeferredLightingOutputs DeferredLightingModule::AddPasses(rendergraph::RenderGra
     return outputs;
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

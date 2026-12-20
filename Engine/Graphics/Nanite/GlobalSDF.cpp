@@ -24,7 +24,7 @@
 #include <iostream>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 GlobalSDF& GlobalSDF::Get() {
     static GlobalSDF instance;
@@ -1153,4 +1153,4 @@ bool GlobalSDF::DebugFill(std::function<f32(const math::v3&)> sdf_fn) {
     return all_ok;
 }
 
-} // namespace primal::graphics::nanite
+} // namespace prism::graphics::nanite

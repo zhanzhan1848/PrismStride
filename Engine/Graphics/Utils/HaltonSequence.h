@@ -2,7 +2,7 @@
 
 #include "Utilities/MathTypes.h"
 
-namespace primal::graphics::utils {
+namespace prism::graphics::utils {
 
 // Generate a single Halton sequence value.
 // index: 1-based sample index (use i+1 for the i-th sample).
@@ -38,4 +38,4 @@ inline math::v2 GetJitterOffset(u32 frameIndex, u32 width, u32 height) {
     return { x / static_cast<float>(width), y / static_cast<float>(height) };
 }
 
-} // namespace primal::graphics::utils
+} // namespace prism::graphics::utils

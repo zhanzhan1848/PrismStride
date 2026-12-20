@@ -1,7 +1,7 @@
 #include "Engine/Graphics/Lumen/DDGI/DDGIAnalyticHistoryPolicy.h"
 #include <cstdio>
 
-using namespace primal::graphics::lumen;
+using namespace prism::graphics::lumen;
 
 int main() {
     using Mode = DDGIAnalyticHistoryMode;

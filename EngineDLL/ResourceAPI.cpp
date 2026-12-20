@@ -24,15 +24,15 @@
 #include <string>
 #include <vector>
 
-// Cannot `using namespace primal;` at file scope because MetalContent.h pulls
-// in Renderer.h which adds a nested primal::graphics::id namespace; that
+// Cannot `using namespace prism;` at file scope because MetalContent.h pulls
+// in Renderer.h which adds a nested prism::graphics::id namespace; that
 // makes bare `id_eng::invalid_id` ambiguous. Use fully qualified names instead.
-// using namespace primal;
+// using namespace prism;
 
 // Objective-C's `id` type (from Metal/Metal.hpp via objc_object) further
 // shadows any `id_eng::` access at file scope. Use the alias `id_eng::` for the
 // engine's id namespace throughout this file.
-namespace id_eng = ::primal::id;
+namespace id_eng = ::prism::id;
 
 EDITOR_INTERFACE u32 CreateCamera(u32 entity_id, f32 fov, f32 aspect, f32 near_z, f32 far_z)
 {
@@ -48,13 +48,13 @@ EDITOR_INTERFACE u32 CreateCamera(u32 entity_id, f32 fov, f32 aspect, f32 near_z
         return id_eng::invalid_id;
     }
 
-    primal::graphics::perspective_camera_init_info info{ entity_id };
+    prism::graphics::perspective_camera_init_info info{ entity_id };
     info.field_of_view = fov;
     info.aspect_ratio = aspect;
     info.near_z = near_z;
     info.far_z = far_z;
 
-    primal::graphics::camera cam = primal::graphics::create_camera(info);
+    prism::graphics::camera cam = prism::graphics::create_camera(info);
     auto cid = static_cast<u32>(cam.get_id());
     std::fprintf(stderr, "[CreateCamera] result cam.get_id()=0x%x is_valid=%d\n",
                  cid, cam.is_valid() ? 1 : 0);
@@ -64,7 +64,7 @@ EDITOR_INTERFACE u32 CreateCamera(u32 entity_id, f32 fov, f32 aspect, f32 near_z
 EDITOR_INTERFACE void RemoveCamera(u32 cam_id)
 {
     if (cam_id == id_eng::invalid_id) return;
-    primal::graphics::remove_camera(primal::graphics::camera_id{ cam_id });
+    prism::graphics::remove_camera(prism::graphics::camera_id{ cam_id });
 }
 
 EDITOR_INTERFACE u64 AddRenderItem(u32 entity_id, u64 geometry_content_id, u32 material_count, const u64* material_ids)
@@ -82,7 +82,7 @@ EDITOR_INTERFACE u64 AddRenderItem(u32 entity_id, u64 geometry_content_id, u32 m
         return id_eng::invalid_id;
     }
 
-    id_eng::id_type result = primal::graphics::add_render_item(
+    id_eng::id_type result = prism::graphics::add_render_item(
         entity_id,
         static_cast<id_eng::id_type>(geometry_content_id),
         material_count,
@@ -94,7 +94,7 @@ EDITOR_INTERFACE u64 AddRenderItem(u32 entity_id, u64 geometry_content_id, u32 m
 EDITOR_INTERFACE void RemoveRenderItem(u64 render_item_id)
 {
     if (render_item_id == id_eng::invalid_id) return;
-    primal::graphics::remove_render_item(static_cast<id_eng::id_type>(render_item_id));
+    prism::graphics::remove_render_item(static_cast<id_eng::id_type>(render_item_id));
 }
 
 // --- Light sets ---
@@ -106,14 +106,14 @@ std::atomic<u64> g_light_set_counter{ 1 };
 EDITOR_INTERFACE u64 CreateLightSet()
 {
     u64 key = g_light_set_counter.fetch_add(1, std::memory_order_relaxed);
-    primal::graphics::create_light_set(key);
+    prism::graphics::create_light_set(key);
     return key;
 }
 
 EDITOR_INTERFACE void DestroyLightSet(u64 key)
 {
     if (key == 0) return;
-    primal::graphics::remove_light_set(key);
+    prism::graphics::remove_light_set(key);
 }
 
 // --- Default material (lazy-compiled sphere VS+FS + opauqe material) ---
@@ -127,7 +127,7 @@ EDITOR_INTERFACE void DestroyLightSet(u64 key)
 // On first call we shell out to `xcrun metal` to compile the inline MSL
 // strings in Engine/Graphics/EditorShaders.h into a metallib, then wrap
 // each compiled blob in the legacy `compiled_shader` format and feed it
-// into primal::content::add_shader_group. The resulting group_id is cached
+// into prism::content::add_shader_group. The resulting group_id is cached
 // statically and a material_init_info is constructed with
 //   shader_ids[vertex] = group_id
 //   shader_ids[pixel]  = group_id
@@ -141,7 +141,7 @@ EDITOR_INTERFACE void DestroyLightSet(u64 key)
 // contract.
 //
 // RegisterProceduralMeshSubmesh closes a *third* API gap: ProceduralMeshCreate
-// only registers the geometry with primal::content::register_mesh_asset
+// only registers the geometry with prism::content::register_mesh_asset
 // (rhi_mesh_assets + geometry_hierarchies), but the legacy AddRenderItem
 // path also requires a submesh entry in MetalContent::submesh_views /
 // submesh_buffers. Without that registration submesh::get_views dereferences
@@ -227,14 +227,14 @@ std::vector<u8> compile_msl_to_metallib(const char* source, const char* tag)
 }
 
 // Wraps a metallib blob in the legacy `compiled_shader` format expected
-// by primal::content::add_shader / primal::content::add_shader_group:
+// by prism::content::add_shader / prism::content::add_shader_group:
 //   [u64 byte_code_size][u8 hash[16]][u8 byte_code...]
 // The hash is intentionally left zeroed — the engine never validates it
 // for compile correctness, only for cache identity on hot-reload which
 // the test scene doesn't exercise.
 std::vector<u8> wrap_as_compiled_shader(const std::vector<u8>& metallib)
 {
-    using compiled_shader = primal::content::compiled_shader;
+    using compiled_shader = prism::content::compiled_shader;
     const u64 size = metallib.size();
     std::vector<u8> out(sizeof(u64) + compiled_shader::hash_length + size);
     std::memcpy(out.data(), &size, sizeof(u64));
@@ -257,14 +257,14 @@ std::mutex g_default_material_mutex;
 void release_default_material()
 {
     if (g_default_material.material_id != id_eng::invalid_id)
-        primal::graphics::remove_material(static_cast<id_eng::id_type>(g_default_material.material_id));
+        prism::graphics::remove_material(static_cast<id_eng::id_type>(g_default_material.material_id));
     for (auto group : {g_default_material.vs_group_id, g_default_material.ps_group_id}) {
         if (group == id_eng::invalid_id) continue;
         const auto id = static_cast<id_eng::id_type>(group);
 #if defined(__APPLE__)
-        primal::content::remove_shader_function_name(id);
+        prism::content::remove_shader_function_name(id);
 #endif
-        primal::content::remove_shader_group(id);
+        prism::content::remove_shader_group(id);
     }
     g_default_material = {};
 }
@@ -280,9 +280,9 @@ void build_default_material_once()
     if (g_default_material.material_id != id_eng::invalid_id) return;
 
     auto vs_metallib = compile_msl_to_metallib(
-        primal::editor_shaders::kEditorSphereVertexShader, "primal_sphere_vs");
+        prism::editor_shaders::kEditorSphereVertexShader, "primal_sphere_vs");
     auto ps_metallib = compile_msl_to_metallib(
-        primal::editor_shaders::kEditorSpherePixelShader, "primal_sphere_ps");
+        prism::editor_shaders::kEditorSpherePixelShader, "primal_sphere_ps");
     if (vs_metallib.empty() || ps_metallib.empty()) {
         g_default_material.compile_failed = true;
         return; // 下次调用重试（xcrun 失败可能是暂态）
@@ -294,7 +294,7 @@ void build_default_material_once()
     // We split vertex and pixel into two separate shader_groups because
     // Engine/Graphics/Metal/MetalContent.cpp's create_pso looks up the
     // entry-point function name per group via
-    // primal::content::get_shader_function_name, and that API returns a single
+    // prism::content::get_shader_function_name, and that API returns a single
     // name per group — vertex and pixel obviously have different
     // entry points (sphere_vs vs sphere_ps) so a single group would
     // resolve both to whichever name was registered last. Two groups
@@ -304,7 +304,7 @@ void build_default_material_once()
     // non-vertex shader types.
     const u8* vs_ptr = vs_blob.data();
     const u32 vs_key = 3u; // static_normal_texture
-    g_default_material.vs_group_id = primal::content::add_shader_group(
+    g_default_material.vs_group_id = prism::content::add_shader_group(
         &vs_ptr, 1, &vs_key);
     if (g_default_material.vs_group_id == id_eng::invalid_id) {
         g_default_material.compile_failed = true;
@@ -317,13 +317,13 @@ void build_default_material_once()
     // 非 Apple 上 compile_msl_to_metallib 的 xcrun 必失败并在上方
     // early-return（compile_failed），此处为不可达死代码，调用点同门控。
 #if defined(__APPLE__)
-    primal::content::add_shader_function_name(
+    prism::content::add_shader_function_name(
         static_cast<id_eng::id_type>(g_default_material.vs_group_id), "sphere_vs");
 #endif // defined(__APPLE__)
 
     const u8* ps_ptr = ps_blob.data();
     const u32 ps_key = 0xFFFFFFFFu; // u32_invalid_id sentinel
-    g_default_material.ps_group_id = primal::content::add_shader_group(
+    g_default_material.ps_group_id = prism::content::add_shader_group(
         &ps_ptr, 1, &ps_key);
     if (g_default_material.ps_group_id == id_eng::invalid_id) {
         release_default_material();
@@ -331,27 +331,27 @@ void build_default_material_once()
         return;
     }
 #if defined(__APPLE__)
-    primal::content::add_shader_function_name(
+    prism::content::add_shader_function_name(
         static_cast<id_eng::id_type>(g_default_material.ps_group_id), "sphere_ps");
 #endif // defined(__APPLE__)
 
-    primal::graphics::material_init_info info{};
-    info.type = primal::graphics::material_type::opauqe;
+    prism::graphics::material_init_info info{};
+    info.type = prism::graphics::material_type::opauqe;
     info.texture_count = 0;
     info.texture_ids = nullptr;
     // shader_ids[] layout: bit 0 = vertex, bit 1 = pixel (others
     // unused). create_pso iterates these in shader_type enum order so
     // [vertex] must come first.
-    for (u32 i = 0; i < primal::graphics::shader_type::count; ++i) {
+    for (u32 i = 0; i < prism::graphics::shader_type::count; ++i) {
         info.shader_ids[i] = id_eng::invalid_id;
     }
-    info.shader_ids[primal::graphics::shader_type::vertex] =
+    info.shader_ids[prism::graphics::shader_type::vertex] =
         static_cast<id_eng::id_type>(g_default_material.vs_group_id);
-    info.shader_ids[primal::graphics::shader_type::pixel] =
+    info.shader_ids[prism::graphics::shader_type::pixel] =
         static_cast<id_eng::id_type>(g_default_material.ps_group_id);
 
     g_default_material.material_id =
-        static_cast<u64>(primal::graphics::add_material(info));
+        static_cast<u64>(prism::graphics::add_material(info));
 
     // 只有成功才落缓存；legacy gfx 未就绪时（add_material 返回 invalid）
     // 留待下次调用重试。
@@ -361,7 +361,7 @@ void build_default_material_once()
 
 } // namespace
 
-void primal::engine_dll::ReleaseDefaultMaterial()
+void prism::engine_dll::ReleaseDefaultMaterial()
 {
     std::lock_guard lock{ g_default_material_mutex };
     release_default_material();
@@ -418,15 +418,15 @@ EDITOR_INTERFACE u64 RegisterProceduralMeshSubmesh(u64 rhi_geometry_content_id)
         return id_eng::invalid_id;
     }
 
-    const id_eng::id_type rhi_id = primal::content::get_rhi_mesh_id(
+    const id_eng::id_type rhi_id = prism::content::get_rhi_mesh_id(
         static_cast<id_eng::id_type>(rhi_geometry_content_id));
     if (rhi_id == id_eng::invalid_id) {
         std::fprintf(stderr, "[RegisterProceduralMeshSubmesh] get_rhi_mesh_id returned invalid\n");
         return id_eng::invalid_id;
     }
 
-    primal::graphics::rhi::RHIMeshAsset asset;
-    if (!primal::content::get_rhi_mesh_asset(rhi_id, asset)) {
+    prism::graphics::rhi::RHIMeshAsset asset;
+    if (!prism::content::get_rhi_mesh_asset(rhi_id, asset)) {
         std::fprintf(stderr, "[RegisterProceduralMeshSubmesh] get_rhi_mesh_asset failed for rhi_id=%u\n",
                      static_cast<u32>(rhi_id));
         return id_eng::invalid_id;
@@ -483,7 +483,7 @@ EDITOR_INTERFACE u64 RegisterProceduralMeshSubmesh(u64 rhi_geometry_content_id)
     const u8* blob_data = blob.data();
 #if defined(__APPLE__)
     const id_eng::id_type submesh_view_id =
-        primal::graphics::metal::content::submesh::add(blob_data);
+        prism::graphics::metal::content::submesh::add(blob_data);
     if (submesh_view_id == id_eng::invalid_id) {
         std::fprintf(stderr, "[RegisterProceduralMeshSubmesh] submesh::add failed\n");
         return id_eng::invalid_id;
@@ -500,9 +500,9 @@ EDITOR_INTERFACE u64 RegisterProceduralMeshSubmesh(u64 rhi_geometry_content_id)
 
     // Add a new entry to geometry_hierarchies with the fake pointer.
     // The function is defined in Engine/Content/ContentToEngine.cpp inside
-    // the primal::content namespace; we call it through that namespace.
+    // the prism::content namespace; we call it through that namespace.
     const id_eng::id_type new_geometry_id =
-        primal::content::add_legacy_geometry_hierarchy(fake_pointer);
+        prism::content::add_legacy_geometry_hierarchy(fake_pointer);
     if (new_geometry_id == id_eng::invalid_id) {
         std::fprintf(stderr, "[RegisterProceduralMeshSubmesh] add_legacy_geometry_hierarchy failed\n");
         return id_eng::invalid_id;
@@ -538,15 +538,15 @@ EDITOR_INTERFACE u64 CreateTranslatedProceduralMesh(u64 rhi_geometry_content_id,
         return id_eng::invalid_id;
     }
 
-    const id_eng::id_type rhi_id = primal::content::get_rhi_mesh_id(
+    const id_eng::id_type rhi_id = prism::content::get_rhi_mesh_id(
         static_cast<id_eng::id_type>(rhi_geometry_content_id));
     if (rhi_id == id_eng::invalid_id) {
         std::fprintf(stderr, "[CreateTranslatedProceduralMesh] get_rhi_mesh_id returned invalid\n");
         return id_eng::invalid_id;
     }
 
-    primal::graphics::rhi::RHIMeshAsset asset;
-    if (!primal::content::get_rhi_mesh_asset(rhi_id, asset)) {
+    prism::graphics::rhi::RHIMeshAsset asset;
+    if (!prism::content::get_rhi_mesh_asset(rhi_id, asset)) {
         std::fprintf(stderr, "[CreateTranslatedProceduralMesh] get_rhi_mesh_asset failed\n");
         return id_eng::invalid_id;
     }
@@ -606,7 +606,7 @@ EDITOR_INTERFACE u64 CreateTranslatedProceduralMesh(u64 rhi_geometry_content_id,
     const u8* blob_data = blob.data();
 #if defined(__APPLE__)
     const id_eng::id_type submesh_view_id =
-        primal::graphics::metal::content::submesh::add(blob_data);
+        prism::graphics::metal::content::submesh::add(blob_data);
     if (submesh_view_id == id_eng::invalid_id) {
         std::fprintf(stderr, "[CreateTranslatedProceduralMesh] submesh::add failed\n");
         return id_eng::invalid_id;
@@ -618,7 +618,7 @@ EDITOR_INTERFACE u64 CreateTranslatedProceduralMesh(u64 rhi_geometry_content_id,
     constexpr uintptr_t single_mesh_marker{ (uintptr_t)0x01 };
     constexpr u8 shift_bits{ (sizeof(uintptr_t) - sizeof(id_eng::id_type)) << 3 };
     u8 *const fake_pointer{ (u8 *const)((((uintptr_t)submesh_view_id) << shift_bits) | single_mesh_marker) };
-    const id_eng::id_type new_geometry_id = primal::content::add_legacy_geometry_hierarchy(fake_pointer);
+    const id_eng::id_type new_geometry_id = prism::content::add_legacy_geometry_hierarchy(fake_pointer);
     if (new_geometry_id == id_eng::invalid_id) {
         std::fprintf(stderr, "[CreateTranslatedProceduralMesh] add_legacy_geometry_hierarchy failed\n");
         return id_eng::invalid_id;

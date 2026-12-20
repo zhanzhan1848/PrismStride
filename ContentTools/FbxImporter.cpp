@@ -26,7 +26,7 @@
 // LINK4099 PDB not found warnings can be resolved either by installing FBX SDK PDBs (separate download) or
 // by disabling this warning in linker options (Linker command line: /ignore:4099).
 
-namespace primal::tools
+namespace prism::tools
 {
 	namespace
 	{
@@ -539,4 +539,4 @@ namespace primal::tools
 		pack_data(scene, *data);
 	}
 
-} // primal::tools
+} // prism::tools

@@ -4,7 +4,7 @@
 #import <AppKit/AppKit.h>
 #include <vector>
 
-namespace primal::platform
+namespace prism::platform
 {
     unsigned PwhMapKeyCode(unsigned short keyCode)
     {
@@ -70,13 +70,13 @@ namespace primal::platform
 }
 
 @interface PwhHostDelegate : NSObject <NSWindowDelegate>
-@property(nonatomic, assign) primal::platform::AppKitPlayerWindowHost* host;
+@property(nonatomic, assign) prism::platform::AppKitPlayerWindowHost* host;
 @end
 @interface PwhHostView : NSView
-@property(nonatomic, assign) primal::platform::AppKitPlayerWindowHost* host;
+@property(nonatomic, assign) prism::platform::AppKitPlayerWindowHost* host;
 @end
 
-namespace primal::platform
+namespace prism::platform
 {
     bool AppKitPlayerWindowHost::Create(const PlayerWindowDesc& desc, std::string& error)
     {
@@ -88,7 +88,7 @@ namespace primal::platform
             }
             content_w_ = desc.width > 0 ? desc.width : 1280;
             content_h_ = desc.height > 0 ? desc.height : 720;
-            title_ = desc.title ? desc.title : "PrimalPlayer";
+            title_ = desc.title ? desc.title : "Prism Player";
             NSUInteger style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable;
             if (desc.resizable) style |= NSWindowStyleMaskResizable;
             const NSRect frame = NSMakeRect(80, 80, content_w_, content_h_);
@@ -285,20 +285,20 @@ namespace primal::platform
 - (void)keyDown:(NSEvent*)e { if (self.host) self.host->OnKey(e.keyCode, true, e.characters); }
 - (void)keyUp:(NSEvent*)e { if (self.host) self.host->OnKey(e.keyCode, false, nil); }
 - (void)mouseMoved:(NSEvent*)e {
-    if (self.host) self.host->OnPointer(primal::platform::PlayerWindowEventType::PointerMove,
-        [self convertPoint:e.locationInWindow fromView:nil], primal::platform::PlayerPointerButton::NoButton, 0.f);
+    if (self.host) self.host->OnPointer(prism::platform::PlayerWindowEventType::PointerMove,
+        [self convertPoint:e.locationInWindow fromView:nil], prism::platform::PlayerPointerButton::NoButton, 0.f);
 }
 - (void)mouseDown:(NSEvent*)e {
-    if (self.host) self.host->OnPointer(primal::platform::PlayerWindowEventType::PointerDown,
-        [self convertPoint:e.locationInWindow fromView:nil], primal::platform::PlayerPointerButton::Left, 0.f);
+    if (self.host) self.host->OnPointer(prism::platform::PlayerWindowEventType::PointerDown,
+        [self convertPoint:e.locationInWindow fromView:nil], prism::platform::PlayerPointerButton::Left, 0.f);
 }
 - (void)mouseUp:(NSEvent*)e {
-    if (self.host) self.host->OnPointer(primal::platform::PlayerWindowEventType::PointerUp,
-        [self convertPoint:e.locationInWindow fromView:nil], primal::platform::PlayerPointerButton::Left, 0.f);
+    if (self.host) self.host->OnPointer(prism::platform::PlayerWindowEventType::PointerUp,
+        [self convertPoint:e.locationInWindow fromView:nil], prism::platform::PlayerPointerButton::Left, 0.f);
 }
 - (void)scrollWheel:(NSEvent*)e {
-    if (self.host) self.host->OnPointer(primal::platform::PlayerWindowEventType::PointerWheel,
-        [self convertPoint:e.locationInWindow fromView:nil], primal::platform::PlayerPointerButton::NoButton,
+    if (self.host) self.host->OnPointer(prism::platform::PlayerWindowEventType::PointerWheel,
+        [self convertPoint:e.locationInWindow fromView:nil], prism::platform::PlayerPointerButton::NoButton,
         static_cast<float>(e.scrollingDeltaY));
 }
 @end

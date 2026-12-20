@@ -9,7 +9,7 @@
 #endif
 #endif
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // Metal (including MoltenVK and Dawn) can expose a GPU inside a macOS guest.
 inline AdapterKind NativeGpuAdapterKind() {
@@ -26,4 +26,4 @@ inline AdapterKind NativeGpuAdapterKind() {
 #endif
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

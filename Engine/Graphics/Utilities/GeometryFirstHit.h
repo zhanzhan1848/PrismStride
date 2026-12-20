@@ -5,13 +5,13 @@
 #include <memory>
 #include <vector>
 
-namespace primal::graphics::ray_geometry {
+namespace prism::graphics::ray_geometry {
 using Node = utl::BVH::PackedNode;
 using Triangle = utl::BVH::PackedTriangle;
 struct MeshBLAS {
     u64 geometry_digest{};
-    primal::utl::vector<Node> nodes;
-    primal::utl::vector<Triangle> triangles;
+    prism::utl::vector<Node> nodes;
+    prism::utl::vector<Triangle> triangles;
 };
 // Reject malformed/nonfinite geometry before calling the existing CPU builder.
 std::shared_ptr<const MeshBLAS> BuildMeshBLAS(const rhi::RHIMeshAsset& mesh);

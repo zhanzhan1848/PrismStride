@@ -5,7 +5,7 @@
 #include "Particles/ParticleSystem.h"
 #include "Particles/ParticleEmitter.h"
 
-namespace primal::particle {
+namespace prism::particle {
 
 namespace {
 
@@ -275,6 +275,6 @@ void remove_for_entity(game_entity::entity_id eid) {
     }
 }
 
-} // namespace primal::particle
+} // namespace prism::particle
 
 #endif // !DISABLE_PARTICLE_SYSTEM

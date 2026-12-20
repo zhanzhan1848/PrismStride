@@ -5,7 +5,7 @@
 #include "Geometry/GeometryFieldRasterizer.h"
 #include <cstring>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 // Rasterizes geometry handles into a signed distance field consumed by downstream nodes.
 // Bridges the Geometry subsystem into the PCG field-driven pipeline.
@@ -30,9 +30,9 @@ namespace primal::graphics::pcg {
 //   // outputs[0].AsField() now contains the rasterized field
 class RasterizedFieldNode : public PCGNode {
 public:
-    std::vector<primal::geometry::GeometryHandle> geometry_handles;
-    primal::math::v3 bounds_min{};
-    primal::math::v3 bounds_max{10.0f, 10.0f, 10.0f};
+    std::vector<prism::geometry::GeometryHandle> geometry_handles;
+    prism::math::v3 bounds_min{};
+    prism::math::v3 bounds_max{10.0f, 10.0f, 10.0f};
     u32 resolution_x{32};
     u32 resolution_y{32};
     u32 resolution_z{32};
@@ -49,7 +49,7 @@ public:
     void Execute() override {
         if (geometry_handles.empty()) return;
 
-        primal::geometry::FieldRasterizeParams params;
+        prism::geometry::FieldRasterizeParams params;
         params.bounds_min = bounds_min;
         params.bounds_max = bounds_max;
         params.resolution_x = resolution_x;
@@ -58,7 +58,7 @@ public:
         params.band_width = band_width;
         params.union_mode = union_mode;
 
-        auto output = primal::geometry::rasterize(geometry_handles, params);
+        auto output = prism::geometry::rasterize(geometry_handles, params);
 
         auto* field = CreateOutput<PCGRasterizedField>(0);
         field->data = std::move(output.data);
@@ -86,7 +86,7 @@ public:
         if (std::strcmp(name, "union_mode") == 0)    { union_mode = value > 0.5f; return true; }
         return false;
     }
-    bool SetParamByName(const char* name, primal::math::v3 value) override {
+    bool SetParamByName(const char* name, prism::math::v3 value) override {
         if (std::strcmp(name, "bounds_min") == 0) { bounds_min = value; return true; }
         if (std::strcmp(name, "bounds_max") == 0) { bounds_max = value; return true; }
         return false;
@@ -112,4 +112,4 @@ inline const PCGPinDescriptor RasterizedFieldNode::kPins[] = {
     {"rasterized_field", 0, PCGDataType::Field, false},
 };
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

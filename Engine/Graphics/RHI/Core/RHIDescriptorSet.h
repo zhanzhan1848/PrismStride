@@ -3,7 +3,7 @@
 #include "RHIResource.h"
 #include "RHIDescriptorSetLayout.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class RHIDescriptorSet : public RHIResource {
 public:

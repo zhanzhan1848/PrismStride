@@ -23,7 +23,7 @@
 #include <cmath>
 #include "Graphics/RHI/Core/RHIMath.h"
 
-namespace primal::graphics::scene_sync {
+namespace prism::graphics::scene_sync {
 
 namespace {
 
@@ -56,7 +56,7 @@ void SyncLightsFromECS(RenderScene& scene) {
 
         // Build Light component handle from entity_id.
         // light_component_id wraps entity.get_id() (see Light.cpp create()).
-        primal::light::component lc{ primal::light::light_component_id{ static_cast<id::id_type>(eid) } };
+        prism::light::component lc{ prism::light::light_component_id{ static_cast<id::id_type>(eid) } };
         if (!lc.is_valid()) continue;
         if (!lc.is_enabled()) continue;
 
@@ -123,4 +123,4 @@ void SyncLightsFromECS(RenderScene& scene) {
     scene.SwapLights(next);
 }
 
-} // namespace primal::graphics::scene_sync
+} // namespace prism::graphics::scene_sync

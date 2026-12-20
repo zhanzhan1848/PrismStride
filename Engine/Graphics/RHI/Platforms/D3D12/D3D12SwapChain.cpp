@@ -12,7 +12,7 @@
 
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rhi::d3d12 {
+namespace prism::graphics::rhi::d3d12 {
 
 namespace {
 
@@ -500,6 +500,6 @@ ResourceHandle D3D12SwapChain::GetBackBuffer(u32 index) const {
     return backBufferHandles_[index];
 }
 
-} // namespace primal::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi::d3d12
 
 #endif // defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12

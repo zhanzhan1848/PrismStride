@@ -14,7 +14,7 @@
 // object_size/key_at/value_at）。未知 limit 类型 / 关节数 ≠3 的 twoBone →
 // 结构化拒绝。关节序解析需要骨架实例（骨名→序匹配），接口以骨架入参完成。
 
-namespace primal::animation
+namespace prism::animation
 {
 	struct rig_ik_chain
 	{
@@ -71,4 +71,4 @@ namespace primal::animation
 		const skeleton_data& skeleton, rig_parse_error& error);
 	void destroy_rig_profile_resource(id::id_type id);
 	const rig_profile* get_rig_profile(id::id_type id);
-} // namespace primal::animation
+} // namespace prism::animation

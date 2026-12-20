@@ -25,7 +25,7 @@
 #include "../../Core/RHITypes.h"
 #include "D3D12Abi.h"
 
-namespace primal::graphics::rhi::d3d12 {
+namespace prism::graphics::rhi::d3d12 {
 
 /// RHI DataFormat -> DXGI_FORMAT。无等价物返回 kDXGIFormat_Unknown（0）。
 u32 ToDxgiFormat(DataFormat format);
@@ -60,4 +60,4 @@ inline bool IsSrgbDataFormat(DataFormat format) {
     }
 }
 
-} // namespace primal::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi::d3d12

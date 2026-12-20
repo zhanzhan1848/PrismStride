@@ -21,7 +21,7 @@
 #include "meshoptimizer.h"
 #include "../Engine/Utilities/Hash.h"
 
-namespace primal::tools
+namespace prism::tools
 {
 	namespace
 	{

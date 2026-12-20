@@ -2,7 +2,7 @@
 
 #include "CommonHeaders.h"
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 // ============================================================================
 // DDGISlotMap — DDGI 三缓冲槽位的单一事实源（GI 能量所有权修复 Phase 1d，
@@ -34,4 +34,4 @@ inline DDGIFrameResources DDGISlotsForFrame(u32 frame) {
     return { w, w, (frame + 2u) % 3u };
 }
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

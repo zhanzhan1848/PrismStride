@@ -12,11 +12,11 @@
 #include <cstring>
 #include <cmath>
 
-using namespace primal;
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-using namespace primal::graphics::rhi::math;
-using namespace primal::graphics::rendergraph;
+using namespace prism;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+using namespace prism::graphics::rhi::math;
+using namespace prism::graphics::rendergraph;
 
 // Material Uniform Data (Color)
 struct MaterialUniformData {
@@ -25,7 +25,7 @@ struct MaterialUniformData {
 
 // Engine_Test Implementation
 Engine_Test::Engine_Test() 
-    : primal::test::RenderTestRunner(std::make_unique<CSMIntegrationRenderGraphTestCase>()) 
+    : prism::test::RenderTestRunner(std::make_unique<CSMIntegrationRenderGraphTestCase>())
 {}
 
 
@@ -505,7 +505,7 @@ bool CSMIntegrationRenderGraphTestCase::Initialize() {
     scene.AddLight(directionalLight);
 
     // Setup Input
-    using namespace primal::input;
+    using namespace prism::input;
     input_source source{};
     source.binding = std::hash<std::string>()("debug_toggle");
     source.source_type = input_source::keyboard;
@@ -518,7 +518,7 @@ bool CSMIntegrationRenderGraphTestCase::Initialize() {
     v3 target = {0.0f, 0.0f, 0.0f};
     v3 up = {0.0f, 1.0f, 0.0f};
     view.SetViewMatrix(CreateLookAtMatrix(eye, target, up));
-    view.SetProjectionMatrix(rhi::metal::CreatePerspectiveMatrix(60.0f * primal::graphics::rhi::math::constants::DEG_TO_RAD, 1280.0f/720.0f, 0.1f, 100.0f));
+    view.SetProjectionMatrix(rhi::metal::CreatePerspectiveMatrix(60.0f * prism::graphics::rhi::math::constants::DEG_TO_RAD, 1280.0f/720.0f, 0.1f, 100.0f));
 
     std::cout << "Init Complete" << std::endl;
     return true;
@@ -674,12 +674,12 @@ void CSMIntegrationRenderGraphTestCase::Run() {
     }
     
     // Update Projection with correct aspect ratio
-    view.SetProjectionMatrix(rhi::metal::CreatePerspectiveMatrix(60.0f * primal::graphics::rhi::math::constants::DEG_TO_RAD, (float)backBufferDesc.size.x/(float)backBufferDesc.size.y, 0.1f, 100.0f));
+    view.SetProjectionMatrix(rhi::metal::CreatePerspectiveMatrix(60.0f * prism::graphics::rhi::math::constants::DEG_TO_RAD, (float)backBufferDesc.size.x/(float)backBufferDesc.size.y, 0.1f, 100.0f));
 
     // Update Global Data
     GlobalShaderData globalData{};
-    primal::math::v3 eye = {0.0f, 10.0f, -10.0f};
-    primal::math::v3 target = {0.0f, 0.0f, 0.0f};
+    prism::math::v3 eye = {0.0f, 10.0f, -10.0f};
+    prism::math::v3 target = {0.0f, 0.0f, 0.0f};
     
     if (globalBufferMapped) {
         globalData.view = view.GetViewMatrix();
@@ -693,24 +693,24 @@ void CSMIntegrationRenderGraphTestCase::Run() {
     }
     
     // Update Shadow Global Data (Light VP)
-    primal::math::m4x4 lightVP = rhi::math::MatrixIdentity();
+    prism::math::m4x4 lightVP = rhi::math::MatrixIdentity();
     
     // Light Direction: {0.5f, -1.0f, 0.5f}
-    primal::math::v3 lightDir = {0.5f, -1.0f, 0.5f};
+    prism::math::v3 lightDir = {0.5f, -1.0f, 0.5f};
     float len = sqrt(lightDir.x*lightDir.x + lightDir.y*lightDir.y + lightDir.z*lightDir.z);
     lightDir = {lightDir.x/len, lightDir.y/len, lightDir.z/len};
     
-    primal::math::v3 lightEye = {-lightDir.x * 20.0f, -lightDir.y * 20.0f, -lightDir.z * 20.0f};
-    primal::math::m4x4 lightView = rhi::math::CreateLookAtMatrix(lightEye, {0,0,0}, {0,1,0});
+    prism::math::v3 lightEye = {-lightDir.x * 20.0f, -lightDir.y * 20.0f, -lightDir.z * 20.0f};
+    prism::math::m4x4 lightView = rhi::math::CreateLookAtMatrix(lightEye, {0,0,0}, {0,1,0});
 
     // Fix for Metal Ortho (LH) vs LookAt (RH)
     // Metal Ortho expects +Z for depth [0, 1], but LookAt (RH) produces -Z for forward.
     // We flip Z to convert RH View Space to LH View Space.
-    primal::math::m4x4 flipZ = rhi::math::CreateScaleMatrix({1.0f, 1.0f, -1.0f});
+    prism::math::m4x4 flipZ = rhi::math::CreateScaleMatrix({1.0f, 1.0f, -1.0f});
     lightView = flipZ * lightView;
 
     // Increase Ortho size to cover the whole scene (Floor is 10x10, so 20-30 is safe)
-    primal::math::m4x4 lightProj = rhi::metal::CreateOrthographicMatrix(-30, 30, -30, 30, 0.1f, 100.0f);
+    prism::math::m4x4 lightProj = rhi::metal::CreateOrthographicMatrix(-30, 30, -30, 30, 0.1f, 100.0f);
     lightVP = lightProj * lightView;
 
     if (shadowGlobalBufferMapped) {
@@ -728,7 +728,7 @@ void CSMIntegrationRenderGraphTestCase::Run() {
         ForwardLightBuffer lightData{};
         lightData.directionalLightCount = 1;
         // Direction: {0.5f, -1.0f, 0.5f} normalized
-        primal::math::v3 dir = {0.5f, -1.0f, 0.5f};
+        prism::math::v3 dir = {0.5f, -1.0f, 0.5f};
         float len = sqrt(dir.x*dir.x + dir.y*dir.y + dir.z*dir.z);
         lightData.directionalLights[0].directionAndIntensity = {dir.x/len, dir.y/len, dir.z/len, 1.0f};
         lightData.directionalLights[0].colorAndShadow = {1.0f, 0.95f, 0.8f, 1.0f}; // Shadow enabled
@@ -800,7 +800,7 @@ void CSMIntegrationRenderGraphTestCase::Run() {
             desc.colorAttachments[0].texture = context.graph->GetResource(data.shadowMoments)->GetPhysicalHandle();
             desc.colorAttachments[0].loadOp = LoadAction::Clear;
             desc.colorAttachments[0].storeOp = StoreAction::Store;
-            desc.colorAttachments[0].clearValue = ClearValue{primal::math::v4{1.0f, 1.0f, 0.0f, 0.0f}};
+            desc.colorAttachments[0].clearValue = ClearValue{prism::math::v4{1.0f, 1.0f, 0.0f, 0.0f}};
 
             // Depth Attachment
             desc.depthAttachment.texture = context.graph->GetResource(data.shadowDepth)->GetPhysicalHandle();
@@ -815,7 +815,7 @@ void CSMIntegrationRenderGraphTestCase::Run() {
             vp.size = {2048.0f, 2048.0f}; vp.maxDepth = 1.0f;
             context.cmdBuffer->SetViewport(vp);
             
-            primal::graphics::rhi::Rect scissor{};
+            prism::graphics::rhi::Rect scissor{};
             scissor.extent = {2048, 2048};
             context.cmdBuffer->SetScissor(scissor);
             
@@ -896,25 +896,25 @@ void CSMIntegrationRenderGraphTestCase::Run() {
             desc.colorAttachments[0].texture = context.graph->GetResource(data.backBuffer)->GetPhysicalHandle();
             desc.colorAttachments[0].loadOp = LoadAction::Clear;
             desc.colorAttachments[0].storeOp = StoreAction::Store;
-            desc.colorAttachments[0].clearValue = ClearValue{primal::math::v4{0.2f, 0.3f, 0.4f, 1.0f}};
+            desc.colorAttachments[0].clearValue = ClearValue{prism::math::v4{0.2f, 0.3f, 0.4f, 1.0f}};
             
             // 1: WorldPos
             desc.colorAttachments[1].texture = context.graph->GetResource(data.worldPosBuffer)->GetPhysicalHandle();
             desc.colorAttachments[1].loadOp = LoadAction::Clear;
             desc.colorAttachments[1].storeOp = StoreAction::Store;
-            desc.colorAttachments[1].clearValue = ClearValue{primal::math::v4{0.0f, 0.0f, 0.0f, 0.0f}};
+            desc.colorAttachments[1].clearValue = ClearValue{prism::math::v4{0.0f, 0.0f, 0.0f, 0.0f}};
 
             // 2: Normal
             desc.colorAttachments[2].texture = context.graph->GetResource(data.normalBuffer)->GetPhysicalHandle();
             desc.colorAttachments[2].loadOp = LoadAction::Clear;
             desc.colorAttachments[2].storeOp = StoreAction::Store;
-            desc.colorAttachments[2].clearValue = ClearValue{primal::math::v4{0.0f, 0.0f, 0.0f, 0.0f}};
+            desc.colorAttachments[2].clearValue = ClearValue{prism::math::v4{0.0f, 0.0f, 0.0f, 0.0f}};
             
             // 3: UV
             desc.colorAttachments[3].texture = context.graph->GetResource(data.uvBuffer)->GetPhysicalHandle();
             desc.colorAttachments[3].loadOp = LoadAction::Clear;
             desc.colorAttachments[3].storeOp = StoreAction::Store;
-            desc.colorAttachments[3].clearValue = ClearValue{primal::math::v4{0.0f, 0.0f, 0.0f, 0.0f}};
+            desc.colorAttachments[3].clearValue = ClearValue{prism::math::v4{0.0f, 0.0f, 0.0f, 0.0f}};
             
             // Depth Buffer
             desc.depthAttachment.texture = context.graph->GetResource(data.depthBuffer)->GetPhysicalHandle();
@@ -929,7 +929,7 @@ void CSMIntegrationRenderGraphTestCase::Run() {
             vp.size = {(float)backBufferDesc.size.x, (float)backBufferDesc.size.y}; vp.maxDepth = 1.0f;
             context.cmdBuffer->SetViewport(vp);
             
-            primal::graphics::rhi::Rect scissor{};
+            prism::graphics::rhi::Rect scissor{};
             // FORCE SCISSOR
             scissor.extent = { (uint32_t)backBufferDesc.size.x, (uint32_t)backBufferDesc.size.y };
             context.cmdBuffer->SetScissor(scissor);
@@ -943,7 +943,7 @@ void CSMIntegrationRenderGraphTestCase::Run() {
 
     // Add Debug Pass
     // stale-test port: AddDebugPass takes utl::vector
-    primal::utl::vector<primal::graphics::DebugResource> debugResources;
+    prism::utl::vector<prism::graphics::DebugResource> debugResources;
     debugResources.push_back({"ShadowMoments", shadowData.shadowMoments});
     debugResources.push_back({"ShadowDepth", shadowData.shadowDepth});
     debugResources.push_back({"MainDepth", mainPassData.depthBuffer});
@@ -951,7 +951,7 @@ void CSMIntegrationRenderGraphTestCase::Run() {
     debugResources.push_back({"Normal", mainPassData.normalBuffer});
     debugResources.push_back({"UV", mainPassData.uvBuffer});
     
-    primal::graphics::AddDebugPass(*renderGraph, mainPassData.backBuffer, debugResources);
+    prism::graphics::AddDebugPass(*renderGraph, mainPassData.backBuffer, debugResources);
 
     renderGraph->Compile();
     
@@ -983,15 +983,15 @@ void CSMIntegrationRenderGraphTestCase::Run() {
     }
 
     // Input Update
-    primal::input::input_value val;
+    prism::input::input_value val;
     val.previous = val.current;
     // Note: In a real engine, the platform layer (Window/OS) updates the 'current' value via events.
     // The 'previous' value should be updated at the end of the frame to prepare for the next frame.
-    // However, primal::input doesn't seem to have a frame-end update function exposed.
+    // However, prism::input doesn't seem to have a frame-end update function exposed.
     // It relies on events updating 'current'.
     // The issue with F1 toggling too fast is that 'previous' is not being updated to 'current' at frame boundaries.
-    // But since primal::input::get reads from internal state, we can't easily fix the internal 'previous' state from here without access.
-    // Wait, primal::input::get returns a value struct that has both previous and current.
+    // But since prism::input::get reads from internal state, we can't easily fix the internal 'previous' state from here without access.
+    // Wait, prism::input::get returns a value struct that has both previous and current.
     // The input system implementation (Input.cpp/h) manages the state.
     // If the input system is event-based (MacKeyboard.mm), it updates 'current' when key is pressed/released.
     // It does NOT automatically update 'previous' every frame unless there is an explicit 'Update()' call in the engine loop.
@@ -1026,7 +1026,7 @@ void CSMIntegrationRenderGraphTestCase::Shutdown() {
     renderGraph.reset();
     
     // 3. Shutdown Debug Pass Static Renderer (Important! Before device destruction)
-    primal::graphics::ShutdownDebugPass();
+    prism::graphics::ShutdownDebugPass();
 
     // 4. Destroy Scene Resources
     if (cubeMesh) {

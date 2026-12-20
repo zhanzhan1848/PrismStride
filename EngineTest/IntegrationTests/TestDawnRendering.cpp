@@ -5,8 +5,8 @@
 #include <iostream>
 #include <cmath>
 
-using namespace primal::graphics::rhi;
-using namespace primal::graphics::rhi::handles;
+using namespace prism::graphics::rhi;
+using namespace prism::graphics::rhi::handles;
 
 // ============================================================
 // Construction / Destruction
@@ -45,12 +45,12 @@ bool Engine_Test::initialize() {
     std::cout << "[DawnRendering] Initializing..." << std::endl;
 
     // 1. Create platform window
-    primal::platform::window_init_info windowInfo{
+    prism::platform::window_init_info windowInfo{
         nullptr, nullptr,
         "Dawn WebGPU Triangle",
         100, 100, 800, 600
     };
-    window_ = primal::platform::create_window(&windowInfo);
+    window_ = prism::platform::create_window(&windowInfo);
     if (!window_.is_valid()) {
         std::cerr << "[DawnRendering] Failed to create window" << std::endl;
         return false;
@@ -229,7 +229,7 @@ void Engine_Test::shutdown() {
 
     if (window_.is_valid())
     {
-        primal::platform::remove_window(window_.get_id());
+        prism::platform::remove_window(window_.get_id());
     }
 
     std::cout << "[DawnRendering] Shutdown complete" << std::endl;

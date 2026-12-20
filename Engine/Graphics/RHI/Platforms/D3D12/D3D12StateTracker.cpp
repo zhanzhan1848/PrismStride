@@ -9,7 +9,7 @@
 
 #include <utility>
 
-namespace primal::graphics::rhi::d3d12 {
+namespace prism::graphics::rhi::d3d12 {
 
 bool D3D12StateTracker::RegisterResource(u64 resource, bool isTexture,
                                          u32 mipLevels, u32 arraySize,
@@ -243,4 +243,4 @@ const D3D12StateTracker::SubEntry* D3D12StateTracker::ResolveSub(
     return nullptr;
 }
 
-} // namespace primal::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi::d3d12

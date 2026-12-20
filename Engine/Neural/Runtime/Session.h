@@ -6,7 +6,7 @@
 #include <span>
 #include <string_view>
 
-namespace primal::neural {
+namespace prism::neural {
 
 enum class Error {
     None,
@@ -109,4 +109,4 @@ private:
     std::vector<f32> staged_;
 };
 
-} // namespace primal::neural
+} // namespace prism::neural

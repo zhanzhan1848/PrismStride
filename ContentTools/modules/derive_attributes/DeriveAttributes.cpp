@@ -5,15 +5,15 @@
 #include <cmath>
 #include <vector>
 
-namespace primal::tools::derive {
+namespace prism::tools::derive {
 namespace {
 
-using primal::math::v2;
-using primal::math::v3;
-using primal::math::v4;
-using primal::tools::Severity;
-using primal::tools::ErrorReport;
-using primal::utl::vector;
+using prism::math::v2;
+using prism::math::v3;
+using prism::math::v4;
+using prism::tools::Severity;
+using prism::tools::ErrorReport;
+using prism::utl::vector;
 
 // ---- face normal --------------------------------------------------------
 
@@ -69,7 +69,7 @@ f32 vertex_angle(const ProcessableMesh& m, u32 tri_idx, u32 corner_local) {
                                   m.positions[b].z - m.positions[c].z});
     const f32 d = dot_v3(e0, e1);
     if (d >  1.f) return 0.f;
-    if (d < -1.f) return primal::math::pi;
+    if (d < -1.f) return prism::math::pi;
     return std::acos(d);
 }
 
@@ -139,7 +139,7 @@ struct VertSlots {
 void compute_faceted_normals(ProcessableMesh& m, f32 angle_degrees) {
     const u32 num_verts = (u32)m.positions.size();
     const u32 num_tris  = (u32)m.indices.size() / 3;
-    const f32 cos_threshold = std::cos(angle_degrees * primal::math::pi / 180.f);
+    const f32 cos_threshold = std::cos(angle_degrees * prism::math::pi / 180.f);
 
     // Per original vertex: list of slots (each slot has its accumulated normal).
     std::vector<std::vector<u32>> vert_slot_list(num_verts);
@@ -307,7 +307,7 @@ void compute_area_weighted_tangent(ProcessableMesh& m) {
 
 u32 find_texture_uv_set(const ProcessableMesh& m) {
     for (u32 i = 0; i < (u32)m.uv_sets.size(); ++i) {
-        if (m.uv_sets[i].purpose == primal::tools::UVSetPurpose::Texture &&
+        if (m.uv_sets[i].purpose == prism::tools::UVSetPurpose::Texture &&
             !m.uv_sets[i].coords.empty()) {
             return i;
         }
@@ -411,4 +411,4 @@ bool Run(ProcessableMesh& io, const Params& params,
     return true;
 }
 
-}  // namespace primal::tools::derive
+}  // namespace prism::tools::derive

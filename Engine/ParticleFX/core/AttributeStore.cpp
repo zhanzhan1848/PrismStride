@@ -5,7 +5,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx {
+namespace prism::pfx {
 
 attribute_store::~attribute_store() { shutdown(); }
 
@@ -107,6 +107,6 @@ u32 attribute_store::find_channel(u32 name_hash) const {
     return u32_invalid_id;
 }
 
-} // namespace primal::pfx
+} // namespace prism::pfx
 
 #endif // !DISABLE_PARTICLE_FX

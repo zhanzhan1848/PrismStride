@@ -3,11 +3,11 @@
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 #include <functional>
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
     class RenderGraph;
 }
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 using namespace rendergraph;
 
@@ -72,4 +72,4 @@ struct TAADiagnosticView {
 bool GetTAADiagnosticView(u32 frameIndex, TAADiagnosticView& view);
 
 } // namespace PostProcess
-} // namespace primal::graphics
+} // namespace prism::graphics

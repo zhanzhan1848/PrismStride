@@ -14,7 +14,7 @@
 #include <cstdlib>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 RHIGarbageCollector::~RHIGarbageCollector() {
     Shutdown();
@@ -144,4 +144,4 @@ void RHIGarbageCollector::SetCurrentFrame(u64 frameIndex) {
     currentFrame_ = frameIndex;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

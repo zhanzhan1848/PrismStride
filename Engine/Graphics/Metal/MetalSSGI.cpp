@@ -8,7 +8,7 @@
 #include "MetalLight.h"
 #include "shaders/ShaderType.h"
 
-namespace primal::graphics::metal::ssgi
+namespace prism::graphics::metal::ssgi
 {
     namespace 
     {

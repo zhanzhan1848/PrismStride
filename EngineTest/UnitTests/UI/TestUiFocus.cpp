@@ -5,7 +5,7 @@
 #include <iostream>
 #include <string>
 
-using namespace primal::ui;
+using namespace prism::ui;
 
 static int g_failures = 0;
 #define CHECK(cond, msg) do { \

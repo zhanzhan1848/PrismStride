@@ -3,7 +3,7 @@
 #include "CommonHeaders.h"
 #include "../RHI/Core/RHIDevice.h"
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 struct SDFCascade;
 
@@ -19,4 +19,4 @@ public:
                                   const SDFCascade& cascade) = 0;
 };
 
-} // namespace primal::graphics::nanite
+} // namespace prism::graphics::nanite

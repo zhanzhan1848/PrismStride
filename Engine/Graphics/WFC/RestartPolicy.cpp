@@ -1,7 +1,7 @@
 // Engine/Graphics/WFC/RestartPolicy.cpp
 #include "RestartPolicy.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 RestartPolicy::Decision RestartPolicy::OnContradiction(WFCGridCoord coord,
                                                        wfc_tile_id attempted_tile,
@@ -70,4 +70,4 @@ void RestartPolicy::DecayAll() {
     }
 }
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

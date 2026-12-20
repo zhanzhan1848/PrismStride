@@ -12,21 +12,21 @@
 #include "CommonHeaders.h"
 #include "RHITypes.h"
 
-namespace primal::graphics::rhi::math {
+namespace prism::graphics::rhi::math {
 
 // === 类型别名，简化数学类型使用 ===
 
-using namespace primal::math;  // 使用项目现有的数学库
+using namespace prism::math;  // 使用项目现有的数学库
 
 // Expose types for RHI usage
-using m4x4 = primal::math::m4x4;
-using m4x4a = primal::math::m4x4a;
-using v2 = primal::math::v2;
-using v3 = primal::math::v3;
-using v4 = primal::math::v4;
-using v2a = primal::math::v2a;
-using v3a = primal::math::v3a;
-using v4a = primal::math::v4a;
+using m4x4 = prism::math::m4x4;
+using m4x4a = prism::math::m4x4a;
+using v2 = prism::math::v2;
+using v3 = prism::math::v3;
+using v4 = prism::math::v4;
+using v2a = prism::math::v2a;
+using v3a = prism::math::v3a;
+using v4a = prism::math::v4a;
 
 
 // === RHI特定的数学常量 ===
@@ -854,4 +854,4 @@ inline m4x4 MatrixTranslation(const v3& translation) {
 #endif
 }
 
-} // namespace primal::graphics::rhi::math
+} // namespace prism::graphics::rhi::math

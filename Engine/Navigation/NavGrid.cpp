@@ -23,7 +23,7 @@
 #include <queue>
 #include <vector>
 
-namespace primal::navigation {
+namespace prism::navigation {
 
 namespace {
 
@@ -809,4 +809,4 @@ nav_error deserialize(const char* text, size_t len, nav_grid& out_grid)
     return nav_error::ok;
 }
 
-} // namespace primal::navigation
+} // namespace prism::navigation

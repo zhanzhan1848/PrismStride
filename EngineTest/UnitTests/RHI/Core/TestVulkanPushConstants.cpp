@@ -27,7 +27,7 @@
 #include <vector>
 #include <cstring>
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
@@ -152,7 +152,7 @@ TestResult TestPushConstantsRed() {
     rpd.colorAttachments[0].format = DataFormat::RG8B8A8_UNorm;
     rpd.colorAttachments[0].loadOp = LoadAction::Clear;
     rpd.colorAttachments[0].storeOp = StoreAction::Store;
-    rpd.colorAttachments[0].clearValue.color = primal::math::v4{0.0f, 0.0f, 0.0f, 1.0f};
+    rpd.colorAttachments[0].clearValue.color = prism::math::v4{0.0f, 0.0f, 0.0f, 1.0f};
     rpd.viewport.topLeft = {0.0f, 0.0f};
     rpd.viewport.size = {float(Frame::kW), float(Frame::kH)};
     rpd.viewport.minDepth = 0.0f;
@@ -166,7 +166,7 @@ TestResult TestPushConstantsRed() {
     TEST_ASSERT(vcmd->Begin(), "Begin");
     vcmd->BeginRenderPass(rpd);
     vcmd->BindGraphicsPipeline(pipe);
-    primal::math::v4 color{1.0f, 0.0f, 0.0f, 1.0f};  // red
+    prism::math::v4 color{1.0f, 0.0f, 0.0f, 1.0f};  // red
     vcmd->PushConstants(pl, ShaderStage::Vertex, 0, 16, &color);
     vcmd->Draw(3, 0, 1, 0);
     vcmd->EndRenderPass();
@@ -248,14 +248,14 @@ TestResult TestShaderHotReload() {
     frame.Init(fx.base);
     constexpr u64 kBufSize = u64(Frame::kW) * Frame::kH * 4;
 
-    auto Render = [&](primal::math::v4 const& c) -> u32 {
+    auto Render = [&](prism::math::v4 const& c) -> u32 {
         RenderPassDesc rpd{};
         rpd.colorAttachments.resize(1);
         rpd.colorAttachments[0].texture = frame.rt;
         rpd.colorAttachments[0].format = DataFormat::RG8B8A8_UNorm;
         rpd.colorAttachments[0].loadOp = LoadAction::Clear;
         rpd.colorAttachments[0].storeOp = StoreAction::Store;
-        rpd.colorAttachments[0].clearValue.color = primal::math::v4{0,0,0,1};
+        rpd.colorAttachments[0].clearValue.color = prism::math::v4{0,0,0,1};
         rpd.viewport.topLeft = {0,0};
         rpd.viewport.size = {float(Frame::kW), float(Frame::kH)};
         rpd.viewport.minDepth = 0;
@@ -284,7 +284,7 @@ TestResult TestShaderHotReload() {
     };
 
     // Input color = vec4(1, 0.2, 0.2, 1) — v1 outputs (R=high, G=low, B=low)
-    u32 before = Render(primal::math::v4{1.0f, 0.2f, 0.2f, 1.0f});
+    u32 before = Render(prism::math::v4{1.0f, 0.2f, 0.2f, 1.0f});
     u8 rB = before & 0xFF, gB = (before >> 8) & 0xFF;
     std::cout << "[HotReload before] RGBA = (r=" << int(rB) << ",g=" << int(gB) << ")" << std::endl;
     TEST_ASSERT(rB > 200 && gB < 100, "v1: red dominant, green suppressed");
@@ -294,7 +294,7 @@ TestResult TestShaderHotReload() {
     TEST_ASSERT(ok, "ReloadShader returns true");
     fx.base->WaitIdle();
 
-    u32 after = Render(primal::math::v4{1.0f, 0.2f, 0.2f, 1.0f});
+    u32 after = Render(prism::math::v4{1.0f, 0.2f, 0.2f, 1.0f});
     u8 rA = after & 0xFF, gA = (after >> 8) & 0xFF;
     std::cout << "[HotReload after]  RGBA = (r=" << int(rA) << ",g=" << int(gA) << ")" << std::endl;
     // After v2: R should be low (was green=0.2*255=51), G should be high (was red=1.0*255=255)

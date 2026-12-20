@@ -31,7 +31,7 @@
 
 #include "RHITypes.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class RHIDeviceBase;
 
@@ -86,4 +86,4 @@ private:
     u64 bufferSize_  = 0;
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

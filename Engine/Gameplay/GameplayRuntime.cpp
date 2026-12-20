@@ -21,7 +21,7 @@
 #include <unordered_set>
 #include <vector>
 
-namespace primal::gameplay::runtime {
+namespace prism::gameplay::runtime {
 
 namespace {
 
@@ -744,4 +744,4 @@ bool trace_get(u32 index, u32& out_frame, trace_kind& out_kind,
     return true;
 }
 
-}  // namespace primal::gameplay::runtime
+}  // namespace prism::gameplay::runtime

@@ -10,7 +10,7 @@
 #include <iostream>
 #include <string>
 
-namespace primal::graphics
+namespace prism::graphics
 {
     namespace
     {
@@ -91,7 +91,7 @@ namespace primal::graphics
         const auto air_path = base / "editor_cube.air";
         g_metallib_path = base / "editor_cube.metallib";
 
-        if (!write_source_file(metal_path, primal::editor_shaders::kEditorCubeShaders)) {
+        if (!write_source_file(metal_path, prism::editor_shaders::kEditorCubeShaders)) {
             return false;
         }
 

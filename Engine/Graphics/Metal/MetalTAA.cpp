@@ -7,7 +7,7 @@
 #include <iostream>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::metal::taa
+namespace prism::graphics::metal::taa
 {
     namespace
     {

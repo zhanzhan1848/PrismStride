@@ -1,7 +1,7 @@
 #pragma once
 #include "ComponentsCommon.h"
 
-namespace primal::transform {
+namespace prism::transform {
 
 	struct init_info
 	{

@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace primal::fluid {
+namespace prism::fluid {
 
 struct LiquidSurfaceVertex {
     Vec3 positionMeters{};
@@ -48,4 +48,4 @@ bool BuildLiquidSurfaceMesh(const std::vector<Particle>& particles,
 bool ValidateClosedLiquidSurface(const LiquidSurfaceMeshData& mesh,
                                  std::string* error = nullptr);
 
-} // namespace primal::fluid
+} // namespace prism::fluid

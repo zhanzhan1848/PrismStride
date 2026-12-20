@@ -11,8 +11,8 @@
 // registry; drain it before exit or ~free_list asserts !_size at teardown.
 #include "Content/ContentToEngine.h"
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 // --- Mock Classes ---
@@ -203,13 +203,13 @@ public:
         auto good=build(2,0);auto meshes=adapter.LoadRenderItemData(&device,good.data(),u32(good.size()));
         bool ok=meshes.size()==2 && meshes[0].name=="legacy" && meshes[1].name=="new-v2";
         for(size_t i=0;i<meshes.size();++i) {
-            RHIMeshAsset asset{};const auto raw=primal::content::get_rhi_mesh_id(meshes[i].meshEntityId);
-            ok &= primal::content::get_rhi_mesh_asset(raw,asset) && asset.card_bake.cards.size()==1 &&
+            RHIMeshAsset asset{};const auto raw=prism::content::get_rhi_mesh_id(meshes[i].meshEntityId);
+            ok &= prism::content::get_rhi_mesh_asset(raw,asset) && asset.card_bake.cards.size()==1 &&
                   asset.card_bake.surfels.size()==1;
             if(asset.card_bake.cards.size()==1)ok &= asset.card_bake.cards[0].center[0]==float(i+1);
             if(asset.card_bake.surfels.size()==1)ok &= asset.card_bake.surfels[0].pos[1]==3.f;
             if(meshes[i].mesh){meshes[i].mesh->Destroy(&device);delete meshes[i].mesh;}
-            if(meshes[i].ownsMeshContentResource)primal::content::destroy_resource(meshes[i].meshEntityId,primal::content::asset_type::mesh,primal::content::GraphicsAPI::RHI);
+            if(meshes[i].ownsMeshContentResource)prism::content::destroy_resource(meshes[i].meshEntityId,prism::content::asset_type::mesh,prism::content::GraphicsAPI::RHI);
         }
         ok &= device.buffersCreated==device.buffersDestroyed;
         // First mesh is registered before the second card section fails: an
@@ -218,7 +218,7 @@ public:
             auto invalid=build(version,trunc);auto failed=adapter.LoadRenderItemData(&device,invalid.data(),u32(invalid.size()));
             ok &= failed.empty() && device.buffersCreated==device.buffersDestroyed;
             // Avoid leaking evidence in case of a regression that returns a partial result.
-            for(auto& item:failed){if(item.mesh){item.mesh->Destroy(&device);delete item.mesh;}if(item.ownsMeshContentResource)primal::content::destroy_resource(item.meshEntityId,primal::content::asset_type::mesh,primal::content::GraphicsAPI::RHI);}
+            for(auto& item:failed){if(item.mesh){item.mesh->Destroy(&device);delete item.mesh;}if(item.ownsMeshContentResource)prism::content::destroy_resource(item.meshEntityId,prism::content::asset_type::mesh,prism::content::GraphicsAPI::RHI);}
         }
         return ok?TestResult::Passed:TestResult::Failed;
     }
@@ -535,6 +535,6 @@ int main() {
     // LoadRenderItemData registers meshes in the Content-layer static
     // free_list<RHIMeshAsset> registry; drain before exit or the static
     // destructor asserts !_size (FreeList.h:27).
-    primal::content::shutdown();
+    prism::content::shutdown();
     return result;
 }

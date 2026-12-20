@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-namespace primal::content {
+namespace prism::content {
 
 struct ModelSurfaceMaterial {
     std::array<float, 3> emission{};
@@ -113,4 +113,4 @@ inline bool ReadModelSurfaceTrailer(const void* data, size_t size, size_t expect
     return true;
 }
 
-} // namespace primal::content
+} // namespace prism::content

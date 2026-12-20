@@ -9,7 +9,7 @@
 #include <cstring>
 #include <algorithm>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 namespace {
 
@@ -395,6 +395,6 @@ void DawnDescriptorSetLayout::Destroy() {
     bindingMappings_.clear();
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_WEBGPU

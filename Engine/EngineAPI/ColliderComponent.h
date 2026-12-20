@@ -2,7 +2,7 @@
 
 #include "Components/ComponentsCommon.h"
 
-namespace primal::collider {
+namespace prism::collider {
 
 DEFINE_TYPED_ID(collider_component_id);
 
@@ -30,4 +30,4 @@ private:
     collider_component_id _id;
 };
 
-} // namespace primal::collider
+} // namespace prism::collider

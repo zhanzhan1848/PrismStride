@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-using namespace primal::fluid;
+using namespace prism::fluid;
 
 namespace {
 

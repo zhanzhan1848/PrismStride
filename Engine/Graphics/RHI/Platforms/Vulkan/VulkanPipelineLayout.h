@@ -14,7 +14,7 @@
 
 #include "../../Core/RHIPipelineLayout.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class VulkanDevice;
 
@@ -42,6 +42,6 @@ private:
     VkPipelineLayout layout_{VK_NULL_HANDLE};
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_VULKAN

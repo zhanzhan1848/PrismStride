@@ -9,7 +9,7 @@
 #include <mach-o/dyld.h>
 
 
-namespace primal::content
+namespace prism::content
 {
 	namespace
 	{

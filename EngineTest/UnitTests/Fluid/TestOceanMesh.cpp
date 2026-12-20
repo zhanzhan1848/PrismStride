@@ -8,7 +8,7 @@
 #include <limits>
 
 int main() {
-    using namespace primal::graphics::fluid;
+    using namespace prism::graphics::fluid;
     OceanGridDesc desc{};
     desc.minX = -10.f;
     desc.maxX = 10.f;

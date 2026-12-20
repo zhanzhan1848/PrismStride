@@ -6,7 +6,7 @@
 #include <cmath>
 #include <vector>
 
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 
 // Albedo bytes are sRGB encoded; alpha, normal and ORM components are linear.
 // Albedo mips use native WGSL linear blits, matching the frozen Vulkan path.
@@ -79,4 +79,4 @@ inline graphics::rhi::ResourceHandle CreateTexture(
     return texture;
 }
 
-} // namespace primal::tests::dawn_sponza
+} // namespace prism::tests::dawn_sponza

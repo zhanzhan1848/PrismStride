@@ -20,7 +20,7 @@
 #include "../../Utilities/Vector.h"
 #include "WFCTypes.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 class WaveGrid;
 class TileAdjacencyTable;
@@ -60,4 +60,4 @@ private:
     utl::vector<WFCGridCoord> dirty_queue_;
 };
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

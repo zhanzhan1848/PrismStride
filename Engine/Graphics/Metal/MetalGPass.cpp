@@ -10,7 +10,7 @@
 #include "MetalPreProcess.h"
 #include "Graphics/Lighting/LightProbeManager.h"
 
-namespace primal::graphics::metal::gpass
+namespace prism::graphics::metal::gpass
 {
     namespace
     {

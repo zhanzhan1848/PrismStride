@@ -10,7 +10,7 @@
 
 #include <vector>
 
-namespace primal::platform
+namespace prism::platform
 {
     namespace
     {
@@ -64,7 +64,7 @@ namespace primal::platform
 
                 content_w_ = desc.width > 0 ? desc.width : 1280;
                 content_h_ = desc.height > 0 ? desc.height : 720;
-                title_ = desc.title ? desc.title : "PrimalPlayer";
+                title_ = desc.title ? desc.title : "Prism Player";
 
                 DWORD style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
                 if (!desc.resizable)

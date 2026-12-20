@@ -3,7 +3,7 @@
 #include "Graphics/MaterialGraph/MaterialNode.h"
 #include <cstring>
 
-namespace primal::graphics::material_graph {
+namespace prism::graphics::material_graph {
 
 // ============================================================================
 // M5.6: Virtual Texture 材质节点
@@ -97,4 +97,4 @@ inline const MaterialPinDescriptor SampleTextureNode::kPins[] = {
     {"rgba", 0, MaterialDataType::Float4, false},
 };
 
-} // namespace primal::graphics::material_graph
+} // namespace prism::graphics::material_graph

@@ -10,7 +10,7 @@
 #define STBTT_STATIC
 #include <stb_truetype.h>
 
-namespace primal::ui
+namespace prism::ui
 {
     namespace
     {

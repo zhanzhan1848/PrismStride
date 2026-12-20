@@ -2,7 +2,7 @@
 
 #include <stdexcept>
 
-namespace primal::script {
+namespace prism::script {
 
 ScriptState& ScriptState::instance() {
     static ScriptState s;
@@ -216,4 +216,4 @@ void ScriptState::set(const std::vector<std::string>& path, const StateValue& v,
     }
 }
 
-}  // namespace primal::script
+}  // namespace prism::script

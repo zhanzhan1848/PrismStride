@@ -14,7 +14,7 @@
 #include <utility>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 MetalShader::MetalShader(MetalDevice& device, const void* data, size_t size, ShaderStage stage, const char* entryPoint)
     : device_(device), data_(data), size_(size), stage_(stage), entryPoint_(entryPoint) {}
@@ -112,7 +112,7 @@ bool MetalShader::Initialize() {
         // 源码 dump 只留 stderr（太长且低频），结构化错误进黑匣子/宿主面板。
         std::string diagMsg = std::string("[MetalShader] Library creation failed: ")
             + (error ? error->localizedDescription()->utf8String() : "unknown error (error object is null)");
-        primal::diag::Emit(primal::diag::kLevelError, "RHI", diagMsg.c_str());
+        prism::diag::Emit(prism::diag::kLevelError, "RHI", diagMsg.c_str());
         PRIMAL_LOG_STREAM(Error, "RHI") << "[MetalShader] Library creation failed." << std::endl;
         if (error) {
             PRIMAL_LOG_STREAM(Error, "RHI") << "[MetalShader] Error: " 
@@ -198,4 +198,4 @@ void MetalShader::Destroy() {
     }
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

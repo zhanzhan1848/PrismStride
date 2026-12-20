@@ -1,6 +1,6 @@
 #include "Graphics/Field/FieldRegistry.h"
 
-namespace primal::graphics::field {
+namespace prism::graphics::field {
 
 FieldRegistry& FieldRegistry::Get() {
     static FieldRegistry instance;
@@ -85,4 +85,4 @@ void FieldRegistry::Clear() {
     count_ = 0;
 }
 
-} // namespace primal::graphics::field
+} // namespace prism::graphics::field

@@ -19,7 +19,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::test {
+namespace prism::pfx::test {
 
 // ---- 测试资产：单位正方形 z=0（两三角形，对角线 x=y） -------------------------
 // mode 0: 纯几何；mode 1: 顶点色（A=1 / B=0.1）+ uv0.u（A=1 / B=0.25），顶点按三角形复制
@@ -439,6 +439,6 @@ inline void run_all_mesh_location_tests() {
     std::cout << "All ParticleFX mesh location tests passed." << std::endl;
 }
 
-} // namespace primal::pfx::test
+} // namespace prism::pfx::test
 
 #endif // !DISABLE_PARTICLE_FX

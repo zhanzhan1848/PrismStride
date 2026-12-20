@@ -11,7 +11,7 @@
 #include <functional>
 #include <vector>
 
-namespace primal::test {
+namespace prism::test {
 
 struct DawnTestCase {
     std::string name;
@@ -42,15 +42,15 @@ private:
     bool TestMultiFrame();
 
     std::vector<DawnTestCase> testCases_;
-    primal::graphics::rhi::DawnDevice* device_{nullptr};
+    prism::graphics::rhi::DawnDevice* device_{nullptr};
 
     // Helper
     static std::string ReadShaderFile(const char* path);
 };
 
-} // namespace primal::test
+} // namespace prism::test
 
 // Engine_Test alias used by main entry point
-using Engine_Test = primal::test::DawnRendererTest;
+using Engine_Test = prism::test::DawnRendererTest;
 
 #endif // ENABLE_WEBGPU

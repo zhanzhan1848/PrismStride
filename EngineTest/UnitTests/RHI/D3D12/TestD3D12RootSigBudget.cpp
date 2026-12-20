@@ -8,8 +8,8 @@
 #include "../../TestFramework.h"
 #include "Graphics/RHI/Platforms/D3D12/D3D12RootSignatureBudget.h"
 
-using namespace primal::graphics::rhi;
-using namespace primal::graphics::rhi::d3d12;
+using namespace prism::graphics::rhi;
+using namespace prism::graphics::rhi::d3d12;
 using namespace Engine::Test;
 
 TestResult TestRootParameterCosts() {
@@ -41,7 +41,7 @@ TestResult TestRootParameterCosts() {
 
 TestResult TestTypicalLayoutsAndLimit() {
     // 典型布局：4 个 set（表）+ 1 个 CBV + 16 个 root constants
-    primal::utl::vector<D3D12RootParameterDesc> params;
+    prism::utl::vector<D3D12RootParameterDesc> params;
     for (int i = 0; i < 4; ++i) {
         D3D12RootParameterDesc table;
         table.kind = D3D12RootParameterDesc::Kind::DescriptorTable;
@@ -63,7 +63,7 @@ TestResult TestTypicalLayoutsAndLimit() {
     TEST_ASSERT(budget.descriptorCount == 256, "diagnostic descriptor count");
 
     // 60 DWORD root constants（=15 个 4-const 参数? 用单参数 240 常量 = 60 DWORD）+ 3 表 + 1 CBV = 65 > 64
-    primal::utl::vector<D3D12RootParameterDesc> over;
+    prism::utl::vector<D3D12RootParameterDesc> over;
     for (int i = 0; i < 3; ++i) {
         D3D12RootParameterDesc table;
         table.kind = D3D12RootParameterDesc::Kind::DescriptorTable;
@@ -82,7 +82,7 @@ TestResult TestTypicalLayoutsAndLimit() {
     TEST_ASSERT(std::string(overBudget.reason) == "exceeds_64_dword_limit", "failure reason");
 
     // 恰好 64：合法边界（边界条件——M0 记忆条：恰好占满是常见翻车点）
-    primal::utl::vector<D3D12RootParameterDesc> exact;
+    prism::utl::vector<D3D12RootParameterDesc> exact;
     for (int i = 0; i < 32; ++i) {
         D3D12RootParameterDesc rootDescriptor;
         rootDescriptor.kind = D3D12RootParameterDesc::Kind::RootSRV;
@@ -92,7 +92,7 @@ TestResult TestTypicalLayoutsAndLimit() {
     TEST_ASSERT(exactBudget.ok && exactBudget.dwords == 64, "exactly 64 DWORDs fits");
 
     // 65：一超即败
-    primal::utl::vector<D3D12RootParameterDesc> oneOver = exact;
+    prism::utl::vector<D3D12RootParameterDesc> oneOver = exact;
     D3D12RootParameterDesc table;
     table.kind = D3D12RootParameterDesc::Kind::DescriptorTable;
     oneOver.push_back(table);
@@ -132,7 +132,7 @@ TestResult TestEstimateFromRhiLayouts() {
     TEST_ASSERT(withPush.parameterCount == 3, "3 parameters after push constants");
 
     // 上限压测：62 个 set + 96B push = 62 + 6 = 68 > 64
-    primal::utl::vector<DescriptorSetLayoutDesc> many(62, DescriptorSetLayoutDesc{});
+    prism::utl::vector<DescriptorSetLayoutDesc> many(62, DescriptorSetLayoutDesc{});
     auto over = EstimateRootSignatureForLayouts(many.data(), static_cast<u32>(many.size()), 96);
     TEST_ASSERT(!over.ok, "62 sets + 96B push exceeds 64");
     return TestResult::Passed;

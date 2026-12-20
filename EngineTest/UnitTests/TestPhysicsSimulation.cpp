@@ -14,8 +14,8 @@
 #include <cmath>
 #include <iostream>
 
-using namespace primal::simulation;
-namespace math = primal::math;
+using namespace prism::simulation;
+namespace math = prism::math;
 
 namespace {
 
@@ -64,7 +64,7 @@ void test_accumulator()
 
 void test_layer_matrix()
 {
-    using namespace primal::simulation::layers;
+    using namespace prism::simulation::layers;
     check(!can_collide(kStatic, kStatic), "static-static no collide");
     check(can_collide(kStatic, kDynamic), "static-dynamic collide");
     check(can_collide(kStaticDetail, kDynamic) && !can_collide(kStaticDetail, kSoftBody)

@@ -5,7 +5,7 @@
 #include <sstream>
 #include <vector>
 
-namespace primal::graphics::utils {
+namespace prism::graphics::utils {
 
 class ShaderLoader {
 public:
@@ -20,4 +20,4 @@ public:
     }
 };
 
-} // namespace primal::graphics::utils
+} // namespace prism::graphics::utils

@@ -8,8 +8,8 @@
 #include "Components/Geometry.h"
 #include "EngineAPI/GameEntity.h"
 
-using namespace primal;
-using namespace primal::geometry;
+using namespace prism;
+using namespace prism::geometry;
 
 namespace {
     bool g_geometry_initialized = false;
@@ -206,7 +206,7 @@ EDITOR_INTERFACE id::id_type GeometryCreateEntity(GeometryHandle h, const float*
                                                    const float* rotation, const float* scale) {
     if (!h.is_valid()) return id::invalid_id;
     ensure_init();
-    using namespace primal::game_entity;
+    using namespace prism::game_entity;
     entity_info info{};
     transform::init_info tf{};
     if (position) { tf.position[0] = position[0]; tf.position[1] = position[1]; tf.position[2] = position[2]; }

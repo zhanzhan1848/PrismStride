@@ -4,7 +4,7 @@
 #include "VulkanCore.h"
 #include "VulkanResources.h"
 
-namespace primal::graphics::vulkan
+namespace prism::graphics::vulkan
 {
 	
 	void transitionImageLayout(VkDevice device, u32 index, VkCommandPool pool, VkImage image, VkFormat format, VkImageLayout oldLayout, VkImageLayout newLayout);
@@ -153,37 +153,37 @@ namespace primal::graphics::vulkan
 	//		{
 	//			switch (type)
 	//			{
-	//			case primal::graphics::vulkan::vulkan_texture::type::texture_1D:
+	//			case prism::graphics::vulkan::vulkan_texture::type::texture_1D:
 	//			{
 	//				image_type = VK_IMAGE_TYPE_1D;
 	//				view_type = VK_IMAGE_VIEW_TYPE_1D;
 	//			}	break;
-	//			case primal::graphics::vulkan::vulkan_texture::type::texture_2D:
+	//			case prism::graphics::vulkan::vulkan_texture::type::texture_2D:
 	//			{
 	//				image_type = VK_IMAGE_TYPE_2D;
 	//				view_type = VK_IMAGE_VIEW_TYPE_2D;
 	//			} break;
-	//			case primal::graphics::vulkan::vulkan_texture::type::texture_3D:
+	//			case prism::graphics::vulkan::vulkan_texture::type::texture_3D:
 	//			{
 	//				image_type = VK_IMAGE_TYPE_3D;
 	//				view_type = VK_IMAGE_VIEW_TYPE_3D;
 	//			} break;
-	//			case primal::graphics::vulkan::vulkan_texture::type::texture_cube:
+	//			case prism::graphics::vulkan::vulkan_texture::type::texture_cube:
 	//			{
 	//				image_type = VK_IMAGE_TYPE_2D;
 	//				view_type = VK_IMAGE_VIEW_TYPE_CUBE;
 	//			} break;
-	//			case primal::graphics::vulkan::vulkan_texture::type::texture_1D_array:
+	//			case prism::graphics::vulkan::vulkan_texture::type::texture_1D_array:
 	//			{
 	//				image_type = VK_IMAGE_TYPE_1D;
 	//				view_type = VK_IMAGE_VIEW_TYPE_1D_ARRAY;
 	//			} break;
-	//			case primal::graphics::vulkan::vulkan_texture::type::texture_2D_array:
+	//			case prism::graphics::vulkan::vulkan_texture::type::texture_2D_array:
 	//			{
 	//				image_type = VK_IMAGE_TYPE_2D;
 	//				view_type = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
 	//			} break;
-	//			case primal::graphics::vulkan::vulkan_texture::type::texture_cube_array:
+	//			case prism::graphics::vulkan::vulkan_texture::type::texture_cube_array:
 	//			{
 	//				image_type = VK_IMAGE_TYPE_2D;
 	//				view_type = VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;

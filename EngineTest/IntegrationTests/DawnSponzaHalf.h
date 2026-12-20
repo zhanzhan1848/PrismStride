@@ -1,6 +1,6 @@
 #pragma once
 
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 #ifdef __EMSCRIPTEN__
 // WASM Clang provides binary16 storage and conversion through __fp16.
 using HalfStorage = __fp16;

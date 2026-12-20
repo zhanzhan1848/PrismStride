@@ -10,7 +10,7 @@
 #include <cstdio>
 #include <utility>
 
-namespace primal::tools::pipeline {
+namespace prism::tools::pipeline {
 namespace {
 
 // Pipeline-level SIGABRT safety net. Third-party libraries (PMP uniform_remeshing,
@@ -295,4 +295,4 @@ void Run(ProcessableScene&& in, const Config& cfg, Result& out) {
     }
 }
 
-}  // namespace primal::tools::pipeline
+}  // namespace prism::tools::pipeline

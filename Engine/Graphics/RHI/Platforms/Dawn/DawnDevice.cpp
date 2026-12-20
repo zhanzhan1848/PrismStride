@@ -31,7 +31,7 @@
 #include <cstring>
 #include <chrono>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // === Helper structures for async callbacks ===
 
@@ -154,7 +154,7 @@ bool DawnDevice::initializeImpl() {
 
     WGPUDeviceDescriptor deviceDesc{};
     deviceDesc.nextInChain = nullptr;
-    deviceDesc.label = ToWGPUStringView("Primal Dawn Device");
+    deviceDesc.label = ToWGPUStringView("Prism Dawn Device");
     WGPUFeatureName requestedFeatures[1]{};
     deviceDesc.requiredFeatureCount = 0;
     deviceDesc.requiredFeatures = nullptr;
@@ -188,7 +188,7 @@ bool DawnDevice::initializeImpl() {
             // 单点汇聚重定向（CLI 规划 §11.3 轨道 B / L1 device-lost 结构化事件）。
             std::string msg = std::string("[DawnDevice] Device lost (") + reasonStr + "): "
                 + (message.data ? std::string(message.data, message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length) : "no message");
-            primal::diag::Emit(primal::diag::kLevelError, "RHI", msg.c_str());
+            prism::diag::Emit(prism::diag::kLevelError, "RHI", msg.c_str());
             PRIMAL_LOG_STREAM(Info, "RHI") << msg << std::endl;
         },
         .userdata1 = nullptr,
@@ -211,7 +211,7 @@ bool DawnDevice::initializeImpl() {
             }
             std::string msg = std::string("[DawnDevice] Device error (") + typeStr + "): "
                 + (message.data ? std::string(message.data, message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length) : "no message");
-            primal::diag::Emit(primal::diag::kLevelError, "RHI", msg.c_str());
+            prism::diag::Emit(prism::diag::kLevelError, "RHI", msg.c_str());
             PRIMAL_LOG_STREAM(Info, "RHI") << msg << std::endl;
         },
         .userdata1 = nullptr,
@@ -1614,6 +1614,6 @@ DawnRenderPass* DawnDevice::GetRenderPass(RenderPassHandle handle) {
     return renderPassAllocator_.Get(static_cast<u32>(handle));
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_WEBGPU

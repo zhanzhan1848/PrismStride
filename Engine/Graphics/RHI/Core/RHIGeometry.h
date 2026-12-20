@@ -5,7 +5,7 @@
 #include <limits>
 #include <algorithm>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 /**
  * @brief 轴对齐包围盒 (Axis-Aligned Bounding Box)
@@ -242,4 +242,4 @@ struct Frustum {
     }
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

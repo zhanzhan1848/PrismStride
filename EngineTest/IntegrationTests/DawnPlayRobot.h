@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 
 // The same 1.8 m +Z-facing rig and clips as DefaultPlay. The browser cooks
 // neither glTF nor textures at startup. See wasm/robot/cook.py for the format.
@@ -65,4 +65,4 @@ private:
     bool posed_ = false;
 };
 
-} // namespace primal::tests::dawn_sponza
+} // namespace prism::tests::dawn_sponza

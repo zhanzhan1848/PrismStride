@@ -6,7 +6,7 @@
 #include "Engine/Platform/Platform.h"
 #include "Engine/Platform/PlatformTypes.h"
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 TestResult TestCreateSwapChain_InvalidWindow() {
@@ -37,12 +37,12 @@ TestResult TestCreateSwapChain_InvalidWindow() {
 
 TestResult TestCreateSwapChain_ValidWindow() {
     // 1. Initialize Window
-    primal::platform::window_init_info init_info;
+    prism::platform::window_init_info init_info;
     init_info.caption = "Test Window";
     init_info.width = 800;
     init_info.height = 600;
     
-    primal::platform::window win = primal::platform::create_window(&init_info);
+    prism::platform::window win = prism::platform::create_window(&init_info);
     if (!win.is_valid()) return TestResult::Failed;
 
     // 2. Initialize Device
@@ -52,7 +52,7 @@ TestResult TestCreateSwapChain_ValidWindow() {
 
     MetalDevice device(deviceDesc);
     if (!device.Initialize()) {
-        primal::platform::remove_window(win.get_id());
+        prism::platform::remove_window(win.get_id());
         return TestResult::Failed;
     }
 
@@ -77,7 +77,7 @@ TestResult TestCreateSwapChain_ValidWindow() {
     }
     
     device.Shutdown();
-    primal::platform::remove_window(win.get_id());
+    prism::platform::remove_window(win.get_id());
     return TestResult::Passed;
 }
 

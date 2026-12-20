@@ -13,7 +13,7 @@
 // 经 EngineDLL AnimationAPI 或 create_resource 创建）。clip_index 指向动画
 // 容器内的第 N 个 clip。
 
-namespace primal::animation_player
+namespace prism::animation_player
 {
 	struct init_info
 	{
@@ -132,4 +132,4 @@ namespace primal::animation_player
 
 	bool capture_snapshot(u64 entity_id, player_snapshot& out);
 	bool restore_snapshot(u64 entity_id, const player_snapshot& in);
-} // namespace primal::animation_player
+} // namespace prism::animation_player

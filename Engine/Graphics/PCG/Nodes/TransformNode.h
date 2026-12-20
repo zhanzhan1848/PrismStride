@@ -5,7 +5,7 @@
 #include <cmath>
 #include <cstring>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 class TransformNode : public PCGNode {
 public:
@@ -94,4 +94,4 @@ inline const PCGPinDescriptor TransformNode::kPins[] = {
     {"points", 0, PCGDataType::PointSet, false},
 };
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

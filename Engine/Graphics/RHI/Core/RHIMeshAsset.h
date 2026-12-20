@@ -7,9 +7,9 @@
 #include <memory>
 #include "CardSurfaceIdentity.h"
 
-namespace primal::graphics::ray_geometry { struct MeshBLAS; }
+namespace prism::graphics::ray_geometry { struct MeshBLAS; }
 
-namespace primal::graphics::rhi
+namespace prism::graphics::rhi
 {
     struct RHIMeshlet
     {

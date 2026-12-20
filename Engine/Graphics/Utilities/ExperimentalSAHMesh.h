@@ -13,10 +13,10 @@
 #include <unordered_map>
 #include <vector>
 
-namespace primal::graphics::ray_geometry {
+namespace prism::graphics::ray_geometry {
 inline std::shared_ptr<const MeshBLAS> BuildExperimentalSAHMesh(const MeshBLAS& input, BvhImpl impl,
                                                                 const char** failure=nullptr) {
-    using namespace primal::experimental_bvh;
+    using namespace prism::experimental_bvh;
     if(failure)*failure="none";
     auto reject=[&](const char* reason)->std::shared_ptr<const MeshBLAS>{if(failure)*failure=reason;return {};};
     if (input.nodes.empty() || input.triangles.empty() || !input.geometry_digest) return reject("empty mesh or digest");
@@ -117,4 +117,4 @@ inline bool BuildExperimentalSAHScene(std::span<const InstanceInput> inputs, Sce
                                       const char** failure=nullptr, u64* failed_mesh_digest=nullptr) {
     return BuildExperimentalBVHScene(inputs, BvhImpl::Sah12, out, failure, failed_mesh_digest);
 }
-} // namespace primal::graphics::ray_geometry
+} // namespace prism::graphics::ray_geometry

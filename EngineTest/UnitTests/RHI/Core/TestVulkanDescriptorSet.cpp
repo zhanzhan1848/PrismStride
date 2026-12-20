@@ -26,7 +26,7 @@
 #include <vector>
 #include <cstring>
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
@@ -93,7 +93,7 @@ TestResult TestDescriptorSetUBO() {
     ResourceHandle ubo = fx.base->CreateBuffer(uboDesc);
     TEST_ASSERT(ubo != handles::INVALID_RESOURCE, "CreateBuffer UBO");
 
-    primal::math::v4 uboColor{0.0f, 1.0f, 0.0f, 1.0f};  // green
+    prism::math::v4 uboColor{0.0f, 1.0f, 0.0f, 1.0f};  // green
     bool ok = fx.base->UpdateBufferData(ubo, &uboColor, 16, 0);
     TEST_ASSERT(ok, "UpdateBufferData UBO");
 
@@ -182,7 +182,7 @@ TestResult TestDescriptorSetUBO() {
     rpd.colorAttachments[0].format = DataFormat::RG8B8A8_UNorm;
     rpd.colorAttachments[0].loadOp = LoadAction::Clear;
     rpd.colorAttachments[0].storeOp = StoreAction::Store;
-    rpd.colorAttachments[0].clearValue.color = primal::math::v4{0,0,0,1};
+    rpd.colorAttachments[0].clearValue.color = prism::math::v4{0,0,0,1};
     rpd.viewport.topLeft = {0,0};
     rpd.viewport.size = {float(kW), float(kH)};
     rpd.viewport.minDepth = 0;

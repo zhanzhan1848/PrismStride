@@ -11,7 +11,7 @@
 #include <thread>
 #include <vector>
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 /**

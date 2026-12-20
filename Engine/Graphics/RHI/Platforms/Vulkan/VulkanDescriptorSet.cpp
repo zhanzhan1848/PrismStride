@@ -23,7 +23,7 @@
 #include <cstdlib>
 #include <cstring>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 namespace {
 
@@ -255,6 +255,6 @@ void VulkanDescriptorSet::Update(const WriteDescriptorSet* writes, u32 writeCoun
     }
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_VULKAN

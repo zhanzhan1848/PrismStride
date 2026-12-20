@@ -10,7 +10,7 @@
 #include <memory>
 #include <thread>
 
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 // Copy -> successful submission -> MapAsync success -> consume N-2 -> unmap.
 // Each slot remains unavailable for reuse until its exact copy has completed.
 class DepthHistory {

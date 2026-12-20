@@ -4,7 +4,7 @@
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 #include <unordered_map>
 
-namespace primal::graphics {
+namespace prism::graphics {
 namespace rendergraph { class RenderGraph; }
 
 struct FinalBlitInputs {
@@ -51,4 +51,4 @@ private:
     rhi::SamplerHandle default_sampler_{rhi::handles::INVALID_SAMPLER};
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

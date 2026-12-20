@@ -9,7 +9,7 @@
 #include <mutex>
 #include <unordered_map>
 
-namespace primal::animation_player
+namespace prism::animation_player
 {
 	namespace
 	{
@@ -675,56 +675,56 @@ namespace primal::animation_player
 		*out_matrices = s->matrices.data();
 		return (u32)s->matrices.size();
 	}
-} // namespace primal::animation_player
+} // namespace prism::animation_player
 
 // EngineAPI component 类的方法实现（委托到 namespace 自由函数）
-namespace primal::animation_player
+namespace prism::animation_player
 {
 	bool component::set_state(f32 time, f32 speed, u32 playing, u32 loop)
 	{
-		return primal::animation_player::set_state(*this, time, speed, playing, loop);
+		return prism::animation_player::set_state(*this, time, speed, playing, loop);
 	}
 
 	bool component::read_state(f32* out_time, f32* out_speed, u32* out_playing, u32* out_loop) const
 	{
 		// const 语义：read 走同一路径（状态锁内只读）
-		return primal::animation_player::read_state(const_cast<component&>(*this), out_time, out_speed, out_playing, out_loop);
+		return prism::animation_player::read_state(const_cast<component&>(*this), out_time, out_speed, out_playing, out_loop);
 	}
 
 	bool component::set_references(u64 skeleton_id, u64 clip_id, u32 clip_index)
 	{
-		return primal::animation_player::set_references(*this, skeleton_id, clip_id, clip_index);
+		return prism::animation_player::set_references(*this, skeleton_id, clip_id, clip_index);
 	}
 
 	bool component::read_references(u64* out_skeleton_id, u64* out_clip_id, u32* out_clip_index) const
 	{
-		return primal::animation_player::read_references(const_cast<component&>(*this), out_skeleton_id, out_clip_id, out_clip_index);
+		return prism::animation_player::read_references(const_cast<component&>(*this), out_skeleton_id, out_clip_id, out_clip_index);
 	}
 
 	u32 component::cached_matrices(const f32** out_matrices) const
 	{
-		return primal::animation_player::cached_matrices(const_cast<component&>(*this), out_matrices);
+		return prism::animation_player::cached_matrices(const_cast<component&>(*this), out_matrices);
 	}
 
 	bool component::set_rig_profile(u64 rig_id)
 	{
-		return primal::animation_player::set_rig_profile(*this, rig_id);
+		return prism::animation_player::set_rig_profile(*this, rig_id);
 	}
 
 	bool component::set_ik_target(u32 chain_index, const f32 target[3], const f32 pole[3],
 		f32 weight, u32 active)
 	{
-		return primal::animation_player::set_ik_target(*this, chain_index, target, pole, weight, active);
+		return prism::animation_player::set_ik_target(*this, chain_index, target, pole, weight, active);
 	}
 
 	u32 component::ik_target_count() const
 	{
-		return primal::animation_player::ik_target_count(const_cast<component&>(*this));
+		return prism::animation_player::ik_target_count(const_cast<component&>(*this));
 	}
 
 	u32 component::evaluate_with_ik(f32 time)
 	{
-		return primal::animation_player::evaluate_with_ik(*this, time);
+		return prism::animation_player::evaluate_with_ik(*this, time);
 	}
 
 	bool set_events(component c, const animation::anim_event* events, u32 count)
@@ -812,4 +812,4 @@ namespace primal::animation_player
 		}
 		return true;
 	}
-} // namespace primal::animation_player
+} // namespace prism::animation_player

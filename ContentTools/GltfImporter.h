@@ -4,7 +4,7 @@
 
 #include <memory>
 
-namespace primal::tools
+namespace prism::tools
 {
     struct scene;
     struct scene_data;

@@ -36,7 +36,7 @@ public:
 
     bool initialize() override {
         srand((u32)time(nullptr));
-        primal::geometry::init();
+        prism::geometry::init();
         std::cout << "=== Field-Driven Scatter Integration Test ===" << std::endl;
         run_all_tests();
         return true;
@@ -89,17 +89,17 @@ private:
         std::cout << "[RasterizedFieldNode] ";
 
         // Create line geometry (0,0,0)→(10,0,0)
-        std::vector<primal::math::v3> pts;
-        pts.push_back(primal::math::v3{0, 0, 0});
-        pts.push_back(primal::math::v3{10, 0, 0});
-        auto h = primal::geometry::create(primal::geometry::GeometryType::Line, pts);
+        std::vector<prism::math::v3> pts;
+        pts.push_back(prism::math::v3{0, 0, 0});
+        pts.push_back(prism::math::v3{10, 0, 0});
+        auto h = prism::geometry::create(prism::geometry::GeometryType::Line, pts);
         check(h.is_valid(), "line handle valid");
 
         // Build RasterizedFieldNode
-        primal::graphics::pcg::RasterizedFieldNode node;
+        prism::graphics::pcg::RasterizedFieldNode node;
         node.geometry_handles.push_back(h);
-        node.bounds_min = primal::math::v3{-2, -2, -2};
-        node.bounds_max = primal::math::v3{12, 2, 2};
+        node.bounds_min = prism::math::v3{-2, -2, -2};
+        node.bounds_max = prism::math::v3{12, 2, 2};
         node.resolution_x = 16;
         node.resolution_y = 8;
         node.resolution_z = 8;
@@ -112,21 +112,21 @@ private:
         check(field != nullptr, "RasterizedFieldNode output is a Field");
 
         // Verify the underlying PCGRasterizedField has data
-        auto* rasterField = static_cast<primal::graphics::pcg::PCGRasterizedField*>(field);
+        auto* rasterField = static_cast<prism::graphics::pcg::PCGRasterizedField*>(field);
         check(!rasterField->data.empty(), "Rasterized field data is non-empty");
         check(rasterField->dim[0] == 16, "dim[0] == 16");
         check(rasterField->dim[1] == 8, "dim[1] == 8");
         check(rasterField->dim[2] == 8, "dim[2] == 8");
 
         // Near the line midpoint (5,0,0), value should be most negative
-        f32 d_mid = rasterField->SampleFloat(primal::math::v3{5, 0, 0});
+        f32 d_mid = rasterField->SampleFloat(prism::math::v3{5, 0, 0});
         // Far from line but inside volume: should be less negative or positive
-        f32 d_far = rasterField->SampleFloat(primal::math::v3{5, 1.9f, 1.9f});
+        f32 d_far = rasterField->SampleFloat(prism::math::v3{5, 1.9f, 1.9f});
         // Convention: union_mode=false → near surface = negative, far = positive
         check(d_mid < 0.0f, "Near line value is negative");
         check(d_mid < d_far, "Near line value < far value (signed ordering)");
 
-        primal::geometry::destroy(h);
+        prism::geometry::destroy(h);
         std::cout << "OK" << std::endl;
     }
 
@@ -134,13 +134,13 @@ private:
     void test_field_driven_scatter() {
         std::cout << "[FieldDrivenScatter] ";
 
-        using namespace primal::graphics::pcg;
+        using namespace prism::graphics::pcg;
 
         // Create line geometry (0,0,0)→(10,0,0)
-        std::vector<primal::math::v3> pts;
-        pts.push_back(primal::math::v3{0, 0, 0});
-        pts.push_back(primal::math::v3{10, 0, 0});
-        auto h = primal::geometry::create(primal::geometry::GeometryType::Line, pts);
+        std::vector<prism::math::v3> pts;
+        pts.push_back(prism::math::v3{0, 0, 0});
+        pts.push_back(prism::math::v3{10, 0, 0});
+        auto h = prism::geometry::create(prism::geometry::GeometryType::Line, pts);
         check(h.is_valid(), "line handle valid for e2e test");
 
         // Build PCG graph: RasterizedField → FieldScatter
@@ -148,8 +148,8 @@ private:
 
         auto rasterNode = std::make_unique<RasterizedFieldNode>();
         rasterNode->geometry_handles.push_back(h);
-        rasterNode->bounds_min = primal::math::v3{-2, -2, -2};
-        rasterNode->bounds_max = primal::math::v3{12, 2, 2};
+        rasterNode->bounds_min = prism::math::v3{-2, -2, -2};
+        rasterNode->bounds_max = prism::math::v3{12, 2, 2};
         rasterNode->resolution_x = 32;
         rasterNode->resolution_y = 16;
         rasterNode->resolution_z = 16;
@@ -159,8 +159,8 @@ private:
 
         auto scatterNode = std::make_unique<FieldScatterNode>();
         scatterNode->target_count = 2000;
-        scatterNode->bounds_min = primal::math::v3{-1, -1, -1};
-        scatterNode->bounds_max = primal::math::v3{11, 1, 1};
+        scatterNode->bounds_min = prism::math::v3{-1, -1, -1};
+        scatterNode->bounds_max = prism::math::v3{11, 1, 1};
         scatterNode->seed = 42;
         scatterNode->points_per_unit_area = 1.0f;
         u32 sid = graph.AddNode(std::move(scatterNode));
@@ -200,7 +200,7 @@ private:
             f32 dy = p.y;
             f32 dz = p.z;
             f32 dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-            f32 density = points->GetAttr(i, primal::graphics::pcg::PCGAttr::Density);
+            f32 density = points->GetAttr(i, prism::graphics::pcg::PCGAttr::Density);
             if (dist < 1.5f) { avg_density_near += density; cnt_near++; }
             else { avg_density_far += density; cnt_far++; }
         }
@@ -213,14 +213,14 @@ private:
                   << ", density_near=" << avg_density_near
                   << ", density_far=" << avg_density_far << ")" << std::endl;
 
-        primal::geometry::destroy(h);
+        prism::geometry::destroy(h);
     }
 
     // Verify RasterizedField serializes/deserializes correctly
     void test_serializer_roundtrip() {
         std::cout << "[SerializerRoundtrip] ";
 
-        using namespace primal::graphics::pcg;
+        using namespace prism::graphics::pcg;
 
         // Create node via factory
         auto node = PCGSerializer::CreateNode("RasterizedField");
@@ -236,8 +236,8 @@ private:
         check(std::abs(rn->band_width - 3.5f) < 0.01f, "band_width == 3.5");
 
         // Set vec3 params
-        check(node->SetParamByName("bounds_min", primal::math::v3{-5, -1, -5}), "Set bounds_min");
-        check(node->SetParamByName("bounds_max", primal::math::v3{15, 3, 15}), "Set bounds_max");
+        check(node->SetParamByName("bounds_min", prism::math::v3{-5, -1, -5}), "Set bounds_min");
+        check(node->SetParamByName("bounds_max", prism::math::v3{15, 3, 15}), "Set bounds_max");
         approx(rn->bounds_min.x, -5.0f, "bounds_min.x == -5");
         approx(rn->bounds_max.z, 15.0f, "bounds_max.z == 15");
 

@@ -2,11 +2,11 @@
 
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
     class RenderGraph;
 }
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 using namespace rendergraph;
 
@@ -23,4 +23,4 @@ const SSAOPassData& AddSSAOPass(RenderGraph& graph, RGResourceHandle depthTextur
 void ShutdownSSAOPass();
 
 } // namespace PostProcess
-} // namespace primal::graphics
+} // namespace prism::graphics

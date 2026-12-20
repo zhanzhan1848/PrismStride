@@ -4,7 +4,7 @@
 #include "EngineAPI/CommandBufferComponent.h"
 #include "Graphics/RHI/Core/RHITypes.h"
 
-namespace primal::command_buffer {
+namespace prism::command_buffer {
 
     struct info {
         graphics::rhi::CommandBufferHandle handle{ graphics::rhi::handles::INVALID_COMMAND_BUFFER };

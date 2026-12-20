@@ -2,7 +2,7 @@
 
 #include "MetalCommonHeaders.h"
 
-namespace primal::graphics::metal::shader
+namespace prism::graphics::metal::shader
 {
 	using engine_metal_shader_function = std::unique_ptr<MTL::Function, void(*)(MTL::Function*)>;
 

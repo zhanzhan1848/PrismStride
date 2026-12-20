@@ -4,7 +4,7 @@
 #include "WFCSocketOps.h"
 #include "WFCTileRegistry.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 namespace {
 
@@ -182,4 +182,4 @@ u32 TileAdjacencyTable::BuildFromClassifier(const WFCTileRegistry& reg,
     return added;
 }
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

@@ -2,11 +2,11 @@
 
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
     class RenderGraph;
 }
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 using namespace rendergraph;
 
@@ -23,4 +23,4 @@ const VelocityPassData& AddVelocityPass(RenderGraph& graph, RGResourceHandle dep
                                          const math::m4x4& invProj);
 
 } // namespace PostProcess
-} // namespace primal::graphics
+} // namespace prism::graphics

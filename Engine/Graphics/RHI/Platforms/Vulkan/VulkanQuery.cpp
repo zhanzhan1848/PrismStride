@@ -20,7 +20,7 @@
 #include <cstdlib>
 #include <thread>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 VulkanQueryPool::VulkanQueryPool(VkDevice device, QueryType type, u32 count)
     : device_(device), type_(type), count_(count) {
@@ -159,7 +159,7 @@ bool VulkanQueryPool::GetResults(u32 firstQuery, u32 queryCount, void* data, siz
         // L1 device-lost 结构化事件（CLI 规划 §11.4/§12）：前缀被 DiagnosticsAPI
         // 标记表识别，转成事件表 on_device_lost("Vulkan", …)。
         PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanQueryPool] DEVICE_LOST during GetResults" << std::endl;
-        primal::diag::Emit(primal::diag::kLevelFatal, "RHI",
+        prism::diag::Emit(prism::diag::kLevelFatal, "RHI",
                            "[VulkanQueryPool] DEVICE_LOST during GetResults");
         return false;
     }
@@ -167,6 +167,6 @@ bool VulkanQueryPool::GetResults(u32 firstQuery, u32 queryCount, void* data, siz
     return false;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_VULKAN

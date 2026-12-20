@@ -4,7 +4,7 @@
 #include <chrono>
 #include <cstdint>
 
-namespace primal::simulation {
+namespace prism::simulation {
 
 // One host owns the clock. Solvers receive the duration of a committed logical
 // step and retain their own substep settings.
@@ -41,4 +41,4 @@ private:
     std::uint64_t droppedSteps_ = 0;
 };
 
-} // namespace primal::simulation
+} // namespace prism::simulation

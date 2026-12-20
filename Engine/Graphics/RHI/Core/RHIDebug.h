@@ -12,12 +12,12 @@
 #include "CommonHeaders.h"
 
 // 注意：这两个头必须位于 namespace debug 之外——曾因放在命名空间内，
-// 在 primal::graphics::rhi::debug 下造出嵌套伪 std，导致后续 std::atomic
+// 在 prism::graphics::rhi::debug 下造出嵌套伪 std，导致后续 std::atomic
 // 全部 C2039
 #include <cstdarg>
 #include <cstdio>
 
-namespace primal::graphics::rhi::debug {
+namespace prism::graphics::rhi::debug {
 
 // === 调试级别枚举 ===
 
@@ -116,7 +116,7 @@ extern void OutputDebugMessage(DebugLevel level, const char* file, u32 line,
     DEBUG_OP( \
         if (RHI_SHOULD_LOG(DebugLevel::TRACE)) { \
             char buffer[RHI_DEBUG_BUFFER_SIZE]; \
-            primal::graphics::rhi::debug::FormatDebugMessage(buffer, sizeof(buffer), __VA_ARGS__); \
+            prism::graphics::rhi::debug::FormatDebugMessage(buffer, sizeof(buffer), __VA_ARGS__); \
             OutputDebugMessage(DebugLevel::TRACE, __FILE__, __LINE__, __FUNCTION__, buffer); \
         } \
     )
@@ -128,7 +128,7 @@ extern void OutputDebugMessage(DebugLevel level, const char* file, u32 line,
     DEBUG_OP( \
         if (RHI_SHOULD_LOG(DebugLevel::DEBUG_LEVEL)) { \
             char buffer[RHI_DEBUG_BUFFER_SIZE]; \
-            primal::graphics::rhi::debug::FormatDebugMessage(buffer, sizeof(buffer), __VA_ARGS__); \
+            prism::graphics::rhi::debug::FormatDebugMessage(buffer, sizeof(buffer), __VA_ARGS__); \
             OutputDebugMessage(DebugLevel::DEBUG_LEVEL, __FILE__, __LINE__, __FUNCTION__, buffer); \
         } \
     )
@@ -140,7 +140,7 @@ extern void OutputDebugMessage(DebugLevel level, const char* file, u32 line,
     DEBUG_OP( \
         if (RHI_SHOULD_LOG(DebugLevel::INFO)) { \
             char buffer[RHI_DEBUG_BUFFER_SIZE]; \
-            primal::graphics::rhi::debug::FormatDebugMessage(buffer, sizeof(buffer), __VA_ARGS__); \
+            prism::graphics::rhi::debug::FormatDebugMessage(buffer, sizeof(buffer), __VA_ARGS__); \
             OutputDebugMessage(DebugLevel::INFO, __FILE__, __LINE__, __FUNCTION__, buffer); \
         } \
     )
@@ -152,7 +152,7 @@ extern void OutputDebugMessage(DebugLevel level, const char* file, u32 line,
     DEBUG_OP( \
         if (RHI_SHOULD_LOG(DebugLevel::WARN)) { \
             char buffer[RHI_DEBUG_BUFFER_SIZE]; \
-            primal::graphics::rhi::debug::FormatDebugMessage(buffer, sizeof(buffer), __VA_ARGS__); \
+            prism::graphics::rhi::debug::FormatDebugMessage(buffer, sizeof(buffer), __VA_ARGS__); \
             OutputDebugMessage(DebugLevel::WARN, __FILE__, __LINE__, __FUNCTION__, buffer); \
         } \
     )
@@ -164,7 +164,7 @@ extern void OutputDebugMessage(DebugLevel level, const char* file, u32 line,
     DEBUG_OP( \
         if (RHI_SHOULD_LOG(DebugLevel::ERR)) { \
             char buffer[RHI_DEBUG_BUFFER_SIZE]; \
-            primal::graphics::rhi::debug::FormatDebugMessage(buffer, sizeof(buffer), __VA_ARGS__); \
+            prism::graphics::rhi::debug::FormatDebugMessage(buffer, sizeof(buffer), __VA_ARGS__); \
             OutputDebugMessage(DebugLevel::ERR, __FILE__, __LINE__, __FUNCTION__, buffer); \
         } \
     )
@@ -177,7 +177,7 @@ extern void OutputDebugMessage(DebugLevel level, const char* file, u32 line,
     DEBUG_OP( \
         if (RHI_SHOULD_LOG(DebugLevel::FATAL)) { \
             char buffer[RHI_DEBUG_BUFFER_SIZE]; \
-            primal::graphics::rhi::debug::FormatDebugMessage(buffer, sizeof(buffer), __VA_ARGS__); \
+            prism::graphics::rhi::debug::FormatDebugMessage(buffer, sizeof(buffer), __VA_ARGS__); \
             OutputDebugMessage(DebugLevel::FATAL, __FILE__, __LINE__, __FUNCTION__, buffer); \
             assert(false && buffer); \
         } \
@@ -313,4 +313,4 @@ extern void CreateSystemSnapshot();
  */
 extern void DumpDiagnostics();
 
-} // namespace primal::graphics::rhi::debug
+} // namespace prism::graphics::rhi::debug

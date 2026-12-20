@@ -17,7 +17,7 @@
 #define PRIMAL_DEV_ROOT "/Users/zhanyuanwei/Desktop/GameEngine_VulkanCPP/"
 #endif
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 DepthHistoryManager::~DepthHistoryManager() {
     Shutdown();
@@ -333,7 +333,7 @@ bool DepthHistoryManager::CreateCopyPipeline() {
             bytecode.data(), bytecode.size(), rhi::ShaderStage::Compute, "copy_depth_to_hzb_mip0");
     } else {
 #ifdef __EMSCRIPTEN__
-        std::string code = primal::graphics::dawn::LoadWGSL("HZBGeneration");
+        std::string code = prism::graphics::dawn::LoadWGSL("HZBGeneration");
         if (code.empty()) {
             PRIMAL_LOG_STREAM(Error, "Render") << "[DepthHistoryManager] Failed to load HZBGeneration.wgsl from MEMFS" << std::endl;
             return false;
@@ -378,4 +378,4 @@ bool DepthHistoryManager::CreateCopyPipeline() {
     return true;
 }
 
-} // namespace primal::graphics::nanite
+} // namespace prism::graphics::nanite

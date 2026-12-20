@@ -26,10 +26,10 @@
 #include "Engine/Graphics/RenderPipeline/RenderPipeline.h"
 #include "Engine/Graphics/RenderPipeline/StandardRenderPipeline.h"
 // 本地构造 StandardRenderPipeline（析构经 unique_ptr<RenderSceneSnapshot>）
-// 需要完整类型；此头使用 primal::utl，必须在 StaticProbeBaker.h（utl 遮蔽源）前。
+// 需要完整类型；此头使用 prism::utl，必须在 StaticProbeBaker.h（utl 遮蔽源）前。
 #include "Engine/Graphics/Scene/RenderSceneSnapshot.h"
-// include 顺序敏感：StaticProbeBaker.h 经 BVH.hpp 打开 primal::graphics::utl
-// （遮蔽后续头的 primal::utl 查找），必须在 StandardRenderPipeline.h 之后。
+// include 顺序敏感：StaticProbeBaker.h 经 BVH.hpp 打开 prism::graphics::utl
+// （遮蔽后续头的 prism::utl 查找），必须在 StandardRenderPipeline.h 之后。
 // 仅为 BakeStaticProbes 的 ProbeBakingScene/Params 完整类型。
 #include "Engine/Graphics/Lumen/StaticProbe/StaticProbeBaker.h"
 #include "Engine/Graphics/Lumen/GIDebugParams.h"
@@ -39,8 +39,8 @@
 #include <limits>
 #include <string>
 
-using namespace primal;
-using namespace primal::graphics;
+using namespace prism;
+using namespace prism::graphics;
 
 // EngineDLL C ABI declarations (linked directly via EngineDLL target).
 extern "C" {
@@ -495,12 +495,12 @@ namespace {
 // near=1 / far=201，深度 402/(202-200*nz) 经 w 除法）。任何屏幕点的
 // near→far 连线方向 ∝ (ndcX, ndcY, 1) —— 屏幕位置真正改变射线方向
 // （identity 矩阵做不到：near/far 的 xy 相同，所有射线都平行 +Z）。
-primal::math::m4x4 TestInvViewProj() {
-    primal::math::m4x4 m{};
-    m.columns[0] = primal::math::v4{402.0f, 0.0f, 0.0f, 0.0f};
-    m.columns[1] = primal::math::v4{0.0f, 402.0f, 0.0f, 0.0f};
-    m.columns[2] = primal::math::v4{0.0f, 0.0f, 2000.0f, -200.0f};
-    m.columns[3] = primal::math::v4{0.0f, 0.0f, -1618.0f, 202.0f};
+prism::math::m4x4 TestInvViewProj() {
+    prism::math::m4x4 m{};
+    m.columns[0] = prism::math::v4{402.0f, 0.0f, 0.0f, 0.0f};
+    m.columns[1] = prism::math::v4{0.0f, 402.0f, 0.0f, 0.0f};
+    m.columns[2] = prism::math::v4{0.0f, 0.0f, 2000.0f, -200.0f};
+    m.columns[3] = prism::math::v4{0.0f, 0.0f, -1618.0f, 202.0f};
     return m;
 }
 
@@ -512,10 +512,10 @@ void MakeTwoBoxPipeline(StandardRenderPipeline& p, bool nearFirst) {
     lumen::LumenVolumeConfig a{};   // AABB [0,4]^3
     a.probe_count_x = a.probe_count_y = a.probe_count_z = 4;
     a.probe_spacing = 1.0f;
-    a.origin_override = primal::math::v3{0.0f, 0.0f, 0.0f};
+    a.origin_override = prism::math::v3{0.0f, 0.0f, 0.0f};
     a.use_origin_override = true;
     lumen::LumenVolumeConfig b = a;   // AABB [0,4]xy × [8,12]z
-    b.origin_override = primal::math::v3{0.0f, 0.0f, 8.0f};
+    b.origin_override = prism::math::v3{0.0f, 0.0f, 8.0f};
     if (nearFirst) s.lumen.volume_overrides = {a, b};
     else           s.lumen.volume_overrides = {b, a};
     p.UpdateSettings(s);
@@ -528,8 +528,8 @@ bool NearlyEqual(f32 x, f32 y, f32 eps = 1e-3f) { return std::abs(x - y) < eps; 
 // === Test 15: 拾取命中/未命中/最近优先（+ null 安全 + 空推导列表未命中） ===
 TestResult TestGizmoPickHitMissNearest() {
     using namespace gi_gizmo;
-    const primal::math::m4x4 invVP = TestInvViewProj();
-    const primal::math::v3 camOrigin{0.0f, 0.0f, -10.0f};
+    const prism::math::m4x4 invVP = TestInvViewProj();
+    const prism::math::v3 camOrigin{0.0f, 0.0f, -10.0f};
     constexpr u32 kW = 800, kH = 600;
 
     // -- 命中 + 最近优先：屏幕中心射线 (0,0,+1) 穿过两个盒，近者 t=10 --
@@ -561,7 +561,7 @@ TestResult TestGizmoPickHitMissNearest() {
 
         // 相机在远处侧向：所有射线都不经过盒区
         GIVolumeHit h2 = PickPipelineVolumes(&p, kW * 0.5f, kH * 0.5f, kW, kH,
-                                             invVP, primal::math::v3{1000.0f, 1000.0f, -1000.0f});
+                                             invVP, prism::math::v3{1000.0f, 1000.0f, -1000.0f});
         TEST_ASSERT(!h2.hit, "Distant side camera misses");
     }
 
@@ -594,7 +594,7 @@ TestResult TestGizmoTranslateWritesOriginOverride() {
     TEST_ASSERT(before.origin_override.x == 0.0f, "Start at world-centered");
 
     // 首次平移：world-centered → 显式 origin (1,-2,3)
-    TEST_ASSERT(TranslateVolume(&p, 0, primal::math::v3{1.0f, -2.0f, 3.0f}),
+    TEST_ASSERT(TranslateVolume(&p, 0, prism::math::v3{1.0f, -2.0f, 3.0f}),
                 "Translate volume 0");
     lumen::LumenVolumeConfig after{};
     TEST_ASSERT(gi_panel::GetVolumeOverride(&p, 0, &after), "Re-read volume 0");
@@ -605,7 +605,7 @@ TestResult TestGizmoTranslateWritesOriginOverride() {
                 "origin_override = first delta");
 
     // 叠加第二次平移：(1,-2,3) + (1,1,1) = (2,-1,4)
-    TEST_ASSERT(TranslateVolume(&p, 0, primal::math::v3{1.0f, 1.0f, 1.0f}),
+    TEST_ASSERT(TranslateVolume(&p, 0, prism::math::v3{1.0f, 1.0f, 1.0f}),
                 "Translate volume 0 again");
     TEST_ASSERT(gi_panel::GetVolumeOverride(&p, 0, &after), "Re-read volume 0");
     TEST_ASSERT(NearlyEqual(after.origin_override.x, 2.0f) &&
@@ -623,10 +623,10 @@ TestResult TestGizmoTranslateWritesOriginOverride() {
                 "Volume 1 untouched");
 
     // 拒绝路径：null 管线 / 越界索引 / NaN delta
-    TEST_ASSERT(!TranslateVolume(nullptr, 0, primal::math::v3{1, 1, 1}), "Null pipeline rejected");
-    TEST_ASSERT(!TranslateVolume(&p, 9, primal::math::v3{1, 1, 1}), "OOB index rejected");
+    TEST_ASSERT(!TranslateVolume(nullptr, 0, prism::math::v3{1, 1, 1}), "Null pipeline rejected");
+    TEST_ASSERT(!TranslateVolume(&p, 9, prism::math::v3{1, 1, 1}), "OOB index rejected");
     const f32 nan3[3] = {std::numeric_limits<f32>::quiet_NaN(), 0.0f, 0.0f};
-    TEST_ASSERT(!TranslateVolume(&p, 0, primal::math::v3{nan3[0], nan3[1], nan3[2]}),
+    TEST_ASSERT(!TranslateVolume(&p, 0, prism::math::v3{nan3[0], nan3[1], nan3[2]}),
                 "NaN delta rejected");
     return TestResult::Passed;
 }
@@ -680,24 +680,24 @@ TestResult TestGizmoDragModesAndActions() {
 
     // -- DragDelta：参考平面过拾取点，法线 = cross(right, up) --
     GizmoRay prev{};
-    prev.origin = primal::math::v3{0.0f, 0.0f, -10.0f};
-    prev.dir    = primal::math::v3{0.0f, 0.0f, 1.0f};
+    prev.origin = prism::math::v3{0.0f, 0.0f, -10.0f};
+    prev.dir    = prism::math::v3{0.0f, 0.0f, 1.0f};
     GizmoRay cur = prev;
     const f32 invSqrt2 = 1.0f / std::sqrt(2.0f);
-    cur.dir = primal::math::v3{invSqrt2, 0.0f, invSqrt2};   // 右转 45°
-    const primal::math::v3 delta = DragDelta(prev, cur,
-                                     primal::math::v3{1.0f, 0.0f, 0.0f},
-                                     primal::math::v3{0.0f, 1.0f, 0.0f}, 10.0f);
+    cur.dir = prism::math::v3{invSqrt2, 0.0f, invSqrt2};   // 右转 45°
+    const prism::math::v3 delta = DragDelta(prev, cur,
+                                     prism::math::v3{1.0f, 0.0f, 0.0f},
+                                     prism::math::v3{0.0f, 1.0f, 0.0f}, 10.0f);
     TEST_ASSERT(NearlyEqual(delta.x, 10.0f) && NearlyEqual(delta.y, 0.0f) &&
                 NearlyEqual(delta.z, 0.0f),
                 "45-degree drag on z=0 plane = (10,0,0) world delta");
 
     // 平行于参考平面（dir 无 z 分量）→ 零位移
     GizmoRay par = prev;
-    par.dir = primal::math::v3{1.0f, 0.0f, 0.0f};
-    const primal::math::v3 zero = DragDelta(prev, par,
-                                    primal::math::v3{1.0f, 0.0f, 0.0f},
-                                    primal::math::v3{0.0f, 1.0f, 0.0f}, 10.0f);
+    par.dir = prism::math::v3{1.0f, 0.0f, 0.0f};
+    const prism::math::v3 zero = DragDelta(prev, par,
+                                    prism::math::v3{1.0f, 0.0f, 0.0f},
+                                    prism::math::v3{0.0f, 1.0f, 0.0f}, 10.0f);
     TEST_ASSERT(zero.x == 0.0f && zero.y == 0.0f && zero.z == 0.0f,
                 "Ray parallel to plane yields zero delta");
 
@@ -741,7 +741,7 @@ TestResult TestGizmoWireframeEndpoints() {
     StandardRenderPipeline p;
     MakeTwoBoxPipeline(p, true);
 
-    primal::math::v3 endpoints[kWireframeEndpointCount];
+    prism::math::v3 endpoints[kWireframeEndpointCount];
     TEST_ASSERT(GetPipelineVolumeWireframe(&p, 0, endpoints),
                 "Wireframe for volume 0");
     TEST_ASSERT(!GetPipelineVolumeWireframe(&p, 9, endpoints), "OOB wireframe fails");
@@ -752,7 +752,7 @@ TestResult TestGizmoWireframeEndpoints() {
 
     // 所有端点都在 AABB [0,4]^3 内
     for (u32 i = 0; i < kWireframeEndpointCount; ++i) {
-        const primal::math::v3& e = endpoints[i];
+        const prism::math::v3& e = endpoints[i];
         TEST_ASSERT(e.x >= -1e-4f && e.x <= 4.0f + 1e-4f &&
                     e.y >= -1e-4f && e.y <= 4.0f + 1e-4f &&
                     e.z >= -1e-4f && e.z <= 4.0f + 1e-4f,
@@ -760,8 +760,8 @@ TestResult TestGizmoWireframeEndpoints() {
     }
     // 12 条边：每条边的两端点恰在一根轴上不同（曼哈顿意义）
     for (u32 e = 0; e < kWireframeEndpointCount / 2; ++e) {
-        const primal::math::v3& a = endpoints[e * 2];
-        const primal::math::v3& b = endpoints[e * 2 + 1];
+        const prism::math::v3& a = endpoints[e * 2];
+        const prism::math::v3& b = endpoints[e * 2 + 1];
         const int diffAxes = (NearlyEqual(a.x, b.x) ? 0 : 1) +
                              (NearlyEqual(a.y, b.y) ? 0 : 1) +
                              (NearlyEqual(a.z, b.z) ? 0 : 1);

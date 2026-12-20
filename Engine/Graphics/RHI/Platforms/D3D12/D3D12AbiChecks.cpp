@@ -17,7 +17,7 @@
 #include <d3d12.h>
 #include <dxgiformat.h>
 
-namespace primal::graphics::rhi::d3d12 {
+namespace prism::graphics::rhi::d3d12 {
 namespace abi {
 
 #define PRIMAL_STATIC_ASSERT_EQ(a, b) \
@@ -243,11 +243,11 @@ static_assert(kD3D12RootSignatureMaxDwords == D3D12_MAX_ROOT_COST,
 #undef PRIMAL_STATIC_ASSERT_EQ
 
 } // namespace abi
-} // namespace primal::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi::d3d12
 
 // 触发本 TU 进入链接（无符号也保留：Engine 为静态库，GLOB 编入的 TU 若
 // 全部无符号仍参与 archive；为稳妥提供锚点符号供 --whole-archive 纪律核验）。
-namespace primal::graphics::rhi::d3d12 {
+namespace prism::graphics::rhi::d3d12 {
 bool g_d3d12AbiChecksLinkedAnchor = true;
 }
 

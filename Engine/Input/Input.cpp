@@ -6,7 +6,7 @@
 #include <simd/simd.h>
 #endif
 
-namespace primal::input
+namespace prism::input
 {
 	namespace
 	{

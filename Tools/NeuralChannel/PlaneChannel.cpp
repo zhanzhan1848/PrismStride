@@ -8,7 +8,7 @@
 #include <locale>
 #include <sstream>
 
-namespace primal::neural::channel {
+namespace prism::neural::channel {
 namespace {
 
 bool ReadLine(std::istream& stream, std::string& line) {
@@ -170,4 +170,4 @@ Status PredictField(std::istream& input, std::span<const u8> bytes, std::ostream
     return {};
 }
 
-} // namespace primal::neural::channel
+} // namespace prism::neural::channel

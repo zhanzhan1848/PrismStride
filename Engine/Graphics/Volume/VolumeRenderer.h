@@ -4,12 +4,12 @@
 #include "Graphics/Volume/VolumeTypes.h"
 #include "Graphics/RHI/Core/RHITypes.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
     class RHIDeviceBase;
     class RHICommandBuffer;
 }
 
-namespace primal::graphics::volume {
+namespace prism::graphics::volume {
 
 /// Forward-rendered volume object using proxy cube mesh + fragment ray march.
 /// Renders into its own RGBA16_Float scatter texture, then feeds into
@@ -74,4 +74,4 @@ private:
     math::v3 test_volume_extent_{3.0f, 3.0f, 3.0f};
 };
 
-} // namespace primal::graphics::volume
+} // namespace prism::graphics::volume

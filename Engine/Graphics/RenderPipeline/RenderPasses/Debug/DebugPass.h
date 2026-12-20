@@ -3,7 +3,7 @@
 #include <vector>
 #include <string>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 struct DebugResource {
     std::string name;

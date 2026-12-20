@@ -2,7 +2,7 @@
 
 #include "Components/ComponentsCommon.h"
 
-namespace primal::pipeline {
+namespace prism::pipeline {
 
     DEFINE_TYPED_ID(pipeline_id);
 

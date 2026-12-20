@@ -9,7 +9,7 @@
 #endif
 #include <Windows.h>
 
-namespace primal::platform {
+namespace prism::platform {
 
 using window_proc = LRESULT(*)(HWND, UINT, WPARAM, LPARAM);
 using window_handle = HWND;
@@ -29,7 +29,7 @@ struct window_init_info
 
 #ifdef __EMSCRIPTEN__
 
-namespace primal::platform {
+namespace prism::platform {
 
 using window_proc = void*;
 using window_handle = void*;
@@ -58,7 +58,7 @@ struct window_init_info
 #undef False
 #undef Status
 
-namespace primal::platform {
+namespace prism::platform {
 
 using window_handle = Window*;
 
@@ -77,7 +77,7 @@ struct window_init_info
 
 #ifdef __APPLE__
 
-namespace primal::platform {
+namespace prism::platform {
 
 using window_proc = void*;
 using window_handle = void*;

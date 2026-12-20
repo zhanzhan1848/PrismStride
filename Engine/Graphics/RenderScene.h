@@ -6,7 +6,7 @@
 #include <mutex>
 #include <functional>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 struct StreamingMesh;  // defined in Graphics/RenderPipeline/StreamingMesh.h
 
@@ -219,4 +219,4 @@ private:
     mutable std::mutex mutex_;              ///< Thread safety mutex
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

@@ -8,7 +8,7 @@
 #include <cstring>
 #include <string>
 
-using namespace primal;
+using namespace prism;
 
 static gameplay::gp_predicate from_pod(const gameplay_predicate_pod& p)
 {

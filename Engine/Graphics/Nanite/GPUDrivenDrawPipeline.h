@@ -10,18 +10,18 @@
 #include <unordered_map>
 #include <iostream>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
     class RHIDeviceBase;
     class RHICommandBuffer;
 }
 
-namespace primal::graphics {
+namespace prism::graphics {
     class RenderScene;
     class MaterialInstance;
     struct WorldSurfaceMaterial;
 }
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 class HZBSystem;
 class VisibilityBufferSystem;
@@ -738,4 +738,4 @@ private:
     std::mutex mutex_;
 };
 
-} // namespace primal::graphics::nanite
+} // namespace prism::graphics::nanite

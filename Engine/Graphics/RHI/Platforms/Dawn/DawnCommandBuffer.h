@@ -2,7 +2,7 @@
 #include "DawnCommon.h"
 #if defined(ENABLE_WEBGPU) && ENABLE_WEBGPU
 #include "../../Core/RHICommand.h"
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 class DawnDevice;
 
 class DawnCommandBuffer : public RHICommandBuffer {

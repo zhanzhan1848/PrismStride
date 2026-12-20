@@ -14,7 +14,7 @@
 	#include "CRC64Table.h"
 #endif
 
-namespace primal::math
+namespace prism::math
 {
 	constexpr bool is_equal(f32 a, f32 b, f32 eps = epsilon)
 	{
@@ -122,7 +122,7 @@ namespace primal::math
 			for(int i = 0; i < 8; ++i)
 			{
 				const u8 byte = (val >> (i * 8)) & 0xFF;
-				crc = (crc >> 8) ^ primal::math::crc64_tab[(crc ^ byte) & 0xFF];
+				crc = (crc >> 8) ^ prism::math::crc64_tab[(crc ^ byte) & 0xFF];
 			}
 			at += sizeof(u64);
 		}
@@ -134,7 +134,7 @@ namespace primal::math
 			for(int i = 0; i < 8; ++i)
 			{
 				const u8 byte = (val >> (i * 8)) & 0xFF;
-				crc = (crc >> 8) ^ primal::math::crc64_tab[(crc ^ byte) & 0xFF];
+				crc = (crc >> 8) ^ prism::math::crc64_tab[(crc ^ byte) & 0xFF];
 			}
 			at += sizeof(u64);
 		}

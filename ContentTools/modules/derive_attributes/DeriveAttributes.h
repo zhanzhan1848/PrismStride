@@ -25,7 +25,7 @@
 #include "common/ProcessableMesh.h"
 #include "common/ErrorReport.h"
 
-namespace primal::tools::derive {
+namespace prism::tools::derive {
 
 enum class NormalMode : u8 {
     Faceted       = 0,   // hard-edge threshold, duplicates vertices
@@ -57,4 +57,4 @@ struct Params {
 bool Run(ProcessableMesh& io, const Params& params,
          utl::vector<ErrorReport>& errors);
 
-}  // namespace primal::tools::derive
+}  // namespace prism::tools::derive

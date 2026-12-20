@@ -22,7 +22,7 @@ extern "C" {
 // Property type constants — must match ScriptProperty.h's property_type enum.
 //   boolean    = 0, int32 = 1, float32 = 2, float3 = 3, float4 = 4,
 //   quaternion = 5, string = 6, asset_ref = 7, enum_ = 8, custom = 9
-// Keep in sync with primal::script::property_type.
+// Keep in sync with prism::script::property_type.
 // ---------------------------------------------------------------------------
 #define SCRIPT_PROPERTY_TYPE_BOOLEAN    0
 #define SCRIPT_PROPERTY_TYPE_INT32      1

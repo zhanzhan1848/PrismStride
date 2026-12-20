@@ -24,7 +24,7 @@
 #include "../../Core/RHICommand.h"
 #include "D3D12Abi.h"
 
-namespace primal::graphics::rhi::d3d12 {
+namespace prism::graphics::rhi::d3d12 {
 
 /// RHI 布局态 -> D3D12_RESOURCE_STATES 位。
 /// 生命周期态（Unknown..Destroyed）返回 false 且 *bits 未定义。
@@ -77,4 +77,4 @@ bool SamplerDescWantsComparison(const SamplerDesc& desc);
 /// （各向异性保留 COMPARISON_ANISOTROPIC，不静默降档）。
 u32 SelectD3D12SamplerFilter(const SamplerDesc& desc);
 
-} // namespace primal::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi::d3d12

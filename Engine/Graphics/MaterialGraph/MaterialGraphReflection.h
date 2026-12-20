@@ -4,7 +4,7 @@
 #include "Graphics/MaterialGraph/MaterialGraphTypes.h"
 #include <cstddef>
 
-namespace primal::graphics::material_graph {
+namespace prism::graphics::material_graph {
 
 enum class MaterialParamType : u8 {
     Bool,
@@ -44,4 +44,4 @@ struct MaterialPinDescriptor {
 
 #define MAT_OFFSETOF(T, m) static_cast<u32>(offsetof(T, m))
 
-} // namespace primal::graphics::material_graph
+} // namespace prism::graphics::material_graph

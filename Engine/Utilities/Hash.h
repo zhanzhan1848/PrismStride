@@ -1,7 +1,7 @@
 #pragma once
 #include "CommonHeaders.h"
 
-namespace primal::utl
+namespace prism::utl
 {
 #ifdef __GNUC__
 #define FORCE_INLINE __attribute__((always_inline)) inline

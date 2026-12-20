@@ -14,7 +14,7 @@
 #include <type_traits>
 #include <utility>
 
-namespace primal::math {
+namespace prism::math {
 
 // === 矩阵访问：DirectXMath 后端 ===
 #if defined(PRIMAL_MATH_BACKEND_DIRECTXMATH)
@@ -209,4 +209,4 @@ template<class M>
 	}
 }
 
-} // namespace primal::math
+} // namespace prism::math

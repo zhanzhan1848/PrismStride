@@ -12,7 +12,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace primal::graphics
+namespace prism::graphics
 {
     namespace rendergraph { class RenderGraph; }
 

@@ -16,7 +16,7 @@
 #include <iostream>
 #include <vector>
 
-using namespace primal;
+using namespace prism;
 using Engine::Test::TestResult;
 
 namespace {
@@ -291,6 +291,6 @@ int main() {
 
     // create_resource registers meshes in the Content-layer static free_list
     // registry; drain before exit or the static destructor asserts !_size.
-    primal::content::shutdown();
+    prism::content::shutdown();
     return result;
 }

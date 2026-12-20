@@ -1,9 +1,10 @@
 #pragma once
 
+#include "../Common/PrismNamespace.h"
 #include <array>
 #include <span>
 
-namespace primal::fluid {
+namespace prism::fluid {
 
 // Directions and flow are in the horizontal world XZ plane. Wavelength,
 // amplitude and constant water depth are metres; phase is in radians.
@@ -34,4 +35,4 @@ bool SampleOcean(std::span<const OceanWave> waves, float depth, float flowX, flo
                  float x, float z, double seconds, OceanSample& result,
                  const OceanFlowMap* flowMap = nullptr);
 
-} // namespace primal::fluid
+} // namespace prism::fluid

@@ -6,14 +6,14 @@
 #include <string_view>
 #include <vector>
 
-namespace primal::graphics::ray_geometry { struct MeshBLAS; }
+namespace prism::graphics::ray_geometry { struct MeshBLAS; }
 
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 
 // Owns the Play page's Engine/Simulation session. The drapes and rigid bodies
 // share this world and its clock. The renderer consumes published poses only.
 class DawnPlayWorld {
-    using Vec = primal::math::v3;
+    using Vec = prism::math::v3;
 public:
     static constexpr float kHeight = 1.8f, kRadius = .4f, kOrbRadius = .12f;
     static constexpr int kMaxOrbs = 5;
@@ -28,7 +28,7 @@ public:
     };
     struct State {
         Vec feet{}, camera{};
-        float yaw{primal::math::half_pi}, pitch{-.16f}, facing{primal::math::half_pi};
+        float yaw{prism::math::half_pi}, pitch{-.16f}, facing{prism::math::half_pi};
         float speed{};
         bool grounded{true};
         int lamp{1}, health{100}, mana{100}, orbCount{};

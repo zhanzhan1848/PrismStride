@@ -1,7 +1,7 @@
 #include "Light.h"
 #include "Entity.h"
 
-namespace primal::light {
+namespace prism::light {
 
 namespace {
     utl::vector<u8>                         exists_flags;
@@ -221,4 +221,4 @@ void component::set_range(f32 value) { light::set_range(*this, value); }
 void component::set_cone_angles(f32 u, f32 p) { light::set_cone_angles(*this, u, p); }
 void component::set_light_type(graphics::light::type type) { light::set_light_type(*this, type); }
 
-} // namespace primal::light
+} // namespace prism::light

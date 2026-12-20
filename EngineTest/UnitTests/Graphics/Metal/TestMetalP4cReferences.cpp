@@ -37,8 +37,8 @@
 #include <memory>
 #include <algorithm>
 
-using namespace primal::graphics::rhi;
-using namespace primal::math;
+using namespace prism::graphics::rhi;
+using namespace prism::math;
 using namespace Engine::Test;
 namespace et = EngineTest;
 
@@ -288,8 +288,8 @@ m4x4 ref_identity_m4x4() {
     r.columns[2][2] = 1.0f; r.columns[3][3] = 1.0f;
     return r;
 }
-m4x4 ref_view_m4x4(primal::math::v3 eye, primal::math::v3 target, primal::math::v3 up) {
-    using primal::math::v3;
+m4x4 ref_view_m4x4(prism::math::v3 eye, prism::math::v3 target, prism::math::v3 up) {
+    using prism::math::v3;
     v3 diff = {eye[0] - target[0], eye[1] - target[1], eye[2] - target[2]};
     float zl = std::sqrt(diff[0]*diff[0] + diff[1]*diff[1] + diff[2]*diff[2]);
     if (zl < 1e-8f) zl = 1.0f;
@@ -397,7 +397,7 @@ TestResult Generate_F1_Depth16() {
     ResourceHandle ib = fx.device->CreateBuffer(ibd);
     TEST_ASSERT(fx.device->UpdateBufferData(ib, sphere.indices.data(), ibd.size, 0), "IB");
 
-    using primal::math::v3;
+    using prism::math::v3;
     m4x4 view = ref_view_m4x4(v3{0.0f, 0.0f, 3.0f}, v3{0.0f, 0.0f, 0.0f}, v3{0.0f, 1.0f, 0.0f});
     m4x4 proj = ref_perspective_m4x4(0.785398f, 1.0f, 0.1f, 100.0f);
     m4x4 wvp = proj * view;
@@ -1038,7 +1038,7 @@ TestResult Generate_F7_Tiles32() {
         sec->SetViewport(vp);
         for (u32 t = s * kTilesPer; t < (s + 1) * kTilesPer; ++t) {
             const u32 tx = t % kTilesX, ty = t / kTilesX;
-            primal::graphics::rhi::Rect sc;
+            prism::graphics::rhi::Rect sc;
             sc.offset = {int32_t(tx * tw), int32_t(ty * th)};
             sc.extent = {tw, th};
             sec->SetScissor(sc);

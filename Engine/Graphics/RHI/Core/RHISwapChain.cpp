@@ -9,7 +9,7 @@
 #include "RHISwapChain.h"
 #include "RHIDevice.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 RHISwapChain::RHISwapChain(RHIDeviceBase& device, const SwapChainDesc& desc)
     : RHIResource(device, ResourceDesc(ResourceType::SwapChain, ResourceUsage::Present, GPUMemoryUsage::Dynamic, 0, "SwapChain")),
@@ -32,4 +32,4 @@ void RHISwapChain::Resize(u32 width, u32 height) {
     // 通常需要销毁旧的交换链并创建新的
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

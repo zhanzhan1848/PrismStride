@@ -30,7 +30,7 @@
 #include <map>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 namespace {
     bool LegacyNormalSignsEnabled(rhi::RHIDeviceBase* device) {
@@ -2179,8 +2179,8 @@ void GPUDrivenDrawPipeline::UpdateGeometryData(const RenderSceneSnapshot& scene_
         // asset ID 查会拿到别的网格 → 尺寸按错资产算、数据按对资产填，
         // 错位产生退化几何（内置 Plane 只剩一条细线）。hierarchy ID 与
         // rhi asset ID 只在注册时序恰好重合时才相等（corridor 侥幸命中）。
-        if (primal::content::get_rhi_mesh_asset(
-                primal::content::get_rhi_mesh_id(instance.geometry_id), meshAsset)) {
+        if (prism::content::get_rhi_mesh_asset(
+                prism::content::get_rhi_mesh_id(instance.geometry_id), meshAsset)) {
             const bool needsSynthesis = meshAsset.meshlets.empty();
             if (needsSynthesis) {
                 SynthesizedMeshlets& synth = synthesized[instance.geometry_id];
@@ -2393,8 +2393,8 @@ void GPUDrivenDrawPipeline::UpdateGeometryData(const RenderSceneSnapshot& scene_
         if (processedGeometries.count(key)) continue;
         
         graphics::rhi::RHIMeshAsset meshAsset;
-        if (primal::content::get_rhi_mesh_asset(
-                primal::content::get_rhi_mesh_id(instance.geometry_id), meshAsset)) {
+        if (prism::content::get_rhi_mesh_asset(
+                prism::content::get_rhi_mesh_id(instance.geometry_id), meshAsset)) {
             
             geometryToGlobalMeshletBase[key] = currentMeshletOffset;
             if (key >> 32) skinned_vertex_ranges_.emplace_back(instance.entity_id, currentPositionOffset);
@@ -6084,4 +6084,4 @@ bool GPUDrivenDrawPipeline::ExecuteGBufferDepthBlit(rhi::RHICommandBuffer* cmd_b
     return true;
 }
 
-} // namespace primal::graphics::nanite
+} // namespace prism::graphics::nanite

@@ -22,10 +22,10 @@
 #include <string>
 #include <vector>
 
-using namespace primal;
-using namespace primal::tools;
-using namespace primal::math;
-using namespace primal::tools::pipeline;
+using namespace prism;
+using namespace prism::tools;
+using namespace prism::math;
+using namespace prism::tools::pipeline;
 
 namespace {
 
@@ -125,7 +125,7 @@ scene_data make_scene_data(const std::vector<u8>& buf) {
 }
 
 // Pretty-print errors from a vector for debugging.
-void dump_errors(const primal::utl::vector<ErrorReport>& errs) {
+void dump_errors(const prism::utl::vector<ErrorReport>& errs) {
     for (const auto& e : errs) {
         std::cout << "    [" << (e.severity == Severity::Error ? "E" : "W") << "] "
                   << e.code << ": " << e.message << "\n";
@@ -137,7 +137,7 @@ void dump_errors(const primal::utl::vector<ErrorReport>& errs) {
 // ---- Scene wrapper skipped correctly ------------------------------------
 
 bool test_single_mesh_single_lod_walks_one_mesh() {
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     ProcessableMesh m = make_cube("only_mesh");
     PackedMesh pm = BuildPackedMesh(m, {}, 0, 0.5f, errs);
 
@@ -157,7 +157,7 @@ bool test_single_mesh_single_lod_walks_one_mesh() {
 }
 
 bool test_multi_mesh_in_single_lod() {
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     ProcessableMesh a = make_cube("mesh_a");
     ProcessableMesh b = make_cube("mesh_b");
     PackedMesh pa = BuildPackedMesh(a, {}, 0, 0.5f, errs);
@@ -175,7 +175,7 @@ bool test_multi_mesh_in_single_lod() {
 }
 
 bool test_multi_lod_groups_with_multiple_meshes_each() {
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     PackedMesh lod0_a = BuildPackedMesh(make_cube("l0a"), {}, 0, 0.0f, errs);
     PackedMesh lod0_b = BuildPackedMesh(make_cube("l0b"), {}, 0, 0.0f, errs);
     PackedMesh lod1_a = BuildPackedMesh(make_cube("l1a"), {}, 1, 0.5f, errs);
@@ -198,7 +198,7 @@ bool test_multi_lod_groups_with_multiple_meshes_each() {
 }
 
 bool test_long_material_strings_handled() {
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     PackedMesh pm = BuildPackedMesh(make_cube("m"), {}, 0, 0.5f, errs);
     MaterialInfo mat{
         "very_long_material_name_with_underscores_and_numbers_123",
@@ -217,7 +217,7 @@ bool test_long_material_strings_handled() {
 }
 
 bool test_empty_scene_name_and_empty_material_strings() {
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     PackedMesh pm = BuildPackedMesh(make_cube("m"), {}, 0, 0.5f, errs);
     MaterialInfo mat{"", "", ""};
     auto buf = build_scene_blob("", {mat}, {{pm}});
@@ -232,7 +232,7 @@ bool test_empty_scene_name_and_empty_material_strings() {
 }
 
 bool test_empty_blob_returns_zero_meshes() {
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     scene_data sd{};
     ValidationReport rpt;
     auto ok = ValidateSceneBlob(sd, rpt, errs);
@@ -242,7 +242,7 @@ bool test_empty_blob_returns_zero_meshes() {
 }
 
 bool test_truncated_buffer_emits_error_not_crash() {
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     PackedMesh pm = BuildPackedMesh(make_cube("m"), {}, 0, 0.5f, errs);
     auto buf = build_scene_blob("scene", {{"m","d","n"}}, {{pm}});
 
@@ -259,7 +259,7 @@ bool test_truncated_buffer_emits_error_not_crash() {
 }
 
 bool test_visitor_receives_packed_mesh_views_in_order() {
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     PackedMesh pa = BuildPackedMesh(make_cube("alpha"), {}, 0, 0.5f, errs);
     PackedMesh pb = BuildPackedMesh(make_cube("beta"),  {}, 0, 0.5f, errs);
     PackedMesh pc = BuildPackedMesh(make_cube("gamma"), {}, 0, 0.5f, errs);

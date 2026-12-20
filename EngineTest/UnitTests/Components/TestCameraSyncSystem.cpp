@@ -26,11 +26,11 @@
 #include <cmath>
 
 using namespace Engine::Test;
-using namespace primal::game_entity;
-using namespace primal::camera;
-using namespace primal::component;
-using primal::graphics::RenderView;
-using primal::graphics::scene_sync::SyncCamerasFromECS;
+using namespace prism::game_entity;
+using namespace prism::camera;
+using namespace prism::component;
+using prism::graphics::RenderView;
+using prism::graphics::scene_sync::SyncCamerasFromECS;
 using Engine::Test::TestResult;
 using Engine::Test::TestSuite;
 using Engine::Test::TestCase;
@@ -42,7 +42,7 @@ using Engine::Test::TestCase;
 // （LightSyncSystem 没暴露这个 bug 是因为它只读 world.columns[3] 的 translation。）
 static entity create_entity_at(f32 x, f32 y, f32 z)
 {
-    primal::transform::init_info tinfo{};
+    prism::transform::init_info tinfo{};
     tinfo.position[0] = x;
     tinfo.position[1] = y;
     tinfo.position[2] = z;
@@ -50,17 +50,17 @@ static entity create_entity_at(f32 x, f32 y, f32 z)
     tinfo.rotation[1] = 0.f;
     tinfo.rotation[2] = 0.f;
     tinfo.rotation[3] = 1.f;  // identity quaternion (w=1)
-    primal::game_entity::entity_info info{};
+    prism::game_entity::entity_info info{};
     info.transform = &tinfo;
-    return primal::game_entity::create(info);
+    return prism::game_entity::create(info);
 }
 
 // Helper: check if two m4x4 are equal (component-wise, with epsilon).
-static bool matrices_equal(const primal::math::m4x4& a, const primal::math::m4x4& b, f32 eps)
+static bool matrices_equal(const prism::math::m4x4& a, const prism::math::m4x4& b, f32 eps)
 {
     for (u32 col = 0; col < 4; ++col) {
         for (u32 row = 0; row < 4; ++row) {
-            if (std::abs(primal::math::elem(a, col, row) - primal::math::elem(b, col, row)) > eps) return false;
+            if (std::abs(prism::math::elem(a, col, row) - prism::math::elem(b, col, row)) > eps) return false;
         }
     }
     return true;
@@ -68,23 +68,23 @@ static bool matrices_equal(const primal::math::m4x4& a, const primal::math::m4x4
 
 // Sentinel matrices used as "upstream-set" baselines. Distinct from any plausible
 // camera-derived matrix so we can detect "sync overwrote them" vs "sync no-op'd".
-static primal::math::m4x4 make_baseline_view()
+static prism::math::m4x4 make_baseline_view()
 {
-    primal::math::m4x4 m{};
-    primal::math::set_column(m, 0, primal::math::v4{2.0f, 0.0f, 0.0f, 0.0f});
-    primal::math::set_column(m, 1, primal::math::v4{0.0f, 2.0f, 0.0f, 0.0f});
-    primal::math::set_column(m, 2, primal::math::v4{0.0f, 0.0f, 2.0f, 0.0f});
-    primal::math::set_column(m, 3, primal::math::v4{9.0f, 9.0f, 9.0f, 1.0f});
+    prism::math::m4x4 m{};
+    prism::math::set_column(m, 0, prism::math::v4{2.0f, 0.0f, 0.0f, 0.0f});
+    prism::math::set_column(m, 1, prism::math::v4{0.0f, 2.0f, 0.0f, 0.0f});
+    prism::math::set_column(m, 2, prism::math::v4{0.0f, 0.0f, 2.0f, 0.0f});
+    prism::math::set_column(m, 3, prism::math::v4{9.0f, 9.0f, 9.0f, 1.0f});
     return m;
 }
 
-static primal::math::m4x4 make_baseline_proj()
+static prism::math::m4x4 make_baseline_proj()
 {
-    primal::math::m4x4 m{};
-    primal::math::set_column(m, 0, primal::math::v4{3.0f, 0.0f, 0.0f, 0.0f});
-    primal::math::set_column(m, 1, primal::math::v4{0.0f, 3.0f, 0.0f, 0.0f});
-    primal::math::set_column(m, 2, primal::math::v4{0.0f, 0.0f, 3.0f, 0.0f});
-    primal::math::set_column(m, 3, primal::math::v4{0.0f, 0.0f, 0.0f, 1.0f});
+    prism::math::m4x4 m{};
+    prism::math::set_column(m, 0, prism::math::v4{3.0f, 0.0f, 0.0f, 0.0f});
+    prism::math::set_column(m, 1, prism::math::v4{0.0f, 3.0f, 0.0f, 0.0f});
+    prism::math::set_column(m, 2, prism::math::v4{0.0f, 0.0f, 3.0f, 0.0f});
+    prism::math::set_column(m, 3, prism::math::v4{0.0f, 0.0f, 0.0f, 1.0f});
     return m;
 }
 
@@ -92,8 +92,8 @@ static primal::math::m4x4 make_baseline_proj()
 TestResult TestNoCameraLeavesViewUnchanged()
 {
     RenderView view;
-    const primal::math::m4x4 base_v = make_baseline_view();
-    const primal::math::m4x4 base_p = make_baseline_proj();
+    const prism::math::m4x4 base_v = make_baseline_view();
+    const prism::math::m4x4 base_p = make_baseline_proj();
     view.SetViewMatrix(base_v);
     view.SetProjectionMatrix(base_p);
 
@@ -114,7 +114,7 @@ TestResult TestOneCameraOverwritesView()
     TEST_ASSERT(e.is_valid(), "Entity should be valid");
 
     init_info cinfo{};
-    cinfo.type = primal::graphics::camera::perspective;
+    cinfo.type = prism::graphics::camera::perspective;
     cinfo.up = {0.0f, 1.0f, 0.0f};
     cinfo.field_of_view = 1.0f;     // ~57 degrees vertical
     cinfo.aspect_ratio = 1.5f;
@@ -124,8 +124,8 @@ TestResult TestOneCameraOverwritesView()
     TEST_ASSERT(e.Has<Camera>(), "Entity should have Camera component");
 
     RenderView view;
-    const primal::math::m4x4 base_v = make_baseline_view();
-    const primal::math::m4x4 base_p = make_baseline_proj();
+    const prism::math::m4x4 base_v = make_baseline_view();
+    const prism::math::m4x4 base_p = make_baseline_proj();
     view.SetViewMatrix(base_v);
     view.SetProjectionMatrix(base_p);
 
@@ -140,18 +140,18 @@ TestResult TestOneCameraOverwritesView()
     // after inversion. The convention depends on transform::get_transform_matrices —
     // inverse world places camera world position with negation in col 3 of view matrix.
     // Sanity check: col 3 z-component should be non-zero (translation present).
-    const f32 view_col3_z = primal::math::elem(view.GetViewMatrix(), 3, 2);
+    const f32 view_col3_z = prism::math::elem(view.GetViewMatrix(), 3, 2);
     TEST_ASSERT(std::abs(view_col3_z) > 0.001f, "View matrix translation should reflect camera position");
 
     // Projection matrix at (col 1, row 1) = f = 1/tan(fov/2). For fov=1.0:
     // f = 1/tan(0.5) ≈ 1.8305
     const f32 expected_f = 1.0f / std::tan(0.5f);
-    const f32 proj_11 = primal::math::elem(view.GetProjectionMatrix(), 1, 1);
+    const f32 proj_11 = prism::math::elem(view.GetProjectionMatrix(), 1, 1);
     TEST_ASSERT(std::abs(proj_11 - expected_f) < 0.001f,
                 "Proj [1][1] should be 1/tan(fov/2)");
 
     e.Remove<Camera>();
-    primal::game_entity::remove(e.get_id());
+    prism::game_entity::remove(e.get_id());
     return TestResult::Passed;
 }
 
@@ -160,7 +160,7 @@ TestResult TestMultipleCamerasFirstWins()
 {
     entity e1 = create_entity_at(0.f, 0.f, 5.f);
     init_info cinfo1{};
-    cinfo1.type = primal::graphics::camera::perspective;
+    cinfo1.type = prism::graphics::camera::perspective;
     cinfo1.field_of_view = 0.5f;    // distinct FOV
     cinfo1.aspect_ratio = 1.0f;
     cinfo1.near_z = 0.5f;
@@ -169,7 +169,7 @@ TestResult TestMultipleCamerasFirstWins()
 
     entity e2 = create_entity_at(10.f, 0.f, 0.f);
     init_info cinfo2{};
-    cinfo2.type = primal::graphics::camera::perspective;
+    cinfo2.type = prism::graphics::camera::perspective;
     cinfo2.field_of_view = 1.5f;    // very different FOV
     cinfo2.aspect_ratio = 1.0f;
     cinfo2.near_z = 0.5f;
@@ -185,14 +185,14 @@ TestResult TestMultipleCamerasFirstWins()
 
     // First camera's FOV=0.5 → f = 1/tan(0.25) ≈ 3.916
     const f32 expected_first_f = 1.0f / std::tan(0.25f);
-    const f32 proj_11 = primal::math::elem(view.GetProjectionMatrix(), 1, 1);
+    const f32 proj_11 = prism::math::elem(view.GetProjectionMatrix(), 1, 1);
     TEST_ASSERT(std::abs(proj_11 - expected_first_f) < 0.001f,
                 "Proj [1][1] should match FIRST camera's FOV (first wins)");
 
     e1.Remove<Camera>();
     e2.Remove<Camera>();
-    primal::game_entity::remove(e1.get_id());
-    primal::game_entity::remove(e2.get_id());
+    prism::game_entity::remove(e1.get_id());
+    prism::game_entity::remove(e2.get_id());
     return TestResult::Passed;
 }
 
@@ -201,14 +201,14 @@ TestResult TestCameraRemovedLeavesViewUnchanged()
 {
     // 先确认开始时没有 Camera（前面测试已 cleanup）
     RenderView view;
-    const primal::math::m4x4 base_v = make_baseline_view();
-    const primal::math::m4x4 base_p = make_baseline_proj();
+    const prism::math::m4x4 base_v = make_baseline_view();
+    const prism::math::m4x4 base_p = make_baseline_proj();
     view.SetViewMatrix(base_v);
     view.SetProjectionMatrix(base_p);
 
     entity e = create_entity_at(0.f, 0.f, 5.f);
     init_info cinfo{};
-    cinfo.type = primal::graphics::camera::perspective;
+    cinfo.type = prism::graphics::camera::perspective;
     cinfo.field_of_view = 1.0f;
     cinfo.aspect_ratio = 1.5f;
     cinfo.near_z = 0.5f;
@@ -223,8 +223,8 @@ TestResult TestCameraRemovedLeavesViewUnchanged()
     TEST_ASSERT(first_sync_changed, "First sync with Camera present should overwrite matrices");
 
     // 记录 sync 后的矩阵
-    const primal::math::m4x4 after_sync_v = view.GetViewMatrix();
-    const primal::math::m4x4 after_sync_p = view.GetProjectionMatrix();
+    const prism::math::m4x4 after_sync_v = view.GetViewMatrix();
+    const prism::math::m4x4 after_sync_p = view.GetProjectionMatrix();
 
     // 移除 Camera，再 sync：应当不再覆盖（场景里没有 Camera entity）
     e.Remove<Camera>();
@@ -236,7 +236,7 @@ TestResult TestCameraRemovedLeavesViewUnchanged()
     TEST_ASSERT(second_sync_unchanged,
                 "After Camera removed, second sync should leave view unchanged (no camera = no overwrite)");
 
-    primal::game_entity::remove(e.get_id());
+    prism::game_entity::remove(e.get_id());
     return TestResult::Passed;
 }
 

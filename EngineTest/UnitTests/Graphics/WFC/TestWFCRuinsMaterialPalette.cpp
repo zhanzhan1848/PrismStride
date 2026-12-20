@@ -1,7 +1,7 @@
 #include "../../TestFramework.h"
 #include "Engine/Graphics/WFC/RuinsMaterialPalette.h"
 
-using namespace primal::graphics::wfc;
+using namespace prism::graphics::wfc;
 using namespace Engine::Test;
 
 TestResult TestPalette_HasExpectedCount() {
@@ -29,7 +29,7 @@ TestResult TestPalette_GetRuinsMaterialId_Stable() {
 TestResult TestPalette_VineCubeAverageColor() {
     const auto& stone = kRuinsPalette[0];
     const auto& moss  = kRuinsPalette[2];
-    primal::math::v3 expected_avg{
+    prism::math::v3 expected_avg{
         (stone.albedo_tint.x + moss.albedo_tint.x) * 0.5f,
         (stone.albedo_tint.y + moss.albedo_tint.y) * 0.5f,
         (stone.albedo_tint.z + moss.albedo_tint.z) * 0.5f,

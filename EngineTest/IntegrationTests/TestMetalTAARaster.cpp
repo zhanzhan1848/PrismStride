@@ -11,9 +11,9 @@
 #include <cstdlib>
 #include <limits>
 
-using namespace primal;
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
+using namespace prism;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
 static void Check(bool ok,const std::string& message) {
     if(!ok){PRIMAL_LOG_STREAM(Error,"TAARasterTest") << message;std::exit(1);}
 }

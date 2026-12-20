@@ -5,7 +5,7 @@
 #include <latch>
 #include <thread>
 
-using namespace primal::neural;
+using namespace prism::neural;
 
 namespace {
 

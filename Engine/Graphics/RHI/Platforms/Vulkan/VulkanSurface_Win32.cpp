@@ -14,7 +14,7 @@
 #include <vulkan/vulkan_win32.h>
 #include <iostream>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 bool CreateVulkanSurface(VkInstance instance, void* window, VkSurfaceKHR* outSurface) {
     if (!instance || !window || !outSurface) return false;
@@ -45,6 +45,6 @@ bool CreateVulkanSurface(VkInstance instance, void* window, VkSurfaceKHR* outSur
     return true;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_VULKAN && _WIN32

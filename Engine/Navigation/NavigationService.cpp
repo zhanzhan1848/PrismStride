@@ -6,7 +6,7 @@
 #include <atomic>
 #include <cstdio>
 
-namespace primal::navigation {
+namespace prism::navigation {
 
 namespace {
 
@@ -149,4 +149,4 @@ void task_cancel(move_task& t)
     else if (t.state == move_state::idle) t.state = move_state::cancelled;
 }
 
-} // namespace primal::navigation
+} // namespace prism::navigation

@@ -7,11 +7,11 @@
 
 #include "CommonHeaders.h"
 
-namespace primal::graphics::material_graph {
+namespace prism::graphics::material_graph {
     class MaterialGraph;
 }
 
 // Returns the MaterialGraph* for the given 1-based graph_id, or nullptr if invalid.
 // Agent 1 (MaterialGraphAPI.cpp) MUST implement this function and expose it here.
 // Until that integration happens, a stub is provided in MaterialGraphReflectionAPI.cpp.
-primal::graphics::material_graph::MaterialGraph* GetMaterialGraphById(u32 graph_id);
+prism::graphics::material_graph::MaterialGraph* GetMaterialGraphById(u32 graph_id);

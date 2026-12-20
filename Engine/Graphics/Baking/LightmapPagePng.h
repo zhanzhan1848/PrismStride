@@ -11,7 +11,7 @@
 #include <string>
 #include <cstdint>
 
-namespace primal::graphics::baking {
+namespace prism::graphics::baking {
 
 // rgb：w*h*3 个 float（线性 HDR，行主序）；rectsXYWH：rectCount*4 个
 // uint32（x,y,w,h，texel 单位，可为 nullptr/0）。成功返回 true。
@@ -20,4 +20,4 @@ bool WriteLightmapPagePng(const std::string& path,
                           std::uint32_t width, std::uint32_t height,
                           const std::uint32_t* rectsXYWH, std::uint32_t rectCount);
 
-} // namespace primal::graphics::baking
+} // namespace prism::graphics::baking

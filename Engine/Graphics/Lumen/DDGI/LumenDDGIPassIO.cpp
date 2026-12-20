@@ -25,7 +25,7 @@
 #include <set>
 #include <sstream>
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 namespace {
 
@@ -288,4 +288,4 @@ void DumpRelocatedOriginStats(rhi::RHIDeviceBase* device,
         << std::endl;
 }
 
-}  // namespace primal::graphics::lumen
+}  // namespace prism::graphics::lumen

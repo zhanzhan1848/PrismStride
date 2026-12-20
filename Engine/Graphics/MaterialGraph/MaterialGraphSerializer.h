@@ -14,7 +14,7 @@
 #include <sstream>
 #include <string>
 
-namespace primal::graphics::material_graph {
+namespace prism::graphics::material_graph {
 
 class MaterialGraphSerializer {
 public:
@@ -432,4 +432,4 @@ private:
     }
 };
 
-} // namespace primal::graphics::material_graph
+} // namespace prism::graphics::material_graph

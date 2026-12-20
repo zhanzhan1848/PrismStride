@@ -5,8 +5,8 @@
 
 #include <string>
 
-using namespace primal::graphics::wfc;
-using namespace primal::graphics::pcg;
+using namespace prism::graphics::wfc;
+using namespace prism::graphics::pcg;
 using namespace Engine::Test;
 
 TestResult TestWFCConfig_Default_Values() {

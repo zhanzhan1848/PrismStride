@@ -13,7 +13,7 @@
 
 #include "RHIDevice.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 /**
  * @brief 创建 RHI 设备
@@ -30,4 +30,4 @@ RHIDeviceBase* CreateRHIDevice(const DeviceDesc& desc);
  */
 void DestroyRHIDevice(RHIDeviceBase* device);
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

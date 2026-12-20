@@ -23,7 +23,7 @@
 #undef CopyFromParent
 #endif
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // === Format conversion helpers ===
 
@@ -214,6 +214,6 @@ inline WGPUStringView ToWGPUStringView(const char* str) {
     return { str, WGPU_STRLEN };
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_WEBGPU

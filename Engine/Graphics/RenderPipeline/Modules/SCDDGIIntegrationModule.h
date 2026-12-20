@@ -4,7 +4,7 @@
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 namespace rendergraph { class RenderGraph; }
 
 namespace lumen { class LumenDDGIPass; class SurfaceCachePass; }
@@ -133,4 +133,4 @@ private:
     u32  dump_probe_count_ = 0;
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

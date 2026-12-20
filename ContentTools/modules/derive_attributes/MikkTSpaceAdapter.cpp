@@ -3,7 +3,7 @@
 
 #include <cstdlib>
 
-namespace primal::tools::derive {
+namespace prism::tools::derive {
 namespace {
 
 // The context object MikkTSpace receives — we extend it with our own state
@@ -97,4 +97,4 @@ void destroy_context(SMikkTSpaceContext* ctx) {
     delete a;
 }
 
-}  // namespace primal::tools::derive
+}  // namespace prism::tools::derive

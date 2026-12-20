@@ -8,7 +8,7 @@
 #include "EngineAPI/GameEntity.h"
 #include <vector>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 // Converts a PCGPointSet into ECS Entities (Transform only).
 // Each PCG point becomes a game_entity with Transform component.
@@ -106,4 +106,4 @@ public:
     }
 };
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

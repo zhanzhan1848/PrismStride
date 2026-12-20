@@ -3,7 +3,7 @@
 #include "CommonHeaders.h"
 #include "Graphics/Field/FieldDescriptor.h"
 
-namespace primal::graphics::field {
+namespace prism::graphics::field {
 
 class FieldRegistry {
 public:
@@ -41,4 +41,4 @@ private:
     u32 count_{0};
 };
 
-} // namespace primal::graphics::field
+} // namespace prism::graphics::field

@@ -5,7 +5,7 @@
 #include <cmath>
 #include <cstring>
 
-using namespace primal;
+using namespace prism;
 using namespace Engine::Test;
 
 TestResult TestRegisterProceduralMesh_AcceptsMaterialIdx() {

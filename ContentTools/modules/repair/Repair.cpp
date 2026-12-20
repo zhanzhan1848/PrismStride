@@ -4,7 +4,7 @@
 #include "pmp/algorithms/hole_filling.h"
 #include "pmp/algorithms/differential_geometry.h"   // face_area, triangle_area
 
-#include "Utilities/Hash.h"   // primal::utl::MurmurHash3_x86_32
+#include "Utilities/Hash.h"   // prism::utl::MurmurHash3_x86_32
 
 #include <cmath>
 #include <cstdint>
@@ -12,7 +12,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace primal::tools::repair {
+namespace prism::tools::repair {
 namespace {
 
 using pmp::SurfaceMesh;
@@ -294,7 +294,7 @@ u32 compute_boundary_remap(const SurfaceMesh& m, f32 stitch_distance,
     struct CellKeyHash {
         std::size_t operator()(const CellKey& k) const noexcept {
             u32 h = 0;
-            primal::utl::MurmurHash3_x86_32(&k, sizeof(k), 0, &h);
+            prism::utl::MurmurHash3_x86_32(&k, sizeof(k), 0, &h);
             return static_cast<std::size_t>(h);
         }
     };
@@ -389,7 +389,7 @@ u32 compute_ir_boundary_remap(const ProcessableMesh& io, f32 stitch_distance,
     };
     struct CellKey { std::int64_t x,y,z; bool operator==(const CellKey& o) const { return x==o.x&&y==o.y&&z==o.z; } };
     struct CellHash { size_t operator()(const CellKey& k) const noexcept {
-        u32 h=0; primal::utl::MurmurHash3_x86_32(&k, sizeof(k), 0, &h); return (size_t)h;
+        u32 h=0; prism::utl::MurmurHash3_x86_32(&k, sizeof(k), 0, &h); return (size_t)h;
     }};
     std::unordered_map<CellKey, std::vector<u32>, CellHash> grid;
     grid.reserve(boundary.size());
@@ -727,4 +727,4 @@ bool Run(ProcessableMesh& io, const Params& params,
     return modified;
 }
 
-}  // namespace primal::tools::repair
+}  // namespace prism::tools::repair

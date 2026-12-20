@@ -6,7 +6,7 @@
 #include "../Graphics/Renderer.h"
 #include <thread>
 
-using namespace primal;
+using namespace prism;
 
 namespace 
 {
@@ -40,11 +40,11 @@ namespace
 
 bool engine_initialize()
 {
-	//bool result{ primal::content::load_game() };
+	//bool result{ prism::content::load_game() };
 	//return result;
 	platform::window_init_info info
 	{
-		&win_proc, nullptr, L"Primal Game" // TODO: get the game name from the loaded game file
+		&win_proc, nullptr, L"Prism Game" // TODO: get the game name from the loaded game file
 	};
 
 	game_window.window = platform::create_window(&info);
@@ -55,13 +55,13 @@ bool engine_initialize()
 
 void engine_update()
 {
-	//primal::script::update(10.f);
+	//prism::script::update(10.f);
 	//std::this_thread::sleep_for(std::chrono::milliseconds(10));
 }
 
 void engine_shutdown()
 {
 	platform::remove_window(game_window.window.get_id());
-	//primal::content::unload_game();
+	//prism::content::unload_game();
 }
 #endif

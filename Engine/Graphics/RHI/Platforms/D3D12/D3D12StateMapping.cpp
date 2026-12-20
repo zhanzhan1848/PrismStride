@@ -7,7 +7,7 @@
 
 #include "D3D12StateMapping.h"
 
-namespace primal::graphics::rhi::d3d12 {
+namespace prism::graphics::rhi::d3d12 {
 
 bool ToD3D12ResourceStates(ResourceState state, u32& bits) {
     switch (state) {
@@ -193,4 +193,4 @@ u32 SelectD3D12SamplerFilter(const SamplerDesc& desc) {
     }
 }
 
-} // namespace primal::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi::d3d12

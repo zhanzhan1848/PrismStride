@@ -25,7 +25,7 @@
 #include <limits>
 #include <vector>
 
-namespace primal::experimental_bvh {
+namespace prism::experimental_bvh {
 
 // Above this many primitives an HLBVH node uses the binned SAH split; at or
 // below it the node descends by balanced Morton-order halves. Compile-time
@@ -303,4 +303,4 @@ inline bool build_hlbvh(const std::vector<Bounds>& input, Tree& out) {
     return true;
 }
 
-} // namespace primal::experimental_bvh
+} // namespace prism::experimental_bvh

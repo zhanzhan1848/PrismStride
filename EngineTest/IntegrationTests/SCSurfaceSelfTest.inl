@@ -1,6 +1,6 @@
 // Executes the production composite and lookup helpers on isolated resources.
 static bool RunSCSurfaceSelfTest(RHIDeviceBase* device) {
-    using primal::graphics::lumen::StaticCompositeInfo;
+    using prism::graphics::lumen::StaticCompositeInfo;
     struct Resources {
         RHIDeviceBase* d; std::vector<ResourceHandle> buffers,textures;
         std::vector<ShaderHandle> shaders; std::vector<PipelineHandle> pipes;

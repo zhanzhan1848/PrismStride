@@ -22,7 +22,7 @@
 #include <unordered_map>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 namespace {
 // Read a u32 from a byte buffer at the given offset (little-endian).
@@ -1669,4 +1669,4 @@ bool OfflineSDFMerger::AuditCachePoints(const char* raysCsv, const char* cachePa
     return points>0 && bool(output);
 }
 
-} // namespace primal::graphics::nanite
+} // namespace prism::graphics::nanite

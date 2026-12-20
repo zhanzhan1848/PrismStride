@@ -7,7 +7,7 @@
 #include <fstream>
 #include <iterator>
 
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 using namespace graphics::rhi;
 
 // Byte contracts match the frozen ToneMappingPass.cpp / native shaders.
@@ -181,4 +181,4 @@ private:
     ResourceHandle buffers_[3][2]{{handles::INVALID_RESOURCE,handles::INVALID_RESOURCE},{handles::INVALID_RESOURCE,handles::INVALID_RESOURCE},{handles::INVALID_RESOURCE,handles::INVALID_RESOURCE}};
     DescriptorSetHandle sets_[3][2]{{handles::INVALID_DESCRIPTOR_SET,handles::INVALID_DESCRIPTOR_SET},{handles::INVALID_DESCRIPTOR_SET,handles::INVALID_DESCRIPTOR_SET},{handles::INVALID_DESCRIPTOR_SET,handles::INVALID_DESCRIPTOR_SET}};
 };
-} // namespace primal::tests::dawn_sponza
+} // namespace prism::tests::dawn_sponza

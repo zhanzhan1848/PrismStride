@@ -18,7 +18,7 @@
 #include <QuartzCore/QuartzCore.hpp>
 
 
-namespace primal::graphics::metal
+namespace prism::graphics::metal
 {
     constexpr u32 frame_buffer_count{ 2 };
 }

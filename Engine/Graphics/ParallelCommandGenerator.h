@@ -6,7 +6,7 @@
 #include "RenderProxy.h"
 #include "Utilities/Vector.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 struct DrawCall
 {
@@ -68,6 +68,6 @@ private:
         const math::m4x4& view_projection) const;
 };
 
-#define g_ParallelCommandGenerator primal::graphics::ParallelCommandGenerator::Get()
+#define g_ParallelCommandGenerator prism::graphics::ParallelCommandGenerator::Get()
 
-} // namespace primal::graphics
+} // namespace prism::graphics

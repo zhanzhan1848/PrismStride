@@ -12,21 +12,21 @@
 #include "Engine/Graphics/RHI/Core/RHIDevice.h"
 
 using namespace Engine::Test;
-using namespace primal::graphics;
-using namespace primal::graphics::nanite;
-using namespace primal::id;
+using namespace prism::graphics;
+using namespace prism::graphics::nanite;
+using namespace prism::id;
 using Engine::Test::TestResult;
 using Engine::Test::TestSuite;
 using Engine::Test::TestCase;
 using Engine::Test::TestStats;
-using primal::graphics::nanite::NaniteResourceManager;
-using primal::graphics::nanite::NaniteRuntimeResource;
+using prism::graphics::nanite::NaniteResourceManager;
+using prism::graphics::nanite::NaniteRuntimeResource;
 
 namespace {
 // 与 TestNaniteStreamingManager 相同的 Mock 模式：NaniteResourceManager 在
 // dev 上改为必须 Initialize(device) 才允许 GetOrCreateResource（device_ 门槛），
 // 单测无真实 GPU 设备，用空实现 mock 翻过门槛。
-class MockRHIDeviceForResourceManager : public primal::graphics::rhi::RHIDeviceBase {
+class MockRHIDeviceForResourceManager : public prism::graphics::rhi::RHIDeviceBase {
 public:
     rhi::DeviceInfo deviceInfo_;
     bool valid_ = true;
@@ -262,9 +262,9 @@ TestResult TestInvalidGeometryIdHandling() {
     manager.Shutdown();
     manager.Initialize(&g_mockDevice);
     
-    manager.AddGeometryRef(primal::id::invalid_id);
+    manager.AddGeometryRef(prism::id::invalid_id);
     
-    manager.ReleaseGeometryRef(primal::id::invalid_id);
+    manager.ReleaseGeometryRef(prism::id::invalid_id);
     
     manager.AddGeometryRef(99999);
     

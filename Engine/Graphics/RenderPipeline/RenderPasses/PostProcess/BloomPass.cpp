@@ -13,7 +13,7 @@
 #include <cstring>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::PostProcess {
+namespace prism::graphics::PostProcess {
 
 using namespace rhi;
 
@@ -562,4 +562,4 @@ void ShutdownBloomPass() {
 
 }
 
-} // namespace primal::graphics::PostProcess
+} // namespace prism::graphics::PostProcess

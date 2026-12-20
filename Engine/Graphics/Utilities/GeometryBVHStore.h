@@ -1,7 +1,7 @@
 #pragma once
 #include "GeometryFirstHit.h"
 #include <filesystem>
-namespace primal::graphics::ray_geometry {
+namespace prism::graphics::ray_geometry {
 struct CompactTraversalCertificate {
     bool valid=false;
     u32 top_max_pending=0, bottom_max_pending=0;

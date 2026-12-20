@@ -21,7 +21,7 @@
 #include <thread>
 #include <chrono>
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 // 初始 Shader 源码

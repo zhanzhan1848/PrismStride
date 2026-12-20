@@ -1,6 +1,6 @@
 #include "Graphics/RenderPipeline/StreamingMesh.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 namespace {
 rhi::ResourceHandle make_storage_buf(rhi::RHIDeviceBase* device, u64 bytes) {
@@ -58,4 +58,4 @@ void DestroyStreamingMesh(rhi::RHIDeviceBase* device, StreamingMesh& sm) {
     sm = StreamingMesh{};
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

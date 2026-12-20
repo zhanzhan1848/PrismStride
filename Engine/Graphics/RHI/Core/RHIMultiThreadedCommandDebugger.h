@@ -16,7 +16,7 @@
 #include <string>
 #include <memory>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // === 前向声明 ===
 class RHIDeviceBase;
@@ -452,4 +452,4 @@ private:
     DISABLE_COPY_AND_MOVE(RHIMultiThreadedCommandDebugger);
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

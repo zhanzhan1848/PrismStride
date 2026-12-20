@@ -3,8 +3,8 @@
 #include "Reference.h"
 #include "../../Runtime/Session.h"
 
-namespace primal::neural {
+namespace prism::neural {
 
 inline const DenseBackend kCpuDenseBackend{"CPU", &ReferenceForwardDense};
 
-} // namespace primal::neural
+} // namespace prism::neural

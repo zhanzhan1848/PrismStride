@@ -6,7 +6,7 @@
 
 #if defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12
 
-namespace primal::graphics::rhi::d3d12 {
+namespace prism::graphics::rhi::d3d12 {
 
 bool D3D12FencePool::Initialize(ID3D12Device* device, u64 initialValue) {
     if (!device) return false;
@@ -60,6 +60,6 @@ bool D3D12FencePool::Wait(u64 target, u32 timeoutMs) {
     return ::WaitForSingleObject(event_, timeoutMs) == WAIT_OBJECT_0;
 }
 
-} // namespace primal::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi::d3d12
 
 #endif // defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12

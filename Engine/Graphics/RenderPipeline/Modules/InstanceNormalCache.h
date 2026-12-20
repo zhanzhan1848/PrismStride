@@ -4,7 +4,7 @@
 #include "Graphics/Utilities/GeometryBVHStore.h"
 #include <array>
 #include <memory>
-namespace primal::graphics {
+namespace prism::graphics {
 struct GIGatherInputs;
 namespace rendergraph { class RenderGraph; }
 // Vulkan-only, default-off sidecar. Recorded != completed: reuse is permitted

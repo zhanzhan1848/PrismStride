@@ -13,7 +13,7 @@
 
 #ifndef DISABLE_PARTICLE_SYSTEM
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 class ParticleFXRibbonPass {
 public:
@@ -69,6 +69,6 @@ private:
     f32 color_[4]{ 1.f, 0.6f, 0.2f, 0.8f };
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics
 
 #endif // !DISABLE_PARTICLE_SYSTEM

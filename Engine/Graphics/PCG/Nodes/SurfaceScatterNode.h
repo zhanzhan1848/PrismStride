@@ -9,7 +9,7 @@
 #include <cstring>
 #include <iostream>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 class SurfaceScatterNode : public PCGNode {
 public:
@@ -114,4 +114,4 @@ inline const PCGPinDescriptor SurfaceScatterNode::kPins[] = {
     {"points", 0, PCGDataType::PointSet, false},
 };
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

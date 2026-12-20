@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace primal::ui
+namespace prism::ui
 {
     namespace
     {

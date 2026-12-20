@@ -15,7 +15,7 @@
 #include <iostream>
 #include <unordered_map>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 namespace {
 
@@ -213,6 +213,6 @@ VkDescriptorSet VulkanDescriptorSetLayout::AllocateSet() {
     return set;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_VULKAN

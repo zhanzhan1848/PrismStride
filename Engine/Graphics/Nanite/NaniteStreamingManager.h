@@ -7,7 +7,7 @@
 #include <mutex>
 #include <unordered_map>
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 class NaniteResourceManager;
 
@@ -113,4 +113,4 @@ private:
     }
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

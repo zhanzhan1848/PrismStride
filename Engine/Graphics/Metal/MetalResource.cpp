@@ -9,7 +9,7 @@
 #include <cstring>
 #include <memory>
 
-namespace primal::graphics::metal
+namespace prism::graphics::metal
 {
     namespace
     {

@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-namespace primal::navigation {
+namespace prism::navigation {
 
 // 一列内一段实心区间 [ymin, ymax]；列内按 ymin 升序且互不重叠（间隔 >= cell_height）。
 struct grid_span {
@@ -73,4 +73,4 @@ nav_error deserialize(const char* text, size_t len, nav_grid& out_grid);
 // 输入身份哈希（FNV-1a 64：几何 + 采样参数 + 外形）
 u64 hash_bake_input(const bake_input& in, const agent_profile& profile);
 
-} // namespace primal::navigation
+} // namespace prism::navigation

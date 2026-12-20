@@ -16,7 +16,7 @@
 #include <fstream>
 #include <cmath>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // === 常量定义 ===
 
@@ -1238,4 +1238,4 @@ void RHIAdaptiveMemoryPool::logAdaptiveEvent(const char* event, const char* deta
     }
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

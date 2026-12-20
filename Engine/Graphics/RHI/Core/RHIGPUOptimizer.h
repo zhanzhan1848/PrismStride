@@ -17,7 +17,7 @@
 #include "RHIMpscQueue.h"
 #include <queue>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // 类型别名
 using f64 = double;
@@ -488,4 +488,4 @@ private:
 std::unique_ptr<RHIGPUOptimizer> CreateGPUOptimizer(RHIDeviceBase& device, 
                                                     const OptimizationConfig& config = OptimizationConfig{});
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

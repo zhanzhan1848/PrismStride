@@ -3,7 +3,7 @@
 #include "CommonHeaders.h"
 #include <cfloat>
 
-namespace primal::geometry {
+namespace prism::geometry {
 
 FieldOutput rasterize(const std::vector<GeometryHandle>& handles,
                       const FieldRasterizeParams& params) {
@@ -70,4 +70,4 @@ FieldOutput rasterize(const std::vector<GeometryHandle>& handles,
     return output;
 }
 
-} // namespace primal::geometry
+} // namespace prism::geometry

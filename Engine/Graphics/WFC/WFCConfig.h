@@ -18,7 +18,7 @@
 #include "WFCTypes.h"
 #include "../PCG/PCGReflection.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 struct WFCConfig {
     // Solver domain shape.
@@ -68,4 +68,4 @@ struct WFCConfig {
 // body because offsetof requires a complete type.
 #define WFC_OFFSETOF(T, m) PCG_OFFSETOF(T, m)
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

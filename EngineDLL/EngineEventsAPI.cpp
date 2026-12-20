@@ -17,7 +17,7 @@
 #include <string>
 #include <thread>
 
-namespace primal::engine_dll::events {
+namespace prism::engine_dll::events {
 
 namespace {
 
@@ -68,13 +68,13 @@ void FireCrash(const primal_crash_info* info)
     g_events.on_crash(g_events.userdata, info);
 }
 
-} // namespace primal::engine_dll::events
+} // namespace prism::engine_dll::events
 
 extern "C" {
 
 EDITOR_INTERFACE std::uint32_t InstallEngineEvents(const primal_engine_events_v1* events)
 {
-    using namespace primal::engine_dll::events;
+    using namespace prism::engine_dll::events;
     std::lock_guard<std::mutex> lock(EventMutex());
 
     if (events == nullptr)

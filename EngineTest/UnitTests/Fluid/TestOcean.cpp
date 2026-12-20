@@ -1,7 +1,7 @@
 #include "Fluid/OceanSurface.h"
 #include <cmath>
 #include <numbers>
-using namespace primal::fluid;
+using namespace prism::fluid;
 int main() {
     OceanWave w{4.f, .25f, 1.f, 0.f, .5f, 0.f};
     OceanSample s{};

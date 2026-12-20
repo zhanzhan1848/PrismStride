@@ -48,7 +48,7 @@ bool lua_bool_expr(lua_State* L, const char* expr, bool expected)
 int main()
 {
     // --- 纯状态机语义 ---
-    auto& input = primal::scripting::InputState::instance();
+    auto& input = prism::scripting::InputState::instance();
     input.clear();
     check(!input.is_down("MoveForward"), "未注册动作 = false");
     input.set("MoveForward", true);
@@ -67,7 +67,7 @@ int main()
     // --- Lua input 表（裸 lua_State + 共用注册器）---
     lua_State* L = luaL_newstate();
     assert(L);
-    primal::scripting::register_input_table(L);
+    prism::scripting::register_input_table(L);
 
     check(lua_bool_expr(L, "input.is_down('Jump')", true), "Lua 读取 down 动作");
     check(lua_bool_expr(L, "input.is_down('MoveForward')", false), "Lua 读取 up 动作");

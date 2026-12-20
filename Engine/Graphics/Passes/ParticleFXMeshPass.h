@@ -18,7 +18,7 @@
 
 #include <cstring>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 class ParticleFXMeshPass {
 public:
@@ -107,6 +107,6 @@ private:
     f32 color_[4]{ 0.35f, 0.8f, 1.f, 1.f };
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics
 
 #endif // !DISABLE_PARTICLE_SYSTEM

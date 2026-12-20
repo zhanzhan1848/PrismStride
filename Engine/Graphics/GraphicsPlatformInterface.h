@@ -12,7 +12,7 @@
 #pragma GCC diagnostic ignored "-Wchanges-meaning"
 #endif
 
-namespace primal::graphics {
+namespace prism::graphics {
 	// === Phase 1 Sub-step 1.2.6': platform_interface 已废弃 ===
 	// 整套 platform_interface 函数指针表是旧的"后端动态分发"机制，
 	// 已被 RHI 抽象（RHIDeviceBase + MetalDevice）+ bind_rhi_device_to_legacy 替代。
@@ -96,7 +96,7 @@ namespace primal::graphics {
 
 		graphics_platform platform = (graphics_platform) - 1;
 	};
-} // namespace primal::graphics
+} // namespace prism::graphics
 
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic pop

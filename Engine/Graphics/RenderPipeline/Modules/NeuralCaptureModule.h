@@ -31,7 +31,7 @@
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 namespace rendergraph { class RenderGraph; }
 
 struct NeuralCaptureInputs {
@@ -133,4 +133,4 @@ private:
         rhi::handles::INVALID_RESOURCE};
 };
 
-}  // namespace primal::graphics
+}  // namespace prism::graphics

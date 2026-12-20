@@ -18,7 +18,7 @@
 #include <vector>
 #include <thread>
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 // === Compatibility Macros ===

@@ -14,7 +14,7 @@
 
 #include <unordered_map>
 
-namespace primal::pfx {
+namespace prism::pfx {
 
 namespace {
 
@@ -382,11 +382,11 @@ void for_each_emitter(const std::function<void(pfx_emitter&)>& fn) {
 // ParticlePass 每桶一次 draw（4 条混合管线），逐桶 push constants 在 Metal
 // 上精确；标准通道与 particle_data 逐字段一致（TestParticleFX 锁定）。
 
-const primal::particles::particle_data* packed_frame_pool(
+const prism::particles::particle_data* packed_frame_pool(
     u32 frame_index, u32* out_count, u32 blend_counts_out[4])
 {
     constexpr u32 kBridgeFrames = 3;   // = rhi::MAX_FRAMES_IN_FLIGHT（避免引 RHI 头）
-    static std::vector<primal::particles::particle_data> packed[kBridgeFrames];
+    static std::vector<prism::particles::particle_data> packed[kBridgeFrames];
     static u32 packed_blend[kBridgeFrames][4] = {};
     if (frame_index >= kBridgeFrames || !out_count) return nullptr;
 
@@ -394,7 +394,7 @@ const primal::particles::particle_data* packed_frame_pool(
     buf.clear();
     for (u32 b = 0; b < 4; ++b) packed_blend[frame_index][b] = 0;
 
-    static std::vector<primal::particles::particle_data> buckets[4];
+    static std::vector<prism::particles::particle_data> buckets[4];
     for (auto& b : buckets) b.clear();
 
     for_each_emitter([&](pfx_emitter& em) {
@@ -416,7 +416,7 @@ const primal::particles::particle_data* packed_frame_pool(
             : 0u;
         for (u32 row = 0; row < capacity; ++row) {
             if (!store.is_row_alive(row)) continue;
-            primal::particles::particle_data p;
+            prism::particles::particle_data p;
             p.position = pos[row];
             p.velocity = vel[row];
             p.color = col[row];
@@ -437,6 +437,6 @@ const primal::particles::particle_data* packed_frame_pool(
 
 #endif // !DISABLE_PARTICLE_SYSTEM
 
-} // namespace primal::pfx
+} // namespace prism::pfx
 
 #endif // !DISABLE_PARTICLE_FX

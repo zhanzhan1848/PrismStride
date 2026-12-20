@@ -42,9 +42,9 @@
 #include <memory>
 #include <cassert>
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-using namespace primal::math;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+using namespace prism::math;
 
 // ============================================================================
 // WFCStreamingTestCase
@@ -55,7 +55,7 @@ using namespace primal::math;
 // per frame, renders an (empty) frame to keep the Metal pipeline happy, and
 // asserts completion + collapse count once the solver finishes.
 
-class WFCStreamingTestCase : public primal::test::RenderTestCase {
+class WFCStreamingTestCase : public prism::test::RenderTestCase {
 public:
     WFCStreamingTestCase();  // WFCSolveBudget has no default ctor.
     bool Initialize() override;
@@ -67,22 +67,22 @@ private:
     void SetupWFCCatalog();
     void PumpSolverFrame();
 
-    std::unique_ptr<primal::graphics::rhi::RHIDeviceBase> device;
-    primal::platform::window window;
-    primal::graphics::RenderSystem renderSystem;
-    primal::graphics::StandardRenderPipeline* pipeline = nullptr;
-    primal::graphics::RenderScene* scene = nullptr;
-    primal::graphics::RenderView* view = nullptr;
+    std::unique_ptr<prism::graphics::rhi::RHIDeviceBase> device;
+    prism::platform::window window;
+    prism::graphics::RenderSystem renderSystem;
+    prism::graphics::StandardRenderPipeline* pipeline = nullptr;
+    prism::graphics::RenderScene* scene = nullptr;
+    prism::graphics::RenderView* view = nullptr;
 
-    std::unique_ptr<primal::graphics::wfc::WFCTileRegistry>     registry_;
-    std::unique_ptr<primal::graphics::wfc::TileAdjacencyTable>  adjacency_;
-    std::unique_ptr<primal::graphics::wfc::WaveGrid>            grid_;
-    std::unique_ptr<primal::graphics::wfc::WFCStepBuffer>       buf_;
-    std::unique_ptr<primal::graphics::wfc::WFCSolver>           solver_;
-    primal::graphics::wfc::WFCSolveBudget                       budget_;
+    std::unique_ptr<prism::graphics::wfc::WFCTileRegistry>     registry_;
+    std::unique_ptr<prism::graphics::wfc::TileAdjacencyTable>  adjacency_;
+    std::unique_ptr<prism::graphics::wfc::WaveGrid>            grid_;
+    std::unique_ptr<prism::graphics::wfc::WFCStepBuffer>       buf_;
+    std::unique_ptr<prism::graphics::wfc::WFCSolver>           solver_;
+    prism::graphics::wfc::WFCSolveBudget                       budget_;
 
-    primal::graphics::wfc::WFCSolver::StepResult solver_state_{
-        primal::graphics::wfc::WFCSolver::StepResult::InProgress};
+    prism::graphics::wfc::WFCSolver::StepResult solver_state_{
+        prism::graphics::wfc::WFCSolver::StepResult::InProgress};
 
     u32 total_collapses_{0};
     u32 total_restarts_{0};
@@ -112,11 +112,11 @@ bool WFCStreamingTestCase::Initialize() {
     std::cout << "[TestWFCStreaming] Initializing..." << std::endl;
 
     // 1. Window
-    primal::platform::window_init_info winInfo{};
+    prism::platform::window_init_info winInfo{};
     winInfo.caption = "TestWFCStreaming";
     winInfo.width = window_width_;
     winInfo.height = window_height_;
-    window = primal::platform::create_window(&winInfo);
+    window = prism::platform::create_window(&winInfo);
     if (!window.is_valid()) return false;
 
     // 2. Metal device + register with global device manager.
@@ -168,15 +168,15 @@ bool WFCStreamingTestCase::Initialize() {
     SetupWFCCatalog();
 
     // 7. Streaming solver setup. seed=7 matches TestWFCRendering's default.
-    grid_ = std::make_unique<primal::graphics::wfc::WaveGrid>();
-    buf_  = std::make_unique<primal::graphics::wfc::WFCStepBuffer>();
+    grid_ = std::make_unique<prism::graphics::wfc::WaveGrid>();
+    buf_  = std::make_unique<prism::graphics::wfc::WFCStepBuffer>();
 
-    primal::graphics::wfc::WFCConfig config;
-    config.grid_size = primal::graphics::wfc::WFCGridCoord{4, 4, 4};
+    prism::graphics::wfc::WFCConfig config;
+    config.grid_size = prism::graphics::wfc::WFCGridCoord{4, 4, 4};
     config.seed = 7;
     config.max_generations = 8;
 
-    solver_ = std::make_unique<primal::graphics::wfc::WFCSolver>();
+    solver_ = std::make_unique<prism::graphics::wfc::WFCSolver>();
     solver_->Initialize(config, *grid_, *registry_, *adjacency_, *buf_);
 
     std::cout << "[TestWFCStreaming] solver ready: grid=4x4x4 seed=7" << std::endl;
@@ -192,13 +192,13 @@ bool WFCStreamingTestCase::Initialize() {
 // their ForwardSceneRenderer slot indices.
 
 void WFCStreamingTestCase::RegisterWFCCatalogMeshes() {
-    using namespace primal::content;
+    using namespace prism::content;
 
     auto* fwd = pipeline ? pipeline->GetForwardRenderer() : nullptr;
     const u32 slot_base = fwd ? fwd->GetMeshInfoCount() : 0;
 
-    primal::id::id_type noTex[3] = {
-        primal::id::invalid_id, primal::id::invalid_id, primal::id::invalid_id
+    prism::id::id_type noTex[3] = {
+        prism::id::invalid_id, prism::id::invalid_id, prism::id::invalid_id
     };
 
     // Order MUST match the WFCTileCatalog tile_id assignment (0..4):
@@ -241,21 +241,21 @@ void WFCStreamingTestCase::RegisterWFCCatalogMeshes() {
 // mesh_handles with real slot indices captured above.
 
 void WFCStreamingTestCase::SetupWFCCatalog() {
-    using namespace primal::graphics::wfc;
+    using namespace prism::graphics::wfc;
     registry_ = std::make_unique<WFCTileRegistry>();
     adjacency_ = std::make_unique<TileAdjacencyTable>();
     WFCTileCatalog::Populate(*registry_, *adjacency_);
 
     registry_->GetMutable(wfc_tile_id{0}).mesh_handles[0] =
-        primal::geometry::geometry_id{slot_cube};
+        prism::geometry::geometry_id{slot_cube};
     registry_->GetMutable(wfc_tile_id{1}).mesh_handles[0] =
-        primal::geometry::geometry_id{slot_ramp};
+        prism::geometry::geometry_id{slot_ramp};
     registry_->GetMutable(wfc_tile_id{2}).mesh_handles[0] =
-        primal::geometry::geometry_id{slot_corner_in};
+        prism::geometry::geometry_id{slot_corner_in};
     registry_->GetMutable(wfc_tile_id{3}).mesh_handles[0] =
-        primal::geometry::geometry_id{slot_corner_out};
+        prism::geometry::geometry_id{slot_corner_out};
     registry_->GetMutable(wfc_tile_id{4}).mesh_handles[0] =
-        primal::geometry::geometry_id{slot_pillar};
+        prism::geometry::geometry_id{slot_pillar};
 
     std::cout << "[TestWFCStreaming] Catalog ready (5 tiles, "
               << registry_->Count() << " registered)" << std::endl;
@@ -270,7 +270,7 @@ void WFCStreamingTestCase::SetupWFCCatalog() {
 // TestWFCRendering::PumpSolverFrame.
 
 void WFCStreamingTestCase::PumpSolverFrame() {
-    using namespace primal::graphics::wfc;
+    using namespace prism::graphics::wfc;
 
     budget_.Reset();
     solver_state_ = solver_->Step(budget_);
@@ -292,8 +292,8 @@ void WFCStreamingTestCase::Run() {
     // Pump up to 4 Steps per frame so the test completes in ~16 frames
     // (64 cells / 4 per frame). Stop early if the solver finishes.
     for (u32 i = 0; i < 4; ++i) {
-        if (solver_state_ == primal::graphics::wfc::WFCSolver::StepResult::Done ||
-            solver_state_ == primal::graphics::wfc::WFCSolver::StepResult::GivenUp) break;
+        if (solver_state_ == prism::graphics::wfc::WFCSolver::StepResult::Done ||
+            solver_state_ == prism::graphics::wfc::WFCSolver::StepResult::GivenUp) break;
         PumpSolverFrame();
     }
 
@@ -321,7 +321,7 @@ void WFCStreamingTestCase::Run() {
     renderSystem.EndFrame();
 
     ++frame_count_;
-    if (solver_state_ == primal::graphics::wfc::WFCSolver::StepResult::Done ||
+    if (solver_state_ == prism::graphics::wfc::WFCSolver::StepResult::Done ||
         frame_count_ >= kFrameCap) {
         std::cout << "[TestWFCStreaming] frames=" << frame_count_
                   << " collapses=" << total_collapses_
@@ -330,7 +330,7 @@ void WFCStreamingTestCase::Run() {
 
         // Assertions: solver must complete within kFrameCap and produce
         // exactly 64 collapses for a 4x4x4 grid.
-        assert(solver_state_ == primal::graphics::wfc::WFCSolver::StepResult::Done &&
+        assert(solver_state_ == prism::graphics::wfc::WFCSolver::StepResult::Done &&
                "solver must complete within kFrameCap=240 (seed=7, 4x4x4)");
         assert(total_collapses_ == kExpectedCollapses &&
                "4x4x4 grid must produce exactly 64 collapses (seed=7)");
@@ -371,10 +371,10 @@ void WFCStreamingTestCase::Shutdown() {
     if (scene) { delete scene; scene = nullptr; }
     if (view)  { delete view;  view = nullptr; }
     if (window.is_valid()) {
-        primal::platform::remove_window(window.get_id());
+        prism::platform::remove_window(window.get_id());
     }
     device.reset();
-    primal::content::shutdown();
+    prism::content::shutdown();
 }
 
 // ============================================================================
@@ -382,5 +382,5 @@ void WFCStreamingTestCase::Shutdown() {
 // ============================================================================
 
 Engine_Test::Engine_Test()
-    : primal::test::RenderTestRunner(std::make_unique<WFCStreamingTestCase>())
+    : prism::test::RenderTestRunner(std::make_unique<WFCStreamingTestCase>())
 {}

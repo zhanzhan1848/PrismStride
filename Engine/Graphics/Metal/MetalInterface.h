@@ -1,6 +1,6 @@
 #pragma once
 
-namespace primal::graphics
+namespace prism::graphics
 {
     struct platform_interface;
 

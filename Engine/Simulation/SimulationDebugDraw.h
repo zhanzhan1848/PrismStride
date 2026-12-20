@@ -16,7 +16,7 @@
 #include <Jolt/Jolt.h>
 #include <Jolt/Renderer/DebugRenderer.h>
 
-namespace primal::simulation {
+namespace prism::simulation {
 
 class simulation_debug_renderer final : public JPH::DebugRenderer
 {
@@ -42,6 +42,6 @@ private:
     JPH::uint64 _lines_forwarded{ 0 };
 };
 
-} // namespace primal::simulation
+} // namespace prism::simulation
 
 #endif // JPH_DEBUG_RENDERER

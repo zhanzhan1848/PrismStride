@@ -17,7 +17,7 @@
     } while (0)
 
 
-using namespace primal::experimental_bvh;
+using namespace prism::experimental_bvh;
 
 static bool contains(const Bounds& outer, const Bounds& inner) {
     for (int a = 0; a < 3; ++a)

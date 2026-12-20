@@ -5,8 +5,8 @@
 #include "TestFramework.h"
 #include <iostream>
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 // --- Test Cases ---

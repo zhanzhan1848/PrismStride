@@ -12,7 +12,7 @@
 #include <cmath>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::PostProcess {
+namespace prism::graphics::PostProcess {
 
 using namespace rhi;
 
@@ -665,4 +665,4 @@ void ResetTAAHistory() {
     s_LastFrameIndex = ~0u;
 }
 
-} // namespace primal::graphics::PostProcess
+} // namespace prism::graphics::PostProcess

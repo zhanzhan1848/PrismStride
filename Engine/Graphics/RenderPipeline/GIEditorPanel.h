@@ -30,12 +30,12 @@
 #include "Graphics/Lumen/LumenTypes.h"                       // GIFiveAxisConfig / LumenVolumeConfig
 #include "Graphics/Lumen/GIDebugParams.h"                    // GIDebugParams
 
-namespace primal::graphics {
+namespace prism::graphics {
 class StandardRenderPipeline;   // 头内仅指针引用（实现在 .cpp include 完整定义）
 
 namespace lumen {
 // 完整定义在 Graphics/Lumen/StaticProbe/StaticProbeBaker.h —— 该头经 BVH.hpp
-// 打开 primal::graphics::utl 命名空间（遮蔽 primal::utl 的 vector 查找），故
+// 打开 prism::graphics::utl 命名空间（遮蔽 prism::utl 的 vector 查找），故
 // 此处只前置声明、由 .cpp 在安全位置 include（Bake 调用点同理）。
 struct ProbeBakingScene;
 struct ProbeBakingParams;
@@ -151,5 +151,5 @@ const PanelAction* GetActionByIndex(u32 index);        // 遍历渲染按钮
 const PanelAction* GetActionById(const char* id);
 bool InvokeAction(const char* id);                     // 未知 id → false
 
-} // namespace primal::graphics::gi_panel
-} // namespace primal::graphics
+} // namespace prism::graphics::gi_panel
+} // namespace prism::graphics

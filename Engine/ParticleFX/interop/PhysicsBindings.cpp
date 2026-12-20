@@ -7,7 +7,7 @@
 
 #include <cmath>
 
-namespace primal::pfx::interop {
+namespace prism::pfx::interop {
 
 physics_bindings& physics_bindings::get() {
     static physics_bindings inst;
@@ -77,6 +77,6 @@ void physics_bindings::tick() {
 
 void physics_bindings_tick() { physics_bindings::get().tick(); }
 
-} // namespace primal::pfx::interop
+} // namespace prism::pfx::interop
 
 #endif // !DISABLE_PARTICLE_FX

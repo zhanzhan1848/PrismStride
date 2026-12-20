@@ -3,7 +3,7 @@
 #include "Graphics/MaterialGraph/MaterialNode.h"
 #include <chrono>
 
-namespace primal::graphics::material_graph {
+namespace prism::graphics::material_graph {
 
 class TimeNode : public MaterialNode {
 public:
@@ -31,4 +31,4 @@ inline const MaterialPinDescriptor TimeNode::kPins[] = {
     {"time", 0, MaterialDataType::Float, false},
 };
 
-} // namespace primal::graphics::material_graph
+} // namespace prism::graphics::material_graph

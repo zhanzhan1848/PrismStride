@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace primal::graphics
+namespace prism::graphics
 {
     class EditorShaderManager
     {

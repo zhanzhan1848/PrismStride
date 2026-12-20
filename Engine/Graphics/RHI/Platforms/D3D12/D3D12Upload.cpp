@@ -14,7 +14,7 @@
 #include <cstdlib>
 #include <utility>
 
-namespace primal::graphics::rhi::d3d12 {
+namespace prism::graphics::rhi::d3d12 {
 
 namespace {
 // R20-B 诊断埋点总门（对齐 PRIMAL_D3D12_WARP/GBV 的 env 惯例）：
@@ -464,6 +464,6 @@ void D3D12UploadRing::FlushBlocking() {
     (void)device_->GetStateTracker().OnSubmitBoundary();
 }
 
-} // namespace primal::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi::d3d12
 
 #endif // defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12

@@ -8,7 +8,7 @@
 
 #include "C:/Users/27042/AppData/Local/Programs/Python/Python37/include/Python.h"
 
-namespace primal::python
+namespace prism::python
 {
 
 	void run_python_script(const char* name)
@@ -25,4 +25,4 @@ namespace primal::python
 
 }
 
-#define RUN_PYTHON_SCRIPT(name) primal::python::run_python_script(##name)
+#define RUN_PYTHON_SCRIPT(name) prism::python::run_python_script(##name)

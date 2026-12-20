@@ -25,7 +25,7 @@
 
 #include "astcenc.h"
 
-namespace primal::content::vt {
+namespace prism::content::vt {
 
 namespace {
 
@@ -545,4 +545,4 @@ bool bake_layers(const uint8_t* const* layer_rgba, uint32_t width, uint32_t heig
     return true;
 }
 
-} // namespace primal::content::vt
+} // namespace prism::content::vt

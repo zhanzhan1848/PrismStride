@@ -19,7 +19,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::convert {
+namespace prism::pfx::convert {
 
 // 单个旧预设 → JSON 文本。失败返回 false 并写 err。
 bool convert_preset_to_json(const particles::particle_preset& preset, std::string& out_json, std::string& err);
@@ -27,6 +27,6 @@ bool convert_preset_to_json(const particles::particle_preset& preset, std::strin
 // 全部内置预设 → out_dir 目录下的 <name>.pfx_emitter 文件。返回成功数。
 u32 convert_all_builtins(const char* out_dir, std::string& err);
 
-} // namespace primal::pfx::convert
+} // namespace prism::pfx::convert
 
 #endif // !DISABLE_PARTICLE_FX

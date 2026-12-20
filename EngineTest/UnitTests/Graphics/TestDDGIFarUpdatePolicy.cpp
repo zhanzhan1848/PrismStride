@@ -1,7 +1,7 @@
 #include "Engine/Graphics/Lumen/DDGI/FarUpdatePolicy.h"
 #include <cstdio>
 #include <set>
-using primal::graphics::lumen::FarUpdatePolicy;
+using prism::graphics::lumen::FarUpdatePolicy;
 static unsigned checks=0;
 #define CHECK(x) do {++checks;if(!(x)){std::fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x);return 1;}}while(0)
 int main() {

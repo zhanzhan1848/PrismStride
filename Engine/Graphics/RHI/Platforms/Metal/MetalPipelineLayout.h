@@ -2,7 +2,7 @@
 #include "MetalCommon.h"
 #include "Engine/Graphics/RHI/Core/RHIPipelineLayout.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class MetalDevice;
 

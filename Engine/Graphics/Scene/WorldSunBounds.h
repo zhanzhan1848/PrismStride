@@ -5,7 +5,7 @@
 #include <span>
 #include <vector>
 
-namespace primal::graphics {
+namespace prism::graphics {
 namespace ray_geometry { struct SceneBVH; }
 // Five vec4s encode the sun basis, grid and optional table offsets, followed
 // by two corner-depth bounds per cell. The optional suffix holds cell ranges,

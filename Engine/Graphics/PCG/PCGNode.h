@@ -5,7 +5,7 @@
 #include <vector>
 #include <memory>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 // Base class for all PCG graph nodes.
 //
@@ -130,4 +130,4 @@ protected:
     }
 };
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

@@ -13,7 +13,7 @@
 
 int main(int argc, char** argv)
 {
-    using namespace primal;
+    using namespace prism;
     if (argc != 3) return 2;
     std::ifstream input(argv[2]);
     const std::string document{std::istreambuf_iterator<char>(input), {}};

@@ -8,7 +8,7 @@
 #include <array>
 #include <cstring>
 
-namespace primal::graphics {
+namespace prism::graphics {
 using namespace rhi;
 using namespace rendergraph;
 namespace {

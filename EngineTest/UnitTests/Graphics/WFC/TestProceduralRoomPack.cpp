@@ -7,9 +7,9 @@
 #include <set>
 #include <string>
 
-using namespace primal::graphics::wfc;
-using namespace primal::graphics::rhi;
-using namespace primal::math;
+using namespace prism::graphics::wfc;
+using namespace prism::graphics::rhi;
+using namespace prism::math;
 using namespace Engine::Test;
 
 TestResult TestTileCountIs12() {
@@ -87,7 +87,7 @@ TestResult TestGenerateTileMeshDoorOnPosXFace() {
 
     // matrix_identity_float4x4 是 Apple <simd/simd.h> 的全局量，Windows 无此符号；
     // RHIMath::MatrixIdentity() 内部做了平台分支。
-    const m4x4 identity = primal::graphics::rhi::math::MatrixIdentity();
+    const m4x4 identity = prism::graphics::rhi::math::MatrixIdentity();
     const SocketEncoding sig = AutoSocketClassifier::ClassifyFace(
         mesh, WFCFace::PosX, identity);
 
@@ -114,7 +114,7 @@ TestResult TestGenerateTileMeshNoDoorOnNegXFace() {
     RHIMeshAsset mesh;
     ProceduralRoomPack::GenerateTileMesh(0, mesh);
 
-    const m4x4 identity = primal::graphics::rhi::math::MatrixIdentity();
+    const m4x4 identity = prism::graphics::rhi::math::MatrixIdentity();
     const SocketEncoding sig = AutoSocketClassifier::ClassifyFace(
         mesh, WFCFace::NegX, identity);
     TEST_ASSERT_EQ(0xFFFFFFFFFFFFFFFFULL, sig, "-X face must be fully solid");

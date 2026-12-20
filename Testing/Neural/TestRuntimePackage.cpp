@@ -6,7 +6,7 @@
 #include <iterator>
 
 namespace fs = std::filesystem;
-using namespace primal::neural;
+using namespace prism::neural;
 
 namespace {
 

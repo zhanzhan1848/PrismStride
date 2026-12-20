@@ -8,7 +8,7 @@
 #include <iostream>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 MetalStagingAllocator::~MetalStagingAllocator() {
     Shutdown();
@@ -209,4 +209,4 @@ void MetalStagingAllocator::FlushBlocking() {
     pool.offset = 0;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

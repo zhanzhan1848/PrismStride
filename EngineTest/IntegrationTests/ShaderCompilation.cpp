@@ -16,8 +16,8 @@
 
 
 
-using namespace primal;
-using namespace primal::graphics::d3d12::shaders;
+using namespace prism;
+using namespace prism::graphics::d3d12::shaders;
 using namespace Microsoft::WRL;
 
 // NOTE: we wouldn't need to do this if DXC had a NuGet package
@@ -74,7 +74,7 @@ namespace
 		}
 		DISABLE_COPY_AND_MOVE(shader_compiler);
 
-		dxc_compiled_shader compile(shader_file_info info, std::filesystem::path full_path, primal::utl::vector<std::wstring>& extra_args)
+		dxc_compiled_shader compile(shader_file_info info, std::filesystem::path full_path, prism::utl::vector<std::wstring>& extra_args)
 		{
 			assert(_compiler && _utils && _include_handle);
 			HRESULT hr{ S_OK };
@@ -94,7 +94,7 @@ namespace
 			return compile(source_blob.Get(), get_args(info, extra_args));
 		}
 
-		dxc_compiled_shader compile(IDxcBlobEncoding* source_blob, primal::utl::vector<std::wstring> compiler_args)
+		dxc_compiled_shader compile(IDxcBlobEncoding* source_blob, prism::utl::vector<std::wstring> compiler_args)
 		{
 			DxcBuffer buffer{};
 			buffer.Encoding = DXC_CP_ACP; // auto-detect text format, I guss?
@@ -264,7 +264,7 @@ namespace
 	}
 } // anonymous napespace
 
-std::unique_ptr<u8[]> compile_shader(shader_file_info info, const char* file_path, primal::utl::vector<std::wstring>& extra_args)
+std::unique_ptr<u8[]> compile_shader(shader_file_info info, const char* file_path, prism::utl::vector<std::wstring>& extra_args)
 {
 	std::filesystem::path full_path{ file_path };
 	full_path += info.file_name;
@@ -343,8 +343,8 @@ bool compile_shaders()
 #include <iostream>
 #include <thread>
 
-using namespace primal;
-using namespace primal::graphics::metal::shader;
+using namespace prism;
+using namespace prism::graphics::metal::shader;
 
 	namespace
 	{
@@ -395,7 +395,7 @@ using namespace primal::graphics::metal::shader;
 			shader_compiler() = default;
 			DISABLE_COPY_AND_MOVE(shader_compiler);
 
-			metal_compiled_shader compile(shader_file_info info, std::filesystem::path full_path, primal::utl::vector<std::wstring>& extra_args)
+			metal_compiled_shader compile(shader_file_info info, std::filesystem::path full_path, prism::utl::vector<std::wstring>& extra_args)
 			{
 				// 读取着色器源文件
 				std::ifstream file(full_path, std::ios::in);
@@ -413,7 +413,7 @@ using namespace primal::graphics::metal::shader;
 				return compile(source, get_args(info, extra_args));
 			}
 
-			metal_compiled_shader compile(const std::string& source, primal::utl::vector<std::string> compiler_args)
+			metal_compiled_shader compile(const std::string& source, prism::utl::vector<std::string> compiler_args)
 			{
 				metal_compiled_shader result{};
 				
@@ -650,7 +650,7 @@ using namespace primal::graphics::metal::shader;
 		}
 	} // anonymous namespace
 
-	std::unique_ptr<u8[]> compile_shader(shader_file_info info, const char* file_path, primal::utl::vector<std::wstring>& extra_args)
+	std::unique_ptr<u8[]> compile_shader(shader_file_info info, const char* file_path, prism::utl::vector<std::wstring>& extra_args)
 	{
 		std::filesystem::path full_path{ file_path };
 		full_path += info.file_name;

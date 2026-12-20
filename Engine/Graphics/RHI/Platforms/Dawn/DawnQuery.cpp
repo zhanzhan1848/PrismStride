@@ -6,7 +6,7 @@
 #include "DawnDevice.h"
 #include <iostream>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 DawnQueryPool::DawnQueryPool(DawnDevice& device)
     : device_(device) {}
@@ -61,6 +61,6 @@ void DawnQueryPool::Destroy() {
     }
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_WEBGPU

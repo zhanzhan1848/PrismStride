@@ -16,8 +16,8 @@
 #include <algorithm>
 #include <unordered_set>
 
-using namespace primal::graphics::rhi;
-using namespace primal::graphics::rhi::deterministic_prefetch;
+using namespace prism::graphics::rhi;
+using namespace prism::graphics::rhi::deterministic_prefetch;
 using namespace Engine::Test;
 using TestResult = Engine::Test::TestResult;
 
@@ -45,16 +45,16 @@ std::ostream& operator<<(std::ostream& os, AccessType accessType) {
     return os;
 }
 
-std::ostream& operator<<(std::ostream& os, primal::graphics::rhi::PrefetchResourceType resourceType) {
+std::ostream& operator<<(std::ostream& os, prism::graphics::rhi::PrefetchResourceType resourceType) {
     switch (resourceType) {
-        case primal::graphics::rhi::PrefetchResourceType::Geometry: os << "Geometry"; break;
-    case primal::graphics::rhi::PrefetchResourceType::Texture: os << "Texture"; break;
-    case primal::graphics::rhi::PrefetchResourceType::Shader: os << "Shader"; break;
-    case primal::graphics::rhi::PrefetchResourceType::Animation: os << "Animation"; break;
-    case primal::graphics::rhi::PrefetchResourceType::Audio: os << "Audio"; break;
-    case primal::graphics::rhi::PrefetchResourceType::Material: os << "Material"; break;
-    case primal::graphics::rhi::PrefetchResourceType::PipelineState: os << "PipelineState"; break;
-    case primal::graphics::rhi::PrefetchResourceType::Count: os << "Count"; break;
+        case prism::graphics::rhi::PrefetchResourceType::Geometry: os << "Geometry"; break;
+    case prism::graphics::rhi::PrefetchResourceType::Texture: os << "Texture"; break;
+    case prism::graphics::rhi::PrefetchResourceType::Shader: os << "Shader"; break;
+    case prism::graphics::rhi::PrefetchResourceType::Animation: os << "Animation"; break;
+    case prism::graphics::rhi::PrefetchResourceType::Audio: os << "Audio"; break;
+    case prism::graphics::rhi::PrefetchResourceType::Material: os << "Material"; break;
+    case prism::graphics::rhi::PrefetchResourceType::PipelineState: os << "PipelineState"; break;
+    case prism::graphics::rhi::PrefetchResourceType::Count: os << "Count"; break;
         default: os << "Unknown"; break;
     }
     return os;
@@ -697,7 +697,7 @@ TestResult TestRHIDeterministicPrefetch::PrefetchManager_ConfidenceCalculation()
     
     // 测试确定性置信度计算
     f32 confidence = prefetchManager->CalculateDeterministicConfidence(
-        1001, primal::graphics::rhi::PrefetchResourceType::Texture, frameData);
+        1001, prism::graphics::rhi::PrefetchResourceType::Texture, frameData);
     
     TEST_ASSERT(confidence >= 0.0f && confidence <= 1.0f, "置信度应该在0-1范围内");
     

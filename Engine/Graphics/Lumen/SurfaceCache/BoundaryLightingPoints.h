@@ -4,7 +4,7 @@
 #include "Engine/Graphics/RHI/Core/CardBoundarySidecar.h"
 #include <cmath>
 #include <cstddef>
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 // Shared bound for point packing, mixed lookup, current-frame cache and
 // 32-ray radiosity resources. No stage may accept a bank another rejects.
 inline constexpr size_t BoundaryMaxLightPoints=131072;

@@ -21,7 +21,7 @@
 #include "VulkanPassTimestampAudit.h"
 #include "VulkanBackendLinks.h"
 
-namespace primal::graphics::rhi::pass_timestamp {
+namespace prism::graphics::rhi::pass_timestamp {
 
 namespace {
 
@@ -94,6 +94,6 @@ void EnsureVulkanPassTimestampEntryLinked() {
     (void)gVulkanPassTimestampEntryRegistered;
 }
 
-} // namespace primal::graphics::rhi::pass_timestamp
+} // namespace prism::graphics::rhi::pass_timestamp
 
 #endif // defined(ENABLE_VULKAN) && ENABLE_VULKAN

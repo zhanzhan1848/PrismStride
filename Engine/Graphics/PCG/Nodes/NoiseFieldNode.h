@@ -3,7 +3,7 @@
 #include "Graphics/PCG/PCGNode.h"
 #include <cstring>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 // Outputs a procedural noise field. Supports Simplex (FBM), Worley (cellular), and Ridged variants.
 // Typically wired to FieldScatterNode as a density input to create natural variation.
@@ -90,4 +90,4 @@ inline const PCGPinDescriptor NoiseFieldNode::kPins[] = {
     {"noise_field", 0, PCGDataType::Field, false},
 };
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

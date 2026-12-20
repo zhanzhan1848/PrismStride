@@ -5,7 +5,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace primal::transform {
+namespace prism::transform {
 
 	namespace {
 

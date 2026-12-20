@@ -7,7 +7,7 @@
 #include <vector>
 #include <utility>
 
-namespace primal::fluid {
+namespace prism::fluid {
 
 // The gate is open at t=0. A stationary reservoir at the left end of the
 // flume collapses under gravity and advances over the initially dry bed.
@@ -51,4 +51,4 @@ inline bool InitializeDamBreak(LiquidSolver& liquid, float spacing = 0.09f) {
     return true;
 }
 
-} // namespace primal::fluid
+} // namespace prism::fluid

@@ -26,7 +26,7 @@
 #include <thread>
 #include <vector>
 
-using namespace primal::graphics;
+using namespace prism::graphics;
 
 namespace {
 

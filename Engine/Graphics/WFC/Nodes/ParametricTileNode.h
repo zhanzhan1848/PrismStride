@@ -4,7 +4,7 @@
 #include "../../PCG/PCGNode.h"
 #include "../../PCG/PCGTypes.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 // PCGNode that emits one point per tile in the hand-authored WFCTileCatalog.
 //
@@ -21,7 +21,7 @@ namespace primal::graphics::wfc {
 //
 // Pin layout:
 //   outputs[0] : PointSet — one point per catalog tile (no inputs)
-class ParametricTileNode : public primal::graphics::pcg::PCGNode {
+class ParametricTileNode : public prism::graphics::pcg::PCGNode {
 public:
     ParametricTileNode();
 
@@ -32,4 +32,4 @@ private:
     void BuildCatalogPointSet();
 };
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

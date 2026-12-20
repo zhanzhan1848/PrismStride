@@ -6,7 +6,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::json {
+namespace prism::pfx::json {
 
 // friend 声明要求此类型与 value 内声明一致：json 命名空间内（不可匿名）。
 struct parser {
@@ -290,6 +290,6 @@ parse_result parse(const char* text, size_t length) {
     return result;
 }
 
-} // namespace primal::pfx::json
+} // namespace prism::pfx::json
 
 #endif // !DISABLE_PARTICLE_FX

@@ -6,7 +6,7 @@
 #include <memory>
 #include <cstring>
 
-namespace primal::graphics::material_graph {
+namespace prism::graphics::material_graph {
 
 struct NodeTypeInfo {
     const char* type_name;       // e.g. "ConstantFloat4"
@@ -72,4 +72,4 @@ protected:
     }
 };
 
-} // namespace primal::graphics::material_graph
+} // namespace prism::graphics::material_graph

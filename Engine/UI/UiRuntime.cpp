@@ -4,7 +4,7 @@
 #include <cmath>
 #include <cstring>
 
-namespace primal::ui
+namespace prism::ui
 {
     namespace
     {

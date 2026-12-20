@@ -14,7 +14,7 @@
 #include <cstdio>
 #include <cstring>
 
-namespace primal::pfx {
+namespace prism::pfx {
 
 // 编译期场名册（定义见文件后部；模块 parse 在匿名命名空间内使用）
 std::vector<std::string>& field_names_get();
@@ -500,6 +500,6 @@ void register_field_modules() {
     }
 }
 
-} // namespace primal::pfx
+} // namespace prism::pfx
 
 #endif // !DISABLE_PARTICLE_FX

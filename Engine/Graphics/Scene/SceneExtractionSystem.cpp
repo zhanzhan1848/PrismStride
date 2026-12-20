@@ -3,7 +3,7 @@
 #include "../RenderProxy.h"
 #include <chrono>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 bool SceneExtractionSystem::Initialize(rhi::RHIDeviceBase* device,
                                         u32 initial_instance_capacity,
@@ -145,4 +145,4 @@ void SceneExtractionSystem::QueryDirtyTransforms(const RenderScene& scene) {
     stats_.dirty_entities = static_cast<u32>(dirty_entities_.size());
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

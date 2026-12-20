@@ -16,7 +16,7 @@
 #include <vector>
 #include <chrono>
 
-namespace primal::graphics::lumencompare {
+namespace prism::graphics::lumencompare {
 using namespace rhi;
 using namespace rendergraph;
 struct Item {

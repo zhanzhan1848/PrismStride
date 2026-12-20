@@ -12,7 +12,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx {
+namespace prism::pfx {
 
 class event_bus {
 public:
@@ -41,6 +41,6 @@ private:
     u64 _dropped{ 0 };
 };
 
-} // namespace primal::pfx
+} // namespace prism::pfx
 
 #endif // !DISABLE_PARTICLE_FX

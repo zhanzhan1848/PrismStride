@@ -15,9 +15,9 @@
 #include <iostream>
 #include <string>
 
-using namespace primal::tools;
-using namespace primal::math;
-using namespace primal::tools::subdivide;
+using namespace prism::tools;
+using namespace prism::math;
+using namespace prism::tools::subdivide;
 
 namespace {
 
@@ -57,7 +57,7 @@ bool test_loop_single_level_quadruples_faces() {
     Params p;
     p.scheme = Scheme::Loop;
     p.levels = 1;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     if (!Run(m, p, errs)) return false;
     // Loop on a triangle mesh: each face → 4 faces, so 4 → 16.
     return face_count(m) == faces_before * 4;
@@ -70,7 +70,7 @@ bool test_loop_two_levels_multiply_16x() {
     Params p;
     p.scheme = Scheme::Loop;
     p.levels = 2;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     if (!Run(m, p, errs)) return false;
     // 4^2 = 16, so 4 → 64.
     return face_count(m) == faces_before * 16;
@@ -87,7 +87,7 @@ bool test_loop_preserves_aux_attributes_length() {
     Params p;
     p.scheme = Scheme::Loop;
     p.levels = 1;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     if (!Run(m, p, errs)) return false;
     if (m.normals.size() != m.positions.size()) return false;
     return true;
@@ -102,7 +102,7 @@ bool test_catmull_clark_runs_and_grows_face_count() {
     Params p;
     p.scheme = Scheme::CatmullClark;
     p.levels = 1;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     if (!Run(m, p, errs)) return false;
     // CC on a triangle mesh produces a quad-dominant output; face count
     // grows but not by exactly 4×. Just check it grew.
@@ -114,7 +114,7 @@ bool test_catmull_clark_runs_and_grows_face_count() {
 bool test_empty_mesh_returns_warning() {
     ProcessableMesh m;   // empty
     Params p;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     bool ok = Run(m, p, errs);
     if (ok) return false;
     bool found = false;
@@ -129,7 +129,7 @@ bool test_levels_zero_is_noop() {
     const u32 faces_before = face_count(m);
     Params p;
     p.levels = 0;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     if (!Run(m, p, errs)) return false;
     return face_count(m) == faces_before;
 }
@@ -158,7 +158,7 @@ bool test_non_manifold_input_drops_instead_of_crashing() {
     Params p;
     p.scheme = Scheme::Loop;
     p.levels = 1;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     const bool ok = Run(m, p, errs);
     if (!ok) return false;
 

@@ -1,6 +1,6 @@
 #include "SimulationLayers.h"
 
-namespace primal::simulation::layers {
+namespace prism::simulation::layers {
 
 bool can_collide(u32 a, u32 b)
 {
@@ -61,4 +61,4 @@ jolt_tables::jolt_tables()
     bp_filter.emplace(bp_interface, kBroadPhaseCount, object_filter, kCount);
 }
 
-} // namespace primal::simulation::layers
+} // namespace prism::simulation::layers

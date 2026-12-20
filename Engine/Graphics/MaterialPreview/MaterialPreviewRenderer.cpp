@@ -25,7 +25,7 @@
 #define PRIMAL_DEV_ROOT "/Users/zhanyuanwei/Desktop/GameEngine_VulkanCPP/"
 #endif
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 namespace {
 bool ReadShaderFile(const char* relative_path, std::string& out) {
@@ -312,7 +312,7 @@ bool MaterialPreviewRenderer::CreateConstantBuffers() {
 }
 
 bool MaterialPreviewRenderer::CreateMeshes() {
-    using namespace primal::content;
+    using namespace prism::content;
     // 3D primitives. Sphere radius 0.8 keeps model comfortably framed at FOV 45°, eye (0,0,4.5).
     meshes_[static_cast<u8>(PreviewModelType::Sphere)] =
         RenderMesh::CreateFromAsset(device_, create_sphere_mesh(0.8f, 32, 16));
@@ -959,4 +959,4 @@ void MaterialPreviewRenderer::Shutdown() {
     material_graph_set_ = false;
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

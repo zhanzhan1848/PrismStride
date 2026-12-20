@@ -27,11 +27,11 @@
 #include <algorithm>
 #include <set>
 
-using namespace primal;
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-using namespace primal::graphics::nanite;
-using namespace primal::graphics::rhi::math;
+using namespace prism;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+using namespace prism::graphics::nanite;
+using namespace prism::graphics::rhi::math;
 
 namespace {
     // Helper struct for Descriptor Updates (following TestParticleSponza pattern)
@@ -99,7 +99,7 @@ namespace {
         return NormalizePath(assetBaseDir + cleanName);
     }
 
-    primal::graphics::rhi::ResourceHandle CreateTextureFromData(RHIDeviceBase* /*device*/, uint32_t width, uint32_t height, const unsigned char* data, bool isSRGB) {
+    prism::graphics::rhi::ResourceHandle CreateTextureFromData(RHIDeviceBase* /*device*/, uint32_t width, uint32_t height, const unsigned char* data, bool isSRGB) {
         // Content texture blobs use DXGI format IDs, not the engine DataFormat enum.
         constexpr uint32_t DXGI_RGBA8_UNORM = 28;
         constexpr uint32_t DXGI_RGBA8_UNORM_SRGB = 29;
@@ -109,7 +109,7 @@ namespace {
         size_t blob_size = (6 * sizeof(uint32_t)) + (2 * sizeof(uint32_t) + slice_pitch);
 
         std::vector<uint8_t> blob(blob_size);
-        primal::utl::blob_stream_writer writer(blob.data(), blob.size());
+        prism::utl::blob_stream_writer writer(blob.data(), blob.size());
 
         writer.write((uint32_t)width);
         writer.write((uint32_t)height);
@@ -121,9 +121,9 @@ namespace {
         writer.write(slice_pitch);
         writer.write(data, slice_pitch);
 
-        primal::id::id_type id = primal::content::create_resource(blob.data(), primal::content::asset_type::texture);
-        if (primal::id::is_valid(id)) {
-            return primal::content::get_rhi_texture_handle(id);
+        prism::id::id_type id = prism::content::create_resource(blob.data(), prism::content::asset_type::texture);
+        if (prism::id::is_valid(id)) {
+            return prism::content::get_rhi_texture_handle(id);
         }
         return handles::INVALID_RESOURCE;
     }
@@ -177,7 +177,7 @@ namespace {
         return dst_data;
     }
 
-    primal::graphics::rhi::ResourceHandle LoadTextureFromFile(RHIDeviceBase* device, const std::string& path, bool isSRGB) {
+    prism::graphics::rhi::ResourceHandle LoadTextureFromFile(RHIDeviceBase* device, const std::string& path, bool isSRGB) {
         int width, height, channels;
         unsigned char* data = stbi_load(path.c_str(), &width, &height, &channels, 4);
         if (!data) {
@@ -222,13 +222,13 @@ TestNaniteStreamingPipeline* TestNaniteStreamingPipeline::instance = nullptr;
 
 #ifdef TEST_NANITE_STREAMING_PIPELINE
 Engine_Test::Engine_Test()
-    : primal::test::RenderTestRunner(std::make_unique<TestNaniteStreamingPipeline>())
+    : prism::test::RenderTestRunner(std::make_unique<TestNaniteStreamingPipeline>())
 {}
 #endif
 
-primal::game_entity::entity create_one_game_entity(primal::math::v3 position = primal::math::v3(0.0f), primal::math::v3 rotation = primal::math::v3(0.0f))
+prism::game_entity::entity create_one_game_entity(prism::math::v3 position = prism::math::v3(0.0f), prism::math::v3 rotation = prism::math::v3(0.0f))
 {
-	primal::transform::init_info transform_info{};
+	prism::transform::init_info transform_info{};
     // 使用simd库创建四元数：先创建各轴的旋转四元数，然后相乘
     simd_quatf quat_y = simd_quaternion(rotation.y, simd_make_float3(0, 1, 0)); // yaw
 	simd_quatf quat_x = simd_quaternion(rotation.x, simd_make_float3(1, 0, 0)); // pitch
@@ -237,7 +237,7 @@ primal::game_entity::entity create_one_game_entity(primal::math::v3 position = p
 	// 注意右乘顺序：roll * pitch * yaw
 	simd_quatf quat = simd_mul(quat_z, simd_mul(quat_x, quat_y));
 
-	primal::math::v4 rot_quat{
+	prism::math::v4 rot_quat{
 		quat.vector.x,
 		quat.vector.y,
 		quat.vector.z,
@@ -246,9 +246,9 @@ primal::game_entity::entity create_one_game_entity(primal::math::v3 position = p
 	memcpy(&transform_info.rotation[0], &rot_quat, sizeof(transform_info.rotation));
     memcpy(&transform_info.position[0], &position, sizeof(transform_info.position));
 
-	primal::game_entity::entity_info entity_info{};
+	prism::game_entity::entity_info entity_info{};
 	entity_info.transform = &transform_info;
-	primal::game_entity::entity ntt{ primal::game_entity::create(entity_info) };
+	prism::game_entity::entity ntt{ prism::game_entity::create(entity_info) };
 	assert(ntt.is_valid());
 	return ntt;
 }
@@ -256,12 +256,12 @@ primal::game_entity::entity create_one_game_entity(primal::math::v3 position = p
 bool TestNaniteStreamingPipeline::Initialize() {
     //std::cout << "DEBUG: TestNaniteStreamingPipeline INITIALIZING " << __DATE__ << " " << __TIME__ << std::endl;
 
-    if (!primal::jobsystem::JobSystem::Initialize(primal::jobsystem::JobSchedulerConfig::Default())) {
+    if (!prism::jobsystem::JobSystem::Initialize(prism::jobsystem::JobSchedulerConfig::Default())) {
         std::cerr << "Failed to initialize JobSystem" << std::endl;
         return false;
     }
 
-    if (!primal::content::AsyncResourceLoader::Initialize()) {
+    if (!prism::content::AsyncResourceLoader::Initialize()) {
         std::cerr << "Failed to initialize AsyncResourceLoader" << std::endl;
         return false;
     }
@@ -309,7 +309,7 @@ bool TestNaniteStreamingPipeline::Initialize() {
             const auto& localAABB = meshInfo.mesh->GetLocalAABB();
             m4x4 worldMat = inst.world_matrix;
 
-            primal::math::v3 corners[8] = {
+            prism::math::v3 corners[8] = {
                 {localAABB.min.x, localAABB.min.y, localAABB.min.z},
                 {localAABB.max.x, localAABB.min.y, localAABB.min.z},
                 {localAABB.min.x, localAABB.max.y, localAABB.min.z},
@@ -319,8 +319,8 @@ bool TestNaniteStreamingPipeline::Initialize() {
                 {localAABB.min.x, localAABB.max.y, localAABB.max.z},
                 {localAABB.max.x, localAABB.max.y, localAABB.max.z},
             };
-            primal::math::v3 worldMin{FLT_MAX, FLT_MAX, FLT_MAX};
-            primal::math::v3 worldMax{-FLT_MAX, -FLT_MAX, -FLT_MAX};
+            prism::math::v3 worldMin{FLT_MAX, FLT_MAX, FLT_MAX};
+            prism::math::v3 worldMax{-FLT_MAX, -FLT_MAX, -FLT_MAX};
             for (int c = 0; c < 8; ++c) {
                 v4 worldPt = worldMat * v4{corners[c].x, corners[c].y, corners[c].z, 1.0f};
                 worldMin.x = std::min(worldMin.x, worldPt.x);
@@ -375,7 +375,7 @@ bool TestNaniteStreamingPipeline::VerifyMeshletUVSupport() {
         auto elementBuffer = gpuMesh->GetElementBuffer();
         u32 vertexCount = gpuMesh->GetVertexCount();
 
-        if (elementBuffer == primal::graphics::rhi::handles::INVALID_RESOURCE) {
+        if (elementBuffer == prism::graphics::rhi::handles::INVALID_RESOURCE) {
             std::cerr << "  ⚠️  Warning: Mesh '" << meshInfo.name
                       << "' has no element buffer (missing normals/UVs)" << std::endl;
             return false;
@@ -392,7 +392,7 @@ bool TestNaniteStreamingPipeline::VerifyMeshletUVSupport() {
 
         //std::cout << "  Mesh: " << meshInfo.name
                   //<< ", Vertices: " << vertexCount
-                  //<< ", ElementBuffer: " << (elementBuffer != primal::graphics::rhi::handles::INVALID_RESOURCE ? "OK" : "MISSING")
+                  //<< ", ElementBuffer: " << (elementBuffer != prism::graphics::rhi::handles::INVALID_RESOURCE ? "OK" : "MISSING")
                   //<< std::endl;
     }
 
@@ -629,9 +629,9 @@ bool TestNaniteStreamingPipeline::InitializeStreamingComponents() {
     // [PassDebugView] PRIMAL_PASS_DEBUG=<name> 激活整屏 pass 可视化（模块
     // 自加载，开发对照用；Off 时零开销）。
     if (const char* pd = std::getenv("PRIMAL_PASS_DEBUG"); pd && pd[0]) {
-        const s32 v = primal::graphics::ParsePassDebugViewName(pd);
+        const s32 v = prism::graphics::ParsePassDebugViewName(pd);
         if (v > 0) {
-            pass_debug_module_ = new primal::graphics::PassDebugViewModule();
+            pass_debug_module_ = new prism::graphics::PassDebugViewModule();
             if (pass_debug_module_->Initialize(device_)) {
                 pass_debug_view_ = static_cast<u32>(v);
                 std::cout << "[TestNanite] PassDebugView active: " << pd << std::endl;
@@ -645,7 +645,7 @@ bool TestNaniteStreamingPipeline::InitializeStreamingComponents() {
         if (const char* e = std::getenv("PRIMAL_NANITE_DIAG"); e && e[0] == '1') {
             auto ih = cullingPipeline_->GetIndirectBuffer(0);
             auto ch = cullingPipeline_->GetVisibleCounterBuffer(0);
-            if (ih != primal::graphics::rhi::handles::INVALID_RESOURCE) {
+            if (ih != prism::graphics::rhi::handles::INVALID_RESOURCE) {
                 if (void* m = device_->MapBuffer(ih)) {
                     const u32* a = static_cast<const u32*>(m);
                     std::cout << "[TestNanite][Diag@Init] indirect: vc=" << a[0]
@@ -653,7 +653,7 @@ bool TestNaniteStreamingPipeline::InitializeStreamingComponents() {
                     device_->UnmapBuffer(ih);
                 }
             }
-            if (ch != primal::graphics::rhi::handles::INVALID_RESOURCE) {
+            if (ch != prism::graphics::rhi::handles::INVALID_RESOURCE) {
                 if (void* m = device_->MapBuffer(ch)) {
                     std::cout << "[TestNanite][Diag@Init] visibleCounter="
                               << *static_cast<const u32*>(m) << std::endl;
@@ -664,18 +664,18 @@ bool TestNaniteStreamingPipeline::InitializeStreamingComponents() {
     }
 
     // Create descriptor set layout for blit
-    primal::graphics::rhi::DescriptorSetLayoutBinding blit_bindings[] = {
-        { 0, primal::graphics::rhi::DescriptorType::SampledImage, 1, primal::graphics::rhi::ShaderStage::Pixel, nullptr }
+    prism::graphics::rhi::DescriptorSetLayoutBinding blit_bindings[] = {
+        { 0, prism::graphics::rhi::DescriptorType::SampledImage, 1, prism::graphics::rhi::ShaderStage::Pixel, nullptr }
     };
-    primal::graphics::rhi::DescriptorSetLayoutDesc blit_set_desc{ .bindingCount = 1, .bindings = blit_bindings };
+    prism::graphics::rhi::DescriptorSetLayoutDesc blit_set_desc{ .bindingCount = 1, .bindings = blit_bindings };
     blit_set_layout_ = device_->CreateDescriptorSetLayout(blit_set_desc);
 
     // Create pipeline layout
-    primal::graphics::rhi::PipelineLayoutDesc blit_pl_desc{ .setLayoutCount = 1, .setLayouts = &blit_set_layout_ };
+    prism::graphics::rhi::PipelineLayoutDesc blit_pl_desc{ .setLayoutCount = 1, .setLayouts = &blit_set_layout_ };
     blit_layout_ = device_->CreatePipelineLayout(blit_pl_desc);
 
     // Create descriptor sets (triple-buffered)
-    primal::graphics::rhi::DescriptorSetDesc blit_ds_desc{ .layout = blit_set_layout_ };
+    prism::graphics::rhi::DescriptorSetDesc blit_ds_desc{ .layout = blit_set_layout_ };
     for (int i = 0; i < 3; ++i)
         blit_descriptor_set_[i] = device_->CreateDescriptorSet(blit_ds_desc);
 
@@ -704,10 +704,10 @@ bool TestNaniteStreamingPipeline::InitializeStreamingComponents() {
 
     // Compile shaders (following TestParticleSponza pattern - pass directory path, not full file path)
     auto CompileShader = [&](shader_file_info info) -> bool {
-        using namespace primal::graphics;
-        using namespace primal::graphics::rhi;
+        using namespace prism::graphics;
+        using namespace prism::graphics::rhi;
 
-        primal::utl::vector<std::wstring> extra_args; // Fix: create lvalue for third parameter
+        prism::utl::vector<std::wstring> extra_args; // Fix: create lvalue for third parameter
         auto compiled = compile_shader(info, testShaderPath.c_str(), extra_args);
         if (!compiled) {
             std::cerr << "[TestNanite] Failed to compile shader: " << info.file_name << std::endl;
@@ -743,22 +743,22 @@ bool TestNaniteStreamingPipeline::InitializeStreamingComponents() {
     }
 
     // Create graphics pipeline
-    primal::graphics::rhi::GraphicsPipelineDesc blit_pipeline_desc{};
+    prism::graphics::rhi::GraphicsPipelineDesc blit_pipeline_desc{};
     blit_pipeline_desc.layout = blit_layout_;
     blit_pipeline_desc.vertexShader = shaderVariantMap[std::string(blit_vs_info.file_name) + ":" + blit_vs_info.function];
     blit_pipeline_desc.pixelShader = shaderVariantMap[std::string(blit_ps_info.file_name) + ":" + blit_ps_info.function];
-    blit_pipeline_desc.renderTargetFormats[0] = primal::graphics::rhi::DataFormat::BGRA8_UNorm; // Match swapchain format
+    blit_pipeline_desc.renderTargetFormats[0] = prism::graphics::rhi::DataFormat::BGRA8_UNorm; // Match swapchain format
     blit_pipeline_desc.renderTargetCount = 1;
-    blit_pipeline_desc.depthStencilFormat = primal::graphics::rhi::DataFormat::Unknown;
+    blit_pipeline_desc.depthStencilFormat = prism::graphics::rhi::DataFormat::Unknown;
     blit_pipeline_desc.enableDepthTest = false;
     blit_pipeline_desc.enableDepthWrite = false;
-    blit_pipeline_desc.cullMode = primal::graphics::rhi::CullMode::None;
+    blit_pipeline_desc.cullMode = prism::graphics::rhi::CullMode::None;
     blit_pipeline_desc.vertexAttributes.clear();
     blit_pipeline_desc.vertexBindings.clear();
 
     blit_pipeline_ = device_->CreateGraphicsPipeline(blit_pipeline_desc);
 
-    if (blit_pipeline_ == primal::graphics::rhi::handles::INVALID_PIPELINE) {
+    if (blit_pipeline_ == prism::graphics::rhi::handles::INVALID_PIPELINE) {
         std::cerr << "[TestNanite] Failed to create blit pipeline" << std::endl;
         return false;
     }
@@ -769,20 +769,20 @@ bool TestNaniteStreamingPipeline::InitializeStreamingComponents() {
     {
         const shader_file_info noTonemap_ps_info{ "DeferredLighting.metal", "fragmentBlitNoTonemap", shader_type::pixel };
         if (CompileShader(noTonemap_ps_info)) {
-            primal::graphics::rhi::GraphicsPipelineDesc noTonemapDesc{};
+            prism::graphics::rhi::GraphicsPipelineDesc noTonemapDesc{};
             noTonemapDesc.layout = blit_layout_;
             noTonemapDesc.vertexShader = shaderVariantMap[std::string(blit_vs_info.file_name) + ":" + blit_vs_info.function];
             noTonemapDesc.pixelShader = shaderVariantMap[std::string(noTonemap_ps_info.file_name) + ":" + noTonemap_ps_info.function];
-            noTonemapDesc.renderTargetFormats[0] = primal::graphics::rhi::DataFormat::BGRA8_UNorm;
+            noTonemapDesc.renderTargetFormats[0] = prism::graphics::rhi::DataFormat::BGRA8_UNorm;
             noTonemapDesc.renderTargetCount = 1;
-            noTonemapDesc.depthStencilFormat = primal::graphics::rhi::DataFormat::Unknown;
+            noTonemapDesc.depthStencilFormat = prism::graphics::rhi::DataFormat::Unknown;
             noTonemapDesc.enableDepthTest = false;
             noTonemapDesc.enableDepthWrite = false;
-            noTonemapDesc.cullMode = primal::graphics::rhi::CullMode::None;
+            noTonemapDesc.cullMode = prism::graphics::rhi::CullMode::None;
             noTonemapDesc.vertexAttributes.clear();
             noTonemapDesc.vertexBindings.clear();
             blit_no_tonemap_pipeline_ = device_->CreateGraphicsPipeline(noTonemapDesc);
-            if (blit_no_tonemap_pipeline_ == primal::graphics::rhi::handles::INVALID_PIPELINE) {
+            if (blit_no_tonemap_pipeline_ == prism::graphics::rhi::handles::INVALID_PIPELINE) {
                 std::cerr << "[TestNanite] Warning: Failed to create blit_no_tonemap pipeline (falling back to blit_pipeline_ for mode 6)" << std::endl;
             }
         } else {
@@ -795,17 +795,17 @@ bool TestNaniteStreamingPipeline::InitializeStreamingComponents() {
     // === Composite Blit Pipeline (scene + SSGI) ===
     {
         // 2 sampled image bindings: texture(0)=scene, texture(1)=ssgi
-        primal::graphics::rhi::DescriptorSetLayoutBinding composite_bindings[] = {
-            { 0, primal::graphics::rhi::DescriptorType::SampledImage, 1, primal::graphics::rhi::ShaderStage::Pixel, nullptr },
-            { 1, primal::graphics::rhi::DescriptorType::SampledImage, 1, primal::graphics::rhi::ShaderStage::Pixel, nullptr }
+        prism::graphics::rhi::DescriptorSetLayoutBinding composite_bindings[] = {
+            { 0, prism::graphics::rhi::DescriptorType::SampledImage, 1, prism::graphics::rhi::ShaderStage::Pixel, nullptr },
+            { 1, prism::graphics::rhi::DescriptorType::SampledImage, 1, prism::graphics::rhi::ShaderStage::Pixel, nullptr }
         };
-        primal::graphics::rhi::DescriptorSetLayoutDesc composite_set_desc{ .bindingCount = 2, .bindings = composite_bindings };
+        prism::graphics::rhi::DescriptorSetLayoutDesc composite_set_desc{ .bindingCount = 2, .bindings = composite_bindings };
         blit_composite_set_layout_ = device_->CreateDescriptorSetLayout(composite_set_desc);
 
-        primal::graphics::rhi::PipelineLayoutDesc composite_pl_desc{ .setLayoutCount = 1, .setLayouts = &blit_composite_set_layout_ };
+        prism::graphics::rhi::PipelineLayoutDesc composite_pl_desc{ .setLayoutCount = 1, .setLayouts = &blit_composite_set_layout_ };
         blit_composite_layout_ = device_->CreatePipelineLayout(composite_pl_desc);
 
-        primal::graphics::rhi::DescriptorSetDesc composite_ds_desc{ .layout = blit_composite_set_layout_ };
+        prism::graphics::rhi::DescriptorSetDesc composite_ds_desc{ .layout = blit_composite_set_layout_ };
         for (int i = 0; i < 3; ++i)
             blit_composite_descriptor_set_[i] = device_->CreateDescriptorSet(composite_ds_desc);
 
@@ -814,21 +814,21 @@ bool TestNaniteStreamingPipeline::InitializeStreamingComponents() {
         if (!CompileShader(composite_ps_info)) {
             std::cerr << "[TestNanite] Warning: Failed to compile composite blit shader" << std::endl;
         } else {
-            primal::graphics::rhi::GraphicsPipelineDesc composite_pipeline_desc{};
+            prism::graphics::rhi::GraphicsPipelineDesc composite_pipeline_desc{};
             composite_pipeline_desc.layout = blit_composite_layout_;
             composite_pipeline_desc.vertexShader = shaderVariantMap[std::string(blit_vs_info.file_name) + ":" + blit_vs_info.function]; // Reuse same VS
             composite_pipeline_desc.pixelShader = shaderVariantMap[std::string(composite_ps_info.file_name) + ":" + composite_ps_info.function];
-            composite_pipeline_desc.renderTargetFormats[0] = primal::graphics::rhi::DataFormat::BGRA8_UNorm;
+            composite_pipeline_desc.renderTargetFormats[0] = prism::graphics::rhi::DataFormat::BGRA8_UNorm;
             composite_pipeline_desc.renderTargetCount = 1;
-            composite_pipeline_desc.depthStencilFormat = primal::graphics::rhi::DataFormat::Unknown;
+            composite_pipeline_desc.depthStencilFormat = prism::graphics::rhi::DataFormat::Unknown;
             composite_pipeline_desc.enableDepthTest = false;
             composite_pipeline_desc.enableDepthWrite = false;
-            composite_pipeline_desc.cullMode = primal::graphics::rhi::CullMode::None;
+            composite_pipeline_desc.cullMode = prism::graphics::rhi::CullMode::None;
             composite_pipeline_desc.vertexAttributes.clear();
             composite_pipeline_desc.vertexBindings.clear();
 
             blit_composite_pipeline_ = device_->CreateGraphicsPipeline(composite_pipeline_desc);
-            if (blit_composite_pipeline_ == primal::graphics::rhi::handles::INVALID_PIPELINE) {
+            if (blit_composite_pipeline_ == prism::graphics::rhi::handles::INVALID_PIPELINE) {
                 std::cerr << "[TestNanite] Warning: Failed to create composite blit pipeline" << std::endl;
             } else {
                 //std::cout << "[TestNanite] Composite Blit Pipeline initialized successfully" << std::endl;
@@ -847,35 +847,35 @@ bool TestNaniteStreamingPipeline::InitializeStreamingComponents() {
 
         // Pass 1: Indirect pre-combine (5 texture bindings, RGBA16F output)
         if (indirect_ok) {
-            primal::graphics::rhi::DescriptorSetLayoutBinding ind_bindings[5];
+            prism::graphics::rhi::DescriptorSetLayoutBinding ind_bindings[5];
             for (u32 i = 0; i < 5; ++i)
-                ind_bindings[i] = { i, primal::graphics::rhi::DescriptorType::SampledImage, 1, primal::graphics::rhi::ShaderStage::Pixel, nullptr };
+                ind_bindings[i] = { i, prism::graphics::rhi::DescriptorType::SampledImage, 1, prism::graphics::rhi::ShaderStage::Pixel, nullptr };
 
-            primal::graphics::rhi::DescriptorSetLayoutDesc ind_set_desc{ .bindingCount = 5, .bindings = ind_bindings };
+            prism::graphics::rhi::DescriptorSetLayoutDesc ind_set_desc{ .bindingCount = 5, .bindings = ind_bindings };
             fusion_indirect_set_layout_ = device_->CreateDescriptorSetLayout(ind_set_desc);
 
-            primal::graphics::rhi::PipelineLayoutDesc ind_pl_desc{ .setLayoutCount = 1, .setLayouts = &fusion_indirect_set_layout_ };
+            prism::graphics::rhi::PipelineLayoutDesc ind_pl_desc{ .setLayoutCount = 1, .setLayouts = &fusion_indirect_set_layout_ };
             fusion_indirect_layout_ = device_->CreatePipelineLayout(ind_pl_desc);
 
-            primal::graphics::rhi::GraphicsPipelineDesc ind_pipe_desc{};
+            prism::graphics::rhi::GraphicsPipelineDesc ind_pipe_desc{};
             ind_pipe_desc.layout = fusion_indirect_layout_;
             ind_pipe_desc.vertexShader = shaderVariantMap[std::string(blit_vs_info.file_name) + ":" + blit_vs_info.function];
             ind_pipe_desc.pixelShader = shaderVariantMap[std::string(indirect_ps_info.file_name) + ":" + indirect_ps_info.function];
-            ind_pipe_desc.renderTargetFormats[0] = primal::graphics::rhi::DataFormat::RGBA16_Float;
+            ind_pipe_desc.renderTargetFormats[0] = prism::graphics::rhi::DataFormat::RGBA16_Float;
             ind_pipe_desc.renderTargetCount = 1;
-            ind_pipe_desc.depthStencilFormat = primal::graphics::rhi::DataFormat::Unknown;
+            ind_pipe_desc.depthStencilFormat = prism::graphics::rhi::DataFormat::Unknown;
             ind_pipe_desc.enableDepthTest = false;
             ind_pipe_desc.enableDepthWrite = false;
-            ind_pipe_desc.cullMode = primal::graphics::rhi::CullMode::None;
+            ind_pipe_desc.cullMode = prism::graphics::rhi::CullMode::None;
             ind_pipe_desc.vertexAttributes.clear();
             ind_pipe_desc.vertexBindings.clear();
             fusion_indirect_pipeline_ = device_->CreateGraphicsPipeline(ind_pipe_desc);
 
-            if (fusion_indirect_pipeline_ == primal::graphics::rhi::handles::INVALID_PIPELINE) {
+            if (fusion_indirect_pipeline_ == prism::graphics::rhi::handles::INVALID_PIPELINE) {
                 std::cerr << "[TestNanite] Warning: Failed to create fusion indirect pipeline" << std::endl;
             } else {
                 for (u32 b = 0; b < 3; ++b) {
-                    primal::graphics::rhi::DescriptorSetDesc dsDesc{ .layout = fusion_indirect_set_layout_ };
+                    prism::graphics::rhi::DescriptorSetDesc dsDesc{ .layout = fusion_indirect_set_layout_ };
                     fusion_indirect_descriptor_set_[b] = device_->CreateDescriptorSet(dsDesc);
                 }
                 // Half-res indirect output (RGBA16F for HDR indirect)
@@ -892,35 +892,35 @@ bool TestNaniteStreamingPipeline::InitializeStreamingComponents() {
         // Pass 2: Final fusion (6 texture bindings: scene, indirect, volumeScatter,
         // albedo, ddgiSpecular(T4.3), orm; BGRA8 output)
         if (fusion_ok) {
-            primal::graphics::rhi::DescriptorSetLayoutBinding fus_bindings[6];
+            prism::graphics::rhi::DescriptorSetLayoutBinding fus_bindings[6];
             for (u32 i = 0; i < 6; ++i)
-                fus_bindings[i] = { i, primal::graphics::rhi::DescriptorType::SampledImage, 1, primal::graphics::rhi::ShaderStage::Pixel, nullptr };
+                fus_bindings[i] = { i, prism::graphics::rhi::DescriptorType::SampledImage, 1, prism::graphics::rhi::ShaderStage::Pixel, nullptr };
 
-            primal::graphics::rhi::DescriptorSetLayoutDesc fus_set_desc{ .bindingCount = 6, .bindings = fus_bindings };
+            prism::graphics::rhi::DescriptorSetLayoutDesc fus_set_desc{ .bindingCount = 6, .bindings = fus_bindings };
             fusion_fragment_set_layout_ = device_->CreateDescriptorSetLayout(fus_set_desc);
 
-            primal::graphics::rhi::PipelineLayoutDesc fus_pl_desc{ .setLayoutCount = 1, .setLayouts = &fusion_fragment_set_layout_ };
+            prism::graphics::rhi::PipelineLayoutDesc fus_pl_desc{ .setLayoutCount = 1, .setLayouts = &fusion_fragment_set_layout_ };
             fusion_fragment_layout_ = device_->CreatePipelineLayout(fus_pl_desc);
 
-            primal::graphics::rhi::GraphicsPipelineDesc fus_pipe_desc{};
+            prism::graphics::rhi::GraphicsPipelineDesc fus_pipe_desc{};
             fus_pipe_desc.layout = fusion_fragment_layout_;
             fus_pipe_desc.vertexShader = shaderVariantMap[std::string(blit_vs_info.file_name) + ":" + blit_vs_info.function];
             fus_pipe_desc.pixelShader = shaderVariantMap[std::string(fusion_ps_info.file_name) + ":" + fusion_ps_info.function];
-            fus_pipe_desc.renderTargetFormats[0] = primal::graphics::rhi::DataFormat::BGRA8_UNorm;
+            fus_pipe_desc.renderTargetFormats[0] = prism::graphics::rhi::DataFormat::BGRA8_UNorm;
             fus_pipe_desc.renderTargetCount = 1;
-            fus_pipe_desc.depthStencilFormat = primal::graphics::rhi::DataFormat::Unknown;
+            fus_pipe_desc.depthStencilFormat = prism::graphics::rhi::DataFormat::Unknown;
             fus_pipe_desc.enableDepthTest = false;
             fus_pipe_desc.enableDepthWrite = false;
-            fus_pipe_desc.cullMode = primal::graphics::rhi::CullMode::None;
+            fus_pipe_desc.cullMode = prism::graphics::rhi::CullMode::None;
             fus_pipe_desc.vertexAttributes.clear();
             fus_pipe_desc.vertexBindings.clear();
             fusion_fragment_pipeline_ = device_->CreateGraphicsPipeline(fus_pipe_desc);
 
-            if (fusion_fragment_pipeline_ == primal::graphics::rhi::handles::INVALID_PIPELINE) {
+            if (fusion_fragment_pipeline_ == prism::graphics::rhi::handles::INVALID_PIPELINE) {
                 std::cerr << "[TestNanite] Warning: Failed to create fusion fragment pipeline" << std::endl;
             } else {
                 for (u32 b = 0; b < 3; ++b) {
-                    primal::graphics::rhi::DescriptorSetDesc dsDesc{ .layout = fusion_fragment_set_layout_ };
+                    prism::graphics::rhi::DescriptorSetDesc dsDesc{ .layout = fusion_fragment_set_layout_ };
                     fusion_fragment_descriptor_set_[b] = device_->CreateDescriptorSet(dsDesc);
                 }
                 // Full-res fusion output (LDR: fragmentFusion tonemaps once)
@@ -964,7 +964,7 @@ bool TestNaniteStreamingPipeline::InitializeStreamingComponents() {
 
     // === Deferred PBR Lighting Pipeline ===
     {
-        using namespace primal::graphics::rhi;
+        using namespace prism::graphics::rhi;
 
         // Descriptor set layout: MUST match fragmentLighting_gpuDriven shader signature exactly
         // buffer(0)=ViewData, buffer(1)=SceneData, texture(2-6,8), sampler(7)
@@ -1001,25 +1001,25 @@ bool TestNaniteStreamingPipeline::InitializeStreamingComponents() {
 
             // Match shader SceneData struct layout exactly
             struct DeferredSceneData {
-                primal::math::m4x4 model;           // offset 0, 64 bytes
-                primal::math::v4 lightPos;          // offset 64
-                primal::math::v4 lightColor;        // offset 80
-                primal::math::v4 reflectionPlane;   // offset 96 (reused for cascadeSplits)
-                primal::math::v4 reflectionPlane2;  // offset 112
-                primal::math::v4 reflectionPlane3;  // offset 128
-                primal::math::m4x4 previousModel;   // offset 144
-                primal::math::v4 viewPos;           // offset 208
-                primal::math::m4x4 shadowMatrix0;   // offset 224
-                primal::math::m4x4 shadowMatrix1;   // offset 288
-                primal::math::v2 jitter;            // offset 352
-                primal::math::v2 previousJitter;    // offset 360
-                primal::math::v2 padding;           // offset 368
+                prism::math::m4x4 model;           // offset 0, 64 bytes
+                prism::math::v4 lightPos;          // offset 64
+                prism::math::v4 lightColor;        // offset 80
+                prism::math::v4 reflectionPlane;   // offset 96 (reused for cascadeSplits)
+                prism::math::v4 reflectionPlane2;  // offset 112
+                prism::math::v4 reflectionPlane3;  // offset 128
+                prism::math::m4x4 previousModel;   // offset 144
+                prism::math::v4 viewPos;           // offset 208
+                prism::math::m4x4 shadowMatrix0;   // offset 224
+                prism::math::m4x4 shadowMatrix1;   // offset 288
+                prism::math::v2 jitter;            // offset 352
+                prism::math::v2 previousJitter;    // offset 360
+                prism::math::v2 padding;           // offset 368
             };
 
             // Triple-buffered constant buffers and descriptor sets
             for (int i = 0; i < 3; ++i) {
                 BufferDesc viewCbDesc{};
-                viewCbDesc.size = sizeof(primal::math::m4x4) * 2; // ViewData: viewProjection + invViewProjection
+                viewCbDesc.size = sizeof(prism::math::m4x4) * 2; // ViewData: viewProjection + invViewProjection
                 viewCbDesc.memoryUsage = GPUMemoryUsage::Dynamic;
                 deferred_view_cb_[i] = device_->CreateBuffer(viewCbDesc);
 
@@ -1090,10 +1090,10 @@ bool TestNaniteStreamingPipeline::InitializeStreamingComponents() {
 }
 
 bool TestNaniteStreamingPipeline::InitializeShadowFilterPipeline() {
-    using namespace primal::graphics;
-    using namespace primal::graphics::rhi;
+    using namespace prism::graphics;
+    using namespace prism::graphics::rhi;
     const std::string shaderDir = "/Users/zhanyuanwei/Desktop/GameEngine_VulkanCPP/EngineTest/shaders/";
-    primal::utl::vector<std::wstring> extra_args;
+    prism::utl::vector<std::wstring> extra_args;
 
     // Compile shadow filter compute shader
     const shader_file_info info{ "ShadowFilter.metal", "shadow_filter_compute", shader_type::compute };
@@ -1199,7 +1199,7 @@ bool TestNaniteStreamingPipeline::InitializeSSGIPipeline() {
     }
 
     // 3. Initialize LumenSSGIPass (owns all GPU resources internally)
-    ssgiPass_ = std::make_unique<primal::graphics::lumen::LumenSSGIPass>();
+    ssgiPass_ = std::make_unique<prism::graphics::lumen::LumenSSGIPass>();
     if (!ssgiPass_->Initialize(device_, renderWidth_, renderHeight_)) {
         std::cerr << "[LumenSSGI] Failed to initialize LumenSSGIPass" << std::endl;
         return false;
@@ -1208,7 +1208,7 @@ bool TestNaniteStreamingPipeline::InitializeSSGIPipeline() {
     //std::cout << "[LumenSSGI] SSGI pipeline initialized via LumenSSGIPass" << std::endl;
 
     // 3.5 Initialize LumenSSAOPass (runs before deferred lighting)
-    ssaoPass_ = std::make_unique<primal::graphics::lumen::LumenSSAOPass>();
+    ssaoPass_ = std::make_unique<prism::graphics::lumen::LumenSSAOPass>();
     if (!ssaoPass_->Initialize(device_, renderWidth_, renderHeight_)) {
         std::cerr << "[LumenSSAO] Failed to initialize LumenSSAOPass" << std::endl;
         // Non-fatal: SSAO is a quality enhancement, not critical
@@ -1220,8 +1220,8 @@ bool TestNaniteStreamingPipeline::InitializeSSGIPipeline() {
     // 4. Initialize LumenDDGIPass (probe-based GI)
     // Load static probe cache BEFORE DDGI init so InitializeProbesFromStatic uses baked data
     {
-        static_probe_volume_ = std::make_unique<primal::graphics::lumen::StaticProbeVolume>();
-        primal::graphics::lumen::StaticProbeParams spParams{};
+        static_probe_volume_ = std::make_unique<prism::graphics::lumen::StaticProbeVolume>();
+        prism::graphics::lumen::StaticProbeParams spParams{};
         spParams.grid_dim_x = 16; spParams.grid_dim_y = 8; spParams.grid_dim_z = 16;
         spParams.spacing = 4.0f;
         spParams.origin = {-20.0f, 0.0f, -20.0f};
@@ -1236,7 +1236,7 @@ bool TestNaniteStreamingPipeline::InitializeSSGIPipeline() {
         }
     }
 
-    ddgiPass_ = std::make_unique<primal::graphics::lumen::LumenDDGIPass>();
+    ddgiPass_ = std::make_unique<prism::graphics::lumen::LumenDDGIPass>();
     if (static_probe_volume_) {
         ddgiPass_->SetStaticProbeVolume(static_probe_volume_.get());
     }
@@ -1252,7 +1252,7 @@ bool TestNaniteStreamingPipeline::InitializeSSGIPipeline() {
     }
 
     // 5. Initialize ScreenProbeGIPass (screen-space probe GI)
-    screenProbeGIPass_ = std::make_unique<primal::graphics::lumen::ScreenProbeGIPass>();
+    screenProbeGIPass_ = std::make_unique<prism::graphics::lumen::ScreenProbeGIPass>();
     if (!screenProbeGIPass_->Initialize(device_, renderWidth_, renderHeight_)) {
         std::cerr << "[ScreenProbeGI] Failed to initialize ScreenProbeGIPass" << std::endl;
         screenProbeGIPass_.reset();
@@ -1261,10 +1261,10 @@ bool TestNaniteStreamingPipeline::InitializeSSGIPipeline() {
     }
 
     // 6. Initialize SurfaceCachePass
-    surfaceCachePass_ = std::make_unique<primal::graphics::lumen::SurfaceCachePass>();
+    surfaceCachePass_ = std::make_unique<prism::graphics::lumen::SurfaceCachePass>();
     {
-        primal::graphics::lumen::LumenConfig sc_config;
-        sc_config.quality = primal::graphics::lumen::LumenQualityPreset::High;
+        prism::graphics::lumen::LumenConfig sc_config;
+        sc_config.quality = prism::graphics::lumen::LumenQualityPreset::High;
         if (!surfaceCachePass_->Initialize(device_, sc_config)) {
             std::cerr << "[SurfaceCache] Failed to initialize SurfaceCachePass" << std::endl;
             surfaceCachePass_.reset();
@@ -1286,10 +1286,10 @@ bool TestNaniteStreamingPipeline::InitializeDDGIBlitPipeline() {
     const shader_file_info ddgi_ps_info{ "DeferredLighting.metal", "fragmentBlitDDGI", shader_type::pixel };
     const std::string shaderDir = "/Users/zhanyuanwei/Desktop/GameEngine_VulkanCPP/EngineTest/shaders/";
     {
-        using namespace primal::graphics;
-        using namespace primal::graphics::rhi;
+        using namespace prism::graphics;
+        using namespace prism::graphics::rhi;
 
-        primal::utl::vector<std::wstring> extra_args;
+        prism::utl::vector<std::wstring> extra_args;
         auto compiled = compile_shader(ddgi_ps_info, shaderDir.c_str(), extra_args);
         if (!compiled) {
             std::cerr << "[DDGIBlit] Failed to compile fragmentBlitDDGI shader" << std::endl;
@@ -1320,7 +1320,7 @@ bool TestNaniteStreamingPipeline::InitializeDDGIBlitPipeline() {
 
     // --- Descriptor set layout: 6 textures + 3 uniform buffers ---
     {
-        using namespace primal::graphics::rhi;
+        using namespace prism::graphics::rhi;
         DescriptorSetLayoutBinding bindings[] = {
             {0, DescriptorType::SampledImage,   1, ShaderStage::Pixel, nullptr},  // scene color
             {1, DescriptorType::SampledImage,   1, ShaderStage::Pixel, nullptr},  // depth
@@ -1339,7 +1339,7 @@ bool TestNaniteStreamingPipeline::InitializeDDGIBlitPipeline() {
 
     // --- Pipeline layout ---
     {
-        primal::graphics::rhi::PipelineLayoutDesc plDesc{};
+        prism::graphics::rhi::PipelineLayoutDesc plDesc{};
         plDesc.setLayoutCount = 1;
         plDesc.setLayouts = &blit_ddgi_set_layout_;
         blit_ddgi_layout_ = device_->CreatePipelineLayout(plDesc);
@@ -1347,13 +1347,13 @@ bool TestNaniteStreamingPipeline::InitializeDDGIBlitPipeline() {
 
     // --- Descriptor set ---
     {
-        primal::graphics::rhi::DescriptorSetDesc dsDesc{ .layout = blit_ddgi_set_layout_ };
+        prism::graphics::rhi::DescriptorSetDesc dsDesc{ .layout = blit_ddgi_set_layout_ };
         blit_ddgi_descriptor_set_ = device_->CreateDescriptorSet(dsDesc);
     }
 
     // --- Graphics pipeline ---
     {
-        using namespace primal::graphics::rhi;
+        using namespace prism::graphics::rhi;
         const std::string psKey = std::string(ddgi_ps_info.file_name) + ":" + ddgi_ps_info.function;
         GraphicsPipelineDesc pipeDesc{};
         pipeDesc.layout = blit_ddgi_layout_;
@@ -1370,7 +1370,7 @@ bool TestNaniteStreamingPipeline::InitializeDDGIBlitPipeline() {
         blit_ddgi_pipeline_ = device_->CreateGraphicsPipeline(pipeDesc);
     }
 
-    if (blit_ddgi_pipeline_ == primal::graphics::rhi::handles::INVALID_PIPELINE) {
+    if (blit_ddgi_pipeline_ == prism::graphics::rhi::handles::INVALID_PIPELINE) {
         std::cerr << "[DDGIBlit] Failed to create DDGI blit pipeline" << std::endl;
         return false;
     }
@@ -1378,9 +1378,9 @@ bool TestNaniteStreamingPipeline::InitializeDDGIBlitPipeline() {
     // === DDGI GI Gather compute pipeline (half-res) ===
     // Moves storage buffer reads from fragment to compute to avoid Apple Silicon limits
     {
-        using namespace primal::graphics::rhi;
+        using namespace prism::graphics::rhi;
         const shader_file_info gi_gather_info{ "DDGIGIGather.metal", "ddgi_gi_gather", shader_type::compute };
-        primal::utl::vector<std::wstring> extra_args;
+        prism::utl::vector<std::wstring> extra_args;
         auto compiled = compile_shader(gi_gather_info, shaderDir.c_str(), extra_args);
 
         if (!compiled) {
@@ -1486,7 +1486,7 @@ bool TestNaniteStreamingPipeline::InitializeDDGIBlitPipeline() {
     // --- Atlas pre-filter pipeline (buffer → atlas) ---
     {
         const shader_file_info atlas_info{ "DDGIProbeAtlas.metal", "ddgi_prefilter_atlas", shader_type::compute };
-        primal::utl::vector<std::wstring> extra_args;
+        prism::utl::vector<std::wstring> extra_args;
         std::cout << "[DDGIProbeAtlas] Compiling shader..." << std::endl;
         auto compiled = compile_shader(atlas_info, shaderDir.c_str(), extra_args);
         if (compiled) {
@@ -1546,17 +1546,17 @@ bool TestNaniteStreamingPipeline::InitializeDDGIBlitPipeline() {
 
     // --- Triple-buffered constant buffers (one per frame, packs all 3 CBs) ---
     for (int i = 0; i < 3; ++i) {
-        primal::graphics::rhi::BufferDesc cbDesc{};
+        prism::graphics::rhi::BufferDesc cbDesc{};
         cbDesc.size = 256;
-        cbDesc.type = primal::graphics::rhi::BufferType::Constant;
-        cbDesc.usage = primal::graphics::rhi::GPUMemoryUsage::Dynamic;
-        cbDesc.memoryUsage = primal::graphics::rhi::GPUMemoryUsage::Dynamic;
+        cbDesc.type = prism::graphics::rhi::BufferType::Constant;
+        cbDesc.usage = prism::graphics::rhi::GPUMemoryUsage::Dynamic;
+        cbDesc.memoryUsage = prism::graphics::rhi::GPUMemoryUsage::Dynamic;
         ddgi_probe_cb_[i] = device_->CreateBuffer(cbDesc);
     }
 
     // --- Static probe volume + constant buffer for GI Gather static bindings ---
     {
-        using namespace primal::graphics::lumen;
+        using namespace prism::graphics::lumen;
         const auto& ddgiParams = ddgiPass_->GetParams();
         const auto& volData = ddgiPass_->GetVolumeData();
         StaticProbeParams spParams{};
@@ -1564,7 +1564,7 @@ bool TestNaniteStreamingPipeline::InitializeDDGIBlitPipeline() {
         spParams.grid_dim_y = ddgiParams.probe_count_y;
         spParams.grid_dim_z = ddgiParams.probe_count_z;
         spParams.spacing = ddgiParams.probe_spacing;
-        spParams.origin = primal::math::v3{volData.ProbeOrigin.x, volData.ProbeOrigin.y, volData.ProbeOrigin.z};
+        spParams.origin = prism::math::v3{volData.ProbeOrigin.x, volData.ProbeOrigin.y, volData.ProbeOrigin.z};
 
         if (!static_probe_volume_) {
             // No pre-loaded cache — create zero-filled volume so bindings are never INVALID
@@ -1579,8 +1579,8 @@ bool TestNaniteStreamingPipeline::InitializeDDGIBlitPipeline() {
                 auto* depthMean = static_probe_volume_->GetDepthMeanData();
                 auto* depthVar = static_probe_volume_->GetDepthVarData();
                 auto* skyFactor = static_probe_volume_->GetSkyFactorData();
-                if (irr)      memset(irr, 0, (u64)probeCount * 9 * sizeof(primal::math::v3));
-                if (skySH)    memset(skySH, 0, (u64)probeCount * 9 * sizeof(primal::math::v3));
+                if (irr)      memset(irr, 0, (u64)probeCount * 9 * sizeof(prism::math::v3));
+                if (skySH)    memset(skySH, 0, (u64)probeCount * 9 * sizeof(prism::math::v3));
                 if (depthMean) memset(depthMean, 0, (u64)probeCount * 64 * sizeof(float));
                 if (depthVar)  memset(depthVar, 0, (u64)probeCount * 64 * sizeof(float));
                 if (skyFactor) memset(skyFactor, 0, (u64)probeCount * sizeof(float));
@@ -1599,11 +1599,11 @@ bool TestNaniteStreamingPipeline::InitializeDDGIBlitPipeline() {
         }
 
         // Create StaticProbeData constant buffer (512 bytes to fit struct + SkySH[9])
-        primal::graphics::rhi::BufferDesc spCBDesc{};
+        prism::graphics::rhi::BufferDesc spCBDesc{};
         spCBDesc.size = 512;
-        spCBDesc.type = primal::graphics::rhi::BufferType::Constant;
-        spCBDesc.usage = primal::graphics::rhi::GPUMemoryUsage::Dynamic;
-        spCBDesc.memoryUsage = primal::graphics::rhi::GPUMemoryUsage::Dynamic;
+        spCBDesc.type = prism::graphics::rhi::BufferType::Constant;
+        spCBDesc.usage = prism::graphics::rhi::GPUMemoryUsage::Dynamic;
+        spCBDesc.memoryUsage = prism::graphics::rhi::GPUMemoryUsage::Dynamic;
         static_probe_cb_ = device_->CreateBuffer(spCBDesc);
 
         std::cout << "[DDGIGIGather] StaticProbeVolume + CB initialized\n";
@@ -1623,10 +1623,10 @@ bool TestNaniteStreamingPipeline::InitializeSurfaceCachePipelines() {
     // std::cout << "[SurfaceCache] Skipping pipeline creation (debug)" << std::endl;
     // return true;
 
-    using namespace primal::graphics;
-    using namespace primal::graphics::rhi;
+    using namespace prism::graphics;
+    using namespace prism::graphics::rhi;
     const std::string shaderDir = "/Users/zhanyuanwei/Desktop/GameEngine_VulkanCPP/EngineTest/shaders/";
-    primal::utl::vector<std::wstring> extra_args;
+    prism::utl::vector<std::wstring> extra_args;
 
     std::cout << "[SurfaceCache] Starting pipeline initialization..." << std::endl;
 
@@ -2213,7 +2213,7 @@ bool TestNaniteStreamingPipeline::BuildCardProbeAssignment() {
     const auto& ddgiParams = ddgiPass_->GetParams();
     const auto& ddgiVol = ddgiPass_->GetVolumeData();
     u32 totalProbes = ddgiParams.probe_count_x * ddgiParams.probe_count_y * ddgiParams.probe_count_z;
-    primal::math::v3 probeOrigin = {ddgiVol.ProbeOrigin.x, ddgiVol.ProbeOrigin.y, ddgiVol.ProbeOrigin.z};
+    prism::math::v3 probeOrigin = {ddgiVol.ProbeOrigin.x, ddgiVol.ProbeOrigin.y, ddgiVol.ProbeOrigin.z};
     float probeSpacing = ddgiParams.probe_spacing;
     float maxDist = probeSpacing * 3.0f;
 
@@ -2226,7 +2226,7 @@ bool TestNaniteStreamingPipeline::BuildCardProbeAssignment() {
     std::vector<ProbeBuilder> builders(totalProbes);
 
     // Parallel computation using JobSystem
-    auto jobHandle = primal::jobsystem::JobSystem::ParallelFor(totalProbes,
+    auto jobHandle = prism::jobsystem::JobSystem::ParallelFor(totalProbes,
         [&](u32 probeIdx) {
             auto& b = builders[probeIdx];
 
@@ -2234,7 +2234,7 @@ bool TestNaniteStreamingPipeline::BuildCardProbeAssignment() {
             u32 ix = probeIdx % ddgiParams.probe_count_x;
             u32 iy = (probeIdx / ddgiParams.probe_count_x) % ddgiParams.probe_count_y;
             u32 iz = probeIdx / (ddgiParams.probe_count_x * ddgiParams.probe_count_y);
-            primal::math::v3 probePos = {
+            prism::math::v3 probePos = {
                 probeOrigin.x + (float)ix * probeSpacing,
                 probeOrigin.y + (float)iy * probeSpacing,
                 probeOrigin.z + (float)iz * probeSpacing
@@ -2267,7 +2267,7 @@ bool TestNaniteStreamingPipeline::BuildCardProbeAssignment() {
                 // Card normal from axis_direction
                 uint8_t axis = card.axis_direction & 0xFF;
                 uint8_t dir  = (card.axis_direction >> 8) & 0xFF;
-                primal::math::v3 cardNormal{0,0,0};
+                prism::math::v3 cardNormal{0,0,0};
                 if (axis == 0) cardNormal.x = dir ? 1.0f : -1.0f;
                 else if (axis == 1) cardNormal.y = dir ? 1.0f : -1.0f;
                 else cardNormal.z = dir ? 1.0f : -1.0f;
@@ -2321,7 +2321,7 @@ bool TestNaniteStreamingPipeline::BuildCardProbeAssignment() {
                 }
             }
         });
-    primal::jobsystem::JobSystem::Wait(jobHandle);
+    prism::jobsystem::JobSystem::Wait(jobHandle);
 
     // Flatten into GPU-ready buffers
     std::vector<SCProbeContribRange> ranges(totalProbes);
@@ -2400,7 +2400,7 @@ bool TestNaniteStreamingPipeline::LoadSponzaScene() {
         std::vector<char> buffer(size);
         if (!file.read(buffer.data(), size)) return false;
 
-        primal::graphics::SceneDataAdapter adapter;
+        prism::graphics::SceneDataAdapter adapter;
         sceneMeshes_ = adapter.LoadRenderItemData(device_, buffer.data(), (uint32_t)buffer.size());
         return !sceneMeshes_.empty();
     };
@@ -2436,7 +2436,7 @@ bool TestNaniteStreamingPipeline::LoadSponzaScene() {
     // Debug: Check mesh entity IDs
     u32 validEntityCount = 0;
     for (const auto& meshInfo : sceneMeshes_) {
-        if (meshInfo.mesh && meshInfo.meshEntityId != primal::id::invalid_id) {
+        if (meshInfo.mesh && meshInfo.meshEntityId != prism::id::invalid_id) {
             validEntityCount++;
         }
     }
@@ -2456,14 +2456,14 @@ bool TestNaniteStreamingPipeline::LoadSponzaScene() {
 
     // Initialize GPU Material Registry
     //std::cout << "[TestNanite] Initializing GPU Material Registry..." << std::endl;
-    gpuMaterialRegistry_ = std::make_unique<primal::graphics::nanite::GPUMaterialRegistry>();
+    gpuMaterialRegistry_ = std::make_unique<prism::graphics::nanite::GPUMaterialRegistry>();
 
     // Register all materials
     uint32_t registeredCount = 0;
     for (auto& meshInfo : sceneMeshes_) {
         if (meshInfo.materialInstance) {
-            primal::graphics::nanite::GPUMaterialRegistry::MaterialID matID = gpuMaterialRegistry_->RegisterMaterial(meshInfo.materialInstance.get());
-            if (matID != primal::graphics::nanite::GPUMaterialRegistry::INVALID_MATERIAL_ID) {
+            prism::graphics::nanite::GPUMaterialRegistry::MaterialID matID = gpuMaterialRegistry_->RegisterMaterial(meshInfo.materialInstance.get());
+            if (matID != prism::graphics::nanite::GPUMaterialRegistry::INVALID_MATERIAL_ID) {
                 // 🔥 CRITICAL: Save MaterialID to meshInfo for later use in RenderProxy
                 meshInfo.gpuMaterialId = matID;
                 registeredCount++;
@@ -2558,7 +2558,7 @@ bool TestNaniteStreamingPipeline::LoadSponzaScene() {
 
     // Add loaded meshes to the render scene for Nanite processing
     for (const auto& meshInfo : sceneMeshes_) {
-        if (meshInfo.mesh && meshInfo.meshEntityId != primal::id::invalid_id) {
+        if (meshInfo.mesh && meshInfo.meshEntityId != prism::id::invalid_id) {
             // Create a game entity FIRST - this entity will be used for both RenderProxy and Cluster
             game_entity::entity entity = create_one_game_entity();
             game_entity::entity_id entityId = entity.get_id();
@@ -2568,7 +2568,7 @@ bool TestNaniteStreamingPipeline::LoadSponzaScene() {
             clusterInit.geometry_content_id = meshInfo.meshEntityId;
             cluster::component clusterComp = cluster::create(clusterInit, entity);
 
-            if (clusterComp == primal::id::invalid_id) {
+            if (clusterComp == prism::id::invalid_id) {
                 //std::cout << "Warning: Failed to create cluster component for mesh: " << meshInfo.name << std::endl;
             }
 
@@ -2761,9 +2761,9 @@ void TestNaniteStreamingPipeline::Run() {
         TestDDGIInitFromStatic();
     }
 
-    primal::input::input_value val;
+    prism::input::input_value val;
 
-    primal::input::get(primal::input::input_source::keyboard, primal::input::input_code::key_f1, val);
+    prism::input::get(prism::input::input_source::keyboard, prism::input::input_code::key_f1, val);
     bool f1_current = val.current.x > 0.0f;
     if (f1_current && !keyState_.f1_prev) {
         testConfig_.enable_streaming = !testConfig_.enable_streaming;
@@ -2771,7 +2771,7 @@ void TestNaniteStreamingPipeline::Run() {
     }
     keyState_.f1_prev = f1_current;
 
-    primal::input::get(primal::input::input_source::keyboard, primal::input::input_code::key_f2, val);
+    prism::input::get(prism::input::input_source::keyboard, prism::input::input_code::key_f2, val);
     bool f2_current = val.current.x > 0.0f;
     if (f2_current && !keyState_.f2_prev) {
         //std::cout << "\n=== Running Stress Test ===" << std::endl;
@@ -2783,7 +2783,7 @@ void TestNaniteStreamingPipeline::Run() {
     }
     keyState_.f2_prev = f2_current;
 
-    primal::input::get(primal::input::input_source::keyboard, primal::input::input_code::key_f3, val);
+    prism::input::get(prism::input::input_source::keyboard, prism::input::input_code::key_f3, val);
     bool f3_current = val.current.x > 0.0f;
     if (f3_current && !keyState_.f3_prev) {
         //std::cout << "\n=== Running Performance Benchmark ===" << std::endl;
@@ -2792,7 +2792,7 @@ void TestNaniteStreamingPipeline::Run() {
     keyState_.f3_prev = f3_current;
 
     // F4: SSGI visualization mode toggle (0=Composite, 1=SSGI only, 2=Scene only)
-    primal::input::get(primal::input::input_source::keyboard, primal::input::input_code::key_f4, val);
+    prism::input::get(prism::input::input_source::keyboard, prism::input::input_code::key_f4, val);
     bool f4_current = val.current.x > 0.0f;
     if (f4_current && !keyState_.f4_prev) {
         ssgiVisMode_ = (ssgiVisMode_ + 1) % 10;
@@ -2813,7 +2813,7 @@ void TestNaniteStreamingPipeline::Run() {
     keyState_.f4_prev = f4_current;
 
     // F5: Mode 6 diagnostic toggle (2 modes)
-    primal::input::get(primal::input::input_source::keyboard, primal::input::input_code::key_f5, val);
+    prism::input::get(prism::input::input_source::keyboard, prism::input::input_code::key_f5, val);
     bool f5_current = val.current.x > 0.0f;
     if (f5_current && !keyState_.f5_prev) {
         mode_diag_ = (mode_diag_ + 1) % 2;
@@ -2828,13 +2828,13 @@ void TestNaniteStreamingPipeline::Run() {
     // IJKL: rotate light direction for Surface Cache lighting
     {
         float speed = 0.02f;
-        primal::input::get(primal::input::input_source::keyboard, primal::input::input_code::key_i, val);
+        prism::input::get(prism::input::input_source::keyboard, prism::input::input_code::key_i, val);
         if (val.current.x > 0.0f) light_direction_.y -= speed;
-        primal::input::get(primal::input::input_source::keyboard, primal::input::input_code::key_k, val);
+        prism::input::get(prism::input::input_source::keyboard, prism::input::input_code::key_k, val);
         if (val.current.x > 0.0f) light_direction_.y += speed;
-        primal::input::get(primal::input::input_source::keyboard, primal::input::input_code::key_j, val);
+        prism::input::get(prism::input::input_source::keyboard, prism::input::input_code::key_j, val);
         if (val.current.x > 0.0f) light_direction_.x -= speed;
-        primal::input::get(primal::input::input_source::keyboard, primal::input::input_code::key_l, val);
+        prism::input::get(prism::input::input_source::keyboard, prism::input::input_code::key_l, val);
         if (val.current.x > 0.0f) light_direction_.x += speed;
         // Renormalize
         float len = std::sqrt(light_direction_.x * light_direction_.x +
@@ -2857,13 +2857,13 @@ void TestNaniteStreamingPipeline::Run() {
             auto ih = cullingPipeline_->GetIndirectBuffer(frameCount_);
             auto ch = cullingPipeline_->GetVisibleCounterBuffer(frameCount_);
             u32 vc = 0xFFFFFFFF, ic = 0xFFFFFFFF;
-            if (ih != primal::graphics::rhi::handles::INVALID_RESOURCE) {
+            if (ih != prism::graphics::rhi::handles::INVALID_RESOURCE) {
                 if (void* m = device_->MapBuffer(ih)) {
                     ic = static_cast<const u32*>(m)[1];
                     device_->UnmapBuffer(ih);
                 }
             }
-            if (ch != primal::graphics::rhi::handles::INVALID_RESOURCE) {
+            if (ch != prism::graphics::rhi::handles::INVALID_RESOURCE) {
                 if (void* m = device_->MapBuffer(ch)) {
                     vc = *static_cast<const u32*>(m);
                     device_->UnmapBuffer(ch);
@@ -2916,7 +2916,7 @@ void TestNaniteStreamingPipeline::Run() {
 
     // GPU→CPU readback disabled — causes CPU stalls mapping GPU buffers every frame.
     // Re-enable only when debugging culling (gated behind a flag or key press).
-    // primal::utl::vector<primal::graphics::nanite::CullingDebugData> debug_data;
+    // prism::utl::vector<prism::graphics::nanite::CullingDebugData> debug_data;
     // if (cullingPipeline_->ReadDebugData(debug_data)) {
     //     finalFrameCullingDebugData_ = std::move(debug_data);
     // }
@@ -2946,7 +2946,7 @@ void TestNaniteStreamingPipeline::UpdateTestScene() {
     cameraView_ = camera_.GetViewMatrix();
 
     // Calculate projection matrix
-    float fov = 60.0f * primal::graphics::rhi::math::constants::DEG_TO_RAD;
+    float fov = 60.0f * prism::graphics::rhi::math::constants::DEG_TO_RAD;
     float aspect = (float)renderWidth_ / (float)renderHeight_;
     cameraProj_ = rhi::math::CreatePerspectiveMatrix(fov, aspect, 0.1f, 1000.0f);
 
@@ -3019,10 +3019,10 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
     // changes the light direction, causing walls to go black (NdotL <= 0).
     // lightForward: the direction light TRAVELS (emission direction, e.g. downward).
     // Shader expects lightPos.xyz = direction FROM surface TO light (opposite of emission).
-    primal::math::v3 lightForward = Normalize(primal::math::v3{-0.9f, -1.5f, -0.8f});
-    primal::math::v4 sharedLightPos{-lightForward.x, -lightForward.y, -lightForward.z, 0.0f}; // w=0 = directional, negate for "to light"
-    primal::math::v3 sharedLightDir = lightForward; // Emission direction for shadow camera lookAt
-    primal::math::v3 sharedLightUp = {0.0f, 1.0f, 0.0f};
+    prism::math::v3 lightForward = Normalize(prism::math::v3{-0.9f, -1.5f, -0.8f});
+    prism::math::v4 sharedLightPos{-lightForward.x, -lightForward.y, -lightForward.z, 0.0f}; // w=0 = directional, negate for "to light"
+    prism::math::v3 sharedLightDir = lightForward; // Emission direction for shadow camera lookAt
+    prism::math::v3 sharedLightUp = {0.0f, 1.0f, 0.0f};
     if (abs(sharedLightDir.y) > 0.9f) sharedLightUp = {1.0f, 0.0f, 0.0f};
 
     // Import shadow map textures into RenderGraph so it can track dependencies.
@@ -3050,7 +3050,7 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
         }
 
         // VP matrix comparison for shadow map caching
-        auto vp_equal = [](const primal::math::m4x4& a, const primal::math::m4x4& b) -> bool {
+        auto vp_equal = [](const prism::math::m4x4& a, const prism::math::m4x4& b) -> bool {
             for (int c = 0; c < 4; ++c)
                 for (int r = 0; r < 4; ++r)
                     if (std::abs(a.columns[c][r] - b.columns[c][r]) > 1e-5f)
@@ -3068,18 +3068,18 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
             float orthoExtent = (cascade == 0) ? 30.0f : 150.0f;
 
             // ⚠️ 终极 Shadow Map 稳定方案：标准的 CSM 视椎体固定原点对齐法
-            primal::math::v3 camPos = camera_.GetPosition();
+            prism::math::v3 camPos = camera_.GetPosition();
             
             // 1. 创建一个固定在世界原点的临时灯光观察矩阵，只用于确定灯光空间的”朝向”
             //    CRITICAL: tempView 必须与 lightView 朝向一致（都朝向场景，即 +lightDir 方向）
             //    否则 X 轴翻转导致纹素对齐方向错误，阴影会反向移动并产生左右分割
-            primal::math::v3 origin = {0.0f, 0.0f, 0.0f};
-            primal::math::v3 lightLookAt = {origin.x + lightDir.x, origin.y + lightDir.y, origin.z + lightDir.z};
-            primal::math::m4x4 tempView = CreateLookAtMatrix(origin, lightLookAt, lightUp);
+            prism::math::v3 origin = {0.0f, 0.0f, 0.0f};
+            prism::math::v3 lightLookAt = {origin.x + lightDir.x, origin.y + lightDir.y, origin.z + lightDir.z};
+            prism::math::m4x4 tempView = CreateLookAtMatrix(origin, lightLookAt, lightUp);
 
             // 2. 将相机的世界坐标转换到这个绝对静止的灯光空间中
-            primal::math::v4 camPosLS4 = tempView * primal::math::v4{camPos.x, camPos.y, camPos.z, 1.0f};
-            primal::math::v3 camPosLS = {camPosLS4.x, camPosLS4.y, camPosLS4.z};
+            prism::math::v4 camPosLS4 = tempView * prism::math::v4{camPos.x, camPos.y, camPos.z, 1.0f};
+            prism::math::v3 camPosLS = {camPosLS4.x, camPosLS4.y, camPosLS4.z};
 
             // 3. 在灯光空间中计算纹素大小（Texel Size）
             float shadowMapSize = 2048.0f;
@@ -3092,18 +3092,18 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
             // Z 轴（深度）不能对齐，必须保留连续平滑移动，否则深度精度会跳变
 
             // 5. 将对齐后的灯光空间坐标转换回世界空间
-            primal::math::m4x4 tempViewInv = primal::graphics::rhi::math::Inverse(tempView);
-            primal::math::v4 snappedCamPosWorld4 = tempViewInv * primal::math::v4{camPosLS.x, camPosLS.y, camPosLS.z, 1.0f};
-            primal::math::v3 snappedCamPosWorld = {snappedCamPosWorld4.x, snappedCamPosWorld4.y, snappedCamPosWorld4.z};
+            prism::math::m4x4 tempViewInv = prism::graphics::rhi::math::Inverse(tempView);
+            prism::math::v4 snappedCamPosWorld4 = tempViewInv * prism::math::v4{camPosLS.x, camPosLS.y, camPosLS.z, 1.0f};
+            prism::math::v3 snappedCamPosWorld = {snappedCamPosWorld4.x, snappedCamPosWorld4.y, snappedCamPosWorld4.z};
 
             // 6. 用对齐后的世界坐标来构建最终的阴影相机
-            primal::math::v3 lightEye = {
+            prism::math::v3 lightEye = {
                 snappedCamPosWorld.x - lightDir.x * cascadeDistance, 
                 snappedCamPosWorld.y - lightDir.y * cascadeDistance, 
                 snappedCamPosWorld.z - lightDir.z * cascadeDistance
             };
             
-            primal::math::m4x4 lightView = CreateLookAtMatrix(lightEye, snappedCamPosWorld, lightUp);
+            prism::math::m4x4 lightView = CreateLookAtMatrix(lightEye, snappedCamPosWorld, lightUp);
 
             // Compute tight near/far from actual scene geometry for maximum shadow depth precision.
             // Old: near=0.1, far=400 → scene at ~200 units occupies only ~2% of [0,1] depth range.
@@ -3129,10 +3129,10 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
             float nearPlane = std::max(minDist - margin, 0.5f);
             float farPlane = maxDist + margin;
 
-            primal::math::m4x4 lightProj = CreateOrthographicMatrix(
+            prism::math::m4x4 lightProj = CreateOrthographicMatrix(
                 -orthoExtent, orthoExtent, -orthoExtent, orthoExtent, nearPlane, farPlane);
                 
-            primal::math::m4x4 lightVP = lightProj * lightView;
+            prism::math::m4x4 lightVP = lightProj * lightView;
 
             // Skip shadow re-rendering when VP matrix is unchanged (static scene + static light).
             // The texel-snapping above means VP is identical frame-to-frame when camera
@@ -3152,7 +3152,7 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
                 continue;
             }
 
-            primal::graphics::nanite::GPUDrivenDrawPipeline::DirectionalLightData lightData{};
+            prism::graphics::nanite::GPUDrivenDrawPipeline::DirectionalLightData lightData{};
             lightData.direction = { lightDir.x, lightDir.y, lightDir.z, 0.0f };
             lightData.color = { 20.0f, 20.0f, 20.0f, 1.0f };
             lightData.viewPos = { camera_.GetPosition().x, camera_.GetPosition().y, camera_.GetPosition().z, 1.0f };
@@ -3541,15 +3541,15 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
 
                 // Upload ShadowFilterParams
                 {
-                    primal::math::m4x4 vp = cameraBuffers_[currentBufferIndex].proj_matrix * cameraBuffers_[currentBufferIndex].view_matrix;
-                    primal::math::m4x4 invVP = rhi::math::Inverse(vp);
+                    prism::math::m4x4 vp = cameraBuffers_[currentBufferIndex].proj_matrix * cameraBuffers_[currentBufferIndex].view_matrix;
+                    prism::math::m4x4 invVP = rhi::math::Inverse(vp);
 
                     struct ShadowFilterParams {
-                        primal::math::m4x4 inv_view_proj;
-                        primal::math::m4x4 shadow_vp[2];
-                        primal::math::v4   light_dir;
-                        primal::math::v2   texel_size;
-                        primal::math::v2   depth_texel_size;
+                        prism::math::m4x4 inv_view_proj;
+                        prism::math::m4x4 shadow_vp[2];
+                        prism::math::v4   light_dir;
+                        prism::math::v2   texel_size;
+                        prism::math::v2   depth_texel_size;
                         u32 shadow_quality;
                         u32 render_width;
                         u32 render_height;
@@ -3562,11 +3562,11 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
                         p->shadow_vp[0] = cachedShadowMatrix0_[cbIdx];
                         p->shadow_vp[1] = cachedShadowMatrix1_[cbIdx];
 
-                        primal::math::v3 L = Normalize(
-                            primal::math::v3{sharedLightPos.x, sharedLightPos.y, sharedLightPos.z});
-                        p->light_dir = primal::math::v4{L.x, L.y, L.z, 0.0f};
-                        p->texel_size = primal::math::v2{1.0f / 2048.0f, 1.0f / 2048.0f};
-                        p->depth_texel_size = primal::math::v2{1.0f / (float)renderWidth_, 1.0f / (float)renderHeight_};
+                        prism::math::v3 L = Normalize(
+                            prism::math::v3{sharedLightPos.x, sharedLightPos.y, sharedLightPos.z});
+                        p->light_dir = prism::math::v4{L.x, L.y, L.z, 0.0f};
+                        p->texel_size = prism::math::v2{1.0f / 2048.0f, 1.0f / 2048.0f};
+                        p->depth_texel_size = prism::math::v2{1.0f / (float)renderWidth_, 1.0f / (float)renderHeight_};
                         // Heavy modes (SSGI + fusion) must use hard shadow to stay within bandwidth.
                         // Lighter modes can use PCSS for softer shadows.
                         bool heavyMode = (ssgiVisMode_ == 1 || ssgiVisMode_ == 6);
@@ -3704,7 +3704,7 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
                     .texture = data.output,
                     .loadOp = rhi::LoadAction::DontCare,
                     .storeOp = rhi::StoreAction::Store,
-                    .clearColor = { primal::math::v4{0,0,0,1} }
+                    .clearColor = { prism::math::v4{0,0,0,1} }
                 });
                 builder.DeclareRenderPass(rpDesc);
             },
@@ -3714,12 +3714,12 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
 
                 // Upload ViewData (viewProjection + invViewProjection)
                 {
-                    primal::math::m4x4 vp = cameraBuffers_[currentBufferIndex].proj_matrix * cameraBuffers_[currentBufferIndex].view_matrix;
-                    primal::math::m4x4 invVP = rhi::math::Inverse(vp);
+                    prism::math::m4x4 vp = cameraBuffers_[currentBufferIndex].proj_matrix * cameraBuffers_[currentBufferIndex].view_matrix;
+                    prism::math::m4x4 invVP = rhi::math::Inverse(vp);
 
                     struct ViewData {
-                        primal::math::m4x4 viewProjection;
-                        primal::math::m4x4 invViewProjection;
+                        prism::math::m4x4 viewProjection;
+                        prism::math::m4x4 invViewProjection;
                     };
                     auto* vd = static_cast<ViewData*>(device_->MapBuffer(deferred_view_cb_[cbIdx]));
                     if (vd) {
@@ -3732,19 +3732,19 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
                 // Upload SceneData (must match shader SceneData struct layout exactly)
                 {
                     struct DeferredSceneData {
-                        primal::math::m4x4 model;           // offset 0
-                        primal::math::v4 lightPos;          // offset 64
-                        primal::math::v4 lightColor;        // offset 80
-                        primal::math::v4 reflectionPlane;   // offset 96 (cascadeSplits)
-                        primal::math::v4 reflectionPlane2;  // offset 112
-                        primal::math::v4 reflectionPlane3;  // offset 128
-                        primal::math::m4x4 previousModel;   // offset 144
-                        primal::math::v4 viewPos;           // offset 208 — MUST match Metal SceneData layout
-                        primal::math::m4x4 shadowMatrix0;   // offset 224
-                        primal::math::m4x4 shadowMatrix1;   // offset 288
-                        primal::math::v2 jitter;            // offset 352
-                        primal::math::v2 previousJitter;    // offset 360
-                        primal::math::v2 padding;           // offset 368
+                        prism::math::m4x4 model;           // offset 0
+                        prism::math::v4 lightPos;          // offset 64
+                        prism::math::v4 lightColor;        // offset 80
+                        prism::math::v4 reflectionPlane;   // offset 96 (cascadeSplits)
+                        prism::math::v4 reflectionPlane2;  // offset 112
+                        prism::math::v4 reflectionPlane3;  // offset 128
+                        prism::math::m4x4 previousModel;   // offset 144
+                        prism::math::v4 viewPos;           // offset 208 — MUST match Metal SceneData layout
+                        prism::math::m4x4 shadowMatrix0;   // offset 224
+                        prism::math::m4x4 shadowMatrix1;   // offset 288
+                        prism::math::v2 jitter;            // offset 352
+                        prism::math::v2 previousJitter;    // offset 360
+                        prism::math::v2 padding;           // offset 368
                     };
 
                     auto* sd = static_cast<DeferredSceneData*>(device_->MapBuffer(deferred_light_cb_[cbIdx]));
@@ -3753,9 +3753,9 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
                         // Use shared light setup (defined at top of BuildRenderGraph)
                         sd->lightPos = sharedLightPos;
 
-                        sd->lightColor = primal::math::v4{20.0f, 20.0f, 20.0f, 1.0f};
-                        sd->reflectionPlane = primal::math::v4{600.0f, 2000.0f, 0.0f, 0.0f};
-                        sd->viewPos = primal::math::v4{camera_.GetPosition().x, camera_.GetPosition().y, camera_.GetPosition().z, 1.0f};
+                        sd->lightColor = prism::math::v4{20.0f, 20.0f, 20.0f, 1.0f};
+                        sd->reflectionPlane = prism::math::v4{600.0f, 2000.0f, 0.0f, 0.0f};
+                        sd->viewPos = prism::math::v4{camera_.GetPosition().x, camera_.GetPosition().y, camera_.GetPosition().z, 1.0f};
 
                         // Use same-frame shadow matrices (no delay needed).
                         // All passes share a single Metal command buffer — ordering is guaranteed.
@@ -3991,7 +3991,7 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
     }
 
     // === LUMEN DDGI PASS (probe-based GI) ===
-    primal::graphics::lumen::LumenDDGIOutput ddgiOutput{};
+    prism::graphics::lumen::LumenDDGIOutput ddgiOutput{};
     // Only run DDGI in modes that actually use DDGI output:
     //   Mode 3: DDGI composite, Mode 6: DDGI + fusion
     //   Mode 7/8/9: SC→DDGI integration needs DDGI irradiance buffers
@@ -4037,7 +4037,7 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
         auto ddgiPrevDepthHandle = graph.ImportResource("DDGIPrevDepth", prevDepthTex);
 
         // Build camera data for DDGI
-        primal::graphics::lumen::DDGICameraData ddgiCameraData;
+        prism::graphics::lumen::DDGICameraData ddgiCameraData;
         ddgiCameraData.camera_position = camera_.GetPosition();
         ddgiCameraData.view_matrix = cameraBuffers_[currentBufferIndex].view_matrix;
         ddgiCameraData.proj_matrix = cameraBuffers_[currentBufferIndex].proj_matrix;
@@ -4054,7 +4054,7 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
         // Passing sharedLightPos here inverted DDGI's direct injection and made
         // its bright side mirror the deferred result across the scene.
         ddgiCameraData.light_direction = sharedLightDir;
-        ddgiCameraData.light_color = primal::math::v3{20.0f, 20.0f, 20.0f};
+        ddgiCameraData.light_color = prism::math::v3{20.0f, 20.0f, 20.0f};
 
         ddgiOutput = ddgiPass_->AddPass(graph, ddgiRadianceHandle,
             ddgiCameraData, currentBufferIndex, scLightingH);
@@ -4089,7 +4089,7 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
             : graph.ImportResource("SPBlackFallback", ssgi_black_texture_);
 
         // Build camera data
-        primal::graphics::lumen::ScreenProbeCameraData spCameraData;
+        prism::graphics::lumen::ScreenProbeCameraData spCameraData;
         spCameraData.view_matrix = cameraBuffers_[currentBufferIndex].view_matrix;
         spCameraData.proj_matrix = cameraBuffers_[currentBufferIndex].proj_matrix;
         spCameraData.camera_position = camera_.GetPosition();
@@ -4234,7 +4234,7 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
                 if (!cbBase) return;
 
                 struct DrawableCard { u32 cardIdx; u32 cbOffset; };
-                primal::utl::vector<DrawableCard> drawables;
+                prism::utl::vector<DrawableCard> drawables;
                 drawables.reserve(cardCount);
 
                 for (u32 ci = 0; ci < cardCount && ci < cards.size(); ++ci) {
@@ -4619,7 +4619,7 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
                             fp[16] = 20.0f;                  // max_ray_distance (float)
 
                             // SDF cascade data (17 floats offset = offset 17)
-                            auto& globalSDF = primal::graphics::nanite::GlobalSDF::Get();
+                            auto& globalSDF = prism::graphics::nanite::GlobalSDF::Get();
                             u32 cascadeCount = globalSDF.GetConfig().cascade_count;
                             for (u32 c = 0; c < cascadeCount && c < 3; ++c) {
                                 auto& cascade = globalSDF.GetCascade(c);
@@ -4652,7 +4652,7 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
                     rhi::ResourceHandle depthSrc = sc_dilate_done_ ? sc_depth_temp_tex_ : surfaceCachePass_->GetDepthAtlas();
 
                     // Get SDF textures
-                    auto& globalSDF = primal::graphics::nanite::GlobalSDF::Get();
+                    auto& globalSDF = prism::graphics::nanite::GlobalSDF::Get();
                     u32 cascadeCount = globalSDF.GetConfig().cascade_count;
 
                     DescriptorData params[9] = {
@@ -4832,7 +4832,7 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
                 {
                     // Upload DDGI volume data for this frame
                     const auto& ddgiVol = ddgiPass_->GetVolumeData();
-                    auto* mapped = static_cast<primal::graphics::lumen::DDGIVolumeData*>(
+                    auto* mapped = static_cast<prism::graphics::lumen::DDGIVolumeData*>(
                         device_->MapBuffer(sc_ddgi_vol_cb_[frameIdx]));
                     if (mapped) {
                         *mapped = ddgiVol;
@@ -4967,31 +4967,31 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
 
                     // === Phase 1: Upload constant buffers ===
                     {
-                        primal::math::m4x4 vp = cameraBuffers_[currentBufferIndex].proj_matrix * cameraBuffers_[currentBufferIndex].view_matrix;
-                        primal::math::m4x4 invVP = rhi::math::Inverse(vp);
+                        prism::math::m4x4 vp = cameraBuffers_[currentBufferIndex].proj_matrix * cameraBuffers_[currentBufferIndex].view_matrix;
+                        prism::math::m4x4 invVP = rhi::math::Inverse(vp);
                         const auto& ddgiParams = ddgiPass_->GetParams();
                         const auto& volData = ddgiPass_->GetVolumeData();
 
                         struct GIGatherCB {
-                            primal::math::m4x4 inv_view_projection;
-                            primal::math::v4   probe_origin_spacing;
-                            primal::math::v4   probe_counts;
-                            primal::math::v4   camera_pos;  // T4.3: world camera for reflection vectors
+                            prism::math::m4x4 inv_view_projection;
+                            prism::math::v4   probe_origin_spacing;
+                            prism::math::v4   probe_counts;
+                            prism::math::v4   camera_pos;  // T4.3: world camera for reflection vectors
                         };
 
                         auto* cb = static_cast<GIGatherCB*>(device_->MapBuffer(ddgi_probe_cb_[cbIdx]));
                         if (cb) {
                             cb->inv_view_projection = invVP;
-                            cb->probe_origin_spacing = primal::math::v4{
+                            cb->probe_origin_spacing = prism::math::v4{
                                 volData.ProbeOrigin.x, volData.ProbeOrigin.y,
                                 volData.ProbeOrigin.z, ddgiParams.probe_spacing};
-                            cb->probe_counts = primal::math::v4{
+                            cb->probe_counts = prism::math::v4{
                                 static_cast<f32>(ddgiParams.probe_count_x),
                                 static_cast<f32>(ddgiParams.probe_count_y),
                                 static_cast<f32>(ddgiParams.probe_count_z), 0.0f};
-                            primal::math::m4x4 invView = rhi::math::Inverse(
+                            prism::math::m4x4 invView = rhi::math::Inverse(
                                 cameraBuffers_[currentBufferIndex].view_matrix);
-                            cb->camera_pos = primal::math::v4{
+                            cb->camera_pos = prism::math::v4{
                                 invView.columns[3][0], invView.columns[3][1],
                                 invView.columns[3][2], 1.0f};
                             device_->UnmapBuffer(ddgi_probe_cb_[cbIdx]);
@@ -5000,27 +5000,27 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
                         // Upload StaticProbeData constant buffer
                         if (static_probe_cb_ != rhi::handles::INVALID_RESOURCE && static_probe_volume_) {
                             struct GPUStaticProbeData {
-                                primal::math::v4 ProbeOrigin;
+                                prism::math::v4 ProbeOrigin;
                                 float  ProbeSpacing;
                                 u32    GridDimX;
                                 u32    GridDimY;
                                 u32    GridDimZ;
                                 float  _pad[2];
-                                primal::math::v4 SkySH[9];
+                                prism::math::v4 SkySH[9];
                             };
                             auto* spData = static_cast<GPUStaticProbeData*>(device_->MapBuffer(static_probe_cb_));
                             if (spData) {
                                 const auto& spParams = static_probe_volume_->GetParams();
-                                spData->ProbeOrigin = primal::math::v4{spParams.origin.x, spParams.origin.y, spParams.origin.z, 0.0f};
+                                spData->ProbeOrigin = prism::math::v4{spParams.origin.x, spParams.origin.y, spParams.origin.z, 0.0f};
                                 spData->ProbeSpacing = spParams.spacing;
                                 spData->GridDimX = spParams.grid_dim_x;
                                 spData->GridDimY = spParams.grid_dim_y;
                                 spData->GridDimZ = spParams.grid_dim_z;
                                 spData->_pad[0] = 0.0f;
                                 spData->_pad[1] = 0.0f;
-                                const primal::math::v3* skySH = static_probe_volume_->GetSkySH();
+                                const prism::math::v3* skySH = static_probe_volume_->GetSkySH();
                                 for (int i = 0; i < 9; ++i)
-                                    spData->SkySH[i] = primal::math::v4{skySH[i].x, skySH[i].y, skySH[i].z, 0.0f};
+                                    spData->SkySH[i] = prism::math::v4{skySH[i].x, skySH[i].y, skySH[i].z, 0.0f};
                                 device_->UnmapBuffer(static_probe_cb_);
                             }
                         }
@@ -5234,7 +5234,7 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
                     .texture = data.fusion_output,
                     .loadOp = rhi::LoadAction::DontCare,
                     .storeOp = rhi::StoreAction::Store,
-                    .clearColor = { primal::math::v4{0, 0, 0, 0} }
+                    .clearColor = { prism::math::v4{0, 0, 0, 0} }
                 });
                 builder.DeclareRenderPass(rpDesc);
             },
@@ -5295,7 +5295,7 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
                     .texture = data.fusion_output,
                     .loadOp = rhi::LoadAction::DontCare,
                     .storeOp = rhi::StoreAction::Store,
-                    .clearColor = { primal::math::v4{0, 0, 0, 1} }
+                    .clearColor = { prism::math::v4{0, 0, 0, 1} }
                 });
                 builder.DeclareRenderPass(rpDesc);
             },
@@ -5378,7 +5378,7 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
                 rp.colors.push_back({ .texture = data.output,
                                       .loadOp = rhi::LoadAction::DontCare,
                                       .storeOp = rhi::StoreAction::Store,
-                                      .clearColor = { primal::math::v4{0,0,0,1} } });
+                                      .clearColor = { prism::math::v4{0,0,0,1} } });
                 builder.DeclareRenderPass(rp);
             },
             [this, src, physSrc, srcIsDepth, view = pass_debug_view_](const PDVData&, graphics::rendergraph::RenderGraphContext& ctx) {
@@ -5487,7 +5487,7 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
                 .texture = data.output,
                 .loadOp = rhi::LoadAction::DontCare,
                 .storeOp = rhi::StoreAction::Store,
-                .clearColor = { primal::math::v4{0,0,0,1} }
+                .clearColor = { prism::math::v4{0,0,0,1} }
             });
             builder.DeclareRenderPass(rpDesc);
         },
@@ -5543,29 +5543,29 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
                             u32 cbIdx = currentBufferIndex % 3;
                             {
                                 // Compute inverse view-projection matrix
-                                primal::math::m4x4 vp = cameraBuffers_[currentBufferIndex].proj_matrix * cameraBuffers_[currentBufferIndex].view_matrix;
-                                primal::math::m4x4 invVP = rhi::math::Inverse(vp);
+                                prism::math::m4x4 vp = cameraBuffers_[currentBufferIndex].proj_matrix * cameraBuffers_[currentBufferIndex].view_matrix;
+                                prism::math::m4x4 invVP = rhi::math::Inverse(vp);
 
                                 // Get DDGI probe parameters
                                 const auto& ddgiParams = ddgiPass_->GetParams();
                                 const auto& volData = ddgiPass_->GetVolumeData();
 
                                 struct DDGIBlitCB {
-                                    primal::math::m4x4 inv_view_projection;
-                                    primal::math::v4   probe_origin_spacing;
-                                    primal::math::v4   probe_counts_sh;
+                                    prism::math::m4x4 inv_view_projection;
+                                    prism::math::v4   probe_origin_spacing;
+                                    prism::math::v4   probe_counts_sh;
                                 };
 
                                 auto* cb = static_cast<DDGIBlitCB*>(device_->MapBuffer(ddgi_probe_cb_[cbIdx]));
                                 if (cb) {
                                     cb->inv_view_projection = invVP;
-                                    cb->probe_origin_spacing = primal::math::v4{
+                                    cb->probe_origin_spacing = prism::math::v4{
                                         volData.ProbeOrigin.x,
                                         volData.ProbeOrigin.y,
                                         volData.ProbeOrigin.z,
                                         ddgiParams.probe_spacing
                                     };
-                                    cb->probe_counts_sh = primal::math::v4{
+                                    cb->probe_counts_sh = prism::math::v4{
                                         static_cast<f32>(ddgiParams.probe_count_x),
                                         static_cast<f32>(ddgiParams.probe_count_y),
                                         static_cast<f32>(ddgiParams.probe_count_z),
@@ -5915,8 +5915,8 @@ void TestNaniteStreamingPipeline::TestPerformance() {
 }
 
 void TestNaniteStreamingPipeline::TestStaticProbeSerialization() {
-    using namespace primal::graphics::lumen;
-    using namespace primal::math;
+    using namespace prism::graphics::lumen;
+    using namespace prism::math;
 
     std::cout << "\n=== Test: Static Probe Serialization (Real Baker) ===\n";
 
@@ -6134,8 +6134,8 @@ void TestNaniteStreamingPipeline::TestStaticProbeSerialization() {
 }
 
 void TestNaniteStreamingPipeline::TestDDGIInitFromStatic() {
-    using namespace primal::graphics::lumen;
-    using namespace primal::math;
+    using namespace prism::graphics::lumen;
+    using namespace prism::math;
 
     std::cout << "\n=== Test: DDGI Init From Static ===\n";
 
@@ -6146,7 +6146,7 @@ void TestNaniteStreamingPipeline::TestDDGIInitFromStatic() {
 
     // Read back irradiance buffer frame 0
     auto irrHandle = ddgiPass_->GetIrradianceBuffer(0);
-    if (irrHandle == primal::graphics::rhi::handles::INVALID_RESOURCE) {
+    if (irrHandle == prism::graphics::rhi::handles::INVALID_RESOURCE) {
         std::cerr << "[FAIL] Invalid irradiance buffer handle\n";
         return;
     }
@@ -6280,8 +6280,8 @@ void TestNaniteStreamingPipeline::Shutdown() {
 
     // IMPORTANT: Shutdown content systems BEFORE device destruction
     // GPU meshes need to be destroyed while the device is still valid
-    primal::content::shutdown();
-    primal::content::AsyncResourceLoader::Shutdown();
+    prism::content::shutdown();
+    prism::content::AsyncResourceLoader::Shutdown();
 
     if (device_) {
         device_->GetGarbageCollector().Flush();
@@ -6291,7 +6291,7 @@ void TestNaniteStreamingPipeline::Shutdown() {
         platform::remove_window(window_.get_id());
     }
 
-    primal::jobsystem::JobSystem::Shutdown();
+    prism::jobsystem::JobSystem::Shutdown();
 
     //std::cout << "TestNaniteStreamingPipeline::Shutdown End" << std::endl;
 }

@@ -203,7 +203,7 @@ bool PlayerContentUIOpen(void* host, const char* catalogPath) {
         menu.previousMenu = NSApp.mainMenu;
         NSMenu* bar = NSApp.mainMenu ?: [[NSMenu alloc] initWithTitle:@""];
         if (!bar.numberOfItems) {
-            NSMenuItem* app = [bar addItemWithTitle:@"Primal Player" action:nil keyEquivalent:@""];
+            NSMenuItem* app = [bar addItemWithTitle:@"Prism Player" action:nil keyEquivalent:@""];
             app.submenu = [[NSMenu alloc] initWithTitle:app.title];
             NSMenuItem* close = [app.submenu addItemWithTitle:NSLocalizedString(@"Close", nil) action:@selector(performClose:) keyEquivalent:@"w"];
             close.target = view.window;

@@ -4,7 +4,7 @@
 #include <memory>
 #include <thread>
 
-namespace primal::script {
+namespace prism::script {
 
 	struct init_info
 	{

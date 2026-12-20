@@ -11,7 +11,7 @@
 #include <iostream>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 bool rhi_readback_ring::initialize(RHIDeviceBase* device, u64 bufferSize, u32 ringSize) {
     if (!device || bufferSize == 0) return false;
@@ -87,4 +87,4 @@ void rhi_readback_ring::unmap(RHIDeviceBase* device, u32 slot) {
     device->UnmapBuffer(buffers_[slot]);
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

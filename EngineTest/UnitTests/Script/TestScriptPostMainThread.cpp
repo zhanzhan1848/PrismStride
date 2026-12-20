@@ -8,7 +8,7 @@
 using Engine::Test::TestCase;
 using Engine::Test::TestResult;
 using Engine::Test::TestSuite;
-using namespace primal::script;
+using namespace prism::script;
 
 // === Phase 1 Task 8: post_to_main_thread MPSC Primitive ===
 //

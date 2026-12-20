@@ -44,7 +44,7 @@
 #include <algorithm>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 using namespace rhi;
 using namespace rendergraph;
@@ -4930,4 +4930,4 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
     return output;
 }
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

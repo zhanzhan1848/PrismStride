@@ -7,7 +7,7 @@
 
 #include "Navigation/NavGrid.h"
 
-namespace primal::navigation {
+namespace prism::navigation {
 
 // ---- 烘焙资产（编辑器保存/加载的最小外壳）----
 struct navigation_asset {
@@ -49,4 +49,4 @@ move_event task_update(const navigation_asset& a, move_task& t, const math::v3& 
 void task_cancel(move_task& t);
 u64 next_task_id();
 
-} // namespace primal::navigation
+} // namespace prism::navigation

@@ -17,7 +17,7 @@
 
 #include <cstdint>
 
-namespace primal::graphics::baking {
+namespace prism::graphics::baking {
 
 // ---- ABI 镜像（EngineDLL 直接按字节传入；改动=破坏 ABI，禁止）----
 struct LightmapBakeSettings {
@@ -113,4 +113,4 @@ LightmapBakeResult BakeLightmaps(const BakeScene& scene,
                                  LightmapProgressCallback cb = nullptr,
                                  void* cb_user = nullptr);
 
-} // namespace primal::graphics::baking
+} // namespace prism::graphics::baking

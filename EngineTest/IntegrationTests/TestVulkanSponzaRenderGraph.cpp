@@ -85,10 +85,10 @@
 #include <stdexcept>
 #include <unordered_map>
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-using namespace primal::math;
-namespace rhimath = primal::graphics::rhi::math;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+using namespace prism::math;
+namespace rhimath = prism::graphics::rhi::math;
 
 #ifdef PRIMAL_RC_INTEGRATION_TEST
 #include "RC/SponzaRC.h"
@@ -277,12 +277,12 @@ std::string ResolveTexturePath(const std::string& base, const std::string& filen
 // Positions are in metres, directions point away from the lamp, cone values
 // are cosines of half-angles. A header with zero records is an explicit dark room.
 static bool LoadFixtureLights(const char* path, RenderScene& scene,
-                              const primal::utl::vector<SceneDataMeshInfo>& meshes,
+                              const prism::utl::vector<SceneDataMeshInfo>& meshes,
                               std::optional<u32> singleSource = std::nullopt) {
     std::ifstream input(path);
     std::string line;
     if (!std::getline(input, line) || line != "world-lights-v1") return false;
-    primal::utl::vector<RenderLight> lights;
+    prism::utl::vector<RenderLight> lights;
     while (std::getline(input, line)) {
         std::istringstream row(line);
         RenderLight light;
@@ -292,7 +292,7 @@ static bool LoadFixtureLights(const char* path, RenderScene& scene,
         if (!(row >> light.entityId >> type >> px >> py >> pz >> dx >> dy >> dz
                   >> r >> g >> b >> light.intensity >> light.range
                   >> light.innerCone >> light.outerCone >> shadows) ||
-            type > 3 || shadows > 1 || light.entityId == primal::id::invalid_id) return false;
+            type > 3 || shadows > 1 || light.entityId == prism::id::invalid_id) return false;
         if (type == 3) {
             float rx, ry, rz;
             unsigned twoSided, nits;
@@ -367,7 +367,7 @@ m4x4 make_identity_m4x4() {
 } // anonymous namespace
 
 Engine_Test::Engine_Test()
-    : primal::test::RenderTestRunner(std::make_unique<TestVulkanSponzaRenderGraph>())
+    : prism::test::RenderTestRunner(std::make_unique<TestVulkanSponzaRenderGraph>())
 {}
 
 // ===== r7（2026-11-12）帧进度 watchdog =====
@@ -482,8 +482,8 @@ bool TestVulkanSponzaRenderGraph::Initialize() {
     // 喂狗，慢初始化不误报（PRIMAL_SPONZA_WATCHDOG_SECS 可调/禁用）。
     SponzaWatchdogStart();
 
-    if (!primal::jobsystem::JobSystem::Initialize(
-            primal::jobsystem::JobSchedulerConfig::Default())) {
+    if (!prism::jobsystem::JobSystem::Initialize(
+            prism::jobsystem::JobSchedulerConfig::Default())) {
         std::cerr << "[Part30.4] JobSystem init failed" << std::endl;
         return false;
     }
@@ -522,24 +522,24 @@ bool TestVulkanSponzaRenderGraph::Initialize() {
     // ForwardSceneRenderer::RenderParticlePass (Pass 4c) drains the frame pool.
     // Failure is non-fatal — test still renders Sponza without particles.
 #ifndef DISABLE_PARTICLE_SYSTEM
-    if (!std::getenv("PRIMAL_TEST_LIGHT_FILE") && primal::particles::initialize()) {
-        primal::particles::emitter_config cfg;
+    if (!std::getenv("PRIMAL_TEST_LIGHT_FILE") && prism::particles::initialize()) {
+        prism::particles::emitter_config cfg;
         cfg.max_particles   = 5000;
         cfg.spawn_rate      = 50.0f;            // particles/sec
         cfg.lifetime_min    = 1.5f;
         cfg.lifetime_max    = 3.0f;
-        cfg.velocity_min    = primal::math::v3{-0.5f, 0.5f, -0.5f};
-        cfg.velocity_max    = primal::math::v3{ 0.5f, 2.0f,  0.5f};
-        cfg.color_start     = primal::math::v4{1.0f, 0.8f, 0.3f, 1.0f};  // warm yellow
-        cfg.color_end       = primal::math::v4{0.9f, 0.2f, 0.1f, 0.0f};  // fade to red
-        cfg.scale_min       = primal::math::v2{0.3f, 0.3f};
-        cfg.scale_max       = primal::math::v2{0.8f, 0.8f};
-        cfg.gravity         = primal::math::v3{0.0f, -3.0f, 0.0f};       // gentle fall
+        cfg.velocity_min    = prism::math::v3{-0.5f, 0.5f, -0.5f};
+        cfg.velocity_max    = prism::math::v3{ 0.5f, 2.0f,  0.5f};
+        cfg.color_start     = prism::math::v4{1.0f, 0.8f, 0.3f, 1.0f};  // warm yellow
+        cfg.color_end       = prism::math::v4{0.9f, 0.2f, 0.1f, 0.0f};  // fade to red
+        cfg.scale_min       = prism::math::v2{0.3f, 0.3f};
+        cfg.scale_max       = prism::math::v2{0.8f, 0.8f};
+        cfg.gravity         = prism::math::v3{0.0f, -3.0f, 0.0f};       // gentle fall
         cfg.drag            = 0.2f;
-        cfg.blending        = primal::particles::blend_mode::additive;
+        cfg.blending        = prism::particles::blend_mode::additive;
         cfg.depth_write     = false;
-        particleEmitter_    = primal::particles::create_emitter(cfg);
-        if (particleEmitter_ != primal::particles::invalid_id) {
+        particleEmitter_    = prism::particles::create_emitter(cfg);
+        if (particleEmitter_ != prism::particles::invalid_id) {
             particlesInitialized_ = true;
             std::cout << "[Part38] particle emitter created (spawn_rate=50/s, max=5000)" << std::endl;
         } else {
@@ -607,7 +607,7 @@ bool TestVulkanSponzaRenderGraph::InitializeDevice() {
 }
 
 bool TestVulkanSponzaRenderGraph::InitializeWindowAndRenderSystem() {
-    primal::platform::window_init_info wi{};
+    prism::platform::window_init_info wi{};
 #if defined(_WIN32) || defined(__linux__)
     wi.caption = L"Vulkan Sponza (RenderSystem)";
 #else
@@ -619,7 +619,7 @@ bool TestVulkanSponzaRenderGraph::InitializeWindowAndRenderSystem() {
     const bool native1080 = profile && std::strcmp(profile, "1") == 0;
     wi.width = native1080 ? 1920 : 1280;
     wi.height = native1080 ? 1080 : 720;
-    window_ = primal::platform::create_window(&wi);
+    window_ = prism::platform::create_window(&wi);
 
     if (!window_.is_valid()) {
         std::cerr << "[Part30.4] create_window failed" << std::endl;
@@ -628,7 +628,7 @@ bool TestVulkanSponzaRenderGraph::InitializeWindowAndRenderSystem() {
 
     RenderSystemInitInfo sysInfo;
     sysInfo.device = device_;
-    sysInfo.window = static_cast<primal::platform::window_handle>(window_.handle());
+    sysInfo.window = static_cast<prism::platform::window_handle>(window_.handle());
     sysInfo.width = window_.width();
     sysInfo.height = window_.height();
 
@@ -641,7 +641,7 @@ bool TestVulkanSponzaRenderGraph::InitializeWindowAndRenderSystem() {
     // Index by currentImageIndex_ when picking which to signal/submit/present.
     for (u32 i = 0; i < kMaxSwapchainImages; ++i) {
         renderDoneSemaphores_[i] = device_->CreateSync();
-        if (renderDoneSemaphores_[i] == primal::graphics::rhi::handles::INVALID_SYNC) {
+        if (renderDoneSemaphores_[i] == prism::graphics::rhi::handles::INVALID_SYNC) {
             std::cerr << "[Part30.4] CreateSync (renderDoneSemaphores_[" << i << "]) failed" << std::endl;
             return false;
         }
@@ -951,7 +951,7 @@ bool TestVulkanSponzaRenderGraph::InitializePipeline() {
     // {0,5,0} looking horizontally — a small mirror at the origin sits
     // directly beneath it and out of view; a 40x40 floor mirror is visible
     // from any vantage point).
-    primal::graphics::PlanarReflectionPlane mirrorPlane;
+    prism::graphics::PlanarReflectionPlane mirrorPlane;
     mirrorPlane.position = {0.0f, 0.02f, 0.0f};
     mirrorPlane.normal = {0.0f, 1.0f, 0.0f};
     mirrorPlane.half_extents = {20.0f, 20.0f};
@@ -1048,7 +1048,7 @@ bool TestVulkanSponzaRenderGraph::LoadSponzaScene() {
         std::vector<SCProofTriangle> triangles;
         for (u32 mi=0;mi<sceneMeshes_.size();++mi) {
             rhi::RHIMeshAsset mesh{};
-            if (!primal::content::get_rhi_mesh_asset(sceneMeshes_[mi].meshEntityId,mesh) ||
+            if (!prism::content::get_rhi_mesh_asset(sceneMeshes_[mi].meshEntityId,mesh) ||
                 (mesh.index_size!=2 && mesh.index_size!=4) || mesh.num_indices%3 ||
                 mesh.position_buffer.size()<size_t(mesh.num_vertices)*12 ||
                 mesh.index_buffer.size()<size_t(mesh.num_indices)*mesh.index_size) return false;
@@ -1090,7 +1090,7 @@ bool TestVulkanSponzaRenderGraph::LoadSponzaScene() {
                          "distance,px,py,pz,nx,ny,nz\n");
             for (u32 i = 0; i < sceneMeshes_.size(); ++i) {
                 rhi::RHIMeshAsset mesh{};
-                if (!primal::content::get_rhi_mesh_asset(sceneMeshes_[i].meshEntityId, mesh) ||
+                if (!prism::content::get_rhi_mesh_asset(sceneMeshes_[i].meshEntityId, mesh) ||
                     (mesh.index_size != 2 && mesh.index_size != 4) ||
                     mesh.position_buffer.size() < size_t(mesh.num_vertices) * 12u ||
                     mesh.index_buffer.size() < size_t(mesh.num_indices) * mesh.index_size)
@@ -1354,8 +1354,8 @@ bool TestVulkanSponzaRenderGraph::LoadSponzaScene() {
     };
 
     auto t0 = std::chrono::high_resolution_clock::now();
-    auto decodeHandle = primal::jobsystem::JobSystem::ParallelForWithThread(meshCount, decodeJob);
-    primal::jobsystem::JobSystem::Wait(decodeHandle);
+    auto decodeHandle = prism::jobsystem::JobSystem::ParallelForWithThread(meshCount, decodeJob);
+    prism::jobsystem::JobSystem::Wait(decodeHandle);
     auto t1 = std::chrono::high_resolution_clock::now();
     std::chrono::duration<double, std::milli> decodeMs = t1 - t0;
     std::cout << "[Part30.4] Parallel texture decode: " << meshCount
@@ -1400,7 +1400,7 @@ bool TestVulkanSponzaRenderGraph::LoadSponzaScene() {
                 lowerDiffuse.find("sponza_floor_diffuse") != std::string::npos;
             if (scaleFloor) {
                 const size_t pixelCount = (size_t)decAlbedo[i].width * decAlbedo[i].height;
-                primal::graphics::rhi::card_surface_identity::ScaleTextureRgb(
+                prism::graphics::rhi::card_surface_identity::ScaleTextureRgb(
                     decAlbedo[i].data, pixelCount, floorAlbedoScale);
                 ++scaledFloorMeshes;
             }
@@ -1522,8 +1522,8 @@ bool TestVulkanSponzaRenderGraph::LoadSponzaScene() {
         meshInfo.materialInstance = matInst;
         materialInstances_.push_back(matInst);
 
-        primal::game_entity::entity_info entInfo{};
-        primal::transform::init_info tfInfo{};
+        prism::game_entity::entity_info entInfo{};
+        prism::transform::init_info tfInfo{};
         tfInfo.position[0] = 0.0f;
         tfInfo.position[1] = 0.0f;
         tfInfo.position[2] = 0.0f;
@@ -1532,17 +1532,17 @@ bool TestVulkanSponzaRenderGraph::LoadSponzaScene() {
         tfInfo.rotation[2] = 0.0f;
         tfInfo.rotation[3] = 1.0f;
         entInfo.transform = &tfInfo;
-        primal::game_entity::entity entity = primal::game_entity::create(entInfo);
+        prism::game_entity::entity entity = prism::game_entity::create(entInfo);
         if (!entity.is_valid()) {
             std::cerr << "[Part30.4] game_entity::create failed for mesh " << i << std::endl;
             return false;
         }
         entities_.push_back(entity);
 
-        primal::cluster::init_info clusterInit{};
+        prism::cluster::init_info clusterInit{};
         clusterInit.geometry_content_id = meshInfo.meshEntityId;
-        primal::cluster::component clusterComp =
-            primal::cluster::create(clusterInit, entity);
+        prism::cluster::component clusterComp =
+            prism::cluster::create(clusterInit, entity);
         clusterComps_.push_back(clusterComp);
 
         RenderProxy proxy;
@@ -1596,12 +1596,12 @@ bool TestVulkanSponzaRenderGraph::LoadSponzaScene() {
     std::cout << "[Part30.4] Scene proxies: " << scene_.GetProxies().size() << std::endl;
 
     // GPUMaterialRegistry wiring (mirror NonEditor Step 4).
-    materialRegistry_ = new primal::graphics::nanite::GPUMaterialRegistry();
+    materialRegistry_ = new prism::graphics::nanite::GPUMaterialRegistry();
     u32 registeredCount = 0;
     for (auto& meshInfo : sceneMeshes_) {
         if (meshInfo.materialInstance) {
             auto matID = materialRegistry_->RegisterMaterial(meshInfo.materialInstance.get());
-            if (matID != primal::graphics::nanite::GPUMaterialRegistry::INVALID_MATERIAL_ID) {
+            if (matID != prism::graphics::nanite::GPUMaterialRegistry::INVALID_MATERIAL_ID) {
                 meshInfo.gpuMaterialId = matID;
                 registeredCount++;
             }
@@ -1612,7 +1612,7 @@ bool TestVulkanSponzaRenderGraph::LoadSponzaScene() {
     // Patch proxy.materialId: entity_id → gpuMaterialId.
     for (auto& meshInfo : sceneMeshes_) {
         if (meshInfo.materialInstance &&
-            meshInfo.gpuMaterialId != primal::id::invalid_id) {
+            meshInfo.gpuMaterialId != prism::id::invalid_id) {
             for (const auto& proxy : scene_.GetProxies()) {
                 if (proxy.entityId == meshInfo.meshEntityId) {
                     RenderProxy patched = proxy;
@@ -1632,7 +1632,7 @@ bool TestVulkanSponzaRenderGraph::LoadSponzaScene() {
     }
     std::cout << "[Part30.4] Materials uploaded to GPU" << std::endl;
 
-    auto& gpuDraw = primal::graphics::nanite::GPUDrivenDrawPipeline::Get();
+    auto& gpuDraw = prism::graphics::nanite::GPUDrivenDrawPipeline::Get();
     // 2026-09-06 诊断：PRIMAL_GBUFFER_DEBUG=4 世界法线可视化 / 5 物体法线
     if (const char* dm = std::getenv("PRIMAL_GBUFFER_DEBUG")) {
         gpuDraw.SetDebugMode((u32)atoi(dm));
@@ -1709,7 +1709,7 @@ bool TestVulkanSponzaRenderGraph::LoadSponzaScene() {
             if (proxy->technique!=ShaderTechnique::Opaque || proxy->base_color[3]!=1.f || proxy->graphVariant!=0)
                 flags|=0x80000000u;
             rhi::RHIMeshAsset mesh{};
-            if (!primal::content::get_rhi_mesh_asset(info.meshEntityId,mesh) ||
+            if (!prism::content::get_rhi_mesh_asset(info.meshEntityId,mesh) ||
                 (mesh.index_size!=2 && mesh.index_size!=4) || mesh.num_indices%3 ||
                 mesh.position_buffer.size()<size_t(mesh.num_vertices)*12 ||
                 mesh.index_buffer.size()<size_t(mesh.num_indices)*mesh.index_size) return false;
@@ -2002,7 +2002,7 @@ bool TestVulkanSponzaRenderGraph::LoadSponzaScene() {
         // max_dim), then trace from v6 with a forced re-merge.
         if (std::getenv("SDF_REBAKE_V6")) {
             const std::string v6 = baseDir + "Sponza_pipeline_signed_v6.model";
-            u32 n = primal::graphics::nanite::OfflineSDFMerger::RebakePerMeshSDF(
+            u32 n = prism::graphics::nanite::OfflineSDFMerger::RebakePerMeshSDF(
                 pipeModelPath.c_str(), v6.c_str());
             std::cerr << "[SDF_REBAKE] rebaked " << n << " sections → " << v6
                       << std::endl;
@@ -2011,7 +2011,7 @@ bool TestVulkanSponzaRenderGraph::LoadSponzaScene() {
                 std::remove(sdfCache.c_str()); // force re-merge from v6
             }
         }
-        offlineSDFMerger_ = new primal::graphics::nanite::OfflineSDFMerger();
+        offlineSDFMerger_ = new prism::graphics::nanite::OfflineSDFMerger();
         if (const char* geometryDecode=std::getenv("SDF_GEOMETRY_DECODE")) {
             if (geometryDecode[0]=='1') {
                 // Refuse production-cache overwrite and mixed experiments.
@@ -2528,7 +2528,7 @@ bool TestVulkanSponzaRenderGraph::InitializeIBL() {
 }
 
 void TestVulkanSponzaRenderGraph::Run() {
-    primal::graphics::cpu_stall_audit::RunGuard cpuAudit(frameCount_);
+    prism::graphics::cpu_stall_audit::RunGuard cpuAudit(frameCount_);
     using FrameClock = std::chrono::steady_clock;
     static const bool timingOnly = [] { const char* e=std::getenv("SPONZA_TIMING_ONLY");return e&&std::strcmp(e,"1")==0; }();
     static const bool timingEnabled = [] { const char* e=std::getenv("PRIMAL_FRAME_TIMING");return e&&std::strcmp(e,"1")==0; }();
@@ -2620,7 +2620,7 @@ void TestVulkanSponzaRenderGraph::Run() {
     // Left/Right = yaw, Up/Down = pitch. Global input must not rotate a locked
     // reference capture; the regular WASD/mouse update is gated below as well.
     if (!std::getenv("SPGI_CAM_LOCK")) {
-        using namespace primal::input;
+        using namespace prism::input;
         input_value arrow;
         const float lookSpeed = 60.0f; // deg/sec
         float yawDelta = 0.0f, pitchDelta = 0.0f;
@@ -2644,7 +2644,7 @@ void TestVulkanSponzaRenderGraph::Run() {
 
     // F6: toggle GlobalSDF fullscreen visualization (ray-march against cascades).
     {
-        using namespace primal::input;
+        using namespace prism::input;
         input_value f6;
         get(input_source::keyboard, input_code::key_f6, f6);
         if (f6.current.x > 0.0f && f6.previous.x == 0.0f) {
@@ -2659,7 +2659,7 @@ void TestVulkanSponzaRenderGraph::Run() {
     // reprojection — without the reset the stale history ghosts for ~10 frames
     // (alpha 0.1 convergence). A locked reference capture must retain its pose.
     if (!std::getenv("SPGI_CAM_LOCK")) {
-        using namespace primal::input;
+        using namespace prism::input;
         input_value r;
         get(input_source::keyboard, input_code::key_r, r);
         if (r.current.x > 0.0f && r.previous.x == 0.0f) {
@@ -2672,14 +2672,14 @@ void TestVulkanSponzaRenderGraph::Run() {
     // F7: cycle GeometryDebug overlay modes (Off → Meshlet → SDF slice → …).
     // Rendered by StandardRenderPipeline Step 10.7 via AddGeometryDebugPass.
     {
-        using namespace primal::input;
+        using namespace prism::input;
         input_value f7;
         get(input_source::keyboard, input_code::key_f7, f7);
         if (f7.current.x > 0.0f && f7.previous.x == 0.0f && pipeline_) {
             static u32 debugCycle = 0;
             debugCycle = (debugCycle + 1) % 5;
 
-            primal::graphics::GeometryDebugSettings dbg{};
+            prism::graphics::GeometryDebugSettings dbg{};
             switch (debugCycle) {
             case 0: dbg.enable = false; break;                       // Off
             case 1: dbg.enable = true;  dbg.visualize_meshlets = true; dbg.wireframe = true; break;
@@ -2699,7 +2699,7 @@ void TestVulkanSponzaRenderGraph::Run() {
 
     // F8: toggle Toon cel-shading (StandardRenderPipeline Step 10.6).
     {
-        using namespace primal::input;
+        using namespace prism::input;
         input_value f8;
         get(input_source::keyboard, input_code::key_f8, f8);
         if (f8.current.x > 0.0f && f8.previous.x == 0.0f && pipeline_) {
@@ -2711,7 +2711,7 @@ void TestVulkanSponzaRenderGraph::Run() {
 
     // F9: toggle VSM (moments + Chebyshev) vs PCSS (R8 visibility) shadows.
     {
-        using namespace primal::input;
+        using namespace prism::input;
         input_value f9;
         get(input_source::keyboard, input_code::key_f9, f9);
         if (f9.current.x > 0.0f && f9.previous.x == 0.0f && pipeline_) {
@@ -2723,7 +2723,7 @@ void TestVulkanSponzaRenderGraph::Run() {
 
     // F10: toggle TAA sub-pixel jitter (A/B the temporal resolve).
     {
-        using namespace primal::input;
+        using namespace prism::input;
         input_value f10;
         get(input_source::keyboard, input_code::key_f10, f10);
         if (f10.current.x > 0.0f && f10.previous.x == 0.0f && pipeline_) {
@@ -2737,7 +2737,7 @@ void TestVulkanSponzaRenderGraph::Run() {
     // Step 10.45 — reflection rendered from the mirrored camera, mirror quad
     // composited over HDR before TAA).
     {
-        using namespace primal::input;
+        using namespace prism::input;
         input_value f11;
         get(input_source::keyboard, input_code::key_f11, f11);
         if (f11.current.x > 0.0f && f11.previous.x == 0.0f && pipeline_) {
@@ -2929,7 +2929,7 @@ void TestVulkanSponzaRenderGraph::Run() {
                               << " marks=" << markCount << " dir=" << dir << std::endl;
                 }
 
-                void Sample(u64 frame, const primal::math::v3& pos, const primal::math::v3& rot,
+                void Sample(u64 frame, const prism::math::v3& pos, const prism::math::v3& rot,
                             bool mark, const char* markName) {
                     if (!ok) return;
                     const double t = std::chrono::duration<double>(
@@ -2986,7 +2986,7 @@ void TestVulkanSponzaRenderGraph::Run() {
                     }
                 }
 
-                void Mark(u64 frame, const primal::math::v3& pos, const primal::math::v3& rot) {
+                void Mark(u64 frame, const prism::math::v3& pos, const prism::math::v3& rot) {
                     if (!ok) return;
                     const double t = std::chrono::duration<double>(
                         std::chrono::steady_clock::now() - t0).count();
@@ -3018,7 +3018,7 @@ void TestVulkanSponzaRenderGraph::Run() {
             static CamRecorder recorder;
             bool marked = false;
             {
-                using namespace primal::input;
+                using namespace prism::input;
                 input_value mkey;
                 get(input_source::keyboard, input_code::key_m, mkey);
                 if (mkey.current.x > 0.0f && mkey.previous.x == 0.0f) {
@@ -3042,8 +3042,8 @@ void TestVulkanSponzaRenderGraph::Run() {
     if(farSwitchFrame && varianceSwitchFrame) {
         PRIMAL_LOG_STREAM(Error,"Render") << "[DDGI_VARIANCE_SCENE_SWITCH] conflicting scene switch controls" << std::endl;std::exit(2);
     }
-    if (varianceSwitchFrame && primal::graphics::lumen::GetVarianceReadbackMode() ==
-                                   primal::graphics::lumen::VarianceReadbackMode::Legacy) {
+    if (varianceSwitchFrame && prism::graphics::lumen::GetVarianceReadbackMode() ==
+                                   prism::graphics::lumen::VarianceReadbackMode::Legacy) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[DDGI_VARIANCE_SCENE_SWITCH] requires a fenced variance source";
         std::exit(2);
     }
@@ -3058,7 +3058,7 @@ void TestVulkanSponzaRenderGraph::Run() {
                 PRIMAL_LOG_STREAM(Error,"Render") << "[DDGI_SCENE_SWITCH] rejected: requires prior frame, second volume, no streaming mesh records and far policy for far switch" << std::endl;
                 std::exit(2);
             }
-            farSwitchScene_=std::make_unique<primal::graphics::RenderScene>();
+            farSwitchScene_=std::make_unique<prism::graphics::RenderScene>();
             for (const auto& proxy:scene_.GetProxies()) farSwitchScene_->AddProxy(proxy);
             for (const auto& light:scene_.GetLights()) farSwitchScene_->AddLight(light);
             for (const auto& plane:scene_.GetReflectionPlanes()) farSwitchScene_->AddReflectionPlane(plane);
@@ -3076,7 +3076,7 @@ void TestVulkanSponzaRenderGraph::Run() {
     // the per-frame pool that ParticlePass::execute reads via get_frame_pool.
 #ifndef DISABLE_PARTICLE_SYSTEM
     if (particlesInitialized_) {
-        primal::particles::update(1.0f / 60.0f);
+        prism::particles::update(1.0f / 60.0f);
     }
 #endif
 
@@ -3088,17 +3088,17 @@ void TestVulkanSponzaRenderGraph::Run() {
         constexpr float kGridExtent = 5.0f;
         constexpr float kGridStep   = 1.0f;
         for (float x = -kGridExtent; x <= kGridExtent; x += kGridStep) {
-            primal::graphics::debug_draw::add_line(
+            prism::graphics::debug_draw::add_line(
                 x, 0.0f, -kGridExtent, x, 0.0f, kGridExtent, 0x404040);
         }
         for (float z = -kGridExtent; z <= kGridExtent; z += kGridStep) {
-            primal::graphics::debug_draw::add_line(
+            prism::graphics::debug_draw::add_line(
                 -kGridExtent, 0.0f, z, kGridExtent, 0.0f, z, 0x404040);
         }
         // RGB world axes (length 3.0).
-        primal::graphics::debug_draw::add_line(0,0,0, 3,0,0, 0xFF0000); // +X red
-        primal::graphics::debug_draw::add_line(0,0,0, 0,3,0, 0x00FF00); // +Y green
-        primal::graphics::debug_draw::add_line(0,0,0, 0,0,3, 0x0000FF); // +Z blue
+        prism::graphics::debug_draw::add_line(0,0,0, 3,0,0, 0xFF0000); // +X red
+        prism::graphics::debug_draw::add_line(0,0,0, 0,3,0, 0x00FF00); // +Y green
+        prism::graphics::debug_draw::add_line(0,0,0, 0,0,3, 0x0000FF); // +Z blue
     }
 
     // sun-audit §5.2 步骤 2: 单位轴/太阳方向诊断场景（SPONZA_AXIS_DIAG=1）。
@@ -3108,7 +3108,7 @@ void TestVulkanSponzaRenderGraph::Run() {
     // 目的：从锁定机位直接读出画面左右对应的世界 +X/+Z 方向，排除"由画面
     // 左右猜世界方位"，为相机配准（步骤 1）与 ±2° 细搜（步骤 6）提供依据。
     if (std::getenv("SPONZA_AXIS_DIAG")) {
-        using primal::graphics::debug_draw::add_line;
+        using prism::graphics::debug_draw::add_line;
         const float L = 15.0f;
         add_line(0,0.02f,0,  L,0.02f,0, 0xFF3030); // +X 红
         add_line(0,0.02f,0, -L,0.02f,0, 0x5A1010); // -X 暗红
@@ -3157,7 +3157,7 @@ void TestVulkanSponzaRenderGraph::Run() {
     SyncHandle signalFence;
     const auto beginStart = timingEnabled ? FrameClock::now() : FrameClock::time_point{};
     bool beginOk=false;
-    { primal::graphics::cpu_stall_audit::Scope phase("frame.begin");beginOk=renderSystem_.BeginFrame(backBuffer, signalFence); }
+    { prism::graphics::cpu_stall_audit::Scope phase("frame.begin");beginOk=renderSystem_.BeginFrame(backBuffer, signalFence); }
     cpuAudit.BeginResult(beginOk);
     if (!beginOk) {
         if(timingEnabled) std::cerr << "[FRAME_TIMING] begin_failed frame=" << frameCount_ << std::endl;
@@ -3200,7 +3200,7 @@ void TestVulkanSponzaRenderGraph::Run() {
             }
             std::cerr << "[Lightmap][e2e] per-texel albedo textures registered: "
                       << lmBakeAlbedoTex_.size() << std::endl;
-            auto lmSettings = primal::graphics::baking::DefaultLightmapBakeSettings();
+            auto lmSettings = prism::graphics::baking::DefaultLightmapBakeSettings();
             // 2026-10-22 §23 高密度轮：4096→8192 + 阶梯上探 52（用户点名
             // 根治间接光格感）。§18 4096 落 26 tex/m（texel ~3.8cm），8192
             // 面积 ×4 同余量可容 2× 密度 = 52（texel ~1.9cm）。纹素量再 ×4、
@@ -3301,7 +3301,7 @@ void TestVulkanSponzaRenderGraph::Run() {
     auto cmdHandle = renderSystem_.GetCurrentCommandBufferHandle();
     u32 frameIdx = renderSystem_.GetCurrentFrameIndex();
     { const auto& ft=renderSystem_.GetFrameTiming();
-      primal::graphics::cpu_stall_audit::BindSlot(frameIdx,ft.completionSerial,ft.fenceCompleted,ft.enabled); }
+      prism::graphics::cpu_stall_audit::BindSlot(frameIdx,ft.completionSerial,ft.fenceCompleted,ft.enabled); }
 
     // T4.6.5 part 30.14: BeginFrame's 2nd param is the CPU-GPU fence, NOT the
     // GPU-GPU acquire semaphore. The acquire semaphore is exposed separately.
@@ -3593,9 +3593,9 @@ void TestVulkanSponzaRenderGraph::Run() {
         activeScene, view_,
         captureTarget != handles::INVALID_RESOURCE ? captureTarget : backBuffer, targetDesc,
         cmd, frameIdx, cmdHandle, imageAvailable);
-    if(primal::graphics::cpu_stall_audit::state.active && pipeline_->GetSurfaceCachePass()) {
+    if(prism::graphics::cpu_stall_audit::state.active && pipeline_->GetSurfaceCachePass()) {
         const auto witness=pipeline_->GetSurfaceCachePass()->GetGeometryWitnessView(frameIdx);
-        primal::graphics::cpu_stall_audit::SceneWitness(witness.scene_epoch,witness.source_digest);
+        prism::graphics::cpu_stall_audit::SceneWitness(witness.scene_epoch,witness.source_digest);
     }
     if(const char* audit=std::getenv("PRIMAL_PAIR_FRAME_AUDIT");audit && std::strcmp(audit,"1")==0) {
         GIGatherModule::PairReceipt g{};workgroup_experiment::Receipt gw{},e{};u32 ep0=0,ep1=0;
@@ -3882,7 +3882,7 @@ void TestVulkanSponzaRenderGraph::Run() {
     submitInfo.signalFence = renderSystem_.GetFrameFence(frameIdx);
     const auto submitStart = timingEnabled ? FrameClock::now() : FrameClock::time_point{};
     bool submitted=false;
-        { primal::graphics::cpu_stall_audit::Scope phase("frame.submit");submitted=device_->Submit(submitInfo); }
+        { prism::graphics::cpu_stall_audit::Scope phase("frame.submit");submitted=device_->Submit(submitInfo); }
     cpuAudit.SubmitResult(submitted);
     if (auto* const passTimestampEntry=pass_timestamp::GetEntry())
         passTimestampEntry->Commit(frameIdx,cmdHandle,submitInfo.signalFence,frameCount_,passTimestampTicket,varianceCommandEnded,submitted);
@@ -3898,11 +3898,11 @@ void TestVulkanSponzaRenderGraph::Run() {
     // acquire/submit 会继续报错并最终由 watchdog 收口。
     if (submitted) {
         if (device_->GetPlatform()==RHIPlatform::Vulkan) static_cast<VulkanDevice*>(device_)->SetDisplayAuditFrame(frameCount_);
-        { primal::graphics::cpu_stall_audit::Scope phase("frame.end");renderSystem_.EndFrame(renderDoneSem); }
+        { prism::graphics::cpu_stall_audit::Scope phase("frame.end");renderSystem_.EndFrame(renderDoneSem); }
     } else {
         std::cerr << "[SponzaRun] frame " << frameCount_
                   << " submit FAILED — presenting without render-done semaphore (fail-closed; check stderr above for the vkQueueSubmit error)" << std::endl;
-        { primal::graphics::cpu_stall_audit::Scope phase("frame.end");renderSystem_.EndFrame(); }
+        { prism::graphics::cpu_stall_audit::Scope phase("frame.end");renderSystem_.EndFrame(); }
     }
     const double presentMs = timingEnabled ? std::chrono::duration<double,std::milli>(FrameClock::now()-presentStart).count() : 0.0;
     if (timingEnabled) {
@@ -4882,7 +4882,7 @@ void TestVulkanSponzaRenderGraph::Run() {
                             std::vector<RayTriHit> hits;
                             for (u32 mi = 0; mi < sceneMeshes_.size(); ++mi) {
                                 rhi::RHIMeshAsset mesh{};
-                                if (!primal::content::get_rhi_mesh_asset(sceneMeshes_[mi].meshEntityId, mesh) ||
+                                if (!prism::content::get_rhi_mesh_asset(sceneMeshes_[mi].meshEntityId, mesh) ||
                                     (mesh.index_size != 2 && mesh.index_size != 4) ||
                                     mesh.position_buffer.size() < size_t(mesh.num_vertices) * 12u ||
                                     mesh.index_buffer.size() < size_t(mesh.num_indices) * mesh.index_size)
@@ -5057,7 +5057,7 @@ void TestVulkanSponzaRenderGraph::Run() {
                         if(const auto* tables=static_cast<const char*>(device_->MapBuffer(audit.tables_staging))) {
                             std::ofstream resident(std::string(prefix)+"-tables.bin",std::ios::binary);
                             resident.write(tables,std::streamsize(audit.instance_bytes+audit.material_bytes+160));
-                            const u64 cpuBytes=materialRegistry_->GetMaterialCount()*sizeof(primal::graphics::nanite::GPUMaterialRegistry::MaterialData);
+                            const u64 cpuBytes=materialRegistry_->GetMaterialCount()*sizeof(prism::graphics::nanite::GPUMaterialRegistry::MaterialData);
                             materialIdentical=cpuBytes==audit.material_bytes &&
                                 std::memcmp(tables+audit.instance_bytes,materialRegistry_->GetMaterialData(),size_t(cpuBytes))==0;
                             std::ofstream expected(std::string(prefix)+"-cpu-material.bin",std::ios::binary);
@@ -5731,7 +5731,7 @@ void TestVulkanSponzaRenderGraph::Run() {
             // intersection includes cloth as geometry, not alpha-test holes).
             for (u32 mi = 0; mi < sceneMeshes_.size(); ++mi) {
                 rhi::RHIMeshAsset mesh{};
-                if (!primal::content::get_rhi_mesh_asset(sceneMeshes_[mi].meshEntityId, mesh) ||
+                if (!prism::content::get_rhi_mesh_asset(sceneMeshes_[mi].meshEntityId, mesh) ||
                     (mesh.index_size != 2 && mesh.index_size != 4) ||
                     mesh.position_buffer.size() < size_t(mesh.num_vertices) * 12u ||
                     mesh.index_buffer.size() < size_t(mesh.num_indices) * mesh.index_size) continue;
@@ -7642,7 +7642,7 @@ void TestVulkanSponzaRenderGraph::Run() {
                                           s.lighting.light_color.z * 0.1f,
                                           s.lighting.light_color.w};
                 pipeline_->UpdateLightingSettings(s);
-                primal::graphics::RenderLight dim = giHalflifeSun_;
+                prism::graphics::RenderLight dim = giHalflifeSun_;
                 dim.color = dim.color * 0.1f;
                 dim.intensity *= 0.1f;
                 activeScene.UpdateLight(dim.entityId, dim);
@@ -7656,7 +7656,7 @@ void TestVulkanSponzaRenderGraph::Run() {
 // M2 acceptance: camera-cell 2×2×2 probe L0 luminance (same recipe as the
 // GIVerify band) — the per-frame sample for the light-response half-life.
 double TestVulkanSponzaRenderGraph::ReadCamCellProbeL0() {
-    using primal::graphics::rhi::handles::INVALID_RESOURCE;
+    using prism::graphics::rhi::handles::INVALID_RESOURCE;
     auto* ddgi = pipeline_ ? pipeline_->GetDDGIPass() : nullptr;
     if (!ddgi) return -1.0;
     auto irr = ddgi->GetIrradianceBuffer(0);
@@ -7847,13 +7847,13 @@ void TestVulkanSponzaRenderGraph::RunGIHalflife() {
 // std::_Exit(pass ? 0 : 1) for CI exit-code gating.
 // ============================================================================
 void TestVulkanSponzaRenderGraph::RunGIVerify() {
-    using primal::graphics::rhi::BufferDesc;
-    using primal::graphics::rhi::BufferType;
-    using primal::graphics::rhi::CommandBufferHandle;
-    using primal::graphics::rhi::CommandQueueType;
-    using primal::graphics::rhi::BufferTextureCopyRegion;
-    using primal::graphics::rhi::handles::INVALID_RESOURCE;
-    auto h2f = primal::graphics::pcg::PCGSDFReadbackManager::HalfToFloat;
+    using prism::graphics::rhi::BufferDesc;
+    using prism::graphics::rhi::BufferType;
+    using prism::graphics::rhi::CommandBufferHandle;
+    using prism::graphics::rhi::CommandQueueType;
+    using prism::graphics::rhi::BufferTextureCopyRegion;
+    using prism::graphics::rhi::handles::INVALID_RESOURCE;
+    auto h2f = prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat;
 
     bool pass = true;
     auto checkBand = [&](const char* what, double v, double lo, double hi) {
@@ -8272,9 +8272,9 @@ void TestVulkanSponzaRenderGraph::Shutdown() {
 #ifndef DISABLE_PARTICLE_SYSTEM
     if (particlesInitialized_) {
         std::cerr << "[Part38] particles::shutdown..." << std::endl;
-        primal::particles::shutdown();
+        prism::particles::shutdown();
         particlesInitialized_ = false;
-        particleEmitter_ = primal::particles::invalid_id;
+        particleEmitter_ = prism::particles::invalid_id;
         std::cerr << "[Part38] particles::shutdown done" << std::endl;
     }
 #endif
@@ -8289,10 +8289,10 @@ void TestVulkanSponzaRenderGraph::Shutdown() {
 
     // Remove cluster components + entities (reverse order).
     std::cerr << "[Part35.7] removing " << clusterComps_.size() << " clusters + " << entities_.size() << " entities" << std::endl;
-    for (auto& c : clusterComps_) primal::cluster::remove(c);
+    for (auto& c : clusterComps_) prism::cluster::remove(c);
     clusterComps_.clear();
     for (auto& e : entities_) {
-        if (e.is_valid()) primal::game_entity::remove(e.get_id());
+        if (e.is_valid()) prism::game_entity::remove(e.get_id());
     }
     entities_.clear();
     materialInstances_.clear();
@@ -8390,13 +8390,13 @@ void TestVulkanSponzaRenderGraph::Shutdown() {
         std::cerr << "[Part37] DestroyTexture equirectTex_ done" << std::endl;
     }
 
-    primal::content::shutdown();
-    primal::content::AsyncResourceLoader::Shutdown();
+    prism::content::shutdown();
+    prism::content::AsyncResourceLoader::Shutdown();
     std::cerr << "[Part35.7] content shutdown done" << std::endl;
 
     std::cerr << "[Part35.7] window_.is_valid()=" << window_.is_valid() << std::endl;
     if (window_.is_valid()) {
-        primal::platform::remove_window(window_.get_id());
+        prism::platform::remove_window(window_.get_id());
         std::cerr << "[Part35.7] remove_window done" << std::endl;
     }
 
@@ -8417,6 +8417,6 @@ void TestVulkanSponzaRenderGraph::Shutdown() {
     device_ = nullptr;
     std::cerr << "[Part35.7] device reset done" << std::endl;
 
-    primal::jobsystem::JobSystem::Shutdown();
+    prism::jobsystem::JobSystem::Shutdown();
     std::cerr << "[Part35.7] Shutdown complete" << std::endl;
 }

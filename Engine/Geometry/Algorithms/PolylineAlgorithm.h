@@ -9,7 +9,7 @@
 #include <cfloat>
 #include <algorithm>
 
-namespace primal::geometry::algorithms::polyline {
+namespace prism::geometry::algorithms::polyline {
 
 struct PolylineParams {
     const SegmentType* segment_types{nullptr}; // array of length points.size()-1
@@ -130,4 +130,4 @@ inline CurveAlgorithmEntry make_entry() {
     return e;
 }
 
-} // namespace primal::geometry::algorithms::polyline
+} // namespace prism::geometry::algorithms::polyline

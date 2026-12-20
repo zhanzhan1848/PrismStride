@@ -13,7 +13,7 @@
 #include "../../Core/RHICommand.h"
 #include <Metal/Metal.hpp>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class MetalDevice;
 
@@ -198,4 +198,4 @@ private:
     std::thread::id recordingThreadId_;
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

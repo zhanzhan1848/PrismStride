@@ -2,7 +2,7 @@
 
 #include "Components/ComponentsCommon.h"
 
-namespace primal::rigidbody {
+namespace prism::rigidbody {
 
 DEFINE_TYPED_ID(rigidbody_component_id);
 
@@ -30,4 +30,4 @@ private:
     rigidbody_component_id _id;
 };
 
-} // namespace primal::rigidbody
+} // namespace prism::rigidbody

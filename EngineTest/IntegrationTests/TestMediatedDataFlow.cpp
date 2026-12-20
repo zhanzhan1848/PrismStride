@@ -31,7 +31,7 @@
 using Engine::Test::TestResult;
 using Engine::Test::TestSuite;
 using Engine::Test::TestCase;
-using namespace primal;  // brings id:: into scope for C ABI decls
+using namespace prism;  // brings id:: into scope for C ABI decls
 
 constexpr u32 INVALID_NODE_ID = ~0u;
 // id::invalid_id is id_type(-1). Cast to u64 it's a huge sentinel, not 0.

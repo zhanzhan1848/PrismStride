@@ -12,7 +12,7 @@
 #include <iostream>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::PostProcess {
+namespace prism::graphics::PostProcess {
 
 using namespace rhi;
 
@@ -335,4 +335,4 @@ void ShutdownSSAOPass() {
     s_BlurDSL = handles::INVALID_RESOURCE;
 }
 
-} // namespace primal::graphics::PostProcess
+} // namespace prism::graphics::PostProcess

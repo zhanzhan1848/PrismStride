@@ -29,7 +29,7 @@
 #include <fstream>
 #include <iomanip>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 namespace {
 
@@ -131,7 +131,7 @@ VkBlendOp ToVkBlendOp(BlendOp o) {
 
 VkFormat ToVkVertexFormat(DataFormat f) {
     // 复用 VulkanMath.h
-    return primal::graphics::rhi::vulkan::ToVkFormat(f);
+    return prism::graphics::rhi::vulkan::ToVkFormat(f);
 }
 
 } // anonymous namespace
@@ -692,6 +692,6 @@ bool VulkanPipeline::Recreate() {
     return Initialize(copy);
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_VULKAN

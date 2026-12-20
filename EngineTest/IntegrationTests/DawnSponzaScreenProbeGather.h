@@ -1,7 +1,7 @@
 #pragma once
 #include "DawnSponzaHalf.h"
 #include "DawnSponzaScreenProbeHistory.h"
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 // Full-resolution reconstruction of canonical radiance SH. Both outputs are
 // owned; borrowed depth/normal and final SH must belong to the current frame.
 class ScreenProbeGather {

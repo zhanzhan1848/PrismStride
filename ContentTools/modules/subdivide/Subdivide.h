@@ -19,7 +19,7 @@
 #include "common/ProcessableMesh.h"
 #include "common/ErrorReport.h"
 
-namespace primal::tools::subdivide {
+namespace prism::tools::subdivide {
 
 enum class Scheme : u8 {
     Loop         = 0,   // pmp::loop_subdivision (triangles only)
@@ -37,4 +37,4 @@ struct Params {
 bool Run(ProcessableMesh& io, const Params& params,
          utl::vector<ErrorReport>& errors);
 
-}  // namespace primal::tools::subdivide
+}  // namespace prism::tools::subdivide

@@ -5,7 +5,7 @@
 #include "TileAdjacency.h"
 #include "WFCTileRegistry.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 namespace {
 // Enqueue (c) if it is inside the grid and not yet collapsed.
@@ -153,4 +153,4 @@ u32 WFCPropagator::RunPass(WaveGrid& grid, const TileAdjacencyTable& adjacency,
     return changed;
 }
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

@@ -3,7 +3,7 @@
 #include "CommonHeaders.h"
 #include "Graphics/Dawn/DawnDebugParams.h"
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 // ============================================================================
 // GIDebugParams — 三端统一的 GI 调试旋钮（C3，T4.5）
@@ -97,4 +97,4 @@ inline GIDebugParams& GIDebug() {
     return instance;
 }
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

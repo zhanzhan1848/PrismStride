@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace primal::graphics::material_graph {
+namespace prism::graphics::material_graph {
 
 // Add: A + B (supports Float, Float3, Float4)
 class AddNode : public MaterialNode {
@@ -397,4 +397,4 @@ inline const MaterialPinDescriptor RemapNode::kPins[] = {
     {"result", 0, MaterialDataType::Float, false},
 };
 
-} // namespace primal::graphics::material_graph
+} // namespace prism::graphics::material_graph

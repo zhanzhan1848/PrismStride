@@ -14,7 +14,7 @@
 #include "../RHI/Core/RHIMeshAsset.h"
 #include "WFCCategory.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 class ProceduralRoomPack {
 public:
@@ -38,4 +38,4 @@ public:
     static void GenerateTileMesh(u32 tile_index, graphics::rhi::RHIMeshAsset& out);
 };
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

@@ -1,7 +1,7 @@
 #include "Collider.h"
 #include "Entity.h"
 
-namespace primal::collider {
+namespace prism::collider {
 
 namespace {
     utl::vector<u8>      exists_flags;
@@ -121,4 +121,4 @@ void component::set_offset(math::v3 offset_v) { collider::set_offset(*this, offs
 void component::set_is_trigger(bool trigger) { collider::set_is_trigger(*this, trigger); }
 void component::set_layer(u32 layer_v) { collider::set_layer(*this, layer_v); }
 
-} // namespace primal::collider
+} // namespace prism::collider

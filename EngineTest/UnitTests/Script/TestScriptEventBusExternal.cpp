@@ -27,8 +27,8 @@ namespace {
 
 // Test 1: subscribe + emit + drain → handler fires with matching args
 TestResult test_event_bus_external_basic_round_trip() {
-    primal::script::initialize();
-    auto& bus = primal::script::script_event_bus::instance();
+    prism::script::initialize();
+    auto& bus = prism::script::script_event_bus::instance();
     bus.reset();
 
     struct Capture { int fired_count = 0; u64 recv_size = 0; int recv_value = 0; };
@@ -45,17 +45,17 @@ TestResult test_event_bus_external_basic_round_trip() {
         });
     if (sub_id == 0) {
         std::fprintf(stderr, "subscribe returned 0\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         return TestResult::Failed;
     }
 
     script_event_emit("test_event", &payload_value, sizeof(payload_value),
         [](void* /*p*/) { /* no-op deleter — payload is stack */ });
 
-    primal::script::drain_events();
+    prism::script::drain_events();
 
     script_event_unsubscribe(sub_id);
-    primal::script::shutdown();
+    prism::script::shutdown();
 
     if (cap.fired_count != 1) {
         std::fprintf(stderr, "fired_count=%d (expected 1)\n", cap.fired_count);
@@ -77,8 +77,8 @@ TestResult test_event_bus_external_basic_round_trip() {
 // user_data is a plain int* (the counter). The handler dereferences it
 // directly — same indirection pattern Lua backend's LuaSubRecord* will use.
 TestResult test_event_bus_external_unsubscribe_all_by_data() {
-    primal::script::initialize();
-    auto& bus = primal::script::script_event_bus::instance();
+    prism::script::initialize();
+    auto& bus = prism::script::script_event_bus::instance();
     bus.reset();
 
     int a_count = 0, b_count = 0;
@@ -98,9 +98,9 @@ TestResult test_event_bus_external_unsubscribe_all_by_data() {
     int payload = 0;
     script_event_emit("evt", &payload, sizeof(payload),
         [](void*) {});
-    primal::script::drain_events();
+    prism::script::drain_events();
 
-    primal::script::shutdown();
+    prism::script::shutdown();
 
     if (a_count != 0) {
         std::fprintf(stderr, "a_count=%d (expected 0 — A unsubscribed)\n", a_count);
@@ -115,8 +115,8 @@ TestResult test_event_bus_external_unsubscribe_all_by_data() {
 
 // Test 3: deleter runs AFTER handler completes (engine holds payload during dispatch)
 TestResult test_event_bus_external_payload_lifetime() {
-    primal::script::initialize();
-    auto& bus = primal::script::script_event_bus::instance();
+    prism::script::initialize();
+    auto& bus = prism::script::script_event_bus::instance();
     bus.reset();
 
     struct State { bool handler_saw_deleter_ran = false; bool deleter_ran = false; };
@@ -138,9 +138,9 @@ TestResult test_event_bus_external_payload_lifetime() {
             (*static_cast<State**>(raw))->deleter_ran = true;
             delete static_cast<State**>(raw);
         });
-    primal::script::drain_events();
+    prism::script::drain_events();
     script_event_unsubscribe(sub);
-    primal::script::shutdown();
+    prism::script::shutdown();
 
     if (!st.deleter_ran) {
         std::fprintf(stderr, "deleter never ran\n");
@@ -156,8 +156,8 @@ TestResult test_event_bus_external_payload_lifetime() {
 // Test 4: handler-emitted event goes to re_emitted_ queue, delivered in
 // same drain's internal pass (depth < cap)
 TestResult test_event_bus_external_re_emit_isolation() {
-    primal::script::initialize();
-    auto& bus = primal::script::script_event_bus::instance();
+    prism::script::initialize();
+    auto& bus = prism::script::script_event_bus::instance();
     bus.reset();
 
     struct State { int primary = 0; int secondary = 0; };
@@ -185,9 +185,9 @@ TestResult test_event_bus_external_re_emit_isolation() {
     int payload = 1;
     script_event_emit("primary", &payload, sizeof(payload),
         [](void*) {});
-    primal::script::drain_events();
+    prism::script::drain_events();
 
-    primal::script::shutdown();
+    prism::script::shutdown();
 
     if (st.primary != 1) {
         std::fprintf(stderr, "primary fired %d times (expected 1)\n", st.primary);

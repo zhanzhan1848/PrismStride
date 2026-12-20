@@ -10,7 +10,7 @@
 #include "Graphics/RHI/Systems/RenderSystem.h"
 #include <unordered_set>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
     RHISceneSynchronizer::RHISceneSynchronizer() = default;
     RHISceneSynchronizer::~RHISceneSynchronizer() = default;

@@ -5,7 +5,7 @@
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include <functional>
 
-namespace primal::graphics {
+namespace prism::graphics {
 namespace rendergraph { class RenderGraph; }
 struct FusionInputs;
 

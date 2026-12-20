@@ -5,7 +5,7 @@
 #include <map>
 #include <span>
 #include <vector>
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 // Internal epoch-local GPU words, not an SCS1/EngineDLL format. Directory is
 // indexed by runtime card; records are sorted original TriangleIDs. Pixels
 // are card-local, and the consumer must revalidate actual atlas ID/depth.

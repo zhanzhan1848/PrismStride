@@ -25,7 +25,7 @@
 #include <unistd.h>
 #endif
 
-namespace primal::player::world {
+namespace prism::player::world {
 namespace fs = std::filesystem;
 
 inline bool safeKey(const std::string& key) {
@@ -353,4 +353,4 @@ inline fs::path saveDirectory(const std::string& project) {
 #endif
     return {};
 }
-} // namespace primal::player::world
+} // namespace prism::player::world

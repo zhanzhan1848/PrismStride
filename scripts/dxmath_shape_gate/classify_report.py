@@ -23,7 +23,7 @@ MATH_TOKENS = [
     "XMFLOAT", "XMVECTOR", "XMMATRIX", "XMUINT", "XMINT", "DirectX::",
     "XMQuaternion", "XMVector", "XMMatrix", "XMScalar", "XMLoad", "XMStore",
     "XMConvert", "XM_CALLCONV", "MathDirectXOps", "MathAccess", "MathTypes.h",
-    "RHIMath.h", "primal::math", "math::v2", "math::v3", "math::v4",
+    "RHIMath.h", "prism::math", "math::v2", "math::v3", "math::v4",
     "math::m3x3", "math::m4x4",
 ]
 STUB_PATH_MARK = "dxmath_shape_gate/include/DirectXMath.h"

@@ -8,7 +8,7 @@
 #include <fstream>
 #include <span>
 #include <vector>
-namespace primal::graphics::environment_hybrid {
+namespace prism::graphics::environment_hybrid {
 inline constexpr u64 kFieldFNV=11017672305127041697ull;
 inline constexpr u64 kFieldBytes=2646348ull;
 inline constexpr u64 kSourceDigest=6703585667342222855ull;

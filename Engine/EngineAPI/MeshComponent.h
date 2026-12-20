@@ -5,7 +5,7 @@
 
 #include "Components/ComponentsCommon.h"
 
-namespace primal::mesh {
+namespace prism::mesh {
 
     // 定义 Mesh 组件的类型安全 id
     DEFINE_TYPED_ID(mesh_id);

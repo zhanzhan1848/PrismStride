@@ -2,7 +2,7 @@
 
 #include "VHACD.h"
 
-namespace primal::tools::collision {
+namespace prism::tools::collision {
 namespace {
 
 VHACD::IVHACD::Parameters make_vhacd_params(const Params& p) {
@@ -129,4 +129,4 @@ utl::vector<Hull> Run(const ProcessableMesh& m, const Params& params,
     return hulls;
 }
 
-}  // namespace primal::tools::collision
+}  // namespace prism::tools::collision

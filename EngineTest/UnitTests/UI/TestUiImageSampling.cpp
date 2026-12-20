@@ -25,7 +25,7 @@ namespace
         }                                                                    \
     } while (0)
 
-    std::uint32_t PixelAt(const primal::ui::UiSoftwareImage& img, int x, int y)
+    std::uint32_t PixelAt(const prism::ui::UiSoftwareImage& img, int x, int y)
     {
         if (x < 0 || y < 0 || x >= img.width || y >= img.height) return 0;
         const std::size_t i = (static_cast<std::size_t>(y) * static_cast<std::size_t>(img.width)
@@ -64,7 +64,7 @@ namespace
 
 int main()
 {
-    using namespace primal::ui;
+    using namespace prism::ui;
     namespace fs = std::filesystem;
 
     // ---- 1) RegisterRgba + 整图采样 ----

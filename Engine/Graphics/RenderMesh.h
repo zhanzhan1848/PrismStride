@@ -19,7 +19,7 @@
 #include <mutex>
 #include <vector>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 /**
  * @brief 渲染网格类
@@ -32,7 +32,7 @@ public:
      * @param entityId 实体ID
      * @return RenderMesh指针，如果未找到则返回nullptr
      */
-    static RenderMesh* GetByEntityId(primal::id::id_type entityId);
+    static RenderMesh* GetByEntityId(prism::id::id_type entityId);
 
     /**
      * @brief 从 content 系统创建 RenderMesh
@@ -42,8 +42,8 @@ public:
      * @return 新创建的 RenderMesh 指针 (调用者拥有所有权)，失败返回 nullptr
      */
     static RenderMesh* CreateFromAsset(rhi::RHIDeviceBase* device,
-                                       primal::id::id_type geometry_content_id,
-                                       primal::id::id_type entity_id = primal::id::invalid_id);
+                                       prism::id::id_type geometry_content_id,
+                                       prism::id::id_type entity_id = prism::id::invalid_id);
 
     /**
      * @brief 构造函数
@@ -68,7 +68,7 @@ public:
      * @return 是否创建成功
      */
     bool Create(rhi::RHIDeviceBase* device, 
-                primal::id::id_type entityId,
+                prism::id::id_type entityId,
                 const void* vertices, u32 vertexCount, u32 vertexStride,
                 const void* indices = nullptr, u32 indexCount = 0, 
                 rhi::DataIndexType indexType = rhi::DataIndexType::Unknown);
@@ -101,7 +101,7 @@ public:
      * @brief 设置实体ID并更新注册表
      * @param id 新的实体ID
      */
-    void SetEntityId(primal::id::id_type id);
+    void SetEntityId(prism::id::id_type id);
 
     /**
      * @brief 获取顶点缓冲区句柄
@@ -149,7 +149,7 @@ public:
      * @brief 获取关联的实体ID
      * @return 实体ID
      */
-    primal::id::id_type GetEntityId() const { return entityId_; }
+    prism::id::id_type GetEntityId() const { return entityId_; }
 
     /**
      * @brief 检查是否有效
@@ -173,7 +173,7 @@ private:
 
     rhi::ResourceHandle vertexBuffer_;      ///< 顶点缓冲区句柄
     rhi::ResourceHandle indexBuffer_;       ///< 索引缓冲区句柄
-    primal::id::id_type entityId_;          ///< 关联的ECS实体ID
+    prism::id::id_type entityId_;          ///< 关联的ECS实体ID
     u32 vertexCount_;                  ///< 顶点数量
     u32 indexCount_;                   ///< 索引数量
     u32 vertexStride_;                 ///< 顶点步长
@@ -190,7 +190,7 @@ private:
     std::vector<f32> skinPose_;
 
     // 静态注册表
-    static std::unordered_map<primal::id::id_type, RenderMesh*> registry_;
+    static std::unordered_map<prism::id::id_type, RenderMesh*> registry_;
     static std::mutex registry_mutex_;
     
     // 注册/注销辅助函数
@@ -198,4 +198,4 @@ private:
     void Unregister();
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

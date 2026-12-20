@@ -13,7 +13,7 @@
 #include <iostream>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 namespace {
     MTL::PixelFormat ToMTLPixelFormat(DataFormat format) {
@@ -496,4 +496,4 @@ MTL::PrimitiveType MetalPipeline::ToMTLPrimitiveType(PrimitiveTopology topology)
     }
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

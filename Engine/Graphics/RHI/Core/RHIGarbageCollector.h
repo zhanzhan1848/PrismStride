@@ -14,7 +14,7 @@
 #include <mutex>
 #include <deque>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 /**
  * @brief 垃圾回收器
@@ -66,4 +66,4 @@ private:
     u64 currentFrame_ = 0;
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

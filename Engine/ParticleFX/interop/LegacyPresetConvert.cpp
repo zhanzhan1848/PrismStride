@@ -9,7 +9,7 @@
 #include <cmath>
 #include <cstdio>
 
-namespace primal::pfx::convert {
+namespace prism::pfx::convert {
 
 namespace {
 
@@ -251,6 +251,6 @@ u32 convert_all_builtins(const char* out_dir, std::string& err) {
     return ok_count;
 }
 
-} // namespace primal::pfx::convert
+} // namespace prism::pfx::convert
 
 #endif // !DISABLE_PARTICLE_FX

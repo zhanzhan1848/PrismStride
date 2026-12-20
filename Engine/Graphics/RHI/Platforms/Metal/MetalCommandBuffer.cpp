@@ -21,7 +21,7 @@
 #include <thread>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 MetalCommandBuffer::MetalCommandBuffer(MetalDevice& device, CommandQueueType type)
     : RHICommandBuffer(device, type) {}
@@ -269,7 +269,7 @@ bool MetalCommandBuffer::submitImpl(u32 waitFlags) {
             // 宿主面板与黑匣子也能看到。
             std::string msg = std::string("[MetalCB] buffer finished status=") + std::to_string((int)st)
                 + " error=" + (err ? err->localizedDescription()->utf8String() : "none");
-            primal::diag::Emit(primal::diag::kLevelError, "RHI", msg.c_str());
+            prism::diag::Emit(prism::diag::kLevelError, "RHI", msg.c_str());
             PRIMAL_LOG_STREAM(Error, "RHI") << msg << std::endl;
             if (err && err->userInfo()) {
                 auto* infos = err->userInfo()->object<NS::Array>(MTL::CommandBufferEncoderInfoErrorKey);
@@ -1962,4 +1962,4 @@ void MetalCommandBuffer::GenerateMipmaps(ResourceHandle texture) {
     }
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

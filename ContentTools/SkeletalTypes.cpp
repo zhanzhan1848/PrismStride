@@ -9,7 +9,7 @@
 #include <objbase.h>
 #endif
 
-namespace primal::tools
+namespace prism::tools
 {
 	namespace skeletal_math
 	{
@@ -383,4 +383,4 @@ namespace primal::tools
 		std::cerr << "SkeletalImporter: error " << code << " at '" << result.error.location
 				  << "' — " << result.error.message << "\n";
 	}
-} // primal::tools
+} // prism::tools

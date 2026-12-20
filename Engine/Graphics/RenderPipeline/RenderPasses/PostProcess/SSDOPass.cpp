@@ -3,7 +3,7 @@
 #include "Graphics/RenderGraph/RenderGraphBuilder.h"
 #include "Graphics/RHI/Core/RHIDevice.h"
 
-namespace primal::graphics::renderpass {
+namespace prism::graphics::renderpass {
 
 using namespace rendergraph;
 using namespace rhi;
@@ -54,4 +54,4 @@ const SSDOPassData& AddSSDOPass(RenderGraph& graph, RGResourceHandle depth, RGRe
     );
 }
 
-} // namespace primal::graphics::renderpass
+} // namespace prism::graphics::renderpass

@@ -27,7 +27,7 @@
 #include "VulkanStagingAllocator.h"
 #include "VulkanTexture.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // Phase 3 前向声明(定义在各自 .h,include 在 .cpp 内避免循环)
 class VulkanCommandBuffer;
@@ -348,6 +348,6 @@ private:
     std::unordered_map<ShaderHandle, std::vector<PipelineHandle>> shaderToPipelines_;
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_VULKAN

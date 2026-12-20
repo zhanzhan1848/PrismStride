@@ -12,7 +12,7 @@
 #include <iterator>
 #include <limits>
 
-namespace primal::fluid {
+namespace prism::fluid {
 namespace {
 using namespace graphics::rhi;
 
@@ -350,4 +350,4 @@ bool SmokeVolumeField::GpuCompute::Step(RHIDeviceBase& device, const Config& con
     return true;
 }
 
-} // namespace primal::fluid
+} // namespace prism::fluid

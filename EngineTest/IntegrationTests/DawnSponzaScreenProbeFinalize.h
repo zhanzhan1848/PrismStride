@@ -3,7 +3,7 @@
 #include "Engine/Graphics/RHI/Platforms/Dawn/DawnBuffer.h"
 #include "Engine/Graphics/RHI/Platforms/Dawn/DawnTexture.h"
 #include <filesystem>
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 // Static-scene measured profile. Borrowed input resources outlive this owner;
 // producer frame and origin generation are checked before either dispatch.
 class ScreenProbeFinalize {

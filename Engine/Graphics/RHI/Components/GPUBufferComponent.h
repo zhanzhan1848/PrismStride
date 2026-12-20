@@ -2,7 +2,7 @@
 
 #include "Engine/Graphics/RHI/Core/RHITypes.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 /**
  * @brief GPU缓冲区组件
@@ -30,4 +30,4 @@ struct GPUBufferComponent {
     }
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

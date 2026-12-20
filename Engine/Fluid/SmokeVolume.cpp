@@ -9,7 +9,7 @@
 #include <cmath>
 #include <limits>
 
-namespace primal::fluid {
+namespace prism::fluid {
 namespace {
 constexpr float kAmbientTemperatureKelvin = 293.15f;
 constexpr double kFixedStepSeconds = 1.0 / 30.0;
@@ -1203,4 +1203,4 @@ void SmokeVolumeField::Reset() noexcept {
     initialized_ = false;
 }
 
-} // namespace primal::fluid
+} // namespace prism::fluid

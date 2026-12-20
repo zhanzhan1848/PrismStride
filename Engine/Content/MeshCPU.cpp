@@ -3,7 +3,7 @@
 
 #include "MeshCPU.h"
 
-namespace primal::content
+namespace prism::content
 {
     // 内部工具: 写入 u32 到 blob
     static inline void write_u32(utl::vector<u8>& out, u32 v)
@@ -117,7 +117,7 @@ namespace primal::content
         const size_t thresholds_offset = out_blob.size();
         out_blob.resize(thresholds_offset + sizeof(f32) * lod_count);
         const size_t lod_offsets_offset = out_blob.size();
-        out_blob.resize(lod_offsets_offset + sizeof(primal::content::lod_offset) * lod_count);
+        out_blob.resize(lod_offsets_offset + sizeof(prism::content::lod_offset) * lod_count);
 
         // 记录 gpu_ids 将在 ContentToEngine::create_mesh_hierarchy 中填充，这里直接在几何资源中以 submesh 数据形式传入
         // 注意: ContentToEngine 会读取本二进制，遍历每个 LOD 的 submesh 数据并调用 graphics::add_submesh(at)
@@ -141,8 +141,8 @@ namespace primal::content
             const size_t submesh_block_start = out_blob.size();
 
             // 写入当前 LOD 的 lod_offset
-            primal::content::lod_offset lo{ running_offset, (u16)submesh_count };
-            memcpy(out_blob.data() + lod_offsets_offset + sizeof(primal::content::lod_offset) * lod_idx, &lo, sizeof(lo));
+            prism::content::lod_offset lo{ running_offset, (u16)submesh_count };
+            memcpy(out_blob.data() + lod_offsets_offset + sizeof(prism::content::lod_offset) * lod_idx, &lo, sizeof(lo));
             running_offset += (u16)submesh_count;
 
             // 依次写入每个子网格的二进制
@@ -163,6 +163,6 @@ namespace primal::content
         utl::vector<u8> blob;
         pack_geometry_resource_blob(asset, blob);
         // 通过 Content 层创建几何资源（内部会调用 graphics::add_submesh）
-        return primal::content::create_resource(blob.data(), primal::content::asset_type::mesh);
+        return prism::content::create_resource(blob.data(), prism::content::asset_type::mesh);
     }
 }

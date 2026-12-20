@@ -6,7 +6,7 @@
 #include <cfloat>
 #include <algorithm>
 
-namespace primal::geometry::algorithms::spline {
+namespace prism::geometry::algorithms::spline {
 
 struct SplineParams {
     bool closed{false};
@@ -137,4 +137,4 @@ inline CurveAlgorithmEntry make_entry() {
     return e;
 }
 
-} // namespace primal::geometry::algorithms::spline
+} // namespace prism::geometry::algorithms::spline

@@ -34,7 +34,7 @@ namespace
 
 int main()
 {
-    using namespace primal::ui;
+    using namespace prism::ui;
     float vp[16];
     MakeOrtho(vp, 200.f, 100.f);
 

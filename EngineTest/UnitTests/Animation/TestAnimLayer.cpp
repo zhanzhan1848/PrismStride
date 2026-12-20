@@ -25,9 +25,9 @@ namespace
 		return std::fabs(a - b) <= eps;
 	}
 
-	primal::animation::skeleton_data MakeTwoJointSkeleton()
+	prism::animation::skeleton_data MakeTwoJointSkeleton()
 	{
-		using namespace primal::animation;
+		using namespace prism::animation;
 		skeleton_data sk{};
 		sk.joints.resize(2);
 
@@ -45,9 +45,9 @@ namespace
 		return sk;
 	}
 
-	primal::animation::clip_data MakeTranslationClip(const char* name, float pelvis_x, float arm_x)
+	prism::animation::clip_data MakeTranslationClip(const char* name, float pelvis_x, float arm_x)
 	{
-		using namespace primal::animation;
+		using namespace prism::animation;
 		clip_data c{};
 		std::strncpy(c.name, name, sizeof(c.name) - 1);
 		c.duration = 1.f;
@@ -69,7 +69,7 @@ namespace
 
 int main()
 {
-	using namespace primal::animation;
+	using namespace prism::animation;
 
 	const skeleton_data sk = MakeTwoJointSkeleton();
 	const clip_data clip_a = MakeTranslationClip("walk", 0.f, 0.f);

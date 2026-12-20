@@ -11,7 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
-namespace primal::graphics::rhi::pass_timestamp {
+namespace prism::graphics::rhi::pass_timestamp {
 // Sponza diagnostic only. Native query pools never enter production RG stats.
 class Audit {
     static constexpr uint32_t MaxPairs=192, QueryCount=MaxPairs*2;
@@ -40,7 +40,7 @@ class Audit {
             if (std::strcmp(pass, name) == 0) return true;
         return false;
     }
-    static void Log(const char* s){primal::diag::Emit(primal::diag::kLevelInfo,"Render",s);}
+    static void Log(const char* s){prism::diag::Emit(prism::diag::kLevelInfo,"Render",s);}
     static void Reject(uint64_t frame,uint32_t slot,const char* reason){char out[256];std::snprintf(out,sizeof(out),"[VK_PASS_TIMESTAMP_AUDIT] source_frame=%llu slot=%u status=%s",(unsigned long long)frame,slot,reason);Log(out);}
     bool Pools(VulkanDevice* v){
         if(device_)return device_==v;device_=v;

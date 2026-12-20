@@ -10,7 +10,7 @@
 #include <deque>
 #include <vector>
 
-namespace primal::lua_backend {
+namespace prism::lua_backend {
 
 // Registered Lua script type. Created once at startup via register_type().
 // Holds type-level Lua state shared across all instances of this type.
@@ -149,4 +149,4 @@ private:
     bool initialized_ = false;
 };
 
-} // namespace primal::lua_backend
+} // namespace prism::lua_backend

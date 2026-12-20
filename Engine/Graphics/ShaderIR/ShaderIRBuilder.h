@@ -2,7 +2,7 @@
 #include "CommonHeaders.h"
 #include "Graphics/ShaderIR/ShaderIRFunction.h"
 
-namespace primal::graphics::shader_ir {
+namespace prism::graphics::shader_ir {
 
 class ShaderIRBuilder {
 public:
@@ -186,4 +186,4 @@ private:
     u16 AllocReg() { return func_.AllocRegister(); }
 };
 
-} // namespace primal::graphics::shader_ir
+} // namespace prism::graphics::shader_ir

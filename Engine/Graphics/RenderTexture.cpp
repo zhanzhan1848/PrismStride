@@ -4,13 +4,13 @@
 #include <cstring>
 #include <algorithm>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 // === Static Members ===
-std::unordered_map<primal::id::id_type, RenderTexture*> RenderTexture::registry_;
+std::unordered_map<prism::id::id_type, RenderTexture*> RenderTexture::registry_;
 std::mutex RenderTexture::registry_mutex_;
 
-RenderTexture* RenderTexture::GetByEntityId(primal::id::id_type entityId) {
+RenderTexture* RenderTexture::GetByEntityId(prism::id::id_type entityId) {
     std::lock_guard<std::mutex> lock(registry_mutex_);
     auto it = registry_.find(entityId);
     if (it != registry_.end()) {
@@ -23,7 +23,7 @@ RenderTexture* RenderTexture::GetByEntityId(primal::id::id_type entityId) {
 
 RenderTexture::RenderTexture() 
     : textureHandle_(rhi::handles::INVALID_RESOURCE)
-    , entityId_(primal::id::invalid_id) {
+    , entityId_(prism::id::invalid_id) {
 }
 
 RenderTexture::~RenderTexture() {
@@ -35,7 +35,7 @@ RenderTexture::~RenderTexture() {
 // === Core Interface ===
 
 bool RenderTexture::Create(rhi::RHIDeviceBase* device, 
-                           primal::id::id_type entityId,
+                           prism::id::id_type entityId,
                            const rhi::TextureDesc& desc,
                            const void* initialData, 
                            u64 dataSize) {
@@ -79,7 +79,7 @@ void RenderTexture::Destroy(rhi::RHIDeviceBase* device) {
     }
     textureHandle_ = rhi::handles::INVALID_RESOURCE;
     Unregister();
-    entityId_ = primal::id::invalid_id;
+    entityId_ = prism::id::invalid_id;
 }
 
 bool RenderTexture::UploadDataAsync(rhi::RHIDeviceBase* device, const void* data, u64 size) {
@@ -118,7 +118,7 @@ bool RenderTexture::UploadDataAsync(rhi::RHIDeviceBase* device, const void* data
     // And RenderTexture uses GetCommandBuffer(handle).
     
     // If the linker fails, it means GetCommandBuffer is not found.
-    // GetCommandBuffer is likely a global function in namespace primal::graphics::rhi.
+    // GetCommandBuffer is likely a global function in namespace prism::graphics::rhi.
     // We need to ensure it's implemented and exported.
     
     // To fix the linker error without modifying Engine architecture too much:
@@ -253,17 +253,17 @@ bool RenderTexture::GenerateMipmaps(rhi::RHIDeviceBase* device) {
 // === Helper Functions ===
 
 void RenderTexture::Register() {
-    if (entityId_ != primal::id::invalid_id) {
+    if (entityId_ != prism::id::invalid_id) {
         std::lock_guard<std::mutex> lock(registry_mutex_);
         registry_[entityId_] = this;
     }
 }
 
 void RenderTexture::Unregister() {
-    if (entityId_ != primal::id::invalid_id) {
+    if (entityId_ != prism::id::invalid_id) {
         std::lock_guard<std::mutex> lock(registry_mutex_);
         registry_.erase(entityId_);
     }
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

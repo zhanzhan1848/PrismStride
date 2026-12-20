@@ -6,9 +6,9 @@
 #include <cmath>
 #include <cstdlib>
 
-using namespace primal;
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
+using namespace prism;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
 
 static void Check(bool condition, const char* message) {
     if (!condition) { PRIMAL_LOG_STREAM(Error,"DepthHistoryTest") << message; std::exit(1); }

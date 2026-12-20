@@ -3,7 +3,7 @@
 #include <cmath>
 #include <cstring>
 
-namespace primal::tools::pipeline {
+namespace prism::tools::pipeline {
 namespace {
 
 using elements::elements_type;
@@ -394,4 +394,4 @@ void SerializeScene(const std::string& scene_name,
     content::WriteModelSurfaceTrailer(materials, blob);
 }
 
-}  // namespace primal::tools::pipeline
+}  // namespace prism::tools::pipeline

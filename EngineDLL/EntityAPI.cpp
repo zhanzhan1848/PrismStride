@@ -7,7 +7,7 @@
 #include "../Engine/Components/Script.h"
 #include "EngineAPI/GameEntity_impl.h"
 
-using namespace primal;
+using namespace prism;
 
 namespace {
 	struct transform_component

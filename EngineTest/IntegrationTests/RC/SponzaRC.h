@@ -10,7 +10,7 @@
 namespace sponza_rc {
 inline void check(bool ok,const char* what){if(!ok)throw std::runtime_error(what);}
 struct alignas(16) CB {
-    primal::math::m4x4 vp,inverse;
+    prism::math::m4x4 vp,inverse;
     float origin[4],camera[4],sky[4];
     u32 screen[4],levels[3][4],offsets[4];float jitter[4];
 };

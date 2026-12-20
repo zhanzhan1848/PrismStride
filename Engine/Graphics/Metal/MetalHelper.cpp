@@ -2,7 +2,7 @@
 
 #include "MetalCore.h"
 
-namespace primal::graphics::metal
+namespace prism::graphics::metal
 {
     MTL::RenderPipelineState* create_pipeline_status(void* stream)
     {

@@ -8,7 +8,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace primal::tools {
+namespace prism::tools {
 namespace card_bake {
 namespace {
 
@@ -500,4 +500,4 @@ void bake(const OccupancyGrid& grid, const Params& params, data& out)
 }
 
 }  // namespace card_bake
-}  // namespace primal::tools
+}  // namespace prism::tools

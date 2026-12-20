@@ -7,7 +7,7 @@
 #include <limits>
 #include <utility>
 
-namespace primal::fluid {
+namespace prism::fluid {
 namespace {
 
 bool finite(float value) noexcept { return std::isfinite(value); }
@@ -397,4 +397,4 @@ bool GasSolver::particle_overlaps_obstacle(const GasParticle& particle,
     return distance_squared < particle.radius_m * particle.radius_m;
 }
 
-} // namespace primal::fluid
+} // namespace prism::fluid

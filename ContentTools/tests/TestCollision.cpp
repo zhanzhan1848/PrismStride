@@ -14,10 +14,10 @@
 #include <iostream>
 #include <string>
 
-using namespace primal;
-using namespace primal::tools;
-using namespace primal::math;
-using namespace primal::tools::collision;
+using namespace prism;
+using namespace prism::tools;
+using namespace prism::math;
+using namespace prism::tools::collision;
 
 namespace {
 
@@ -77,7 +77,7 @@ bool test_sphere_yields_at_least_one_hull() {
     Params p;
     p.max_hulls         = 4;
     p.voxel_resolution  = 10000;   // small for fast test
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     utl::vector<Hull> hulls = Run(m, p, errs);
     if (hulls.empty()) return false;
     for (const auto& h : hulls) {
@@ -93,7 +93,7 @@ bool test_hull_count_respects_max_hulls() {
     Params p;
     p.max_hulls        = 2;
     p.voxel_resolution = 10000;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     utl::vector<Hull> hulls = Run(m, p, errs);
     return !hulls.empty() && hulls.size() <= 2;
 }
@@ -105,7 +105,7 @@ bool test_total_hull_volume_covers_input() {
     Params p;
     p.max_hulls        = 4;
     p.voxel_resolution = 20000;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     utl::vector<Hull> hulls = Run(m, p, errs);
     if (hulls.empty()) return false;
     f32 sum = 0.f;
@@ -123,7 +123,7 @@ bool test_hull_vertices_in_input_bounds() {
     Params p;
     p.max_hulls        = 4;
     p.voxel_resolution = 10000;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     utl::vector<Hull> hulls = Run(m, p, errs);
     if (hulls.empty()) return false;
     constexpr f32 slack = 0.5f;   // hulls may extend slightly beyond source
@@ -142,7 +142,7 @@ bool test_hull_indices_reference_valid_verts() {
     Params p;
     p.max_hulls        = 4;
     p.voxel_resolution = 10000;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     utl::vector<Hull> hulls = Run(m, p, errs);
     if (hulls.empty()) return false;
     for (const auto& h : hulls) {
@@ -159,7 +159,7 @@ bool test_hull_indices_reference_valid_verts() {
 bool test_empty_input_returns_warning() {
     ProcessableMesh m;
     Params p;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     auto hulls = Run(m, p, errs);
     if (!hulls.empty()) return false;
     for (const auto& e : errs) {

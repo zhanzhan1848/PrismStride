@@ -5,7 +5,7 @@
 #include <cmath>
 #include <vector>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 // Instance data for GPU draw calls. One per PCG point.
 // model_matrix combines Scale and Translation from the point's attributes and position.
@@ -60,4 +60,4 @@ public:
     }
 };
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

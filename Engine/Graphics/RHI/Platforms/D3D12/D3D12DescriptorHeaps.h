@@ -75,14 +75,14 @@
 
 // 2026-11-03 R2（Windows 首编修复）：本头此前直接开 rhi::d3d12 命名空间且未
 // 前置声明 rhi::D3D12Device / D3D12DescriptorHeapManager——
-//   1) 类内 `friend class primal::graphics::rhi::D3D12Device;` 引用未声明类
+//   1) 类内 `friend class prism::graphics::rhi::D3D12Device;` 引用未声明类
 //      （ill-formed：clang 实测报 no class named ...；MSVC 报不完整类型系）；
 //   2) D3D12Sampler::Initialize/Destroy 的参数 D3D12DescriptorHeapManager&
 //      在声明点（本头 157 行）之前不可见。
 // 修法=对齐 D3D12Buffer.h 等兄弟头：先在 rhi 命名空间前置声明 D3D12Device，
 //  再入 d3d12 子命名空间并前置声明 D3D12DescriptorHeapManager（引用形参
 //  只需不完整类型即可）。
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class D3D12Device;
 
@@ -150,7 +150,7 @@ void ClassifyDescriptorBinding(const DescriptorSetLayoutBinding& b,
 // 创建时不自知其在管线布局中的位置）。
 // ============================================================================
 class D3D12DescriptorSetLayout : public RHIDescriptorSetLayout {
-    friend class primal::graphics::rhi::D3D12Device;
+    friend class prism::graphics::rhi::D3D12Device;
 public:
     D3D12DescriptorSetLayout(RHIDeviceBase& device, const DescriptorSetLayoutDesc& desc);
     D3D12DescriptorSetLayout(D3D12DescriptorSetLayout&&) = delete;
@@ -233,7 +233,7 @@ private:
 // （CBV/SRV/UAV）区段行为不变。
 // ============================================================================
 class D3D12DescriptorSet : public RHIDescriptorSet {
-    friend class primal::graphics::rhi::D3D12Device;
+    friend class prism::graphics::rhi::D3D12Device;
     friend class D3D12CommandBufferImpl;
 public:
     D3D12DescriptorSet(RHIDeviceBase& device, const DescriptorSetDesc& desc);
@@ -274,7 +274,7 @@ protected:
     bool updateDataImpl(const void*, u64, u64) override { return false; }
 
 private:
-    friend class primal::graphics::rhi::D3D12Device;
+    friend class prism::graphics::rhi::D3D12Device;
     u32 baseSlot_ = 0xFFFFFFFFu;
     u32 samplerBaseSlot_ = 0xFFFFFFFFu;
     u32 ownerSlot_ = 0xFFFFFFFFu;
@@ -294,7 +294,7 @@ private:
 // D3D12Sampler — SamplerHandle 承载体（sampler 堆持久槽位）
 // ============================================================================
 class D3D12Sampler {
-    friend class primal::graphics::rhi::D3D12Device;
+    friend class prism::graphics::rhi::D3D12Device;
 public:
     D3D12Sampler() = default;
     D3D12Sampler(const D3D12Sampler&) = delete;
@@ -578,7 +578,7 @@ private:
     SlotPool samplerSlots_;
 };
 
-} // namespace primal::graphics::rhi::d3d12
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi
 
 #endif // defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12

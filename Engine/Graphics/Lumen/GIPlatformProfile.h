@@ -3,9 +3,9 @@
 #include "CommonHeaders.h"
 #include "../RHI/Core/RHITypes.h"
 
-namespace primal::graphics::rhi { class RHIDeviceBase; }
+namespace prism::graphics::rhi { class RHIDeviceBase; }
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 // ============================================================================
 // GIPlatformProfile — 决策①的载体（计划 §3）
@@ -96,4 +96,4 @@ struct GIPlatformProfile {
     static GIPlatformProfile Detect(const rhi::RHIDeviceBase* device);
 };
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

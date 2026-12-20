@@ -5,7 +5,7 @@
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 namespace rendergraph { class RenderGraph; }
 
 namespace nanite { class GPUDrivenDrawPipeline; }
@@ -212,4 +212,4 @@ private:
     rhi::ResourceHandle ibl_brdf_lut_{rhi::handles::INVALID_RESOURCE};
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

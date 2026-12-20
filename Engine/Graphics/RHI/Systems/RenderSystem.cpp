@@ -20,7 +20,7 @@
 #include <cstring>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 RenderSystem::RenderSystem() = default;
 RenderSystem::~RenderSystem() = default;
@@ -502,8 +502,8 @@ void RenderSystem::Render(rhi::RHICommandBuffer* cmdBuffer) {
     });
 
     // 3. 执行绘制
-    primal::graphics::MaterialInstance* currentMaterialInst = nullptr;
-    primal::graphics::Material* currentMaterial = nullptr;
+    prism::graphics::MaterialInstance* currentMaterialInst = nullptr;
+    prism::graphics::Material* currentMaterial = nullptr;
     rhi::PipelineHandle currentPipeline = rhi::handles::INVALID_PIPELINE;
 
     for (const auto& dc : drawCalls) {
@@ -559,4 +559,4 @@ void RenderSystem::Render(rhi::RHICommandBuffer* cmdBuffer) {
     }
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

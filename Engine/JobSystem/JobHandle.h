@@ -4,7 +4,7 @@
 #include "JobTypes.h"
 #include <chrono>
 
-namespace primal::jobsystem {
+namespace prism::jobsystem {
 
 // Thread-safe state tracker for tracking job completion across multiple jobs
 class JobStateTracker
@@ -179,4 +179,4 @@ private:
     std::shared_ptr<JobStateTracker> _tracker;
 };
 
-} // namespace primal::jobsystem
+} // namespace prism::jobsystem

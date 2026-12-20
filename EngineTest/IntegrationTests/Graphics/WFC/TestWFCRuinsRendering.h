@@ -37,7 +37,7 @@
 #include "Engine/Graphics/WFC/WFCConfig.h"
 #include <memory>
 
-class WFCRuinsRenderingTestCase : public primal::test::RenderTestCase {
+class WFCRuinsRenderingTestCase : public prism::test::RenderTestCase {
 public:
     WFCRuinsRenderingTestCase();  // constructs budget_ (no default ctor)
     bool Initialize() override;
@@ -52,30 +52,30 @@ private:
     void PumpSolverFrame();
     void UpdateCamera();
 
-    std::unique_ptr<primal::graphics::rhi::RHIDeviceBase> device;
-    primal::platform::window window;
-    primal::graphics::RenderSystem renderSystem;
-    primal::graphics::StandardRenderPipeline* pipeline = nullptr;
-    primal::graphics::RenderScene* scene = nullptr;
-    primal::graphics::RenderView* view = nullptr;
+    std::unique_ptr<prism::graphics::rhi::RHIDeviceBase> device;
+    prism::platform::window window;
+    prism::graphics::RenderSystem renderSystem;
+    prism::graphics::StandardRenderPipeline* pipeline = nullptr;
+    prism::graphics::RenderScene* scene = nullptr;
+    prism::graphics::RenderView* view = nullptr;
 
-    std::unique_ptr<primal::graphics::wfc::WFCTileRegistry>    registry_;
-    std::unique_ptr<primal::graphics::wfc::TileAdjacencyTable> adjacency_;
+    std::unique_ptr<prism::graphics::wfc::WFCTileRegistry>    registry_;
+    std::unique_ptr<prism::graphics::wfc::TileAdjacencyTable> adjacency_;
 
     // Streaming solver state. Created in ReseedSolver (called from Initialize).
-    std::unique_ptr<primal::graphics::wfc::WaveGrid>      grid_;
-    std::unique_ptr<primal::graphics::wfc::WFCStepBuffer> buf_;
-    std::unique_ptr<primal::graphics::wfc::WFCSolver>     solver_;
-    primal::graphics::wfc::WFCSolveBudget                 budget_;
-    primal::graphics::wfc::WFCSolver::StepResult          solver_state_{
-        primal::graphics::wfc::WFCSolver::StepResult::InProgress};
+    std::unique_ptr<prism::graphics::wfc::WaveGrid>      grid_;
+    std::unique_ptr<prism::graphics::wfc::WFCStepBuffer> buf_;
+    std::unique_ptr<prism::graphics::wfc::WFCSolver>     solver_;
+    prism::graphics::wfc::WFCSolveBudget                 budget_;
+    prism::graphics::wfc::WFCSolver::StepResult          solver_state_{
+        prism::graphics::wfc::WFCSolver::StepResult::InProgress};
     bool solver_done_{false};
     u32  total_collapses_{0};
     u32  total_restarts_{0};
     u32  rng_seed_{42};
 
     // Cumulative spawned entities (cleared on Restart).
-    std::vector<primal::id::id_type> wfc_entity_ids;
+    std::vector<prism::id::id_type> wfc_entity_ids;
     std::vector<u32>                 wfc_mesh_slots;
 
     // Slot indices for the 15 catalog tiles. Index = wfc_tile_id (0..14).
@@ -90,12 +90,12 @@ private:
 
     // Camera state. Position aims at grid center (4, 2, 4); yaw/pitch now
     // unused for orbit (kept for future iteration / keyboard control).
-    primal::math::v3 camera_pos_{14.0f, 12.0f, 14.0f};
+    prism::math::v3 camera_pos_{14.0f, 12.0f, 14.0f};
     float camera_yaw_{0.0f};
     float camera_pitch_{-0.5f};
 };
 
-class Engine_Test : public primal::test::RenderTestRunner {
+class Engine_Test : public prism::test::RenderTestRunner {
 public:
     Engine_Test();
 };

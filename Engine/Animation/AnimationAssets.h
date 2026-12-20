@@ -15,7 +15,7 @@
 //   * 采样：t<首键=首键，t>末键=末键；linear=lerp/slerp（最短弧），step=左键。
 //     同一逻辑步的求值是 (clip, t) 的纯函数。
 
-namespace primal::animation
+namespace prism::animation
 {
 	constexpr u32 skeleton_blob_magic{ 0x314C4B53 };			// "SKL1"
 	constexpr u32 anims_container_magic{ 0x31534E50 };		// "PNS1"
@@ -89,4 +89,4 @@ namespace primal::animation
 	constexpr u32 anim_error_joint_index_out_of_range{ 5 };
 	constexpr u32 anim_error_weights_invalid{ 6 };
 	constexpr u32 anim_error_empty_animation{ 7 };
-} // namespace primal::animation
+} // namespace prism::animation

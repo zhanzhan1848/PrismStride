@@ -9,8 +9,8 @@
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
-using namespace primal;
-using namespace primal::graphics::rhi;
+using namespace prism;
+using namespace prism::graphics::rhi;
 namespace {
 void check(bool ok,const char* msg){if(!ok)throw std::runtime_error(msg);}
 struct TestDevice : VulkanDevice {

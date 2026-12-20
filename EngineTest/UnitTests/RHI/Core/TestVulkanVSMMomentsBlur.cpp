@@ -13,8 +13,8 @@
 
 namespace {
 using namespace Engine::Test;
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
 
 // Exercise partial 8x8 dispatch groups as well as both image boundaries.
 constexpr int kWidth = 31;

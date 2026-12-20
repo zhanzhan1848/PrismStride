@@ -8,7 +8,7 @@
 #include <iostream>
 #include <cmath>
 
-namespace primal::particles {
+namespace prism::particles {
 
 // -----------------------------------------------------------------------------
 // particle_preset Implementation
@@ -1037,6 +1037,6 @@ bool is_initialized() {
 
 } // namespace preset_system
 
-} // namespace primal::particles
+} // namespace prism::particles
 
 #endif // !DISABLE_PARTICLE_SYSTEM

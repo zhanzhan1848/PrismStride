@@ -17,18 +17,18 @@
 
 namespace
 {
-    std::unique_ptr<primal::ui::UiRuntime> g_ui;
-    std::unique_ptr<primal::ui::UiRuntime> g_play_hud;
+    std::unique_ptr<prism::ui::UiRuntime> g_ui;
+    std::unique_ptr<prism::ui::UiRuntime> g_play_hud;
     std::uint32_t g_layout_w = 1280;
     std::uint32_t g_layout_h = 720;
     std::uint32_t g_play_w = 1;
     std::uint32_t g_play_h = 1;
     std::uint64_t g_presented_pass = 0;
 
-    primal::graphics::StandardRenderPipeline* GetPipeline()
+    prism::graphics::StandardRenderPipeline* GetPipeline()
     {
-        auto* p = primal::graphics::RenderPipeline::Get();
-        return p ? static_cast<primal::graphics::StandardRenderPipeline*>(p) : nullptr;
+        auto* p = prism::graphics::RenderPipeline::Get();
+        return p ? static_cast<prism::graphics::StandardRenderPipeline*>(p) : nullptr;
     }
 
     std::string ReadAll(const char* path, std::string& imageRoot)
@@ -44,9 +44,9 @@ namespace
         return ss.str();
     }
 
-    std::unique_ptr<primal::ui::UiRuntime> CreateUiRuntime()
+    std::unique_ptr<prism::ui::UiRuntime> CreateUiRuntime()
     {
-        auto ui = std::make_unique<primal::ui::UiRuntime>();
+        auto ui = std::make_unique<prism::ui::UiRuntime>();
         if (const char* envFont = std::getenv("PRIMAL_UI_FONT"); envFont && *envFont)
         {
             std::string fontErr;
@@ -60,7 +60,7 @@ namespace
         return ui;
     }
 
-    void SetOverlay(primal::graphics::UiOverlayModule& overlay, primal::ui::UiRuntime* ui)
+    void SetOverlay(prism::graphics::UiOverlayModule& overlay, prism::ui::UiRuntime* ui)
     {
         if (!ui || overlay.DrawList() != &ui->DrawList() || g_presented_pass != ui->DrawPassCount())
         {
@@ -149,10 +149,10 @@ EDITOR_INTERFACE std::uint32_t UiPlayProcessPointer(float x, float y, std::uint3
 {
     if (!g_play_hud || !clicked || !capacity) return 0;
     clicked[0] = '\0';
-    using primal::ui::UiPointerPhase;
+    using prism::ui::UiPointerPhase;
     const auto input = phase == 1 ? UiPointerPhase::Down : phase == 2 ? UiPointerPhase::Up : UiPointerPhase::Move;
     const bool consumed = g_play_hud->ProcessPointer({.phase = input, .pos = {x, y}});
-    primal::ui::UiRuntimeEvent event;
+    prism::ui::UiRuntimeEvent event;
     if (g_play_hud->ConsumeEvent(event))
     {
         const auto size = std::min<std::size_t>(event.nodeId.size(), capacity - 1);
@@ -195,7 +195,7 @@ EDITOR_INTERFACE void UiLayout(std::uint32_t width_px, std::uint32_t height_px, 
     if (!g_ui) return;
     g_layout_w = width_px > 0 ? width_px : 1u;
     g_layout_h = height_px > 0 ? height_px : 1u;
-    primal::ui::UiLayoutViewport vp;
+    prism::ui::UiLayoutViewport vp;
     vp.widthPx = static_cast<float>(g_layout_w);
     vp.heightPx = static_cast<float>(g_layout_h);
     vp.contentScale = content_scale > 0.f ? content_scale : 1.f;
@@ -210,14 +210,14 @@ EDITOR_INTERFACE void UiLayout(std::uint32_t width_px, std::uint32_t height_px, 
 EDITOR_INTERFACE std::uint32_t UiProcessPointer(float x_px, float y_px, std::uint32_t phase, std::uint32_t button)
 {
     if (!g_ui) return 0;
-    primal::ui::UiPointerEvent ev;
+    prism::ui::UiPointerEvent ev;
     ev.pos = { x_px, y_px };
     ev.button = static_cast<int>(button);
     switch (phase)
     {
-    case 1: ev.phase = primal::ui::UiPointerPhase::Down; break;
-    case 2: ev.phase = primal::ui::UiPointerPhase::Up; break;
-    default: ev.phase = primal::ui::UiPointerPhase::Move; break;
+    case 1: ev.phase = prism::ui::UiPointerPhase::Down; break;
+    case 2: ev.phase = prism::ui::UiPointerPhase::Up; break;
+    default: ev.phase = prism::ui::UiPointerPhase::Move; break;
     }
     return g_ui->ProcessPointer(ev) ? 1u : 0u;
 }
@@ -252,7 +252,7 @@ EDITOR_INTERFACE std::uint32_t UiPushOverlay(void)
 
 namespace
 {
-    void PrepareSoftwareRaster(primal::ui::UiSoftwareImage& img)
+    void PrepareSoftwareRaster(prism::ui::UiSoftwareImage& img)
     {
         std::uint32_t w = g_layout_w ? g_layout_w : 1280u;
         std::uint32_t h = g_layout_h ? g_layout_h : 720u;
@@ -276,7 +276,7 @@ namespace
 EDITOR_INTERFACE std::uint32_t UiDumpSoftwareRaster(const char* tga_path)
 {
     if (!g_ui || !tga_path) return 0;
-    primal::ui::UiSoftwareImage img;
+    prism::ui::UiSoftwareImage img;
     PrepareSoftwareRaster(img);
     return WriteTga(tga_path, img) ? 1u : 0u;
 }
@@ -284,7 +284,7 @@ EDITOR_INTERFACE std::uint32_t UiDumpSoftwareRaster(const char* tga_path)
 EDITOR_INTERFACE std::uint32_t UiDumpSoftwareRasterPng(const char* png_path)
 {
     if (!g_ui || !png_path) return 0;
-    primal::ui::UiSoftwareImage img;
+    prism::ui::UiSoftwareImage img;
     PrepareSoftwareRaster(img);
     return WritePng(png_path, img) ? 1u : 0u;
 }
@@ -307,7 +307,7 @@ EDITOR_INTERFACE std::uint32_t UiConsumeEvent(char* type_dst, std::uint32_t type
     if (!g_ui || !type_dst || type_cap == 0 || !id_dst || id_cap == 0) return 0;
     type_dst[0] = '\0';
     id_dst[0] = '\0';
-    primal::ui::UiRuntimeEvent ev;
+    prism::ui::UiRuntimeEvent ev;
     if (!g_ui->ConsumeEvent(ev)) return 0;
     const auto copyStr = [](char* dst, std::uint32_t cap, const std::string& s) {
         const std::uint32_t n = static_cast<std::uint32_t>(s.size());
@@ -362,7 +362,7 @@ EDITOR_INTERFACE std::uint32_t UiSetChartSamples(const char* node_id, const floa
 EDITOR_INTERFACE std::uint32_t UiMoveFocus(std::uint32_t dir)
 {
     if (!g_ui) return 0;
-    using primal::ui::UiFocusDir;
+    using prism::ui::UiFocusDir;
     UiFocusDir d = UiFocusDir::Next;
     switch (dir)
     {
@@ -463,7 +463,7 @@ EDITOR_INTERFACE std::uint32_t UiCopyRasterRgba(std::uint8_t* dst, std::uint32_t
     const std::uint32_t h = g_layout_h > 0 ? g_layout_h : 1u;
     const std::uint64_t need = static_cast<std::uint64_t>(w) * static_cast<std::uint64_t>(h) * 4ull;
     if (need == 0 || need > capacity) return 0;
-    primal::ui::UiSoftwareImage img;
+    prism::ui::UiSoftwareImage img;
     img.width = static_cast<int>(w);
     img.height = static_cast<int>(h);
     RasterizeUiDrawList(g_ui->DrawList(), img, 0x00000000u, &g_ui->Fonts(), &g_ui->Images());
@@ -478,7 +478,7 @@ EDITOR_INTERFACE std::uint32_t UiAddImageSearchRoot(const char* path)
 {
     if (!path || !*path) return 0;
     if (!g_ui)
-        g_ui = std::make_unique<primal::ui::UiRuntime>();
+        g_ui = std::make_unique<prism::ui::UiRuntime>();
     g_ui->AddImageSearchRoot(path);
     return 1;
 }

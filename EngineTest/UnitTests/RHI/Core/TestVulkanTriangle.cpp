@@ -28,7 +28,7 @@
 #include <cstring>
 #include <cmath>
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
@@ -129,7 +129,7 @@ TestResult TestOffscreenTriangle() {
     rpd.colorAttachments[0].format = DataFormat::RG8B8A8_UNorm;
     rpd.colorAttachments[0].loadOp = LoadAction::Clear;
     rpd.colorAttachments[0].storeOp = StoreAction::Store;
-    rpd.colorAttachments[0].clearValue.color = primal::math::v4{0.0f, 0.0f, 0.0f, 1.0f};
+    rpd.colorAttachments[0].clearValue.color = prism::math::v4{0.0f, 0.0f, 0.0f, 1.0f};
     rpd.viewport.topLeft = {0.0f, 0.0f};
     rpd.viewport.size = {float(kW), float(kH)};
     rpd.viewport.minDepth = 0.0f;

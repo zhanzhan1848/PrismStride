@@ -22,7 +22,7 @@
 #include <string>
 #include <unordered_set>
 
-namespace primal::graphics::rhi::d3d12 {
+namespace prism::graphics::rhi::d3d12 {
 
 namespace {
 // R21-B 绑定状态机诊断埋点总门（对齐 R20-B PRIMAL_D3D12_UPLOAD_TRACE 的
@@ -2041,6 +2041,6 @@ void D3D12CommandBufferImpl::GenerateMipmaps(ResourceHandle texture) {
     heaps.FreeRtv(rtvSlot);
 }
 
-} // namespace primal::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi::d3d12
 
 #endif // defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12

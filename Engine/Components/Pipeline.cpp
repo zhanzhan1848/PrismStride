@@ -5,7 +5,7 @@
 #include "EngineAPI/GameEntity.h"
 #include <assert.h>
 
-namespace primal::pipeline {
+namespace prism::pipeline {
     
     namespace {
         utl::vector<graphics::rhi::PipelineHandle>    pipeline_handles;

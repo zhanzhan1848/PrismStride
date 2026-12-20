@@ -12,8 +12,8 @@
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include <iostream>
 
-using namespace primal::graphics::rendergraph;
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rendergraph;
+using namespace prism::graphics::rhi;
 
 /**
  * @brief Mock RHI Device for Debug Testing.
@@ -186,7 +186,7 @@ Engine::Test::TestResult TestTexturePreview() {
     resource.SetPhysicalHandle({1}); // Valid handle
     
     // stale-test port: SetDebugResources now takes utl::vector
-    primal::utl::vector<std::pair<std::string, RenderGraphResource*>> debugResources;
+    prism::utl::vector<std::pair<std::string, RenderGraphResource*>> debugResources;
     debugResources.push_back({"TestTexture", &resource});
     
     debug.SetDebugResources(debugResources);

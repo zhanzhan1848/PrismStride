@@ -3,7 +3,7 @@
 // Task 11 (Phase A.1): Producer/consumer queue for solver steps.
 #include "WFCStepBuffer.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 void WFCStepBuffer::Push(const WFCStep& step) {
     std::unique_lock<std::shared_mutex> lock(mtx_);
@@ -26,4 +26,4 @@ bool WFCStepBuffer::Empty() const {
     return queue_.empty();
 }
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

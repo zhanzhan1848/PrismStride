@@ -8,7 +8,7 @@
 #include <memory>
 #include <unordered_map>
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
 
 /**
  * @brief 渲染图管理器
@@ -182,4 +182,4 @@ private:
     void ResolveTimestamps();
 };
 
-} // namespace primal::graphics::rendergraph
+} // namespace prism::graphics::rendergraph

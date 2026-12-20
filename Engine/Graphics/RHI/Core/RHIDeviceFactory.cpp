@@ -32,7 +32,7 @@
 #include "../Platforms/D3D12/D3D12Device.h"
 #endif
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 RHIDeviceBase* CreateRHIDevice(const DeviceDesc& desc) {
     RHIDeviceBase* device = nullptr;
@@ -114,4 +114,4 @@ void DestroyRHIDevice(RHIDeviceBase* device) {
     delete device;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

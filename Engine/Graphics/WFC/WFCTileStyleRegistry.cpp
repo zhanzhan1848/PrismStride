@@ -6,7 +6,7 @@
 
 #include <cstring>
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 WFCTileStyleRegistry& WFCTileStyleRegistry::Instance() {
     static WFCTileStyleRegistry instance;
@@ -88,4 +88,4 @@ u32 WFCTileStyleRegistry::Compose(const std::vector<u32>& style_indices,
     return total_count;
 }
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

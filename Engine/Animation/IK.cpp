@@ -7,7 +7,7 @@
 #include <iostream>
 #include <vector>
 
-namespace primal::animation
+namespace prism::animation
 {
 	namespace
 	{
@@ -599,4 +599,4 @@ namespace primal::animation
 		set_global_rotation(sk, in.locals, globals.data(), j, g_new, 1.f);
 		return ik_state::reached;
 	}
-} // namespace primal::animation
+} // namespace prism::animation

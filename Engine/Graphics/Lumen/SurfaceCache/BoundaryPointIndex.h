@@ -7,7 +7,7 @@
 #include <span>
 #include <set>
 #include <vector>
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 // Epoch-local mixed atlas/auxiliary point index. Caller supplies world positions
 // only after resolving instance + geometry/layout/material identity. No radiance
 // is stored here; selecting a point does not make it a valid cache hit.

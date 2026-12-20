@@ -9,15 +9,15 @@ namespace primaltest {
 // The Sponza fixture inspects and occasionally resets GPU-produced counters
 // between frames. Discrete D3D12 requires separate UAV and readback resources.
 class ProbeDiagnosticReadback {
-    using Device = primal::graphics::rhi::RHIDeviceBase;
-    using Handle = primal::graphics::rhi::ResourceHandle;
+    using Device = prism::graphics::rhi::RHIDeviceBase;
+    using Handle = prism::graphics::rhi::ResourceHandle;
 public:
     explicit ProbeDiagnosticReadback(Device* device) : device_(device) {}
     ProbeDiagnosticReadback(const ProbeDiagnosticReadback&) = delete;
     ProbeDiagnosticReadback& operator=(const ProbeDiagnosticReadback&) = delete;
 
     void* Map(Handle source) {
-        using namespace primal::graphics::rhi;
+        using namespace prism::graphics::rhi;
         if (device_->GetPlatform() != RHIPlatform::D3D12) return device_->MapBuffer(source);
         if (staging_ != handles::INVALID_RESOURCE || !device_->GetBufferByteSize(source, size_) || !size_)
             return nullptr;
@@ -44,7 +44,7 @@ public:
     }
 
     void Unmap(Handle source, u64 changedBytes = 0) {
-        using namespace primal::graphics::rhi;
+        using namespace prism::graphics::rhi;
         if (device_->GetPlatform() != RHIPlatform::D3D12) {
             device_->UnmapBuffer(source);
             return;
@@ -56,14 +56,14 @@ public:
     ~ProbeDiagnosticReadback() { Release(); }
 private:
     void Release() {
-        using namespace primal::graphics::rhi;
+        using namespace prism::graphics::rhi;
         if (mapping_) device_->UnmapBuffer(staging_);
         if (staging_ != handles::INVALID_RESOURCE) device_->DestroyBuffer(staging_);
         mapping_ = nullptr;
         staging_ = handles::INVALID_RESOURCE;
     }
     Device* device_;
-    Handle staging_ = primal::graphics::rhi::handles::INVALID_RESOURCE;
+    Handle staging_ = prism::graphics::rhi::handles::INVALID_RESOURCE;
     u64 size_ = 0;
     void* mapping_ = nullptr;
 };

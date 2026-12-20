@@ -1,6 +1,6 @@
 #pragma once
 #include "DawnSponzaScreenProbeHZB.h"
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 class ScreenProbeSDF {
 public:
     ScreenProbeSDF()=default;ScreenProbeSDF(const ScreenProbeSDF&)=delete;ScreenProbeSDF& operator=(const ScreenProbeSDF&)=delete;~ScreenProbeSDF(){Shutdown();}

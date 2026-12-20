@@ -1,6 +1,6 @@
 #pragma once
 #include "DawnSponzaScreenProbeFinalize.h"
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 // Raw projection only. Its output is NOT the final temporal/spatial history.
 class ScreenProbeAverage {
 public:

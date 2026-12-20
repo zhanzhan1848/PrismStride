@@ -10,7 +10,7 @@
 #include "CommonHeaders.h"
 #include "EngineAPI/GameEntity.h"
 
-namespace primal::simulation {
+namespace prism::simulation {
 
 // ---- 对象层（碰撞过滤策略的引擎侧事实源；Jolt 侧过滤表在 Initialize 时按 can_collide 逐对启用）----
 namespace layers {
@@ -350,4 +350,4 @@ struct soft_contact_event {
 
 u32 soft_drain_contacts(soft_contact_event* out, u32 max);
 
-} // namespace primal::simulation
+} // namespace prism::simulation

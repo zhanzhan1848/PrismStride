@@ -9,7 +9,7 @@
 #include "../../Utilities/MathTypes.h"
 #include "WFCTypes.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 // Returns the 4 idealized corners (in local space, pre-rotation) of the given face
 // on a cube centered at the origin. `extent` is interpreted as the per-axis
@@ -74,4 +74,4 @@ inline u8 QuantizeTo2Bit(f32 normalized) {
     return 0;
 }
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

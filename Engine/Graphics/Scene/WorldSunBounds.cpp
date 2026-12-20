@@ -6,7 +6,7 @@
 #include <bit>
 #include <limits>
 
-namespace primal::graphics {
+namespace prism::graphics {
 namespace {
 using Point = std::array<double,3>;
 constexpr int side = 256;

@@ -9,7 +9,7 @@
 #include "Engine/Graphics/WFC/WFCSolveBudget.h"
 #include "Engine/Graphics/WFC/WFCCategory.h"
 
-using namespace primal::graphics::wfc;
+using namespace prism::graphics::wfc;
 using namespace Engine::Test;
 
 TestResult TestWFCTileCatalog_Populate_Registers_Five_Tiles() {
@@ -138,7 +138,7 @@ TestResult TestWFCTileCatalog_Primitive_Tiles_Have_Primitive_Category() {
         TEST_ASSERT_EQ(static_cast<u32>(WFCCategory::Primitive),
                        static_cast<u32>(t.category),
                        "primitive tile category == Primitive");
-        TEST_ASSERT(t.mesh_handles[0] != primal::geometry::geometry_id{0},
+        TEST_ASSERT(t.mesh_handles[0] != prism::geometry::geometry_id{0},
                     "primitive tile mesh_handles[0] populated");
     }
     // Tiles 5..14 are Ruins category.
@@ -161,7 +161,7 @@ TestResult TestMakeBrokenCubeTile_FourVariants_RuinsCategory() {
                    static_cast<u32>(t.category), "broken_cube is Ruins");
     TEST_ASSERT(!t.is_rotationally_symmetric, "broken_cube NOT rotationally symmetric");
     for (u32 v = 0; v < 4u; ++v) {
-        TEST_ASSERT(t.mesh_handles[v] != primal::geometry::geometry_id{0},
+        TEST_ASSERT(t.mesh_handles[v] != prism::geometry::geometry_id{0},
                     "broken_cube variant has non-zero mesh_handles");
     }
     return TestResult::Passed;
@@ -174,7 +174,7 @@ TestResult TestMakeMossyCubeTile_SingleVariant_RuinsCategory() {
     TEST_ASSERT_EQ(1u, t.variant_count, "mossy_cube has 1 variant");
     TEST_ASSERT_EQ(static_cast<u32>(WFCCategory::Ruins),
                    static_cast<u32>(t.category), "mossy_cube is Ruins");
-    TEST_ASSERT(t.mesh_handles[0] != primal::geometry::geometry_id{0},
+    TEST_ASSERT(t.mesh_handles[0] != prism::geometry::geometry_id{0},
                 "mossy_cube mesh_handles[0] set");
     return TestResult::Passed;
 }
@@ -187,7 +187,7 @@ TestResult TestMakeVineCubeTile_FourVariants_RuinsCategory() {
     TEST_ASSERT_EQ(static_cast<u32>(WFCCategory::Ruins),
                    static_cast<u32>(t.category), "vine_cube is Ruins");
     for (u32 v = 0; v < 4u; ++v) {
-        TEST_ASSERT(t.mesh_handles[v] != primal::geometry::geometry_id{0},
+        TEST_ASSERT(t.mesh_handles[v] != prism::geometry::geometry_id{0},
                     "vine_cube variant has non-zero mesh_handles");
     }
     return TestResult::Passed;
@@ -202,7 +202,7 @@ TestResult TestMakeCollapsedPillarTile_FourVariants_RuinsCategory() {
                    static_cast<u32>(t.category), "collapsed_pillar is Ruins");
     TEST_ASSERT(!t.is_rotationally_symmetric, "collapsed_pillar NOT rotationally symmetric");
     for (u32 v = 0; v < 4u; ++v) {
-        TEST_ASSERT(t.mesh_handles[v] != primal::geometry::geometry_id{0},
+        TEST_ASSERT(t.mesh_handles[v] != prism::geometry::geometry_id{0},
                     "collapsed_pillar variant has non-zero mesh_handles");
     }
     return TestResult::Passed;
@@ -215,7 +215,7 @@ TestResult TestMakeCrackedWallTile_SingleVariant_RuinsCategory() {
     TEST_ASSERT_EQ(1u, t.variant_count, "cracked_wall has 1 variant");
     TEST_ASSERT_EQ(static_cast<u32>(WFCCategory::Ruins),
                    static_cast<u32>(t.category), "cracked_wall is Ruins");
-    TEST_ASSERT(t.mesh_handles[0] != primal::geometry::geometry_id{0},
+    TEST_ASSERT(t.mesh_handles[0] != prism::geometry::geometry_id{0},
                 "cracked_wall mesh_handles[0] set");
     return TestResult::Passed;
 }
@@ -227,7 +227,7 @@ TestResult TestMakeWeatheredStoneTile_SingleVariant_RuinsCategory() {
     TEST_ASSERT_EQ(1u, t.variant_count, "weathered_stone has 1 variant");
     TEST_ASSERT_EQ(static_cast<u32>(WFCCategory::Ruins),
                    static_cast<u32>(t.category), "weathered_stone is Ruins");
-    TEST_ASSERT(t.mesh_handles[0] != primal::geometry::geometry_id{0},
+    TEST_ASSERT(t.mesh_handles[0] != prism::geometry::geometry_id{0},
                 "weathered_stone mesh_handles[0] set");
     return TestResult::Passed;
 }
@@ -239,7 +239,7 @@ TestResult TestMakeRubblePileTile_SingleVariant_RuinsCategory() {
     TEST_ASSERT_EQ(1u, t.variant_count, "rubble_pile has 1 variant");
     TEST_ASSERT_EQ(static_cast<u32>(WFCCategory::Ruins),
                    static_cast<u32>(t.category), "rubble_pile is Ruins");
-    TEST_ASSERT(t.mesh_handles[0] != primal::geometry::geometry_id{0},
+    TEST_ASSERT(t.mesh_handles[0] != prism::geometry::geometry_id{0},
                 "rubble_pile mesh_handles[0] set");
     // rubble_pile has flat extents (sy=0.5 < sx=sz=1.0)
     TEST_ASSERT(t.bounds_extents.y < t.bounds_extents.x, "rubble_pile y < x");
@@ -254,7 +254,7 @@ TestResult TestMakeDebrisSmallTile_SingleVariant_RuinsCategory() {
     TEST_ASSERT_EQ(1u, t.variant_count, "debris_small has 1 variant");
     TEST_ASSERT_EQ(static_cast<u32>(WFCCategory::Ruins),
                    static_cast<u32>(t.category), "debris_small is Ruins");
-    TEST_ASSERT(t.mesh_handles[0] != primal::geometry::geometry_id{0},
+    TEST_ASSERT(t.mesh_handles[0] != prism::geometry::geometry_id{0},
                 "debris_small mesh_handles[0] set");
     // debris_small is smaller than rubble_pile overall
     TEST_ASSERT(t.bounds_extents.x < 1.0f, "debris_small x < 1");
@@ -271,7 +271,7 @@ TestResult TestMakeBrokenCornerInTile_FourVariants_RuinsCategory() {
     TEST_ASSERT(!t.is_rotationally_symmetric,
                 "broken_corner_in NOT rotationally symmetric (4 distinct corners)");
     for (u32 v = 0; v < 4u; ++v) {
-        TEST_ASSERT(t.mesh_handles[v] != primal::geometry::geometry_id{0},
+        TEST_ASSERT(t.mesh_handles[v] != prism::geometry::geometry_id{0},
                     "broken_corner_in variant has non-zero mesh_handles");
     }
     return TestResult::Passed;
@@ -287,7 +287,7 @@ TestResult TestMakeBrokenCornerOutTile_FourVariants_RuinsCategory() {
     TEST_ASSERT(!t.is_rotationally_symmetric,
                 "broken_corner_out NOT rotationally symmetric");
     for (u32 v = 0; v < 4u; ++v) {
-        TEST_ASSERT(t.mesh_handles[v] != primal::geometry::geometry_id{0},
+        TEST_ASSERT(t.mesh_handles[v] != prism::geometry::geometry_id{0},
                     "broken_corner_out variant has non-zero mesh_handles");
     }
     return TestResult::Passed;

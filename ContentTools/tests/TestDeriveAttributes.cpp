@@ -21,9 +21,9 @@
 #include <iostream>
 #include <string>
 
-using namespace primal::tools;
-using namespace primal::math;
-using namespace primal::tools::derive;
+using namespace prism::tools;
+using namespace prism::math;
+using namespace prism::tools::derive;
 
 namespace {
 
@@ -72,7 +72,7 @@ f32 length_v3(const v3& v) { return std::sqrt(dot_v3(v, v)); }
 
 bool test_empty_mesh_returns_warning() {
     ProcessableMesh m;  // empty
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     Params p;
     const bool ok = Run(m, p, errs);
     if (ok) return false;  // expect false on empty input
@@ -90,7 +90,7 @@ bool test_empty_mesh_returns_warning() {
 
 bool test_smooth_normals_on_cube_match_corner_diagonal() {
     ProcessableMesh m = make_unit_cube();
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     Params p;
     p.normal_mode  = NormalMode::Smooth;
     p.tangent_mode = TangentMode::None;
@@ -117,7 +117,7 @@ bool test_smooth_normals_on_cube_match_corner_diagonal() {
 
 bool test_area_weighted_normals_correct_magnitude() {
     ProcessableMesh m = make_unit_cube();
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     Params p;
     p.normal_mode  = NormalMode::AreaWeighted;
     p.tangent_mode = TangentMode::None;
@@ -141,7 +141,7 @@ bool test_area_weighted_normals_correct_magnitude() {
 
 bool test_angle_weighted_normals_correct() {
     ProcessableMesh m = make_unit_cube();
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     Params p;
     p.normal_mode  = NormalMode::AngleWeighted;
     p.tangent_mode = TangentMode::None;
@@ -167,7 +167,7 @@ bool test_angle_weighted_normals_correct() {
 
 bool test_faceted_cube_60deg_doubles_vertices() {
     ProcessableMesh m = make_unit_cube();
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     Params p;
     p.normal_mode            = NormalMode::Faceted;
     p.faceted_angle_degrees  = 60.f;
@@ -195,7 +195,7 @@ bool test_faceted_cube_60deg_doubles_vertices() {
 
 bool test_faceted_cube_180deg_no_duplication() {
     ProcessableMesh m = make_unit_cube();
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     Params p;
     p.normal_mode            = NormalMode::Faceted;
     p.faceted_angle_degrees  = 180.f;  // any angle < 180° → soft
@@ -233,7 +233,7 @@ bool test_mikktspace_tangent_orthogonal_to_normal() {
     uvs.coords.emplace_back(v2{0.f, 1.f});
     m.uv_sets.emplace_back(std::move(uvs));
 
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     Params p;
     p.normal_mode  = NormalMode::Smooth;
     p.tangent_mode = TangentMode::MikkTSpace;
@@ -257,7 +257,7 @@ bool test_mikktspace_tangent_orthogonal_to_normal() {
 bool test_mikktspace_without_uv_falls_back_to_area_weighted() {
     ProcessableMesh m = make_unit_cube();
     // No UV set added.
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     Params p;
     p.normal_mode  = NormalMode::Smooth;
     p.tangent_mode = TangentMode::MikkTSpace;

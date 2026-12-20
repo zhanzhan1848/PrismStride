@@ -8,7 +8,7 @@
 
 #include <cstdio>
 
-using namespace primal;
+using namespace prism;
 
 // FrameAPI.h 已在 extern "C" 块内声明本函数。MSVC 对"块内声明 + 带(dllexport)
 // 的定义"组合误判 C2375（不同的链接）——RenderFrame 是 EngineDLL 中唯一在头
@@ -21,7 +21,7 @@ extern "C" u32 RenderFrame(const RenderFrameParams* params)
 EDITOR_INTERFACE u32 RenderFrame(const RenderFrameParams* params)
 #endif
 {
-    primal::engine_dll::diag::AdvanceFrameCounter();
+    prism::engine_dll::diag::AdvanceFrameCounter();
     if (!params) {
         std::fprintf(stderr, "[RenderFrame] null params\n");
         return 0;

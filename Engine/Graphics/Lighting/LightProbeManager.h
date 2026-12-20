@@ -13,7 +13,7 @@
 #include "Utilities/MathTypes.h"
 #include <memory>
 
-namespace primal::graphics::lighting
+namespace prism::graphics::lighting
 {
     /**
      * @brief 单个 Light Probe 数据结构

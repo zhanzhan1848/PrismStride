@@ -2,7 +2,7 @@
 #include "Engine/Graphics/WFC/TileAdjacency.h"
 #include "Engine/Graphics/WFC/WFCTypes.h"
 
-using namespace primal::graphics::wfc;
+using namespace prism::graphics::wfc;
 using namespace Engine::Test;
 
 TestResult TestTileAdjacency_Add_And_Check_Compatible() {

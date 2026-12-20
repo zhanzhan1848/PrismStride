@@ -5,10 +5,10 @@
 #include <algorithm>
 #include <cmath>
 
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 namespace {
-namespace sim = primal::simulation;
-using primal::math::v3;
+namespace sim = prism::simulation;
+using prism::math::v3;
 using graphics::rhi::math::Dot;
 using graphics::rhi::math::Length;
 using graphics::ray_geometry::MeshBLAS;
@@ -226,7 +226,7 @@ bool DawnPlayWorld::Throw() {
 bool DawnPlayWorld::Update(float seconds, const Input& input) {
     if (!initialized_ || !character_) return false;
     auto& s = state_;
-    s.yaw = std::remainder(s.yaw + input.yawDelta, primal::math::two_pi);
+    s.yaw = std::remainder(s.yaw + input.yawDelta, prism::math::two_pi);
     aimPitch_ = std::clamp(aimPitch_ + input.pitchDelta, -.9f, .4f);
     const v3 intent = Forward(s.yaw) * input.forward + Right(s.yaw) * input.right;
     if (input.forward || input.right) s.facing = std::atan2(intent.x, intent.z);

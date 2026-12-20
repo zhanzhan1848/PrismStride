@@ -1,12 +1,12 @@
 #pragma once
 
-// PfxTypes.h — PFX（Primal FX 可编程粒子框架）核心类型。
+// PfxTypes.h — PFX（Prism FX 可编程粒子框架）核心类型。
 // 架构文档：Docs/2026-09-12-particle-framework-architecture.md（§3 核心设计）。
 // 依赖闭包纪律：本文件只允许依赖 Common/ + Utilities/（松耦合规则 1）。
 
 #include "Common/CommonHeaders.h"
 
-namespace primal::pfx {
+namespace prism::pfx {
 
 // -----------------------------------------------------------------------------
 // 粒子句柄（架构 ADR2）
@@ -106,4 +106,4 @@ inline u32 hash_name(const char* s) {
     return out;
 }
 
-} // namespace primal::pfx
+} // namespace prism::pfx

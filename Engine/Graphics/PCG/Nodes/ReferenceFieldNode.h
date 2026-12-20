@@ -5,7 +5,7 @@
 #include "Graphics/PCG/PCGSDFReadbackManager.h"
 #include <cstring>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 // Outputs a reference field backed by FieldRegistry (e.g., GlobalSDF).
 // Used to query signed distance to scene geometry for constraint filtering.
@@ -78,4 +78,4 @@ inline const PCGPinDescriptor ReferenceFieldNode::kPins[] = {
     {"reference_field", 0, PCGDataType::Field, false},
 };
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

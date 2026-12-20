@@ -8,12 +8,12 @@
 #include <unordered_map>
 #include <unordered_set>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
     class RHIDeviceBase;
     class RHIGpuMesh;
 }
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 class NaniteRuntimeResource {
 public:
@@ -102,4 +102,4 @@ inline void NaniteRuntimeResource::Release() {
     }
 }
 
-} // namespace primal::graphics::nanite
+} // namespace prism::graphics::nanite

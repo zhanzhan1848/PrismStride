@@ -31,7 +31,7 @@ namespace fs = std::filesystem;
 
 namespace
 {
-	using primal::tools::skeletal_import_result;
+	using prism::tools::skeletal_import_result;
 	int g_failures{ 0 };
 
 #define CHECK(cond, msg)                                                     \
@@ -303,7 +303,7 @@ namespace
 
 int main()
 {
-	using namespace primal::tools;
+	using namespace prism::tools;
 	using namespace skeletal_fixtures;
 
 	const fs::path root{ "/tmp/primal_test_fbx_skeletal" };

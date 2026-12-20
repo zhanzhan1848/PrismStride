@@ -1,7 +1,7 @@
 #include "GIPlatformProfile.h"
 #include "../RHI/Core/RHIDevice.h"
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 GIPlatformProfile GIPlatformProfile::Detect(const rhi::RHIDeviceBase* device) {
     if (!device) return Desktop();
@@ -18,4 +18,4 @@ GIPlatformProfile GIPlatformProfile::Detect(const rhi::RHIDeviceBase* device) {
     }
 }
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

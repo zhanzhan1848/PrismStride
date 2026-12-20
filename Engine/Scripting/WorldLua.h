@@ -11,7 +11,7 @@ extern "C" {
 #include "lauxlib.h"
 }
 
-namespace primal::scripting {
+namespace prism::scripting {
 
 struct WorldBridge {
     WorldScriptRequest request{};
@@ -24,7 +24,7 @@ inline WorldBridge world_bridge;
 inline int lua_world_request(lua_State* L)
 {
     const std::string op = lua_tostring(L, lua_upvalueindex(1));
-    if (primal::lua_backend::LuaBackend::instance().restoring_world &&
+    if (prism::lua_backend::LuaBackend::instance().restoring_world &&
         op != "resolve" && op != "reference" && op != "error") {
         lua_pushnil(L);
         lua_pushliteral(L, "world mutations unavailable during restore");

@@ -5,7 +5,7 @@
 #include "Entity.h"
 #include "Graphics/Renderer.h"
 
-namespace primal::mesh {
+namespace prism::mesh {
 
     namespace {
         // 每个实体索引的 Mesh 组件是否存在

@@ -3,7 +3,7 @@
 #include <cstdio>
 
 int main() {
-    using namespace primal::graphics;
+    using namespace prism::graphics;
     WorldCascadeSource original;
     original.sunId = 7001;
     original.sceneEpoch = 3;

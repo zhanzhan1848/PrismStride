@@ -5,7 +5,7 @@
 
 #include <unordered_map>
 
-namespace primal::tools::subdivide {
+namespace prism::tools::subdivide {
 namespace {
 
 using pmp::SurfaceMesh;
@@ -254,4 +254,4 @@ bool Run(ProcessableMesh& io, const Params& params,
     return true;
 }
 
-}  // namespace primal::tools::subdivide
+}  // namespace prism::tools::subdivide

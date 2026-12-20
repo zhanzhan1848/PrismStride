@@ -32,7 +32,7 @@
 #include "../../Core/RHITypes.h"
 #include <vector>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class VulkanDevice;
 
@@ -189,6 +189,6 @@ private:
     bool           initialized_{false};
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_VULKAN

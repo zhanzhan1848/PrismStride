@@ -2,7 +2,7 @@
 #include "VulkanCommonHeaders.h"
 #include "Graphics/Renderer.h"
 
-namespace primal::graphics::vulkan::shaders
+namespace prism::graphics::vulkan::shaders
 {
 
 	class vulkan_shader

@@ -2,7 +2,7 @@
 
 #include <algorithm>
 
-namespace primal::simulation {
+namespace prism::simulation {
 
 u64 body_entity_map::add(JPH::BodyID jid, game_entity::entity owner,
                          body_desc::shape shape, const math::v3& half_extents, bool debug_draw_proxy)
@@ -45,4 +45,4 @@ bool body_entity_map::get(u64 id, JPH::BodyID& out_jid, game_entity::entity& out
     return true;
 }
 
-} // namespace primal::simulation
+} // namespace prism::simulation

@@ -5,7 +5,7 @@
 
 #ifndef DISABLE_PARTICLE_SYSTEM
 
-namespace primal::particles {
+namespace prism::particles {
 
 // -----------------------------------------------------------------------------
 // Preset Browser Widget (ImGui-based)
@@ -73,12 +73,12 @@ bool has_selection();
 
 } // namespace preset_browser
 
-} // namespace primal::particles
+} // namespace prism::particles
 
 #else
 
 // Stub
-namespace primal::particles {
+namespace prism::particles {
 
 namespace preset_browser {
 
@@ -100,6 +100,6 @@ inline bool has_selection() { return false; }
 
 } // namespace preset_browser
 
-} // namespace primal::particles
+} // namespace prism::particles
 
 #endif // !DISABLE_PARTICLE_SYSTEM

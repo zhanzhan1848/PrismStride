@@ -40,16 +40,16 @@
 #include <windows.h>
 #endif
 
-namespace primal::engine_dll::diag {
+namespace prism::engine_dll::diag {
 
 namespace {
 
-constexpr std::uint32_t kLevelTrace = primal::engine_dll::diag::kLevelTrace;
-constexpr std::uint32_t kLevelDebug = primal::engine_dll::diag::kLevelDebug;
-constexpr std::uint32_t kLevelInfo  = primal::engine_dll::diag::kLevelInfo;
-constexpr std::uint32_t kLevelWarn  = primal::engine_dll::diag::kLevelWarn;
-constexpr std::uint32_t kLevelError = primal::engine_dll::diag::kLevelError;
-constexpr std::uint32_t kLevelFatal = primal::engine_dll::diag::kLevelFatal;
+constexpr std::uint32_t kLevelTrace = prism::engine_dll::diag::kLevelTrace;
+constexpr std::uint32_t kLevelDebug = prism::engine_dll::diag::kLevelDebug;
+constexpr std::uint32_t kLevelInfo  = prism::engine_dll::diag::kLevelInfo;
+constexpr std::uint32_t kLevelWarn  = prism::engine_dll::diag::kLevelWarn;
+constexpr std::uint32_t kLevelError = prism::engine_dll::diag::kLevelError;
+constexpr std::uint32_t kLevelFatal = prism::engine_dll::diag::kLevelFatal;
 
 const char* LevelName(std::uint32_t level)
 {
@@ -241,7 +241,7 @@ void ProcessEntry(const DiagState::QueueEntry& entry)
     }
 
     // 事件表（§12）on_log：与回调同批送达（带帧号）。
-    primal::engine_dll::events::FireLog(entry.level, entry.category.c_str(), entry.message.c_str(),
+    prism::engine_dll::events::FireLog(entry.level, entry.category.c_str(), entry.message.c_str(),
                                         State().frameCounter.load(std::memory_order_relaxed));
 
     // 设备丢失识别 → on_device_lost（Dawn 探测点在轨道 B 重定向；Vulkan 站点
@@ -258,7 +258,7 @@ void ProcessEntry(const DiagState::QueueEntry& entry)
             const std::size_t markerLen = std::strlen(marker[0]);
             if (entry.message.compare(0, markerLen, marker[0]) == 0)
             {
-                primal::engine_dll::events::FireDeviceLost(marker[1], entry.message.c_str());
+                prism::engine_dll::events::FireDeviceLost(marker[1], entry.message.c_str());
                 break;
             }
         }
@@ -291,8 +291,8 @@ void EnsureWorker()
 
 } // anonymous namespace
 
-// 非变参分发核心：Emit 与核心层插槽（primal::diag::SetEmitter 注入的正是它）共用。
-// 签名与 primal::diag::EmitFn 严格一致；宿主参数恒为 null（分发器无状态）。
+// 非变参分发核心：Emit 与核心层插槽（prism::diag::SetEmitter 注入的正是它）共用。
+// 签名与 prism::diag::EmitFn 严格一致；宿主参数恒为 null（分发器无状态）。
 void Dispatch(void* host, std::uint32_t level, const char* category, const char* message)
 {
     (void)host;
@@ -349,7 +349,7 @@ void RegisterCoreEmitter()
 {
     // 核心 → EngineDLL 的依赖倒置接点（CLI 规划 §11.2）：核心只调插槽，
     // 这里把本模块的非变参分发器挂上去。userdata 恒 null（分发器无状态）。
-    primal::diag::SetEmitter(&Dispatch, nullptr);
+    prism::diag::SetEmitter(&Dispatch, nullptr);
 }
 
 void AdvanceFrameCounter()
@@ -478,7 +478,7 @@ void WriteCrashDumpMin(const char* pathPrefix, int signal, const void* faultAddr
     info.reason = "fatal signal";
     info.blackbox = (snap != nullptr && len > 4) ? snap + 4 : nullptr;
     info.blackbox_len = (snap != nullptr && len > 4) ? len - 4 : 0;
-    primal::engine_dll::events::FireCrash(&info);
+    prism::engine_dll::events::FireCrash(&info);
 }
 
 void FlushLogQueue()
@@ -495,27 +495,27 @@ void FlushLogQueue()
     }
 }
 
-} // namespace primal::engine_dll::diag
+} // namespace prism::engine_dll::diag
 
 extern "C" {
 
 EDITOR_INTERFACE std::uint32_t InstallLogCallback(primal_log_callback callback, void* userdata)
 {
-    std::lock_guard<std::mutex> lock(primal::engine_dll::diag::State().mutex);
-    primal::engine_dll::diag::State().callback = callback;
-    primal::engine_dll::diag::State().userdata = userdata;
+    std::lock_guard<std::mutex> lock(prism::engine_dll::diag::State().mutex);
+    prism::engine_dll::diag::State().callback = callback;
+    prism::engine_dll::diag::State().userdata = userdata;
     return 1;
 }
 
 EDITOR_INTERFACE void SetLogLevel(std::uint32_t level)
 {
-    std::lock_guard<std::mutex> lock(primal::engine_dll::diag::State().mutex);
-    primal::engine_dll::diag::State().level = level;
+    std::lock_guard<std::mutex> lock(prism::engine_dll::diag::State().mutex);
+    prism::engine_dll::diag::State().level = level;
 }
 
 EDITOR_INTERFACE void SetCategoryFilter(const char* commaSeparatedCategories)
 {
-    using namespace primal::engine_dll::diag;
+    using namespace prism::engine_dll::diag;
     std::lock_guard<std::mutex> lock(State().mutex);
     State().categories.clear();
     if (commaSeparatedCategories == nullptr) return; // null = 不过滤
@@ -532,7 +532,7 @@ EDITOR_INTERFACE void SetCategoryFilter(const char* commaSeparatedCategories)
 
 EDITOR_INTERFACE void SetLogFile(const char* path, std::uint32_t maxBytes, std::uint32_t maxFiles)
 {
-    using namespace primal::engine_dll::diag;
+    using namespace prism::engine_dll::diag;
     {
         std::lock_guard<std::mutex> lock(State().mutex);
         if (State().file != nullptr)
@@ -554,12 +554,12 @@ EDITOR_INTERFACE void SetLogFile(const char* path, std::uint32_t maxBytes, std::
 
 EDITOR_INTERFACE void FlushLogQueue()
 {
-    primal::engine_dll::diag::FlushLogQueue();
+    prism::engine_dll::diag::FlushLogQueue();
 }
 
 EDITOR_INTERFACE std::uint32_t CopyRecentLogs(char* buffer, std::uint32_t bufferSize)
 {
-    using namespace primal::engine_dll::diag;
+    using namespace prism::engine_dll::diag;
     std::lock_guard<std::mutex> lock(State().mutex);
 
     const auto serialize = [](std::string& out)

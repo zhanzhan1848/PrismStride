@@ -3,7 +3,7 @@
 #include "RHIResource.h"
 #include "RHITypes.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 /**
  * @brief 渲染通道抽象基类
@@ -48,4 +48,4 @@ protected:
     RenderPassDesc desc_;
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

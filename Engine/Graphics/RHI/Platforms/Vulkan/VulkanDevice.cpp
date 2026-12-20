@@ -45,7 +45,7 @@
 // VulkanDevice.cpp links via Vulkan::Vulkan (system loader); prototypes come from header.
 #endif
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 namespace {
 std::atomic<u64> nextVulkanDeviceGeneration{1};
 u64 AllocateVulkanDeviceGeneration() {
@@ -873,7 +873,7 @@ bool VulkanDevice::submitImpl(const QueueSubmitInfo& info) {
     if (info.signalFence != handles::INVALID_SYNC) {
         if (auto* s = GetSync(info.signalFence)) {
             signalFence = s->GetFence();
-            { primal::graphics::cpu_stall_audit::Scope cpuScope("vulkan.submit.reset_fence");
+            { prism::graphics::cpu_stall_audit::Scope cpuScope("vulkan.submit.reset_fence");
                 s->ResetFence(); }  // 提交前 reset,后续可 WaitForFences
         }
     }
@@ -891,7 +891,7 @@ bool VulkanDevice::submitImpl(const QueueSubmitInfo& info) {
     if (signalFence == VK_NULL_HANDLE) {
         signalFence = cmd->GetSubmitFence();
         if (signalFence != VK_NULL_HANDLE) {
-            { primal::graphics::cpu_stall_audit::Scope cpuScope("vulkan.submit.reset_fence");
+            { prism::graphics::cpu_stall_audit::Scope cpuScope("vulkan.submit.reset_fence");
                 vkResetFences(device_, 1, &signalFence); }
         }
         cmd->externalFenceSignaled_ = false;
@@ -917,7 +917,7 @@ bool VulkanDevice::submitImpl(const QueueSubmitInfo& info) {
 
     VkResult res;
     {
-        primal::graphics::cpu_stall_audit::Scope cpuScope("vulkan.submit.queue_submit");
+        prism::graphics::cpu_stall_audit::Scope cpuScope("vulkan.submit.queue_submit");
         // R10 taskC：vkQueueSubmit 在队列 wedged 时可能阻塞在驱动内——
         // 门控看门狗；成功后登记 fence/计数供超时 dump 使用。
         hangdiag::ScopedHangWatch watch("queueSubmit", "submitImpl");
@@ -1367,11 +1367,11 @@ VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
     // EngineDLL 注入发射器后宿主（编辑器面板/CLI/黑匣子）可达；未注入时空操作。
     if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
         std::string msg = std::string(tag) + " ERROR: " + (data->pMessage ? data->pMessage : "");
-        primal::diag::Emit(primal::diag::kLevelError, "RHI", msg.c_str());
+        prism::diag::Emit(prism::diag::kLevelError, "RHI", msg.c_str());
         PRIMAL_LOG_STREAM(Error, "RHI") << msg << std::endl;
     } else if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) {
         std::string msg = std::string(tag) + " WARN:  " + (data->pMessage ? data->pMessage : "");
-        primal::diag::Emit(primal::diag::kLevelWarn, "RHI", msg.c_str());
+        prism::diag::Emit(prism::diag::kLevelWarn, "RHI", msg.c_str());
         PRIMAL_LOG_STREAM(Error, "RHI") << msg << std::endl;
     } else if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT) {
         // Info is noisy; route to cout at verbose level only.
@@ -1398,9 +1398,9 @@ bool supportsLayer(VkInstance instance, const char* layerName) {
 bool VulkanDevice::createInstance() {
     VkApplicationInfo appInfo{};
     appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-    appInfo.pApplicationName = "PrimalEngine";
+    appInfo.pApplicationName = "PrismStride";
     appInfo.applicationVersion = VK_MAKE_API_VERSION(0, 1, 0, 0);
-    appInfo.pEngineName = "Primal";
+    appInfo.pEngineName = "Prism";
     appInfo.engineVersion = VK_MAKE_API_VERSION(0, 1, 0, 0);
     appInfo.apiVersion = VK_API_VERSION_1_3;
 
@@ -1880,6 +1880,6 @@ void VulkanDevice::PrimeTextureLayout(rhi::ResourceHandle texture) {
     }
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_VULKAN

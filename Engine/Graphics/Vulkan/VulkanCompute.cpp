@@ -11,7 +11,7 @@
 #include "VulkanLight.h"
 #include "VulkanGBuffer.h"
 
-namespace primal::graphics::vulkan::compute
+namespace prism::graphics::vulkan::compute
 {
 	namespace
 	{

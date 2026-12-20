@@ -3,7 +3,7 @@
 #include <iostream>
 #include <limits>
 
-using namespace primal::neural;
+using namespace prism::neural;
 
 int main() {
     ForecastSession session;

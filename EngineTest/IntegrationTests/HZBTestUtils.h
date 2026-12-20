@@ -6,7 +6,7 @@
 #include <iostream>
 #include <fstream>
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 /**
  * @brief HZB Testing and Debugging Utilities
@@ -277,4 +277,4 @@ private:
     }
 };
 
-} // namespace primal::graphics::nanite
+} // namespace prism::graphics::nanite

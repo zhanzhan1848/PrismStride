@@ -22,14 +22,14 @@
 #include <cstring>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 // 静态成员定义
-std::unordered_map<primal::id::id_type, RenderMesh*> RenderMesh::registry_;
+std::unordered_map<prism::id::id_type, RenderMesh*> RenderMesh::registry_;
 std::mutex RenderMesh::registry_mutex_;
 
-RenderMesh* RenderMesh::GetByEntityId(primal::id::id_type entityId) {
-    if (entityId == primal::id::invalid_id) return nullptr;
+RenderMesh* RenderMesh::GetByEntityId(prism::id::id_type entityId) {
+    if (entityId == prism::id::invalid_id) return nullptr;
     std::lock_guard<std::mutex> lock(registry_mutex_);
     auto it = registry_.find(entityId);
     if (it != registry_.end()) {
@@ -39,19 +39,19 @@ RenderMesh* RenderMesh::GetByEntityId(primal::id::id_type entityId) {
 }
 
 RenderMesh* RenderMesh::CreateFromAsset(rhi::RHIDeviceBase* device,
-                                        primal::id::id_type geometry_content_id,
-                                        primal::id::id_type entity_id) {
-    if (!device || geometry_content_id == primal::id::invalid_id) return nullptr;
+                                        prism::id::id_type geometry_content_id,
+                                        prism::id::id_type entity_id) {
+    if (!device || geometry_content_id == prism::id::invalid_id) return nullptr;
 
     // Entity registrations own their draw mesh. A content ID can have the same
     // numeric value as an unrelated ECS entity in the shared registry.
-    if (entity_id == primal::id::invalid_id) {
+    if (entity_id == prism::id::invalid_id) {
         if (auto* existing = GetByEntityId(geometry_content_id)) return existing;
     }
 
     // geometry_content_id is a geometry_hierarchies ID (from create_resource).
     // Extract the internal rhi_mesh_assets ID to fetch the actual asset data.
-    const primal::id::id_type rhi_id = content::get_rhi_mesh_id(geometry_content_id);
+    const prism::id::id_type rhi_id = content::get_rhi_mesh_id(geometry_content_id);
 
     // Fetch RHIMeshAsset from content system
     rhi::RHIMeshAsset asset;
@@ -111,7 +111,7 @@ RenderMesh* RenderMesh::CreateFromAsset(rhi::RHIDeviceBase* device,
         : rhi::DataIndexType::UInt32;
 
     RenderMesh* mesh = new RenderMesh();
-    if (!mesh->Create(device, entity_id == primal::id::invalid_id ? geometry_content_id : entity_id,
+    if (!mesh->Create(device, entity_id == prism::id::invalid_id ? geometry_content_id : entity_id,
                       interleaved.data(), vertexCount, TARGET_VERTEX_STRIDE,
                       idxPtr, indexCount, idxType)) {
         delete mesh;
@@ -123,7 +123,7 @@ RenderMesh* RenderMesh::CreateFromAsset(rhi::RHIDeviceBase* device,
 
 // 注册当前 Mesh 到全局表，以便通过 EntityID 查找
 void RenderMesh::Register() {
-    if (entityId_ != primal::id::invalid_id) {
+    if (entityId_ != prism::id::invalid_id) {
         std::lock_guard<std::mutex> lock(registry_mutex_);
         registry_[entityId_] = this;
     }
@@ -131,7 +131,7 @@ void RenderMesh::Register() {
 
 // 从全局表中移除当前 Mesh
 void RenderMesh::Unregister() {
-    if (entityId_ != primal::id::invalid_id) {
+    if (entityId_ != prism::id::invalid_id) {
         std::lock_guard<std::mutex> lock(registry_mutex_);
         auto it = registry_.find(entityId_);
         if (it != registry_.end() && it->second == this) {
@@ -143,7 +143,7 @@ void RenderMesh::Unregister() {
 RenderMesh::RenderMesh() 
     : vertexBuffer_(rhi::handles::INVALID_RESOURCE)
     , indexBuffer_(rhi::handles::INVALID_RESOURCE)
-    , entityId_(primal::id::invalid_id)
+    , entityId_(prism::id::invalid_id)
     , vertexCount_(0)
     , indexCount_(0)
     , vertexStride_(0)
@@ -157,7 +157,7 @@ RenderMesh::~RenderMesh() {
 }
 
 bool RenderMesh::Create(rhi::RHIDeviceBase* device,
-            primal::id::id_type entityId,
+            prism::id::id_type entityId,
             const void* vertices, u32 vertexCount, u32 vertexStride,
             const void* indices, u32 indexCount,
             rhi::DataIndexType indexType) {
@@ -248,7 +248,7 @@ void RenderMesh::Destroy(rhi::RHIDeviceBase* device) {
     animationSource_ = id::invalid_id;
 }
 
-void RenderMesh::SetEntityId(primal::id::id_type id) {
+void RenderMesh::SetEntityId(prism::id::id_type id) {
     if (entityId_ == id) return;
     Unregister();
     entityId_ = id;
@@ -261,8 +261,8 @@ bool RenderMesh::HasSkinning() const {
     animation_player::component player{animation_player::animation_player_component_id{source}};
     u64 skeletonId{};
     player.read_references(&skeletonId, nullptr, nullptr);
-    const auto* skeleton = primal::animation::get_skeleton(static_cast<id::id_type>(skeletonId));
-    return skeleton && primal::animation::skin_matches_mesh(*skeleton, vertexCount_);
+    const auto* skeleton = prism::animation::get_skeleton(static_cast<id::id_type>(skeletonId));
+    return skeleton && prism::animation::skin_matches_mesh(*skeleton, vertexCount_);
 }
 
 void RenderMesh::UpdateSkinning(rhi::RHIDeviceBase* device, u32 frameSlot, u32 firstMergedVertex,
@@ -275,7 +275,7 @@ void RenderMesh::UpdateSkinning(rhi::RHIDeviceBase* device, u32 frameSlot, u32 f
     animation_player::component player{ animation_player::animation_player_component_id{ source } };
     u64 skeletonId{};
     player.read_references(&skeletonId, nullptr, nullptr);
-    const auto* skeleton = primal::animation::get_skeleton(static_cast<id::id_type>(skeletonId));
+    const auto* skeleton = prism::animation::get_skeleton(static_cast<id::id_type>(skeletonId));
 
     f32 time{};
     player.read_state(&time, nullptr, nullptr, nullptr);
@@ -308,7 +308,7 @@ void RenderMesh::UpdateSkinning(rhi::RHIDeviceBase* device, u32 frameSlot, u32 f
             if (*slot != handles::INVALID_RESOURCE) device->DestroyBuffer(*slot);
             *slot = handles::INVALID_RESOURCE;
         }
-        const auto bytes = u64(skeleton->skin.size()) * sizeof(primal::animation::skin_vertex);
+        const auto bytes = u64(skeleton->skin.size()) * sizeof(prism::animation::skin_vertex);
         skinWeights_ = makeBuffer(bytes, 0, "SkinningWeights");
         skinMatrices_ = makeBuffer(matrixBytes, 0, "SkinningMatrices");
         if (skinWeights_ == handles::INVALID_RESOURCE || skinMatrices_ == handles::INVALID_RESOURCE ||
@@ -402,4 +402,4 @@ rhi::ResourceHandle RenderMesh::CreateBuffer(rhi::RHIDeviceBase* device, const v
     return handle;
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

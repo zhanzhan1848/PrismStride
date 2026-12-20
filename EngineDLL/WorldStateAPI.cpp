@@ -25,8 +25,8 @@ EDITOR_INTERFACE u32 GetEntityLocalTransform(u32 entity, float* trs);
 EDITOR_INTERFACE void SetEntityLocalTransform(u32 entity, const float* position, const float* rotation, const float* scale);
 
 namespace {
-using namespace primal;
-namespace world = primal::player::world;
+using namespace prism;
+namespace world = prism::player::world;
 
 struct PlayWorld {
     world::Package package;

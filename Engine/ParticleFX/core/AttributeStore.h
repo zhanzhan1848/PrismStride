@@ -13,7 +13,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx {
+namespace prism::pfx {
 
 class event_bus;
 
@@ -99,6 +99,6 @@ private:
     event_bus*             _events{ nullptr };
 };
 
-} // namespace primal::pfx
+} // namespace prism::pfx
 
 #endif // !DISABLE_PARTICLE_FX

@@ -13,12 +13,12 @@ bool mouseButtons[3] = {};
 float mouseX = 0, mouseY = 0;
 float mouseDX = 0, mouseDY = 0;
 
-// Map emscripten keyCode → primal::input::input_code::code.
+// Map emscripten keyCode → prism::input::input_code::code.
 // Returns u32_invalid_id when no mapping exists. We only need the codes the
 // engine actually reads — WASDQE, arrows, shift, OP, RT, [](),.-+ — anything
 // else is silently dropped.
 u32 emscripten_key_to_input_code(int code) {
-    using ic = primal::input::input_code;
+    using ic = prism::input::input_code;
     // Letters A-Z (keyCodes 65-90)
     if (code >= 65 && code <= 90) {
         return static_cast<u32>(ic::key_a) + (code - 65);
@@ -66,9 +66,9 @@ void push_key_event(int code, bool down) {
     // current.x in [0,1]: 1.f while held, 0.f on release. Input.cpp's set()
     // already swaps previous/current; we just supply new current.
     const float v = down ? 1.0f : 0.0f;
-    primal::math::v3 value{ v, 0.0f, 0.0f };
-    primal::input::set(primal::input::input_source::keyboard,
-                       static_cast<primal::input::input_code::code>(ic_code),
+    prism::math::v3 value{ v, 0.0f, 0.0f };
+    prism::input::set(prism::input::input_source::keyboard,
+                       static_cast<prism::input::input_code::code>(ic_code),
                        value);
 }
 

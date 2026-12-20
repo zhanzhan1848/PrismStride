@@ -16,7 +16,7 @@
 #include <chrono>
 
 using namespace Engine::Test;
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 
 // === Mock设备类用于测试 ===
 

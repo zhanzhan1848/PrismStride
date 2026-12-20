@@ -12,19 +12,19 @@
 #include <vector>
 #include <string>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
     class RHIDeviceBase;
 }
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 struct SurfaceCacheCard;   // SC 域公共真值类型（SurfaceCacheTypes.h，cpp 内 include）
 }
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
     class RenderGraph;
 }
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 // ============================================================================
 // LumenWRCPass — [WRC] World Space Radiance Cache（独立代码域）。
@@ -299,4 +299,4 @@ private:
     float fit_margin_{ 0.0f };
 };
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

@@ -9,8 +9,8 @@
 #include <thread>
 #include <chrono>
 
-using namespace primal::graphics::rendergraph;
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rendergraph;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 // 辅助函数：创建 Metal 设备
@@ -85,7 +85,7 @@ TestResult TestRenderGraphTimestampIntegration() {
                     colorAtt.texture = data.output;
                     colorAtt.loadOp = LoadAction::Clear;
                     colorAtt.storeOp = StoreAction::Store;
-                    colorAtt.clearColor = ClearValue{primal::math::v4{0.0f, 1.0f, 0.0f, 1.0f}};
+                    colorAtt.clearColor = ClearValue{prism::math::v4{0.0f, 1.0f, 0.0f, 1.0f}};
                     rgDesc.colors.push_back(colorAtt);
                     
                     builder.DeclareRenderPass(rgDesc);

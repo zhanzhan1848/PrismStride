@@ -20,7 +20,7 @@
 #pragma comment(lib, "Engine.lib")
 
 namespace {
-    primal::graphics::ImportedResources g_imported_scene{};
+    prism::graphics::ImportedResources g_imported_scene{};
     std::vector<std::string> g_imported_path_storage;
 
     struct MeshImportRequest
@@ -33,9 +33,9 @@ namespace {
     std::unordered_map<u64, std::shared_ptr<MeshImportRequest>> g_mesh_requests;
     std::atomic<u64> g_next_mesh_request_id{ 1 };
 
-    void OnMeshLoadComplete(std::shared_ptr<MeshImportRequest> req, primal::id::id_type mesh_id)
+    void OnMeshLoadComplete(std::shared_ptr<MeshImportRequest> req, prism::id::id_type mesh_id)
     {
-        if (mesh_id != primal::id::invalid_id)
+        if (mesh_id != prism::id::invalid_id)
         {
             req->mesh_id.store(static_cast<u64>(mesh_id));
             req->status.store(1u);
@@ -51,12 +51,12 @@ extern "C" {
 
     EDITOR_INTERFACE u32 InitializeAssetSystem()
     {
-        return primal::content::AsyncResourceLoader::Initialize() ? 1u : 0u;
+        return prism::content::AsyncResourceLoader::Initialize() ? 1u : 0u;
     }
 
     EDITOR_INTERFACE void ShutdownAssetSystem()
     {
-        primal::content::AsyncResourceLoader::Shutdown();
+        prism::content::AsyncResourceLoader::Shutdown();
         {
             std::lock_guard<std::mutex> lock(g_mesh_requests_mutex);
             g_mesh_requests.clear();
@@ -65,19 +65,19 @@ extern "C" {
         // Content registries own GPU meshes and RHIMeshAsset free-list slots.
         // Release them while the graphics device is still alive; otherwise
         // process-exit static destructors abort on non-empty free lists.
-        primal::engine_dll::ReleaseDefaultMaterial();
-        primal::content::shutdown();
+        prism::engine_dll::ReleaseDefaultMaterial();
+        prism::content::shutdown();
     }
 
-    EDITOR_INTERFACE u32 ImportTexture(const char* path, primal::content::TextureImportResult* out_result)
+    EDITOR_INTERFACE u32 ImportTexture(const char* path, prism::content::TextureImportResult* out_result)
     {
         if (!path || !out_result) return 0u;
-        memset(out_result, 0, sizeof(primal::content::TextureImportResult));
+        memset(out_result, 0, sizeof(prism::content::TextureImportResult));
         strncpy(out_result->path, path, sizeof(out_result->path) - 1);
 
-        primal::utl::vector<std::string> paths;
+        prism::utl::vector<std::string> paths;
         paths.push_back(std::string(path));
-        auto results = primal::content::AsyncResourceLoader::Get()
+        auto results = prism::content::AsyncResourceLoader::Get()
             ->LoadTexturesParallel(paths);
         if (results.empty() || !results[0].success) {
             if (!results.empty()) {
@@ -98,17 +98,17 @@ extern "C" {
 
     EDITOR_INTERFACE u64 ImportCookedTexture(const char* path)
     {
-        if (!path) return static_cast<u64>(primal::id::invalid_id);
+        if (!path) return static_cast<u64>(prism::id::invalid_id);
         std::ifstream file(path, std::ios::binary | std::ios::ate);
-        if (!file) return static_cast<u64>(primal::id::invalid_id);
+        if (!file) return static_cast<u64>(prism::id::invalid_id);
         const auto size = file.tellg();
-        if (size <= 0) return static_cast<u64>(primal::id::invalid_id);
+        if (size <= 0) return static_cast<u64>(prism::id::invalid_id);
         file.seekg(0, std::ios::beg);
         std::vector<u8> bytes(static_cast<size_t>(size));
         if (!file.read(reinterpret_cast<char*>(bytes.data()), size))
-            return static_cast<u64>(primal::id::invalid_id);
-        return static_cast<u64>(primal::content::create_resource(
-            bytes.data(), primal::content::asset_type::texture));
+            return static_cast<u64>(prism::id::invalid_id);
+        return static_cast<u64>(prism::content::create_resource(
+            bytes.data(), prism::content::asset_type::texture));
     }
 
     EDITOR_INTERFACE u64 ImportMeshAsync(const char* path)
@@ -123,12 +123,12 @@ extern "C" {
             g_mesh_requests[request_id] = req;
         }
 
-        auto callback = [req](primal::id::id_type mesh_id)
+        auto callback = [req](prism::id::id_type mesh_id)
         {
             OnMeshLoadComplete(req, mesh_id);
         };
 
-        auto handle = primal::content::AsyncResourceLoader::Get()
+        auto handle = prism::content::AsyncResourceLoader::Get()
             ->LoadMeshAsync(std::string(path), callback);
 
         if (!handle)
@@ -164,20 +164,20 @@ extern "C" {
 
     EDITOR_INTERFACE void TickAssetSystem()
     {
-        if (auto* loader = primal::content::AsyncResourceLoader::Get()) {
+        if (auto* loader = prism::content::AsyncResourceLoader::Get()) {
             loader->ProcessPendingUploads();
         }
     }
 
     EDITOR_INTERFACE u32 GetPendingUploadCount()
     {
-        auto* loader = primal::content::AsyncResourceLoader::Get();
+        auto* loader = prism::content::AsyncResourceLoader::Get();
         return loader ? loader->GetPendingUploadCount() : 0u;
     }
 
     EDITOR_INTERFACE void TickMainThreadJobs()
     {
-        primal::jobsystem::JobSystem::ProcessMainThreadJobs();
+        prism::jobsystem::JobSystem::ProcessMainThreadJobs();
     }
 
     // Import a scene binary file. Replaces any previously imported scene.
@@ -192,7 +192,7 @@ extern "C" {
         std::vector<char> buf(static_cast<size_t>(sz));
         if (!f.read(buf.data(), sz)) return 0u;
 
-        g_imported_scene = primal::graphics::SceneDataAdapter::ImportResources(buf.data(), static_cast<u32>(sz));
+        g_imported_scene = prism::graphics::SceneDataAdapter::ImportResources(buf.data(), static_cast<u32>(sz));
         return g_imported_scene.meshes.empty() ? 0u : 1u;
     }
 
@@ -235,7 +235,7 @@ extern "C" {
 #include <vector>
 
 namespace {
-    primal::graphics::ImportedResources g_imported_scene{};
+    prism::graphics::ImportedResources g_imported_scene{};
     std::vector<std::string> g_imported_path_storage;
 
     struct MeshImportRequest
@@ -248,9 +248,9 @@ namespace {
     std::unordered_map<u64, std::shared_ptr<MeshImportRequest>> g_mesh_requests;
     std::atomic<u64> g_next_mesh_request_id{ 1 };
 
-    void OnMeshLoadComplete(std::shared_ptr<MeshImportRequest> req, primal::id::id_type mesh_id)
+    void OnMeshLoadComplete(std::shared_ptr<MeshImportRequest> req, prism::id::id_type mesh_id)
     {
-        if (mesh_id != primal::id::invalid_id)
+        if (mesh_id != prism::id::invalid_id)
         {
             req->mesh_id.store(static_cast<u64>(mesh_id));
             req->status.store(1u);
@@ -266,12 +266,12 @@ extern "C" {
 
     EDITOR_INTERFACE u32 InitializeAssetSystem()
     {
-        return primal::content::AsyncResourceLoader::Initialize() ? 1u : 0u;
+        return prism::content::AsyncResourceLoader::Initialize() ? 1u : 0u;
     }
 
     EDITOR_INTERFACE void ShutdownAssetSystem()
     {
-        primal::content::AsyncResourceLoader::Shutdown();
+        prism::content::AsyncResourceLoader::Shutdown();
         {
             std::lock_guard<std::mutex> lock(g_mesh_requests_mutex);
             g_mesh_requests.clear();
@@ -280,19 +280,19 @@ extern "C" {
         // Content registries own GPU meshes and RHIMeshAsset free-list slots.
         // Release them while the graphics device is still alive; otherwise
         // process-exit static destructors abort on non-empty free lists.
-        primal::engine_dll::ReleaseDefaultMaterial();
-        primal::content::shutdown();
+        prism::engine_dll::ReleaseDefaultMaterial();
+        prism::content::shutdown();
     }
 
-    EDITOR_INTERFACE u32 ImportTexture(const char* path, primal::content::TextureImportResult* out_result)
+    EDITOR_INTERFACE u32 ImportTexture(const char* path, prism::content::TextureImportResult* out_result)
     {
         if (!path || !out_result) return 0u;
-        std::memset(out_result, 0, sizeof(primal::content::TextureImportResult));
+        std::memset(out_result, 0, sizeof(prism::content::TextureImportResult));
         std::strncpy(out_result->path, path, sizeof(out_result->path) - 1);
 
-        primal::utl::vector<std::string> paths;
+        prism::utl::vector<std::string> paths;
         paths.push_back(std::string(path));
-        auto results = primal::content::AsyncResourceLoader::Get()
+        auto results = prism::content::AsyncResourceLoader::Get()
             ->LoadTexturesParallel(paths);
         if (results.empty() || !results[0].success) {
             if (!results.empty()) {
@@ -313,17 +313,17 @@ extern "C" {
 
     EDITOR_INTERFACE u64 ImportCookedTexture(const char* path)
     {
-        if (!path) return static_cast<u64>(primal::id::invalid_id);
+        if (!path) return static_cast<u64>(prism::id::invalid_id);
         std::ifstream file(path, std::ios::binary | std::ios::ate);
-        if (!file) return static_cast<u64>(primal::id::invalid_id);
+        if (!file) return static_cast<u64>(prism::id::invalid_id);
         const auto size = file.tellg();
-        if (size <= 0) return static_cast<u64>(primal::id::invalid_id);
+        if (size <= 0) return static_cast<u64>(prism::id::invalid_id);
         file.seekg(0, std::ios::beg);
         std::vector<u8> bytes(static_cast<size_t>(size));
         if (!file.read(reinterpret_cast<char*>(bytes.data()), size))
-            return static_cast<u64>(primal::id::invalid_id);
-        return static_cast<u64>(primal::content::create_resource(
-            bytes.data(), primal::content::asset_type::texture));
+            return static_cast<u64>(prism::id::invalid_id);
+        return static_cast<u64>(prism::content::create_resource(
+            bytes.data(), prism::content::asset_type::texture));
     }
 
     EDITOR_INTERFACE u64 ImportMeshAsync(const char* path)
@@ -338,12 +338,12 @@ extern "C" {
             g_mesh_requests[request_id] = req;
         }
 
-        auto callback = [req](primal::id::id_type mesh_id)
+        auto callback = [req](prism::id::id_type mesh_id)
         {
             OnMeshLoadComplete(req, mesh_id);
         };
 
-        auto handle = primal::content::AsyncResourceLoader::Get()
+        auto handle = prism::content::AsyncResourceLoader::Get()
             ->LoadMeshAsync(std::string(path), callback);
 
         if (!handle)
@@ -379,20 +379,20 @@ extern "C" {
 
     EDITOR_INTERFACE void TickAssetSystem()
     {
-        if (auto* loader = primal::content::AsyncResourceLoader::Get()) {
+        if (auto* loader = prism::content::AsyncResourceLoader::Get()) {
             loader->ProcessPendingUploads();
         }
     }
 
     EDITOR_INTERFACE u32 GetPendingUploadCount()
     {
-        auto* loader = primal::content::AsyncResourceLoader::Get();
+        auto* loader = prism::content::AsyncResourceLoader::Get();
         return loader ? loader->GetPendingUploadCount() : 0u;
     }
 
     EDITOR_INTERFACE void TickMainThreadJobs()
     {
-        primal::jobsystem::JobSystem::ProcessMainThreadJobs();
+        prism::jobsystem::JobSystem::ProcessMainThreadJobs();
     }
 
     EDITOR_INTERFACE u32 ImportSceneBinary(const char* path) {
@@ -405,7 +405,7 @@ extern "C" {
         std::vector<char> buf(static_cast<size_t>(sz));
         if (!f.read(buf.data(), sz)) return 0u;
 
-        g_imported_scene = primal::graphics::SceneDataAdapter::ImportResources(buf.data(), static_cast<u32>(sz));
+        g_imported_scene = prism::graphics::SceneDataAdapter::ImportResources(buf.data(), static_cast<u32>(sz));
         return g_imported_scene.meshes.empty() ? 0u : 1u;
     }
 

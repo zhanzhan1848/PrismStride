@@ -1,7 +1,7 @@
 #pragma once
 #include <cstdint>
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 // Stable SkyColor.w wire values. Captured mode 0 always means the legacy
 // directional-radiance reconstruction; a new default must not reinterpret it.
@@ -31,4 +31,4 @@ constexpr const char* DDGIAnalyticHistoryOperatorName(DDGIAnalyticHistoryMode mo
     return "unknown";
 }
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

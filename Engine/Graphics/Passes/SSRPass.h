@@ -8,7 +8,7 @@
 #include "Graphics/RHI/Core/RHIPipelineLayout.h"
 #include "Graphics/RHI/Core/RHIMath.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 class SSRPass {
 public:
@@ -51,4 +51,4 @@ private:
     void* paramBufferMapped_[rhi::MAX_FRAMES_IN_FLIGHT];
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

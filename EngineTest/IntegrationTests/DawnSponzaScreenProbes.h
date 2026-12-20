@@ -1,11 +1,11 @@
 #pragma once
 #include "DawnSponzaGBufferFormats.h"
 #include "DawnSponzaGather.h"
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 class ScreenProbePlacement {
 public:
     struct Params {
-        primal::math::m4x4 viewProjection,inverseVP;
+        prism::math::m4x4 viewProjection,inverseVP;
         float camera[4]{},grid[4]{},trace[4]{};
         float sdfOrigins[3][4]{},sdfVoxels[3][4]{},sdfExtents[3][4]{},sdfResolutions[4]{};
         float surfaceCache[4]{},ddgi[2][4]{},hzb[4]{},cache[4]{},diagnostics[4]{},hint[4]{},sky[4]{},wrc[2][4]{};

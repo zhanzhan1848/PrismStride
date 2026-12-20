@@ -8,7 +8,7 @@
 #include <directxmath.h>
 #endif
 
-namespace primal::tools
+namespace prism::tools
 {
 	namespace
 	{

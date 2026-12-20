@@ -22,7 +22,7 @@
 
 #include <cassert>
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 WFCSolver::WFCSolver()
     : observer_(std::make_unique<WFCMinEntropyObserver>()) {}
@@ -272,4 +272,4 @@ void WFCSolver::ResetToDefaultObserver() {
     observer_ = std::make_unique<WFCMinEntropyObserver>();
 }
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

@@ -14,7 +14,7 @@
 #include "RHI/Core/RHIDevice.h"
 
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 /**
  * @brief 渲染纹理类
@@ -30,7 +30,7 @@ public:
      * @param entityId ECS实体ID
      * @return RenderTexture指针，如果未找到则返回nullptr
      */
-    static RenderTexture* GetByEntityId(primal::id::id_type entityId);
+    static RenderTexture* GetByEntityId(prism::id::id_type entityId);
 
     // === 构造与析构 ===
     
@@ -49,7 +49,7 @@ public:
      * @return 是否创建成功
      */
     bool Create(rhi::RHIDeviceBase* device, 
-                primal::id::id_type entityId,
+                prism::id::id_type entityId,
                 const rhi::TextureDesc& desc,
                 const void* initialData = nullptr, 
                 u64 dataSize = 0);
@@ -119,7 +119,7 @@ public:
      * @brief 获取关联的实体ID
      * @return 实体ID
      */
-    primal::id::id_type GetEntityId() const { return entityId_; }
+    prism::id::id_type GetEntityId() const { return entityId_; }
 
     /**
      * @brief 检查资源是否有效
@@ -132,11 +132,11 @@ private:
     
     rhi::ResourceHandle textureHandle_;     ///< RHI 纹理资源句柄
     rhi::TextureDesc desc_;                 ///< 纹理描述符副本
-    primal::id::id_type entityId_;          ///< 关联的 ECS 实体 ID
+    prism::id::id_type entityId_;          ///< 关联的 ECS 实体 ID
     
     // === 静态注册表 ===
     
-    static std::unordered_map<primal::id::id_type, RenderTexture*> registry_;
+    static std::unordered_map<prism::id::id_type, RenderTexture*> registry_;
     static std::mutex registry_mutex_;
 
     // === 辅助函数 ===
@@ -145,4 +145,4 @@ private:
     void Unregister();
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

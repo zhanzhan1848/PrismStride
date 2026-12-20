@@ -9,7 +9,7 @@
 #include <functional>
 #include <unordered_map>
 
-namespace primal::particles {
+namespace prism::particles {
 
 // -----------------------------------------------------------------------------
 // Particle Preset
@@ -195,12 +195,12 @@ bool is_initialized();
 
 } // namespace preset_system
 
-} // namespace primal::particles
+} // namespace prism::particles
 
 #else
 
 // Stub implementation when particle system is disabled
-namespace primal::particles {
+namespace prism::particles {
 
 struct particle_preset {};
 class preset_manager {};
@@ -212,6 +212,6 @@ namespace preset_system {
     inline bool is_initialized() { return false; }
 }
 
-} // namespace primal::particles
+} // namespace prism::particles
 
 #endif // !DISABLE_PARTICLE_SYSTEM

@@ -5,7 +5,7 @@
 #include "EngineAPI/Camera.h"
 #include "EngineAPI/CameraComponent.h"
 
-namespace primal::camera {
+namespace prism::camera {
 
 struct init_info
 {
@@ -50,4 +50,4 @@ void set_view_width(component c, f32 width);
 void set_view_height(component c, f32 height);
 void set_range(component c, f32 near_z, f32 far_z);
 
-} // namespace primal::camera
+} // namespace prism::camera

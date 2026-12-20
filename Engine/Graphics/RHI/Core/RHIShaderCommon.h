@@ -3,7 +3,7 @@
 #include "Graphics/RHI/Core/RHITypes.h"
 #include "Graphics/RHI/Core/RHIMath.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // 参考 Engine/Graphics/Metal/shaders/CommonTypes.metal
 // 确保与 Shader 中的结构体对齐一致 (16字节对齐)
@@ -103,4 +103,4 @@ static_assert(offsetof(LightParameters, attenuation) == 96, "LightParameters.att
 static_assert(offsetof(LightParameters, photometric) == 124, "LightParameters.photometric offset mismatch");
 static_assert(offsetof(LightParameters, viewProjection) == 128, "LightParameters.viewProjection offset mismatch");
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

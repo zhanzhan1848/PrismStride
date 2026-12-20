@@ -6,9 +6,9 @@
 #include <cstring>
 #include <cstdlib>
 #include <cstdio>
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 static void Require(bool ok, const char* message) {
-    if (!ok) { primal::diag::Emit(primal::diag::kLevelError, "DawnReadback", message); std::exit(1); }
+    if (!ok) { prism::diag::Emit(prism::diag::kLevelError, "DawnReadback", message); std::exit(1); }
 }
 int main() {
     DeviceDesc dd{}; dd.platform = RHIPlatform::Dawn; dd.enableValidation = true;

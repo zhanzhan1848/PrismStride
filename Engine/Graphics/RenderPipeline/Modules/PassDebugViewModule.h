@@ -5,7 +5,7 @@
 #include "Graphics/RenderPipeline/PassDebugView.h"
 #include "Utilities/MathTypes.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 namespace rendergraph { class RenderGraph; }
 
 // ============================================================================
@@ -110,4 +110,4 @@ private:
     };
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

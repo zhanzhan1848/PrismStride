@@ -25,17 +25,17 @@
 #include "Engine/Graphics/RHI/Platforms/Metal/MetalCommandBuffer.h"
 #include "Engine/Graphics/RHI/Platforms/Metal/MetalMath.h"
 
-using namespace primal;
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-using namespace primal::graphics::rendergraph;
+using namespace prism;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+using namespace prism::graphics::rendergraph;
 
 // Initialize static member
 TestParticleSponza* TestParticleSponza::instance = nullptr;
 
 #ifdef TEST_PARTICLE_SPONZA
 Engine_Test::Engine_Test() 
-    : primal::test::RenderTestRunner(std::make_unique<TestParticleSponza>()) 
+    : prism::test::RenderTestRunner(std::make_unique<TestParticleSponza>())
 {}
 #endif
 
@@ -121,7 +121,7 @@ constexpr u32 pfx_graphics_max_instances_helper() { return 4096; }
         return NormalizePath(assetBaseDir + cleanName);
     }
 
-    primal::graphics::rhi::ResourceHandle CreateTextureFromData(RHIDeviceBase* /*device*/, uint32_t width, uint32_t height, const unsigned char* data, bool isSRGB) {
+    prism::graphics::rhi::ResourceHandle CreateTextureFromData(RHIDeviceBase* /*device*/, uint32_t width, uint32_t height, const unsigned char* data, bool isSRGB) {
         // Use correct DataFormat enums instead of hardcoded values
         // RGBA8_UNorm = 36, RGBA8_sRGB = 40
         DataFormat format = isSRGB ? DataFormat::RGBA8_sRGB : DataFormat::RGBA8_UNorm; 
@@ -142,14 +142,14 @@ constexpr u32 pfx_graphics_max_instances_helper() { return 4096; }
         writer.write(slice_pitch);
         writer.write(data, slice_pitch);
 
-        primal::id::id_type id = primal::content::create_resource(blob.data(), primal::content::asset_type::texture);
-        if (primal::id::is_valid(id)) {
-            return primal::content::get_rhi_texture_handle(id);
+        prism::id::id_type id = prism::content::create_resource(blob.data(), prism::content::asset_type::texture);
+        if (prism::id::is_valid(id)) {
+            return prism::content::get_rhi_texture_handle(id);
         }
         return handles::INVALID_RESOURCE;
     }
 
-    primal::graphics::rhi::ResourceHandle LoadTextureFromFile(RHIDeviceBase* device, const std::string& path, bool isNormalMap, bool isSRGB = true) {
+    prism::graphics::rhi::ResourceHandle LoadTextureFromFile(RHIDeviceBase* device, const std::string& path, bool isNormalMap, bool isSRGB = true) {
         int width, height, channels;
         unsigned char* data = stbi_load(path.c_str(), &width, &height, &channels, 4);
         if (!data) {
@@ -203,25 +203,25 @@ constexpr u32 pfx_graphics_max_instances_helper() { return 4096; }
 
 // Shader Buffer Structs
 struct SceneData {
-    primal::math::m4x4 model;
-    primal::math::v4 lightPos;
-    primal::math::v4 lightColor;
-    primal::math::v4 reflectionPlane;
-    primal::math::v4 reflectionPlane2;
-    primal::math::v4 reflectionPlane3;
-    primal::math::m4x4 previousModel;
-    primal::math::v2 jitter;
-    primal::math::v2 previousJitter;
-    primal::math::v2 padding;
-    primal::math::v4 viewPos;
-    primal::math::m4x4 shadowMatrix0;
-    primal::math::m4x4 shadowMatrix1;
+    prism::math::m4x4 model;
+    prism::math::v4 lightPos;
+    prism::math::v4 lightColor;
+    prism::math::v4 reflectionPlane;
+    prism::math::v4 reflectionPlane2;
+    prism::math::v4 reflectionPlane3;
+    prism::math::m4x4 previousModel;
+    prism::math::v2 jitter;
+    prism::math::v2 previousJitter;
+    prism::math::v2 padding;
+    prism::math::v4 viewPos;
+    prism::math::m4x4 shadowMatrix0;
+    prism::math::m4x4 shadowMatrix1;
 };
 
 struct ViewData {
-    primal::math::m4x4 viewProjection;
-    primal::math::m4x4 invViewProjection;
-    primal::math::m4x4 previousViewProjection;
+    prism::math::m4x4 viewProjection;
+    prism::math::m4x4 invViewProjection;
+    prism::math::m4x4 previousViewProjection;
 };
 
 // Pass Data Structs
@@ -262,23 +262,23 @@ bool TestParticleSponza::Initialize() {
     instance = this;
     
     // 0. Initialize JobSystem and AsyncResourceLoader
-    if (!primal::jobsystem::JobSystem::Initialize(primal::jobsystem::JobSchedulerConfig::Default())) {
+    if (!prism::jobsystem::JobSystem::Initialize(prism::jobsystem::JobSchedulerConfig::Default())) {
         std::cerr << "Failed to initialize JobSystem" << std::endl;
         return false;
     }
-    std::cout << "JobSystem initialized with " << primal::jobsystem::JobSystem::GetWorkerCount() << " workers" << std::endl;
+    std::cout << "JobSystem initialized with " << prism::jobsystem::JobSystem::GetWorkerCount() << " workers" << std::endl;
     
-    if (!primal::content::AsyncResourceLoader::Initialize()) {
+    if (!prism::content::AsyncResourceLoader::Initialize()) {
         std::cerr << "Failed to initialize AsyncResourceLoader" << std::endl;
         return false;
     }
     std::cout << "AsyncResourceLoader initialized" << std::endl;
     
     // 1. Initialize Device (Metal)
-    primal::graphics::rhi::DeviceDesc deviceDesc;
-    deviceDesc.platform = primal::graphics::rhi::RHIPlatform::Metal;
+    prism::graphics::rhi::DeviceDesc deviceDesc;
+    deviceDesc.platform = prism::graphics::rhi::RHIPlatform::Metal;
     deviceDesc.enableDebug = true;
-    auto metalDevice = std::make_unique<primal::graphics::rhi::MetalDevice>(deviceDesc);
+    auto metalDevice = std::make_unique<prism::graphics::rhi::MetalDevice>(deviceDesc);
     
     if (!metalDevice->Initialize()) {
         std::cerr << "Failed to initialize Metal Device" << std::endl;
@@ -286,15 +286,15 @@ bool TestParticleSponza::Initialize() {
     }
     
     device = metalDevice.get();    
-    primal::graphics::rhi::g_deviceManager.RegisterDevice(device);
+    prism::graphics::rhi::g_deviceManager.RegisterDevice(device);
     device_ownership = std::move(metalDevice);
 
     // 2. Initialize Window & RenderSystem
-    primal::platform::window_init_info winInfo{
+    prism::platform::window_init_info winInfo{
         nullptr, nullptr,
         "TestParticleSponza", 100, 100, 1280, 720
     };
-    window = primal::platform::create_window(&winInfo);
+    window = prism::platform::create_window(&winInfo);
     
     renderWidth = window.width();
     renderHeight = window.height();
@@ -303,7 +303,7 @@ bool TestParticleSponza::Initialize() {
     renderHeight *= 2;
 #endif
 
-    primal::graphics::RenderSystemInitInfo sysInfo;
+    prism::graphics::RenderSystemInitInfo sysInfo;
     sysInfo.device = device;
     sysInfo.window = window.handle();
     sysInfo.width = renderWidth;
@@ -419,18 +419,18 @@ bool TestParticleSponza::Initialize() {
     // ============================================
     // Initialize Particle System
     // ============================================
-    if (!primal::particles::initialize()) {
+    if (!prism::particles::initialize()) {
         std::cerr << "Failed to initialize particle system" << std::endl;
         return false;
     }
     std::cout << "Particle system initialized" << std::endl;
     
     // Initialize CPU processor for particle spawning
-    primal::particles::initialize_cpu_processor();
+    prism::particles::initialize_cpu_processor();
     std::cout << "Particle CPU processor initialized" << std::endl;
     
     // Create particle emitter - configured for random colors, sizes, spherical emission, +X movement
-    primal::particles::emitter_config particleConfig;
+    prism::particles::emitter_config particleConfig;
     particleConfig.max_particles = 5000;
     particleConfig.spawn_rate = particleSpawnRate;
     particleConfig.lifetime_min = particleLifetime * 0.5f;
@@ -438,39 +438,39 @@ bool TestParticleSponza::Initialize() {
     
     // Spherical emission with +X direction bias
     // Velocity range: primarily +X direction with some spread
-    particleConfig.velocity_min = primal::math::v3{ 0.5f, -1.0f, -1.0f };  // Min velocity (+X direction with spread)
-    particleConfig.velocity_max = primal::math::v3{ 3.0f, 1.0f, 1.0f };   // Max velocity (more +X)
+    particleConfig.velocity_min = prism::math::v3{ 0.5f, -1.0f, -1.0f };  // Min velocity (+X direction with spread)
+    particleConfig.velocity_max = prism::math::v3{ 3.0f, 1.0f, 1.0f };   // Max velocity (more +X)
     
     // Random colors - full spectrum for vibrant particles
-    particleConfig.color_start = primal::math::v4{ 1.0f, 0.2f, 0.2f, 1.0f };  // Warm start (red/orange)
-    particleConfig.color_end = primal::math::v4{ 0.2f, 0.5f, 1.0f, 0.8f };    // Cool end (blue/cyan)
+    particleConfig.color_start = prism::math::v4{ 1.0f, 0.2f, 0.2f, 1.0f };  // Warm start (red/orange)
+    particleConfig.color_end = prism::math::v4{ 0.2f, 0.5f, 1.0f, 0.8f };    // Cool end (blue/cyan)
     
     // Particle sizes (reduced for better appearance)
-    particleConfig.scale_min = primal::math::v2{ 0.3f, 0.3f };
-    particleConfig.scale_max = primal::math::v2{ 0.8f, 0.8f };
+    particleConfig.scale_min = prism::math::v2{ 0.3f, 0.3f };
+    particleConfig.scale_max = prism::math::v2{ 0.8f, 0.8f };
     
     // Light gravity and drag for visible movement
-    // particleConfig.scale_min = primal::math::v2{ 0.3f, 0.3f };
-    // particleConfig.scale_max = primal::math::v2{ 0.8f, 0.8f };
-    // particleConfig.scale_min = primal::math::v2{ 5.0f, 5.0f };
-    // particleConfig.scale_max = primal::math::v2{ 10.0f, 10.0f };
+    // particleConfig.scale_min = prism::math::v2{ 0.3f, 0.3f };
+    // particleConfig.scale_max = prism::math::v2{ 0.8f, 0.8f };
+    // particleConfig.scale_min = prism::math::v2{ 5.0f, 5.0f };
+    // particleConfig.scale_max = prism::math::v2{ 10.0f, 10.0f };
     
     // Light gravity and drag for visible movement
-    particleConfig.gravity = primal::math::v3{ 0.0f, -2.0f, 0.0f };
+    particleConfig.gravity = prism::math::v3{ 0.0f, -2.0f, 0.0f };
     particleConfig.drag = 0.1f;
     
     // Additive blending for bright particles
-    particleConfig.blending = primal::particles::blend_mode::additive;
+    particleConfig.blending = prism::particles::blend_mode::additive;
     particleConfig.depth_write = false;
     
-    particleEmitter = primal::particles::create_emitter(particleConfig);
-    if (particleEmitter == primal::particles::invalid_id) {
+    particleEmitter = prism::particles::create_emitter(particleConfig);
+    if (particleEmitter == prism::particles::invalid_id) {
         std::cerr << "Failed to create particle emitter" << std::endl;
         return false;
     }
     
     // Set emitter position (lion mesh location in Sponza - approximately center of scene, elevated)
-    auto* emitter = primal::particles::get_emitter(particleEmitter);
+    auto* emitter = prism::particles::get_emitter(particleEmitter);
     if (emitter) {
         // Lion statue is roughly at this position in Crytek Sponza
         emitter->set_position(emitterPosition);
@@ -483,13 +483,13 @@ bool TestParticleSponza::Initialize() {
         std::cerr << "Failed to initialize particle pass" << std::endl;
         return false;
     }
-    particlePass_.set_blend_mode(primal::particles::blend_mode::additive);
+    particlePass_.set_blend_mode(prism::particles::blend_mode::additive);
     particlePass_.set_depth_write_enabled(false);
     particlePass_.set_depth_test_enabled(false);  // Disable depth test for debugging
 
     // ---- PFX mesh 粒子（N2 渲染半边门禁）：1000 实例刚体化立方体 ----
     {
-        using namespace primal::pfx;
+        using namespace prism::pfx;
         if (!is_initialized()) initialize({});
         const char* pfx_json = R"json({"capacity":2000,"seed":42,"stages":{
             "spawn":[{"module":"SpawnBurst","count":1000,"period":1000}],
@@ -519,9 +519,9 @@ bool TestParticleSponza::Initialize() {
                           {"module":"IntegrateVelocity"},
                           {"module":"KillVolume","shape":"plane","normal":[0,1,0],
                            "response":"clamp"}]}})json";
-            primal::pfx::emitter_program dprog;
-            if (primal::pfx::compile_emitter_from_text(decal_json, strlen(decal_json), dprog, pfx_err)) {
-                pfxDecalEmitter_ = primal::pfx::emitter_create_from_program(dprog);
+            prism::pfx::emitter_program dprog;
+            if (prism::pfx::compile_emitter_from_text(decal_json, strlen(decal_json), dprog, pfx_err)) {
+                pfxDecalEmitter_ = prism::pfx::emitter_create_from_program(dprog);
             }
         }
 
@@ -532,9 +532,9 @@ bool TestParticleSponza::Initialize() {
                     {"module":"AddVelocity","mode":"fixed","direction":[1,0.6,0.2],"speed_min":3,"speed_max":3}],
             "update":[{"module":"GravityForce","gravity":[0,-2,0]},
                       {"module":"IntegrateVelocity"}]}})json";
-        primal::pfx::emitter_program tprog;
-        if (primal::pfx::compile_emitter_from_text(trail_json, strlen(trail_json), tprog, pfx_err)) {
-            pfxTrailEmitter_ = primal::pfx::emitter_create_from_program(tprog);
+        prism::pfx::emitter_program tprog;
+        if (prism::pfx::compile_emitter_from_text(trail_json, strlen(trail_json), tprog, pfx_err)) {
+            pfxTrailEmitter_ = prism::pfx::emitter_create_from_program(tprog);
         }
         if (particleFXRibbonPass_.initialize(device)) {
             particleFXRibbonPass_.set_color(1.0f, 0.6f, 0.2f, 0.8f);
@@ -552,9 +552,9 @@ bool TestParticleSponza::Initialize() {
             "init":[{"module":"SetLifetime","min":60,"max":60},
                     {"module":"ShapeLocation","shape":"box","half":[0.3,0.05,0.3]},
                     {"module":"AddVelocity","mode":"fixed","direction":[0,-1,0],"speed_min":1,"speed_max":2}]}})json";
-        primal::pfx::emitter_program wprog;
-        if (primal::pfx::compile_emitter_from_text(water_json, strlen(water_json), wprog, pfx_err)) {
-            pfxWaterEmitter_ = primal::pfx::emitter_create_from_program(wprog);
+        prism::pfx::emitter_program wprog;
+        if (prism::pfx::compile_emitter_from_text(water_json, strlen(water_json), wprog, pfx_err)) {
+            pfxWaterEmitter_ = prism::pfx::emitter_create_from_program(wprog);
         }
         std::cout << "[ParticleFX] water column emitter ready (id=" << pfxWaterEmitter_ << ")" << std::endl;
     }
@@ -580,16 +580,16 @@ void TestParticleSponza::Resize(uint32_t width, uint32_t height) {
 
 void TestParticleSponza::Run() {
     // Update Camera & Input
-    // primal::input::input::update(); // Handled by engine/platform
+    // prism::input::input::update(); // Handled by engine/platform
     m_camera.Update(0.016f); // Fixed dt for test
     
     // Process main thread callbacks (for async resource loading)
     jobsystem::JobSystem::ProcessMainThreadJobs();
     
-    primal::input::input_value val;
+    prism::input::input_value val;
 
     // F1: Meshlet Mode (use our own state tracking for reliable edge detection)
-    primal::input::get(primal::input::input_source::keyboard, primal::input::input_code::key_f1, val);
+    prism::input::get(prism::input::input_source::keyboard, prism::input::input_code::key_f1, val);
     bool f1_current = val.current.x > 0.0f;
     if (f1_current && !keyState.f1_prev) {
         debugSettings.enable = true;
@@ -603,7 +603,7 @@ void TestParticleSponza::Run() {
     keyState.f1_prev = f1_current;
 
     // F2: SDF Mode
-    primal::input::get(primal::input::input_source::keyboard, primal::input::input_code::key_f2, val);
+    prism::input::get(prism::input::input_source::keyboard, prism::input::input_code::key_f2, val);
     bool f2_current = val.current.x > 0.0f;
     if (f2_current && !keyState.f2_prev) {
         debugSettings.enable = true;
@@ -617,7 +617,7 @@ void TestParticleSponza::Run() {
     keyState.f2_prev = f2_current;
 
     // F3: Voxel Mode
-    primal::input::get(primal::input::input_source::keyboard, primal::input::input_code::key_f3, val);
+    prism::input::get(prism::input::input_source::keyboard, prism::input::input_code::key_f3, val);
     bool f3_current = val.current.x > 0.0f;
     if (f3_current && !keyState.f3_prev) {
         debugSettings.enable = true;
@@ -631,7 +631,7 @@ void TestParticleSponza::Run() {
     keyState.f3_prev = f3_current;
 
     // F4: Vector Field Mode
-    primal::input::get(primal::input::input_source::keyboard, primal::input::input_code::key_f4, val);
+    prism::input::get(prism::input::input_source::keyboard, prism::input::input_code::key_f4, val);
     bool f4_current = val.current.x > 0.0f;
     if (f4_current && !keyState.f4_prev) {
         debugSettings.enable = true;
@@ -645,7 +645,7 @@ void TestParticleSponza::Run() {
     keyState.f4_prev = f4_current;
     
     // F5: Toggle Enable/Disable
-    primal::input::get(primal::input::input_source::keyboard, primal::input::input_code::key_f5, val);
+    prism::input::get(prism::input::input_source::keyboard, prism::input::input_code::key_f5, val);
     bool f5_current = val.current.x > 0.0f;
     if (f5_current && !keyState.f5_prev) {
         debugSettings.enable = !debugSettings.enable;
@@ -654,13 +654,13 @@ void TestParticleSponza::Run() {
     keyState.f5_prev = f5_current;
 
     // Up/Down: Change Slice Depth
-    primal::input::get(primal::input::input_source::keyboard, primal::input::input_code::key_up, val);
+    prism::input::get(prism::input::input_source::keyboard, prism::input::input_code::key_up, val);
     if (val.current.x > 0.0f) {
         debugSettings.slice_depth += 0.01f;
         if (debugSettings.slice_depth > 1.0f) debugSettings.slice_depth = 1.0f;
         std::cout << "Slice Depth: " << debugSettings.slice_depth << std::endl;
     }
-    primal::input::get(primal::input::input_source::keyboard, primal::input::input_code::key_down, val);
+    prism::input::get(prism::input::input_source::keyboard, prism::input::input_code::key_down, val);
     if (val.current.x > 0.0f) {
         debugSettings.slice_depth -= 0.01f;
         if (debugSettings.slice_depth < 0.0f) debugSettings.slice_depth = 0.0f;
@@ -672,11 +672,11 @@ void TestParticleSponza::Run() {
     // Particle System Controls
     // ============================================
     // F6: Toggle particle system
-    primal::input::get(primal::input::input_source::keyboard, primal::input::input_code::key_f6, val);
+    prism::input::get(prism::input::input_source::keyboard, prism::input::input_code::key_f6, val);
     bool f6_current = val.current.x > 0.0f;
     if (f6_current && !keyState.f6_prev) {
         particlesEnabled = !particlesEnabled;
-        auto* emitter = primal::particles::get_emitter(particleEmitter);
+        auto* emitter = prism::particles::get_emitter(particleEmitter);
         if (emitter) {
             emitter->set_active(particlesEnabled);
         }
@@ -685,11 +685,11 @@ void TestParticleSponza::Run() {
     keyState.f6_prev = f6_current;
     
     // F7: Decrease spawn rate
-    primal::input::get(primal::input::input_source::keyboard, primal::input::input_code::key_f7, val);
+    prism::input::get(prism::input::input_source::keyboard, prism::input::input_code::key_f7, val);
     bool f7_current = val.current.x > 0.0f;
     if (f7_current && !keyState.f7_prev) {
         particleSpawnRate = std::max(10.0f, particleSpawnRate - 25.0f);
-        auto* emitter = primal::particles::get_emitter(particleEmitter);
+        auto* emitter = prism::particles::get_emitter(particleEmitter);
         if (emitter) {
             auto config = emitter->get_config();
             config.spawn_rate = particleSpawnRate;
@@ -700,11 +700,11 @@ void TestParticleSponza::Run() {
     keyState.f7_prev = f7_current;
     
     // F8: Increase spawn rate
-    primal::input::get(primal::input::input_source::keyboard, primal::input::input_code::key_f8, val);
+    prism::input::get(prism::input::input_source::keyboard, prism::input::input_code::key_f8, val);
     bool f8_current = val.current.x > 0.0f;
     if (f8_current && !keyState.f8_prev) {
         particleSpawnRate = std::min(500.0f, particleSpawnRate + 25.0f);
-        auto* emitter = primal::particles::get_emitter(particleEmitter);
+        auto* emitter = prism::particles::get_emitter(particleEmitter);
         if (emitter) {
             auto config = emitter->get_config();
             config.spawn_rate = particleSpawnRate;
@@ -716,17 +716,17 @@ void TestParticleSponza::Run() {
     
     // Update particle system
     const float deltaTime = 0.016f; // Fixed timestep for test
-    primal::particles::update(deltaTime);
+    prism::particles::update(deltaTime);
     
     // Update emitter position and direction based on camera
-    auto* emitter = primal::particles::get_emitter(particleEmitter);
+    auto* emitter = prism::particles::get_emitter(particleEmitter);
     if (emitter && particlesEnabled) {
         // Get camera position for spawning
-        primal::math::v3 camPos = m_camera.GetPosition();
+        prism::math::v3 camPos = m_camera.GetPosition();
         
         // Set emitter position slightly in front of camera (avoid near clipping plane)
-        primal::math::v3 camForward = m_camera.GetForward();
-        primal::math::v3 spawnOffset = camForward * 2.0f; // 2 units in front of camera
+        prism::math::v3 camForward = m_camera.GetForward();
+        prism::math::v3 spawnOffset = camForward * 2.0f; // 2 units in front of camera
         emitter->set_position(camPos + spawnOffset);
         
         // Get current config and update velocity
@@ -738,12 +738,12 @@ void TestParticleSponza::Run() {
         float maxSpeed = 3.0f;
         float spread = 0.5f; // Spread angle factor
         
-        config.velocity_min = primal::math::v3{
+        config.velocity_min = prism::math::v3{
             camForward.x * minSpeed - spread,
             camForward.y * minSpeed - spread,
             camForward.z * minSpeed - spread
         };
-        config.velocity_max = primal::math::v3{
+        config.velocity_max = prism::math::v3{
             camForward.x * maxSpeed + spread,
             camForward.y * maxSpeed + spread,
             camForward.z * maxSpeed + spread
@@ -753,14 +753,14 @@ void TestParticleSponza::Run() {
     }
     
     // Sync particle data to GPU frame
-    primal::particles::set_frame_index(renderSystem.GetCurrentFrameIndex());
+    prism::particles::set_frame_index(renderSystem.GetCurrentFrameIndex());
     
     // Debug output
     static u32 lastParticleReport = 0;
     if (frameCount - lastParticleReport > 60) { // Every ~1 second at 60fps
         lastParticleReport = frameCount;
-        auto stats = primal::particles::get_pool_stats();
-        auto* em = primal::particles::get_emitter(particleEmitter);
+        auto stats = prism::particles::get_pool_stats();
+        auto* em = prism::particles::get_emitter(particleEmitter);
         if (em) {
             auto pos = em->get_position();
             std::cout << "[Particles] Active: " << stats.allocated << "/" << stats.capacity 
@@ -1011,7 +1011,7 @@ void TestParticleSponza::Shutdown() {
     instance = nullptr;
 
     if (window.is_valid()) {
-        primal::platform::remove_window(window.get_id());
+        prism::platform::remove_window(window.get_id());
     }
     
 #ifndef DISABLE_PARTICLE_SYSTEM
@@ -1022,25 +1022,25 @@ void TestParticleSponza::Shutdown() {
     // Don't call it again to avoid double-free crash
     // particlePass_.shutdown();
     
-    if (particleEmitter != primal::particles::invalid_id) {
-        primal::particles::destroy_emitter(particleEmitter);
-        particleEmitter = primal::particles::invalid_id;
+    if (particleEmitter != prism::particles::invalid_id) {
+        prism::particles::destroy_emitter(particleEmitter);
+        particleEmitter = prism::particles::invalid_id;
         std::cout << "Particle emitter destroyed" << std::endl;
     }
     
-    primal::particles::shutdown_cpu_processor();
-    primal::particles::shutdown();
+    prism::particles::shutdown_cpu_processor();
+    prism::particles::shutdown();
     std::cout << "Particle system shutdown" << std::endl;
     
 
 #endif
     
     // Cleanup Global Content Resources (GPU Meshes)
-    primal::content::shutdown();
+    prism::content::shutdown();
     
     // Shutdown JobSystem and AsyncResourceLoader
-    primal::content::AsyncResourceLoader::Shutdown();
-    primal::jobsystem::JobSystem::Shutdown();
+    prism::content::AsyncResourceLoader::Shutdown();
+    prism::jobsystem::JobSystem::Shutdown();
     
     std::cout << "TestParticleSponza::Shutdown End" << std::endl;
 }
@@ -1164,7 +1164,7 @@ bool TestParticleSponza::SetupPipelines() {
     {
         DescriptorSetLayoutHandle setLayouts[] = { globalSetLayout, materialSetLayout };
         PushConstantRange pushConstantRanges[] = {
-            { ShaderStage::Vertex, 2, sizeof(primal::math::m4x4) }
+            { ShaderStage::Vertex, 2, sizeof(prism::math::m4x4) }
         };
         PipelineLayoutDesc plDesc{
             .setLayoutCount = 2,
@@ -1242,7 +1242,7 @@ bool TestParticleSponza::SetupPipelines() {
     {
         DescriptorSetLayoutHandle setLayous[]{ globalSetLayout, materialSetLayout };
         PushConstantRange pushConstantRanges[] = {
-            { ShaderStage::Vertex, 2, sizeof(primal::math::m4x4) }
+            { ShaderStage::Vertex, 2, sizeof(prism::math::m4x4) }
         };
         PipelineLayoutDesc plDesc{
             .setLayoutCount = 2,
@@ -1304,8 +1304,8 @@ bool TestParticleSponza::SetupPipelines() {
     return true; 
 }
 
-void CompareModelFiles(primal::graphics::rhi::RHIDeviceBase* device) {
-    using namespace primal::graphics;
+void CompareModelFiles(prism::graphics::rhi::RHIDeviceBase* device) {
+    using namespace prism::graphics;
     std::cout << "\n========== Model Analysis Start ==========\n";
 
     std::string baseDir = "/Users/zhanyuanwei/Desktop/GameEngine_VulkanCPP/EngineTest/assets/";
@@ -1401,7 +1401,7 @@ bool TestParticleSponza::LoadScene() {
         std::vector<char> buffer(size);
         if (!file.read(buffer.data(), size)) return false;
         
-        primal::graphics::SceneDataAdapter adapter;
+        prism::graphics::SceneDataAdapter adapter;
         sceneMeshes = adapter.LoadRenderItemData(device, buffer.data(), (uint32_t)buffer.size());
         return !sceneMeshes.empty();
     };
@@ -1414,7 +1414,7 @@ bool TestParticleSponza::LoadScene() {
         // Pre-create RHIGpuMesh objects for debug visualization
         int gpuMeshCount = 0;
         for (const auto& meshInfo : sceneMeshes) {
-            if (meshInfo.meshEntityId != primal::id::invalid_id) {
+            if (meshInfo.meshEntityId != prism::id::invalid_id) {
                 auto* gpuMesh = content::get_rhi_gpu_mesh(
                     content::get_rhi_mesh_id(meshInfo.meshEntityId));
                 if (gpuMesh) {
@@ -1440,7 +1440,7 @@ bool TestParticleSponza::LoadScene() {
         // Pre-create RHIGpuMesh objects for debug visualization
         int gpuMeshCount = 0;
         for (const auto& meshInfo : sceneMeshes) {
-            if (meshInfo.meshEntityId != primal::id::invalid_id) {
+            if (meshInfo.meshEntityId != prism::id::invalid_id) {
                 auto* gpuMesh = content::get_rhi_gpu_mesh(
                     content::get_rhi_mesh_id(meshInfo.meshEntityId));
                 if (gpuMesh) {
@@ -1507,9 +1507,9 @@ bool TestParticleSponza::LoadScene() {
             }
         }
         
-        primal::graphics::RenderProxy proxy = primal::graphics::RenderProxy::Create(
-            primal::id::invalid_id, primal::id::invalid_id, primal::id::invalid_id);
-        proxy.transform = primal::graphics::rhi::math::MatrixIdentity();
+        prism::graphics::RenderProxy proxy = prism::graphics::RenderProxy::Create(
+            prism::id::invalid_id, prism::id::invalid_id, prism::id::invalid_id);
+        proxy.transform = prism::graphics::rhi::math::MatrixIdentity();
         scene.AddProxy(proxy);
     }
     
@@ -1525,7 +1525,7 @@ bool TestParticleSponza::LoadScene() {
 }
 
 bool TestParticleSponza::SetupIBL() {
-    iblPrecomputer = std::make_unique<primal::graphics::rhi::IBLPrecomputer>(device);
+    iblPrecomputer = std::make_unique<prism::graphics::rhi::IBLPrecomputer>(device);
     if (!iblPrecomputer->Initialize()) return false;
 
     TextureDesc cubeDesc{
@@ -1569,17 +1569,17 @@ bool TestParticleSponza::SetupIBL() {
 
 void TestParticleSponza::UpdateScene() {
     // Calculate Projection Matrix
-    float fov = 60.0f * primal::graphics::rhi::math::constants::DEG_TO_RAD;
+    float fov = 60.0f * prism::graphics::rhi::math::constants::DEG_TO_RAD;
     float aspect = (float)renderWidth / (float)renderHeight;
-    primal::graphics::rhi::math::m4x4 proj = primal::graphics::rhi::math::CreatePerspectiveMatrix(fov, aspect, 0.1f, 1000.0f);
+    prism::graphics::rhi::math::m4x4 proj = prism::graphics::rhi::math::CreatePerspectiveMatrix(fov, aspect, 0.1f, 1000.0f);
     
     // Calculate View Matrix
-    primal::graphics::rhi::math::m4x4 viewMat = m_camera.GetViewMatrix();
+    prism::graphics::rhi::math::m4x4 viewMat = m_camera.GetViewMatrix();
 
     // Update Camera Uniforms
     ViewData viewData;
     viewData.viewProjection = proj * viewMat;
-    viewData.invViewProjection = primal::graphics::rhi::math::Inverse(viewData.viewProjection);
+    viewData.invViewProjection = prism::graphics::rhi::math::Inverse(viewData.viewProjection);
     viewData.previousViewProjection = viewData.viewProjection;
     
     void* mapped = device->MapBuffer(viewDataBuffer);
@@ -1587,21 +1587,21 @@ void TestParticleSponza::UpdateScene() {
     device->UnmapBuffer(viewDataBuffer);
     
     // --- Light & Shadow Setup ---
-    primal::math::v4 lightPos = {100.0f, 150.0f, 50.0f, 0.0f}; 
-    primal::math::v3 lightDir = primal::graphics::rhi::math::Normalize(primal::math::v3{-lightPos.x, -lightPos.y, -lightPos.z}); 
-    primal::math::v3 lightUp = {0.0f, 1.0f, 0.0f};
+    prism::math::v4 lightPos = {100.0f, 150.0f, 50.0f, 0.0f};
+    prism::math::v3 lightDir = prism::graphics::rhi::math::Normalize(prism::math::v3{-lightPos.x, -lightPos.y, -lightPos.z});
+    prism::math::v3 lightUp = {0.0f, 1.0f, 0.0f};
     if (abs(lightDir.y) > 0.9f) lightUp = {1.0f, 0.0f, 0.0f};
     
     // Cascade 0
-    primal::math::v3 lightEye0 = {-lightDir.x * 200.0f, -lightDir.y * 200.0f, -lightDir.z * 200.0f};
-    primal::math::m4x4 lightView0 = primal::graphics::rhi::math::CreateLookAtMatrix(lightEye0, {0,0,0}, lightUp);
-    primal::math::m4x4 lightProj0 = primal::graphics::rhi::math::CreateOrthographicMatrix(-30.0f, 30.0f, 30.0f, -30.0f, 0.1f, 1000.0f);
+    prism::math::v3 lightEye0 = {-lightDir.x * 200.0f, -lightDir.y * 200.0f, -lightDir.z * 200.0f};
+    prism::math::m4x4 lightView0 = prism::graphics::rhi::math::CreateLookAtMatrix(lightEye0, {0,0,0}, lightUp);
+    prism::math::m4x4 lightProj0 = prism::graphics::rhi::math::CreateOrthographicMatrix(-30.0f, 30.0f, 30.0f, -30.0f, 0.1f, 1000.0f);
     
     lightVP0 = lightProj0 * lightView0;
     
     // Cascade 1 (Far)
-    primal::math::m4x4 lightView1 = lightView0;
-    primal::math::m4x4 lightProj1 = primal::graphics::rhi::math::CreateOrthographicMatrix(-500.0f, 500.0f, 500.0f, -500.0f, 0.1f, 5000.0f);
+    prism::math::m4x4 lightView1 = lightView0;
+    prism::math::m4x4 lightProj1 = prism::graphics::rhi::math::CreateOrthographicMatrix(-500.0f, 500.0f, 500.0f, -500.0f, 0.1f, 5000.0f);
     lightVP1 = lightProj1 * lightView1;
 
     // Update Scene Uniforms
@@ -1611,8 +1611,8 @@ void TestParticleSponza::UpdateScene() {
     sceneData.viewPos = { m_camera.GetPosition().x, m_camera.GetPosition().y, m_camera.GetPosition().z, 1.0f };
     sceneData.shadowMatrix0 = lightVP0;
     sceneData.shadowMatrix1 = lightVP1;
-    sceneData.model = primal::graphics::rhi::math::MatrixIdentity();
-    sceneData.previousModel = primal::graphics::rhi::math::MatrixIdentity();
+    sceneData.model = prism::graphics::rhi::math::MatrixIdentity();
+    sceneData.previousModel = prism::graphics::rhi::math::MatrixIdentity();
     
     mapped = device->MapBuffer(sceneDataBuffer);
     memcpy(mapped, &sceneData, sizeof(SceneData));
@@ -1779,8 +1779,8 @@ void TestParticleSponza::BuildRenderGraph(RenderGraph& graph, ResourceHandle bac
                 }
 
                 // Currently using Identity as we don't load node transforms yet
-                primal::math::m4x4 model = primal::graphics::rhi::math::MatrixIdentity();
-                primal::math::m4x4 mvp = lightVP0 * model;
+                prism::math::m4x4 model = prism::graphics::rhi::math::MatrixIdentity();
+                prism::math::m4x4 mvp = lightVP0 * model;
                 cmd->PushConstants(shadowLayout, ShaderStage::Vertex, 2, sizeof(mvp), &mvp);
                 
                 // Draw Mesh
@@ -1822,8 +1822,8 @@ void TestParticleSponza::BuildRenderGraph(RenderGraph& graph, ResourceHandle bac
                     cmd->BindDescriptorSets(PipelineBindPoint::Graphics, shadowLayout, 1, 1, matSets, 0, nullptr);
                 }
 
-                primal::math::m4x4 model = primal::graphics::rhi::math::MatrixIdentity();
-                primal::math::m4x4 mvp = lightVP1 * model;
+                prism::math::m4x4 model = prism::graphics::rhi::math::MatrixIdentity();
+                prism::math::m4x4 mvp = lightVP1 * model;
                 cmd->PushConstants(shadowLayout, ShaderStage::Vertex, 2, sizeof(mvp), &mvp);
                 
                 meshInfo.mesh->Draw(cmd, 1, 0, 20);
@@ -1854,10 +1854,10 @@ void TestParticleSponza::BuildRenderGraph(RenderGraph& graph, ResourceHandle bac
             
             RGRenderPassDesc rpDesc;
             rpDesc.colors.resize(4);
-            rpDesc.colors[0] = RGAttachmentDesc{ .texture = data.albedo, .loadOp = LoadAction::Clear, .storeOp = StoreAction::Store, .clearColor = { primal::math::v4{0,0,0,0} } };
-            rpDesc.colors[1] = RGAttachmentDesc{ .texture = data.normal, .loadOp = LoadAction::Clear, .storeOp = StoreAction::Store, .clearColor = { primal::math::v4{0,0,0,0} } };
-            rpDesc.colors[2] = RGAttachmentDesc{ .texture = data.orm, .loadOp = LoadAction::Clear, .storeOp = StoreAction::Store, .clearColor = { primal::math::v4{1.0f,1.0f,1.0f,1.0f} } };
-            rpDesc.colors[3] = RGAttachmentDesc{ .texture = data.velocity, .loadOp = LoadAction::Clear, .storeOp = StoreAction::Store, .clearColor = { primal::math::v4{0,0,0,0} } };
+            rpDesc.colors[0] = RGAttachmentDesc{ .texture = data.albedo, .loadOp = LoadAction::Clear, .storeOp = StoreAction::Store, .clearColor = { prism::math::v4{0,0,0,0} } };
+            rpDesc.colors[1] = RGAttachmentDesc{ .texture = data.normal, .loadOp = LoadAction::Clear, .storeOp = StoreAction::Store, .clearColor = { prism::math::v4{0,0,0,0} } };
+            rpDesc.colors[2] = RGAttachmentDesc{ .texture = data.orm, .loadOp = LoadAction::Clear, .storeOp = StoreAction::Store, .clearColor = { prism::math::v4{1.0f,1.0f,1.0f,1.0f} } };
+            rpDesc.colors[3] = RGAttachmentDesc{ .texture = data.velocity, .loadOp = LoadAction::Clear, .storeOp = StoreAction::Store, .clearColor = { prism::math::v4{0,0,0,0} } };
             rpDesc.depthStencil = RGAttachmentDesc{ .texture = data.depth, .depthLoadOp = LoadAction::Clear, .depthStoreOp = StoreAction::Store, .clearDepth = 1.0f };
             
             builder.DeclareRenderPass(rpDesc);
@@ -1884,7 +1884,7 @@ void TestParticleSponza::BuildRenderGraph(RenderGraph& graph, ResourceHandle bac
                     cmd->BindDescriptorSets(PipelineBindPoint::Graphics, gbufferLayout, 1, 1, matSets, 0, nullptr);
                 }
 
-                primal::math::m4x4 model = primal::graphics::rhi::math::MatrixIdentity();
+                prism::math::m4x4 model = prism::graphics::rhi::math::MatrixIdentity();
                 cmd->PushConstants(gbufferLayout, ShaderStage::Vertex, 2, sizeof(model), &model);
                 
                 meshInfo.mesh->Draw(cmd, 1, 0, 20);
@@ -1904,7 +1904,7 @@ void TestParticleSponza::BuildRenderGraph(RenderGraph& graph, ResourceHandle bac
             builder.Write(depth, ResourceState::DepthStencil); 
             
             RGRenderPassDesc rpDesc;
-            rpDesc.colors.push_back({ .texture = data.output, .loadOp = LoadAction::Clear, .storeOp = StoreAction::Store, .clearColor = { primal::math::v4{0,0,0,0} } });
+            rpDesc.colors.push_back({ .texture = data.output, .loadOp = LoadAction::Clear, .storeOp = StoreAction::Store, .clearColor = { prism::math::v4{0,0,0,0} } });
             rpDesc.depthStencil = { .texture = depth, .depthLoadOp = LoadAction::Load, .depthStoreOp = StoreAction::Store };
             builder.DeclareRenderPass(rpDesc);
         },
@@ -1993,10 +1993,10 @@ void TestParticleSponza::BuildRenderGraph(RenderGraph& graph, ResourceHandle bac
                 cmd->SetScissor({ { 0, 0 }, { renderWidth, renderHeight } });
                 
                 // Get view/projection matrices from camera
-                primal::math::m4x4 viewMat = m_camera.GetViewMatrix();
-                float fov = 60.0f * primal::graphics::rhi::math::constants::DEG_TO_RAD;
+                prism::math::m4x4 viewMat = m_camera.GetViewMatrix();
+                float fov = 60.0f * prism::graphics::rhi::math::constants::DEG_TO_RAD;
                 float aspect = (float)renderWidth / (float)renderHeight;
-                primal::math::m4x4 projMat = primal::graphics::rhi::math::CreatePerspectiveMatrix(fov, aspect, 0.1f, 1000.0f);
+                prism::math::m4x4 projMat = prism::graphics::rhi::math::CreatePerspectiveMatrix(fov, aspect, 0.1f, 1000.0f);
                 
                 // Execute particle rendering
                 particlePass_.execute(cmd, renderSystem.GetCurrentFrameIndex(), viewMat, projMat);
@@ -2022,13 +2022,13 @@ void TestParticleSponza::BuildRenderGraph(RenderGraph& graph, ResourceHandle bac
             },
             [this](const ParticleFXMeshPassData& /*data*/, RenderGraphContext& context) {
                 auto cmd = context.cmdBuffer;
-                primal::math::m4x4 pfxView = m_camera.GetViewMatrix();
-                float pfxFov = 60.0f * primal::graphics::rhi::math::constants::DEG_TO_RAD;
+                prism::math::m4x4 pfxView = m_camera.GetViewMatrix();
+                float pfxFov = 60.0f * prism::graphics::rhi::math::constants::DEG_TO_RAD;
                 float pfxAspect = (float)renderWidth / (float)renderHeight;
-                primal::math::m4x4 pfxProj = primal::graphics::rhi::math::CreatePerspectiveMatrix(pfxFov, pfxAspect, 0.1f, 1000.0f);
+                prism::math::m4x4 pfxProj = prism::graphics::rhi::math::CreatePerspectiveMatrix(pfxFov, pfxAspect, 0.1f, 1000.0f);
 
                 // CPU 侧：推进 PFX 模拟 → 打包 48B 实例缓冲 → 上传本帧 → 绘制
-                static static primal::pfx::render::mesh_instance_data pfx_instances[4096];
+                static static prism::pfx::render::mesh_instance_data pfx_instances[4096];
                 pfx::pfx_emitter* em = pfx::emitter_get(pfxEmitter_);
                 if (em) {
                     em->tick(1.f / 60.f);
@@ -2058,10 +2058,10 @@ void TestParticleSponza::BuildRenderGraph(RenderGraph& graph, ResourceHandle bac
             },
             [this](const ParticleFXRibbonPassData& /*data*/, RenderGraphContext& context) {
                 auto cmd = context.cmdBuffer;
-                primal::math::m4x4 pfxView = m_camera.GetViewMatrix();
-                float pfxFov = 60.0f * primal::graphics::rhi::math::constants::DEG_TO_RAD;
+                prism::math::m4x4 pfxView = m_camera.GetViewMatrix();
+                float pfxFov = 60.0f * prism::graphics::rhi::math::constants::DEG_TO_RAD;
                 float pfxAspect = (float)renderWidth / (float)renderHeight;
-                primal::math::m4x4 pfxProj = primal::graphics::rhi::math::CreatePerspectiveMatrix(pfxFov, pfxAspect, 0.1f, 1000.0f);
+                prism::math::m4x4 pfxProj = prism::graphics::rhi::math::CreatePerspectiveMatrix(pfxFov, pfxAspect, 0.1f, 1000.0f);
 
                 // CPU：推进拖尾粒子、采样历史、打包条带并上传
                 pfx::pfx_emitter* tem = pfx::emitter_get(pfxTrailEmitter_);
@@ -2078,7 +2078,7 @@ void TestParticleSponza::BuildRenderGraph(RenderGraph& graph, ResourceHandle bac
                     pfxTrail_.record(1.f / 60.f);
                     static pfx::render::ribbon_vertex pfx_ribbon_verts[256];
                     static unsigned short pfx_ribbon_indices[1536];
-                    const u32 vc = pfxTrail_.build_strip(primal::math::v3{ 1.f, 0.f, 0.f },
+                    const u32 vc = pfxTrail_.build_strip(prism::math::v3{ 1.f, 0.f, 0.f },
                                                          pfx_ribbon_verts, 256,
                                                          pfx_ribbon_indices, 1536);
                     if (vc >= 2) {
@@ -2110,10 +2110,10 @@ void TestParticleSponza::BuildRenderGraph(RenderGraph& graph, ResourceHandle bac
             },
             [this](const ParticleFXLightPassData& /*data*/, RenderGraphContext& context) {
                 auto cmd = context.cmdBuffer;
-                primal::math::m4x4 pfxView = m_camera.GetViewMatrix();
-                float pfxFov = 60.0f * primal::graphics::rhi::math::constants::DEG_TO_RAD;
+                prism::math::m4x4 pfxView = m_camera.GetViewMatrix();
+                float pfxFov = 60.0f * prism::graphics::rhi::math::constants::DEG_TO_RAD;
                 float pfxAspect = (float)renderWidth / (float)renderHeight;
-                primal::math::m4x4 pfxProj = primal::graphics::rhi::math::CreatePerspectiveMatrix(pfxFov, pfxAspect, 0.1f, 1000.0f);
+                prism::math::m4x4 pfxProj = prism::graphics::rhi::math::CreatePerspectiveMatrix(pfxFov, pfxAspect, 0.1f, 1000.0f);
 
                 pfx::pfx_emitter* lem = pfx::emitter_get(pfxEmitter_);
                 if (lem) {
@@ -2125,8 +2125,8 @@ void TestParticleSponza::BuildRenderGraph(RenderGraph& graph, ResourceHandle bac
                     u32 n = 0;
                     for (u32 row = 0; row < lem->store().capacity() && n < 32; ++row) {
                         if (!lem->store().is_row_alive(row)) continue;
-                        const primal::math::v4* p = lem->store().v4_channel(pfx::attr::position) + row;
-                        const primal::math::v4* c = lem->store().v4_channel(pfx::attr::color) + row;
+                        const prism::math::v4* p = lem->store().v4_channel(pfx::attr::position) + row;
+                        const prism::math::v4* c = lem->store().v4_channel(pfx::attr::color) + row;
                         lights[n].pos[0] = p->x; lights[n].pos[1] = p->y; lights[n].pos[2] = p->z;
                         lights[n].intensity = 2.0f;
                         lights[n].color[0] = c->x; lights[n].color[1] = c->y; lights[n].color[2] = c->z;
@@ -2158,10 +2158,10 @@ void TestParticleSponza::BuildRenderGraph(RenderGraph& graph, ResourceHandle bac
             },
             [this](const ParticleFXDecalPassData& /*data*/, RenderGraphContext& context) {
                 auto cmd = context.cmdBuffer;
-                primal::math::m4x4 pfxView = m_camera.GetViewMatrix();
-                float pfxFov = 60.0f * primal::graphics::rhi::math::constants::DEG_TO_RAD;
+                prism::math::m4x4 pfxView = m_camera.GetViewMatrix();
+                float pfxFov = 60.0f * prism::graphics::rhi::math::constants::DEG_TO_RAD;
                 float pfxAspect = (float)renderWidth / (float)renderHeight;
-                primal::math::m4x4 pfxProj = primal::graphics::rhi::math::CreatePerspectiveMatrix(pfxFov, pfxAspect, 0.1f, 1000.0f);
+                prism::math::m4x4 pfxProj = prism::graphics::rhi::math::CreatePerspectiveMatrix(pfxFov, pfxAspect, 0.1f, 1000.0f);
 
                 pfx::pfx_emitter* dem = pfx::emitter_get(pfxDecalEmitter_);
                 if (dem) {
@@ -2177,7 +2177,7 @@ void TestParticleSponza::BuildRenderGraph(RenderGraph& graph, ResourceHandle bac
     }
 
     // ---- PFX fluid 渲染器接线（N6）：水柱粒子 → FluidSplat → 平滑/法线/着色 ----
-    primal::graphics::fluid::FluidOutput fluidOutput{};
+    prism::graphics::fluid::FluidOutput fluidOutput{};
     if (pfxWaterEmitter_ != 0 && renderWidth > 0 && renderHeight > 0)
     {
         pfx::pfx_emitter* wem = pfx::emitter_get(pfxWaterEmitter_);
@@ -2185,12 +2185,12 @@ void TestParticleSponza::BuildRenderGraph(RenderGraph& graph, ResourceHandle bac
         if (wem && wem->alive_count() > 0) {
             // Pack the same-frame simulation state for the shared fluid pass.
             const u32 n = wem->alive_count() < 4096u ? wem->alive_count() : 4096u;
-            std::vector<primal::graphics::fluid::FluidParticle> fluidParticles;
+            std::vector<prism::graphics::fluid::FluidParticle> fluidParticles;
             fluidParticles.reserve(n);
             u32 staged = 0;
             for (u32 row = 0; row < wem->store().capacity() && staged < n; ++row) {
                 if (!wem->store().is_row_alive(row)) continue;
-                const primal::math::v4* p = wem->store().v4_channel(pfx::attr::position) + row;
+                const prism::math::v4* p = wem->store().v4_channel(pfx::attr::position) + row;
                 fluidParticles.push_back({{p->x, p->y, p->z}, 0.05f});
                 ++staged;
             }
@@ -2199,11 +2199,11 @@ void TestParticleSponza::BuildRenderGraph(RenderGraph& graph, ResourceHandle bac
                 std::cout << "[ParticleFX] fluid pass wired (particles=" << staged << ")" << std::endl;
             }
 
-            primal::math::m4x4 fView = m_camera.GetViewMatrix();
-            float fFov = 60.0f * primal::graphics::rhi::math::constants::DEG_TO_RAD;
+            prism::math::m4x4 fView = m_camera.GetViewMatrix();
+            float fFov = 60.0f * prism::graphics::rhi::math::constants::DEG_TO_RAD;
             float fAspect = (float)renderWidth / (float)renderHeight;
-            primal::math::m4x4 fProj = primal::graphics::rhi::math::CreatePerspectiveMatrix(fFov, fAspect, 0.1f, 1000.0f);
-            primal::graphics::fluid::FluidInputs fin;
+            prism::math::m4x4 fProj = prism::graphics::rhi::math::CreatePerspectiveMatrix(fFov, fAspect, 0.1f, 1000.0f);
+            prism::graphics::fluid::FluidInputs fin;
             fin.frame_index = renderSystem.GetCurrentFrameIndex() % 3;
             fin.view_matrix = fView;
             fin.proj_matrix = fProj;
@@ -2237,7 +2237,7 @@ void TestParticleSponza::BuildRenderGraph(RenderGraph& graph, ResourceHandle bac
             data.output = builder.Write(finalOutput, ResourceState::RenderTarget);
             
             RGRenderPassDesc rpDesc;
-            rpDesc.colors.push_back({ .texture = data.output, .loadOp = LoadAction::Clear, .storeOp = StoreAction::Store, .clearColor = { primal::math::v4{0,0,0,1} } });
+            rpDesc.colors.push_back({ .texture = data.output, .loadOp = LoadAction::Clear, .storeOp = StoreAction::Store, .clearColor = { prism::math::v4{0,0,0,1} } });
             builder.DeclareRenderPass(rpDesc);
         },
         [&](const BlitData& data, RenderGraphContext& context) {

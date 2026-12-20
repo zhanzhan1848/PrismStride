@@ -5,9 +5,9 @@
 #include "Engine/Graphics/WFC/WFCTypes.h"
 #include "Engine/Graphics/PCG/PCGTypes.h"
 
-using namespace primal::geometry;
-using namespace primal::graphics::wfc;
-using namespace primal::graphics::pcg;
+using namespace prism::geometry;
+using namespace prism::graphics::wfc;
+using namespace prism::graphics::pcg;
 using namespace Engine::Test;
 
 // Registry fixture: one tile, id 0, mesh_handles[0]=42, rotationally symmetric.

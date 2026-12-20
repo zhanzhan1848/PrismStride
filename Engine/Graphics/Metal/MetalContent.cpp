@@ -9,7 +9,7 @@
 #include "MetalGPass.h"
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::metal::content
+namespace prism::graphics::metal::content
 {
 	MTL::PixelFormat mtl_pixel_format_from_dxgi(u32 format_u32)
 	{
@@ -72,7 +72,7 @@ namespace primal::graphics::metal::content
 
 		struct
 		{
-			utl::vector<primal::content::lod_offset>		lod_offsets;
+			utl::vector<prism::content::lod_offset>		lod_offsets;
 			utl::vector<id::id_type>						geometry_ids;
 		} frame_cache;
 
@@ -182,7 +182,7 @@ namespace primal::graphics::metal::content
 
 		constexpr MTL::PrimitiveType get_metal_primitive_topology_type(primitive_topology::type type)
 		{
-			using namespace primal::content;
+			using namespace prism::content;
 			assert(type < primitive_topology::count);
 			switch (type)
 			{
@@ -212,7 +212,7 @@ namespace primal::graphics::metal::content
 
 			switch(type)
 			{
-			case primal::graphics::material_type::opauqe:
+			case prism::graphics::material_type::opauqe:
 			{
 				// TODO: Add shader use resources
 				using params = gpass::opaque_root_parameter;
@@ -362,7 +362,7 @@ namespace primal::graphics::metal::content
 					// 注意：每种类型的着色器可能根据子网格或材质的不同属性生成不同的键
 					// 目前，我们只有根据 element_type 不同的顶点着色器
 					const u32 key{ get_shader_type(flags & (1 << i)) == shader_type::vertex ? elements_type : u32_invalid_id };
-					primal::content::compiled_shader_ptr shader{ primal::content::get_shader(material.shader_ids()[shader_index], key) };
+					prism::content::compiled_shader_ptr shader{ prism::content::get_shader(material.shader_ids()[shader_index], key) };
 					assert(shader->byte_code() && shader->byte_code_size() != 0);
 
 					// 创建 dispatch_data_t
@@ -384,7 +384,7 @@ namespace primal::graphics::metal::content
 
 					// 创建 Metal 着色器函数
 					id::id_type shader_id{ material.shader_ids()[shader_index] };
-					NS::String* function_name{ NS::String::string(primal::content::get_shader_function_name(shader_id), NS::UTF8StringEncoding) };
+					NS::String* function_name{ NS::String::string(prism::content::get_shader_function_name(shader_id), NS::UTF8StringEncoding) };
 					MTL::Library* library{ core::get_device()->newLibrary(data, &error) };
 					if (library) {
 						shaders[i] = library->newFunction(function_name);
@@ -444,7 +444,7 @@ namespace primal::graphics::metal::content
 			const u32 flags{ blob.read<u32>() };
 			const u32 mip_levels{ blob.read<u32>() };
 			const MTL::PixelFormat format{ mtl_pixel_format_from_dxgi(blob.read<u32>()) };
-			const bool is_3d{ (flags & primal::content::texture_flags::is_volume_map) != 0 };
+			const bool is_3d{ (flags & prism::content::texture_flags::is_volume_map) != 0 };
 
 			assert(mip_levels <= metal_texture::max_mips);
 			u32 depth_per_mip_level[metal_texture::max_mips]{};
@@ -734,7 +734,7 @@ namespace primal::graphics::metal::content
 			assert(id::is_valid(entity_id) && id::is_valid(geometry_content_id));
 			assert(material_count && material_ids);
 			id::id_type *const gpu_ids{ (id::id_type *const)alloca(material_count * sizeof(id::id_type)) };
-			primal::content::get_submesh_gpu_ids(geometry_content_id, material_count, gpu_ids);
+			prism::content::get_submesh_gpu_ids(geometry_content_id, material_count, gpu_ids);
 
 			submesh::views_cache views_cache
 			{
@@ -806,7 +806,7 @@ namespace primal::graphics::metal::content
 				frame_cache.geometry_ids.emplace_back(buffer[0]);
 			}
 
-			primal::content::get_lod_offsets(frame_cache.geometry_ids.data(), info.thresholds, count, frame_cache.lod_offsets);
+			prism::content::get_lod_offsets(frame_cache.geometry_ids.data(), info.thresholds, count, frame_cache.lod_offsets);
 
 			assert(frame_cache.lod_offsets.size() == count);
 
@@ -823,7 +823,7 @@ namespace primal::graphics::metal::content
 			for (u32 i{ 0 }; i < count; ++i)
 			{
 				const id::id_type *const item_ids{ &render_item_ids[info.render_item_ids[i]][1] };
-				const primal::content::lod_offset& lod_offset{ frame_cache.lod_offsets[i] };
+				const prism::content::lod_offset& lod_offset{ frame_cache.lod_offsets[i] };
 				memcpy(&metal_render_item_ids[item_index], &item_ids[lod_offset.offset], sizeof(id::id_type) * lod_offset.count);
 				item_index += lod_offset.count;; // lod_offset.count;
 				assert(item_index <= metal_render_item_count);

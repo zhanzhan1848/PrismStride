@@ -21,16 +21,16 @@
 #include <functional>
 #include <unordered_map>
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-using namespace primal::math;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+using namespace prism::math;
 
 // ============================================================================
 // Engine_Test
 // ============================================================================
 
 Engine_Test::Engine_Test()
-    : primal::test::RenderTestRunner(std::make_unique<PCGScatterTestCase>())
+    : prism::test::RenderTestRunner(std::make_unique<PCGScatterTestCase>())
 {}
 
 // ============================================================================
@@ -41,16 +41,16 @@ bool PCGScatterTestCase::Initialize() {
     std::cout << "[TestPCGScatter] Initializing..." << std::endl;
 
     // 0. Initialize JobSystem for parallel loading
-    primal::jobsystem::JobSystem::Initialize();
+    prism::jobsystem::JobSystem::Initialize();
 
     monitorKeyboardInput();
 
     // 1. Window + Device + RenderSystem
-    primal::platform::window_init_info winInfo{};
+    prism::platform::window_init_info winInfo{};
     winInfo.caption = "TestPCGScatter - PCG Phase 1";
     winInfo.width = 1280;
     winInfo.height = 720;
-    window = primal::platform::create_window(&winInfo);
+    window = prism::platform::create_window(&winInfo);
     if (!window.is_valid()) return false;
 
     DeviceDesc desc;
@@ -137,12 +137,12 @@ bool PCGScatterTestCase::Initialize() {
         }
 
         // Phase 3: Load textures in parallel via JobSystem
-        std::vector<primal::id::id_type> texIds(uniquePaths.size(), primal::id::invalid_id);
+        std::vector<prism::id::id_type> texIds(uniquePaths.size(), prism::id::invalid_id);
         std::cout << "[ContentImport] Loading " << uniquePaths.size()
                   << " unique textures in parallel..." << std::endl;
 
-        if (primal::jobsystem::JobSystem::IsRunning() && uniquePaths.size() > 1) {
-            auto handle = primal::jobsystem::JobSystem::ParallelFor(
+        if (prism::jobsystem::JobSystem::IsRunning() && uniquePaths.size() > 1) {
+            auto handle = prism::jobsystem::JobSystem::ParallelFor(
                 (u32)uniquePaths.size(),
                 [&](u32 i) {
                     // Read .asset file
@@ -155,10 +155,10 @@ bool PCGScatterTestCase::Initialize() {
                     tf.seekg(0, std::ios::beg);
                     std::vector<u8> tbuf(tsize);
                     tf.read(reinterpret_cast<char*>(tbuf.data()), tsize);
-                    texIds[i] = primal::content::create_resource(
-                        tbuf.data(), primal::content::asset_type::texture);
+                    texIds[i] = prism::content::create_resource(
+                        tbuf.data(), prism::content::asset_type::texture);
                 },
-                primal::jobsystem::JobPriority::Normal);
+                prism::jobsystem::JobPriority::Normal);
             handle.Wait();
         } else {
             for (u32 i = 0; i < uniquePaths.size(); ++i) {
@@ -171,44 +171,44 @@ bool PCGScatterTestCase::Initialize() {
                 tf.seekg(0, std::ios::beg);
                 std::vector<u8> tbuf(tsize);
                 tf.read(reinterpret_cast<char*>(tbuf.data()), tsize);
-                texIds[i] = primal::content::create_resource(
-                    tbuf.data(), primal::content::asset_type::texture);
+                texIds[i] = prism::content::create_resource(
+                    tbuf.data(), prism::content::asset_type::texture);
             }
         }
 
         // Build cache from loaded IDs
-        std::unordered_map<std::string, primal::id::id_type> texCache;
+        std::unordered_map<std::string, prism::id::id_type> texCache;
         for (u32 i = 0; i < uniquePaths.size(); ++i) {
-            if (texIds[i] != primal::id::invalid_id) {
+            if (texIds[i] != prism::id::invalid_id) {
                 texCache[uniquePaths[i]] = texIds[i];
             }
         }
 
         // Phase 4: Register entities with cached texture IDs
-        auto getTexId = [&](const std::string& relPath) -> primal::id::id_type {
-            if (relPath.empty()) return primal::id::invalid_id;
+        auto getTexId = [&](const std::string& relPath) -> prism::id::id_type {
+            if (relPath.empty()) return prism::id::invalid_id;
             auto it = texCache.find(relPath);
-            return it != texCache.end() ? it->second : primal::id::invalid_id;
+            return it != texCache.end() ? it->second : prism::id::invalid_id;
         };
 
         u32 registeredCount = 0;
         u32 texFailCount = 0;
-        primal::id::id_type firstAlbedoId = primal::id::invalid_id;
+        prism::id::id_type firstAlbedoId = prism::id::invalid_id;
         for (size_t mi = 0; mi < imported.meshes.size(); ++mi) {
             auto& entry = imported.meshes[mi];
-            primal::id::id_type albedoId = getTexId(entry.diffuse_path);
-            primal::id::id_type normalId = getTexId(entry.normal_path);
-            primal::id::id_type ormId = getTexId(entry.orm_path);
+            prism::id::id_type albedoId = getTexId(entry.diffuse_path);
+            prism::id::id_type normalId = getTexId(entry.normal_path);
+            prism::id::id_type ormId = getTexId(entry.orm_path);
 
             if (mi == 0) firstAlbedoId = albedoId;
-            if (albedoId == primal::id::invalid_id && !entry.diffuse_path.empty()) texFailCount++;
-            if (normalId == primal::id::invalid_id && !entry.normal_path.empty()) texFailCount++;
+            if (albedoId == prism::id::invalid_id && !entry.diffuse_path.empty()) texFailCount++;
+            if (normalId == prism::id::invalid_id && !entry.normal_path.empty()) texFailCount++;
 
-            primal::id::id_type texIdsArr[3] = { albedoId, normalId, ormId };
+            prism::id::id_type texIdsArr[3] = { albedoId, normalId, ormId };
 
-            primal::id::id_type eid = pipeline->RegisterMeshEntity(
+            prism::id::id_type eid = pipeline->RegisterMeshEntity(
                 entry.mesh_content_id, texIdsArr, 3);
-            if (eid != primal::id::invalid_id) {
+            if (eid != prism::id::invalid_id) {
                 registeredCount++;
             }
         }
@@ -223,8 +223,8 @@ bool PCGScatterTestCase::Initialize() {
             std::cout << "[ContentImport] First mesh: content_id=" << e0.mesh_content_id
                       << " diff='" << e0.diffuse_path << "' norm='" << e0.normal_path
                       << "' orm='" << e0.orm_path << "'" << std::endl;
-            if (firstAlbedoId != primal::id::invalid_id) {
-                auto h = primal::content::get_rhi_texture_handle(firstAlbedoId);
+            if (firstAlbedoId != prism::id::invalid_id) {
+                auto h = prism::content::get_rhi_texture_handle(firstAlbedoId);
                 std::cout << "[ContentImport] First albedo handle: " << h
                           << (h == rhi::handles::INVALID_RESOURCE ? " (INVALID)" : " (OK)") << std::endl;
             }
@@ -235,7 +235,7 @@ bool PCGScatterTestCase::Initialize() {
 
     // 3b. Register procedural meshes (cylinder=tree trunk, cone=tree crown, box=rock)
     {
-        using namespace primal::content;
+        using namespace prism::content;
         auto cylGeo = create_cylinder_mesh(0.15f, 2.0f, 8);
         auto coneGeo = create_cone_mesh(0.8f, 2.5f, 12);
         auto boxGeo  = create_box_mesh(0.4f, 0.4f, 0.4f);
@@ -247,12 +247,12 @@ bool PCGScatterTestCase::Initialize() {
         auto planeGeo = create_plane_mesh(2.0f, 2.0f, 4, 4);
 
         // Register via pipeline to get slot indices (white default texture)
-        primal::id::id_type noTex[3] = {
-            primal::id::invalid_id, primal::id::invalid_id, primal::id::invalid_id
+        prism::id::id_type noTex[3] = {
+            prism::id::invalid_id, prism::id::invalid_id, prism::id::invalid_id
         };
-        primal::id::id_type cylEnt [[maybe_unused]] = pipeline->RegisterMeshEntity(cylGeo, noTex, 3);
-        primal::id::id_type coneEnt [[maybe_unused]] = pipeline->RegisterMeshEntity(coneGeo, noTex, 3);
-        primal::id::id_type boxEnt [[maybe_unused]] = pipeline->RegisterMeshEntity(boxGeo, noTex, 3);
+        prism::id::id_type cylEnt [[maybe_unused]] = pipeline->RegisterMeshEntity(cylGeo, noTex, 3);
+        prism::id::id_type coneEnt [[maybe_unused]] = pipeline->RegisterMeshEntity(coneGeo, noTex, 3);
+        prism::id::id_type boxEnt [[maybe_unused]] = pipeline->RegisterMeshEntity(boxGeo, noTex, 3);
         pipeline->RegisterMeshEntity(torusGeo, noTex, 3);
         pipeline->RegisterMeshEntity(capGeo, noTex, 3);
         pipeline->RegisterMeshEntity(hemiGeo, noTex, 3);
@@ -305,9 +305,9 @@ bool PCGScatterTestCase::Initialize() {
     // Constructed but not executed until B is pressed. Execute() dispatches
     // SurfaceNets on the GlobalSDF cascade textures and registers a streaming
     // mesh entity. Held outside any PCGGraph since it has no upstream inputs.
-    global_sdf_mesh_node_ = std::make_unique<primal::graphics::pcg::GlobalSDFMeshNode>();
-    global_sdf_mesh_node_->bounds_min = primal::math::v3{-32.f, -32.f, -32.f};
-    global_sdf_mesh_node_->bounds_max = primal::math::v3{ 32.f,  32.f,  32.f};
+    global_sdf_mesh_node_ = std::make_unique<prism::graphics::pcg::GlobalSDFMeshNode>();
+    global_sdf_mesh_node_->bounds_min = prism::math::v3{-32.f, -32.f, -32.f};
+    global_sdf_mesh_node_->bounds_max = prism::math::v3{ 32.f,  32.f,  32.f};
     global_sdf_mesh_node_->resolution = 64;
     global_sdf_mesh_node_->iso_value  = 0.0f;
 
@@ -321,11 +321,11 @@ bool PCGScatterTestCase::Initialize() {
     // of camera movement, unlike the one-shot DebugFill hack.
     std::cerr << "[TestPCGScatter] REACHED GlobalSDF install block" << std::endl;
     {
-        auto& gsdf = primal::graphics::nanite::GlobalSDF::Get();
+        auto& gsdf = prism::graphics::nanite::GlobalSDF::Get();
         std::cerr << "[TestPCGScatter] GlobalSDF init check: initialized=" << gsdf.IsInitialized() << std::endl;
         if (gsdf.IsInitialized()) {
-            auto provider = std::make_unique<primal::graphics::nanite::AnalyticSDFProvider>();
-            provider->SetSphere({primal::math::v3{0.0f, 0.0f, 0.0f}, 20.0f});
+            auto provider = std::make_unique<prism::graphics::nanite::AnalyticSDFProvider>();
+            provider->SetSphere({prism::math::v3{0.0f, 0.0f, 0.0f}, 20.0f});
             if (provider->Initialize(device.get())) {
                 gsdf.SetDataProvider(std::move(provider));
                 std::cout << "[TestPCGScatter] AnalyticSDFProvider installed (sphere r=20)" << std::endl;
@@ -338,8 +338,8 @@ bool PCGScatterTestCase::Initialize() {
     // 5. Camera
     scene = new RenderScene();
     RenderProxy proxy;
-    proxy.meshId = primal::id::invalid_id;
-    proxy.materialId = primal::id::invalid_id;
+    proxy.meshId = prism::id::invalid_id;
+    proxy.materialId = prism::id::invalid_id;
     simd::float4 col0 = {1, 0, 0, 0};
     simd::float4 col1 = {0, 1, 0, 0};
     simd::float4 col2 = {0, 0, 1, 0};
@@ -429,10 +429,10 @@ void PCGScatterTestCase::Shutdown() {
     renderSystem.Shutdown();
     if (scene) { delete scene; scene = nullptr; }
     if (view) { delete view; view = nullptr; }
-    if (window.is_valid()) { primal::platform::remove_window(window.get_id()); }
+    if (window.is_valid()) { prism::platform::remove_window(window.get_id()); }
     device.reset();
-    primal::content::shutdown();
-    primal::jobsystem::JobSystem::Shutdown();
+    prism::content::shutdown();
+    prism::jobsystem::JobSystem::Shutdown();
 }
 
 // ============================================================================
@@ -441,7 +441,7 @@ void PCGScatterTestCase::Shutdown() {
 // ============================================================================
 
 void PCGScatterTestCase::RunPhase2UnitTests() {
-    using namespace primal::graphics::pcg;
+    using namespace prism::graphics::pcg;
     u32 pass = 0, fail = 0;
 
     auto check = [&](bool cond, const char* name) {
@@ -568,7 +568,7 @@ void PCGScatterTestCase::RunPhase2UnitTests() {
     std::cout << "[Phase2Test] === P2-4: HalfToFloat (SDF Readback) ===" << std::endl;
     {
         // Test known half→float conversions
-        using PCGSDFReadbackManager = primal::graphics::pcg::PCGSDFReadbackManager;
+        using PCGSDFReadbackManager = prism::graphics::pcg::PCGSDFReadbackManager;
 
         // half 0x3C00 = 1.0
         u16 h_one = 0x3C00;
@@ -823,7 +823,7 @@ void PCGScatterTestCase::RunPhase2UnitTests() {
 
     std::cout << "[Phase2Test] === P2-6: GPU Compute Scatter ===" << std::endl;
     {
-        using namespace primal::graphics::pcg;
+        using namespace prism::graphics::pcg;
 
         PCGScatterCompute gpu_scatter;
         bool init_ok = gpu_scatter.Initialize(device.get());
@@ -869,7 +869,7 @@ void PCGScatterTestCase::RunPhase2UnitTests() {
 // ============================================================================
 
 void PCGScatterTestCase::RunPhase25UnitTests() {
-    using namespace primal::graphics::pcg;
+    using namespace prism::graphics::pcg;
     u32 fail = 0;
     auto check = [&](bool cond, const char* msg) {
         if (!cond) { std::cerr << "[Phase25Test] FAIL: " << msg << std::endl; ++fail; }
@@ -1067,7 +1067,7 @@ void PCGScatterTestCase::RunPhase25UnitTests() {
 // ============================================================================
 
 void PCGScatterTestCase::ExecutePCGGraph() {
-    using namespace primal::graphics::pcg;
+    using namespace prism::graphics::pcg;
 
     pcg_graph_ = std::make_unique<PCGGraph>();
 
@@ -1172,7 +1172,7 @@ void PCGScatterTestCase::ExecutePCGGraph() {
     // Verify entities were created
     u32 alive_count = 0;
     for (auto eid : factoryResult.entity_ids) {
-        if (primal::game_entity::is_alive(primal::game_entity::entity_id{eid}))
+        if (prism::game_entity::is_alive(prism::game_entity::entity_id{eid}))
             alive_count++;
     }
     std::cout << "[TestPCGScatter] ECS entities: " << alive_count << "/" << factoryResult.entity_ids.size()
@@ -1203,31 +1203,31 @@ void PCGScatterTestCase::ExecutePCGGraph() {
 // ============================================================================
 
 void PCGScatterTestCase::ExecuteFieldDrivenScatter() {
-    using namespace primal::graphics::pcg;
-    namespace geo = primal::geometry;
+    using namespace prism::graphics::pcg;
+    namespace geo = prism::geometry;
 
     geo::init();
 
     // Curve 1: at Y=15 for direct on-curve scatter (visible above Sponza)
-    std::vector<primal::math::v3> pathPtsHigh;
-    pathPtsHigh.push_back(primal::math::v3{-20, 15, 0});
-    pathPtsHigh.push_back(primal::math::v3{-10, 15, 8});
-    pathPtsHigh.push_back(primal::math::v3{0, 15, -5});
-    pathPtsHigh.push_back(primal::math::v3{10, 15, 6});
-    pathPtsHigh.push_back(primal::math::v3{20, 15, 0});
+    std::vector<prism::math::v3> pathPtsHigh;
+    pathPtsHigh.push_back(prism::math::v3{-20, 15, 0});
+    pathPtsHigh.push_back(prism::math::v3{-10, 15, 8});
+    pathPtsHigh.push_back(prism::math::v3{0, 15, -5});
+    pathPtsHigh.push_back(prism::math::v3{10, 15, 6});
+    pathPtsHigh.push_back(prism::math::v3{20, 15, 0});
     auto curveHigh = geo::create_spline(pathPtsHigh, false);
     curve_handle_ = curveHigh;
 
     // Curve 2: at Y=0 for field-based scatter (ground level)
-    std::vector<primal::math::v3> pathPtsGround;
-    pathPtsGround.push_back(primal::math::v3{-20, 0, 0});
-    pathPtsGround.push_back(primal::math::v3{-10, 0, 8});
-    pathPtsGround.push_back(primal::math::v3{0, 0, -5});
-    pathPtsGround.push_back(primal::math::v3{10, 0, 6});
-    pathPtsGround.push_back(primal::math::v3{20, 0, 0});
+    std::vector<prism::math::v3> pathPtsGround;
+    pathPtsGround.push_back(prism::math::v3{-20, 0, 0});
+    pathPtsGround.push_back(prism::math::v3{-10, 0, 8});
+    pathPtsGround.push_back(prism::math::v3{0, 0, -5});
+    pathPtsGround.push_back(prism::math::v3{10, 0, 6});
+    pathPtsGround.push_back(prism::math::v3{20, 0, 0});
     auto curveGround = geo::create_spline(pathPtsGround, false);
 
-    std::vector<primal::id::id_type> all_geometry_entities;
+    std::vector<prism::id::id_type> all_geometry_entities;
     std::vector<u32> all_mesh_slots;
 
     // ========================================================================
@@ -1244,8 +1244,8 @@ void PCGScatterTestCase::ExecuteFieldDrivenScatter() {
         u32 sid = graph.AddNode(std::move(scatterNode));
 
         auto transformNode = std::make_unique<TransformNode>();
-        transformNode->scale_min = primal::math::v3{0.2f, 0.3f, 0.2f};
-        transformNode->scale_max = primal::math::v3{0.5f, 1.2f, 0.5f};
+        transformNode->scale_min = prism::math::v3{0.2f, 0.3f, 0.2f};
+        transformNode->scale_max = prism::math::v3{0.5f, 1.2f, 0.5f};
         transformNode->position_jitter = 0.0f;
         transformNode->rotation_range = 0.0f; // preserve curve-aligned RotationY
         transformNode->seed = 77;
@@ -1299,8 +1299,8 @@ void PCGScatterTestCase::ExecuteFieldDrivenScatter() {
 
         auto rasterNode = std::make_unique<RasterizedFieldNode>();
         rasterNode->geometry_handles.push_back(curveGround);
-        rasterNode->bounds_min = primal::math::v3{-25, -2, -15};
-        rasterNode->bounds_max = primal::math::v3{25, 4, 15};
+        rasterNode->bounds_min = prism::math::v3{-25, -2, -15};
+        rasterNode->bounds_max = prism::math::v3{25, 4, 15};
         rasterNode->resolution_x = 64;
         rasterNode->resolution_y = 16;
         rasterNode->resolution_z = 40;
@@ -1310,8 +1310,8 @@ void PCGScatterTestCase::ExecuteFieldDrivenScatter() {
 
         auto scatterNode = std::make_unique<FieldScatterNode>();
         scatterNode->target_count = 2000;
-        scatterNode->bounds_min = primal::math::v3{-24, 0.5f, -14};
-        scatterNode->bounds_max = primal::math::v3{24, 3, 14};
+        scatterNode->bounds_min = prism::math::v3{-24, 0.5f, -14};
+        scatterNode->bounds_max = prism::math::v3{24, 3, 14};
         scatterNode->seed = 88;
         scatterNode->points_per_unit_area = 1.0f;
         u32 sid = graph.AddNode(std::move(scatterNode));
@@ -1321,8 +1321,8 @@ void PCGScatterTestCase::ExecuteFieldDrivenScatter() {
         u32 aid = graph.AddNode(std::move(alignNode));
 
         auto transformNode = std::make_unique<TransformNode>();
-        transformNode->scale_min = primal::math::v3{0.15f, 0.2f, 0.15f};
-        transformNode->scale_max = primal::math::v3{0.4f, 0.8f, 0.4f};
+        transformNode->scale_min = prism::math::v3{0.15f, 0.2f, 0.15f};
+        transformNode->scale_max = prism::math::v3{0.4f, 0.8f, 0.4f};
         transformNode->position_jitter = 0.0f;
         transformNode->rotation_range = 0.0f;
         transformNode->seed = 33;
@@ -1374,8 +1374,8 @@ void PCGScatterTestCase::ExecuteFieldDrivenScatter() {
         u32 ssid = graph.AddNode(std::move(surfNode));
 
         auto transformNode = std::make_unique<TransformNode>();
-        transformNode->scale_min = primal::math::v3{0.05f, 0.05f, 0.05f};
-        transformNode->scale_max = primal::math::v3{0.15f, 0.15f, 0.15f};
+        transformNode->scale_min = prism::math::v3{0.05f, 0.05f, 0.05f};
+        transformNode->scale_max = prism::math::v3{0.15f, 0.15f, 0.15f};
         transformNode->rotation_range = 6.28f;
         transformNode->position_jitter = 0.0f;
         transformNode->seed = 44;
@@ -1420,7 +1420,7 @@ void PCGScatterTestCase::ExecuteFieldDrivenScatter() {
 // ============================================================================
 
 void PCGScatterTestCase::ReScatterPCG() {
-    using namespace primal::graphics::pcg;
+    using namespace prism::graphics::pcg;
     if (!pcg_graph_ || !pipeline) return;
 
     // Remove old proxies from RenderScene before destroying entities
@@ -1472,28 +1472,28 @@ void PCGScatterTestCase::ReScatterPCG() {
 // ============================================================================
 
 void PCGScatterTestCase::CreateGeometryDemo() {
-    using namespace primal::geometry;
-    using namespace primal::game_entity;
+    using namespace prism::geometry;
+    using namespace prism::game_entity;
 
-    std::vector<primal::id::id_type> geom_entity_ids;
+    std::vector<prism::id::id_type> geom_entity_ids;
 
     // 0. Scatter curve line (green) at Y=15
     if (curve_handle_.is_valid()) {
         entity e = create();
         component::init_info gi{};
         gi.handle = curve_handle_;
-        e.Add<primal::component::Geometry>(gi);
+        e.Add<prism::component::Geometry>(gi);
         geom_entity_ids.push_back(e.get_id());
     }
 
     // All demo geometries placed at Y=5, spread along X and Z
-    auto mk = [](f32 x, f32 y, f32 z) -> primal::math::v3 {
+    auto mk = [](f32 x, f32 y, f32 z) -> prism::math::v3 {
         return {x, y, z};
     };
 
     // 1. Line: horizontal segment
     {
-        std::vector<primal::math::v3> pts;
+        std::vector<prism::math::v3> pts;
         pts.push_back(mk(0, 5, 0));
         pts.push_back(mk(3, 5, 0));
         auto handle = create(GeometryType::Line, pts);
@@ -1501,13 +1501,13 @@ void PCGScatterTestCase::CreateGeometryDemo() {
         entity e = create();
         component::init_info gi{};
         gi.handle = handle;
-        e.Add<primal::component::Geometry>(gi);
+        e.Add<prism::component::Geometry>(gi);
         geom_entity_ids.push_back(e.get_id());
     }
 
     // 2. Arc: three-point semicircle
     {
-        std::vector<primal::math::v3> pts;
+        std::vector<prism::math::v3> pts;
         pts.push_back(mk(0, 5, 2));
         pts.push_back(mk(1.5f, 6.5f, 2));
         pts.push_back(mk(3, 5, 2));
@@ -1516,13 +1516,13 @@ void PCGScatterTestCase::CreateGeometryDemo() {
         entity e = create();
         component::init_info gi{};
         gi.handle = handle;
-        e.Add<primal::component::Geometry>(gi);
+        e.Add<prism::component::Geometry>(gi);
         geom_entity_ids.push_back(e.get_id());
     }
 
     // 3. Spline: wavy curve
     {
-        std::vector<primal::math::v3> pts;
+        std::vector<prism::math::v3> pts;
         pts.push_back(mk(0, 5, 4));
         pts.push_back(mk(1, 6, 4));
         pts.push_back(mk(2, 4, 4));
@@ -1532,13 +1532,13 @@ void PCGScatterTestCase::CreateGeometryDemo() {
         entity e = create();
         component::init_info gi{};
         gi.handle = handle;
-        e.Add<primal::component::Geometry>(gi);
+        e.Add<prism::component::Geometry>(gi);
         geom_entity_ids.push_back(e.get_id());
     }
 
     // 4. Polyline: staircase
     {
-        std::vector<primal::math::v3> pts;
+        std::vector<prism::math::v3> pts;
         pts.push_back(mk(0, 5, 6));
         pts.push_back(mk(0, 6, 6));
         pts.push_back(mk(1, 6, 6));
@@ -1550,13 +1550,13 @@ void PCGScatterTestCase::CreateGeometryDemo() {
         entity e = create();
         component::init_info gi{};
         gi.handle = handle;
-        e.Add<primal::component::Geometry>(gi);
+        e.Add<prism::component::Geometry>(gi);
         geom_entity_ids.push_back(e.get_id());
     }
 
     // 5. Larger spline arc
     {
-        std::vector<primal::math::v3> pts;
+        std::vector<prism::math::v3> pts;
         pts.push_back(mk(0, 5, 8));
         pts.push_back(mk(0.5f, 7, 8));
         pts.push_back(mk(2.5f, 7, 8));
@@ -1566,13 +1566,13 @@ void PCGScatterTestCase::CreateGeometryDemo() {
         entity e = create();
         component::init_info gi{};
         gi.handle = handle;
-        e.Add<primal::component::Geometry>(gi);
+        e.Add<prism::component::Geometry>(gi);
         geom_entity_ids.push_back(e.get_id());
     }
 
     // 6. Offset demo: original spline at Y=5, Z=12 + parallel offset
     {
-        std::vector<primal::math::v3> pts;
+        std::vector<prism::math::v3> pts;
         pts.push_back(mk(-5, 5, 12));
         pts.push_back(mk(-2, 6, 12));
         pts.push_back(mk(2, 6, 12));
@@ -1582,15 +1582,15 @@ void PCGScatterTestCase::CreateGeometryDemo() {
 
         // Original
         { entity e = create(); component::init_info gi{}; gi.handle = src;
-          e.Add<primal::component::Geometry>(gi); geom_entity_ids.push_back(e.get_id()); }
+          e.Add<prism::component::Geometry>(gi); geom_entity_ids.push_back(e.get_id()); }
         // Offset (parallel line)
         { entity e = create(); component::init_info gi{}; gi.handle = off;
-          e.Add<primal::component::Geometry>(gi); geom_entity_ids.push_back(e.get_id()); }
+          e.Add<prism::component::Geometry>(gi); geom_entity_ids.push_back(e.get_id()); }
     }
 
     // 7. Trim demo: full spline at Y=5, Z=14 + trimmed [0.2, 0.8]
     {
-        std::vector<primal::math::v3> pts;
+        std::vector<prism::math::v3> pts;
         pts.push_back(mk(-5, 5, 14));
         pts.push_back(mk(-2, 7, 14));
         pts.push_back(mk(2, 7, 14));
@@ -1600,10 +1600,10 @@ void PCGScatterTestCase::CreateGeometryDemo() {
 
         // Full curve
         { entity e = create(); component::init_info gi{}; gi.handle = src;
-          e.Add<primal::component::Geometry>(gi); geom_entity_ids.push_back(e.get_id()); }
+          e.Add<prism::component::Geometry>(gi); geom_entity_ids.push_back(e.get_id()); }
         // Trimmed portion
         { entity e = create(); component::init_info gi{}; gi.handle = trimmed;
-          e.Add<primal::component::Geometry>(gi); geom_entity_ids.push_back(e.get_id()); }
+          e.Add<prism::component::Geometry>(gi); geom_entity_ids.push_back(e.get_id()); }
     }
 
     pipeline->SetGeometryEntities(std::move(geom_entity_ids));
@@ -1626,7 +1626,7 @@ void PCGScatterTestCase::CreateGeometryDemo() {
 // only (or the surface will appear inside-out / culled).
 
 void PCGScatterTestCase::ExecuteMarchingCubesDemo() {
-    using namespace primal::graphics::pcg;
+    using namespace prism::graphics::pcg;
 
     mc_graph_ = std::make_unique<PCGGraph>();
 
@@ -1637,8 +1637,8 @@ void PCGScatterTestCase::ExecuteMarchingCubesDemo() {
     const u32 nid = mc_graph_->AddNode(std::move(noiseNode));
 
     auto mcNode = std::make_unique<MarchingCubesNode>();
-    mcNode->bounds_min = primal::math::v3{-5.f, 10.f, -5.f};
-    mcNode->bounds_max = primal::math::v3{ 5.f, 20.f,  5.f};
+    mcNode->bounds_min = prism::math::v3{-5.f, 10.f, -5.f};
+    mcNode->bounds_max = prism::math::v3{ 5.f, 20.f,  5.f};
     mcNode->resolution = 64;
     mcNode->iso_value = mc_iso_value_;
     mcNode->algorithm = mc_algorithm_;
@@ -1649,14 +1649,14 @@ void PCGScatterTestCase::ExecuteMarchingCubesDemo() {
 
     auto* node = static_cast<MarchingCubesNode*>(mc_graph_->GetNodes()[mc_node_id_].get());
     const auto cid = node->GetLastCreatedId();
-    if (cid == primal::id::invalid_id) {
+    if (cid == prism::id::invalid_id) {
         std::cerr << "[MarchingCubesDemo] Surface extraction produced empty mesh "
                   << "(check noise range vs iso_value=" << mc_iso_value_ << ")" << std::endl;
         return;
     }
 
-    primal::id::id_type noTex[3] = {
-        primal::id::invalid_id, primal::id::invalid_id, primal::id::invalid_id
+    prism::id::id_type noTex[3] = {
+        prism::id::invalid_id, prism::id::invalid_id, prism::id::invalid_id
     };
     mc_entity_id_ = pipeline->RegisterMeshEntity(cid, noTex, 3);
 
@@ -1668,15 +1668,15 @@ void PCGScatterTestCase::ExecuteMarchingCubesDemo() {
     // (ForwardSceneRenderer light_color_ = 20,20,20). At albedo 0.3, N·L in
     // [0.2, 1.0] tone-maps to ~[0.55, 0.86] → visible shading gradient
     // without dimming the rest of the scene.
-    if (mc_entity_id_ != primal::id::invalid_id) {
-        primal::game_entity::entity e{primal::game_entity::entity_id{mc_entity_id_}};
-        primal::material::init_info mat_info{};
+    if (mc_entity_id_ != prism::id::invalid_id) {
+        prism::game_entity::entity e{prism::game_entity::entity_id{mc_entity_id_}};
+        prism::material::init_info mat_info{};
         mat_info.base_color[0] = 0.3f;
         mat_info.base_color[1] = 0.3f;
         mat_info.base_color[2] = 0.3f;
         mat_info.base_color[3] = 1.0f;
         mat_info.roughness = 0.6f;
-        e.Add<primal::component::Material>(mat_info);
+        e.Add<prism::component::Material>(mat_info);
     }
 
     std::cout << "[MarchingCubesDemo] NoiseField→MC res=64 iso=" << mc_iso_value_
@@ -1699,12 +1699,12 @@ void PCGScatterTestCase::ExecuteMarchingCubesDemo() {
 // asset is destroyed in step 3.
 
 void PCGScatterTestCase::ReExecuteMarchingCubes(f32 new_iso) {
-    using namespace primal::graphics::pcg;
+    using namespace prism::graphics::pcg;
 
     if (!mc_graph_) return;
-    if (mc_entity_id_ != primal::id::invalid_id) {
+    if (mc_entity_id_ != prism::id::invalid_id) {
         pipeline->UnregisterMeshEntity(mc_entity_id_);
-        mc_entity_id_ = primal::id::invalid_id;
+        mc_entity_id_ = prism::id::invalid_id;
     }
 
     mc_iso_value_ = new_iso;
@@ -1715,27 +1715,27 @@ void PCGScatterTestCase::ReExecuteMarchingCubes(f32 new_iso) {
     mc_graph_->Execute();
 
     const auto cid = node->GetLastCreatedId();
-    if (cid == primal::id::invalid_id) {
+    if (cid == prism::id::invalid_id) {
         std::cerr << "[MarchingCubesDemo] Re-execute at iso=" << new_iso
                   << " produced empty surface" << std::endl;
         return;
     }
 
-    primal::id::id_type noTex[3] = {
-        primal::id::invalid_id, primal::id::invalid_id, primal::id::invalid_id
+    prism::id::id_type noTex[3] = {
+        prism::id::invalid_id, prism::id::invalid_id, prism::id::invalid_id
     };
     mc_entity_id_ = pipeline->RegisterMeshEntity(cid, noTex, 3);
 
     // Re-attach Material with dim base_color (matches ExecuteMarchingCubesDemo).
-    if (mc_entity_id_ != primal::id::invalid_id) {
-        primal::game_entity::entity e{primal::game_entity::entity_id{mc_entity_id_}};
-        primal::material::init_info mat_info{};
+    if (mc_entity_id_ != prism::id::invalid_id) {
+        prism::game_entity::entity e{prism::game_entity::entity_id{mc_entity_id_}};
+        prism::material::init_info mat_info{};
         mat_info.base_color[0] = 0.3f;
         mat_info.base_color[1] = 0.3f;
         mat_info.base_color[2] = 0.3f;
         mat_info.base_color[3] = 1.0f;
         mat_info.roughness = 0.6f;
-        e.Add<primal::component::Material>(mat_info);
+        e.Add<prism::component::Material>(mat_info);
     }
 
     std::cout << "[MarchingCubesDemo] Re-execute iso=" << new_iso
@@ -1747,7 +1747,7 @@ void PCGScatterTestCase::ReExecuteMarchingCubes(f32 new_iso) {
 // ============================================================================
 
 void PCGScatterTestCase::HandleInput(float dt) {
-    using namespace primal::input;
+    using namespace prism::input;
     input_value val;
 
     float cy = std::cos(camera_yaw_), sy = std::sin(camera_yaw_);
@@ -1958,24 +1958,24 @@ void PCGScatterTestCase::HandleInput(float dt) {
 // ============================================================================
 
 void PCGScatterTestCase::UpdatePCGMaterialParams() {
-    static const primal::graphics::ShaderTechnique techniques[] = {
-        primal::graphics::ShaderTechnique::Opaque,
-        primal::graphics::ShaderTechnique::AlphaClip,
-        primal::graphics::ShaderTechnique::Foliage,
-        primal::graphics::ShaderTechnique::Water,
-        primal::graphics::ShaderTechnique::Transparent,
-        primal::graphics::ShaderTechnique::Unlit,
+    static const prism::graphics::ShaderTechnique techniques[] = {
+        prism::graphics::ShaderTechnique::Opaque,
+        prism::graphics::ShaderTechnique::AlphaClip,
+        prism::graphics::ShaderTechnique::Foliage,
+        prism::graphics::ShaderTechnique::Water,
+        prism::graphics::ShaderTechnique::Transparent,
+        prism::graphics::ShaderTechnique::Unlit,
     };
     auto tech = techniques[mat_technique_index_];
     for (auto eid : pcg_entity_ids_) {
-        if (!primal::game_entity::is_alive(primal::game_entity::entity_id{eid})) continue;
-        primal::game_entity::entity entity{primal::game_entity::entity_id{eid}};
-        if (entity.Has<primal::component::Material>()) {
-            auto mc = entity.Get<primal::component::Material>();
-            primal::material::set_roughness(mc, mat_roughness_);
-            primal::material::set_metallic(mc, mat_metallic_);
-            primal::material::set_base_color(mc, mat_base_color_);
-            primal::material::set_technique(mc, tech);
+        if (!prism::game_entity::is_alive(prism::game_entity::entity_id{eid})) continue;
+        prism::game_entity::entity entity{prism::game_entity::entity_id{eid}};
+        if (entity.Has<prism::component::Material>()) {
+            auto mc = entity.Get<prism::component::Material>();
+            prism::material::set_roughness(mc, mat_roughness_);
+            prism::material::set_metallic(mc, mat_metallic_);
+            prism::material::set_base_color(mc, mat_base_color_);
+            prism::material::set_technique(mc, tech);
         }
     }
     std::cout << "[Material] roughness=" << mat_roughness_

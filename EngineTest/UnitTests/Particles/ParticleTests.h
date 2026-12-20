@@ -8,7 +8,7 @@
 
 #ifndef DISABLE_PARTICLE_SYSTEM
 
-namespace primal::particles::test {
+namespace prism::particles::test {
 
 inline void test_pool_basic() {
     std::cout << "Testing particle pool basic operations..." << std::endl;
@@ -223,7 +223,7 @@ inline void test_emitter_texture() {
     
     // Test texture setters/getters
     // Test texture setters/getters
-    primal::graphics::rhi::ResourceHandle test_handle = 0xDEADBEEF;
+    prism::graphics::rhi::ResourceHandle test_handle = 0xDEADBEEF;
     emitter.set_texture(test_handle);
     assert(emitter.get_texture() == test_handle);
     std::cout << "  PASS: Emitter texture support" << std::endl;
@@ -252,16 +252,16 @@ inline void run_all_tests() {
     std::cout << "========================================" << std::endl;
 }
 
-} // namespace primal::particles::test
+} // namespace prism::particles::test
 
 #else
 
-namespace primal::particles::test {
+namespace prism::particles::test {
 
 inline void run_all_tests() {
     std::cout << "Particle system is disabled. Skipping tests." << std::endl;
 }
 
-} // namespace primal::particles::test
+} // namespace prism::particles::test
 
 #endif // !DISABLE_PARTICLE_SYSTEM

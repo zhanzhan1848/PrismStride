@@ -3,7 +3,7 @@
 
 #include <cassert>
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 namespace {
 
@@ -217,4 +217,4 @@ AutoSocketClassifier::ClassifyTile(
     return out;
 }
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

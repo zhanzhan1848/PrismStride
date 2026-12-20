@@ -14,7 +14,7 @@
 
 #include <string>
 
-namespace primal::tools {
+namespace prism::tools {
 
 enum class Severity : u8 {
     Info    = 0,
@@ -36,4 +36,4 @@ struct ErrorReport {
           source_module{std::move(mod)}, mesh_index{mesh_idx} {}
 };
 
-}  // namespace primal::tools
+}  // namespace prism::tools

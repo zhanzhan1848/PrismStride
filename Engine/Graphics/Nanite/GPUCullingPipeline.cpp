@@ -20,7 +20,7 @@
 #include <cstring>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 GPUCullingPipeline& GPUCullingPipeline::Get() {
     static GPUCullingPipeline instance;
@@ -476,7 +476,7 @@ bool GPUCullingPipeline::CreateBuffers() {
     // Triple-buffered culling debug buffers for recording detailed culling information
     for (u32 i = 0; i < 3; ++i) {
         rhi::BufferDesc cullingDebugDesc{};
-        cullingDebugDesc.size = sizeof(primal::graphics::nanite::CullingDebugData) * MAX_DEBUG_ENTRIES;
+        cullingDebugDesc.size = sizeof(prism::graphics::nanite::CullingDebugData) * MAX_DEBUG_ENTRIES;
         cullingDebugDesc.type = rhi::BufferType::Structured;
         cullingDebugDesc.memoryUsage = rhi::GPUMemoryUsage::Readback;
         cullingDebugDesc.bindFlags = static_cast<u32>(rhi::BufferUsageFlags::TransferDst) | static_cast<u32>(rhi::ResourceUsage::UnorderedAccess);
@@ -1784,7 +1784,7 @@ bool GPUCullingPipeline::CreateDescriptorSets(const RenderSceneSnapshot& snapsho
         if (device_->GetPlatform() != rhi::RHIPlatform::Dawn) {
         bufferInfos[writeCount].buffer = culling_debug_buffers_[i];
         bufferInfos[writeCount].offset = 0;
-        bufferInfos[writeCount].range = sizeof(primal::graphics::nanite::CullingDebugData) * MAX_DEBUG_ENTRIES;
+        bufferInfos[writeCount].range = sizeof(prism::graphics::nanite::CullingDebugData) * MAX_DEBUG_ENTRIES;
         writes[writeCount].dstSet = culling_descriptor_sets_[i];
         writes[writeCount].dstBinding = 10;
         writes[writeCount].descriptorCount = 1;
@@ -2305,7 +2305,7 @@ void GPUCullingPipeline::ReadbackResults(const RenderSceneSnapshot& snapshot, u3
 }
 
 // Read debug data from GPU culling buffer
-bool GPUCullingPipeline::ReadDebugData(utl::vector<primal::graphics::nanite::CullingDebugData>& out_debug_data) {
+bool GPUCullingPipeline::ReadDebugData(utl::vector<prism::graphics::nanite::CullingDebugData>& out_debug_data) {
     // Read from the previous frame's debug buffer to ensure GPU processing is complete
     // Use (current_frame_resource_ + 2) % 3 to get the oldest frame that should be complete
     u32 read_frame_index = (current_frame_resource_ + 2) % 3;
@@ -2334,12 +2334,12 @@ bool GPUCullingPipeline::ReadDebugData(utl::vector<primal::graphics::nanite::Cul
     u32 debug_count = STAGE1_DEBUG_COUNT;
 
     // Copy Stage 4 debug data instead of Stage 1
-    const primal::graphics::nanite::CullingDebugData* debug_data = static_cast<const primal::graphics::nanite::CullingDebugData*>(mapped_data);
+    const prism::graphics::nanite::CullingDebugData* debug_data = static_cast<const prism::graphics::nanite::CullingDebugData*>(mapped_data);
     out_debug_data.resize(debug_count);
-    memcpy(out_debug_data.data(), debug_data + STAGE4_DEBUG_OFFSET, sizeof(primal::graphics::nanite::CullingDebugData) * debug_count);
+    memcpy(out_debug_data.data(), debug_data + STAGE4_DEBUG_OFFSET, sizeof(prism::graphics::nanite::CullingDebugData) * debug_count);
 
     // Filter out empty entries (where instance_id is 0 and cluster_id is 0)
-    utl::vector<primal::graphics::nanite::CullingDebugData> filtered_debug_data;
+    utl::vector<prism::graphics::nanite::CullingDebugData> filtered_debug_data;
     for (u32 i = 0; i < debug_count; ++i) {
         const auto& entry = out_debug_data[i];
         // Only include entries that have valid data (either instance_id or cluster_id should be non-zero)

@@ -6,7 +6,7 @@
 #include "D3D12Camera.h"
 #include "D3D12GPass.h"
 
-namespace primal::graphics::d3d12::delight
+namespace prism::graphics::d3d12::delight
 {
 	namespace
 	{

@@ -4,7 +4,7 @@
 #include "MetalCommon.h"
 #include "Utilities/Vector.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class MetalDevice;
 class MetalTexture;
@@ -56,4 +56,4 @@ private:
     CachedAttachment cachedStencilAttachment_;
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

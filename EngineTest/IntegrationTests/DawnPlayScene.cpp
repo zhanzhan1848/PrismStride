@@ -9,7 +9,7 @@
 #include <iterator>
 #include <numbers>
 
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 using namespace graphics::rhi::handles;
 
 bool DawnPlayScene::AddCloth(const RHIMeshAsset& asset, ResourceHandle vertices, u32 owner, u32 albedo) {
@@ -224,8 +224,8 @@ bool DawnPlayScene::Update(std::vector<graphics::RenderLight>& lights) {
     lastTime_ = now;
     sunChanged_ = reset_ || input[7] != 0 || input[8] != 0;
     if (!reset_ && sunChanged_) {
-        sunYaw_ = std::remainder(sunYaw_ + input[7], 2.f * primal::math::pi);
-        sunElevation_ = std::clamp(sunElevation_ + input[8], .05f, primal::math::half_pi - .05f);
+        sunYaw_ = std::remainder(sunYaw_ + input[7], 2.f * prism::math::pi);
+        sunElevation_ = std::clamp(sunElevation_ + input[8], .05f, prism::math::half_pi - .05f);
     }
     const auto previous = State().orbCount;
     const DawnPlayWorld::Input controls{
@@ -245,7 +245,7 @@ bool DawnPlayScene::Update(std::vector<graphics::RenderLight>& lights) {
     // Sunlight is handled by the standard DDGI/SPGI path. Trace only the
     // moving emitters here so their direct and bounced light enter Fusion once.
     lights.clear();
-    auto emitter = [&](u32 id, primal::math::v3 pos, primal::math::v3 rgb, float lumens, float range, bool lamp) {
+    auto emitter = [&](u32 id, prism::math::v3 pos, prism::math::v3 rgb, float lumens, float range, bool lamp) {
         graphics::RenderLight l{};
         l.entityId = id;
         l.type = lamp ? graphics::LightType::Spot : graphics::LightType::Point;
@@ -399,4 +399,4 @@ DawnPlayScene::~DawnPlayScene() {
     if (sampler_ != INVALID_SAMPLER) device_->DestroySampler(sampler_);
 }
 
-} // namespace primal::tests::dawn_sponza
+} // namespace prism::tests::dawn_sponza

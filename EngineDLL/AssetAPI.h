@@ -2,7 +2,7 @@
 
 #include "Common.h"
 
-namespace primal::content
+namespace prism::content
 {
     struct TextureImportResult
     {
@@ -21,7 +21,7 @@ namespace primal::content
 extern "C" {
     EDITOR_INTERFACE u32 InitializeAssetSystem();
     EDITOR_INTERFACE void ShutdownAssetSystem();
-    EDITOR_INTERFACE u32 ImportTexture(const char* path, primal::content::TextureImportResult* out_result);
+    EDITOR_INTERFACE u32 ImportTexture(const char* path, prism::content::TextureImportResult* out_result);
     // Load an engine-cooked TEXR/.texture file directly into the active
     // world-renderer RHI device and return its content-system id.
     EDITOR_INTERFACE u64 ImportCookedTexture(const char* path);

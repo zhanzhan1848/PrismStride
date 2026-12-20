@@ -13,7 +13,7 @@
 
 #define PRIMAL_MATH_BACKEND_DIRECTXMATH 1
 
-namespace primal::math {
+namespace prism::math {
 
 using f32 = float;
 using u32 = unsigned int;
@@ -57,7 +57,7 @@ inline void set_elem(m4x4& m, u32 c, u32 r, f32 value) { m.m[c][r] = value; }
 }
 [[nodiscard]] inline v3 splat3(f32 s) { return v3{ s, s, s }; }
 
-} // namespace primal::math
+} // namespace prism::math
 
 // —— 运算符（模拟 P1 的 MathDirectXOps.h：写在 namespace DirectX，仅声明）——
 namespace DirectX {

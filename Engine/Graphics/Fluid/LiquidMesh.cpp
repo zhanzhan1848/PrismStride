@@ -9,7 +9,7 @@
 #include <limits>
 #include <vector>
 
-namespace primal::graphics::fluid {
+namespace prism::graphics::fluid {
 namespace {
 
 rhi::ResourceHandle make_buffer(rhi::RHIDeviceBase* device, std::uint64_t bytes,
@@ -96,7 +96,7 @@ bool LiquidMesh::EnsureCapacity(rhi::RHIDeviceBase* device, std::size_t slot,
 bool LiquidMesh::PublishFrame(
     rhi::RHIDeviceBase* device, rhi::RHICommandBuffer* command,
     std::uint32_t frameIndex,
-    const ::primal::fluid::LiquidSurfaceMeshData& data, double seconds) {
+    const ::prism::fluid::LiquidSurfaceMeshData& data, double seconds) {
     if (!initialized_ || !device || !command || !std::isfinite(seconds) ||
         data.vertices.empty() || data.indices.empty() ||
         data.indices.size() % 3 != 0 ||
@@ -166,4 +166,4 @@ void LiquidMesh::Shutdown(rhi::RHIDeviceBase* device) {
     initialized_ = false;
 }
 
-} // namespace primal::graphics::fluid
+} // namespace prism::graphics::fluid

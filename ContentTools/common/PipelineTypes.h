@@ -13,10 +13,10 @@
 #include "Geometry.h"  // mesh::meshlet / mesh::sdf_data / elements::elements_type
 #include "CardBake.h"  // card_bake::data (T4.2 离线卡片烘焙)
 
-namespace primal::tools {
+namespace prism::tools {
 
 // Output of the meshlet module (M7). Mirrors meshopt_buildMeshlets output
-// but uses primal engine containers. Caller (SceneBlobWriter) copies these
+// but uses prism engine containers. Caller (SceneBlobWriter) copies these
 // into mesh.meshlets / mesh.meshlet_vertices / mesh.meshlet_triangles
 // before invoking pack_mesh_data.
 struct MeshletData {
@@ -67,4 +67,4 @@ struct PackedMesh {
     card_bake::data                 card_bake;
 };
 
-}  // namespace primal::tools
+}  // namespace prism::tools

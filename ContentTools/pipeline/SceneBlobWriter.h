@@ -21,7 +21,7 @@
 #include "common/PipelineTypes.h"
 #include "common/ErrorReport.h"
 
-namespace primal::tools::pipeline {
+namespace prism::tools::pipeline {
 
 // Pick the elements_type matching what ProcessableMesh actually carries.
 // Preference order: static_normal_texture > static_normal > static_color > position_only.
@@ -72,4 +72,4 @@ void SerializeScene(const std::string& scene_name,
                     const utl::vector<PackedMesh>& meshes,
                     utl::blob_stream_writer& blob);
 
-}  // namespace primal::tools::pipeline
+}  // namespace prism::tools::pipeline

@@ -9,7 +9,7 @@
 #include <limits>
 #include <vector>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 // Flattened std430 words shared with WorldLightGrid.glsl. Off-grid receivers
 // and overflowing cells use the complete light snapshot, in submission order.
@@ -104,4 +104,4 @@ inline std::vector<u32> BuildWorldLightGrid(std::span<const InstanceData> instan
     return words;
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

@@ -2,7 +2,7 @@
 
 #include "Graphics/Vulkan/VulkanCommonHeaders.h"
 
-namespace primal::graphics::vulkan::glsl
+namespace prism::graphics::vulkan::glsl
 {
 	using mat4 = math::m4x4;
 	using mat3 = math::m3x3;

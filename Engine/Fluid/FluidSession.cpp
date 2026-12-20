@@ -19,7 +19,7 @@
 #include <limits>
 #include <numbers>
 
-namespace primal::fluid {
+namespace prism::fluid {
 namespace {
 constexpr double kDt = FluidSession::FixedTimeStepSeconds();
 constexpr float kSolverDt = static_cast<float>(kDt);
@@ -809,4 +809,4 @@ void FluidSession::Reset() {
     liquidObstacles_.clear();
 }
 
-} // namespace primal::fluid
+} // namespace prism::fluid

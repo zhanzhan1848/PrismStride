@@ -4,7 +4,7 @@
 #include <array>
 #include <bit>
 
-namespace primal::neural {
+namespace prism::neural {
 namespace {
 
 constexpr std::array<std::uint32_t, 64> roundConstants{
@@ -78,4 +78,4 @@ std::string Sha256(std::span<const std::uint8_t> bytes) {
     return digest;
 }
 
-} // namespace primal::neural
+} // namespace prism::neural

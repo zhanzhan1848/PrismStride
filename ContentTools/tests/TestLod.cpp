@@ -12,10 +12,10 @@
 #include <iostream>
 #include <string>
 
-using namespace primal;
-using namespace primal::tools;
-using namespace primal::math;
-using namespace primal::tools::lod;
+using namespace prism;
+using namespace prism::tools;
+using namespace prism::math;
+using namespace prism::tools::lod;
 
 namespace {
 
@@ -83,7 +83,7 @@ bool test_lod_level1_hits_half_index_count() {
     Params p;
     p.ratio       = 0.5f;
     p.max_levels  = 1;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     utl::vector<ProcessableMesh> lods = Run(hi, p, errs);
     if (lods.size() != 1) return false;
 
@@ -99,7 +99,7 @@ bool test_lod_levels_geometric_decay() {
     Params p;
     p.ratio       = 0.5f;
     p.max_levels  = 3;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     utl::vector<ProcessableMesh> lods = Run(hi, p, errs);
     if (lods.empty()) return false;
 
@@ -121,7 +121,7 @@ bool test_lod_compacts_unused_vertices() {
     Params p;
     p.ratio       = 0.5f;
     p.max_levels  = 3;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     utl::vector<ProcessableMesh> lods = Run(hi, p, errs);
     if (lods.empty()) return false;
 
@@ -157,7 +157,7 @@ bool test_lod_preserves_aux_attribute_lengths() {
     Params p;
     p.ratio       = 0.5f;
     p.max_levels  = 2;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     utl::vector<ProcessableMesh> lods = Run(hi, p, errs);
     if (lods.empty()) return false;
 
@@ -175,7 +175,7 @@ bool test_lod_preserves_aux_attribute_lengths() {
 bool test_empty_input_returns_warning() {
     ProcessableMesh empty;
     Params p;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     auto lods = Run(empty, p, errs);
     if (!lods.empty()) return false;
     for (const auto& e : errs) {
@@ -188,7 +188,7 @@ bool test_invalid_ratio_rejected() {
     ProcessableMesh hi = make_uv_sphere(16, 16);
     Params p;
     p.ratio = 1.5f;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     auto lods = Run(hi, p, errs);
     if (!lods.empty()) return false;
     for (const auto& e : errs) {
@@ -207,7 +207,7 @@ bool test_small_mesh_stops_early() {
     tiny.indices.emplace_back(1); tiny.indices.emplace_back(3); tiny.indices.emplace_back(2);
     Params p;
     p.max_levels = 4;
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     auto lods = Run(tiny, p, errs);
     return lods.empty();   // stopped at level 1 threshold
 }

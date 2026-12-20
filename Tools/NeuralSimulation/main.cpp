@@ -20,9 +20,9 @@
 
 namespace {
 
-namespace fluid = primal::fluid;
-namespace sim = primal::simulation;
-using namespace primal::neural;
+namespace fluid = prism::fluid;
+namespace sim = prism::simulation;
+using namespace prism::neural;
 using Clock = sim::RuntimeClock;
 
 constexpr unsigned kSteps = 42;
@@ -453,7 +453,7 @@ Replay Run(unsigned hz, Mode mode) {
 }
 
 void CompareFluidDevices(std::string_view backend) {
-    namespace rhi = primal::graphics::rhi;
+    namespace rhi = prism::graphics::rhi;
     rhi::DeviceDesc descriptor{};
 #if defined(__APPLE__)
     descriptor.platform = rhi::RHIPlatform::Metal;

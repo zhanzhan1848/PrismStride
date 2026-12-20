@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace primal::graphics {
+namespace prism::graphics {
 // Public preset IDs used by scene renderers and PipelineSetBuiltinScenePipeline.
 enum class BuiltinScenePipeline : std::uint32_t {
     Forward = 0,

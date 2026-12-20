@@ -12,7 +12,7 @@
 #include <cstring>
 #include <limits>
 
-namespace primal::pfx::interop {
+namespace prism::pfx::interop {
 
 namespace {
 
@@ -192,6 +192,6 @@ s32 geometry_cache::sample(f32 time, f32 fps, bool loop, math::v3* out_points, u
     return (s32)_point_count;
 }
 
-} // namespace primal::pfx::interop
+} // namespace prism::pfx::interop
 
 #endif // !DISABLE_PARTICLE_FX

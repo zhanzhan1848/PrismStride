@@ -5,7 +5,7 @@
 #include "EngineAPI/Light.h"
 #include "EngineAPI/LightComponent.h"
 
-namespace primal::light {
+namespace prism::light {
 
 struct init_info
 {
@@ -43,4 +43,4 @@ void set_range(component c, f32 value);
 void set_cone_angles(component c, f32 umbra, f32 penumbra);
 void set_light_type(component c, graphics::light::type type);
 
-} // namespace primal::light
+} // namespace prism::light

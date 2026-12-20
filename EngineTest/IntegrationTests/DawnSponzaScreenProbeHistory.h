@@ -1,6 +1,6 @@
 #pragma once
 #include "DawnSponzaScreenProbeAverage.h"
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 // Final SPGI SH ownership: Average -> Temporal -> measured Spatial. Positions
 // and normals are copied into the same slot, so reprojection never aliases the
 // next placement write. Submit frames in order on the same WebGPU queue;
@@ -8,7 +8,7 @@ namespace primal::tests::dawn_sponza {
 class ScreenProbeHistory {
 public:
     struct alignas(16) TemporalParams {
-        primal::math::m4x4 previousVP;u32 probes=0;float alpha=.1f,positionThreshold=.5f,normalThreshold=.5f;
+        prism::math::m4x4 previousVP;u32 probes=0;float alpha=.1f,positionThreshold=.5f,normalThreshold=.5f;
         float clampScale=2,maxGradient=2;u32 width=0,height=0;float mode=0,pad0=0,pad1=0,pad2=0;
     };static_assert(sizeof(TemporalParams)==112);static_assert(offsetof(TemporalParams,mode)==96);
     struct SpatialParams {u32 probes=0,width=0;float sigma=2;u32 flags=3;};static_assert(sizeof(SpatialParams)==16);
@@ -75,7 +75,7 @@ public:
     void Shutdown(){if(!device_)return;for(auto& s:slots_){for(auto set:s.sets)if(set!=handles::INVALID_DESCRIPTOR_SET)device_->DestroyDescriptorSet(set);for(auto h:{s.temporalParams,s.spatialParams,s.temporal,s.sh,s.positions,s.normals})if(h!=handles::INVALID_RESOURCE)device_->DestroyBuffer(h);s=Slot{};}for(auto h:{zero_,readback_})if(h!=handles::INVALID_RESOURCE)device_->DestroyBuffer(h);for(u32 i=0;i<2;++i){if(pipelines_[i]!=handles::INVALID_PIPELINE)device_->DestroyPipeline(pipelines_[i]);if(shaders_[i]!=handles::INVALID_SHADER)device_->DestroyShader(shaders_[i]);if(pipelineLayouts_[i]!=handles::INVALID_PIPELINE_LAYOUT)device_->DestroyPipelineLayout(pipelineLayouts_[i]);if(layouts_[i]!=handles::INVALID_DESCRIPTOR_SET_LAYOUT)device_->DestroyDescriptorSetLayout(layouts_[i]);}device_=nullptr;ready_=false;nextFrame_=0;zero_=readback_=handles::INVALID_RESOURCE;pipelines_.fill(handles::INVALID_PIPELINE);shaders_.fill(handles::INVALID_SHADER);pipelineLayouts_.fill(handles::INVALID_PIPELINE_LAYOUT);layouts_.fill(handles::INVALID_DESCRIPTOR_SET_LAYOUT);}
 private:
     bool Fits(ResourceHandle h,u64 size)const{const auto* b=device_->GetBuffer(h);return b&&b->GetBufferDesc().size>=size;}
-    struct Slot {ResourceHandle temporalParams=handles::INVALID_RESOURCE,spatialParams=handles::INVALID_RESOURCE,temporal=handles::INVALID_RESOURCE,sh=handles::INVALID_RESOURCE,positions=handles::INVALID_RESOURCE,normals=handles::INVALID_RESOURCE;std::array<DescriptorSetHandle,2> sets{handles::INVALID_DESCRIPTOR_SET,handles::INVALID_DESCRIPTOR_SET};u32 frame=~0u;primal::math::m4x4 vp;TemporalParams cpuTemporal{};SpatialParams cpuSpatial{};std::array<DescriptorBufferInfo,4> inputs{};};
+    struct Slot {ResourceHandle temporalParams=handles::INVALID_RESOURCE,spatialParams=handles::INVALID_RESOURCE,temporal=handles::INVALID_RESOURCE,sh=handles::INVALID_RESOURCE,positions=handles::INVALID_RESOURCE,normals=handles::INVALID_RESOURCE;std::array<DescriptorSetHandle,2> sets{handles::INVALID_DESCRIPTOR_SET,handles::INVALID_DESCRIPTOR_SET};u32 frame=~0u;prism::math::m4x4 vp;TemporalParams cpuTemporal{};SpatialParams cpuSpatial{};std::array<DescriptorBufferInfo,4> inputs{};};
     DawnDevice* device_=nullptr;bool ready_=false;u32 width_=0,height_=0,count_=0,nextFrame_=0,captured_=~0u;MeasuredGeometry::SceneView scene_{};std::array<Slot,3> slots_{};ResourceHandle zero_=handles::INVALID_RESOURCE,readback_=handles::INVALID_RESOURCE;TemporalParams capturedTemporal_{};SpatialParams capturedSpatial_{};
     std::array<DescriptorSetLayoutHandle,2> layouts_{handles::INVALID_DESCRIPTOR_SET_LAYOUT,handles::INVALID_DESCRIPTOR_SET_LAYOUT};std::array<PipelineLayoutHandle,2> pipelineLayouts_{handles::INVALID_PIPELINE_LAYOUT,handles::INVALID_PIPELINE_LAYOUT};std::array<ShaderHandle,2> shaders_{handles::INVALID_SHADER,handles::INVALID_SHADER};std::array<PipelineHandle,2> pipelines_{handles::INVALID_PIPELINE,handles::INVALID_PIPELINE};
 };

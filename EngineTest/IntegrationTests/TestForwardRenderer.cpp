@@ -8,16 +8,16 @@
 #include <iostream>
 #include <cmath>
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-using namespace primal::math;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+using namespace prism::math;
 
 // ============================================================================
 // Engine_Test
 // ============================================================================
 
 Engine_Test::Engine_Test()
-    : primal::test::RenderTestRunner(std::make_unique<ForwardRendererTestCase>())
+    : prism::test::RenderTestRunner(std::make_unique<ForwardRendererTestCase>())
 {}
 
 // ============================================================================
@@ -31,11 +31,11 @@ bool ForwardRendererTestCase::Initialize() {
     monitorKeyboardInput();
 
     // 2. Create window
-    primal::platform::window_init_info winInfo{};
+    prism::platform::window_init_info winInfo{};
     winInfo.caption = "TestForwardRenderer - Editor Mode";
     winInfo.width = 1280;
     winInfo.height = 720;
-    window = primal::platform::create_window(&winInfo);
+    window = prism::platform::create_window(&winInfo);
     if (!window.is_valid()) {
         std::cerr << "Failed to create window!" << std::endl;
         return false;
@@ -110,8 +110,8 @@ bool ForwardRendererTestCase::Initialize() {
 
     // Add a dummy identity proxy (required by pipeline)
     RenderProxy proxy;
-    proxy.meshId = primal::id::invalid_id;
-    proxy.materialId = primal::id::invalid_id;
+    proxy.meshId = prism::id::invalid_id;
+    proxy.materialId = prism::id::invalid_id;
     simd::float4 col0 = {1, 0, 0, 0};
     simd::float4 col1 = {0, 1, 0, 0};
     simd::float4 col2 = {0, 0, 1, 0};
@@ -205,7 +205,7 @@ void ForwardRendererTestCase::Shutdown() {
     if (view) { delete view; view = nullptr; }
 
     if (window.is_valid()) {
-        primal::platform::remove_window(window.get_id());
+        prism::platform::remove_window(window.get_id());
     }
 
     device.reset();
@@ -217,7 +217,7 @@ void ForwardRendererTestCase::Shutdown() {
 // ============================================================================
 
 void ForwardRendererTestCase::HandleInput(float dt) {
-    using namespace primal::input;
+    using namespace prism::input;
 
     input_value val;
 

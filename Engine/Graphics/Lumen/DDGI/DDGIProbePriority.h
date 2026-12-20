@@ -46,7 +46,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 struct DDGIProbePriority {
     std::uint32_t index = 0;
@@ -103,4 +103,4 @@ inline std::uint64_t DDGIFnv1aU32(std::uint64_t hash, std::uint32_t value) {
     return hash;
 }
 
-}  // namespace primal::graphics::lumen
+}  // namespace prism::graphics::lumen

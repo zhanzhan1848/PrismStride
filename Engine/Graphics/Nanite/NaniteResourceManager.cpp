@@ -7,7 +7,7 @@
 #include <cassert>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 NaniteRuntimeResource::NaniteRuntimeResource(id::id_type geo_id)
     : geometry_id(geo_id)
@@ -96,8 +96,8 @@ NaniteRuntimeResource* NaniteResourceManager::GetOrCreateResource(id::id_type ge
     }
 
     graphics::rhi::RHIMeshAsset meshAsset;
-    bool hasMeshletData = primal::content::get_rhi_mesh_asset(
-        primal::content::get_rhi_mesh_id(geometry_id), meshAsset);
+    bool hasMeshletData = prism::content::get_rhi_mesh_asset(
+        prism::content::get_rhi_mesh_id(geometry_id), meshAsset);
 
     // std::cout << "[NaniteResourceManager]   get_rhi_mesh_asset returned: " << hasMeshletData << std::endl;
 
@@ -132,8 +132,8 @@ NaniteRuntimeResource* NaniteResourceManager::GetOrCreateResource(id::id_type ge
     // bounds 全部退化为原点球 → 编辑器视锥剔除全拒 → GBuffer 空（异步时序
     // bug，2026-09-22 pass view 排查定位）。幂等重试：mesh cooked 后自动恢复。
     if (!resource->gpu_mesh) {
-        const id::id_type rhiMeshId = primal::content::get_rhi_mesh_id(geometry_id);
-        resource->gpu_mesh = primal::content::get_rhi_gpu_mesh(rhiMeshId);
+        const id::id_type rhiMeshId = prism::content::get_rhi_mesh_id(geometry_id);
+        resource->gpu_mesh = prism::content::get_rhi_gpu_mesh(rhiMeshId);
         // 一次性诊断：定位编辑器路径 gpu_mesh=null 的确切断点。
         static bool s_gpuMeshRetryLogged = false;
         if (!s_gpuMeshRetryLogged) {
@@ -248,4 +248,4 @@ void NaniteResourceManager::OnFrameEnd() {
 void NaniteResourceManager::EvictPages(u64 target_memory) {
 }
 
-} // namespace primal::graphics::nanite
+} // namespace prism::graphics::nanite

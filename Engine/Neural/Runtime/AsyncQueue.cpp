@@ -4,7 +4,7 @@
 #include <atomic>
 #include <utility>
 
-namespace primal::neural {
+namespace prism::neural {
 namespace {
 
 std::atomic<u64> nextQueueId{1};
@@ -141,4 +141,4 @@ void AsyncQueue::ReleaseInput(Entry& entry) {
     entry.request.retainedBytes = 0;
 }
 
-} // namespace primal::neural
+} // namespace prism::neural

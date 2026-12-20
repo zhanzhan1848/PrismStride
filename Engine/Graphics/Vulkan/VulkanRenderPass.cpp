@@ -5,7 +5,7 @@
 
 #include <vector>
 
-namespace primal::graphics::vulkan::renderpass
+namespace prism::graphics::vulkan::renderpass
 {
     namespace
     {

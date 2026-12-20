@@ -35,17 +35,17 @@ extern "C" {
 using Engine::Test::TestCase;
 using Engine::Test::TestResult;
 using Engine::Test::TestSuite;
-using primal::lua_backend::LuaBackend;
-using primal::lua_backend::LuaScriptInstance;
+using prism::lua_backend::LuaBackend;
+using prism::lua_backend::LuaScriptInstance;
 
 namespace {
 
 // Helper: create a minimal entity for testing.
-static primal::game_entity::entity make_test_entity() {
-    primal::transform::init_info tinfo{};
-    primal::game_entity::entity_info info{};
+static prism::game_entity::entity make_test_entity() {
+    prism::transform::init_info tinfo{};
+    prism::game_entity::entity_info info{};
     info.transform = &tinfo;
-    return primal::game_entity::create(info);
+    return prism::game_entity::create(info);
 }
 
 // Helper: read an integer field from a Lua instance table.
@@ -129,9 +129,9 @@ static int lua_call_instance_int(LuaScriptInstance* inst, const char* method_nam
 // called once. Reads back via instance fields (Phase 2b.1).
 TestResult test_lua_lifecycle_hooks_called() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "minimal_script",
@@ -139,7 +139,7 @@ TestResult test_lua_lifecycle_hooks_called() {
     );
     if (type_id == u64_invalid_id) {
         std::fprintf(stderr, "register_type returned invalid_id\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -147,15 +147,15 @@ TestResult test_lua_lifecycle_hooks_called() {
     u64 script_id = LuaBackend::instance().create_instance(type_id, entity.get_id());
     if (script_id == u64_invalid_id) {
         std::fprintf(stderr, "create_instance returned invalid_id\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     // Run 3 frame_ticks.
-    primal::script::frame_tick(0.016f);
-    primal::script::frame_tick(0.016f);
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
 
     // Read back instance fields BEFORE destroy — destroy erases the instance
     // from LuaBackend's map. begin_play/destroy_called are already set by
@@ -164,7 +164,7 @@ TestResult test_lua_lifecycle_hooks_called() {
     auto* inst = LuaBackend::instance().find_instance(script_id);
     if (!inst) {
         std::fprintf(stderr, "find_instance returned nullptr before destroy\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -175,12 +175,12 @@ TestResult test_lua_lifecycle_hooks_called() {
     // on the instance table), unrefs the table, then erases from the map.
     // We verify destroy_hook_fired indirectly: if my_destroy ran, the
     // instance was erased from the map.
-    primal::script::remove_for_entity(entity.get_id());
+    prism::script::remove_for_entity(entity.get_id());
 
     bool destroy_hook_fired =
         (LuaBackend::instance().find_instance(script_id) == nullptr);
 
-    primal::script::shutdown();
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
 
     if (!begin_play_called) {
@@ -202,7 +202,7 @@ TestResult test_lua_lifecycle_hooks_called() {
 // visitor API declares 2 properties with correct name/type.
 TestResult test_lua_reflect_declares_properties() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
     u64 type_id = LuaBackend::instance().register_type(
         "reflect_script",
@@ -210,16 +210,16 @@ TestResult test_lua_reflect_declares_properties() {
     );
     if (type_id == u64_invalid_id) {
         std::fprintf(stderr, "register_type returned invalid_id\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
     u64 script_id = LuaBackend::instance().create_instance(type_id, entity.get_id());
     if (script_id == u64_invalid_id) {
         std::fprintf(stderr, "create_instance returned invalid_id\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -227,18 +227,18 @@ TestResult test_lua_reflect_declares_properties() {
     auto* inst = LuaBackend::instance().find_instance(script_id);
     if (!inst) {
         std::fprintf(stderr, "find_instance returned nullptr\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
-    primal::script::property_collector collector;
+    prism::script::property_collector collector;
     property_visitor_c visitor;
     visitor.state = &collector;
     visitor.property = [](void* st, const char* name, int type, u32 offset) {
         (void)offset;
-        auto* pc = static_cast<primal::script::property_collector*>(st);
-        pc->property(name, (primal::script::property_type)type, /*offset=*/0);
+        auto* pc = static_cast<prism::script::property_collector*>(st);
+        pc->property(name, (prism::script::property_type)type, /*offset=*/0);
     };
     visitor.property_enum = [](void* st, const char* name, u32 offset,
                                 u32 count, const char** names) {
@@ -255,29 +255,29 @@ TestResult test_lua_reflect_declares_properties() {
     const auto& descs = collector.descriptors();
     if (descs.size() != 2) {
         std::fprintf(stderr, "descriptors.size()=%zu (expected 2)\n", descs.size());
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     if (std::string(descs[0].name) != "speed" ||
-        descs[0].type != primal::script::property_type::float32) {
+        descs[0].type != prism::script::property_type::float32) {
         std::fprintf(stderr, "descs[0] mismatch: name=%s type=%d\n",
                      descs[0].name, (int)descs[0].type);
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
     if (std::string(descs[1].name) != "count" ||
-        descs[1].type != primal::script::property_type::int32) {
+        descs[1].type != prism::script::property_type::int32) {
         std::fprintf(stderr, "descs[1] mismatch: name=%s type=%d\n",
                      descs[1].name, (int)descs[1].type);
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
-    primal::script::shutdown();
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
     return TestResult::Passed;
 }
@@ -287,10 +287,10 @@ TestResult test_lua_reflect_declares_properties() {
 // update_count, destroy_called). Validates Phase 2b.1 multi-instance goal.
 TestResult test_lua_multi_instance_per_type() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::game_entity::entity entity_a = make_test_entity();
-    primal::game_entity::entity entity_b = make_test_entity();
+    prism::game_entity::entity entity_a = make_test_entity();
+    prism::game_entity::entity entity_b = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "minimal_script",
@@ -298,7 +298,7 @@ TestResult test_lua_multi_instance_per_type() {
     );
     if (type_id == u64_invalid_id) {
         std::fprintf(stderr, "register_type returned invalid_id\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -308,7 +308,7 @@ TestResult test_lua_multi_instance_per_type() {
     if (script_a == u64_invalid_id || script_b == u64_invalid_id) {
         std::fprintf(stderr, "create_instance returned invalid_id (a=%llu, b=%llu)\n",
                      (unsigned long long)script_a, (unsigned long long)script_b);
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -318,36 +318,36 @@ TestResult test_lua_multi_instance_per_type() {
     if (!inst_a || !inst_b) {
         std::fprintf(stderr, "find_instance returned nullptr (a=%p, b=%p)\n",
                      (void*)inst_a, (void*)inst_b);
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     // 2 frame_ticks — both A and B update (count goes to 2 each).
-    primal::script::frame_tick(0.016f);
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
 
     int a_updates_after_2 = lua_get_instance_int(inst_a, "update_count");
     int b_updates_after_2 = lua_get_instance_int(inst_b, "update_count");
 
     // Destroy A. B stays alive.
-    primal::script::remove_for_entity(entity_a.get_id());
+    prism::script::remove_for_entity(entity_a.get_id());
 
     // inst_a is now dangling — do not touch it. inst_b is still valid.
     bool a_destroy_hook_fired =
         (LuaBackend::instance().find_instance(script_a) == nullptr);
 
     // 1 more frame_tick — only B updates (B count goes to 3, A is gone).
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
 
     int b_updates_after_3 = lua_get_instance_int(inst_b, "update_count");
 
     // Destroy B.
-    primal::script::remove_for_entity(entity_b.get_id());
+    prism::script::remove_for_entity(entity_b.get_id());
     bool b_destroy_hook_fired =
         (LuaBackend::instance().find_instance(script_b) == nullptr);
 
-    primal::script::shutdown();
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
 
     // Verify A: 2 updates (before destroy), destroy fired.
@@ -389,10 +389,10 @@ TestResult test_lua_multi_instance_per_type() {
 // update), ping handler re-emits pong, drain delivers all.
 TestResult test_lua_event_bus_round_trip() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::game_entity::entity entity_a = make_test_entity();
-    primal::game_entity::entity entity_b = make_test_entity();
+    prism::game_entity::entity entity_a = make_test_entity();
+    prism::game_entity::entity entity_b = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "event_script",
@@ -400,7 +400,7 @@ TestResult test_lua_event_bus_round_trip() {
     );
     if (type_id == u64_invalid_id) {
         std::fprintf(stderr, "register_type returned invalid_id\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -410,7 +410,7 @@ TestResult test_lua_event_bus_round_trip() {
     if (script_a == u64_invalid_id || script_b == u64_invalid_id) {
         std::fprintf(stderr, "create_instance failed (a=%llu, b=%llu)\n",
                      (unsigned long long)script_a, (unsigned long long)script_b);
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -419,7 +419,7 @@ TestResult test_lua_event_bus_round_trip() {
     LuaScriptInstance* inst_b = LuaBackend::instance().find_instance(script_b);
     if (!inst_a || !inst_b) {
         std::fprintf(stderr, "find_instance returned nullptr\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -427,7 +427,7 @@ TestResult test_lua_event_bus_round_trip() {
     // 1 frame_tick — both A.update and B.update run while their update_count
     // is 0, so both emit ping. drain delivers each ping to BOTH subscribers,
     // and each ping handler emits pong → drain delivers each pong to both.
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
 
     int a_update = lua_get_instance_int(inst_a, "update_count");
     int a_ping = lua_get_instance_int(inst_a, "ping_count");
@@ -437,9 +437,9 @@ TestResult test_lua_event_bus_round_trip() {
     int b_pong = lua_get_instance_int(inst_b, "pong_count");
 
     // Cleanup
-    primal::script::remove_for_entity(entity_a.get_id());
-    primal::script::remove_for_entity(entity_b.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(entity_a.get_id());
+    prism::script::remove_for_entity(entity_b.get_id());
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
 
     // Verify: both A and B updated exactly once
@@ -470,9 +470,9 @@ TestResult test_lua_event_bus_round_trip() {
 // would fire.
 TestResult test_lua_shutdown_after_script_shutdown_safe() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::game_entity::entity entity_a = make_test_entity();
+    prism::game_entity::entity entity_a = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "event_script",
@@ -480,7 +480,7 @@ TestResult test_lua_shutdown_after_script_shutdown_safe() {
     );
     if (type_id == u64_invalid_id) {
         std::fprintf(stderr, "register_type returned invalid_id\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -488,19 +488,19 @@ TestResult test_lua_shutdown_after_script_shutdown_safe() {
     u64 script_a = LuaBackend::instance().create_instance(type_id, entity_a.get_id());
     if (script_a == u64_invalid_id) {
         std::fprintf(stderr, "create_instance returned invalid_id\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     // 1 frame_tick — begin_play fires → subscribes to ping/pong. Update emits
     // ping. drain delivers. Subscriptions are now live in inst_subs_.
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
 
     // MISUSE PATH: call script::shutdown() WITHOUT remove_for_entity. The
     // engine bus is destroyed but LuaBackend still holds LuaSubRecord*'s
     // referencing those (now-defunct) engine subscription ids.
-    primal::script::shutdown();
+    prism::script::shutdown();
 
     // This call previously crashed: safety net loop tried to unsubscribe via
     // a dead engine bus. With the fix, release_sub_record sees
@@ -524,9 +524,9 @@ TestResult test_lua_shutdown_after_script_shutdown_safe() {
 //   Verify new instance: update_count=0, score=42
 TestResult test_lua_reload_preserves_old_state() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "reload_script",
@@ -534,7 +534,7 @@ TestResult test_lua_reload_preserves_old_state() {
     );
     if (type_id == u64_invalid_id) {
         std::fprintf(stderr, "register_type returned invalid_id\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -542,26 +542,26 @@ TestResult test_lua_reload_preserves_old_state() {
     u64 script_id = LuaBackend::instance().create_instance(type_id, entity.get_id());
     if (script_id == u64_invalid_id) {
         std::fprintf(stderr, "create_instance returned invalid_id\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     // 1 frame_tick: old.update_count = 1, old.score = 42
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
 
     // Defer reload
-    primal::script::reload(entity.get_id());
+    prism::script::reload(entity.get_id());
 
     // 1 more frame_tick: old.update fires (count=2), then process_deferred_reloads
     // constructs new instance. New instance has update_count=0 (fresh begin_play),
     // score=42 (migrated via on_reload from captured old table).
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
 
     auto* inst = LuaBackend::instance().find_instance(script_id);
     if (!inst) {
         std::fprintf(stderr, "find_instance returned nullptr after reload\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -572,8 +572,8 @@ TestResult test_lua_reload_preserves_old_state() {
     // before transferring table ownership).
     int destroy_count = lua_call_instance_int(inst, "get_destroy_count");
 
-    primal::script::remove_for_entity(entity.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(entity.get_id());
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
 
     if (update_count != 0) {
@@ -656,7 +656,7 @@ private:
 //   Also verify instance A still reads value=1 (decoupled — A keeps old script).
 TestResult test_lua_reload_type_re_reads_source() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
     const std::string v1 =
         "local M = {}\n"
@@ -676,7 +676,7 @@ TestResult test_lua_reload_type_re_reads_source() {
     TempLuaFile tmp(v1);
     if (tmp.get_path().empty()) {
         std::fprintf(stderr, "TempLuaFile creation failed\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -684,17 +684,17 @@ TestResult test_lua_reload_type_re_reads_source() {
     u64 type_id = LuaBackend::instance().register_type("reload_type_test", tmp.get_path().c_str());
     if (type_id == u64_invalid_id) {
         std::fprintf(stderr, "register_type failed\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
-    primal::game_entity::entity entity_a = make_test_entity();
+    prism::game_entity::entity entity_a = make_test_entity();
     u64 script_a = LuaBackend::instance().create_instance(type_id, entity_a.get_id());
     if (script_a == u64_invalid_id) {
         std::fprintf(stderr, "create_instance A failed\n");
-        primal::script::remove_for_entity(entity_a.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity_a.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -702,8 +702,8 @@ TestResult test_lua_reload_type_re_reads_source() {
     auto* inst_a = LuaBackend::instance().find_instance(script_a);
     if (!inst_a) {
         std::fprintf(stderr, "find_instance A failed\n");
-        primal::script::remove_for_entity(entity_a.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity_a.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -714,29 +714,29 @@ TestResult test_lua_reload_type_re_reads_source() {
     u64 reload_rc = LuaBackend::instance().reload_type(type_id);
     if (reload_rc == u64_invalid_id) {
         std::fprintf(stderr, "reload_type failed\n");
-        primal::script::remove_for_entity(entity_a.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity_a.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     // Create instance B AFTER reload_type — should use new source (value=2)
-    primal::game_entity::entity entity_b = make_test_entity();
+    prism::game_entity::entity entity_b = make_test_entity();
     u64 script_b = LuaBackend::instance().create_instance(type_id, entity_b.get_id());
     if (script_b == u64_invalid_id) {
         std::fprintf(stderr, "create_instance B failed\n");
-        primal::script::remove_for_entity(entity_b.get_id());
-        primal::script::remove_for_entity(entity_a.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity_b.get_id());
+        prism::script::remove_for_entity(entity_a.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
     auto* inst_b = LuaBackend::instance().find_instance(script_b);
     if (!inst_b) {
         std::fprintf(stderr, "find_instance B failed\n");
-        primal::script::remove_for_entity(entity_b.get_id());
-        primal::script::remove_for_entity(entity_a.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity_b.get_id());
+        prism::script::remove_for_entity(entity_a.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -746,9 +746,9 @@ TestResult test_lua_reload_type_re_reads_source() {
     // holds its own shallow copy of the old script's fields).
     int value_a_after = lua_get_instance_int(inst_a, "value");
 
-    primal::script::remove_for_entity(entity_a.get_id());
-    primal::script::remove_for_entity(entity_b.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(entity_a.get_id());
+    prism::script::remove_for_entity(entity_b.get_id());
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
 
     if (value_a_first != 1) {
@@ -772,9 +772,9 @@ TestResult test_lua_reload_type_re_reads_source() {
 // (float → lua_pushnumber → float round-trip is exact for these values).
 TestResult test_lua_fixed_update_and_late_update_dispatch() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "lifecycle_script",
@@ -782,7 +782,7 @@ TestResult test_lua_fixed_update_and_late_update_dispatch() {
     );
     if (type_id == u64_invalid_id) {
         std::fprintf(stderr, "register_type returned invalid_id\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -790,8 +790,8 @@ TestResult test_lua_fixed_update_and_late_update_dispatch() {
     u64 script_id = LuaBackend::instance().create_instance(type_id, entity.get_id());
     if (script_id == u64_invalid_id) {
         std::fprintf(stderr, "create_instance returned invalid_id\n");
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -799,8 +799,8 @@ TestResult test_lua_fixed_update_and_late_update_dispatch() {
     auto* inst = LuaBackend::instance().find_instance(script_id);
     if (!inst) {
         std::fprintf(stderr, "find_instance returned nullptr\n");
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -810,23 +810,23 @@ TestResult test_lua_fixed_update_and_late_update_dispatch() {
     // would also fire fixed_update/late_update, polluting the counters.
 
     // Direct dispatch — should fire M.fixed_update with dt=0.033f.
-    primal::script::fixed_update(0.033f);
+    prism::script::fixed_update(0.033f);
     int fixed_count = lua_get_instance_int(inst, "fixed_count");
     float fixed_dt  = lua_get_instance_float(inst, "last_fixed_dt");
 
     // Direct dispatch — should fire M.late_update with dt=0.016f.
-    primal::script::late_update(0.016f);
+    prism::script::late_update(0.016f);
     int late_count = lua_get_instance_int(inst, "late_count");
     float late_dt  = lua_get_instance_float(inst, "last_late_dt");
 
     // Second calls — counters should reach 2.
-    primal::script::fixed_update(0.033f);
-    primal::script::late_update(0.016f);
+    prism::script::fixed_update(0.033f);
+    prism::script::late_update(0.016f);
     int fixed_count_2 = lua_get_instance_int(inst, "fixed_count");
     int late_count_2  = lua_get_instance_int(inst, "late_count");
 
-    primal::script::remove_for_entity(entity.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(entity.get_id());
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
 
     if (fixed_count != 1) {
@@ -868,9 +868,9 @@ TestResult test_lua_fixed_update_and_late_update_dispatch() {
 // three dt-passing hooks in order.
 TestResult test_lua_frame_tick_lifecycle_order() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "lifecycle_script",
@@ -878,7 +878,7 @@ TestResult test_lua_frame_tick_lifecycle_order() {
     );
     if (type_id == u64_invalid_id) {
         std::fprintf(stderr, "register_type returned invalid_id\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -886,8 +886,8 @@ TestResult test_lua_frame_tick_lifecycle_order() {
     u64 script_id = LuaBackend::instance().create_instance(type_id, entity.get_id());
     if (script_id == u64_invalid_id) {
         std::fprintf(stderr, "create_instance returned invalid_id\n");
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -895,22 +895,22 @@ TestResult test_lua_frame_tick_lifecycle_order() {
     auto* inst = LuaBackend::instance().find_instance(script_id);
     if (!inst) {
         std::fprintf(stderr, "find_instance returned nullptr\n");
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     // Single frame_tick — dispatches fixed_update, update, late_update in order.
     // The fixture's step counter is file-scope; each hook snapshots it on entry.
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
 
     int fixed_step = lua_get_instance_int(inst, "fixed_step");
     int update_step = lua_get_instance_int(inst, "update_step");
     int late_step  = lua_get_instance_int(inst, "late_step");
 
-    primal::script::remove_for_entity(entity.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(entity.get_id());
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
 
     if (fixed_step != 1) {
@@ -959,39 +959,39 @@ namespace {
 // All existing Self-Test reload counters must still increment.
 TestResult test_lua_self_test_backend_reload_unchanged() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
     self_test_reset_counters();
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = 0;
     u64 script_handle = 0;
     int rc = self_test_register_and_create(entity.get_id(), &type_id, &script_handle);
     if (rc != 1) {
         std::fprintf(stderr, "self_test_register_and_create failed\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     // 1 frame_tick — begin_play + 1 update on old instance
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
 
     int bp_before = self_test_get_begin_play_count();  // expect 1
     int upd_before = self_test_get_update_count();     // expect 1
 
     // Defer reload + 1 more frame_tick (old.update fires → reload fires →
     // new begin_play + new on_reload).
-    primal::script::reload(entity.get_id());
-    primal::script::frame_tick(0.016f);
+    prism::script::reload(entity.get_id());
+    prism::script::frame_tick(0.016f);
 
     int bp_after = self_test_get_begin_play_count();    // expect 2 (1 old + 1 new)
     int upd_after = self_test_get_update_count();       // expect 2 (2 old updates pre-reload, 0 new this frame)
     int destroy_after = self_test_get_destroy_count();  // expect 1 (old instance destroyed)
     int reload_after = self_test_get_on_reload_count(); // expect 1 (new instance on_reload)
 
-    primal::script::remove_for_entity(entity.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(entity.get_id());
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
 
     if (bp_before != 1 || upd_before != 1) {
@@ -1023,36 +1023,36 @@ TestResult test_lua_self_test_backend_reload_unchanged() {
 // end-to-end after Phase 2b.4 Lua backend changes.
 TestResult test_lua_self_test_backend_fixed_late_unchanged() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
     self_test_reset_counters();
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = 0;
     u64 script_handle = 0;
     int rc = self_test_register_and_create(entity.get_id(), &type_id, &script_handle);
     if (rc != 1) {
         std::fprintf(stderr, "self_test_register_and_create failed\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     // 1 frame_tick fires begin_play + fixed_update + update + late_update once each.
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
 
     int fixed_before = self_test_get_fixed_update_count();
     int late_before  = self_test_get_late_update_count();
 
     // Direct dispatch — should add 1 to each counter.
-    primal::script::fixed_update(0.033f);
-    primal::script::late_update(0.016f);
+    prism::script::fixed_update(0.033f);
+    prism::script::late_update(0.016f);
 
     int fixed_after = self_test_get_fixed_update_count();
     int late_after  = self_test_get_late_update_count();
 
-    primal::script::remove_for_entity(entity.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(entity.get_id());
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
 
     // frame_tick fires fixed_update + late_update once each.
@@ -1083,9 +1083,9 @@ TestResult test_lua_self_test_backend_fixed_late_unchanged() {
 // then fires M.update, incrementing update_count to 1.
 TestResult test_lua_error_in_begin_play_survives() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "error_in_begin_play",
@@ -1093,7 +1093,7 @@ TestResult test_lua_error_in_begin_play_survives() {
     );
     if (type_id == u64_invalid_id) {
         std::fprintf(stderr, "register_type returned invalid_id\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1103,7 +1103,7 @@ TestResult test_lua_error_in_begin_play_survives() {
     u64 script_id = LuaBackend::instance().create_instance(type_id, entity.get_id());
     if (script_id == u64_invalid_id) {
         std::fprintf(stderr, "create_instance returned invalid_id after begin_play error\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1111,18 +1111,18 @@ TestResult test_lua_error_in_begin_play_survives() {
     auto* inst = LuaBackend::instance().find_instance(script_id);
     if (!inst) {
         std::fprintf(stderr, "find_instance returned nullptr\n");
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     // Direct dispatch — should fire M.update, incrementing update_count.
-    primal::script::update(0.016f);
+    prism::script::update(0.016f);
     int update_count = lua_get_instance_int(inst, "update_count");
 
-    primal::script::remove_for_entity(entity.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(entity.get_id());
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
 
     if (update_count != 1) {
@@ -1138,9 +1138,9 @@ TestResult test_lua_error_in_begin_play_survives() {
 // "update was dispatched" even though pcall caught the throw.
 TestResult test_lua_error_in_update_does_not_block_late_update() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "error_in_update",
@@ -1148,7 +1148,7 @@ TestResult test_lua_error_in_update_does_not_block_late_update() {
     );
     if (type_id == u64_invalid_id) {
         std::fprintf(stderr, "register_type returned invalid_id\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1156,8 +1156,8 @@ TestResult test_lua_error_in_update_does_not_block_late_update() {
     u64 script_id = LuaBackend::instance().create_instance(type_id, entity.get_id());
     if (script_id == u64_invalid_id) {
         std::fprintf(stderr, "create_instance returned invalid_id\n");
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1165,25 +1165,25 @@ TestResult test_lua_error_in_update_does_not_block_late_update() {
     auto* inst = LuaBackend::instance().find_instance(script_id);
     if (!inst) {
         std::fprintf(stderr, "find_instance returned nullptr\n");
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     // Frame 1: frame_tick dispatches fixed_update (empty), update (errors after
     // incrementing counter), late_update (fires normally).
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
     int update_count_f1 = lua_get_instance_int(inst, "update_count");
     int late_count_f1   = lua_get_instance_int(inst, "late_count");
 
     // Frame 2: same dispatch order. update errors again; late fires again.
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
     int update_count_f2 = lua_get_instance_int(inst, "update_count");
     int late_count_f2   = lua_get_instance_int(inst, "late_count");
 
-    primal::script::remove_for_entity(entity.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(entity.get_id());
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
 
     if (update_count_f1 != 1) {
@@ -1213,10 +1213,10 @@ TestResult test_lua_error_in_update_does_not_block_late_update() {
 // would miss.
 TestResult test_lua_error_in_one_instance_does_not_affect_another() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::game_entity::entity entity_a = make_test_entity();
-    primal::game_entity::entity entity_b = make_test_entity();
+    prism::game_entity::entity entity_a = make_test_entity();
+    prism::game_entity::entity entity_b = make_test_entity();
 
     u64 error_type_id = LuaBackend::instance().register_type(
         "error_in_update",
@@ -1224,7 +1224,7 @@ TestResult test_lua_error_in_one_instance_does_not_affect_another() {
     );
     if (error_type_id == u64_invalid_id) {
         std::fprintf(stderr, "error register_type returned invalid_id\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1235,7 +1235,7 @@ TestResult test_lua_error_in_one_instance_does_not_affect_another() {
     );
     if (normal_type_id == u64_invalid_id) {
         std::fprintf(stderr, "normal register_type returned invalid_id\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1243,7 +1243,7 @@ TestResult test_lua_error_in_one_instance_does_not_affect_another() {
     u64 error_script_id = LuaBackend::instance().create_instance(error_type_id, entity_a.get_id());
     if (error_script_id == u64_invalid_id) {
         std::fprintf(stderr, "error create_instance returned invalid_id\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1251,8 +1251,8 @@ TestResult test_lua_error_in_one_instance_does_not_affect_another() {
     u64 normal_script_id = LuaBackend::instance().create_instance(normal_type_id, entity_b.get_id());
     if (normal_script_id == u64_invalid_id) {
         std::fprintf(stderr, "normal create_instance returned invalid_id\n");
-        primal::script::remove_for_entity(entity_a.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity_a.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1261,9 +1261,9 @@ TestResult test_lua_error_in_one_instance_does_not_affect_another() {
     auto* normal_inst = LuaBackend::instance().find_instance(normal_script_id);
     if (!error_inst || !normal_inst) {
         std::fprintf(stderr, "find_instance returned nullptr\n");
-        primal::script::remove_for_entity(entity_a.get_id());
-        primal::script::remove_for_entity(entity_b.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity_a.get_id());
+        prism::script::remove_for_entity(entity_b.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1272,16 +1272,16 @@ TestResult test_lua_error_in_one_instance_does_not_affect_another() {
     // throws (but increments counter first); normal_inst's update must still fire.
     // Multi-frame proves durable isolation — a stack-corruption bug from repeated
     // errors in error_inst would manifest in normal_inst's counter on frames 2 or 3.
-    primal::script::frame_tick(0.016f);
-    primal::script::frame_tick(0.016f);
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
 
     int error_update_count  = lua_get_instance_int(error_inst, "update_count");
     int normal_update_count = lua_get_instance_int(normal_inst, "update_count");
 
-    primal::script::remove_for_entity(entity_a.get_id());
-    primal::script::remove_for_entity(entity_b.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(entity_a.get_id());
+    prism::script::remove_for_entity(entity_b.get_id());
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
 
     if (error_update_count != 3) {
@@ -1311,9 +1311,9 @@ TestResult test_lua_error_in_one_instance_does_not_affect_another() {
 //   frame_tick #3: v2.update fires (v2.update_count == 1)
 TestResult test_lua_error_in_on_reload_does_not_break_reload() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "error_in_on_reload",
@@ -1321,7 +1321,7 @@ TestResult test_lua_error_in_on_reload_does_not_break_reload() {
     );
     if (type_id == u64_invalid_id) {
         std::fprintf(stderr, "register_type returned invalid_id\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1329,30 +1329,30 @@ TestResult test_lua_error_in_on_reload_does_not_break_reload() {
     u64 script_id = LuaBackend::instance().create_instance(type_id, entity.get_id());
     if (script_id == u64_invalid_id) {
         std::fprintf(stderr, "create_instance returned invalid_id\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     // Frame 1: pre-reload. v1.update fires.
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
 
     // Defer reload — drains at end of next frame_tick.
-    primal::script::reload(entity.get_id());
+    prism::script::reload(entity.get_id());
 
     // Frame 2: v1.update fires, THEN reload drains at end of frame.
     // on_reload on v2 throws; reload flow completes despite the error.
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
 
     // Frame 3: v2.update fires — proves reload completed.
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
 
     // find_instance(script_id) now returns v2 (v1 was destroyed during reload).
     auto* inst = LuaBackend::instance().find_instance(script_id);
     if (!inst) {
         std::fprintf(stderr, "find_instance returned nullptr after reload\n");
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1360,8 +1360,8 @@ TestResult test_lua_error_in_on_reload_does_not_break_reload() {
     int update_count = lua_get_instance_int(inst, "update_count");
     int reload_count = lua_get_instance_int(inst, "reload_count");
 
-    primal::script::remove_for_entity(entity.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(entity.get_id());
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
 
     if (update_count != 1) {
@@ -1381,24 +1381,24 @@ TestResult test_lua_error_in_on_reload_does_not_break_reload() {
 // (2) frame_tick drains the queue — callback fires, setting `fired=true`.
 TestResult test_lua_post_fires_on_next_drain() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "post_script",
         "EngineTest/IntegrationTests/ScriptLuaBackend/scripts/post_script.lua"
     );
     if (type_id == u64_invalid_id) {
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     u64 script_id = LuaBackend::instance().create_instance(type_id, entity.get_id());
     if (script_id == u64_invalid_id) {
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1408,25 +1408,25 @@ TestResult test_lua_post_fires_on_next_drain() {
     // (1) Callback is queued during begin_play (synchronous) but not yet fired.
     bool fired_before = lua_get_instance_bool(inst, "fired");
     if (fired_before) {
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     // (2) Drain fires the posted callback.
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
 
     bool fired_after = lua_get_instance_bool(inst, "fired");
     if (!fired_after) {
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
-    primal::script::remove_for_entity(entity.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(entity.get_id());
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
     return TestResult::Passed;
 }
@@ -1440,24 +1440,24 @@ TestResult test_lua_post_fires_on_next_drain() {
 //       fired=true.
 TestResult test_lua_post_delayed_fires_after_frame_dt_accumulates() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "post_delayed_script",
         "EngineTest/IntegrationTests/ScriptLuaBackend/scripts/post_delayed_script.lua"
     );
     if (type_id == u64_invalid_id) {
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     u64 script_id = LuaBackend::instance().create_instance(type_id, entity.get_id());
     if (script_id == u64_invalid_id) {
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1465,31 +1465,31 @@ TestResult test_lua_post_delayed_fires_after_frame_dt_accumulates() {
     LuaScriptInstance* inst = LuaBackend::instance().find_instance(script_id);
 
     // frame_elapsed_time_ accumulator: 0 -> 0.016 -> 0.032 -> 0.048 (all < 0.050 threshold)
-    primal::script::frame_tick(0.016f);
-    primal::script::frame_tick(0.016f);
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
 
     bool fired_after_3 = lua_get_instance_bool(inst, "fired");
     if (fired_after_3) {
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     // 0.048 + 0.016 = 0.064 >= 0.050 -> callback fires this frame's drain
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
 
     bool fired_after_4 = lua_get_instance_bool(inst, "fired");
     if (!fired_after_4) {
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
-    primal::script::remove_for_entity(entity.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(entity.get_id());
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
     return TestResult::Passed;
 }
@@ -1504,24 +1504,24 @@ TestResult test_lua_post_delayed_fires_after_frame_dt_accumulates() {
 //   (3) Next frame_tick's drain pops the due wall entry — callback fires.
 TestResult test_lua_post_delayed_wall_fires_after_wall_clock() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "post_delayed_wall_script",
         "EngineTest/IntegrationTests/ScriptLuaBackend/scripts/post_delayed_wall_script.lua"
     );
     if (type_id == u64_invalid_id) {
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     u64 script_id = LuaBackend::instance().create_instance(type_id, entity.get_id());
     if (script_id == u64_invalid_id) {
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1529,11 +1529,11 @@ TestResult test_lua_post_delayed_wall_fires_after_wall_clock() {
     LuaScriptInstance* inst = LuaBackend::instance().find_instance(script_id);
 
     // (1) First frame_tick drains but wall time elapsed is microseconds (< 20ms threshold).
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
     bool fired_before = lua_get_instance_bool(inst, "fired");
     if (fired_before) {
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1542,17 +1542,17 @@ TestResult test_lua_post_delayed_wall_fires_after_wall_clock() {
     std::this_thread::sleep_for(std::chrono::milliseconds(25));
 
     // (3) Next frame_tick's drain pops the due wall entry.
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
     bool fired_after = lua_get_instance_bool(inst, "fired");
     if (!fired_after) {
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
-    primal::script::remove_for_entity(entity.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(entity.get_id());
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
     return TestResult::Passed;
 }
@@ -1565,24 +1565,24 @@ TestResult test_lua_post_delayed_wall_fires_after_wall_clock() {
 // dispatched (the first errored, the second succeeded), and fired must be true.
 TestResult test_lua_post_callback_error_does_not_break_drain() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "post_error_script",
         "EngineTest/IntegrationTests/ScriptLuaBackend/scripts/post_error_script.lua"
     );
     if (type_id == u64_invalid_id) {
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     u64 script_id = LuaBackend::instance().create_instance(type_id, entity.get_id());
     if (script_id == u64_invalid_id) {
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1590,18 +1590,18 @@ TestResult test_lua_post_callback_error_does_not_break_drain() {
     LuaScriptInstance* inst = LuaBackend::instance().find_instance(script_id);
 
     // Drain fires both posted callbacks: first errors (pcall catches), second sets fired=true.
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
 
     bool fired = lua_get_instance_bool(inst, "fired");
     if (!fired) {
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
-    primal::script::remove_for_entity(entity.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(entity.get_id());
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
     return TestResult::Passed;
 }
@@ -1610,24 +1610,24 @@ TestResult test_lua_post_callback_error_does_not_break_drain() {
 // under the whitelist sandbox. Pins the core sandbox contract.
 TestResult test_lua_unsafe_globals_are_nil() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "sandbox_check_unsafe",
         "EngineTest/IntegrationTests/ScriptLuaBackend/scripts/sandbox_check_unsafe.lua"
     );
     if (type_id == u64_invalid_id) {
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     u64 script_id = LuaBackend::instance().create_instance(type_id, entity.get_id());
     if (script_id == u64_invalid_id) {
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1636,14 +1636,14 @@ TestResult test_lua_unsafe_globals_are_nil() {
     int nil_count = lua_get_instance_int(inst, "nil_count");
     if (nil_count != 14) {
         std::fprintf(stderr, "Test 20 FAIL: nil_count=%d (expected 14)\n", nil_count);
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
-    primal::script::remove_for_entity(entity.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(entity.get_id());
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
     return TestResult::Passed;
 }
@@ -1653,24 +1653,24 @@ TestResult test_lua_unsafe_globals_are_nil() {
 // whitelist did not accidentally remove a base function scripts need.
 TestResult test_lua_safe_base_functions_work() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "sandbox_check_safe_base",
         "EngineTest/IntegrationTests/ScriptLuaBackend/scripts/sandbox_check_safe_base.lua"
     );
     if (type_id == u64_invalid_id) {
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     u64 script_id = LuaBackend::instance().create_instance(type_id, entity.get_id());
     if (script_id == u64_invalid_id) {
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1679,14 +1679,14 @@ TestResult test_lua_safe_base_functions_work() {
     int checks_passed = lua_get_instance_int(inst, "checks_passed");
     if (checks_passed != 4) {
         std::fprintf(stderr, "Test 21 FAIL: checks_passed=%d (expected 4)\n", checks_passed);
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
-    primal::script::remove_for_entity(entity.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(entity.get_id());
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
     return TestResult::Passed;
 }
@@ -1696,24 +1696,24 @@ TestResult test_lua_safe_base_functions_work() {
 // by Test 20 (it's not in the unsafe list).
 TestResult test_lua_standard_libraries_accessible() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "sandbox_check_libs",
         "EngineTest/IntegrationTests/ScriptLuaBackend/scripts/sandbox_check_libs.lua"
     );
     if (type_id == u64_invalid_id) {
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     u64 script_id = LuaBackend::instance().create_instance(type_id, entity.get_id());
     if (script_id == u64_invalid_id) {
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1722,14 +1722,14 @@ TestResult test_lua_standard_libraries_accessible() {
     int checks_passed = lua_get_instance_int(inst, "checks_passed");
     if (checks_passed != 4) {
         std::fprintf(stderr, "Test 22 FAIL: checks_passed=%d (expected 4)\n", checks_passed);
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
-    primal::script::remove_for_entity(entity.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(entity.get_id());
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
     return TestResult::Passed;
 }
@@ -1738,24 +1738,24 @@ TestResult test_lua_standard_libraries_accessible() {
 // callable. Pins that the sandbox did not over-prune os.
 TestResult test_lua_os_safe_subset_works() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "sandbox_check_os",
         "EngineTest/IntegrationTests/ScriptLuaBackend/scripts/sandbox_check_os.lua"
     );
     if (type_id == u64_invalid_id) {
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     u64 script_id = LuaBackend::instance().create_instance(type_id, entity.get_id());
     if (script_id == u64_invalid_id) {
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1769,14 +1769,14 @@ TestResult test_lua_os_safe_subset_works() {
     if (!(has_time && has_clock && has_date && has_difftime)) {
         std::fprintf(stderr, "Test 23 FAIL: time=%d clock=%d date=%d difftime=%d\n",
                      has_time, has_clock, has_date, has_difftime);
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
-    primal::script::remove_for_entity(entity.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(entity.get_id());
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
     return TestResult::Passed;
 }
@@ -1787,24 +1787,24 @@ TestResult test_lua_os_safe_subset_works() {
 // or other reflection tricks.
 TestResult test_lua_sandbox_escape_attempts_fail() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "sandbox_escape_attempts",
         "EngineTest/IntegrationTests/ScriptLuaBackend/scripts/sandbox_escape_attempts.lua"
     );
     if (type_id == u64_invalid_id) {
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     u64 script_id = LuaBackend::instance().create_instance(type_id, entity.get_id());
     if (script_id == u64_invalid_id) {
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1813,14 +1813,14 @@ TestResult test_lua_sandbox_escape_attempts_fail() {
     bool escaped = lua_get_instance_bool(inst, "escaped");
     if (escaped) {
         std::fprintf(stderr, "Test 24 FAIL: sandbox escape detected\n");
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
-    primal::script::remove_for_entity(entity.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(entity.get_id());
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
     return TestResult::Passed;
 }
@@ -1830,24 +1830,24 @@ TestResult test_lua_sandbox_escape_attempts_fail() {
 // missing keys return nil.
 TestResult test_lua_state_global_read_write() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "state_global",
         "EngineTest/IntegrationTests/ScriptLuaBackend/scripts/state_global.lua"
     );
     if (type_id == u64_invalid_id) {
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     u64 script_id = LuaBackend::instance().create_instance(type_id, entity.get_id());
     if (script_id == u64_invalid_id) {
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1860,14 +1860,14 @@ TestResult test_lua_state_global_read_write() {
     if (!(read_after_write && read_missing && overwrite)) {
         std::fprintf(stderr, "Test 25 FAIL: raw=%d miss=%d ow=%d\n",
                      read_after_write, read_missing, overwrite);
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
-    primal::script::remove_for_entity(entity.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(entity.get_id());
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
     return TestResult::Passed;
 }
@@ -1876,17 +1876,17 @@ TestResult test_lua_state_global_read_write() {
 // the same type see the same values. Pins cross-instance type-level sharing.
 TestResult test_lua_state_type_level_shared_across_instances() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::game_entity::entity entity_a = make_test_entity();
-    primal::game_entity::entity entity_b = make_test_entity();
+    prism::game_entity::entity entity_a = make_test_entity();
+    prism::game_entity::entity entity_b = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "StateTypeLevel",
         "EngineTest/IntegrationTests/ScriptLuaBackend/scripts/state_type_level.lua"
     );
     if (type_id == u64_invalid_id) {
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1894,9 +1894,9 @@ TestResult test_lua_state_type_level_shared_across_instances() {
     u64 script_a = LuaBackend::instance().create_instance(type_id, entity_a.get_id());
     u64 script_b = LuaBackend::instance().create_instance(type_id, entity_b.get_id());
     if (script_a == u64_invalid_id || script_b == u64_invalid_id) {
-        if (script_a != u64_invalid_id) primal::script::remove_for_entity(entity_a.get_id());
-        if (script_b != u64_invalid_id) primal::script::remove_for_entity(entity_b.get_id());
-        primal::script::shutdown();
+        if (script_a != u64_invalid_id) prism::script::remove_for_entity(entity_a.get_id());
+        if (script_b != u64_invalid_id) prism::script::remove_for_entity(entity_b.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1905,9 +1905,9 @@ TestResult test_lua_state_type_level_shared_across_instances() {
     int value_read_a = lua_get_instance_int(inst_a, "value_read");
     if (value_read_a != 7) {
         std::fprintf(stderr, "Test 26 FAIL: value_read_a=%d (expected 7)\n", value_read_a);
-        primal::script::remove_for_entity(entity_a.get_id());
-        primal::script::remove_for_entity(entity_b.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity_a.get_id());
+        prism::script::remove_for_entity(entity_b.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1916,16 +1916,16 @@ TestResult test_lua_state_type_level_shared_across_instances() {
     int value_read = lua_get_instance_int(inst_b, "value_read");
     if (value_read != 7) {
         std::fprintf(stderr, "Test 26 FAIL: value_read=%d (expected 7)\n", value_read);
-        primal::script::remove_for_entity(entity_a.get_id());
-        primal::script::remove_for_entity(entity_b.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity_a.get_id());
+        prism::script::remove_for_entity(entity_b.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
-    primal::script::remove_for_entity(entity_a.get_id());
-    primal::script::remove_for_entity(entity_b.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(entity_a.get_id());
+    prism::script::remove_for_entity(entity_b.get_id());
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
     return TestResult::Passed;
 }
@@ -1934,10 +1934,10 @@ TestResult test_lua_state_type_level_shared_across_instances() {
 // by other entities. Pins cross-entity read + owner-write enforcement.
 TestResult test_lua_state_cross_entity_read() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::game_entity::entity pub_entity = make_test_entity();
-    primal::game_entity::entity reader_entity = make_test_entity();
+    prism::game_entity::entity pub_entity = make_test_entity();
+    prism::game_entity::entity reader_entity = make_test_entity();
 
     u64 pub_type = LuaBackend::instance().register_type(
         "StatePublishSelf",
@@ -1948,7 +1948,7 @@ TestResult test_lua_state_cross_entity_read() {
         "EngineTest/IntegrationTests/ScriptLuaBackend/scripts/state_cross_entity.lua"
     );
     if (pub_type == u64_invalid_id || reader_type == u64_invalid_id) {
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1956,7 +1956,7 @@ TestResult test_lua_state_cross_entity_read() {
     // Create publisher FIRST so begin_play publishes health=100 + publisher_eid
     u64 pub_script = LuaBackend::instance().create_instance(pub_type, pub_entity.get_id());
     if (pub_script == u64_invalid_id) {
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1964,8 +1964,8 @@ TestResult test_lua_state_cross_entity_read() {
     bool published = lua_get_instance_bool(pub_inst, "published");
     if (!published) {
         std::fprintf(stderr, "Test 27 FAIL: publisher failed to publish\n");
-        primal::script::remove_for_entity(pub_entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(pub_entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1973,8 +1973,8 @@ TestResult test_lua_state_cross_entity_read() {
     // Now create reader; it reads publisher's entity state via state.entities[eid]
     u64 reader_script = LuaBackend::instance().create_instance(reader_type, reader_entity.get_id());
     if (reader_script == u64_invalid_id) {
-        primal::script::remove_for_entity(pub_entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(pub_entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -1984,16 +1984,16 @@ TestResult test_lua_state_cross_entity_read() {
     if (read_target != 100 || !write_blocked) {
         std::fprintf(stderr, "Test 27 FAIL: read_target=%d (expected 100) write_blocked=%d (expected 1)\n",
                      read_target, write_blocked);
-        primal::script::remove_for_entity(pub_entity.get_id());
-        primal::script::remove_for_entity(reader_entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(pub_entity.get_id());
+        prism::script::remove_for_entity(reader_entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
-    primal::script::remove_for_entity(pub_entity.get_id());
-    primal::script::remove_for_entity(reader_entity.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(pub_entity.get_id());
+    prism::script::remove_for_entity(reader_entity.get_id());
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
     return TestResult::Passed;
 }
@@ -2002,24 +2002,24 @@ TestResult test_lua_state_cross_entity_read() {
 // Pins the read-only contract for engine-provided getters.
 TestResult test_lua_state_engine_mirrors_readable_and_write_errors() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "StateEngineMirror",
         "EngineTest/IntegrationTests/ScriptLuaBackend/scripts/state_engine_mirror.lua"
     );
     if (type_id == u64_invalid_id) {
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     u64 script_id = LuaBackend::instance().create_instance(type_id, entity.get_id());
     if (script_id == u64_invalid_id) {
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -2033,14 +2033,14 @@ TestResult test_lua_state_engine_mirrors_readable_and_write_errors() {
     if (!(frame_ok && time_ok && dt_ok && write_block)) {
         std::fprintf(stderr, "Test 28 FAIL: frame=%d time=%d dt=%d wb=%d\n",
                      frame_ok, time_ok, dt_ok, write_block);
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
-    primal::script::remove_for_entity(entity.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(entity.get_id());
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
     return TestResult::Passed;
 }
@@ -2049,24 +2049,24 @@ TestResult test_lua_state_engine_mirrors_readable_and_write_errors() {
 // at write time. Pins the type-safety contract for shared state values.
 TestResult test_lua_state_disallowed_value_types_error() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "StateDisallowed",
         "EngineTest/IntegrationTests/ScriptLuaBackend/scripts/state_disallowed.lua"
     );
     if (type_id == u64_invalid_id) {
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     u64 script_id = LuaBackend::instance().create_instance(type_id, entity.get_id());
     if (script_id == u64_invalid_id) {
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -2079,14 +2079,14 @@ TestResult test_lua_state_disallowed_value_types_error() {
     if (!(fn_blocked && thread_blocked && deep_blocked)) {
         std::fprintf(stderr, "Test 29 FAIL: fn=%d th=%d deep=%d\n",
                      fn_blocked, thread_blocked, deep_blocked);
-        primal::script::remove_for_entity(entity.get_id());
-        primal::script::shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
-    primal::script::remove_for_entity(entity.get_id());
-    primal::script::shutdown();
+    prism::script::remove_for_entity(entity.get_id());
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
     return TestResult::Passed;
 }
@@ -2094,7 +2094,7 @@ TestResult test_lua_state_disallowed_value_types_error() {
 // === Phase 2b.9 Tests (30-39) ===
 
 // Helper: configure ScriptFilesystem with a temp-dir-based root layout.
-// Call primal::script::filesystem().shutdown() and remove_all at end of test.
+// Call prism::script::filesystem().shutdown() and remove_all at end of test.
 struct FilesystemFixture {
     std::filesystem::path test_root;
     bool setup_done = false;
@@ -2105,18 +2105,18 @@ struct FilesystemFixture {
         fs::remove_all(test_root);
         fs::create_directories(test_root);
 
-        auto& sf = primal::script::filesystem();
-        sf.set_root(primal::script::RootKind::Data,  test_root / "data");
-        sf.set_root(primal::script::RootKind::Save,  test_root / "save");
-        sf.set_root(primal::script::RootKind::Log,   test_root / "log");
-        sf.set_root(primal::script::RootKind::Cache, test_root / "cache");
+        auto& sf = prism::script::filesystem();
+        sf.set_root(prism::script::RootKind::Data,  test_root / "data");
+        sf.set_root(prism::script::RootKind::Save,  test_root / "save");
+        sf.set_root(prism::script::RootKind::Log,   test_root / "log");
+        sf.set_root(prism::script::RootKind::Cache, test_root / "cache");
         sf.initialize();
         setup_done = true;
     }
 
     void teardown() {
         if (!setup_done) return;
-        primal::script::filesystem().shutdown();
+        prism::script::filesystem().shutdown();
         std::error_code ec;
         std::filesystem::remove_all(test_root, ec);
         setup_done = false;
@@ -2134,12 +2134,12 @@ struct FilesystemFixture {
 // Test 30: all 8 file.* functions exist and are callable.
 TestResult test_lua_file_table_available() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
     FilesystemFixture ff;
     ff.setup();
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "file_table_available",
@@ -2147,16 +2147,16 @@ TestResult test_lua_file_table_available() {
     );
     if (type_id == u64_invalid_id) {
         ff.teardown();
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     u64 script_id = LuaBackend::instance().create_instance(type_id, entity.get_id());
     if (script_id == u64_invalid_id) {
-        primal::script::remove_for_entity(entity.get_id());
+        prism::script::remove_for_entity(entity.get_id());
         ff.teardown();
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -2164,9 +2164,9 @@ TestResult test_lua_file_table_available() {
     LuaScriptInstance* inst = LuaBackend::instance().find_instance(script_id);
     if (!inst) {
         std::fprintf(stderr, "Test 30 FAIL: find_instance returned nullptr\n");
-        primal::script::remove_for_entity(entity.get_id());
+        prism::script::remove_for_entity(entity.get_id());
         ff.teardown();
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -2188,9 +2188,9 @@ TestResult test_lua_file_table_available() {
     }
     lua_pop(L, 2);
 
-    primal::script::remove_for_entity(entity.get_id());
+    prism::script::remove_for_entity(entity.get_id());
     ff.teardown();
-    primal::script::shutdown();
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
 
     return all_ok ? TestResult::Passed : TestResult::Failed;
@@ -2199,35 +2199,35 @@ TestResult test_lua_file_table_available() {
 // Test 31: read happy path — data://hello.txt content + size.
 TestResult test_lua_file_read_data_success() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
     FilesystemFixture ff;
     ff.setup();
     ff.place_file("data/hello.txt", "Hello, File API!");
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "file_read_data_success",
         "EngineTest/IntegrationTests/ScriptLuaBackend/scripts/file_read_data_success.lua"
     );
     if (type_id == u64_invalid_id) {
-        ff.teardown(); primal::script::shutdown(); LuaBackend::instance().shutdown();
+        ff.teardown(); prism::script::shutdown(); LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     u64 script_id = LuaBackend::instance().create_instance(type_id, entity.get_id());
     if (script_id == u64_invalid_id) {
-        primal::script::remove_for_entity(entity.get_id());
-        ff.teardown(); primal::script::shutdown(); LuaBackend::instance().shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        ff.teardown(); prism::script::shutdown(); LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     LuaScriptInstance* inst = LuaBackend::instance().find_instance(script_id);
     if (!inst) {
         std::fprintf(stderr, "Test 31 FAIL: find_instance returned nullptr\n");
-        primal::script::remove_for_entity(entity.get_id());
-        ff.teardown(); primal::script::shutdown(); LuaBackend::instance().shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        ff.teardown(); prism::script::shutdown(); LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
     lua_State* L = (lua_State*)inst->type->lua_state;
@@ -2242,9 +2242,9 @@ TestResult test_lua_file_read_data_success() {
     bool size_ok = lua_toboolean(L, -1) != 0;
     lua_pop(L, 2);
 
-    primal::script::remove_for_entity(entity.get_id());
+    prism::script::remove_for_entity(entity.get_id());
     ff.teardown();
-    primal::script::shutdown();
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
 
     if (content != "Hello, File API!") {
@@ -2261,42 +2261,42 @@ TestResult test_lua_file_read_data_success() {
 // Test 32: read missing returns nil; exists returns false.
 TestResult test_lua_file_read_nonexistent() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
     FilesystemFixture ff;
     ff.setup();
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "file_read_nonexistent",
         "EngineTest/IntegrationTests/ScriptLuaBackend/scripts/file_read_nonexistent.lua"
     );
     if (type_id == u64_invalid_id) {
-        ff.teardown(); primal::script::shutdown(); LuaBackend::instance().shutdown();
+        ff.teardown(); prism::script::shutdown(); LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     u64 script_id = LuaBackend::instance().create_instance(type_id, entity.get_id());
     if (script_id == u64_invalid_id) {
-        primal::script::remove_for_entity(entity.get_id());
-        ff.teardown(); primal::script::shutdown(); LuaBackend::instance().shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        ff.teardown(); prism::script::shutdown(); LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     LuaScriptInstance* inst = LuaBackend::instance().find_instance(script_id);
     if (!inst) {
         std::fprintf(stderr, "Test 32 FAIL: find_instance returned nullptr\n");
-        primal::script::remove_for_entity(entity.get_id());
-        ff.teardown(); primal::script::shutdown(); LuaBackend::instance().shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        ff.teardown(); prism::script::shutdown(); LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
     std::string result = lua_get_instance_string(inst, "result");
     bool exists_result = lua_get_instance_bool(inst, "exists_result");
 
-    primal::script::remove_for_entity(entity.get_id());
+    prism::script::remove_for_entity(entity.get_id());
     ff.teardown();
-    primal::script::shutdown();
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
 
     if (result != "nil") {
@@ -2313,41 +2313,41 @@ TestResult test_lua_file_read_nonexistent() {
 // Test 33: 6 categories of illegal paths all return nil.
 TestResult test_lua_file_path_validation() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
     FilesystemFixture ff;
     ff.setup();
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "file_path_validation",
         "EngineTest/IntegrationTests/ScriptLuaBackend/scripts/file_path_validation.lua"
     );
     if (type_id == u64_invalid_id) {
-        ff.teardown(); primal::script::shutdown(); LuaBackend::instance().shutdown();
+        ff.teardown(); prism::script::shutdown(); LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     u64 script_id = LuaBackend::instance().create_instance(type_id, entity.get_id());
     if (script_id == u64_invalid_id) {
-        primal::script::remove_for_entity(entity.get_id());
-        ff.teardown(); primal::script::shutdown(); LuaBackend::instance().shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        ff.teardown(); prism::script::shutdown(); LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     LuaScriptInstance* inst = LuaBackend::instance().find_instance(script_id);
     if (!inst) {
         std::fprintf(stderr, "Test 33 FAIL: find_instance returned nullptr\n");
-        primal::script::remove_for_entity(entity.get_id());
-        ff.teardown(); primal::script::shutdown(); LuaBackend::instance().shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        ff.teardown(); prism::script::shutdown(); LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
     int count = lua_get_instance_int(inst, "illegal_count");
 
-    primal::script::remove_for_entity(entity.get_id());
+    prism::script::remove_for_entity(entity.get_id());
     ff.teardown();
-    primal::script::shutdown();
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
 
     if (count != 6) {
@@ -2360,34 +2360,34 @@ TestResult test_lua_file_path_validation() {
 // Test 34: write save:// succeeds; readback matches; no .tmp.* residue on disk.
 TestResult test_lua_file_write_save_atomic() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
     FilesystemFixture ff;
     ff.setup();
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "file_write_save_atomic",
         "EngineTest/IntegrationTests/ScriptLuaBackend/scripts/file_write_save_atomic.lua"
     );
     if (type_id == u64_invalid_id) {
-        ff.teardown(); primal::script::shutdown(); LuaBackend::instance().shutdown();
+        ff.teardown(); prism::script::shutdown(); LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     u64 script_id = LuaBackend::instance().create_instance(type_id, entity.get_id());
     if (script_id == u64_invalid_id) {
-        primal::script::remove_for_entity(entity.get_id());
-        ff.teardown(); primal::script::shutdown(); LuaBackend::instance().shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        ff.teardown(); prism::script::shutdown(); LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     LuaScriptInstance* inst = LuaBackend::instance().find_instance(script_id);
     if (!inst) {
         std::fprintf(stderr, "Test 34 FAIL: find_instance returned nullptr\n");
-        primal::script::remove_for_entity(entity.get_id());
-        ff.teardown(); primal::script::shutdown(); LuaBackend::instance().shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        ff.teardown(); prism::script::shutdown(); LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
     bool write_ok = lua_get_instance_bool(inst, "write_ok");
@@ -2402,9 +2402,9 @@ TestResult test_lua_file_write_save_atomic() {
         }
     }
 
-    primal::script::remove_for_entity(entity.get_id());
+    prism::script::remove_for_entity(entity.get_id());
     ff.teardown();
-    primal::script::shutdown();
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
 
     if (!write_ok) {
@@ -2425,41 +2425,41 @@ TestResult test_lua_file_write_save_atomic() {
 // Test 35: write/append/remove denied on data:// and log://.
 TestResult test_lua_file_write_permission_denied() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
     FilesystemFixture ff;
     ff.setup();
 
-    primal::game_entity::entity entity = make_test_entity();
+    prism::game_entity::entity entity = make_test_entity();
 
     u64 type_id = LuaBackend::instance().register_type(
         "file_write_permission_denied",
         "EngineTest/IntegrationTests/ScriptLuaBackend/scripts/file_write_permission_denied.lua"
     );
     if (type_id == u64_invalid_id) {
-        ff.teardown(); primal::script::shutdown(); LuaBackend::instance().shutdown();
+        ff.teardown(); prism::script::shutdown(); LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     u64 script_id = LuaBackend::instance().create_instance(type_id, entity.get_id());
     if (script_id == u64_invalid_id) {
-        primal::script::remove_for_entity(entity.get_id());
-        ff.teardown(); primal::script::shutdown(); LuaBackend::instance().shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        ff.teardown(); prism::script::shutdown(); LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     LuaScriptInstance* inst = LuaBackend::instance().find_instance(script_id);
     if (!inst) {
         std::fprintf(stderr, "Test 35 FAIL: find_instance returned nullptr\n");
-        primal::script::remove_for_entity(entity.get_id());
-        ff.teardown(); primal::script::shutdown(); LuaBackend::instance().shutdown();
+        prism::script::remove_for_entity(entity.get_id());
+        ff.teardown(); prism::script::shutdown(); LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
     int count = lua_get_instance_int(inst, "denied_count");
 
-    primal::script::remove_for_entity(entity.get_id());
+    prism::script::remove_for_entity(entity.get_id());
     ff.teardown();
-    primal::script::shutdown();
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
 
     if (count != 5) {
@@ -2601,10 +2601,10 @@ void RunLuaBackendTests() {
 // ticking after the second registration.
 TestResult test_lua_multi_type_pointer_stability() {
     LuaBackend::instance().initialize();
-    primal::script::initialize();
+    prism::script::initialize();
 
-    primal::game_entity::entity entity_a = make_test_entity();
-    primal::game_entity::entity entity_b = make_test_entity();
+    prism::game_entity::entity entity_a = make_test_entity();
+    prism::game_entity::entity entity_b = make_test_entity();
 
     u64 type_a = LuaBackend::instance().register_type(
         "minimal_script",
@@ -2615,7 +2615,7 @@ TestResult test_lua_multi_type_pointer_stability() {
         : LuaBackend::instance().create_instance(type_a, entity_a.get_id());
     if (script_a == u64_invalid_id) {
         std::fprintf(stderr, "type A register/create failed\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -2630,7 +2630,7 @@ TestResult test_lua_multi_type_pointer_stability() {
         : LuaBackend::instance().create_instance(type_b, entity_b.get_id());
     if (script_b == u64_invalid_id) {
         std::fprintf(stderr, "type B register/create failed\n");
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
@@ -2639,15 +2639,15 @@ TestResult test_lua_multi_type_pointer_stability() {
     LuaScriptInstance* inst_b = LuaBackend::instance().find_instance(script_b);
     if (!inst_a || !inst_b) {
         std::fprintf(stderr, "find_instance null (a=%p, b=%p)\n", (void*)inst_a, (void*)inst_b);
-        primal::script::shutdown();
+        prism::script::shutdown();
         LuaBackend::instance().shutdown();
         return TestResult::Failed;
     }
 
     // 旧实现在首个 tick 内 SIGSEGV；修复后两类型实例都正常推进
-    primal::script::frame_tick(0.016f);
-    primal::script::frame_tick(0.016f);
-    primal::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
+    prism::script::frame_tick(0.016f);
 
     int a_updates = lua_get_instance_int(inst_a, "update_count");
     int b_updates = lua_call_instance_int(inst_b, "get_updates");
@@ -2657,7 +2657,7 @@ TestResult test_lua_multi_type_pointer_stability() {
         std::fprintf(stderr, "multi-type counts wrong (a=%d, b=%d; want 3/3)\n",
                      a_updates, b_updates);
 
-    primal::script::shutdown();
+    prism::script::shutdown();
     LuaBackend::instance().shutdown();
     return pass ? TestResult::Passed : TestResult::Failed;
 }

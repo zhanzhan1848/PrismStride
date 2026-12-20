@@ -5,7 +5,7 @@
 
 #ifndef DISABLE_PARTICLE_SYSTEM
 
-namespace primal::particles::gpu {
+namespace prism::particles::gpu {
 
 // -----------------------------------------------------------------------------
 // GPU Particle Constants
@@ -138,6 +138,6 @@ struct gpu_system_config {
 using gpu_emitter_id = u32;
 constexpr gpu_emitter_id INVALID_GPU_EMITTER_ID = u32_invalid_id;
 
-} // namespace primal::particles::gpu
+} // namespace prism::particles::gpu
 
 #endif // !DISABLE_PARTICLE_SYSTEM

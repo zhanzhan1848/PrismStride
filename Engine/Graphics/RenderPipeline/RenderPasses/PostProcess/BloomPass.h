@@ -2,11 +2,11 @@
 
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
     class RenderGraph;
 }
 
-namespace primal::graphics::PostProcess {
+namespace prism::graphics::PostProcess {
 
 using namespace rendergraph;
 
@@ -41,4 +41,4 @@ const BloomPassData& AddBloomPass(RenderGraph& graph, RGResourceHandle inputColo
 
 void ShutdownBloomPass();
 
-} // namespace primal::graphics::PostProcess
+} // namespace prism::graphics::PostProcess

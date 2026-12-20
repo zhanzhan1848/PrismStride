@@ -5,7 +5,7 @@
 #include "SurfaceCacheTypes.h"
 #include "Graphics/RHI/Core/RHIMeshAsset.h"  // rhi::RHICardBakeData (T4.2)
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 struct MeshInstanceInfo {
     math::v3  aabb_min;

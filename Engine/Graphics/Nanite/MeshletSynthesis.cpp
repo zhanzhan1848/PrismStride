@@ -2,7 +2,7 @@
 #include <cmath>
 #include <cstring>
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 namespace {
 struct PackedV3 { float x, y, z; };
@@ -134,4 +134,4 @@ void SynthesizeMeshlets(const rhi::RHIMeshAsset& asset, SynthesizedMeshlets& out
     }
 }
 
-} // namespace primal::graphics::nanite
+} // namespace prism::graphics::nanite

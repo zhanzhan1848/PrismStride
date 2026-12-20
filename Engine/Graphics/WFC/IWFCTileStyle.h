@@ -24,9 +24,9 @@
 #include "WFCCategory.h"
 #include <vector>
 
-namespace primal::graphics::rhi { struct RHIMeshAsset; }
+namespace prism::graphics::rhi { struct RHIMeshAsset; }
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 class WFCTileRegistry;
 
@@ -62,4 +62,4 @@ public:
                             std::vector<const rhi::RHIMeshAsset*>& assets_out) const = 0;
 };
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

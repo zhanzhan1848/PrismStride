@@ -11,7 +11,7 @@
 
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rhi::d3d12 {
+namespace prism::graphics::rhi::d3d12 {
 
 bool D3D12MipGenerator::Initialize(ID3D12Device* device) {
     if (!device) return false;
@@ -123,6 +123,6 @@ ID3D12PipelineState* D3D12MipGenerator::GetOrCreatePipeline(UINT rtvFormat) {
     return pipelines_.back().second.Get();
 }
 
-} // namespace primal::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi::d3d12
 
 #endif // defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12

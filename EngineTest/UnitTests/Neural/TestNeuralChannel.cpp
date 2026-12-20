@@ -6,8 +6,8 @@
 #include <cmath>
 #include <iostream>
 
-using namespace primal::neural;
-using namespace primal::neural::channel;
+using namespace prism::neural;
+using namespace prism::neural::channel;
 
 int main() {
     const auto bytes = test::AffineFixture();

@@ -7,15 +7,15 @@
 #include "Graphics/Lumen/WRC/WRCCacheView.h"
 #include "ScreenProbeCacheValidation.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
     class RHIDeviceBase;
 }
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
     class RenderGraph;
 }
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 // ============================================================================
 // Screen Probe GI Parameters
@@ -705,4 +705,4 @@ private:
     rhi::ResourceHandle zero_buffer_{ rhi::handles::INVALID_RESOURCE };
 };
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

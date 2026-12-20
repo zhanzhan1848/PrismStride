@@ -16,7 +16,7 @@
 // consumer: D3D12MipGen.cpp (kMipGen*Bytes + kMipGen*Size).
 #pragma once
 #include <cstddef>
-namespace primal::graphics::rhi::d3d12 {
+namespace prism::graphics::rhi::d3d12 {
 
 // VS blob: -T vs_6_0 -E MipGenVS (3044 bytes, sha256 6e03fd4c848cf98e211d11b0bd681c59ea189c7d85e65c30df785c2e7c906c4e)
 constexpr unsigned char kMipGenVsBytes[] = {
@@ -459,4 +459,4 @@ constexpr unsigned char kMipGenPsBytes[] = {
     0x01, 0x14, 0x06, 0x61, 0x90, 0x05, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00,
 };
 constexpr std::size_t kMipGenPsSize = 3852;
-} // namespace primal::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi::d3d12

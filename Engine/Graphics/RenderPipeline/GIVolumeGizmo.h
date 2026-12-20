@@ -30,16 +30,16 @@
 // （默认）且无人调用 = 零成本。
 //
 // include 顺序契约（同 GIEditorPanel.h 头注释的先例）：本头只用
-// primal::math / primal::graphics::lumen 的 POD，不碰 primal::utl，可任意
+// prism::math / prism::graphics::lumen 的 POD，不碰 prism::utl，可任意
 // 顺序 include。但消费它的 .cpp 若同时 include StaticProbeBaker.h（经
-// BVH.hpp 打开 primal::graphics::utl，遮蔽 primal::utl 名字查找），必须把
+// BVH.hpp 打开 prism::graphics::utl，遮蔽 prism::utl 名字查找），必须把
 // StaticProbeBaker.h 放在最后 —— 见 EngineDLL/RenderPipelineAPI.cpp 顶部注释。
 // ============================================================================
 
 #include "Utilities/MathTypes.h"      // math::v3 / v4 / m4x4
 #include "Graphics/Lumen/LumenTypes.h"   // lumen::LumenVolumeConfig
 
-namespace primal::graphics {
+namespace prism::graphics {
 class StandardRenderPipeline;   // 头内仅指针引用（实现在 .cpp include 完整定义）
 
 namespace gi_gizmo {
@@ -177,5 +177,5 @@ constexpr f32 kColorUnselected[4] = {0.20f, 0.75f, 1.00f, 0.55f};  // 青半透�
 
 bool RegisterDefaultActions();
 
-} // namespace primal::graphics::gi_gizmo
-} // namespace primal::graphics
+} // namespace prism::graphics::gi_gizmo
+} // namespace prism::graphics

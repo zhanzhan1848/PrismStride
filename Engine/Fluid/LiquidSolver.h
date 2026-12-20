@@ -1,11 +1,12 @@
 #pragma once
 
+#include "../Common/PrismNamespace.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
 
-namespace primal::fluid {
+namespace prism::fluid {
 
 using Vec3 = std::array<float, 3>;
 
@@ -101,4 +102,4 @@ bool SphereFloatingCenterY(float sphereRadiusMeters,
                           float freeSurfaceYMeters,
                           float& centerY);
 
-} // namespace primal::fluid
+} // namespace prism::fluid

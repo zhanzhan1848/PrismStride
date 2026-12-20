@@ -12,7 +12,7 @@
 #include "RHIResource.h"
 #include "RHITypes.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class RHIDeviceBase;
 
@@ -95,4 +95,4 @@ protected:
     SwapChainDesc swapChainDesc_; ///< 交换链描述符
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

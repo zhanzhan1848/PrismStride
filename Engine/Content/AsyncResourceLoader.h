@@ -7,7 +7,7 @@
 #include <string>
 #include <string>
 
-namespace primal::content {
+namespace prism::content {
 
 struct TextureLoadResult
 {
@@ -88,6 +88,6 @@ private:
     std::atomic<u32> _pending_upload_count{ 0 };
 };
 
-#define g_AsyncResourceLoader primal::content::AsyncResourceLoader::Get()
+#define g_AsyncResourceLoader prism::content::AsyncResourceLoader::Get()
 
-} // namespace primal::content
+} // namespace prism::content

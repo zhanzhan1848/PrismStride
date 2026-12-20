@@ -4,7 +4,7 @@
 #include <cmath>
 #include <cstring>
 
-namespace primal::graphics::material_graph {
+namespace prism::graphics::material_graph {
 
 // Fresnel: pow(1 - max(dot(N, V), 0), power)
 class FresnelNode : public MaterialNode {
@@ -93,4 +93,4 @@ inline const MaterialPinDescriptor NormalBlendNode::kPins[] = {
     {"result", 0, MaterialDataType::Float3, false},
 };
 
-} // namespace primal::graphics::material_graph
+} // namespace prism::graphics::material_graph

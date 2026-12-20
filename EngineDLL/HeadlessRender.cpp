@@ -18,7 +18,7 @@
 
 #include <zlib.h>
 
-using namespace primal;
+using namespace prism;
 
 namespace
 {
@@ -143,7 +143,7 @@ EDITOR_INTERFACE u32 DebugReadRenderTarget(u64, void*, u64);
 // Returns 1 on success, 0 on any failure (alloc, file I/O, deflate).
 EDITOR_INTERFACE int SaveRenderTargetAsPng(u64 target_handle,
                                           const char* path) {
-    auto* entry = primal::engine_dll::GetRenderTarget(target_handle);
+    auto* entry = prism::engine_dll::GetRenderTarget(target_handle);
     if (!entry || !entry->texture) {
         std::fprintf(stderr, "[SavePNG] invalid target handle %llu\n",
                      static_cast<unsigned long long>(target_handle));

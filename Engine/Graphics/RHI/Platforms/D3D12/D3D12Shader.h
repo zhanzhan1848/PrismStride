@@ -20,14 +20,14 @@
 
 #include "../../Core/RHITypes.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class D3D12Device;
 
 namespace d3d12 {
 
 class D3D12Shader {
-    friend class primal::graphics::rhi::D3D12Device;
+    friend class prism::graphics::rhi::D3D12Device;
     friend class D3D12Pipeline;
 public:
     D3D12Shader(D3D12Device& device, const void* data, size_t size,
@@ -59,7 +59,7 @@ private:
     bool initialized_ = false;
 };
 
-} // namespace primal::graphics::rhi::d3d12
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi
 
 #endif // defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12

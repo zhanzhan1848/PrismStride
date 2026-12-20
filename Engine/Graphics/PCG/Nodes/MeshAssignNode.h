@@ -5,7 +5,7 @@
 #include <numeric>
 #include <cstring>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 class MeshAssignNode : public PCGNode {
 public:
@@ -87,4 +87,4 @@ inline const PCGPinDescriptor MeshAssignNode::kPins[] = {
     {"points", 0, PCGDataType::PointSet, false},
 };
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

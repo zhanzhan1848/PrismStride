@@ -10,10 +10,10 @@
 // #include <vector>  // Migrated to utl::vector
 #include <memory>
 
-namespace primal::particles::gpu {
+namespace prism::particles::gpu {
 
 // Import RHI namespace for convenience
-namespace rhi = primal::graphics::rhi;
+namespace rhi = prism::graphics::rhi;
 
 class gpu_emitter;
 
@@ -152,12 +152,12 @@ bool is_initialized();
 
 } // namespace system
 
-} // namespace primal::particles::gpu
+} // namespace prism::particles::gpu
 
 #else
 
 // Stub implementation when particle system is disabled
-namespace primal::particles::gpu {
+namespace prism::particles::gpu {
 
 class gpu_particle_system {
 public:
@@ -172,6 +172,6 @@ namespace system {
     inline bool is_initialized() { return false; }
 }
 
-} // namespace primal::particles::gpu
+} // namespace prism::particles::gpu
 
 #endif // !DISABLE_PARTICLE_SYSTEM

@@ -5,7 +5,7 @@
 #include "GICacheView.h"   // X3/A6: GITemporalStrategy（X2 已立的轴5枚举）
 #include <vector>
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 enum class ShadowQuality { Hard = 0, PCF_16 = 1, PCSS = 2 };
 
@@ -223,4 +223,4 @@ struct ProbeConfidenceData {
     float convergence_age{0.0f};
 };
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

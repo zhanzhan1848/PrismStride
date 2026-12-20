@@ -4,7 +4,7 @@
 #include <thread>
 #include <chrono>
 
-using namespace primal::graphics::wfc;
+using namespace prism::graphics::wfc;
 using namespace Engine::Test;
 
 TestResult TestWFCSolveBudget_Initial_State_Allows_Continue() {

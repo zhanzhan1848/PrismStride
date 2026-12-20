@@ -5,7 +5,7 @@
 #include <vector>
 #include <algorithm>
 
-namespace primal::graphics::traversal_audit {
+namespace prism::graphics::traversal_audit {
 constexpr uint32_t Magic=0x44544741u, MaxRecords=1024, HeaderWords=16, QueryWords=16, RecordWords=144;
 struct Pixel {uint32_t x,y;};
 struct alignas(16) Selection {uint32_t dims[4]{},config[4]{},roi[8][4]{};};

@@ -8,7 +8,7 @@
 #include <unordered_set>
 #include <vector>
 
-namespace primal::ui
+namespace prism::ui
 {
     inline constexpr int kUiComponentLibSchemaVersion = 1;
 

@@ -12,7 +12,7 @@
 #include "CommonHeaders.h"
 #include "RHITypes.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // === 前向声明 ===
 class RHIDeviceBase;
@@ -502,4 +502,4 @@ private:
     ResourceStats stats_;
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

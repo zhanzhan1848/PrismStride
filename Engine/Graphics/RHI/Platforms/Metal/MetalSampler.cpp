@@ -9,7 +9,7 @@
 #include "MetalSampler.h"
 #include "MetalDevice.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 namespace {
     MTL::SamplerMinMagFilter ToMTLMinMagFilter(FilterMode mode) {
@@ -91,4 +91,4 @@ bool MetalSampler::Initialize(const SamplerDesc& desc) {
     return samplerState_ != nullptr;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

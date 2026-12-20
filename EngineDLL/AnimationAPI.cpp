@@ -46,16 +46,16 @@ namespace
 		out[n] = '\0';
 	}
 
-	std::uint32_t finish_report(primal::animation::gltf_check_report& report, bool ok,
+	std::uint32_t finish_report(prism::animation::gltf_check_report& report, bool ok,
 		char* report_json, std::uint32_t report_capacity)
 	{
 		// AND：对账阶段已写入的 ok（缺失节点 / 图层修复 / 误差）不得被调用方覆盖。
-		report.ok = report.ok && ok && report.error.code == primal::animation::gltf_ok;
-		write_report_json(primal::animation::gltf_check_report_to_json(report), report_json, report_capacity);
+		report.ok = report.ok && ok && report.error.code == prism::animation::gltf_ok;
+		write_report_json(prism::animation::gltf_check_report_to_json(report), report_json, report_capacity);
 		return report.ok ? 1u : 0u;
 	}
 
-	void set_report_error(primal::animation::gltf_check_report& report, std::uint32_t code, const char* msg)
+	void set_report_error(prism::animation::gltf_check_report& report, std::uint32_t code, const char* msg)
 	{
 		report.error.code = code;
 		std::strncpy(report.error.message, msg ? msg : "", sizeof(report.error.message) - 1);
@@ -64,15 +64,15 @@ namespace
 	// ---- S4-B4.3 共享加载 + 烘焙（导出与运动学自检共用，避免两份加载路径分叉）----
 	struct bake_bundle
 	{
-		primal::animation::skeleton_data sk{};
-		primal::animation::anim_layer_doc layers{};
-		primal::animation::rig_profile rig{};
-		primal::animation::baked_clip baked{};
+		prism::animation::skeleton_data sk{};
+		prism::animation::anim_layer_doc layers{};
+		prism::animation::rig_profile rig{};
+		prism::animation::baked_clip baked{};
 		bool has_layers{ false };
 		bool has_rig{ false };
 	};
 
-	void set_gltf_error(primal::animation::gltf_error& err, std::uint32_t code, const char* msg)
+	void set_gltf_error(prism::animation::gltf_error& err, std::uint32_t code, const char* msg)
 	{
 		err.code = code;
 		std::strncpy(err.message, msg ? msg : "", sizeof(err.message) - 1);
@@ -82,9 +82,9 @@ namespace
 	// 读取骨架 / 动画 / 可选分层 / 可选 rig 并烘焙。失败时 err 写入错误码与消息。
 	bool load_and_bake(const char* skeleton_path, const char* anims_path, std::uint32_t clip_index,
 		const char* layers_path, const char* rig_path, float fps, bake_bundle& b,
-		primal::animation::gltf_error& err)
+		prism::animation::gltf_error& err)
 	{
-		using namespace primal::animation;
+		using namespace prism::animation;
 		std::vector<u8> skel_bytes;
 		if (!read_file_bytes(skeleton_path, skel_bytes))
 		{
@@ -161,9 +161,9 @@ EDITOR_INTERFACE std::uint64_t CreateSkeletonResourceFromFile(const char* path)
 		std::cerr << "AnimationAPI: cannot read skeleton file '" << path << "'\n";
 		return 0;
 	}
-	primal::animation::parse_error error{};
-	const primal::id::id_type id{ primal::animation::register_skeleton_resource(bytes.data(), bytes.size(), error) };
-	if (!primal::id::is_valid(id))
+	prism::animation::parse_error error{};
+	const prism::id::id_type id{ prism::animation::register_skeleton_resource(bytes.data(), bytes.size(), error) };
+	if (!prism::id::is_valid(id))
 	{
 		std::cerr << "AnimationAPI: skeleton rejected (code " << error.code
 				  << " — " << error.message << ")\n";
@@ -181,10 +181,10 @@ EDITOR_INTERFACE std::uint64_t CreateAnimationResourceFromFile(const char* path,
 		std::cerr << "AnimationAPI: cannot read animations file '" << path << "'\n";
 		return 0;
 	}
-	primal::animation::parse_error error{};
+	prism::animation::parse_error error{};
 	u32 count{ 0 };
-	const primal::id::id_type id{ primal::animation::register_clip_resource(bytes.data(), bytes.size(), &count, error) };
-	if (!primal::id::is_valid(id))
+	const prism::id::id_type id{ prism::animation::register_clip_resource(bytes.data(), bytes.size(), &count, error) };
+	if (!prism::id::is_valid(id))
 	{
 		std::cerr << "AnimationAPI: animations rejected (code " << error.code
 				  << " — " << error.message << ")\n";
@@ -198,36 +198,36 @@ EDITOR_INTERFACE void DestroyAnimationResource(std::uint64_t id, std::uint32_t i
 {
 	if (is_skeleton)
 	{
-		primal::animation::destroy_skeleton_resource((primal::id::id_type)id);
+		prism::animation::destroy_skeleton_resource((prism::id::id_type)id);
 	}
 	else
 	{
-		primal::animation::destroy_clip_resource((primal::id::id_type)id);
+		prism::animation::destroy_clip_resource((prism::id::id_type)id);
 	}
 }
 
 EDITOR_INTERFACE std::uint32_t GetSkeletonJointCount(std::uint64_t skeleton_id)
 {
-	const primal::animation::skeleton_data* skeleton{ primal::animation::get_skeleton((primal::id::id_type)skeleton_id) };
+	const prism::animation::skeleton_data* skeleton{ prism::animation::get_skeleton((prism::id::id_type)skeleton_id) };
 	return skeleton ? (std::uint32_t)skeleton->joints.size() : 0;
 }
 
 EDITOR_INTERFACE std::uint32_t GetSkeletonSkinVertexCount(std::uint64_t skeleton_id)
 {
-	const primal::animation::skeleton_data* skeleton{ primal::animation::get_skeleton((primal::id::id_type)skeleton_id) };
+	const prism::animation::skeleton_data* skeleton{ prism::animation::get_skeleton((prism::id::id_type)skeleton_id) };
 	return skeleton ? skeleton->vertex_count : 0;
 }
 
 EDITOR_INTERFACE std::uint32_t SkinMatchesMesh(std::uint64_t skeleton_id, std::uint32_t mesh_vertex_count)
 {
-	const primal::animation::skeleton_data* skeleton{ primal::animation::get_skeleton((primal::id::id_type)skeleton_id) };
-	return (skeleton && primal::animation::skin_matches_mesh(*skeleton, mesh_vertex_count)) ? 1u : 0u;
+	const prism::animation::skeleton_data* skeleton{ prism::animation::get_skeleton((prism::id::id_type)skeleton_id) };
+	return (skeleton && prism::animation::skin_matches_mesh(*skeleton, mesh_vertex_count)) ? 1u : 0u;
 }
 
 EDITOR_INTERFACE std::uint32_t GetSkeletonJointName(std::uint64_t skeleton_id, std::uint32_t joint_index,
 	char* dst, std::uint32_t capacity)
 {
-	const primal::animation::skeleton_data* skeleton{ primal::animation::get_skeleton((primal::id::id_type)skeleton_id) };
+	const prism::animation::skeleton_data* skeleton{ prism::animation::get_skeleton((prism::id::id_type)skeleton_id) };
 	if (!skeleton || joint_index >= skeleton->joints.size() || !dst || capacity == 0) return 0;
 	const char* name{ skeleton->joints[joint_index].name };
 	std::uint32_t len{ 0 };
@@ -240,12 +240,12 @@ EDITOR_INTERFACE std::uint32_t GetSkeletonJointName(std::uint64_t skeleton_id, s
 EDITOR_INTERFACE std::uint32_t EvaluateAnimation(std::uint64_t skeleton_id, std::uint64_t clip_id,
 	std::uint32_t clip_index, float time, float* out_matrices, std::uint32_t capacity_f32)
 {
-	const primal::animation::skeleton_data* skeleton{ primal::animation::get_skeleton((primal::id::id_type)skeleton_id) };
-	const primal::animation::clip_data* clip{ primal::animation::get_clip((primal::id::id_type)clip_id, clip_index) };
+	const prism::animation::skeleton_data* skeleton{ prism::animation::get_skeleton((prism::id::id_type)skeleton_id) };
+	const prism::animation::clip_data* clip{ prism::animation::get_clip((prism::id::id_type)clip_id, clip_index) };
 	if (!skeleton || !clip || !out_matrices) return 0;
 	const std::uint32_t joint_count{ (std::uint32_t)skeleton->joints.size() };
 	if (capacity_f32 < joint_count * 16) return 0;
-	primal::animation::evaluate_skinning_matrices(*skeleton, *clip, time, out_matrices);
+	prism::animation::evaluate_skinning_matrices(*skeleton, *clip, time, out_matrices);
 	return joint_count;
 }
 
@@ -253,10 +253,10 @@ EDITOR_INTERFACE std::uint32_t AddEntityAnimationPlayer(std::uint64_t entity_id,
 	std::uint64_t skeleton_id, std::uint64_t clip_id, std::uint32_t clip_index,
 	float speed, float start_time, std::uint32_t playing, std::uint32_t loop)
 {
-	primal::game_entity::entity entity{ primal::game_entity::entity_id{(primal::id::id_type)entity_id} };
+	prism::game_entity::entity entity{ prism::game_entity::entity_id{(prism::id::id_type)entity_id} };
 	if (!entity.is_valid()) return 0;
 
-	primal::animation_player::init_info info{};
+	prism::animation_player::init_info info{};
 	info.skeleton_id = skeleton_id;
 	info.clip_id = clip_id;
 	info.clip_index = clip_index;
@@ -265,68 +265,68 @@ EDITOR_INTERFACE std::uint32_t AddEntityAnimationPlayer(std::uint64_t entity_id,
 	info.playing = playing;
 	info.loop = loop;
 
-	if (primal::animation_player::exists(primal::game_entity::entity_id{(primal::id::id_type)entity_id}))
+	if (prism::animation_player::exists(prism::game_entity::entity_id{(prism::id::id_type)entity_id}))
 	{
 		// 幂等重建：先移除旧状态再挂（与 Serializer 的"组件唯一"语义一致）
-		primal::animation_player::remove(primal::animation_player::component{
-			primal::animation_player::animation_player_component_id{(primal::id::id_type)entity_id} });
+		prism::animation_player::remove(prism::animation_player::component{
+			prism::animation_player::animation_player_component_id{(prism::id::id_type)entity_id} });
 	}
-	entity.Add<primal::component::AnimationPlayer>(info);
-	return primal::animation_player::exists(primal::game_entity::entity_id{(primal::id::id_type)entity_id}) ? 1u : 0u;
+	entity.Add<prism::component::AnimationPlayer>(info);
+	return prism::animation_player::exists(prism::game_entity::entity_id{(prism::id::id_type)entity_id}) ? 1u : 0u;
 }
 
 EDITOR_INTERFACE void RemoveEntityAnimationPlayer(std::uint64_t entity_id)
 {
-	primal::game_entity::entity entity{ primal::game_entity::entity_id{(primal::id::id_type)entity_id} };
+	prism::game_entity::entity entity{ prism::game_entity::entity_id{(prism::id::id_type)entity_id} };
 	if (!entity.is_valid()) return;
-	entity.Remove<primal::component::AnimationPlayer>();
+	entity.Remove<prism::component::AnimationPlayer>();
 }
 
 EDITOR_INTERFACE std::uint32_t HasEntityAnimationPlayer(std::uint64_t entity_id)
 {
-	return primal::animation_player::exists(primal::game_entity::entity_id{(primal::id::id_type)entity_id}) ? 1u : 0u;
+	return prism::animation_player::exists(prism::game_entity::entity_id{(prism::id::id_type)entity_id}) ? 1u : 0u;
 }
 
 EDITOR_INTERFACE std::uint32_t SetEntityAnimationState(std::uint64_t entity_id,
 	float time, float speed, std::uint32_t playing, std::uint32_t loop)
 {
-	primal::animation_player::component c{ primal::animation_player::animation_player_component_id{(primal::id::id_type)entity_id} };
+	prism::animation_player::component c{ prism::animation_player::animation_player_component_id{(prism::id::id_type)entity_id} };
 	return c.set_state(time, speed, playing, loop) ? 1u : 0u;
 }
 
 EDITOR_INTERFACE std::uint32_t SetEntityAnimationClip(std::uint64_t entity_id,
 	std::uint32_t clip_index, std::uint32_t loop)
 {
-	primal::animation_player::component c{ primal::animation_player::animation_player_component_id{(primal::id::id_type)entity_id} };
+	prism::animation_player::component c{ prism::animation_player::animation_player_component_id{(prism::id::id_type)entity_id} };
 	std::uint64_t skeleton{}, clips{};
 	if (!c.read_references(&skeleton, &clips, nullptr) ||
-	    !primal::animation::get_clip(static_cast<primal::id::id_type>(clips), clip_index)) return 0;
+	    !prism::animation::get_clip(static_cast<prism::id::id_type>(clips), clip_index)) return 0;
 	return c.set_references(skeleton, clips, clip_index) && c.set_state(0.f, 1.f, 1, loop);
 }
 
 EDITOR_INTERFACE std::uint32_t GetEntityAnimationState(std::uint64_t entity_id,
 	float* out_time, float* out_speed, std::uint32_t* out_playing, std::uint32_t* out_loop)
 {
-	primal::animation_player::component c{ primal::animation_player::animation_player_component_id{(primal::id::id_type)entity_id} };
+	prism::animation_player::component c{ prism::animation_player::animation_player_component_id{(prism::id::id_type)entity_id} };
 	return c.read_state(out_time, out_speed, out_playing, out_loop) ? 1u : 0u;
 }
 
 EDITOR_INTERFACE std::uint32_t AnimationTick(float step_seconds)
 {
-	return primal::animation_player::tick(step_seconds);
+	return prism::animation_player::tick(step_seconds);
 }
 
 EDITOR_INTERFACE std::uint32_t EvaluateEntityAnimation(std::uint64_t entity_id,
 	float time, float* out_matrices, std::uint32_t capacity_f32)
 {
-	primal::animation_player::component c{ primal::animation_player::animation_player_component_id{(primal::id::id_type)entity_id} };
-	return primal::animation_player::evaluate(c, time, out_matrices, capacity_f32);
+	prism::animation_player::component c{ prism::animation_player::animation_player_component_id{(prism::id::id_type)entity_id} };
+	return prism::animation_player::evaluate(c, time, out_matrices, capacity_f32);
 }
 
 EDITOR_INTERFACE std::uint32_t GetEntityAnimationCachedMatrices(std::uint64_t entity_id,
 	const float** out_matrices)
 {
-	primal::animation_player::component c{ primal::animation_player::animation_player_component_id{(primal::id::id_type)entity_id} };
+	prism::animation_player::component c{ prism::animation_player::animation_player_component_id{(prism::id::id_type)entity_id} };
 	return c.cached_matrices(out_matrices);
 }
 
@@ -335,62 +335,62 @@ EDITOR_INTERFACE std::uint32_t GetEntityAnimationCachedMatrices(std::uint64_t en
 EDITOR_INTERFACE std::uint32_t BindEntityJointEntity(std::uint64_t entity_id,
 	std::uint32_t joint_index, std::uint64_t bound_entity_id)
 {
-	primal::animation_player::component c{ primal::animation_player::animation_player_component_id{(primal::id::id_type)entity_id} };
-	return primal::animation_player::bind_joint_entity(c, joint_index, bound_entity_id) ? 1u : 0u;
+	prism::animation_player::component c{ prism::animation_player::animation_player_component_id{(prism::id::id_type)entity_id} };
+	return prism::animation_player::bind_joint_entity(c, joint_index, bound_entity_id) ? 1u : 0u;
 }
 
 EDITOR_INTERFACE std::uint32_t SetEntityRigProfile(std::uint64_t entity_id, std::uint64_t rig_id)
 {
-	primal::animation_player::component c{ primal::animation_player::animation_player_component_id{(primal::id::id_type)entity_id} };
-	return primal::animation_player::set_rig_profile(c, rig_id) ? 1u : 0u;
+	prism::animation_player::component c{ prism::animation_player::animation_player_component_id{(prism::id::id_type)entity_id} };
+	return prism::animation_player::set_rig_profile(c, rig_id) ? 1u : 0u;
 }
 
 EDITOR_INTERFACE std::uint32_t SetEntityIkTarget(std::uint64_t entity_id,
 	std::uint32_t chain_index, const float target[3], const float pole[3],
 	float weight, std::uint32_t active)
 {
-	primal::animation_player::component c{ primal::animation_player::animation_player_component_id{(primal::id::id_type)entity_id} };
-	return primal::animation_player::set_ik_target(c, chain_index, target, pole, weight, active) ? 1u : 0u;
+	prism::animation_player::component c{ prism::animation_player::animation_player_component_id{(prism::id::id_type)entity_id} };
+	return prism::animation_player::set_ik_target(c, chain_index, target, pole, weight, active) ? 1u : 0u;
 }
 
 EDITOR_INTERFACE std::uint32_t EntityEvaluateAndWriteback(std::uint64_t entity_id, float time)
 {
-	primal::animation_player::component c{ primal::animation_player::animation_player_component_id{(primal::id::id_type)entity_id} };
-	return primal::animation_player::evaluate_and_writeback(c, time);
+	prism::animation_player::component c{ prism::animation_player::animation_player_component_id{(prism::id::id_type)entity_id} };
+	return prism::animation_player::evaluate_and_writeback(c, time);
 }
 
 EDITOR_INTERFACE std::uint32_t SetEntitySequenceJointPose(std::uint64_t entity_id,
 	std::uint32_t joint_index, const float rotation_euler_deg[3],
 	const float translation[3], std::uint32_t update_translation)
 {
-	primal::animation_player::component c{ primal::animation_player::animation_player_component_id{(primal::id::id_type)entity_id} };
-	return primal::animation_player::set_sequence_joint_pose(c, joint_index,
+	prism::animation_player::component c{ prism::animation_player::animation_player_component_id{(prism::id::id_type)entity_id} };
+	return prism::animation_player::set_sequence_joint_pose(c, joint_index,
 		rotation_euler_deg, translation, update_translation) ? 1u : 0u;
 }
 
 EDITOR_INTERFACE void ClearEntitySequencePoses(std::uint64_t entity_id)
 {
-	primal::animation_player::component c{ primal::animation_player::animation_player_component_id{(primal::id::id_type)entity_id} };
-	primal::animation_player::clear_sequence_poses(c);
+	prism::animation_player::component c{ prism::animation_player::animation_player_component_id{(prism::id::id_type)entity_id} };
+	prism::animation_player::clear_sequence_poses(c);
 }
 
 EDITOR_INTERFACE std::uint32_t EntityEvaluateSequencePose(std::uint64_t entity_id,
 	std::uint32_t writeback)
 {
-	primal::animation_player::component c{ primal::animation_player::animation_player_component_id{(primal::id::id_type)entity_id} };
-	return primal::animation_player::evaluate_sequence_pose(c, writeback);
+	prism::animation_player::component c{ prism::animation_player::animation_player_component_id{(prism::id::id_type)entity_id} };
+	return prism::animation_player::evaluate_sequence_pose(c, writeback);
 }
 
 EDITOR_INTERFACE std::uint32_t GetEntityJointIndex(std::uint64_t entity_id, const char* name)
 {
-	primal::animation_player::component c{ primal::animation_player::animation_player_component_id{(primal::id::id_type)entity_id} };
-	return primal::animation_player::resolve_joint_index(c, name);
+	prism::animation_player::component c{ prism::animation_player::animation_player_component_id{(prism::id::id_type)entity_id} };
+	return prism::animation_player::resolve_joint_index(c, name);
 }
 
 EDITOR_INTERFACE std::uint32_t GetEntityRigChainIndex(std::uint64_t entity_id, const char* name)
 {
-	primal::animation_player::component c{ primal::animation_player::animation_player_component_id{(primal::id::id_type)entity_id} };
-	return primal::animation_player::resolve_chain_index(c, name);
+	prism::animation_player::component c{ prism::animation_player::animation_player_component_id{(prism::id::id_type)entity_id} };
+	return prism::animation_player::resolve_chain_index(c, name);
 }
 
 EDITOR_INTERFACE std::uint64_t CreateRigProfileFromFile(const char* path,
@@ -413,15 +413,15 @@ EDITOR_INTERFACE std::uint64_t CreateRigProfileFromFile(const char* path,
 		std::fprintf(stderr, "[animation] rig profile empty: %s\n", path);
 		return 0;
 	}
-	const primal::animation::skeleton_data* skeleton{ primal::animation::get_skeleton((primal::id::id_type)skeleton_id) };
+	const prism::animation::skeleton_data* skeleton{ prism::animation::get_skeleton((prism::id::id_type)skeleton_id) };
 	if (!skeleton)
 	{
 		std::fprintf(stderr, "[animation] rig profile skeleton missing (id=%llu)\n",
 			(unsigned long long)skeleton_id);
 		return 0;
 	}
-	primal::animation::rig_parse_error err{};
-	const primal::id::id_type id{ primal::animation::register_rig_profile_resource(
+	prism::animation::rig_parse_error err{};
+	const prism::id::id_type id{ prism::animation::register_rig_profile_resource(
 		text.data(), (u64)read, *skeleton, err) };
 	if (id == 0 || err.code != 0)
 		std::fprintf(stderr, "[animation] rig profile parse failed: %s (code %u %s)\n",
@@ -432,15 +432,15 @@ EDITOR_INTERFACE std::uint64_t CreateRigProfileFromFile(const char* path,
 EDITOR_INTERFACE std::uint32_t GetEntityLastIkState(std::uint64_t entity_id,
 	std::uint32_t chain_index)
 {
-	primal::animation_player::component c{ primal::animation_player::animation_player_component_id{(primal::id::id_type)entity_id} };
-	return primal::animation_player::last_ik_state(c, chain_index);
+	prism::animation_player::component c{ prism::animation_player::animation_player_component_id{(prism::id::id_type)entity_id} };
+	return prism::animation_player::last_ik_state(c, chain_index);
 }
 
 EDITOR_INTERFACE std::uint32_t GetEntityJointLocalPose(std::uint64_t entity_id,
 	std::uint32_t joint_index, float* out_euler_deg, float* out_translation)
 {
-	primal::animation_player::component c{ primal::animation_player::animation_player_component_id{(primal::id::id_type)entity_id} };
-	return primal::animation_player::last_joint_local_pose(c, joint_index,
+	prism::animation_player::component c{ prism::animation_player::animation_player_component_id{(prism::id::id_type)entity_id} };
+	return prism::animation_player::last_joint_local_pose(c, joint_index,
 		out_euler_deg, out_translation) ? 1u : 0u;
 }
 
@@ -450,16 +450,16 @@ EDITOR_INTERFACE std::uint32_t EvaluateAnimationCrossfade(std::uint64_t skeleton
 	float alpha, float* out_matrices, std::uint32_t capacity_f32)
 {
 	if (!out_matrices) return 0;
-	const auto* skeleton = primal::animation::get_skeleton((primal::id::id_type)skeleton_id);
-	const auto* from_clip = primal::animation::get_clip((primal::id::id_type)from_clip_id, from_clip_index);
-	const auto* to_clip = primal::animation::get_clip((primal::id::id_type)to_clip_id, to_clip_index);
+	const auto* skeleton = prism::animation::get_skeleton((prism::id::id_type)skeleton_id);
+	const auto* from_clip = prism::animation::get_clip((prism::id::id_type)from_clip_id, from_clip_index);
+	const auto* to_clip = prism::animation::get_clip((prism::id::id_type)to_clip_id, to_clip_index);
 	if (!skeleton || !from_clip || !to_clip) return 0;
 	const std::uint32_t joints = (std::uint32_t)skeleton->joints.size();
 	if (joints == 0 || capacity_f32 < joints * 16u) return 0;
 	std::vector<float> locals(joints * 10u);
-	primal::animation::evaluate_crossfade_locals(*skeleton, *from_clip, from_time,
+	prism::animation::evaluate_crossfade_locals(*skeleton, *from_clip, from_time,
 		*to_clip, to_time, alpha, locals.data());
-	primal::animation::compute_skinning_from_locals(*skeleton, locals.data(), out_matrices);
+	prism::animation::compute_skinning_from_locals(*skeleton, locals.data(), out_matrices);
 	return joints;
 }
 
@@ -471,7 +471,7 @@ EDITOR_INTERFACE std::uint32_t AnimExportBakedGltfEx(const char* skeleton_path, 
 	std::uint32_t clip_index, const char* layers_path, const char* rig_path, float fps, const char* out_gltf_path,
 	char* report_json, std::uint32_t report_capacity)
 {
-	using namespace primal::animation;
+	using namespace prism::animation;
 	gltf_check_report report{};
 	if (!skeleton_path || !anims_path || !out_gltf_path)
 	{
@@ -538,7 +538,7 @@ EDITOR_INTERFACE std::uint32_t AnimValidateBakedKinematics(const char* skeleton_
 	float ground_y, float limit_tolerance_deg, float max_angular_speed_deg_s,
 	char* report_json, std::uint32_t report_capacity)
 {
-	using namespace primal::animation;
+	using namespace prism::animation;
 	kinematic_thresholds th{};
 	th.ground_y = ground_y;
 	th.limit_tolerance_deg = limit_tolerance_deg;
@@ -574,7 +574,7 @@ EDITOR_INTERFACE std::uint32_t AnimValidateBakedKinematics(const char* skeleton_
 EDITOR_INTERFACE std::uint32_t AnimReimportCheck(const char* skeleton_path, const char* layers_path,
 	const char* gltf_path, char* report_json, std::uint32_t report_capacity)
 {
-	using namespace primal::animation;
+	using namespace prism::animation;
 	gltf_check_report report{};
 	if (!skeleton_path || !gltf_path)
 	{
@@ -628,7 +628,7 @@ EDITOR_INTERFACE std::uint32_t AnimReimportCheck(const char* skeleton_path, cons
 EDITOR_INTERFACE std::uint32_t SetEntityAnimationEvents(std::uint64_t entity_id,
 	const float* times, const char* const* names, std::uint32_t count)
 {
-	using namespace primal;
+	using namespace prism;
 	animation_player::component c{ animation_player::animation_player_component_id{ static_cast<id::id_type>(entity_id) } };
 	std::vector<animation::anim_event> evs;
 	evs.reserve(count);
@@ -649,7 +649,7 @@ EDITOR_INTERFACE std::uint32_t SetEntityAnimationEvents(std::uint64_t entity_id,
 EDITOR_INTERFACE std::uint32_t ReadEntityAnimationTriggeredEvents(std::uint64_t entity_id,
 	float* out_times, std::uint32_t max_events, char* out_names_buf, std::uint32_t names_buf_cap)
 {
-	using namespace primal;
+	using namespace prism;
 	animation_player::component c{ animation_player::animation_player_component_id{ static_cast<id::id_type>(entity_id) } };
 	std::vector<animation::anim_event> evs(max_events > 0 ? max_events : 16);
 	const u32 total = animation_player::read_triggered_events(c, evs.data(), static_cast<u32>(evs.size()));
@@ -676,7 +676,7 @@ EDITOR_INTERFACE std::uint32_t ReadEntityAnimationTriggeredEvents(std::uint64_t 
 
 EDITOR_INTERFACE std::uint32_t SetRenderMeshAnimationSource(std::uint64_t mesh_entity, std::uint64_t source_entity)
 {
-	using namespace primal;
+	using namespace prism;
 	auto* mesh = graphics::RenderMesh::GetByEntityId(static_cast<id::id_type>(mesh_entity));
 	if (!mesh) return 0;
 	mesh->SetAnimationSource(static_cast<id::id_type>(source_entity));

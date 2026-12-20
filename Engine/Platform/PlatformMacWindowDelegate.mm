@@ -5,7 +5,7 @@
 // shim. The simplest path to detect "user clicked close button" is to install
 // a block-based observer on NSWindowWillCloseNotification via
 // NSNotificationCenter. This file does that, calling back into
-// primal::platform::notify_any_window_closed() (defined in PlatformMac.cpp)
+// prism::platform::notify_any_window_closed() (defined in PlatformMac.cpp)
 // which sets the global g_any_window_closed flag polled by window::is_closed().
 //
 // Install point: primal_install_window_close_observer() is called once on the
@@ -25,7 +25,7 @@ extern "C" void primal_install_window_close_observer()
                         object:nil
                          queue:nil
                     usingBlock:^(NSNotification* _note) {
-                        primal::platform::notify_any_window_closed();
+                        prism::platform::notify_any_window_closed();
                     }];
     });
 }

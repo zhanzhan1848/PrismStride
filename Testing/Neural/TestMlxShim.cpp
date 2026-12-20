@@ -9,7 +9,7 @@
 #include <TargetConditionals.h>
 #endif
 
-using namespace primal::graphics::neural;
+using namespace prism::graphics::neural;
 
 int main(int argc, char** argv) {
     if (argc != 2 && argc != 3) return 2;

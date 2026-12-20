@@ -1,7 +1,7 @@
 #include "Input.h"
 #include "InputMac.h"
 
-namespace primal::input
+namespace prism::input
 {
     namespace
     {

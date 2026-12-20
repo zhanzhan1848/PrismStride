@@ -7,12 +7,12 @@
 #include <atomic>
 #include <array>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
     class RHIDeviceBase;
     class RHICommandBuffer;
 }
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 class NaniteStreamingManager;
 class NaniteResourceManager;
@@ -141,7 +141,7 @@ public:
 
     // Debug methods
     void EnableDebugOutput(bool enable) { config_.enable_debug_output = enable; }
-    bool ReadDebugData(utl::vector<primal::graphics::nanite::CullingDebugData>& out_debug_data);
+    bool ReadDebugData(utl::vector<prism::graphics::nanite::CullingDebugData>& out_debug_data);
     
     bool IsInitialized() const { return initialized_; }
 
@@ -367,4 +367,4 @@ private:
     void UpdateResults();
 };
 
-} // namespace primal::graphics::nanite
+} // namespace prism::graphics::nanite

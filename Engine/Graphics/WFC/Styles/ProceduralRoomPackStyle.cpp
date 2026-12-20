@@ -5,7 +5,7 @@
 #include "../WFCTypes.h"
 #include "../../../Utilities/MathTypes.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 u32 ProceduralRoomPackStyle::AppendTiles(
     WFCTileRegistry& registry,
@@ -44,4 +44,4 @@ u32 ProceduralRoomPackStyle::AppendTiles(
     return added;
 }
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

@@ -1,6 +1,6 @@
 // Included after the scene decoder and component assembly routines. World packages
 // use exactly the same scene data and tick path as the original single-scene host.
-namespace world = primal::player::world;
+namespace world = prism::player::world;
 
 class WorldPlayback {
 public:

@@ -30,8 +30,8 @@
 #include "Engine/Graphics/WFC/WFCOutput.h"
 #include "Engine/Graphics/PCG/PCGTypes.h"
 
-using namespace primal::graphics::wfc;
-using namespace primal::graphics::pcg;
+using namespace prism::graphics::wfc;
+using namespace prism::graphics::pcg;
 using namespace Engine::Test;
 
 TestResult TestWFC3DParametric_Full_Pipeline_4x4x4() {

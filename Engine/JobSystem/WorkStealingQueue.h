@@ -6,7 +6,7 @@
 #include <mutex>
 #include <deque>
 
-namespace primal::jobsystem {
+namespace prism::jobsystem {
 
 template<typename T>
 class WorkStealingQueue
@@ -36,4 +36,4 @@ private:
 // Jobs are managed externally (e.g., in a job pool)
 using JobQueue = WorkStealingQueue<Job*>;
 
-} // namespace primal::jobsystem
+} // namespace prism::jobsystem

@@ -1,7 +1,7 @@
 #pragma once
 #include "CommonHeaders.h"
 
-namespace primal::utl 
+namespace prism::utl
 {
 	// NOTE: (IMPORTANT) This utility class is intended for local use only (i.e. within one function).
 	// Do not keep instances around as member variables.

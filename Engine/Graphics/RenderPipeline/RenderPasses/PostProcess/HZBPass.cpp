@@ -11,7 +11,7 @@
 #include <iostream>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::PostProcess {
+namespace prism::graphics::PostProcess {
 
 using namespace rhi;
 
@@ -324,4 +324,4 @@ const HZBPassData& AddHZBPass(RenderGraph& graph, RGResourceHandle depthTexture,
     );
 }
 
-} // namespace primal::graphics::PostProcess
+} // namespace prism::graphics::PostProcess

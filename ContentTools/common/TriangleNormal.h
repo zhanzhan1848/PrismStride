@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <cstring>
 
-namespace primal::tools::geometry_detail {
+namespace prism::tools::geometry_detail {
 struct TriangleNormal { float x=0.f, y=0.f, z=0.f; };
 
 inline bool FinitePosition(float value) {

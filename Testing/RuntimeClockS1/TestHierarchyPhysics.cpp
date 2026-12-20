@@ -6,8 +6,8 @@
 #include <cmath>
 #include <cstdio>
 
-using namespace primal;
-namespace sim = primal::simulation;
+using namespace prism;
+namespace sim = prism::simulation;
 
 namespace {
 game_entity::entity make_entity(math::v3 p)

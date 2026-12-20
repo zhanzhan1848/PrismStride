@@ -16,7 +16,7 @@
 #include "Graphics/RenderGraph/RenderGraph.h"
 #include "Graphics/RenderGraph/RenderGraphBuilder.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 using namespace rhi;
 using namespace rendergraph;
@@ -528,4 +528,4 @@ bool NeuralNRModule::WriteDumpFile() {
     return false;
 }
 
-}  // namespace primal::graphics
+}  // namespace prism::graphics

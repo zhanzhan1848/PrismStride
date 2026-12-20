@@ -16,8 +16,8 @@
 #include <vector>
 
 namespace {
-using namespace primal::fluid;
-using Device = primal::graphics::rhi::RHIDeviceBase;
+using namespace prism::fluid;
+using Device = prism::graphics::rhi::RHIDeviceBase;
 using Clock = std::chrono::steady_clock;
 
 struct Metrics {
@@ -124,12 +124,12 @@ bool compareCouplingOnly(Device& device, std::string& error) {
         {(body.sphereVelocityMetersPerSecond[0]+predictedVelocity[0])*0.5f,
          (body.sphereVelocityMetersPerSecond[1]+predictedVelocity[1])*0.5f,
          (body.sphereVelocityMetersPerSecond[2]+predictedVelocity[2])*0.5f}, true};
-    primal::graphics::fluid::FluidComputeSession liquidGpu;
+    prism::graphics::fluid::FluidComputeSession liquidGpu;
     std::vector<Particle> solvedWater;
     std::vector<Vec3> contactImpulses;
     auto pbf = liquidGpu.DispatchLiquidStep(device, liquidConfig, {obstacle}, seed.waterParticles(),
                                              solvedWater, &contactImpulses);
-    if (pbf.status != primal::graphics::fluid::FluidComputeStatus::success ||
+    if (pbf.status != prism::graphics::fluid::FluidComputeStatus::success ||
         solvedWater.size() != seed.waterParticles().size() || contactImpulses.size() != 1) {
         error = "Coupling-only PBF setup failed: " + pbf.detail;
         return false;
@@ -206,7 +206,7 @@ bool compareCouplingOnly(Device& device, std::string& error) {
             cpuWater[i].velocity[axis]+=deltaVelocity;
             waterImpulse[axis]+=deltaVelocity*cpuWater[i].massKg;}}
 
-    primal::graphics::fluid::FluidExtrasComputeSession couplingGpu;
+    prism::graphics::fluid::FluidExtrasComputeSession couplingGpu;
     std::vector<Particle> gpuWater;
     CoupledWaterSphereState gpuBody;
     auto gpu=couplingGpu.DispatchCoupledSphereStep(device,config,body,
@@ -381,7 +381,7 @@ bool runCase(Device& device, const std::string& name, int frames) {
 }
 
 bool run(Device& device) {
-    using primal::graphics::rhi::AdapterKind;
+    using prism::graphics::rhi::AdapterKind;
     const char* adapter = "unknown";
     switch (device.GetDeviceInfo().adapterKind) {
     case AdapterKind::Hardware: adapter = "hardware"; break;
@@ -409,10 +409,10 @@ bool run(Device& device) {
 }
 int main() {
     // Use the engine scheduler for both sessions, just as the desktop Player does.
-    if (!primal::jobsystem::JobSystem::Initialize()) return 1;
-    std::printf("[FluidEffects] CPU workers=%u\n",primal::jobsystem::JobSystem::GetWorkerCount());
+    if (!prism::jobsystem::JobSystem::Initialize()) return 1;
+    std::printf("[FluidEffects] CPU workers=%u\n",prism::jobsystem::JobSystem::GetWorkerCount());
     const char* backend = std::getenv("PRIMAL_FLUID_TEST_RHI");
     const int result = RunFluidDevices(run, backend ? backend : "");
-    primal::jobsystem::JobSystem::Shutdown();
+    prism::jobsystem::JobSystem::Shutdown();
     return result;
 }

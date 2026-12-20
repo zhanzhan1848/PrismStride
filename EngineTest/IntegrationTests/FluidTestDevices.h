@@ -10,7 +10,7 @@
 // Each compiled backend must actually create a device and execute the fixture.
 template<class Fixture>
 int RunFluidDevices(Fixture fixture, std::string_view requestedBackend = {}) {
-    using namespace primal::graphics::rhi;
+    using namespace prism::graphics::rhi;
     bool ran = false, passed = true;
     auto run = [&](RHIPlatform platform, const char* name) {
         if (!requestedBackend.empty() && requestedBackend != name) return;

@@ -19,9 +19,9 @@
 #include <cmath>
 #include <iostream>
 
-using namespace primal;
-namespace simulation = primal::simulation;
-namespace math = primal::math;
+using namespace prism;
+namespace simulation = prism::simulation;
+namespace math = prism::math;
 
 namespace {
 

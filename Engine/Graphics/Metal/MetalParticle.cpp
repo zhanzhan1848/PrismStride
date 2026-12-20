@@ -6,7 +6,7 @@
 #include "MetalResource.h"
 #include "Particles/ParticleSystem.h"
 
-namespace primal::graphics::metal::particle {
+namespace prism::graphics::metal::particle {
 
 namespace {
 

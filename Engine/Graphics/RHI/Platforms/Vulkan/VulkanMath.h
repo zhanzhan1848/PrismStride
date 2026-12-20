@@ -20,7 +20,7 @@
 #include "../../Core/RHITypes.h"
 #include "../../Core/RHICommand.h"
 
-namespace primal::graphics::rhi::vulkan {
+namespace prism::graphics::rhi::vulkan {
 
 // ============================================================================
 // DataFormat → VkFormat
@@ -439,6 +439,6 @@ inline CommandQueueType FromVkQueueFamily(u32 /*familyIndex*/) {
     return CommandQueueType::Graphics;  // Phase 1-3 全 graphics queue
 }
 
-} // namespace primal::graphics::rhi::vulkan
+} // namespace prism::graphics::rhi::vulkan
 
 #endif // ENABLE_VULKAN

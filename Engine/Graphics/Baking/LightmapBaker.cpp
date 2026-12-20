@@ -35,7 +35,7 @@
 #include <cstdio>
 #include <mutex>
 
-namespace primal::graphics::baking {
+namespace prism::graphics::baking {
 
 LightmapBakeSettings DefaultLightmapBakeSettings() {
     LightmapBakeSettings s{};
@@ -1141,4 +1141,4 @@ LightmapBakeResult BakeLightmaps(const BakeScene& scene,
     return result;
 }
 
-} // namespace primal::graphics::baking
+} // namespace prism::graphics::baking

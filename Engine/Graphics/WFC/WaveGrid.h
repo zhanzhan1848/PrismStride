@@ -5,7 +5,7 @@
 #include "../../Utilities/Vector.h"
 #include "WFCTypes.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 class WaveGrid {
 public:
@@ -48,4 +48,4 @@ private:
     }
 };
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

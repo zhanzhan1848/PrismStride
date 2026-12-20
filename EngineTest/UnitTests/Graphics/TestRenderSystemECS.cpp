@@ -14,8 +14,8 @@
 #include <unordered_map>
 #include <cstring>
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
 
 // Mock CommandBuffer
 class MockCommandBufferECS : public RHICommandBuffer {

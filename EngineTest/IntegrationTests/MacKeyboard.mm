@@ -41,7 +41,7 @@
          handler:^NSEvent *(NSEvent *event) {
             @autoreleasepool {
                 // std::cout << "Key pressed: " << [[event characters] UTF8String] << std::endl;
-                primal::input::process_input_message(event);
+                prism::input::process_input_message(event);
                 return event;
             }
         }];

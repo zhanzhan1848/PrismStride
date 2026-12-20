@@ -14,7 +14,7 @@
 #include <string>
 #include <vector>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 /**
  * @brief IBL 预计算工具类
@@ -115,4 +115,4 @@ private:
     std::string LoadShaderSource(const std::string& filename);
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

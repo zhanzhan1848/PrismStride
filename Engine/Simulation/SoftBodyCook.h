@@ -7,7 +7,7 @@
 
 #include <vector>
 
-namespace primal::simulation {
+namespace prism::simulation {
 
 enum class soft_cook_error : u32 {
     ok = 0,
@@ -75,4 +75,4 @@ soft_cook_error soft_validate_closed_shell(
     f32* out_signed_volume_m3,
     soft_cook_issue* issue = nullptr);
 
-} // namespace primal::simulation
+} // namespace prism::simulation

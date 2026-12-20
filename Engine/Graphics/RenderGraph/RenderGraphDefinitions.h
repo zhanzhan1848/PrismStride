@@ -7,9 +7,9 @@
 #include "Graphics/RHI/Core/RHITypes.h"
 #include "Graphics/RHI/Core/RHIResource.h"
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
 
 // 资源句柄
 struct RGResourceHandle {
@@ -99,16 +99,16 @@ struct RGRenderPassDesc {
     u32 renderTargetArrayLength = 0; // Default to 0 (No Layered Rendering)
 };
 
-} // namespace primal::graphics::rendergraph
+} // namespace prism::graphics::rendergraph
 
 namespace std {
     template<>
     // 已在 namespace std 内，gcc 拒绝 struct ::std::hash 全局限定写法
-    struct hash<primal::graphics::rendergraph::RGResourceHandle> {
-        size_t operator()(const primal::graphics::rendergraph::RGResourceHandle& handle) const {
+    struct hash<prism::graphics::rendergraph::RGResourceHandle> {
+        size_t operator()(const prism::graphics::rendergraph::RGResourceHandle& handle) const {
             // Use MurmurHash3 from Engine/Utilities/Hash.h
             u32 hashOut;
-            primal::utl::MurmurHash3_x86_32(&handle, sizeof(handle), 0x9e3779b9, &hashOut);
+            prism::utl::MurmurHash3_x86_32(&handle, sizeof(handle), 0x9e3779b9, &hashOut);
             return hashOut;
         }
     };

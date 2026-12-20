@@ -5,7 +5,7 @@
 #include <memory>
 #include <string>
 
-namespace primal::graphics::material_graph {
+namespace prism::graphics::material_graph {
 
 struct MaterialExecError {
     std::string message;
@@ -43,4 +43,4 @@ private:
     std::vector<u32> TopologicalSort() const;
 };
 
-} // namespace primal::graphics::material_graph
+} // namespace prism::graphics::material_graph

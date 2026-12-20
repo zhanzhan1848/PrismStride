@@ -1,12 +1,12 @@
 #pragma once
 #include "D3D12CommonHeaders.h"
 
-namespace primal::graphics::d3d12
+namespace prism::graphics::d3d12
 {
 	struct d3d12_frame_info;
 }
 
-namespace primal::graphics::d3d12::gpass
+namespace prism::graphics::d3d12::gpass
 {
 	constexpr DXGI_FORMAT				main_buffer_format{ DXGI_FORMAT_R16G16B16A16_FLOAT };
 	constexpr DXGI_FORMAT				depth_buffer_format{ DXGI_FORMAT_D32_FLOAT };

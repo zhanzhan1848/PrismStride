@@ -42,16 +42,16 @@
 #include <cmath>
 #include <cassert>
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-using namespace primal::math;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+using namespace prism::math;
 
 // ============================================================================
 // Engine_Test
 // ============================================================================
 
 Engine_Test::Engine_Test()
-    : primal::test::RenderTestRunner(std::make_unique<WFCRuinsRenderingTestCase>())
+    : prism::test::RenderTestRunner(std::make_unique<WFCRuinsRenderingTestCase>())
 {}
 
 // ============================================================================
@@ -69,11 +69,11 @@ bool WFCRuinsRenderingTestCase::Initialize() {
     std::cout << "[TestWFCRuinsRendering] Initializing..." << std::endl;
 
     // 1. Window
-    primal::platform::window_init_info winInfo{};
+    prism::platform::window_init_info winInfo{};
     winInfo.caption = "TestWFCRuinsRendering - WFC Phase C.1";
     winInfo.width = window_width_;
     winInfo.height = window_height_;
-    window = primal::platform::create_window(&winInfo);
+    window = prism::platform::create_window(&winInfo);
     if (!window.is_valid()) return false;
 
     // 2. Metal device + register with global device manager.
@@ -145,16 +145,16 @@ bool WFCRuinsRenderingTestCase::Initialize() {
 // and can be improved later by swapping these for dedicated factories.
 
 void WFCRuinsRenderingTestCase::RegisterWFCCatalogMeshes() {
-    using namespace primal::content;
-    // NOTE: do NOT add `using namespace primal;` here — global 'id' from
-    // objc/runtime.h collides with primal::id and creates ambiguity. Use
-    // explicit primal::graphics:: / primal::id:: qualifications below.
+    using namespace prism::content;
+    // NOTE: do NOT add `using namespace prism;` here — global 'id' from
+    // objc/runtime.h collides with prism::id and creates ambiguity. Use
+    // explicit prism::graphics:: / prism::id:: qualifications below.
 
     auto* fwd = pipeline ? pipeline->GetForwardRenderer() : nullptr;
     const u32 slot_base = fwd ? fwd->GetMeshInfoCount() : 0;
 
-    primal::id::id_type noTex[3] = {
-        primal::id::invalid_id, primal::id::invalid_id, primal::id::invalid_id
+    prism::id::id_type noTex[3] = {
+        prism::id::invalid_id, prism::id::invalid_id, prism::id::invalid_id
     };
 
     // Tile id 0..4 = primitive (cube/ramp/corner_in/corner_out/pillar).
@@ -185,39 +185,39 @@ void WFCRuinsRenderingTestCase::RegisterWFCCatalogMeshes() {
     //  12: broken_corner_in   — broken cube (corner_in L-shape substituted by cube)
     //  13: broken_corner_out  — broken cube (corner_out octant substituted by cube)
     //  14: debris_small       — 2-3 tiny boxes scattered near floor
-    auto register_ruins = [&](primal::graphics::rhi::RHIMeshAsset& asset) -> primal::id::id_type {
+    auto register_ruins = [&](prism::graphics::rhi::RHIMeshAsset& asset) -> prism::id::id_type {
         return RegisterProceduralMesh(asset);
     };
 
-    primal::graphics::rhi::RHIMeshAsset a_broken_cube;
+    prism::graphics::rhi::RHIMeshAsset a_broken_cube;
     create_broken_cube_mesh(a_broken_cube, 1.0f, 1.0f, 1.0f, BrokenCorner::PosXYZ);
 
-    primal::graphics::rhi::RHIMeshAsset a_mossy_cube;
+    prism::graphics::rhi::RHIMeshAsset a_mossy_cube;
     create_weathered_cube_mesh(a_mossy_cube, 1.0f, 1.0f, 1.0f, /*seed=*/11u, /*amp=*/0.03f);
 
-    primal::graphics::rhi::RHIMeshAsset a_collapsed_pillar;
+    prism::graphics::rhi::RHIMeshAsset a_collapsed_pillar;
     create_collapsed_pillar_mesh(a_collapsed_pillar, /*radius=*/0.5f, /*height=*/2.0f,
                                  TiltAxis::PlusX, /*angle_rad=*/0.52f);  // ~30°
 
-    primal::graphics::rhi::RHIMeshAsset a_rubble_pile;
+    prism::graphics::rhi::RHIMeshAsset a_rubble_pile;
     create_rubble_pile_mesh(a_rubble_pile, /*seed=*/7u, /*radius=*/0.9f);
 
-    primal::graphics::rhi::RHIMeshAsset a_cracked_wall;
+    prism::graphics::rhi::RHIMeshAsset a_cracked_wall;
     create_cracked_wall_mesh(a_cracked_wall, 1.0f, 1.0f, 1.0f, /*seed=*/3u);
 
-    primal::graphics::rhi::RHIMeshAsset a_vine_cube;
+    prism::graphics::rhi::RHIMeshAsset a_vine_cube;
     create_weathered_cube_mesh(a_vine_cube, 1.0f, 1.0f, 1.0f, /*seed=*/23u, /*amp=*/0.08f);
 
-    primal::graphics::rhi::RHIMeshAsset a_weathered_stone;
+    prism::graphics::rhi::RHIMeshAsset a_weathered_stone;
     create_weathered_cube_mesh(a_weathered_stone, 0.92f, 0.92f, 0.92f, /*seed=*/41u, /*amp=*/0.15f);
 
-    primal::graphics::rhi::RHIMeshAsset a_broken_corner_in;
+    prism::graphics::rhi::RHIMeshAsset a_broken_corner_in;
     create_broken_corner_in_mesh(a_broken_corner_in, 1.0f, 1.0f, 1.0f, BrokenCorner::PosXYZ);
 
-    primal::graphics::rhi::RHIMeshAsset a_broken_corner_out;
+    prism::graphics::rhi::RHIMeshAsset a_broken_corner_out;
     create_broken_corner_out_mesh(a_broken_corner_out, 1.0f, 1.0f, 1.0f, BrokenCorner::NegXPosZ);
 
-    primal::graphics::rhi::RHIMeshAsset a_debris_small;
+    prism::graphics::rhi::RHIMeshAsset a_debris_small;
     create_debris_small_mesh(a_debris_small, /*seed=*/5u, /*radius=*/0.4f);
 
     pipeline->RegisterMeshEntity(register_ruins(a_broken_cube),        noTex, 3);
@@ -254,7 +254,7 @@ void WFCRuinsRenderingTestCase::RegisterWFCCatalogMeshes() {
 // socket signature for adjacency purposes, but the rendered geometry is shared.
 
 void WFCRuinsRenderingTestCase::SetupWFCCatalog() {
-    using namespace primal::graphics::wfc;
+    using namespace prism::graphics::wfc;
     registry_ = std::make_unique<WFCTileRegistry>();
     adjacency_ = std::make_unique<TileAdjacencyTable>();
     WFCTileCatalog::Populate(*registry_, *adjacency_);
@@ -268,11 +268,11 @@ void WFCRuinsRenderingTestCase::SetupWFCCatalog() {
         WFCTile& t = registry_->GetMutable(wfc_tile_id{tid});
         const u32 vc = t.variant_count;
         for (u32 v = 0; v < vc; ++v) {
-            t.mesh_handles[v] = primal::geometry::geometry_id{slot_tiles[tid]};
+            t.mesh_handles[v] = prism::geometry::geometry_id{slot_tiles[tid]};
         }
         // MaxVariants may exceed variant_count; clear unused slots to be safe.
         for (u32 v = vc; v < WFCTile::MaxVariants; ++v) {
-            t.mesh_handles[v] = primal::geometry::geometry_id{slot_tiles[tid]};
+            t.mesh_handles[v] = prism::geometry::geometry_id{slot_tiles[tid]};
         }
     }
 
@@ -290,7 +290,7 @@ void WFCRuinsRenderingTestCase::SetupWFCCatalog() {
 // overrides are stable across reseeds.
 
 void WFCRuinsRenderingTestCase::ReseedSolver() {
-    using namespace primal::graphics::wfc;
+    using namespace prism::graphics::wfc;
 
     DestroyAllSpawnedEntities();
 
@@ -320,7 +320,7 @@ void WFCRuinsRenderingTestCase::ReseedSolver() {
 // ============================================================================
 
 void WFCRuinsRenderingTestCase::DestroyAllSpawnedEntities() {
-    using namespace primal::graphics::pcg;
+    using namespace prism::graphics::pcg;
     // Drain RenderScene proxies BEFORE clearing the list — same rationale as
     // TestKenneyTilePreview: SyncEntitiesToRenderScene only RemoveProxy's for
     // entities still in pcg_entity_ids_, so ClearPCGEntities first would
@@ -350,8 +350,8 @@ void WFCRuinsRenderingTestCase::DestroyAllSpawnedEntities() {
 //   5. Detect completion (Done / GivenUp) + assert smoke criterion.
 
 void WFCRuinsRenderingTestCase::PumpSolverFrame() {
-    using namespace primal::graphics::wfc;
-    using namespace primal::graphics::pcg;
+    using namespace prism::graphics::wfc;
+    using namespace prism::graphics::pcg;
 
     if (solver_done_ || !solver_) return;
 
@@ -505,7 +505,7 @@ void WFCRuinsRenderingTestCase::Shutdown() {
     std::cout << "[TestWFCRuinsRendering] Shutting down..." << std::endl;
 
     if (!wfc_entity_ids.empty()) {
-        primal::graphics::pcg::PCGEntityFactory::DestroyEntities(wfc_entity_ids);
+        prism::graphics::pcg::PCGEntityFactory::DestroyEntities(wfc_entity_ids);
     }
     wfc_entity_ids.clear();
     wfc_mesh_slots.clear();
@@ -529,8 +529,8 @@ void WFCRuinsRenderingTestCase::Shutdown() {
     if (scene) { delete scene; scene = nullptr; }
     if (view)  { delete view;  view = nullptr; }
     if (window.is_valid()) {
-        primal::platform::remove_window(window.get_id());
+        prism::platform::remove_window(window.get_id());
     }
     device.reset();
-    primal::content::shutdown();
+    prism::content::shutdown();
 }

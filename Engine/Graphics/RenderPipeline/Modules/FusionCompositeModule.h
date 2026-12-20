@@ -4,7 +4,7 @@
 #include "Graphics/Lumen/DDGISlotMap.h"
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 namespace rendergraph { class RenderGraph; }
 namespace lumen { class ScreenProbeGIPass; }
 
@@ -244,4 +244,4 @@ private:
     };
 };
 
-} // namespace primal::graphics
+} // namespace prism::graphics

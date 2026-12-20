@@ -35,20 +35,20 @@
 #include <string>
 #include <vector>
 
-namespace primal::graphics { class StandardRenderPipeline; }
-namespace primal::graphics::wfc {
+namespace prism::graphics { class StandardRenderPipeline; }
+namespace prism::graphics::wfc {
     class WFCTileRegistry;
     class TileAdjacencyTable;
 }
 
-namespace primal::test::kenney {
+namespace prism::test::kenney {
 
 struct KenneyTileSlot {
     std::string      name;           // file stem, e.g. "template-floor"
     std::string      file_path;      // full path to .engine_mesh
-    primal::id::id_type geometry_content_id{primal::id::invalid_id};  // from ImportResources
-    primal::id::id_type texture_content_id{primal::id::invalid_id};  // colormap atlas (shared)
-    primal::id::id_type entity_id{primal::id::invalid_id};            // from RegisterMeshEntity
+    prism::id::id_type geometry_content_id{prism::id::invalid_id};  // from ImportResources
+    prism::id::id_type texture_content_id{prism::id::invalid_id};  // colormap atlas (shared)
+    prism::id::id_type entity_id{prism::id::invalid_id};            // from RegisterMeshEntity
     u32              render_slot{0}; // index in ForwardSceneRenderer::mesh_infos_
 };
 
@@ -75,7 +75,7 @@ public:
     // Returns the number of tiles successfully loaded. Files that fail to
     // read / parse / register are skipped with a stderr warning; the rest
     // still load.
-    u32 LoadFromDirectory(primal::graphics::StandardRenderPipeline* pipeline,
+    u32 LoadFromDirectory(prism::graphics::StandardRenderPipeline* pipeline,
                           const std::string& dir_path,
                           const std::string& colormap_path = {});
 
@@ -105,11 +105,11 @@ public:
     //
     // Returns the number of tiles registered (8 on success). 0 on failure
     // (any of the 8 required Kenney tile files missing from the catalog).
-    u32 BuildWFCRegistry(primal::graphics::wfc::WFCTileRegistry& registry,
-                         primal::graphics::wfc::TileAdjacencyTable& adjacency) const;
+    u32 BuildWFCRegistry(prism::graphics::wfc::WFCTileRegistry& registry,
+                         prism::graphics::wfc::TileAdjacencyTable& adjacency) const;
 
 private:
     std::vector<KenneyTileSlot> slots_;
 };
 
-} // namespace primal::test::kenney
+} // namespace prism::test::kenney

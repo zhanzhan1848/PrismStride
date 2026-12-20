@@ -4,7 +4,7 @@
 #include "EngineAPI/PipelineComponent.h"
 #include "Engine/Graphics/RHI/Core/RHITypes.h"
 
-namespace primal::pipeline {
+namespace prism::pipeline {
 
     struct info {
         graphics::rhi::PipelineHandle handle{ graphics::rhi::handles::INVALID_PIPELINE };

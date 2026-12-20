@@ -2,7 +2,7 @@
 #include <cstdlib>
 #include <cstring>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 // Exact opt-in for saved native candidate evidence only. No rendering writes.
 inline const char* ddgiRecordedComputeAuditPrefix() {
     const char* dump = std::getenv("DDGI_DUMP");

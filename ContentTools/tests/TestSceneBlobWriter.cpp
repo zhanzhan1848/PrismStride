@@ -22,10 +22,10 @@
 #include <iostream>
 #include <string>
 
-using namespace primal;
-using namespace primal::tools;
-using namespace primal::math;
-using namespace primal::tools::pipeline;
+using namespace prism;
+using namespace prism::tools;
+using namespace prism::math;
+using namespace prism::tools::pipeline;
 
 namespace {
 
@@ -120,14 +120,14 @@ bool test_elements_type_bare_is_position_only() {
 
 bool test_packed_position_buffer_is_12_per_vert() {
     ProcessableMesh m = make_textured_cube();
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     PackedMesh pm = BuildPackedMesh(m, {}, u32_invalid_id, -1.f, errs);
     return pm.position_buffer.size() == 12 * m.positions.size();
 }
 
 bool test_packed_element_buffer_static_normal_texture_20_per_vert() {
     ProcessableMesh m = make_textured_cube();
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     PackedMesh pm = BuildPackedMesh(m, {}, u32_invalid_id, -1.f, errs);
     // size = sizeof(static_normal_texture). math::v2 (simd::float2) has
     // 8-byte alignment → struct is padded to 24 B, not 20 (matches
@@ -140,7 +140,7 @@ bool test_packed_element_buffer_static_normal_texture_20_per_vert() {
 
 bool test_serialize_header_round_trip() {
     ProcessableMesh m = make_textured_cube();
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     PackedMesh pm = BuildPackedMesh(m, {}, 3, 0.5f, errs);
 
     const size_t sz = GetPackedMeshSize(pm);
@@ -174,7 +174,7 @@ bool test_serialize_header_round_trip() {
 
 bool test_serialize_size_matches_get_packed_mesh_size() {
     ProcessableMesh m = make_textured_cube();
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     PackedMesh pm = BuildPackedMesh(m, {}, u32_invalid_id, -1.f, errs);
 
     const size_t expected = GetPackedMeshSize(pm);
@@ -186,7 +186,7 @@ bool test_serialize_size_matches_get_packed_mesh_size() {
 
 bool test_serialize_magics_present() {
     ProcessableMesh m = make_textured_cube();
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     PackedMesh pm = BuildPackedMesh(m, {}, u32_invalid_id, -1.f, errs);
 
     const size_t sz = GetPackedMeshSize(pm);
@@ -212,7 +212,7 @@ bool test_t_sign_static_normal_keeps_normal_z_bit() {
     // Force static_normal: clear tangents + UVs
     m.tangents.clear();
     m.uv_sets.clear();
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     PackedMesh pm = BuildPackedMesh(m, {}, u32_invalid_id, -1.f, errs);
 
     // static_normal layout: u8[3] color + u8 t_sign + u16[2] normal
@@ -236,7 +236,7 @@ bool test_t_sign_static_normal_texture_keeps_normal_z_bit() {
         m.tangents[i] = (i % 2 == 0) ? v4{1.f, 0.f, 1.f, 1.f}
                                      : v4{1.f, 0.f, -1.f, 1.f};
     }
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     PackedMesh pm = BuildPackedMesh(m, {}, u32_invalid_id, -1.f, errs);
 
     // static_normal_texture layout (sizeof == 24 due to math::v2 alignment).
@@ -272,7 +272,7 @@ bool test_index_size_u32_above_65536_verts() {
     m.indices.clear();
     for (u32 i = 0; i < 12; ++i) m.indices.push_back(i % target);
 
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     PackedMesh pm = BuildPackedMesh(m, {}, u32_invalid_id, -1.f, errs);
 
     const size_t sz = GetPackedMeshSize(pm);
@@ -301,7 +301,7 @@ bool test_meshlet_section_round_trip() {
     for (u32 v : {0u, 1u, 2u, 3u}) md.meshlet_vertices.emplace_back(v);
     for (u32 t : {0u, 1u, 2u, 0u, 2u, 3u}) md.meshlet_triangles.emplace_back((u8)t);
 
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     PackedMesh pm = BuildPackedMesh(m, md, u32_invalid_id, -1.f, errs);
 
     const size_t sz = GetPackedMeshSize(pm);
@@ -328,7 +328,7 @@ bool test_meshlet_section_round_trip() {
 
 bool test_lightmap_uv_absent_by_default() {
     ProcessableMesh m = make_textured_cube();
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     PackedMesh pm = BuildPackedMesh(m, {}, u32_invalid_id, -1.f, errs);
     if (!pm.lightmap_uvs.empty()) return false;
 
@@ -358,7 +358,7 @@ bool test_lightmap_uv_sidecar_round_trip() {
     }
     m.uv_sets.emplace_back(std::move(lm));
 
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     PackedMesh pm = BuildPackedMesh(m, {}, u32_invalid_id, -1.f, errs);
     if (pm.lightmap_uvs.size() != 8 * 2) return false;
 
@@ -398,7 +398,7 @@ bool test_lightmap_uv_partial_coverage_dropped() {
     for (u32 i = 0; i < 5; ++i) lm.coords.emplace_back(v2{0.f, 0.f});  // 5 of 8
     m.uv_sets.emplace_back(std::move(lm));
 
-    primal::utl::vector<ErrorReport> errs;
+    prism::utl::vector<ErrorReport> errs;
     PackedMesh pm = BuildPackedMesh(m, {}, u32_invalid_id, -1.f, errs);
 
     if (!pm.lightmap_uvs.empty()) return false;

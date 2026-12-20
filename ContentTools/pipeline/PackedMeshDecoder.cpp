@@ -3,7 +3,7 @@
 #include <cmath>
 #include <cstring>
 
-namespace primal::tools::pipeline {
+namespace prism::tools::pipeline {
 namespace {
 
 using elements::elements_type;
@@ -387,4 +387,4 @@ bool DecodeScene(const scene_data& src, ProcessableScene& dst,
     return true;
 }
 
-}  // namespace primal::tools::pipeline
+}  // namespace prism::tools::pipeline

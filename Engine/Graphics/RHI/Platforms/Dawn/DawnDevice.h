@@ -21,7 +21,7 @@
 #include <atomic>
 #include <mutex>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class DawnDevice : public RHIDevice<DawnDevice> {
     friend class RHIDevice<DawnDevice>;
@@ -186,6 +186,6 @@ private:
     void DestroyBlitPipeline();
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_WEBGPU

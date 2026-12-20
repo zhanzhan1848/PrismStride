@@ -4,7 +4,7 @@
 #include "Engine/Graphics/RHI/Core/RHIDevice.h"
 #include <string>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 /**
  * @brief 纹理组件
@@ -65,4 +65,4 @@ struct TextureComponent {
     DataFormat GetFormat() const { return desc.format; }
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

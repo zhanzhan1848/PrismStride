@@ -12,7 +12,7 @@
 #include "Geometry.h"  // mesh::meshlet
 #include "common/ErrorReport.h"
 
-namespace primal::tools::pipeline {
+namespace prism::tools::pipeline {
 
 // Runtime meshlet cap (Engine/Graphics/Nanite/MeshletSynthesis.h:15-16).
 constexpr u32 kRuntimeMaxMeshletVertices  = 256;
@@ -41,4 +41,4 @@ bool ValidateSceneBlob(const scene_data& data,
                        ValidationReport& report,
                        utl::vector<ErrorReport>& errors);
 
-}  // namespace primal::tools::pipeline
+}  // namespace prism::tools::pipeline

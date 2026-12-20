@@ -8,10 +8,10 @@
 #include <memory>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
-using namespace primal::math;
-using namespace primal::math::sh;
+using namespace prism::math;
+using namespace prism::math::sh;
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -529,9 +529,9 @@ static inline float Dot3(v3 a, v3 b)
     }
 
     // --- Build BVH from scene geometry ---
-    // BVH::Build takes primal::utl::vector, but scene has raw pointers. Convert.
-    primal::utl::vector<math::v3> verts(scene.vertices, scene.vertices + scene.vertex_count);
-    primal::utl::vector<u32> idx(scene.indices, scene.indices + scene.index_count);
+    // BVH::Build takes prism::utl::vector, but scene has raw pointers. Convert.
+    prism::utl::vector<math::v3> verts(scene.vertices, scene.vertices + scene.vertex_count);
+    prism::utl::vector<u32> idx(scene.indices, scene.indices + scene.index_count);
 
     auto t_bvh_start = std::chrono::steady_clock::now();
     auto bvh = std::make_shared<utl::BVH>();
@@ -612,4 +612,4 @@ static inline float Dot3(v3 a, v3 b)
     return true;
 }
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

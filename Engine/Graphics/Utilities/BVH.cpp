@@ -2,9 +2,9 @@
 #include <algorithm>
 #include <cmath>
 
-namespace primal::graphics::utl
+namespace prism::graphics::utl
 {
-    void BVH::Build(const primal::utl::vector<math::v3>& vertices, const primal::utl::vector<u32>& indices)
+    void BVH::Build(const prism::utl::vector<math::v3>& vertices, const prism::utl::vector<u32>& indices)
     {
         m_nodes.clear();
         m_triangles.clear();
@@ -42,8 +42,8 @@ namespace primal::graphics::utl
         Subdivide(0);
     }
 
-    void BVH::Export(primal::utl::vector<PackedNode>& nodes,
-                     primal::utl::vector<PackedTriangle>& triangles) const
+    void BVH::Export(prism::utl::vector<PackedNode>& nodes,
+                     prism::utl::vector<PackedTriangle>& triangles) const
     {
         nodes.resize(m_nodes.size()); triangles.resize(m_primitive_indices.size());
         for (u32 i = 0; i < m_nodes.size(); ++i) {

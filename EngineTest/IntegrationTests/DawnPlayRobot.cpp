@@ -7,7 +7,7 @@
 #include <limits>
 #include <utility>
 
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 
 bool DawnPlayRobot::Load(const char* path) {
     std::ifstream file(path, std::ios::binary);
@@ -163,4 +163,4 @@ void DawnPlayRobot::Update(float dt, float x, float y, float z, float yaw, float
     chest_[1] += offset;
 }
 
-} // namespace primal::tests::dawn_sponza
+} // namespace prism::tests::dawn_sponza

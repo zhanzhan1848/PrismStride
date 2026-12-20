@@ -5,7 +5,7 @@
 #include <cassert>
 #include <cstring>
 
-namespace primal::particles {
+namespace prism::particles {
 
 particle_pool::particle_pool(u32 capacity)
     : _capacity(capacity)
@@ -182,6 +182,6 @@ void particle_pool_buffer::reset() {
     }
 }
 
-} // namespace primal::particles
+} // namespace prism::particles
 
 #endif // !DISABLE_PARTICLE_SYSTEM

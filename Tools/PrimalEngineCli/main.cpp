@@ -60,8 +60,8 @@
 #endif
 
 // EngineDLL 诊断内部接口（全限定声明——必须在匿名命名空间之外，否则会在
-// anonymous:: 下创建同名 namespace 遮蔽全局 ::primal 的限定查找）。
-namespace primal::engine_dll::diag {
+// anonymous:: 下创建同名 namespace 遮蔽全局 ::prism 的限定查找）。
+namespace prism::engine_dll::diag {
 const void* GetCrashSnapshot(std::uint32_t* outLen);
 }
 
@@ -728,13 +728,13 @@ static bool CountMeshStats(const char* path, u32* out_mesh_count,
     std::fclose(f);
     if (got != bytes.size()) return false;
 
-    primal::tools::scene_data sd{};
+    prism::tools::scene_data sd{};
     sd.buffer = bytes.data();
     sd.buffer_size = static_cast<u32>(bytes.size());
-    primal::utl::vector<primal::tools::ErrorReport> errs;
-    primal::tools::pipeline::WalkSceneBlob(
+    prism::utl::vector<prism::tools::ErrorReport> errs;
+    prism::tools::pipeline::WalkSceneBlob(
         sd,
-        [&](u32, const primal::tools::pipeline::PackedMeshView& view) {
+        [&](u32, const prism::tools::pipeline::PackedMeshView& view) {
             ++(*out_mesh_count);
             if (view.lightmap_uv_count > 0) ++(*out_lightmap_uv_meshes);
             if (view.card_bake_card_count > 0) ++(*out_card_baked_meshes);
@@ -1017,7 +1017,7 @@ static int VerbBakeSdf(int argc, char** argv)
     {
         auto& sm = subs[order[k]];
         if (sm.positions.empty()) continue;
-        primal::tools::mesh bridge;
+        prism::tools::mesh bridge;
         bridge.vertices.resize(sm.positions.size() / 3);
         for (size_t v = 0; v < bridge.vertices.size(); ++v)
             bridge.vertices[v].position = { sm.positions[v*3+0], sm.positions[v*3+1], sm.positions[v*3+2] };
@@ -1037,7 +1037,7 @@ static int VerbBakeSdf(int argc, char** argv)
             }
             bridge.indices.resize(w);
         }
-        primal::tools::generate_sdf(bridge, resolution);
+        prism::tools::generate_sdf(bridge, resolution);
         if (bridge.sdf.data.empty()) continue;
         auto put = [&sm](const void* d, size_t n) {
             sm.newSdf.insert(sm.newSdf.end(), (const u8*)d, (const u8*)d + n); };
@@ -1418,7 +1418,7 @@ int VerbBakeCards(int argc, char** argv)
         auto& sm = subs[k];
         if (sm.positions.empty()) continue;
         if (sm.cdbkEnd > sm.cdbkOff) ++replaced;
-        primal::tools::mesh bridge;
+        prism::tools::mesh bridge;
         bridge.vertices.resize(sm.positions.size() / 3);
         for (size_t v = 0; v < bridge.vertices.size(); ++v)
             bridge.vertices[v].position = { sm.positions[v*3+0], sm.positions[v*3+1], sm.positions[v*3+2] };
@@ -1438,13 +1438,13 @@ int VerbBakeCards(int argc, char** argv)
             }
             bridge.indices.resize(w);
         }
-        primal::tools::generate_sdf(bridge, resolution);
+        prism::tools::generate_sdf(bridge, resolution);
         if (bridge.sdf.voxels.empty() ||
             bridge.sdf.voxels.size() != (size_t)bridge.sdf.resolution[0] *
                                        bridge.sdf.resolution[1] * bridge.sdf.resolution[2])
         { ++emptyShell; continue; }
 
-        primal::tools::card_bake::OccupancyGrid grid;
+        prism::tools::card_bake::OccupancyGrid grid;
         grid.voxels = bridge.sdf.voxels.data();
         grid.resolution = bridge.sdf.resolution[0];
         grid.grid_min.x = bridge.sdf.bounds_min[0];
@@ -1453,20 +1453,20 @@ int VerbBakeCards(int argc, char** argv)
         grid.voxel_size.x = (bridge.sdf.bounds_max[0] - bridge.sdf.bounds_min[0]) / (f32)grid.resolution;
         grid.voxel_size.y = (bridge.sdf.bounds_max[1] - bridge.sdf.bounds_min[1]) / (f32)grid.resolution;
         grid.voxel_size.z = (bridge.sdf.bounds_max[2] - bridge.sdf.bounds_min[2]) / (f32)grid.resolution;
-        primal::tools::card_bake::Params params{};
+        prism::tools::card_bake::Params params{};
         params.generate_surfels = writeSurfels;
-        primal::tools::card_bake::data bakeOut;
+        prism::tools::card_bake::data bakeOut;
         if (useV1)
-            primal::tools::card_bake::bake_v1(grid, params, bakeOut);
+            prism::tools::card_bake::bake_v1(grid, params, bakeOut);
         else
-            primal::tools::card_bake::bake_v2(grid, params, bakeOut);
+            prism::tools::card_bake::bake_v2(grid, params, bakeOut);
         if (bakeOut.cards.empty()) { ++emptyShell; continue; }
 
         auto& sec = newSections[k];
         auto put = [&sec](const void* d, size_t n) {
             sec.insert(sec.end(), (const u8*)d, (const u8*)d + n); };
-        const u32 magic = primal::tools::card_bake::kCardBakeMagicV2;
-        const u32 version = primal::tools::card_bake::kCardBakeVersionV2;
+        const u32 magic = prism::tools::card_bake::kCardBakeMagicV2;
+        const u32 version = prism::tools::card_bake::kCardBakeVersionV2;
         put(&magic, 4);
         put(&version, 4);
         const u32 cc = (u32)bakeOut.cards.size();
@@ -1545,7 +1545,7 @@ int VerbBakeCards(int argc, char** argv)
 static int VerbScBakeSurface(int argc, char** argv)
 {
 #if defined(PRIMAL_CLI_CONTENT_TOOLS)
-    namespace cs = primal::tools::card_surface;
+    namespace cs = prism::tools::card_surface;
     const char* inPath = nullptr;
     const char* outPath = nullptr;
     const char* textureDir = nullptr;
@@ -1570,7 +1570,7 @@ static int VerbScBakeSurface(int argc, char** argv)
         else if (std::strcmp(argv[i], "--boundary-spacing") == 0 && i + 1 < argc) {
             boundarySpacingSet=true;
             char* end=nullptr; const char* value=argv[++i]; boundarySpacing=std::strtof(value,&end);
-            if (end==value || *end || !primal::graphics::rhi::card_boundary::Finite(boundarySpacing) || boundarySpacing<=0) {
+            if (end==value || *end || !prism::graphics::rhi::card_boundary::Finite(boundarySpacing) || boundarySpacing<=0) {
                 PrintError("INVALID_PARAMS","补点间距需为正有限 mesh 局部单位","--boundary-spacing 0.1"); return kExitUsage;
             }
         }
@@ -1927,7 +1927,7 @@ static int VerbScBakeSurface(int argc, char** argv)
         const Submesh& sm = subs[k];
         if (sm.cardBytes.empty() || sm.positions.empty()) continue;
 
-        primal::tools::card_bake::data cards;
+        prism::tools::card_bake::data cards;
         cards.cards.resize(sm.cardCount);
         std::memcpy(cards.cards.data(), sm.cardBytes.data(), sm.cardBytes.size());
 
@@ -1986,7 +1986,7 @@ static int VerbScBakeSurface(int argc, char** argv)
             for (u32 i=0;i<ids.size();++i) ids[i]=i;
             cs::BoundaryBakeResult supplementary;
             if (!source.valid || !cs::bake_boundary_samples(geom,cards,source,bp,ids,boundarySpacing,
-                    primal::graphics::rhi::card_boundary::MaxSamplesPerMesh,supplementary) ||
+                    prism::graphics::rhi::card_boundary::MaxSamplesPerMesh,supplementary) ||
                 supplementary.geometry_digest!=primary.geometry_digest || supplementary.layout_digest!=primary.layout_digest ||
                 supplementary.material_digest!=primary.material_digest) return false;
             boundaryResults.push_back(std::move(supplementary)); return true;
@@ -2003,7 +2003,7 @@ static int VerbScBakeSurface(int argc, char** argv)
                 return kExitEngine;
             }
             cs::RgbaImage variant = tex;
-            primal::graphics::rhi::card_surface_identity::ScaleTextureRgb(
+            prism::graphics::rhi::card_surface_identity::ScaleTextureRgb(
                 variant.rgba.data(), size_t(variant.width) * variant.height, scale);
             cs::MeshBakeResult extra;
             extra.name_hash = results.back().name_hash;
@@ -2046,10 +2046,10 @@ static int VerbScBakeSurface(int argc, char** argv)
     }
     if (boundaryOut) {
         std::vector<u8> encoded;
-        if (!primal::graphics::rhi::card_boundary::Encode(boundaryResults,encoded)) {
+        if (!prism::graphics::rhi::card_boundary::Encode(boundaryResults,encoded)) {
             PrintError("ENGINE_ERROR","补点无匹配/身份重复或超出 64MiB 文件预算，拒绝写出",boundaryTexture.c_str()); return kExitEngine;
         }
-        if (!primal::graphics::rhi::card_boundary::Write(boundaryOut,boundaryResults)) {
+        if (!prism::graphics::rhi::card_boundary::Write(boundaryOut,boundaryResults)) {
             PrintError("ENGINE_ERROR","SCB1 原子写出失败",boundaryOut); return kExitEngine;
         }
     }
@@ -2635,36 +2635,36 @@ int VerbBakeLightmaps(int argc, char** argv)
     std::fclose(f);
     if (got != bytes.size()) { PrintError("IO_ERROR", "读取输入失败", inPath); return kExitEngine; }
 
-    primal::tools::scene_data sd{};
+    prism::tools::scene_data sd{};
     sd.buffer = bytes.data();
     sd.buffer_size = static_cast<u32>(bytes.size());
 
     // [2026-10-30] JobSystem：并行烘焙必需（否则 ParallelBlocks 串行回退）。
     // CLI 进程独占使用，进程退出即回收——不 Shutdown（引擎常驻语义相反）。
-    if (!primal::jobsystem::JobSystem::Get()) {
-        if (!primal::jobsystem::JobSystem::Initialize())
+    if (!prism::jobsystem::JobSystem::Get()) {
+        if (!prism::jobsystem::JobSystem::Initialize())
             std::fprintf(stderr, "[lightmap-bake] JobSystem init failed — serial fallback\n");
         else
             std::fprintf(stderr, "[lightmap-bake] JobSystem %u workers\n",
-                         primal::jobsystem::JobSystem::GetWorkerCount());
+                         prism::jobsystem::JobSystem::GetWorkerCount());
     }
 
     // 材质表（贴图路径）——best-effort，失败仅失去贴图 albedo。
-    primal::utl::vector<primal::tools::ErrorReport> errs;
-    primal::tools::pipeline::SceneHeader header{};
-    primal::tools::pipeline::ReadSceneHeader(sd, header, errs);
+    prism::utl::vector<prism::tools::ErrorReport> errs;
+    prism::tools::pipeline::SceneHeader header{};
+    prism::tools::pipeline::ReadSceneHeader(sd, header, errs);
 
-    primal::graphics::baking::BakeScene scene;
+    prism::graphics::baking::BakeScene scene;
     std::vector<std::vector<u32>> ownedIndices;  // 16 位索引升位持有
     std::vector<std::vector<f32>> ownedUv0;      // 方案 B 材质 UV0 提取持有
     std::vector<std::vector<unsigned char>> ownedAlbedoTex;  // ≤256² 降采样持有
     u32 bakeable = 0, traceOnly = 0, texAlbedo = 0;
     u32 meshOrdinal = 0;
-    primal::tools::pipeline::WalkSceneBlob(
+    prism::tools::pipeline::WalkSceneBlob(
         sd,
-        [&](u32, const primal::tools::pipeline::PackedMeshView& view) {
+        [&](u32, const prism::tools::pipeline::PackedMeshView& view) {
             if (view.num_vertices == 0 || view.num_indices < 3) return;
-            primal::graphics::baking::BakeMesh m{};
+            prism::graphics::baking::BakeMesh m{};
             m.positions = reinterpret_cast<const float*>(view.position_buffer);
             m.indices = nullptr;
             m.lightmap_uvs = (view.lightmap_uv_count >= view.num_vertices)
@@ -2684,7 +2684,7 @@ int VerbBakeLightmaps(int argc, char** argv)
             // 线性平均注入 base 色 + 方案 B ≤256² 盒滤波降采样供逐 texel 采样
             //（baker 侧 material_uvs = element UV0，static_normal_texture 24B
             // 布局末 8B——与渲染 PipelineDraw 同偏移）。缺贴图回退 0.5 中灰。
-            const primal::tools::material* mat =
+            const prism::tools::material* mat =
                 (view.material_idx != u32_invalid_id &&
                  view.material_idx < header.materials.size())
                     ? &header.materials[view.material_idx] : nullptr;
@@ -2771,15 +2771,15 @@ int VerbBakeLightmaps(int argc, char** argv)
     std::fprintf(stderr, "[lightmap-bake] meshes=%u bakeable=%u trace-only=%u tex-albedo=%u\n",
                  meshOrdinal, bakeable, traceOnly, texAlbedo);
 
-    primal::graphics::baking::BakeLight light;
-    light.type = primal::graphics::baking::BakeLight::Type::Directional;
+    prism::graphics::baking::BakeLight light;
+    light.type = prism::graphics::baking::BakeLight::Type::Directional;
     light.intensity = sunIntensity;
     light.color[0] = sunColor[0]; light.color[1] = sunColor[1]; light.color[2] = sunColor[2];
     light.direction[0] = sunDir[0]; light.direction[1] = sunDir[1]; light.direction[2] = sunDir[2];
     scene.lights.push_back(light);
     scene.sky.intensity = skyIntensity;
 
-    auto settings = primal::graphics::baking::DefaultLightmapBakeSettings();
+    auto settings = prism::graphics::baking::DefaultLightmapBakeSettings();
     settings.atlas_size = atlas;
     settings.samples_per_texel = spp;
     settings.bounces = bounces;
@@ -2797,11 +2797,11 @@ int VerbBakeLightmaps(int argc, char** argv)
     for (f32 d : kLadder)
         if (d < density) ladder.push_back(d);
 
-    primal::graphics::baking::LightmapBakeResult r{};
+    prism::graphics::baking::LightmapBakeResult r{};
     for (f32 d : ladder) {
         settings.texel_density = d;
         const auto t0 = std::chrono::steady_clock::now();
-        r = primal::graphics::baking::BakeLightmaps(scene, settings,
+        r = prism::graphics::baking::BakeLightmaps(scene, settings,
                                                     LightmapBakeProgressLog, nullptr);
         const double sec = std::chrono::duration<double>(
                                std::chrono::steady_clock::now() - t0).count();
@@ -2846,7 +2846,7 @@ int VerbBakeGi()
 }
 
 // --- 宿主事件表端到端自测（CLI 规划 §12）---
-// 链路：InstallEngineEvents（C ABI）→ primal::diag::Emit（核心插槽）→
+// 链路：InstallEngineEvents（C ABI）→ prism::diag::Emit（核心插槽）→
 // EngineDLL Dispatch → 事件表 on_log 回调。struct 为 EngineEventsAPI.h 的
 // 布局镜像（static_assert 锁尺寸，§12.3 ABI 纪律）。
 
@@ -2927,10 +2927,10 @@ int VerbSelftestEvents()
 
     // 核心插槽（DllMain 已注入 EngineDLL 分发器）→ 事件表回调。
     // on_log 经后台 flush 线程异步送达（L0），断言前先同步排空。
-    primal::diag::Emit(primal::diag::kLevelWarn, "Selftest", "events roundtrip hello");
+    prism::diag::Emit(prism::diag::kLevelWarn, "Selftest", "events roundtrip hello");
     FlushLogQueue();
 
-    bool ok = g_capture.level == primal::diag::kLevelWarn
+    bool ok = g_capture.level == prism::diag::kLevelWarn
         && std::strcmp(g_capture.category, "Selftest") == 0
         && std::strcmp(g_capture.message, "events roundtrip hello") == 0
         && g_capture.fieldsSeen;
@@ -2943,7 +2943,7 @@ int VerbSelftestEvents()
 
     // FileSink + 轮转参数接受性（L2）：写一条 → flush → 文件应包含该行。
     SetLogFile("/tmp/primal-selftest-log.log", 0, 0);
-    primal::diag::Emit(primal::diag::kLevelInfo, "Selftest", "file sink line");
+    prism::diag::Emit(prism::diag::kLevelInfo, "Selftest", "file sink line");
     FlushLogQueue();
     SetLogFile(nullptr, 0, 0);
     bool fileOk = false;
@@ -2964,7 +2964,7 @@ int VerbSelftestEvents()
 
     // 崩溃快照（L2）：快照应包含最近日志（异步队列之外，发射线程同步发布）。
     u32 snapLen = 0;
-    const void* snap = ::primal::engine_dll::diag::GetCrashSnapshot(&snapLen);
+    const void* snap = ::prism::engine_dll::diag::GetCrashSnapshot(&snapLen);
     bool snapOk = snap != nullptr && snapLen > 4
         && std::strstr(static_cast<const char*>(snap) + 4, "file sink line") != nullptr; // +4 跳过长度头
     if (!snapOk)
@@ -2987,7 +2987,7 @@ int Run(int argc, char** argv)
     if (argc < 2)
     {
         std::fprintf(stderr,
-                     "primal-engine — Primal Engine 离线 CLI\n"
+                     "primal-engine — PrismStride 离线 CLI\n"
                      "用法:\n"
                      "  primal-engine engine info\n"
                      "  primal-engine render --out f.png [--width W] [--height H] [--frames N]\n"

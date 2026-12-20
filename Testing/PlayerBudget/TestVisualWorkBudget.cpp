@@ -3,11 +3,11 @@
 
 int main() {
     const auto unlimited = std::numeric_limits<std::uint32_t>::max();
-    primal::player::VisualWorkBudget legacy({});
+    prism::player::VisualWorkBudget legacy({});
     legacy.BeginFrame(10, 50000);
     if (legacy.Pressured() || legacy.SpriteLimit() != unlimited || legacy.MaterialAllowance(10)) return 1;
 
-    primal::player::VisualWorkBudget budget({20000, 3, 2, 50});
+    prism::player::VisualWorkBudget budget({20000, 3, 2, 50});
     budget.BeginFrame(5, 0);
     if (!budget.Pressured() || budget.SpriteLimit() != 50 || budget.MaterialAllowance(5) != 2) return 1;
     if (budget.MaterialAllowance(1) != 1 || budget.MaterialAllowance(0) != 0) return 1;

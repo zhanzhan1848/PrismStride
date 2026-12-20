@@ -5,7 +5,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx {
+namespace prism::pfx {
 
 bool event_bus::initialize(u32 capacity) {
     shutdown();
@@ -54,6 +54,6 @@ u32 event_bus::drain(pfx_event* out, u32 cap) {
     return n;
 }
 
-} // namespace primal::pfx
+} // namespace prism::pfx
 
 #endif // !DISABLE_PARTICLE_FX

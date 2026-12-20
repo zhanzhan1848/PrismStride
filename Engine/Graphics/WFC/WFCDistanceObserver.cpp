@@ -2,7 +2,7 @@
 #include "WFCDistanceObserver.h"
 #include "WaveGrid.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 void WFCDistanceObserver::Initialize(const WaveGrid& /*grid*/) {
     // PickNextCollapse re-reads grid.Size() on every call (the grid may be
@@ -50,4 +50,4 @@ WFCGridCoord WFCDistanceObserver::PickNextCollapse(const WaveGrid& grid) {
     return best;
 }
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

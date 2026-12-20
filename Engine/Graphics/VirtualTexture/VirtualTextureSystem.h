@@ -33,10 +33,10 @@
 #include <unordered_set>
 #include <vector>
 
-namespace primal::graphics::vt {
+namespace prism::graphics::vt {
 
 // RHI 类型直接进入 vt 命名空间(ResourceHandle/RHIDeviceBase/RHICommandBuffer 等)
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 
 // ============================================================================
 // 配置(cvar 化属 M6;先静态可改)
@@ -197,7 +197,7 @@ private:
     struct vt_entry {
         u32 id = 0;
         std::vector<u8> blob;
-        primal::content::vtex_asset asset;
+        prism::content::vtex_asset asset;
         u32 pt_origin_x = 0, pt_origin_y = 0;  // 页表子矩形原点
         u32 pages_top = 0;                     // 顶层 mip 页格边长
         // 页驻留状态:线性 page = mip 页表坐标(金字塔打包)相对原点
@@ -303,4 +303,4 @@ private:
     u64 frame_counter_ = 0;
 };
 
-} // namespace primal::graphics::vt
+} // namespace prism::graphics::vt

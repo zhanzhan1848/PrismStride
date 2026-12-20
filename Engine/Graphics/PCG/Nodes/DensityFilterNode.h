@@ -4,7 +4,7 @@
 #include "Graphics/PCG/Nodes/ScatterContext.h"
 #include <cstring>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 class DensityFilterNode : public PCGNode {
 public:
@@ -60,4 +60,4 @@ inline const PCGPinDescriptor DensityFilterNode::kPins[] = {
     {"points", 0, PCGDataType::PointSet, false},
 };
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

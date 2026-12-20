@@ -1,6 +1,6 @@
 #pragma once
 
-// Bridge between legacy primal::tools::mesh (Geometry.h:118) and the Phase 1
+// Bridge between legacy prism::tools::mesh (Geometry.h:118) and the Phase 1
 // ProcessableMesh IR (ProcessableMesh.h).
 //
 // The legacy `mesh` struct has a dual role — it's both the importer-filled IR
@@ -18,10 +18,10 @@
 // represents.
 
 #include "ToolsCommon.h"
-#include "Geometry.h"           // primal::tools::mesh
-#include "ProcessableMesh.h"    // primal::tools::ProcessableMesh
+#include "Geometry.h"           // prism::tools::mesh
+#include "ProcessableMesh.h"    // prism::tools::ProcessableMesh
 
-namespace primal::tools {
+namespace prism::tools {
 
 // Lifts legacy `mesh` SoA IR fields into ProcessableMesh. Copies positions,
 // raw_indices (→ indices), normals, tangents, colors, material_idx, name, and
@@ -38,4 +38,4 @@ void to_processable(const mesh& src, ProcessableMesh& dst);
 // element_buffer, meshlets, sdf) so a fresh pack_mesh_data run starts clean.
 void from_processable(const ProcessableMesh& src, mesh& dst);
 
-}  // namespace primal::tools
+}  // namespace prism::tools

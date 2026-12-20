@@ -8,7 +8,7 @@
 #include <cmath>
 #include <unordered_map>
 
-namespace primal::navigation::runtime {
+namespace prism::navigation::runtime {
 
 namespace {
 
@@ -115,8 +115,8 @@ void tick(f32 dt)
         const bool moved = fabsf(out.x - cur.x) + fabsf(out.y - cur.y) + fabsf(out.z - cur.z) > 1e-9f;
         if (moved) {
             // transform 回写走组件通道（与 PhysicsWorld 的 owner 回写同一路径）
-            primal::transform::component tc{ primal::transform::transform_id{ e.get_id() } };
-            primal::transform::set_position(tc, out);
+            prism::transform::component tc{ prism::transform::transform_id{ e.get_id() } };
+            prism::transform::set_position(tc, out);
         }
         if (ev == move_event::arrived)
             PRIMAL_LOG_STREAM(Info, "Navigation")
@@ -138,4 +138,4 @@ void clear()
     g_has_asset = false;
 }
 
-} // namespace primal::navigation::runtime
+} // namespace prism::navigation::runtime

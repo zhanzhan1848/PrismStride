@@ -5,7 +5,7 @@
 #include <cstring>
 #include <unordered_map>
 
-namespace primal::tools
+namespace prism::tools
 {
 	struct scene_data;
 	struct scene;

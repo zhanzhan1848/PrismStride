@@ -12,7 +12,7 @@
 // Defined in PlatformMacWindowDelegate.mm with C linkage.
 extern "C" void primal_install_window_close_observer();
 
-namespace primal::platform
+namespace prism::platform
 {
 	namespace
 	{

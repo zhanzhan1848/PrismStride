@@ -10,7 +10,7 @@
 #include <iostream>
 #endif // _WIN64
 
-using namespace primal;
+using namespace prism;
 
 class rotator_script;
 REGISTER_SCRIPT(rotator_script);

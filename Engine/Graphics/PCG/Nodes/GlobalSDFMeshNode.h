@@ -12,7 +12,7 @@
 #include "Content/ContentToEngine.h"
 #include <cstring>
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 // Generates a GPU-resident streaming mesh directly from GlobalSDF cascade
 // textures. No CPU Pass 0, no readback. The mesh is registered as a
@@ -259,4 +259,4 @@ inline GlobalSDFMeshNode::~GlobalSDFMeshNode() {
     }
 }
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

@@ -33,7 +33,7 @@ struct VmaAllocation_T;
 using VmaAllocator = VmaAllocator_T*;
 using VmaAllocation = VmaAllocation_T*;
 
-namespace primal::graphics::rhi::vulkan {
+namespace prism::graphics::rhi::vulkan {
 
 /// Convert RHI debug flag to Vulkan DebugUtilsMessengerSeverity.
 inline VkDebugUtilsMessageSeverityFlagsEXT ToVkDebugSeverity(bool enableDebug) {
@@ -44,6 +44,6 @@ inline VkDebugUtilsMessageSeverityFlagsEXT ToVkDebugSeverity(bool enableDebug) {
            VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
 }
 
-} // namespace primal::graphics::rhi::vulkan
+} // namespace prism::graphics::rhi::vulkan
 
 #endif // ENABLE_VULKAN

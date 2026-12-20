@@ -13,10 +13,10 @@
 
 #include <vector>
 
-using namespace primal::graphics::wfc;
-using namespace primal::graphics::rhi;
-using namespace primal::math;
-using namespace primal::content;
+using namespace prism::graphics::wfc;
+using namespace prism::graphics::rhi;
+using namespace prism::math;
+using namespace prism::content;
 using namespace Engine::Test;
 
 namespace {

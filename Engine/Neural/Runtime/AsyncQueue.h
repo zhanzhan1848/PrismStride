@@ -7,7 +7,7 @@
 #include <list>
 #include <mutex>
 
-namespace primal::neural {
+namespace prism::neural {
 
 enum class ClockDomain { Render, Simulation, Offline };
 enum class WorkClass { Foreground, Background };
@@ -92,4 +92,4 @@ private:
     std::condition_variable drained_;
 };
 
-} // namespace primal::neural
+} // namespace prism::neural

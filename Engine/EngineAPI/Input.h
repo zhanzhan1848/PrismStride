@@ -1,7 +1,7 @@
 #pragma once
 #include "CommonHeaders.h"
 
-namespace primal::input
+namespace prism::input
 {
 	struct axis
 	{

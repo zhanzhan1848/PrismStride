@@ -4,7 +4,7 @@
 
 #include <algorithm>
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 namespace {
 // std::*_heap use comparator with "greater" semantics for a min-heap:
@@ -77,4 +77,4 @@ WFCGridCoord WFCMinEntropyObserver::PickNextCollapse(const WaveGrid& grid) {
     return {-1, -1, -1};
 }
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

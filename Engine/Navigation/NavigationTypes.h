@@ -9,7 +9,7 @@
 
 #include "CommonHeaders.h"
 
-namespace primal::navigation {
+namespace prism::navigation {
 
 // ---- 失败语义（合同要求：无nav/尺寸过大/不可达分开，不静默）----
 enum class nav_error : u32 {
@@ -75,4 +75,4 @@ enum class move_state : u8 { idle = 0, moving, completed, cancelled, failed };
 // task_update 单次返回的事件；arrived 在任务生命周期内恰好触发一次（合同 A01）。
 enum class move_event : u8 { none = 0, arrived, cancelled_confirm, failed_stale };
 
-} // namespace primal::navigation
+} // namespace prism::navigation

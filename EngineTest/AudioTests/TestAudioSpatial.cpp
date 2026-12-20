@@ -11,8 +11,8 @@
 #include <cstring>
 #include <iostream>
 
-using namespace primal;
-namespace sp = primal::audio::spatial;
+using namespace prism;
+namespace sp = prism::audio::spatial;
 
 namespace
 {

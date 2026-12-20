@@ -6,12 +6,12 @@
 #include "../Scene/RenderSceneSnapshot.h"
 #include "GPUCullingPipeline.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
     class RHIDeviceBase;
     class RHICommandBuffer;
 }
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 /**
  * @brief Nanite Visibility Buffer System
@@ -184,4 +184,4 @@ public:
                                       rhi::RHIDeviceBase* device);
 };
 
-} // namespace primal::graphics::nanite
+} // namespace prism::graphics::nanite

@@ -9,7 +9,7 @@
 #include "../../Common/CommonHeaders.h"
 #include "WFCTypes.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 class WaveGrid;
 
@@ -35,4 +35,4 @@ public:
     virtual bool Empty() const = 0;
 };
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

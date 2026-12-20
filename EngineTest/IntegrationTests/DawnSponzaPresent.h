@@ -1,6 +1,6 @@
 #pragma once
 #include "DawnSponzaPostProcess.h"
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 // Native FinalBlit equivalent: internal LDR -> output viewport. The sampled
 // resource is fixed for this owner, so no descriptor is rewritten in flight.
 class Present {

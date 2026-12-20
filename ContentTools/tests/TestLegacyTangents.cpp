@@ -7,7 +7,7 @@
 #include <cstdio>
 #include <limits>
 #include <vector>
-using namespace primal::tools::geometry_detail;
+using namespace prism::tools::geometry_detail;
 struct V2 {float x,y;}; struct V3 {float x,y,z;}; struct V4 {float x,y,z,w;};
 struct Vertex {V3 position,normal; V2 uv; V4 tangent; int marker;};
 using Vertices=std::vector<Vertex>; using Indices=std::vector<uint32_t>; using Tangents=std::vector<V4>;

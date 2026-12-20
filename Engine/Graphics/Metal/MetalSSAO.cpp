@@ -10,7 +10,7 @@
 #include "shaders/ShaderType.h"
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::metal::ssao
+namespace prism::graphics::metal::ssao
 {
     namespace 
     {

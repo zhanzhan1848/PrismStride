@@ -76,7 +76,7 @@
 #include "../../Core/RHIDevice.h"
 #include "../../Core/RHIPipelineLayout.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class D3D12Device;
 
@@ -112,7 +112,7 @@ bool BuildRootSignature(D3D12Device& device, const PipelineLayoutDesc& desc,
 
 /// D3D12PipelineLayout — RHIPipelineLayout 承载体（CreatePipelineLayout 句柄）。
 class D3D12PipelineLayout : public RHIPipelineLayout {
-    friend class primal::graphics::rhi::D3D12Device;
+    friend class prism::graphics::rhi::D3D12Device;
     friend class D3D12CommandBufferImpl;
 public:
     D3D12PipelineLayout(D3D12Device& device, const PipelineLayoutDesc& desc);
@@ -141,7 +141,7 @@ private:
 
 /// D3D12Pipeline — 图形/计算 PSO。
 class D3D12Pipeline {
-    friend class primal::graphics::rhi::D3D12Device;
+    friend class prism::graphics::rhi::D3D12Device;
     friend class D3D12CommandBufferImpl;
 public:
     explicit D3D12Pipeline(D3D12Device& device);
@@ -213,7 +213,7 @@ private:
     ComputePipelineDesc computeDesc_{};
 };
 
-} // namespace primal::graphics::rhi::d3d12
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi::d3d12
+} // namespace prism::graphics::rhi
 
 #endif // defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12

@@ -4,7 +4,7 @@
 #include "EngineAPI/GameEntity.h"
 #include "EngineAPI/RigidBodyComponent.h"
 
-namespace primal::rigidbody {
+namespace prism::rigidbody {
 
 // 刚体组件：依赖同实体的 Collider。提供质量/材质/运动模式。
 // 无 RigidBody 的 Collider = 静态体。
@@ -33,4 +33,4 @@ void set_restitution(component c, f32 restitution);
 void set_friction(component c, f32 friction);
 void set_linear_velocity(component c, math::v3 velocity);
 
-} // namespace primal::rigidbody
+} // namespace prism::rigidbody

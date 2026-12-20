@@ -1,7 +1,7 @@
 #pragma once
 #include "CommonHeaders.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 // Forward renderer's compact per-draw instance payload. Keep this distinct
 // from Scene/RenderSceneSnapshot.h's 192-byte GPU-driven InstanceData; both
@@ -19,4 +19,4 @@ struct alignas(16) ForwardInstanceData {
 
 static_assert(sizeof(ForwardInstanceData) == 96, "ForwardInstanceData must be 96 bytes");
 
-} // namespace primal::graphics
+} // namespace prism::graphics

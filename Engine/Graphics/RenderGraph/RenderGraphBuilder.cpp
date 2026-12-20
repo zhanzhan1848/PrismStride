@@ -1,7 +1,7 @@
 #include "RenderGraphBuilder.h"
 #include "RenderGraph.h"
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
 
 RGResourceHandle RenderGraphBuilder::Read(RGResourceHandle handle, rhi::ResourceState state) {
     if (handle.IsValid()) {
@@ -53,4 +53,4 @@ void RenderGraphBuilder::SideEffect() {
     pass_->SetSideEffect(true);
 }
 
-} // namespace primal::graphics::rendergraph
+} // namespace prism::graphics::rendergraph

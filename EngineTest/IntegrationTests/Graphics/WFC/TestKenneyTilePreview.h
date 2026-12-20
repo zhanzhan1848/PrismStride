@@ -47,7 +47,7 @@
 #include <memory>
 #include <vector>
 
-class KenneyTilePreviewTestCase : public primal::test::RenderTestCase {
+class KenneyTilePreviewTestCase : public prism::test::RenderTestCase {
 public:
     // Observer strategy. OriginPreset is honored only when ObserverKind ==
     // DistanceFromOrigin; MinEntropy ignores it.
@@ -123,12 +123,12 @@ private:
     // on the mixed set.
     void DegradeToSingleSet();
 
-    std::unique_ptr<primal::graphics::rhi::RHIDeviceBase> device;
-    primal::platform::window window;
-    primal::graphics::RenderSystem renderSystem;
-    primal::graphics::StandardRenderPipeline* pipeline = nullptr;
-    primal::graphics::RenderScene* scene = nullptr;
-    primal::graphics::RenderView* view = nullptr;
+    std::unique_ptr<prism::graphics::rhi::RHIDeviceBase> device;
+    prism::platform::window window;
+    prism::graphics::RenderSystem renderSystem;
+    prism::graphics::StandardRenderPipeline* pipeline = nullptr;
+    prism::graphics::RenderScene* scene = nullptr;
+    prism::graphics::RenderView* view = nullptr;
 
     // Kenney asset directory (resolved at Initialize). Forwarded to
     // KenneyDungeonStyle on first registration.
@@ -137,17 +137,17 @@ private:
 
     // WFC streaming state. Order matters on shutdown: solver holds raw
     // pointers into grid_/buf_/registry_/adjacency_, so solver_.reset() first.
-    std::unique_ptr<primal::graphics::wfc::WFCTileRegistry>   registry_;
-    std::unique_ptr<primal::graphics::wfc::TileAdjacencyTable> adjacency_;
-    std::unique_ptr<primal::graphics::wfc::WaveGrid>          grid_;
-    std::unique_ptr<primal::graphics::wfc::WFCStepBuffer>     buf_;
-    std::unique_ptr<primal::graphics::wfc::WFCSolver>         solver_;
-    std::unique_ptr<primal::graphics::wfc::WFCSolveBudget>    budget_;
+    std::unique_ptr<prism::graphics::wfc::WFCTileRegistry>   registry_;
+    std::unique_ptr<prism::graphics::wfc::TileAdjacencyTable> adjacency_;
+    std::unique_ptr<prism::graphics::wfc::WaveGrid>          grid_;
+    std::unique_ptr<prism::graphics::wfc::WFCStepBuffer>     buf_;
+    std::unique_ptr<prism::graphics::wfc::WFCSolver>         solver_;
+    std::unique_ptr<prism::graphics::wfc::WFCSolveBudget>    budget_;
 
-    std::vector<primal::id::id_type> wfc_entity_ids_;
+    std::vector<prism::id::id_type> wfc_entity_ids_;
     std::vector<u32>                 wfc_mesh_slots_;
 
-    primal::graphics::wfc::WFCSolver::StepResult solver_state_{};
+    prism::graphics::wfc::WFCSolver::StepResult solver_state_{};
     bool solver_done_{false};
     u32  total_collapses_{0};
     u32  total_restarts_{0};
@@ -213,7 +213,7 @@ private:
     // ReseedSolver.
     bool degraded_to_single_set_{false};
 
-    primal::graphics::wfc::WFCGridCoord ComputeOrigin() const;
+    prism::graphics::wfc::WFCGridCoord ComputeOrigin() const;
 
     // Edge-triggered key state for grid-edit hotkeys. Index = input_code value.
     // We only track a handful of keys; the array is sized for direct indexing.
@@ -244,7 +244,7 @@ private:
     //   yaw=0 → -Z, yaw=90 → +X.
     // Initial position default-frames a 16×4×16 grid at cell_size=4m; user
     // flies manually once the showcase starts.
-    primal::math::v3 camera_pos_{36.0f, 28.0f, 52.0f};
+    prism::math::v3 camera_pos_{36.0f, 28.0f, 52.0f};
     float camera_yaw_{-0.7853982f};    // ~-45° → looks toward -X/-Z (back at origin)
     float camera_pitch_{-0.6108652f};  // ~-35° → looks down at the grid
     float camera_speed_{14.0f};        // meters/second; Shift = 3× sprint
@@ -252,7 +252,7 @@ private:
     static KenneyTilePreviewTestCase* g_instance_;
 };
 
-class Engine_Test : public primal::test::RenderTestRunner {
+class Engine_Test : public prism::test::RenderTestRunner {
 public:
     Engine_Test();
 };

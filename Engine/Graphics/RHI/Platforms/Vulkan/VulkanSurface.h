@@ -13,13 +13,13 @@
 
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 /// 创建平台 surface。window 是 platform::window_handle(macOS=NSWindow*/NSView*,
 /// Linux=X11 Window*,Windows=HWND)。
 /// 成功返回 true 并写入 *outSurface;失败返回 false。
 bool CreateVulkanSurface(VkInstance instance, void* window, VkSurfaceKHR* outSurface);
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_VULKAN

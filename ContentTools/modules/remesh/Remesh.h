@@ -15,7 +15,7 @@
 #include "common/ProcessableMesh.h"
 #include "common/ErrorReport.h"
 
-namespace primal::tools::remesh {
+namespace prism::tools::remesh {
 
 enum class Mode : u8 {
     Isotropic = 0,   // pmp::uniform_remeshing
@@ -69,4 +69,4 @@ struct Params {
 bool Run(ProcessableMesh& io, const Params& params,
          utl::vector<ErrorReport>& errors);
 
-}  // namespace primal::tools::remesh
+}  // namespace prism::tools::remesh

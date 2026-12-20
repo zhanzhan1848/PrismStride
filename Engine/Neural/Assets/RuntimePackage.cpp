@@ -4,7 +4,7 @@
 #include <fstream>
 #include <sstream>
 
-namespace primal::neural {
+namespace prism::neural {
 namespace {
 
 namespace fs = std::filesystem;
@@ -58,4 +58,4 @@ Status LoadRuntimeModel(const fs::path& packageDirectory, const fs::path& index,
             model);
 }
 
-} // namespace primal::neural
+} // namespace prism::neural

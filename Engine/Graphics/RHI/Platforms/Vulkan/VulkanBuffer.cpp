@@ -19,7 +19,7 @@
 #include <vk_mem_alloc.h>
 #endif
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // 辅助:BufferType → ResourceUsage(Metal 镜像)
 static ResourceUsage GetResourceUsageFromBufferType(BufferType type, u32 /*bindFlags*/) {
@@ -408,4 +408,4 @@ bool VulkanBuffer::updateDataImpl(const void* data, u64 size, u64 offset) {
     return true;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

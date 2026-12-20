@@ -5,7 +5,7 @@
 #include <limits>
 #include <utility>
 
-namespace primal::fluid {
+namespace prism::fluid {
 namespace {
 
 bool valid_config(const OceanWaveMeshConfig& config) {
@@ -118,4 +118,4 @@ bool OceanWaveMesh::Update(std::span<const OceanWave> waves, double seconds,
     return true;
 }
 
-} // namespace primal::fluid
+} // namespace prism::fluid

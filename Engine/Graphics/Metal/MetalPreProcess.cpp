@@ -10,7 +10,7 @@
 #include "Components/Transform.h"
 #include "MetalGPass.h"
 
-namespace primal::graphics::metal::prepass
+namespace prism::graphics::metal::prepass
 {
     namespace
     {

@@ -11,8 +11,8 @@
 #include <cmath>
 #include <vector>
 
-using namespace primal::graphics::utils;
-using namespace primal::graphics::rhi::math;
+using namespace prism::graphics::utils;
+using namespace prism::graphics::rhi::math;
 using namespace Engine::Test;
 
 TestResult TestGeneratePoissonDiskSamples_Count() {

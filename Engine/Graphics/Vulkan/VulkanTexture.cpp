@@ -6,7 +6,7 @@
 //#define STB_IMAGE_IMPLEMENTATION
 //#include "stb_image.h"  // third_party/stb submodule
 
-namespace primal::graphics::vulkan
+namespace prism::graphics::vulkan
 {
 	namespace
 	{

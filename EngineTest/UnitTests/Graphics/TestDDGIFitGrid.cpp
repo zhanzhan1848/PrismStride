@@ -1,9 +1,9 @@
 #include "../TestFramework.h"
 #include "../../../Engine/Graphics/Lumen/DDGIFitGrid.h"
 
-using namespace primal::graphics::lumen;
+using namespace prism::graphics::lumen;
 
-namespace primal::test
+namespace prism::test
 {
     // 计划 §6.1：Sponza 几何 AABB（37.2×15.6×22.9）@ spacing 3.0 的逐轴推导
     Engine::Test::TestResult TestFitCountsSponzaSpacing3()
@@ -89,7 +89,7 @@ int main()
 {
     Engine::Test::TestSuite suite("DDGI Fit Grid Tests");
 
-    primal::test::RegisterDDGIFitGridTests(suite);
+    prism::test::RegisterDDGIFitGridTests(suite);
 
     const auto runStats = suite.RunAllTests();
 

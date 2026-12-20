@@ -12,12 +12,12 @@
 #include <cfloat>
 #include <cstdio>
 
-namespace primal::tools
+namespace prism::tools
 {
 	namespace 
 	{
-		using namespace primal::math;
-		using namespace primal::graphics::rhi::math;
+		using namespace prism::math;
+		using namespace prism::graphics::rhi::math;
 
 		inline v3 Min(const v3& a, const v3& b)
 		{
@@ -623,7 +623,7 @@ namespace primal::tools
 			{
 				char message[256];
 				std::snprintf(message, sizeof(message), "Legacy tangents: valid=%d imported_rejected=%d rejected_faces=%zu fallback_corners=%zu mikk_failed=%d", tangent_ok, tangent_stats.import_rejected, tangent_stats.rejected_faces, tangent_stats.fallback_corners, tangent_stats.mikk_failed);
-				primal::diag::Emit(primal::diag::kLevelWarn, "ContentTools", message);
+				prism::diag::Emit(prism::diag::kLevelWarn, "ContentTools", message);
 			}
 
 			m.elements_type = determine_elements_type(m);

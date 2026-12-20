@@ -22,7 +22,7 @@
 #include "common/ProcessableMesh.h"
 #include "common/ErrorReport.h"
 
-namespace primal::tools::uvatlas {
+namespace prism::tools::uvatlas {
 
 // Generator behavior. Defaults are reasonable for the common Texture path;
 // Lightmap callers should set strict_unique_pack = true (or use the
@@ -104,4 +104,4 @@ inline Params ForDetail() {
 bool Run(ProcessableMesh& io, const Params& params,
          utl::vector<ErrorReport>& errors);
 
-}  // namespace primal::tools::uvatlas
+}  // namespace prism::tools::uvatlas

@@ -24,7 +24,7 @@
 // through this header's API only.
 struct SMikkTSpaceContext;
 
-namespace primal::tools::derive {
+namespace prism::tools::derive {
 
 // Construct a SMikkTSpaceContext that reads position/normal/texcoord from
 // `mesh` and writes tangent (xyz + sign in w) back into `mesh.tangents`.
@@ -35,4 +35,4 @@ SMikkTSpaceContext* create_context(ProcessableMesh& mesh, u32 uv_set_index);
 
 void destroy_context(SMikkTSpaceContext* ctx);
 
-}  // namespace primal::tools::derive
+}  // namespace prism::tools::derive

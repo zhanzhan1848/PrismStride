@@ -16,7 +16,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::test {
+namespace prism::pfx::test {
 
 using interop::raycast_hit;
 
@@ -260,6 +260,6 @@ inline void run_all_instance_physics_tests() {
     std::cout << "All ParticleFX instance/physics tests passed." << std::endl;
 }
 
-} // namespace primal::pfx::test
+} // namespace prism::pfx::test
 
 #endif // !DISABLE_PARTICLE_FX

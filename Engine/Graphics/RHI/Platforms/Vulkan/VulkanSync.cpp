@@ -13,7 +13,7 @@
 
 #include <iostream>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 VulkanSync::VulkanSync(VkDevice device, bool signaled)
     : device_(device), signaled_(signaled) {
@@ -92,6 +92,6 @@ void VulkanSync::DetachNatives(VkFence* outFence, VkSemaphore* outSem) {
     signaled_ = false;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_VULKAN

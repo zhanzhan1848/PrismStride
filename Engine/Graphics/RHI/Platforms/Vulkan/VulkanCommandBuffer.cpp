@@ -32,7 +32,7 @@
 #include <mutex>
 #include <unordered_set>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 static const char* firstPrimaryRasterAuditPrefix() {
     const char* enabled = std::getenv("DDGI_FIRST_PRIMARY_RASTER");
@@ -1701,6 +1701,6 @@ void VulkanCommandBuffer::ResetQueryPool(QueryPoolHandle queryPool, u32 firstQue
     vkCmdResetQueryPool(cmdBuffer_, qp->GetNativePool(), firstQuery, queryCount);
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_VULKAN

@@ -7,7 +7,7 @@
 #include "../../Utilities/MathTypes.h"
 #include "WFCCategory.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 // Strong-typed IDs via DEFINE_TYPED_ID (debug strong type, release alias to u32)
 DEFINE_TYPED_ID(wfc_tile_id);
@@ -118,4 +118,4 @@ static_assert(static_cast<u32>(WFCFace::PosY) == 2 && static_cast<u32>(WFCFace::
 static_assert(static_cast<u32>(WFCFace::PosZ) == 4 && static_cast<u32>(WFCFace::NegZ) == 5,
               "WFCFace must maintain +/- pair ordering for OppositeFace XOR trick");
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

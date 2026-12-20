@@ -633,7 +633,7 @@ struct RuntimeSequence {
 struct RuntimeScene {
     const RuntimeScene* mounting_prefab{}; // Visible to synchronous begin_play reference queries.
     std::unordered_map<std::string, std::uint64_t> geometry_assets;
-    primal::player::VisualWorkPolicy visual_budget;
+    prism::player::VisualWorkPolicy visual_budget;
     std::deque<std::size_t> pending_materials;
     RuntimeSequence sequence;   // sequence S1：顶层序列行
     std::string ui_catalog;
@@ -644,7 +644,7 @@ struct RuntimeScene {
     float env[24]{};
     std::string display_sky, diffuse_sky;
     std::vector<RuntimeEntity> entities;
-    std::shared_ptr<const primal::neural::DenseModel> neural_model;
+    std::shared_ptr<const prism::neural::DenseModel> neural_model;
 };
 
 // --- 行式解析器（格式契约见 Content/RuntimeSceneExporter.cs 头注释） ---
@@ -805,11 +805,11 @@ bool LoadRuntimeScene(const std::string& path, RuntimeScene& out)
                 return false;
             }
             neural_row_seen = true;
-            auto status = primal::neural::LoadRuntimeModel(
+            auto status = prism::neural::LoadRuntimeModel(
                 std::filesystem::u8path(path).parent_path(), std::filesystem::u8path(index),
                 digest, format_version == 3, out.neural_model);
             if (status) {
-                using namespace primal::neural;
+                using namespace prism::neural;
                 Session probe(out.neural_model->identity().project);
                 status = probe.Prepare(out.neural_model, kCpuDenseBackend);
                 if (status) {
@@ -1562,7 +1562,7 @@ static const RuntimeEntity* FindPlayerEntity(const RuntimeScene& scene, const st
 void ApplySequenceStep(const RuntimeScene& scene, std::uint64_t logic_index, int& previous_frame)
 {
     if (scene.sequence.empty()) return;
-    constexpr auto hz = primal::simulation::RuntimeClock::Frequency;
+    constexpr auto hz = prism::simulation::RuntimeClock::Frequency;
     const auto fps = static_cast<std::uint64_t>((std::max)(1, scene.sequence.fps));
     const auto last_frame = static_cast<std::uint64_t>((std::max)(1, scene.sequence.duration) - 1);
     const auto end_step = (last_frame * hz + fps - 1) / fps;
@@ -3072,7 +3072,7 @@ extern "C" int player_main(int argc, char** argv)
 #if defined(PRIMAL_PLAYER_WINDOW)
         if (!offscreen) {
             host_view = PlayerWindowCreate(static_cast<int>(width), static_cast<int>(height),
-                                           ("Primal Player — " + scene.scene_name).c_str(),
+                                           ("Prism Player — " + scene.scene_name).c_str(),
                                            fixed_size ? 0 : 1);
             if (!host_view) { std::fprintf(stderr, "[player] window create failed\n"); return 3; }
         }
@@ -3468,7 +3468,7 @@ extern "C" int player_main(int argc, char** argv)
     const char* capture_env = std::getenv("PRIMAL_IOS_CAPTURE_FRAME");
     const long capture_frame = capture_env ? std::atol(capture_env) : 0;
 #endif
-    primal::player::VisualWorkBudget visualBudget(scene.visual_budget);
+    prism::player::VisualWorkBudget visualBudget(scene.visual_budget);
     std::uint64_t previousWorkUs = 0;
     long frame_counter = 0;
     const char* fluid_timing = std::getenv("PRIMAL_FLUID_FRAME_TIMING");
@@ -3488,7 +3488,7 @@ extern "C" int player_main(int argc, char** argv)
         std::uint32_t materialBatches{}, omittedSprites{};
         std::size_t deferredBatches{};
     } slowestFrame;
-    using LogicClock = primal::simulation::RuntimeClock;
+    using LogicClock = prism::simulation::RuntimeClock;
     LogicClock logic_clock;
     PlayerDrawableTimeout drawable_timeout;
     std::uint64_t committed_steps = 0;
@@ -3856,7 +3856,7 @@ extern "C" int player_main(int argc, char** argv)
                 }
             }
 #if defined(PRIMAL_SCAN_LIDAR)
-            if (primal::scan::ApplyScanMeshes(mesh_entities)) {
+            if (prism::scan::ApplyScanMeshes(mesh_entities)) {
                 // The bundled desk and its lights serve only the pre-scan preview.
                 for (const auto& e : scene.entities)
                     if (e.has_light && e.engine_entity != kInvalidEntityId) RemoveEntityLight(e.engine_entity);
@@ -3906,9 +3906,9 @@ extern "C" int player_main(int argc, char** argv)
             // M3 追踪：消费 ARKit 相机位姿汇 → 相机实体 SetEntityTransform。
             // ARKit 世界 = 米制 Y-up 右手，欧拉角弧度，与引擎场景同约定
             // （基变换细化留 M3 后续；初始方位差由首次扫描对齐吸收）。
-            if (primal::scan::TrackingPoseAvailable()) {
-                primal::scan::CameraPose tp{};
-                if (primal::scan::TryConsumeTrackingPose(&tp)) {
+            if (prism::scan::TrackingPoseAvailable()) {
+                prism::scan::CameraPose tp{};
+                if (prism::scan::TryConsumeTrackingPose(&tp)) {
                     const float tpos[3] = { tp.px, tp.py, tp.pz };
                     const float trot[3] = { tp.pitch, tp.yaw, tp.roll };
                     const float tscl[3] = { 1.f, 1.f, 1.f };
@@ -4170,7 +4170,7 @@ extern "C" int player_main(int argc, char** argv)
     }
 
 #if defined(PRIMAL_SCAN_LIDAR)
-    primal::scan::ReleaseScanMeshes();
+    prism::scan::ReleaseScanMeshes();
 #endif
 #ifdef PRIMAL_PLAYER_MAC_VULKAN
     if (windowed && platform == kPlatformVulkan) PlayerVulkanSurfaceClose();

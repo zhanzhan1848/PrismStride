@@ -11,7 +11,7 @@
 #include "Graphics/RHI/Platforms/Metal/MetalShader.h"
 #include "Graphics/RHI/Platforms/Metal/MetalPipeline.h"
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 
 // Simple MSL Shader Source for testing

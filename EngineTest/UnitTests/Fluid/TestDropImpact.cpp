@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-using namespace primal::fluid;
+using namespace prism::fluid;
 
 struct DropTierResult {
     std::size_t particleCount{};

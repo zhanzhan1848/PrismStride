@@ -20,7 +20,7 @@
 // surface->view())` continue to work without any changes.
 extern "C" void* PassThroughMTKView_Create(void* device, double x, double y, double w, double h);
 
-namespace primal::graphics::metal
+namespace prism::graphics::metal
 {
     namespace
     {
@@ -160,7 +160,7 @@ bool metal_surface::create()
                 // takes no arguments and returns void. The variadic-cast
                 // pattern is the Apple-recommended way to call
                 // objc_msgSend from C++. We spell out `objc_object*`
-                // rather than `id` because primal::id is a namespace in
+                // rather than `id` because prism::id is a namespace in
                 // Engine/Common/Id.h and shadows the Objective-C `id`
                 // typedef in this translation unit.
 #if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE

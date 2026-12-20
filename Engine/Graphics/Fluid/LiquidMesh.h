@@ -6,9 +6,9 @@
 #include <array>
 #include <cstdint>
 
-namespace primal::graphics::rhi { class RHICommandBuffer; }
+namespace prism::graphics::rhi { class RHICommandBuffer; }
 
-namespace primal::graphics::fluid {
+namespace prism::graphics::fluid {
 
 // Triple-buffered GPU publisher for a dynamically reconstructed liquid surface.
 // The caller must wait for the selected frame slot before PublishFrame so that
@@ -23,7 +23,7 @@ public:
     bool PublishFrame(rhi::RHIDeviceBase* device,
                       rhi::RHICommandBuffer* command,
                       std::uint32_t frameIndex,
-                      const ::primal::fluid::LiquidSurfaceMeshData& data,
+                      const ::prism::fluid::LiquidSurfaceMeshData& data,
                       double seconds);
     void Shutdown(rhi::RHIDeviceBase* device);
 
@@ -61,4 +61,4 @@ private:
     bool initialized_{false};
 };
 
-} // namespace primal::graphics::fluid
+} // namespace prism::graphics::fluid

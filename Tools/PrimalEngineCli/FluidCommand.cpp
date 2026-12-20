@@ -18,8 +18,8 @@
 #include <string_view>
 
 namespace fs = std::filesystem;
-using namespace primal;
-using namespace primal::fluid;
+using namespace prism;
+using namespace prism::fluid;
 namespace {
 
 std::string quoted_json(std::string_view s) {
@@ -165,7 +165,7 @@ bool simulate(const SessionConfig& c,unsigned last,const fs::path& output,Frame&
         bool ownsScheduler = !jobsystem::JobSystem::IsRunning() && jobsystem::JobSystem::Initialize();
         ~SolverWorkers() { if (ownsScheduler) jobsystem::JobSystem::Shutdown(); }
     } workers;
-    namespace rhi = primal::graphics::rhi;
+    namespace rhi = prism::graphics::rhi;
     std::unique_ptr<rhi::RHIDeviceBase, decltype(&rhi::DestroyRHIDevice)> device(nullptr, &rhi::DestroyRHIDevice);
     if (c.solverBackend == "gpu" && c.preset != SessionPreset::floating_sphere) {
         rhi::DeviceDesc desc{};

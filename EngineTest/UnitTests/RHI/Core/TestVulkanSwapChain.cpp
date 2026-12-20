@@ -63,7 +63,7 @@ static void SetWindowFullscreen(void* nsWindow, bool fullscreen) {
 #define TEST_CAPTION(s) s
 #endif
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
 namespace et = EngineTest;
 
@@ -93,11 +93,11 @@ TestResult TestSwapChainCreate_NullWindow() {
 
 TestResult TestSwapChainAcquireImage() {
     // === 平台 window ===
-    primal::platform::window_init_info wi{};
+    prism::platform::window_init_info wi{};
     wi.caption = TEST_CAPTION("VulkanSwapChain Test");
     wi.width = 128;
     wi.height = 128;
-    primal::platform::window win = primal::platform::create_window(&wi);
+    prism::platform::window win = prism::platform::create_window(&wi);
     if (!win.is_valid()) {
         std::cerr << "[TestSwapChainAcquireImage] platform::create_window failed — skip" << std::endl;
         return TestResult::Passed;  // headless CI 可能跑不动,不算 fail
@@ -113,7 +113,7 @@ TestResult TestSwapChainAcquireImage() {
 
     // === SwapChain ===
     SwapChainDesc scd{};
-    scd.window = static_cast<primal::platform::window_handle>(win.handle());
+    scd.window = static_cast<prism::platform::window_handle>(win.handle());
     scd.width = 128;
     scd.height = 128;
     scd.format = DataFormat::BGRA8_UNorm;
@@ -142,17 +142,17 @@ TestResult TestSwapChainAcquireImage() {
     }
 
     device->Shutdown();
-    primal::platform::remove_window(win.get_id());
+    prism::platform::remove_window(win.get_id());
     return TestResult::Passed;
 }
 
 TestResult TestSwapChainAcquirePresent() {
     // === 平台 window ===
-    primal::platform::window_init_info wi{};
+    prism::platform::window_init_info wi{};
     wi.caption = TEST_CAPTION("VulkanSwapChain Acquire/Present");
     wi.width = 128;
     wi.height = 128;
-    primal::platform::window win = primal::platform::create_window(&wi);
+    prism::platform::window win = prism::platform::create_window(&wi);
     if (!win.is_valid()) {
         std::cerr << "[TestSwapChainAcquirePresent] platform::create_window failed — skip" << std::endl;
         return TestResult::Passed;
@@ -168,7 +168,7 @@ TestResult TestSwapChainAcquirePresent() {
 
     // === SwapChain ===
     SwapChainDesc scd{};
-    scd.window = static_cast<primal::platform::window_handle>(win.handle());
+    scd.window = static_cast<prism::platform::window_handle>(win.handle());
     scd.width = 128;
     scd.height = 128;
     scd.format = DataFormat::BGRA8_UNorm;
@@ -238,7 +238,7 @@ TestResult TestSwapChainAcquirePresent() {
     }
 
     device->Shutdown();
-    primal::platform::remove_window(win.get_id());
+    prism::platform::remove_window(win.get_id());
     return result;
 }
 
@@ -286,12 +286,12 @@ ResizeRunResult RunResizeTestPass(bool enableResize) {
                               {144, 112}, {96, 160}, {160, 96}, {128, 128} };
 
     // 窗口
-    primal::platform::window_init_info wi{};
+    prism::platform::window_init_info wi{};
     wi.caption = enableResize ? TEST_CAPTION("VulkanSwapChain ResizeRecovery")
                               : TEST_CAPTION("VulkanSwapChain Baseline");
     wi.width = 128;
     wi.height = 128;
-    primal::platform::window win = primal::platform::create_window(&wi);
+    prism::platform::window win = prism::platform::create_window(&wi);
     if (!win.is_valid()) return result;
 
     DeviceDesc dd{};
@@ -300,14 +300,14 @@ ResizeRunResult RunResizeTestPass(bool enableResize) {
     dd.enableDebug = true;
     RHIDeviceBase* device = CreateRHIDevice(dd);
     if (!device) {
-        primal::platform::remove_window(win.get_id());
+        prism::platform::remove_window(win.get_id());
         return result;
     }
     VulkanDevice* vkDev = static_cast<VulkanDevice*>(device);
 
     // SwapChain
     SwapChainDesc scd{};
-    scd.window = static_cast<primal::platform::window_handle>(win.handle());
+    scd.window = static_cast<prism::platform::window_handle>(win.handle());
     scd.width = 128;
     scd.height = 128;
     scd.format = DataFormat::BGRA8_UNorm;
@@ -316,7 +316,7 @@ ResizeRunResult RunResizeTestPass(bool enableResize) {
     RHISwapChain* sc = device->CreateSwapChain(scd);
     if (!sc) {
         device->Shutdown();
-        primal::platform::remove_window(win.get_id());
+        prism::platform::remove_window(win.get_id());
         return result;
     }
 
@@ -327,7 +327,7 @@ ResizeRunResult RunResizeTestPass(bool enableResize) {
         std::cerr << "[ResizeRecovery] gradient SPIR-V missing — aborting pass" << std::endl;
         device->DestroySwapChain(sc);
         device->Shutdown();
-        primal::platform::remove_window(win.get_id());
+        prism::platform::remove_window(win.get_id());
         return result;
     }
     ShaderHandle vs = device->CreateShader(vert.data(), vert.size(), ShaderStage::Vertex, "main");
@@ -503,7 +503,7 @@ ResizeRunResult RunResizeTestPass(bool enableResize) {
     device->DestroyShader(vs);
     device->DestroySwapChain(sc);
     device->Shutdown();
-    primal::platform::remove_window(win.get_id());
+    prism::platform::remove_window(win.get_id());
     return result;
 }
 
@@ -560,11 +560,11 @@ TestResult TestSwapChainResizeRecovery() {
 // ============================================================================
 TestResult TestSwapChainManualAcceptanceProtocol() {
     // === 平台 window ===
-    primal::platform::window_init_info wi{};
+    prism::platform::window_init_info wi{};
     wi.caption = TEST_CAPTION("VulkanSwapChain ManualAcceptance");
     wi.width = 256;
     wi.height = 256;
-    primal::platform::window win = primal::platform::create_window(&wi);
+    prism::platform::window win = prism::platform::create_window(&wi);
     if (!win.is_valid()) {
         std::cerr << "[ManualAcceptance] platform::create_window failed — skip" << std::endl;
         return TestResult::Skipped;
@@ -579,7 +579,7 @@ TestResult TestSwapChainManualAcceptanceProtocol() {
     VulkanDevice* vkDev = static_cast<VulkanDevice*>(device);
 
     SwapChainDesc scd{};
-    scd.window = static_cast<primal::platform::window_handle>(win.handle());
+    scd.window = static_cast<prism::platform::window_handle>(win.handle());
     scd.width = 256;
     scd.height = 256;
     scd.format = DataFormat::BGRA8_UNorm;
@@ -595,7 +595,7 @@ TestResult TestSwapChainManualAcceptanceProtocol() {
         std::cerr << "[ManualAcceptance] gradient SPIR-V missing — skip" << std::endl;
         device->DestroySwapChain(sc);
         device->Shutdown();
-        primal::platform::remove_window(win.get_id());
+        prism::platform::remove_window(win.get_id());
         return TestResult::Skipped;
     }
     ShaderHandle vs = device->CreateShader(vert.data(), vert.size(), ShaderStage::Vertex, "main");
@@ -799,7 +799,7 @@ TestResult TestSwapChainManualAcceptanceProtocol() {
     device->DestroyShader(vs);
     device->DestroySwapChain(sc);
     device->Shutdown();
-    primal::platform::remove_window(win.get_id());
+    prism::platform::remove_window(win.get_id());
     return TestResult::Passed;
 }
 

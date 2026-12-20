@@ -1,15 +1,15 @@
 #include "Graphics/RHI/Platforms/Vulkan/PassTimestampTicket.h"
 #include <cstdio>
 #include <bit>
-using primal::graphics::rhi::FrameSlotCompletion;
-using primal::graphics::rhi::pass_timestamp::Tickets;
+using prism::graphics::rhi::FrameSlotCompletion;
+using prism::graphics::rhi::pass_timestamp::Tickets;
 int main(){int n=0,f=0;auto c=[&](bool b,const char* s){++n;if(!b){++f;std::fprintf(stderr,"FAIL %s\n",s);}};FrameSlotCompletion fence;Tickets t;
  c(!t.OnFence(fence,0,4),"unpublished fence");fence.Publish(0);c(t.OnFence(fence,0,4),"initial completion");c(t.Get(0)->status==Tickets::Status::Free,"initial fence has no result");
  c(t.Start(0,2,4,128,1),"record start");c(!t.Start(0,2,4,128,2),"multiple graph cannot reset");c(!t.OnFence(fence,0,4),"no repeated serial");
  c(!t.Commit(0,2,4,128,3,true,true),"wrong ticket");c(t.Get(0)->status==Tickets::Status::Quarantine,"mismatch quarantined");fence.Invalidate();fence.Publish(0);t.OnFence(fence,0,4);c(t.Get(0)->status==Tickets::Status::Quarantine,"later serial cannot redeem unknown submission");
  fence.Invalidate();fence.Publish(1);c(t.OnFence(fence,1,5),"other slot");c(t.Start(1,8,5,144,3),"slot1 start");c(t.Commit(1,8,5,144,3,true,true),"exact submitted");c(!t.Retire(1,t.Get(1)->generation),"not complete cannot retire");
  fence.Invalidate();fence.Publish(2);c(!t.OnFence(fence,1,5),"wrong active slot");fence.Invalidate();fence.Publish(1);c(t.OnFence(fence,1,5),"fence completion");auto g=t.Get(1)->generation;c(t.Get(1)->status==Tickets::Status::Ready,"completed ready");c(!t.Retire(1,g+1),"wrong generation rejected");c(t.Retire(1,g),"retire once");c(!t.Retire(1,g),"double retire rejected");c(t.Start(1,9,5,240,4),"new generation after frame jump");c(t.Get(1)->generation==g+1,"generation increases");c(!t.Commit(1,9,5,240,4,false,true),"failed end quarantines");
- using primal::graphics::rhi::pass_timestamp::BoundTickets;
+ using prism::graphics::rhi::pass_timestamp::BoundTickets;
  {
   BoundTickets owned;FrameSlotCompletion first;
   c(owned.binding.BindOrMatch(0x1000,1),"bind actual device lifetime");first.Publish(0);
@@ -28,7 +28,7 @@ int main(){int n=0,f=0;auto c=[&](bool b,const char* s){++n;if(!b){++f;std::fpri
   c(owned.binding.BindOrMatch(0x2000,3),"new device binds after cleanup");
   c(!owned.binding.BindOrMatch(0x2000,0),"unknown generation rejected");
  }
- using primal::graphics::rhi::pass_timestamp::Evaluate;
+ using prism::graphics::rhi::pass_timestamp::Evaluate;
  c(!Evaluate(-4,1,1,1,2,64,1,100).accepted,"injected device error rejected");
  c(!Evaluate(0,1,0,1,2,64,1,100).accepted,"partial availability rejected");
  c(!Evaluate(0,1,1,1,2,0,1,100).accepted,"unsupported valid bits rejected");

@@ -6,7 +6,7 @@
 
 #include <vector>
 
-namespace primal::navigation::test {
+namespace prism::navigation::test {
 
 struct mesh_builder {
     std::vector<f32> positions;
@@ -70,4 +70,4 @@ inline bool near3(const math::v3& a, const math::v3& b, f32 tol)
     return fabsf(a.x - b.x) <= tol && fabsf(a.y - b.y) <= tol && fabsf(a.z - b.z) <= tol;
 }
 
-} // namespace primal::navigation::test
+} // namespace prism::navigation::test

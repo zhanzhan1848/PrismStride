@@ -6,7 +6,7 @@
 #include "DawnDevice.h"
 #include <iostream>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 DawnSampler::DawnSampler(DawnDevice& device)
     : device_(device) {}
@@ -55,6 +55,6 @@ void DawnSampler::Destroy() {
     }
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_WEBGPU

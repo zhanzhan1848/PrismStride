@@ -19,8 +19,8 @@
 #include <cstring>
 #include <string>
 
-namespace pfx = primal::pfx;
-namespace math = primal::math;
+namespace pfx = prism::pfx;
+namespace math = prism::math;
 
 namespace {
 
@@ -35,8 +35,8 @@ pfx::interop::rigid_spawn_policy policy_from_program(const pfx::emitter_program&
     p.friction = ip.friction;
     p.max_live_bodies = ip.max_bodies;
     p.emit_collision_events = true;   // P3.2:刚体粒子默认产出碰撞事件
-    p.layer = ip.self_collision ? primal::simulation::layers::kDynamic
-                                : primal::simulation::layers::kParticle;
+    p.layer = ip.self_collision ? prism::simulation::layers::kDynamic
+                                : prism::simulation::layers::kParticle;
 
     bool convex_ok = false;
     if (ip.collider == 1 && !prog.instance_mesh_path.empty()) {
@@ -60,7 +60,7 @@ pfx::interop::rigid_spawn_policy policy_from_program(const pfx::emitter_program&
     }
     if (!convex_ok) {
         p.collider = rigid_policy::collider_kind::primitive;
-        p.shape = primal::simulation::body_desc::shape::sphere;
+        p.shape = prism::simulation::body_desc::shape::sphere;
         p.half_extents = math::v3{ ip.radius, 0.f, 0.f };
     }
     return p;

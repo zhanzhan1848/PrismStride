@@ -2,7 +2,7 @@
 
 #include "CommonHeaders.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 // ============================================================================
 // PassDebugView — 视口实时 pass 可视化视图（编辑器 PASS 下拉的引擎侧单一事实源）
@@ -57,4 +57,4 @@ const char* GetPassDebugViewName(u32 view);
 // 按名解析（大小写不敏感）。未知名返回 -1。
 s32 ParsePassDebugViewName(const char* name);
 
-} // namespace primal::graphics
+} // namespace prism::graphics

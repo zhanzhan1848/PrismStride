@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <cstdlib>
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 // ============================================================================
 // GIWarmup — PRIMAL_SC_WARMUP_FRAMES 单点定义（GI 能量所有权修复 Phase 1a，
@@ -58,4 +58,4 @@ inline float GIProbeBootstrapFactor(u32 frame) {
     return std::max(0.0f, std::min(1.0f, 1.0f - t));
 }
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

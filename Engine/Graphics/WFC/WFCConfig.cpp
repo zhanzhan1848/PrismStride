@@ -12,7 +12,7 @@
 
 #include "WFCConfig.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 u32 WFCConfig::GetParamDescriptors(pcg::PCGParamDescriptor* out, u32 max_count) {
     // Static-lifetime strings — pointer-stable for editor hot-reload.
@@ -79,4 +79,4 @@ u32 WFCConfig::GetParamDescriptors(pcg::PCGParamDescriptor* out, u32 max_count) 
     return kCount;
 }
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

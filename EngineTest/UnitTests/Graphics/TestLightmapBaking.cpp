@@ -19,7 +19,7 @@
 #include <string>
 #include <vector>
 
-using namespace primal::graphics::baking;
+using namespace prism::graphics::baking;
 
 namespace {
 

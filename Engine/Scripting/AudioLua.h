@@ -12,7 +12,7 @@ extern "C" {
 #include "lauxlib.h"
 }
 
-namespace primal::scripting {
+namespace prism::scripting {
 
 // EngineDLL AudioAPI 的两个落点（宿主链接注入；实现见 AudioAPI.cpp——这里
 // 只声明签名，链接期解析，避免 Scripting → EngineDLL 反向依赖）。
@@ -77,4 +77,4 @@ inline void register_audio_table(lua_State* L)
     lua_setglobal(L, "audio");
 }
 
-} // namespace primal::scripting
+} // namespace prism::scripting

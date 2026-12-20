@@ -12,7 +12,7 @@
 #include "WFCTypes.h"
 #include "../../Utilities/MathTypes.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 // Compute the 8-bit signature for a single face of `tile` after applying
 // the variant's Y-axis rotation (variant * 90 degrees).
@@ -31,4 +31,4 @@ SocketEncoding DeriveSocketEncoding(const WFCTile& tile, u32 variant);
 // Implemented in Phase C.1 T16.
 bool AreSocketsCompatible(u8 sig_a, u8 sig_b, WFCFace face);
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

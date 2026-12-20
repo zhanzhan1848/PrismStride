@@ -120,7 +120,7 @@ static bool ReadDDGIAnalyticFirstRhoClusterMaterials(
 static bool BuildDDGIAnalyticFirstRhoMapping(
     const std::vector<SCProofTriangle>& original,
     const std::vector<u8>& nativeMapping,
-    const primal::utl::vector<SceneDataMeshInfo>& sceneMeshes,
+    const prism::utl::vector<SceneDataMeshInfo>& sceneMeshes,
     const nanite::GPUMaterialRegistry* materialRegistry,
     const std::vector<u32>& actualInstanceMaterials,
     std::vector<u8>& mappingBytes, std::string& error) {

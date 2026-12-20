@@ -4,7 +4,7 @@
 #include <iostream>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 ColorHistoryManager::~ColorHistoryManager() {
     Shutdown();
@@ -239,4 +239,4 @@ bool ColorHistoryManager::CopyColorTexture(rhi::ResourceHandle source,
     return true;
 }
 
-} // namespace primal::graphics::nanite
+} // namespace prism::graphics::nanite

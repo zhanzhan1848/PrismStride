@@ -11,7 +11,7 @@
 #include <string_view>
 #include <vector>
 
-namespace primal::platform
+namespace prism::platform
 {
     using SteadyNs = std::chrono::nanoseconds;
 
@@ -77,7 +77,7 @@ namespace primal::platform
     {
         int width = 1280;
         int height = 720;
-        const char* title = "PrimalPlayer";
+        const char* title = "Prism Player";
         bool resizable = true;
         bool fullscreen = false;
         /// 强制后端；空 / "auto" = 按环境探测（Linux: WAYLAND_DISPLAY → Wayland，否则 X11）。

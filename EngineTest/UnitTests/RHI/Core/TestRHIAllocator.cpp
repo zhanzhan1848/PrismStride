@@ -8,9 +8,9 @@
 
 #include "Utilities/MathTypes.h"
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 using namespace Engine::Test;
-using namespace primal::math;
+using namespace prism::math;
 
 // 测试用的数据结构
 struct TestData {

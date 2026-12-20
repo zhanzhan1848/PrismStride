@@ -2,7 +2,7 @@
 #include "Engine/Graphics/RHI/Core/RHIMath.h"
 #include <vector>
 
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 using namespace graphics::rhi;
 namespace smath = graphics::rhi::math;
 struct ShadowParameters {

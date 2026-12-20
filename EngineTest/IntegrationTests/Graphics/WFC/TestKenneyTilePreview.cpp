@@ -63,7 +63,7 @@ static void SyncWfcHudIfWasm(const char* obs, const char* origin,
 }
 // Mouse + keyboard from EmscriptenInput.cpp. We use EmscriptenGetKeyState
 // (raw keyCode lookup against a local array updated by emscripten callbacks)
-// instead of primal::input — primal::input's keyboard path is unused on WASM
+// instead of prism::input — prism::input's keyboard path is unused on WASM
 // and routes through a different system than the basic renderer demo. The
 // basic renderer uses this exact pattern and WASD works there.
 //   W=87 A=65 S=83 D=68 Q=81 E=69 Shift=16
@@ -77,9 +77,9 @@ bool EmscriptenGetKeyState(int keyCode);
 static inline void SyncWfcHudIfWasm(const char*, const char*, u32, u32, u32, u32) {}
 #endif
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-using namespace primal::math;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+using namespace prism::math;
 
 // Singleton instance pointer — set in Initialize, cleared in Shutdown.
 // Lets the WASM C ABI exports route panel actions to the live test case.
@@ -90,7 +90,7 @@ KenneyTilePreviewTestCase* KenneyTilePreviewTestCase::g_instance_{nullptr};
 // ============================================================================
 
 Engine_Test::Engine_Test()
-    : primal::test::RenderTestRunner(std::make_unique<KenneyTilePreviewTestCase>())
+    : prism::test::RenderTestRunner(std::make_unique<KenneyTilePreviewTestCase>())
 {}
 
 // ============================================================================
@@ -101,7 +101,7 @@ KenneyTilePreviewTestCase::KenneyTilePreviewTestCase() {
     // 4 cells per Step × 1 Step per frame → ~64 frames for a 256-cell grid.
     // 16ms budget is generous; on Apple Silicon the solver finishes each
     // Step in well under 1ms.
-    budget_ = std::make_unique<primal::graphics::wfc::WFCSolveBudget>(4u, 16u);
+    budget_ = std::make_unique<prism::graphics::wfc::WFCSolveBudget>(4u, 16u);
 }
 
 // ============================================================================
@@ -122,11 +122,11 @@ KenneyTilePreviewTestCase::KenneyTilePreviewTestCase() {
 
 void KenneyTilePreviewTestCase::RegisterStylesIfNeeded() {
     if (styles_registered_) return;
-    auto& reg = primal::graphics::wfc::WFCTileStyleRegistry::Instance();
-    reg.RegisterStyle(std::make_unique<primal::test::kenney::KenneyDungeonStyle>(
+    auto& reg = prism::graphics::wfc::WFCTileStyleRegistry::Instance();
+    reg.RegisterStyle(std::make_unique<prism::test::kenney::KenneyDungeonStyle>(
         pipeline, kenney_dir_, kenney_colormap_));
-    reg.RegisterStyle(std::make_unique<primal::graphics::wfc::RuinsStyle>());
-    reg.RegisterStyle(std::make_unique<primal::graphics::wfc::ProceduralRoomPackStyle>());
+    reg.RegisterStyle(std::make_unique<prism::graphics::wfc::RuinsStyle>());
+    reg.RegisterStyle(std::make_unique<prism::graphics::wfc::ProceduralRoomPackStyle>());
     styles_registered_ = true;
 }
 
@@ -141,11 +141,11 @@ bool KenneyTilePreviewTestCase::Initialize() {
     g_instance_ = this;
 
     // 1. Window
-    primal::platform::window_init_info winInfo{};
+    prism::platform::window_init_info winInfo{};
     winInfo.caption = "TestKenneyTilePreview - WFC Style Compose";
     winInfo.width = window_width_;
     winInfo.height = window_height_;
-    window = primal::platform::create_window(&winInfo);
+    window = prism::platform::create_window(&winInfo);
     if (!window.is_valid()) return false;
 
     // 2. RHI device + register with global device_manager.
@@ -276,9 +276,9 @@ bool KenneyTilePreviewTestCase::Initialize() {
 // render slot into WFCTile::mesh_handles.
 
 bool KenneyTilePreviewTestCase::InitFromActiveStyles() {
-    using namespace primal::graphics::wfc;
-    using namespace primal::graphics::rhi;
-    namespace content = primal::content;
+    using namespace prism::graphics::wfc;
+    using namespace prism::graphics::rhi;
+    namespace content = prism::content;
 
     if (active_styles_.empty()) {
         std::cerr << "[TestKenneyTilePreview] active_styles_ empty" << std::endl;
@@ -304,8 +304,8 @@ bool KenneyTilePreviewTestCase::InitFromActiveStyles() {
     // Wire mesh_handles for every tile that didn't self-register (i.e. any
     // non-Dungeon tile). Dungeon tiles already have mesh_handles[v] set to
     // the catalog's render slot from KenneyDungeonStyle::AppendTiles.
-    primal::id::id_type noTex[3] = {
-        primal::id::invalid_id, primal::id::invalid_id, primal::id::invalid_id
+    prism::id::id_type noTex[3] = {
+        prism::id::invalid_id, prism::id::invalid_id, prism::id::invalid_id
     };
     auto* fwd = pipeline->GetForwardRenderer();
     const u32 tile_count = registry_->Count();
@@ -318,12 +318,12 @@ bool KenneyTilePreviewTestCase::InitFromActiveStyles() {
                       << std::endl;
             return false;
         }
-        const primal::id::id_type geo =
+        const prism::id::id_type geo =
             content::RegisterProceduralMesh(const_cast<RHIMeshAsset&>(*assets[tid]));
         pipeline->RegisterMeshEntity(geo, noTex, 3);
         const u32 slot = fwd ? (fwd->GetMeshInfoCount() - 1u) : 0u;
         for (u32 v = 0; v < WFCTile::MaxVariants; ++v) {
-            t.mesh_handles[v] = primal::geometry::geometry_id{slot};
+            t.mesh_handles[v] = prism::geometry::geometry_id{slot};
         }
     }
 
@@ -339,8 +339,8 @@ bool KenneyTilePreviewTestCase::InitFromActiveStyles() {
 // WFCDistanceObserver is constructed (in ReseedSolver). MinEntropy ignores
 // the result.
 
-primal::graphics::wfc::WFCGridCoord KenneyTilePreviewTestCase::ComputeOrigin() const {
-    using namespace primal::graphics::wfc;
+prism::graphics::wfc::WFCGridCoord KenneyTilePreviewTestCase::ComputeOrigin() const {
+    using namespace prism::graphics::wfc;
     switch (origin_preset_) {
         case OriginPreset::Center:
             return {static_cast<s32>(grid_w_) / 2,
@@ -366,7 +366,7 @@ primal::graphics::wfc::WFCGridCoord KenneyTilePreviewTestCase::ComputeOrigin() c
 // reseeds — only the grid/solver/budget state resets.
 
 void KenneyTilePreviewTestCase::ReseedSolver() {
-    using namespace primal::graphics::wfc;
+    using namespace prism::graphics::wfc;
 
     DestroyAllSpawnedEntities();
 
@@ -448,10 +448,10 @@ void KenneyTilePreviewTestCase::HandleGridEditKeys() {
     constexpr int kComma = 188, kPeriod = 190, kMinus = 189, kPlus = 187;
     constexpr int kR = 82, kT = 84, kO = 79, kP = 80, kM = 77;
 #else
-    using ic = primal::input::input_code;
+    using ic = prism::input::input_code;
     auto key_now = [](ic::code c) {
-        primal::input::input_value v{};
-        primal::input::get(primal::input::input_source::keyboard, c, v);
+        prism::input::input_value v{};
+        prism::input::get(prism::input::input_source::keyboard, c, v);
         return v.current.x > 0.5f;
     };
     constexpr ic::code kBracketOpen  = ic::key_bracket_open;
@@ -620,7 +620,7 @@ void KenneyTilePreviewTestCase::HandleGridEditKeys() {
 // ============================================================================
 
 void KenneyTilePreviewTestCase::PrintGridState(const char* why) {
-    using namespace primal::graphics::wfc;
+    using namespace prism::graphics::wfc;
     std::cout << "[TestKenneyTilePreview] " << why
               << " → grid=" << grid_w_ << "x" << grid_h_ << "x" << grid_d_
               << " seed=" << rng_seed_
@@ -650,7 +650,7 @@ void KenneyTilePreviewTestCase::PrintGridState(const char* why) {
 // ============================================================================
 
 void KenneyTilePreviewTestCase::DestroyAllSpawnedEntities() {
-    using namespace primal::graphics::pcg;
+    using namespace prism::graphics::pcg;
     // Drain RenderScene proxies BEFORE clearing the list —
     // SyncEntitiesToRenderScene only RemoveProxy's for entities that are
     // still in pcg_entity_ids_. If we let ClearPCGEntities() empty the list
@@ -680,8 +680,8 @@ void KenneyTilePreviewTestCase::DestroyAllSpawnedEntities() {
 //   5. Detect completion (Done / GivenUp) + log per-tile distribution.
 
 void KenneyTilePreviewTestCase::PumpSolverFrame() {
-    using namespace primal::graphics::wfc;
-    using namespace primal::graphics::pcg;
+    using namespace prism::graphics::wfc;
+    using namespace prism::graphics::pcg;
 
     if (solver_done_ || !solver_ || !budget_) return;
 
@@ -762,7 +762,7 @@ void KenneyTilePreviewTestCase::PumpSolverFrame() {
 // to zero doesn't pass.
 
 void KenneyTilePreviewTestCase::CheckSmokeAsserts() {
-    using namespace primal::graphics::wfc;
+    using namespace prism::graphics::wfc;
     if (!grid_ || !registry_) return;
 
     const auto& cells = grid_->Cells();
@@ -829,7 +829,7 @@ void KenneyTilePreviewTestCase::CheckSmokeAsserts() {
 // status.
 
 void KenneyTilePreviewTestCase::DegradeToSingleSet() {
-    using namespace primal::graphics::wfc;
+    using namespace prism::graphics::wfc;
     if (active_styles_.empty()) return;
     const IWFCTileStyle* s = WFCTileStyleRegistry::Instance().GetStyle(active_styles_.front());
     const char* cat_name = s ? s->GetName() : "?";
@@ -893,7 +893,7 @@ void KenneyTilePreviewTestCase::UpdateCameraFromInput() {
     last_time = now;
 
 #ifdef __EMSCRIPTEN__
-    // On WASM we bypass primal::input — that path isn't wired on WASM and the
+    // On WASM we bypass prism::input — that path isn't wired on WASM and the
     // basic renderer demo (TestDawnForwardRenderer) uses raw keyCode lookups
     // directly. Emscripten keyCodes: A=65 W=87 S=83 D=68 Q=81 E=69 Shift=16
     // Arrows: left=37 up=38 right=39 down=40.
@@ -904,12 +904,12 @@ void KenneyTilePreviewTestCase::UpdateCameraFromInput() {
     constexpr int kShift = 16;
     constexpr int kLeft = 37, kUp = 38, kRight = 39, kDown = 40;
 #else
-    auto key_down = [](primal::input::input_code::code code) {
-        primal::input::input_value v{};
-        primal::input::get(primal::input::input_source::keyboard, code, v);
+    auto key_down = [](prism::input::input_code::code code) {
+        prism::input::input_value v{};
+        prism::input::get(prism::input::input_source::keyboard, code, v);
         return v.current.x > 0.5f;
     };
-    using ic = primal::input::input_code;
+    using ic = prism::input::input_code;
     auto kW = ic::key_w, kA = ic::key_a, kS = ic::key_s, kD = ic::key_d;
     auto kQ = ic::key_q, kE = ic::key_e, kShift = ic::key_shift;
     auto kLeft = ic::key_left, kUp = ic::key_up, kRight = ic::key_right, kDown = ic::key_down;
@@ -1075,8 +1075,8 @@ void KenneyTilePreviewTestCase::Shutdown() {
     if (scene) { delete scene; scene = nullptr; }
     if (view)  { delete view;  view = nullptr; }
     if (window.is_valid()) {
-        primal::platform::remove_window(window.get_id());
+        prism::platform::remove_window(window.get_id());
     }
     device.reset();
-    primal::content::shutdown();
+    prism::content::shutdown();
 }

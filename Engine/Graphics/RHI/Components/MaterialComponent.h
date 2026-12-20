@@ -12,7 +12,7 @@
 #include "Engine/Graphics/RHI/Core/RHITypes.h"
 #include <memory>
 
-namespace primal::graphics {
+namespace prism::graphics {
     class Material;
     class MaterialInstance;
 

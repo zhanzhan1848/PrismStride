@@ -14,7 +14,7 @@ extern "C" {
 #include "lauxlib.h"
 }
 
-namespace primal::scripting {
+namespace prism::scripting {
 
 struct character_api_bridge
 {
@@ -90,4 +90,4 @@ inline void register_character_table(lua_State* L)
     lua_setglobal(L, "character");
 }
 
-} // namespace primal::scripting
+} // namespace prism::scripting

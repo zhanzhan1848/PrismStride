@@ -9,7 +9,7 @@
 #include <fstream>
 #include <thread>
 
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 // Sponza albedo parity: a format-matched WGSL linear blit for each mip.
 // Source/destination views select disjoint subresources; WebGPU owns barriers.
 inline bool GenerateAlbedoMips(graphics::rhi::DawnDevice& device,
@@ -112,7 +112,7 @@ inline bool GenerateAlbedoMips(graphics::rhi::DawnDevice& device,
     while (!completion.done || !validation.done) {
         wgpuInstanceProcessEvents(device.GetInstance());
         if (std::chrono::steady_clock::now() - start > std::chrono::seconds(30)) {
-            primal::diag::Emit(primal::diag::kLevelError, "DawnAlbedoMips", "Completion timeout; resource ownership unknown");
+            prism::diag::Emit(prism::diag::kLevelError, "DawnAlbedoMips", "Completion timeout; resource ownership unknown");
             std::_Exit(7);
         }
 #ifdef __EMSCRIPTEN__
@@ -122,7 +122,7 @@ inline bool GenerateAlbedoMips(graphics::rhi::DawnDevice& device,
 #endif
     }
     if (!completion.ok || !validation.ok)
-        primal::diag::Emit(primal::diag::kLevelError, "DawnAlbedoMips", "Mip generation or validation failed");
+        prism::diag::Emit(prism::diag::kLevelError, "DawnAlbedoMips", "Mip generation or validation failed");
     return completion.ok && validation.ok;
 }
-} // namespace primal::tests::dawn_sponza
+} // namespace prism::tests::dawn_sponza

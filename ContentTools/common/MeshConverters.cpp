@@ -1,6 +1,6 @@
 #include "MeshConverters.h"
 
-namespace primal::tools {
+namespace prism::tools {
 
 void to_processable(const mesh& src, ProcessableMesh& dst) {
     dst.name         = src.name;
@@ -60,4 +60,4 @@ void from_processable(const ProcessableMesh& src, mesh& dst) {
     dst.lod_id        = u32_invalid_id;
 }
 
-}  // namespace primal::tools
+}  // namespace prism::tools

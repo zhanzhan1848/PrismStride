@@ -45,11 +45,11 @@
 #include "Graphics/RHI/Platforms/Vulkan/VulkanCommandBuffer.h"
 #endif
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 using namespace rhi;
 using namespace rendergraph;
-namespace rhimath = primal::graphics::rhi::math;
+namespace rhimath = prism::graphics::rhi::math;
 
 // Compute writes require a native UAV. The D3D12 DEFAULT heap cannot be
 // mapped, so seed new buffers before any shader can read or partially update them.
@@ -5726,4 +5726,4 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
 
 #include "BoundaryLightingProof.inl"
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

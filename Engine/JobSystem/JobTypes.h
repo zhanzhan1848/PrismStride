@@ -2,7 +2,7 @@
 
 #include "CommonHeaders.h"
 
-namespace primal::jobsystem {
+namespace prism::jobsystem {
 
 // Job identifier type
 using job_id = u32;
@@ -98,4 +98,4 @@ struct JobSchedulerConfig
     }
 };
 
-} // namespace primal::jobsystem
+} // namespace prism::jobsystem

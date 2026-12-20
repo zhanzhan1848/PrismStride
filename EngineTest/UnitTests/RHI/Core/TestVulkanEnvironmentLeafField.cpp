@@ -13,7 +13,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <vector>
-using namespace primal;using namespace primal::graphics;using namespace primal::graphics::rhi;
+using namespace prism;using namespace prism::graphics;using namespace prism::graphics::rhi;
 void require(bool ok,const char* message){if(!ok)throw std::runtime_error(message);}
 #if defined(ENV_FIELD_FORCE_PROPOSAL)
 static constexpr const char* fieldPath="Docs/reports/primal-environment-sdf-hybrid-20261102/leaf-field-forced-proposal.bin";static constexpr u64 expectedFieldHash=12571999071621920849ull;static constexpr const char* fieldMode="forced-proposal";

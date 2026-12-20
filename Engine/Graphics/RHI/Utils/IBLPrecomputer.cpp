@@ -14,7 +14,7 @@
 #include "Engine/Common/CoreLogStream.h"
 #include "Graphics/Utils/ShaderRegistry.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // The shader parameters are shared across backends. Dispatch Z selects the face.
 struct IrradianceParams {

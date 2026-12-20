@@ -12,7 +12,7 @@
 #include <string>
 #include <unordered_map>
 
-namespace primal::scripting {
+namespace prism::scripting {
 
 class InputState {
 public:
@@ -46,4 +46,4 @@ private:
     std::unordered_map<std::string, bool> actions_;
 };
 
-} // namespace primal::scripting
+} // namespace prism::scripting

@@ -11,7 +11,7 @@ extern "C" {
 }
 #include "InputState.h"
 
-namespace primal::scripting {
+namespace prism::scripting {
 
 inline int lua_input_is_down(lua_State* L)
 {
@@ -28,4 +28,4 @@ inline void register_input_table(lua_State* L)
     lua_setglobal(L, "input");
 }
 
-} // namespace primal::scripting
+} // namespace prism::scripting

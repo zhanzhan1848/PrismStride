@@ -13,7 +13,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::interop {
+namespace prism::pfx::interop {
 
 // 单个光斑样本（light 渲染器 stage 数据的聚合输入形态）
 struct light_sample {
@@ -53,6 +53,6 @@ private:
     emissive_gi_config _cfg;
 };
 
-} // namespace primal::pfx::interop
+} // namespace prism::pfx::interop
 
 #endif // !DISABLE_PARTICLE_FX

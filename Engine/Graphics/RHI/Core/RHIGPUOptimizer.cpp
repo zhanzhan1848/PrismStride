@@ -18,7 +18,7 @@
 #include <iostream>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // === 常量定义 ===
 namespace constants {
@@ -845,4 +845,4 @@ std::unique_ptr<RHIGPUOptimizer> CreateGPUOptimizer(RHIDeviceBase& device,
     return nullptr;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

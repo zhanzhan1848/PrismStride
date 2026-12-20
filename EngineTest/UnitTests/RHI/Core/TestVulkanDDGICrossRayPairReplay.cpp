@@ -15,7 +15,7 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <limits>
-using namespace primal; using namespace primal::graphics;using namespace primal::graphics::rhi;
+using namespace prism; using namespace prism::graphics;using namespace prism::graphics::rhi;
 void require(bool v,const char* s){if(!v)throw std::runtime_error(s);}
 struct Query {u32 group,probe;float a[3],b[3];};struct Result {int status;u32 top,bottom,instances,triangles,order;};struct PairStats {u32 nodes,instances,triangles,kind,attemptNodes,attemptInstances,attemptTriangles,pad;};struct Outputs{std::vector<Result> rays;std::vector<PairStats> pairs;};static_assert(sizeof(Query)==32&&sizeof(Result)==24&&sizeof(PairStats)==32);
 struct GPU {

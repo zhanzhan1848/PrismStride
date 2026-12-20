@@ -8,7 +8,7 @@
 
 #include <cstddef>
 
-namespace primal::simulation::soft_abi_v1 {
+namespace prism::simulation::soft_abi_v1 {
 
 struct SoftBodyCapsV1
 {
@@ -76,4 +76,4 @@ struct SoftBodyClothGridV1
 };
 static_assert(sizeof(SoftBodyClothGridV1) == 56, "SoftBodyClothGridV1 ABI size lock");
 
-} // namespace primal::simulation::soft_abi_v1
+} // namespace prism::simulation::soft_abi_v1

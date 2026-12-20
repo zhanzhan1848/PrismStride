@@ -19,7 +19,7 @@
 
 #include <unordered_map>
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 class VulkanDevice;
 
@@ -190,6 +190,6 @@ private:
     TextureDesc      texDesc_;  // 完整保留原始 desc(width/height/depth/mipLevels/format 等)
 };
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 
 #endif // ENABLE_VULKAN

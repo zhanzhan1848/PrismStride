@@ -1,9 +1,9 @@
 #include "../../TestFramework.h"
 #include "Engine/Graphics/WFC/WFCTypes.h"
 
-using namespace primal;
-using namespace primal::graphics::wfc;
-using namespace primal::geometry;
+using namespace prism;
+using namespace prism::graphics::wfc;
+using namespace prism::geometry;
 using namespace Engine::Test;
 
 TestResult TestWFCTile_HasMeshHandlesArray() {

@@ -2,7 +2,7 @@
 #include "CommonHeaders.h"
 #include "EngineAPI/Input.h"
 
-namespace primal::input
+namespace prism::input
 {
 	void bind(input_source source);
 	void unbind(input_source::type type, input_code::code code);

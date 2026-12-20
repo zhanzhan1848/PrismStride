@@ -7,7 +7,7 @@
 #include <cstring>
 #include <vector>
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 using namespace rhi;
 
@@ -546,4 +546,4 @@ s32 ParsePassDebugViewName(const char* name) {
     return -1;
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

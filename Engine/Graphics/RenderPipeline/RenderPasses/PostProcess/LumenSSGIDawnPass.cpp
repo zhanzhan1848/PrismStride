@@ -11,7 +11,7 @@
 #include <cmath>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::PostProcess {
+namespace prism::graphics::PostProcess {
 
 using namespace rhi;
 
@@ -627,4 +627,4 @@ void ShutdownLumenSSGIPass() {
     s_TemporalPipeline = handles::INVALID_PIPELINE;
 }
 
-} // namespace primal::graphics::PostProcess
+} // namespace prism::graphics::PostProcess

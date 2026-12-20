@@ -13,7 +13,7 @@
 #include <cstring>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::nanite {
+namespace prism::graphics::nanite {
 
 namespace {
     std::vector<u8> LoadShaderBytecode(const char* shaderName, const char* entryPoint) {
@@ -406,4 +406,4 @@ VisibilityBufferReader::VisibilityStats VisibilityBufferReader::ExtractStats(
     return stats;
 }
 
-} // namespace primal::graphics::nanite
+} // namespace prism::graphics::nanite

@@ -2,7 +2,7 @@
 #include "Common/CommonHeaders.h"
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 class RenderView;
 namespace rhi {

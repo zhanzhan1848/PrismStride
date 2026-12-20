@@ -6,7 +6,7 @@
 #include <limits>
 #include <vector>
 
-using namespace primal::fluid;
+using namespace prism::fluid;
 
 namespace {
 
@@ -241,11 +241,11 @@ bool test_wall_and_sphere_constraints_are_atomic() {
 }
 
 bool test_parallel_and_serial_order_match() {
-    primal::jobsystem::JobSchedulerConfig jobs_config{};
+    prism::jobsystem::JobSchedulerConfig jobs_config{};
     jobs_config.core_thread_count = 2;
     jobs_config.max_thread_count = 2;
-    const bool owns_jobs = primal::jobsystem::JobSystem::Get() == nullptr;
-    if (owns_jobs && !primal::jobsystem::JobSystem::Initialize(jobs_config)) return false;
+    const bool owns_jobs = prism::jobsystem::JobSystem::Get() == nullptr;
+    if (owns_jobs && !prism::jobsystem::JobSystem::Initialize(jobs_config)) return false;
     LiquidConfig config;
     config.bounds = {{-0.5f, 0.0f, -0.5f}, {0.5f, 1.0f, 0.5f}};
     config.smoothingRadiusMeters = 0.12f;
@@ -261,7 +261,7 @@ bool test_parallel_and_serial_order_match() {
     const bool initialized = parallel.Configure(config) && serial.Configure(config) &&
         parallel.AddParticles(particles) && serial.AddParticles(particles) &&
         parallel.Step(config.maximumStepSeconds);
-    if (owns_jobs) primal::jobsystem::JobSystem::Shutdown();
+    if (owns_jobs) prism::jobsystem::JobSystem::Shutdown();
     if (!initialized || !serial.Step(config.maximumStepSeconds)) return false;
     return same_particles(parallel.particles(), serial.particles());
 }

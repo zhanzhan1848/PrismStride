@@ -8,10 +8,10 @@
 #include <string>
 #include <vector>
 
-namespace primal::graphics::rhi { class RHIDeviceBase; }
-namespace primal::graphics::fluid { class FluidComputeSession; }
+namespace prism::graphics::rhi { class RHIDeviceBase; }
+namespace prism::graphics::fluid { class FluidComputeSession; }
 
-namespace primal::fluid {
+namespace prism::fluid {
 
 struct WaterFountainConfig {
     float particleSpacingMeters{0.070f};
@@ -71,4 +71,4 @@ private:
     bool configured_{};
 };
 
-} // namespace primal::fluid
+} // namespace prism::fluid

@@ -22,7 +22,7 @@
 #include "Graphics/Neural/NeuralRuntime.h"      // NeuralWeights 解析复用
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 namespace rendergraph { class RenderGraph; }
 
 struct NeuralDenoiseInputs {
@@ -116,4 +116,4 @@ private:
     bool dump_done_ = false;
 };
 
-}  // namespace primal::graphics
+}  // namespace prism::graphics

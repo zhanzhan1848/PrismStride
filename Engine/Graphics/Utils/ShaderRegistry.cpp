@@ -12,7 +12,7 @@
 #include <unistd.h>
 #endif
 
-namespace primal::graphics::utils {
+namespace prism::graphics::utils {
 
 namespace {
 
@@ -117,4 +117,4 @@ std::string ShaderRegistry::ResolveShaderPath(rhi::RHIPlatform platform,
     return ResolveShaderPath(path);
 }
 
-} // namespace primal::graphics::utils
+} // namespace prism::graphics::utils

@@ -1,7 +1,7 @@
 #include "Material.h"
 #include "Entity.h"
 
-namespace primal::material {
+namespace prism::material {
 
 namespace {
     utl::vector<u8>                          exists_flags;
@@ -265,4 +265,4 @@ void component::set_orm_texture(id::id_type texture_id) {
     material::set_orm_texture(*this, texture_id);
 }
 
-} // namespace primal::material
+} // namespace prism::material

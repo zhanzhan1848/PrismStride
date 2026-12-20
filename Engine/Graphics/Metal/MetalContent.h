@@ -1,7 +1,7 @@
 #pragma once
 #include "MetalCommonHeaders.h"
 
-namespace primal::graphics::metal
+namespace prism::graphics::metal
 {
 	struct buffer_view
 	{
@@ -11,7 +11,7 @@ namespace primal::graphics::metal
 	};
 }
 
-namespace primal::graphics::metal::content
+namespace prism::graphics::metal::content
 {
 	bool initialize();
 	void shutdown();

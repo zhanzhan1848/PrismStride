@@ -29,7 +29,7 @@
 #include <string_view>
 #include <vector>
 
-namespace primal::ui
+namespace prism::ui
 {
     /// 本版本支持的最高 schemaVersion（与 PrimalEditor_Avalonia UiDocument.CurrentSchemaVersion 对齐）。
     inline constexpr int kUiSchemaVersion = 2;

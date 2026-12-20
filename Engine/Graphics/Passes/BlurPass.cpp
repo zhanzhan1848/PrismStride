@@ -4,7 +4,7 @@
 #include <iostream>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics {
+namespace prism::graphics {
 
 BlurPass::BlurPass() {
     // r9: Initialize() may fail before the per-frame resources are created
@@ -432,4 +432,4 @@ void BlurPass::Execute(rhi::RHICommandBuffer* cmdBuffer,
     cmdBuffer->InsertBarrier(&outBarrier, 1);
 }
 
-} // namespace primal::graphics
+} // namespace prism::graphics

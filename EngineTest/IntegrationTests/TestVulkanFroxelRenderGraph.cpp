@@ -52,13 +52,13 @@
 #include "Graphics/Volume/FroxelFogPass.h"
 #include "ParticleFX/render/Bridges.h"
 #include "Engine/Common/CoreLogStream.h"
-namespace pfx = primal::pfx;
+namespace pfx = prism::pfx;
 
 
-using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-using namespace primal::math;
-namespace rhimath = primal::graphics::rhi::math;
+using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+using namespace prism::math;
+namespace rhimath = prism::graphics::rhi::math;
 
 namespace {
 
@@ -213,7 +213,7 @@ m4x4 make_identity_m4x4() {
 } // anonymous namespace
 
 Engine_Test::Engine_Test()
-    : primal::test::RenderTestRunner(std::make_unique<TestVulkanFroxelRenderGraph>())
+    : prism::test::RenderTestRunner(std::make_unique<TestVulkanFroxelRenderGraph>())
 {}
 
 TestVulkanFroxelRenderGraph::~TestVulkanFroxelRenderGraph() {
@@ -261,8 +261,8 @@ bool TestVulkanFroxelRenderGraph::Initialize() {
         gateFrameE_ = gateFrame_ + 180u;   // G4 noise 密度读回
     }
 
-    if (!primal::jobsystem::JobSystem::Initialize(
-            primal::jobsystem::JobSchedulerConfig::Default())) {
+    if (!prism::jobsystem::JobSystem::Initialize(
+            prism::jobsystem::JobSchedulerConfig::Default())) {
         std::cerr << "[Part30.4] JobSystem init failed" << std::endl;
         return false;
     }
@@ -316,13 +316,13 @@ bool TestVulkanFroxelRenderGraph::InitializeDevice() {
 }
 
 bool TestVulkanFroxelRenderGraph::InitializeWindowAndRenderSystem() {
-    primal::platform::window_init_info wi{};
+    prism::platform::window_init_info wi{};
     wi.caption = "Vulkan Froxel Gate (RenderSystem)";
     wi.left = 100;
     wi.top = 100;
     wi.width = 1280;
     wi.height = 720;
-    window_ = primal::platform::create_window(&wi);
+    window_ = prism::platform::create_window(&wi);
 
     if (!window_.is_valid()) {
         std::cerr << "[Part30.4] create_window failed" << std::endl;
@@ -344,7 +344,7 @@ bool TestVulkanFroxelRenderGraph::InitializeWindowAndRenderSystem() {
     // Index by currentImageIndex_ when picking which to signal/submit/present.
     for (u32 i = 0; i < kMaxSwapchainImages; ++i) {
         renderDoneSemaphores_[i] = device_->CreateSync();
-        if (renderDoneSemaphores_[i] == primal::graphics::rhi::handles::INVALID_SYNC) {
+        if (renderDoneSemaphores_[i] == prism::graphics::rhi::handles::INVALID_SYNC) {
             std::cerr << "[Part30.4] CreateSync (renderDoneSemaphores_[" << i << "]) failed" << std::endl;
             return false;
         }
@@ -633,7 +633,7 @@ bool TestVulkanFroxelRenderGraph::InitializePipeline() {
     // {0,5,0} looking horizontally — a small mirror at the origin sits
     // directly beneath it and out of view; a 40x40 floor mirror is visible
     // from any vantage point).
-    primal::graphics::PlanarReflectionPlane mirrorPlane;
+    prism::graphics::PlanarReflectionPlane mirrorPlane;
     mirrorPlane.position = {0.0f, 0.02f, 0.0f};
     mirrorPlane.normal = {0.0f, 1.0f, 0.0f};
     mirrorPlane.half_extents = {20.0f, 20.0f};
@@ -819,8 +819,8 @@ bool TestVulkanFroxelRenderGraph::LoadSponzaScene() {
     };
 
     auto t0 = std::chrono::high_resolution_clock::now();
-    auto decodeHandle = primal::jobsystem::JobSystem::ParallelForWithThread(meshCount, decodeJob);
-    primal::jobsystem::JobSystem::Wait(decodeHandle);
+    auto decodeHandle = prism::jobsystem::JobSystem::ParallelForWithThread(meshCount, decodeJob);
+    prism::jobsystem::JobSystem::Wait(decodeHandle);
     auto t1 = std::chrono::high_resolution_clock::now();
     std::chrono::duration<double, std::milli> decodeMs = t1 - t0;
     std::cout << "[Part30.4] Parallel texture decode: " << meshCount
@@ -926,8 +926,8 @@ bool TestVulkanFroxelRenderGraph::LoadSponzaScene() {
         meshInfo.materialInstance = matInst;
         materialInstances_.push_back(matInst);
 
-        primal::game_entity::entity_info entInfo{};
-        primal::transform::init_info tfInfo{};
+        prism::game_entity::entity_info entInfo{};
+        prism::transform::init_info tfInfo{};
         tfInfo.position[0] = 0.0f;
         tfInfo.position[1] = 0.0f;
         tfInfo.position[2] = 0.0f;
@@ -936,17 +936,17 @@ bool TestVulkanFroxelRenderGraph::LoadSponzaScene() {
         tfInfo.rotation[2] = 0.0f;
         tfInfo.rotation[3] = 1.0f;
         entInfo.transform = &tfInfo;
-        primal::game_entity::entity entity = primal::game_entity::create(entInfo);
+        prism::game_entity::entity entity = prism::game_entity::create(entInfo);
         if (!entity.is_valid()) {
             std::cerr << "[Part30.4] game_entity::create failed for mesh " << i << std::endl;
             return false;
         }
         entities_.push_back(entity);
 
-        primal::cluster::init_info clusterInit{};
+        prism::cluster::init_info clusterInit{};
         clusterInit.geometry_content_id = meshInfo.meshEntityId;
-        primal::cluster::component clusterComp =
-            primal::cluster::create(clusterInit, entity);
+        prism::cluster::component clusterComp =
+            prism::cluster::create(clusterInit, entity);
         clusterComps_.push_back(clusterComp);
 
         RenderProxy proxy;
@@ -996,12 +996,12 @@ bool TestVulkanFroxelRenderGraph::LoadSponzaScene() {
     std::cout << "[Part30.4] Scene proxies: " << scene_.GetProxies().size() << std::endl;
 
     // GPUMaterialRegistry wiring (mirror NonEditor Step 4).
-    materialRegistry_ = new primal::graphics::nanite::GPUMaterialRegistry();
+    materialRegistry_ = new prism::graphics::nanite::GPUMaterialRegistry();
     u32 registeredCount = 0;
     for (auto& meshInfo : sceneMeshes_) {
         if (meshInfo.materialInstance) {
             auto matID = materialRegistry_->RegisterMaterial(meshInfo.materialInstance.get());
-            if (matID != primal::graphics::nanite::GPUMaterialRegistry::INVALID_MATERIAL_ID) {
+            if (matID != prism::graphics::nanite::GPUMaterialRegistry::INVALID_MATERIAL_ID) {
                 meshInfo.gpuMaterialId = matID;
                 registeredCount++;
             }
@@ -1012,7 +1012,7 @@ bool TestVulkanFroxelRenderGraph::LoadSponzaScene() {
     // Patch proxy.materialId: entity_id → gpuMaterialId.
     for (auto& meshInfo : sceneMeshes_) {
         if (meshInfo.materialInstance &&
-            meshInfo.gpuMaterialId != primal::id::invalid_id) {
+            meshInfo.gpuMaterialId != prism::id::invalid_id) {
             for (const auto& proxy : scene_.GetProxies()) {
                 if (proxy.entityId == meshInfo.meshEntityId) {
                     RenderProxy patched = proxy;
@@ -1032,7 +1032,7 @@ bool TestVulkanFroxelRenderGraph::LoadSponzaScene() {
     }
     std::cout << "[Part30.4] Materials uploaded to GPU" << std::endl;
 
-    auto& gpuDraw = primal::graphics::nanite::GPUDrivenDrawPipeline::Get();
+    auto& gpuDraw = prism::graphics::nanite::GPUDrivenDrawPipeline::Get();
     // 2026-09-06 诊断：PRIMAL_GBUFFER_DEBUG=4 世界法线可视化 / 5 物体法线
     if (const char* dm = std::getenv("PRIMAL_GBUFFER_DEBUG")) {
         gpuDraw.SetDebugMode((u32)atoi(dm));
@@ -1108,7 +1108,7 @@ bool TestVulkanFroxelRenderGraph::LoadSponzaScene() {
         // max_dim), then trace from v6 with a forced re-merge.
         if (std::getenv("SDF_REBAKE_V6")) {
             const std::string v6 = baseDir + "Sponza_pipeline_signed_v6.model";
-            u32 n = primal::graphics::nanite::OfflineSDFMerger::RebakePerMeshSDF(
+            u32 n = prism::graphics::nanite::OfflineSDFMerger::RebakePerMeshSDF(
                 pipeModelPath.c_str(), v6.c_str());
             std::cerr << "[SDF_REBAKE] rebaked " << n << " sections → " << v6
                       << std::endl;
@@ -1117,7 +1117,7 @@ bool TestVulkanFroxelRenderGraph::LoadSponzaScene() {
                 std::remove(sdfCache.c_str()); // force re-merge from v6
             }
         }
-        offlineSDFMerger_ = new primal::graphics::nanite::OfflineSDFMerger();
+        offlineSDFMerger_ = new prism::graphics::nanite::OfflineSDFMerger();
         if (!offlineSDFMerger_->LoadFromCache(device_, sdfCache.c_str())) {
             u32 sdfCount = offlineSDFMerger_->LoadFromPipelineModel(pipeModelPath.c_str(), /*signed_encoding=*/true);
             if (sdfCount > 0) {
@@ -1631,10 +1631,10 @@ void TestVulkanFroxelRenderGraph::Run() {
             const u64 clearFrame = (u64)std::max(0.0f, EnvFloat("FROXEL_SPARSE_CLEAR_FRAME", 1000000));
             if (f < clearFrame) for (const auto& p : puffs) {
                 const auto h = store.allocate();
-                *static_cast<primal::math::v4*>(store.resolve(h,pfx::attr::position)) =
+                *static_cast<prism::math::v4*>(store.resolve(h,pfx::attr::position)) =
                     {2+p[0]+0.3f*std::sin(float(f)*0.02f),3.8f+p[1],p[2],0};
-                *static_cast<primal::math::v4*>(store.resolve(h,pfx::attr::scale_rotation)) = {p[3],p[3],0,0};
-                *static_cast<primal::math::v4*>(store.resolve(h,pfx::attr::color)) = {1,1,1,1};
+                *static_cast<prism::math::v4*>(store.resolve(h,pfx::attr::scale_rotation)) = {p[3],p[3],0,0};
+                *static_cast<prism::math::v4*>(store.resolve(h,pfx::attr::color)) = {1,1,1,1};
             }
             const auto particles = pfx::render::pack_volume_particles(store,1.0f,80.0f);
             volume::SparseVolumeConfig sparse;
@@ -2337,10 +2337,10 @@ void TestVulkanFroxelRenderGraph::Shutdown() {
 
     // Remove cluster components + entities (reverse order).
     std::cerr << "[Part35.7] removing " << clusterComps_.size() << " clusters + " << entities_.size() << " entities" << std::endl;
-    for (auto& c : clusterComps_) primal::cluster::remove(c);
+    for (auto& c : clusterComps_) prism::cluster::remove(c);
     clusterComps_.clear();
     for (auto& e : entities_) {
-        if (e.is_valid()) primal::game_entity::remove(e.get_id());
+        if (e.is_valid()) prism::game_entity::remove(e.get_id());
     }
     entities_.clear();
     materialInstances_.clear();
@@ -2438,13 +2438,13 @@ void TestVulkanFroxelRenderGraph::Shutdown() {
         std::cerr << "[Part37] DestroyTexture equirectTex_ done" << std::endl;
     }
 
-    primal::content::shutdown();
-    primal::content::AsyncResourceLoader::Shutdown();
+    prism::content::shutdown();
+    prism::content::AsyncResourceLoader::Shutdown();
     std::cerr << "[Part35.7] content shutdown done" << std::endl;
 
     std::cerr << "[Part35.7] window_.is_valid()=" << window_.is_valid() << std::endl;
     if (window_.is_valid()) {
-        primal::platform::remove_window(window_.get_id());
+        prism::platform::remove_window(window_.get_id());
         std::cerr << "[Part35.7] remove_window done" << std::endl;
     }
 
@@ -2457,6 +2457,6 @@ void TestVulkanFroxelRenderGraph::Shutdown() {
     device_ = nullptr;
     std::cerr << "[Part35.7] device reset done" << std::endl;
 
-    primal::jobsystem::JobSystem::Shutdown();
+    prism::jobsystem::JobSystem::Shutdown();
     std::cerr << "[Part35.7] Shutdown complete" << std::endl;
 }

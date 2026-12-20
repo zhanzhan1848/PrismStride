@@ -12,7 +12,7 @@
 #include <iostream>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 // 辅助函数：获取像素大小（字节）
 static u32 GetBytePerPixel(DataFormat format) {
@@ -507,4 +507,4 @@ bool MetalTexture::updateRegion(const void* data, u64 size, const TextureRegionU
     return true;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

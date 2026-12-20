@@ -2,7 +2,7 @@
 
 #include "Graphics/Direct3D12/D3D12CommonHeaders.h"
 
-namespace primal::graphics::d3d12::hlsl
+namespace prism::graphics::d3d12::hlsl
 {
 	using float4x4 = math::m4x4a;
 	using float4 = math::v4;

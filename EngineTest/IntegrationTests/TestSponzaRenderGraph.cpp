@@ -17,10 +17,10 @@
 #include <algorithm>
 #include "Utilities/IOStream.h"
 
-using namespace primal;
-//using namespace primal::graphics;
-using namespace primal::graphics::rhi;
-using namespace primal::graphics::rendergraph;
+using namespace prism;
+//using namespace prism::graphics;
+using namespace prism::graphics::rhi;
+using namespace prism::graphics::rendergraph;
 
 #include "Engine/Graphics/RHI/Platforms/Metal/MetalCommandBuffer.h"
 #include "Engine/Graphics/RHI/Platforms/Metal/MetalMath.h"
@@ -30,7 +30,7 @@ TestSponzaRenderGraph* TestSponzaRenderGraph::instance = nullptr;
 
 #ifdef TEST_SPONZA_RENDERGRAPH
 Engine_Test::Engine_Test() 
-    : primal::test::RenderTestRunner(std::make_unique<TestSponzaRenderGraph>()) 
+    : prism::test::RenderTestRunner(std::make_unique<TestSponzaRenderGraph>())
 {}
 #endif
 
@@ -122,31 +122,31 @@ namespace {
 
 // Shader Buffer Structs
 struct SceneData {
-    primal::math::m4x4 model;
-    primal::math::v4 lightPos;
-    primal::math::v4 lightColor;
-    primal::math::v4 reflectionPlane;
-    primal::math::v4 reflectionPlane2;
-    primal::math::v4 reflectionPlane3;
-    primal::math::m4x4 previousModel;
-    primal::math::v2 jitter;
-    primal::math::v2 previousJitter;
-    primal::math::v2 padding;
-    primal::math::v4 viewPos;
-    primal::math::m4x4 shadowMatrix0;
-    primal::math::m4x4 shadowMatrix1;
+    prism::math::m4x4 model;
+    prism::math::v4 lightPos;
+    prism::math::v4 lightColor;
+    prism::math::v4 reflectionPlane;
+    prism::math::v4 reflectionPlane2;
+    prism::math::v4 reflectionPlane3;
+    prism::math::m4x4 previousModel;
+    prism::math::v2 jitter;
+    prism::math::v2 previousJitter;
+    prism::math::v2 padding;
+    prism::math::v4 viewPos;
+    prism::math::m4x4 shadowMatrix0;
+    prism::math::m4x4 shadowMatrix1;
 };
 
 struct ViewData {
-    primal::math::m4x4 viewProjection;
-    primal::math::m4x4 invViewProjection;
-    primal::math::m4x4 previousViewProjection;
+    prism::math::m4x4 viewProjection;
+    prism::math::m4x4 invViewProjection;
+    prism::math::m4x4 previousViewProjection;
 };
 
 struct TAAUniforms {
-    primal::math::v2 resolution;
-    primal::math::v2 jitter;
-    primal::math::v2 previousJitter;
+    prism::math::v2 resolution;
+    prism::math::v2 jitter;
+    prism::math::v2 previousJitter;
     float feedback;
     float padding;
 };
@@ -210,10 +210,10 @@ bool TestSponzaRenderGraph::Initialize() {
     instance = this;
     
     // 1. Initialize Device (Metal)
-    primal::graphics::rhi::DeviceDesc deviceDesc;
-    deviceDesc.platform = primal::graphics::rhi::RHIPlatform::Metal;
+    prism::graphics::rhi::DeviceDesc deviceDesc;
+    deviceDesc.platform = prism::graphics::rhi::RHIPlatform::Metal;
     deviceDesc.enableDebug = true;
-    auto metalDevice = std::make_unique<primal::graphics::rhi::MetalDevice>(deviceDesc);
+    auto metalDevice = std::make_unique<prism::graphics::rhi::MetalDevice>(deviceDesc);
     
     if (!metalDevice->Initialize()) {
         std::cerr << "Failed to initialize Metal Device" << std::endl;
@@ -222,17 +222,17 @@ bool TestSponzaRenderGraph::Initialize() {
     
     device = metalDevice.get();    
     // Register Device to Global Manager so Content System can access it
-    primal::graphics::rhi::g_deviceManager.RegisterDevice(device);
-    std::cout << "Device registered to Global Manager. Count: " << primal::graphics::rhi::g_deviceManager.GetDeviceCount() << std::endl;
+    prism::graphics::rhi::g_deviceManager.RegisterDevice(device);
+    std::cout << "Device registered to Global Manager. Count: " << prism::graphics::rhi::g_deviceManager.GetDeviceCount() << std::endl;
     
     device_ownership = std::move(metalDevice);
 
     // 2. Initialize Window & RenderSystem
-    primal::platform::window_init_info winInfo{
+    prism::platform::window_init_info winInfo{
         nullptr, nullptr,
         "TestSponzaRenderGraph", 100, 100, 1280, 720
     };
-    window = primal::platform::create_window(&winInfo);
+    window = prism::platform::create_window(&winInfo);
     
     renderWidth = window.width();
     renderHeight = window.height();
@@ -241,7 +241,7 @@ bool TestSponzaRenderGraph::Initialize() {
     renderHeight *= 2;
 #endif
 
-    primal::graphics::RenderSystemInitInfo sysInfo;
+    prism::graphics::RenderSystemInitInfo sysInfo;
     sysInfo.device = device;
     sysInfo.window = window.handle();
     sysInfo.width = renderWidth;
@@ -432,7 +432,7 @@ bool TestSponzaRenderGraph::SetupPipelines() {
         std::cout << "Creating GBuffer Pipeline Layout..." << std::endl;
         DescriptorSetLayoutHandle setLayouts[] = { globalSetLayout, materialSetLayout };
         PushConstantRange pushConstantRanges[] = {
-            { ShaderStage::Vertex, 2, sizeof(primal::math::m4x4) }
+            { ShaderStage::Vertex, 2, sizeof(prism::math::m4x4) }
         };
         PipelineLayoutDesc plDesc{
             .setLayoutCount = 2,
@@ -584,7 +584,7 @@ bool TestSponzaRenderGraph::SetupPipelines() {
             globalSetLayout, materialSetLayout
         };
         PushConstantRange pushConstantRanges[] = {
-            { ShaderStage::Vertex, 2, sizeof(primal::math::m4x4) }
+            { ShaderStage::Vertex, 2, sizeof(prism::math::m4x4) }
         };
         PipelineLayoutDesc plDesc{
             .setLayoutCount = 2,
@@ -872,7 +872,7 @@ bool TestSponzaRenderGraph::CreateDescriptorSets() {
     return true;
 }
 
-void TestSponzaRenderGraph::WriteTexture(primal::graphics::rhi::ResourceHandle texture, const void* data, uint64_t size, uint32_t width, uint32_t height, uint32_t layer) {
+void TestSponzaRenderGraph::WriteTexture(prism::graphics::rhi::ResourceHandle texture, const void* data, uint64_t size, uint32_t width, uint32_t height, uint32_t layer) {
         // Create Staging Buffer
         BufferDesc stagingDesc{
             .size = size,
@@ -1012,7 +1012,7 @@ bool TestSponzaRenderGraph::LoadScene() {
     
     // Use SceneDataAdapter to load mesh data via RHI (using RenderItem format)
     std::cout << "Loading scene via SceneDataAdapter (LoadRenderItemData)..." << std::endl;
-    primal::graphics::SceneDataAdapter adapter;
+    prism::graphics::SceneDataAdapter adapter;
     sceneMeshes = adapter.LoadRenderItemData(device, buffer.data(), (uint32_t)buffer.size());
     
     if (sceneMeshes.empty()) {
@@ -1025,7 +1025,7 @@ bool TestSponzaRenderGraph::LoadScene() {
     uint32_t meshIdCounter = 1000;
     uint32_t matIdCounter = 2000;
     uint32_t entityIdCounter = 3000;
-    std::unordered_map<primal::graphics::MaterialInstance*, primal::id::id_type> materialMap;
+    std::unordered_map<prism::graphics::MaterialInstance*, prism::id::id_type> materialMap;
     std::string assetBaseDir = "/Users/zhanyuanwei/Desktop/GameEngine_VulkanCPP/EngineTest/assets/models/Sponza/";
 
     for (size_t i = 0; i < sceneMeshes.size(); ++i) {
@@ -1039,7 +1039,7 @@ bool TestSponzaRenderGraph::LoadScene() {
         }
 
         // Register Mesh ID (Fake)
-        primal::id::id_type meshId = meshIdCounter++;
+        prism::id::id_type meshId = meshIdCounter++;
         // meshInfo.mesh->SetEntityId(meshId); // Cannot set on null mesh
 
         // Load Textures and Update Material Instance
@@ -1129,7 +1129,7 @@ bool TestSponzaRenderGraph::LoadScene() {
             }
 
         // Register Material ID
-        primal::id::id_type matId = primal::id::invalid_id;
+        prism::id::id_type matId = prism::id::invalid_id;
         if (meshInfo.materialInstance) {
             auto it = materialMap.find(meshInfo.materialInstance.get());
             if (it != materialMap.end()) {
@@ -1142,10 +1142,10 @@ bool TestSponzaRenderGraph::LoadScene() {
         }
 
         // Create RenderProxy
-        primal::id::id_type entityId = entityIdCounter++;
-        primal::graphics::RenderProxy proxy = primal::graphics::RenderProxy::Create(entityId, meshId, matId);
+        prism::id::id_type entityId = entityIdCounter++;
+        prism::graphics::RenderProxy proxy = prism::graphics::RenderProxy::Create(entityId, meshId, matId);
         
-        primal::math::m4x4 transform = primal::graphics::rhi::math::MatrixIdentity();
+        prism::math::m4x4 transform = prism::graphics::rhi::math::MatrixIdentity();
         proxy.transform = transform;
         scene.AddProxy(proxy);
     }
@@ -1155,7 +1155,7 @@ bool TestSponzaRenderGraph::LoadScene() {
     return true;
 }
 
-primal::graphics::rhi::ResourceHandle TestSponzaRenderGraph::CreateTextureFromData(uint32_t width, uint32_t height, const unsigned char* data, bool isSRGB) {
+prism::graphics::rhi::ResourceHandle TestSponzaRenderGraph::CreateTextureFromData(uint32_t width, uint32_t height, const unsigned char* data, bool isSRGB) {
     // Header: width, height, array_size, flags, mip_levels, format
     uint32_t array_size = 1;
     uint32_t flags = 0;
@@ -1186,10 +1186,10 @@ primal::graphics::rhi::ResourceHandle TestSponzaRenderGraph::CreateTextureFromDa
     // Write pixel data
     writer.write(data, slice_pitch);
 
-    primal::id::id_type id = primal::content::create_resource(blob.data(), primal::content::asset_type::texture);
+    prism::id::id_type id = prism::content::create_resource(blob.data(), prism::content::asset_type::texture);
     
-    if (primal::id::is_valid(id)) {
-        ResourceHandle handle = primal::content::get_rhi_texture_handle(id);
+    if (prism::id::is_valid(id)) {
+        ResourceHandle handle = prism::content::get_rhi_texture_handle(id);
         if (handle != handles::INVALID_RESOURCE) {
             return handle;
         } else {
@@ -1231,7 +1231,7 @@ std::string TestSponzaRenderGraph::ResolveTexturePath(const std::string& assetBa
     return NormalizePath(assetBaseDir + cleanName);
 }
 
-primal::graphics::rhi::ResourceHandle TestSponzaRenderGraph::LoadORMTexture(const std::string& assetBaseDir, const std::string& ormPath, const std::string& roughnessPath, const std::string& metallicPath) {
+prism::graphics::rhi::ResourceHandle TestSponzaRenderGraph::LoadORMTexture(const std::string& assetBaseDir, const std::string& ormPath, const std::string& roughnessPath, const std::string& metallicPath) {
     // Check Cache (key could be combined paths)
     std::string cacheKey = "ORM|" + ormPath + "|" + roughnessPath + "|" + metallicPath;
     if (textureCache.find(cacheKey) != textureCache.end()) {
@@ -1309,7 +1309,7 @@ primal::graphics::rhi::ResourceHandle TestSponzaRenderGraph::LoadORMTexture(cons
     return handle;
 }
 
-primal::graphics::rhi::ResourceHandle TestSponzaRenderGraph::LoadTextureFromFile(const std::string& path, bool isNormalMap, bool allowFallback) {
+prism::graphics::rhi::ResourceHandle TestSponzaRenderGraph::LoadTextureFromFile(const std::string& path, bool isNormalMap, bool allowFallback) {
     // Check Cache
     if (textureCache.find(path) != textureCache.end()) {
         return textureCache[path];
@@ -1360,7 +1360,7 @@ primal::graphics::rhi::ResourceHandle TestSponzaRenderGraph::LoadTextureFromFile
 }
 
 bool TestSponzaRenderGraph::SetupIBL() {
-    iblPrecomputer = std::make_unique<primal::graphics::rhi::IBLPrecomputer>(device);
+    iblPrecomputer = std::make_unique<prism::graphics::rhi::IBLPrecomputer>(device);
     if (!iblPrecomputer->Initialize()) return false;
 
     // 1. Create Cubemap Texture
@@ -1457,7 +1457,7 @@ void TestSponzaRenderGraph::BuildRenderGraph(RenderGraph& graph, ResourceHandle 
             cmd->BindDescriptorSets(PipelineBindPoint::Graphics, shadowLayout, 0, 1, descriptorSets, 0, nullptr);
 
             // Apply Metal Z-fix ([-1,1] -> [0,1]) - REMOVED: CreateOrthographicMatrix already handles this
-            primal::math::m4x4 mvpMatrix = lightVP0;
+            prism::math::m4x4 mvpMatrix = lightVP0;
             // for (int i = 0; i < 4; ++i) {
             //     mvpMatrix.columns[i][2] = 0.5f * lightVP0.columns[i][2] + 0.5f * lightVP0.columns[i][3];
             // }
@@ -1470,8 +1470,8 @@ void TestSponzaRenderGraph::BuildRenderGraph(RenderGraph& graph, ResourceHandle 
                 }
                 
                 // Test transform a point (0,0,0)
-                primal::math::v4 testPt = {0.f, 0.f, 0.f, 1.f};
-                primal::math::v4 resPt = lightVP0 * testPt;
+                prism::math::v4 testPt = {0.f, 0.f, 0.f, 1.f};
+                prism::math::v4 resPt = lightVP0 * testPt;
                 std::cout << "DEBUG: Project (0,0,0) -> (" 
                           << resPt.x << ", " << resPt.y << ", " << resPt.z << ", " << resPt.w << ")" << std::endl;
             }
@@ -1485,8 +1485,8 @@ void TestSponzaRenderGraph::BuildRenderGraph(RenderGraph& graph, ResourceHandle 
                 }
 
                 // Calculate MVP - Model is identity
-                primal::math::m4x4 model = primal::graphics::rhi::math::MatrixIdentity();
-                primal::math::m4x4 mvp = mvpMatrix * model; 
+                prism::math::m4x4 model = prism::graphics::rhi::math::MatrixIdentity();
+                prism::math::m4x4 mvp = mvpMatrix * model;
                 
                 if (frameCount == 1) {
              // Log first 5 meshes to check validity
@@ -1539,7 +1539,7 @@ void TestSponzaRenderGraph::BuildRenderGraph(RenderGraph& graph, ResourceHandle 
             cmd->BindDescriptorSets(PipelineBindPoint::Graphics, shadowLayout, 0, 1, descriptorSets, 0, nullptr);
 
             // Apply Metal Z-fix ([-1,1] -> [0,1]) - REMOVED: CreateOrthographicMatrix already handles this
-            primal::math::m4x4 mvpMatrix = lightVP1;
+            prism::math::m4x4 mvpMatrix = lightVP1;
             // for (int i = 0; i < 4; ++i) {
             //     mvpMatrix.columns[i][2] = 0.5f * lightVP1.columns[i][2] + 0.5f * lightVP1.columns[i][3];
             // }
@@ -1554,8 +1554,8 @@ void TestSponzaRenderGraph::BuildRenderGraph(RenderGraph& graph, ResourceHandle 
                 if (!meshInfo.mesh) continue;
 
                 // Calculate MVP - Model is identity
-                primal::math::m4x4 model = primal::graphics::rhi::math::MatrixIdentity();
-                primal::math::m4x4 mvp = mvpMatrix * model; 
+                prism::math::m4x4 model = prism::graphics::rhi::math::MatrixIdentity();
+                prism::math::m4x4 mvp = mvpMatrix * model;
                 // DepthOnly.metal expects PushConsts at buffer(2)
                 cmd->PushConstants(shadowLayout, ShaderStage::Vertex, 2, sizeof(mvp), &mvp);
 
@@ -1605,25 +1605,25 @@ void TestSponzaRenderGraph::BuildRenderGraph(RenderGraph& graph, ResourceHandle 
             rpDesc.colors[0].texture = data.albedo;
             rpDesc.colors[0].loadOp = LoadAction::Clear;
             rpDesc.colors[0].storeOp = StoreAction::Store;
-            rpDesc.colors[0].clearColor = { .color = primal::math::v4{0.0f, 0.0f, 0.0f, 0.0f} };  
+            rpDesc.colors[0].clearColor = { .color = prism::math::v4{0.0f, 0.0f, 0.0f, 0.0f} };
             
             // 1: Normal
             rpDesc.colors[1].texture = data.normal;
             rpDesc.colors[1].loadOp = LoadAction::Clear;
             rpDesc.colors[1].storeOp = StoreAction::Store;
-            rpDesc.colors[1].clearColor = { .color = primal::math::v4{0.0f, 0.0f, 0.0f, 0.0f} }; 
+            rpDesc.colors[1].clearColor = { .color = prism::math::v4{0.0f, 0.0f, 0.0f, 0.0f} };
             
             // 2: ORM
             rpDesc.colors[2].texture = data.orm;
             rpDesc.colors[2].loadOp = LoadAction::Clear;
             rpDesc.colors[2].storeOp = StoreAction::Store;
-            rpDesc.colors[2].clearColor = { .color = primal::math::v4{1.0f, 1.0f, 1.0f, 1.0f} }; // ORM (White)
+            rpDesc.colors[2].clearColor = { .color = prism::math::v4{1.0f, 1.0f, 1.0f, 1.0f} }; // ORM (White)
             
             // 3: Velocity
             rpDesc.colors[3].texture = data.velocity;
             rpDesc.colors[3].loadOp = LoadAction::Clear;
             rpDesc.colors[3].storeOp = StoreAction::Store;
-            rpDesc.colors[3].clearColor = { .color = primal::math::v4{0.0f, 0.0f, 0.0f, 0.0f} }; // Velocity
+            rpDesc.colors[3].clearColor = { .color = prism::math::v4{0.0f, 0.0f, 0.0f, 0.0f} }; // Velocity
 
             
             RGAttachmentDesc depthDesc{};
@@ -1668,7 +1668,7 @@ void TestSponzaRenderGraph::BuildRenderGraph(RenderGraph& graph, ResourceHandle 
                 cmd->BindDescriptorSets(PipelineBindPoint::Graphics, gbufferLayout, 1, 1, matSets, 0, nullptr);
 
                 // Push Model Matrix
-                primal::math::m4x4 model = primal::graphics::rhi::math::MatrixIdentity();
+                prism::math::m4x4 model = prism::graphics::rhi::math::MatrixIdentity();
                 // Scale down the model to ensure it fits in view if it's huge
                 model.columns[0][0] = 1.0f;
                 model.columns[1][1] = 1.0f;
@@ -1710,7 +1710,7 @@ void TestSponzaRenderGraph::BuildRenderGraph(RenderGraph& graph, ResourceHandle 
             colorDesc.texture = data.output;
             colorDesc.loadOp = LoadAction::Clear; // Clear to Black/Skybox
             colorDesc.storeOp = StoreAction::Store;
-            colorDesc.clearColor = { .color = primal::math::v4{0.0f, 0.0f, 0.0f, 0.0f} };
+            colorDesc.clearColor = { .color = prism::math::v4{0.0f, 0.0f, 0.0f, 0.0f} };
             rpDesc.colors.push_back(colorDesc);
             
             rpDesc.depthStencil.texture = depthBuffer;
@@ -1817,7 +1817,7 @@ void TestSponzaRenderGraph::BuildRenderGraph(RenderGraph& graph, ResourceHandle 
             colorDesc.texture = data.output;
             colorDesc.loadOp = LoadAction::Clear;
             colorDesc.storeOp = StoreAction::Store;
-            colorDesc.clearColor = { .color = primal::math::v4{0,0,0,0} };
+            colorDesc.clearColor = { .color = prism::math::v4{0,0,0,0} };
             rpDesc.colors.push_back(colorDesc);
             builder.DeclareRenderPass(rpDesc);
         }, 
@@ -1903,7 +1903,7 @@ void TestSponzaRenderGraph::BuildRenderGraph(RenderGraph& graph, ResourceHandle 
                 colorDesc.texture = data.output;
                 colorDesc.loadOp = LoadAction::Clear;
                 colorDesc.storeOp = StoreAction::Store;
-                colorDesc.clearColor = { .color = primal::math::v4{0,0,0,0} };
+                colorDesc.clearColor = { .color = prism::math::v4{0,0,0,0} };
                 rpDesc.colors.push_back(colorDesc);
                 builder.DeclareRenderPass(rpDesc);
             }, 
@@ -1941,7 +1941,7 @@ void TestSponzaRenderGraph::BuildRenderGraph(RenderGraph& graph, ResourceHandle 
                 colorDesc.texture = data.output;
                 colorDesc.loadOp = LoadAction::Clear;
                 colorDesc.storeOp = StoreAction::Store;
-                colorDesc.clearColor = { .color = primal::math::v4{0.0f, 0.0f, 0.0f, 1.0f} }; 
+                colorDesc.clearColor = { .color = prism::math::v4{0.0f, 0.0f, 0.0f, 1.0f} };
                 rpDesc.colors.push_back(colorDesc);
                 builder.DeclareRenderPass(rpDesc);
             }, 
@@ -2044,8 +2044,8 @@ void UpdateBuffer(RHIDeviceBase* device, ResourceHandle buffer, const void* data
 
 void TestSponzaRenderGraph::UpdateScene() {
     // Check F1 Toggle
-    primal::input::input_value f1_value;
-    primal::input::get(primal::input::input_source::keyboard, primal::input::input_code::key_f1, f1_value);
+    prism::input::input_value f1_value;
+    prism::input::get(prism::input::input_source::keyboard, prism::input::input_code::key_f1, f1_value);
     
     if (f1_value.current.x != 0.0f && f1_value.previous.x == 0.0f) {
         debugPassEnabled = !debugPassEnabled;
@@ -2062,11 +2062,11 @@ void TestSponzaRenderGraph::UpdateScene() {
     // Update Camera
     m_camera.Update(dt);
 
-    primal::math::m4x4 view = m_camera.GetViewMatrix();
-    primal::math::v3 eye = m_camera.GetPosition();
+    prism::math::m4x4 view = m_camera.GetViewMatrix();
+    prism::math::v3 eye = m_camera.GetPosition();
     
     float aspect = (float)renderWidth / (float)renderHeight;
-    primal::math::m4x4 proj = primal::graphics::rhi::math::CreatePerspectiveMatrix(45.0f * primal::graphics::rhi::math::constants::DEG_TO_RAD, aspect, 0.1f, 10000.0f);
+    prism::math::m4x4 proj = prism::graphics::rhi::math::CreatePerspectiveMatrix(45.0f * prism::graphics::rhi::math::constants::DEG_TO_RAD, aspect, 0.1f, 10000.0f);
     
     // Flip Y for Metal/Vulkan coordinate difference -> REMOVED for Metal Y-Up consistency
     // proj.columns[1][1] *= -1.0f;
@@ -2087,7 +2087,7 @@ void TestSponzaRenderGraph::UpdateScene() {
 
     ViewData viewData;
     viewData.viewProjection = proj * view;
-    viewData.invViewProjection = primal::graphics::rhi::math::Inverse(viewData.viewProjection);
+    viewData.invViewProjection = prism::graphics::rhi::math::Inverse(viewData.viewProjection);
     
     // Debug: Print Matrices
     if (frameCount == 1) std::cout << "!!!! Frame " << frameCount << " Camera Eye: " << eye.x << ", " << eye.y << ", " << eye.z << std::endl;
@@ -2141,7 +2141,7 @@ void TestSponzaRenderGraph::UpdateScene() {
     taaUniforms.feedback = (frameCount <= 1) ? 0.0f : 0.95f; 
     taaUniforms.padding = 0.0f;
     
-    primal::math::v2 oldJitter = previousJitter;
+    prism::math::v2 oldJitter = previousJitter;
     previousJitter = taaUniforms.jitter;
     
     if (taaUniformBuffer != handles::INVALID_RESOURCE) {
@@ -2150,11 +2150,11 @@ void TestSponzaRenderGraph::UpdateScene() {
     
     // 2. Update Lights & Shadows (SceneData)
     // Angled light for better shadows (45 degrees from top-right)
-    primal::math::v4 lightPos = {100.0f, 150.0f, 50.0f, 0.0f}; 
-    primal::math::v3 lightDir = primal::graphics::rhi::math::Normalize(primal::math::v3{-lightPos.x, -lightPos.y, -lightPos.z}); 
+    prism::math::v4 lightPos = {100.0f, 150.0f, 50.0f, 0.0f};
+    prism::math::v3 lightDir = prism::graphics::rhi::math::Normalize(prism::math::v3{-lightPos.x, -lightPos.y, -lightPos.z});
 
     // FIX: Use (1,0,0) as Up vector to avoid singularity when looking down
-    primal::math::v3 lightUp = {0.0f, 1.0f, 0.0f};
+    prism::math::v3 lightUp = {0.0f, 1.0f, 0.0f};
     if (abs(lightDir.y) > 0.9f) lightUp = {1.0f, 0.0f, 0.0f};
     
     // Light Pos for SceneData (Directional light w=0, but position is used for direction calc in shader)
@@ -2163,15 +2163,15 @@ void TestSponzaRenderGraph::UpdateScene() {
     
     // Cascade 0
     // Light Eye at 500 units (closer).
-    primal::math::v3 lightEye0 = {-lightDir.x * 200.0f, -lightDir.y * 200.0f, -lightDir.z * 200.0f};
-    primal::math::m4x4 lightView0 = primal::graphics::rhi::math::CreateLookAtMatrix(lightEye0, {0,0,0}, lightUp);
+    prism::math::v3 lightEye0 = {-lightDir.x * 200.0f, -lightDir.y * 200.0f, -lightDir.z * 200.0f};
+    prism::math::m4x4 lightView0 = prism::graphics::rhi::math::CreateLookAtMatrix(lightEye0, {0,0,0}, lightUp);
     
     // Sponza is approx 20x15x10.
     // Bounds [-25, 25] should cover the scene tightly.
     // Far plane 1000.0f covers the distance.
     // Use Top=25, Bottom=-25 for Y-Up Coordinate System (Metal)
     // Left, Right, Top, Bottom, Near, Far
-    primal::math::m4x4 lightProj0 = primal::graphics::rhi::metal::CreateOrthographicMatrix(-30.0f, 30.0f, 30.0f, -30.0f, 0.1f, 1000.0f);
+    prism::math::m4x4 lightProj0 = prism::graphics::rhi::metal::CreateOrthographicMatrix(-30.0f, 30.0f, 30.0f, -30.0f, 0.1f, 1000.0f);
     
     // Note: RHIMath CreateOrthographicMatrix produces [0, 1] Z-range for Metal automatically.
     // No manual Z-fix needed.
@@ -2179,10 +2179,10 @@ void TestSponzaRenderGraph::UpdateScene() {
     lightVP0 = lightProj0 * lightView0;
     
     // Cascade 1 (Far)
-    primal::math::m4x4 lightView1 = lightView0;
+    prism::math::m4x4 lightView1 = lightView0;
     // Increase Cascade 1 coverage to ensure all objects are covered
     // Use Top=5000, Bottom=-5000 for Y-Up Coordinate System
-    primal::math::m4x4 lightProj1 = primal::graphics::rhi::metal::CreateOrthographicMatrix(-500.0f, 500.0f, 500.0f, -500.0f, 0.1f, 5000.0f);
+    prism::math::m4x4 lightProj1 = prism::graphics::rhi::metal::CreateOrthographicMatrix(-500.0f, 500.0f, 500.0f, -500.0f, 0.1f, 5000.0f);
     
     lightVP1 = lightProj1 * lightView1;
     
@@ -2195,8 +2195,8 @@ void TestSponzaRenderGraph::UpdateScene() {
     
     SceneData sceneData;
     memset(&sceneData, 0, sizeof(SceneData));
-    sceneData.model = primal::graphics::rhi::math::MatrixIdentity();
-    sceneData.previousModel = primal::graphics::rhi::math::MatrixIdentity();
+    sceneData.model = prism::graphics::rhi::math::MatrixIdentity();
+    sceneData.previousModel = prism::graphics::rhi::math::MatrixIdentity();
     sceneData.jitter = {jitterX * 2.0f, jitterY * 2.0f}; // NDC Jitter
     sceneData.previousJitter = oldJitter;
     
@@ -2413,7 +2413,7 @@ void TestSponzaRenderGraph::Shutdown() {
     instance = nullptr;
 
     if (window.is_valid()) {
-        primal::platform::remove_window(window.get_id());
+        prism::platform::remove_window(window.get_id());
     }
     std::cout << "TestSponzaRenderGraph::Shutdown End" << std::endl;
 }

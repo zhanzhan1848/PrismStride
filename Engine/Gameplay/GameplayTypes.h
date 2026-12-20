@@ -17,7 +17,7 @@
 
 #include <string>
 
-namespace primal::gameplay {
+namespace prism::gameplay {
 
 // ---- 封闭谓词集（S1 冻结四类；扩展=修改本枚举+求值器，不开旁路）----
 enum class predicate_kind : u8 {
@@ -100,4 +100,4 @@ inline const char* to_string(gp_error e)
     return "unknown";
 }
 
-}  // namespace primal::gameplay
+}  // namespace prism::gameplay

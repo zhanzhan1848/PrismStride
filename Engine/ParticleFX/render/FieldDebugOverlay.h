@@ -10,7 +10,7 @@
 
 #ifndef DISABLE_PARTICLE_FX
 
-namespace primal::pfx::render {
+namespace prism::pfx::render {
 
 struct debug_line {
     math::v3 from;
@@ -26,6 +26,6 @@ void append_box_wireframe(math::v3 center, math::v3 half, math::v4 color,
 void append_sphere_wireframe(math::v3 center, f32 radius, math::v4 color,
                              std::vector<debug_line>& out, int segments = 16);
 
-} // namespace primal::pfx::render
+} // namespace prism::pfx::render
 
 #endif // !DISABLE_PARTICLE_FX

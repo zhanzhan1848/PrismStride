@@ -4916,7 +4916,7 @@ get_directory_property(PRIMAL_UNIT_TEST_TARGETS BUILDSYSTEM_TARGETS)
 foreach(_primal_ut ${PRIMAL_UNIT_TEST_TARGETS})
     primal_stage_d3d12_agility(${_primal_ut})
 endforeach()
-# Regression for the former same-name primal::graphics::InstanceData ODR
+# Regression for the former same-name prism::graphics::InstanceData ODR
 # collision (96-byte forward payload vs 192-byte scene snapshot payload).
 add_executable(TestInstanceDataODR
     Graphics/TestInstanceDataODR.cpp

@@ -9,11 +9,11 @@ namespace JPH {
 class PhysicsSystem;
 }
 
-namespace primal::simulation::soft_internal {
+namespace prism::simulation::soft_internal {
 
 void on_world_init(JPH::PhysicsSystem* system);
 void on_world_shutdown();
 void on_fixed_step_begin(f32 fixed_dt);
 void on_fixed_step_end();
 
-} // namespace primal::simulation::soft_internal
+} // namespace prism::simulation::soft_internal

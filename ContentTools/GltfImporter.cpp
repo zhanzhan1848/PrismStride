@@ -24,7 +24,7 @@
 #include <unistd.h>
 #endif
 
-namespace primal::tools
+namespace prism::tools
 {
 	namespace
 	{

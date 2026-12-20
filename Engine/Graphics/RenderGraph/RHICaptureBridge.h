@@ -19,7 +19,7 @@
 #include <array>
 #include <cstdint>
 
-namespace primal::graphics::rhicapture {
+namespace prism::graphics::rhicapture {
 
 /// 纹理解析结果（后端无关投影；字段语义对齐旧 LumenCompareCapture 直查路径）。
 struct TextureResolve {
@@ -59,4 +59,4 @@ inline bool BackendCaptureSupported(const rhi::RHIDeviceBase& device) {
     return ResolverSlot(device.GetPlatform()) != nullptr;
 }
 
-} // namespace primal::graphics::rhicapture
+} // namespace prism::graphics::rhicapture

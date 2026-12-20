@@ -4,12 +4,12 @@
 #include "Engine/Graphics/RHI/Platforms/Metal/MetalMath.h"
 #include <iostream>
 
-using namespace primal::graphics;
-using namespace primal::math;
+using namespace prism::graphics;
+using namespace prism::math;
 
 // Engine_Test Implementation
 Engine_Test::Engine_Test() 
-    : primal::test::RenderTestRunner(std::make_unique<StandardPipelineTestCase>()) 
+    : prism::test::RenderTestRunner(std::make_unique<StandardPipelineTestCase>())
 {}
 
 // StandardPipelineTestCase Implementation
@@ -17,11 +17,11 @@ bool StandardPipelineTestCase::Initialize() {
     std::cout << "Initializing StandardRenderPipeline Test..." << std::endl;
     
     // 1. Create Window
-    primal::platform::window_init_info winInfo{};
+    prism::platform::window_init_info winInfo{};
     winInfo.caption = "TestStandardPipeline";
     winInfo.width = 1280;
     winInfo.height = 720;
-    window = primal::platform::create_window(&winInfo);
+    window = prism::platform::create_window(&winInfo);
     if (!window.is_valid()) {
         std::cerr << "Failed to create window!" << std::endl;
         return false;
@@ -67,8 +67,8 @@ bool StandardPipelineTestCase::Initialize() {
     
     // Add some dummy entities/proxies
     RenderProxy proxy;
-    proxy.meshId = primal::id::invalid_id;
-    proxy.materialId = primal::id::invalid_id;
+    proxy.meshId = prism::id::invalid_id;
+    proxy.materialId = prism::id::invalid_id;
     
     simd::float4 col0 = { 1.0f, 0.0f, 0.0f, 0.0f };
     simd::float4 col1 = { 0.0f, 1.0f, 0.0f, 0.0f };
@@ -92,7 +92,7 @@ bool StandardPipelineTestCase::Initialize() {
     m4x4 viewMat = createLookToLH(eyePos, forward, up);
     
     m4x4 projMat = rhi::metal::CreatePerspectiveMatrix(
-        primal::math::pi / 4.0f,
+        prism::math::pi / 4.0f,
         800.0f / 600.0f,
         0.1f,
         100.0f
@@ -154,7 +154,7 @@ void StandardPipelineTestCase::Shutdown() {
     }
     
     if (window.is_valid()) {
-        primal::platform::remove_window(window.get_id());
+        prism::platform::remove_window(window.get_id());
     }
 
     // Device is deleted by unique_ptr

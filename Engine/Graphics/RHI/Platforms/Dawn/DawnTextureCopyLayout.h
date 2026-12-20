@@ -5,7 +5,7 @@
 #include <limits>
 
 #if defined(ENABLE_WEBGPU) && ENABLE_WEBGPU
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 struct DawnCopyBlock { u32 width, height, bytes; };
 inline DawnCopyBlock DawnTextureCopyBlock(DataFormat format) {
     switch (format) {
@@ -74,5 +74,5 @@ bool ForEachDawnTextureCopy(const TextureDesc& texture, const BufferTextureCopyR
     }
     return true;
 }
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi
 #endif

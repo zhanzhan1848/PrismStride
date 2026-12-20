@@ -6,7 +6,7 @@
 #include "Components/Material.h"
 #include <algorithm>
 
-namespace primal::graphics::material_graph {
+namespace prism::graphics::material_graph {
 
 struct MaterialGraphEvalResult {
     material::init_info info;
@@ -91,4 +91,4 @@ public:
     }
 };
 
-} // namespace primal::graphics::material_graph
+} // namespace prism::graphics::material_graph

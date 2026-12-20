@@ -11,7 +11,7 @@
 // Forward decl to break include cycle: ScriptState.cpp uses Script's frame state
 // via accessors; ScriptState.h itself only exposes the engine_getter registration
 // so Script.cpp can register built-ins without circular includes.
-namespace primal::script {
+namespace prism::script {
 
 struct StateValue {
     enum class Tag { Nil, Bool, Number, String, Table } tag = Tag::Nil;
@@ -102,4 +102,4 @@ private:
 // Singleton accessor (mirrors the post_to_main_thread family's free-function style).
 ScriptState& state();
 
-}  // namespace primal::script
+}  // namespace prism::script

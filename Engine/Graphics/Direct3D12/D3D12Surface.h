@@ -2,7 +2,7 @@
 
 #include "D3D12CommonHeaders.h"
 
-namespace primal::graphics::d3d12
+namespace prism::graphics::d3d12
 {
 	class d3d12_surface
 	{

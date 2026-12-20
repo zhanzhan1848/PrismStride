@@ -6,7 +6,7 @@
 
 #ifndef DISABLE_PARTICLE_SYSTEM
 
-namespace primal::particles::gpu {
+namespace prism::particles::gpu {
 
 // -----------------------------------------------------------------------------
 // GPU Particle Emitter
@@ -78,12 +78,12 @@ private:
     gpu_emitter_stats stats_{};
 };
 
-} // namespace primal::particles::gpu
+} // namespace prism::particles::gpu
 
 #else
 
 // Stub
-namespace primal::particles::gpu {
+namespace prism::particles::gpu {
 
 class gpu_emitter {
 public:
@@ -94,6 +94,6 @@ public:
     gpu_emitter_id get_id() const { return 0; }
 };
 
-} // namespace primal::particles::gpu
+} // namespace prism::particles::gpu
 
 #endif // !DISABLE_PARTICLE_SYSTEM

@@ -10,10 +10,10 @@
 #include <cstring>
 #include <vector>
 
-using namespace primal;
-using namespace primal::graphics;
-using namespace primal::graphics::fluid;
-using namespace primal::graphics::rhi;
+using namespace prism;
+using namespace prism::graphics;
+using namespace prism::graphics::fluid;
+using namespace prism::graphics::rhi;
 
 namespace {
 constexpr u32 kWidth = 64;

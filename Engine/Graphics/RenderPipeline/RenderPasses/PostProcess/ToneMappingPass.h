@@ -2,11 +2,11 @@
 
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
     class RenderGraph;
 }
 
-namespace primal::graphics::PostProcess {
+namespace prism::graphics::PostProcess {
 
 using namespace rendergraph;
 
@@ -45,4 +45,4 @@ rhi::ResourceHandle GetToneMappingOutputTexture(u32 frameIndex);
  */
 const ToneMappingPassData& AddToneMappingPass(RenderGraph& graph, RGResourceHandle inputHDR, RGResourceHandle bloomTexture = {}, RGResourceHandle aoTexture = {}, RGResourceHandle ssgiTexture = {}, RGResourceHandle velocityTexture = {}, u32 frameIndex = 0, float additiveGainOverride = -1.0f, bool worldLighting = false);
 
-} // namespace primal::graphics::PostProcess
+} // namespace prism::graphics::PostProcess

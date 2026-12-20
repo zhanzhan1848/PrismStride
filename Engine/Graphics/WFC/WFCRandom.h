@@ -11,7 +11,7 @@
 
 #include "../../Common/CommonHeaders.h"
 
-namespace primal::graphics::wfc {
+namespace prism::graphics::wfc {
 
 // Deterministic xorshift32* RNG. Reproducible across platforms for the same seed.
 class WFCRandom {
@@ -29,4 +29,4 @@ private:
     u32 state_;
 };
 
-} // namespace primal::graphics::wfc
+} // namespace prism::graphics::wfc

@@ -3,7 +3,7 @@
 #include "MetalTexture.h"
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rhi {
+namespace prism::graphics::rhi {
 
 MetalRenderPass::MetalRenderPass(MetalDevice& device, const RenderPassDesc& desc)
     : RHIRenderPass(device, desc) {
@@ -227,4 +227,4 @@ MTL::RenderPassDescriptor* MetalRenderPass::GetNativeRenderPassDescriptor() {
     return mtlPassDesc_;
 }
 
-} // namespace primal::graphics::rhi
+} // namespace prism::graphics::rhi

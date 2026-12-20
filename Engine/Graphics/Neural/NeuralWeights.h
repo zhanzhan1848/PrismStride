@@ -2,23 +2,23 @@
 
 #include "../../Neural/Backends/CPU/Reference.h"
 
-namespace primal::graphics::neural {
+namespace prism::graphics::neural {
 
-using primal::neural::u8;
-using primal::neural::u16;
-using primal::neural::u32;
-using primal::neural::f32;
-using primal::neural::kPnnMagic;
-using primal::neural::kPnnVersion;
-using primal::neural::kPnnHeaderSize;
-using primal::neural::Activation;
-using primal::neural::LayerKind;
-using primal::neural::LayerDesc;
-using primal::neural::NeuralNetwork;
-using primal::neural::ParsePnn;
-using primal::neural::LoadPnnFile;
-using primal::neural::ReferenceForward;
-using primal::neural::ReferenceForwardConv;
-using primal::neural::HashEncode;
+using prism::neural::u8;
+using prism::neural::u16;
+using prism::neural::u32;
+using prism::neural::f32;
+using prism::neural::kPnnMagic;
+using prism::neural::kPnnVersion;
+using prism::neural::kPnnHeaderSize;
+using prism::neural::Activation;
+using prism::neural::LayerKind;
+using prism::neural::LayerDesc;
+using prism::neural::NeuralNetwork;
+using prism::neural::ParsePnn;
+using prism::neural::LoadPnnFile;
+using prism::neural::ReferenceForward;
+using prism::neural::ReferenceForwardConv;
+using prism::neural::HashEncode;
 
-} // namespace primal::graphics::neural
+} // namespace prism::graphics::neural

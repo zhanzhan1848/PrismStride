@@ -4,7 +4,7 @@
 #include "Graphics/RHI/Core/RHITypes.h"
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 
-namespace primal::graphics::lumen {
+namespace prism::graphics::lumen {
 
 // ============================================================================
 // WRCCacheView — [WRC] 纯数据快照（对齐 GICacheView.h 的视图模式）。
@@ -44,4 +44,4 @@ struct WRCCacheView {
     bool IsValid() const { return probe_data != rhi::handles::INVALID_RESOURCE && spacing > 0.0f; }
 };
 
-} // namespace primal::graphics::lumen
+} // namespace prism::graphics::lumen

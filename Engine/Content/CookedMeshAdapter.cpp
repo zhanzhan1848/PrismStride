@@ -6,7 +6,7 @@
 #include <limits>
 #include <map>
 
-namespace primal::content
+namespace prism::content
 {
     namespace
     {

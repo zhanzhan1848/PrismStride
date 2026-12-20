@@ -4,7 +4,7 @@
 #include "EngineAPI/GameEntity.h"
 #include "EngineAPI/ColliderComponent.h"
 
-namespace primal::collider {
+namespace prism::collider {
 
 // 碰撞体组件：形状 + 层。语义（设计文档 §3）：
 //   - 有 Collider 无 RigidBody 的实体 = 静态体（关卡碰撞）；
@@ -35,4 +35,4 @@ void set_offset(component c, math::v3 offset);
 void set_is_trigger(component c, bool trigger);
 void set_layer(component c, u32 layer);
 
-} // namespace primal::collider
+} // namespace prism::collider

@@ -33,7 +33,7 @@
 #include "modules/meshlet/Meshlet.h"
 #include "modules/collision/Collision.h"
 
-namespace primal::tools::pipeline {
+namespace prism::tools::pipeline {
 
 // Per-mesh enable flags + per-module params. Defaults match the Phase 1
 // "AssetPipeline default": only lod + meshlet on. Repair/remesh/subdivide/
@@ -99,4 +99,4 @@ struct Result {
 // from ProcessableMesh; the cost is O(num_vertices) per mesh.
 void Run(ProcessableScene&& in, const Config& cfg, Result& out);
 
-}  // namespace primal::tools::pipeline
+}  // namespace prism::tools::pipeline

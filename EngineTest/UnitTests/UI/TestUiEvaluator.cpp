@@ -20,7 +20,7 @@ namespace
 
 int main()
 {
-    using namespace primal::ui;
+    using namespace prism::ui;
 
     // ---- TryResolvePath / ApplyBindings（命中优先、缺失保静态）----
     {

@@ -17,7 +17,7 @@
 #include <unordered_set>
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::rendergraph {
+namespace prism::graphics::rendergraph {
 
 RenderGraph::RenderGraph(rhi::RHIDeviceBase& device) : device_(device) {
     const char* timestamps=std::getenv("PRIMAL_RG_TIMESTAMPS");
@@ -884,4 +884,4 @@ void RenderGraph::ResolveTimestamps() {
     // frameData.passNames.clear(); // 不在这里清除，而在 Compile 开始时清除并重新填充
 }
 
-} // namespace primal::graphics::rendergraph
+} // namespace prism::graphics::rendergraph

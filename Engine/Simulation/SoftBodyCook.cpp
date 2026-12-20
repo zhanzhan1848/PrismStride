@@ -3,7 +3,7 @@
 #include <cmath>
 #include <cstring>
 
-namespace primal::simulation {
+namespace prism::simulation {
 namespace {
 
 bool finite3(f32 x, f32 y, f32 z)
@@ -277,4 +277,4 @@ soft_cook_error soft_validate_closed_shell(
     return soft_cook_error::ok;
 }
 
-} // namespace primal::simulation
+} // namespace prism::simulation

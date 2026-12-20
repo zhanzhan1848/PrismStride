@@ -20,7 +20,7 @@
 #include <bit>
 #include <vector>
 
-namespace primal::graphics::fluid {
+namespace prism::graphics::fluid {
 using namespace rhi;
 using namespace rendergraph;
 
@@ -358,7 +358,7 @@ bool FluidRenderPass::SetVolumeGrid(const FluidVolumeGrid& volume, u32 frame_ind
             const size_t source = (size_t(z) * height + y) * width;
             for (u32 x = 0; x < width; ++x) {
                 const auto& cell = volume.cells[source + x];
-                const float density = materialRow ? primal::fluid::FlameScatteringDensity(cell.densityKgPerM3,cell.temperatureKelvin) : cell.densityKgPerM3;
+                const float density = materialRow ? prism::fluid::FlameScatteringDensity(cell.densityKgPerM3,cell.temperatureKelvin) : cell.densityKgPerM3;
                 row[x * 2] = float_to_half(density);
                 // Filter temperature by smoke mass. Empty neighbours contribute
                 // neither heat nor scattering at the fire's silhouette. Normalizing
@@ -821,4 +821,4 @@ FluidOutput FluidRenderPass::AddPass(RenderGraph& graph, const FluidInputs& inpu
     return output;
 }
 
-} // namespace primal::graphics::fluid
+} // namespace prism::graphics::fluid

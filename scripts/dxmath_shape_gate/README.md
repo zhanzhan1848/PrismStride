@@ -63,7 +63,7 @@ python3 scripts/dxmath_shape_gate/gen_tu_list.py > scripts/dxmath_shape_gate/tu_
 诊断二分类（`classify_report.py`）：
 - **MATH（数学相关）**：块内引用 DirectX::/XMFLOAT*/XMVECTOR/XMMATRIX/
   XM* 函数、MathTypes.h/MathAccess.h/MathDirectXOps.h/RHIMath.h/
-  primal::math，或 `no member named 'columns'`，或 XMFLOAT* 相关的
+  prism::math，或 `no member named 'columns'`，或 XMFLOAT* 相关的
   no matching constructor / subscript / invalid operands。
 - **PLATFORM（平台/垫片相关）**：其余（缺第三方头、Windows API 面、
   垫片噪声）。

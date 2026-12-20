@@ -21,7 +21,7 @@
 #include "Graphics/RenderPipeline/StreamingMesh.h"
 #include "Engine/Common/CoreLogStream.h"
 
-namespace primal::graphics::pcg {
+namespace prism::graphics::pcg {
 
 namespace {
 
@@ -823,12 +823,12 @@ MarchingCubesResult GPUMesher::GenerateSurfaceNets(
 }
 
 bool GPUMesher::GenerateSurfaceNetsFromGlobalSDF(
-    const primal::graphics::nanite::GlobalSDF& sdf,
+    const prism::graphics::nanite::GlobalSDF& sdf,
     const math::v3& bounds_min,
     const math::v3& bounds_max,
     u32 resolution,
     f32 iso_value,
-    primal::graphics::StreamingMesh& target)
+    prism::graphics::StreamingMesh& target)
 {
     if (!IsReady()) return false;
     if (!pipelines_created_) CreatePipelines();
@@ -1243,4 +1243,4 @@ bool GPUMesher::GenerateSurfaceNetsFromGlobalSDF(
     return true;
 }
 
-} // namespace primal::graphics::pcg
+} // namespace prism::graphics::pcg

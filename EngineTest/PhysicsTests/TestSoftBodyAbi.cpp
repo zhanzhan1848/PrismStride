@@ -6,7 +6,7 @@
 #include <cstdio>
 #include <cstring>
 
-using namespace primal::simulation::soft_abi_v1;
+using namespace prism::simulation::soft_abi_v1;
 
 static int g_fails = 0;
 
@@ -93,7 +93,7 @@ int main()
     CHECK(native_a.iterations != native_read.iterations);
 
     // Null / bad size guards are EngineDLL-side; caps query works without world.
-    const auto caps = primal::simulation::soft_capabilities();
+    const auto caps = prism::simulation::soft_capabilities();
 #if defined(PRIMAL_ENABLE_SOFT_BODY) && PRIMAL_ENABLE_SOFT_BODY
     CHECK((caps.flags & 1u) != 0u);
     CHECK(caps.backend == 1u);
@@ -117,7 +117,7 @@ int main()
 #if defined(PRIMAL_ENABLE_SOFT_BODY) && PRIMAL_ENABLE_SOFT_BODY
     // A01 Create/GetState round-trip (Engine path; DLL cross-load still open on Metal).
     {
-        using namespace primal::simulation;
+        using namespace prism::simulation;
         settings s{};
         s.max_worker_threads = 0;
         s.fixed_dt = 1.f / 60.f;
@@ -135,7 +135,7 @@ int main()
 
         soft_cloth_create_desc create{};
         create.cooked = &mesh;
-        create.position_m = primal::math::v3{ 1.25f, -2.5f, 3.75f };
+        create.position_m = prism::math::v3{ 1.25f, -2.5f, 3.75f };
         create.damping_per_s = 0.125f;
         create.friction = 0.25f;
         create.vertex_radius_m = 0.005f;

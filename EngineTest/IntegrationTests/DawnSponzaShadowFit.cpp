@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace primal::tests::dawn_sponza {
+namespace prism::tests::dawn_sponza {
 // Same scene centroid, light-space texel snapping and sphere depth fit as the
 // frozen ShadowMapModule::ComputeCascadeVP. Sponza vertices are world-space.
 void FitShadowCascades(ShadowParameters& p,const std::vector<ShadowBounds>& bounds,u32 mapSize) {

@@ -3,7 +3,7 @@
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 
-namespace primal::simulation {
+namespace prism::simulation {
 
 JPH::ShapeRefC make_body_shape(const body_desc& d)
 {
@@ -18,4 +18,4 @@ JPH::ShapeRefC make_body_shape(const body_desc& d)
     return nullptr;
 }
 
-} // namespace primal::simulation
+} // namespace prism::simulation

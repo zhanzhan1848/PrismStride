@@ -12,7 +12,7 @@
 #include <emscripten.h>
 #endif
 
-namespace primal::script {
+namespace prism::script {
 
 namespace {
 constexpr size_t kDefaultMaxBytes    = 64 * 1024 * 1024;     // 64 MB
@@ -386,4 +386,4 @@ void ScriptFilesystem::worker_loop() {
     }
 }
 
-}  // namespace primal::script
+}  // namespace prism::script

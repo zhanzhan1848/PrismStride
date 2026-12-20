@@ -25,8 +25,8 @@ static unsigned sc_test_pid() { return static_cast<unsigned>(_getpid()); }
 #include <unistd.h>
 static unsigned sc_test_pid() { return static_cast<unsigned>(getpid()); }
 #endif
-using namespace primal::graphics::lumen;
-namespace ray_geometry = primal::graphics::ray_geometry;
+using namespace prism::graphics::lumen;
+namespace ray_geometry = prism::graphics::ray_geometry;
 int main() {
     // R6（Windows 五测）：path 曾是 std::filesystem::path——Windows 上
     // path::c_str() 是 const wchar_t*，19 处 fopen/Attach 调用点全数 C2664。
@@ -57,8 +57,8 @@ int main() {
         struct Card {V center,extent;uint32_t axis_direction,resolution;};
         Card card{{7,8,6,0},{10,10,10,0},258,64};
         Matrix matrix{{{2,0,0,0},{1,3,0,0},{0,0,-.5f,0},{4,5,6,1}}};
-        primal::graphics::rhi::card_boundary::Mesh mesh;mesh.triangle_count=1;
-        primal::graphics::rhi::card_boundary::Sample sample{};sample.triangle_id=0;sample.position[0]=1;sample.position[1]=1;
+        prism::graphics::rhi::card_boundary::Mesh mesh;mesh.triangle_count=1;
+        prism::graphics::rhi::card_boundary::Sample sample{};sample.triangle_id=0;sample.position[0]=1;sample.position[1]=1;
         sample.normal[0]=sample.normal[1]=float(1/std::sqrt(2.));sample.albedo[0]=128;sample.albedo[3]=255;
         mesh.samples.push_back(sample);std::vector<BoundaryLightPoint> points;
         check(AppendBoundaryLightPoints(mesh,card,matrix,3,41,20,points) && points.size()==1,"boundary light affine point pack");
@@ -99,7 +99,7 @@ int main() {
         check(!Index::Build(Index::MaxCards+1,41,{},words),"card directory budget enforced");
     }
     {
-        namespace boundary=primal::graphics::rhi::card_boundary;
+        namespace boundary=prism::graphics::rhi::card_boundary;
         boundary::Mesh mesh; mesh.geometry_digest=1; mesh.layout_digest=2; mesh.material_digest=3; mesh.triangle_count=2;
         boundary::Sample sample; sample.triangle_id=1; sample.normal[1]=1; sample.albedo[3]=255;
         mesh.samples.push_back(sample);
@@ -365,7 +365,7 @@ int main() {
     SurfaceStaticPages pages;
     write(); check(pages.Attach(path.c_str()),"valid v4");
     {
-        namespace boundary=primal::graphics::rhi::card_boundary;
+        namespace boundary=prism::graphics::rhi::card_boundary;
         boundary::Mesh mesh; mesh.geometry_digest=1; mesh.layout_digest=2; mesh.material_digest=3; mesh.triangle_count=1;
         boundary::Sample sample; sample.triangle_id=0; sample.normal[1]=1; sample.albedo[3]=255; mesh.samples.push_back(sample);
         const auto file=path+".scboundary"; // R6: path 已是 std::string
@@ -430,7 +430,7 @@ int main() {
     pg.albedo_offset=0; write(); check(!pages.Attach(path.c_str()),"metadata alias rejected"); pg.albedo_offset=m.pages_offset;
     pg.resolution=65; write(); check(!pages.Attach(path.c_str()),"invalid resolution"); pg.resolution=64;
     h.texels_per_unit=0; write(); check(!pages.Attach(path.c_str()),"invalid density");
-    namespace id = primal::graphics::rhi::card_surface_identity;
+    namespace id = prism::graphics::rhi::card_surface_identity;
     unsigned char pixels[]{10,20,30,255}; const auto tex=id::Texture(1,1,pixels); pixels[0]++;
     check(tex != id::Texture(1,1,pixels),"texture contents change identity");
     float tint[]{1,1,1}; const auto mat=id::Material(tex,tint,128,0); tint[0]=.5f;
@@ -527,7 +527,7 @@ int main() {
         check(!cache.Begin(key,120,bank),"current-frame cache rejects shared bound overflow");
     }
     {
-        primal::graphics::rhi::FrameSlotCompletion completed;
+        prism::graphics::rhi::FrameSlotCompletion completed;
         check(!completed.CanReuse(0,0),"frame arithmetic alone cannot authorize slot reuse");
         check(completed.Publish(0) && completed.CanReuse(0,0),"successful fence authorizes first slot use");
         const auto serial=completed.Serial(0);

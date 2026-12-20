@@ -3,14 +3,14 @@
 body {
   margin: 0;
   color: #e6ecf4;
-  background: #0b0e15;
+  background: #080c11;
   font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-variant-numeric: tabular-nums;
 }
 main {
   height: 100vh;
   height: 100dvh;
-  min-height: 320px;
+  min-height: 270px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -22,14 +22,15 @@ header, footer {
   gap: 14px;
   align-items: center;
   width: 100%;
-  padding: 12px clamp(12px, 3vw, 48px);
-  background: #131824;
+  padding: 9px clamp(18px, 3vw, 56px);
+  background: #0e141c;
 }
-h1 { display: flex; align-items: center; gap: 10px; font-size: 16px; margin: 0; }
-h1 span { width: 8px; height: 8px; transform: rotate(45deg); background: #62e2dc; }
-.tech { color: #98aac3; letter-spacing: .04em; font-size: 12px; }
+header { border-bottom: 1px solid #ffffff0e; }
+.engine { color: #72e7d3; font-weight: 750; font-size: 19px; letter-spacing: -.035em; text-decoration: none; }
+h1 { display: flex; align-items: center; gap: 12px; font-size: 14px; font-weight: 600; margin: 0; }
+.tech { color: #93a6b9; border-left: 1px solid #31404c; padding-left: 14px; font-size: 12px; }
 .tech b { padding-inline: 6px; }
-#lamp { margin-left: auto; color: #8af2f0; font-weight: 600; }
+#lamp { margin-left: auto; color: #a5e7df; font-size: 13px; font-weight: 550; }
 #viewport {
   flex: none;
   position: relative;
@@ -57,11 +58,11 @@ canvas:active { cursor: grabbing; }
   gap: 16px;
   padding: 20px;
   color: #adbbd0;
-  background: radial-gradient(ellipse at center, #1b2a3d, #0b0e15 72%);
+  background: linear-gradient(#080d16a3, #080d16db), url(og-image.jpg) center / cover, #0b1017;
   text-align: center;
   overflow-wrap: anywhere;
 }
-.eyebrow { letter-spacing: .32em; font-weight: 650; color: #eff8ff; font-size: clamp(16px, 3vw, 32px); }
+.eyebrow { letter-spacing: .32em; padding-left: .32em; font-weight: 650; color: #eff8ff; font-size: clamp(16px, 3vw, 32px); }
 #loading-bar { width: min(55vw, 350px); height: 5px; accent-color: #61e9de; }
 #retry { background: #8af2f0; border: 0; border-radius: 4px; padding: 7px 18px; font: inherit; cursor: pointer; }
 #hud {
@@ -92,15 +93,23 @@ canvas:active { cursor: grabbing; }
 .gauge progress::-webkit-progress-bar { background: transparent; }
 .gauge progress::-webkit-progress-value { background: var(--bar); transition: width .14s; }
 .gauge progress::-moz-progress-bar { background: var(--bar); }
-footer { flex-wrap: wrap; justify-content: center; gap: 8px clamp(12px, 1.6vw, 32px); color: #c6d1e3; }
+footer {
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 9px clamp(14px, 2vw, 34px);
+  color: #c6d1e3;
+  border-top: 1px solid #ffffff12;
+  font-size: 13px;
+  padding-block: 14px;
+}
 footer span { white-space: nowrap; }
 kbd {
   display: inline-block;
   margin-right: 2px;
   padding: 1px 6px;
   color: #f2f6ff;
-  background: #252e40;
-  border: 1px solid #43516a;
+  background: #202a36;
+  border: 1px solid #394758;
   border-bottom-width: 2px;
   border-radius: 4px;
   font-weight: 600;
@@ -108,17 +117,25 @@ kbd {
   font-family: inherit;
   font-size: 12px;
 }
-small { color: #9bacbf; }
 #charges { display: inline-block; color: #65caff; margin-left: 4px; }
-@media (max-width: 1160px) {
-  footer { display: grid; grid-template-columns: repeat(4, max-content); column-gap: 3vw; }
+@media (max-width: 1040px) {
+  footer { display: grid; grid-template-columns: repeat(4, max-content); column-gap: 5vw; }
 }
 @media (max-width: 680px), (max-height: 520px) {
-  header, footer { padding: 6px 10px; font-size: 12px; gap: 5px 10px; }
-  .tech, small { display: none; }
+  header, footer { padding: 8px 12px; font-size: 12px; gap: 7px 12px; }
+  .tech { display: none; }
+  .engine { font-size: 15px; }
+  h1, #lamp { font-size: 12px; }
   kbd { padding: 0 4px; }
   #hud { padding: .5em .75em; }
+  #loading { gap: 10px; padding: 12px; font-size: 12px; }
 }
 @media (max-width: 520px) {
-  footer { grid-template-columns: repeat(2, max-content); column-gap: 5vw; }
+  header { flex-wrap: wrap; }
+  .engine { font-size: 13px; }
+  footer { grid-template-columns: repeat(2, max-content); column-gap: 8vw; padding-block: 14px; }
+}
+@container (max-width: 500px) {
+  #hud { width: min(35%, 150px); padding: .45em .6em; }
+  .gauge { gap: .45em; }
 }

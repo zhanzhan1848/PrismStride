@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>WebGPU 实时渲染演示 — Primal Engine（C++20 引擎编译为 WASM · DDGI 全局光照）</title>
-  <meta name="description" content="完整 Primal Engine 引擎核心编译为 WebAssembly，经 Dawn 后端在浏览器 WebGPU 上实时渲染 Sponza 场景：渲染图管线、DDGI 全局光照与资产加载全部在页面内运行。">
+  <title>WebGPU 实时渲染演示 — PrismStride · 棱跃引擎（C++20 引擎编译为 WASM · DDGI 全局光照）</title>
+  <meta name="description" content="PrismStride 的引擎核心编译为 WebAssembly，经 Dawn 后端在浏览器 WebGPU 上实时渲染 Sponza 场景：渲染图管线、DDGI 全局光照与资产加载全部在页面内运行。">
   <link rel="canonical" href="https://zhanzhan1848.github.io/GameEngine_VulkanCPP/wasm.html">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="WebGPU 实时渲染演示 — Primal Engine">
+  <meta property="og:title" content="WebGPU 实时渲染演示 — PrismStride · 棱跃引擎">
   <meta property="og:description" content="整套 C++20 引擎核心跑在浏览器 WebGPU 上：渲染图 + DDGI 全局光照，单个 WASM 模块。">
   <meta property="og:url" content="https://zhanzhan1848.github.io/GameEngine_VulkanCPP/wasm.html">
   <meta property="og:image" content="https://zhanzhan1848.github.io/GameEngine_VulkanCPP/og-image.jpg">
@@ -30,26 +30,26 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 10px 20px;
-      background: #16162a;
-      border-bottom: 1px solid #2a2a4a;
+      padding: 9px clamp(12px, 3vw, 56px);
+      background: #0e141c;
+      border-bottom: 1px solid #ffffff0e;
       flex-shrink: 0;
     }
 
     #header h1 {
-      font-size: 18px;
+      font-size: 15px;
       font-weight: 600;
-      color: #00d4ff;
+      color: #eff4f9;
     }
 
     #header .subtitle {
       font-size: 12px;
-      color: #666;
+      color: #93a6b9;
     }
 
     #controls-info {
       font-size: 12px;
-      color: #888;
+      color: #a1b0c2;
       text-align: right;
       line-height: 1.5;
     }
@@ -273,8 +273,8 @@
   <!-- Header -->
   <div id="header">
     <div>
-      <h1>Game Engine WebGPU Demo</h1>
-      <div class="subtitle">Dawn WebGPU Backend / Emscripten WASM</div>
+      <h1>基础渲染</h1>
+      <div class="subtitle">PrismStride · 棱跃引擎 · WebGPU · WebAssembly</div>
     </div>
     <div id="controls-info">
       <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / <kbd>Arrow Keys</kbd> Move Camera / 移动镜头<br>

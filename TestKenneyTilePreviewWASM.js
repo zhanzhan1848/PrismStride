@@ -857,7 +857,7 @@ async function createWasm() {
   
       // Only cache full string reads (when maxBytesToRead is omitted).
       // We use `== null` here since its shorter than `=== undefined`
-      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 18274565;
+      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 18274053;
       if (useCache) {
         var rtn = UTF8ToString_cache[ptr];
         if (rtn != null) {

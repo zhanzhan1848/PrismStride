@@ -8,8 +8,8 @@ Tracked copy of progress against `Docs/2026-12-14-soft-body-simulation-plan.md`
 ### SB0 — PASS (2026-12-14)
 
 - tip: `5c85f75e5eae8766548bd3f624ad227fac83c6ec`
-- Soft body SB0 CI: https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49320314144
-- Main `ci.yml`: https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49320314419
+- Soft body SB0 CI: https://github.com/zhanzhan1848/PrismStride/actions/runs/49320314144
+- Main `ci.yml`: https://github.com/zhanzhan1848/PrismStride/actions/runs/49320314419
 - Delivered: `PRIMAL_ENABLE_SOFT_BODY` (default OFF), `soft_capabilities()`, PSREC1 fixtures/validator, `UnitSoftBodySb0`, ubuntu workflow
 - Flaky: none (earlier reds were real Linux Vulkan/`ENABLE_VULKAN` alignment fixes)
 
@@ -17,89 +17,89 @@ Tracked copy of progress against `Docs/2026-12-14-soft-body-simulation-plan.md`
 
 ### Tip `af9397b8df493e13c849f970135b323e46977c5d` (2026-12-15) — SoftBody Soft body PASS
 
-- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49577849608
-- Soft body SB0: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49577849623
-- Soft body SB1: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49577849696
-- PrimalEngine CI: queued (not SoftBody gate) https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49577849535
+- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/PrismStride/actions/runs/49577849608
+- Soft body SB0: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49577849623
+- Soft body SB1: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49577849696
+- PrimalEngine CI: queued (not SoftBody gate) https://github.com/zhanzhan1848/PrismStride/actions/runs/49577849535
 - Soft body green alone: yes
 - Flaky: none soft-body
 - Includes: STATUS 4c8c Soft body PASS + SB6 evidence rollup + SB7 X01 rope lite
 
 ### Prior tip `4c8cf07677f93b5525114e9b55f60e20eeb195b7` (2026-12-15) — SoftBody Soft body PASS
 
-- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49573677385
-- Soft body SB0: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49573677233
-- Soft body SB1: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49573677000
-- PrimalEngine CI: queued (not SoftBody gate) https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49573677037
+- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/PrismStride/actions/runs/49573677385
+- Soft body SB0: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49573677233
+- Soft body SB1: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49573677000
+- PrimalEngine CI: queued (not SoftBody gate) https://github.com/zhanzhan1848/PrismStride/actions/runs/49573677037
 - Soft body green alone: yes
 - Flaky: none soft-body
 - Includes: STATUS bcaf Soft body PASS + SB6 C02 proxy distance lite
 
 ### Prior tip `bcaf6a974f597c9dc1f46bb97d7e55b49b9013b0` (2026-12-15) — SoftBody Soft body PASS
 
-- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49570934104
-- Soft body SB0: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49570934024
-- Soft body SB1: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49570934226
-- PrimalEngine CI: queued (not SoftBody gate) https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49570934235
+- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/PrismStride/actions/runs/49570934104
+- Soft body SB0: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49570934024
+- Soft body SB1: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49570934226
+- PrimalEngine CI: queued (not SoftBody gate) https://github.com/zhanzhan1848/PrismStride/actions/runs/49570934235
 - Soft body green alone: yes
 - Flaky: none soft-body
 - Includes: STATUS 7c14 Soft body PASS + SB6 C01 skinned cloth lite
 
 ### Prior tip `7c14ff1cd0a5a3941c8d3e9b4eac8d636d6b5e61` (2026-12-15) — SoftBody Soft body PASS
 
-- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49568016428
-- Soft body SB0: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49568016455
-- Soft body SB1: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49568016639
-- PrimalEngine CI: queued (not SoftBody gate) https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49568016476
+- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/PrismStride/actions/runs/49568016428
+- Soft body SB0: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49568016455
+- Soft body SB1: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49568016639
+- PrimalEngine CI: queued (not SoftBody gate) https://github.com/zhanzhan1848/PrismStride/actions/runs/49568016476
 - Soft body green alone: yes
 - Flaky: none soft-body
 - Includes: STATUS ffbd Soft body PASS + SB5 V01 nRT/V freeze + SB5 evidence rollup
 
 ### Prior tip `ffbd3b81150407b27cc022dd953e515dbe82e5c9` (2026-12-15) — SoftBody Soft body PASS
 
-- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49566089418
-- Soft body SB0: still in_progress at SoftBody settle https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49566089249
-- Soft body SB1: still in_progress at SoftBody settle https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49566089280
-- PrimalEngine CI: queued (not SoftBody gate) https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49566089419
+- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/PrismStride/actions/runs/49566089418
+- Soft body SB0: still in_progress at SoftBody settle https://github.com/zhanzhan1848/PrismStride/actions/runs/49566089249
+- Soft body SB1: still in_progress at SoftBody settle https://github.com/zhanzhan1848/PrismStride/actions/runs/49566089280
+- PrimalEngine CI: queued (not SoftBody gate) https://github.com/zhanzhan1848/PrismStride/actions/runs/49566089419
 - Soft body green alone: yes
 - Flaky: none soft-body
 - Includes: STATUS 3e38 Soft body PASS + SB5 V02 formal 600-step ≤3%/≤10%
 
 ### Prior tip `3e38a57c134afec81d91951c227953a85301f051` (2026-12-15) — SoftBody Soft body PASS
 
-- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49563872956
-- Soft body SB0: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49563872942
-- Soft body SB1: still in_progress at SoftBody settle https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49563872930
-- PrimalEngine CI: still in_progress (not SoftBody gate) https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49563872964
+- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/PrismStride/actions/runs/49563872956
+- Soft body SB0: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49563872942
+- Soft body SB1: still in_progress at SoftBody settle https://github.com/zhanzhan1848/PrismStride/actions/runs/49563872930
+- PrimalEngine CI: still in_progress (not SoftBody gate) https://github.com/zhanzhan1848/PrismStride/actions/runs/49563872964
 - Soft body green alone: yes
 - Flaky: none soft-body
 - Includes: STATUS 0a2f Soft body PASS + SB5 V02 tet cube lite
 
 ### Prior tip `0a2f28f53c51ff25b5dc64d78b427f585e48bed8` (2026-12-15) — SoftBody Soft body PASS
 
-- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49561297107
-- Soft body SB0: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49561297087
-- Soft body SB1: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49561297286
-- PrimalEngine CI: still in_progress at SoftBody settle (not SoftBody gate) https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49561297078
+- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/PrismStride/actions/runs/49561297107
+- Soft body SB0: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49561297087
+- Soft body SB1: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49561297286
+- PrimalEngine CI: still in_progress at SoftBody settle (not SoftBody gate) https://github.com/zhanzhan1848/PrismStride/actions/runs/49561297078
 - Soft body green alone: yes
 - Flaky: none soft-body
 - Includes: STATUS 54a14 FULL PASS + SB5 V01 pressure lite
 
 ### Prior tip `54a14f3130b2c345dfa0e12eb7b79ddf14a381de` (2026-12-15) — SoftBody Soft body + PrimalEngine FULL PASS
 
-- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49524659583
-- Soft body SB0: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49524659636
-- Soft body SB1: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49524659526
-- PrimalEngine CI: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49524659740
+- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/PrismStride/actions/runs/49524659583
+- Soft body SB0: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49524659636
+- Soft body SB1: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49524659526
+- PrimalEngine CI: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49524659740
 - Soft body green alone: yes (also FULL with PrimalEngine)
 - Flaky: none soft-body
 - Includes: STATUS 0738 Soft body PASS + SB5 V01 lite closed-shell gate
 
 ### Prior tip `0738e08e51f2b1bad00cbe7c1269bdb8310a79d6` (2026-12-15) — SoftBody Soft body PASS
 
-- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49522581175
-- Soft body SB0: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49522581277
-- Soft body SB1: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49522581354
+- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/PrismStride/actions/runs/49522581175
+- Soft body SB0: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49522581277
+- Soft body SB1: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49522581354
 - PrimalEngine CI: not run on this tip
 - Soft body green alone: yes
 - Flaky: none soft-body
@@ -107,9 +107,9 @@ Tracked copy of progress against `Docs/2026-12-14-soft-body-simulation-plan.md`
 
 ### Prior tip `9edc9c7ed219bf5e57cbd2b9c885cf20bc7a6a38` (2026-12-15) — SoftBody Soft body PASS
 
-- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49520713990
-- Soft body SB0: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49520713922
-- Soft body SB1: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49520714043
+- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/PrismStride/actions/runs/49520713990
+- Soft body SB0: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49520713922
+- Soft body SB1: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49520714043
 - PrimalEngine CI: still queued at SoftBody settle (not SoftBody gate)
 - Soft body green alone: yes
 - Flaky: none soft-body
@@ -117,19 +117,19 @@ Tracked copy of progress against `Docs/2026-12-14-soft-body-simulation-plan.md`
 
 ### Prior tip `24549dc64838bf64441e15b6c95b97038ae278a6` (2026-12-15) — SoftBody Soft body PASS
 
-- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49518647302
-- Soft body SB0: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49518647094
-- Soft body SB1: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49518647313
-- PrimalEngine CI: cancelled https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49518647277 (tip moved; not SoftBody product fail)
+- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/PrismStride/actions/runs/49518647302
+- Soft body SB0: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49518647094
+- Soft body SB1: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49518647313
+- PrimalEngine CI: cancelled https://github.com/zhanzhan1848/PrismStride/actions/runs/49518647277 (tip moved; not SoftBody product fail)
 - Soft body green alone: yes
 - Flaky: none soft-body
 - Includes: STATUS f991 Soft body PASS + SB4 P03 lite `UnitSoftBodyCpuP03`
 
 ### Prior tip `f9912d99ae19bb30c6d8af131177cd0ad5116bf4` (2026-12-15) — SoftBody Soft body PASS
 
-- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49516698910
-- Soft body SB0: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49516698916
-- Soft body SB1: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49516698875
+- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/PrismStride/actions/runs/49516698910
+- Soft body SB0: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49516698916
+- Soft body SB1: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49516698875
 - PrimalEngine CI: cancelled (tip-churn/supersede; not SoftBody product failure)
 - Soft body green alone: yes
 - Flaky: none soft-body
@@ -137,9 +137,9 @@ Tracked copy of progress against `Docs/2026-12-14-soft-body-simulation-plan.md`
 
 ### Prior tip `fa0cde695bc77472a8bf2033b4f24cd2232af18f` (2026-12-15) — SoftBody Soft body PASS
 
-- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49514824808
-- Soft body SB0: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49514824870
-- Soft body SB1: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49514824842
+- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/PrismStride/actions/runs/49514824808
+- Soft body SB0: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49514824870
+- Soft body SB1: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49514824842
 - PrimalEngine CI: queued at SoftBody settle (not SoftBody gate)
 - Soft body green alone: yes
 - Flaky: none soft-body
@@ -148,8 +148,8 @@ Tracked copy of progress against `Docs/2026-12-14-soft-body-simulation-plan.md`
 ### Prior tip `fa2eed3a376b4504bbd08bac9ce2ce6dbe76d1b6` (2026-12-15) — SoftBody SB green-alone PASS
 
 - Soft body (unified soft-body.yml): not run (docs-only tip; `Testing/SoftBody/**/*.md` excluded)
-- Soft body SB0: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49512880270
-- Soft body SB1: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49512880370
+- Soft body SB0: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49512880270
+- Soft body SB1: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49512880370
 - PrimalEngine CI: not run (SoftBody-only paths)
 - SoftBody SB green-alone: yes (Soft body.yml absent; SB0 and SB1 both succeeded)
 - Flaky: none soft-body
@@ -167,7 +167,7 @@ Tracked copy of progress against `Docs/2026-12-14-soft-body-simulation-plan.md`
 
 ### Tip `edce82e2aa93d083fe51cc3d8e92f702c2b04735` (2026-12-15) — SoftBody Soft body PASS
 
-- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49510942808
+- Soft body (unified soft-body.yml): success https://github.com/zhanzhan1848/PrismStride/actions/runs/49510942808
 - Soft body SB0/SB1: not run on this tip (disabled at accept; SoftBody gate proven via unified Soft body)
 - PrimalEngine CI: not run (SoftBody-only paths)
 - Flaky: none soft-body
@@ -175,16 +175,16 @@ Tracked copy of progress against `Docs/2026-12-14-soft-body-simulation-plan.md`
 
 ### Prior tip `871a936a8a1dda8ca4e9d96ffbb6b75ab9013c69`
 
-- Soft body SB0: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49507186977
-- Soft body SB1: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49507186973
+- Soft body SB0: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49507186977
+- Soft body SB1: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49507186973
 - PrimalEngine CI: cancelled (tip unchanged / supersede); SoftBody SB green-alone applies
 - Flaky: none soft-body
 - Includes: A06 a06_ux_checklist + STATUS a629 SoftBody SB PASS
 
 ### Prior tip `a62916498f76e0c4d0f931545af08507fc8eacda`
 
-- Soft body SB0: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49505312072
-- Soft body SB1: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49505312153
+- Soft body SB0: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49505312072
+- Soft body SB1: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49505312153
 - PrimalEngine CI: cancelled (tip unchanged / supersede); SoftBody SB green-alone applies
 - Flaky: none soft-body
 - Includes: A05 a05_precheck checklist + re-prove after tip fffdf3 SoftBody CI cancel
@@ -192,32 +192,32 @@ Tracked copy of progress against `Docs/2026-12-14-soft-body-simulation-plan.md`
 ### Prior tip `982fea5e130b9eb9d7f531adfdf824280b044eb3`
 
 
-- Soft body SB0: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49502277043
-- Soft body SB1: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49502277101
+- Soft body SB0: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49502277043
+- Soft body SB1: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49502277101
 - PrimalEngine CI: cancelled (tip unchanged / supersede); SoftBody SB green-alone applies
 - Flaky: none soft-body
 - Includes: A03 SoftBody prefab round-trip + STATUS 6dd4 SoftBody SB PASS
 
 ### Prior tip `6dd4e729745d148482f1661525db2a2f0056059c`
 
-- Soft body SB0: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49500534387
-- Soft body SB1: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49500534142
+- Soft body SB0: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49500534387
+- Soft body SB1: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49500534142
 - PrimalEngine CI: cancelled (tip unchanged / supersede); SoftBody SB green-alone applies
 - Flaky: none soft-body
 - Includes: A04 FallbackPolicy soft_fallback + SoftStatus runtime_mode + STATUS e2dc SoftBody SB PASS
 
 ### Prior tip `e2dc8570cd50cc9d03c4c0c996b5afe54418ad59`
 
-- Soft body SB0: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49499018993
-- Soft body SB1: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49499019016
+- Soft body SB0: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49499018993
+- Soft body SB1: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49499019016
 - PrimalEngine CI: cancelled (tip unchanged / supersede); SoftBody SB green-alone applies
 - Flaky: none soft-body
 - Includes: A04 bad SoftBody package export no-overwrite + STATUS b99d SoftBody SB PASS
 
 ### Prior tip `b99d8be73192f1fcc1cae119d2395312ff76b4f6`
 
-- Soft body SB1: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49497402008
-- Soft body SB0: success https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49497401826
+- Soft body SB1: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49497402008
+- Soft body SB0: success https://github.com/zhanzhan1848/PrismStride/actions/runs/49497401826
 - PrimalEngine CI: cancelled (tip unchanged / supersede); SoftBody SB green-alone applies
 - Flaky: none soft-body
 - Includes: A04 `TryValidateTopology` + STATUS a51b SoftBody SB PASS

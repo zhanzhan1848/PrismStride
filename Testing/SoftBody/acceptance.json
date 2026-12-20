@@ -512,8 +512,8 @@
     "SB0": {
       "status": "PASS",
       "tip_sha": "5c85f75e5eae8766548bd3f624ad227fac83c6ec",
-      "soft_body_sb0_run": "https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49320314144",
-      "ci_yml_run": "https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/runs/49320314419",
+      "soft_body_sb0_run": "https://github.com/zhanzhan1848/PrismStride/actions/runs/49320314144",
+      "ci_yml_run": "https://github.com/zhanzhan1848/PrismStride/actions/runs/49320314419",
       "date": "2026-12-14"
     }
   }

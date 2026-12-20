@@ -1,8 +1,10 @@
 #include "DawnPlayScene.h"
 #include "Engine/Common/CoreLogStream.h"
+#include "Engine/Graphics/RHI/Core/RHIMath.h"
 #include <emscripten.h>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <numbers>
@@ -10,9 +12,14 @@
 namespace primal::tests::dawn_sponza {
 using namespace graphics::rhi::handles;
 
-bool DawnPlayScene::AddCloth(const RHIMeshAsset& asset, ResourceHandle vertices) {
+bool DawnPlayScene::AddCloth(const RHIMeshAsset& asset, ResourceHandle vertices, u32 owner, u32 albedo) {
     if (vertices == INVALID_RESOURCE) return false;
-    return drapes_.emplace_back(Drape{vertices, {}}).simulation.Initialize(asset);
+    auto& cloth = drapes_.emplace_back(Drape{vertices, owner, albedo, {}, {}});
+    if (!cloth.simulation.Initialize(asset)) return false;
+    cloth.indices.resize(asset.num_indices);
+    for (u32 i = 0; i < asset.num_indices; ++i)
+        std::memcpy(&cloth.indices[i], asset.index_buffer.data() + i * asset.index_size, asset.index_size);
+    return true;
 }
 
 void DawnPlayScene::BuildOrbs(std::vector<u32>& indices) {
@@ -29,15 +36,53 @@ void DawnPlayScene::BuildOrbs(std::vector<u32>& indices) {
         }
     }
     balls_.reserve(sphere_.size() * DawnPlayWorld::kMaxOrbs);
-    const auto start = indices.size();
+    for (u32 row = 0; row < rows; ++row) for (u32 col = 0; col < cols; ++col) {
+        const u32 a = row * cols + col, b = row * cols + (col + 1) % cols;
+        sphereIndices_.insert(sphereIndices_.end(), {a, b, a + cols, b, b + cols, a + cols});
+    }
+    orbIndices_ = u32(sphereIndices_.size());
     for (u32 i = 0; i < DawnPlayWorld::kMaxOrbs; ++i) {
         const u32 base = u32(robot_.Vertices().size() + i * sphere_.size());
-        for (u32 row = 0; row < rows; ++row) for (u32 col = 0; col < cols; ++col) {
-            const u32 a = base + row * cols + col, b = base + row * cols + (col + 1) % cols;
-            indices.insert(indices.end(), {a, b, a + cols, b, b + cols, a + cols});
-        }
+        for (auto index : sphereIndices_) indices.push_back(base + index);
     }
-    orbIndices_ = u32(indices.size() - start) / DawnPlayWorld::kMaxOrbs;
+}
+
+bool DawnPlayScene::AppendGeometry(std::vector<graphics::ray_geometry::InstanceInput>& instances) {
+    if (!device_ || !dynamic_.empty()) return false;
+    // The simulation and skinning update these arrays in place. Keep the
+    // drapes' original material IDs and append the robot and five orb slots.
+    for (const auto& cloth : drapes_)
+        dynamic_.push_back({cloth.owner, cloth.indices, std::as_bytes(cloth.simulation.Vertices()),
+                            sizeof(DawnPlayCloth::Vertex), cloth.albedo});
+    const u32 robotOwner = u32(instances.size() + drapes_.size());
+    u64 sum[3]{};
+    for (const auto& v : robot_.Vertices())
+        for (u32 k = 0; k < 3; ++k) sum[k] += (v.color >> (8 * k)) & 255u;
+    u32 albedo = 0;
+    for (u32 k = 0; k < 3; ++k) albedo |= u32(sum[k] / robot_.Vertices().size()) << (8 * k);
+    dynamic_.push_back({robotOwner, robot_.Indices(), std::as_bytes(std::span(robot_.Vertices())), sizeof(Vertex), albedo});
+    for (auto& v : sphere_) for (int k = 0; k < 3; ++k) v.position[k] = v.normal[k] * DawnPlayWorld::kOrbRadius;
+    for (u32 i = 0; i < DawnPlayWorld::kMaxOrbs; ++i)
+        dynamic_.push_back({robotOwner + 1 + i, sphereIndices_, std::as_bytes(std::span(sphere_)), sizeof(Vertex), 0});
+
+    // Build each topology only once. Even the identical sphere slots need
+    // distinct BLAS roots because their world-space positions diverge.
+    for (auto& m : dynamic_) {
+        RHIMeshAsset asset{};
+        asset.num_vertices = u32(m.vertices.size() / m.stride);
+        asset.num_indices = u32(m.indices.size());
+        asset.index_size = sizeof(u32);
+        asset.position_buffer.resize(asset.num_vertices * 12);
+        asset.index_buffer.resize(m.indices.size_bytes());
+        for (u32 i = 0; i < asset.num_vertices; ++i)
+            std::memcpy(asset.position_buffer.data() + i * 12, m.vertices.data() + i * m.stride, 12);
+        std::memcpy(asset.index_buffer.data(), m.indices.data(), m.indices.size_bytes());
+        auto blas = graphics::ray_geometry::BuildMeshBLAS(asset);
+        if (!blas) return false;
+        instances.push_back({std::move(blas), graphics::rhi::math::MatrixIdentity(), m.owner});
+        if (m.owner > robotOwner) m.vertices = {};
+    }
+    return true;
 }
 
 ShaderHandle DawnPlayScene::Shader(const char* file, ShaderStage stage, const char* entry) {
@@ -204,6 +249,7 @@ bool DawnPlayScene::Update(std::vector<graphics::RenderLight>& lights) {
         graphics::RenderLight l{};
         l.entityId = id;
         l.type = lamp ? graphics::LightType::Spot : graphics::LightType::Point;
+        l.useEntityMeshAsEmitter = !lamp;
         if (lamp) {
             // The recessed emitters illuminate the forward hemisphere. A point
             // source a few cm from the face would light the housing from inside.
@@ -227,9 +273,14 @@ bool DawnPlayScene::Update(std::vector<graphics::RenderLight>& lights) {
         emitter(2002, {chest[0], chest[1], chest[2]}, {.09f, .67f, 1}, high ? 310 : 85, high ? 6 : 3, true);
     }
     balls_.clear();
-    for (int i = 0; i < p.orbCount; ++i) {
+    for (int i = 0; i < DawnPlayWorld::kMaxOrbs; ++i) {
+        auto& mesh = dynamic_[drapes_.size() + 1 + i];
+        if (i >= p.orbCount) {
+            mesh.vertices = {};
+            continue;
+        }
         const auto& ball = p.orbs[i];
-        emitter(2100 + i, ball.position, ball.color, 620, 4.5f, false);
+        emitter(mesh.owner, ball.position, ball.color, 620, 1.2f, false);
         const auto channel = [](float c) { return u32(std::clamp(c, 0.f, 1.f) * 255.f + .5f); };
         const auto rgb = channel(ball.color.x) | (channel(ball.color.y) << 8) | (channel(ball.color.z) << 16);
         for (auto v : sphere_) {
@@ -238,6 +289,8 @@ bool DawnPlayScene::Update(std::vector<graphics::RenderLight>& lights) {
             v.emission = rgb | (18u << 24);
             balls_.push_back(v);
         }
+        mesh.vertices = std::as_bytes(std::span(balls_).last(sphere_.size()));
+        mesh.albedo = rgb & 0xffffffu;
     }
     indexCount_ = u32(robot_.Indices().size()) + p.orbCount * orbIndices_;
     return balls_.empty() || device_->UpdateBufferData(vertices_, balls_.data(), balls_.size() * sizeof(Vertex), bytes);

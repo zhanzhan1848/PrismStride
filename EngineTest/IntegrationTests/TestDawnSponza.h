@@ -88,6 +88,7 @@ private:
     bool playEnabled_{false};
 #ifdef __EMSCRIPTEN__
     std::unique_ptr<primal::tests::dawn_sponza::DawnPlayScene> play_;
+    std::unordered_map<primal::graphics::rhi::ResourceHandle, u32> clothAlbedos_;
 #endif
 
     // Device & Window

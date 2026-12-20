@@ -27,6 +27,40 @@ async function test() {
     browser = await chromium.launch({channel: 'chrome', headless: true,
       args: process.platform === 'darwin' ? ['--use-angle=metal'] : []});
     const page = await browser.newPage({viewport: {width: 1440, height: 940}});
+    // Read the existing per-ray audit buffer without changing the shader or
+    // the ray budget. A visible animated mesh alone doesn't prove GI sees it.
+    await page.addInitScript(() => {
+      if (!location.pathname.endsWith('/play.html') || !window.GPUDevice) return;
+      const create = GPUDevice.prototype.createBindGroup;
+      let measured;
+      GPUDevice.prototype.createBindGroup = function(desc) {
+        const r = [];
+        for (const entry of desc.entries) r[entry.binding] = entry.resource;
+        // Play measured radiance uses 96-byte hits, 16-byte audit records,
+        // a ShadowParameters uniform and four cascades.
+        if (r.length === 14 && r[9]?.size === 432 && r[1]?.size === 6 * r[5]?.size)
+          measured = {device: this, audit: r[5], robot: r[3].size / 48};
+        return create.call(this, desc);
+      };
+      window.dynamicHits = async () => {
+        if (!measured) throw Error('Missing Play measured radiance pass');
+        const {device, audit, robot} = measured;
+        const buffer = device.createBuffer({size: audit.size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
+        const cmd = device.createCommandEncoder();
+        cmd.copyBufferToBuffer(audit.buffer, audit.offset || 0, buffer, 0, audit.size);
+        device.queue.submit([cmd.finish()]);
+        await buffer.mapAsync(GPUMapMode.READ);
+        const data = new Uint32Array(buffer.getMappedRange());
+        const hits = {cloth: 0, robot: 0};
+        for (let i = 0; i < data.length; i += 4) if (data[i] === 5) {
+          if (data[i+1] < robot) hits.cloth++;
+          if (data[i+1] === robot) hits.robot++;
+        }
+        buffer.unmap();
+        buffer.destroy();
+        return hits;
+      };
+    });
     const faults = [];
     page.on('pageerror', error => { faults.push(error.message); console.error(error); });
     page.on('console', message => {
@@ -68,6 +102,14 @@ async function test() {
     assert.equal((await state()).lamp, 1);
     assert.equal((await state()).mana, 100);
     await shot('spawn');
+    let cloth = 0, robot = 0;
+    for (let i = 0; i < 6 && !(cloth && robot); ++i) {
+      await advance(1);
+      const hits = await frame.evaluate(() => window.dynamicHits());
+      cloth += hits.cloth;
+      robot += hits.robot;
+    }
+    assert.ok(cloth && robot, 'DDGI must hit both the deformed cloth and the skinned robot');
     const start = await state();
     assert.ok(Number.isFinite(start.sunYaw) && Number.isFinite(start.sunElevation));
     await page.waitForTimeout(2500);

@@ -3956,6 +3956,13 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
 endif()
 add_test(NAME UnitGeometryFirstHit COMMAND UnitGeometryFirstHit)
 
+add_executable(UnitDawnDeformedGeometry Graphics/TestDawnDeformedGeometry.cpp
+    ${CMAKE_SOURCE_DIR}/Engine/Graphics/Utilities/GeometryFirstHit.cpp
+    ${CMAKE_SOURCE_DIR}/Engine/Graphics/Utilities/BVH.cpp)
+target_include_directories(UnitDawnDeformedGeometry PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
+target_compile_features(UnitDawnDeformedGeometry PRIVATE cxx_std_20)
+add_test(NAME UnitDawnDeformedGeometry COMMAND UnitDawnDeformedGeometry)
+
 # Independent SAH structure, scene publication, and measurement provenance.
 foreach(sah_test IN ITEMS BinnedSAH SAHWitness InterleavedHistory)
     add_executable(UnitExperimental${sah_test}

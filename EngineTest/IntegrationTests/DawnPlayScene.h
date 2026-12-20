@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DawnPlayCloth.h"
+#include "DawnDeformedGeometry.h"
 #include "DawnPlayRobot.h"
 #include "DawnPlayWorld.h"
 #include "Engine/Graphics/RHI/Platforms/Dawn/DawnDevice.h"
@@ -22,8 +23,10 @@ public:
     void AddSolid(std::shared_ptr<const graphics::ray_geometry::MeshBLAS> mesh, std::string_view diffusePath) {
         world_.AddMesh(std::move(mesh), diffusePath);
     }
-    bool AddCloth(const RHIMeshAsset& asset, ResourceHandle vertices);
+    bool AddCloth(const RHIMeshAsset& asset, ResourceHandle vertices, u32 owner, u32 albedo);
     bool Initialize(DawnDevice& device, u32 width, u32 height, const ResourceHandle (&views)[3]);
+    bool AppendGeometry(std::vector<graphics::ray_geometry::InstanceInput>& instances);
+    std::span<const DeformedMesh> DynamicMeshes() const { return dynamic_; }
     bool Update(std::vector<graphics::RenderLight>& lights);
     const DawnPlayWorld::State& State() const { return world_.GetState(); }
     void Draw(DawnCommandBuffer& cmd) const;
@@ -44,6 +47,8 @@ private:
     using Vertex = DawnPlayRobot::Vertex;
     struct Drape {
         ResourceHandle buffer;
+        u32 owner, albedo;
+        std::vector<u32> indices;
         DawnPlayCloth simulation;
     };
     void BuildOrbs(std::vector<u32>& indices);
@@ -54,6 +59,8 @@ private:
     DawnPlayWorld world_;
     DawnPlayRobot robot_;
     std::vector<Drape> drapes_;
+    std::vector<DeformedMesh> dynamic_;
+    std::vector<u32> sphereIndices_;
     std::vector<Vertex> sphere_, balls_;
     u32 orbIndices_ = 0, indexCount_ = 0;
     double lastTime_ = 0;

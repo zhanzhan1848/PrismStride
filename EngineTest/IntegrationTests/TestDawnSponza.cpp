@@ -96,6 +96,25 @@ ResourceHandle DawnSponzaRenderer::LoadTextureFromFile(const std::string& path, 
     }
 
     ResourceHandle tex = CreateTextureFromData(width, height, data, format);
+#ifdef __EMSCRIPTEN__
+    if (playEnabled_ && format == DataFormat::RGBA8_sRGB &&
+        primal::tests::dawn_sponza::DawnPlayCloth::IsCloth(path)) {
+        // Moving fabric can leave its baked card. Sample a low-frequency
+        // linear reflectance once from the very texture used by the raster pass.
+        float sum[3]{};
+        constexpr int side = 32;
+        for (int y = 0; y < side; ++y) for (int x = 0; x < side; ++x) {
+            int u = (2*x+1)*width/(2*side), v = (2*y+1)*height/(2*side);
+            for (int k = 0; k < 3; ++k) {
+                const float c = data[(v*width+u)*4+k] / 255.f;
+                sum[k] += c <= .04045f ? c / 12.92f : std::pow((c + .055f) / 1.055f, 2.4f);
+            }
+        }
+        u32 color = 0;
+        for (u32 k = 0; k < 3; ++k) color |= u32(sum[k] * (255.f / (side * side)) + .5f) << (8*k);
+        clothAlbedos_[tex] = color;
+    }
+#endif
     stbi_image_free(data);
 
     std::cerr << "[TEX LOAD #" << (loadCount - 1) << "] " << width << "x" << height << " ch=" << channels
@@ -878,10 +897,11 @@ bool DawnSponzaRenderer::initialize() {
             if (play_) {
                 if (primal::tests::dawn_sponza::DawnPlayCloth::IsCloth(mesh.diffuseTexturePath)) {
                     RHIMeshAsset asset{};
-                    if (!content::get_rhi_mesh_asset(content::get_rhi_mesh_id(mesh.meshEntityId), asset) ||
-                        !play_->AddCloth(asset, mesh.mesh->GetVertexBuffer())) return false;
-                    // Deformed fabric is drawn in the sun maps, never frozen as
-                    // a solid obstruction in the static collision or ray BVH.
+                    const auto color = clothAlbedos_.find(meshMaterials_[i].diffuseTex);
+                    if (color == clothAlbedos_.end() ||
+                        !content::get_rhi_mesh_asset(content::get_rhi_mesh_id(mesh.meshEntityId), asset) ||
+                        !play_->AddCloth(asset, mesh.mesh->GetVertexBuffer(), i, color->second)) return false;
+                    // No static collider or duplicate rest-pose ray geometry.
                     continue;
                 }
                 play_->AddSolid(blas, mesh.diffuseTexturePath);
@@ -889,6 +909,10 @@ bool DawnSponzaRenderer::initialize() {
 #endif
             instances.push_back({blas,rhimath::MatrixIdentity(),i});
         }
+#ifdef __EMSCRIPTEN__
+        if (play_ && (!play_->Initialize(*device_, width_, height_, viewBuffers_) ||
+                      !play_->AppendGeometry(instances))) return false;
+#endif
         const auto grid=graphics::lumen::DDGIFitGridFromBounds({-19.21f,-1.26f,-11.83f},{18.00f,14.29f,11.05f},3.f);
         std::vector<std::array<float,4>> origins;
         for(u32 z=0;z<grid.count_z;++z)for(u32 y=0;y<grid.count_y;++y)for(u32 x=0;x<grid.count_x;++x)
@@ -897,6 +921,9 @@ bool DawnSponzaRenderer::initialize() {
         if(!probeRelocation_.Load(*device_,"EngineTest/assets/Sponza_global_sdf.v3.cache",origins,3.f,relocationCapture))return false;
         probeCapacity_=probeUpdateEnabled_?u32(origins.size()):220u;
         if(!measuredGeometry_.Initialize(*device_,instances,origins,probeCapacity_,128,50.f,&probeRelocation_))return false;
+#ifdef __EMSCRIPTEN__
+        if (play_ && !measuredGeometry_.EnableDeformation(play_->DynamicMeshes())) return false;
+#endif
         if(probeUpdateEnabled_){
             primal::tests::dawn_sponza::ProbeSchedule::Grid scheduleGrid{{grid.count_x,grid.count_y,grid.count_z},{grid.origin.x,grid.origin.y,grid.origin.z},3.f};
             if(!probeSchedule_.Initialize(scheduleGrid)||!probeDepthHistory_.Initialize(*device_,probeCapacity_,measuredGeometry_.SceneDigest(),probeRelocation_.Generation()))return false;
@@ -935,6 +962,8 @@ bool DawnSponzaRenderer::initialize() {
         primal::tests::dawn_sponza::MeasuredRadiance::Inputs in{};
         in.cards=surfaceCache_.Cards();in.directory=surfaceCache_.Directory();in.depth=surfaceCache_.Atlas(2);
         in.rayCount=measuredGeometry_.RayCount();in.cardCount=u32(surfaceCache_.CardData().size());in.ownerCount=surfaceCache_.OwnerCount();in.sceneDigest=measuredGeometry_.SceneDigest();
+        in.play = playEnabled_;
+        if (in.play) for (u32 i=0; i<4; ++i) in.csm[i] = shadows_.Map(i);
         if(!measuredRadiance_.Initialize(*device_,in))return false;
     }
 
@@ -997,10 +1026,7 @@ bool DawnSponzaRenderer::initialize() {
         const auto cardSpan = surfaceCache_.CardData();
         auto worldDirect = directTexture_;
 #ifdef __EMSCRIPTEN__
-        if (play_) {
-            if (!play_->Initialize(*device_, width_, height_, viewBuffers_)) return false;
-            worldDirect = play_->LocalDirect();
-        }
+        if (play_) worldDirect = play_->LocalDirect();
 #endif
         if (!worldLightsPipeline_.Initialize(*device_, width_, height_,
                 depthTexture_, normalTexture_, ormTexture_, albedoTexture_,
@@ -1023,6 +1049,16 @@ bool DawnSponzaRenderer::initialize() {
                 ownerMats[i].emissiveMeta[3] = range[1] > range[0] ? 1.f : 0.f;
             }
         }
+#ifdef __EMSCRIPTEN__
+        if (play_) {
+            ownerMats.resize(sv.counts[3]);
+            for (const auto& mesh : play_->DynamicMeshes()) {
+                // A card in the rest pose is not a valid hit after skinning.
+                if (mesh.owner >= ownerMats.size()) return false;
+                ownerMats[mesh.owner] = decltype(worldLightsPipeline_)::BounceOwnerMaterial::Diffuse(mesh.albedo);
+            }
+        }
+#endif
         const std::array<u64, 4> bvhBytes{
             u64(sv.counts[0]) * sizeof(graphics::ray_geometry::Node),
             u64(sv.counts[1]) * sizeof(graphics::ray_geometry::Node),
@@ -1066,7 +1102,10 @@ void DawnSponzaRenderer::run() {
     bool resetLighting = false;
 #ifdef __EMSCRIPTEN__
     if (play_) {
+        const int previousOrbs = play_->State().orbCount;
         CaptureRequire(play_->Update(worldLights_), "play simulation or geometry upload failed");
+        CaptureRequire(measuredGeometry_.UpdateDeformation(frameIndex_, play_->DynamicMeshes()),
+                       "failed to publish animated geometry for lighting");
         if (play_->SunChanged()) SetSunDirection(play_->SunYaw(), -play_->SunElevation());
         resetLighting = play_->WasReset();
         if (resetLighting) {
@@ -1076,6 +1115,13 @@ void DawnSponzaRenderer::run() {
             worldLightsPipeline_.InvalidateBounceHistory();
         }
         const auto& state = play_->State();
+        if (state.orbCount > previousOrbs) {
+            // Update only the newly activated slot. Its analytic light already
+            // provides emission, so this material contains reflectance only.
+            const auto& orb = play_->DynamicMeshes().last(state.orbs.size())[state.orbCount - 1];
+            CaptureRequire(worldLightsPipeline_.UpdateOwnerMaterial(orb.owner,
+                decltype(worldLightsPipeline_)::BounceOwnerMaterial::Diffuse(orb.albedo)), "orb albedo upload failed");
+        }
         if (state.camera.x != cameraPos_.x || state.camera.y != cameraPos_.y || state.camera.z != cameraPos_.z ||
             state.yaw != cameraYaw_ || state.pitch != cameraPitch_)
             worldLightsPipeline_.InvalidateBounceHistory();
@@ -1281,7 +1327,8 @@ void DawnSponzaRenderer::run() {
     const char* radianceCapturePrefix=std::getenv("SPONZA_MEASURED_RADIANCE_CAPTURE_PREFIX");
     const bool radianceCapture=measuredRadianceEnabled_ && radianceCapturePrefix && (frameIndex_<3 || frameIndex_+1==u32(captureFrame?std::atoi(captureFrame):350));
     if(measuredRadianceEnabled_){
-        CaptureRequire(measuredRadiance_.Record(*dawnCmd,frameIndex_,measuredGeometry_.GetRecordedOutput(frameIndex_),surfaceLighting_.Radiance(frameIndex_)),"measured radiance encoding failed");
+        CaptureRequire(measuredRadiance_.Record(*dawnCmd,frameIndex_,measuredGeometry_.GetRecordedOutput(frameIndex_),
+            surfaceLighting_.Radiance(frameIndex_), playEnabled_ ? &shadowParams : nullptr),"measured radiance encoding failed");
         if(radianceCapture)CaptureRequire(measuredRadiance_.Capture(*dawnCmd,frameIndex_),"measured radiance readback encoding failed");
     }
     const char* probeCapturePrefix=std::getenv("SPONZA_PROBE_UPDATE_CAPTURE_PREFIX");

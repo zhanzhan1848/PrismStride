@@ -287,6 +287,12 @@ public:
         float albedoFlags[4]{};  // linear rgb, flags
         float emissiveMeta[4]{}; // linear emissive rgb, hasCardRange
         u32 cardRange[4]{};      // firstCard, endCard, 0, 0
+
+        static BounceOwnerMaterial Diffuse(u32 rgb) {
+            BounceOwnerMaterial m{};
+            for (u32 k = 0; k < 3; ++k) m.albedoFlags[k] = float((rgb >> (8*k)) & 255u) / 255.f;
+            return m;
+        }
     };
     static_assert(sizeof(BounceOwnerMaterial) == 48);
 
@@ -660,9 +666,19 @@ public:
         return true;
     }
 
+    bool UpdateOwnerMaterial(u32 owner, const BounceOwnerMaterial& material) {
+        return ready_ && owner < ownerCount_ &&
+               device_->UpdateBufferData(ownersBuf_, &material, sizeof(material), owner * sizeof(material));
+    }
+
     void SetLights(std::span<const RenderLight> lights, float legacyScale = 50.0f) {
         auto packed = PackWorldLights(lights, legacyScale);
         if (packed.size() > 256) packed.resize(256);
+        // Play uses the mesh owner as the emitter ID. Exclude just that
+        // shell for rays to its centre, keeping other orbs as occluders.
+        if (tier_.dynamicReconstruction) for (auto& light : packed)
+            if (light.cone_bias.z != 0.f && light.identity[0] < ownerCount_)
+                light.cone_bias.w = float(light.identity[0] + 1u);
         const bool changed = (packed.size() != packedLights_.size()) ||
             (!packed.empty() && std::memcmp(packed.data(), packedLights_.data(), packed.size() * sizeof(WorldLightRecord)) != 0);
         packedLights_ = std::move(packed);
@@ -846,7 +862,8 @@ public:
         // 3. Dispatch WorldBounceReference + WorldBounceReconstruct
         if (runBounce) {
             const u32 phaseIdx = bouncePhaseCount_ % 16u;
-            const bool reuseHistory = (bouncePhaseCount_ >= 16u);
+            // Unchanged receiver depth cannot certify a moving blocker.
+            const bool reuseHistory = !tier_.dynamicReconstruction && bouncePhaseCount_ >= 16u;
             historyForward_[phaseIdx] = viewProj;
             historyPoses_[phaseIdx] = {jitter[0], jitter[1], 1.0f, 0.0f};
             historyValid_[phaseIdx] = true;

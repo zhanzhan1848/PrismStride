@@ -3,6 +3,7 @@
 #include "Engine/Graphics/Utilities/GeometryBVHStore.h"
 #include "Engine/Common/CoreLogStream.h"
 #include "DawnSponzaRelocation.h"
+#include "DawnDeformedGeometry.h"
 #include <array>
 #include <fstream>
 #include <iterator>
@@ -19,7 +20,7 @@ struct MeasuredRay { float origin[4],direction[4]; };
 struct MeasuredHit { float distanceNormal[4];u32 identity[4];float triangle[12],measured[4]; };
 static_assert(sizeof(MeasuredRay)==32 && sizeof(MeasuredHit)==96);
 
-// Owns a complete immutable scene upload and triple-buffered query workspaces.
+// Owns fixed-topology scene buffers and triple-buffered query workspaces.
 // No CPU mapping of GPU-written storage: diagnostics use explicit readback.
 class MeasuredGeometry {
 public:
@@ -107,10 +108,29 @@ public:
             << " probes=" << origins_.size() << " rays/update=" << RayCount() << " source=" << sourceDigest_;
         return true;
     }
+    bool EnableDeformation(std::span<const DeformedMesh> meshes) {
+        if (!ready_ || deforming_ || !deformation_.Initialize(scene_, meshes)) return false;
+        deforming_ = true;
+        return true;
+    }
+    // The scene digest identifies the initial build. Play additionally
+    // requires this frame's complete refit before it can dispatch any rays.
+    bool UpdateDeformation(u32 frame, std::span<const DeformedMesh> meshes) {
+        deformationFrame_ = ~0u;
+        if (!ready_ || !deforming_ || !deformation_.Refit(scene_, meshes)) return false;
+        auto upload = [&](u32 index, const auto& values, size_t first) {
+            const auto tail = std::span(values).subspan(first);
+            return device_->UpdateBufferData(geometry_[index], tail.data(), tail.size_bytes(), first * sizeof(values[0]));
+        };
+        if (!upload(2, scene_.triangles, deformation_.FirstTriangle()) ||
+            !upload(1, scene_.bottom, deformation_.FirstNode()) || !upload(0, scene_.top, 0)) return false;
+        deformationFrame_ = frame;
+        return true;
+    }
     // Opt-in, once per immutable scene: replay exactly the CPU bytes uploaded
     // above. Rays/hits are captured independently after GPU completion.
     bool SaveSceneFixture(const char* path)const {
-        if(!ready_ || !path || !*path)return false;
+        if(!ready_ || deforming_ || !path || !*path)return false;
         std::ofstream out(path,std::ios::binary);
         const char magic[8]{'P','G','E','O','S','C','0','1'};
         const u32 counts[]{u32(scene_.top.size()),u32(scene_.bottom.size()),u32(scene_.triangles.size()),u32(scene_.instances.size())};
@@ -126,6 +146,7 @@ public:
         return RecordSelected(cmd,frame,updates);
     }
     bool RecordSelected(DawnCommandBuffer& cmd,u32 frame,std::span<const u32> updates){
+        if(deforming_ && frame!=deformationFrame_)return false;
         if(!ready_ || !OriginsCurrent() || updates.size()>budget_)return false;
         std::vector<bool> seen(origins_.size());
         for(u32 i:updates){if(i>=origins_.size()||seen[i])return false;seen[i]=true;}
@@ -248,7 +269,7 @@ public:
         std::array<u32,4> counts{};
         u64 digest=0;
     };
-    // Immutable borrowed buffers; the query owner must outlive screen consumers.
+    // Stable borrowed handles; the query owner must outlive screen consumers.
     SceneView GetSceneView()const {
         if(!ready_ || !OriginsCurrent())return {};
         return {geometry_,{u32(scene_.top.size()),u32(scene_.bottom.size()),
@@ -258,6 +279,7 @@ public:
     u32 RayCount()const{return budget_*raysPerProbe_;}
     void Shutdown(){
         if(!device_)return;
+        deformation_={};deforming_=false;deformationFrame_=~0u;
         for(auto& s:slots_){for(auto h:s.sets)if(h!=handles::INVALID_DESCRIPTOR_SET)device_->DestroyDescriptorSet(h);
             for(auto h:{s.rays,s.hits,s.indices,s.params[0],s.params[1]})if(h!=handles::INVALID_RESOURCE)device_->DestroyBuffer(h);s=Slot{};}
         for(auto h:geometry_)if(h!=handles::INVALID_RESOURCE)device_->DestroyBuffer(h);geometry_.fill(handles::INVALID_RESOURCE);
@@ -274,6 +296,9 @@ public:
         device_=nullptr;ready_=false;relocation_=nullptr;originGeneration_=0;
     }
 private:
+    DeformedGeometry deformation_;
+    bool deforming_ = false;
+    u32 deformationFrame_ = ~0u;
     bool OriginsCurrent()const{return !relocation_ || (relocation_->Ready() && relocation_->Generation()==originGeneration_ && relocation_->Origins()==originBuffer_);}
     const ProbeRelocation* relocation_=nullptr;u64 originGeneration_=0;
     bool IsNearestCandidate(const MeasuredRay& ray,const MeasuredHit& hit,float nearest,float tolerance)const{
@@ -287,7 +312,9 @@ private:
         for(const auto& v:scene_.instances)if(v.instance_id==hit.identity[1]){transform=&v;break;}
         if(!input || !transform)return false;
         const geometry::Triangle* triangle=nullptr;
-        for(const auto& t:input->mesh->triangles)if(std::bit_cast<u32>(t.a[3])==hit.identity[2]){triangle=&t;break;}
+        auto candidates = deformation_.Triangles(scene_,hit.identity[1]);
+        if (candidates.empty()) candidates = {input->mesh->triangles.data(),size_t(input->mesh->triangles.size())};
+        for(const auto& t:candidates)if(std::bit_cast<u32>(t.a[3])==hit.identity[2]){triangle=&t;break;}
         if(!triangle || std::memcmp(triangle,hit.triangle,48)!=0)return false;
         double o[3]{},d[3]{},v[3],p[3],q[3];
         for(u32 k=0;k<3;++k){o[k]=transform->inverse_rows[k][3];for(u32 a=0;a<3;++a){o[k]+=double(transform->inverse_rows[k][a])*ray.origin[a];d[k]+=double(transform->inverse_rows[k][a])*ray.direction[a];}v[k]=o[k]-triangle->a[k];}

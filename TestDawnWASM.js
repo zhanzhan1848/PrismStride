@@ -857,7 +857,7 @@ async function createWasm() {
   
       // Only cache full string reads (when maxBytesToRead is omitted).
       // We use `== null` here since its shorter than `=== undefined`
-      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 1086065;
+      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 1089585;
       if (useCache) {
         var rtn = UTF8ToString_cache[ptr];
         if (rtn != null) {
@@ -7829,38 +7829,38 @@ function checkIncomingModuleAPI() {
   ignoredModuleProp('wasmBinary');
 }
 var ASM_CONSTS = {
-  1224740: ($0, $1, $2, $3) => { window.setSunDirection?.($0, $1, $2); window.setSunAutoRotate?.($3); },  
- 1224813: ($0) => { HEAPF32.set(window.primalPlay.takeInput(), $0 >> 2); },  
- 1224870: ($0, $1, $2, $3, $4, $5, $6, $7, $8, $9) => { window.primalPlay.frame($0, $1, $2, $3, $4, $5, $6, !!$7, $8, $9); },  
- 1224941: () => { return !!window.primalPlay; },  
- 1224973: () => { window.primalPlay.fail("Sponza initialization failed. Check WebGPU and scene assets."); },  
- 1225065: () => { return new URLSearchParams(location.search).get("mode") === "12"; },  
- 1225135: () => { const t = new URLSearchParams(location.search).get("tier"); return t === "high" ? 1 : (t === "constrained" ? 2 : 0); },  
- 1225256: () => { window.setRenderMode?.(12, "World GI Suite", "Two-Room & Multi-Light WebGPU"); window.hideLoading?.(); },  
- 1225363: () => { return new URLSearchParams(location.search).get("mode") === "11"; },  
- 1225433: () => { return new URLSearchParams(location.search).get("world_gi") === "1"; },  
- 1225506: () => { const t = new URLSearchParams(location.search).get("tier"); return t === "high" ? 1 : (t === "constrained" ? 2 : 0); },  
- 1225627: () => { window.setRenderMode?.(11, "Dynamic GI", "Sponza"); window.hideLoading?.(); },  
- 1225707: ($0) => { window.__PRIMAL_WEBGPU_GI_REPORT = JSON.parse(UTF8ToString($0)); },  
- 1225776: ($0, $1) => { var o = {}; o.frames = $0; o.avgFrameMs = $1; o.fps = ($1 > 0) ? (1000.0 / $1) : 0; window.__PRIMAL_WEBGPU_LIVE = o; },  
- 1225897: () => { const value = new URLSearchParams(location.search).get('mode'); return value !== null && /^(10|[0-9])$/.test(value) ? Number(value) : -1; },  
- 1226039: () => { if (!document.getElementById('modeHud')) { var hud = document.createElement('div'); hud.id = 'modeHud'; hud.style.cssText = 'position:fixed;top:12px;left:12px;background:rgba(0,0,0,0.85);color:#fff;font-size:13px;padding:10px 16px;border-radius:8px;line-height:1.6;z-index:9999;font-family:monospace;border:1px solid #333;'; hud.innerHTML = '<div style="font-weight:bold;color:#00d4ff;margin-bottom:4px;">Dawn Forward Renderer</div>' + '<div>Press <kbd style="background:#333;padding:1px 6px;border-radius:3px;">Tab</kbd> to switch render mode</div>' + '<div>Press <kbd style="background:#333;padding:1px 6px;border-radius:3px;">V</kbd> to cycle meshlet debug (mode 7/8)</div>' + '<div>Press <kbd style="background:#333;padding:1px 6px;border-radius:3px;">L</kbd> to toggle sun auto-rotate (Mode 10 static vs Mode 11 dynamic)</div>' + '<div id="modeHudCurrent" style="margin-top:4px;color:#4f4;">Mode 2: ShadowAndIBL</div>' + '<div id="modeHudDesc" style="color:#aaa;">Directional + Shadow + IBL</div>' + '<div id="meshletDbgHud" style="color:#fd0;display:none;">Meshlet Debug: Off</div>' + '<div id="sunRotateHud" style="color:#fd0;display:none;">Sun Auto-Rotate: OFF</div>'; document.body.appendChild(hud); } window.setRenderMode = function(idx, name, desc) { var c = document.getElementById('modeHudCurrent'); var d = document.getElementById('modeHudDesc'); if (c) c.textContent = 'Mode ' + idx + ': ' + name; if (d) d.textContent = desc; var dbg = document.getElementById('meshletDbgHud'); if (dbg) dbg.style.display = (idx == 7 || idx == 8) ? 'block' : 'none'; var sun = document.getElementById('sunRotateHud'); if (sun) sun.style.display = (idx == 10 || idx == 11) ? 'block' : 'none'; var info = document.getElementById('modeInfo'); if (info) info.textContent = 'Mode ' + idx + ': ' + name; var fwd = document.getElementById('paramGroup_forward'); var ddgi = document.getElementById('paramGroup_ddgi'); if (fwd) fwd.style.display = (idx >= 7) ? 'block' : 'none'; if (ddgi) ddgi.style.display = (idx == 7 || idx == 10 || idx == 11) ? 'block' : 'none'; }; window.setMeshletDebug = function(mode) { var dbg = document.getElementById('meshletDbgHud'); if (!dbg) return; var label = 'Off'; if (mode == 1) label = 'MeshletID'; else if (mode == 2) label = 'TriangleID'; else if (mode == 3) label = 'MeshID'; else if (mode == 4) label = 'Normal'; else if (mode == 5) label = 'ObjNormal'; dbg.textContent = 'Meshlet Debug: ' + label; }; window.setSunAutoRotate = function(on) { var sun = document.getElementById('sunRotateHud'); if (!sun) return; sun.textContent = 'Sun Auto-Rotate: ' + (on ? 'ON' : 'OFF'); sun.style.color = on ? '#0f0' : '#fd0'; }; },  
- 1228691: ($0, $1, $2) => { if (window.setRenderMode) { window.setRenderMode($0, UTF8ToString($1), UTF8ToString($2)); } },  
- 1228787: ($0) => { if (window.setSunAutoRotate) window.setSunAutoRotate($0); },  
- 1228849: ($0, $1, $2) => { if (window.setSunDirection) { window.setSunDirection($0, $1, $2); } },  
- 1228921: () => { var url = new URL(location.href); url.searchParams.set('mode', '11'); location.replace(url.href); },  
- 1229023: ($0, $1, $2) => { if (window.setRenderMode) { window.setRenderMode($0, UTF8ToString($1), UTF8ToString($2)); } },  
- 1229119: ($0) => { if (window.setMeshletDebug) { window.setMeshletDebug($0); } },  
- 1229183: ($0) => { if (window.setSSGISSRSubmode) { window.setSSGISSRSubmode($0); } },  
- 1229251: () => { try { FS.mkdir('/persist'); } catch (e) { } try { FS.mount(IDBFS, {}, '/persist'); } catch (e) { } window._ddgiSyncDone = false; FS.syncfs(true, function(err) { window._ddgiSyncDone = true; if (err) console.warn('[Prebake] IDBFS syncfs(true) error:', err); }); },  
- 1229516: () => { return window._ddgiSyncDone ? 1 : 0; },  
- 1229557: () => { try { FS.stat('/persist/mode10_ddgi_cache.spch'); return 1; } catch (e) { return 0; } },  
- 1229647: () => { var data = FS.readFile('/persist/mode10_ddgi_cache.spch'); FS.writeFile('mode10_ddgi_cache.spch', data); },  
- 1229756: () => { try { FS.stat('mode10_ddgi_cache.spch'); return 1; } catch (e) { return 0; } },  
- 1229837: () => { try { var data = FS.readFile('mode10_ddgi_cache.spch'); FS.writeFile('/persist/mode10_ddgi_cache.spch', data); window._ddgiSyncDone = false; FS.syncfs(false, function(err) { window._ddgiSyncDone = true; if (err) console.warn('[Prebake] IDBFS syncfs(false) error:', err); }); } catch (e) { console.error('[Prebake] Failed to persist cache:', e); window._ddgiSyncDone = true; } },  
- 1230217: () => { return window._ddgiSyncDone ? 1 : 0; },  
- 1230258: () => { var label = document.querySelector('#loading .label'); if (label) label.textContent = 'Loading...'; },  
- 1230362: () => { if (window.setSunAutoRotate) window.setSunAutoRotate(0); }
+  1228260: ($0, $1, $2, $3) => { window.setSunDirection?.($0, $1, $2); window.setSunAutoRotate?.($3); },  
+ 1228333: ($0) => { HEAPF32.set(window.primalPlay.takeInput(), $0 >> 2); },  
+ 1228390: ($0, $1, $2, $3, $4, $5, $6, $7, $8, $9) => { window.primalPlay.frame($0, $1, $2, $3, $4, $5, $6, !!$7, $8, $9); },  
+ 1228461: () => { return !!window.primalPlay; },  
+ 1228493: () => { window.primalPlay.fail("Sponza initialization failed. Check WebGPU and scene assets."); },  
+ 1228585: () => { return new URLSearchParams(location.search).get("mode") === "12"; },  
+ 1228655: () => { const t = new URLSearchParams(location.search).get("tier"); return t === "high" ? 1 : (t === "constrained" ? 2 : 0); },  
+ 1228776: () => { window.setRenderMode?.(12, "World GI Suite", "Two-Room & Multi-Light WebGPU"); window.hideLoading?.(); },  
+ 1228883: () => { return new URLSearchParams(location.search).get("mode") === "11"; },  
+ 1228953: () => { return new URLSearchParams(location.search).get("world_gi") === "1"; },  
+ 1229026: () => { const t = new URLSearchParams(location.search).get("tier"); return t === "high" ? 1 : (t === "constrained" ? 2 : 0); },  
+ 1229147: () => { window.setRenderMode?.(11, "Dynamic GI", "Sponza"); window.hideLoading?.(); },  
+ 1229227: ($0) => { window.__PRIMAL_WEBGPU_GI_REPORT = JSON.parse(UTF8ToString($0)); },  
+ 1229296: ($0, $1) => { var o = {}; o.frames = $0; o.avgFrameMs = $1; o.fps = ($1 > 0) ? (1000.0 / $1) : 0; window.__PRIMAL_WEBGPU_LIVE = o; },  
+ 1229417: () => { const value = new URLSearchParams(location.search).get('mode'); return value !== null && /^(10|[0-9])$/.test(value) ? Number(value) : -1; },  
+ 1229559: () => { if (!document.getElementById('modeHud')) { var hud = document.createElement('div'); hud.id = 'modeHud'; hud.style.cssText = 'position:fixed;top:12px;left:12px;background:rgba(0,0,0,0.85);color:#fff;font-size:13px;padding:10px 16px;border-radius:8px;line-height:1.6;z-index:9999;font-family:monospace;border:1px solid #333;'; hud.innerHTML = '<div style="font-weight:bold;color:#00d4ff;margin-bottom:4px;">Dawn Forward Renderer</div>' + '<div>Press <kbd style="background:#333;padding:1px 6px;border-radius:3px;">Tab</kbd> to switch render mode</div>' + '<div>Press <kbd style="background:#333;padding:1px 6px;border-radius:3px;">V</kbd> to cycle meshlet debug (mode 7/8)</div>' + '<div>Press <kbd style="background:#333;padding:1px 6px;border-radius:3px;">L</kbd> to toggle sun auto-rotate (Mode 10 static vs Mode 11 dynamic)</div>' + '<div id="modeHudCurrent" style="margin-top:4px;color:#4f4;">Mode 2: ShadowAndIBL</div>' + '<div id="modeHudDesc" style="color:#aaa;">Directional + Shadow + IBL</div>' + '<div id="meshletDbgHud" style="color:#fd0;display:none;">Meshlet Debug: Off</div>' + '<div id="sunRotateHud" style="color:#fd0;display:none;">Sun Auto-Rotate: OFF</div>'; document.body.appendChild(hud); } window.setRenderMode = function(idx, name, desc) { var c = document.getElementById('modeHudCurrent'); var d = document.getElementById('modeHudDesc'); if (c) c.textContent = 'Mode ' + idx + ': ' + name; if (d) d.textContent = desc; var dbg = document.getElementById('meshletDbgHud'); if (dbg) dbg.style.display = (idx == 7 || idx == 8) ? 'block' : 'none'; var sun = document.getElementById('sunRotateHud'); if (sun) sun.style.display = (idx == 10 || idx == 11) ? 'block' : 'none'; var info = document.getElementById('modeInfo'); if (info) info.textContent = 'Mode ' + idx + ': ' + name; var fwd = document.getElementById('paramGroup_forward'); var ddgi = document.getElementById('paramGroup_ddgi'); if (fwd) fwd.style.display = (idx >= 7) ? 'block' : 'none'; if (ddgi) ddgi.style.display = (idx == 7 || idx == 10 || idx == 11) ? 'block' : 'none'; }; window.setMeshletDebug = function(mode) { var dbg = document.getElementById('meshletDbgHud'); if (!dbg) return; var label = 'Off'; if (mode == 1) label = 'MeshletID'; else if (mode == 2) label = 'TriangleID'; else if (mode == 3) label = 'MeshID'; else if (mode == 4) label = 'Normal'; else if (mode == 5) label = 'ObjNormal'; dbg.textContent = 'Meshlet Debug: ' + label; }; window.setSunAutoRotate = function(on) { var sun = document.getElementById('sunRotateHud'); if (!sun) return; sun.textContent = 'Sun Auto-Rotate: ' + (on ? 'ON' : 'OFF'); sun.style.color = on ? '#0f0' : '#fd0'; }; },  
+ 1232211: ($0, $1, $2) => { if (window.setRenderMode) { window.setRenderMode($0, UTF8ToString($1), UTF8ToString($2)); } },  
+ 1232307: ($0) => { if (window.setSunAutoRotate) window.setSunAutoRotate($0); },  
+ 1232369: ($0, $1, $2) => { if (window.setSunDirection) { window.setSunDirection($0, $1, $2); } },  
+ 1232441: () => { var url = new URL(location.href); url.searchParams.set('mode', '11'); location.replace(url.href); },  
+ 1232543: ($0, $1, $2) => { if (window.setRenderMode) { window.setRenderMode($0, UTF8ToString($1), UTF8ToString($2)); } },  
+ 1232639: ($0) => { if (window.setMeshletDebug) { window.setMeshletDebug($0); } },  
+ 1232703: ($0) => { if (window.setSSGISSRSubmode) { window.setSSGISSRSubmode($0); } },  
+ 1232771: () => { try { FS.mkdir('/persist'); } catch (e) { } try { FS.mount(IDBFS, {}, '/persist'); } catch (e) { } window._ddgiSyncDone = false; FS.syncfs(true, function(err) { window._ddgiSyncDone = true; if (err) console.warn('[Prebake] IDBFS syncfs(true) error:', err); }); },  
+ 1233036: () => { return window._ddgiSyncDone ? 1 : 0; },  
+ 1233077: () => { try { FS.stat('/persist/mode10_ddgi_cache.spch'); return 1; } catch (e) { return 0; } },  
+ 1233167: () => { var data = FS.readFile('/persist/mode10_ddgi_cache.spch'); FS.writeFile('mode10_ddgi_cache.spch', data); },  
+ 1233276: () => { try { FS.stat('mode10_ddgi_cache.spch'); return 1; } catch (e) { return 0; } },  
+ 1233357: () => { try { var data = FS.readFile('mode10_ddgi_cache.spch'); FS.writeFile('/persist/mode10_ddgi_cache.spch', data); window._ddgiSyncDone = false; FS.syncfs(false, function(err) { window._ddgiSyncDone = true; if (err) console.warn('[Prebake] IDBFS syncfs(false) error:', err); }); } catch (e) { console.error('[Prebake] Failed to persist cache:', e); window._ddgiSyncDone = true; } },  
+ 1233737: () => { return window._ddgiSyncDone ? 1 : 0; },  
+ 1233778: () => { var label = document.querySelector('#loading .label'); if (label) label.textContent = 'Loading...'; },  
+ 1233882: () => { if (window.setSunAutoRotate) window.setSunAutoRotate(0); }
 };
 
 // Imports from the Wasm binary.

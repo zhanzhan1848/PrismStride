@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://zhanzhan1848.github.io/GameEngine_VulkanCPP/sitemap.xml
+Sitemap: https://zhanzhan1848.github.io/PrismStride/sitemap.xml

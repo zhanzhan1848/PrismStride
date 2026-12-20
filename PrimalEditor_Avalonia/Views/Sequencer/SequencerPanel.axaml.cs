@@ -85,7 +85,7 @@ public partial class SequencerPanel : UserControl
         {
             Title = "打开 Sequence",
             AllowMultiple = false,
-            FileTypeFilter = new[] { new Avalonia.Platform.Storage.FilePickerFileType("Primal Sequence") { Patterns = new[] { "*.pseq" } } },
+            FileTypeFilter = new[] { new Avalonia.Platform.Storage.FilePickerFileType("Prism Sequence") { Patterns = new[] { "*.pseq" } } },
         });
         if (files.Count == 0) return;
         var path = files[0].Path.LocalPath;

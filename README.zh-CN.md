@@ -1,18 +1,17 @@
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-# Primal Engine
+# PrismStride · 棱跃引擎
 
 [![CI](https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/workflows/ci.yml/badge.svg)](https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/workflows/ci.yml)
 
-AI 原生的 C++20 游戏引擎：渲染图（Render Graph）RHI 让同一套高层管线运行在
-**Vulkan / Metal / Direct3D 12 / WebGPU（Dawn）** 四种图形 API 上。整个引擎核心可交叉编译为
-WebAssembly——下面的演示都是在你浏览器里实时运行的。
+棱跃是一款面向实时三维与物理仿真的开源 C++20 引擎。渲染图支持
+**Vulkan、Metal、Direct3D 12 和 WebGPU（Dawn）** 四种图形 API。
+在[在线演示](https://zhanzhan1848.github.io/GameEngine_VulkanCPP/)里操控机器人穿过 Sponza 中庭的布帘，
+可以看到布料随碰撞变形，阴影与间接光也会跟着变化。
 
-> 开源的 Lumen 级全局光照参考实现（卡片化表面缓存、屏幕探针、WRC、DDGI、GlobalSDF，
-> 共 48 个 compute shader）+ 四 API RHI 对等矩阵 + Nanite 风格虚拟化几何 +
-> 稳定 C ABI 门面（约 320 个导出）+ WebGPU/WASM + MCP/CLI agent 接口。
+后续方向包括三维数字孪生、计算机辅助工程（CAE），以及神经网络在仿真和渲染中的进一步应用。
 
-![Primal Engine — Vulkan 后端动态 DDGI 全局光照渲染 Sponza 中庭](dynamic-ddgi-vulkan.jpg)
+![PrismStride 使用 Vulkan 和动态 DDGI 渲染的 Sponza 中庭](dynamic-ddgi-vulkan.jpg)
 
 ## 在线试玩——无需安装
 
@@ -20,10 +19,10 @@ WebAssembly——下面的演示都是在你浏览器里实时运行的。
 
 | 演示 | 内容 | 技术栈 |
 |---|---|---|
+| [引擎整合 · Sponza 机器人](https://zhanzhan1848.github.io/GameEngine_VulkanCPP/#play) | 第三人称控制机器人，切换灯光、抛出光球、推开随风摆动的布帘 | WebGPU (Dawn) + Dynamic GI |
 | [WFC 程序化地牢生成](https://zhanzhan1848.github.io/GameEngine_VulkanCPP/wfc.html) | 波函数坍缩实时求解 + 即时渲染，Kenney 地牢 tile 集，多风格可组合 | WebGPU (Dawn) |
 | [WebGPU 渲染 + DDGI 全局光照](https://zhanzhan1848.github.io/GameEngine_VulkanCPP/wasm.html) | 完整渲染图与 GI 管线装进单个 WASM 模块渲染 Sponza | WebGPU (Dawn) + Emscripten |
 | [实时流体模拟](https://zhanzhan1848.github.io/GameEngine_VulkanCPP/fluid/index.html) | 爆炸 / 水流 / 拖尾爆发 / 集群辉光四个交互案例 | WebGL 2（移动端可跑） |
-| [引擎整合 · Sponza 机器人](https://zhanzhan1848.github.io/GameEngine_VulkanCPP/#play) | 第三人称控制机器人，切换灯光、抛出光球、推开随风摆动的布帘 | WebGPU (Dawn) + Dynamic GI |
 
 WFC、基础渲染和引擎整合需要支持 WebGPU 的浏览器。进入引擎整合后，用 WASD 移动，拖动鼠标转动视角，空格跳跃，E 切换灯光，Q 投掷光球，每局最多五次。用 J/L 左右转动太阳，I/K 升降太阳，R 重置场景。
 
@@ -47,6 +46,11 @@ WFC、基础渲染和引擎整合需要支持 WebGPU 的浏览器。进入引擎
   跨平台编辑器。
 
 ## 构建
+
+引擎代码简称 **Prism**。新 C++ 代码请使用 `namespace prism`。单独引用模块头文件时，
+可包含 [PrismNamespace.h](Engine/Common/PrismNamespace.h) 使用 `Prism::` 和旧的 `primal::` 别名。
+已有 C++ 客户端需要重新编译，自行定义的 `namespace primal` 也需要改成 `namespace prism`。
+C 导出符号、`primal` 命令、`PRIMAL_*` 配置和 `.primal` 工程文件继续沿用原名。
 
 前置要求：CMake ≥ 3.24、C++20 工具链、[Vulkan SDK](https://vulkan.lunarg.com/)
 （Vulkan 后端）、[.NET 8 SDK](https://dotnet.microsoft.com/)（编辑器与 CLI 工具）。

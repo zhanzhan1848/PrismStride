@@ -81,7 +81,7 @@ public sealed partial class FluidWorkbenchWindow
                 SuggestedFileName = Path.GetFileNameWithoutExtension(source) + outputExtension,
                 FileTypeChoices = new[]
                 {
-                    new FilePickerFileType(isAlembic ? "Primal point cache" : "Primal grid cache")
+                    new FilePickerFileType(isAlembic ? "Prism point cache" : "Prism grid cache")
                     { Patterns = new[] { "*" + outputExtension } },
                 },
             });

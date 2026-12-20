@@ -3,9 +3,9 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleName</key>
-	<string>PrimalEditor</string>
+	<string>Prism Editor</string>
 	<key>CFBundleDisplayName</key>
-	<string>Primal Editor</string>
+	<string>Prism Editor</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.PrimalEngine.PrimalEditor</string>
 	<key>CFBundleExecutable</key>
@@ -33,7 +33,7 @@
 	<key>CFBundleDocumentTypes</key>
 	<array/>
 	<key>NSHumanReadableCopyright</key>
-	<string>Primal Engine editor</string>
+	<string>PrismStride editor</string>
 	<key>LSEnvironment</key>
 	<dict>
 		<key>DOTNET_ROOT</key>

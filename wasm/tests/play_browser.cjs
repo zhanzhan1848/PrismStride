@@ -69,7 +69,11 @@ async function test() {
         faults.push(text);
       if (faults.length || /DawnPlay|WorldLights|Initialized|error|fail|fps/i.test(text)) console.log(text.slice(0, 1400));
     });
-    await page.goto('http://127.0.0.1:' + server.address().port + '/#play');
+    await page.goto('http://127.0.0.1:' + server.address().port + '/');
+    assert.equal(await page.locator('#tabs .tab').first().getAttribute('data-tab'), 'play');
+    const brand = page.locator('.masthead h1');
+    assert.ok(await brand.isVisible());
+    assert.match(await brand.innerText(), /PrismStride\s*棱跃引擎/);
     const tab = page.locator('[data-tab=play]');
     assert.equal(await tab.getAttribute('aria-pressed'), 'true');
     const frame = page.frame({url: /play\.html/});

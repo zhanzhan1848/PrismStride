@@ -139,7 +139,7 @@ public class OpenProjectViewModel : ViewModelBase
             AllowMultiple = false,
             FileTypeFilter = new[]
             {
-                new FilePickerFileType("Primal Project")
+                new FilePickerFileType("Prism Project")
                 {
                     Patterns = new[] { "*.primal" },
                 },

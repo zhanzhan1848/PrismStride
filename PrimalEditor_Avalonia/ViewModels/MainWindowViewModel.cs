@@ -14,7 +14,7 @@ namespace PrimalEditor_Avalonia.ViewModels;
 public class MainWindowViewModel : ViewModelBase
 {
     private Project? _project;
-    private string _windowTitle = "PrimalEditor Avalonia";
+    private string _windowTitle = "Prism Editor";
     private bool _isLoggerVisible = true;
     private bool _isWorldEditorVisible = true;
     private bool _isContentBrowserVisible = true;
@@ -245,7 +245,7 @@ public class MainWindowViewModel : ViewModelBase
             {
                 PrimalEditor_Avalonia.Common.AutoSaveRecoveryService.MarkRecoveredDirty(project);
             }
-            WindowTitle = $"{project.Name} - PrimalEditor Avalonia";
+            WindowTitle = $"{project.Name} - Prism Editor";
             PrimalEditor_Avalonia.Content.ContentWatcher.Initialize(project.ContentPath);
 
             var sqlitePath = System.IO.Path.Combine(project.Path, ".Primal", "AssetDatabase.sqlite");
@@ -255,7 +255,7 @@ public class MainWindowViewModel : ViewModelBase
         }
         else
         {
-            WindowTitle = "PrimalEditor Avalonia";
+            WindowTitle = "Prism Editor";
             PrimalEditor_Avalonia.Content.ContentWatcher.Reset();
         }
         PrimalEditor_Avalonia.Common.AutoSaveService.Track(project);

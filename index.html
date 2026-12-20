@@ -3,20 +3,20 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Primal Engine 在线演示 — C++20 / Vulkan / WebGPU 游戏引擎 · DDGI 全局光照 · 实时流体 · WFC 程序化生成</title>
-  <meta name="description" content="Primal Engine 在线演示：C++20 自研游戏引擎，一套渲染图管线跨 Vulkan / Metal / D3D12 / WebGPU 四后端。浏览器直接试玩 DDGI 全局光照渲染、WebGL 2 实时流体模拟与 WFC 程序化地牢生成，无需安装任何插件。">
+  <title>PrismStride · 棱跃引擎 | 实时三维与物理仿真演示</title>
+  <meta name="description" content="在 Sponza 中庭操控机器人，投掷光球、改变日照，体验动态全局光照和 Jolt 布料交互。还可试用 WFC 地牢生成、WebGPU 实时渲染与流体模拟。">
   <link rel="canonical" href="https://zhanzhan1848.github.io/GameEngine_VulkanCPP/">
   <meta property="og:type" content="website">
-  <meta property="og:site_name" content="Primal Engine">
-  <meta property="og:title" content="Primal Engine 在线演示 — C++20 / Vulkan / WebGPU 游戏引擎">
-  <meta property="og:description" content="浏览器直接试玩：DDGI 全局光照渲染、WebGL 2 实时流体模拟、WFC 程序化地牢生成。整套引擎核心编译为 WebAssembly 运行在你的浏览器里。">
+  <meta property="og:site_name" content="PrismStride · 棱跃引擎">
+  <meta property="og:title" content="PrismStride · 棱跃引擎 | 实时三维与物理仿真演示">
+  <meta property="og:description" content="在 Sponza 中庭操控机器人，投掷光球、改变日照，体验动态全局光照和 Jolt 布料交互。还可试用 WFC 地牢生成、WebGPU 实时渲染与流体模拟。">
   <meta property="og:url" content="https://zhanzhan1848.github.io/GameEngine_VulkanCPP/">
   <meta property="og:image" content="https://zhanzhan1848.github.io/GameEngine_VulkanCPP/og-image.jpg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="637">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Primal Engine 在线演示 — C++20 / Vulkan / WebGPU 游戏引擎">
-  <meta name="twitter:description" content="浏览器直接试玩：DDGI 全局光照渲染、WebGL 2 实时流体模拟、WFC 程序化地牢生成。">
+  <meta name="twitter:title" content="PrismStride · 棱跃引擎 | 实时三维与物理仿真演示">
+  <meta name="twitter:description" content="在 Sponza 中庭操控机器人，投掷光球、改变日照，体验动态全局光照和 Jolt 布料交互。还可试用 WFC 地牢生成、WebGPU 实时渲染与流体模拟。">
   <meta name="twitter:image" content="https://zhanzhan1848.github.io/GameEngine_VulkanCPP/og-image.jpg">
   <script type="application/ld+json">
   {
@@ -24,10 +24,11 @@
     "@graph": [
       {
         "@type": "SoftwareApplication",
-        "name": "Primal Engine",
+        "name": "PrismStride",
+        "alternateName": "棱跃引擎",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Windows, macOS, Linux, Web browser",
-        "description": "C++20 自研游戏引擎：渲染图驱动的 Vulkan / Metal / D3D12 / WebGPU 四后端 RHI，DDGI 全局光照，GPU-driven 剔除，体积雾，AI 原生 CLI/MCP 工具链。",
+        "description": "面向实时三维与物理仿真的 C++20 引擎，支持跨平台渲染、刚体与软体模拟、流体求解和程序化场景生成。",
         "url": "https://zhanzhan1848.github.io/GameEngine_VulkanCPP/",
         "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
       },
@@ -35,306 +36,345 @@
         "@type": "ItemList",
         "name": "在线演示",
         "itemListElement": [
-          { "@type": "ListItem", "position": 1, "name": "WFC 程序化地牢生成（WebGPU）", "url": "https://zhanzhan1848.github.io/GameEngine_VulkanCPP/wfc.html" },
-          { "@type": "ListItem", "position": 2, "name": "WebGPU 实时渲染与 DDGI 全局光照（WASM）", "url": "https://zhanzhan1848.github.io/GameEngine_VulkanCPP/wasm.html" },
-          { "@type": "ListItem", "position": 3, "name": "WebGL 2 实时流体模拟", "url": "https://zhanzhan1848.github.io/GameEngine_VulkanCPP/fluid/index.html" },
-          { "@type": "ListItem", "position": 4, "name": "引擎整合 · Sponza 机器人", "url": "https://zhanzhan1848.github.io/GameEngine_VulkanCPP/play.html" }
+          { "@type": "ListItem", "position": 1, "name": "引擎整合 · Sponza 机器人", "url": "https://zhanzhan1848.github.io/GameEngine_VulkanCPP/play.html" },
+          { "@type": "ListItem", "position": 2, "name": "WFC 程序化地牢生成（WebGPU）", "url": "https://zhanzhan1848.github.io/GameEngine_VulkanCPP/wfc.html" },
+          { "@type": "ListItem", "position": 3, "name": "WebGPU 实时渲染与 DDGI 全局光照（WASM）", "url": "https://zhanzhan1848.github.io/GameEngine_VulkanCPP/wasm.html" },
+          { "@type": "ListItem", "position": 4, "name": "WebGL 2 实时流体模拟", "url": "https://zhanzhan1848.github.io/GameEngine_VulkanCPP/fluid/index.html" }
         ]
       }
     ]
   }
   </script>
+  <meta name="theme-color" content="#10151d">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Cpath fill='%2376edda' d='M18 1 34 10 18 19 2 10Z'/%3E%3Cpath fill='%2330aea7' d='M2 13 16.5 21 16.5 35 2 27Z'/%3E%3Cpath fill='%2341d4c0' d='m34 13-14.5 8v14L34 27Z'/%3E%3C/svg%3E">
   <style>
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-
-    body {
-      background: #0f0f1a;
-      color: #e0e0e0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      min-height: 100vh;
+    :root {
+      color-scheme: dark;
+      --ink: #eff4f9;
+      --muted: #a1b0c2;
+      --accent: #72e7d3;
+      --rule: #ffffff16;
+      --gutter: clamp(18px, 3vw, 56px);
     }
 
-    #tabs {
-      display: flex;
-      overflow-x: auto;
-      white-space: nowrap;
-      gap: 0;
-      background: #16162a;
-      border-bottom: 1px solid #2a2a4a;
-      padding: 0 16px;
-      flex-shrink: 0;
-    }
-
-    .tab {
-      padding: 12px 20px;
-      cursor: pointer;
-      color: #a9a9ba;
-      font: inherit;
-      background: transparent;
-      border: 0;
-      border-bottom: 2px solid transparent;
-      transition: color 0.15s, border-color 0.15s;
-      user-select: none;
-    }
-
-    .tab:hover { color: #c0c0c0; }
-    .tab:focus-visible { outline: 2px solid #5cddeb; outline-offset: -3px; }
+    * { box-sizing: border-box; }
     [hidden] { display: none !important; }
-    @media (max-width: 480px) { #tabs { padding: 0 3px; } .tab { padding: 12px 8px; font-size: 14px; } }
-
-    .tab.active {
-      color: #00d4ff;
-      border-bottom-color: #00d4ff;
+    body {
+      margin: 0;
+      background: #0b1017;
+      color: var(--ink);
+      font: 15px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
     }
-
-    #frame-wrap {
-      position: relative;
-      width: 100%;
-      height: calc(100vh - 47px);
-      min-height: 420px;
-      overflow: hidden;
+    h1, h2, h3, p, ul { margin: 0; }
+    a { color: inherit; text-decoration: none; }
+    a:hover { color: var(--accent); }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    #stage {
+      display: flex;
+      flex-direction: column;
+      max-height: max(320px, 100vh);
+      max-height: max(320px, 100dvh);
+      background: #0b1017;
+      border-bottom: 1px solid var(--rule);
     }
-
-    #frame {
-      width: 100%;
-      height: 100%;
-      border: 0;
-      display: block;
+    .masthead {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      flex: none;
+      padding: 0 var(--gutter);
+      min-height: 64px;
+      border-bottom: 1px solid var(--rule);
+      background: #111720;
     }
-
-    #switch-overlay {
-      position: absolute;
-      inset: 0;
-      background: #0f0f1a;
+    h1 {
       display: flex;
       align-items: center;
-      justify-content: center;
-      opacity: 0;
-      transition: opacity 0.15s;
-      pointer-events: none;
-      z-index: 10;
+      gap: 11px;
+      font: 700 24px/1.15 "Avenir Next", "Segoe UI", system-ui, sans-serif;
+      letter-spacing: -.035em;
+      white-space: nowrap;
     }
-
-    #switch-overlay.show {
-      opacity: 1;
-      pointer-events: auto;
-    }
-
-    .spinner {
-      width: 40px;
-      height: 40px;
-      border: 3px solid #2a2a4a;
-      border-top-color: #00d4ff;
-      border-radius: 50%;
-      animation: spin 0.8s linear infinite;
-    }
-
-    @keyframes spin {
-      to { transform: rotate(360deg); }
-    }
-
-    #fallback {
-      padding: 40px;
-      text-align: center;
-      font-size: 14px;
-      line-height: 1.6;
-    }
-
-    /* ---- 正文（SEO 内容区，位于演示区下方） ---- */
-    main {
-      max-width: 880px;
-      margin: 0 auto;
-      padding: 48px 24px 64px;
-      line-height: 1.75;
-      font-size: 15px;
-    }
-
-    main h1 {
-      font-size: 24px;
-      color: #ffffff;
-      margin-bottom: 8px;
-      line-height: 1.4;
-    }
-
-    main h1 small {
-      display: block;
-      font-size: 14px;
-      font-weight: 400;
-      color: #00d4ff;
-      margin-top: 6px;
-    }
-
-    main h2 {
-      font-size: 18px;
-      color: #ffffff;
-      margin: 40px 0 12px;
-    }
-
-    main h3 {
-      font-size: 16px;
-      color: #e8e8f2;
-      margin: 28px 0 8px;
-    }
-
-    main p { margin-bottom: 12px; color: #c9c9d6; }
-    main a { color: #00d4ff; text-decoration: none; }
-    main a:hover { text-decoration: underline; }
-
-    .features {
-      list-style: none;
-      margin: 16px 0 8px;
-    }
-
-    .features li {
-      padding: 6px 0 6px 22px;
+    .wordmark { display: inline-flex; align-items: center; gap: 10px; }
+    h1 .suffix { font-size: 15px; font-weight: 550; color: #b9cad7; letter-spacing: .035em; }
+    h1 .suffix::before { content: "·"; margin-right: 9px; color: var(--accent); }
+    .mark { width: 34px; height: 36px; flex: none; }
+    #tabs, .actions { display: flex; align-items: center; white-space: nowrap; }
+    #tabs { align-self: stretch; gap: clamp(8px, 1.6vw, 28px); }
+    .tab, .actions a { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+    .tab {
+      flex: auto;
       position: relative;
-      color: #c9c9d6;
+      height: 100%;
+      padding: 0 9px;
+      background: none;
+      color: var(--muted);
+      border: 0;
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 550;
+      cursor: pointer;
+      transition: color .15s;
     }
-
-    .features li::before {
-      content: "▸";
+    .tab svg, .actions svg {
+      width: 18px;
+      height: 18px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.7;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .tab:hover { color: #fff; }
+    .tab:focus-visible { outline-offset: -3px; }
+    .tab.active { color: var(--accent); }
+    .tab.active::after {
+      content: "";
       position: absolute;
-      left: 2px;
-      color: #00d4ff;
+      inset: auto 4px -1px;
+      height: 3px;
+      border-radius: 3px 3px 0 0;
+      background: currentColor;
     }
-
-    .demo-card {
-      border: 1px solid #2a2a4a;
-      border-radius: 10px;
-      padding: 20px 24px;
-      margin: 20px 0;
-      background: #141428;
+    .actions { justify-self: end; gap: 18px; font-size: 13px; color: #c6d2df; }
+    .actions a { min-height: 38px; }
+    .actions .external { border-left: 1px solid var(--rule); padding-left: 17px; min-height: 22px; }
+    .actions .external svg { width: 16px; }
+    #frame-wrap {
+      position: relative;
+      height: 100vh;
+      height: var(--demo-height, 100dvh);
+      min-height: 0;
+      overflow: hidden;
     }
-
-    .demo-card h2 {
-      margin: 0 0 10px;
-      font-size: 17px;
+    #frame { display: block; width: 100%; height: 100%; border: 0; }
+    #switch-overlay, #fallback {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-content: center;
+      justify-items: center;
+      gap: 12px;
+      text-align: center;
+      background: #0b1017;
     }
-
-    .demo-card h2 .tag {
-      font-size: 12px;
-      font-weight: 400;
-      color: #8888a5;
-      margin-left: 8px;
+    #switch-overlay:not(.show) { display: none; }
+    .spinner {
+      width: 32px;
+      height: 32px;
+      border: 3px solid var(--rule);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: spin .9s linear infinite;
     }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    #fallback { padding: 24px; color: var(--muted); }
+    #fallback strong { color: var(--ink); font-size: 20px; }
+    #fallback a, .standalone { color: var(--accent); }
 
-    .demo-links { margin-top: 12px; }
-    .demo-links a { margin-right: 18px; }
-
+    /* The demos stay above the overview, even on short screens. */
+    main { max-width: 1152px; margin: 0 auto; padding: 60px var(--gutter) 36px; }
+    main h2 { font-size: 25px; letter-spacing: -.03em; margin-bottom: 22px; }
+    main p, main li { color: var(--muted); }
+    .demos { display: grid; grid-template-columns: 1fr 1fr; gap: 0 56px; }
+    .demo {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 8px 16px;
+      align-content: start;
+      padding: 22px 0 26px;
+      border-top: 1px solid var(--rule);
+    }
+    .demo h3 { font-size: 17px; font-weight: 600; }
+    .demo h3 span { margin-right: 12px; color: var(--accent); font: 13px ui-monospace, monospace; }
+    .demo p { grid-column: 1 / -1; font-size: 14px; }
+    .standalone { align-self: center; font-size: 13px; }
+    .standalone:hover, footer a:hover { text-decoration: underline; }
+    #about { padding-top: 42px; }
+    #about > p { margin: 0 0 22px; max-width: 68ch; }
+    #about > p:last-child { margin-top: 12px; font-size: 14px; }
+    .features { padding: 0; list-style: none; columns: 2; column-gap: 56px; }
+    .features li { font-size: 14px; margin-bottom: 16px; break-inside: avoid; }
+    .features strong { display: block; color: #d4dfe8; font-size: 15px; }
     footer {
-      margin-top: 48px;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px 24px;
+      border-top: 1px solid var(--rule);
       padding-top: 20px;
-      border-top: 1px solid #2a2a4a;
-      color: #8888a5;
+      margin-top: 34px;
       font-size: 13px;
     }
-
-    footer p { margin-bottom: 6px; }
-
-    .keywords { color: #66667f; font-size: 12px; margin-top: 14px; }
+    footer a { color: #d1dbe6; }
+    @media (max-width: 1100px) {
+      .masthead { grid-template-columns: auto 1fr auto; column-gap: 24px; }
+      #tabs { justify-self: center; gap: 6px; }
+      .actions { gap: 12px; }
+      .actions .external { padding-left: 12px; }
+      .external span { display: none; }
+      .tab { gap: 6px; }
+      h1 { font-size: 22px; }
+    }
+    @media (max-width: 960px) {
+      .masthead { padding-inline: 16px; column-gap: 12px; }
+      .actions .repo span, .tab svg { display: none; }
+      .actions .external { border: 0; padding: 0; min-height: 38px; }
+      .tab { padding-inline: 8px; }
+      .demos { gap: 0 28px; }
+    }
+    @media (max-width: 780px) {
+      .masthead { grid-template-columns: 1fr auto; grid-template-rows: 52px 42px; }
+      h1 { font-size: 21px; gap: 8px; }
+      .wordmark { gap: 7px; }
+      h1 .suffix { font-size: 13px; }
+      h1 .suffix::before { margin-right: 6px; }
+      .mark { width: 27px; height: 30px; }
+      .actions { grid-area: 1 / 2; gap: 14px; }
+      .actions .repo span, .tab svg { display: inline; }
+      #tabs { grid-area: 2 / 1 / 3 / -1; justify-self: stretch; gap: 0; }
+      .tab { flex: 1; padding: 0; font-size: 13px; }
+      .tab.active::after { inset-inline: 10%; }
+      main { padding-top: 32px; }
+      main h2 { font-size: 21px; margin-bottom: 14px; }
+      .demos { grid-template-columns: 1fr; }
+      .features { columns: 1; }
+      .demo { padding-block: 18px; }
+      .demo h3 { font-size: 16px; }
+      #about { padding-top: 26px; }
+    }
+    @media (max-width: 440px) {
+      .tab svg, .actions .repo span { display: none; }
+      .masthead { padding-inline: 12px; }
+      .actions .repo { font-size: 0; gap: 0; }
+      .actions a { min-width: 28px; }
+    }
+    @media (max-width: 410px) {
+      .actions .info { display: none; }
+    }
+    @media (max-height: 520px) and (orientation: landscape) {
+      .masthead { grid-template-columns: auto 1fr auto; grid-template-rows: 44px; min-height: 44px; gap: 10px; }
+      h1 { font-size: 17px; }
+      .mark { width: 23px; height: 24px; }
+      .actions, #tabs { grid-area: auto; }
+      .tab svg, .actions .repo, .actions .info { display: none; }
+      .tab { padding-inline: 4px; font-size: 12px; }
+    }
+    @media (max-height: 520px) and (max-width: 660px) and (orientation: landscape) {
+      h1 .suffix { display: none; }
+    }
+    @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
   </style>
 </head>
 <body>
-  <nav id="tabs" aria-label="引擎演示分类">
-    <button type="button" class="tab active" data-tab="wfc" data-src="wfc.html" aria-pressed="true">WFC 演示</button>
-    <button type="button" class="tab" data-tab="render" data-src="wasm.html" aria-pressed="false">基础渲染</button>
-    <button type="button" class="tab" data-tab="fluid" data-src="fluid/index.html" aria-pressed="false">流体模拟</button>
-    <button type="button" class="tab" data-tab="play" data-src="play.html" aria-pressed="false">引擎整合</button>
-  </nav>
-  <div id="frame-wrap">
-    <iframe id="frame" tabindex="0" title="引擎演示"></iframe>
-    <div id="fallback" role="status" hidden>此示例需要支持 WebGPU 的浏览器。也可以打开“流体模拟”查看 WebGL 2 实时示例。</div>
-    <div id="switch-overlay" aria-hidden="true"><div class="spinner"></div></div>
+  <div id="stage">
+    <header class="masthead">
+      <h1>
+        <svg class="mark" viewBox="0 0 36 38" aria-hidden="true">
+          <path fill="#85f4df" d="M18 1 34 10 18 19 2 10Z"/>
+          <path fill="#30afa7" d="M2 13 16.5 21v15L2 28Z"/>
+          <path fill="#5addc7" d="M34 13 19.5 21v15L34 28Z"/>
+          <path fill="#111720" d="M10 10 18 5.5 26 10 18 14.5Z"/>
+        </svg>
+        <span class="wordmark">PrismStride <span class="suffix">棱跃引擎</span></span>
+      </h1>
+      <nav id="tabs" aria-label="引擎演示分类">
+        <button type="button" class="tab active" data-tab="play" data-src="play.html" aria-pressed="true">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h8c3 0 4 2 5 6l1 5c.3 2-2.2 3-3.6 1.6L15 15H9l-3.4 3.6C4.2 20 1.7 19 2 17l1-5c1-4 2-6 5-6Z"/><path d="M6 10.5h4m-2-2v4m7-1h.1m2.4-2h.1"/></svg>
+          引擎整合
+        </button>
+        <button type="button" class="tab" data-tab="wfc" data-src="wfc.html" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>
+          WFC 生成
+        </button>
+        <button type="button" class="tab" data-tab="render" data-src="wasm.html" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M5.6 18.4c3.5 0 12.8-9 12.8-12.8M7 10l2-2"/></svg>
+          基础渲染
+        </button>
+        <button type="button" class="tab" data-tab="fluid" data-src="fluid/index.html" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 7q2.5-3 5 0t5 0 5 0 5 0M2 12q2.5-3 5 0t5 0 5 0 5 0M2 17q2.5-3 5 0t5 0 5 0 5 0"/></svg>
+          流体模拟
+        </button>
+      </nav>
+      <div class="actions">
+        <a class="info" href="#about">关于引擎</a>
+        <a class="repo" href="https://github.com/zhanzhan1848/GameEngine_VulkanCPP" target="_blank" rel="noopener" aria-label="GitHub 仓库">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-14-4 16"/></svg>
+          <span>GitHub</span>
+        </a>
+        <a class="external" id="open-demo" href="play.html" target="_blank" rel="noopener" aria-label="在新窗口打开当前演示" title="在新窗口打开当前演示">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6m0-6L10 14m0-9H4v15h15v-6"/></svg>
+          <span>独立打开</span>
+        </a>
+      </div>
+    </header>
+    <div id="frame-wrap">
+      <iframe id="frame" tabindex="0" title="引擎整合"></iframe>
+      <div id="fallback" role="status" hidden>
+        <strong>当前浏览器不支持 WebGPU</strong>
+        <p>请在支持 WebGPU 的浏览器中打开，或试玩使用 WebGL 2 的流体模拟。</p>
+        <a href="#fluid">切换到流体模拟 →</a>
+      </div>
+      <div id="switch-overlay" aria-hidden="true"><div class="spinner"></div></div>
+    </div>
   </div>
-
   <main>
-    <h1>Primal Engine 在线演示
-      <small>C++20 自研游戏引擎 · 一套渲染图跨 Vulkan / Metal / D3D12 / WebGPU 四后端</small>
-    </h1>
-    <p>本页所有演示都是 Primal Engine 引擎核心经 Emscripten 交叉编译为 WebAssembly 后、
-      在浏览器 WebGPU / WebGL 2 上运行的<strong>真实实时画面</strong>——不是录屏，不需要安装任何插件。
-      页面上方直接可玩，也可以通过每个演示的链接独立打开。</p>
-
-    <h2>引擎核心功能</h2>
-    <ul class="features">
-      <li><strong>渲染图（Render Graph）驱动的多后端 RHI</strong>：同一份高层管线代码运行在
-        Vulkan、Metal、Direct3D 12、WebGPU（Dawn）四种图形 API 上，特性差异由对等矩阵统一管理。</li>
-      <li><strong>GPU-driven 渲染管线</strong>：多阶段 GPU 计算剔除 + DrawIndirect 提交，
-        实测可实时剔除 17000+ 动态点光源。</li>
-      <li><strong>全局光照（GI）</strong>：DDGI 动态漫反射全局光照探针体积 + 屏幕空间直接光注入，
-        辅以卡片化表面缓存（对标 Unreal Lumen 的思路）与探头辐射缓存 WRC。</li>
-      <li><strong>体积渲染</strong>：Froxel 体积雾 + 全局 SDF 遮挡 + VSM/PCSS 体积阴影。</li>
-      <li><strong>AI 原生工具链</strong>：<code>primal</code> CLI + MCP 桥——AI agent 可以离线驱动引擎完成
-        场景打包、网格烘焙、渲染测试与诊断，命令面即文档。</li>
-      <li><strong>生成式资产管线</strong>：glTF / GLB 导入，AI 生成模型 → 自动骨骼绑定与蒙皮 →
-        资产 cook 入库一条龙。</li>
-      <li><strong>完整引擎配套</strong>：Jolt 物理内核、Lua 脚本、GPU 粒子系统、
-        WFC 程序化生成、Avalonia 跨平台编辑器。</li>
-    </ul>
-
     <h2>在线演示</h2>
-
-    <section class="demo-card" id="demo-wfc">
-      <h2>① WFC 程序化地牢生成<span class="tag">WebGPU · 浏览器实时求解</span></h2>
-      <p>Wave Function Collapse（波函数坍缩）程序化生成演示：在浏览器中实时求解 3D 地牢布局，
-        再交给引擎的 Dawn WebGPU 后端即时渲染。内置 Kenney 地牢 tile 资产集，
-        每种风格是一个可组合的 tile 源，支持「Compose」混合多种 tile 集生成更大变体。</p>
-      <p class="demo-links">
-        <a href="wfc.html">独立打开 WFC 演示 →</a>
-        <a href="#wfc">在上方演示区切换到 WFC</a>
-      </p>
+    <div class="demos">
+      <section class="demo" id="demo-play">
+        <h3><a href="#play"><span>01</span>引擎整合 · Sponza 中庭</a></h3>
+        <a class="standalone" href="play.html">独立打开 ↗</a>
+        <p>操控机器人穿过随风飘动的布帘。向拱廊投掷光球，观察石墙上的反射、布料的形变和移动的阴影。</p>
+      </section>
+      <section class="demo" id="demo-wfc">
+        <h3><a href="#wfc"><span>02</span>WFC 程序化生成</a></h3>
+        <a class="standalone" href="wfc.html">独立打开 ↗</a>
+        <p>用波函数坍缩算法生成三维地牢。切换 Kenney 场景模块或混合多套风格，查看不同约束生成的布局。</p>
+      </section>
+      <section class="demo" id="demo-render">
+        <h3><a href="#render"><span>03</span>基础渲染</a></h3>
+        <a class="standalone" href="wasm.html">独立打开 ↗</a>
+        <p>在同一个 Sponza 场景中切换渲染模式。移动相机，比较直射光、阴影与动态全局光照对空间层次的影响。</p>
+      </section>
+      <section class="demo" id="demo-fluid">
+        <h3><a href="#fluid"><span>04</span>流体模拟</a></h3>
+        <a class="standalone" href="fluid/index.html">独立打开 ↗</a>
+        <p>观察水滴撞击、烟云上升和粒子运动。流体演示使用 WebGL 2，适合暂时无法使用 WebGPU 的设备。</p>
+      </section>
+    </div>
+    <section id="about">
+      <h2>关于 PrismStride · 棱跃引擎</h2>
+      <p>棱跃是一款面向实时三维与物理仿真的开源引擎。你在中庭推开布帘时，物理系统会计算布料形变，渲染器会用变化后的几何形状计算光照与阴影。</p>
+      <ul class="features">
+        <li><strong>跨平台渲染</strong>引擎以 C++20 开发，通过渲染图和 RHI 支持 Vulkan、Metal、Direct3D 12 和 WebGPU。浏览器版由 Emscripten 编译为 WebAssembly。</li>
+        <li><strong>光照与可见性</strong>DDGI 探针和屏幕空间探针结合表面缓存计算间接光。引擎还支持 GPU 驱动剔除、体积雾和全局距离场。</li>
+        <li><strong>角色与模拟</strong>Jolt 负责角色控制、刚体碰撞与软体布料。整合演示将布料和机器人的动画顶点用于实时光照和阴影。</li>
+        <li><strong>编辑器与工具链</strong>Avalonia 编辑器支持场景制作。通过 glTF 资产管线、Lua 脚本、命令行和 MCP 接口，可以导入模型、打包场景并运行渲染测试。</li>
+      </ul>
+      <p>后续方向包括三维数字孪生、计算机辅助工程（CAE），以及神经网络在仿真和渲染中的应用。</p>
     </section>
-
-    <section class="demo-card" id="demo-render">
-      <h2>② WebGPU 实时渲染与 DDGI 全局光照<span class="tag">完整引擎 WASM 模块</span></h2>
-      <p>完整引擎核心编译为单个 WASM 模块：渲染图、DDGI 全局光照管线、资产加载全部在浏览器内运行，
-        渲染 Sponza 基准场景。这是引擎「四后端 RHI」架构的直接证明——
-        与桌面 Vulkan 版本共享同一套渲染图高层代码。需要 Chrome / Edge 等支持 WebGPU 的浏览器。</p>
-      <p class="demo-links">
-        <a href="wasm.html">独立打开 WebGPU 渲染演示 →</a>
-        <a href="#render">在上方演示区切换到基础渲染</a>
-      </p>
-    </section>
-
-    <section class="demo-card" id="demo-fluid">
-      <h2>③ WebGL 2 实时流体模拟<span class="tag">不依赖 WebGPU · 移动端可跑</span></h2>
-      <p>基于 WebGL 2 的实时流体求解器，提供爆炸、水流、拖尾爆发、集群辉光四个交互案例，
-        桌面与移动端浏览器均可运行。该页面在 CI 中经 headless Chrome 逐案例自动截图验证。</p>
-      <p class="demo-links">
-        <a href="fluid/index.html">独立打开流体模拟演示 →</a>
-        <a href="#fluid">在上方演示区切换到流体模拟</a>
-      </p>
-    </section>
-
-    <section class="demo-card" id="demo-play">
-      <h2>④ 引擎整合 · Sponza 机器人<span class="tag">Dynamic GI</span></h2>
-      <p>从中庭出发，走进随风飘动的帷幕。切换机器人的灯光，或将彩色光球抛向拱廊，观察光线在石墙和地面之间的反弹。</p>
-      <p class="demo-links">
-        <a href="#play">在上方演示区切换</a>
-        <a href="play.html" target="_blank" rel="noopener">独立窗口打开 ↗</a>
-      </p>
-    </section>
-
     <footer>
-      <p>Primal Engine 是开源项目，源码与构建说明见
-        <a href="https://github.com/zhanzhan1848/GameEngine_VulkanCPP">GitHub 仓库 zhanzhan1848/GameEngine_VulkanCPP</a>。</p>
-      <p class="keywords">关键词：C++20 游戏引擎 · Vulkan · WebGPU · WebAssembly / WASM · DDGI 全局光照 ·
-        Render Graph · GPU-driven culling · 体积雾 · 流体模拟 · 波函数坍缩 / WFC 程序化生成 · glTF · MCP · AI agent</p>
+      <p>项目起步于 <a href="https://github.com/TheGameEngineers/PrimalPlus">Primal+</a>，感谢 Arash Khatami 的 <a href="https://www.youtube.com/c/gameengineseries">Game Engine Series</a> 与社区贡献者。</p>
+      <a href="https://github.com/zhanzhan1848/GameEngine_VulkanCPP">源码与构建说明 ↗</a>
     </footer>
   </main>
 
   <script>
     (function() {
       const tabs = Array.from(document.querySelectorAll('.tab'));
-      const frame = document.getElementById('frame');
+      let frame = document.getElementById('frame');
       const overlay = document.getElementById('switch-overlay');
       const fallback = document.getElementById('fallback');
-      const readyTypes = {wfc: 'wfc-loaded', render: 'forward-loaded', fluid: 'fluid-loaded', play: 'play-loaded'};
+      const openDemo = document.getElementById('open-demo');
+      const wrap = document.getElementById('frame-wrap');
+      const readyTypes = {play: 'play-loaded', wfc: 'wfc-loaded', render: 'forward-loaded', fluid: 'fluid-loaded'};
       let active = null, timer = null;
       function hideOverlay() {
         clearTimeout(timer); overlay.classList.remove('show');
       }
       function navigate() {
+        // Keep an in-progress demo alive when the reader visits its description.
+        if (active && (location.hash === '#about' || location.hash.startsWith('#demo-'))) return;
         const tab = tabs.find(item => '#' + item.dataset.tab === location.hash) || tabs[0];
         if (tab === active) return;
         active = tab;
@@ -345,28 +385,48 @@
         hideOverlay();
         const unsupported = tab.dataset.tab !== 'fluid' && !navigator.gpu;
         fallback.hidden = !unsupported;
-        frame.hidden = unsupported;
-        frame.title = tab.textContent;
-        if (unsupported) { frame.src = 'about:blank'; return; }
+        openDemo.href = tab.dataset.src;
+        wrap.style.removeProperty('--demo-height');
+        // A fresh iframe gives each demo its own WebGPU lifetime. Changing
+        // src on a live frame also adds an extra browser history entry.
+        const next = frame.cloneNode(false);
+        next.hidden = unsupported;
+        next.title = tab.textContent.trim();
+        next.src = unsupported ? 'about:blank' : tab.dataset.src;
+        frame.replaceWith(next);
+        frame = next;
+        if (unsupported) return;
         if (tab.dataset.tab !== 'play') {
           overlay.classList.add('show');
           timer = setTimeout(hideOverlay, 5000);
         }
-        frame.src = tab.dataset.src;
       }
       for (const tab of tabs) {
-        tab.addEventListener('click', () => { location.hash = tab.dataset.tab; });
+        tab.addEventListener('click', () => {
+          if (tab === active && !frame.hidden) frame.focus({preventScroll: true});
+          location.hash = tab.dataset.tab;
+        });
       }
       window.addEventListener('message', event => {
-        if (event.source !== frame.contentWindow || event.origin !== location.origin ||
-            event.data?.type !== readyTypes[active?.dataset.tab]) return;
+        if (event.source !== frame.contentWindow || event.origin !== location.origin) return;
+        const demo = active?.dataset.tab;
+        if (demo === 'play' && event.data?.type === 'play-size') {
+          const height = event.data.height;
+          if (Number.isFinite(height) && height > 0) wrap.style.setProperty('--demo-height', height + 'px');
+          return;
+        }
+        if (event.data?.type !== readyTypes[demo]) return;
         hideOverlay();
-        if (active.dataset.tab !== 'fluid') frame.focus();
+        if (demo !== 'fluid' && window.scrollY === 0) frame.focus({preventScroll: true});
+      });
+      document.querySelectorAll('.demo h3 a').forEach(link => {
+        link.addEventListener('click', () => {
+          if (link.hash === location.hash) window.scrollTo(0, 0);
+        });
       });
       window.addEventListener('hashchange', () => {
         const isTabHash = tabs.some(item => '#' + item.dataset.tab === location.hash);
         navigate();
-        // 正文区的「在上方演示区切换」链接：切 tab 后滚回演示区
         if (isTabHash) window.scrollTo({ top: 0, behavior: 'smooth' });
       });
       navigate();

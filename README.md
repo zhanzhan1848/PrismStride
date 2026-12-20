@@ -1,17 +1,17 @@
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-# Primal Engine
+# PrismStride · 棱跃引擎
 
 [![CI](https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/workflows/ci.yml/badge.svg)](https://github.com/zhanzhan1848/GameEngine_VulkanCPP/actions/workflows/ci.yml)
 
-An AI-native C++20 game engine with a render-graph RHI that runs the same high-level
-pipeline across **Vulkan / Metal / Direct3D 12 / WebGPU (Dawn)**. The whole engine core
-cross-compiles to WebAssembly — the demos below run live in your browser.
+PrismStride is an open-source C++20 engine for real-time 3D and physics simulation.
+Its render graph supports **Vulkan, Metal, Direct3D 12 and WebGPU (Dawn)**.
+The [interactive demo](https://zhanzhan1848.github.io/GameEngine_VulkanCPP/) runs
+in your browser. Push through a curtain in Sponza and the same deformed mesh
+drives the displayed surface, shadows and indirect lighting.
 
-> Open-source Lumen-class GI reference implementation (card-based surface cache, screen
-> probes, WRC, DDGI, GlobalSDF — 48 compute shaders) + 4-API RHI parity matrix +
-> Nanite-style virtualized geometry + stable C ABI facade (~320 exports) + WebGPU/WASM +
-> MCP/CLI agent interface.
+Future work includes 3D digital twins, computer-aided engineering (CAE) and
+further applications of neural networks in simulation and rendering.
 
 ![Sponza courtyard — dynamic DDGI global illumination rendered by the Vulkan backend](dynamic-ddgi-vulkan.jpg)
 
@@ -21,10 +21,10 @@ All demos are the real engine core compiled to WebAssembly, not video captures.
 
 | Demo | What you see | Stack |
 |---|---|---|
+| [Sponza Play](https://zhanzhan1848.github.io/GameEngine_VulkanCPP/#play) | Control the robot, change its lights, throw glowing orbs and push through moving curtains | WebGPU (Dawn) + Dynamic GI |
 | [WFC procedural dungeon](https://zhanzhan1848.github.io/GameEngine_VulkanCPP/wfc.html) | Live Wave Function Collapse solving + instant rendering, Kenney dungeon tilesets, composable styles | WebGPU (Dawn) |
 | [WebGPU renderer + DDGI](https://zhanzhan1848.github.io/GameEngine_VulkanCPP/wasm.html) | Sponza scene with the full render graph & GI pipeline in one WASM module | WebGPU (Dawn) + Emscripten |
 | [Real-time fluid](https://zhanzhan1848.github.io/GameEngine_VulkanCPP/fluid/index.html) | Explosion / water / trail burst / cluster bloom interactive cases | WebGL 2 (mobile OK) |
-| [Sponza Play](https://zhanzhan1848.github.io/GameEngine_VulkanCPP/#play) | Control the robot, change its lights, throw glowing orbs and push through moving curtains | WebGPU (Dawn) + Dynamic GI |
 
 WFC, the renderer and Sponza Play require a WebGPU-capable browser. In Sponza Play, move with WASD, drag to look around, jump with Space, cycle the lights with E and throw up to five orbs with Q. Use J/L to turn the sun left/right, I/K to raise/lower it and R to reset the scene.
 
@@ -49,6 +49,13 @@ Sponza Play uses the engine's Jolt character, rigid-body and soft-body systems. 
   generation, Avalonia cross-platform editor.
 
 ## Build
+
+The native code uses the short name **Prism**. Write new C++ code in
+`namespace prism`. Include [PrismNamespace.h](Engine/Common/PrismNamespace.h)
+for the `Prism::` and legacy `primal::` aliases when using standalone headers.
+Rebuild C++ clients and change any namespace definitions to `namespace prism`.
+The C exports, `primal` CLI, `PRIMAL_*` settings and `.primal` project files
+retain their existing names.
 
 Prerequisites: CMake ≥ 3.24, a C++20 toolchain, the
 [Vulkan SDK](https://vulkan.lunarg.com/) (Vulkan backend), and the

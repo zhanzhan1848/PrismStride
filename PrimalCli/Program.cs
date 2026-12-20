@@ -520,7 +520,7 @@ internal static class Program
     private static void PrintUsage()
     {
         Console.Error.WriteLine("""
-            primal — Primal Engine CLI / Agent 客户端 (Phase 0)
+            primal — PrismStride CLI / Agent 客户端 (Phase 0)
 
             用法:
               primal <verb> ['{"param":value}'] [选项]

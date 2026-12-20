@@ -3,14 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Sponza 中庭 · 引擎整合 — Primal Engine</title>
+  <title>Sponza 中庭 · 引擎整合 — PrismStride · 棱跃引擎</title>
+  <link rel="canonical" href="https://zhanzhan1848.github.io/GameEngine_VulkanCPP/play.html">
+  <meta name="description" content="在棱跃引擎中操控机器人探索 Sponza 中庭，体验 WebGPU 动态全局光照、Jolt 物理和布料交互。">
   <link rel="stylesheet" href="play.css">
 </head>
 <body>
   <main>
     <header>
-      <h1><span aria-hidden="true"></span>Sponza 中庭</h1>
-      <div class="tech">WebGPU <b>·</b> Dynamic GI</div>
+      <a class="engine" href="./#play">PrismStride · 棱跃引擎</a>
+      <h1>Sponza 中庭</h1>
+      <div class="tech">WebGPU <b>·</b> Dynamic GI <b>·</b> Jolt Physics</div>
       <output id="lamp" hidden></output>
     </header>
     <section id="viewport" aria-label="第三人称游戏视图">
@@ -28,13 +31,13 @@
     </section>
     <footer id="keys">
       <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 移动</span>
-      <span><kbd>鼠标拖动</kbd> 转动视角</span>
+      <span><kbd>拖动鼠标</kbd> 视角</span>
       <span><kbd>空格</kbd> 跳跃</span>
-      <span><kbd>E</kbd> 灯光切换 <small>一级 / 二级 / 关</small></span>
+      <span><kbd>E</kbd> 切换灯光</span>
       <span><kbd>Q</kbd> 投掷光球 <output id="charges">5 / 5</output></span>
-      <span><kbd>J</kbd><kbd>L</kbd> 左右转动太阳</span>
-      <span><kbd>I</kbd><kbd>K</kbd> 升降太阳</span>
-      <span><kbd>R</kbd> 重置场景</span>
+      <span><kbd>J</kbd><kbd>L</kbd> 太阳方向</span>
+      <span><kbd>I</kbd><kbd>K</kbd> 太阳高度</span>
+      <span><kbd>R</kbd> 重置</span>
     </footer>
   </main>
   <script src="dawn_asset_loader.js"></script>

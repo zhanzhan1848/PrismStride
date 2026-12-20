@@ -116,7 +116,7 @@ public class AssetEditorHost : Window
         if (vm == null) return;
         var baseTitle = vm.Title ?? "(no asset)";
         var suffix = vm.IsDirty ? " *" : "";
-        Title = $"{baseTitle}{suffix} — PrimalEditor";
+        Title = $"{baseTitle}{suffix} — Prism Editor";
     }
 
     protected override void OnClosed(System.EventArgs e)

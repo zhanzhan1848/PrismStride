@@ -8,9 +8,20 @@
   const viewport = byId('viewport');
   const header = document.querySelector('header');
   const footer = byId('keys');
+  const embedded = window.parent !== window;
+  document.querySelector('.engine').hidden = embedded;
+  let lastHeight = 0;
   const resize = new ResizeObserver(() => {
-    const available = viewport.parentElement.clientHeight - header.offsetHeight - footer.offsetHeight;
+    const scene = viewport.parentElement;
+    const bars = header.offsetHeight + footer.offsetHeight;
+    const available = scene.clientHeight - bars;
     viewport.style.setProperty('--fitted-width', Math.max(0, Math.floor(available * 16 / 9)) + 'px');
+    // Fit portrait pages to the canvas and the actual wrapped control rows.
+    const height = Math.ceil(scene.clientWidth * 9 / 16) + bars;
+    if (embedded && height !== lastHeight) {
+      window.parent.postMessage({type: 'play-size', height}, location.origin);
+      lastHeight = height;
+    }
   });
   for (const element of [viewport.parentElement, header, footer]) resize.observe(element);
 
@@ -130,8 +141,8 @@
       if (!previous) {
         loading.hidden = true;
         byId('hud').hidden = byId('lamp').hidden = false;
-        canvas.focus({preventScroll: true});
-        if (window.parent !== window) window.parent.postMessage({type: 'play-loaded'}, location.origin);
+        if (embedded) window.parent.postMessage({type: 'play-loaded'}, location.origin);
+        else canvas.focus({preventScroll: true});
       }
     },
     fail

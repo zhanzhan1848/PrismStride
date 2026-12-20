@@ -4,7 +4,7 @@
         xmlns:views="using:PrimalEditor_Avalonia.Views"
         x:Class="PrimalEditor_Avalonia.Views.ProjectBrowserView"
         x:DataType="vm:ProjectBrowserViewModel"
-        Title="PRIMAL EDITOR — Project Browser"
+        Title="PRISM EDITOR — Project Browser"
         Width="900" Height="600"
         WindowStartupLocation="CenterScreen"
         MinWidth="560" MinHeight="460"
@@ -14,7 +14,7 @@
 
         <!-- HEADER -->
         <StackPanel DockPanel.Dock="Top" Margin="0,0,0,16" HorizontalAlignment="Center">
-            <TextBlock Text="PRIMAL EDITOR"
+            <TextBlock Text="PRISM EDITOR"
                        FontFamily="{DynamicResource FontDisplay}"
                        FontWeight="SemiBold" FontSize="24" LetterSpacing="1"
                        Foreground="{DynamicResource ElectricBlueBrush}"

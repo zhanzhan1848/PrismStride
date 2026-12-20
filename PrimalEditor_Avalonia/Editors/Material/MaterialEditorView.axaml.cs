@@ -155,7 +155,7 @@ public partial class MaterialEditorView : UserControl
             AllowMultiple = false,
             FileTypeFilter = new[]
             {
-                new Avalonia.Platform.Storage.FilePickerFileType("Primal texture")
+                new Avalonia.Platform.Storage.FilePickerFileType("Prism texture")
                 {
                     Patterns = new[] { "*.texture" },
                 },

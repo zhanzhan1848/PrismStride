@@ -40,6 +40,7 @@ struct DawnWorldGITier {
     u32 bounceSamples = 256;     // frozen V5 default 256 spp
     u32 bounceSpacing = 64;      // frozen V5 64px tile -> 8px fine-field
     bool fineField = true;
+    bool dynamicReconstruction = false; // Play has moving emitters even when the camera is still.
 };
 
 inline DawnWorldGITier SelectDawnWorldGITier(DawnDevice& device, bool interactiveBrowser = false) {
@@ -857,7 +858,8 @@ public:
             bv.counts[0] = cardCount_;
             bv.counts[1] = ownerCount_;
             bv.counts[2] = tier_.bounceSamples;
-            bv.counts[3] = (phaseIdx + 1u) | (reuseHistory ? 0x100u : 0u) | (tier_.fineField ? 0x200u : 0u);
+            bv.counts[3] = (phaseIdx + 1u) | (reuseHistory ? 0x100u : 0u) | (tier_.fineField ? 0x200u : 0u)
+                         | (tier_.dynamicReconstruction ? 0x400u : 0u);
             for (u32 h = 0; h < 16; ++h) {
                 bv.forward[h] = historyForward_[h];
                 bv.poses[h][0] = historyPoses_[h][0];

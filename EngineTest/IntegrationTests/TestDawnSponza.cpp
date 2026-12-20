@@ -991,7 +991,8 @@ bool DawnSponzaRenderer::initialize() {
 #else
             false;
 #endif
-        const auto tier = primal::tests::dawn_sponza::SelectDawnWorldGITier(*device_, isBrowser);
+        auto tier = primal::tests::dawn_sponza::SelectDawnWorldGITier(*device_, isBrowser);
+        tier.dynamicReconstruction = playEnabled_;
         const auto sv = measuredGeometry_.GetSceneView();
         const auto cardSpan = surfaceCache_.CardData();
         auto worldDirect = directTexture_;

@@ -74,6 +74,65 @@ fn receiverPlane(p: vec2<i32>, z: f32, full: vec2<i32>, world: vec3<f32>) -> Pla
     return out;
 }
 
+// In Play the light snapshot often changes every frame. At one valid phase
+// each receiver has very few rays, with a repeating 8x8 rank pattern. Blend
+// adjoining periods with complementary smooth weights instead of moving a
+// box of equally weighted samples across the screen.
+fn reconstructDynamic(world: vec3f, n: vec3f, g: vec3f, footprint: f32,
+                      stepPx: f32, fine: vec2i, phases: u32) -> vec4f {
+    // Shrink the area as history fills, keeping the total tap budget bounded.
+    let radius = 8.0 * inverseSqrt(f32(phases));
+    let span = 16.0 * radius * stepPx;
+    var sum = vec4f(0);
+    var total = 0.0;
+    var support = 0.0;
+    for (var h = 0u; h < 16u; h++) {
+        let ph = frame.poses[h];
+        if (ph.z < 0.5) { continue; }
+        let clip = frame.forward[h] * vec4f(world, 1.0);
+        if (clip.w <= 0.0) { continue; }
+        let uv = (clip.xy / clip.w + ph.xy) * vec2f(0.5, -0.5) + 0.5;
+        let off = vec2f((f32(h) + 0.5) / 16.0, fract(f32(reverseBits(h)) * 2.3283064365386963e-10 + 1.0 / 32.0));
+        let center = uv * vec2f(fine) - off;
+        let lo = max(vec2i(floor(center - radius)) + 1, vec2i(0));
+        let hi = min(vec2i(ceil(center + radius)), fine);
+        for (var y = lo.y; y < hi.y; y++) {
+            let wy = 1.0 - smoothstep(0.0, radius, abs(f32(y) - center.y));
+            for (var x = lo.x; x < hi.x; x++) {
+                let idx = 2u * (u32(fine.x * fine.y) * h + u32(y * fine.x + x));
+                if (idx + 1u >= arrayLength(&field)) { continue; }
+                let key = field[idx];
+                if (key.w == 0u) { continue; }
+                let delta = bitcast<vec3f>(key.xyz) - world;
+                let len2 = dot(delta, delta);
+                let sn = normalize(unpack4x8unorm(key.w).xyz * 2.0 - 1.0);
+                let nd = dot(sn, n);
+                if (nd < 0.5 || len2 > span * span) { continue; }
+                let v = field[idx + 1u];
+                let sg = octDecode(unpack2x16unorm(v.z));
+                let dist = max(abs(dot(g, delta)), abs(dot(sg, delta)));
+                let tol = max(0.001, 2.0 * footprint + 0.006 * sqrt(len2));
+                let plane = smoothstep(0.80, 0.95, dot(g, sg)) * (1.0 - smoothstep(tol, 2.0 * tol, dist));
+                let curve = 0.5 * abs(dot(n + sn, delta));
+                let curveTol = max(0.002, 3.0 * footprint + 0.015 * sqrt(len2));
+                let curved = 0.15 * (1.0 - smoothstep(curveTol, 2.0 * curveTol, curve));
+                let wx = 1.0 - smoothstep(0.0, radius, abs(f32(x) - center.x));
+                let w = wx * wy * smoothstep(0.5, 0.97, nd) * max(plane, curved);
+                let sample = vec4f(unpack2x16float(v.x), unpack2x16float(v.y));
+                // A single ray may hit a surface very close to a point light.
+                // Robust averaging limits its leverage but preserves uniform HDR.
+                let peak = max(sample.r, max(sample.g, sample.b));
+                let weight = w / (1.0 + peak / 32.0);
+                sum += weight * sample;
+                total += weight;
+                support += w;
+            }
+        }
+    }
+    // Fade sparse support instead of borrowing a tile average across a silhouette.
+    return sum * (min(support, 1.0) / max(total, 1e-6));
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn world_bounce_reconstruct(@builtin(global_invocation_id) gid: vec3<u32>) {
     let xy = vec2<i32>(gid.xy);
@@ -103,6 +162,10 @@ fn world_bounce_reconstruct(@builtin(global_invocation_id) gid: vec3<u32>) {
             var validPhases = 0u;
             for (var h = 0u; h < 16u; h++) {
                 if (frame.poses[h].z > 0.5) { validPhases++; }
+            }
+            if ((frame.counts.w & 0x400u) != 0u && validPhases > 0u) {
+                textureStore(reconstructed, xy, reconstructDynamic(world, n, g, footprint, stepPx, fine, validPhases));
+                return;
             }
             var total = 0.0;
             let fieldLen = arrayLength(&field);

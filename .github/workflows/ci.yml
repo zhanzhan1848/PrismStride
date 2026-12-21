@@ -1158,7 +1158,9 @@ jobs:
       - name: 配置自托管 macOS PATH
         run: |
           for p in /opt/homebrew/bin /opt/homebrew/sbin /usr/local/bin /usr/local/share/dotnet "$HOME/.dotnet"; do
-            [ -d "$p" ] && echo "$p" >> "$GITHUB_PATH"
+            if [ -d "$p" ]; then
+              echo "$p" >> "$GITHUB_PATH"
+            fi
           done
 
       - name: 检出仓库

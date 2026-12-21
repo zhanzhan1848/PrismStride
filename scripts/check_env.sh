@@ -102,13 +102,13 @@ if has_profile editor; then
     echo "[Editor / CLI (C# Avalonia)]"
     if command -v dotnet >/dev/null 2>&1; then
         DOTNET_MAJOR="$(dotnet --version | cut -d. -f1)"
-        if [[ "$DOTNET_MAJOR" -ge 8 ]]; then
-            ok ".NET SDK (>= 8)" "$(dotnet --version) (RollForward enabled via Directory.Build.props)"
+        if [[ "$DOTNET_MAJOR" -ge 10 ]]; then
+            ok ".NET SDK (>= 10)" "$(dotnet --version) (Avalonia 12 / Dock 12 Roslyn 5.0 + RollForward)"
         else
-            miss_req ".NET SDK (>= 8)" "Found $(dotnet --version); run: brew install dotnet"
+            miss_req ".NET SDK (>= 10)" "Found $(dotnet --version); Avalonia 12.1 / Dock 12.1 require Roslyn 5.0 (.NET 10+): brew install dotnet"
         fi
     else
-        miss_req ".NET SDK (>= 8)" "brew install dotnet   (or install .NET 8/9/10 SDK from dotnet.microsoft.com)"
+        miss_req ".NET SDK (>= 10)" "brew install dotnet   (Avalonia 12.1 / Dock 12.1 require .NET 10+ SDK)"
     fi
 
     if command -v node >/dev/null 2>&1; then

@@ -1185,9 +1185,9 @@ jobs:
             third_party/eigen \
             third_party/libigl \
             third_party/pmp-library \
-            third_party/VHACD \
             third_party/xatlas
           bash scripts/ci_meshopt_fallback.sh
+          bash scripts/ci_vhacd_fallback.sh
 
       - name: 环境诊断
         run: |

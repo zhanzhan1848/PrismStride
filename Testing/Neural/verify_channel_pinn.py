@@ -29,6 +29,14 @@ def predict(executable, model, path, points, viscosity=MU):
                           check=False)
 
 
+def zip_strict(left, right):
+    left_list = list(left)
+    right_list = list(right)
+    if len(left_list) != len(right_list):
+        raise ValueError(f"zip length mismatch: {len(left_list)} != {len(right_list)}")
+    return zip(left_list, right_list)
+
+
 def rows(result, inputs):
     if result.returncode:
         raise ValueError(result.stderr)
@@ -36,7 +44,7 @@ def rows(result, inputs):
     if reader.fieldnames != ["x_m", "y_m", "u_m_s", "v_m_s", "p_Pa"]:
         raise ValueError("prediction field lost the declared units")
     result_rows = []
-    for expected, row in zip(inputs, reader, strict=True):
+    for expected, row in zip_strict(inputs, reader):
         x, y, u, v, p = (float(row[name]) for name in reader.fieldnames)
         if (x, y) != expected or not all(map(math.isfinite, (u, v, p))):
             raise ValueError("non-finite or misidentified prediction")
@@ -49,7 +57,7 @@ def verify(executable, model, provenance, path):
     points = [(x * L, y * H) for x, y in probe]
     actual = rows(predict(executable, model, path, points), points)
     parity = max(abs(scaled - expected_value)
-                 for (u, v, p), ref in zip(actual, expected, strict=True)
+                 for (u, v, p), ref in zip_strict(actual, expected)
                  for scaled, expected_value in zip((u / U_MAX, v / U_MAX, p / DP), ref))
 
     interior = [(L * (i + 0.41) / 257, H * (j + 0.73) / 129)
@@ -70,7 +78,7 @@ def verify(executable, model, provenance, path):
     section_values = prediction[-len(sections):]
     simpson = [1] + [4 if index % 2 else 2 for index in range(1, 128)] + [1]
     flow_rates = [math.fsum(w * u for w, (u, _, _) in
-                            zip(simpson, section_values[i:i + 129], strict=True)) * H / (3 * 128)
+                            zip_strict(simpson, section_values[i:i + 129])) * H / (3 * 128)
                   for i in range(0, len(sections), 129)]
     relative_flow = [abs(q - Q) / Q for q in flow_rates]
     balance = abs(flow_rates[0] - flow_rates[-1]) / Q

@@ -325,6 +325,11 @@ add_test(NAME TestAssetPipeline COMMAND TestAssetPipeline)
 set_target_properties(TestAssetPipeline PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/ContentTools
 )
+if(APPLE AND FBX_LIB_DEBUG)
+    get_filename_component(ASSET_PIPELINE_FBX_DIR "${FBX_LIB_DEBUG}" DIRECTORY)
+    set_tests_properties(TestAssetPipeline PROPERTIES
+        ENVIRONMENT "DYLD_LIBRARY_PATH=${ASSET_PIPELINE_FBX_DIR}:$<TARGET_FILE_DIR:ContentTools>")
+endif()
 
 # ---- M9 SceneBlobReader test ----------------------------------------------
 # Verifies the reader correctly skips the pack_data scene wrapper

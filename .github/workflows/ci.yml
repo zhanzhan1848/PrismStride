@@ -1176,7 +1176,7 @@ jobs:
 
       - name: 初始化 submodule
         run: |
-          git submodule update --init --depth 1 \
+          git submodule update --init --force --depth 1 \
             third_party/stb \
             third_party/moodycamel-ConcurrentQueue \
             third_party/lua \
@@ -1188,6 +1188,7 @@ jobs:
             third_party/xatlas
           bash scripts/ci_meshopt_fallback.sh
           bash scripts/ci_vhacd_fallback.sh
+          test -f third_party/xatlas/source/xatlas/xatlas.h
 
       - name: 环境诊断
         run: |

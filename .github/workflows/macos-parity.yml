@@ -1,0 +1,211 @@
+# macos-parity.yml — macOS self-hosted heavy GPU regression & Metal/Vulkan
+# parity workflow on MacMini M6 (labels: self-hosted, Vulkan, macOS, ARM64,
+# M6, MacMini, Metal).
+#
+# Mirrors windows-parity.yml with macOS-appropriate hardware gates and strict
+# 16GB unified-memory throttling (JOBS<=4, nice -n 10, serial build trees,
+# PRIMAL_ISOLATED_OUTPUTS=ON so Metal and Vulkan trees never collide).
+#
+# Gates:
+#   1. Metal heavy GPU suite: ForwardRendererIntegration, PRT, VT, TAA/Depth,
+#      MetalHZBMips, GPU Mesher, Metal Animation Skinning, and all 7 Fluid GPU
+#      compute/render fixtures.
+#   2. Vulkan (MoltenVK) heavy GPU suite (full / nightly / PR): VT, Stress,
+#      ForwardRendererIntegration, StandardPipelineSmoke, Lumen SSAO, SSR,
+#      IBL, TAA, Bloom, and Fluid GPU Vulkan compute/render fixtures.
+
+name: macos-parity
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - '.github/workflows/macos-parity.yml'
+      - 'scripts/macos_ci_env.sh'
+      - 'Engine/Graphics/RHI/**'
+      - 'Engine/Graphics/Metal/**'
+      - 'Engine/Graphics/Vulkan/**'
+      - 'Engine/Graphics/Lumen/**'
+      - 'Engine/Graphics/RenderGraph/**'
+      - 'Engine/Graphics/RenderPipeline/**'
+      - 'Engine/Graphics/Lighting/**'
+      - 'Engine/Graphics/Material/**'
+      - 'Engine/Graphics/Nanite/**'
+      - 'Engine/Graphics/VirtualTexture/**'
+      - 'Engine/Graphics/Passes/**'
+      - 'Engine/Graphics/ForwardRenderer.*'
+      - 'Engine/Graphics/Renderer.*'
+      - 'Engine/Simulation/Fluid/**'
+      - 'EngineTest/IntegrationTests/**'
+      - 'EngineTest/UnitTests/RHI/**'
+      - 'EngineTest/UnitTests/Graphics/**'
+  pull_request:
+    branches: [dev]
+    paths:
+      - '.github/workflows/macos-parity.yml'
+      - 'Engine/Graphics/RHI/**'
+      - 'Engine/Graphics/Metal/**'
+      - 'Engine/Graphics/Vulkan/**'
+      - 'Engine/Graphics/Lumen/**'
+      - 'Engine/Graphics/RenderGraph/**'
+      - 'Engine/Graphics/RenderPipeline/**'
+      - 'Engine/Simulation/Fluid/**'
+      - 'EngineTest/IntegrationTests/**'
+      - 'EngineTest/UnitTests/RHI/**'
+      - 'EngineTest/UnitTests/Graphics/**'
+  schedule:
+    # Nightly full Metal + MoltenVK GPU regression (05:00 Beijing time, offset from Windows 04:00)
+    - cron: '0 21 * * *'
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: 'Gate tier: fast (Metal heavy + Fluid GPU), full (Metal + MoltenVK heavy + Fluid GPU)'
+        required: false
+        default: 'full'
+        type: choice
+        options:
+          - fast
+          - full
+      clean_build:
+        description: 'Clean isolated parity build trees before configuring'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: macos-parity-${{ github.ref }}-${{ github.event_name == 'schedule' && 'nightly' || 'ci' }}
+  cancel-in-progress: true
+
+jobs:
+  macos-parity:
+    name: macOS GPU Parity (Metal + MoltenVK / MacMini M6)
+    runs-on: [self-hosted, Vulkan, macOS, ARM64, M6, MacMini, Metal]
+    timeout-minutes: 90
+    env:
+      PRIMAL_MAC_PARITY_FULL: ${{ (github.event_name == 'schedule' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.suite != 'fast')) && '1' || '0' }}
+
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          clean: false
+
+      - name: 配置自托管 macOS PATH / MoltenVK
+        run: |
+          bash scripts/macos_ci_env.sh setup-github-env
+
+      - name: 可选清理隔离构建树
+        if: inputs.clean_build == true
+        run: |
+          rm -rf build-macparity-metal build-macparity-vulkan
+
+      - name: 初始化 submodule
+        run: |
+          git submodule update --init --force --depth 1 \
+            third_party/stb \
+            third_party/moodycamel-ConcurrentQueue \
+            third_party/lua \
+            third_party/astc-encoder \
+            third_party/JoltPhysics \
+            third_party/eigen \
+            third_party/libigl \
+            third_party/pmp-library \
+            third_party/xatlas
+          bash scripts/ci_meshopt_fallback.sh
+          bash scripts/ci_vhacd_fallback.sh
+
+      - name: 环境诊断（Metal + Vulkan）
+        run: |
+          ./scripts/check_env.sh --profile minimal
+          ./scripts/check_env.sh --profile vulkan
+
+      - name: Metal 重度 GPU 套件编译（隔离树 build-macparity-metal）
+        run: |
+          JOBS="$(bash scripts/macos_ci_env.sh jobs)"
+          echo "macos-parity Metal throttle: JOBS=${JOBS}"
+          cmake -S . -B build-macparity-metal \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DENABLE_VULKAN=OFF \
+            -DPRIMAL_ISOLATED_OUTPUTS=ON \
+            -DPRIMAL_ENABLE_SOFT_BODY=ON
+
+          nice -n 10 cmake --build build-macparity-metal --target \
+            Engine ContentTools EngineDLL \
+            TestMetalForwardRendererIntegration TestMetalPRT \
+            TestMetalVTPrimitives TestMetalVTPrototype \
+            TestMetalDepthHistoryCopy TestMetalTAARaster \
+            TestGPUMesherIntegration UnitTestMetalAnimationSkinning \
+            --parallel "${JOBS}"
+
+          nice -n 10 cmake --build build-macparity-metal --target \
+            TestFluidComputeGas TestFluidComputePbf TestFluidRenderComposite \
+            TestFluidOceanSurface TestFluidSmokeOptics TestFluidSessionGpu \
+            TestFluidEffectsGpu \
+            --parallel "${JOBS}"
+
+      - name: Metal 重度 GPU 套件实测
+        run: |
+          set -o pipefail
+          ctest --test-dir build-macparity-metal --output-on-failure --timeout 360 --no-tests=error \
+            -R "^(TestMetalForwardRendererIntegration|TestMetalPRT|TestMetalVTPrimitives|TestMetalVTPrototype|UnitTestMetalAnimationSkinning|Engine_Integration_Tests_TestMetalDepthHistoryCopy|Engine_Integration_Tests_TestMetalTAARaster|Engine_Integration_Tests_TestGPUMesherIntegration)$" \
+            | tee macparity-metal.log
+
+      - name: Metal Fluid GPU 7 场景真机计算与渲染实测
+        run: |
+          set -o pipefail
+          ctest --test-dir build-macparity-metal --output-on-failure --timeout 360 --no-tests=error \
+            -R "^FluidGpu_" \
+            | tee macparity-fluid-metal.log
+
+      - name: Vulkan (MoltenVK) 重度 GPU 套件编译与实测（full / nightly / PR）
+        if: env.PRIMAL_MAC_PARITY_FULL == '1'
+        run: |
+          JOBS="$(bash scripts/macos_ci_env.sh jobs)"
+          echo "macos-parity Vulkan throttle: JOBS=${JOBS}"
+          cmake -S . -B build-macparity-vulkan \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DENABLE_VULKAN=ON \
+            -DBUILD_CONTENT_TOOLS=OFF \
+            -DPRIMAL_ISOLATED_OUTPUTS=ON
+
+          nice -n 10 cmake --build build-macparity-vulkan --target \
+            Engine TestVulkanVTPrimitives TestVulkanVTPrototype TestVulkanStress \
+            TestVulkanForwardRendererIntegration TestVulkanStandardPipelineSmoke \
+            TestVulkanLumenSSAO TestVulkanSSRPass TestVulkanSSRComposite TestVulkanSSRTrace \
+            TestVulkanIBLPrecomputer TestVulkanTAA TestVulkanBloom \
+            TestFluidComputeGas TestFluidComputePbf TestFluidRenderComposite \
+            --parallel "${JOBS}"
+
+          set -o pipefail
+          ctest --test-dir build-macparity-vulkan --output-on-failure --timeout 360 --no-tests=error \
+            -R "^(TestVulkanVTPrimitives|TestVulkanVTPrototype|TestVulkanStress|TestVulkanForwardRendererIntegration|TestVulkanStandardPipelineSmoke|TestVulkanLumenSSAO|TestVulkanSSRPass|TestVulkanSSRComposite|TestVulkanSSRTrace|TestVulkanIBLPrecomputer|TestVulkanTAA|TestVulkanBloom|FluidGpu_TestFluidComputeGas|FluidGpu_TestFluidComputePbf|FluidGpu_TestFluidRenderComposite)$" \
+            | tee macparity-vulkan.log
+
+      - name: 汇总 macOS Parity 报告到 Step Summary
+        if: always()
+        run: |
+          {
+            echo "### macOS GPU Parity Summary (MacMini M6)"
+            echo ""
+            echo "- Mode: \`$([ "${PRIMAL_MAC_PARITY_FULL}" = "1" ] && echo "full (Metal + MoltenVK)" || echo "fast (Metal + Fluid GPU)")\`"
+            for f in macparity-metal.log macparity-fluid-metal.log macparity-vulkan.log; do
+              if [ -f "$f" ]; then
+                echo "- **${f}**: $(grep -E 'tests passed|Total Test time' "$f" | tr '\n' ' ')"
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 上传 macOS Parity 日志制品
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-parity-logs-${{ github.run_id }}
+          path: |
+            macparity-metal.log
+            macparity-fluid-metal.log
+            macparity-vulkan.log
+            build-macparity-metal/Testing/Temporary/LastTest.log
+            build-macparity-vulkan/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
+          retention-days: 14

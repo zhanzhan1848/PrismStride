@@ -56,6 +56,7 @@ on:
       - '.github/workflows/soft-body.yml'
       - '.github/workflows/sponza-viewport.yml'
       - '.github/workflows/windows-parity.yml'
+      - '.github/workflows/macos-parity.yml'
   workflow_dispatch:
     inputs:
       platform:
@@ -69,6 +70,7 @@ on:
           - linux
           - wasm
           - macos-engine-smoke
+          - macos-vulkan
       clean_build:
         description: '深度清理 runner 工作区（git clean -ffdx，全量重编）'
         required: false
@@ -1143,42 +1145,28 @@ jobs:
           retention-days: 14
 
   # ============================================================
-  # macOS 自托管引擎构建与冒烟（MacMini M6：Metal + Vulkan）
-  #   覆盖：C++ 引擎/ContentTools/EngineDLL/CLI/vtbake 编译 + 单测 +
-  #   C# 编辑器/CLI 编译与 xUnit 门禁 + 离线渲染/烘焙链路（+ 编辑器闭环）。
+  # 第一档：macOS 自托管引擎构建 + 全量无头/Metal 真机测试（MacMini M6）
+  #   覆盖：C++ 引擎/ContentTools/EngineDLL/CLI/vtbake 编译 + ContentTools
+  #   管线（含 FBX）+ Metal 真机 RHI 套件 + C ABI 离屏渲染集成 + 核心 CPU
+  #   单元测试 + C# 162 项 CLI 门禁 + 离线真机 Metal 渲染确定性基线。
   # ============================================================
   macos-engine-smoke:
-    name: Engine Smoke (macOS MacMini)
+    name: Engine Smoke & Metal Tests (macOS MacMini)
     needs: preflight
     if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'macos-engine-smoke'
     runs-on: [self-hosted, Vulkan, macOS, ARM64, M6, MacMini, Metal]
-    timeout-minutes: 45
+    timeout-minutes: 50
 
     steps:
-      - name: 配置自托管 macOS PATH
-        run: |
-          for p in /opt/homebrew/bin /opt/homebrew/sbin /usr/local/bin /usr/local/share/dotnet "$HOME/.dotnet"; do
-            if [ -d "$p" ]; then
-              echo "$p" >> "$GITHUB_PATH"
-            fi
-          done
-          # Homebrew 安装的 dotnet 位于 /opt/homebrew/opt/dotnet/libexec，直接执行
-          # .NET apphost 可执行文件（primal / PrimalEditor_Avalonia）需要 DOTNET_ROOT
-          # 才能找到 libhostfxr.dylib。
-          if [ -z "${DOTNET_ROOT:-}" ]; then
-            for root in /opt/homebrew/opt/dotnet/libexec /usr/local/opt/dotnet/libexec /usr/local/share/dotnet "$HOME/.dotnet"; do
-              if [ -d "$root/host/fxr" ]; then
-                echo "DOTNET_ROOT=$root" >> "$GITHUB_ENV"
-                break
-              fi
-            done
-          fi
-
       - name: 检出仓库
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
           clean: false          # 自托管 runner 复用工作区，保留构建缓存
+
+      - name: 配置自托管 macOS PATH / DOTNET_ROOT / MoltenVK
+        run: |
+          bash scripts/macos_ci_env.sh setup-github-env
 
       - name: 可选深度清理工作区
         if: inputs.clean_build == true
@@ -1205,29 +1193,56 @@ jobs:
         run: |
           ./scripts/check_env.sh --profile editor
 
-      - name: C++ 构建（Engine + ContentTools + EngineDLL + PrimalEngineCli + vtbake + 测试）
+      - name: C++ 构建（核心引擎 + ContentTools + CLI + 离屏 Metal/CPU 测试目标）
         run: |
-          # 16GB 统一内存 Mac mini 并发过多 clang++（Eigen/libigl/Jolt/Engine 模板单元）
-          # 会触发严重 swap 导致系统卡死：按每 4GB 内存至多 1 个编译作业封顶（16GB -> 4），
-          # 并使用 nice -n 10 保证桌面与 runner 心跳优先。
-          MEM_GB=$(( $(sysctl -n hw.memsize) / 1073741824 ))
-          CPU_JOBS=$(( $(sysctl -n hw.ncpu) > 2 ? $(sysctl -n hw.ncpu) - 2 : 1 ))
-          MEM_JOBS=$(( MEM_GB / 4 ))
-          if [ "$MEM_JOBS" -lt 1 ]; then
-            MEM_JOBS=1
-          fi
-          JOBS=$(( CPU_JOBS < MEM_JOBS ? CPU_JOBS : MEM_JOBS ))
-          if [ "$MEM_GB" -le 24 ] && [ "$JOBS" -gt 4 ]; then
-            JOBS=4
-          fi
-          echo "macOS build throttle: mem=${MEM_GB}GB, ncpu=$(sysctl -n hw.ncpu) -> JOBS=${JOBS}"
+          JOBS="$(bash scripts/macos_ci_env.sh jobs)"
+          echo "macOS build throttle: mem=$(( $(sysctl -n hw.memsize) / 1073741824 ))GB, ncpu=$(sysctl -n hw.ncpu) -> JOBS=${JOBS}"
           cmake -S . -B build-wt -DCMAKE_BUILD_TYPE=DebugEditor
-          nice -n 10 cmake --build build-wt --target Engine ContentTools EngineDLL PrimalEngineCli vtbake --parallel "${JOBS}"
-          nice -n 10 cmake --build build-wt --target TestGltfImporter TestGltfSkeletalImporter TestAssetPipeline TestLegacyTangentPipeline --parallel "${JOBS}"
 
-      - name: C++ ContentTools 管线测试
+          # 1) 核心库、Shader、CLI 与离线烘焙工具
+          nice -n 10 cmake --build build-wt \
+            --target Engine ContentTools EngineDLL PrimalEngineCli vtbake \
+            --parallel "${JOBS}"
+
+          # 2) ContentTools 管线测试（如安装了 FBX SDK 则连带编 FBX 骨骼测试）
+          CT_TARGETS=(TestAssetPipeline TestGltfImporter TestGltfSkeletalImporter TestLegacyTangentPipeline)
+          if grep -q "ENABLE_FBX_SDK=1" build-wt/CMakeFiles/CMakeConfigureLog.yaml 2>/dev/null \
+             || [ -f third_party/FBX_SDK/Mac/include/fbxsdk.h ]; then
+            CT_TARGETS+=(TestFbxSkeletalImporter)
+          fi
+          nice -n 10 cmake --build build-wt --target "${CT_TARGETS[@]}" --parallel "${JOBS}"
+
+          # 3) Metal 真机 RHI 单元测试（全部无头离屏，排除窗口 TestMetalSwapChain）
+          nice -n 10 cmake --build build-wt --target \
+            TestMetalMath TestMetalDevice TestMetalResource TestMetalTexture \
+            TestMetalContentFormatConversion TestMetalCommandBuffer TestMetalResourceBinding \
+            TestMetalSyncQuery TestMetalBlendState TestMetalShaderPipeline TestMetalDescriptorSet \
+            TestMetalSimplePBR TestMetalDepthPrePass TestMetalShadowPass TestMetalToneMap \
+            TestMetalCommandEncoding TestMetalAnalyticLightVisibility \
+            --parallel "${JOBS}"
+
+          # 4) C ABI 离屏渲染集成测试 + 核心引擎无头单元测试
+          nice -n 10 cmake --build build-wt --target \
+            TestRendererRHIDevice TestEngineDLLLifecycle TestRenderFrameAPI \
+            TestLightCameraAPI TestRenderPipelineAPI TestMiscRenderingAPIs \
+            TestMediatedDataFlow TestPipelineRenderFrame \
+            StandaloneRHI_Test StandaloneRHI_Device_Test TestRHIDeviceFactory \
+            TestRenderGraph TestScriptFoundation TestWFCSolver UnitTransformHierarchy \
+            UnitTestUiRuntime UnitTestUiEvaluator UnitTestUiWorldAnchor \
+            UnitTestUiFocus UnitTestUiTheme UnitTestUiImageSampling \
+            UnitTestAnimationRuntime UnitTestIK UnitTestAnimLayer \
+            TestNavigationBake TestNavigationPath TestNavigationSerialize TestNavigationRuntime \
+            TestGameplayMachine TestGameplayPredicates TestGameplayTrace TestGameplayTask \
+            TestGameplayE2E TestWorldState TestWorldSlots TestAudioSpatial \
+            --parallel "${JOBS}"
+
+      - name: C++ ContentTools 与核心无头单元测试
         run: |
-          ctest --test-dir build-wt -R "TestGltf|TestAssetPipeline|TestLegacyTangentPipeline" --output-on-failure
+          ctest --test-dir build-wt --output-on-failure --timeout 180 --no-tests=error -R "^(TestAssetPipeline|TestGltfImporter|TestGltfSkeletalImporter|TestLegacyTangentPipeline|TestFbxSkeletalImporter|StandaloneRHI_Test|StandaloneRHI_Device_Test|TestRHIDeviceFactory|TestRenderGraph|TestScriptFoundation|TestWFCSolver|UnitTransformHierarchy|UnitTestUiRuntime|UnitTestUiEvaluator|UnitTestUiWorldAnchor|UnitTestUiFocus|UnitTestUiTheme|UnitTestUiImageSampling|UnitTestAnimationRuntime|UnitTestIK|UnitTestAnimLayer|UnitTestNavigationBake|UnitTestNavigationPath|UnitTestNavigationSerialize|UnitTestNavigationRuntime|UnitTestGameplayMachine|UnitTestGameplayPredicates|UnitTestGameplayTrace|UnitTestGameplayTask|UnitTestGameplayE2E|UnitTestWorldState|UnitTestWorldSlots|UnitTestAudioSpatial)$"
+
+      - name: 真机 Metal RHI GPU 测试与 C ABI 离屏渲染测试
+        run: |
+          ctest --test-dir build-wt --output-on-failure --timeout 180 --no-tests=error -R "^(TestMetalMath|TestMetalDevice|TestMetalResource|TestMetalTexture|TestMetalContentFormatConversion|TestMetalCommandBuffer|TestMetalResourceBinding|TestMetalSyncQuery|TestMetalBlendState|TestMetalShaderPipeline|TestMetalDescriptorSet|TestMetalSimplePBR|TestMetalDepthPrePass|TestMetalShadowPass|TestMetalToneMap|TestMetalCommandEncoding|TestMetalAnalyticLightVisibility|Engine_Integration_Tests_TestRendererRHIDevice|Engine_Integration_Tests_TestEngineDLLLifecycle|Engine_Integration_Tests_TestRenderFrameAPI|Engine_Integration_Tests_TestLightCameraAPI|Engine_Integration_Tests_TestRenderPipelineAPI|Engine_Integration_Tests_TestMiscRenderingAPIs|Engine_Integration_Tests_TestMediatedDataFlow|Engine_Integration_Tests_TestPipelineRenderFrame)$"
 
       - name: C# 构建与 CLI 单元测试
         run: |
@@ -1287,6 +1302,109 @@ jobs:
             engine_info.log
             testrender.log
             editor.log
+            build-wt/Testing/Temporary/LastTest.log
             projects_test/TestProject_01/.Primal/logs/engine.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # ============================================================
+  # 第二档：macOS Vulkan (MoltenVK) 真机 GPU + Jolt 物理/柔体单元测试
+  #   · 串行排在 macos-engine-smoke 之后，绝不与 Metal 树并发抢 16GB 内存。
+  #   · 开启 PRIMAL_ISOLATED_OUTPUTS=ON + 独立 build-vulkan 目录，产物不碰
+  #     共享 Darwin/，杜绝 libEngine.a 交叉污染。
+  #   · 使用标准 Debug 配置，同步覆盖 Jolt 刚体/角色/关节与 XPBD 柔体单测
+  #     （避开 DebugEditor 已知 Jolt 混合配置堆布局问题）。
+  # ============================================================
+  macos-vulkan:
+    name: Vulkan (MoltenVK) & Physics (macOS MacMini)
+    needs: [preflight, macos-engine-smoke]
+    if: >-
+      always()
+      && needs.preflight.result == 'success'
+      && (github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'macos-vulkan')
+    runs-on: [self-hosted, Vulkan, macOS, ARM64, M6, MacMini, Metal]
+    timeout-minutes: 50
+
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          clean: false
+
+      - name: 配置自托管 macOS PATH / MoltenVK
+        run: |
+          bash scripts/macos_ci_env.sh setup-github-env
+
+      - name: 可选深度清理 Vulkan 构建树
+        if: inputs.clean_build == true
+        run: |
+          rm -rf build-vulkan
+
+      - name: 初始化轻量 submodule
+        run: |
+          git submodule update --init --force --depth 1 \
+            third_party/stb \
+            third_party/moodycamel-ConcurrentQueue \
+            third_party/lua \
+            third_party/astc-encoder \
+            third_party/JoltPhysics
+          bash scripts/ci_meshopt_fallback.sh
+
+      - name: Vulkan 环境诊断
+        run: |
+          ./scripts/check_env.sh --profile vulkan
+
+      - name: 配置并编译 Vulkan (MoltenVK) 与 Jolt 物理/柔体测试目标
+        run: |
+          JOBS="$(bash scripts/macos_ci_env.sh jobs)"
+          echo "macOS Vulkan build throttle: JOBS=${JOBS}"
+          cmake -S . -B build-vulkan \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DENABLE_VULKAN=ON \
+            -DBUILD_CONTENT_TOOLS=OFF \
+            -DPRIMAL_ISOLATED_OUTPUTS=ON \
+            -DPRIMAL_ENABLE_SOFT_BODY=ON
+
+          # 1) 核心 Engine + Vulkan (MoltenVK) 无头 RHI 测试套件（排除窗口 SwapChain）
+          nice -n 10 cmake --build build-vulkan --target \
+            Engine TestRHIDeviceFactory \
+            TestVulkanDevice TestVulkanBuffer TestVulkanSync TestVulkanCommandBuffer \
+            TestVulkanTriangle TestVulkanPushConstants TestVulkanDescriptorSet \
+            TestVulkanSimplePBR TestVulkanFormatParity TestVulkanTextureUpdate \
+            TestVulkanStagingUpload TestVulkanLayeredRendering TestVulkanComputeBytesLarge \
+            TestVulkanSecondaryCommandBuffer TestVulkanDepthAspect TestVulkanDepthPrePass \
+            TestVulkanShadowPass TestVulkanBlurPass TestVulkanVSMMomentsBlur \
+            TestVulkanToneMap TestVulkanTAA TestVulkanToon TestVulkanBloom \
+            TestVulkanIBL_BRDFLUT TestVulkanIBLPrecomputer \
+            TestVulkanForwardRendererIntegration TestVulkanNaniteSmoke \
+            TestVulkanStandardPipelineSmoke TestVulkanLumenSSAO \
+            TestVulkanSSRPass TestVulkanSSRComposite TestVulkanSSRTrace \
+            TestVulkanForwardPBR_Lite TestVulkanScreenProbePlaceCenter \
+            --parallel "${JOBS}"
+
+          # 2) Jolt 刚体/角色/关节 + XPBD 柔体单元测试（标准 Debug 树）
+          nice -n 10 cmake --build build-vulkan --target \
+            TestPhysicsSimulation TestPhysicsComponents TestPhysicsM4 \
+            TestPhysicsJoints TestPhysicsCharacter \
+            TestSoftBodySb0 TestSoftBodyCook TestSoftBodyWorld \
+            TestSoftBodyLifecycle TestSoftBodyClock TestSoftBodyAbi \
+            --parallel "${JOBS}"
+
+      - name: 运行真机 Vulkan (MoltenVK) RHI GPU 测试套件
+        run: |
+          ctest --test-dir build-vulkan --output-on-failure --timeout 180 --no-tests=error -R "^(TestRHIDeviceFactory|TestVulkanDevice|TestVulkanBuffer|TestVulkanSync|TestVulkanCommandBuffer|TestVulkanTriangle|TestVulkanPushConstants|TestVulkanDescriptorSet|TestVulkanSimplePBR|TestVulkanFormatParity|TestVulkanTextureUpdate|TestVulkanStagingUpload|TestVulkanLayeredRendering|TestVulkanComputeBytesLarge|TestVulkanSecondaryCommandBuffer|TestVulkanDepthAspect|TestVulkanDepthPrePass|TestVulkanShadowPass|TestVulkanBlurPass|TestVulkanVSMMomentsBlur|TestVulkanToneMap|TestVulkanTAA|TestVulkanToon|TestVulkanBloom|TestVulkanIBL_BRDFLUT|TestVulkanIBLPrecomputer|TestVulkanForwardRendererIntegration|TestVulkanNaniteSmoke|TestVulkanStandardPipelineSmoke|TestVulkanLumenSSAO|TestVulkanSSRPass|TestVulkanSSRComposite|TestVulkanSSRTrace|TestVulkanForwardPBR_Lite|TestVulkanScreenProbePlaceCenter)$"
+
+      - name: 运行 Jolt 物理与柔体（XPBD）单元测试
+        run: |
+          ctest --test-dir build-vulkan --output-on-failure --timeout 180 --no-tests=error -R "^(UnitPhysicsSimulation|UnitPhysicsComponents|UnitPhysicsM4|UnitTestPhysicsJoints|UnitTestPhysicsCharacter|UnitSoftBodySb0|UnitSoftBodyCook|UnitSoftBodyWorld|UnitSoftBodyLifecycle|UnitSoftBodyClock|UnitSoftBodyAbi)$"
+
+      - name: 上传 Vulkan/Physics 测试日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-vulkan-logs-${{ github.run_id }}
+          path: |
+            build-vulkan/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
           retention-days: 14

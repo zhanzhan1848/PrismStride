@@ -1241,19 +1241,23 @@ jobs:
       - name: 离线链路（selftest / engine info / render / cook-mesh / bake-vt / 基线门禁）
         run: |
           set -o pipefail
-          Darwin/PrimalCli/DebugEditor/primal selftest | tee selftest.log
+          rm -f /tmp/ci_src.png /tmp/ci.vtex /tmp/ci_tet.obj /tmp/ci_tet.mesh /tmp/ci_render_baseline.png
+          Darwin/PrimalCli/DebugEditor/primal selftest 2>&1 | tee selftest.log
           grep -q "all passed" selftest.log
-          Darwin/DebugEditor/primal-engine engine info | tee engine_info.log
+          Darwin/DebugEditor/primal-engine engine info 2>/dev/null | tee engine_info.log
           grep -q '"ok":true' engine_info.log
           python3 -c "import zlib,struct;w=h=8;raw=b''.join(b'\x00'+bytes([200,30,40]*w) for _ in range(h));chunk=lambda t,d:struct.pack('>I',len(d))+t+d+struct.pack('>I',zlib.crc32(t+d)&0xffffffff);open('/tmp/ci_src.png','wb').write(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',w,h,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(raw))+chunk(b'IEND',b''))"
           PRIMAL_VTBAKE_BIN="$PWD/build-wt/Tools/vtbake" \
-            Darwin/DebugEditor/primal-engine bake-vt --in /tmp/ci_src.png --out /tmp/ci.vtex >/dev/null 2>&1
+            Darwin/DebugEditor/primal-engine bake-vt --in /tmp/ci_src.png --out /tmp/ci.vtex 2>/dev/null | grep -q '"ok":true'
           test -s /tmp/ci.vtex || { echo "::error::bake-vt 未产出"; exit 1; }
           printf 'v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 2 3\nf 1 2 4\nf 1 3 4\nf 2 3 4\n' > /tmp/ci_tet.obj
-          Darwin/DebugEditor/primal-engine cook-mesh --in /tmp/ci_tet.obj --out /tmp/ci_tet.mesh | grep -q '"ok":true'
+          Darwin/DebugEditor/primal-engine cook-mesh --in /tmp/ci_tet.obj --out /tmp/ci_tet.mesh 2>/dev/null | grep -q '"ok":true'
           test -s /tmp/ci_tet.mesh || { echo "::error::cook-mesh 未产出"; exit 1; }
-          Darwin/PrimalCli/DebugEditor/primal test render | tee testrender.log
+          # 同机双遍确定性基线门禁（与 scripts/ci_local.sh 一致，避免跨代 GPU 浮点差异误红）
+          Darwin/PrimalCli/DebugEditor/primal test render --baseline /tmp/ci_render_baseline.png 2>&1 | tee testrender.log
           grep -qE '"verdict": "(identical|within-threshold|baseline-created)"' testrender.log
+          Darwin/PrimalCli/DebugEditor/primal test render --baseline /tmp/ci_render_baseline.png 2>&1 | tee -a testrender.log
+          grep -qE '"verdict": "(identical|within-threshold)"' testrender.log
 
       - name: 编辑器闭环冒烟（PRIMAL_OPEN_PROJECT，存在本地测试工程时执行）
         run: |

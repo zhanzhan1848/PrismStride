@@ -1196,9 +1196,11 @@ jobs:
 
       - name: C++ 构建（Engine + ContentTools + EngineDLL + PrimalEngineCli + vtbake + 测试）
         run: |
+          JOBS="$(sysctl -n hw.ncpu)"
           cmake -S . -B build-wt -DCMAKE_BUILD_TYPE=DebugEditor
           cmake --build build-wt --target Engine ContentTools EngineDLL PrimalEngineCli vtbake \
-            TestGltfImporter TestGltfSkeletalImporter TestAssetPipeline TestLegacyTangentPipeline --parallel
+            TestGltfImporter TestGltfSkeletalImporter TestAssetPipeline TestLegacyTangentPipeline \
+            --parallel "${JOBS}"
 
       - name: C++ ContentTools 管线测试
         run: |

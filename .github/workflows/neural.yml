@@ -141,19 +141,21 @@ jobs:
       - name: Build and test Neural C++ suite (N0-N6)
         shell: bash
         run: |
+          JOBS="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
           cmake -S Testing/Neural -B neural-build -DCMAKE_BUILD_TYPE=Release \
             -DPRIMAL_TEST_NEURAL_CHANNEL=ON \
             -DPRIMAL_TEST_NEURAL_MLX=ON \
             -DPRIMAL_TEST_NEURAL_ASYNC=ON \
             -DPRIMAL_TEST_NEURAL_FORECAST=ON
-          cmake --build neural-build --config Release --parallel
+          cmake --build neural-build --config Release --parallel "${JOBS}"
           ctest --test-dir neural-build -C Release --output-on-failure --no-tests=error
 
       - name: Build and verify offline RGB material decoder (N7)
         shell: bash
         run: |
+          JOBS="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
           cmake -S Tools/NeuralMaterial -B neural-material-build -DCMAKE_BUILD_TYPE=Release
-          cmake --build neural-material-build --config Release --parallel
+          cmake --build neural-material-build --config Release --parallel "${JOBS}"
           if [[ "${RUNNER_OS}" == "Windows" ]]; then
             TOOL="neural-material-build/Release/neural-material.exe"
             PY=python

@@ -158,19 +158,19 @@ elseif(APPLE AND NOT EMSCRIPTEN)
 
     # FBX SDK 自动检测和安装（可选：未安装时 ContentTools 仍正常构建 glTF/OBJ 管线）
     option(PRIMAL_ENABLE_FBX_SDK "Enable Autodesk FBX SDK importer when installed" ON)
-    set(FBX_SDK_VERSION "2020.3.7")
-    set(FBX_SDK_ROOT "/Applications/Autodesk/FBX SDK/${FBX_SDK_VERSION}")
+    set(FBX_SDK_ROOT "")
     set(FBX_SDK_FOUND FALSE)
-    
+
+    # 动态发现 /Applications/Autodesk/FBX SDK/<version> 下安装的任意版本（优先最新版本）
+    file(GLOB _FBX_AUTODESK_INSTALLS LIST_DIRECTORIES true "/Applications/Autodesk/FBX SDK/*")
+    if(_FBX_AUTODESK_INSTALLS)
+        list(SORT _FBX_AUTODESK_INSTALLS COMPARE NATURAL ORDER DESCENDING)
+    endif()
+
     # 检查多个可能的FBX SDK安装路径
     set(FBX_SDK_POSSIBLE_PATHS
         "${CMAKE_SOURCE_DIR}/third_party/FBX_SDK/Mac"
-        "${FBX_SDK_ROOT}"
-        "/Applications/Autodesk/FBX SDK/2020.3.7"
-        "/Applications/Autodesk/FBX SDK/2020.3.4"
-        "/Applications/Autodesk/FBX SDK/2020.3.2"
-        "/Applications/Autodesk/FBX SDK/2020.3.1"
-        "/Applications/Autodesk/FBX SDK/2020.0.1"
+        ${_FBX_AUTODESK_INSTALLS}
         "/usr/local/fbx-sdk"
         "/opt/fbx-sdk"
     )
@@ -200,7 +200,7 @@ elseif(APPLE AND NOT EMSCRIPTEN)
         file(COPY "${FBX_SDK_ROOT}/include/" DESTINATION "${_FBX_VENDOR}/include")
         file(COPY "${FBX_SDK_ROOT}/lib/clang/debug/" DESTINATION "${_FBX_VENDOR}/lib/debug")
         file(COPY "${FBX_SDK_ROOT}/lib/clang/release/" DESTINATION "${_FBX_VENDOR}/lib/release")
-        message(STATUS "FBX SDK: vendored ${FBX_SDK_VERSION} into third_party/FBX_SDK/Mac (from ${FBX_SDK_ROOT})")
+        message(STATUS "FBX SDK: vendored into third_party/FBX_SDK/Mac (from ${FBX_SDK_ROOT})")
         # 之后统一以 vendored 副本为唯一解析位置，探测/链接路径保持一致。
         set(FBX_SDK_ROOT "${_FBX_VENDOR}")
     endif()

@@ -75,8 +75,18 @@ else
     miss_req "Xcode Metal toolchain" "Install Xcode, then run: xcodebuild -downloadComponent MetalToolchain"
 fi
 
-if [[ -f "/Applications/Autodesk/FBX SDK/2020.3.7/include/fbxsdk.h" || -f "$ROOT/third_party/FBX_SDK/Mac/include/fbxsdk.h" ]]; then
-    ok "Autodesk FBX SDK (opt)" "installed (.fbx import enabled)"
+FBX_FOUND_PATH=""
+if [[ -f "$ROOT/third_party/FBX_SDK/Mac/include/fbxsdk.h" ]]; then
+    FBX_FOUND_PATH="$ROOT/third_party/FBX_SDK/Mac"
+else
+    for d in "/Applications/Autodesk/FBX SDK"/*; do
+        if [[ -f "$d/include/fbxsdk.h" ]]; then
+            FBX_FOUND_PATH="$d"
+        fi
+    done
+fi
+if [[ -n "$FBX_FOUND_PATH" ]]; then
+    ok "Autodesk FBX SDK (opt)" "installed at ${FBX_FOUND_PATH} (.fbx import enabled)"
 else
     miss_opt "Autodesk FBX SDK" "Not installed — glTF/GLB/OBJ build & tests still work automatically"
 fi

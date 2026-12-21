@@ -1162,6 +1162,17 @@ jobs:
               echo "$p" >> "$GITHUB_PATH"
             fi
           done
+          # Homebrew 安装的 dotnet 位于 /opt/homebrew/opt/dotnet/libexec，直接执行
+          # .NET apphost 可执行文件（primal / PrimalEditor_Avalonia）需要 DOTNET_ROOT
+          # 才能找到 libhostfxr.dylib。
+          if [ -z "${DOTNET_ROOT:-}" ]; then
+            for root in /opt/homebrew/opt/dotnet/libexec /usr/local/opt/dotnet/libexec /usr/local/share/dotnet "$HOME/.dotnet"; do
+              if [ -d "$root/host/fxr" ]; then
+                echo "DOTNET_ROOT=$root" >> "$GITHUB_ENV"
+                break
+              fi
+            done
+          fi
 
       - name: 检出仓库
         uses: actions/checkout@v4

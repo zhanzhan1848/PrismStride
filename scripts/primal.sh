@@ -13,6 +13,16 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+# Homebrew dotnet 位于 .../opt/dotnet/libexec，apphost 直接启动需要 DOTNET_ROOT。
+if [[ -z "${DOTNET_ROOT:-}" ]]; then
+    for _root in /opt/homebrew/opt/dotnet/libexec /usr/local/opt/dotnet/libexec /usr/local/share/dotnet "$HOME/.dotnet"; do
+        if [[ -d "$_root/host/fxr" ]]; then
+            export DOTNET_ROOT="$_root"
+            break
+        fi
+    done
+fi
+
 # 找最新一次构建出的 primal 宿主可执行（DebugEditor 优先，其次 Debug/Release*）。
 EXE=""
 for cfg in DebugEditor Debug ReleaseEditor Release; do

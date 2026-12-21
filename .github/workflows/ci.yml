@@ -1196,11 +1196,23 @@ jobs:
 
       - name: C++ 构建（Engine + ContentTools + EngineDLL + PrimalEngineCli + vtbake + 测试）
         run: |
-          JOBS="$(sysctl -n hw.ncpu)"
+          # 16GB 统一内存 Mac mini 并发过多 clang++（Eigen/libigl/Jolt/Engine 模板单元）
+          # 会触发严重 swap 导致系统卡死：按每 4GB 内存至多 1 个编译作业封顶（16GB -> 4），
+          # 并使用 nice -n 10 保证桌面与 runner 心跳优先。
+          MEM_GB=$(( $(sysctl -n hw.memsize) / 1073741824 ))
+          CPU_JOBS=$(( $(sysctl -n hw.ncpu) > 2 ? $(sysctl -n hw.ncpu) - 2 : 1 ))
+          MEM_JOBS=$(( MEM_GB / 4 ))
+          if [ "$MEM_JOBS" -lt 1 ]; then
+            MEM_JOBS=1
+          fi
+          JOBS=$(( CPU_JOBS < MEM_JOBS ? CPU_JOBS : MEM_JOBS ))
+          if [ "$MEM_GB" -le 24 ] && [ "$JOBS" -gt 4 ]; then
+            JOBS=4
+          fi
+          echo "macOS build throttle: mem=${MEM_GB}GB, ncpu=$(sysctl -n hw.ncpu) -> JOBS=${JOBS}"
           cmake -S . -B build-wt -DCMAKE_BUILD_TYPE=DebugEditor
-          cmake --build build-wt --target Engine ContentTools EngineDLL PrimalEngineCli vtbake \
-            TestGltfImporter TestGltfSkeletalImporter TestAssetPipeline TestLegacyTangentPipeline \
-            --parallel "${JOBS}"
+          nice -n 10 cmake --build build-wt --target Engine ContentTools EngineDLL PrimalEngineCli vtbake --parallel "${JOBS}"
+          nice -n 10 cmake --build build-wt --target TestGltfImporter TestGltfSkeletalImporter TestAssetPipeline TestLegacyTangentPipeline --parallel "${JOBS}"
 
       - name: C++ ContentTools 管线测试
         run: |
@@ -1208,10 +1220,11 @@ jobs:
 
       - name: C# 构建与 CLI 单元测试
         run: |
-          dotnet build PrimalCli/PrimalCli.csproj -c DebugEditor --nologo -v q
-          dotnet build PrimalEditor_Avalonia/PrimalEditor_Avalonia.csproj -c DebugEditor --nologo -v q
-          dotnet build PrimalEditor_Avalonia.Tests/PrimalEditor_Avalonia.Tests.csproj -c DebugEditor --nologo -v q
-          dotnet test PrimalEditor_Avalonia.Tests/PrimalEditor_Avalonia.Tests.csproj -c DebugEditor --no-build \
+          # 限制 MSBuild 并发节点并关闭 nodeReuse，避免在 16GB 机器上常驻吃内存
+          nice -n 10 dotnet build PrimalCli/PrimalCli.csproj -c DebugEditor -m:2 -nodeReuse:false --nologo -v q
+          nice -n 10 dotnet build PrimalEditor_Avalonia/PrimalEditor_Avalonia.csproj -c DebugEditor -m:2 -nodeReuse:false --nologo -v q
+          nice -n 10 dotnet build PrimalEditor_Avalonia.Tests/PrimalEditor_Avalonia.Tests.csproj -c DebugEditor -m:2 -nodeReuse:false --nologo -v q
+          nice -n 10 dotnet test PrimalEditor_Avalonia.Tests/PrimalEditor_Avalonia.Tests.csproj -c DebugEditor --no-build \
             --filter "FullyQualifiedName~Cli" --nologo
 
       - name: 离线链路（selftest / engine info / render / cook-mesh / bake-vt / 基线门禁）

@@ -141,21 +141,39 @@ jobs:
       - name: Build and test Neural C++ suite (N0-N6)
         shell: bash
         run: |
-          JOBS="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+          if [[ "${RUNNER_OS}" == "macOS" ]]; then
+            MEM_GB=$(( $(sysctl -n hw.memsize) / 1073741824 ))
+            JOBS=$(( MEM_GB / 4 ))
+            if [ "$JOBS" -lt 1 ]; then JOBS=1; fi
+            if [ "$MEM_GB" -le 24 ] && [ "$JOBS" -gt 4 ]; then JOBS=4; fi
+            BUILD_PREFIX=(nice -n 10)
+          else
+            JOBS="$(nproc 2>/dev/null || echo 4)"
+            BUILD_PREFIX=()
+          fi
           cmake -S Testing/Neural -B neural-build -DCMAKE_BUILD_TYPE=Release \
             -DPRIMAL_TEST_NEURAL_CHANNEL=ON \
             -DPRIMAL_TEST_NEURAL_MLX=ON \
             -DPRIMAL_TEST_NEURAL_ASYNC=ON \
             -DPRIMAL_TEST_NEURAL_FORECAST=ON
-          cmake --build neural-build --config Release --parallel "${JOBS}"
+          "${BUILD_PREFIX[@]}" cmake --build neural-build --config Release --parallel "${JOBS}"
           ctest --test-dir neural-build -C Release --output-on-failure --no-tests=error
 
       - name: Build and verify offline RGB material decoder (N7)
         shell: bash
         run: |
-          JOBS="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+          if [[ "${RUNNER_OS}" == "macOS" ]]; then
+            MEM_GB=$(( $(sysctl -n hw.memsize) / 1073741824 ))
+            JOBS=$(( MEM_GB / 4 ))
+            if [ "$JOBS" -lt 1 ]; then JOBS=1; fi
+            if [ "$MEM_GB" -le 24 ] && [ "$JOBS" -gt 4 ]; then JOBS=4; fi
+            BUILD_PREFIX=(nice -n 10)
+          else
+            JOBS="$(nproc 2>/dev/null || echo 4)"
+            BUILD_PREFIX=()
+          fi
           cmake -S Tools/NeuralMaterial -B neural-material-build -DCMAKE_BUILD_TYPE=Release
-          cmake --build neural-material-build --config Release --parallel "${JOBS}"
+          "${BUILD_PREFIX[@]}" cmake --build neural-material-build --config Release --parallel "${JOBS}"
           if [[ "${RUNNER_OS}" == "Windows" ]]; then
             TOOL="neural-material-build/Release/neural-material.exe"
             PY=python
@@ -169,7 +187,7 @@ jobs:
             | tee neural-material-results.json
 
       - name: Test editor neural transactions, training jobs and portable exporters (N4)
-        run: dotnet test PrimalEditor_Avalonia.Tests -c DebugEditor -p:_PrimalEditorAvaloniaWrapDone=true --filter "FullyQualifiedName~NeuralModelTests|FullyQualifiedName~CliNeuralJobTests|FullyQualifiedName~CliSchemaSnapshotTests|FullyQualifiedName~BuildManifestGeneratorTests"
+        run: dotnet test PrimalEditor_Avalonia.Tests -c DebugEditor -m:2 -nodeReuse:false -p:_PrimalEditorAvaloniaWrapDone=true --filter "FullyQualifiedName~NeuralModelTests|FullyQualifiedName~CliNeuralJobTests|FullyQualifiedName~CliSchemaSnapshotTests|FullyQualifiedName~BuildManifestGeneratorTests"
 
       - uses: actions/upload-artifact@v4
         if: always()

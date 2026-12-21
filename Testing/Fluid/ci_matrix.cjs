@@ -1,7 +1,7 @@
 "use strict";
 
 function macLabels(vars) {
-  const labels = ["self-hosted", "macOS"];
+  const labels = ["self-hosted", "Vulkan", "macOS", "ARM64", "M6", "MacMini", "Metal"];
   const extra = vars.FLUID_MACOS_RUNNER?.trim();
   if (extra && !labels.some(label => label.toLowerCase() === extra.toLowerCase())) {
     labels.push(extra);

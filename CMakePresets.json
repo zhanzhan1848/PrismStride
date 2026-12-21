@@ -1,0 +1,78 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 24,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "macos-minimal",
+      "displayName": "macOS Minimal (Metal, Zero Optional SDKs)",
+      "description": "Minimum-dependency macOS build: only requires Xcode (+ Metal Toolchain) and CMake. Disables proprietary FBX SDK and OpenVDB pfx_converter while keeping glTF/OBJ ContentTools, Engine, EngineDLL, CLI, Player, and tests.",
+      "binaryDir": "${sourceDir}/build/macos-minimal",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "PRIMAL_ISOLATED_OUTPUTS": "ON",
+        "PRIMAL_ENABLE_FBX_SDK": "OFF",
+        "PRIMAL_BUILD_PFX_CONVERTER": "OFF"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      }
+    },
+    {
+      "name": "macos-debug",
+      "displayName": "macOS Metal Debug (Darwin/Debug)",
+      "description": "Standard local macOS Metal Debug tree matching AGENTS.md conventions. Auto-enables FBX SDK and pfx_converter if installed.",
+      "binaryDir": "${sourceDir}/Darwin/Debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      }
+    },
+    {
+      "name": "macos-vulkan",
+      "displayName": "macOS Vulkan Debug (Darwin/DebugVulkan)",
+      "description": "macOS Vulkan/MoltenVK backend build tree (supports both LunarG Vulkan SDK and Homebrew vulkan-headers/vulkan-loader/molten-vk).",
+      "binaryDir": "${sourceDir}/Darwin/DebugVulkan",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "ENABLE_VULKAN": "ON"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "macos-minimal",
+      "configurePreset": "macos-minimal",
+      "targets": [
+        "Engine",
+        "ContentTools",
+        "EngineDLL",
+        "PrimalEngineCli",
+        "PrimalPlayer",
+        "vtbake"
+      ]
+    },
+    {
+      "name": "macos-debug",
+      "configurePreset": "macos-debug"
+    },
+    {
+      "name": "macos-vulkan",
+      "configurePreset": "macos-vulkan"
+    }
+  ]
+}

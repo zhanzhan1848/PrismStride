@@ -7,6 +7,8 @@
 #include <iostream>
 #include <vector>
 
+#if !defined(ENABLE_FBX_SDK) || ENABLE_FBX_SDK
+
 /// <summary>
 /// IF you gey any compilation or linker errors than make sure that
 /// 1) FBX SDK 2020.2 or later is installed on your system
@@ -540,3 +542,29 @@ namespace prism::tools
 	}
 
 } // prism::tools
+#else // ENABLE_FBX_SDK == 0
+namespace prism::tools
+{
+	EDITOR_INTERFACE void ImportFbx(const char* file, scene_data* data, progression::progress_callback callback)
+	{
+		(void)callback;
+		if (data)
+		{
+			data->buffer = nullptr;
+			data->buffer_size = 0;
+		}
+		std::cerr << "ImportFbx: ContentTools was built without Autodesk FBX SDK; cannot import '"
+		          << (file ? file : "") << "'. Convert to glTF/GLB/OBJ or install FBX SDK and rebuild.\n";
+	}
+
+	EDITOR_INTERFACE void ImportFbxSkeletal(const char* file, skeletal_import_result* out,
+		progression::progress_callback callback)
+	{
+		(void)callback;
+		if (!out) return;
+		skeletal_import_result_set_error(*out, skeletal_error_code::unsupported_feature,
+			file ? file : "ImportFbxSkeletal",
+			"ContentTools was built without Autodesk FBX SDK; use glTF/GLB or install FBX SDK and rebuild.");
+	}
+} // prism::tools
+#endif // !defined(ENABLE_FBX_SDK) || ENABLE_FBX_SDK

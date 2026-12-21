@@ -368,13 +368,18 @@ set_target_properties(UnitD3D12MathDirectX PROPERTIES
 # Vulkan RHI 后端设备测试 — 仅在 ENABLE_VULKAN 时编入 Vulkan 代码路径。
 # ENABLE_VULKAN 未定义时此 TU 仍可编译（main 返回 0），但不会连接 Vulkan SDK。
 if(ENABLE_VULKAN)
-    # Xcode 15+ 的 SDK sysroot 不再默认搜索 /usr/local/include，而 Vulkan
-    # （MoltenVK）头文件装在那里；显式补上（与 IntegrationTests/CMakeLists.txt
-    # 同款补法），否则 Vulkan 单测在本机编译报 'vulkan/vulkan.h' not found。
-    if(EXISTS "$ENV{VULKAN_SDK}/Include/vulkan/vulkan.h")
+    # Xcode 15+ 的 SDK sysroot 不再默认搜索 /usr/local/include 或 /opt/homebrew/include，
+    # 显式补上 Vulkan 头文件目录（优先 find_package 解析结果，再探测 LunarG SDK 与 Homebrew）。
+    if(Vulkan_INCLUDE_DIR AND EXISTS "${Vulkan_INCLUDE_DIR}/vulkan/vulkan.h")
+        include_directories("${Vulkan_INCLUDE_DIR}")
+    elseif(EXISTS "$ENV{VULKAN_SDK}/Include/vulkan/vulkan.h")
         include_directories("$ENV{VULKAN_SDK}/Include")
+    elseif(EXISTS "$ENV{VULKAN_SDK}/include/vulkan/vulkan.h")
+        include_directories("$ENV{VULKAN_SDK}/include")
     elseif(EXISTS "/usr/local/include/vulkan/vulkan.h")
         include_directories("/usr/local/include")
+    elseif(EXISTS "/opt/homebrew/include/vulkan/vulkan.h")
+        include_directories("/opt/homebrew/include")
     endif()
     # Vulkan/Metal shader 共享拷贝（stamp 目标）：此前 6 个 TestVulkan* 目标各自
     # POST_BUILD copy_directory 到同一目的地，MSBuild --parallel 下并发写同一目录

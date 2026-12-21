@@ -3,7 +3,7 @@ name: CI
 # 全平台统一流水线——dev push 的唯一工作流入口（单文件、单记录、单运行）。
 #
 # 结构：
-#   preflight → { windows, linux, wasm } → compile-error-report
+#   preflight → { windows, linux, wasm, cli-framework, macos-engine-smoke } → compile-error-report
 #
 # 所有平台的步骤全部内联在本文件（无 workflow_call 间接层，Actions 侧边栏
 # 只出现一个工作流条目，每次 push 只有一条运行记录）。手动调试可用
@@ -14,9 +14,8 @@ name: CI
 #   linux   — gcc/clang 双编译器编译验证（不跑测试：XCB surface 未实现，F10）
 #   wasm    — Emscripten+WebGPU 构建 + Chrome 兼容 JS patch + gh-pages 部署
 #             （构建成功即部署，不等其他平台——发布节奏独立于 native 平台）
+#   macos-engine-smoke — 自托管 MacMini M6（Metal/Vulkan）C++/C# 构建 + 离线引擎链路 + 测试
 #   compile-error-report — 汇总所有平台的编译错误到运行页 Summary
-#
-# macOS CI 已移除（费用问题，本地已双配置全量验证）。
 
 on:
   push:
@@ -1144,61 +1143,99 @@ jobs:
           retention-days: 14
 
   # ============================================================
-  # macOS 自托管引擎冒烟（CLI_Agent_Interface_Plan.md §8/§13 DoD #4/#5）
-  #   编辑器闭环（PRIMAL_OPEN_PROJECT）+ 编辑器日志文件 + 渲染基线门禁。
-  #   需要 GPU + GUI，只能跑在自托管 macOS runner 上——仓库当前未常驻该
-  #   runner，故仅 workflow_dispatch(macos-engine-smoke) 手动触发；接入
-  #   常驻 runner 后把 if 改为 `github.event_name == 'push' || …` 即可。
+  # macOS 自托管引擎构建与冒烟（MacMini M6：Metal + Vulkan）
+  #   覆盖：C++ 引擎/ContentTools/EngineDLL/CLI/vtbake 编译 + 单测 +
+  #   C# 编辑器/CLI 编译与 xUnit 门禁 + 离线渲染/烘焙链路（+ 编辑器闭环）。
   # ============================================================
   macos-engine-smoke:
-    name: Engine Smoke (macOS self-hosted)
+    name: Engine Smoke (macOS MacMini)
     needs: preflight
-    if: github.event_name == 'workflow_dispatch' && inputs.platform == 'macos-engine-smoke'
-    runs-on: [self-hosted, macOS, arm64]
-    timeout-minutes: 40
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'macos-engine-smoke'
+    runs-on: [self-hosted, Vulkan, macOS, ARM64, M6, MacMini, Metal]
+    timeout-minutes: 45
 
     steps:
+      - name: 配置自托管 macOS PATH
+        run: |
+          for p in /opt/homebrew/bin /opt/homebrew/sbin /usr/local/bin /usr/local/share/dotnet "$HOME/.dotnet"; do
+            [ -d "$p" ] && echo "$p" >> "$GITHUB_PATH"
+          done
+
       - name: 检出仓库
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
           clean: false          # 自托管 runner 复用工作区，保留构建缓存
 
-      - name: 初始化 submodule
-        # meshoptimizer pin 只在本机（脚本回退物化）；VHACD 无 .gitmodules 映射
-        # 且内容已在本 runner 工作区持久保留（clean:false），不再对 pin 断言。
+      - name: 可选深度清理工作区
+        if: inputs.clean_build == true
         run: |
-          git submodule update --init third_party/stb \
-            third_party/moodycamel-ConcurrentQueue third_party/lua \
-            third_party/astc-encoder third_party/JoltPhysics
+          rm -rf build-wt Darwin/DebugEditor Darwin/Debug
+
+      - name: 初始化 submodule
+        run: |
+          git submodule update --init --depth 1 \
+            third_party/stb \
+            third_party/moodycamel-ConcurrentQueue \
+            third_party/lua \
+            third_party/astc-encoder \
+            third_party/JoltPhysics \
+            third_party/eigen \
+            third_party/libigl \
+            third_party/pmp-library \
+            third_party/VHACD \
+            third_party/xatlas
           bash scripts/ci_meshopt_fallback.sh
 
-      - name: C++ 构建（Engine + EngineDLL + PrimalEngineCli + vtbake）
+      - name: 环境诊断
         run: |
-          cmake -S . -B build-wt >/dev/null   # CMAKE_SUPPRESS_REGENERATION ON：手动 configure
-          cmake --build build-wt --target Engine EngineDLL PrimalEngineCli vtbake --parallel
+          ./scripts/check_env.sh --profile editor
 
-      - name: C# 构建
+      - name: C++ 构建（Engine + ContentTools + EngineDLL + PrimalEngineCli + vtbake + 测试）
+        run: |
+          cmake -S . -B build-wt -DCMAKE_BUILD_TYPE=DebugEditor
+          cmake --build build-wt --target Engine ContentTools EngineDLL PrimalEngineCli vtbake \
+            TestGltfImporter TestGltfSkeletalImporter TestAssetPipeline TestLegacyTangentPipeline --parallel
+
+      - name: C++ ContentTools 管线测试
+        run: |
+          ctest --test-dir build-wt -R "TestGltf|TestAssetPipeline|TestLegacyTangentPipeline" --output-on-failure
+
+      - name: C# 构建与 CLI 单元测试
         run: |
           dotnet build PrimalCli/PrimalCli.csproj -c DebugEditor --nologo -v q
           dotnet build PrimalEditor_Avalonia/PrimalEditor_Avalonia.csproj -c DebugEditor --nologo -v q
           dotnet build PrimalEditor_Avalonia.Tests/PrimalEditor_Avalonia.Tests.csproj -c DebugEditor --nologo -v q
+          dotnet test PrimalEditor_Avalonia.Tests/PrimalEditor_Avalonia.Tests.csproj -c DebugEditor --no-build \
+            --filter "FullyQualifiedName~Cli" --nologo
 
       - name: 离线链路（selftest / engine info / render / cook-mesh / bake-vt / 基线门禁）
         run: |
+          set -o pipefail
           Darwin/PrimalCli/DebugEditor/primal selftest | tee selftest.log
           grep -q "all passed" selftest.log
-          Darwin/DebugEditor/primal-engine engine info >/dev/null 2>&1
+          Darwin/DebugEditor/primal-engine engine info | tee engine_info.log
+          grep -q '"ok":true' engine_info.log
           python3 -c "import zlib,struct;w=h=8;raw=b''.join(b'\x00'+bytes([200,30,40]*w) for _ in range(h));chunk=lambda t,d:struct.pack('>I',len(d))+t+d+struct.pack('>I',zlib.crc32(t+d)&0xffffffff);open('/tmp/ci_src.png','wb').write(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',w,h,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(raw))+chunk(b'IEND',b''))"
-          Darwin/DebugEditor/primal-engine bake-vt --in /tmp/ci_src.png --out /tmp/ci.vtex >/dev/null 2>&1
+          PRIMAL_VTBAKE_BIN="$PWD/build-wt/Tools/vtbake" \
+            Darwin/DebugEditor/primal-engine bake-vt --in /tmp/ci_src.png --out /tmp/ci.vtex >/dev/null 2>&1
           test -s /tmp/ci.vtex || { echo "::error::bake-vt 未产出"; exit 1; }
+          printf 'v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 2 3\nf 1 2 4\nf 1 3 4\nf 2 3 4\n' > /tmp/ci_tet.obj
+          Darwin/DebugEditor/primal-engine cook-mesh --in /tmp/ci_tet.obj --out /tmp/ci_tet.mesh | grep -q '"ok":true'
+          test -s /tmp/ci_tet.mesh || { echo "::error::cook-mesh 未产出"; exit 1; }
           Darwin/PrimalCli/DebugEditor/primal test render | tee testrender.log
           grep -qE '"verdict": "(identical|within-threshold|baseline-created)"' testrender.log
 
-      - name: 编辑器闭环冒烟（PRIMAL_OPEN_PROJECT）
+      - name: 编辑器闭环冒烟（PRIMAL_OPEN_PROJECT，存在本地测试工程时执行）
         run: |
+          if [ ! -f "$PWD/projects_test/TestProject_01/TestProject_01.primal" ]; then
+            echo "Skipping editor GUI smoke: projects_test/TestProject_01/TestProject_01.primal not present on runner."
+            exit 0
+          fi
           PRIMAL_OPEN_PROJECT="$PWD/projects_test/TestProject_01/TestProject_01.primal" \
             nohup Darwin/PrimalEditor_Avalonia/DebugEditor/PrimalEditor_Avalonia > editor.log 2>&1 &
+          EDITOR_PID=$!
+          trap 'kill "$EDITOR_PID" 2>/dev/null || true' EXIT
           for i in $(seq 1 48); do
             Darwin/PrimalCli/DebugEditor/primal editor.ping >/dev/null 2>&1 && break
             sleep 5
@@ -1214,6 +1251,7 @@ jobs:
           name: engine-smoke-logs-${{ github.run_id }}
           path: |
             selftest.log
+            engine_info.log
             testrender.log
             editor.log
             projects_test/TestProject_01/.Primal/logs/engine.log

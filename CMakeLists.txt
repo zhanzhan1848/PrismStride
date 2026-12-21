@@ -156,7 +156,8 @@ elseif(APPLE AND NOT EMSCRIPTEN)
     # Engine/Graphics/Metal/MetalShader.cpp::load_engine_shaders.
     include(CMake/EngineShaderBlob.cmake)
 
-    # FBX SDK 自动检测和安装
+    # FBX SDK 自动检测和安装（可选：未安装时 ContentTools 仍正常构建 glTF/OBJ 管线）
+    option(PRIMAL_ENABLE_FBX_SDK "Enable Autodesk FBX SDK importer when installed" ON)
     set(FBX_SDK_VERSION "2020.3.7")
     set(FBX_SDK_ROOT "/Applications/Autodesk/FBX SDK/${FBX_SDK_VERSION}")
     set(FBX_SDK_FOUND FALSE)
@@ -175,19 +176,24 @@ elseif(APPLE AND NOT EMSCRIPTEN)
     )
     
     # 检查FBX SDK是否已安装
-    foreach(PATH ${FBX_SDK_POSSIBLE_PATHS})
-        if(EXISTS "${PATH}/include/fbxsdk.h")
-            message(STATUS "Found FBX SDK at: ${PATH}")
-            set(FBX_SDK_ROOT "${PATH}")
-            set(FBX_SDK_FOUND TRUE)
-            break()
-        endif()
-    endforeach()
+    if(PRIMAL_ENABLE_FBX_SDK)
+        foreach(PATH ${FBX_SDK_POSSIBLE_PATHS})
+            if(EXISTS "${PATH}/include/fbxsdk.h")
+                message(STATUS "Found FBX SDK at: ${PATH}")
+                set(FBX_SDK_ROOT "${PATH}")
+                set(FBX_SDK_FOUND TRUE)
+                break()
+            endif()
+        endforeach()
+    else()
+        message(STATUS "FBX SDK disabled by -DPRIMAL_ENABLE_FBX_SDK=OFF (glTF/OBJ importers remain enabled)")
+    endif()
 
     # Vendored 副本缺失时，从系统 Autodesk 安装自动落到 third_party/FBX_SDK/Mac，
     # 让新 checkout / worktree 无需手工拷贝即可配置构建。只拷 include/ 与两份
     # dylib 树（约 50MB）。该副本不进版本库（专有 SDK），丢失时由此自动重建。
-    if(NOT EXISTS "${CMAKE_SOURCE_DIR}/third_party/FBX_SDK/Mac/lib/debug/libfbxsdk.dylib"
+    if(FBX_SDK_FOUND
+       AND NOT EXISTS "${CMAKE_SOURCE_DIR}/third_party/FBX_SDK/Mac/lib/debug/libfbxsdk.dylib"
        AND EXISTS "${FBX_SDK_ROOT}/include/fbxsdk.h"
        AND EXISTS "${FBX_SDK_ROOT}/lib/clang/debug/libfbxsdk.dylib")
         set(_FBX_VENDOR "${CMAKE_SOURCE_DIR}/third_party/FBX_SDK/Mac")
@@ -212,60 +218,11 @@ elseif(APPLE AND NOT EMSCRIPTEN)
     # PhysX 4.1 已从 third_party/PhysX 归档（2021 冻结分支、Apple Silicon 无官方支持），
     # 改用 Jolt Physics（C++17、MIT、macOS ARM64 官方支持），接入代码在 add_subdirectory(Engine) 之前。
     
-    # 如果没有找到FBX SDK，提供安装指导
-    if(NOT FBX_SDK_FOUND)
-        message(WARNING "FBX SDK not found in any standard location.")
-        message(STATUS "FBX SDK is required for FBX file support.")
-        message(STATUS "Please install FBX SDK manually using one of the following methods:")
-        message(STATUS "1. Download from Autodesk Developer Network:")
-        message(STATUS "   https://aps.autodesk.com/developer/overview/fbx-sdk")
-        message(STATUS "   Choose 'Download SDK for mac' and install to /Applications/Autodesk/FBX SDK/")
-        message(STATUS "")
-        message(STATUS "2. Using Homebrew (if available):")
-        message(STATUS "   brew install --cask fbx-sdk")
-        message(STATUS "")
-        message(STATUS "3. Manual installation:")
-        message(STATUS "   Download the macOS Clang (Universal Binary) package")
-        message(STATUS "   Extract to: ${FBX_SDK_ROOT}")
-        message(STATUS "")
-        message(STATUS "After installation, re-run CMake to detect FBX SDK.")
-        
-        # 可选：自动下载（需要用户确认）
-        option(AUTO_DOWNLOAD_FBX_SDK "Automatically download FBX SDK if not found" OFF)
-        if(AUTO_DOWNLOAD_FBX_SDK)
-            message(STATUS "Attempting to download FBX SDK automatically...")
-            
-            # 创建外部项目来下载FBX SDK
-            include(ExternalProject)
-            
-            # 设置下载和安装目录
-            set(FBX_SDK_DOWNLOAD_DIR "${CMAKE_BINARY_DIR}/fbx-sdk")
-            
-            # 创建FBX SDK安装目录
-            file(MAKE_DIRECTORY "/Applications/Autodesk/FBX SDK")
-            
-            # 配置外部项目下载FBX SDK（使用Autodesk官方下载页面）
-            ExternalProject_Add(fbx_sdk_download
-                URL "https://aps.autodesk.com/fbx-sdk"
-                DOWNLOAD_DIR "${FBX_SDK_DOWNLOAD_DIR}"
-                SOURCE_DIR "${FBX_SDK_DOWNLOAD_DIR}/fbx-sdk-source"
-                BUILD_IN_SOURCE ON
-                CONFIGURE_COMMAND ""
-                BUILD_COMMAND ""
-                INSTALL_COMMAND ""
-                LOG_DOWNLOAD ON
-                LOG_CONFIGURE ON
-                LOG_BUILD ON
-                LOG_INSTALL ON
-                # 由于需要登录下载，自动下载可能失败
-            )
-            
-            message(WARNING "Automatic download requires Autodesk account login.")
-            message(WARNING "Please download manually from the Autodesk website.")
-        endif()
-        
-        # 设置FBX SDK为未找到
-        set(FBX_SDK_FOUND FALSE)
+    # 如果没有找到FBX SDK，优雅降级为 glTF/OBJ-only（不再阻塞 ContentTools 构建）
+    if(NOT FBX_SDK_FOUND AND PRIMAL_ENABLE_FBX_SDK)
+        message(STATUS "FBX SDK not found — building ContentTools without .fbx import (glTF/GLB/OBJ remain enabled).")
+        message(STATUS "  To enable .fbx import, download Autodesk FBX SDK (macOS Clang) from")
+        message(STATUS "  https://aps.autodesk.com/developer/overview/fbx-sdk and install to /Applications/Autodesk/FBX SDK/")
     endif()
     
     # 如果FBX SDK找到，配置包含目录和库
@@ -871,36 +828,64 @@ endif()
 # ============================================================================
 # Vulkan runtime shaders needed by the editor, including the shared skinning source.
 if(ENABLE_VULKAN AND TARGET Engine)
-    find_program(PRIMAL_SKINNING_GLSLANG NAMES glslangValidator HINTS "$ENV{VULKAN_SDK}/Bin" REQUIRED)
+    find_program(PRIMAL_SKINNING_GLSLANG NAMES glslangValidator
+        HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin" "/opt/homebrew/bin" "/usr/local/bin")
     set(skinning_source "${CMAKE_SOURCE_DIR}/Engine/Graphics/RHI/Platforms/D3D12/Shaders/Animation/Skinning.comp.hlsl")
     set(skinning_shader_dir "${CMAKE_SOURCE_DIR}/Engine/Graphics/Vulkan/shaders/Animation")
-    add_custom_command(OUTPUT "${skinning_shader_dir}/Skinning.comp.spv"
-        COMMAND "${CMAKE_COMMAND}" -E make_directory "${skinning_shader_dir}"
-        COMMAND "${PRIMAL_SKINNING_GLSLANG}" -D --hlsl-iomap -g0 -V -S comp -e skinVerticesKernel
-                "${skinning_source}" -o "${skinning_shader_dir}/Skinning.comp.spv"
-        DEPENDS "${skinning_source}"
-        VERBATIM)
-    add_custom_target(VulkanSkinningShader DEPENDS "${skinning_shader_dir}/Skinning.comp.spv")
-    # The overlay shares the final blit's fullscreen vertex shader.
-    set(forward_spirv)
-    foreach(shader IN ITEMS DepthOnly.vert GBuffer.vert Blit.vert Blit.frag UiOverlay.frag)
-        set(forward_shader "${CMAKE_SOURCE_DIR}/Engine/Graphics/Vulkan/shaders/Forward/${shader}")
-        add_custom_command(OUTPUT "${forward_shader}.spv"
-            COMMAND "${PRIMAL_SKINNING_GLSLANG}" -V100 "${forward_shader}" -o "${forward_shader}.spv"
-            DEPENDS "${forward_shader}"
-            VERBATIM)
-        list(APPEND forward_spirv "${forward_shader}.spv")
-    endforeach()
+    set(skinning_spv "${skinning_shader_dir}/Skinning.comp.spv")
+    set(forward_shader_names DepthOnly.vert GBuffer.vert Blit.vert Blit.frag UiOverlay.frag)
     set(scene_blit "${CMAKE_SOURCE_DIR}/Engine/Graphics/Vulkan/shaders/Forward/SceneBlit.frag.spv")
-    add_custom_command(OUTPUT "${scene_blit}"
-        COMMAND "${PRIMAL_SKINNING_GLSLANG}" -V100 -DPRIMAL_FORWARD_HDR=1
-                "${CMAKE_SOURCE_DIR}/Engine/Graphics/Vulkan/shaders/Forward/Blit.frag" -o "${scene_blit}"
-        DEPENDS "${CMAKE_SOURCE_DIR}/Engine/Graphics/Vulkan/shaders/Forward/Blit.frag"
-        VERBATIM)
-    add_custom_target(VulkanForwardShaders DEPENDS ${forward_spirv} "${scene_blit}")
-    add_dependencies(Engine VulkanSkinningShader VulkanForwardShaders)
-    if(TARGET PrimalPlayerWorldShaders)
-        add_dependencies(PrimalPlayerWorldShaders VulkanSkinningShader VulkanForwardShaders)
+
+    if(PRIMAL_SKINNING_GLSLANG)
+        add_custom_command(OUTPUT "${skinning_spv}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${skinning_shader_dir}"
+            COMMAND "${PRIMAL_SKINNING_GLSLANG}" -D --hlsl-iomap -g0 -V -S comp -e skinVerticesKernel
+                    "${skinning_source}" -o "${skinning_spv}"
+            DEPENDS "${skinning_source}"
+            VERBATIM)
+        add_custom_target(VulkanSkinningShader DEPENDS "${skinning_spv}")
+        # The overlay shares the final blit's fullscreen vertex shader.
+        set(forward_spirv)
+        foreach(shader IN LISTS forward_shader_names)
+            set(forward_shader "${CMAKE_SOURCE_DIR}/Engine/Graphics/Vulkan/shaders/Forward/${shader}")
+            add_custom_command(OUTPUT "${forward_shader}.spv"
+                COMMAND "${PRIMAL_SKINNING_GLSLANG}" -V100 "${forward_shader}" -o "${forward_shader}.spv"
+                DEPENDS "${forward_shader}"
+                VERBATIM)
+            list(APPEND forward_spirv "${forward_shader}.spv")
+        endforeach()
+        add_custom_command(OUTPUT "${scene_blit}"
+            COMMAND "${PRIMAL_SKINNING_GLSLANG}" -V100 -DPRIMAL_FORWARD_HDR=1
+                    "${CMAKE_SOURCE_DIR}/Engine/Graphics/Vulkan/shaders/Forward/Blit.frag" -o "${scene_blit}"
+            DEPENDS "${CMAKE_SOURCE_DIR}/Engine/Graphics/Vulkan/shaders/Forward/Blit.frag"
+            VERBATIM)
+        add_custom_target(VulkanForwardShaders DEPENDS ${forward_spirv} "${scene_blit}")
+        add_dependencies(Engine VulkanSkinningShader VulkanForwardShaders)
+        if(TARGET PrimalPlayerWorldShaders)
+            add_dependencies(PrimalPlayerWorldShaders VulkanSkinningShader VulkanForwardShaders)
+        endif()
+    else()
+        set(_missing_vulkan_spv)
+        if(NOT EXISTS "${skinning_spv}")
+            list(APPEND _missing_vulkan_spv "${skinning_spv}")
+        endif()
+        foreach(shader IN LISTS forward_shader_names)
+            set(_spv "${CMAKE_SOURCE_DIR}/Engine/Graphics/Vulkan/shaders/Forward/${shader}.spv")
+            if(NOT EXISTS "${_spv}")
+                list(APPEND _missing_vulkan_spv "${_spv}")
+            endif()
+        endforeach()
+        if(NOT EXISTS "${scene_blit}")
+            list(APPEND _missing_vulkan_spv "${scene_blit}")
+        endif()
+        if(_missing_vulkan_spv)
+            message(FATAL_ERROR
+                "glslangValidator not found and precompiled Vulkan shaders are missing:\n"
+                "  ${_missing_vulkan_spv}\n"
+                "Install LunarG Vulkan SDK or 'brew install glslang'.")
+        else()
+            message(STATUS "glslangValidator not found — reusing precompiled Vulkan .spv shaders in source tree.")
+        endif()
     endif()
 endif()
 

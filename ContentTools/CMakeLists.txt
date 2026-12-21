@@ -189,7 +189,6 @@ if(WIN32)
     target_link_libraries(${PROJECT_NAME} PRIVATE ${DirectXTex_LIBRARIES})
 
 elseif(APPLE)
-    target_sources(${PROJECT_NAME} PRIVATE FbxSkeletal.cpp)
     target_compile_definitions(${PROJECT_NAME} PRIVATE
         APPLE
         __APPLE__
@@ -199,46 +198,51 @@ elseif(APPLE)
     find_library(FOUNDATION_LIBRARY Foundation)
     find_library(COCOA_LIBRARY Cocoa)
 
-    # 动态查找 FBX SDK 库
-    # FBX SDK 2020.x on macOS ships libs at lib/clang/{debug,release}/fbxsdk.dylib
-    # (the clang/ tier was introduced in 2020.2+). Older builds and the .pkg
-    # installer-only layout use lib/{debug,release}/ directly, so we probe
-    # both. PATH_SUFFIXES order matters — clang/ first matches 2020.2+
-    # installs, the bare fallback catches everything else.
-    find_library(FBX_LIB_DEBUG
-        NAMES fbxsdk
-        HINTS ${FBX_SDK_ROOT}/lib
-        PATH_SUFFIXES clang/debug clang/release debug release
-        NO_DEFAULT_PATH
-    )
-
-    find_library(FBX_LIB_RELEASE
-        NAMES fbxsdk
-        HINTS ${FBX_SDK_ROOT}/lib
-        PATH_SUFFIXES clang/release clang/debug release debug
-        NO_DEFAULT_PATH
-    )
-
-    if (NOT FBX_LIB_DEBUG OR NOT FBX_LIB_RELEASE)
-        message(FATAL_ERROR "Could not find FBX SDK libraries under ${FBX_SDK_ROOT}/lib. "
-            "Tried lib/{clang/debug,clang/release,debug,release}.")
-    endif()
-
-    # 链接 FBX SDK
     if(FBX_SDK_FOUND)
+        target_sources(${PROJECT_NAME} PRIVATE FbxSkeletal.cpp)
+
+        # 动态查找 FBX SDK 库
+        # FBX SDK 2020.x on macOS ships libs at lib/clang/{debug,release}/fbxsdk.dylib
+        # (the clang/ tier was introduced in 2020.2+). Older builds and the .pkg
+        # installer-only layout use lib/{debug,release}/ directly, so we probe
+        # both. PATH_SUFFIXES order matters — clang/ first matches 2020.2+
+        # installs, the bare fallback catches everything else.
+        find_library(FBX_LIB_DEBUG
+            NAMES fbxsdk
+            HINTS ${FBX_SDK_ROOT}/lib
+            PATH_SUFFIXES clang/debug clang/release debug release
+            NO_DEFAULT_PATH
+        )
+
+        find_library(FBX_LIB_RELEASE
+            NAMES fbxsdk
+            HINTS ${FBX_SDK_ROOT}/lib
+            PATH_SUFFIXES clang/release clang/debug release debug
+            NO_DEFAULT_PATH
+        )
+
+        if (NOT FBX_LIB_DEBUG OR NOT FBX_LIB_RELEASE)
+            message(FATAL_ERROR "Could not find FBX SDK libraries under ${FBX_SDK_ROOT}/lib. "
+                "Tried lib/{clang/debug,clang/release,debug,release}.")
+        endif()
+
         # Use the resolved paths from find_library (which point at the actual
         # libfbxsdk.dylib in clang/debug/clang/release) instead of -lfbxsdk,
         # which the linker can't find without LIBRARY_PATH set.
-        target_link_libraries(${PROJECT_NAME} PRIVATE "${FBX_LIB_DEBUG}" "${FBX_LIB_RELEASE}")
+        target_link_libraries(${PROJECT_NAME} PRIVATE
+            debug ${FBX_LIB_DEBUG}
+            optimized ${FBX_LIB_RELEASE}
+        )
+    else()
+        message(STATUS "ContentTools: FBX SDK unavailable — building with stub ImportFbx/ImportFbxSkeletal (glTF/OBJ active)")
     endif()
+
     find_library(METAL_LIBRARY Metal)
     find_library(METALKIT_LIBRARY MetalKit)
     find_library(QUARTZ_CORE_LIBRARY QuartzCore)
 
     target_link_libraries(${PROJECT_NAME} 
         PRIVATE 
-        debug ${FBX_LIB_DEBUG}
-        optimized ${FBX_LIB_RELEASE}
         ${FOUNDATION_LIBRARY}
         ${COCOA_LIBRARY}
         ${METAL_LIBRARY}
@@ -340,40 +344,50 @@ endif()
 # Docs/RHI/D3D12_Windows_Integration_Runbook.md 的 ContentTools 章节；
 # APPLE 分支行为零变化（同一路径、同一 REQUIRED、同一 RPATH）。
 # =============================================================================
-if(APPLE)
-    add_executable(pfx_converter
-        pipeline/PfxCacheConvert.cpp
-        pipeline/PfxCacheConvertVdb.cpp
-        pipeline/PfxCacheConvertMain.cpp
-    )
-    find_package(TBB CONFIG REQUIRED
-        PATHS ${CMAKE_SOURCE_DIR}/third_party/TBB/Mac/lib/cmake/TBB
-        NO_DEFAULT_PATH)
-    target_include_directories(pfx_converter PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}
-        ${CMAKE_SOURCE_DIR}
-        ${CMAKE_SOURCE_DIR}/third_party/Alembic/Mac/include
-        ${CMAKE_SOURCE_DIR}/third_party/Alembic/Mac/include/Imath
-        ${CMAKE_SOURCE_DIR}/third_party/OpenVDB/Mac/include
-        ${CMAKE_SOURCE_DIR}/third_party/TBB/Mac/include
-        /opt/homebrew/include
-    )
-    target_link_libraries(pfx_converter PRIVATE
-        ${CMAKE_SOURCE_DIR}/third_party/Alembic/Mac/lib/libAlembic.dylib
-        ${CMAKE_SOURCE_DIR}/third_party/Alembic/Mac/lib/libImath-3_1.dylib
-        ${CMAKE_SOURCE_DIR}/third_party/OpenVDB/Mac/lib/libopenvdb.dylib
-        TBB::tbb
-    )
-    if(PRIMAL_ISOLATED_OUTPUTS AND APPLE)
-        set(PRIMAL_PFX_OUTPUT_DIR "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+option(PRIMAL_BUILD_PFX_CONVERTER "Build pfx_converter offline Alembic/VDB tool (macOS requires Homebrew boost/tbb)" ON)
+if(APPLE AND PRIMAL_BUILD_PFX_CONVERTER)
+    # vendored libopenvdb.dylib dynamically references Homebrew's boost and tbb.
+    # Skip pfx_converter gracefully on fresh Macs that haven't installed them.
+    if(EXISTS "/opt/homebrew/opt/boost/lib/libboost_iostreams.dylib"
+       AND EXISTS "/opt/homebrew/opt/tbb/lib/libtbb.12.dylib")
+        add_executable(pfx_converter
+            pipeline/PfxCacheConvert.cpp
+            pipeline/PfxCacheConvertVdb.cpp
+            pipeline/PfxCacheConvertMain.cpp
+        )
+        find_package(TBB CONFIG REQUIRED
+            PATHS ${CMAKE_SOURCE_DIR}/third_party/TBB/Mac/lib/cmake/TBB
+            NO_DEFAULT_PATH)
+        target_include_directories(pfx_converter PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}
+            ${CMAKE_SOURCE_DIR}
+            ${CMAKE_SOURCE_DIR}/third_party/Alembic/Mac/include
+            ${CMAKE_SOURCE_DIR}/third_party/Alembic/Mac/include/Imath
+            ${CMAKE_SOURCE_DIR}/third_party/OpenVDB/Mac/include
+            ${CMAKE_SOURCE_DIR}/third_party/TBB/Mac/include
+            /opt/homebrew/include
+        )
+        target_link_libraries(pfx_converter PRIVATE
+            ${CMAKE_SOURCE_DIR}/third_party/Alembic/Mac/lib/libAlembic.dylib
+            ${CMAKE_SOURCE_DIR}/third_party/Alembic/Mac/lib/libImath-3_1.dylib
+            ${CMAKE_SOURCE_DIR}/third_party/OpenVDB/Mac/lib/libopenvdb.dylib
+            TBB::tbb
+        )
+        if(PRIMAL_ISOLATED_OUTPUTS AND APPLE)
+            set(PRIMAL_PFX_OUTPUT_DIR "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+        else()
+            set(PRIMAL_PFX_OUTPUT_DIR "${CMAKE_SOURCE_DIR}/${CMAKE_SYSTEM_NAME}/$<CONFIG>/")
+        endif()
+        set_target_properties(pfx_converter PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${PRIMAL_PFX_OUTPUT_DIR}"
+            BUILD_RPATH "${CMAKE_SOURCE_DIR}/third_party/Alembic/Mac/lib;${CMAKE_SOURCE_DIR}/third_party/TBB/Mac/lib;${CMAKE_SOURCE_DIR}/third_party/OpenVDB/Mac/lib"
+            INSTALL_RPATH "${CMAKE_SOURCE_DIR}/third_party/Alembic/Mac/lib;${CMAKE_SOURCE_DIR}/third_party/TBB/Mac/lib;${CMAKE_SOURCE_DIR}/third_party/OpenVDB/Mac/lib"
+        )
     else()
-        set(PRIMAL_PFX_OUTPUT_DIR "${CMAKE_SOURCE_DIR}/${CMAKE_SYSTEM_NAME}/$<CONFIG>/")
+        message(STATUS "pfx_converter skipped: Homebrew boost/tbb not found (install with 'brew install boost tbb' if you need Alembic/VDB conversion)")
     endif()
-    set_target_properties(pfx_converter PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${PRIMAL_PFX_OUTPUT_DIR}"
-        BUILD_RPATH "${CMAKE_SOURCE_DIR}/third_party/Alembic/Mac/lib;${CMAKE_SOURCE_DIR}/third_party/TBB/Mac/lib;${CMAKE_SOURCE_DIR}/third_party/OpenVDB/Mac/lib"
-        INSTALL_RPATH "${CMAKE_SOURCE_DIR}/third_party/Alembic/Mac/lib;${CMAKE_SOURCE_DIR}/third_party/TBB/Mac/lib;${CMAKE_SOURCE_DIR}/third_party/OpenVDB/Mac/lib"
-    )
+elseif(APPLE)
+    message(STATUS "pfx_converter skipped (-DPRIMAL_BUILD_PFX_CONVERTER=OFF)")
 else()
     message(STATUS "pfx_converter skipped on ${CMAKE_SYSTEM_NAME}: vendored "
         "Alembic/Imath/OpenVDB binaries are macOS-only (see "

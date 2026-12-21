@@ -1,7 +1,9 @@
 #pragma once
 
 #include "ToolsCommon.h"
+#if !defined(ENABLE_FBX_SDK) || ENABLE_FBX_SDK
 #include <fbxsdk.h>
+#endif
 #include <cstring>
 #include <unordered_map>
 
@@ -12,6 +14,7 @@ namespace prism::tools
 	struct mesh;
 	struct geeometry_import_settings;
 
+#if !defined(ENABLE_FBX_SDK) || ENABLE_FBX_SDK
 	class fbx_context
 	{
 	public:
@@ -115,6 +118,7 @@ namespace prism::tools
 		bool							_owns_sdk_objects{ true };
 		std::unordered_map<FbxSurfaceMaterial*, u32> _material_map;
 	};
+#endif // !defined(ENABLE_FBX_SDK) || ENABLE_FBX_SDK
 
     // character-animation S1 ABI entry (FbxSkeletal.cpp): same contract as
     // ImportGltfSkeletal — mesh blob + PRIMALSKEL1 + PRIMALANIMS1 with

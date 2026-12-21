@@ -53,12 +53,18 @@ function(setup_test_target target_name)
     
     if(APPLE)
         set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "Build architectures for macOS")
-        # Xcode 15+ 的 SDK sysroot 不再默认搜索 /usr/local/include，而 Vulkan
-        # （MoltenVK）头文件装在那里；显式补上，Vulkan 后端测试才能编译。
-        if(EXISTS "$ENV{VULKAN_SDK}/Include/vulkan/vulkan.h")
+        # Xcode 15+ 的 SDK sysroot 不再默认搜索 /usr/local/include 或 /opt/homebrew/include，
+        # 显式补上 Vulkan 头文件目录（优先 find_package 解析结果，再探测 LunarG SDK 与 Homebrew）。
+        if(Vulkan_INCLUDE_DIR AND EXISTS "${Vulkan_INCLUDE_DIR}/vulkan/vulkan.h")
+            target_include_directories(${target_name} PRIVATE "${Vulkan_INCLUDE_DIR}")
+        elseif(EXISTS "$ENV{VULKAN_SDK}/Include/vulkan/vulkan.h")
             target_include_directories(${target_name} PRIVATE "$ENV{VULKAN_SDK}/Include")
+        elseif(EXISTS "$ENV{VULKAN_SDK}/include/vulkan/vulkan.h")
+            target_include_directories(${target_name} PRIVATE "$ENV{VULKAN_SDK}/include")
         elseif(EXISTS "/usr/local/include/vulkan/vulkan.h")
             target_include_directories(${target_name} PRIVATE "/usr/local/include")
+        elseif(EXISTS "/opt/homebrew/include/vulkan/vulkan.h")
+            target_include_directories(${target_name} PRIVATE "/opt/homebrew/include")
         endif()
         target_compile_definitions(${target_name} PRIVATE
             "$<$<CONFIG:Debug>:DEBUG>"

@@ -92,7 +92,7 @@ on:
   workflow_dispatch:
     inputs:
       cross_platform:
-        description: 'Run full cross-platform matrix (macos-15, windows-2022, ubuntu-latest)'
+        description: 'Run full cross-platform matrix (self-hosted macOS MacMini, windows-2022, ubuntu-latest)'
         required: false
         default: false
         type: boolean
@@ -111,19 +111,28 @@ concurrency:
 
 jobs:
   core:
-    name: Neural suite (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: Neural suite (${{ matrix.label }})
+    runs-on: ${{ matrix.runs_on }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'push' || inputs.cross_platform == true) && '["macos-15", "windows-2022", "ubuntu-latest"]' || '["ubuntu-latest"]') }}
+        include: ${{ fromJSON((github.event_name == 'push' || inputs.cross_platform == true) && '[{"label":"macos-macmini","runs_on":["self-hosted","Vulkan","macOS","ARM64","M6","MacMini","Metal"]},{"label":"windows-2022","runs_on":"windows-2022"},{"label":"ubuntu-latest","runs_on":"ubuntu-latest"}]' || '[{"label":"ubuntu-latest","runs_on":"ubuntu-latest"}]') }}
     steps:
+      - name: Ensure Homebrew and .NET tools on macOS self-hosted PATH
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          for p in /opt/homebrew/bin /opt/homebrew/sbin /usr/local/bin /usr/local/share/dotnet "$HOME/.dotnet"; do
+            [ -d "$p" ] && echo "$p" >> "$GITHUB_PATH"
+          done
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
+        if: runner.os != 'macOS'
         with:
           python-version: '3.12'
       - uses: actions/setup-dotnet@v4
+        if: runner.os != 'macOS'
         with:
           dotnet-version: 8.0.x
 
@@ -145,10 +154,12 @@ jobs:
           cmake --build neural-material-build --config Release --parallel
           if [[ "${RUNNER_OS}" == "Windows" ]]; then
             TOOL="neural-material-build/Release/neural-material.exe"
+            PY=python
           else
             TOOL="neural-material-build/neural-material"
+            PY=python3
           fi
-          python Testing/Neural/verify_material.py \
+          "${PY}" Testing/Neural/verify_material.py \
             --tool "${TOOL}" \
             --fixtures EngineTest/assets/Neural/Material \
             | tee neural-material-results.json
@@ -159,7 +170,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: neural-logs-${{ matrix.os }}
+          name: neural-logs-${{ matrix.label }}
           path: |
             neural-build/Testing/Temporary/LastTest.log
             neural-material-results.json

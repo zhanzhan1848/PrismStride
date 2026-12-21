@@ -1,0 +1,8 @@
+<Project>
+  <PropertyGroup>
+    <!-- Allow net8.0 targets (Editor, CLI, Tests, PrimalBuild) to run on newer
+         installed .NET runtimes (e.g. .NET 9/10/11 from 'brew install dotnet')
+         without forcing a separate legacy dotnet@8 installation on fresh Macs. -->
+    <RollForward>Major</RollForward>
+  </PropertyGroup>
+</Project>

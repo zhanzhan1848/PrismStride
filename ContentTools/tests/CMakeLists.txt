@@ -559,7 +559,7 @@ if(APPLE AND FBX_LIB_DEBUG)
 endif()
 
 # ---- character-animation S1: FBX skeletal importer (需要 FBX SDK) ----
-if(APPLE OR WIN32)
+if((APPLE AND FBX_SDK_FOUND) OR WIN32)
     add_executable(TestFbxSkeletalImporter TestFbxSkeletalImporter.cpp)
 
     target_include_directories(TestFbxSkeletalImporter PRIVATE

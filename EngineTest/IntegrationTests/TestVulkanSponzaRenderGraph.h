@@ -106,6 +106,7 @@ private:
     bool InitializeIBL();
 
     primal::platform::window window_;
+    u32 presentationScale_{1};  // drawable pixels per window point
     primal::graphics::rhi::RHIDeviceBase* device_{nullptr};
     std::unique_ptr<primal::graphics::rhi::RHIDeviceBase,
                     decltype(&primal::graphics::rhi::DestroyRHIDevice)>
@@ -181,6 +182,11 @@ private:
 
     u64 frameCount_{0};
     bool subsystemsInitialized_{false};
+#if defined(__APPLE__)
+    NS::Object* timingActivity_{};
+    bool trackPresentationWindow_{};
+    void EndTimingActivity();
+#endif
     bool hasShutdown_{false};  // T4.6.5 part 35.7: re-entrancy guard
 
     // T4.6.5 part 38: ParticleSystem emitter for ForwardSceneRenderer Pass 4c.

@@ -76,8 +76,28 @@ void surface_cache_indirect_reconstruct()
     const uint T = irp.params.tile_size;
     const uint tilesX = A / T;
 
+    // Bilinear lattice over tile CENTERS: center of tile i sits at
+    // (i*T + T/2); this texel's position inside that lattice.
+    vec2 g = (vec2(texel) + 0.5) / float(T) - 0.5;
+    ivec2 i0 = ivec2(floor(g));
+    vec2 f = fract(g);
+
+    // No contributing tap means a zero output, even when a neighbour
+    // owns the same card. A missing centre alone is not sufficient.
+    ivec2 hi = ivec2(tilesX - 1u);
+    ivec2 loTap = clamp(i0, ivec2(0), hi);
+    ivec2 hiTap = clamp(i0 + 1, ivec2(0), hi);
+    vec4 a = texelFetch(tile_grid, loTap, 0);
+    vec4 b = texelFetch(tile_grid, ivec2(hiTap.x, loTap.y), 0);
+    vec4 c = texelFetch(tile_grid, ivec2(loTap.x, hiTap.y), 0);
+    vec4 d = texelFetch(tile_grid, hiTap, 0);
+    if (all(lessThanEqual(vec4(a.a, b.a, c.a, d.a), vec4(0.0)))) {
+        imageStore(indirect_out, ivec2(texel), vec4(0.0));
+        return;
+    }
+
     // Own surface evidence at this texel.
-    vec3 albedo = imageLoad(albedo_atlas, ivec2(texel)).rgb;
+    float ownDepth = texelFetch(depth_atlas, ivec2(texel), 0).r;
     vec2 ownEnc = texelFetch(normal_atlas, ivec2(texel), 0).rg;
     vec3 ownN = octDecode(ownEnc);
 
@@ -88,12 +108,6 @@ void surface_cache_indirect_reconstruct()
     vec4 ownAux = texelFetch(tile_aux, ivec2(ownTile), 0);
     uint ownCard = uint(round(ownAux.a));
 
-    // Bilinear lattice over tile CENTERS: center of tile i sits at
-    // (i*T + T/2); this texel's position inside that lattice.
-    vec2 g = (vec2(texel) + 0.5) / float(T) - 0.5;
-    ivec2 i0 = ivec2(floor(g));
-    vec2 f = fract(g);
-
     float wsum = 0.0;
     vec3 incident = vec3(0.0);
     for (int dy = 0; dy < 2; ++dy)
@@ -102,7 +116,7 @@ void surface_cache_indirect_reconstruct()
         float w = (dx == 0 ? (1.0 - f.x) : f.x) * (dy == 0 ? (1.0 - f.y) : f.y);
         if (w <= 0.0) continue;
 
-        vec4 grid = texelFetch(tile_grid, ti, 0);
+        vec4 grid = dy == 0 ? (dx == 0 ? a : b) : (dx == 0 ? c : d);
         if (grid.a <= 0.0) continue;                      // never-traced / invalid
 
         vec4 aux = texelFetch(tile_aux, ti, 0);
@@ -113,7 +127,6 @@ void surface_cache_indirect_reconstruct()
         if (dot(tapN, ownN) < 0.7) continue;              // 几何法线
 
         float tapDepth = aux.b;
-        float ownDepth = texelFetch(depth_atlas, ivec2(texel), 0).r;
         float dDepth = abs(tapDepth - ownDepth);
         if (dDepth > 2.0 * max(irp.params.hit_band, 0.30)) continue;   // 捕获深度
 
@@ -124,6 +137,7 @@ void surface_cache_indirect_reconstruct()
     vec3 outRadiance = vec3(0.0);
     float outValid = 0.0;
     if (wsum > 0.0) {
+        vec3 albedo = imageLoad(albedo_atlas, ivec2(texel)).rgb;
         outRadiance = (incident / wsum) * albedo;   // 材质乘法在此分离（plan §三.A）
         outValid = 1.0;
     }

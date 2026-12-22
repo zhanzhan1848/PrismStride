@@ -8,7 +8,6 @@
 #include "Graphics/RenderGraph/LumenCompareCapture.h"
 #include "LumenDDGIPass.h"
 #include "DDGIAnalyticHistoryPolicy.h"
-#include "DDGIProbePriority.h"
 #include "Engine/Graphics/Lumen/GIDebugParams.h"
 #include "Engine/Graphics/Lumen/GIWarmup.h"
 #include "Engine/Graphics/Lumen/DDGISlotMap.h"
@@ -608,7 +607,8 @@ bool LumenDDGIPass::InitializeResources(RHIDeviceBase* device, const DDGIRuntime
     PRIMAL_LOG_STREAM(Info, "Render") << "[LumenDDGI] Initialized (grid: "
               << params_.probe_count_x << "x" << params_.probe_count_y << "x" << params_.probe_count_z
               << " = " << totalProbes << " probes, "
-              << params_.rays_per_probe << " rays/probe)" << std::endl;
+              << params_.rays_per_probe << " rays/probe) variance_readback="
+              << (params_.far_update_budget ? "off" : depth_peaks_ ? "peaks" : "field") << std::endl;
     return true;
 }
 
@@ -1193,6 +1193,9 @@ void LumenDDGIPass::Shutdown() {
     variance_audit_ = {};
     depth_ring_copies_ = probe_update_offset_ = exec_frame_index_ = last_recorded_update_count_ = 0;
     probe_states_.clear();
+    priorities_.clear();
+    priority_scratch_.clear();
+    distance_scores_.clear();
     relocated_origins_cpu_.clear();
     relocated_origins_cpu_done_ = false;
     volume_data_ = {};
@@ -1746,7 +1749,13 @@ void LumenDDGIPass::CreatePipelines() {
     // Compile shaders
     auto traceShader = CompileShader("DDGITraceRays", "ddgi_trace_rays");
     auto irradianceShader = CompileShader("DDGIUpdateIrradiance", "ddgi_update_irradiance");
-    auto depthShader = CompileShader("DDGIUpdateDepth", "ddgi_update_depth");
+    ShaderHandle depthShader = handles::INVALID_SHADER;
+    if (device_->GetPlatform() == RHIPlatform::Vulkan && ray_sample_mode_ == 7u &&
+        !params_.far_update_budget && !depth_provenance_enabled_) {
+        depthShader = CompileShader("DDGIUpdateDepth_peaks", "ddgi_update_depth");
+    }
+    depth_peaks_ = depthShader != handles::INVALID_SHADER;
+    if (!depth_peaks_) depthShader = CompileShader("DDGIUpdateDepth", "ddgi_update_depth");
 
     // Split-pass shaders (ddgi_trace_sdf / ddgi_trace_finalize):
     //   Metal:   both entries live in DDGITraceRays.metal.
@@ -2033,13 +2042,11 @@ void LumenDDGIPass::CreatePipelines() {
     }
 }
 
-// T1.3 (C5): 3-slot readback ring, one depth field per slot (8 MB at the
-// default 16k-probe grid). Bandwidth cost ~0.1 ms/frame of GPU copy; buys
-// zero CPU-GPU sync points in the priority scheduler.
+// Three asynchronous slots. The compact producer and the legacy field copy
+// use the same frame selection and completion tickets.
 void LumenDDGIPass::CreateDepthReadbackRing() {
-    static constexpr u32 kFloatsPerProbe = 128;   // [mean64 | var64]
     const u64 probeCount = (u64)params_.probe_count_x * params_.probe_count_y * params_.probe_count_z;
-    const u64 bytes = probeCount * kFloatsPerProbe * sizeof(float);
+    const u64 bytes = VarianceReadbackBytes(probeCount);
     if (!params_.far_update_budget && !depth_readback_ring_.initialize(device_, bytes, 3)) {
         PRIMAL_LOG_STREAM(Warn, "Render")
             << "[LumenDDGI] depth readback ring init failed — scheduler falls back to distance/age priority."
@@ -2146,7 +2153,7 @@ bool LumenDDGIPass::CreateProbeTextures() {
     static constexpr u32 DDGI_DEPTH_RES = 8;
     static constexpr u32 DDGI_DEPTH_TEXELS = DDGI_DEPTH_RES * DDGI_DEPTH_RES; // 64
     static constexpr u32 DDGI_FLOATS_PER_PROBE = DDGI_DEPTH_TEXELS * 2; // 128
-    u64 depthSize = (u64)totalProbes * DDGI_FLOATS_PER_PROBE * sizeof(float);
+    const u64 depthSize = DepthFieldBytes(totalProbes);
     float depthMeanInit = ray_sample_mode_ == 7u ? -1.0f : params_.ray_max_distance;  // mode7 starts unmeasured; legacy modes retain open initialization
     float depthVarInit  = ray_sample_mode_ == 7u ? 0.0f : params_.probe_spacing * params_.probe_spacing * 0.25f; // non-zero avoids Chebyshev singularity
 
@@ -2158,7 +2165,7 @@ bool LumenDDGIPass::CreateProbeTextures() {
         desc.memoryUsage = GPUMemoryUsage::Dynamic;
         desc.bindFlags = static_cast<u32>(BufferUsageFlags::Storage) |
                          static_cast<u32>(ResourceUsage::UnorderedAccess);  // R20 UA 位（同 irradiance 注）
-        desc.structured.elementCount = totalProbes * DDGI_FLOATS_PER_PROBE;
+        desc.structured.elementCount = static_cast<u32>(depthSize / sizeof(float));
         desc.structured.elementStride = sizeof(float);
         depth_buffers_[i] = device_->CreateBuffer(desc);
         if (depth_buffers_[i] == handles::INVALID_RESOURCE) return false;
@@ -2166,8 +2173,7 @@ bool LumenDDGIPass::CreateProbeTextures() {
         // Initialize with sensible defaults（R20：经 FillProbeBufferBytes——
         // D3D12 端 buffer 已改道 DEFAULT，Map 可能失效）
         {
-            std::vector<float> depthInit(
-                static_cast<size_t>(totalProbes) * DDGI_FLOATS_PER_PROBE);
+            std::vector<float> depthInit(depthSize / sizeof(float));
             for (u32 p = 0; p < totalProbes; ++p) {
                 float* probe = depthInit.data() + static_cast<size_t>(p) * DDGI_FLOATS_PER_PROBE;
                 // First 64 floats: depth mean — fill with ray_max_distance (open)
@@ -2476,7 +2482,7 @@ bool LumenDDGIPass::CreateFieldResetTemplate() {
     const u64 n=u64(params_.probe_count_x)*params_.probe_count_y*params_.probe_count_z;
     reset_zero_bytes_=n*(depth_provenance_enabled_?2048u:144u);
     reset_depth_offset_=reset_zero_bytes_;
-    reset_confidence_offset_=reset_depth_offset_+n*512u;
+    reset_confidence_offset_=reset_depth_offset_+DepthFieldBytes(n);
     BufferDesc desc{}; desc.size=reset_confidence_offset_+n*16u;
     desc.type=BufferType::Structured; desc.memoryUsage=GPUMemoryUsage::Dynamic;
     desc.usage=GPUMemoryUsage::Dynamic; desc.bindFlags=static_cast<u32>(BufferUsageFlags::TransferSrc);
@@ -2508,7 +2514,7 @@ void LumenDDGIPass::RecordFieldReset(RHICommandBuffer* cmd) {
     };
     for(u32 i=0;i<3;++i) {
         copy(irradiance_buffers_[i],0,n*144u);
-        copy(depth_buffers_[i],reset_depth_offset_,n*512u);
+        copy(depth_buffers_[i],reset_depth_offset_,DepthFieldBytes(n));
         copy(depth_provenance_buffers_[i],0,n*2048u);
     }
     copy(confidence_buffer_,reset_confidence_offset_,n*16u);
@@ -2669,7 +2675,7 @@ bool LumenDDGIPass::TryClearProbeField() {
         constexpr u32 kFloatsPerProbe = kDepthTexels * 2;
         const float depthMeanInit = ray_sample_mode_ == 7u ? -1.0f : params_.ray_max_distance;
         const float depthVarInit = ray_sample_mode_ == 7u ? 0.0f : params_.probe_spacing * params_.probe_spacing * 0.25f;
-        depthReset.resize(static_cast<size_t>(probeCount) * kFloatsPerProbe);
+        depthReset.resize(DepthFieldBytes(probeCount) / sizeof(float));
         for (u32 pIdx = 0; pIdx < probeCount; ++pIdx) {
             float* probe = depthReset.data() + static_cast<size_t>(pIdx) * kFloatsPerProbe;
             for (u32 j = 0; j < kDepthTexels; ++j) probe[j] = depthMeanInit;
@@ -3315,6 +3321,11 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
             }
 
             _t1 = chr::steady_clock::now();
+            // The global constants and probe priorities use the same camera position.
+            const auto invView = rhi::math::Inverse(camera_data.view_matrix);
+            const math::v3 cameraPos = {
+                math::elem(invView, 3, 0), math::elem(invView, 3, 1), math::elem(invView, 3, 2)
+            };
             // ---- Upload GlobalShaderData ----
             {
                 // Must match CommonTypes.metal GlobalShaderData layout
@@ -3346,11 +3357,7 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                     // Cache for finalize's screen-space prev_color sampling.
                     current_view_projection_ = mapped->ViewProjection;
 
-                    math::m4x4 invView = rhi::math::Inverse(camera_data.view_matrix);
-                    mapped->CameraPositionAndViewWidth = {
-                        math::elem(invView, 3, 0), math::elem(invView, 3, 1),
-                        math::elem(invView, 3, 2), (float)0.0f  // No screen dimensions needed for DDGI
-                    };
+                    mapped->CameraPositionAndViewWidth = { cameraPos.x, cameraPos.y, cameraPos.z, 0.0f };
 
                     auto& vm = camera_data.view_matrix;
                     mapped->CameraDirectionAndViewHeight = {
@@ -3675,7 +3682,7 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                 const VarianceFenceTicket::Entry* certified=nullptr;
                 bool sourceMismatch=false;
                 if(varianceFenced && ringReady && rbSlot<3) {
-                    const u64 byteCount = u64(probeCountTotal) * 128u * sizeof(float);
+                    const u64 byteCount = VarianceReadbackBytes(probeCountTotal);
                     if (exactAge) {
                         certified = variance_fence_ticket_.TakeSubmittedTwoFramesAgo(device_->FrameSlotCompletions(), current_frame_index);
                         if (certified) {
@@ -3766,14 +3773,17 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                     }
                 }
                 if (depthData) {
-                    static constexpr u32 DDGI_DEPTH_TEXELS = 64;
-                    static constexpr u32 DDGI_FLOATS_PER_PROBE = DDGI_DEPTH_TEXELS * 2;
-                    for (u32 i = 0; i < probeCountTotal; ++i) {
-                        float maxVar = 0.0f;
-                        for (u32 o = 0; o < DDGI_DEPTH_TEXELS; ++o) {
-                            maxVar = std::max(maxVar, depthData[i * DDGI_FLOATS_PER_PROBE + DDGI_DEPTH_TEXELS + o]);
+                    if (depth_peaks_) {
+                        for (u32 i = 0; i < probeCountTotal; ++i)
+                            probe_states_[i].max_depth_variance = depthData[i];
+                    } else {
+                        for (u32 i = 0; i < probeCountTotal; ++i) {
+                            const float* variance = depthData + i * 128u + 64u;
+                            float maxVar = 0.0f;
+                            for (u32 o = 0; o < 64u; ++o)
+                                maxVar = std::max(maxVar, variance[o]);
+                            probe_states_[i].max_depth_variance = maxVar;
                         }
-                        probe_states_[i].max_depth_variance = maxVar;
                     }
                     if(varianceFenced)variance_cpu_confirmed_=true;
                     if(cpuHistory)cpuHistory->variance_confirmed=variance_cpu_confirmed_;
@@ -3790,61 +3800,83 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                 // scores break on probe index, so the same score vector selects
                 // the same probes on MSVC / libc++ / any stdlib. See the header
                 // for the measured tie that desynchronized the f350 schedules.
-                std::vector<DDGIProbePriority> priorities(probeCountTotal);
-                // f350 scheduler digest: FNV over the per-index score bits (input
-                // fingerprint, independent of the sort) so a D3D12 log and a
-                // Vulkan log can be compared directly instead of inferring the
-                // schedule from the three sampled probes.
-                u64 scoreIndexDigest = 1469598103934665603ull;
+                auto& priorities = priorities_;
+                priorities.resize(probeCountTotal);
+                // Do not cap age at 30 frames: camera-distance and variance
+                // terms otherwise starve the right-arcade probes for >200
+                // frames. DDGI_AGE_CAP=30 restores the former scheduler.
+                static const bool cappedAge = std::getenv("DDGI_AGE_CAP") != nullptr;
 
-                // Extract camera position from inverse view (already computed above)
-                math::v3 cameraPos = {
-                    0.0f, 0.0f, 0.0f  // placeholder, computed below
-                };
-                {
-                    math::m4x4 invView = rhi::math::Inverse(camera_data.view_matrix);
-                    cameraPos = { math::elem(invView, 3, 0), math::elem(invView, 3, 1), math::elem(invView, 3, 2) };
+                // Grid dimensions and spacing are fixed for this volume's lifetime.
+                // Only the geometric term survives across frames.
+                if (distance_scores_.empty() ||
+                    distance_camera_.x != cameraPos.x || distance_camera_.y != cameraPos.y ||
+                    distance_camera_.z != cameraPos.z || distance_origin_.x != probe_origin_.x ||
+                    distance_origin_.y != probe_origin_.y || distance_origin_.z != probe_origin_.z) {
+                    distance_camera_ = cameraPos;
+                    distance_origin_ = probe_origin_;
+                    distance_scores_.resize(probeCountTotal);
+                    // Walk X contiguously. Compute the other two coordinates once per row.
+                    const u32 width = params_.probe_count_x;
+                    for (u32 row = 0; row < probeCountTotal; row += width) {
+                        const u32 iy = (row / width) % params_.probe_count_y;
+                        const u32 iz = (row / width) / params_.probe_count_y;
+                        for (u32 ix = 0; ix < width; ++ix) {
+                            const u32 i = row + ix;
+                            math::v3 probePos = {
+                                probe_origin_.x + (float)ix * params_.probe_spacing,
+                                probe_origin_.y + (float)iy * params_.probe_spacing,
+                                probe_origin_.z + (float)iz * params_.probe_spacing
+                            };
+
+                            math::v3 diff = probePos - cameraPos;
+                            // Preserve the reduction order of the original priority loop.
+                            // Reassociation here can change the order of nearly tied probes.
+                            {
+#ifdef __clang__
+#pragma clang fp reassociate(off) contract(off)
+#endif
+                                const float dx = 1.0f + diff.x * diff.x;
+                                const float yz = diff.y * diff.y + diff.z * diff.z;
+                                distance_scores_[i] = 1.0f / (dx + yz);
+                            }
+                        }
+                    }
                 }
 
                 for (u32 i = 0; i < probeCountTotal; ++i) {
-                    // Compute probe world position
-                    u32 ix = i % params_.probe_count_x;
-                    u32 iy = (i / params_.probe_count_x) % params_.probe_count_y;
-                    u32 iz = i / (params_.probe_count_x * params_.probe_count_y);
-                    math::v3 probePos = {
-                        probe_origin_.x + (float)ix * params_.probe_spacing,
-                        probe_origin_.y + (float)iy * params_.probe_spacing,
-                        probe_origin_.z + (float)iz * params_.probe_spacing
-                    };
-
-                    math::v3 diff = probePos - cameraPos;
-                    float dist2 = diff.x * diff.x + diff.y * diff.y + diff.z * diff.z;
-                    float distScore = 1.0f / (1.0f + dist2);
-                    // Quantized 1/256: absorbs DXBC/SPIR-V rounding in the
-                    // GPU-computed variance term without reordering probes that
-                    // differ by more than ~0.4% of the saturation range.
                     const float varianceScore = DDGIVarianceScore(
                         probe_states_[i].max_depth_variance, maxExpectedVariance);
-                    // Do not cap age at 30 frames: camera-distance and variance
-                    // terms otherwise starve the right-arcade probes for >200
-                    // frames. DDGI_AGE_CAP=30 restores the former scheduler.
-                    static const bool cappedAge = std::getenv("DDGI_AGE_CAP") != nullptr;
-                    float age = float(current_frame_index - probe_states_[i].last_update_frame);
-                    float ageScore = (cappedAge ? std::min(age, 30.0f) : age) / 30.0f;
-
-                    priorities[i] = { i, DDGIPriorityScore(distScore, varianceScore, ageScore) };
-                    scoreIndexDigest = DDGIFnv1aU32(scoreIndexDigest,
-                        std::bit_cast<u32>(priorities[i].score));
-                    if(cpuHistory) {cpu_stall_audit::Hash(cpuHistory->max_hash,std::bit_cast<u32>(probe_states_[i].max_depth_variance));
-                        cpu_stall_audit::Hash(cpuHistory->score_hash,std::bit_cast<u32>(priorities[i].score));
-                        cpu_stall_audit::Hash(cpuHistory->age_hash,probe_states_[i].last_update_frame);}
+                    const float age = float(current_frame_index - probe_states_[i].last_update_frame);
+                    const float frames = cappedAge ? std::min(age, 30.0f) : age;
+                    priorities[i] = { i, DDGIPriorityScore(distance_scores_[i], varianceScore, frames, 1.0f / 30.0f) };
                 }
 
-                if(cpuHistory)cpuHistory->scores_valid=true;
+                if (cpuHistory) {
+                    for (u32 i = 0; i < probeCountTotal; ++i) {
+                        cpu_stall_audit::Hash(cpuHistory->max_hash, std::bit_cast<u32>(probe_states_[i].max_depth_variance));
+                        cpu_stall_audit::Hash(cpuHistory->score_hash, std::bit_cast<u32>(priorities[i].score));
+                        cpu_stall_audit::Hash(cpuHistory->age_hash, probe_states_[i].last_update_frame);
+                    }
+                    cpuHistory->scores_valid = true;
+                }
+                // Default 350 (the f350 gate frame); DDGI_SELECT_DIGEST_FRAME
+                // lets a short local capture exercise the same digest.
+                static const u32 selectDigestFrame = [] {
+                    const char* e = std::getenv("DDGI_SELECT_DIGEST_FRAME");
+                    return e ? static_cast<u32>(std::strtoul(e, nullptr, 10)) : 350u;
+                }();
+                const bool emitSelectDigest = current_frame_index == selectDigestFrame &&
+                    std::getenv("PRIMAL_F350_GI_BINDINGS");
+                u64 scoreIndexDigest = 1469598103934665603ull;
+                if (emitSelectDigest) {
+                    // Fingerprint score bits in probe-index order, before sorting.
+                    for (const auto& probe : priorities)
+                        scoreIndexDigest = DDGIFnv1aU32(scoreIndexDigest, std::bit_cast<u32>(probe.score));
+                }
                 segment("ddgi.priority");
-                // Partial sort: top-N only, deterministic total order.
-                updateCount = DDGISelectTopProbes(priorities,
-                    std::min(max_probes_per_frame_, probeCountTotal));
+                // Keep deterministic score/index order for both full and partial updates.
+                updateCount = DDGISelectTopProbes(priorities, max_probes_per_frame_, priority_scratch_);
 
                 segment("ddgi.priority_sort");
                 // Write update list buffer
@@ -3856,19 +3888,18 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                     PRIMAL_LOG_STREAM(Error, "Render") << "DDGI probe selection upload is unavailable";
                     return;
                 }
+                // A full selection is a permutation. Stamp ages sequentially while preserving GPU order.
+                const bool fullUpdate = updateCount == probeCountTotal;
                 for (u32 i = 0; i < updateCount; ++i) {
-                    updateList[i] = priorities[i].index;
-                    if(cpuHistory)cpu_stall_audit::Selection(*cpuHistory,updateList[i]);
-                    probe_states_[priorities[i].index].last_update_frame = current_frame_index;
+                    const u32 index = priorities[i].index;
+                    updateList[i] = index;
+                    probe_states_[fullUpdate ? i : index].last_update_frame = current_frame_index;
                 }
-                // Default 350 (the f350 gate frame); DDGI_SELECT_DIGEST_FRAME
-                // lets a short local capture exercise the same digest.
-                static const u32 selectDigestFrame = [] {
-                    const char* e = std::getenv("DDGI_SELECT_DIGEST_FRAME");
-                    return e ? static_cast<u32>(std::strtoul(e, nullptr, 10)) : 350u;
-                }();
-                if (current_frame_index == selectDigestFrame && updateCount >= 4 &&
-                    std::getenv("PRIMAL_F350_GI_BINDINGS")) {
+                if (cpuHistory) {
+                    for (u32 i = 0; i < updateCount; ++i)
+                        cpu_stall_audit::Selection(*cpuHistory, priorities[i].index);
+                }
+                if (emitSelectDigest && updateCount >= 4) {
                     u64 idDigest = 1469598103934665603ull;
                     u64 ageDigest = 1469598103934665603ull;
                     for (u32 i = 0; i < updateCount; ++i)
@@ -4116,8 +4147,8 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
             // different brightness states.
             if (!farPolicy && updateCount < probeCountTotal) {
                 const u64 irradianceBytes = (u64)probeCountTotal * 9u * sizeof(math::v4);
-                static constexpr u32 kDepthFloatsPerProbe = 64u * 2u;
-                const u64 depthBytes = (u64)probeCountTotal * kDepthFloatsPerProbe * sizeof(float);
+                // Carry the maxima of untouched probes along with their moments.
+                const u64 depthBytes = DepthFieldBytes(probeCountTotal);
                 cmd->CopyBuffer(irradiance_buffers_[histIdx], irradiance_buffers_[outIdx],
                                 0, 0, irradianceBytes);
                 cmd->CopyBuffer(depth_buffers_[histIdx], depth_buffers_[outIdx],
@@ -4845,7 +4876,7 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                     lumencompare::Output(device_, cmd, "DDGI.DepthMomentsBefore", "global", depthParams[0].resource, true);
                     lumencompare::Output(device_, cmd, "DDGI.DepthMomentsBefore", "volume", depthParams[1].resource, true);
                     lumencompare::Output(device_, cmd, "DDGI.DepthMomentsBefore", "rays", depthParams[2].resource, true);
-                    lumencompare::Output(device_, cmd, "DDGI.DepthMomentsBefore", "history", depthParams[3].resource, true);
+                    lumencompare::BufferSlice(device_, cmd, "DDGI.DepthMomentsBefore", "history", depthParams[3].resource, 0, u64(probeCountTotal) * 512u);
                     lumencompare::Output(device_, cmd, "DDGI.DepthMomentsBefore", "update-list", depthParams[5].resource, true);
                     lumencompare::Output(device_, cmd, "DDGI.DepthMomentsBefore", "origins", relocated_origins_, true);
                     const auto directory = std::filesystem::path(std::getenv("LUMEN_COMPARE_DIR")) /
@@ -4882,7 +4913,7 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                 }
 
                 if (depthWitness)
-                    lumencompare::Output(device_, cmd, "DDGI.DepthMomentsAfter", "output", depthParams[4].resource, true);
+                    lumencompare::BufferSlice(device_, cmd, "DDGI.DepthMomentsAfter", "output", depthParams[4].resource, 0, u64(probeCountTotal) * 512u);
                 if (!historyProbes.empty()) {
                     historySlice("DDGI.History.PostDepth","depth",depth_buffers_[outIdx],512);
                     historySlice("DDGI.History.PostDepth","sh",irradiance_buffers_[outIdx],144);
@@ -4897,7 +4928,8 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                 // waited in BeginFrame covers slot age = 3 frames.
                 if (!farPolicy && depth_readback_ring_.is_initialized()) {
                     const u32 rbSlot = varianceFenced ? variance_fence_ticket_.Slot() : depth_readback_ring_.slot_for_frame(camera_data.frame_index);
-                    const u64 depthBytes = (u64)probeCountTotal * 128u * sizeof(float);
+                    const u64 depthBytes = VarianceReadbackBytes(probeCountTotal);
+                    const u64 offset = depth_peaks_ ? u64(probeCountTotal) * 128u * sizeof(float) : 0;
                     const bool recordCopy=rbSlot<3 && (!varianceFenced || (VarianceFenceSceneStillCurrent() && depthBytes<=depth_readback_ring_.buffer_size() &&
                         variance_fence_ticket_.Record(depth_readback_ring_.buffer(rbSlot),depthBytes,depth_buffers_[outIdx],current_frame_index,
                             variance_scene_epoch_,variance_source_digest_,variance_generation_)));
@@ -4905,7 +4937,7 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                         // Sparse fields contain both inherited (copy) and updated (compute) texels.
                         cmd->MemoryBarrier(PipelineStage::ComputeShader | PipelineStage::Transfer, PipelineStage::Transfer,
                                            AccessFlag::ShaderWrite | AccessFlag::TransferWrite, AccessFlag::TransferRead);
-                        cmd->CopyBuffer(depth_buffers_[outIdx],depth_readback_ring_.buffer(rbSlot),0,0,depthBytes);
+                        cmd->CopyBuffer(depth_buffers_[outIdx],depth_readback_ring_.buffer(rbSlot),offset,0,depthBytes);
                         cmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Host, AccessFlag::TransferWrite, AccessFlag::HostRead);
                         ++depth_ring_copies_;
                     }

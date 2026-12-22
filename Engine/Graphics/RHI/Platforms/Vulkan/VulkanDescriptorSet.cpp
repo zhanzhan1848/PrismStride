@@ -18,6 +18,7 @@
 
 #include <iostream>
 #include <cstdio>
+#include <memory_resource>
 #include <vector>
 #include <fstream>
 #include <cstdlib>
@@ -87,9 +88,15 @@ void VulkanDescriptorSet::Update(const WriteDescriptorSet* writes, u32 writeCoun
     VkDevice dev = static_cast<VulkanDevice&>(device_).GetNativeDevice();
     VulkanDevice& vk = static_cast<VulkanDevice&>(device_);
 
-    std::vector<VkWriteDescriptorSet> vkWrites;
-    std::vector<VkDescriptorBufferInfo> bufInfos;
-    std::vector<VkDescriptorImageInfo>  imgInfos;
+    static const bool layoutTrace = std::getenv("PRIMAL_RG_LAYOUT_TRACE") != nullptr;
+    // Cover the deferred pass's 20 single descriptors on the stack.
+    // Larger writes and descriptor arrays can still use the upstream allocator.
+    alignas(VkWriteDescriptorSet) std::byte scratch[20 * (sizeof(VkWriteDescriptorSet) + sizeof(VkDescriptorImageInfo))];
+    std::pmr::monotonic_buffer_resource storage(scratch, sizeof(scratch));
+    std::pmr::vector<VkWriteDescriptorSet> vkWrites(&storage);
+    vkWrites.reserve(writeCount);
+    std::pmr::vector<VkDescriptorBufferInfo> bufInfos(&storage);
+    std::pmr::vector<VkDescriptorImageInfo> imgInfos(&storage);
     // R10 taskC（UB 加固）：原 reserve(writeCount*4) 是启发式——一旦写入的
     // descriptorCount 总和超过该值（数组型绑定），后续 push_back 触发向量
     // 重分配，先前 vw.pBufferInfo/pImageInfo 存进的指针全部悬垂，
@@ -162,7 +169,7 @@ void VulkanDescriptorSet::Update(const WriteDescriptorSet* writes, u32 writeCoun
                     VkDescriptorImageInfo ii{};
                     VulkanTexture* tex = vk.GetTexture(w.imageInfo[j].imageView);
                     // P0-B 定位（PRIMAL_RG_LAYOUT_TRACE=1）: sampled 绑定追踪
-                    if (tex && std::getenv("PRIMAL_RG_LAYOUT_TRACE")) {
+                    if (tex && layoutTrace) {
                         fprintf(stderr, "[DSSAMPLED] set=%p binding=%u img=0x%llx name='%s'\n",
                                 (void*)set_, w.dstBinding,
                                 (unsigned long long)(uintptr_t)tex->GetNativeImage(),
@@ -185,7 +192,7 @@ void VulkanDescriptorSet::Update(const WriteDescriptorSet* writes, u32 writeCoun
                     // P0-B 定位（PRIMAL_RG_LAYOUT_TRACE=1）: storage image 绑定
                     // 追踪——与 [RGTRACE] 的 img= 句柄同键，用于把"无 barrier 的
                     // storage 写"归属到具体 set/binding。
-                    if (tex && std::getenv("PRIMAL_RG_LAYOUT_TRACE")) {
+                    if (tex && layoutTrace) {
                         fprintf(stderr, "[DSWRITE] set=%p binding=%u img=0x%llx\n",
                                 (void*)set_, w.dstBinding,
                                 (unsigned long long)(uintptr_t)tex->GetNativeImage());
@@ -213,8 +220,7 @@ void VulkanDescriptorSet::Update(const WriteDescriptorSet* writes, u32 writeCoun
         vkUpdateDescriptorSets(dev, static_cast<u32>(vkWrites.size()), vkWrites.data(), 0, nullptr);
         // Explicit rho diagnostic only: record the exact native writes supplied
         // to Vulkan, for joining to actual compute descriptor-set bindings.
-        if (const char* prefix = ddgiRecordedComputeAuditPrefix(); prefix && *prefix && std::getenv("DDGI_DUMP") &&
-            std::strcmp(std::getenv("DDGI_DUMP"), "2") == 0) {
+        if (const char* prefix = ddgiRecordedComputeAuditPrefix(); prefix && *prefix) {
             std::ofstream trace(std::string(prefix) + ".native-descriptor-writes.jsonl", std::ios::app);
             for (const auto& w : vkWrites) {
                 const WriteDescriptorSet* original = nullptr;

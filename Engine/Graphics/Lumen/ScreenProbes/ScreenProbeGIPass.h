@@ -187,6 +187,7 @@ class SurfaceCachePass;
 
 class ScreenProbeGIPass {
     bool authored_sky_ = false;
+    bool image_requested_ = true;
 public:
     void SetAuthoredSky(bool active) { authored_sky_ = active; }
     ScreenProbeGIPass() = default;
@@ -204,15 +205,16 @@ public:
         rendergraph::RGResourceHandle prev_frame_color,
         const ScreenProbeCameraData& camera_data,
         u32 current_frame_index,
-        rendergraph::RGResourceHandle hzb_texture = rendergraph::RGResourceHandle{});  // T5.1 near-field
+        rendergraph::RGResourceHandle hzb_texture = rendergraph::RGResourceHandle{},  // T5.1 near-field
+        bool reconstruct_image = true);
 
     bool IsInitialized() const { return initialized_; }
 
     /// Get the output GI texture for direct sampling in other passes.
-    rhi::ResourceHandle GetOutputTexture() const { return output_texture_; }  // DEBUG: bypass denoise
+    rhi::ResourceHandle GetOutputTexture() const { return image_requested_ ? output_texture_ : rhi::handles::INVALID_RESOURCE; }  // DEBUG: bypass denoise
     // 滤波后输出（fusion 实际消费的纹理）——诊断 readback 用持久物理句柄，
     // 绕开 RG 瞬态资源的 CopySource 布局迁移（Vulkan 下拷贝回零）。
-    rhi::ResourceHandle GetFilteredOutputTexture() const { return output_texture_filtered_; }
+    rhi::ResourceHandle GetFilteredOutputTexture() const { return image_requested_ ? output_texture_filtered_ : rhi::handles::INVALID_RESOURCE; }
 
     // Internal owner mirror: material ID, opaque proxy contract, owner ID,
     // camera frame stamp. Unknown contracts keep the original fallback.

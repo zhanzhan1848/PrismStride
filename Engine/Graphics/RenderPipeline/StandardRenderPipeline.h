@@ -1,5 +1,6 @@
 #pragma once
 #include <future>
+#include <optional>
 
 #include "RenderPipeline.h"
 #include "Graphics/Scene/WorldLightSnapshot.h"
@@ -706,6 +707,7 @@ private:
     void CancelWorldLightUpload(u32 index);
     void RefreshLightingHistory();
     u64 world_geometry_revision_{};
+    bool NeedsScreenProbeImage(bool fuseGI) const;
     bool NeedsWorldRadianceCache() const;
     bool NeedsSurfaceLighting() const;
     // Only the isolated smoke fixture substitutes a wait result. Production
@@ -738,11 +740,14 @@ private:
     bool product_world_gi_ = false;
     bool force_legacy_lighting_for_test_ = false;
     bool world_lights_enabled_ = false;
+    std::optional<u32> world_light_sampling_seed_; // Vulkan main view, selected with the shader
     bool world_bounce_requested_ = false;
     int sky_display_mode_{-1};
     rhi::ResourceHandle display_sky_cube_{rhi::handles::INVALID_RESOURCE};
     rhi::ResourceHandle diffuse_sky_cube_{rhi::handles::INVALID_RESOURCE};
     rhi::ShaderHandle world_light_shader_{rhi::handles::INVALID_SHADER};
+    rhi::ShaderHandle world_light_shadowed_point_shader_{rhi::handles::INVALID_SHADER};
+    std::array<rhi::ShaderHandle, 2> stable_neighbor_shaders_{rhi::handles::INVALID_SHADER, rhi::handles::INVALID_SHADER};
     rhi::ShaderHandle world_light_fast_shader_{rhi::handles::INVALID_SHADER};
     rhi::ShaderHandle world_light_miss_cs_{rhi::handles::INVALID_SHADER};
     WorldLightProfile world_light_profile_{};
@@ -750,6 +755,10 @@ private:
     WorldLightGrid2 grid2_;
     WorldLightGridUploads grid_uploads_;
     u64 light_snapshot_{}, validated_grid_version_{};
+    u64 di_box_digest_{};
+    WorldLightEmptyBox di_empty_box_{};
+    SampledPointGroup di_points_{}; // cached alongside the WLS1 candidate words
+    u64 di_light_epoch_{1}; // stable across motion, changes on a different sampling population
     u64 candidate_scene_epoch_{~u64(0)}, candidate_revision_{};
     u32 candidate_cell_capacity_{};
     std::vector<WorldLightRecord> candidate_lights_;

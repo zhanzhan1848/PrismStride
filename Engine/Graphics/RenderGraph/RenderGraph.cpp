@@ -15,7 +15,6 @@
 #include <cstring>
 #include <iostream>
 #include <sstream>
-#include <stack>
 #include <unordered_set>
 #include "Engine/Common/CoreLogStream.h"
 #include "P0GraphAudit.inl"
@@ -69,7 +68,6 @@ void RenderGraph::Clear() {
 
     passes_.clear();
     resources_.clear();
-    resourceMap_.clear();
     activePasses_.clear();
     // importedPhysical_ is per-frame bookkeeping (see header): stale entries
     // from previous frames would flag every legitimate re-import of a
@@ -237,12 +235,11 @@ void RenderGraph::CleanupPool() {
 // onto the existing identity instead of creating a second, blind one —
 // Read/Write declarations from every alias land on the same resource state,
 // so producer/consumer edges and barriers stay visible.
-RGResourceHandle RenderGraph::ResolveImportIdentity(const std::string& name, rhi::ResourceHandle resource) {
-    auto it = importedPhysical_.find(resource);
-    if (it == importedPhysical_.end()) {
-        return kInvalidRGResourceHandle;
-    }
-    if (std::getenv("PRIMAL_RG_STRICT_IMPORT")) {
+std::pair<RGResourceHandle, bool> RenderGraph::ResolveImportIdentity(
+        const std::string& name, rhi::ResourceHandle resource) {
+    const auto [it, inserted] = importedPhysical_.try_emplace(
+        resource, RGResourceHandle{static_cast<u32>(resources_.size() + 1), 0});
+    if (!inserted && std::getenv("PRIMAL_RG_STRICT_IMPORT")) {
         static thread_local std::unordered_set<std::string> traced;
         std::string key = name + "#" + std::to_string(resource);
         if (traced.insert(std::move(key)).second) {
@@ -252,38 +249,27 @@ RGResourceHandle RenderGraph::ResolveImportIdentity(const std::string& name, rhi
                 << std::endl;
         }
     }
-    return it->second;
+    return {it->second, inserted};
 }
 
 RGResourceHandle RenderGraph::ImportResource(const std::string& name, rhi::ResourceHandle resource,
                                               rhi::ResourceState initialState) {
-    RGResourceHandle existing = ResolveImportIdentity(name, resource);
-    if (existing.IsValid()) {
-        resourceMap_[name] = existing;
-        return existing;
-    }
-    RGResourceHandle handle = {static_cast<u32>(resources_.size() + 1), 0};
-    importedPhysical_.emplace(resource, handle);
+    const auto [handle, inserted] = ResolveImportIdentity(name, resource);
+    if (!inserted) return handle;
     auto rgResource = std::make_unique<RenderGraphResource>(name, handle, RGResourceType::Unknown);
     rgResource->SetImportedResource(resource);
     rgResource->SetInitialState(initialState);
 
 
     resources_.push_back(std::move(rgResource));
-    resourceMap_[name] = handle;
     return handle;
 }
 
 RGResourceHandle RenderGraph::ImportTexture(const std::string& name, rhi::ResourceHandle resource,
                                              const rhi::TextureDesc& desc,
                                              rhi::ResourceState initialState) {
-    RGResourceHandle existing = ResolveImportIdentity(name, resource);
-    if (existing.IsValid()) {
-        resourceMap_[name] = existing;
-        return existing;
-    }
-    RGResourceHandle handle = {static_cast<u32>(resources_.size() + 1), 0};
-    importedPhysical_.emplace(resource, handle);
+    const auto [handle, inserted] = ResolveImportIdentity(name, resource);
+    if (!inserted) return handle;
     auto rgResource = std::make_unique<RenderGraphTexture>(name, handle, desc);
     rgResource->SetImportedResource(resource);
     rgResource->AddFlag(RGResourceFlags::Imported);
@@ -291,27 +277,20 @@ RGResourceHandle RenderGraph::ImportTexture(const std::string& name, rhi::Resour
 
 
     resources_.push_back(std::move(rgResource));
-    resourceMap_[name] = handle;
     return handle;
 }
 
 RGResourceHandle RenderGraph::ImportBuffer(const std::string& name, rhi::ResourceHandle resource,
                                             const rhi::BufferDesc& desc,
                                             rhi::ResourceState initialState) {
-    RGResourceHandle existing = ResolveImportIdentity(name, resource);
-    if (existing.IsValid()) {
-        resourceMap_[name] = existing;
-        return existing;
-    }
-    RGResourceHandle handle = {static_cast<u32>(resources_.size() + 1), 0};
-    importedPhysical_.emplace(resource, handle);
+    const auto [handle, inserted] = ResolveImportIdentity(name, resource);
+    if (!inserted) return handle;
     auto rgResource = std::make_unique<RenderGraphBuffer>(name, handle, desc);
     rgResource->SetImportedResource(resource);
     rgResource->AddFlag(RGResourceFlags::Imported);
     rgResource->SetInitialState(initialState);
 
     resources_.push_back(std::move(rgResource));
-    resourceMap_[name] = handle;
     return handle;
 }
 
@@ -328,7 +307,6 @@ RGResourceHandle RenderGraph::CreateTexture(const std::string& name, const rhi::
     rgResource->AddFlag(RGResourceFlags::Transient);
     
     resources_.push_back(std::move(rgResource));
-    resourceMap_[name] = handle;
     return handle;
 }
 
@@ -338,7 +316,6 @@ RGResourceHandle RenderGraph::CreateBuffer(const std::string& name, const rhi::B
     rgResource->AddFlag(RGResourceFlags::Transient);
 
     resources_.push_back(std::move(rgResource));
-    resourceMap_[name] = handle;
     return handle;
 }
 
@@ -425,16 +402,8 @@ void RenderGraph::Compile() {
 }
 
 void RenderGraph::CullPasses() {
-    std::stack<RenderGraphPass*> passStack;
-    std::unordered_set<RenderGraphPass*> visited;
-
-    // 1. 标记所有 Pass 为剔除状态
-    for (auto& pass : passes_) {
-        pass->SetCulled(true);
-    }
+    // 用剔除标记去重，复用活跃列表作为依赖遍历队列。
     activePasses_.clear();
-
-    // 2. 收集根节点 Pass
     for (auto& pass : passes_) {
         bool isRoot = pass->HasSideEffect();
         
@@ -449,35 +418,25 @@ void RenderGraph::CullPasses() {
             }
         }
 
+        pass->SetCulled(!isRoot);
         if (isRoot) {
-            passStack.push(pass.get());
+            activePasses_.push_back(pass.get());
         }
     }
 
-    // 3. 遍历依赖图
-    while (!passStack.empty()) {
-        auto* pass = passStack.top();
-        passStack.pop();
-
-        if (visited.count(pass)) {
-            continue;
-        }
-        visited.insert(pass);
-
-        // 标记为活跃
-        pass->SetCulled(false);
-
-        // 遍历输入资源，将生产者 Pass 加入栈
+    for (size_t i = 0; i < activePasses_.size(); ++i) {
+        auto* pass = activePasses_[i];
         for (const auto& input : pass->GetInputs()) {
-            auto* resource = input.resource;
-            auto* producer = resource->GetProducer();
-            if (producer && !visited.count(producer)) {
-                passStack.push(producer);
+            auto* producer = input.resource->GetProducer();
+            if (producer && producer->IsCulled()) {
+                producer->SetCulled(false);
+                activePasses_.push_back(producer);
             }
         }
     }
 
-    // 4. 构建 activePasses_ 列表 (保持原有拓扑顺序)
+    // 执行顺序仍按原有拓扑顺序。
+    activePasses_.clear();
     for (auto& pass : passes_) {
         if (!pass->IsCulled()) {
             activePasses_.push_back(pass.get());
@@ -529,6 +488,13 @@ static bool IsCompatible(const rhi::BufferDesc& a, const rhi::BufferDesc& b) {
 }
 
 void RenderGraph::AllocateResources() {
+    const auto needsAllocation = [](const auto& resource) {
+        const auto flags = resource->GetFlags();
+        return HasFlag(flags, RGResourceFlags::Transient) &&
+               !HasFlag(flags, RGResourceFlags::Imported) && resource->GetFirstPass();
+    };
+    if (std::none_of(resources_.begin(), resources_.end(), needsAllocation)) return;
+
     // 1. Build Pass Index Map for O(1) lookup
     std::unordered_map<RenderGraphPass*, u32> passIndexMap;
     for (u32 i = 0; i < activePasses_.size(); ++i) {
@@ -542,14 +508,7 @@ void RenderGraph::AllocateResources() {
     utl::vector<utl::vector<RenderGraphResource*>> resourcesEndingAt(activePasses_.size());
 
     for (const auto& resource : resources_) {
-        // Only manage transient resources that are not imported
-        if (!HasFlag(resource->GetFlags(), RGResourceFlags::Transient) || 
-            HasFlag(resource->GetFlags(), RGResourceFlags::Imported)) {
-            continue;
-        }
-        
-        // If resource is not used, skip
-        if (!resource->GetFirstPass()) continue;
+        if (!needsAllocation(resource)) continue;
 
         u32 startIdx = passIndexMap[resource->GetFirstPass()];
         u32 endIdx = passIndexMap[resource->GetLastPass()];

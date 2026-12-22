@@ -61,44 +61,74 @@ inline std::vector<u32> BuildWorldLightGrid(std::span<const InstanceData> instan
         words[8+axis] = std::bit_cast<u32>(1.f / step[axis]);
     }
 
-    for (u32 cell = 0; cell < cellCount; ++cell) {
-        const u32 coordinate[]{cell % side, (cell / side) % side, cell / (side * side)};
-        float cellLow[3], cellHigh[3];
+    // Test one light against eight X cells together. A full cell stays
+    // closed after overflow because the shader falls back to the full list.
+    constexpr u32 rows = side * side;
+    std::array<u32, rows> open;
+    open.fill((1u << side) - 1u);
+    // Temporary cell slices keep light indices in submission order. Compact
+    // only the non-overflowing slices into the existing WLG1 layout below.
+    const auto stride = std::min<std::size_t>(capacity, lights.size());
+    std::vector<u32> indices(stride * cellCount);
+    float cellLow[3][side], cellHigh[3][side];
+    for (u32 axis = 0; axis < 3; ++axis) {
+        for (u32 c = 0; c < side; ++c) {
+            cellLow[axis][c] = low[axis] + c * step[axis] - cellPadding[axis];
+            cellHigh[axis][c] = low[axis] + (c+1) * step[axis] + cellPadding[axis];
+        }
+    }
+    for (u32 i = 0; i < lights.size() && words[11] < cellCount; ++i) {
+        const auto& light = lights[i];
+        const auto& p = light.position_range;
+        const float centre[]{p.x, p.y, p.z};
+        float radius = p.w;
+        const bool bounded = light.identity[1] != 0u && radius > 0;
+        // Rectangle range applies around each sampled emitter point.
+        if (bounded && light.identity[1] == 3u) {
+            const auto length = [](const math::v4& v) { return std::sqrt(v.x*v.x + v.y*v.y + v.z*v.z); };
+            radius += length(light.half_right_area) + length(light.half_up_sides);
+        }
+        const float radiusSquared = radius * radius;
+        float distance[3][side];
         for (u32 axis = 0; axis < 3; ++axis) {
-            cellLow[axis] = low[axis] + coordinate[axis] * step[axis] - cellPadding[axis];
-            cellHigh[axis] = low[axis] + (coordinate[axis]+1) * step[axis] + cellPadding[axis];
+            for (u32 c = 0; c < side; ++c)
+                distance[axis][c] = std::max({cellLow[axis][c] - centre[axis], 0.f, centre[axis] - cellHigh[axis][c]});
         }
-        const u32 start = u32(words.size());
-        for (u32 i = 0; i < lights.size(); ++i) {
-            const auto& light = lights[i];
-            float radius = light.position_range.w;
-            if (light.identity[1] != 0u && radius > 0) {
-                // Rectangle range applies around each sampled emitter point.
-                if (light.identity[1] == 3u) {
-                    const auto length = [](const math::v4& v) { return std::sqrt(v.x*v.x + v.y*v.y + v.z*v.z); };
-                    radius += length(light.half_right_area) + length(light.half_up_sides);
+        for (u32 z = 0; z < side; ++z) {
+            const float dz = distance[2][z];
+            if (bounded && dz*dz > radiusSquared) continue;
+            for (u32 y = 0; y < side; ++y) {
+                const auto row = z * side + y;
+                const float dy = distance[1][y];
+                if (!open[row] || (bounded && dy*dy > radiusSquared)) continue;
+                u32 hits = 0;
+                for (u32 x = 0; x < side; ++x) {
+                    const float dx = distance[0][x];
+                    if (bounded && dx*dx + dy*dy + dz*dz > radiusSquared) continue;
+                    hits |= 1u << x;
                 }
-                const float centre[]{light.position_range.x, light.position_range.y, light.position_range.z};
-                float distanceSquared = 0;
-                for (u32 axis = 0; axis < 3; ++axis) {
-                    const float distance = std::max({cellLow[axis] - centre[axis], 0.f, centre[axis] - cellHigh[axis]});
-                    distanceSquared += distance * distance;
+                for (hits &= open[row]; hits; hits &= hits - 1) {
+                    const u32 x = std::countr_zero(hits);
+                    const u32 cell = row * side + x;
+                    auto& count = words[headerWords + 2*cell + 1];
+                    if (count == capacity) {
+                        count = ~u32(0);
+                        ++words[11];
+                        open[row] &= ~(1u << x);
+                    } else {
+                        indices[cell * stride + count++] = i;
+                    }
                 }
-                if (distanceSquared > radius * radius) continue;
             }
-            words.push_back(i);
-            if (words.size() - start > capacity) break;
         }
-        const u32 count = u32(words.size()) - start;
-        words[headerWords + 2*cell] = start;
-        if (count > capacity) {
-            words.resize(start);
-            words[headerWords + 2*cell + 1] = ~u32(0);
-            ++words[11]; // Overflow cells.
-        } else {
-            words[headerWords + 2*cell + 1] = count;
-            words[12] = std::max(words[12], count);
-        }
+    }
+    for (u32 cell = 0; cell < cellCount; ++cell) {
+        words[headerWords + 2*cell] = u32(words.size());
+        const auto count = words[headerWords + 2*cell + 1];
+        if (!count || count == ~u32(0)) continue;
+        const auto begin = indices.begin() + cell * stride;
+        words.insert(words.end(), begin, begin + count);
+        words[12] = std::max(words[12], count);
     }
     words[13] = u32(words.size()) - headerWords - cellCount*2;
     return words;

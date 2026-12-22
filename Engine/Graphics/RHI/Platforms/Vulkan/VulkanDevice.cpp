@@ -1283,7 +1283,9 @@ void VulkanDevice::updateDescriptorSetsImpl(u32 writeCount, const WriteDescripto
     // P0.1 诊断:PRIMAL_DS_TRACE=1 时打印 set 更新(原生句柄与 MoltenVK
     // validation 消息里的 VkDescriptorSet 句柄同源,可对照定罪 03047)。
     const bool dsTrace = DSTraceEnabled();
-    // 按 dstSet 分组(每个 DescriptorSet::Update 单独处理自己)
+    // Batch consecutive bindings without reordering. Start a new batch on
+    // repeated bindings so the native write audit stays unambiguous.
+    u32 first = 0;
     for (u32 i = 0; i < writeCount; ++i) {
         // R7-WIN 诊断(00327):UBO/UBO_DYNAMIC 子区间 offset 未按
         // minUniformBufferOffsetAlignment 对齐的旧写入(如 0x40/0x50)在
@@ -1321,8 +1323,10 @@ void VulkanDevice::updateDescriptorSetsImpl(u32 writeCount, const WriteDescripto
                 }
             }
         }
-        VulkanDescriptorSet* ds = GetDescriptorSet(writes[i].dstSet);
-        if (ds) {
+        if (!dsTrace && i + 1 < writeCount && writes[i + 1].dstSet == writes[i].dstSet &&
+            writes[i + 1].dstBinding > writes[i].dstBinding)
+            continue;
+        if (auto* ds = GetDescriptorSet(writes[i].dstSet)) {
             if (dsTrace) {
                 fprintf(stderr, "[DS-UPD] set=%p rhi=%u binding=%u type=%d\n",
                         (void*)ds->GetNativeSet(),
@@ -1330,8 +1334,9 @@ void VulkanDevice::updateDescriptorSetsImpl(u32 writeCount, const WriteDescripto
                         writes[i].dstBinding,
                         static_cast<int>(writes[i].descriptorType));
             }
-            ds->Update(&writes[i], 1);
+            ds->Update(writes + first, i + 1 - first);
         }
+        first = i + 1;
     }
 }
 

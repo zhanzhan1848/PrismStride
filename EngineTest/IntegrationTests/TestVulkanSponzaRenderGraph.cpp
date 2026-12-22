@@ -80,6 +80,12 @@
 #if defined(__APPLE__)
 #define NS_PRIVATE_IMPLEMENTATION
 #include <AppKit/AppKit.hpp>
+
+namespace primal::test {
+void ConfigureLightWindow(void* handle, unsigned scale);
+void KeepPresentationWindowVisible(void* handle);
+bool PresentationWindowVisible(void* handle);
+}
 #endif
 
 #include <iostream>
@@ -603,6 +609,26 @@ bool TestVulkanSponzaRenderGraph::Initialize() {
     }
 #endif
 
+#if defined(__APPLE__)
+    // The 60 Hz callback can still be coalesced with a sleeping display
+    // even while the P4 activity prevents App Nap. Request precise timers
+    // for the presentation measurement only, without preventing idle sleep.
+    if (device_->GetPlatform() == RHIPlatform::Vulkan && EnvEnabled("SPONZA_TIMING_ONLY") &&
+        EnvEnabled("PRIMAL_P4_LIGHT_TIMING")) {
+        const bool precise = EnvEnabled("PRIMAL_VK_PRESENT_TIMING");
+        trackPresentationWindow_ = precise && EnvEnabled("PRIMAL_P4_KEEP_VISIBLE");
+        if (trackPresentationWindow_) {
+            primal::test::KeepPresentationWindowVisible(window_.handle());
+            PRIMAL_LOG_STREAM(Info, "Render") << "[WorldLightTiming] keep_visible=1";
+        }
+        const auto options = NS::ActivityOptions(NS::ActivityUserInitiatedAllowingIdleSystemSleep |
+            (precise ? NS::ActivityLatencyCritical : 0));
+        timingActivity_ = NS::ProcessInfo::processInfo()->beginActivity(
+            options, NS::String::string("Vulkan world-light timing", NS::UTF8StringEncoding))->retain();
+        PRIMAL_LOG_STREAM(Info, "Render") << "[WorldLightTiming] activity=" << (timingActivity_ != nullptr)
+                                         << " precise=" << precise;
+    }
+#endif
     if (audit) audit->initNs = upload_audit::Now() - auditBegin;
     std::cout << "[Part30.4] Initialization complete — window open, close it to exit."
               << std::endl;
@@ -652,8 +678,12 @@ bool TestVulkanSponzaRenderGraph::InitializeWindowAndRenderSystem() {
     wi.top = 100;
     const char* profile = std::getenv("PRIMAL_TEST_NATIVE_1080");
     const bool native1080 = profile && std::strcmp(profile, "1") == 0;
-    wi.width = native1080 ? 1920 : 1280;
-    wi.height = native1080 ? 1080 : 720;
+#if defined(__APPLE__)
+    if (native1080 && device_->GetPlatform() == RHIPlatform::Vulkan && EnvEnabled("PRIMAL_VK_WORLD_LIGHTS"))
+        presentationScale_ = 2;
+#endif
+    wi.width = (native1080 ? 1920 : 1280) / presentationScale_;
+    wi.height = (native1080 ? 1080 : 720) / presentationScale_;
     window_ = primal::platform::create_window(&wi);
 
     if (!window_.is_valid()) {
@@ -661,11 +691,15 @@ bool TestVulkanSponzaRenderGraph::InitializeWindowAndRenderSystem() {
         return false;
     }
 
+#if defined(__APPLE__)
+    if (presentationScale_ > 1)
+        primal::test::ConfigureLightWindow(window_.handle(), presentationScale_);
+#endif
     RenderSystemInitInfo sysInfo;
     sysInfo.device = device_;
     sysInfo.window = static_cast<primal::platform::window_handle>(window_.handle());
-    sysInfo.width = window_.width();
-    sysInfo.height = window_.height();
+    sysInfo.width = window_.width() * presentationScale_;
+    sysInfo.height = window_.height() * presentationScale_;
 
     // The P1 command-buffer host records all draws through StandardRenderPipeline.
     // Its own forward module and shadow passes remain enabled as configured.
@@ -798,7 +832,7 @@ bool TestVulkanSponzaRenderGraph::InitializePipeline() {
         if (recreate_.generation == 1 && !pipeline_->ForceLegacyLightingForTest()) return false;
         pipeline_->SetViewportSize(recreate_.Width(), recreate_.Height());
     } else {
-        pipeline_->SetViewportSize(window_.width(), window_.height());
+        pipeline_->SetViewportSize(window_.width() * presentationScale_, window_.height() * presentationScale_);
     }
     if (!pipeline_->Initialize(device_)) {
         std::cerr << "[Part30.4] StandardRenderPipeline::Initialize failed" << std::endl;
@@ -2457,8 +2491,8 @@ bool TestVulkanSponzaRenderGraph::LoadSponzaScene() {
         scene_.AddLight(sunLight);
     }
 
-    const u32 W = window_.width();
-    const u32 H = window_.height();
+    const u32 W = window_.width() * presentationScale_;
+    const u32 H = window_.height() * presentationScale_;
     v3 cameraPos{0.0f, 5.0f, -10.0f};
     float cameraYaw = 3.14159265f;
     float cameraPitch = -0.291f;
@@ -4467,6 +4501,10 @@ void TestVulkanSponzaRenderGraph::Run() {
                   << " gpu_spgi_ms=" << value("ScreenProbeGI")
                   << " gpu_sc_ms=" << value("LumenSurfaceCache") << " gpu_pass_total_ms=" << (t.empty() ? -1.0 : total)
                   << " gpu_attribution=query_recording_not_cpu_frame";
+#if defined(__APPLE__)
+        if (trackPresentationWindow_)
+            std::cout << " window_visible=" << primal::test::PresentationWindowVisible(window_.handle());
+#endif
         const auto& lightProfile = pipeline_->GetWorldLightProfile();
         if (lightProfile.enabled) {
             const auto pos = camera_.GetPosition();
@@ -8146,6 +8184,9 @@ void TestVulkanSponzaRenderGraph::Run() {
             std::cout << "[SponzaRun] SPONZA_MAX_FRAMES=" << mf
                       << " reached — clean exit at frame " << frameCount_ << std::endl;
             cpuAudit.Finish();
+#if defined(__APPLE__)
+            EndTimingActivity(); // _Exit bypasses Shutdown.
+#endif
             SponzaWatchdogStop();  // r7: 干净退出前停 watchdog（exit code 0 语义不变）
             // AfterSubmit drained the final switch cycle and the timestamp entry
             // has now committed this command. Never wait or invent a slot serial.
@@ -8801,6 +8842,15 @@ void TestVulkanSponzaRenderGraph::RunGIVerify() {
     std::_Exit(pass ? 0 : 1);
 }
 
+#if defined(__APPLE__)
+void TestVulkanSponzaRenderGraph::EndTimingActivity() {
+    if (!timingActivity_) return;
+    NS::ProcessInfo::processInfo()->endActivity(timingActivity_);
+    timingActivity_->release();
+    timingActivity_ = nullptr;
+}
+#endif
+
 void TestVulkanSponzaRenderGraph::Shutdown() {
     // T4.6.5 part 35.7: re-entrancy guard. Two callers can fire Shutdown():
     //   (1) Run()'s safety net (this file) — when CFRunLoopTimer polls
@@ -8814,6 +8864,9 @@ void TestVulkanSponzaRenderGraph::Shutdown() {
     // remove_window is guaranteed to execute.
     if (hasShutdown_) return;
     hasShutdown_ = true;
+#if defined(__APPLE__)
+    EndTimingActivity();
+#endif
 
     // r7 watchdog：进入退出流程即停（stop + join），teardown 期间不再报警、
     // 也不让诊断 _Exit(7) 抢占干净退出码。

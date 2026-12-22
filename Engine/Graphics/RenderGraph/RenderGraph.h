@@ -29,7 +29,10 @@ public:
      */
     template<typename Data, typename SetupFn, typename ExecuteFn>
     const Data& AddPass(const std::string& name, RGPassType type, RGPassCategory category, SetupFn setup, ExecuteFn execute) {
-        auto pass = std::make_unique<RenderGraphPassImpl<Data>>(name, type, category, setup, execute);
+        // The virtual pass already owns both callbacks. Keep their captures
+        // inline, with the same lifetime as the pass data.
+        using Pass = RenderGraphPassImpl<Data, SetupFn, ExecuteFn>;
+        auto pass = std::make_unique<Pass>(name, type, category, std::move(setup), std::move(execute));
         auto* passPtr = pass.get();
         passes_.push_back(std::move(pass));
 
@@ -44,7 +47,7 @@ public:
      */
     template<typename Data, typename SetupFn, typename ExecuteFn>
     const Data& AddPass(const std::string& name, RGPassType type, SetupFn setup, ExecuteFn execute) {
-        return AddPass<Data>(name, type, RGPassCategory::None, setup, execute);
+        return AddPass<Data>(name, type, RGPassCategory::None, std::move(setup), std::move(execute));
     }
 
     /**
@@ -161,8 +164,6 @@ private:
     utl::vector<std::unique_ptr<RenderGraphPass>> passes_;
     utl::vector<std::unique_ptr<RenderGraphResource>> resources_;
     
-    // 资源查找表 (Name -> Handle) - 仅用于调试或查找
-    std::unordered_map<std::string, RGResourceHandle> resourceMap_;
     // T1.1 (C2): single physical import identity — one rhi resource may map to
     // at most ONE RG identity per frame. Duplicate imports create alias
     // blind spots (RAW deps across identities are invisible to the
@@ -170,9 +171,8 @@ private:
     // identity (P0-B), so all declarations share one resource state; enable
     // a per-frame trace with PRIMAL_RG_STRICT_IMPORT=1.
     std::unordered_map<rhi::ResourceHandle, RGResourceHandle> importedPhysical_;
-    // Returns the existing identity for this physical resource this frame,
-    // or an invalid handle when this is the first import.
-    RGResourceHandle ResolveImportIdentity(const std::string& name, rhi::ResourceHandle resource);
+    // Reserve the next graph handle or reuse the first import of this physical resource.
+    std::pair<RGResourceHandle, bool> ResolveImportIdentity(const std::string& name, rhi::ResourceHandle resource);
 
     // 执行顺序 (经过拓扑排序和剔除后)
     utl::vector<RenderGraphPass*> activePasses_;

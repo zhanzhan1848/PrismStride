@@ -29,8 +29,9 @@ struct alignas(16) BounceView {
     u32 counts[4];
     math::m4x4 forward[16];
     math::v4 poses[16];
+    WorldLightEmptyBox point_box;
 };
-static_assert(sizeof(BounceView) == 96 + 16 * 80);
+static_assert(sizeof(BounceView) == 96 + 16 * 80 + 32);
 }
 
 bool WorldBounceReference::Initialize(RHIDeviceBase& device, ShaderHandle shader, u32 width, u32 height, u32 samples,
@@ -309,6 +310,7 @@ void WorldBounceReference::AddPass(RenderGraph& graph, FusionInputs& fusion,
             math::v2 jitter{};
             const bool valid = jitterProvider(jitter);
             BounceView view{inv,{jitter.x,jitter.y,0,0},{cache.card_count,cache.lookup_count,valid ? samples_ : 0u,0}};
+            view.point_box = lights.di_empty_box;
             // Independent receiver observers can restrict extra integration to the
             // exact requested capture ordinals. Production consumes jitter.xy only.
             if (lumencompare::ordinal) view.jitter.z = lumencompare::enabled ? float(lumencompare::ordinal) : -1.f;

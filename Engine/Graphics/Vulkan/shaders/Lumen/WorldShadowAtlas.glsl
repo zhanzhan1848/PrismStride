@@ -14,7 +14,32 @@ int worldAtlasVisibility(uint index, WorldLightRecord light, vec3 world, vec3 no
     // scene query. A 3x3 footprint also sends mixed silhouette pixels to BVH.
     vec3 receiver = world + normalize(normal) * light.coneBias.y;
     uint count = min(worldLights.header.w, uint(worldShadowViews.pages.length()));
+#if defined(PRIMAL_WORLD_LIGHT_TEMPORAL) || defined(WORLD_SC_SUN_CACHE)
+#ifdef PRIMAL_WORLD_SHADOWED_POINTS
+    // AllocateViews appends pages in ascending entity ID order. Lights
+    // beyond the last owner have no page and still need scene visibility.
+    if (count != 0u && light.identity.x > worldShadowViews.pages[count - 1u].owner.y) return -1;
+#endif
+    // AllocateViews emits all six point faces together, in +X,-X,+Y,-Y,+Z,-Z
+    // order. Only the dominant face can pass the inset clip test below.
+    uint first = 0u;
+    while (first < count) {
+        uvec4 owner = worldShadowViews.pages[first].owner;
+        if (owner.x == index) break;
+        first += owner.w == 1u ? 6u : 1u;
+    }
+    if (first >= count) return -1;
+    if (light.identity.y == 1u) {
+        vec3 d = receiver - light.positionRange.xyz;
+        vec3 a = abs(d);
+        uint axis = a.x >= a.y && a.x >= a.z ? 0u : a.y >= a.z ? 1u : 2u;
+        first += 2u * axis + uint(d[axis] < 0.0);
+    }
+    count = min(count, first + 1u);
+    for (uint i=first; i<count; ++i) {
+#else
     for (uint i=0u; i<count; ++i) {
+#endif
         WorldShadowPage page = worldShadowViews.pages[i];
         if (page.owner.x != index || page.owner.y != light.identity.x || page.owner.w != light.identity.y)
             continue;

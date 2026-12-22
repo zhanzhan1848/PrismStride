@@ -17,6 +17,7 @@ layout(set=0,binding=6,std140) uniform View {
     uvec4 counts; // cards, owners, sample count, phase flags
     mat4 forward[16];
     vec4 poses[16];
+    vec4 pointLow, pointHigh;
 } frame;
 #include "SurfaceCacheData.glsl"
 layout(set=0,binding=7,std430) readonly buffer Cards {SurfaceCacheCard data[];} cards;
@@ -30,7 +31,11 @@ layout(set=0,binding=8,std430) readonly buffer Owners {SurfaceCacheCardLookup da
 #define GI_LIGHT_BLAS_BINDING 11
 #define GI_LIGHT_TRIANGLE_BINDING 12
 #define GI_LIGHT_INSTANCE_BINDING 13
+#define WORLD_POINT_BOX
 #include "../Lumen/WorldLights.glsl"
+bool diClearPoint(vec3 world, vec3 normal, vec3 target, float bias) {
+    return lightPointInBox(world, normal, target, bias, frame.pointLow.xyz, frame.pointHigh.xyz);
+}
 #include "../Lumen/WorldSky.glsl"
 layout(set=0,binding=14) uniform textureCube diffuseSky;
 layout(set=0,binding=15) uniform sampler skySampler;
@@ -46,20 +51,27 @@ shared uint sharedSpotLane;
 shared uint sharedStateFlags;
 const float bouncePi = 3.141592653589793;
 shared vec4 guideCone;
+shared uvec2 pointPrefix; // unshadowed points, then all calibrated points
 
 // A spotlight footprint is a proposal for a bounce direction, never a radiance
 // or visibility estimate. The cosine component retains support on every surface.
 vec4 spotHitSphere(vec3 receiver, GeometryNode root) {
     uint selected = 0u;
     float maxWeight = 0.0;
+    uvec2 prefix = uvec2(0u);
     for (uint i=0u; i<worldAnalyticCount(); ++i) {
         WorldLightRecord light = worldLights.records[i];
+        if (i == prefix.y && light.identity.y == 1u && light.identity.w != 0u) {
+            ++prefix.y;
+            if (i == prefix.x && light.identity.z == 0u) ++prefix.x;
+        }
         if (light.identity.y!=2u || light.directionOuter.w<=0.01 || light.directionOuter.w>=1.0) continue;
         vec3 d=light.positionRange.xyz-receiver;
         float weight=max(max(light.colorIntensity.r,light.colorIntensity.g),light.colorIntensity.b)*
                      light.colorIntensity.a / max(dot(d,d),.0001);
         if (weight>maxWeight) {selected=i; maxWeight=weight;}
     }
+    pointPrefix = prefix;
     if (maxWeight<=0.0) return vec4(0);
     WorldLightRecord light=worldLights.records[selected];
     vec3 origin=light.positionRange.xyz, direction=normalize(light.directionOuter.xyz);
@@ -95,8 +107,9 @@ vec4 incidentRadiance(vec3 origin, vec3 ray, float farT, uint pathIndex) {
     uint materialRecord;
     vec2 materialUV;
     if (!worldSurfaceUV(owner,primitive,worldClosestBary,materialRecord,materialUV)) return vec4(0);
-    vec3 emitted = (worldEmitterExplicit(owner) || worldLightOwnsEmitter(owner)) ? vec3(0) :
+    vec3 emitted = worldEmitterExplicit(owner) ? vec3(0) :
         surfaceEmission(materialRecord,materialUV,worldClosestFront);
+    if (any(notEqual(emitted, vec3(0))) && worldLightOwnsEmitter(owner)) emitted = vec3(0);
     vec3 p = origin + t * ray;
     SurfaceCacheCardLookup lookup = owners.data[owner];
     uint limit = min(frame.counts.x,uint(cards.data.length()));
@@ -132,7 +145,54 @@ vec4 incidentRadiance(vec3 origin, vec3 ray, float farT, uint pathIndex) {
             ? (pathIndex % frame.counts.z) / stepPath : 16u;
         worldAuditQuery(candidates, p, gl_WorkGroupID.xy, pathIndex, probe);
 #endif
-        for (uint ordinal=0u; ordinal<candidates.count; ++ordinal) {
+        // Overflow and full scans retain canonical order. A cell list may
+        // start anywhere, so its ordinals cannot use this prefix.
+        uint prefix = candidates.first == 0u ? min(pointPrefix.x, candidates.analytic) : 0u;
+        for (uint i=0u; i<prefix; ++i) {
+#ifdef PRIMAL_P4_LIGHT_AUDIT
+            worldAuditCandidate(i, worldLights.records[i].identity.x);
+#endif
+            addUnshadowedPoint(i, p, n, light);
+        }
+#ifndef PRIMAL_P4_LIGHT_AUDIT
+        // Keep the existing unshadowed loop free of traversal state. For
+        // mixed shadow flags, skip the generic shape and mesh sample loops.
+        uint points = candidates.first == 0u ? min(pointPrefix.y, candidates.analytic) : 0u;
+        for (uint i=prefix; i<points; ++i) {
+            vec4 pos = worldLights.records[i].positionRange;
+            vec3 d = pos.xyz - p;
+            float d2 = dot(d,d);
+            if (d2 <= 1e-12 || (pos.w > 0.0 && d2 >= pos.w * pos.w)) continue;
+            float nl = dot(n, d * inversesqrt(d2));
+            vec4 color = worldLights.records[i].colorIntensity;
+            if (nl <= 0.0 || color.w <= 0.0) continue;
+            float attenuation = 1.0 / max(d2, 1e-4);
+            if (pos.w > 0.0) attenuation *= 1.0 - smoothstep(0.8, 1.0, sqrt(d2) / pos.w);
+            if (attenuation <= 0.0) continue;
+            if (worldLights.records[i].identity.z != 0u) {
+                if (worldLights.header.z != 1u) continue;
+                float bias = worldLights.records[i].coneBias.y;
+                // Use the same biased endpoints for the empty box and the finite shadow ray.
+                vec3 normal, biasedOrigin;
+                if (!lightRayOrigin(p, n, bias, normal, biasedOrigin)) continue;
+                vec3 segment = pos.xyz - biasedOrigin;
+                float distanceToLight = length(segment);
+                if (!lightFinite1(distanceToLight) || distanceToLight <= 0.0 ||
+                    dot(segment, normal) <= 0.0) continue;
+                float margin = max(2e-5, 2e-6 * distanceToLight);
+                vec3 clearance = min(min(biasedOrigin, pos.xyz) - frame.pointLow.xyz,
+                                     frame.pointHigh.xyz - max(biasedOrigin, pos.xyz));
+                if (!all(greaterThan(clearance, vec3(margin)))) {
+                    if (!lightSceneAvailable(true) || !lightFinite3(pos.xyz) ||
+                        all(equal(pos.xyz, p)) || dot(normal, d) <= 0.0) continue;
+                    if (lightSegmentVisibility(biasedOrigin, segment / distanceToLight, distanceToLight) != 1) continue;
+                }
+            }
+            light += color.rgb * (color.w * attenuation) * nl;
+        }
+        prefix = points;
+#endif
+        for (uint ordinal=prefix; ordinal<candidates.count; ++ordinal) {
             uint i=worldCandidateIndex(candidates,ordinal);
             vec3 L, incoming;
             for (uint sampleIndex = 0u; sampleIndex < worldLightSampleCount(i); ++sampleIndex) {
@@ -259,6 +319,7 @@ void main() {
         barrier();
 
         if (lane == 0u) {
+            pointPrefix = uvec2(0u);
             guideCone = (sharedSpotLane < 64u && frame.counts.z < 2048u)
                 ? spotHitSphere(sums[sharedSpotLane].xyz, geometryTop.data[0])
                 : vec4(0.0);
@@ -372,7 +433,10 @@ void main() {
                 float farT = length(max(abs(root.hi.xyz-origin),abs(root.lo.xyz-origin))) + 0.01;
                 vec4 sum = vec4(0);
                 uint count = frame.counts.z;
-                if (lane==0u) guideCone=count<2048u ? spotFootprint(p,root) : vec4(0);
+                if (lane==0u) {
+                    pointPrefix = uvec2(0u);
+                    guideCone=count<2048u ? spotFootprint(p,root) : vec4(0);
+                }
                 barrier();
                 bool guided=guideCone.w>0.0 && guideCone.w<.999999;
                 for (uint i=lane;i<count;i+=64u) {

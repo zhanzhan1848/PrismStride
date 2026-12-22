@@ -40,6 +40,8 @@ struct DeferredLightingInputs {
 
     u32 current_buffer_index = 0;
     u32 raster_frame = 0;
+    u64 di_light_epoch = 0;
+    bool camera_cut = false;
 
     // From ShadowMapModule outputs
     rendergraph::RGResourceHandle shadow_visibility_rg;
@@ -77,7 +79,12 @@ public:
     bool Initialize(rhi::RHIDeviceBase* device,
                     rhi::ShaderHandle vertex_shader, rhi::ShaderHandle pixel_shader,
                     u32 render_width, u32 render_height, bool world_lights = false, bool shadow_atlas = false,
-                    bool screen_sun_cache = false, bool screen_sun_audit = false);
+                    bool screen_sun_cache = false, bool screen_sun_audit = false,
+                    rhi::ShaderHandle shadowed_point_shader = rhi::handles::INVALID_SHADER,
+                    std::array<rhi::ShaderHandle, 2> stable_neighbors = {rhi::handles::INVALID_SHADER, rhi::handles::INVALID_SHADER});
+    bool AllocateLightHistory(rhi::RHIDeviceBase* device, u32 width, u32 height);
+    bool HasLightHistory() const { return di_history_bytes_ != 0; }
+    void ResetLightHistory() { di_last_epoch_ = 0; }
     void SetScreenSunFastShaders(rhi::ShaderHandle fast_pixel_shader, rhi::ShaderHandle miss_compute_shader);
     void Shutdown();
 
@@ -116,6 +123,16 @@ private:
     rhi::RHIDeviceBase* device_ = nullptr;
     bool world_lights_ = false;
     bool shadow_atlas_ = false;
+    // The prior drawing frame is independent of the three descriptor/fence slots.
+    std::array<rhi::ResourceHandle, 2> di_history_{rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE};
+    rhi::PipelineHandle di_shadowed_pipeline_{rhi::handles::INVALID_PIPELINE};
+    std::array<rhi::PipelineHandle, 2> di_stable_{rhi::handles::INVALID_PIPELINE, rhi::handles::INVALID_PIPELINE};
+    std::array<rhi::PipelineHandle, 3> di_slot_{};
+    u64 di_history_bytes_{}, di_last_epoch_{};
+    u32 di_last_frame_{};
+    math::m4x4 di_last_vp_{};
+    math::v2 di_last_jitter_{};
+    bool di_audit_ = false;
     bool screen_sun_cache_ = false;
     bool screen_sun_audit_ = false;
     std::array<rhi::ResourceHandle, 3> screen_sun_audit_buffers_{

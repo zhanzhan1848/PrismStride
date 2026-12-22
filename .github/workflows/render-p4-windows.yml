@@ -6,11 +6,18 @@ on:
     paths:
       - '.github/workflows/render-p4-windows.yml'
       - 'Testing/DynamicGI/p4_native.py'
+      - 'Testing/DynamicGI/p4b_native.py'
+      - 'scripts/build_light_sampling_shaders.py'
       - 'Engine/Graphics/RHI/Platforms/Vulkan/VulkanCommandBuffer.cpp'
       - 'Engine/Graphics/RenderPipeline/Modules/WorldLightAudit.h'
       - 'Engine/Graphics/Scene/WorldLightGrid2.h'
       - 'Engine/Graphics/RHI/Platforms/D3D12/Shaders/Lumen/WorldLight*.hlsli'
   workflow_dispatch:
+    inputs:
+      dense:
+        description: 'Run only the 4B dense-light checks'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,6 +32,8 @@ jobs:
     timeout-minutes: 60
     env:
       PYTHONUTF8: '1'
+      # A targeted 4B push reuses the accepted WLG2 fault matrix.
+      P4_DENSE: ${{ inputs.dense || contains(github.event.head_commit.message, '[P4B]') }}
     defaults:
       run:
         shell: powershell
@@ -128,7 +137,28 @@ jobs:
             ForEach-Object FullName)
           Get-FileHash -Algorithm SHA256 -LiteralPath $files | Select-Object Hash,Path |
             ConvertTo-Json | Set-Content "$env:P4_OUT/programs.json" -Encoding utf8
+      - name: Compare dense light sampling and exact fallbacks on the same GTX 1060
+        if: env.P4_DENSE == 'true'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $failed = @()
+          foreach ($api in 'vulkan','d3d12') {
+            $out = Join-Path $env:P4_OUT $api
+            python -B Testing/DynamicGI/p4b_native.py $out --backend $api --binary $env:P4_PLAYER
+            if ($LASTEXITCODE -ne 0) {
+              $failed += $api
+              Get-ChildItem $out -Recurse -Filter player.log | ForEach-Object {
+                Select-String -Path $_.FullName -Pattern 'WorldLightSampling|WorldLightPass|severity=ERROR|validation.*ERROR|rendering failed' |
+                  Select-Object -First 12 | ForEach-Object Line
+                Get-Content $_.FullName -Tail 5
+              }
+            }
+          }
+          if ($failed.Count) { throw "Incomplete 4B checks on $failed" }
+          python -B -c "import json,os,pathlib; root=pathlib.Path(os.environ['P4_OUT']); a,b=(json.loads((root/api/'summary.json').read_text())['full'] for api in ('vulkan','d3d12')); assert a['uids']==b['uids'] and a['table_sha256']==b['table_sha256'], 'different light snapshots'"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compare full traversal and WLG2 on the same GTX 1060
+        if: env.P4_DENSE != 'true'
         run: |
           $ErrorActionPreference = 'Stop'
           $failed = @()

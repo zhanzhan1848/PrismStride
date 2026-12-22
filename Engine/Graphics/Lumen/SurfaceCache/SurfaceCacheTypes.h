@@ -156,7 +156,9 @@ struct FlattenedLightingParams {
     // [WRC 计划 Stream D2]（PRIMAL_SC_PAGE_TABLE=1）: LightEval 采样契约
     // 过页表寻址——1 时卡片 atlas 原点经 card_page_table 解析。
     uint32_t           page_table_enabled;
+    alignas(16) WorldLightEmptyBox point_box;
 };
+static_assert(offsetof(FlattenedLightingParams, point_box) == 128);
 
 struct SurfaceCacheFrameData {
     WorldLightBinding world_lights{};

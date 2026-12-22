@@ -9,6 +9,7 @@
 #include "Graphics/Lumen/GICacheView.h"
 #include "Graphics/Lumen/DDGISlotMap.h"
 #include "FarUpdatePolicy.h"
+#include "DDGIProbePriority.h"
 #include "Graphics/RHI/Core/RHIReadbackRing.h"
 #include <vector>
 #include <memory>
@@ -934,6 +935,9 @@ private:
 
     // Probe state tracking (importance-based partial update)
     std::vector<DDGIProbeState> probe_states_;
+    std::vector<DDGIProbePriority> priorities_, priority_scratch_;
+    std::vector<float> distance_scores_;
+    math::v3 distance_camera_{}, distance_origin_{};
     // Triple-buffered: CPU writes frameIdx's copy while GPU reads previous frames' copies.
     // Single-buffer caused an intermittent CPU-GPU race — CPU overwrote the update list
     // while GPU threads were still reading it from the prior frame's dispatch, corrupting
@@ -963,6 +967,10 @@ private:
     bool variance_fence_fallback_=false;
     bool VarianceFenceActive() const;
     u64 variance_scene_epoch_=0,variance_source_digest_=0;
+    // Vulkan mode 7 appends one maximum per probe after the ordinary depth field.
+    bool depth_peaks_ = false;
+    u64 DepthFieldBytes(u64 probes) const { return probes * (depth_peaks_ ? 129u : 128u) * sizeof(float); }
+    u64 VarianceReadbackBytes(u64 probes) const { return probes * (depth_peaks_ ? 1u : 128u) * sizeof(float); }
     rhi_readback_ring depth_readback_ring_;
     u32 depth_ring_copies_ = 0;    // copies issued; consumer waits for > 2
     u32 depth_ring_recorded_frame_[3]{~u32(0),~u32(0),~u32(0)}; // command recording only, not completion

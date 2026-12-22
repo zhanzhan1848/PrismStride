@@ -1773,9 +1773,11 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
     RGResourceHandle prev_frame_color,
     const ScreenProbeCameraData& camera_data,
     u32 current_frame_index,
-    RGResourceHandle hzb_texture)
+    RGResourceHandle hzb_texture,
+    bool reconstruct_image)
 {
     ScreenProbeGIOutput output{};
+    image_requested_ = reconstruct_image;
 
     u32 frameIdx = current_frame_index % 3;
     u32 histIdx = (current_frame_index + 2) % 3;
@@ -1785,8 +1787,11 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
                            device_->GetPlatform() == RHIPlatform::D3D12;
 
     // Import persistent output textures into render graph
-    auto giOutputHandle = graph.ImportResource("ScreenProbeGI_Output", output_texture_);
-    auto giFilteredHandle = graph.ImportResource("ScreenProbeGI_Filtered", output_texture_filtered_);
+    RGResourceHandle giOutputHandle, giFilteredHandle;
+    if (reconstruct_image) {
+        giOutputHandle = graph.ImportResource("ScreenProbeGI_Output", output_texture_);
+        giFilteredHandle = graph.ImportResource("ScreenProbeGI_Filtered", output_texture_filtered_);
+    }
     // T5.3: denoise re-enabled. The historical "solid color in mode 6" came from
     // the descriptor-update bug fixed in the denoise dispatch (Vulkan bindings
     // clashed at 0 and the params UBO was never bound). Route diagnostics that
@@ -1909,10 +1914,13 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
                 builder.Read(scCardLookupHandle, ResourceState::ShaderResource);
             }
 
-            // Write to raw output texture (Gather output)
-            builder.Write(giOutputHandle, ResourceState::UnorderedAccess);
-            // Write to filtered output texture (Denoise output)
-            builder.Write(giFilteredHandle, ResourceState::UnorderedAccess);
+            if (giOutputHandle.IsValid()) {
+                builder.Write(giOutputHandle, ResourceState::UnorderedAccess);
+                builder.Write(giFilteredHandle, ResourceState::UnorderedAccess);
+            } else {
+                // The SH buffers and WRC counters persist outside the graph.
+                builder.SideEffect();
+            }
 
             // T3.5: cascade storage-image writes + sampled reads of the EMA
             // histories (L0 + L1x/L1y/L1z since the SH-L1 upgrade).
@@ -2006,12 +2014,12 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
             ResourceHandle depthTex = ResolveTexture(data.gbuffer_depth);
             ResourceHandle normalTex = ResolveTexture(data.gbuffer_normal);
             ResourceHandle prevColorTex = ResolveTexture(data.prev_frame_color);
-            ResourceHandle outputTex = ResolveTexture(data.gi_output);
-            ResourceHandle filteredTex = ResolveTexture(giFilteredHandle);
+            ResourceHandle outputTex = data.gi_output.IsValid() ? ResolveTexture(data.gi_output) : handles::INVALID_RESOURCE;
+            ResourceHandle filteredTex = giFilteredHandle.IsValid() ? ResolveTexture(giFilteredHandle) : handles::INVALID_RESOURCE;
 
             if (depthTex == handles::INVALID_RESOURCE ||
                 normalTex == handles::INVALID_RESOURCE ||
-                outputTex == handles::INVALID_RESOURCE) {
+                (data.gi_output.IsValid() && outputTex == handles::INVALID_RESOURCE)) {
                 return;
             }
 
@@ -3080,6 +3088,8 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
                 barrier.subresource = 0xFFFFFFFF;
                 cmd->InsertBarrier(&barrier, 1);
             }
+
+            if (!data.gi_output.IsValid()) return;
 
             // ==================================================================
             // Sub-pass 3: ScreenProbeGather

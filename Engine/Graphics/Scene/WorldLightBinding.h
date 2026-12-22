@@ -44,7 +44,23 @@ struct alignas(16) WorldLightMetalMeta {
 };
 static_assert(sizeof(WorldLightMetalMeta) == 48, "WorldLightMetalMeta ABI");
 
+// An open world-space box disjoint from all TLAS leaves. Zero extent
+// disables the shortcut. Shared by sampled Vulkan lighting and its exact GI passes.
+struct WorldLightEmptyBox {
+    float low[4]{}, high[4]{};
+};
+
+// Traits of the WLS1 sampled population, excluding the exact hero.
+struct SampledPointGroup {
+    float common_power{}; // positive only for equal-power photometric points
+    bool unshadowed{};
+    bool reused_table{}; // WLS1 proposal order and light records are unchanged
+    u32 uniform_step{}; // 24-bit fractional interval step + 1, zero selects the WLS1 search
+};
+
 struct WorldLightBinding {
+    SampledPointGroup di_points{};
+    WorldLightEmptyBox di_empty_box{};
     rhi::ResourceHandle table{rhi::handles::INVALID_RESOURCE};
     std::array<rhi::ResourceHandle, 4> geometry{};
     std::array<u64, 4> geometry_bytes{};

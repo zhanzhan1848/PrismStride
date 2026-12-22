@@ -42,6 +42,7 @@
 #define GI_LIGHT_BLAS_BINDING 19
 #define GI_LIGHT_TRIANGLE_BINDING 20
 #define GI_LIGHT_INSTANCE_BINDING 21
+#define WORLD_POINT_BOX
 #include "WorldLights.glsl"
 #include "WorldSky.glsl"
 layout(set=0,binding=29) uniform textureCube diffuseSky;
@@ -65,7 +66,15 @@ layout(set = 0, binding = 3, rgba16f) writeonly uniform image2D lighting_out;
 
 layout(set = 0, binding = 4, std140) uniform FlattenedLightingParamsBlock {
     FlattenedLightingParams params;
+#ifdef PRIMAL_WORLD_LIGHTS
+    vec4 pointLow, pointHigh;
+#endif
 } flp;
+#ifdef PRIMAL_WORLD_LIGHTS
+bool diClearPoint(vec3 world, vec3 normal, vec3 target, float bias) {
+    return lightPointInBox(world, normal, target, bias, flp.pointLow.xyz, flp.pointHigh.xyz);
+}
+#endif
 
 layout(set = 0, binding = 5, std430) readonly buffer CardsBlock {
     SurfaceCacheCard data[];
@@ -520,7 +529,8 @@ void surface_cache_light_eval()
     // Explicitly sampled compact emitters contribute at the receiver. Gather
     // only the reflected radiance of these surfaces to avoid counting Le twice.
     uint surfaceOwner=cards.data[card_idx].mesh_instance_id;
-    if (worldEmitterExplicit(surfaceOwner) || worldLightOwnsEmitter(surfaceOwner)) emissive=vec3(0);
+    if (any(notEqual(emissive, vec3(0.0))) &&
+        (worldEmitterExplicit(surfaceOwner) || worldLightOwnsEmitter(surfaceOwner))) emissive=vec3(0);
 #endif
     // Radiosity Intensity Clamp (UE 0x32): cap the SC↔probe feedback gain.
 #ifndef PRIMAL_WORLD_LIGHTS
@@ -566,8 +576,49 @@ void surface_cache_light_eval()
 #endif
         }
     }
+#if defined(WORLD_SC_SUN_CACHE) && !defined(PRIMAL_P4_LIGHT_AUDIT)
+    // On a full WLG1 scan the ordinal is the original light index. Keep
+    // audited lists and the first non-photometric light on the general path.
+    if (candidates.first == 0u && !worldGridMetaBound() && worldGrid.words.length() >= 20 &&
+        worldGrid.words[0] == 0x574c4731u && worldGrid.words[14] == 0u) {
+        for (; firstOrdinal < candidates.analytic; ++firstOrdinal) {
+            uint i = firstOrdinal;
+            uvec4 id = worldLights.records[i].identity;
+            if (id.y != 1u || id.w == 0u) break;
+            if (id.z != 0u) {
+                if (worldLights.header.z != 1u) continue;
+                vec4 pos = worldLights.records[i].positionRange;
+                vec3 delta = pos.xyz - world_pos;
+                float d2 = dot(delta, delta);
+                if (d2 <= 1e-12 || (pos.w > 0.0 && d2 >= pos.w * pos.w)) continue;
+                if (dot(normal, delta * inversesqrt(d2)) <= 0.0) continue;
+                WorldLightRecord point;
+                point.identity = id;
+                point.positionRange = pos;
+                point.coneBias = worldLights.records[i].coneBias;
+                float bias = point.coneBias.y;
+                int vis = worldAtlasVisibility(i, point, world_pos, normal);
+                if (vis < 0) vis = diClearPoint(world_pos, normal, pos.xyz, bias) ? 1
+                    : analyticLocalVisibility(world_pos, normal, pos.xyz, bias, true);
+                if (vis != 1) continue;
+            }
+            addUnshadowedPoint(i, world_pos, normal, direct_light);
+        }
+    }
+#endif
     for (uint ordinal=firstOrdinal; ordinal<candidates.count; ++ordinal) {
         uint i=worldCandidateIndex(candidates,ordinal);
+        // A calibrated unshadowed point contributes one exact sample.
+        if (ordinal < candidates.analytic) {
+            uvec4 id = worldLights.records[i].identity;
+            if (id.y == 1u && id.z == 0u && id.w != 0u) {
+#ifdef PRIMAL_P4_LIGHT_AUDIT
+                worldAuditCandidate(i, id.x);
+#endif
+                addUnshadowedPoint(i, world_pos, normal, direct_light);
+                continue;
+            }
+        }
         for (uint sampleIndex = 0u; sampleIndex < worldLightSampleCount(i); ++sampleIndex) {
             vec3 towardLight, incoming;
             if (worldLightSample(i, sampleIndex, world_pos, normal, towardLight, incoming))

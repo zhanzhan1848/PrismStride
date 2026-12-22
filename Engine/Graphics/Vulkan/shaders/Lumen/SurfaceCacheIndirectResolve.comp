@@ -533,7 +533,9 @@ void surface_cache_indirect_resolve()
     // per-ray direction (must match the trace's generation exactly; the
     // contract's orientation test needs the PER-HIT facing -rayDir, not the
     // tile's own normal: a tile's rays mostly hit surfaces facing back).
-    vec2 enc_n = texelFetch(normal_atlas, ivec2(tile_origin + tile_size / 2u), 0).rg;
+    uvec2 centerTexel = tile_origin + uvec2(tile_size / 2u);
+    float centerDepth = texelFetch(depth_atlas, ivec2(centerTexel), 0).r;
+    vec2 enc_n = texelFetch(normal_atlas, ivec2(centerTexel), 0).rg;
     vec3 probe_normal = octDecode(enc_n);
 
     vec3 tileRayDir = vec3(0.0, -1.0, 0.0);   // C: regenerated per ray below
@@ -541,7 +543,9 @@ void surface_cache_indirect_resolve()
     uint currentRayCount = 0u;
     uint measurementCount = 0u;
 
-    if (refreshed) {
+    // Trace marks every ray invalid for a missing centre. Still process
+    // history and publish auxiliary data for these tiles below.
+    if (refreshed && centerDepth > 0.0 && !isinf(centerDepth)) {
     for (uint r = 0u; r < rays; ++r) {
         uint hit_idx = probe_idx * rays + r;
         vec3 hit_pos = ray_hits.data[hit_idx].hit_position_dist.xyz;
@@ -802,7 +806,6 @@ void surface_cache_indirect_resolve()
         // probe_normal) and capture depth. Written for ALL tiles — the
         // reconstruct pass interpolates between centers regardless of the
         // refresh schedule.
-        uvec2 centerTexel = tile_origin + uvec2(tile_size / 2u);
         uint foundCard = 4095u;   // half-exact sentinel (never a real card id)
         for (uint ci = 0u; ci < irp.params.card_count; ++ci) {
             SurfaceCacheCard c = cards.data[ci];
@@ -813,7 +816,6 @@ void surface_cache_indirect_resolve()
                 break;
             }
         }
-        float centerDepth = texelFetch(depth_atlas, ivec2(centerTexel), 0).r;
         imageStore(tile_aux, ivec2(probe_x, probe_y),
                    vec4(enc_n.x, enc_n.y, centerDepth, float(foundCard)));
         return;

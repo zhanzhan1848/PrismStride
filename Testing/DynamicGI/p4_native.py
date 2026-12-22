@@ -25,7 +25,7 @@ DEFAULT = ("full", "wlg2", "plain", "wlg1", "overflow", "truncated", "generation
 FAULTS = {**FAULT_BITS, "allocation": UPLOAD_FAILURES["allocation"], **MAIN_FAILURES}
 
 
-def room_input(out):
+def room_input(out, *, spot=True):
     """Reproduce the packaged on-screen room without needing an editor or the asset cache."""
     from player_bounce_room import BOXES, guid, make_materials
     assets = out / "_assets"
@@ -42,6 +42,8 @@ def room_input(out):
         scale = " ".join(f"{b-a:g}" for a, b in zip(lo, hi))
         text += (f'entity\nidentity {guid(name)}\nname "{name}"\npos {center}\nrot 0 0 0\n'
                  f'scl {scale}\nbuiltin box\ntex 0 "_assets/{color}.texture"\nend\n')
+    if not spot:
+        return text
     return text + (f'entity\nidentity {guid("spot")}\nname "spot"\npos -1.5 1.5 -0.1\nrot 0 0 0\nscl 1 1 1\n'
                    'light 2 61.035484 1 1 1 0 0.34906584 0.5235988 1 v2_rad_half 1 1\nend\n')
 
@@ -76,9 +78,7 @@ def save(path, obj):
     path.write_text(json.dumps(obj, indent=2) + "\n")
 
 
-def capture(player, scene, case, backend):
-    dest = scene.parent / case
-    dest.mkdir()
+def capture_settings(player, dest, case, backend):
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("LUMEN_COMPARE_", "PRIMAL_", "DDGI_", "SPGI_", "SPONZA_", "GI_", "SC_"))}
     settings = dict(PRIMAL_RENDER_SCALE=".5", PRIMAL_TONE_ADAPT="0", PRIMAL_TONE_EV="0",
@@ -107,6 +107,13 @@ def capture(player, scene, case, backend):
         settings.pop("PRIMAL_P4_LIGHT_AUDIT")
     if case in FAULTS:
         settings["PRIMAL_P4_WLG2_FAULT"] = case
+    return env, settings
+
+
+def capture(player, scene, case, backend):
+    dest = scene.parent / case
+    dest.mkdir()
+    env, settings = capture_settings(player, dest, case, backend)
     cmd = [str(player), "--backend", backend, "--world-gi", "--offscreen", "--debug", "--fixed",
            "--scene", str(scene), "--width", "1920", "--height", "1080", "--dryrun", "6"]
     print("capture", case, flush=True)
@@ -117,13 +124,13 @@ def capture(player, scene, case, backend):
                                  fixture_sha256=hashlib.sha256(scene.read_bytes()).hexdigest()))
 
 
-def check_device(log, backend, case):
+def check_device(log, backend, case, *, require_gtx=True):
     if backend == "metal":
         if "Metal API Validation Enabled" not in log or "failed assertion" in log:
             raise ValueError("missing or failed Metal validation")
         return {"metal_validation": True}
     adapter = re.search(r"\[WorldLightAudit\] hardware=1 adapter=([^\r\n]+)", log)
-    if case != "plain" and (not adapter or "GTX 1060" not in adapter[1]):
+    if require_gtx and case != "plain" and (not adapter or "GTX 1060" not in adapter[1]):
         raise ValueError("missing GTX 1060 hardware receipt")
     if backend == "d3d12":
         sys.path.insert(0, str(Path(__file__).resolve().parents[2]))

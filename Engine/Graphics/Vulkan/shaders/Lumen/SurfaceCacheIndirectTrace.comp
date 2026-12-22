@@ -310,6 +310,10 @@ void surface_cache_indirect_trace()
     // hit band registers an instant t=0 self-hit (the tile reads its own
     // texel, and the "transport" degenerates into self-feedback).
     vec3 ray_origin = probe_pos + probe_normal * (hitThreshold + 0.05);
+#ifndef SC_GEOMETRY_FIRST
+    // The first SDF sample is common to every ray of this probe.
+    float originDistance = sampleSDF(ray_origin);
+#endif
     for (uint r = 0u; r < rays; ++r) {
         vec2 xi = scTileRayXi(probe_idx, r, itp.params.frame_index);
         float r1 = xi.x;
@@ -338,9 +342,7 @@ void surface_cache_indirect_trace()
         ray_hits.data[geometryIndex].hit_type_pad=uvec4(
             geometryStatus<0 ? 4u : geometryStatus==0 ? 2u : ((geometryOwner+1u)<<3u)|(geometryT<itp.params.near_distance?0u:1u),
             floatBitsToUint(ray_origin));
-        continue;
-#endif
-
+#else
         float t = 0.0;
         bool hit = false;
         bool clearedOriginSkin = false;
@@ -348,7 +350,7 @@ void surface_cache_indirect_trace()
 
         for (uint step = 0u; step < kMaxSDFSteps; ++step) {
             vec3 p = ray_origin + ray_dir * t;
-            float d = sampleSDF(p);
+            float d = step == 0u ? originDistance : sampleSDF(p);
 
             // The signed offline field contains a finite zero-valued skin
             // around captured surfaces. The normal-offset start can still
@@ -404,5 +406,6 @@ void surface_cache_indirect_trace()
             ray_hits.data[hit_idx].hit_type_pad.x = 2u;
             ray_hits.data[hit_idx].hit_position_dist.xyz = vec3(0.0);
         }
+#endif
     }
 }

@@ -211,23 +211,34 @@ TestResult TestDepthGPU() {
     auto setFloat=[&](unsigned offset,float x){std::memcpy(reinterpret_cast<u8*>(volume.data())+offset,&x,4);};
     volume[32/4]=Probes;volume[36/4]=1;volume[40/4]=1;volume[48/4]=Rays;volume[52/4]=Probes;
     setFloat(16,1);setFloat(60,.2f);volume[68/4]=Frames-1;setFloat(72,MaxDistance);volume[84/4]=Probes;volume[108/4]=7;
-    std::array<u32,Probes> updates{};for(unsigned p=0;p<Probes;++p) updates[p]=p;
+    std::array<u32,Probes> updates{};for(unsigned p=0;p<Probes;++p) updates[p]=Probes-1-p; // output is indexed by probe, not dispatch order
     std::array<float,1> unused{};
-    GPU gpu;
-    auto global=gpu.buffer(sizeof(globals),BufferType::Constant,GPUMemoryUsage::Dynamic,globals.data());
-    auto vol=gpu.buffer(sizeof(volume),BufferType::Constant,GPUMemoryUsage::Dynamic,volume.data());
-    auto ray=gpu.buffer(sizeof(rays),BufferType::Raw,GPUMemoryUsage::Dynamic,rays.data());
-    auto hist=gpu.buffer(sizeof(history),BufferType::Raw,GPUMemoryUsage::Dynamic,history.data());
-    auto out=gpu.buffer(sizeof(history),BufferType::Raw,GPUMemoryUsage::Static);
-    auto list=gpu.buffer(sizeof(updates),BufferType::Raw,GPUMemoryUsage::Dynamic,updates.data());
-    auto extra=gpu.buffer(sizeof(unused),BufferType::Raw,GPUMemoryUsage::Dynamic,unused.data());
-    gpu.pipeline(DDGI_MEASURED_DEPTH_SPV,"ddgi_update_depth",
-        {DescriptorType::UniformBuffer,DescriptorType::UniformBuffer,DescriptorType::StorageBuffer,DescriptorType::StorageBuffer,
-         DescriptorType::StorageBuffer,DescriptorType::StorageBuffer,DescriptorType::StorageBuffer},
-        {{global,0,sizeof(globals)},{vol,0,sizeof(volume)},{ray,0,sizeof(rays)},{hist,0,sizeof(history)},
-         {out,0,sizeof(history)},{list,0,sizeof(updates)},{extra,0,sizeof(unused)}});
-    auto bytes=gpu.run(out,sizeof(history),1);
+    auto dispatch = [&](const char* shader, size_t outputBytes) {
+        GPU gpu;
+        auto global=gpu.buffer(sizeof(globals),BufferType::Constant,GPUMemoryUsage::Dynamic,globals.data());
+        auto vol=gpu.buffer(sizeof(volume),BufferType::Constant,GPUMemoryUsage::Dynamic,volume.data());
+        auto ray=gpu.buffer(sizeof(rays),BufferType::Raw,GPUMemoryUsage::Dynamic,rays.data());
+        auto hist=gpu.buffer(sizeof(history),BufferType::Raw,GPUMemoryUsage::Dynamic,history.data());
+        auto out=gpu.buffer(outputBytes,BufferType::Raw,GPUMemoryUsage::Static);
+        auto list=gpu.buffer(sizeof(updates),BufferType::Raw,GPUMemoryUsage::Dynamic,updates.data());
+        auto extra=gpu.buffer(sizeof(unused),BufferType::Raw,GPUMemoryUsage::Dynamic,unused.data());
+        gpu.pipeline(shader,"ddgi_update_depth",
+            {DescriptorType::UniformBuffer,DescriptorType::UniformBuffer,DescriptorType::StorageBuffer,DescriptorType::StorageBuffer,
+             DescriptorType::StorageBuffer,DescriptorType::StorageBuffer,DescriptorType::StorageBuffer},
+            {{global,0,sizeof(globals)},{vol,0,sizeof(volume)},{ray,0,sizeof(rays)},{hist,0,sizeof(history)},
+             {out,0,outputBytes},{list,0,sizeof(updates)},{extra,0,sizeof(unused)}});
+        return gpu.run(out,outputBytes,1);
+    };
+    auto bytes=dispatch(DDGI_MEASURED_DEPTH_SPV,sizeof(history));
     std::array<float,Probes*128> actual{};std::memcpy(actual.data(),bytes.data(),bytes.size());
+    std::array<float,Probes*129> compact{};
+    auto peaks=dispatch(DDGI_MEASURED_PEAKS_SPV,sizeof(compact));
+    std::memcpy(compact.data(),peaks.data(),peaks.size());
+    for(unsigned p=0;p<Probes;++p) {
+        const float* variance=compact.data()+p*128+64;
+        check(compact[Probes*128+p]==*std::max_element(variance,variance+Cells),
+              "Readback maximum matches this probe's filtered variance");
+    }
     double maxError=0;
     for(unsigned p=0;p<Probes;++p) for(unsigned cell=0;cell<Cells;++cell) {
         double sw=0,sd=0,sd2=0;
@@ -247,6 +258,8 @@ TestResult TestDepthGPU() {
         }
         const float m=actual[p*128+cell],v=actual[p*128+64+cell];
         check(finite(m)&&finite(v),"Depth moments always finite");
+        check(std::abs(compact[p*128+cell]-mean)<.002 && std::abs(compact[p*128+64+cell]-var)<.002,
+              "Compact readback preserves depth moments");
         const double error=std::max(std::abs(m-mean),std::abs(v-var));maxError=std::max(maxError,error);
         if(error>=.002) std::cerr<<"Depth mismatch case="<<p<<" cell="<<cell<<" got="<<m<<","<<v<<" expected="<<mean<<","<<var<<'\n';
         check(error<.002,"Actual production mode7 weighted depth/status/history contract");

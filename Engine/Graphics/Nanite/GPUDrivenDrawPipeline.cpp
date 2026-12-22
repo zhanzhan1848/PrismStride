@@ -5714,7 +5714,8 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
 
     u32 totalVisible = 0;
     utl::vector<u32> visibleClusters;
-    visibleClusters.reserve(card_capture_max_clusters_);
+    // The GPU capacity is a scene limit. A card only visits uploaded clusters.
+    visibleClusters.reserve(std::min<size_t>(card_capture_max_clusters_, cpu_cluster_meshlets_.size()));
     {
         const auto& instances = scene_snapshot.GetInstanceData();
         if (!cpu_meshlet_cache_.empty()) {

@@ -3885,6 +3885,7 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                     // [WRC 计划 Stream D2]: LightEval 采样契约过表寻址开关。
                     params.page_table_enabled =
                         card_generator_.IsPageTableEnabled() ? 1u : 0u;
+                    params.point_box = frame_data.world_lights.di_empty_box;
                     *mapped = params;
                     device_->UnmapBuffer(params_cb_[frameIdx]);
                 } else {
@@ -5496,6 +5497,9 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                     }
 
                     if (!kTilesEff) return failUpload();
+                    // Trace and resolve use one invocation per tile in 8x8 groups.
+                    // Reconstruction below still dispatches over individual atlas texels.
+                    const u32 tileGroups = (kTilesEff + 7u) / 8u;
                     // C3.5 slice 4: offline propagated SDF for the tile march
                     // (thin-arch sky leaks in the coarse runtime GlobalSDF).
                     const bool useOfflineSdf = HasOfflineSDFSource();
@@ -5625,7 +5629,7 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                         cmd->BindComputePipeline(indirect_trace_pipeline_);
                         const DescriptorSetHandle isets[] = { indirect_trace_set_[frameIdx] };
                         cmd->BindDescriptorSets(PipelineBindPoint::Compute, indirect_trace_layout_, 0, 1, isets, 0, nullptr);
-                        DispatchScNativeLabel(device_,cmd,"SC.main.trace",kTilesEff,kTilesEff,1);
+                        DispatchScNativeLabel(device_,cmd,"SC.main.trace",tileGroups,tileGroups,1);
                         if (kTilesEff) ++indirect_dispatch_counts_.trace;
                 if (lumencompare::enabled) lumencompare::Output(device_, cmd, "SurfaceCache.IndirectTrace", "ray-hits", ray_hits_buffer_, true);
                         if(boundaryProofNow && isVk && geometry_first_requested_){
@@ -5985,7 +5989,7 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                         cmd->BindDescriptorSets(PipelineBindPoint::Compute, indirect_resolve_layout_, 0, 1, rsets, 0, nullptr);
                         optional_atlases_.BindIndirect(outIdx, current_frame_index);
                         optional_atlases_.BindIndirect(temporalPrevIdx, current_frame_index);
-                        DispatchScNativeLabel(device_,cmd,"SC.main.resolve.base",kTilesEff,kTilesEff,1);
+                        DispatchScNativeLabel(device_,cmd,"SC.main.resolve.base",tileGroups,tileGroups,1);
                         if (kTilesEff) {
                             ++indirect_dispatch_counts_.resolve;
                             if (resolveTemporalWeight == 0.0f) ++indirect_dispatch_counts_.coldResolve;
@@ -6042,7 +6046,7 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                                 AccessFlag::ShaderWrite|AccessFlag::TransferRead|AccessFlag::HostWrite,AccessFlag::ShaderRead|AccessFlag::ShaderWrite);
                             cmd->BindComputePipeline(indirect_resolve_pipeline_);
                             cmd->BindDescriptorSets(PipelineBindPoint::Compute,indirect_resolve_layout_,0,1,&indirect_resolve_set_[frameIdx],0,nullptr);
-                            if(ready)BoundaryTimestamp(cmd,10);DispatchScNativeLabel(device_,cmd,"SC.main.resolve.consumer",kTilesEff,kTilesEff,1);if(ready)BoundaryTimestamp(cmd,11);
+                            if(ready)BoundaryTimestamp(cmd,10);DispatchScNativeLabel(device_,cmd,"SC.main.resolve.consumer",tileGroups,tileGroups,1);if(ready)BoundaryTimestamp(cmd,11);
                             p.consumer_recorded=ready;
                             if(ready)PRIMAL_LOG_STREAM(Info,"Render")<<"[SC_BOUNDARY_CONSUMER] main resolve frame="<<current_frame_index<<" slot="<<frameIdx
                                 <<" completion="<<p.completion_serial<<" readback="<<p.readback_requested<<" reused="<<p.reused

@@ -6,6 +6,7 @@
 #include "Graphics/RenderPipeline/PassChainCapture.h"
 #include "Graphics/Scene/WorldSurfaceGeometry.h"
 #include "Graphics/Scene/WorldLightGrid.h"
+#include "Graphics/Scene/WorldLightSampling.h"
 #include "Graphics/RenderPipeline/Modules/WorldLightAudit.h"
 #include "StandardRenderPipeline.h"
 #include <exception>
@@ -145,6 +146,15 @@ void StandardRenderPipeline::CaptureWorldLights(const RenderScene& scene) {
                                          records.size() * sizeof(WorldLightRecord)) != 0);
     if (changed || !light_snapshot_) ++light_snapshot_;
     if (changed) {
+        // Reservoirs store canonical record indices, never Morton ranks. Moving
+        // lights may reorder the proposal, but membership and the exact hero
+        // must still match. Re-evaluate positions and visibility in the shader.
+        if (deferred_module_ && deferred_module_->HasLightHistory() &&
+            !std::equal(records.begin(), records.end(), world_light_records_.begin(), world_light_records_.end(),
+                [](const WorldLightRecord& a, const WorldLightRecord& b) {
+                    return std::memcmp(&a.identity, &b.identity, sizeof(a.identity)) == 0 &&
+                           std::memcmp(&a.color_intensity, &b.color_intensity, sizeof(a.color_intensity)) == 0;
+                })) ++di_light_epoch_;
         world_light_records_ = std::move(records);
         gi_history_dirty_ = true;
     }
@@ -207,6 +217,33 @@ u32 StandardRenderPipeline::SelectWorldSun(math::v3& direction, ShadowMapInputs&
         }
     }
     return chosen;
+}
+
+// Intersect one separating half-space per instance. Camera position only
+// chooses the planes: the resulting open box is valid for this geometry
+// even after the camera or lights move.
+static WorldLightEmptyBox BuildLightEmptyBox(const ray_geometry::SceneBVH& scene, math::v3 eye) {
+    if (scene.top.empty()) return {};
+    WorldLightEmptyBox box{};
+    const float p[]{eye.x, eye.y, eye.z};
+    std::copy_n(scene.top.front().lo, 3, box.low);
+    std::copy_n(scene.top.front().hi, 3, box.high);
+    for (const auto& node : scene.top) {
+        if (!node.links[3]) continue;
+        float separation = 0.f;
+        int axis = -1;
+        for (int k = 0; k < 3; ++k) {
+            const float gap = std::max(node.lo[k] - p[k], p[k] - node.hi[k]);
+            if (gap > separation) {
+                axis = k;
+                separation = gap;
+            }
+        }
+        if (axis < 0) return {}; // The eye is inside an instance bound.
+        if (p[axis] < node.lo[axis]) box.high[axis] = std::min(box.high[axis], node.lo[axis]);
+        else box.low[axis] = std::max(box.low[axis], node.hi[axis]);
+    }
+    return box;
 }
 
 WorldLightBinding StandardRenderPipeline::UploadWorldLights(rendergraph::RenderGraph& graph, u32 index, bool synchronous,
@@ -320,6 +357,13 @@ WorldLightBinding StandardRenderPipeline::UploadWorldLights(rendergraph::RenderG
             frame.surface_geometry = slot.surface_geometry;
             frame.surface_geometry_bytes = size;
         }
+    }
+    if (geometryReady && world_light_sampling_seed_ && !full && !wlg2) {
+        if (di_box_digest_ != rasterGeometryDigest) {
+            di_empty_box_ = BuildLightEmptyBox(surface_cache_pass_->GetCertifiedSceneGeometry(), camera_position_);
+            di_box_digest_ = rasterGeometryDigest;
+        }
+        frame.di_empty_box = di_empty_box_;
     }
     frame.surface_emission=surfaceDraw.GetSurfaceEmission();
     if (frame.surface_emission != handles::INVALID_RESOURCE)
@@ -722,6 +766,9 @@ void StandardRenderPipeline::UploadWorldLightCandidates(u32 index, bool wlg2, Wo
         const auto& instances = scene_snapshot_->GetInstanceData();
         const std::span<const InstanceData> receivers{instances.data(), static_cast<std::size_t>(instances.size())};
         candidate_words_ = BuildWorldLightGrid(receivers, world_light_records_, capacity);
+        if (world_light_sampling_seed_)
+            di_points_ = AppendWorldLightSampling(candidate_words_, world_light_records_,
+                                                  *world_light_sampling_seed_);
         candidate_lights_=world_light_records_;
         candidate_cell_capacity_=capacity;
         candidate_scene_epoch_=surface_scene_epoch_;
@@ -761,6 +808,8 @@ void StandardRenderPipeline::UploadWorldLightCandidates(u32 index, bool wlg2, Wo
         profile.overflow = candidate_words_[11];
     }
     frame.grid_layout = 1;
+    frame.di_points = di_points_;
+    frame.di_points.reused_table = !rebuild;
     frame.candidates=slot.candidates; frame.candidate_bytes=bytes;
 }
 
@@ -1071,6 +1120,7 @@ bool StandardRenderPipeline::OnSceneChanged(const RenderScene& scene, bool first
     if (screen_probe_pass_ && screen_probe_pass_->IsInitialized()) {
         screen_probe_pass_->RequestTemporalReset();
     }
+    if (deferred_module_) deferred_module_->ResetLightHistory();
     camera_cut_this_frame_ = true;   // switch is a cut for TAA purposes
 
     PRIMAL_LOG_STREAM(Info, "Render")
@@ -1126,6 +1176,7 @@ void StandardRenderPipeline::ResetComparisonGIHistory() {
     sc_registration_done_ = false;
     sc_registration_deferred_frames_ = 0;
     camera_cut_this_frame_ = true;
+    if (deferred_module_) deferred_module_->ResetLightHistory();
     PostProcess::ResetTAAHistory();
     settings_dirty_ = true; // ApplyConfigChanges recreates Lumen passes.
     PRIMAL_LOG_STREAM(Info, "Render") << "[LUMEN_COMPARE] GI history reset after raster preparation" << std::endl;
@@ -2116,6 +2167,7 @@ void StandardRenderPipeline::PollResourceSubmissions(u32 slot) {
 }
 
 void StandardRenderPipeline::InvalidateDiscardedSurfaceState() {
+    if (deferred_module_) deferred_module_->ResetLightHistory();
     const bool recordedHZB = hzb_system_ && hzb_system_->HasValidHistory();
     if (hzb_system_) hzb_system_->InvalidateHistory();
     if ((!recorded_surface_cache_ && !recordedHZB) || !device_) return;
@@ -2674,6 +2726,15 @@ bool StandardRenderPipeline::NeedsSurfaceLighting() const {
              lumencompare::Selected("SurfaceCache.IndirectResolve") || lumencompare::Selected("SurfaceCache.IndirectReconstruct")));
 }
 
+bool StandardRenderPipeline::NeedsScreenProbeImage(bool fuseGI) const {
+    // WorldBounceReference replaces Fusion's diffuse image. Trace and filter
+    // the probes as usual, including WRC feedback and next-frame SH history.
+    const bool replaced = device_->GetPlatform() == rhi::RHIPlatform::Vulkan && fuseGI &&
+                          fusion_module_ && surface_cache_pass_ && world_bounce_reference_.IsEnabled();
+    return !replaced || froxel_fog_pass_ || neural_capture_module_ || neural_denoise_module_ ||
+           neural_nr_module_ || debug_view_ || std::getenv("PRIMAL_VK_BOUNCE_KEEP_PRODUCERS");
+}
+
 bool StandardRenderPipeline::NeedsWorldRadianceCache() const {
     // Only the optional screen probes, offscreen specular, or probe diagnostics consume WRC.
     // The near/far DDGI gather remains active and supplies independent glossy irradiance.
@@ -2724,10 +2785,13 @@ void StandardRenderPipeline::SetScreenSpaceAOSuspended(bool suspended) {
 
 bool StandardRenderPipeline::NeedsScreenSpaceAO() const {
     if (screen_space_ao_suspended_) return false;
-    // In world mode the measured reflection lobe uses material AO, and the
-    // one-bounce diffuse already includes geometric visibility. Neither samples SSAO.
-    if (!world_bounce_reference_.ReusesStaticInputs() || std::getenv("PRIMAL_VK_BOUNCE_KEEP_PRODUCERS") ||
-        !EnvironmentVisibilityRequested(device_) ||
+    // With measured reflections and world bounce, neither material AO nor
+    // the diffuse result depends on SSAO. This also holds for sampled lights
+    // when a moving light prevents reuse of the static bounce.
+    const bool sampledBounce = world_light_sampling_seed_ &&
+                               world_bounce_reference_.IsEnabled();
+    if ((!sampledBounce && !world_bounce_reference_.ReusesStaticInputs()) ||
+        std::getenv("PRIMAL_VK_BOUNCE_KEEP_PRODUCERS") || !EnvironmentVisibilityRequested(device_) ||
         !fusion_module_ || !fusion_module_->IsInitialized() || !lumen::GIDebug().fusion ||
         !(settings_.quality.enable_ssr || settings_.quality.enable_ssgi || settings_.quality.enable_screen_probes)) return true;
     if ((lightmap_module_ && lightmap_module_->IsActive()) || pendingAsyncLightmapLoad_.load() ||
@@ -2745,7 +2809,7 @@ void StandardRenderPipeline::InitializeSubsystems() {
     const auto* timing = std::getenv("PRIMAL_P4_LIGHT_TIMING");
     world_light_profile_.enabled = timing && std::strcmp(timing, "1") == 0;
     const bool p4Audit = WorldLightAudit::Enabled(device_);
-    if (p4Audit) {
+    if (p4Audit || world_light_profile_.enabled) {
         const auto& info = device_->GetDeviceInfo();
         PRIMAL_LOG_STREAM(Info, "Render") << "[WorldLightAudit] hardware="
             << u32(info.adapterKind == rhi::AdapterKind::Hardware) << " adapter=" << info.deviceName << std::endl;
@@ -3021,8 +3085,62 @@ void StandardRenderPipeline::InitializeSubsystems() {
                 world_light_shader_ = loadWorldShader(world_shadow_pages_ ? "Forward/DeferredLighting_world_atlas_p4" :
                                                                            "Forward/DeferredLighting_world_p4");
             } else if (!screenCache) {
-                world_light_shader_ = loadWorldShader(world_shadow_pages_ ? "Forward/DeferredLighting_world_atlas" :
-                                                                           "Forward/DeferredLighting_world");
+                // Only WLG1 carries WLS1. Explicit traversal and WLG2 stay
+                // exact without allocating DI history or skipping producers.
+                const auto option = [](const char* name) -> std::string_view {
+                    const char* value = std::getenv(name);
+                    return value ? value : "";
+                };
+                const auto sample = option("PRIMAL_VK_LIGHT_SAMPLING");
+                bool neighbor = sample == "neighbor"; // experimental
+                const bool temporal = neighbor || sample == "temporal";
+                if (wlPlatform == RHIPlatform::Vulkan && (temporal || sample == "spatial") &&
+                    option("PRIMAL_VK_LIGHT_GRID") != "0" && option("PRIMAL_P4_WLG2") != "1") {
+                    if (temporal && device_->SupportsFragmentStorageWrites()) {
+                        if (neighbor) {
+                            world_light_shader_ = loadWorldShader(world_shadow_pages_ ?
+                                "Forward/DeferredLighting_world_atlas_neighbor_temporal_sample" :
+                                "Forward/DeferredLighting_world_neighbor_temporal_sample");
+                            neighbor = world_light_shader_ != handles::INVALID_SHADER;
+                        }
+                        if (!neighbor)
+                            world_light_shader_ = loadWorldShader(world_shadow_pages_ ?
+                                "Forward/DeferredLighting_world_atlas_temporal_sample" :
+                                "Forward/DeferredLighting_world_temporal_sample");
+                        if (world_light_shader_ != handles::INVALID_SHADER &&
+                            !deferred_module_->AllocateLightHistory(device_, render_width_, render_height_)) {
+                            device_->DestroyShader(world_light_shader_);
+                            world_light_shader_ = handles::INVALID_SHADER;
+                        }
+                    }
+                    if (deferred_module_->HasLightHistory() && world_shadow_pages_)
+                        world_light_shadowed_point_shader_ = loadWorldShader(neighbor ?
+                            "Forward/DeferredLighting_world_atlas_shadowed_neighbor_temporal_sample" :
+                            "Forward/DeferredLighting_world_atlas_shadowed_temporal_sample");
+                    if (neighbor && deferred_module_->HasLightHistory() && world_shadow_pages_) {
+                        stable_neighbor_shaders_[0] = loadWorldShader("Forward/DeferredLighting_world_atlas_stable_neighbor_temporal_sample");
+                        stable_neighbor_shaders_[1] = loadWorldShader("Forward/DeferredLighting_world_atlas_shadowed_stable_neighbor_temporal_sample");
+                    }
+                    if (!deferred_module_->HasLightHistory()) {
+                        if (temporal) PRIMAL_LOG_STREAM(Warn, "Render") << "[WorldLightSampling] temporal unavailable, using spatial";
+                        world_light_shader_ = loadWorldShader(world_shadow_pages_ ?
+                            "Forward/DeferredLighting_world_atlas_spatial_sample" :
+                            "Forward/DeferredLighting_world_spatial_sample");
+                    }
+                    if (world_light_shader_ != handles::INVALID_SHADER) {
+                        const char* seed = std::getenv("PRIMAL_VK_LIGHT_SEED");
+                        world_light_sampling_seed_ = seed ? u32(std::strtoul(seed, nullptr, 10)) : 0u;
+                        PRIMAL_LOG_STREAM(Info, "Render") << "[WorldLightSampling] deferred samples=8 seed="
+                                                           << *world_light_sampling_seed_
+                                                           << (deferred_module_->HasLightHistory() ? (neighbor ? " proposal=neighbor" : " proposal=temporal") :
+                                                               " proposal=spatial");
+                    } else {
+                        PRIMAL_LOG_STREAM(Warn, "Render") << "[WorldLightSampling] shader unavailable, using exact lighting";
+                    }
+                }
+                if (!world_light_sampling_seed_)
+                    world_light_shader_ = loadWorldShader(world_shadow_pages_ ? "Forward/DeferredLighting_world_atlas" :
+                                                                               "Forward/DeferredLighting_world");
             }
         }
         if (world_light_shader_ == handles::INVALID_SHADER)
@@ -3030,7 +3148,7 @@ void StandardRenderPipeline::InitializeSubsystems() {
     }
     deferred_module_->Initialize(device_, deferred_vs_, world_lights_enabled_ ? world_light_shader_ : deferred_ps_,
                                  render_width_, render_height_, world_lights_enabled_, world_shadow_pages_ != 0,
-                                 screenCache, screenCache && screenAudit);
+                                 screenCache, screenCache && screenAudit, world_light_shadowed_point_shader_, stable_neighbor_shaders_);
     if (screenCache && !screenAudit &&
         world_light_fast_shader_ != handles::INVALID_SHADER &&
         world_light_miss_cs_ != handles::INVALID_SHADER) {
@@ -3273,6 +3391,8 @@ void StandardRenderPipeline::ShutdownSubsystems() {
     world_bounce_reference_.Shutdown(*device_);
     world_shadow_atlas_.Shutdown(*device_);
     world_light_records_.clear();
+    world_light_sampling_seed_.reset();
+    candidate_lights_.clear();
     grid2_ = {};
     grid_uploads_ = {};
     validated_grid_version_ = light_snapshot_ = 0;
@@ -3317,6 +3437,14 @@ void StandardRenderPipeline::ShutdownSubsystems() {
     if(environment_visibility_module_) {environment_visibility_module_->Shutdown();environment_visibility_module_.reset();environment_geometry_digest_=0;}
     for(auto& shader:environment_visibility_shaders_) if(shader!=handles::INVALID_SHADER) {device_->DestroyShader(shader);shader=handles::INVALID_SHADER;}
     if (deferred_module_) { deferred_module_->Shutdown(); deferred_module_.reset(); }
+    for (auto& shader : stable_neighbor_shaders_) {
+        if (shader != handles::INVALID_SHADER) device_->DestroyShader(shader);
+        shader = handles::INVALID_SHADER;
+    }
+    if (world_light_shadowed_point_shader_ != handles::INVALID_SHADER) {
+        device_->DestroyShader(world_light_shadowed_point_shader_);
+        world_light_shadowed_point_shader_ = handles::INVALID_SHADER;
+    }
     if (shadow_module_) { shadow_module_->Shutdown(); shadow_module_.reset(); }
     if (reflection_module_) { reflection_module_->Shutdown(); reflection_module_.reset(); }
 
@@ -5436,6 +5564,7 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
     // SPGI drops its probe temporal accumulator.
     if (viewport_size_changed_) {
         viewport_size_changed_ = false;
+        if (deferred_module_) deferred_module_->ResetLightHistory();
         PostProcess::ResetTAAHistory();
         if (screen_probe_pass_ && screen_probe_pass_->IsInitialized()) {
             screen_probe_pass_->RequestTemporalReset();
@@ -5764,6 +5893,8 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
         deferredIn.shadow_matrix2 = shadowOut.shadow_matrix[2];   // P4.2
         deferredIn.shadow_matrix3 = shadowOut.shadow_matrix[3];   // P4.2
         deferredIn.raster_frame = static_cast<u32>(frameCount_);
+        deferredIn.di_light_epoch = di_light_epoch_;
+        deferredIn.camera_cut = camera_cut_this_frame_;
         deferredIn.current_buffer_index = cbIdx;
         deferredIn.world_lights = worldLights;
         deferredIn.shadow_visibility_rg = shadowOut.shadow_visibility_rg;
@@ -6326,6 +6457,9 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
     // Step 9: Screen Probe GI
     // ========================================================================
 
+    const bool fuseGI = !lmMutex &&
+                        (settings_.quality.enable_ssgi || settings_.quality.enable_ssr ||
+                         settings_.quality.enable_screen_probes) && lumen::GIDebug().fusion;
     lumen::ScreenProbeGIOutput spgiOut;
     if (!lmMutex && screen_probe_pass_ && screen_probe_pass_->IsInitialized() && frameCount_ > 0 &&
         (!world_bounce_reference_.ReusesStaticInputs() || neural_capture_module_ || neural_denoise_module_ || neural_nr_module_)) {
@@ -6397,7 +6531,7 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
                                            hzb_system_->GetMipLevels());
         }
         spgiOut = screen_probe_pass_->AddPass(graph, spDepth, spNormal,
-            spRadiance, spCam, static_cast<u32>(frameCount_), spHzb);
+            spRadiance, spCam, static_cast<u32>(frameCount_), spHzb, NeedsScreenProbeImage(fuseGI));
 
         // M1 采集：SPGI gather 输出（Denoise 前）+ GBuffer 特征 → Welford
         // 累积（PRIMAL_NEURAL_CAPTURE=1 门控；未激活时零足迹）。
@@ -6500,9 +6634,6 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
     // environment-specular 通道（environment_only 模式）放行——镜面环境
     // 项不消费 GI diffuse 输入，与烘焙间接无双重计能量，且正是 lightmap
     // 态质感（SSR/镜面缺席）修复方向的第一步。
-    const bool fuseGI = !lmMutex &&
-                        (settings_.quality.enable_ssgi || settings_.quality.enable_ssr ||
-                         settings_.quality.enable_screen_probes) && lumen::GIDebug().fusion;
     if (fusion_module_ && (fuseGI || deferredOut.environment_specular_rg.IsValid() || volumeOut.valid)) {
         const auto environmentVisibility=AddEnvironmentVisibility(graph,gpuDraw,cbIdx,gbufferDepthRG,gbufferNormalRG,gbufferOrmRG);
         FusionInputs fusionIn;
@@ -7851,6 +7982,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     // SPGI drops its probe temporal accumulator.
     if (viewport_size_changed_) {
         viewport_size_changed_ = false;
+        if (deferred_module_) deferred_module_->ResetLightHistory();
         PostProcess::ResetTAAHistory();
         if (screen_probe_pass_ && screen_probe_pass_->IsInitialized()) {
             screen_probe_pass_->RequestTemporalReset();
@@ -8078,9 +8210,10 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         if (auto* nearVolume = GetDDGIVolume(0)) {
             const u32 slot = u32((frameCount_ - 1) % 3);
             const auto depthBuf = nearVolume->GetDepthBufferBySlot(slot);
-            u64 bytes = 0;
-            if (depthBuf != handles::INVALID_RESOURCE &&
-                device_->GetBufferByteSize(depthBuf, bytes) && bytes) {
+            // The optional scheduling maxima follow the moments and are not probes.
+            const auto& grid = nearVolume->GetParams();
+            const u64 bytes = u64(grid.probe_count_x) * grid.probe_count_y * grid.probe_count_z * 128u * sizeof(float);
+            if (depthBuf != handles::INVALID_RESOURCE && bytes) {
                 BufferDesc bd{};
                 bd.size = bytes;
                 bd.type = BufferType::Raw;
@@ -8864,6 +8997,8 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         deferredIn.shadow_matrix2 = shadowOut.shadow_matrix[2];   // P4.2
         deferredIn.shadow_matrix3 = shadowOut.shadow_matrix[3];   // P4.2
         deferredIn.raster_frame = static_cast<u32>(frameCount_);
+        deferredIn.di_light_epoch = di_light_epoch_;
+        deferredIn.camera_cut = camera_cut_this_frame_;
         deferredIn.current_buffer_index = cbIdx;
         deferredIn.world_lights = worldLights;
         deferredIn.shadow_visibility_rg = shadowOut.shadow_visibility_rg;
@@ -9362,6 +9497,9 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         }
 
         // --- SPGI (Screen Probe GI) ---
+        const bool fuseGI = !lmMutex &&
+            (settings_.quality.enable_ssgi || settings_.quality.enable_ssr ||
+             settings_.quality.enable_screen_probes) && lumen::GIDebug().fusion;
         lumen::ScreenProbeGIOutput spgiOut;
         if (!lmMutex && screen_probe_pass_ && screen_probe_pass_->IsInitialized() && frameCount_ > 0 &&
         (!world_bounce_reference_.ReusesStaticInputs() || neural_capture_module_ || neural_denoise_module_ || neural_nr_module_)) {
@@ -9424,7 +9562,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
                                                hzb_system_->GetMipLevels());
             }
             spgiOut = screen_probe_pass_->AddPass(graph, spDepth, spNormal,
-                spRadiance, spCam, static_cast<u32>(frameCount_), spHzb);
+                spRadiance, spCam, static_cast<u32>(frameCount_), spHzb, NeedsScreenProbeImage(fuseGI));
 
             // M1 采集（第二渲染路径，同上）。
             if (neural_capture_module_ && neural_capture_module_->IsInitialized()) {
@@ -9618,9 +9756,6 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         FusionOutputs fusionOut;
         // [2026-11-02 合并轮] lmMutex 语义收窄（twin 站点同步，见上站注）：
         // 只禁 diffuse GI fusion，environment-specular 通道放行。
-        const bool fuseGI = !lmMutex &&
-            (settings_.quality.enable_ssgi || settings_.quality.enable_ssr ||
-             settings_.quality.enable_screen_probes) && lumen::GIDebug().fusion;
         if (fusion_module_ && (fuseGI || deferredOut.environment_specular_rg.IsValid() || volumeOut.valid)) {
             const auto environmentVisibility=AddEnvironmentVisibility(graph,gpuDraw,cbIdx,gbufferDepthRG,gbufferNormalRG,gbufferOrmRG);
             FusionInputs fusionIn;
@@ -10782,6 +10917,16 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     stats_.timestampReadMin = renderGraph_->GetTimestampReadMin();
     stats_.timestampReadMax = renderGraph_->GetTimestampReadMax();
     stats_.timestampPreviousBound = renderGraph_->GetTimestampPreviousBound();
+    // The Player renders offscreen before presentation. Report resolved
+    // queries only, tagged with the recording that produced each duration.
+    if (world_light_profile_.enabled && stats_.timestampResultsFresh && stats_.timestampQueryReadOk) {
+        for (const auto& [name, ms] : stats_.passExecutionTimes) {
+            if (name == "DeferredLighting" || name == "WorldBounceReference" ||
+                name == "LumenSurfaceCache")
+                PRIMAL_LOG_STREAM(Info, "Render") << "[WorldLightPass] source=" << stats_.timestampResolvedSequence
+                    << " pass=" << name << " gpu_ms=" << ms << std::endl;
+        }
+    }
 
     if (gpuOptimizer_) {
         for (const auto& [passName, timeMs] : stats_.passExecutionTimes) {

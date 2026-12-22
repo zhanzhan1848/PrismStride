@@ -295,6 +295,10 @@ void ddgi_update_depth() {
     float t = clamp(float(max(volume.FrameIndex, 1u) - 1u) / rampFrames, 0.0, 1.0);
     float alpha = mix(1.0, volume.DepthBlurSigma, t);
 
+#ifdef DDGI_DEPTH_PEAKS
+    // One invocation owns the entire mode 7 probe. Unobserved texels write zero.
+    float peak = 0.0;
+#endif
     for (uint texelIdx = 0u; texelIdx < texels; texelIdx++) {
         uint meanIdx = probeBase + texelIdx;
         uint varIdx  = probeBase + texels + texelIdx;
@@ -357,7 +361,13 @@ void ddgi_update_depth() {
             bool historyValid = oldMean >= 0.0 && !isnan(oldMean) && !isinf(oldMean) &&
                 oldVariance >= 0.0 && !isnan(oldVariance) && !isinf(oldVariance);
             depth_output[meanIdx] = historyValid ? mix(oldMean, mean, alpha) : mean;
+#ifdef DDGI_DEPTH_PEAKS
+            float filtered = historyValid ? mix(oldVariance, variance, alpha) : variance;
+            depth_output[varIdx] = filtered;
+            if (filtered > peak) peak = filtered;
+#else
             depth_output[varIdx] = historyValid ? mix(oldVariance, variance, alpha) : variance;
+#endif
             continue;
         }
 
@@ -374,4 +384,7 @@ void ddgi_update_depth() {
         depth_output[meanIdx] = mix(depth_history[meanIdx], mean, alpha);
         depth_output[varIdx]  = mix(depth_history[varIdx], variance, alpha);
     }
+#ifdef DDGI_DEPTH_PEAKS
+    depth_output[volume.ProbeCountTotal * 128u + probeIdx] = peak;
+#endif
 }

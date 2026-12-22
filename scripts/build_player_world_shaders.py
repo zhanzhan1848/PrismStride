@@ -4,6 +4,8 @@ import argparse
 import subprocess
 import sys
 
+from build_light_sampling_shaders import build_sampling
+
 ROOT = Path(__file__).resolve().parents[1]
 VK = ROOT / 'Engine/Graphics/Vulkan/shaders'
 sys.dont_write_bytecode = True
@@ -73,6 +75,7 @@ def main():
             if stage == 'comp':
                 command += ['--source-entrypoint', 'main', '-e', 'surface_cache_light_eval', '-Dsurface_cache_light_eval=main']
             subprocess.run(command + [source, '-o', out / folder / f'{name}_{suffix}.{stage}.spv'], check=True)
+    build_sampling(out / 'Forward', args.glslang)
     screen = VK / 'Forward/DeferredLighting.frag'
     for suffix, diagnostic in (('screen', []), ('screen_audit', ['-DPRIMAL_WORLD_SCREEN_AUDIT'])):
         subprocess.run([args.glslang, '--quiet', '-V', '-DPRIMAL_WORLD_SHADOW_ATLAS',

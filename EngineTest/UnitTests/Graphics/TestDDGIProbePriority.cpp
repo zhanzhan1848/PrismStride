@@ -190,6 +190,22 @@ int main() {
         check(h1 != h2, "digest separates different lists");
     }
 
+    // Reuse scratch across wide ranges, a high-bucket wrap at 2.0 and
+    // one constant high digit (128..130). All grids have ties.
+    std::vector<DDGIProbePriority> scratch;
+    for (float ageBias : {0.0f, 0.01f, 1.5f, 128.0f}) {
+        std::vector<float> scores(4680);
+        for (std::size_t i = 0; i < scores.size(); ++i)
+            scores[i] = static_cast<float>((i * 137) % 509) / 303.0f + ageBias;
+        auto grid = MakePriorities(scores);
+        auto expected = grid;
+        std::sort(expected.begin(), expected.end(), DDGIProbePriorityBefore);
+        DDGISelectTopProbes(grid, static_cast<std::uint32_t>(grid.size()), scratch);
+        check(std::equal(grid.begin(), grid.end(), expected.begin(), [](auto a, auto b) {
+            return a.index == b.index && a.score == b.score;
+        }), "full grid preserves descending scores and index ties");
+    }
+
     std::printf("UnitDDGIProbePriority: %d/%d checks passed\n", tests - fail, tests);
     return fail == 0 ? 0 : 1;
 }

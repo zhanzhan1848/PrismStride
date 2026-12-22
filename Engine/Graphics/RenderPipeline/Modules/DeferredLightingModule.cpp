@@ -64,10 +64,11 @@ struct DescData {
     u64 range = ~0ull;
 };
 
-static void UpdateDesc(RHIDeviceBase* device, DescriptorSetHandle set, const DescData* params, u32 count) {
-    std::vector<WriteDescriptorSet> writes(count);
-    std::vector<DescriptorImageInfo> imageInfos(count);
-    std::vector<DescriptorBufferInfo> bufferInfos(count);
+template<std::size_t N>
+static void UpdateDesc(RHIDeviceBase* device, DescriptorSetHandle set, const DescData (&params)[N], u32 count = N) {
+    WriteDescriptorSet writes[N];
+    DescriptorImageInfo imageInfos[N];
+    DescriptorBufferInfo bufferInfos[N];
 
     for (u32 i = 0; i < count; ++i) {
         writes[i].dstSet = set;
@@ -92,13 +93,38 @@ static void UpdateDesc(RHIDeviceBase* device, DescriptorSetHandle set, const Des
             writes[i].imageInfo = &imageInfos[i];
         }
     }
-    device->UpdateDescriptorSets(count, writes.data());
+    device->UpdateDescriptorSets(count, writes);
+}
+
+bool DeferredLightingModule::AllocateLightHistory(RHIDeviceBase* device, u32 width, u32 height) {
+    // One receiver word plus eight 24-bit reservoirs, in seven std430 planes.
+    BufferDesc desc{};
+    desc.name = "DeferredLightReservoirs";
+    desc.size = u64(width) * height * 7 * sizeof(u32);
+    if (desc.size > 128ull * 1024 * 1024) return false;
+    desc.type = BufferType::Structured;
+    desc.bindFlags = static_cast<u32>(BufferUsageFlags::Storage);
+    desc.usage = desc.memoryUsage = GPUMemoryUsage::Static;
+    for (auto& buffer : di_history_) {
+        buffer = device->CreateBuffer(desc);
+        if (buffer == handles::INVALID_RESOURCE) {
+            if (di_history_[0] != handles::INVALID_RESOURCE) device->DestroyBuffer(di_history_[0]);
+            di_history_[0] = handles::INVALID_RESOURCE;
+            return false;
+        }
+    }
+    di_history_bytes_ = desc.size;
+    const char* audit = std::getenv("PRIMAL_VK_DI_AUDIT");
+    di_audit_ = audit && std::strcmp(audit, "1") == 0;
+    return true;
 }
 
 bool DeferredLightingModule::Initialize(RHIDeviceBase* device,
                                          ShaderHandle vertex_shader, ShaderHandle pixel_shader,
                                          u32 render_width, u32 render_height, bool world_lights, bool shadow_atlas,
-                                         bool screen_sun_cache, bool screen_sun_audit) {
+                                         bool screen_sun_cache, bool screen_sun_audit,
+                                         ShaderHandle shadowed_point_shader,
+                                         std::array<ShaderHandle, 2> stable_neighbors) {
     world_lights_ = world_lights;
     shadow_atlas_ = shadow_atlas;
     screen_sun_cache_ = screen_sun_cache && world_lights && shadow_atlas && device->GetPlatform() == RHIPlatform::Vulkan;
@@ -158,6 +184,10 @@ bool DeferredLightingModule::Initialize(RHIDeviceBase* device,
         } else {
             layoutBindings.push_back({35, DescriptorType::SampledImage, 1, ShaderStage::Pixel, nullptr});
             layoutBindings.push_back({36, DescriptorType::StorageBuffer, 1, ShaderStage::Pixel, nullptr});
+            if (HasLightHistory()) {
+                layoutBindings.push_back({37, DescriptorType::StorageBuffer, 1, ShaderStage::Pixel, nullptr});
+                layoutBindings.push_back({38, DescriptorType::StorageBuffer, 1, ShaderStage::Pixel, nullptr});
+            }
             // Graphics-only storage bindings map to SRVs on D3D12.
             if (WorldLightAudit::SeparateUAV(device))
                 layoutBindings.push_back({WorldLightAudit::AuditUAV, DescriptorType::StorageBuffer, 1,
@@ -439,6 +469,20 @@ bool DeferredLightingModule::Initialize(RHIDeviceBase* device,
         pd.vertexAttributes.clear();
         pd.vertexBindings.clear();
         pipeline_ = device->CreateGraphicsPipeline(pd);
+        // Keep the traversal stack out of the unshadowed sampling loop.
+        // Both pipelines use the same descriptor layout and reservoir history.
+        if (shadowed_point_shader != handles::INVALID_SHADER) {
+            pd.pixelShader = shadowed_point_shader;
+            di_shadowed_pipeline_ = device->CreateGraphicsPipeline(pd);
+        }
+        // Stable and moving lights share the descriptor layout and all eight
+        // history strata. Specialize outside the fragment loop.
+        for (size_t i = 0; i < stable_neighbors.size(); ++i) {
+            if (stable_neighbors[i] == handles::INVALID_SHADER) continue;
+            pd.pixelShader = stable_neighbors[i];
+            di_stable_[i] = device->CreateGraphicsPipeline(pd);
+        }
+        di_slot_.fill(pipeline_);
     }
 
     return pipeline_ != handles::INVALID_PIPELINE;
@@ -506,6 +550,20 @@ void DeferredLightingModule::SetScreenSunFastShaders(ShaderHandle fast_pixel_sha
 }
 
 void DeferredLightingModule::Shutdown() {
+    for (auto& buffer : di_history_) {
+        if (buffer != handles::INVALID_RESOURCE) device_->DestroyBuffer(buffer);
+        buffer = handles::INVALID_RESOURCE;
+    }
+    di_history_bytes_ = 0;
+    ResetLightHistory();
+    if (di_shadowed_pipeline_ != handles::INVALID_PIPELINE)
+        device_->DestroyPipeline(di_shadowed_pipeline_);
+    di_shadowed_pipeline_ = handles::INVALID_PIPELINE;
+    for (auto& pipeline : di_stable_) {
+        if (pipeline != handles::INVALID_PIPELINE) device_->DestroyPipeline(pipeline);
+        pipeline = handles::INVALID_PIPELINE;
+    }
+    di_slot_.fill(handles::INVALID_PIPELINE);
     if (device_ && screen_sun_fast_pipeline_ != handles::INVALID_PIPELINE) {
         device_->DestroyPipeline(screen_sun_fast_pipeline_);
     }
@@ -694,7 +752,7 @@ void DeferredLightingModule::DebugStandaloneDraw(rhi::RHICommandBuffer* cmd,
     cmd->SetViewport({{0, 0}, {static_cast<float>(render_width_),
                                 static_cast<float>(render_height_)}, 0, 1});
     cmd->SetScissor({{0, 0}, {render_width_, render_height_}});
-    cmd->BindGraphicsPipeline(pipeline_);
+    cmd->BindGraphicsPipeline(di_slot_[buffer_index % 3]);
     const DescriptorSetHandle sets[] = { descriptor_sets_[buffer_index % 3] };
     cmd->BindDescriptorSets(PipelineBindPoint::Graphics, layout_, 0, 1, sets, 0, nullptr);
     cmd->Draw(3, 0, 1, 0);
@@ -756,12 +814,36 @@ ResourceHandle DeferredLightingModule::UpdateLightingBindings(const DeferredLigh
         if (sd) {
             memset(sd, 0, sizeof(SceneData));
             sd->jitter = {0.f, 0.f};
-            if (world_lights_ && inputs.gpu_draw_pipeline)
+            const bool rasterValid = world_lights_ && inputs.gpu_draw_pipeline &&
                 inputs.gpu_draw_pipeline->GetLastRasterJitterNDC(inputs.raster_frame, sd->jitter);
             sd->_timePad = float(screen.generation);
             sd->lightPos = inputs.light_pos;
             sd->lightColor = inputs.light_color;
             sd->reflectionPlane = inputs.cascade_splits;
+            // The Vulkan sampling variant uses this otherwise unused word for
+            // independent draws per raster frame, without reuploading the grid.
+            if (world_lights_ && device_->GetPlatform() == RHIPlatform::Vulkan)
+                sd->reflectionPlane2.x = float(inputs.raster_frame & 0x00ffffffu);
+            if (HasLightHistory()) {
+                const bool valid = rasterValid && !inputs.camera_cut && di_last_epoch_ != 0 &&
+                    di_last_epoch_ == inputs.di_light_epoch && di_last_frame_ + 1 == inputs.raster_frame;
+                sd->reflectionPlane2.y = valid ? 1.f : 0.f;
+                sd->reflectionPlane2.z = di_audit_ ? 1.f : 0.f;
+                const auto& points = inputs.world_lights.di_points;
+                sd->reflectionPlane2.w = float(points.uniform_step);
+                sd->reflectionPlane3 = {float(render_width_), float(render_height_),
+                                        points.common_power, points.unshadowed ? 1.f : 0.f};
+                // The fullscreen shader has no object transform. Its first
+                // two model columns carry this frame's open visibility box.
+                const auto& box = inputs.world_lights.di_empty_box;
+                std::memcpy(&sd->model, &box, sizeof(box));
+                sd->previousModel = di_last_vp_;
+                sd->previousJitter = di_last_jitter_;
+                di_last_vp_ = inputs.proj_matrix * inputs.view_matrix;
+                di_last_jitter_ = sd->jitter;
+                di_last_frame_ = inputs.raster_frame;
+                di_last_epoch_ = rasterValid ? inputs.di_light_epoch : 0;
+            }
             sd->viewPos = math::v4{inputs.camera_position.x, inputs.camera_position.y, inputs.camera_position.z, 1.0f};
             sd->shadowMatrix0 = inputs.shadow_matrix0;
             sd->shadowMatrix1 = inputs.shadow_matrix1;
@@ -921,7 +1003,7 @@ ResourceHandle DeferredLightingModule::UpdateLightingBindings(const DeferredLigh
              ? inputs.probe_depth_buf : probe_depth_dummy_},
         {19, DescriptorType::UniformBuffer, probe_param_cb_[cbIdx]},
     };
-    UpdateDesc(device_, descriptor_sets_[cbIdx], params, 20);
+    UpdateDesc(device_, descriptor_sets_[cbIdx], params);
     if (world_lights_) {
         const auto& frame = inputs.world_lights;
         if (device_->GetPlatform() == RHIPlatform::Metal) {
@@ -937,7 +1019,7 @@ ResourceHandle DeferredLightingModule::UpdateLightingBindings(const DeferredLigh
                 {12, DescriptorType::UniformBuffer, frame.metal_meta, 1, sizeof(WorldLightMetalMeta)},
                 {18, DescriptorType::SampledImage, validOrFallback(frame.display_sky, iblCubeFallback)},
             };
-            UpdateDesc(device_, descriptor_sets_[cbIdx], world, 10);
+            UpdateDesc(device_, descriptor_sets_[cbIdx], world);
             if (shadow_atlas_) {
                 DescData atlas[7]{
                     {10, DescriptorType::StorageBuffer, frame.shadow_views, 1, frame.shadow_view_bytes},
@@ -948,35 +1030,41 @@ ResourceHandle DeferredLightingModule::UpdateLightingBindings(const DeferredLigh
                     {22, DescriptorType::SampledImage, frame.sun_depth[2]},
                     {23, DescriptorType::SampledImage, frame.sun_depth[3]},
                 };
-                UpdateDesc(device_, descriptor_sets_[cbIdx], atlas, 7);
+                UpdateDesc(device_, descriptor_sets_[cbIdx], atlas);
             }
         } else {
-            DescData world[9]{{20, DescriptorType::StorageBuffer, frame.table, 1, frame.TableBindingBytes()}};
+            DescData world[11]{{20, DescriptorType::StorageBuffer, frame.table, 1, frame.TableBindingBytes()}};
             for (u32 i = 0; i < 4; ++i)
                 world[1 + i] = {21 + i, DescriptorType::StorageBuffer, frame.geometry[i], 1, frame.geometry_bytes[i]};
             world[5] = {33,DescriptorType::StorageBuffer,frame.surface_table,1,frame.surface_table_bytes};
             world[6] = {34,DescriptorType::StorageBuffer,frame.surface_geometry,1,frame.surface_geometry_bytes};
             world[7] = {35,DescriptorType::SampledImage,validOrFallback(frame.display_sky,iblCubeFallback)};
             world[8] = {36,DescriptorType::StorageBuffer,frame.candidates,1,frame.candidate_bytes};
-            UpdateDesc(device_, descriptor_sets_[cbIdx], world, 9);
+            u32 count = 9;
+            if (HasLightHistory()) {
+                const u32 write = inputs.raster_frame & 1u;
+                world[count++] = {37, DescriptorType::StorageBuffer, di_history_[1 - write], 1, di_history_bytes_};
+                world[count++] = {38, DescriptorType::StorageBuffer, di_history_[write], 1, di_history_bytes_};
+            }
+            UpdateDesc(device_, descriptor_sets_[cbIdx], world, count);
             WorldLightAudit::BindUAV(device_, descriptor_sets_[cbIdx], frame, 0);
             if (shadow_atlas_) {
                 DescData atlas[7]{{25, DescriptorType::StorageBuffer, frame.shadow_views, 1, frame.shadow_view_bytes},
                                  {26, DescriptorType::SampledImage, frame.shadow_atlas},
                                  {27, DescriptorType::StorageBuffer, frame.sun_info, 1, frame.sun_info_bytes}};
                 for (u32 c=0; c<4; ++c) atlas[3+c] = {28+c, DescriptorType::SampledImage, frame.sun_depth[c]};
-                UpdateDesc(device_, descriptor_sets_[cbIdx], atlas, 7);
+                UpdateDesc(device_, descriptor_sets_[cbIdx], atlas);
                 if (screen_sun_cache_) {
                     const DescData cache{37, DescriptorType::StorageBuffer,
                         screen.generation ? screen.buffer : frame.table, 1,
                         screen.generation ? u64(render_width_) * render_height_ * 8 : 8};
-                    UpdateDesc(device_, descriptor_sets_[cbIdx], &cache, 1);
+                    UpdateDesc(device_, descriptor_sets_[cbIdx], {cache});
                 }
                 if (screen_sun_audit_) {
                     const bool active = auditResource != handles::INVALID_RESOURCE;
                     const DescData audit{38, DescriptorType::StorageBuffer, active ? auditResource : frame.table, 1,
                         active ? screenAuditHeaderBytes + u64(render_width_) * render_height_ * 4 : 4};
-                    UpdateDesc(device_, descriptor_sets_[cbIdx], &audit, 1);
+                    UpdateDesc(device_, descriptor_sets_[cbIdx], {audit});
                 } else if (screen_sun_cache_) {
                     const ResourceHandle missBuf = screen_sun_miss_buffers_[cbIdx];
                     const bool hasMiss = missBuf != handles::INVALID_RESOURCE;
@@ -987,14 +1075,25 @@ ResourceHandle DeferredLightingModule::UpdateLightingBindings(const DeferredLigh
                         {40, DescriptorType::StorageImage, environment_textures_[cbIdx] != handles::INVALID_RESOURCE
                              ? environment_textures_[cbIdx] : output_textures_[cbIdx]},
                     };
-                    UpdateDesc(device_, descriptor_sets_[cbIdx], miss, 3);
+                    UpdateDesc(device_, descriptor_sets_[cbIdx], miss);
                 }
             }
         }
-        if (lumencompare::enabled && lumencompare::Selected("Deferred.WorldLights"))
+        const auto& points = frame.di_points;
+        const bool shadowed = points.common_power > 0.f && !points.unshadowed;
+        const auto stable = di_stable_[shadowed ? 1 : 0];
+        const bool reduced = points.reused_table && points.uniform_step && stable != handles::INVALID_PIPELINE;
+        const bool specialized = shadowed && di_shadowed_pipeline_ != handles::INVALID_PIPELINE;
+        di_slot_[cbIdx] = reduced ? stable : specialized ? di_shadowed_pipeline_ : pipeline_;
+        if (di_audit_ || (lumencompare::enabled && lumencompare::Selected("Deferred.WorldLights")))
             PRIMAL_LOG_STREAM(Info, "Render") << "[Deferred.WorldLights] slot=" << cbIdx
                 << " table=" << frame.table << " bytes=" << frame.table_bytes
-                << " set=" << descriptor_sets_[cbIdx] << " pipeline=" << pipeline_;
+                << " set=" << descriptor_sets_[cbIdx]
+                << " pipeline=" << di_slot_[cbIdx]
+                << " shadowed_points=" << int(shadowed && (specialized || reduced))
+                << " reduced_proposals=" << int(reduced)
+                << " uniform_step=" << frame.di_points.uniform_step
+                << " reused_table=" << int(frame.di_points.reused_table);
 
     }
 
@@ -1125,6 +1224,18 @@ DeferredLightingOutputs DeferredLightingModule::AddPasses(rendergraph::RenderGra
                            screen_sun_fast_pipeline_ != handles::INVALID_PIPELINE &&
                            screen_sun_miss_pipeline_ != handles::INVALID_PIPELINE &&
                            screen_sun_miss_buffers_[cbIdx] != handles::INVALID_RESOURCE;
+    if (HasLightHistory()) {
+        // Same graphics queue. Make last frame's writes visible and finish
+        // reading the buffer about to be reused before entering the render pass.
+        struct PrepareDI {};
+        graph.AddPass<PrepareDI>("PrepareDeferredLightHistory", rendergraph::RGPassType::Compute,
+            rendergraph::RGPassCategory::Lighting,
+            [](PrepareDI&, rendergraph::RenderGraphBuilder& builder) { builder.SideEffect(); },
+            [](const PrepareDI&, rendergraph::RenderGraphContext& context) {
+                context.cmdBuffer->MemoryBarrier(PipelineStage::FragmentShader, PipelineStage::FragmentShader,
+                    AccessFlag::ShaderRead | AccessFlag::ShaderWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
+            });
+    }
     const bool auditLights = world_lights_ && WorldLightAudit::Capturing(device_);
     if (auditLights || inputs.world_lights.audit_uav != handles::INVALID_RESOURCE) {
         // Vulkan host -> fragment barriers must precede BeginRenderPass.
@@ -1286,7 +1397,7 @@ DeferredLightingOutputs DeferredLightingModule::AddPasses(rendergraph::RenderGra
 
                 cmd->SetViewport({{0, 0}, {static_cast<float>(render_width_), static_cast<float>(render_height_)}, 0, 1});
                 cmd->SetScissor({{0, 0}, {render_width_, render_height_}});
-                cmd->BindGraphicsPipeline(pipeline_);
+                cmd->BindGraphicsPipeline(di_slot_[cbIdx]);
                 const DescriptorSetHandle sets[] = { descriptor_sets_[cbIdx] };
                 cmd->BindDescriptorSets(PipelineBindPoint::Graphics, layout_, 0, 1, sets, 0, nullptr);
                 cmd->Draw(3, 0, 1, 0);

@@ -1,6 +1,7 @@
 // CPU reference for the existing WLG1 ABI. No device, upload or shader execution.
 // The measured interval surrounds the production BuildWorldLightGrid call only.
 #include "Graphics/Scene/WorldLightGrid.h"
+#include "Graphics/Scene/WorldLightSampling.h"
 #include "EngineTest/IntegrationTests/DawnSponzaLightFile.h"
 #include "Graphics/RHI/Core/CardSurfaceIdentity.h"
 
@@ -15,6 +16,7 @@
 #include <iomanip>
 #include <iostream>
 #include <random>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
@@ -211,6 +213,65 @@ void dawnLightFileCases() {
         }
     }
     require(parse(fixture) == LightFileStatus::Unsupported, "Dawn silently truncated the 257th light");
+}
+
+void samplingCases() {
+    Records records(13);
+    for (u32 i=0; i<records.size(); ++i) {
+        records[i].identity[0] = 100 - i;
+        records[i].identity[1] = 1;
+        records[i].color_intensity = {1.f, 1.f, 1.f, float(i)};
+    }
+    records[1].identity[1] = 2; // exact spot
+    records[7].color_intensity.w = 12; // strongest tie, smaller UID wins
+    Words grid{42};
+    AppendWorldLightSampling(grid, std::span(records).first(9), 13);
+    require(grid.size() == 1, "small lists stay exact");
+    AppendWorldLightSampling(grid, records, 13);
+    require(grid.size() == 28 && grid[0] == 42 && grid[1] == 0x574c5331u && grid[2] == 2 &&
+            grid[3] == 13 && grid[4] == 1 && grid[5] == 12, "exact sampling prefix");
+    std::set<u32> covered{grid[4], grid[5]};
+    // Point 0 has no power but still owns its 10% uniform share.
+    require(grid[6] == u32(double(8u << 24) * 0.1 / 11) && grid[7] == 0, "uniform mixture");
+    u32 end = 0;
+    for (u32 i=6; i<grid.size(); i+=2) {
+        require(grid[i] > end && grid[i+1] < records.size(), "positive sampling mass and valid index");
+        end = grid[i];
+        covered.insert(grid[i+1]);
+    }
+    require(covered.size() == records.size() && end == (8u << 24), "CDF covers all remaining records once");
+
+    // Reorder a line of points with two collapsed axes and verify the table
+    // still references the original light snapshot, including the exact set.
+    for (u32 i=0; i<records.size(); ++i) records[i].position_range.x = 5.f - float(i);
+    Words spatial{42};
+    AppendWorldLightSampling(spatial, records, 13);
+    require(std::equal(grid.begin(), grid.begin()+6, spatial.begin()) && spatial.back()==0 &&
+            spatial[7]==11 && spatial[spatial.size()-2]==(8u<<24), "spatial proposal order and endpoints");
+
+    for (auto& r : records) {
+        r.identity[3] = 1;
+        r.color_intensity.w = 2.f;
+    }
+    records[12].color_intensity.w = 12.f;
+    records[12].identity[2] = 1;
+    Words simple{42};
+    auto group = AppendWorldLightSampling(simple, records, 13);
+    require(group.common_power == 2.f && group.unshadowed, "exclude the shadowed hero from the proposal");
+    require(group.uniform_step != 0, "uniform proposal uses direct lookup");
+    const u32 step = group.uniform_step - 1u;
+    u32 previous = 0;
+    for (u32 k = 1; k <= 11; ++k) {
+        const u32 width = simple[6] + u32(((k * step) & 0xffffffu) < step);
+        const u32 end = simple[6 + (k - 1u) * 2u];
+        require(end - previous == width, "uniform proposal preserves quantized interval weights");
+        previous = end;
+    }
+    records[3].identity[2] = 1;
+    records[4].identity[3] = 0;
+    Words mixed{42};
+    group = AppendWorldLightSampling(mixed, records, 13);
+    require(group.common_power == 0.f && !group.unshadowed && group.uniform_step == 0, "mixed units and shadow owners use general lighting");
 }
 
 void edgeCases() {
@@ -480,6 +541,7 @@ int main(int argc, char** argv) {
         }
         dawnLightFileCases();
         edgeCases();
+        samplingCases();
         for (u32 count : {1u,8u,64u,65u,256u,1000u,10000u})
             for (bool dense : {false,true})
                 for (bool moving : {false,true})

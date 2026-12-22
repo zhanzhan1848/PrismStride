@@ -33,6 +33,19 @@ bool lightRayOrigin(vec3 p, vec3 n, float bias, out vec3 unitNormal, out vec3 or
     return lightFinite3(origin);
 }
 
+// The camera only seeds the box. Test both current endpoints, including
+// the bias and space for the extended finite segment in lightSegmentVisibility.
+bool lightPointInBox(vec3 world, vec3 normal, vec3 target, float bias, vec3 low, vec3 high) {
+    vec3 n, origin;
+    if (!lightRayOrigin(world, normal, bias, n, origin)) return false;
+    vec3 delta = target - origin;
+    float distanceToLight = length(delta);
+    if (!lightFinite1(distanceToLight) || distanceToLight <= 0.0 || dot(delta, n) <= 0.0) return false;
+    float margin = max(2e-5, 2e-6 * distanceToLight);
+    vec3 clearance = min(min(origin, target) - low, high - max(origin, target));
+    return all(greaterThan(clearance, vec3(margin)));
+}
+
 int lightSegmentVisibility(vec3 origin, vec3 direction, float farT) {
     // Keep the source in the middle of the traversal's 2e-5 endpoint
     // uncertainty band. An oblique slab test can round either side of the

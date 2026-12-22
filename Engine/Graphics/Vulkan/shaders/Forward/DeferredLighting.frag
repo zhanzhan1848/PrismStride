@@ -145,6 +145,9 @@ int loadWorldSunScreen(uint index, WorldLightRecord light, vec3 world, vec3 norm
 #define GI_LIGHT_BLAS_BINDING 22
 #define GI_LIGHT_TRIANGLE_BINDING 23
 #define GI_LIGHT_INSTANCE_BINDING 24
+#ifdef PRIMAL_WORLD_LIGHT_TEMPORAL
+bool diClearPoint(vec3 world, vec3 normal, vec3 target, float bias);
+#endif
 #include "../Lumen/WorldLights.glsl"
 #include "../Lumen/WorldSky.glsl"
 #endif
@@ -353,7 +356,647 @@ vec3 SamplePrefilteredEnvironment(vec3 direction, float roughness) {
                       clamp(roughness, 0.0, 1.0) * maxLod).rgb;
 }
 
+#ifdef PRIMAL_WORLD_LIGHT_SAMPLING
+// WLS1 follows the WLG1 cell lists. No table for explicit full traversal,
+// WLG2 or short lists. Keep exact local lists when the grid reduced the set.
+const uint lightDraws = 8u;
+uint lightSamplingTable(WorldLightCandidates list, out uint exactCount) {
+    exactCount = 0u;
+    uint size = uint(worldGrid.words.length());
+    if (size < 20u || worldGrid.words[0] != 0x574c4731u ||
+        list.analytic != worldAnalyticCount() || worldGrid.words[3] != list.analytic) return 0u;
+    uint base = 20u + 2u * 512u + worldGrid.words[13];
+    if (base + 3u > size || worldGrid.words[base] != 0x574c5331u) return 0u;
+    exactCount = worldGrid.words[base + 1u];
+    if (exactCount + lightDraws >= list.analytic ||
+        size != base + 3u + exactCount + 2u * (list.analytic - exactCount)) return 0u;
+    return base;
+}
+
+uint lightHash(uint x) {
+    x ^= x >> 16u;
+    x *= 0x7feb352du;
+    x ^= x >> 15u;
+    x *= 0x846ca68bu;
+    return x ^ (x >> 16u);
+}
+
+// Return the original 1/(8*p) weight using the full quantized interval,
+// including when the interval straddles a sampling boundary.
+uint pointForTicket(uint cdf, uint count, uint ticket, out float weight) {
+#ifdef PRIMAL_WORLD_LIGHT_STABLE
+    // This PSO requires a verified uniform CDF even on a history miss.
+    uint rank = ((ticket >> 16u) * count +
+                 ((((ticket & 65535u) + 1u) * count - 1u) >> 16u)) >> 11u;
+    uint step24 = uint(reflectionPlane2.w) - 1u;
+    uint wide = uint((((rank + 1u) * step24) & 0xffffffu) < step24);
+    weight = 16777216.0 / float(worldGrid.words[cdf] + wide);
+    return worldGrid.words[cdf + 2u * rank + 1u];
+#else
+    uint lo = 0u, hi = count - 1u;
+    // Near-uniform lists usually resolve in two reads. Always check against
+    // the real CDF before using the estimate, even for equal-power lights.
+    uint guess = min(uint(float(ticket) * (float(count) / 134217728.0)), hi);
+    uint offset = cdf + 2u * guess;
+    uint first = guess == 0u ? 0u : worldGrid.words[offset - 2u];
+    uint end = worldGrid.words[offset];
+    if (ticket >= first && ticket < end) {
+        weight = 16777216.0 / float(end - first);
+        return worldGrid.words[offset + 1u];
+    }
+    while (lo < hi) {
+        uint mid = (lo + hi) >> 1u;
+        if (ticket < worldGrid.words[cdf + 2u * mid]) hi = mid;
+        else lo = mid + 1u;
+    }
+    uint at = cdf + 2u * lo;
+    uint begin = lo == 0u ? 0u : worldGrid.words[at - 2u];
+    weight = 16777216.0 / float(worldGrid.words[at] - begin);
+    return worldGrid.words[at + 1u];
+#endif
+}
+
+#ifdef PRIMAL_WORLD_LIGHT_TEMPORAL
+float photometricWindow(float d2, float radius) {
+    float attenuation = 1.0 / max(d2, 1e-4);
+    if (radius > 0.0) attenuation *= 1.0 - smoothstep(0.8, 1.0, sqrt(d2) / radius);
+    return attenuation;
+}
+
+// Retain only the two scalars used to normalize and shade the winner.
+// The guide keeps its clamped distance even for a rejected light.
+float pointScore(vec4 pos, vec3 world, vec3 normal, out vec2 factors) {
+    vec3 d = pos.xyz - world;
+    float r2 = dot(d, d);
+    float d2 = max(r2, 1e-12);
+    float invDistance = inversesqrt(d2);
+    float attenuation = photometricWindow(d2, pos.w);
+    bool valid = r2 > 1e-12 && (pos.w <= 0.0 || r2 < pos.w * pos.w);
+    factors = vec2(invDistance, valid ? attenuation : 0.0);
+    float cosine = max(dot(normal, d), 0.0) * invDistance;
+    return reflectionPlane3.z * cosine * attenuation;
+}
+#endif
+
+// Unoccluded point irradiance is only a proposal. The selected light still
+// uses current visibility and the full material response.
+float pointGuide(uint index, vec3 world, vec3 normal) {
+#if defined(PRIMAL_WORLD_LIGHT_NEIGHBOR) && (defined(PRIMAL_WORLD_LIGHT_STABLE) || defined(PRIMAL_WORLD_SHADOWED_POINTS))
+    // These PSOs are only dispatched for equal-power photometric points.
+    vec2 unused;
+    return pointScore(worldLights.records[index].positionRange, world, normal, unused);
+#else
+#ifdef PRIMAL_WORLD_LIGHT_TEMPORAL
+    WorldLightRecord light;
+    light.positionRange = worldLights.records[index].positionRange;
+    if (reflectionPlane3.z > 0.0) {
+        vec2 unused;
+        return pointScore(light.positionRange, world, normal, unused);
+    }
+#else
+    WorldLightRecord light = worldLights.records[index];
+#endif
+    vec3 delta = light.positionRange.xyz - world;
+    float d2 = max(dot(delta, delta), 1e-12);
+    float cosine = max(dot(normal, delta), 0.0) * inversesqrt(d2);
+    float radius = light.positionRange.w;
+#ifdef PRIMAL_WORLD_LIGHT_TEMPORAL
+    light.identity.w = worldLights.records[index].identity.w;
+    light.colorIntensity = worldLights.records[index].colorIntensity;
+#endif
+    float attenuation;
+    if (light.identity.w != 0u) {
+        attenuation = 1.0 / max(d2, 1e-4);
+        if (radius > 0.0) attenuation *= 1.0 - smoothstep(0.8, 1.0, sqrt(d2) / radius);
+    } else {
+        attenuation = radius > 0.0 ? max(1.0 - d2 / (radius * radius), 0.0) : 0.0;
+    }
+    vec4 c = light.colorIntensity;
+    return max(max(c.r, c.g), max(c.b, 0.0)) * c.w * cosine * attenuation;
+#endif
+}
+
+// A spatially sorted CDF permits finer subintervals without more shadow rays.
+// Select one occurrence per stratum, including repeated indices.
+const uint guideBits = 3u;
+const uint guideCount = 1u << guideBits;
+
+#ifdef PRIMAL_WORLD_LIGHT_TEMPORAL
+#ifdef PRIMAL_WORLD_LIGHT_NEIGHBOR
+uint neighborPoint(uint draw, uvec4 indices, vec4 baseWeight, vec3 world, vec3 normal, out float weight);
+#else
+float freshGuide;
+#endif
+#ifndef PRIMAL_WORLD_SHADOWED_POINTS
+vec2 winnerFactors; // current draw only, never written to reservoir history
+#endif
+uint diCount = 0u, diScramble, diPhase, diKey;
+
+bool diClearPoint(vec3 world, vec3 normal, vec3 target, float bias) {
+    return diCount != 0u && lightPointInBox(world, normal, target, bias, model[0].xyz, model[1].xyz);
+}
+#endif
+uint guidedPoint(uint cdf, uint count, uint draw, uint key, vec3 world, vec3 normal, out float weight) {
+#ifdef PRIMAL_WORLD_LIGHT_TEMPORAL
+    if (diCount > 1u) {
+        uvec4 indices;
+        vec4 baseWeight;
+#ifdef PRIMAL_WORLD_LIGHT_STABLE
+        // Rotate three evenly spaced tickets inside each of the eight
+        // strata. Each is uniform on the 24-bit lattice (gaps differ by 1).
+        uint shift = (lightHash(diScramble + draw) ^ diPhase) >> 8u;
+        uvec3 tickets = (draw << 24u) | ((shift + uvec3(0u, 0x555555u, 0xaaaaabu)) & 0xffffffu);
+        // Stable dispatch has already verified every quantized CDF endpoint.
+        // Invert just the three sampled intervals, including the fractional carry.
+        uvec3 rank = ((tickets >> 16u) * count +
+                      ((((tickets & 65535u) + 1u) * count - 1u) >> 16u)) >> 11u;
+        uvec3 at = cdf + 2u * rank;
+        indices = uvec3(worldGrid.words[at.x + 1u], worldGrid.words[at.y + 1u],
+                        worldGrid.words[at.z + 1u]).xyzz;
+        uint step24 = uint(reflectionPlane2.w) - 1u;
+        uvec3 wide = uvec3(lessThan(((rank + 1u) * step24) & 0xffffffu, uvec3(step24)));
+        baseWeight = (16777216.0 / vec3(uvec3(worldGrid.words[cdf]) + wide)).xyzz;
+#else
+#if defined(PRIMAL_WORLD_LIGHT_NEIGHBOR) && defined(PRIMAL_WORLD_SHADOWED_POINTS)
+        // Only the high 22 bits of each byte rotation enter its quarter.
+        // The phase affects those bits alone, leaving draw and quarter intact.
+        uint h = lightHash(diScramble + draw);
+        uvec4 offsets = uvec4(h >> 10u, (h >> 2u) & 0x3fffffu,
+                              ((h & 65535u) << 6u) | (h >> 26u),
+                              ((h & 255u) << 14u) | (h >> 18u));
+        uvec4 tickets = ((draw << 24u) | (diPhase >> 10u)) ^
+                        ((uvec4(0u, 1u, 2u, 3u) << 22u) | offsets);
+#else
+#ifdef PRIMAL_WORLD_LIGHT_NEIGHBOR
+        // Four uniform rotations of one scrambled word. Use a different
+        // leading byte in each quarter and an independent RIS draw below.
+        uint h = lightHash(diScramble + draw);
+        uvec4 offsets = uvec4(h, (h << 8u) | (h >> 24u), (h << 16u) | (h >> 16u), (h << 24u) | (h >> 8u));
+#else
+        // Four lanes of lightHash. Fetch all CDF entries before following record indices.
+        uvec4 offsets = uvec4(diScramble + 4u * draw) + uvec4(0u, 1u, 2u, 3u);
+        offsets ^= offsets >> 16u;
+        offsets *= 0x7feb352du;
+        offsets ^= offsets >> 15u;
+        offsets *= 0x846ca68bu;
+        offsets ^= offsets >> 16u;
+#endif
+        uvec4 tickets = uvec4(draw << 24u) | (uvec4(0u, 1u, 2u, 3u) << 22u) | ((offsets ^ diPhase) >> 10u);
+#endif
+        if (reflectionPlane2.w != 0.0) {
+            // Invert floor(k * 2^27 / count). Split ((ticket + 1) * count - 1)
+            // at bit 16 to keep both products in uint for up to 4096 lights.
+            uvec4 rank = ((tickets >> 16u) * count +
+                          ((((tickets & 65535u) + 1u) * count - 1u) >> 16u)) >> 11u;
+            uvec4 at = cdf + 2u * rank;
+            indices = uvec4(worldGrid.words[at.x + 1u], worldGrid.words[at.y + 1u],
+                            worldGrid.words[at.z + 1u], worldGrid.words[at.w + 1u]);
+            uint step24 = uint(reflectionPlane2.w) - 1u;
+            // The fractional carry is the extra tick of a wider interval.
+            uvec4 wide = uvec4(lessThan(((rank + 1u) * step24) & 0xffffffu, uvec4(step24)));
+            baseWeight = 16777216.0 / vec4(uvec4(worldGrid.words[cdf]) + wide);
+        } else {
+            indices.x = pointForTicket(cdf, count, tickets.x, baseWeight.x);
+            indices.y = pointForTicket(cdf, count, tickets.y, baseWeight.y);
+            indices.z = pointForTicket(cdf, count, tickets.z, baseWeight.z);
+            indices.w = pointForTicket(cdf, count, tickets.w, baseWeight.w);
+        }
+#endif
+#ifdef PRIMAL_WORLD_LIGHT_NEIGHBOR
+        return neighborPoint(draw, indices, baseWeight, world, normal, weight);
+#else
+        vec4 score;
+#ifndef PRIMAL_WORLD_SHADOWED_POINTS
+        vec2 a, b, c, d;
+        if (reflectionPlane3.z > 0.0) {
+            score = baseWeight * vec4(
+                pointScore(worldLights.records[indices.x].positionRange, world, normal, a),
+                pointScore(worldLights.records[indices.y].positionRange, world, normal, b),
+                pointScore(worldLights.records[indices.z].positionRange, world, normal, c),
+                pointScore(worldLights.records[indices.w].positionRange, world, normal, d));
+        } else
+#endif
+        {
+            score = baseWeight * vec4(pointGuide(indices.x, world, normal), pointGuide(indices.y, world, normal),
+                                      pointGuide(indices.z, world, normal), pointGuide(indices.w, world, normal));
+        }
+        float total = dot(score, vec4(1.0));
+        vec4 q = total > 0.0 ? mix(vec4(0.25), score / total, 0.98) : vec4(0.25);
+        float u = float(lightHash(key + guideCount) >> 8u) / 16777216.0;
+        uint pick = u < q.x ? 0u : u < q.x + q.y ? 1u : u < q.x + q.y + q.z ? 2u : 3u;
+#ifndef PRIMAL_WORLD_SHADOWED_POINTS
+        if (reflectionPlane3.z > 0.0)
+            winnerFactors = pick == 0u ? a : pick == 1u ? b : pick == 2u ? c : d;
+#endif
+        freshGuide = score[pick] / baseWeight[pick];
+        weight = baseWeight[pick] / (4.0 * q[pick]);
+        return indices[pick];
+#endif
+    }
+    // Cold and disoccluded pixels still draw from all eight spatial strata.
+    // Keep just the scores and reconstruct the winning ticket after selection.
+    vec4 first, second;
+    for (uint g = 0u; g < 2u; ++g) {
+        vec4 scores;
+        for (uint k = 0u; k < 4u; ++k) {
+            uint sub = 4u * g + k;
+            uint ticket = (draw << 24u) | (sub << (24u - guideBits)) |
+                          (lightHash(key + sub) >> (8u + guideBits));
+            float w;
+            uint index = pointForTicket(cdf, count, ticket, w);
+            scores[k] = w * pointGuide(index, world, normal);
+        }
+        if (g == 0u) first = scores;
+        else second = scores;
+    }
+    float total = dot(first, vec4(1.0)) + dot(second, vec4(1.0));
+    float u = float(lightHash(key + guideCount) >> 8u) / 16777216.0;
+    vec4 uniformQ = vec4(1.0 / float(guideCount));
+    vec4 q = total > 0.0 ? mix(uniformQ, first / total, 0.98) : uniformQ;
+    float firstMass = dot(q, vec4(1.0));
+    uint sub = 0u;
+    if (u >= firstMass) {
+        u -= firstMass;
+        sub = 4u;
+        q = total > 0.0 ? mix(uniformQ, second / total, 0.98) : uniformQ;
+    }
+    uint pick = u < q.x ? 0u : u < q.x + q.y ? 1u : u < q.x + q.y + q.z ? 2u : 3u;
+    sub += pick;
+    uint ticket = (draw << 24u) | (sub << (24u - guideBits)) |
+                  (lightHash(key + sub) >> (8u + guideBits));
+    uint index = pointForTicket(cdf, count, ticket, weight);
+    weight /= float(guideCount) * q[pick];
+    return index;
+#else
+    const uint groups = guideCount / 4u;
+    const uint candidates = guideCount;
+    uvec4 indices[guideCount / 4u];
+    vec4 baseWeight[guideCount / 4u], score[guideCount / 4u];
+    float total = 0.0;
+    for (uint g = 0u; g < groups; ++g) {
+        for (uint k = 0u; k < 4u; ++k) {
+            uint sub = 4u * g + k;
+            uint ticket = (draw << 24u) | (sub << (24u - guideBits)) |
+                          (lightHash(key + sub) >> (8u + guideBits));
+            float w;
+            uint index = pointForTicket(cdf, count, ticket, w);
+            indices[g][k] = index;
+            baseWeight[g][k] = w;
+            score[g][k] = w * pointGuide(index, world, normal);
+        }
+        total += dot(score[g], vec4(1.0));
+    }
+    // One independent draw across all candidates. Do not renormalize within
+    // a group: the inverse weight needs the unconditional selection probability.
+    float u = float(lightHash(key + guideCount) >> 8u) / 16777216.0;
+    vec4 uniformQ = vec4(1.0 / float(candidates));
+    vec4 q = total > 0.0 ? mix(uniformQ, score[0] / total, 0.98) : uniformQ;
+    uint g = 0u;
+    float firstMass = dot(q, vec4(1.0));
+    if (u >= firstMass) {
+        u -= firstMass;
+        g = 1u;
+        q = total > 0.0 ? mix(uniformQ, score[1] / total, 0.98) : uniformQ;
+    }
+    uint pick = u < q.x ? 0u : u < q.x + q.y ? 1u : u < q.x + q.y + q.z ? 2u : 3u;
+    weight = baseWeight[g][pick] / (float(candidates) * q[pick]);
+    return indices[g][pick];
+#endif
+}
+
+#ifdef PRIMAL_WORLD_LIGHT_TEMPORAL
+// One reservoir per spatial stratum. Shared confidence preserves the sum
+// even when moving lights change Morton order between strata.
+// Store each stratum in a contiguous plane for adjacent fragment lanes.
+// Plane 0 stores positive clip W (16 bits), octahedral normal (6+6) and M (4).
+// Planes 1..4 hold pairs of low words. Planes 5..6 hold groups of high bytes.
+layout(set=0, binding=37, std430) readonly buffer PreviousDI { uint previousDI[]; };
+layout(set=0, binding=38, std430) writeonly buffer CurrentDI { uint currentDI[]; };
+uint diPixel, diSource, diArea, diKept = 0u;
+#ifndef PRIMAL_WORLD_LIGHT_NEIGHBOR
+uint diWriteLow, diWriteHigh;
+#else
+uint diWriteLow = 0u, diWriteHigh = 0u;
+uint diNeighbor;
+float diNeighborMass = 0.0;
+#ifdef PRIMAL_WORLD_SHADOW_ATLAS
+// Read only the history planes needed by this stratum.
+#define DI_STREAM_HISTORY
+#ifdef PRIMAL_WORLD_LIGHT_STABLE
+uvec2 diLowPair, diHighPair;
+#endif
+#else
+uvec4 diNeighborLow;
+uvec2 diNeighborHigh;
+#endif
+#endif
+#ifndef DI_STREAM_HISTORY
+uvec4 diReadLow;
+uvec2 diReadHigh;
+#endif
+
+vec2 foldNormal(vec2 v) {
+    return (1.0 - abs(v.yx)) * mix(vec2(-1.0), vec2(1.0), greaterThanEqual(v, vec2(0.0)));
+}
+
+uint receiverTag(float w, vec3 n) {
+    n /= dot(abs(n), vec3(1.0));
+    vec2 oct = n.z < 0.0 ? foldNormal(n.xy) : n.xy;
+    uvec2 code = uvec2(round(oct * 31.5 + 31.5));
+    uint depth = (floatBitsToUint(w) + 0x4000u) >> 15u;
+    return (diCount << 28u) | (code.x << 22u) | (code.y << 16u) | depth;
+}
+
+uint previousConfidence(vec3 world, vec3 normal) {
+    if (reflectionPlane2.y == 0.0) return 0u;
+    vec4 clip = previousModel * vec4(world, 1.0);
+    if (clip.w <= 0.0) return 0u;
+    vec2 uv = (clip.xy / clip.w + previousJitter) * vec2(0.5, -0.5) + 0.5;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) return 0u;
+    uvec2 p = uvec2(uv * reflectionPlane3.xy);
+    diSource = p.y * uint(reflectionPlane3.x) + p.x;
+    uint tag = previousDI[diSource];
+    float w = uintBitsToFloat((tag & 65535u) << 15u);
+    if (tag == 0u || abs(w - clip.w) > max(0.01, 0.015 * clip.w)) return 0u;
+    vec2 oct = vec2((tag >> 22u) & 63u, (tag >> 16u) & 63u) / 31.5 - 1.0;
+    vec3 n = vec3(oct, 1.0 - abs(oct.x) - abs(oct.y));
+    if (n.z < 0.0) n.xy = foldNormal(oct);
+#ifdef PRIMAL_WORLD_LIGHT_NEIGHBOR
+    // One previous-frame neighbor per receiver, rotating to avoid fixed pairs.
+    // Equal packed normals let both histories share the center's normal test.
+#ifdef PRIMAL_WORLD_LIGHT_STABLE
+    // Vary the reach as well as the direction to disperse shared ancestors.
+    const ivec2 offsets[4] = ivec2[4](ivec2(2,1), ivec2(-1,4), ivec2(-4,-3), ivec2(3,-2));
+#else
+    const ivec2 offsets[4] = ivec2[4](ivec2(2,1), ivec2(-1,2), ivec2(-2,-1), ivec2(1,-2));
+#endif
+    // Reflect by parity to spread shared history across the four quadrants.
+    // The offset parity is fixed for this frame, so this remains a permutation.
+    ivec2 delta = offsets[uint(reflectionPlane2.x) & 3u] * (1 - 2 * ivec2(p.yx & 1u));
+    uvec2 q = uvec2(ivec2(p) + delta);
+    if (all(lessThan(q, uvec2(reflectionPlane3.xy)))) {
+        diNeighbor = q.y * uint(reflectionPlane3.x) + q.x;
+        uint other = previousDI[diNeighbor];
+        float z = uintBitsToFloat((other & 65535u) << 15u);
+        if (((other ^ tag) & 0x0fff0000u) == 0u && abs(z - clip.w) <= max(0.01, 0.015 * clip.w))
+            diNeighborMass = 0.5 * float(min(min(other, tag) >> 28u, 7u));
+    }
+#endif
+    return dot(normalize(n), normal) >= 0.95 ? min(tag >> 28u, 7u) : 0u;
+}
+
+#ifdef PRIMAL_WORLD_LIGHT_NEIGHBOR
+float neighborTarget(uint index, vec3 world, vec3 normal) {
+#if defined(PRIMAL_WORLD_LIGHT_STABLE) && defined(PRIMAL_WORLD_SHADOWED_POINTS)
+    // The shadowed loop benefits from the original distance window.
+    return max(pointGuide(index, world, normal), 1e-6);
+#else
+#if !defined(PRIMAL_WORLD_LIGHT_STABLE) && !defined(PRIMAL_WORLD_SHADOWED_POINTS)
+    if (reflectionPlane3.z > 0.0)
+#endif
+    {
+        // Proposal only. The winner still uses the exact photometric window.
+        vec4 pos = worldLights.records[index].positionRange;
+        vec3 d = pos.xyz - world;
+        float inv = inversesqrt(max(dot(d, d), 1e-12));
+        float t = clamp(4.0 * (pos.w * inv - 1.0), 0.0, 1.0);
+        // The linear-distance fade parameter is 5t/(4+t).
+#ifdef PRIMAL_WORLD_LIGHT_STABLE
+        // Approximate the whole smoothstep with t²(3-2t) + (85/64)t²(1-t)².
+        // The correction fits the midpoint and leaves both endpoint slopes zero.
+        float fade = pos.w > 0.0 ? t * t * ((1.328125 * t - 4.65625) * t + 4.328125) : 1.0;
+#else
+        float fade = pos.w > 0.0 ? smoothstep(0.0, 1.0, t + (2.0 / 9.0) * t * (1.0 - t)) : 1.0;
+#endif
+        float nl = max(dot(normal, d), 0.0) * inv;
+        return max(reflectionPlane3.z * nl * (min(inv * inv, 1e4) * fade), 1e-6);
+    }
+#ifndef PRIMAL_WORLD_LIGHT_STABLE
+    return max(pointGuide(index, world, normal), 1e-6);
+#endif
+#endif
+}
+
+uint neighborPoint(uint draw, uvec4 indices, vec4 baseWeight, vec3 world, vec3 normal, out float weight) {
+#ifndef DI_STREAM_HISTORY
+    // Decode both canonical indices and weights together from the planes
+    // fetched before the light loop. No previous-frame visibility is reused.
+    uint pair = draw >> 1u, group = draw >> 2u;
+    uvec2 lo = uvec2(diReadLow[pair], diNeighborLow[pair]) >> (16u * (draw & 1u));
+    uvec2 hi = uvec2(diReadHigh[group], diNeighborHigh[group]) >> (8u * (draw & 3u));
+#elif defined(PRIMAL_WORLD_LIGHT_STABLE)
+    // Each low word serves two consecutive strata, each high word four.
+    // Draws visit strata 0..7 in order, so the first draw fills both pairs.
+    if ((draw & 1u) == 0u) {
+        uint source = diNeighborMass > 0.0 ? diNeighbor : diSource;
+        uint low = (1u + (draw >> 1u)) * diArea;
+        diLowPair = uvec2(previousDI[low + diSource], previousDI[low + source]);
+        if ((draw & 3u) == 0u) {
+            uint high = (5u + (draw >> 2u)) * diArea;
+            diHighPair = uvec2(previousDI[high + diSource], previousDI[high + source]);
+        }
+    }
+    uvec2 lo = diLowPair >> (16u * (draw & 1u));
+    uvec2 hi = diHighPair >> (8u * (draw & 3u));
+#else
+    // Leave the moving loop free of inter-draw dependencies. A rejected
+    // neighbor aliases the valid center, with zero weight in either loop.
+    uint source = diNeighborMass > 0.0 ? diNeighbor : diSource;
+    uint low = (1u + (draw >> 1u)) * diArea;
+    uint high = (5u + (draw >> 2u)) * diArea;
+    uvec2 lo = uvec2(previousDI[low + diSource], previousDI[low + source]) >> (16u * (draw & 1u));
+    uvec2 hi = uvec2(previousDI[high + diSource], previousDI[high + source]) >> (8u * (draw & 3u));
+#endif
+    uvec2 old = lo & 4095u;
+    // Each high byte is the exponent. The low word carries four mantissa bits.
+    vec2 oldWeight = uintBitsToFloat(((hi & 255u) << 23u) | ((lo & 0xf000u) << 7u));
+
+#ifdef PRIMAL_WORLD_LIGHT_STABLE
+    // The three proposals contribute half a sample in total. Both
+    // histories keep their original share of M-1 across every stratum.
+    vec4 target = vec3(neighborTarget(indices.x, world, normal),
+                       neighborTarget(indices.y, world, normal),
+                       neighborTarget(indices.z, world, normal)).xyzz;
+    vec4 fresh = vec4((baseWeight.xyz * (0.5 / 3.0)) * target.xyz, 0.0);
+#else
+    // One RIS draw. Each fresh quarter represents 1/4 of one sample.
+    // Both histories split M-1 identically in every stratum, even after a
+    // Morton reorder. All six targets are evaluated at the current receiver.
+    vec4 target = vec4(neighborTarget(indices.x, world, normal),
+                       neighborTarget(indices.y, world, normal),
+                       neighborTarget(indices.z, world, normal),
+                       neighborTarget(indices.w, world, normal));
+    vec4 fresh = (0.25 * baseWeight) * target;
+#endif
+    float center = neighborTarget(old.x, world, normal);
+#if defined(PRIMAL_WORLD_LIGHT_STABLE) || defined(PRIMAL_WORLD_SHADOWED_POINTS)
+    // Reuse only this receiver's guide. Keep the two reservoir weights separate.
+    float nearTarget = old.x == old.y ? center : neighborTarget(old.y, world, normal);
+#else
+    float nearTarget = neighborTarget(old.y, world, normal);
+#endif
+    float b = (float(diCount - 1u) - diNeighborMass) * oldWeight.x * center;
+    float c = diNeighborMass * oldWeight.y * nearTarget;
+    float total = dot(fresh, vec4(1.0)) + (b + c);
+    float u = float(lightHash(diKey + (guideCount + 1u) * lightDraws + draw) >> 8u) / 16777216.0;
+    float r = u * total;
+    bool keep = r < b + c, useNeighbor = r < c;
+    r -= b + c;
+    // Select the index and target with the same prefix comparisons.
+    bool first = r < fresh.x, left = r < fresh.x + fresh.y;
+    bool third = r < fresh.x + fresh.y + fresh.z;
+    uint selected = keep ? (useNeighbor ? old.y : old.x)
+                         : left ? (first ? indices.x : indices.y) : (third ? indices.z : indices.w);
+    float selectedTarget = keep ? (useNeighbor ? nearTarget : center)
+                                : left ? (first ? target.x : target.y) : (third ? target.z : target.w);
+    // Pack both audit counters in one sum. The neighbor stride is 9 counts of 16.
+    diKept += uint(keep) + (useNeighbor ? 144u : 0u);
+#ifdef PRIMAL_WORLD_LIGHT_STABLE
+    weight = total / ((float(diCount) - 0.5) * selectedTarget);
+#else
+    weight = total / (float(diCount) * selectedTarget);
+#endif
+    return selected;
+}
+#endif
+
+uint temporalPoint(uint fresh, uint draw, uint key, vec3 world, vec3 normal, inout float weight) {
+    if (diCount == 0u) return fresh;
+    uint selected = fresh;
+    uint lowPlane = (1u + (draw >> 1u)) * diArea;
+    uint highPlane = (5u + (draw >> 2u)) * diArea;
+#ifndef PRIMAL_WORLD_LIGHT_NEIGHBOR
+    uint byteShift = 8u * (draw & 3u);
+    if (diCount > 1u) {
+        // Store canonical indices, not CDF ranks. The normalized weight already
+        // includes the probability of the guided draw and the stratum width.
+        uint low = diReadLow[draw >> 1u] >> (16u * (draw & 1u));
+        uint old = low & 4095u;
+        uint bits = ((diReadHigh[draw >> 2u] >> byteShift) & 255u) << 4u | ((low >> 12u) & 15u);
+        float oldWeight = uintBitsToFloat(bits << 19u);
+        float t0 = max(freshGuide, 1e-6);
+#ifdef PRIMAL_WORLD_SHADOWED_POINTS
+        float t1 = max(pointGuide(old, world, normal), 1e-6);
+#else
+        vec2 oldFactors;
+        float t1 = reflectionPlane3.z > 0.0
+            ? pointScore(worldLights.records[old].positionRange, world, normal, oldFactors)
+            : pointGuide(old, world, normal);
+        t1 = max(t1, 1e-6);
+#endif
+        float a = weight * t0;
+        float b = float(diCount - 1u) * oldWeight * t1;
+        float u = float(lightHash(key + (guideCount + 1u) * lightDraws + draw) >> 8u) / 16777216.0;
+        bool keep = u * (a + b) < b;
+        selected = keep ? old : fresh;
+#ifndef PRIMAL_WORLD_SHADOWED_POINTS
+        if (keep && reflectionPlane3.z > 0.0) winnerFactors = oldFactors;
+#endif
+        weight = (a + b) / (float(diCount) * (keep ? t1 : t0));
+        diKept += uint(keep);
+    }
+#endif
+    // Draws are processed in order. Keep all 12 canonical index bits and
+    // round the positive weight to its full exponent and four mantissa bits.
+    uint bits = (floatBitsToUint(weight) + 0x40000u) >> 19u;
+    uint low = ((bits & 15u) << 12u) | selected;
+#ifdef PRIMAL_WORLD_LIGHT_NEIGHBOR
+    // Newest stratum at the top. After two halfwords or four bytes all
+    // older strata have shifted out, leaving the original plane layout.
+    diWriteLow = (diWriteLow >> 16u) | (low << 16u);
+    diWriteHigh = (diWriteHigh >> 8u) | ((bits >> 4u) << 24u);
+    if ((draw & 1u) != 0u) {
+        currentDI[lowPlane + diPixel] = diWriteLow;
+        if ((draw & 2u) != 0u) currentDI[highPlane + diPixel] = diWriteHigh;
+    }
+#else
+    if ((draw & 1u) == 0u) diWriteLow = low;
+    else currentDI[lowPlane + diPixel] = diWriteLow | (low << 16u);
+    if (byteShift == 0u) diWriteHigh = 0u;
+    diWriteHigh |= (bits >> 4u) << byteShift;
+    if (byteShift == 24u) currentDI[highPlane + diPixel] = diWriteHigh;
+#endif
+    return selected;
+}
+#endif
+
+uint sampledLightIndex(uint base, uint exactCount, uint analytic, uint ordinal,
+                       vec3 world, vec3 normal, out float weight) {
+    weight = 1.0;
+    if (ordinal < exactCount) return worldGrid.words[base + 3u + ordinal];
+    uint draw = ordinal - exactCount;
+    if (draw >= lightDraws) return analytic + draw - lightDraws; // exact mesh emitters
+
+#ifdef PRIMAL_WORLD_LIGHT_TEMPORAL
+    uint key = diKey;
+#else
+    uvec2 pixel = uvec2(gl_FragCoord.xy);
+    uint seed = worldGrid.words[base + 2u];
+    uint frame = uint(reflectionPlane2.x);
+    uint key = lightHash(pixel.x | (pixel.y << 16u)) ^ lightHash(seed + 0x9e3779b9u * frame);
+#endif
+    uint cdf = base + 3u + exactCount;
+#ifdef PRIMAL_WORLD_LIGHT_TEMPORAL
+    uint fresh = guidedPoint(cdf, analytic - exactCount, draw, key + (guideCount + 1u) * draw, world, normal, weight);
+    return temporalPoint(fresh, draw, key, world, normal, weight);
+#else
+    return guidedPoint(cdf, analytic - exactCount, draw, key + (guideCount + 1u) * draw, world, normal, weight);
+#endif
+}
+#endif
+
+#ifdef PRIMAL_WORLD_LIGHT_TEMPORAL
+#ifdef PRIMAL_WORLD_LIGHT_NEIGHBOR
+vec3 diDiffuse;
+vec2 diGGX;
+#endif
+vec3 worldLightResponse(vec3 towardLight, vec3 incoming, vec3 N, vec3 V, vec3 F0,
+                        vec3 albedo, float metallic, float roughness, float NdotV, float geometryV) {
+    float nl = max(dot(N, towardLight), 0.0);
+    if (shadowParams.z == 14.0) return incoming * nl;
+    vec3 halfSum = V + towardLight;
+    vec3 halfVector = halfSum * inversesqrt(max(dot(halfSum, halfSum), 1e-12));
+#if defined(PRIMAL_WORLD_SHADOWED_POINTS) && !defined(PRIMAL_WORLD_LIGHT_NEIGHBOR)
+    vec3 f = FresnelSchlick(max(dot(halfVector, V), 0.0), F0);
+    vec3 spec = DistributionGGX(N, halfVector, roughness) *
+                (geometryV * GeometrySchlickGGX(nl, roughness)) * f /
+                (4.0 * NdotV * nl + 0.001);
+    vec3 lambert = (vec3(1.0) - f) * (1.0 - metallic) * albedo / PI;
+#else
+    // Keep the Schlick fifth power and the specular scale scalar until
+    // the final RGB products.
+    float oneMinus = clamp(1.0 - dot(halfVector, V), 0.0, 1.0);
+    float square = oneMinus * oneMinus;
+    vec3 f = F0 + (1.0 - F0) * (square * square * oneMinus);
+#ifdef PRIMAL_WORLD_LIGHT_NEIGHBOR
+    // Combine the GGX, masking and response denominators before dividing.
+    float nh = max(dot(N, halfVector), 0.0);
+    float d = nh * nh * diGGX.x + 1.0;
+    float g = nl * (1.0 - roughness) + roughness;
+    float scale = (diGGX.y * nl) / ((PI * d * d) * g * (4.0 * NdotV * nl + 0.001));
+#else
+    float scale = DistributionGGX(N, halfVector, roughness) *
+                  (geometryV * GeometrySchlickGGX(nl, roughness)) / (4.0 * NdotV * nl + 0.001);
+#endif
+    vec3 spec = f * scale;
+#ifdef PRIMAL_WORLD_LIGHT_NEIGHBOR
+    vec3 lambert = (vec3(1.0) - f) * diDiffuse;
+#else
+    vec3 lambert = (vec3(1.0) - f) * ((1.0 - metallic) * albedo / PI);
+#endif
+#endif
+    return (lambert + spec) * incoming * nl;
+}
+#endif
+
+#ifdef PRIMAL_WORLD_LIGHT_TEMPORAL
+uint diTag = 0u;
+void deferredLighting() {
+    diPixel = uint(gl_FragCoord.y) * uint(reflectionPlane3.x) + uint(gl_FragCoord.x);
+    diArea = uint(reflectionPlane3.x) * uint(reflectionPlane3.y);
+#else
 void main() {
+#endif
 #ifdef PRIMAL_WORLD_SCREEN_AUDIT
     markScreenSunAudit(0u);
 #endif
@@ -674,11 +1317,95 @@ void main() {
         ? cell.x + 4u * cell.y : 16u;
     worldAuditQuery(candidates, worldPos, pixel, 0u, probe);
 #endif
+#ifdef PRIMAL_WORLD_LIGHT_SAMPLING
+    uint exactCount;
+    uint table = lightSamplingTable(candidates, exactCount);
+    if (table != 0u) candidates.count = exactCount + lightDraws + (candidates.count - candidates.analytic);
+#ifdef PRIMAL_WORLD_LIGHT_TEMPORAL
+    if (table != 0u) {
+        uvec2 pixel = uvec2(gl_FragCoord.xy);
+        uint pixelHash = lightHash(pixel.x | (pixel.y << 16u));
+        uint frame = uint(reflectionPlane2.x), seed = worldGrid.words[table + 2u];
+        diKey = pixelHash ^ lightHash(seed + 0x9e3779b9u * frame);
+#if defined(PRIMAL_WORLD_LIGHT_NEIGHBOR) && !defined(PRIMAL_WORLD_LIGHT_STABLE)
+        // Interleave the four ticket quarters within each 2x2 block. Keep
+        // the final reservoir draw independent per pixel and per frame.
+        uint lane = (pixel.x & 1u) ^ (3u * (pixel.y & 1u));
+        pixelHash = lightHash((pixel.x >> 1u) | ((pixel.y >> 1u) << 16u));
+        diPhase = bitfieldReverse((frame & 7u) ^ lane);
+#else
+        diPhase = bitfieldReverse(frame & 7u);
+#endif
+        diScramble = pixelHash ^ lightHash(seed + 0x85ebca6bu * (frame >> 3u) + 0xc2b2ae35u);
+    }
+    if (table != 0u && candidates.analytic <= 4096u) {
+        diCount = 1u + previousConfidence(worldPos, N);
+#ifndef DI_STREAM_HISTORY
+        if (diCount > 1u) {
+            // Fetch once before the independent selection/shading loop.
+            for (uint k = 0u; k < 4u; ++k) diReadLow[k] = previousDI[(k + 1u) * diArea + diSource];
+            diReadHigh = uvec2(previousDI[5u * diArea + diSource], previousDI[6u * diArea + diSource]);
+#ifdef PRIMAL_WORLD_LIGHT_NEIGHBOR
+            if (diNeighborMass > 0.0) {
+                for (uint k = 0u; k < 4u; ++k) diNeighborLow[k] = previousDI[(k + 1u) * diArea + diNeighbor];
+                diNeighborHigh = uvec2(previousDI[5u * diArea + diNeighbor], previousDI[6u * diArea + diNeighbor]);
+            } else {
+                // A zero-mass neighbor uses valid center data without a per-draw check.
+                diNeighborLow = diReadLow;
+                diNeighborHigh = diReadHigh;
+            }
+#endif
+        }
+#endif
+        diTag = receiverTag(1.0 / worldPosH.w, N);
+    }
+#endif
+#endif
+#ifdef PRIMAL_WORLD_LIGHT_TEMPORAL
+    // WLS1 keeps the strongest point exact alongside every non-point.
+    // A lone exact entry and no mesh tail make the whole loop single-sample.
+    bool pointsOnly = table != 0u && exactCount == 1u && candidates.count == 1u + lightDraws;
+    // The hero remains exact. For a homogeneous sampled tail, compile the
+    // shadowed loop separately so the unshadowed variant stays traversal-free.
+#ifdef PRIMAL_WORLD_SHADOWED_POINTS
+    bool simplePoints = pointsOnly && reflectionPlane3.z > 0.0;
+#else
+    bool simplePoints = pointsOnly && reflectionPlane3.z > 0.0 && reflectionPlane3.w != 0.0;
+#endif
+    uint generalCount = simplePoints ? 1u : candidates.count;
+    float geometryV = GeometrySchlickGGX(NdotV, roughness);
+#ifdef PRIMAL_WORLD_LIGHT_NEIGHBOR
+    // View and material terms are fixed for the exact and sampled lights.
+    float alpha2 = roughness * roughness * roughness * roughness;
+    diGGX = vec2(alpha2 - 1.0, alpha2 * geometryV);
+    diDiffuse = (1.0 - metallic) * albedo / PI;
+#endif
+    for (uint ordinal=0u; ordinal<generalCount; ++ordinal) {
+#else
     for (uint ordinal=0u; ordinal<candidates.count; ++ordinal) {
+#endif
+#ifdef PRIMAL_WORLD_LIGHT_SAMPLING
+        float weight = 1.0;
+        uint i;
+        if (table != 0u) i = sampledLightIndex(table, exactCount, candidates.analytic, ordinal, worldPos, N, weight);
+        else i = worldCandidateIndex(candidates, ordinal);
+#else
         uint i=worldCandidateIndex(candidates,ordinal);
+#endif
+#ifdef PRIMAL_WORLD_LIGHT_TEMPORAL
+        uint samples = pointsOnly ? 1u : worldLightSampleCount(i);
+        for (uint sampleIndex = 0u; sampleIndex < samples; ++sampleIndex) {
+#else
         for (uint sampleIndex = 0u; sampleIndex < worldLightSampleCount(i); ++sampleIndex) {
+#endif
             vec3 towardLight, incoming;
             if (!worldLightSample(i, sampleIndex, worldPos, N, towardLight, incoming)) continue;
+#ifdef PRIMAL_WORLD_LIGHT_SAMPLING
+            incoming *= weight;
+#endif
+#ifdef PRIMAL_WORLD_LIGHT_TEMPORAL
+            Lo += worldLightResponse(towardLight, incoming, N, V, F0, albedo, metallic, roughness, NdotV, geometryV);
+#else
             float nl = max(dot(N, towardLight), 0.0);
             if (shadowParams.z == 14.0) {
                 Lo += incoming * nl;
@@ -692,8 +1419,83 @@ void main() {
                         (4.0 * NdotV * nl + 0.001);
             vec3 lambert = (vec3(1.0) - f) * (1.0 - metallic) * albedo / PI;
             Lo += (lambert + spec) * incoming * nl;
+#endif
         }
     }
+#ifdef PRIMAL_WORLD_LIGHT_TEMPORAL
+    if (simplePoints) {
+        for (uint draw = 0u; draw < lightDraws; ++draw) {
+            float weight;
+            uint i = sampledLightIndex(table, 1u, candidates.analytic, draw + 1u, worldPos, N, weight);
+            vec4 pos = worldLights.records[i].positionRange;
+            vec4 c = worldLights.records[i].colorIntensity;
+            vec3 delta = pos.xyz - worldPos;
+#ifdef PRIMAL_WORLD_SHADOWED_POINTS
+            float d2 = dot(delta, delta);
+            if (d2 <= 1e-12 || (pos.w > 0.0 && d2 >= pos.w * pos.w)) continue;
+            vec3 towardLight = delta * inversesqrt(d2);
+            float attenuation = photometricWindow(d2, pos.w);
+#else
+#ifdef PRIMAL_WORLD_LIGHT_NEIGHBOR
+            // Keep six pairs of shading factors out of the draw's live state.
+            pointScore(pos, worldPos, N, winnerFactors);
+#else
+            if (diCount <= 1u) pointScore(pos, worldPos, N, winnerFactors);
+#endif
+            vec3 towardLight = delta * winnerFactors.x;
+            float attenuation = winnerFactors.y;
+#endif
+            if (attenuation <= 0.0 || dot(N, towardLight) <= 0.0 || c.w <= 0.0) continue;
+#ifdef PRIMAL_WORLD_SHADOWED_POINTS
+#ifdef PRIMAL_WORLD_LIGHT_NEIGHBOR
+            // Keep only the shaded RGB live across the atlas and BVH queries.
+            // Accumulate it only after visibility is confirmed.
+            vec3 incoming = c.rgb * (c.w * attenuation) * weight;
+            vec3 contribution = worldLightResponse(towardLight, incoming, N, V, F0, albedo,
+                                                   metallic, roughness, NdotV, geometryV);
+#endif
+            if (worldLights.records[i].identity.z != 0u) {
+                if (worldLights.header.z != 1u) continue;
+                WorldLightRecord point;
+                point.positionRange = pos;
+                point.identity = worldLights.records[i].identity;
+                point.coneBias = worldLights.records[i].coneBias;
+                float bias = point.coneBias.y;
+                int vis = worldAtlasVisibility(i, point, worldPos, N);
+                if (vis < 0) {
+#ifdef PRIMAL_WORLD_LIGHT_NEIGHBOR
+                    // The empty-box proof and the fallback ray use the same biased segment.
+                    vec3 normal, origin;
+                    if (!lightRayOrigin(worldPos, N, bias, normal, origin)) continue;
+                    vec3 segment = pos.xyz - origin;
+                    float distanceToLight = length(segment);
+                    if (!lightFinite1(distanceToLight) || distanceToLight <= 0.0 ||
+                        dot(segment, normal) <= 0.0) continue;
+                    float margin = max(2e-5, 2e-6 * distanceToLight);
+                    vec3 clearance = min(min(origin, pos.xyz) - model[0].xyz, model[1].xyz - max(origin, pos.xyz));
+                    if (diCount != 0u && all(greaterThan(clearance, vec3(margin)))) {
+                        vis = 1;
+                    } else if (lightSceneAvailable(true) && lightFinite3(pos.xyz) &&
+                               any(notEqual(pos.xyz, worldPos)) && dot(normal, delta) > 0.0) {
+                        vis = lightSegmentVisibility(origin, segment / distanceToLight, distanceToLight);
+                    }
+#else
+                    vis = diClearPoint(worldPos, N, pos.xyz, bias) ? 1
+                        : analyticLocalVisibility(worldPos, N, pos.xyz, bias, true);
+#endif
+                }
+                if (vis != 1) continue;
+            }
+#endif
+#if defined(PRIMAL_WORLD_LIGHT_NEIGHBOR) && defined(PRIMAL_WORLD_SHADOWED_POINTS)
+            Lo += contribution;
+#else
+            vec3 incoming = c.rgb * (c.w * attenuation) * weight;
+            Lo += worldLightResponse(towardLight, incoming, N, V, F0, albedo, metallic, roughness, NdotV, geometryV);
+#endif
+        }
+    }
+#endif
 #ifdef PRIMAL_P4_LIGHT_AUDIT
     worldAuditLinear(Lo);
 #endif
@@ -728,6 +1530,16 @@ void main() {
 
 #endif
     outColor = vec4(Lo, 1.0);
+#ifdef PRIMAL_WORLD_LIGHT_TEMPORAL
+    // Optional capture only. High nibble = M, low nibble = historical winners.
+    if (reflectionPlane2.z != 0.0) {
+#ifdef PRIMAL_WORLD_LIGHT_NEIGHBOR
+        outColor.a = float((diCount << 4u) + diKept);
+#else
+        outColor.a = float((diCount << 4u) | diKept);
+#endif
+    }
+#endif
     if (ambientLight.a < 0.5) return;
 
     // T4.6.5 part 37: IBL ambient (image-based lighting).
@@ -786,6 +1598,18 @@ void main() {
                  * ao;
 #endif
 
+#ifdef PRIMAL_WORLD_LIGHT_TEMPORAL
+    outColor.rgb = Lo;
+#else
     outColor = vec4(Lo, 1.0);
+#endif
     outEnvironmentSpecular = vec4(ambient, 1.0);
 }
+
+#ifdef PRIMAL_WORLD_LIGHT_TEMPORAL
+void main() {
+    deferredLighting();
+    // Sky, diagnostics, short lists and exact fallbacks leave a zero tag.
+    currentDI[diPixel] = diTag;
+}
+#endif

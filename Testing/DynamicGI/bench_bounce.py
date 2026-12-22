@@ -117,6 +117,38 @@ def sample_host_telemetry():
     return sample
 
 
+def darwin_desktop_idle_seconds():
+    """Aggregate desktop idle time only. No input event data."""
+    text = subprocess.check_output(["ioreg", "-r", "-c", "IOHIDSystem", "-d", "1", "-w", "0"], text=True)
+    match = re.search(r'"HIDIdleTime"\s*=\s*(\d+)', text)
+    if not match:
+        raise ValueError("macOS desktop idle time unavailable")
+    return int(match[1]) / 1e9
+
+
+def wait_for_idle_window(timeout, gpu_idle_max, *, check_engines=True, consecutive=1, desktop_idle=0):
+    """Defer launch only. Activity during a capture never changes its measurements."""
+    deadline = time.monotonic() + timeout
+    idle_samples = 0
+    while True:
+        busy_engine = check_engines and bool(other_engine_processes(-1))
+        gpu_pct = None
+        if not busy_engine and gpu_idle_max is not None:
+            gpu_pct = (sample_host_telemetry().get("gpu") or {}).get("device_pct")
+        busy_gpu = gpu_pct is not None and gpu_pct > gpu_idle_max
+        busy_desktop = desktop_idle > 0 and sys.platform == "darwin" and darwin_desktop_idle_seconds() < desktop_idle
+        idle_samples = 0 if busy_engine or busy_gpu or busy_desktop else idle_samples + 1
+        if idle_samples >= consecutive:
+            return gpu_pct
+        if time.monotonic() >= deadline:
+            if busy_desktop or idle_samples:
+                raise ValueError("no sustained idle window within the timeout")
+            if busy_gpu:
+                raise ValueError(f"host GPU utilization stayed at {gpu_pct}% (> {gpu_idle_max}%) within timeout")
+            raise ValueError("no idle engine window within the timeout")
+        time.sleep(.5 if idle_samples else 2)
+
+
 def other_engine_processes(renderer_pid):
     if os.name == "nt":
         listing = subprocess.check_output(["tasklist", "/FO", "CSV", "/NH"],
@@ -199,6 +231,8 @@ def main(argv=None):
     parser.add_argument("--reuse", action="store_true", help="cache invariant inputs at the same camera and actual raster jitter")
     parser.add_argument("--moving-camera", action="store_true", help="Sponza slow move, fast yaw, translation, cut and settle")
     parser.add_argument("--present-timing",action="store_true",help="request the physical displayed timestamps reported by VK_GOOGLE_display_timing")
+    parser.add_argument("--keep-visible", action="store_true",
+                        help="float the macOS P4 test window on the current desktop during presentation timing")
     parser.add_argument("--workload-audit", action="store_true",help="log actual per-frame near/far probe updates in a separate workload run")
     parser.add_argument("--sun-receiver-cache",action="store_true",help="retain source-certified individual directional visibility results")
     parser.add_argument("--sun-screen-cache",action="store_true",help="reuse exact primary directional visibility per raster phase and receiver")
@@ -213,6 +247,8 @@ def main(argv=None):
     parser.add_argument("--sc-pages", type=int, help="surface cache updated pages/frame; zero selects the engine's full-update setting")
     parser.add_argument("--wrc", choices=["on","off"])
     parser.add_argument("--light-grid", choices=["on","off"])
+    parser.add_argument("--light-sampling", nargs="?", const="temporal", choices=("spatial", "temporal", "neighbor"),
+                        help="Vulkan 4B point lights (omit for exact, temporal recommended, neighbor experimental)")
     parser.add_argument("--wlg2", action="store_true", help="select WLG2 for a world-light timing run, without diagnostic shaders")
     parser.add_argument("--grid-sequence", help="P4 upload diagnostic, one path per trajectory frame (0 full, 1 WLG1, 2 WLG2)")
     parser.add_argument("--cell-capacity", type=int, choices=range(1,257), metavar="1..256")
@@ -338,6 +374,8 @@ def main(argv=None):
         config["PRIMAL_VK_BOUNCE_KEEP_PRODUCERS"] = "1"
     if args.present_timing:
         config["PRIMAL_VK_PRESENT_TIMING"] = "1"
+        if args.keep_visible and args.light_trajectory and sys.platform == "darwin":
+            config["PRIMAL_P4_KEEP_VISIBLE"] = "1"
     if args.memory_budget:
         config["PRIMAL_VK_MEM_BUDGET_DIAG"] = "1"
     if args.visibility_divisor:
@@ -351,6 +389,8 @@ def main(argv=None):
                             ("PRIMAL_WRC_ENABLE",args.wrc)]:
         if option is not None:
             config[setting] = "1" if option == "on" else "0"
+    if args.light_sampling:
+        config["PRIMAL_VK_LIGHT_SAMPLING"] = args.light_sampling
     if args.wlg2:
         config["PRIMAL_P4_WLG2"] = "1"
     if args.cell_capacity is not None:
@@ -465,6 +505,11 @@ def window_metrics(args, log, required):
                    scope="one submitted graphics command buffer per rendered frame")
     if args.present_timing:
         display, intervals = displayed_intervals(log, range(120, min(720, args.frames - 3)))
+        if " window_visible=" in log:
+            # A compositor may report callback times for skipped images. Keep
+            # this diagnostic separate from the original interval validity.
+            hidden = re.findall(r"\[FRAME_TIMING\] frame=(\d+)\b[^\n]* window_visible=0\b", log)
+            display["occluded_frames"] = [int(f) for f in hidden if 120 <= int(f) < min(720, args.frames - 3)]
         metrics["physical_display"] = display
         if display["valid"] and args.moving_camera:
             for phase, start, stop in (("slow",120,240),("fast_yaw",240,300),("translation",300,360),
@@ -763,23 +808,8 @@ def run_p1(args):
                 settings = sun_settings(settings, mode)
             for attempt in range(1, args.p1_window_attempts + 1):
                 if args.p1_window_attempts > 1 or args.p1_gpu_idle_max is not None:
-                    idle_deadline = time.monotonic() + args.p1_timeout
-                    while True:
-                        busy_engine = args.p1_window_attempts > 1 and bool(other_engine_processes(-1))
-                        busy_gpu = False
-                        gpu_pct = None
-                        if not busy_engine and args.p1_gpu_idle_max is not None:
-                            gpu = sample_host_telemetry().get("gpu") or {}
-                            gpu_pct = gpu.get("device_pct")
-                            busy_gpu = gpu_pct is not None and gpu_pct > args.p1_gpu_idle_max
-                        if not busy_engine and not busy_gpu:
-                            break
-                        if time.monotonic() >= idle_deadline:
-                            if busy_gpu:
-                                raise ValueError(
-                                    f"host GPU utilization stayed at {gpu_pct}% (> {args.p1_gpu_idle_max}%) within timeout")
-                            raise ValueError("no idle engine window within the timeout")
-                        time.sleep(2)
+                    wait_for_idle_window(args.p1_timeout, args.p1_gpu_idle_max,
+                                         check_engines=args.p1_window_attempts > 1)
                 # Preserve the entire ineligible capture. Never replace individual
                 # frames, a slow measurement or a failed workload/validation check.
                 args.output = root / (folder if attempt == 1 else f"{folder}-try{attempt}")

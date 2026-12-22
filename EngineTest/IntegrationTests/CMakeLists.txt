@@ -408,6 +408,7 @@ if(APPLE)
         "TestVulkanSponzaRenderGraph.cpp"
         "P2StreamDrawHost.cpp"
         "MacKeyboard.mm"
+        "MacPresentationWindow.mm"
         ${COMMON_HEADERS}
         "${CMAKE_CURRENT_SOURCE_DIR}/../../Engine/Input/InputMac.mm"
     )
@@ -472,7 +473,7 @@ if(APPLE)
                 ${CMAKE_SOURCE_DIR}/Engine/Graphics/Vulkan/shaders/Lumen/SurfaceCacheData.glsl
                 ${CMAKE_SOURCE_DIR}/Engine/Graphics/Vulkan/shaders/Lumen/GeometryFirstHit.glsl VERBATIM)
         add_custom_target(SponzaRCShader DEPENDS ${RC_SPV})
-        add_executable(TestVulkanSponzaRC Main.cpp TestVulkanSponzaRenderGraph.cpp MacKeyboard.mm
+        add_executable(TestVulkanSponzaRC Main.cpp TestVulkanSponzaRenderGraph.cpp MacKeyboard.mm MacPresentationWindow.mm
             ${CMAKE_SOURCE_DIR}/Engine/Input/InputMac.mm ${COMMON_HEADERS})
         setup_test_target(TestVulkanSponzaRC)
         target_include_directories(TestVulkanSponzaRC PRIVATE ${CMAKE_SOURCE_DIR}/third_party/VulkanMemoryAllocator/include)

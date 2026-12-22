@@ -190,7 +190,7 @@ freshness_candidates_for_spv() {
         */DDGITraceFinalize_analytic_first_rho.comp.spv|*/DDGITraceFinalize_analytic_first_rho_pathdbg.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/DDGITraceFinalize.comp"
             ;;
-        */DDGIUpdateDepth_provenance.comp.spv)
+        */DDGIUpdateDepth_provenance.comp.spv|*/DDGIUpdateDepth_peaks.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/DDGIUpdateDepth.comp"
             ;;
         Lumen/SurfaceCacheIndirectResolve_geometry.comp.spv|Lumen/SurfaceCacheIndirectResolve_consumer.comp.spv|Lumen/SurfaceCacheIndirectResolve_p1.comp.spv)
@@ -214,7 +214,7 @@ freshness_candidates_for_spv() {
         Lumen/WorldBounceReference_p4.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/WorldBounceReference.comp"
             ;;
-        Forward/DeferredLighting_world*_p4.frag.spv|Forward/DeferredLighting_world_atlas_screen*.frag.spv|Forward/DeferredLighting_world_atlas.frag.spv|Forward/DeferredLighting_world.frag.spv|Forward/DeferredLighting_probeocc.frag.spv|Forward/DeferredLighting_specocc.frag.spv)
+        Forward/DeferredLighting_world*_sample.frag.spv|Forward/DeferredLighting_world*_p4.frag.spv|Forward/DeferredLighting_world_atlas_screen*.frag.spv|Forward/DeferredLighting_world_atlas.frag.spv|Forward/DeferredLighting_world.frag.spv|Forward/DeferredLighting_probeocc.frag.spv|Forward/DeferredLighting_specocc.frag.spv)
             printf '%s\n' "$DEST_DIR/Forward/DeferredLighting.frag"
             ;;
         Lumen/SurfaceCacheLightEval_world*_p4.comp.spv|Lumen/SurfaceCacheLightEval_world_atlas.comp.spv|Lumen/SurfaceCacheLightEval_world.comp.spv|Lumen/SurfaceCacheLightEval_pi.comp.spv|Lumen/SurfaceCacheLightEval_pi_r2.comp.spv|Lumen/SurfaceCacheLightEval_r2.comp.spv)
@@ -847,6 +847,8 @@ for v in "SurfaceCacheLightEval_world_atlas:PRIMAL_WORLD_SHADOW_ATLAS" \
     rm -rf "$tmpdir"
 done
 
+"$SHADER_PYTHON" "$DEST_DIR/../../../../scripts/build_light_sampling_shaders.py" "$DEST_DIR/Forward" || SPV_FAILURES=$((SPV_FAILURES+1))
+
 for v in "DeferredLighting_world_atlas_screen_audit:PRIMAL_WORLD_SHADOW_ATLAS" \
          "DeferredLighting_world_atlas_screen_fast:PRIMAL_WORLD_SHADOW_ATLAS" \
          "DeferredLighting_world_atlas_screen:PRIMAL_WORLD_SHADOW_ATLAS" \
@@ -1137,6 +1139,13 @@ for v in "surface_cache_capture_write:SurfaceCacheCaptureWrite" \
     fi
     rm -rf "$tmpdir"
 done
+
+# Mode 7 writes the per-probe maxima alongside the depth field for CPU scheduling.
+glslangValidator --quiet -V -I"$DEST_DIR" -DDDGI_DEPTH_PEAKS \
+    --source-entrypoint main -e ddgi_update_depth \
+    "$DEST_DIR/Lumen/DDGIUpdateDepth.comp" \
+    -o "$DEST_DIR/Lumen/DDGIUpdateDepth_peaks.comp.spv"
+spirv-val "$DEST_DIR/Lumen/DDGIUpdateDepth_peaks.comp.spv"
 
 # Keep the path diagnostic on the same descriptor/UBO layout as production.
 glslangValidator --quiet -V -I"$DEST_DIR" -DDDGI_DEPTH_PROVENANCE \

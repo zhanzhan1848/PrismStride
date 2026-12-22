@@ -5,6 +5,7 @@
 #include "Graphics/RHI/Core/RHICommand.h"
 
 #include <optional>
+#include <utility>
 
 namespace primal::graphics::rendergraph {
 
@@ -54,10 +55,12 @@ public:
     bool HasSideEffect() const { return hasSideEffect_; }
 
     void AddInput(RenderGraphResource* resource, rhi::ResourceState state) {
+        if (inputs_.empty()) inputs_.reserve(6);
         inputs_.push_back({resource, state, RGAccessType::Read});
     }
 
     void AddOutput(RenderGraphResource* resource, rhi::ResourceState state) {
+        if (outputs_.empty()) outputs_.reserve(2);
         outputs_.push_back({resource, state, RGAccessType::Write});
     }
 
@@ -93,18 +96,18 @@ protected:
  * @brief 泛型渲染通道
  * @tparam Data Pass 数据结构
  */
-template<typename Data>
+template<typename Data,
+         typename SetupFunc = ::std::function<void(Data&, RenderGraphBuilder&)>,
+         typename ExecuteFunc = ::std::function<void(const Data&, RenderGraphContext&)>>
 class RenderGraphPassImpl : public RenderGraphPass {
 public:
-    using SetupFunc = ::std::function<void(Data&, RenderGraphBuilder&)>;
-    using ExecuteFunc = ::std::function<void(const Data&, RenderGraphContext&)>;
 
     RenderGraphPassImpl(const ::std::string& name, RGPassType type, RGPassCategory category, SetupFunc setup, ExecuteFunc execute)
-        : RenderGraphPass(name, type, category), setup_(setup), execute_(execute) {}
+        : RenderGraphPass(name, type, category), setup_(std::move(setup)), execute_(std::move(execute)) {}
     
     // Maintain backward compatibility constructor
     RenderGraphPassImpl(const ::std::string& name, RGPassType type, SetupFunc setup, ExecuteFunc execute)
-        : RenderGraphPass(name, type, RGPassCategory::None), setup_(setup), execute_(execute) {}
+        : RenderGraphPass(name, type, RGPassCategory::None), setup_(std::move(setup)), execute_(std::move(execute)) {}
 
     void Setup(RenderGraphBuilder& builder) {
         setup_(data_, builder);

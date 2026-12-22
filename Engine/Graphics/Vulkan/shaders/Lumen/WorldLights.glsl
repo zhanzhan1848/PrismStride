@@ -2,6 +2,10 @@
 // illumination are consumed by deferred PBR and Surface Cache Lambert shading.
 #include "../Lumen/AnalyticLightVisibility.glsl"
 
+#ifdef WORLD_POINT_BOX
+bool diClearPoint(vec3 world, vec3 normal, vec3 target, float bias);
+#endif
+
 struct WorldLightRecord {
     vec4 positionRange;
     vec4 colorIntensity;
@@ -105,12 +109,45 @@ uint worldLightSampleCount(uint index) {
     return worldLights.records[index].identity.y == 3u ? rectSampleCount : 1u;
 }
 
+#ifdef WORLD_POINT_BOX
+// One calibrated, unshadowed point. The caller has already checked its type.
+void addUnshadowedPoint(uint i, vec3 world, vec3 normal, inout vec3 irradiance) {
+    vec4 pos = worldLights.records[i].positionRange;
+    vec3 delta = pos.xyz - world;
+    float d2 = dot(delta, delta);
+    if (d2 <= 1e-12 || (pos.w > 0.0 && d2 >= pos.w * pos.w)) return;
+    float nl = dot(normal, delta * inversesqrt(d2));
+    vec4 color = worldLights.records[i].colorIntensity;
+    if (nl <= 0.0 || color.w <= 0.0) return;
+    float attenuation = 1.0 / max(d2, 1e-4);
+    if (pos.w > 0.0) attenuation *= 1.0 - smoothstep(0.8, 1.0, sqrt(d2) / pos.w);
+    if (attenuation <= 0.0) return;
+    irradiance += color.rgb * (color.w * attenuation) * nl;
+#ifdef PRIMAL_P4_LIGHT_AUDIT
+    if (auditProbe != 0u) worldGrid.words[auditEntry + 1u] = i | 0x80000000u;
+#endif
+}
+#endif
+
 bool worldLightSample(uint index, uint sampleIndex, vec3 world, vec3 normal, out vec3 L, out vec3 incoming) {
 #ifdef GI_SURFACE_TABLE_BINDING
     if (index>=worldAnalyticCount())
         return worldMeshLightSample(index-worldAnalyticCount(),sampleIndex,world,normal,L,incoming);
 #endif
+#ifdef PRIMAL_WORLD_LIGHT_TEMPORAL
+    WorldLightRecord light;
+    light.identity = worldLights.records[index].identity;
+    light.positionRange = worldLights.records[index].positionRange;
+    light.colorIntensity = worldLights.records[index].colorIntensity;
+    light.coneBias = worldLights.records[index].coneBias;
+    if (light.identity.y != 1u) {
+        light.directionOuter = worldLights.records[index].directionOuter;
+        light.halfRightArea = worldLights.records[index].halfRightArea;
+        light.halfUpSides = worldLights.records[index].halfUpSides;
+    }
+#else
     WorldLightRecord light = worldLights.records[index];
+#endif
 #ifdef PRIMAL_P4_LIGHT_AUDIT
     if (sampleIndex == 0u) worldAuditCandidate(index, light.identity.x);
 #endif
@@ -192,6 +229,11 @@ bool worldLightSample(uint index, uint sampleIndex, vec3 world, vec3 normal, out
 #elif defined(WORLD_CSM_BINDING)
         if (type==0u && ready && worldSunOwner(index,light))
             visibility=worldSunBoundVisibility(world+normalize(normal)*light.coneBias.y,L);
+#endif
+#if defined(PRIMAL_WORLD_LIGHT_TEMPORAL) || defined(WORLD_POINT_BOX)
+        // Leave definitive atlas results and non-point lights alone.
+        if (type == 1u && ready && visibility < 0 && diClearPoint(world, normal, source, light.coneBias.y))
+            visibility = 1;
 #endif
 #ifdef WORLD_GRID_AUDIT
         bool wlg1 = !worldGridMetaBound() && worldGrid.words.length()>=20 && worldGrid.words[0]==0x574c4731u;

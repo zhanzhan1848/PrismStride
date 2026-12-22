@@ -253,6 +253,11 @@ class TestP1Timing(unittest.TestCase):
             report = json.loads((root / "out/report.json").read_text())
             self.assertIn("host GPU utilization stayed at 90%", report["reason"])
 
+    def test_idle_streak_restarts_after_gpu_spike(self):
+        samples = [{"gpu": {"device_pct": value}} for value in (0, 85, 12, 10, 8)]
+        with patch.object(bench, "sample_host_telemetry", side_effect=samples), patch.object(bench.time, "sleep"):
+            self.assertEqual(bench.wait_for_idle_window(30, 60, check_engines=False, consecutive=3), 8)
+
     def test_sun_two_rounds_and_explicit_legacy_sc_fallback(self):
         self.assertEqual(len(bench.sun_plan("all")), 40)
         with tempfile.TemporaryDirectory() as tmp:

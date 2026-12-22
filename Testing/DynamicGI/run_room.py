@@ -27,6 +27,7 @@ def main():
     initial = p.add_mutually_exclusive_group()
     initial.add_argument("--dark", action="store_true", help="submit an explicit empty light list")
     initial.add_argument("--lights", type=Path, help="initial world-lights-v1 file")
+    p.add_argument("--light-trajectory", type=Path, help="world-light-trajectory-v1 replay starting at --lights")
     bounce = p.add_mutually_exclusive_group()
     bounce.add_argument("--bounce-reference", action="store_true", help="use the deterministic 2048-ray one-bounce reference")
     bounce.add_argument("--bounce-samples", type=int, choices=[64, 128, 256, 512],
@@ -59,6 +60,8 @@ def main():
         p.error("step frame must be within the run")
     if args.return_frame is not None and (args.step_frame is None or not args.step_frame < args.return_frame <= args.frame):
         p.error("return frame must follow a step and be within the run")
+    if args.light_trajectory and (not args.lights or args.step_frame):
+        p.error("a light trajectory requires --lights and cannot be combined with a step")
     if args.step_lights and not args.step_lights.is_file():
         p.error("missing step light list")
     if args.door_height is not None and not math.isfinite(args.door_height):
@@ -83,6 +86,8 @@ def main():
                PRIMAL_RENDER_SCALE=str(args.render_scale))
     if json.loads((scene / "reference.json").read_text()).get("p4_world"):
         env.update(PRIMAL_TEST_P4_WORLD="1", SPONZA_FIT_SPACING="6")
+    if args.light_trajectory:
+        env["PRIMAL_TEST_LIGHT_TRAJECTORY"] = str(args.light_trajectory.resolve())
     for key, value in (("PRIMAL_TEST_STEP_FRAME", args.step_frame),
                        ("PRIMAL_TEST_STEP_LIGHT_FILE", args.step_lights.resolve() if args.step_lights else None),
                        ("PRIMAL_TEST_STEP_DOOR_Y", args.door_height),
@@ -128,7 +133,11 @@ def main():
     expected_count = len(json.loads((scene / "rooms.gltf").read_text())["nodes"])
     if not re.search(rf"Textures: diffuse {expected_count} loaded / 0 fallback", log):
         raise ValueError("expected one textured base LOD per authored box")
-    for marker in (f"[WorldLightFixture] loaded lights={len(lamp_file.read_text().splitlines())-1} ",
+    light_marker = f"[WorldLightFixture] loaded lights={len(lamp_file.read_text().splitlines())-1} "
+    if args.light_trajectory:
+        frames_in_file = len(args.light_trajectory.read_text().splitlines()) - 1
+        light_marker = f"[WorldLightFixture] trajectory frames={frames_in_file} "
+    for marker in (light_marker,
                    f"model path: {scene}/rooms.model", f"Loading HDR: {scene}/textures/hdr/sunset.hdr"):
         if marker not in log:
             raise ValueError(f"fixture input was not consumed: {marker}")
@@ -157,6 +166,8 @@ def main():
                 "lights_sha256": hashlib.sha256(lamp_file.read_bytes()).hexdigest(),
                 "camera": args.camera, "frame": args.frame, "actual_passes": sorted(names),
                 "validation_errors": log.count("[Vulkan validation] ERROR:")}
+    if args.light_trajectory:
+        manifest["trajectory_sha256"] = hashlib.sha256(args.light_trajectory.read_bytes()).hexdigest()
     (out / "fixture-capture.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(json.dumps(manifest))
 

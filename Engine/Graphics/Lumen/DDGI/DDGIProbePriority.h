@@ -36,11 +36,12 @@
  *      tested reliably) still lands in a total order instead of poisoning the
  *      sort.
  *
- * This is a policy header only: no RHI, no GPU, no allocation beyond the
- * caller-provided vector, unit-testable on CPU (UnitDDGIProbePriority).
+ * CPU-only policy (UnitDDGIProbePriority). Large full refreshes use one
+ * reusable scratch array. Partial selection stays in place.
  */
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -78,19 +79,86 @@ inline float DDGIVarianceScore(float maxVariance, float expectedVariance) {
 /// Fully composed score. Kept separate so the caller hashes exactly the value
 /// the ordering consumes.
 inline float DDGIPriorityScore(float distScore, float varianceScore,
-                               float ageScore) {
-    return distScore + varianceScore * 0.5f + ageScore * 0.3f;
+                               float age, float ageScale = 1.0f) {
+    // Keep age last even when the distance is loaded from the volume cache.
+    return std::fma(age, ageScale * 0.3f, distScore + varianceScore * 0.5f);
+}
+
+// Full grids arrive in ascending probe order. Keep the order of ties
+// through each stable scatter.
+inline bool DDGITryOrderFullGrid(std::vector<DDGIProbePriority>& priorities,
+                                 std::vector<DDGIProbePriority>& scratch) {
+    std::uint32_t low[512]{}, mid[512]{}, high[512]{};
+    std::uint32_t minHigh = 0x7f800000u >> 18, maxHigh = 0;
+    for (std::size_t i = 0; i < priorities.size(); ++i) {
+        const auto bits = std::bit_cast<std::uint32_t>(priorities[i].score);
+        if (priorities[i].index != i || bits >= 0x7f800000u) return false;
+        minHigh = std::min(minHigh, bits >> 18);
+        maxHigh = std::max(maxHigh, bits >> 18);
+        ++low[bits & 511u];
+        ++mid[(bits >> 9) & 511u];
+        ++high[(bits >> 18) & 511u];
+    }
+    scratch.resize(priorities.size());
+    auto scatter = [&]<std::size_t N>(std::uint32_t (&bucket)[N], unsigned shift,
+                                      unsigned first = 0, unsigned last = N - 1) {
+        std::uint32_t start = 0;
+        for (unsigned digit = last + 1; digit-- > first;) {
+            const auto j = digit & (N - 1);
+            const auto size = bucket[j];
+            bucket[j] = start;
+            start += size;
+        }
+        for (const auto& probe : priorities) {
+            const auto bits = std::bit_cast<std::uint32_t>(probe.score);
+            scratch[bucket[(bits >> shift) & (N - 1)]++] = probe;
+        }
+        priorities.swap(scratch);
+    };
+    scatter(low, 0);
+    scatter(mid, 9);
+    if (minHigh == maxHigh) return true;
+    // Up to 512 consecutive high digits have unique residues even across
+    // a wrap (e.g. scores just below and above 2). Visit them in score order.
+    if (maxHigh - minHigh < 512u) {
+        scatter(high, 18, minHigh, maxHigh);
+    } else {
+        scatter(high, 18);
+        std::uint32_t top[16]{};
+        for (const auto& probe : priorities)
+            ++top[std::bit_cast<std::uint32_t>(probe.score) >> 27];
+        scatter(top, 27);
+    }
+    return true;
 }
 
 /// Deterministic top-N selection (in place). Returns the number of valid
 /// leading entries, which is `min(count, priorities.size())`.
 inline std::uint32_t DDGISelectTopProbes(
-    std::vector<DDGIProbePriority>& priorities, std::uint32_t count) {
+    std::vector<DDGIProbePriority>& priorities, std::uint32_t count,
+    std::vector<DDGIProbePriority>& scratch) {
     if (count > priorities.size()) count = static_cast<std::uint32_t>(priorities.size());
     if (count == 0) return 0;
-    std::partial_sort(priorities.begin(), priorities.begin() + count,
-                      priorities.end(), DDGIProbePriorityBefore);
+    // Pass a stateless functor so the hot comparison can inline inside the sort.
+    constexpr auto before = [](const DDGIProbePriority& a, const DDGIProbePriority& b) {
+        return DDGIProbePriorityBefore(a, b);
+    };
+    // A full refresh still needs the same ordered IDs, but no top-N heap.
+    if (count == priorities.size()) {
+        // Amortize the histograms only on larger grids.
+        if (count < 1024 || !DDGITryOrderFullGrid(priorities, scratch))
+            std::sort(priorities.begin(), priorities.end(), before);
+    } else {
+        std::partial_sort(priorities.begin(), priorities.begin() + count,
+                          priorities.end(), before);
+    }
     return count;
+}
+
+inline std::uint32_t DDGISelectTopProbes(
+    std::vector<DDGIProbePriority>& priorities, std::uint32_t count) {
+    std::vector<DDGIProbePriority> scratch;
+    return DDGISelectTopProbes(priorities, count, scratch);
 }
 
 /// FNV-1a over a u32 stream: used by the f350 scheduler digest so a D3D12 run

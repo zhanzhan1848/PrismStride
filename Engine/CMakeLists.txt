@@ -782,7 +782,9 @@ if(ENABLE_VULKAN)
         # so every executable linking Engine resolves @rpath at launch (even
         # under SIP-protected wrappers like caffeinate where DYLD_* is stripped).
         target_link_options(${PROJECT_NAME} PUBLIC
-            -framework Metal -framework QuartzCore -framework IOKit
+            "SHELL:-framework Metal"
+            "SHELL:-framework QuartzCore"
+            "SHELL:-framework IOKit"
         )
         set(_primal_vk_rpaths "/usr/local/lib" "/opt/homebrew/lib" "/Library/Frameworks")
         if(Vulkan_LIBRARY)

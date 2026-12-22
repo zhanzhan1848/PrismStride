@@ -526,8 +526,16 @@ static std::vector<u8> LoadShaderSource(const char* name, rhi::RHIDeviceBase* de
         }
         return bytecode;
     }
-    std::string path = SDF_SHADER_DIR + std::string(name) + ".metal";
+    const std::string relPath = utils::ShaderRegistry::GetNaniteShaderPath(platform, name);
+    std::string path = utils::ShaderRegistry::ResolveShaderPath(relPath);
     std::string source = ReadFileToString(path);
+    if (source.empty()) {
+        const std::string devFallback = SDF_SHADER_DIR + std::string(name) + ".metal";
+        if (!utils::ShouldSkipCandidatePath(devFallback)) {
+            path = devFallback;
+            source = ReadFileToString(path);
+        }
+    }
     if (source.empty()) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[GlobalSDF] Failed to load shader: " << path << std::endl;
         return {};

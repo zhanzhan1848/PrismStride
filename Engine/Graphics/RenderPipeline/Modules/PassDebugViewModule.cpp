@@ -45,8 +45,8 @@ std::vector<u8> LoadPassDebugBytecode(rhi::RHIDeviceBase* device, const char* na
     }
 
     for (const auto& path : candidates) {
-        const std::string openPath = (platform == rhi::RHIPlatform::D3D12)
-            ? utils::ShaderRegistry::ResolveShaderPath(platform, path) : path;
+        if (utils::ShouldSkipCandidatePath(path)) continue;
+        const std::string openPath = utils::ShaderRegistry::ResolveShaderPath(platform, path);
         std::ifstream file(openPath, std::ios::binary | std::ios::ate);
         if (!file.is_open()) continue;
         std::streamsize size = file.tellg();

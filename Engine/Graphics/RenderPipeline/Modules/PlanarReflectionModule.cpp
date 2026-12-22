@@ -126,7 +126,8 @@ bool PlanarReflectionModule::LoadCompositeShaders() {
         vs = device_->CreateShader(vsBytes.data(), vsBytes.size(), ShaderStage::Vertex, "main");
         fs = device_->CreateShader(fsBytes.data(), fsBytes.size(), ShaderStage::Pixel, "main");
     } else {
-        std::string path = utils::ShaderRegistry::GetShaderPath(device_->GetPlatform(), "MirrorComposite");
+        std::string path = utils::ShaderRegistry::ResolveShaderPath(
+            utils::ShaderRegistry::GetShaderPath(device_->GetPlatform(), "MirrorComposite"));
         std::ifstream file(path);
         if (!file.is_open()) {
             PRIMAL_LOG_STREAM(Error, "Render") << "[PlanarReflection] Failed to open " << path << std::endl;

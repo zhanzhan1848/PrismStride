@@ -131,13 +131,22 @@ namespace {
             return bytecode;
         }
 
-        // Metal path (unchanged)
-        std::string shaderPath = std::string("/Users/zhanyuanwei/Desktop/GameEngine_VulkanCPP/EngineTest/shaders/") + shaderName + ".metal";
-
+        // Metal path: resolve via PRIMAL_SHADER_ROOT / CWD / executable walk first
+        // (matching GPUDrivenDrawPipeline.cpp), keeping legacy dev root as last fallback.
+        const std::string filename = std::string(shaderName) + ".metal";
+        std::string shaderPath = utils::ShaderRegistry::ResolveShaderPath("EngineTest/shaders/" + filename);
         std::ifstream file(shaderPath, std::ios::binary | std::ios::ate);
         if (!file.is_open()) {
-            shaderPath = std::string("EngineTest/shaders/") + shaderName + ".metal";
+            shaderPath = utils::ShaderRegistry::ResolveShaderPath("shaders/" + filename);
             file.open(shaderPath, std::ios::binary | std::ios::ate);
+        }
+        if (!file.is_open()) {
+            const std::string devFallback =
+                std::string("/Users/zhanyuanwei/Desktop/GameEngine_VulkanCPP/EngineTest/shaders/") + filename;
+            if (!utils::ShouldSkipCandidatePath(devFallback)) {
+                shaderPath = devFallback;
+                file.open(shaderPath, std::ios::binary | std::ios::ate);
+            }
         }
 
         if (!file.is_open()) {

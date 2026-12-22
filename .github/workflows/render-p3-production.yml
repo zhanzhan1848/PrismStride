@@ -123,7 +123,11 @@ jobs:
           $result = & cmake --build $env:P3_BUILD --config Release --parallel 2 --target TestVulkanSponzaRenderGraph 2>&1
           $rc = $LASTEXITCODE
           $result | Out-File $buildLog -Encoding utf8
-          if ($rc -ne 0) { Get-Content $buildLog -Tail 100; exit $rc }
+          if ($rc -ne 0) {
+            Select-String -Path $buildLog -Pattern ': (fatal )?error ' | Select-Object -First 10 | ForEach-Object Line
+            Get-Content $buildLog -Tail 100
+            exit $rc
+          }
       - name: Verify generated D3D12 shaders
         run: |
           python -B scripts/build_d3d12_shaders.py --check

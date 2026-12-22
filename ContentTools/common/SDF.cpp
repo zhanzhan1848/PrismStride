@@ -10,7 +10,7 @@
 // defined (same convention as Remesh.cpp's igl::qslim include).
 #include <igl/fast_winding_number.h>
 
-#include "../Engine/Graphics/RHI/Core/RHIMath.h"
+#include "../../Engine/Graphics/RHI/Core/RHIMath.h"
 
 namespace primal::tools {
 namespace {

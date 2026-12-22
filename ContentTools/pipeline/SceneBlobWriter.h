@@ -15,7 +15,7 @@
 // tangent.z sign in bit 2. This changes vertex values but not the binary layout.
 
 #include "ToolsCommon.h"
-#include "../Engine/Utilities/IOStream.h"  // utl::blob_stream_writer
+#include "../../Engine/Utilities/IOStream.h"  // utl::blob_stream_writer
 #include "Geometry.h"  // mesh::meshlet / mesh::sdf_data / elements::*
 #include "common/ProcessableMesh.h"
 #include "common/PipelineTypes.h"

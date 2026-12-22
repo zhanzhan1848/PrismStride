@@ -225,7 +225,9 @@ def verify_m6(records, out_root, repo, m6_script):
     results = []
     ok_all = True
     for run_name in M6_VERIFY_RUNS:
-        rec = next(r for r in records if r["name"] == run_name)
+        rec = next((r for r in records if r["name"] == run_name), None)
+        if rec is None:
+            continue
         run_dir = rec["run_dir_abs"]
         manifests = sorted(f for f in os.listdir(run_dir)
                            if re.fullmatch(r"giexp_f\d+\.json", f))

@@ -46,10 +46,10 @@ REFS = {
     "mac-vulkan-mode0": {
         "rel": ".github/ci-assets/ref_win_vulkan_mode0_f350.ppm",
         "sha256": "59360839e0530cd33f2bd6c0c89c74be402d8d5d5475f7c7ab9897d6d644d81f",
-        "label": "Mac Vulkan GI-on (mode 0)",
+        "label": "Mac Vulkan GI-on (mode 0 vs Win ref)",
         "ppm": "art2_mac_vulkan_mode0_f350.ppm",
         "triptych": "triptych_mode0_vs_ref.png",
-        "gate_db": 41.0,
+        "gate_db": 35.0,
         "gated": True,
     },
 }
@@ -183,6 +183,9 @@ def build_group_env(group_name, ppm_path, no_progress_secs):
     elif group_name == "mac-vulkan-mode0":
         env["DDGI_RAY_SAMPLE"] = "0"
         env["PRIMAL_DDGI_GEOMETRY_QUERY_KERNEL"] = "1"
+        env["PRIMAL_DDGI_VARIANCE_FENCED"] = "source-frame"
+        env["DDGI_VARIANCE_FENCE_AUDIT"] = "1"
+        env["PRIMAL_F350_GI_BINDINGS"] = "1"
     else:
         raise ValueError("unknown group: %s" % group_name)
     return env

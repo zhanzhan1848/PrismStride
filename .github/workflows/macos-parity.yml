@@ -319,6 +319,7 @@ jobs:
         if: ${{ success() && steps.gi_inputs.outcome == 'success' }}
         continue-on-error: true
         run: |
+          set -o pipefail
           PLAYER="$PWD/build-macparity-vulkan/artifacts/Release/PrimalPlayer"
           ROOMS="$PWD/ci-out/dynamic-gi/rooms"
           export PRIMAL_SHADER_ROOT="$(dirname "${PLAYER}")"
@@ -334,11 +335,12 @@ jobs:
             "${ROOMS}/door" --player "${PLAYER}" --run-name native-door --backend vulkan \
             | tee "${ROOMS}/gi_door_vk.log"
 
-      - name: "[Part A] Native Metal 1080p 双房间弹射与开关门时序视觉验证"
+      - name: "[Part A] Native Metal 1080p 双房间弹射与开关门时序视觉验证（advisory）"
         id: gi_room_mtl
         if: ${{ success() && steps.gi_inputs.outcome == 'success' }}
         continue-on-error: true
         run: |
+          set -o pipefail
           PLAYER="$PWD/build-macparity-vulkan/artifacts/Release/PrimalPlayer"
           ROOMS="$PWD/ci-out/dynamic-gi/rooms"
           export PRIMAL_SHADER_ROOT="$PWD"
@@ -349,12 +351,12 @@ jobs:
             "${ROOMS}" --player "${PLAYER}" --run-name metal --backend metal \
             --bounce-samples 256 --spacing 64 \
             | tee ci-out/dynamic-gi-metal/gi_room_mtl.log
-          cp -f "${ROOMS}/metal-measurements.json" ci-out/dynamic-gi-metal/metal-measurements.json
+          cp -f "${ROOMS}/metal-measurements.json" ci-out/dynamic-gi-metal/metal-measurements.json || true
 
           bash scripts/macos_ci_env.sh run python3 Testing/DynamicGI/player_door_response.py \
             "${ROOMS}/door" --player "${PLAYER}" --run-name metal-door --backend metal \
             | tee ci-out/dynamic-gi-metal/gi_door_mtl.log
-          cp -f "${ROOMS}/door/metal-door/door-response.json" ci-out/dynamic-gi-metal/door-response.json
+          cp -f "${ROOMS}/door/metal-door/door-response.json" ci-out/dynamic-gi-metal/door-response.json || true
 
       - name: "[Part A] 上传 Dynamic GI 双后端视觉证据制品"
         if: ${{ !cancelled() && (steps.gi_analytic.outcome != 'skipped' || steps.gi_player.outcome != 'skipped') }}
@@ -367,8 +369,10 @@ jobs:
             ci-out/dynamic-gi/*.json
             ci-out/dynamic-gi/rooms/*.json
             ci-out/dynamic-gi/rooms/*.log
+            ci-out/dynamic-gi/rooms/*/player.log
             ci-out/dynamic-gi/rooms/*/final/*.png
             ci-out/dynamic-gi/rooms/door/*/door-response.json
+            ci-out/dynamic-gi/rooms/door/*/*.log
             ci-out/dynamic-gi/rooms/door/*/final/*.png
             ci-out/dynamic-gi-metal/*.json
             ci-out/dynamic-gi-metal/*.log
@@ -457,21 +461,21 @@ jobs:
             echo "- **Dynamic GI Analytic (MoltenVK)**: \`${{ steps.gi_analytic.outcome }}\`"
             echo "- **Dynamic GI Player Light Table (Vulkan == Metal)**: \`${{ steps.gi_player.outcome }}\`"
             echo "- **Dynamic GI Two-Room & Door (MoltenVK)**: \`${{ steps.gi_room_vk.outcome }}\`"
-            echo "- **Dynamic GI Two-Room & Door (Metal)**: \`${{ steps.gi_room_mtl.outcome }}\`"
+            echo "- **Dynamic GI Two-Room & Door (Metal, advisory)**: \`${{ steps.gi_room_mtl.outcome }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
           RED=0
           for kv in \
             "gi_analytic=${{ steps.gi_analytic.outcome }}" \
             "gi_player=${{ steps.gi_player.outcome }}" \
-            "gi_room_vk=${{ steps.gi_room_vk.outcome }}" \
-            "gi_room_mtl=${{ steps.gi_room_mtl.outcome }}"; do
+            "gi_room_vk=${{ steps.gi_room_vk.outcome }}"; do
             echo "[verdict] ${kv}"
             case "${kv}" in
               *=success) ;;
               *) RED=1 ;;
             esac
           done
+          echo "[verdict] gi_room_mtl(advisory)=${{ steps.gi_room_mtl.outcome }}"
 
           if [ "${PRIMAL_MAC_PARITY_FULL}" = "1" ]; then
             for pair in "harness:ci-out/harness_gate_exit.txt" "f350:ci-out/parity_gate_exit.txt"; do

@@ -106,7 +106,15 @@ bool WorldBounceReference::Initialize(RHIDeviceBase& device, ShaderHandle shader
             bindings[count++] = {WorldLightAudit::AuditUAV, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr};
         set_layout_ = device.CreateDescriptorSetLayout({count, bindings});
     }
-    if (set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT) layout_ = device.CreatePipelineLayout({1,&set_layout_});
+    if (set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
+        PipelineLayoutDesc layout{1, &set_layout_};
+        const PushConstantRange row{ShaderStage::Compute, 0, sizeof(u32)};
+        if (device.GetPlatform() == RHIPlatform::D3D12) {
+            layout.pushConstantRangeCount = 1;
+            layout.pushConstantRanges = &row;
+        }
+        layout_ = device.CreatePipelineLayout(layout);
+    }
     if (layout_ != handles::INVALID_PIPELINE_LAYOUT) {
         ComputePipelineDesc desc{};
         desc.computeShader = shader;
@@ -373,7 +381,21 @@ void WorldBounceReference::AddPass(RenderGraph& graph, FusionInputs& fusion,
                                AccessFlag::HostWrite | AccessFlag::MemoryWrite,AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
             cmd->BindComputePipeline(pipeline_);
             cmd->BindDescriptorSets(PipelineBindPoint::Compute,layout_,0,1,&slot.set,0,nullptr);
-            cmd->Dispatch(output_desc_.size.x,output_desc_.size.y,1);
+            const auto grid = output_desc_.size;
+            if (device_->GetPlatform() == RHIPlatform::D3D12) {
+                // A full cold two-bounce dispatch trips the GTX 1060 watchdog.
+                // Bound in-flight work while preserving every tile and sample.
+                const u32 rows = depth_flags_ ? 1u : grid.y;
+                for (u32 y = 0; y < grid.y; y += rows) {
+                    if (y)
+                        cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
+                                           AccessFlag::ShaderWrite, AccessFlag::ShaderWrite);
+                    cmd->PushConstants(layout_, ShaderStage::Compute, 0, sizeof(y), &y);
+                    cmd->Dispatch(grid.x, rows, 1);
+                }
+            } else {
+                cmd->Dispatch(grid.x, grid.y, 1);
+            }
             WorldLightAudit::Capture(device_, cmd, lights, 2);
             // Keep the existing 0/1/2 work mask intact. The optional tail holds
             // interleaved first- and second-segment trace counts per grid tile.

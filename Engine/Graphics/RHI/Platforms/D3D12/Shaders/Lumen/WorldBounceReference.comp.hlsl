@@ -21,6 +21,9 @@ Texture2D<float4>   cardAlbedo       : register(t3, space0);
 Texture2D<float4>   cardNormal       : register(t4, space0);
 RWTexture2D<float4> outputIrradiance : register(u5, space0);
 
+// One compute-visible CBV (View) puts the D3D12 root constant at b1.
+cbuffer TileDispatch : register(b1, space0) { uint firstRow; };
+
 cbuffer View : register(b6, space0) {
     row_major float4x4 inverseViewProjection : packoffset(c0);
     float4             jitter                : packoffset(c4);
@@ -437,6 +440,7 @@ bool wbReceiverPlane(int2 p, float z, int2 full, float3 world, out float3 plane)
 
 [numthreads(64, 1, 1)]
 void main(uint3 groupID : SV_GroupID, uint lane : SV_GroupIndex) {
+    groupID.y += firstRow;
     int2 tile = int2(groupID.xy);
     uint fullW, fullH, gridW, gridH;
     receiverDepth.GetDimensions(fullW, fullH);

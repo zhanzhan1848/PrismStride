@@ -1,5 +1,5 @@
-// Frozen V5 WorldBounceReference compute shader for D3D12 (HLSL 2021).
-// Exact line-for-line port of Engine/Graphics/Vulkan/shaders/Lumen/WorldBounceReference.comp.
+// Fixed-depth diffuse reference for D3D12 (HLSL 2021).
+// Keep the sample sequence and depth flags in sync with WorldBounceReference.comp.
 
 #define WORLD_TABLE_REG         t9
 #define WORLD_GEOM_TOP_REG      t10
@@ -41,6 +41,7 @@ groupshared uint   g_sharedCounts[64];
 groupshared uint   g_sharedSpotLane;
 groupshared uint   g_sharedStateFlags;
 groupshared float4 g_guideCone;
+groupshared float4 g_spotSphere;
 
 static const float BOUNCE_PI = 3.141592653589793f;
 
@@ -255,8 +256,7 @@ float4 wbSpotHitSphere(float3 receiver, WLNode root) {
     return float4(origin + h.t * direction, radius2);
 }
 
-float4 wbSpotFootprint(float3 receiver, WLNode root) {
-    float4 hit = wbSpotHitSphere(receiver, root);
+float4 wbSpotFootprint(float3 receiver, float4 hit) {
     if (hit.w <= 1e-8f) return float4(0.0f, 0.0f, 0.0f, 0.0f);
     float3 delta = hit.xyz - receiver;
     float dist2 = dot(delta, delta);
@@ -274,7 +274,9 @@ static uint2 g_wlAuditTile;
 static bool g_wlAuditCentre;
 #endif
 
-float4 wbIncidentRadiance(float3 origin, float3 ray, float farT, uint pathIndex) {
+// Emission and coverage are distinct from the material used to extend a path.
+float4 wbTraceSurface(float3 origin, float3 ray, float farT, out float3 p, out float3 n, out float3 reflectance) {
+    p = n = reflectance = 0.0f;
     WLHit h;
     int hit = wlGeometryFirstHit(origin, ray, 0.00001f, farT, h);
     if (hit == 0) return float4(0.0f, 0.0f, 0.0f, 1.0f);
@@ -286,13 +288,12 @@ float4 wbIncidentRadiance(float3 origin, float3 ray, float farT, uint pathIndex)
     float3 emitted = (wlEmitterExplicit(h.owner) || wlLightOwnsEmitter(h.owner))
         ? float3(0.0f, 0.0f, 0.0f)
         : wlSurfaceEmission(matRec, matUV, h.front);
-    float3 p = origin + h.t * ray;
+    p = origin + h.t * ray;
     SCLookup lookup = wbLoadLookup(h.owner);
     uint limit = min(counts.x, byteSize(cardsBuf) / 64u);
     uint first = lookup._pad0, end = lookup._pad1;
     if (end <= first || end > limit) { first = 0u; end = limit; }
     float best = 1e30f;
-    float3 reflectance = float3(0.0f, 0.0f, 0.0f), n = float3(0.0f, 0.0f, 0.0f);
     for (uint i = first; i < end; ++i) {
         SCCard c = wbLoadCard(i);
         if (c.mesh_instance_id != h.owner) continue;
@@ -310,6 +311,13 @@ float4 wbIncidentRadiance(float3 origin, float3 ray, float farT, uint pathIndex)
         reflectance = rho; n = matN; best = key;
     }
     if (best == 1e30f) return float4(emitted, any(emitted > float3(0.0f, 0.0f, 0.0f)) ? 1.0f : 0.0f);
+    return float4(emitted, 1.0f);
+}
+
+float4 wbIncidentRadiance(float3 origin, float3 ray, float farT, uint pathIndex, inout uint rays) {
+    ++rays;
+    float3 p, n, reflectance;
+    float4 surface = wbTraceSurface(origin, ray, farT, p, n, reflectance);
     float3 light = float3(0.0f, 0.0f, 0.0f);
     if (any(reflectance > float3(0.0f, 0.0f, 0.0f))) {
         WorldLightCandidates cands = wlLightCandidates(p);
@@ -344,7 +352,47 @@ float4 wbIncidentRadiance(float3 origin, float3 ray, float farT, uint pathIndex)
         float2 xi = frac((float(pathIndex) + 0.5f) * float2(0.754877666f, 0.569840291f));
         light += BOUNCE_PI * wlSkyIncident(diffuseSky, skySampler, p, n, xi);
     }
-    return float4(emitted + reflectance * light / BOUNCE_PI, 1.0f);
+    return float4(surface.rgb + reflectance * light / BOUNCE_PI, surface.a);
+}
+
+// Trace an independent cosine first leg. Balanced cosine/spot pairs at the
+// relay estimate E/pi, leaving just the relay's reflectance to apply.
+float3 wbSecondOrder(float3 origin, float3 normal, float farT, WLNode root, float4 sphere,
+                     uint index, uint count, inout uint primaryRays, inout uint secondaryRays) {
+    const uint strata = 32u;
+    const uint pairs = 4u;
+    float3 total = 0.0f;
+    [loop]
+    for (uint j = 0u; j < strata; ++j) {
+        uint k = index + j * count;
+        float u = (float(k) + 0.5f) / float(count * strata);
+        float phi = frac(float(k) * 0.61803398875f + 0.137f);
+        float3 ray = wbOrientedDirection(normal, sqrt(1.0f - u), 2.0f * BOUNCE_PI * phi);
+        float3 p, n, rho;
+        ++primaryRays;
+        wbTraceSurface(origin, ray, farT, p, n, rho);
+        if (!any(rho > 0.0f)) continue;
+        float3 start = p + n * 0.0002f;
+        float extent = length(max(abs(root.hi.xyz - start), abs(root.lo.xyz - start))) + 0.01f;
+        float4 cone = wbSpotFootprint(p, sphere);
+        bool guided = cone.w > 0.0f && cone.w < 0.999999f;
+        float3 incoming = 0.0f;
+        [loop]
+        for (uint t = 0u; t < (guided ? 2u * pairs : pairs); ++t) {
+            uint sampleId = k * 2u * pairs + t;
+            float v = (float(t % pairs) + frac(float(k) * 0.754877666f + 0.5f)) / float(pairs);
+            float angle = frac(float(sampleId) * 0.569840291f + 0.25f) * 2.0f * BOUNCE_PI;
+            float3 wi = t < pairs ? wbOrientedDirection(n, sqrt(1.0f - v), angle)
+                                  : wbOrientedDirection(cone.xyz, lerp(1.0f, cone.w, v), angle);
+            float pdf = max(dot(n, wi), 0.0f) / BOUNCE_PI;
+            if (pdf <= 0.0f) continue;
+            float guidePdf = guided && dot(cone.xyz, wi) >= cone.w
+                ? 1.0f / (2.0f * BOUNCE_PI * (1.0f - cone.w)) : 0.0f;
+            incoming += wbIncidentRadiance(start, wi, extent, sampleId, secondaryRays).rgb * (pdf / (pdf + guidePdf));
+        }
+        total += rho * incoming;
+    }
+    return total / float(strata * pairs);
 }
 
 float wbUnitPhase(uint i) { return float(reversebits(i)) * 2.3283064365386963e-10f; }
@@ -402,6 +450,9 @@ void main(uint3 groupID : SV_GroupID, uint lane : SV_GroupIndex) {
     uint tileIndex = uint(tile.y) * grid.x + uint(tile.x);
     uint phase = counts.w & 0xffu;
     uint tileWorkState = 0u;
+    uint primaryRays = 0u, secondaryRays = 0u;
+    bool extend = (counts.w & 0x800u) != 0u;
+    bool onlySecond = (counts.w & 0x1000u) != 0u;
 
     if ((counts.w & 0x200u) != 0u && phase > 0u) {
         uint age = phase - 1u;
@@ -481,9 +532,12 @@ void main(uint3 groupID : SV_GroupID, uint lane : SV_GroupIndex) {
             uint nRays = max(count >> 6u, 1u);
             uint b = wbSpacetimeRank64(uint2(fxy), age);
             float4 accum = float4(0.0f, 0.0f, 0.0f, 0.0f);
+            float3 tail = 0.0f;
             for (uint k = 0u; k < nRays; ++k) {
                 uint i = min(k * 64u + b, count - 1u);
                 uint skyPath = age * count + i;
+                if (extend)
+                    tail += wbSecondOrder(origin, fn, farT, root, g_guideCone, i, count, primaryRays, secondaryRays);
                 if (guided) {
                     uint halfCount = max(count >> 1u, 1u);
                     uint idx = i % halfCount;
@@ -497,15 +551,16 @@ void main(uint3 groupID : SV_GroupID, uint lane : SV_GroupIndex) {
                     float conePDF = dot(localCone.xyz, ray) >= localCone.w
                         ? 1.0f / (2.0f * BOUNCE_PI * (1.0f - localCone.w)) : 0.0f;
                     if (cosPDF > 0.0f) {
-                        accum += wbIncidentRadiance(origin, ray, farT, skyPath) * (2.0f * cosPDF / (cosPDF + conePDF));
+                        accum += wbIncidentRadiance(origin, ray, farT, skyPath, primaryRays) * (2.0f * cosPDF / (cosPDF + conePDF));
                     }
                 } else {
                     float r2 = (float(i) + 0.5f) / float(count);
                     float angle = (wbUnitPhase(i) + 0.137f) * 2.0f * BOUNCE_PI;
                     float3 ray = fn * sqrt(1.0f - r2) + sqrt(r2) * (tangent * cos(angle) + bitangent * sin(angle));
-                    accum += wbIncidentRadiance(origin, ray, farT, skyPath);
+                    accum += wbIncidentRadiance(origin, ray, farT, skyPath, primaryRays);
                 }
             }
+            if (extend) accum.rgb = onlySecond ? tail : accum.rgb + tail;
             laneValue = accum * float4(BOUNCE_PI, BOUNCE_PI, BOUNCE_PI, 1.0f) / float(nRays);
             historyBuf.Store4(at * 32u, uint4(asuint(fp.x), asuint(fp.y), asuint(fp.z), packedRawN));
             historyBuf.Store4(at * 32u + 16u, uint4(
@@ -565,10 +620,16 @@ void main(uint3 groupID : SV_GroupID, uint lane : SV_GroupIndex) {
                 float farT = length(max(abs(root.hi.xyz - origin), abs(root.lo.xyz - origin))) + 0.01f;
                 float4 sum = float4(0.0f, 0.0f, 0.0f, 0.0f);
                 uint count = counts.z;
-                if (lane == 0u) g_guideCone = count < 2048u ? wbSpotFootprint(p, root) : float4(0.0f, 0.0f, 0.0f, 0.0f);
+                float3 tail = 0.0f;
+                if (lane == 0u) {
+                    g_spotSphere = count < 2048u ? wbSpotHitSphere(p, root) : float4(0.0f, 0.0f, 0.0f, 0.0f);
+                    g_guideCone = wbSpotFootprint(p, g_spotSphere);
+                }
                 GroupMemoryBarrierWithGroupSync();
                 bool guided = g_guideCone.w > 0.0f && g_guideCone.w < 0.999999f;
                 for (uint i = lane; i < count; i += 64u) {
+                    if (extend)
+                        tail += wbSecondOrder(origin, n, farT, root, g_spotSphere, i, count, primaryRays, secondaryRays);
                     if (guided) {
                         uint halfCount = count / 2u, idx = i % halfCount;
                         float r = (float(idx) + 0.5f) / float(halfCount);
@@ -581,15 +642,16 @@ void main(uint3 groupID : SV_GroupID, uint lane : SV_GroupIndex) {
                         float conePDF = dot(g_guideCone.xyz, ray) >= g_guideCone.w
                             ? 1.0f / (2.0f * BOUNCE_PI * (1.0f - g_guideCone.w)) : 0.0f;
                         if (cosPDF > 0.0f) {
-                            sum += wbIncidentRadiance(origin, ray, farT, i) * (2.0f * cosPDF / (cosPDF + conePDF));
+                            sum += wbIncidentRadiance(origin, ray, farT, i, primaryRays) * (2.0f * cosPDF / (cosPDF + conePDF));
                         }
                         continue;
                     }
                     float r2 = (float(i) + 0.5f) / float(count);
                     float angle = (wbUnitPhase(i) + 0.137f) * 2.0f * BOUNCE_PI;
                     float3 ray = n * sqrt(1.0f - r2) + sqrt(r2) * (tangent * cos(angle) + bitangent * sin(angle));
-                    sum += wbIncidentRadiance(origin, ray, farT, i);
+                    sum += wbIncidentRadiance(origin, ray, farT, i, primaryRays);
                 }
+                if (extend) sum.rgb = onlySecond ? tail : sum.rgb + tail;
                 g_sums[lane] = sum;
                 GroupMemoryBarrierWithGroupSync();
                 for (uint stride = 32u; stride > 0u; stride >>= 1u) {
@@ -611,5 +673,24 @@ void main(uint3 groupID : SV_GroupID, uint lane : SV_GroupIndex) {
 
     if (lane == 0u) {
         workBuf.Store(tileIndex * 4u, tileWorkState);
+    }
+
+    // Count only traced path segments. History hits, rejected directions,
+    // guide construction and shadow tests do not contribute.
+    if ((counts.w & 0x400u) != 0u) {
+        g_sharedCounts[lane] = primaryRays;
+        g_sums[lane].x = float(secondaryRays);
+        GroupMemoryBarrierWithGroupSync();
+        for (uint stride = 32u; stride > 0u; stride >>= 1u) {
+            if (lane < stride) {
+                g_sharedCounts[lane] += g_sharedCounts[lane + stride];
+                g_sums[lane].x += g_sums[lane + stride].x;
+            }
+            GroupMemoryBarrierWithGroupSync();
+        }
+        if (lane == 0u) {
+            uint at = grid.x * grid.y + 2u * tileIndex;
+            workBuf.Store2(at * 4u, uint2(g_sharedCounts[0], uint(g_sums[0].x)));
+        }
     }
 }

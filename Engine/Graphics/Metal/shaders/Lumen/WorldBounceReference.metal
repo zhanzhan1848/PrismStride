@@ -1,6 +1,7 @@
 // Metal native port of Engine/Graphics/Vulkan/Shaders/Lumen/WorldBounceReference.comp
 // Frozen V5 one-bounce dynamic GI receiver integration (cosine + spotlight guided MIS,
 // 8px fine-field phase splitting, 16-phase spacetimeRank64, exact depth/normal reuse).
+// Optionally isolate or add the explicit second-order diffuse contribution.
 
 #include <metal_stdlib>
 using namespace metal;
@@ -63,8 +64,7 @@ static inline float4 spotHitSphere(thread WorldLightContext& ctx, float3 receive
     return float4(origin + t * direction, radius2);
 }
 
-static inline float4 spotFootprint(thread WorldLightContext& ctx, float3 receiver, GeometryNode root) {
-    float4 hit = spotHitSphere(ctx, receiver, root);
+static inline float4 spotFootprint(float3 receiver, float4 hit) {
     if (hit.w <= 1e-8f) return float4(0.0f);
     float3 delta = hit.xyz - receiver;
     float dist2 = dot(delta, delta);
@@ -77,7 +77,9 @@ static inline float3 orientedDirection(float3 axis, float cosine, float angle) {
     return axis * cosine + sqrt(max(0.0f, 1.0f - cosine * cosine)) * (tangent * cos(angle) + cross(axis, tangent) * sin(angle));
 }
 
-static inline float4 incidentRadiance(
+// Return emission and coverage separately from the diffuse scattering data.
+// Misses, missing cards and black surfaces cannot extend a diffuse path.
+static inline float4 traceSurface(
     thread WorldLightContext& ctx,
     constant BounceView& frame,
     device const SurfaceCacheCard* cards,
@@ -85,13 +87,10 @@ static inline float4 incidentRadiance(
     texture2d<float> cardDepth,
     texture2d<float> cardAlbedo,
     texture2d<float> cardNormal,
-    texturecube<float> diffuseSky,
-    sampler skySampler,
-    float3 origin,
-    float3 ray,
-    float farT,
-    uint pathIndex)
+    float3 origin, float3 ray, float farT,
+    thread float3& p, thread float3& n, thread float3& reflectance)
 {
+    p = n = reflectance = float3(0.0f);
     float t = 0.0f;
     uint owner = 0u, primitive = 0u;
     int hit = wlGeometryFirstHit(ctx, origin, ray, 0.00001f, farT, t, owner, primitive);
@@ -105,7 +104,7 @@ static inline float4 incidentRadiance(
         ? float3(0.0f)
         : wlSurfaceEmission(ctx.hitSurfaces, materialRecord, materialUV, ctx.closestFront);
 
-    float3 p = origin + t * ray;
+    p = origin + t * ray;
     SurfaceCacheCardLookup lookup = owners[owner];
     uint limit = frame.counts.x;
     uint first = lookup._pad[0], end = lookup._pad[1];
@@ -115,8 +114,6 @@ static inline float4 incidentRadiance(
     }
 
     float best = 1e30f;
-    float3 reflectance = float3(0.0f);
-    float3 n = float3(0.0f);
     for (uint i = first; i < end; ++i) {
         SurfaceCacheCard c = cards[i];
         if (c.mesh_instance_id != owner) continue;
@@ -138,8 +135,32 @@ static inline float4 incidentRadiance(
     }
     if (best == 1e30f) return float4(emitted, any(emitted > float3(0.0f)) ? 1.0f : 0.0f);
 
+    return float4(emitted, 1.0f);
+}
+
+static inline float4 incidentRadiance(
+    thread WorldLightContext& ctx,
+    constant BounceView& frame,
+    device const SurfaceCacheCard* cards,
+    device const SurfaceCacheCardLookup* owners,
+    texture2d<float> cardDepth,
+    texture2d<float> cardAlbedo,
+    texture2d<float> cardNormal,
+    texturecube<float> diffuseSky,
+    sampler skySampler,
+    float3 origin,
+    float3 ray,
+    float farT,
+    uint pathIndex,
+    thread uint& rays)
+{
+    ++rays;
+    float3 p, n, reflectance;
+    float4 surface = traceSurface(ctx, frame, cards, owners, cardDepth, cardAlbedo, cardNormal,
+                                  origin, ray, farT, p, n, reflectance);
+    if (!any(reflectance > float3(0.0f))) return surface;
     float3 light = float3(0.0f);
-    if (any(reflectance > float3(0.0f))) {
+    {
         depth2d<float> dummyDepth;
         texture2d<float> dummyTex;
         WorldLightCandidates candidates = wlLightCandidates(ctx, p);
@@ -172,11 +193,63 @@ static inline float4 incidentRadiance(
         wlAuditLinear(audit, light);
 #endif
     }
-    if (wlSkySamples(ctx) > 0u && any(reflectance > float3(0.0f))) {
+    if (wlSkySamples(ctx) > 0u) {
         float2 xi = fract((float(pathIndex) + 0.5f) * float2(0.754877666f, 0.569840291f));
         light += kBouncePi * wlSkyIncident(ctx, diffuseSky, skySampler, p, n, xi);
     }
-    return float4(emitted + reflectance * light / kBouncePi, 1.0f);
+    return float4(surface.rgb + reflectance * light / kBouncePi, 1.0f);
+}
+
+// Integrate the first leg independently of the order-one spotlight guide.
+// At the relay, balanced cosine and cone pairs estimate E/pi. Only the
+// reflectance remains before the receiver converts the mean back to E.
+static inline float3 secondOrder(
+    thread WorldLightContext& ctx,
+    constant BounceView& frame,
+    device const SurfaceCacheCard* cards,
+    device const SurfaceCacheCardLookup* owners,
+    texture2d<float> cardDepth,
+    texture2d<float> cardAlbedo,
+    texture2d<float> cardNormal,
+    texturecube<float> diffuseSky,
+    sampler skySampler,
+    float3 origin, float3 normal, float farT, GeometryNode root, float4 sphere,
+    uint index, uint count, thread uint& primaryRays, thread uint& secondaryRays)
+{
+    const uint strata = 32u;
+    const uint pairs = 4u;
+    float3 total = float3(0.0f);
+    for (uint j = 0u; j < strata; ++j) {
+        uint k = index + j * count;
+        float u = (float(k) + 0.5f) / float(count * strata);
+        float phi = fract(float(k) * 0.61803398875f + 0.137f);
+        float3 ray = orientedDirection(normal, sqrt(1.0f - u), 2.0f * kBouncePi * phi);
+        float3 p, n, rho;
+        ++primaryRays;
+        traceSurface(ctx, frame, cards, owners, cardDepth, cardAlbedo, cardNormal, origin, ray, farT, p, n, rho);
+        if (!any(rho > float3(0.0f))) continue;
+        float3 start = p + n * 0.0002f;
+        float extent = length(max(abs(root.hi.xyz - start), abs(root.lo.xyz - start))) + 0.01f;
+        float4 cone = spotFootprint(p, sphere);
+        bool guided = cone.w > 0.0f && cone.w < 0.999999f;
+        float3 incoming = float3(0.0f);
+        for (uint t = 0u; t < (guided ? 2u * pairs : pairs); ++t) {
+            uint sampleId = k * 2u * pairs + t;
+            float v = (float(t % pairs) + fract(float(k) * 0.754877666f + 0.5f)) / float(pairs);
+            float angle = fract(float(sampleId) * 0.569840291f + 0.25f) * 2.0f * kBouncePi;
+            float3 wi = t < pairs ? orientedDirection(n, sqrt(1.0f - v), angle)
+                                  : orientedDirection(cone.xyz, mix(1.0f, cone.w, v), angle);
+            float pdf = max(dot(n, wi), 0.0f) / kBouncePi;
+            if (pdf <= 0.0f) continue;
+            float guidePdf = guided && dot(cone.xyz, wi) >= cone.w
+                ? 1.0f / (2.0f * kBouncePi * (1.0f - cone.w)) : 0.0f;
+            incoming += incidentRadiance(ctx, frame, cards, owners, cardDepth, cardAlbedo, cardNormal,
+                                         diffuseSky, skySampler, start, wi, extent, sampleId, secondaryRays).rgb *
+                        (pdf / (pdf + guidePdf));
+        }
+        total += rho * incoming;
+    }
+    return total / float(strata * pairs);
 }
 
 static inline float unitPhase(uint i) {
@@ -267,6 +340,7 @@ kernel void worldBounceReference(
     threadgroup atomic_uint sharedSpotLane;
     threadgroup atomic_uint sharedStateFlags;
     threadgroup float4 guideCone;
+    threadgroup float4 spotSphere;
 
     WorldLightContext ctx{};
     ctx.worldLights = worldLights;
@@ -293,6 +367,13 @@ kernel void worldBounceReference(
     uint tileIndex = uint(tile.y) * grid.x + uint(tile.x);
     uint phase = frame.counts.w & 0xffu;
     uint tileWorkState = 0u;
+    uint primaryRays = 0u, secondaryRays = 0u;
+#ifdef PRIMAL_WORLD_ONE_ONLY
+    constexpr bool extend = false;
+#else
+    bool extend = (frame.counts.w & 0x800u) != 0u;
+#endif
+    bool onlySecond = (frame.counts.w & 0x1000u) != 0u;
 
     if ((frame.counts.w & 0x200u) != 0u && phase > 0u) {
         uint age = phase - 1u;
@@ -375,9 +456,14 @@ kernel void worldBounceReference(
             uint nRays = max(count >> 6u, 1u);
             uint b = spacetimeRank64(uint2(fxy), age);
             float4 accum = float4(0.0f);
+            float3 tail = float3(0.0f);
             for (uint k = 0u; k < nRays; ++k) {
                 uint i = min(k * 64u + b, count - 1u);
                 uint skyPath = age * count + i;
+                if (extend)
+                    tail += secondOrder(ctx, frame, cards, owners, cardDepth, cardAlbedo, cardNormal,
+                                        diffuseSky, skySampler, origin, fn, farT, root, guideCone,
+                                        i, count, primaryRays, secondaryRays);
                 if (guided) {
                     uint halfCount = max(count >> 1u, 1u);
                     uint index = i % halfCount;
@@ -393,7 +479,7 @@ kernel void worldBounceReference(
                         : 0.0f;
                     if (cosPDF > 0.0f) {
                         accum += incidentRadiance(ctx, frame, cards, owners, cardDepth, cardAlbedo, cardNormal,
-                                                  diffuseSky, skySampler, origin, ray, farT, skyPath) *
+                                                  diffuseSky, skySampler, origin, ray, farT, skyPath, primaryRays) *
                                  (2.0f * cosPDF / (cosPDF + conePDF));
                     }
                 } else {
@@ -401,9 +487,10 @@ kernel void worldBounceReference(
                     float angle = (unitPhase(i) + 0.137f) * 2.0f * kBouncePi;
                     float3 ray = fn * sqrt(1.0f - r2) + sqrt(r2) * (tangent * cos(angle) + bitangent * sin(angle));
                     accum += incidentRadiance(ctx, frame, cards, owners, cardDepth, cardAlbedo, cardNormal,
-                                              diffuseSky, skySampler, origin, ray, farT, skyPath);
+                                              diffuseSky, skySampler, origin, ray, farT, skyPath, primaryRays);
                 }
             }
+            if (extend) accum.rgb = onlySecond ? tail : accum.rgb + tail;
             laneValue = accum * float4(float3(kBouncePi), 1.0f) / float(nRays);
             history[at].key = uint4(as_type<uint>(fp.x), as_type<uint>(fp.y), as_type<uint>(fp.z), packedRawN);
             history[at].irradiance = uint4(
@@ -464,11 +551,19 @@ kernel void worldBounceReference(
                 GeometryNode root = geometryTop[0];
                 float farT = length(max(abs(root.hi.xyz - origin), abs(root.lo.xyz - origin))) + 0.01f;
                 float4 sum = float4(0.0f);
+                float3 tail = float3(0.0f);
                 uint count = frame.counts.z;
-                if (lane == 0u) guideCone = (count < 2048u) ? spotFootprint(ctx, p, root) : float4(0.0f);
+                if (lane == 0u) {
+                    spotSphere = (count < 2048u) ? spotHitSphere(ctx, p, root) : float4(0.0f);
+                    guideCone = spotFootprint(p, spotSphere);
+                }
                 threadgroup_barrier(mem_flags::mem_threadgroup);
                 bool guided = guideCone.w > 0.0f && guideCone.w < 0.999999f;
                 for (uint i = lane; i < count; i += 64u) {
+                    if (extend)
+                        tail += secondOrder(ctx, frame, cards, owners, cardDepth, cardAlbedo, cardNormal,
+                                            diffuseSky, skySampler, origin, n, farT, root, spotSphere,
+                                            i, count, primaryRays, secondaryRays);
                     if (guided) {
                         uint halfCount = count / 2u;
                         uint index = i % halfCount;
@@ -484,7 +579,7 @@ kernel void worldBounceReference(
                             : 0.0f;
                         if (cosPDF > 0.0f) {
                             sum += incidentRadiance(ctx, frame, cards, owners, cardDepth, cardAlbedo, cardNormal,
-                                                    diffuseSky, skySampler, origin, ray, farT, i) *
+                                                    diffuseSky, skySampler, origin, ray, farT, i, primaryRays) *
                                    (2.0f * cosPDF / (cosPDF + conePDF));
                         }
                         continue;
@@ -493,8 +588,9 @@ kernel void worldBounceReference(
                     float angle = (unitPhase(i) + 0.137f) * 2.0f * kBouncePi;
                     float3 ray = n * sqrt(1.0f - r2) + sqrt(r2) * (tangent * cos(angle) + bitangent * sin(angle));
                     sum += incidentRadiance(ctx, frame, cards, owners, cardDepth, cardAlbedo, cardNormal,
-                                            diffuseSky, skySampler, origin, ray, farT, i);
+                                            diffuseSky, skySampler, origin, ray, farT, i, primaryRays);
                 }
+                if (extend) sum.rgb = onlySecond ? tail : sum.rgb + tail;
                 sums[lane] = sum;
                 threadgroup_barrier(mem_flags::mem_threadgroup);
                 for (uint stride = 32u; stride > 0u; stride /= 2u) {
@@ -516,5 +612,25 @@ kernel void worldBounceReference(
 
     if (lane == 0u) {
         work[tileIndex] = tileWorkState;
+    }
+
+    // Count only traced path segments. History hits, rejected directions,
+    // guide construction and shadow tests do not contribute.
+    if ((frame.counts.w & 0x400u) != 0u) {
+        sharedCounts[lane] = primaryRays;
+        sums[lane].x = float(secondaryRays);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint stride = 32u; stride > 0u; stride >>= 1u) {
+            if (lane < stride) {
+                sharedCounts[lane] += sharedCounts[lane + stride];
+                sums[lane].x += sums[lane + stride].x;
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        if (lane == 0u) {
+            uint at = grid.x * grid.y + 2u * tileIndex;
+            work[at] = sharedCounts[0];
+            work[at + 1u] = uint(sums[0].x);
+        }
     }
 }

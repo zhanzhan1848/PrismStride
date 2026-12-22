@@ -2834,6 +2834,12 @@ void StandardRenderPipeline::InitializeSubsystems() {
         auto bytes = SelfLoadShaderSource(isMetalBounce ? "WorldBounceReference.metal" :
                                           p4Audit ? "Lumen/WorldBounceReference_p4.comp" : "Lumen/WorldBounceReference.comp",
                                           wlPlatform, ShaderStage::Compute, isMetalBounce ? "Lumen/" : "");
+        const auto order = WorldBounceReference::RequestedOrder();
+        // Avoid compiling the nested traversal into the default Metal PSO.
+        if (isMetalBounce && order == WorldBounceReference::Order::One && !bytes.empty()) {
+            constexpr std::string_view one = "#define PRIMAL_WORLD_ONE_ONLY 1\n";
+            bytes.insert(bytes.begin(), one.begin(), one.end());
+        }
         if (isMetalBounce && p4Audit && !bytes.empty())
             bytes.insert(bytes.begin(), WorldLightAudit::MetalDefine.begin(), WorldLightAudit::MetalDefine.end());
         const auto shader = bytes.empty() ? handles::INVALID_SHADER
@@ -2852,7 +2858,7 @@ void StandardRenderPipeline::InitializeSubsystems() {
             if (!code.empty()) reconstruct = device_->CreateShader(code.data(), code.size(), ShaderStage::Compute,
                                                                    isMetalBounce ? "worldBounceReconstruct" : "main");
         }
-        if (!world_bounce_reference_.Initialize(*device_,shader,render_width_,render_height_,bounceSamples,spacing,reconstruct))
+        if (!world_bounce_reference_.Initialize(*device_,shader,render_width_,render_height_,bounceSamples,spacing,reconstruct,order))
             PRIMAL_LOG_STREAM(Error,"Render") << "[WorldBounceReference] initialization failed";
     }
     world_shadow_pages_ = 0;

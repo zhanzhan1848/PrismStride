@@ -1979,6 +1979,20 @@ EDITOR_INTERFACE u32 PipelineRenderFrameRWCB(u64 target_handle, u32 camera_id_in
     device->DestroyCommandBuffer(cmdHandle);
     if (!tracked) return 0;
     if (trackCompletion) g_editor_slot_completed[bufferIndex] = true;
+    // Only report fresh query ranges, including the source graph recording.
+    // The GPU span excludes presentation and includes any diagnostic copies.
+    static const bool auditBounce = PlayerResourceTracking::Enabled("PRIMAL_WORLD_BOUNCE_AUDIT");
+    if (auditBounce && p->GetStats().timestampResultsFresh) {
+        const auto& stats = p->GetStats();
+        const auto pass = stats.passExecutionTimes.find("WorldBounceReference");
+        if (pass != stats.passExecutionTimes.end()) {
+            const double span = double(stats.timestampReadMax - stats.timestampReadMin)
+                * device->GetTimestampPeriod() / 1e6;
+            PRIMAL_LOG_STREAM(Info, "Render") << "[WorldBounceTiming] source=" << stats.timestampResolvedSequence
+                << " bounce_ms=" << pass->second << " graph_ms=" << span
+                << " read_ok=" << u32(stats.timestampQueryReadOk) << std::endl;
+        }
+    }
     finishD3D12Frame();
 
     // GC drain（同 PipelineRenderFrameInternal，防 deferred-destroy 积压；

@@ -15,6 +15,7 @@ import random
 import re
 import struct
 import sys
+import tempfile
 import uuid
 import zlib
 
@@ -282,19 +283,63 @@ def validate_packages(directory):
     return dict(sorted(hashes.items()))
 
 
+def _runtime_token(value):
+    # Match PrimalBuild's short, round-trippable Single literals.
+    if not isinstance(value, float):
+        return str(value)
+    if value.is_integer():
+        return str(int(value))
+    binary = struct.pack("<f", value)
+    rounded, = struct.unpack("<f", binary)
+    for digits in range(1, 10):
+        token = format(rounded, f".{digits}g")
+        if struct.pack("<f", float(token)) == binary:
+            return token
+
+
+def portable_worlds(directory, scene):
+    """Build the frozen v2 fixture on runners without the editor or PrimalBuild."""
+    from player_bounce_room import make_materials
+
+    scene_id = _identity("scene")
+    run = f"scene-{scene_id}.primalrun"
+    with tempfile.TemporaryDirectory(dir=directory) as scratch:
+        make_materials(Path(scratch))
+        files = {f"_assets/{f.name}": f.read_bytes() for f in Path(scratch).glob("*.texture")}
+    for pose in CAMERAS:
+        world = directory / f"{pose}-world"
+        rows = (" ".join(map(_runtime_token, row)) for row in _runtime_rows(pose, scene))
+        files[run] = ("\n".join(rows) + "\n").encode()
+        bundle = hashlib.sha256()
+        for name, data in sorted(files.items()):
+            bundle.update(name.encode() + b"\0" + hashlib.sha256(data).digest())
+        root = world / "data" / bundle.hexdigest()
+        (root / "_assets").mkdir(parents=True)
+        for name, data in files.items():
+            (root / name).write_bytes(data)
+        (world / "project.primalworld").write_bytes((
+            f"# primal-runtime-world v1\nproject {_identity('project')}\nentry {scene_id}\n"
+            f'scene {scene_id} "data/{root.name}/{run}"\n').encode())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--exporter", type=Path, help="Existing PrimalBuild executable")
+    package = parser.add_mutually_exclusive_group()
+    package.add_argument("--exporter", type=Path, help="Existing PrimalBuild executable")
+    package.add_argument("--portable", action="store_true", help="Write the four runtime worlds directly")
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     scene = boxes()
     result = reference(scene)
-    if args.exporter:
+    if args.exporter or args.portable:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
-        from player_bounce_room import export_box_worlds
-        export_box_worlds(args.exporter.resolve(strict=True), out, scene, CAMERAS, SOURCE)
+        if args.portable:
+            portable_worlds(out, scene)
+        else:
+            from player_bounce_room import export_box_worlds
+            export_box_worlds(args.exporter.resolve(strict=True), out, scene, CAMERAS, SOURCE)
         result["packages"] = validate_packages(out)
     (out / "three-room.json").write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
     print(json.dumps(result["fine"]))

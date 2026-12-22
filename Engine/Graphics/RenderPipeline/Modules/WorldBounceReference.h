@@ -9,12 +9,14 @@ namespace primal::graphics {
 namespace rendergraph { class RenderGraph; }
 struct FusionInputs;
 
-// Deterministic first-bounce irradiance for evaluating the probe approximation.
+// Fixed-depth diffuse irradiance. One bounce remains the default.
 // A single workgroup integrates a receiver on a coarse raster grid.
 class WorldBounceReference {
 public:
+    enum class Order { One, Second, Combined };
+    static Order RequestedOrder();
     bool Initialize(rhi::RHIDeviceBase& device, rhi::ShaderHandle shader, u32 width, u32 height, u32 samples,
-                    u32 spacing, rhi::ShaderHandle reconstructShader);
+                    u32 spacing, rhi::ShaderHandle reconstructShader, Order order);
     bool ReusesStaticInputs() const { return IsEnabled() && reuse_; }
     void Invalidate() { for (auto& phase : phases_) phase.valid = false; }
     void Shutdown(rhi::RHIDeviceBase& device);
@@ -56,6 +58,11 @@ private:
     math::m4x4 previous_camera_{};
     bool have_camera_{};
     rhi::ResourceHandle cache_buffer_{rhi::handles::INVALID_RESOURCE};
+    u64 WorkBytes() const {
+        return u64(output_desc_.size.x) * output_desc_.size.y * sizeof(u32) * (audit_rays_ ? 3u : 1u);
+    }
+    bool audit_rays_{};
+    u32 depth_flags_{};
     bool reuse_{};
     bool fine_field_{};
     u32 samples_{};

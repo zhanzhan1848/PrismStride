@@ -4,6 +4,7 @@ Records 64 consecutive 8x8 linear RGB observations per camera. The target
 reference is for a future two-reflection solver; the control here must stay dark.
 """
 import argparse
+import gzip
 import math
 import hashlib
 import struct
@@ -56,7 +57,7 @@ def verify(name, result, reference):
         raise ValueError("nonzero sealed control composite")
 
 
-def validate_inputs(path, name):
+def validate_inputs(path, name, *, warmup=0):
     # Only RWCB exposes the raster GBuffer. A clear pixel is never evidence
     # of a correct black target. Require geometry AND the real spot snapshot.
     seen = set()
@@ -65,8 +66,12 @@ def validate_inputs(path, name):
     normal = {"panel": (0,128,128), "relay": (255,128,128)}.get(name, (128,255,128))
     albedo = (2,4,204) if name == "panel" else (128,128,128)
     tables = set()
+    manifest = path / "raw-manifest.json"
+    stored = {f["path"]: f["object"] for f in json.loads(manifest.read_text())["files"]} if manifest.exists() else {}
     for directory in sorted(path.glob("frame-*")):
         data = json.loads((directory / "capture.json").read_text())
+        if data["ordinal"] <= warmup:
+            continue
         if not data["complete"] or data["ordinal"] in seen:
             raise ValueError("incomplete or duplicated capture")
         seen.add(data["ordinal"])
@@ -77,7 +82,9 @@ def validate_inputs(path, name):
                 raise ValueError("missing " + label)
             blobs = set()
             for r in items:
-                raw = (directory / r["file"]).read_bytes()
+                source = directory / r["file"]
+                raw = (source.read_bytes() if source.exists() else
+                       gzip.decompress((path / stored[str(source.relative_to(path))]).read_bytes()))
                 region = (r.get("source_x"), r.get("source_y"), r["width"], r["height"])
                 if r["status"] != "captured" or r["format"] != code or r["bytes"] != len(raw):
                     raise ValueError("invalid " + label)

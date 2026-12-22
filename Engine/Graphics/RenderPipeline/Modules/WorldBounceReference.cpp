@@ -34,8 +34,15 @@ struct alignas(16) BounceView {
 static_assert(sizeof(BounceView) == 96 + 16 * 80 + 32);
 }
 
+WorldBounceReference::Order WorldBounceReference::RequestedOrder() {
+    const char* depth = std::getenv("PRIMAL_WORLD_BOUNCE_DEPTH");
+    if (depth && !std::strcmp(depth, "2")) return Order::Combined;
+    if (depth && !std::strcmp(depth, "second")) return Order::Second;
+    return Order::One;
+}
+
 bool WorldBounceReference::Initialize(RHIDeviceBase& device, ShaderHandle shader, u32 width, u32 height, u32 samples,
-                                      u32 spacing, ShaderHandle reconstructShader) {
+                                      u32 spacing, ShaderHandle reconstructShader, Order order) {
     if (shader == handles::INVALID_SHADER) {
         if (reconstructShader != handles::INVALID_SHADER) device.DestroyShader(reconstructShader);
         return false;
@@ -48,6 +55,11 @@ bool WorldBounceReference::Initialize(RHIDeviceBase& device, ShaderHandle shader
     if (!reuse) reuse = std::getenv("PRIMAL_VK_WORLD_BOUNCE_REUSE");
     reuse_ = samples != 2048 && reuse && std::strcmp(reuse,"1") == 0;
     fine_field_ = reuse_ && spacing > 16;
+    const char* audit = std::getenv("PRIMAL_WORLD_BOUNCE_AUDIT");
+    audit_rays_ = audit && std::strcmp(audit, "1") == 0;
+    // Histories never cross orders. Bits 11 and 12 select extension and
+    // tail-only output respectively, leaving receiver phase flags untouched.
+    depth_flags_ = order == Order::Combined ? 0x800u : order == Order::Second ? 0x1800u : 0u;
     Invalidate();
     const bool isMetal = device.GetPlatform() == RHIPlatform::Metal;
     if (isMetal) {
@@ -156,7 +168,7 @@ bool WorldBounceReference::Initialize(RHIDeviceBase& device, ShaderHandle shader
         }
         auto work = history;
         work.name = "WorldBounceWork";
-        work.size = u64(output_desc_.size.x) * output_desc_.size.y * sizeof(u32);
+        work.size = WorkBytes();
         work.bindFlags = u32(BufferUsageFlags::Storage | BufferUsageFlags::TransferSrc);
         slot.work = device.CreateBuffer(work);
         slot.set = device.CreateDescriptorSet({set_layout_});
@@ -166,7 +178,8 @@ bool WorldBounceReference::Initialize(RHIDeviceBase& device, ShaderHandle shader
             (slot.uniform == handles::INVALID_RESOURCE || slot.work == handles::INVALID_RESOURCE)) {Shutdown(device); return false;}
     }
     PRIMAL_LOG_STREAM(Info,"Render") << "[WorldBounceReference] grid=" << output_desc_.size.x << "x"
-        << output_desc_.size.y << " cosine_samples=" << samples_ << " material=owner_card direct=world_snapshot";
+        << output_desc_.size.y << " cosine_samples=" << samples_ << " material=owner_card direct=world_snapshot"
+        << " order=" << (order == Order::One ? "one" : order == Order::Combined ? "one+two" : "two");
     return true;
 }
 
@@ -206,8 +219,8 @@ void WorldBounceReference::AddPass(RenderGraph& graph, FusionInputs& fusion,
         ResourceHandle normalAtlas, ResourceHandle depth, ResourceHandle normal, RGResourceHandle depthRG,
         RGResourceHandle normalRG, RGResourceHandle cacheRG, const std::function<bool(math::v2&)>& jitterProvider) {
     if (!IsEnabled() || fusion.environment_only) return;
-    // This is a one-bounce reference: replacing all approximate diffuse
-    // contributions preserves the units and prevents accidental double counting.
+    // The fixed-depth reference replaces all approximate diffuse
+    // contributions, preserving irradiance units without double counting.
     fusion.ssgi_rg = {}; fusion.ssgi_tex = fusion.black_texture;
     fusion.spgi_rg = {}; fusion.spgi_tex = fusion.black_texture; fusion.spgi_pass = nullptr;
     fusion.ddgi_rg = {}; fusion.ddgi_tex = fusion.black_texture;
@@ -228,7 +241,7 @@ void WorldBounceReference::AddPass(RenderGraph& graph, FusionInputs& fusion,
     DescriptorBufferInfo sun{lights.sun_info,0,lights.sun_info_bytes};
     DescriptorBufferInfo candidates{lights.candidates,0,lights.candidate_bytes};
     DescriptorBufferInfo history{cache_buffer_,0,cacheBytes};
-    DescriptorBufferInfo work{slot.work,0,u64(output_desc_.size.x) * output_desc_.size.y * sizeof(u32)};
+    DescriptorBufferInfo work{slot.work,0,WorkBytes()};
     DescriptorImageInfo ii[std::size(images)]{};
     DescriptorImageInfo skyImage{}, skySampler{};
     skyImage.imageView = lights.diffuse_sky;
@@ -342,6 +355,7 @@ void WorldBounceReference::AddPass(RenderGraph& graph, FusionInputs& fusion,
                     }
                 }
             }
+            view.counts[3] |= depth_flags_ | (audit_rays_ ? 0x400u : 0u);
             device_->UpdateBufferData(slot.uniform,&view,sizeof(view),0);
             auto* cmd = ctx.cmdBuffer;
             if (device_->GetPlatform() == RHIPlatform::D3D12) {
@@ -361,8 +375,12 @@ void WorldBounceReference::AddPass(RenderGraph& graph, FusionInputs& fusion,
             cmd->BindDescriptorSets(PipelineBindPoint::Compute,layout_,0,1,&slot.set,0,nullptr);
             cmd->Dispatch(output_desc_.size.x,output_desc_.size.y,1);
             WorldLightAudit::Capture(device_, cmd, lights, 2);
-            lumencompare::BufferSlice(device_,cmd,"WorldBounce.Work","receivers",slot.work,0,
-                                      u64(output_desc_.size.x)*output_desc_.size.y*sizeof(u32));
+            // Keep the existing 0/1/2 work mask intact. The optional tail holds
+            // interleaved first- and second-segment trace counts per grid tile.
+            const u64 gridBytes = u64(output_desc_.size.x) * output_desc_.size.y * sizeof(u32);
+            lumencompare::BufferSlice(device_,cmd,"WorldBounce.Work","receivers",slot.work,0,gridBytes);
+            if (audit_rays_)
+                lumencompare::BufferSlice(device_,cmd,"WorldBounce.Work","rays",slot.work,gridBytes,2 * gridBytes);
         });
     fusion.ddgi_rg = out;
     fusion.ddgi_tex = slot.texture;

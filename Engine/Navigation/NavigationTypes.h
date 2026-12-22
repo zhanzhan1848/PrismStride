@@ -8,6 +8,7 @@
 // 阶段合同：Docs/plans/production/ai-navigation.md（S1 = 烘焙/路径/跟随/取消/失败诊断）。
 
 #include "CommonHeaders.h"
+#include <cstring>
 
 namespace prism::navigation {
 
@@ -42,6 +43,16 @@ inline const char* to_string(nav_error e)
     return "unknown";
 }
 
+// Bit-level IEEE-754 finiteness check — immune to -ffast-math / -ffinite-math-only
+// (takes const f32& so Clang/LLVM does not attach nofpclass(nan inf) to a by-value
+// float parameter and fold the check to constant true in DebugEditor/Release).
+inline bool is_finite_f32(const f32& v)
+{
+    u32 bits = 0;
+    std::memcpy(&bits, &v, sizeof(bits));
+    return (bits & 0x7F800000u) != 0x7F800000u;
+}
+
 // ---- 角色外形（与物理碰撞尺度一致的合同要求）----
 struct agent_profile {
     f32 radius       { 0.4f };   // 水平胶囊半径（米），用于网格腐蚀
@@ -51,10 +62,10 @@ struct agent_profile {
 
     bool valid() const
     {
-        return radius > 0.f && height > 0.f && step_height >= 0.f
-            && max_slope_deg > 0.f && max_slope_deg < 90.f
-            && std::isfinite(radius) && std::isfinite(height)
-            && std::isfinite(max_slope_deg) && std::isfinite(step_height);
+        return is_finite_f32(radius) && is_finite_f32(height)
+            && is_finite_f32(max_slope_deg) && is_finite_f32(step_height)
+            && radius > 0.f && height > 0.f && step_height >= 0.f
+            && max_slope_deg > 0.f && max_slope_deg < 90.f;
     }
 };
 

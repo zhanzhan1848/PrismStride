@@ -3,8 +3,10 @@
 # self-hosted macOS GitHub Actions runners (MacMini M6).
 #
 # Subcommands:
-#   setup-github-env   Write Homebrew/.NET paths to GITHUB_PATH and export
+#   setup-github-env   Write Homebrew/.NET/Cargo paths to GITHUB_PATH and export
 #                      DOTNET_ROOT + MoltenVK ICD paths to GITHUB_ENV.
+#   ensure-naga        Ensure WGSL->SPIR-V compiler `naga` (brew naga-cli) is
+#                      available and export PRIMAL_CI_NAGA to GITHUB_ENV.
 #   jobs               Print safe parallel compile job count (capped at 4 on
 #                      <=24GB unified-memory Macs to avoid swap freeze).
 #   run <cmd...>       Run command under `caffeinate -i -s nice -n 10` so
@@ -17,7 +19,7 @@ cmd="${1:-}"
 shift || true
 case "$cmd" in
     setup-github-env)
-        for p in /opt/homebrew/bin /opt/homebrew/sbin /usr/local/bin /usr/local/share/dotnet "$HOME/.dotnet"; do
+        for p in /opt/homebrew/bin /opt/homebrew/sbin /usr/local/bin /usr/local/share/dotnet "$HOME/.dotnet" "$HOME/.cargo/bin"; do
             if [ -d "$p" ]; then
                 echo "$p" >> "${GITHUB_PATH:?GITHUB_PATH not set}"
             fi
@@ -48,6 +50,44 @@ case "$cmd" in
         fi
         ;;
 
+    ensure-naga)
+        find_naga() {
+            for cand in \
+                "${PRIMAL_CI_NAGA:-}" \
+                "$(command -v naga 2>/dev/null || true)" \
+                /opt/homebrew/bin/naga \
+                /usr/local/bin/naga \
+                "$HOME/.cargo/bin/naga"; do
+                if [ -n "$cand" ] && [ -x "$cand" ]; then
+                    if "$cand" --version 2>&1 | grep -qiE 'naga|[0-9]+\.[0-9]+'; then
+                        echo "$cand"
+                        return 0
+                    fi
+                fi
+            done
+            return 1
+        }
+
+        NAGA_BIN="$(find_naga || true)"
+        if [ -z "$NAGA_BIN" ]; then
+            if command -v brew >/dev/null 2>&1; then
+                echo "naga not found — installing bottled naga-cli via Homebrew..." >&2
+                HOMEBREW_NO_AUTO_UPDATE=1 brew install naga-cli >&2
+                NAGA_BIN="$(find_naga || true)"
+            fi
+        fi
+        if [ -z "$NAGA_BIN" ]; then
+            echo "ERROR: naga (naga-cli) not found and could not be installed." >&2
+            echo "Install via: brew install naga-cli" >&2
+            exit 1
+        fi
+        echo "Using naga: ${NAGA_BIN} ($("${NAGA_BIN}" --version 2>&1 | head -n 1))" >&2
+        if [ -n "${GITHUB_ENV:-}" ]; then
+            echo "PRIMAL_CI_NAGA=${NAGA_BIN}" >> "${GITHUB_ENV}"
+        fi
+        echo "${NAGA_BIN}"
+        ;;
+
     jobs)
         MEM_GB=$(( $(sysctl -n hw.memsize) / 1073741824 ))
         NCPU="$(sysctl -n hw.ncpu)"
@@ -76,7 +116,7 @@ case "$cmd" in
         ;;
 
     *)
-        echo "Usage: $0 {setup-github-env|jobs|run <cmd...>}" >&2
+        echo "Usage: $0 {setup-github-env|ensure-naga|jobs|run <cmd...>}" >&2
         exit 2
         ;;
 esac

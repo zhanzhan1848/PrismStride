@@ -24,6 +24,8 @@ if(ENABLE_VULKAN)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     find_program(UNITTEST_GLSLANG NAMES glslangValidator REQUIRED)
     set(PRIMAL_NAGA "naga" CACHE STRING "WGSL to SPIR-V compiler")
+    find_program(UNITTEST_NAGA NAMES "${PRIMAL_NAGA}" naga
+        HINTS /opt/homebrew/bin /usr/local/bin "$ENV{HOME}/.cargo/bin")
     set(fixture_spv_dir "${CMAKE_CURRENT_BINARY_DIR}/fixture_shaders")
     set(dawn_shader_dir "${CMAKE_SOURCE_DIR}/Engine/Graphics/Dawn/shaders")
     set(prefilter_source "${CMAKE_SOURCE_DIR}/Engine/Graphics/Vulkan/shaders/IBL_SpecularPrefilter.comp")
@@ -38,26 +40,30 @@ if(ENABLE_VULKAN)
 
     # SSRTrace and SSRComposite use the Tier 3.6 bindings and CPU references.
     # SSRPass and the IBL tests use the corresponding engine sources.
-    set(compile_wgsl "${CMAKE_CURRENT_SOURCE_DIR}/compile_test_wgsl.py")
-    foreach(source IN ITEMS
-            "${CMAKE_CURRENT_SOURCE_DIR}/RHI/Core/Shaders/SSRTrace.wgsl"
-            "${CMAKE_CURRENT_SOURCE_DIR}/RHI/Core/Shaders/SSRComposite.wgsl"
-            "${dawn_shader_dir}/SSRPass.wgsl"
-            "${dawn_shader_dir}/IBL_BRDFIntegration.wgsl"
-            "${dawn_shader_dir}/IBL_EquirectangularToCube.wgsl"
-            "${dawn_shader_dir}/IBL_IrradianceConvolution.wgsl")
-        get_filename_component(name "${source}" NAME_WE)
-        set(spv "${fixture_spv_dir}/${name}.spv")
-        set(includes)
-        if(name STREQUAL "IBL_IrradianceConvolution" OR name STREQUAL "IBL_BRDFIntegration")
-            set(includes "${dawn_shader_dir}/IBL_Hammersley.wgsl")
-        endif()
-        add_custom_command(OUTPUT "${spv}"
-            COMMAND "${Python3_EXECUTABLE}" "${compile_wgsl}" "${PRIMAL_NAGA}" "${source}" "${spv}"
-            DEPENDS "${compile_wgsl}" "${source}" ${includes}
-            VERBATIM)
-        list(APPEND UNITTEST_VULKAN_SHADER_INPUTS "${spv}")
-    endforeach()
+    if(UNITTEST_NAGA)
+        set(compile_wgsl "${CMAKE_CURRENT_SOURCE_DIR}/compile_test_wgsl.py")
+        foreach(source IN ITEMS
+                "${CMAKE_CURRENT_SOURCE_DIR}/RHI/Core/Shaders/SSRTrace.wgsl"
+                "${CMAKE_CURRENT_SOURCE_DIR}/RHI/Core/Shaders/SSRComposite.wgsl"
+                "${dawn_shader_dir}/SSRPass.wgsl"
+                "${dawn_shader_dir}/IBL_BRDFIntegration.wgsl"
+                "${dawn_shader_dir}/IBL_EquirectangularToCube.wgsl"
+                "${dawn_shader_dir}/IBL_IrradianceConvolution.wgsl")
+            get_filename_component(name "${source}" NAME_WE)
+            set(spv "${fixture_spv_dir}/${name}.spv")
+            set(includes)
+            if(name STREQUAL "IBL_IrradianceConvolution" OR name STREQUAL "IBL_BRDFIntegration")
+                set(includes "${dawn_shader_dir}/IBL_Hammersley.wgsl")
+            endif()
+            add_custom_command(OUTPUT "${spv}"
+                COMMAND "${Python3_EXECUTABLE}" "${compile_wgsl}" "${UNITTEST_NAGA}" "${source}" "${spv}"
+                DEPENDS "${compile_wgsl}" "${source}" ${includes}
+                VERBATIM)
+            list(APPEND UNITTEST_VULKAN_SHADER_INPUTS "${spv}")
+        endforeach()
+    else()
+        message(STATUS "naga not found — UnitTestAssetsCopy skipping WGSL->SPIR-V rebuild (install via 'brew install naga-cli' or pass -DPRIMAL_NAGA=<path>)")
+    endif()
     set(UNITTEST_VULKAN_SHADER_COPY_COMMAND
         COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Assets/Shaders
         COMMAND ${CMAKE_COMMAND} -E copy_if_different

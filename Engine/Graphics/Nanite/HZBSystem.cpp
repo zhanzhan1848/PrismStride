@@ -369,10 +369,15 @@ bool HZBSystem::CreateHZBComputePipeline() {
     }
 
     // Load HZB generation Metal shader
-    std::string shaderPath = PRIMAL_DEV_ROOT "Engine/Graphics/Metal/shaders/HZBGeneration.metal";
+    const std::string relPath = "Engine/Graphics/Metal/shaders/HZBGeneration.metal";
+    std::string shaderPath = utils::ShaderRegistry::ResolveShaderPath(relPath);
 //    std::cout << "[HZBSystem] Loading shader from: " << shaderPath << std::endl;
 
     std::ifstream shaderFile(shaderPath);
+    if (!shaderFile.is_open()) {
+        shaderPath = PRIMAL_DEV_ROOT "Engine/Graphics/Metal/shaders/HZBGeneration.metal";
+        shaderFile.open(shaderPath);
+    }
     if (!shaderFile.is_open()) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] ❌ Failed to open shader file: " << shaderPath << std::endl;
         return false;

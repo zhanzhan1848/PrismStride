@@ -340,8 +340,13 @@ bool DepthHistoryManager::CreateCopyPipeline() {
         }
 #else
         // Metal: HZBGeneration.metal contains the copy_depth_to_hzb_mip0 entry point
-        std::string shaderPath = PRIMAL_DEV_ROOT "Engine/Graphics/Metal/shaders/HZBGeneration.metal";
+        const std::string relPath = "Engine/Graphics/Metal/shaders/HZBGeneration.metal";
+        std::string shaderPath = utils::ShaderRegistry::ResolveShaderPath(relPath);
         std::ifstream file(shaderPath);
+        if (!file.is_open()) {
+            shaderPath = PRIMAL_DEV_ROOT "Engine/Graphics/Metal/shaders/HZBGeneration.metal";
+            file.open(shaderPath);
+        }
         if (!file.is_open()) {
             PRIMAL_LOG_STREAM(Error, "Render") << "[DepthHistoryManager] Failed to open shader: " << shaderPath << std::endl;
             return false;

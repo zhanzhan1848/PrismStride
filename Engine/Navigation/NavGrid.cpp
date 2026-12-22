@@ -40,7 +40,7 @@ inline f32 dist3(const math::v3& a, const math::v3& b)
 }
 inline bool finite3(const math::v3& v)
 {
-    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+    return is_finite_f32(v.x) && is_finite_f32(v.y) && is_finite_f32(v.z);
 }
 
 constexpr f32 k_nav_pi = 3.14159265358979323846f;
@@ -249,7 +249,7 @@ struct cursor {
         buf[l] = 0;
         char* e = nullptr;
         v = strtof(buf, &e);
-        if (e == buf || !std::isfinite(v)) { ok = false; return false; }
+        if (e == buf || !is_finite_f32(v)) { ok = false; return false; }
         return true;
     }
     bool get_u32(u32& v)
@@ -348,14 +348,13 @@ nav_error bake(const bake_input& in, const agent_profile& profile, nav_grid& out
     if (!in.positions || !in.indices) return nav_error::null_input;
     if (in.position_count < 3 || in.index_count < 3 || (in.index_count % 3) != 0)
         return nav_error::null_input;
-    if (!std::isfinite(in.cell_size) || in.cell_size <= 0.f) return nav_error::null_input;
-    if (!std::isfinite(in.cell_height) || in.cell_height <= 0.f) return nav_error::null_input;
+    if (!is_finite_f32(in.cell_size) || in.cell_size <= 0.f) return nav_error::null_input;
+    if (!is_finite_f32(in.cell_height) || in.cell_height <= 0.f) return nav_error::null_input;
     if (!profile.valid()) return nav_error::null_input;
     for (u32 i = 0; i < in.index_count; ++i)
         if (in.indices[i] >= in.position_count) return nav_error::null_input;
-    for (u32 i = 0; i < in.position_count; ++i) {
-        const math::v3 p{ in.positions[i * 3], in.positions[i * 3 + 1], in.positions[i * 3 + 2] };
-        if (!finite3(p)) return nav_error::null_input;
+    for (u32 i = 0; i < in.position_count * 3; ++i) {
+        if (!is_finite_f32(in.positions[i])) return nav_error::null_input;
     }
 
     // 包围盒（XZ 外扩 padding；Y 保留几何原值）
@@ -365,7 +364,7 @@ nav_error bake(const bake_input& in, const agent_profile& profile, nav_grid& out
         bmin.x = std::min(bmin.x, p.x); bmin.y = std::min(bmin.y, p.y); bmin.z = std::min(bmin.z, p.z);
         bmax.x = std::max(bmax.x, p.x); bmax.y = std::max(bmax.y, p.y); bmax.z = std::max(bmax.z, p.z);
     }
-    const f32 pad = std::isfinite(in.bounds_padding) && in.bounds_padding > 0.f ? in.bounds_padding : 0.5f;
+    const f32 pad = is_finite_f32(in.bounds_padding) && in.bounds_padding > 0.f ? in.bounds_padding : 0.5f;
     bmin.x -= pad; bmin.z -= pad;
     bmax.x += pad; bmax.z += pad;
 

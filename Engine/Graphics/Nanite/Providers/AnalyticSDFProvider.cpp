@@ -3,6 +3,7 @@
 #include "Engine/Common/CommonHeaders.h"
 #include "Engine/Graphics/RHI/Core/RHIDevice.h"
 #include "Engine/Graphics/RHI/Core/RHICommand.h"
+#include "Engine/Graphics/Utils/ShaderRegistry.h"
 
 #include <fstream>
 #include <iostream>
@@ -27,8 +28,13 @@ const std::string SHADER_DIR =
     PRIMAL_DEV_ROOT "Engine/Graphics/Metal/shaders/Nanite/";
 
 std::vector<u8> LoadShaderSource(const char* name) {
-    std::string path = SHADER_DIR + std::string(name) + ".metal";
+    const std::string relPath = "Engine/Graphics/Metal/shaders/Nanite/" + std::string(name) + ".metal";
+    std::string path = utils::ShaderRegistry::ResolveShaderPath(relPath);
     std::ifstream file(path);
+    if (!file.is_open()) {
+        path = SHADER_DIR + std::string(name) + ".metal";
+        file.open(path);
+    }
     if (!file.is_open()) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[AnalyticSDFProvider] Failed to load shader: " << path << std::endl;
         return {};

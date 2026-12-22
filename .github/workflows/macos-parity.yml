@@ -161,17 +161,22 @@ jobs:
       - name: Vulkan (MoltenVK) 重度 GPU 套件编译与实测（full / nightly / PR）
         if: env.PRIMAL_MAC_PARITY_FULL == '1'
         run: |
+          NAGA_BIN="$(bash scripts/macos_ci_env.sh ensure-naga)"
+          export PRIMAL_CI_NAGA="${NAGA_BIN}"
+          bash scripts/macos_ci_env.sh run bash scripts/macos_build_vulkan_shaders.sh
+
           JOBS="$(bash scripts/macos_ci_env.sh jobs)"
           echo "macos-parity Vulkan throttle: JOBS=${JOBS}"
           cmake -S . -B build-macparity-vulkan \
             -DCMAKE_BUILD_TYPE=Debug \
             -DENABLE_VULKAN=ON \
             -DBUILD_CONTENT_TOOLS=OFF \
-            -DPRIMAL_ISOLATED_OUTPUTS=ON
+            -DPRIMAL_ISOLATED_OUTPUTS=ON \
+            -DPRIMAL_NAGA="${NAGA_BIN}"
 
           bash scripts/macos_ci_env.sh run cmake --build build-macparity-vulkan --target \
             Engine TestVulkanVTPrimitives TestVulkanVTPrototype TestVulkanStress \
-            TestVulkanForwardRendererIntegration TestVulkanStandardPipelineSmoke \
+            TestVulkanForwardRendererIntegration \
             TestVulkanLumenSSAO TestVulkanSSRPass TestVulkanSSRComposite TestVulkanSSRTrace \
             TestVulkanIBLPrecomputer TestVulkanTAA TestVulkanBloom \
             TestFluidComputeGas TestFluidComputePbf TestFluidRenderComposite \
@@ -179,7 +184,7 @@ jobs:
 
           set -o pipefail
           bash scripts/macos_ci_env.sh run ctest --test-dir build-macparity-vulkan --output-on-failure --timeout 360 --no-tests=error \
-            -R "^(TestVulkanVTPrimitives|TestVulkanVTPrototype|TestVulkanStress|TestVulkanForwardRendererIntegration|TestVulkanStandardPipelineSmoke|TestVulkanLumenSSAO|TestVulkanSSRPass|TestVulkanSSRComposite|TestVulkanSSRTrace|TestVulkanIBLPrecomputer|TestVulkanTAA|TestVulkanBloom|FluidGpu_TestFluidComputeGas|FluidGpu_TestFluidComputePbf|FluidGpu_TestFluidRenderComposite)$" \
+            -R "^(TestVulkanVTPrimitives|TestVulkanVTPrototype|TestVulkanStress|TestVulkanForwardRendererIntegration|TestVulkanLumenSSAO|TestVulkanSSRPass|TestVulkanSSRComposite|TestVulkanSSRTrace|TestVulkanIBLPrecomputer|TestVulkanTAA|TestVulkanBloom|FluidGpu_TestFluidComputeGas|FluidGpu_TestFluidComputePbf|FluidGpu_TestFluidRenderComposite)$" \
             | tee macparity-vulkan.log
 
       - name: 汇总 macOS Parity 报告到 Step Summary

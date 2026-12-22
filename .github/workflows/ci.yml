@@ -1351,9 +1351,12 @@ jobs:
             third_party/JoltPhysics
           bash scripts/ci_meshopt_fallback.sh
 
-      - name: Vulkan 环境诊断
+      - name: Vulkan 环境诊断与 SPIR-V 着色器构建
         run: |
           ./scripts/check_env.sh --profile vulkan
+          NAGA_BIN="$(bash scripts/macos_ci_env.sh ensure-naga)"
+          export PRIMAL_CI_NAGA="${NAGA_BIN}"
+          bash scripts/macos_ci_env.sh run bash scripts/macos_build_vulkan_shaders.sh
 
       - name: 配置并编译 Vulkan (MoltenVK) 与 Jolt 物理/柔体测试目标
         run: |
@@ -1364,9 +1367,11 @@ jobs:
             -DENABLE_VULKAN=ON \
             -DBUILD_CONTENT_TOOLS=OFF \
             -DPRIMAL_ISOLATED_OUTPUTS=ON \
-            -DPRIMAL_ENABLE_SOFT_BODY=ON
+            -DPRIMAL_ENABLE_SOFT_BODY=ON \
+            -DPRIMAL_NAGA="${PRIMAL_CI_NAGA:-naga}"
 
-          # 1) 核心 Engine + Vulkan (MoltenVK) 无头 RHI 测试套件（排除窗口 SwapChain）
+          # 1) 核心 Engine + Vulkan (MoltenVK) 无头 RHI 测试套件（排除窗口 SwapChain
+          #    与依赖外部 Sponza 重资产的 TestVulkanStandardPipelineSmoke）
           bash scripts/macos_ci_env.sh run cmake --build build-vulkan --target \
             Engine TestRHIDeviceFactory \
             TestVulkanDevice TestVulkanBuffer TestVulkanSync TestVulkanCommandBuffer \
@@ -1378,7 +1383,7 @@ jobs:
             TestVulkanToneMap TestVulkanTAA TestVulkanToon TestVulkanBloom \
             TestVulkanIBL_BRDFLUT TestVulkanIBLPrecomputer \
             TestVulkanForwardRendererIntegration TestVulkanNaniteSmoke \
-            TestVulkanStandardPipelineSmoke TestVulkanLumenSSAO \
+            TestVulkanLumenSSAO \
             TestVulkanSSRPass TestVulkanSSRComposite TestVulkanSSRTrace \
             TestVulkanForwardPBR_Lite TestVulkanScreenProbePlaceCenter \
             --parallel "${JOBS}"
@@ -1393,7 +1398,7 @@ jobs:
 
       - name: 运行真机 Vulkan (MoltenVK) RHI GPU 测试套件
         run: |
-          bash scripts/macos_ci_env.sh run ctest --test-dir build-vulkan --output-on-failure --timeout 180 --no-tests=error -R "^(TestRHIDeviceFactory|TestVulkanDevice|TestVulkanBuffer|TestVulkanSync|TestVulkanCommandBuffer|TestVulkanTriangle|TestVulkanPushConstants|TestVulkanDescriptorSet|TestVulkanSimplePBR|TestVulkanFormatParity|TestVulkanTextureUpdate|TestVulkanStagingUpload|TestVulkanLayeredRendering|TestVulkanComputeBytesLarge|TestVulkanSecondaryCommandBuffer|TestVulkanDepthAspect|TestVulkanDepthPrePass|TestVulkanShadowPass|TestVulkanBlurPass|TestVulkanVSMMomentsBlur|TestVulkanToneMap|TestVulkanTAA|TestVulkanToon|TestVulkanBloom|TestVulkanIBL_BRDFLUT|TestVulkanIBLPrecomputer|TestVulkanForwardRendererIntegration|TestVulkanNaniteSmoke|TestVulkanStandardPipelineSmoke|TestVulkanLumenSSAO|TestVulkanSSRPass|TestVulkanSSRComposite|TestVulkanSSRTrace|TestVulkanForwardPBR_Lite|TestVulkanScreenProbePlaceCenter)$"
+          bash scripts/macos_ci_env.sh run ctest --test-dir build-vulkan --output-on-failure --timeout 180 --no-tests=error -R "^(TestRHIDeviceFactory|TestVulkanDevice|TestVulkanBuffer|TestVulkanSync|TestVulkanCommandBuffer|TestVulkanTriangle|TestVulkanPushConstants|TestVulkanDescriptorSet|TestVulkanSimplePBR|TestVulkanFormatParity|TestVulkanTextureUpdate|TestVulkanStagingUpload|TestVulkanLayeredRendering|TestVulkanComputeBytesLarge|TestVulkanSecondaryCommandBuffer|TestVulkanDepthAspect|TestVulkanDepthPrePass|TestVulkanShadowPass|TestVulkanBlurPass|TestVulkanVSMMomentsBlur|TestVulkanToneMap|TestVulkanTAA|TestVulkanToon|TestVulkanBloom|TestVulkanIBL_BRDFLUT|TestVulkanIBLPrecomputer|TestVulkanForwardRendererIntegration|TestVulkanNaniteSmoke|TestVulkanLumenSSAO|TestVulkanSSRPass|TestVulkanSSRComposite|TestVulkanSSRTrace|TestVulkanForwardPBR_Lite|TestVulkanScreenProbePlaceCenter)$"
 
       - name: 运行 Jolt 物理与柔体（XPBD）单元测试
         run: |

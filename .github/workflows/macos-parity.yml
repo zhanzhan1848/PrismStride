@@ -231,7 +231,7 @@ jobs:
           cmake -S . -B build-macparity-vulkan \
             -DCMAKE_BUILD_TYPE=Release \
             -DENABLE_VULKAN=ON \
-            -DBUILD_CONTENT_TOOLS=OFF \
+            -DBUILD_CONTENT_TOOLS=ON \
             -DPRIMAL_ISOLATED_OUTPUTS=ON \
             -DPRIMAL_BUILD_PLAYER=ON \
             -DPRIMAL_NAGA="${PRIMAL_CI_NAGA:-naga}"

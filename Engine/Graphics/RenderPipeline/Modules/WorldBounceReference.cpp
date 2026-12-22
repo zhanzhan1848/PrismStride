@@ -366,35 +366,31 @@ void WorldBounceReference::AddPass(RenderGraph& graph, FusionInputs& fusion,
             view.counts[3] |= depth_flags_ | (audit_rays_ ? 0x400u : 0u);
             device_->UpdateBufferData(slot.uniform,&view,sizeof(view),0);
             auto* cmd = ctx.cmdBuffer;
-            if (device_->GetPlatform() == RHIPlatform::D3D12) {
-                WorldLightAudit::BeginWrites(cmd, lights);
-                ResourceBarrier uavBarriers[2]{};
-                uavBarriers[0].resource = slot.work;
-                uavBarriers[0].beforeState = ResourceState::Unknown;
-                uavBarriers[0].afterState = ResourceState::UnorderedAccess;
-                uavBarriers[1].resource = cache_buffer_;
-                uavBarriers[1].beforeState = ResourceState::Unknown;
-                uavBarriers[1].afterState = ResourceState::UnorderedAccess;
-                cmd->InsertBarrier(uavBarriers, 2);
-            }
-            cmd->MemoryBarrier(PipelineStage::Host | PipelineStage::AllCommands,PipelineStage::ComputeShader,
-                               AccessFlag::HostWrite | AccessFlag::MemoryWrite,AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
-            cmd->BindComputePipeline(pipeline_);
-            cmd->BindDescriptorSets(PipelineBindPoint::Compute,layout_,0,1,&slot.set,0,nullptr);
             const auto grid = output_desc_.size;
-            if (device_->GetPlatform() == RHIPlatform::D3D12) {
-                // A full cold two-bounce dispatch trips the GTX 1060 watchdog.
-                // Bound in-flight work while preserving every tile and sample.
-                const u32 rows = depth_flags_ ? 1u : grid.y;
-                for (u32 y = 0; y < grid.y; y += rows) {
-                    if (y)
-                        cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
-                                           AccessFlag::ShaderWrite, AccessFlag::ShaderWrite);
-                    cmd->PushConstants(layout_, ShaderStage::Compute, 0, sizeof(y), &y);
-                    cmd->Dispatch(grid.x, rows, 1);
+            const bool d3d = device_->GetPlatform() == RHIPlatform::D3D12;
+            const u32 rows = d3d && depth_flags_ ? 1u : grid.y;
+            for (u32 y = 0; y < grid.y; y += rows) {
+                // The Pascal watchdog covers a submission, even across UAV barriers.
+                // Only the explicit D3D12 reference needs a fence between rows.
+                // Leave the final list open for capture and the graph's normal submit.
+                if (y && (!cmd->End() || !cmd->Submit() || !cmd->WaitForCompletion() || !cmd->Begin())) {
+                    Invalidate();
+                    ctx.Fail();
+                    return;
                 }
-            } else {
-                cmd->Dispatch(grid.x, grid.y, 1);
+                if (d3d) {
+                    // Each submission decays buffer states and resets root bindings.
+                    WorldLightAudit::BeginWrites(cmd, lights);
+                    cmd->RequireBufferState(slot.work, ResourceState::UnorderedAccess);
+                    cmd->RequireBufferState(cache_buffer_, ResourceState::UnorderedAccess);
+                }
+                cmd->MemoryBarrier(PipelineStage::Host | PipelineStage::AllCommands, PipelineStage::ComputeShader,
+                                   AccessFlag::HostWrite | AccessFlag::MemoryWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
+                cmd->BindComputePipeline(pipeline_);
+                cmd->BindDescriptorSets(PipelineBindPoint::Compute,layout_,0,1,&slot.set,0,nullptr);
+                if (d3d)
+                    cmd->PushConstants(layout_, ShaderStage::Compute, 0, sizeof(y), &y);
+                cmd->Dispatch(grid.x, rows, 1);
             }
             WorldLightAudit::Capture(device_, cmd, lights, 2);
             // Keep the existing 0/1/2 work mask intact. The optional tail holds

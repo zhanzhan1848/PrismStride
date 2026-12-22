@@ -100,9 +100,10 @@ EDITOR_INTERFACE u64 ProceduralMeshCreate(u32 mesh_type, const f32* params, u32 
 }
 
 EDITOR_INTERFACE void ProceduralMeshDestroy(u64 content_id) {
-    if (content_id == 0) return;
-    prism::content::destroy_resource(static_cast<id::id_type>(content_id),
-                                       prism::content::asset_type::mesh);
+    // Slot 0 is a valid first allocation; invalid_id (~0u) is the sentinel.
+    const auto geometry = static_cast<id::id_type>(content_id);
+    if (!id::is_valid(geometry)) return;
+    prism::content::destroy_resource(geometry, prism::content::asset_type::mesh);
 }
 
 // Player scene caches own both imported and procedural mesh IDs. Slot zero is

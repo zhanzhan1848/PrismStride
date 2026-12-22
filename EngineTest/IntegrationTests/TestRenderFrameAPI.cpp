@@ -165,12 +165,13 @@ int main() {
     CHECK(IsEngineInitialized() == 1, "IsEngineInitialized should be 1 after init");
 
     // 4) Create entity at (0, 0, -5)
+    //    Note: slot 0 (index 0, gen 0) is a valid first ID; kInvalidId (~0u) is the sentinel.
     u32 entity_id = CreateEntity(0.f, 0.f, -5.f);
-    CHECK(entity_id != kInvalidId && entity_id != 0, "CreateEntity should return valid id");
+    CHECK(entity_id != kInvalidId, "CreateEntity should return valid id");
 
     // 5) Create camera
     u32 camera_id = CreateCamera(entity_id, 0.25f, 16.f / 9.f, 0.1f, 64.f);
-    CHECK(camera_id != kInvalidId && camera_id != 0, "CreateCamera should return valid id");
+    CHECK(camera_id != kInvalidId, "CreateCamera should return valid id");
 
     // 6) Create light set
     u64 light_set_key = CreateLightSet();

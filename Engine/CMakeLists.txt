@@ -777,11 +777,38 @@ if(ENABLE_VULKAN)
     )
     if(APPLE)
         # MoltenVK needs Metal/QuartzCore/IOKit frameworks transitively.
-        target_link_options(${PROJECT_NAME} PRIVATE
+        # LunarG Vulkan SDK installs vulkan.framework / libvulkan.1.dylib with
+        # @rpath install names; propagate the resolved directory as PUBLIC rpath
+        # so every executable linking Engine resolves @rpath at launch (even
+        # under SIP-protected wrappers like caffeinate where DYLD_* is stripped).
+        target_link_options(${PROJECT_NAME} PUBLIC
             -framework Metal -framework QuartzCore -framework IOKit
         )
+        set(_primal_vk_rpaths "/usr/local/lib" "/opt/homebrew/lib" "/Library/Frameworks")
+        if(Vulkan_LIBRARY)
+            if(Vulkan_LIBRARY MATCHES "^(.*)/[^/]+\\.framework(/.*)?$")
+                list(PREPEND _primal_vk_rpaths "${CMAKE_MATCH_1}")
+            else()
+                get_filename_component(_primal_vk_lib_dir "${Vulkan_LIBRARY}" DIRECTORY)
+                if(_primal_vk_lib_dir)
+                    list(PREPEND _primal_vk_rpaths "${_primal_vk_lib_dir}")
+                endif()
+            endif()
+        endif()
+        if(DEFINED ENV{VULKAN_SDK} AND NOT "$ENV{VULKAN_SDK}" STREQUAL "")
+            list(APPEND _primal_vk_rpaths
+                "$ENV{VULKAN_SDK}/lib"
+                "$ENV{VULKAN_SDK}/Frameworks"
+            )
+        endif()
+        list(REMOVE_DUPLICATES _primal_vk_rpaths)
+        foreach(_rpath IN LISTS _primal_vk_rpaths)
+            if(EXISTS "${_rpath}")
+                target_link_options(${PROJECT_NAME} PUBLIC "-Wl,-rpath,${_rpath}")
+            endif()
+        endforeach()
     endif()
-    message(STATUS "Vulkan SDK found: ${Vulkan_INCLUDE_DIR}")
+    message(STATUS "Vulkan SDK found: ${Vulkan_INCLUDE_DIR} (lib: ${Vulkan_LIBRARY})")
 endif()
 
 # D3D12 RHI 后端依赖：Agility SDK（NuGet Microsoft.Direct3D.D3D12）。

@@ -114,18 +114,21 @@ TestResult TestProceduralMeshBox() {
 }
 
 TestResult TestProceduralMeshInvalidArgs() {
-    // Unknown mesh type
-    TEST_ASSERT_EQ(0ull, ProceduralMeshCreate(99, nullptr, 0), "Unknown mesh_type returns 0");
+    // Unknown mesh type (slot 0 is a valid first allocation; invalid_id is the failure sentinel).
+    TEST_ASSERT_EQ(INVALID_CONTENT_ID, ProceduralMeshCreate(99, nullptr, 0),
+                   "Unknown mesh_type returns INVALID_CONTENT_ID");
 
     // Param count too small for sphere (needs 3)
     const f32 short_params[2] = {1.0f, 16.0f};
-    TEST_ASSERT_EQ(0ull, ProceduralMeshCreate(0 /*sphere*/, short_params, 2), "Under-param sphere returns 0");
+    TEST_ASSERT_EQ(INVALID_CONTENT_ID, ProceduralMeshCreate(0 /*sphere*/, short_params, 2),
+                   "Under-param sphere returns INVALID_CONTENT_ID");
 
     // Null params with non-zero count
-    TEST_ASSERT_EQ(0ull, ProceduralMeshCreate(0, nullptr, 3), "Null params with count returns 0");
+    TEST_ASSERT_EQ(INVALID_CONTENT_ID, ProceduralMeshCreate(0, nullptr, 3),
+                   "Null params with count returns INVALID_CONTENT_ID");
 
-    // Destroy(0) is a no-op, must not crash. (Don't destroy arbitrary IDs — FreeList asserts.)
-    ProceduralMeshDestroy(0);
+    // Destroy(INVALID_CONTENT_ID) is a no-op, must not crash. (Don't destroy arbitrary IDs — FreeList asserts.)
+    ProceduralMeshDestroy(INVALID_CONTENT_ID);
     return TestResult::Passed;
 }
 

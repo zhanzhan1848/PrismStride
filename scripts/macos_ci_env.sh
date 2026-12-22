@@ -7,6 +7,8 @@
 #                      DOTNET_ROOT + MoltenVK ICD paths to GITHUB_ENV.
 #   ensure-naga        Ensure WGSL->SPIR-V compiler `naga` (brew naga-cli) is
 #                      available and export PRIMAL_CI_NAGA to GITHUB_ENV.
+#   ensure-bash5       Ensure Homebrew bash 5 is installed (macOS /bin/bash 3.2
+#                      crashes with SIGBUS/SIGABRT in VulkanShaderFreshnessGate).
 #   jobs               Print safe parallel compile job count (capped at 4 on
 #                      <=24GB unified-memory Macs to avoid swap freeze).
 #   run <cmd...>       Run command under `caffeinate -i -s nice -n 10` so
@@ -88,6 +90,31 @@ case "$cmd" in
         echo "${NAGA_BIN}"
         ;;
 
+    ensure-bash5)
+        BASH_BIN=""
+        for cand in /opt/homebrew/bin/bash /usr/local/bin/bash; do
+            if [ -x "$cand" ] && "$cand" --version | head -n 1 | grep -qE 'version [5-9]\.'; then
+                BASH_BIN="$cand"
+                break
+            fi
+        done
+        if [ -z "$BASH_BIN" ] && command -v brew >/dev/null 2>&1; then
+            echo "Homebrew bash 5 not found — installing bottled bash via Homebrew..." >&2
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install bash >&2
+            for cand in /opt/homebrew/bin/bash /usr/local/bin/bash; do
+                if [ -x "$cand" ]; then
+                    BASH_BIN="$cand"
+                    break
+                fi
+            done
+        fi
+        if [ -n "$BASH_BIN" ]; then
+            echo "Using bash 5: ${BASH_BIN} ($("${BASH_BIN}" --version | head -n 1))" >&2
+        else
+            echo "WARNING: bash 5 unavailable; falling back to system /bin/bash" >&2
+        fi
+        ;;
+
     jobs)
         MEM_GB=$(( $(sysctl -n hw.memsize) / 1073741824 ))
         NCPU="$(sysctl -n hw.ncpu)"
@@ -116,7 +143,7 @@ case "$cmd" in
         ;;
 
     *)
-        echo "Usage: $0 {setup-github-env|ensure-naga|jobs|run <cmd...>}" >&2
+        echo "Usage: $0 {setup-github-env|ensure-naga|ensure-bash5|jobs|run <cmd...>}" >&2
         exit 2
         ;;
 esac

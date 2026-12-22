@@ -180,6 +180,7 @@ jobs:
         run: |
           ./scripts/check_env.sh --profile minimal
           ./scripts/check_env.sh --profile vulkan
+          bash scripts/macos_ci_env.sh ensure-bash5
           NAGA_BIN="$(bash scripts/macos_ci_env.sh ensure-naga)"
           export PRIMAL_CI_NAGA="${NAGA_BIN}"
           bash scripts/macos_ci_env.sh run bash scripts/macos_build_vulkan_shaders.sh

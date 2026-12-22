@@ -1,18 +1,26 @@
-# macos-parity.yml — macOS self-hosted heavy GPU regression & Metal/Vulkan
-# parity workflow on MacMini M6 (labels: self-hosted, Vulkan, macOS, ARM64,
-# M6, MacMini, Metal).
+# macos-parity.yml — macOS 自托管 MacMini M6 (16GB) 完整 GPU 集成与视觉比对门禁
 #
-# Mirrors windows-parity.yml with macOS-appropriate hardware gates and strict
-# 16GB unified-memory throttling (JOBS<=4, nice -n 10, serial build trees,
-# PRIMAL_ISOLATED_OUTPUTS=ON so Metal and Vulkan trees never collide).
+# 对齐 windows-parity.yml 的双层级架构（所有 macOS 任务固定路由到 MacMini M6）：
+#   - Job 1 (export-gi-rooms, ubuntu-latest): 编译 PrimalBuild 并导出 Dynamic GI
+#     双房间弹射与定时开关门测试世界（零 MacMini 负载）。
+#   - Job 2 (macos-parity, MacMini M6):
+#       fast 模式（dev push 默认，约 5-8 min）：
+#         1) Metal 重度 GPU 套件 8 项 + Metal Fluid GPU 7 场景真机计算与渲染；
+#         2) Dynamic GI 完整集成与视觉验证（Part A）：
+#            - TestVulkanAnalyticLightVisibility（真机 MoltenVK + Validation Layers）
+#            - PrimalPlayer 光照表双入口校验（Vulkan/MoltenVK + Metal）
+#            - 导出双房间 1080p 弹射 + 开关门时序响应（Vulkan/MoltenVK + Metal）+ 视觉产物上传
+#       full 模式（PR / 夜间 05:00 北京时间 / workflow_dispatch 默认）：
+#         包含 fast 全部项，外加（Part B）：
+#         3) MoltenVK 重度 GPU 套件 + Fluid Vulkan 实测；
+#         4) R2 SHA-256 校验缓存 Sponza 资产（asset-manifests/sponza.json windows-f350 组）；
+#         5) TestRHISponzaShared M2-M6 回归（7 条 Vulkan 轨迹 + 16 帧 M6 严格帧校验 + 本机逐字节基线）；
+#         6) TestVulkanSponzaRenderGraph f350 400 帧抓帧（GI-on mode 7 / GI-off / mode 0）
+#            + 与仓库冻结基准图 PSNR/SSIM 视觉比对 + 三联对比图 PNG（ref | macmini | 8x diff）制品上传。
 #
-# Gates:
-#   1. Metal heavy GPU suite: ForwardRendererIntegration, PRT, VT, TAA/Depth,
-#      MetalHZBMips, GPU Mesher, Metal Animation Skinning, and all 7 Fluid GPU
-#      compute/render fixtures.
-#   2. Vulkan (MoltenVK) heavy GPU suite (full / nightly / PR): VT, Stress,
-#      ForwardRendererIntegration, StandardPipelineSmoke, Lumen SSAO, SSR,
-#      IBL, TAA, Bloom, and Fluid GPU Vulkan compute/render fixtures.
+# 16GB 统一内存安全纪律：
+#   - 编译并发受 scripts/macos_ci_env.sh jobs 限流（<=4），全程 caffeinate -i -s nice -n 10 防休眠与卡死；
+#   - Metal 与 Vulkan 构建树严格隔离（build-macparity-metal / build-macparity-vulkan，PRIMAL_ISOLATED_OUTPUTS=ON）。
 
 name: macos-parity
 
@@ -21,45 +29,67 @@ on:
     branches: [dev]
     paths:
       - '.github/workflows/macos-parity.yml'
-      - 'scripts/macos_ci_env.sh'
       - 'Engine/Graphics/RHI/**'
-      - 'Engine/Graphics/Metal/**'
-      - 'Engine/Graphics/Vulkan/**'
       - 'Engine/Graphics/Lumen/**'
       - 'Engine/Graphics/RenderGraph/**'
       - 'Engine/Graphics/RenderPipeline/**'
-      - 'Engine/Graphics/Lighting/**'
-      - 'Engine/Graphics/Material/**'
+      - 'Engine/Graphics/Metal/**'
+      - 'Engine/Graphics/Vulkan/**'
       - 'Engine/Graphics/Nanite/**'
       - 'Engine/Graphics/VirtualTexture/**'
+      - 'Engine/Graphics/Fluid/**'
       - 'Engine/Graphics/Passes/**'
       - 'Engine/Graphics/ForwardRenderer.*'
       - 'Engine/Graphics/Renderer.*'
-      - 'Engine/Simulation/Fluid/**'
+      - 'Engine/Graphics/SceneDataAdapter.*'
       - 'EngineTest/IntegrationTests/**'
       - 'EngineTest/UnitTests/RHI/**'
       - 'EngineTest/UnitTests/Graphics/**'
+      - 'EngineTest/FluidTests/**'
+      - 'Testing/DynamicGI/**'
+      - 'Tools/PrimalPlayer/**'
+      - 'scripts/macos_ci_env.sh'
+      - 'scripts/macos_build_vulkan_shaders.sh'
+      - 'scripts/macos_f350_parity.py'
+      - 'scripts/win-ci/run_harness.py'
+      - 'scripts/win-ci/compare_f350.py'
+      - 'scripts/m6_gi_verify.py'
   pull_request:
     branches: [dev]
     paths:
       - '.github/workflows/macos-parity.yml'
       - 'Engine/Graphics/RHI/**'
-      - 'Engine/Graphics/Metal/**'
-      - 'Engine/Graphics/Vulkan/**'
       - 'Engine/Graphics/Lumen/**'
       - 'Engine/Graphics/RenderGraph/**'
       - 'Engine/Graphics/RenderPipeline/**'
-      - 'Engine/Simulation/Fluid/**'
+      - 'Engine/Graphics/Metal/**'
+      - 'Engine/Graphics/Vulkan/**'
+      - 'Engine/Graphics/Nanite/**'
+      - 'Engine/Graphics/VirtualTexture/**'
+      - 'Engine/Graphics/Fluid/**'
+      - 'Engine/Graphics/Passes/**'
+      - 'Engine/Graphics/ForwardRenderer.*'
+      - 'Engine/Graphics/Renderer.*'
+      - 'Engine/Graphics/SceneDataAdapter.*'
       - 'EngineTest/IntegrationTests/**'
       - 'EngineTest/UnitTests/RHI/**'
       - 'EngineTest/UnitTests/Graphics/**'
+      - 'EngineTest/FluidTests/**'
+      - 'Testing/DynamicGI/**'
+      - 'Tools/PrimalPlayer/**'
+      - 'scripts/macos_ci_env.sh'
+      - 'scripts/macos_build_vulkan_shaders.sh'
+      - 'scripts/macos_f350_parity.py'
+      - 'scripts/win-ci/run_harness.py'
+      - 'scripts/win-ci/compare_f350.py'
+      - 'scripts/m6_gi_verify.py'
   schedule:
-    # Nightly full Metal + MoltenVK GPU regression (05:00 Beijing time, offset from Windows 04:00)
+    # 每日 05:00 北京时间全量 GPU + Sponza 视觉回归（与 windows-parity 04:00 错峰）
     - cron: '0 21 * * *'
   workflow_dispatch:
     inputs:
       suite:
-        description: 'Gate tier: fast (Metal heavy + Fluid GPU), full (Metal + MoltenVK heavy + Fluid GPU)'
+        description: '回归档位：fast（Metal 重度 + Fluid + Dynamic GI 视觉验证），full（+ MoltenVK 重度 + Sponza M2-M6 + f350 PSNR/SSIM 视觉比对）'
         required: false
         default: 'full'
         type: choice
@@ -67,7 +97,7 @@ on:
           - fast
           - full
       clean_build:
-        description: 'Clean isolated parity build trees before configuring'
+        description: '清理持久化隔离构建树后全量重编'
         required: false
         default: false
         type: boolean
@@ -76,14 +106,43 @@ concurrency:
   group: macos-parity-${{ github.ref }}-${{ github.event_name == 'schedule' && 'nightly' || 'ci' }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
+  export-gi-rooms:
+    name: Export Dynamic GI two-room inputs (macOS Parity)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Build exporter and package the four cameras and scripted door
+        run: |
+          dotnet publish Tools/PrimalBuild/PrimalBuild.csproj -c Release --nologo -o "$RUNNER_TEMP/gi-exporter"
+          python3 Testing/DynamicGI/player_bounce_room.py gi-room-inputs --exporter "$RUNNER_TEMP/gi-exporter/PrimalBuild"
+          python3 Testing/DynamicGI/player_door_response.py gi-door-inputs --exporter "$RUNNER_TEMP/gi-exporter/PrimalBuild"
+          mkdir -p gi-room-package/door
+          cp -R gi-room-inputs/{onscreen,offscreen,panel,sealed}-world gi-room-inputs/reference.json gi-room-package/
+          cp -R gi-door-inputs/offscreen-world gi-door-inputs/reference.json gi-room-package/door/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-dynamic-gi-room-inputs
+          path: gi-room-package/
+          if-no-files-found: error
+          retention-days: 7
+
   macos-parity:
-    name: macOS GPU Parity (Metal + MoltenVK / MacMini M6)
+    name: macOS GPU Parity (Metal + MoltenVK + Visual Gates / MacMini M6)
+    needs: export-gi-rooms
+    if: ${{ !cancelled() }}
     runs-on: [self-hosted, Vulkan, macOS, ARM64, M6, MacMini, Metal]
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       PRIMAL_MAC_PARITY_FULL: ${{ (github.event_name == 'schedule' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.suite != 'fast')) && '1' || '0' }}
-
+      PRIMAL_SPONZA_R2_URL: https://pub-e0a46516544c4038bea407d5fe82f92a.r2.dev
     steps:
       - name: 检出仓库
         uses: actions/checkout@v4
@@ -91,11 +150,13 @@ jobs:
           fetch-depth: 1
           clean: false
 
-      - name: 配置自托管 macOS PATH / MoltenVK
+      - name: 配置自托管 macOS PATH / DOTNET_ROOT / MoltenVK 并清理上次产物
         run: |
           bash scripts/macos_ci_env.sh setup-github-env
+          rm -rf ci-out macparity-*.log
+          mkdir -p ci-out/dynamic-gi ci-out/dynamic-gi-metal ci-out/harness ci-out/f350
 
-      - name: 可选清理隔离构建树
+      - name: 可选深度清理隔离构建树
         if: inputs.clean_build == true
         run: |
           rm -rf build-macparity-metal build-macparity-vulkan
@@ -108,18 +169,22 @@ jobs:
             third_party/lua \
             third_party/astc-encoder \
             third_party/JoltPhysics \
+            third_party/pmp-library \
             third_party/eigen \
             third_party/libigl \
-            third_party/pmp-library \
             third_party/xatlas
           bash scripts/ci_meshopt_fallback.sh
           bash scripts/ci_vhacd_fallback.sh
 
-      - name: 环境诊断（Metal + Vulkan）
+      - name: 环境诊断（Metal + Vulkan + naga）与 SPIR-V 着色器预构建
         run: |
           ./scripts/check_env.sh --profile minimal
           ./scripts/check_env.sh --profile vulkan
+          NAGA_BIN="$(bash scripts/macos_ci_env.sh ensure-naga)"
+          export PRIMAL_CI_NAGA="${NAGA_BIN}"
+          bash scripts/macos_ci_env.sh run bash scripts/macos_build_vulkan_shaders.sh
 
+      # ==================== 1. Metal 重度 GPU 与 Fluid 7 场景 ====================
       - name: Metal 重度 GPU 套件编译（隔离树 build-macparity-metal）
         run: |
           JOBS="$(bash scripts/macos_ci_env.sh jobs)"
@@ -144,7 +209,7 @@ jobs:
             TestFluidEffectsGpu \
             --parallel "${JOBS}"
 
-      - name: Metal 重度 GPU 套件实测
+      - name: Metal 重度 GPU 套件实测（8 项）
         run: |
           set -o pipefail
           bash scripts/macos_ci_env.sh run ctest --test-dir build-macparity-metal --output-on-failure --timeout 360 --no-tests=error \
@@ -158,48 +223,275 @@ jobs:
             -R "^FluidGpu_" \
             | tee macparity-fluid-metal.log
 
-      - name: Vulkan (MoltenVK) 重度 GPU 套件编译与实测（full / nightly / PR）
-        if: env.PRIMAL_MAC_PARITY_FULL == '1'
+      # ==================== 2. Vulkan (MoltenVK) + Dual-Backend Player 编译 ====================
+      - name: 配置并编译 Vulkan (MoltenVK) + PrimalPlayer 与 Sponza 视觉回归目标（Release 隔离树）
         run: |
-          NAGA_BIN="$(bash scripts/macos_ci_env.sh ensure-naga)"
-          export PRIMAL_CI_NAGA="${NAGA_BIN}"
-          bash scripts/macos_ci_env.sh run bash scripts/macos_build_vulkan_shaders.sh
-
           JOBS="$(bash scripts/macos_ci_env.sh jobs)"
-          echo "macos-parity Vulkan throttle: JOBS=${JOBS}"
+          echo "macos-parity Vulkan Release throttle: JOBS=${JOBS}"
           cmake -S . -B build-macparity-vulkan \
-            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_BUILD_TYPE=Release \
             -DENABLE_VULKAN=ON \
             -DBUILD_CONTENT_TOOLS=OFF \
             -DPRIMAL_ISOLATED_OUTPUTS=ON \
-            -DPRIMAL_NAGA="${NAGA_BIN}"
+            -DPRIMAL_BUILD_PLAYER=ON \
+            -DPRIMAL_NAGA="${PRIMAL_CI_NAGA:-naga}"
 
+          # Part A 目标（fast + full 均编译）：Analytic Visibility + Dual-Backend PrimalPlayer
           bash scripts/macos_ci_env.sh run cmake --build build-macparity-vulkan --target \
-            Engine TestVulkanVTPrimitives TestVulkanVTPrototype TestVulkanStress \
-            TestVulkanForwardRendererIntegration \
-            TestVulkanLumenSSAO TestVulkanSSRPass TestVulkanSSRComposite TestVulkanSSRTrace \
-            TestVulkanIBLPrecomputer TestVulkanTAA TestVulkanBloom \
-            TestFluidComputeGas TestFluidComputePbf TestFluidRenderComposite \
+            Engine EngineDLL PrimalPlayer TestVulkanAnalyticLightVisibility \
             --parallel "${JOBS}"
 
+          # Part B 目标（full 模式）：MoltenVK 重度套件 + Fluid Vulkan + Sponza M2-M6 + f350
+          if [ "${PRIMAL_MAC_PARITY_FULL}" = "1" ]; then
+            bash scripts/macos_ci_env.sh run cmake --build build-macparity-vulkan --target \
+              TestVulkanVTPrimitives TestVulkanVTPrototype TestVulkanStress \
+              TestVulkanForwardRendererIntegration \
+              TestVulkanLumenSSAO TestVulkanSSRPass TestVulkanSSRComposite TestVulkanSSRTrace \
+              TestVulkanIBLPrecomputer TestVulkanTAA TestVulkanBloom \
+              TestFluidComputeGas TestFluidComputePbf TestFluidRenderComposite \
+              TestRHISponzaShared TestVulkanSponzaRenderGraph \
+              --parallel "${JOBS}"
+          fi
+
+      # ==================== 3. Part A: Dynamic GI 完整集成与双后端视觉验证 ====================
+      - name: "[Part A] Vulkan (MoltenVK) Dynamic GI 解析可见性与光度学验证"
+        id: gi_analytic
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          if command -v vulkaninfo >/dev/null 2>&1; then
+            vulkaninfo --summary > ci-out/dynamic-gi/vulkaninfo.txt 2>&1 || true
+          fi
+          LOG="ci-out/dynamic-gi/analytic.log"
+          bash scripts/macos_ci_env.sh run ctest --test-dir build-macparity-vulkan \
+            -R '^TestVulkanAnalyticLightVisibility$' --no-tests=error --timeout 300 --verbose \
+            --output-log "${LOG}"
+          grep -F '[VulkanDevice] Picked physical device:' "${LOG}"
+          grep -F '[VulkanDevice] Initialized with validation layers enabled.' "${LOG}"
+          if grep -E '\[Vulkan validation\] ERROR:|Validation Error' "${LOG}"; then
+            echo "::error::Vulkan analytic run reported validation error"
+            exit 1
+          fi
+
+      - name: "[Part A] PrimalPlayer 光照表双入口校验（MoltenVK + Metal 双后端对拍）"
+        id: gi_player
+        continue-on-error: true
+        run: |
+          PLAYER="$PWD/build-macparity-vulkan/artifacts/Release/PrimalPlayer"
+          echo "Using PrimalPlayer: ${PLAYER}"
+
+          # 1) Vulkan (MoltenVK)
+          PRIMAL_SHADER_ROOT="$(dirname "${PLAYER}")" \
+            bash scripts/macos_ci_env.sh run python3 Testing/DynamicGI/player_graph_lights.py \
+              "${PLAYER}" --backend vulkan --evidence ci-out/dynamic-gi/player \
+              > ci-out/dynamic-gi/player.json
+          cat ci-out/dynamic-gi/player.json
+
+          # 2) Native Metal (cross-backend snapshot SHA256 parity!)
+          PRIMAL_SHADER_ROOT="$PWD" \
+            bash scripts/macos_ci_env.sh run python3 Testing/DynamicGI/player_graph_lights.py \
+              "${PLAYER}" --backend metal --evidence ci-out/dynamic-gi-metal/player \
+              > ci-out/dynamic-gi-metal/player.json
+          cat ci-out/dynamic-gi-metal/player.json
+
+          python3 - <<'PY'
+          import json
+          vk = json.load(open("ci-out/dynamic-gi/player.json"))
+          mtl = json.load(open("ci-out/dynamic-gi-metal/player.json"))
+          for k in ("mixed", "empty"):
+              assert vk[k]["snapshot_sha256"] == mtl[k]["snapshot_sha256"], (
+                  f"WorldLights snapshot mismatch ({k}): vk={vk[k]['snapshot_sha256']} mtl={mtl[k]['snapshot_sha256']}"
+              )
+          print(f"::notice::Dynamic GI Player light table PASS (Vulkan == Metal SHA256: mixed={vk['mixed']['snapshot_sha256'][:12]} empty={vk['empty']['snapshot_sha256'][:12]})")
+          PY
+
+      - name: "[Part A] 下载导出的 Dynamic GI 双房间与开关门测试世界"
+        id: gi_inputs
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-dynamic-gi-room-inputs
+          path: ci-out/dynamic-gi/rooms
+
+      - name: "[Part A] Vulkan (MoltenVK) 1080p 双房间弹射与开关门时序视觉验证"
+        id: gi_room_vk
+        if: ${{ success() && steps.gi_inputs.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          PLAYER="$PWD/build-macparity-vulkan/artifacts/Release/PrimalPlayer"
+          ROOMS="$PWD/ci-out/dynamic-gi/rooms"
+          export PRIMAL_SHADER_ROOT="$(dirname "${PLAYER}")"
+          export PRIMAL_GI_VIS_DIVISOR=4
+          export PRIMAL_SC_RADIOSITY_STRIDE=4
+
+          bash scripts/macos_ci_env.sh run python3 Testing/DynamicGI/player_bounce_room.py \
+            "${ROOMS}" --player "${PLAYER}" --run-name native --backend vulkan \
+            --bounce-samples 256 --spacing 64 \
+            | tee "${ROOMS}/gi_room_vk.log"
+
+          bash scripts/macos_ci_env.sh run python3 Testing/DynamicGI/player_door_response.py \
+            "${ROOMS}/door" --player "${PLAYER}" --run-name native-door --backend vulkan \
+            | tee "${ROOMS}/gi_door_vk.log"
+
+      - name: "[Part A] Native Metal 1080p 双房间弹射与开关门时序视觉验证"
+        id: gi_room_mtl
+        if: ${{ success() && steps.gi_inputs.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          PLAYER="$PWD/build-macparity-vulkan/artifacts/Release/PrimalPlayer"
+          ROOMS="$PWD/ci-out/dynamic-gi/rooms"
+          export PRIMAL_SHADER_ROOT="$PWD"
+          export PRIMAL_GI_VIS_DIVISOR=4
+          export PRIMAL_SC_RADIOSITY_STRIDE=4
+
+          bash scripts/macos_ci_env.sh run python3 Testing/DynamicGI/player_bounce_room.py \
+            "${ROOMS}" --player "${PLAYER}" --run-name metal --backend metal \
+            --bounce-samples 256 --spacing 64 \
+            | tee ci-out/dynamic-gi-metal/gi_room_mtl.log
+          cp -f "${ROOMS}/metal-measurements.json" ci-out/dynamic-gi-metal/metal-measurements.json
+
+          bash scripts/macos_ci_env.sh run python3 Testing/DynamicGI/player_door_response.py \
+            "${ROOMS}/door" --player "${PLAYER}" --run-name metal-door --backend metal \
+            | tee ci-out/dynamic-gi-metal/gi_door_mtl.log
+          cp -f "${ROOMS}/door/metal-door/door-response.json" ci-out/dynamic-gi-metal/door-response.json
+
+      - name: "[Part A] 上传 Dynamic GI 双后端视觉证据制品"
+        if: ${{ !cancelled() && (steps.gi_analytic.outcome != 'skipped' || steps.gi_player.outcome != 'skipped') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-dynamic-gi-${{ github.run_id }}
+          path: |
+            ci-out/dynamic-gi/*.log
+            ci-out/dynamic-gi/*.txt
+            ci-out/dynamic-gi/*.json
+            ci-out/dynamic-gi/rooms/*.json
+            ci-out/dynamic-gi/rooms/*.log
+            ci-out/dynamic-gi/rooms/*/final/*.png
+            ci-out/dynamic-gi/rooms/door/*/door-response.json
+            ci-out/dynamic-gi/rooms/door/*/final/*.png
+            ci-out/dynamic-gi-metal/*.json
+            ci-out/dynamic-gi-metal/*.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      # ==================== 4. Part B: MoltenVK 重度 + Sponza M2-M6 + f350 视觉比对 ====================
+      - name: "[Part B] MoltenVK 重度 GPU 与 Fluid Vulkan 实测"
+        if: env.PRIMAL_MAC_PARITY_FULL == '1'
+        run: |
           set -o pipefail
           bash scripts/macos_ci_env.sh run ctest --test-dir build-macparity-vulkan --output-on-failure --timeout 360 --no-tests=error \
             -R "^(TestVulkanVTPrimitives|TestVulkanVTPrototype|TestVulkanStress|TestVulkanForwardRendererIntegration|TestVulkanLumenSSAO|TestVulkanSSRPass|TestVulkanSSRComposite|TestVulkanSSRTrace|TestVulkanIBLPrecomputer|TestVulkanTAA|TestVulkanBloom|FluidGpu_TestFluidComputeGas|FluidGpu_TestFluidComputePbf|FluidGpu_TestFluidRenderComposite)$" \
             | tee macparity-vulkan.log
 
-      - name: 汇总 macOS Parity 报告到 Step Summary
-        if: always()
+      - name: "[Part B] 拉取并校验 R2 Sponza 视觉回归资产（本机持久化缓存，SHA-256 门禁）"
+        if: env.PRIMAL_MAC_PARITY_FULL == '1'
+        run: |
+          bash scripts/macos_ci_env.sh run python3 scripts/fetch_assets.py \
+            --manifest asset-manifests/sponza.json --root . \
+            fetch windows-f350 --source "${PRIMAL_SPONZA_R2_URL}"
+          python3 scripts/fetch_assets.py \
+            --manifest asset-manifests/sponza.json --root . \
+            verify windows-f350
+
+      - name: "[Part B] Sponza Harness M2-M6 回归（7 条 Vulkan 轨迹 + M6 严格帧校验 + 逐字节基线）"
+        if: env.PRIMAL_MAC_PARITY_FULL == '1'
+        run: |
+          EXE="$PWD/build-macparity-vulkan/artifacts/Release/TestRHISponzaShared"
+          BASELINE="${PRIMAL_CI_MACOS_HARNESS_BASELINE:-$HOME/.cache/primal-macos-harness-baseline}"
+          set +e
+          bash scripts/macos_ci_env.sh run python3 scripts/win-ci/run_harness.py \
+            --repo . --exe "${EXE}" --out ci-out/harness \
+            --platforms vulkan --baseline "${BASELINE}"
+          RC=$?
+          set -e
+          echo "${RC}" > ci-out/harness_gate_exit.txt
+          if [ -f ci-out/harness/harness_summary.md ]; then
+            cat ci-out/harness/harness_summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: "[Part B] Sponza f350 400 帧视觉抓帧 + PSNR/SSIM 门禁 + 三联对比图"
+        if: env.PRIMAL_MAC_PARITY_FULL == '1'
+        run: |
+          EXE="$PWD/build-macparity-vulkan/artifacts/Release/TestVulkanSponzaRenderGraph"
+          set +e
+          bash scripts/macos_ci_env.sh run python3 scripts/macos_f350_parity.py \
+            --repo . --exe "${EXE}" --out ci-out/f350 \
+            --summary "$GITHUB_STEP_SUMMARY"
+          RC=$?
+          set -e
+          echo "${RC}" > ci-out/parity_gate_exit.txt
+
+      # ==================== 5. 最终门禁裁决与视觉制品上传 ====================
+      - name: 上传 Harness M2-M6 与 f350 视觉比对制品
+        if: always() && env.PRIMAL_MAC_PARITY_FULL == '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-f350-and-harness-${{ github.run_id }}
+          path: |
+            ci-out/harness/runs.json
+            ci-out/harness/*.txt
+            ci-out/harness/*.md
+            ci-out/harness/*.log
+            ci-out/harness/verify/*/report.json
+            ci-out/f350/*.png
+            ci-out/f350/*.ppm
+            ci-out/f350/*.json
+            ci-out/f350/*.md
+            ci-out/f350/*.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: 汇总 macOS Parity 报告并执行最终门禁裁决
+        if: ${{ !cancelled() }}
         run: |
           {
             echo "### macOS GPU Parity Summary (MacMini M6)"
             echo ""
-            echo "- Mode: \`$([ "${PRIMAL_MAC_PARITY_FULL}" = "1" ] && echo "full (Metal + MoltenVK)" || echo "fast (Metal + Fluid GPU)")\`"
+            echo "- Mode: \`$([ "${PRIMAL_MAC_PARITY_FULL}" = "1" ] && echo "full (Metal + MoltenVK + Dynamic GI + Sponza M2-M6 & f350)" || echo "fast (Metal + Fluid GPU + Dynamic GI)")\`"
             for f in macparity-metal.log macparity-fluid-metal.log macparity-vulkan.log; do
               if [ -f "$f" ]; then
                 echo "- **${f}**: $(grep -E 'tests passed|Total Test time' "$f" | tr '\n' ' ')"
               fi
             done
+            echo "- **Dynamic GI Analytic (MoltenVK)**: \`${{ steps.gi_analytic.outcome }}\`"
+            echo "- **Dynamic GI Player Light Table (Vulkan == Metal)**: \`${{ steps.gi_player.outcome }}\`"
+            echo "- **Dynamic GI Two-Room & Door (MoltenVK)**: \`${{ steps.gi_room_vk.outcome }}\`"
+            echo "- **Dynamic GI Two-Room & Door (Metal)**: \`${{ steps.gi_room_mtl.outcome }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+          RED=0
+          for kv in \
+            "gi_analytic=${{ steps.gi_analytic.outcome }}" \
+            "gi_player=${{ steps.gi_player.outcome }}" \
+            "gi_room_vk=${{ steps.gi_room_vk.outcome }}" \
+            "gi_room_mtl=${{ steps.gi_room_mtl.outcome }}"; do
+            echo "[verdict] ${kv}"
+            case "${kv}" in
+              *=success) ;;
+              *) RED=1 ;;
+            esac
+          done
+
+          if [ "${PRIMAL_MAC_PARITY_FULL}" = "1" ]; then
+            for pair in "harness:ci-out/harness_gate_exit.txt" "f350:ci-out/parity_gate_exit.txt"; do
+              name="${pair%%:*}"
+              file="${pair#*:}"
+              if [ -f "${file}" ]; then
+                val="$(tr -d '[:space:]' < "${file}")"
+                echo "[verdict] ${name}=${val}"
+                if [ "${val}" != "0" ]; then RED=1; fi
+              else
+                echo "[verdict] ${name}=missing"
+                RED=1
+              fi
+            done
+          fi
+
+          if [ "${RED}" -ne 0 ]; then
+            echo "::error::One or more macOS parity visual/integration gates failed — see Step Summary and uploaded PNG/triptych artifacts."
+            exit 1
+          fi
+          echo "[verdict] ALL macOS parity gates GREEN."
 
       - name: 上传 macOS Parity 日志制品
         if: always()

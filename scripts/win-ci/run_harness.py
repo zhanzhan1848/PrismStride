@@ -270,6 +270,8 @@ def main():
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--skip-m6-verify", action="store_true")
     ap.add_argument("--m6-script", default=None)
+    ap.add_argument("--platforms", default="",
+                    help="Comma-separated platform filter (e.g. 'vulkan'); empty runs full matrix")
     args = ap.parse_args()
 
     # Create the out root before any early exit (usage errors, baseline
@@ -282,19 +284,28 @@ def main():
     if not os.path.isdir(repo):
         fail_usage("repo not found: %s" % repo)
     if not os.path.isfile(exe):
-        fail_usage("TestRHISponzaShared.exe not found: %s" % exe)
+        fail_usage("TestRHISponzaShared binary not found: %s" % exe)
     m6_script = args.m6_script or os.path.join(
         repo, "scripts", "m6_gi_verify.py")
     if not args.skip_m6_verify and not os.path.isfile(m6_script):
         fail_usage("m6_gi_verify.py not found: %s" % m6_script)
 
+    selected_platforms = {p.strip().lower() for p in args.platforms.split(",") if p.strip()}
+    selected_matrix = [row for row in MATRIX
+                       if not selected_platforms or row[1].lower() in selected_platforms]
+    if not selected_matrix:
+        fail_usage("no harness runs matched --platforms=%r" % args.platforms)
+
     os.makedirs(out_root, exist_ok=True)
-    print("[harness] RUN-ALL START %s" %
-          time.strftime("%Y-%m-%d %H:%M:%S"), flush=True)
+    print("[harness] RUN-ALL START %s (runs=%d%s)" % (
+        time.strftime("%Y-%m-%d %H:%M:%S"),
+        len(selected_matrix),
+        ", platforms=" + ",".join(sorted(selected_platforms)) if selected_platforms else "",
+    ), flush=True)
 
     records = []
     gate = {"runs_ok": True, "baseline_ok": True, "m6_ok": True}
-    for name, platform, traj, overrides in MATRIX:
+    for name, platform, traj, overrides in selected_matrix:
         rec = run_one(name, platform, traj, overrides, repo, exe, out_root)
         rec["run_dir_abs"] = os.path.join(out_root, name)
         records.append(rec)
@@ -302,8 +313,9 @@ def main():
             gate["runs_ok"] = False
 
     total_frames = sum(r["frames_written"] for r in records)
-    print("[harness] total frames written: %d (official r11 reference: 276)"
-          % total_frames, flush=True)
+    expected_total = sum(EXPECTED_COUNTS.get(r["name"], 0) for r in records)
+    print("[harness] total frames written: %d (official r11 reference: %d)"
+          % (total_frames, expected_total), flush=True)
     counts_note = []
     for rec in records:
         exp = EXPECTED_COUNTS.get(rec["name"])
@@ -324,12 +336,12 @@ def main():
     m6_results = []
     if not args.skip_m6_verify:
         m6_results, m6_ok = verify_m6(records, out_root, repo, m6_script)
-        if len(m6_results) < 20:
-            # Vacuous pass is not a pass: the official r11 gate verified 20
-            # export frames (d3d12 full 12 + d3d12 fixed 4 + vk fixed 4).
+        min_m6_frames = 20 if not selected_platforms else 16
+        if len(m6_results) < min_m6_frames:
+            # Vacuous pass is not a pass: full matrix verifies >=20 export frames;
+            # single-platform vulkan matrix verifies 16 (vk-m6-full 12 + vk-m6-fixed 4).
             print("[m6-verify] GATE FAIL - only %d export frames found, "
-                  "expected >= 20 (d3d12 full 12 + d3d12 fixed 4 + vk fixed "
-                  "4 minimum)" % len(m6_results), flush=True)
+                  "expected >= %d" % (len(m6_results), min_m6_frames), flush=True)
             m6_ok = False
         gate["m6_ok"] = m6_ok
         passed = sum(1 for r in m6_results if r["pass"])
@@ -389,7 +401,7 @@ def main():
     # Markdown summary for $GITHUB_STEP_SUMMARY (appended by the workflow).
     with open(os.path.join(out_root, "harness_summary.md"), "w",
               encoding="utf-8") as fh:
-        fh.write("### Harness M2-M6 (TestRHISponzaShared) - 18 runs\n\n")
+        fh.write("### Harness M2-M6 (TestRHISponzaShared) - %d runs\n\n" % len(records))
         fh.write("| run | platform | exit | frames | baseline (same/differ/"
                  "miss) |\n|---|---|---|---|---|\n")
         for rec in records:
@@ -404,7 +416,7 @@ def main():
             fh.write("| %s | %s | %s | %d | %s |\n" %
                      (rec["name"], rec["platform"], rec["exit_code"],
                       rec["frames_written"], bs))
-        fh.write("\nTotal frames: %d (official r11: 276). " % total_frames)
+        fh.write("\nTotal frames: %d (official r11: %d). " % (total_frames, expected_total))
         fh.write("M6 strict: %d/%d PASS.\n" %
                  (sum(1 for r in m6_results if r["pass"]), len(m6_results)))
         fh.write("Baseline: %s\n" % (baseline_note or

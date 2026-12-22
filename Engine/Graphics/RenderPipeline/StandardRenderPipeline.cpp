@@ -1267,7 +1267,8 @@ static void ApplyGIaxes(const lumen::GIFiveAxisConfig& axes,
 // Lifecycle
 // ============================================================================
 
-StandardRenderPipeline::StandardRenderPipeline(bool vulkan_world_gi) : product_world_gi_(vulkan_world_gi) {}
+StandardRenderPipeline::StandardRenderPipeline(bool vulkan_world_gi, BounceSubmission bounce)
+    : product_world_gi_(vulkan_world_gi), bounce_submission_(bounce) {}
 
 StandardRenderPipeline::~StandardRenderPipeline() {
     if (!TryShutdown()) {
@@ -2829,12 +2830,18 @@ void StandardRenderPipeline::InitializeSubsystems() {
     if (const char* option = std::getenv("PRIMAL_VK_WORLD_BOUNCE_REFERENCE");
         option && std::strcmp(option, "1") == 0) bounceSamples = 2048;
     world_bounce_requested_ = world_lights_enabled_ && bounceSamples != 0;
+    segmented_bounce_ = false;
     if (world_bounce_requested_) {
         const bool isMetalBounce = wlPlatform == RHIPlatform::Metal;
         auto bytes = SelfLoadShaderSource(isMetalBounce ? "WorldBounceReference.metal" :
                                           p4Audit ? "Lumen/WorldBounceReference_p4.comp" : "Lumen/WorldBounceReference.comp",
                                           wlPlatform, ShaderStage::Compute, isMetalBounce ? "Lumen/" : "");
-        const auto order = WorldBounceReference::RequestedOrder();
+        auto order = WorldBounceReference::RequestedOrder();
+        if (wlPlatform == RHIPlatform::D3D12 && order != WorldBounceReference::Order::One) {
+            // A depth request alone cannot authorize submitting a borrowed list.
+            segmented_bounce_ = bounce_submission_ == BounceSubmission::SynchronousRows;
+            if (!segmented_bounce_) order = WorldBounceReference::Order::One;
+        }
         // Avoid compiling the nested traversal into the default Metal PSO.
         if (isMetalBounce && order == WorldBounceReference::Order::One && !bytes.empty()) {
             constexpr std::string_view one = "#define PRIMAL_WORLD_ONE_ONLY 1\n";
@@ -10598,7 +10605,9 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         const bool executed = graph.ExecuteChecked(cmd);
         if (!executed || (borrowed_light_slots_ && light_slots_.Pending() &&
                           !light_slots_.Executed(cbIdx, lightRecording.serial))) {
-            DiscardCurrentRecording(cbIdx);
+            // The synchronous owner resolves a possibly submitted prefix via
+            // FinishOffscreenSubmission before releasing tracked resources.
+            if (!segmented_bounce_) DiscardCurrentRecording(cbIdx);
             requires_recording_rebuild_ = true;
             PRIMAL_LOG_STREAM(Error, "Render") << (executed
                 ? "[SurfaceCache] borrowed graph recording failed" : "[RenderGraph] recording failed");
@@ -10884,6 +10893,11 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     renderGraph_->SetTrackedRecordingSlot(cbIdx);
     if (!renderGraph_->ExecuteChecked(cmd)) {
         cmd->End();
+        if (segmented_bounce_) {
+            requires_recording_rebuild_ = true;
+            FinishOffscreenSubmission(cbIdx, signalFence, cmdHandle, false);
+            return;
+        }
         RejectNaniteRecording(cbIdx);
         device_->DestroyCommandBuffer(cmdHandle);
         lumencompare::DiscardPending(device_);

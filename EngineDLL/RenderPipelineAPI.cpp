@@ -1184,7 +1184,9 @@ static u32 CreateOwnedPipeline(u64 device_handle, bool world_gi) {
     if (world_gi && device->GetPlatform() != rhi::RHIPlatform::Vulkan &&
         device->GetPlatform() != rhi::RHIPlatform::Metal &&
         device->GetPlatform() != rhi::RHIPlatform::D3D12) return 0;
-    auto* pipeline = new StandardRenderPipeline(world_gi);
+    using BounceSubmission = StandardRenderPipeline::BounceSubmission;
+    auto* pipeline = new StandardRenderPipeline(world_gi, world_gi ? BounceSubmission::SynchronousRows
+                                                                 : BounceSubmission::SingleList);
     const bool track = world_gi && PlayerResourceTracking::Enabled("PRIMAL_P1_PLAYER");
     if (track) {
         const auto& info = device->GetDeviceInfo();

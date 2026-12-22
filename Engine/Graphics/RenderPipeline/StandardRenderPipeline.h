@@ -76,7 +76,8 @@ class NaniteStreamingManager;
 class StandardRenderPipeline : public RenderPipeline {
 public:
     StandardRenderPipeline() = default;
-    explicit StandardRenderPipeline(bool vulkan_world_gi);
+    enum class BounceSubmission { SingleList, SynchronousRows };
+    explicit StandardRenderPipeline(bool vulkan_world_gi, BounceSubmission bounce = BounceSubmission::SingleList);
     bool WorldGIReady() const;
     // Native parity fixture only. Keep world shadow, deferred, SC, DDGI and
     // bounce selection on the same existing initialization policy.
@@ -96,6 +97,8 @@ public:
 
     /// Render using a pre-allocated command buffer (matches TestNaniteStreamingPipeline pattern).
     /// The caller manages CB lifecycle: Reset() + Begin() before, End() + Submit() after.
+    /// Only a synchronous owner opting into SynchronousRows allows the D3D12
+    /// two-bounce reference to submit and wait on prefixes of this list.
     void RenderWithCommandBuffer(RenderScene& scene, RenderView& view,
                                   rhi::ResourceHandle target, const rhi::TextureDesc& targetDesc,
                                   rhi::RHICommandBuffer* cmd, u32 bufferIndex,
@@ -738,6 +741,8 @@ private:
     WorldShadowAtlas world_shadow_atlas_;
     u32 world_shadow_pages_ = 0;
     bool product_world_gi_ = false;
+    BounceSubmission bounce_submission_ = BounceSubmission::SingleList;
+    bool segmented_bounce_{};
     bool force_legacy_lighting_for_test_ = false;
     bool world_lights_enabled_ = false;
     std::optional<u32> world_light_sampling_seed_; // Vulkan main view, selected with the shader

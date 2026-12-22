@@ -7,9 +7,14 @@
 #                      DOTNET_ROOT + MoltenVK ICD paths to GITHUB_ENV.
 #   jobs               Print safe parallel compile job count (capped at 4 on
 #                      <=24GB unified-memory Macs to avoid swap freeze).
+#   run <cmd...>       Run command under `caffeinate -i -s nice -n 10` so
+#                      MacMini never enters idle/system sleep mid-job (which
+#                      otherwise triggers GitHub's 10-minute lost-heartbeat
+#                      cancellation) while keeping UI/heartbeat responsive.
 set -euo pipefail
 
 cmd="${1:-}"
+shift || true
 case "$cmd" in
     setup-github-env)
         for p in /opt/homebrew/bin /opt/homebrew/sbin /usr/local/bin /usr/local/share/dotnet "$HOME/.dotnet"; do
@@ -58,8 +63,20 @@ case "$cmd" in
         echo "$JOBS"
         ;;
 
+    run)
+        if [ $# -eq 0 ]; then
+            echo "Usage: $0 run <command...>" >&2
+            exit 2
+        fi
+        if command -v caffeinate >/dev/null 2>&1; then
+            exec caffeinate -i -s nice -n 10 "$@"
+        else
+            exec nice -n 10 "$@"
+        fi
+        ;;
+
     *)
-        echo "Usage: $0 {setup-github-env|jobs}" >&2
+        echo "Usage: $0 {setup-github-env|jobs|run <cmd...>}" >&2
         exit 2
         ;;
 esac

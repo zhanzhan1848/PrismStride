@@ -1199,8 +1199,8 @@ jobs:
           echo "macOS build throttle: mem=$(( $(sysctl -n hw.memsize) / 1073741824 ))GB, ncpu=$(sysctl -n hw.ncpu) -> JOBS=${JOBS}"
           cmake -S . -B build-wt -DCMAKE_BUILD_TYPE=DebugEditor
 
-          # 1) 核心库、Shader、CLI 与离线烘焙工具
-          nice -n 10 cmake --build build-wt \
+          # 1) 核心库、Shader、CLI 与离线烘焙工具（caffeinate -i -s 防止长编期间 MacMini 休眠断联）
+          bash scripts/macos_ci_env.sh run cmake --build build-wt \
             --target Engine ContentTools EngineDLL PrimalEngineCli vtbake \
             --parallel "${JOBS}"
 
@@ -1210,10 +1210,10 @@ jobs:
              || [ -f third_party/FBX_SDK/Mac/include/fbxsdk.h ]; then
             CT_TARGETS+=(TestFbxSkeletalImporter)
           fi
-          nice -n 10 cmake --build build-wt --target "${CT_TARGETS[@]}" --parallel "${JOBS}"
+          bash scripts/macos_ci_env.sh run cmake --build build-wt --target "${CT_TARGETS[@]}" --parallel "${JOBS}"
 
           # 3) Metal 真机 RHI 单元测试（全部无头离屏，排除窗口 TestMetalSwapChain）
-          nice -n 10 cmake --build build-wt --target \
+          bash scripts/macos_ci_env.sh run cmake --build build-wt --target \
             TestMetalMath TestMetalDevice TestMetalResource TestMetalTexture \
             TestMetalContentFormatConversion TestMetalCommandBuffer TestMetalResourceBinding \
             TestMetalSyncQuery TestMetalBlendState TestMetalShaderPipeline TestMetalDescriptorSet \
@@ -1222,7 +1222,7 @@ jobs:
             --parallel "${JOBS}"
 
           # 4) C ABI 离屏渲染集成测试 + 核心引擎无头单元测试
-          nice -n 10 cmake --build build-wt --target \
+          bash scripts/macos_ci_env.sh run cmake --build build-wt --target \
             TestRendererRHIDevice TestEngineDLLLifecycle TestRenderFrameAPI \
             TestLightCameraAPI TestRenderPipelineAPI TestMiscRenderingAPIs \
             TestMediatedDataFlow TestPipelineRenderFrame \
@@ -1238,19 +1238,19 @@ jobs:
 
       - name: C++ ContentTools 与核心无头单元测试
         run: |
-          ctest --test-dir build-wt --output-on-failure --timeout 180 --no-tests=error -R "^(TestAssetPipeline|TestGltfImporter|TestGltfSkeletalImporter|TestLegacyTangentPipeline|TestFbxSkeletalImporter|StandaloneRHI_Test|StandaloneRHI_Device_Test|TestRHIDeviceFactory|TestRenderGraph|TestScriptFoundation|TestWFCSolver|UnitTransformHierarchy|UnitTestUiRuntime|UnitTestUiEvaluator|UnitTestUiWorldAnchor|UnitTestUiFocus|UnitTestUiTheme|UnitTestUiImageSampling|UnitTestAnimationRuntime|UnitTestIK|UnitTestAnimLayer|UnitTestNavigationBake|UnitTestNavigationPath|UnitTestNavigationSerialize|UnitTestNavigationRuntime|UnitTestGameplayMachine|UnitTestGameplayPredicates|UnitTestGameplayTrace|UnitTestGameplayTask|UnitTestGameplayE2E|UnitTestWorldState|UnitTestWorldSlots|UnitTestAudioSpatial)$"
+          bash scripts/macos_ci_env.sh run ctest --test-dir build-wt --output-on-failure --timeout 180 --no-tests=error -R "^(TestAssetPipeline|TestGltfImporter|TestGltfSkeletalImporter|TestLegacyTangentPipeline|TestFbxSkeletalImporter|StandaloneRHI_Test|StandaloneRHI_Device_Test|TestRHIDeviceFactory|TestRenderGraph|TestScriptFoundation|TestWFCSolver|UnitTransformHierarchy|UnitTestUiRuntime|UnitTestUiEvaluator|UnitTestUiWorldAnchor|UnitTestUiFocus|UnitTestUiTheme|UnitTestUiImageSampling|UnitTestAnimationRuntime|UnitTestIK|UnitTestAnimLayer|UnitTestNavigationBake|UnitTestNavigationPath|UnitTestNavigationSerialize|UnitTestNavigationRuntime|UnitTestGameplayMachine|UnitTestGameplayPredicates|UnitTestGameplayTrace|UnitTestGameplayTask|UnitTestGameplayE2E|UnitTestWorldState|UnitTestWorldSlots|UnitTestAudioSpatial)$"
 
       - name: 真机 Metal RHI GPU 测试与 C ABI 离屏渲染测试
         run: |
-          ctest --test-dir build-wt --output-on-failure --timeout 180 --no-tests=error -R "^(TestMetalMath|TestMetalDevice|TestMetalResource|TestMetalTexture|TestMetalContentFormatConversion|TestMetalCommandBuffer|TestMetalResourceBinding|TestMetalSyncQuery|TestMetalBlendState|TestMetalShaderPipeline|TestMetalDescriptorSet|TestMetalSimplePBR|TestMetalDepthPrePass|TestMetalShadowPass|TestMetalToneMap|TestMetalCommandEncoding|TestMetalAnalyticLightVisibility|Engine_Integration_Tests_TestRendererRHIDevice|Engine_Integration_Tests_TestEngineDLLLifecycle|Engine_Integration_Tests_TestRenderFrameAPI|Engine_Integration_Tests_TestLightCameraAPI|Engine_Integration_Tests_TestRenderPipelineAPI|Engine_Integration_Tests_TestMiscRenderingAPIs|Engine_Integration_Tests_TestMediatedDataFlow|Engine_Integration_Tests_TestPipelineRenderFrame)$"
+          bash scripts/macos_ci_env.sh run ctest --test-dir build-wt --output-on-failure --timeout 180 --no-tests=error -R "^(TestMetalMath|TestMetalDevice|TestMetalResource|TestMetalTexture|TestMetalContentFormatConversion|TestMetalCommandBuffer|TestMetalResourceBinding|TestMetalSyncQuery|TestMetalBlendState|TestMetalShaderPipeline|TestMetalDescriptorSet|TestMetalSimplePBR|TestMetalDepthPrePass|TestMetalShadowPass|TestMetalToneMap|TestMetalCommandEncoding|TestMetalAnalyticLightVisibility|Engine_Integration_Tests_TestRendererRHIDevice|Engine_Integration_Tests_TestEngineDLLLifecycle|Engine_Integration_Tests_TestRenderFrameAPI|Engine_Integration_Tests_TestLightCameraAPI|Engine_Integration_Tests_TestRenderPipelineAPI|Engine_Integration_Tests_TestMiscRenderingAPIs|Engine_Integration_Tests_TestMediatedDataFlow|Engine_Integration_Tests_TestPipelineRenderFrame)$"
 
       - name: C# 构建与 CLI 单元测试
         run: |
           # 限制 MSBuild 并发节点并关闭 nodeReuse，避免在 16GB 机器上常驻吃内存
-          nice -n 10 dotnet build PrimalCli/PrimalCli.csproj -c DebugEditor -m:2 -nodeReuse:false --nologo -v q
-          nice -n 10 dotnet build PrimalEditor_Avalonia/PrimalEditor_Avalonia.csproj -c DebugEditor -m:2 -nodeReuse:false --nologo -v q
-          nice -n 10 dotnet build PrimalEditor_Avalonia.Tests/PrimalEditor_Avalonia.Tests.csproj -c DebugEditor -m:2 -nodeReuse:false --nologo -v q
-          nice -n 10 dotnet test PrimalEditor_Avalonia.Tests/PrimalEditor_Avalonia.Tests.csproj -c DebugEditor --no-build \
+          bash scripts/macos_ci_env.sh run dotnet build PrimalCli/PrimalCli.csproj -c DebugEditor -m:2 -nodeReuse:false --nologo -v q
+          bash scripts/macos_ci_env.sh run dotnet build PrimalEditor_Avalonia/PrimalEditor_Avalonia.csproj -c DebugEditor -m:2 -nodeReuse:false --nologo -v q
+          bash scripts/macos_ci_env.sh run dotnet build PrimalEditor_Avalonia.Tests/PrimalEditor_Avalonia.Tests.csproj -c DebugEditor -m:2 -nodeReuse:false --nologo -v q
+          bash scripts/macos_ci_env.sh run dotnet test PrimalEditor_Avalonia.Tests/PrimalEditor_Avalonia.Tests.csproj -c DebugEditor --no-build \
             --filter "FullyQualifiedName~Cli" --nologo
 
       - name: 离线链路（selftest / engine info / render / cook-mesh / bake-vt / 基线门禁）
@@ -1367,7 +1367,7 @@ jobs:
             -DPRIMAL_ENABLE_SOFT_BODY=ON
 
           # 1) 核心 Engine + Vulkan (MoltenVK) 无头 RHI 测试套件（排除窗口 SwapChain）
-          nice -n 10 cmake --build build-vulkan --target \
+          bash scripts/macos_ci_env.sh run cmake --build build-vulkan --target \
             Engine TestRHIDeviceFactory \
             TestVulkanDevice TestVulkanBuffer TestVulkanSync TestVulkanCommandBuffer \
             TestVulkanTriangle TestVulkanPushConstants TestVulkanDescriptorSet \
@@ -1384,7 +1384,7 @@ jobs:
             --parallel "${JOBS}"
 
           # 2) Jolt 刚体/角色/关节 + XPBD 柔体单元测试（标准 Debug 树）
-          nice -n 10 cmake --build build-vulkan --target \
+          bash scripts/macos_ci_env.sh run cmake --build build-vulkan --target \
             TestPhysicsSimulation TestPhysicsComponents TestPhysicsM4 \
             TestPhysicsJoints TestPhysicsCharacter \
             TestSoftBodySb0 TestSoftBodyCook TestSoftBodyWorld \
@@ -1393,11 +1393,11 @@ jobs:
 
       - name: 运行真机 Vulkan (MoltenVK) RHI GPU 测试套件
         run: |
-          ctest --test-dir build-vulkan --output-on-failure --timeout 180 --no-tests=error -R "^(TestRHIDeviceFactory|TestVulkanDevice|TestVulkanBuffer|TestVulkanSync|TestVulkanCommandBuffer|TestVulkanTriangle|TestVulkanPushConstants|TestVulkanDescriptorSet|TestVulkanSimplePBR|TestVulkanFormatParity|TestVulkanTextureUpdate|TestVulkanStagingUpload|TestVulkanLayeredRendering|TestVulkanComputeBytesLarge|TestVulkanSecondaryCommandBuffer|TestVulkanDepthAspect|TestVulkanDepthPrePass|TestVulkanShadowPass|TestVulkanBlurPass|TestVulkanVSMMomentsBlur|TestVulkanToneMap|TestVulkanTAA|TestVulkanToon|TestVulkanBloom|TestVulkanIBL_BRDFLUT|TestVulkanIBLPrecomputer|TestVulkanForwardRendererIntegration|TestVulkanNaniteSmoke|TestVulkanStandardPipelineSmoke|TestVulkanLumenSSAO|TestVulkanSSRPass|TestVulkanSSRComposite|TestVulkanSSRTrace|TestVulkanForwardPBR_Lite|TestVulkanScreenProbePlaceCenter)$"
+          bash scripts/macos_ci_env.sh run ctest --test-dir build-vulkan --output-on-failure --timeout 180 --no-tests=error -R "^(TestRHIDeviceFactory|TestVulkanDevice|TestVulkanBuffer|TestVulkanSync|TestVulkanCommandBuffer|TestVulkanTriangle|TestVulkanPushConstants|TestVulkanDescriptorSet|TestVulkanSimplePBR|TestVulkanFormatParity|TestVulkanTextureUpdate|TestVulkanStagingUpload|TestVulkanLayeredRendering|TestVulkanComputeBytesLarge|TestVulkanSecondaryCommandBuffer|TestVulkanDepthAspect|TestVulkanDepthPrePass|TestVulkanShadowPass|TestVulkanBlurPass|TestVulkanVSMMomentsBlur|TestVulkanToneMap|TestVulkanTAA|TestVulkanToon|TestVulkanBloom|TestVulkanIBL_BRDFLUT|TestVulkanIBLPrecomputer|TestVulkanForwardRendererIntegration|TestVulkanNaniteSmoke|TestVulkanStandardPipelineSmoke|TestVulkanLumenSSAO|TestVulkanSSRPass|TestVulkanSSRComposite|TestVulkanSSRTrace|TestVulkanForwardPBR_Lite|TestVulkanScreenProbePlaceCenter)$"
 
       - name: 运行 Jolt 物理与柔体（XPBD）单元测试
         run: |
-          ctest --test-dir build-vulkan --output-on-failure --timeout 180 --no-tests=error -R "^(UnitPhysicsSimulation|UnitPhysicsComponents|UnitPhysicsM4|UnitTestPhysicsJoints|UnitTestPhysicsCharacter|UnitSoftBodySb0|UnitSoftBodyCook|UnitSoftBodyWorld|UnitSoftBodyLifecycle|UnitSoftBodyClock|UnitSoftBodyAbi)$"
+          bash scripts/macos_ci_env.sh run ctest --test-dir build-vulkan --output-on-failure --timeout 180 --no-tests=error -R "^(UnitPhysicsSimulation|UnitPhysicsComponents|UnitPhysicsM4|UnitTestPhysicsJoints|UnitTestPhysicsCharacter|UnitSoftBodySb0|UnitSoftBodyCook|UnitSoftBodyWorld|UnitSoftBodyLifecycle|UnitSoftBodyClock|UnitSoftBodyAbi)$"
 
       - name: 上传 Vulkan/Physics 测试日志
         if: always()

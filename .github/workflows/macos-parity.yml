@@ -130,7 +130,7 @@ jobs:
             -DPRIMAL_ISOLATED_OUTPUTS=ON \
             -DPRIMAL_ENABLE_SOFT_BODY=ON
 
-          nice -n 10 cmake --build build-macparity-metal --target \
+          bash scripts/macos_ci_env.sh run cmake --build build-macparity-metal --target \
             Engine ContentTools EngineDLL \
             TestMetalForwardRendererIntegration TestMetalPRT \
             TestMetalVTPrimitives TestMetalVTPrototype \
@@ -138,7 +138,7 @@ jobs:
             TestGPUMesherIntegration UnitTestMetalAnimationSkinning \
             --parallel "${JOBS}"
 
-          nice -n 10 cmake --build build-macparity-metal --target \
+          bash scripts/macos_ci_env.sh run cmake --build build-macparity-metal --target \
             TestFluidComputeGas TestFluidComputePbf TestFluidRenderComposite \
             TestFluidOceanSurface TestFluidSmokeOptics TestFluidSessionGpu \
             TestFluidEffectsGpu \
@@ -147,14 +147,14 @@ jobs:
       - name: Metal 重度 GPU 套件实测
         run: |
           set -o pipefail
-          ctest --test-dir build-macparity-metal --output-on-failure --timeout 360 --no-tests=error \
+          bash scripts/macos_ci_env.sh run ctest --test-dir build-macparity-metal --output-on-failure --timeout 360 --no-tests=error \
             -R "^(TestMetalForwardRendererIntegration|TestMetalPRT|TestMetalVTPrimitives|TestMetalVTPrototype|UnitTestMetalAnimationSkinning|Engine_Integration_Tests_TestMetalDepthHistoryCopy|Engine_Integration_Tests_TestMetalTAARaster|Engine_Integration_Tests_TestGPUMesherIntegration)$" \
             | tee macparity-metal.log
 
       - name: Metal Fluid GPU 7 场景真机计算与渲染实测
         run: |
           set -o pipefail
-          ctest --test-dir build-macparity-metal --output-on-failure --timeout 360 --no-tests=error \
+          bash scripts/macos_ci_env.sh run ctest --test-dir build-macparity-metal --output-on-failure --timeout 360 --no-tests=error \
             -R "^FluidGpu_" \
             | tee macparity-fluid-metal.log
 
@@ -169,7 +169,7 @@ jobs:
             -DBUILD_CONTENT_TOOLS=OFF \
             -DPRIMAL_ISOLATED_OUTPUTS=ON
 
-          nice -n 10 cmake --build build-macparity-vulkan --target \
+          bash scripts/macos_ci_env.sh run cmake --build build-macparity-vulkan --target \
             Engine TestVulkanVTPrimitives TestVulkanVTPrototype TestVulkanStress \
             TestVulkanForwardRendererIntegration TestVulkanStandardPipelineSmoke \
             TestVulkanLumenSSAO TestVulkanSSRPass TestVulkanSSRComposite TestVulkanSSRTrace \
@@ -178,7 +178,7 @@ jobs:
             --parallel "${JOBS}"
 
           set -o pipefail
-          ctest --test-dir build-macparity-vulkan --output-on-failure --timeout 360 --no-tests=error \
+          bash scripts/macos_ci_env.sh run ctest --test-dir build-macparity-vulkan --output-on-failure --timeout 360 --no-tests=error \
             -R "^(TestVulkanVTPrimitives|TestVulkanVTPrototype|TestVulkanStress|TestVulkanForwardRendererIntegration|TestVulkanStandardPipelineSmoke|TestVulkanLumenSSAO|TestVulkanSSRPass|TestVulkanSSRComposite|TestVulkanSSRTrace|TestVulkanIBLPrecomputer|TestVulkanTAA|TestVulkanBloom|FluidGpu_TestFluidComputeGas|FluidGpu_TestFluidComputePbf|FluidGpu_TestFluidRenderComposite)$" \
             | tee macparity-vulkan.log
 

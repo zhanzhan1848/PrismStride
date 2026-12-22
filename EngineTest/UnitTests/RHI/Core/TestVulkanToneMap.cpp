@@ -244,10 +244,40 @@ TestResult TestToneMap_RenderGradient() {
     ResourceHandle aoTex    = CreateAndUploadTexture(fx, stub8Desc,  white8,    "ToneMap_AO");
     ResourceHandle ssgiTex  = CreateAndUploadTexture(fx, stub16Desc, black16_2, "ToneMap_SSGI");
     ResourceHandle velTex   = CreateAndUploadTexture(fx, stub16Desc, black16_3, "ToneMap_Vel");
+    ResourceHandle adaptTex = CreateAndUploadTexture(fx, stub16Desc, black16_3, "ToneMap_Adapt");
     TEST_ASSERT(bloomTex != handles::INVALID_RESOURCE, "CreateTexture bloomTex");
     TEST_ASSERT(aoTex    != handles::INVALID_RESOURCE, "CreateTexture aoTex");
     TEST_ASSERT(ssgiTex  != handles::INVALID_RESOURCE, "CreateTexture ssgiTex");
     TEST_ASSERT(velTex   != handles::INVALID_RESOURCE, "CreateTexture velTex");
+    TEST_ASSERT(adaptTex != handles::INVALID_RESOURCE, "CreateTexture adaptTex");
+
+    // Uniform buffer for ToneParams (binding 6 — neutral grading, exposure=1.0
+    // to match the unscaled ACES Metal reference).
+    struct ToneParamsUBO {
+        f32 exposure;
+        f32 autoAdapt;
+        f32 key;
+        f32 contrast;
+        f32 saturation;
+        f32 vignette;
+        f32 bloomIntensity;
+        u32 pad1;
+    };
+    static_assert(sizeof(ToneParamsUBO) == 32, "ToneParamsUBO size mismatch");
+    const ToneParamsUBO toneParams{ 1.0f, 0.0f, 0.18f, 1.0f, 1.0f, 0.0f, 1.0f, 0u };
+    BufferDesc uboDesc{};
+    uboDesc.size = sizeof(ToneParamsUBO);
+    uboDesc.type = BufferType::Constant;
+    uboDesc.memoryUsage = GPUMemoryUsage::Dynamic;
+    uboDesc.name = "ToneMap_ParamsUBO";
+    ResourceHandle paramsBuf = fx.base->CreateBuffer(uboDesc);
+    TEST_ASSERT(paramsBuf != handles::INVALID_RESOURCE, "CreateBuffer paramsBuf");
+    {
+        void* p = fx.base->MapBuffer(paramsBuf, 0, sizeof(ToneParamsUBO));
+        TEST_ASSERT(p != nullptr, "MapBuffer paramsBuf");
+        std::memcpy(p, &toneParams, sizeof(ToneParamsUBO));
+        fx.base->UnmapBuffer(paramsBuf);
+    }
 
     // ----- 3. Sampler (linear + clamp — same as Metal reference) -----
     SamplerDesc samplerDesc{};
@@ -261,22 +291,26 @@ TestResult TestToneMap_RenderGradient() {
     SamplerHandle sampler = fx.base->CreateSampler(samplerDesc);
     TEST_ASSERT(sampler != handles::INVALID_SAMPLER, "CreateSampler");
 
-    // ----- 4. Descriptor set: 6 bindings -----
-    //   0: sceneTex (SampledImage, RGBA16F)
-    //   1: bloomTex (SampledImage, RGBA16F)
-    //   2: sampler  (Sampler)
-    //   3: aoTex    (SampledImage, RGBA8)
-    //   4: ssgiTex  (SampledImage, RGBA16F)
-    //   5: velTex   (SampledImage, RGBA16F)
-    DescriptorSetLayoutBinding bindings[6]{};
-    bindings[0] = { 0, DescriptorType::SampledImage, 1, ShaderStage::Pixel, nullptr };
-    bindings[1] = { 1, DescriptorType::SampledImage, 1, ShaderStage::Pixel, nullptr };
-    bindings[2] = { 2, DescriptorType::Sampler,     1, ShaderStage::Pixel, nullptr };
-    bindings[3] = { 3, DescriptorType::SampledImage, 1, ShaderStage::Pixel, nullptr };
-    bindings[4] = { 4, DescriptorType::SampledImage, 1, ShaderStage::Pixel, nullptr };
-    bindings[5] = { 5, DescriptorType::SampledImage, 1, ShaderStage::Pixel, nullptr };
+    // ----- 4. Descriptor set: 8 bindings -----
+    //   0: sceneTex  (SampledImage, RGBA16F)
+    //   1: bloomTex  (SampledImage, RGBA16F)
+    //   2: sampler   (Sampler)
+    //   3: aoTex     (SampledImage, RGBA8)
+    //   4: ssgiTex   (SampledImage, RGBA16F)
+    //   5: velTex    (SampledImage, RGBA16F)
+    //   6: params    (UniformBuffer, ToneParams)
+    //   7: adaptTex  (SampledImage, RGBA16F)
+    DescriptorSetLayoutBinding bindings[8]{};
+    bindings[0] = { 0, DescriptorType::SampledImage,  1, ShaderStage::Pixel, nullptr };
+    bindings[1] = { 1, DescriptorType::SampledImage,  1, ShaderStage::Pixel, nullptr };
+    bindings[2] = { 2, DescriptorType::Sampler,       1, ShaderStage::Pixel, nullptr };
+    bindings[3] = { 3, DescriptorType::SampledImage,  1, ShaderStage::Pixel, nullptr };
+    bindings[4] = { 4, DescriptorType::SampledImage,  1, ShaderStage::Pixel, nullptr };
+    bindings[5] = { 5, DescriptorType::SampledImage,  1, ShaderStage::Pixel, nullptr };
+    bindings[6] = { 6, DescriptorType::UniformBuffer, 1, ShaderStage::Pixel, nullptr };
+    bindings[7] = { 7, DescriptorType::SampledImage,  1, ShaderStage::Pixel, nullptr };
     DescriptorSetLayoutDesc layoutDesc{};
-    layoutDesc.bindingCount = 6;
+    layoutDesc.bindingCount = 8;
     layoutDesc.bindings = bindings;
     DescriptorSetLayoutHandle layout = fx.base->CreateDescriptorSetLayout(layoutDesc);
     TEST_ASSERT(layout != handles::INVALID_RESOURCE, "CreateDescriptorSetLayout");
@@ -298,15 +332,19 @@ TestResult TestToneMap_RenderGradient() {
     DescriptorImageInfo aoInfo{   handles::INVALID_SAMPLER, aoTex,    ResourceState::ShaderResource };
     DescriptorImageInfo ssgiInfo{ handles::INVALID_SAMPLER, ssgiTex,  ResourceState::ShaderResource };
     DescriptorImageInfo velInfo{  handles::INVALID_SAMPLER, velTex,   ResourceState::ShaderResource };
+    DescriptorBufferInfo paramsInfo{ paramsBuf, 0, sizeof(ToneParamsUBO) };
+    DescriptorImageInfo adaptInfo{ handles::INVALID_SAMPLER, adaptTex, ResourceState::ShaderResource };
 
-    WriteDescriptorSet writes[6]{};
-    writes[0] = { ds, 0, 0, 1, DescriptorType::SampledImage, &sceneInfo, nullptr };
-    writes[1] = { ds, 1, 0, 1, DescriptorType::SampledImage, &bloomInfo, nullptr };
-    writes[2] = { ds, 2, 0, 1, DescriptorType::Sampler,      &sampInfo,  nullptr };
-    writes[3] = { ds, 3, 0, 1, DescriptorType::SampledImage, &aoInfo,    nullptr };
-    writes[4] = { ds, 4, 0, 1, DescriptorType::SampledImage, &ssgiInfo,  nullptr };
-    writes[5] = { ds, 5, 0, 1, DescriptorType::SampledImage, &velInfo,   nullptr };
-    fx.base->UpdateDescriptorSets(6, writes);
+    WriteDescriptorSet writes[8]{};
+    writes[0] = { ds, 0, 0, 1, DescriptorType::SampledImage,  &sceneInfo,  nullptr };
+    writes[1] = { ds, 1, 0, 1, DescriptorType::SampledImage,  &bloomInfo,  nullptr };
+    writes[2] = { ds, 2, 0, 1, DescriptorType::Sampler,       &sampInfo,   nullptr };
+    writes[3] = { ds, 3, 0, 1, DescriptorType::SampledImage,  &aoInfo,     nullptr };
+    writes[4] = { ds, 4, 0, 1, DescriptorType::SampledImage,  &ssgiInfo,   nullptr };
+    writes[5] = { ds, 5, 0, 1, DescriptorType::SampledImage,  &velInfo,    nullptr };
+    writes[6] = { ds, 6, 0, 1, DescriptorType::UniformBuffer, nullptr,     &paramsInfo };
+    writes[7] = { ds, 7, 0, 1, DescriptorType::SampledImage,  &adaptInfo,  nullptr };
+    fx.base->UpdateDescriptorSets(8, writes);
 
     // ----- 5. Graphics pipeline -----
     GraphicsPipelineDesc gpd{};
@@ -435,6 +473,8 @@ TestResult TestToneMap_RenderGradient() {
     fx.base->DestroyDescriptorSet(ds);
     fx.base->DestroyDescriptorSetLayout(layout);
     fx.base->DestroySampler(sampler);
+    fx.base->DestroyBuffer(paramsBuf);
+    fx.base->DestroyTexture(adaptTex);
     fx.base->DestroyTexture(velTex);
     fx.base->DestroyTexture(ssgiTex);
     fx.base->DestroyTexture(aoTex);

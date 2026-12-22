@@ -98,7 +98,7 @@ add_custom_command(OUTPUT ${UNITTEST_ASSETS_STAMP}
             ${CMAKE_BINARY_DIR}/Tests/UnitTests/Assets
     ${UNITTEST_VULKAN_SHADER_COPY_COMMAND}
     COMMAND ${CMAKE_COMMAND} -E touch ${UNITTEST_ASSETS_STAMP}
-    DEPENDS ${CMAKE_SOURCE_DIR}/EngineTest/assets ${UNITTEST_VULKAN_SHADER_INPUTS}
+    DEPENDS ${CMAKE_SOURCE_DIR}/EngineTest/assets ${CMAKE_SOURCE_DIR}/EngineTest/assets/shaders ${UNITTEST_VULKAN_SHADER_INPUTS}
     COMMENT "Copying EngineTest/assets to Tests/UnitTests/Assets"
     VERBATIM
 )
@@ -1220,6 +1220,22 @@ if(ENABLE_VULKAN)
     )
     # stale-test port: shared UnitTestAssetsCopy target replaces racy per-target POST_BUILD copy
     add_dependencies(TestVulkanForwardPBR_Lite UnitTestAssetsCopy)
+
+    # Every Vulkan test that reads "Assets/Shaders/..." relative to CWD must run
+    # in ${CMAKE_BINARY_DIR}/Tests/UnitTests where UnitTestAssetsCopy stages them.
+    foreach(_vk_asset_test IN ITEMS
+        TestVulkanVTPrimitives TestVulkanVTPrototype
+        TestVulkanTriangle TestVulkanPushConstants TestVulkanDescriptorSet
+        TestVulkanSimplePBR TestVulkanStress TestVulkanSwapChain
+        TestVulkanFormatParity TestVulkanTextureUpdate TestVulkanLayeredRendering
+        TestVulkanComputeBytesLarge TestVulkanSecondaryCommandBuffer
+        TestVulkanDepthPrePass TestVulkanToneMap TestVulkanBloom
+        TestVulkanForwardPBR_Lite)
+        if(TEST "${_vk_asset_test}")
+            set_tests_properties("${_vk_asset_test}" PROPERTIES
+                WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/Tests/UnitTests")
+        endif()
+    endforeach()
 endif()
 
 # Phase 4b-T2.0: ImageCompare utility (PNG save/load + Wang-Bovik SSIM).

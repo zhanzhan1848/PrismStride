@@ -64,4 +64,9 @@ glslangValidator --quiet -V \
     "${SHADER_DIR}/VTSys_UpdatePageTable.comp" \
     -o "Assets/Shaders/VTSys_UpdatePageTable.comp.spv"
 
+# Invalidate stale UnitTestAssetsCopy stamps so CMake always re-copies the
+# newly compiled .spv files into <build>/Tests/UnitTests/Assets/Shaders/.
+touch EngineTest/assets "${SHADER_DIR}"
+rm -f build*/Tests/UnitTests/assets_copy.stamp Darwin/*/Tests/UnitTests/assets_copy.stamp
+
 echo "==> All macOS Vulkan SPIR-V shaders built successfully."

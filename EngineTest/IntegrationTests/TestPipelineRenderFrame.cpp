@@ -347,12 +347,17 @@ int main() {
         std::cout << "  [info] baseline avg luminance = " << L_base << std::endl;
     }
 
+    // StandardRenderPipeline::ResolveViewportLighting falls back to
+    // SceneLightingParams defaults (intensity=5, dir={0.707,-1,0.408}) when no
+    // scene directional light exists. Register a brighter, front-facing sun
+    // aimed from behind the camera (+Z) onto the sphere at the origin so L_lit
+    // is unambiguously brighter than the default-sun baseline.
     PipelineLightDesc sun{};
     sun.type = 0;  // directional
     sun.color[0] = 1.f; sun.color[1] = 1.f; sun.color[2] = 1.f;
-    sun.intensity = 5.f;
-    sun.position[0] = 0.f; sun.position[1] = 5.f; sun.position[2] = 0.f;
-    sun.direction[0] = 0.3f; sun.direction[1] = -1.f; sun.direction[2] = 0.2f;
+    sun.intensity = 25.f;
+    sun.position[0] = 0.f; sun.position[1] = 5.f; sun.position[2] = -5.f;
+    sun.direction[0] = 0.0f; sun.direction[1] = -0.2f; sun.direction[2] = 1.0f;
     sun.range = 0.f; sun.umbra = 0.f; sun.penumbra = 0.f;
     sun.is_enabled = 1;
 

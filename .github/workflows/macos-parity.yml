@@ -335,7 +335,7 @@ jobs:
             "${ROOMS}/door" --player "${PLAYER}" --run-name native-door --backend vulkan \
             | tee "${ROOMS}/gi_door_vk.log"
 
-      - name: "[Part A] Native Metal 1080p 双房间弹射与开关门时序视觉验证（advisory）"
+      - name: "[Part A] Native Metal 1080p 双房间弹射与开关门时序视觉验证"
         id: gi_room_mtl
         if: ${{ success() && steps.gi_inputs.outcome == 'success' }}
         continue-on-error: true
@@ -461,21 +461,21 @@ jobs:
             echo "- **Dynamic GI Analytic (MoltenVK)**: \`${{ steps.gi_analytic.outcome }}\`"
             echo "- **Dynamic GI Player Light Table (Vulkan == Metal)**: \`${{ steps.gi_player.outcome }}\`"
             echo "- **Dynamic GI Two-Room & Door (MoltenVK)**: \`${{ steps.gi_room_vk.outcome }}\`"
-            echo "- **Dynamic GI Two-Room & Door (Metal, advisory)**: \`${{ steps.gi_room_mtl.outcome }}\`"
+            echo "- **Dynamic GI Two-Room & Door (Metal)**: \`${{ steps.gi_room_mtl.outcome }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
           RED=0
           for kv in \
             "gi_analytic=${{ steps.gi_analytic.outcome }}" \
             "gi_player=${{ steps.gi_player.outcome }}" \
-            "gi_room_vk=${{ steps.gi_room_vk.outcome }}"; do
+            "gi_room_vk=${{ steps.gi_room_vk.outcome }}" \
+            "gi_room_mtl=${{ steps.gi_room_mtl.outcome }}"; do
             echo "[verdict] ${kv}"
             case "${kv}" in
               *=success) ;;
               *) RED=1 ;;
             esac
           done
-          echo "[verdict] gi_room_mtl(advisory)=${{ steps.gi_room_mtl.outcome }}"
 
           if [ "${PRIMAL_MAC_PARITY_FULL}" = "1" ]; then
             for pair in "harness:ci-out/harness_gate_exit.txt" "f350:ci-out/parity_gate_exit.txt"; do

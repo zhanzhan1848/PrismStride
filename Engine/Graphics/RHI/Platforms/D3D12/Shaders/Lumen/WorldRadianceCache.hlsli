@@ -74,7 +74,12 @@ if (rc.x == 1u) {
     }
     RC_STORE(req + 3u, level | (surface.front ? 4u : 0u));
     RC_STORE(req + 4u, surface.owner);
-    RC_STORE(req + 5u, wbPackUnorm2x16(wbOctEncode(n)));
+    // Card and GBuffer reads can differ by one ULP at an oct16 rounding tie.
+    // Compare the original RGB8 in propagation mode. Keep the solver's oct16
+    // in the spare request word, outside the eight-word key.
+    uint solverNormal = wbPackUnorm2x16(wbOctEncode(n));
+    RC_STORE(req + 5u, onlyThird ? wbPackUnorm4x8(float4(raw, 1.0f)) : solverNormal);
+    if (onlyThird) RC_STORE(req + 15u, solverNormal);
     RC_STORE(req + 6u, material);
     RC_STORE(req + 7u, generation);
     RC_STORE(req + 11u, (uint(min(65535.0, dot(delta, delta) * 65535.0)) << 16u) | requestId);
@@ -150,7 +155,7 @@ if (rc.x == 4u) {
     uint rep = requests + (RC_LOAD(dst + 13u) & 65535u) * 16u;
     float3 p;
     for (uint j = 0u; j < 3u; ++j) p[j] = asfloat(RC_LOAD(rep + 8u + j));
-    uint enc = RC_LOAD(rep + 5u);
+    uint enc = RC_LOAD(rep + (onlyThird ? 15u : 5u));
     float3 n = wbOctDecode(float2(enc & 65535u, enc >> 16u) / 65535.0f);
     float3 origin = p + n * 0.0002;
     WLNode root = wlLoadTopNode(0u);

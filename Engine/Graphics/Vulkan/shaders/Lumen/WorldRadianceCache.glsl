@@ -62,7 +62,12 @@ if (rc.x == 1u) {
     for (uint j = 0u; j < 4u; ++j) STORE(req + j, coord[j]);
     for (uint j = 0u; j < 3u; ++j) STORE(req + 8u + j, floatBitsToUint(p[j]));
     STORE(req + 4u, owner);
-    STORE(req + 5u, packUnorm2x16(octEncode(n)));
+    // Card and GBuffer reads can differ by one ULP at an oct16 rounding tie.
+    // Compare the original RGB8 in propagation mode. Keep the solver's oct16
+    // in the spare request word, outside the eight-word key.
+    uint solverNormal = packUnorm2x16(octEncode(n));
+    STORE(req + 5u, onlyThird ? packUnorm4x8(vec4(raw, 1.0)) : solverNormal);
+    if (onlyThird) STORE(req + 15u, solverNormal);
     STORE(req + 6u, material);
     STORE(req + 7u, generation);
     STORE(req + 11u, (uint(min(65535.0, dot(delta, delta) * 65535.0)) << 16u) | requestId);
@@ -130,7 +135,7 @@ if (rc.x == 4u) {
     uint rep = requests + (LOAD(dst + 13u) & 65535u) * 16u;
     vec3 p;
     for (uint j = 0u; j < 3u; ++j) p[j] = uintBitsToFloat(LOAD(rep + 8u + j));
-    vec3 n = octDecode(unpackUnorm2x16(LOAD(rep + 5u)));
+    vec3 n = octDecode(unpackUnorm2x16(LOAD(rep + (onlyThird ? 15u : 5u))));
     vec3 origin = p + n * 0.0002;
     GeometryNode root = geometryTop.data[0];
     float farT = length(max(abs(root.hi.xyz - origin), abs(root.lo.xyz - origin))) + 0.01;

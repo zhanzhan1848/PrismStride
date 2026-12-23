@@ -169,8 +169,7 @@ static inline float3 previousIrradiance(constant BounceView& frame, device const
     float3 delta;
     uint4 coord = cellAddress(p, identity.z, delta);
     // Match the receiving GBuffer's UNORM8 normal before comparing a card hit.
-    float3 raw = unpack_unorm4x8_to_float(pack_float_to_unorm4x8(float4(n * 0.5f + 0.5f, 1.0f))).xyz;
-    uint normal = pack_float_to_unorm2x16(octEncode(normalize(raw * 2.0f - 1.0f)));
+    uint normal = pack_float_to_unorm4x8(float4(n * 0.5f + 0.5f, 1.0f));
     uint4 surface = uint4(identity.x, normal, identity.y, frame.revision.x);
     uint bucket = keyHash(coord, surface);
     for (uint j = 0u; j < min(frame.rc.y, 8u); ++j) {

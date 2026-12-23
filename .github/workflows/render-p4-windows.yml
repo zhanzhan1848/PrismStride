@@ -29,7 +29,7 @@ on:
       p5b:
         description: 'Run bounded GI cache and fallback checks'
         type: choice
-        options: [skip, all, vulkan, d3d12]
+        options: [skip, all, vulkan, d3d12, propagation]
         default: skip
       p5a:
         description: 'Run only three-room P5A checks on the selected API(s)'
@@ -54,6 +54,7 @@ jobs:
       P4_DENSE: ${{ inputs.dense || contains(github.event.head_commit.message, '[P4B]') }}
       P5B: >-
         ${{ inputs.p5b ||
+            contains(github.event.head_commit.message, '[P5B-THIRD]') && 'propagation' ||
             contains(github.event.head_commit.message, '[P5B-VK]') && 'vulkan' ||
             contains(github.event.head_commit.message, '[P5B-DX]') && 'd3d12' ||
             contains(github.event.head_commit.message, '[P5B]') && 'all' || 'skip' }}
@@ -177,12 +178,15 @@ jobs:
           python -B Testing/DynamicGI/p5b_rooms.py $rooms
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $failed = @()
+          # Resume the propagation check and Vulkan screen after an isolated third-order failure.
+          $selection = @()
+          if ($env:P5B -eq 'propagation') { $selection = @('--cases','third') }
           foreach ($api in 'vulkan','d3d12') {
-            if ($env:P5B -ne 'all' -and $env:P5B -ne $api) { continue }
+            if ($env:P5B -in 'vulkan','d3d12' -and $env:P5B -ne $api) { continue }
             $out = Join-Path $env:P4_OUT $api
             $root = if ($api -eq 'vulkan') { Split-Path -Parent $env:P4_PLAYER } else { (Get-Location).Path }
             $common = @('--rooms', $rooms, '--player', $env:P4_PLAYER, '--backend', $api, '--shader-root', $root)
-            python -B -u Testing/DynamicGI/p5b_native.py @common --out $out
+            python -B -u Testing/DynamicGI/p5b_native.py @common --out $out @selection
             if ($LASTEXITCODE -ne 0) { $failed += $api; continue }
             # Row submissions on Pascal D3D12 do not span one timestamp range.
             if ($api -eq 'vulkan') {

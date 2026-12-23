@@ -67,7 +67,12 @@ if (rc.x == 1u) {
     for (uint j = 0u; j < 4u; ++j) work[req + j] = coord[j];
     for (uint j = 0u; j < 3u; ++j) work[req + 8u + j] = as_type<uint>(p[j]);
     work[req + 4u] = owner;
-    work[req + 5u] = pack_float_to_unorm2x16(octEncode(n));
+    // Card and GBuffer reads can differ by one ULP at an oct16 rounding tie.
+    // Compare the original RGB8 in propagation mode. Keep the solver's oct16
+    // in the spare request word, outside the eight-word key.
+    uint solverNormal = pack_float_to_unorm2x16(octEncode(n));
+    work[req + 5u] = onlyThird ? pack_float_to_unorm4x8(float4(raw, 1.0f)) : solverNormal;
+    if (onlyThird) work[req + 15u] = solverNormal;
     work[req + 6u] = material;
     work[req + 7u] = generation;
     work[req + 11u] = (uint(min(65535.0f, dot(delta, delta) * 65535.0f)) << 16u) | requestId;
@@ -141,7 +146,7 @@ if (rc.x == 4u) {
     uint rep = requests + (work[dst + 13u] & 65535u) * 16u;
     float3 p;
     for (uint j = 0u; j < 3u; ++j) p[j] = as_type<float>(work[rep + 8u + j]);
-    float3 n = octDecode(unpack_unorm2x16_to_float(work[rep + 5u]));
+    float3 n = octDecode(unpack_unorm2x16_to_float(work[rep + (onlyThird ? 15u : 5u)]));
     float3 origin = p + n * 0.0002f;
     GeometryNode root = geometryTop[0];
     float farT = length(max(abs(root.hi.xyz - origin), abs(root.lo.xyz - origin))) + 0.01f;

@@ -168,8 +168,7 @@ vec3 previousIrradiance(vec3 p, vec3 n, uvec3 identity) {
     vec3 delta;
     uvec4 coord = cellAddress(p, identity.z, delta);
     // Match the receiving GBuffer's UNORM8 normal before comparing a card hit.
-    vec3 raw = unpackUnorm4x8(packUnorm4x8(vec4(n * 0.5 + 0.5, 1))).xyz;
-    uint normal = packUnorm2x16(octEncode(normalize(raw * 2.0 - 1.0)));
+    uint normal = packUnorm4x8(vec4(n * 0.5 + 0.5, 1.0));
     uvec4 surface = uvec4(identity.x, normal, identity.y, frame.revision.x);
     uint bucket = keyHash(coord, surface);
     uvec2 size = uvec2(imageSize(outputIrradiance));

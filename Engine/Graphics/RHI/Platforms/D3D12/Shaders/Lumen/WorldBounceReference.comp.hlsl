@@ -340,8 +340,7 @@ uint wbCacheHash(uint4 coord, uint4 surface) {
 float3 wbPreviousIrradiance(float3 p, float3 n, uint3 identity) {
     if (revision.y == 0u) return 0.0f;
     uint4 coord = wbCacheCell(p, identity.z);
-    float3 raw = round(saturate(n * 0.5f + 0.5f) * 255.0f) / 255.0f;
-    uint normal = wbPackUnorm2x16(wbOctEncode(normalize(raw * 2.0f - 1.0f)));
+    uint normal = wbPackUnorm4x8(float4(n * 0.5f + 0.5f, 1.0f));
     uint4 surface = uint4(identity.x, normal, identity.y, revision.x);
     uint bucket = wbCacheHash(coord, surface);
     uint width, height;

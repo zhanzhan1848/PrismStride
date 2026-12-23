@@ -31,7 +31,13 @@
 
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
 
+#include <algorithm>
+#include <cstdlib>
 #include <cmath>
+#include "Graphics/RHI/Platforms/Vulkan/VulkanDevice.h"
+#include "Graphics/RHI/Platforms/Vulkan/VulkanTexture.h"
+#include "Graphics/RHI/Platforms/Vulkan/VulkanCommandBuffer.h"
+#include "third_party/VulkanMemoryAllocator/include/vk_mem_alloc.h"
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -178,7 +184,8 @@ TestResult TestSponzaVT_Integration() {
     TEST_ASSERT(fr->IsVirtualTextureEnabled(), "VT mode enabled");
 
     // 真实 Sponza 全场景(393 代理 — FSR-VK-GAP 崩溃复现规模)
-    TEST_ASSERT(pipeline.LoadEditorScene(SPONZA_VT_ASSET_DIR "/Sponza.model"), "LoadEditorScene");
+    const char* sceneFile = std::getenv("PRIMAL_P6_SPONZA");
+    TEST_ASSERT(pipeline.LoadEditorScene(sceneFile ? sceneFile : SPONZA_VT_ASSET_DIR "/Sponza.model"), "LoadEditorScene");
     const u32 vtCount = fr->VTMaterialCount();
     std::cout << "[SponzaVT] VT materials: " << vtCount << std::endl;
     TEST_ASSERT(vtCount > 0, "VT materials created (mesh path)");
@@ -235,22 +242,90 @@ TestResult TestSponzaVT_Integration() {
     // 帧循环:RenderWithCommandBuffer → feedback 拷贝 → Submit(ring fence)
     // → wait → update
     auto& sys = vt::virtual_texture_system::instance();
-    const u32 kFrames = 24;
+    // Optional fixed-pool baseline. Capture actual fragment requests before
+    // the worker changes residency. A feedback slot retains untouched pixels.
+    const char* trace = std::getenv("PRIMAL_P6_VT_TRACE");
+    std::ofstream demand;
+    auto& vk = *static_cast<rhi::VulkanDevice*>(fx.base);
+    rhi::BufferDesc feedback{};
+    feedback.size = u64(sys.config().feedback_slots) * sizeof(u32);
+    feedback.type = rhi::BufferType::Raw;
+    feedback.memoryUsage = rhi::GPUMemoryUsage::Readback;
+    auto observed = rhi::handles::INVALID_RESOURCE;
+    if (trace) {
+        demand.open(trace);
+        TEST_ASSERT(demand.good(), "VT demand output");
+        observed = vk.CreateBuffer(feedback);
+        TEST_ASSERT(observed != rhi::handles::INVALID_RESOURCE, "VT trace readback");
+        for (u32 i = 0; i < sys.stats().registered; ++i) {
+            demand << "vt," << i + 1 << ',' << sys.vt_pages_top(i+1) << ',' << sys.vt_avg_color(i+1) << '\n';
+        }
+        for (u32 i = 0; i < sys.stats().registered; ++i) {
+            auto atlas = sys.atlas_texture(i);
+            if (i && !atlas) break;
+            auto* texture = vk.GetTexture(atlas);
+            TEST_ASSERT(texture && texture->GetAllocation(), "VT atlas allocation");
+            VmaAllocationInfo2 info{};
+            vmaGetAllocationInfo2(vk.GetVmaAllocator(), texture->GetAllocation(), &info);
+            demand << "atlas," << i << ',' << u32(texture->GetTextureDesc().format) << ','
+                   << info.allocationInfo.size << ',' << info.blockSize << ',' << info.dedicatedMemory << '\n';
+        }
+    }
+    struct Pose { float x, z, tx, ty, tz; };
+    constexpr Pose path[] = {{0,-8,0,2,0}, {0,-2,1,6,-1}, {4,0,4,7,-3}, {-5,0,-4,6,3},
+                             {0,-2,1,6,-1}, {0,-8,0,2,0}, {0,-8,0,2,0}, {0,-8,0,2,0}};
+    constexpr u32 dwell = 30;
+    const u32 kFrames = trace ? u32(std::size(path))*dwell : 24;
     for (u32 frame = 0; frame < kFrames; ++frame) {
         rhi::CommandBufferHandle cmd = fx.base->CreateCommandBuffer(rhi::CommandQueueType::Graphics);
         rhi::RHICommandBuffer* cb = rhi::GetCommandBuffer(cmd);
         TEST_ASSERT(cb && cb->Reset() && cb->Begin(), "begin frame");
+        const u32 pose = frame / dwell;
+        if (trace) {
+            if (!(frame % dwell)) {
+                const auto& eye = path[pose];
+                view.SetViewMatrix(rhi::math::CreateLookAtMatrix({eye.x,2,eye.z},
+                    {eye.tx,eye.ty,eye.tz}, {0,1,0}));
+                view.UpdateFrustum();
+                view.Cull(scene);
+            }
+            auto native = static_cast<rhi::VulkanCommandBuffer*>(cb)->GetNativeCmdBuffer();
+            vkCmdFillBuffer(native, vk.GetBuffer(sys.feedback_buffer(frame))->GetNativeBuffer(), 0, feedback.size, 0);
+            cb->MemoryBarrier(rhi::PipelineStage::Transfer, rhi::PipelineStage::FragmentShader,
+                              rhi::AccessFlag::TransferWrite, rhi::AccessFlag::ShaderWrite);
+        }
         pipeline.RenderWithCommandBuffer(scene, view, output, outDesc, cb, frame % 3, cmd,
                                           rhi::handles::INVALID_SYNC);
         rhi::QueueSubmitInfo si{};
         si.cmdBuffer = cmd;
         fr->AttachVTFeedback(cb, frame, si);
+        if (trace) {
+            cb->MemoryBarrier(rhi::PipelineStage::Transfer, rhi::PipelineStage::Transfer,
+                              rhi::AccessFlag::TransferWrite, rhi::AccessFlag::TransferRead);
+            cb->CopyBuffer(sys.feedback_slot_buffer(frame % sys.feedback_slot_count()), observed, 0, 0, feedback.size);
+        }
         TEST_ASSERT(cb->End(), "end frame");
         TEST_ASSERT(fx.base->Submit(si), "submit frame");
         TEST_ASSERT(sys.wait_feedback(frame, 5000), "feedback fence");
         fx.base->DestroyCommandBuffer(cmd);
         sys.update(frame);
+        if (trace) {
+            auto* data = static_cast<const u32*>(vk.MapBuffer(observed, 0, 0));
+            TEST_ASSERT(data, "VT feedback readback");
+            std::unordered_set<u32> keys;
+            for (u32 i = 0; i < sys.config().feedback_slots; ++i)
+                if (data[i]) keys.insert(data[i]);
+            vk.UnmapBuffer(observed);
+            std::vector<u32> sorted(keys.begin(),keys.end());
+            std::sort(sorted.begin(),sorted.end());
+            const auto& st = sys.stats();
+            demand << "frame," << frame << ',' << pose << ',' << st.pool_pages_used << ',' << st.pool_pages_total
+                   << ',' << st.uploads_this_frame << ',' << st.evictions_total << ',' << st.feedback_page_hits;
+            for (u32 k : sorted) demand << ',' << k;
+            demand << std::endl;
+        }
     }
+    if (trace) vk.DestroyBuffer(observed);
 
     // 场景级闭环统计(FSR-VK-GAP 修复后应全过)
     {

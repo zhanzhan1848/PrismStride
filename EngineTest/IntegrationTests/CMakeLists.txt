@@ -168,6 +168,26 @@ add_custom_target(IntegrationTestsAssetsCopy DEPENDS ${ITEST_ASSETS_STAMP})
 # 只保留空的 IntegrationTests 聚合目标供 run_integration_tests 等 DEPENDS 引用。
 # VT M2.16: Sponza 全材质 VT 化(ForwardSceneRenderer mesh 路径,离屏无窗口)
 # 不依赖 ContentTools 目标 — 直接编译 VTBaker.cpp(与单测同模式)
+# P6 uses one real VTEX and a frozen fragment trace, independent of scene imports.
+if((APPLE OR WIN32) AND ENABLE_VULKAN AND TARGET vtbake)
+    add_executable(TestVTPagePool TestVTPagePool.cpp)
+    target_link_libraries(TestVTPagePool PRIVATE Engine)
+    target_include_directories(TestVTPagePool PRIVATE
+        "${CMAKE_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/Engine" "${CMAKE_SOURCE_DIR}/Engine/Common"
+        "${CMAKE_SOURCE_DIR}/OSAPI/MAC" "${CMAKE_SOURCE_DIR}/third_party/D3D12MemAlloc/include")
+    target_compile_definitions(TestVTPagePool PRIVATE ENABLE_VULKAN=1)
+    if(ENABLE_D3D12)
+        target_compile_definitions(TestVTPagePool PRIVATE ENABLE_D3D12=1)
+        primal_stage_d3d12_agility(TestVTPagePool)
+    endif()
+    if(APPLE)
+        target_include_directories(TestVTPagePool PRIVATE /usr/local/include)
+        target_link_libraries(TestVTPagePool PRIVATE "-framework Cocoa" "-framework Metal" "-framework QuartzCore")
+    endif()
+    set_target_properties(TestVTPagePool PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PRIMAL_INTEGRATION_OUTPUT_DIR}")
+    add_dependencies(TestVTPagePool vtbake)
+endif()
+
 add_executable(TestSponzaVT
     TestSponzaVT.cpp
     ${CMAKE_SOURCE_DIR}/ContentTools/common/VTBaker.cpp

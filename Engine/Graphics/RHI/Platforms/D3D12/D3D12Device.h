@@ -113,6 +113,8 @@ public:
 
     // --- Per-type lookup（friend 子类 + 测试宿主用）---
     d3d12::D3D12Texture* GetTexture(ResourceHandle handle);
+    bool DestroyTextureAfterCompletion(ResourceHandle handle, u64 lastUseTicket,
+                                       u64 completedTicket) override;
     d3d12::D3D12Buffer* GetBuffer(ResourceHandle handle);
     d3d12::D3D12Shader* GetShader(ShaderHandle handle);
     d3d12::D3D12Pipeline* GetPipeline(PipelineHandle handle);

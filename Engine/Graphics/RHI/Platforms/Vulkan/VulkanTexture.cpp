@@ -392,6 +392,7 @@ bool VulkanTexture::Initialize() {
                   | VMA_ALLOCATION_CREATE_MAPPED_BIT;
         aci.usage = VMA_MEMORY_USAGE_AUTO;
     }
+    if (texDesc_.dedicatedAllocation) aci.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
     aci.memoryTypeBits = 0;
     aci.pool = nullptr;
     aci.pUserData = nullptr;

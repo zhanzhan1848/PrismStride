@@ -98,6 +98,8 @@ public:
      * @brief 获取纹理对象 (内部使用)
      */
     MetalTexture* GetTexture(ResourceHandle handle);
+    bool DestroyTextureAfterCompletion(ResourceHandle handle, u64 lastUseTicket,
+                                       u64 completedTicket) override;
 
     /**
      * @brief null 纹理绑定的设备级回退（1×1 白色 rgba8，ShaderRead）。

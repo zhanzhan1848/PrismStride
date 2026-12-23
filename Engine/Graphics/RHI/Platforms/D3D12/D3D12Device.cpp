@@ -1362,6 +1362,21 @@ ResourceHandle D3D12Device::createTextureImpl(const TextureDesc& desc) {
     return handle;
 }
 
+bool D3D12Device::DestroyTextureAfterCompletion(ResourceHandle handle, u64 lastUseTicket,
+                                                u64 completedTicket) {
+    if (!lastUseTicket || completedTicket < lastUseTicket) return false;
+    auto* texture = GetTexture(handle);
+    if (!texture || !texture->GetTextureDesc().dedicatedAllocation || !texture->IsCommitted())
+        return false;
+    // Both the external COM reference and D3D12MA own the committed resource.
+    // Descriptor slots and state tracking still use the normal destruction path.
+    texture->resource_.Reset();
+    texture->allocation_->Release();
+    texture->allocation_ = nullptr;
+    destroyTextureImpl(handle);
+    return true;
+}
+
 void D3D12Device::destroyTextureImpl(ResourceHandle handle) {
     if (handle == handles::INVALID_RESOURCE) return;
     if (!GetTexture(handle)) {

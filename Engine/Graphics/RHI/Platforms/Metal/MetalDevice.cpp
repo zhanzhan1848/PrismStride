@@ -1021,6 +1021,19 @@ void MetalDevice::unmapBufferImpl(ResourceHandle handle) {
 #endif
 }
 
+bool MetalDevice::DestroyTextureAfterCompletion(ResourceHandle handle, u64 lastUseTicket,
+                                                u64 completedTicket) {
+    if (handle == handles::INVALID_RESOURCE || !lastUseTicket || completedTicket < lastUseTicket ||
+        deferred_frame_counter_ || std::getenv("PRIMAL_DEFERRED_FREE")) return false;
+    auto* texture = GetTexture(handle);
+    if (!texture || !texture->GetTextureDesc().dedicatedAllocation || !texture->GetNativeTexture())
+        return false;
+    // Drop the owner's reference now. The ordinary destructor will see a null texture.
+    texture->SetNativeTexture(nullptr);
+    destroyTextureImpl(handle);
+    return true;
+}
+
 void MetalDevice::destroyTextureImpl(ResourceHandle handle) {
     if (handle == handles::INVALID_RESOURCE) return;
     if (!textureAllocator_.Get(static_cast<u32>(handle))) {

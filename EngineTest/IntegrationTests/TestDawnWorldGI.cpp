@@ -7,6 +7,7 @@
 #if defined(ENABLE_WEBGPU) && ENABLE_WEBGPU
 
 #include "DawnWorldGridVerification.h"
+#include "DawnVTPageProbe.h"
 #include "DawnSponzaHalf.h"
 #include <array>
 #include <chrono>
@@ -468,6 +469,14 @@ int main() {
 
         PRIMAL_LOG_STREAM(Info, "DawnWorldGI") << "adapter=" << device.GetInfo().deviceName
             << " software=" << device.IsSoftwareAdapter();
+
+        if (DawnVTPageProbe::Requested()) {
+            DawnVTPageProbe probe;
+            std::ostringstream report;
+            const bool passed = probe.Verify(device, report);
+            std::printf("[DAWN_P6] %s\n", report.str().c_str());
+            return passed ? 0 : 1;
+        }
 
         const float grey = srgbToLinear(188);
         const std::array<float, 3> greyAlb{grey, grey, grey};

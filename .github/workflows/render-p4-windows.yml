@@ -1,10 +1,15 @@
-name: P4 world lights and P5 Windows GI
+name: P4 lights, P5 GI and P6 VT on Windows
 
 on:
   push:
     branches: [feat/render-resource-spatial]
     paths:
       - '.github/workflows/render-p4-windows.yml'
+      - 'EngineTest/IntegrationTests/VTPage*.h'
+      - 'EngineTest/IntegrationTests/TestVTPagePool.cpp'
+      - 'EngineTest/shaders/**/VTPageSample.*'
+      - 'Engine/Graphics/VirtualTexture/PagedAtlas.*'
+      - 'Tools/RenderBaseline/p6_vt.py'
       - 'Testing/DynamicGI/p4_native.py'
       - 'Testing/DynamicGI/p4b_native.py'
       - 'Testing/DynamicGI/p5a_native.py'
@@ -52,6 +57,10 @@ jobs:
       PYTHONUTF8: '1'
       # A targeted 4B push reuses the accepted WLG2 fault matrix.
       P4_DENSE: ${{ inputs.dense || contains(github.event.head_commit.message, '[P4B]') }}
+      P6: >-
+        ${{ contains(github.event.head_commit.message, '[P6-VK]') && 'vulkan' ||
+            contains(github.event.head_commit.message, '[P6-DX]') && 'd3d12' ||
+            contains(github.event.head_commit.message, '[P6]') && 'all' || 'skip' }}
       P5B: >-
         ${{ inputs.p5b ||
             contains(github.event.head_commit.message, '[P5B-THIRD]') && 'propagation' ||
@@ -122,9 +131,15 @@ jobs:
       - name: Build the D3D12 and Vulkan production host
         run: |
           $ErrorActionPreference = 'Stop'
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/win-ci/build_vulkan_shaders.ps1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $target = 'PrimalPlayer'
+          if ($env:P6 -ne 'skip') {
+            $target = 'TestVTPagePool'
+          } else {
+            powershell -NoProfile -ExecutionPolicy Bypass -File scripts/win-ci/build_vulkan_shaders.ps1
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           $flags = @("-DPRIMAL_NAGA=$($env:PRIMAL_CI_NAGA -replace '\\','/')")
+          if ($env:P6 -ne 'skip') { $flags += '-DBUILD_VTBAKE=ON' }
           if ($env:PRIMAL_CI_OFFLINE_DEPS) {
             $agi = Join-Path $env:PRIMAL_CI_OFFLINE_DEPS 'agility-sdk'
             $zlib = Join-Path $env:PRIMAL_CI_OFFLINE_DEPS 'zlib-src'
@@ -144,7 +159,7 @@ jobs:
           $result | Out-File $configLog -Encoding utf8
           if ($rc -ne 0) { Get-Content $configLog -Tail 100; exit $rc }
           $env:_CL_ = '/MP2'
-          $result = & cmake --build $env:P4_BUILD --config Release --parallel 2 --target PrimalPlayer 2>&1
+          $result = & cmake --build $env:P4_BUILD --config Release --parallel 2 --target $target 2>&1
           $rc = $LASTEXITCODE
           $result | Out-File $buildLog -Encoding utf8
           if ($rc -ne 0) {
@@ -152,7 +167,25 @@ jobs:
             Get-Content $buildLog -Tail 100
             exit $rc
           }
+      - name: Measure P6 physical returns and revisit the same slots
+        if: env.P6 != 'skip'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = Join-Path $env:P4_BUILD 'bin/Release'
+          $out = $env:P4_OUT
+          nvidia-smi --query-gpu=name,driver_version --format=csv | Set-Content "$out/adapter.txt"
+          glslangValidator --quiet -V EngineTest/shaders/Vulkan/VTPageSample.comp -o "$out/VTPageSample.spv"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dxc = if ($env:D3D12_DXC) { $env:D3D12_DXC } else { 'dxc' }
+          & $dxc -T cs_6_0 -E main -HV 2021 -O3 EngineTest/shaders/VTPageSample.hlsl -Fo "$out/VTPageSample.dxil"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$bin/vtbake.exe" 'EngineTest/assets/models/Sponza/Sponza_Arch_diffuse.png' "$out/Arch.vtex" --kind color
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B -u Tools/RenderBaseline/p6_vt.py --player "$bin/TestVTPagePool.exe" --source "$out/Arch.vtex" `
+              --trace Tools/RenderBaseline/p6_arch.txt --out "$out" --api $env:P6
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Record the host, driver and deployed world shaders
+        if: env.P6 == 'skip'
         run: |
           $ErrorActionPreference = 'Stop'
           $player = (Resolve-Path 'Windows/Release/PrimalPlayer.exe').Path
@@ -221,7 +254,7 @@ jobs:
           }
           if ($failed.Count) { throw "Incomplete P5A checks on $failed" }
       - name: Compare dense light sampling and exact fallbacks on the same GTX 1060
-        if: env.P5B == 'skip' && env.P5A == 'skip' && env.P4_DENSE == 'true'
+        if: env.P6 == 'skip' && env.P5B == 'skip' && env.P5A == 'skip' && env.P4_DENSE == 'true'
         run: |
           $ErrorActionPreference = 'Stop'
           $failed = @()
@@ -241,7 +274,7 @@ jobs:
           python -B -c "import json,os,pathlib; root=pathlib.Path(os.environ['P4_OUT']); a,b=(json.loads((root/api/'summary.json').read_text())['full'] for api in ('vulkan','d3d12')); assert a['uids']==b['uids'] and a['table_sha256']==b['table_sha256'], 'different light snapshots'"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compare full traversal and WLG2 on the same GTX 1060
-        if: env.P5B == 'skip' && env.P5A == 'skip' && env.P4_DENSE != 'true'
+        if: env.P6 == 'skip' && env.P5B == 'skip' && env.P5A == 'skip' && env.P4_DENSE != 'true'
         run: |
           $ErrorActionPreference = 'Stop'
           $failed = @()
@@ -266,7 +299,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ env.P5B != 'skip' && 'p5b' || env.P5A != 'skip' && 'p5a' || 'p4' }}-windows-${{ github.sha }}
+          name: ${{ env.P6 != 'skip' && 'p6' || env.P5B != 'skip' && 'p5b' || env.P5A != 'skip' && 'p5a' || 'p4' }}-windows-${{ github.sha }}
           path: p4/out/p4/${{ github.run_id }}-${{ github.run_attempt }}/
           if-no-files-found: warn
           retention-days: 3

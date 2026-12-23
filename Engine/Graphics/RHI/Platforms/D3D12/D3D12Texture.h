@@ -74,6 +74,7 @@ public:
     /// wrap/view = ~0ull（无堆内偏移语义）。诊断专用。
     u64 AllocOffset() const { return allocation_ ? allocation_->GetOffset() : ~0ull; }
     u64 AllocSize() const { return allocation_ ? allocation_->GetSize() : 0; }
+    bool IsCommitted() const { return allocation_ && allocation_->GetHeap() == nullptr; }
 
     /// 资源描述（footprint / CopyTextureRegion / GenerateMipmaps 类路径用）。
     D3D12_RESOURCE_DESC GetNativeDesc() const {

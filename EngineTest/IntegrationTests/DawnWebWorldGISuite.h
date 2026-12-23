@@ -12,6 +12,7 @@
 #if defined(ENABLE_WEBGPU) && ENABLE_WEBGPU && defined(__EMSCRIPTEN__)
 
 #include "DawnWorldGridVerification.h"
+#include "DawnVTPageProbe.h"
 #include "DawnSponzaHalf.h"
 #include "DawnSponzaFusion.h"
 #include "DawnSponzaPostProcess.h"
@@ -210,6 +211,13 @@ public:
         sc.bufferCount = 3;
         swapchain_ = device_->CreateSwapChain(sc);
         if (!swapchain_) return false;
+        vtMode_ = DawnVTPageProbe::Requested();
+        if (vtMode_) {
+            std::ostringstream report;
+            const bool passed = vtProbe_.Verify(*device_, report);
+            if (!report.str().empty()) PublishReport(report.str());
+            return passed;
+        }
 
         auto mkTex = [&](DataFormat fmt, TextureUsage usage) {
             TextureDesc td{};
@@ -300,6 +308,14 @@ public:
             return;
         }
         ResourceHandle back = swapchain_->GetBackBuffer(imgIdx);
+        if (vtMode_) {
+            auto handle = device_->CreateCommandBuffer(CommandQueueType::Graphics);
+            auto* cmd = device_->GetCommandBuffer(handle);
+            cmd->Begin();
+            vtProbe_.Record(*cmd, back, width_, height_);
+            FinishLiveFrame(cmd, handle, imgIdx, t0);
+            return;
+        }
         const rhimath::v3 eye{2.0f, 1.2f, -1.6f};
         const rhimath::v3 target{-0.6f, 1.0f, 1.2f};
         const rhimath::m4x4 vp = MakeCameraVP(eye, target);
@@ -326,6 +342,12 @@ public:
         fusion_.Record(*cmd, liveFrame_, fin, fp);
         AdaptParameters adapt{};
         postProcess_.Record(*cmd, hdrTex_, back, liveFrame_, tone_, adapt);
+        FinishLiveFrame(cmd, cmdH, imgIdx, t0);
+    }
+
+private:
+    void FinishLiveFrame(DawnCommandBuffer* cmd, CommandBufferHandle cmdH, u32 imgIdx,
+                         std::chrono::steady_clock::time_point t0) {
         cmd->End();
 
         QueueSubmitInfo submit{};
@@ -356,7 +378,6 @@ public:
         }
     }
 
-private:
     std::vector<RenderLight> MakeMultiLightWorkset() const {
         std::vector<RenderLight> multi = MakeSponzaFourCornerLights();
         multi[1].position = {-1.0f, 1.2f, 0.2f}; multi[1].intensity = 400.0f; multi[1].range = 8.0f;
@@ -741,6 +762,8 @@ private:
         }, payload.c_str());
     }
 
+    bool vtMode_ = false;
+    DawnVTPageProbe vtProbe_;
     platform::window window_;
     DawnDevice* device_ = nullptr;
     RHISwapChain* swapchain_ = nullptr;

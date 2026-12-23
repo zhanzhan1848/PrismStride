@@ -324,6 +324,7 @@ export function buildModeRunUrl(baseUrl, runSpec, {
     p1Lifecycle = false,
     p4Wlg2 = false,
     p5bFallback = false,
+    p6VT = false,
     resolution = null,
     sppOverride = null,
 } = {}) {
@@ -332,6 +333,7 @@ export function buildModeRunUrl(baseUrl, runSpec, {
     url.searchParams.set('tier', String(runSpec.tier));
     if (p4Wlg2) url.searchParams.set('p4_wlg2', '1');
     if (p5bFallback) url.searchParams.set('p5b_fallback', '1');
+    if (p6VT) url.searchParams.set('p6_vt', '1');
     if (runSpec.mode === 11 && (sponzaWorldGI || p4Wlg2)) url.searchParams.set('world_gi', '1');
     if ((p1Lifecycle || p4Wlg2) && runSpec.mode === 11) {
         if (p1Lifecycle && !sponzaWorldGI) throw new Error('P1 lifecycle requires Sponza World GI');
@@ -487,7 +489,7 @@ function validateP1Lifecycle(report) {
     return '';
 }
 
-export function validateSessionAndReport(runSpec, {sessionState, report, validationErrors = [], p1Lifecycle = false, p4Wlg2 = false, p5bFallback = false} = {}) {
+export function validateSessionAndReport(runSpec, {sessionState, report, validationErrors = [], p1Lifecycle = false, p4Wlg2 = false, p5bFallback = false, p6VT = false} = {}) {
     const errors = [];
     if (!sessionState || sessionState.visibilityState !== 'visible') {
         errors.push(`Expected visibilityState='visible', got '${sessionState?.visibilityState ?? 'missing'}'`);
@@ -509,6 +511,21 @@ export function validateSessionAndReport(runSpec, {sessionState, report, validat
         actualSpp = report.spp;
     } else if (typeof report?.config?.bounceSamples === 'number') {
         actualSpp = report.config.bounceSamples;
+    }
+
+    if (p6VT) {
+        const vt = report?.p6;
+        const frames = vt?.frames;
+        if (runSpec.mode !== 12 || (runSpec.tier === 'constrained' &&
+            report?.limits?.maxStorageBuffersPerShaderStage !== 8) ||
+            vt?.slots !== 2 || vt?.atlasCount !== 1 || vt?.uploadBudget !== 1 || vt?.uploads !== 4 ||
+            vt?.fallbackPages !== 21 || vt?.pixelErrors !== 0 || vt?.validationErrors !== 0 ||
+            frames?.length !== 6 || frames.some(f => f.uploads > 1) ||
+            frames.map(f => f.leaf).join() !== '-1,0,-1,3,-1,0' ||
+            frames.map(f => f.generation).join() !== '1,2,1,3,1,4' ||
+            frames[1].checksum !== frames[5].checksum || frames[1].checksum === frames[3].checksum) {
+            errors.push('P6 VT sampling, fallback or page reuse failed');
+        }
     }
 
     if (p5bFallback) {

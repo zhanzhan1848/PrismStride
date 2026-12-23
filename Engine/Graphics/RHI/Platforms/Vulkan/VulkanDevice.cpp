@@ -2088,6 +2088,7 @@ bool VulkanDevice::createLogicalDevice() {
         return false;
     }
 
+    sparse2DEnabled_ = features.sparseBinding && features.sparseResidencyImage2D;
     vkGetDeviceQueue(device_, graphicsQueueFamily_, 0, &graphicsQueue_);
     computeQueue_ = graphicsQueue_;
     transferQueue_ = graphicsQueue_;

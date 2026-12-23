@@ -89,6 +89,7 @@ public:
     u32 ConsumeDisplayAuditId() { const u32 id=audit_present_id_; audit_present_id_=0; return id; }
     VkResult GetLastWaitIdleResult() const { return lastWaitIdleResult_.load(std::memory_order_acquire); }
     u64 GetLifecycleGeneration() const { return lifecycleGeneration_; }
+    bool Sparse2DEnabled() const { return sparse2DEnabled_; }
     VkQueue GetGraphicsQueue() const { return graphicsQueue_; }
     VkQueue GetComputeQueue() const { return computeQueue_; }
     VkQueue GetTransferQueue() const { return transferQueue_; }
@@ -389,6 +390,7 @@ private:
     // T6.3 sub-B: descriptor indexing feature trio enabled at device creation.
     bool descriptorIndexingSupported_{false};
     bool fragmentStorageWrites_{false};
+    bool sparse2DEnabled_{false};
     bool shaderSignedZeroInfNanPreserveFloat32_{false};
 
     // === Phase 5: Shader → Pipelines 依赖图(热重载用)===

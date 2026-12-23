@@ -1017,6 +1017,7 @@ struct TextureDesc {
     TextureUsage usage{ TextureUsage::Unknown };      ///< 纹理用途
     GPUMemoryUsage memoryUsage{ GPUMemoryUsage::Unknown }; ///< 内存使用方式
     std::string name{};        ///< 纹理名称
+    bool dedicatedAllocation{false};  ///< Opt in to independently releasable backing for this texture.
 };
 
 /**

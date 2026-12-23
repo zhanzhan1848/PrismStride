@@ -336,6 +336,7 @@ bool D3D12Texture::Initialize() {
         // 初始状态：COMMON（纹理写类使用必须显式 transition——COMMON 只能
         // 自动提升到读类状态；提升/衰减规则见 D3D12StateTracker 文件头）。
         D3D12MA::ALLOCATION_DESC allocDesc{};
+        if (texDesc_.dedicatedAllocation) allocDesc.Flags = D3D12MA::ALLOCATION_FLAG_COMMITTED;
         allocDesc.HeapType = D3D12_HEAP_TYPE_DEFAULT;  // M1 纹理恒 DEFAULT heap
         Microsoft::WRL::ComPtr<ID3D12Resource> resource;
         HRESULT hr = allocator->CreateResource(

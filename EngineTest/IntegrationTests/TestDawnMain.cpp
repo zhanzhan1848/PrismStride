@@ -75,6 +75,11 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char* argv[]) {
     }
 
     if (EM_ASM_INT({ return new URLSearchParams(location.search).get("mode") === "12"; })) {
+        if (EM_ASM_INT({ return new URLSearchParams(location.search).get("p6_vt") === "1"; })) {
+            setenv("PRIMAL_P6_VT", "1", 1);
+            if (EM_ASM_INT({ return new URLSearchParams(location.search).get("tier") === "constrained"; }))
+                setenv("PRIMAL_DAWN_STORAGE_BUFFERS", "8", 1);
+        }
         if (EM_ASM_INT({ return new URLSearchParams(location.search).get("p5b_fallback") === "1"; })) {
             setenv("PRIMAL_P5B_FALLBACK", "1", 1);
             if (EM_ASM_INT({ return new URLSearchParams(location.search).get("tier") === "constrained"; }))
@@ -94,7 +99,11 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char* argv[]) {
         }
         EmscriptenInitInput();
         EM_ASM({
-            window.setRenderMode?.(12, "World GI Suite", "Two-Room & Multi-Light WebGPU");
+            if (new URLSearchParams(location.search).get("p6_vt") === "1") {
+                window.setRenderMode?.(12, "VT page sampling", "Resident tile and fallback mip");
+            } else {
+                window.setRenderMode?.(12, "World GI Suite", "Two-Room & Multi-Light WebGPU");
+            }
             window.hideLoading?.();
         });
         emscripten_set_main_loop([] { suite.RenderLiveFrame(); }, 0, true);

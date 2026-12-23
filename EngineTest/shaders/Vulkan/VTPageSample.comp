@@ -1,0 +1,42 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x=32) in;
+layout(binding=0) uniform texture2D atlas0;
+layout(binding=1) uniform texture2D atlas1;
+layout(binding=2) uniform texture2D atlas2;
+layout(binding=3) uniform texture2D atlas3;
+layout(binding=4, std140) uniform Mapping { uvec4 pairs[43]; };
+layout(binding=5, std430) writeonly buffer Result { uvec4 samples[]; };
+
+void main() {
+    uint page = gl_GlobalInvocationID.x;
+    if (page >= 85u) return;
+    // Non-overlapping mip ranges, from 8x8 to the pinned 1x1.
+    uint side = page < 64u ? 8u : page < 80u ? 4u : page < 84u ? 2u : 1u;
+    uint base = page < 64u ? 0u : page < 80u ? 64u : page < 84u ? 80u : 84u;
+    uvec2 xy = uvec2((page-base) % side, (page-base) / side);
+    uvec2 pixel = uvec2(37u,83u);
+    uint id = page;
+    uvec2 entry;
+    for (;;) {
+        uvec4 pair = pairs[id >> 1u];
+        entry = (id & 1u) == 0u ? pair.xy : pair.zw;
+        if (entry.x != 0u || side == 1u) break;
+        pixel = (pixel + (xy & 1u) * 128u) >> 1u;
+        xy >>= 1u;
+        base += side * side;
+        side >>= 1u;
+        id = base + xy.y * side + xy.x;
+    }
+    uint slot = entry.x - 1u;
+    ivec2 texel = ivec2(uvec2(slot & 3u, (slot >> 2u) & 3u) * 136u + 4u + pixel);
+    vec4 rgba = vec4(0);
+    switch (slot >> 4u) {
+        case 0u: rgba = texelFetch(atlas0,texel,0); break;
+        case 1u: rgba = texelFetch(atlas1,texel,0); break;
+        case 2u: rgba = texelFetch(atlas2,texel,0); break;
+        case 3u: rgba = texelFetch(atlas3,texel,0); break;
+    }
+    samples[page] = uvec4(packUnorm4x8(rgba), id, slot, entry.y);
+}

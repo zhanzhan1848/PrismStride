@@ -143,6 +143,8 @@ jobs:
         run: |
           set -euo pipefail
           env bash Engine/Graphics/Vulkan/shaders/build_spv.sh
+          env bash Engine/Graphics/Vulkan/shaders/Forward/build_spv.sh
+          python3 scripts/build_vulkan_tangent_frame_spv.py
           f=Engine/Graphics/Vulkan/shaders/Lumen/WorldBounceReference
           "$PRIMAL_CI_GLSLANG" --quiet -V "$f.comp" -o "$f.comp.spv"
           "$PRIMAL_CI_GLSLANG" --quiet -V -DPRIMAL_P4_LIGHT_AUDIT=2u "$f.comp" -o "${f}_p4.comp.spv"

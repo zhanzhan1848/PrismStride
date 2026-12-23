@@ -790,6 +790,12 @@ struct PlayerResourceTracking {
     }
 };
 PlayerResourceTracking g_player_tracking;
+struct BounceTiming {
+    u64 sequence;
+    double passMs, graphMs;
+    bool readOk;
+};
+std::vector<BounceTiming> g_bounce_timings;
 
 // This offscreen entry waits for each submitted command before releasing it. Keep
 // the proof slot-specific when switching between editor and runtime frames.
@@ -1250,6 +1256,13 @@ EDITOR_INTERFACE u32 CreateVulkanWorldGIPipeline(u64 device_handle) {
 }
 
 EDITOR_INTERFACE void DestroyStandardRenderPipeline() {
+    // Keep string formatting and log writes outside the measured Player loop.
+    for (const auto& row : g_bounce_timings) {
+        PRIMAL_LOG_STREAM(Info, "Render") << "[WorldBounceTiming] source=" << row.sequence
+            << " bounce_ms=" << row.passMs << " graph_ms=" << row.graphMs
+            << " read_ok=" << u32(row.readOk) << std::endl;
+    }
+    g_bounce_timings.clear();
     stop_fluid_session();
     destroy_float_sphere_mesh_cache();
     if (g_owned_pipeline) {
@@ -1983,16 +1996,16 @@ EDITOR_INTERFACE u32 PipelineRenderFrameRWCB(u64 target_handle, u32 camera_id_in
     if (trackCompletion) g_editor_slot_completed[bufferIndex] = true;
     // Only report fresh query ranges, including the source graph recording.
     // The GPU span excludes presentation and includes any diagnostic copies.
-    static const bool auditBounce = PlayerResourceTracking::Enabled("PRIMAL_WORLD_BOUNCE_AUDIT");
+    static const bool auditBounce = PlayerResourceTracking::Enabled("PRIMAL_WORLD_BOUNCE_AUDIT") ||
+                                    PlayerResourceTracking::Enabled("PRIMAL_WORLD_BOUNCE_TIMING");
     if (auditBounce && p->GetStats().timestampResultsFresh) {
         const auto& stats = p->GetStats();
         const auto pass = stats.passExecutionTimes.find("WorldBounceReference");
         if (pass != stats.passExecutionTimes.end()) {
             const double span = double(stats.timestampReadMax - stats.timestampReadMin)
                 * device->GetTimestampPeriod() / 1e6;
-            PRIMAL_LOG_STREAM(Info, "Render") << "[WorldBounceTiming] source=" << stats.timestampResolvedSequence
-                << " bounce_ms=" << pass->second << " graph_ms=" << span
-                << " read_ok=" << u32(stats.timestampQueryReadOk) << std::endl;
+            g_bounce_timings.push_back({stats.timestampResolvedSequence, pass->second, span,
+                                        bool(stats.timestampQueryReadOk)});
         }
     }
     finishD3D12Frame();

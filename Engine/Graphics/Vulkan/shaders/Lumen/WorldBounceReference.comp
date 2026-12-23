@@ -18,6 +18,7 @@ layout(set=0,binding=6,std140) uniform View {
     mat4 forward[16];
     vec4 poses[16];
     vec4 pointLow, pointHigh;
+    uvec4 rc, revision;
 } frame;
 #include "SurfaceCacheData.glsl"
 layout(set=0,binding=7,std430) readonly buffer Cards {SurfaceCacheCard data[];} cards;
@@ -44,7 +45,7 @@ layout(set=0,binding=15) uniform sampler skySampler;
 // camera, actual jitter, material, geometry, lighting and newly captured cards.
 struct ReceiverHistory { uvec4 key; uvec4 irradiance; };
 layout(set=0,binding=18,std430) buffer ReceiverCache {ReceiverHistory entries[];} history;
-layout(set=0,binding=19,std430) writeonly buffer WorkMask { uint state[]; } work;
+layout(set=0,binding=19,std430) buffer WorkMask { uint state[]; } work;
 shared vec4 sums[64];
 shared uint sharedCounts[64];
 shared uint sharedSpotLane;
@@ -101,7 +102,8 @@ vec3 orientedDirection(vec3 axis, float cosine, float angle) {
 
 // Return emission and coverage separately from the diffuse scattering data.
 // Misses, missing cards and black surfaces cannot extend a diffuse path.
-vec4 traceSurface(vec3 origin, vec3 ray, float farT, out vec3 p, out vec3 n, out vec3 reflectance) {
+vec4 traceSurface(vec3 origin, vec3 ray, float farT, out vec3 p, out vec3 n, out vec3 reflectance, out uvec3 identity) {
+    identity = uvec3(0);
     p = n = reflectance = vec3(0);
     float t; uint owner, primitive;
     int hit = geometryFirstHit(origin,ray,0.00001,farT,t,owner,primitive);
@@ -110,6 +112,7 @@ vec4 traceSurface(vec3 origin, vec3 ray, float farT, out vec3 p, out vec3 n, out
     uint materialRecord;
     vec2 materialUV;
     if (!worldSurfaceUV(owner,primitive,worldClosestBary,materialRecord,materialUV)) return vec4(0);
+    identity = uvec3(owner, materialRecord, worldClosestFront ? 4u : 0u);
     vec3 emitted = worldEmitterExplicit(owner) ? vec3(0) :
         surfaceEmission(materialRecord,materialUV,worldClosestFront);
     if (any(notEqual(emitted, vec3(0))) && worldLightOwnsEmitter(owner)) emitted = vec3(0);
@@ -139,10 +142,57 @@ vec4 traceSurface(vec3 origin, vec3 ray, float farT, out vec3 p, out vec3 n, out
     return vec4(emitted,1);
 }
 
+// The request and propagation paths share world coordinates and full key packing.
+uvec4 cellAddress(vec3 p, uint side, out vec3 delta) {
+    float radius = max(abs(p.x), max(abs(p.y), abs(p.z)));
+    uint level = radius < 16.0 ? 0u : radius < 64.0 ? 1u : 2u;
+    vec3 scaled = p * (8.0 / float(1u << level));
+    vec3 rounded = floor(scaled + 0.5);
+    delta = scaled - rounded;
+    return uvec4(ivec3(rounded), level | side);
+}
+
+uint keyHash(uvec4 coord, uvec4 surface) {
+    uint h = 2166136261u;
+    for (uint i = 0u; i < 4u; ++i) h = (h ^ coord[i]) * 16777619u;
+    for (uint i = 0u; i < 4u; ++i) h = (h ^ surface[i]) * 16777619u;
+    return h ^ (h >> 16u);
+}
+
+uvec4 loadKey(uint offset) {
+    return uvec4(work.state[offset],work.state[offset+1u],work.state[offset+2u],work.state[offset+3u]);
+}
+
+vec3 previousIrradiance(vec3 p, vec3 n, uvec3 identity) {
+    if (frame.revision.y == 0u) return vec3(0);
+    vec3 delta;
+    uvec4 coord = cellAddress(p, identity.z, delta);
+    // Match the receiving GBuffer's UNORM8 normal before comparing a card hit.
+    vec3 raw = unpackUnorm4x8(packUnorm4x8(vec4(n * 0.5 + 0.5, 1))).xyz;
+    uint normal = packUnorm2x16(octEncode(normalize(raw * 2.0 - 1.0)));
+    uvec4 surface = uvec4(identity.x, normal, identity.y, frame.revision.x);
+    uint bucket = keyHash(coord, surface);
+    uvec2 size = uvec2(imageSize(outputIrradiance));
+    uint base = (3u + 16u * 64u) * size.x * size.y + 16u + 16u * frame.rc.y * (1u - (frame.rc.z & 1u));
+    for (uint j = 0u; j < min(frame.rc.y, 8u); ++j) {
+        uint slot = base + ((bucket + j) & (frame.rc.y - 1u)) * 16u;
+        if (work.state[slot+12u] == 0xffffffffu && frame.rc.z - work.state[slot+14u] <= 96u &&
+            work.state[slot+11u] >= 8192u && loadKey(slot) == coord && loadKey(slot+4u) == surface)
+            return uintBitsToFloat(loadKey(slot+8u).xyz);
+    }
+    return vec3(0);
+}
+
 vec4 incidentRadiance(vec3 origin, vec3 ray, float farT, uint pathIndex, inout uint rays) {
     ++rays;
     vec3 p, n, reflectance;
-    vec4 surface = traceSurface(origin, ray, farT, p, n, reflectance);
+    uvec3 identity;
+    vec4 surface = traceSurface(origin, ray, farT, p, n, reflectance, identity);
+    if ((frame.counts.w & 0x2000u) != 0u && frame.rc.x == 0u) {
+        // Third-order diagnostic. Only the previous E2 publication can supply light.
+        vec3 e = any(greaterThan(reflectance, vec3(0))) ? previousIrradiance(p, n, identity) : vec3(0);
+        return vec4(reflectance * e / bouncePi, surface.a);
+    }
     if (!any(greaterThan(reflectance, vec3(0)))) return surface;
     vec3 emitted = surface.rgb;
     vec3 light = vec3(0);
@@ -238,7 +288,8 @@ vec3 secondOrder(vec3 origin, vec3 normal, float farT, GeometryNode root, vec4 s
         vec3 ray = orientedDirection(normal, sqrt(1.0-u), 2.0*bouncePi*phi);
         vec3 p, n, rho;
         ++primaryRays;
-        traceSurface(origin,ray,farT,p,n,rho);
+        uvec3 identity;
+        traceSurface(origin,ray,farT,p,n,rho,identity);
         if (!any(greaterThan(rho,vec3(0)))) continue;
         vec3 start = p + n*0.0002;
         float extent = length(max(abs(root.hi.xyz-start),abs(root.lo.xyz-start)))+0.01;
@@ -319,14 +370,45 @@ void main() {
     uint phase = frame.counts.w & 0xffu;
     uint tileWorkState = 0u;
     uint primaryRays = 0u, secondaryRays = 0u;
-    bool extend = (frame.counts.w & 0x800u) != 0u;
+    bool extend = frame.rc.y == 0u && (frame.counts.w & 0x800u) != 0u;
+    bool onlyThird = (frame.counts.w & 0x2000u) != 0u;
     bool onlySecond = (frame.counts.w & 0x1000u) != 0u;
+
+    uvec4 rc = frame.rc;
+    uint generation = frame.revision.x;
+    bool previousValid = frame.revision.y != 0u;
+#define LOAD(i) work.state[(i)]
+#define STORE(i,v) work.state[(i)] = (v)
+#define ADD(i,v) atomicAdd(work.state[(i)],(v))
+#define ATOMIC_READ(i) atomicAdd(work.state[(i)],0u)
+#define CLAIM(i,v,p) p = atomicCompSwap(work.state[(i)],0u,(v))
+#define MINIMUM(i,v) atomicMin(work.state[(i)],(v))
+#define STAMP(i,v) atomicMax(work.state[(i)],(v))
+#define RESERVE(i,j) j = atomicAdd(work.state[(i)],1u)
+#include "WorldRadianceCache.glsl"
+#undef LOAD
+#undef STORE
+#undef ADD
+#undef ATOMIC_READ
+#undef CLAIM
+#undef MINIMUM
+#undef STAMP
+#undef RESERVE
 
     if ((frame.counts.w & 0x200u) != 0u && phase > 0u) {
         uint age = phase - 1u;
         ivec2 fine = ivec2(grid) * 8;
         ivec2 fxy = tile * 8 + ivec2(int(lane & 7u), int(lane >> 3u));
         uint at = uint(fine.x * fine.y) * age + uint(fxy.y * fine.x + fxy.x);
+        if (cacheFull) {
+            // One writer per fine pixel. Keep pure E1 records, evict stale E1+E2.
+            for (uint h = 0u; h < 16u; ++h) {
+                if (h == age || frame.poses[h].z < 0.5) continue;
+                uint old = uint(fine.x * fine.y) * h + uint(fxy.y * fine.x + fxy.x);
+                if ((history.entries[old].irradiance.w & 0x80000000u) == 0u)
+                    history.entries[old].key.w = 0u;
+            }
+        }
         vec2 off = vec2((float(age) + 0.5) / 16.0, fract(unitPhase(age) + 1.0 / 32.0));
         ivec2 fpixel = clamp(ivec2((vec2(fxy) + off) / vec2(fine) * vec2(full)), ivec2(0), full - 1);
         float fdepth = texelFetch(receiverDepth, fpixel, 0).r;
@@ -354,7 +436,7 @@ void main() {
             packedRawN = packUnorm4x8(vec4(frawNormal, 1.0));
             depthBits = floatBitsToUint(fdepth);
             atomicOr(sharedStateFlags, 1u);
-            if ((frame.counts.w & 0x100u) != 0u &&
+            if (!onlyThird && (rc.y == 0u || cacheHit) && (frame.counts.w & 0x100u) != 0u &&
                 history.entries[at].key.w == packedRawN &&
                 history.entries[at].irradiance.w == depthBits) {
                 reused = true;
@@ -432,12 +514,14 @@ void main() {
             }
             if (extend) accum.rgb = onlySecond ? tail : accum.rgb + tail;
             laneValue = accum * vec4(vec3(bouncePi), 1.0) / float(nRays);
+            if (onlyThird && !cacheHit) laneValue.rgb = vec3(0);
+            if (rc.y != 0u && !onlyThird) laneValue.rgb = onlySecond ? cachedE : laneValue.rgb + cachedE;
             history.entries[at].key = uvec4(floatBitsToUint(fp), packedRawN);
             history.entries[at].irradiance = uvec4(
                 packHalf2x16(laneValue.xy),
                 packHalf2x16(laneValue.zw),
                 packUnorm2x16(octEncode(geom)),
-                depthBits);
+                rc.y != 0u && !cacheHit ? (depthBits ^ 0x80000000u) : depthBits);
         }
 
         sums[lane] = laneValid ? laneValue : vec4(0.0);

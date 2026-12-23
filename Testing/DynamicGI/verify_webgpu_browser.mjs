@@ -42,9 +42,10 @@ import {
 const rawArgv = process.argv.slice(2);
 const preflightOnly = rawArgv.includes('--preflight') || process.env.PRIMAL_WEBGPU_PREFLIGHT === '1';
 const p4Wlg2 = process.env.PRIMAL_P4_WLG2 === '1';
-const requireHardware = process.env.PRIMAL_WEBGPU_REQUIRE_HARDWARE === '1' || preflightOnly || p4Wlg2;
-const p1Lifecycle = !p4Wlg2 && process.env.PRIMAL_WEBGPU_P1_LIFECYCLE === '1';
-const observeEngine = p1Lifecycle || p4Wlg2;
+const p5bFallback = process.env.PRIMAL_P5B_FALLBACK === '1';
+const requireHardware = process.env.PRIMAL_WEBGPU_REQUIRE_HARDWARE === '1' || preflightOnly || p4Wlg2 || p5bFallback;
+const p1Lifecycle = !p4Wlg2 && !p5bFallback && process.env.PRIMAL_WEBGPU_P1_LIFECYCLE === '1';
+const observeEngine = p1Lifecycle || p4Wlg2 || p5bFallback;
 const probeOptions = {allowFallback: !requireHardware && !observeEngine, highPerformance: observeEngine};
 const positionalArgv = rawArgv.filter(arg => arg !== '--preflight');
 const parsedArgs = parseVerifyBrowserArgs(positionalArgv);
@@ -54,8 +55,11 @@ const tiers = parsedArgs.tiers;
 const modes = parsedArgs.modes;
 const resolution = parsedArgs.resolution;
 const sppOverride = parsedArgs.sppOverride;
-const diagnosticConfig = p4Wlg2
-    ? {...parsedArgs.diagnosticConfig, enabled: true, tiers, modes, note: 'P4.3 WLG2 hardware functionality'}
+if (p5bFallback && (p4Wlg2 || modes.some(mode => mode !== 12))) {
+    throw new Error('P5B receiver fallback uses mode 12 alone');
+}
+const diagnosticConfig = p4Wlg2 || p5bFallback
+    ? {...parsedArgs.diagnosticConfig, enabled: true, tiers, modes, note: p5bFallback ? 'P5B receiver fallback' : 'P4.3 WLG2 hardware functionality'}
     : parsedArgs.diagnosticConfig;
 const strictAdapter = process.env.PRIMAL_WEBGPU_STRICT === '1' || requireHardware;
 
@@ -115,7 +119,8 @@ async function withIsolatedChromeSession(sessionTag, fn) {
     const profile = await mkdtemp(join(tmpdir(), `primal-webgpu-chrome-${sessionTag}-`));
     const chrome = spawn(executable, buildChromeArgs({
         profile,
-        windowSize: parsedArgs.windowSize,
+        visible: p5bFallback,
+        windowSize: p5bFallback ? '800,560' : parsedArgs.windowSize,
     }), {stdio: ['ignore', 'ignore', 'pipe']});
     activeChromeProcesses.add(chrome);
     let chromeStderr = '';
@@ -235,6 +240,7 @@ async function withIsolatedChromeSession(sessionTag, fn) {
 
         await command('Runtime.enable');
         await command('Page.enable');
+        if (p5bFallback) await command('Page.bringToFront');
         await command('Log.enable');
 
         return await fn({
@@ -394,7 +400,7 @@ try {
                         } else {
                             modeAdapter = checkModeAdapter(adapterInfo, modeProbe.adapter, requireHardware);
                             const url = buildModeRunUrl(baseUrl, runSpec, {
-                                resolution, sppOverride, p1Lifecycle, p4Wlg2,
+                                resolution, sppOverride, p1Lifecycle, p4Wlg2, p5bFallback,
                                 sponzaWorldGI: process.env.PRIMAL_WEBGPU_SPONZA_WORLD_GI === '1',
                             });
                             if (observeEngine) {
@@ -408,6 +414,10 @@ try {
                                 return await evaluate('window.__PRIMAL_WEBGPU_GI_REPORT || window.__PRIMAL_WEBGPU_REPORT || null');
                             }, `WebGPU report (mode=${mode}, tier=${tier})`, timeouts.reportTimeoutMs);
 
+                            if (p5bFallback) {
+                                await command('Page.bringToFront');
+                                consoleLines.push('P5B visibility after publish: ' + await evaluate('document.visibilityState'));
+                            }
                             const live = await until(async () => {
                                 if (fatalErrors.length > 0) throw new Error('Fatal WebGPU init error: ' + fatalErrors.join('; '));
                                 if (pageExceptions.length > 0) throw new Error('Browser exception: ' + pageExceptions.join('; '));
@@ -435,7 +445,7 @@ try {
                                 sessionState,
                                 report,
                                 validationErrors,
-                                p1Lifecycle, p4Wlg2,
+                                p1Lifecycle, p4Wlg2, p5bFallback,
                             });
                             record = classifyModeRunOutcome({
                                 runSpec,

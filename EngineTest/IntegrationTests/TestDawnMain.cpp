@@ -75,6 +75,11 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char* argv[]) {
     }
 
     if (EM_ASM_INT({ return new URLSearchParams(location.search).get("mode") === "12"; })) {
+        if (EM_ASM_INT({ return new URLSearchParams(location.search).get("p5b_fallback") === "1"; })) {
+            setenv("PRIMAL_P5B_FALLBACK", "1", 1);
+            if (EM_ASM_INT({ return new URLSearchParams(location.search).get("tier") === "constrained"; }))
+                setenv("PRIMAL_DAWN_STORAGE_BUFFERS", "8", 1);
+        }
         const int tierCode = EM_ASM_INT({
             const t = new URLSearchParams(location.search).get("tier");
             return t === "high" ? 1 : (t === "constrained" ? 2 : 0);

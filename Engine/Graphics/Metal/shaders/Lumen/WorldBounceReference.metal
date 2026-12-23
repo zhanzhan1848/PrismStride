@@ -16,8 +16,10 @@ struct BounceView {
     uint4    counts;      // x: cards, y: owners, z: sample count, w: phase flags
     float4x4 forward[16];
     float4   poses[16];
+    float4   pointLow, pointHigh;
+    uint4    rc, revision;
 };
-static_assert(sizeof(BounceView) == 96 + 16 * 80, "BounceView ABI");
+static_assert(sizeof(BounceView) == 1440, "BounceView ABI");
 
 struct ReceiverHistory {
     uint4 key;
@@ -88,8 +90,9 @@ static inline float4 traceSurface(
     texture2d<float> cardAlbedo,
     texture2d<float> cardNormal,
     float3 origin, float3 ray, float farT,
-    thread float3& p, thread float3& n, thread float3& reflectance)
+    thread float3& p, thread float3& n, thread float3& reflectance, thread uint3& identity)
 {
+    identity = uint3(0u);
     p = n = reflectance = float3(0.0f);
     float t = 0.0f;
     uint owner = 0u, primitive = 0u;
@@ -100,6 +103,7 @@ static inline float4 traceSurface(
     uint materialRecord = 0u;
     float2 materialUV = float2(0.0f);
     if (!wlSurfaceUV(ctx, owner, primitive, ctx.closestBary, materialRecord, materialUV)) return float4(0.0f);
+    identity = uint3(owner, materialRecord, ctx.closestFront ? 4u : 0u);
     float3 emitted = (wlEmitterExplicit(ctx, owner) || wlLightOwnsEmitter(ctx, owner))
         ? float3(0.0f)
         : wlSurfaceEmission(ctx.hitSurfaces, materialRecord, materialUV, ctx.closestFront);
@@ -138,6 +142,47 @@ static inline float4 traceSurface(
     return float4(emitted, 1.0f);
 }
 
+#ifdef PRIMAL_WORLD_RADIANCE_CACHE
+// The request and propagation paths share world coordinates and full key packing.
+static inline uint4 cellAddress(float3 p, uint side, thread float3& delta) {
+    float radius = max(abs(p.x), max(abs(p.y), abs(p.z)));
+    uint level = radius < 16.0f ? 0u : radius < 64.0f ? 1u : 2u;
+    float3 scaled = p * (8.0f / float(1u << level));
+    float3 rounded = floor(scaled + 0.5f);
+    delta = scaled - rounded;
+    return uint4(uint3(int3(rounded)), level | side);
+}
+
+static inline uint keyHash(uint4 coord, uint4 surface) {
+    uint h = 2166136261u;
+    for (uint i = 0u; i < 4u; ++i) h = (h ^ coord[i]) * 16777619u;
+    for (uint i = 0u; i < 4u; ++i) h = (h ^ surface[i]) * 16777619u;
+    return h ^ (h >> 16u);
+}
+
+static inline uint4 loadKey(device const uint* words) {
+    return uint4(words[0], words[1], words[2], words[3]);
+}
+
+static inline float3 previousIrradiance(constant BounceView& frame, device const uint* previous,
+                                        float3 p, float3 n, uint3 identity) {
+    float3 delta;
+    uint4 coord = cellAddress(p, identity.z, delta);
+    // Match the receiving GBuffer's UNORM8 normal before comparing a card hit.
+    float3 raw = unpack_unorm4x8_to_float(pack_float_to_unorm4x8(float4(n * 0.5f + 0.5f, 1.0f))).xyz;
+    uint normal = pack_float_to_unorm2x16(octEncode(normalize(raw * 2.0f - 1.0f)));
+    uint4 surface = uint4(identity.x, normal, identity.y, frame.revision.x);
+    uint bucket = keyHash(coord, surface);
+    for (uint j = 0u; j < min(frame.rc.y, 8u); ++j) {
+        device const uint* slot = previous + ((bucket + j) & (frame.rc.y - 1u)) * 16u;
+        if (slot[12] == 0xffffffffu && frame.rc.z - slot[14] <= 96u && slot[11] >= 8192u &&
+            all(loadKey(slot) == coord) && all(loadKey(slot + 4) == surface))
+            return as_type<float3>(loadKey(slot + 8).xyz);
+    }
+    return float3(0.0f);
+}
+#endif
+
 static inline float4 incidentRadiance(
     thread WorldLightContext& ctx,
     constant BounceView& frame,
@@ -152,12 +197,23 @@ static inline float4 incidentRadiance(
     float3 ray,
     float farT,
     uint pathIndex,
-    thread uint& rays)
+    thread uint& rays,
+    device const uint* previous = nullptr)
 {
     ++rays;
     float3 p, n, reflectance;
+    uint3 identity;
     float4 surface = traceSurface(ctx, frame, cards, owners, cardDepth, cardAlbedo, cardNormal,
-                                  origin, ray, farT, p, n, reflectance);
+                                  origin, ray, farT, p, n, reflectance, identity);
+#ifdef PRIMAL_WORLD_RADIANCE_CACHE
+    // The solve stage always evaluates explicit E2. Only the diagnostic consumer
+    // converts a previous E2 publication into third-order incident radiance.
+    if ((frame.counts.w & 0x2000u) != 0u && frame.rc.x == 0u) {
+        float3 e = previous && any(reflectance > float3(0.0f))
+            ? previousIrradiance(frame, previous, p, n, identity) : float3(0.0f);
+        return float4(reflectance * e / kBouncePi, surface.a);
+    }
+#endif
     if (!any(reflectance > float3(0.0f))) return surface;
     float3 light = float3(0.0f);
     {
@@ -226,7 +282,8 @@ static inline float3 secondOrder(
         float3 ray = orientedDirection(normal, sqrt(1.0f - u), 2.0f * kBouncePi * phi);
         float3 p, n, rho;
         ++primaryRays;
-        traceSurface(ctx, frame, cards, owners, cardDepth, cardAlbedo, cardNormal, origin, ray, farT, p, n, rho);
+        uint3 identity;
+        traceSurface(ctx, frame, cards, owners, cardDepth, cardAlbedo, cardNormal, origin, ray, farT, p, n, rho, identity);
         if (!any(rho > float3(0.0f))) continue;
         float3 start = p + n * 0.0002f;
         float extent = length(max(abs(root.hi.xyz - start), abs(root.lo.xyz - start))) + 0.01f;
@@ -368,10 +425,24 @@ kernel void worldBounceReference(
     uint phase = frame.counts.w & 0xffu;
     uint tileWorkState = 0u;
     uint primaryRays = 0u, secondaryRays = 0u;
-#ifdef PRIMAL_WORLD_ONE_ONLY
+    device const uint* previous = nullptr;
+    bool cacheHit = false;
+    float3 cachedE = float3(0.0f);
+#if defined(PRIMAL_WORLD_ONE_ONLY) || defined(PRIMAL_WORLD_RADIANCE_CACHE)
     constexpr bool extend = false;
 #else
     bool extend = (frame.counts.w & 0x800u) != 0u;
+#endif
+#ifdef PRIMAL_WORLD_RADIANCE_CACHE
+    bool useCache = frame.rc.y != 0u;
+    bool onlyThird = useCache && (frame.counts.w & 0x2000u) != 0u;
+    bool cacheFull = false;
+    if (useCache) {
+#include "Lumen/WorldRadianceCache.metal"
+    }
+#else
+    constexpr bool useCache = false;
+    constexpr bool onlyThird = false;
 #endif
     bool onlySecond = (frame.counts.w & 0x1000u) != 0u;
 
@@ -380,6 +451,17 @@ kernel void worldBounceReference(
         int2 fine = int2(grid) * 8;
         int2 fxy = tile * 8 + int2(int(lane & 7u), int(lane >> 3u));
         uint at = uint(fine.x * fine.y) * age + uint(fxy.y * fine.x + fxy.x);
+#ifdef PRIMAL_WORLD_RADIANCE_CACHE
+        // This lane owns the same fine receiver in every phase. On overload,
+        // drop old E2 contributions before reconstruction and keep marked E1.
+        if (cacheFull) {
+            for (uint h = 0u; h < 16u; ++h) {
+                if (h == age || frame.poses[h].z < 0.5f) continue;
+                uint old = uint(fine.x * fine.y) * h + uint(fxy.y * fine.x + fxy.x);
+                if ((history[old].irradiance.w & 0x80000000u) == 0u) history[old].key.w = 0u;
+            }
+        }
+#endif
         float2 off = float2((float(age) + 0.5f) / 16.0f, fract(unitPhase(age) + 1.0f / 32.0f));
         int2 fpixel = clamp(int2((float2(fxy) + off) / float2(fine) * float2(full)), int2(0), full - 1);
         float fdepth = receiverDepth.read(uint2(fpixel), 0);
@@ -407,7 +489,7 @@ kernel void worldBounceReference(
             packedRawN = pack_float_to_unorm4x8(float4(frawNormal, 1.0f));
             depthBits = as_type<uint>(fdepth);
             atomic_fetch_or_explicit(&sharedStateFlags, 1u, memory_order_relaxed);
-            if ((frame.counts.w & 0x100u) != 0u &&
+            if (!onlyThird && (!useCache || cacheHit) && (frame.counts.w & 0x100u) != 0u &&
                 history[at].key.w == packedRawN &&
                 history[at].irradiance.w == depthBits) {
                 reused = true;
@@ -479,7 +561,7 @@ kernel void worldBounceReference(
                         : 0.0f;
                     if (cosPDF > 0.0f) {
                         accum += incidentRadiance(ctx, frame, cards, owners, cardDepth, cardAlbedo, cardNormal,
-                                                  diffuseSky, skySampler, origin, ray, farT, skyPath, primaryRays) *
+                                                  diffuseSky, skySampler, origin, ray, farT, skyPath, primaryRays, previous) *
                                  (2.0f * cosPDF / (cosPDF + conePDF));
                     }
                 } else {
@@ -487,17 +569,19 @@ kernel void worldBounceReference(
                     float angle = (unitPhase(i) + 0.137f) * 2.0f * kBouncePi;
                     float3 ray = fn * sqrt(1.0f - r2) + sqrt(r2) * (tangent * cos(angle) + bitangent * sin(angle));
                     accum += incidentRadiance(ctx, frame, cards, owners, cardDepth, cardAlbedo, cardNormal,
-                                              diffuseSky, skySampler, origin, ray, farT, skyPath, primaryRays);
+                                              diffuseSky, skySampler, origin, ray, farT, skyPath, primaryRays, previous);
                 }
             }
             if (extend) accum.rgb = onlySecond ? tail : accum.rgb + tail;
             laneValue = accum * float4(float3(kBouncePi), 1.0f) / float(nRays);
+            if (onlyThird && !cacheHit) laneValue.rgb = float3(0.0f);
+            if (useCache && !onlyThird) laneValue.rgb = onlySecond ? cachedE : laneValue.rgb + cachedE;
             history[at].key = uint4(as_type<uint>(fp.x), as_type<uint>(fp.y), as_type<uint>(fp.z), packedRawN);
             history[at].irradiance = uint4(
                 packHalf2(laneValue.xy),
                 packHalf2(laneValue.zw),
                 pack_float_to_unorm2x16(octEncode(geom)),
-                depthBits);
+                useCache && !cacheHit ? (depthBits ^ 0x80000000u) : depthBits);
         }
 
         sums[lane] = laneValid ? laneValue : float4(0.0f);

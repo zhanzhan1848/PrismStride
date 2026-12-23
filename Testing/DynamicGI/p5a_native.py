@@ -51,7 +51,7 @@ class Preview:
         if self.pipe:
             print("|".join([label, *colors]), file=self.pipe.stdin, flush=True)
         else:
-            self.root.title("P5A  " + label)
+            self.root.title("GI  " + label)
             for widget, color in zip(self.colors, colors):
                 widget.configure(background="#" + color)
             self.root.update()
@@ -64,7 +64,7 @@ class Preview:
             self.root.destroy()
 
 
-def capture(args, window, path, mode, pose):
+def capture(args, window, path, mode, pose, *, frames=96, extra=None, timing=False):
     path.mkdir(parents=True)
     passes = [*control.LAYERS.values(), "GI.GBuffer/albedo", "GI.GBuffer/normal", "GI.GBuffer/depth"]
     settings = dict(
@@ -83,7 +83,7 @@ def capture(args, window, path, mode, pose):
         PRIMAL_RG_TIMESTAMPS="1",
         PRIMAL_SHADER_ROOT=str(args.shader_root.resolve()),
         LUMEN_COMPARE_DIR=str(path),
-        LUMEN_COMPARE_FRAMES=",".join(map(str, range(1, 97))),
+        LUMEN_COMPARE_FRAMES=",".join(map(str, range(1, frames + 1))),
         LUMEN_COMPARE_PASSES="DeferredLighting,FusionIndirect,FusionComposite,GI.GBuffer,"
         "WorldBounceReference,WorldBounce.Work,SurfaceCache.WorldLights",
         LUMEN_COMPARE_TEXTURE_ROIS=";".join(
@@ -120,9 +120,22 @@ def capture(args, window, path, mode, pose):
         "--height",
         "1080",
         "--dryrun",
-        "96",
+        str(frames),
     ]
+    if extra:
+        settings.update(extra)
+    if timing:
+        cmd.remove("--debug")
+        cmd.extend(["--clock-trace", str(path / "clock.csv")])
+        for key in list(settings):
+            if key.startswith("LUMEN_COMPARE") or "VALIDATION" in key or key in (
+                "MTL_DEBUG_LAYER", "PRIMAL_WORLD_BOUNCE_AUDIT", "PRIMAL_P4_LIGHT_TIMING"
+            ):
+                del settings[key]
+        settings["PRIMAL_WORLD_BOUNCE_TIMING"] = "1"
     label = f"{args.backend}   {mode}   {pose}"
+    if timing:
+        label += "   updates " + settings.get("PRIMAL_WORLD_BOUNCE_UPDATES", "explicit")
     window.display(label)
     gpu = wait_for_idle_window(120, 35, consecutive=3)
     print(label, "pre-launch GPU %", gpu, flush=True)
@@ -137,14 +150,18 @@ def capture(args, window, path, mode, pose):
         ) as player:
             current = 0
             while player.poll() is None:
-                if time.monotonic() - start > 300:
+                if time.monotonic() - start > max(300, 3 * frames):
                     player.terminate()
                     raise TimeoutError(label)
-                frames = [int(p.parent.name[6:]) for p in path.glob("frame-*/capture.json")]
+                if timing:
+                    window.display(f"{label}   {time.monotonic()-start:.0f}s")
+                    time.sleep(0.25)
+                    continue
+                ready = [int(p.parent.name[6:]) for p in path.glob("frame-*/capture.json")]
                 # Only show finished readbacks. The newest one may still be open.
-                if len(frames) > 1 and max(frames) - 1 > current:
-                    current = max(frames) - 1
-                    window.display(f"{label}   {current}/96", Frame(path, current))
+                if len(ready) > 1 and max(ready) - 1 > current:
+                    current = max(ready) - 1
+                    window.display(f"{label}   {current}/{frames}", Frame(path, current))
                 else:
                     window.display(label)
                 time.sleep(0.1)
@@ -162,7 +179,7 @@ def capture(args, window, path, mode, pose):
     )
     if code:
         raise ValueError(f"{label} exited {code}")
-    window.display(label + "   96/96", Frame(path, 96))
+    window.display(f"{label}   {frames}/{frames}", None if timing else Frame(path, frames))
 
 
 def measure(path, pose, backend):

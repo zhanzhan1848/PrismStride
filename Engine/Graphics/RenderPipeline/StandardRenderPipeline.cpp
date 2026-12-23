@@ -2220,6 +2220,7 @@ bool StandardRenderPipeline::DiscardCurrentRecording(u32 slot) {
         if (wrc_volumes_[i]) wrc_volumes_[i]->CancelProbeReadbacks();
     if (renderGraph_) renderGraph_->CancelTrackedResources();
     if (ssao_pass_) ssao_pass_->ResolveRecording(false);
+    world_bounce_reference_.ResolveRecording(false);
     if (geometry_frame_deferred_) return true; // Preserve history from the last submitted frame.
     InvalidateDiscardedSurfaceState();
     if (streaming_manager_) streaming_manager_->CancelDraw(slot);
@@ -2327,6 +2328,7 @@ bool StandardRenderPipeline::FinishOffscreenSubmission(u32 slot, SyncHandle fenc
 
 bool StandardRenderPipeline::ResolveOffscreenSubmission(u32 slot, CommandBufferHandle handle,
                                                          bool submitted, bool completed) {
+    world_bounce_reference_.ResolveRecording(completed);
     if (completed) {
         if (slot < world_light_slots_.size()) {
             world_light_slots_[slot].external = false;
@@ -2846,6 +2848,9 @@ void StandardRenderPipeline::InitializeSubsystems() {
         if (isMetalBounce && order == WorldBounceReference::Order::One && !bytes.empty()) {
             constexpr std::string_view one = "#define PRIMAL_WORLD_ONE_ONLY 1\n";
             bytes.insert(bytes.begin(), one.begin(), one.end());
+        } else if (isMetalBounce && WorldBounceReference::CacheRequested() && !bytes.empty()) {
+            constexpr std::string_view cache = "#define PRIMAL_WORLD_RADIANCE_CACHE 1\n";
+            bytes.insert(bytes.begin(), cache.begin(), cache.end());
         }
         if (isMetalBounce && p4Audit && !bytes.empty())
             bytes.insert(bytes.begin(), WorldLightAudit::MetalDefine.begin(), WorldLightAudit::MetalDefine.end());
@@ -2865,7 +2870,8 @@ void StandardRenderPipeline::InitializeSubsystems() {
             if (!code.empty()) reconstruct = device_->CreateShader(code.data(), code.size(), ShaderStage::Compute,
                                                                    isMetalBounce ? "worldBounceReconstruct" : "main");
         }
-        if (!world_bounce_reference_.Initialize(*device_,shader,render_width_,render_height_,bounceSamples,spacing,reconstruct,order))
+        if (!world_bounce_reference_.Initialize(*device_,shader,render_width_,render_height_,bounceSamples,spacing,
+                                                reconstruct,order,bounce_submission_ == BounceSubmission::SynchronousRows))
             PRIMAL_LOG_STREAM(Error,"Render") << "[WorldBounceReference] initialization failed";
     }
     world_shadow_pages_ = 0;

@@ -30,6 +30,9 @@ cbuffer View : register(b6, space0) {
     uint4              counts                : packoffset(c5); // cards, owners, sample count, phase flags
     row_major float4x4 forward[16]           : packoffset(c6);
     float4             poses[16]             : packoffset(c70);
+    // c86..87 are the shared point-light bounds.
+    uint4              rc                    : packoffset(c88);
+    uint4              revision              : packoffset(c89);
 };
 
 ByteAddressBuffer   cardsBuf   : register(t7, space0);
@@ -278,7 +281,9 @@ static bool g_wlAuditCentre;
 #endif
 
 // Emission and coverage are distinct from the material used to extend a path.
-float4 wbTraceSurface(float3 origin, float3 ray, float farT, out float3 p, out float3 n, out float3 reflectance) {
+float4 wbTraceSurface(float3 origin, float3 ray, float farT, out float3 p, out float3 n,
+                      out float3 reflectance, out uint3 identity) {
+    identity = uint3(0u, 0u, 0u);
     p = n = reflectance = 0.0f;
     WLHit h;
     int hit = wlGeometryFirstHit(origin, ray, 0.00001f, farT, h);
@@ -288,6 +293,7 @@ float4 wbTraceSurface(float3 origin, float3 ray, float farT, out float3 p, out f
     uint matRec;
     float2 matUV;
     if (!wlSurfaceUV(h.owner, h.primitive, h.bary, matRec, matUV)) return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    identity = uint3(h.owner, matRec, h.front ? 4u : 0u);
     float3 emitted = (wlEmitterExplicit(h.owner) || wlLightOwnsEmitter(h.owner))
         ? float3(0.0f, 0.0f, 0.0f)
         : wlSurfaceEmission(matRec, matUV, h.front);
@@ -317,10 +323,51 @@ float4 wbTraceSurface(float3 origin, float3 ray, float farT, out float3 p, out f
     return float4(emitted, 1.0f);
 }
 
+uint4 wbCacheCell(float3 p, uint side) {
+    float radius = max(abs(p.x), max(abs(p.y), abs(p.z)));
+    uint level = radius < 16.0f ? 0u : radius < 64.0f ? 1u : 2u;
+    float3 rounded = floor(p * (8.0f / float(1u << level)) + 0.5f);
+    return uint4(int3(rounded), level | side);
+}
+
+uint wbCacheHash(uint4 coord, uint4 surface) {
+    uint h = 2166136261u;
+    [unroll] for (uint i = 0u; i < 4u; ++i) h = (h ^ coord[i]) * 16777619u;
+    [unroll] for (uint i = 0u; i < 4u; ++i) h = (h ^ surface[i]) * 16777619u;
+    return h ^ (h >> 16u);
+}
+
+float3 wbPreviousIrradiance(float3 p, float3 n, uint3 identity) {
+    if (revision.y == 0u) return 0.0f;
+    uint4 coord = wbCacheCell(p, identity.z);
+    float3 raw = round(saturate(n * 0.5f + 0.5f) * 255.0f) / 255.0f;
+    uint normal = wbPackUnorm2x16(wbOctEncode(normalize(raw * 2.0f - 1.0f)));
+    uint4 surface = uint4(identity.x, normal, identity.y, revision.x);
+    uint bucket = wbCacheHash(coord, surface);
+    uint width, height;
+    outputIrradiance.GetDimensions(width, height);
+    uint base = (3u + 16u * 64u) * width * height + 16u + 16u * rc.y * (1u - (rc.z & 1u));
+    for (uint j = 0u; j < min(rc.y, 8u); ++j) {
+        uint slot = base + ((bucket + j) & (rc.y - 1u)) * 16u;
+        if (workBuf.Load(4u * (slot + 12u)) == 0xffffffffu &&
+            rc.z - workBuf.Load(4u * (slot + 14u)) <= 96u &&
+            workBuf.Load(4u * (slot + 11u)) >= 8192u &&
+            all(workBuf.Load4(4u * slot) == coord) &&
+            all(workBuf.Load4(4u * (slot + 4u)) == surface))
+            return asfloat(workBuf.Load3(4u * (slot + 8u)));
+    }
+    return 0.0f;
+}
+
 float4 wbIncidentRadiance(float3 origin, float3 ray, float farT, uint pathIndex, inout uint rays) {
     ++rays;
     float3 p, n, reflectance;
-    float4 surface = wbTraceSurface(origin, ray, farT, p, n, reflectance);
+    uint3 identity;
+    float4 surface = wbTraceSurface(origin, ray, farT, p, n, reflectance, identity);
+    if ((counts.w & 0x2000u) != 0u && rc.x == 0u) {
+        float3 e = any(reflectance > 0.0f) ? wbPreviousIrradiance(p, n, identity) : 0.0f;
+        return float4(reflectance * e / BOUNCE_PI, surface.a);
+    }
     float3 light = float3(0.0f, 0.0f, 0.0f);
     if (any(reflectance > float3(0.0f, 0.0f, 0.0f))) {
         WorldLightCandidates cands = wlLightCandidates(p);
@@ -372,8 +419,9 @@ float3 wbSecondOrder(float3 origin, float3 normal, float farT, WLNode root, floa
         float phi = frac(float(k) * 0.61803398875f + 0.137f);
         float3 ray = wbOrientedDirection(normal, sqrt(1.0f - u), 2.0f * BOUNCE_PI * phi);
         float3 p, n, rho;
+        uint3 identity;
         ++primaryRays;
-        wbTraceSurface(origin, ray, farT, p, n, rho);
+        wbTraceSurface(origin, ray, farT, p, n, rho, identity);
         if (!any(rho > 0.0f)) continue;
         float3 start = p + n * 0.0002f;
         float extent = length(max(abs(root.hi.xyz - start), abs(root.lo.xyz - start))) + 0.01f;
@@ -455,14 +503,30 @@ void main(uint3 groupID : SV_GroupID, uint lane : SV_GroupIndex) {
     uint phase = counts.w & 0xffu;
     uint tileWorkState = 0u;
     uint primaryRays = 0u, secondaryRays = 0u;
-    bool extend = (counts.w & 0x800u) != 0u;
+    bool extend = rc.y == 0u && (counts.w & 0x800u) != 0u;
+    bool onlyThird = (counts.w & 0x2000u) != 0u;
     bool onlySecond = (counts.w & 0x1000u) != 0u;
+
+    // tileIndex includes firstRow for every stage, including cache update jobs.
+#include "WorldRadianceCache.hlsli"
 
     if ((counts.w & 0x200u) != 0u && phase > 0u) {
         uint age = phase - 1u;
         int2 fine = int2(grid) * 8;
         int2 fxy = tile * 8 + int2(int(lane & 7u), int(lane >> 3u));
-        uint at = uint(fine.x * fine.y) * age + uint(fxy.y * fine.x + fxy.x);
+        uint phaseSize = uint(fine.x * fine.y);
+        uint sampleIndex = uint(fxy.y * fine.x + fxy.x);
+        uint at = phaseSize * age + sampleIndex;
+        if (cacheFull) {
+            // Each lane owns this fine sample across phases. Keep E1-only records
+            // (depth sign bit set) and drop old E2 before reconstruction.
+            for (uint h = 0u; h < 16u; ++h) {
+                if (h == age || poses[h].z <= 0.5f) continue;
+                uint prior = (phaseSize * h + sampleIndex) * 32u;
+                if ((historyBuf.Load(prior + 28u) & 0x80000000u) == 0u)
+                    historyBuf.Store(prior + 12u, 0u);
+            }
+        }
         float2 off = float2((float(age) + 0.5f) / 16.0f, frac(wbUnitPhase(age) + 1.0f / 32.0f));
         int2 fpixel = clamp(int2((float2(fxy) + off) / float2(fine) * float2(full)), int2(0, 0), full - 1);
         float fdepth = receiverDepth.Load(int3(fpixel, 0)).r;
@@ -491,7 +555,8 @@ void main(uint3 groupID : SV_GroupID, uint lane : SV_GroupIndex) {
             InterlockedOr(g_sharedStateFlags, 1u);
             uint4 histKey = historyBuf.Load4(at * 32u);
             uint4 histIrr = historyBuf.Load4(at * 32u + 16u);
-            if ((counts.w & 0x100u) != 0u && histKey.w == packedRawN && histIrr.w == depthBits) {
+            if (!onlyThird && (rc.y == 0u || cacheHit) && (counts.w & 0x100u) != 0u &&
+                histKey.w == packedRawN && histIrr.w == depthBits) {
                 reused = true;
                 laneValue = float4(wbUnpackHalf2x16(histIrr.x), wbUnpackHalf2x16(histIrr.y));
             } else {
@@ -566,12 +631,14 @@ void main(uint3 groupID : SV_GroupID, uint lane : SV_GroupIndex) {
             }
             if (extend) accum.rgb = onlySecond ? tail : accum.rgb + tail;
             laneValue = accum * float4(BOUNCE_PI, BOUNCE_PI, BOUNCE_PI, 1.0f) / float(nRays);
+            if (onlyThird && !cacheHit) laneValue.rgb = float3(0.0f, 0.0f, 0.0f);
+            if (rc.y != 0u && !onlyThird) laneValue.rgb = onlySecond ? cachedE : laneValue.rgb + cachedE;
             historyBuf.Store4(at * 32u, uint4(asuint(fp.x), asuint(fp.y), asuint(fp.z), packedRawN));
             historyBuf.Store4(at * 32u + 16u, uint4(
                 wbPackHalf2x16(laneValue.xy),
                 wbPackHalf2x16(laneValue.zw),
                 wbPackUnorm2x16(wbOctEncode(geom)),
-                depthBits));
+                rc.y != 0u && !cacheHit ? (depthBits ^ 0x80000000u) : depthBits));
         }
 
         g_sums[lane] = laneValid ? laneValue : float4(0.0f, 0.0f, 0.0f, 0.0f);
@@ -656,6 +723,7 @@ void main(uint3 groupID : SV_GroupID, uint lane : SV_GroupIndex) {
                     sum += wbIncidentRadiance(origin, ray, farT, i, primaryRays);
                 }
                 if (extend) sum.rgb = onlySecond ? tail : sum.rgb + tail;
+                if (onlyThird) sum.rgb = float3(0.0f, 0.0f, 0.0f);
                 g_sums[lane] = sum;
                 GroupMemoryBarrierWithGroupSync();
                 for (uint stride = 32u; stride > 0u; stride >>= 1u) {

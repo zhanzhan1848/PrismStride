@@ -325,10 +325,12 @@ fn world_bounce_reference(
             fnrm = normalize(frawNormal * 2.0 - 1.0);
             packedRawN = pack4x8unorm(vec4<f32>(frawNormal, 1.0));
             depthBits = bitcast<u32>(fdepth);
-            if ((frame.counts.w & 0x100u) != 0u &&
+            var allowReuse = (frame.counts.w & 0x100u) != 0u &&
                 at < arrayLength(&history) &&
                 history[at].key.w == packedRawN &&
-                history[at].irradiance.w == depthBits) {
+                history[at].irradiance.w == depthBits;
+            // P5B_RECEIVER_LOOKUP
+            if (allowReuse) {
                 reused = true;
                 let stored = history[at].irradiance.xy;
                 laneValue = vec4<f32>(unpack2x16float(stored.x), unpack2x16float(stored.y));

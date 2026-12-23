@@ -164,11 +164,12 @@ export function buildChromeArgs({
     platform = process.platform,
     profile,
     windowSize = '1440,900',
+    visible = false,
     angleBackend = process.env.PRIMAL_WEBGPU_ANGLE || '',
 } = {}) {
     const args = [
-        '--headless=new',
-        '--no-sandbox',
+        ...(visible ? ['--no-first-run', '--no-default-browser-check', '--window-position=40,60']
+                    : ['--headless=new', '--no-sandbox']),
         '--disable-dev-shm-usage',
         '--enable-unsafe-webgpu',
     ];
@@ -322,6 +323,7 @@ export function buildModeRunUrl(baseUrl, runSpec, {
     sponzaWorldGI = false,
     p1Lifecycle = false,
     p4Wlg2 = false,
+    p5bFallback = false,
     resolution = null,
     sppOverride = null,
 } = {}) {
@@ -329,6 +331,7 @@ export function buildModeRunUrl(baseUrl, runSpec, {
     url.searchParams.set('mode', String(runSpec.mode));
     url.searchParams.set('tier', String(runSpec.tier));
     if (p4Wlg2) url.searchParams.set('p4_wlg2', '1');
+    if (p5bFallback) url.searchParams.set('p5b_fallback', '1');
     if (runSpec.mode === 11 && (sponzaWorldGI || p4Wlg2)) url.searchParams.set('world_gi', '1');
     if ((p1Lifecycle || p4Wlg2) && runSpec.mode === 11) {
         if (p1Lifecycle && !sponzaWorldGI) throw new Error('P1 lifecycle requires Sponza World GI');
@@ -484,7 +487,7 @@ function validateP1Lifecycle(report) {
     return '';
 }
 
-export function validateSessionAndReport(runSpec, {sessionState, report, validationErrors = [], p1Lifecycle = false, p4Wlg2 = false} = {}) {
+export function validateSessionAndReport(runSpec, {sessionState, report, validationErrors = [], p1Lifecycle = false, p4Wlg2 = false, p5bFallback = false} = {}) {
     const errors = [];
     if (!sessionState || sessionState.visibilityState !== 'visible') {
         errors.push(`Expected visibilityState='visible', got '${sessionState?.visibilityState ?? 'missing'}'`);
@@ -506,6 +509,16 @@ export function validateSessionAndReport(runSpec, {sessionState, report, validat
         actualSpp = report.spp;
     } else if (typeof report?.config?.bounceSamples === 'number') {
         actualSpp = report.config.bounceSamples;
+    }
+
+    if (p5bFallback) {
+        const limited = runSpec.tier === 'constrained';
+        const slots = report?.limits?.maxStorageBuffersPerShaderStage;
+        const expected = limited ? 'binding-limit' : 'table-full';
+        if (runSpec.mode !== 12 || report?.p5b?.route !== expected ||
+            (limited ? slots !== 8 : !(slots >= 9))) {
+            errors.push('Missing P5B fallback or incorrect device binding limit');
+        }
     }
 
     if (p4Wlg2) {

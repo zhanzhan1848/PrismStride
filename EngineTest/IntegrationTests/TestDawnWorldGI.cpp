@@ -480,6 +480,15 @@ int main() {
         const auto spot = MakeTwoRoomSpot();
         h.worldGI.SetLights({&spot, 1}, 1.0f);
 
+        if (DawnReceiverOverload::Requested()) {
+            std::ostringstream report;
+            const bool passed = h.worldGI.receiverOverload.Verify(h.worldGI, device, [&] {
+                return h.RenderAndReadCenter({1.f, 1.f, -.251f}, {1.f, 0.f, -.25f}, greyAlb);
+            }, report);
+            std::printf("[DAWN_P5B] %s\n", report.str().c_str());
+            return passed ? 0 : 1;
+        }
+
         auto settle = [&](std::array<float, 3> eyeA, std::array<float, 3> targetA, std::array<float, 3> alb, u32 frames = 20) {
             const rhimath::v3 eye{eyeA[0], eyeA[1], eyeA[2]};
             const rhimath::v3 target{targetA[0], targetA[1], targetA[2]};

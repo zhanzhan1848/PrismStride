@@ -3271,6 +3271,9 @@ extern "C" int player_main(int argc, char** argv)
     // 渲染帧落盘，文件名按捕获序号）。录满 max_frames 即退出进程——编辑器侧
     // 依赖"进程退出 = 录制完成"的契约做后续编码/通知。
     // Replay a package through the editor's caller-command-buffer entry for GPU capture.
+    const char* p5bMaterial = world_gi && !headless && dryrun_frames > 0
+        ? std::getenv("PRIMAL_P5B_MATERIAL_REBIND") : nullptr;
+    const bool p5bRebind = p5bMaterial && std::strcmp(p5bMaterial, "1") == 0;
     const char* graphEntry = std::getenv("PRIMAL_TEST_PLAYER_GRAPH_ENTRY");
     const auto render = graphEntry && std::strcmp(graphEntry, "external") == 0
         ? PipelineRenderFrameRWCB : PipelineRenderFrame;
@@ -3527,6 +3530,27 @@ extern "C" int player_main(int argc, char** argv)
                     ScriptSetInputState(name.c_str(), (keys & mask) ? 1u : 0u);
             }
 #endif
+            // P5B three-room fixture. Lua owns the transforms, but has no material API.
+            // Exercise the normal residency path on the same mesh, then restore its original binding.
+            if (p5bRebind && (committed_steps == 200 || committed_steps == 240)) {
+                const auto findMesh = [&](const char* name) {
+                    return std::find_if(scene.entities.begin(), scene.entities.end(),
+                        [name](const auto& e) { return e.name == name; });
+                };
+                const auto wall = findMesh("red_wall");
+                const auto source = committed_steps == 200 ? findMesh("baffle") : wall;
+                std::array<std::uint64_t, kMaxTextureSlots> ids{};
+                if (wall == scene.entities.end() || source == scene.entities.end() ||
+                    !ReadMaterialTextures(*source, scene_path, texture_cache, ids) ||
+                    ids[0] == kInvalidEntityId ||
+                    PipelineAssignMeshTextureBatch(&wall->engine_entity, ids.data(), 1) != 1) {
+                    PRIMAL_LOG_STREAM(Error, "Player") << "P5B material rebind failed" << std::endl;
+                    run_failed = true;
+                    break;
+                }
+                PRIMAL_LOG_STREAM(Info, "Player") << "P5B_MATERIAL step=" << committed_steps + 1
+                    << " entity=" << wall->engine_entity << " albedo=" << ids[0] << std::endl;
+            }
             PipelineTick(static_cast<float>(LogicClock::StepSeconds));
             if (!fluid_case_path.empty() && !FluidSessionAdvanceLogic(LogicClock::StepSeconds)) {
                 std::fprintf(stderr, "[player] native fluid session advance failed\n");

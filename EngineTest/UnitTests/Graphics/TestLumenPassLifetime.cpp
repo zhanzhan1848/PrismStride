@@ -4,6 +4,8 @@
 #include "Graphics/Lumen/WRC/LumenWRCPass.h"
 
 #include "Graphics/Lumen/SurfaceCache/SurfaceCacheTypes.h"
+#include "Graphics/MaterialInstance.h"
+#include "Graphics/Nanite/GPUDrivenDrawPipeline.h"
 #include "EngineTest/Utils/TestEnv.h"
 
 #include <algorithm>
@@ -174,6 +176,25 @@ protected:
     bool submitImpl(u32) override { std::abort(); }
     bool waitForCompletionImpl() override { std::abort(); }
 };
+
+void CheckWorldBounceMaterialIdReuse() {
+    auto& draw = nanite::GPUDrivenDrawPipeline::Get();
+    constexpr u32 materialId = 7;
+    MaterialInstance original(nullptr), replacement(nullptr);
+    original.CertifySurfaceBakeTexture(101);
+    replacement.CertifySurfaceBakeTexture(102);
+
+    draw.SetSurfaceBakeMaterialSource(materialId, &original);
+    const u64 first = draw.GetWorldBounceMaterialDigest(materialId);
+    CHECK(first != 0);
+    draw.RemoveSurfaceBakeMaterialSource(&original);
+    CHECK(draw.GetWorldBounceMaterialDigest(materialId) == 0);
+
+    draw.SetSurfaceBakeMaterialSource(materialId, &replacement);
+    const u64 second = draw.GetWorldBounceMaterialDigest(materialId);
+    CHECK(second != 0 && second != first);
+    draw.RemoveSurfaceBakeMaterialSource(&replacement);
+}
 
 void CheckWRCFrameUploads() {
     using namespace primal::graphics::rendergraph;
@@ -768,6 +789,7 @@ void CheckLifetime(const char* name, Params params) {
 } // namespace
 
 int main() {
+    CheckWorldBounceMaterialIdReuse();
     CheckWRCFrameUploads();
     CheckWRCCounterClears();
     CheckWRCCardList();

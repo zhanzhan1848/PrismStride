@@ -1,4 +1,4 @@
-name: P4 world lights and P5A Windows GI
+name: P4 world lights and P5 Windows GI
 
 on:
   push:
@@ -8,6 +8,9 @@ on:
       - 'Testing/DynamicGI/p4_native.py'
       - 'Testing/DynamicGI/p4b_native.py'
       - 'Testing/DynamicGI/p5a_native.py'
+      - 'Testing/DynamicGI/p5b_*.py'
+      - 'Engine/Graphics/Vulkan/shaders/Lumen/WorldRadianceCache.glsl'
+      - 'Engine/Graphics/RHI/Platforms/D3D12/Shaders/Lumen/WorldRadianceCache.hlsli'
       - 'Testing/DynamicGI/three_room.py'
       - 'Engine/Graphics/RenderPipeline/Modules/WorldBounceReference.*'
       - 'Engine/Graphics/Vulkan/shaders/Lumen/WorldBounce*.comp'
@@ -23,6 +26,11 @@ on:
         description: 'Run only the 4B dense-light checks'
         type: boolean
         default: false
+      p5b:
+        description: 'Run bounded GI cache and fallback checks'
+        type: choice
+        options: [skip, all, vulkan, d3d12]
+        default: skip
       p5a:
         description: 'Run only three-room P5A checks on the selected API(s)'
         type: choice
@@ -44,6 +52,11 @@ jobs:
       PYTHONUTF8: '1'
       # A targeted 4B push reuses the accepted WLG2 fault matrix.
       P4_DENSE: ${{ inputs.dense || contains(github.event.head_commit.message, '[P4B]') }}
+      P5B: >-
+        ${{ inputs.p5b ||
+            contains(github.event.head_commit.message, '[P5B-VK]') && 'vulkan' ||
+            contains(github.event.head_commit.message, '[P5B-DX]') && 'd3d12' ||
+            contains(github.event.head_commit.message, '[P5B]') && 'all' || 'skip' }}
       P5A: >-
         ${{ inputs.p5a ||
             contains(github.event.head_commit.message, '[P5A-VK]') && 'vulkan' ||
@@ -156,8 +169,32 @@ jobs:
             ForEach-Object FullName)
           Get-FileHash -Algorithm SHA256 -LiteralPath $files | Select-Object Hash,Path |
             ConvertTo-Json | Set-Content "$env:P4_OUT/programs.json" -Encoding utf8
+      - name: Check P5B bounded GI cache on the GTX 1060
+        if: env.P5B != 'skip'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rooms = Join-Path $env:P4_OUT 'rooms'
+          python -B Testing/DynamicGI/p5b_rooms.py $rooms
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $failed = @()
+          foreach ($api in 'vulkan','d3d12') {
+            if ($env:P5B -ne 'all' -and $env:P5B -ne $api) { continue }
+            $out = Join-Path $env:P4_OUT $api
+            $root = if ($api -eq 'vulkan') { Split-Path -Parent $env:P4_PLAYER } else { (Get-Location).Path }
+            $common = @('--rooms', $rooms, '--player', $env:P4_PLAYER, '--backend', $api, '--shader-root', $root)
+            python -B -u Testing/DynamicGI/p5b_native.py @common --out $out
+            if ($LASTEXITCODE -ne 0) { $failed += $api; continue }
+            # Row submissions on Pascal D3D12 do not span one timestamp range.
+            if ($api -eq 'vulkan') {
+              foreach ($pose in 'target','motion') {
+                python -B -u Testing/DynamicGI/p5b_bench.py @common --pose $pose --out "$out/bench-$pose"
+                if ($LASTEXITCODE -ne 0) { $failed += "$api-$pose"; break }
+              }
+            }
+          }
+          if ($failed.Count) { throw "Incomplete P5B checks on $failed" }
       - name: Check three-room GI and one-bounce fallback on the GTX 1060
-        if: env.P5A != 'skip'
+        if: env.P5B == 'skip' && env.P5A != 'skip'
         run: |
           $ErrorActionPreference = 'Stop'
           $rooms = Join-Path $env:P4_OUT 'rooms'
@@ -180,7 +217,7 @@ jobs:
           }
           if ($failed.Count) { throw "Incomplete P5A checks on $failed" }
       - name: Compare dense light sampling and exact fallbacks on the same GTX 1060
-        if: env.P5A == 'skip' && env.P4_DENSE == 'true'
+        if: env.P5B == 'skip' && env.P5A == 'skip' && env.P4_DENSE == 'true'
         run: |
           $ErrorActionPreference = 'Stop'
           $failed = @()
@@ -200,7 +237,7 @@ jobs:
           python -B -c "import json,os,pathlib; root=pathlib.Path(os.environ['P4_OUT']); a,b=(json.loads((root/api/'summary.json').read_text())['full'] for api in ('vulkan','d3d12')); assert a['uids']==b['uids'] and a['table_sha256']==b['table_sha256'], 'different light snapshots'"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compare full traversal and WLG2 on the same GTX 1060
-        if: env.P5A == 'skip' && env.P4_DENSE != 'true'
+        if: env.P5B == 'skip' && env.P5A == 'skip' && env.P4_DENSE != 'true'
         run: |
           $ErrorActionPreference = 'Stop'
           $failed = @()
@@ -225,7 +262,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ env.P5A != 'skip' && 'p5a' || 'p4' }}-windows-${{ github.sha }}
+          name: ${{ env.P5B != 'skip' && 'p5b' || env.P5A != 'skip' && 'p5a' || 'p4' }}-windows-${{ github.sha }}
           path: p4/out/p4/${{ github.run_id }}-${{ github.run_attempt }}/
           if-no-files-found: warn
           retention-days: 3

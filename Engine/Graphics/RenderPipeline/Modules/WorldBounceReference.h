@@ -13,12 +13,14 @@ struct FusionInputs;
 // A single workgroup integrates a receiver on a coarse raster grid.
 class WorldBounceReference {
 public:
-    enum class Order { One, Second, Combined };
+    enum class Order { One, Second, Combined, Third };
     static Order RequestedOrder();
+    static bool CacheRequested();
     bool Initialize(rhi::RHIDeviceBase& device, rhi::ShaderHandle shader, u32 width, u32 height, u32 samples,
-                    u32 spacing, rhi::ShaderHandle reconstructShader, Order order);
+                    u32 spacing, rhi::ShaderHandle reconstructShader, Order order, bool synchronousOwner);
     bool ReusesStaticInputs() const { return IsEnabled() && reuse_; }
-    void Invalidate() { for (auto& phase : phases_) phase.valid = false; }
+    void Invalidate();
+    void ResolveRecording(bool completed);
     void Shutdown(rhi::RHIDeviceBase& device);
     bool IsEnabled() const { return pipeline_ != rhi::handles::INVALID_PIPELINE; }
     void AddPass(rendergraph::RenderGraph& graph, FusionInputs& fusion,
@@ -28,6 +30,10 @@ public:
                  rendergraph::RGResourceHandle cacheRG,
                  const std::function<bool(math::v2&)>& jitterProvider);
 private:
+    struct CacheStage {
+        rhi::ResourceHandle uniform{rhi::handles::INVALID_RESOURCE};
+        rhi::DescriptorSetHandle set{rhi::handles::INVALID_DESCRIPTOR_SET};
+    };
     struct Slot {
         rhi::ResourceHandle texture{rhi::handles::INVALID_RESOURCE};
         rhi::ResourceHandle work{rhi::handles::INVALID_RESOURCE};
@@ -58,9 +64,18 @@ private:
     math::m4x4 previous_camera_{};
     bool have_camera_{};
     rhi::ResourceHandle cache_buffer_{rhi::handles::INVALID_RESOURCE};
-    u64 WorkBytes() const {
-        return u64(output_desc_.size.x) * output_desc_.size.y * sizeof(u32) * (audit_rays_ ? 3u : 1u);
-    }
+    // Only the synchronous owner may share work storage across frame slots.
+    struct CacheRevision {
+        u64 scene_epoch{}, capture_revision{};
+        rhi::ResourceHandle material{}, sky{};
+        bool operator==(const CacheRevision&) const = default;
+    } revision_{};
+    CacheStage cache_stages_[4]{};
+    rhi::ResourceHandle radiance_work_{rhi::handles::INVALID_RESOURCE};
+    u32 capacity_{}, updates_{}, generation_{}, sequence_{1};
+    bool published_{}, pending_{};
+    u64 WorkBytes() const;
+    void ReleaseRadianceCache(rhi::RHIDeviceBase& device);
     bool audit_rays_{};
     u32 depth_flags_{};
     bool reuse_{};

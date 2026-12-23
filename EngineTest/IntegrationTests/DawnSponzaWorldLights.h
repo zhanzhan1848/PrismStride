@@ -1,7 +1,8 @@
 #pragma once
 // Frozen V5 multi-light world-space lighting, local shadow atlas, and 1-bounce
 // dynamic GI pipeline for Dawn Native (§7.3) and Browser WebGPU Mode 11 (§7.4).
-// Every shader strictly obeys the WebGPU 1.0 floor of <= 8 storage buffers/stage.
+// The baseline obeys the WebGPU floor of 8 storage buffers. The optional
+// one-slot overload check is compiled only on devices supporting a ninth.
 
 #if defined(ENABLE_WEBGPU) && ENABLE_WEBGPU
 
@@ -12,6 +13,7 @@
 #include "Engine/Graphics/RHI/Utils/ShadowUtils.h"
 #include "Engine/Graphics/Scene/WorldLightSnapshot.h"
 #include "DawnWorldGrid.h"
+#include "DawnReceiverOverload.h"
 #include "Engine/Graphics/Utilities/GeometryBVHStore.h"
 #include "Engine/Common/CoreLogStream.h"
 #include <algorithm>
@@ -243,6 +245,7 @@ public:
     static_assert(sizeof(BounceView) == 96 + 16 * 80);
 
     DawnWorldGrid grid;
+    DawnReceiverOverload receiverOverload;
     WorldLightsPipeline() = default;
     WorldLightsPipeline(const WorldLightsPipeline&) = delete;
     WorldLightsPipeline& operator=(const WorldLightsPipeline&) = delete;
@@ -396,11 +399,21 @@ public:
             std::string refSrc = LoadWGSLWithCommon("Engine/Graphics/Dawn/shaders/Lumen/WorldBounceReference.wgsl");
             std::string recSrc = LoadWGSLWithCommon("Engine/Graphics/Dawn/shaders/Lumen/WorldBounceReconstruct.wgsl");
             if (refSrc.empty() || recSrc.empty() || !grid.Instrument(refSrc, true)) return false;
+            const bool probe = DawnReceiverOverload::Requested() && tier_.maxStorageBuffersPerStage >= 9;
+            if (probe) {
+                const auto extension = LoadWGSLWithCommon("Engine/Graphics/Dawn/shaders/Lumen/WorldBounceReceiverOverload.wgsl");
+                constexpr char marker[] = "// P5B_RECEIVER_LOOKUP";
+                const auto at = refSrc.find(marker);
+                if (extension.empty() || at == std::string::npos) return false;
+                refSrc.replace(at, sizeof(marker) - 1,
+                    "if ((frame.counts.w & 0x400u) != 0u) { allowReuse = lookupReceiver(at, fp, packedRawN, depthBits); }");
+                refSrc += "\n" + extension;
+            }
             bounceRefShader_ = device.CreateShader(refSrc.data(), refSrc.size(), ShaderStage::Compute, "world_bounce_reference");
             bounceRecShader_ = device.CreateShader(recSrc.data(), recSrc.size(), ShaderStage::Compute, "world_bounce_reconstruct");
             if (bounceRefShader_ == handles::INVALID_SHADER || bounceRecShader_ == handles::INVALID_SHADER) return false;
 
-            DescriptorSetLayoutBinding bRef[10]{};
+            DescriptorSetLayoutBinding bRef[11]{};
             bRef[0] = {0, DescriptorType::SampledDepthImage, 1, ShaderStage::Compute, nullptr};
             bRef[1] = {1, DescriptorType::SampledImage, 1, ShaderStage::Compute, nullptr};
             bRef[2] = {2, DescriptorType::SampledImage, 1, ShaderStage::Compute, nullptr};
@@ -413,7 +426,8 @@ public:
             bRef[7] = {7, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}; bRef[7].readonly = true;
             bRef[8] = {8, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}; bRef[8].readonly = true;
             bRef[9] = {9, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}; bRef[9].readonly = false;
-            bounceRefLayout0_ = device.CreateDescriptorSetLayout({10, bRef});
+            if (probe) bRef[10] = {10, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr};
+            bounceRefLayout0_ = device.CreateDescriptorSetLayout({probe ? 11u : 10u, bRef});
             DescriptorSetLayoutHandle refLayouts[] = {bounceRefLayout0_, group1Layout_};
             bounceRefPipeLayout_ = device.CreatePipelineLayout({2, refLayouts});
             ComputePipelineDesc cpRef{};
@@ -422,6 +436,7 @@ public:
             cpRef.threadGroupSize = {64, 1, 1};
             bounceRefPipeline_ = device.CreateComputePipeline(cpRef);
             if (bounceRefPipeline_ == handles::INVALID_PIPELINE) return false;
+            if (probe && !receiverOverload.Initialize(device, refSrc, cpRef)) return false;
 
             DescriptorSetLayoutBinding bRec[6]{};
             bRec[0] = {0, DescriptorType::SampledDepthImage, 1, ShaderStage::Compute, nullptr};
@@ -823,7 +838,7 @@ public:
                 {cardsBuf_, 0, cardsBytes_},
                 {bounceHistory_, 0, historyBytes_},
             };
-            WriteDescriptorSet wRef[10]{};
+            WriteDescriptorSet wRef[11]{};
             wRef[0] = {slot.bounceRefSet0, 0, 0, 1, DescriptorType::SampledDepthImage, &refImgs[0], nullptr};
             for (u32 i = 1; i <= 4; ++i)
                 wRef[i] = {slot.bounceRefSet0, i, 0, 1, DescriptorType::SampledImage, &refImgs[i], nullptr};
@@ -831,11 +846,15 @@ public:
             wRef[6] = {slot.bounceRefSet0, 6, 0, 1, DescriptorType::UniformBuffer, nullptr, &refBufs[0]};
             for (u32 i = 7; i <= 9; ++i)
                 wRef[i] = {slot.bounceRefSet0, i, 0, 1, DescriptorType::StorageBuffer, nullptr, &refBufs[i - 6]};
-            device_->UpdateDescriptorSets(10, wRef);
+            receiverOverload.Bind(*device_, wRef);
 
             cmd.MemoryBarrier(PipelineStage::AllCommands, PipelineStage::ComputeShader,
                               AccessFlag::MemoryWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
             DescriptorSetHandle refSets[] = {slot.bounceRefSet0, slot.group1Set};
+            if (receiverOverload.Armed()) {
+                bv.counts[3] |= 0x400u;
+                receiverOverload.Record(cmd, bounceRefPipeLayout_, refSets, gridW_ * gridH_);
+            }
             for (u32 first = 0; first < gridH_;) {
                 const u32 rows = segmented ? std::min(batchRows, gridH_ - first) : gridH_;
                 bv.jitter[2] = static_cast<float>(first);
@@ -940,7 +959,7 @@ public:
             {cardsBuf_, 0, cardsBytes_},
             {bounceHistory_, 0, historyBytes_},
         };
-        WriteDescriptorSet wRef[10]{};
+        WriteDescriptorSet wRef[11]{};
         wRef[0] = {slot.bounceRefSet0, 0, 0, 1, DescriptorType::SampledDepthImage, &refImgs[0], nullptr};
         for (u32 i = 1; i <= 4; ++i)
             wRef[i] = {slot.bounceRefSet0, i, 0, 1, DescriptorType::SampledImage, &refImgs[i], nullptr};
@@ -948,7 +967,7 @@ public:
         wRef[6] = {slot.bounceRefSet0, 6, 0, 1, DescriptorType::UniformBuffer, nullptr, &refBufs[0]};
         for (u32 i = 7; i <= 9; ++i)
             wRef[i] = {slot.bounceRefSet0, i, 0, 1, DescriptorType::StorageBuffer, nullptr, &refBufs[i - 6]};
-        device_->UpdateDescriptorSets(10, wRef);
+        receiverOverload.Bind(*device_, wRef);
 
         cmd.MemoryBarrier(PipelineStage::AllCommands, PipelineStage::ComputeShader,
                           AccessFlag::MemoryWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
@@ -1025,6 +1044,7 @@ public:
         }
         if (ownersBuf_ != handles::INVALID_RESOURCE) device_->DestroyBuffer(ownersBuf_);
         if (ownsCardsBuf_ && cardsBuf_ != handles::INVALID_RESOURCE) device_->DestroyBuffer(cardsBuf_);
+        receiverOverload.Shutdown(*device_);
         if (bounceHistory_ != handles::INVALID_RESOURCE) device_->DestroyBuffer(bounceHistory_);
         if (bounceCoarse_ != handles::INVALID_RESOURCE) device_->DestroyTexture(bounceCoarse_);
         if (bounceReconstructed_ != handles::INVALID_RESOURCE) device_->DestroyTexture(bounceReconstructed_);

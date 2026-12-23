@@ -531,7 +531,7 @@ private:
         cmd->Begin();
         worldGI_.RecordLocalShadows(*cmd, frameCounter_, 12.0f, [&](DawnCommandBuffer& c) { DrawBoxes(c, false); });
         RecordGBuffer(*cmd);
-        worldGI_.RecordLightingAndBounce(*cmd, frameCounter_, vp, eye, false, false);
+        const bool recorded = worldGI_.RecordLightingAndBounce(*cmd, frameCounter_, vp, eye, false, false);
 
         const u32 rbW = 4, rbH = 4, rowBytes = 256;
         const u64 blockBytes = u64(rowBytes) * rbH;
@@ -568,7 +568,7 @@ private:
             steadyFrameCount_++;
         }
 
-        if (!completed || device_->IsDeviceLost()) {
+        if (!recorded || !completed || device_->IsDeviceLost()) {
             device_->DestroyBuffer(rb);
             return {};
         }
@@ -615,6 +615,15 @@ private:
         double warmupStage1Ms = 0.0;
         double warmupBounceMs = 0.0;
         WarmupPipelines({2.0f, 1.0f, -1.6f}, {1.0f, 0.0f, -0.25f}, warmupStage1Ms, warmupBounceMs);
+
+        if (DawnReceiverOverload::Requested()) {
+            std::ostringstream report;
+            worldGI_.receiverOverload.Verify(worldGI_, *device_, [&] {
+                return MeasureFrame({1.f, 1.f, -.251f}, {1.f, 0.f, -.25f}, greyAlb);
+            }, report);
+            PublishReport(report.str());
+            return;
+        }
 
         auto settle = [&](rhimath::v3 eye, rhimath::v3 target, std::array<float, 3> alb, u32 n) {
             worldGI_.InvalidateBounceHistory();
@@ -722,7 +731,10 @@ private:
             }, json);
         }
         json << "}";
-        const std::string payload = json.str();
+        PublishReport(json.str());
+    }
+
+    static void PublishReport(const std::string& payload) {
         std::printf("[WEBGPU_WORLD_GI_REPORT] %s\n", payload.c_str());
         EM_ASM({
             window.__PRIMAL_WEBGPU_GI_REPORT = JSON.parse(UTF8ToString($0));

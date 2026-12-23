@@ -7,7 +7,9 @@
 #include "Graphics/RHI/Core/RHIMath.h"
 #include "Graphics/Utils/ComputeViewAccess.h"
 #include "Engine/Common/CoreLogStream.h"
+#include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstring>
 
 namespace primal::graphics {
@@ -30,19 +32,57 @@ struct alignas(16) BounceView {
     math::m4x4 forward[16];
     math::v4 poses[16];
     WorldLightEmptyBox point_box;
+    u32 rc[4];       // stage, slot capacity, sequence, update budget
+    u32 revision[4]; // generation, previous bank valid, reserved
 };
-static_assert(sizeof(BounceView) == 96 + 16 * 80 + 32);
+static_assert(offsetof(BounceView, rc) == 1408 && sizeof(BounceView) == 1440);
+
+u32 CacheOption(const char* name, u32 fallback) {
+    const char* value = std::getenv(name);
+    if (!value) return fallback;
+    u32 n{};
+    const char* end = value + std::strlen(value);
+    const auto result = std::from_chars(value, end, n);
+    return result.ec == std::errc{} && result.ptr == end ? n : 0;
+}
 }
 
 WorldBounceReference::Order WorldBounceReference::RequestedOrder() {
     const char* depth = std::getenv("PRIMAL_WORLD_BOUNCE_DEPTH");
     if (depth && !std::strcmp(depth, "2")) return Order::Combined;
     if (depth && !std::strcmp(depth, "second")) return Order::Second;
+    if (depth && !std::strcmp(depth, "third") && CacheRequested()) return Order::Third;
     return Order::One;
 }
 
+bool WorldBounceReference::CacheRequested() {
+    return CacheOption("PRIMAL_WORLD_BOUNCE_CACHE", 0) == 1;
+}
+
+u64 WorldBounceReference::WorkBytes() const {
+    const u64 tiles = u64(output_desc_.size.x) * output_desc_.size.y;
+    if (!capacity_) return tiles * sizeof(u32) * (audit_rays_ ? 3u : 1u);
+    // Masks and rays, counters, 64 requests/tile, two slot banks, compact update list.
+    return (3 * tiles + 16 + 64 * tiles * 16 + 2 * capacity_ * 16 + tiles) * sizeof(u32);
+}
+
+void WorldBounceReference::Invalidate() {
+    for (auto& phase : phases_) phase.valid = false;
+    ++generation_;
+    published_ = pending_ = false;
+}
+
+void WorldBounceReference::ResolveRecording(bool completed) {
+    if (!pending_) return;
+    // The consumer also wrote receiver history. Discard it on an uncertain receipt.
+    if (!completed) { Invalidate(); return; }
+    published_ = true;
+    pending_ = false;
+    ++sequence_;
+}
+
 bool WorldBounceReference::Initialize(RHIDeviceBase& device, ShaderHandle shader, u32 width, u32 height, u32 samples,
-                                      u32 spacing, ShaderHandle reconstructShader, Order order) {
+                                      u32 spacing, ShaderHandle reconstructShader, Order order, bool synchronousOwner) {
     if (shader == handles::INVALID_SHADER) {
         if (reconstructShader != handles::INVALID_SHADER) device.DestroyShader(reconstructShader);
         return false;
@@ -57,9 +97,26 @@ bool WorldBounceReference::Initialize(RHIDeviceBase& device, ShaderHandle shader
     fine_field_ = reuse_ && spacing > 16;
     const char* audit = std::getenv("PRIMAL_WORLD_BOUNCE_AUDIT");
     audit_rays_ = audit && std::strcmp(audit, "1") == 0;
+    output_desc_.size = {(width+spacing-1)/spacing,(height+spacing-1)/spacing,1};
+    capacity_ = updates_ = generation_ = 0;
+    sequence_ = 1;
+    if (order != Order::One && CacheRequested()) {
+        const u32 tiles = output_desc_.size.x * output_desc_.size.y;
+        const u32 capacity = CacheOption("PRIMAL_WORLD_BOUNCE_CAPACITY", 8192);
+        const u32 updates = CacheOption("PRIMAL_WORLD_BOUNCE_UPDATES", std::min(128u, tiles));
+        if (synchronousOwner && fine_field_ && samples == 256 && spacing == 64 && tiles <= 510 &&
+            capacity && capacity <= 8192 && !(capacity & (capacity - 1)) && updates && updates <= tiles) {
+            capacity_ = capacity;
+            updates_ = updates;
+        } else {
+            order = Order::One;
+            PRIMAL_LOG_STREAM(Warn,"Render") << "[WorldBounceReference] unsupported cache configuration, using one bounce";
+        }
+    }
     // Histories never cross orders. Bits 11 and 12 select extension and
     // tail-only output respectively, leaving receiver phase flags untouched.
-    depth_flags_ = order == Order::Combined ? 0x800u : order == Order::Second ? 0x1800u : 0u;
+    depth_flags_ = order == Order::Combined ? 0x800u : order == Order::Second ? 0x1800u :
+                   order == Order::Third ? 0x2000u : 0u;
     Invalidate();
     const bool isMetal = device.GetPlatform() == RHIPlatform::Metal;
     if (isMetal) {
@@ -124,7 +181,6 @@ bool WorldBounceReference::Initialize(RHIDeviceBase& device, ShaderHandle shader
     }
     if (!IsEnabled()) {Shutdown(device); return false;}
     output_desc_.type = TextureType::Texture2D;
-    output_desc_.size = {(width+spacing-1)/spacing,(height+spacing-1)/spacing,1};
     output_desc_.format = DataFormat::RGBA16_Float;
     output_desc_.usage = TextureUsage::ShaderResource | TextureUsage::UnorderedAccess | TextureUsage::CopySource;
     output_desc_.name = "WorldBounceIrradiance";
@@ -166,6 +222,27 @@ bool WorldBounceReference::Initialize(RHIDeviceBase& device, ShaderHandle shader
     history.bindFlags = u32(BufferUsageFlags::Storage);
     cache_buffer_ = device.CreateBuffer(history);
     if (cache_buffer_ == handles::INVALID_RESOURCE) {Shutdown(device); return false;}
+    auto work = history;
+    work.name = "WorldBounceWork";
+    work.size = WorkBytes();
+    work.bindFlags = u32(BufferUsageFlags::Storage | BufferUsageFlags::TransferSrc);
+    if (capacity_) {
+        radiance_work_ = device.CreateBuffer(work);
+        bool ready = radiance_work_ != handles::INVALID_RESOURCE;
+        for (auto& stage : cache_stages_) {
+            if (!ready) break;
+            stage.uniform = device.CreateBuffer(uniform);
+            stage.set = device.CreateDescriptorSet({set_layout_});
+            ready = stage.uniform != handles::INVALID_RESOURCE && stage.set != handles::INVALID_DESCRIPTOR_SET;
+        }
+        if (!ready) {
+            ReleaseRadianceCache(device);
+            capacity_ = updates_ = depth_flags_ = 0;
+            order = Order::One;
+            work.size = WorkBytes();
+            PRIMAL_LOG_STREAM(Warn,"Render") << "[WorldBounceReference] cache allocation failed, using one bounce";
+        }
+    }
     for (auto& slot : slots_) {
         if (spacing > 16) {
             slot.reconstructed = device.CreateTexture(reconstruct_desc_);
@@ -174,24 +251,35 @@ bool WorldBounceReference::Initialize(RHIDeviceBase& device, ShaderHandle shader
                 Shutdown(device); return false;
             }
         }
-        auto work = history;
-        work.name = "WorldBounceWork";
-        work.size = WorkBytes();
-        work.bindFlags = u32(BufferUsageFlags::Storage | BufferUsageFlags::TransferSrc);
-        slot.work = device.CreateBuffer(work);
+        if (!capacity_) slot.work = device.CreateBuffer(work);
         slot.set = device.CreateDescriptorSet({set_layout_});
         slot.texture = device.CreateTexture(output_desc_);
         slot.uniform = device.CreateBuffer(uniform);
         if (slot.set == handles::INVALID_DESCRIPTOR_SET || slot.texture == handles::INVALID_RESOURCE ||
-            (slot.uniform == handles::INVALID_RESOURCE || slot.work == handles::INVALID_RESOURCE)) {Shutdown(device); return false;}
+            slot.uniform == handles::INVALID_RESOURCE || (!capacity_ && slot.work == handles::INVALID_RESOURCE)) {
+            Shutdown(device); return false;
+        }
     }
     PRIMAL_LOG_STREAM(Info,"Render") << "[WorldBounceReference] grid=" << output_desc_.size.x << "x"
         << output_desc_.size.y << " cosine_samples=" << samples_ << " material=owner_card direct=world_snapshot"
-        << " order=" << (order == Order::One ? "one" : order == Order::Combined ? "one+two" : "two");
+        << " order=" << (order == Order::One ? "one" : order == Order::Combined ? "one+two" :
+                         order == Order::Third ? "three" : "two")
+        << " cache_capacity=" << capacity_ << " cache_updates=" << updates_ << " work_bytes=" << work.size;
     return true;
 }
 
+void WorldBounceReference::ReleaseRadianceCache(RHIDeviceBase& device) {
+    for (auto& stage : cache_stages_) {
+        if (stage.set != handles::INVALID_DESCRIPTOR_SET) device.DestroyDescriptorSet(stage.set);
+        if (stage.uniform != handles::INVALID_RESOURCE) device.DestroyBuffer(stage.uniform);
+        stage = {};
+    }
+    if (radiance_work_ != handles::INVALID_RESOURCE) device.DestroyBuffer(radiance_work_);
+    radiance_work_ = handles::INVALID_RESOURCE;
+}
+
 void WorldBounceReference::Shutdown(RHIDeviceBase& device) {
+    ReleaseRadianceCache(device);
     if (cache_buffer_ != handles::INVALID_RESOURCE) device.DestroyBuffer(cache_buffer_);
     cache_buffer_ = handles::INVALID_RESOURCE;
     for (auto& slot : slots_) {
@@ -235,7 +323,8 @@ void WorldBounceReference::AddPass(RenderGraph& graph, FusionInputs& fusion,
     fusion.pixel_gi_spgi_only = false;
     if (!cacheRG.IsValid() || lights.table == handles::INVALID_RESOURCE ||
         !cache.card_count || !cache.lookup_count || !depthRG.IsValid() || !normalRG.IsValid()) return;
-    const Slot slot = slots_[lights.slot];
+    Slot slot = slots_[lights.slot];
+    if (capacity_) slot.work = radiance_work_;
     const ResourceHandle images[]{depth,normal,cache.depth_atlas,cache.albedo_atlas,normalAtlas,slot.texture};
     const ResourceHandle buffers[]{slot.uniform,cache.card_data,cache.card_lookup,lights.table,
         lights.geometry[0],lights.geometry[1],lights.geometry[2],lights.geometry[3]};
@@ -261,7 +350,18 @@ void WorldBounceReference::AddPass(RenderGraph& graph, FusionInputs& fusion,
         ii[i].imageView = images[i];
         ii[i].imageLayout = (i == 5) ? ResourceState::UnorderedAccess : ResourceState::ShaderResource;
     }
-    if (device_->GetPlatform() == RHIPlatform::Metal) {
+    const bool metal = device_->GetPlatform() == RHIPlatform::Metal;
+    auto updateSets = [&](auto& writes) {
+        auto bind = [&](DescriptorSetHandle set, ResourceHandle uniform) {
+            bi[0] = {uniform, 0, sizeof(BounceView)};
+            for (auto& write : writes) write.dstSet = set;
+            device_->UpdateDescriptorSets(u32(std::size(writes)), writes);
+            if (!metal) WorldLightAudit::BindUAV(device_, set, lights, 2);
+        };
+        if (capacity_) for (const auto& stage : cache_stages_) bind(stage.set, stage.uniform);
+        bind(slot.set, slot.uniform); // Reconstruct shares the consumer view in bi[0].
+    };
+    if (metal) {
         DescriptorBufferInfo metaInfo{lights.metal_meta, 0, sizeof(WorldLightMetalMeta)};
         WriteDescriptorSet mwrites[23]{};
         auto setImg = [&](u32 idx, u32 binding, DescriptorType type, const DescriptorImageInfo* info) {
@@ -288,7 +388,7 @@ void WorldBounceReference::AddPass(RenderGraph& graph, FusionInputs& fusion,
         setBuf(20, 12, DescriptorType::StorageBuffer, &candidates);
         setBuf(21, 13, DescriptorType::StorageBuffer, &sun);
         setBuf(22, 14, DescriptorType::UniformBuffer, &metaInfo);
-        device_->UpdateDescriptorSets(23, mwrites);
+        updateSets(mwrites);
     } else {
         WriteDescriptorSet writes[std::size(types)]{};
         for (u32 i=0; i<std::size(writes); ++i) {
@@ -313,8 +413,7 @@ void WorldBounceReference::AddPass(RenderGraph& graph, FusionInputs& fusion,
                 writes[i].bufferInfo = &bi[b];
             }
         }
-        device_->UpdateDescriptorSets(u32(std::size(writes)),writes);
-        WorldLightAudit::BindUAV(device_, slot.set, lights, 2);
+        updateSets(writes);
     }
     const auto out = graph.ImportTexture(output_desc_.name,slot.texture,output_desc_);
     const auto albedoRG = graph.ImportResource("SC_SurfaceValidity",cache.albedo_atlas);
@@ -335,8 +434,26 @@ void WorldBounceReference::AddPass(RenderGraph& graph, FusionInputs& fusion,
             // Independent receiver observers can restrict extra integration to the
             // exact requested capture ordinals. Production consumes jitter.xy only.
             if (lumencompare::ordinal) view.jitter.z = lumencompare::enabled ? float(lumencompare::ordinal) : -1.f;
-            if (reuse_ && valid && lights.scene_epoch && cache.material_capture_revision &&
-                lights.immutable_material != handles::INVALID_RESOURCE) {
+            const bool trusted = reuse_ && valid && lights.scene_epoch && cache.material_capture_revision &&
+                lights.immutable_material != handles::INVALID_RESOURCE;
+            const bool useCache = capacity_ && trusted && *cache.material_capture_revision &&
+                lights.diffuse_sky != handles::INVALID_RESOURCE;
+            if (useCache) {
+                const CacheRevision revision{lights.scene_epoch, *cache.material_capture_revision,
+                                             lights.immutable_material, lights.diffuse_sky};
+                if (published_ && revision != revision_) Invalidate();
+                revision_ = revision;
+                view.rc[1] = capacity_;
+                view.rc[2] = sequence_;
+                view.rc[3] = updates_;
+                view.revision[0] = generation_;
+                view.revision[1] = published_;
+                pending_ = true;
+            } else if (capacity_) {
+                // No trustworthy world key. Never mix cached E2 into the E1 fallback.
+                Invalidate();
+            }
+            if (trusted && (!capacity_ || useCache)) {
                 if (!fine_field_ && (!have_camera_ || std::memcmp(&previous_camera_,&inv,sizeof(inv)) != 0)) {
                     Invalidate();
                     previous_camera_ = inv;
@@ -363,34 +480,51 @@ void WorldBounceReference::AddPass(RenderGraph& graph, FusionInputs& fusion,
                     }
                 }
             }
-            view.counts[3] |= depth_flags_ | (audit_rays_ ? 0x400u : 0u);
-            device_->UpdateBufferData(slot.uniform,&view,sizeof(view),0);
+            if (!capacity_ || useCache) view.counts[3] |= depth_flags_;
+            if (audit_rays_) view.counts[3] |= 0x400u;
             auto* cmd = ctx.cmdBuffer;
             const auto grid = output_desc_.size;
             const bool d3d = device_->GetPlatform() == RHIPlatform::D3D12;
-            const u32 rows = d3d && depth_flags_ ? 1u : grid.y;
-            for (u32 y = 0; y < grid.y; y += rows) {
-                // The Pascal watchdog covers a submission, even across UAV barriers.
-                // Only the explicit D3D12 reference needs a fence between rows.
-                // Leave the final list open for capture and the graph's normal submit.
-                if (y && (!cmd->End() || !cmd->Submit() || !cmd->WaitForCompletion() || !cmd->Begin())) {
-                    Invalidate();
-                    ctx.Fail();
-                    return;
+            auto dispatch = [&](u32 stage, ResourceHandle uniform, DescriptorSetHandle set) {
+                view.rc[0] = stage;
+                if (!device_->UpdateBufferData(uniform, &view, sizeof(view), 0)) return false;
+                // Only explicit E2 integration or a cache solve needs Pascal watchdog segmentation.
+                const bool split = d3d && (stage == 4 || (!capacity_ && depth_flags_));
+                const u32 rows = split ? 1u : grid.y;
+                for (u32 y = 0; y < grid.y; y += rows) {
+                    if (y && (!cmd->End() || !cmd->Submit() || !cmd->WaitForCompletion() || !cmd->Begin()))
+                        return false;
+                    if (d3d) {
+                        // Each submission decays buffer states and resets root bindings.
+                        WorldLightAudit::BeginWrites(cmd, lights);
+                        cmd->RequireBufferState(slot.work, ResourceState::UnorderedAccess);
+                        cmd->RequireBufferState(cache_buffer_, ResourceState::UnorderedAccess);
+                    }
+                    cmd->MemoryBarrier(PipelineStage::Host | PipelineStage::AllCommands, PipelineStage::ComputeShader,
+                                       AccessFlag::HostWrite | AccessFlag::MemoryWrite,
+                                       AccessFlag::UniformRead | AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
+                    cmd->BindComputePipeline(pipeline_);
+                    cmd->BindDescriptorSets(PipelineBindPoint::Compute,layout_,0,1,&set,0,nullptr);
+                    if (d3d) cmd->PushConstants(layout_, ShaderStage::Compute, 0, sizeof(y), &y);
+                    cmd->Dispatch(grid.x, rows, 1);
                 }
-                if (d3d) {
-                    // Each submission decays buffer states and resets root bindings.
-                    WorldLightAudit::BeginWrites(cmd, lights);
-                    cmd->RequireBufferState(slot.work, ResourceState::UnorderedAccess);
-                    cmd->RequireBufferState(cache_buffer_, ResourceState::UnorderedAccess);
+                return true;
+            };
+            // Prepare, allocate, compact and solve, then consume the newly written bank.
+            if (useCache) {
+                for (u32 i = 0; i < std::size(cache_stages_); ++i) {
+                    const auto& stage = cache_stages_[i];
+                    if (!dispatch(i + 1, stage.uniform, stage.set)) {
+                        Invalidate();
+                        ctx.Fail();
+                        return;
+                    }
                 }
-                cmd->MemoryBarrier(PipelineStage::Host | PipelineStage::AllCommands, PipelineStage::ComputeShader,
-                                   AccessFlag::HostWrite | AccessFlag::MemoryWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
-                cmd->BindComputePipeline(pipeline_);
-                cmd->BindDescriptorSets(PipelineBindPoint::Compute,layout_,0,1,&slot.set,0,nullptr);
-                if (d3d)
-                    cmd->PushConstants(layout_, ShaderStage::Compute, 0, sizeof(y), &y);
-                cmd->Dispatch(grid.x, rows, 1);
+            }
+            if (!dispatch(0, slot.uniform, slot.set)) {
+                Invalidate();
+                ctx.Fail();
+                return;
             }
             WorldLightAudit::Capture(device_, cmd, lights, 2);
             // Keep the existing 0/1/2 work mask intact. The optional tail holds
@@ -399,6 +533,8 @@ void WorldBounceReference::AddPass(RenderGraph& graph, FusionInputs& fusion,
             lumencompare::BufferSlice(device_,cmd,"WorldBounce.Work","receivers",slot.work,0,gridBytes);
             if (audit_rays_)
                 lumencompare::BufferSlice(device_,cmd,"WorldBounce.Work","rays",slot.work,gridBytes,2 * gridBytes);
+            if (useCache && audit_rays_)
+                lumencompare::BufferSlice(device_,cmd,"WorldBounce.Work","cache",slot.work,3 * gridBytes,16 * sizeof(u32));
         });
     fusion.ddgi_rg = out;
     fusion.ddgi_tex = slot.texture;

@@ -131,7 +131,8 @@ struct Batch {
 #endif
 };
 bool replay(RHIDeviceBase* device, Arch& arch, const std::vector<Frame>& frames,
-            PageSample& gpu, bool elastic, std::ostream& csv) {
+            PageSample& gpu, std::string_view route, std::ostream& csv) {
+    const bool elastic = route != "fixed";
     PagedAtlas pool(*device, root+1, side, [&](u32 p){ return arch.load(p); });
     CHECK_VT(pool.initialize(elastic ? 30 : 0));
     const u64 bytes = blockBytes(device, pool.bindings()[0]);
@@ -145,6 +146,9 @@ bool replay(RHIDeviceBase* device, Arch& arch, const std::vector<Frame>& frames,
         {
             Batch refs;
             CHECK_VT(pool.update(frame.requests, uploads));
+            if (pool.counts().allocated) {
+                for (auto handle : pool.bindings()) CHECK_VT(blockBytes(device, handle) == bytes);
+            }
             auto table = snapshot(pool);
             for (u32 p : frame.requests) fallback += table[p*2] == 0;
             for (u32 p=0; p<=root; ++p) published = std::max(published,table[p*2+1]);
@@ -158,7 +162,9 @@ bool replay(RHIDeviceBase* device, Arch& arch, const std::vector<Frame>& frames,
         const u32 mask = pool.blockMask();
         peak = std::max(peak, u32(std::popcount(mask)));
         const auto before = heapBytes(device);
+        const auto retireStart = Clock::now();
         const u32 freed = pool.collect(ticket);
+        const auto retire = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-retireStart).count();
         const auto after = heapBytes(device);
         if (freed) {
             releases += c.returned;
@@ -167,10 +173,10 @@ bool replay(RHIDeviceBase* device, Arch& arch, const std::vector<Frame>& frames,
                 << " bytes=" << c.returned*bytes << " heap_before=" << before << " heap_after=" << after;
         }
         const u32 live = std::popcount(pool.blockMask());
-        csv << (elastic ? "elastic" : "fixed") << ',' << ticket << ',' << frame.pose << ',' << frame.requests.size()
+        csv << route << ',' << ticket << ',' << frame.pose << ',' << frame.requests.size()
             << ',' << c.hits << ',' << c.uploads << ',' << c.evictions << ',' << c.reloads << ',' << c.migrations
             << ',' << fallback << ',' << pool.resident() << ',' << live << ',' << published << ',' << checksum
-            << ',' << live*bytes << ',' << c.returned*bytes << ',' << elapsed << ',' << c.allocated << ',';
+            << ',' << live*bytes << ',' << c.returned*bytes << ',' << elapsed << ',' << c.allocated << ',' << retire << ',';
         for (u32 p : frame.requests) if (!pool.table()[2*p]) csv << p << ' ';
         csv << '\n';
     }
@@ -178,6 +184,7 @@ bool replay(RHIDeviceBase* device, Arch& arch, const std::vector<Frame>& frames,
     PRIMAL_LOG_STREAM(Info,"VT") << "[P6Route] elastic=" << elastic << " frames=" << ticket
         << " block_bytes=" << bytes << " peak=" << peak << " low=" << low << " released=" << releases
         << " heap_confirmed=" << observed;
+    if (route == "cycle") CHECK_VT(releases >= 4 && observed == releases);
     if (elastic) CHECK_VT(peak >= 3 && low < peak && releases && observed);
     else CHECK_VT(peak == 4 && low == 4 && !releases);
     return true;
@@ -234,29 +241,43 @@ bool overlap(RHIDeviceBase* device, Arch& arch, PageSample& a, PageSample& b) {
     return true;
 }
 
-bool run(RHIDeviceBase* device, char** argv) {
+// Re-enter the largest pose after collecting whole blocks. Retain the same
+// budget and dwell time as the frozen trace, including the cold-start burst.
+bool cycle(RHIDeviceBase* device, Arch& arch, const std::vector<Frame>& frames,
+           PageSample& gpu, std::ostream& csv) {
+    std::vector<Frame> path;
+    for (int i=0; i<2; ++i) {
+        path.insert(path.end(),frames.begin()+90,frames.begin()+100);
+        path.insert(path.end(),frames.begin()+150,frames.begin()+185);
+    }
+    return replay(device,arch,path,gpu,"cycle",csv);
+}
+
+bool run(RHIDeviceBase* device, char** argv, bool cycleOnly) {
     Arch arch;
     std::vector<Frame> frames;
     CHECK_VT(arch.open(argv[2]) && trajectory(argv[3],frames));
     std::ofstream csv(argv[5]);
     CHECK_VT(csv.good());
     csv << "route,ticket,pose,requests,hits,uploads,evictions,reloads,migrations,fallback,resident,blocks,"
-           "generation,checksum,committed,returned,read_us,allocations,missing\n";
+           "generation,checksum,committed,returned,read_us,allocations,retire_us,missing\n";
     PRIMAL_LOG_STREAM(Info,"VT") << "[P6Device] " << device->GetDeviceInfo().deviceName;
+    capabilities(device);
     PageSample a,b;
     const bool passed = a.init(device,argv[4]) && b.init(device,argv[4]) &&
-        replay(device,arch,frames,a,false,csv) && replay(device,arch,frames,a,true,csv) &&
+        (cycleOnly ? cycle(device,arch,frames,a,csv) :
+            replay(device,arch,frames,a,"fixed",csv) && replay(device,arch,frames,a,"elastic",csv)) &&
         overlap(device,arch,a,b);
     a.shutdown();
     b.shutdown();
-    if (passed) capabilities(device);
     return passed && csv.good();
 }
 } // namespace p6
 
 int main(int argc, char** argv) {
     using namespace primal::graphics::rhi;
-    if (argc != 6) return 2;
+    const bool cycleOnly = argc == 7 && std::string_view(argv[6]) == "--cycle";
+    if (argc != 6 && !cycleOnly) return 2;
     p6::Batch refs;
     DeviceDesc desc{};
     std::string_view api = argv[1];
@@ -267,7 +288,7 @@ int main(int argc, char** argv) {
     desc.enableDebug = desc.enableValidation = true;
     auto* device = CreateRHIDevice(desc);
     if (!device) return 2;
-    const bool ok = p6::run(device,argv);
+    const bool ok = p6::run(device,argv,cycleOnly);
     DestroyRHIDevice(device);
     return ok ? 0 : 1;
 }

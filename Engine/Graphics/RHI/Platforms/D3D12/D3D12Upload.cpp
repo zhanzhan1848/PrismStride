@@ -366,13 +366,9 @@ void D3D12UploadRing::EncodePoolCopies(ID3D12GraphicsCommandList* cmd, FramePool
             dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
             dst.SubresourceIndex = copy.subresource;
 
-            D3D12_BOX box{};
-            box.left = copy.copyX;
-            box.top = copy.copyY;
-            box.front = copy.copyZ;
-            box.right = copy.copyX + copy.copyW;
-            box.bottom = copy.copyY + copy.copyH;
-            box.back = copy.copyZ + copy.copyD;
+            // The staging footprint contains just this region. Only the
+            // destination uses the offset within the full texture.
+            D3D12_BOX box{0, 0, 0, copy.copyW, copy.copyH, copy.copyD};
             cmd->CopyTextureRegion(&dst, copy.copyX, copy.copyY, copy.copyZ, &src, &box);
 
             ops = dev.GetStateTracker().Transition(key, copy.backState);

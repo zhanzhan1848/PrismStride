@@ -1,0 +1,197 @@
+name: P6 macOS M6 VT page pool verification
+
+on:
+  push:
+    branches: [feat/render-resource-spatial]
+    paths:
+      - '.github/workflows/render-p6-macos.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-m6-p6:
+    if: github.ref == 'refs/heads/feat/render-resource-spatial'
+    runs-on: [self-hosted, macOS, ARM64, M6, MacMini]
+    concurrency:
+      group: macmini-m6-p6
+      cancel-in-progress: false
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Prepare macOS toolchain and record host details
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/p6-m6-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -p "$OUT"
+          echo "P6_OUT=$OUT" >> "$GITHUB_ENV"
+
+          for d in /opt/homebrew/bin /usr/local/bin; do
+            [ -d "$d" ] && echo "$d" >> "$GITHUB_PATH" && export PATH="$d:$PATH"
+          done
+          for sdk in "$HOME"/VulkanSDK/*/macOS /opt/homebrew; do
+            if [ -d "$sdk/bin" ] && [ -x "$sdk/bin/glslangValidator" ]; then
+              echo "$sdk/bin" >> "$GITHUB_PATH"
+              export PATH="$sdk/bin:$PATH"
+              if [ -f "$sdk/share/vulkan/icd.d/MoltenVK_icd.json" ] && [ -z "${VULKAN_SDK:-}" ]; then
+                echo "VULKAN_SDK=$sdk" >> "$GITHUB_ENV"
+                export VULKAN_SDK="$sdk"
+              fi
+              if [ -d "$sdk/share/vulkan" ]; then
+                echo "XDG_DATA_DIRS=$sdk/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" >> "$GITHUB_ENV"
+              fi
+              break
+            fi
+          done
+
+          GLSLANG_BIN="$(command -v glslangValidator)"
+          echo "PRIMAL_CI_GLSLANG=$GLSLANG_BIN" >> "$GITHUB_ENV"
+
+          {
+            echo "commit=$(git rev-parse HEAD)"
+            echo "cpu=$(sysctl -n machdep.cpu.brand_string)"
+            echo "arch=$(uname -m)"
+            echo "os=$(sw_vers -productName) $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
+            echo "xcode=$(xcodebuild -version | tr '\n' ' ')"
+            echo "cmake=$(cmake --version | head -n 1)"
+            echo "glslang=$GLSLANG_BIN"
+          } | tee "$OUT/host.txt"
+          git rev-parse HEAD > "$OUT/commit.txt"
+
+      - name: Initialize required submodules
+        run: |
+          set -euo pipefail
+          git submodule update --init --depth 1 -- \
+            third_party/stb \
+            third_party/moodycamel-ConcurrentQueue \
+            third_party/lua \
+            third_party/JoltPhysics \
+            third_party/astc-encoder
+
+      - name: Build P6 VT targets and run VT unit tests on M6 Mac mini
+        run: |
+          set -euo pipefail
+          "$PRIMAL_CI_GLSLANG" --quiet -V EngineTest/shaders/Vulkan/VTPageSample.comp -o "$P6_OUT/VTPageSample.spv"
+          if command -v spirv-val >/dev/null 2>&1; then
+            spirv-val "$P6_OUT/VTPageSample.spv"
+          fi
+
+          GEN_ARGS=()
+          if command -v ninja >/dev/null 2>&1; then
+            GEN_ARGS=(-G Ninja)
+          fi
+          JOBS="$(sysctl -n hw.ncpu)"
+          if [ "$JOBS" -gt 8 ]; then JOBS=8; fi
+
+          VK_BUILD="$RUNNER_TEMP/build-p6-vk"
+          echo "VK_BUILD=$VK_BUILD" >> "$GITHUB_ENV"
+
+          RPATH_ARGS=()
+          if [ -n "${VULKAN_SDK:-}" ] && [ -d "$VULKAN_SDK/lib" ]; then
+            RPATH_ARGS=(-DCMAKE_BUILD_RPATH="$VULKAN_SDK/lib")
+          fi
+
+          cmake -S . -B "$VK_BUILD" "${GEN_ARGS[@]}" \
+            "${RPATH_ARGS[@]}" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_VULKAN=ON \
+            -DBUILD_CONTENT_TOOLS=OFF \
+            -DBUILD_VTBAKE=ON \
+            -DPRIMAL_ISOLATED_OUTPUTS=ON \
+            -DPRIMAL_GLSLANG="$PRIMAL_CI_GLSLANG"
+          cmake --build "$VK_BUILD" --parallel "$JOBS" --target TestVTPagePool UnitVTStreamingQueue TestVTSVTRuntime
+
+          ctest --test-dir "$VK_BUILD" -R '^(UnitVTStreamingQueue|TestVTSVTRuntime)$' --output-on-failure | tee "$P6_OUT/unit.log"
+
+      - name: Run P6 Vulkan and Metal page pool verification on M6 Mac mini
+        run: |
+          set -euo pipefail
+          BIN="$VK_BUILD/artifacts/Release/TestVTPagePool"
+          VTBAKE=""
+          for cand in "$VK_BUILD/Tools/vtbake" "$VK_BUILD/ContentTools/vtbake" "$VK_BUILD/artifacts/Release/vtbake"; do
+            if [ -x "$cand" ]; then VTBAKE="$cand"; break; fi
+          done
+          if [ -z "$VTBAKE" ]; then
+            echo "vtbake binary not found" >&2
+            exit 1
+          fi
+
+          "$VTBAKE" EngineTest/assets/models/Sponza/Sponza_Arch_diffuse.png "$P6_OUT/Arch.vtex" --kind color
+          TRACE="Tools/RenderBaseline/p6_arch.txt"
+
+          PRIMAL_VULKAN_SYNC_VALIDATION=1 "$BIN" vulkan "$P6_OUT/Arch.vtex" "$TRACE" "$P6_OUT" "$P6_OUT/vulkan.csv" > "$P6_OUT/vulkan.log" 2>&1
+          PRIMAL_VULKAN_SYNC_VALIDATION=1 "$BIN" vulkan "$P6_OUT/Arch.vtex" "$TRACE" "$P6_OUT" "$P6_OUT/vulkan-cycle.csv" --cycle > "$P6_OUT/vulkan-cycle.log" 2>&1
+
+          # Negative check: MoltenVK lacks sparse 2D residency and must reject --tiled.
+          set +e
+          PRIMAL_VULKAN_SYNC_VALIDATION=1 "$BIN" vulkan "$P6_OUT/Arch.vtex" "$TRACE" "$P6_OUT" "$P6_OUT/vulkan-tiled.csv" --tiled > "$P6_OUT/vulkan-tiled.log" 2>&1
+          TILED_RC=$?
+          set -e
+          echo "vulkan_tiled_exit=$TILED_RC" | tee -a "$P6_OUT/host.txt"
+          if [ "$TILED_RC" -eq 0 ]; then
+            echo "Unexpected success for --tiled on MoltenVK" >&2
+            cat "$P6_OUT/vulkan-tiled.log"
+            exit 1
+          fi
+          grep -q '"eligible":false' "$P6_OUT/vulkan-tiled.log"
+
+          "$BIN" metal "$P6_OUT/Arch.vtex" "$TRACE" "$P6_OUT" "$P6_OUT/metal.csv" > "$P6_OUT/metal.log" 2>&1
+          "$BIN" metal "$P6_OUT/Arch.vtex" "$TRACE" "$P6_OUT" "$P6_OUT/metal-cycle.csv" --cycle > "$P6_OUT/metal-cycle.log" 2>&1
+
+          python3 - "$P6_OUT" "$BIN" "$P6_OUT/Arch.vtex" "$TRACE" <<'PY'
+          import hashlib, json, sys
+          from pathlib import Path
+          sys.path.insert(0, "Tools/RenderBaseline")
+          import p6_vt
+
+          out = Path(sys.argv[1])
+          bin_path, vtex_path, trace_path = Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4])
+          inputs = {}
+          for p in (bin_path, vtex_path, trace_path, out / "VTPageSample.spv"):
+              inputs[p.name] = hashlib.sha256(p.read_bytes()).hexdigest()
+          (out / "inputs.json").write_text(json.dumps(inputs, indent=2) + "\n")
+
+          for api, mode in (("vulkan", "software"), ("vulkan-cycle", "cycle"), ("metal", "software"), ("metal-cycle", "cycle")):
+              res = p6_vt.analyze(out, api, trace_path, mode)
+              print(api, json.dumps({
+                  "device": res["device"],
+                  "overlap": res["overlap"],
+                  **{k: {m: res[k][m] for m in ("final_bytes", "returned", "peak_bytes", "ready_p95_us", "reload_frame_p99_us", "sample_sha256") if m in res[k]}
+                     for k in ("fixed", "elastic", "cycle") if k in res}
+              }))
+          PY
+
+      - name: Upload M6 P6 verification receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p6-macos-m6-${{ github.sha }}
+          path: |
+            ${{ env.P6_OUT }}/host.txt
+            ${{ env.P6_OUT }}/commit.txt
+            ${{ env.P6_OUT }}/unit.log
+            ${{ env.P6_OUT }}/inputs.json
+            ${{ env.P6_OUT }}/Arch.vtex
+            ${{ env.P6_OUT }}/VTPageSample.spv
+            ${{ env.P6_OUT }}/vulkan.csv
+            ${{ env.P6_OUT }}/vulkan.log
+            ${{ env.P6_OUT }}/vulkan.json
+            ${{ env.P6_OUT }}/vulkan-cycle.csv
+            ${{ env.P6_OUT }}/vulkan-cycle.log
+            ${{ env.P6_OUT }}/vulkan-cycle.json
+            ${{ env.P6_OUT }}/vulkan-tiled.log
+            ${{ env.P6_OUT }}/metal.csv
+            ${{ env.P6_OUT }}/metal.log
+            ${{ env.P6_OUT }}/metal.json
+            ${{ env.P6_OUT }}/metal-cycle.csv
+            ${{ env.P6_OUT }}/metal-cycle.log
+            ${{ env.P6_OUT }}/metal-cycle.json
+          if-no-files-found: warn
+          retention-days: 7

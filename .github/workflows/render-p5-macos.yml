@@ -50,6 +50,9 @@ jobs:
                 echo "VULKAN_SDK=$sdk" >> "$GITHUB_ENV"
                 export VULKAN_SDK="$sdk"
               fi
+              if [ -d "$sdk/share/vulkan" ]; then
+                echo "XDG_DATA_DIRS=$sdk/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" >> "$GITHUB_ENV"
+              fi
               break
             fi
           done
@@ -159,7 +162,13 @@ jobs:
           echo "VK_BUILD=$VK_BUILD" >> "$GITHUB_ENV"
           echo "MTL_BUILD=$MTL_BUILD" >> "$GITHUB_ENV"
 
+          RPATH_ARGS=()
+          if [ -n "${VULKAN_SDK:-}" ] && [ -d "$VULKAN_SDK/lib" ]; then
+            RPATH_ARGS=(-DCMAKE_BUILD_RPATH="$VULKAN_SDK/lib")
+          fi
+
           cmake -S . -B "$VK_BUILD" "${GEN_ARGS[@]}" \
+            "${RPATH_ARGS[@]}" \
             -DCMAKE_BUILD_TYPE=Release \
             -DENABLE_VULKAN=ON \
             -DBUILD_CONTENT_TOOLS=OFF \

@@ -30,7 +30,9 @@ public:
     // physical blocks at their fixed capacity. Bootstrap the root separately.
     // Select tiled backing only after the device, queue and format checks.
     bool initialize(u32 keepFrames, bool tiled = false);
-    bool update(const std::vector<u32>& demand, u32 uploadLimit);
+    // The optional pressure cap withdraws whole trailing blocks. Existing
+    // snapshots keep their last-read tickets until collect confirms release.
+    bool update(const std::vector<u32>& demand, u32 uploadLimit, u32 blockLimit = block_count);
     void unmap(u32 page);
     // Copy table and bindings into an immutable per-submit snapshot.
     // Register successful reads in queue order. Completion is a fence-proven
@@ -41,6 +43,7 @@ public:
     u32 collect(u64 completed);
     const Counts& counts() const { return counts_; }
     u32 blockMask() const;
+    u64 lastReadBeyond(u32 limit) const;
     u32 resident() const;
 
 private:
@@ -62,6 +65,7 @@ private:
     u64 tick_ = 0, completed_ = 0;
     Source source_;
     bool tiled_ = false;
+    u32 limit_ = block_count;
     Counts counts_{};
 };
 

@@ -75,6 +75,14 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char* argv[]) {
     }
 
     if (EM_ASM_INT({ return new URLSearchParams(location.search).get("mode") === "12"; })) {
+        if (EM_ASM_INT({ return new URLSearchParams(location.search).get("p7_pressure") === "1"; })) {
+            setenv("PRIMAL_P7_PRESSURE", "1", 1);
+            setenv("PRIMAL_DAWN_STORAGE_BUFFERS", "8", 1);
+            EM_ASM({
+                window.setRenderMode?.(12, "VT memory pressure", "Local pool limits and recovery");
+                window.hideLoading?.();
+            });
+        }
         if (EM_ASM_INT({ return new URLSearchParams(location.search).get("p6_vt") === "1"; })) {
             setenv("PRIMAL_P6_VT", "1", 1);
             if (EM_ASM_INT({ return new URLSearchParams(location.search).get("tier") === "constrained"; }))
@@ -99,6 +107,7 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char* argv[]) {
         }
         EmscriptenInitInput();
         EM_ASM({
+            if (new URLSearchParams(location.search).get("p7_pressure") === "1") return;
             if (new URLSearchParams(location.search).get("p6_vt") === "1") {
                 window.setRenderMode?.(12, "VT page sampling", "Resident tile and fallback mip");
             } else {

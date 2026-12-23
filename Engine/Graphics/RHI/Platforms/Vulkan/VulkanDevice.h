@@ -90,6 +90,7 @@ public:
     VkResult GetLastWaitIdleResult() const { return lastWaitIdleResult_.load(std::memory_order_acquire); }
     u64 GetLifecycleGeneration() const { return lifecycleGeneration_; }
     bool Sparse2DEnabled() const { return sparse2DEnabled_; }
+    bool MemoryBudgetEnabled() const { return memoryBudgetEnabled_; }
     VkQueue GetGraphicsQueue() const { return graphicsQueue_; }
     VkQueue GetComputeQueue() const { return computeQueue_; }
     VkQueue GetTransferQueue() const { return transferQueue_; }
@@ -391,6 +392,7 @@ private:
     bool descriptorIndexingSupported_{false};
     bool fragmentStorageWrites_{false};
     bool sparse2DEnabled_{false};
+    bool memoryBudgetEnabled_{false};
     bool shaderSignedZeroInfNanPreserveFloat32_{false};
 
     // === Phase 5: Shader → Pipelines 依赖图(热重载用)===

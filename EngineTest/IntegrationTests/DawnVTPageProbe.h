@@ -11,6 +11,7 @@ using namespace graphics::rhi;
 // P6 constrained consumer. Four 32x32 leaves compete for one streamable slot.
 // A separate root entry covers the whole virtual image, including leaf (0,0).
 class DawnVTPageProbe {
+    friend class DawnPressureProbe;
     static constexpr u32 Tile = 32, Side = 2 * Tile, Root = 4;
     struct Entry { u32 slot, generation; }; // generation zero means absent
     using Table = std::array<Entry, Root + 1>;
@@ -34,6 +35,16 @@ struct Vertex { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
     let texel = textureLoad(atlas, vec2i(local + vec2u(entry.x * tile, 0)), 0);
     // Include the observed publication generation in the blue byte.
     return texel + vec4f(0, 0, f32(entry.y) / 255.0, 0);
+}
+@group(0) @binding(2) var streamed: texture_2d<f32>;
+@fragment fn fsPressure(v: Vertex) -> @location(0) vec4f {
+    let tile = textureDimensions(atlas, 0).y;
+    let p = vec2u(v.uv * f32(2u * tile));
+    let entry = pages[p.x / tile + 2u * (p.y / tile)];
+    if (entry.y == 0u) {
+        return textureLoad(atlas, vec2i(p / 2u), 0) + vec4f(0, 0, f32(pages[4].y) / 255.0, 0);
+    }
+    return textureLoad(streamed, vec2i(p % vec2u(tile)), 0) + vec4f(0, 0, f32(entry.y) / 255.0, 0);
 })";
 
 public:
@@ -52,7 +63,9 @@ public:
         if (layout_ != handles::INVALID_PIPELINE_LAYOUT) device_->DestroyPipelineLayout(layout_);
         if (bindings_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT) device_->DestroyDescriptorSetLayout(bindings_);
         if (atlas_ != handles::INVALID_RESOURCE) device_->DestroyTexture(atlas_);
+        if (leaf_ != handles::INVALID_RESOURCE) device_->DestroyTexture(leaf_);
         if (table_ != handles::INVALID_RESOURCE) device_->DestroyBuffer(table_);
+        ReleaseReadback();
     }
 
     bool Verify(DawnDevice& device, std::ostringstream& report) {
@@ -62,17 +75,7 @@ public:
             !limits.maxSampledTexturesPerShaderStage || !limits.maxStorageBuffersPerShaderStage ||
             !Initialize(device)) return false;
 
-        TextureDesc td{};
-        td.type = TextureType::Texture2D;
-        td.size = {Side, Side, 1};
-        td.format = DataFormat::BGRA8_UNorm;
-        td.usage = TextureUsage::RenderTarget | TextureUsage::CopySource;
-        auto target = device.CreateTexture(td);
-        BufferDesc bd{};
-        bd.size = Side * Side * 4;
-        bd.memoryUsage = GPUMemoryUsage::Readback;
-        auto staging = device.CreateBuffer(bd);
-        bool ok = target != handles::INVALID_RESOURCE && staging != handles::INVALID_RESOURCE;
+        bool ok = CreateReadback();
 
         // Each withdrawal is rendered and read back before writing the next
         // occupant. WriteTexture precedes page-table publication on the same queue.
@@ -87,53 +90,21 @@ public:
                 for (u32 leaf = 0; leaf < Root; ++leaf) table[leaf] = {};
             } else {
                 const u32 slot = page == Root ? 0 : 1;
-                std::array<u32, Tile * Tile> pixels;
-                for (u32 y = 0; y < Tile; ++y) for (u32 x = 0; x < Tile; ++x)
-                    pixels[y * Tile + x] = Color(page, x, y);
-                device.UpdateTextureData(atlas_, pixels.data(), slot * Tile, 0, 0, Tile, Tile, 1, Tile * 4);
+                Upload(atlas_, page, slot);
                 table[page] = {slot, ++uploads};
             }
             ok = device.UpdateBufferData(table_, table.data(), sizeof(table));
             if (!ok) break;
-            auto handle = device.CreateCommandBuffer(CommandQueueType::Graphics);
-            auto* cmd = device.GetCommandBuffer(handle);
-            ok = cmd && cmd->Begin();
-            if (ok) {
-                Record(*cmd, target, Side, Side);
-                BufferTextureCopyRegion region{};
-                region.imageSubresource.layerCount = 1;
-                region.imageExtent = {Side, Side, 1};
-                cmd->CopyTextureToBuffer(target, staging, &region, 1);
-                QueueSubmitInfo submit{};
-                submit.cmdBuffer = handle;
-                ok = cmd->End() && device.Submit(submit) && cmd->WaitForCompletion();
-            }
-            device.DestroyCommandBuffer(handle);
-            auto* data = ok ? static_cast<const u8*>(device.MapBuffer(staging, 0, bd.size)) : nullptr;
-            if (!data) { ok = false; break; }
-
-            // Independent route oracle. Check every BGRA byte, including the
-            // fallback quadrant's virtual UV and the generation seen by the GPU.
-            u32 checksum = 2166136261u;
-            for (u32 y = 0; y < Side; ++y) for (u32 x = 0; x < Side; ++x) {
-                const bool leaf = x / Tile + 2 * (y / Tile) == page;
-                const u32 ref = leaf ? Color(page, x % Tile, y % Tile) : Color(Root, x / 2, y / 2);
-                const u32 gen = leaf ? uploads : 1;
-                const auto* bgra = data + 4 * (y * Side + x);
-                if (bgra[0] != ((ref >> 16) & 255u) + gen || bgra[1] != ((ref >> 8) & 255u) ||
-                    bgra[2] != (ref & 255u) || bgra[3] != 255) ++faults;
-                checksum = (checksum ^ (u32(bgra[2]) | (u32(bgra[1]) << 8) |
-                                        ((u32(bgra[0]) - gen) << 16))) * 16777619u;
-            }
-            device.UnmapBuffer(staging);
+            u32 checksum = 0;
+            ok = DrawOffscreen(page, uploads, faults, checksum);
+            if (!ok) break;
             const bool rootOnly = page >= Root;
             fallbacks += rootOnly ? 4 : 3;
             if (page != Root) rows << ',';
             rows << "{\"leaf\":" << (rootOnly ? -1 : int(page)) << ",\"generation\":" << (rootOnly ? 1 : uploads)
                  << ",\"uploads\":" << (page != Withdraw) << ",\"checksum\":" << checksum << '}';
         }
-        if (target != handles::INVALID_RESOURCE) device.DestroyTexture(target);
-        if (staging != handles::INVALID_RESOURCE) device.DestroyBuffer(staging);
+        ReleaseReadback();
         ok = ok && !faults && !device.IsDeviceLost() && !device.IsSoftwareAdapter() && !device.GetValidationErrorCount();
         report << "{\"passed\":" << (ok ? "true" : "false")
                << ",\"limits\":{\"maxStorageBuffersPerShaderStage\":" << limits.maxStorageBuffersPerShaderStage
@@ -166,14 +137,81 @@ private:
         return (32u + 6u*x) | ((40u + 6u*y) << 8) | ((40u + 44u*page) << 16) | 0xff000000u;
     }
 
-    bool Initialize(DawnDevice& device) {
-        device_ = &device;
+    bool CreateReadback() {
         TextureDesc td{};
         td.type = TextureType::Texture2D;
-        td.size = {Side, Tile, 1};
+        td.size = {Side, Side, 1};
+        td.format = DataFormat::BGRA8_UNorm;
+        td.usage = TextureUsage::RenderTarget | TextureUsage::CopySource;
+        target_ = device_->CreateTexture(td);
+        BufferDesc bd{};
+        bd.size = Side * Side * 4;
+        bd.memoryUsage = GPUMemoryUsage::Readback;
+        staging_ = device_->CreateBuffer(bd);
+        return target_ != handles::INVALID_RESOURCE && staging_ != handles::INVALID_RESOURCE;
+    }
+
+    void ReleaseReadback() {
+        if (target_ != handles::INVALID_RESOURCE) device_->DestroyTexture(target_);
+        if (staging_ != handles::INVALID_RESOURCE) device_->DestroyBuffer(staging_);
+        target_ = staging_ = handles::INVALID_RESOURCE;
+    }
+
+    void Upload(ResourceHandle texture, u32 page, u32 slot) {
+        std::array<u32, Tile * Tile> pixels;
+        for (u32 y = 0; y < Tile; ++y) for (u32 x = 0; x < Tile; ++x)
+            pixels[y * Tile + x] = Color(page, x, y);
+        device_->UpdateTextureData(texture, pixels.data(), slot * Tile, 0, 0, Tile, Tile, 1, Tile * 4);
+    }
+
+    bool DrawOffscreen(u32 page, u32 generation, u32& faults, u32& checksum, bool check = true) {
+        auto handle = device_->CreateCommandBuffer(CommandQueueType::Graphics);
+        auto* cmd = device_->GetCommandBuffer(handle);
+        bool ok = cmd && cmd->Begin();
+        if (ok) {
+            Record(*cmd, target_, Side, Side);
+            BufferTextureCopyRegion region{};
+            region.imageSubresource.layerCount = 1;
+            region.imageExtent = {Side, Side, 1};
+            if (check) cmd->CopyTextureToBuffer(target_, staging_, &region, 1);
+            QueueSubmitInfo submit{};
+            submit.cmdBuffer = handle;
+            ok = cmd->End() && device_->Submit(submit) && (!check || cmd->WaitForCompletion());
+        }
+        device_->DestroyCommandBuffer(handle);
+        if (!check) return ok;
+        auto* data = ok ? static_cast<const u8*>(device_->MapBuffer(staging_, 0, Side * Side * 4)) : nullptr;
+        if (!data) return false;
+
+        // Independent route oracle. Check every BGRA byte, including the
+        // fallback quadrant's virtual UV and the generation seen by the GPU.
+        checksum = 2166136261u;
+        for (u32 y = 0; y < Side; ++y) for (u32 x = 0; x < Side; ++x) {
+            const bool leaf = x / Tile + 2 * (y / Tile) == page;
+            const u32 ref = leaf ? Color(page, x % Tile, y % Tile) : Color(Root, x / 2, y / 2);
+            const u32 gen = leaf ? generation : 1;
+            const auto* bgra = data + 4 * (y * Side + x);
+            if (bgra[0] != ((ref >> 16) & 255u) + gen || bgra[1] != ((ref >> 8) & 255u) ||
+                bgra[2] != (ref & 255u) || bgra[3] != 255) ++faults;
+            checksum = (checksum ^ (u32(bgra[2]) | (u32(bgra[1]) << 8) |
+                            ((u32(bgra[0]) - gen) << 16))) * 16777619u;
+        }
+        device_->UnmapBuffer(staging_);
+        return true;
+    }
+
+    ResourceHandle CreateTile(u32 width) {
+        TextureDesc td{};
+        td.type = TextureType::Texture2D;
+        td.size = {width, Tile, 1};
         td.format = DataFormat::RGBA8_UNorm;
         td.usage = TextureUsage::ShaderResource | TextureUsage::CopyDest;
-        atlas_ = device.CreateTexture(td);
+        return device_->CreateTexture(td);
+    }
+
+    bool Initialize(DawnDevice& device, bool split = false) {
+        device_ = &device;
+        atlas_ = CreateTile(split ? Tile : Side);
         BufferDesc bd{};
         bd.size = sizeof(Table);
         bd.type = BufferType::Raw;
@@ -184,15 +222,16 @@ private:
 
         DescriptorSetLayoutBinding bindings[] = {
             {0, DescriptorType::SampledImage, 1, ShaderStage::Pixel},
-            {1, DescriptorType::StorageBuffer, 1, ShaderStage::Pixel}};
+            {1, DescriptorType::StorageBuffer, 1, ShaderStage::Pixel},
+            {2, DescriptorType::SampledImage, 1, ShaderStage::Pixel}};
         bindings[1].readonly = true;
-        bindings_ = device.CreateDescriptorSetLayout({2, bindings});
+        bindings_ = device.CreateDescriptorSetLayout({split ? 3u : 2u, bindings});
         if (bindings_ == handles::INVALID_DESCRIPTOR_SET_LAYOUT) return false;
         layout_ = device.CreatePipelineLayout({1, &bindings_});
         if (layout_ == handles::INVALID_PIPELINE_LAYOUT) return false;
         GraphicsPipelineDesc gp{};
         gp.vertexShader = device.CreateShader(Source, sizeof(Source)-1, ShaderStage::Vertex, "vs");
-        gp.pixelShader = device.CreateShader(Source, sizeof(Source)-1, ShaderStage::Pixel, "fs");
+        gp.pixelShader = device.CreateShader(Source, sizeof(Source)-1, ShaderStage::Pixel, split ? "fsPressure" : "fs");
         gp.layout = layout_;
         gp.renderTargetCount = 1;
         gp.renderTargetFormats[0] = DataFormat::BGRA8_UNorm;
@@ -203,20 +242,30 @@ private:
         if (gp.vertexShader != handles::INVALID_SHADER) device.DestroyShader(gp.vertexShader);
         if (gp.pixelShader != handles::INVALID_SHADER) device.DestroyShader(gp.pixelShader);
         if (pipeline_ == handles::INVALID_PIPELINE) return false;
-        set_ = device.CreateDescriptorSet({bindings_});
+        return BindPages(split);
+    }
+
+    bool BindPages(bool split) {
+        if (set_ != handles::INVALID_DESCRIPTOR_SET) device_->DestroyDescriptorSet(set_);
+        set_ = device_->CreateDescriptorSet({bindings_});
         if (set_ == handles::INVALID_DESCRIPTOR_SET) return false;
         DescriptorImageInfo image{};
         image.imageView = atlas_;
+        DescriptorImageInfo streamed{};
+        streamed.imageView = leaf_ == handles::INVALID_RESOURCE ? atlas_ : leaf_;
         DescriptorBufferInfo buffer{table_, 0, sizeof(Table)};
         WriteDescriptorSet writes[] = {
             {set_, 0, 0, 1, DescriptorType::SampledImage, &image, nullptr},
-            {set_, 1, 0, 1, DescriptorType::StorageBuffer, nullptr, &buffer}};
-        device.UpdateDescriptorSets(2, writes);
+            {set_, 1, 0, 1, DescriptorType::StorageBuffer, nullptr, &buffer},
+            {set_, 2, 0, 1, DescriptorType::SampledImage, &streamed, nullptr}};
+        device_->UpdateDescriptorSets(split ? 3 : 2, writes);
         return true;
     }
 
     DawnDevice* device_ = nullptr;
     ResourceHandle atlas_ = handles::INVALID_RESOURCE, table_ = handles::INVALID_RESOURCE;
+    ResourceHandle leaf_ = handles::INVALID_RESOURCE;
+    ResourceHandle target_ = handles::INVALID_RESOURCE, staging_ = handles::INVALID_RESOURCE;
     DescriptorSetLayoutHandle bindings_ = handles::INVALID_DESCRIPTOR_SET_LAYOUT;
     PipelineLayoutHandle layout_ = handles::INVALID_PIPELINE_LAYOUT;
     PipelineHandle pipeline_ = handles::INVALID_PIPELINE;

@@ -5,6 +5,9 @@
 #include "Content/VTEXAsset.h"
 #include "VTPageBacking.h"
 #include "VTPageSample.h"
+#include "VTBudgetProbe.h"
+#include "Graphics/VirtualTexture/MemoryPressure.h"
+#include <thread>
 #include <algorithm>
 #include <bit>
 #include <chrono>
@@ -277,11 +280,15 @@ bool run(RHIDeviceBase* device, char** argv, bool cycleOnly) {
 }
 } // namespace p6
 
+#include "VTPressure.inl"
+
 int main(int argc, char** argv) {
     using namespace primal::graphics::rhi;
     const bool cycleOnly = argc == 7 && std::string_view(argv[6]) == "--cycle";
     const bool tiled = argc == 7 && std::string_view(argv[6]) == "--tiled";
-    if (argc != 6 && !cycleOnly && !tiled) return 2;
+    const std::string_view option = argc == 7 ? argv[6] : "";
+    const bool pressure = option == "--pressure" || option == "--walk" || option == "--pool";
+    if (argc != 6 && !cycleOnly && !tiled && !pressure) return 2;
     p6::Batch refs;
     DeviceDesc desc{};
     std::string_view api = argv[1];
@@ -293,7 +300,7 @@ int main(int argc, char** argv) {
     desc.enableDebug = desc.enableValidation = true;
     auto* device = CreateRHIDevice(desc);
     if (!device) return 2;
-    const bool ok = p6::run(device,argv,cycleOnly);
+    const bool ok = pressure ? p7::run(device,argv) : p6::run(device,argv,cycleOnly);
     DestroyRHIDevice(device);
     return ok ? 0 : 1;
 }

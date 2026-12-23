@@ -56,6 +56,13 @@ u32 PagedAtlas::blockMask() const {
     return mask;
 }
 
+u64 PagedAtlas::lastReadBeyond(u32 limit) const {
+    u64 last = 0;
+    for (u32 i = limit; i < block_count; ++i)
+        last = std::max(last, blocks_[i].lastRead);
+    return last;
+}
+
 u32 PagedAtlas::resident() const {
     u32 count = 0;
     for (const auto& b : blocks_) count += std::popcount(b.used);
@@ -77,10 +84,9 @@ void PagedAtlas::unmap(u32 page) {
 u32 PagedAtlas::collect(u64 completed) {
     completed_ = completed;
     u32 released = 0;
-    if (!keep_) return released;
     for (u32 i = 1; i < block_count; ++i) {
         auto& b = blocks_[i];
-        if (b.used || !b.lastRead || b.lastRead > completed_) continue;
+        if ((!keep_ && i < limit_) || b.used || !b.lastRead || b.lastRead > completed_) continue;
         if (device_.DestroyTextureAfterCompletion(b.texture, b.lastRead, completed_)) {
             b = {};
             ++counts_.returned;
@@ -152,9 +158,19 @@ bool PagedAtlas::compact(u32 budget) {
     return true;
 }
 
-bool PagedAtlas::update(const std::vector<u32>& demand, u32 uploadLimit) {
+bool PagedAtlas::update(const std::vector<u32>& demand, u32 uploadLimit, u32 blockLimit) {
     ++tick_;
     counts_ = {};
+    if (!blockLimit || blockLimit > block_count) return false;
+    if (blockLimit < limit_) {
+        for (u32 p = 0; p < root_; ++p) {
+            if (table_[2*p] > blockLimit * slots_per_block) {
+                unmap(p);
+                ++counts_.evictions;
+            }
+        }
+    }
+    limit_ = blockLimit;
     for (u32 p : demand) {
         if (p > root_) return false;
         pages_[p].touched = tick_;
@@ -171,7 +187,7 @@ bool PagedAtlas::update(const std::vector<u32>& demand, u32 uploadLimit) {
     for (u32 p : demand) {
         if (counts_.uploads == uploadLimit) break;
         if (table_[2 * p]) continue;
-        u32 slot = available(block_count);
+        u32 slot = available(limit_);
         if (slot == ~0u) {
             u32 victim = root_;
             u64 oldest = tick_;

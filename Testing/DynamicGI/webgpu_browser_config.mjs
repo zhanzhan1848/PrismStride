@@ -31,7 +31,8 @@ export function getModeTimeouts({
     };
     return {
         probeTimeoutMs: parseMs(env.PRIMAL_WEBGPU_PROBE_TIMEOUT_MS, 15000),
-        reportTimeoutMs: parseMs(env.PRIMAL_WEBGPU_REPORT_TIMEOUT_MS, isSoftware ? 65000 : 90000),
+        reportTimeoutMs: parseMs(env.PRIMAL_WEBGPU_REPORT_TIMEOUT_MS, env.PRIMAL_P7_PRESSURE === '1'
+            ? (Number(env.PRIMAL_P7_SECONDS ?? 600) + 150) * 1000 : isSoftware ? 65000 : 90000),
         liveTimeoutMs: parseMs(env.PRIMAL_WEBGPU_LIVE_TIMEOUT_MS, isSoftware ? 20000 : 30000),
     };
 }
@@ -325,6 +326,7 @@ export function buildModeRunUrl(baseUrl, runSpec, {
     p4Wlg2 = false,
     p5bFallback = false,
     p6VT = false,
+    p7Seconds = null,
     resolution = null,
     sppOverride = null,
 } = {}) {
@@ -334,6 +336,10 @@ export function buildModeRunUrl(baseUrl, runSpec, {
     if (p4Wlg2) url.searchParams.set('p4_wlg2', '1');
     if (p5bFallback) url.searchParams.set('p5b_fallback', '1');
     if (p6VT) url.searchParams.set('p6_vt', '1');
+    if (p7Seconds !== null) {
+        url.searchParams.set('p7_pressure', '1');
+        url.searchParams.set('p7_seconds', String(p7Seconds));
+    }
     if (runSpec.mode === 11 && (sponzaWorldGI || p4Wlg2)) url.searchParams.set('world_gi', '1');
     if ((p1Lifecycle || p4Wlg2) && runSpec.mode === 11) {
         if (p1Lifecycle && !sponzaWorldGI) throw new Error('P1 lifecycle requires Sponza World GI');
@@ -489,7 +495,7 @@ function validateP1Lifecycle(report) {
     return '';
 }
 
-export function validateSessionAndReport(runSpec, {sessionState, report, validationErrors = [], p1Lifecycle = false, p4Wlg2 = false, p5bFallback = false, p6VT = false} = {}) {
+export function validateSessionAndReport(runSpec, {sessionState, report, validationErrors = [], p1Lifecycle = false, p4Wlg2 = false, p5bFallback = false, p6VT = false, p7Seconds = null} = {}) {
     const errors = [];
     if (!sessionState || sessionState.visibilityState !== 'visible') {
         errors.push(`Expected visibilityState='visible', got '${sessionState?.visibilityState ?? 'missing'}'`);
@@ -511,6 +517,32 @@ export function validateSessionAndReport(runSpec, {sessionState, report, validat
         actualSpp = report.spp;
     } else if (typeof report?.config?.bounceSamples === 'number') {
         actualSpp = report.config.bounceSamples;
+    }
+
+    if (p7Seconds !== null) {
+        const p = report?.p7;
+        const events = p?.events;
+        if (runSpec.mode !== 12 || runSpec.tier !== 'constrained' ||
+            report?.limits?.maxStorageBuffersPerShaderStage !== 8 ||
+            p?.scope !== 'engine-vt-pool' || p.osBudgetBytes !== null ||
+            p.requestedSeconds !== p7Seconds || !(p.activeSeconds >= p7Seconds) ||
+            p.longWindow !== (p7Seconds >= 600) || p.hiddenTransitions !== 0 ||
+            !(p.frames >= 2400) || p.visibleFrames !== p.frames || p.noSignalFrames !== 600 ||
+            p.shadowFirstDropFrame !== 60 || p.shadowUsedBytes !== 8232 ||
+            p.lifecycle !== 'same-device-pool-rebuild' || p.rebuilds !== 1 ||
+            p.shrinks !== p.frames / 600 - 2 || p.restores !== p.shrinks ||
+            p.finalBytes !== 8232 || p.residualBytes !== 20 || p.pixelErrors !== 0 || p.validationErrors !== 0 ||
+            !Array.isArray(events) || events.length !== 2 * p.shrinks ||
+            events.some((e, i) => {
+                const start = (2 + Math.floor(i / 2)) * 600;
+                return i % 2 === 0
+                    ? e.frame !== start + 60 || e.capBytes !== (i % 4 ? 4116 : 7408) ||
+                        e.beforeBytes !== 8232 || e.afterBytes !== 4136 || e.expectedReleaseBytes !== 4096
+                    : !(e.frame >= start + 240 && e.frame < start + 600) || e.capBytes !== 12348 ||
+                        e.beforeBytes !== 4136 || e.afterBytes !== 8232 || e.checksum === events[i - 1].checksum;
+            })) {
+            errors.push('P7 engine pool limits, recovery, lifecycle or visible window failed');
+        }
     }
 
     if (p6VT) {

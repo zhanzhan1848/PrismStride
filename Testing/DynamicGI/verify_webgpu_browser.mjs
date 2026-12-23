@@ -44,10 +44,12 @@ const preflightOnly = rawArgv.includes('--preflight') || process.env.PRIMAL_WEBG
 const p4Wlg2 = process.env.PRIMAL_P4_WLG2 === '1';
 const p5bFallback = process.env.PRIMAL_P5B_FALLBACK === '1';
 const p6VT = process.env.PRIMAL_P6_VT === '1';
-const showWindow = p5bFallback || p6VT;
-const requireHardware = process.env.PRIMAL_WEBGPU_REQUIRE_HARDWARE === '1' || preflightOnly || p4Wlg2 || p5bFallback || p6VT;
-const p1Lifecycle = !p4Wlg2 && !p5bFallback && !p6VT && process.env.PRIMAL_WEBGPU_P1_LIFECYCLE === '1';
-const observeEngine = p1Lifecycle || p4Wlg2 || p5bFallback || p6VT;
+const p7Pressure = process.env.PRIMAL_P7_PRESSURE === '1';
+const p7Seconds = p7Pressure ? Number(process.env.PRIMAL_P7_SECONDS ?? 600) : null;
+const showWindow = p5bFallback || p6VT || p7Pressure;
+const requireHardware = process.env.PRIMAL_WEBGPU_REQUIRE_HARDWARE === '1' || preflightOnly || p4Wlg2 || showWindow;
+const p1Lifecycle = !p4Wlg2 && !showWindow && process.env.PRIMAL_WEBGPU_P1_LIFECYCLE === '1';
+const observeEngine = p1Lifecycle || p4Wlg2 || showWindow;
 const probeOptions = {allowFallback: !requireHardware && !observeEngine, highPerformance: observeEngine};
 const positionalArgv = rawArgv.filter(arg => arg !== '--preflight');
 const parsedArgs = parseVerifyBrowserArgs(positionalArgv);
@@ -63,8 +65,13 @@ if (p5bFallback && (p4Wlg2 || modes.some(mode => mode !== 12))) {
 if (p6VT && (p4Wlg2 || p5bFallback || sppOverride != null || modes.some(mode => mode !== 12))) {
     throw new Error('P6 VT verification uses mode 12 alone without GI settings');
 }
-const diagnosticConfig = p4Wlg2 || p5bFallback || p6VT
-    ? {...parsedArgs.diagnosticConfig, enabled: true, tiers, modes, note: p6VT ? 'P6 VT page sampling' : p5bFallback ? 'P5B receiver fallback' : 'P4.3 WLG2 hardware functionality'}
+if (p7Pressure && (p4Wlg2 || p5bFallback || p6VT || sppOverride != null ||
+    modes.join() !== '12' || tiers.join() !== 'constrained' ||
+    !Number.isInteger(p7Seconds) || p7Seconds < 1)) {
+    throw new Error('P7 pressure requires constrained mode 12 alone and positive integer seconds');
+}
+const diagnosticConfig = p4Wlg2 || showWindow
+    ? {...parsedArgs.diagnosticConfig, enabled: true, tiers, modes, note: p7Pressure ? 'P7 engine pool pressure' : p6VT ? 'P6 VT page sampling' : p5bFallback ? 'P5B receiver fallback' : 'P4.3 WLG2 hardware functionality'}
     : parsedArgs.diagnosticConfig;
 const strictAdapter = process.env.PRIMAL_WEBGPU_STRICT === '1' || requireHardware;
 
@@ -365,9 +372,9 @@ try {
             sppOverride,
             resolution,
         });
-        if (p6VT) {
+        if (p6VT || p7Pressure) {
             for (const run of modeRuns) {
-                run.scene = 'vt';
+                run.scene = p7Pressure ? 'vt-pressure' : 'vt';
                 run.expectedSpp = null;
             }
         }
@@ -411,7 +418,7 @@ try {
                         } else {
                             modeAdapter = checkModeAdapter(adapterInfo, modeProbe.adapter, requireHardware);
                             const url = buildModeRunUrl(baseUrl, runSpec, {
-                                resolution, sppOverride, p1Lifecycle, p4Wlg2, p5bFallback, p6VT,
+                                resolution, sppOverride, p1Lifecycle, p4Wlg2, p5bFallback, p6VT, p7Seconds,
                                 sponzaWorldGI: process.env.PRIMAL_WEBGPU_SPONZA_WORLD_GI === '1',
                             });
                             if (observeEngine) {
@@ -456,7 +463,7 @@ try {
                                 sessionState,
                                 report,
                                 validationErrors,
-                                p1Lifecycle, p4Wlg2, p5bFallback, p6VT,
+                                p1Lifecycle, p4Wlg2, p5bFallback, p6VT, p7Seconds,
                             });
                             record = classifyModeRunOutcome({
                                 runSpec,

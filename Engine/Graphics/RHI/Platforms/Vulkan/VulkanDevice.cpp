@@ -1921,6 +1921,7 @@ bool VulkanDevice::createLogicalDevice() {
     // SSBO 数组非一致索引)。Vulkan 1.2 core;旧设备上以
     // VK_EXT_descriptor_indexing 扩展提供。枚举一次,两处共用。
     bool hasExtDescriptorIndexing = false;
+    bool enableMemoryBudget = false;
     {
         u32 extCount = 0;
         vkEnumerateDeviceExtensionProperties(physicalDevice_, nullptr, &extCount, nullptr);
@@ -1991,6 +1992,7 @@ bool VulkanDevice::createLogicalDevice() {
             for (const auto& e : avail) {
                 if (std::strcmp(e.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0) {
                     deviceExtensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+                    enableMemoryBudget = true;
                     break;
                 }
             }
@@ -2097,6 +2099,7 @@ bool VulkanDevice::createLogicalDevice() {
         return false;
     }
 
+    memoryBudgetEnabled_ = enableMemoryBudget;
     sparse2DEnabled_ = features.sparseBinding && features.sparseResidencyImage2D;
     vkGetDeviceQueue(device_, graphicsQueueFamily_, 0, &graphicsQueue_);
     computeQueue_ = graphicsQueue_;
@@ -2107,6 +2110,7 @@ bool VulkanDevice::createLogicalDevice() {
 void VulkanDevice::destroyLogicalDevice() {
     if (device_ != VK_NULL_HANDLE) {
         vkDestroyDevice(device_, nullptr);
+        memoryBudgetEnabled_ = false;
         device_ = VK_NULL_HANDLE;
         graphicsQueue_ = computeQueue_ = transferQueue_ = VK_NULL_HANDLE;
     }

@@ -12,7 +12,7 @@
 #if defined(ENABLE_WEBGPU) && ENABLE_WEBGPU && defined(__EMSCRIPTEN__)
 
 #include "DawnWorldGridVerification.h"
-#include "DawnVTPageProbe.h"
+#include "DawnPressureProbe.h"
 #include "DawnSponzaHalf.h"
 #include "DawnSponzaFusion.h"
 #include "DawnSponzaPostProcess.h"
@@ -211,6 +211,20 @@ public:
         sc.bufferCount = 3;
         swapchain_ = device_->CreateSwapChain(sc);
         if (!swapchain_) return false;
+        pressureMode_ = DawnPressureProbe::Requested();
+        if (pressureMode_) {
+            const int seconds = EM_ASM_INT({
+                return Number(new URLSearchParams(location.search).get("p7_seconds") || 600);
+            });
+            std::ostringstream report;
+            const bool passed = pressure_.Run(*device_, report, seconds, [&] {
+                const auto previous = liveFrame_;
+                RenderLiveFrame();
+                return liveFrame_ != previous;
+            });
+            if (!report.str().empty()) PublishReport(report.str());
+            return passed;
+        }
         vtMode_ = DawnVTPageProbe::Requested();
         if (vtMode_) {
             std::ostringstream report;
@@ -308,11 +322,11 @@ public:
             return;
         }
         ResourceHandle back = swapchain_->GetBackBuffer(imgIdx);
-        if (vtMode_) {
+        if (vtMode_ || pressureMode_) {
             auto handle = device_->CreateCommandBuffer(CommandQueueType::Graphics);
             auto* cmd = device_->GetCommandBuffer(handle);
             cmd->Begin();
-            vtProbe_.Record(*cmd, back, width_, height_);
+            (pressureMode_ ? pressure_.Current() : vtProbe_).Record(*cmd, back, width_, height_);
             FinishLiveFrame(cmd, handle, imgIdx, t0);
             return;
         }
@@ -762,6 +776,8 @@ private:
         }, payload.c_str());
     }
 
+    bool pressureMode_ = false;
+    DawnPressureProbe pressure_;
     bool vtMode_ = false;
     DawnVTPageProbe vtProbe_;
     platform::window window_;

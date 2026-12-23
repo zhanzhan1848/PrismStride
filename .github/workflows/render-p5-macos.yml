@@ -1,0 +1,254 @@
+name: P5 macOS M6 GI verification
+
+on:
+  push:
+    branches: [feat/render-resource-spatial]
+    paths:
+      - '.github/workflows/render-p5-macos.yml'
+  workflow_dispatch:
+    inputs:
+      cases:
+        description: 'Space-separated p5b_native.py cases, or "all" for full 14-case P5B matrix'
+        type: string
+        default: 'all'
+
+permissions:
+  contents: read
+
+jobs:
+  macos-m6-p5b:
+    if: github.ref == 'refs/heads/feat/render-resource-spatial'
+    runs-on: [self-hosted, macOS, ARM64, M6, MacMini]
+    concurrency:
+      group: macmini-m6-p5
+      cancel-in-progress: false
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: '1'
+      P5B_CASES: ${{ inputs.cases || 'all' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Prepare macOS toolchain and record host details
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/p5b-m6-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -p "$OUT" "$RUNNER_TEMP/bin"
+          echo "P5_OUT=$OUT" >> "$GITHUB_ENV"
+
+          for d in /opt/homebrew/bin /usr/local/bin "$HOME/.cargo/bin"; do
+            [ -d "$d" ] && echo "$d" >> "$GITHUB_PATH" && export PATH="$d:$PATH"
+          done
+          for sdk in "$HOME"/VulkanSDK/*/macOS /opt/homebrew; do
+            if [ -d "$sdk/bin" ] && [ -x "$sdk/bin/glslangValidator" ]; then
+              echo "$sdk/bin" >> "$GITHUB_PATH"
+              export PATH="$sdk/bin:$PATH"
+              if [ -f "$sdk/share/vulkan/icd.d/MoltenVK_icd.json" ] && [ -z "${VULKAN_SDK:-}" ]; then
+                echo "VULKAN_SDK=$sdk" >> "$GITHUB_ENV"
+                export VULKAN_SDK="$sdk"
+              fi
+              break
+            fi
+          done
+
+          # Ensure Metal shader compiler works even when SDK-qualified xcrun lookup misses it.
+          if ! xcrun -sdk macosx metal --version >/dev/null 2>&1; then
+            if /usr/bin/xcrun --find metal >/dev/null 2>&1; then
+              cat > "$RUNNER_TEMP/bin/xcrun" <<'SH'
+          #!/bin/sh
+          if [ "$1" = "-sdk" ] && [ "$2" = "macosx" ]; then
+            case "$3" in
+              metal|metallib)
+                tool="$3"
+                shift 3
+                bindir="$(dirname "$(/usr/bin/xcrun --find metal)")"
+                if [ "$tool" = metal ]; then
+                  exec "$bindir/metal" -isysroot "$(/usr/bin/xcrun --sdk macosx --show-sdk-path)" "$@"
+                fi
+                exec "$bindir/metallib" "$@" ;;
+            esac
+          fi
+          exec /usr/bin/xcrun "$@"
+          SH
+              chmod +x "$RUNNER_TEMP/bin/xcrun"
+              echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+              export PATH="$RUNNER_TEMP/bin:$PATH"
+            else
+              xcodebuild -downloadComponent MetalToolchain
+            fi
+          fi
+          xcrun -sdk macosx metal --version
+
+          # Locate or install pinned naga 30.0.0 for Vulkan Player world shaders.
+          NAGA_VERSION="30.0.0"
+          NAGA_ROOT="$RUNNER_TOOL_CACHE/primal-naga/$NAGA_VERSION"
+          NAGA_BIN=""
+          if command -v naga >/dev/null 2>&1; then
+            NAGA_BIN="$(command -v naga)"
+          elif [ -x "$NAGA_ROOT/bin/naga" ]; then
+            NAGA_BIN="$NAGA_ROOT/bin/naga"
+          fi
+          if [ -z "$NAGA_BIN" ]; then
+            if ! command -v cargo >/dev/null 2>&1; then
+              export CARGO_HOME="$RUNNER_TOOL_CACHE/primal-rust/cargo"
+              export RUSTUP_HOME="$RUNNER_TOOL_CACHE/primal-rust/rustup"
+              if [ ! -x "$CARGO_HOME/bin/cargo" ]; then
+                curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal
+              fi
+              export PATH="$CARGO_HOME/bin:$PATH"
+            fi
+            cargo install naga-cli --version "=$NAGA_VERSION" --locked --root "$NAGA_ROOT" --force
+            NAGA_BIN="$NAGA_ROOT/bin/naga"
+          fi
+          echo "PRIMAL_CI_NAGA=$NAGA_BIN" >> "$GITHUB_ENV"
+          echo "naga: $NAGA_BIN ($("$NAGA_BIN" --version))"
+
+          GLSLANG_BIN="$(command -v glslangValidator)"
+          echo "PRIMAL_CI_GLSLANG=$GLSLANG_BIN" >> "$GITHUB_ENV"
+
+          {
+            echo "commit=$(git rev-parse HEAD)"
+            echo "cpu=$(sysctl -n machdep.cpu.brand_string)"
+            echo "arch=$(uname -m)"
+            echo "os=$(sw_vers -productName) $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
+            echo "xcode=$(xcodebuild -version | tr '\n' ' ')"
+            echo "cmake=$(cmake --version | head -n 1)"
+            echo "glslang=$GLSLANG_BIN"
+            echo "naga=$NAGA_BIN ($("$NAGA_BIN" --version))"
+          } | tee "$OUT/host.txt"
+
+          # Headless stdin-draining preview helper (avoids Tk/WindowServer dependency in CI).
+          cat > "$RUNNER_TEMP/bin/p5-preview-null" <<'SH'
+          #!/bin/sh
+          exec cat >/dev/null
+          SH
+          chmod +x "$RUNNER_TEMP/bin/p5-preview-null"
+
+      - name: Initialize required submodules
+        run: |
+          set -euo pipefail
+          git submodule update --init --depth 1 -- \
+            third_party/stb \
+            third_party/moodycamel-ConcurrentQueue \
+            third_party/lua \
+            third_party/JoltPhysics
+
+      - name: Validate P5 shaders and build Vulkan and Metal PrimalPlayer
+        run: |
+          set -euo pipefail
+          f=Engine/Graphics/Vulkan/shaders/Lumen/WorldBounceReference
+          "$PRIMAL_CI_GLSLANG" --quiet -V "$f.comp" -o "$f.comp.spv"
+          "$PRIMAL_CI_GLSLANG" --quiet -V -DPRIMAL_P4_LIGHT_AUDIT=2u "$f.comp" -o "${f}_p4.comp.spv"
+          if command -v spirv-val >/dev/null 2>&1; then
+            spirv-val "$f.comp.spv"
+            spirv-val "${f}_p4.comp.spv"
+          fi
+
+          GEN_ARGS=()
+          if command -v ninja >/dev/null 2>&1; then
+            GEN_ARGS=(-G Ninja)
+          fi
+          JOBS="$(sysctl -n hw.ncpu)"
+          if [ "$JOBS" -gt 8 ]; then JOBS=8; fi
+
+          VK_BUILD="$RUNNER_TEMP/build-vk"
+          MTL_BUILD="$RUNNER_TEMP/build-mtl"
+          echo "VK_BUILD=$VK_BUILD" >> "$GITHUB_ENV"
+          echo "MTL_BUILD=$MTL_BUILD" >> "$GITHUB_ENV"
+
+          cmake -S . -B "$VK_BUILD" "${GEN_ARGS[@]}" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_VULKAN=ON \
+            -DBUILD_CONTENT_TOOLS=OFF \
+            -DBUILD_VTBAKE=OFF \
+            -DPRIMAL_BUILD_PLAYER=ON \
+            -DPRIMAL_ISOLATED_OUTPUTS=ON \
+            -DPRIMAL_NAGA="$PRIMAL_CI_NAGA" \
+            -DPRIMAL_GLSLANG="$PRIMAL_CI_GLSLANG"
+          cmake --build "$VK_BUILD" --parallel "$JOBS" --target PrimalPlayer UnitLumenPassLifetime
+
+          ctest --test-dir "$VK_BUILD" -R '^UnitLumenPassLifetime$' --output-on-failure | tee "$P5_OUT/unit.log"
+
+          cmake -S . -B "$MTL_BUILD" "${GEN_ARGS[@]}" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_VULKAN=OFF \
+            -DBUILD_CONTENT_TOOLS=OFF \
+            -DBUILD_VTBAKE=OFF \
+            -DPRIMAL_BUILD_PLAYER=ON \
+            -DPRIMAL_ISOLATED_OUTPUTS=ON
+          cmake --build "$MTL_BUILD" --parallel "$JOBS" --target PrimalPlayer BuildEngineShaderBlob
+
+          VK_ROOT="$VK_BUILD/artifacts/Release"
+          MTL_ROOT="$MTL_BUILD/artifacts/Release"
+          echo "VK_ROOT=$VK_ROOT" >> "$GITHUB_ENV"
+          echo "MTL_ROOT=$MTL_ROOT" >> "$GITHUB_ENV"
+
+          shasum -a 256 \
+            "$VK_ROOT/PrimalPlayer" \
+            "$VK_ROOT/Engine/Graphics/Vulkan/shaders/Lumen/WorldBounceReference.comp.spv" \
+            "$MTL_ROOT/PrimalPlayer" \
+            "$MTL_ROOT/Engine/Graphics/Metal/shaders/Lumen/WorldBounceReference.metal" \
+            "$MTL_ROOT/Engine/Graphics/Metal/shaders/Lumen/WorldRadianceCache.metal" \
+            | tee "$P5_OUT/programs.txt"
+
+      - name: Run P5B verification on M6 Mac mini (Vulkan and Metal)
+        run: |
+          set -euo pipefail
+          ROOMS="$P5_OUT/rooms"
+          python3 -B Testing/DynamicGI/p5b_rooms.py "$ROOMS"
+          python3 -B Testing/DynamicGI/p5b_reference.py "$ROOMS/control/three-room.json" "$P5_OUT/third-ref.json"
+
+          CASE_ARGS=()
+          if [ "$P5B_CASES" != "all" ]; then
+            # shellcheck disable=SC2206
+            CASE_ARGS=(--cases $P5B_CASES)
+          fi
+
+          FAILED=()
+          for api in vulkan metal; do
+            if [ "$api" = "vulkan" ]; then
+              root="$VK_ROOT"
+            else
+              root="$MTL_ROOT"
+            fi
+            echo "=== Running M6 $api P5B ($P5B_CASES) ==="
+            if ! python3 -B -u Testing/DynamicGI/p5b_native.py \
+                --backend "$api" \
+                --out "$P5_OUT/$api" \
+                --player "$root/PrimalPlayer" \
+                --shader-root "$root" \
+                --rooms "$ROOMS" \
+                --preview "$RUNNER_TEMP/bin/p5-preview-null" \
+                "${CASE_ARGS[@]}"; then
+              FAILED+=("$api")
+            fi
+          done
+
+          if [ "${#FAILED[@]}" -gt 0 ]; then
+            echo "Failed backends: ${FAILED[*]}"
+            exit 1
+          fi
+
+      - name: Upload M6 P5B verification receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p5b-macos-m6-${{ github.sha }}
+          path: |
+            ${{ env.P5_OUT }}/host.txt
+            ${{ env.P5_OUT }}/unit.log
+            ${{ env.P5_OUT }}/programs.txt
+            ${{ env.P5_OUT }}/third-ref.json
+            ${{ env.P5_OUT }}/vulkan/summary.json
+            ${{ env.P5_OUT }}/vulkan/*/metrics.json
+            ${{ env.P5_OUT }}/vulkan/*/run.json
+            ${{ env.P5_OUT }}/vulkan/*/player.log
+            ${{ env.P5_OUT }}/metal/summary.json
+            ${{ env.P5_OUT }}/metal/*/metrics.json
+            ${{ env.P5_OUT }}/metal/*/run.json
+            ${{ env.P5_OUT }}/metal/*/player.log
+          if-no-files-found: warn
+          retention-days: 7

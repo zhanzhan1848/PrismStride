@@ -134,7 +134,7 @@ bool replay(RHIDeviceBase* device, Arch& arch, const std::vector<Frame>& frames,
             PageSample& gpu, std::string_view route, std::ostream& csv) {
     const bool elastic = route != "fixed";
     PagedAtlas pool(*device, root+1, side, [&](u32 p){ return arch.load(p); });
-    CHECK_VT(pool.initialize(elastic ? 30 : 0));
+    CHECK_VT(pool.initialize(elastic ? 30 : 0,device->GetDesc().enableSparse2D));
     const u64 bytes = blockBytes(device, pool.bindings()[0]);
     CHECK_VT(bytes);
     u32 peak = 0, releases = 0, observed = 0;
@@ -184,15 +184,15 @@ bool replay(RHIDeviceBase* device, Arch& arch, const std::vector<Frame>& frames,
     PRIMAL_LOG_STREAM(Info,"VT") << "[P6Route] elastic=" << elastic << " frames=" << ticket
         << " block_bytes=" << bytes << " peak=" << peak << " low=" << low << " released=" << releases
         << " heap_confirmed=" << observed;
-    if (route == "cycle") CHECK_VT(releases >= 4 && observed == releases);
-    if (elastic) CHECK_VT(peak >= 3 && low < peak && releases && observed);
+    if (route == "cycle") CHECK_VT(releases >= 4);
+    if (elastic) CHECK_VT(peak >= 3 && low < peak && releases && observed == releases);
     else CHECK_VT(peak == 4 && low == 4 && !releases);
     return true;
 }
 
 bool overlap(RHIDeviceBase* device, Arch& arch, PageSample& a, PageSample& b) {
     PagedAtlas pool(*device, root+1, side, [&](u32 p){ return arch.load(p); });
-    CHECK_VT(pool.initialize(30));
+    CHECK_VT(pool.initialize(30,device->GetDesc().enableSparse2D));
     std::vector<u32> all(85);
     std::iota(all.begin(),all.end(),0);
     for (int i=0; i<8; ++i) CHECK_VT(pool.update(all, uploads));
@@ -242,7 +242,7 @@ bool overlap(RHIDeviceBase* device, Arch& arch, PageSample& a, PageSample& b) {
 }
 
 // Re-enter the largest pose after collecting whole blocks. Retain the same
-// budget and dwell time as the frozen trace, including the cold-start burst.
+// upload budget and retirement age while alternating two short view windows.
 bool cycle(RHIDeviceBase* device, Arch& arch, const std::vector<Frame>& frames,
            PageSample& gpu, std::ostream& csv) {
     std::vector<Frame> path;
@@ -262,11 +262,14 @@ bool run(RHIDeviceBase* device, char** argv, bool cycleOnly) {
     csv << "route,ticket,pose,requests,hits,uploads,evictions,reloads,migrations,fallback,resident,blocks,"
            "generation,checksum,committed,returned,read_us,allocations,retire_us,missing\n";
     PRIMAL_LOG_STREAM(Info,"VT") << "[P6Device] " << device->GetDeviceInfo().deviceName;
-    capabilities(device);
+    const bool eligible = capabilities(device);
+    const bool tiled = device->GetDesc().enableSparse2D;
+    CHECK_VT(!tiled || eligible);
     PageSample a,b;
     const bool passed = a.init(device,argv[4]) && b.init(device,argv[4]) &&
-        (cycleOnly ? cycle(device,arch,frames,a,csv) :
-            replay(device,arch,frames,a,"fixed",csv) && replay(device,arch,frames,a,"elastic",csv)) &&
+        (cycleOnly || tiled || replay(device,arch,frames,a,"fixed",csv)) &&
+        (cycleOnly || replay(device,arch,frames,a,"elastic",csv)) &&
+        (!(cycleOnly || tiled) || cycle(device,arch,frames,a,csv)) &&
         overlap(device,arch,a,b);
     a.shutdown();
     b.shutdown();
@@ -277,7 +280,8 @@ bool run(RHIDeviceBase* device, char** argv, bool cycleOnly) {
 int main(int argc, char** argv) {
     using namespace primal::graphics::rhi;
     const bool cycleOnly = argc == 7 && std::string_view(argv[6]) == "--cycle";
-    if (argc != 6 && !cycleOnly) return 2;
+    const bool tiled = argc == 7 && std::string_view(argv[6]) == "--tiled";
+    if (argc != 6 && !cycleOnly && !tiled) return 2;
     p6::Batch refs;
     DeviceDesc desc{};
     std::string_view api = argv[1];
@@ -285,6 +289,7 @@ int main(int argc, char** argv) {
     else if (api == "metal") desc.platform = RHIPlatform::Metal;
     else if (api == "d3d12") desc.platform = RHIPlatform::D3D12;
     else return 2;
+    desc.enableSparse2D = tiled;
     desc.enableDebug = desc.enableValidation = true;
     auto* device = CreateRHIDevice(desc);
     if (!device) return 2;

@@ -41,7 +41,9 @@ inline std::uint64_t blockBytes(RHIDeviceBase* device, ResourceHandle handle) {
 #if defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12
     if (device->GetPlatform() == RHIPlatform::D3D12) {
         auto* texture = static_cast<D3D12Device*>(device)->GetTexture(handle);
-        return texture && texture->IsCommitted() ? texture->AllocSize() : 0;
+        if (!texture) return 0;
+        const bool independent = device->GetDesc().enableSparse2D ? texture->IsTiled() : texture->IsCommitted();
+        return independent ? texture->AllocSize() : 0;
     }
 #endif
     return 0;
@@ -71,7 +73,7 @@ inline std::uint64_t heapBytes(RHIDeviceBase* device) {
     return 0;
 }
 
-inline void capabilities(RHIDeviceBase* device) {
+inline bool capabilities(RHIDeviceBase* device) {
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
     if (device->GetPlatform() == RHIPlatform::Vulkan) {
         auto* vk = static_cast<VulkanDevice*>(device);
@@ -106,7 +108,7 @@ inline void capabilities(RHIDeviceBase* device) {
             << ",\"enabled\":" << vk->Sparse2DEnabled() << ",\"graphics_sparse_queue\":" << queue
             << ",\"format_result\":" << int(result) << ",\"tile\":[" << tile.width << ',' << tile.height
             << ',' << tile.depth << "],\"eligible\":" << eligible << "}";
-        return;
+        return eligible;
     }
 #endif
 #if defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12
@@ -142,12 +144,13 @@ inline void capabilities(RHIDeviceBase* device) {
             << ",\"tile\":[" << tile.WidthInTexels << ',' << tile.HeightInTexels << ',' << tile.DepthInTexels
             << "],\"reserved_tiles\":" << tiles << ",\"eligible\":" << bool(tiles && tile.WidthInTexels && tile.HeightInTexels)
             << "}";
-        return;
+        return tiles && tile.WidthInTexels && tile.HeightInTexels;
     }
 #endif
 #if defined(__APPLE__)
     if (device->GetPlatform() == RHIPlatform::Metal)
         PRIMAL_LOG_STREAM(Info, "VT") << "[P6Caps] {\"api\":\"metal\",\"format\":\"rgba8unorm\",\"path\":\"software\"}";
 #endif
+    return false;
 }
 } // namespace p6

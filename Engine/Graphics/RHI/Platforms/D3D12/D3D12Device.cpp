@@ -1366,9 +1366,10 @@ bool D3D12Device::DestroyTextureAfterCompletion(ResourceHandle handle, u64 lastU
                                                 u64 completedTicket) {
     if (!lastUseTicket || completedTicket < lastUseTicket) return false;
     auto* texture = GetTexture(handle);
-    if (!texture || !texture->GetTextureDesc().dedicatedAllocation || !texture->IsCommitted())
-        return false;
-    // Both the external COM reference and D3D12MA own the committed resource.
+    if (!texture || !texture->GetTextureDesc().dedicatedAllocation ||
+        (!texture->IsCommitted() && !texture->IsTiled())) return false;
+    if (texture->IsTiled() && !texture->setTileMapping(false)) return false;
+    // Release the completed resource and its dedicated allocation now.
     // Descriptor slots and state tracking still use the normal destruction path.
     texture->resource_.Reset();
     texture->allocation_->Release();

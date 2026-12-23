@@ -1018,6 +1018,7 @@ struct TextureDesc {
     GPUMemoryUsage memoryUsage{ GPUMemoryUsage::Unknown }; ///< 内存使用方式
     std::string name{};        ///< 纹理名称
     bool dedicatedAllocation{false};  ///< Opt in to independently releasable backing for this texture.
+    bool tiledBacking{false};         ///< Explicit sparse/reserved backing for eligible 2D page blocks.
 };
 
 /**

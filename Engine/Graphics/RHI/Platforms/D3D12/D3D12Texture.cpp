@@ -339,9 +339,22 @@ bool D3D12Texture::Initialize() {
         if (texDesc_.dedicatedAllocation) allocDesc.Flags = D3D12MA::ALLOCATION_FLAG_COMMITTED;
         allocDesc.HeapType = D3D12_HEAP_TYPE_DEFAULT;  // M1 纹理恒 DEFAULT heap
         Microsoft::WRL::ComPtr<ID3D12Resource> resource;
-        HRESULT hr = allocator->CreateResource(
-            &allocDesc, &resDesc, D3D12_RESOURCE_STATE_COMMON, nullptr,
-            &allocation_, IID_PPV_ARGS(&resource));
+        HRESULT hr;
+        if (texDesc_.tiledBacking) {
+            if (!dev.GetDesc().enableSparse2D || !texDesc_.dedicatedAllocation ||
+                texDesc_.type != TextureType::Texture2D || texDesc_.size.z != 1 ||
+                texDesc_.arraySize != 1 || texDesc_.mipLevels != 1 ||
+                texDesc_.format != DataFormat::RGBA8_UNorm ||
+                texDesc_.usage != (TextureUsage::ShaderResource | TextureUsage::CopyDest))
+                return false;
+            resDesc.Layout = D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE;
+            hr = native->CreateReservedResource(&resDesc, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                IID_PPV_ARGS(&resource));
+        } else {
+            hr = allocator->CreateResource(
+                &allocDesc, &resDesc, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                &allocation_, IID_PPV_ARGS(&resource));
+        }
         if (FAILED(hr) || !resource) {
             PRIMAL_LOG_STREAM(Error, "RHI")
                 << "[D3D12Texture] CreateResource failed hr=0x" << std::hex
@@ -351,10 +364,51 @@ bool D3D12Texture::Initialize() {
             return false;
         }
         resource_ = std::move(resource);
+        if (texDesc_.tiledBacking && !setTileMapping(true)) return false;
     }
 
     if (!createDescriptors()) return false;
     state_ = ResourceState::Ready;
+    return true;
+}
+
+// A page block maps as a single linear range, including the partial edge tiles.
+// D3D12MA owns the separate heap and accounts for it in the local memory budget.
+bool D3D12Texture::setTileMapping(bool bind) {
+    auto& dev = static_cast<D3D12Device&>(device_);
+    UINT tiles = 0;
+    D3D12_TILE_SHAPE shape{};
+    dev.GetNativeDevice()->GetResourceTiling(resource_.Get(), &tiles, nullptr, &shape, nullptr, 0, nullptr);
+    if (!tiles || !shape.WidthInTexels || !shape.HeightInTexels) return false;
+    if (bind) {
+        D3D12MA::ALLOCATION_DESC desc{};
+        desc.HeapType = D3D12_HEAP_TYPE_DEFAULT;
+        desc.Flags = D3D12MA::ALLOCATION_FLAG_COMMITTED;
+        desc.ExtraHeapFlags = D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES;
+        D3D12_RESOURCE_ALLOCATION_INFO info{};
+        info.SizeInBytes = u64(tiles) * D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES;
+        info.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+        const HRESULT hr = dev.GetD3D12MAAllocator()->AllocateMemory(&desc, &info, &allocation_);
+        if (FAILED(hr)) {
+            PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12Texture] tile heap allocation failed hr=0x"
+                << std::hex << static_cast<unsigned long>(hr);
+            return false;
+        }
+    }
+
+    const D3D12_TILED_RESOURCE_COORDINATE start{};
+    D3D12_TILE_REGION_SIZE region{};
+    region.NumTiles = tiles;
+    const auto flag = bind ? D3D12_TILE_RANGE_FLAG_NONE : D3D12_TILE_RANGE_FLAG_NULL;
+    const UINT offset = 0; // COMMITTED AllocateMemory always returns a whole heap.
+    dev.GetGraphicsQueue()->UpdateTileMappings(resource_.Get(), 1, &start, &region,
+        bind ? allocation_->GetHeap() : nullptr, 1, &flag, &offset, &tiles, D3D12_TILE_MAPPING_FLAG_NONE);
+    // UpdateTileMappings is a queue operation. Wait on the same DIRECT queue
+    // before publishing this resource or handing its heap back to D3D12MA.
+    if (!dev.WaitIdleConfirmed()) return false;
+    PRIMAL_LOG_STREAM(Info, "RHI") << "[P6Sparse] api=d3d12 op=" << (bind ? "bind" : "unbind")
+        << " tiles=" << tiles << " tile=" << shape.WidthInTexels << "x" << shape.HeightInTexels
+        << " bytes=" << AllocSize() << " image=" << reinterpret_cast<u64>(resource_.Get());
     return true;
 }
 
@@ -610,7 +664,8 @@ void D3D12Texture::destroyImpl() {
     allocation_ = nullptr;
 
     device_.GetGarbageCollector().DeferredDestroy([heaps, srv, uav, rtv, dsv,
-                                                   allocation, resource]() {
+                                                   allocation, resource = std::move(resource),
+                                                   tiled = texDesc_.tiledBacking]() mutable {
         if (heaps) {
             // SRV/UAV 持久槽位（拷贝源）显式回收；RTV/DSV 同理。
             // set 实例区段（分帧线性区）随帧槽轮转整体回收——不逐槽 free。
@@ -623,7 +678,9 @@ void D3D12Texture::destroyImpl() {
             if (rtv != D3D12Texture::kInvalidDescriptorSlot) heaps->FreeRtv(rtv);
             if (dsv != D3D12Texture::kInvalidDescriptorSlot) heaps->FreeDsv(dsv);
         }
-        if (allocation) allocation->Release();  // 资源引用随 ComPtr 析构释放
+        // Normal GC retires a reserved resource together with its mappings.
+        if (tiled) resource.Reset();
+        if (allocation) allocation->Release();
     });
 }
 

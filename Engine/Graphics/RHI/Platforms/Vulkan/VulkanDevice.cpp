@@ -845,7 +845,10 @@ bool VulkanDevice::DestroyTextureAfterCompletion(rhi::ResourceHandle handle, u64
     VulkanTexture* texture = GetTexture(handle);
     if (!texture || !texture->OwnsImage() || !texture->GetNativeImage() || !texture->GetAllocation())
         return false;
-    // Free invalidates the generation immediately in this mode.
+    // A completed shader read permits unbinding. Only a completed unbind
+    // permits returning the pages to VMA and invalidating the handle.
+    if (texture->GetTextureDesc().tiledBacking && texture->setSparseBacking(false) != VK_SUCCESS)
+        return false;
     texture->DestroyAfterCompletion();
     textureAllocator_->Free(static_cast<u32>(handle));
     if (TraceAllocations()) {
@@ -1895,6 +1898,12 @@ bool VulkanDevice::createLogicalDevice() {
     if (supported.geometryShader)    features.geometryShader = VK_TRUE;
     if (supported.depthClamp)        features.depthClamp = VK_TRUE;
     if (supported.fillModeNonSolid)  features.fillModeNonSolid = VK_TRUE;
+    if (desc_.enableSparse2D && supported.sparseBinding && supported.sparseResidencyImage2D &&
+        findQueueFamily(VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_SPARSE_BINDING_BIT)
+            == graphicsQueueFamily_) {
+        features.sparseBinding = VK_TRUE;
+        features.sparseResidencyImage2D = VK_TRUE;
+    }
     // VT M2.14: 片元级 feedback 写入(SSBO store)— 设计文档 §7 能力 #2
     if (supported.fragmentStoresAndAtomics) features.fragmentStoresAndAtomics = VK_TRUE;
     fragmentStorageWrites_ = features.fragmentStoresAndAtomics == VK_TRUE;

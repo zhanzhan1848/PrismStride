@@ -28,7 +28,8 @@ public:
 
     // Use between frames on the graphics queue. keepFrames=0 keeps all
     // physical blocks at their fixed capacity. Bootstrap the root separately.
-    bool initialize(u32 keepFrames);
+    // Select tiled backing only after the device, queue and format checks.
+    bool initialize(u32 keepFrames, bool tiled = false);
     bool update(const std::vector<u32>& demand, u32 uploadLimit);
     void unmap(u32 page);
     // Copy table and bindings into an immutable per-submit snapshot.
@@ -60,6 +61,7 @@ private:
     u32 root_, extent_, keep_ = 0, generation_ = 0;
     u64 tick_ = 0, completed_ = 0;
     Source source_;
+    bool tiled_ = false;
     Counts counts_{};
 };
 

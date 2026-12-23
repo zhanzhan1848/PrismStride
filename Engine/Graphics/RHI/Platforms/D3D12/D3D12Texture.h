@@ -75,6 +75,7 @@ public:
     u64 AllocOffset() const { return allocation_ ? allocation_->GetOffset() : ~0ull; }
     u64 AllocSize() const { return allocation_ ? allocation_->GetSize() : 0; }
     bool IsCommitted() const { return allocation_ && allocation_->GetHeap() == nullptr; }
+    bool IsTiled() const { return texDesc_.tiledBacking && allocation_ && allocation_->GetHeap(); }
 
     /// 资源描述（footprint / CopyTextureRegion / GenerateMipmaps 类路径用）。
     D3D12_RESOURCE_DESC GetNativeDesc() const {
@@ -112,6 +113,7 @@ protected:
     bool updateDataImpl(const void* data, u64 size, u64 offset) override;
 
 private:
+    bool setTileMapping(bool bind);
     bool createDescriptors();  // Initialize 尾部：按 usage 建 RTV/DSV/SRV/UAV
 
     Microsoft::WRL::ComPtr<ID3D12Resource> resource_;

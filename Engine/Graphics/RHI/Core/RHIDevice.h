@@ -34,6 +34,7 @@ struct DeviceDesc {
     bool enableValidation;              ///< 是否启用验证层
     u32 adapterIndex;              ///< 适配器索引
     u32 maxFramesInFlight;         ///< 最大帧数
+    bool enableSparse2D{false};    ///< Request hardware sparse images when available.
     
     DeviceDesc() : platform(RHIPlatform::Unknown), enableDebug(false), 
                   enableValidation(false), adapterIndex(0), maxFramesInFlight(3) {}

@@ -203,6 +203,81 @@ VulkanTexture::~VulkanTexture() {
     destroyImpl();
 }
 
+// One non-tail color mip, plus any implementation-required opaque metadata.
+// The atlas owns a whole block. Its 136-texel slots can share hardware tiles,
+// so use a single rectangular bind including the partial right/bottom edges.
+VkResult VulkanTexture::setSparseBacking(bool bind) {
+    auto& device = static_cast<VulkanDevice&>(device_);
+    const VkDevice dev = device.GetNativeDevice();
+    u32 count = 0;
+    vkGetImageSparseMemoryRequirements(dev, vkImage_, &count, nullptr);
+    std::vector<VkSparseImageMemoryRequirements> aspects(count);
+    vkGetImageSparseMemoryRequirements(dev, vkImage_, &count, aspects.data());
+    VkExtent3D tile{};
+    VkSparseMemoryBind metadata{};
+    for (const auto& req : aspects) {
+        if (req.formatProperties.aspectMask == VK_IMAGE_ASPECT_COLOR_BIT && req.imageMipTailFirstLod > 0) {
+            tile = req.formatProperties.imageGranularity;
+        } else if (req.formatProperties.aspectMask == VK_IMAGE_ASPECT_METADATA_BIT) {
+            metadata.flags = VK_SPARSE_MEMORY_BIND_METADATA_BIT;
+            metadata.resourceOffset = req.imageMipTailOffset;
+            metadata.size = req.imageMipTailSize;
+        }
+    }
+    if (!tile.width || !tile.height || tile.depth != 1) return VK_ERROR_FORMAT_NOT_SUPPORTED;
+
+    VkSparseImageMemoryBind color{};
+    color.subresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    color.extent = {texDesc_.size.x, texDesc_.size.y, 1};
+    const VkDeviceSize tiles = VkDeviceSize((color.extent.width + tile.width - 1) / tile.width) *
+                              ((color.extent.height + tile.height - 1) / tile.height);
+    VkMemoryRequirements memory{};
+    vkGetImageMemoryRequirements(dev, vkImage_, &memory);
+    const VkDeviceSize colorBytes = tiles * memory.alignment;
+    memory.size = colorBytes + metadata.size;
+    if (bind) {
+        // Raw VMA allocation avoids an ordinary vkBindImageMemory and keeps
+        // the actual independently releasable bytes in the allocator totals.
+        VmaAllocationCreateInfo aci{};
+        aci.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+        aci.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+        VmaAllocationInfo info{};
+        VkResult res = vmaAllocateMemory(device.GetVmaAllocator(), &memory, &aci, &allocation_, &info);
+        if (res != VK_SUCCESS) return res;
+        color.memory = metadata.memory = info.deviceMemory;
+        color.memoryOffset = info.offset;
+        metadata.memoryOffset = info.offset + colorBytes;
+    }
+
+    VkSparseImageMemoryBindInfo image{vkImage_, 1, &color};
+    VkSparseImageOpaqueMemoryBindInfo opaque{vkImage_, 1, &metadata};
+    VkBindSparseInfo submit{};
+    submit.sType = VK_STRUCTURE_TYPE_BIND_SPARSE_INFO;
+    submit.imageBindCount = 1;
+    submit.pImageBinds = &image;
+    if (metadata.size) {
+        submit.imageOpaqueBindCount = 1;
+        submit.pImageOpaqueBinds = &opaque;
+    }
+    VkFenceCreateInfo fci{};
+    fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    VkFence fence = VK_NULL_HANDLE;
+    VkResult res = vkCreateFence(dev, &fci, nullptr, &fence);
+    if (res != VK_SUCCESS) return res;
+    res = vkQueueBindSparse(device.GetGraphicsQueue(), 1, &submit, fence);
+    if (res == VK_SUCCESS) res = vkWaitForFences(dev, 1, &fence, VK_TRUE, UINT64_MAX);
+    vkDestroyFence(dev, fence, nullptr);
+    if (res == VK_SUCCESS) {
+        PRIMAL_LOG_STREAM(Info, "RHI") << "[P6Sparse] api=vulkan op=" << (bind ? "bind" : "unbind")
+            << " tiles=" << tiles << " tile=" << tile.width << "x" << tile.height
+            << " bytes=" << memory.size << " metadata=" << metadata.size
+            << " image=" << reinterpret_cast<u64>(vkImage_);
+    } else {
+        PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanTexture] sparse binding failed bind=" << bind << " result=" << res;
+    }
+    return res;
+}
+
 bool VulkanTexture::Initialize() {
     VulkanDevice& vkDevice = static_cast<VulkanDevice&>(device_);
     VkDevice dev = vkDevice.GetNativeDevice();
@@ -399,9 +474,36 @@ bool VulkanTexture::Initialize() {
     aci.priority = 0.5f;
 
     VmaAllocationInfo info{};
-    VkResult res = vmaCreateImage(allocator, &ici, &aci, &vkImage_, &allocation_, &info);
+    VkResult res;
+    if (texDesc_.tiledBacking) {
+        if (!vkDevice.Sparse2DEnabled() || !texDesc_.dedicatedAllocation ||
+            texDesc_.type != TextureType::Texture2D || ici.extent.depth != 1 ||
+            ici.arrayLayers != 1 || ici.mipLevels != 1 || hostVisibleUsage ||
+            vkFormat_ != VK_FORMAT_R8G8B8A8_UNORM ||
+            texDesc_.usage != (TextureUsage::ShaderResource | TextureUsage::CopyDest))
+            return false;
+        // Use the exact sparse format/usage combination from the capability probe.
+        ici.flags = VK_IMAGE_CREATE_SPARSE_BINDING_BIT | VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT;
+        ici.usage = vkUsageFlags_ = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        VkImageFormatProperties props{};
+        res = vkGetPhysicalDeviceImageFormatProperties(vkDevice.GetNativePhysicalDevice(), ici.format,
+            ici.imageType, ici.tiling, ici.usage, ici.flags, &props);
+        if (res == VK_SUCCESS) res = vkCreateImage(dev, &ici, nullptr, &vkImage_);
+        if (res == VK_SUCCESS) {
+            res = setSparseBacking(true);
+            if (res == VK_SUCCESS) {
+                vmaGetAllocationInfo(allocator, allocation_, &info);
+            } else {
+                vmaDestroyImage(allocator, vkImage_, allocation_);
+                vkImage_ = VK_NULL_HANDLE;
+                allocation_ = nullptr;
+            }
+        }
+    } else {
+        res = vmaCreateImage(allocator, &ici, &aci, &vkImage_, &allocation_, &info);
+    }
     if (res != VK_SUCCESS) {
-        PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanTexture] vmaCreateImage failed: " << res
+        PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanTexture] image allocation/binding failed: " << res
                   << " w=" << ici.extent.width << " h=" << ici.extent.height
                   << " fmt=" << static_cast<int>(vkFormat_) << std::endl;
         return false;
@@ -989,7 +1091,7 @@ bool VulkanTexture::updateRegion(const void* data, u64 size, const TextureRegion
                  VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                  VK_ACCESS_SHADER_READ_BIT,
                  VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-    vkEndCommandBuffer(cmd);
+    bool completed = vkEndCommandBuffer(cmd) == VK_SUCCESS;
 
     // VT M0.9: 带 fence 提交再 vkWaitForFences — validation layer 的后台
     // retire 线程在"无 fence submit + waitIdle + 立即 free transient pool"
@@ -1005,19 +1107,19 @@ bool VulkanTexture::updateRegion(const void* data, u64 size, const TextureRegion
     si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cmd;
-    vkQueueSubmit(vkDev.GetGraphicsQueue(), 1, &si, submitFence);
-    if (submitFence != VK_NULL_HANDLE) {
+    completed = completed && vkQueueSubmit(vkDev.GetGraphicsQueue(), 1, &si, submitFence) == VK_SUCCESS;
+    if (completed && submitFence != VK_NULL_HANDLE) {
         // R10 taskC：UINT64_MAX fence 等待在 device lost 后永不返回；
         // PRIMAL_VK_HANG_DIAG=1 时改为有界轮询，门控关闭时原调用不变。
         if (hangdiag::Enabled()) {
             hangdiag::NoteSignalFence(submitFence);
-            hangdiag::BoundedWaitFence(vkDevice, "VulkanTexture.uploadFence", submitFence);
+            completed = hangdiag::BoundedWaitFence(vkDevice, "VulkanTexture.uploadFence", submitFence);
         } else {
-            vkWaitForFences(vkDevice, 1, &submitFence, VK_TRUE, UINT64_MAX);
+            completed = vkWaitForFences(vkDevice, 1, &submitFence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
         }
-    } else {
+    } else if (completed) {
         hangdiag::ScopedHangWatch wait("queueWaitIdle", "VulkanTexture.upload");
-        vkQueueWaitIdle(vkDev.GetGraphicsQueue());
+        completed = vkQueueWaitIdle(vkDev.GetGraphicsQueue()) == VK_SUCCESS;
     }
 
     vkFreeCommandBuffers(vkDevice, pool, 1, &cmd);
@@ -1028,6 +1130,7 @@ bool VulkanTexture::updateRegion(const void* data, u64 size, const TextureRegion
     }
     vmaDestroyBuffer(allocator, stagingBuf, stagingAlloc);
 
+    if (!completed) return false;
     if (mipLayouts_.empty()) SetCurrentLayout(layoutAfter);
     else SetMipLayout(region.mipLevel, layoutAfter);
     return true;

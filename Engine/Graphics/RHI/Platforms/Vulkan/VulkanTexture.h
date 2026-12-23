@@ -139,6 +139,7 @@ protected:
 
 private:
     // Only VulkanDevice may release an owned image after checking completion.
+    VkResult setSparseBacking(bool bind);
     void DestroyAfterCompletion();
     void destroyImplWithCompletionProof(bool completed);
 

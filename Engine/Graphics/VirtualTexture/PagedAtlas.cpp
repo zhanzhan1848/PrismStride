@@ -24,13 +24,15 @@ bool PagedAtlas::grow(u32 index) {
     desc.size = {extent_ * tiles_per_side, extent_ * tiles_per_side, 1};
     desc.usage = TextureUsage::ShaderResource | TextureUsage::CopyDest;
     desc.dedicatedAllocation = true;
+    desc.tiledBacking = tiled_;
     blocks_[index].texture = device_.CreateTexture(desc);
     if (blocks_[index].texture == handles::INVALID_RESOURCE) return false;
     ++counts_.allocated;
     return true;
 }
 
-bool PagedAtlas::initialize(u32 keepFrames) {
+bool PagedAtlas::initialize(u32 keepFrames, bool tiled) {
+    tiled_ = tiled;
     keep_ = keepFrames;
     if (pages_.empty() || !extent_ || !grow(0) || !upload(root_, 0)) return false;
     if (!keep_) {

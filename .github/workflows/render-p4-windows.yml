@@ -57,8 +57,14 @@ jobs:
       PYTHONUTF8: '1'
       # A targeted 4B push reuses the accepted WLG2 fault matrix.
       P4_DENSE: ${{ inputs.dense || contains(github.event.head_commit.message, '[P4B]') }}
+      P6_MODE: >-
+        ${{ contains(github.event.head_commit.message, '[P6B]') && 'paired' ||
+            contains(github.event.head_commit.message, '[P6B-') && 'tiled' || 'software' }}
       P6: >-
-        ${{ contains(github.event.head_commit.message, '[P6-VK]') && 'vulkan' ||
+        ${{ contains(github.event.head_commit.message, '[P6B]') && 'all' ||
+            contains(github.event.head_commit.message, '[P6B-VK]') && 'vulkan' ||
+            contains(github.event.head_commit.message, '[P6B-DX]') && 'd3d12' ||
+            contains(github.event.head_commit.message, '[P6-VK]') && 'vulkan' ||
             contains(github.event.head_commit.message, '[P6-DX]') && 'd3d12' ||
             contains(github.event.head_commit.message, '[P6]') && 'all' || 'skip' }}
       P5B: >-
@@ -181,9 +187,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$bin/vtbake.exe" 'EngineTest/assets/models/Sponza/Sponza_Arch_diffuse.png' "$out/Arch.vtex" --kind color
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -B -u Tools/RenderBaseline/p6_vt.py --player "$bin/TestVTPagePool.exe" --source "$out/Arch.vtex" `
-              --trace Tools/RenderBaseline/p6_arch.txt --out "$out" --api $env:P6
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $modes = if ($env:P6_MODE -eq 'paired') { 'cycle','tiled' } else { $env:P6_MODE }
+          foreach ($mode in $modes) {
+            python -B -u Tools/RenderBaseline/p6_vt.py --player "$bin/TestVTPagePool.exe" --source "$out/Arch.vtex" `
+                --trace Tools/RenderBaseline/p6_arch.txt --out "$out" --api $env:P6 --mode $mode
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - name: Record the host, driver and deployed world shaders
         if: env.P6 == 'skip'
         run: |

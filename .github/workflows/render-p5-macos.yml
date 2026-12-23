@@ -32,6 +32,10 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Prepare macOS toolchain and record host details
         run: |
           set -euo pipefail
@@ -206,9 +210,11 @@ jobs:
       - name: Run P5B verification on M6 Mac mini (Vulkan and Metal)
         run: |
           set -euo pipefail
+          BASE="$P5_OUT/control"
           ROOMS="$P5_OUT/rooms"
-          python3 -B Testing/DynamicGI/p5b_rooms.py "$ROOMS"
-          python3 -B Testing/DynamicGI/p5b_reference.py "$ROOMS/control/three-room.json" "$P5_OUT/third-ref.json"
+          python3 -B Testing/DynamicGI/three_room.py "$BASE" --portable
+          python3 -B Testing/DynamicGI/p5b_rooms.py "$ROOMS" --base "$BASE"
+          python3 -B Testing/DynamicGI/p5b_reference.py "$BASE/three-room.json" "$P5_OUT/third-ref.json"
 
           CASE_ARGS=()
           if [ "$P5B_CASES" != "all" ]; then
@@ -230,6 +236,7 @@ jobs:
                 --player "$root/PrimalPlayer" \
                 --shader-root "$root" \
                 --rooms "$ROOMS" \
+                --base "$BASE" \
                 --preview "$RUNNER_TEMP/bin/p5-preview-null" \
                 "${CASE_ARGS[@]}"; then
               FAILED+=("$api")

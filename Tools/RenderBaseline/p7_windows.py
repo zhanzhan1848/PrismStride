@@ -131,14 +131,24 @@ def run(args):
     label.pack(expand=True)
     failed = []
     try:
-        cases = (("vulkan", "pressure"), ("vulkan", "pool"), ("d3d12", "pressure"), ("d3d12", "walk"))
+        cases = (
+            ("vulkan", "pressure"),
+            ("vulkan", "pool"),
+            ("d3d12", "pressure"),
+            ("vulkan", "resume"),
+            ("d3d12", "resume"),
+            ("d3d12", "walk"),
+        )
         if args.mode == "resume":
             cases = (("vulkan", "resume"), ("d3d12", "resume"))
         for api, case in cases:
             if case == "walk":
                 if failed or args.mode not in ("all", "walk"):
                     continue
-            elif args.mode not in ("all", api, "resume"):
+            elif case == "resume":
+                if args.mode not in ("all", "resume"):
+                    continue
+            elif args.mode not in ("all", api):
                 continue
             try:
                 capture(args, window, label, api, case)

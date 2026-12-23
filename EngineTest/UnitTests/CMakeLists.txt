@@ -4976,6 +4976,10 @@ add_executable(UnitGIAdaptiveGovernor Graphics/TestGIAdaptiveGovernor.cpp)
 target_include_directories(UnitGIAdaptiveGovernor PRIVATE ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
 add_test(NAME UnitGIAdaptiveGovernor COMMAND UnitGIAdaptiveGovernor)
 
+add_executable(UnitMemoryPressure Graphics/TestMemoryPressure.cpp)
+target_include_directories(UnitMemoryPressure PRIVATE ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
+add_test(NAME UnitMemoryPressure COMMAND UnitMemoryPressure)
+
 add_executable(UnitVulkanPassTimestampTicket Graphics/TestVulkanPassTimestampTicket.cpp)
 target_include_directories(UnitVulkanPassTimestampTicket PRIVATE ${CMAKE_SOURCE_DIR}/Engine)
 add_test(NAME UnitVulkanPassTimestampTicket COMMAND UnitVulkanPassTimestampTicket)

@@ -14,6 +14,7 @@ on:
       - 'EngineTest/IntegrationTests/VTBudgetProbe.h'
       - 'EngineTest/IntegrationTests/VTPressure*'
       - 'Engine/Graphics/VirtualTexture/MemoryPressure.h'
+      - 'EngineTest/UnitTests/Graphics/TestMemoryPressure.cpp'
       - 'Testing/DynamicGI/p4_native.py'
       - 'Testing/DynamicGI/p4b_native.py'
       - 'Testing/DynamicGI/p5a_native.py'
@@ -153,10 +154,10 @@ jobs:
       - name: Build the D3D12 and Vulkan production host
         run: |
           $ErrorActionPreference = 'Stop'
-          $target = 'PrimalPlayer'
+          $targets = @('PrimalPlayer')
           $vt = $env:P6 -ne 'skip' -or $env:P7 -ne 'skip'
           if ($vt) {
-            $target = 'TestVTPagePool'
+            $targets = if ($env:P7 -ne 'skip') { @('TestVTPagePool', 'UnitMemoryPressure') } else { @('TestVTPagePool') }
           } else {
             powershell -NoProfile -ExecutionPolicy Bypass -File scripts/win-ci/build_vulkan_shaders.ps1
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -182,7 +183,7 @@ jobs:
           $result | Out-File $configLog -Encoding utf8
           if ($rc -ne 0) { Get-Content $configLog -Tail 100; exit $rc }
           $env:_CL_ = '/MP2'
-          $result = & cmake --build $env:P4_BUILD --config Release --parallel 2 --target $target 2>&1
+          $result = & cmake --build $env:P4_BUILD --config Release --parallel 2 --target @targets 2>&1
           $rc = $LASTEXITCODE
           $result | Out-File $buildLog -Encoding utf8
           if ($rc -ne 0) {
@@ -210,6 +211,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $bin = Join-Path $env:P4_BUILD 'bin/Release'
           $out = $env:P4_OUT
+          ctest --test-dir $env:P4_BUILD -C Release -R '^UnitMemoryPressure$' --output-on-failure | Tee-Object -FilePath "$out/unit-memory-pressure.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -B -u Tools/RenderBaseline/p7_windows.py --player "$bin/TestVTPagePool.exe" --source "$out/Arch.vtex" `
               --trace Tools/RenderBaseline/p6_arch.txt --out "$out" --mode $env:P7
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

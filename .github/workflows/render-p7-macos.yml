@@ -1,0 +1,300 @@
+name: P7 macOS M6 memory pressure verification
+
+on:
+  push:
+    branches: [feat/render-resource-spatial]
+    paths:
+      - '.github/workflows/render-p7-macos.yml'
+      - 'Engine/Graphics/VirtualTexture/MemoryPressure.h'
+      - 'Engine/Graphics/VirtualTexture/PagedAtlas.*'
+      - 'Engine/Graphics/RHI/Platforms/Vulkan/VulkanDevice.*'
+      - 'EngineTest/IntegrationTests/VTBudgetProbe.h'
+      - 'EngineTest/IntegrationTests/VTPressure.inl'
+      - 'EngineTest/IntegrationTests/TestVTPagePool.cpp'
+      - 'EngineTest/UnitTests/Graphics/TestMemoryPressure.cpp'
+      - 'Tools/RenderBaseline/p7_analysis.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-m6-p7:
+    if: github.ref == 'refs/heads/feat/render-resource-spatial'
+    runs-on: [self-hosted, macOS, ARM64, M6, MacMini]
+    concurrency:
+      group: macmini-m6-p7
+      cancel-in-progress: false
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Prepare macOS toolchain and record host details
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/p7-m6-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -p "$OUT"
+          echo "P7_OUT=$OUT" >> "$GITHUB_ENV"
+
+          for d in /opt/homebrew/bin /usr/local/bin; do
+            [ -d "$d" ] && echo "$d" >> "$GITHUB_PATH" && export PATH="$d:$PATH"
+          done
+          for sdk in "$HOME"/VulkanSDK/*/macOS /opt/homebrew; do
+            if [ -d "$sdk/bin" ] && [ -x "$sdk/bin/glslangValidator" ]; then
+              echo "$sdk/bin" >> "$GITHUB_PATH"
+              export PATH="$sdk/bin:$PATH"
+              if [ -f "$sdk/share/vulkan/icd.d/MoltenVK_icd.json" ] && [ -z "${VULKAN_SDK:-}" ]; then
+                echo "VULKAN_SDK=$sdk" >> "$GITHUB_ENV"
+                export VULKAN_SDK="$sdk"
+              fi
+              if [ -d "$sdk/share/vulkan" ]; then
+                echo "XDG_DATA_DIRS=$sdk/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" >> "$GITHUB_ENV"
+              fi
+              break
+            fi
+          done
+
+          GLSLANG_BIN="$(command -v glslangValidator)"
+          echo "PRIMAL_CI_GLSLANG=$GLSLANG_BIN" >> "$GITHUB_ENV"
+
+          {
+            echo "commit=$(git rev-parse HEAD)"
+            echo "cpu=$(sysctl -n machdep.cpu.brand_string)"
+            echo "arch=$(uname -m)"
+            echo "os=$(sw_vers -productName) $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
+            echo "xcode=$(xcodebuild -version | tr '\n' ' ')"
+            echo "cmake=$(cmake --version | head -n 1)"
+            echo "glslang=$GLSLANG_BIN"
+          } | tee "$OUT/host.txt"
+          git rev-parse HEAD > "$OUT/commit.txt"
+
+      - name: Initialize required submodules
+        run: |
+          set -euo pipefail
+          git submodule update --init --depth 1 -- \
+            third_party/stb \
+            third_party/moodycamel-ConcurrentQueue \
+            third_party/lua \
+            third_party/JoltPhysics \
+            third_party/astc-encoder
+
+      - name: Build P7 targets and run unit tests on M6 Mac mini
+        run: |
+          set -euo pipefail
+          "$PRIMAL_CI_GLSLANG" --quiet -V EngineTest/shaders/Vulkan/VTPageSample.comp -o "$P7_OUT/VTPageSample.spv"
+          if command -v spirv-val >/dev/null 2>&1; then
+            spirv-val "$P7_OUT/VTPageSample.spv"
+          fi
+
+          GEN_ARGS=()
+          if command -v ninja >/dev/null 2>&1; then
+            GEN_ARGS=(-G Ninja)
+          fi
+          JOBS="$(sysctl -n hw.ncpu)"
+          if [ "$JOBS" -gt 8 ]; then JOBS=8; fi
+
+          VK_BUILD="$RUNNER_TEMP/build-p7-vk"
+          echo "VK_BUILD=$VK_BUILD" >> "$GITHUB_ENV"
+
+          RPATH_ARGS=()
+          if [ -n "${VULKAN_SDK:-}" ] && [ -d "$VULKAN_SDK/lib" ]; then
+            RPATH_ARGS=(-DCMAKE_BUILD_RPATH="$VULKAN_SDK/lib")
+          fi
+
+          cmake -S . -B "$VK_BUILD" "${GEN_ARGS[@]}" \
+            "${RPATH_ARGS[@]}" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_VULKAN=ON \
+            -DBUILD_CONTENT_TOOLS=OFF \
+            -DBUILD_VTBAKE=ON \
+            -DPRIMAL_ISOLATED_OUTPUTS=ON \
+            -DPRIMAL_GLSLANG="$PRIMAL_CI_GLSLANG"
+          cmake --build "$VK_BUILD" --parallel "$JOBS" --target \
+            TestVTPagePool UnitMemoryPressure UnitGIAdaptiveGovernor UnitVTStreamingQueue TestVTSVTRuntime
+
+          ctest --test-dir "$VK_BUILD" \
+            -R '^(UnitMemoryPressure|UnitGIAdaptiveGovernor|UnitVTStreamingQueue|TestVTSVTRuntime)$' \
+            --output-on-failure | tee "$P7_OUT/unit.log"
+
+      - name: Run P7 Vulkan and Metal pressure, pool and resume verification on M6 Mac mini
+        run: |
+          set -euo pipefail
+          BIN="$VK_BUILD/artifacts/Release/TestVTPagePool"
+          VTBAKE=""
+          for cand in "$VK_BUILD/Tools/vtbake" "$VK_BUILD/ContentTools/vtbake" "$VK_BUILD/artifacts/Release/vtbake"; do
+            if [ -x "$cand" ]; then VTBAKE="$cand"; break; fi
+          done
+          if [ -z "$VTBAKE" ]; then
+            echo "vtbake binary not found" >&2
+            exit 1
+          fi
+
+          "$VTBAKE" EngineTest/assets/models/Sponza/Sponza_Arch_diffuse.png "$P7_OUT/Arch.vtex" --kind color
+          TRACE="Tools/RenderBaseline/p6_arch.txt"
+
+          PRIMAL_VK_MEM_BUDGET_DIAG=1 PRIMAL_VULKAN_SYNC_VALIDATION=1 \
+            "$BIN" vulkan "$P7_OUT/Arch.vtex" "$TRACE" "$P7_OUT" "$P7_OUT/vulkan.csv" --pressure \
+            > "$P7_OUT/vulkan.log" 2>&1
+
+          PRIMAL_VK_MEM_BUDGET_DIAG=0 PRIMAL_VULKAN_SYNC_VALIDATION=1 \
+            "$BIN" vulkan "$P7_OUT/Arch.vtex" "$TRACE" "$P7_OUT" "$P7_OUT/vulkan-pool.csv" --pool \
+            > "$P7_OUT/vulkan-pool.log" 2>&1
+
+          PRIMAL_VK_MEM_BUDGET_DIAG=1 PRIMAL_VULKAN_SYNC_VALIDATION=1 \
+            "$BIN" vulkan "$P7_OUT/Arch.vtex" "$TRACE" "$P7_OUT" "$P7_OUT/vulkan-resume.csv" --resume \
+            > "$P7_OUT/vulkan-resume.log" 2>&1
+
+          MTL_DEBUG_LAYER=1 \
+            "$BIN" metal "$P7_OUT/Arch.vtex" "$TRACE" "$P7_OUT" "$P7_OUT/metal.csv" --pressure \
+            > "$P7_OUT/metal.log" 2>&1
+
+          MTL_DEBUG_LAYER=1 \
+            "$BIN" metal "$P7_OUT/Arch.vtex" "$TRACE" "$P7_OUT" "$P7_OUT/metal-resume.csv" --resume \
+            > "$P7_OUT/metal-resume.log" 2>&1
+
+          python3 - "$P7_OUT" "$BIN" "$VK_BUILD/Tests/UnitTests/UnitMemoryPressure" "$P7_OUT/Arch.vtex" "$TRACE" <<'PY'
+          import csv, hashlib, json, re, sys
+          from pathlib import Path
+          sys.path.insert(0, "Tools/RenderBaseline")
+          from p7_analysis import analyze
+
+          out = Path(sys.argv[1])
+          bin_path, unit_path, vtex_path, trace_path = map(Path, sys.argv[2:6])
+
+          def sha(p):
+              return hashlib.sha256(p.read_bytes()).hexdigest()
+
+          inputs = {}
+          for p in (bin_path, unit_path, vtex_path, trace_path, out / "VTPageSample.spv"):
+              if p.exists():
+                  inputs[p.name] = sha(p)
+          (out / "inputs.json").write_text(json.dumps(inputs, indent=2) + "\n")
+
+          def load_rows(path):
+              return [{k: v if k in ("source", "mode", "curve") else int(v) for k, v in r.items()}
+                      for r in csv.DictReader(path.open())]
+
+          def stream(rows):
+              cols = ("frame", "pose", "limit", "proposal", "blocks", "uploads", "reloads",
+                      "migrations", "requests", "fallback", "checksum", "generation")
+              return [[r[k] for k in cols] for r in rows]
+
+          bad_re = re.compile(r"VUID-|SYNC-HAZARD|DEVICE_LOST|Validation Error|GPU Fault")
+          summary = {}
+          ref_stream = None
+
+          for api in ("vulkan", "metal"):
+              csv_path = out / f"{api}.csv"
+              log_text = (out / f"{api}.log").read_text(errors="replace")
+              assert not bad_re.search(log_text), f"{api}.log contains GPU validation error"
+              if api == "vulkan":
+                  assert "synchronization validation enabled" in log_text, "missing Vulkan sync validation"
+              dev = re.search(r"\[P7Device\] ([^\r\n]+)", log_text)
+              done = re.search(r"\[P7Done\] ([^\r\n]+)", log_text)
+              assert dev and "Apple" in dev[1] and done, f"{api}: missing device or done marker"
+
+              spec = analyze(csv_path)
+              (out / f"{api}.json").write_text(json.dumps(spec, indent=2) + "\n")
+              data = load_rows(csv_path)
+              os0 = spec["os"][0]
+              assert os0["samples"] == 4320 and os0["os_budget"][0] and os0["os_used"][0]
+              assert os0["source"] == ("vk_ext" if api == "vulkan" else "metal_hint")
+              events = []
+              for i, r in enumerate(data):
+                  if r["returned"]:
+                      assert r["heap_before"] - r["heap_after"] >= r["returned"] == r["expected"]
+                      events.append([r["curve"], r["frame"], r["returned"],
+                                     r["heap_before"] - r["heap_after"],
+                                     r["os_used"] - data[i + 1]["os_used"]])
+              assert len(events) == 4 and spec["live"]["returned"] == 0
+              assert all(r["checksum"] == data[0]["checksum"] for r in data[:120])
+
+              st = stream(data)
+              if ref_stream is None:
+                  ref_stream = st
+              else:
+                  assert st == ref_stream, "Vulkan and Metal streams diverged"
+
+              entry = {
+                  "device": dev[1],
+                  "done": done[1],
+                  "block_bytes": spec["block_bytes"],
+                  "os": os0,
+                  "returns": events,
+                  "gradual_safe_frame": spec["active"]["gradual"]["safe_frame"],
+                  "sudden_safe_frame": spec["active"]["sudden"]["safe_frame"],
+                  "recovery_t90_frame": spec["active"]["recovery"]["t90_frame"],
+                  "recovery_exact_frame": spec["active"]["recovery"]["exact_frame"],
+                  "unsatisfiable_last_gap": spec["active"]["unsatisfiable"]["last_gap_bytes"],
+                  "csv_sha256": sha(csv_path),
+              }
+
+              if api == "vulkan":
+                  pool_log = (out / "vulkan-pool.log").read_text(errors="replace")
+                  assert "synchronization validation enabled" in pool_log and not bad_re.search(pool_log)
+                  control = load_rows(out / "vulkan-pool.csv")
+                  ref_rec = [r for r in data if r["mode"] == "active" and r["curve"] == "recovery"]
+                  assert len(control) == 600 and all(r["source"] == "disabled" and not r["os_budget"] for r in control)
+                  assert stream(control) == stream(ref_rec)
+                  assert all(a["returned"] == b["returned"] and a["post"] == b["post"]
+                             for a, b in zip(control, ref_rec))
+                  entry["disabled_pool"] = {"frames": 600, "match": True, "csv_sha256": sha(out / "vulkan-pool.csv")}
+
+              res_log = (out / f"{api}-resume.log").read_text(errors="replace")
+              assert not bad_re.search(res_log), f"{api}-resume.log validation error"
+              if api == "vulkan":
+                  assert res_log.count("synchronization validation enabled") == 2
+              assert res_log.count(f"[P7Device] {dev[1]}") == 2
+              ids = re.findall(r"\[P7Drained\] registration=(\d+)", res_log)
+              assert len(set(ids)) == len(ids) == 2 and "[P7Done] option=--resume" in res_log
+              hashes = re.findall(r"root=(\d+) full=(\d+)", res_log)
+              assert len(hashes) == 2 and hashes[0] == hashes[1]
+              assert hashes[0] == ("16134688556565237818", "6479433738348094270")
+              exp_b, ret_b = map(int, re.search(r"expected=(\d+) returned=(\d+)", res_log).groups())
+              assert ret_b >= exp_b > 0
+              entry["resume"] = {
+                  "ids": ids,
+                  "hashes": list(hashes[0]),
+                  "expected": exp_b,
+                  "returned": ret_b,
+                  "csv_sha256": sha(out / f"{api}-resume.csv"),
+              }
+              summary[api] = entry
+
+          assert (out / "vulkan-resume.csv").read_bytes() == (out / "metal-resume.csv").read_bytes()
+          (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+          print(json.dumps(summary, indent=2))
+          PY
+
+      - name: Upload M6 P7 verification receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: p7-macos-m6-${{ github.sha }}
+          path: |
+            ${{ env.P7_OUT }}/host.txt
+            ${{ env.P7_OUT }}/commit.txt
+            ${{ env.P7_OUT }}/unit.log
+            ${{ env.P7_OUT }}/inputs.json
+            ${{ env.P7_OUT }}/summary.json
+            ${{ env.P7_OUT }}/Arch.vtex
+            ${{ env.P7_OUT }}/VTPageSample.spv
+            ${{ env.P7_OUT }}/vulkan.csv
+            ${{ env.P7_OUT }}/vulkan.log
+            ${{ env.P7_OUT }}/vulkan.json
+            ${{ env.P7_OUT }}/vulkan-pool.csv
+            ${{ env.P7_OUT }}/vulkan-pool.log
+            ${{ env.P7_OUT }}/vulkan-resume.csv
+            ${{ env.P7_OUT }}/vulkan-resume.log
+            ${{ env.P7_OUT }}/metal.csv
+            ${{ env.P7_OUT }}/metal.log
+            ${{ env.P7_OUT }}/metal.json
+            ${{ env.P7_OUT }}/metal-resume.csv
+            ${{ env.P7_OUT }}/metal-resume.log
+          if-no-files-found: warn
+          retention-days: 7

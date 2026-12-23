@@ -142,6 +142,7 @@ jobs:
       - name: Validate P5 shaders and build Vulkan and Metal PrimalPlayer
         run: |
           set -euo pipefail
+          env bash Engine/Graphics/Vulkan/shaders/build_spv.sh
           f=Engine/Graphics/Vulkan/shaders/Lumen/WorldBounceReference
           "$PRIMAL_CI_GLSLANG" --quiet -V "$f.comp" -o "$f.comp.spv"
           "$PRIMAL_CI_GLSLANG" --quiet -V -DPRIMAL_P4_LIGHT_AUDIT=2u "$f.comp" -o "${f}_p4.comp.spv"
@@ -188,10 +189,15 @@ jobs:
             -DBUILD_VTBAKE=OFF \
             -DPRIMAL_BUILD_PLAYER=ON \
             -DPRIMAL_ISOLATED_OUTPUTS=ON
-          cmake --build "$MTL_BUILD" --parallel "$JOBS" --target PrimalPlayer BuildEngineShaderBlob
+          cmake --build "$MTL_BUILD" --parallel "$JOBS" --target BuildEngineShaderBlob
+          cmake --build "$MTL_BUILD" --parallel "$JOBS" --target PrimalPlayer
 
           VK_ROOT="$VK_BUILD/artifacts/Release"
           MTL_ROOT="$MTL_BUILD/artifacts/Release"
+          mkdir -p "$MTL_ROOT/shaders" "$MTL_ROOT/EngineTest/shaders"
+          cp -R EngineTest/shaders/. "$MTL_ROOT/shaders/"
+          cp -R EngineTest/shaders/. "$MTL_ROOT/EngineTest/shaders/"
+          cp -R "$MTL_BUILD/shaders/metal" "$MTL_ROOT/shaders/"
           echo "VK_ROOT=$VK_ROOT" >> "$GITHUB_ENV"
           echo "MTL_ROOT=$MTL_ROOT" >> "$GITHUB_ENV"
 

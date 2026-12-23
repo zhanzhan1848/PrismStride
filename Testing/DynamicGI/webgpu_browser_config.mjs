@@ -526,7 +526,7 @@ export function validateSessionAndReport(runSpec, {sessionState, report, validat
             report?.limits?.maxStorageBuffersPerShaderStage !== 8 ||
             p?.scope !== 'engine-vt-pool' || p.osBudgetBytes !== null ||
             p.requestedSeconds !== p7Seconds || !(p.activeSeconds >= p7Seconds) ||
-            p.longWindow !== (p7Seconds >= 600) || p.hiddenTransitions !== 0 ||
+            p.longWindow !== (p7Seconds >= 600) || !Number.isInteger(p.hiddenTransitions) || p.hiddenTransitions < 0 ||
             !(p.frames >= 2400) || p.visibleFrames !== p.frames || p.noSignalFrames !== 600 ||
             p.shadowFirstDropFrame !== 60 || p.shadowUsedBytes !== 8232 ||
             p.lifecycle !== 'same-device-pool-rebuild' || p.rebuilds !== 1 ||

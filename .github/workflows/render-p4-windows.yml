@@ -32,9 +32,9 @@ on:
   workflow_dispatch:
     inputs:
       p7:
-        description: 'Run P7 pressure checks, or resume the D3D12 walk only'
+        description: 'Select P7 pressure, the D3D12 walk or cold-start recovery'
         type: choice
-        options: [skip, all, vulkan, d3d12, walk]
+        options: [skip, all, vulkan, d3d12, walk, resume]
         default: skip
       dense:
         description: 'Run only the 4B dense-light checks'
@@ -70,6 +70,7 @@ jobs:
         ${{ inputs.p7 ||
             contains(github.event.head_commit.message, '[P7-VK]') && 'vulkan' ||
             contains(github.event.head_commit.message, '[P7-DX]') && 'd3d12' ||
+            contains(github.event.head_commit.message, '[P7-RESUME]') && 'resume' ||
             contains(github.event.head_commit.message, '[P7-WALK]') && 'walk' ||
             contains(github.event.head_commit.message, '[P7]') && 'all' || 'skip' }}
       P6_MODE: >-

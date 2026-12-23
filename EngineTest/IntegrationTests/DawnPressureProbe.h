@@ -1,5 +1,6 @@
 #pragma once
 #include "DawnVTPageProbe.h"
+#include "Engine/Common/CoreLogStream.h"
 #include "Engine/Graphics/VirtualTexture/MemoryPressure.h"
 #include <chrono>
 #include <memory>
@@ -41,13 +42,31 @@ public:
         auto last = Clock::now();
         double active = 0;
 #ifdef __EMSCRIPTEN__
-        u32 hidden = 0;
+        u32 hidden = 0, visible = 0;
         EM_ASM({
             window.__PRIMAL_P7_HIDDEN = document.hidden ? 1 : 0;
             document.addEventListener('visibilitychange', () => {
                 if (document.hidden) ++window.__PRIMAL_P7_HIDDEN;
             });
         });
+#endif
+        auto fail = [&](int line) {
+            PRIMAL_LOG_STREAM(Error, "Dawn") << "[P7] line=" << line << " frame=" << frame
+                << " checks=" << checks_ << " faults=" << faults_ << " deviceLost=" << device.IsDeviceLost();
+            return false;
+        };
+#ifdef __EMSCRIPTEN__
+        // Pause submissions while the tab is hidden.
+        // The interval spanning an interruption earns no active time.
+        auto waitVisible = [&] {
+            while (EM_ASM_INT({ return document.hidden; })) emscripten_sleep(100);
+            const u32 transitions = EM_ASM_INT({ return window.__PRIMAL_P7_HIDDEN; });
+            if (hidden != transitions) {
+                last = Clock::now();
+                hidden = transitions;
+            }
+        };
+        waitVisible();
 #endif
         // Fixed 600-frame windows. First observe without a signal, then shadow
         // P0 recovery, then apply it. Every second cycle also forces a residual
@@ -59,14 +78,14 @@ public:
             const u32 before = Usage();
             const auto d = (cycle == 1 ? shadow : gate).step(before, cap, PageBytes, Blocks());
             if (cycle < 2) {
-                if (before != Full || (!cycle && d.limit != 2)) return false;
+                if (before != Full || (!cycle && d.limit != 2)) return fail(__LINE__);
                 if (cycle == 1 && d.limit == 1 && shadowFrame == Window) shadowFrame = f;
             } else if (d.limit != Blocks()) {
                 if (d.limit == 1) {
-                    if (!Drop()) return false;
+                    if (!Drop()) return fail(__LINE__);
                     ++shrinks;
                 } else {
-                    if (!Restore(Demand(frame))) return false;
+                    if (!Restore(Demand(frame))) return fail(__LINE__);
                     ++restores;
                 }
                 if (shrinks + restores > 1) events << ',';
@@ -80,23 +99,27 @@ public:
                 if (cap == Impossible) gap = Usage() - cap;
             } else if (frame != 3 * Window && page_ != Demand(frame)) {
                 // Drain the old mapping before overwriting the same tile.
-                if (!Publish(Pages::Root) || !Load(Demand(frame))) return false;
+                if (!Publish(Pages::Root) || !Load(Demand(frame))) return fail(__LINE__);
             }
             if (frame == 3 * Window) {
                 // Pause the producer, drain and drop its objects, then rebuild
                 // root first on the same device. No browser visibility or loss injection.
-                if (!Check()) return false;
+                if (!Check()) return fail(__LINE__);
                 pages_.reset();
-                if (!Build(device, Demand(frame))) return false;
+                if (!Build(device, Demand(frame))) return fail(__LINE__);
                 ++rebuilt;
                 last = Clock::now();
             }
-            if (!draw()) return false;
+#ifdef __EMSCRIPTEN__
+            // A map/readback above can yield to the page event loop.
+            waitVisible();
+            ++visible;
+#endif
+            if (!draw()) return fail(__LINE__);
             ++frame;
 #ifdef __EMSCRIPTEN__
             emscripten_sleep(16);
-            hidden = EM_ASM_INT({ return window.__PRIMAL_P7_HIDDEN; });
-            if (hidden) return false;
+            waitVisible();
 #endif
             const auto now = Clock::now();
             // A suspended tab or long stall cannot satisfy the activity window.
@@ -120,7 +143,7 @@ public:
                << ",\"lifecycle\":\"same-device-pool-rebuild\",\"rebuilds\":" << rebuilt
                << ",\"activeSeconds\":" << active << ",\"requestedSeconds\":" << seconds
 #ifdef __EMSCRIPTEN__
-               << ",\"hiddenTransitions\":" << hidden << ",\"visibleFrames\":" << frame
+               << ",\"hiddenTransitions\":" << hidden << ",\"visibleFrames\":" << visible
                << ",\"longWindow\":" << (seconds >= 600 ? "true" : "false")
 #endif
                << ",\"events\":[" << events.str() << "]}}";

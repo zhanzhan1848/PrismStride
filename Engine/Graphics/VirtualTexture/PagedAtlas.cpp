@@ -70,8 +70,13 @@ u32 PagedAtlas::resident() const {
 }
 
 void PagedAtlas::submitted(u64 ticket) {
-    for (auto& b : blocks_)
-        if (b.used) b.lastRead = ticket;
+    for (u32 i = 0; i < block_count; ++i) {
+        auto& b = blocks_[i];
+        // A cold, preallocated block has no reader. Bound its retirement
+        // by the first real submission after withdrawal, never by ticket 0.
+        const bool cold = i >= limit_ && !b.lastRead && b.texture != handles::INVALID_RESOURCE;
+        if (b.used || cold) b.lastRead = ticket;
+    }
 }
 
 void PagedAtlas::unmap(u32 page) {

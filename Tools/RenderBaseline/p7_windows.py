@@ -104,7 +104,12 @@ def capture(args, window, label, api, case):
         raise ValueError("GPU validation failure")
     if api == "vulkan" and "synchronization validation enabled" not in text:
         raise ValueError("missing synchronization validation")
-    validation = d3d12_validation(text) if api == "d3d12" else {"sync_validation": True}
+    if api == "d3d12" and case == "resume":
+        # Each orderly teardown closes a separate debug-layer transcript.
+        first, second, end = re.split(r"(?m)^.*\[P7Drained\] registration=\d+\s*$", text)
+        validation = [d3d12_validation(first), d3d12_validation(second + end)]
+    else:
+        validation = d3d12_validation(text) if api == "d3d12" else {"sync_validation": True}
     receipt = dict(api=api, case=case, device=device[1], done=done[1], returncode=proc.returncode,
                    validation=validation, csv_sha256=sha(csv_path), elapsed_s=elapsed)
     (args.out / f"{stem}-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
@@ -126,11 +131,14 @@ def run(args):
     label.pack(expand=True)
     failed = []
     try:
-        for api, case in (("vulkan", "pressure"), ("vulkan", "pool"), ("d3d12", "pressure"), ("d3d12", "walk")):
+        cases = (("vulkan", "pressure"), ("vulkan", "pool"), ("d3d12", "pressure"), ("d3d12", "walk"))
+        if args.mode == "resume":
+            cases = (("vulkan", "resume"), ("d3d12", "resume"))
+        for api, case in cases:
             if case == "walk":
                 if failed or args.mode not in ("all", "walk"):
                     continue
-            elif args.mode not in ("all", api):
+            elif args.mode not in ("all", api, "resume"):
                 continue
             try:
                 capture(args, window, label, api, case)
@@ -147,5 +155,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("player", "source", "trace", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
-    parser.add_argument("--mode", choices=("all", "vulkan", "d3d12", "walk"), required=True)
+    parser.add_argument("--mode", choices=("all", "vulkan", "d3d12", "walk", "resume"), required=True)
     run(parser.parse_args())

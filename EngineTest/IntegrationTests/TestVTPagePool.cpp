@@ -280,6 +280,7 @@ bool run(RHIDeviceBase* device, char** argv, bool cycleOnly) {
 }
 } // namespace p6
 
+#include "../../Tools/PrimalPlayer/PlayerActivity.h"
 #include "VTPressure.inl"
 
 int main(int argc, char** argv) {
@@ -288,7 +289,7 @@ int main(int argc, char** argv) {
     const bool tiled = argc == 7 && std::string_view(argv[6]) == "--tiled";
     const std::string_view option = argc == 7 ? argv[6] : "";
     const bool pressure = option == "--pressure" || option == "--walk" || option == "--pool";
-    if (argc != 6 && !cycleOnly && !tiled && !pressure) return 2;
+    if (argc != 6 && !cycleOnly && !tiled && !pressure && option != "--resume") return 2;
     p6::Batch refs;
     DeviceDesc desc{};
     std::string_view api = argv[1];
@@ -298,6 +299,7 @@ int main(int argc, char** argv) {
     else return 2;
     desc.enableSparse2D = tiled;
     desc.enableDebug = desc.enableValidation = true;
+    if (option == "--resume") return p7::lifecycle(desc,argv) ? 0 : 1;
     auto* device = CreateRHIDevice(desc);
     if (!device) return 2;
     const bool ok = pressure ? p7::run(device,argv) : p6::run(device,argv,cycleOnly);

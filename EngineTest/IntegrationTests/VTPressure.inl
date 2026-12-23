@@ -79,10 +79,10 @@ struct Workload {
             const auto action = controller.step(live ? os.usage : bytes,budget,block,before);
             const u32 limit = shadow ? 4 : action.limit;
             const auto& frame = path[walk ? i%path.size() : 90+i%10];
-            const u64 last = pool.lastReadBeyond(limit);
             CHECK_VT(pool.update(frame.requests,uploads,limit));
             u64 checksum;
             CHECK_VT(sample(pool,checksum));
+            const u64 last = pool.lastReadBeyond(limit);
             const u64 heapBefore = heapBytes(device);
             const u32 freed = std::popcount(pool.collect(ticket));
             const u64 heapAfter = heapBytes(device);
@@ -142,6 +142,103 @@ struct Workload {
         return csv.good();
     }
 };
+
+// A suspended host must not spend its recovery cooldown. Drain and retire
+// the old device normally, then recreate from the immutable asset. This test
+// does not inject a driver fault or simulate recovery from a failed fence.
+bool resume(Workload& w, bool fresh, u64& rootHash, u64& fullHash) {
+    PagedAtlas pool(*w.device, root+1, side, [&](u32 p){ return w.arch.load(p); });
+    CHECK_VT(pool.initialize(0));
+    BudgetProbe probe(w.device, pool.bindings()[0]);
+    const auto b = blockBytes(w.device, pool.bindings()[0]);
+    CHECK_VT(b && pool.blockMask() == 15);
+    if (fresh) {
+        CHECK_VT(w.sample(pool, rootHash));
+        pool.collect(w.ticket);
+        for (u32 i=0; i<8; ++i) {
+            CHECK_VT(pool.update(w.path[90].requests, uploads));
+            CHECK_VT(w.sample(pool, fullHash));
+            pool.collect(w.ticket);
+        }
+        w.csv << "resume,rebuild,8," << w.ticket << ',' << fullHash << ",0\n";
+        PRIMAL_LOG_STREAM(Info,"VT") << "[P7Rebuilt] source=" << probe.read().source
+            << " root=" << rootHash << " full=" << fullHash;
+        return true;
+    }
+    const u64 high = 6*b;
+    MemoryPressure gate(4);
+    gate.step(4*b, high, b, 4);
+    auto decision = gate.step(4*b, b/2, b, 4);
+    CHECK_VT(decision.limit == 1 && decision.expected == 3*b);
+    CHECK_VT(pool.update({}, uploads, decision.limit));
+    CHECK_VT(w.sample(pool, rootHash));
+    const auto before = heapBytes(w.device);
+    CHECK_VT(pool.collect(0) == 0 && pool.collect(w.ticket) == 14);
+    const auto after = heapBytes(w.device);
+    CHECK_VT(before >= after + decision.expected && pool.blockMask() == 1);
+    w.csv << "resume,cold,0," << w.ticket << ',' << rootHash << ',' << before-after << '\n';
+    PlayerActivity activity;
+    const auto pinned = snapshot(pool);
+    CHECK_VT(activity.Set(PlayerActivity::Background, true));
+    const auto advance = [&]() -> bool {
+        if (PlayerActivity::Suspended(activity.Snapshot())) return true;
+        const u32 n = std::popcount(pool.blockMask());
+        decision = gate.step(n*b, high, b, n);
+        CHECK_VT(pool.update(w.path[90].requests, uploads, decision.limit));
+        CHECK_VT(w.sample(pool, fullHash));
+        pool.collect(w.ticket);
+        return true;
+    };
+    for (u32 i=0; i<300; ++i) CHECK_VT(advance());
+    CHECK_VT(w.ticket == 1 && snapshot(pool) == pinned && activity.Set(PlayerActivity::Background, false));
+    u64 restored;
+    CHECK_VT(w.sample(pool, restored) && restored == rootHash);
+    for (u32 i=1; i<=608; ++i) {
+        Batch refs;
+        CHECK_VT(advance());
+        CHECK_VT(decision.limit == (i < 300 ? 1u : i < 600 ? 2u : 4u));
+        if (i == 300 || i == 600 || i == 608)
+            w.csv << "resume,foreground," << i << ',' << w.ticket << ',' << fullHash << ",0\n";
+    }
+    for (auto p : w.path[90].requests) CHECK_VT(pool.table()[2*p]);
+    CHECK_VT(fullHash != rootHash);
+    PRIMAL_LOG_STREAM(Info,"VT") << "[P7Resume] source=" << probe.read().source
+        << " expected=" << 3*b << " returned=" << before-after
+        << " root=" << rootHash << " full=" << fullHash << " recovery=300,600";
+    return true;
+}
+
+bool lifecycle(const DeviceDesc& desc, char** argv) {
+    Arch arch;
+    std::vector<Frame> path;
+    CHECK_VT(arch.open(argv[2]) && trajectory(argv[3],path));
+    std::ofstream csv(argv[5]);
+    csv << "mode,curve,frame,ticket,checksum,returned\n";
+    u32 previous = 0;
+    u64 firstRoot=0, firstFull=0;
+    for (u32 i=0; i<2; ++i) {
+        Batch refs;
+        auto* device = CreateRHIDevice(desc);
+        CHECK_VT(device);
+        const u32 id = g_deviceManager.GetRegistrationId(device);
+        PRIMAL_LOG_STREAM(Info,"VT") << "[P7Device] " << device->GetDeviceInfo().deviceName;
+        PageSample gpu;
+        Workload load{device,arch,path,gpu,csv};
+        u64 base=0, full=0;
+        const bool ok = id && id != previous && gpu.init(device,argv[4]) &&
+                        resume(load, i != 0, base, full) && device->WaitIdleConfirmed() && !device->IsDeviceRemoved();
+        gpu.shutdown();
+        DestroyRHIDevice(device);
+        CHECK_VT(ok && !g_deviceManager.GetDevice(id));
+        if (i) CHECK_VT(base == firstRoot && full == firstFull);
+        previous = id;
+        firstRoot = base;
+        firstFull = full;
+        PRIMAL_LOG_STREAM(Info,"VT") << "[P7Drained] registration=" << id;
+    }
+    PRIMAL_LOG_STREAM(Info,"VT") << "[P7Done] option=--resume full=" << firstFull;
+    return csv.good();
+}
 
 bool run(RHIDeviceBase* device, char** argv) {
     Arch arch;

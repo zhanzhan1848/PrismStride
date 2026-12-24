@@ -559,9 +559,9 @@ bool TestVulkanSponzaRenderGraph::Initialize() {
 
     if (audit) audit->initNs = upload_audit::Now() - auditBegin;
     // Init texture uploads and Lumen re-initialization already completed on GPU;
-    // flush deferred D3D12 deletions before frame 0's RHIGpuMesh burst so WARP
-    // does not accumulate ~3.8 GiB of dead staging/atlas memory and OOM.
-    if (device_ && device_->GetPlatform() == RHIPlatform::D3D12 && device_->WaitIdleConfirmed()) {
+    // flush deferred deletions before frame 0 so neither D3D12 WARP (~3.8 GiB)
+    // nor 16 GB macOS MoltenVK (~8 GiB) OOMs on dead staging/source/atlas memory.
+    if (!audit && device_ && device_->WaitIdleConfirmed()) {
         device_->GetGarbageCollector().Flush();
     }
     std::cout << "[Part30.4] Initialization complete — window open, close it to exit."
@@ -1911,6 +1911,9 @@ bool TestVulkanSponzaRenderGraph::LoadSponzaScene() {
     if (!materialRegistry_->UploadToGPU(device_)) {
         std::cerr << "[Part30.4] Material upload failed" << std::endl;
         return false;
+    }
+    if (!upload_audit::active && device_ && device_->WaitIdleConfirmed()) {
+        device_->GetGarbageCollector().Flush();
     }
     std::cout << "[Part30.4] Materials uploaded to GPU" << std::endl;
 

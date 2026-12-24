@@ -80,6 +80,9 @@ public:
     void MarkFullRebuild() { needs_full_rebuild_ = true; }
     
     const utl::vector<InstanceData>& GetInstanceData() const { return instance_data_cpu_; }
+    // Parallel CPU-only local AABB half-extents (negative sentinel when unresolved)
+    // so shadow cascade fitting can project the exact affine box along lightDir.
+    const utl::vector<math::v3>& GetInstanceLocalExtents() const { return instance_local_extents_cpu_; }
 
     // Upload staging data to GPU buffers (requires command buffer for GPU->GPU copy)
     bool UploadToGPUBuffers(rhi::RHICommandBuffer* cmd_buffer);
@@ -93,6 +96,7 @@ private:
     rhi::ResourceHandle cluster_ref_staging_buffer_{ rhi::handles::INVALID_RESOURCE };
     
     utl::vector<InstanceData> instance_data_cpu_;
+    utl::vector<math::v3> instance_local_extents_cpu_;
     
     u32 instance_count_{ 0 };
     u32 cluster_ref_count_{ 0 };
@@ -113,6 +117,7 @@ private:
     bool UploadClusterRefs(const ClusterRef* refs, u32 count);
     bool ExtractSceneData(const RenderScene& scene,
                          utl::vector<InstanceData>& out_instances,
+                         utl::vector<math::v3>& out_local_extents,
                          utl::vector<ClusterRef>& out_cluster_refs,
                          u64& out_geometry_signature,
                          u32& out_pending_geometry_count);

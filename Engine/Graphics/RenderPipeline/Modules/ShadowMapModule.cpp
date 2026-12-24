@@ -256,13 +256,32 @@ math::m4x4 ShadowMapModule::ComputeCascadeVP(math::v3 lightDir, math::v3 cameraP
     float maxDist = 0.0f;
     if (inputs.scene_snapshot) {
         const auto& instances = inputs.scene_snapshot->GetInstanceData();
-        for (const auto& inst : instances) {
+        const auto& localExtents = inputs.scene_snapshot->GetInstanceLocalExtents();
+        const bool hasLocalExtents = localExtents.size() == instances.size();
+        for (size_t i = 0; i < instances.size(); ++i) {
+            const auto& inst = instances[i];
             float dx = inst.bounds_center.x - lightEye.x;
             float dy = inst.bounds_center.y - lightEye.y;
             float dz = inst.bounds_center.z - lightEye.z;
             float dist = dx * lightDir.x + dy * lightDir.y + dz * lightDir.z;
-            minDist = std::min(minDist, dist - inst.bounds_radius);
-            maxDist = std::max(maxDist, dist + inst.bounds_radius);
+            float projRadius = inst.bounds_radius;
+            if (hasLocalExtents && localExtents[i].x >= 0.0f) {
+                // Keep cascade near/far depth fitting calibrated to the
+                // max-axis extent (matching pre-sphere-radius shadow cascades
+                // and PCSS physicalLightSizeUV span) while InstanceData::bounds_radius
+                // preserves the exact enclosing sphere for GPU frustum culling.
+                const math::v3 ext = localExtents[i];
+                const float maxLocalExtent = std::max({ext.x, ext.y, ext.z});
+                const math::m4x4& m = inst.world_matrix;
+                const float maxScale = std::max({
+                    std::abs(math::elem(m, 0, 0)), std::abs(math::elem(m, 0, 1)), std::abs(math::elem(m, 0, 2)),
+                    std::abs(math::elem(m, 1, 0)), std::abs(math::elem(m, 1, 1)), std::abs(math::elem(m, 1, 2)),
+                    std::abs(math::elem(m, 2, 0)), std::abs(math::elem(m, 2, 1)), std::abs(math::elem(m, 2, 2))
+                });
+                projRadius = maxLocalExtent * maxScale;
+            }
+            minDist = std::min(minDist, dist - projRadius);
+            maxDist = std::max(maxDist, dist + projRadius);
         }
     }
     float depthSpan = maxDist - minDist;

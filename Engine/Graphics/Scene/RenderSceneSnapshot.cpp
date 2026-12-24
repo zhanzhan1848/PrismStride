@@ -108,6 +108,7 @@ void RenderSceneSnapshot::Shutdown() {
     pending_geometry_count_ = 0;
     last_update_was_partial_ = false;
     instance_data_cpu_.clear();
+    instance_local_extents_cpu_.clear();
     initialized_ = false;
 }
 
@@ -232,13 +233,14 @@ bool RenderSceneSnapshot::Rebind(const RenderScene& scene) {
     last_update_was_partial_ = false;
     
     utl::vector<InstanceData> instances;
+    utl::vector<math::v3> local_extents;
     utl::vector<ClusterRef> cluster_refs;
     u64 geometry_signature = 1469598103934665603ull;
     const auto& resources = nanite::NaniteResourceManager::Get();
     const u64 epoch = resources.ResourceEpoch();
     
     u32 pendingGeometry = 0;
-    if (!ExtractSceneData(scene, instances, cluster_refs, geometry_signature, pendingGeometry) ||
+    if (!ExtractSceneData(scene, instances, local_extents, cluster_refs, geometry_signature, pendingGeometry) ||
         epoch != resources.ResourceEpoch()) {
         return false;
     }
@@ -259,6 +261,7 @@ bool RenderSceneSnapshot::Rebind(const RenderScene& scene) {
     instance_count_ = static_cast<u32>(instances.size());
     cluster_ref_count_ = static_cast<u32>(cluster_refs.size());
     instance_data_cpu_ = std::move(instances);
+    instance_local_extents_cpu_ = std::move(local_extents);
     geometry_signature_ = geometry_signature;
     resource_epoch_ = epoch;
     pending_geometry_count_ = pendingGeometry;
@@ -405,6 +408,7 @@ bool RenderSceneSnapshot::UploadClusterRefs(const ClusterRef* refs, u32 count) {
 
 bool RenderSceneSnapshot::ExtractSceneData(const RenderScene& scene,
                                           utl::vector<InstanceData>& out_instances,
+                                          utl::vector<math::v3>& out_local_extents,
                                           utl::vector<ClusterRef>& out_cluster_refs,
                                           u64& out_geometry_signature,
                                           u32& out_pending_geometry_count) {
@@ -413,11 +417,13 @@ bool RenderSceneSnapshot::ExtractSceneData(const RenderScene& scene,
     // std::cout << "[RenderSceneSnapshot] ExtractSceneData: " << proxies.size() << " proxies" << std::endl;
 
     out_instances.clear();
+    out_local_extents.clear();
     out_cluster_refs.clear();
     out_geometry_signature = 1469598103934665603ull;
     out_pending_geometry_count = 0;
 
     out_instances.reserve(proxies.size());
+    out_local_extents.reserve(proxies.size());
 
     auto& resource_manager = nanite::NaniteResourceManager::Get();
 
@@ -495,6 +501,10 @@ bool RenderSceneSnapshot::ExtractSceneData(const RenderScene& scene,
         }
 
         out_instances.push_back(instance);
+        out_local_extents.push_back(
+            (resource && resource->asset_resolved)
+                ? resource->local_bounds.extent
+                : math::v3{-1.f, -1.f, -1.f});
         AppendGeometrySignature(out_geometry_signature, instance, resource ? resource->revision : 0);
     }
 

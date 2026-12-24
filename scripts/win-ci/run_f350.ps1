@@ -217,7 +217,7 @@ foreach ($g in $runGroups) {
 
     # --- env matrix (verbatim from the r11 launchers) ---
     foreach ($key in @(
-        'PRIMAL_DDGI_VARIANCE_FENCED', 'DDGI_VARIANCE_FENCE_AUDIT',
+        'PRIMAL_DDGI_VARIANCE_FENCED', 'DDGI_VARIANCE_FENCE_AUDIT', 'PRIMAL_GI_FIXED_SCALE',
         'PRIMAL_D3D12_MEASURED_GEOMETRY', 'PRIMAL_F350_SC_RAYS', 'PRIMAL_F350_GI_BINDINGS', 'PRIMAL_VK_HANG_DIAG', 'PRIMAL_SPGI_SKIP', 'GI_ISOLATE',
         'PRIMAL_DDGI_GEOMETRY_QUERY_KERNEL', 'RHI_TEST_PLATFORM', 'PRIMAL_LIGHTING_DEBUG',
         'TAA_OFF', 'PRIMAL_SHADOW_RENDER_OFF', 'PRIMAL_D3D12_BLACK_STAGE_FRAME',
@@ -258,7 +258,15 @@ foreach ($g in $runGroups) {
     if ($g.name -in @('d3d12-gion','d3d12-gion-samples')) {
         $env:PRIMAL_D3D12_MEASURED_GEOMETRY = '1'
     }
-    if ($canonicalGI) { $env:PRIMAL_F350_GI_BINDINGS = '1' }
+    if ($canonicalGI) {
+        $env:PRIMAL_F350_GI_BINDINGS = '1'
+        if (-not $MeasuredWarpSmoke) {
+            # Lock the steady_clock-driven GIAdaptiveGovernor at its settled
+            # 0.25 tier (220 near probes/frame) so wall-clock jitter on frames
+            # 1-3 cannot shift the 882-probe rotation phase between D3D12 and Vulkan.
+            $env:PRIMAL_GI_FIXED_SCALE = '0.25'
+        }
+    }
     if ($MeasuredWarpSmoke) {
         $env:PRIMAL_D3D12_WARP = '1'
         # Isolate DDGI trace and Gather from the separate screen-probe pipeline.

@@ -87,22 +87,6 @@ vec3 orientedDirection(vec3 axis, float cosine, float angle) {
     return axis*cosine+sqrt(max(0.0,1.0-cosine*cosine))*(tangent*cos(angle)+cross(axis,tangent)*sin(angle));
 }
 
-#if PRIMAL_GI_PAIRED_POINTS
-void addUnshadowedPoint(uint index, vec3 p, vec3 n, inout vec3 light) {
-    vec4 pos = worldLights.records[index].positionRange;
-    vec4 color = worldLights.records[index].colorIntensity;
-    vec3 delta = pos.xyz - p;
-    float d2 = dot(delta, delta);
-    if (d2 <= 1e-12 || (pos.w > 0.0 && d2 >= pos.w * pos.w) || color.w <= 0.0) return;
-    vec3 L = delta * inversesqrt(d2);
-    float nl = dot(n, L);
-    if (nl <= 0.0) return;
-    float attenuation = 1.0 / max(d2, 1e-4);
-    if (pos.w > 0.0) attenuation *= 1.0 - smoothstep(0.8, 1.0, sqrt(d2) / pos.w);
-    light += color.rgb * (color.w * attenuation) * nl;
-}
-#endif
-
 vec4 incidentRadiance(vec3 origin, vec3 ray, float farT, uint pathIndex) {
     float t; uint owner, primitive;
     int hit = geometryFirstHit(origin,ray,0.00001,farT,t,owner,primitive);

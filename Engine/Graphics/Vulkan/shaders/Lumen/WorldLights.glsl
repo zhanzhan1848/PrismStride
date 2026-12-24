@@ -47,6 +47,20 @@ bool simpleWorldPoint(uint index) {
     uvec4 id = worldLights.records[index].identity;
     return id.y == 1u && id.z == 0u && id.w != 0u;
 }
+
+void addUnshadowedPoint(uint index, vec3 p, vec3 n, inout vec3 light) {
+    vec4 pos = worldLights.records[index].positionRange;
+    vec4 color = worldLights.records[index].colorIntensity;
+    vec3 delta = pos.xyz - p;
+    float d2 = dot(delta, delta);
+    if (d2 <= 1e-12 || (pos.w > 0.0 && d2 >= pos.w * pos.w) || color.w <= 0.0) return;
+    vec3 L = delta * inversesqrt(d2);
+    float nl = dot(n, L);
+    if (nl <= 0.0) return;
+    float attenuation = 1.0 / max(d2, 1e-4);
+    if (pos.w > 0.0) attenuation *= 1.0 - smoothstep(0.8, 1.0, sqrt(d2) / pos.w);
+    light += color.rgb * (color.w * attenuation) * nl;
+}
 #endif
 
 bool worldLightOwnsEmitter(uint owner) {

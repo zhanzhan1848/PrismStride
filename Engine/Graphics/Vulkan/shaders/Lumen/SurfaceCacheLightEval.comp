@@ -519,7 +519,8 @@ void surface_cache_light_eval()
     // Explicitly sampled compact emitters contribute at the receiver. Gather
     // only the reflected radiance of these surfaces to avoid counting Le twice.
     uint surfaceOwner=cards.data[card_idx].mesh_instance_id;
-    if (worldEmitterExplicit(surfaceOwner) || worldLightOwnsEmitter(surfaceOwner)) emissive=vec3(0);
+    if (any(notEqual(emissive, vec3(0.0))) &&
+        (worldEmitterExplicit(surfaceOwner) || worldLightOwnsEmitter(surfaceOwner))) emissive=vec3(0);
 #endif
     // Radiosity Intensity Clamp (UE 0x32): cap the SC↔probe feedback gain.
 #ifndef PRIMAL_WORLD_LIGHTS
@@ -541,6 +542,12 @@ void surface_cache_light_eval()
     WorldLightCandidates candidates=worldLightCandidates(world_pos);
     for (uint ordinal=0u; ordinal<candidates.count; ++ordinal) {
         uint i=worldCandidateIndex(candidates,ordinal);
+#if PRIMAL_GI_PAIRED_POINTS
+        if (ordinal < candidates.analytic && simpleWorldPoint(i)) {
+            addUnshadowedPoint(i, world_pos, normal, direct_light);
+            continue;
+        }
+#endif
         for (uint sampleIndex = 0u; sampleIndex < worldLightSampleCount(i); ++sampleIndex) {
             vec3 towardLight, incoming;
             if (worldLightSample(i, sampleIndex, world_pos, normal, towardLight, incoming))

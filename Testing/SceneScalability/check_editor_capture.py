@@ -19,15 +19,16 @@ def check(cli, socket, output):
     source = None
     last_frame = -1
 
-    def call(verb, expect_error=False, **params):
+    def call(verb, expected_message=None, **params):
         result = subprocess.run([cli, '--socket', socket, '--timeout', '180000', verb, json.dumps(params)],
                                 text=True, capture_output=True, timeout=190)
         response = json.loads(result.stdout)
         with (output / 'commands.jsonl').open('a') as log:
             print(json.dumps(dict(verb=verb, params=params, response=response, rc=result.returncode)), file=log)
-        if expect_error:
+        if expected_message:
             require(result.returncode == 4 and not response['ok'] and
-                    response['error']['code'] == 'ENGINE_ERROR', response)
+                    response['error']['code'] == 'ENGINE_ERROR' and
+                    response['error']['message'] == expected_message, response)
             require(not Path(params['path']).exists(), 'Failure produced a purported capture')
             return
         require(result.returncode == 0 and response['ok'], response)
@@ -55,14 +56,15 @@ def check(cli, socket, output):
         for view in ('off', 'albedo', 'gi_indirect', 'sc_emissive'):
             label = f'{index}-p{preset}-{view}'
             if view == 'gi_indirect' and preset != 3:
-                call('editor.pass-capture', True, view=view, strict=True,
+                call('editor.pass-capture', '截图失败，视图 gi_indirect', view=view, strict=True,
                      path=str(output / (label + '.png')))
                 continue
             capture(label, view, 'off', preset, view=view)
 
     invalid = output / 'not-a-directory'
     invalid.touch()
-    call('editor.pass-capture', True, view='normal', strict=True, path=str(invalid / 'bad.png'))
+    bad_path = str(invalid / 'bad.png')
+    call('editor.pass-capture', f'无法写入截图 {bad_path}', view='normal', strict=True, path=bad_path)
     capture('after-error', 'off', 'off', 3)
     try:
         capture('persistent', 'albedo', 'albedo', 3, view='albedo', restore=False)

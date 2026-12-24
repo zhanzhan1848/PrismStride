@@ -118,15 +118,10 @@ bool MetalQueryPool::GetResults(u32 firstQuery, u32 queryCount, void* data, size
             return false;
         }
         const u64* samples = static_cast<const u64*>(resultData->bytes());
-        bool anyValid = false;
+        // A single CounterErrorValue would poison the graph's tick bound.
+        // Only expose a range after every requested sample is available.
         for (u32 i = 0; i < queryCount; ++i) {
-            if (IsValidTimestampSample(samples[i])) {
-                anyValid = true;
-                break;
-            }
-        }
-        if (!anyValid) {
-            return false;
+            if (!IsValidTimestampSample(samples[i])) return false;
         }
 
         if (stride == sizeof(u64)) {

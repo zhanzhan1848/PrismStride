@@ -188,85 +188,115 @@ public sealed class FrameCaptureCommands
                       "depth/velocity/visibility/meshlet/cluster/mesh/ssao/deferred/gi_indirect/spgi/sc_atlas/" +
                       "sc_albedo/sc_normal/sc_depth/spgi_raw/sc_emissive/sc_shadow/sc_indirect/sc_tile/sc_tile_aux" +
                       "（editor.schema 返回的命令描述为准）。前置：选中非 off 视图会强制编辑器切到完整渲染图" +
-                      "路径（Deferred+GI），视口离开轻量前向；off 恢复。失败语义：未知名返回 InvalidParams 并" +
+                      "路径，off 恢复最新基础预设。可选 renderPreset=0..3 同步切换工具栏基础预设，需打开世界编辑器。失败语义：未知名返回 InvalidParams 并" +
                       "附合法名单；目标 pass 未启用/内容未就绪时引擎回退正常画面（日志提示），命令仍成功。" +
                       "相关：editor.pass-capture 可一步切视图+截图。",
         Example = """{"view":"albedo"}""")]
-    public object PassView(string view)
+    public object PassView(string view, int? renderPreset = null)
     {
         if (string.IsNullOrWhiteSpace(view))
             throw CliError.InvalidParams("view 不能为空", @"示例: {""view"":""albedo""}");
         var index = ResolvePassDebugView(view)
             ?? throw CliError.InvalidParams($"未知 pass 视图 '{view}'",
                 "合法值见 editor.schema 的本命令描述；常用：off/albedo/normal/depth/visibility/meshlet/ssao/gi_indirect");
-        NativeEngineBridge.PipelineSetPassDebugView((uint)index);
-        return new { view = view.ToLowerInvariant(), index, applied = true };
+        var world = EditorServices.WorldEditor;
+        if (renderPreset is int preset)
+        {
+            if (preset is < 0 or > 3) throw CliError.InvalidParams("renderPreset 必须为 0..3");
+            if (world == null) throw CliError.NotReady("世界编辑器未就绪", "请先打开项目");
+            if (world.EditorRenderModeIndex == preset) world.ApplyViewportPreset(explicitSelection: true);
+            else world.EditorRenderModeIndex = preset;
+        }
+        if (world != null) world.PassDebugViewIndex = index;
+        if (NativeEngineBridge.PipelineGetPassDebugView() != (uint)index)
+            NativeEngineBridge.PipelineSetPassDebugView((uint)index);
+        return new { view = view.ToLowerInvariant(), index,
+            applied = NativeEngineBridge.PipelineGetPassDebugView() == (uint)index,
+            preset = world?.EditorRenderModeIndex, forward = NativeEngineBridge.PipelineIsEditorMode() };
     }
 
     [CliCommand("editor.pass-capture",
-        Description = "切换 pass 可视化视图并以编辑器视口相机渲染一帧存 PNG（= editor.pass-view + editor.screenshot " +
-                      "一步到位）。path 必须为绝对路径（相对路径按编辑器进程 cwd 解析），目录自动创建。view 可选：" +
-                      "省略时沿用当前视图；restore=true 时截图后恢复切换前的视图（默认 false，保持所选视图便于" +
-                      "连续取图）。format 可选：hdr=RGBA16F 主 RT（默认）；ldr=一次性 BGRA8 RT（诊断管线格式组合" +
-                      "因素用）。失败语义：未知名返回 InvalidParams；视口未就绪返回 NOT_READY；目标 pass 未产出" +
-                      "时引擎回退正常画面（PNG 即回退画面），命令仍成功。",
-        Example = """{"path":"/tmp/albedo.png","view":"meshlet","restore":false,"format":"hdr"}""")]
-    public object PassCapture(string path, string? view = null, bool restore = false, string format = "hdr")
+        Description = "以视口相机渲染一帧并保存 PNG。path 相对编辑器工作目录或为绝对路径，自动建目录。" +
+                      "view 省略时沿用当前视图。restore=true 成功后恢复原视图，默认 false 保留所选视图，失败总是恢复。" +
+                      "strict=true 仅限编辑器相机和 hdr（RGBA16F），要求本帧目标通道已绘制并完成，禁用 HUD。" +
+                      "返回 sourceFrame（从 0 起的管线帧号）、capturedView、forward 和编辑器场景代次。" +
+                      "兼容模式允许回退，ldr 沿用主 RT，通道与帧号未经验证。视图或格式无效返回 INVALID_PARAMS，" +
+                      "视口未就绪返回 NOT_READY，严格源缺失、读取或写入失败返回 ENGINE_ERROR。",
+        Example = """{"path":"/tmp/albedo.png","view":"albedo","restore":true,"strict":true}""")]
+    public object PassCapture(string path, string? view = null, bool restore = false, string format = "hdr",
+        bool strict = false, CliRequest? request = null)
     {
-        if (string.IsNullOrWhiteSpace(path))
-            throw CliError.InvalidParams("path 不能为空", @"示例: {""path"":""/tmp/albedo.png"",""view"":""meshlet""}");
-        if (format != "hdr" && format != "ldr")
-            throw CliError.InvalidParams("format 取值 hdr|ldr", @"hdr=RGBA16F 主 RT；ldr=一次性 BGRA8 RT");
+        if (string.IsNullOrWhiteSpace(path)) throw CliError.InvalidParams("path 不能为空");
+        if (format is not ("hdr" or "ldr") || (strict && format != "hdr"))
+            throw CliError.InvalidParams("format 取值 hdr|ldr，严格捕获仅支持 hdr");
 
-        var viewport = EditorServices.FindViewport()
-            ?? throw CliError.NotReady("3D 视口未就绪",
-                "在编辑器中打开一个项目并切换到世界编辑器标签后再截图");
+        var viewport = RequireViewport();
+        uint previous = NativeEngineBridge.PipelineGetPassDebugView();
+        uint requested = string.IsNullOrWhiteSpace(view) ? previous :
+            (uint)(ResolvePassDebugView(view) ?? throw CliError.InvalidParams($"未知 pass 视图 '{view}'"));
+        var requestedName = NativeEngineBridge.PipelineGetPassDebugViewName(requested);
+        if (strict && (requestedName == null || viewport.IsRuntimePreview || viewport.IsLookingThroughSceneCamera))
+            throw new CliError(CliErrorCodes.EngineError, "严格捕获需要已就绪的编辑器相机和有效视图");
 
-        uint previousIndex = NativeEngineBridge.PipelineGetPassDebugView();
-        string? previousName = restore ? NativeEngineBridge.PipelineGetPassDebugViewName(previousIndex) : null;
-        int? switchIndex = null;
-        if (!string.IsNullOrWhiteSpace(view))
-        {
-            switchIndex = ResolvePassDebugView(view!)
-                ?? throw CliError.InvalidParams($"未知 pass 视图 '{view}'",
-                    "合法值见 editor.schema 的本命令描述；常用：off/albedo/normal/depth/visibility/meshlet/ssao/gi_indirect");
-            NativeEngineBridge.PipelineSetPassDebugView((uint)switchIndex.Value);
-        }
-
-        var resolved = Path.IsPathRooted(path) ? path : Path.GetFullPath(path);
-        var dir = Path.GetDirectoryName(resolved);
-        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-
-        bool restored = false;
-        int width = 0, height = 0;
+        var world = EditorServices.WorldEditor;
+        string resolved = Path.GetFullPath(path);
         try
         {
-            if (!viewport.TryCaptureScreenshot(resolved, format == "ldr" ? 0 : 1, out width, out height))
-                throw new CliError(CliErrorCodes.EngineError,
-                    "截图失败：视口尚未完成首次渲染或引擎忙",
-                    "先等待 1-2 秒后重试，或用 editor.ping 确认 engineInitialized");
+            Directory.CreateDirectory(Path.GetDirectoryName(resolved)!);
+            var result = CaptureWithView(previous, requested, restore, NativeEngineBridge.PipelineSetPassDebugView, () =>
+            {
+                request?.ThrowIfExpired();
+                if (!viewport.TryCaptureScreenshot(resolved, strict ? requested : null,
+                        out int width, out int height, out ulong frame))
+                    throw new CliError(CliErrorCodes.EngineError, $"截图失败，视图 {requestedName}",
+                        strict ? "检查目标通道是否启用、严格捕获接口和本帧提交是否可用" : "检查视口和文件写入权限");
+                var captured = new { width, height, frame, bytes = new FileInfo(resolved).Length,
+                    forward = NativeEngineBridge.PipelineIsEditorMode() };
+                request?.ThrowIfExpired();
+                return captured;
+            });
+            // Keep the original view/viewIndex fields as the post-command state for older clients.
+            var active = NativeEngineBridge.PipelineGetPassDebugView();
+            if (!restore && world != null && requested != previous)
+                world.PassDebugViewIndex = (int)active;
+            return new
+            {
+                path = resolved, result.width, result.height, result.bytes,
+                view = NativeEngineBridge.PipelineGetPassDebugViewName(active),
+                viewIndex = active,
+                restored = restore && !string.IsNullOrWhiteSpace(view) && active == previous,
+                requestedView = requestedName,
+                capturedView = strict ? requestedName : null,
+                sourceFrame = strict ? (ulong?)result.frame : null,
+                result.forward, strict,
+                preset = world?.EditorRenderModeIndex,
+                sceneGuid = world?.ActiveScene?.Guid.Value,
+                sceneGeneration = world?.SceneGeneration
+            };
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new CliError(CliErrorCodes.EngineError, $"无法写入截图 {resolved}", ex.Message);
+        }
+    }
+
+    // Commands run synchronously on the UI thread. Each nested call owns just its own override.
+    internal static T CaptureWithView<T>(uint previous, uint requested, bool restore, Action<uint> select,
+        Func<T> capture)
+    {
+        if (requested == previous) return capture();
+        bool succeeded = false;
+        try
+        {
+            select(requested);
+            T result = capture();
+            succeeded = true;
+            return result;
         }
         finally
         {
-            if (switchIndex.HasValue && restore)
-            {
-                NativeEngineBridge.PipelineSetPassDebugView(previousIndex);
-                restored = true;
-            }
+            if (restore || !succeeded) select(previous);
         }
-
-        var appliedIndex = NativeEngineBridge.PipelineGetPassDebugView();
-        return new
-        {
-            path = resolved,
-            width,
-            height,
-            bytes = File.Exists(resolved) ? new FileInfo(resolved).Length : 0,
-            view = NativeEngineBridge.PipelineGetPassDebugViewName(appliedIndex)
-                   ?? $"view{appliedIndex}",
-            viewIndex = appliedIndex,
-            restored,
-        };
     }
 
     private static EngineViewport3D RequireViewport() =>

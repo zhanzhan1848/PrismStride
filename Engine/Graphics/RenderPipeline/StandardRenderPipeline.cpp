@@ -2189,39 +2189,20 @@ bool StandardRenderPipeline::WorldGIReady() const {
 }
 
 void StandardRenderPipeline::SetEditorMode(bool enabled) {
-    // PassDebugView 激活期间强制留在完整渲染图路径：轻量前向没有 GBuffer/
-    // SSAO/GI 资源，回编辑器前向会让 debug 视图静默失效（典型场景：退出
-    // Play 时 EngineViewport3D 重设 editor mode）。PASS=Off 后恢复正常。
-    if (enabled && debug_view_ != static_cast<u32>(PassDebugView::Off)) {
-        PRIMAL_LOG_STREAM(Info, "Render")
-            << "[Pipeline] SetEditorMode(true) ignored — PassDebugView active ("
-            << (GetPassDebugViewName(debug_view_) ? GetPassDebugViewName(debug_view_) : "?")
-            << "); set PassDebugView=Off to restore editor forward mode" << std::endl;
-        return;
-    }
-    editor_mode_ = enabled;
-    if (forward_renderer_) forward_renderer_->SetEditorMode(enabled);
+    requested_editor_mode_ = enabled;
+    editor_mode_ = enabled && debug_view_ == static_cast<u32>(PassDebugView::Off);
+    if (forward_renderer_) forward_renderer_->SetEditorMode(editor_mode_);
 }
 
 void StandardRenderPipeline::SetPassDebugView(u32 view) {
     if (view >= static_cast<u32>(PassDebugView::Count)) {
-        PRIMAL_LOG_STREAM(Error, "Render")
-            << "[Pipeline] SetPassDebugView: invalid view id " << view
-            << " (0.." << static_cast<u32>(PassDebugView::Count) - 1 << ")" << std::endl;
+        PRIMAL_LOG_STREAM(Error, "Render") << "[Pipeline] Invalid pass debug view " << view;
         return;
     }
     if (debug_view_ == view) return;
     debug_view_ = view;
-    debug_view_fallback_warned_ = false;  // 新视图重新允许一次回退提示
-    if (view != static_cast<u32>(PassDebugView::Off)) {
-        // debug 视图需要完整渲染图（GBuffer/Nanite/SSAO/GI）；轻量前向路径
-        // 没有这些资源。SetEditorMode 在视图激活期间会被守卫忽略。
-        editor_mode_ = false;
-        if (forward_renderer_) forward_renderer_->SetEditorMode(false);
-    } else {
-        editor_mode_ = true;
-        if (forward_renderer_) forward_renderer_->SetEditorMode(true);
-    }
+    debug_view_fallback_warned_ = false;
+    SetEditorMode(requested_editor_mode_);
     PRIMAL_LOG_STREAM(Info, "Render")
         << "[Pipeline] PassDebugView → "
         << (GetPassDebugViewName(view) ? GetPassDebugViewName(view) : "?") << std::endl;
@@ -4981,7 +4962,7 @@ rendergraph::RGResourceHandle StandardRenderPipeline::MakeProbeRadianceSource(
 bool StandardRenderPipeline::ResolvePassDebugViewSource(
     RenderGraph& graph, u32 cbIdx,
     const DeferredLightingOutputs& deferredOut,
-    const FusionOutputs& fusionOut,
+    const FusionOutputs& fusionOut, bool gi_available,
     rendergraph::RGResourceHandle& out_source,
     rendergraph::RGResourceHandle& out_id,
     rendergraph::RGResourceHandle& out_depth,
@@ -5012,6 +4993,20 @@ bool StandardRenderPipeline::ResolvePassDebugViewSource(
     out_cluster_map = clusterMap;
 
     const auto view = static_cast<PassDebugView>(debug_view_);
+    if (strict_debug_capture_) {
+        // Persistent textures can outlive the pass that populated them.
+        if (view == PassDebugView::GIIndirect && !settings_.quality.enable_ddgi && !settings_.quality.enable_ssgi)
+            return false;
+        if (view == PassDebugView::SSAO && !NeedsScreenSpaceAO()) return false;
+        const bool sc_view = view == PassDebugView::SCLightingAtlas || view == PassDebugView::SCAlbedoAtlas ||
+            view == PassDebugView::SCNormalAtlas || view == PassDebugView::SCDepthAtlas ||
+            view == PassDebugView::SCEmissive || view == PassDebugView::SCShadowVis ||
+            view == PassDebugView::SCIndirect || view == PassDebugView::SCTileRadiance ||
+            view == PassDebugView::SCTileAux;
+        if (sc_view && !sc_pass_available_this_frame_) return false;
+        if ((view == PassDebugView::MeshID || view == PassDebugView::ClusterID) &&
+            clusterMap == handles::INVALID_RESOURCE) return false;
+    }
     switch (view) {
         case PassDebugView::Albedo:
             out_source = graph.ImportResource("PassDebug_GBufferAlbedo", gpuDraw.GetGBufferAlbedo());
@@ -5046,8 +5041,8 @@ bool StandardRenderPipeline::ResolvePassDebugViewSource(
             out_source = deferredOut.deferred_output_rg;
             break;
         case PassDebugView::GIIndirect:
-            if (!fusionOut.output_rg.IsValid()) return false;
-            out_source = fusionOut.output_rg;
+            if (!gi_available || !fusionOut.indirect_rg.IsValid()) return false;
+            out_source = fusionOut.indirect_rg;
             break;
         case PassDebugView::SPGI:
             if (!screen_probe_pass_ || !screen_probe_pass_->IsInitialized() ||
@@ -5169,6 +5164,7 @@ void StandardRenderPipeline::ResizeSSAOForGBuffer(RenderGraph& graph, ResourceHa
 }
 
 void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbIdx) {
+    sc_pass_available_this_frame_ = false;
     CaptureWorldLights(*current_scene_);
     auto& graph = *renderGraph_;
     auto& gpuDraw = nanite::GPUDrivenDrawPipeline::Get();
@@ -5838,6 +5834,7 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
             recorded_surface_cache_ = true;
             const auto scOut = surface_cache_pass_->AddPass(graph, RGResourceHandle{}, nullLightBuf,
                                                             frameDataGi, static_cast<u32>(frameCount_));
+            sc_pass_available_this_frame_ = scOut.lighting_atlas.IsValid();
             // T1.1 (C2): reuse the producer's own RG identity instead of
             // re-importing the same physical atlas as "SCLightingAtlas".
             scLightingRG = scOut.lighting_atlas;
@@ -6823,7 +6820,7 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
     // Meshlet / SDF-slice / vector-field / voxel visualizations blended onto
     // the tone-mapped frame. Debug pipelines lazy-init on the first enabled
     // frame; view comes from the Render()/RenderWithCommandBuffer() argument.
-    if (geometry_debug_settings_.enable && frame_view_ && postToonColor.IsValid()) {
+    if (!strict_debug_capture_ && geometry_debug_settings_.enable && frame_view_ && postToonColor.IsValid()) {
         auto gbufferDepthGD = graph.ImportResource("GBufferDepth_GeometryDebug",
                                                    gpuDraw.GetGBufferDepthSampleable());
         AddGeometryDebugPass(graph, postToonColor, gbufferDepthGD,
@@ -6848,7 +6845,7 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
     u32 pdAuxCount = 0;
     if (debug_view_ != static_cast<u32>(PassDebugView::Off) &&
         pass_debug_view_module_ && pass_debug_view_module_->IsInitialized()) {
-        passDebugActive = ResolvePassDebugViewSource(graph, cbIdx, deferredOut, fusionOut,
+        passDebugActive = ResolvePassDebugViewSource(graph, cbIdx, deferredOut, fusionOut, fuseGI,
                                                      pdSource, pdId, pdDepth, pdClusterMap,
                                                      pdAuxBuffer, pdAuxCount);
         if (!passDebugActive && !debug_view_fallback_warned_) {
@@ -6872,6 +6869,7 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
         dvIn.render_width = target_width_ > 0 ? target_width_ : render_width_;
         dvIn.render_height = target_height_ > 0 ? target_height_ : render_height_;
         dvIn.view = static_cast<PassDebugView>(debug_view_);
+        if (strict_debug_capture_) dvIn.draw_recorded = &debug_view_drawn_;
         dvIn.inv_view_proj = proj_matrix_ * view_matrix_;  // 保留（反投影诊断用）
         dvIn.proj = proj_matrix_;
         // 近远平面：引擎约定 0.1/1000（SSAOFilter.metal 同值）； Depth 视图线性化用。
@@ -6881,7 +6879,7 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
                 dvIn.output_format = current_output_format_;
                 pass_debug_view_module_->AddPass(graph, dvIn);
         finalOutputNode = dvIn.backbuffer_rg;
-    } else if (sdf_visualization_enabled_ && sdf_viz_module_ && sdf_viz_module_->IsInitialized()) {
+    } else if (!strict_debug_capture_ && sdf_visualization_enabled_ && sdf_viz_module_ && sdf_viz_module_->IsInitialized()) {
         // SDF visualization replaces the normal scene output.
         SDFVisualizationInputs vizIn;
         vizIn.backbuffer_rg = graph.ImportResource("BackBuffer", backBuffer);
@@ -6905,7 +6903,7 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
             vizIn.offline_sdf_resolution = offline_sdf_resolution_;
         }
         sdf_viz_module_->AddPass(graph, vizIn);
-    } else if (neural_debug_enabled_ && neural_debug_module_ &&
+    } else if (!strict_debug_capture_ && neural_debug_enabled_ && neural_debug_module_ &&
                neural_debug_module_->IsInitialized()) {
         // M0 神经渲染 debug 视图：左半屏 MLP 推理重建，右半屏 GT 参考函数。
         NeuralDebugInputs ndIn;
@@ -6952,7 +6950,7 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
         blitIn.render_height = target_height_ > 0 ? target_height_ : render_height_;
         // R2.1 神经帧生成：回读当帧 blit 输入 + 上传上轮插值结果；
         // present 开启且插值帧就绪时 FinalBlit 换源为插值纹理。
-        if (neural_framegen_module_ && neural_framegen_module_->IsInitialized()) {
+        if (!strict_debug_capture_ && neural_framegen_module_ && neural_framegen_module_->IsInitialized()) {
             NeuralFrameGenInputs fgIn;
             fgIn.blit_input = blitIn.input_rg;
             fgIn.render_width = blitIn.render_width;
@@ -6972,7 +6970,7 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
 
     // M8/T8.5: probe sphere overlay — after the tonemapped blit so spheres
     // composite over the final LDR image, depth-occluded by the gbuffer.
-    if (probe_sphere_debug_ && probe_sphere_module_ && probe_sphere_module_->IsInitialized() &&
+    if (!strict_debug_capture_ && probe_sphere_debug_ && probe_sphere_module_ && probe_sphere_module_->IsInitialized() &&
         ddgi_pass_ && ddgi_pass_->IsInitialized()) {
         const auto& vol = ddgi_pass_->GetVolumeData();
         const u32 probeCount = vol.ProbeCountTotal;
@@ -7035,7 +7033,7 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
     // [WRC] WRC 探针球 overlay（PassDebugView WRC Probes 开关）：与 DDGI
     // variant 同构——球体复合在最终 LDR 之上、GBuffer 深度遮挡；数据源换
     // wrc_volumes_[0]（规则格 + 单缓冲 probe data，槽位无关）。
-    if (wrc_probe_debug_ && probe_sphere_module_ && probe_sphere_module_->IsInitialized() &&
+    if (!strict_debug_capture_ && wrc_probe_debug_ && probe_sphere_module_ && probe_sphere_module_->IsInitialized() &&
         probe_sphere_module_->HasWrcPipeline() &&
         wrc_volumes_[0] && wrc_volumes_[0]->IsInitialized()) {
         const auto& wrcParams = wrc_volumes_[0]->GetParams();
@@ -7071,7 +7069,7 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
     }
 
     // runtime-ui S1：UI 叠在最终 LDR（及可选探针球）之上。
-    if (ui_overlay_module_ && ui_overlay_module_->IsInitialized() && ui_overlay_module_->HasContent()) {
+    if (!strict_debug_capture_ && ui_overlay_module_ && ui_overlay_module_->IsInitialized() && ui_overlay_module_->HasContent()) {
         UiOverlayInputs uiIn;
         uiIn.backbuffer_rg = graph.ImportResource("BackBuffer_UiOverlay", backBuffer);
         uiIn.blit_output_rg = finalOutputNode;
@@ -7495,15 +7493,29 @@ static void ReportGraphPassTimes(RenderGraph& graph) {
     static std::vector<double> frameTotals;
     static u32 frames = 0;
 
-    double thisFrameTotal = 0.0;
-    for (const auto& [name, ms] : graph.GetPassExecutionTimes()) {
-        sumMs[name] += ms;
-        cnt[name] += 1;
-        valsMs[name].push_back(ms);
-        thisFrameTotal += ms;
+    static u32 missing = 0;
+    static u32 samples = 0;
+    const auto& timings = graph.GetPassExecutionTimes();
+    if (graph.HasFreshTimestampResults() && graph.WasTimestampQueryReadSuccessful() && !timings.empty()) {
+        double thisFrameTotal = 0.0;
+        for (const auto& [name, ms] : timings) {
+            sumMs[name] += ms;
+            cnt[name] += 1;
+            valsMs[name].push_back(ms);
+            thisFrameTotal += ms;
+        }
+        frameTotals.push_back(thisFrameTotal);
+        ++samples;
+    } else {
+        ++missing;
     }
-    frameTotals.push_back(thisFrameTotal);
     if (++frames < 120) return;
+    PRIMAL_LOG_STREAM(Error, "Render") << "[RG-Perf] valid=" << samples << " missing=" << missing
+                                       << " observations=" << frames << std::endl;
+    if (!samples) {
+        frames = missing = 0;
+        return;
+    }
 
     auto percentile = [](std::vector<double> v, double p) -> double {
         if (v.empty()) return 0.0;
@@ -7521,15 +7533,15 @@ static void ReportGraphPassTimes(RenderGraph& graph) {
     std::vector<std::pair<std::string, double>> rows;
     double total = 0.0;
     for (const auto& [n, s] : sumMs) {
-        rows.push_back({n, s / frames});
-        total += s / frames;
+        rows.push_back({n, s / samples});
+        total += s / samples;
     }
     std::sort(rows.begin(), rows.end(),
               [](const auto& a, const auto& b) { return a.second > b.second; });
 
-    PRIMAL_LOG_STREAM(Error, "Render") << "[RG-Perf] === GPU ms/frame over last " << frames << " frames ===" << std::endl;
+    PRIMAL_LOG_STREAM(Error, "Render") << "[RG-Perf] === GPU pass ms over " << samples << " valid samples ===" << std::endl;
     // sun-audit P3: 帧总 GPU 时间 P50/P95（切镜尖峰在此窗口内可见）
-    PRIMAL_LOG_STREAM(Error, "Render") << "[RG-Perf] FRAME_TOTAL p50=" << totalP50
+    PRIMAL_LOG_STREAM(Error, "Render") << "[RG-Perf] PASS_SUM p50=" << totalP50
                                        << " p95=" << totalP95
                                        << " mean=" << totalMean << " ms" << std::endl;
     u32 shown = 0;
@@ -7544,7 +7556,7 @@ static void ReportGraphPassTimes(RenderGraph& graph) {
     cnt.clear();
     valsMs.clear();
     frameTotals.clear();
-    frames = 0;
+    frames = missing = samples = 0;
 }
 
 // Same platform gate as LumenDDGIPass::VarianceFenceEnabled: the ticket
@@ -7579,6 +7591,9 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
 {
     cpu_stall_audit::Scope cpuRender("render.with_command_buffer");
     geometry_frame_deferred_ = false;
+    debug_view_drawn_ = false;
+    indirect_drawn_ = false;
+    sc_pass_available_this_frame_ = false;
     if (!CanRecordFrame() || !RecoverPendingSubmission()) return;
     lumen::LightDispatchRecording lightRecording{};
     if (borrowed_light_slots_) {
@@ -8360,13 +8375,16 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             SyncEntitiesToRenderScene(scene);
         }
         forward_renderer_->SetRenderScene(&scene);
-        // Sync geometry entities for line overlay
-        if (!geometry_entity_ids_.empty()) {
+        // Strict captures exclude the editor's wire overlays.
+        if (strict_debug_capture_) {
+            forward_renderer_->ClearGeometryEntities();
+        } else if (!geometry_entity_ids_.empty()) {
             forward_renderer_->SetGeometryEntities(geometry_entity_ids_);
         }
         forward_renderer_->Render(cmd, view_matrix_, proj_matrix_, camera_position_,
-                                  target, cbIdx % 3, targetDesc.format, {target_width_, target_height_});
-        if (ui_overlay_module_ && ui_overlay_module_->HasContent())
+                                  target, cbIdx % 3, targetDesc.format, {target_width_, target_height_},
+                                  strict_debug_capture_ ? &debug_view_drawn_ : nullptr);
+        if (!strict_debug_capture_ && ui_overlay_module_ && ui_overlay_module_->HasContent())
             ui_overlay_module_->Render(cmd, target, cbIdx, target_width_, target_height_, targetDesc.format);
 
         // PCG SDF: dispatch voxelization via data_provider_ when set (Strategy
@@ -8476,7 +8494,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     // ray-march pass. This avoids resource-state conflicts with passes whose
     // outputs would otherwise have no downstream consumer.
     // ========================================================================
-    if (sdf_visualization_enabled_ && sdf_viz_module_ && sdf_viz_module_->IsInitialized()) {
+    if (!strict_debug_capture_ && sdf_visualization_enabled_ && sdf_viz_module_ && sdf_viz_module_->IsInitialized()) {
         renderGraph_->Clear();
         auto& graph = *renderGraph_;
 
@@ -8522,7 +8540,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     // Neural debug early-out (PRIMAL_NEURAL_DEBUG=1): fullscreen hash-encode +
     // MLP inference view, same early-out shape as the SDF visualization above.
     // ========================================================================
-    if (neural_debug_enabled_ && neural_debug_module_ &&
+    if (!strict_debug_capture_ && neural_debug_enabled_ && neural_debug_module_ &&
         neural_debug_module_->IsInitialized()) {
         renderGraph_->Clear();
         auto& graph = *renderGraph_;
@@ -8903,6 +8921,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
                 recorded_surface_cache_ = true;
                 const auto scOut = surface_cache_pass_->AddPass(graph, RGResourceHandle{}, nullLightBuf,
                     frameDataGi, static_cast<u32>(frameCount_), lightRecording);
+                sc_pass_available_this_frame_ = scOut.lighting_atlas.IsValid();
                 if (borrowed_light_slots_ && !scOut.lighting_atlas.IsValid()) {
                     DiscardCurrentRecording(cbIdx);
                     requires_recording_rebuild_ = true;
@@ -9494,6 +9513,8 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
                     gbufferDepthDL,gbufferNormalDL,scLightingRG,[&gpuDraw,frame=static_cast<u32>(frameCount_)](math::v2& jitter) {
                         return gpuDraw.GetLastRasterJitterNDC(frame,jitter);
                     });
+            if (strict_debug_capture_ && debug_view_ == static_cast<u32>(PassDebugView::GIIndirect))
+                fusionIn.indirect_draw_recorded = &indirect_drawn_;
             fusionOut = fusion_module_->AddPasses(graph, fusionIn);
             if (deferred_samples_ != handles::INVALID_RESOURCE && std::getenv("PRIMAL_F350_GI_BINDINGS")) {
                 struct GISamples { RGResourceHandle textures[5]; };
@@ -9991,7 +10012,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         }
 
         // Geometry debug overlay — mirrors BuildRenderGraph Step 10.7.
-        if (geometry_debug_settings_.enable && frame_view_ && postToonColorRWCB.IsValid()) {
+        if (!strict_debug_capture_ && geometry_debug_settings_.enable && frame_view_ && postToonColorRWCB.IsValid()) {
             auto gbufferDepthGDRWCB = graph.ImportResource("GBufferDepth_GeometryDebug_RWCB",
                                                            gpuDraw.GetGBufferDepthSampleable());
             AddGeometryDebugPass(graph, postToonColorRWCB, gbufferDepthGDRWCB,
@@ -10009,7 +10030,12 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             ResourceHandle pdClusterMap{handles::INVALID_RESOURCE};
             ResourceHandle pdAuxBuffer{handles::INVALID_RESOURCE};
             u32 pdAuxCount = 0;
-            if (ResolvePassDebugViewSource(graph, cbIdx, deferredOut, fusionOut,
+            const auto passView = static_cast<PassDebugView>(debug_view_);
+            const bool sourceMissing = strict_debug_capture_ &&
+                ((passView == PassDebugView::SSAO && !ssaoOut.ssao_output.IsValid()) ||
+                 ((passView == PassDebugView::SPGI || passView == PassDebugView::SPGIRaw) &&
+                  !spgiOut.gi_output.IsValid()));
+            if (!sourceMissing && ResolvePassDebugViewSource(graph, cbIdx, deferredOut, fusionOut, fuseGI,
                                            pdSource, pdId, pdDepth, pdClusterMap,
                                            pdAuxBuffer, pdAuxCount)) {
                 PassDebugViewInputs dvIn;
@@ -10024,6 +10050,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
                 dvIn.render_width = target_width_ > 0 ? target_width_ : render_width_;
                 dvIn.render_height = target_height_ > 0 ? target_height_ : render_height_;
                 dvIn.view = static_cast<PassDebugView>(debug_view_);
+                if (strict_debug_capture_) dvIn.draw_recorded = &debug_view_drawn_;
                 dvIn.inv_view_proj = proj_matrix_ * view_matrix_;
                 dvIn.proj = proj_matrix_;
                 dvIn.near_plane = 0.1f;
@@ -10076,13 +10103,20 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
                 blitIn.input_tex = deferredOut.deferred_output_tex;
             }
         }
+        if (strict_debug_capture_ && debug_view_ == 0) {
+            // Require the current post-process output for a normal capture.
+            if (!postToonColorRWCB.IsValid()) blitIn.input_rg = {};
+            else blitIn.input_rg = postToonColorRWCB;
+            blitIn.input_tex = handles::INVALID_RESOURCE;
+            blitIn.draw_recorded = &debug_view_drawn_;
+        }
         blitIn.output_format = targetDesc.format;
         blitIn.backbuffer_rg = graph.ImportResource("BackBuffer", target);
         blitIn.current_buffer_index = cbIdx;
         blitIn.render_width = target_width_ > 0 ? target_width_ : render_width_;
         blitIn.render_height = target_height_ > 0 ? target_height_ : render_height_;
         // R2.1 神经帧生成（RenderWithCommandBuffer 路径，同 BuildRenderGraph）。
-        if (neural_framegen_module_ && neural_framegen_module_->IsInitialized()) {
+        if (!strict_debug_capture_ && neural_framegen_module_ && neural_framegen_module_->IsInitialized()) {
             NeuralFrameGenInputs fgIn;
             fgIn.blit_input = blitIn.input_rg;
             fgIn.render_width = blitIn.render_width;
@@ -10116,7 +10150,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
                           << std::endl;
             }
         }
-        if (probe_sphere_debug_ && probe_sphere_module_ && probe_sphere_module_->IsInitialized() &&
+        if (!strict_debug_capture_ && probe_sphere_debug_ && probe_sphere_module_ && probe_sphere_module_->IsInitialized() &&
             ddgi_pass_ && ddgi_pass_->IsInitialized()) {
             const auto& volPS = ddgi_pass_->GetVolumeData();
             if (volPS.ProbeCountTotal > 0) {
@@ -10166,7 +10200,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         }
 
         // [WRC] WRC 探针球 overlay（RWCB 镜像——Sponza 测试驱动本入口）。
-        if (wrc_probe_debug_ && probe_sphere_module_ && probe_sphere_module_->IsInitialized() &&
+        if (!strict_debug_capture_ && wrc_probe_debug_ && probe_sphere_module_ && probe_sphere_module_->IsInitialized() &&
             probe_sphere_module_->HasWrcPipeline() &&
             wrc_volumes_[0] && wrc_volumes_[0]->IsInitialized()) {
             const auto& wrcParams = wrc_volumes_[0]->GetParams();
@@ -10200,7 +10234,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             }
         }
 
-        if (ui_overlay_module_ && ui_overlay_module_->IsInitialized() && ui_overlay_module_->HasContent()) {
+        if (!strict_debug_capture_ && ui_overlay_module_ && ui_overlay_module_->IsInitialized() && ui_overlay_module_->HasContent()) {
             UiOverlayInputs uiIn;
             uiIn.backbuffer_rg = graph.ImportResource("BackBuffer_UiOverlay", target);
             uiIn.blit_output_rg = blitBackbufferRG;
@@ -10447,7 +10481,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
 
         forward_renderer_->Render(cmd, view_matrix_, proj_matrix_, camera_position_,
                                   target, cbIdx % 3, targetDesc.format, {target_width_, target_height_});
-        if (ui_overlay_module_ && ui_overlay_module_->HasContent())
+        if (!strict_debug_capture_ && ui_overlay_module_ && ui_overlay_module_->HasContent())
             ui_overlay_module_->Render(cmd, target, cbIdx, target_width_, target_height_, targetDesc.format);
 
         // PCG SDF: dispatch voxelization + issue readback after scene render
@@ -10553,7 +10587,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     stats_.timestampReadMax = renderGraph_->GetTimestampReadMax();
     stats_.timestampPreviousBound = renderGraph_->GetTimestampPreviousBound();
 
-    if (gpuOptimizer_) {
+    if (gpuOptimizer_ && stats_.timestampResultsFresh && stats_.timestampQueryReadOk) {
         for (const auto& [passName, timeMs] : stats_.passExecutionTimes) {
             gpuOptimizer_->RecordPassExecutionTime(passName, timeMs);
         }

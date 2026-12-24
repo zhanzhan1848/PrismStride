@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <bit>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -975,14 +976,9 @@ void RenderGraph::ResolveTimestamps() {
     if (timingEnabled) timestampQueryReadCpuMs_ =
         std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-queryStart).count();
     timestampQueryReadOk_ = readOk;
-    // In the opt-in Vulkan nonblocking path, false means at least one query
-    // may still be pending. The driver is permitted to have written a subset:
-    // do not publish those pairs or clear the last accepted timing map. This
-    // records a non-fresh, unsuccessful read, not a zero-cost frame. The
-    // existing two-slot ring does not retain/retry this sample after reuse.
-    const char* nonblocking = std::getenv("PRIMAL_VK_QUERY_NONBLOCKING");
-    if (!readOk && device_.GetPlatform()==rhi::RHIPlatform::Vulkan &&
-        nonblocking && std::strcmp(nonblocking,"1")==0) {
+    // A failed read may have written only part of the buffer. Keep the last
+    // accepted results for diagnostics without marking them fresh.
+    if (!readOk) {
         frameData.ready = false;
         return;
     }
@@ -991,35 +987,35 @@ void RenderGraph::ResolveTimestamps() {
         PRIMAL_LOG_STREAM(Error, "Render") << "[RG-TSdbg] readOk=" << readOk << " passes=" << passCount
                   << " t[0]=" << results[0] << " t[1]=" << results[1] << std::endl;
     }
-    // T8.13/P0: MoltenVK quirk — vkGetQueryPoolResults can return
-    // VK_NOT_READY even when WAIT_BIT was set, while the results buffer
-    // already holds valid staged timestamps. Trust the per-pair validity
-    // filter below instead of the boolean.
+    // Publish only complete, monotonically newer query ranges. Duplicate
+    // pass names represent multiple invocations and their durations are summed.
     {
-        passExecutionTimes_.clear();
-        
-        // 假设 1 tick = 1 nanosecond (Apple Silicon Metal)
-        // 转换为毫秒: / 1,000,000.0
-        double timestampPeriod = device_.GetTimestampPeriod();
+        std::unordered_map<std::string, double> times;
+        const double timestampPeriod = device_.GetTimestampPeriod();
+        // The engine uses fast-math. Inspect IEEE bits so NaN/Inf cannot be optimized away.
+        const auto positiveFinite = [](double x) {
+            const u64 bits = std::bit_cast<u64>(x);
+            return bits > 0 && bits < 0x7ff0000000000000ULL;
+        };
+        bool valid = positiveFinite(timestampPeriod);
         
         for (u32 i = 0; i < passCount; ++i) {
-            u64 start = results[2 * i];
-            u64 end = results[2 * i + 1];
-            
-            // 简单的溢出检查和有效性检查
-            if (end > start && start != 0) {
-                if (!timestampReadMin_ || start < timestampReadMin_) timestampReadMin_ = start;
-                if (end > timestampReadMax_) timestampReadMax_ = end;
-                double durationMs = static_cast<double>(end - start) * timestampPeriod / 1000000.0;
-                passExecutionTimes_[frameData.passNames[i]] = durationMs;
+            const u64 start = results[2 * i];
+            const u64 end = results[2 * i + 1];
+            if (!start || end <= start) {
+                valid = false;
+                continue;
             }
+            if (!timestampReadMin_ || start < timestampReadMin_) timestampReadMin_ = start;
+            if (end > timestampReadMax_) timestampReadMax_ = end;
+            const double durationMs = static_cast<double>(end - start) * timestampPeriod / 1000000.0;
+            if (!positiveFinite(durationMs)) valid = false;
+            times[frameData.passNames[i]] += durationMs;
         }
-        // MoltenVK may return false despite valid staged pairs. Authenticate
-        // the complete valid-pair tick range against the last accepted range;
-        // stale or overlapping values are rejected even when readOk is true.
-        if (timestampReadMin_ && timestampReadMax_ > timestampReadMin_ &&
+        if (valid && timestampReadMin_ && timestampReadMax_ > timestampReadMin_ &&
             timestampReadMin_ > timestampLastTickBound_ &&
             frameData.recordingSequence > timestampResolvedSequence_) {
+            passExecutionTimes_ = std::move(times);
             timestampResolvedSequence_ = frameData.recordingSequence;
             timestampLastTickBound_ = timestampReadMax_;
             timestampResultsFresh_ = true;

@@ -3373,7 +3373,8 @@ void ForwardSceneRenderer::Render(RHICommandBuffer* cmd,
                                     ResourceHandle backbuffer,
                                     u32 frame_index,
                                     DataFormat backbuffer_format,
-                                    math::u32v2 output_size) {
+                                    math::u32v2 output_size,
+                                    bool* strict_draw_recorded) {
     if (!initialized_) return;
     if (!scene_loaded_) {
         bool hasStream = false;
@@ -4248,7 +4249,7 @@ void ForwardSceneRenderer::Render(RHICommandBuffer* cmd,
 
             cmd->EndRenderPass();
         }    };
-    if (resampling) drawLines(lighting_output_[idx], DataFormat::RGBA16_Float);
+    if (resampling && !strict_draw_recorded) drawLines(lighting_output_[idx], DataFormat::RGBA16_Float);
 
     // Pass 5: Blit to backbuffer
     {
@@ -4273,17 +4274,25 @@ void ForwardSceneRenderer::Render(RHICommandBuffer* cmd,
         rpDesc.colorAttachments[0].clearValue = ClearValue{math::v4{1.0f, 0.0f, 0.0f, 1.0f}};
         cmd->BeginRenderPass(rpDesc);
 
-        cmd->BindGraphicsPipeline(active_preset_ == BuiltinScenePipeline::Forward
-            ? blit_pipeline_ : presets_[static_cast<unsigned>(active_preset_)].pipeline);
+        const auto terminal_pipeline = active_preset_ == BuiltinScenePipeline::Forward
+            ? blit_pipeline_ : presets_[static_cast<unsigned>(active_preset_)].pipeline;
+        if (terminal_pipeline == handles::INVALID_PIPELINE ||
+            (strict_draw_recorded && (lighting_output_[idx] == handles::INVALID_RESOURCE ||
+                                      blit_ds_[idx] == handles::INVALID_DESCRIPTOR_SET))) {
+            cmd->EndRenderPass();
+            return;
+        }
+        cmd->BindGraphicsPipeline(terminal_pipeline);
         cmd->SetViewport({{0, 0}, {float(output_size.x), float(output_size.y)}, 0, 1});
         cmd->SetScissor({{0, 0}, output_size});
         const DescriptorSetHandle sets[] = {blit_ds_[idx]};
         cmd->BindDescriptorSets(PipelineBindPoint::Graphics, blit_layout_, 0, 1, sets, 0, nullptr);
         cmd->Draw(3, 0, 1, 0);
+        if (strict_draw_recorded) *strict_draw_recorded = true;
         cmd->EndRenderPass();
     }
 
-    if (!resampling) drawLines(backbuffer, backbuffer_format);
+    if (!resampling && !strict_draw_recorded) drawLines(backbuffer, backbuffer_format);
 }
 
 // T4.6.5 part 38: ParticlePass runtime wiring. Blends additive particles over

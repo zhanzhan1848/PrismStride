@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -148,7 +149,7 @@ public sealed class CliServer : IDisposable
                 catch (OperationCanceledException) { break; }
                 catch (IOException) { break; }                    // reset / broken pipe
 
-                var receivedAt = DateTime.UtcNow;
+                var receivedAt = Stopwatch.GetTimestamp();
                 CliRequest request;
                 try
                 {
@@ -177,7 +178,7 @@ public sealed class CliServer : IDisposable
 
     /// <summary>Marshal handler execution onto the host thread, measure queue
     /// latency, then write the response from the network side.</summary>
-    private async Task DispatchAsync(Stream stream, CliRequest request, DateTime receivedAt)
+    private async Task DispatchAsync(Stream stream, CliRequest request, long receivedAt)
     {
         // Pre-assigned so a misbehaving marshaler (never runs the work)
         // still produces a response instead of an NRE on the wire.
@@ -187,10 +188,12 @@ public sealed class CliServer : IDisposable
             Ok = false,
             Error = new() { Code = CliErrorCodes.Internal, Message = "host dispatch did not execute" },
         };
+        long? startedAt = null;
         try
         {
             await _marshal(async () =>
             {
+                startedAt = Stopwatch.GetTimestamp();
                 response = await _registry.InvokeAsync(request).ConfigureAwait(true);
             }).ConfigureAwait(false);
         }
@@ -207,7 +210,7 @@ public sealed class CliServer : IDisposable
 
         response.Meta = new CliResponseMeta
         {
-            QueueMs = Math.Round((DateTime.UtcNow - receivedAt).TotalMilliseconds, 2),
+            QueueMs = Math.Round(Stopwatch.GetElapsedTime(receivedAt, startedAt ?? Stopwatch.GetTimestamp()).TotalMilliseconds, 2),
             ExecMs = response.Meta?.ExecMs ?? 0,
         };
         await WriteResponseAsync(stream, response).ConfigureAwait(false);

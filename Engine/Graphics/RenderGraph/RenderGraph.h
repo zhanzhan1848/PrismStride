@@ -119,7 +119,8 @@ public:
 
     RenderGraphResource* GetResource(RGResourceHandle handle);
 
-    // 获取上一帧各Pass的GPU耗时 (ms)
+    // 最近一次完整有效读回的各 Pass GPU 耗时 (ms)。同名 Pass 的耗时相加。
+    // 仅 HasFreshTimestampResults() 为 true 时代表本次新读回。
     const std::unordered_map<std::string, double>& GetPassExecutionTimes() const { return passExecutionTimes_; }
     bool AreTimestampsEnabled() const { return timestampsEnabled_; }
     u64 GetTimestampRecordingSequence() const { return timestampRecordingSequence_; }

@@ -1033,6 +1033,15 @@ FusionOutputs FusionCompositeModule::AddPasses(rendergraph::RenderGraph& graph, 
             const DescriptorSetHandle sets[] = { indirect_ds_[cbIdx] };
             cmd->BindDescriptorSets(PipelineBindPoint::Graphics, indirect_layout_, 0, 1, sets, 0, nullptr);
             cmd->Draw(3, 0, 1, 0);
+            if (inputs.indirect_draw_recorded && !inputs.environment_only) {
+                const bool ddgi = params[1].resource != inputs.black_texture;
+                const bool spgi = params[2].resource != inputs.black_texture;
+                // Native Metal blends the available inputs. The Vulkan/D3D12
+                // gain UBO may instead select a single source.
+                *inputs.indirect_draw_recorded = (isVk && paramCount == 7 && fusionMode != 0.0f)
+                    ? (fusionMode == 1.0f ? spgi : ddgi)
+                    : (ddgi || spgi || ssgiTex != inputs.black_texture);
+            }
             if (auto* r = p0rg::Match(context.graph))
                 r->bindings.push_back({"fusion", r->pass, cbIdx, params[4].binding, sets[0], params[4].resource});
             // Only on the three recreation readback frames. Record the actual

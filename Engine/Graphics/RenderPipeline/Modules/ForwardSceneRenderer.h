@@ -68,7 +68,8 @@ public:
                 rhi::ResourceHandle backbuffer,
                 u32 frame_index,
                 rhi::DataFormat backbuffer_format = rhi::DataFormat::BGRA8_UNorm,
-                math::u32v2 output_size = {0, 0});
+                math::u32v2 output_size = {0, 0},
+                bool* strict_draw_recorded = nullptr);
 
     // Metal one-bounce screen-space diffuse GI, composited before tone mapping.
     bool SetScreenSpaceGIEnabled(bool enabled);

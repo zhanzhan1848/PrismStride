@@ -69,6 +69,8 @@ struct FusionInputs {
     // 本位只决定 fusion 像素读哪路。PRIMAL_FUSION_PERPIXEL=1 整体回滚旧
     // 逐像素置信度混合（A/B）。
     bool pixel_gi_spgi_only = false;
+    // Optional receipt for a strict indirect capture, owned by the recording pipeline.
+    bool* indirect_draw_recorded = nullptr;
 
     // sun-audit P1（暗地面 GI 逐段查）: GI_LADDER_DUMP 能量台账输入——
     // 直射可见性（ShadowFilter 半分辨率 R8，读回的是上一完成帧内容，锁定

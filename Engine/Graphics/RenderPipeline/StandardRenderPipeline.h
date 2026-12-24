@@ -446,10 +446,13 @@ public:
     rhi::RHIDeviceBase* GetDevice() const { return device_; }
 
     // --- Editor mode (lightweight forward rendering) ---
-    // PassDebugView 激活期间 SetEditorMode(true) 被忽略（debug 视图需要完整
-    // 渲染图路径；PASS=Off 后恢复正常切换语义，见 SetPassDebugView）。
+    // Debug views use the full graph, preserving the latest requested mode for Off.
     void SetEditorMode(bool enabled);
     bool IsEditorMode() const { return editor_mode_; }
+    void SetStrictDebugCapture(bool enabled) { strict_debug_capture_ = enabled; }
+    bool WasDebugViewDrawn() const {
+        return debug_view_drawn_ && (debug_view_ != static_cast<u32>(PassDebugView::GIIndirect) || indirect_drawn_);
+    }
     bool LoadEditorScene(const std::string& model_path) {
         if (!forward_renderer_) return false;
         return forward_renderer_->LoadScene(model_path);
@@ -790,7 +793,7 @@ private:
     // 用处理。
     bool ResolvePassDebugViewSource(rendergraph::RenderGraph& graph, u32 cbIdx,
                                     const DeferredLightingOutputs& deferredOut,
-                                    const FusionOutputs& fusionOut,
+                                    const FusionOutputs& fusionOut, bool gi_available,
                                     rendergraph::RGResourceHandle& out_source,
                                     rendergraph::RGResourceHandle& out_id,
                                     rendergraph::RGResourceHandle& out_depth,
@@ -818,6 +821,7 @@ private:
     bool track_resource_submissions_{false};
     bool meshlet_page_draw_{false};
     bool recorded_surface_cache_{false};
+    bool sc_pass_available_this_frame_{false};
     bool borrowed_light_slots_{};
     lumen::LightDispatchSlots light_slots_;
     lumen::LightDispatchRecording light_recording_{};
@@ -937,6 +941,10 @@ private:
     // --- Forward Renderer (Editor mode) ---
     std::unique_ptr<ForwardSceneRenderer> forward_renderer_;
     bool editor_mode_{false};
+    bool requested_editor_mode_{false};
+    bool strict_debug_capture_{false};
+    bool debug_view_drawn_{false};
+    bool indirect_drawn_{false};
 
     // --- Pipeline modules ---
     std::unique_ptr<ShadowMapModule> shadow_module_;

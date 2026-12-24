@@ -11,6 +11,7 @@ struct FinalBlitInputs {
     rendergraph::RGResourceHandle input_rg;
     rhi::ResourceHandle input_tex;
     rendergraph::RGResourceHandle backbuffer_rg;
+    bool* draw_recorded = nullptr;
     u32 current_buffer_index = 0;
     u32 render_width = 0;
     u32 render_height = 0;

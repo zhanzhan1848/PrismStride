@@ -24,6 +24,18 @@ public sealed class CliRequest
     [JsonPropertyName("params")]
     public JsonElement Params { get; set; } = default;
 
+    // Both ends of this local socket share the OS uptime clock. Older clients
+    // and requests with an infinite timeout omit the deadline.
+    [JsonPropertyName("deadlineUptimeMs")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? DeadlineUptimeMs { get; set; }
+
+    public void ThrowIfExpired()
+    {
+        if (DeadlineUptimeMs is long deadline && Environment.TickCount64 >= deadline)
+            throw new CliError(CliErrorCodes.EngineError, $"命令 {Verb} 已超时");
+    }
+
     [JsonIgnore]
     public bool HasParams => Params.ValueKind is JsonValueKind.Object or JsonValueKind.Array;
 }

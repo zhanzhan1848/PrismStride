@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using Primal.CliFramework;
+using PrimalEditor_Avalonia.Cli;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
 using Xunit;
@@ -17,6 +18,25 @@ public sealed class FrameCaptureInfrastructureTests : IDisposable
     public void Dispose()
     {
         try { Directory.Delete(_dir, true); } catch { }
+    }
+
+    [Fact]
+    public void CaptureWithView_RestoresNestedOverridesAndOnlyPersistsSuccess()
+    {
+        uint current = 3;
+        void Select(uint view) => current = view;
+        FrameCaptureCommands.CaptureWithView(current, 1, true, Select, () =>
+        {
+            Assert.Equal(1u, current);
+            Assert.Throws<OperationCanceledException>(() =>
+                FrameCaptureCommands.CaptureWithView<bool>(current, 2, false, Select,
+                    () => throw new OperationCanceledException()));
+            Assert.Equal(1u, current);
+            return true;
+        });
+        Assert.Equal(3u, current);
+        FrameCaptureCommands.CaptureWithView(current, 4, false, Select, () => true);
+        Assert.Equal(4u, current);
     }
 
     [Theory]

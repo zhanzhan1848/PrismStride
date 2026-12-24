@@ -121,7 +121,12 @@ static std::vector<u8> LoadShaderBytes(RHIPlatform platform, const char* shaderN
 }
 
 static bool EnsurePipelines(RHIDeviceBase& device) {
-    if (s_TracePipeline != handles::INVALID_PIPELINE) return true;
+    const auto ready = [] {
+        return s_TracePipeline != handles::INVALID_PIPELINE &&
+               s_TemporalPipeline != handles::INVALID_PIPELINE &&
+               s_UpsamplePipeline != handles::INVALID_PIPELINE;
+    };
+    if (ready()) return true;
 
     // [卡顿修复] 着色器缺失/入口不匹配是一次性代码问题——失败后每帧重试
     // 编译 MSL 是可感知的 CPU 卡顿源。置粘性失败位：每会话只尝试一次
@@ -250,6 +255,12 @@ static bool EnsurePipelines(RHIDeviceBase& device) {
         s_UpsamplePipeline = p; s_UpsampleLayout = l;
     }
 
+    if (!ready()) {
+        s_ensureFailedPermanently = true;
+        PRIMAL_LOG_STREAM(Error, "Render") << "[SSR] Incomplete compute pipelines, reflection unavailable";
+        return false;
+    }
+
     auto createBufs = [&](ResourceHandle (&bufs)[MAX_FRAMES], void* (&mapped)[MAX_FRAMES], u64 size) {
         for (u32 i = 0; i < MAX_FRAMES; ++i) {
             BufferDesc desc{};
@@ -337,7 +348,11 @@ const SSRPassData& AddSSRPass(RenderGraph& graph,
     }
 
     auto& device = graph.GetDevice();
-    EnsurePipelines(device);
+    if (!EnsurePipelines(device)) {
+        // Do not advertise an unwritten reflection texture to FusionComposite.
+        static const SSRPassData unavailable{};
+        return unavailable;
+    }
     CreatePersistentTextures(device, width, height);
 
     u32 hzbMipLevels = u32(std::ceil(std::log2(std::max(width, height))));
@@ -376,11 +391,6 @@ const SSRPassData& AddSSRPass(RenderGraph& graph,
                           << " tracePipe=" << static_cast<u64>(s_TracePipeline)
                           << " temporalPipe=" << static_cast<u64>(s_TemporalPipeline)
                           << " upsamplePipe=" << static_cast<u64>(s_UpsamplePipeline) << std::endl;
-            }
-
-            if (s_TracePipeline == handles::INVALID_PIPELINE) {
-                if (logThisFrame) PRIMAL_LOG_STREAM(Error, "Render") << "[SSR] Execute abort: trace pipeline INVALID" << std::endl;
-                return;
             }
 
             auto& device = context.graph->GetDevice();

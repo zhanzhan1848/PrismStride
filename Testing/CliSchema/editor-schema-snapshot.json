@@ -1,5 +1,5 @@
 {
-  "$version": "7830c7629afc0c32",
+  "$version": "511feef407ce1850",
   "protocol": "primal.cli.v1",
   "commands": [
     {
@@ -639,8 +639,8 @@
     {
       "verb": "editor.pass-capture",
       "channel": "editor",
-      "description": "切换 pass 可视化视图并以编辑器视口相机渲染一帧存 PNG（= editor.pass-view + editor.screenshot 一步到位）。path 必须为绝对路径（相对路径按编辑器进程 cwd 解析），目录自动创建。view 可选：省略时沿用当前视图；restore=true 时截图后恢复切换前的视图（默认 false，保持所选视图便于连续取图）。format 可选：hdr=RGBA16F 主 RT（默认）；ldr=一次性 BGRA8 RT（诊断管线格式组合因素用）。失败语义：未知名返回 InvalidParams；视口未就绪返回 NOT_READY；目标 pass 未产出时引擎回退正常画面（PNG 即回退画面），命令仍成功。",
-      "example": "{\"path\":\"/tmp/albedo.png\",\"view\":\"meshlet\",\"restore\":false,\"format\":\"hdr\"}",
+      "description": "以视口相机渲染一帧并保存 PNG。path 相对编辑器工作目录或为绝对路径，自动建目录。view 省略时沿用当前视图。restore=true 成功后恢复原视图，默认 false 保留所选视图，失败总是恢复。strict=true 仅限编辑器相机和 hdr（RGBA16F），要求本帧目标通道已绘制并完成，禁用 HUD。返回 sourceFrame（从 0 起的管线帧号）、capturedView、forward 和编辑器场景代次。兼容模式允许回退，ldr 沿用主 RT，通道与帧号未经验证。视图或格式无效返回 INVALID_PARAMS，视口未就绪返回 NOT_READY，严格源缺失、读取或写入失败返回 ENGINE_ERROR。",
+      "example": "{\"path\":\"/tmp/albedo.png\",\"view\":\"albedo\",\"restore\":true,\"strict\":true}",
       "params": [
         {
           "name": "path",
@@ -661,6 +661,11 @@
           "name": "format",
           "type": "string",
           "required": false
+        },
+        {
+          "name": "strict",
+          "type": "boolean",
+          "required": false
         }
       ],
       "returns": "object"
@@ -668,13 +673,18 @@
     {
       "verb": "editor.pass-view",
       "channel": "editor",
-      "description": "切换视口 pass 可视化视图（整屏显示该 pass 结果）。可选值由引擎枚举：off/albedo/normal/orm/depth/velocity/visibility/meshlet/cluster/mesh/ssao/deferred/gi_indirect/spgi/sc_atlas/sc_albedo/sc_normal/sc_depth/spgi_raw/sc_emissive/sc_shadow/sc_indirect/sc_tile/sc_tile_aux（editor.schema 返回的命令描述为准）。前置：选中非 off 视图会强制编辑器切到完整渲染图路径（Deferred+GI），视口离开轻量前向；off 恢复。失败语义：未知名返回 InvalidParams 并附合法名单；目标 pass 未启用/内容未就绪时引擎回退正常画面（日志提示），命令仍成功。相关：editor.pass-capture 可一步切视图+截图。",
+      "description": "切换视口 pass 可视化视图（整屏显示该 pass 结果）。可选值由引擎枚举：off/albedo/normal/orm/depth/velocity/visibility/meshlet/cluster/mesh/ssao/deferred/gi_indirect/spgi/sc_atlas/sc_albedo/sc_normal/sc_depth/spgi_raw/sc_emissive/sc_shadow/sc_indirect/sc_tile/sc_tile_aux（editor.schema 返回的命令描述为准）。前置：选中非 off 视图会强制编辑器切到完整渲染图路径，off 恢复最新基础预设。可选 renderPreset=0..3 同步切换工具栏基础预设，需打开世界编辑器。失败语义：未知名返回 InvalidParams 并附合法名单；目标 pass 未启用/内容未就绪时引擎回退正常画面（日志提示），命令仍成功。相关：editor.pass-capture 可一步切视图+截图。",
       "example": "{\"view\":\"albedo\"}",
       "params": [
         {
           "name": "view",
           "type": "string",
           "required": true
+        },
+        {
+          "name": "renderPreset",
+          "type": "integer",
+          "required": false
         }
       ],
       "returns": "object"

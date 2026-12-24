@@ -427,6 +427,10 @@ target_compile_options(TestPackedMeshDecoder PRIVATE
 )
 
 add_test(NAME TestPackedMeshDecoder COMMAND TestPackedMeshDecoder)
+if(APPLE AND FBX_LIB_DEBUG)
+    set_tests_properties(TestPackedMeshDecoder PROPERTIES
+        ENVIRONMENT "DYLD_LIBRARY_PATH=$<TARGET_FILE_DIR:ContentTools>")
+endif()
 set_target_properties(TestPackedMeshDecoder PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/ContentTools
 )

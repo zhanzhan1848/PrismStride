@@ -523,6 +523,19 @@ public static class NativeEngineBridge
         catch (Exception ex) { Logger.Error("PipelineRenderFrameRWCB failed", ex); return false; }
     }
 
+    [DllImport("PrimalEngine", EntryPoint = "PipelineRenderDebugFrameStrict", CallingConvention = CallingConvention.Cdecl)]
+    private static extern uint _PipelineRenderDebugFrameStrict(ulong target, uint cameraId, uint surfaceId,
+        uint view, out ulong sourceFrame);
+
+    public static bool PipelineRenderDebugFrameStrict(ulong target, uint cameraId, uint surfaceId,
+        uint view, out ulong sourceFrame)
+    {
+        sourceFrame = 0;
+        if (!_isLoaded) return false;
+        try { return _PipelineRenderDebugFrameStrict(target, cameraId, surfaceId, view, out sourceFrame) != 0; }
+        catch (EntryPointNotFoundException) { return false; } // Older engines only support compatibility screenshots.
+    }
+
     [DllImport("PrimalEngine", EntryPoint = "PipelineGetPassDebugView", CallingConvention = CallingConvention.Cdecl)]
     private static extern uint _PipelineGetPassDebugView();
     public static uint PipelineGetPassDebugView()

@@ -239,8 +239,10 @@ jobs:
 
           # Part A 目标（fast + full 均编译）：Analytic Visibility + Dual-Backend PrimalPlayer
           bash scripts/macos_ci_env.sh run cmake --build build-macparity-vulkan --target \
-            Engine EngineDLL PrimalPlayer TestVulkanAnalyticLightVisibility \
+            Engine EngineDLL PrimalPlayer TestVulkanAnalyticLightVisibility TestRenderGraph \
             --parallel "${JOBS}"
+
+          ctest --test-dir build-macparity-vulkan -R '^TestRenderGraph$' --no-tests=error --output-on-failure
 
           # Part B 目标（full 模式）：MoltenVK 重度套件 + Fluid Vulkan + Sponza M2-M6 + f350
           if [ "${PRIMAL_MAC_PARITY_FULL}" = "1" ]; then

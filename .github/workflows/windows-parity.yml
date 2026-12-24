@@ -652,6 +652,13 @@ jobs:
           ctest --test-dir $build -C Release -R "^(FluidGpu|PrimalEngineFluidWorkflow)" --output-on-failure --timeout 300 --no-tests=error
           exit $LASTEXITCODE
 
+      - name: Render graph timing and failure recovery
+        shell: powershell
+        run: |
+          $build = if ($env:PRIMAL_CI_BUILD_DIR) { $env:PRIMAL_CI_BUILD_DIR } else { 'build-winparity' }
+          ctest --test-dir $build -C Release -R '^TestRenderGraph$' --no-tests=error --output-on-failure
+          exit $LASTEXITCODE
+
       - name: Unit tests (ctest -R Unit)
         shell: powershell
         run: |

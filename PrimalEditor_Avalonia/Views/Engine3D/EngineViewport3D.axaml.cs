@@ -230,13 +230,10 @@ public partial class EngineViewport3D : UserControl
             UInt64 deviceHandle = NativeEngineBridge.GetEngineDeviceHandle();
             if (deviceHandle != 0 && NativeEngineBridge.CreateEditorRenderPipeline(deviceHandle) != 0)
             {
-                // CreateStandardRenderPipeline initializes the forward
-                // renderer.  Set editor mode only after that succeeds;
-                // calling it before creation is a silent no-op in the C ABI
-                // and leaves PipelineRenderFrame on the deferred/GPU-driven
-                // path, which cannot see the four forward-renderer spheres.
-                NativeEngineBridge.PipelineSetEditorMode(true);
-                Logger.Info("StandardRenderPipeline created (Lumen=Low)");
+                var world = ResolveWorldEditorViewModel();
+                if (world != null) world.ApplyViewportPreset();
+                else NativeEngineBridge.PipelineSetEditorMode(true);
+                Logger.Info("StandardRenderPipeline created");
             }
             else
             {
@@ -585,7 +582,7 @@ public partial class EngineViewport3D : UserControl
             {
                 rendered = NativeEngineBridge.PipelineRenderFrameForEditorCamera(_renderTarget, _cameraId, surfaceId);
             }
-            bool blitted = NativeEngineBridge.BlitRenderTargetToSurface(_renderTarget, surfaceId);
+            bool blitted = rendered && NativeEngineBridge.BlitRenderTargetToSurface(_renderTarget, surfaceId);
             if (world != null && rendered && blitted)
                 RuntimeFramePresented?.Invoke(_playStep, _playStepSeconds ?? renderSeconds, world);
 
@@ -597,24 +594,17 @@ public partial class EngineViewport3D : UserControl
         }
     }
 
-    /// <summary>
-    /// CLI/Agent 验证用（Docs/CLI_Agent_Interface_Plan.md Phase 0）：以编辑器
-    /// 当前相机渲染一帧进现有离屏 RT 并存为 PNG。与 OnRenderFrameCore 共用
-    /// <see cref="_renderInProgress"/> 互锁，绝不与渲染 tick 重入；跳过
-    /// BlitRenderTargetToSurface，所以视口画面不受影响（下个 tick 正常刷新）。
-    ///
-    /// 必须在 UI 线程调用（调用方 CliHost 的编组保证这一点）。视口未初始化
-    /// 或引擎忙时返回 false，成功返回 true 并带回实际分辨率。
-    /// </summary>
     public bool TryCaptureScreenshot(string absolutePath, out int width, out int height)
-        => TryCaptureScreenshot(absolutePath, 0, out width, out height);
+        => TryCaptureScreenshot(absolutePath, null, out width, out height, out _);
 
-    /// <summary>formatOverride 参数保留（0=常规 HDR RT 渲染）。Pass view 激活
-    /// 期自动改走 RWCB 入口（见文件内 PipelineRenderFrameRWCB 注释）。</summary>
-    public bool TryCaptureScreenshot(string absolutePath, int formatOverride, out int width, out int height)
+    // The UI thread holds the viewport lock from rendering through readback.
+    // A strict request names the pass (including Off) whose draw must complete.
+    internal bool TryCaptureScreenshot(string absolutePath, uint? strictView, out int width, out int height,
+        out ulong sourceFrame)
     {
         width = _renderTargetWidth;
         height = _renderTargetHeight;
+        sourceFrame = 0;
         if (!NativeEngineBridge.IsLoaded || !_viewportInitialized) return false;
         if (_renderTarget == 0 || _host == null || !_host.IsReady) return false;
         if (!NativeEngineBridge.IsValidCamera(_cameraId)) return false;
@@ -622,46 +612,17 @@ public partial class EngineViewport3D : UserControl
         try
         {
             var surfaceId = (uint)_host.SurfaceId;
-            bool passViewActive = !_runtimePreview && NativeEngineBridge.PipelineGetPassDebugView() != 0;
-            try
+            if (strictView is uint view)
             {
-                // Pass view 激活期走 RWCB 入口（RenderWithCommandBuffer 孪生
-                // 路径）：Render() 路径的 RG 输出在离屏 RGBA16F RT 上无法落盘
-                // 是先于本功能的基建问题（FinalBlit 同样受影响），见
-                // Docs/2026-09-20-pass-debug-view.md。
-                if (passViewActive)
-                {
-                    if (!NativeEngineBridge.PipelineRenderFrameRWCB(
-                            _renderTarget, _cameraId, surfaceId)) return false;
-                }
-                else if (IsLookingThroughSceneCamera)
-                {
-                    if (_runtimePreview) UpdatePlayCamera();
-                    if (!NativeEngineBridge.PipelineRenderFrameForSceneCamera(
-                            _renderTarget, _cameraId, surfaceId, _lookThroughSceneEntityId)) return false;
-                }
-                else
-                {
-                    NativeEngineBridge.PipelineRenderFrameForEditorCamera(_renderTarget, _cameraId, surfaceId);
-                }
-
-                // SaveRenderTargetAsPng 内部先 FlushGPU（WaitIdle）再离线读回编码，
-                // 与 OnRenderTick 的连续帧路径互不干扰。Pass view 激活期先过
-                // 一次 blit：blit 内部对 RWCB 帧后的 RT 做采样状态处理，缺这步
-                // 读回全零（PNG 黑屏）。
-                if (passViewActive)
-                {
-                    NativeEngineBridge.BlitRenderTargetToSurface(_renderTarget, surfaceId);
-                }
-                if (!NativeEngineBridge.SaveRenderTargetAsPng(_renderTarget, absolutePath)) return false;
-                width = _renderTargetWidth;
-                height = _renderTargetHeight;
-                return true;
+                // RWCB builds an editor camera view. Do not substitute it for a Play or scene camera.
+                if (_runtimePreview || IsLookingThroughSceneCamera) return false;
+                NativeEngineBridge.ClearDebugLines();
+                if (!NativeEngineBridge.PipelineRenderDebugFrameStrict(_renderTarget, _cameraId, surfaceId,
+                        view, out sourceFrame) ||
+                    !NativeEngineBridge.BlitRenderTargetToSurface(_renderTarget, surfaceId)) return false;
             }
-            finally
-            {
-                _ = formatOverride;
-            }
+            else if (!RenderFrameWhileLocked(surfaceId)) return false;
+            return NativeEngineBridge.SaveRenderTargetAsPng(_renderTarget, absolutePath);
         }
         finally
         {
@@ -687,15 +648,10 @@ public partial class EngineViewport3D : UserControl
         try
         {
             var surfaceId = (uint)_host.SurfaceId;
-            if (sceneCameraEntityId != 0 && sceneCameraEntityId != NativeEngineBridge.InvalidEntityId)
-            {
-                NativeEngineBridge.PipelineRenderFrameForSceneCamera(
-                    _renderTarget, _cameraId, surfaceId, sceneCameraEntityId);
-            }
-            else
-            {
-                NativeEngineBridge.PipelineRenderFrameForEditorCamera(_renderTarget, _cameraId, surfaceId);
-            }
+            bool rendered = sceneCameraEntityId != 0 && sceneCameraEntityId != NativeEngineBridge.InvalidEntityId
+                ? NativeEngineBridge.PipelineRenderFrameForSceneCamera(_renderTarget, _cameraId, surfaceId, sceneCameraEntityId)
+                : NativeEngineBridge.PipelineRenderFrameForEditorCamera(_renderTarget, _cameraId, surfaceId);
+            if (!rendered) return false;
             if (!NativeEngineBridge.SaveRenderTargetAsPng(_renderTarget, absolutePath)) return false;
             width = _renderTargetWidth;
             height = _renderTargetHeight;
@@ -787,16 +743,15 @@ public partial class EngineViewport3D : UserControl
     /// <summary>调用方已持有 _renderInProgress 互锁时渲染一帧（不读回不写盘）。</summary>
     private bool RenderFrameWhileLocked(uint surfaceId)
     {
-        if (IsLookingThroughSceneCamera)
-        {
-            NativeEngineBridge.PipelineRenderFrameForSceneCamera(
-                _renderTarget, _cameraId, surfaceId, _lookThroughSceneEntityId);
-        }
-        else
-        {
-            NativeEngineBridge.PipelineRenderFrameForEditorCamera(_renderTarget, _cameraId, surfaceId);
-        }
-        return true;
+        // Debug frames require the RWCB path and a blit before readback.
+        if (!_runtimePreview && NativeEngineBridge.PipelineGetPassDebugView() != 0)
+            return NativeEngineBridge.PipelineRenderFrameRWCB(_renderTarget, _cameraId, surfaceId)
+                && NativeEngineBridge.BlitRenderTargetToSurface(_renderTarget, surfaceId);
+        if (!IsLookingThroughSceneCamera)
+            return NativeEngineBridge.PipelineRenderFrameForEditorCamera(_renderTarget, _cameraId, surfaceId);
+        if (_runtimePreview) UpdatePlayCamera();
+        return NativeEngineBridge.PipelineRenderFrameForSceneCamera(
+            _renderTarget, _cameraId, surfaceId, _lookThroughSceneEntityId);
     }
 
     private void ResyncActiveScene()
@@ -1749,7 +1704,6 @@ public partial class EngineViewport3D : UserControl
     private EntityGuid _previousSceneCamera;
     private float[]? _previousSceneCameraTrs;
     private uint _previousPassDebugView;
-    private bool _previousEditorMode;
     private bool _playForward;
     private float _playYaw, _playViewYaw;
     private float _playPitch;
@@ -1922,7 +1876,6 @@ public partial class EngineViewport3D : UserControl
         var previousCamera = _lookThroughSceneEntityId;
         _previousSceneCamera = previousCamera == 0 ? default :
             vm.RuntimeEntityMap.Enumerate().FirstOrDefault(pair => pair.Value == previousCamera).Key;
-        _previousEditorMode = NativeEngineBridge.PipelineIsEditorMode();
         _previousPassDebugView = NativeEngineBridge.PipelineGetPassDebugView();
         var synchronizer = vm.SceneSynchronizer;
         if (System.Threading.Interlocked.CompareExchange(ref _renderInProgress, 1, 0) != 0)
@@ -1979,7 +1932,7 @@ public partial class EngineViewport3D : UserControl
             synchronizer.EndPlaySession();
             _playAuthorScene = null;
             _playWorld = null;
-            NativeEngineBridge.PipelineSetEditorMode(_previousEditorMode);
+            NativeEngineBridge.PipelineSetEditorMode(vm.UseForwardPreview);
             NativeEngineBridge.PipelineSetPassDebugView(_previousPassDebugView);
             RestoreAuthorCamera(previousCamera);
             PlayStartError = ex.Message;
@@ -2105,7 +2058,7 @@ public partial class EngineViewport3D : UserControl
         _runtimePreview = false;
         if (NativeEngineBridge.IsLoaded)
         {
-            NativeEngineBridge.PipelineSetEditorMode(_previousEditorMode);
+            NativeEngineBridge.PipelineSetEditorMode(world.UseForwardPreview);
             NativeEngineBridge.PipelineSetPassDebugView(_previousPassDebugView);
         }
         RestoreAuthorCamera(restoreAuthor ? world.RuntimeEntityMap.GetEntityId(_previousSceneCamera) ?? 0u : 0u);

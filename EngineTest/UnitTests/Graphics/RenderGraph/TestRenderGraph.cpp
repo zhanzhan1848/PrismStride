@@ -5,7 +5,9 @@
 #include "EngineTest/Utils/TestEnv.h"   // R4: portable setenv/unsetenv (MSVC lacks POSIX ones)
 #include <iostream>
 #include <cstdlib>
+#include <cmath>
 #include <cstring>
+#include <bit>
 
 using namespace prism::graphics::rendergraph;
 using namespace prism::graphics::rhi;
@@ -72,12 +74,15 @@ protected:
 class MockRHIDevice : public RHIDeviceBase {
 public:
     bool timestampsAvailable=false;u32 queryCreates=0,queryDestroys=0,queryReads=0;
+    bool timestampReadOk = false;
+    std::vector<u64> timestampValues;
     u32 bufferDestroys=0,commandBufferDestroys=0;
     // 最小化实现，仅用于测试 RenderGraph
     virtual bool IsValid() const override { return true; }
     virtual const DeviceInfo& GetDeviceInfo() const override { static DeviceInfo info; return info; }
     virtual const DeviceDesc& GetDesc() const override { static DeviceDesc desc; return desc; }
-    virtual double GetTimestampPeriod() const override { return 1.0; }
+    u64 periodBits = std::bit_cast<u64>(1.0);
+    virtual double GetTimestampPeriod() const override { return std::bit_cast<double>(periodBits); }
     virtual void WaitIdle() const override {}
     virtual void Shutdown() override {}
     virtual bool Submit(const QueueSubmitInfo& info) override { return true; }
@@ -120,7 +125,13 @@ public:
     virtual void DestroyPipeline(PipelineHandle) override {}
     virtual void* MapBuffer(ResourceHandle, u64 = 0, u64 = 0) override { return nullptr; }
     virtual void UnmapBuffer(ResourceHandle) override {}
-    virtual bool GetQueryPoolResults(QueryPoolHandle handle, uint32_t firstQuery, uint32_t queryCount, void* data, size_t stride) override {++queryReads;return false;}
+    virtual bool GetQueryPoolResults(QueryPoolHandle handle, uint32_t firstQuery, uint32_t queryCount, void* data, size_t stride) override {
+        ++queryReads;
+        if (firstQuery + queryCount > timestampValues.size()) return false;
+        for (u32 i = 0; i < queryCount; ++i)
+            std::memcpy(static_cast<char*>(data) + i * stride, &timestampValues[firstQuery + i], sizeof(u64));
+        return timestampReadOk;
+    }
     virtual RHIGarbageCollector& GetGarbageCollector() override { static RHIGarbageCollector gc; return gc; }
 
     // stale-test port: pure virtuals added to RHIDeviceBase after the Dawn era
@@ -501,6 +512,57 @@ Engine::Test::TestResult TestTimestampPolicy() {
     return passed?Engine::Test::TestResult::Passed:Engine::Test::TestResult::Failed;
 }
 
+Engine::Test::TestResult TestTimestampReadValidation() {
+    const char* old = std::getenv("PRIMAL_RG_TIMESTAMPS");
+    const bool hadOld = old != nullptr;
+    const std::string oldValue = old ? old : "";
+    primaltest::SetEnv("PRIMAL_RG_TIMESTAMPS", "1");
+    MockRHIDevice device;
+    device.timestampsAvailable = true;
+    MockRHICommandBuffer cmd(device);
+    bool passed = true;
+    {
+        RenderGraph graph(device);
+        auto run = [&](bool readOk, std::vector<u64> values) {
+            device.timestampReadOk = readOk;
+            device.timestampValues = std::move(values);
+            struct Data {};
+            for (int i = 0; i < 2; ++i) {
+                graph.AddPass<Data>("Repeated", RGPassType::Compute, RGPassCategory::Main,
+                    [](Data&, RenderGraphBuilder& b) { b.SideEffect(); },
+                    [](const Data&, RenderGraphContext& c) { c.cmdBuffer->Dispatch(1, 1, 1); });
+            }
+            graph.Compile();
+            graph.Execute(&cmd);
+            // Two clears rotate the query ring and resolve this recording.
+            graph.Clear();
+            graph.Clear();
+        };
+        run(true, {10, 20, 30, 50});
+        passed = passed && graph.HasFreshTimestampResults() && graph.WasTimestampQueryReadSuccessful();
+        const auto sequence = graph.GetTimestampResolvedSequence();
+        const auto& times = graph.GetPassExecutionTimes();
+        passed = passed && sequence != 0 && times.size() == 1 && times.count("Repeated") &&
+                 std::abs(times.at("Repeated") - 0.00003) < 1e-10;
+        run(false, {60, 70, 80, 90}); // A failed read may still write valid-looking values.
+        passed = passed && !graph.HasFreshTimestampResults() && !graph.WasTimestampQueryReadSuccessful() &&
+                 graph.GetTimestampResolvedSequence() == sequence;
+        device.periodBits = 0x7ff8000000000000ULL; // Inject quiet NaN even under fast-math.
+        run(true, {60, 70, 80, 90});
+        passed = passed && !graph.HasFreshTimestampResults();
+        device.periodBits = std::bit_cast<u64>(1.0);
+        run(true, {60, 70, 0, 0}); // Partial result.
+        passed = passed && !graph.HasFreshTimestampResults() && graph.GetTimestampResolvedSequence() == sequence;
+        run(true, {10, 20, 30, 50}); // Stale complete result.
+        passed = passed && !graph.HasFreshTimestampResults() && graph.GetTimestampResolvedSequence() == sequence;
+        run(true, {60, 70, 80, 90});
+        passed = passed && graph.HasFreshTimestampResults() && graph.GetTimestampResolvedSequence() > sequence;
+    }
+    if (hadOld) primaltest::SetEnv("PRIMAL_RG_TIMESTAMPS", oldValue.c_str());
+    else primaltest::UnsetEnv("PRIMAL_RG_TIMESTAMPS");
+    return passed ? Engine::Test::TestResult::Passed : Engine::Test::TestResult::Failed;
+}
+
 Engine::Test::TestResult TestCheckedExecutionFailureAndRecovery() {
     const char* old = std::getenv("PRIMAL_RG_TIMESTAMPS");
     const bool hadOld = old != nullptr;
@@ -604,6 +666,7 @@ int main() {
         {"TrackedTextureCompletion", TestTrackedTextureCompletion,
          "Same-layout reuse and slot-specific completion govern transient retirement"},
         {"TimestampPolicy", TestTimestampPolicy, "Exact-0 disables every query operation and preserves dispatches"},
+        {"TimestampReadValidation", TestTimestampReadValidation, "Reject failed, partial and stale reads; sum repeated pass timings"},
         {"CheckedExecutionFailureAndRecovery", TestCheckedExecutionFailureAndRecovery,
          "A failed producer closes its render pass, blocks consumers and recovers on the next graph"}
     };

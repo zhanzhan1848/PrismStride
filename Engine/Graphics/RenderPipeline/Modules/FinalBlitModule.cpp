@@ -185,6 +185,7 @@ void FinalBlitModule::AddPass(rendergraph::RenderGraph& graph, const FinalBlitIn
                 }
             }
 
+            if (!cmd || inputTex == handles::INVALID_RESOURCE) return;
             DescData params[] = {
                 {0, DescriptorType::SampledImage, inputTex, handles::INVALID_SAMPLER},
                 {1, DescriptorType::Sampler,      handles::INVALID_RESOURCE, default_sampler_},
@@ -198,6 +199,7 @@ void FinalBlitModule::AddPass(rendergraph::RenderGraph& graph, const FinalBlitIn
             const DescriptorSetHandle sets[] = { descriptor_sets_[cbIdx] };
             cmd->BindDescriptorSets(PipelineBindPoint::Graphics, layout_, 0, 1, sets, 0, nullptr);
             cmd->Draw(3, 0, 1, 0);
+            if (inputs.draw_recorded) *inputs.draw_recorded = true;
         }
     );
 }

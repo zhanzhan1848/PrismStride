@@ -63,7 +63,8 @@ public sealed class CliCommandRegistry
 
     private static CliCommandDescriptor BuildDescriptor(CliCommandAttribute attr, MethodInfo method, object? target)
     {
-        var parameters = method.GetParameters();
+        // CliRequest is supplied by the transport, never by user params.
+        var parameters = method.GetParameters().Where(p => p.ParameterType != typeof(CliRequest)).ToArray();
         var paramDescs = new CliParamDescriptor[parameters.Length];
         for (int i = 0; i < parameters.Length; i++)
         {
@@ -225,7 +226,8 @@ public sealed class CliCommandRegistry
                     $"未知命令 '{request.Verb}'",
                     "调用 editor.schema 查看全部命令与参数");
 
-            var args = BindParameters(cmd, request.Params);
+            var args = BindParameters(cmd, request);
+            request.ThrowIfExpired();
             var result = cmd.Method.Invoke(cmd.Target, args);
 
             if (result is Task task)
@@ -281,8 +283,9 @@ public sealed class CliCommandRegistry
         return response;
     }
 
-    private object?[] BindParameters(CliCommandDescriptor cmd, JsonElement raw)
+    private object?[] BindParameters(CliCommandDescriptor cmd, CliRequest request)
     {
+        var raw = request.Params;
         var parameters = cmd.Method.GetParameters();
         var args = new object?[parameters.Length];
 
@@ -302,6 +305,7 @@ public sealed class CliCommandRegistry
         for (int i = 0; i < parameters.Length; i++)
         {
             var p = parameters[i];
+            if (p.ParameterType == typeof(CliRequest)) { args[i] = request; continue; }
             if (p.ParameterType == typeof(CancellationToken)) { args[i] = default(CancellationToken); continue; }
 
             if (!byName.TryGetValue(p.Name!, out var value))

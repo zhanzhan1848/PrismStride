@@ -2133,6 +2133,32 @@ EDITOR_INTERFACE u32 PipelineRenderFrameRWCB(u64 target_handle, u32 camera_id_in
     return capture.Finish(true);
 }
 
+// Capture a completed offscreen frame without UI, probe or geometry debug overlays.
+// The caller sets the requested view first and restores it after this call.
+// Off accepts the regular scene path. A non-Off view requires its draw to have
+// been recorded in this very submission. A failed call leaves out_frame zero.
+EDITOR_INTERFACE u32 PipelineRenderDebugFrameStrict(u64 target_handle, u32 camera_id,
+                                                    u32 surface_id, u32 view, u64* out_frame) {
+    if (!out_frame) return 0;
+    *out_frame = 0;
+    auto* pipeline = GetStdPipeline();
+    if (!pipeline || view >= static_cast<u32>(graphics::PassDebugView::Count) ||
+        pipeline->GetPassDebugView() != view) return 0;
+    const u64 frame = pipeline->GetFrameCount();
+    struct StrictCaptureScope {
+        StandardRenderPipeline* pipeline;
+        explicit StrictCaptureScope(StandardRenderPipeline* p) : pipeline(p) {
+            pipeline->SetStrictDebugCapture(true);
+        }
+        ~StrictCaptureScope() { pipeline->SetStrictDebugCapture(false); }
+    } scope(pipeline);
+    if (!PipelineRenderFrameRWCB(target_handle, camera_id, surface_id) ||
+        pipeline->GetFrameCount() != frame + 1 ||
+        !pipeline->WasDebugViewDrawn()) return 0;
+    *out_frame = frame;
+    return 1;
+}
+
 // ============================================================================
 // BlitRenderTargetToSurface (Path B present step)
 // ============================================================================
@@ -2619,7 +2645,7 @@ EDITOR_INTERFACE void PipelineSetSkyboxEnabled(u32 enable) {
 // ============================================================================
 // view 取 PassDebugView 枚举值（0=Off，上限 PipelineGetPassDebugViewCount-1）。
 // 前置条件：需要完整渲染图路径——设为非 Off 会自动 SetEditorMode(false)；
-// Off 恢复编辑器轻量前向。失败语义：越界值被拒绝并保持原视图（stderr 告警）；
+// Off 恢复当前基础模式。失败语义：越界值被拒绝并保持原视图（stderr 告警）；
 // 目标 pass 本帧未产出时引擎回退正常输出（日志提示一次），不报错。
 
 EDITOR_INTERFACE void PipelineSetPassDebugView(u32 view) {

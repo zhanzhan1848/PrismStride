@@ -38,6 +38,7 @@ public class WorldEditorViewModel : Document, ISceneEntityContext, IDeferredCont
 
     private Project? _project;
     private Scene? _activeScene;
+    internal ulong SceneGeneration { get; private set; }
     private GameEntity? _selectedEntity;
     private string _debugMessage = string.Empty;
 
@@ -164,10 +165,12 @@ public class WorldEditorViewModel : Document, ISceneEntityContext, IDeferredCont
 
     private int _editorRenderModeIndex = 3;
 
-    /// <summary>Selected index into <see cref="RenderModeOptions"/>. The
-    /// engine default (deferred + shadow + AO + GI) is index 3; applying
-    /// index 3 natively is redundant on a fresh viewport, so the bridge
-    /// call only fires when the user actually changes the selection.</summary>
+    // The startup editor uses the lightweight preview, while Play defaults to
+    // preset 3. Preserve that distinction until an editor preset is selected.
+    private bool _viewportPresetSelected;
+    internal bool UseForwardPreview => !_viewportPresetSelected || EditorRenderModeIndex == 0;
+
+    /// <summary>Selected index into <see cref="RenderModeOptions"/>.</summary>
     public int EditorRenderModeIndex
     {
         get => _editorRenderModeIndex;
@@ -176,16 +179,24 @@ public class WorldEditorViewModel : Document, ISceneEntityContext, IDeferredCont
             if (value < 0 || value >= RenderModeOptions.Count) return;
             if (_editorRenderModeIndex != value)
             {
+                _viewportPresetSelected = true;
                 _editorRenderModeIndex = value;
                 OnPropertyChanged(nameof(EditorRenderModeIndex));
                 if (NativeEngineBridge.IsLoaded)
                 {
-                    NativeEngineBridge.PipelineApplyModePreset((uint)value);
+                    ApplyViewportPreset();
                     PrimalEditor_Avalonia.Common.Logger.Info(
                         $"[Render] viewport mode → {RenderModeOptions[value]}");
                 }
             }
         }
+    }
+
+    internal void ApplyViewportPreset(bool explicitSelection = false)
+    {
+        if (explicitSelection) _viewportPresetSelected = true;
+        if (_viewportPresetSelected) NativeEngineBridge.PipelineApplyModePreset((uint)EditorRenderModeIndex);
+        NativeEngineBridge.PipelineSetEditorMode(UseForwardPreview);
     }
 
     // =======================================================================
@@ -262,7 +273,7 @@ public class WorldEditorViewModel : Document, ISceneEntityContext, IDeferredCont
 
     private int _passDebugViewIndex;
 
-    /// <summary>选中 pass 视图。0=Off（恢复轻量前向）；非 Off 由引擎强制切
+    /// <summary>选中 pass 视图。0=Off（恢复当前预设）；非 Off 由引擎强制切
     /// 完整渲染图路径。UI 首次绑定该属性时触发选项表惰性加载。</summary>
     public int PassDebugViewIndex
     {
@@ -574,6 +585,7 @@ public class WorldEditorViewModel : Document, ISceneEntityContext, IDeferredCont
                 if (_activeScene != null)
                     _activeScene.PropertyChanged -= OnActiveScenePropertyChanged;
                 _activeScene = value;
+                SceneGeneration++;
                 SetHierarchyError(string.Empty);
                 if (_activeScene != null)
                     _activeScene.PropertyChanged += OnActiveScenePropertyChanged;

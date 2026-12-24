@@ -43,6 +43,7 @@ struct PassDebugViewInputs {
     u32 render_width = 0;
     u32 render_height = 0;
     PassDebugView view = PassDebugView::Off;
+    bool* draw_recorded = nullptr;
     math::m4x4 inv_view_proj{};   // 深度反投影（背景检测）
     math::m4x4 proj{};            // 线性化用
     f32 near_plane = 0.1f;

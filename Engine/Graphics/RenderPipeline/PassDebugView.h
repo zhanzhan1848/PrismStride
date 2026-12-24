@@ -12,8 +12,7 @@ namespace prism::graphics {
 //
 // 语义约定：
 //   - 该功能要求完整渲染图路径（deferred/GI）。PipelineSetPassDebugView 在
-//     mode != Off 时会强制 SetEditorMode(false)；SetEditorMode(true) 在视图
-//     激活期间被忽略（退出 Play 不会把视口打回轻量前向路径）。
+//     mode != Off 时暂时使用完整渲染图，退出后恢复最近请求的基础模式。
 //   - 目标 pass 本帧未产出（如 SSAO 关闭、GI 内容未就绪）→ 整帧回退正常
 //     FinalBlit 输出并打一次 Info 日志，绝不黑屏。
 //   - ID 类视图（Visibility/MeshletID/ClusterID/MeshID）从可见性缓冲

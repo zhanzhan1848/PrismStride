@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Primal.CliFramework;
@@ -62,7 +63,11 @@ internal static class SelfTest
         };
 
         [CliCommand("t.async", Description = "async")]
-        public static async Task<object> Async(int delayMs) { await Task.Delay(delayMs); return new { done = true }; }
+        public static async Task<object> Async(int delayMs, CliRequest request)
+        {
+            await Task.Delay(delayMs);
+            return new { done = true, hasDeadline = request.DeadlineUptimeMs.HasValue };
+        }
     }
 
     private static CliCommandRegistry NewRegistry()
@@ -108,6 +113,13 @@ internal static class SelfTest
 
         var r4 = registry.InvokeAsync(new CliRequest { Id = "e4", Verb = "t.async", Params = Json("""{"delayMs":5}""") }).Result;
         Check(r4.Ok && r4.Data!.Value.GetProperty("done").GetBoolean(), "async handler 等待完成");
+
+        // The handler would throw NOT_FOUND if dispatch ran after its deadline.
+        var expired = registry.InvokeAsync(new CliRequest
+        {
+            Verb = "t.fail", Params = Json("""{"mode":"notfound"}"""), DeadlineUptimeMs = Environment.TickCount64,
+        }).Result;
+        Check(!expired.Ok && expired.Error?.Code == CliErrorCodes.EngineError, "已过截止时间的命令不再执行");
     }
 
     private static void TestSchemaVersioning()
@@ -147,7 +159,12 @@ internal static class SelfTest
         var registry = NewRegistry();
         var socketPath = System.IO.Path.Combine(
             System.IO.Path.GetTempPath(), $"primal-selftest-{Guid.NewGuid():N}.sock");
-        using var server = new CliServer(registry, work => work(), log: null);
+        int marshalDelayMs = 0;
+        using var server = new CliServer(registry, async work =>
+        {
+            await Task.Delay(marshalDelayMs);
+            await work();
+        });
         server.Start(socketPath);
 
         using var client = new CliClient();
@@ -162,6 +179,20 @@ internal static class SelfTest
 
         var resp3 = await client.InvokeAsync("t.add", Json("[1,2,3]"));
         Check(!resp3.Ok && resp3.Error!.Code == CliErrorCodes.InvalidParams, "非对象 params → INVALID_PARAMS");
+
+        // Both intervals must fit in the observed round trip, even on a busy host.
+        marshalDelayMs = 30;
+        var roundTrip = Stopwatch.StartNew();
+        var timed = await client.InvokeAsync("t.async", Json("""{"delayMs":60}"""));
+        var elapsedMs = roundTrip.Elapsed.TotalMilliseconds;
+        Check(timed.Ok && timed.Meta is { QueueMs: >= 10, ExecMs: >= 30 } meta
+            && meta.QueueMs + meta.ExecMs <= elapsedMs + 0.01,
+            $"排队与异步执行耗时不重叠 (queue={timed.Meta?.QueueMs}, exec={timed.Meta?.ExecMs}, total={elapsedMs:F2} ms)");
+        marshalDelayMs = 0;
+        var unlimited = await client.InvokeAsync("t.async", Json("""{"delayMs":0}"""), Timeout.Infinite);
+        Check(timed.Ok && timed.Data!.Value.GetProperty("hasDeadline").GetBoolean()
+            && unlimited.Ok && !unlimited.Data!.Value.GetProperty("hasDeadline").GetBoolean(),
+            "socket 传递截止时间，无限等待时省略");
     }
 
     private static JsonElement Json(string raw) => JsonSerializer.Deserialize<JsonElement>(raw);

@@ -4262,6 +4262,12 @@ foreach(sah_test IN ITEMS BinnedSAH SAHWitness InterleavedHistory)
     add_test(NAME UnitExperimental${sah_test} COMMAND UnitExperimental${sah_test})
 endforeach()
 
+# These two reference tests explicitly check NaN and signed zero.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" AND NOT MSVC)
+    target_compile_options(UnitD3D12MathDirectX PRIVATE -fno-fast-math)
+    target_compile_options(UnitExperimentalBinnedSAH PRIVATE -fno-fast-math)
+endif()
+
 # Sparse particle density: no GPU dependency; dense analytic interpolation oracle.
 add_executable(UnitSparseParticleVolume TestSparseParticleVolume.cpp
     ${CMAKE_SOURCE_DIR}/Engine/Graphics/Volume/SparseParticleVolume.cpp)

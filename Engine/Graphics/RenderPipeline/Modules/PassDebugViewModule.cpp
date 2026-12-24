@@ -306,7 +306,7 @@ rhi::PipelineHandle PassDebugViewModule::PipelineForFormat(DataFormat fmt) {
                     << "[PassDebugView] RGBA16F pipeline variant failed" << std::endl;
             }
         }
-        return pipeline_rgba16f_ != handles::INVALID_PIPELINE ? pipeline_rgba16f_ : pipeline_;
+        return pipeline_rgba16f_;
     }
     return pipeline_;
 }
@@ -412,11 +412,13 @@ void PassDebugViewModule::AddPass(rendergraph::RenderGraph& graph, const PassDeb
                 if (res) depthHandle = res->GetPhysicalHandle();
             }
 
-            // UBO 更新（Map/Unmap 动态缓冲）。
-            if (auto* m = device_->MapBuffer(param_buffer_[cbIdx])) {
-                memcpy(m, &s_pending_params[cbIdx], sizeof(PassDebugParamsGpu));
-                device_->UnmapBuffer(param_buffer_[cbIdx]);
-            }
+            // A debug image is valid only when this frame's inputs and parameters exist.
+            if (!cmd || srcTex == handles::INVALID_RESOURCE ||
+                idTexHandle == handles::INVALID_RESOURCE || depthHandle == handles::INVALID_RESOURCE) return;
+            auto* m = device_->MapBuffer(param_buffer_[cbIdx]);
+            if (!m) return;
+            memcpy(m, &s_pending_params[cbIdx], sizeof(PassDebugParamsGpu));
+            device_->UnmapBuffer(param_buffer_[cbIdx]);
 
             DescData params[] = {
                 {0, DescriptorType::SampledImage,   srcTex,                        handles::INVALID_SAMPLER},
@@ -462,6 +464,8 @@ void PassDebugViewModule::AddPass(rendergraph::RenderGraph& graph, const PassDeb
             cmd->BindDescriptorSets(PipelineBindPoint::Graphics,
                                     useSimple ? simple_layout_ : layout_, 0, 1, sets, 0, nullptr);
             cmd->Draw(3, 0, 1, 0);
+            if (inputs.draw_recorded && !useSimple)
+                *inputs.draw_recorded = true;
         }
     );
 }

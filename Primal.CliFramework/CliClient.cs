@@ -85,6 +85,7 @@ public sealed class CliClient : IDisposable
         {
             Id = Guid.NewGuid().ToString("N")[..12],
             Verb = verb,
+            DeadlineUptimeMs = timeoutMs == Timeout.Infinite ? null : Environment.TickCount64 + timeoutMs,
             Params = parameters ?? JsonSerializer.SerializeToElement(new { }),
         };
 
@@ -144,7 +145,18 @@ public sealed class CliClient : IDisposable
                 }, null);
             }
         }
-        return (await client.InvokeAsync(verb, parameters, timeoutMs, ct).ConfigureAwait(false), path);
+        try
+        {
+            return (await client.InvokeAsync(verb, parameters, timeoutMs, ct).ConfigureAwait(false), path);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return (new CliResponse
+            {
+                Ok = false,
+                Error = new() { Code = CliErrorCodes.EngineError, Message = $"等待命令 {verb} 响应超时（{timeoutMs} ms）" },
+            }, path);
+        }
     }
 
     public void Dispose()

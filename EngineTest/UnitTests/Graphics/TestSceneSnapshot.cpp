@@ -515,6 +515,16 @@ namespace {
                     fallback.updates == 1 && fallback.updated == 23, "Fallback targets the same unmapped buffer");
         TEST_ASSERT(fallback.storage == expected, "Fallback writes only the requested bytes at offset zero");
 
+        Device deviceLocal;
+        deviceLocal.mapOK = true;
+        deviceLocal.updateOK = true;
+        TEST_ASSERT(UploadGeometryBuffer(deviceLocal, 29, source.data(), bytes, capacity, false),
+                    "Device-local geometry uploads via UpdateBufferData without calling MapBuffer");
+        TEST_ASSERT(deviceLocal.maps == 0 && deviceLocal.unmaps == 0 &&
+                    deviceLocal.updates == 1 && deviceLocal.updated == 29,
+                    "Static buffers must bypass host MapBuffer to avoid Vulkan validation errors");
+        TEST_ASSERT(deviceLocal.storage == expected, "Device-local staging writes only requested bytes");
+
         Device failed;
         TEST_ASSERT(!UploadGeometryBuffer(failed, 23, source.data(), bytes, capacity),
                     "A failed fallback must propagate to the caller");

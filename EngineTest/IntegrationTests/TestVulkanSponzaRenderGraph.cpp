@@ -558,6 +558,12 @@ bool TestVulkanSponzaRenderGraph::Initialize() {
 #endif
 
     if (audit) audit->initNs = upload_audit::Now() - auditBegin;
+    // Init texture uploads and Lumen re-initialization already completed on GPU;
+    // flush deferred D3D12 deletions before frame 0's RHIGpuMesh burst so WARP
+    // does not accumulate ~3.8 GiB of dead staging/atlas memory and OOM.
+    if (device_ && device_->GetPlatform() == RHIPlatform::D3D12 && device_->WaitIdleConfirmed()) {
+        device_->GetGarbageCollector().Flush();
+    }
     std::cout << "[Part30.4] Initialization complete — window open, close it to exit."
               << std::endl;
     return true;

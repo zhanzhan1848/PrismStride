@@ -2325,7 +2325,8 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
     // Publish a generation only once its raster and culling inputs are complete.
     auto upload = [this](rhi::ResourceHandle handle, const auto& source, const rhi::BufferDesc& desc) {
         return UploadGeometryBuffer(*device_, handle, source.data(),
-                                    u64(source.size()) * sizeof(*source.data()), desc.size);
+                                    u64(source.size()) * sizeof(*source.data()), desc.size,
+                                    desc.usage != rhi::GPUMemoryUsage::Static);
     };
     if (!upload(global_meshlet_buffer_, mergedMeshlets, meshletDesc) ||
         !upload(global_meshlet_vertices_buffer_, mergedVertices, meshletVerticesDesc) ||

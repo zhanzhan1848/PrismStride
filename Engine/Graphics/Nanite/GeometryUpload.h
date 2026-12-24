@@ -75,17 +75,21 @@ bool BuildMergedClusterMap(const Instances& instances, u32 clusterCount, AppendG
         entries, meshlets);
 }
 
-// Merged geometry uses host-visible buffers where available. On D3D12 the
-// UAV-capable default heap requires the device staging path instead.
+// Merged geometry uses host-visible buffers where available. Device-local
+// buffers (Vulkan Static geometry or D3D12 UAV default heaps) skip host
+// mapping and use the device staging path directly.
 template<class Device>
 bool UploadGeometryBuffer(Device& device, rhi::ResourceHandle buffer,
-                          const void* data, u64 bytes, u64 capacity) {
+                          const void* data, u64 bytes, u64 capacity,
+                          bool preferHostMap = true) {
     if (buffer == rhi::handles::INVALID_RESOURCE || !data || !bytes || bytes > capacity)
         return false;
-    if (void* dst = device.MapBuffer(buffer)) {
-        std::memcpy(dst, data, bytes);
-        device.UnmapBuffer(buffer);
-        return true;
+    if (preferHostMap) {
+        if (void* dst = device.MapBuffer(buffer)) {
+            std::memcpy(dst, data, bytes);
+            device.UnmapBuffer(buffer);
+            return true;
+        }
     }
     return device.UpdateBufferData(buffer, data, bytes, 0);
 }

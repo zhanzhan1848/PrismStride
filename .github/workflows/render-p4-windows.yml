@@ -1,4 +1,4 @@
-name: P4 lights, P5 GI, P6 VT and P7 memory pressure on Windows
+name: P4–P8 native rendering checks on Windows
 
 on:
   push:
@@ -15,6 +15,7 @@ on:
       - 'EngineTest/IntegrationTests/VTPressure*'
       - 'Engine/Graphics/VirtualTexture/MemoryPressure.h'
       - 'EngineTest/UnitTests/Graphics/TestMemoryPressure.cpp'
+      - 'Testing/DynamicGI/p8_native.py'
       - 'Testing/DynamicGI/p4_native.py'
       - 'Testing/DynamicGI/p4b_native.py'
       - 'Testing/DynamicGI/p5a_native.py'
@@ -65,6 +66,7 @@ jobs:
     timeout-minutes: 60
     env:
       PYTHONUTF8: '1'
+      P8: ${{ github.event_name == 'push' && startsWith(github.event.head_commit.message, '[P8]') }}
       # A targeted 4B push reuses the accepted WLG2 fault matrix.
       P4_DENSE: ${{ inputs.dense || contains(github.event.head_commit.message, '[P4B]') }}
       P7: >-
@@ -155,7 +157,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $targets = @('PrimalPlayer')
-          $vt = $env:P6 -ne 'skip' -or $env:P7 -ne 'skip'
+          $vt = $env:P8 -ne 'true' -and ($env:P6 -ne 'skip' -or $env:P7 -ne 'skip')
           if ($vt) {
             $targets = if ($env:P7 -ne 'skip') { @('TestVTPagePool', 'UnitMemoryPressure') } else { @('TestVTPagePool') }
           } else {
@@ -192,7 +194,7 @@ jobs:
             exit $rc
           }
       - name: Compile VT sampling shaders and bake the Sponza Arch fixture
-        if: env.P6 != 'skip' || env.P7 != 'skip'
+        if: env.P8 != 'true' && (env.P6 != 'skip' || env.P7 != 'skip')
         run: |
           $ErrorActionPreference = 'Stop'
           $bin = Join-Path $env:P4_BUILD 'bin/Release'
@@ -206,7 +208,7 @@ jobs:
           & "$bin/vtbake.exe" 'EngineTest/assets/models/Sponza/Sponza_Arch_diffuse.png' "$out/Arch.vtex" --kind color
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run P7 pressure and recovery on the GTX 1060
-        if: env.P7 != 'skip'
+        if: env.P8 != 'true' && (env.P7 != 'skip')
         run: |
           $ErrorActionPreference = 'Stop'
           $bin = Join-Path $env:P4_BUILD 'bin/Release'
@@ -217,7 +219,7 @@ jobs:
               --trace Tools/RenderBaseline/p6_arch.txt --out "$out" --mode $env:P7
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Measure P6 physical returns and revisit the same slots
-        if: env.P7 == 'skip' && env.P6 != 'skip'
+        if: env.P8 != 'true' && (env.P7 == 'skip' && env.P6 != 'skip')
         run: |
           $ErrorActionPreference = 'Stop'
           $bin = Join-Path $env:P4_BUILD 'bin/Release'
@@ -229,7 +231,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - name: Record the host, driver and deployed world shaders
-        if: env.P7 == 'skip' && env.P6 == 'skip'
+        if: env.P8 == 'true' || (env.P7 == 'skip' && env.P6 == 'skip')
         run: |
           $ErrorActionPreference = 'Stop'
           $player = (Resolve-Path 'Windows/Release/PrimalPlayer.exe').Path
@@ -247,8 +249,27 @@ jobs:
             ForEach-Object FullName)
           Get-FileHash -Algorithm SHA256 -LiteralPath $files | Select-Object Hash,Path |
             ConvertTo-Json | Set-Content "$env:P4_OUT/programs.json" -Encoding utf8
+      - name: Check the production P8 exact and bounce paths on the GTX 1060
+        if: env.P8 == 'true'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rooms = Join-Path $env:P4_OUT 'rooms'
+          python -B Testing/DynamicGI/three_room.py $rooms --portable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $failed = @()
+          foreach ($api in 'vulkan','d3d12') {
+            $out = Join-Path $env:P4_OUT $api
+            python -B -u Testing/DynamicGI/p8_native.py --backend $api --player $env:P4_PLAYER --rooms $rooms --out $out
+            if ($LASTEXITCODE -ne 0) { $failed += $api }
+          }
+          if ($failed.Count) { throw "Incomplete P8 checks on $failed" }
+          $vk = Get-Content -Raw "$env:P4_OUT/vulkan/summary.json" | ConvertFrom-Json
+          $dx = Get-Content -Raw "$env:P4_OUT/d3d12/summary.json" | ConvertFrom-Json
+          if ($vk.player_sha256 -ne $dx.player_sha256 -or $vk.table_sha256 -ne $dx.table_sha256) {
+            throw 'P8 checks used different hosts or dense light tables'
+          }
       - name: Check P5B bounded GI cache on the GTX 1060
-        if: env.P7 == 'skip' && env.P5B != 'skip'
+        if: env.P8 != 'true' && (env.P7 == 'skip' && env.P5B != 'skip')
         run: |
           $ErrorActionPreference = 'Stop'
           $rooms = Join-Path $env:P4_OUT 'rooms'
@@ -275,7 +296,7 @@ jobs:
           }
           if ($failed.Count) { throw "Incomplete P5B checks on $failed" }
       - name: Check three-room GI and one-bounce fallback on the GTX 1060
-        if: env.P7 == 'skip' && env.P5B == 'skip' && env.P5A != 'skip'
+        if: env.P8 != 'true' && (env.P7 == 'skip' && env.P5B == 'skip' && env.P5A != 'skip')
         run: |
           $ErrorActionPreference = 'Stop'
           $rooms = Join-Path $env:P4_OUT 'rooms'
@@ -298,7 +319,7 @@ jobs:
           }
           if ($failed.Count) { throw "Incomplete P5A checks on $failed" }
       - name: Compare dense light sampling and exact fallbacks on the same GTX 1060
-        if: env.P7 == 'skip' && env.P6 == 'skip' && env.P5B == 'skip' && env.P5A == 'skip' && env.P4_DENSE == 'true'
+        if: env.P8 != 'true' && (env.P7 == 'skip' && env.P6 == 'skip' && env.P5B == 'skip' && env.P5A == 'skip' && env.P4_DENSE == 'true')
         run: |
           $ErrorActionPreference = 'Stop'
           $failed = @()
@@ -318,7 +339,7 @@ jobs:
           python -B -c "import json,os,pathlib; root=pathlib.Path(os.environ['P4_OUT']); a,b=(json.loads((root/api/'summary.json').read_text())['full'] for api in ('vulkan','d3d12')); assert a['uids']==b['uids'] and a['table_sha256']==b['table_sha256'], 'different light snapshots'"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compare full traversal and WLG2 on the same GTX 1060
-        if: env.P7 == 'skip' && env.P6 == 'skip' && env.P5B == 'skip' && env.P5A == 'skip' && env.P4_DENSE != 'true'
+        if: env.P8 != 'true' && (env.P7 == 'skip' && env.P6 == 'skip' && env.P5B == 'skip' && env.P5A == 'skip' && env.P4_DENSE != 'true')
         run: |
           $ErrorActionPreference = 'Stop'
           $failed = @()
@@ -343,7 +364,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ env.P7 != 'skip' && 'p7' || env.P6 != 'skip' && 'p6' || env.P5B != 'skip' && 'p5b' || env.P5A != 'skip' && 'p5a' || 'p4' }}-windows-${{ github.sha }}
+          name: ${{ env.P8 == 'true' && 'p8' || env.P7 != 'skip' && 'p7' || env.P6 != 'skip' && 'p6' || env.P5B != 'skip' && 'p5b' || env.P5A != 'skip' && 'p5a' || 'p4' }}-windows-${{ github.sha }}
           path: p4/out/p4/${{ github.run_id }}-${{ github.run_attempt }}/
           if-no-files-found: warn
           retention-days: 3

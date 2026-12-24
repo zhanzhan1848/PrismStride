@@ -253,11 +253,11 @@ namespace prism::graphics::metal
         device_ = nullptr;
     }
 
-    void MetalBlitToDrawable::Blit(MTL::CommandBuffer* cmd,
+    bool MetalBlitToDrawable::Blit(MTL::CommandBuffer* cmd,
                                    MTL::Texture* src,
                                    MTL::Texture* drawable_texture)
     {
-        if (!sampler_ || !cmd || !src || !drawable_texture) return;
+        if (!sampler_ || !cmd || !src || !drawable_texture) return false;
 
         const MTL::PixelFormat fmt = drawable_texture->pixelFormat();
         MTL::RenderPipelineState* pso = pipelines_[fmt];
@@ -266,7 +266,7 @@ namespace prism::graphics::metal
             if (!pso) {
                 PRIMAL_LOG_STREAM(Error, "RHI") << "[MetalBlitToDrawable] no PSO for drawable format "
                           << static_cast<int>(fmt) << "; skipping blit\n";
-                return;
+                return false;
             }
             pipelines_[fmt] = pso;
         }
@@ -275,12 +275,13 @@ namespace prism::graphics::metal
         // targeting the drawable's texture. Load=DontCare / Store=Store so we
         // don't need a clear and the result lands in the drawable.
         MTL::RenderPassDescriptor* rpd = MTL::RenderPassDescriptor::renderPassDescriptor();
-        if (!rpd) return;
+        if (!rpd) return false;
         rpd->colorAttachments()->object(0)->setTexture(drawable_texture);
         rpd->colorAttachments()->object(0)->setLoadAction(MTL::LoadAction::LoadActionDontCare);
         rpd->colorAttachments()->object(0)->setStoreAction(MTL::StoreAction::StoreActionStore);
 
         MTL::RenderCommandEncoder* enc = cmd->renderCommandEncoder(rpd);
+        if (!enc) return false;
         enc->setRenderPipelineState(pso);
         enc->setFragmentTexture(src, 0);
         enc->setFragmentSamplerState(sampler_, 0);
@@ -308,5 +309,6 @@ namespace prism::graphics::metal
         // sites (MetalPreProcess.cpp, MetalGPass.cpp, MetalTAA.cpp,
         // MetalPostProcess.cpp, MetalCommandBuffer.cpp) correctly
         // do NOT call release() — see them for the canonical pattern.
+        return true;
     }
 } // namespace prism::graphics::metal

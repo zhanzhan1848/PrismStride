@@ -54,10 +54,10 @@ namespace prism::graphics::metal
         // owns the command buffer (created/committed by the caller, not here).
         // `drawable_texture` is typically CA::MetalDrawable::texture().
         // Lazily creates a PSO matching `drawable_texture->pixelFormat()` if
-        // one isn't already cached; logs and returns silently on failure.
-        void Blit(MTL::CommandBuffer* cmd,
-                  MTL::Texture* src,
-                  MTL::Texture* drawable_texture);
+        // one isn't already cached. Only present after a successful draw.
+        [[nodiscard]] bool Blit(MTL::CommandBuffer* cmd,
+                                MTL::Texture* src,
+                                MTL::Texture* drawable_texture);
 
         [[nodiscard]] bool IsInitialized() const { return sampler_ != nullptr && device_ != nullptr; }
 

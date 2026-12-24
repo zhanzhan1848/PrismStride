@@ -639,7 +639,7 @@ namespace prism::graphics::metal::core
             (void*)cmd, (void*)srcTexture, (void*)drawableTex);
         std::fflush(stderr);
 
-        blit.Blit(cmd, srcTexture, drawableTex);
+        if (!blit.Blit(cmd, srcTexture, drawableTex)) return 0;
 
         // === Explicit drawable lifetime management ===
         //

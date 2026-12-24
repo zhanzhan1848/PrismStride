@@ -73,9 +73,19 @@ add_custom_command(
 )
 
 add_custom_target(BuildEngineShaderBlob
-    DEPENDS ${_ENGINE_PACKED_BLOB}
+    DEPENDS ${_ENGINE_PACKED_BLOB} ${_ENGINE_BLIT_METALLIB}
     COMMENT "Engine shaders packed legacy blob"
 )
+
+# Windowed Player resolves both files relative to its executable directory.
+if(PRIMAL_ISOLATED_OUTPUTS AND NOT PRIMAL_IOS)
+    set(_runtime_metal_dir "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/shaders/metal")
+    add_custom_command(TARGET BuildEngineShaderBlob POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${_runtime_metal_dir}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${_ENGINE_METALLIB}" "${_ENGINE_BLIT_METALLIB}" "${_runtime_metal_dir}"
+        VERBATIM)
+endif()
 
 # Backend-isolated builds never deploy into the shared editor output.
 # iOS 构建树同样不写桌面编辑器输出目录（产物随 App bundle 走）。

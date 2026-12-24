@@ -857,7 +857,7 @@ async function createWasm() {
   
       // Only cache full string reads (when maxBytesToRead is omitted).
       // We use `== null` here since its shorter than `=== undefined`
-      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 1093345;
+      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 1104129;
       if (useCache) {
         var rtn = UTF8ToString_cache[ptr];
         if (rtn != null) {
@@ -6443,7 +6443,6 @@ var stringToUTF8Array = (str, heap, outIdx, maxBytesToWrite) => {
   
   var _llvm_eh_typeid_for = (type) => type;
 
-  var _random_get = (buffer, size) => randomFill(HEAPU8.subarray(buffer, buffer + size));
   var _wgpuAdapterGetInfo = (adapterPtr, info) => {
       var adapter = WebGPU.getJsObject(adapterPtr);
       WebGPU.fillAdapterInfoStruct(adapter.info, info);
@@ -7196,6 +7195,11 @@ var stringToUTF8Array = (str, heap, outIdx, maxBytesToWrite) => {
       WebGPU.Internals.jsObjectInsert(ptr, texture.createView(desc));
       return ptr;
     };
+  var _wgpuTextureGetFormat = (texturePtr) => {
+      var texture = WebGPU.getJsObject(texturePtr);
+      // Should return the enum integer instead of string.
+      return WebGPU.TextureFormat.indexOf(texture.format);
+    };
   var _wgpuTextureGetHeight = (texturePtr) => {
       var texture = WebGPU.getJsObject(texturePtr);
       return texture.height;
@@ -7219,6 +7223,8 @@ var stringToUTF8Array = (str, heap, outIdx, maxBytesToWrite) => {
       assert(wasmTable.get(funcPtr) == func, 'table mirror is out of date');
       return func;
     };
+
+
 
 
 
@@ -7829,38 +7835,49 @@ function checkIncomingModuleAPI() {
   ignoredModuleProp('wasmBinary');
 }
 var ASM_CONSTS = {
-  1232020: ($0, $1, $2, $3) => { window.setSunDirection?.($0, $1, $2); window.setSunAutoRotate?.($3); },  
- 1232093: ($0) => { HEAPF32.set(window.primalPlay.takeInput(), $0 >> 2); },  
- 1232150: ($0, $1, $2, $3, $4, $5, $6, $7, $8, $9) => { window.primalPlay.frame($0, $1, $2, $3, $4, $5, $6, !!$7, $8, $9); },  
- 1232221: () => { return !!window.primalPlay; },  
- 1232253: () => { window.primalPlay.fail("Sponza initialization failed. Check WebGPU and scene assets."); },  
- 1232345: () => { return new URLSearchParams(location.search).get("mode") === "12"; },  
- 1232415: () => { const t = new URLSearchParams(location.search).get("tier"); return t === "high" ? 1 : (t === "constrained" ? 2 : 0); },  
- 1232536: () => { window.setRenderMode?.(12, "World GI Suite", "Two-Room & Multi-Light WebGPU"); window.hideLoading?.(); },  
- 1232643: () => { return new URLSearchParams(location.search).get("mode") === "11"; },  
- 1232713: () => { return new URLSearchParams(location.search).get("world_gi") === "1"; },  
- 1232786: () => { const t = new URLSearchParams(location.search).get("tier"); return t === "high" ? 1 : (t === "constrained" ? 2 : 0); },  
- 1232907: () => { window.setRenderMode?.(11, "Dynamic GI", "Sponza"); window.hideLoading?.(); },  
- 1232987: ($0) => { window.__PRIMAL_WEBGPU_GI_REPORT = JSON.parse(UTF8ToString($0)); },  
- 1233056: ($0, $1) => { var o = {}; o.frames = $0; o.avgFrameMs = $1; o.fps = ($1 > 0) ? (1000.0 / $1) : 0; window.__PRIMAL_WEBGPU_LIVE = o; },  
- 1233177: () => { const value = new URLSearchParams(location.search).get('mode'); return value !== null && /^(10|[0-9])$/.test(value) ? Number(value) : -1; },  
- 1233319: () => { if (!document.getElementById('modeHud')) { var hud = document.createElement('div'); hud.id = 'modeHud'; hud.style.cssText = 'position:fixed;top:12px;left:12px;background:rgba(0,0,0,0.85);color:#fff;font-size:13px;padding:10px 16px;border-radius:8px;line-height:1.6;z-index:9999;font-family:monospace;border:1px solid #333;'; hud.innerHTML = '<div style="font-weight:bold;color:#00d4ff;margin-bottom:4px;">Dawn Forward Renderer</div>' + '<div>Press <kbd style="background:#333;padding:1px 6px;border-radius:3px;">Tab</kbd> to switch render mode</div>' + '<div>Press <kbd style="background:#333;padding:1px 6px;border-radius:3px;">V</kbd> to cycle meshlet debug (mode 7/8)</div>' + '<div>Press <kbd style="background:#333;padding:1px 6px;border-radius:3px;">L</kbd> to toggle sun auto-rotate (Mode 10 static vs Mode 11 dynamic)</div>' + '<div id="modeHudCurrent" style="margin-top:4px;color:#4f4;">Mode 2: ShadowAndIBL</div>' + '<div id="modeHudDesc" style="color:#aaa;">Directional + Shadow + IBL</div>' + '<div id="meshletDbgHud" style="color:#fd0;display:none;">Meshlet Debug: Off</div>' + '<div id="sunRotateHud" style="color:#fd0;display:none;">Sun Auto-Rotate: OFF</div>'; document.body.appendChild(hud); } window.setRenderMode = function(idx, name, desc) { var c = document.getElementById('modeHudCurrent'); var d = document.getElementById('modeHudDesc'); if (c) c.textContent = 'Mode ' + idx + ': ' + name; if (d) d.textContent = desc; var dbg = document.getElementById('meshletDbgHud'); if (dbg) dbg.style.display = (idx == 7 || idx == 8) ? 'block' : 'none'; var sun = document.getElementById('sunRotateHud'); if (sun) sun.style.display = (idx == 10 || idx == 11) ? 'block' : 'none'; var info = document.getElementById('modeInfo'); if (info) info.textContent = 'Mode ' + idx + ': ' + name; var fwd = document.getElementById('paramGroup_forward'); var ddgi = document.getElementById('paramGroup_ddgi'); if (fwd) fwd.style.display = (idx >= 7) ? 'block' : 'none'; if (ddgi) ddgi.style.display = (idx == 7 || idx == 10 || idx == 11) ? 'block' : 'none'; }; window.setMeshletDebug = function(mode) { var dbg = document.getElementById('meshletDbgHud'); if (!dbg) return; var label = 'Off'; if (mode == 1) label = 'MeshletID'; else if (mode == 2) label = 'TriangleID'; else if (mode == 3) label = 'MeshID'; else if (mode == 4) label = 'Normal'; else if (mode == 5) label = 'ObjNormal'; dbg.textContent = 'Meshlet Debug: ' + label; }; window.setSunAutoRotate = function(on) { var sun = document.getElementById('sunRotateHud'); if (!sun) return; sun.textContent = 'Sun Auto-Rotate: ' + (on ? 'ON' : 'OFF'); sun.style.color = on ? '#0f0' : '#fd0'; }; },  
- 1235971: ($0, $1, $2) => { if (window.setRenderMode) { window.setRenderMode($0, UTF8ToString($1), UTF8ToString($2)); } },  
- 1236067: ($0) => { if (window.setSunAutoRotate) window.setSunAutoRotate($0); },  
- 1236129: ($0, $1, $2) => { if (window.setSunDirection) { window.setSunDirection($0, $1, $2); } },  
- 1236201: () => { var url = new URL(location.href); url.searchParams.set('mode', '11'); location.replace(url.href); },  
- 1236303: ($0, $1, $2) => { if (window.setRenderMode) { window.setRenderMode($0, UTF8ToString($1), UTF8ToString($2)); } },  
- 1236399: ($0) => { if (window.setMeshletDebug) { window.setMeshletDebug($0); } },  
- 1236463: ($0) => { if (window.setSSGISSRSubmode) { window.setSSGISSRSubmode($0); } },  
- 1236531: () => { try { FS.mkdir('/persist'); } catch (e) { } try { FS.mount(IDBFS, {}, '/persist'); } catch (e) { } window._ddgiSyncDone = false; FS.syncfs(true, function(err) { window._ddgiSyncDone = true; if (err) console.warn('[Prebake] IDBFS syncfs(true) error:', err); }); },  
- 1236796: () => { return window._ddgiSyncDone ? 1 : 0; },  
- 1236837: () => { try { FS.stat('/persist/mode10_ddgi_cache.spch'); return 1; } catch (e) { return 0; } },  
- 1236927: () => { var data = FS.readFile('/persist/mode10_ddgi_cache.spch'); FS.writeFile('mode10_ddgi_cache.spch', data); },  
- 1237036: () => { try { FS.stat('mode10_ddgi_cache.spch'); return 1; } catch (e) { return 0; } },  
- 1237117: () => { try { var data = FS.readFile('mode10_ddgi_cache.spch'); FS.writeFile('/persist/mode10_ddgi_cache.spch', data); window._ddgiSyncDone = false; FS.syncfs(false, function(err) { window._ddgiSyncDone = true; if (err) console.warn('[Prebake] IDBFS syncfs(false) error:', err); }); } catch (e) { console.error('[Prebake] Failed to persist cache:', e); window._ddgiSyncDone = true; } },  
- 1237497: () => { return window._ddgiSyncDone ? 1 : 0; },  
- 1237538: () => { var label = document.querySelector('#loading .label'); if (label) label.textContent = 'Loading...'; },  
- 1237642: () => { if (window.setSunAutoRotate) window.setSunAutoRotate(0); }
+  1242996: () => { const t = (new URLSearchParams(location.search).get("tier") || "").toLowerCase(); return t === "high" ? 1 : (t === "constrained" ? 2 : (t === "balanced" ? 3 : 0)); },  
+ 1243164: ($0) => { window.__PRIMAL_WEBGPU_REPORT = JSON.parse(UTF8ToString($0)); if (window.__PRIMAL_P1_DAWN_FRAMES) { const lifecycle = {}; lifecycle.scope = "mode11-output-and-fusion"; lifecycle.frames = window.__PRIMAL_P1_DAWN_FRAMES; window.__PRIMAL_WEBGPU_REPORT.p1Lifecycle = lifecycle; } },  
+ 1243444: ($0, $1, $2, $3) => { window.setSunDirection?.($0, $1, $2); window.setSunAutoRotate?.($3); },  
+ 1243517: ($0, $1) => { var o = {}; o.frames = $0; o.avgFrameMs = $1; o.fps = ($1 > 0) ? (1000.0 / $1) : 0; window.__PRIMAL_WEBGPU_LIVE = o; },  
+ 1243638: () => { const params = new URLSearchParams(location.search); return params.get("mode") === "11" && params.get("p1_mode11") === "1" ? 1 : 0; },  
+ 1243774: () => { return new URLSearchParams(location.search).get("p1_lifecycle") === "1" ? 1 : 0; },  
+ 1243859: ($0, $1) => { const canvas = document.querySelector("canvas"); canvas.width = $0; canvas.height = $1; },  
+ 1243951: ($0) => { const row = JSON.parse(UTF8ToString($0)); const canvas = document.querySelector("canvas"); row.canvasWidth = canvas.width; row.canvasHeight = canvas.height; const frames = window.__PRIMAL_P1_DAWN_FRAMES || (window.__PRIMAL_P1_DAWN_FRAMES = []); frames.push(row); },  
+ 1244218: ($0) => { HEAPF32.set(window.primalPlay.takeInput(), $0 >> 2); },  
+ 1244275: ($0, $1, $2, $3, $4, $5, $6, $7, $8, $9) => { window.primalPlay.frame($0, $1, $2, $3, $4, $5, $6, !!$7, $8, $9); },  
+ 1244346: () => { return !!window.primalPlay; },  
+ 1244378: () => { window.primalPlay.fail("Sponza initialization failed. Check WebGPU and scene assets."); },  
+ 1244470: () => { const v = parseInt(new URLSearchParams(location.search).get("width") || "0", 10); return Number.isFinite(v) && v > 0 ? v : 0; },  
+ 1244600: () => { const v = parseInt(new URLSearchParams(location.search).get("height") || "0", 10); return Number.isFinite(v) && v > 0 ? v : 0; },  
+ 1244731: () => { const v = parseInt(new URLSearchParams(location.search).get("spp") || "0", 10); return Number.isFinite(v) && v > 0 ? v : 0; },  
+ 1244859: () => { return new URLSearchParams(location.search).get("diagnostic") === "1"; },  
+ 1244934: () => { return new URLSearchParams(location.search).get("mode") === "12"; },  
+ 1245004: () => { const t = new URLSearchParams(location.search).get("tier"); return t === "high" ? 1 : (t === "constrained" ? 2 : 0); },  
+ 1245125: () => { window.setRenderMode?.(12, "World GI Suite", "Two-Room & Multi-Light WebGPU"); window.hideLoading?.(); },  
+ 1245232: () => { return new URLSearchParams(location.search).get("mode") === "11"; },  
+ 1245302: () => { return new URLSearchParams(location.search).get("world_gi") === "1"; },  
+ 1245375: () => { const t = new URLSearchParams(location.search).get("tier"); return t === "high" ? 1 : (t === "constrained" ? 2 : 0); },  
+ 1245496: () => { window.setRenderMode?.(11, "Dynamic GI", "Sponza"); window.hideLoading?.(); },  
+ 1245576: ($0) => { window.__PRIMAL_WEBGPU_GI_REPORT = JSON.parse(UTF8ToString($0)); },  
+ 1245645: ($0, $1) => { var o = {}; o.frames = $0; o.avgFrameMs = $1; o.fps = ($1 > 0) ? (1000.0 / $1) : 0; window.__PRIMAL_WEBGPU_LIVE = o; },  
+ 1245766: () => { const value = new URLSearchParams(location.search).get('mode'); return value !== null && /^(10|[0-9])$/.test(value) ? Number(value) : -1; },  
+ 1245908: () => { if (!document.getElementById('modeHud')) { var hud = document.createElement('div'); hud.id = 'modeHud'; hud.style.cssText = 'position:fixed;top:12px;left:12px;background:rgba(0,0,0,0.85);color:#fff;font-size:13px;padding:10px 16px;border-radius:8px;line-height:1.6;z-index:9999;font-family:monospace;border:1px solid #333;'; hud.innerHTML = '<div style="font-weight:bold;color:#00d4ff;margin-bottom:4px;">Dawn Forward Renderer</div>' + '<div>Press <kbd style="background:#333;padding:1px 6px;border-radius:3px;">Tab</kbd> to switch render mode</div>' + '<div>Press <kbd style="background:#333;padding:1px 6px;border-radius:3px;">V</kbd> to cycle meshlet debug (mode 7/8)</div>' + '<div>Press <kbd style="background:#333;padding:1px 6px;border-radius:3px;">L</kbd> to toggle sun auto-rotate (Mode 10 static vs Mode 11 dynamic)</div>' + '<div id="modeHudCurrent" style="margin-top:4px;color:#4f4;">Mode 2: ShadowAndIBL</div>' + '<div id="modeHudDesc" style="color:#aaa;">Directional + Shadow + IBL</div>' + '<div id="meshletDbgHud" style="color:#fd0;display:none;">Meshlet Debug: Off</div>' + '<div id="sunRotateHud" style="color:#fd0;display:none;">Sun Auto-Rotate: OFF</div>'; document.body.appendChild(hud); } window.setRenderMode = function(idx, name, desc) { var c = document.getElementById('modeHudCurrent'); var d = document.getElementById('modeHudDesc'); if (c) c.textContent = 'Mode ' + idx + ': ' + name; if (d) d.textContent = desc; var dbg = document.getElementById('meshletDbgHud'); if (dbg) dbg.style.display = (idx == 7 || idx == 8) ? 'block' : 'none'; var sun = document.getElementById('sunRotateHud'); if (sun) sun.style.display = (idx == 10 || idx == 11) ? 'block' : 'none'; var info = document.getElementById('modeInfo'); if (info) info.textContent = 'Mode ' + idx + ': ' + name; var fwd = document.getElementById('paramGroup_forward'); var ddgi = document.getElementById('paramGroup_ddgi'); if (fwd) fwd.style.display = (idx >= 7) ? 'block' : 'none'; if (ddgi) ddgi.style.display = (idx == 7 || idx == 10 || idx == 11) ? 'block' : 'none'; }; window.setMeshletDebug = function(mode) { var dbg = document.getElementById('meshletDbgHud'); if (!dbg) return; var label = 'Off'; if (mode == 1) label = 'MeshletID'; else if (mode == 2) label = 'TriangleID'; else if (mode == 3) label = 'MeshID'; else if (mode == 4) label = 'Normal'; else if (mode == 5) label = 'ObjNormal'; dbg.textContent = 'Meshlet Debug: ' + label; }; window.setSunAutoRotate = function(on) { var sun = document.getElementById('sunRotateHud'); if (!sun) return; sun.textContent = 'Sun Auto-Rotate: ' + (on ? 'ON' : 'OFF'); sun.style.color = on ? '#0f0' : '#fd0'; }; },  
+ 1248560: ($0, $1, $2) => { if (window.setRenderMode) { window.setRenderMode($0, UTF8ToString($1), UTF8ToString($2)); } },  
+ 1248656: ($0) => { if (window.setSunAutoRotate) window.setSunAutoRotate($0); },  
+ 1248718: ($0, $1, $2) => { if (window.setSunDirection) { window.setSunDirection($0, $1, $2); } },  
+ 1248790: () => { var url = new URL(location.href); url.searchParams.set('mode', '11'); location.replace(url.href); },  
+ 1248892: ($0, $1, $2) => { if (window.setRenderMode) { window.setRenderMode($0, UTF8ToString($1), UTF8ToString($2)); } },  
+ 1248988: ($0) => { if (window.setMeshletDebug) { window.setMeshletDebug($0); } },  
+ 1249052: ($0) => { if (window.setSSGISSRSubmode) { window.setSSGISSRSubmode($0); } },  
+ 1249120: () => { try { FS.mkdir('/persist'); } catch (e) { } try { FS.mount(IDBFS, {}, '/persist'); } catch (e) { } window._ddgiSyncDone = false; FS.syncfs(true, function(err) { window._ddgiSyncDone = true; if (err) console.warn('[Prebake] IDBFS syncfs(true) error:', err); }); },  
+ 1249385: () => { return window._ddgiSyncDone ? 1 : 0; },  
+ 1249426: () => { try { FS.stat('/persist/mode10_ddgi_cache.spch'); return 1; } catch (e) { return 0; } },  
+ 1249516: () => { var data = FS.readFile('/persist/mode10_ddgi_cache.spch'); FS.writeFile('mode10_ddgi_cache.spch', data); },  
+ 1249625: () => { try { FS.stat('mode10_ddgi_cache.spch'); return 1; } catch (e) { return 0; } },  
+ 1249706: () => { try { var data = FS.readFile('mode10_ddgi_cache.spch'); FS.writeFile('/persist/mode10_ddgi_cache.spch', data); window._ddgiSyncDone = false; FS.syncfs(false, function(err) { window._ddgiSyncDone = true; if (err) console.warn('[Prebake] IDBFS syncfs(false) error:', err); }); } catch (e) { console.error('[Prebake] Failed to persist cache:', e); window._ddgiSyncDone = true; } },  
+ 1250086: () => { return window._ddgiSyncDone ? 1 : 0; },  
+ 1250127: () => { var label = document.querySelector('#loading .label'); if (label) label.textContent = 'Loading...'; },  
+ 1250231: () => { if (window.setSunAutoRotate) window.setSunAutoRotate(0); }
 };
 
 // Imports from the Wasm binary.
@@ -8348,8 +8365,6 @@ var wasmImports = {
   /** @export */
   proc_exit: _proc_exit,
   /** @export */
-  random_get: _random_get,
-  /** @export */
   wgpuAdapterGetInfo: _wgpuAdapterGetInfo,
   /** @export */
   wgpuAdapterGetLimits: _wgpuAdapterGetLimits,
@@ -8441,6 +8456,8 @@ var wasmImports = {
   wgpuSurfaceUnconfigure: _wgpuSurfaceUnconfigure,
   /** @export */
   wgpuTextureCreateView: _wgpuTextureCreateView,
+  /** @export */
+  wgpuTextureGetFormat: _wgpuTextureGetFormat,
   /** @export */
   wgpuTextureGetHeight: _wgpuTextureGetHeight,
   /** @export */

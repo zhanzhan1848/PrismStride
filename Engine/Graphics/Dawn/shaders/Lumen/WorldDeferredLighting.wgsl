@@ -65,7 +65,7 @@ fn evalPBRDirect(brdf: DeferredBRDF, N: vec3<f32>, V: vec3<f32>,
 const PRIMAL_GI_PAIRED_POINTS = true;
 
 fn pairablePoint(light: WorldLightRecord) -> bool {
-    return light.identity.y == 1u && light.identity.z == 0u && light.identity.w == 1u;
+    return light.identity.y == 1u && light.identity.z == 0u && light.identity.w != 0u;
 }
 
 // Only the unshadowed photometric point case of wlSampleLightBVH.

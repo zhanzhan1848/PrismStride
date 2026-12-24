@@ -642,6 +642,8 @@ bool TestVulkanSponzaRenderGraph::InitializeDevice() {
     DeviceDesc desc;
     desc.platform = RHIPlatform::Vulkan;
     const bool timing = primal::test::ResourceLifetimeCapture::PerformanceRun();
+    desc.enableMemoryBudget = EnvEnabled("PRIMAL_P8_SHADOW") || EnvEnabled("PRIMAL_P8B") ||
+                              EnvEnabled("PRIMAL_P8D");
     desc.enableValidation = !timing;
     desc.enableDebug = !timing;
     if (timing) PRIMAL_LOG_STREAM(Info, "Render") << "[P1] validation=0 timing=1" << std::endl;
@@ -741,7 +743,10 @@ bool TestVulkanSponzaRenderGraph::InitializePipeline() {
     nextTemporal_ = false;
     if (adaptiveLights_) {
         const auto* seed = std::getenv("PRIMAL_VK_LIGHT_SEED");
-        pipeline_->EnableAdaptiveLights(seed ? u32(std::strtoul(seed, nullptr, 10)) : 0u);
+        const auto* dense = std::getenv("PRIMAL_P8D_DENSE_POINTS");
+        std::optional<StandardRenderPipeline::AdaptiveLightVariant> variant;
+        if (dense && !std::strcmp(dense, "1")) variant = primal::test::SponzaAdaptiveQuality::DensePoints();
+        pipeline_->EnableAdaptiveLights(seed ? u32(std::strtoul(seed, nullptr, 10)) : 0u, variant);
     }
     if (synchronousBounce_)
         PRIMAL_LOG_STREAM(Info, "Render") << "[SponzaBounce] synchronous_frame=1";
@@ -827,8 +832,7 @@ bool TestVulkanSponzaRenderGraph::InitializePipeline() {
         out << ",\"vma_total_block_bytes\":" << blocks << ",\"vma_total_allocation_bytes\":" << allocations
             << ",\"vma_total_unused_bytes\":" << (blocks - allocations);
         auto phys = vk.GetNativePhysicalDevice();
-        static const bool budgetAvailable = hangdiag::MemoryBudgetSupported(phys);
-        if (!budgetAvailable) {
+        if (!vk.MemoryBudgetEnabled()) {
             out << ",\"driver_heaps\":null,\"heap_reason\":\"VK_EXT_memory_budget unavailable\"";
             return;
         }

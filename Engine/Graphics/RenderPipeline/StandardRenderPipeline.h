@@ -1,6 +1,7 @@
 #pragma once
 #include <future>
 #include <optional>
+#include <span>
 
 #include "RenderPipeline.h"
 #include "Graphics/Scene/WorldLightSnapshot.h"
@@ -132,7 +133,15 @@ public:
     std::pair<u32, u32> RenderExtent() const { return {render_width_, render_height_}; }
     // Vulkan borrowed-command host, opt-in before initialization. Manual
     // sampling and the screen-space sun cache retain their existing priority.
-    void EnableAdaptiveLights(u32 seed) { adaptive_seed_ = seed; }
+    // An optional atlas reader and its proposal encoder must be selected together.
+    struct AdaptiveLightVariant {
+        const char* atlasShader;
+        void (*encode)(std::vector<u32>&, std::size_t, std::span<const WorldLightRecord>);
+    };
+    void EnableAdaptiveLights(u32 seed, std::optional<AdaptiveLightVariant> variant = std::nullopt) {
+        adaptive_seed_ = seed;
+        adaptive_variant_ = variant;
+    }
     void RequestTemporalLights(bool want, bool rejectSecondForTest = false) {
         temporal_requested_ = want;
         // The request is made before the next frame captures its lights
@@ -785,6 +794,7 @@ private:
     }
     LightWorkload requested_workload_{};
     std::optional<u32> adaptive_seed_;
+    std::optional<AdaptiveLightVariant> adaptive_variant_;
     bool temporal_requested_{}, reject_history_for_test_{}, adaptive_proposal_{};
     std::optional<u32> world_light_sampling_seed_; // Vulkan main view, selected with the shader
     bool world_bounce_requested_ = false;

@@ -1,5 +1,8 @@
 #pragma once
 
+#include <algorithm>
+#include <bit>
+
 #include "Graphics/Nanite/NanitePoolPressure.h"
 #include "Graphics/Nanite/NaniteStreamingManager.h"
 #include "Graphics/RenderPipeline/Modules/AdaptiveQuality.h"
@@ -26,6 +29,25 @@ class SponzaAdaptiveQuality {
     unsigned limit_{2};
 
 public:
+    // Private P8D atlas PSO. Only its reader understands WLD1 (WLS1 + bounds).
+    static Pipeline::AdaptiveLightVariant DensePoints() {
+        return {"Forward/DeferredLighting_world_atlas_p8d_dense_temporal_sample",
+                [](std::vector<u32>& words, std::size_t base, std::span<const graphics::WorldLightRecord> lights) {
+            if (lights.size() <= 32 || lights.front().identity[1] != 0u) return;
+            auto low = lights[1].position_range, high = low;
+            for (const auto& light : lights.subspan(1)) {
+                if (light.identity[1] != 1u || light.identity[2] || !light.identity[3]) return;
+                const auto& p = light.position_range;
+                low.x = std::min(low.x, p.x); high.x = std::max(high.x, p.x);
+                low.y = std::min(low.y, p.y); high.y = std::max(high.y, p.y);
+                low.z = std::min(low.z, p.z); high.z = std::max(high.z, p.z);
+            }
+            words[base] = 0x574c4431u;
+            for (float v : {low.x, low.y, low.z, high.x, high.y, high.z})
+                words.push_back(std::bit_cast<u32>(v));
+        }};
+    }
+
     bool Moving() const { return input_.moving; }
     bool Restricted() const { return input_.restricted; }
 

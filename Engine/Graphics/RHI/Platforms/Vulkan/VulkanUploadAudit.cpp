@@ -147,13 +147,12 @@ static void DeviceJson(std::ostream& out, VulkanDevice& device, const VkPhysical
         allocations += heap.statistics.allocationBytes;
     }
     out << ",\"vma_block_bytes\":" << blocks << ",\"vma_allocation_bytes\":" << allocations;
-    // VulkanDevice opts into VK_EXT_memory_budget only with this flag. A
-    // physical device advertising the extension does not imply that we enabled it.
+    // Upload diagnostics only export heap samples when explicitly requested.
     if (!hangdiag::BudgetDiagEnabled()) {
         out << ",\"driver_heaps\":null,\"budget_reason\":\"PRIMAL_VK_MEM_BUDGET_DIAG disabled\"";
         return;
     }
-    if (!hangdiag::MemoryBudgetSupported(phys)) {
+    if (!device.MemoryBudgetEnabled()) {
         out << ",\"driver_heaps\":null,\"budget_reason\":\"VK_EXT_memory_budget unavailable\"";
         return;
     }

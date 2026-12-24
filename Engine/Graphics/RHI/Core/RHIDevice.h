@@ -35,6 +35,7 @@ struct DeviceDesc {
     u32 adapterIndex;              ///< 适配器索引
     u32 maxFramesInFlight;         ///< 最大帧数
     bool enableSparse2D{false};    ///< Request hardware sparse images when available.
+    bool enableMemoryBudget{false}; ///< Request native heap budgets independently of diagnostic logging.
     
     DeviceDesc() : platform(RHIPlatform::Unknown), enableDebug(false), 
                   enableValidation(false), adapterIndex(0), maxFramesInFlight(3) {}

@@ -13,6 +13,8 @@
  * （[VK-MEMBUDGET] 前缀，每 30 帧），不含看门狗/退出。两门同开时 hang-diag
  * 行为不变（budget 周期行走 [VK-HANG] 原格式，不重复打印）。
  *
+ * 自适应宿主可独立请求静默预算采样，与诊断共用每 30 帧的一次查询。
+ *
  * 开启时（仅 Windows 诊断跑）：
  *   - 每个无界阻塞等待（acquire UINT64_MAX / 大超时 fence / queueWaitIdle /
  *     query WAIT_BIT / present / submit）入口打 [VK-HANG] wait kind=…，
@@ -112,8 +114,7 @@ inline std::atomic<uint32_t> g_fenceRingNext{0};
 
 // device/physical device 引用（NoteInit 登记，dump/预算打印用）
 inline VkDevice g_dev{VK_NULL_HANDLE};
-inline VkPhysicalDevice g_phys{VK_NULL_HANDLE};
-inline std::atomic<int32_t> g_memoryBudgetSupported{-1};  // -1=未查询 0/1
+inline VkPhysicalDevice g_budgetDevice{VK_NULL_HANDLE};  // Only for diagnostic dumps.
 
 inline void NoteSignalFence(VkFence f) {
     if (!Enabled() || f == VK_NULL_HANDLE) return;
@@ -135,47 +136,27 @@ inline void RetireFence(VkFence f) {
 // ---------------------------------------------------------------------------
 // memory budget（VK_EXT_memory_budget）
 // ---------------------------------------------------------------------------
-inline bool MemoryBudgetSupported(VkPhysicalDevice phys) {
-    if (phys == VK_NULL_HANDLE) return false;
-    // vkEnumerateDeviceExtensionProperties 不要求扩展已启用，可直接查。
-    uint32_t count = 0;
-    if (vkEnumerateDeviceExtensionProperties(phys, nullptr, &count, nullptr) != VK_SUCCESS || count == 0)
-        return false;
-    // 栈上 256 项足够（spec 上限 VK_MAX_EXTENSION_NAME 无关，常见 <200）。
-    VkExtensionProperties ext[256];
-    if (count > 256) count = 256;
-    if (vkEnumerateDeviceExtensionProperties(phys, nullptr, &count, ext) != VK_SUCCESS)
-        return false;
-    for (uint32_t i = 0; i < count; ++i) {
-        if (std::strcmp(ext[i].extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0)
-            return true;
-    }
-    return false;
-}
-
-// Optional mirror of the existing periodic diagnostic, scoped by the caller
-// to BeginFrame. Multiple local heaps cannot be treated as one free pool.
+// Set by the host only for the duration of BeginFrame. A null prefix
+// suppresses output, not the sample. A null device means no enabled extension.
 inline thread_local LocalBudgetSample* observedBudget{};
 
-inline void PrintMemoryBudget(const char* tag, const char* prefix = "[VK-HANG]") {
-    if (g_phys == VK_NULL_HANDLE) return;
-    if (g_memoryBudgetSupported.load() < 0) {
-        g_memoryBudgetSupported.store(MemoryBudgetSupported(g_phys) ? 1 : 0);
-    }
-    fprintf(stderr, "%s %s membudget ext=%s\n", prefix, tag,
-            g_memoryBudgetSupported.load() ? "VK_EXT_memory_budget" : "UNSUPPORTED");
-    if (!g_memoryBudgetSupported.load()) return;
+inline void SampleMemoryBudget(VkPhysicalDevice phys, const char* tag, const char* prefix) {
+    if (prefix)
+        fprintf(stderr, "%s %s membudget ext=%s\n", prefix, tag,
+                phys ? "VK_EXT_memory_budget" : "UNSUPPORTED");
+    if (!phys) return;
     VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{};
     budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
     VkPhysicalDeviceMemoryProperties2 props2{};
     props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
     props2.pNext = &budget;
-    vkGetPhysicalDeviceMemoryProperties2(g_phys, &props2);
+    vkGetPhysicalDeviceMemoryProperties2(phys, &props2);
     LocalBudgetSample primary;
     for (uint32_t i = 0; i < props2.memoryProperties.memoryHeapCount; ++i) {
         const auto& heap = props2.memoryProperties.memoryHeaps[i];
         if (heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
             primary.ConsiderLocal(int(i), heap.size, budget.heapUsage[i], budget.heapBudget[i]);
+        if (!prefix) continue;
         const double usedMB = static_cast<double>(budget.heapUsage[i]) / (1024.0 * 1024.0);
         const double budMB = static_cast<double>(budget.heapBudget[i]) / (1024.0 * 1024.0);
         fprintf(stderr, "%s %s membudget heap=%u used=%.1fMB budget=%.1fMB%s frame=%llu\n",
@@ -185,7 +166,7 @@ inline void PrintMemoryBudget(const char* tag, const char* prefix = "[VK-HANG]")
                 static_cast<unsigned long long>(g_frame.load()));
     }
     if (observedBudget) *observedBudget = primary;
-    if (primary.heap >= 0 && std::strcmp(tag, "init") == 0)
+    if (prefix && primary.heap >= 0 && std::strcmp(tag, "init") == 0)
         fprintf(stderr, "%s init primary_local_heap=%d\n", prefix, primary.heap);
 }
 
@@ -221,7 +202,7 @@ inline void DumpState(const char* where) {
                     static_cast<int>(st));
         }
     }
-    PrintMemoryBudget(where);
+    SampleMemoryBudget(g_budgetDevice, where, "[VK-HANG]");
 }
 
 inline void ExitTimeout(const char* where) {
@@ -322,26 +303,26 @@ private:
 // ---------------------------------------------------------------------------
 // 生命周期追踪
 // ---------------------------------------------------------------------------
-inline void NoteInit(VkPhysicalDevice phys, VkDevice dev) {
+inline void NoteInit(VkPhysicalDevice phys, VkDevice dev, bool budgetEnabled) {
     if (!Enabled() && !BudgetDiagEnabled()) return;
-    g_phys = phys;
+    g_budgetDevice = budgetEnabled ? phys : VK_NULL_HANDLE;
     g_dev = dev;
     if (Enabled()) {
         fprintf(stderr, "[VK-HANG] init diag on: timeout=%us frame-budget-print=30\n", TimeoutSecs());
-        PrintMemoryBudget("init");
+        SampleMemoryBudget(g_budgetDevice, "init", "[VK-HANG]");
     } else {
         // R12-3.2: budget-only 模式（PRIMAL_VK_MEM_BUDGET_DIAG=1）。
         fprintf(stderr, "[VK-MEMBUDGET] budget diag on: frame-budget-print=30 (no watchdog, no exit)\n");
-        PrintMemoryBudget("init", "[VK-MEMBUDGET]");
+        SampleMemoryBudget(g_budgetDevice, "init", "[VK-MEMBUDGET]");
     }
 }
 
-inline void NoteFrameBegin() {
-    if (!Enabled() && !BudgetDiagEnabled()) return;
+inline void NoteFrameBegin(VkPhysicalDevice budgetDevice) {
+    if (!Enabled() && !BudgetDiagEnabled() && !observedBudget) return;
     const uint64_t f = g_frame.fetch_add(1) + 1;
     if (f % 30 != 0) return;
-    if (Enabled()) PrintMemoryBudget("periodic");
-    else PrintMemoryBudget("periodic", "[VK-MEMBUDGET]");
+    const char* prefix = Enabled() ? "[VK-HANG]" : BudgetDiagEnabled() ? "[VK-MEMBUDGET]" : nullptr;
+    SampleMemoryBudget(budgetDevice, "periodic", prefix);
 }
 
 inline void NoteSubmitOk(uint32_t cmdCount) {

@@ -95,14 +95,16 @@ def dense_shaders(a):
     exact = atlas + [f"PRIMAL_GI_PAIRED_POINTS={paired}"]
     variants = [
         ("Forward/DeferredLighting.frag", "Forward/DeferredLighting_world_atlas.frag.spv", exact),
-        ("Forward/DeferredLighting.frag", "Forward/DeferredLighting_world_atlas_temporal_sample.frag.spv", temporal),
         ("Lumen/WorldBounceReference.comp", "Lumen/WorldBounceReference.comp.spv", bounce),
     ]
+    if a.dense_points:
+        variants.append(("Forward/DeferredLighting.frag",
+                         "Forward/DeferredLighting_world_atlas_p8d_dense_temporal_sample.frag.spv",
+                         temporal + ["PRIMAL_P8D_DENSE_POINTS"]))
     hashes = {}
     for source, name, defines in variants:
         if a.stage == "timing":
             subprocess.run(["glslangValidator", "--quiet", "-V",
-                            *(["-DPRIMAL_P8D_DENSE_POINTS"] if a.dense_points else []),
                             *("-D"+d for d in defines), bench.ROOT/shaders/source, "-o", target/name], check=True)
         hashes[name] = bench.digest(target/name)
     a.shader_root = root

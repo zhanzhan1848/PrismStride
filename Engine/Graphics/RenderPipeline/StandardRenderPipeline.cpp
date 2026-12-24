@@ -776,29 +776,8 @@ void StandardRenderPipeline::UploadWorldLightCandidates(u32 index, bool wlg2, Wo
             di_points_ = AppendWorldLightSampling(candidate_words_, world_light_records_,
                                                   world_light_sampling_seed_.value_or(adaptive_seed_.value_or(0)));
             adaptive_proposal_ = candidate_words_.size() > before;
-            // Opt-in P8D variants only. Certify the whole tail (including
-            // the exact hero) once per snapshot, without reordering lights.
-            const char* dense = std::getenv("PRIMAL_P8D_DENSE_POINTS");
-            if (adaptive_proposal_ && dense && std::strcmp(dense, "1") == 0 &&
-                deferred_module_->CanSwitchLights() && world_light_records_.size() > 32 &&
-                world_light_records_.front().identity[1] == 0u) {
-                const auto first = world_light_records_.begin() + 1;
-                auto low = first->position_range, high = low;
-                const bool simple = std::all_of(first, world_light_records_.end(), [&](const auto& l) {
-                    const auto& p = l.position_range;
-                    low.x = std::min(low.x, p.x); high.x = std::max(high.x, p.x);
-                    low.y = std::min(low.y, p.y); high.y = std::max(high.y, p.y);
-                    low.z = std::min(low.z, p.z); high.z = std::max(high.z, p.z);
-                    return l.identity[1] == 1u && !l.identity[2] && l.identity[3];
-                });
-                if (simple) {
-                    // WLD1 = WLS1 + world-space point bounds. Older sampling
-                    // shaders reject this table and retain exact traversal.
-                    candidate_words_[before] = 0x574c4431u;
-                    for (float v : {low.x, low.y, low.z, high.x, high.y, high.z})
-                        candidate_words_.push_back(std::bit_cast<u32>(v));
-                }
-            }
+            if (adaptive_proposal_ && adaptive_variant_ && deferred_module_->CanSwitchLights())
+                adaptive_variant_->encode(candidate_words_, before, world_light_records_);
         }
         candidate_lights_=world_light_records_;
         candidate_cell_capacity_=capacity;
@@ -3200,9 +3179,18 @@ void StandardRenderPipeline::InitializeSubsystems() {
                     !MultiBounceConfigured() && device_->SupportsFragmentStorageWrites() &&
                     render_width_ == 1920 && render_height_ == 1080 &&
                     option("PRIMAL_VK_LIGHT_GRID") != "0" && option("PRIMAL_P4_WLG2") != "1") {
-                    deferred_module_->PrepareTemporalVariant(loadWorldShader(world_shadow_pages_ ?
-                        "Forward/DeferredLighting_world_atlas_temporal_sample" :
-                        "Forward/DeferredLighting_world_temporal_sample"));
+                    // A missing custom reader must leave the exact PSO in charge.
+                    // Never pair its encoder with a stock temporal shader.
+                    const char* reader = adaptive_variant_ ? adaptive_variant_->atlasShader :
+                        world_shadow_pages_ ? "Forward/DeferredLighting_world_atlas_temporal_sample" :
+                                              "Forward/DeferredLighting_world_temporal_sample";
+                    const auto shader = adaptive_variant_ && !world_shadow_pages_ ?
+                        handles::INVALID_SHADER : loadWorldShader(reader);
+                    if (shader != handles::INVALID_SHADER)
+                        deferred_module_->PrepareTemporalVariant(shader);
+                    else if (adaptive_variant_)
+                        PRIMAL_LOG_STREAM(Warn, "Render") << "[WorldLightSampling] unavailable atlas variant "
+                                                            << reader << ", using exact lighting";
                 }
                 if (!world_light_sampling_seed_)
                     world_light_shader_ = loadWorldShader(world_shadow_pages_ ? "Forward/DeferredLighting_world_atlas" :

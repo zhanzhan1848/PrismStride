@@ -260,6 +260,21 @@ struct WlClosestHit {
     front: bool,
 }
 
+// WGSL has no preprocessor. Set false to drain each BLAS before stepping the TLAS.
+const PRIMAL_GI_COHERENT_BVH = true;
+
+fn wlClosestBox(n: GeometryNode, o: vec3<f32>, d: vec3<f32>, nearT: f32, farT: f32) -> bool {
+    // World and instance directions have already passed the finite check.
+    if (PRIMAL_GI_COHERENT_BVH && all(d != vec3<f32>(0.0))) {
+        let a = (n.lo.xyz - o) / d;
+        let b = (n.hi.xyz - o) / d;
+        let t0 = min(a, b);
+        let t1 = max(a, b);
+        return max(max(max(nearT, t0.x), t0.y), t0.z) <= min(min(min(farT, t1.x), t1.y), t1.z);
+    }
+    return wlGeometryBox(n, o, d, nearT, farT);
+}
+
 // Closest-hit traversal against the software BVH (for 1-bounce world GI).
 fn wlGeometryFirstHit(origin: vec3<f32>, direction: vec3<f32>, nearT: f32, farT: f32) -> WlClosestHit {
     var out: WlClosestHit;
@@ -288,43 +303,50 @@ fn wlGeometryFirstHit(origin: vec3<f32>, direction: vec3<f32>, nearT: f32, farT:
     var topVisited = 0u;
     ts[0] = 0u;
 
+    var bs: array<u32, 64>;
+    var bp = 0u;
+    var botVisited = 0u;
+    var inst: GeometryInstance;
+    var localO: vec3<f32>;
+    var localD: vec3<f32>;
+    var invDet: f32;
     loop {
-        if (tp == 0u) { break; }
-        if (topVisited >= topN) { out.status = -1; return out; }
-        topVisited++;
-        tp--;
-        let at = ts[tp];
-        if (at >= topN) { out.status = -1; return out; }
-        let n = geometryTop[at];
-        if (!wlNodeValid(n)) { out.status = -1; return out; }
-        if (!wlGeometryBox(n, origin, direction, nearT, bestT)) { continue; }
-        if (n.links.w == 0u) {
-            if (tp + 2u > 64u || n.links.x >= topN || n.links.y >= topN) { out.status = -1; return out; }
-            ts[tp] = n.links.x; tp++;
-            ts[tp] = n.links.y; tp++;
-            continue;
+        if (bp == 0u) {
+            if (tp == 0u) { break; }
+            if (topVisited >= topN) { out.status = -1; return out; }
+            topVisited++;
+            tp--;
+            let at = ts[tp];
+            if (at >= topN) { out.status = -1; return out; }
+            let n = geometryTop[at];
+            if (!wlNodeValid(n)) { out.status = -1; return out; }
+            if (!wlClosestBox(n, origin, direction, nearT, bestT)) { continue; }
+            if (n.links.w == 0u) {
+                if (tp + 2u > 64u || n.links.x >= topN || n.links.y >= topN) { out.status = -1; return out; }
+                ts[tp] = n.links.x; tp++;
+                ts[tp] = n.links.y; tp++;
+                continue;
+            }
+            if (n.links.z >= instN) { out.status = -1; return out; }
+            inst = geometryInstances[n.links.z];
+            localO = vec3<f32>(
+                dot(inst.inverse0, vec4<f32>(origin, 1.0)),
+                dot(inst.inverse1, vec4<f32>(origin, 1.0)),
+                dot(inst.inverse2, vec4<f32>(origin, 1.0))
+            );
+            localD = vec3<f32>(
+                dot(inst.inverse0.xyz, direction),
+                dot(inst.inverse1.xyz, direction),
+                dot(inst.inverse2.xyz, direction)
+            );
+            if (!wlFinite3(localO) || !wlFinite3(localD)) { out.status = -1; return out; }
+            invDet = dot(inst.inverse0.xyz, cross(inst.inverse1.xyz, inst.inverse2.xyz));
+            botVisited = 0u;
+            bs[0] = inst.identity.x;
+            bp = 1u;
+            if (PRIMAL_GI_COHERENT_BVH) { continue; }
         }
-        if (n.links.z >= instN) { out.status = -1; return out; }
-        let inst = geometryInstances[n.links.z];
-        let localO = vec3<f32>(
-            dot(inst.inverse0, vec4<f32>(origin, 1.0)),
-            dot(inst.inverse1, vec4<f32>(origin, 1.0)),
-            dot(inst.inverse2, vec4<f32>(origin, 1.0))
-        );
-        let localD = vec3<f32>(
-            dot(inst.inverse0.xyz, direction),
-            dot(inst.inverse1.xyz, direction),
-            dot(inst.inverse2.xyz, direction)
-        );
-        if (!wlFinite3(localO) || !wlFinite3(localD)) { out.status = -1; return out; }
-        let invDet = dot(inst.inverse0.xyz, cross(inst.inverse1.xyz, inst.inverse2.xyz));
-
-        var bs: array<u32, 64>;
-        var bp = 1u;
-        var botVisited = 0u;
-        bs[0] = inst.identity.x;
         loop {
-            if (bp == 0u) { break; }
             if (botVisited >= botN) { out.status = -1; return out; }
             botVisited++;
             bp--;
@@ -332,7 +354,7 @@ fn wlGeometryFirstHit(origin: vec3<f32>, direction: vec3<f32>, nearT: f32, farT:
             if (bi >= botN) { out.status = -1; return out; }
             let b = geometryBottom[bi];
             if (!wlNodeValid(b)) { out.status = -1; return out; }
-            if (!wlGeometryBox(b, localO, localD, nearT, bestT)) { continue; }
+            if (!wlClosestBox(b, localO, localD, nearT, bestT)) { continue; }
             if (b.links.w == 0u) {
                 if (bp + 2u > 64u || b.links.x >= botN || b.links.y >= botN) { out.status = -1; return out; }
                 bs[bp] = b.links.x; bp++;
@@ -374,6 +396,9 @@ fn wlGeometryFirstHit(origin: vec3<f32>, direction: vec3<f32>, nearT: f32, farT:
                 out.worldNormal = normalize(worldN / scale);
                 out.bary = vec2<f32>(u, bary);
                 out.front = (planeDet * invDet) < 0.0;
+            }
+            continuing {
+                break if PRIMAL_GI_COHERENT_BVH || bp == 0u;
             }
         }
     }

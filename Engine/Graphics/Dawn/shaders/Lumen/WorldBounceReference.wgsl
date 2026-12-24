@@ -279,11 +279,14 @@ fn incidentRadiance(origin: vec3<f32>, ray: vec3<f32>, farT: f32) -> vec4<f32> {
     return vec4<f32>(surf.emissive + surf.reflectance * lightSum / WL_PI, 1.0);
 }
 
+const PRIMAL_GI_GROUP_AZIMUTH = true;
+
 @compute @workgroup_size(64, 1, 1)
 fn world_bounce_reference(
     @builtin(workgroup_id) groupId: vec3<u32>,
-    @builtin(local_invocation_index) lane: u32
+    @builtin(local_invocation_index) physicalLane: u32
 ) {
+    var lane = physicalLane;
     let tile = vec2<i32>(groupId.xy);
     let full = vec2<i32>(textureDimensions(receiverDepth));
     let grid = textureDimensions(outputIrradiance);
@@ -291,6 +294,10 @@ fn world_bounce_reference(
     let phase = frame.counts.w & 0xffu;
 
     if ((frame.counts.w & 0x200u) != 0u && phase > 0u) {
+        // Group even rows before odd rows. Index all history, seeds and reductions by logical lane.
+        if (PRIMAL_GI_GROUP_AZIMUTH) {
+            lane = (lane & 7u) | ((lane & 24u) << 1u) | ((lane & 32u) >> 2u);
+        }
         // Frozen V5 8px fine-field + 16-phase stratified spacetime mode
         let age = phase - 1u;
         let fine = vec2<i32>(grid) * 8;

@@ -142,6 +142,12 @@ freshness_candidates_for_spv() {
         */GPUDrivenDrawAlbedoMips.frag.spv)
             printf '%s\n' "$DEST_DIR/Nanite/GPUDrivenDrawAlbedoMips.wgsl"
             ;;
+        */GPUDrivenDrawTangentFrame.spv)
+            printf '%s\n' "$DEST_DIR/Nanite/GPUDrivenDraw.wgsl" "$DEST_DIR/../../../../scripts/build_vulkan_tangent_frame_spv.py"
+            ;;
+        */GPUDrivenDrawTangentFrameAlbedoMips.frag.spv)
+            printf '%s\n' "$DEST_DIR/Nanite/GPUDrivenDrawAlbedoMips.wgsl" "$DEST_DIR/../../../../scripts/build_vulkan_tangent_frame_spv.py"
+            ;;
         */DDGIGIGather_geometry.comp.spv|*/DDGIGIGather_geometry_replace.comp.spv|*/DDGIGIGather_geometry_anyhit.comp.spv|*/DDGIGIGather_geometry_compact.comp.spv|*/DDGIGIGather_geometry_compact_packed.comp.spv|*/DDGIGIGather_geometry_traversal_audit.comp.spv|*/DDGIGIGather_geometry_query_kernel.comp.spv|*/DDGIGIGather_geometry_bounds_first.comp.spv|*/DDGIGIGather_geometry_cacheless64.comp.spv|*/DDGIGIGather_geometry_cacheless32.comp.spv|*/DDGIGIGather_geometry_equal_box.comp.spv|*/DDGIGIGather_geometry_instance_payload.comp.spv|*/DDGIGIGather_geometry_pair.comp.spv|*/DDGIGIGather_instance_cache.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/DDGIGIGather.comp"
             ;;
@@ -1445,5 +1451,9 @@ fi
 
 if ! "$SHADER_PYTHON" "$DEST_DIR/../../../../scripts/build_vulkan_albedo_mips_spv.py"; then
     echo "FAIL Nanite/GPUDrivenDrawAlbedoMips.frag.spv"
+    exit 1
+fi
+if ! "$SHADER_PYTHON" "$DEST_DIR/../../../../scripts/build_vulkan_tangent_frame_spv.py"; then
+    echo "FAIL Nanite/GPUDrivenDrawTangentFrame*.spv"
     exit 1
 fi

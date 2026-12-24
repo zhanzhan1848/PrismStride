@@ -94,6 +94,26 @@ bool geometryBox(GeometryNode n,vec3 o,vec3 d,float nearT,float farT) {
         else { float a=(n.lo[k]-o[k])/d[k], b=(n.hi[k]-o[k])/d[k]; nearT=max(nearT,min(a,b)); farT=min(farT,max(a,b)); if(nearT>farT) return false; }
     } return true;
 }
+
+// World-surface closest hits only. DDGI has independent stack, audit and
+// any-hit variants. Keep those and the segment-visibility query unchanged.
+#ifndef PRIMAL_GI_COHERENT_BVH
+#define PRIMAL_GI_COHERENT_BVH 1
+#endif
+#if PRIMAL_GI_COHERENT_BVH && defined(GI_SURFACE_TABLE_BINDING)
+#define GI_STEP_CLOSEST_HIT
+bool geometryClosestBox(GeometryNode n,vec3 o,vec3 d,float nearT,float farT) {
+    // Same segment and per-axis divisions. Keep the original parallel handling.
+    if (all(notEqual(d, vec3(0.0))) && !any(isnan(d)) && !any(isinf(d))) {
+        vec3 a = (n.lo.xyz - o) / d;
+        vec3 b = (n.hi.xyz - o) / d;
+        vec3 t0 = min(a, b), t1 = max(a, b);
+        return max(max(max(nearT, t0.x), t0.y), t0.z) <= min(min(min(farT, t1.x), t1.y), t1.z);
+    }
+    return geometryBox(n, o, d, nearT, farT);
+}
+#endif
+
 #ifndef SC_GEO_NONZERO_ONLY
 #define SC_GEO_NONZERO_ONLY false
 #endif
@@ -127,6 +147,51 @@ int auditTraversalUnknown(uint flag) { auditFlags|=flag; return -1; }
 #endif
 // -1 unknown, 0 proven segment miss, 1 first opaque two-sided triangle.
 int geometryFirstHit(vec3 o,vec3 d,float nearT,float farT,out float bestT,out uint owner,out uint bestPrimitive) {
+#ifdef GI_STEP_CLOSEST_HIT
+    // Advance one node per iteration, so lanes tracing a long instance
+    // no longer block other lanes from reaching their next instance.
+    bestT=farT; owner=0u; bestPrimitive=0xffffffffu; bool found=false;
+    uint ts[64], bs[64];
+    uint tp=1u, bp=0u;
+    ts[0]=0u;
+    vec3 lo=vec3(0),ld=vec3(0);
+    float determinantSign=0.0;
+    GeometryInstance inst;
+    while (tp!=0u || bp!=0u) {
+        bool bottom=bp!=0u;
+        GeometryNode b;
+        if (bottom) {
+            uint at=bs[--bp];
+            if(at>=geometryBottom.data.length()) GEO_UNKNOWN(2u);
+            b=geometryBottom.data[at];
+        } else {
+            uint at=ts[--tp];
+            if(at>=geometryTop.data.length()) GEO_UNKNOWN(2u);
+            b=geometryTop.data[at];
+        }
+        if (!geometryClosestBox(b,bottom?lo:o,bottom?ld:d,nearT,bestT)) continue;
+        if (b.links.w==0u) {
+            if (bottom) {
+                if (bp+2u>bs.length()) GEO_UNKNOWN(4u);
+                bs[bp++]=b.links.x; bs[bp++]=b.links.y;
+            } else {
+                if (tp+2u>ts.length()) GEO_UNKNOWN(4u);
+                ts[tp++]=b.links.x; ts[tp++]=b.links.y;
+            }
+            continue;
+        }
+        if (!bottom) {
+            if(b.links.z>=geometryInstances.data.length()) GEO_UNKNOWN(2u);
+            inst=geometryInstances.data[b.links.z];
+            lo=vec3(dot(inst.inverse0,vec4(o,1)),dot(inst.inverse1,vec4(o,1)),dot(inst.inverse2,vec4(o,1)));
+            // Keep directions unnormalized so bestT stays in world units.
+            ld=vec3(dot(inst.inverse0.xyz,d),dot(inst.inverse1.xyz,d),dot(inst.inverse2.xyz,d));
+            if(any(isnan(lo))||any(isinf(lo))||any(isnan(ld))||any(isinf(ld))) GEO_UNKNOWN(8u);
+            determinantSign=dot(inst.inverse0.xyz,cross(inst.inverse1.xyz,inst.inverse2.xyz));
+            bs[bp++]=inst.identity.x;
+            continue;
+        }
+#else
     bool topNonzero=SC_GEO_NONZERO_ONLY && all(notEqual(d,vec3(0))) && !any(isnan(d)) && !any(isinf(d));
     bestT=farT; owner=0u; bestPrimitive=0xffffffffu; bool found=false;
 #ifdef DDGI_GEOMETRY_COMPACT_PACKED
@@ -267,6 +332,7 @@ int geometryFirstHit(vec3 o,vec3 d,float nearT,float farT,out float bestT,out ui
 #endif
                 bs[bp++]=b.links.x; bs[bp++]=b.links.y; continue; }
 #endif
+#endif
             if(b.links.z>geometryTriangles.data.length() || b.links.w>geometryTriangles.data.length()-b.links.z) GEO_UNKNOWN(2u);
             for(uint i=0u;i<b.links.w;++i) {
 #ifdef DDGI_TRAVERSAL_AUDIT
@@ -339,14 +405,21 @@ int geometryFirstHit(vec3 o,vec3 d,float nearT,float farT,out float bestT,out ui
                 owner=inst.identity.y; bestPrimitive=primitive; bestT=t; found=true;
 #ifdef GI_SURFACE_TABLE_BINDING
                 worldClosestBary=vec2(u,bary);
+#ifdef GI_STEP_CLOSEST_HIT
+                worldClosestFront=(planeDet*determinantSign<0.0);
+#else
                 worldClosestFront=(planeDet*dot(inst.inverse0.xyz,cross(inst.inverse1.xyz,inst.inverse2.xyz))<0.0);
 #endif
+#endif
             }
+#ifndef GI_STEP_CLOSEST_HIT
         }
+#endif
     } return found?1:0;
 }
 #ifdef DDGI_GEOMETRY_COMPACT_PACKED
 #undef ts
 #endif
 
+#undef GI_STEP_CLOSEST_HIT
 #undef GEO_UNKNOWN

@@ -316,6 +316,38 @@ vec3 SamplePrefilteredEnvironment(vec3 direction, float roughness) {
                       clamp(roughness, 0.0, 1.0) * maxLod).rgb;
 }
 
+#ifdef PRIMAL_WORLD_LIGHTS
+#if PRIMAL_GI_PAIRED_POINTS && defined(WORLD_GRID_BINDING) && !defined(WORLD_GRID_AUDIT)
+#define GI_EXACT_POINT_PAIRS
+// A calibrated unshadowed point has one analytic sample. Keep this
+// backend's BRDF, distance window, debug mode and addition order.
+vec3 exactPoint(vec4 pos, vec4 color, vec3 world, vec3 N, vec3 V, vec3 F0,
+                vec3 albedo, float nonMetal, float roughness, float a2,
+                float nv, float geometryV, bool irradianceOnly) {
+    vec3 delta = pos.xyz - world;
+    float d2 = dot(delta, delta);
+    if (d2 <= 1e-12 || (pos.w > 0.0 && d2 >= pos.w * pos.w) || color.w <= 0.0) return vec3(0.0);
+    vec3 L = delta * inversesqrt(d2);
+    float nl = dot(N, L);
+    if (nl <= 0.0) return vec3(0.0);
+    float attenuation = 1.0 / max(d2, 1e-4);
+    if (pos.w > 0.0) attenuation *= 1.0 - smoothstep(0.8, 1.0, sqrt(d2) / pos.w);
+    vec3 incoming = color.rgb * (color.w * attenuation);
+    if (irradianceOnly) return incoming * nl;
+    vec3 h = V + L;
+    h *= inversesqrt(max(dot(h, h), 1e-12));
+    float nh = max(dot(N, h), 0.0);
+    float d = nh * nh * (a2 - 1.0) + 1.0;
+    float distribution = a2 / (PI * d * d);
+    vec3 f = FresnelSchlick(max(dot(h, V), 0.0), F0);
+    vec3 spec = distribution * (geometryV * GeometrySchlickGGX(nl, roughness)) * f /
+                (4.0 * nv * nl + 0.001);
+    vec3 lambert = (vec3(1.0) - f) * nonMetal * albedo / PI;
+    return (lambert + spec) * incoming * nl;
+}
+#endif
+#endif
+
 void main() {
 #ifdef PRIMAL_WORLD_SCREEN_AUDIT
     markScreenSunAudit(0u);
@@ -586,8 +618,31 @@ void main() {
     markScreenSunAudit(2u);
 #endif
     WorldLightCandidates candidates=worldLightCandidates(worldPos);
+#ifdef GI_EXACT_POINT_PAIRS
+    float pointA2 = roughness * roughness * roughness * roughness;
+    float pointGeometryV = GeometrySchlickGGX(NdotV, roughness);
+    float pointDiffuse = 1.0 - metallic;
+#endif
     for (uint ordinal=0u; ordinal<candidates.count; ++ordinal) {
         uint i=worldCandidateIndex(candidates,ordinal);
+#ifdef GI_EXACT_POINT_PAIRS
+        // Full scans, including overflow, use canonical analytic ordinals.
+        // Never advance a merged grid cursor or pair across a mesh emitter.
+        if (candidates.first == 0u && ordinal + 1u < candidates.analytic) {
+            if (simpleWorldPoint(i) && simpleWorldPoint(i + 1u)) {
+                vec3 first = exactPoint(worldLights.records[i].positionRange, worldLights.records[i].colorIntensity,
+                    worldPos, N, V, F0, albedo, pointDiffuse, roughness, pointA2, NdotV, pointGeometryV,
+                    shadowParams.z == 14.0);
+                vec3 second = exactPoint(worldLights.records[i + 1u].positionRange, worldLights.records[i + 1u].colorIntensity,
+                    worldPos, N, V, F0, albedo, pointDiffuse, roughness, pointA2, NdotV, pointGeometryV,
+                    shadowParams.z == 14.0);
+                Lo += first;
+                Lo += second;
+                ++ordinal;
+                continue;
+            }
+        }
+#endif
         for (uint sampleIndex = 0u; sampleIndex < worldLightSampleCount(i); ++sampleIndex) {
             vec3 towardLight, incoming;
             if (!worldLightSample(i, sampleIndex, worldPos, N, towardLight, incoming)) continue;

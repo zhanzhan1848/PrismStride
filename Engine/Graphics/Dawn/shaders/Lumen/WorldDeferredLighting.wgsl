@@ -43,19 +43,54 @@ fn geometrySmith(N: vec3<f32>, V: vec3<f32>, L: vec3<f32>, a: f32) -> f32 {
            geometrySchlickGGX(max(dot(N, L), 0.0), a);
 }
 
-fn evalPBRDirect(albedo: vec3<f32>, roughnessInput: f32, metallic: f32,
+struct DeferredBRDF {
+    albedo: vec3<f32>,
+    nonMetal: f32,
+    F0: vec3<f32>,
+    roughness: f32,
+    a2: f32,
+    NdotV: f32,
+    geometryV: f32,
+}
+
+fn evalPBRDirect(brdf: DeferredBRDF,
                  N: vec3<f32>, V: vec3<f32>, L: vec3<f32>, incoming: vec3<f32>) -> vec3<f32> {
-    let roughness = max(roughnessInput, 0.04);
-    let H = normalize(V + L);
-    let NdotV = max(dot(N, V), 0.0);
     let NdotL = max(dot(N, L), 0.0);
     if (NdotL <= 0.0) { return vec3<f32>(0.0); }
-    let F0 = mix(vec3<f32>(0.04), albedo, metallic);
-    let F = fresnelSchlick(max(dot(H, V), 0.0), F0);
-    let specular = distributionGGX(N, H, roughness) * geometrySmith(N, V, L, roughness) * F
-        / (4.0 * NdotV * NdotL + 0.001);
-    let diffuse = (vec3<f32>(1.0) - F) * (1.0 - metallic) * albedo / WL_PI;
+    let halfSum = V + L;
+    let H = halfSum * inverseSqrt(max(dot(halfSum, halfSum), 1e-12));
+    let NdotH = max(dot(N, H), 0.0);
+    let d = NdotH * NdotH * (brdf.a2 - 1.0) + 1.0;
+    let distribution = brdf.a2 / (WL_PI * d * d);
+    let F = fresnelSchlick(max(dot(H, V), 0.0), brdf.F0);
+    let specular = distribution * (brdf.geometryV * geometrySchlickGGX(NdotL, brdf.roughness)) * F
+        / (4.0 * brdf.NdotV * NdotL + 0.001);
+    let diffuse = (vec3<f32>(1.0) - F) * brdf.nonMetal * brdf.albedo / WL_PI;
     return (diffuse + specular) * incoming * NdotL;
+}
+
+const PRIMAL_GI_PAIRED_POINTS = true;
+
+fn pairablePoint(light: WorldLightRecord) -> bool {
+    return light.identity.y == 1u && light.identity.z == 0u && light.identity.w != 0u;
+}
+
+// Only the unshadowed photometric point case of wlSampleLightBVH.
+fn evalPoint(light: WorldLightRecord, position: vec3<f32>, brdf: DeferredBRDF,
+             N: vec3<f32>, V: vec3<f32>) -> vec3<f32> {
+    let delta = light.positionRange.xyz - position;
+    let d2 = dot(delta, delta);
+    let radius = light.positionRange.w;
+    if (d2 <= 1e-12 || (radius > 0.0 && d2 >= radius * radius) || light.colorIntensity.w <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    var attenuation = 1.0 / max(d2, 1e-4);
+    if (radius > 0.0) {
+        attenuation *= 1.0 - smoothstep(0.8, 1.0, sqrt(d2) / radius);
+    }
+    if (attenuation <= 0.0) { return vec3<f32>(0.0); }
+    let incoming = light.colorIntensity.rgb * (light.colorIntensity.w * attenuation);
+    return evalPBRDirect(brdf, N, V, delta * inverseSqrt(d2), incoming);
 }
 
 fn measuredSky(direction: vec3<f32>, sun: vec3<f32>, color: vec3<f32>) -> vec3<f32> {
@@ -136,6 +171,11 @@ fn world_deferred_direct(@builtin(global_invocation_id) gid: vec3<u32>) {
     let base = textureLoad(albedoTex, pixel, 0).rgb;
     let csmVis = textureSampleLevel(csmShadowTex, linearClamp, uv, 0.0).r;
 
+    let roughness = max(orm.g, 0.04);
+    let NdotV = max(dot(N, V), 0.0);
+    let brdf = DeferredBRDF(base, 1.0 - orm.b, mix(vec3<f32>(0.04), base, orm.b),
+                            roughness, roughness * roughness * roughness * roughness,
+                            NdotV, geometrySchlickGGX(NdotV, roughness));
     var totalDirect = vec3<f32>(0.0);
     let lightCount = wlAnalyticCount();
     let ready = worldLights.header.z == 1u;
@@ -144,13 +184,25 @@ fn world_deferred_direct(@builtin(global_invocation_id) gid: vec3<u32>) {
         let light = worldLights.records[li];
         let ltype = light.identity.y;
 
+        if (PRIMAL_GI_PAIRED_POINTS && li + 1u < lightCount && pairablePoint(light)) {
+            let next = worldLights.records[li + 1u];
+            if (pairablePoint(next)) {
+                let first = evalPoint(light, position, brdf, N, V);
+                let second = evalPoint(next, position, brdf, N, V);
+                totalDirect += first;
+                totalDirect += second;
+                li++;
+                continue;
+            }
+        }
+
         // Primary sun with CSM fast path when requested by host (Sponza mode)
         if (ltype == 0u && li == 0u && params.sunColor.w > 0.5) {
             if (dot(light.directionOuter.xyz, light.directionOuter.xyz) < 1e-12 || light.colorIntensity.w <= 0.0) { continue; }
             let L = -normalize(light.directionOuter.xyz);
             let vis = select(1.0, csmVis, light.identity.z != 0u);
             let incoming = light.colorIntensity.rgb * (light.colorIntensity.w * vis);
-            totalDirect += evalPBRDirect(base, orm.g, orm.b, N, V, L, incoming);
+            totalDirect += evalPBRDirect(brdf, N, V, L, incoming);
             continue;
         }
 
@@ -165,7 +217,7 @@ fn world_deferred_direct(@builtin(global_invocation_id) gid: vec3<u32>) {
         for (var s = 0u; s < sCount; s++) {
             let sample = wlSampleLightBVH(li, s, position, N);
             if (sample.valid) {
-                totalDirect += evalPBRDirect(base, orm.g, orm.b, N, V, sample.L, sample.incoming);
+                totalDirect += evalPBRDirect(brdf, N, V, sample.L, sample.incoming);
             }
         }
     }

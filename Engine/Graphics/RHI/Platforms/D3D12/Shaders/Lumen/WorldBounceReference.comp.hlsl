@@ -376,6 +376,11 @@ void main(uint3 groupID : SV_GroupID, uint lane : SV_GroupIndex) {
     uint tileWorkState = 0u;
 
     if ((counts.w & 0x200u) != 0u && phase > 0u) {
+        // Even then odd rows group the azimuth halves. All indices, seeds and
+        // reductions use the logical lane.
+#if !defined(PRIMAL_GI_GROUP_AZIMUTH) || PRIMAL_GI_GROUP_AZIMUTH
+        lane = (lane & 7u) | ((lane & 24u) << 1u) | ((lane & 32u) >> 2u);
+#endif
         uint age = phase - 1u;
         int2 fine = int2(grid) * 8;
         int2 fxy = tile * 8 + int2(int(lane & 7u), int(lane >> 3u));

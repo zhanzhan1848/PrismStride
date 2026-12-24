@@ -87,6 +87,22 @@ vec3 orientedDirection(vec3 axis, float cosine, float angle) {
     return axis*cosine+sqrt(max(0.0,1.0-cosine*cosine))*(tangent*cos(angle)+cross(axis,tangent)*sin(angle));
 }
 
+#if PRIMAL_GI_PAIRED_POINTS
+void addUnshadowedPoint(uint index, vec3 p, vec3 n, inout vec3 light) {
+    vec4 pos = worldLights.records[index].positionRange;
+    vec4 color = worldLights.records[index].colorIntensity;
+    vec3 delta = pos.xyz - p;
+    float d2 = dot(delta, delta);
+    if (d2 <= 1e-12 || (pos.w > 0.0 && d2 >= pos.w * pos.w) || color.w <= 0.0) return;
+    vec3 L = delta * inversesqrt(d2);
+    float nl = dot(n, L);
+    if (nl <= 0.0) return;
+    float attenuation = 1.0 / max(d2, 1e-4);
+    if (pos.w > 0.0) attenuation *= 1.0 - smoothstep(0.8, 1.0, sqrt(d2) / pos.w);
+    light += color.rgb * (color.w * attenuation) * nl;
+}
+#endif
+
 vec4 incidentRadiance(vec3 origin, vec3 ray, float farT, uint pathIndex) {
     float t; uint owner, primitive;
     int hit = geometryFirstHit(origin,ray,0.00001,farT,t,owner,primitive);
@@ -126,6 +142,12 @@ vec4 incidentRadiance(vec3 origin, vec3 ray, float farT, uint pathIndex) {
         WorldLightCandidates candidates=worldLightCandidates(p);
         for (uint ordinal=0u; ordinal<candidates.count; ++ordinal) {
             uint i=worldCandidateIndex(candidates,ordinal);
+#if PRIMAL_GI_PAIRED_POINTS
+            if (ordinal < candidates.analytic && simpleWorldPoint(i)) {
+                addUnshadowedPoint(i, p, n, light);
+                continue;
+            }
+#endif
             vec3 L, incoming;
             for (uint sampleIndex = 0u; sampleIndex < worldLightSampleCount(i); ++sampleIndex) {
                 if (worldLightSample(i, sampleIndex, p, n, L, incoming)) light += incoming * max(dot(n,L),0.0);
@@ -199,6 +221,11 @@ void main() {
     uint tileWorkState = 0u;
 
     if ((frame.counts.w & 0x200u) != 0u && phase > 0u) {
+        // Even then odd rows group the azimuth halves. All indices, seeds and
+        // reductions use the logical lane.
+#if !defined(PRIMAL_GI_GROUP_AZIMUTH) || PRIMAL_GI_GROUP_AZIMUTH
+        lane = (lane & 7u) | ((lane & 24u) << 1u) | ((lane & 32u) >> 2u);
+#endif
         uint age = phase - 1u;
         ivec2 fine = ivec2(grid) * 8;
         ivec2 fxy = tile * 8 + ivec2(int(lane & 7u), int(lane >> 3u));

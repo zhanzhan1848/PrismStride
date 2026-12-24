@@ -39,6 +39,16 @@ layout(set=0,binding=WORLD_SC_SUN_CACHE,std430) buffer WorldSunCardCache { uvec4
 uint scSunIndex=0xffffffffu;
 #endif
 
+#ifndef PRIMAL_GI_PAIRED_POINTS
+#define PRIMAL_GI_PAIRED_POINTS 1
+#endif
+#if PRIMAL_GI_PAIRED_POINTS
+bool simpleWorldPoint(uint index) {
+    uvec4 id = worldLights.records[index].identity;
+    return id.y == 1u && id.z == 0u && id.w != 0u;
+}
+#endif
+
 bool worldLightOwnsEmitter(uint owner) {
 #ifdef GI_SURFACE_TABLE_BINDING
     owner=worldDisplayMeshOwner(owner);

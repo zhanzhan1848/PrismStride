@@ -118,11 +118,14 @@ public:
     // key domain. They cannot satisfy an asset-local cluster-zero request.
     bool GetMeshletTableInfo(id::id_type geometry, ClusterPageInfo& info) const;
     bool VerifyMeshletTableForDraw(id::id_type geometry, u64 completed_ticket) const;
+    bool CanWithdrawPagePool() const;
     bool IsPagePoolAllocated() const { return page_pool_buffer_ != rhi::handles::INVALID_RESOURCE; }
     u32 GetPagePoolGeneration() const { return page_pool_generation_; }
     u64 GetPagePoolLedgerHandle() const { return page_pool_ledger_handle_; }
     
 private:
+    friend class NanitePoolPressure;
+    bool meshlet_pool_suspended_{false};
     struct RetiringPagePool {
         rhi::ResourceHandle buffer{ rhi::handles::INVALID_RESOURCE };
         u64 ledger_handle{ 0 };
@@ -151,6 +154,7 @@ private:
     bool AllocatePagePool(u64 frame);
     bool AllocateBuffers();
     void DestroyBuffers();
+    void ResetPoolPages();
     void CollectRetired(u64 frame);
     
     u32 AllocatePages(u32 count, u32 alignment);

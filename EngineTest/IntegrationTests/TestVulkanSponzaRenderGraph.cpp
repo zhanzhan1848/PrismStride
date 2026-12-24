@@ -731,8 +731,7 @@ bool TestVulkanSponzaRenderGraph::InitializePipeline() {
         out << ",\"vma_total_block_bytes\":" << blocks << ",\"vma_total_allocation_bytes\":" << allocations
             << ",\"vma_total_unused_bytes\":" << (blocks - allocations);
         auto phys = vk.GetNativePhysicalDevice();
-        static const bool budgetAvailable = hangdiag::MemoryBudgetSupported(phys);
-        if (!budgetAvailable) {
+        if (!vk.MemoryBudgetEnabled()) {
             out << ",\"driver_heaps\":null,\"heap_reason\":\"VK_EXT_memory_budget unavailable\"";
             return;
         }

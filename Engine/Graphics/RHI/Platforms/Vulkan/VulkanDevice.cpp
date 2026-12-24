@@ -247,7 +247,7 @@ bool VulkanDevice::initializeImpl() {
             << "[VulkanDevice] synchronization validation enabled" << std::endl;
     }
     // R10 taskC：诊断初始化（memory budget 扩展支持 + 初始余量；门控）。
-    hangdiag::NoteInit(physicalDevice_, device_);
+    hangdiag::NoteInit(physicalDevice_, device_, memoryBudgetEnabled_);
     lifecycleGeneration_=AllocateVulkanDeviceGeneration();
     return true;
 }
@@ -362,8 +362,7 @@ bool VulkanDevice::WaitIdleConfirmed() const {
 
 void VulkanDevice::beginFrameImpl() {
     currentFrameIndex_.store((currentFrameIndex_.load() + 1) % desc_.maxFramesInFlight);
-    // R10 taskC：诊断帧计数（仅 PRIMAL_VK_HANG_DIAG=1 时递增/打印）。
-    hangdiag::NoteFrameBegin();
+    hangdiag::NoteFrameBegin(memoryBudgetEnabled_ ? physicalDevice_ : VK_NULL_HANDLE);
     // 每帧 BeginFrame 把当前 frame 的 staging pool bump offset 归零
     // (上一帧的 blit 应已 submit 完成,frame N+MAX_FRAMES_IN_FLIGHT 的 pool 安全复用)
     stagingAllocator_.BeginFrame();
@@ -1907,6 +1906,7 @@ bool VulkanDevice::createLogicalDevice() {
     // SSBO 数组非一致索引)。Vulkan 1.2 core;旧设备上以
     // VK_EXT_descriptor_indexing 扩展提供。枚举一次,两处共用。
     bool hasExtDescriptorIndexing = false;
+    bool enableMemoryBudget = false;
     {
         u32 extCount = 0;
         vkEnumerateDeviceExtensionProperties(physicalDevice_, nullptr, &extCount, nullptr);
@@ -1970,13 +1970,14 @@ bool VulkanDevice::createLogicalDevice() {
                 break;
             }
         }
-        // R12-3.2（Windows GI-off f301 AV 诊断）：PRIMAL_VK_MEM_BUDGET_DIAG=1
-        // 时启用 VK_EXT_memory_budget——heapUsage/heapBudget 只有扩展启用后才
-        // 保证有效。默认关闭时零行为变化（不加扩展、不查询）。
-        if (hangdiag::BudgetDiagEnabled()) {
+        // Runtime consumers request the extension separately from diagnostics.
+        const char* playerPressure = std::getenv("PRIMAL_P8C");
+        if (desc_.enableMemoryBudget || hangdiag::BudgetDiagEnabled() || hangdiag::Enabled() ||
+            (playerPressure && !std::strcmp(playerPressure, "1"))) {
             for (const auto& e : avail) {
                 if (std::strcmp(e.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0) {
                     deviceExtensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+                    enableMemoryBudget = true;
                     break;
                 }
             }
@@ -2083,6 +2084,7 @@ bool VulkanDevice::createLogicalDevice() {
         return false;
     }
 
+    memoryBudgetEnabled_ = enableMemoryBudget;
     vkGetDeviceQueue(device_, graphicsQueueFamily_, 0, &graphicsQueue_);
     computeQueue_ = graphicsQueue_;
     transferQueue_ = graphicsQueue_;
@@ -2092,6 +2094,7 @@ bool VulkanDevice::createLogicalDevice() {
 void VulkanDevice::destroyLogicalDevice() {
     if (device_ != VK_NULL_HANDLE) {
         vkDestroyDevice(device_, nullptr);
+        memoryBudgetEnabled_ = false;
         device_ = VK_NULL_HANDLE;
         graphicsQueue_ = computeQueue_ = transferQueue_ = VK_NULL_HANDLE;
     }

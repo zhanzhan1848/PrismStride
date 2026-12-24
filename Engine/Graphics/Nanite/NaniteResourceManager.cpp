@@ -125,9 +125,9 @@ NaniteRuntimeResource* NaniteResourceManager::GetOrCreateResourceLocked(id::id_t
     }
     ResolveGeometryLocked(*resource);
     auto* ptr = resource.get();
-    resource->ref_count.store(1, std::memory_order_relaxed);
+    const auto refs = ref_counts_.try_emplace(geometry_id, 1).first;
+    resource->ref_count.store(refs->second, std::memory_order_relaxed);
     resources_[geometry_id] = std::move(resource);
-    ref_counts_[geometry_id] = 1;
     return ptr;
 }
 

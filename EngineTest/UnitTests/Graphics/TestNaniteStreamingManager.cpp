@@ -2,17 +2,35 @@
 #include "Engine/Common/PrimitiveTypes.h"
 #include "Engine/Common/Id.h"
 #include "Engine/Graphics/Nanite/NaniteStreamingManager.h"
+#include "Engine/Graphics/Nanite/NanitePoolPressure.h"
 #include "MockStreamingDevice.h"
 #include "Engine/Graphics/Nanite/GeometryUpload.h"
 #include <iostream>
 #include <cstring>
 
 using namespace Engine::Test;
-using namespace prism::graphics::nanite;
-using namespace prism::graphics;
+using namespace primal::graphics::nanite;
+using namespace primal::graphics;
 using Engine::Test::TestResult;
 using Engine::Test::TestSuite;
 using Engine::Test::TestCase;
+
+// Only the two driver calls are replaced. Exercise the production P7/P8C
+// controller, pool retirement, allocation and queued requests on the CPU.
+namespace prism::graphics::rhi {
+PoolBudget ReadVulkanPoolBudget(RHIDeviceBase&, ResourceHandle, PoolBudget previous) {
+    return previous;
+}
+
+bool ReturnVulkanPoolBuffer(RHIDeviceBase& device, ResourceHandle handle, u64 last, u64 completed,
+                            int, u64& before, u64& after) {
+    if (!last || last > completed) return false;
+    before = static_cast<MockRHIDeviceForStreaming&>(device).bufferStorage_.at(handle).size();
+    device.DestroyBuffer(handle);
+    after = 0;
+    return true;
+}
+} // namespace prism::graphics::rhi
 
 namespace {
     void SetupMockResourceManager(NaniteStreamingManager& manager) {
@@ -83,7 +101,7 @@ bool test_lru_eviction_correctness() {
         std::cout << "  FAILED: Initialization failed\n";
         return false;
     }
-    prism::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
+    primal::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
     for (u32 i = 0; i < 10; ++i) {
         manager.RequestCluster(1, i, 100 - i, camera_pos);
     }
@@ -109,7 +127,7 @@ bool test_cluster_residency_bitmap() {
         std::cout << "  FAILED: Cluster should not be resident initially\n";
         return false;
     }
-    prism::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
+    primal::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
     manager.RequestCluster(1, 0, 100, camera_pos);
     if (!ProcessAndComplete(manager, device, 1)) return false;
     if (!manager.IsClusterResident(1, 0)) {
@@ -133,7 +151,7 @@ bool test_max_requests_per_frame_limit() {
         std::cout << "  FAILED: Initialization failed\n";
         return false;
     }
-    prism::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
+    primal::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
     for (u32 i = 0; i < 20; ++i) {
         manager.RequestCluster(1, i, i, camera_pos);
     }
@@ -245,7 +263,7 @@ bool test_use_after_shutdown() {
     
     manager.Shutdown();
     
-    prism::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
+    primal::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
     if (manager.RequestCluster(1, 0, 100, camera_pos)) {
         std::cout << "  FAILED: RequestCluster should return false after shutdown\n";
         return false;
@@ -269,7 +287,7 @@ bool test_eviction_at_threshold() {
     }
     SetupMockResourceManager(manager);
     
-    prism::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
+    primal::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
     
     for (u32 i = 0; i < 3; ++i) {
         manager.RequestCluster(1, i, 100 - i, camera_pos);
@@ -311,7 +329,7 @@ bool test_lru_ordering_correctness() {
     }
     SetupMockResourceManager(manager);
     
-    prism::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
+    primal::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
     
     for (u32 i = 0; i < 4; ++i) {
         manager.RequestCluster(1, i, 100, camera_pos);
@@ -358,7 +376,7 @@ bool test_max_requests_limit_enforcement() {
     }
     SetupMockResourceManager(manager);
     
-    prism::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
+    primal::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
     
     for (u32 i = 0; i < 20; ++i) {
         manager.RequestCluster(1, i, i, camera_pos);
@@ -400,7 +418,7 @@ bool test_statistics_tracking() {
     }
     SetupMockResourceManager(manager);
     
-    prism::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
+    primal::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
     
     const StreamingStats& initial_stats = manager.GetStats();
     if (initial_stats.total_clusters_streamed != 0 || 
@@ -455,7 +473,7 @@ bool test_pool_usage_tracking() {
     }
     SetupMockResourceManager(manager);
     
-    prism::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
+    primal::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
     
     manager.RequestCluster(1, 0, 100, camera_pos);
     manager.RequestCluster(1, 1, 90, camera_pos);
@@ -526,7 +544,7 @@ bool test_large_cluster_index() {
         return false;
     }
     
-    prism::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
+    primal::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
     
     u32 large_index = 1000000;
     if (!manager.RequestCluster(1, large_index, 100, camera_pos)) {
@@ -556,7 +574,7 @@ bool test_empty_pool_handling() {
     }
     SetupMockResourceManager(manager);
     
-    prism::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
+    primal::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
     
     manager.RequestCluster(1, 0, 100, camera_pos);
     if (!ProcessAndComplete(manager, device, 1)) return false;
@@ -594,7 +612,7 @@ bool test_residency_bitmap_manipulation() {
     }
     SetupMockResourceManager(manager);
     
-    prism::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
+    primal::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
     
     manager.RequestCluster(1, 0, 100, camera_pos);
     if (!ProcessAndComplete(manager, device, 1)) return false;
@@ -621,7 +639,7 @@ bool test_resource_manager_dependency() {
         return false;
     }
     
-    prism::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
+    primal::math::v3 camera_pos{0.0f, 0.0f, 0.0f};
     manager.RequestCluster(1, 0, 100, camera_pos);
     if (!ProcessAndComplete(manager, device, 1)) return false;
     
@@ -702,6 +720,80 @@ bool ProcessAndComplete(NaniteStreamingManager& manager, MockRHIDeviceForStreami
         !commands.WaitForCompletion()) return false;
     manager.OnFenceCompleted(frame, frame);
     return true;
+}
+
+TestResult TestPressureProtection() {
+    MockRHIDeviceForStreaming device;
+    NaniteStreamingManager manager;
+    NaniteStreamingConfig config{};
+    config.page_pool_size_bytes = 1024;
+    config.page_size_bytes = 256;
+    config.enable_meshlet_page_draw = true;
+    TEST_ASSERT(manager.Initialize(&device, config) && !manager.CanWithdrawPagePool(), "no completion");
+    manager.OnFenceCompleted(1, 1);
+    TEST_ASSERT(manager.CanWithdrawPagePool(), "cold pool at a completed boundary");
+    StreamingCommands commands(device);
+    RHIMeshlet header{};
+    TEST_ASSERT(commands.Begin() && manager.RecordMeshletPage(commands, 5, 1, {&header, 1}, 2, 0).range &&
+                !manager.CanWithdrawPagePool(), "protect recorded table");
+    manager.RecordPageDraw(0);
+    TEST_ASSERT(commands.End() && commands.Submit() && manager.OnDrawSubmitted(2, 0, 2) &&
+                !manager.CanWithdrawPagePool() && commands.WaitForCompletion(), "protect in-flight use");
+    manager.OnFenceCompleted(2, 2);
+    TEST_ASSERT(manager.CanWithdrawPagePool(), "completed merged headers are reconstructible");
+    SetupMockResourceManager(manager);
+    manager.RequestCluster(5, 1, 1, {});
+    TEST_ASSERT(!manager.CanWithdrawPagePool(), "queued asset request");
+    TEST_ASSERT(ProcessAndComplete(manager, device, 3) && manager.IsClusterResident(5, 1) &&
+                !manager.CanWithdrawPagePool(), "asset-local page remains protected");
+    TEST_ASSERT(manager.Shutdown(), "shutdown after completed upload");
+    return TestResult::Passed;
+}
+
+TestResult TestPressureRecovery() {
+    struct PoolDevice : MockRHIDeviceForStreaming {
+        RHIPlatform GetPlatform() const override { return RHIPlatform::Vulkan; }
+    } device;
+    NaniteStreamingManager manager;
+    NaniteStreamingConfig config{};
+    config.page_pool_size_bytes = 1024;
+    config.page_size_bytes = 256;
+    config.enable_meshlet_page_draw = true;
+    TEST_ASSERT(manager.Initialize(&device, config), "eager pool");
+    SetupMockResourceManager(manager);
+    NanitePoolPressure pressure;
+    u64 ticket = 0;
+    const auto tick = [&](u64 budget = 8192) {
+        ++ticket;
+        manager.OnFenceCompleted(ticket, ticket);
+        return pressure.Apply(manager, ticket, {3072, budget, config.page_pool_size_bytes, 0});
+    };
+    tick();
+    TEST_ASSERT(tick(2048).returned == config.page_pool_size_bytes && !manager.IsPagePoolAllocated(),
+                "budget shock withdraws the pool");
+    manager.RequestCluster(5, 1, 1, {});
+    TEST_ASSERT(ProcessAndComplete(manager, device, ticket) && !manager.IsPagePoolAllocated() &&
+                manager.GetStats().pending_requests_count == 1, "suspended uploads stay queued");
+
+    device.failAt = device.createCalls + 1;
+    for (int i = 0; i < 299; ++i) tick();
+    const auto failed = tick();
+    TEST_ASSERT(failed.limit == 1 && !std::strcmp(failed.action, "restore_failed") &&
+                device.createCalls == device.failAt, "failed allocation rolls back the grant");
+    StreamingCommands commands(device);
+    RHIMeshlet header{};
+    TEST_ASSERT(commands.Begin() && !manager.RecordMeshletPage(commands, 5, 1, {&header, 1}, ticket, 0).range &&
+                !manager.ProcessRequests(ticket, commands, 0) && commands.End(),
+                "draw fallback and queued uploads stay suspended after failure");
+    for (int i = 0; i < 299; ++i) tick();
+    TEST_ASSERT(device.createCalls == device.failAt && !manager.IsPagePoolAllocated(),
+                "no new allocation before a fresh low-water interval");
+    TEST_ASSERT(tick().limit == 2 && manager.IsPagePoolAllocated() && manager.GetPagePoolGeneration() == 2,
+                "restore after cooldown");
+    TEST_ASSERT(ProcessAndComplete(manager, device, ticket + 1) && manager.IsClusterResident(5, 1),
+                "queued asset survives suspension and retry");
+    TEST_ASSERT(manager.Shutdown() && device.bufferStorage_.empty() && !device.doubleDestroy, "release once");
+    return TestResult::Passed;
 }
 
 TestResult TestP1QueuedRequests() {
@@ -1111,6 +1203,8 @@ int main() {
     suite.AddTestCase(TestCase("MergedGeometryRanges", []() -> TestResult {
         return TestMergedGeometryRanges() ? TestResult::Passed : TestResult::Failed;
     }));
+    suite.AddTestCase(TestCase("PressureProtection", TestPressureProtection));
+    suite.AddTestCase(TestCase("PressureRecovery", TestPressureRecovery));
     suite.AddTestCase(TestCase("P1QueuedRequests", TestP1QueuedRequests));
     suite.AddTestCase(TestCase("P1FailureAndRetry", TestP1FailureAndRetry));
     suite.AddTestCase(TestCase("P1InFlightSceneRebind", TestInFlightSceneRebind));

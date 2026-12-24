@@ -412,14 +412,22 @@ set_target_properties(UnitOfflineSDFInput PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${
 # Use the production page manager with a CPU-allocated mock RHI on every platform.
 add_executable(TestNaniteStreamingManager
     Graphics/TestNaniteStreamingManager.cpp
+    ${CMAKE_SOURCE_DIR}/Engine/Graphics/Nanite/NanitePoolPressure.cpp
     ${CMAKE_SOURCE_DIR}/Engine/Graphics/Nanite/NaniteStreamingManager.cpp
     ${CMAKE_SOURCE_DIR}/Engine/Graphics/RHI/Core/RHIGarbageCollector.cpp)
+# Exercise the controller against the test's CPU budget/return stubs, without the Vulkan SDK.
+target_compile_definitions(TestNaniteStreamingManager PRIVATE ENABLE_VULKAN=1)
 target_include_directories(TestNaniteStreamingManager PRIVATE
     ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
 if(APPLE)
     target_include_directories(TestNaniteStreamingManager PRIVATE ${CMAKE_SOURCE_DIR}/OSAPI/MAC)
 endif()
 add_test(NAME TestNaniteStreamingManager COMMAND TestNaniteStreamingManager)
+
+add_executable(UnitMemoryPressure Graphics/TestMemoryPressure.cpp)
+target_include_directories(UnitMemoryPressure PRIVATE ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
+add_test(NAME UnitMemoryPressure COMMAND UnitMemoryPressure)
+set_target_properties(UnitMemoryPressure PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests)
 
 # R21-C：描述符帧槽线性分配 + 槽纪元策略（header-only 平台中立模型，
 # Windows 生产侧 D3D12DescriptorHeapManager 同源引用）——所有平台编译运行。

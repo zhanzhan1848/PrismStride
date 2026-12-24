@@ -29,7 +29,8 @@ internal static class CookedSurfacePackage
         input.Position = start;
         var version = reader.ReadUInt32();
         var count = reader.ReadUInt32();
-        if (version != 1 || count > (length - 16) / 32)
+        // ModelSurfaceMaterial.h v2 appends a second length-prefixed path per record.
+        if (version is not (1 or 2) || count > (length - 16) / (version == 2 ? 36u : 32u))
             throw new InvalidDataException("Invalid SMAT header in " + mesh);
 
         var patches = new List<(long Offset, long End, string Path)>();
@@ -68,7 +69,8 @@ internal static class CookedSurfacePackage
             var flags = reader.ReadUInt32();
             if (flags > 3) throw new InvalidDataException("Invalid SMAT flags in " + mesh);
             masks[i] = (flags & 1) != 0;
-            ReadImage(true, input.Length - 8);
+            ReadImage(true, input.Length - 8); // emission
+            if (version == 2) ReadImage(true, input.Length - 8); // ORM
         }
         if (input.Position != input.Length - 8) throw new InvalidDataException("Invalid SMAT records in " + mesh);
         input.Position = 0;

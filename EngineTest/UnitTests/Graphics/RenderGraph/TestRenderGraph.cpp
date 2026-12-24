@@ -137,7 +137,8 @@ public:
     // stale-test port: pure virtuals added to RHIDeviceBase after the Dawn era
     virtual ResourceHandle CreateTextureView(const TextureViewDesc& desc) override { return handles::INVALID_RESOURCE; }
     virtual void SetBufferDirtySize(ResourceHandle handle, uint64_t size) override {}
-    virtual RHIPlatform GetPlatform() const override { return RHIPlatform::Unknown; }
+    RHIPlatform platform = RHIPlatform::Unknown;
+    virtual RHIPlatform GetPlatform() const override { return platform; }
 
 private:
     uint64_t bufferCounter_ = 1;
@@ -557,6 +558,48 @@ Engine::Test::TestResult TestTimestampReadValidation() {
         passed = passed && !graph.HasFreshTimestampResults() && graph.GetTimestampResolvedSequence() == sequence;
         run(true, {60, 70, 80, 90});
         passed = passed && graph.HasFreshTimestampResults() && graph.GetTimestampResolvedSequence() > sequence;
+
+        // The graphics scope on Vulkan must write both timestamps itself.
+        // Neither a repeated slot nor a discarded recording grants a read.
+        device.platform = RHIPlatform::Vulkan;
+        auto& fences = device.FrameSlotCompletions();
+        auto draw = [&] {
+            struct Data {};
+            graph.AddPass<Data>("Graphics", RGPassType::Graphics, RGPassCategory::Main,
+                [](Data&, RenderGraphBuilder& b) { b.SideEffect(); b.DeclareRenderPass(RGRenderPassDesc{}); },
+                [](const Data&, RenderGraphContext&) {});
+            graph.Compile();
+            graph.Execute(&cmd);
+        };
+        const auto reads = device.queryReads;
+        const auto writes = cmd.timestampWrites;
+        fences.Publish(0);
+        graph.Clear(0);
+        draw();
+        graph.CancelTrackedResources();
+        fences.Publish(0);
+        graph.Clear(0);
+        passed = passed && device.queryReads == reads && cmd.timestampWrites == writes + 2;
+        draw();
+        passed = passed && graph.SubmitTrackedResources(0);
+        graph.Clear(0);
+        passed = passed && !graph.HasFreshTimestampResults() && device.queryReads == reads;
+        device.timestampValues = {100, 110};
+        fences.Publish(0);
+        graph.Clear(0);
+        passed = passed && graph.HasFreshTimestampResults() && device.queryReads == reads + 1;
+        // Overlap between distinct fence-backed slots is legal. A repeated
+        // interval, even from another slot, is stale.
+        for (u32 slot : {1u, 2u}) {
+            fences.Publish(slot);
+            graph.Clear(slot);
+            draw();
+            passed = passed && graph.SubmitTrackedResources(slot);
+            device.timestampValues = {105, 115};
+            fences.Publish(slot);
+            graph.Clear(slot);
+            passed = passed && graph.HasFreshTimestampResults() == (slot == 1);
+        }
     }
     if (hadOld) primaltest::SetEnv("PRIMAL_RG_TIMESTAMPS", oldValue.c_str());
     else primaltest::UnsetEnv("PRIMAL_RG_TIMESTAMPS");

@@ -1,0 +1,81 @@
+"""Exercise strict pass capture on a fresh, disposable Sponza editor session.
+
+The session must have an editor camera and initialized Surface Cache. This
+checks capture provenance and restoration. Review the resulting images separately.
+"""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def check(cli, socket, output):
+    output.mkdir(parents=True)
+    source = None
+    last_frame = -1
+
+    def call(verb, expect_error=False, **params):
+        result = subprocess.run([cli, '--socket', socket, '--timeout', '180000', verb, json.dumps(params)],
+                                text=True, capture_output=True, timeout=190)
+        response = json.loads(result.stdout)
+        with (output / 'commands.jsonl').open('a') as log:
+            print(json.dumps(dict(verb=verb, params=params, response=response, rc=result.returncode)), file=log)
+        if expect_error:
+            require(result.returncode == 4 and not response['ok'] and
+                    response['error']['code'] == 'ENGINE_ERROR', response)
+            require(not Path(params['path']).exists(), 'Failure produced a purported capture')
+            return
+        require(result.returncode == 0 and response['ok'], response)
+        return response['data']
+
+    def capture(label, expected_view, active, preset, *, view=None, restore=True):
+        nonlocal source, last_frame
+        path = output / (label + '.png')
+        args = {} if view is None else dict(view=view)
+        data = call('editor.pass-capture', path=str(path), strict=True, restore=restore, **args)
+        require(data['strict'] and data['requestedView'] == data['capturedView'] == expected_view
+                and data['view'] == active and data['preset'] == preset, data)
+        require(data['forward'] == (preset == 0 and expected_view == 'off'), data)
+        identity = data['sceneGuid'], data['sceneGeneration']
+        require(all(identity) and source in (None, identity) and data['sourceFrame'] > last_frame, data)
+        require(path.stat().st_size == data['bytes'] > 0, data)
+        source, last_frame = identity, data['sourceFrame']
+
+    for index, preset in enumerate((3, 0, 1, 2, 3)):
+        call('editor.pass-view', view='albedo')
+        state = call('editor.pass-view', view='albedo', renderPreset=preset)
+        require(state['applied'] and state['preset'] == preset and not state['forward'], state)
+        state = call('editor.pass-view', view='off')
+        require(state['applied'] and state['forward'] == (preset == 0), state)
+        for view in ('off', 'albedo', 'gi_indirect', 'sc_emissive'):
+            label = f'{index}-p{preset}-{view}'
+            if view == 'gi_indirect' and preset != 3:
+                call('editor.pass-capture', True, view=view, strict=True,
+                     path=str(output / (label + '.png')))
+                continue
+            capture(label, view, 'off', preset, view=view)
+
+    invalid = output / 'not-a-directory'
+    invalid.touch()
+    call('editor.pass-capture', True, view='normal', strict=True, path=str(invalid / 'bad.png'))
+    capture('after-error', 'off', 'off', 3)
+    try:
+        capture('persistent', 'albedo', 'albedo', 3, view='albedo', restore=False)
+        capture('temporary', 'off', 'albedo', 3, view='off')
+        capture('restored', 'albedo', 'albedo', 3)
+    finally:
+        call('editor.pass-view', view='off')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--cli', type=Path, required=True)
+    parser.add_argument('--socket', required=True)
+    parser.add_argument('output', type=Path)
+    args = parser.parse_args()
+    check(args.cli.resolve(), args.socket, args.output.resolve())

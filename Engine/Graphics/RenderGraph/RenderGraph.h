@@ -22,7 +22,8 @@ public:
     ~RenderGraph();
 
     // 清空图 (每帧调用)
-    void Clear();
+    // Windowed hosts pass the physical slot acquired after their frame fence.
+    void Clear(u32 acquiredSlot = UINT32_MAX);
 
     /**
      * @brief 添加一个 Pass
@@ -200,10 +201,18 @@ private:
         u32 capacity = 0;
         utl::vector<std::string> passNames; // Index i corresponds to queries 2*i and 2*i+1
         u64 recordingSequence = 0;
+        u64 slotSerial = 0;
+        u64 lastSampleEnd = 0;
         bool ready = false;
+        bool submitted = false;
     };
-    FrameQueryData queryFrames_[2]; // Ping-pong
+    // Synchronous graph users have no frame-slot publisher. Keep their
+    // diagnostic ring separate from all three in-flight window submissions.
+    static constexpr u32 standaloneQueryCount = 2;
+    std::array<FrameQueryData, standaloneQueryCount + 3> queryFrames_{};
     u32 currentQueryFrameIndex_ = 0;
+    u32 standaloneQueryIndex_ = 0;
+    bool querySlotAvailable_ = true;
     
     std::unordered_map<std::string, double> passExecutionTimes_;
     u64 timestampRecordingSequence_ = 0;
@@ -211,8 +220,9 @@ private:
     bool timestampResultsFresh_ = false;
     bool timestampQueryReadOk_ = false;
     double timestampQueryReadCpuMs_ = -1.0;
-    u64 timestampLastTickBound_ = 0, timestampReadMin_ = 0, timestampReadMax_ = 0, timestampPreviousBound_ = 0;
+    u64 timestampLastStart_ = 0, timestampLastTickBound_ = 0, timestampReadMin_ = 0, timestampReadMax_ = 0, timestampPreviousBound_ = 0;
 
+    void ConfirmTimestampSubmission(u32 slot);
     void ResolveTimestamps();
 };
 

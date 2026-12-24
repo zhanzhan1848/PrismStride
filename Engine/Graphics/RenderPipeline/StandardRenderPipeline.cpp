@@ -8495,7 +8495,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     // outputs would otherwise have no downstream consumer.
     // ========================================================================
     if (!strict_debug_capture_ && sdf_visualization_enabled_ && sdf_viz_module_ && sdf_viz_module_->IsInitialized()) {
-        renderGraph_->Clear();
+        renderGraph_->Clear(bufferIndex);
         auto& graph = *renderGraph_;
 
         SDFVisualizationInputs vizIn;
@@ -8542,7 +8542,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     // ========================================================================
     if (!strict_debug_capture_ && neural_debug_enabled_ && neural_debug_module_ &&
         neural_debug_module_->IsInitialized()) {
-        renderGraph_->Clear();
+        renderGraph_->Clear(bufferIndex);
         auto& graph = *renderGraph_;
 
         NeuralDebugInputs ndIn;
@@ -8575,7 +8575,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     // 与 pass view 都依赖），声明提升到分支选择之前。
     RGResourceHandle blitBackbufferRG{};
     if (wants_gbuffer && deferred_module_ && final_blit_module_) {
-        renderGraph_->Clear();
+        renderGraph_->Clear(bufferIndex);
         auto& graph = *renderGraph_;
 
         // Import GBuffer under unique names — same pattern as BuildRenderGraph
@@ -10300,7 +10300,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         // gpuDraw.Execute) wrote resolve_output_texture_. Skip Shadow +
         // Deferred + SSAO + Fusion entirely; FinalBlit reads resolve_output_texture_
         // directly as the backbuffer source.
-        renderGraph_->Clear();
+        renderGraph_->Clear(bufferIndex);
         auto& graph = *renderGraph_;
 
         FinalBlitInputs blitIn;
@@ -10525,7 +10525,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     auto& gpuDraw = nanite::GPUDrivenDrawPipeline::Get();
     if (gpuDraw.IsInitialized() && scene_snapshot_) gpuDraw.UpdateMergedSkinning(*scene_snapshot_);
 
-    renderGraph_->Clear();
+    renderGraph_->Clear(cbIdx);
     current_output_format_ = targetDesc.format;  // PassDebugView 管线变体选择用
     // Reject oversized input before allocating a command buffer.
     if (culling_pipeline_ && scene_snapshot_ && nanite::GPUDrivenDrawPipeline::Get().IsInitialized() &&

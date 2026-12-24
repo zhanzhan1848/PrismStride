@@ -611,6 +611,10 @@ jobs:
               if ($anyFail -eq 0) { $anyFail = $p1.ExitCode }
             } else {
               Copy-Item -LiteralPath "$rooms/d3d12-measurements.json" -Destination "$out/d3d12-measurements.json" -Force
+              # Keep the same final frame that player_bounce_room verified for each pose.
+              foreach ($pose in @('onscreen', 'offscreen', 'sealed', 'panel')) {
+                Copy-Item -LiteralPath "$rooms/$pose-d3d12/final/frame_0001.png" -Destination "$out/$pose.png" -Force -ErrorAction Stop
+              }
               $m = Get-Content -LiteralPath "$out/d3d12-measurements.json" -Raw | ConvertFrom-Json
               Write-Output "::notice::gi_d3d12 bounce PASS onscreen=$($m.measured.onscreen.indirect -join ',') offscreen=$($m.measured.offscreen.indirect -join ',') sealed=$($m.measured.sealed.indirect -join ',') panel=$($m.measured.panel.direct -join ',')"
             }

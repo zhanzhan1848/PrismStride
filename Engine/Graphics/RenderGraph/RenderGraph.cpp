@@ -51,21 +51,30 @@ RenderGraph::~RenderGraph() {
     for (const auto& texture : retiredTextures_) device_.DestroyTexture(texture.handle);
 
     // Cleanup Query Pools
-    for (int i = 0; i < 2; ++i) {
-        if (queryFrames_[i].queryPool != rhi::handles::INVALID_QUERY_POOL) {
-            device_.DestroyQueryPool(queryFrames_[i].queryPool);
-            queryFrames_[i].queryPool = rhi::handles::INVALID_QUERY_POOL;
-        }
+    for (const auto& frame : queryFrames_) {
+        if (frame.queryPool != rhi::handles::INVALID_QUERY_POOL)
+            device_.DestroyQueryPool(frame.queryPool);
     }
 }
 
 
-void RenderGraph::Clear() {
+void RenderGraph::Clear(u32 acquiredSlot) {
     cpu_stall_audit::BeginGraph();
     cpu_stall_audit::Scope cpuClear("graph.clear");
     if(timestampsEnabled_) {
+        if (acquiredSlot == UINT32_MAX) {
+            standaloneQueryIndex_ = (standaloneQueryIndex_ + 1) % standaloneQueryCount;
+            currentQueryFrameIndex_ = standaloneQueryIndex_;
+            querySlotAvailable_ = true;
+        } else {
+            querySlotAvailable_ = acquiredSlot < queryFrames_.size() - standaloneQueryCount;
+            if (querySlotAvailable_) {
+                currentQueryFrameIndex_ = standaloneQueryCount + acquiredSlot;
+                querySlotAvailable_ = device_.FrameSlotCompletions().CanReuse(
+                    acquiredSlot, queryFrames_[currentQueryFrameIndex_].slotSerial);
+            }
+        }
         ResolveTimestamps();
-        currentQueryFrameIndex_ = 1 - currentQueryFrameIndex_;
     }
 
     passes_.clear();
@@ -85,14 +94,18 @@ void RenderGraph::Clear() {
 }
 
 bool RenderGraph::SubmitTrackedResources(u32 slot) {
-    if (!hasTrackedRecording_) return true;
     const auto& completions = device_.FrameSlotCompletions();
+    if (!hasTrackedRecording_) {
+        ConfirmTimestampSubmission(slot);
+        return true;
+    }
     const auto ticket = slot == trackedRecordingSlot_ && completions.Serial(slot) == trackedRecordingSerial_
         ? trackedSubmissions_.Commit(completions, slot) : 0;
     if (!ticket) {
         QuarantineTrackedResources();
         return false;
     }
+    ConfirmTimestampSubmission(slot);
     trackedSlotTickets_[slot] = ticket;
     bool reported = false;
     for (auto& entry : resourcePool_) {
@@ -126,6 +139,8 @@ void RenderGraph::PollTrackedResources(u32 slot) {
 }
 
 void RenderGraph::CancelTrackedResources() {
+    if (querySlotAvailable_ && !queryFrames_[currentQueryFrameIndex_].submitted)
+        queryFrames_[currentQueryFrameIndex_].ready = false;
     if (!hasTrackedRecording_) return;
     for (auto& entry : resourcePool_) {
         if (!entry.recorded) continue;
@@ -137,6 +152,8 @@ void RenderGraph::CancelTrackedResources() {
 }
 
 void RenderGraph::QuarantineTrackedResources() {
+    if (querySlotAvailable_ && !queryFrames_[currentQueryFrameIndex_].submitted)
+        queryFrames_[currentQueryFrameIndex_].ready = false;
     if (!hasTrackedRecording_) return;
     trackedCompletionUncertain_ = true;
     for (auto& entry : resourcePool_) {
@@ -148,6 +165,8 @@ void RenderGraph::QuarantineTrackedResources() {
 }
 
 void RenderGraph::CompleteTrackedResourcesAfterWait(bool recordingExecuted) {
+    if (recordingExecuted && currentQueryFrameIndex_ >= standaloneQueryCount)
+        ConfirmTimestampSubmission(currentQueryFrameIndex_ - standaloneQueryCount);
     trackedCompletionUncertain_ = false;
     const bool advanced = trackedSubmissions_.CompleteLatest(trackedSubmissions_.Submitted(), true);
     for (auto& entry : resourcePool_) {
@@ -391,10 +410,13 @@ void RenderGraph::Compile() {
 
     // All render graph culling, allocation and synchronization above are
     // production work. Only the following diagnostic query work is optional.
-    if(!timestampsEnabled_)return;
+    if (!timestampsEnabled_ || !querySlotAvailable_) return;
     // 5. 准备 Timestamp Query Pool
     auto& currentFrameData = queryFrames_[currentQueryFrameIndex_];
     currentFrameData.recordingSequence = ++timestampRecordingSequence_;
+    currentFrameData.submitted = currentQueryFrameIndex_ < standaloneQueryCount;
+    if (!currentFrameData.submitted)
+        currentFrameData.slotSerial = device_.FrameSlotCompletions().Serial(currentQueryFrameIndex_ - standaloneQueryCount);
     u32 requiredQueries = static_cast<u32>(activePasses_.size() * 2);
 
     // 记录 Pass Names
@@ -752,7 +774,11 @@ bool RenderGraph::ExecuteChecked(rhi::RHICommandBuffer* cmdBuffer) {
 
     auto& currentFrameData = queryFrames_[currentQueryFrameIndex_];
     rhi::QueryPoolHandle queryPool = currentFrameData.queryPool;
-    bool enableTimestamp = timestampsEnabled_ && (queryPool != rhi::handles::INVALID_QUERY_POOL);
+    const bool enableTimestamp = timestampsEnabled_ && querySlotAvailable_ &&
+                                 queryPool != rhi::handles::INVALID_QUERY_POOL;
+    // Metal and D3D12 consume RenderPassDesc timestamp indices. Vulkan
+    // needs explicit writes outside each render pass, including graphics.
+    const bool timestampInRenderPass = device_.GetPlatform() != rhi::RHIPlatform::Vulkan;
 
     // T4.6.5 part 24.2 (B6 fix): Vulkan spec requires queries to be reset
     // between uses. Pool is reused across frames (rebuilt only on capacity
@@ -777,7 +803,7 @@ bool RenderGraph::ExecuteChecked(rhi::RHICommandBuffer* cmdBuffer) {
 
         // 1. Write Begin Timestamp
         // Only write manually if NOT using RenderPass (RenderPass handles it via desc to support Apple Silicon)
-        if (enableTimestamp && !hasRenderPass) {
+        if (enableTimestamp && (!hasRenderPass || !timestampInRenderPass)) {
             cmdBuffer->WriteTimestamp(queryPool, static_cast<u32>(i * 2));
         }
 
@@ -835,7 +861,7 @@ bool RenderGraph::ExecuteChecked(rhi::RHICommandBuffer* cmdBuffer) {
             desc.renderTargetArrayLength = rgDesc.renderTargetArrayLength;
 
             // Timestamp in RenderPass (Metal optimization)
-            if (enableTimestamp) {
+            if (enableTimestamp && timestampInRenderPass) {
                 desc.enableTimestamp = true;
                 desc.timestampQueryPool = queryPool;
                 desc.beginTimestampIndex = static_cast<u32>(i * 2);
@@ -859,7 +885,7 @@ bool RenderGraph::ExecuteChecked(rhi::RHICommandBuffer* cmdBuffer) {
             // Never run capture readbacks, end timestamps, or downstream passes
             // after a producer reports invalid output.
             if (timestampAudit) timestampAudit->EndPass(cmdBuffer, timestampAuditIndex);
-            currentFrameData.ready = false;
+            if (enableTimestamp) currentFrameData.ready = false;
             if (record) {
                 record->encodeNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
                     p0rg::Clock::now() - record->encodeStart).count();
@@ -870,11 +896,7 @@ bool RenderGraph::ExecuteChecked(rhi::RHICommandBuffer* cmdBuffer) {
         lumencompare::AfterPass(device_, cmdBuffer, *pass);
         if (timestampAudit) timestampAudit->EndPass(cmdBuffer,timestampAuditIndex);
 
-        // 2. Write End Timestamp (only if NOT in RenderPass, because RenderPass handles it automatically via desc)
-        // BUT wait, WriteTimestamp in MetalCommandBuffer.cpp is disabled for RenderPassEncoder on Apple Silicon.
-        // So we rely on RenderPassDesc to capture timestamps.
-        // However, if the pass is NOT a RenderPass (e.g. Compute), we MUST use WriteTimestamp.
-        if (enableTimestamp && !hasRenderPass) {
+        if (enableTimestamp && (!hasRenderPass || !timestampInRenderPass)) {
             cmdBuffer->WriteTimestamp(queryPool, static_cast<u32>(i * 2 + 1));
         }
     }
@@ -950,6 +972,13 @@ std::string RenderGraph::DumpGraphViz() const {
     return ss.str();
 }
 
+void RenderGraph::ConfirmTimestampSubmission(u32 slot) {
+    if (!timestampsEnabled_ || !querySlotAvailable_ || currentQueryFrameIndex_ < standaloneQueryCount ||
+        slot != currentQueryFrameIndex_ - standaloneQueryCount) return;
+    auto& recording = queryFrames_[currentQueryFrameIndex_];
+    recording.submitted = recording.ready && device_.FrameSlotCompletions().Serial(slot) == recording.slotSerial;
+}
+
 void RenderGraph::ResolveTimestamps() {
     if(!timestampsEnabled_)return;
     timestampResultsFresh_ = false;
@@ -957,12 +986,11 @@ void RenderGraph::ResolveTimestamps() {
     timestampQueryReadCpuMs_ = -1.0;
     timestampReadMin_ = timestampReadMax_ = 0;
     timestampPreviousBound_ = timestampLastTickBound_;
-    u32 prevFrameIndex = 1 - currentQueryFrameIndex_;
-    auto& frameData = queryFrames_[prevFrameIndex];
-
-    if (!frameData.ready || frameData.queryPool == rhi::handles::INVALID_QUERY_POOL) {
-        return;
-    }
+    if (!querySlotAvailable_) return;
+    auto& frameData = queryFrames_[currentQueryFrameIndex_];
+    const bool readable = frameData.ready && frameData.submitted;
+    frameData.ready = false;
+    if (!readable || frameData.queryPool == rhi::handles::INVALID_QUERY_POOL) return;
 
     u32 passCount = static_cast<u32>(frameData.passNames.size());
     if (passCount == 0) return;
@@ -978,15 +1006,7 @@ void RenderGraph::ResolveTimestamps() {
     timestampQueryReadOk_ = readOk;
     // A failed read may have written only part of the buffer. Keep the last
     // accepted results for diagnostics without marking them fresh.
-    if (!readOk) {
-        frameData.ready = false;
-        return;
-    }
-    static u32 dbgCount = 0;
-    if ((dbgCount++ % 120) == 0) {
-        PRIMAL_LOG_STREAM(Error, "Render") << "[RG-TSdbg] readOk=" << readOk << " passes=" << passCount
-                  << " t[0]=" << results[0] << " t[1]=" << results[1] << std::endl;
-    }
+    if (!readOk) return;
     // Publish only complete, monotonically newer query ranges. Duplicate
     // pass names represent multiple invocations and their durations are summed.
     {
@@ -1012,18 +1032,30 @@ void RenderGraph::ResolveTimestamps() {
             if (!positiveFinite(durationMs)) valid = false;
             times[frameData.passNames[i]] += durationMs;
         }
-        if (valid && timestampReadMin_ && timestampReadMax_ > timestampReadMin_ &&
-            timestampReadMin_ > timestampLastTickBound_ &&
+        // Different frame slots may run concurrently. A confirmed slot
+        // cannot overlap its own previous use, and both global endpoints
+        // must advance. Standalone users retain the stricter disjoint check.
+        if (currentQueryFrameIndex_ >= standaloneQueryCount)
+            timestampPreviousBound_ = std::max(frameData.lastSampleEnd, timestampLastStart_);
+        if (valid && timestampReadMin_ > timestampPreviousBound_ &&
+            timestampReadMax_ > timestampLastTickBound_ &&
             frameData.recordingSequence > timestampResolvedSequence_) {
+            if (timestampReadMin_ <= timestampLastTickBound_ && std::getenv("RG_PROF")) {
+                static std::atomic<bool> reported{false};
+                if (!reported.exchange(true)) {
+                    PRIMAL_LOG_STREAM(Info, "Render") << "[RG-Perf] overlapping slots previous_end="
+                        << timestampLastTickBound_ << " start=" << timestampReadMin_
+                        << " end=" << timestampReadMax_ << " slot_previous_end=" << frameData.lastSampleEnd;
+                }
+            }
+            frameData.lastSampleEnd = timestampReadMax_;
+            timestampLastStart_ = timestampReadMin_;
             passExecutionTimes_ = std::move(times);
             timestampResolvedSequence_ = frameData.recordingSequence;
             timestampLastTickBound_ = timestampReadMax_;
             timestampResultsFresh_ = true;
         }
     }
-    
-    frameData.ready = false;
-    // frameData.passNames.clear(); // 不在这里清除，而在 Compile 开始时清除并重新填充
 }
 
 } // namespace prism::graphics::rendergraph

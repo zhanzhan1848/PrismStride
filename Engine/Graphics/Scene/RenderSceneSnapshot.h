@@ -68,6 +68,10 @@ public:
     rhi::ResourceHandle GetClusterRefBuffer() const { return cluster_ref_buffer_; }
     u32 GetInstanceCount() const { return instance_count_; }
     u32 GetClusterRefCount() const { return cluster_ref_count_; }
+    u64 GetGeometrySignature() const { return geometry_signature_; }
+    // A pending one-cluster placeholder must not qualify as real draw data.
+    bool HasPendingGeometry() const { return pending_geometry_count_ != 0; }
+    bool LastUpdateWasPartial() const { return last_update_was_partial_; }
     bool NeedsFullRebuild() const { return needs_full_rebuild_; }
     void ClearFullRebuildFlag() { needs_full_rebuild_ = false; }
     // A14: external trigger so per-frame watchers can force a re-extract
@@ -94,6 +98,10 @@ private:
     u32 cluster_ref_count_{ 0 };
     u32 instance_capacity_{ 0 };
     u32 cluster_ref_capacity_{ 0 };
+    u64 geometry_signature_{ 0 };
+    u64 resource_epoch_{};
+    u32 pending_geometry_count_{};
+    bool last_update_was_partial_{};
     
     bool needs_full_rebuild_{ true };
     bool initialized_{ false };
@@ -101,15 +109,13 @@ private:
     
     bool AllocateBuffers(u32 instance_capacity, u32 cluster_capacity);
     bool ResizeBuffersIfNeeded(u32 required_instances, u32 required_cluster_refs);
-    bool UploadInstanceData(const InstanceData* data, u32 count);
+    bool UploadInstanceData(const InstanceData* data, u32 count, u64 first_instance = 0);
     bool UploadClusterRefs(const ClusterRef* refs, u32 count);
     bool ExtractSceneData(const RenderScene& scene,
                          utl::vector<InstanceData>& out_instances,
-                         utl::vector<ClusterRef>& out_cluster_refs);
-    bool UpdateInstances(const RenderScene& scene,
-                        const utl::vector<game_entity::entity_id>& dirty_entities,
-                        utl::vector<InstanceData>& instances,
-                        utl::vector<ClusterRef>& cluster_refs);
+                         utl::vector<ClusterRef>& out_cluster_refs,
+                         u64& out_geometry_signature,
+                         u32& out_pending_geometry_count);
 };
 
 } // namespace prism::graphics

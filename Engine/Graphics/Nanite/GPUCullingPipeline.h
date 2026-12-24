@@ -2,6 +2,7 @@
 
 #include "CommonHeaders.h"
 #include "../RHI/Core/RHITypes.h"
+#include "../RHI/Core/FrameSlotCompletion.h"
 #include "../Scene/RenderSceneSnapshot.h"
 #include <mutex>
 #include <atomic>
@@ -99,6 +100,9 @@ public:
     
     bool Initialize(rhi::RHIDeviceBase* device, const CullingConfig& config = CullingConfig{});
     void Shutdown();
+    void CancelIndirectReadback() { indirect_readbacks_.Cancel(); }
+    void CommitIndirectReadback(u32 slot, bool submitted);
+    void CompleteIndirectReadbackAfterWait(u32 slot);
     
     bool Execute(rhi::RHICommandBuffer* cmd_buffer,
                 const RenderSceneSnapshot& snapshot,
@@ -112,6 +116,22 @@ public:
         const_cast<GPUCullingPipeline*>(this)->UpdateResults();
         return results_;
     }
+    // Importing a slot for graph construction does not publish a draw.
+    bool CanConsumeResults(const CullingResults& value, u32 slot) const {
+        if (!initialized_ || slot >= frame_resources_.size() || slot != current_frame_resource_)
+            return false;
+        const auto& frame = frame_resources_[slot];
+        return value.indirect_args_buffer != rhi::handles::INVALID_RESOURCE &&
+               value.visible_cluster_list_buffer != rhi::handles::INVALID_RESOURCE &&
+               value.indirect_args_buffer == results_.indirect_args_buffer &&
+               value.visible_cluster_list_buffer == results_.visible_cluster_list_buffer &&
+               value.indirect_args_buffer == frame.indirect_args_buffer &&
+               value.visible_cluster_list_buffer == frame.visible_cluster_list_buffer;
+    }
+
+    // Limits are fixed by the physical buffers at initialization. Runtime
+    // config changes must never make those allocations appear larger.
+    bool FitsDispatch(const RenderSceneSnapshot& snapshot) const;
     const CullingConfig& GetConfig() const { return config_; }
     
     void SetConfig(const CullingConfig& config) { config_ = config; }
@@ -130,10 +150,7 @@ public:
     // Set HZB System for occlusion culling
     void SetHZBSystem(class HZBSystem* hzb_system) {
         hzb_system_ = hzb_system;
-        // Re-create descriptor sets to use the new HZB texture
-        if (initialized_) {
-            UpdateHZBBindings();
-        }
+        // Rebind each slot only after the host has waited for its fence.
     }
 
     // Set GPU Draw Pipeline for accessing global meshlet buffer (for backface culling)
@@ -164,6 +181,8 @@ private:
     CullingConfig config_;
     CullingResults results_;
     
+    // Metal debug labels resolve the shader handle while binding the PSO.
+    std::array<rhi::ShaderHandle, 8> stage_shaders_{};
     rhi::ResourceHandle reset_buffers_pipeline_{ rhi::handles::INVALID_RESOURCE };
     rhi::ResourceHandle frustum_culling_pipeline_{ rhi::handles::INVALID_RESOURCE };
     rhi::ResourceHandle distance_culling_pipeline_{ rhi::handles::INVALID_RESOURCE };
@@ -179,7 +198,6 @@ private:
 
     // Triple-buffered frame resources for Culling-Draw synchronization
     struct FrameResources {
-        rhi::ResourceHandle instance_bounds_buffer{ rhi::handles::INVALID_RESOURCE };
         rhi::ResourceHandle instance_visibility_buffer{ rhi::handles::INVALID_RESOURCE };
         rhi::ResourceHandle cluster_visibility_buffer{ rhi::handles::INVALID_RESOURCE };
         rhi::ResourceHandle visible_counter_buffer{ rhi::handles::INVALID_RESOURCE };
@@ -203,22 +221,21 @@ private:
     GPUDrivenDrawPipeline* gpuDrawPipeline_{ nullptr };
 
     // Triple-buffered debug buffers to avoid data races
-    std::array<rhi::ResourceHandle, 3> culling_debug_buffers_{ rhi::handles::INVALID_RESOURCE };
+    std::array<rhi::ResourceHandle, 3> culling_debug_buffers_{
+        rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE};
     static constexpr u32 MAX_DEBUG_ENTRIES = 1000; // Limit debug data size
 
-    // T4.6.5 part 35.4: triple-buffered staging for indirect_args readback.
-    // Stage7 writes visible_count to indirect_commands[1] on the GPU; we copy
-    // to host-visible staging at the end of Execute() and read it on the NEXT
-    // frame (after WaitForCompletion in the test loop). Required because the
-    // indirect_args buffer itself is GPU-only (host-invisible) on Vulkan.
+    // Copies use the host's physical slot, not an independent frame counter.
+    // Hosts without a proven slot completion never consume the staging data.
     // Initialization-time diagnostic policy; no live toggle can retire a
     // staging buffer while its copy is in flight. Production Stage7 is separate.
     bool vk_cull_diagnostics_enabled_{true};
     std::array<rhi::ResourceHandle, 3> indirect_readback_staging_{
         rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE,
         rhi::handles::INVALID_RESOURCE};
-    u32 indirect_readback_idx_{ 0 };          // triple-buffer ring slot
-    u32 indirect_readback_filled_{ 0 };       // count of staged frames (gates readback)
+    rhi::FrameSlotReadback<u32> indirect_readbacks_; // source cluster count
+    u32 indirect_sample_count_{};
+    void ReadIndirectCount(u32 slot, u32 sourceClusters, bool waited);
 
     rhi::PipelineLayoutHandle culling_pipeline_layout_{ rhi::handles::INVALID_PIPELINE_LAYOUT };
     rhi::DescriptorSetLayoutHandle culling_descriptor_layout_{ rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT };
@@ -249,7 +266,7 @@ private:
     // the new device → null descriptor set cascade.
     u32 execute_call_count_{ 0 };
     bool basic_descriptor_sets_created_{ false };
-    bool hzb_bindings_updated_{ false };
+    std::array<rhi::ResourceHandle, 3> bound_hzb_{};
     // Bind only the retired frame slot. Snapshot and merged geometry have independent lifetimes.
     std::array<std::array<rhi::ResourceHandle, 4>, 3> bound_geometry_{};
     u32 matrix_print_count_{ 0 };
@@ -262,6 +279,9 @@ private:
     // Reflects CullingConstants.force_pass_all for the diagnostic toggle.
     // Default false so production behavior is unchanged.
     bool force_pass_all_debug_{false};
+    bool stable_compaction_{false};
+    u32 allocated_clusters_{};
+    u32 allocated_instances_{};
 
     // Culling constants structure matching Metal shader layout
     struct CullingConstants {
@@ -296,8 +316,9 @@ private:
 
     bool CreatePipelines();
     bool CreateBuffers();
-    bool CreateDescriptorSets(const RenderSceneSnapshot& snapshot);
-    bool UpdateHZBBindings();  // Update HZB texture binding after HZB system is set
+    bool CreateDescriptorSets(const RenderSceneSnapshot& snapshot,
+                              rhi::ResourceHandle meshlets, rhi::ResourceHandle clusterMap);
+    bool UpdateHZBBinding(u32 slot);
     bool UpdateCullingConstants(u32 frame_index, const CullingConstants& constants);
 
     bool Stage0_ResetBuffers(rhi::RHICommandBuffer* cmd_buffer,

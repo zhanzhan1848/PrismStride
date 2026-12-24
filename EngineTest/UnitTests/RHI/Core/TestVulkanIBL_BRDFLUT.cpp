@@ -107,7 +107,7 @@ float half_to_float(u16 h) {
     return bits_to_float(f_bits);
 }
 
-// ============================= CPU reference (verbatim from IBL_Hammersley.wgsl) =============================
+// ============================= Independent CPU reference (original GGX form) =============================
 // Note: WGSL u32 bit operations are 32-bit; we mirror them exactly here.
 
 u32 reverse_bits_van_der_corput(u32 bits) {
@@ -154,7 +154,7 @@ float geometry_smith_ibl(Vec3 n, Vec3 v, Vec3 l, float a) {
 }
 
 // Computes the CPU reference LUT entry for texel (x, y).
-// Mirrors cs_main in IBL_BRDFIntegration.wgsl exactly.
+// Keep the original CPU reference independent of the stable GPU factorization.
 void compute_lut_entry(u32 x, u32 y, u32 dimX, u32 dimY, float& outA, float& outB) {
     float NdotV = (float(x) + 0.5f) / float(dimX);
     float roughness = (float(y) + 0.5f) / float(dimY);
@@ -218,7 +218,7 @@ struct DeviceFixture {
         vk = static_cast<VulkanDevice*>(base);
         return true;
     }
-    ~DeviceFixture() { if (base) base->Shutdown(); }
+    ~DeviceFixture() { DestroyRHIDevice(base); }
 };
 
 } // anonymous namespace
@@ -342,7 +342,8 @@ TestResult TestIBL_BRDFLUT_Dispatch() {
     float meanDiff = 0.0f;
     u32 count = 0;
 
-    // Sample 8 specific pixels for diagnostic print
+    bool finite = true;
+    // Representative pixels for diagnostic print
     struct ProbePx { u32 x, y; const char* label; };
     ProbePx probes[] = {
         { 0,  0,  "(NdotV~0, roughness~0)"},
@@ -363,6 +364,7 @@ TestResult TestIBL_BRDFLUT_Dispatch() {
             float gpuA = half_to_float(hr);
             float gpuB = half_to_float(hg);
 
+            finite &= (hr & 0x7c00u) != 0x7c00u && (hg & 0x7c00u) != 0x7c00u;
             float cpuA, cpuB;
             compute_lut_entry(x, y, kLUT_W, kLUT_H, cpuA, cpuB);
 
@@ -386,6 +388,7 @@ TestResult TestIBL_BRDFLUT_Dispatch() {
         }
     }
     fx.base->UnmapBuffer(readback);
+    TEST_ASSERT(finite, "All BRDF entries must be finite");
     meanDiff /= float(count);
 
     std::cout << "[TestVulkanIBL_BRDFLUT] max diff A=" << maxDiffA

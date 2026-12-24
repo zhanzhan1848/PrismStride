@@ -333,7 +333,7 @@ bool TestNaniteStreamingPipeline::Initialize() {
             cardGen.RegisterMesh(worldMin, worldMax, i);
             registeredCount++;
         }
-        cardGen.RebuildCardAllocation();
+        if (!cardGen.TryRebuildCardAllocation()) return false;
         std::cout << "[SurfaceCache] Registered " << registeredCount
                   << " meshes (instanceCount=" << sceneSnapshot_.GetInstanceCount()
                   << ", sceneMeshes=" << sceneMeshes_.size()
@@ -405,16 +405,9 @@ bool TestNaniteStreamingPipeline::InitializeDevice() {
     deviceDesc.platform = graphics::rhi::RHIPlatform::Metal;
     deviceDesc.enableDebug = true;
 
-    auto metalDevice = std::make_unique<graphics::rhi::MetalDevice>(deviceDesc);
-    if (!metalDevice->Initialize()) {
-        return false;
-    }
-
-    device_ = metalDevice.get();
-    graphics::rhi::g_deviceManager.RegisterDevice(device_);
-    device_ownership_ = std::move(metalDevice);
-
-    return true;
+    device_ownership_.reset(graphics::rhi::CreateRHIDevice(deviceDesc));
+    device_ = device_ownership_.get();
+    return device_ != nullptr;
 }
 
 bool TestNaniteStreamingPipeline::InitializeWindowAndRenderSystem() {
@@ -2544,7 +2537,8 @@ bool TestNaniteStreamingPipeline::LoadSponzaScene() {
             }
 
             if (sampler != rhi::handles::INVALID_SAMPLER) {
-                gpuDrawPipeline_->SetTextureArrays(albedoArray, normalArray, ormArray, sampler);
+                arraySampler_ = sampler;
+                gpuDrawPipeline_->SetTextureArrays(albedoArray, normalArray, ormArray, arraySampler_);
                 //std::cout << "[TestNanite] Texture arrays set to GPU draw pipeline (albedo="
                           //<< albedoArray << ", normal=" << normalArray << ", orm=" << ormArray << ")" << std::endl;
             } else {
@@ -3325,6 +3319,7 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
                 streamingManager_,
                 bufferIndex)) {  // Fixed: Use bufferIndex instead of frameCount_ for synchronization
                 std::cerr << "[NaniteCulling] Culling pipeline failed!" << std::endl;
+                return;
             }
 
             // Execute defers UpdateResults() until GPU completes - results will be available after render graph execution
@@ -3390,7 +3385,8 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
             // CRITICAL FIX: Use triple-buffered camera data matching the system
             u32 bufferIndex = currentBufferIndex;
 
-            // Execute the complete GPU-driven draw pipeline
+            if (data.scene_snapshot->GetClusterRefCount() &&
+                !cullingPipeline_->CanConsumeResults(*data.culling_results, bufferIndex)) return;
             // The pipeline handles its own render pass begin/end internally
             if (!gpuDrawPipeline_->Execute(cmd, *data.scene_snapshot, cameraBuffers_[bufferIndex].view_matrix, cameraBuffers_[bufferIndex].proj_matrix, *data.culling_results, frameCount_, currentBufferIndex)) {
                 std::cerr << "[GPU Draw] ERROR: Pipeline execution failed!" << std::endl;
@@ -6231,6 +6227,11 @@ void TestNaniteStreamingPipeline::Shutdown() {
         resourceManager_->Shutdown();
     }
 
+    if (device_ && arraySampler_ != rhi::handles::INVALID_SAMPLER) {
+        device_->DestroySampler(arraySampler_);
+        arraySampler_ = rhi::handles::INVALID_SAMPLER;
+    }
+
     // Cleanup GPU Material Registry
     if (gpuMaterialRegistry_) {
         // Wait for async build job to complete before destroying registry
@@ -6238,6 +6239,7 @@ void TestNaniteStreamingPipeline::Shutdown() {
             //std::cout << "[TestNanite] Waiting for material build job to complete..." << std::endl;
             materialBuildJob_.Wait();
         }
+        if (device_) gpuMaterialRegistry_->Shutdown(device_);
         gpuMaterialRegistry_.reset();
     }
 

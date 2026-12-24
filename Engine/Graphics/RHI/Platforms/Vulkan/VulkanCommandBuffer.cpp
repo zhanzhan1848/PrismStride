@@ -19,6 +19,7 @@
 #include "VulkanDescriptorSet.h"
 #include "VulkanMath.h"
 #include "VulkanHangDiag.h"
+#include "VulkanUploadAudit.h"
 #include "Engine/Common/CoreLogStream.h"
 #include "VulkanDDGIAuditPrefix.h"
 
@@ -259,10 +260,15 @@ bool VulkanCommandBuffer::endImpl() {
     return true;
 }
 
+bool VulkanCommandBuffer::IsSubmitFinished() const {
+    if (submitFence_ == VK_NULL_HANDLE) return true;
+    const VulkanDevice& vk = static_cast<const VulkanDevice&>(device_);
+    return vkGetFenceStatus(vk.GetNativeDevice(), submitFence_) == VK_SUCCESS;
+}
+
 bool VulkanCommandBuffer::submitImpl(u32 /*waitFlags*/) {
     VulkanDevice& vk = static_cast<VulkanDevice&>(device_);
-    VkQueue queue = vk.GetGraphicsQueue();
-    if (!queue || !cmdBuffer_) return false;
+    if (!vk.GetGraphicsQueue() || !cmdBuffer_) return false;
 
     // P4c-F7 契约:secondary 不拥有 fence,不能独立提交 — 由 primary 的
     // ExecuteSecondaryCommandBuffers + 提交统一执行
@@ -293,23 +299,19 @@ bool VulkanCommandBuffer::submitImpl(u32 /*waitFlags*/) {
     // reset）或 Executed（已等到完成）；对未 signaled 的 fence，vkResetFences
     // 按 spec 为 no-op。
     if (submitFence_ != VK_NULL_HANDLE) {
-        vkResetFences(vk.GetNativeDevice(), 1, &submitFence_);
+        const auto resetResult = vkResetFences(vk.GetNativeDevice(), 1, &submitFence_);
+        if (upload_audit::active && upload_audit::active->command && resetResult != VK_SUCCESS)
+            ++upload_audit::active->errors;
     }
 
-    VkResult res;
-    {
-        // R10 taskC：门控看门狗 + 提交追踪（此为 VulkanDevice::submitImpl 之外
-        // 的第二个提交入口——一次性 cmd buffer 路径）。
-        hangdiag::ScopedHangWatch watch("queueSubmit", "VulkanCommandBuffer::submit");
-        res = vkQueueSubmit(queue, 1, &si, submitFence_);
-    }
-    if (res != VK_SUCCESS) {
-        if (res == VK_ERROR_DEVICE_LOST) hangdiag::ReportDeviceLost("VulkanCommandBuffer::submit", res);
-        PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanCommandBuffer] vkQueueSubmit failed: " << res << std::endl;
+    auto* audit = upload_audit::active ? upload_audit::active->command : nullptr;
+    const auto start = upload_audit::Start(audit);
+    const bool ok = vk.SubmitOnGraphicsQueue(si, submitFence_, nullptr);
+    if (audit) upload_audit::Record(audit->submit, start, ok ? VK_SUCCESS : VK_ERROR_UNKNOWN);
+    if (!ok) {
+        PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanCommandBuffer] vkQueueSubmit failed" << std::endl;
         return false;
     }
-    hangdiag::NoteSignalFence(submitFence_);
-    hangdiag::NoteSubmitOk(1);
     return true;
 }
 
@@ -341,7 +343,10 @@ bool VulkanCommandBuffer::waitForCompletionImpl() {
     if (submitFence_ == VK_NULL_HANDLE) return false;
     if (hangdiag::Enabled())
         return hangdiag::BoundedWaitFence(dev, "VulkanCommandBuffer::WaitForCompletion", submitFence_);
+    auto* audit = upload_audit::active ? upload_audit::active->command : nullptr;
+    const auto start = upload_audit::Start(audit);
     VkResult res = vkWaitForFences(dev, 1, &submitFence_, VK_TRUE, 5ULL * 1000ULL * 1000ULL * 1000ULL);
+    if (audit) upload_audit::Record(audit->fence, start, res);
     if (res == VK_SUCCESS) return true;
     if (res == VK_TIMEOUT) {
         PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanCommandBuffer] WaitForCompletion TIMEOUT (5s)" << std::endl;
@@ -792,12 +797,12 @@ void VulkanCommandBuffer::InsertBarrier(const ResourceBarrier* barriers, u32 bar
                 << " declared=" << layoutName(vulkan::ResourceStateToVkLayout(rb.beforeState).layout)
                 << "->" << layoutName(newLayout)
                 << " tracked_old=" << layoutName(oldLayout)
-                << (oldLayout == newLayout ? " SKIP" : " EMIT")
+                << (oldLayout == newLayout && rb.afterState != ResourceState::UnorderedAccess ? " SKIP" : " EMIT")
                 << std::endl;
         }
 
-        // If old == new, skip this barrier (no-op, avoids validation warning).
-        if (oldLayout == newLayout) {
+        // GENERAL can carry ordered UAV writes even without a layout transition.
+        if (oldLayout == newLayout && rb.afterState != ResourceState::UnorderedAccess) {
             if (rb.subresource != 0xFFFFFFFF && tex->GetTextureDesc().mipLevels > 1) {
                 tex->SetMipLayout(rb.subresource, newLayout);
             } else {

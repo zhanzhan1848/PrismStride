@@ -1885,10 +1885,15 @@ void TestVulkanDLSSRenderGraph::Run() {
         captureTarget = device_->CreateTexture(targetDesc);
     }
 
+    const auto beforePipelineFrame = pipeline_->GetFrameCount();
     pipeline_->RenderWithCommandBuffer(
         scene_, view_,
         captureTarget != handles::INVALID_RESOURCE ? captureTarget : backBuffer, targetDesc,
         cmd, frameIdx, cmdHandle, imageAvailable);
+    if (pipeline_->GetFrameCount() != beforePipelineFrame + 1 || !pipeline_->CanRecordFrame()) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "Vulkan pipeline did not record the frame";
+        std::_Exit(7);
+    }
 
     // T4.6.5 part 30.6 (X3 fix): StandardRenderPipeline's FinalBlit pass leaves
     // the backbuffer in COLOR_ATTACHMENT_OPTIMAL. Vulkan spec requires
@@ -1905,7 +1910,7 @@ void TestVulkanDLSSRenderGraph::Run() {
         cmd->InsertBarrier(&toPresent, 1);
     }
 
-    cmd->End();
+    const bool recorded = cmd->End();
 
     // T4.6.5 part 30.13 (X5 fix): pick render-done semaphore by acquired
     // image index. FIFO Present keeps the semaphore in flight until that
@@ -1919,7 +1924,11 @@ void TestVulkanDLSSRenderGraph::Run() {
     submitInfo.waitSemaphore = imageAvailable;
     submitInfo.signalSemaphore = renderDoneSem;
     submitInfo.signalFence = renderSystem_.GetFrameFence(frameIdx);
-    device_->Submit(submitInfo);
+    const bool submitted = recorded && device_->Submit(submitInfo);
+    if (!pipeline_->CommitResourceSubmission(frameIdx, submitInfo.signalFence, submitted)) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "Vulkan frame submission failed";
+        std::_Exit(7);
+    }
 
     renderSystem_.EndFrame(renderDoneSem);
 

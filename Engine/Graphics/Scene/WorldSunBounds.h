@@ -12,6 +12,16 @@ namespace ray_geometry { struct SceneBVH; }
 // projected triangles, packed indices and the original instance/triangle IDs.
 // Empty or inconclusive data leaves visibility to the full scene query.
 using WorldSunBounds = std::vector<std::array<float, 4>>;
+inline constexpr int kWorldSunGridSide = 256;
+inline constexpr int kWorldSunGridRecords = 5 + 2 * kWorldSunGridSide * kWorldSunGridSide;
+
+// Without an interval grid the cascade shader can classify foreground as
+// blocked. That approximation is only valid for the explicit cascade path.
+// Pending, cancelled and rejected interval builds must use the scene BVH.
+constexpr bool CanPublishWorldSun(bool useIntervals, u64 records) {
+    return !useIntervals || records >= kWorldSunGridRecords;
+}
+
 WorldSunBounds BuildWorldSunBounds(const ray_geometry::SceneBVH& geometry,
                                   std::span<const math::m4x4> transforms,
                                   math::v3 towardSun, const std::atomic_bool* cancel=nullptr);

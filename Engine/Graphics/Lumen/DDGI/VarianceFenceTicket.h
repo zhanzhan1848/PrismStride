@@ -8,6 +8,15 @@
 namespace prism::graphics::lumen {
 enum class VarianceReadbackMode { Legacy, CompletedSlot, SourceFrame };
 
+// Keep the long-standing recovery policy testable. The strict source-frame
+// experiment may suppress this fallback, but other modes must retain it.
+inline bool ShouldFallbackVarianceFence(uint32_t consecutiveMisses,
+                                        uint32_t missLimit,
+                                        bool strictSourceFrameExperiment) {
+    return !strictSourceFrameExperiment && missLimit != 0 &&
+           consecutiveMisses >= missLimit;
+}
+
 inline VarianceReadbackMode GetVarianceReadbackMode() {
     static const auto mode = [] {
         const char* value = std::getenv("PRIMAL_DDGI_VARIANCE_FENCED");

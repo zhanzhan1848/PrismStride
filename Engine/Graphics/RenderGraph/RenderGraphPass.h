@@ -12,8 +12,17 @@ class RenderGraph;
 class RenderGraphBuilder;
 
 struct RenderGraphContext {
-    rhi::RHICommandBuffer* cmdBuffer;
-    RenderGraph* graph;
+    rhi::RHICommandBuffer* cmdBuffer{};
+    RenderGraph* graph{};
+
+    // A pass can invalidate the recording when required GPU data was not
+    // produced. The graph will close any active render pass and stop before
+    // downstream consumers can read stale frame resources.
+    void Fail() { failed = true; }
+    bool HasFailed() const { return failed; }
+
+private:
+    bool failed{};
 };
 
 struct RGPassResourceDef {

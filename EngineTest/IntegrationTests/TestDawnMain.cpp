@@ -1,6 +1,7 @@
 #if defined(ENABLE_WEBGPU) && ENABLE_WEBGPU
 
 #include "TestDawnForwardRenderer.h"
+#include <cstdio>
 #include <iostream>
 
 #ifdef __APPLE__
@@ -47,6 +48,42 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char* argv[]) {
             return 1;
         }
         emscripten_set_main_loop([] { play.run(); }, 0, true);
+        return 0;
+    }
+
+    // Optional diagnostic overrides from URL: ?width=256&height=144&spp=64&diagnostic=1
+    // These reduce SwiftShader load for single-tier probes; not P0 acceptance specs.
+    {
+        const int diagW = EM_ASM_INT({
+            const v = parseInt(new URLSearchParams(location.search).get("width") || "0", 10);
+            return Number.isFinite(v) && v > 0 ? v : 0;
+        });
+        const int diagH = EM_ASM_INT({
+            const v = parseInt(new URLSearchParams(location.search).get("height") || "0", 10);
+            return Number.isFinite(v) && v > 0 ? v : 0;
+        });
+        const int diagSpp = EM_ASM_INT({
+            const v = parseInt(new URLSearchParams(location.search).get("spp") || "0", 10);
+            return Number.isFinite(v) && v > 0 ? v : 0;
+        });
+        if (diagW > 0) {
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "%d", diagW);
+            setenv("PRIMAL_WEBGPU_WIDTH", buf, 1);
+        }
+        if (diagH > 0) {
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "%d", diagH);
+            setenv("PRIMAL_WEBGPU_HEIGHT", buf, 1);
+        }
+        if (diagSpp > 0) {
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "%d", diagSpp);
+            setenv("PRIMAL_WORLD_BOUNCE_SAMPLES", buf, 1);
+        }
+        if (EM_ASM_INT({ return new URLSearchParams(location.search).get("diagnostic") === "1"; })) {
+            setenv("PRIMAL_WEBGPU_DIAGNOSTIC", "1", 1);
+        }
     }
 
     if (EM_ASM_INT({ return new URLSearchParams(location.search).get("mode") === "12"; })) {

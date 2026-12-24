@@ -2575,20 +2575,8 @@ bool Engine_Test::InitializeMeshletPipeline() {
     } else {
         gpuDrawPipeline.SetMaterialDataBuffer(meshletMaterialRegistry_->GetMaterialDataBuffer());
 
-        // Texture sampler — Wrap addressing to match the Metal test (Sponza uses repeat).
-        rhi::SamplerDesc samplerDesc{};
-        samplerDesc.minFilter = rhi::FilterMode::Linear;
-        samplerDesc.magFilter = rhi::FilterMode::Linear;
-        samplerDesc.mipFilter = rhi::FilterMode::Linear;
-        samplerDesc.addressU = rhi::TextureAddressMode::Wrap;
-        samplerDesc.addressV = rhi::TextureAddressMode::Wrap;
-        samplerDesc.addressW = rhi::TextureAddressMode::Wrap;
-        samplerDesc.maxAnisotropy = 1;
-        samplerDesc.minLod = 0.0f;
-        samplerDesc.maxLod = 100.0f;
-        samplerDesc.comparisonFunc = rhi::ComparisonFunc::Never;
-        rhi::SamplerHandle texSampler = device_->CreateSampler(samplerDesc);
-
+        // The draw default already uses the required linear wrap sampler (LOD 0..100).
+        const auto texSampler = gpuDrawPipeline.GetTextureSampler();
         gpuDrawPipeline.SetTextureArrays(
             meshletMaterialRegistry_->GetAlbedoTextureArray(),
             meshletMaterialRegistry_->GetNormalTextureArray(),
@@ -2631,10 +2619,6 @@ void Engine_Test::ShutdownMeshletPipeline() {
     gpuDrawPipeline.ShutdownShadowResources();
     meshletSceneSnapshot_.Shutdown();
 
-    if (meshletMaterialRegistry_) {
-        delete meshletMaterialRegistry_;
-        meshletMaterialRegistry_ = nullptr;
-    }
     if (meshletHZBSystem_) {
         meshletHZBSystem_->Shutdown();
         delete meshletHZBSystem_;
@@ -2643,6 +2627,11 @@ void Engine_Test::ShutdownMeshletPipeline() {
 
     cullingPipeline.Shutdown();
     gpuDrawPipeline.Shutdown();
+    if (meshletMaterialRegistry_) {
+        meshletMaterialRegistry_->Shutdown(device_);
+        delete meshletMaterialRegistry_;
+        meshletMaterialRegistry_ = nullptr;
+    }
 
     meshletInitialized_ = false;
 }
@@ -3359,9 +3348,9 @@ void Engine_Test::RenderMeshletFrame(prism::graphics::rhi::RHICommandBuffer* cmd
 
     // --- 2. Cull (HZB disabled for now — uses prev-frame depth which we don't have
     //     in this path; the culling kernel guards hzb_system_ null-ness).
-    cullingPipeline.Execute(cmd, meshletSceneSnapshot_,
-                            view_.GetViewMatrix(), view_.GetProjectionMatrix(),
-                            nullptr, fi);
+    if (!cullingPipeline.Execute(cmd, meshletSceneSnapshot_,
+                                 view_.GetViewMatrix(), view_.GetProjectionMatrix(),
+                                 nullptr, fi)) return;
     const auto& cullingResults = cullingPipeline.GetResults();
 
     // --- 3. Meshlet draw — produces 4-RT GBuffer + final_depth_texture_.
@@ -3372,6 +3361,7 @@ void Engine_Test::RenderMeshletFrame(prism::graphics::rhi::RHICommandBuffer* cmd
                                  view_.GetViewMatrix(), view_.GetProjectionMatrix(),
                                  cullingResults, frameIndex_, fi)) {
         std::cerr << "[Meshlet] GPUDrivenDrawPipeline::Execute failed" << std::endl;
+        return;
     }
 
     // --- 3a. GlobalSDF voxelization (Mode 11 only) ---
@@ -3834,6 +3824,7 @@ void Engine_Test::shutdown() {
     graphics::PostProcess::ShutdownLumenSSGIPass();
 
     if (device_) {
+        rhi::g_deviceManager.UnregisterDeviceByPointer(device_);
         device_->Shutdown();
         delete device_;
         device_ = nullptr;

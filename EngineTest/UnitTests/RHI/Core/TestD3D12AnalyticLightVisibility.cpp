@@ -2,9 +2,12 @@
 #include "Graphics/RHI/Core/RHIDeviceFactory.h"
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include "Graphics/RHI/Core/RHICommand.h"
+#include "Graphics/RHI/Core/RHIResource.h"
+#include "Engine/Common/CoreLogStream.h"
 #include "Graphics/Utilities/GeometryFirstHit.h"
 #include "Graphics/Scene/WorldLightBinding.h"
 #include "Graphics/Scene/WorldLightSnapshot.h"
+#include "WorldSunBoundsFixture.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -60,8 +63,7 @@ struct SharedD3D12Device {
     ~SharedD3D12Device() {
         if (base) {
             base->WaitIdle();
-            base->Shutdown();
-            delete base;
+            DestroyRHIDevice(base);
             base = nullptr;
         }
     }
@@ -173,6 +175,129 @@ struct D3D12Dispatch {
     }
 };
 
+// The Player's borrowed command buffer is already recording when the merged
+// instance table is uploaded. Copy on that same list, before another Begin can
+// accidentally flush pending writes. No shader, swap chain or asset is required.
+TestResult runRecordingUpload() {
+    auto& dev = *g_d3d12;
+    const auto& info = dev.GetDeviceInfo();
+    check(dev.GetPlatform() == RHIPlatform::D3D12 && info.adapterKind == AdapterKind::Hardware &&
+          info.deviceName[0] && dev.IsValid(), "D3D12 hardware required");
+    D3D12Dispatch resources(&dev);
+    constexpr u32 words = 16 * 192 / sizeof(u32); // sixteen packed Player instances
+    using Payload = std::array<u32, words>;
+    constexpr u32 guard = 7, frames = 6;
+    constexpr u32 bytes = sizeof(Payload);
+    const auto src = u32(BufferUsageFlags::TransferSrc);
+    const auto dst = u32(BufferUsageFlags::TransferDst);
+    Payload staticData{}, instances{};
+    staticData.fill(0x51aa55a1u);
+    instances.fill(0x6dcc33c2u);
+    const auto fixed = resources.buffer(bytes, GPUMemoryUsage::Static, src | dst, staticData.data());
+    const auto merged = resources.buffer(bytes, GPUMemoryUsage::Dynamic,
+        src | dst | u32(BufferUsageFlags::Storage) | u32(ResourceUsage::UnorderedAccess), instances.data());
+    // Both must actually take D3D12's DEFAULT path. The Dynamic + UAV case
+    // intentionally falls back from MapBuffer just like ReplaceMergedInstances.
+    check(!dev.MapBuffer(fixed, 0, bytes) && !dev.MapBuffer(merged, 0, bytes), "expected two unmappable DEFAULT buffers");
+
+    struct Submission {
+        RHIDeviceBase& device;
+        ResourceHandle host{}, readback{};
+        CommandBufferHandle list{handles::INVALID_COMMAND_BUFFER};
+        SyncHandle fence{handles::INVALID_SYNC};
+        std::array<Payload, 3> expected{};
+        bool viaDevice{};
+        u32 serial{};
+        ~Submission() {
+            if (list != handles::INVALID_COMMAND_BUFFER) device.DestroyCommandBuffer(list);
+            if (fence != handles::INVALID_SYNC) device.DestroySync(fence);
+        }
+    } pending[2]{{dev}, {dev}};
+    for (auto& s : pending) {
+        s.host = resources.buffer(bytes, GPUMemoryUsage::Dynamic, src);
+        s.readback = resources.buffer(3 * bytes, GPUMemoryUsage::Readback, dst);
+        s.list = dev.CreateCommandBuffer(CommandQueueType::Graphics);
+        s.fence = dev.CreateSync();
+        check(s.list != handles::INVALID_COMMAND_BUFFER && s.fence != handles::INVALID_SYNC, "list and fence");
+    }
+    auto verify = [&](const Submission& s) {
+        auto* cmd = GetCommandBuffer(s.list);
+        const bool done = s.viaDevice ? dev.WaitForSync(s.fence, 10000) : cmd && cmd->WaitForCompletion();
+        check(done && !dev.IsDeviceRemoved(), "upload consumer completion");
+        const auto* got = static_cast<const u32*>(dev.MapBuffer(s.readback, 0, 3 * bytes));
+        check(got != nullptr, "map completed readback");
+        for (u32 b = 0; b < 3; ++b) {
+            for (u32 i = 0; i < words; ++i) {
+                if (got[b * words + i] == s.expected[b][i]) continue;
+                PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12RecordingUpload] mismatch serial=" << s.serial
+                    << " device_submit=" << s.viaDevice << " buffer=" << b << " word=" << i
+                    << " expected=" << s.expected[b][i] << " got=" << got[b * words + i];
+                dev.UnmapBuffer(s.readback);
+                check(false, "stale or overwritten upload, guard or mapped control");
+            }
+        }
+        dev.UnmapBuffer(s.readback);
+    };
+
+    for (u32 frame = 0; frame < frames; ++frame) {
+        check(dev.TryBeginFrame(), "guarded frame rotation");
+        for (u32 lane = 0; lane < 2; ++lane) {
+            auto& s = pending[lane];
+            s.serial = frame * 2 + lane + 1;
+            s.viaDevice = ((frame + lane) % 2 == 0);
+            auto* cmd = GetCommandBuffer(s.list);
+            QueueSubmitInfo submit{};
+            submit.cmdBuffer = s.list;
+            submit.signalFence = s.fence;
+            if (s.serial == 1) {
+                check(cmd && cmd->Reset() && cmd->Begin() && cmd->Reset(), "cancel empty list");
+                check(!cmd->Submit(0) && !dev.Submit(submit), "canceled list must be rejected");
+            }
+            check(cmd && cmd->Reset() && cmd->Begin(), "begin consumer");
+            const u32 stamp = 0xc0000000u | (s.serial << 16);
+            Payload scratch{};
+            auto write = [&](ResourceHandle handle, Payload& mirror, u32 offset, u32 count, u32 tag) {
+                for (u32 i = 0; i < count; ++i) scratch[i] = mirror[offset+i] = stamp | tag | i;
+                check(dev.UpdateBufferData(handle, scratch.data(), u64(count)*4, u64(offset)*4), "queue DEFAULT write");
+                scratch.fill(0xdeadbeefu); // no borrowing caller memory until submit
+            };
+            write(merged, instances, guard, words - guard*2, 0x1000);
+            if (s.serial > 1) {
+                write(fixed, staticData, guard, words - guard*2, 0x2000);
+                write(merged, instances, 64, 33, 0x3000); // ordered overlap
+            }
+            auto* host = static_cast<u32*>(dev.MapBuffer(s.host, 0, bytes));
+            check(host != nullptr, "mapped UPLOAD control");
+            for (u32 i = 0; i < words; ++i) host[i] = s.expected[2][i] = stamp | 0x4000u | i;
+            dev.UnmapBuffer(s.host);
+            s.expected[0] = instances;
+            s.expected[1] = staticData;
+            cmd->CopyBuffer(merged, s.readback, 0, 0, bytes);
+            cmd->CopyBuffer(fixed, s.readback, 0, bytes, bytes);
+            cmd->CopyBuffer(s.host, s.readback, 0, 2 * bytes, bytes);
+            check(cmd->End(), "end consumer");
+            if (s.viaDevice) {
+                check(dev.Submit(submit), "device submit");
+            } else {
+                check(cmd->Submit(0), "direct submit");
+            }
+            check(!cmd->Submit(0) && !dev.Submit(submit), "duplicate submit must be rejected");
+            // First four rotations verify before even a second Begin. The last
+            // two enqueue both lists without waiting, using distinct readbacks.
+            if (frame < 4) verify(s);
+        }
+        if (frame >= 4) {
+            verify(pending[1]);
+            verify(pending[0]);
+        }
+        dev.EndFrame();
+    }
+    PRIMAL_LOG_STREAM(Info, "RHI") << "[D3D12RecordingUpload] hardware=" << info.deviceName
+        << " frames=" << frames << " device_submits=" << frames << " direct_submits=" << frames
+        << " bytes_checked=" << 6 * frames * bytes << " guards=ok";
+    return TestResult::Passed;
+}
+
 struct alignas(16) Query {
     std::array<float, 4> positionBias, normalReady, lightDirectional;
 };
@@ -278,6 +403,17 @@ void verify(const ray_geometry::SceneBVH& scene, const std::vector<Query>& queri
             "D3D12 visibility query " + std::to_string(i) + " expected " + std::to_string(expected[i]) +
             " got " + std::to_string(results[i]));
     }
+}
+
+TestResult runSunBounds() {
+    if (std::getenv("PRIMAL_P1_D3D12_SCENE")) {
+        const auto& info = g_d3d12->GetDeviceInfo();
+        check(g_d3d12->IsValid() && info.adapterKind == AdapterKind::Hardware && info.deviceName[0],
+              "D3D12 sun bounds require hardware");
+        PRIMAL_LOG_STREAM(Info, "Test") << "[SunBounds] hardware=" << info.deviceName << std::endl;
+    }
+    test_sun::verify(dispatchD3D12, readBinaryFile("Tests/WorldSunBounds.comp.cso"));
+    return TestResult::Passed;
 }
 
 TestResult runVisibility() {
@@ -484,14 +620,21 @@ TestResult runPhotometry() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    const bool uploadOnly = argc == 2 && std::strcmp(argv[1], "--upload-only") == 0;
+    if (argc != 1 && !uploadOnly) return 2;
     SharedD3D12Device shared;
     g_d3d12 = shared.base;
-    auto suite = std::make_shared<TestSuite>("D3D12AnalyticLightVisibility");
-    suite->AddTestCase(TestCase("finite_segments_and_directional_escape", runVisibility));
-    suite->AddTestCase(TestCase("rectangle_flux_sidedness_and_penumbra", runRectangle));
-    suite->AddTestCase(TestCase("photometry_independent_shadows_and_65th_light", runPhotometry));
+    auto suite = std::make_shared<TestSuite>(uploadOnly ? "D3D12RecordingUpload" : "D3D12AnalyticLightVisibility");
+    if (uploadOnly) {
+        suite->AddTestCase(TestCase("default_upload_visible_before_next_begin", runRecordingUpload));
+    } else {
+        suite->AddTestCase(TestCase("world_sun_bounds_hlsl", runSunBounds));
+        suite->AddTestCase(TestCase("finite_segments_and_directional_escape", runVisibility));
+        suite->AddTestCase(TestCase("rectangle_flux_sidedness_and_penumbra", runRectangle));
+        suite->AddTestCase(TestCase("photometry_independent_shadows_and_65th_light", runPhotometry));
+    }
     TestRunner::RegisterTestSuite(suite);
     const auto results = TestRunner::RunAllSuites();
-    return results.totalTests > 0 && results.passedTests == results.totalTests ? 0 : 1;
+    return results.totalTests == (uploadOnly ? 1u : 4u) && results.passedTests == results.totalTests ? 0 : 1;
 }

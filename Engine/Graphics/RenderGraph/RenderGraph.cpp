@@ -1,4 +1,6 @@
 #include "RenderGraph.h"
+#include "RenderGraphCpuTiming.h"
+#include "P0GraphAudit.h"
 #include "Graphics/Utilities/CPUStallAudit.h"
 // F0-11 (D3D12 M0): pass timestamp 审计经平台中立入口分派（Vulkan 特化在
 // Platforms/Vulkan/VulkanPassTimestampEntry.cpp 静态注册；未注册后端 no-op，
@@ -16,10 +18,13 @@
 #include <stack>
 #include <unordered_set>
 #include "Engine/Common/CoreLogStream.h"
+#include "P0GraphAudit.inl"
 
 namespace prism::graphics::rendergraph {
 
 RenderGraph::RenderGraph(rhi::RHIDeviceBase& device) : device_(device) {
+    const char* audit = std::getenv("PRIMAL_P3_RG_AUDIT");
+    auditTrackedResources_ = audit && std::strcmp(audit, "1") == 0;
     const char* timestamps=std::getenv("PRIMAL_RG_TIMESTAMPS");
     timestampsEnabled_=!(timestamps && std::strcmp(timestamps,"0")==0);
     // Log each actual policy once per process, not once per rebuilt graph.
@@ -42,6 +47,7 @@ RenderGraph::~RenderGraph() {
         }
     }
     resourcePool_.clear();
+    for (const auto& texture : retiredTextures_) device_.DestroyTexture(texture.handle);
 
     // Cleanup Query Pools
     for (int i = 0; i < 2; ++i) {
@@ -72,11 +78,114 @@ void RenderGraph::Clear() {
     importedPhysical_.clear();
 
     currentFrame_++;
+    if (!hasTrackedRecording_) trackedRecordingSlot_ = UINT32_MAX;
     CleanupPool();
     cpu_stall_audit::BuildStart();
 }
 
+bool RenderGraph::SubmitTrackedResources(u32 slot) {
+    if (!hasTrackedRecording_) return true;
+    const auto& completions = device_.FrameSlotCompletions();
+    const auto ticket = slot == trackedRecordingSlot_ && completions.Serial(slot) == trackedRecordingSerial_
+        ? trackedSubmissions_.Commit(completions, slot) : 0;
+    if (!ticket) {
+        QuarantineTrackedResources();
+        return false;
+    }
+    trackedSlotTickets_[slot] = ticket;
+    bool reported = false;
+    for (auto& entry : resourcePool_) {
+        if (!entry.recorded) continue;
+        entry.recorded = false;
+        entry.lastSubmission = ticket;
+        reported = true;
+        if (auditTrackedResources_) {
+            PRIMAL_LOG_STREAM(Info, "RG") << "[P3RG] event=submit graph=" << this << " object="
+                << entry.handle << " ticket=" << ticket << " slot=" << slot << " slot_serial="
+                << device_.FrameSlotCompletions().Serial(slot) << " pending="
+                << ticket - trackedSubmissions_.Completed() << std::endl;
+        }
+    }
+    if (!reported && auditTrackedResources_) {
+        PRIMAL_LOG_STREAM(Info, "RG") << "[P3RG] event=submit graph=" << this << " ticket=" << ticket
+            << " slot=" << slot << " slot_serial=" << device_.FrameSlotCompletions().Serial(slot)
+            << " pending=" << ticket - trackedSubmissions_.Completed() << std::endl;
+    }
+    hasTrackedRecording_ = false;
+    return true;
+}
+
+void RenderGraph::PollTrackedResources(u32 slot) {
+    if (trackedSubmissions_.Poll(device_.FrameSlotCompletions(), slot) && auditTrackedResources_) {
+        PRIMAL_LOG_STREAM(Info, "RG") << "[P3RG] event=complete graph=" << this
+            << " ticket=" << trackedSubmissions_.Completed() << " slot=" << slot
+            << " slot_serial=" << device_.FrameSlotCompletions().Serial(slot)
+            << " source=slot_fence" << std::endl;
+    }
+}
+
+void RenderGraph::CancelTrackedResources() {
+    if (!hasTrackedRecording_) return;
+    for (auto& entry : resourcePool_) {
+        if (!entry.recorded) continue;
+        entry.recorded = false;
+        // Backends can advance their layout tracker during recording.
+        entry.discarded = true;
+    }
+    hasTrackedRecording_ = false;
+}
+
+void RenderGraph::QuarantineTrackedResources() {
+    if (!hasTrackedRecording_) return;
+    trackedCompletionUncertain_ = true;
+    for (auto& entry : resourcePool_) {
+        if (!entry.recorded) continue;
+        entry.recorded = false;
+        entry.quarantined = true;
+    }
+    hasTrackedRecording_ = false;
+}
+
+void RenderGraph::CompleteTrackedResourcesAfterWait(bool recordingExecuted) {
+    trackedCompletionUncertain_ = false;
+    const bool advanced = trackedSubmissions_.CompleteLatest(trackedSubmissions_.Submitted(), true);
+    for (auto& entry : resourcePool_) {
+        if (entry.recorded && !recordingExecuted) entry.discarded = true;
+        if (entry.quarantined) entry.discarded = true;
+        entry.recorded = false;
+        entry.quarantined = false;
+    }
+    hasTrackedRecording_ = false;
+    if (advanced && auditTrackedResources_) {
+        PRIMAL_LOG_STREAM(Info, "RG") << "[P3RG] event=complete graph=" << this
+            << " ticket=" << trackedSubmissions_.Completed() << " source=confirmed_wait" << std::endl;
+    }
+}
+
+void RenderGraph::RetireTrackedTexture(rhi::ResourceHandle texture) {
+    if (texture == rhi::handles::INVALID_RESOURCE) return;
+    const auto ticket = trackedSubmissions_.Submitted();
+    retiredTextures_.push_back({texture, ticket});
+    if (auditTrackedResources_) {
+        PRIMAL_LOG_STREAM(Info, "RG") << "[P3RG] event=retire graph=" << this << " object="
+            << texture << " last_ticket=" << ticket << std::endl;
+    }
+}
+
 void RenderGraph::CleanupPool() {
+    if (!trackedCompletionUncertain_) {
+        for (size_t i = retiredTextures_.size(); i > 0; --i) {
+            const auto& retired = retiredTextures_[i - 1];
+            if (retired.ticket > trackedSubmissions_.Completed()) continue;
+            if (auditTrackedResources_) {
+                PRIMAL_LOG_STREAM(Info, "RG") << "[P3RG] event=release graph=" << this
+                    << " object=" << retired.handle << " last_ticket=" << retired.ticket
+                    << " completed_ticket=" << trackedSubmissions_.Completed() << std::endl;
+            }
+            device_.DestroyTexture(retired.handle);
+            retiredTextures_.erase_unordered(i - 1);
+        }
+    }
     // Keep resources for some frames to reduce thrashing
     const u64 kKeepFrames = 3;
 
@@ -85,14 +194,25 @@ void RenderGraph::CleanupPool() {
     // the DawnTexture free list. Since all passes run every frame with
     // fixed parameters, the pool stabilizes quickly — just keep everything.
     bool isDawn = (device_.GetPlatform() == rhi::RHIPlatform::Dawn);
-    if (isDawn) return;
 
     // Destroy expired resources and compact the pool using move-assignment.
     // utl::vector::erase() uses memcpy internally, which is UB for
     // PooledResource (contains TextureDesc with std::string).
     size_t writeIdx = 0;
     for (size_t readIdx = 0; readIdx < resourcePool_.size(); ++readIdx) {
-        if (currentFrame_ > resourcePool_[readIdx].lastUsedFrame + kKeepFrames) {
+        const auto& entry = resourcePool_[readIdx];
+        const bool expired = currentFrame_ - entry.lastUsedFrame > kKeepFrames;
+        const bool safe = entry.submissionTracked
+            ? !entry.recorded && !entry.quarantined && entry.lastSubmission <= trackedSubmissions_.Completed()
+            : !isDawn;
+        if (safe && (expired || entry.discarded)) {
+            if (entry.submissionTracked && auditTrackedResources_) {
+                PRIMAL_LOG_STREAM(Info, "RG") << "[P3RG] event=release graph=" << this
+                    << " object=" << entry.handle << " last_ticket=" << entry.lastSubmission
+                    << " completed_ticket=" << trackedSubmissions_.Completed() << std::endl;
+            }
+            if (auto* record = p0rg::Match(this))
+                record->evictions.push_back({resourcePool_[readIdx].handle, resourcePool_[readIdx].isTexture});
             if (resourcePool_[readIdx].isTexture) {
                 device_.DestroyTexture(resourcePool_[readIdx].handle);
             } else {
@@ -200,7 +320,7 @@ RGResourceHandle RenderGraph::CreateTexture(const std::string& name, const rhi::
     if (desc.size.x >= 1000 && desc.size.y >= 500) {
         static int rgTexDbg = 0;
         if (rgTexDbg < 40) { ++rgTexDbg;
-            PRIMAL_LOG_STREAM(Error, "RG") << "[RG_TEX] handle=" << handle.index << " name=" << name
+            PRIMAL_LOG_STREAM(Info, "RG") << "[RG_TEX] handle=" << handle.index << " name=" << name
                       << " usage=" << (int)desc.usage << " " << desc.size.x << "x" << desc.size.y << std::endl;
         }
     }
@@ -253,7 +373,9 @@ void RenderGraph::MarkAsOutput(RGResourceHandle handle) {
 
 void RenderGraph::Compile() {
     cpu_stall_audit::BuildEnd();
+    p0rg::CompileTimer captureTime(this);
     cpu_stall_audit::Scope cpuCompile("graph.compile");
+    cpu_timing::Scope graphTiming(cpu_timing::Stage::Compile);
     // 1. 剔除未使用的 Pass
     CullPasses();
 
@@ -447,10 +569,13 @@ void RenderGraph::AllocateResources() {
             int foundIdx = -1;
 
             if (auto* tex = dynamic_cast<RenderGraphTexture*>(res)) {
-                // Find compatible free texture in pool
-                for(size_t k = 0; k < resourcePool_.size(); ++k) {
-                    if (!poolLocked[k] && resourcePool_[k].isTexture && 
-                        IsCompatible(resourcePool_[k].texDesc, tex->GetDesc())) {
+                const bool tracked = HasFlag(tex->GetFlags(), RGResourceFlags::SubmissionTracked);
+                for (size_t k = 0; k < resourcePool_.size(); ++k) {
+                    const auto& entry = resourcePool_[k];
+                    if (!poolLocked[k] && entry.isTexture && entry.submissionTracked == tracked &&
+                        !entry.recorded && !entry.quarantined && !entry.discarded &&
+                        entry.lastSubmission <= trackedSubmissions_.Completed() &&
+                        IsCompatible(entry.texDesc, tex->GetDesc())) {
                         foundIdx = static_cast<int>(k);
                         break;
                     }
@@ -469,7 +594,6 @@ void RenderGraph::AllocateResources() {
                     // 绑成 SampledImage（承诺 SHADER_READ_ONLY）；池预热期
                     // （kKeepFrames=3）首帧绑定早于首次转换会产生
                     // "expects SRO, actual UNDEFINED"。非 Vulkan 平台为 no-op。
-                    device_.PrimeTextureLayout(handle);
                     if (handle == rhi::handles::INVALID_RESOURCE) {
                         // 分配失败若静默，下游 BeginRenderPass 会拿到 INVALID
                         // 物理句柄构造出畸形 render pass（Vulkan validation 崩溃
@@ -477,17 +601,16 @@ void RenderGraph::AllocateResources() {
                         static bool s_allocFailLogged = false;
                         if (!s_allocFailLogged) {
                             s_allocFailLogged = true;
-                            std::cerr << "[RG] texture alloc FAILED: " << tex->GetName() << std::endl;
+                            PRIMAL_LOG_STREAM(Error, "RG") << "Texture allocation failed for "
+                                << tex->GetName() << std::endl;
                         }
+                        continue;
                     }
-                    
-                    PooledResource pooled{
-                        handle,
-                        tex->GetDesc(),
-                        {},
-                        static_cast<u32>(currentFrame_),
-                        true
-                    };
+                    // A fully graph-declared texture transitions on its first use.
+                    // Avoid a synchronous priming submission on the recording path.
+                    if (!tracked) device_.PrimeTextureLayout(handle);
+
+                    PooledResource pooled{handle, tex->GetDesc(), {}, currentFrame_, true, tracked};
                     
                     resourcePool_.push_back(pooled);
                     poolLocked.push_back(true);
@@ -512,7 +635,8 @@ void RenderGraph::AllocateResources() {
                 } else {
                     // Create new
                     rhi::ResourceHandle handle = device_.CreateBuffer(buf->GetDesc());
-                    
+                    if (handle == rhi::handles::INVALID_RESOURCE) continue;
+
                     PooledResource pooled{
                         handle,
                         {},
@@ -527,14 +651,16 @@ void RenderGraph::AllocateResources() {
                     buf->SetPhysicalHandle(handle);
                 }
             }
+            if (auto* record = p0rg::Match(this))
+                record->assignments.push_back({res->GetHandle().index, foundIdx != -1});
         }
 
         // B. Release resources ending at this pass (make available for reuse in SAME frame)
         for (auto* res : resourcesEndingAt[i]) {
-            rhi::ResourceHandle handle = res->GetPhysicalHandle();
-            // Find index in pool
-            for(size_t k = 0; k < resourcePool_.size(); ++k) {
-                if (resourcePool_[k].handle == handle) {
+            const auto handle = res->GetPhysicalHandle();
+            const bool texture = res->GetType() == RGResourceType::Texture;
+            for (size_t k = 0; k < resourcePool_.size(); ++k) {
+                if (resourcePool_[k].isTexture == texture && resourcePool_[k].handle == handle) {
                     poolLocked[k] = false; // Unlock
                     break;
                 }
@@ -544,78 +670,78 @@ void RenderGraph::AllocateResources() {
 }
 
 void RenderGraph::InsertBarriers() {
-    // 追踪每个资源的当前状态
-    // index -> state
-    // 对导入资源,优先用 SetInitialState 设置的真实状态;否则保持 Unknown
-    // (Unknown 在 Metal Render encoder 中是 no-op,跨 encoder 类型可能失去同步保障)
-    utl::vector<rhi::ResourceState> resourceStates(resources_.size() + 1, rhi::ResourceState::Unknown);
-    for (size_t i = 0; i < resources_.size(); ++i) {
-        const auto& res = resources_[i];
-        if (HasFlag(res->GetFlags(), RGResourceFlags::Imported)) {
-            rhi::ResourceState init = res->GetInitialState();
-            if (init != rhi::ResourceState::Unknown) {
-                resourceStates[i + 1] = init;
-            }
+    // Buffers and textures can occupy separate numeric handle spaces.
+    using StateMap = std::unordered_map<rhi::ResourceHandle, rhi::ResourceState>;
+    StateMap textureStates;
+    StateMap bufferStates;
+    StateMap untypedImportStates;
+    const auto stateMap = [&](const RenderGraphResource& resource) -> StateMap& {
+        switch (resource.GetType()) {
+            case RGResourceType::Texture: return textureStates;
+            case RGResourceType::Buffer: return bufferStates;
+            default: return untypedImportStates;
+        }
+    };
+
+    for (const auto& resource : resources_) {
+        if (HasFlag(resource->GetFlags(), RGResourceFlags::Imported) &&
+            resource->GetPhysicalHandle() != rhi::handles::INVALID_RESOURCE) {
+            stateMap(*resource).try_emplace(resource->GetPhysicalHandle(), resource->GetInitialState());
         }
     }
 
     for (auto* pass : activePasses_) {
-        // 处理输入资源 (Read)
-        for (const auto& input : pass->GetInputs()) {
-            auto* resource = input.resource;
-            u32 index = resource->GetHandle().index;
-            rhi::ResourceState currentState = resourceStates[index];
-            rhi::ResourceState requiredState = input.state;
-
-            if (currentState != requiredState && currentState != rhi::ResourceState::Unknown) {
-                rhi::ResourceBarrier barrier;
-                barrier.resource = resource->GetPhysicalHandle();
-                barrier.beforeState = currentState;
-                barrier.afterState = requiredState;
-                barrier.subresource = rhi::RHI_ALL_SUBRESOURCES; 
-                barrier.queueFamily = 0xFFFFFFFF; 
-                
-                pass->AddBarrier(barrier);
-            } else if (currentState == rhi::ResourceState::Unknown) {
-                 // 初始转换
-                rhi::ResourceBarrier barrier;
-                barrier.resource = resource->GetPhysicalHandle();
-                barrier.beforeState = rhi::ResourceState::Unknown; 
-                barrier.afterState = requiredState;
+        const auto transition = [&](const auto& access, bool write) {
+            const auto handle = access.resource->GetPhysicalHandle();
+            if (handle == rhi::handles::INVALID_RESOURCE) return;
+            auto& state = stateMap(*access.resource).try_emplace(handle, rhi::ResourceState::Unknown).first->second;
+            if (state != access.state || (write && state == rhi::ResourceState::UnorderedAccess)) {
+                rhi::ResourceBarrier barrier{};
+                barrier.resource = handle;
+                barrier.beforeState = state;
+                barrier.afterState = access.state;
                 barrier.subresource = rhi::RHI_ALL_SUBRESOURCES;
                 barrier.queueFamily = 0xFFFFFFFF;
-
                 pass->AddBarrier(barrier);
             }
-
-            resourceStates[index] = requiredState;
-        }
-
-        // 处理输出资源 (Write)
-        for (const auto& output : pass->GetOutputs()) {
-            auto* resource = output.resource;
-            u32 index = resource->GetHandle().index;
-            rhi::ResourceState currentState = resourceStates[index];
-            rhi::ResourceState requiredState = output.state;
-
-            if (currentState != requiredState) {
-                rhi::ResourceBarrier barrier;
-                barrier.resource = resource->GetPhysicalHandle();
-                barrier.beforeState = currentState == rhi::ResourceState::Unknown ? rhi::ResourceState::Unknown : currentState;
-                barrier.afterState = requiredState;
-                barrier.subresource = rhi::RHI_ALL_SUBRESOURCES;
-                barrier.queueFamily = 0xFFFFFFFF;
-
-                pass->AddBarrier(barrier);
-            }
-            
-            resourceStates[index] = requiredState;
-        }
+            state = access.state;
+        };
+        for (const auto& input : pass->GetInputs()) transition(input, false);
+        for (const auto& output : pass->GetOutputs()) transition(output, true);
     }
 }
 
 void RenderGraph::Execute(rhi::RHICommandBuffer* cmdBuffer) {
+    (void)ExecuteChecked(cmdBuffer);
+}
+
+bool RenderGraph::ExecuteChecked(rhi::RHICommandBuffer* cmdBuffer) {
+    if (hasTrackedRecording_ || trackedCompletionUncertain_) return false;
+    // A different Trace texture does not protect the same slot's descriptors or constants.
+    if (trackedRecordingSlot_ < trackedSlotTickets_.size() &&
+        trackedSlotTickets_[trackedRecordingSlot_] > trackedSubmissions_.Completed()) return false;
+    for (const auto& resource : resources_) {
+        const auto flags = resource->GetFlags();
+        if (HasFlag(flags, RGResourceFlags::Imported) && HasFlag(flags, RGResourceFlags::SubmissionTracked) &&
+            resource->GetFirstPass()) {
+            hasTrackedRecording_ = true;
+            break;
+        }
+    }
+    for (auto& entry : resourcePool_) {
+        if (!entry.submissionTracked || entry.lastUsedFrame != currentFrame_) continue;
+        entry.recorded = true;
+        hasTrackedRecording_ = true;
+    }
+    if (hasTrackedRecording_)
+        trackedRecordingSerial_ = device_.FrameSlotCompletions().Serial(trackedRecordingSlot_);
+    auto* record = p0rg::Match(this);
+    if (record) {
+        record->captureBase = lumencompare::items.size();
+        record->encodeStart = p0rg::Clock::now();
+    }
     cpu_stall_audit::Scope cpuExecute("graph.execute");
+    cpu_timing::Scope graphTiming(cpu_timing::Stage::Encode);
     // F0-11: 中立入口（未注册后端 = nullptr = no-op，同旧平台门）。
     rhi::pass_timestamp::Entry* const timestampAudit = rhi::pass_timestamp::GetEntry();
     if (timestampAudit) timestampAudit->Graph(cmdBuffer);
@@ -639,6 +765,7 @@ void RenderGraph::Execute(rhi::RHICommandBuffer* cmdBuffer) {
 
     for (size_t i = 0; i < activePasses_.size(); ++i) {
         auto* pass = activePasses_[i];
+        if (record) record->pass = static_cast<u32>(i + 1);
         
         // std::cout << "RenderGraph: Preparing Pass " << pass->GetName() << std::endl;
 
@@ -726,6 +853,19 @@ void RenderGraph::Execute(rhi::RHICommandBuffer* cmdBuffer) {
             cmdBuffer->EndRenderPass();
         }
 
+        if (context.HasFailed()) {
+            // End the pass audit even though its writes cannot be consumed.
+            // Never run capture readbacks, end timestamps, or downstream passes
+            // after a producer reports invalid output.
+            if (timestampAudit) timestampAudit->EndPass(cmdBuffer, timestampAuditIndex);
+            currentFrameData.ready = false;
+            if (record) {
+                record->encodeNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    p0rg::Clock::now() - record->encodeStart).count();
+            }
+            return false;
+        }
+
         lumencompare::AfterPass(device_, cmdBuffer, *pass);
         if (timestampAudit) timestampAudit->EndPass(cmdBuffer,timestampAuditIndex);
 
@@ -741,6 +881,12 @@ void RenderGraph::Execute(rhi::RHICommandBuffer* cmdBuffer) {
     if (enableTimestamp) {
         currentFrameData.ready = true;
     }
+    if (record) {
+        record->encodeNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            p0rg::Clock::now() - record->encodeStart).count();
+        p0rg::Publish(*record, device_, resourcePool_, currentFrame_);
+    }
+    return true;
 }
 
 

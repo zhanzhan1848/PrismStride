@@ -299,6 +299,8 @@ else()
         "${CMAKE_CURRENT_SOURCE_DIR}/Graphics/RHI/Platforms/D3D12/D3D12StateTracker.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/Graphics/RHI/Platforms/D3D12/D3D12RootSignatureBudget.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/Graphics/RHI/Platforms/D3D12/D3D12RootSignatureBudget.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Graphics/RHI/Platforms/D3D12/D3D12TimestampLogic.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Graphics/RHI/Platforms/D3D12/D3D12TimestampLogic.cpp"
     )
     list(APPEND GRAPHICS_SOURCES ${D3D12_NEUTRAL_SOURCES})
     if(NOT WIN32)

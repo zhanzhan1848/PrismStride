@@ -2,13 +2,12 @@
 #include "Graphics/RenderGraph/LumenCompareCapture.h"
 #include "GPUDrivenDrawPipeline.h"
 #include "HZBSystem.h"
+#include "NaniteComputeAccess.h"
 #include "../RHI/Core/RHIDevice.h"
 #include "../RHI/Core/RHIResource.h"
 #include "../RHI/Core/RHICommand.h"
 #include "../Scene/RenderSceneSnapshot.h"
 #include "../Nanite/NaniteStreamingManager.h"
-#include "../Nanite/NaniteResourceManager.h"
-#include "../RHI/Core/RHIGpuMesh.h"
 #include "../RHI/Core/RHIMath.h"
 #include "../Dawn/ShaderLoader.h"
 #include "../Utils/ShaderRegistry.h"
@@ -28,6 +27,10 @@ GPUCullingPipeline& GPUCullingPipeline::Get() {
 }
 
 namespace {
+    // Keep the shader ABI bounds independent of user-configured buffer sizes.
+    constexpr u32 kMaxInstances = 100'000;
+    constexpr u32 kMaxClusters = 1'000'000;
+
     // N0c: Forks shader loading on backend.
     //   Metal:  loads from EngineTest/shaders/<name>.metal (existing path).
     //   Dawn:   loads from Engine/Graphics/Dawn/shaders/Nanite/<name>.wgsl
@@ -35,131 +38,55 @@ namespace {
     //   Vulkan: loads SPIR-V binary from Engine/Graphics/Vulkan/shaders/Nanite/<name>.spv
     //           via ShaderRegistry. No null terminator (VulkanShader rejects if
     //           size % 4 != 0 — padding bytes would break the SPIR-V parser).
-    std::vector<u8> LoadShaderBytecode(const char* shaderName, const char* entryPoint,
-                                       rhi::RHIDeviceBase* device) {
-        auto platform = device ? device->GetPlatform() : rhi::RHIPlatform::Metal;
-        if (platform == rhi::RHIPlatform::Dawn) {
+    utl::vector<u8> LoadShaderBytecode(const char* shaderName, const char* entryPoint,
+                                       rhi::RHIPlatform platform) {
 #ifdef __EMSCRIPTEN__
-            std::string fullName = std::string("Nanite/") + shaderName;
-            std::string src = dawn::LoadWGSL(fullName.c_str());
+        if (platform == rhi::RHIPlatform::Dawn) {
+            const std::string fullName = std::string("Nanite/") + shaderName;
+            const auto src = dawn::LoadWGSL(fullName.c_str());
             if (src.empty()) {
                 PRIMAL_LOG_STREAM(Error, "Render") << "[GPUCullingPipeline] Failed to load WGSL shader: "
                           << shaderName << " (entry: " << entryPoint << ")" << std::endl;
                 return {};
             }
-            // +1 for null terminator: Dawn's ToWGPUStringView uses WGPU_STRLEN.
-            std::vector<u8> buffer(src.begin(), src.end());
-            buffer.push_back(0);
+            // Include the terminator for Dawn's WGPU_STRLEN string view.
+            utl::vector<u8> buffer(src.size() + 1);
+            std::memcpy(buffer.data(), src.c_str(), src.size() + 1);
             return buffer;
-#else
-            std::string path = utils::ShaderRegistry::GetNaniteShaderPath(
-                rhi::RHIPlatform::Dawn, shaderName);
-            std::ifstream file(path, std::ios::binary | std::ios::ate);
-            if (!file.is_open()) {
-                path = "/Users/zhanyuanwei/Desktop/GameEngine_VulkanCPP/" + path;
-                file.open(path, std::ios::binary | std::ios::ate);
-            }
-            if (!file.is_open()) {
-                PRIMAL_LOG_STREAM(Error, "Render") << "[GPUCullingPipeline] Failed to load WGSL shader: "
-                          << shaderName << " (entry: " << entryPoint << ")" << std::endl;
-                return {};
-            }
-            std::streamsize size = file.tellg();
-            file.seekg(0, std::ios::beg);
-            // +1 for null terminator: Dawn's ToWGPUStringView uses WGPU_STRLEN,
-            // which calls strlen on the buffer. Without a null terminator the
-            // parser reads into adjacent memory and reports phantom errors.
-            std::vector<u8> buffer(static_cast<size_t>(size) + 1, 0);
-            file.read(reinterpret_cast<char*>(buffer.data()), size);
-            return buffer;
+        }
 #endif
+        // DXIL has a separate container per entry. The other backends package
+        // the entire culling pipeline together.
+        std::string relative;
+        if (platform == rhi::RHIPlatform::D3D12) {
+            relative = utils::ShaderRegistry::GetNaniteShaderPath(
+                platform, std::string(shaderName) + "." + entryPoint);
+        } else if (platform == rhi::RHIPlatform::Vulkan || platform == rhi::RHIPlatform::Dawn) {
+            relative = utils::ShaderRegistry::GetNaniteShaderPath(platform, shaderName);
+        } else {
+            relative = std::string("EngineTest/shaders/") + shaderName + ".metal";
         }
-
-        if (platform == rhi::RHIPlatform::Vulkan || platform == rhi::RHIPlatform::D3D12) {
-            // D3D12 与 Vulkan 同形：.cso 镜像（GetNaniteShaderPath 按 platform 分派）。
-            // T4.6.5 part 35.3: lookup order matters. The previous single
-            // fallback resolved to /Users/zhanyuanwei/Desktop/GameEngine_VulkanCPP/
-            // which is the MAIN repo (feat/wfc-pcg branch) — its stale .spv
-            // files bypassed Part 35.2's per-cluster bounds + Y-flip fixes.
-            // Try CWD-relative first (works when shaders are bundled next to
-            // the test binary via CMake POST_BUILD), then worktree source root.
-            const std::string relPath = utils::ShaderRegistry::GetNaniteShaderPath(platform, shaderName);
-
-            std::vector<std::string> candidates;
-            candidates.push_back(relPath);
-            // R12-F（2026-11-13，GPUCulling stage0-7 CSO 装载缺口）：D3D12 的
-            // stage 镜像是按入口分件的 GPUCullingPipeline.<entry>.cso
-            // （build_d3d12_shaders.py R3b 约定；Vulkan 才是单模块多入口
-            // .spv 直拼可载）。本 loader 的调用面传 "GPUCullingPipeline" +
-            // entry（无中缀装载名），直拼名在 D3D12 恒落空 → 8 个 stage 全
-            // 部加载失败 → "Failed to create frustum culling pipeline"（r12
-            // Windows 实测 log #110-135）。补 r5w2 同款中缀候选（与
-            // GPUDrivenDrawPipeline.cpp LoadShaderBytecode 的既有回退一致）。
-            if (platform == rhi::RHIPlatform::D3D12) {
-                const std::string entryRel = utils::ShaderRegistry::GetShaderBaseDir(platform) +
-                                             "Nanite/" + shaderName + "." + entryPoint + ".cso";
-                candidates.push_back(entryRel);
-                candidates.push_back(utils::ShaderRegistry::ResolveShaderPath(entryRel));
-            }
-            candidates.push_back(utils::ShaderRegistry::ResolveShaderPath(relPath));
-
-            std::ifstream file;
-            std::string openedPath;
-            for (const auto& candidate : candidates) {
-                file.open(candidate, std::ios::binary | std::ios::ate);
-                if (file.is_open()) {
-                    openedPath = candidate;
-                    break;
-                }
-            }
-            if (!file.is_open()) {
-                PRIMAL_LOG_STREAM(Error, "Render") << "[GPUCullingPipeline] Failed to load SPIR-V shader: "
-                          << shaderName << " (entry: " << entryPoint << ")"
-                          << "\n  tried: " << candidates[0]
-                          << "\n  tried: " << candidates[1] << std::endl;
-                return {};
-            }
-            std::streamsize size = file.tellg();
-            file.seekg(0, std::ios::beg);
-            // Exact byte count — VulkanShader rejects SPIR-V whose size % 4 != 0.
-            std::vector<u8> bytecode(static_cast<size_t>(size));
-            if (!file.read(reinterpret_cast<char*>(bytecode.data()), size)) {
-                PRIMAL_LOG_STREAM(Error, "Render") << "[GPUCullingPipeline] Failed to read SPIR-V shader: "
-                          << shaderName << " from " << openedPath << std::endl;
-                return {};
-            }
-            return bytecode;
-        }
-
-        // Metal path: resolve via PRIMAL_SHADER_ROOT / CWD / executable walk first
-        // (matching GPUDrivenDrawPipeline.cpp), keeping legacy dev root as last fallback.
-        const std::string filename = std::string(shaderName) + ".metal";
-        std::string shaderPath = utils::ShaderRegistry::ResolveShaderPath("EngineTest/shaders/" + filename);
-        std::ifstream file(shaderPath, std::ios::binary | std::ios::ate);
-        if (!file.is_open()) {
-            shaderPath = utils::ShaderRegistry::ResolveShaderPath("shaders/" + filename);
-            file.open(shaderPath, std::ios::binary | std::ios::ate);
+        std::string path = utils::ShaderRegistry::ResolveShaderPath(relative);
+        std::ifstream file(path, std::ios::binary | std::ios::ate);
+        if (!file.is_open() && platform == rhi::RHIPlatform::Metal) {
+            path = utils::ShaderRegistry::ResolveShaderPath(std::string("shaders/") + shaderName + ".metal");
+            file.open(path, std::ios::binary | std::ios::ate);
         }
         if (!file.is_open()) {
-            const std::string devFallback =
-                std::string("/Users/zhanyuanwei/Desktop/GameEngine_VulkanCPP/EngineTest/shaders/") + filename;
-            if (!utils::ShouldSkipCandidatePath(devFallback)) {
-                shaderPath = devFallback;
-                file.open(shaderPath, std::ios::binary | std::ios::ate);
-            }
-        }
-
-        if (!file.is_open()) {
-            PRIMAL_LOG_STREAM(Error, "Render") << "Failed to load shader: " << shaderName << std::endl;
+            PRIMAL_LOG_STREAM(Error, "Render") << "[GPUCullingPipeline] Failed to load " << path
+                                              << " (entry: " << entryPoint << ")" << std::endl;
             return {};
         }
-
-        std::streamsize size = file.tellg();
+        const std::streamsize size = file.tellg();
+        if (size <= 0) return {};
         file.seekg(0, std::ios::beg);
 
-        std::vector<u8> buffer(size);
-        file.read(reinterpret_cast<char*>(buffer.data()), size);
-
+        // Only Dawn expects a trailing zero. Preserve exact SPIR-V and DXIL sizes.
+        utl::vector<u8> buffer(static_cast<size_t>(size) + (platform == rhi::RHIPlatform::Dawn), 0);
+        if (!file.read(reinterpret_cast<char*>(buffer.data()), size)) {
+            PRIMAL_LOG_STREAM(Error, "Render") << "[GPUCullingPipeline] Failed to read " << path << std::endl;
+            return {};
+        }
         return buffer;
     }
 }
@@ -170,6 +97,17 @@ bool GPUCullingPipeline::Initialize(rhi::RHIDeviceBase* device, const CullingCon
 
     device_ = device;
     config_ = config;
+    // Default to deterministic cluster compaction (stage6_compact_stable) on
+    // Vulkan, Metal, and Dawn so coplanar meshlets with distinct vertex normals
+    // preserve deterministic draw order across frames and runs (eliminating
+    // GBuffer normal Z-fighting and downstream WorldBounce GI flicker).
+    // PRIMAL_P1_STABLE_COMPACTION=0 remains available as an opt-out for A/B debugging.
+    const char* order = std::getenv("PRIMAL_P1_STABLE_COMPACTION");
+    const bool optOut = order && std::strcmp(order, "0") == 0;
+    stable_compaction_ = !optOut &&
+        (device_->GetPlatform() == rhi::RHIPlatform::Vulkan ||
+         device_->GetPlatform() == rhi::RHIPlatform::Metal ||
+         device_->GetPlatform() == rhi::RHIPlatform::Dawn);
     const char* cullDiagnostics=std::getenv("PRIMAL_VK_CULL_DIAGNOSTICS");
     vk_cull_diagnostics_enabled_=device_->GetPlatform()!=rhi::RHIPlatform::Vulkan ||
         !(cullDiagnostics && std::strcmp(cullDiagnostics,"0")==0);
@@ -182,17 +120,26 @@ bool GPUCullingPipeline::Initialize(rhi::RHIDeviceBase* device, const CullingCon
     // 12); small clusters fall under Stage5's conservative 0.08 screen-space
     // threshold and skip HZB entirely.
 
-    if (!CreatePipelines()) {
+    stage_shaders_.fill(rhi::handles::INVALID_SHADER);
+    allocated_clusters_ = std::min(config_.max_clusters_per_dispatch, kMaxClusters);
+    allocated_instances_ = std::min(config_.max_instances_per_dispatch, kMaxInstances);
+    if (!allocated_clusters_ || !allocated_instances_ || !CreatePipelines()) {
         PRIMAL_LOG_STREAM(Error, "Render") << "Failed to create pipelines" << std::endl;
+        Shutdown();
         return false;
     }
     
     if (!CreateBuffers()) {
         PRIMAL_LOG_STREAM(Error, "Render") << "Failed to create buffers" << std::endl;
+        Shutdown();
         return false;
     }
     
     initialized_ = true;
+    if (stable_compaction_) {
+        PRIMAL_LOG_STREAM(Info, "Render") << "[P1Compaction] entry=stage6_compact_stable group=64 capacity="
+                                         << allocated_clusters_ << std::endl;
+    }
     if(device_->GetPlatform()==rhi::RHIPlatform::Vulkan)
         PRIMAL_LOG_STREAM(Info,"Render") << "[VK_CULL_DIAGNOSTICS] enabled=" << u32(vk_cull_diagnostics_enabled_)
             << " policy=initialization-time diagnostic_only=1" << std::endl;
@@ -246,18 +193,23 @@ bool GPUCullingPipeline::CreatePipelines() {
     cullingBindings[11].readonly = true; // meshlets
     cullingBindings[12].readonly = true; // cluster_map
 
-    // The Dawn WGSL never reads the diagnostic buffer at binding 10. Omitting
-    // that binding leaves all culling inputs intact while fitting adapters
-    // with ten storage buffers per shader stage.
-    rhi::DescriptorSetLayoutBinding dawnBindings[12];
-    u32 dawnCount = 0;
-    if (device_->GetPlatform() == rhi::RHIPlatform::Dawn) {
-        for (const auto& binding : cullingBindings)
-            if (binding.binding != 10) dawnBindings[dawnCount++] = binding;
+    // The eight CS entries share t0/3/8/11/12, b2 and u1/4/5/6/7/9.
+    // Neither their DXIL nor the Dawn WGSL consumes diagnostic binding 10.
+    const auto platform = device_->GetPlatform();
+    const bool exact = ExactNaniteComputeViews(platform);
+    rhi::DescriptorSetLayoutBinding compact[12];
+    u32 count = 0;
+    if (platform == rhi::RHIPlatform::Dawn || exact) {
+        for (auto binding : cullingBindings) {
+            if (binding.binding == 10) continue;
+            if (exact && binding.descriptorType != rhi::DescriptorType::UniformBuffer)
+                binding.flags = rhi::DescriptorBindingFlags::ExactAccess;
+            compact[count++] = binding;
+        }
     }
     rhi::DescriptorSetLayoutDesc cullingLayoutDesc{
-        .bindingCount = dawnCount ? dawnCount : 13u,
-        .bindings = dawnCount ? dawnBindings : cullingBindings
+        .bindingCount = count ? count : 13u,
+        .bindings = count ? compact : cullingBindings
     };
 
     culling_descriptor_layout_ = device_->CreateDescriptorSetLayout(cullingLayoutDesc);
@@ -279,118 +231,59 @@ bool GPUCullingPipeline::CreatePipelines() {
         return false;
     }
 
-    // Load and create GPU culling compute pipelines
-    auto loadComputePipeline = [&](const char* shaderName, const char* entryPoint) -> rhi::PipelineHandle {
-        auto shaderCode = LoadShaderBytecode(shaderName, entryPoint, device_);
-        if (shaderCode.empty()) {
-//            std::cout << "GPU Culling shader " << shaderName << " not found, skipping" << std::endl;
-            return rhi::handles::INVALID_PIPELINE;
-        }
-
-        rhi::ShaderHandle shader = device_->CreateShader(
-            shaderCode.data(),
-            shaderCode.size(),
-            rhi::ShaderStage::Compute,
-            entryPoint
-        );
-
-        if (shader == rhi::handles::INVALID_SHADER) {
-            PRIMAL_LOG_STREAM(Error, "Render") << "Failed to create shader: " << shaderName << std::endl;
-            return rhi::handles::INVALID_PIPELINE;
-        }
-
-        rhi::ComputePipelineDesc pipelineDesc{};
-        pipelineDesc.layout = culling_pipeline_layout_;
-        pipelineDesc.computeShader = shader;
-
-        // Set appropriate thread group size for each shader
-        // This is critical for Metal performance - must match shader's [[threadgroup_position_in_grid]] usage
-        if (std::string(shaderName) == "GPUCullingPipeline") {
-            if (std::string(entryPoint) == "stage0_reset_all_buffers") {
-                // Reset buffers - need enough threads to cover max clusters
-                pipelineDesc.threadGroupSize = {64, 1, 1};
-            } else if (std::string(entryPoint) == "stage1_instance_frustum_culling") {
-                // Process instances in parallel - 64 threads per group for good GPU utilization
-                pipelineDesc.threadGroupSize = {64, 1, 1};
-            } else if (std::string(entryPoint) == "stage2_distance_small_object_culling") {
-                // Cluster culling - 64 threads per group
-                pipelineDesc.threadGroupSize = {64, 1, 1};
-            } else if (std::string(entryPoint) == "stage3_lod_selection") {
-                // LOD selection - 64 threads per group
-                pipelineDesc.threadGroupSize = {64, 1, 1};
-            } else if (std::string(entryPoint) == "stage4_cluster_expansion") {
-                // Cluster expansion - 64 threads per group
-                pipelineDesc.threadGroupSize = {64, 1, 1};
-            } else if (std::string(entryPoint) == "stage5_occlusion_culling") {
-                // Occlusion culling - 64 threads per group
-                pipelineDesc.threadGroupSize = {64, 1, 1};
-            } else if (std::string(entryPoint) == "stage6_compact_visible_list") {
-                // Compaction - 64 threads per group
-                pipelineDesc.threadGroupSize = {64, 1, 1};
-            } else if (std::string(entryPoint) == "stage7_build_indirect_commands") {
-                // Command building - 64 threads per group
-                pipelineDesc.threadGroupSize = {64, 1, 1};
-            } else {
-                // Default fallback
-                pipelineDesc.threadGroupSize = {64, 1, 1};
-            }
-        } else {
-            // Default for other shaders
-            pipelineDesc.threadGroupSize = {64, 1, 1};
-        }
-
-        rhi::PipelineHandle pipeline = device_->CreateComputePipeline(pipelineDesc);
-        if (pipeline == rhi::handles::INVALID_PIPELINE) {
-            PRIMAL_LOG_STREAM(Error, "Render") << "Failed to create pipeline: " << shaderName << std::endl;
-        } else {
-//            std::cout << "Created GPU culling pipeline: " << shaderName
-//                      << " (ThreadGroupSize: " << pipelineDesc.threadGroupSize.x
-//                      << ", " << pipelineDesc.threadGroupSize.y
-//                      << ", " << pipelineDesc.threadGroupSize.z << ")" << std::endl;
-        }
-
-        return pipeline;
+    // Stage 0 does not initialize the indirect command written by Stage 7.
+    // D3D12 exact-view validation also checks the two dormant shader entries.
+    struct Stage {
+        const char* entry;
+        rhi::PipelineHandle& pipeline;
     };
-
-    // Create progressive filtering pipeline stages
-    reset_buffers_pipeline_ = loadComputePipeline("GPUCullingPipeline", "stage0_reset_all_buffers");
-    frustum_culling_pipeline_ = loadComputePipeline("GPUCullingPipeline", "stage1_instance_frustum_culling");
-    distance_culling_pipeline_ = loadComputePipeline("GPUCullingPipeline", "stage2_distance_small_object_culling");
-    lod_selection_pipeline_ = loadComputePipeline("GPUCullingPipeline", "stage3_lod_selection");
-    cluster_expansion_pipeline_ = loadComputePipeline("GPUCullingPipeline", "stage4_cluster_expansion");
-    occlusion_culling_pipeline_ = loadComputePipeline("GPUCullingPipeline", "stage5_occlusion_culling");
-    compaction_pipeline_ = loadComputePipeline("GPUCullingPipeline", "stage6_compact_visible_list");
-    indirect_command_pipeline_ = loadComputePipeline("GPUCullingPipeline", "stage7_build_indirect_commands");
-
-    // Check if we have at least the basic GPU pipelines
-    if (frustum_culling_pipeline_ == rhi::handles::INVALID_PIPELINE) {
-        PRIMAL_LOG_STREAM(Error, "Render") << "Critical: Failed to create frustum culling pipeline" << std::endl;
-        return false;
+    const Stage stages[]{
+        {"stage0_reset_all_buffers", reset_buffers_pipeline_},
+        {"stage1_instance_frustum_culling", frustum_culling_pipeline_},
+        {"stage2_distance_small_object_culling", distance_culling_pipeline_},
+        {"stage3_lod_selection", lod_selection_pipeline_},
+        {"stage4_cluster_expansion", cluster_expansion_pipeline_},
+        {"stage5_occlusion_culling", occlusion_culling_pipeline_},
+        {stable_compaction_ ? "stage6_compact_stable" : "stage6_compact_visible_list", compaction_pipeline_},
+        {"stage7_build_indirect_commands", indirect_command_pipeline_},
+    };
+    static_assert(std::size(stages) == std::tuple_size_v<decltype(stage_shaders_)>);
+    // Keep a single revision across stages, including during a shader reload.
+    // A retry starts with a fresh read.
+    utl::vector<u8> code;
+    for (u32 i = 0; i < std::size(stages); ++i) {
+        if (!exact && (i == 2 || i == 3)) continue;
+        const bool optional = !exact && i == 5; // checked before any HZB dispatch
+        const auto& stage = stages[i];
+        if (code.empty() || platform == rhi::RHIPlatform::D3D12)
+            code = LoadShaderBytecode("GPUCullingPipeline", stage.entry, platform);
+        if (code.empty()) {
+            if (optional) continue;
+            return false;
+        }
+        auto& shader = stage_shaders_[i];
+        shader = device_->CreateShader(code.data(), code.size(), rhi::ShaderStage::Compute, stage.entry);
+        if (shader == rhi::handles::INVALID_SHADER) {
+            if (optional) continue;
+            PRIMAL_LOG_STREAM(Error, "Render") << "[GPUCulling] Failed to create shader " << stage.entry;
+            return false;
+        }
+        rhi::ComputePipelineDesc desc{};
+        desc.layout = culling_pipeline_layout_;
+        desc.computeShader = shader;
+        desc.threadGroupSize = {64, 1, 1};
+        stage.pipeline = device_->CreateComputePipeline(desc);
+        if (stage.pipeline == rhi::handles::INVALID_PIPELINE) {
+            if (optional) continue;
+            PRIMAL_LOG_STREAM(Error, "Render") << "[GPUCulling] Failed to create pipeline " << stage.entry;
+            return false;
+        }
     }
-
-//    std::cout << "GPU Culling pipelines created successfully (progressive filtering)" << std::endl;
     return true;
 }
 
 bool GPUCullingPipeline::CreateBuffers() {
-    // Instance bounds buffer (bounding spheres) - triple buffered.
-    // Skip pre-initialization: the staging→wgpuQueueWriteBuffer pattern in
-    // a tight loop triggers an intermittent crash in Dawn's Metal backend
-    // (the freed staging ptr from iter 0 gets reused by iter 1's malloc,
-    // and Dawn's internal queue work races the free). RenderSceneSnapshot's
-    // per-frame upload populates this buffer with real data before any cull
-    // stage reads it; the first frame's transient garbage is acceptable.
-    for (u32 i = 0; i < 3; i++) {
-        auto& frame_res = frame_resources_[i];
-
-        rhi::BufferDesc instanceBoundsDesc{};
-        instanceBoundsDesc.size = sizeof(float) * 4 * config_.max_instances_per_dispatch; // center(3) + radius(1)
-        instanceBoundsDesc.type = rhi::BufferType::Structured;
-        instanceBoundsDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
-        instanceBoundsDesc.bindFlags = static_cast<u32>(rhi::ResourceUsage::ShaderResource) | static_cast<u32>(rhi::BufferUsageFlags::TransferDst);
-        frame_res.instance_bounds_buffer = device_->CreateBuffer(instanceBoundsDesc);
-    }
-
+    // Binding 0 already includes world-space bounds in the snapshot's InstanceData.
     // Create triple-buffered frame resources for Culling-Draw synchronization
     for (u32 i = 0; i < 3; i++) {
         auto& frame_res = frame_resources_[i];
@@ -399,7 +292,7 @@ bool GPUCullingPipeline::CreateBuffers() {
 
         // Instance visibility buffer (progressive filtering results)
         rhi::BufferDesc instanceVisDesc{};
-        instanceVisDesc.size = sizeof(u32) * 4 * config_.max_instances_per_dispatch;
+        instanceVisDesc.size = sizeof(u32) * 4 * allocated_instances_;
         instanceVisDesc.type = rhi::BufferType::Structured;
         instanceVisDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
         instanceVisDesc.bindFlags = static_cast<u32>(rhi::ResourceUsage::UnorderedAccess) | static_cast<u32>(rhi::BufferUsageFlags::TransferDst);
@@ -410,7 +303,7 @@ bool GPUCullingPipeline::CreateBuffers() {
         // Old: uint4 * max_clusters (16 bytes)
         // New: ClusterVisibility struct with center/radius (48 bytes)
         rhi::BufferDesc clusterVisDesc{};
-        clusterVisDesc.size = sizeof(u32) * 12 * config_.max_clusters_per_dispatch;  // 48 bytes = 12 uints
+        clusterVisDesc.size = sizeof(u32) * 12 * allocated_clusters_;  // 48 bytes = 12 uints
         clusterVisDesc.type = rhi::BufferType::Structured;
         clusterVisDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
         clusterVisDesc.bindFlags = static_cast<u32>(rhi::ResourceUsage::UnorderedAccess) | static_cast<u32>(rhi::BufferUsageFlags::TransferDst);
@@ -429,7 +322,7 @@ bool GPUCullingPipeline::CreateBuffers() {
 
         // Visible cluster list (compacted)
         rhi::BufferDesc visibleListDesc{};
-        visibleListDesc.size = sizeof(u32) * config_.max_clusters_per_dispatch;
+        visibleListDesc.size = sizeof(u32) * allocated_clusters_;
         visibleListDesc.type = rhi::BufferType::Structured;
         visibleListDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
         visibleListDesc.bindFlags = static_cast<u32>(rhi::ResourceUsage::UnorderedAccess) | static_cast<u32>(rhi::BufferUsageFlags::TransferDst);
@@ -467,19 +360,26 @@ bool GPUCullingPipeline::CreateBuffers() {
         constantsDesc.bindFlags = static_cast<u32>(rhi::ResourceUsage::ConstantBuffer) | static_cast<u32>(rhi::BufferUsageFlags::TransferDst);
         frame_res.culling_constants_buffer = device_->CreateBuffer(constantsDesc);
 
-//        std::cout << "[GPUCulling] Created frame_resources_[" << i << "] buffers" << std::endl;
+        for (auto buffer : {frame_res.instance_visibility_buffer, frame_res.cluster_visibility_buffer,
+                            frame_res.visible_counter_buffer, frame_res.cluster_visibility_counter_buffer,
+                            frame_res.visible_cluster_list_buffer, frame_res.indirect_args_buffer,
+                            frame_res.culling_constants_buffer}) {
+            if (buffer == rhi::handles::INVALID_RESOURCE) return false;
+        }
     }
 
-    // HZB texture for occlusion culling (shared)
+    // Binding 8 must match texture_2d<f32> even without history. Stage 5
+    // only runs against a valid HZBSystem texture, never this placeholder.
     rhi::TextureDesc hizDesc{};
-    hizDesc.size = {2048, 2048, 1};
+    hizDesc.size = {1, 1, 1};
     hizDesc.mipLevels = 1;
     hizDesc.arraySize = 1;
-    hizDesc.format = rhi::DataFormat::D32_Float;
+    hizDesc.format = rhi::DataFormat::R32_Float;
     hizDesc.type = rhi::TextureType::Texture2D;
-    hizDesc.usage = rhi::TextureUsage::DepthStencil | rhi::TextureUsage::ShaderResource;
+    hizDesc.usage = rhi::TextureUsage::ShaderResource;
     hizDesc.memoryUsage = rhi::GPUMemoryUsage::Static;
     hiz_buffer_ = device_->CreateTexture(hizDesc);
+    if (hiz_buffer_ == rhi::handles::INVALID_RESOURCE) return false;
 
     // Debug readback buffer (GPU-to-CPU for debugging)
     // Triple-buffered culling debug buffers for recording detailed culling information
@@ -518,11 +418,6 @@ bool GPUCullingPipeline::CreateBuffers() {
 void GPUCullingPipeline::Shutdown() {
     if (!device_) return;
 
-    if (reset_buffers_pipeline_ != rhi::handles::INVALID_PIPELINE) {
-        device_->DestroyPipeline(reset_buffers_pipeline_);
-        reset_buffers_pipeline_ = rhi::handles::INVALID_PIPELINE;
-    }
-
     if (streaming_feedback_pipeline_ != rhi::handles::INVALID_PIPELINE) {
         device_->DestroyPipeline(streaming_feedback_pipeline_);
         streaming_feedback_pipeline_ = rhi::handles::INVALID_PIPELINE;
@@ -554,10 +449,6 @@ void GPUCullingPipeline::Shutdown() {
     
     // Destroy triple-buffered frame resources
     for (auto& frame_res : frame_resources_) {
-        if (frame_res.instance_bounds_buffer != rhi::handles::INVALID_RESOURCE) {
-            device_->DestroyBuffer(frame_res.instance_bounds_buffer);
-            frame_res.instance_bounds_buffer = rhi::handles::INVALID_RESOURCE;
-        }
         if (frame_res.instance_visibility_buffer != rhi::handles::INVALID_RESOURCE) {
             device_->DestroyBuffer(frame_res.instance_visibility_buffer);
             frame_res.instance_visibility_buffer = rhi::handles::INVALID_RESOURCE;
@@ -608,8 +499,8 @@ void GPUCullingPipeline::Shutdown() {
             staging = rhi::handles::INVALID_RESOURCE;
         }
     }
-    indirect_readback_idx_ = 0;
-    indirect_readback_filled_ = 0;
+    indirect_readbacks_ = {};
+    indirect_sample_count_ = 0;
 
     // T4.6.5 part 30.2: tear down everything Execute() creates lazily. Without
     // this, culling_descriptor_sets_ + placeholder_meshlet_buffer_ +
@@ -630,14 +521,6 @@ void GPUCullingPipeline::Shutdown() {
         device_->DestroyBuffer(placeholder_meshlet_buffer_);
         placeholder_meshlet_buffer_ = rhi::handles::INVALID_RESOURCE;
     }
-    if (culling_descriptor_layout_ != rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
-        device_->DestroyDescriptorSetLayout(culling_descriptor_layout_);
-        culling_descriptor_layout_ = rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
-    }
-    if (culling_pipeline_layout_ != rhi::handles::INVALID_PIPELINE_LAYOUT) {
-        device_->DestroyPipelineLayout(culling_pipeline_layout_);
-        culling_pipeline_layout_ = rhi::handles::INVALID_PIPELINE_LAYOUT;
-    }
     // Stage 0-7 compute pipelines. CreatePipelines() recreates them on re-init.
     auto destroyPipe = [this](rhi::PipelineHandle& p) {
         if (p != rhi::handles::INVALID_PIPELINE) {
@@ -653,10 +536,26 @@ void GPUCullingPipeline::Shutdown() {
     destroyPipe(occlusion_culling_pipeline_);
     destroyPipe(compaction_pipeline_);
     destroyPipe(indirect_command_pipeline_);
+    for (auto& shader : stage_shaders_) {
+        if (shader != rhi::handles::INVALID_SHADER) {
+            device_->DestroyShader(shader);
+            shader = rhi::handles::INVALID_SHADER;
+        }
+    }
+    if (culling_descriptor_layout_ != rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
+        device_->DestroyDescriptorSetLayout(culling_descriptor_layout_);
+        culling_descriptor_layout_ = rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
+    }
+    if (culling_pipeline_layout_ != rhi::handles::INVALID_PIPELINE_LAYOUT) {
+        device_->DestroyPipelineLayout(culling_pipeline_layout_);
+        culling_pipeline_layout_ = rhi::handles::INVALID_PIPELINE_LAYOUT;
+    }
+    results_ = {};
+    allocated_clusters_ = allocated_instances_ = 0;
     execute_call_count_ = 0;
     basic_descriptor_sets_created_ = false;
     bound_geometry_ = {};
-    hzb_bindings_updated_ = false;
+    bound_hzb_.fill(rhi::handles::INVALID_RESOURCE);
     matrix_print_count_ = 0;
     warned_streaming_constants_invalid_ = false;
 
@@ -664,7 +563,40 @@ void GPUCullingPipeline::Shutdown() {
     initialized_ = false;
 }
 
-static u32 callCount = 0;  // T4.6.5 part 30.2: legacy file-scope static kept for debug-log only — production state is execute_call_count_ member.
+bool GPUCullingPipeline::FitsDispatch(const RenderSceneSnapshot& snapshot) const {
+    if (!snapshot.GetInstanceCount() || !snapshot.GetClusterRefCount()) return true;
+    // A non-empty GPU draw always requires an initialized indirect command.
+    if (!initialized_ || !config_.enable_gpu_culling) return false;
+    const u32 clusters = std::min(allocated_clusters_, config_.max_clusters_per_dispatch);
+    const u32 instances = std::min(allocated_instances_, config_.max_instances_per_dispatch);
+    if (snapshot.GetClusterRefCount() <= clusters && snapshot.GetInstanceCount() <= instances) return true;
+    PRIMAL_LOG_STREAM(Error, "Render") << "[GPUCulling] refusing out-of-range dispatch clusters="
+        << snapshot.GetClusterRefCount() << "/" << clusters
+        << " instances=" << snapshot.GetInstanceCount() << "/" << instances;
+    return false;
+}
+
+void GPUCullingPipeline::CommitIndirectReadback(u32 slot, bool submitted) {
+    if (device_) indirect_readbacks_.Commit(device_->FrameSlotCompletions(), slot, submitted);
+}
+
+void GPUCullingPipeline::CompleteIndirectReadbackAfterWait(u32 slot) {
+    if (const auto count = indirect_readbacks_.TakeAfterWait(slot))
+        ReadIndirectCount(slot, *count, true);
+}
+
+void GPUCullingPipeline::ReadIndirectCount(u32 slot, u32 sourceClusters, bool waited) {
+    const auto staging = indirect_readback_staging_[slot];
+    const auto* mapped = static_cast<const u32*>(device_->MapBuffer(staging));
+    if (!mapped) return;
+    if (indirect_sample_count_++ % 30 == 0) {
+        PRIMAL_LOG_STREAM(Info, "Render") << "[CullDiag] gpu_post_cull visible=" << mapped[1]
+            << "/" << sourceClusters << " vertex_count=" << mapped[0]
+            << " slot=" << slot << " waited=" << waited
+            << " serial=" << device_->FrameSlotCompletions().Serial(slot);
+    }
+    device_->UnmapBuffer(staging);
+}
 
 bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
                  const RenderSceneSnapshot& snapshot,
@@ -672,11 +604,9 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
                  const math::m4x4& projectionMatrix,
                  NaniteStreamingManager* streamingManager,
                  u32 bufferIndex) {
-    if (execute_call_count_ == 0) {//        std::cout << "[GPUCulling] GPU Progressive Filtering Execute called, initialized_=" << initialized_ << std::endl;
-    }
+    // Leave no previously published buffers on failure or an empty frame.
+    results_ = {};
     ++execute_call_count_;
-    callCount = execute_call_count_;  // mirror for any debug-log reads; remove after Part 30 cleanup.
-
     if (!initialized_) {
         PRIMAL_LOG_STREAM(Error, "Render") << "GPUCullingPipeline: Not initialized" << std::endl;
         return false;
@@ -688,33 +618,10 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
         force_pass_all_debug_ = true;
     }
 
-    if (!config_.enable_gpu_culling) {
-        if (execute_call_count_ == 1) {
-//            std::cout << "[GPUCulling] GPU culling disabled, skipping" << std::endl;
-        }
-        return true;
-    }
-
     // CRITICAL FIX: Use the pre-calculated buffer index directly instead of recalculating
     // This ensures synchronization with BuildRenderGraph and other systems
+    if (bufferIndex >= frame_resources_.size() || !FitsDispatch(snapshot)) return false;
     current_frame_resource_ = bufferIndex;
-
-    // 🔥 CRITICAL: Check if HZB system became ready and update bindings if needed
-    // This fixes the issue where descriptor sets are created before HZB is ready
-    if (!hzb_bindings_updated_ && hzb_system_ && hzb_system_->IsReady()) {
-//        std::cout << "[GPUCulling] HZB system became ready at call #" << execute_call_count_ << ", updating bindings..." << std::endl;
-        if (UpdateHZBBindings()) {
-            hzb_bindings_updated_ = true;
-//            std::cout << "[GPUCulling] HZB bindings updated successfully!" << std::endl;
-        } else {
-            PRIMAL_LOG_STREAM(Error, "Render") << "[GPUCulling] Failed to update HZB bindings" << std::endl;
-        }
-    }
-
-    // Reduce spam: only print first 5 calls
-    if (execute_call_count_ <= 5) {
-        // std::cout << "[GPUCulling] Execute call #" << execute_call_count_ << " using buffer_index=" << bufferIndex << " (resource " << current_frame_resource_ << ")" << std::endl;
-    }
 
     const u32 instanceCount = snapshot.GetInstanceCount();
     const u32 clusterCount = snapshot.GetClusterRefCount();
@@ -731,11 +638,10 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
         }
     }
 
-    if (instanceCount == 0 || clusterCount == 0) {
-        results_.visible_instance_count = 0;
-        results_.visible_cluster_count = 0;
-        return true;
-    }
+    if (!instanceCount || !clusterCount) return true;
+    if (!cmdBuffer || cmdBuffer->GetState() != rhi::CommandBufferState::Recording ||
+        snapshot.GetInstanceBuffer() == rhi::handles::INVALID_RESOURCE ||
+        snapshot.GetClusterRefBuffer() == rhi::handles::INVALID_RESOURCE) return false;
 
     math::m4x4 viewProjection = projectionMatrix * viewMatrix;
     math::v3 cameraPos = extract_camera_position(viewMatrix);
@@ -752,191 +658,36 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
     // current_frame_resource_ is already set at the beginning of Execute()
     auto& current_frame_res = frame_resources_[current_frame_resource_];
 
-    // Double check counts to prevent buffer overflows that cause flickering/hangs
-    const u32 safeInstanceCount = std::min(instanceCount, config_.max_instances_per_dispatch);
-    const u32 safeClusterCount = std::min(clusterCount, config_.max_clusters_per_dispatch);
-
     // T4.6.5 part 35.4 diagnostic: capture cull-time state every 30 frames to
     // narrow down "pillars/cloth missing in mid-frustum" symptom. Logs only on
     // Vulkan to avoid spam on Metal/Dawn where the issue isn't reported.
     if (vk_cull_diagnostics_enabled_ && device_->GetPlatform() == rhi::RHIPlatform::Vulkan) {
         static u32 diagCounter = 0;
         if ((diagCounter++ % 30) == 0) {
-            const u32 totalMeshlets = gpuDrawPipeline_ ? gpuDrawPipeline_->GetTotalMeshletCount() : 0u;
+            const u32 totalMeshlets = gpuDrawPipeline_ ? gpuDrawPipeline_->GetCullingMeshletCount(snapshot) : 0u;
             const bool hzbReady = hzb_system_ ? hzb_system_->IsReady() : false;
-            PRIMAL_LOG_STREAM(Error, "Render") << "[CullDiag] frame=" << execute_call_count_
-                      << " inst=" << safeInstanceCount << "/" << instanceCount
-                      << " cluster=" << safeClusterCount << "/" << clusterCount
+            PRIMAL_LOG_STREAM(Info, "Render") << "[CullDiag] frame=" << execute_call_count_
+                      << " inst=" << instanceCount << "/" << allocated_instances_
+                      << " cluster=" << clusterCount << "/" << allocated_clusters_
                       << " occ=" << (config_.enable_occlusion_culling ? 1 : 0)
                       << " force_pass=" << (force_pass_all_debug_ ? 1 : 0)
                       << " totalMeshlet=" << totalMeshlets
                       << " hzbReady=" << (hzbReady ? 1 : 0)
-                      << " hzbBound=" << (hzb_bindings_updated_ ? 1 : 0)
+                      << " hzbBound=" << (hzb_system_ && bound_hzb_[bufferIndex] == hzb_system_->GetHZBTexture() ? 1 : 0)
                       << std::endl;
         }
     }
 
-    // T4.6.5 part 35.4: drain previous frame's indirect_args readback. We
-    // staged a copy last frame; the test loop's WaitForCompletion guarantees
-    // the GPU has finished, so the staging slot is safe to map.
-    if (vk_cull_diagnostics_enabled_ && device_->GetPlatform() == rhi::RHIPlatform::Vulkan &&
-        indirect_readback_filled_ >= 1 &&
-        execute_call_count_ >= 2) {
-        const u32 readSlot = (indirect_readback_idx_ + (3 - indirect_readback_filled_)) % 3;
-        if (indirect_readback_staging_[readSlot] != rhi::handles::INVALID_RESOURCE) {
-            const u32* mapped = static_cast<const u32*>(device_->MapBuffer(indirect_readback_staging_[readSlot]));
-            if (mapped) {
-                // Layout: [vertex_count, instance_count, first_vertex, first_instance]
-                static u32 visibleCounter = 0;
-                if ((visibleCounter++ % 30) == 0) {
-                    PRIMAL_LOG_STREAM(Error, "Render") << "[CullDiag] gpu_post_cull visible=" << mapped[1]
-                              << "/" << safeClusterCount
-                              << " vertex_count=" << mapped[0] << std::endl;
-                }
-                device_->UnmapBuffer(indirect_readback_staging_[readSlot]);
-            }
-        }
+    const auto& completions = device_->FrameSlotCompletions();
+    const auto staging = indirect_readback_staging_[bufferIndex];
+    const bool readback = vk_cull_diagnostics_enabled_ && device_->GetPlatform() == rhi::RHIPlatform::Vulkan &&
+                          staging != rhi::handles::INVALID_RESOURCE;
+    if (readback) {
+        if (const auto count = indirect_readbacks_.Take(completions, bufferIndex))
+            ReadIndirectCount(bufferIndex, *count, false);
     }
 
-    if (execute_call_count_ == 1) {
-        // std::cout << "[GPUCulling] Camera parameters:" << std::endl;
-        // std::cout << "  Camera position: " << cameraPos.x << ", " << cameraPos.y << ", " << cameraPos.z << std::endl;
-        // std::cout << "  Instance count: " << instanceCount << " (safe: " << safeInstanceCount << ")" << std::endl;
-        // std::cout << "  Cluster count: " << clusterCount << " (safe: " << safeClusterCount << ")" << std::endl;
-        // std::cout << "  Using frame_resources_[" << current_frame_resource_ << "] for triple buffering" << std::endl;
-    }
-
-    // Fill instance bounds buffer with actual geometry data
-    if (current_frame_res.instance_bounds_buffer != rhi::handles::INVALID_RESOURCE) {
-        // Map the buffer and fill with bounding spheres for each instance
-        void* mapped = device_->MapBuffer(current_frame_res.instance_bounds_buffer);
-        if (mapped) {
-            struct BoundingSphere {
-                math::v3 center;
-                float radius;
-            };
-
-            BoundingSphere* bounds = static_cast<BoundingSphere*>(mapped);
-
-            // For each instance, get its geometry bounds
-            for (u32 i = 0; i < safeInstanceCount; ++i) {
-                // Get instance data to find which geometry it uses
-                const auto& instanceData = snapshot.GetInstanceData();
-                if (i < instanceData.size()) {
-                    // Get geometry ID from instance data
-                    id::id_type geometryId = instanceData[i].geometry_id;
-
-                    // Get the Nanite resource for this geometry
-                    auto& resource_manager = nanite::NaniteResourceManager::Get();
-                    nanite::NaniteRuntimeResource* resource = resource_manager.GetOrCreateResource(geometryId);
-
-                    // [PassDebugView 排查] mesh 数据完整性（resource/gpu_mesh/bounds 来源）。
-                    if (callCount <= 2 && i < 6) {
-                        const f32* bmin = (resource && resource->gpu_mesh) ? resource->gpu_mesh->GetBoundsMin() : nullptr;
-                        const f32* bmax = (resource && resource->gpu_mesh) ? resource->gpu_mesh->GetBoundsMax() : nullptr;
-                        PRIMAL_LOG_STREAM(Info, "Render")
-                            << "[CullBounds] inst=" << i
-                            << " geom=" << geometryId
-                            << " resource=" << (resource ? "ok" : "null")
-                            << " gpu_mesh=" << ((resource && resource->gpu_mesh) ? "ok" : "null")
-                            << " bounds=" << ((bmin && bmax) ? "ok" : "null")
-                            << " center=(" << math::elem(instanceData[i].world_matrix, 3, 0) << ","
-                            << math::elem(instanceData[i].world_matrix, 3, 1) << ","
-                            << math::elem(instanceData[i].world_matrix, 3, 2) << ")" << std::endl;
-                    }
-
-                    if (resource && resource->gpu_mesh) {
-                        // Get actual mesh bounds
-                        const f32* boundsMin = resource->gpu_mesh->GetBoundsMin();
-                        const f32* boundsMax = resource->gpu_mesh->GetBoundsMax();
-
-                        // 🔥 CRITICAL FIX: Validate bounds data before using
-                        if (boundsMin && boundsMax) {
-                            // Calculate bounding sphere from AABB
-                            math::v3 minPoint{boundsMin[0], boundsMin[1], boundsMin[2]};
-                            math::v3 maxPoint{boundsMax[0], boundsMax[1], boundsMax[2]};
-                            math::v3 center = (minPoint + maxPoint) * 0.5f;
-                            math::v3 extent = maxPoint - minPoint;
-                            float radius = std::sqrt(extent.x * extent.x + extent.y * extent.y + extent.z * extent.z) * 0.5f;
-
-                            // 🔥 CRITICAL FIX: Validate calculated bounds
-                            if (std::isnan(radius) || std::isinf(radius) || radius < 0.0f) {
-                                radius = 1.0f; // Fallback to safe radius
-                            }
-
-                            // Transform to world space using instance transform
-                            math::v4 worldCenter4 = instanceData[i].world_matrix * math::v4{center.x, center.y, center.z, 1.0f};
-                            bounds[i].center = math::v3{worldCenter4.x, worldCenter4.y, worldCenter4.z};
-
-                            // 🔥 CRITICAL FIX: Validate center position
-                            if (std::isnan(bounds[i].center.x) || std::isinf(bounds[i].center.x)) {
-                                bounds[i].center.x = 0.0f;
-                            }
-                            if (std::isnan(bounds[i].center.y) || std::isinf(bounds[i].center.y)) {
-                                bounds[i].center.y = 0.0f;
-                            }
-                            if (std::isnan(bounds[i].center.z) || std::isinf(bounds[i].center.z)) {
-                                bounds[i].center.z = 0.0f;
-                            }
-
-                            // Scale radius by the maximum scale factor from the transform matrix
-                            math::v3 col0{math::elem(instanceData[i].world_matrix, 0, 0),
-                                            math::elem(instanceData[i].world_matrix, 0, 1),
-                                            math::elem(instanceData[i].world_matrix, 0, 2)};
-                            math::v3 col1{math::elem(instanceData[i].world_matrix, 1, 0),
-                                            math::elem(instanceData[i].world_matrix, 1, 1),
-                                            math::elem(instanceData[i].world_matrix, 1, 2)};
-                            math::v3 col2{math::elem(instanceData[i].world_matrix, 2, 0),
-                                            math::elem(instanceData[i].world_matrix, 2, 1),
-                                            math::elem(instanceData[i].world_matrix, 2, 2)};
-                            float scale0 = std::sqrt(col0.x * col0.x + col0.y * col0.y + col0.z * col0.z);
-                            float scale1 = std::sqrt(col1.x * col1.x + col1.y * col1.y + col1.z * col1.z);
-                            float scale2 = std::sqrt(col2.x * col2.x + col2.y * col2.y + col2.z * col2.z);
-                            float maxScale = std::max({scale0, scale1, scale2});
-
-                            // 🔥 CRITICAL FIX: Validate scale values
-                            if (std::isnan(maxScale) || std::isinf(maxScale) || maxScale < 0.0f) {
-                                maxScale = 1.0f; // Fallback to safe scale
-                            }
-
-                            bounds[i].radius = radius * maxScale;
-
-                            // Final validation of the resulting radius
-                            if (std::isnan(bounds[i].radius) || std::isinf(bounds[i].radius) || bounds[i].radius < 0.001f) {
-                                bounds[i].radius = 1.0f; // Ensure minimum safe radius
-                            }
-                        } else {
-                            // Fallback to default bounds if mesh bounds are invalid
-                            bounds[i].center = math::v3{0.0f, 0.0f, 0.0f};
-                            bounds[i].radius = 1.0f;
-                        }
-                    } else {
-                        // Fallback to default bounds if no mesh data
-                        bounds[i].center = math::v3{0.0f, 0.0f, 0.0f};
-                        bounds[i].radius = 1.0f;
-                    }
-                } else {
-                    bounds[i].center = math::v3{0.0f, 0.0f, 0.0f};
-                    bounds[i].radius = 1.0f;
-                }
-            }
-
-            device_->UnmapBuffer(current_frame_res.instance_bounds_buffer);
-            if (callCount == 1) {
-                // std::cout << "[GPUCulling] Filled instance bounds buffer for " << instanceCount << " instances" << std::endl;
-
-                // DEBUG: Print first few bounds to verify data
-                // std::cout << "[GPUCulling] DEBUG - First 3 instance bounds:" << std::endl;
-                // for (u32 i = 0; i < 3 && i < instanceCount; i++) {
-                //     std::cout << "  Instance " << i << ": center=("
-                //               << bounds[i].center.x << "," << bounds[i].center.y << "," << bounds[i].center.z
-                //               << "), radius=" << bounds[i].radius << std::endl;
-                // }
-            }
-        }
-    }
-
-    // Publish host-written bounds and staging data. Snapshot destinations are
+    // Publish host-written snapshot staging data. Snapshot destinations are
     // reused across frames, after prior copies and culling shader reads.
     cmdBuffer->MemoryBarrier(
         rhi::PipelineStage::Host | rhi::PipelineStage::Transfer | rhi::PipelineStage::ComputeShader,
@@ -963,19 +714,28 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
         rhi::AccessFlag::ShaderRead
     );
 
-    // The first snapshot supplies the initial storage bindings.
+    // An old pair may be retired by the draw pass later in this recording.
+    // Even when the shader skips its reads the descriptor sources must stay
+    // valid through submission. Select both handles from the same snapshot.
+    const bool mapReady = gpuDrawPipeline_ && gpuDrawPipeline_->GetCullingMeshletCount(snapshot);
+    if (!mapReady && placeholder_meshlet_buffer_ == rhi::handles::INVALID_RESOURCE) {
+        rhi::BufferDesc desc{};
+        desc.size = 64;
+        desc.type = rhi::BufferType::Structured;
+        desc.memoryUsage = rhi::GPUMemoryUsage::Static;
+        desc.bindFlags = static_cast<u32>(rhi::ResourceUsage::ShaderResource);
+        placeholder_meshlet_buffer_ = device_->CreateBuffer(desc);
+        if (placeholder_meshlet_buffer_ == rhi::handles::INVALID_RESOURCE) return false;
+    }
+    const auto meshlets = mapReady ? gpuDrawPipeline_->GetGlobalMeshletBuffer() : placeholder_meshlet_buffer_;
+    const auto clusterMap = mapReady ? gpuDrawPipeline_->GetClusterMapBuffer() : placeholder_meshlet_buffer_;
     if (!basic_descriptor_sets_created_) {
-        if (!CreateDescriptorSets(snapshot)) return false;
+        if (!CreateDescriptorSets(snapshot, meshlets, clusterMap)) return false;
         basic_descriptor_sets_created_ = true;
     }
-    // All three descriptors may refer to an older meshlet/cluster-map pair after an
-    // instance is inserted or removed. The submitted slots are updated on their own fences.
-    const auto meshlets = gpuDrawPipeline_ ? gpuDrawPipeline_->GetGlobalMeshletBuffer() : rhi::handles::INVALID_RESOURCE;
-    const auto clusterMap = gpuDrawPipeline_ ? gpuDrawPipeline_->GetClusterMapBuffer() : rhi::handles::INVALID_RESOURCE;
+    if (!UpdateHZBBinding(bufferIndex)) return false;
     const std::array<rhi::ResourceHandle, 4> geometry{
-        snapshot.GetInstanceBuffer(), snapshot.GetClusterRefBuffer(),
-        meshlets == rhi::handles::INVALID_RESOURCE ? placeholder_meshlet_buffer_ : meshlets,
-        clusterMap == rhi::handles::INVALID_RESOURCE ? placeholder_meshlet_buffer_ : clusterMap};
+        snapshot.GetInstanceBuffer(), snapshot.GetClusterRefBuffer(), meshlets, clusterMap};
     if (bound_geometry_[bufferIndex] != geometry) {
         constexpr u32 bindings[]{0, 3, 11, 12};
         rhi::DescriptorBufferInfo info[4]{};
@@ -998,9 +758,17 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
         return false;
     }
 
-    // These two outputs change roles between compute and the indirect draw.
-    cmdBuffer->RequireBufferState(current_frame_res.visible_cluster_list_buffer, rhi::ResourceState::UnorderedAccess);
-    cmdBuffer->RequireBufferState(current_frame_res.indirect_args_buffer, rhi::ResourceState::UnorderedAccess);
+    // D3D12's global UAV barrier orders the dispatches, but does not tell
+    // the state tracker that the two draw inputs were first used as UAVs.
+    // Record those uses before the reset. Otherwise COMMON promotion may
+    // swallow the transitions at the compute -> graphics boundary.
+    const bool exactDrawInputs = ExactNaniteComputeViews(device_->GetPlatform());
+    if (exactDrawInputs) {
+        if (current_frame_res.visible_cluster_list_buffer == rhi::handles::INVALID_RESOURCE ||
+            current_frame_res.indirect_args_buffer == rhi::handles::INVALID_RESOURCE) return false;
+        cmdBuffer->RequireBufferState(current_frame_res.visible_cluster_list_buffer, rhi::ResourceState::UnorderedAccess);
+        cmdBuffer->RequireBufferState(current_frame_res.indirect_args_buffer, rhi::ResourceState::UnorderedAccess);
+    }
 
     // === STAGE 0: Reset All Buffers (GPU-side cleanup) ===
     // CRITICAL FIX: Run EVERY frame to prevent stale data and counter sync issues
@@ -1015,20 +783,13 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
 
     // === STAGE 1: Instance Frustum Culling ===
     // if (frameIndex == 0) {
-    //     std::cout << "[GPUCulling] Stage1: GPU Instance Frustum Culling (" << safeInstanceCount << " instances)" << std::endl;
+    //     std::cout << "[GPUCulling] Stage1: GPU Instance Frustum Culling (" << instanceCount << " instances)" << std::endl;
     // }
-    
-    // Safety check for instance count
-    if (safeInstanceCount > config_.max_instances_per_dispatch) {
-        PRIMAL_LOG_STREAM(Error, "Render") << "[GPUCulling] CRITICAL ERROR: Instance count (" << safeInstanceCount 
-                  << ") exceeds max buffer capacity (" << config_.max_instances_per_dispatch << ")" << std::endl;
-        return false;
-    }
     
     // [PassDebugView 排查] stage1 视锥判据 CPU 复算（精确镜像
     // EngineTest/shaders/GPUCullingPipeline.metal stage1 的近平面 + 侧平面
     // 分支，输入 = snapshot InstanceData 的 bounds 字段，即 GPU 实际消费值）。
-    if (callCount <= 2) {
+    if (execute_call_count_ <= 2) {
         const auto& insts = snapshot.GetInstanceData();
         auto mkPlane = [&viewProjection](int row, float sign) {
             const math::v4 c3 = math::column(viewProjection, 3);
@@ -1047,7 +808,7 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
         };
         const float dPlus = clipDepthP(1.0f), dMinus = clipDepthP(-1.0f);
         const float fwdSign = (dPlus >= 0.0f && dPlus <= 1.0f && !(dMinus >= 0.0f && dMinus <= 1.0f)) ? 1.0f : -1.0f;
-        for (u32 i = 0; i < safeInstanceCount && i < 6; ++i) {
+        for (u32 i = 0; i < instanceCount && i < 6; ++i) {
             const math::v3 c = insts[i].bounds_center;
             const float r = insts[i].bounds_radius;
             const math::v4 vc = viewMatrix * math::v4{c.x, c.y, c.z, 1.0f};
@@ -1078,28 +839,7 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
         return false;
     }
 
-    // === STAGE 2: Distance & Small Object Culling ===
-    if(false)
-    {
-        if (config_.enable_small_object_culling) {
-            if (!Stage2_DistanceCulling(cmdBuffer, snapshot, bufferIndex)) {
-                PRIMAL_LOG_STREAM(Error, "Render") << "GPUCullingPipeline: Stage 2 failed" << std::endl;
-                return false;
-            }
-        }
-    }
-
-    // === STAGE 3: LOD Selection ===
-    if(false)
-    {
-        if (config_.enable_lod_selection) {
-            if (!Stage3_LODSelection(cmdBuffer, snapshot, viewMatrix, cameraPos, bufferIndex)) {
-                PRIMAL_LOG_STREAM(Error, "Render") << "GPUCullingPipeline: Stage 3 failed" << std::endl;
-                return false;
-            }
-        }
-    }
-
+    // Distance filtering and LOD selection are not scheduled in this pipeline.
     // === STAGE 4: Cluster Expansion ===
     if (!Stage4_ClusterExpansion(cmdBuffer, snapshot, bufferIndex)) {
         PRIMAL_LOG_STREAM(Error, "Render") << "GPUCullingPipeline: Stage 4 failed" << std::endl;
@@ -1111,9 +851,11 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
     }
 
     // === STAGE 5: Occlusion Culling (HZB) ===
-    const bool occlusionEnabled = config_.enable_occlusion_culling &&
+    const bool occlusionEnabled = mapReady && !force_pass_all_debug_ && config_.enable_occlusion_culling &&
         hzb_system_ && hzb_system_->HasValidHistory();
     if (occlusionEnabled) {
+        if (!hzb_system_->IsReady() || bound_hzb_[bufferIndex] == hiz_buffer_ ||
+            bound_hzb_[bufferIndex] != hzb_system_->GetHZBTexture()) return false;
         if (!Stage5_OcclusionCulling(cmdBuffer, snapshot, bufferIndex)) {
             PRIMAL_LOG_STREAM(Error, "Render") << "GPUCullingPipeline: Stage 5 failed" << std::endl;
             return false;
@@ -1141,38 +883,36 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
         return false;
     }
 
-    // The vertex shader indexes the compacted list while DrawIndirect reads the args.
-    cmdBuffer->RequireBufferState(current_frame_res.visible_cluster_list_buffer, rhi::ResourceState::ShaderResource);
-    cmdBuffer->RequireBufferState(current_frame_res.indirect_args_buffer, rhi::ResourceState::IndirectArgument);
-    cmdBuffer->MemoryBarrier(
-        rhi::PipelineStage::ComputeShader,
-        rhi::PipelineStage::DrawIndirect | rhi::PipelineStage::VertexShader,
-        rhi::AccessFlag::ShaderWrite,
-        rhi::AccessFlag::IndirectCommandRead | rhi::AccessFlag::ShaderRead
-    );
+    // Stage 6 writes the compact cluster IDs read by the vertex shader at
+    // binding 5. DrawIndirect alone only covers the Stage 7 argument fetch.
+    const bool copyArgs = readback && current_frame_res.indirect_args_buffer != rhi::handles::INVALID_RESOURCE &&
+                          indirect_readbacks_.Record(completions, bufferIndex, clusterCount);
+    auto stages = rhi::PipelineStage::DrawIndirect | rhi::PipelineStage::VertexInput | rhi::PipelineStage::VertexShader;
+    auto accesses = rhi::AccessFlag::IndirectCommandRead | rhi::AccessFlag::VertexAttributeRead | rhi::AccessFlag::ShaderRead;
+    if (copyArgs) {
+        stages = stages | rhi::PipelineStage::Transfer;
+        accesses = accesses | rhi::AccessFlag::TransferRead;
+    }
+    cmdBuffer->MemoryBarrier(rhi::PipelineStage::ComputeShader, stages, rhi::AccessFlag::ShaderWrite, accesses);
+    if (exactDrawInputs) {
+        cmdBuffer->RequireBufferState(current_frame_res.visible_cluster_list_buffer, rhi::ResourceState::ShaderResource);
+        cmdBuffer->RequireBufferState(current_frame_res.indirect_args_buffer, rhi::ResourceState::IndirectArgument);
+    }
 
     // === GPU TO CPU COPY FOR DEBUGGING ===
     // Copy instance visibility from GPU buffer to CPU readback buffer
     // NOTE: This functionality has been replaced by triple-buffered debug buffers
     // if (current_frame_res.instance_visibility_buffer != rhi::handles::INVALID_RESOURCE &&
     //     debug_readback_buffer_ != rhi::handles::INVALID_RESOURCE) {
-    //     u32 copySize = sizeof(u32) * 4 * safeInstanceCount; // InstanceVisibility struct size
+    //     u32 copySize = sizeof(u32) * 4 * instanceCount; // InstanceVisibility struct size
     //     cmdBuffer->CopyBuffer(current_frame_res.instance_visibility_buffer, debug_readback_buffer_, 0, 0, copySize);
     //     results_.needs_readback = true;
     // }
 
-    // T4.6.5 part 35.4: schedule indirect_args readback. Stage7 wrote
-    // visible_count into indirect_commands[1] on the GPU. indirect_args is
-    // GPU-only on Vulkan, so we copy to a host-visible staging slot and read
-    // the previous frame's slot at the top of the next Execute().
-    if (vk_cull_diagnostics_enabled_ && device_->GetPlatform() == rhi::RHIPlatform::Vulkan &&
-        current_frame_res.indirect_args_buffer != rhi::handles::INVALID_RESOURCE &&
-        indirect_readback_staging_[indirect_readback_idx_] != rhi::handles::INVALID_RESOURCE) {
-        cmdBuffer->CopyBuffer(current_frame_res.indirect_args_buffer,
-                              indirect_readback_staging_[indirect_readback_idx_],
-                              0, 0, 16);
-        indirect_readback_idx_ = (indirect_readback_idx_ + 1) % 3;
-        if (indirect_readback_filled_ < 3) ++indirect_readback_filled_;
+    if (copyArgs) {
+        cmdBuffer->CopyBuffer(current_frame_res.indirect_args_buffer, staging, 0, 0, 16);
+        cmdBuffer->MemoryBarrier(rhi::PipelineStage::Transfer, rhi::PipelineStage::Host,
+                                 rhi::AccessFlag::TransferWrite, rhi::AccessFlag::HostRead);
     }
 
     // Set buffers for GPU-driven draw pipeline using current frame resource
@@ -1183,8 +923,18 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
 
     // NOTE: Actual visibility counts will be determined by GPU atomic counter
     // These are maximum possible values - actual counts depend on GPU culling results
-    results_.visible_instance_count = safeInstanceCount;
-    results_.visible_cluster_count = safeClusterCount;
+    results_.visible_instance_count = instanceCount;
+    results_.visible_cluster_count = clusterCount;
+
+    // Small diagnostic for comparing draw order without exporting geometry.
+    // Stage 0 clears the entire active prefix. Only the instanceCount entries
+    // written by Stage 6 are valid draw IDs.
+    if (lumencompare::enabled && lumencompare::Selected("Culling.Order") && clusterCount) {
+        lumencompare::BufferSlice(device_, cmdBuffer, "Culling.Order", "draw",
+            results_.indirect_args_buffer, 0, 4 * sizeof(u32));
+        lumencompare::BufferSlice(device_, cmdBuffer, "Culling.Order", "ids",
+            results_.visible_cluster_list_buffer, 0, u64(clusterCount) * sizeof(u32));
+    }
 
     if (lumencompare::enabled && lumencompare::Selected("Culling.Result")) {
         const auto Copy = [&](const char* name, rhi::ResourceHandle buffer) {
@@ -1199,17 +949,17 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
         Copy("constants", current_frame_res.culling_constants_buffer);
         Copy("input-instances", snapshot.GetInstanceBuffer());
         Copy("input-cluster-refs", snapshot.GetClusterRefBuffer());
-        if (gpuDrawPipeline_) {
-            Copy("input-meshlets", gpuDrawPipeline_->GetGlobalMeshletBuffer());
-            Copy("input-cluster-map", gpuDrawPipeline_->GetClusterMapBuffer());
+        if (mapReady) {
+            Copy("input-meshlets", meshlets);
+            Copy("input-cluster-map", clusterMap);
         }
         const auto directory = std::filesystem::path(std::getenv("LUMEN_COMPARE_DIR")) /
             ("frame-" + std::to_string(lumencompare::ordinal));
         std::filesystem::create_directories(directory);
         std::ofstream meta(directory / "culling.json");
         meta << "{\"ordinal\":" << lumencompare::ordinal << ",\"execute_call\":" << execute_call_count_
-             << ",\"slot\":" << current_frame_resource_ << ",\"instances\":" << safeInstanceCount
-             << ",\"cluster_refs\":" << safeClusterCount << ",\"meshlets_before_draw\":"
+             << ",\"slot\":" << current_frame_resource_ << ",\"instances\":" << instanceCount
+             << ",\"cluster_refs\":" << clusterCount << ",\"meshlets_before_draw\":"
              << (gpuDrawPipeline_ ? gpuDrawPipeline_->GetTotalMeshletCount() : 0)
              << ",\"occlusion_requested\":" << (config_.enable_occlusion_culling ? "true" : "false")
              << ",\"hzb_history_valid\":" << (hzb_system_ && hzb_system_->HasValidHistory() ? "true" : "false")
@@ -1257,20 +1007,9 @@ bool GPUCullingPipeline::Stage0_ResetBuffers(rhi::RHICommandBuffer* cmdBuffer,
                                        0, nullptr);
     }
 
-    // Calculate dispatch size: need enough threads to cover MAX_CLUSTERS
-    // Each thread group has 64 threads, so we need ceil(MAX_CLUSTERS / 64) groups
-    // CRITICAL: Ensure we clear enough range! Using a fixed large number to be safe.
-    // Sometimes max_clusters_per_dispatch might be smaller than actual clusters if config changed.
-    const u32 maxClustersToClear = std::max(config_.max_clusters_per_dispatch, snapshot.GetClusterRefCount());
-    const u32 maxInstancesToClear = std::max(config_.max_instances_per_dispatch, snapshot.GetInstanceCount());
-    u32 threadGroups = (std::max(maxClustersToClear, maxInstancesToClear) + 63) / 64;
-
-    // if (frameIndex == 0) {
-    //     std::cout << "[GPUCulling] Stage0: Dispatching " << threadGroups
-    //               << " thread groups to clear " << maxClustersToClear
-    //               << " cluster entries + " << maxInstancesToClear << " instance entries" << std::endl;
-    // }
-
+    // Stage 0 resets only the active prefixes. FitsDispatch checked both
+    // counts, even when SetConfig raised the requested allocation size.
+    const u32 threadGroups = (std::max(instanceCount, snapshot.GetClusterRefCount()) + 63u) / 64u;
     cmdBuffer->Dispatch(threadGroups, 1, 1);
 
     // CRITICAL: Add memory barrier to ensure buffer clears are visible to subsequent stages
@@ -1540,7 +1279,7 @@ void GPUCullingPipeline::StreamingFeedback(rhi::RHICommandBuffer* cmdBuffer,
 bool GPUCullingPipeline::CompactResults(rhi::RHICommandBuffer* cmdBuffer, u32 bufferIndex) {
     (void)cmdBuffer;
     
-    if (callCount == 1) {
+    if (execute_call_count_ == 1) {
 //        std::cout << "[GPUCulling] CompactResults called: visible_clusters=" << results_.visible_cluster_count << std::endl;
     }
 
@@ -1551,7 +1290,7 @@ bool GPUCullingPipeline::CompactResults(rhi::RHICommandBuffer* cmdBuffer, u32 bu
     results_.visible_cluster_list_buffer = current_frame_res.visible_cluster_list_buffer;
 
     if (results_.visible_cluster_count == 0) {
-        if (callCount == 1) {
+        if (execute_call_count_ == 1) {
 //            std::cout << "[GPUCulling] No visible clusters, skipping indirect draw setup" << std::endl;
         }
         return true;
@@ -1568,7 +1307,7 @@ bool GPUCullingPipeline::CompactResults(rhi::RHICommandBuffer* cmdBuffer, u32 bu
     // CRITICAL FIX: Removed CPU fallback code that was overwriting GPU indirect args
     // GPU Stage7 (stage7_build_indirect_commands) is responsible for setting indirect commands
     // based on the actual atomic counter result from GPU culling
-    if (callCount == 1) {
+    if (execute_call_count_ == 1) {
         // std::cout << "[GPUCulling] Indirect args will be set by GPU Stage7 (not CPU fallback)" << std::endl;
     }
 
@@ -1597,7 +1336,7 @@ bool GPUCullingPipeline::CompactResults(rhi::RHICommandBuffer* cmdBuffer, u32 bu
             memcpy(clusterData, results_.visible_cluster_indices.data(), results_.visible_cluster_indices.size() * sizeof(u32));
             device_->UnmapBuffer(current_frame_res.visible_cluster_list_buffer);
             
-            if (callCount == 1) {
+            if (execute_call_count_ == 1) {
 //                std::cout << "[GPUCulling] Compacted cluster buffer updated with " << results_.visible_cluster_indices.size() << " indices" << std::endl;
             }
         } else {
@@ -1640,7 +1379,8 @@ math::v3 GPUCullingPipeline::extract_camera_position(const math::m4x4& view_matr
 }
 
 // Create 3 descriptor sets for triple buffering and set up all bindings
-bool GPUCullingPipeline::CreateDescriptorSets(const RenderSceneSnapshot& snapshot) {
+bool GPUCullingPipeline::CreateDescriptorSets(const RenderSceneSnapshot& snapshot,
+                                               rhi::ResourceHandle meshlets, rhi::ResourceHandle clusterMap) {
     rhi::DescriptorSetDesc desc{};
     desc.layout = culling_descriptor_layout_;
 
@@ -1789,8 +1529,9 @@ bool GPUCullingPipeline::CreateDescriptorSets(const RenderSceneSnapshot& snapsho
         writes[writeCount].bufferInfo = &bufferInfos[writeCount];
         writeCount++;
 
-        // Binding 10 is not part of the Dawn layout: its WGSL does not use it.
-        if (device_->GetPlatform() != rhi::RHIPlatform::Dawn) {
+        // Keep the write list identical to the selected layout.
+        if (device_->GetPlatform() != rhi::RHIPlatform::Dawn &&
+            !ExactNaniteComputeViews(device_->GetPlatform())) {
         bufferInfos[writeCount].buffer = culling_debug_buffers_[i];
         bufferInfos[writeCount].offset = 0;
         bufferInfos[writeCount].range = sizeof(prism::graphics::nanite::CullingDebugData) * MAX_DEBUG_ENTRIES;
@@ -1802,25 +1543,8 @@ bool GPUCullingPipeline::CreateDescriptorSets(const RenderSceneSnapshot& snapsho
         writeCount++;
         }
 
-        // Binding 11: Global meshlet buffer (for Normal Cone backface culling) - CRITICAL: Always bind
-        auto global_meshlet_buffer = gpuDrawPipeline_ ? gpuDrawPipeline_->GetGlobalMeshletBuffer() : rhi::handles::INVALID_RESOURCE;
-        if (global_meshlet_buffer == rhi::handles::INVALID_RESOURCE) {
-            // Create a placeholder buffer if meshlet buffer is not available yet
-            // This prevents Metal validation errors while waiting for meshlet buffer to be ready
-            // T4.6.5 part 30.2: converted to placeholder_meshlet_buffer_ member for cross-test cleanup.
-            if (placeholder_meshlet_buffer_ == rhi::handles::INVALID_RESOURCE) {
-                rhi::BufferDesc placeholderDesc{};
-                placeholderDesc.size = sizeof(float) * 16; // Minimal valid buffer size
-                placeholderDesc.type = rhi::BufferType::Structured;
-                placeholderDesc.memoryUsage = rhi::GPUMemoryUsage::Static;
-                placeholderDesc.bindFlags = static_cast<u32>(rhi::ResourceUsage::ShaderResource);
-                placeholder_meshlet_buffer_ = device_->CreateBuffer(placeholderDesc);
-//                std::cout << "[GPUCulling] Created placeholder meshlet buffer for binding 11" << std::endl;
-            }
-            global_meshlet_buffer = placeholder_meshlet_buffer_;
-        }
-
-        bufferInfos[writeCount].buffer = global_meshlet_buffer;
+        // Bind a complete meshlet/map pair or a shared, live placeholder.
+        bufferInfos[writeCount].buffer = meshlets;
         bufferInfos[writeCount].offset = 0;
         bufferInfos[writeCount].range = ~0ull; // Use full range for both real and placeholder buffers
         writes[writeCount].dstSet = culling_descriptor_sets_[i];
@@ -1830,25 +1554,7 @@ bool GPUCullingPipeline::CreateDescriptorSets(const RenderSceneSnapshot& snapsho
         writes[writeCount].bufferInfo = &bufferInfos[writeCount];
         writeCount++;
 
-        // T4.6.5 part 35.2: Binding 12: cluster_map (flatClusterID → globalMeshletIndex).
-        // Critical for per-cluster bounds in Stage4. Falls back to placeholder
-        // (same as binding 11) when GPUDrivenDrawPipeline hasn't populated it
-        // yet — Stage4 shader detects OOB via total_meshlet_count uniform
-        // and falls back to instance bounds.
-        auto cluster_map_buffer = gpuDrawPipeline_ ? gpuDrawPipeline_->GetClusterMapBuffer() : rhi::handles::INVALID_RESOURCE;
-        if (cluster_map_buffer == rhi::handles::INVALID_RESOURCE) {
-            if (placeholder_meshlet_buffer_ == rhi::handles::INVALID_RESOURCE) {
-                rhi::BufferDesc placeholderDesc{};
-                placeholderDesc.size = sizeof(float) * 16;
-                placeholderDesc.type = rhi::BufferType::Structured;
-                placeholderDesc.memoryUsage = rhi::GPUMemoryUsage::Static;
-                placeholderDesc.bindFlags = static_cast<u32>(rhi::ResourceUsage::ShaderResource);
-                placeholder_meshlet_buffer_ = device_->CreateBuffer(placeholderDesc);
-            }
-            cluster_map_buffer = placeholder_meshlet_buffer_;
-        }
-
-        bufferInfos[writeCount].buffer = cluster_map_buffer;
+        bufferInfos[writeCount].buffer = clusterMap;
         bufferInfos[writeCount].offset = 0;
         bufferInfos[writeCount].range = ~0ull;
         writes[writeCount].dstSet = culling_descriptor_sets_[i];
@@ -1859,6 +1565,8 @@ bool GPUCullingPipeline::CreateDescriptorSets(const RenderSceneSnapshot& snapsho
         writeCount++;
 
         device_->UpdateDescriptorSets(writeCount, writes);
+        bound_hzb_[i] = hzbTexture;
+        bound_geometry_[i] = {snapshot.GetInstanceBuffer(), snapshot.GetClusterRefBuffer(), meshlets, clusterMap};
         // std::cout << "[GPUCulling] Created and configured descriptor set for frame " << i << std::endl;
     }
     return true;
@@ -1877,6 +1585,7 @@ bool GPUCullingPipeline::UpdateCullingConstants(u32 frame_index, const CullingCo
             constexpr u32 kStructBytes = sizeof(CullingConstants);
             constexpr u32 kBufBytes = 288;
             static_assert(kStructBytes == 288, "CullingConstants layout changed");
+            static_assert(offsetof(CullingConstants, cluster_count) == 248);
             memcpy(mapped, &constants, kStructBytes);
             // Defensive: if struct ever shrinks, zero the trailing bytes.
             if (kBufBytes > kStructBytes) {
@@ -1992,7 +1701,9 @@ bool GPUCullingPipeline::UpdateCullingDescriptorSet(const RenderSceneSnapshot& s
                                     : -1.0f;
     }
     constants.frame_index = frame_index;
-    constants.enable_occlusion_culling = config_.enable_occlusion_culling &&
+    constants.total_meshlet_count = gpuDrawPipeline_ ? gpuDrawPipeline_->GetCullingMeshletCount(snapshot) : 0u;
+    // The fallback instance bounds are not precise enough for HZB tests.
+    constants.enable_occlusion_culling = constants.total_meshlet_count && !force_pass_all_debug_ && config_.enable_occlusion_culling &&
         hzb_system_ && hzb_system_->HasValidHistory() ? 1 : 0;
     constants.enable_lod_selection = config_.enable_lod_selection ? 1 : 0;
     constants.enable_small_object_culling = config_.enable_small_object_culling ? 1 : 0;
@@ -2003,9 +1714,6 @@ bool GPUCullingPipeline::UpdateCullingDescriptorSet(const RenderSceneSnapshot& s
     constants.cluster_count = std::min(snapshot.GetClusterRefCount(), config_.max_clusters_per_dispatch);
     constants.force_pass_all = force_pass_all_debug_ ? 1u : 0u;
     constants.enable_debug_output = 1;
-    // T4.6.5 part 35.2: per-cluster bounds OOB guard. 0 on first frame
-    // (gpuDraw hasn't run yet) — Stage4 falls back to instance bounds.
-    constants.total_meshlet_count = gpuDrawPipeline_ ? gpuDrawPipeline_->GetTotalMeshletCount() : 0u;
     // view_forward_sign 已在本函数上方（near/far 赋值处）按投影矩阵算出；
     // 勿在此处清零覆盖。
     constants._pad_cm1 = 0;
@@ -2028,13 +1736,11 @@ bool GPUCullingPipeline::Stage2_DistanceCulling(rhi::RHICommandBuffer* cmdBuffer
                                                 const RenderSceneSnapshot& snapshot,
                                                 u32 bufferIndex) {
     if (distance_culling_pipeline_ == rhi::handles::INVALID_PIPELINE) {
-//        std::cout << "[GPUCulling] Distance culling pipeline not available, skipping" << std::endl;
-        return true;
+        return false;
     }
 
     const u32 instanceCount = snapshot.GetInstanceCount();
     if (instanceCount == 0) return true;
-    const u32 safeInstanceCount = std::min(instanceCount, config_.max_instances_per_dispatch);
 
     cmdBuffer->BindComputePipeline(distance_culling_pipeline_);
 
@@ -2047,7 +1753,7 @@ bool GPUCullingPipeline::Stage2_DistanceCulling(rhi::RHICommandBuffer* cmdBuffer
                                        0, nullptr);
     }
 
-    u32 threadGroups = (safeInstanceCount + 63) / 64;
+    u32 threadGroups = (instanceCount + 63) / 64;
     cmdBuffer->Dispatch(threadGroups, 1, 1);
 
     // Memory barrier: ensure distance rank is written (mostly for debug readback)
@@ -2067,13 +1773,11 @@ bool GPUCullingPipeline::Stage3_LODSelection(rhi::RHICommandBuffer* cmdBuffer,
                                             const math::v3& camera_position,
                                             u32 bufferIndex) {
     if (lod_selection_pipeline_ == rhi::handles::INVALID_PIPELINE) {
-//        std::cout << "[GPUCulling] LOD selection pipeline not available, skipping" << std::endl;
-        return true;
+        return false;
     }
 
     const u32 instanceCount = snapshot.GetInstanceCount();
     if (instanceCount == 0) return true;
-    const u32 safeInstanceCount = std::min(instanceCount, config_.max_instances_per_dispatch);
 
     cmdBuffer->BindComputePipeline(lod_selection_pipeline_);
 
@@ -2086,7 +1790,7 @@ bool GPUCullingPipeline::Stage3_LODSelection(rhi::RHICommandBuffer* cmdBuffer,
                                        0, nullptr);
     }
 
-    u32 threadGroups = (safeInstanceCount + 63) / 64;
+    u32 threadGroups = (instanceCount + 63) / 64;
     cmdBuffer->Dispatch(threadGroups, 1, 1);
 
     // CRITICAL BARRIER: Ensure LOD levels are written before Cluster Expansion (Stage 4) reads them
@@ -2105,13 +1809,11 @@ bool GPUCullingPipeline::Stage4_ClusterExpansion(rhi::RHICommandBuffer* cmdBuffe
                                                  const RenderSceneSnapshot& snapshot,
                                                  u32 bufferIndex) {
     if (cluster_expansion_pipeline_ == rhi::handles::INVALID_PIPELINE) {
-//        std::cout << "[GPUCulling] Cluster expansion pipeline not available, skipping" << std::endl;
-        return true;
+        return false;
     }
 
     const u32 instanceCount = snapshot.GetInstanceCount();
     if (instanceCount == 0) return true;
-    const u32 safeInstanceCount = std::min(instanceCount, config_.max_instances_per_dispatch);
 
     cmdBuffer->BindComputePipeline(cluster_expansion_pipeline_);
 
@@ -2124,7 +1826,7 @@ bool GPUCullingPipeline::Stage4_ClusterExpansion(rhi::RHICommandBuffer* cmdBuffe
                                        0, nullptr);
     }
 
-    u32 threadGroups = (safeInstanceCount + 63) / 64;
+    u32 threadGroups = (instanceCount + 63) / 64;
     cmdBuffer->Dispatch(threadGroups, 1, 1);
 
     // Memory barrier: ensure cluster expansion is complete before compaction
@@ -2144,26 +1846,20 @@ bool GPUCullingPipeline::Stage5_OcclusionCulling(rhi::RHICommandBuffer* cmdBuffe
                                                  const RenderSceneSnapshot& snapshot,
                                                  u32 bufferIndex) {
     if (occlusion_culling_pipeline_ == rhi::handles::INVALID_PIPELINE) {
-//        std::cout << "[GPUCulling] Occlusion culling pipeline not available, skipping" << std::endl;
-        return true;
+        return false;
     }
 
     const u32 clusterCount = snapshot.GetClusterRefCount();
     if (clusterCount == 0) return true;
-    const u32 safeClusterCount = std::min(clusterCount, config_.max_clusters_per_dispatch);
 
     cmdBuffer->BindComputePipeline(occlusion_culling_pipeline_);
 
-    rhi::DescriptorSetHandle current_descriptor_set = GetCurrentFrameDescriptorSet(bufferIndex);
-    if (current_descriptor_set != rhi::handles::INVALID_DESCRIPTOR_SET) {
-        const rhi::DescriptorSetHandle descriptor_sets[] = { current_descriptor_set };
-        cmdBuffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute,
-                                       culling_pipeline_layout_,
-                                       0, 1, descriptor_sets,
-                                       0, nullptr);
-    }
+    const auto set = GetCurrentFrameDescriptorSet(bufferIndex);
+    if (set == rhi::handles::INVALID_DESCRIPTOR_SET) return false;
+    cmdBuffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute, culling_pipeline_layout_,
+                                  0, 1, &set, 0, nullptr);
 
-    u32 threadGroups = (safeClusterCount + 63) / 64;
+    u32 threadGroups = (clusterCount + 63) / 64;
     cmdBuffer->Dispatch(threadGroups, 1, 1);
 
     // Memory barrier: ensure occlusion culling results are written before compaction
@@ -2181,8 +1877,7 @@ bool GPUCullingPipeline::Stage6_Compaction(rhi::RHICommandBuffer* cmdBuffer,
                                           const RenderSceneSnapshot& snapshot,
                                           u32 bufferIndex) {
     if (compaction_pipeline_ == rhi::handles::INVALID_PIPELINE) {
-//        std::cout << "[GPUCulling] Compaction pipeline not available, skipping" << std::endl;
-        return true;
+        return false;
     }
 
     const u32 clusterCount = snapshot.GetClusterRefCount();
@@ -2199,12 +1894,9 @@ bool GPUCullingPipeline::Stage6_Compaction(rhi::RHICommandBuffer* cmdBuffer,
                                        0, nullptr);
     }
 
-    // For cluster-level rendering, process cluster visibility
-    // const u32 clusterCount = snapshot.GetClusterRefCount();
-    const u32 safeClusterCount = std::min(clusterCount, config_.max_clusters_per_dispatch);
-    u32 threadGroups = (safeClusterCount + 63) / 64;
+    const u32 threadGroups = stable_compaction_ ? 1u : (clusterCount + 63) / 64;
 
-    // std::cout << "[GPUCulling] Stage6 Compaction: processing " << safeClusterCount
+    // std::cout << "[GPUCulling] Stage6 Compaction: processing " << clusterCount
     //           << " visibility entries (compact layout)" << std::endl;
 
     cmdBuffer->Dispatch(threadGroups, 1, 1);
@@ -2227,12 +1919,7 @@ bool GPUCullingPipeline::Stage7_BuildIndirectCommands(rhi::RHICommandBuffer* cmd
                                                      const RenderSceneSnapshot& snapshot,
                                                      u32 bufferIndex) {
     if (indirect_command_pipeline_ == rhi::handles::INVALID_PIPELINE) {
-        static bool warned = false;
-        if (!warned) {
-            PRIMAL_LOG_STREAM(Error, "Render") << "[GPUCulling] Stage7: indirect_command_pipeline_ is INVALID! Skipping." << std::endl;
-            warned = true;
-        }
-        return true;
+        return false;
     }
 
     // if (frameIndex == 0) {
@@ -2387,47 +2074,25 @@ bool GPUCullingPipeline::ReadDebugData(utl::vector<prism::graphics::nanite::Cull
     return true;
 }
 
-bool GPUCullingPipeline::UpdateHZBBindings() {
-    if (!hzb_system_ || !hzb_system_->IsReady()) {
-//        std::cout << "[GPUCulling] HZB system not ready, skipping HZB binding update" << std::endl;
-        return false;
-    }
+bool GPUCullingPipeline::UpdateHZBBinding(u32 slot) {
+    const auto texture = hzb_system_ && hzb_system_->IsReady()
+        ? hzb_system_->GetHZBTexture() : hiz_buffer_;
+    if (texture == rhi::handles::INVALID_RESOURCE ||
+        culling_descriptor_sets_[slot] == rhi::handles::INVALID_DESCRIPTOR_SET) return false;
+    if (bound_hzb_[slot] == texture) return true;
 
-    rhi::ResourceHandle hzbTexture = hzb_system_->GetHZBTexture();
-    if (hzbTexture == rhi::handles::INVALID_RESOURCE) {
-        PRIMAL_LOG_STREAM(Error, "Render") << "[GPUCulling] HZB texture is invalid" << std::endl;
-        return false;
-    }
-
-//    std::cout << "[GPUCulling] ========== Updating HZB Bindings ==========" << std::endl;
-//    std::cout << "[GPUCulling] HZB Texture Handle: " << hzbTexture << std::endl;
-
-    // Update HZB binding for all three frame descriptor sets
-    for (u32 i = 0; i < 3; i++) {
-        if (culling_descriptor_sets_[i] == rhi::handles::INVALID_DESCRIPTOR_SET) {
-            continue;
-        }
-
-        rhi::DescriptorImageInfo imageInfo;
-        imageInfo.imageView = hzbTexture;
-        imageInfo.imageLayout = rhi::ResourceState::ShaderResource;
-        imageInfo.sampler = rhi::handles::INVALID_SAMPLER;
-
-        rhi::WriteDescriptorSet write;
-        write.dstSet = culling_descriptor_sets_[i];
-        write.dstBinding = 8;  // HZB texture binding - FIXED: Match shader [[texture(8)]]
-        write.descriptorCount = 1;
-        write.descriptorType = rhi::DescriptorType::SampledImage;
-        write.imageInfo = &imageInfo;
-
-        device_->UpdateDescriptorSets(1, &write);
-
-//        std::cout << "[GPUCulling] Frame " << i << ": Descriptor Set " << culling_descriptor_sets_[i]
-//                  << " Binding 8 -> Texture " << hzbTexture << std::endl;
-    }
-
-//    std::cout << "[GPUCulling] HZB bindings updated successfully" << std::endl;
+    rhi::DescriptorImageInfo image{};
+    image.imageView = texture;
+    image.imageLayout = rhi::ResourceState::ShaderResource;
+    rhi::WriteDescriptorSet write{};
+    write.dstSet = culling_descriptor_sets_[slot];
+    write.dstBinding = 8;
+    write.descriptorCount = 1;
+    write.descriptorType = rhi::DescriptorType::SampledImage;
+    write.imageInfo = &image;
+    device_->UpdateDescriptorSets(1, &write);
+    bound_hzb_[slot] = texture;
     return true;
 }
 
-}
+} // namespace prism::graphics::nanite

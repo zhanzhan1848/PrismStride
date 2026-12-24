@@ -44,6 +44,195 @@ static void CaptureRequire(bool ok, const char* message) {
     }
 }
 
+namespace {
+// One Sponza device. Wait for real tile feedback, then observe all
+// three write slots at each output-size / Fusion-input transition.
+constexpr u32 kP1First = primal::tests::dawn_sponza::TileRadiosity::Inputs{}.warmup;
+constexpr u32 kP1Slots = 3;
+constexpr u32 kP1End = kP1First + 5 * kP1Slots;
+constexpr u32 kP1ReportAt = kP1End + kP1Slots;
+
+bool MeasureP1Lifecycle() {
+#ifdef __EMSCRIPTEN__
+    static const bool enabled = EM_ASM_INT({
+        return new URLSearchParams(location.search).get("p1_lifecycle") === "1" ? 1 : 0;
+    }) != 0;
+#else
+    static const bool enabled = [] {
+        const char* value = std::getenv("PRIMAL_DAWN_P1_LIFECYCLE");
+        return value && std::strcmp(value, "1") == 0;
+    }();
+#endif
+    return enabled;
+}
+
+#ifdef __EMSCRIPTEN__
+// Mode 11 has three independent P1 sessions. Only Balanced changes its
+// output and Fusion inputs. The queue proof also covers the other tiers.
+bool VerifyP1Mode11() {
+    static const bool enabled = EM_ASM_INT({
+        const params = new URLSearchParams(location.search);
+        return params.get("mode") === "11" && params.get("p1_mode11") === "1" ? 1 : 0;
+    }) != 0;
+    return enabled || MeasureP1Lifecycle();
+}
+
+#endif
+
+// Both calls can yield through Asyncify. The caller must not be holding a
+// live canvas image. Keep the extended budget exclusive to cold startup.
+void ConfirmP1Queue(DawnDevice& device, DawnCommandBuffer& command,
+                    const char* stage, u32 frame, bool coldStart) {
+    const auto start = std::chrono::steady_clock::now();
+    const bool done = coldStart ? command.WaitForCompletionWithTimeout(kDawnWarmupQueueWaitTimeoutMs)
+                                : command.WaitForCompletion();
+#ifdef __EMSCRIPTEN__
+    if (done) emscripten_sleep(0); // Deliver queued validation/device-loss callbacks.
+#endif
+    const auto errors = device.GetValidationErrorCount();
+    const bool lost = device.IsDeviceLost();
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start).count();
+    if (frame == 1 || !done || errors || lost || !std::strcmp(stage, "final")) {
+        PRIMAL_LOG_STREAM(Info, "P1Dawn") << "[P1Mode11] stage=" << stage << " frame=" << frame
+        << " queueCompleted=" << done << " validationErrorCount=" << errors
+        << " deviceLost=" << lost << " waitMs=" << u32(elapsed) << std::endl;
+    }
+    CaptureRequire(done && !lost && errors == 0, "Dawn P1 queue validation failed");
+}
+
+void ResizeP1Window(const platform::window& window, u32 width, u32 height) {
+#ifdef __APPLE__
+    // PlatformMac::resize_window takes the outer AppKit frame, including the
+    // title bar. Its cached size cannot attest the resulting content extent.
+    const auto* native = static_cast<NS::Window*>(window.handle());
+    const auto frame = native->frame().size;
+    const auto content = native->contentView()->bounds().size;
+    window.resize(width + u32(std::lround(std::max(0., frame.width - content.width))),
+                  height + u32(std::lround(std::max(0., frame.height - content.height))));
+#else
+    window.resize(width, height);
+#ifdef __EMSCRIPTEN__
+    EM_ASM({
+        const canvas = document.querySelector("canvas");
+        canvas.width = $0;
+        canvas.height = $1;
+    }, width, height);
+#endif
+#endif
+}
+
+const DawnTexture& P1Texture(DawnDevice& device, ResourceHandle handle) {
+    const auto* texture = device.GetTexture(handle);
+    CaptureRequire(texture && texture->GetNativeTexture(), "missing P1 Dawn texture");
+    return *texture;
+}
+
+#ifndef __EMSCRIPTEN__
+// Query the adapter bound to this renderer. A system GPU inventory cannot
+// establish which backend and device actually executed the measured frames.
+std::string P1NativeAdapter(const DawnDevice& device) {
+    WGPUAdapterInfo info{};
+    std::string name;
+    const char* type = "unknown";
+    const char* backend = "unknown";
+    if (device.GetAdapter() && wgpuAdapterGetInfo(device.GetAdapter(), &info) == WGPUStatus_Success) {
+        const auto append = [&](WGPUStringView view) {
+            if (!view.data || !view.length) return;
+            if (!name.empty()) name += ' ';
+            name.append(view.data, view.length == WGPU_STRLEN ? std::strlen(view.data) : view.length);
+        };
+        append(info.device);
+        if (name.empty()) {
+            append(info.vendor);
+            append(info.architecture);
+            append(info.description);
+        }
+        switch (info.adapterType) {
+        case WGPUAdapterType_DiscreteGPU: type = "discrete_gpu"; break;
+        case WGPUAdapterType_IntegratedGPU: type = "integrated_gpu"; break;
+        case WGPUAdapterType_CPU: type = "cpu"; break;
+        default: break;
+        }
+        switch (info.backendType) {
+        case WGPUBackendType_Metal: backend = "metal"; break;
+        case WGPUBackendType_Vulkan: backend = "vulkan"; break;
+        case WGPUBackendType_D3D12: backend = "d3d12"; break;
+        default: break;
+        }
+        wgpuAdapterInfoFreeMembers(info);
+    }
+    for (char& c : name) if (static_cast<unsigned char>(c) < 0x20) c = ' ';
+    std::ostringstream json;
+    json << ",\"adapter\":" << std::quoted(name) << ",\"adapterType\":\"" << type
+         << "\",\"nativeBackend\":\"" << backend << "\",\"softwareAdapter\":"
+         << (device.IsSoftwareAdapter() ? "true" : "false");
+    return json.str();
+}
+#endif
+
+struct P1Frame {
+    u32 width{}, height{};
+    ResourceHandle ddgi{INVALID_RESOURCE}, spgi{INVALID_RESOURCE};
+#ifndef __EMSCRIPTEN__
+    u32 requestedWidth{}, requestedHeight{}, clientWidth{}, clientHeight{};
+    const char* SizeFallback() const {
+        if (width != requestedWidth || height != requestedHeight) return "native_backbuffer_extent_mismatch";
+        if (clientWidth != requestedWidth || clientHeight != requestedHeight) return "window_content_extent_mismatch";
+        return nullptr;
+    }
+#endif
+
+    void Publish(DawnDevice& device, u32 frame, ResourceHandle world, ResourceHandle noDirect,
+                 ResourceHandle indirect, bool indirectActive) const {
+        // ResourceHandle is u64. Keep it lossless through JSON and JavaScript.
+        std::ostringstream row;
+        row << "{\"frame\":" << frame
+            << ",\"slot\":" << graphics::lumen::DDGISlotsForFrame(frame).writeIndex
+            << ",\"width\":" << width << ",\"height\":" << height
+            << ",\"world\":\"" << world << "\",\"ddgi\":\"" << ddgi << "\",\"spgi\":\"" << spgi << "\""
+            << ",\"indirectActive\":" << (indirectActive ? "true" : "false");
+        const auto atlas = [&](const char* name, ResourceHandle handle) {
+            const auto& wrapped = P1Texture(device, handle);
+            const auto texture = wrapped.GetNativeTexture();
+            const auto format = wrapped.GetTextureDesc().format;
+            CaptureRequire(format == DataFormat::RGBA16_Float &&
+                           wgpuTextureGetFormat(texture) == WGPUTextureFormat_RGBA16Float,
+                           "unexpected P1 atlas format");
+            const u32 w = wgpuTextureGetWidth(texture), h = wgpuTextureGetHeight(texture);
+            row << ",\"" << name << "\":{\"handle\":\"" << handle << "\",\"width\":" << w
+                << ",\"height\":" << h << ",\"format\":\"" << primal::tests::dawn_sponza::CaptureFormatName(format)
+                << "\",\"logicalBytes\":" << u64(w) * h * primal::tests::dawn_sponza::CapturePixelBytes(format) << "}";
+        };
+        atlas("noDirect", noDirect);
+        atlas("indirect", indirect);
+#ifdef __EMSCRIPTEN__
+        row << "}";
+        const auto payload = row.str();
+        EM_ASM({
+            const row = JSON.parse(UTF8ToString($0));
+            const canvas = document.querySelector("canvas");
+            row.canvasWidth = canvas.width;
+            row.canvasHeight = canvas.height;
+            const frames = window.__PRIMAL_P1_DAWN_FRAMES || (window.__PRIMAL_P1_DAWN_FRAMES = []);
+            frames.push(row);
+        }, payload.c_str());
+#else
+        row << ",\"event\":\"frame\",\"requestedWidth\":" << requestedWidth
+            << ",\"requestedHeight\":" << requestedHeight
+            << ",\"clientWidth\":" << clientWidth << ",\"clientHeight\":" << clientHeight
+#ifdef __APPLE__
+            << ",\"clientUnit\":\"appkit_points\""
+#else
+            << ",\"clientUnit\":\"window_units\""
+#endif
+            << ",\"sizeFallback\":\"" << (SizeFallback() ? SizeFallback() : "none") << "\"}";
+        PRIMAL_LOG_STREAM(Info, "P1Dawn") << row.str();
+#endif
+    }
+};
+} // namespace
+
 // ============================================================
 // Construction / Destruction
 // ============================================================
@@ -739,6 +928,100 @@ void DawnSponzaRenderer::SetSunDirection(float yaw, float pitch) {
     }
     rotateSun_ = false;
 }
+
+void DawnSponzaRenderer::PublishWebGPUReport(double avgFrameMs) {
+    const u32 validationErrors = device_ ? device_->GetValidationErrorCount() : 1u;
+    const bool deviceLost = !device_ || device_->IsDeviceLost();
+    const bool passed = !deviceLost && validationErrors == 0u;
+    if (VerifyP1Mode11()) {
+        CaptureRequire(passed && p1QueueCompletedFrame_ == webgpuLiveFrame_ &&
+                       webgpuLiveFrame_ != 0, "Dawn P1 report lacks a clean final queue completion");
+    }
+
+    WGPULimits limits = WGPU_LIMITS_INIT;
+    u32 maxStorageBuffersPerStage = 8u;
+    u32 maxStorageTexturesPerStage = 8u;
+    u64 maxStorageBufferBindingSize = 128ull * 1024ull * 1024ull;
+    u32 maxTextureDimension2D = 8192u;
+    if (device_ && device_->GetNativeDevice() &&
+        wgpuDeviceGetLimits(device_->GetNativeDevice(), &limits) == WGPUStatus_Success) {
+        maxStorageBuffersPerStage = limits.maxStorageBuffersPerShaderStage;
+        maxStorageTexturesPerStage = limits.maxStorageTexturesPerShaderStage;
+        maxStorageBufferBindingSize = limits.maxStorageBufferBindingSize;
+        maxTextureDimension2D = limits.maxTextureDimension2D;
+    }
+    const bool storageTextures8SlotSupported =
+        device_ && device_->Supports8StorageTexturesPerStage() && maxStorageTexturesPerStage >= 8u;
+    const bool capabilityFallback = !storageTextures8SlotSupported;
+
+    const int tierCode = EM_ASM_INT({
+        const t = (new URLSearchParams(location.search).get("tier") || "").toLowerCase();
+        return t === "high" ? 1 : (t === "constrained" ? 2 : (t === "balanced" ? 3 : 0));
+    });
+    const char* requestedTier =
+        tierCode == 1 ? "High" :
+        tierCode == 2 ? "Constrained" :
+        tierCode == 3 ? "Balanced" :
+        "Balanced";
+    const char* tierName = worldGIEnabled_ ? worldLightsPipeline_.Tier().name : requestedTier;
+
+    const double fps = (avgFrameMs > 0.0) ? (1000.0 / avgFrameMs) : 0.0;
+    std::ostringstream json;
+    json << "{"
+         << "\"passed\":" << (passed ? "true" : "false") << ","
+         << "\"mode\":11,"
+         << "\"scene\":\"sponza\","
+         << "\"requestedTier\":\"" << requestedTier << "\","
+         << "\"worldGIEnabled\":" << (worldGIEnabled_ ? "true" : "false") << ","
+         << "\"tier\":\"" << tierName << "\","
+         << "\"framesRendered\":" << webgpuLiveFrame_ << ","
+         << "\"width\":" << outputWidth_ << ","
+         << "\"height\":" << outputHeight_ << ","
+         << "\"internalWidth\":" << width_ << ","
+         << "\"internalHeight\":" << height_ << ","
+         << "\"avgFrameMs\":" << avgFrameMs << ","
+         << "\"fps\":" << fps << ","
+         << "\"validationErrorCount\":" << validationErrors << ","
+         << "\"deviceLost\":" << (deviceLost ? "true" : "false") << ","
+         << "\"limits\":{"
+           << "\"maxStorageBuffersPerShaderStage\":" << maxStorageBuffersPerStage << ","
+           << "\"maxStorageTexturesPerShaderStage\":" << maxStorageTexturesPerStage << ","
+           << "\"maxStorageBufferBindingSize\":" << maxStorageBufferBindingSize << ","
+           << "\"maxTextureDimension2D\":" << maxTextureDimension2D
+         << "},"
+         << "\"capabilityFallback\":" << (capabilityFallback ? "true" : "false") << ","
+         << "\"storageTextures8SlotSupported\":" << (storageTextures8SlotSupported ? "true" : "false");
+    if (worldGIEnabled_) {
+        const auto& t = worldLightsPipeline_.Tier();
+        json << ",\"config\":{"
+             << "\"shadowPageSide\":" << t.shadowPageSide << ","
+             << "\"rectSamples\":" << (t.rectSampleSide * t.rectSampleSide) << ","
+             << "\"bounceSamples\":" << t.bounceSamples << ","
+             << "\"bounceSpacing\":" << t.bounceSpacing
+             << "}";
+    }
+    if (VerifyP1Mode11()) {
+        json << ",\"p1Queue\":{\"completedFrame\":" << p1QueueCompletedFrame_
+             << ",\"bounceWorkgroupsCompleted\":" << p1BounceWorkgroups_
+             << ",\"bounceTileRowsCompleted\":" << p1BounceTileRows_
+             << ",\"bounceBatchesCompleted\":" << p1BounceBatches_
+             << ",\"bounceFramesCompleted\":" << p1BounceFrames_
+             << ",\"bounceWarmup\":" << (p1BounceWarmed_ ? "true" : "false") << "}";
+    }
+    json << "}";
+    const std::string payload = json.str();
+    std::printf("[WEBGPU_SPONZA_REPORT] tier=%s %s\n", tierName, payload.c_str());
+    EM_ASM({
+        window.__PRIMAL_WEBGPU_REPORT = JSON.parse(UTF8ToString($0));
+        if (window.__PRIMAL_P1_DAWN_FRAMES) {
+            const lifecycle = {};
+            lifecycle.scope = "mode11-output-and-fusion";
+            lifecycle.frames = window.__PRIMAL_P1_DAWN_FRAMES;
+            window.__PRIMAL_WEBGPU_REPORT.p1Lifecycle = lifecycle;
+        }
+    }, payload.c_str());
+    webgpuReportPublished_ = true;
+}
 #endif
 
 void DawnSponzaRenderer::UpdateCamera(float dt) {
@@ -803,9 +1086,33 @@ void DawnSponzaRenderer::UpdateCamera(float dt) {
 // ============================================================
 
 bool DawnSponzaRenderer::initialize() {
+#ifndef __EMSCRIPTEN__
+    const bool nativeLifecycle = MeasureP1Lifecycle();
+    if (nativeLifecycle) {
+        const char* maximum = std::getenv("SPONZA_MAX_FRAMES");
+        CaptureRequire(!maximum || std::atoi(maximum) <= 0 || u32(std::atoi(maximum)) >= kP1ReportAt,
+                       "Dawn P1 lifecycle needs at least 108 frames");
+    }
+#else
+    constexpr bool nativeLifecycle = false;
+#endif
     // Fixed reference profile keeps the frozen 160x90 probe lattice at native
     // Vulkan internal image resolution. FinalBlit still outputs 1280x720.
-    if(const char* reference=std::getenv("PRIMAL_DAWN_REFERENCE_RESOLUTION");reference&&std::strcmp(reference,"1")==0){width_=2560;height_=1440;probeSpacing_=16;}
+    // Diagnostic URL overrides (?width=&height=) take precedence and skip reference upscale.
+    const char* diagW = std::getenv("PRIMAL_WEBGPU_WIDTH");
+    const char* diagH = std::getenv("PRIMAL_WEBGPU_HEIGHT");
+    const bool hasDiagRes = (diagW && *diagW && std::atoi(diagW) > 0) && (diagH && *diagH && std::atoi(diagH) > 0);
+    if (hasDiagRes) {
+        width_ = static_cast<u32>(std::atoi(diagW));
+        height_ = static_cast<u32>(std::atoi(diagH));
+        outputWidth_ = width_;
+        outputHeight_ = height_;
+    } else if (const char* reference = std::getenv("PRIMAL_DAWN_REFERENCE_RESOLUTION");
+               reference ? std::strcmp(reference, "1") == 0 : nativeLifecycle) {
+        width_ = 2560;
+        height_ = 1440;
+        probeSpacing_ = 16;
+    }
     std::cout << "[DawnSponza] Initializing..." << std::endl;
 
     // 1. Create platform window
@@ -822,7 +1129,10 @@ bool DawnSponzaRenderer::initialize() {
 
     const char* worldGIMode = std::getenv("PRIMAL_DAWN_WORLD_GI");
     const char* lightFileEnv = std::getenv("PRIMAL_TEST_LIGHT_FILE");
-    worldGIEnabled_ = (worldGIMode && std::strcmp(worldGIMode, "1") == 0) || (lightFileEnv && *lightFileEnv);
+    worldGIEnabled_ = (worldGIMode ? std::strcmp(worldGIMode, "1") == 0 : nativeLifecycle) ||
+                      (lightFileEnv && *lightFileEnv);
+    CaptureRequire(!nativeLifecycle || (worldGIEnabled_ && !hasDiagRes && width_ != outputWidth_),
+                   "Dawn P1 lifecycle requires World GI and reference resolution without diagnostic overrides");
 
     // 2. Create Dawn device
     DeviceDesc deviceDesc{};
@@ -1096,6 +1406,56 @@ bool DawnSponzaRenderer::initialize() {
 void DawnSponzaRenderer::run() {
     if (!device_ || !swapchain_ || shuttingDown_) return;
 
+    const bool p1Lifecycle = MeasureP1Lifecycle();
+#ifdef __EMSCRIPTEN__
+    const bool p1Web = VerifyP1Mode11();
+    if (p1Web && p1FramePending_) return;
+    p1FramePending_ = p1Web;
+    struct ResetPending {
+        bool& flag;
+        ~ResetPending() { flag = false; }
+    } resetPending{p1FramePending_};
+    const auto webgpuFrameStart = std::chrono::steady_clock::now();
+    const u32 lifecycleFrame = webgpuLiveFrame_;
+    const u32 reportAt = p1Lifecycle ? kP1ReportAt : primal::tests::dawn_sponza::kWebGPUReportSteadyFrames;
+    const bool banded = p1Web && worldGIEnabled_ &&
+                        std::strcmp(worldLightsPipeline_.Tier().name, "High") == 0;
+    if (p1Web) {
+        CaptureRequire(!p1Lifecycle || !std::strcmp(worldLightsPipeline_.Tier().name, "Balanced"),
+                       "Dawn P1 output resizing is only defined for Balanced");
+        CaptureRequire(worldGIEnabled_ && frameIndex_ == lifecycleFrame &&
+                       !device_->IsDeviceLost() && !device_->GetValidationErrorCount(),
+                       "Dawn P1 requires uninterrupted World GI frames on a healthy device");
+    }
+#else
+    constexpr bool p1Web = false;
+    const u32 lifecycleFrame = frameIndex_;
+    const char* split = std::getenv("PRIMAL_DAWN_P1_BATCH_BOUNCE");
+    const bool banded = split && !std::strcmp(split, "1");
+    CaptureRequire(!banded || (!p1Lifecycle && worldGIEnabled_ &&
+                   !std::strcmp(worldLightsPipeline_.Tier().name, "High")),
+                   "Dawn native band comparison requires a separate High session");
+#endif
+    const bool warmup = banded && !lifecycleFrame;
+    const bool p1Observe = p1Lifecycle && lifecycleFrame >= kP1First && lifecycleFrame < kP1End;
+    const bool smaller = lifecycleFrame >= kP1First + kP1Slots && lifecycleFrame < kP1End - kP1Slots;
+    P1Frame p1Frame{};
+    if (p1Observe) {
+        CaptureRequire(worldGIEnabled_ && tileRadiosityEnabled_ && screenProbePlacementEnabled_ &&
+                       ldrTexture_ != INVALID_RESOURCE && frameIndex_ == lifecycleFrame,
+                       "P1 lifecycle requires uninterrupted World GI with FinalBlit");
+        // Rebuild only the fixed output viewport. Internal GI targets remain
+        // at the frozen reference resolution for the entire session.
+        if (lifecycleFrame == kP1First + kP1Slots || lifecycleFrame == kP1End - kP1Slots) {
+            outputWidth_ = smaller ? 960 : 1280;
+            outputHeight_ = smaller ? 540 : 720;
+            ResizeP1Window(window_, outputWidth_, outputHeight_);
+            swapchain_->Resize(outputWidth_, outputHeight_);
+            present_.Shutdown();
+            CaptureRequire(present_.Initialize(*device_, ldrTexture_, outputWidth_, outputHeight_),
+                           "P1 FinalBlit resize failed");
+        }
+    }
     timer_.begin();
 
     float dt = 1.0f / 60.0f;
@@ -1199,16 +1559,44 @@ void DawnSponzaRenderer::run() {
         CaptureRequire(probeDepthHistory_.Consume(frameIndex_, depthHistory), "N-2 probe depth readback failed");
 
     u32 imageIndex = 0;
-    if (!swapchain_->AcquireNextImage(&imageIndex)) {
+    if (!banded && !swapchain_->AcquireNextImage(&imageIndex)) {
         device_->EndFrame();
+        CaptureRequire(!p1Lifecycle && !p1Web, "Dawn P1 lifecycle interrupted by surface acquisition failure");
         frameIndex_++;
         return;
     }
 
-    ResourceHandle backBuffer = swapchain_->GetBackBuffer(imageIndex);
+    ResourceHandle backBuffer = banded ? INVALID_RESOURCE : swapchain_->GetBackBuffer(imageIndex);
+    if (p1Observe) {
+        const auto texture = P1Texture(*device_, backBuffer).GetNativeTexture();
+        p1Frame.width = wgpuTextureGetWidth(texture);
+        p1Frame.height = wgpuTextureGetHeight(texture);
+#ifndef __EMSCRIPTEN__
+        p1Frame.requestedWidth = smaller ? 960 : 1280;
+        p1Frame.requestedHeight = smaller ? 540 : 720;
+#ifdef __APPLE__
+        const auto content = static_cast<NS::Window*>(window_.handle())->contentView()->bounds().size;
+        p1Frame.clientWidth = u32(std::lround(content.width));
+        p1Frame.clientHeight = u32(std::lround(content.height));
+#else
+        p1Frame.clientWidth = window_.width();
+        p1Frame.clientHeight = window_.height();
+#endif
+        // A fixed-size host surface can reject the requested extent. Keep
+        // FinalBlit valid, but record the observed size and downgrade the run.
+        if (p1Frame.width != outputWidth_ || p1Frame.height != outputHeight_) {
+            outputWidth_ = p1Frame.width;
+            outputHeight_ = p1Frame.height;
+            present_.Shutdown();
+            CaptureRequire(present_.Initialize(*device_, ldrTexture_, outputWidth_, outputHeight_),
+                           "Dawn P1 could not adapt FinalBlit to the native backbuffer");
+        }
+#endif
+    }
     const char* capturePath = std::getenv("SPONZA_CAPTURE");
     const char* captureFrame = std::getenv("SPONZA_CAPTURE_FRAME");
     const bool capture = capturePath && frameIndex_ + 1 == u32(captureFrame ? std::atoi(captureFrame) : 350);
+    CaptureRequire(!(p1Observe || p1Web) || !capture, "Dawn P1 cannot substitute an offscreen capture for the live surface");
     ResourceHandle captureTexture = INVALID_RESOURCE, readback = INVALID_RESOURCE, adaptReadback = INVALID_RESOURCE, ldrReadback = INVALID_RESOURCE;
     const char* ldrCapturePath=std::getenv("SPONZA_LDR_CAPTURE");
     const u32 ldrPitch=(width_*4u+255u)&~255u;
@@ -1257,9 +1645,11 @@ void DawnSponzaRenderer::run() {
         }
     }
     auto cmd = device_->CreateCommandBuffer(CommandQueueType::Graphics);
+    CaptureRequire(!p1Web || cmd != INVALID_COMMAND_BUFFER, "Dawn P1 command allocation failed");
     if (cmd == INVALID_COMMAND_BUFFER) return;
 
     auto* dawnCmd = device_->GetCommandBuffer(cmd);
+    CaptureRequire(!p1Web || dawnCmd, "Dawn P1 missing command buffer");
     if (!dawnCmd) return;
     CaptureRequire(dawnCmd->Begin(), "command begin failed");
     const char* geometryCapturePrefix=std::getenv("SPONZA_GEOMETRY_CAPTURE_PREFIX");
@@ -1316,8 +1706,10 @@ void DawnSponzaRenderer::run() {
     const bool tileCapture=tileRadiosityEnabled_ && tileCapturePrefix && frameIndex_+1==u32(captureFrame?std::atoi(captureFrame):350);
     if(tileRadiosityEnabled_)CaptureRequire(tileRadiosity_.Prepare(*dawnCmd,frameIndex_,resetLighting),"tile preparation failed");
     if(tileCapture)CaptureRequire(tileRadiosity_.CaptureLightInput(*dawnCmd,frameIndex_),"tile lighting input capture failed");
+    const auto tileInput = tileRadiosityEnabled_ ? tileRadiosity_.LightInput(frameIndex_) : INVALID_RESOURCE;
+    const bool tileActive = tileRadiosityEnabled_ && tileRadiosity_.Active(frameIndex_);
     if(surfaceLightingEnabled_){
-        CaptureRequire(surfaceLighting_.Record(*dawnCmd,frameIndex_,shadowParams.lightVP,tileRadiosityEnabled_?tileRadiosity_.LightInput(frameIndex_):handles::INVALID_RESOURCE,tileRadiosityEnabled_&&tileRadiosity_.Active(frameIndex_)),"surface lighting encoding failed");
+        CaptureRequire(surfaceLighting_.Record(*dawnCmd,frameIndex_,shadowParams.lightVP,tileInput,tileActive),"surface lighting encoding failed");
         if(lightingCapture)CaptureRequire(surfaceLighting_.Capture(*dawnCmd,frameIndex_),"surface lighting readback encoding failed");
     }
     if(tileRadiosityEnabled_){
@@ -1378,6 +1770,34 @@ void DawnSponzaRenderer::run() {
     if (play_) play_->Record(*dawnCmd, prepass, frameIndex_);
 #endif
     CaptureRequire(shadows_.RecordFilter(*dawnCmd,depthTexture_,normalTexture_,shadowParams,frameIndex_),"shadow filter encoding failed");
+    // Any queue wait may yield to the browser. Acquire the canvas only
+    // after the last such wait and before the presentation pass is encoded.
+    auto submitPart = [&](const char* stage, bool depthCopy) {
+        CaptureRequire(dawnCmd->End(), "Dawn P1 command end failed");
+        QueueSubmitInfo prefix{};
+        prefix.cmdBuffer = cmd;
+        CaptureRequire(device_->Submit(prefix), "Dawn P1 partial submission failed");
+        if (depthCopy)
+            CaptureRequire(probeDepthHistory_.Submitted(frameIndex_), "P1 depth map failed");
+        ConfirmP1Queue(*device_, *dawnCmd, stage, frameIndex_ + 1, warmup);
+        CaptureRequire(dawnCmd->Begin(), "Dawn P1 continuation begin failed");
+    };
+    if (banded) {
+        CaptureRequire(surfaceCacheEnabled_ && screenProbePlacementEnabled_ && probeUpdateEnabled_ &&
+                       width_ == 2560 && height_ == 1440 && worldLightsPipeline_.Tier().bounceSpacing == 64 &&
+                       worldLightsPipeline_.Tier().bounceSamples == 256,
+                       "Dawn P1 segmented lighting requires the reference High inputs");
+        submitPart("gbuffer", true);
+        if (warmup) {
+            CaptureRequire(worldLightsPipeline_.RecordBounceWarmup(*dawnCmd, frameIndex_, viewProj),
+                           "Dawn P1 bounce warmup encoding failed");
+            submitPart("warmup", false);
+            worldLightsPipeline_.InvalidateBounceHistory();
+#ifdef __EMSCRIPTEN__
+            p1BounceWarmed_ = true;
+#endif
+        }
+    }
     // The frozen SPGI color input is CURRENT deferred lighting, before GI.
     // Current pre-GI direct color feeds every frame of the completed SH producer chain.
     const char* deferredPrefix=std::getenv("SPONZA_DEFERRED_CAPTURE_PREFIX");
@@ -1388,10 +1808,40 @@ void DawnSponzaRenderer::run() {
             for (const auto& l : worldLights_) {
                 if (l.type == prism::graphics::LightType::Directional) { sunCol = l.color; break; }
             }
-            CaptureRequire(worldLightsPipeline_.RecordLightingAndBounce(
-                *dawnCmd, frameIndex_, viewProj, cameraPos_, !playEnabled_, !playEnabled_, sunDirection_, sunCol, true,
-                {rasterJitter.x, rasterJitter.y}),
-                "world multi-light deferred/bounce encoding failed");
+            const std::array<float, 2> jitter{rasterJitter.x, rasterJitter.y};
+            if (banded && !playEnabled_) {
+                constexpr u32 tileRows = (1440u + 63u) / 64u;
+                constexpr u32 rowsPerBatch = 2u;
+                u32 completed = 0;
+                auto finishRows = [&](u32 columns, u32 first, u32 rows) {
+                    if (columns != 40u || completed != first || first >= tileRows ||
+                        rows != std::min(rowsPerBatch, tileRows - first)) return false;
+                    submitPart("bounce_tiles", false);
+                    completed += rows;
+#ifdef __EMSCRIPTEN__
+                    p1BounceWorkgroups_ += columns * rows;
+                    p1BounceTileRows_ += rows;
+                    ++p1BounceBatches_;
+#endif
+                    return true;
+                };
+                CaptureRequire(worldLightsPipeline_.RecordLightingAndBounce(
+                    *dawnCmd, frameIndex_, viewProj, cameraPos_, true, true, sunDirection_, sunCol, true,
+                    jitter, rowsPerBatch, finishRows) && completed == tileRows,
+                    "Dawn P1 bounce coverage incomplete");
+                // Finish the single reconstruction before acquiring the live canvas.
+                submitPart("reconstruct", false);
+#ifdef __EMSCRIPTEN__
+                ++p1BounceFrames_;
+#endif
+                CaptureRequire(swapchain_->AcquireNextImage(&imageIndex), "Dawn P1 late acquire failed");
+                if (!capture) backBuffer = swapchain_->GetBackBuffer(imageIndex);
+                CaptureRequire(backBuffer != INVALID_RESOURCE, "Dawn P1 backbuffer missing");
+            } else {
+                CaptureRequire(worldLightsPipeline_.RecordLightingAndBounce(
+                    *dawnCmd, frameIndex_, viewProj, cameraPos_, !playEnabled_, !playEnabled_, sunDirection_, sunCol, true, jitter),
+                    "world multi-light deferred/bounce encoding failed");
+            }
         }
         if (!worldGIEnabled_ || playEnabled_) {
             prism::tests::dawn_sponza::DeferredLighting::Params p{};p.camera[0]=cameraPos_.x;p.camera[1]=cameraPos_.y;p.camera[2]=cameraPos_.z;
@@ -1480,9 +1930,12 @@ void DawnSponzaRenderer::run() {
     if (screenProbePlacementEnabled_) {
         using Fusion = prism::tests::dawn_sponza::Fusion;
         auto inputs=Fusion::EmptyInputs();
-        const bool worldOnly = worldGIEnabled_ && !playEnabled_;
-        inputs[Fusion::DDGI]=worldOnly ? worldLightsPipeline_.BounceIrradianceTexture() : screenGather_.Diffuse();
-        inputs[Fusion::SPGI]=worldOnly ? worldLightsPipeline_.BounceIrradianceTexture() : screenProbeGather_.Filtered();
+        bool useWorldBounce = worldGIEnabled_ && !playEnabled_;
+        // Exercise the existing DDGI/SPGI fallback without discontinuing the
+        // recording of the world lighting or the frame-indexed legacy chains.
+        if (p1Observe && (lifecycleFrame - kP1First) / kP1Slots == 2) useWorldBounce = false;
+        inputs[Fusion::DDGI]=useWorldBounce ? worldLightsPipeline_.BounceIrradianceTexture() : screenGather_.Diffuse();
+        inputs[Fusion::SPGI]=useWorldBounce ? worldLightsPipeline_.BounceIrradianceTexture() : screenProbeGather_.Filtered();
         inputs[Fusion::Albedo]=albedoTexture_;
         inputs[Fusion::Direct]=directTexture_;
 #ifdef __EMSCRIPTEN__
@@ -1495,6 +1948,10 @@ void DawnSponzaRenderer::run() {
         inputs[Fusion::Environment]=environmentColor_.Output();
         inputs[Fusion::Visibility]=environmentVisibility_.Output(frameIndex_);
         CaptureRequire(fusion_.Record(*dawnCmd,frameIndex_,inputs,fusionParameters_),"two-pass fullscreen fusion failed");
+        if (p1Observe) {
+            p1Frame.ddgi = inputs[Fusion::DDGI];
+            p1Frame.spgi = inputs[Fusion::SPGI];
+        }
         if (fusionCapture) CaptureRequire(fusion_.Capture(*dawnCmd),"fusion input/output capture failed");
     } else {
         RenderPassDesc rpDesc{};
@@ -1555,8 +2012,33 @@ void DawnSponzaRenderer::run() {
     QueueSubmitInfo submit{};
     submit.cmdBuffer = cmd;
     CaptureRequire(device_->Submit(submit), "render submission failed");
-    if(probeUpdateEnabled_)CaptureRequire(probeDepthHistory_.Submitted(frameIndex_),"probe depth mapping request failed");
-    if(fusionCapture || deferredCapture || environmentCapture || taaCapture || historyCapture || averageCapture || placementCapture || gatherCapture || tileCapture || geometryCapture || surfaceCapture || lightingCapture || radianceCapture || probeCapture || capture)CaptureRequire(dawnCmd->WaitForCompletion(),"capture GPU completion failed");
+    if (probeUpdateEnabled_ && !banded)
+        CaptureRequire(probeDepthHistory_.Submitted(frameIndex_), "probe depth mapping request failed");
+    bool waitForCapture = fusionCapture || deferredCapture || environmentCapture || taaCapture ||
+        historyCapture || averageCapture || placementCapture || gatherCapture || tileCapture ||
+        geometryCapture || surfaceCapture || lightingCapture || radianceCapture || probeCapture || capture;
+#ifdef __EMSCRIPTEN__
+    // Drop the canvas view before any queue wait yields to the event loop.
+    if (p1Web) swapchain_->Present(INVALID_SYNC);
+    if (p1Web && lifecycleFrame + 1 == reportAt) {
+        ConfirmP1Queue(*device_, *dawnCmd, "final", lifecycleFrame + 1, false);
+        p1QueueCompletedFrame_ = lifecycleFrame + 1;
+        waitForCapture = false;
+    }
+#else
+    if (banded) {
+        const char* maximum = std::getenv("SPONZA_MAX_FRAMES");
+        if (maximum && std::atoi(maximum) > 0 && frameIndex_ + 1 == u32(std::atoi(maximum))) {
+            ConfirmP1Queue(*device_, *dawnCmd, "final", frameIndex_ + 1, false);
+            waitForCapture = false;
+        }
+    }
+#endif
+    if (waitForCapture) CaptureRequire(dawnCmd->WaitForCompletion(), "capture GPU completion failed");
+#ifndef __EMSCRIPTEN__
+    else if (p1Lifecycle && frameIndex_ + 1 == kP1ReportAt)
+        CaptureRequire(dawnCmd->WaitForCompletion(), "Dawn P1 final submission did not complete");
+#endif
     if(fusionCapture)CaptureRequire(fusion_.Save(std::string(fusionPrefix)+"-"+std::to_string(frameIndex_)),"fusion capture validation failed");
     if(deferredCapture)CaptureRequire(deferredLighting_.Save(std::string(deferredPrefix)+"-"+std::to_string(frameIndex_)),"deferred capture validation failed");
     if(environmentCapture)CaptureRequire(environmentColor_.Save(std::string(environmentPrefix)+"-color-"+std::to_string(frameIndex_)),"environment color capture validation failed");
@@ -1606,7 +2088,7 @@ void DawnSponzaRenderer::run() {
         PRIMAL_LOG_STREAM(Info, "DawnSponza") << "saved " << capturePath << " frame=" << frameIndex_ + 1 << std::endl;
     }
 
-    swapchain_->Present(INVALID_SYNC);
+    if (!p1Web) swapchain_->Present(INVALID_SYNC);
 #ifdef __EMSCRIPTEN__
     if (play_) play_->Present();
 #endif
@@ -1615,6 +2097,58 @@ void DawnSponzaRenderer::run() {
     device_->EndFrame();
 
     timer_.end();
+
+#ifdef __EMSCRIPTEN__
+    {
+        const auto webgpuFrameEnd = std::chrono::steady_clock::now();
+#endif
+        if (p1Observe)
+            p1Frame.Publish(*device_, frameIndex_, worldLightsPipeline_.BounceIrradianceTexture(),
+                            surfaceLighting_.Radiance(frameIndex_, true), tileInput, tileActive);
+#ifdef __EMSCRIPTEN__
+        const double frameMs = std::chrono::duration<double, std::milli>(webgpuFrameEnd - webgpuFrameStart).count();
+        webgpuLiveFrame_++;
+        if (webgpuLiveFrame_ > primal::tests::dawn_sponza::kWebGPULiveWarmupFrames) {
+            webgpuLiveMsSum_ += frameMs;
+            webgpuLiveMsCount_++;
+        }
+        const double avgMs = webgpuLiveMsCount_ ? (webgpuLiveMsSum_ / double(webgpuLiveMsCount_)) : frameMs;
+        if (!webgpuReportPublished_ && webgpuLiveFrame_ >= reportAt) {
+            PublishWebGPUReport(avgMs);
+        }
+        if ((p1Lifecycle && webgpuLiveFrame_ == reportAt) ||
+            (webgpuLiveFrame_ % primal::tests::dawn_sponza::kWebGPULivePublishIntervalFrames) == 0u) {
+            EM_ASM({
+                var o = {};
+                o.frames = $0;
+                o.avgFrameMs = $1;
+                o.fps = ($1 > 0) ? (1000.0 / $1) : 0;
+                window.__PRIMAL_WEBGPU_LIVE = o;
+            }, webgpuLiveFrame_, avgMs);
+        }
+    }
+#else
+    if (p1Observe) {
+        ++p1ObservedFrames_;
+        if (p1Frame.SizeFallback()) ++p1DisplayFallbackFrames_;
+    }
+    if (p1Lifecycle && frameIndex_ + 1 == kP1ReportAt) {
+        const auto& tier = worldLightsPipeline_.Tier();
+        const auto errors = device_->GetValidationErrorCount();
+        const bool lost = device_->IsDeviceLost();
+        const bool failed = lost || errors != 0 || p1ObservedFrames_ != kP1End - kP1First;
+        PRIMAL_LOG_STREAM(Info, "P1Dawn")
+            << "{\"event\":\"complete\",\"framesRendered\":" << frameIndex_ + 1
+            << P1NativeAdapter(*device_)
+            << ",\"observations\":" << p1ObservedFrames_ << ",\"displayFallbackFrames\":" << p1DisplayFallbackFrames_
+            << ",\"tier\":\"" << tier.name << "\",\"bounceSamples\":" << tier.bounceSamples
+            << ",\"internalWidth\":" << width_ << ",\"internalHeight\":" << height_
+            << ",\"validationErrorCount\":" << errors << ",\"deviceLost\":" << lost
+            << ",\"status\":\"" << (failed ? "failed" : p1DisplayFallbackFrames_ ? "display_fallback" : "observed")
+            << "\"}";
+        CaptureRequire(!failed, "Dawn P1 lifecycle validation failed");
+    }
+#endif
 
     // Log FPS every 60 frames
     static u32 fpsCounter = 0;
@@ -1755,6 +2289,7 @@ void DawnSponzaRenderer::applicationDidFinishLaunching(NS::Notification* notific
 
     if (!initialize()) {
         std::cerr << "[DawnSponza] Initialization failed" << std::endl;
+        CaptureRequire(!MeasureP1Lifecycle(), "Dawn P1 lifecycle initialization failed");
         NS::Application::sharedApplication()->terminate(nullptr);
         return;
     }

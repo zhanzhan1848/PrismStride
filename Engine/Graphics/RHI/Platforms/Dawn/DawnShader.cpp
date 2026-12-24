@@ -23,6 +23,11 @@ bool DawnShader::Initialize(const void* data, size_t size, ShaderStage stage, co
         return false;
     }
 
+    if (device_.IsDeviceLost()) {
+        PRIMAL_LOG_STREAM(Error, "RHI") << "[DawnShader] Skipping shader creation: device lost" << std::endl;
+        return false;
+    }
+
     stage_ = stage;
     entryPoint_ = entryPoint;
 
@@ -115,11 +120,11 @@ bool DawnShader::Initialize(const void* data, size_t size, ShaderStage stage, co
     // at dispatch time and OOB crashes in EventManager::ProcessEvents.
     // Cap iterations on WASM as a safety net if the callback somehow stalls.
 #ifdef __EMSCRIPTEN__
-    for (u32 iter = 0; iter < 1000 && !compData->done; ++iter) {
+    for (u32 iter = 0; iter < 1000 && !compData->done && !device_.IsDeviceLost(); ++iter) {
         wgpuInstanceProcessEvents(device_.GetInstance());
     }
 #else
-    while (!compData->done) {
+    while (!compData->done && !device_.IsDeviceLost()) {
         wgpuInstanceProcessEvents(device_.GetInstance());
     }
 #endif

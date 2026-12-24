@@ -14,8 +14,12 @@ public:
     static JobSystem* Get();
     
     static bool Initialize(const JobSchedulerConfig& config = JobSchedulerConfig::Default());
+    // Shutdown runs on the initiating thread after external submitters stop.
+    // It pumps completions before joining the workers.
     static void Shutdown();
     static bool IsRunning();
+    // Lifecycle is serialized by the host. Generation zero denotes no pool.
+    static u64 Generation() { return s_instance ? s_instance->_generation : 0; }
     static u32 GetWorkerCount();
     static u32 GetActiveWorkerCount();
     
@@ -76,6 +80,7 @@ public:
             Get()->_main_thread_jobs.push(std::move(job));
         }
         
+        Get()->_scheduler->NotifyMainThreadJob();
         return JobHandle(tracker);
     }
     
@@ -95,13 +100,15 @@ public:
     JobScheduler* GetScheduler() { return _scheduler.get(); }
     
 private:
-    JobSystem();
+    explicit JobSystem(const JobSchedulerConfig& config);
     ~JobSystem();
     
     DISABLE_COPY(JobSystem);
     DISABLE_MOVE(JobSystem);
     
     static JobSystem* s_instance;
+    u64 _generation{};
+    bool _pumping{}, _stopping{}, _shutdown_requested{};
     
     std::unique_ptr<JobScheduler> _scheduler;
     std::queue<Job> _main_thread_jobs;

@@ -17,6 +17,9 @@
 #include "D3D12Shader.h"
 
 #include "Engine/Common/CoreLogStream.h"
+#include "D3D12TwinAudit.h"
+#include "../../Core/CardSurfaceIdentity.h"
+#include <cstdlib>
 
 namespace prism::graphics::rhi::d3d12 {
 
@@ -25,6 +28,24 @@ namespace prism::graphics::rhi::d3d12 {
 // ============================================================================
 
 namespace {
+
+// Record the bytecode accepted by Create*PipelineState. A matching CSO on
+// disk alone does not prove it was used to build a PSO. No draw-time work.
+twin_audit::Shader TwinShader(const char* stage, const D3D12_SHADER_BYTECODE& code) {
+    return {stage, code.BytecodeLength, code.pShaderBytecode
+        ? card_surface_identity::Hash(code.pShaderBytecode, code.BytecodeLength) : 0};
+}
+
+void RecordSceneShader(const char* stage, const D3D12_SHADER_BYTECODE& code) {
+    static const bool requested = [] {
+        const auto* value = std::getenv("PRIMAL_P1_D3D12_SCENE");
+        return value && std::strcmp(value, "1") == 0;
+    }();
+    if (!requested || !code.pShaderBytecode || !code.BytecodeLength) return;
+    PRIMAL_LOG_STREAM(Info, "RHI.D3D12") << "[P1DXIL] stage=" << stage
+        << " bytes=" << code.BytecodeLength << " fnv64="
+        << card_surface_identity::Hash(code.pShaderBytecode, code.BytecodeLength) << std::endl;
+}
 
 D3D12_COMPARISON_FUNC ToComparisonFunc(ComparisonFunc func) {
     switch (func) {
@@ -995,6 +1016,11 @@ bool D3D12Pipeline::InitializeGraphics(const GraphicsPipelineDesc& desc) {
         DumpGraphicsPsoFailureDiag(hr, pso, diagInfoQueue.Get(), diagStoredBefore);
         return false;
     }
+    RecordSceneShader("VS", pso.VS);
+    RecordSceneShader("PS", pso.PS);
+    if (auto* trace = twin_audit::Active())
+        trace->ProgramCreated(pipeline_.Get(), {TwinShader("VS", pso.VS), TwinShader("PS", pso.PS),
+            TwinShader("GS", pso.GS), TwinShader("HS", pso.HS), TwinShader("DS", pso.DS)});
     return true;
 }
 
@@ -1045,6 +1071,9 @@ bool D3D12Pipeline::InitializeCompute(const ComputePipelineDesc& desc) {
         DumpComputePsoFailureDiag(hr, pso, diagInfoQueue.Get(), diagStoredBefore);
         return false;
     }
+    RecordSceneShader("CS", pso.CS);
+    if (auto* trace = twin_audit::Active())
+        trace->ProgramCreated(pipeline_.Get(), {TwinShader("CS", pso.CS)});
     return true;
 }
 

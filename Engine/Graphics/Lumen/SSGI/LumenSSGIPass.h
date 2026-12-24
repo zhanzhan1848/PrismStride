@@ -92,6 +92,7 @@ private:
     void CreatePersistentTextures();
 
     bool              initialized_{ false };
+    utl::vector<rhi::ShaderHandle> owned_shaders_;
     rhi::RHIDeviceBase* device_{ nullptr };
     u32               render_width_{ 0 };
     u32               render_height_{ 0 };

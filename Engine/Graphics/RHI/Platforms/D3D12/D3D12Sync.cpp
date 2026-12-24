@@ -2,6 +2,7 @@
 //
 // D3D12Sync.cpp — SyncHandle 承载体实现（M1）。
 #include "D3D12Sync.h"
+#include "../../Core/FenceWait.h"
 
 #if defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12
 
@@ -40,11 +41,11 @@ u64 D3D12SyncObject::CompletedValue() const {
 
 bool D3D12SyncObject::Wait(u64 target, u32 timeoutMs) {
     if (!fence_ || !event_) return false;
-    if (fence_->GetCompletedValue() >= target) return true;
-    if (FAILED(fence_->SetEventOnCompletion(target, static_cast<HANDLE>(event_)))) {
-        return false;
-    }
-    return ::WaitForSingleObject(static_cast<HANDLE>(event_), timeoutMs) == WAIT_OBJECT_0;
+    return WaitForFenceTarget(target, [this] { return CompletedValue(); }, [&] {
+        const auto event = static_cast<HANDLE>(event_);
+        return SUCCEEDED(fence_->SetEventOnCompletion(target, event)) &&
+               ::WaitForSingleObject(event, timeoutMs) == WAIT_OBJECT_0;
+    });
 }
 
 } // namespace prism::graphics::rhi::d3d12

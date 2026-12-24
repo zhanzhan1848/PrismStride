@@ -79,3 +79,17 @@ kernel void surfaceCacheAtlasReset(uint tid [[thread_position_in_grid]],
     depth.write(float4(-1,0,0,1), uv);
     emissive.write(float4(0), uv);
 }
+
+// The desktop host binds all three textures of one slot. No per-frame buffers
+// are needed, so a failed light or card upload still has a valid neutral output.
+kernel void surfaceCacheLightingReset(uint tid [[thread_position_in_grid]],
+    texture2d<float, access::write> lighting [[texture(0)]],
+    texture2d<float, access::write> noDirect [[texture(1)]],
+    texture2d<float, access::write> indirect [[texture(2)]]) {
+    const uint width = lighting.get_width();
+    if (tid >= width * lighting.get_height()) return;
+    const uint2 uv(tid % width, tid / width);
+    lighting.write(float4(0), uv);
+    noDirect.write(float4(0), uv);
+    indirect.write(float4(0), uv);
+}

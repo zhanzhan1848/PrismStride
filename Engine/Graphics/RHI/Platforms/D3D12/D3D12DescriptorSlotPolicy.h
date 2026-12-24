@@ -43,8 +43,77 @@
 // u32/u64（自包含；对齐 D3D12Abi.h 的 "Common/PrimitiveTypes.h" 引法，
 // Engine/ 与 Engine/Common/ 两个 include 根由构建系统注入）。
 #include "Common/PrimitiveTypes.h"
+#include "../../Core/RHITypes.h"
+#include "Utilities/Vector.h"
 
 namespace prism::graphics::rhi::d3d12 {
+
+// Each published range is immutable. An update after bind gets a fresh
+// range, even in the same epoch. CPU sources are independent of frame slots.
+struct DescriptorSource {
+    enum class Kind : u32 { Empty, Buffer, TextureSrv, TextureUav, Sampler };
+    u64 handle{};  // generation + pool index, never a raw RHI buffer id
+    u32 slot{~u32(0)};
+    Kind kind{Kind::Empty};
+};
+
+struct DescriptorSources {
+    utl::vector<DescriptorSource> main;
+    utl::vector<DescriptorSource> samplers;
+    bool published{};
+
+    static bool Accepts(DescriptorType declared, const WriteDescriptorSet& write) {
+        if (bool(write.imageInfo) == bool(write.bufferInfo) || declared == DescriptorType::Unknown)
+            return false;
+        using Type = DescriptorType;
+        auto canonical = [](Type type) {
+            if (type == Type::SampledDepthImage) return Type::SampledImage;
+            if (type == Type::UniformBufferDynamic) return Type::UniformBuffer;
+            if (type == Type::StorageBufferDynamic) return Type::StorageBuffer;
+            return type;
+        };
+        const Type type = canonical(declared);
+        if (write.descriptorType != Type::Unknown && type != canonical(write.descriptorType)) return false;
+        const bool buffer = type == Type::UniformBuffer || type == Type::StorageBuffer ||
+                            type == Type::UniformTexelBuffer || type == Type::StorageTexelBuffer;
+        return buffer == bool(write.bufferInfo);
+    }
+    static bool RawRange(u64 offset, u64 bytes) {
+        return !(offset % 4) && bytes && !(bytes % 4) && bytes / 4 <= ~u32(0);
+    }
+    static bool Fits(u32 first, u32 count, u32 capacity) {
+        return count && first <= capacity && count <= capacity - first;
+    }
+    bool NeedsRange(bool writing, u32 owner, u64 epoch, u32 current, u64 currentEpoch) const {
+        return owner != current || epoch != currentEpoch || (writing && published);
+    }
+    // Validate every source before publishing any part of the new table.
+    // Unwritten layout holes are never used as CPU copy sources.
+    template<class Validate> bool Valid(Validate valid) const {
+        for (const auto& v : main) {
+            if (v.kind == DescriptorSource::Kind::Empty) continue;
+            if (!v.handle || v.slot == ~u32(0) || v.kind == DescriptorSource::Kind::Sampler || !valid(v))
+                return false;
+        }
+        // A sampler table must have a complete prescription before its
+        // contents can be interned in the sharing cache.
+        for (const auto& v : samplers) {
+            if (!v.handle || v.slot == ~u32(0) || v.kind != DescriptorSource::Kind::Sampler || !valid(v))
+                return false;
+        }
+        return true;
+    }
+};
+
+// Scalar compute layouts only. A lone readonly flag cannot prove which
+// register a legacy cross-compiled shader consumes (e.g. DDGI u14).
+inline bool UsesExactComputeView(const DescriptorSetLayoutBinding& b) {
+    return b.flags == DescriptorBindingFlags::ExactAccess && b.descriptorCount == 1 &&
+           b.stageFlags == ShaderStage::Compute &&
+           (b.descriptorType == DescriptorType::StorageBuffer ||
+            b.descriptorType == DescriptorType::SampledImage ||
+            b.descriptorType == DescriptorType::SampledDepthImage);
+}
 
 // The RHI accepts 0 or UINT64_MAX for the remaining logical buffer. Resolve the
 // range before rounding, then check the native (padded) allocation bounds.

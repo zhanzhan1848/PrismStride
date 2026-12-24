@@ -30,6 +30,16 @@ namespace prism::graphics::rhi::d3d12 {
 /// 生命周期态（Unknown..Destroyed）返回 false 且 *bits 未定义。
 bool ToD3D12ResourceStates(ResourceState state, u32& bits);
 
+// UPLOAD resources remain GENERIC_READ. A first SRV read already has the
+// requested state. Do not accept a write transition, an asserted prior UAV
+// state, or a READBACK resource through this path.
+constexpr bool UploadHeapSatisfiesShaderRead(u32 heap, ResourceState before, ResourceState after) {
+    static_assert((kD3D12ResourceState_GenericRead & kD3D12ResourceState_AllShaderResource)
+                  == kD3D12ResourceState_AllShaderResource);
+    return heap == kD3D12HeapType_Upload && before == ResourceState::Unknown &&
+           after == ResourceState::ShaderResource;
+}
+
 /// 便捷版：调用方已确认是布局态（失败返回 kD3D12ResourceState_Common，
 /// 仅用于诊断打印路径，不用于构造 barrier）。
 u32 ToD3D12ResourceStatesOrCommon(ResourceState state);

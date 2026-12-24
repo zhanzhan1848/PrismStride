@@ -65,11 +65,11 @@ bool SceneExtractionSystem::ExtractScene(const RenderScene& scene, bool force_fu
     }
     else {
         result = snapshot_.PartialUpdate(scene, dirty_entities_);
-        dirty_entities_.clear();
-        stats_.last_update_was_partial = true;
     }
-    
+
     if (result) {
+        dirty_entities_.clear();
+        stats_.last_update_was_partial = snapshot_.LastUpdateWasPartial();
         stats_.extracted_instances = snapshot_.GetInstanceCount();
         stats_.extracted_cluster_refs = snapshot_.GetClusterRefCount();
         
@@ -77,7 +77,11 @@ bool SceneExtractionSystem::ExtractScene(const RenderScene& scene, bool force_fu
             stats_.instance_capacity = snapshot_.GetInstanceCount();
             stats_.buffer_resizes++;
         }
+    } else {
+        snapshot_.MarkFullRebuild();
+        stats_.last_update_was_partial = false;
     }
+    stats_.needs_full_rebuild = snapshot_.NeedsFullRebuild();
     
     auto end_time = std::chrono::high_resolution_clock::now();
     auto duration = std::chrono::duration_cast<std::chrono::microseconds>(end_time - start_time);
@@ -96,7 +100,15 @@ bool SceneExtractionSystem::UpdateDirtyEntities(const RenderScene& scene,
         return true;
     }
     
-    return snapshot_.PartialUpdate(scene, dirty_entities);
+    const bool result = snapshot_.PartialUpdate(scene, dirty_entities);
+    if (!result) snapshot_.MarkFullRebuild();
+    stats_.last_update_was_partial = result && snapshot_.LastUpdateWasPartial();
+    stats_.needs_full_rebuild = snapshot_.NeedsFullRebuild();
+    if (result) {
+        stats_.extracted_instances = snapshot_.GetInstanceCount();
+        stats_.extracted_cluster_refs = snapshot_.GetClusterRefCount();
+    }
+    return result;
 }
 
 void SceneExtractionSystem::SetDirtyEntities(const utl::vector<game_entity::entity_id>& entities) {

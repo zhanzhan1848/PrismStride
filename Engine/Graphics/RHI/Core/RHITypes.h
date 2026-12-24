@@ -295,7 +295,8 @@ enum class DescriptorBindingFlags : u32 {
     UpdateUnusedWhilePending = 1 << 1,  ///< 挂起时更新未使用
     PartiallyBound = 1 << 2,            ///< 部分绑定 (Bindless)
     VariableDescriptorCount = 1 << 3,   ///< 可变描述符数量
-    WritableStorage = 1 << 4            ///< Graphics shader writes this storage buffer
+    WritableStorage = 1 << 4,           ///< Graphics shader writes this storage buffer
+    ExactAccess = 1 << 5                ///< Shader class matches the declared view, including storage readonly.
 };
 
 inline DescriptorBindingFlags operator|(DescriptorBindingFlags a, DescriptorBindingFlags b) {

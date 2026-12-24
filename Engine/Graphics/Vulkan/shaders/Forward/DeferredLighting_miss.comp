@@ -1,0 +1,260 @@
+#version 450 core
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_samplerless_texture_functions : enable
+
+// Compute miss-resolver for single-sun ScreenSunCache fast path.
+// Dispatched via DispatchIndirect ONLY for pixels that missed ScreenSunCache
+// (typically 0..3 silhouette pixels on static scenes), avoiding a full-screen
+// TBDR loadOp=Load render pass.
+#define PRIMAL_WORLD_SHADOW_ATLAS 1
+#define PRIMAL_WORLD_LIGHTS 1
+#define WORLD_SCREEN_SUN_CACHE 37
+#define WORLD_CSM_BINDING 27
+#define WORLD_ATLAS_VIEWS_BINDING 25
+#define WORLD_ATLAS_DEPTH_BINDING 26
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+const float PI = 3.14159265358979;
+const float IBL_DIFFUSE_INTENSITY = 0.0;
+const float IBL_SPECULAR_INTENSITY = 0.35;
+const float SHADOW_AMBIENT_SCALE = 0.05;
+const float SHADOW_SPECULAR_SCALE = 0.35;
+
+layout(set = 0, binding = 35) uniform textureCube displaySky;
+#define WORLD_TABLE_BINDING 20
+#define WORLD_GRID_BINDING 36
+#define GI_SURFACE_TABLE_BINDING 33
+#define GI_SURFACE_GEOMETRY_BINDING 34
+#define GI_LIGHT_TLAS_BINDING 21
+#define GI_LIGHT_BLAS_BINDING 22
+#define GI_LIGHT_TRIANGLE_BINDING 23
+#define GI_LIGHT_INSTANCE_BINDING 24
+#include "../Lumen/WorldLights.glsl"
+#include "../Lumen/WorldSky.glsl"
+
+layout(set = 0, binding = 0) uniform ViewData {
+    mat4 viewProjection;
+    mat4 invViewProjection;
+};
+
+layout(set = 0, binding = 1) uniform SceneData {
+    mat4 model;
+    vec4 lightPos;
+    vec4 lightColor;
+    vec4 reflectionPlane;
+    vec4 reflectionPlane2;
+    vec4 reflectionPlane3;
+    mat4 previousModel;
+    vec2 jitter;
+    vec2 previousJitter;
+    float time;
+    float _timePad;
+    vec4 viewPos;
+    mat4 shadowMatrix0;
+    mat4 shadowMatrix1;
+    mat4 shadowMatrix2;
+    mat4 shadowMatrix3;
+    vec4 shadowParams;
+    vec4 ambientLight;
+};
+
+layout(set = 0, binding = 2) uniform texture2D albedoTex;
+layout(set = 0, binding = 3) uniform texture2D normalTex;
+layout(set = 0, binding = 4) uniform texture2D ormTex;
+layout(set = 0, binding = 5) uniform texture2D depthTex;
+layout(set = 0, binding = 7) uniform texture2D ssaoTex;
+layout(set = 0, binding = 8) uniform sampler defaultSampler;
+layout(set = 0, binding = 9) uniform texture2D surfaceEmissionTex;
+layout(set = 0, binding = 10) uniform textureCube irradianceMap;
+layout(set = 0, binding = 11) uniform textureCube prefilterMap;
+layout(set = 0, binding = 12) uniform texture2D brdfLUT;
+
+layout(set = 0, binding = WORLD_SCREEN_SUN_CACHE, std430) buffer ScreenSunCache {
+    uvec2 entries[];
+} screenSun;
+
+layout(set = 0, binding = 38, std430) readonly buffer ScreenSunMissList {
+    uint groupsX;
+    uint groupsY;
+    uint groupsZ;
+    uint missCount;
+    uint width;
+    uint height;
+    uint maxMisses;
+    uint _pad;
+    uint coords[];
+} missList;
+
+layout(set = 0, binding = 39, rgba16f) writeonly uniform image2D outColorImg;
+layout(set = 0, binding = 40, rgba16f) writeonly uniform image2D outEnvSpecImg;
+
+vec3 screenSampledNormal;
+float screenSampledDepth;
+int screenSunPixel = -1;
+uvec2 screenSunKey;
+vec2 gUv;
+ivec2 gPixel;
+
+int loadWorldSunScreen(uint index, WorldLightRecord light, vec3 world, vec3 normal) {
+    screenSunPixel = -1;
+    uint generation = uint(_timePad);
+    if (generation == 0u || !worldSunOwner(index, light) ||
+        (worldSun.owner.z >> 8) == 0u || shadowParams.z == 12.0) return -1;
+    ivec2 size = textureSize(normalTex, 0);
+    if (screenSun.entries.length() <= 1 || screenSun.entries.length() != size.x * size.y) return -1;
+    ivec2 source = clamp(ivec2(gUv * vec2(size)), ivec2(0), size - ivec2(1));
+    vec3 rawNormal = texelFetch(normalTex, source, 0).rgb;
+    if (any(notEqual(floatBitsToUint(rawNormal), floatBitsToUint(screenSampledNormal)))) return -1;
+    uint depthBits = floatBitsToUint(screenSampledDepth);
+    if (depthBits != floatBitsToUint(texelFetch(depthTex, source, 0).r)) return -1;
+    screenSunPixel = gPixel.y * size.x + gPixel.x;
+    screenSunKey = uvec2(depthBits, packUnorm4x8(vec4(rawNormal, 0.0)) | (generation << 24));
+    uvec2 saved = screenSun.entries[screenSunPixel];
+    if (saved.x != screenSunKey.x || (saved.y & 0x7fffffffu) != screenSunKey.y) return -1;
+    screenSunPixel = -1;
+    return int(saved.y >> 31);
+}
+
+void storeWorldSunScreen(uint index, WorldLightRecord light, vec3 world, vec3 normal, int visibility) {
+    if (screenSunPixel >= 0 && visibility >= 0 && visibility <= 1)
+        screenSun.entries[screenSunPixel] = screenSunKey | uvec2(0u, uint(visibility) << 31);
+    screenSunPixel = -1;
+}
+
+float DistributionGGX(vec3 N, vec3 H, float a) {
+    float a2 = a * a * a * a;
+    float NdotH = max(dot(N, H), 0.0);
+    float NdotH2 = NdotH * NdotH;
+    float denom = NdotH2 * (a2 - 1.0) + 1.0;
+    return a2 / (PI * denom * denom);
+}
+
+float GeometrySchlickGGX(float NdotV, float k) {
+    return NdotV / (NdotV * (1.0 - k) + k);
+}
+
+float GeometrySmith(vec3 N, vec3 V, vec3 L, float k) {
+    return GeometrySchlickGGX(max(dot(N, V), 0.0), k)
+         * GeometrySchlickGGX(max(dot(N, L), 0.0), k);
+}
+
+vec3 FresnelSchlick(float cosTheta, vec3 F0) {
+    return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+}
+
+vec3 FresnelSchlickRoughness(float cosTheta, vec3 F0, float roughness) {
+    return F0 + (max(vec3(1.0 - roughness), F0) - F0)
+         * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+}
+
+vec3 SamplePrefilteredEnvironment(vec3 direction, float roughness) {
+    float maxLod = float(max(textureQueryLevels(samplerCube(prefilterMap, defaultSampler)) - 1, 0));
+    return textureLod(samplerCube(prefilterMap, defaultSampler), direction,
+                      clamp(roughness, 0.0, 1.0) * maxLod).rgb;
+}
+
+void main() {
+    uint count = min(missList.missCount, missList.maxMisses);
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= count) return;
+
+    uint packed = missList.coords[idx];
+    gPixel = ivec2(packed & 0xffffu, packed >> 16u);
+    ivec2 sz = ivec2(missList.width, missList.height);
+    if (gPixel.x >= sz.x || gPixel.y >= sz.y) return;
+    gUv = (vec2(gPixel) + vec2(0.5)) / vec2(sz);
+
+    vec3 albedo = textureLod(sampler2D(albedoTex, defaultSampler), gUv, 0.0).rgb;
+    vec3 normalEnc = textureLod(sampler2D(normalTex, defaultSampler), gUv, 0.0).rgb;
+    vec3 orm = textureLod(sampler2D(ormTex, defaultSampler), gUv, 0.0).rgb;
+    float depth = textureLod(sampler2D(depthTex, defaultSampler), gUv, 0.0).r;
+    screenSampledNormal = normalEnc;
+    screenSampledDepth = depth;
+    if (depth >= 1.0) return;
+
+    vec2 ndcXY = vec2(gUv.x * 2.0 - 1.0, 1.0 - gUv.y * 2.0);
+    ndcXY -= jitter;
+    vec4 ndc = vec4(ndcXY, depth, 1.0);
+    vec4 worldPosH = invViewProjection * ndc;
+    vec3 worldPos = worldPosH.xyz / max(worldPosH.w, 1e-6);
+
+    vec3 N = normalize(normalEnc * 2.0 - 1.0);
+    vec4 ssao = textureLod(sampler2D(ssaoTex, defaultSampler), gUv, 0.0);
+    float ao = (ssao.r > 0.0) ? ssao.r : 1.0;
+    float roughness = max(orm.g, 0.04);
+    float metallic = orm.b;
+    if (shadowParams.z >= 10.5) {
+        if (shadowParams.z < 11.5) albedo = vec3(0.5);
+        else if (shadowParams.z < 12.5) N = vec3(0.0, 1.0, 0.0);
+        else if (shadowParams.z < 13.5) roughness = 1.0;
+    }
+
+    vec3 V = normalize(viewPos.xyz - worldPos);
+    vec3 F0 = mix(vec3(0.04), albedo, metallic);
+    float NdotV = max(dot(N, V), 0.0);
+
+    vec3 Lo = vec3(0.0);
+    WorldLightCandidates candidates = worldLightCandidates(worldPos);
+    for (uint ordinal = 0u; ordinal < candidates.count; ++ordinal) {
+        uint i = worldCandidateIndex(candidates, ordinal);
+        for (uint sampleIndex = 0u; sampleIndex < worldLightSampleCount(i); ++sampleIndex) {
+            vec3 towardLight, incoming;
+            if (!worldLightSample(i, sampleIndex, worldPos, N, towardLight, incoming)) continue;
+            float nl = max(dot(N, towardLight), 0.0);
+            if (shadowParams.z == 14.0) {
+                Lo += incoming * nl;
+                continue;
+            }
+            vec3 halfSum = V + towardLight;
+            vec3 halfVector = halfSum * inversesqrt(max(dot(halfSum, halfSum), 1e-12));
+            vec3 f = FresnelSchlick(max(dot(halfVector, V), 0.0), F0);
+            vec3 spec = DistributionGGX(N, halfVector, roughness) *
+                        GeometrySmith(N, V, towardLight, roughness) * f /
+                        (4.0 * NdotV * nl + 0.001);
+            vec3 lambert = (vec3(1.0) - f) * (1.0 - metallic) * albedo / PI;
+            Lo += (lambert + spec) * incoming * nl;
+        }
+    }
+    vec3 surfaceLe = textureLod(sampler2D(surfaceEmissionTex, defaultSampler), gUv, 0.0).rgb;
+    if (shadowParams.z == 15.0) {
+        imageStore(outColorImg, gPixel, vec4(surfaceLe, 1.0));
+        imageStore(outEnvSpecImg, gPixel, vec4(0.0));
+        return;
+    }
+    if (shadowParams.z != 14.0) Lo += surfaceLe;
+    vec3 skyE = worldSkyIrradiance(irradianceMap, defaultSampler, worldPos, N);
+    vec3 skyDiffuse = (vec3(1.0) - FresnelSchlickRoughness(NdotV, F0, roughness)) *
+                      (1.0 - metallic) * albedo / PI;
+    Lo += shadowParams.z == 14.0 ? skyE : skyDiffuse * skyE;
+    if (shadowParams.z == 14.0) {
+        imageStore(outColorImg, gPixel, vec4(Lo, 1.0));
+        imageStore(outEnvSpecImg, gPixel, vec4(0.0));
+        return;
+    }
+
+    vec4 outColor = vec4(Lo, 1.0);
+    vec4 outEnvSpec = vec4(0.0);
+    if (ambientLight.a >= 0.5) {
+        vec3 Fil = FresnelSchlickRoughness(max(dot(N, V), 0.0), F0, roughness);
+        vec3 kSil = Fil;
+        vec3 kDil = (vec3(1.0) - kSil) * (1.0 - metallic);
+        vec3 irradiance = textureLod(samplerCube(irradianceMap, defaultSampler), N, 0.0).rgb;
+        vec3 diffuseIBL = irradiance * albedo;
+        vec3 R = reflect(-V, N);
+        vec3 prefilteredColor = SamplePrefilteredEnvironment(R, roughness);
+        vec2 brdf = textureLod(sampler2D(brdfLUT, defaultSampler),
+                               vec2(max(dot(N, V), 0.0), roughness), 0.0).rg;
+        vec3 specularIBL = prefilteredColor * (Fil * brdf.x + brdf.y);
+        if (ambientLight.a > 1.5) {
+            outEnvSpec = vec4(specularIBL * IBL_SPECULAR_INTENSITY * clamp(orm.r, 0.0, 1.0), 1.0);
+        } else {
+            float ambientVisibility = mix(SHADOW_AMBIENT_SCALE, 1.0, 1.0);
+            float specularVisibility = mix(SHADOW_SPECULAR_SCALE, 1.0, 1.0);
+            outEnvSpec = vec4((kDil * diffuseIBL * IBL_DIFFUSE_INTENSITY * ambientVisibility +
+                               specularIBL * IBL_SPECULAR_INTENSITY * specularVisibility) * ao, 1.0);
+        }
+    }
+    imageStore(outColorImg, gPixel, outColor);
+    imageStore(outEnvSpecImg, gPixel, outEnvSpec);
+}

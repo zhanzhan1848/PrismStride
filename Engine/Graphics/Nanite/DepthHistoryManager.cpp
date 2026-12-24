@@ -2,6 +2,7 @@
 #include "../RHI/Core/RHIDevice.h"
 #include "../RHI/Core/RHICommand.h"
 #include "../Dawn/ShaderLoader.h"
+#include "Graphics/Utils/ComputeViewAccess.h"
 #include "../Utils/ShaderRegistry.h"
 #include <iostream>
 #include <fstream>
@@ -288,6 +289,7 @@ bool DepthHistoryManager::CreateCopyPipeline() {
     }
 
     rhi::DescriptorSetLayoutDesc layoutDesc{ 2, bindings };
+    utils::ExactComputeReads(device_->GetPlatform(), bindings, layoutDesc.bindingCount, {0});
     depth_copy_ds_layout_ = device_->CreateDescriptorSetLayout(layoutDesc);
     if (depth_copy_ds_layout_ == rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) return false;
 

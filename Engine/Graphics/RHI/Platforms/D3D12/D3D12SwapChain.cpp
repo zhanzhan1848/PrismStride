@@ -80,102 +80,27 @@ D3D12SwapChain::~D3D12SwapChain() { Destroy(); }
 bool D3D12SwapChain::createSwapChain() {
     D3D12Device& dev = static_cast<D3D12Device&>(device_);
 
-    // === R6（D3D12 视觉对齐第六轮）：factory 优先从设备派生 ===
-    // 原路径拿 selectAdapter() 里 CreateDXGIFactory2 枚举期新建的 factory
-    // 建交换链；该 factory 与设备/队列不保证同一 driver 实例，错配时
-    // CreateSwapChainForHwnd 返回 E_ACCESSDENIED（0x80070005，R6 Windows
-    // GTX1060 实测）。规范做法（D3D12 官方 sample）：ID3D12Device → QI
-    // IDXGIDevice → GetAdapter → GetParent 从设备自身派生 factory，
-    // 构造上保证 factory/adapter/queue 同 driver 实例。派生失败回退
-    // 枚举 factory（原路径）并 Warn。
-    //
-    // === R7（第七轮）结论：派生在 D3D12 上机制性不可能成功 ===
-    // ID3D12Device 不实现 IDXGIDevice（那是 D3D11-era 接口；设备侧
-    // QI 必然 E_NOINTERFACE）——R6 的派生永远走不到，实际建链的始终是
-    // 枚举 factory，且 LUID 已证一致（R7 排除 driver-instance 错配为
-    // E_ACCESSDENIED 根因）。保留本块仅为完整留痕三步 HRESULT（每步
-    // 失败 Warn 一行），回退枚举 factory 是预期正路，不是降级。
-    Microsoft::WRL::ComPtr<IDXGIFactory2> factoryFromDevice;
-    LUID derivedAdapterLuid{};
-    bool haveDerivedAdapterLuid = false;
-    // 首个失败步（默认 QI：D3D12 下必失败的那一步）——回退日志引用。
-    static constexpr const char* kDeriveStepQi = "QI IDXGIDevice";
-    HRESULT deriveFailHr = E_NOINTERFACE;
-    const char* deriveFailStep = kDeriveStepQi;
-    {
-        Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDevice;
-        Microsoft::WRL::ComPtr<IDXGIAdapter> deviceAdapter;
-        ID3D12Device* nativeDevice = dev.GetNativeDevice();
-        const HRESULT hrQi =
-            nativeDevice ? nativeDevice->QueryInterface(IID_PPV_ARGS(&dxgiDevice))
-                         : E_POINTER;
-        if (FAILED(hrQi)) {
-            deriveFailHr = hrQi;
-            deriveFailStep = kDeriveStepQi;
-            PRIMAL_LOG_STREAM(Warn, "RHI")
-                << "[D3D12SwapChain] derive factory 1/3 ID3D12Device->QI"
-                   "(IDXGIDevice) hr=0x" << std::hex
-                << static_cast<unsigned long>(hrQi) << std::dec
-                << " (ID3D12Device does not implement IDXGIDevice — D3D11-era"
-                   " path, E_NOINTERFACE expected on D3D12; R7)" << std::endl;
-        } else {
-            const HRESULT hrAdapter = dxgiDevice->GetAdapter(&deviceAdapter);
-            if (FAILED(hrAdapter)) {
-                deriveFailHr = hrAdapter;
-                deriveFailStep = "GetAdapter";
-                PRIMAL_LOG_STREAM(Warn, "RHI")
-                    << "[D3D12SwapChain] derive factory 2/3 IDXGIDevice->"
-                       "GetAdapter hr=0x" << std::hex
-                    << static_cast<unsigned long>(hrAdapter) << std::dec
-                    << " (R7)" << std::endl;
-            } else {
-                const HRESULT hrParent =
-                    deviceAdapter->GetParent(IID_PPV_ARGS(&factoryFromDevice));
-                if (FAILED(hrParent)) {
-                    deriveFailHr = hrParent;
-                    deriveFailStep = "GetParent(IDXGIFactory2)";
-                    PRIMAL_LOG_STREAM(Warn, "RHI")
-                        << "[D3D12SwapChain] derive factory 3/3 IDXGIAdapter->"
-                           "GetParent(IDXGIFactory2) hr=0x" << std::hex
-                        << static_cast<unsigned long>(hrParent) << std::dec
-                        << " (R7)" << std::endl;
-                } else {
-                    // 派生成功；deviceAdapter 即设备所在 adapter（LUID 留作
-                    // 失败诊断）。
-                    DXGI_ADAPTER_DESC derivedDesc{};
-                    if (SUCCEEDED(deviceAdapter->GetDesc(&derivedDesc))) {
-                        derivedAdapterLuid = derivedDesc.AdapterLuid;
-                        haveDerivedAdapterLuid = true;
-                    }
-                }
-            }
-        }
-    }
-    // 实际用于创建的 factory（借用指针，不持有引用）。
+    // The device retains both the enumerating factory and the adapter
+    // passed to D3D12CreateDevice. Verify the adapter before using the
+    // direct queue, including when the selected adapter is not ordinal 0.
     IDXGIFactory2* factory = nullptr;
-    if (factoryFromDevice) {
-        factory = factoryFromDevice.Get();
-    } else if (!dev.GetDxgiFactory(&factory) || !factory) {
-        PRIMAL_LOG_STREAM(Error, "RHI")
-            << "[D3D12SwapChain] DXGI factory unavailable "
-            << "(device-derived and enumeration both failed)" << std::endl;
+    auto* adapter = dev.GetNativeAdapter();
+    auto* native = dev.GetNativeDevice();
+    if (!dev.GetDxgiFactory(&factory) || !factory || !native || !adapter || !dev.GetGraphicsQueue()) {
+        PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12SwapChain] missing device, queue, adapter or DXGI factory";
         return false;
-    } else {
-        // QI 步失败（D3D12 常态）打规格口径文案；后续步失败打实际步名。
-        if (deriveFailStep == kDeriveStepQi) {
-            PRIMAL_LOG_STREAM(Warn, "RHI")
-                << "[D3D12SwapChain] device-derived factory unavailable "
-                   "(QI IDXGIDevice hr=0x" << std::hex
-                << static_cast<unsigned long>(deriveFailHr) << std::dec
-                << ": ID3D12Device does not implement IDXGIDevice — D3D11-era"
-                   " path; using enumeration factory, R7)" << std::endl;
-        } else {
-            PRIMAL_LOG_STREAM(Warn, "RHI")
-                << "[D3D12SwapChain] device-derived factory unavailable "
-                   "(" << deriveFailStep << " hr=0x" << std::hex
-                << static_cast<unsigned long>(deriveFailHr) << std::dec
-                << "; using enumeration factory, R7)" << std::endl;
-        }
+    }
+    DXGI_ADAPTER_DESC1 selected{};
+    const HRESULT descResult = adapter->GetDesc1(&selected);
+    if (FAILED(descResult)) {
+        PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12SwapChain] GetDesc1 failed hr=0x"
+            << std::hex << static_cast<unsigned long>(descResult) << std::dec;
+        return false;
+    }
+    const LUID luid = native->GetAdapterLuid();
+    if (selected.AdapterLuid.LowPart != luid.LowPart || selected.AdapterLuid.HighPart != luid.HighPart) {
+        PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12SwapChain] device and selected adapter LUID mismatch";
+        return false;
     }
 
     // 窗口句柄契约（M0 §8.1）：platform::window_handle（Win32=HWND）直传。
@@ -225,8 +150,7 @@ bool D3D12SwapChain::createSwapChain() {
 
     // R6 预检证据（成功路径也留痕）：factory 来源与关键创建参数一目了然。
     PRIMAL_LOG_STREAM(Info, "RHI")
-        << "[D3D12SwapChain] create: factory="
-        << (factoryFromDevice ? "device-derived" : "enumeration")
+        << "[D3D12SwapChain] create: factory=enumeration adapter_luid_match=1"
         << " hwnd=0x" << std::hex << static_cast<void*>(hwnd) << std::dec
         << " size=" << scDesc.Width << "x" << scDesc.Height
         << " BufferCount=" << scDesc.BufferCount << std::endl;
@@ -325,14 +249,6 @@ bool D3D12SwapChain::createSwapChain() {
                 << "[D3D12SwapChain] diag adapter LUID unavailable"
                 << " (deviceDesc=" << haveDevAdapter
                 << " factoryEnum0Desc=" << haveFactoryAdapter << ")" << std::endl;
-        }
-        if (haveDerivedAdapterLuid) {
-            PRIMAL_LOG_STREAM(Error, "RHI")
-                << "[D3D12SwapChain] diag derivation chain LUID=0x" << std::hex
-                << static_cast<unsigned long>(derivedAdapterLuid.HighPart)
-                << ':' << derivedAdapterLuid.LowPart << std::dec
-                << " (device-derived factory; must equal device LUID above)"
-                << std::endl;
         }
         // R7：E_ACCESSDENIED 的三个已知成因按命中概率排列（首位=本轮根因，
         // 双 Initialize 已由幂等守卫防护；仍出现时查后两项）。

@@ -3,6 +3,7 @@
 #include "Graphics/RenderGraph/RenderGraphBuilder.h"
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include "Graphics/RHI/Core/RHICommand.h"
+#include "Graphics/Utils/ComputeViewAccess.h"
 #include "Graphics/Utils/ShaderRegistry.h"
 #include "Graphics/Dawn/ShaderLoader.h"
 #include "Graphics/RenderGraph/LumenCompareCapture.h"
@@ -198,6 +199,7 @@ static bool EnsurePipeline(RHIDeviceBase& device, u32 width, u32 height) {
     DescriptorSetLayoutDesc dslDesc;
     dslDesc.bindingCount = bindingCount;
     dslDesc.bindings = bindings;
+    utils::ExactComputeReads(platform, bindings, dslDesc.bindingCount, {0, 1, 2, 5, 6});
     s_DSL = device.CreateDescriptorSetLayout(dslDesc);
 
     PipelineLayoutDesc layoutDesc;
@@ -304,16 +306,15 @@ const TAAPassData& AddTAAPass(RenderGraph& graph, RGResourceHandle inputHDR,
     static bool s_DiagDepthFallback = false;
     if (depthActive && !s_DiagDepthActive) {
         s_DiagDepthActive = true;
-        PRIMAL_LOG_STREAM(Error, "Render") << "[TAA] depth reprojection active (matrix reprojection + "
+        PRIMAL_LOG_STREAM(Info, "Render") << "[TAA] depth reprojection active (matrix reprojection + "
                      "prev-depth disocclusion)" << std::endl;
     } else if (!depthActive && !s_DiagDepthFallback && s_Pipeline != handles::INVALID_PIPELINE &&
                graph.GetDevice().GetPlatform() != RHIPlatform::Dawn) {
         s_DiagDepthFallback = true;
-        PRIMAL_LOG_STREAM(Error, "Render") << "[TAA] depth reprojection inactive — ";
-        if (depth == nullptr) PRIMAL_LOG_STREAM(Error, "Render") << "no depth inputs (first frame or Render()-path only)";
-        else if (depth->currDepth == handles::INVALID_RESOURCE) PRIMAL_LOG_STREAM(Error, "Render") << "currDepth invalid";
-        else PRIMAL_LOG_STREAM(Error, "Render") << "prevDepth invalid";
-        PRIMAL_LOG_STREAM(Error, "Render") << "; using velocity fallback" << std::endl;
+        const char* reason = !depth ? "no depth inputs (first frame or Render()-path only)" :
+            depth->currDepth == handles::INVALID_RESOURCE ? "currDepth invalid" : "prevDepth invalid";
+        PRIMAL_LOG_STREAM(Info, "Render") << "[TAA] depth reprojection inactive — " << reason
+                                          << "; using velocity fallback" << std::endl;
     }
 
     // currDepth is RG-external (GPUDrivenDrawPipeline's GBuffer depth): import

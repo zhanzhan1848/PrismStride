@@ -18,6 +18,9 @@ public:
     bool End() override;
     bool Submit(u32 waitFlags) override;
     bool WaitForCompletion() override;
+    // Explicit timeout override for cold-compile warmup submissions only.
+    // Steady-state frames must continue using WaitForCompletion() (5000ms hardware budget).
+    bool WaitForCompletionWithTimeout(u32 timeoutMs);
 
     // Render pass
     void BeginRenderPass(const RenderPassDesc& desc) override;
@@ -75,6 +78,7 @@ private:
     bool endImpl() override;
     bool submitImpl(u32 waitFlags) override;
     bool waitForCompletionImpl() override;
+    bool waitForCompletionWithTimeoutImpl(u32 minTimeoutMs);
 
     DawnDevice& device_;
     WGPUCommandEncoder wgpuEncoder_ = nullptr;

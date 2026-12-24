@@ -210,6 +210,8 @@ private:
     rhi::ShaderHandle LoadBuiltinFragment(const char* sourceName, const char* entry, const char* wgslModule);
     void CreateShaders();
     void CreatePipelines();
+    bool PrepareVTPipeline();
+    bool PrepareLightingPipeline();
     void CreateDescriptorLayouts();
     void CreatePersistentResources();
     void CreateSamplers();

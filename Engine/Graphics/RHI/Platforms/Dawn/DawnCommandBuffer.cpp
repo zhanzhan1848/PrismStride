@@ -109,6 +109,18 @@ bool DawnCommandBuffer::WaitForCompletion() {
     return result;
 }
 
+bool DawnCommandBuffer::WaitForCompletionWithTimeout(u32 timeoutMs) {
+    if (GetState() != CommandBufferState::Submitted) {
+        return false;
+    }
+
+    bool result = waitForCompletionWithTimeoutImpl(timeoutMs);
+    if (result) {
+        SetState(CommandBufferState::Executed);
+    }
+    return result;
+}
+
 // === Lifecycle (private impl) ===
 
 void DawnCommandBuffer::destroyImpl() {
@@ -207,8 +219,16 @@ bool DawnCommandBuffer::submitImpl(u32 waitFlags) {
 }
 
 bool DawnCommandBuffer::waitForCompletionImpl() {
+    return waitForCompletionWithTimeoutImpl(0u);
+}
+
+bool DawnCommandBuffer::waitForCompletionWithTimeoutImpl(u32 minTimeoutMs) {
     WGPUInstance wgpuInstance = device_.GetInstance();
     if (!wgpuInstance) return false;
+    if (device_.IsDeviceLost()) {
+        PRIMAL_LOG_STREAM(Error, "RHI") << "[DawnCommandBuffer] WaitForCompletion aborted: device already lost" << std::endl;
+        return false;
+    }
     // Processing events is not a completion fence. Wait for the queue's
     // callback covering the work submitted before this request.
     struct Completion { std::atomic<bool> done{false}; bool success = false; };
@@ -225,18 +245,37 @@ bool DawnCommandBuffer::waitForCompletionImpl() {
     };
     wgpuQueueOnSubmittedWorkDone(device_.GetQueue(), callback);
     auto startTime = std::chrono::steady_clock::now();
-    const auto timeout = std::chrono::seconds(5);
+#ifdef __EMSCRIPTEN__
+    constexpr bool kIsEmscripten = true;
+#else
+    constexpr bool kIsEmscripten = false;
+#endif
+    DawnQueueWaitPolicy policy = SelectDawnQueueWaitPolicy(kIsEmscripten, device_.IsSoftwareAdapter());
+    if (minTimeoutMs > 0u) {
+        policy.timeoutMs = std::max(policy.timeoutMs, minTimeoutMs);
+    }
     while (!completion->done) {
-        wgpuInstanceProcessEvents(wgpuInstance);
-        if (completion->done) break;
-        if (std::chrono::steady_clock::now() - startTime > timeout) {
-            PRIMAL_LOG_STREAM(Error, "RHI") << "[DawnCommandBuffer] WaitForCompletion timed out" << std::endl;
+        if (device_.IsDeviceLost()) {
+            PRIMAL_LOG_STREAM(Error, "RHI") << "[DawnCommandBuffer] WaitForCompletion aborted: device lost" << std::endl;
             return false;
         }
+        wgpuInstanceProcessEvents(wgpuInstance);
+        if (completion->done) break;
+        const auto elapsedMs = static_cast<uint32_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - startTime).count());
+        if (elapsedMs > policy.timeoutMs) {
+            PRIMAL_LOG_STREAM(Error, "RHI") << "[DawnCommandBuffer] WaitForCompletion timed out after "
+                      << elapsedMs << "ms (budget=" << policy.timeoutMs
+                      << "ms, softwareAdapter=" << (device_.IsSoftwareAdapter() ? "true" : "false")
+                      << ")" << std::endl;
+            return false;
+        }
+        const uint32_t sleepMs = policy.SleepMsForElapsed(elapsedMs);
 #ifdef __EMSCRIPTEN__
-        emscripten_sleep(0);
+        emscripten_sleep(sleepMs);
 #else
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
 #endif
     }
     if (!completion->success)

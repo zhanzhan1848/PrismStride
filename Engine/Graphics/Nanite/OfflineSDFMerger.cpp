@@ -100,15 +100,19 @@ static void PropagateMeshSDF(OfflineSDFMerger::MeshSDF& sdf) {
 }
 
 u32 OfflineSDFMerger::LoadFromPipelineModel(const char* filePath, bool signed_encoding) {
-    signed_encoding_ = signed_encoding;
+    // Commit only a complete parse. A missing or truncated later group must
+    // not publish earlier mesh SDFs or change their distance encoding.
+    utl::vector<MeshSDF> parsed;
+    if (!filePath) return 0;
     std::ifstream file(filePath, std::ios::binary | std::ios::ate);
     if (!file.is_open()) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[OfflineSDFMerger] Failed to open: " << filePath << std::endl;
         return 0;
     }
-    std::streamsize size = file.tellg();
+    const std::streamsize size = file.tellg();
+    if (size < 8 || static_cast<u64>(size) > SIZE_MAX) return 0;
     file.seekg(0, std::ios::beg);
-    std::vector<u8> buffer(size);
+    std::vector<u8> buffer(static_cast<size_t>(size));
     if (!file.read(reinterpret_cast<char*>(buffer.data()), size)) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[OfflineSDFMerger] Failed to read: " << filePath << std::endl;
         return 0;
@@ -116,10 +120,25 @@ u32 OfflineSDFMerger::LoadFromPipelineModel(const char* filePath, bool signed_en
 
     const u8* data = buffer.data();
     size_t off = 0;
+    auto skip = [&](u64 bytes) {
+        if (bytes > buffer.size() - off) return false;
+        off += static_cast<size_t>(bytes);
+        return true;
+    };
+    auto readCounted = [&](u32 stride, u32& count) -> const u8* {
+        if (buffer.size() - off < 4) return nullptr;
+        count = ReadU32(data, off);
+        off += 4;
+        const u8* start = data + off;
+        return skip(u64(count) * stride) ? start : nullptr;
+    };
+    auto skipCounted = [&](u32 stride) {
+        u32 count;
+        return readCounted(stride, count) != nullptr;
+    };
 
     // Current pipeline blobs lead with a length-prefixed scene name, often
     // empty in Sponza. Older blobs started directly with the material count.
-    if (buffer.size() < 8) return 0;
     const u32 nameSize = ReadU32(data, 0);
     if (nameSize <= 200 && nameSize <= buffer.size() - 8 &&
         std::all_of(data + 4, data + 4 + nameSize, [](u8 c) { return c >= 32 && c <= 126; }))
@@ -148,241 +167,178 @@ u32 OfflineSDFMerger::LoadFromPipelineModel(const char* filePath, bool signed_en
     // Sponza). The old 100-group cap rejected the new layout outright.
     if (numLods == 0 || numLods > 100000) return 0;
 
-    u32 sdfFound = 0;
-
     // Group headers and their meshes interleave: header, meshCount meshes,
     // next header, ... Walk them in lockstep (a pre-scan of headers would
     // consume bytes the flat mesh loop then misparses).
     for (u32 g = 0; g < numLods; ++g) {
-        if (off + 8 > (size_t)size) break;
-        u32 lodNameLen = ReadU32(data, off); off += 4 + lodNameLen;
-        u32 meshCount = ReadU32(data, off); off += 4;
-        if (meshCount > 100000) break;
+        if (!skipCounted(1) || buffer.size() - off < 4) return 0; // LOD name
+        const u32 meshCount = ReadU32(data, off);
+        off += 4;
+        if (meshCount > 100000) return 0;
 
         for (u32 i = 0; i < meshCount; ++i) {
-        if (off + 32 > (size_t)size) {
-            PRIMAL_LOG_STREAM(Error, "Render") << "[OfflineSDFMerger] Stop at mesh " << i << ": off=" << off << " size=" << size << std::endl;
-            break;
-        }
+            u32 nameLen;
+            const auto* name = readCounted(1, nameLen);
+            if (!name || nameLen > 200 || buffer.size() - off < 32) return 0;
+            const u32 lodId = ReadU32(data, off);
+            const u32 elemSize = ReadU32(data, off + 8);
+            const u32 elemType = ReadU32(data, off + 12);
+            const u32 vertCount = ReadU32(data, off + 16);
+            const u32 idxSize = ReadU32(data, off + 20);
+            const u32 idxCount = ReadU32(data, off + 24);
+            off += 32; // includes material and LOD threshold
 
-        // Mesh header (Compact format)
-        u32 nameLen = ReadU32(data, off); off += 4;
-        if (nameLen > 200) {
-            PRIMAL_LOG_STREAM(Error, "Render") << "[OfflineSDFMerger] Bad nameLen=" << nameLen << " at mesh " << i << " off=" << off-4 << std::endl;
-            break;
-        }
-        const std::string sourceName(reinterpret_cast<const char*>(data + off), nameLen);
-        off += nameLen;
+            const size_t positionOffset = off;
+            if ((idxSize != 2 && idxSize != 4) ||
+                !skip(12ull * vertCount) || !skip(u64(elemSize) * vertCount) ||
+                !skip(u64(idxSize) * idxCount)) return 0;
 
-        u32 lodId    = ReadU32(data, off); off += 4;
-        int32_t  matIdx  = (int32_t)ReadU32(data, off); off += 4;
-        u32 elemSize = ReadU32(data, off); off += 4;
-        u32 elemType = ReadU32(data, off); off += 4;
-        u32 vertCount= ReadU32(data, off); off += 4;
-        u32 idxSize  = ReadU32(data, off); off += 4;
-        u32 idxCount = ReadU32(data, off); off += 4;
-        off += 4; // lodThreshold (f32)
+            // Pipeline meshes always include MSHL and SDF, even when empty.
+            // Never try to read a new group from a non-pipeline mesh payload.
+            if (buffer.size() - off < 4 || ReadU32(data, off) != 0x4C48534Du) return 0;
+            off += 4;
+            if (!skipCounted(60) || !skipCounted(4) || !skipCounted(1)) return 0;
+            if (buffer.size() - off < 40 || ReadU32(data, off) != 0x20464453u) return 0;
+            off += 4;
+            MeshSDF sdf{};
+            for (auto& v : sdf.resolution) { v = ReadU32(data, off); off += 4; }
+            for (auto& v : sdf.bounds_min) { v = ReadF32(data, off); off += 4; }
+            for (auto& v : sdf.bounds_max) { v = ReadF32(data, off); off += 4; }
 
-        const size_t positionOffset = off;
-        // Skip position + element + index buffers (no padding in pipeline format)
-        off += 12 * vertCount;       // positions
-        off += elemSize * vertCount; // elements
-        off += idxSize * idxCount;   // indices
+            u32 dataCount, voxCount, vfCount;
+            const u8* distances = readCounted(2, dataCount);
+            const u8* voxels = readCounted(1, voxCount);
+            if (!distances || !voxels || !readCounted(2, vfCount) ||
+                dataCount >= 100000000 || voxCount >= 100000000 || vfCount >= 100000000) return 0;
 
-        // Skip MSHL section
-        if (off + 8 <= (size_t)size) {
-            u32 magic = ReadU32(data, off);
-            if (magic == 0x4C48534D) { // 'MSHL'
+            // Consume sidecars before skipping LODs or unusable bounds.
+            if (elemType & 0x10) {
+                if (buffer.size() - off < 4 || ReadU32(data, off) != 0x4D4C5655u) return 0; // UVLM
                 off += 4;
-                u32 mlCount = ReadU32(data, off); off += 4;
-                off += mlCount * 60; // meshlet structs (60 bytes each)
-                u32 mlvCount = ReadU32(data, off); off += 4 + mlvCount * 4;
-                u32 mltCount = ReadU32(data, off); off += 4 + mltCount;
-            } else {
-                // No MSHL — this shouldn't happen for pipeline models.
-                // Skip to next: we can't continue safely.
-                break;
+                u32 uvCount;
+                if (!readCounted(8, uvCount) || uvCount != vertCount) return 0;
             }
-        }
-
-        // Check for SDF section (all meshes may have it — LOD1+ too).
-        // We skip the SDF data for non-LOD0 meshes but must consume the bytes
-        // so the offset points to the next mesh header.
-        if (off + 8 <= (size_t)size) {
-            u32 sdfMagic = ReadU32(data, off);
-            if (sdfMagic == 0x20464453) { // 'SDF '
+            if (elemType & 0x20) {
+                if (buffer.size() - off < 4) return 0;
+                const u32 magic = ReadU32(data, off);
                 off += 4;
-                // Read header (needed to compute total SDF size for skipping).
-                u32 sres[3];
-                sres[0] = ReadU32(data, off); off += 4;
-                sres[1] = ReadU32(data, off); off += 4;
-                sres[2] = ReadU32(data, off); off += 4;
-                f32 sbmin[3], sbmax[3];
-                for (int j = 0; j < 3; ++j) { sbmin[j] = ReadF32(data, off); off += 4; }
-                for (int j = 0; j < 3; ++j) { sbmax[j] = ReadF32(data, off); off += 4; }
+                if (magic == 0x32424443u) { // CDB2
+                    if (buffer.size() - off < 4 || ReadU32(data, off) != 2u) return 0;
+                    off += 4;
+                } else if (magic != 0x4B424443u) return 0; // CDBK
+                if (!skipCounted(32) || !skipCounted(32)) return 0;
+            }
 
-                f32 sdim = std::max({sbmax[0]-sbmin[0], sbmax[1]-sbmin[1], sbmax[2]-sbmin[2]});
-                if (sdim < 1e-6f) sdim = 1.0f;
+            if (!dataCount && !voxCount && !vfCount) continue;
+            const auto& sres = sdf.resolution;
+            const u64 plane = u64(sres[0]) * sres[1];
+            if (!dataCount || plane > dataCount || plane * sres[2] != dataCount ||
+                (voxCount && voxCount != dataCount) || (vfCount && vfCount != 4ull * dataCount)) return 0;
+            if (lodId != 0xFFFFFFFFu && lodId != 0) continue;
 
-                // Only LOD0 meshes store SDF for the merge. LOD0 is
-                // 0xFFFFFFFF in the legacy single-group layout and 0 in the
-                // 2026-09 multi-group (signed_v4) layout; LOD1+ use 1..N in
-                // both.
-                if (lodId == 0xFFFFFFFF || lodId == 0) {
-                    MeshSDF sdf{};
-                    sdf.resolution[0] = sres[0]; sdf.resolution[1] = sres[1]; sdf.resolution[2] = sres[2];
-                    for (int j = 0; j < 3; ++j) { sdf.bounds_min[j] = sbmin[j]; sdf.bounds_max[j] = sbmax[j]; }
-                    sdf.max_dim = sdim;
+            const auto& sbmin = sdf.bounds_min;
+            const auto& sbmax = sdf.bounds_max;
+            f32 sdim = std::max({sbmax[0]-sbmin[0], sbmax[1]-sbmin[1], sbmax[2]-sbmin[2]});
+            if (sdim < 1e-6f) sdim = 1.0f;
+            sdf.max_dim = sdim;
+            const std::string sourceName(reinterpret_cast<const char*>(name), nameLen);
+            // Sanity filter: a minority of baked SDF sections in the
+            // shipped pipeline model carry garbage bounds (observed
+            // sdim 365..104460, e.g. ±14933) — their AABBs blanket
+            // the whole scene and poison every merged voxel with a
+            // constant ~900 distance field (all rays instantly miss).
+            // Sponza-scale geometry tops out ~75 units; anything past
+            // 150 or non-finite is a broken bake, not real geometry.
+            // (data/voxels/vf bytes are already consumed above.)
+            const bool boundsFinite =
+                std::isfinite(sbmin[0]) && std::isfinite(sbmin[1]) &&
+                std::isfinite(sbmin[2]) && std::isfinite(sbmax[0]) &&
+                std::isfinite(sbmax[1]) && std::isfinite(sbmax[2]);
+            if (!boundsFinite || sdim > 150.0f) {
+                PRIMAL_LOG_STREAM(Error, "Render") << "[OfflineSDFMerger] Rejected broken SDF bake"
+                          << " (sdim=" << sdim << " finite=" << boundsFinite << ")" << std::endl;
+                continue;
+            }
+            sdf.data.resize(dataCount);
+            std::memcpy(sdf.data.data(), distances, size_t(dataCount) * sizeof(u16));
+            if (voxCount) {
+                sdf.voxels.resize(voxCount);
+                std::memcpy(sdf.voxels.data(), voxels, voxCount);
+            }
 
-                    u32 dataCount = ReadU32(data, off); off += 4;
-                    if (dataCount > 0 && dataCount < 100000000) {
-                        sdf.data.resize(dataCount);
-                        std::memcpy(sdf.data.data(), data + off, dataCount * sizeof(uint16_t));
-                        off += dataCount * 2;
-                    }
-                    u32 voxCount = ReadU32(data, off); off += 4;
-                    if (voxCount > 0 && voxCount < 100000000) {
-                        sdf.voxels.resize(voxCount);
-                        std::memcpy(sdf.voxels.data(), data + off, voxCount);
-                        off += voxCount;
-                    }
-                    u32 vfCount = ReadU32(data, off); off += 4;
-                    if (vfCount < 100000000) off += vfCount * 2;
-
-                    // Sanity filter: a minority of baked SDF sections in the
-                    // shipped pipeline model carry garbage bounds (observed
-                    // sdim 365..104460, e.g. ±14933) — their AABBs blanket
-                    // the whole scene and poison every merged voxel with a
-                    // constant ~900 distance field (all rays instantly miss).
-                    // Sponza-scale geometry tops out ~75 units; anything past
-                    // 150 or non-finite is a broken bake, not real geometry.
-                    // (data/voxels/vf bytes are already consumed above.)
-                    const bool boundsFinite =
-                        std::isfinite(sbmin[0]) && std::isfinite(sbmin[1]) &&
-                        std::isfinite(sbmin[2]) && std::isfinite(sbmax[0]) &&
-                        std::isfinite(sbmax[1]) && std::isfinite(sbmax[2]);
-                    const bool layoutConsistent =
-                        (u64)sdf.resolution[0] * sdf.resolution[1] * sdf.resolution[2] ==
-                        (u64)sdf.data.size();
-                    if (!boundsFinite || sdim > 150.0f || !layoutConsistent) {
-                        PRIMAL_LOG_STREAM(Error, "Render") << "[OfflineSDFMerger] Rejected broken SDF bake"
-                                  << " (sdim=" << sdim
-                                  << " finite=" << boundsFinite
-                                  << " consistent=" << layoutConsistent << ")" << std::endl;
-                        continue;
-                    }
-
-                    if (geometry_decode_) {
-                        // Baker encodes with unpadded geometry span. Check
-                        // this mesh's padding, not a global 1/1.4 guess.
-                        if (!signed_encoding_ || !vertCount || positionOffset + u64(vertCount)*12u > buffer.size()) return 0;
-                        float geometryMin[3]={1e30f,1e30f,1e30f}, geometryMax[3]={-1e30f,-1e30f,-1e30f};
-                        u32 finiteVertices=0;
-                        for (u32 vi=0;vi<vertCount;++vi) {
-                            float p[3];
-                            std::memcpy(p,data+positionOffset+size_t(vi)*12u,12);
-                            if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) continue;
-                            ++finiteVertices;
-                            for (int k=0;k<3;++k) { geometryMin[k]=std::min(geometryMin[k],p[k]); geometryMax[k]=std::max(geometryMax[k],p[k]); }
-                        }
-                        if (!finiteVertices) return 0;
-                        float encodingSpan=std::max({geometryMax[0]-geometryMin[0],geometryMax[1]-geometryMin[1],geometryMax[2]-geometryMin[2]});
-                        if (!std::isfinite(encodingSpan) || encodingSpan<.0001f) encodingSpan=1.f;
-                        for (int k=0;k<3;++k) {
-                            if (std::abs(geometryMin[k]-encodingSpan*.2f-sbmin[k])>1e-5f ||
-                                std::abs(geometryMax[k]+encodingSpan*.2f-sbmax[k])>1e-5f) {
-                                PRIMAL_LOG_STREAM(Error,"Render") << "[SDFGeometryDecode] padding contract mismatch: " << sourceName << std::endl;
-                                return 0;
-                            }
-                        }
-                        sdf.max_dim=encodingSpan; // Before propagation/decode.
-                    }
-
-                    if (!sdf.data.empty()) {
-                        // Per-mesh parse diagnostics: decode a few samples to
-                        // verify the section layout (bad offset/scale shows up
-                        // here as implausible distances immediately).
-                        if (mesh_sdfs_.size() < 3 || sdim > 100.0f ||
-                            (sdf.resolution[0] * sdf.resolution[1] * sdf.resolution[2]) !=
-                                (u32)sdf.data.size()) {
-                            u32 vmin = 0xFFFFFFFFu, vmax = 0;
-                            for (u32 i = 0; i < sdf.data.size(); i += std::max<u32>(1u, sdf.data.size() / 4096u)) {
-                                vmin = std::min(vmin, (u32)sdf.data[i]);
-                                vmax = std::max(vmax, (u32)sdf.data[i]);
-                            }
-                            u32 voxNZ = 0;
-                            for (u32 i = 0; i < sdf.voxels.size(); ++i) voxNZ += sdf.voxels[i] ? 1 : 0;
-                            PRIMAL_LOG_STREAM(Error, "Render") << "[SDFParse] mesh#" << mesh_sdfs_.size()
-                                      << " res=" << sdf.resolution[0] << "x" << sdf.resolution[1]
-                                      << "x" << sdf.resolution[2]
-                                      << " data=" << sdf.data.size()
-                                      << " (res3=" << (u64)sdf.resolution[0] * sdf.resolution[1] * sdf.resolution[2] << ")"
-                                      << " vox=" << sdf.voxels.size() << " nz=" << voxNZ
-                                      << " signed=" << signed_encoding_
-                                      << " sdim=" << sdim
-                                      << " bounds=[" << sbmin[0] << "," << sbmin[1] << "," << sbmin[2]
-                                      << "]-[" << sbmax[0] << "," << sbmax[1] << "," << sbmax[2] << "]"
-                                      << " u16min=" << vmin << " u16max=" << vmax
-                                      << " dmax=" << (signed_encoding_
-                                          ? (f32)vmax / 65535.0f * 2.0f * sdim - sdim
-                                          : (f32)vmax / 65535.0f * sdim)
-                                      << std::endl;
-                        }
-                        // M3-A1: propagate clamped air to true distances
-                        // before the merge consumes the field (SDF_NO_
-                        // PROPAGATE=1 disables for A/B).
-                        if (!std::getenv("SDF_NO_PROPAGATE"))
-                            PropagateMeshSDF(sdf);
-                        sdf.source_name = sourceName;
-                        mesh_sdfs_.push_back(std::move(sdf));
-                        sdfFound++;
-                    }
-                } else {
-                    // Non-LOD0: skip SDF data without storing.
-                    u32 dataCount = ReadU32(data, off); off += 4 + dataCount * 2;
-                    u32 voxCount = ReadU32(data, off); off += 4 + voxCount;
-                    u32 vfCount = ReadU32(data, off); off += 4;
-                    if (vfCount < 100000000) off += vfCount * 2;
+            if (geometry_decode_) {
+                // Baker encodes with unpadded geometry span. Check
+                // this mesh's padding, not a global 1/1.4 guess.
+                if (!signed_encoding || !vertCount || positionOffset + u64(vertCount)*12u > buffer.size()) return 0;
+                float geometryMin[3]={1e30f,1e30f,1e30f}, geometryMax[3]={-1e30f,-1e30f,-1e30f};
+                u32 finiteVertices=0;
+                for (u32 vi=0;vi<vertCount;++vi) {
+                    float p[3];
+                    std::memcpy(p,data+positionOffset+size_t(vi)*12u,12);
+                    if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) continue;
+                    ++finiteVertices;
+                    for (int k=0;k<3;++k) { geometryMin[k]=std::min(geometryMin[k],p[k]); geometryMax[k]=std::max(geometryMax[k],p[k]); }
                 }
+                if (!finiteVertices) return 0;
+                float encodingSpan=std::max({geometryMax[0]-geometryMin[0],geometryMax[1]-geometryMin[1],geometryMax[2]-geometryMin[2]});
+                if (!std::isfinite(encodingSpan) || encodingSpan<.0001f) encodingSpan=1.f;
+                for (int k=0;k<3;++k) {
+                    if (std::abs(geometryMin[k]-encodingSpan*.2f-sbmin[k])>1e-5f ||
+                        std::abs(geometryMax[k]+encodingSpan*.2f-sbmax[k])>1e-5f) {
+                        PRIMAL_LOG_STREAM(Error,"Render") << "[SDFGeometryDecode] padding contract mismatch: " << sourceName << std::endl;
+                        return 0;
+                    }
+                }
+                sdf.max_dim=encodingSpan; // Before propagation/decode.
             }
-        }
 
-        // A9 Lightmap UV sidecar: flagged by bit 0x10 in elemType, a "UVLM"
-        // section (magic | uv_count | uv_count * f32 u,v) trails the SDF
-        // block. Must be consumed or the next mesh header misparses.
-        if ((elemType & 0x10) && off + 8 <= (size_t)size) {
-            off += 4; // UVLM magic
-            u32 uvlmCount = ReadU32(data, off); off += 4;
-            off += (size_t)uvlmCount * 8;
+            // Per-mesh parse diagnostics: decode a few samples to
+            // verify the section layout (bad offset/scale shows up
+            // here as implausible distances immediately).
+            if (parsed.size() < 3 || sdim > 100.0f ||
+                (sdf.resolution[0] * sdf.resolution[1] * sdf.resolution[2]) !=
+                    (u32)sdf.data.size()) {
+                u32 vmin = 0xFFFFFFFFu, vmax = 0;
+                for (u32 i = 0; i < sdf.data.size(); i += std::max<u32>(1u, sdf.data.size() / 4096u)) {
+                    vmin = std::min(vmin, (u32)sdf.data[i]);
+                    vmax = std::max(vmax, (u32)sdf.data[i]);
+                }
+                u32 voxNZ = 0;
+                for (u32 i = 0; i < sdf.voxels.size(); ++i) voxNZ += sdf.voxels[i] ? 1 : 0;
+                PRIMAL_LOG_STREAM(Error, "Render") << "[SDFParse] mesh#" << parsed.size()
+                          << " res=" << sdf.resolution[0] << "x" << sdf.resolution[1]
+                          << "x" << sdf.resolution[2]
+                          << " data=" << sdf.data.size()
+                          << " (res3=" << (u64)sdf.resolution[0] * sdf.resolution[1] * sdf.resolution[2] << ")"
+                          << " vox=" << sdf.voxels.size() << " nz=" << voxNZ
+                          << " signed=" << signed_encoding
+                          << " sdim=" << sdim
+                          << " bounds=[" << sbmin[0] << "," << sbmin[1] << "," << sbmin[2]
+                          << "]-[" << sbmax[0] << "," << sbmax[1] << "," << sbmax[2] << "]"
+                          << " u16min=" << vmin << " u16max=" << vmax
+                          << " dmax=" << (signed_encoding
+                              ? (f32)vmax / 65535.0f * 2.0f * sdim - sdim
+                              : (f32)vmax / 65535.0f * sdim)
+                          << std::endl;
+            }
+            // M3-A1: propagate clamped air to true distances
+            // before the merge consumes the field (SDF_NO_
+            // PROPAGATE=1 disables for A/B).
+            if (!std::getenv("SDF_NO_PROPAGATE"))
+                PropagateMeshSDF(sdf);
+            sdf.source_name = sourceName;
+            parsed.push_back(std::move(sdf));
         }
-
-        // T4.2 card bake: flagged by bit 0x20, a "CDBK" section (magic |
-        // card_count | cards | surfel_count | surfels, 32 B per record)
-        // trails the UVLM section. Same consume-or-misparse contract.
-        if (elemType & 0x20) {
-            if (off + 8 > buffer.size()) return 0;
-            const u32 magic = ReadU32(data, off); off += 4;
-            if (magic == 0x32424443u) {
-                if (off + 8 > buffer.size() || ReadU32(data, off) != 2u) return 0;
-                off += 4;
-            } else if (magic != 0x4B424443u) return 0;
-            u32 cardCount = ReadU32(data, off); off += 4;
-            if (cardCount > (buffer.size() - off) / 32) return 0;
-            off += (size_t)cardCount * 32;
-            if (off + 4 > buffer.size()) return 0;
-            u32 surfelCount = ReadU32(data, off); off += 4;
-            if (surfelCount > (buffer.size() - off) / 32) return 0;
-            off += (size_t)surfelCount * 32;
-        }
-        continue;
-    } // end mesh loop
-    } // end lod-group loop
+    }
 
     // Compute global bounds
-    if (mesh_sdfs_.empty()) {
+    if (parsed.empty()) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[OfflineSDFMerger] No SDF data found in " << filePath << std::endl;
         return 0;
     }
+
+    mesh_sdfs_ = std::move(parsed);
+    signed_encoding_ = signed_encoding;
 
     // Compute global bounds — filter out extreme outlier meshes (e.g. physics
     // cloth meshes with distant vertices). Sponza fits within ~±100 units.
@@ -412,6 +368,7 @@ u32 OfflineSDFMerger::LoadFromPipelineModel(const char* filePath, bool signed_en
     extent_ = maxPt - origin_;
     voxel_size_ = std::max({math::component(extent_, 0), math::component(extent_, 1), math::component(extent_, 2)}) / (f32)GLOBAL_RES;
 
+    const auto sdfFound = static_cast<u32>(mesh_sdfs_.size());
     PRIMAL_LOG_STREAM(Error, "Render") << "[OfflineSDFMerger] Loaded " << sdfFound << " mesh SDFs"
               << ", global bounds: (" << math::component(origin_, 0) << "," << math::component(origin_, 1) << "," << math::component(origin_, 2)
               << ") extent=(" << math::component(extent_, 0) << "," << math::component(extent_, 1) << "," << math::component(extent_, 2) << ")"

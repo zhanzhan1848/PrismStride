@@ -347,13 +347,24 @@ u32 RHIDeviceManager::RegisterDevice(RHIDeviceBase* device) {
  * @brief 注销设备
  * @param deviceId 设备ID
  */
+namespace {
+template<class Predicate>
+void RemoveDeviceEntries(utl::vector<std::pair<u32, RHIDeviceBase*>>& entries, Predicate match) {
+    if (entries.empty()) return;
+    // Keep the most recently registered survivor at the back, including when
+    // retiring several aliases interleaved with other live devices.
+    const auto end = std::remove_if(entries.begin(), entries.end(), match);
+    entries.resize(static_cast<u64>(end - entries.begin()));
+}
+} // namespace
+
 void RHIDeviceManager::UnregisterDevice(u32 deviceId) {
-    for (size_t i = 0; i < devices_.size(); ++i) {
-        if (devices_[i].first == deviceId) {
-            devices_.erase(devices_.begin() + i);
-            break;
-        }
-    }
+    RemoveDeviceEntries(devices_, [deviceId](const auto& entry) { return entry.first == deviceId; });
+}
+
+void RHIDeviceManager::UnregisterDeviceByPointer(const RHIDeviceBase* device) {
+    if (!device) return;
+    RemoveDeviceEntries(devices_, [device](const auto& entry) { return entry.second == device; });
 }
 
 /**

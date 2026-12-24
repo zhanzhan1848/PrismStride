@@ -103,13 +103,9 @@ RHIDeviceBase* CreateRHIDevice(const DeviceDesc& desc) {
 
 void DestroyRHIDevice(RHIDeviceBase* device) {
     if (!device) return;
-    if (const u32 count = g_deviceManager.GetDeviceCount(); count > 0) {
-        // UnregisterDevice 按 deviceId 注销；此处用遍历匹配指针（保持
-        // Factory 的无 id 语义）。
-        for (u32 i = 0; i < count; ++i) {
-            g_deviceManager.UnregisterDevice(i);
-        }
-    }
+    // IDs are monotonic, start at one and may have gaps. Stop publishing
+    // this device before teardown without touching any other registrations.
+    g_deviceManager.UnregisterDeviceByPointer(device);
     device->Shutdown();
     delete device;
 }

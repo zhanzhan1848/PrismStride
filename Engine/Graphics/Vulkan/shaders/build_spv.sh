@@ -199,7 +199,7 @@ freshness_candidates_for_spv() {
         */DDGIUpdateDepth_provenance.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/DDGIUpdateDepth.comp"
             ;;
-        Lumen/SurfaceCacheIndirectResolve_geometry.comp.spv|Lumen/SurfaceCacheIndirectResolve_consumer.comp.spv)
+        Lumen/SurfaceCacheIndirectResolve_geometry.comp.spv|Lumen/SurfaceCacheIndirectResolve_consumer.comp.spv|Lumen/SurfaceCacheIndirectResolve_p1.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/SurfaceCacheIndirectResolve.comp"
             ;;
         Lumen/SurfaceCacheIndirectTrace_geometry.comp.spv)
@@ -798,16 +798,21 @@ fi
 rm -rf "$tmpdir"
 
 src="$DEST_DIR/Lumen/SurfaceCacheIndirectResolve.comp"
-out="$DEST_DIR/Lumen/SurfaceCacheIndirectResolve_geometry.comp.spv"
 tmpdir="$(mktemp -d)"; tmp="$tmpdir/SurfaceCacheIndirectResolve.comp"
 inline_includes "$src" > "$tmp"
-if glslangValidator --quiet -V --source-entrypoint main -e surface_cache_indirect_resolve \
-        -DSC_GEOMETRY_FIRST=1 "$tmp" -o "$out" 2>"$tmpdir/err" && spirv-val "$out" 2>>"$tmpdir/err"; then
-    printf "OK    Lumen/SurfaceCacheIndirectResolve_geometry.comp.spv\n"
-else
-    printf "FAIL  Lumen/SurfaceCacheIndirectResolve_geometry.comp.spv\n"
-    sed 's/^/    /' "$tmpdir/err"; SPV_FAILURES=$((SPV_FAILURES+1))
-fi
+# The P1 tile observer uses the ordinary resolve and its existing 18 bindings.
+for variant in geometry p1; do
+    define=SC_GEOMETRY_FIRST
+    [ "$variant" = p1 ] && define=PRIMAL_P1_TILE_EMA
+    out="$DEST_DIR/Lumen/SurfaceCacheIndirectResolve_${variant}.comp.spv"
+    if glslangValidator --quiet -V --source-entrypoint main -e surface_cache_indirect_resolve \
+            "-D${define}=1" "$tmp" -o "$out" 2>"$tmpdir/err" && spirv-val "$out" 2>>"$tmpdir/err"; then
+        printf "OK    Lumen/SurfaceCacheIndirectResolve_%s.comp.spv\n" "$variant"
+    else
+        printf "FAIL  Lumen/SurfaceCacheIndirectResolve_%s.comp.spv\n" "$variant"
+        sed 's/^/    /' "$tmpdir/err"; SPV_FAILURES=$((SPV_FAILURES+1))
+    fi
+done
 rm -rf "$tmpdir"
 
 src="$DEST_DIR/Lumen/SurfaceCacheShadow.comp"
@@ -846,6 +851,7 @@ for v in "SurfaceCacheLightEval_world_atlas:PRIMAL_WORLD_SHADOW_ATLAS" \
 done
 
 for v in "DeferredLighting_world_atlas_screen_audit:PRIMAL_WORLD_SHADOW_ATLAS" \
+         "DeferredLighting_world_atlas_screen_fast:PRIMAL_WORLD_SHADOW_ATLAS" \
          "DeferredLighting_world_atlas_screen:PRIMAL_WORLD_SHADOW_ATLAS" \
          "DeferredLighting_world_atlas:PRIMAL_WORLD_SHADOW_ATLAS" \
          "DeferredLighting_world:PRIMAL_WORLD_LIGHTS" \
@@ -855,6 +861,9 @@ for v in "DeferredLighting_world_atlas_screen_audit:PRIMAL_WORLD_SHADOW_ATLAS" \
     extra_flags=()
     if [[ "$out_name" = DeferredLighting_world_atlas_screen* ]]; then
         extra_flags+=("-DPRIMAL_WORLD_SCREEN_CACHE")
+    fi
+    if [ "$out_name" = "DeferredLighting_world_atlas_screen_fast" ]; then
+        extra_flags+=("-DPRIMAL_WORLD_SCREEN_FAST")
     fi
     if [ "$out_name" = "DeferredLighting_world_atlas_screen_audit" ]; then
         extra_flags+=("-DPRIMAL_WORLD_SCREEN_AUDIT")
@@ -867,6 +876,13 @@ for v in "DeferredLighting_world_atlas_screen_audit:PRIMAL_WORLD_SHADOW_ATLAS" \
         SPV_FAILURES=$((SPV_FAILURES+1))
     fi
 done
+if ! glslangValidator --quiet -V -I"$DEST_DIR" \
+        --source-entrypoint main -e main \
+        "$DEST_DIR/Forward/DeferredLighting_miss.comp" \
+        -o "$DEST_DIR/Forward/DeferredLighting_miss.comp.spv"; then
+    printf "FAIL  Forward/DeferredLighting_miss.comp.spv\n"
+    SPV_FAILURES=$((SPV_FAILURES+1))
+fi
 
 # One-shot true-position SC boundary lighting diagnostic. Reuses production
 # shadow/gather functions and never writes the atlas or enables cache hits.
@@ -1136,10 +1152,10 @@ for variant in "analytic_first_rho:ddgi_analytic_first_rho" \
     fi
     tmpdir="$(mktemp -d)"; tmp="$tmpdir/DDGITraceFinalize.comp"
     inline_includes "$DEST_DIR/Lumen/DDGITraceFinalize.comp" > "$tmp"
+    out="$DEST_DIR/Lumen/DDGITraceFinalize_${suffix}.comp.spv"
     if glslangValidator --quiet -V $defines -I"$DEST_DIR" \
-            --source-entrypoint ddgi_trace_finalize -e "$entry" "$tmp" \
-            -o "$DEST_DIR/Lumen/DDGITraceFinalize_${suffix}.comp.spv" \
-            2>"$tmpdir/err"; then
+            -Dddgi_trace_finalize=main --source-entrypoint main -e "$entry" "$tmp" \
+            -o "$out" 2>"$tmpdir/err" && spirv-val "$out" 2>>"$tmpdir/err"; then
         sz=$(wc -c < "$DEST_DIR/Lumen/DDGITraceFinalize_${suffix}.comp.spv")
         printf "OK    Lumen/DDGITraceFinalize_%s.comp.spv (%d bytes)\n" "$suffix" "$sz"
     else
@@ -1348,8 +1364,9 @@ echo "==> Debug GLSL ===="
 mkdir -p "$DEST_DIR/Debug"
 
 DEBUG_GLSL_NAMES=( "Debug/SDFVisualization" "Debug/SDFVisualization" "Debug/OfflineSDFViz" "Debug/SDFVizBlit"
-                   "Debug/ProbeSphere" "Debug/ProbeSphere" "Debug/ProbeSphereIrradiance" )
-DEBUG_GLSL_STAGES=( "frag" "comp" "comp" "frag" "vert" "frag" "frag" )
+                   "Debug/ProbeSphere" "Debug/ProbeSphere" "Debug/ProbeSphereIrradiance"
+                   "Debug/PassDebugView" "Debug/PassDebugView" "Debug/PassDebugViewSimple" )
+DEBUG_GLSL_STAGES=( "frag" "comp" "comp" "frag" "vert" "frag" "frag" "vert" "frag" "frag" )
 
 for i in "${!DEBUG_GLSL_NAMES[@]}"; do
     pair="${DEBUG_GLSL_NAMES[$i]}"

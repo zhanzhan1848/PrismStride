@@ -233,6 +233,7 @@ public:
     // history) so a scene switch can never inherit the previous scene's GI.
     // The normal trace/update loop re-seeds within a few frames.
     void ClearProbeField();
+    [[nodiscard]] bool TryClearProbeField();
     struct FarUpdateAudit {
         u32 native_frame=0, count=0, rotation=0, max_age=0;
         u64 epoch=0, list_hash=0;
@@ -661,6 +662,7 @@ public:
     void ClearProbeLightOverride() { probe_light_override_active_ = false; }
 
 private:
+    bool InitializeResources(rhi::RHIDeviceBase* device, const DDGIRuntimeParams& params);
     void CreateDescriptorSetLayouts();
     void CreatePipelines();
     void CreateConstantBuffers();
@@ -677,8 +679,8 @@ private:
     u64 reset_zero_bytes_=0, reset_depth_offset_=0, reset_confidence_offset_=0;
     bool field_reset_pending_=false;
 
-    void CreateProbeTextures();
-    void InitializeProbesFromStatic();
+    bool CreateProbeTextures();
+    bool InitializeProbesFromStatic();
 
     bool              initialized_{ false };
     rhi::RHIDeviceBase* device_{ nullptr };
@@ -692,6 +694,7 @@ private:
     GITemporalStrategy temporal_strategy_ = GITemporalStrategy::EMA;   // X2/A3 枚举存储（EMA=现状）
 
     // Compute pipelines (3 sub-passes)
+    utl::vector<rhi::ShaderHandle> owned_shaders_;
     rhi::PipelineHandle trace_pipeline_{ rhi::handles::INVALID_PIPELINE };
     rhi::PipelineHandle irradiance_pipeline_{ rhi::handles::INVALID_PIPELINE };
     std::unique_ptr<DDGIShProducerAudit> sh_producer_audit_;
@@ -703,28 +706,21 @@ private:
     // Vulkan-only first-surface variant.  It has a separate descriptor layout
     // because the incumbent DDGITraceSDF contract remains 13 bindings.
     rhi::PipelineHandle first_surface_sdf_trace_pipeline_{ rhi::handles::INVALID_PIPELINE };
-    rhi::ShaderHandle first_surface_sdf_trace_shader_{ rhi::handles::INVALID_SHADER };
     // Vulkan-only zero-cross distance child.  It shares the 16-binding
     // first-surface descriptor contract, but has an independent SPIR-V module
     // and pipeline so the incumbent FIRST_SURFACE path is not mutated.
     rhi::PipelineHandle first_zero_cross_sdf_trace_pipeline_{
         rhi::handles::INVALID_PIPELINE };
-    rhi::ShaderHandle first_zero_cross_sdf_trace_shader_{
-        rhi::handles::INVALID_SHADER };
     // Vulkan-only native first-hit normal candidate.  It extends the
     // first-surface descriptor contract to bindings 16..23 and is never
     // selected when the exact opt-in flag is absent.
     rhi::PipelineHandle first_native_normal_sdf_trace_pipeline_{
         rhi::handles::INVALID_PIPELINE };
-    rhi::ShaderHandle first_native_normal_sdf_trace_shader_{
-        rhi::handles::INVALID_SHADER };
     // Vulkan-only analytic fallback rho variant.  The incumbent Finalize
     // module/layout remain untouched; this variant is created only when the
     // exact candidate flag or diagnostic prefix is present.
     rhi::PipelineHandle analytic_first_rho_finalize_pipeline_{
         rhi::handles::INVALID_PIPELINE };
-    rhi::ShaderHandle analytic_first_rho_finalize_shader_{
-        rhi::handles::INVALID_SHADER };
 
     // Pipeline layouts
     rhi::PipelineLayoutHandle trace_layout_{ rhi::handles::INVALID_PIPELINE_LAYOUT };
@@ -1011,6 +1007,9 @@ private:
     bool coarse_sdf_signed_{ false };
 
     // Surface Cache resources (set externally before AddPass)
+    // Only the fallback bindings are owned here. Active bindings can be
+    // replaced by borrowed SurfaceCache views on every frame.
+    SurfaceCacheView sc_dummy_{};
     rhi::ResourceHandle sc_lighting_atlas_{ rhi::handles::INVALID_RESOURCE };
     rhi::ResourceHandle sc_card_lookup_buffer_{ rhi::handles::INVALID_RESOURCE };
     rhi::ResourceHandle sc_card_data_buffer_{ rhi::handles::INVALID_RESOURCE };

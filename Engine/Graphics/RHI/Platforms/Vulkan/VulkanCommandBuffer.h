@@ -40,6 +40,8 @@ public:
     bool Initialize() override;
 
     VkCommandBuffer GetNativeCmdBuffer() const { return cmdBuffer_; }
+    /// Non-blocking. True when this buffer has no submit fence yet, or that fence is signaled.
+    bool IsSubmitFinished() const;
     u32 GetNativeQueueFamilyIndex() const { return queueFamily_; }
     bool IsRecordingOutsideRenderPass() const {
         return GetState()==CommandBufferState::Recording && scope_!=Scope::RenderPass;

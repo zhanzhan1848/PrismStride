@@ -9,6 +9,7 @@
 #include "Graphics/RenderGraph/RenderGraphBuilder.h"
 #include "Graphics/RenderGraph/LumenCompareCapture.h"
 #include "Graphics/Utils/ShaderRegistry.h"
+#include "Graphics/Utils/ComputeViewAccess.h"
 #include <fstream>
 #include <bit>
 
@@ -291,7 +292,9 @@ bool GIGatherModule::Initialize(RHIDeviceBase* device, ShaderHandle shader,
                 continue;
             vkBindings[i].readonly = true;
         }
-        set_layout_ = device->CreateDescriptorSetLayout({geometry_connections_enabled_?24u:19u, vkBindings});
+        const u32 gatherBindingCount = geometry_connections_enabled_ ? 24u : 19u;
+        utils::ExactComputeReads(device->GetPlatform(), vkBindings, gatherBindingCount, {0, 1, 3, 7, 8, 13});
+        set_layout_ = device->CreateDescriptorSetLayout({gatherBindingCount, vkBindings});
         const auto enabled=[](const char* name){const char* e=std::getenv(name);return e&&std::strcmp(e,"1")==0;};
         if(enabled("PRIMAL_DDGI_GEOMETRY_EQUAL_BOX") && queryEnabled && replaceVisibility && !referenceVisibility &&
            !traversal_audit_requested_ && !glossyAuditRequested && !enabled("PRIMAL_DDGI_GEOMETRY_COMPACT_STACKS") &&
@@ -1671,10 +1674,13 @@ GIGatherOutputs GIGatherModule::AddPasses(rendergraph::RenderGraph& graph, const
             }
 
             // Buffer bindings with sub-allocation from probe_cb_
-            WriteDescriptorSet bufWrites[10] = {};
+            // Both layouts have nine writes. Keep the source indices stable for
+            // the independent near-SH and near-moments readback below.
+            constexpr u32 bufferWriteCount = 9;
+            WriteDescriptorSet bufWrites[bufferWriteCount] = {};
             DescriptorBufferInfo bufInfos[10];
             {
-                for (int i = 0; i < 10; ++i) {
+                for (u32 i = 0; i < bufferWriteCount; ++i) {
                     bufWrites[i].dstSet = descriptorSet;
                     bufWrites[i].dstArrayElement = 0;
                     bufWrites[i].descriptorCount = 1;
@@ -1683,7 +1689,7 @@ GIGatherOutputs GIGatherModule::AddPasses(rendergraph::RenderGraph& graph, const
                     bufWrites[i].bufferInfo = &bufInfos[i];
                 }
                 // Vulkan: flat bindings 4..12 (texture namespace 0..3 already used).
-                // Metal: overlapping buffer namespace 0..8.
+                // Metal uses buffers 0..6, 8 and 10 in this batch.
                 const u32 bufBase = isVk ? 4u : 0u;
                 bufWrites[0].dstBinding = bufBase + 0;
                 bufInfos[0].buffer = probeCB; bufInfos[0].offset = 0; bufInfos[0].range = 80;
@@ -1705,32 +1711,37 @@ GIGatherOutputs GIGatherModule::AddPasses(rendergraph::RenderGraph& graph, const
                 bufInfos[5].buffer = staticProbeCB; bufInfos[5].offset = 0; bufInfos[5].range = ~0ull;
                 bufWrites[6].dstBinding = bufBase + 6; bufWrites[6].descriptorType = DescriptorType::StorageBuffer;
                 bufInfos[6].buffer = ddgi->GetConfidenceBuffer(ddgiReadIdx); bufInfos[6].offset = 0; bufInfos[6].range = ~0ull;
-                bufWrites[7].dstBinding = bufBase + 7; bufWrites[7].descriptorType = DescriptorType::StorageBuffer;
                 bufInfos[7].buffer = ddgi->GetIrradianceBufferBySlot(ddgiReadIdx); bufInfos[7].offset = 0; bufInfos[7].range = ~0ull;
-                bufWrites[8].dstBinding = bufBase + 8; bufWrites[8].descriptorType = DescriptorType::StorageBuffer;
                 bufInfos[8].buffer = ddgi->GetDepthBufferBySlot(ddgiReadIdx); bufInfos[8].offset = 0; bufInfos[8].range = ~0ull;
+                bufWrites[7].descriptorType = DescriptorType::StorageBuffer;
+                bufWrites[8].descriptorType = DescriptorType::StorageBuffer;
                 if (isVk) {
+                    bufWrites[7].dstBinding = bufBase + 7;
+                    bufWrites[8].dstBinding = bufBase + 8;
                     // Vulkan: bindings 4..12（flat 槽 17/18 已由上方 flatWrites 写入）。
-                    updateDescriptors(9, bufWrites);
-                    if(traversalDispatch) {for(u32 i=0;i<9;++i)bufWrites[i].dstSet=traversal_set_;remember(bufWrites,9);updateDescriptors(9,bufWrites);}
+                    updateDescriptors(bufferWriteCount, bufWrites);
+                    if(traversalDispatch) {for(u32 i=0;i<bufferWriteCount;++i)bufWrites[i].dstSet=traversal_set_;remember(bufWrites,bufferWriteCount);updateDescriptors(bufferWriteCount,bufWrites);}
                     if (glossyAuditDispatch) {
-                        for (u32 i = 0; i < 9; ++i)
+                        for (u32 i = 0; i < bufferWriteCount; ++i)
                             bufWrites[i].dstSet = glossyAuditSet;
-                        updateDescriptors(9, bufWrites);
+                        updateDescriptors(bufferWriteCount, bufWrites);
                     }
                 } else {
                     // T3.6/D1: Metal flat 槽（10 = flat SSBO offset 256，11 = fvCB）。
                     // 原 7（near irr）/9（dual-slot dup）/10（far irr）/11（far
                     // params）删除——dual-slot 在 Vulkan 上还会把 SSBO 写进
                     // binding 13 的 orm SampledImage 槽（基线验证错误）。
-                    bufWrites[9].dstBinding = 10;
-                    bufWrites[9].descriptorType = DescriptorType::StorageBuffer;
+                    // The flat layout has no near-SH descriptor at buffer(7).
+                    bufWrites[7].dstBinding = 8;
+                    bufWrites[7].bufferInfo = &bufInfos[8];
+                    bufWrites[8].dstBinding = 10;
+                    bufWrites[8].bufferInfo = &bufInfos[9];
                     bufInfos[9].buffer = (flatActive && flatBuf != handles::INVALID_RESOURCE)
                         ? flatBuf : dummy_buffer_;
                     bufInfos[9].offset = device_->GetPlatform()==RHIPlatform::Metal &&
                         !(flatActive && flatBuf!=handles::INVALID_RESOURCE) ? 0u : 256u;
                     bufInfos[9].range = ~0ull;
-                    updateDescriptors(10, bufWrites);
+                    updateDescriptors(bufferWriteCount, bufWrites);
                     // Metal fvCB（binding 11，UBO）。
                     WriteDescriptorSet fvWrite{};
                     DescriptorBufferInfo fvInfo{};

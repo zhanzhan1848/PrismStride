@@ -15,6 +15,7 @@ struct DeferredLightingInputs {
     WorldLightBinding world_lights;
     nanite::GPUDrivenDrawPipeline* gpu_draw_pipeline = nullptr;
     lumen::LumenSSAOPass* ssao_pass = nullptr;
+    rendergraph::RGResourceHandle ssao_rg{};
 
     bool measured_environment_visibility = false;
 
@@ -77,6 +78,7 @@ public:
                     rhi::ShaderHandle vertex_shader, rhi::ShaderHandle pixel_shader,
                     u32 render_width, u32 render_height, bool world_lights = false, bool shadow_atlas = false,
                     bool screen_sun_cache = false, bool screen_sun_audit = false);
+    void SetScreenSunFastShaders(rhi::ShaderHandle fast_pixel_shader, rhi::ShaderHandle miss_compute_shader);
     void Shutdown();
 
     DeferredLightingOutputs AddPasses(rendergraph::RenderGraph& graph, const DeferredLightingInputs& inputs);
@@ -131,17 +133,31 @@ private:
         rhi::ResourceHandle buffer{rhi::handles::INVALID_RESOURCE};
         u32 generation{};
         u32 pending_slots{};
+        bool populated{false};
     };
     struct ScreenSunBinding {
         rhi::ResourceHandle buffer{rhi::handles::INVALID_RESOURCE};
         u32 generation{};
+        u32 phase_index{};
     };
     std::array<ScreenSunPhase, 16> screen_sun_phases_{};
     std::array<ScreenSunBinding, 3> screen_sun_bindings_{};
+    std::array<bool, 3> screen_sun_fast_used_{};
+    std::array<rhi::ResourceHandle, 3> screen_sun_miss_buffers_{
+        rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE};
+    std::array<rhi::ResourceHandle, 3> last_bound_ssao_{
+        rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE};
+    rhi::ShaderHandle vertex_shader_{rhi::handles::INVALID_SHADER};
+    rhi::ShaderHandle pixel_shader_{rhi::handles::INVALID_SHADER};
+    rhi::PipelineHandle screen_sun_fast_pipeline_{rhi::handles::INVALID_PIPELINE};
+    rhi::PipelineHandle screen_sun_miss_pipeline_{rhi::handles::INVALID_PIPELINE};
     std::array<math::m4x4, 2> last_screen_sun_camera_matrices_{};
     std::array<float, 3> last_screen_sun_camera_position_{};
     bool last_screen_sun_camera_valid_ = false;
     void PrepareScreenSun(const DeferredLightingInputs& inputs, rhi::RHICommandBuffer& cmd);
+    rhi::ResourceHandle UpdateLightingBindings(const DeferredLightingInputs& inputs, u32 cbIdx,
+                                               ScreenSunBinding& screen,
+                                               rhi::ResourceHandle auditResource);
     u32 render_width_ = 0;
     u32 render_height_ = 0;
 

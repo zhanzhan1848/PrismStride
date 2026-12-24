@@ -223,6 +223,7 @@
   {"out": "Nanite/EditorTextureCopy.editor_texture_copy_fs", "profile": "ps_6_0", "vulkan": "Nanite/EditorTextureCopy.spv", "entry": "editor_texture_copy_fs", "source": "Nanite/EditorTextureCopy.editor_texture_copy_fs.hlsl"},
   {"out": "Nanite/ShadowDepthMasked.shadow_depth_vs", "profile": "vs_6_0", "vulkan": "Nanite/ShadowDepthMasked.spv", "entry": "shadow_depth_vs", "source": "Nanite/ShadowDepthMasked.shadow_depth_vs.hlsl"},
   {"out": "Nanite/ShadowDepthMasked.shadow_mask_fs", "profile": "ps_6_0", "vulkan": "Nanite/ShadowDepthMasked.spv", "entry": "shadow_mask_fs", "source": "Nanite/ShadowDepthMasked.shadow_mask_fs.hlsl"},
+  {"out": "Tests/WorldSunBounds.comp", "profile": "cs_6_0", "vulkan": "EngineTest/shaders/Vulkan/WorldSunBounds.comp", "entry": "main", "source": "Tests/WorldSunBounds.comp.hlsl"},
   {"out": "Tests/AnalyticLightVisibility.comp", "profile": "cs_6_0", "vulkan": "EngineTest/shaders/Vulkan/AnalyticLightVisibility.comp", "entry": "main", "source": "Tests/AnalyticLightVisibility.comp.hlsl", "hlsl_entry": "analyticLightVisibility"},
   {"out": "Tests/AnalyticLightPhotometry.comp", "profile": "cs_6_0", "vulkan": "EngineTest/shaders/Vulkan/AnalyticLightPhotometry.comp", "entry": "main", "source": "Tests/AnalyticLightVisibility.comp.hlsl", "hlsl_entry": "analyticLightPhotometry"}
 ]

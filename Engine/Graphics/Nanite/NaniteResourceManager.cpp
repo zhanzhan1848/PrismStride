@@ -1,7 +1,11 @@
 #include "NaniteResourceManager.h"
+#include "NaniteStreamingManager.h"
 #include "MeshletSynthesis.h"
 #include "../RHI/Core/RHIDevice.h"
 #include "../RHI/Core/RHIGpuMesh.h"
+#include "../RHI/Core/RHIGeometry.h"
+#include <cmath>
+#include <cstring>
 #include "../../Content/ContentToEngine.h"
 #include <iostream>
 #include <cassert>
@@ -9,13 +13,30 @@
 
 namespace prism::graphics::nanite {
 
+void NaniteStreamingManager::SetNaniteResourceManager(NaniteResourceManager* manager) {
+    SetClusterSource([](void* context, id::id_type geometry, u32 index, rhi::RHIMeshlet& header) {
+        auto* resources = static_cast<NaniteResourceManager*>(context);
+        if (!resources || !resources->GetOrCreateResource(geometry)) return false;
+        rhi::RHIMeshAsset asset{};
+        if (!content::get_rhi_mesh_asset(content::get_rhi_mesh_id(geometry), asset)) return false;
+        if (!asset.meshlets.empty()) {
+            if (index >= asset.meshlets.size()) return false;
+            header = asset.meshlets[index];
+            return true;
+        }
+        SynthesizedMeshlets generated;
+        SynthesizeMeshlets(asset, generated);
+        if (index >= generated.meshlets.size()) return false;
+        header = generated.meshlets[index];
+        return true;
+    }, manager);
+}
+
 NaniteRuntimeResource::NaniteRuntimeResource(id::id_type geo_id)
     : geometry_id(geo_id)
-    , ref_count(0)
-    , gpu_mesh(nullptr)
 {
-    cluster_data.cluster_count = 0;
-    cluster_data.meshlet_count = 0;
+    // Pending geometry retains the legacy placeholder until the asset arrives.
+    cluster_data = {1, 1};
 
     streaming_data.residency_buffer = rhi::handles::INVALID_RESOURCE;
     streaming_data.request_buffer = rhi::handles::INVALID_RESOURCE;
@@ -64,109 +85,109 @@ void NaniteResourceManager::Shutdown() {
     destroyed_resources_.clear();
     page_pool_.clear();
     device_ = nullptr;
+    resource_epoch_.fetch_add(1, std::memory_order_release);
 }
 
 NaniteRuntimeResource* NaniteResourceManager::GetOrCreateResource(id::id_type geometry_id) {
     std::lock_guard<std::mutex> lock(mutex_);
 
-    // std::cout << "[NaniteResourceManager] GetOrCreateResource called for geometry_id: " << geometry_id << std::endl;
+    return GetOrCreateResourceLocked(geometry_id);
+}
 
+std::optional<NaniteResourceManager::GeometryView>
+NaniteResourceManager::GetOrCreateGeometryView(id::id_type geometry_id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto* resource = GetOrCreateResourceLocked(geometry_id);
+    if (!resource) return std::nullopt;
+    return GeometryView{resource->cluster_data, resource->gpu_mesh,
+                        resource->resolved_mesh_id_ != id::invalid_id,
+                        resource->revision_, resource->local_bounds_};
+}
+
+NaniteRuntimeResource* NaniteResourceManager::GetOrCreateResourceLocked(id::id_type geometry_id) {
     if (!device_) {
-        PRIMAL_LOG_STREAM(Error, "Render") << "[NaniteResourceManager] ERROR: ResourceManager not initialized! device_ is null" << std::endl;
+        PRIMAL_LOG_STREAM(Error, "Render") << "[NaniteResourceManager] Resource manager not initialized";
         return nullptr;
     }
 
-    if (destroyed_resources_.count(geometry_id) > 0) {
-        // std::cout << "[NaniteResourceManager]   Resource was previously destroyed, returning nullptr" << std::endl;
-        return nullptr;
-    }
-
-    auto it = resources_.find(geometry_id);
+    const auto it = resources_.find(geometry_id);
     if (it != resources_.end()) {
-        // std::cout << "[NaniteResourceManager]   Resource already exists, returning cached instance" << std::endl;
-        return it->second.get();
+        auto& resource = *it->second;
+        if (!resource.gpu_mesh) ResolveGeometryLocked(resource);
+        return &resource;
     }
-
-    // std::cout << "[NaniteResourceManager]   Creating new resource..." << std::endl;
+    if (destroyed_resources_.count(geometry_id)) return nullptr;
 
     auto resource = NaniteRuntimeResource::Create(geometry_id);
     if (!resource) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[NaniteResourceManager]   Failed to create resource object!" << std::endl;
         return nullptr;
     }
-
-    graphics::rhi::RHIMeshAsset meshAsset;
-    bool hasMeshletData = prism::content::get_rhi_mesh_asset(
-        prism::content::get_rhi_mesh_id(geometry_id), meshAsset);
-
-    // std::cout << "[NaniteResourceManager]   get_rhi_mesh_asset returned: " << hasMeshletData << std::endl;
-
-    if (hasMeshletData) {
-        // std::cout << "[NaniteResourceManager]   MeshAsset meshlets count: " << meshAsset.meshlets.size() << std::endl;
-        // std::cout << "[NaniteResourceManager]   MeshAsset meshlet_vertices count: " << meshAsset.meshlet_vertices.size() << std::endl;
-        // std::cout << "[NaniteResourceManager]   MeshAsset meshlet_triangles count: " << meshAsset.meshlet_triangles.size() << std::endl;
-    } else {
-        // std::cout << "[NaniteResourceManager]   get_rhi_mesh_asset returned false!" << std::endl;
-    }
-
-    if (hasMeshletData && !meshAsset.meshlets.empty()) {
-        resource->cluster_data.cluster_count = static_cast<u32>(meshAsset.meshlets.size());
-        resource->cluster_data.meshlet_count = static_cast<u32>(meshAsset.meshlets.size());
-    } else if (hasMeshletData && meshAsset.num_indices > 0) {
-        // No pre-baked MSHL section — synthesize meshlets from the index buffer
-        // so cluster_count matches what GPUDrivenDrawPipeline will actually create.
-        // Without this, RenderSceneSnapshot would only emit 1 cluster_ref per
-        // instance, while the draw pipeline synthesizes N meshlets → only 1/N
-        // of the geometry gets a cluster_map entry and the rest is never drawn.
-        SynthesizedMeshlets synth;
-        SynthesizeMeshlets(meshAsset, synth);
-        resource->cluster_data.cluster_count = static_cast<u32>(synth.meshlets.size());
-        resource->cluster_data.meshlet_count = static_cast<u32>(synth.meshlets.size());
-    } else {
-        resource->cluster_data.cluster_count = 1;
-        resource->cluster_data.meshlet_count = 1;
-    }
-
-    // [PassDebugView/RG 修复] gpu_mesh 延迟重试：编辑器场景走异步 ImportMesh，
-    // resource 创建瞬间 mesh 可能尚未 cooked——此前 null 被永久缓存，culling
-    // bounds 全部退化为原点球 → 编辑器视锥剔除全拒 → GBuffer 空（异步时序
-    // bug，2026-09-22 pass view 排查定位）。幂等重试：mesh cooked 后自动恢复。
-    if (!resource->gpu_mesh) {
-        const id::id_type rhiMeshId = prism::content::get_rhi_mesh_id(geometry_id);
-        resource->gpu_mesh = prism::content::get_rhi_gpu_mesh(rhiMeshId);
-        // 一次性诊断：定位编辑器路径 gpu_mesh=null 的确切断点。
-        static bool s_gpuMeshRetryLogged = false;
-        if (!s_gpuMeshRetryLogged) {
-            s_gpuMeshRetryLogged = true;
-            PRIMAL_LOG_STREAM(Info, "Render")
-                << "[GpuMeshRetry] geometry_id=" << geometry_id
-                << " rhi_mesh_id=" << rhiMeshId
-                << (rhiMeshId == id::invalid_id ? " (invalid mapping!)" : "")
-                << " gpu_mesh=" << (resource->gpu_mesh ? "ok" : "null") << std::endl;
-        }
-    }
-    
-    if (resource->gpu_mesh) {
-        // std::cout << "[NaniteResourceManager]   RHIGpuMesh obtained successfully" << std::endl;
-        // std::cout << "[NaniteResourceManager]   GPU mesh has "
-        //           << resource->gpu_mesh->GetMeshletCount() << " meshlets" << std::endl;
-        // std::cout << "[NaniteResourceManager]   GPU mesh has "
-        //           << resource->gpu_mesh->GetVertexCount() << " vertices" << std::endl;
-        // std::cout << "[NaniteResourceManager]   GPU mesh has "
-        //           << resource->gpu_mesh->GetIndexCount() << " indices" << std::endl;
-    } else {
-        // std::cout << "[NaniteResourceManager]   WARNING: get_rhi_gpu_mesh returned null!" << std::endl;
-    }
-
+    ResolveGeometryLocked(*resource);
     auto* ptr = resource.get();
-    const auto refs = ref_counts_.try_emplace(geometry_id, 1).first;
-    resource->ref_count.store(refs->second, std::memory_order_relaxed);
+    resource->ref_count.store(1, std::memory_order_relaxed);
     resources_[geometry_id] = std::move(resource);
-
-    // std::cout << "[NaniteResourceManager]   Resource created successfully with "
-    //           << ptr->cluster_data.cluster_count << " clusters" << std::endl;
-
+    ref_counts_[geometry_id] = 1;
     return ptr;
+}
+
+namespace {
+rhi::AABB ComputeLocalBounds(const rhi::RHIMeshAsset& asset, const rhi::RHIGpuMesh* mesh) {
+    // GPU bounds come from the SDF header, which is zero for unbaked assets.
+    if (mesh) {
+        const f32* lo = mesh->GetBoundsMin();
+        const f32* hi = mesh->GetBoundsMax();
+        bool valid = true;
+        for (u32 k = 0; k < 3; ++k) {
+            valid &= std::isfinite(lo[k]) && std::isfinite(hi[k]) &&
+                     std::abs(lo[k]) <= 1.e6f && std::abs(hi[k]) <= 1.e6f && hi[k] - lo[k] >= 1.e-6f;
+        }
+        if (valid) return {math::v3{lo[0], lo[1], lo[2]}, math::v3{hi[0], hi[1], hi[2]}};
+    }
+
+    // CPU-only hosts and meshes without baked bounds use the packed positions
+    // already loaded for this resource. Zero extent on one axis is valid.
+    rhi::AABB box;
+    constexpr u64 stride = 3 * sizeof(f32);
+    if (u64(asset.num_vertices) * stride > asset.position_buffer.size()) return {};
+    for (u32 i = 0; i < asset.num_vertices; ++i) {
+        f32 p[3];
+        std::memcpy(p, asset.position_buffer.data() + i * stride, stride);
+        if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) return {};
+        box.Expand(math::v3{p[0], p[1], p[2]});
+    }
+    return box;
+}
+} // namespace
+
+void NaniteResourceManager::ResolveGeometryLocked(NaniteRuntimeResource& resource) {
+    if (resource.resolved_mesh_id_ != id::invalid_id) {
+        // A CPU-only import may precede the GPU device. Retry only that association.
+        resource.gpu_mesh = content::get_rhi_gpu_mesh(resource.resolved_mesh_id_);
+        return;
+    }
+
+    const auto meshId = content::get_rhi_mesh_id(resource.geometry_id);
+    if (meshId == id::invalid_id) return;
+    rhi::RHIMeshAsset asset{};
+    if (!content::get_rhi_mesh_asset(meshId, asset)) return;
+    u32 count = static_cast<u32>(asset.meshlets.size());
+    if (!count) {
+        if (!asset.num_indices) return;
+        SynthesizedMeshlets generated;
+        SynthesizeMeshlets(asset, generated);
+        if (generated.meshlets.empty()) return;
+        count = static_cast<u32>(generated.meshlets.size());
+    }
+
+    auto* mesh = content::get_rhi_gpu_mesh(meshId);
+    const auto box = ComputeLocalBounds(asset, mesh);
+    if (!box.IsValid()) return;
+    resource.local_bounds_ = {box.Center(), box.Size() * 0.5f};
+    resource.cluster_data = {count, count};
+    resource.gpu_mesh = mesh;
+    resource.resolved_mesh_id_ = meshId;
+    resource.revision_ = next_geometry_revision_++;
 }
 
 void NaniteResourceManager::DestroyResource(NaniteRuntimeResource* resource) {

@@ -21,6 +21,9 @@ struct RenderSystemInitInfo {
     platform::window_handle window{nullptr};
     u32 width{0};
     u32 height{0};
+    // External pipelines can borrow frame acquisition, commands and fences
+    // without creating the built-in forward passes or their depth target.
+    bool enableForwardRenderer{true};
 };
 
 /**
@@ -175,7 +178,11 @@ public:
      */
     void Resize(u32 width, u32 height);
 
-    ForwardRenderer& GetRenderer() { return forwardRenderer_; }
+    [[nodiscard]] bool HasForwardRenderer() const { return forward_ready_; }
+    ForwardRenderer& GetRenderer() {
+        assert(HasForwardRenderer());
+        return forwardRenderer_;
+    }
 
 private:
     /**
@@ -200,6 +207,7 @@ private:
     std::unordered_map<id::id_type, std::shared_ptr<MaterialInstance>> materialInstances_;
 
     ForwardRenderer forwardRenderer_;
+    bool forward_ready_{false};
 
     // 当前渲染使用的 RenderPass
     rhi::RenderPassHandle currentRenderPass_{rhi::handles::INVALID_RESOURCE};

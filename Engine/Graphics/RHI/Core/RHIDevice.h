@@ -183,6 +183,9 @@ public:
     // Wait for queue submissions while leaving pending retirement callbacks
     // for frame boundaries. A caller may still be recording commands.
     virtual void WaitForSubmittedWork() const { WaitIdle(); }
+    // For owners without a frame fence. Never infer completion from a void
+    // wait. Backends without a synchronous witness leave this unsupported.
+    virtual bool WaitIdleConfirmed() const { return false; }
     virtual void Shutdown() = 0;
     // R12-E（D3D12 设备移除关机路径）：设备是否已被驱动移除（device lost/
     // removed）。默认 false——现役后端除 D3D12 外无逐设备查询语义，行为
@@ -199,6 +202,9 @@ public:
     // Non-pure (empty default) so mocks that inherit RHIDeviceBase directly
     // remain concrete without needing to stub these.
     virtual void BeginFrame() {}
+    // Fallible backends must confirm all frame-local pools before advancing
+    // the device clock. Existing backends keep their normal BeginFrame path.
+    virtual bool TryBeginFrame() { BeginFrame(); return true; }
     virtual void EndFrame() {}
     virtual bool Submit(const QueueSubmitInfo& info) = 0;
     virtual SyncHandle CreateSync() = 0;
@@ -320,6 +326,12 @@ public:
         (void)shader; (void)data; (void)size;
         return false;
     }
+
+    // The caller must own this texture and all its views and prove that
+    // every GPU use has completed in the same submission domain. A false
+    // result transfers no ownership. The caller then uses normal destruction.
+    virtual bool DestroyTextureAfterCompletion(ResourceHandle, u64 /*lastUseTicket*/,
+                                               u64 /*completedTicket*/) { return false; }
 };
 
 /**
@@ -907,6 +919,9 @@ public:
      * @param deviceId 设备ID
      */
     void UnregisterDevice(u32 deviceId);
+
+    /// Remove every registration of a retiring device, preserving active-device order.
+    void UnregisterDeviceByPointer(const RHIDeviceBase* device);
     
     /**
      * @brief 获取设备数量
@@ -927,6 +942,15 @@ public:
      *        返回最新注册的。
      */
     RHIDeviceBase* GetActiveDevice() const;
+
+    /// Identity of the latest live registration, or zero for an unregistered owner.
+    u32 GetRegistrationId(const RHIDeviceBase* device) const {
+        if (device) {
+            for (auto i = devices_.size(); i > 0; --i)
+                if (devices_[i - 1].second == device) return devices_[i - 1].first;
+        }
+        return 0;
+    }
 
 private:
     utl::vector<std::pair<u32, RHIDeviceBase*>> devices_;

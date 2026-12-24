@@ -5,6 +5,7 @@
 #include <atomic>
 #include <mutex>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -22,6 +23,11 @@ public:
         u32 meshlet_count;
     };
     
+    struct LocalBounds {
+        math::v3 center{};
+        math::v3 extent{};
+    };
+
     struct StreamingData {
         rhi::ResourceHandle residency_buffer;
         rhi::ResourceHandle request_buffer;
@@ -47,6 +53,12 @@ public:
     
 private:
     friend class NaniteResourceManager;
+
+    // A one-cluster placeholder is indistinguishable by count from a real
+    // single meshlet. Only a successful asset lookup resolves the mapping.
+    id::id_type resolved_mesh_id_{ id::invalid_id };
+    LocalBounds local_bounds_{};
+    u64 revision_{};
     
     NaniteRuntimeResource(id::id_type geometry_id);
     
@@ -66,6 +78,19 @@ public:
     void Shutdown();
     
     NaniteRuntimeResource* GetOrCreateResource(id::id_type geometry_id);
+
+    // Counts, bounds and revision belong to the same resolved asset. Content
+    // slots can be reused after teardown, so the numeric ID alone is insufficient.
+    struct GeometryView {
+        NaniteRuntimeResource::ClusterData cluster_data;
+        const rhi::RHIGpuMesh* gpu_mesh;
+        bool asset_resolved;
+        u64 revision;
+        NaniteRuntimeResource::LocalBounds local_bounds;
+    };
+    std::optional<GeometryView> GetOrCreateGeometryView(id::id_type geometry_id);
+    u64 ResourceEpoch() const { return resource_epoch_.load(std::memory_order_acquire); }
+
     void DestroyResource(NaniteRuntimeResource* resource);
     
     void AddGeometryRef(id::id_type geometry_id);
@@ -79,6 +104,8 @@ public:
 private:
     rhi::RHIDeviceBase* device_{ nullptr };
     std::mutex mutex_;
+    u64 next_geometry_revision_{1}; // assigned under mutex_, survives Shutdown
+    std::atomic<u64> resource_epoch_{0}; // changes only when the entire cache is retired
     
     std::unordered_map<id::id_type, std::unique_ptr<NaniteRuntimeResource>> resources_;
     std::unordered_map<id::id_type, u32> ref_counts_;
@@ -92,6 +119,9 @@ private:
     };
     utl::vector<Page> page_pool_;
     
+    NaniteRuntimeResource* GetOrCreateResourceLocked(id::id_type geometry_id);
+    void ResolveGeometryLocked(NaniteRuntimeResource& resource);
+
     void UploadClusterData(NaniteRuntimeResource* resource);
     void EvictPages(u64 target_memory);
 };

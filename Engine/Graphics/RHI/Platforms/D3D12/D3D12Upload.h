@@ -7,14 +7,13 @@
 //   - 每帧槽一个 UPLOAD heap 线性 bump buffer（GENERIC_READ + 持久 Map；
 //     UPLOAD heap buffer 的 COMMON 提升规则使其无需任何 barrier 即可作
 //     CopyBufferRegion / CopyTextureRegion 的源）。
-//   - BeginFrame()：轮转到下一槽；复用判定 = 该槽上次被消费的 fence 目标值
-//     已完成（D3D12FencePool::GetCompletedValue >= pool.lastUseTarget）——
-//     无帧数算术。RenderSystem::BeginFrame 已等过帧槽 fence（正常路径
-//     立即通过）；未完成则 CPU 等待（防御旁路提交顺序）。
-//   - Allocate(size, align): use the current slot or a dedicated upload buffer
-//     for requests larger than a slot. A full slot still uses FlushBlocking.
-//   - QueueCopyBuffer / QueueCopyTexture：挂起拷贝列表，帧首
-//     EncodePendingCopies(cmdList) 统一编码（用户 pass 之前）。
+//   - 设备 TryBeginFrame 在同一 DIRECT 队列上确认描述符与上传槽的
+//     fence 目标值后，才允许轮转到下一槽并归零 bump。
+//   - Allocate(size, align)：当前槽线性 bump，超大请求使用独立上传缓冲；
+//     耗尽返回 overflow=true，调用方 fallback 到 FlushBlocking 后重试。
+//   - 录制期间的 DEFAULT 缓冲写入独立 DIRECT 列表，紧挨消费提交前执行。
+//     两次 ExecuteCommandLists 之间缓冲衰减回 COMMON，不依赖下一次 Begin。
+//     纹理继续沿 StateTracker 的 EncodePendingCopies 路径。
 //   - 纹理上传：区域级 upload heap 布局由 ComputeRegionLayout 计算
 //     （RowPitch 对齐 D3D12_TEXTURE_DATA_PITCH_ALIGNMENT=256；源 footprint
 //     宽 = 区域宽，CopyTextureRegion 的 BOX 选区）；CopyTextureRegion 以
@@ -34,6 +33,7 @@
 
 #include "../../Core/RHITypes.h"
 #include "D3D12Abi.h"
+#include "D3D12BufferUploadOrder.h"
 
 // D3D12MemAlloc（v3.0.1，include 路径由 Engine/CMakeLists.txt 的
 // WIN32+ENABLE_D3D12 分支注入）。
@@ -93,9 +93,6 @@ public:
     void Initialize(D3D12Device* device, u64 poolSize = DEFAULT_POOL_SIZE);
     void Shutdown();
 
-    /// 帧槽推进（设备 beginFrameImpl 调用）：轮转 + 复用判定 + bump 归零。
-    void BeginFrame();
-
     /// 当前帧槽线性分配。
     Allocation Allocate(u64 size, u64 alignment = DEFAULT_ALIGNMENT);
 
@@ -123,9 +120,18 @@ public:
     }
 
     /// 无帧上下文的阻塞 flush（资产加载期）：一次性命令列表 + fence 等待。
-    void FlushBlocking();
+    [[nodiscard]] bool FlushBlocking();
+    bool Failed() const { return failed_; }
 
-    bool HasPendingCopies() const { return !pools_[currentSlot_].pending.empty(); }
+    // Device-level writes are visible to the next DIRECT submission. They do
+    // not provide ordering between draws within a single command list.
+    [[nodiscard]] bool RecordBufferCopy(const Allocation& alloc, ID3D12Resource* dst,
+                                        u64 dstOffset, u64 size);
+    [[nodiscard]] bool SubmitRecordedBuffers();
+    const BufferUploadOrder& BufferOrder() const { return order_; }
+    void AbandonRecording(const BufferUploadOrder::Recording& recording);
+
+    bool HasPendingCopies() const { return TraceSlotPendingCount(currentSlot_) != 0; }
     bool IsInitialized() const { return device_ != nullptr; }
 
     // --- R21-C FRAME_TRACE 观察器（PRIMAL_D3D12_FRAME_TRACE 埋点读环状态；
@@ -141,10 +147,15 @@ public:
         return slot < FRAME_SLOTS ? pools_[slot].lastUseTarget : 0;
     }
     size_t TraceSlotPendingCount(u32 slot) const {
-        return slot < FRAME_SLOTS ? pools_[slot].pending.size() : 0;
+        return slot < FRAME_SLOTS ? pools_[slot].pending.size() + pools_[slot].recordedBuffers : 0;
     }
 
 private:
+    friend class primal::graphics::rhi::D3D12Device;
+    u32 NextSlot() const { return (currentSlot_ + 1) % FRAME_SLOTS; }
+    u64 NextFrameGuard() const;
+    void AdvanceAfterWait();
+
     struct PendingCopy {
         ID3D12Resource* srcStaging = nullptr;
         u64 srcOffset = 0;
@@ -174,12 +185,26 @@ private:
         u64 lastUseTarget = 0;                 ///< 上次消费提交的 fence 目标值
         std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> oversizedStaging;
         std::vector<PendingCopy> pending;
+        // At most one allocator/list per ring slot, created on first use.
+        Microsoft::WRL::ComPtr<ID3D12CommandAllocator> copyAllocator;
+        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> copyList;
+        u64 copyTarget = 0;
+        u64 recordedBuffers = 0;
+        // A graphics list may still refer to these texture staging bytes
+        // even after a later, independent blocking copy has completed.
+        u64 encodedEnd = 0;
     };
 
     /// 设备侧编码辅助（StateTracker 集成 + 提交）；供 EncodePendingCopies 与
     /// FlushBlocking 复用。
     void EncodePoolCopies(ID3D12GraphicsCommandList* cmd, FramePool& pool);
 
+    // One failure locks the ring. Keep the blocking list and allocator alive
+    // through device shutdown if completion could not be established.
+    Microsoft::WRL::ComPtr<ID3D12CommandAllocator> failedAllocator_;
+    Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> failedList_;
+    BufferUploadOrder order_;
+    bool failed_ = false;
     D3D12Device* device_ = nullptr;   // 非拥有；访问 allocator/fence/tracker
     FramePool pools_[FRAME_SLOTS];
     u32 currentSlot_ = 0;

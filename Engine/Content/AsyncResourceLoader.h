@@ -65,6 +65,11 @@ private:
     DISABLE_MOVE(AsyncResourceLoader);
     
     static AsyncResourceLoader* s_instance;
+    u64 _owned_job_generation{};
+    bool _shutting_down{};
+    // Only used with a borrowed pool. JobHandle owns a shared tracker.
+    std::queue<jobsystem::JobHandle> _in_flight;
+    jobsystem::JobHandle Track(jobsystem::JobHandle handle);
     
     struct PendingTextureUpload
     {

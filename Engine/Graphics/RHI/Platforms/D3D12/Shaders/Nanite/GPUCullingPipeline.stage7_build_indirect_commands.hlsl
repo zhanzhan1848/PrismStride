@@ -135,10 +135,6 @@ void main(StageInput input)
     {
         visible_count = uniforms_1_m0.cluster_count;
     }
-    if (visible_count > 100000u)
-    {
-        visible_count = 100000u;
-    }
     indirect_commands.Store(0, 384u);
     indirect_commands.Store(4, visible_count);
     indirect_commands.Store(8, 0u);

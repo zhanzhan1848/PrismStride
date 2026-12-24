@@ -13,6 +13,7 @@
  */
 
 #include "../../TestFramework.h"
+#include "../../Graphics/VTStreamingTest.h"
 #include "VTBaker.h"
 #include "Graphics/VirtualTexture/VirtualTextureSystem.h"
 #include "Graphics/VirtualTexture/VTStreamingRGPass.h"
@@ -20,6 +21,7 @@
 #include "Graphics/VirtualTexture/RuntimeVTVolume.h"
 #include "Graphics/MaterialGraph/Nodes/TextureNodes.h"
 #include "Graphics/RenderGraph/RenderGraph.h"
+#include "Engine/Common/CoreLogStream.h"
 #include "Graphics/RHI/Core/RHIDeviceFactory.h"
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include "Graphics/RHI/Core/RHICommand.h"
@@ -27,6 +29,7 @@
 
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
 #include "Graphics/RHI/Platforms/Vulkan/VulkanDevice.h"
+#include "Graphics/RHI/Platforms/Vulkan/VulkanTexture.h"
 #endif
 
 #include <chrono>
@@ -56,7 +59,7 @@ std::vector<u8> ReadSPV(const char* path) {
     std::vector<u8> data;
     if (sz > 0) {
         data.resize(size_t(sz));
-        f.read(reinterpret_cast<char*>(data.data()), sz);
+        if (!f.read(reinterpret_cast<char*>(data.data()), sz)) return {};
     }
     return data;
 }
@@ -71,7 +74,14 @@ struct DeviceFixture {
         base = CreateRHIDevice(desc);
         return base != nullptr;
     }
-    ~DeviceFixture() { if (base) base->Shutdown(); }
+    VulkanDevice& Vulkan() const { return *static_cast<VulkanDevice*>(base); }
+    ~DeviceFixture() {
+        if (!base) return;
+        // TEST_ASSERT can leave the singleton and its worker alive on an
+        // early return. Release them while their original device is valid.
+        virtual_texture_system::instance().shutdown();
+        base->Shutdown();
+    }
 };
 
 std::vector<u8> make_source(u32 side) {
@@ -104,7 +114,7 @@ struct sample_pass {
                ResourceHandle feedback) {
         auto cs = ReadSPV("Assets/Shaders/VTSys_TestSample.comp.spv");
         if (cs.empty()) {
-            std::cerr << "missing VTSys_TestSample.comp.spv (run build_spv.sh)" << std::endl;
+            std::cerr << "missing Assets/Shaders/VTSys_TestSample.comp.spv in the CTest working directory" << std::endl;
             return false;
         }
         shader = dev->CreateShader(cs.data(), cs.size(), ShaderStage::Compute, "main");
@@ -205,7 +215,7 @@ struct sample_pass {
 
     bool dispatch_frame(RHIDeviceBase* dev, virtual_texture_system& sys,
                         u32 vt_id, u32 frame, float uvScale, float offX, float offY,
-                        u32 atlasSize) {
+                        u32 atlasSize, ResourceHandle audit = handles::INVALID_RESOURCE) {
         params3 p{};
         p.p0[0] = float(vt_id);
         p.p0[1] = float(sys.vt_pt_origin_x(vt_id));
@@ -235,9 +245,25 @@ struct sample_pass {
 
         CommandBufferHandle cmd = dev->CreateCommandBuffer(CommandQueueType::Graphics);
         RHICommandBuffer* cb = GetCommandBuffer(cmd);
-        if (!cb) return false;
-        cb->Reset();
-        cb->Begin();
+        if (!cb || !cb->Reset() || !cb->Begin()) {
+            if (cb) dev->DestroyCommandBuffer(cmd);
+            return false;
+        }
+        if (firstBarrier_) {   // 首帧:页表/atlas 新建(UNDEFINED)→ 采样布局
+            firstBarrier_ = false;
+            ResourceBarrier initB[2]{};
+            initB[0].resource = sys.page_table_texture();
+            initB[0].beforeState = ResourceState::Unknown;
+            initB[0].afterState = ResourceState::ShaderResource;
+            initB[0].subresource = 0xFFFFFFFF;
+            initB[0].queueFamily = 0xFFFFFFFF;
+            initB[1].resource = sys.atlas_texture(0);
+            initB[1].beforeState = ResourceState::Unknown;
+            initB[1].afterState = ResourceState::ShaderResource;
+            initB[1].subresource = 0xFFFFFFFF;
+            initB[1].queueFamily = 0xFFFFFFFF;
+            cb->InsertBarrier(initB, 2);
+        }
         cb->BindComputePipeline(pipeline);
         cb->BindDescriptorSets(PipelineBindPoint::Compute, layout, 0, 1, &ds, 0, nullptr);
         cb->Dispatch(kOutW / 8, kOutW / 8, 1);
@@ -245,7 +271,24 @@ struct sample_pass {
         si.cmdBuffer = cmd;
         sys.record_feedback_copy(cb, frame, si);
         cb->CopyBuffer(outBuf, outReadback, 0, 0, u64(kOutW) * kOutW * 4);
-        cb->End();
+        if (audit != handles::INVALID_RESOURCE) {
+            // Reuse the compute→transfer barrier in record_feedback_copy. Read
+            // the sampled table before update() can publish another generation.
+            const u64 bytes = u64(kOutW) * kOutW * sizeof(u32);
+            cb->CopyBuffer(sys.feedback_slot_buffer(frame % sys.feedback_slot_count()), audit, 0, 0, bytes);
+            BufferTextureCopyRegion r{};
+            r.bufferOffset = bytes;
+            r.imageSubresource.layerCount = 1;
+            r.imageOffset = {s32(sys.vt_pt_origin_x(vt_id)), s32(sys.vt_pt_origin_y(vt_id)), 0};
+            r.imageExtent = {4, 4, 1};
+            cb->CopyTextureToBuffer(sys.page_table_texture(), audit, &r, 1);
+            cb->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Host,
+                              AccessFlag::TransferWrite, AccessFlag::HostRead);
+        }
+        if (!cb->End()) {
+            dev->DestroyCommandBuffer(cmd);
+            return false;
+        }
         if (!dev->Submit(si)) return false;
         if (!sys.wait_feedback(frame, 5000)) return false;   // fence 后再 free(M6 异步化)
         dev->DestroyCommandBuffer(cmd);
@@ -577,17 +620,8 @@ TestResult TestVTSVT_GBufferVTFragment() {
     }
 
     // shader:填充 vert(测试资产)+ 真实 GBufferVT.frag(引擎 shader 目录)
-    auto readSpvFile = [](const char* path) -> std::vector<u8> {
-        std::ifstream f(path, std::ios::binary | std::ios::ate);
-        if (!f) return {};
-        auto sz = f.tellg();
-        f.seekg(0);
-        std::vector<u8> d(size_t(sz), 0u);
-        f.read(reinterpret_cast<char*>(d.data()), sz);
-        return d;
-    };
-    auto vertSpv = readSpvFile("Assets/Shaders/VTTest_GBufferFill.vert.spv");
-    auto fragSpv = readSpvFile("Assets/Shaders/GBufferVT.frag.spv");
+    auto vertSpv = ReadSPV("Assets/Shaders/VTTest_GBufferFill.vert.spv");
+    auto fragSpv = ReadSPV("Assets/Shaders/GBufferVT.frag.spv");
     TEST_ASSERT(!vertSpv.empty() && !fragSpv.empty(), "read GBufferVT spv");
     ShaderHandle vs = fx.base->CreateShader(vertSpv.data(), vertSpv.size(), ShaderStage::Vertex, "main");
     ShaderHandle ps = fx.base->CreateShader(fragSpv.data(), fragSpv.size(), ShaderStage::Pixel, "main");
@@ -959,16 +993,7 @@ TestResult TestVTSVT_LayerPacked() {
     TEST_ASSERT(vt != ~0u, "register layer-packed VT");
 
     // 读 spv + 建管线
-    auto readSpvFile = [](const char* path) -> std::vector<u8> {
-        std::ifstream f(path, std::ios::binary | std::ios::ate);
-        if (!f) return {};
-        auto sz = f.tellg();
-        f.seekg(0);
-        std::vector<u8> d(size_t(sz), 0u);
-        f.read(reinterpret_cast<char*>(d.data()), sz);
-        return d;
-    };
-    auto cs = readSpvFile("Assets/Shaders/VTSys_LayerSample.comp.spv");
+    auto cs = ReadSPV("Assets/Shaders/VTSys_LayerSample.comp.spv");
     TEST_ASSERT(!cs.empty(), "read layer sample spv");
     ShaderHandle shader = fx.base->CreateShader(cs.data(), cs.size(), ShaderStage::Compute, "main");
     TEST_ASSERT(shader != handles::INVALID_SHADER, "shader");
@@ -1187,14 +1212,12 @@ TestResult TestVTSVT_FilterQuality() {
         TEST_ASSERT(vt != ~0u, "register A");
         sys.prefetch_page(vt, 0, 0, 0);
         sys.prefetch_rect(vt, 0.5f, 0.5f, 0.75f);
-        // No GPU submission in this prefetch loop. Allow the decompression worker
-        // to run between simulated frames, keeping the ten-update limit.
-        for (u32 i = 0; i < 10 && sys.stats().resident_pages < 5; ++i) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            sys.update(i);
-        }
-        std::cout << "[VTSys] prefetch: resident=" << sys.stats().resident_pages << std::endl;
+        const auto prefetch = DrivePrefetch(sys, 0, 10, 5);
+        std::cout << "[VTSys] prefetch: resident=" << sys.stats().resident_pages
+                  << " pending=" << sys.stats().pending_requests << std::endl;
+        TEST_ASSERT(prefetch != PrefetchState::WorkerTimeout, "SVT worker did not finish prefetch");
         TEST_ASSERT_EQ(5u, sys.stats().resident_pages, "prefetch drives residency");
+        TEST_ASSERT(prefetch == PrefetchState::Complete, "prefetch upload queue drained");
         sys.prefetch_rect(vt, 0.5f, 0.5f, 1.0f);
         for (u32 i = 0; i < 3; ++i) sys.update(100 + i);
         TEST_ASSERT_EQ(0u, sys.stats().pending_requests, "prefetch idempotent");
@@ -1219,16 +1242,7 @@ TestResult TestVTSVT_FilterQuality() {
         TEST_ASSERT(vtB != ~0u, "register checker");
     }
 
-    auto readSpvFile = [](const char* path) -> std::vector<u8> {
-        std::ifstream f(path, std::ios::binary | std::ios::ate);
-        if (!f) return {};
-        auto sz = f.tellg();
-        f.seekg(0);
-        std::vector<u8> d(size_t(sz), 0u);
-        f.read(reinterpret_cast<char*>(d.data()), sz);
-        return d;
-    };
-    auto cs = readSpvFile("Assets/Shaders/VTSys_LayerSample.comp.spv");
+    auto cs = ReadSPV("Assets/Shaders/VTSys_LayerSample.comp.spv");
     TEST_ASSERT(!cs.empty(), "read spv");
     ShaderHandle shader = fx.base->CreateShader(cs.data(), cs.size(), ShaderStage::Compute, "main");
     TEST_ASSERT(shader != handles::INVALID_SHADER, "shader");
@@ -1355,13 +1369,9 @@ TestResult TestVTSVT_FilterQuality() {
     };
 
     P5 p{};
-    // 收敛:prefetch 驱动(注意 frame 计数独立 — Part A 已推进共享 frame;
-    // 且 release 后 stats_ 残留旧值,先 update 一次刷新)
-    sys.update(frame);
-    for (u32 i = 0; i < 40 && sys.stats().resident_pages < 5; ++i) {
-        if (i == 0) sys.prefetch_rect(vtB, 0.5f, 0.5f, 1.0f);
-        sys.update(frame + 1 + i);
-    }
+    // Always drive at least one update. Release can leave the old count in stats.
+    sys.prefetch_rect(vtB, 0.5f, 0.5f, 1.0f);
+    TEST_ASSERT(DrivePrefetch(sys, 103, 40, 5) == PrefetchState::Complete, "checker prefetch completed");
     TEST_ASSERT_EQ(5u, sys.stats().resident_pages, "checker pages resident");
 
     // 1) filterMode=1(手动双线性):与 CPU 双线性参考比(含页边界)
@@ -1432,7 +1442,7 @@ TestResult TestVTSVT_FilterQuality() {
 }
 
 // ============================================================================
-// M2.2: VTStreaming 的 RenderGraph 声明 — 页表经 RG 导入/写/读,
+// M2.2: VTStreaming 的 RenderGraph 声明 — 页表经 RG 导入和发布,
 // execute 阶段驱动系统 update
 // ============================================================================
 TestResult TestVTSVT_RenderGraphPass() {
@@ -1467,10 +1477,17 @@ TestResult TestVTSVT_RenderGraphPass() {
         graph.Compile();
         CommandBufferHandle cmd = fx.base->CreateCommandBuffer(CommandQueueType::Graphics);
         RHICommandBuffer* cb = GetCommandBuffer(cmd);
-        cb->Reset(); cb->Begin();
-        graph.Execute(cb);   // execute 内调用 sys.update(i)
-        cb->End(); cb->Submit(0); cb->WaitForCompletion();
+        TEST_ASSERT(cb && cb->Reset() && cb->Begin(), "VT graph command begin");
+        graph.Execute(cb);
+        TEST_ASSERT(cb->End(), "VT graph command end");
+        if (!cb->Submit(0) || !cb->WaitForCompletion()) {
+            PRIMAL_LOG_STREAM(Error, "VT") << "[VTSys] graph completion unknown" << std::endl;
+            std::_Exit(7);
+        }
         fx.base->DestroyCommandBuffer(cmd);
+        auto* table = fx.Vulkan().GetTexture(sys.page_table_texture());
+        TEST_ASSERT(table && table->GetCurrentLayout() == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    "graph must leave the published page table sampleable");
         ++frames;
     }
     std::cout << "[VTSys] rgpass: frames=" << frames
@@ -1544,16 +1561,7 @@ TestResult TestVTSVT_RuntimeVolume() {
     // (此处 volume 在函数栈上,先于 sys.shutdown 析构 ✓)
 
     // 反馈循环采样(VTSys_LayerSample NEAREST;RVT RGBA8 atlas)
-    auto readSpvFile = [](const char* path) -> std::vector<u8> {
-        std::ifstream f(path, std::ios::binary | std::ios::ate);
-        if (!f) return {};
-        auto sz = f.tellg();
-        f.seekg(0);
-        std::vector<u8> d(size_t(sz), 0u);
-        f.read(reinterpret_cast<char*>(d.data()), sz);
-        return d;
-    };
-    auto cs = readSpvFile("Assets/Shaders/VTSys_LayerSample.comp.spv");
+    auto cs = ReadSPV("Assets/Shaders/VTSys_LayerSample.comp.spv");
     TEST_ASSERT(!cs.empty(), "read spv");
     ShaderHandle shader = fx.base->CreateShader(cs.data(), cs.size(), ShaderStage::Compute, "main");
     TEST_ASSERT(shader != handles::INVALID_SHADER, "shader");
@@ -1979,10 +1987,8 @@ TestResult TestVTSVT_MixedSizeStress() {
     const u32 mip0Pages = 4 + 16 + 64;      // 三尺寸 mip0 页
     const u32 rootPages = 3;                 // 三 VT 各一 root
     const u32 expectPrefetch = mip0Pages + rootPages;
-    for (u32 i = 0; i < 120 && sys.stats().resident_pages < expectPrefetch; ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        sys.update(i);
-    }
+    TEST_ASSERT(DrivePrefetch(sys, 0, 120, expectPrefetch) == PrefetchState::Complete,
+                "mixed-size prefetch completed");
     std::cout << "[VTSys] mixedStress: resident=" << sys.stats().resident_pages
               << "/" << expectPrefetch << "(mip0+root; mid-mip 按需) pool="
               << sys.stats().pool_pages_used
@@ -2045,10 +2051,9 @@ TestResult TestVTSVT_VelocityPrefetch() {
     float cx = 0.3f, cy = 0.3f, vx = 0.1f, vy = 0.05f;
     const float lookAhead = 1.0f;   // 1 帧外推
     sys.prefetch_rect(vt, cx + vx * lookAhead, cy + vy * lookAhead, 0.2f);
-    for (u32 i = 0; i < 10 && sys.stats().resident_pages < 5; ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        sys.update(i);
-    }
+    // Inclusive rectangle covers mip0 x=0..2, y=0..2, plus the pinned root.
+    TEST_ASSERT(DrivePrefetch(sys, 0, 10, 10) == PrefetchState::Complete,
+                "velocity prefetch completed all nine tiles and root");
 
     std::cout << "[VTSys] velPrefetch: resident=" << sys.stats().resident_pages
               << " (前方区域预取驱动)" << std::endl;
@@ -2059,8 +2064,15 @@ TestResult TestVTSVT_VelocityPrefetch() {
     return TestResult::Passed;
 }
 
+#include "TestVTSVTReplay.inl"
+
 void RegisterVTSVTRuntimeTests() {
     auto suite = std::make_shared<TestSuite>("VTSVTRuntimeTests");
+    if (const auto* replay = std::getenv("PRIMAL_P0_VT_REPLAY"); replay && !std::strcmp(replay, "1")) {
+        suite->AddTestCase(TestCase("P0FixedAtlasReplay", vt_replay::Run));
+        TestRunner::RegisterTestSuite(suite);
+        return;
+    }
     suite->AddTestCase(TestCase("RuntimeLoop", TestVTSVT_RuntimeLoop));
     suite->AddTestCase(TestCase("RegisterReleaseStress", TestVTSVT_RegisterReleaseStress));
     suite->AddTestCase(TestCase("MaterialStack", TestVTSVT_MaterialStack));

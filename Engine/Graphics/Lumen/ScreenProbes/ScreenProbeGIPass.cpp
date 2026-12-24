@@ -1,3 +1,4 @@
+#include "Graphics/Lumen/PassResourceRelease.h"
 #include "Graphics/RenderGraph/LumenCompareCapture.h"
 #include "ScreenProbeGIPass.h"
 #include "Graphics/Lumen/SurfaceCache/SurfaceCachePass.h"
@@ -8,6 +9,7 @@
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include "Graphics/RHI/Core/RHIMath.h"
 #include "Graphics/Utils/ShaderRegistry.h"
+#include "Graphics/Utils/ComputeViewAccess.h"
 #include "Engine/Graphics/Dawn/ShaderLoader.h"  // for dawn::LoadWGSL
 // MetalDevice.h intentionally excluded — causes Rect naming conflict with MacTypes.h
 #include "Graphics/Nanite/GlobalSDF.h"
@@ -16,6 +18,7 @@
 #include "Graphics/Lumen/GIDebugParams.h"  // Phase 1.3: sky_color_intensity 单一事实源
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <sstream>
 #include <cstring>
 #include <set>
@@ -352,15 +355,39 @@ bool ScreenProbeGIPass::Initialize(RHIDeviceBase* device,
 }
 
 void ScreenProbeGIPass::Shutdown() {
-    if (!initialized_) return;
-    ReleaseProbeStorage();
-    for(auto& b:first_owner_buffers_) {
-        if(b!=handles::INVALID_RESOURCE) device_->DestroyBuffer(b);
-        b=handles::INVALID_RESOURCE;
-    }
-    first_owners_.clear();first_cache_=nullptr;first_materials_=handles::INVALID_RESOURCE;
-    ddgi_measured_visibility_=false;
+    if (!initialized_ || !device_) return;
     initialized_ = false;
+    ReleasePassHandles<&RHIDeviceBase::DestroyDescriptorSet, handles::INVALID_DESCRIPTOR_SET>(
+        *device_, place_ds_, trace_ds_, hzb_trace_ds_, sdf_trace_ds_, finalize_ds_, avg_ds_, temporal_ds_,
+        spatial_ds_, denoise_ds_, gather_ds_, cascade_update_set_, compact_ds_, lightvar_ds_);
+    ReleasePassHandles<&RHIDeviceBase::DestroyPipeline, handles::INVALID_PIPELINE>(
+        *device_, place_pipeline_, trace_pipeline_, hzb_trace_pipeline_, sdf_trace_pipeline_,
+        finalize_pipeline_, avg_pipeline_, temporal_pipeline_, spatial_pipeline_, gather_pipeline_,
+        denoise_pipeline_, cascade_update_pipeline_, compact_pipeline_, lightvar_pipeline_);
+    ReleasePassHandles<&RHIDeviceBase::DestroyPipelineLayout, handles::INVALID_PIPELINE_LAYOUT>(
+        *device_, place_layout_, trace_layout_, hzb_trace_layout_, sdf_trace_layout_, finalize_layout_,
+        avg_layout_, temporal_layout_, spatial_layout_, gather_layout_, denoise_layout_,
+        cascade_update_layout_, compact_layout_, lightvar_layout_);
+    ReleasePassHandles<&RHIDeviceBase::DestroyDescriptorSetLayout, handles::INVALID_DESCRIPTOR_SET_LAYOUT>(
+        *device_, place_set_layout_, trace_set_layout_, hzb_trace_set_layout_, sdf_trace_set_layout_,
+        finalize_set_layout_, avg_set_layout_, temporal_set_layout_, spatial_set_layout_, gather_set_layout_,
+        denoise_set_layout_, cascade_update_set_layout_, compact_set_layout_, lightvar_set_layout_);
+    ReleasePassHandles<&RHIDeviceBase::DestroyTexture, handles::INVALID_RESOURCE>(
+        *device_, output_texture_, output_texture_filtered_, radiance_cascade_, radiance_cascade_l1_,
+        dummy_texture_3d_, dummy_texture_2d_);
+    ReleasePassHandles<&RHIDeviceBase::DestroyBuffer, handles::INVALID_RESOURCE>(
+        *device_, global_cb_, detail_table_cb_, avg_constants_, temporal_cb_, spatial_cb_, denoise_cb_,
+        cascade_params_cb_, dummy_buffer_, first_owner_buffers_, compact_constants_cb_,
+        lightvar_constants_cb_, slot_to_compact_buffer_, compact_list_buffer_, compact_stats_buffer_,
+        lightvar_state_buffer_, lightvar_mask_buffer_, lightvar_stats_buffer_, zero_buffer_);
+    for (auto shader : owned_shaders_) device_->DestroyShader(shader);
+    owned_shaders_.clear();
+    ReleaseProbeStorage();
+    first_owners_.clear();
+    first_cache_ = nullptr;
+    first_materials_ = handles::INVALID_RESOURCE;
+    ddgi_measured_visibility_ = false;
+    cascade_update_frame_ = 0;
     device_ = nullptr;
 }
 
@@ -383,6 +410,7 @@ void ScreenProbeGIPass::CreateDescriptorSetLayouts() {
             {5, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr},  // P3: tileLightVar mask (dummy when off)
         };
         bindings[5].readonly = true;  // P3 mask
+        utils::ExactComputeReads(device_->GetPlatform(), bindings, std::size(bindings), {0, 1, 5});
         place_set_layout_ = device_->CreateDescriptorSetLayout({6, bindings});
     } else {
         DescriptorSetLayoutBinding bindings[] = {
@@ -472,6 +500,7 @@ void ScreenProbeGIPass::CreateDescriptorSetLayouts() {
         bindings[2].readonly = true;
         bindings[5].readonly = true;  // importanceSH (F2)
         bindings[6].readonly = true;  // P2: compactList
+        utils::ExactComputeReads(device_->GetPlatform(), bindings, std::size(bindings), {6});
         hzb_trace_set_layout_ = device_->CreateDescriptorSetLayout({7, bindings});
     } else {
         DescriptorSetLayoutBinding bindings[] = {
@@ -516,6 +545,7 @@ void ScreenProbeGIPass::CreateDescriptorSetLayouts() {
             bindings[bi].is3D = true;
             bindings[bi].unfilterableFloat = true;
         }
+        utils::ExactComputeReads(device_->GetPlatform(), bindings, std::size(bindings), {13});
         sdf_trace_set_layout_ = device_->CreateDescriptorSetLayout({14, bindings});
     } else {
         DescriptorSetLayoutBinding bindings[] = {
@@ -596,6 +626,8 @@ void ScreenProbeGIPass::CreateDescriptorSetLayouts() {
         bindings[24].readonly = true;
         bindings[25].readonly = true;
         for(u32 i=26;i<32;++i) bindings[i].readonly=true;
+        utils::ExactComputeReads(device_->GetPlatform(), bindings, std::size(bindings),
+                                 {0, 7, 8, 9, 10, 21, 26, 27, 28, 29, 30, 31});
         finalize_set_layout_ = device_->CreateDescriptorSetLayout({32, bindings});
     } else {
         DescriptorSetLayoutBinding bindings[] = {
@@ -643,6 +675,7 @@ void ScreenProbeGIPass::CreateDescriptorSetLayouts() {
         bindings[3].readonly = true;  // probePositions
         bindings[4].readonly = true;  // probeSH
         bindings[6].readonly = true;  // probeNormals
+        utils::ExactComputeReads(device_->GetPlatform(), bindings, std::size(bindings), {0, 1});
         gather_set_layout_ = device_->CreateDescriptorSetLayout({7, bindings});
     } else {
         DescriptorSetLayoutBinding bindings[] = {
@@ -677,6 +710,7 @@ void ScreenProbeGIPass::CreateDescriptorSetLayouts() {
         bindings[3].readonly = true;  // probeNormals
         bindings[4].readonly = true;  // importanceSH (F2)
         bindings[5].readonly = true;  // P2: slotToCompact
+        utils::ExactComputeReads(device_->GetPlatform(), bindings, std::size(bindings), {5});
         avg_set_layout_ = device_->CreateDescriptorSetLayout({8, bindings});
     } else {
         DescriptorSetLayoutBinding bindings[] = {
@@ -742,6 +776,7 @@ void ScreenProbeGIPass::CreateDescriptorSetLayouts() {
         bindings[0].readonly = true;
         bindings[2].readonly = true;
         for (u32 i=4;i<9;++i) bindings[i].readonly = true;
+        utils::ExactComputeReads(device_->GetPlatform(), bindings, std::size(bindings), {5, 6, 7, 8});
         spatial_set_layout_ = device_->CreateDescriptorSetLayout({9, bindings});
     } else {
         DescriptorSetLayoutBinding bindings[] = {
@@ -763,6 +798,7 @@ void ScreenProbeGIPass::CreateDescriptorSetLayouts() {
             {3, DescriptorType::StorageImage,  1, ShaderStage::Compute, nullptr},  // giOutput (rgba16f)
             {4, DescriptorType::UniformBuffer, 1, ShaderStage::Compute, nullptr},  // DenoiseParams (32 bytes)
         };
+        utils::ExactComputeReads(device_->GetPlatform(), bindings, std::size(bindings), {1, 2});
         denoise_set_layout_ = device_->CreateDescriptorSetLayout({5, bindings});
     } else {
         DescriptorSetLayoutBinding bindings[] = {
@@ -812,7 +848,9 @@ void ScreenProbeGIPass::CreatePipelines() {
         // Bring-up aid: MetalShader's compile-error log carries no shader name,
         // so print one line before CreateShader to attribute failures.
         PRIMAL_LOG_STREAM(Info, "Render") << "[ScreenProbeGI] compiling " << name << " : " << entry << std::endl;
-        return device_->CreateShader(code.data(), code.size(), ShaderStage::Compute, entry);
+        const auto shader = device_->CreateShader(code.data(), code.size(), ShaderStage::Compute, entry);
+        if (shader != handles::INVALID_SHADER) owned_shaders_.push_back(shader);
+        return shader;
     };
 
     auto placeShader = CompileShader("ScreenProbePlace", "screen_probe_place");
@@ -1545,6 +1583,7 @@ void ScreenProbeGIPass::CreateRadianceCascade() {
     PRIMAL_LOG_STREAM(Info, "Render")
         << "[ScreenProbeGI] compiling RadianceCascadeUpdate : " << entry << std::endl;
     auto shader = device_->CreateShader(code.data(), code.size(), ShaderStage::Compute, entry);
+    if (shader != handles::INVALID_SHADER) owned_shaders_.push_back(shader);
     if (shader == handles::INVALID_SHADER) {
         PRIMAL_LOG_STREAM(Error, "Render")
             << "[ScreenProbeGI] RadianceCascadeUpdate shader compilation failed" << std::endl;

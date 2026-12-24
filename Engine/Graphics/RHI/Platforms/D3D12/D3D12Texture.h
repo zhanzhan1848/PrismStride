@@ -67,7 +67,7 @@ public:
 
     /// R39 黑帧诊断：GPU VA（同堆内两资源 VA 区间相交 = 分配器别名实锤；
     /// 跨堆 VA 重叠属正常，不作判据）。诊断专用。
-    u64 GpuVA() const { return resource_ ? resource_->GetGPUVirtualAddress() : 0; }
+    u64 GpuVA() const { return 0; } // Only buffers have a GPU virtual address.
 
     /// R39c：D3D12MA placed 堆内偏移（heap 内唯一——**offset 区间相交 =
     /// 分配器别名/重叠实锤**；GPU VA 在本构建全 0 不可用作判据）。

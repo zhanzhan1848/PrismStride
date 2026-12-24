@@ -35,8 +35,10 @@ struct InstanceData {
     float bounds_center_z;        // offset 168
     float _pad_after_center;      // offset 172 (compensates simd::float3 sizeof=16)
     float bounds_radius;          // offset 176
-    uvec3 bounds_padding;         // offset 180..188 (3 u32s)
-    float bounds_padding2;        // offset 188 (final entry, struct total 192B)
+    // A uvec3 would align to byte 192 in std430, changing the stride to 208.
+    uint bounds_padding0;         // offset 180
+    uint bounds_padding1;         // offset 184
+    uint bounds_padding2;         // offset 188
 };
 
 struct DrawConstants {

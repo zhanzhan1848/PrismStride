@@ -2,6 +2,8 @@
 #include "Engine/Common/PrimitiveTypes.h"
 #include "Engine/Common/Id.h"
 #include "Engine/Graphics/Nanite/NaniteResourceManager.h"
+#include "Engine/Graphics/Nanite/MeshletSynthesis.h"
+#include "Engine/Content/ContentToEngine.h"
 #include <thread>
 #include <vector>
 #include <atomic>
@@ -85,6 +87,87 @@ public:
 
 MockRHIDeviceForResourceManager g_mockDevice;
 
+
+TestResult TestLateMeshRegistration(bool baked) {
+    namespace content = primal::content;
+    auto& manager = NaniteResourceManager::Get();
+    manager.Shutdown();
+    manager.Initialize(&g_mockDevice);
+
+    // Reserve and release a hierarchy slot so the missing geometry ID is
+    // deterministic even if another test has already registered meshes.
+    rhi::RHIMeshAsset empty{};
+    const auto geometry = content::register_mesh_asset(empty);
+    content::destroy_resource(geometry, content::asset_type::mesh);
+    auto* pending = manager.GetOrCreateResource(geometry);
+    TEST_ASSERT_NOT_NULL(pending, "Missing geometry retains a placeholder");
+    const auto before = manager.GetOrCreateGeometryView(geometry);
+    TEST_ASSERT(before && !before->asset_resolved && before->cluster_data.cluster_count == 1 && !before->gpu_mesh,
+                "An unresolved lookup must not publish a GPU mesh");
+    manager.AddGeometryRef(geometry);
+
+    // A mapping alone is insufficient. Empty synthesis must stay retryable.
+    if (!baked) {
+        rhi::RHIMeshAsset incomplete{};
+        incomplete.num_indices = 3;
+        incomplete.index_size = sizeof(u16);
+        const auto partialId = content::register_mesh_asset(incomplete);
+        const auto partial = manager.GetOrCreateGeometryView(geometry);
+        content::destroy_resource(partialId, content::asset_type::mesh);
+        TEST_ASSERT_EQ(geometry, partialId, "The incomplete asset should occupy the reserved slot");
+        TEST_ASSERT(partial && !partial->asset_resolved && partial->cluster_data.cluster_count == 1 && !partial->gpu_mesh,
+                    "Failed synthesis must not finalize an empty asset");
+    }
+
+    rhi::RHIMeshAsset asset{};
+    constexpr f32 vertices[] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    asset.num_vertices = 3;
+    asset.position_buffer.resize(sizeof(vertices));
+    std::memcpy(asset.position_buffer.data(), vertices, sizeof(vertices));
+    asset.index_size = sizeof(u16);
+    asset.num_indices = 3 * ((baked ? 2 : 1) * kMeshletMaxTriangles + 1);
+    asset.index_buffer.resize(asset.num_indices * asset.index_size);
+    for (u32 i = 0; i < asset.num_indices; ++i) {
+        const u16 index = static_cast<u16>(i % 3);
+        std::memcpy(asset.index_buffer.data() + i * sizeof(index), &index, sizeof(index));
+    }
+    if (baked) {
+        SynthesizedMeshlets generated;
+        SynthesizeMeshlets(asset, generated);
+        asset.meshlets = std::move(generated.meshlets);
+        asset.meshlet_vertices = std::move(generated.meshlet_vertices);
+        asset.meshlet_triangles = std::move(generated.meshlet_triangles);
+    }
+    const auto registered = content::register_mesh_asset(asset);
+    const u32 expected = baked ? 3u : 2u;
+    const auto verify = [&]() {
+        TEST_ASSERT_EQ(geometry, registered, "The reserved hierarchy ID must be reused");
+        std::atomic<bool> coherent{true};
+        auto read = [&]() {
+            for (u32 i = 0; i < 64; ++i) {
+                const auto view = manager.GetOrCreateGeometryView(geometry);
+                if (!view || !view->asset_resolved || view->cluster_data.cluster_count != expected ||
+                    view->cluster_data.meshlet_count != expected)
+                    coherent.store(false);
+            }
+        };
+        std::thread secondReader(read);
+        read();
+        secondReader.join();
+        TEST_ASSERT(coherent.load(), "All readers must observe the complete resolved geometry");
+        TEST_ASSERT_EQ(1u, before->cluster_data.cluster_count, "An earlier extraction stays immutable");
+        TEST_ASSERT_EQ(pending, manager.GetOrCreateResource(geometry), "Retry preserves resource identity");
+        TEST_ASSERT_EQ(2u, pending->ref_count.load(), "Retry does not acquire or drop references");
+        manager.ReleaseGeometryRef(geometry);
+        manager.ReleaseGeometryRef(geometry);
+        TEST_ASSERT(!manager.GetOrCreateGeometryView(geometry), "Final release forbids resurrection");
+        return TestResult::Passed;
+    };
+    const auto result = verify();
+    manager.Shutdown();
+    content::destroy_resource(registered, content::asset_type::mesh);
+    return result;
+}
 
 TestResult TestReferenceCountBasic() {
     auto& manager = NaniteResourceManager::Get();
@@ -313,6 +396,8 @@ TestResult TestIntegration1000InstancesShareOneResource() {
 int main() {
     TestSuite suite("NaniteResourceManager Tests");
     
+    suite.AddTestCase(TestCase("LateBakedMesh", [] { return TestLateMeshRegistration(true); }));
+    suite.AddTestCase(TestCase("LateSynthesizedMesh", [] { return TestLateMeshRegistration(false); }));
     suite.AddTestCase(TestCase("ReferenceCountBasic", TestReferenceCountBasic));
     suite.AddTestCase(TestCase("ReferenceCountMultiInstance", TestReferenceCountMultiInstance));
     suite.AddTestCase(TestCase("ReferenceCountThreadSafety", TestReferenceCountThreadSafety));

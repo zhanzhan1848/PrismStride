@@ -89,7 +89,7 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
     if (index >= slots_.size() || budget == 0 || snapshot.NeedsFullRebuild()) return result;
     auto pages = AllocateViews(lights, snapshot, std::min(budget, kPages));
     if (pages.empty()) return result;
-    draw.UpdateGeometryData(snapshot);
+    if (!draw.TryUpdateGeometryData(snapshot)) return result;
     const u32 clusters = draw.GetClusterMapEntryCount();
     auto pipeline = draw.GetShadowDepthPipeline();
     auto layout = draw.GetShadowDepthLayout();

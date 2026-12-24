@@ -172,8 +172,9 @@ void PublishCrashSnapshot()
     std::size_t used = 0;
     auto append = [&](const char* s, std::size_t n)
     {
-        if (used + n > kSnapshotBytes - 1) n = (kSnapshotBytes - 1 > used) ? (kSnapshotBytes - 1 - used) : 0;
-        if (n) { std::memcpy(buf + 4 + used, s, n); used += n; }
+        constexpr std::size_t capacity = kSnapshotBytes - sizeof(std::uint32_t);
+        if (n > capacity - used) n = capacity - used;
+        if (n) { std::memcpy(buf + sizeof(std::uint32_t) + used, s, n); used += n; }
     };
     for (std::size_t i = 0; i < State().ringCount; ++i)
     {
@@ -418,12 +419,12 @@ void WriteCrashDumpMin(const char* pathPrefix, int signal, const void* faultAddr
     std::size_t h = 0;
     const char* lead = "signal=";
     for (const char* p = lead; *p != '\0' && h < sizeof(header) - 1; ++p) header[h++] = *p;
-    if (signal <= 0) { header[h++] = '0'; }
+    if (signal == 0) { header[h++] = '0'; }
     {
         char dec[12];
         int k = 0;
-        int v = signal;
-        if (v <= 0) v = 0;
+        // Preserve the high bit of Windows exception codes such as 0xc0000005.
+        std::uint32_t v = static_cast<std::uint32_t>(signal);
         while (v > 0 && k < 12) { dec[k++] = static_cast<char>('0' + v % 10); v /= 10; }
         for (int i = k - 1; i >= 0 && h < sizeof(header) - 1; --i) header[h++] = dec[i];
     }

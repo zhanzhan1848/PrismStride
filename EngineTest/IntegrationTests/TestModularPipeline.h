@@ -1,7 +1,7 @@
 #pragma once
 
 #include "RenderTestFramework.h"
-#include "Engine/Graphics/RHI/Core/RHIDevice.h"
+#include "Engine/Graphics/RHI/Core/RHIDeviceFactory.h"
 #include "Engine/Graphics/RHI/Systems/RenderSystem.h"
 #include "Engine/Graphics/RHI/Components/RHICamera.h"
 #include "Engine/Graphics/RenderPipeline/StandardRenderPipeline.h"
@@ -31,7 +31,10 @@ public:
 
 private:
     // Core RHI
-    std::unique_ptr<prism::graphics::rhi::RHIDeviceBase> device_;
+    std::unique_ptr<prism::graphics::rhi::RHIDeviceBase,
+                    decltype(&prism::graphics::rhi::DestroyRHIDevice)>
+        device_{nullptr, &prism::graphics::rhi::DestroyRHIDevice};
+    prism::graphics::rhi::SamplerHandle arraySampler_{prism::graphics::rhi::handles::INVALID_SAMPLER};
     prism::platform::window window_;
     prism::graphics::RenderSystem renderSystem_;
 
@@ -81,7 +84,7 @@ private:
     bool InitializeIBL();
     void SetupCamera();
     bool LoadSponzaScene();
-    void RegisterSceneCardsWithSurfaceCache();
+    [[nodiscard]] bool RegisterSceneCardsWithSurfaceCache();
     bool LoadMaterialTextures();
     bool CaptureGBuffer(const std::string& prefix);
     bool CaptureLighting(const std::string& prefix, uint32_t pipelineFrame, uint32_t bufferIndex);

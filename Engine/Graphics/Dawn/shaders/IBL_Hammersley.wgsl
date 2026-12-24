@@ -14,8 +14,13 @@ fn hammersley(i: u32, n: u32) -> vec2<f32> {
 fn importanceSampleGGX(xi: vec2<f32>, n: vec3<f32>, roughness: f32) -> vec3<f32> {
     let a = roughness * roughness;
     let phi = 2.0 * PI * xi.x;
-    let cosTheta = sqrt((1.0 - xi.y) / (1.0 + (a * a - 1.0) * xi.y));
-    let sinTheta = sqrt(1.0 - cosTheta * cosTheta);
+    // Hammersley y is in [0,1). At low roughness a*a - 1 rounds to
+    // -1 in float. Use the two nonnegative terms directly for both roots.
+    let z = 1.0 - xi.y;
+    let radial = a * a * xi.y;
+    let den = z + radial;
+    let cosTheta = sqrt(clamp(z / den, 0.0, 1.0));
+    let sinTheta = sqrt(clamp(radial / den, 0.0, 1.0));
     return vec3<f32>(cos(phi) * sinTheta, sin(phi) * sinTheta, cosTheta);
 }
 

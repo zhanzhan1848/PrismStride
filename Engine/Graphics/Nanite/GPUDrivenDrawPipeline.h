@@ -3,8 +3,10 @@
 #include "CommonHeaders.h"
 #include "../RHI/Core/RHIDevice.h"
 #include "../RHI/Core/RHIMeshAsset.h"
+#include "../RHI/Core/P2DynamicUbo.h"
 #include "GPUCullingPipeline.h"
 #include <array>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <unordered_map>
@@ -24,6 +26,7 @@ namespace prism::graphics {
 namespace prism::graphics::nanite {
 
 class HZBSystem;
+class NaniteStreamingManager;
 class VisibilityBufferSystem;
 
 struct BinningConfig {
@@ -98,7 +101,8 @@ public:
                  const math::m4x4& projection_matrix,
                  const CullingResults& culling_results,
                  u32 frame_index = 0,
-                 u32 buffer_index = 0);
+                 u32 buffer_index = 0,
+                 NaniteStreamingManager* streaming = nullptr);
 
     // Phase 9.3b: Issue one DrawIndirect per visible, non-tombstoned streaming
     // mesh. Must be called inside a render pass with a graphics pipeline bound.
@@ -142,6 +146,7 @@ public:
     void UpdateGeometryData(const RenderSceneSnapshot& scene_snapshot, bool refreshInstances);
     void UpdateMergedSkinning(const RenderSceneSnapshot& scene_snapshot);
     bool HasMergedSkinning() const { return !skinned_vertex_ranges_.empty(); }
+    bool TryUpdateGeometryData(const RenderSceneSnapshot& scene_snapshot, bool refreshInstances = false);
     // [PassDebugView 排查] 几何集签名重建：销毁一次构建的全局几何缓冲
     void DestroyGlobalGeometryBuffers();
     bool CreateGeometryBuffers(u32 vertex_count, u32 index_count);
@@ -164,6 +169,8 @@ public:
     u32 RegisterContentMaterial(const std::array<u32, 3>& textureIds,
                                 std::shared_ptr<const WorldSurfaceMaterial> surface);
 
+    // Bindings are borrowed. Their owner must keep them alive until the
+    // last draw completes. Rebinding never transfers ownership to this pipeline.
     void SetTextureArrays(rhi::ResourceHandle albedo_array,
                           rhi::ResourceHandle normal_array,
                           rhi::ResourceHandle orm_array,
@@ -446,18 +453,25 @@ public:
     // These return the exact array and sampler bound by the native draw path;
     // production descriptor bindings are unchanged.
     rhi::ResourceHandle GetNormalTextureArray() const { return normal_texture_array_; }
+    rhi::ResourceHandle GetORMTextureArray() const { return orm_texture_array_; }
     rhi::SamplerHandle GetTextureSampler() const { return texture_sampler_; }
 
     // T4.6.5 part 35.2: total meshlet count for OOB validation in culling
     // shader's per-cluster bounds lookup. Returns 0 before first Execute().
     u32 GetTotalMeshletCount() const { return total_meshlet_count_; }
+    // Returns the meshlet count only while the cluster map and global buffers
+    // describe the supplied, complete scene snapshot.
+    u32 GetCullingMeshletCount(const RenderSceneSnapshot& snapshot) const;
 
 private:
+    friend class P3GBufferPressure;
     struct SurfaceBakeSource { MaterialInstance* instance; std::weak_ptr<void> lifetime; };
     std::unordered_map<u32, SurfaceBakeSource> surface_bake_materials_;
     GPUDrivenDrawPipeline() = default;
 
     bool CreatePipelines();
+    void DestroyPipelineResources();
+    void ReleaseMaterialBindings();
     bool CreateResources();
     bool CreateRenderPasses();
     bool CreateDescriptorSets();
@@ -473,14 +487,25 @@ private:
                                   const math::m4x4& projection_matrix,
                                   const CullingResults& culling_results,
                                   u32 frame_index,
-                                  u32 buffer_index);
+                                  u32 buffer_index,
+                                  const rhi::DescriptorBufferInfo& meshletInfo,
+                                  NaniteStreamingManager* pageOwner);
 
     bool Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffer,
                              const RenderSceneSnapshot& scene_snapshot,
                              const CullingResults& culling_results,
                              const GPUDrawResults& intermediate_results,
                              u32 frame_index,
-                             u32 buffer_index);
+                             u32 buffer_index,
+                             const rhi::DescriptorBufferInfo& meshletInfo,
+                             NaniteStreamingManager* pageOwner);
+    // PRIMAL_P2_DYNAMIC_UBO=1 only. Failure leaves the 3-slot path in place.
+    bool TryStage3DynamicUbo(const void* bytes, u32 byteCount, u64 bindingHash,
+                             u32 frameIndex, u32 snapshotIndex,
+                             rhi::ResourceHandle& outBuffer, u32& outDynamicOffset,
+                             bool& outSkipDescriptorWrite);
+    void DestroyStage3DynamicUbo();
+    void FinishStage3DynamicUbo(bool writeOk, bool bindOk);
 
     void SetupVisibilityBufferPipeline(rhi::RHICommandBuffer* cmd_buffer);
     rhi::ResourceHandle GetPreviousFrameDepth();
@@ -498,6 +523,14 @@ private:
     // pipeline each frame. Used by DrawStreamingMeshes to iterate streaming meshes.
     RenderScene* render_scene_{ nullptr };
 
+    // Locally created shader modules remain valid for PSO reloads. The draw
+    // pair is also used by the lazy WorldSurface PSO via surface_base_pipeline_.
+    rhi::ShaderHandle binning_shader_{ rhi::handles::INVALID_SHADER };
+    rhi::ShaderHandle visibility_vs_{ rhi::handles::INVALID_SHADER };
+    rhi::ShaderHandle visibility_fs_{ rhi::handles::INVALID_SHADER };
+    rhi::ShaderHandle surface_fs_{ rhi::handles::INVALID_SHADER };
+    rhi::ShaderHandle resolve_shader_{ rhi::handles::INVALID_SHADER };
+    rhi::DescriptorSetLayoutHandle binning_descriptor_layout_{ rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT };
     rhi::PipelineLayoutHandle binning_pipeline_layout_{ rhi::handles::INVALID_PIPELINE_LAYOUT };
     rhi::PipelineHandle binning_pipeline_{ rhi::handles::INVALID_PIPELINE };
 
@@ -554,6 +587,14 @@ private:
     bool placeholder_textures_layout_done_{ false }; // True after first Execute transitions placeholder arrays to ShaderResource
 
     // 🎨 Texture arrays for material sampling
+    // Only the embedded defaults and editor arrays are ours. The active
+    // bindings below can instead reference a scene material registry.
+    struct MaterialDefaults {
+        rhi::ResourceHandle albedo{rhi::handles::INVALID_RESOURCE};
+        rhi::ResourceHandle normal{rhi::handles::INVALID_RESOURCE};
+        rhi::ResourceHandle orm{rhi::handles::INVALID_RESOURCE};
+        rhi::SamplerHandle sampler{rhi::handles::INVALID_SAMPLER};
+    } material_defaults_;
     rhi::ResourceHandle albedo_texture_array_{ rhi::handles::INVALID_RESOURCE };    // Albedo texture array
     rhi::ResourceHandle normal_texture_array_{ rhi::handles::INVALID_RESOURCE };    // Normal texture array
     rhi::ResourceHandle orm_texture_array_{ rhi::handles::INVALID_RESOURCE };       // ORM texture array
@@ -565,6 +606,7 @@ private:
     // 变化时触发全局几何缓冲重建，晚注册实体不再缺 mesh
     u64 geometry_signature_{ 0 };
     std::vector<std::pair<id::id_type, u32>> skinned_vertex_ranges_;
+    u64 meshlet_revision_{ 0 };
     bool ReplaceMergedInstances(const RenderSceneSnapshot& scene_snapshot);
     // 编辑器材质数组（GPUMaterialRegistry 未接入前的轻量路径）
     rhi::ResourceHandle editor_albedo_array_{ rhi::handles::INVALID_RESOURCE };
@@ -639,6 +681,17 @@ private:
     u32 last_raster_jitter_frame_=~u32(0);
     bool jitter_enabled_ = false;   // TAA-only: sub-pixel jitter gate
     math::v2 prev_jitter_{0.0f, 0.0f};  // jitter the previous frame rendered with
+    // P2.3 dynamic UBO. Default off (3-slot). Adopt only when the env switch works.
+    std::unique_ptr<rhi::p2_ubo::P2DynamicUboPool> stage3_dynamic_ubo_;
+    std::vector<rhi::ResourceHandle> stage3_ubo_pages_;
+    rhi::p2_ubo::Slice stage3_ubo_pending_{};
+    u64 stage3_ubo_pending_ticket_{0};
+    u64 stage3_ubo_resident_bytes_{0};
+    bool stage3_ubo_pending_valid_{false};
+    bool stage3_ubo_gave_up_{false};
+    bool stage3_ubo_logged_adopt_{false};
+    bool stage3_ubo_logged_cache_{false};
+    bool stage3_ubo_logged_fallback_{false};
     rhi::ResourceHandle gbuffer_albedo_texture_{ rhi::handles::INVALID_RESOURCE };
     rhi::ResourceHandle gbuffer_normal_texture_{ rhi::handles::INVALID_RESOURCE };
     rhi::ResourceHandle gbuffer_orm_texture_{ rhi::handles::INVALID_RESOURCE };

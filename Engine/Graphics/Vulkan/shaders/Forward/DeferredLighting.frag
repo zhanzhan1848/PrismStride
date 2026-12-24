@@ -95,12 +95,48 @@ const float SHADOW_SPECULAR_SCALE = 0.35;
 #ifdef PRIMAL_WORLD_SCREEN_CACHE
 #define WORLD_SCREEN_SUN_CACHE 37
 #endif
+#ifndef PRIMAL_WORLD_SCREEN_FAST
 #define WORLD_CSM_BINDING 27
 #define WORLD_ATLAS_VIEWS_BINDING 25
 #define WORLD_ATLAS_DEPTH_BINDING 26
 #endif
+#endif
 #ifdef PRIMAL_WORLD_LIGHTS
 layout(set=0,binding=35) uniform textureCube displaySky;
+#ifdef PRIMAL_WORLD_SCREEN_FAST
+// Minimal single-sun ScreenSunCache fast-path declarations (zero BVH / cascade stack).
+struct WorldLightRecord {
+    vec4 positionRange;
+    vec4 colorIntensity;
+    vec4 directionOuter;
+    vec4 coneBias;
+    uvec4 identity;
+    vec4 halfRightArea;
+    vec4 halfUpSides;
+};
+layout(set=0, binding=20, std430) readonly buffer WorldLights {
+    uvec4 header;
+    WorldLightRecord records[];
+} worldLights;
+layout(set=0, binding=27, std430) readonly buffer WorldSunInfo {
+    uvec4 owner;
+} worldSun;
+layout(set=0, binding=38, std430) buffer ScreenSunMissList {
+    uint groupsX;
+    uint groupsY;
+    uint groupsZ;
+    uint missCount;
+    uint width;
+    uint height;
+    uint maxMisses;
+    uint _pad;
+    uint coords[];
+} missList;
+bool worldSunOwner(uint index, WorldLightRecord light) {
+    return worldSun.owner.w == 0x43534d31u && worldSun.owner.x == index && worldSun.owner.y == light.identity.x;
+}
+int loadWorldSunScreen(uint index, WorldLightRecord light, vec3 world, vec3 normal);
+#else
 #define WORLD_TABLE_BINDING 20
 #define WORLD_GRID_BINDING 36
 #define GI_SURFACE_TABLE_BINDING 33
@@ -111,6 +147,7 @@ layout(set=0,binding=35) uniform textureCube displaySky;
 #define GI_LIGHT_INSTANCE_BINDING 24
 #include "../Lumen/WorldLights.glsl"
 #include "../Lumen/WorldSky.glsl"
+#endif
 #endif
 
 layout(set = 0, binding = 0) uniform ViewData {
@@ -612,6 +649,51 @@ void main() {
 
 #ifdef PRIMAL_WORLD_LIGHTS
     vec3 Lo = vec3(0.0);
+#ifdef PRIMAL_WORLD_SCREEN_FAST
+    // Exact single-sun fast path when ScreenSunCache is already populated:
+    // shade hits with zero BVH/cascade stack pressure and record any cache misses
+    // for exact resolution by the follow-up indirect point draw.
+    if ((worldLights.header.x & 0xffffu) == 2u && worldLights.header.y > 0u) {
+        WorldLightRecord light = worldLights.records[0];
+        if (light.identity.y == 0u && light.colorIntensity.w > 0.0 &&
+            dot(light.directionOuter.xyz, light.directionOuter.xyz) >= 1e-12) {
+            vec3 towardLight = -normalize(light.directionOuter.xyz);
+            float nl = max(dot(N, towardLight), 0.0);
+            if (nl > 0.0) {
+                int vis = 1;
+                if (light.identity.z != 0u) {
+                    bool ready = worldLights.header.z == 1u;
+                    bool screenSun = ready && (worldSun.owner.z >> 8) != 0u && worldSunOwner(0u, light);
+                    vis = screenSun ? loadWorldSunScreen(0u, light, worldPos, N) : -1;
+                }
+                if (vis < 0) {
+                    if (!gl_HelperInvocation) {
+                        uint slot = atomicAdd(missList.missCount, 1u);
+                        if (slot < missList.maxMisses) {
+                            if ((slot & 63u) == 0u) atomicAdd(missList.groupsX, 1u);
+                            ivec2 px = ivec2(gl_FragCoord.xy);
+                            missList.coords[slot] = (uint(px.y) << 16u) | (uint(px.x) & 0xffffu);
+                        }
+                    }
+                } else if (vis == 1) {
+                    vec3 incoming = light.colorIntensity.rgb * light.colorIntensity.w;
+                    vec3 halfSum = V + towardLight;
+                    vec3 halfVector = halfSum * inversesqrt(max(dot(halfSum, halfSum), 1e-12));
+                    vec3 f = FresnelSchlick(max(dot(halfVector, V), 0.0), F0);
+                    vec3 spec = DistributionGGX(N, halfVector, roughness) *
+                                GeometrySmith(N, V, towardLight, roughness) * f /
+                                (4.0 * NdotV * nl + 0.001);
+                    vec3 lambert = (vec3(1.0) - f) * (1.0 - metallic) * albedo / PI;
+                    Lo += (lambert + spec) * incoming * nl;
+                }
+            }
+        }
+    }
+    vec3 surfaceLe = textureLod(sampler2D(surfaceEmissionTex,defaultSampler),inUv,0.0).rgb;
+    if (shadowParams.z == 15.0) { outColor=vec4(surfaceLe,1.0); return; }
+    if (shadowParams.z != 14.0) Lo += surfaceLe;
+    shadowVisibility = 1.0;
+#else
 #ifdef PRIMAL_WORLD_SCREEN_AUDIT
     // Surface arrived at the real light loop. Backfacing receivers and other
     // receivers without a primary-sun visibility query retain this marker.
@@ -674,6 +756,7 @@ void main() {
         outColor = vec4(Lo, 1.0);
         return;
     }
+#endif
 #else
     vec3 Lo = (diffuse + specular) * lightColor.rgb * NdotL * shadowVisibility
             * DIRECT_INTENSITY + maskedEmission;

@@ -8,6 +8,7 @@
  */
 
 #include "../../TestFramework.h"
+#include "../../Graphics/MockStreamingDevice.h"
 #include "Graphics/RHI/Core/RHIDeviceFactory.h"
 #include <cstdio>
 #if defined(__APPLE__)
@@ -16,6 +17,71 @@
 
 using namespace prism::graphics::rhi;
 using namespace Engine::Test;
+
+namespace {
+struct RegistrySnapshot {
+    const size_t count = g_deviceManager.GetDeviceCount();
+    RHIDeviceBase* const active = g_deviceManager.GetActiveDevice();
+
+    bool Restored() const {
+        return g_deviceManager.GetDeviceCount() == count && g_deviceManager.GetActiveDevice() == active;
+    }
+
+    bool CheckAndDestroy(RHIDeviceBase* device) const {
+        const bool registered = g_deviceManager.GetDeviceCount() == count + 1 &&
+                                g_deviceManager.GetActiveDevice() == device;
+        DestroyRHIDevice(device);
+        return registered && Restored();
+    }
+};
+
+// No adapter needed. Give the retiring device two separate registrations,
+// leave a hole in the ID sequence and keep two other devices alive.
+TestResult TestDestroyRegisteredDevice() {
+    using MockDevice = primal::graphics::MockRHIDeviceForStreaming;
+    auto& manager = g_deviceManager;
+    const RegistrySnapshot before;
+    for (const bool retireActive : {false, true}) {
+        MockDevice older, newer;
+        auto* retiring = new MockDevice;
+        const auto first = manager.RegisterDevice(retiring);
+        const auto oldId = manager.RegisterDevice(&older);
+        const auto hole = manager.RegisterDevice(retiring);
+        manager.UnregisterDevice(hole);
+        const auto penultimate = manager.RegisterDevice(retireActive ? &newer : retiring);
+        const auto last = manager.RegisterDevice(retireActive ? retiring : &newer);
+        const auto alias = retireActive ? last : penultimate;
+        const auto newId = retireActive ? penultimate : last;
+        const bool ready = manager.GetRegistrationId(retiring) == alias &&
+                           manager.GetRegistrationId(&older) == oldId &&
+                           manager.GetDeviceCount() == before.count + 4 &&
+                           manager.GetDevice(hole) == nullptr && manager.GetDevice(first) == retiring &&
+                           manager.GetDevice(alias) == retiring && manager.GetDevice(oldId) == &older &&
+                           manager.GetDevice(newId) == &newer &&
+                           manager.GetActiveDevice() == (retireActive ? retiring : &newer);
+
+        DestroyRHIDevice(retiring);
+        const bool removed = !manager.GetDevice(first) && !manager.GetDevice(alias);
+        const bool preserved = manager.GetDeviceCount() == before.count + 2 &&
+                               manager.GetDevice(oldId) == &older && manager.GetDevice(newId) == &newer &&
+                               manager.GetActiveDevice() == &newer && older.IsValid() && newer.IsValid();
+        // Remove any leftover test IDs before reporting a failure on old builds.
+        manager.UnregisterDevice(alias);
+        manager.UnregisterDevice(first);
+        manager.UnregisterDevice(newId);
+        const bool ordered = manager.GetActiveDevice() == &older &&
+                             manager.GetRegistrationId(&newer) == 0 &&
+                             manager.GetRegistrationId(&older) == oldId;
+        manager.UnregisterDevice(oldId);
+
+        TEST_ASSERT(ready, "Expected two registrations and a retired ID");
+        TEST_ASSERT(removed, "Destroyed device is still registered");
+        TEST_ASSERT(preserved && ordered, "Destroy modified the surviving devices or their order");
+        TEST_ASSERT(before.Restored(), "Device registry did not return to its original state");
+    }
+    return TestResult::Passed;
+}
+} // namespace
 
 // 验证 Metal 平台能创建非空 device，且原生 MTL::Device* 可访问。
 // 2026-11-03 修正非 APPLE 语义：Metal 后端只在 __APPLE__ 编译，Windows/
@@ -27,15 +93,15 @@ TestResult TestCreateMetalDevice() {
     desc.platform = RHIPlatform::Metal;
     desc.enableDebug = false;
 
+    const RegistrySnapshot before;
     RHIDeviceBase* device = CreateRHIDevice(desc);
     TEST_ASSERT(device != nullptr, "CreateRHIDevice(Metal) should return non-null");
 
     // 验证是真正的 MetalDevice 实例
     auto* metalDevice = dynamic_cast<MetalDevice*>(device);
-    TEST_ASSERT(metalDevice != nullptr, "Device should be a MetalDevice");
-    TEST_ASSERT(metalDevice->GetNativeDevice() != nullptr, "Native MTL::Device should be initialized");
-
-    DestroyRHIDevice(device);
+    const bool initialized = metalDevice && metalDevice->GetNativeDevice();
+    TEST_ASSERT(before.CheckAndDestroy(device), "Metal factory registration leaked or displaced a device");
+    TEST_ASSERT(initialized, "Expected an initialized native Metal device");
     return TestResult::Passed;
 #else
     return TestResult::Skipped;  // Metal 后端仅 __APPLE__ 编译（工厂 nullptr 路径由下例覆盖）
@@ -59,11 +125,12 @@ TestResult TestUnimplementedBackendsReturnNull() {
     // R8 埋点（超时定位）：每步一行带 flush 的 stdout，ctest 超时时日志
     // 尾部即挂起步骤。
     std::cout << "[FactoryTest] step 1: CreateRHIDevice(D3D12) enter" << std::endl;
+    const RegistrySnapshot beforeD3D12;
     RHIDeviceBase* d3d = CreateRHIDevice(desc);
     std::cout << "[FactoryTest] step 2: CreateRHIDevice(D3D12) returned "
               << (d3d ? "non-null" : "null") << std::endl;
     TEST_ASSERT(d3d != nullptr, "D3D12 backend should return non-null when ENABLE_D3D12 is defined on Windows");
-    DestroyRHIDevice(d3d);
+    TEST_ASSERT(beforeD3D12.CheckAndDestroy(d3d), "D3D12 factory registration leaked or displaced a device");
     std::cout << "[FactoryTest] step 3: D3D12 device destroyed" << std::endl;
 #else
     TEST_ASSERT(CreateRHIDevice(desc) == nullptr, "D3D12 backend should return nullptr (not implemented)");
@@ -72,11 +139,12 @@ TestResult TestUnimplementedBackendsReturnNull() {
     desc.platform = RHIPlatform::Vulkan;
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
     std::cout << "[FactoryTest] step 4: CreateRHIDevice(Vulkan) enter" << std::endl;
+    const RegistrySnapshot beforeVulkan;
     RHIDeviceBase* vk = CreateRHIDevice(desc);
     std::cout << "[FactoryTest] step 5: CreateRHIDevice(Vulkan) returned "
               << (vk ? "non-null" : "null") << std::endl;
     TEST_ASSERT(vk != nullptr, "Vulkan backend should return non-null when ENABLE_VULKAN is defined");
-    DestroyRHIDevice(vk);
+    TEST_ASSERT(beforeVulkan.CheckAndDestroy(vk), "Vulkan factory registration leaked or displaced a device");
     std::cout << "[FactoryTest] step 6: Vulkan device destroyed" << std::endl;
 #else
     TEST_ASSERT(CreateRHIDevice(desc) == nullptr, "Vulkan backend should return nullptr when ENABLE_VULKAN is undefined");
@@ -105,6 +173,7 @@ TestResult TestDestroyNullIsSafe() {
 // 注册测试套件
 void RegisterRHIDeviceFactoryTests() {
     auto suite = std::make_shared<TestSuite>("RHIDeviceFactoryTests");
+    suite->AddTestCase(TestCase("DestroyRegisteredDevice", TestDestroyRegisteredDevice));
     suite->AddTestCase(TestCase("CreateMetalDevice", TestCreateMetalDevice));
     suite->AddTestCase(TestCase("UnimplementedBackendsReturnNull", TestUnimplementedBackendsReturnNull));
     suite->AddTestCase(TestCase("UnknownPlatformReturnsNull", TestUnknownPlatformReturnsNull));

@@ -266,14 +266,18 @@ bool runtime_vt_volume::produce_page(RHIDeviceBase* device, u32 vt_id, u32 page,
         w[2].descriptorType = DescriptorType::StorageImage; w[2].imageInfo = &pkInfo;
         device->UpdateDescriptorSets(3, w);
     }
+    // packed 是逐页完全覆盖的临时纹理。首次使用前转入存储态，
+    // 后续页沿用 RHI 跟踪的布局，压缩和 finalizer 均以存储镜像访问。
     ResourceBarrier compress[2]{};
     compress[0].resource = capture_rt_;
     compress[0].beforeState = ResourceState::RenderTarget;
     compress[0].afterState = ResourceState::ShaderResource;
     compress[1].resource = packed_tex_;
+    compress[1].beforeState = ResourceState::Unknown;
     compress[1].afterState = ResourceState::UnorderedAccess;
     cb->InsertBarrier(compress, 2);
     {
+        // RVTCompress.comp 只读取 tileSize，atlasOrigin 留给 finalizer。
         struct P { u32 tileSize[2]; u32 pad[2]; } p{{phys, phys}, {}};
         cb->BindComputePipeline(compress_pipeline_);
         cb->BindDescriptorSets(PipelineBindPoint::Compute, compress_layout_, 0, 1,
@@ -300,13 +304,14 @@ bool runtime_vt_volume::produce_page(RHIDeviceBase* device, u32 vt_id, u32 page,
         w[1].imageInfo = &atInfo;
         device->UpdateDescriptorSets(2, w);
     }
+    cb->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
+                      AccessFlag::ShaderWrite, AccessFlag::ShaderRead);
+    // atlas 由页池初始化为采样态。仅本页区域会写入，必须保留其余驻留页。
     ResourceBarrier atlasBarrier{};
     atlasBarrier.resource = atlas;
     atlasBarrier.beforeState = ResourceState::ShaderResource;
     atlasBarrier.afterState = ResourceState::UnorderedAccess;
     cb->InsertBarrier(&atlasBarrier, 1);
-    cb->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
-                      AccessFlag::ShaderWrite, AccessFlag::ShaderRead);
     {
         struct P { u32 o[2]; u32 t[2]; } p{{atlas_x, atlas_y}, {phys, phys}};
         cb->BindComputePipeline(finalize_pipeline_);

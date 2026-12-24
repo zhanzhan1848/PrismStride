@@ -58,7 +58,10 @@ enum class RGResourceFlags {
     None = 0,
     Imported = 1 << 0,  // 外部导入资源
     Output = 1 << 1,    // 图的输出资源 (不被剔除)
-    Transient = 1 << 2  // 临时资源 (自动管理生命周期)
+    Transient = 1 << 2, // 临时资源 (自动管理生命周期)
+    // The first access fully initializes the texture in the graph. Pool reuse
+    // and eviction require the owning graphics submission to have completed.
+    SubmissionTracked = 1 << 3
 };
 
 // 资源类型

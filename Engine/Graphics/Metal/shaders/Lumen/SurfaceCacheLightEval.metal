@@ -254,15 +254,18 @@ kernel void surfaceCacheLightEval(
 #if defined(PRIMAL_METAL_SC_QUALIFIED)
     const float surfaceDepth = depth_atlas.read(atlas_uv).r;
     const uint validity = uint(round(clamp(albedo.a, 0.0f, 1.0f) * 255.0f));
-    if ((validity & 128u) == 0u || !isfinite(surfaceDepth) || surfaceDepth < 0.0f ||
-        !all(isfinite(albedo))) {
+    const bool invalid = (validity & 128u) == 0u || !isfinite(surfaceDepth) || surfaceDepth < 0.0f ||
+                         !all(isfinite(albedo));
+#else
+    const bool invalid = albedo.a < 0.01f;
+#endif
+    if (invalid) {
+        // Card radiance reduction tests RGB without consulting the material atlas.
+        // Overwrite both destinations even on a cold or recycled legacy page.
         lighting_out.write(float4(0), atlas_uv);
         nodirect_out.write(float4(0), atlas_uv);
         return;
     }
-#else
-    if (albedo.a < 0.01) return;
-#endif
 
     // CardCapture packs bit7 validity, transmission UNorm4 in bits3..6 and
     // thickness UNorm3 in bits0..2 of the RGBA8 alpha byte.
@@ -338,13 +341,13 @@ kernel void surfaceCacheLightEval(
     // --------------------------------------------------------------------------------
 
 
-    // Previous frame's lighting at this texel — the self-feedback fallback.
-    // The feedback slot is not written on the first frames and Metal heap
-    // textures are not zero-initialized either: sanitize NaN/Inf/extreme
-    // garbage so multi-bounce feedback cannot latch a poisoned value.
-    float3 prev_light = prev_lighting_atlas.read(atlas_uv).rgb;
-    if (any(isnan(prev_light)) || any(isinf(prev_light))) prev_light = float3(0.0f);
-    prev_light = clamp(prev_light, float3(0.0f), float3(256.0f));
+    // The N-2 lighting slot is available only after a successful producer submission.
+    float3 prev_light = float3(0.0f);
+    if (params.sc_params.indirect_temporal_weight > 0.0f && params.radiosity_solo == 0u) {
+        prev_light = prev_lighting_atlas.read(atlas_uv).rgb;
+        if (any(isnan(prev_light)) || any(isinf(prev_light))) prev_light = float3(0.0f);
+        prev_light = clamp(prev_light, float3(0.0f), float3(256.0f));
+    }
     // Phase 2.2 孪生同步（SurfaceCacheLightEval.comp）: SC_FEEDBACK 0.70 手工
     // 系数删除（连同 ×0.5 半档）——反馈改物理形式 prev_light·ρ·(1/π)，
     // 回路稳态增益 = ρ < 1；T8.13"0.85 上限"改为 DC 增益断言（<0.5）。

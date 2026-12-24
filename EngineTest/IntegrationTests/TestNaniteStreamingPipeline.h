@@ -2,7 +2,7 @@
 
 #include "RenderTestFramework.h"
 #include "Engine/Graphics/RenderPipeline/Modules/PassDebugViewModule.h"
-#include "Engine/Graphics/RHI/Core/RHIDevice.h"
+#include "Engine/Graphics/RHI/Core/RHIDeviceFactory.h"
 #include "Engine/Graphics/RHI/Systems/RenderSystem.h"
 #include "Engine/Graphics/RHI/Components/RHICamera.h"
 #include "Engine/Graphics/RenderGraph/RenderGraph.h"
@@ -72,7 +72,9 @@ private:
     static TestNaniteStreamingPipeline* instance;
     // Core rendering components
     prism::graphics::rhi::RHIDeviceBase* device_{ nullptr };
-    std::unique_ptr<prism::graphics::rhi::RHIDeviceBase> device_ownership_;
+    std::unique_ptr<prism::graphics::rhi::RHIDeviceBase,
+                    decltype(&prism::graphics::rhi::DestroyRHIDevice)>
+        device_ownership_{nullptr, &prism::graphics::rhi::DestroyRHIDevice};
     prism::platform::window window_;
     prism::graphics::rhi::ResourceHandle sceneDepthTexture_{ prism::graphics::rhi::handles::INVALID_RESOURCE };  // Actual rendered depth for HZB
     prism::graphics::RenderSystem renderSystem_;
@@ -86,6 +88,7 @@ private:
     std::unique_ptr<prism::graphics::SceneExtractionSystem> extractionSystem_;
 
     // GPU Material Registry
+    prism::graphics::rhi::SamplerHandle arraySampler_{prism::graphics::rhi::handles::INVALID_SAMPLER};
     std::unique_ptr<prism::graphics::nanite::GPUMaterialRegistry> gpuMaterialRegistry_;
     prism::jobsystem::JobHandle materialBuildJob_;
     bool useProceduralUV_{ false };

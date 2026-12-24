@@ -9,7 +9,7 @@
 namespace prism::graphics {
 namespace {
 using Point = std::array<double,3>;
-constexpr int side = 256;
+constexpr int side = kWorldSunGridSide;
 constexpr float emptyDepth = -1e25f;
 constexpr size_t tableBudget = 64u << 20;
 
@@ -158,7 +158,7 @@ WorldSunBounds BuildWorldSunBounds(const ray_geometry::SceneBVH& geometry,
         grid.low[k]=float(-span);
         grid.step[k]=float((span-grid.low[k])/side);
     }
-    grid.data.assign(5+2*side*side,{emptyDepth,emptyDepth,emptyDepth,emptyDepth});
+    grid.data.assign(kWorldSunGridRecords,{emptyDepth,emptyDepth,emptyDepth,emptyDepth});
     for(int k=0;k<3;++k) grid.data[k]={float(grid.axes[k][0]),float(grid.axes[k][1]),float(grid.axes[k][2]),float(k<2?grid.low[k]:0)};
     grid.data[3]={float(grid.step[0]),float(grid.step[1]),float(side),float(grid.epsilon)};
     grid.data[4]={float(grid.origin[0]),float(grid.origin[1]),float(grid.origin[2]),0};

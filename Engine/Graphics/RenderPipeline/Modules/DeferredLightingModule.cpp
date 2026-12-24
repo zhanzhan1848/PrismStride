@@ -1,4 +1,5 @@
 #include "DeferredLightingModule.h"
+#include "Graphics/RenderGraph/P0GraphAudit.h"
 #include "Graphics/RenderGraph/LumenCompareCapture.h"
 #include "Engine/Common/CoreLogStream.h"
 #include "Graphics/Nanite/GPUDrivenDrawPipeline.h"
@@ -82,7 +83,8 @@ static void UpdateDesc(RHIDeviceBase* device, DescriptorSetHandle set, const Des
                    params[i].type == DescriptorType::SampledDepthImage ||
                    params[i].type == DescriptorType::StorageImage) {
             imageInfos[i].imageView = params[i].resource;
-            imageInfos[i].imageLayout = ResourceState::ShaderResource;
+            imageInfos[i].imageLayout = (params[i].type == DescriptorType::StorageImage)
+                ? ResourceState::UnorderedAccess : ResourceState::ShaderResource;
             writes[i].imageInfo = &imageInfos[i];
         } else if (params[i].type == DescriptorType::Sampler) {
             imageInfos[i].sampler = static_cast<SamplerHandle>(params[i].resource);
@@ -101,6 +103,8 @@ bool DeferredLightingModule::Initialize(RHIDeviceBase* device,
     screen_sun_cache_ = screen_sun_cache && world_lights && shadow_atlas && device->GetPlatform() == RHIPlatform::Vulkan;
     screen_sun_audit_ = screen_sun_audit && screen_sun_cache_;
     device_ = device;
+    vertex_shader_ = vertex_shader;
+    pixel_shader_ = pixel_shader;
     render_width_ = render_width;
     render_height_ = render_height;
 
@@ -174,11 +178,21 @@ bool DeferredLightingModule::Initialize(RHIDeviceBase* device,
                 layoutBindings.push_back({37, DescriptorType::StorageBuffer, 1, ShaderStage::Pixel, nullptr});
             if (screen_sun_audit_)
                 layoutBindings.push_back({38, DescriptorType::StorageBuffer, 1, ShaderStage::Pixel, nullptr});
+            else if (screen_sun_cache_) {
+                layoutBindings.push_back({38, DescriptorType::StorageBuffer, 1, ShaderStage::Pixel | ShaderStage::Compute, nullptr});
+                layoutBindings.push_back({39, DescriptorType::StorageImage, 1, ShaderStage::Compute, nullptr});
+                layoutBindings.push_back({40, DescriptorType::StorageImage, 1, ShaderStage::Compute, nullptr});
+            }
             layoutBindings.push_back({25, DescriptorType::StorageBuffer, 1, ShaderStage::Pixel, nullptr});
             layoutBindings.push_back({26, DescriptorType::SampledImage, 1, ShaderStage::Pixel, nullptr});
             layoutBindings.push_back({27, DescriptorType::StorageBuffer, 1, ShaderStage::Pixel, nullptr});
             for (u32 b=28; b<32; ++b)
                 layoutBindings.push_back({b, DescriptorType::SampledImage, 1, ShaderStage::Pixel, nullptr});
+        }
+    }
+    if (screen_sun_cache_ && !screen_sun_audit_) {
+        for (auto& b : layoutBindings) {
+            if (b.binding <= 38) b.stageFlags = b.stageFlags | ShaderStage::Compute;
         }
     }
     set_layout_ = device->CreateDescriptorSetLayout({static_cast<u32>(layoutBindings.size()), layoutBindings.data()});
@@ -213,6 +227,8 @@ bool DeferredLightingModule::Initialize(RHIDeviceBase* device,
     outputDesc.size = {render_width, render_height, 1};
     outputDesc.format = DataFormat::RGBA16_Float;
     outputDesc.usage = TextureUsage::RenderTarget | TextureUsage::ShaderResource | TextureUsage::CopySource;
+    if (screen_sun_cache_ && !screen_sun_audit_)
+        outputDesc.usage = outputDesc.usage | TextureUsage::UnorderedAccess;
     outputDesc.memoryUsage = GPUMemoryUsage::Static;
     for (int i = 0; i < 3; ++i) {
         output_textures_[i] = device->CreateTexture(outputDesc);
@@ -419,7 +435,81 @@ bool DeferredLightingModule::Initialize(RHIDeviceBase* device,
     return pipeline_ != handles::INVALID_PIPELINE;
 }
 
+static constexpr u32 kMaxScreenSunMisses = 65536u;
+static constexpr u64 kScreenSunMissHeaderBytes = 8 * sizeof(u32);
+
+void DeferredLightingModule::SetScreenSunFastShaders(ShaderHandle fast_pixel_shader, ShaderHandle miss_compute_shader) {
+    if (!device_ || !screen_sun_cache_ || screen_sun_audit_ ||
+        layout_ == handles::INVALID_PIPELINE_LAYOUT ||
+        vertex_shader_ == handles::INVALID_SHADER ||
+        fast_pixel_shader == handles::INVALID_SHADER || miss_compute_shader == handles::INVALID_SHADER) {
+        return;
+    }
+    GraphicsPipelineDesc pd{};
+    pd.layout = layout_;
+    pd.vertexShader = vertex_shader_;
+    pd.pixelShader = fast_pixel_shader;
+    pd.topology = PrimitiveTopology::TriangleList;
+    pd.renderTargetFormats[0] = DataFormat::RGBA16_Float;
+    pd.renderTargetFormats[1] = DataFormat::RGBA16_Float;
+    pd.renderTargetCount = 2;
+    pd.depthStencilFormat = DataFormat::Unknown;
+    pd.enableDepthTest = false;
+    pd.enableDepthWrite = false;
+    pd.cullMode = CullMode::None;
+    pd.vertexAttributes.clear();
+    pd.vertexBindings.clear();
+    const auto fastPipe = device_->CreateGraphicsPipeline(pd);
+
+    ComputePipelineDesc cd{};
+    cd.layout = layout_;
+    cd.computeShader = miss_compute_shader;
+    cd.threadGroupSize = {64, 1, 1};
+    const auto missPipe = device_->CreateComputePipeline(cd);
+    if (fastPipe == handles::INVALID_PIPELINE || missPipe == handles::INVALID_PIPELINE) {
+        if (fastPipe != handles::INVALID_PIPELINE) device_->DestroyPipeline(fastPipe);
+        if (missPipe != handles::INVALID_PIPELINE) device_->DestroyPipeline(missPipe);
+        return;
+    }
+    std::array<ResourceHandle, 3> missBuffers{handles::INVALID_RESOURCE, handles::INVALID_RESOURCE, handles::INVALID_RESOURCE};
+    BufferDesc missDesc{};
+    missDesc.name = "DeferredSunScreenMissList";
+    missDesc.size = kScreenSunMissHeaderBytes + u64(kMaxScreenSunMisses) * sizeof(u32);
+    missDesc.type = BufferType::Structured;
+    missDesc.bindFlags = static_cast<u32>(BufferUsageFlags::Storage) | static_cast<u32>(BufferUsageFlags::Indirect);
+    missDesc.usage = missDesc.memoryUsage = GPUMemoryUsage::Dynamic;
+    bool ok = true;
+    for (auto& buf : missBuffers) {
+        buf = device_->CreateBuffer(missDesc);
+        if (buf == handles::INVALID_RESOURCE) { ok = false; break; }
+    }
+    if (!ok) {
+        for (auto& buf : missBuffers) {
+            if (buf != handles::INVALID_RESOURCE) device_->DestroyBuffer(buf);
+        }
+        device_->DestroyPipeline(fastPipe);
+        device_->DestroyPipeline(missPipe);
+        return;
+    }
+    screen_sun_fast_pipeline_ = fastPipe;
+    screen_sun_miss_pipeline_ = missPipe;
+    screen_sun_miss_buffers_ = missBuffers;
+}
+
 void DeferredLightingModule::Shutdown() {
+    if (device_ && screen_sun_fast_pipeline_ != handles::INVALID_PIPELINE) {
+        device_->DestroyPipeline(screen_sun_fast_pipeline_);
+    }
+    screen_sun_fast_pipeline_ = handles::INVALID_PIPELINE;
+    if (device_ && screen_sun_miss_pipeline_ != handles::INVALID_PIPELINE) {
+        device_->DestroyPipeline(screen_sun_miss_pipeline_);
+    }
+    screen_sun_miss_pipeline_ = handles::INVALID_PIPELINE;
+    for (auto& buffer : screen_sun_miss_buffers_) {
+        if (device_ && buffer != handles::INVALID_RESOURCE) device_->DestroyBuffer(buffer);
+        buffer = handles::INVALID_RESOURCE;
+    }
+    screen_sun_fast_used_ = {};
     for (auto& buffer : screen_sun_audit_buffers_) {
         if (device_ && buffer != handles::INVALID_RESOURCE) device_->DestroyBuffer(buffer);
         buffer = handles::INVALID_RESOURCE;
@@ -488,6 +578,7 @@ void DeferredLightingModule::PrepareScreenSun(const DeferredLightingInputs& inpu
     const u32 slot = inputs.current_buffer_index % 3;
     const auto& frame = inputs.world_lights;
     screen_sun_bindings_[slot] = {};
+    screen_sun_fast_used_[slot] = false;
     if (frame.table == handles::INVALID_RESOURCE || frame.slot != slot) {
         last_screen_sun_camera_valid_ = false;
         return;
@@ -529,7 +620,8 @@ void DeferredLightingModule::PrepareScreenSun(const DeferredLightingInputs& inpu
     const u64 bytes = pixels * 8;
 
     const bool zeroJitter = jitter.x == 0.f && jitter.y == 0.f;
-    auto& phase = screen_sun_phases_[zeroJitter ? 0 : inputs.raster_frame % screen_sun_phases_.size()];
+    const u32 phaseIndex = zeroJitter ? 0u : static_cast<u32>(inputs.raster_frame % screen_sun_phases_.size());
+    auto& phase = screen_sun_phases_[phaseIndex];
     const ScreenSunKey key{{inputs.view_matrix, inputs.proj_matrix, inputs.shadow_matrix0, inputs.shadow_matrix1,
                             inputs.shadow_matrix2, inputs.shadow_matrix3},
                            {inputs.camera_position.x, inputs.camera_position.y, inputs.camera_position.z,
@@ -553,11 +645,28 @@ void DeferredLightingModule::PrepareScreenSun(const DeferredLightingInputs& inpu
             if (!ClearScreenBuffer(*device_, phase.buffer, bytes)) return;
         }
         phase.key = key;
+        phase.populated = false;
         ++phase.generation;
     }
-    cmd.MemoryBarrier(PipelineStage::Host | PipelineStage::FragmentShader, PipelineStage::FragmentShader,
-                      AccessFlag::HostWrite | AccessFlag::ShaderWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
-    screen_sun_bindings_[slot] = {phase.buffer, phase.generation};
+    const bool hasDebugEnv = std::getenv("PRIMAL_GBUFFER_ALBEDO_DEBUG") != nullptr ||
+                             std::getenv("PRIMAL_SHADOW_VIS_DEBUG") != nullptr ||
+                             std::getenv("PRIMAL_LIGHTING_DEBUG") != nullptr ||
+                             std::getenv("PRIMAL_MATERIAL_ABLATION") != nullptr;
+    if (screen_sun_fast_pipeline_ != handles::INVALID_PIPELINE &&
+        screen_sun_miss_pipeline_ != handles::INVALID_PIPELINE &&
+        !screen_sun_audit_ && frame.sun_only && phase.populated && !hasDebugEnv &&
+        screen_sun_miss_buffers_[slot] != handles::INVALID_RESOURCE) {
+        // {groupsX=0, groupsY=1, groupsZ=1, missCount=0, width, height, maxMisses, 0}
+        const u32 missHeader[8]{0u, 1u, 1u, 0u, render_width_, render_height_, kMaxScreenSunMisses, 0u};
+        if (device_->UpdateBufferData(screen_sun_miss_buffers_[slot], missHeader, sizeof(missHeader), 0)) {
+            screen_sun_fast_used_[slot] = true;
+        }
+    }
+    cmd.MemoryBarrier(PipelineStage::Host | PipelineStage::FragmentShader | PipelineStage::ComputeShader,
+                      PipelineStage::FragmentShader,
+                      AccessFlag::HostWrite | AccessFlag::ShaderWrite,
+                      AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
+    screen_sun_bindings_[slot] = {phase.buffer, phase.generation, phaseIndex};
     phase.pending_slots |= slotBit;
 }
 
@@ -600,6 +709,363 @@ void DeferredLightingModule::SetIBLResources(rhi::ResourceHandle irradiance,
     ibl_brdf_lut_ = brdfLUT;
 }
 
+ResourceHandle DeferredLightingModule::UpdateLightingBindings(const DeferredLightingInputs& inputs, u32 cbIdx,
+                                                              ScreenSunBinding& screen,
+                                                              ResourceHandle auditResource) {
+    // Upload ViewData
+    {
+        math::m4x4 vp = inputs.proj_matrix * inputs.view_matrix;
+        ViewData localView{};
+        auto* vd = screen_sun_cache_ ? &localView : static_cast<ViewData*>(device_->MapBuffer(view_cb_[cbIdx]));
+        if (vd) {
+            vd->viewProjection = vp;
+            vd->invViewProjection = Inverse(vp);
+            // TEMP-DIAG: deferred 的 vp/invVP 真值
+            if (std::getenv("PRIMAL_DUMP_MATRIX")) {
+                std::fprintf(stderr, "[DEF_VP] %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f\n",
+                             math::elem(vp, 0, 0), math::elem(vp, 0, 1), math::elem(vp, 0, 2), math::elem(vp, 0, 3),
+                             math::elem(vp, 1, 0), math::elem(vp, 1, 1), math::elem(vp, 1, 2), math::elem(vp, 1, 3),
+                             math::elem(vp, 2, 0), math::elem(vp, 2, 1), math::elem(vp, 2, 2), math::elem(vp, 2, 3),
+                             math::elem(vp, 3, 0), math::elem(vp, 3, 1), math::elem(vp, 3, 2), math::elem(vp, 3, 3));
+                const math::m4x4& iv = vd->invViewProjection;
+                std::fprintf(stderr, "[DEF_INVP] %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f\n",
+                             math::elem(iv, 0, 0), math::elem(iv, 0, 1), math::elem(iv, 0, 2), math::elem(iv, 0, 3),
+                             math::elem(iv, 1, 0), math::elem(iv, 1, 1), math::elem(iv, 1, 2), math::elem(iv, 1, 3),
+                             math::elem(iv, 2, 0), math::elem(iv, 2, 1), math::elem(iv, 2, 2), math::elem(iv, 2, 3),
+                             math::elem(iv, 3, 0), math::elem(iv, 3, 1), math::elem(iv, 3, 2), math::elem(iv, 3, 3));
+            }
+            if (screen_sun_cache_) {
+                if (!device_->UpdateBufferData(view_cb_[cbIdx], vd, sizeof(*vd))) { screen = {}; screen_sun_fast_used_[cbIdx] = false; }
+            } else device_->UnmapBuffer(view_cb_[cbIdx]);
+        }
+    }
+
+    // Upload SceneData
+    {
+        SceneData localScene{};
+        auto* sd = screen_sun_cache_ ? &localScene : static_cast<SceneData*>(device_->MapBuffer(scene_cb_[cbIdx]));
+        if (sd) {
+            memset(sd, 0, sizeof(SceneData));
+            sd->jitter = {0.f, 0.f};
+            if (world_lights_ && inputs.gpu_draw_pipeline)
+                inputs.gpu_draw_pipeline->GetLastRasterJitterNDC(inputs.raster_frame, sd->jitter);
+            sd->_timePad = float(screen.generation);
+            sd->lightPos = inputs.light_pos;
+            sd->lightColor = inputs.light_color;
+            sd->reflectionPlane = inputs.cascade_splits;
+            sd->viewPos = math::v4{inputs.camera_position.x, inputs.camera_position.y, inputs.camera_position.z, 1.0f};
+            sd->shadowMatrix0 = inputs.shadow_matrix0;
+            sd->shadowMatrix1 = inputs.shadow_matrix1;
+            sd->shadowMatrix2 = inputs.shadow_matrix2;   // P4.2
+            sd->shadowMatrix3 = inputs.shadow_matrix3;   // P4.2
+            // PRIMAL_SHADOW_VIS_DEBUG=1: vis-only visualization (0.5).
+            // PRIMAL_GBUFFER_ALBEDO_DEBUG=1: raw albedo (0.25).
+            // Both keep the PCSS branch semantics; see the frag.
+            const bool albedoDebug = std::getenv("PRIMAL_GBUFFER_ALBEDO_DEBUG") != nullptr;
+            const bool visDebug = std::getenv("PRIMAL_SHADOW_VIS_DEBUG") != nullptr;
+            static bool visDebugLogged = false;
+            if ((visDebug || albedoDebug) && !visDebugLogged) {
+                visDebugLogged = true;
+                std::fprintf(stderr, "[VIS_DEBUG] shadowParams.x=%s active\n",
+                             albedoDebug ? "0.25 (albedo)" : "0.5 (vis)");
+            }
+            float translucency = 0.0f;
+            if (const char* tl = std::getenv("PRIMAL_TONE_TRANSLUCENCY"))
+                translucency = static_cast<float>(std::atof(tl));
+            sd->shadowParams = math::v4{
+                albedoDebug ? 0.25f
+                    : (visDebug ? 0.5f : (inputs.vsm_enabled ? 1.0f : 0.0f)),
+                inputs.cascade_splits.x,
+                0.0f, translucency};
+            // The spare ambient field carries environment validity without
+            // changing the shared SceneData layout. No IBL => no fallback energy.
+            if (world_lights_) sd->ambientLight.x = float(inputs.world_lights.sky_display_mode);
+            sd->ambientLight.w = (ibl_irradiance_ != handles::INVALID_RESOURCE && ibl_irradiance_ != 0 &&
+                                  ibl_prefilter_ != handles::INVALID_RESOURCE && ibl_prefilter_ != 0 &&
+                                  ibl_brdf_lut_ != handles::INVALID_RESOURCE && ibl_brdf_lut_ != 0) ? (inputs.measured_environment_visibility ? 2.0f : 1.0f) : 0.0f;
+            // Raw Vulkan diagnostics keep the selected shadow method.
+            // R48：放开 D3D12——deferred_out 恒零判别（shadow_vis 已
+            // 复活而 deferred 未跟随，R27 因果断链）；z=4 输出 albedo
+            // 采样、z=3 输出 shadowVisibility——采样链 vs vis 采样
+            // 一轮拆分。仅诊断组 env 门控，canonical 组不受影响。
+            if (const char* debug = std::getenv("PRIMAL_LIGHTING_DEBUG");
+                debug && (device_->GetPlatform() == rhi::RHIPlatform::Vulkan ||
+                          device_->GetPlatform() == rhi::RHIPlatform::D3D12 ||
+                          device_->GetPlatform() == rhi::RHIPlatform::Metal)) {
+                if (std::strcmp(debug, "normal") == 0) sd->shadowParams.z = 1.0f;
+                if (std::strcmp(debug, "ndotl") == 0) sd->shadowParams.z = 2.0f;
+                if (std::strcmp(debug, "shadow") == 0) sd->shadowParams.z = 3.0f;
+                if (std::strcmp(debug, "albedo") == 0) sd->shadowParams.z = 4.0f;
+                // R49：Load 对照档（texelFetch 无采样器，与 z=4/z=3 的
+                // Sample 同纹理对照——采样器死 vs SRV 死一刀切）。
+                if (std::strcmp(debug, "albedo_load") == 0) sd->shadowParams.z = 6.0f;
+                if (std::strcmp(debug, "shadow_load") == 0) sd->shadowParams.z = 7.0f;
+                // R50：零依赖档（z=8 常数 / z=9 屏幕梯度）——fragment
+                // 是否产生过=(A) draw 层死 vs (B) SRV/采样器投递死。
+                if (std::strcmp(debug, "const") == 0) sd->shadowParams.z = 8.0f;
+                if (std::strcmp(debug, "gradient") == 0) sd->shadowParams.z = 9.0f;
+                if (world_lights_ && std::strcmp(debug, "world_irradiance") == 0)
+                    sd->shadowParams.z = 14.0f;
+                if (world_lights_ && std::strcmp(debug, "world_emission") == 0) sd->shadowParams.z = 15.0f;
+            }
+            // sun-audit P2 材质消融（z+10 编码，与 PRIMAL_LIGHTING_DEBUG
+            // 互斥，后写覆盖）：gray_albedo/flat_normal/fixed_roughness。
+            static const float s_materialAblation = [] {
+                const char* e = std::getenv("PRIMAL_MATERIAL_ABLATION");
+                if (!e) return 0.0f;
+                if (std::strcmp(e, "gray_albedo") == 0) return 11.0f;
+                if (std::strcmp(e, "flat_normal") == 0) return 12.0f;
+                if (std::strcmp(e, "fixed_roughness") == 0) return 13.0f;
+                return 0.0f;
+            }();
+            if (s_materialAblation > 0.0f) sd->shadowParams.z = s_materialAblation;
+            if (screen_sun_cache_) {
+                if (!device_->UpdateBufferData(scene_cb_[cbIdx], sd, sizeof(*sd))) { screen = {}; screen_sun_fast_used_[cbIdx] = false; }
+            } else device_->UnmapBuffer(scene_cb_[cbIdx]);
+            // TEMP-DIAG: SceneData 上传字节真值（PRIMAL_DUMP_MATRIX=1）
+            if (std::getenv("PRIMAL_DUMP_MATRIX")) {
+                auto* chk = static_cast<const SceneData*>(0);
+                (void)chk;
+                const math::m4x4& mm = inputs.shadow_matrix0;
+                std::fprintf(stderr, "[SCENE_MAT0] %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f\n",
+                             math::elem(mm, 0, 0), math::elem(mm, 0, 1), math::elem(mm, 0, 2), math::elem(mm, 0, 3),
+                             math::elem(mm, 1, 0), math::elem(mm, 1, 1), math::elem(mm, 1, 2), math::elem(mm, 1, 3),
+                             math::elem(mm, 2, 0), math::elem(mm, 2, 1), math::elem(mm, 2, 2), math::elem(mm, 2, 3),
+                             math::elem(mm, 3, 0), math::elem(mm, 3, 1), math::elem(mm, 3, 2), math::elem(mm, 3, 3));
+                std::fprintf(stderr, "[SCENE_MISC] viewPos=(%.2f,%.2f,%.2f) shadowParams.x=%.1f\n",
+                             inputs.camera_position.x, inputs.camera_position.y,
+                             inputs.camera_position.z, inputs.vsm_enabled ? 1.0f : 0.0f);
+            }
+        }
+    }
+
+    // Bind resources
+    auto depthSampleable = inputs.gpu_draw_pipeline->GetGBufferDepthSampleable();
+    // T4.6.5 part 24.4 (B2 fix): use fallback_tex_ for invalid bindings
+    // so descriptor has a valid imageView. SSAO/shadow_visibility may
+    // be INVALID when those features aren't enabled.
+    // 2026-09-22 加固：0 句柄同样视为无效（ShadowMapOutputs 曾以
+    // 零初始化句柄上流，见 ShadowMapModule.h 同日修复注释）。
+    auto validOrFallback = [](ResourceHandle h, ResourceHandle fb) {
+        return (h != handles::INVALID_RESOURCE && h != rhi::ResourceHandle(0))
+                   ? h : fb;
+    };
+
+    ResourceHandle albedoTex = validOrFallback(inputs.gpu_draw_pipeline->GetGBufferAlbedo(), fallback_tex_);
+    ResourceHandle normalTex = validOrFallback(inputs.gpu_draw_pipeline->GetGBufferNormal(), fallback_tex_);
+    ResourceHandle ormTex = validOrFallback(inputs.gpu_draw_pipeline->GetGBufferORM(), fallback_tex_);
+    ResourceHandle depthTex = validOrFallback(depthSampleable, fallback_tex_);
+    ResourceHandle shadowVisTex = validOrFallback(inputs.shadow_visibility_tex, fallback_tex_);
+    // SSAO filter output — binding 7. When SSAO pass is absent, fall back
+    // to white (1.0 = unoccluded) so ambient is unchanged.
+    ResourceHandle ssaoTex = fallback_tex_;
+    if (inputs.ssao_pass && inputs.ssao_pass->IsInitialized()) {
+        ResourceHandle ft = inputs.ssao_pass->GetFilterTexture();
+        if (ft != handles::INVALID_RESOURCE) ssaoTex = ft;
+    }
+    // R7-WIN(07752): IBL 不可用时 10/11 两枚 cube 槽必须绑 cube 视图
+    // (占位 cube 创建失败时退回旧 2D 行为,不引入空 imageView)。
+    // 12(brdfLUT 2D 槽)仍用 2D 白图。IBL 有效时三个槽都绑真资源,
+    // Mac 正常路径不经过本 fallback。
+    const ResourceHandle iblCubeFallback =
+        (fallback_cube_tex_ != handles::INVALID_RESOURCE &&
+         fallback_cube_tex_ != rhi::ResourceHandle(0))
+            ? fallback_cube_tex_ : fallback_tex_;
+
+    DescData params[] = {
+        {0, DescriptorType::UniformBuffer, view_cb_[cbIdx]},
+        {1, DescriptorType::UniformBuffer, scene_cb_[cbIdx]},
+        {2, DescriptorType::SampledImage, albedoTex},
+        {3, DescriptorType::SampledImage, normalTex},
+        {4, DescriptorType::SampledImage, ormTex},
+        {5, DescriptorType::SampledImage, depthTex},
+        {6, DescriptorType::SampledImage, shadowVisTex},
+        {7, DescriptorType::SampledImage, ssaoTex},
+        {8, DescriptorType::Sampler, static_cast<ResourceHandle>(sampler_)},
+        {9, DescriptorType::SampledImage, world_lights_ ? inputs.world_lights.surface_emission : fallback_tex_},
+        // T4.6.5 part 37: IBL bindings 10/11/12. Fall back when IBL
+        // isn't configured — 10/11 是 cube 槽,占位必须是 cube 视图
+        // (R7-WIN 07752,旧 2D 白图 fallback 触发 viewType 验证错误);
+        // 12 是 2D 槽,保持 1x1 白图(white = no ambient tint added)。
+        {10, DescriptorType::SampledImage,
+         inputs.world_lights.sky_samples ? inputs.world_lights.diffuse_sky : validOrFallback(ibl_irradiance_, iblCubeFallback)},
+        {11, DescriptorType::SampledImage,
+         validOrFallback(ibl_prefilter_, iblCubeFallback)},
+        {12, DescriptorType::SampledImage,
+         validOrFallback(ibl_brdf_lut_, fallback_tex_)},
+        // VSM shadow moments (13/14). White fallback keeps Chebyshev
+        // math valid (moments (1,1) → unoccluded) when VSM is off.
+        {13, DescriptorType::SampledImage,
+         validOrFallback(inputs.shadow_moments_tex[0], fallback_tex_)},
+        {14, DescriptorType::SampledImage,
+         validOrFallback(inputs.shadow_moments_tex[1], fallback_tex_)},
+        {15, DescriptorType::SampledImage,
+         validOrFallback(inputs.shadow_moments_tex[2], fallback_tex_)},
+        {16, DescriptorType::SampledImage,
+         validOrFallback(inputs.shadow_moments_tex[3], fallback_tex_)},
+        {17, DescriptorType::SampledImage,
+         validOrFallback(inputs.shadow_translucent_tex, fallback_tex_)},  // P4.1
+        // sun-audit P2 第二步: 探针深度 SSBO + 参数（PRIMAL_PROBE_OCC
+        // 变体访问；其余变体不访问——无效时 dummy + counts=0 早退）。
+        {18, DescriptorType::StorageBuffer,
+         inputs.probe_depth_buf != handles::INVALID_RESOURCE
+             ? inputs.probe_depth_buf : probe_depth_dummy_},
+        {19, DescriptorType::UniformBuffer, probe_param_cb_[cbIdx]},
+    };
+    UpdateDesc(device_, descriptor_sets_[cbIdx], params, 20);
+    if (world_lights_) {
+        const auto& frame = inputs.world_lights;
+        if (device_->GetPlatform() == RHIPlatform::Metal) {
+            DescData world[10]{
+                {2, DescriptorType::StorageBuffer, frame.table, 1, frame.table_bytes},
+                {3, DescriptorType::StorageBuffer, frame.geometry[0], 1, frame.geometry_bytes[0]},
+                {4, DescriptorType::StorageBuffer, frame.geometry[1], 1, frame.geometry_bytes[1]},
+                {5, DescriptorType::StorageBuffer, frame.geometry[2], 1, frame.geometry_bytes[2]},
+                {6, DescriptorType::StorageBuffer, frame.geometry[3], 1, frame.geometry_bytes[3]},
+                {7, DescriptorType::StorageBuffer, frame.surface_table, 1, frame.surface_table_bytes},
+                {8, DescriptorType::StorageBuffer, frame.surface_geometry, 1, frame.surface_geometry_bytes},
+                {9, DescriptorType::StorageBuffer, frame.candidates, 1, frame.candidate_bytes},
+                {12, DescriptorType::UniformBuffer, frame.metal_meta, 1, sizeof(WorldLightMetalMeta)},
+                {18, DescriptorType::SampledImage, validOrFallback(frame.display_sky, iblCubeFallback)},
+            };
+            UpdateDesc(device_, descriptor_sets_[cbIdx], world, 10);
+            if (shadow_atlas_) {
+                DescData atlas[7]{
+                    {10, DescriptorType::StorageBuffer, frame.shadow_views, 1, frame.shadow_view_bytes},
+                    {11, DescriptorType::StorageBuffer, frame.sun_info, 1, frame.sun_info_bytes},
+                    {19, DescriptorType::SampledDepthImage, frame.shadow_atlas},
+                    {20, DescriptorType::SampledImage, frame.sun_depth[0]},
+                    {21, DescriptorType::SampledImage, frame.sun_depth[1]},
+                    {22, DescriptorType::SampledImage, frame.sun_depth[2]},
+                    {23, DescriptorType::SampledImage, frame.sun_depth[3]},
+                };
+                UpdateDesc(device_, descriptor_sets_[cbIdx], atlas, 7);
+            }
+        } else {
+            DescData world[9]{{20, DescriptorType::StorageBuffer, frame.table, 1, frame.table_bytes}};
+            for (u32 i = 0; i < 4; ++i)
+                world[1 + i] = {21 + i, DescriptorType::StorageBuffer, frame.geometry[i], 1, frame.geometry_bytes[i]};
+            world[5] = {33,DescriptorType::StorageBuffer,frame.surface_table,1,frame.surface_table_bytes};
+            world[6] = {34,DescriptorType::StorageBuffer,frame.surface_geometry,1,frame.surface_geometry_bytes};
+            world[7] = {35,DescriptorType::SampledImage,validOrFallback(frame.display_sky,iblCubeFallback)};
+            world[8] = {36,DescriptorType::StorageBuffer,frame.candidates,1,frame.candidate_bytes};
+            UpdateDesc(device_, descriptor_sets_[cbIdx], world, 9);
+            if (shadow_atlas_) {
+                DescData atlas[7]{{25, DescriptorType::StorageBuffer, frame.shadow_views, 1, frame.shadow_view_bytes},
+                                 {26, DescriptorType::SampledImage, frame.shadow_atlas},
+                                 {27, DescriptorType::StorageBuffer, frame.sun_info, 1, frame.sun_info_bytes}};
+                for (u32 c=0; c<4; ++c) atlas[3+c] = {28+c, DescriptorType::SampledImage, frame.sun_depth[c]};
+                UpdateDesc(device_, descriptor_sets_[cbIdx], atlas, 7);
+                if (screen_sun_cache_) {
+                    const DescData cache{37, DescriptorType::StorageBuffer,
+                        screen.generation ? screen.buffer : frame.table, 1,
+                        screen.generation ? u64(render_width_) * render_height_ * 8 : 8};
+                    UpdateDesc(device_, descriptor_sets_[cbIdx], &cache, 1);
+                }
+                if (screen_sun_audit_) {
+                    const bool active = auditResource != handles::INVALID_RESOURCE;
+                    const DescData audit{38, DescriptorType::StorageBuffer, active ? auditResource : frame.table, 1,
+                        active ? screenAuditHeaderBytes + u64(render_width_) * render_height_ * 4 : 4};
+                    UpdateDesc(device_, descriptor_sets_[cbIdx], &audit, 1);
+                } else if (screen_sun_cache_) {
+                    const ResourceHandle missBuf = screen_sun_miss_buffers_[cbIdx];
+                    const bool hasMiss = missBuf != handles::INVALID_RESOURCE;
+                    const DescData miss[3]{
+                        {38, DescriptorType::StorageBuffer, hasMiss ? missBuf : frame.table, 1,
+                         hasMiss ? (kScreenSunMissHeaderBytes + u64(kMaxScreenSunMisses) * sizeof(u32)) : 4},
+                        {39, DescriptorType::StorageImage, output_textures_[cbIdx]},
+                        {40, DescriptorType::StorageImage, environment_textures_[cbIdx] != handles::INVALID_RESOURCE
+                             ? environment_textures_[cbIdx] : output_textures_[cbIdx]},
+                    };
+                    UpdateDesc(device_, descriptor_sets_[cbIdx], miss, 3);
+                }
+            }
+        }
+        if (lumencompare::enabled && lumencompare::Selected("Deferred.WorldLights"))
+            PRIMAL_LOG_STREAM(Info, "Render") << "[Deferred.WorldLights] slot=" << cbIdx
+                << " table=" << frame.table << " bytes=" << frame.table_bytes
+                << " set=" << descriptor_sets_[cbIdx] << " pipeline=" << pipeline_;
+
+    }
+
+    // 探针参数上传（origin/spacing/counts；句柄无效时 counts=0）
+    if (probe_param_cb_[cbIdx] != handles::INVALID_RESOURCE) {
+        struct ProbeParamsGPU {
+            math::v4 origin_spacing;
+            math::v4 counts;
+        };
+        static_assert(sizeof(ProbeParamsGPU) == 32, "ProbeParams must be 32B");
+        const bool probeValid = inputs.probe_depth_buf != handles::INVALID_RESOURCE &&
+                                inputs.probe_counts.w > 0.5f;
+        const ProbeParamsGPU pp{
+            inputs.probe_origin_spacing,
+            probeValid ? inputs.probe_counts : math::v4{0.0f, 0.0f, 0.0f, 0.0f}};
+        device_->UpdateBufferData(probe_param_cb_[cbIdx], &pp, sizeof(pp), 0);
+    }
+
+    // R25（deferred_out 全黑探针，D3D12+env 双门控默认关）：
+    // PRIMAL_D3D12_DEFERRED_PROBE=1 时前 2 次执行打印绑定面与常量
+    // 内容的运行时真值。r24b 六阶段 dump 中 G-buffer 有内容而
+    // deferred_out 精确为 0，静态审计（PSO/根签名/槽位偏移/culling）
+    // 全部自洽——该探针把"绑定句柄是否被 fallback 顶替""SceneData/
+    // ViewData 是否真实写入"两条 CPU 可见链在下轮 CI 落到日志面。
+    if (device_->GetPlatform() == RHIPlatform::D3D12) {
+        static const bool s_defProbe = [] {
+            const char* e = std::getenv("PRIMAL_D3D12_DEFERRED_PROBE");
+            return e && e[0] == '1' && e[1] == '\0';
+        }();
+        static int s_defProbeCount = 0;
+        if (s_defProbe && s_defProbeCount < 2) {
+            ++s_defProbeCount;
+            PRIMAL_LOG_STREAM(Error, "Render")
+                << "[D3D12_DEFERRED_PROBE] exec#" << (s_defProbeCount - 1)
+                << " cbIdx=" << cbIdx
+                << " pipeline=" << pipeline_
+                << " set=" << descriptor_sets_[cbIdx]
+                << " envTex=" << environment_textures_[cbIdx]
+                << " binds: albedo=" << albedoTex
+                << " normal=" << normalTex
+                << " orm=" << ormTex
+                << " depth=" << depthTex
+                << "(sampleable=" << depthSampleable << ")"
+                << " shadowVis=" << shadowVisTex
+                << " ssao=" << ssaoTex
+                << " fallbackTex=" << fallback_tex_
+                << " iblIrr=" << ibl_irradiance_
+                << " iblPre=" << ibl_prefilter_
+                << " iblLut=" << ibl_brdf_lut_ << std::endl;
+            // SceneData/ViewData 写后回读（UPLOAD 持久映射，CPU 侧真值）
+            if (const auto* sd = static_cast<const SceneData*>(
+                    device_->MapBuffer(scene_cb_[cbIdx]))) {
+                PRIMAL_LOG_STREAM(Error, "Render")
+                    << "[D3D12_DEFERRED_PROBE] scene_cb: lightPos=("
+                    << sd->lightPos.x << "," << sd->lightPos.y << "," << sd->lightPos.z
+                    << ") lightColor=(" << sd->lightColor.x << "," << sd->lightColor.y
+                    << "," << sd->lightColor.z << ") shadowParams=("
+                    << sd->shadowParams.x << "," << sd->shadowParams.y << ","
+                    << sd->shadowParams.z << "," << sd->shadowParams.w
+                    << ") ambientW=" << sd->ambientLight.w
+                    << " viewPos=(" << sd->viewPos.x << "," << sd->viewPos.y
+                    << "," << sd->viewPos.z << ") shadowMat0_00="
+                    << math::elem(sd->shadowMatrix0, 0, 0) << std::endl;
+                device_->UnmapBuffer(scene_cb_[cbIdx]);
+            }
+            if (const auto* vd = static_cast<const ViewData*>(
+                    device_->MapBuffer(view_cb_[cbIdx]))) {
+                PRIMAL_LOG_STREAM(Error, "Render")
+                    << "[D3D12_DEFERRED_PROBE] view_cb: vp00="
+                    << math::elem(vd->viewProjection, 0, 0)
+                    << " vp23=" << math::elem(vd->viewProjection, 2, 3)
+                    << " invVP33=" << math::elem(vd->invViewProjection, 3, 3)
+                    << std::endl;
+                device_->UnmapBuffer(view_cb_[cbIdx]);
+            }
+        }
+    }
+
+    return ssaoTex;
+}
+
 DeferredLightingOutputs DeferredLightingModule::AddPasses(rendergraph::RenderGraph& graph,
                                                            const DeferredLightingInputs& inputs) {
     DeferredLightingOutputs outputs{};
@@ -625,6 +1091,8 @@ DeferredLightingOutputs DeferredLightingModule::AddPasses(rendergraph::RenderGra
     deferredOutDesc.format = DataFormat::RGBA16_Float;
     deferredOutDesc.type = TextureType::Texture2D;
     deferredOutDesc.usage = TextureUsage::RenderTarget | TextureUsage::ShaderResource | TextureUsage::CopySource;
+    if (screen_sun_cache_ && !screen_sun_audit_)
+        deferredOutDesc.usage = deferredOutDesc.usage | TextureUsage::UnorderedAccess;
     deferredOutDesc.memoryUsage = GPUMemoryUsage::Static;
     auto deferredRG = graph.ImportTexture("DeferredOutput", currentTex, deferredOutDesc);
     outputs.deferred_output_rg = deferredRG;
@@ -643,6 +1111,10 @@ DeferredLightingOutputs DeferredLightingModule::AddPasses(rendergraph::RenderGra
 
     auto auditBuffer = screen_sun_audit_ && lumencompare::enabled && lumencompare::Selected(screenAuditPass)
         ? std::make_shared<ResourceHandle>(handles::INVALID_RESOURCE) : nullptr;
+    const bool fastSplit = screen_sun_cache_ && !screen_sun_audit_ &&
+                           screen_sun_fast_pipeline_ != handles::INVALID_PIPELINE &&
+                           screen_sun_miss_pipeline_ != handles::INVALID_PIPELINE &&
+                           screen_sun_miss_buffers_[cbIdx] != handles::INVALID_RESOURCE;
     if (screen_sun_cache_) {
         // Actual raster jitter is published during GBuffer execution. Record the
         // cross-draw buffer barrier here, outside the deferred render pass.
@@ -653,437 +1125,151 @@ DeferredLightingOutputs DeferredLightingModule::AddPasses(rendergraph::RenderGra
                 builder.SideEffect();
                 if (normal.IsValid()) builder.Read(normal, ResourceState::ShaderResource);
             },
-            [this, inputs, auditBuffer](const CachePass&, rendergraph::RenderGraphContext& context) {
+            [this, inputs, cbIdx, auditBuffer, fastSplit](const CachePass&, rendergraph::RenderGraphContext& context) {
                 PrepareScreenSun(inputs, *context.cmdBuffer);
                 if (auditBuffer) *auditBuffer = PrepareScreenSunAudit(inputs, *context.cmdBuffer);
+                if (fastSplit && !(world_lights_ && inputs.world_lights.table == handles::INVALID_RESOURCE)) {
+                    ScreenSunBinding screen = screen_sun_bindings_[cbIdx];
+                    last_bound_ssao_[cbIdx] = UpdateLightingBindings(inputs, cbIdx, screen, handles::INVALID_RESOURCE);
+                }
             });
     }
-    graph.AddPass<PassData>("DeferredLighting",
-        rendergraph::RGPassType::Graphics,
-        rendergraph::RGPassCategory::Lighting,
-        [deferredRG, environmentRG, clearSentinel, emissionRG = inputs.world_lights.surface_emission_rg, sunRG = inputs.world_lights.sun_depth_rg, atlasRG = inputs.world_lights.shadow_atlas_rg, visRG = inputs.shadow_visibility_rg,
-             transRG = inputs.shadow_translucent_rg,
-             shadowMoments = inputs.shadow_moments_rg,
-             albedoRG = inputs.gbuffer_albedo_rg,
-             normalRG = inputs.gbuffer_normal_rg,
-             ormRG = inputs.gbuffer_orm_rg,
-             depthRG = inputs.gbuffer_depth_rg](PassData& data, rendergraph::RenderGraphBuilder& builder) {
-            // R25：灯光采样自身依赖宿主侧资源状态（宿主堆 barrier 闸门等），
-            // 与 FusionIndirect/Composite 同款显式 SideEffect 防 RG 裁剪
-            // （D3D12 上 Write(imported) 不足以保活，deferred_out 黑的根因候选）。
-            builder.SideEffect();
-            data.output = builder.Write(deferredRG, ResourceState::RenderTarget);
-            if (environmentRG.IsValid())
-                data.environment = builder.Write(environmentRG, ResourceState::RenderTarget);
-
-            if (emissionRG.IsValid()) builder.Read(emissionRG, ResourceState::ShaderResource);
-            if (atlasRG.IsValid()) builder.Read(atlasRG, ResourceState::ShaderResource);
-            for (auto rg : sunRG) if (rg.IsValid()) builder.Read(rg, ResourceState::ShaderResource);
-            if (visRG.IsValid())
-                builder.Read(visRG, ResourceState::ShaderResource);
-            if (transRG.IsValid())
-                builder.Read(transRG, ResourceState::ShaderResource);
-            for (const auto moments : shadowMoments) {
-                if (moments.IsValid()) builder.Read(moments, ResourceState::ShaderResource);
-            }
-
-            // Declare GBuffer texture reads so the render graph inserts
-            // RenderTarget → ShaderResource barriers before this pass
-            if (albedoRG.IsValid())
-                builder.Read(albedoRG, ResourceState::ShaderResource);
-            if (normalRG.IsValid())
-                builder.Read(normalRG, ResourceState::ShaderResource);
-            if (ormRG.IsValid())
-                builder.Read(ormRG, ResourceState::ShaderResource);
-            if (depthRG.IsValid())
-                builder.Read(depthRG, ResourceState::ShaderResource);
-
-            rendergraph::RGRenderPassDesc rpDesc;
-            // R51：哨兵 Clear 判别（PRIMAL_D3D12_DEFERRED_CLEAR_SENTINEL=1
-            // 时 RT0 loadOp=DontCare→Clear(0.25,0.5,0.75)）——deferred 恒零
-            // 已定位到 draw/光栅化层（R50 z=8 纯常数亦零=fragment 从未产生），
-            // 本档拆分 pass 层 vs draw 层：dump 出哨兵色 = render pass 层活
-            // （clear 落地）而 fragment 零（draw 录制/光栅化面）；dump 仍全零
-            // = render pass 本身没发生（RG execute/BeginRenderPass 的 D3D12
-            // 面）。canonical 不受影响（env 门控默认关）。
-            if (clearSentinel) {
-                rpDesc.colors.push_back({
-                    .texture = data.output,
-                    .loadOp = LoadAction::Clear,
-                    .storeOp = StoreAction::Store,
-                    .clearColor = { math::v4{0.25f, 0.5f, 0.75f, 1.0f} }
-                });
-            } else {
-                rpDesc.colors.push_back({
-                    .texture = data.output,
-                    .loadOp = LoadAction::DontCare,
-                    .storeOp = StoreAction::Store,
-                    .clearColor = { math::v4{0, 0, 0, 1} }
-                });
-            }
-            if (environmentRG.IsValid())
-                rpDesc.colors.push_back({.texture = data.environment, .loadOp = LoadAction::DontCare,
-                    .storeOp = StoreAction::Store, .clearColor = {math::v4{0, 0, 0, 0}}});
-            builder.DeclareRenderPass(rpDesc);
-        },
-        [this, inputs, cbIdx, auditBuffer](const PassData& data, rendergraph::RenderGraphContext& context) {
-            auto cmd = context.cmdBuffer;
-
-            if (world_lights_ && inputs.world_lights.table == handles::INVALID_RESOURCE) return;
-            ScreenSunBinding screen = screen_sun_cache_ ? screen_sun_bindings_[cbIdx] : ScreenSunBinding{};
-            // Upload ViewData
-            {
-                math::m4x4 vp = inputs.proj_matrix * inputs.view_matrix;
-                ViewData localView{};
-                auto* vd = screen_sun_cache_ ? &localView : static_cast<ViewData*>(device_->MapBuffer(view_cb_[cbIdx]));
-                if (vd) {
-                    vd->viewProjection = vp;
-                    vd->invViewProjection = Inverse(vp);
-                    // TEMP-DIAG: deferred 的 vp/invVP 真值
-                    if (std::getenv("PRIMAL_DUMP_MATRIX")) {
-                        std::fprintf(stderr, "[DEF_VP] %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f\n",
-                                     math::elem(vp, 0, 0), math::elem(vp, 0, 1), math::elem(vp, 0, 2), math::elem(vp, 0, 3),
-                                     math::elem(vp, 1, 0), math::elem(vp, 1, 1), math::elem(vp, 1, 2), math::elem(vp, 1, 3),
-                                     math::elem(vp, 2, 0), math::elem(vp, 2, 1), math::elem(vp, 2, 2), math::elem(vp, 2, 3),
-                                     math::elem(vp, 3, 0), math::elem(vp, 3, 1), math::elem(vp, 3, 2), math::elem(vp, 3, 3));
-                        const math::m4x4& iv = vd->invViewProjection;
-                        std::fprintf(stderr, "[DEF_INVP] %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f\n",
-                                     math::elem(iv, 0, 0), math::elem(iv, 0, 1), math::elem(iv, 0, 2), math::elem(iv, 0, 3),
-                                     math::elem(iv, 1, 0), math::elem(iv, 1, 1), math::elem(iv, 1, 2), math::elem(iv, 1, 3),
-                                     math::elem(iv, 2, 0), math::elem(iv, 2, 1), math::elem(iv, 2, 2), math::elem(iv, 2, 3),
-                                     math::elem(iv, 3, 0), math::elem(iv, 3, 1), math::elem(iv, 3, 2), math::elem(iv, 3, 3));
-                    }
-                    if (screen_sun_cache_) {
-                        if (!device_->UpdateBufferData(view_cb_[cbIdx], vd, sizeof(*vd))) screen = {};
-                    } else device_->UnmapBuffer(view_cb_[cbIdx]);
-                }
-            }
-
-            // Upload SceneData
-            {
-                SceneData localScene{};
-                auto* sd = screen_sun_cache_ ? &localScene : static_cast<SceneData*>(device_->MapBuffer(scene_cb_[cbIdx]));
-                if (sd) {
-                    memset(sd, 0, sizeof(SceneData));
-                    sd->jitter = {0.f, 0.f};
-                    if (world_lights_ && inputs.gpu_draw_pipeline)
-                        inputs.gpu_draw_pipeline->GetLastRasterJitterNDC(inputs.raster_frame, sd->jitter);
-                    sd->_timePad = float(screen.generation);
-                    sd->lightPos = inputs.light_pos;
-                    sd->lightColor = inputs.light_color;
-                    sd->reflectionPlane = inputs.cascade_splits;
-                    sd->viewPos = math::v4{inputs.camera_position.x, inputs.camera_position.y, inputs.camera_position.z, 1.0f};
-                    sd->shadowMatrix0 = inputs.shadow_matrix0;
-                    sd->shadowMatrix1 = inputs.shadow_matrix1;
-                    sd->shadowMatrix2 = inputs.shadow_matrix2;   // P4.2
-                    sd->shadowMatrix3 = inputs.shadow_matrix3;   // P4.2
-                    // PRIMAL_SHADOW_VIS_DEBUG=1: vis-only visualization (0.5).
-                    // PRIMAL_GBUFFER_ALBEDO_DEBUG=1: raw albedo (0.25).
-                    // Both keep the PCSS branch semantics; see the frag.
-                    const bool albedoDebug = std::getenv("PRIMAL_GBUFFER_ALBEDO_DEBUG") != nullptr;
-                    const bool visDebug = std::getenv("PRIMAL_SHADOW_VIS_DEBUG") != nullptr;
-                    static bool visDebugLogged = false;
-                    if ((visDebug || albedoDebug) && !visDebugLogged) {
-                        visDebugLogged = true;
-                        std::fprintf(stderr, "[VIS_DEBUG] shadowParams.x=%s active\n",
-                                     albedoDebug ? "0.25 (albedo)" : "0.5 (vis)");
-                    }
-                    float translucency = 0.0f;
-                    if (const char* tl = std::getenv("PRIMAL_TONE_TRANSLUCENCY"))
-                        translucency = static_cast<float>(std::atof(tl));
-                    sd->shadowParams = math::v4{
-                        albedoDebug ? 0.25f
-                            : (visDebug ? 0.5f : (inputs.vsm_enabled ? 1.0f : 0.0f)),
-                        inputs.cascade_splits.x,
-                        0.0f, translucency};
-                    // The spare ambient field carries environment validity without
-                    // changing the shared SceneData layout. No IBL => no fallback energy.
-                    if (world_lights_) sd->ambientLight.x = float(inputs.world_lights.sky_display_mode);
-                    sd->ambientLight.w = (ibl_irradiance_ != handles::INVALID_RESOURCE && ibl_irradiance_ != 0 &&
-                                          ibl_prefilter_ != handles::INVALID_RESOURCE && ibl_prefilter_ != 0 &&
-                                          ibl_brdf_lut_ != handles::INVALID_RESOURCE && ibl_brdf_lut_ != 0) ? (inputs.measured_environment_visibility ? 2.0f : 1.0f) : 0.0f;
-                    // Raw Vulkan diagnostics keep the selected shadow method.
-                    // R48：放开 D3D12——deferred_out 恒零判别（shadow_vis 已
-                    // 复活而 deferred 未跟随，R27 因果断链）；z=4 输出 albedo
-                    // 采样、z=3 输出 shadowVisibility——采样链 vs vis 采样
-                    // 一轮拆分。仅诊断组 env 门控，canonical 组不受影响。
-                    if (const char* debug = std::getenv("PRIMAL_LIGHTING_DEBUG");
-                        debug && (device_->GetPlatform() == rhi::RHIPlatform::Vulkan ||
-                                  device_->GetPlatform() == rhi::RHIPlatform::D3D12 ||
-                                  device_->GetPlatform() == rhi::RHIPlatform::Metal)) {
-                        if (std::strcmp(debug, "normal") == 0) sd->shadowParams.z = 1.0f;
-                        if (std::strcmp(debug, "ndotl") == 0) sd->shadowParams.z = 2.0f;
-                        if (std::strcmp(debug, "shadow") == 0) sd->shadowParams.z = 3.0f;
-                        if (std::strcmp(debug, "albedo") == 0) sd->shadowParams.z = 4.0f;
-                        // R49：Load 对照档（texelFetch 无采样器，与 z=4/z=3 的
-                        // Sample 同纹理对照——采样器死 vs SRV 死一刀切）。
-                        if (std::strcmp(debug, "albedo_load") == 0) sd->shadowParams.z = 6.0f;
-                        if (std::strcmp(debug, "shadow_load") == 0) sd->shadowParams.z = 7.0f;
-                        // R50：零依赖档（z=8 常数 / z=9 屏幕梯度）——fragment
-                        // 是否产生过=(A) draw 层死 vs (B) SRV/采样器投递死。
-                        if (std::strcmp(debug, "const") == 0) sd->shadowParams.z = 8.0f;
-                        if (std::strcmp(debug, "gradient") == 0) sd->shadowParams.z = 9.0f;
-                        if (world_lights_ && std::strcmp(debug, "world_irradiance") == 0)
-                            sd->shadowParams.z = 14.0f;
-                        if (world_lights_ && std::strcmp(debug, "world_emission") == 0) sd->shadowParams.z = 15.0f;
-                    }
-                    // sun-audit P2 材质消融（z+10 编码，与 PRIMAL_LIGHTING_DEBUG
-                    // 互斥，后写覆盖）：gray_albedo/flat_normal/fixed_roughness。
-                    static const float s_materialAblation = [] {
-                        const char* e = std::getenv("PRIMAL_MATERIAL_ABLATION");
-                        if (!e) return 0.0f;
-                        if (std::strcmp(e, "gray_albedo") == 0) return 11.0f;
-                        if (std::strcmp(e, "flat_normal") == 0) return 12.0f;
-                        if (std::strcmp(e, "fixed_roughness") == 0) return 13.0f;
-                        return 0.0f;
-                    }();
-                    if (s_materialAblation > 0.0f) sd->shadowParams.z = s_materialAblation;
-                    if (screen_sun_cache_) {
-                        if (!device_->UpdateBufferData(scene_cb_[cbIdx], sd, sizeof(*sd))) screen = {};
-                    } else device_->UnmapBuffer(scene_cb_[cbIdx]);
-                    // TEMP-DIAG: SceneData 上传字节真值（PRIMAL_DUMP_MATRIX=1）
-                    if (std::getenv("PRIMAL_DUMP_MATRIX")) {
-                        auto* chk = static_cast<const SceneData*>(0);
-                        (void)chk;
-                        const math::m4x4& mm = inputs.shadow_matrix0;
-                        std::fprintf(stderr, "[SCENE_MAT0] %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f | %.4f %.4f %.4f %.4f\n",
-                                     math::elem(mm, 0, 0), math::elem(mm, 0, 1), math::elem(mm, 0, 2), math::elem(mm, 0, 3),
-                                     math::elem(mm, 1, 0), math::elem(mm, 1, 1), math::elem(mm, 1, 2), math::elem(mm, 1, 3),
-                                     math::elem(mm, 2, 0), math::elem(mm, 2, 1), math::elem(mm, 2, 2), math::elem(mm, 2, 3),
-                                     math::elem(mm, 3, 0), math::elem(mm, 3, 1), math::elem(mm, 3, 2), math::elem(mm, 3, 3));
-                        std::fprintf(stderr, "[SCENE_MISC] viewPos=(%.2f,%.2f,%.2f) shadowParams.x=%.1f\n",
-                                     inputs.camera_position.x, inputs.camera_position.y,
-                                     inputs.camera_position.z, inputs.vsm_enabled ? 1.0f : 0.0f);
-                    }
-                }
-            }
-
-            // Bind resources
-            auto depthSampleable = inputs.gpu_draw_pipeline->GetGBufferDepthSampleable();
-            // T4.6.5 part 24.4 (B2 fix): use fallback_tex_ for invalid bindings
-            // so descriptor has a valid imageView. SSAO/shadow_visibility may
-            // be INVALID when those features aren't enabled.
-            // 2026-09-22 加固：0 句柄同样视为无效（ShadowMapOutputs 曾以
-            // 零初始化句柄上流，见 ShadowMapModule.h 同日修复注释）。
-            auto validOrFallback = [](ResourceHandle h, ResourceHandle fb) {
-                return (h != handles::INVALID_RESOURCE && h != rhi::ResourceHandle(0))
-                           ? h : fb;
-            };
-
-            ResourceHandle albedoTex = validOrFallback(inputs.gpu_draw_pipeline->GetGBufferAlbedo(), fallback_tex_);
-            ResourceHandle normalTex = validOrFallback(inputs.gpu_draw_pipeline->GetGBufferNormal(), fallback_tex_);
-            ResourceHandle ormTex = validOrFallback(inputs.gpu_draw_pipeline->GetGBufferORM(), fallback_tex_);
-            ResourceHandle depthTex = validOrFallback(depthSampleable, fallback_tex_);
-            ResourceHandle shadowVisTex = validOrFallback(inputs.shadow_visibility_tex, fallback_tex_);
-            // SSAO filter output — binding 7. When SSAO pass is absent, fall back
-            // to white (1.0 = unoccluded) so ambient is unchanged.
-            ResourceHandle ssaoTex = fallback_tex_;
-            if (inputs.ssao_pass && inputs.ssao_pass->IsInitialized()) {
-                ResourceHandle ft = inputs.ssao_pass->GetFilterTexture();
-                if (ft != handles::INVALID_RESOURCE) ssaoTex = ft;
-            }
-            // R7-WIN(07752): IBL 不可用时 10/11 两枚 cube 槽必须绑 cube 视图
-            // (占位 cube 创建失败时退回旧 2D 行为,不引入空 imageView)。
-            // 12(brdfLUT 2D 槽)仍用 2D 白图。IBL 有效时三个槽都绑真资源,
-            // Mac 正常路径不经过本 fallback。
-            const ResourceHandle iblCubeFallback =
-                (fallback_cube_tex_ != handles::INVALID_RESOURCE &&
-                 fallback_cube_tex_ != rhi::ResourceHandle(0))
-                    ? fallback_cube_tex_ : fallback_tex_;
-
-            DescData params[] = {
-                {0, DescriptorType::UniformBuffer, view_cb_[cbIdx]},
-                {1, DescriptorType::UniformBuffer, scene_cb_[cbIdx]},
-                {2, DescriptorType::SampledImage, albedoTex},
-                {3, DescriptorType::SampledImage, normalTex},
-                {4, DescriptorType::SampledImage, ormTex},
-                {5, DescriptorType::SampledImage, depthTex},
-                {6, DescriptorType::SampledImage, shadowVisTex},
-                {7, DescriptorType::SampledImage, ssaoTex},
-                {8, DescriptorType::Sampler, static_cast<ResourceHandle>(sampler_)},
-                {9, DescriptorType::SampledImage, world_lights_ ? inputs.world_lights.surface_emission : fallback_tex_},
-                // T4.6.5 part 37: IBL bindings 10/11/12. Fall back when IBL
-                // isn't configured — 10/11 是 cube 槽,占位必须是 cube 视图
-                // (R7-WIN 07752,旧 2D 白图 fallback 触发 viewType 验证错误);
-                // 12 是 2D 槽,保持 1x1 白图(white = no ambient tint added)。
-                {10, DescriptorType::SampledImage,
-                 inputs.world_lights.sky_samples ? inputs.world_lights.diffuse_sky : validOrFallback(ibl_irradiance_, iblCubeFallback)},
-                {11, DescriptorType::SampledImage,
-                 validOrFallback(ibl_prefilter_, iblCubeFallback)},
-                {12, DescriptorType::SampledImage,
-                 validOrFallback(ibl_brdf_lut_, fallback_tex_)},
-                // VSM shadow moments (13/14). White fallback keeps Chebyshev
-                // math valid (moments (1,1) → unoccluded) when VSM is off.
-                {13, DescriptorType::SampledImage,
-                 validOrFallback(inputs.shadow_moments_tex[0], fallback_tex_)},
-                {14, DescriptorType::SampledImage,
-                 validOrFallback(inputs.shadow_moments_tex[1], fallback_tex_)},
-                {15, DescriptorType::SampledImage,
-                 validOrFallback(inputs.shadow_moments_tex[2], fallback_tex_)},
-                {16, DescriptorType::SampledImage,
-                 validOrFallback(inputs.shadow_moments_tex[3], fallback_tex_)},
-                {17, DescriptorType::SampledImage,
-                 validOrFallback(inputs.shadow_translucent_tex, fallback_tex_)},  // P4.1
-                // sun-audit P2 第二步: 探针深度 SSBO + 参数（PRIMAL_PROBE_OCC
-                // 变体访问；其余变体不访问——无效时 dummy + counts=0 早退）。
-                {18, DescriptorType::StorageBuffer,
-                 inputs.probe_depth_buf != handles::INVALID_RESOURCE
-                     ? inputs.probe_depth_buf : probe_depth_dummy_},
-                {19, DescriptorType::UniformBuffer, probe_param_cb_[cbIdx]},
-            };
-            UpdateDesc(device_, descriptor_sets_[cbIdx], params, 20);
-            if (world_lights_) {
-                const auto& frame = inputs.world_lights;
-                if (device_->GetPlatform() == RHIPlatform::Metal) {
-                    DescData world[10]{
-                        {2, DescriptorType::StorageBuffer, frame.table, 1, frame.table_bytes},
-                        {3, DescriptorType::StorageBuffer, frame.geometry[0], 1, frame.geometry_bytes[0]},
-                        {4, DescriptorType::StorageBuffer, frame.geometry[1], 1, frame.geometry_bytes[1]},
-                        {5, DescriptorType::StorageBuffer, frame.geometry[2], 1, frame.geometry_bytes[2]},
-                        {6, DescriptorType::StorageBuffer, frame.geometry[3], 1, frame.geometry_bytes[3]},
-                        {7, DescriptorType::StorageBuffer, frame.surface_table, 1, frame.surface_table_bytes},
-                        {8, DescriptorType::StorageBuffer, frame.surface_geometry, 1, frame.surface_geometry_bytes},
-                        {9, DescriptorType::StorageBuffer, frame.candidates, 1, frame.candidate_bytes},
-                        {12, DescriptorType::UniformBuffer, frame.metal_meta, 1, sizeof(WorldLightMetalMeta)},
-                        {18, DescriptorType::SampledImage, validOrFallback(frame.display_sky, iblCubeFallback)},
-                    };
-                    UpdateDesc(device_, descriptor_sets_[cbIdx], world, 10);
-                    if (shadow_atlas_) {
-                        DescData atlas[7]{
-                            {10, DescriptorType::StorageBuffer, frame.shadow_views, 1, frame.shadow_view_bytes},
-                            {11, DescriptorType::StorageBuffer, frame.sun_info, 1, frame.sun_info_bytes},
-                            {19, DescriptorType::SampledDepthImage, frame.shadow_atlas},
-                            {20, DescriptorType::SampledImage, frame.sun_depth[0]},
-                            {21, DescriptorType::SampledImage, frame.sun_depth[1]},
-                            {22, DescriptorType::SampledImage, frame.sun_depth[2]},
-                            {23, DescriptorType::SampledImage, frame.sun_depth[3]},
-                        };
-                        UpdateDesc(device_, descriptor_sets_[cbIdx], atlas, 7);
-                    }
-                } else {
-                    DescData world[9]{{20, DescriptorType::StorageBuffer, frame.table, 1, frame.table_bytes}};
-                    for (u32 i = 0; i < 4; ++i)
-                        world[1 + i] = {21 + i, DescriptorType::StorageBuffer, frame.geometry[i], 1, frame.geometry_bytes[i]};
-                    world[5] = {33,DescriptorType::StorageBuffer,frame.surface_table,1,frame.surface_table_bytes};
-                    world[6] = {34,DescriptorType::StorageBuffer,frame.surface_geometry,1,frame.surface_geometry_bytes};
-                    world[7] = {35,DescriptorType::SampledImage,validOrFallback(frame.display_sky,iblCubeFallback)};
-                    world[8] = {36,DescriptorType::StorageBuffer,frame.candidates,1,frame.candidate_bytes};
-                    UpdateDesc(device_, descriptor_sets_[cbIdx], world, 9);
-                    if (shadow_atlas_) {
-                        DescData atlas[7]{{25, DescriptorType::StorageBuffer, frame.shadow_views, 1, frame.shadow_view_bytes},
-                                         {26, DescriptorType::SampledImage, frame.shadow_atlas},
-                                         {27, DescriptorType::StorageBuffer, frame.sun_info, 1, frame.sun_info_bytes}};
-                        for (u32 c=0; c<4; ++c) atlas[3+c] = {28+c, DescriptorType::SampledImage, frame.sun_depth[c]};
-                        UpdateDesc(device_, descriptor_sets_[cbIdx], atlas, 7);
-                        if (screen_sun_cache_) {
-                            const DescData cache{37, DescriptorType::StorageBuffer,
-                                screen.generation ? screen.buffer : frame.table, 1,
-                                screen.generation ? u64(render_width_) * render_height_ * 8 : 8};
-                            UpdateDesc(device_, descriptor_sets_[cbIdx], &cache, 1);
-                        }
-                        if (screen_sun_audit_) {
-                            const bool active = auditBuffer && *auditBuffer != handles::INVALID_RESOURCE;
-                            const DescData audit{38, DescriptorType::StorageBuffer, active ? *auditBuffer : frame.table, 1,
-                                active ? screenAuditHeaderBytes + u64(render_width_) * render_height_ * 4 : 4};
-                            UpdateDesc(device_, descriptor_sets_[cbIdx], &audit, 1);
-                        }
-                    }
-                }
-                if (lumencompare::enabled && lumencompare::Selected("Deferred.WorldLights"))
-                    PRIMAL_LOG_STREAM(Info, "Render") << "[Deferred.WorldLights] slot=" << cbIdx
-                        << " table=" << frame.table << " bytes=" << frame.table_bytes
-                        << " set=" << descriptor_sets_[cbIdx] << " pipeline=" << pipeline_;
-
-            }
-
-            // 探针参数上传（origin/spacing/counts；句柄无效时 counts=0）
-            if (probe_param_cb_[cbIdx] != handles::INVALID_RESOURCE) {
-                struct ProbeParamsGPU {
-                    math::v4 origin_spacing;
-                    math::v4 counts;
-                };
-                static_assert(sizeof(ProbeParamsGPU) == 32, "ProbeParams must be 32B");
-                const bool probeValid = inputs.probe_depth_buf != handles::INVALID_RESOURCE &&
-                                        inputs.probe_counts.w > 0.5f;
-                const ProbeParamsGPU pp{
-                    inputs.probe_origin_spacing,
-                    probeValid ? inputs.probe_counts : math::v4{0.0f, 0.0f, 0.0f, 0.0f}};
-                device_->UpdateBufferData(probe_param_cb_[cbIdx], &pp, sizeof(pp), 0);
-            }
-
-            // R25（deferred_out 全黑探针，D3D12+env 双门控默认关）：
-            // PRIMAL_D3D12_DEFERRED_PROBE=1 时前 2 次执行打印绑定面与常量
-            // 内容的运行时真值。r24b 六阶段 dump 中 G-buffer 有内容而
-            // deferred_out 精确为 0，静态审计（PSO/根签名/槽位偏移/culling）
-            // 全部自洽——该探针把"绑定句柄是否被 fallback 顶替""SceneData/
-            // ViewData 是否真实写入"两条 CPU 可见链在下轮 CI 落到日志面。
-            if (device_->GetPlatform() == RHIPlatform::D3D12) {
-                static const bool s_defProbe = [] {
-                    const char* e = std::getenv("PRIMAL_D3D12_DEFERRED_PROBE");
-                    return e && e[0] == '1' && e[1] == '\0';
-                }();
-                static int s_defProbeCount = 0;
-                if (s_defProbe && s_defProbeCount < 2) {
-                    ++s_defProbeCount;
-                    PRIMAL_LOG_STREAM(Error, "Render")
-                        << "[D3D12_DEFERRED_PROBE] exec#" << (s_defProbeCount - 1)
-                        << " cbIdx=" << cbIdx
-                        << " pipeline=" << pipeline_
-                        << " set=" << descriptor_sets_[cbIdx]
-                        << " envTex=" << environment_textures_[cbIdx]
-                        << " binds: albedo=" << albedoTex
-                        << " normal=" << normalTex
-                        << " orm=" << ormTex
-                        << " depth=" << depthTex
-                        << "(sampleable=" << depthSampleable << ")"
-                        << " shadowVis=" << shadowVisTex
-                        << " ssao=" << ssaoTex
-                        << " fallbackTex=" << fallback_tex_
-                        << " iblIrr=" << ibl_irradiance_
-                        << " iblPre=" << ibl_prefilter_
-                        << " iblLut=" << ibl_brdf_lut_ << std::endl;
-                    // SceneData/ViewData 写后回读（UPLOAD 持久映射，CPU 侧真值）
-                    if (const auto* sd = static_cast<const SceneData*>(
-                            device_->MapBuffer(scene_cb_[cbIdx]))) {
-                        PRIMAL_LOG_STREAM(Error, "Render")
-                            << "[D3D12_DEFERRED_PROBE] scene_cb: lightPos=("
-                            << sd->lightPos.x << "," << sd->lightPos.y << "," << sd->lightPos.z
-                            << ") lightColor=(" << sd->lightColor.x << "," << sd->lightColor.y
-                            << "," << sd->lightColor.z << ") shadowParams=("
-                            << sd->shadowParams.x << "," << sd->shadowParams.y << ","
-                            << sd->shadowParams.z << "," << sd->shadowParams.w
-                            << ") ambientW=" << sd->ambientLight.w
-                            << " viewPos=(" << sd->viewPos.x << "," << sd->viewPos.y
-                            << "," << sd->viewPos.z << ") shadowMat0_00="
-                            << math::elem(sd->shadowMatrix0, 0, 0) << std::endl;
-                        device_->UnmapBuffer(scene_cb_[cbIdx]);
-                    }
-                    if (const auto* vd = static_cast<const ViewData*>(
-                            device_->MapBuffer(view_cb_[cbIdx]))) {
-                        PRIMAL_LOG_STREAM(Error, "Render")
-                            << "[D3D12_DEFERRED_PROBE] view_cb: vp00="
-                            << math::elem(vd->viewProjection, 0, 0)
-                            << " vp23=" << math::elem(vd->viewProjection, 2, 3)
-                            << " invVP33=" << math::elem(vd->invViewProjection, 3, 3)
-                            << std::endl;
-                        device_->UnmapBuffer(view_cb_[cbIdx]);
-                    }
-                }
-            }
-
-            cmd->SetViewport({{0, 0}, {static_cast<float>(render_width_), static_cast<float>(render_height_)}, 0, 1});
-            cmd->SetScissor({{0, 0}, {render_width_, render_height_}});
-
-            cmd->BindGraphicsPipeline(pipeline_);
-            const DescriptorSetHandle sets[] = { descriptor_sets_[cbIdx] };
-            cmd->BindDescriptorSets(PipelineBindPoint::Graphics, layout_, 0, 1, sets, 0, nullptr);
-            cmd->Draw(3, 0, 1, 0);
-            // R53 撤销注记：pass 内 RT→CS barrier+CopyTextureToBuffer 曾使
-            // GPU hang（fence 永不 signal，WATCHDOG exit 7——R53 run 实测，
-            // OM 绑定中的 RT0 transition+copy 组合）。同 cmd GPU 侧可见性
-            // 仪器待换机制（独立 cmd 在 EndRenderPass 后读）。
+    auto declareReads = [emissionRG = inputs.world_lights.surface_emission_rg,
+                         sunRG = inputs.world_lights.sun_depth_rg,
+                         atlasRG = inputs.world_lights.shadow_atlas_rg,
+                         visRG = inputs.shadow_visibility_rg,
+                         transRG = inputs.shadow_translucent_rg,
+                         shadowMoments = inputs.shadow_moments_rg,
+                         albedoRG = inputs.gbuffer_albedo_rg,
+                         normalRG = inputs.gbuffer_normal_rg,
+                         ormRG = inputs.gbuffer_orm_rg,
+                         depthRG = inputs.gbuffer_depth_rg,
+                         ssaoRG = inputs.ssao_rg](rendergraph::RenderGraphBuilder& builder) {
+        if (emissionRG.IsValid()) builder.Read(emissionRG, ResourceState::ShaderResource);
+        if (atlasRG.IsValid()) builder.Read(atlasRG, ResourceState::ShaderResource);
+        for (auto rg : sunRG) if (rg.IsValid()) builder.Read(rg, ResourceState::ShaderResource);
+        if (visRG.IsValid()) builder.Read(visRG, ResourceState::ShaderResource);
+        if (transRG.IsValid()) builder.Read(transRG, ResourceState::ShaderResource);
+        for (const auto moments : shadowMoments) {
+            if (moments.IsValid()) builder.Read(moments, ResourceState::ShaderResource);
         }
-    );
+        if (albedoRG.IsValid()) builder.Read(albedoRG, ResourceState::ShaderResource);
+        if (normalRG.IsValid()) builder.Read(normalRG, ResourceState::ShaderResource);
+        if (ormRG.IsValid()) builder.Read(ormRG, ResourceState::ShaderResource);
+        if (depthRG.IsValid()) builder.Read(depthRG, ResourceState::ShaderResource);
+        if (ssaoRG.IsValid()) builder.Read(ssaoRG, ResourceState::ShaderResource);
+    };
+    if (fastSplit) {
+        graph.AddPass<PassData>("DeferredLighting.SunScreenFast",
+            rendergraph::RGPassType::Graphics,
+            rendergraph::RGPassCategory::Lighting,
+            [deferredRG, environmentRG, clearSentinel, declareReads](PassData& data, rendergraph::RenderGraphBuilder& builder) {
+                builder.SideEffect();
+                data.output = builder.Write(deferredRG, ResourceState::RenderTarget);
+                if (environmentRG.IsValid())
+                    data.environment = builder.Write(environmentRG, ResourceState::RenderTarget);
+                declareReads(builder);
+                rendergraph::RGRenderPassDesc rpDesc;
+                rpDesc.colors.push_back({
+                    .texture = data.output,
+                    .loadOp = clearSentinel ? LoadAction::Clear : LoadAction::DontCare,
+                    .storeOp = StoreAction::Store,
+                    .clearColor = { clearSentinel ? math::v4{0.25f, 0.5f, 0.75f, 1.0f} : math::v4{0, 0, 0, 1} }
+                });
+                if (environmentRG.IsValid())
+                    rpDesc.colors.push_back({.texture = data.environment, .loadOp = LoadAction::DontCare,
+                        .storeOp = StoreAction::Store, .clearColor = {math::v4{0, 0, 0, 0}}});
+                builder.DeclareRenderPass(rpDesc);
+            },
+            [this, inputs, cbIdx](const PassData&, rendergraph::RenderGraphContext& context) {
+                if (world_lights_ && inputs.world_lights.table == handles::INVALID_RESOURCE) return;
+                auto cmd = context.cmdBuffer;
+                cmd->SetViewport({{0, 0}, {static_cast<float>(render_width_), static_cast<float>(render_height_)}, 0, 1});
+                cmd->SetScissor({{0, 0}, {render_width_, render_height_}});
+                const DescriptorSetHandle sets[] = { descriptor_sets_[cbIdx] };
+                if (screen_sun_fast_used_[cbIdx]) {
+                    cmd->BindGraphicsPipeline(screen_sun_fast_pipeline_);
+                    cmd->BindDescriptorSets(PipelineBindPoint::Graphics, layout_, 0, 1, sets, 0, nullptr);
+                    cmd->Draw(3, 0, 1, 0);
+                } else {
+                    cmd->BindGraphicsPipeline(pipeline_);
+                    cmd->BindDescriptorSets(PipelineBindPoint::Graphics, layout_, 0, 1, sets, 0, nullptr);
+                    cmd->Draw(3, 0, 1, 0);
+                    if (screen_sun_cache_ && screen_sun_bindings_[cbIdx].generation != 0) {
+                        const u32 phaseIdx = screen_sun_bindings_[cbIdx].phase_index;
+                        if (phaseIdx < screen_sun_phases_.size()) {
+                            screen_sun_phases_[phaseIdx].populated = true;
+                        }
+                    }
+                }
+            });
+        graph.AddPass<PassData>("DeferredLighting",
+            rendergraph::RGPassType::Compute,
+            rendergraph::RGPassCategory::Lighting,
+            [deferredRG, environmentRG, declareReads](PassData& data, rendergraph::RenderGraphBuilder& builder) {
+                builder.SideEffect();
+                data.output = builder.Write(deferredRG, ResourceState::UnorderedAccess);
+                if (environmentRG.IsValid())
+                    data.environment = builder.Write(environmentRG, ResourceState::UnorderedAccess);
+                declareReads(builder);
+            },
+            [this, inputs, cbIdx](const PassData&, rendergraph::RenderGraphContext& context) {
+                if (world_lights_ && inputs.world_lights.table == handles::INVALID_RESOURCE) return;
+                const DescriptorSetHandle sets[] = { descriptor_sets_[cbIdx] };
+                if (screen_sun_fast_used_[cbIdx]) {
+                    auto cmd = context.cmdBuffer;
+                    cmd->MemoryBarrier(
+                        PipelineStage::FragmentShader,
+                        PipelineStage::DrawIndirect | PipelineStage::ComputeShader,
+                        AccessFlag::ShaderWrite,
+                        AccessFlag::IndirectCommandRead | AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
+                    cmd->BindComputePipeline(screen_sun_miss_pipeline_);
+                    cmd->BindDescriptorSets(PipelineBindPoint::Compute, layout_, 0, 1, sets, 0, nullptr);
+                    cmd->DispatchIndirect(screen_sun_miss_buffers_[cbIdx], 0);
+                }
+                if (auto* r = p0rg::Match(context.graph))
+                    r->bindings.push_back({"deferred", r->pass, cbIdx, 7u, sets[0], last_bound_ssao_[cbIdx]});
+            });
+    } else {
+        graph.AddPass<PassData>("DeferredLighting",
+            rendergraph::RGPassType::Graphics,
+            rendergraph::RGPassCategory::Lighting,
+            [deferredRG, environmentRG, clearSentinel, declareReads](PassData& data, rendergraph::RenderGraphBuilder& builder) {
+                builder.SideEffect();
+                data.output = builder.Write(deferredRG, ResourceState::RenderTarget);
+                if (environmentRG.IsValid())
+                    data.environment = builder.Write(environmentRG, ResourceState::RenderTarget);
+                declareReads(builder);
+
+                rendergraph::RGRenderPassDesc rpDesc;
+                rpDesc.colors.push_back({
+                    .texture = data.output,
+                    .loadOp = clearSentinel ? LoadAction::Clear : LoadAction::DontCare,
+                    .storeOp = StoreAction::Store,
+                    .clearColor = { clearSentinel ? math::v4{0.25f, 0.5f, 0.75f, 1.0f} : math::v4{0, 0, 0, 1} }
+                });
+                if (environmentRG.IsValid())
+                    rpDesc.colors.push_back({.texture = data.environment, .loadOp = LoadAction::DontCare,
+                        .storeOp = StoreAction::Store, .clearColor = {math::v4{0, 0, 0, 0}}});
+                builder.DeclareRenderPass(rpDesc);
+            },
+            [this, inputs, cbIdx, auditBuffer](const PassData&, rendergraph::RenderGraphContext& context) {
+                auto cmd = context.cmdBuffer;
+                if (world_lights_ && inputs.world_lights.table == handles::INVALID_RESOURCE) return;
+                ScreenSunBinding screen = screen_sun_cache_ ? screen_sun_bindings_[cbIdx] : ScreenSunBinding{};
+                const ResourceHandle ssaoTex = UpdateLightingBindings(inputs, cbIdx, screen,
+                                                                      auditBuffer ? *auditBuffer : handles::INVALID_RESOURCE);
+
+                cmd->SetViewport({{0, 0}, {static_cast<float>(render_width_), static_cast<float>(render_height_)}, 0, 1});
+                cmd->SetScissor({{0, 0}, {render_width_, render_height_}});
+                cmd->BindGraphicsPipeline(pipeline_);
+                const DescriptorSetHandle sets[] = { descriptor_sets_[cbIdx] };
+                cmd->BindDescriptorSets(PipelineBindPoint::Graphics, layout_, 0, 1, sets, 0, nullptr);
+                cmd->Draw(3, 0, 1, 0);
+                if (auto* r = p0rg::Match(context.graph))
+                    r->bindings.push_back({"deferred", r->pass, cbIdx, 7u, sets[0], ssaoTex});
+            });
+    }
     if (auditBuffer) {
         struct ReadSunAudit {};
         graph.AddPass<ReadSunAudit>(screenAuditPass, rendergraph::RGPassType::Copy, rendergraph::RGPassCategory::Copy,

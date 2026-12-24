@@ -9,15 +9,22 @@ struct PackedV3 { float x, y, z; };
 }
 
 void SynthesizeMeshlets(const rhi::RHIMeshAsset& asset, SynthesizedMeshlets& out) {
-    out.meshlets.clear();
-    out.meshlet_vertices.clear();
-    out.meshlet_triangles.clear();
-    if (asset.num_indices == 0 || asset.index_buffer.empty() || asset.position_buffer.empty()) {
-        return;
-    }
+    const auto clearOutput = [&out] {
+        out.meshlets.clear();
+        out.meshlet_vertices.clear();
+        out.meshlet_triangles.clear();
+    };
+    clearOutput();
 
+    // Validate the complete triangle list before reserving or reading from a partial asset.
     const u32 numVerts = asset.num_vertices;
     const u32 numIndices = asset.num_indices;
+    if (!numVerts || !numIndices || numIndices % 3 != 0 ||
+        (asset.index_size != sizeof(u16) && asset.index_size != sizeof(u32)) ||
+        u64(numIndices) * asset.index_size > asset.index_buffer.size() ||
+        u64(numVerts) * sizeof(PackedV3) > asset.position_buffer.size()) {
+        return;
+    }
     const u32 numTriangles = numIndices / 3;
 
     out.meshlets.reserve((numTriangles + kMeshletMaxTriangles - 1) / kMeshletMaxTriangles);
@@ -99,8 +106,9 @@ void SynthesizeMeshlets(const rhi::RHIMeshAsset& asset, SynthesizedMeshlets& out
         u32 i2 = readIndex(triIndex * 3 + 2);
 
         if (i0 >= numVerts || i1 >= numVerts || i2 >= numVerts) {
-            triIndex++;
-            continue;
+            // Never publish a partial mesh, even if earlier meshlets were finalized.
+            clearOutput();
+            return;
         }
 
         u32 newVerts = 0;

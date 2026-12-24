@@ -235,8 +235,13 @@ bool worldLightSample(uint index, uint sampleIndex, vec3 world, vec3 normal, out
         #ifdef WORLD_SCREEN_SUN_CACHE
         #ifdef PRIMAL_WORLD_SCREEN_AUDIT
         if(screenSun) auditWorldSunScreen(index,light,world,normal,L,screenAuditSaved,visibility);
-        #endif
         if(screenSun && visibility>=0) storeWorldSunScreen(index,light,world,normal,visibility);
+        #else
+        // Deferred shading treats visibility != 1 identically (returns false / unlit).
+        // Cache deterministic complete-BVH undetermined (-1) endpoint rays as 0 so
+        // silhouette pixels do not re-traverse the full BVH on every stationary frame.
+        if(screenSun) storeWorldSunScreen(index,light,world,normal,visibility==1 ? 1 : 0);
+        #endif
         #endif
         #ifdef WORLD_SC_SUN_CACHE
         if (cacheSun && visibility>=0) sunCards.entries[scSunIndex]=uvec4(originKey,(generation<<1)|uint(visibility));

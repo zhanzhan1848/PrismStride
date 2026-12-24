@@ -5,12 +5,14 @@
 #include "Graphics/RenderGraph/RenderGraph.h"
 #include "Graphics/RenderGraph/RenderGraphBuilder.h"
 #include "Graphics/RenderGraph/LumenCompareCapture.h"
+#include "Graphics/Utils/ComputeViewAccess.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <iterator>
 #include <sstream>
 #include <vector>
 #include "Engine/Common/CoreLogStream.h"
@@ -98,7 +100,9 @@ bool SCDDGIIntegrationModule::Initialize(RHIDeviceBase* device,
             bindings[2] = {2, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr};  // card_radiance (out)
             bindings[3] = {0, DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr};  // lighting atlas
         }
-        card_radiance_set_layout_ = device->CreateDescriptorSetLayout({isVk ? 6u : 4u, bindings});
+        const u32 cardBindingCount = isVk ? 6u : 4u;
+        utils::ExactComputeReads(device->GetPlatform(), bindings, cardBindingCount, {2});
+        card_radiance_set_layout_ = device->CreateDescriptorSetLayout({cardBindingCount, bindings});
         card_radiance_layout_ = device->CreatePipelineLayout({1, &card_radiance_set_layout_});
 
         ComputePipelineDesc pd{};
@@ -128,6 +132,7 @@ bool SCDDGIIntegrationModule::Initialize(RHIDeviceBase* device,
             // coldstart）——coldstart 下已收敛探针注入归零（E2 拥有收敛场）。
             {7, DescriptorType::UniformBuffer, 1, ShaderStage::Compute, nullptr},  // ScInjectParams
         };
+        utils::ExactComputeReads(device->GetPlatform(), bindings, std::size(bindings), {1, 2});
         probe_irradiance_set_layout_ = device->CreateDescriptorSetLayout({8, bindings});
         probe_irradiance_layout_ = device->CreatePipelineLayout({1, &probe_irradiance_set_layout_});
 
@@ -569,7 +574,7 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
 // ============================================================================
 
 void SCDDGIIntegrationModule::AddPass(rendergraph::RenderGraph& graph, const SCDDGIInputs& inputs) {
-    if (!inputs.ddgi_pass || !inputs.surface_cache_pass) return;
+    if (!inputs.sc_lighting_rg.IsValid() || !inputs.ddgi_pass || !inputs.surface_cache_pass) return;
     if (card_radiance_pipeline_ == handles::INVALID_PIPELINE ||
         probe_irradiance_pipeline_ == handles::INVALID_PIPELINE) return;
 

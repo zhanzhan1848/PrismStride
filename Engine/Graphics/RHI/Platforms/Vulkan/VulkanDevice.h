@@ -21,6 +21,7 @@
 
 #include "../../Core/RHIDevice.h"
 #include "../../Core/RHIAllocator.h"
+#include "../../Core/FrameSlotCompletion.h"
 #include "VulkanBuffer.h"
 #include "VulkanSync.h"
 #include "VulkanQuery.h"
@@ -76,6 +77,10 @@ public:
     // RHIAllocator 的 retire 队列注释）。Vulkan 实现：双释放护栏 + 槽位入队；
     // 帧时钟由 beginFrameImpl 的 TickRetires 驱动。
     void RetireTexture(rhi::ResourceHandle texture) override;
+    bool DestroyTextureAfterCompletion(rhi::ResourceHandle texture, u64 lastUseTicket,
+                                       u64 completedTicket) override;
+    bool DestroyBufferAfterCompletion(rhi::ResourceHandle buffer, u64 lastUseTicket,
+                                      u64 completedTicket);
 
     VkInstance GetNativeInstance() const { return instance_; }
     VkPhysicalDevice GetNativePhysicalDevice() const { return physicalDevice_; }
@@ -92,6 +97,25 @@ public:
     /// VMA 实例(给 VulkanBuffer/VulkanStagingAllocator 等用)
     VmaAllocator GetVmaAllocator() const { return vmaAllocator_; }
     VulkanStagingAllocator& GetStagingAllocator() { return stagingAllocator_; }
+    u64 GetDeviceLocalHeapBytes() const { return deviceLocalHeapBytes_; }
+    bool IsDiscreteGpu() const { return isDiscreteGpu_; }
+    u32 GetNonCoherentAtomSize() const { return nonCoherentAtomSize_; }
+
+    /// P2.1:  graphics queue 提交串行化 + 提交序票务（与 P2GeometryPagePool 同款语义）。
+    bool SubmitOnGraphicsQueue(const VkSubmitInfo& info, VkFence fence = VK_NULL_HANDLE,
+                               u64* outTicket = nullptr);
+
+    /// P2.2: one graphics submit, many buffer copies, one fence wait.
+    /// Does not call vkQueueWaitIdle. The fence wait happens after the queue mutex is released.
+    struct P2GeometryCopyDesc {
+        ResourceHandle buffer{};
+        u64 dstOffset = 0;
+        u64 size = 0;
+        const void* src = nullptr;
+    };
+    bool SubmitGeometryCopyBatch(const P2GeometryCopyDesc* copies, u32 count, u64& outTicket);
+    GraphicsSubmissionTimeline& GraphicsTimeline() { return graphicsTimeline_; }
+    const GraphicsSubmissionTimeline& GraphicsTimeline() const { return graphicsTimeline_; }
 
     /// Phase 4b: SwapChain 需要把 wrap 模式的 backbuffer 注册到 allocator,
     /// 这样 InsertBarrier(via GetTexture(handle)) 才能找到。
@@ -129,6 +153,14 @@ public:
     VkDescriptorSetLayout GetImplicitComputeSetLayout() const { return implicitComputeSetLayout_; }
     VkDescriptorSetLayout GetEmptyPaddingSetLayout() const { return emptyPaddingSetLayout_; }
 
+    // The request flag alone cannot certify that errors reach the host.
+    bool HasActiveValidation() const {
+        return validationEnabled_ && debugMessenger_ != VK_NULL_HANDLE;
+    }
+    // True when PRIMAL_VULKAN_SYNC_VALIDATION requested synchronization validation
+    // and the validation layer was actually enabled for this instance.
+    bool SyncValidationEnabled() const { return syncValidationEnabled_; }
+
     /// Debug utils 设对象名函数(给资源挂 label)
     PFN_vkSetDebugUtilsObjectNameEXT GetDebugUtilsSetObjectName() const {
         return vkSetDebugUtilsObjectName_;
@@ -141,7 +173,12 @@ public:
     bool SupportsDepthAttachmentRectClear() const override { return true; }
     bool SupportsFragmentStorageWrites() const override { return fragmentStorageWrites_; }
     /// Phase 3: Per-type lookup(tests + 外部 caller 用)
-    /// Buffer/Sync/QueryPool 在 protected 区域,future 可能 hoist 出来
+    // Test-host diagnostics use the existing allocation to inspect VMA metadata.
+    // Returning the allocation avoids exposing protected buffer operations.
+    VmaAllocation GetBufferAllocation(ResourceHandle handle) {
+        const auto* buffer = GetBuffer(handle);
+        return buffer ? buffer->GetAllocation() : nullptr;
+    }
     VulkanTexture* GetTexture(ResourceHandle handle);
     bool GetTextureSize(ResourceHandle texture, u32& width, u32& height) override;
     DataFormat GetTextureFormat(ResourceHandle texture) override;
@@ -167,11 +204,18 @@ public:
         return syncAllocator_.Get(static_cast<u32>(handle));
     }
 
+    // P2.3 tests check that a dynamic UBO slice carries UNIFORM usage.
+    VulkanBuffer* GetBuffer(ResourceHandle handle) {
+        if (handle == handles::INVALID_RESOURCE) return nullptr;
+        return bufferAllocator_.GetChecked(static_cast<u64>(handle));
+    }
+
 protected:
     // === CRTP 实现接口 ===
     bool initializeImpl();
     void shutdownImpl();
     void waitIdleImpl() const;
+    bool WaitIdleConfirmed() const override;
     void beginFrameImpl();
     void endFrameImpl();
     void presentImpl();
@@ -180,10 +224,6 @@ protected:
     double getTimestampPeriodImpl() const { return timestampPeriodNs_; }
 
     // === Per-type lookup(friend 子类用) ===
-    VulkanBuffer* GetBuffer(ResourceHandle handle) {
-        if (handle == handles::INVALID_RESOURCE) return nullptr;
-        return bufferAllocator_.Get(static_cast<u32>(handle));
-    }
     VulkanQueryPool* GetQueryPool(QueryPoolHandle handle) {
         if (handle == handles::INVALID_QUERY_POOL) return nullptr;
         return queryPoolAllocator_.Get(static_cast<u32>(handle));
@@ -275,14 +315,21 @@ private:
     mutable std::atomic<VkResult> lastWaitIdleResult_{VK_NOT_READY};
     u64 lifecycleGeneration_=0;
 
+    mutable std::mutex graphicsQueueMutex_;
+    GraphicsSubmissionTimeline graphicsTimeline_{};
+
     VkQueue graphicsQueue_{VK_NULL_HANDLE};
     VkQueue computeQueue_{VK_NULL_HANDLE};
     VkQueue transferQueue_{VK_NULL_HANDLE};
     u32 graphicsQueueFamily_{UINT32_MAX};
     u32 computeQueueFamily_{UINT32_MAX};
     u32 transferQueueFamily_{UINT32_MAX};
+    u32 nonCoherentAtomSize_{256};
+    u64 deviceLocalHeapBytes_{0};
+    bool isDiscreteGpu_{false};
 
     VkDebugUtilsMessengerEXT debugMessenger_{VK_NULL_HANDLE};
+    PFN_vkDestroyDebugUtilsMessengerEXT destroyDebugMessenger_{nullptr};
     PFN_vkSetDebugUtilsObjectNameEXT vkSetDebugUtilsObjectName_{nullptr};
 
     // === Memory subsystem ===
@@ -336,6 +383,7 @@ private:
 
     // Tracked for shutdown ordering / diagnostics.
     bool validationEnabled_{false};
+    bool syncValidationEnabled_{false};
     bool portabilitySubsetEnabled_{false};
 
     // T6.3 sub-B: descriptor indexing feature trio enabled at device creation.
@@ -347,6 +395,10 @@ private:
     std::mutex pipelineDependencyMutex_;
     std::unordered_map<ShaderHandle, std::vector<PipelineHandle>> shaderToPipelines_;
 };
+
+u32 VulkanValidationErrorCount();
+u32 VulkanSyncHazardCount();
+void ResetVulkanValidationCounts();
 
 } // namespace prism::graphics::rhi
 

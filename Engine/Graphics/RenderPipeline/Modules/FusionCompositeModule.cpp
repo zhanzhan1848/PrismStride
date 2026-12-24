@@ -1,3 +1,4 @@
+#include "Graphics/RenderGraph/P0GraphAudit.h"
 #include "Graphics/RenderGraph/LumenCompareCapture.h"
 #include "Graphics/RenderPipeline/PassChainCapture.h"
 #include "FusionCompositeModule.h"
@@ -1032,6 +1033,19 @@ FusionOutputs FusionCompositeModule::AddPasses(rendergraph::RenderGraph& graph, 
             const DescriptorSetHandle sets[] = { indirect_ds_[cbIdx] };
             cmd->BindDescriptorSets(PipelineBindPoint::Graphics, indirect_layout_, 0, 1, sets, 0, nullptr);
             cmd->Draw(3, 0, 1, 0);
+            if (auto* r = p0rg::Match(context.graph))
+                r->bindings.push_back({"fusion", r->pass, cbIdx, params[4].binding, sets[0], params[4].resource});
+            // Only on the three recreation readback frames. Record the actual
+            // draw descriptors, including fallback substitutions, on this command.
+            if (const auto* proof = lumencompare::enabled ? std::getenv("PRIMAL_P1_RECREATE") : nullptr;
+                proof && !std::strcmp(proof, "1") && device_->GetPlatform() == RHIPlatform::Vulkan) {
+                PRIMAL_LOG_STREAM(Info, "Render") << "[P1RecreateFusion] {\"ordinal\":" << lumencompare::ordinal
+                    << ",\"frame\":" << inputs.frame_index << ",\"slot\":" << cbIdx << ",\"cmd\":" << cmd->GetHandle()
+                    << ",\"black\":" << inputs.black_texture << ",\"ssgi\":" << params[0].resource
+                    << ",\"ddgi\":" << params[1].resource << ",\"spgi\":" << params[2].resource
+                    << ",\"gain\":" << giIndirectGain << ",\"mode\":" << fusionMode
+                    << ",\"count\":" << paramCount << ",\"output\":" << indirect_output_[cbIdx] << "}" << std::endl;
+            }
 
             // sun-audit P1: GI_LADDER_DUMP 能量台账（一次性同步读回，见函数头注释）
             RunGiLadderDump(device_, inputs, spgiTex, indirect_output_[prevIdx]);

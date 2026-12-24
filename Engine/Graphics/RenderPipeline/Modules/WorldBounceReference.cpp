@@ -4,6 +4,7 @@
 #include "Graphics/RenderGraph/LumenCompareCapture.h"
 #include "Graphics/RHI/Core/RHICommand.h"
 #include "Graphics/RHI/Core/RHIMath.h"
+#include "Graphics/Utils/ComputeViewAccess.h"
 #include "Engine/Common/CoreLogStream.h"
 #include <array>
 #include <cstring>
@@ -84,6 +85,8 @@ bool WorldBounceReference::Initialize(RHIDeviceBase& device, ShaderHandle shader
             bindings[i] = {i,types[i],1,ShaderStage::Compute,nullptr};
             bindings[i].readonly = types[i] == DescriptorType::StorageBuffer && (i < 18 || i >= 20);
         }
+        utils::ExactComputeReads(device.GetPlatform(), bindings, u32(std::size(bindings)),
+                                 {0, 1, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 20, 21});
         set_layout_ = device.CreateDescriptorSetLayout({u32(std::size(types)),bindings});
     }
     if (set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT) layout_ = device.CreatePipelineLayout({1,&set_layout_});
@@ -110,6 +113,7 @@ bool WorldBounceReference::Initialize(RHIDeviceBase& device, ShaderHandle shader
             {5,DescriptorType::StorageBuffer,1,ShaderStage::Compute,nullptr}
         };
         reconstructBindings[5].readonly = true;
+        utils::ExactComputeReads(device.GetPlatform(), reconstructBindings, 6, {0, 1});
         reconstruct_set_layout_ = device.CreateDescriptorSetLayout({6,reconstructBindings});
         reconstruct_layout_ = device.CreatePipelineLayout({1,&reconstruct_set_layout_});
         ComputePipelineDesc desc{};

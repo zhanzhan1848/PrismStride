@@ -277,7 +277,7 @@ void D3D12Buffer::unmapImpl() {
 }
 
 bool D3D12Buffer::updateDataImpl(const void* data, u64 size, u64 offset) {
-    if (!data || size == 0 || offset + size > bufferDesc_.size) return false;
+    if (!data || size == 0 || offset > bufferDesc_.size || size > bufferDesc_.size - offset) return false;
     if (!resource_) return false;
     D3D12Device& dev = static_cast<D3D12Device&>(device_);
 

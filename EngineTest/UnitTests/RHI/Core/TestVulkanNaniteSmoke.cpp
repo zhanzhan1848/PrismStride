@@ -11,18 +11,18 @@
  *            - Zero validation errors
  *            - Non-trivial output (proves SPIR-V shader ran + wrote data)
  *
- *          GPUDrivenDrawPipeline is NOT covered here — it requires
- *          `content::get_rhi_mesh_asset` resolution which needs either a
- *          real test asset or a mock seam. Deferred to follow-up session.
+ *          GPUDrivenDrawPipeline consumes a registered procedural mesh. P1
+ *          verifies its meshlet page bytes, visibility and albedo independently.
  *
  * Acceptance (overall):
  *   - Test 1 (HZBSystem): BuildHZB produces mip chain ≥1 level with non-zero data
  *   - Test 2 (GlobalSDF): DebugFill writes ≥1 non-sentinel texel
- *   - Test 3 (GPUCulling): either passes OR returns Skipped with diagnostic
+ *   - Test 3 (GPUCulling): indirect visibility and P1 meshlet page readback
  *   - Zero validation errors across all 3 tests
  */
 
 #include "../../TestFramework.h"
+#include "Engine/Common/CoreLogStream.h"
 #include "Utils/ImageCompare.h"
 
 #include "Graphics/RHI/Core/RHIDeviceFactory.h"
@@ -34,6 +34,8 @@
 #include "Graphics/Nanite/GPUCullingPipeline.h"
 #include "Graphics/Nanite/GPUDrivenDrawPipeline.h"
 #include "Graphics/Nanite/NaniteResourceManager.h"
+#include "Graphics/Nanite/NaniteStreamingManager.h"
+#include "Graphics/Nanite/MeshletSynthesis.h"
 #include "Graphics/RenderScene.h"
 #include "Graphics/RenderProxy.h"
 #include "Graphics/Scene/RenderSceneSnapshot.h"
@@ -50,6 +52,7 @@
 
 #include <iostream>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -69,13 +72,13 @@ struct DeviceFixture {
     RHIDeviceBase* base{nullptr};
     VulkanDevice* vk{nullptr};
     DeviceDesc desc{};
-    bool Init() {
-        desc.platform = RHIPlatform::Vulkan;
+    bool Init(RHIPlatform platform = RHIPlatform::Vulkan) {
+        desc.platform = platform;
         desc.enableValidation = true;
         desc.enableDebug = true;
         base = CreateRHIDevice(desc);
         if (!base) return false;
-        vk = static_cast<VulkanDevice*>(base);
+        if (platform == RHIPlatform::Vulkan) vk = static_cast<VulkanDevice*>(base);
         return true;
     }
     ~DeviceFixture() { if (base) base->Shutdown(); }
@@ -184,6 +187,8 @@ TestResult TestVulkanHZBSystem_Smoke() {
     toCopy.subresource = 0xFFFFFFFF;
     toCopy.queueFamily = 0xFFFFFFFF;
     vcmd->InsertBarrier(&toCopy, 1);
+    vcmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::Transfer,
+                        AccessFlag::ShaderWrite, AccessFlag::TransferRead);
 
     BufferTextureCopyRegion region{};
     region.imageSubresource.mipLevel = 0;
@@ -306,6 +311,90 @@ TestResult TestVulkanGlobalSDF_Smoke() {
     return TestResult::Passed;
 }
 
+// This readback runs only after a failed baseline. Never replay or alter the draw.
+template<u32 W, u32 H>
+static bool InspectEmptyD3D12Visibility(RHIDeviceBase& device, const GPUDrivenDrawPipeline& draw,
+                                         const CullingResults& results) {
+    constexpr u64 imageBytes = u64(W) * H * 4;
+    static_assert(W * 4 % 256 == 0 && imageBytes % 512 == 0);
+    struct Input { const char* label; ResourceHandle buffer; u32 words; bool floats{}; };
+    const Input inputs[]{
+        {"indirect", results.indirect_args_buffer, 4},
+        {"compact", results.visible_cluster_list_buffer, 3},
+        {"headers", draw.GetGlobalMeshletBuffer(), 3 * sizeof(RHIMeshlet) / 4},
+        {"cluster_map", draw.GetClusterMapBuffer(), 3 * 4},
+        {"world", draw.GetGlobalInstanceDataBuffer(), 16, true},
+        {"vertex_ids", draw.GetGlobalMeshletVerticesBuffer(), 8},
+        {"triangle_words", draw.GetGlobalMeshletTrianglesBuffer(), 4},
+        {"positions", draw.GetGlobalVertexBuffer(), 9, true},
+    };
+    if (draw.GetTotalMeshletCount() < 3 || draw.GetClusterMapEntryCount() < 3) return false;
+    BufferDesc desc{};
+    desc.size = 2 * imageBytes;
+    desc.type = BufferType::Raw;
+    desc.memoryUsage = GPUMemoryUsage::Readback;
+    desc.name = "P1EmptyVisibility";
+    for (const auto& input : inputs) {
+        u64 available{};
+        if (!device.GetBufferByteSize(input.buffer, available) || available < input.words * 4) return false;
+        desc.size += input.words * 4;
+    }
+    const auto rb = device.CreateBuffer(desc);
+    if (rb == handles::INVALID_RESOURCE) return false;
+    const auto handle = device.CreateCommandBuffer(CommandQueueType::Graphics);
+    auto* cmd = handle == handles::INVALID_COMMAND_BUFFER ? nullptr : rhi::GetCommandBuffer(handle);
+    const auto release = [&] {
+        if (handle != handles::INVALID_COMMAND_BUFFER) device.DestroyCommandBuffer(handle);
+        device.DestroyBuffer(rb);
+    };
+    if (!cmd || !cmd->Reset() || !cmd->Begin()) { release(); return false; }
+    BufferTextureCopyRegion pixels{};
+    pixels.imageSubresource = {0, 0, 1};
+    pixels.imageExtent = {W, H, 1};
+    cmd->CopyTextureToBuffer(draw.GetGBufferAlbedo(), rb, &pixels, 1);
+    pixels.bufferOffset = imageBytes;
+    cmd->CopyTextureToBuffer(draw.GetResolveOutputTexture(), rb, &pixels, 1);
+    u64 offset = 2 * imageBytes;
+    for (const auto& input : inputs) {
+        cmd->CopyBuffer(input.buffer, rb, 0, offset, input.words * 4);
+        offset += input.words * 4;
+    }
+    cmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Host,
+                       AccessFlag::TransferWrite, AccessFlag::HostRead);
+    if (!cmd->End()) { release(); return false; }
+    if (!cmd->Submit(0) || !cmd->WaitForCompletion()) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "[P1PageProbe] unconfirmed diagnostic submission" << std::endl;
+        std::_Exit(7);
+    }
+    const auto* words = static_cast<const u32*>(device.MapBuffer(rb, 0, desc.size));
+    if (!words) { release(); return false; }
+    // Little-endian BGRA8 clear and RGBA8 resolve background (0,51,102,255).
+    u32 albedo = 0, resolved = 0;
+    for (u32 i = 0; i < W * H; ++i) {
+        albedo += words[i] != 0xff000000u;
+        resolved += words[W * H + i] != 0xff663300u;
+    }
+    PRIMAL_LOG_STREAM(Info, "Render") << "[P1PageProbe] albedo_nonclear=" << albedo
+        << " resolve_nonbackground=" << resolved << std::endl;
+    words += 2 * W * H;
+    for (const auto& input : inputs) {
+        auto line = PRIMAL_LOG_STREAM(Info, "Render");
+        line << "[P1PageProbe] " << input.label << "=";
+        for (u32 i = 0; i < input.words; ++i) {
+            if (i) line << ',';
+            if (input.floats) {
+                float value{};
+                std::memcpy(&value, words + i, sizeof(value));
+                line << value;
+            } else line << words[i];
+        }
+        words += input.words;
+    }
+    device.UnmapBuffer(rb);
+    release();
+    return true;
+}
+
 // ============================================================================
 // Test 3: GPUCullingPipeline + GPUDrivenDrawPipeline end-to-end smoke
 // ============================================================================
@@ -313,8 +402,8 @@ TestResult TestVulkanGlobalSDF_Smoke() {
 // T4.6.5 part 18 — first runtime exercise of the full Nanite visibility
 // pipeline on Vulkan. Builds a synthetic scene (1 sphere via create_sphere_mesh
 // → cluster::create → RenderProxy → RenderScene → RenderSceneSnapshot), then
-// runs cull.Execute (8-stage GPU culling with ForcePassAll=true to bypass HZB
-// occlusion) + gpuDraw.Execute (meshlet binning + VisibilityBuffer raster).
+// prepares the live meshlet map, runs culling with HZB occlusion, then
+// runs gpuDraw.Execute (meshlet binning + VisibilityBuffer raster).
 // Verifies indirect_args_buffer is non-zero (≥1 draw call enqueued) and that
 // the whole path completes with zero validation errors.
 //
@@ -324,12 +413,20 @@ TestResult TestVulkanGlobalSDF_Smoke() {
 //   3. cluster::create({geom_id}, entity)        ← registers resource with manager
 //   4. snapshot.Rebind(scene)                     ← walks proxies, reads cluster data
 //   5. gpuDraw.Initialize + cull.Initialize + cross-wire
-//   6. snapshot.UploadToGPUBuffers
+//   6. gpuDraw.TryUpdateGeometryData + snapshot.UploadToGPUBuffers
 //   7. cull.Execute + gpuDraw.Execute
 
-TestResult TestVulkanGPUCullingPipeline_Smoke() {
+static TestResult TestGPUCullingPageDraw(RHIPlatform platform, bool instanceStride = false) {
     DeviceFixture fx;
-    TEST_ASSERT(fx.Init(), "Vulkan device init");
+    TEST_ASSERT(fx.Init(platform) && fx.base->GetPlatform() == platform, "page fixture device init");
+    if (platform != RHIPlatform::Vulkan) {
+        const auto& info = fx.base->GetDeviceInfo();
+        TEST_ASSERT(info.adapterKind == AdapterKind::Hardware && info.deviceName[0] && fx.base->IsValid(),
+                    "page fixture requires a physical GPU");
+        PRIMAL_LOG_STREAM(Info, "Render") << "[P1PageDevice] backend="
+            << (platform == RHIPlatform::Metal ? "metal" : "d3d12")
+            << " hardware=1 adapter=" << info.deviceName << std::endl;
+    }
 
     constexpr u32 W = 64, H = 64;
 
@@ -376,12 +473,26 @@ TestResult TestVulkanGPUCullingPipeline_Smoke() {
 
     RenderProxy proxy = RenderProxy::Create(entity.get_id(), clusterComp,
                                             id::invalid_id);
-    proxy.transform = make_identity_m4x4();
-    // Manual AABB (RenderProxy::RecalculateWorldAABB falls back to a tiny
-    // default since cluster component isn't a RenderMesh). Sphere radius=1.
-    proxy.worldAABB = rhi::AABB(v3{-1.0f, -1.0f, -1.0f},
-                                 v3{ 1.0f,  1.0f,  1.0f});
-    scene.AddProxy(proxy);
+    // Two disjoint copies of the same mesh exercise record 1 in the vertex
+    // shader. The original page fixture keeps its single centered sphere.
+    game_entity::entity second;
+    cluster::component secondCluster = id::invalid_id;
+    auto addSphere = [&](RenderProxy& sphere, float x) {
+        sphere.transform = make_identity_m4x4();
+        set_elem(sphere.transform, 3, 0, x);
+        sphere.worldAABB = rhi::AABB(v3{x - 1.0f, -1.0f, -1.0f},
+                                     v3{x + 1.0f,  1.0f,  1.0f});
+        scene.AddProxy(sphere);
+    };
+    addSphere(proxy, instanceStride ? -1.25f : 0.0f);
+    if (instanceStride) {
+        second = game_entity::create(entInfo);
+        TEST_ASSERT(second.is_valid(), "second sphere entity");
+        secondCluster = cluster::create(clusterInfo, second);
+        TEST_ASSERT(secondCluster != id::invalid_id, "second sphere cluster");
+        auto other = RenderProxy::Create(second.get_id(), secondCluster, id::invalid_id);
+        addSphere(other, 1.25f);
+    }
 
     // 5. View + projection matrices (camera at z=+5 looking at origin).
     // Right-handed view space (matches Stage1 frustum shader at
@@ -426,9 +537,7 @@ TestResult TestVulkanGPUCullingPipeline_Smoke() {
 
     // 6b. Depth texture + HZBSystem for occlusion culling.
     // 256×256 matches Test 1 dimensions. Camera at z=5 with sphere radius=1
-    // fills the near field; clearing depth to 0.5 means "geometry at mid-depth
-    // is visible everywhere" → HZB mip chain reports full visibility → sphere
-    // passes the occlusion test in Stage5.
+    // fills the near field. Clear to the far plane so Stage5 sees no occluder.
     constexpr u32 kDepthW = 256, kDepthH = 256;
     TextureDesc depthDesc{
         {kDepthW, kDepthH, 1}, 1, 1,
@@ -477,12 +586,17 @@ TestResult TestVulkanGPUCullingPipeline_Smoke() {
     cull.SetHZBSystem(&hzb);      // wire HZB texture to descriptor slot 8
     gpuDraw.SetCullingPipeline(&cull);
 
+    // Match StandardRenderPipeline's full-rebind order. Without this map,
+    // the first cull uses fallback bounds and skips the Stage5 dispatch.
+    TEST_ASSERT(gpuDraw.TryUpdateGeometryData(snap, true) && gpuDraw.GetCullingMeshletCount(snap) > 0,
+                "Current meshlets and cluster map required before HZB culling");
+
     // 8. Execute: snapshot upload → cull → draw.
     CommandBufferHandle cmd = fx.base->CreateCommandBuffer(CommandQueueType::Graphics);
-    VulkanCommandBuffer* vcmd = fx.vk->GetCommandBuffer(cmd);
-    TEST_ASSERT(vcmd->Reset() && vcmd->Begin(), "Begin");
+    RHICommandBuffer* vcmd = rhi::GetCommandBuffer(cmd);
+    TEST_ASSERT(vcmd && vcmd->Reset() && vcmd->Begin(), "Begin");
 
-    snap.UploadToGPUBuffers(vcmd);
+    TEST_ASSERT(snap.UploadToGPUBuffers(vcmd), "Upload page fixture snapshot");
 
     // Render-pass clear depth to 1.0 (far plane = "no occluders present"),
     // then build HZB. HZB stores closest-geometry depth per tile; with depth
@@ -502,8 +616,20 @@ TestResult TestVulkanGPUCullingPipeline_Smoke() {
     TEST_ASSERT(hzbResult.hzb_texture != handles::INVALID_RESOURCE, "BuildHZB hzb_texture");
     TEST_ASSERT(hzbResult.mip_levels >= 1, "BuildHZB mip_levels >= 1");
 
+    TEST_ASSERT(hzb.HasValidHistory(), "GPU HZB history required");
     bool cullOk = cull.Execute(vcmd, snap, viewMat, projMat, nullptr, 0);
-    TEST_ASSERT(cullOk, "GPUCullingPipeline::Execute");
+    TEST_ASSERT(cullOk && !cull.IsForcePassAll(), "GPUCullingPipeline::Execute without forced visibility");
+
+    const CullingResults published = cull.GetResults();
+    TEST_ASSERT(cull.CanConsumeResults(published, 0), "Same-slot result is ready");
+    TEST_ASSERT(!cull.CanConsumeResults(published, 1) && !cull.CanConsumeResults(published, 3),
+                "Reject an unrecorded or out-of-range frame slot");
+    auto mixed = published;
+    mixed.indirect_args_buffer = cull.GetIndirectBuffer(1);
+    TEST_ASSERT(!cull.CanConsumeResults(mixed, 0), "Reject mixed indirect args");
+    mixed = published;
+    mixed.visible_cluster_list_buffer = cull.GetVisibleClusterListBuffer(1);
+    TEST_ASSERT(!cull.CanConsumeResults(mixed, 0), "Reject mixed visibility data");
 
     // T4.6.5 part 22.1 → 07469f3 语义修正:GPUDrivenDrawPipeline 与 GPUCullingPipeline
     // 现在按"同帧同槽"约定工作 —— Stage2/Stage3 用 buffer_index 直接读 cull 本帧
@@ -543,19 +669,18 @@ TestResult TestVulkanGPUCullingPipeline_Smoke() {
     TEST_ASSERT(readback != handles::INVALID_RESOURCE, "CreateBuffer readback");
 
     cmd = fx.base->CreateCommandBuffer(CommandQueueType::Graphics);
-    vcmd = fx.vk->GetCommandBuffer(cmd);
-    TEST_ASSERT(vcmd->Reset() && vcmd->Begin(), "Begin readback");
+    vcmd = rhi::GetCommandBuffer(cmd);
+    TEST_ASSERT(vcmd && vcmd->Reset() && vcmd->Begin(), "Begin readback");
 
-    ResourceBarrier toCopy{};
-    toCopy.resource = results.indirect_args_buffer;
-    toCopy.beforeState = ResourceState::UnorderedAccess;
-    toCopy.afterState = ResourceState::CopySource;
-    toCopy.subresource = 0xFFFFFFFF;
-    toCopy.queueFamily = 0xFFFFFFFF;
-    vcmd->InsertBarrier(&toCopy, 1);
+    // The smoke reads the indirect buffer even when culling diagnostics are
+    // disabled. This buffer dependency must not rely on a diagnostic copy.
+    vcmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::Transfer,
+                        AccessFlag::ShaderWrite, AccessFlag::TransferRead);
 
     vcmd->CopyBuffer(results.indirect_args_buffer, readback,
                      /*srcOffset=*/0, /*dstOffset=*/0, /*size=*/kIndirectArgsSize);
+    vcmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Host,
+                        AccessFlag::TransferWrite, AccessFlag::HostRead);
 
     TEST_ASSERT(vcmd->End() && vcmd->Submit(0) && vcmd->WaitForCompletion(),
                 "Submit readback");
@@ -577,6 +702,26 @@ TestResult TestVulkanGPUCullingPipeline_Smoke() {
 
     TEST_ASSERT(instance_count >= 1, "indirect args non-zero instance_count");
 
+    const auto shutdownFixture = [&] {
+        fx.base->DestroyBuffer(readback);
+        gpuDraw.Shutdown();
+        cull.Shutdown();
+        hzb.Shutdown();
+        fx.base->DestroyTexture(depthTex);
+        snap.Shutdown();
+        if (second.is_valid()) {
+            cluster::remove(secondCluster);
+            game_entity::remove(second.get_id());
+        }
+        cluster::remove(clusterComp);
+        game_entity::remove(entity.get_id());
+        resourceManager.Shutdown();
+        content::destroy_resource(geom_id, content::asset_type::mesh);
+    };
+
+    utl::vector<u32> baselineVis(W * H);
+    utl::vector<u32> baselineAlbedo(W * H);
+
     // 9a. T4.6.5 part 22.1: read back visibility_buffer_ directly to verify
     // Stage2 rasterized geometry. R32_UInt = 4 bytes/pixel. The buffer is
     // cleared to 0 by the visibility render pass; non-zero u32s indicate
@@ -594,12 +739,14 @@ TestResult TestVulkanGPUCullingPipeline_Smoke() {
         TEST_ASSERT(visRb != handles::INVALID_RESOURCE, "CreateBuffer visRb");
 
         cmd = fx.base->CreateCommandBuffer(CommandQueueType::Graphics);
-        vcmd = fx.vk->GetCommandBuffer(cmd);
-        TEST_ASSERT(vcmd->Reset() && vcmd->Begin(), "Begin vis readback");
+        vcmd = rhi::GetCommandBuffer(cmd);
+        TEST_ASSERT(vcmd && vcmd->Reset() && vcmd->Begin(), "Begin vis readback");
         BufferTextureCopyRegion visRegion{};
         visRegion.imageSubresource = { 0, 0, 1 };
         visRegion.imageExtent = { W, H, 1 };
         vcmd->CopyTextureToBuffer(visTex, visRb, &visRegion, 1);
+        vcmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Host,
+                            AccessFlag::TransferWrite, AccessFlag::HostRead);
         TEST_ASSERT(vcmd->End() && vcmd->Submit(0) && vcmd->WaitForCompletion(),
                     "Submit vis readback");
         fx.base->DestroyCommandBuffer(cmd);
@@ -607,6 +754,7 @@ TestResult TestVulkanGPUCullingPipeline_Smoke() {
         u32 nonZero = 0;
         u32* visMapped = static_cast<u32*>(fx.base->MapBuffer(visRb, 0, kVisBytes));
         if (visMapped) {
+            std::memcpy(baselineVis.data(), visMapped, kVisBytes);
             for (u64 i = 0; i < kVisBytes / 4; ++i) {
                 if (visMapped[i] != 0) ++nonZero;
             }
@@ -614,8 +762,34 @@ TestResult TestVulkanGPUCullingPipeline_Smoke() {
                       << nonZero << "/" << (kVisBytes / 4) << std::endl;
             fx.base->UnmapBuffer(visRb);
         }
-        TEST_ASSERT(nonZero > 0, "Stage2 wrote visibility_buffer_ (meshlet fragments)");
         fx.base->DestroyBuffer(visRb);
+        if (instanceStride) {
+            u32 left = 0, right = 0, gap = 0;
+            for (u32 y = 0; y < H; ++y) {
+                for (u32 x = 0; x < W; ++x) {
+                    if (!baselineVis[y * W + x]) continue;
+                    if (x < W / 2 - 2) ++left;
+                    else if (x >= W / 2 + 2) ++right;
+                    else ++gap;
+                }
+            }
+            PRIMAL_LOG_STREAM(Info, "Render") << "[P1Instances] count=" << snap.GetInstanceCount()
+                << " draw=" << instance_count << " left=" << left << " right=" << right
+                << " gap=" << gap << std::endl;
+            const bool bothVisible = snap.GetInstanceCount() == 2 && instance_count == 6 &&
+                left >= 300 && right >= 300 && !gap;
+            shutdownFixture();
+            TEST_ASSERT(fx.base->WaitIdleConfirmed() && fx.base->IsValid(), "instance stride drain");
+            TEST_ASSERT(bothVisible, "two non-overlapping transformed instances");
+            return TestResult::Passed;
+        }
+        if (!nonZero && platform == RHIPlatform::D3D12) {
+            if (!InspectEmptyD3D12Visibility<W, H>(*fx.base, gpuDraw, results)) {
+                PRIMAL_LOG_STREAM(Error, "Render") << "[P1PageProbe] readback unavailable" << std::endl;
+            }
+            shutdownFixture();
+        }
+        TEST_ASSERT(nonZero > 0, "Stage2 wrote visibility_buffer_ (meshlet fragments)");
 
         // Also read back final_color_texture_ (Stage3 output) for comparison.
         ResourceHandle finalTex = gpuDraw.GetFinalOutputTexture();
@@ -628,18 +802,22 @@ TestResult TestVulkanGPUCullingPipeline_Smoke() {
         TEST_ASSERT(finalRb != handles::INVALID_RESOURCE, "CreateBuffer finalRb");
 
         cmd = fx.base->CreateCommandBuffer(CommandQueueType::Graphics);
-        vcmd = fx.vk->GetCommandBuffer(cmd);
-        TEST_ASSERT(vcmd->Reset() && vcmd->Begin(), "Begin final readback");
+        vcmd = rhi::GetCommandBuffer(cmd);
+        TEST_ASSERT(vcmd && vcmd->Reset() && vcmd->Begin(), "Begin final readback");
         BufferTextureCopyRegion finalRegion{};
         finalRegion.imageSubresource = { 0, 0, 1 };
         finalRegion.imageExtent = { W, H, 1 };
         vcmd->CopyTextureToBuffer(finalTex, finalRb, &finalRegion, 1);
+        vcmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Host,
+                            AccessFlag::TransferWrite, AccessFlag::HostRead);
         TEST_ASSERT(vcmd->End() && vcmd->Submit(0) && vcmd->WaitForCompletion(),
                     "Submit final readback");
         fx.base->DestroyCommandBuffer(cmd);
 
         u8* finalMapped = static_cast<u8*>(fx.base->MapBuffer(finalRb, 0, kVisBytes));
+        TEST_ASSERT(finalMapped, "map baseline albedo");
         if (finalMapped) {
+            std::memcpy(baselineAlbedo.data(), finalMapped, kVisBytes);
             u64 nonZero = 0;
             for (u64 i = 0; i < kVisBytes; ++i) {
                 if (finalMapped[i] != 0) ++nonZero;
@@ -668,8 +846,8 @@ TestResult TestVulkanGPUCullingPipeline_Smoke() {
     TEST_ASSERT(resolveRb != handles::INVALID_RESOURCE, "CreateBuffer resolveRb");
 
     cmd = fx.base->CreateCommandBuffer(CommandQueueType::Graphics);
-    vcmd = fx.vk->GetCommandBuffer(cmd);
-    TEST_ASSERT(vcmd->Reset() && vcmd->Begin(), "Begin resolve readback");
+    vcmd = rhi::GetCommandBuffer(cmd);
+    TEST_ASSERT(vcmd && vcmd->Reset() && vcmd->Begin(), "Begin resolve readback");
 
     BufferTextureCopyRegion region{};
     region.imageSubresource = { 0, 0, 1 };  // { baseArrayLayer, mipLevel, layerCount }
@@ -706,6 +884,213 @@ TestResult TestVulkanGPUCullingPipeline_Smoke() {
     }
     fx.base->DestroyBuffer(resolveRb);
 
+    // 9c. Replay the same indirect command and slot after its fence. Only the
+    // meshlet header SSBO changes. A mutated page must change visibility even
+    // though the global copy, scene snapshot and culling output are untouched.
+    RHIMeshAsset sourceAsset{};
+    TEST_ASSERT(content::get_rhi_mesh_asset(content::get_rhi_mesh_id(geom_id), sourceAsset),
+                "load sphere source for independent payload comparison");
+    SynthesizedMeshlets generated;
+    if (sourceAsset.meshlets.empty()) SynthesizeMeshlets(sourceAsset, generated);
+    const auto& headers = sourceAsset.meshlets.empty() ? generated.meshlets : sourceAsset.meshlets;
+    const u64 headerBytes = headers.size() * sizeof(RHIMeshlet);
+    TEST_ASSERT(headerBytes && headers.size() == gpuDraw.GetTotalMeshletCount(), "source header count");
+    const auto digest = card_surface_identity::Hash(headers.data(), headerBytes);
+    auto blank = headers;
+    for (auto& h : blank) h.triangle_count = 0;
+    BufferDesc probeDesc{};
+    probeDesc.type = BufferType::Raw;
+    probeDesc.memoryUsage = GPUMemoryUsage::Readback;
+    // Both R32_UINT visibility and BGRA8 albedo have a 256-byte row.
+    // Each D3D12 placed texture footprint starts on a 512-byte boundary.
+    static_assert(W * sizeof(u32) % 256 == 0 && kResolveBytes % 512 == 0);
+    const u64 pixelStart = (headerBytes + 511) & ~u64(511);
+    probeDesc.size = pixelStart + 2 * kResolveBytes;
+    probeDesc.name = "P1_NanitePayloadAndDraw";
+    const auto probe = fx.base->CreateBuffer(probeDesc);
+    TEST_ASSERT(probe != handles::INVALID_RESOURCE, "allocate P1 readback");
+
+    for (u32 variant = 0; variant < 3; ++variant) {
+        const bool lazy = variant != 0;
+        const bool multiPage = variant == 2;
+        RHIResourceLedger ledger;
+        NaniteStreamingManager stream;
+        stream.SetResourceLedger(&ledger);
+        NaniteStreamingConfig streamConfig{};
+        streamConfig.on_demand_page_pool = lazy;
+        streamConfig.enable_meshlet_page_draw = true;
+        // Preserve the two default-geometry runs and their ten receipt lines.
+        // Replay the same sphere and its negative control across a deliberately
+        // small page boundary, without changing a shader or a draw command.
+        if (multiPage) {
+            streamConfig.page_size_bytes = sizeof(RHIMeshlet);
+            streamConfig.page_pool_size_bytes = ((headerBytes + 255) / 256 + 1) * 256;
+        }
+        const auto pages = u32((headerBytes + streamConfig.page_size_bytes - 1) / streamConfig.page_size_bytes);
+        TEST_ASSERT(multiPage ? pages > 1 : pages == 1, "exercise both page geometries");
+        TEST_ASSERT(stream.Initialize(fx.base, streamConfig), "initialize real page manager");
+        const auto& owner = ledger.GetOwnerStats(ResourceOwner::Nanite);
+        const u64 emptyBytes = owner.liveBytes;
+        TEST_ASSERT(stream.IsPagePoolAllocated() == !lazy &&
+                    emptyBytes == (lazy ? 0 : streamConfig.page_pool_size_bytes), "empty pool allocation policy");
+        u32 firstVisible = 0;
+        u64 firstOffset = 0;
+        ResourceHandle firstPool = handles::INVALID_RESOURCE;
+        // Only the tiny multi-page pool gets a sixth, independent lifetime probe.
+        for (u32 step = 0; step < (multiPage ? 6u : 5u); ++step) {
+            const bool detach = step == 5;
+            // Initial draw, repeat, negative control, restoration, new scene.
+            const bool negative = step == 2;
+            const u64 ticket = step + 1;
+            const auto* expected = negative ? blank.data() : headers.data();
+            if (negative || step == 3) {
+                TEST_ASSERT(fx.base->UpdateBufferData(firstPool, expected, headerBytes, firstOffset),
+                            "mutate only the already submitted page");
+            }
+            if (step == 4) {
+                TEST_ASSERT(stream.BeginSceneUnload(step, 0, 0) && !owner.retiringHandles &&
+                            !owner.liveHandles, "drain the first generation");
+                TEST_ASSERT(stream.SetOnDemandPagePoolEnabled(lazy, step), "rebind scene");
+            }
+            cmd = fx.base->CreateCommandBuffer(CommandQueueType::Graphics);
+            vcmd = rhi::GetCommandBuffer(cmd);
+            TEST_ASSERT(vcmd && vcmd->Reset() && vcmd->Begin(), "begin page draw");
+            TEST_ASSERT(gpuDraw.Execute(vcmd, snap, viewMat, projMat, results, step, 0, &stream),
+                        "execute meshlet page draw");
+            ClusterPageInfo info{};
+            TEST_ASSERT(stream.GetMeshletTableInfo(geom_id, info) && info.payload_bytes == headerBytes &&
+                        info.page_count == pages && info.payload_checksum == digest &&
+                        !stream.IsClusterResident(geom_id, 0), "table extent and isolated cluster key");
+            const auto pool = stream.GetPagePoolBuffer();
+            const u64 offset = u64(info.page_index) * streamConfig.page_size_bytes;
+            TEST_ASSERT(offset && offset % 256 == 0 && offset + headerBytes <= streamConfig.page_pool_size_bytes,
+                        "aligned and bounded payload");
+            if (!step) {
+                firstPool = pool;
+                firstOffset = offset;
+            } else if (step < 4) {
+                TEST_ASSERT(firstPool == pool && firstOffset == offset &&
+                            stream.GetStats().logical_page_alloc_count == pages, "duplicate uses original span");
+            }
+            TEST_ASSERT(info.pool_generation == (step >= 4 ? 2u : 1u), "generation tracks scene");
+            // Rotate the readback layout for the extra draw. Stale step-4
+            // pixels cannot stand in for a completed copy. All texture
+            // placements still satisfy D3D12's 512-byte alignment.
+            const u64 headerStart = detach ? 2 * kResolveBytes : 0;
+            const u64 visStart = detach ? 0 : pixelStart;
+            vcmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Transfer,
+                                AccessFlag::TransferWrite, AccessFlag::TransferRead);
+            vcmd->CopyBuffer(pool, probe, offset, headerStart, headerBytes);
+            BufferTextureCopyRegion pixels{};
+            pixels.imageSubresource = {0, 0, 1};
+            pixels.imageExtent = {W, H, 1};
+            pixels.bufferOffset = visStart;
+            vcmd->CopyTextureToBuffer(gpuDraw.GetVisibilityBuffer(), probe, &pixels, 1);
+            pixels.bufferOffset += kResolveBytes;
+            vcmd->CopyTextureToBuffer(gpuDraw.GetFinalOutputTexture(), probe, &pixels, 1);
+            vcmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Host,
+                                AccessFlag::TransferWrite, AccessFlag::HostRead);
+            TEST_ASSERT(vcmd->End(), "end page draw");
+            // Never unwind through fixture cleanup with an unconfirmed submit.
+            if (!vcmd->Submit(0) || !stream.OnDrawSubmitted(step, 0, ticket) ||
+                stream.VerifyMeshletTableForDraw(geom_id, ticket)) {
+                PRIMAL_LOG_STREAM(Error, "Render") << "[P1Page] unconfirmed page submission" << std::endl;
+                std::_Exit(7);
+            }
+            const auto poolId = stream.GetPagePoolLedgerHandle();
+            const auto& events = ledger.GetEvents();
+            const auto useCount = events.size();
+            u64 retainedBytes = 0;
+            if (detach) {
+                // No caller-supplied retirement ticket. The pool must retain
+                // the sixth draw, even though upload 5 was already completed.
+                if (!stream.GetMeshletTableInfo(geom_id, info) || info.upload_ticket != ticket - 1 ||
+                    info.last_draw_ticket != ticket || info.last_use_ticket != ticket ||
+                    !stream.BeginSceneUnload(step, 0, 0) || stream.IsPagePoolAllocated() ||
+                    owner.liveHandles || owner.liveBytes || owner.retiringHandles != 1 ||
+                    owner.retiringBytes != streamConfig.page_pool_size_bytes ||
+                    stream.GetStats().retiring_pool_count != 1 ||
+                    !fx.base->GetBufferByteSize(pool, retainedBytes) || retainedBytes < owner.retiringBytes ||
+                    !useCount || events.size() != useCount + 1) {
+                    PRIMAL_LOG_STREAM(Error, "Render") << "[P1Page] detached pool lost before completion" << std::endl;
+                    std::_Exit(7);
+                }
+            }
+            if (!vcmd->WaitForCompletion()) {
+                PRIMAL_LOG_STREAM(Error, "Render") << "[P1Page] page fence completion unknown" << std::endl;
+                std::_Exit(7);
+            }
+            stream.OnFenceCompleted(ticket, step);
+            fx.base->DestroyCommandBuffer(cmd);
+            if (detach) {
+                TEST_ASSERT(events.size() == useCount + 2 && !owner.liveHandles && !owner.liveBytes &&
+                            !owner.retiringHandles && !owner.retiringBytes && !stream.GetStats().retiring_pool_count,
+                            "retire detached page only after command completion");
+                const auto matches = [&](const ResourceLedgerEvent& event, ResourceLedgerEventKind kind) {
+                    return event.kind == kind && event.owner == ResourceOwner::Nanite &&
+                        event.handleId == poolId && event.generation == info.pool_generation &&
+                        event.backingId == pool && event.bytes == streamConfig.page_pool_size_bytes &&
+                        event.frame == step && event.frameSlot == 0 && event.completionTicket == ticket;
+                };
+                TEST_ASSERT(matches(events[useCount - 1], ResourceLedgerEventKind::LastUseSubmit) &&
+                            matches(events[useCount], ResourceLedgerEventKind::LogicalRelease) &&
+                            matches(events[useCount + 1], ResourceLedgerEventKind::RetireCompleted),
+                            "matching page identity and last-use, detach and completion tickets");
+            } else {
+                TEST_ASSERT(stream.VerifyMeshletTableForDraw(geom_id, ticket) &&
+                            stream.GetMeshletTableInfo(geom_id, info) && info.last_draw_ticket == ticket &&
+                            info.upload_ticket == (step == 4 ? ticket : 1), "certified page draw");
+            }
+            const auto* read = static_cast<const u8*>(fx.base->MapBuffer(probe, 0, probeDesc.size));
+            TEST_ASSERT(read, "map payload and draw output");
+            const bool exact = std::memcmp(read + headerStart, expected, headerBytes) == 0;
+            const auto* visibility = reinterpret_cast<const u32*>(read + visStart);
+            u32 visible = 0;
+            for (u32 i = 0; i < W * H; ++i) visible += visibility[i] != 0;
+            const bool sameVisibility = !std::memcmp(visibility, baselineVis.data(), kResolveBytes);
+            const bool sameAlbedo = !std::memcmp(read + visStart + kResolveBytes, baselineAlbedo.data(), kResolveBytes);
+            bool emptyAlbedo = true;
+            if (negative) {
+                const auto* color = read + visStart + kResolveBytes;
+                for (u32 i = 0; i < W * H; ++i) {
+                    const auto* bgra = color + 4 * i;
+                    emptyAlbedo &= !bgra[0] && !bgra[1] && !bgra[2] && bgra[3] == 255;
+                }
+            }
+            const u64 readDigest = card_surface_identity::Hash(read + headerStart, headerBytes);
+            fx.base->UnmapBuffer(probe);
+            TEST_ASSERT(exact, "page must match actual asset or injected bytes");
+            TEST_ASSERT(negative ? (visible == 0 && !sameVisibility && !sameAlbedo && emptyAlbedo) : (visible > 0 && sameVisibility && sameAlbedo),
+                        "visibility follows mutated page and restores baseline pixels");
+            if (detach) {
+                PRIMAL_LOG_STREAM(Info, "Render") << "[P1PageDetach] generation=" << info.pool_generation
+                    << " upload=" << info.upload_ticket << " draw=" << info.last_draw_ticket
+                    << " release=" << events[useCount].completionTicket
+                    << " completed=" << events[useCount + 1].completionTicket
+                    << " pool_bytes=" << events[useCount].bytes << " retained_bytes=" << retainedBytes
+                    << " remaining=" << owner.retiringHandles << " readback_digest=" << readDigest
+                    << " visible=" << visible << " albedo_equal=" << u32(sameAlbedo) << std::endl;
+                continue;
+            }
+            if (!step) firstVisible = visible;
+            if (multiPage) std::cout << "[P1NaniteSpan] pages=" << pages
+                                     << " page_size=" << streamConfig.page_size_bytes;
+            else std::cout << "[P1Nanite]";
+            std::cout << " lazy=" << lazy << " empty_bytes=" << emptyBytes
+                      << " step=" << step << " generation=" << info.pool_generation << " page=" << info.page_index
+                      << " offset=" << offset << " bytes=" << headerBytes << " source_digest=" << digest
+                      << " readback_digest=" << readDigest << " upload=" << info.upload_ticket
+                      << " draw=" << info.last_draw_ticket << " visible=" << visible << " albedo_equal=" << sameAlbedo
+                      << " allocations=" << stream.GetStats().logical_page_alloc_count << std::endl;
+        }
+        TEST_ASSERT(firstVisible && stream.GetStats().submitted_page_draws >= (multiPage ? 6u : 5u) &&
+                    stream.GetStats().logical_page_alloc_count == 2 * pages && !stream.GetStats().page_fallback_count,
+                    "real draw statistics");
+        TEST_ASSERT(stream.Shutdown() && !owner.liveHandles && !owner.retiringHandles,
+                    "page owner empty after drain");
+    }
+    fx.base->DestroyBuffer(probe);
+
     // 10. Cleanup. Order matters: pipelines → snapshot → cluster → entity →
     // resourceManager → procedural mesh asset. The cluster::remove path releases
     // the geometry refcount in NaniteResourceManager; the procedural mesh
@@ -720,23 +1105,23 @@ TestResult TestVulkanGPUCullingPipeline_Smoke() {
     // was VK_NULL_HANDLE). All three fixed in T4.6.5 part 18.5. Test now runs
     // zero validation errors and produces valid indirect args (index_count=384
     // instance_count=3 matching ClusterRefCount).
-    fx.base->DestroyBuffer(readback);
-    gpuDraw.Shutdown();
-    cull.Shutdown();
-    hzb.Shutdown();
-    fx.base->DestroyTexture(depthTex);
-    snap.Shutdown();
-    cluster::remove(clusterComp);
-    game_entity::remove(entity.get_id());
-    resourceManager.Shutdown();
-    content::destroy_resource(geom_id, content::asset_type::mesh);
-
+    gpuDraw.SetJitterEnabled(true);
+    shutdownFixture();
+    v2 staleJitter{};
+    TEST_ASSERT(!gpuDraw.IsJitterEnabled() && !gpuDraw.GetLastRasterJitterNDC(5, staleJitter),
+                "shutdown must invalidate the raster generation and jitter gate");
+    TEST_ASSERT(fx.base->WaitIdleConfirmed() && fx.base->IsValid(), "confirmed page fixture drain");
+    PRIMAL_LOG_STREAM(Info, "Render") << "[P1PageDrain] variants=3 draws=15 live=0 retiring=0 detach_draws=1" << std::endl;
     return TestResult::Passed;
 }
 
 // ============================================================================
 // Registration + main
 // ============================================================================
+
+TestResult TestVulkanGPUCullingPipeline_Smoke() {
+    return TestGPUCullingPageDraw(RHIPlatform::Vulkan);
+}
 
 void RegisterVulkanNaniteSmoke_Tests() {
     auto suite = std::make_shared<TestSuite>("VulkanNaniteSmoke_Tests");
@@ -746,8 +1131,24 @@ void RegisterVulkanNaniteSmoke_Tests() {
     TestRunner::RegisterTestSuite(suite);
 }
 
-int main() {
-    RegisterVulkanNaniteSmoke_Tests();
+int main(int argc, char** argv) {
+    if (argc == 1) {
+        RegisterVulkanNaniteSmoke_Tests();
+    } else if (argc == 2 && (!std::strcmp(argv[1], "--vulkan-instances") ||
+                            !std::strcmp(argv[1], "--d3d12-instances"))) {
+        const auto platform = !std::strcmp(argv[1], "--vulkan-instances") ? RHIPlatform::Vulkan : RHIPlatform::D3D12;
+        auto suite = std::make_shared<TestSuite>("NativeVisibility");
+        suite->AddTestCase(TestCase("InstanceStride", [platform]() { return TestGPUCullingPageDraw(platform, true); }));
+        TestRunner::RegisterTestSuite(suite);
+    } else if (argc == 2 && (!std::strcmp(argv[1], "--metal-pages") ||
+                            !std::strcmp(argv[1], "--d3d12-pages"))) {
+        const auto platform = !std::strcmp(argv[1], "--metal-pages") ? RHIPlatform::Metal : RHIPlatform::D3D12;
+        auto suite = std::make_shared<TestSuite>("NativePageDraw");
+        suite->AddTestCase(TestCase("PayloadAndDraw", [platform]() { return TestGPUCullingPageDraw(platform); }));
+        TestRunner::RegisterTestSuite(suite);
+    } else {
+        return 2;
+    }
     const auto runStats = TestRunner::RunAllSuites();
     return runStats.failedTests == 0 ? 0 : 1;
 }

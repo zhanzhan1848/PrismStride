@@ -3,8 +3,10 @@
 #include "CommonHeaders.h"
 #include "../RHI/Core/RHIDevice.h"
 #include "../RHI/Core/RHITypes.h"
-#include <atomic>
+#include "../RHI/Core/RHIResourceLedger.h"
+#include "../RHI/Core/RHIMeshAsset.h"
 #include <mutex>
+#include <span>
 #include <unordered_map>
 
 namespace prism::graphics::nanite {
@@ -17,12 +19,22 @@ struct NaniteStreamingConfig {
     u32 max_requests_per_frame{ 100 };
     f32 eviction_threshold{ 0.8f };
     bool enable_prefetching{ true };
+    bool on_demand_page_pool{ false };
+    // Explicit workload, independent of eager vs lazy pool allocation.
+    bool enable_meshlet_page_draw{ false };
 };
 
 struct ClusterPageInfo {
     u32 page_index{ UINT32_MAX };
+    u32 page_count{};
     u64 last_access_frame{ 0 };
-    u32 priority{ 0 };
+    u32 pool_generation{ 0 };
+    u64 payload_checksum{ 0 };
+    u64 payload_bytes{ 0 };
+    u64 source_revision{ 0 };
+    u64 upload_ticket{ 0 };
+    u64 last_use_ticket{ 0 };
+    u64 last_draw_ticket{ 0 };
     bool is_resident{ false };
 };
 
@@ -41,6 +53,11 @@ struct StreamingStats {
     u32 pending_requests_count{ 0 };
     f32 avg_streaming_latency_ms{ 0.0f };
     u32 eviction_count{ 0 };
+    u32 page_request_count{ 0 };
+    u32 logical_page_alloc_count{ 0 };
+    u32 retiring_pool_count{ 0 };
+    u32 submitted_page_draws{ 0 };
+    u32 page_fallback_count{ 0 };
 };
 
 class NaniteStreamingManager {
@@ -52,9 +69,13 @@ public:
     NaniteStreamingManager& operator=(const NaniteStreamingManager&) = delete;
     
     bool Initialize(rhi::RHIDeviceBase* device, const NaniteStreamingConfig& config);
-    void Shutdown();
+    // Returns false while an unsubmitted recording or unconfirmed GPU use exists.
+    bool Shutdown();
     
+    // Without a recording, leave requests queued. The graphics overload returns
+    // true if the host must call OnDrawSubmitted or CancelDraw for this batch.
     void ProcessRequests(u64 current_frame);
+    bool ProcessRequests(u64 current_frame, rhi::RHICommandBuffer& cmd, u32 slot);
     void UpdateLRU(u64 current_frame, const math::v3& camera_position);
     
     bool IsClusterResident(id::id_type geometry_id, u32 cluster_index) const;
@@ -68,21 +89,98 @@ public:
     const StreamingStats& GetStats() const { return stats_; }
     const NaniteStreamingConfig& GetConfig() const { return config_; }
     
-    void SetNaniteResourceManager(NaniteResourceManager* manager) { resource_manager_ = manager; }
+    using ClusterSource = bool (*)(void*, id::id_type, u32, rhi::RHIMeshlet&);
+    void SetClusterSource(ClusterSource source, void* context) {
+        source_ = source;
+        source_context_ = context;
+    }
+    void SetNaniteResourceManager(NaniteResourceManager* manager);
+    void SetResourceLedger(rhi::RHIResourceLedger* ledger) { ledger_ = ledger; }
+    void SetOnDemandPagePoolRequested(bool requested) {
+        on_demand_page_pool_requested_ = requested;
+        request_explicit_ = true;
+    }
+    bool SetOnDemandPagePoolEnabled(bool enabled, u64 frame);
+    bool WasOnDemandPagePoolRequested() const { return on_demand_page_pool_requested_; }
+    bool IsOnDemandPagePoolEnabled() const { return config_.on_demand_page_pool; }
+    // The first consumer is the merged meshlet header SSBO. All upload and
+    // draw commands share one graphics queue and its monotonic submission IDs.
+    rhi::DescriptorBufferInfo RecordMeshletPage(rhi::RHICommandBuffer& cmd, id::id_type geometry,
+        u64 source_revision, std::span<const rhi::RHIMeshlet> headers, u64 frame, u32 slot);
+    void RecordPageDraw(u32 slot);
+    bool OnDrawSubmitted(u64 frame, u32 slot, u64 ticket);
+    void CancelDraw(u32 slot);
+    bool BeginSceneUnload(u64 current_frame, u32 frame_slot, u64 retire_ticket);
+    void OnFenceCompleted(u64 completed_ticket, u64 current_frame);
+    bool GetPageInfo(id::id_type geometry_id, u32 cluster_index, ClusterPageInfo& info) const;
+    bool VerifyPagePayloadForDraw(id::id_type geometry_id, u32 cluster_index, u64 completed_ticket) const;
+    // Merged headers carry global vertex/triangle offsets and use their own
+    // key domain. They cannot satisfy an asset-local cluster-zero request.
+    bool GetMeshletTableInfo(id::id_type geometry, ClusterPageInfo& info) const;
+    bool VerifyMeshletTableForDraw(id::id_type geometry, u64 completed_ticket) const;
+    bool IsPagePoolAllocated() const { return page_pool_buffer_ != rhi::handles::INVALID_RESOURCE; }
+    u32 GetPagePoolGeneration() const { return page_pool_generation_; }
+    u64 GetPagePoolLedgerHandle() const { return page_pool_ledger_handle_; }
     
 private:
-    bool AllocatePagePool();
+    struct RetiringPagePool {
+        rhi::ResourceHandle buffer{ rhi::handles::INVALID_RESOURCE };
+        u64 ledger_handle{ 0 };
+        u64 retire_ticket{ 0 };
+    };
+
+    struct PendingDraw {
+        u64 key{};
+        u32 slot{ UINT32_MAX };
+        u32 draws{};
+        u32 queued_count{};
+    };
+    struct PendingUpload {
+        u64 key;
+        rhi::ResourceHandle staging;
+    };
+    struct Upload {
+        rhi::ResourceHandle staging;
+        u64 ticket;
+    };
+    struct RetiringSpan {
+        u32 first;
+        u32 count;
+        u64 ticket;
+    };
+    bool AllocatePagePool(u64 frame);
     bool AllocateBuffers();
+    void DestroyBuffers();
+    void CollectRetired(u64 frame);
     
-    u32 AllocatePage();
-    void FreePage(u32 page_index);
+    u32 AllocatePages(u32 count, u32 alignment);
+    void FreePages(u32 first, u32 count);
+    bool GetInfo(u64 key, ClusterPageInfo& info) const;
+    bool VerifyDraw(u64 key, u64 ticket) const;
     
-    void EvictLRUClusters();
-    bool LoadClusterToGPU(id::id_type geometry_id, u32 cluster_index);
-    void UpdateResidency(id::id_type geometry_id, u32 cluster_index, bool is_resident);
+    void EvictLRUClusters(bool allocationPressure);
+    void ConsumeRequests(u32 count);
+    bool CanRecord(const rhi::RHICommandBuffer& cmd, u32 slot) const;
+    bool LoadClusterToGPU(u64 key, std::span<const rhi::RHIMeshlet> headers, u64 source_revision,
+                          u64 frame, rhi::RHICommandBuffer& cmd);
     
     rhi::RHIDeviceBase* device_{ nullptr };
-    NaniteResourceManager* resource_manager_{ nullptr };
+    ClusterSource source_{};
+    void* source_context_{};
+    rhi::RHIResourceLedger* ledger_{ nullptr };
+    u64 page_pool_ledger_handle_{ 0 };
+    u32 page_pool_generation_{ 0 };
+    u64 last_submit_ticket_{ 0 };
+    u64 completed_ticket_{ 0 };
+    u64 pool_last_use_{ 0 };
+    u64 current_frame_{ 0 };
+    PendingDraw pending_draw_{};
+    utl::vector<PendingUpload> pending_uploads_;
+    utl::vector<Upload> uploads_;
+    utl::vector<RetiringSpan> retiring_spans_;
+    bool on_demand_page_pool_requested_{ false };
+    bool request_explicit_{ false };
+    utl::vector<RetiringPagePool> retiring_page_pools_;
     
     NaniteStreamingConfig config_;
     
@@ -98,18 +196,17 @@ private:
     std::unordered_map<u64, ClusterPageInfo> cluster_page_info_;
     
     utl::vector<StreamingRequest> pending_requests_;
-    utl::vector<StreamingRequest> gpu_requests_;
-    
-    std::unordered_map<u64, u64> cluster_last_access_;
     
     StreamingStats stats_;
     
-    std::atomic<u32> current_resident_count_{ 0 };
-    std::recursive_mutex mutable mutex_;
+    mutable std::recursive_mutex mutex_;
     bool initialized_{ false };
     
     u64 MakeClusterKey(id::id_type geometry_id, u32 cluster_index) const {
         return (static_cast<u64>(geometry_id) << 32) | cluster_index;
+    }
+    u64 MakeTableKey(id::id_type geometry) const {
+        return MakeClusterKey(id::invalid_id, geometry);
     }
 };
 

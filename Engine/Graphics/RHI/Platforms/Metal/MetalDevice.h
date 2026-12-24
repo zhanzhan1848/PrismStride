@@ -203,6 +203,7 @@ protected:
      * @brief 等待设备空闲实现
      */
     void waitIdleImpl() const;
+    bool WaitIdleConfirmed() const override;
 
     /**
      * @brief 开始新帧实现

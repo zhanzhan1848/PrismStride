@@ -1,0 +1,45 @@
+#version 450
+layout(local_size_x = 1) in;
+
+layout(std140, set = 0, binding = 0) uniform DrawConstants {
+    mat4 view_matrix;
+    mat4 proj_matrix;
+    mat4 world_matrix;
+    uint view_width;
+    uint view_height;
+    uint meshlet_count;
+    uint padding0;
+    mat4 prev_view_matrix;
+    mat4 prev_proj_matrix;
+    uint has_prev_frame;
+    uint debug_mode;
+    uint padding2_0;
+    uint tail_sentinel;
+    vec2 jitter;
+    vec2 prev_jitter;
+} dc;
+
+layout(std430, set = 0, binding = 1) buffer OutBuf {
+    float color[4];
+    float matrix[16];
+    uint tail;
+    uint debug_mode;
+    float jitter_x;
+    float prev_jitter_y;
+} outb;
+
+void main() {
+    outb.color[0] = dc.world_matrix[0][0];
+    outb.color[1] = dc.world_matrix[0][1];
+    outb.color[2] = dc.world_matrix[0][2];
+    outb.color[3] = dc.world_matrix[0][3];
+    for (int col = 0; col < 4; ++col) {
+        for (int row = 0; row < 4; ++row) {
+            outb.matrix[col * 4 + row] = dc.view_matrix[col][row];
+        }
+    }
+    outb.tail = dc.tail_sentinel;
+    outb.debug_mode = dc.debug_mode;
+    outb.jitter_x = dc.jitter.x;
+    outb.prev_jitter_y = dc.prev_jitter.y;
+}

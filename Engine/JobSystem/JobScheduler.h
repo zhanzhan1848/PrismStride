@@ -6,7 +6,7 @@
 #include "WorkStealingQueue.h"
 #include <deque>
 #include "Utilities/Vector.h"
-#include <random>
+#include <atomic>
 
 namespace prism::jobsystem {
 
@@ -20,6 +20,7 @@ public:
     DISABLE_MOVE(JobScheduler);
     
     bool Initialize();
+    // The owner must stop external producers before destroying the scheduler.
     void Shutdown();
     bool IsRunning() const { return _is_running.load(); }
     u32 GetWorkerCount() const { return _worker_count; }
@@ -42,6 +43,9 @@ public:
     }
     
     void WaitAll();
+    // Only the owner may supply a pump. Publish callbacks before notifying.
+    void WaitAll(void (*pump)());
+    void NotifyMainThreadJob() { NotifyWaiters(); }
     u32 GetCurrentThreadIndex() const;
     bool IsWorkerThread() const;
     bool IsMainThread() const;
@@ -60,13 +64,25 @@ private:
     };
     
     void WorkerLoop(u32 thread_index);
+    void StopWorkers();
     bool TryExecuteJob(u32 thread_index);
     bool TryGetJob(u32 thread_index, Job*& out_job);
     void ExecuteJob(Job* job, u32 thread_index);
     
-    Job* AllocateJob();
-    void FreeJob(Job* job);
-    void EnqueueJob(Job* job, u32 preferred_thread = u32_invalid_id);
+    // Keep the publisher counted through the final wakeup. On an exception
+    // release its unqueued share too, leaving only jobs visible to workers.
+    struct Submission
+    {
+        JobScheduler& scheduler;
+        u64 remaining{};
+        void Publish(Job* job, const std::shared_ptr<JobStateTracker>& tracker);
+        ~Submission() { if (remaining) scheduler.CompletePending(remaining); }
+    };
+
+    Job* AllocateJob(Submission& batch, u32 count, JobAffinity affinity = {});
+    void CompletePending(u64 count = 1);
+    void NotifyWaiters();
+    bool EnqueueJob(Job* job);
     
     JobSchedulerConfig _config;
     std::atomic<bool> _is_running{ false };
@@ -84,18 +100,16 @@ private:
     std::deque<Job> _job_pool;
     std::mutex _job_pool_mutex;
     
+    static thread_local JobScheduler* t_scheduler;
     static thread_local u32 t_thread_index;
-    
-    std::mt19937 _rng;
-    std::mutex _rng_mutex;
-    
-    std::mutex _wait_mutex;
-    std::condition_variable _wait_cv;
-    std::atomic<u32> _pending_job_count{ 0 };
-    
+
+#ifndef __EMSCRIPTEN__
+    std::atomic<u64> _work_epoch{ 0 };
+#endif
+    std::atomic<u64> _completion_epoch{ 0 };
+    std::atomic<u64> _pending_job_count{ 0 };
     std::mutex _shutdown_mutex;
-    std::condition_variable _shutdown_cv;
-    
+
     std::atomic<u32> _next_queue{ 0 };  // For round-robin job distribution
 };
 

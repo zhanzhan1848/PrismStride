@@ -2,6 +2,7 @@
 
 #include "CommonHeaders.h"
 #include "JobTypes.h"
+#include "Utilities/Vector.h"
 #include <optional>
 #include <mutex>
 #include <deque>
@@ -27,7 +28,11 @@ public:
     void Clear();
     
 private:
+    friend class JobScheduler;
+    bool TryPush(const T& item, bool owner_only);
+
     mutable std::mutex _mutex;
+    utl::vector<T> _owner_only;
     std::deque<T> _deque;
     u32 _capacity;
 };

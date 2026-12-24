@@ -30,7 +30,13 @@ bool RenderSystem::Initialize(const RenderSystemInitInfo& info) {
         PRIMAL_LOG_STREAM(Error, "RHI") << "RenderSystem::Initialize failed: Device is null." << std::endl;
         return false;
     }
+    if (device_) {
+        PRIMAL_LOG_STREAM(Error, "RHI") << "RenderSystem already owns a device";
+        return false;
+    }
     device_ = info.device;
+    currentFrameIndex_ = currentImageIndex_ = 0;
+    frameTiming_ = {};
 
     // Create SwapChain
     rhi::SwapChainDesc swapChainDesc;
@@ -52,25 +58,27 @@ bool RenderSystem::Initialize(const RenderSystemInitInfo& info) {
          return false;
     }
 
-    // Update dimensions from initialized SwapChain (handles High DPI)
-    const auto& scDesc = swapChain_->GetDesc();
-    u32 width = scDesc.width;
-    u32 height = scDesc.height;
+    if (info.enableForwardRenderer) {
+        // Update dimensions from initialized SwapChain (handles High DPI)
+        const auto& scDesc = swapChain_->GetDesc();
+        u32 width = scDesc.width;
+        u32 height = scDesc.height;
 
-    // Create Depth Stencil Texture
-    rhi::TextureDesc depthDesc{};
-    depthDesc.size.x = width;
-    depthDesc.size.y = height;
-    depthDesc.size.z = 1;
-    depthDesc.format = rhi::DataFormat::D32_Float; // Assume D32 support for Metal
-    depthDesc.type = rhi::TextureType::Texture2D;
-    depthDesc.usage = rhi::TextureUsage::DepthStencil;
-    depthDesc.memoryUsage = rhi::GPUMemoryUsage::Static;
-    
-    depthStencilTexture_ = device_->CreateTexture(depthDesc);
-    if (depthStencilTexture_ == rhi::handles::INVALID_RESOURCE) {
-        PRIMAL_LOG_STREAM(Error, "RHI") << "RenderSystem::Initialize failed: Could not create depth stencil texture." << std::endl;
-        return false;
+        // Create Depth Stencil Texture
+        rhi::TextureDesc depthDesc{};
+        depthDesc.size.x = width;
+        depthDesc.size.y = height;
+        depthDesc.size.z = 1;
+        depthDesc.format = rhi::DataFormat::D32_Float; // Assume D32 support for Metal
+        depthDesc.type = rhi::TextureType::Texture2D;
+        depthDesc.usage = rhi::TextureUsage::DepthStencil;
+        depthDesc.memoryUsage = rhi::GPUMemoryUsage::Static;
+
+        depthStencilTexture_ = device_->CreateTexture(depthDesc);
+        if (depthStencilTexture_ == rhi::handles::INVALID_RESOURCE) {
+            PRIMAL_LOG_STREAM(Error, "RHI") << "RenderSystem::Initialize failed: Could not create depth stencil texture." << std::endl;
+            return false;
+        }
     }
 
     // Create Command Buffers for Multi-Buffering
@@ -109,9 +117,13 @@ bool RenderSystem::Initialize(const RenderSystemInitInfo& info) {
         }
     }
 
-    if (!forwardRenderer_.Initialize(device_)) {
-        PRIMAL_LOG_STREAM(Error, "RHI") << "RenderSystem::Initialize failed: ForwardRenderer initialization failed." << std::endl;
-        return false;
+    if (info.enableForwardRenderer) {
+        if (!forwardRenderer_.Initialize(device_)) {
+            forwardRenderer_.Shutdown();
+            PRIMAL_LOG_STREAM(Error, "RHI") << "RenderSystem::Initialize failed: ForwardRenderer initialization failed." << std::endl;
+            return false;
+        }
+        forward_ready_ = true;
     }
 
     RHISystem::Initialize(info.entityManager, info.device);
@@ -131,8 +143,11 @@ void RenderSystem::Shutdown() {
         return;
     }
     PRIMAL_LOG_STREAM(Info, "RHI") << "[RenderSystem] Shutdown Start" << std::endl;
-    forwardRenderer_.Shutdown();
-    PRIMAL_LOG_STREAM(Info, "RHI") << "[RenderSystem] ForwardRenderer Shutdown Done" << std::endl;
+    if (forward_ready_) {
+        forwardRenderer_.Shutdown();
+        forward_ready_ = false;
+        PRIMAL_LOG_STREAM(Info, "RHI") << "[RenderSystem] ForwardRenderer Shutdown Done" << std::endl;
+    }
 
     if (depthStencilTexture_ != rhi::handles::INVALID_RESOURCE) {
         PRIMAL_LOG_STREAM(Info, "RHI") << "[RenderSystem] Destroying DepthStencilTexture" << std::endl;
@@ -170,6 +185,8 @@ void RenderSystem::Shutdown() {
     }
     imageSemaphores_.clear();
 
+    currentFrameIndex_ = currentImageIndex_ = 0;
+    frameTiming_ = {};
     device_ = nullptr;
     PRIMAL_LOG_STREAM(Info, "RHI") << "[RenderSystem] Shutdown End" << std::endl;
 }
@@ -204,8 +221,7 @@ void RenderSystem::Wait(u32 frameIndex) {
         // Retry until signaled OR a 30s safety bound — a wedged Metal command
         // buffer must not wedge this process while it holds its full GPU
         // allocation pool (08-30/31 overnight system instability). High-preset
-        // Debug frames take 1-2s GPU, so 30s is generous; on timeout proceed
-        // with the stale-slot warning (degrade, don't wedge).
+        // Debug frames take 1-2s GPU. A timeout leaves the slot unavailable.
         u32 waitRetries = 0;
         bool completed=true;
         while (!device_->WaitForSync(fence, 1000)) {
@@ -215,11 +231,10 @@ void RenderSystem::Wait(u32 frameIndex) {
                           << waitRetries << "s (frame " << frameIndex
                           << ") — GPU-bound, still waiting" << std::endl;
             }
-            if (waitRetries >= 30) {
+            if (waitRetries >= 30 || device_->IsDeviceRemoved()) {
                 completed=false;
-                PRIMAL_LOG_STREAM(Error, "RHI") << "RenderSystem: frame fence unsignaled after 30s "
-                          << "(frame " << frameIndex << ") — proceeding (stale "
-                          << "triple-buffered params possible this frame)" << std::endl;
+                PRIMAL_LOG_STREAM(Error, "RHI") << "RenderSystem: skipping frame with unconfirmed fence for slot "
+                          << idx << std::endl;
                 break;
             }
         }
@@ -236,6 +251,7 @@ void RenderSystem::Resize(u32 width, u32 height) {
     if (swapChain_) {
         device_->WaitIdle();
         swapChain_->Resize(width, height);
+        if (!forward_ready_) return;
         
         // Resize Depth Buffer
         if (depthStencilTexture_ != rhi::handles::INVALID_RESOURCE) {
@@ -256,29 +272,27 @@ void RenderSystem::Resize(u32 width, u32 height) {
 }
 
 bool RenderSystem::BeginFrame(rhi::ResourceHandle& outBackBuffer, rhi::SyncHandle& outSignalFence) {
+    outBackBuffer = rhi::handles::INVALID_RESOURCE;
+    outSignalFence = rhi::handles::INVALID_SYNC;
     if (!device_ || !swapChain_) return false;
     static const bool timingEnabled = [] { const char* e=std::getenv("PRIMAL_FRAME_TIMING");return e && std::strcmp(e,"1")==0; }();
     frameTiming_ = {};
     frameTiming_.enabled = timingEnabled;
 
-    // T4.6.5 part 35.6: drive device-level frame lifecycle so the GC's
-    // currentFrame_ advances and DeferredDestroy items eventually get
-    // processed. Without this, per-frame descriptor set allocations
-    // (HZBSystem allocates ~11 sets per BuildHZB) accumulate in the GC
-    // queue forever and exhaust the per-layout descriptor pool after
-    // ~20 frames ("vkAllocateDescriptorSets failed").
-    device_->BeginFrame();
-
-    // Internal Frame Sync: failed waits must never authorize resource reuse.
-    device_->FrameSlotCompletions().Invalidate();
-    const u64 priorSerial = timingEnabled ? device_->FrameSlotCompletions().Serial(currentFrameIndex_) : 0;
+    // An unsuccessful wait must not rotate a staging pool, age the GC or
+    // acquire a swapchain image. Reuse requires this attempt's publication.
+    auto& completions = device_->FrameSlotCompletions();
+    completions.Invalidate();
+    const u64 priorSerial = completions.Serial(currentFrameIndex_);
     const auto waitStart = timingEnabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     Wait(currentFrameIndex_);
+    const bool completed = completions.CanReuse(currentFrameIndex_, priorSerial);
     if (timingEnabled) {
         frameTiming_.fenceWaitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-waitStart).count();
-        frameTiming_.fenceCompleted = device_->FrameSlotCompletions().CanReuse(currentFrameIndex_, priorSerial);
-        frameTiming_.completionSerial = device_->FrameSlotCompletions().Serial(currentFrameIndex_);
+        frameTiming_.fenceCompleted = completed;
+        frameTiming_.completionSerial = completions.Serial(currentFrameIndex_);
     }
+    if (!completed) return false;
 
     // Acquire Next Image — T4.6.5 part 30.5 (Bug A): pass GPU-GPU acquire
     // semaphore. Vulkan spec requires semaphore OR fence be non-NULL.
@@ -293,10 +307,19 @@ bool RenderSystem::BeginFrame(rhi::ResourceHandle& outBackBuffer, rhi::SyncHandl
         frameTiming_.acquireSucceeded = acquired;
     }
     if (!acquired) {
+        completions.Invalidate();
         PRIMAL_LOG_STREAM(Error, "RHI") << "RenderSystem: Failed to acquire next image." << std::endl;
         return false;
     }
 
+    // Advance the device frame exactly once for an acquired frame. A failed
+    // acquisition will retry this slot without consuming another ring page.
+    if (!device_->TryBeginFrame()) {
+        // A second pool may still be in flight even though this frame fence
+        // completed. Do not publish the slot or any recording targets.
+        completions.Invalidate();
+        return false;
+    }
     outBackBuffer = swapChain_->GetBackBuffer(currentImageIndex_);
     outSignalFence = frameFences_[currentFrameIndex_];
     return true;
@@ -345,13 +368,16 @@ rhi::TextureDesc RenderSystem::GetBackBufferDesc() const {
 }
 
 void RenderSystem::Render(RenderScene& scene, RenderView& view) {
+    if (!forward_ready_) {
+        PRIMAL_LOG_STREAM(Error, "RHI") << "RenderSystem::Render requires the built-in forward renderer";
+        return;
+    }
     // Note: frameIndex argument is now effectively ignored for sync purposes 
     // as RenderSystem manages it internally via BeginFrame/EndFrame, 
     // but we can still use it for passed-in state if needed.
     // Ideally, we should deprecate the frameIndex argument or verify it matches.
     
     static u64 frameCount = 0;
-    frameCount++;
     auto renderStart = std::chrono::high_resolution_clock::now();
 
     rhi::ResourceHandle backBuffer;
@@ -359,6 +385,7 @@ void RenderSystem::Render(RenderScene& scene, RenderView& view) {
     if (!BeginFrame(backBuffer, signalFence)) {
         return;
     }
+    ++frameCount;
 
     if (cmdBuffers_.empty() || !cmdBuffers_[currentFrameIndex_]) {
         PRIMAL_LOG_STREAM(Error, "RHI") << "RenderSystem: Invalid command buffer state." << std::endl;

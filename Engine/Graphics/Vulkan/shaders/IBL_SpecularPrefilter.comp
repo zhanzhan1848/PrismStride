@@ -26,8 +26,13 @@ vec2 hammersley(uint i) {
 vec3 importanceSampleGGXTangent(vec2 xi, float roughness) {
     float a = roughness * roughness;
     float phi = 2.0 * PI * xi.x;
-    float cosTheta = sqrt(clamp((1.0 - xi.y) / (1.0 + (a * a - 1.0) * xi.y), 0.0, 1.0));
-    float sinTheta = sqrt(max(1.0 - cosTheta * cosTheta, 0.0));
+    // Hammersley y is in [0,1). At low roughness a*a - 1 rounds to
+    // -1 in float. Use the two nonnegative terms directly for both roots.
+    float z = 1.0f - xi.y;
+    float radial = a * a * xi.y;
+    float den = z + radial;
+    float cosTheta = sqrt(clamp(z / den, 0.0f, 1.0f));
+    float sinTheta = sqrt(clamp(radial / den, 0.0f, 1.0f));
     return vec3(cos(phi) * sinTheta, sin(phi) * sinTheta, cosTheta);
 }
 

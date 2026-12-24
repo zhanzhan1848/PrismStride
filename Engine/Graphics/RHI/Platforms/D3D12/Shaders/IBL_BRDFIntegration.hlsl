@@ -22,11 +22,16 @@ float2 hammersley(uint i, uint n)
 
 float3 importanceSampleGGX(float2 xi, float3 n, float roughness)
 {
-    float _87 = roughness * roughness;
-    float _89 = 6.2831855f * xi.x;
-    float _98 = sqrt((1.0f - xi.y) / (1.0f + (((_87 * _87) - 1.0f) * xi.y)));
-    float _101 = sqrt(1.0f - (_98 * _98));
-    return float3(cos(_89) * _101, sin(_89) * _101, _98);
+    float a = roughness * roughness;
+    float phi = 6.2831855f * xi.x;
+    // Hammersley y is in [0,1). At low roughness a*a - 1 rounds to
+    // -1 in float. Use the two nonnegative terms directly for both roots.
+    float z = 1.0f - xi.y;
+    float radial = a * a * xi.y;
+    float den = z + radial;
+    float cosTheta = sqrt(clamp(z / den, 0.0f, 1.0f));
+    float sinTheta = sqrt(clamp(radial / den, 0.0f, 1.0f));
+    return float3(cos(phi) * sinTheta, sin(phi) * sinTheta, cosTheta);
 }
 
 float geometrySchlickGGX_IBL(float NdotV, float a)
@@ -82,7 +87,7 @@ void main(StageInput input)
         if (max(_240.z, 0.0f) > 0.0f)
         {
             float _254 = (geometrySmith_IBL(float3(0.0f, 0.0f, 1.0f), _206, _240, _202) * _246) / ((max(_235.z, 0.0f) * _196) + 0.0001f);
-            float _256 = pow(1.0f - _246, 5.0f);
+            float _256 = pow(max(0.0f, 1.0f - _246), 5.0f);
             A += ((1.0f - _256) * _254);
             B += (_256 * _254);
         }

@@ -266,20 +266,21 @@ static MTL::TextureType ToMTLTextureType(TextureType type) {
     }
 }
 
-void MetalDevice::waitIdleImpl() const {
-    auto waitQueue = [](MTL::CommandQueue* queue) {
-        if (queue) {
-            MTL::CommandBuffer* cmdBuf = queue->commandBuffer();
-            if (cmdBuf) {
-                cmdBuf->commit();
-                cmdBuf->waitUntilCompleted();
-            }
-        }
-    };
+void MetalDevice::waitIdleImpl() const { (void)WaitIdleConfirmed(); }
 
-    waitQueue(graphicsQueue_);
-    waitQueue(computeQueue_);
-    waitQueue(transferQueue_);
+bool MetalDevice::WaitIdleConfirmed() const {
+    const auto waitQueue = [](MTL::CommandQueue* queue) {
+        if (!queue) return true; // optional queue
+        auto* marker = queue->commandBuffer();
+        if (!marker) return false;
+        marker->commit();
+        marker->waitUntilCompleted();
+        return marker->status() == MTL::CommandBufferStatusCompleted;
+    };
+    const bool graphics = graphicsQueue_ && waitQueue(graphicsQueue_);
+    const bool compute = waitQueue(computeQueue_);
+    const bool transfer = waitQueue(transferQueue_);
+    return graphics && compute && transfer;
 }
 
 void MetalDevice::beginFrameImpl() {

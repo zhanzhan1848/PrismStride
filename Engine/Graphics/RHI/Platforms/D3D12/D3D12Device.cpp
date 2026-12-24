@@ -2,6 +2,7 @@
 //
 // D3D12Device.cpp — D3D12 设备实现（M0 F0-8 闭环 + M1 全资源层接线）。
 #include "D3D12Device.h"
+#include <algorithm>
 
 #if defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12
 
@@ -14,8 +15,10 @@
 
 #include "D3D12Format.h"
 #include "D3D12DescriptorSlotPolicy.h"
+#include "../../Core/FenceWait.h"
 
 #include "Engine/Common/CoreLogStream.h"
+#include "D3D12TwinAudit.h"
 #include "Graphics/RenderGraph/RHICaptureBridge.h"
 
 namespace prism::graphics::rhicapture {
@@ -66,6 +69,60 @@ namespace {
 bool EnvFlag(const char* name) {
     const char* v = std::getenv(name);
     return v && std::strcmp(v, "1") == 0;
+}
+
+// P1 gates opt in at process startup. Product runs keep their existing filters.
+bool P1ChecksInfoQueue() {
+    static const bool enabled = EnvFlag("PRIMAL_P1_D3D12_SCENE") || EnvFlag("PRIMAL_P1_PLAYER");
+    return enabled;
+}
+
+// The debug layer may already have processed messages while creating
+// the device. Capture the SDK's actual filter before installing ours. A
+// denied count alone says nothing about which severities could be lost.
+bool TraceP1StorageFilter(ID3D12InfoQueue& queue, bool installed, u64 initialDenied) {
+    SIZE_T bytes = 0;
+    if (FAILED(queue.GetStorageFilter(nullptr, &bytes)) ||
+        bytes < sizeof(D3D12_INFO_QUEUE_FILTER) || bytes > 65536) return false;
+    utl::vector<u64> storage((bytes + sizeof(u64) - 1) / sizeof(u64));
+    auto* filter = reinterpret_cast<D3D12_INFO_QUEUE_FILTER*>(storage.data());
+    if (FAILED(queue.GetStorageFilter(filter, &bytes)) || bytes < sizeof(*filter)) return false;
+
+    std::string fields;
+    auto append = [&](const char* name, UINT count, const auto* items) {
+        fields += name;
+        if (!count) fields += "-";
+        for (UINT i = 0; i < count; ++i) {
+            if (i) fields += ',';
+            fields += std::to_string(static_cast<UINT>(items[i]));
+        }
+    };
+    auto describe = [&](const D3D12_INFO_QUEUE_FILTER_DESC& desc) {
+        append(" categories=", desc.NumCategories, desc.pCategoryList);
+        append(" severities=", desc.NumSeverities, desc.pSeverityList);
+        append(" ids=", desc.NumIDs, desc.pIDList);
+        return desc.NumCategories == 0 && desc.NumSeverities == 0 && desc.NumIDs == 0;
+    };
+    fields += "allow";
+    const bool emptyAllow = describe(filter->AllowList);
+    fields += " deny";
+    const bool emptyDeny = describe(filter->DenyList);
+    PRIMAL_LOG_STREAM(Info, "RHI.D3D12")
+        << "[P1StorageFilter] " << (installed ? "installed" : "initial")
+        << " depth=" << queue.GetStorageFilterStackSize() << " " << fields
+        << " denied=" << queue.GetNumMessagesDeniedByStorageFilter()
+        << " discarded=" << queue.GetNumMessagesDiscardedByMessageCountLimit()
+        << " stored=" << queue.GetNumStoredMessages() << std::endl;
+    // No blanket exemption for messages denied during initialization.
+    // Only an SDK filter denying INFO alone can explain nonzero initial
+    // counts without losing WARNING, ERROR or CORRUPTION messages.
+    if (!emptyAllow || queue.GetNumMessagesDiscardedByMessageCountLimit() ||
+        queue.GetNumMessagesDeniedByStorageFilter() != initialDenied) return false;
+    if (installed) return emptyDeny && queue.GetStorageFilterStackSize() == 2;
+    const auto& deny = filter->DenyList;
+    const bool infoOnly = !deny.NumCategories && !deny.NumIDs && deny.NumSeverities == 1 &&
+        deny.pSeverityList && deny.pSeverityList[0] == D3D12_MESSAGE_SEVERITY_INFO;
+    return queue.GetStorageFilterStackSize() == 1 && (infoOnly || (emptyDeny && !initialDenied));
 }
 
 /// R21-D：默认开启类 env 的显式关闭判定（"0"=关，未设/其他值=默认开）。
@@ -181,6 +238,10 @@ bool D3D12Device::initializeImpl() {
     const bool validationLaneOff = EnvFlagDisabled("PRIMAL_D3D12_VALIDATION");
     const bool debugLayerEnabled =
         (desc_.enableDebug || desc_.enableValidation) && !validationLaneOff;
+    if (P1ChecksInfoQueue() && (!debugLayerEnabled || EnvFlagDisabled("PRIMAL_D3D12_ERROR_LOG"))) {
+        PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12Device] P1 requires debug layer and validation logging";
+        return false;
+    }
     PRIMAL_LOG_STREAM(Info, "RHI.D3D12")
         << "[D3D12:init] stage 0 enter (agility_runtime=" << kAgilityRuntime
         << ", debug=" << (debugLayerEnabled ? 1 : 0)
@@ -422,20 +483,52 @@ bool D3D12Device::createDeviceAndQueue() {
     if ((desc_.enableDebug || desc_.enableValidation)
         && !EnvFlagDisabled("PRIMAL_D3D12_VALIDATION")) {
         if (SUCCEEDED(device_.As(&infoQueue_))) {
+            if (P1ChecksInfoQueue()) {
+                infoQueueInitialDenied_ = infoQueue_->GetNumMessagesDeniedByStorageFilter();
+                infoQueueWarnings_ = infoQueueErrors_ = infoQueueUnreadable_ = infoQueueChecks_ = 0;
+                infoQueueLastDiscarded_ = 0;
+                infoQueueWarningCounts_.clear();
+            }
+            if (P1ChecksInfoQueue() && !TraceP1StorageFilter(*infoQueue_.Get(), false, infoQueueInitialDenied_)) {
+                PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12Device] P1 InfoQueue filter unavailable";
+                return false;
+            }
             // 不动现有 OutputDebugString 输出（FALSE=默认值，显式声明意图）。
             infoQueue_->SetMuteDebugOutput(FALSE);
             // storage 允许层：空过滤（无 deny 项）= ERROR/WARNING/INFO 全入
             // 存储；总量上限见 kInfoQueueMessageLimit（满后最旧被新消息挤出，
             // 抬至 65536 防真硬件 init 期刷量挤丢——d3d12-blackfix）。
-            D3D12_INFO_QUEUE_FILTER allowAll{};
-            (void)infoQueue_->PushStorageFilter(&allowAll);
-            (void)infoQueue_->SetMessageCountLimit(kInfoQueueMessageLimit);
+            if (P1ChecksInfoQueue()) {
+                // Record pre-existing losses before installing the filters. Never
+                // subtract them from the counters reported at drain or capture.
+                PRIMAL_LOG_STREAM(Info, "RHI.D3D12")
+                    << "[P1InfoQueue] before_filters denied=" << infoQueue_->GetNumMessagesDeniedByStorageFilter()
+                    << " discarded=" << infoQueue_->GetNumMessagesDiscardedByMessageCountLimit()
+                    << " stored=" << infoQueue_->GetNumStoredMessages();
+                if (FAILED(infoQueue_->PushEmptyStorageFilter()) ||
+                    FAILED(infoQueue_->PushEmptyRetrievalFilter()) ||
+                    FAILED(infoQueue_->SetMessageCountLimit(kInfoQueueMessageLimit)) ||
+                    !TraceP1StorageFilter(*infoQueue_.Get(), true, infoQueueInitialDenied_)) {
+                    PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12Device] P1 InfoQueue setup failed";
+                    return false;
+                }
+                // Keep the raw cumulative count for DXGI and every drain.
+                infoQueueLastDenied_ = infoQueueInitialDenied_;
+            } else {
+                D3D12_INFO_QUEUE_FILTER allowAll{};
+                (void)infoQueue_->PushStorageFilter(&allowAll);
+                (void)infoQueue_->SetMessageCountLimit(kInfoQueueMessageLimit);
+            }
             // break 语义：CORRUPTION/ERROR 同门（默认关）；WARNING 恒不 break。
             const BOOL breakOnError = EnvFlag("PRIMAL_D3D12_BREAK_ON_ERROR") ? TRUE : FALSE;
             infoQueue_->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_CORRUPTION, breakOnError);
             infoQueue_->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR, breakOnError);
             infoQueue_->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_WARNING, FALSE);
         } else {
+            if (P1ChecksInfoQueue()) {
+                PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12Device] ID3D12InfoQueue unavailable for P1";
+                return false;
+            }
             PRIMAL_LOG_STREAM(Warn, "RHI")
                 << "[D3D12Device] ID3D12InfoQueue unavailable — validation "
                    "errors will NOT be collected/logged" << std::endl;
@@ -451,8 +544,35 @@ bool D3D12Device::createDeviceAndQueue() {
         PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12Device] DIRECT queue creation failed" << std::endl;
         return false;
     }
-    PRIMAL_LOG_STREAM(Info, "RHI.D3D12") << "[D3D12:init] stage 3.3 DIRECT queue created" << std::endl;
+    u64 freqHz = 0;
+    if (SUCCEEDED(graphicsQueue_->GetTimestampFrequency(&freqHz)) && freqHz > 0) {
+        timestampFrequencyHz_ = freqHz;
+        timestampPeriodNs_ = 1e9 / static_cast<double>(freqHz);
+    } else {
+        timestampFrequencyHz_ = 0;
+        timestampPeriodNs_ = 0.0;
+        PRIMAL_LOG_STREAM(Warn, "RHI.D3D12")
+            << "[D3D12Device] GetTimestampFrequency unavailable or zero — GPU timestamps marked invalid" << std::endl;
+    }
+    PRIMAL_LOG_STREAM(Info, "RHI.D3D12")
+        << "[D3D12:init] stage 3.3 DIRECT queue created (timestampFreqHz="
+        << timestampFrequencyHz_ << ", periodNs=" << timestampPeriodNs_ << ")" << std::endl;
     return true;
+}
+
+void D3D12Device::FinishValidationObservation() {
+    if (!infoQueue_ || !P1ChecksInfoQueue()) return;
+    DrainInfoQueueMessages("shutdown");
+    for (const auto& [id, count] : infoQueueWarningCounts_) {
+        PRIMAL_LOG_STREAM(Info, "RHI.D3D12") << "[P1WarningCount] id=" << id
+            << " count=" << count << std::endl;
+    }
+    PRIMAL_LOG_STREAM(Info, "RHI.D3D12")
+        << "[P1ValidationEnd] checks=" << infoQueueChecks_
+        << " denied=" << infoQueue_->GetNumMessagesDeniedByStorageFilter()
+        << " discarded=" << infoQueue_->GetNumMessagesDiscardedByMessageCountLimit()
+        << " unreadable=" << infoQueueUnreadable_ << " warnings=" << infoQueueWarnings_
+        << " errors=" << infoQueueErrors_ << std::endl;
 }
 
 void D3D12Device::DrainInfoQueueMessages(const char* context) {
@@ -470,14 +590,18 @@ void D3D12Device::DrainInfoQueueMessages(const char* context) {
     // （beginFrame/pre+post-execute）维持只打 ERROR/CORRUPTION 不变。用
     // context 判定而非加签名参数：本修复不动头文件。
     const bool verboseInit = context && std::strcmp(context, "init") == 0;
-    u64 infoCount = 0;
+    u64 infoCount = 0, unreadable = 0;
     const u64 count = infoQueue_->GetNumStoredMessages();
     for (u64 i = 0; i < count; ++i) {
         SIZE_T size = 0;
-        if (FAILED(infoQueue_->GetMessage(i, nullptr, &size)) || size == 0) continue;
+        if (FAILED(infoQueue_->GetMessage(i, nullptr, &size)) || size < sizeof(D3D12_MESSAGE)) {
+            ++unreadable;
+            continue;
+        }
         std::string buffer(size, '\0');
         if (FAILED(infoQueue_->GetMessage(
-                i, reinterpret_cast<D3D12_MESSAGE*>(buffer.data()), &size))) {
+                i, reinterpret_cast<D3D12_MESSAGE*>(buffer.data()), &size)) || size < sizeof(D3D12_MESSAGE)) {
+            ++unreadable;
             continue;
         }
         const auto* msg = reinterpret_cast<const D3D12_MESSAGE*>(buffer.data());
@@ -488,7 +612,25 @@ void D3D12Device::DrainInfoQueueMessages(const char* context) {
             ++infoCount;
             continue;
         }
-        if (msg->Severity == D3D12_MESSAGE_SEVERITY_WARNING && !verboseInit) {
+        // Dedicated captures keep one example of every warning ID in addition
+        // to exact occurrence counts. Avoid per-frame repeats in long captures.
+        bool firstWarning = false;
+        if (P1ChecksInfoQueue()) {
+            if (msg->Severity == D3D12_MESSAGE_SEVERITY_WARNING) {
+                ++infoQueueWarnings_;
+                const u32 id = static_cast<u32>(msg->ID);
+                auto& counts = infoQueueWarningCounts_;
+                auto it = std::find_if(counts.begin(), counts.end(),
+                    [id](const auto& item) { return item.first == id; });
+                if (it == counts.end()) {
+                    counts.emplace_back(id, u64{1});
+                    firstWarning = true;
+                } else {
+                    ++it->second;
+                }
+            } else ++infoQueueErrors_; // retain existing conservative classification
+        }
+        if (msg->Severity == D3D12_MESSAGE_SEVERITY_WARNING && !verboseInit && !firstWarning) {
             continue;
         }
         // 截断超长：按 NUL 实长（DescriptionByteLength 含结尾 NUL）取
@@ -542,25 +684,31 @@ void D3D12Device::DrainInfoQueueMessages(const char* context) {
     // ② 消息总数上限挤出——进了队列但被新消息挤掉，内容永不可见
     //    （d3d12-blackfix：原文案把 ① 的 getter 误标成 "limit 512" 归因）。
     const u64 denied = infoQueue_->GetNumMessagesDeniedByStorageFilter();
-    if (denied != infoQueueLastDenied_) {
+    const bool newlyDenied = denied != infoQueueLastDenied_;
+    if (newlyDenied) {
         PRIMAL_LOG_STREAM(Warn, "RHI.D3D12")
             << "[D3D12:validation] " << (context ? context : "")
-            << " storage filter denied " << (denied - infoQueueLastDenied_)
+            << " storage filter denied " << (denied >= infoQueueLastDenied_ ? denied - infoQueueLastDenied_ : denied)
             << " messages since last drain (never stored)" << std::endl;
         infoQueueLastDenied_ = denied;
     }
-    // ② 的基线：进程级 static（实例级需头文件成员，本修复不动头文件；新
-    // InfoQueue 计数回落时静默重置基线，防无符号下溢误报）。
-    static u64 lastDiscardedByLimit = 0;
     const u64 discarded = infoQueue_->GetNumMessagesDiscardedByMessageCountLimit();
-    if (discarded > lastDiscardedByLimit) {
+    if (P1ChecksInfoQueue()) {
+        ++infoQueueChecks_;
+        infoQueueUnreadable_ += unreadable;
+    }
+    if (P1ChecksInfoQueue() && (unreadable || newlyDenied || discarded || denied != infoQueueInitialDenied_)) {
+        PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12Device] P1 InfoQueue validation failed at " << context
+            << " denied=" << denied << " discarded=" << discarded << " unreadable=" << unreadable;
+    }
+    if (discarded > infoQueueLastDiscarded_) {
         PRIMAL_LOG_STREAM(Warn, "RHI.D3D12")
             << "[D3D12:validation] " << (context ? context : "")
-            << " message count limit dropped " << (discarded - lastDiscardedByLimit)
+            << " message count limit dropped " << (discarded - infoQueueLastDiscarded_)
             << " messages since last drain (queue limit " << kInfoQueueMessageLimit
             << " — oldest messages lost)" << std::endl;
     }
-    lastDiscardedByLimit = discarded;
+    infoQueueLastDiscarded_ = discarded;
     infoQueue_->ClearStoredMessages();
 }
 
@@ -613,6 +761,8 @@ bool D3D12Device::createResourceSubsystems() {
     pipelineAllocator_.Reserve(512);
     syncAllocator_.Reserve(128);
 
+    descriptorFailure_ = false;
+    descriptorHeaps_.stableTables_ = EnvFlag("PRIMAL_P1_D3D12_STABLE_TABLES");
     if (!descriptorHeaps_.Initialize(device_.Get(),
                                      d3d12::D3D12DescriptorHeapManager::Config{})) {
         PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12Device] descriptor heaps init failed" << std::endl;
@@ -679,6 +829,17 @@ void D3D12Device::reportDeviceRemoval(HRESULT reason) {
 // 生命周期 / 帧循环
 // ============================================================================
 
+void d3d12::twin_audit::Publish() {
+    if (auto* trace = d3d12::twin_audit::Active()) {
+        trace->ReportPage([](const std::string& row) {
+            PRIMAL_LOG_STREAM(Info, "RHI.D3D12") << "[P1PageCS] " << row << std::endl;
+        });
+        trace->Report([](const std::string& row) {
+            PRIMAL_LOG_STREAM(Info, "RHI.D3D12") << "[P1Twin] " << row << std::endl;
+        });
+    }
+}
+
 void D3D12Device::shutdownImpl() {
     // 等 GPU 全安静再释放（fence 目标值语义，无帧数算术）。
     if (device_ && graphicsQueue_ && fencePool_.GetCompletedValue() != UINT64_MAX) {
@@ -712,9 +873,11 @@ void D3D12Device::shutdownImpl() {
     descriptorSetAllocator_.Shutdown();
     commandBufferAllocator_.Shutdown();
     syncAllocator_.Shutdown();
+    queryPoolAllocator_.Shutdown();
     renderPasses_.clear();
     stateTracker_ = d3d12::D3D12StateTracker{};
     gc_.Flush();
+    d3d12::twin_audit::Publish();
     descriptorHeaps_.Shutdown();
 
     // F0-4: D3D12MA allocator 释放（Release，与 createAllocator 严格成对）。
@@ -725,6 +888,7 @@ void D3D12Device::shutdownImpl() {
     }
     // Debug 对象泄漏报告：release 本体前先摘除设备引用。
     if (device_ && infoQueue_) {
+        FinishValidationObservation();
         infoQueue_.Reset();
     }
     if (device_) {
@@ -741,14 +905,16 @@ void D3D12Device::shutdownImpl() {
     warp_ = false;
 }
 
-void D3D12Device::waitIdleImpl() const {
+void D3D12Device::waitIdleImpl() const { (void)WaitIdleConfirmed(); }
+
+bool D3D12Device::WaitIdleConfirmed() const {
     // const 语义下的等待：fence 目标值递增 + CPU 事件等待。
     auto* self = const_cast<D3D12Device*>(this);
-    if (!device_ || !graphicsQueue_) return;
+    if (!device_ || !graphicsQueue_) return false;
     const HRESULT reason = device_->GetDeviceRemovedReason();
     if (reason != S_OK) {
         self->reportDeviceRemoval(reason);
-        return;
+        return false;
     }
     const u64 target = self->fencePool_.NextTarget();
     if (self->fencePool_.Signal(graphicsQueue_.Get(), target)) {
@@ -758,8 +924,28 @@ void D3D12Device::waitIdleImpl() const {
             PRIMAL_LOG_STREAM(Warn, "RHI.D3D12")
                 << "[D3D12:init/wait] waitIdle fence wait TIMEOUT (10000ms, target="
                 << target << ")" << std::endl;
+            return false;
         }
+        return device_->GetDeviceRemovedReason() == S_OK;
     }
+    return false;
+}
+
+bool D3D12Device::TryBeginFrame() {
+    if (!IsValid()) return false;
+    // Submit records both guards on the DIRECT queue's fence. Do not
+    // advance the GC, descriptor epochs or upload offset until both pass.
+    return TryBeginGuardedFrame(frameCount_, desc_.maxFramesInFlight,
+        [this](u32 slot) { return descriptorHeaps_.FrameGuard(slot); },
+        uploadRing_.NextFrameGuard(),
+        [this](u64 target) {
+            if (fencePool_.Wait(target, 10000)) return true;
+            PRIMAL_LOG_STREAM(Error, "RHI.D3D12")
+                << "[D3D12Device] frame reuse unconfirmed (target=" << target
+                << ", completed=" << fencePool_.GetCompletedValue() << ")" << std::endl;
+            return false;
+        },
+        [this] { RHIDevice<D3D12Device>::BeginFrame(); });
 }
 
 void D3D12Device::beginFrameImpl() {
@@ -767,8 +953,8 @@ void D3D12Device::beginFrameImpl() {
     DrainInfoQueueMessages("beginFrame");
     currentFrameIndex_ = static_cast<u32>(frameCount_ % desc_.maxFramesInFlight);
     // 帧槽推进：staging 环 + 描述符槽轮转（复用判定 = fence 完成值）。
-    uploadRing_.BeginFrame();
-    descriptorHeaps_.BeginFrame(currentFrameIndex_, fencePool_);
+    uploadRing_.AdvanceAfterWait();
+    descriptorHeaps_.AdvanceAfterWait(currentFrameIndex_, fencePool_);
     // R22-S1：首个 BeginFrame = init 期结算点（宿主资源加载在帧循环之前
     // 完成——此处的唯一 sampler 内容数/高水位即 init 阶段总账）。无
     // BeginFrame 宿主（M 系列测试 harness 形态）不经过本行，init 证据
@@ -1108,6 +1294,13 @@ void D3D12Device::destroyBufferImpl(ResourceHandle handle) {
             << "[D3D12Device] double-free buffer handle=" << handle << " — skipping" << std::endl;
         return;
     }
+    if (descriptorHeaps_.stableTables_ && P1ChecksInfoQueue() && sourceReleaseTraceCount_ < 128) {
+        ++sourceReleaseTraceCount_;
+        const auto& desc = GetBuffer(handle)->GetBufferDesc();
+        PRIMAL_LOG_STREAM(Info, "RHI.D3D12")
+            << "[P1SourceRelease] type=Buffer handle=" << bufferAllocator_.MakeHandle(static_cast<u32>(handle))
+            << " size=" << desc.size << " name=" << desc.name << std::endl;
+    }
     stateTracker_.UnregisterResource(handle, false);  // M5+R16-A：与纹理对称，按类型注销
     bufferAllocator_.Free(static_cast<u32>(handle));
 }
@@ -1175,6 +1368,13 @@ void D3D12Device::destroyTextureImpl(ResourceHandle handle) {
         PRIMAL_LOG_STREAM(Error, "RHI")
             << "[D3D12Device] double-free texture handle=" << handle << " — skipping" << std::endl;
         return;
+    }
+    if (descriptorHeaps_.stableTables_ && P1ChecksInfoQueue() && sourceReleaseTraceCount_ < 128) {
+        ++sourceReleaseTraceCount_;
+        const auto& desc = GetTexture(handle)->GetTextureDesc();
+        PRIMAL_LOG_STREAM(Info, "RHI.D3D12")
+            << "[P1SourceRelease] type=Texture handle=" << handle
+            << " size=" << desc.size.x << "x" << desc.size.y << " name=" << desc.name << std::endl;
     }
     stateTracker_.UnregisterResource(handle, true);  // R16-A：按 (id, texture) 注销
     textureAllocator_.Free(static_cast<u32>(handle));
@@ -1314,9 +1514,13 @@ void D3D12Device::destroyCommandBufferImpl(CommandBufferHandle handle) {
     if (handle == handles::INVALID_COMMAND_BUFFER) return;
     d3d12::D3D12CommandBufferImpl* cmd = GetCommandBuffer(handle);
     if (!cmd) return;
-    // Submitted 态兜底同步（Vulkan B8 同款：destroy 前补齐 fence 等待）。
-    if (cmd->GetState() == CommandBufferState::Submitted) {
-        cmd->WaitForCompletion();
+    // A failed shared Signal can leave an executed list without a fence.
+    // A failed wait does not prove that the allocator can be released.
+    const bool unconfirmed = uploadRing_.Failed() ||
+        (cmd->GetState() == CommandBufferState::Submitted && !cmd->WaitForCompletion());
+    if (unconfirmed && !IsDeviceRemoved() && !WaitIdleConfirmed()) {
+        PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12Device] retaining list pending confirmed GPU completion";
+        return;
     }
     UnregisterCommandBuffer(handle);
     commandBufferAllocator_.Free(static_cast<u32>(handle));
@@ -1331,13 +1535,22 @@ u64 D3D12Device::ExecuteAndSignal(ID3D12GraphicsCommandList* list) {
     // 直连路径若缺 pre drain，层内在 ExecuteCommandLists 里 AV（二十测
     // D3D12SDKLayers+0xf2d3e 崩溃形态）时录制期消息全部随进程丢失。
     DrainInfoQueueMessages("pre-execute");
+    if (!uploadRing_.SubmitRecordedBuffers()) {
+        DrainInfoQueueMessages("copy-submit-failed");
+        return 0;
+    }
     ID3D12CommandList* lists[] = {list};
     graphicsQueue_->ExecuteCommandLists(1, lists);
     // R21-D：post-execute drain——debug 层对命令列表的提交期验证
     //（ExecuteCommandLists 内同步执行）在此已入存储。
     DrainInfoQueueMessages("post-execute");
     const u64 target = fencePool_.NextTarget();
-    if (!fencePool_.Signal(graphicsQueue_.Get(), target)) return 0;
+    if (!fencePool_.Signal(graphicsQueue_.Get(), target)) {
+        uploadRing_.failed_ = true;
+        return 0;
+    }
+    descriptorHeaps_.OnSubmit(target);
+    uploadRing_.OnSubmitConsumed(target);
     return target;
 }
 
@@ -1356,11 +1569,23 @@ bool D3D12Device::submitImpl(const QueueSubmitInfo& info) {
         return false;
     }
 
+    // Match direct Submit. Reset closes a canceled list, it does not make it executable.
+    if (!cmd->CanSubmit() || !cmd->ValidateTables()) return false;
+
     // 设备丢失 fail-fast 观测。
     const HRESULT reason = device_->GetDeviceRemovedReason();
     if (reason != S_OK) {
         reportDeviceRemoval(reason);
         return false;
+    }
+
+    d3d12::D3D12SyncObject* sync = nullptr;
+    if (info.signalFence != handles::INVALID_SYNC) {
+        sync = GetSync(info.signalFence);
+        if (!sync || !sync->GetFence()) {
+            PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12Device] invalid signalFence";
+            return false;
+        }
     }
 
     // wait/signalSemaphore：D3D12 无 GPU-GPU semaphore——接受并忽略
@@ -1378,8 +1603,10 @@ bool D3D12Device::submitImpl(const QueueSubmitInfo& info) {
     }
 
     // 帧槽设施的护栏登记（该提交消费本槽描述符/staging 分配）。
-    descriptorHeaps_.OnSubmit(target);
-    uploadRing_.OnSubmitConsumed(target);
+    cmd->OnDeviceSubmit(target);
+    cmd->OnSubmitted(frameTraceBeginFrameSeq_, target);
+    // The shared fence already covers the list even if a secondary signal fails.
+    cmd->SetState(CommandBufferState::Submitted);
 
     // R21-C 逐提交埋点 + 宿主帧生命周期探测器：连续多次提交而无
     // BeginFrame（submitSeq 持续领先 beginFrameSeq）说明宿主不驱动设备帧
@@ -1420,20 +1647,10 @@ bool D3D12Device::submitImpl(const QueueSubmitInfo& info) {
     frameTraceMigrations_ = 0;
     frameTraceSetCreates_ = 0;
 
-    // signalFence（RenderSystem frameFences_）：目标值 = 该 sync 对象上次 +1，
-    // 队列 Signal——WaitForSync 即 CPU 事件等待。无 signalFence 时同步等
-    // 待共享 fence，供命令缓冲 destroy 兜底。
-    if (info.signalFence != handles::INVALID_SYNC) {
-        if (d3d12::D3D12SyncObject* sync = GetSync(info.signalFence)) {
-            const u64 syncTarget = sync->NextSignalValue();
-            if (FAILED(graphicsQueue_->Signal(sync->GetFence(), syncTarget))) {
-                PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12Device] signalFence Signal failed" << std::endl;
-                return false;
-            }
-        }
+    if (sync && FAILED(graphicsQueue_->Signal(sync->GetFence(), sync->NextSignalValue()))) {
+        PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12Device] signalFence Signal failed" << std::endl;
+        return false;
     }
-    cmd->OnDeviceSubmit(target);
-    cmd->SetState(CommandBufferState::Submitted);  // Vulkan B8 同款状态推进
     return true;
 }
 
@@ -1466,17 +1683,37 @@ void D3D12Device::destroySyncImpl(SyncHandle handle) {
 }
 
 // ============================================================================
-// Query pool（M1 清单外——显式不支持，M3+ timestamp 接管）
+// Query pool（P0：D3D12 GPU 时间戳 query heap + readback + fence 后读回）
 // ============================================================================
 
-QueryPoolHandle D3D12Device::createQueryPoolImpl(const QueryPoolDesc&) {
-    PRIMAL_LOG_STREAM(Warn, "RHI")
-        << "[D3D12Device] query pool NOT-IMPLEMENTED in M1 (timestamp audit stub active)" << std::endl;
-    return handles::INVALID_QUERY_POOL;
+QueryPoolHandle D3D12Device::createQueryPoolImpl(const QueryPoolDesc& desc) {
+    if (!device_ || desc.queryCount == 0) return handles::INVALID_QUERY_POOL;
+    const u32 id = queryPoolAllocator_.Allocate();
+    d3d12::D3D12QueryPool* pool = queryPoolAllocator_.Get(id);
+    if (!pool || !pool->Initialize(device_.Get(), desc.type, desc.queryCount, timestampFrequencyHz_)) {
+        queryPoolAllocator_.Free(id);
+        return handles::INVALID_QUERY_POOL;
+    }
+    return QueryPoolHandle(id);
 }
-void D3D12Device::destroyQueryPoolImpl(QueryPoolHandle) {}
-bool D3D12Device::getQueryPoolResultsImpl(QueryPoolHandle, u32, u32, void*, size_t) {
-    return false;
+
+void D3D12Device::destroyQueryPoolImpl(QueryPoolHandle handle) {
+    if (handle == handles::INVALID_QUERY_POOL) return;
+    d3d12::D3D12QueryPool* pool = GetQueryPool(handle);
+    if (!pool) return;
+    // Graph growth can replace the pool while a submitted list still
+    // references its query heap and readback storage.
+    auto retired = std::make_shared<d3d12::D3D12QueryPool>(std::move(*pool));
+    queryPoolAllocator_.Free(static_cast<u32>(handle));
+    gc_.DeferredDestroy([retired = std::move(retired)] { retired->Shutdown(); });
+}
+
+bool D3D12Device::getQueryPoolResultsImpl(QueryPoolHandle handle, u32 firstQuery,
+                                          u32 queryCount, void* data, size_t stride) {
+    d3d12::D3D12QueryPool* pool = GetQueryPool(handle);
+    if (!pool) return false;
+    const u64 completed = fencePool_.GetCompletedValue();
+    return pool->GetResults(firstQuery, queryCount, data, stride, completed);
 }
 
 // ============================================================================
@@ -1568,6 +1805,35 @@ DescriptorSetHandle D3D12Device::createDescriptorSetImpl(const DescriptorSetDesc
         descriptorSetAllocator_.Free(id);
         return handles::INVALID_DESCRIPTOR_SET;
     }
+    if (descriptorHeaps_.stableTables_) {
+        set->sources_.main.resize(set->MainCount());
+        set->sources_.samplers.resize(set->SamplerCount());
+    }
+    {
+        auto* trace = d3d12::twin_audit::Active();
+        if (trace) trace->Create(id, d3d12::twin_audit::Location(*set));
+        if ((trace && trace->ExactEnabled()) || descriptorHeaps_.stableTables_) {
+            const auto* layout = GetDescriptorSetLayout(set->GetLayout());
+            if (!layout) {
+                if (descriptorHeaps_.stableTables_) RejectTable("missing set layout");
+                else if (trace) trace->Unknown();
+            } else for (const auto& b : layout->GetBindings()) {
+                if (!d3d12::UsesExactComputeView(b)) continue;
+                const bool image = b.descriptorType != DescriptorType::StorageBuffer;
+                if (!image && !b.readonly) continue;
+                d3d12::D3D12DescriptorSetLayout::BindingClass row;
+                if (layout->QueryBindingTyped(b.binding, D3D12_DESCRIPTOR_RANGE_TYPE_SRV, row) &&
+                    row.hasMain && !row.twin && row.count == 1 && row.mainOffset < set->MainCount()) {
+                    if (trace && trace->ExactEnabled()) trace->ExpectRead(id, b.binding, row.mainOffset, image);
+                    if (descriptorHeaps_.stableTables_) {
+                        using Kind = d3d12::DescriptorSource::Kind;
+                        set->sources_.main[row.mainOffset].kind = image ? Kind::TextureSrv : Kind::Buffer;
+                    }
+                } else if (descriptorHeaps_.stableTables_) RejectTable("unresolved exact read");
+                else if (trace) trace->Unknown();
+            }
+        }
+    }
     ++frameTraceSetCreates_;  // R21-C：FRAME_TRACE 逐提交计数
     return DescriptorSetHandle(id);
 }
@@ -1582,7 +1848,79 @@ void D3D12Device::destroyDescriptorSetImpl(DescriptorSetHandle handle) {
             << " — skipping" << std::endl;
         return;
     }
+    if (descriptorHeaps_.stableTables_) {
+        for (const auto& src : GetDescriptorSet(handle)->sources_.main)
+            if (src.kind == d3d12::DescriptorSource::Kind::Buffer)
+                descriptorHeaps_.bufferViewSources_.Free(src.slot);
+    }
+    if (auto* trace = d3d12::twin_audit::Active()) trace->Free(handle);
     descriptorSetAllocator_.Free(static_cast<u32>(handle));
+}
+
+bool D3D12Device::RejectTable(const char* reason) {
+    // Barrier state is advanced while recording. Do not resume this device
+    // after dropping such a list, even if the queue later becomes idle.
+    if (!descriptorFailure_) {
+        PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12Device] rejected descriptor table: " << reason;
+        if (auto* trace = d3d12::twin_audit::Active()) trace->Unknown();
+    }
+    descriptorFailure_ = true;
+    return false;
+}
+
+bool D3D12Device::ValidateSource(const d3d12::DescriptorSource& source) {
+    using Kind = d3d12::DescriptorSource::Kind;
+    switch (source.kind) {
+        case Kind::TextureSrv:
+        case Kind::TextureUav: {
+            auto* texture = textureAllocator_.GetChecked(source.handle);
+            return texture && source.slot == (source.kind == Kind::TextureSrv ?
+                texture->SrvSlot() : texture->UavSlot());
+        }
+        case Kind::Buffer:
+            return bufferAllocator_.IsValidHandle(source.handle);
+        case Kind::Sampler: {
+            auto* sampler = samplerAllocator_.GetChecked(source.handle);
+            return sampler && source.slot == sampler->Slot();
+        }
+        default: return false;
+    }
+}
+
+bool D3D12Device::PrepareStableTable(d3d12::D3D12DescriptorSet* set, bool writing) {
+    if (descriptorFailure_) return false;
+    if (!set) return RejectTable("unresolved set");
+    auto& sources = set->sources_;
+    auto& heaps = descriptorHeaps_;
+    const u64 epoch = heaps.SlotEpoch(currentFrameIndex_);
+    const bool fresh = sources.NeedsRange(writing, set->OwnerSlot(), set->OwnerEpoch(), currentFrameIndex_, epoch);
+    if (!writing && !sources.Valid([this](const auto& source) { return ValidateSource(source); }))
+        return RejectTable("unwritten required view or expired generation");
+    // Fully rewritten tables need no old resource at all. Wait until bind
+    // to validate the final contents and materialize a new immutable range.
+    if (!fresh && (writing || sources.published)) return true;
+    u32 base = set->BaseSlot();
+    if (fresh && set->MainCount() && !heaps.AllocShaderVisible(set->MainCount(), base))
+        return RejectTable("main range exhausted");
+    if (!writing) {
+        if (set->SamplerCount() && !ResolveSharedSamplerRegion(set))
+            return RejectTable("sampler range exhausted");
+        for (u32 i = 0; i < set->MainCount(); ++i) {
+            const auto& src = sources.main[i];
+            if (src.kind == d3d12::DescriptorSource::Kind::Empty) continue;
+            const auto cpu = src.kind == d3d12::DescriptorSource::Kind::Buffer
+                ? heaps.CbvSrvUavLimboCpuHandle(src.slot) : heaps.CbvSrvUavShadowCpuHandle(src.slot);
+            device_->CopyDescriptorsSimple(1, heaps.CbvSrvUavShadowCpuHandle(base + i), cpu,
+                                           D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            heaps.CopyCbvSrvUavShadowToVisible(base + i);
+        }
+    }
+    if (fresh) ++frameTraceMigrations_;
+    set->baseSlot_ = base;
+    set->ownerSlot_ = currentFrameIndex_;
+    set->ownerEpoch_ = epoch;
+    sources.published = !writing;
+    return true;
 }
 
 void D3D12Device::EnsureSetRegionCurrent(d3d12::D3D12DescriptorSet* set, u64 srcHandle) {
@@ -1659,7 +1997,11 @@ void D3D12Device::EnsureSetRegionCurrent(d3d12::D3D12DescriptorSet* set, u64 src
         const bool sameSlotStale = oldOwnerSlot == currentFrameIndex_;
         const bool fromLimbo = sameSlotStale
             && heaps.CbvSrvUavLimboMatches(oldOwnerSlot, oldOwnerEpoch);
+        // With a recycled source slot, the shadow copy no longer proves the old table.
+        if (auto* trace = d3d12::twin_audit::Active(); trace && !sameSlotStale &&
+            oldOwnerEpoch != heaps.SlotEpoch(oldOwnerSlot)) trace->Unknown();
         if (sameSlotStale && !fromLimbo) {
+            if (auto* trace = d3d12::twin_audit::Active()) trace->Unknown();
             // R41：全量打点（去 warned-once 已在 R39 落地）——22 条/轮
             // 已确认；本轮补帧号+序列号+base 归属（旧区段地址即 set 身份）。
             static std::atomic<u32> s_blSeq{0};
@@ -1730,6 +2072,16 @@ bool D3D12Device::ResolveSharedSamplerRegion(d3d12::D3D12DescriptorSet* set) {
         return true;
     }
     const u32 stale = sharing.FindByKey(key, set->SamplerSrcSlots(), count);
+    if (stale == SamplerTableSharingPolicy::kInvalidIndex && heaps.stableTables_) {
+        // A first bind or private fallback can be rebuilt from validated
+        // persistent sampler slots. Never resurrect an old physical range.
+        u32 base = 0;
+        if (!heaps.MaterializeSamplerRange(set->SamplerSrcSlots(), count, base)) return false;
+        set->samplerRegionShared_ = sharing.Register(key, base, slot, epoch, set->SamplerSrcSlots(), count)
+            != SamplerTableSharingPolicy::kInvalidIndex;
+        set->samplerBaseSlot_ = base;
+        return true;
+    }
     if (stale == SamplerTableSharingPolicy::kInvalidIndex) {
         // 条目缺失：仅可能是 sampler 持久槽 purge（SamplerHandle 销毁，见
         // FreeSampler）。不按处方重建——处方引用的持久槽可能已复用为不同
@@ -1866,13 +2218,28 @@ void D3D12Device::updateDescriptorSetsImpl(u32 writeCount, const WriteDescriptor
         return true;
     };
 
+    auto* trace = d3d12::twin_audit::Active();
     for (u32 w = 0; w < writeCount; ++w) {
         const WriteDescriptorSet& write = writes[w];
         d3d12::D3D12DescriptorSet* set = GetDescriptorSet(write.dstSet);
-        if (!set) continue;
-        EnsureSetRegionCurrent(set);  // 长寿命 set 跨帧护栏（见声明注释）
+        const bool stable = descriptorHeaps_.stableTables_;
+        if (stable && !PrepareStableTable(set, true)) return;
+        const auto rejectWrite = [&](const char* reason) {
+            if (!descriptorFailure_) {
+                PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12Device] descriptor write set=" << write.dstSet
+                    << " binding=" << write.dstBinding << " type=" << static_cast<u32>(write.descriptorType)
+                    << " count=" << write.descriptorCount;
+            }
+            RejectTable(reason);
+        };
+        if (!set) { if (trace) trace->Unknown(); continue; }
+        if (!stable) EnsureSetRegionCurrent(set);  // 长寿命 set 跨帧护栏（见声明注释）
         d3d12::D3D12DescriptorSetLayout* layout = GetDescriptorSetLayout(set->GetLayout());
-        if (!layout) continue;
+        if (!layout) {
+            if (stable) rejectWrite("unresolved write layout");
+            if (trace) trace->Unknown();
+            continue;
+        }
 
         d3d12::D3D12DescriptorSetLayout::BindingClass info;
         // R12-B（2026-11-13，ShadowFilter 布局 b0 双声明根修的写入侧半边）：
@@ -1910,9 +2277,17 @@ void D3D12Device::updateDescriptorSetsImpl(u32 writeCount, const WriteDescriptor
                 default:
                     break;  // sampler-only/未标型：维持首匹配原语义
             }
-            if (!(havePrefer
+            if (stable && (write.descriptorType == DescriptorType::Sampler ||
+                           write.descriptorType == DescriptorType::CombinedImageSampler)) {
+                if (!layout->QueryBindingWithSampler(write.dstBinding, info)) {
+                    rejectWrite("unresolved sampler binding");
+                    return;
+                }
+            } else if (!(havePrefer
                   && layout->QueryBindingTyped(write.dstBinding, prefer, info))
                 && !layout->QueryBinding(write.dstBinding, info)) {
+                if (stable) rejectWrite("unresolved write binding");
+                if (trace) trace->Unknown();
                 continue;
             }
         }
@@ -1924,8 +2299,31 @@ void D3D12Device::updateDescriptorSetsImpl(u32 writeCount, const WriteDescriptor
         // bufferInfo 的 write 不会落到 sampler 项）。解析失败（线性区耗尽，
         // 已留日志）= 本 write 的 sampler 项跳过。
         u32 samplerRangeBase = d3d12::D3D12DescriptorHeapManager::kInvalidSlot;
+        using Source = d3d12::DescriptorSource;
+        const auto fits = [&](const auto& row) {
+            return d3d12::DescriptorSources::Fits(write.dstArrayElement, write.descriptorCount, row.count)
+                && (!row.hasMain || d3d12::DescriptorSources::Fits(row.mainOffset, row.count, set->MainCount()))
+                && (!row.hasSampler || d3d12::DescriptorSources::Fits(row.samplerOffset, row.count, set->SamplerCount()));
+        };
+        if (stable && (!fits(info) || !d3d12::DescriptorSources::Accepts(info.declared, write))) {
+            PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12Device] incompatible descriptor write set=" << write.dstSet
+                << " binding=" << write.dstBinding << " declared=" << unsigned(info.declared)
+                << " received=" << unsigned(write.descriptorType) << " count=" << write.descriptorCount;
+            RejectTable("write exceeds binding or has wrong source");
+            return;
+        }
         if (info.hasSampler && write.imageInfo && !(info.hasMain && write.bufferInfo)) {
-            samplerRangeBase = ResolveSamplerRegionForWrite(set, writes, writeCount, w);
+            if (stable) {
+                for (u32 e = 0; e < write.descriptorCount; ++e) {
+                    const auto handle = write.imageInfo[e].sampler;
+                    const auto* sampler = GetSampler(handle);
+                    if (!sampler || u64(handle) > ~u32(0)) { RejectTable("invalid sampler"); return; }
+                    const u32 index = info.samplerOffset + write.dstArrayElement + e;
+                    set->samplerSrcSlots_.data()[index] = sampler->Slot();
+                    set->sources_.samplers[index] = {
+                        samplerAllocator_.MakeHandle(static_cast<u32>(handle)), sampler->Slot(), Source::Kind::Sampler};
+                }
+            } else samplerRangeBase = ResolveSamplerRegionForWrite(set, writes, writeCount, w);
         }
 
         // R14（2026-11-16，compute 根签名 t/u 覆盖根修的写入侧半边）：把
@@ -1939,21 +2337,60 @@ void D3D12Device::updateDescriptorSetsImpl(u32 writeCount, const WriteDescriptor
         // 视图（RAW SRV/UAV）恒可建。r12 双声明（两行均自然行）不进孪生
         // 配对——配对条件恰一侧 twin=true，语义与既有 per-write 声明类型
         // 选行（R12-B）正交。
+        // Both halves must come from the same write and array element. Record the actual
+        // shadow -> visible result, including skipped natural rows, before any log cap.
+        const u64 request = trace ? trace->Request() : 0;
+        auto note = [&](const auto& row, u32 e, bool image, bool written) {
+            if (stable && !written) RejectTable("skipped main view");
+            if (!trace) return;
+            const u64 element = u64(write.dstArrayElement) + e;
+            if (set->OwnerSlot() != currentFrameIndex_ ||
+                set->OwnerEpoch() != descriptorHeaps_.SlotEpoch(currentFrameIndex_) ||
+                (!written && row.mainType == D3D12_DESCRIPTOR_RANGE_TYPE_CBV)) {
+                trace->Unknown();
+                return;
+            }
+            d3d12::twin_audit::View view{request, write.dstBinding, element, row.count, row.mainOffset + element,
+                row.mainType == D3D12_DESCRIPTOR_RANGE_TYPE_UAV, row.twin, image, written};
+            view.cbv = row.mainType == D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
+            trace->Write(write.dstSet, d3d12::twin_audit::Location(*set), view);
+        };
         auto writeMainRow =
             [&](const d3d12::D3D12DescriptorSetLayout::BindingClass& rowInfo) {
+            if (stable && !fits(rowInfo)) { RejectTable("paired view outside table"); return; }
             for (u32 e = 0; e < write.descriptorCount; ++e) {
                 // --- 主段（CBV/SRV/UAV）---
             if (rowInfo.hasMain && write.bufferInfo) {
                 const DescriptorBufferInfo& bi = write.bufferInfo[e];
                 d3d12::D3D12Buffer* buffer = GetBuffer(bi.buffer);
-                if (!buffer) continue;
+                if (!buffer) {
+                    if (stable) RejectTable("invalid buffer");
+                    if (trace) trace->Unknown();
+                    continue;
+                }
                 const u32 slot = set->BaseSlot() + rowInfo.mainOffset + write.dstArrayElement + e;
                 // R19-4 断言布防：write 越出 set 区段/堆容量（dstArrayElement
                 // 或 descriptorCount 超 layout 声明）时崩在此行——堆写入槽位
                 // 无上界检查是本函数既有缺口（写越堆尾=CPU AV 于 D3D12 内部）。
                 assert(slot < descriptorHeaps_.CbvSrvUavCapacity());
                 // R13/T1 双写第一步：Create*View 落 shadow 堆（dst = shadow 槽）。
-                const D3D12_CPU_DESCRIPTOR_HANDLE dst = descriptorHeaps_.CbvSrvUavShadowCpuHandle(slot);
+                auto dst = descriptorHeaps_.CbvSrvUavShadowCpuHandle(slot);
+                if (stable) {
+                    auto& src = set->sources_.main[slot - set->BaseSlot()];
+                    if (src.kind != Source::Kind::Empty && src.kind != Source::Kind::Buffer) {
+                        RejectTable("buffer assigned to image slot");
+                        return;
+                    }
+                    if (src.slot == d3d12::D3D12DescriptorHeapManager::kInvalidSlot)
+                        src.slot = descriptorHeaps_.bufferViewSources_.Alloc();
+                    if (src.slot == d3d12::D3D12DescriptorHeapManager::kInvalidSlot) {
+                        RejectTable("buffer view store exhausted");
+                        return;
+                    }
+                    src.kind = Source::Kind::Buffer;
+                    src.handle = bufferAllocator_.MakeHandle(static_cast<u32>(bi.buffer));
+                    dst = descriptorHeaps_.CbvSrvUavLimboCpuHandle(src.slot);
+                }
                 // R17（run 43876024964 根修）：RAW SRV/UAV 的 NumElements 必须
                 // 落在资源内。宿主 range=~0ull（VK_WHOLE_SIZE 约定）此前被
                 // UINT 截断成 0xFFFFFFFF——对 400000B 的 visible_cluster_list
@@ -1971,19 +2408,28 @@ void D3D12Device::updateDescriptorSetsImpl(u32 writeCount, const WriteDescriptor
                 // fail-soft 护栏：UAV 视图被跳过时不得镜像 shadow→visible
                 //（该槽保留旧内容=死槽，shader 不访问即合法——同 R14 纹理
                 // 孪生行"无 UAV 持久槽照旧 continue"口径）。
+                if (stable && rowInfo.mainType != D3D12_DESCRIPTOR_RANGE_TYPE_CBV &&
+                    !d3d12::DescriptorSources::RawRange(bi.offset, viewBytes)) {
+                    RejectTable("invalid raw buffer range");
+                    return;
+                }
                 bool viewWritten = true;
                 switch (rowInfo.mainType) {
                     case D3D12_DESCRIPTOR_RANGE_TYPE_CBV: {
                         // CBV 尺寸须 256 倍数；BufferLocation 256 对齐（烘焙偏移）。
                         D3D12_CONSTANT_BUFFER_VIEW_DESC cbv{};
-                        cbv.BufferLocation = buffer->GetGpuAddress() + bi.offset;
+                        const auto address = buffer->GetGpuAddress();
+                        const auto nativeWidth = buffer->GetNativeResource()->GetDesc().Width;
+                        cbv.BufferLocation = address + bi.offset;
                         cbv.SizeInBytes = d3d12::ConstantBufferViewSize(
-                            buffer->GetBufferDesc().size, buffer->GetNativeResource()->GetDesc().Width,
-                            bi.offset, bi.range);
-                        if (!cbv.SizeInBytes) {
+                            buffer->GetBufferDesc().size, nativeWidth, bi.offset, bi.range);
+                        if (!cbv.SizeInBytes || !address || cbv.BufferLocation < address ||
+                            cbv.BufferLocation % D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT != 0) {
                             PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12Device] invalid CBV offset/range set="
                                 << write.dstSet << " binding=" << write.dstBinding << " offset=" << bi.offset
-                                << " range=" << bi.range << " size=" << buffer->GetBufferDesc().size << std::endl;
+                                << " range=" << bi.range << " size=" << buffer->GetBufferDesc().size
+                                << " nativeWidth=" << nativeWidth << " address=" << address << std::endl;
+                            viewWritten = false;
                             native->CreateConstantBufferView(nullptr, dst);
                             break;
                         }
@@ -1995,12 +2441,13 @@ void D3D12Device::updateDescriptorSetsImpl(u32 writeCount, const WriteDescriptor
                         {
                             static std::atomic<u32> s_cbvAuditCount{0};
                             if (s_cbvAuditCount.fetch_add(1, std::memory_order_relaxed) < 8) {
-                                PRIMAL_LOG_STREAM(Error, "RHI")
+                                PRIMAL_LOG_STREAM(Info, "RHI")
                                     << "[D3D12_CBV] set=" << write.dstSet
                                     << " binding=" << write.dstBinding
                                     << " va=0x" << std::hex << cbv.BufferLocation
                                     << std::dec << " viewSize=" << cbv.SizeInBytes
                                     << " bufSize=" << buffer->GetBufferDesc().size
+                                    << " nativeWidth=" << nativeWidth << " offset=" << bi.offset
                                     << " heapDefault="
                                     << (buffer->GetHeapType() == D3D12_HEAP_TYPE_DEFAULT ? 1 : 0)
                                     << " name='" << buffer->GetBufferDesc().name << "'"
@@ -2086,7 +2533,8 @@ void D3D12Device::updateDescriptorSetsImpl(u32 writeCount, const WriteDescriptor
                 // 双写第二步：shadow → visible 同槽（ClassifyBinding 只产
                 // CBV/SRV/UAV 三值，default 分支不可达；三分支统一在此镜像）。
                 // fail-soft 跳过的 UAV 槽不镜像（死槽保留旧内容）。
-                if (viewWritten) descriptorHeaps_.CopyCbvSrvUavShadowToVisible(slot);
+                if (viewWritten && !stable) descriptorHeaps_.CopyCbvSrvUavShadowToVisible(slot);
+                note(rowInfo, e, false, viewWritten);
             }
             // --- 图像/sampler 段（拷贝现成描述符——纹理创建时已建 SRV/UAV）---
             else if (write.imageInfo) {
@@ -2095,6 +2543,8 @@ void D3D12Device::updateDescriptorSetsImpl(u32 writeCount, const WriteDescriptor
                     d3d12::D3D12Texture* texture = GetTexture(ii.imageView);
                     const u32 kindBase = rowInfo.mainType == D3D12_DESCRIPTOR_RANGE_TYPE_UAV ? 0u : 2u;
                     if (!texture) {
+                        if (stable) RejectTable("invalid image");
+                        if (trace) trace->Unknown();
                         // R29/R30：此处此前静默 continue——imageInfo 句柄解析失败
                         // 是"输出恒零"家族（TAA/shadow imageStore 链）的候选死因
                         // 之一；(set,binding,kind) 去重点名（init 期孪生行合法
@@ -2113,6 +2563,7 @@ void D3D12Device::updateDescriptorSetsImpl(u32 writeCount, const WriteDescriptor
                     const u32 srcSlot = rowInfo.mainType == D3D12_DESCRIPTOR_RANGE_TYPE_UAV
                         ? texture->UavSlot() : texture->SrvSlot();
                     if (srcSlot == d3d12::D3D12Texture::kInvalidDescriptorSlot) {
+                        note(rowInfo, e, true, false);
                         // R29/R30：同上——纹理无持久 SRV/UAV 槽（desc 缺 usage
                         // 位）时此分支静默丢弃描述符写入，输出纹理恒零。
                         if (!skipSeenOrRecord(write.dstSet, write.dstBinding, kindBase + 1u)) {
@@ -2146,11 +2597,22 @@ void D3D12Device::updateDescriptorSetsImpl(u32 writeCount, const WriteDescriptor
                     assert(dstSlot < descriptorHeaps_.CbvSrvUavCapacity());  // R19-4 断言布防（同上）
                     // R13/T1 双写：源读纹理持久槽的 shadow 副本（原实现读
                     // visible 堆 = #654），先落 shadow(dst) 再镜像 visible(dst)。
-                    native->CopyDescriptorsSimple(
-                        1, descriptorHeaps_.CbvSrvUavShadowCpuHandle(dstSlot),
-                        descriptorHeaps_.CbvSrvUavShadowCpuHandle(srcSlot),
-                        D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-                    descriptorHeaps_.CopyCbvSrvUavShadowToVisible(dstSlot);
+                    if (stable) {
+                        auto& src = set->sources_.main[dstSlot - set->BaseSlot()];
+                        const auto kind = kindBase == 0 ? Source::Kind::TextureUav : Source::Kind::TextureSrv;
+                        if (src.kind != Source::Kind::Empty && src.kind != kind) {
+                            RejectTable("wrong image view type");
+                            return;
+                        }
+                        src = {ii.imageView, srcSlot, kind};
+                    } else {
+                        native->CopyDescriptorsSimple(
+                            1, descriptorHeaps_.CbvSrvUavShadowCpuHandle(dstSlot),
+                            descriptorHeaps_.CbvSrvUavShadowCpuHandle(srcSlot),
+                            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+                        descriptorHeaps_.CopyCbvSrvUavShadowToVisible(dstSlot);
+                    }
+                    note(rowInfo, e, true, true);
                 }
                 if (rowInfo.hasSampler) {
                     // R22-S1：无逐项动作——sampler 区间内容已由写入级解析
@@ -2196,11 +2658,18 @@ void D3D12Device::updateDescriptorSetsImpl(u32 writeCount, const WriteDescriptor
 
 bool D3D12Device::UploadBufferDataViaRing(ID3D12Resource* dst, const void* data,
                                           u64 size, u64 dstOffset) {
-    if (!dst || !data || size == 0) return false;
+    const bool recording = IsFrameRecording();
+    // Several legacy mesh upload callers can only log errors. A partial
+    // upload must also stop their command list from reaching the queue.
+    const auto reject = [&]() {
+        if (recording) uploadRing_.failed_ = true;
+        return false;
+    };
+    if (!dst || !data || !size) return reject();
     d3d12::D3D12UploadRing::Allocation alloc = uploadRing_.Allocate(size);
     if (alloc.overflow) {
         // 容量耗尽：排干在飞后重试一次（Vulkan/Metal 同款约定）。
-        uploadRing_.FlushBlocking();
+        if (!uploadRing_.FlushBlocking()) return reject();
         alloc = uploadRing_.Allocate(size);
         if (alloc.overflow) {
             // R20-B：上传失败不再静默——调用方（如 RenderMesh::Create）可能
@@ -2209,21 +2678,25 @@ bool D3D12Device::UploadBufferDataViaRing(ID3D12Resource* dst, const void* data,
                 << "[D3D12Device] ring upload FAILED (buffer): size=" << size
                 << " dstOffset=" << dstOffset << " (single shot > slot capacity?)"
                 << std::endl;
-            return false;
+            return reject();
         }
     }
     std::memcpy(alloc.cpuPtr, data, size);
-    uploadRing_.QueueCopyBuffer(alloc, dst, dstOffset, size);
+    if (recording) {
+        if (!uploadRing_.RecordBufferCopy(alloc, dst, dstOffset, size)) {
+            PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12Upload] failed to record DEFAULT buffer copy";
+            return reject();
+        }
+    } else {
+        uploadRing_.QueueCopyBuffer(alloc, dst, dstOffset, size);
+    }
     if (EnvFlag("PRIMAL_D3D12_UPLOAD_TRACE")) {
         PRIMAL_LOG_STREAM(Info, "RHI.D3D12")
             << "[D3D12Device] ring upload (buffer): size=" << size
             << " dstOffset=" << dstOffset << " stagingOffset=" << alloc.offset
-            << (IsFrameRecording() ? " [frame-queued]" : " [blocking]") << std::endl;
+            << (recording ? " [frame-queued]" : " [blocking]") << std::endl;
     }
-    if (!IsFrameRecording()) {
-        uploadRing_.FlushBlocking();  // 资产加载期语义：立即落 GPU
-    }
-    return true;
+    return recording || uploadRing_.FlushBlocking();
 }
 
 bool D3D12Device::UploadTextureDataViaRing(ID3D12Resource* texture, ResourceHandle textureId,
@@ -2269,7 +2742,7 @@ bool D3D12Device::UploadTextureDataViaRing(ID3D12Resource* texture, ResourceHand
         uploadRing_.Allocate(layout.totalBytes,
                              d3d12::D3D12UploadRing::TEXTURE_STAGING_ALIGNMENT);
     if (alloc.overflow) {
-        uploadRing_.FlushBlocking();
+        if (!uploadRing_.FlushBlocking()) return false;
         alloc = uploadRing_.Allocate(
             layout.totalBytes,
             d3d12::D3D12UploadRing::TEXTURE_STAGING_ALIGNMENT);
@@ -2315,7 +2788,7 @@ bool D3D12Device::UploadTextureDataViaRing(ID3D12Resource* texture, ResourceHand
             << (IsFrameRecording() ? " [frame-queued]" : " [blocking]") << std::endl;
     }
     if (!IsFrameRecording()) {
-        uploadRing_.FlushBlocking();
+        if (!uploadRing_.FlushBlocking()) return false;
     }
     return true;
 }

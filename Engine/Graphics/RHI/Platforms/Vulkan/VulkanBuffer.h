@@ -35,6 +35,7 @@ public:
 
     VkBuffer GetNativeBuffer() const { return vkBuffer_; }
     VmaAllocation GetAllocation() const { return allocation_; }
+    VkBufferUsageFlags UsageFlags() const { return vkUsageFlags_; }
 
 protected:
     // === RHIResource 接口 ===
@@ -42,6 +43,8 @@ protected:
     void* mapImpl(u64 offset, u64 size) override;
     void unmapImpl() override;
     bool updateDataImpl(const void* data, u64 size, u64 offset) override;
+
+    void DestroyAfterCompletion();
 
 private:
     VkBuffer vkBuffer_{VK_NULL_HANDLE};

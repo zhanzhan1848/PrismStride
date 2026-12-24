@@ -73,6 +73,17 @@ public:
                 const void* indices = nullptr, u32 indexCount = 0, 
                 rhi::DataIndexType indexType = rhi::DataIndexType::Unknown);
 
+    /// Allocates buffers and writes indices through the mapped path, but does not
+    /// upload vertices and does not Register(). Publish() after the batch fence.
+    bool CreateUnpublished(rhi::RHIDeviceBase* device,
+                           primal::id::id_type entityId,
+                           const void* vertices, u32 vertexCount, u32 vertexStride,
+                           const void* indices, u32 indexCount,
+                           rhi::DataIndexType indexType);
+
+    /// Inserts this mesh into the entity registry. Call once, after vertex data is visible.
+    void Publish();
+
     /**
      * @brief 销毁网格资源
      * @param device RHI设备指针
@@ -167,6 +178,13 @@ private:
      * @return 资源句柄
      */
     rhi::ResourceHandle CreateBuffer(rhi::RHIDeviceBase* device, const void* data, u64 size, rhi::BufferType type);
+
+    bool CreateInternal(rhi::RHIDeviceBase* device,
+                        primal::id::id_type entityId,
+                        const void* vertices, u32 vertexCount, u32 vertexStride,
+                        const void* indices, u32 indexCount,
+                        rhi::DataIndexType indexType,
+                        bool uploadVertices, bool publish);
 
     friend class RenderMeshTestHelper;
     friend class ForwardSceneRenderer;  // needs Register/Unregister to re-tag entity id

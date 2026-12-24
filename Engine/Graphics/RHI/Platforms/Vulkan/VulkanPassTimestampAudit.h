@@ -28,7 +28,21 @@ class Audit {
         }();
         return selected;
     }
+    // Frozen 8 + 20 * 16 functional switch script. Never expand the normal
+    // steady-state benchmark or select timestamp frames for another host.
+    static bool P1SwitchWindow() {
+        static const bool enabled = [] {
+            const auto* opt = std::getenv("PRIMAL_P1_SWITCH_TIMESTAMPS");
+            const auto* cycles = std::getenv("PRIMAL_P1_CYCLES");
+            const auto* trace = std::getenv("PRIMAL_P1_TRACE");
+            const auto* frames = std::getenv("SPONZA_MAX_FRAMES");
+            return opt && !std::strcmp(opt, "1") && cycles && !std::strcmp(cycles, "20") &&
+                   trace && *trace && frames && !std::strcmp(frames, "328");
+        }();
+        return enabled;
+    }
     static bool Selected(uint64_t frame) {
+        if (ContinuousProfile() && P1SwitchWindow()) return frame >= 8 && frame < 328;
         if (ContinuousProfile()) return frame >= 120 && frame < 720;
         return frame >= 128 && frame <= 240 && (frame - 128) % 16 == 0;
     }
@@ -53,8 +67,13 @@ class Audit {
         for(auto& s:slots_)if(vkCreateQueryPool(dev,&ci,nullptr,&s.pool)!=VK_SUCCESS){for(auto& x:slots_)if(x.pool){vkDestroyQueryPool(dev,x.pool,nullptr);x.pool=VK_NULL_HANDLE;}return false;}
         return true;
     }
-    void Read(uint32_t slot,uint64_t readFrame,uint64_t serial){
-        auto& data=slots_[slot];auto* ticket=owner_.tickets.Get(slot);if(!ticket||ticket->status!=Tickets::Status::Ready)return;
+    void Read(uint32_t slot,uint64_t readFrame,uint64_t serial,uint64_t drained=0){
+        auto& data=slots_[slot];auto* ticket=owner_.tickets.Get(slot);
+        if(!ticket || ticket->status != (drained ? Tickets::Status::Pending : Tickets::Status::Ready)) return;
+        char completion[96];
+        if (drained) std::snprintf(completion, sizeof(completion),
+            "unavailable completion_basis=p1_graphics_drain drain_ticket=%llu", (unsigned long long)drained);
+        else std::snprintf(completion, sizeof(completion), "%llu", (unsigned long long)serial);
         const auto elapsed=std::chrono::duration<long double,std::nano>(std::chrono::steady_clock::now()-data.begin).count();
         bool seen[4][9]{};const char* names[]={"DDGIGIGather","LumenDDGI","LumenDDGI_Far","ScreenProbeGI","EnvironmentVisibility.Trace","EnvironmentVisibility.Resolve","LumenSurfaceCache","DeferredLighting","FinalBlit"};
         for(uint32_t i=0;i<data.count;++i){const auto& p=data.pairs[i];for(int j=0;j<9;++j)if(p.graph>=1 && p.graph<=4 && std::strcmp(p.name,names[j])==0)seen[p.graph-1][j]=true;
@@ -63,12 +82,13 @@ class Audit {
                 const auto evaluated=Evaluate(int32_t(result),q[0].available,q[1].available,q[0].tick,q[1].tick,validBits_,period_,elapsed);
                 status=evaluated.reason;ns=evaluated.nanoseconds;}}
             char duration[80];if(std::strcmp(status,"accepted")==0)std::snprintf(duration,sizeof(duration),"%.3Lf",ns);else std::snprintf(duration,sizeof(duration),"unavailable");
-            char out[1024];std::snprintf(out,sizeof(out),"[VK_PASS_TIMESTAMP_AUDIT] source_frame=%llu read_frame=%llu slot=%u graph=%u pass=%s occurrence=%u begin_index=%u end_index=%u pool=%llu generation=%llu cmd=%llu fence=%llu ticket=%llu recorded_serial=%llu completion_serial=%llu device_generation=%llu host_bound_ns=%.21Lg vk_called=%u vk_result=%d start_tick=%llu end_tick=%llu start_available=%llu end_available=%llu valid_bits=%u period_ns=%.9g elapsed_ns=%s status=%s",
-                (unsigned long long)ticket->frame,(unsigned long long)readFrame,slot,p.graph,p.name,p.occurrence,p.first,p.first+1,(unsigned long long)(uintptr_t)data.pool,(unsigned long long)ticket->generation,(unsigned long long)ticket->command,(unsigned long long)ticket->fence,(unsigned long long)ticket->ticket,(unsigned long long)ticket->serial,(unsigned long long)serial,(unsigned long long)owner_.binding.Generation(),elapsed,unsigned(called),int(result),(unsigned long long)q[0].tick,(unsigned long long)q[1].tick,(unsigned long long)q[0].available,(unsigned long long)q[1].available,validBits_,period_,duration,status);Log(out);
+            char out[1024];std::snprintf(out,sizeof(out),"[VK_PASS_TIMESTAMP_AUDIT] source_frame=%llu read_frame=%llu slot=%u graph=%u pass=%s occurrence=%u begin_index=%u end_index=%u pool=%llu generation=%llu cmd=%llu fence=%llu ticket=%llu recorded_serial=%llu completion_serial=%s device_generation=%llu host_bound_ns=%.21Lg vk_called=%u vk_result=%d start_tick=%llu end_tick=%llu start_available=%llu end_available=%llu valid_bits=%u period_ns=%.9g elapsed_ns=%s status=%s",
+                (unsigned long long)ticket->frame,(unsigned long long)readFrame,slot,p.graph,p.name,p.occurrence,p.first,p.first+1,(unsigned long long)(uintptr_t)data.pool,(unsigned long long)ticket->generation,(unsigned long long)ticket->command,(unsigned long long)ticket->fence,(unsigned long long)ticket->ticket,(unsigned long long)ticket->serial,completion,(unsigned long long)owner_.binding.Generation(),elapsed,unsigned(called),int(result),(unsigned long long)q[0].tick,(unsigned long long)q[1].tick,(unsigned long long)q[0].available,(unsigned long long)q[1].available,validBits_,period_,duration,status);Log(out);
         }
         if(!data.graphs)Reject(ticket->frame,slot,"no_executed_graph");
         if (!ContinuousProfile()) for(uint32_t g=0;g<data.graphs && g<4;++g)for(int j=0;j<9;++j)if(!seen[g][j]){char out[256];std::snprintf(out,sizeof(out),"[VK_PASS_TIMESTAMP_AUDIT] source_frame=%llu read_frame=%llu slot=%u graph=%u pass=%s status=missing",(unsigned long long)ticket->frame,(unsigned long long)readFrame,slot,g+1,names[j]);Log(out);}
-        if(data.overflow)Log("[VK_PASS_TIMESTAMP_AUDIT] status=capacity_overflow");owner_.tickets.Retire(slot,ticket->generation);
+        if(data.overflow)Log("[VK_PASS_TIMESTAMP_AUDIT] status=capacity_overflow");
+        if (!drained) owner_.tickets.Retire(slot,ticket->generation);
     }
 public:
     uint64_t Begin(VulkanDevice* dev,VulkanCommandBuffer* cmd,uint64_t command,uint32_t slot,uint64_t fence,uint64_t frame){
@@ -114,6 +134,20 @@ public:
     }
     void EndPass(VulkanCommandBuffer* cmd,int index){if(active_==~0u||cmd!=cmd_||index<0)return;auto& s=slots_[active_];auto& p=s.pairs[uint32_t(index)];if(p.start && cmd->GetNativeCmdBuffer() && cmd->IsRecordingOutsideRenderPass()){vkCmdWriteTimestamp(cmd->GetNativeCmdBuffer(),VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,s.pool,p.first+1);p.end=true;}}
     void Commit(uint32_t slot,uint64_t cmd,uint64_t fence,uint64_t frame,uint64_t ticket,bool ended,bool submitted){if(!ticket)return;if(!owner_.tickets.Commit(slot,cmd,fence,frame,ticket,ended,submitted))Reject(frame,slot,"submission_not_certified");active_=~0u;cmd_=nullptr;}
+    // The last three slots have no subsequent Begin. Only inspect Pending
+    // tickets from successfully committed work on this graphics queue. Keeping
+    // them Pending prevents this final observation from authorizing pool reuse.
+    void ReadAfterP1Drain(VulkanDevice* dev, uint64_t submitted, uint64_t completed) {
+        if (!P1SwitchWindow() || !ContinuousProfile() || !dev || dev != device_ ||
+            dev->GetLifecycleGeneration() != owner_.binding.Generation() ||
+            submitted != 328 || completed != submitted || active_ != ~0u) return;
+        for (uint32_t slot = 0; slot < slots_.size(); ++slot) {
+            const auto* ticket = owner_.tickets.Get(slot);
+            if (!ticket || ticket->status != Tickets::Status::Pending ||
+                ticket->frame < submitted - slots_.size() || ticket->frame >= submitted) continue;
+            Read(slot, submitted - 1, 0, completed);
+        }
+    }
     // Call only after the existing device idle operation reported VK_SUCCESS.
     void ReleaseAfterIdle(VulkanDevice* dev){
         if(!dev || dev->GetLastWaitIdleResult()!=VK_SUCCESS ||

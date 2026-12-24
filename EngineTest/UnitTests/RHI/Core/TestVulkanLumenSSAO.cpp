@@ -44,6 +44,10 @@ using namespace Engine::Test;
 
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
 #include "Graphics/RHI/Platforms/Vulkan/VulkanDevice.h"
+#include "Graphics/RHI/Platforms/Vulkan/PassTimestampTicket.h"
+#include "Graphics/RHI/Platforms/Vulkan/VulkanDescriptorSet.h"
+#include "Graphics/RHI/Platforms/Vulkan/VulkanQuery.h"
+#include "Graphics/RHI/Platforms/Vulkan/VulkanTexture.h"
 #include "Graphics/RHI/Platforms/Vulkan/VulkanCommandBuffer.h"
 #endif
 
@@ -327,6 +331,8 @@ TestResult TestVulkanLumenSSAO_Smoke() {
     return TestResult::Passed;
 }
 
+#include "TestVulkanSSAOBaseline.inl"
+
 #else  // !ENABLE_VULKAN
 
 TestResult TestVulkanLumenSSAO_Smoke() {
@@ -342,7 +348,16 @@ TestResult TestVulkanLumenSSAO_Smoke() {
 
 void RegisterVulkanLumenSSAO_Tests() {
     auto suite = std::make_shared<TestSuite>("VulkanLumenSSAO_Tests");
-    suite->AddTestCase(TestCase("SSAO_Smoke", TestVulkanLumenSSAO_Smoke));
+#if defined(ENABLE_VULKAN) && ENABLE_VULKAN
+    const char* audit = std::getenv("PRIMAL_P0_SSAO");
+    if (audit && !std::strcmp(audit, "1")) {
+        suite->AddTestCase(TestCase("SSAO_SignalControls", ssao_baseline::TestSignal));
+        suite->AddTestCase(TestCase("SSAO_Baseline", ssao_baseline::TestGPU));
+    } else
+#endif
+    {
+        suite->AddTestCase(TestCase("SSAO_Smoke", TestVulkanLumenSSAO_Smoke));
+    }
     TestRunner::RegisterTestSuite(suite);
 }
 

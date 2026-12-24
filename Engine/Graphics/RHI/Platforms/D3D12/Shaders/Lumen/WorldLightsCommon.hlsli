@@ -655,11 +655,12 @@ bool wlSunOwner(uint index, WorldLightRecord light) {
 int wlSunOriginalTriangle(float3 origin, float3 scaled, float farT, uint id) {
     uint vec4s = wlSunBoundsVec4s();
     uint ids = asuint(wlLoadSunBound(2u).w);
-    if (ids == 0u || ids + id / 2u >= vec4s) return -1;
+    if (ids == 0u || ids >= vec4s || id / 2u >= vec4s - ids) return -1;
     uint4 pair = asuint(wlLoadSunBound(ids + id / 2u));
     uint2 entry = (id & 1u) == 0u ? pair.xy : pair.zw;
     if (entry.x >= byteSize(wlGeomInstBuf) / 64u || entry.y >= byteSize(wlGeomTriBuf) / 48u) return -1;
     WLInstance inst = wlLoadInstance(entry.x);
+    if (!wlInstanceValid(inst)) return -1;
     WLTriangle tri = wlLoadTriangle(entry.y);
     float3 o = float3(dot(inst.inverse0, float4(origin, 1.0f)),
                       dot(inst.inverse1, float4(origin, 1.0f)),
@@ -679,35 +680,65 @@ int wlSunBoundVisibility(float3 receiver, float3 towardLight) {
     if (vec4s < 5u) return -1;
     float4 b0 = wlLoadSunBound(0u), b1 = wlLoadSunBound(1u), b2 = wlLoadSunBound(2u),
            grid = wlLoadSunBound(3u), b4 = wlLoadSunBound(4u);
-    float3 p = receiver - b4.xyz;
-    float2 q = (float2(dot(p, b0.xyz), dot(p, b1.xyz)) - float2(b0.w, b1.w)) / grid.xy;
-    if (any(isnan(q)) || any(isinf(q)) || any(q < float2(0.0f, 0.0f)) || any(q >= float2(grid.z, grid.z)))
+    // BuildWorldSunBounds and WorldSunBounds.glsl share five header records,
+    // two corner-depth vectors per cell, then an optional candidate table.
+    // Validate before float-to-uint conversion or any variable-length load.
+    if (!all(grid.xy > 0.0f) || !wlFinite3(grid.xyz) || !wlFinite1(grid.w) ||
+        grid.w <= 0.0f || grid.z < 1.0f || grid.z > 256.0f || grid.z != floor(grid.z))
         return -1;
     uint side = uint(grid.z);
-    uint cell = uint(floor(q.x)) + side * uint(floor(q.y));
-    uint cellWord = 5u + cell / 2u;
-    if (cellWord >= vec4s) return -1;
-    uint4 cellVec = asuint(wlLoadSunBound(cellWord));
-    uint2 range = (cell & 1u) == 0u ? cellVec.xy : cellVec.zw;
-    uint firstIndex = range.x;
-    uint count = range.y;
-    uint indexStart = 5u + (side * side + 1u) / 2u;
-    uint triStart = asuint(b2.z);
-    if (triStart == 0u || indexStart + (firstIndex + count + 3u) / 4u > triStart) return -1;
+    uint cells = side * side;
+    uint rangeStart = 5u + 2u * cells;
+    if (vec4s < rangeStart) return -1;
+
+    float3 p = receiver - b4.xyz;
+    float2 q = (float2(dot(p, b0.xyz), dot(p, b1.xyz)) - float2(b0.w, b1.w)) / grid.xy;
     float z = dot(p, b2.xyz);
-    float uvError = 16.0f * 1.1920929e-7f * (length(p) / max(min(grid.x, grid.y), 1e-6f) + 1.0f);
+    if (!wlFinite1(z) || any(isnan(q)) || any(isinf(q)) || any(q < 0.0f) || any(q >= grid.z))
+        return -1;
+    uint cell = uint(floor(q.x)) + side * uint(floor(q.y));
+    uint first = 5u + 2u * cell;
+    float2 f = frac(q);
+    float4 weights = float4((1.0f-f.x)*(1.0f-f.y), f.x*(1.0f-f.y), (1.0f-f.x)*f.y, f.x*f.y);
+    if (z > dot(wlLoadSunBound(first), weights) + grid.w) return 1;
+    if (z < dot(wlLoadSunBound(first + 1u), weights) - grid.w) return 0;
+
+    // A grid-only build is valid. Inconclusive receivers use the full scene
+    // traversal. Never truncate a dense cell or use a depth as a loop count.
+    uint triStart = rangeStart + cells;
+    uint indexStart = asuint(b4.w);
+    uint ids = asuint(b2.w);
+    if (indexStart < triStart || indexStart > ids || ids > vec4s ||
+        (indexStart - triStart) % 3u != 0u) return -1;
+    uint triangleCount = (indexStart - triStart) / 3u;
+    if ((triangleCount + 1u) / 2u > vec4s - ids) return -1;
+    float4 range = wlLoadSunBound(rangeStart + cell);
+    uint firstIndex = asuint(range.x);
+    // Offsets are packed as raw bits; the count is an ordinary float.
+    if (range.x < 0.0f || !wlFinite1(range.y) || range.y < 0.0f ||
+        range.y > 128.0f || range.y != floor(range.y)) return -1;
+    uint count = uint(range.y);
+    uint indexCapacity = (ids - indexStart) * 4u;
+    if (firstIndex > indexCapacity || count > indexCapacity - firstIndex) return -1;
+
+    if (byteSize(wlGeomTopBuf) < 48u) return -1;
     WLNode root = wlLoadTopNode(0u);
     if (!wlNodeValid(root)) return -1;
     float radius = length(max(abs(root.lo.xyz - receiver), abs(root.hi.xyz - receiver)));
     float farT = radius + max(0.001f, radius * 1e-5f);
-    float metresPerT = max(farT * (1.0f / 2048.0f), 1.0f);
-    float3 scaled = towardLight * metresPerT;
+    float dirLen = length(towardLight);
+    if (!wlFinite1(farT) || !wlFinite1(dirLen) || dirLen <= 0.0f) return -1;
+    float metresPerT = max(1.0f, farT / 32.0f);
+    float3 scaled = (towardLight / dirLen) * metresPerT;
     float segmentEnd = farT / metresPerT + 1e-5f;
+    float uvError = grid.w / min(grid.x, grid.y);
     bool uncertain = false;
+    [loop]
     for (uint i = 0u; i < count; ++i) {
         uint offset = firstIndex + i;
         uint4 idxVec = asuint(wlLoadSunBound(indexStart + offset / 4u));
         uint id = idxVec[offset % 4u];
+        if (id >= triangleCount) return -1;
         uint t = triStart + 3u * id;
         float4 a = wlLoadSunBound(t);
         if (a.w + grid.w < z) break;

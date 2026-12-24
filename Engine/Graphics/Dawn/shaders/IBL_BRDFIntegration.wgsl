@@ -29,7 +29,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (NdotL > 0.0) {
             let g = geometrySmith_IBL(N, V, L, roughness);
             let gVis = (g * VdotH) / (NdotH * NdotV + 0.0001);
-            let Fc = pow(1.0 - VdotH, 5.0);
+            let Fc = pow(max(0.0, 1.0 - VdotH), 5.0);
 
             A += (1.0 - Fc) * gVis;
             B += Fc * gVis;

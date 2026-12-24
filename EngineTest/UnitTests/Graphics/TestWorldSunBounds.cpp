@@ -1,4 +1,5 @@
 #include "Graphics/Scene/WorldSunBounds.h"
+#include "../RHI/Core/WorldSunBoundsFixture.h"
 #include "Graphics/Utilities/GeometryFirstHit.h"
 
 #include <algorithm>
@@ -22,6 +23,12 @@ using Triangle = std::array<Point, 3>;
 using Record = WorldSunBounds::value_type;
 
 constexpr size_t headerSize = 5;
+static_assert(CanPublishWorldSun(false, 0)); // Explicit cascade mode.
+static_assert(!CanPublishWorldSun(true, 0)); // Pending or rejected build.
+static_assert(!CanPublishWorldSun(true, headerSize));
+static_assert(!CanPublishWorldSun(true, kWorldSunGridRecords - 1));
+static_assert(CanPublishWorldSun(true, kWorldSunGridRecords)); // No optional triangle list.
+
 enum Result { BoundsClear, BoundsBlocked, TriangleClear, TriangleBlocked, Ambiguous, Dense, Outside };
 
 struct Coverage {
@@ -178,6 +185,29 @@ void checkReceiver(std::string_view name, const WorldSunBounds& grid, const ray_
     }
 }
 
+// Keep the GPU fixture tied to real CPU packing, including the exact ray
+// outcome when a projected edge or a needle needs its original triangle.
+bool checkShaderProbes(const math::m4x4& identity) {
+    const auto scene = test_sun::buildScene(identity);
+    const auto grid = BuildWorldSunBounds(scene, {&identity, 1}, math::v3{0, 0, 1});
+    if (grid.size() <= kWorldSunGridRecords) return false;
+    constexpr Result paths[] = {
+        BoundsBlocked, BoundsClear, Ambiguous, Outside, TriangleBlocked, TriangleClear,
+        TriangleClear, Ambiguous, Ambiguous, Ambiguous, Ambiguous
+    };
+    static_assert(std::size(paths) == std::size(test_sun::valid));
+    unsigned largestList = 0;
+    for (size_t i = 0; i < std::size(paths); ++i) {
+        const auto& p = test_sun::valid[i];
+        if (classify(grid, {p[0], p[1], p[2]}, largestList) != paths[i]) return false;
+        if (p[3] < 0) continue;
+        ray_geometry::Hit hit{};
+        if (ray_geometry::Trace(scene, p.data(), grid[2].data(), .00001f, 1000.f, hit) != 1 - int(p[3]))
+            return false;
+    }
+    return largestList == 2;
+}
+
 bool checkBoundsOnly(const std::vector<Triangle>& triangles, const math::m4x4& identity) {
     auto scene = makeScene(triangles, {identity});
     for (int k = 0; k < 3; ++k) {
@@ -197,6 +227,7 @@ bool checkBoundsOnly(const std::vector<Triangle>& triangles, const math::m4x4& i
     grid[4][3] = 0;
     const auto width = static_cast<size_t>(grid[3][2]);
     grid.resize(headerSize + 2 * width * width);
+    if (!CanPublishWorldSun(true, grid.size()) || CanPublishWorldSun(true, grid.size() - 1)) return false;
     Coverage coverage{};
     std::mt19937 random(723923);
     std::uniform_real_distribution<float> uniform(-1.6f, 1.6f);
@@ -314,7 +345,9 @@ int main() {
     };
     const auto identity = pose(0, {0, 0, 0}, {1, 1, 1});
     const auto rotated = pose(.431f, {-1, .3f, 1.2f}, {1.4f, .7f, 1.2f});
-    bool passed = checkBoundsOnly(triangles, identity);
+    bool passed = checkShaderProbes(identity);
+    if (!passed) std::cerr << "Sun shader CPU probe mismatch\n";
+    passed &= checkBoundsOnly(triangles, identity);
     passed &= checkInvalidGeometry(triangles, identity);
     passed &= checkExpandedTableBudget(identity);
     for (const math::v3 direction : {math::v3{0, -.5f, 0}, math::v3{.12f, .97f, -.22f}, math::v3{1, .02f, .001f}}) {

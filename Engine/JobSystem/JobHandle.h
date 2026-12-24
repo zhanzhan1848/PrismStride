@@ -30,23 +30,21 @@ public:
     
     void NotifyJobCompleted()
     {
-        ++_completed_jobs;
-        if (IsComplete())
+        if (++_completed_jobs == _total_jobs.load())
         {
+            // Serialize the last completion with the predicate-to-sleep
+            // transition. Earlier jobs only update the atomic counter.
+            std::lock_guard<std::mutex> lock(_mutex);
             _completion_cv.notify_all();
         }
     }
-    
+
     void NotifyJobFailed()
     {
         ++_failed_jobs;
-        ++_completed_jobs;
-        if (IsComplete())
-        {
-            _completion_cv.notify_all();
-        }
+        NotifyJobCompleted();
     }
-    
+
     bool IsComplete() const
     {
         return _completed_jobs.load() >= _total_jobs.load();
@@ -78,15 +76,10 @@ public:
     {
         if (IsComplete()) return;
         
-        // Use a timeout-based wait to prevent infinite hanging
-        // and help execute jobs if we're on a worker thread
-        while (!IsComplete())
-        {
-            std::unique_lock<std::mutex> lock(_mutex);
-            _completion_cv.wait_for(lock, std::chrono::milliseconds(1), [this] { return IsComplete(); });
-        }
+        std::unique_lock<std::mutex> lock(_mutex);
+        _completion_cv.wait(lock, [this] { return IsComplete(); });
     }
-    
+
     template<typename Rep, typename Period>
     bool WaitFor(const std::chrono::duration<Rep, Period>& timeout)
     {

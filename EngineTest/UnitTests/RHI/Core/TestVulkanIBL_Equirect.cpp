@@ -227,7 +227,7 @@ struct DeviceFixture {
         vk = static_cast<VulkanDevice*>(base);
         return true;
     }
-    ~DeviceFixture() { if (base) base->Shutdown(); }
+    ~DeviceFixture() { DestroyRHIDevice(base); }
 };
 
 ResourceHandle CreateAndUploadTexture(DeviceFixture& fx,

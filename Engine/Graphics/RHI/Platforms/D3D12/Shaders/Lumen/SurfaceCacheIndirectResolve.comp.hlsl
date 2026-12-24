@@ -1295,9 +1295,15 @@ void main(StageInput input)
         uint _3172;
         tile_valid.InterlockedOr(tvWord * 4 + 0, tvBit, _3172);
     }
+    else if (tileWasValid && irp_params.temporal_weight <= 0.0f)
+    {
+        tile_valid.InterlockedAnd(tvWord * 4, ~tvBit);
+    }
     float tw = clamp(irp_params.temporal_weight, 0.0f, 0.95f);
-    bool hasHistory = irp_params.frame_index >= 2u;
-    if ((((irp_params.tile_growth_cap > 0.0f) && currentEstimateValid) && tileWasValid) && hasHistory)
+    // Zero weight disables all history reads. Direct expansion never writes tile_grid.
+    bool hasHistory = irp_params.frame_index >= 2u && tw > 0.0f;
+    if (irp_params.recon_enabled != 0u && irp_params.tile_growth_cap > 0.0f &&
+        currentEstimateValid && tileWasValid && hasHistory)
     {
         float3 prevCap = prev_tile_grid.Load(int3(int2(int(probe_x), int(probe_y)), 0)).xyz;
         if (all(bool3(prevCap.x >= 0.0f.xxx.x, prevCap.y >= 0.0f.xxx.y, prevCap.z >= 0.0f.xxx.z)))
@@ -1327,7 +1333,7 @@ void main(StageInput input)
         }
         else
         {
-            if (hasHistory && (tw > 0.0f))
+            if (hasHistory)
             {
                 float3 prev_1 = prev_tile_grid.Load(int3(int2(int(probe_x), int(probe_y)), 0)).xyz;
                 tileValue = lerp(indirect, prev_1, tw.xxx);
@@ -1403,7 +1409,7 @@ void main(StageInput input)
             }
             float3 albedo = albedo_atlas[int2(texel_1)].xyz;
             float3 current = indirect * albedo;
-            if (hasHistory && (tw > 0.0f))
+            if (hasHistory)
             {
                 float3 prev_3 = prev_indirect_out.Load(int3(int2(texel_1), 0)).xyz;
                 current = lerp(current, prev_3, tw.xxx);

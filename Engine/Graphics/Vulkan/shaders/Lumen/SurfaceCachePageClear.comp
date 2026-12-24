@@ -32,6 +32,8 @@ layout(set = 0, binding = 6, std430) readonly buffer RectBuf {
 void surface_cache_page_clear() {
     uint tid = gl_GlobalInvocationID.x;
     uint count = rb.words[0];
+    // A leading zero-area rectangle preserves the existing rectangle ABI.
+    bool mainOnly = count > 1u && rb.words[3] == 0u && rb.words[4] == 0u;
     // 线性扫 rect（挤页每纪元 ≤ 数个，无二分必要）。
     for (uint r = 0u; r < count; ++r) {
         uint base = 1u + r * 4u;
@@ -43,6 +45,7 @@ void surface_cache_page_clear() {
         imageStore(lighting0, uv, vec4(0.0));
         imageStore(lighting1, uv, vec4(0.0));
         imageStore(lighting2, uv, vec4(0.0));
+        if (mainOnly) return;
         imageStore(nodirect0, uv, vec4(0.0));
         imageStore(nodirect1, uv, vec4(0.0));
         imageStore(nodirect2, uv, vec4(0.0));

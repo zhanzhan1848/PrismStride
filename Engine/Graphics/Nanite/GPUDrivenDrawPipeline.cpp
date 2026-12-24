@@ -1,11 +1,14 @@
 #include "Graphics/MaterialInstance.h"
 #include "GPUDrivenDrawPipeline.h"
 #include "GPUMaterialRegistry.h"
+#include "GeometryUpload.h"
 #include "../Scene/WorldSurfaceMaterial.h"
 #include "QualifiedLegacyNormalSigns.h"
 #include "GPUCullingPipeline.h"
 #include "NaniteResourceManager.h"
+#include "NaniteStreamingManager.h"
 #include "HZBSystem.h"
+#include "NaniteComputeAccess.h"
 #include "MeshletSynthesis.h"
 #include "VisibilityBufferSystem.h"
 #include "../RHI/Core/RHIDevice.h"
@@ -18,17 +21,19 @@
 #include "../RenderPipeline/StreamingMesh.h"
 #include "../../Content/ContentToEngine.h" // Needed for get_rhi_mesh_asset
 #include "../Dawn/ShaderLoader.h"
+#include "Graphics/Utils/ComputeViewAccess.h"
 #include "../Utils/ShaderRegistry.h"
 #include "../Utils/HaltonSequence.h"
 #include "CommonHeaders.h"
 #include <cassert>
+#include <filesystem>
 #include <fstream>
 #include <cstring>
 #include <iostream>
 #include <algorithm>
-#include <set>
 #include <map>
 #include "Engine/Common/CoreLogStream.h"
+#include "../RHI/Core/P2UploadFeatures.h"
 
 namespace prism::graphics::nanite {
 
@@ -78,148 +83,81 @@ namespace {
         return std::sqrt(maxColumn * maxRow);
     }
 
-    // N0c: Forks shader loading on backend.
-    //   Metal:  loads from EngineTest/shaders/<name>.metal (existing path).
-    //   Dawn:   loads from Engine/Graphics/Dawn/shaders/Nanite/<name>.wgsl
-    //           (native) or via dawn::LoadWGSL MEMFS lookup (WASM).
-    //   Vulkan: loads SPIR-V binary from Engine/Graphics/Vulkan/shaders/Nanite/<name>.spv
-    //           via ShaderRegistry. No null terminator (VulkanShader rejects if
-    //           size % 4 != 0 — padding bytes would break the SPIR-V parser).
-    std::vector<u8> LoadShaderBytecode(const char* shaderName, const char* entryPoint,
-                                       rhi::RHIDeviceBase* device) {
-        auto platform = device ? device->GetPlatform() : rhi::RHIPlatform::Metal;
-        if (platform == rhi::RHIPlatform::Dawn) {
+    std::string ResolveDrawShaderPath(rhi::RHIPlatform platform, const char* name, const char* entry) {
+        using utils::ShaderRegistry;
+        if (platform != rhi::RHIPlatform::Vulkan && platform != rhi::RHIPlatform::D3D12 &&
+            platform != rhi::RHIPlatform::Dawn)
+            return ShaderRegistry::ResolveShaderPath(std::string("EngineTest/shaders/") + name + ".metal");
+        const auto generic = ShaderRegistry::GetNaniteShaderPath(platform, name);
+        if (platform != rhi::RHIPlatform::D3D12)
+            return ShaderRegistry::ResolveShaderPath(generic);
+
+        // DXIL packaging supports entry, stage and single-entry filenames.
+        // Exhaust those names in the selected deployment before allowing an
+        // entry-specific file from the working directory to win.
+        std::array<std::string, 3> candidates{
+            ShaderRegistry::GetNaniteShaderPath(platform, std::string(name) + "." + entry), {}, generic};
+        if (std::strstr(entry, "vert") || std::strstr(entry, "_vs"))
+            candidates[1] = ShaderRegistry::GetNaniteShaderPath(platform, std::string(name) + ".vert");
+        else if (std::strstr(entry, "frag") || std::strstr(entry, "_fs"))
+            candidates[1] = ShaderRegistry::GetNaniteShaderPath(platform, std::string(name) + ".frag");
+
+        const char* root = std::getenv("PRIMAL_SHADER_ROOT");
+        std::string fallback;
+        for (const auto& relative : candidates) {
+            if (relative.empty()) continue;
+            auto path = ShaderRegistry::ResolveShaderPath(relative);
+            if (root && *root && std::filesystem::path(root) / relative == path)
+                return path;
+            std::error_code ec;
+            if (fallback.empty() && (relative == generic || std::filesystem::is_regular_file(path, ec))) {
+                if (!root || !*root) return path;
+                fallback = std::move(path);
+            }
+        }
+        return fallback;
+    }
+
+    utl::vector<u8> LoadShaderBytecode(const char* shaderName, const char* entryPoint,
+                                       rhi::RHIDeviceBase* device, bool optional = false) {
+        const auto platform = device ? device->GetPlatform() : rhi::RHIPlatform::Metal;
 #ifdef __EMSCRIPTEN__
-            std::string fullName = std::string("Nanite/") + shaderName;
-            std::string src = dawn::LoadWGSL(fullName.c_str());
+        if (platform == rhi::RHIPlatform::Dawn) {
+            const auto src = dawn::LoadWGSL((std::string("Nanite/") + shaderName).c_str());
             if (src.empty()) {
-                PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Failed to load WGSL shader: "
-                          << shaderName << " (entry: " << entryPoint << ")" << std::endl;
+                if (!optional) {
+                    PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Failed to load WGSL shader: "
+                              << shaderName << " (entry: " << entryPoint << ")" << std::endl;
+                }
                 return {};
             }
-            // +1 for null terminator: Dawn's ToWGPUStringView uses WGPU_STRLEN.
-            std::vector<u8> bytecode(src.begin(), src.end());
-            bytecode.push_back(0);
+            utl::vector<u8> bytecode(src.size() + 1);
+            std::memcpy(bytecode.data(), src.c_str(), src.size() + 1);
             return bytecode;
-#else
-            std::string path = utils::ShaderRegistry::GetNaniteShaderPath(
-                rhi::RHIPlatform::Dawn, shaderName);
-            std::ifstream file(path, std::ios::binary | std::ios::ate);
-            if (!file.is_open()) {
-                path = "/Users/zhanyuanwei/Desktop/GameEngine_VulkanCPP/" + path;
-                file.open(path, std::ios::binary | std::ios::ate);
-            }
-            if (!file.is_open()) {
-                PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Failed to load WGSL shader: "
-                          << shaderName << " (entry: " << entryPoint << ")" << std::endl;
-                return {};
-            }
-            std::streamsize size = file.tellg();
-            file.seekg(0, std::ios::beg);
-            // +1 for null terminator: Dawn's ToWGPUStringView uses WGPU_STRLEN,
-            // which calls strlen on the buffer. Without a null terminator the
-            // parser reads into adjacent memory and reports phantom errors.
-            std::vector<u8> bytecode(static_cast<size_t>(size) + 1, 0);
-            if (!file.read(reinterpret_cast<char*>(bytecode.data()), size)) {
-                PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Failed to read WGSL shader: "
-                          << shaderName << std::endl;
-                return {};
-            }
-            return bytecode;
+        }
 #endif
+        std::string path = ResolveDrawShaderPath(platform, shaderName, entryPoint);
+        std::ifstream file(path, std::ios::binary | std::ios::ate);
+        if (!file.is_open() && platform == rhi::RHIPlatform::Metal) {
+            path = utils::ShaderRegistry::ResolveShaderPath(std::string("shaders/") + shaderName + ".metal");
+            file.open(path, std::ios::binary | std::ios::ate);
         }
-
-        if (platform == rhi::RHIPlatform::Vulkan || platform == rhi::RHIPlatform::D3D12) {
-            // T4.6.5 part 35.3: CWD-relative first (works when shaders are
-            // bundled next to the test binary), then worktree source root.
-            // The previous single fallback resolved to the MAIN repo
-            // (feat/wfc-pcg branch) which has stale .spv files.
-            // D3D12 与 Vulkan 同形：GetNaniteShaderPath 按 platform 解析到
-            // EngineTest/shaders/d3d12/Nanite/<name>.cso（入口恒 "main"，
-            // 后端忽略 entry 名）。
-            // r5w2: 双入口单模块（GPUDrivenDraw 家族 VS/FS 同名不同 stage）
-            // 在 D3D12 按 stage 分件，产物名带入口中缀
-            // <name>.<entry>.cso（build_d3d12_shaders.py R3b 约定）——直拼
-            // 名之后追加中缀候选。Vulkan .spv 单模块双入口直拼可载，不受
-            // 影响；单入口中缀产物（GPUCullingPipeline stage*）装载名本身
-            // 带中缀，直拼即命中，回退候选不触发。
-            const std::string relPath = utils::ShaderRegistry::GetNaniteShaderPath(platform, shaderName);
-            std::vector<std::string> candidates;
-            candidates.push_back(relPath);
-            if (platform == rhi::RHIPlatform::D3D12) {
-                const std::string entryRel = utils::ShaderRegistry::GetShaderBaseDir(platform) +
-                                             "Nanite/" + shaderName + "." + entryPoint + ".cso";
-                candidates.push_back(entryRel);
-                candidates.push_back(utils::ShaderRegistry::ResolveShaderPath(entryRel));
-                const char* stageSuffix = nullptr;
-                if (std::strstr(entryPoint, "vert") || std::strstr(entryPoint, "_vs"))
-                    stageSuffix = ".vert";
-                else if (std::strstr(entryPoint, "frag") || std::strstr(entryPoint, "_fs"))
-                    stageSuffix = ".frag";
-                if (stageSuffix) {
-                    const std::string stageRel = utils::ShaderRegistry::GetShaderBaseDir(platform) +
-                                                 "Nanite/" + shaderName + stageSuffix + ".cso";
-                    candidates.push_back(stageRel);
-                    candidates.push_back(utils::ShaderRegistry::ResolveShaderPath(stageRel));
-                }
-            }
-            candidates.push_back(utils::ShaderRegistry::ResolveShaderPath(relPath));
-
-            std::ifstream file;
-            std::string openedPath;
-            for (const auto& candidate : candidates) {
-                file.open(candidate, std::ios::binary | std::ios::ate);
-                if (file.is_open()) {
-                    openedPath = candidate;
-                    break;
-                }
-            }
-            if (!file.is_open()) {
-                PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Failed to load SPIR-V shader: "
-                          << shaderName << " (entry: " << entryPoint << ")"
-                          << "\n  tried: " << candidates[0]
-                          << "\n  tried: " << candidates[1] << std::endl;
-                return {};
-            }
-            std::streamsize size = file.tellg();
-            file.seekg(0, std::ios::beg);
-            // Exact byte count — VulkanShader rejects SPIR-V whose size % 4 != 0.
-            std::vector<u8> bytecode(static_cast<size_t>(size));
-            if (!file.read(reinterpret_cast<char*>(bytecode.data()), size)) {
-                PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Failed to read SPIR-V shader: "
-                          << shaderName << " from " << openedPath << std::endl;
-                return {};
-            }
-            return bytecode;
-        }
-
-        // The active checkout or shader root owns the Metal material layout.
-        // A standalone installation can instead stage the sources next to the Player.
-        const std::string filename = std::string(shaderName) + ".metal";
-        auto shaderPath = utils::ShaderRegistry::ResolveShaderPath("EngineTest/shaders/" + filename);
-        std::ifstream file(shaderPath, std::ios::binary | std::ios::ate);
         if (!file.is_open()) {
-            shaderPath = utils::ShaderRegistry::ResolveShaderPath("shaders/" + filename);
-            file.open(shaderPath, std::ios::binary | std::ios::ate);
-        }
-
-        if (!file.is_open()) {
-            PRIMAL_LOG_STREAM(Error, "Render") << "Failed to load shader: " << shaderName << " (entry point: " << entryPoint << ")" << std::endl;
+            if (!optional) {
+                PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Failed to load " << path
+                                                  << " (entry: " << entryPoint << ")" << std::endl;
+            }
             return {};
         }
-
-        std::streamsize size = file.tellg();
+        const std::streamsize size = file.tellg();
+        if (size <= 0) return {};
         file.seekg(0, std::ios::beg);
-
-        std::vector<u8> bytecode(size);
+        // Dawn uses WGPU_STRLEN. SPIR-V, DXIL and Metal retain their exact byte counts.
+        utl::vector<u8> bytecode(static_cast<size_t>(size) + (platform == rhi::RHIPlatform::Dawn), 0);
         if (!file.read(reinterpret_cast<char*>(bytecode.data()), size)) {
-            PRIMAL_LOG_STREAM(Error, "Render") << "Failed to read shader file: " << shaderPath << std::endl;
+            PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Failed to read " << path << std::endl;
             return {};
         }
-        /*
-//        std::cout << "[GPUDrivenDrawPipeline] Loaded shader: " << shaderName
-//                  << " (" << size << " bytes)" << std::endl;
-        */
         return bytecode;
     }
 } // anonymous namespace
@@ -252,16 +190,20 @@ bool GPUDrivenDrawPipeline::Initialize(rhi::RHIDeviceBase* device,
 
     if (!CreateResources()) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Failed to create resources" << std::endl;
+        ReleaseMaterialBindings();
         return false;
     }
 
     if (!CreateRenderPasses()) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Failed to create render passes" << std::endl;
+        ReleaseMaterialBindings();
         return false;
     }
 
     if (!CreatePipelines()) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Failed to create pipelines" << std::endl;
+        DestroyPipelineResources();
+        ReleaseMaterialBindings();
         return false;
     }
 
@@ -270,6 +212,8 @@ bool GPUDrivenDrawPipeline::Initialize(rhi::RHIDeviceBase* device,
 
     if (!CreateDescriptorSets()) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Failed to create descriptor sets" << std::endl;
+        DestroyPipelineResources();
+        ReleaseMaterialBindings();
         return false;
     }
 
@@ -319,6 +263,66 @@ u64 GPUDrivenDrawPipeline::GetSurfaceBakeMaterialDigest(u32 id) const {
     return it == surface_bake_materials_.end() || it->second.lifetime.expired() ? 0 : it->second.instance->GetSurfaceBakeDigest();
 }
 
+// Called before the first submission on setup failure, or after the owner has
+// drained the last submission at shutdown. Layouts and sets use normal RHI GC.
+void GPUDrivenDrawPipeline::DestroyPipelineResources() {
+    using namespace rhi;
+    for (auto& frame : frame_resources_) {
+        for (auto set : {frame.global_draw_descriptor_set, frame.visibility_descriptor_set, frame.resolve_set})
+            if (set != handles::INVALID_DESCRIPTOR_SET) device_->DestroyDescriptorSet(set);
+        for (auto buffer : {frame.camera_constants_buffer, frame.visibility_cb, frame.resolve_constants})
+            if (buffer != handles::INVALID_RESOURCE) device_->DestroyBuffer(buffer);
+    }
+    frame_resources_.clear();
+
+    // The solid, wireframe and WorldSurface PSOs share a single draw layout.
+    // DestroyPipeline also unregisters shader dependencies on Vulkan and Metal.
+    for (auto* pipeline : {&surface_pipeline_, &draw_pipeline_wireframe_, &draw_pipeline_,
+                           &visibility_pipeline_, &binning_pipeline_, &resolve_pipeline_}) {
+        if (*pipeline != handles::INVALID_PIPELINE) device_->DestroyPipeline(*pipeline);
+        *pipeline = handles::INVALID_PIPELINE;
+    }
+    for (auto* layout : {&draw_pipeline_layout_, &visibility_pipeline_layout_,
+                         &binning_pipeline_layout_, &resolve_pipeline_layout_}) {
+        if (*layout != handles::INVALID_PIPELINE_LAYOUT) device_->DestroyPipelineLayout(*layout);
+        *layout = handles::INVALID_PIPELINE_LAYOUT;
+    }
+    for (auto* layout : {&draw_descriptor_layout_, &visibility_descriptor_set_layout_,
+                         &binning_descriptor_layout_, &resolve_descriptor_layout_, &global_descriptor_layout_}) {
+        if (*layout != handles::INVALID_DESCRIPTOR_SET_LAYOUT) device_->DestroyDescriptorSetLayout(*layout);
+        *layout = handles::INVALID_DESCRIPTOR_SET_LAYOUT;
+    }
+    for (auto* shader : {&surface_base_pipeline_.vertexShader, &surface_base_pipeline_.pixelShader,
+                         &surface_fs_, &visibility_vs_, &visibility_fs_, &binning_shader_, &resolve_shader_}) {
+        if (*shader != handles::INVALID_SHADER) device_->DestroyShader(*shader);
+        *shader = handles::INVALID_SHADER;
+    }
+    surface_base_pipeline_ = {};
+    if (resolve_output_texture_ != handles::INVALID_RESOURCE) device_->DestroyTexture(resolve_output_texture_);
+    if (resolve_sampler_ != handles::INVALID_SAMPLER) device_->DestroySampler(resolve_sampler_);
+    resolve_output_texture_ = handles::INVALID_RESOURCE;
+    resolve_sampler_ = handles::INVALID_SAMPLER;
+    resolve_slot_ = 0;
+}
+
+void GPUDrivenDrawPipeline::ReleaseMaterialBindings() {
+    if (editor_material_buffer_ != rhi::handles::INVALID_RESOURCE)
+        device_->DestroyBuffer(editor_material_buffer_);
+    editor_material_buffer_ = global_material_data_buffer_ = rhi::handles::INVALID_RESOURCE;
+    placeholder_textures_layout_done_ = false;
+    auto& defaults = material_defaults_;
+    for (auto texture : {defaults.albedo, defaults.normal, defaults.orm,
+                         editor_albedo_array_, editor_normal_array_, editor_orm_array_}) {
+        if (texture != rhi::handles::INVALID_RESOURCE) device_->DestroyTexture(texture);
+    }
+    if (defaults.sampler != rhi::handles::INVALID_SAMPLER)
+        device_->DestroySampler(defaults.sampler);
+    editor_albedo_array_ = editor_normal_array_ = editor_orm_array_ = rhi::handles::INVALID_RESOURCE;
+    editor_array_layers_ = 0;
+    defaults = {};
+    SetTextureArrays(defaults.albedo, defaults.normal, defaults.orm, defaults.sampler);
+}
+
 void GPUDrivenDrawPipeline::Shutdown() {
     content_material_textures_.clear();
     editor_surfaces_.assign(1, nullptr);
@@ -333,28 +337,8 @@ void GPUDrivenDrawPipeline::Shutdown() {
 
     // Cleanup resources
     if (device_) {
-        // Destroy Triple Buffered Resources
-        for (auto& res : frame_resources_) {
-            if (res.camera_constants_buffer != rhi::handles::INVALID_RESOURCE) {
-                device_->DestroyBuffer(res.camera_constants_buffer);
-                res.camera_constants_buffer = rhi::handles::INVALID_RESOURCE;
-            }
-            if (res.global_draw_descriptor_set != rhi::handles::INVALID_DESCRIPTOR_SET) {
-                device_->DestroyDescriptorSet(res.global_draw_descriptor_set);
-                res.global_draw_descriptor_set = rhi::handles::INVALID_DESCRIPTOR_SET;
-            }
-        }
-        for (auto& fr : frame_resources_) {
-            if (fr.resolve_set != rhi::handles::INVALID_DESCRIPTOR_SET)
-                device_->DestroyDescriptorSet(fr.resolve_set);
-            if (fr.resolve_constants != rhi::handles::INVALID_RESOURCE)
-                device_->DestroyBuffer(fr.resolve_constants);
-            if (fr.visibility_descriptor_set != rhi::handles::INVALID_DESCRIPTOR_SET)
-                device_->DestroyDescriptorSet(fr.visibility_descriptor_set);
-            if (fr.visibility_cb != rhi::handles::INVALID_RESOURCE)
-                device_->DestroyBuffer(fr.visibility_cb);
-        }
-        frame_resources_.clear();
+        DestroyStage3DynamicUbo();
+        DestroyPipelineResources();
 
         // Destroy single buffers
         if (bin_data_buffer_ != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(bin_data_buffer_);
@@ -362,14 +346,12 @@ void GPUDrivenDrawPipeline::Shutdown() {
         if (visibility_buffer_ != rhi::handles::INVALID_RESOURCE) device_->DestroyTexture(visibility_buffer_);
         if (indirect_draw_buffer_ != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(indirect_draw_buffer_);
         
-        // Destroy global geometry buffers
         DestroyGlobalGeometryBuffers();
         if (editor_material_buffer_ != rhi::handles::INVALID_RESOURCE) {
             device_->DestroyBuffer(editor_material_buffer_);
         }
         global_material_data_buffer_ = rhi::handles::INVALID_RESOURCE;
         editor_material_buffer_ = rhi::handles::INVALID_RESOURCE;
-        
         // Destroy test geometry buffers
         if (vertex_position_buffer_ != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(vertex_position_buffer_);
         if (vertex_normal_buffer_ != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(vertex_normal_buffer_);
@@ -379,9 +361,8 @@ void GPUDrivenDrawPipeline::Shutdown() {
         // Destroy render passes and textures
         if (visibility_render_pass_ != rhi::handles::INVALID_RENDER_PASS) device_->DestroyRenderPass(visibility_render_pass_);
         if (surface_pass_ != rhi::handles::INVALID_RENDER_PASS) device_->DestroyRenderPass(surface_pass_);
-        if (surface_pipeline_ != rhi::handles::INVALID_PIPELINE) device_->DestroyPipeline(surface_pipeline_);
         if (surface_emission_ != rhi::handles::INVALID_RESOURCE) device_->DestroyTexture(surface_emission_);
-        surface_pass_=rhi::handles::INVALID_RENDER_PASS; surface_pipeline_=rhi::handles::INVALID_PIPELINE;
+        surface_pass_=rhi::handles::INVALID_RENDER_PASS;
         surface_emission_=world_surface_table_=rhi::handles::INVALID_RESOURCE;
         if (final_render_pass_ != rhi::handles::INVALID_RENDER_PASS) device_->DestroyRenderPass(final_render_pass_);
         if (final_color_texture_ != rhi::handles::INVALID_RESOURCE) device_->DestroyTexture(final_color_texture_);
@@ -405,32 +386,22 @@ void GPUDrivenDrawPipeline::Shutdown() {
 
         DestroyEditorCopyPipeline();
 
-        // 🎨 Cleanup texture arrays and sampler
-        if (albedo_texture_array_ != rhi::handles::INVALID_RESOURCE) device_->DestroyTexture(albedo_texture_array_);
-        if (normal_texture_array_ != rhi::handles::INVALID_RESOURCE) device_->DestroyTexture(normal_texture_array_);
-        if (orm_texture_array_ != rhi::handles::INVALID_RESOURCE) device_->DestroyTexture(orm_texture_array_);
-        if (texture_sampler_ != rhi::handles::INVALID_SAMPLER) device_->DestroySampler(texture_sampler_);
-
-        // T4.6.5 part 20: resolve pipeline resources
-        if (resolve_pipeline_ != rhi::handles::INVALID_PIPELINE) device_->DestroyPipeline(resolve_pipeline_);
-        if (resolve_pipeline_layout_ != rhi::handles::INVALID_PIPELINE_LAYOUT) device_->DestroyPipelineLayout(resolve_pipeline_layout_);
-        if (resolve_descriptor_layout_ != rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) device_->DestroyDescriptorSetLayout(resolve_descriptor_layout_);
-        if (resolve_output_texture_ != rhi::handles::INVALID_RESOURCE) device_->DestroyTexture(resolve_output_texture_);
-        if (resolve_sampler_ != rhi::handles::INVALID_SAMPLER) device_->DestroySampler(resolve_sampler_);
-        resolve_pipeline_ = rhi::handles::INVALID_PIPELINE;
-        resolve_pipeline_layout_ = rhi::handles::INVALID_PIPELINE_LAYOUT;
-        resolve_descriptor_layout_ = rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
-        resolve_output_texture_ = rhi::handles::INVALID_RESOURCE;
-        resolve_sampler_ = rhi::handles::INVALID_SAMPLER;
-
-        if (visibility_descriptor_set_layout_ != rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
-            device_->DestroyDescriptorSetLayout(visibility_descriptor_set_layout_);
-        }
+        ReleaseMaterialBindings();
 
         // Cleanup shadow resources
         ShutdownShadowResources();
     }
 
+    // This singleton survives pipeline recreation. A fresh raster generation
+    // must not consume the last view's velocity, jitter policy or raster ID.
+    has_prev_frame_ = false;
+    geometry_signature_ = 0;
+    prev_view_matrix_ = {};
+    prev_proj_matrix_ = {};
+    jitter_enabled_ = false;
+    prev_jitter_ = {0.0f, 0.0f};
+    last_raster_jitter_ndc_ = {0.0f, 0.0f};
+    last_raster_jitter_frame_ = ~u32(0);
     initialized_ = false;
 }
 
@@ -469,14 +440,15 @@ bool GPUDrivenDrawPipeline::CreateResources() {
     visibilityDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource
                          | rhi::TextureUsage::RenderTarget | rhi::TextureUsage::CopySource;
 
-    visibility_buffer_ = device_->CreateTexture(visibilityDesc);
-    if (visibility_buffer_ == rhi::handles::INVALID_RESOURCE) {
-        // Visibility buffer is only consumed by Stage2_VisibilityBuffer, which is
-        // bypassed in the meshlet-draw path (mirrors Metal test, which also
-        // disables it). On Dawn the R32_UInt storage texture format isn't always
-        // available, so log + continue rather than failing the whole pipeline.
-        PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Visibility buffer unavailable (skipped — "
-                     "Stage2 is bypassed in this path)" << std::endl;
+    if (device_->GetPlatform() != rhi::RHIPlatform::Dawn) {
+        visibility_buffer_ = device_->CreateTexture(visibilityDesc);
+        if (visibility_buffer_ == rhi::handles::INVALID_RESOURCE) {
+            // Visibility buffer is only consumed by Stage2_VisibilityBuffer, which is
+            // bypassed in the meshlet-draw path (mirrors Metal test, which also
+            // disables it).
+            PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Visibility buffer unavailable (skipped — "
+                         "Stage2 is bypassed in this path)" << std::endl;
+        }
     }
 
     // Create indirect draw buffer
@@ -520,7 +492,7 @@ bool GPUDrivenDrawPipeline::CreateResources() {
     samplerDesc.addressV = rhi::TextureAddressMode::Wrap;
     samplerDesc.addressW = rhi::TextureAddressMode::Wrap;
     samplerDesc.maxLod = 100.0f;
-    texture_sampler_ = device_->CreateSampler(samplerDesc);
+    material_defaults_.sampler = texture_sampler_ = device_->CreateSampler(samplerDesc);
 
     if (texture_sampler_ == rhi::handles::INVALID_SAMPLER) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Failed to create texture sampler" << std::endl;
@@ -539,21 +511,21 @@ bool GPUDrivenDrawPipeline::CreateResources() {
     textureArrayDesc.memoryUsage = rhi::GPUMemoryUsage::Static;
 
     // Create albedo texture array
-    albedo_texture_array_ = device_->CreateTexture(textureArrayDesc);
+    material_defaults_.albedo = albedo_texture_array_ = device_->CreateTexture(textureArrayDesc);
     if (albedo_texture_array_ == rhi::handles::INVALID_RESOURCE) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Failed to create albedo texture array" << std::endl;
         return false;
     }
 
     // Create normal texture array
-    normal_texture_array_ = device_->CreateTexture(textureArrayDesc);
+    material_defaults_.normal = normal_texture_array_ = device_->CreateTexture(textureArrayDesc);
     if (normal_texture_array_ == rhi::handles::INVALID_RESOURCE) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Failed to create normal texture array" << std::endl;
         return false;
     }
 
     // Create ORM texture array
-    orm_texture_array_ = device_->CreateTexture(textureArrayDesc);
+    material_defaults_.orm = orm_texture_array_ = device_->CreateTexture(textureArrayDesc);
     if (orm_texture_array_ == rhi::handles::INVALID_RESOURCE) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Failed to create ORM texture array" << std::endl;
         return false;
@@ -880,21 +852,10 @@ u32 GPUDrivenDrawPipeline::RegisterEditorMaterial(rhi::ResourceHandle albedo_tex
             return 0;
         }
         editor_array_layers_ = kLayers;
-        // 释放 1×1 占位数组（成员已被编辑器数组接管）
-        if (albedo_texture_array_ != rhi::handles::INVALID_RESOURCE) device_->DestroyTexture(albedo_texture_array_);
-        if (normal_texture_array_ != rhi::handles::INVALID_RESOURCE) device_->DestroyTexture(normal_texture_array_);
-        if (orm_texture_array_ != rhi::handles::INVALID_RESOURCE) device_->DestroyTexture(orm_texture_array_);
-        albedo_texture_array_ = rhi::handles::INVALID_RESOURCE;
-        normal_texture_array_ = rhi::handles::INVALID_RESOURCE;
-        orm_texture_array_ = rhi::handles::INVALID_RESOURCE;
-        // 采样端数组句柄切到编辑器数组（Stage3 描述符每帧重写，下一帧生效）
-        albedo_texture_array_ = editor_albedo_array_;
-        normal_texture_array_ = editor_normal_array_;
-        orm_texture_array_ = editor_orm_array_;
-        // Transition all layers of the newly-created editor arrays out of UNDEFINED
-        // once BEFORE per-layer blits run. Otherwise layer views inherit UNDEFINED
-        // and Execute()'s first-frame placeholder barrier emits UNDEFINED -> SRO
-        // across all layers, discarding copied layers on discrete Vulkan GPUs.
+        // The last bound array may belong to a scene. Retain our tiny defaults
+        // until shutdown, just as when an external registry overrides them.
+        SetTextureArrays(editor_albedo_array_, editor_normal_array_, editor_orm_array_,
+                         material_defaults_.sampler);
         if (rhi::CommandBufferHandle initCbh = device_->CreateCommandBuffer(rhi::CommandQueueType::Graphics);
             initCbh != rhi::handles::INVALID_COMMAND_BUFFER) {
             rhi::RHICommandBuffer* initCmd = rhi::GetCommandBuffer(initCbh);
@@ -1094,14 +1055,15 @@ bool GPUDrivenDrawPipeline::EnsureWorldSurfaceRaster() {
     pso.renderTargetCount=5;
     pso.renderTargetFormats[4]=DataFormat::RGBA16_Float;
     auto pipeline=device_->CreateGraphicsPipeline(pso);
-    device_->DestroyShader(shader);
-    if (pipeline==handles::INVALID_PIPELINE) return false;
+    if (pipeline==handles::INVALID_PIPELINE) {device_->DestroyShader(shader);return false;}
     TextureDesc desc{};
     desc.name="WorldSurfaceEmission"; desc.size={visibility_config_.width,visibility_config_.height,1};
     desc.format=DataFormat::RGBA16_Float;
     desc.usage=TextureUsage::RenderTarget|TextureUsage::ShaderResource|TextureUsage::CopySource;
     auto texture=device_->CreateTexture(desc);
-    if (texture==handles::INVALID_RESOURCE) {device_->DestroyPipeline(pipeline);return false;}
+    if (texture==handles::INVALID_RESOURCE) {
+        device_->DestroyPipeline(pipeline);device_->DestroyShader(shader);return false;
+    }
     auto pass=surface_base_pass_;
     auto attachment=pass.colorAttachments[0];
     attachment.texture=texture; attachment.format=desc.format;
@@ -1109,8 +1071,9 @@ bool GPUDrivenDrawPipeline::EnsureWorldSurfaceRaster() {
     pass.colorAttachments.push_back(attachment);
     auto handle=device_->CreateRenderPass(pass);
     if (handle==handles::INVALID_RENDER_PASS) {
-        device_->DestroyPipeline(pipeline);device_->DestroyTexture(texture);return false;
+        device_->DestroyPipeline(pipeline);device_->DestroyShader(shader);device_->DestroyTexture(texture);return false;
     }
+    surface_fs_=shader;
     surface_pipeline_=pipeline;
     surface_emission_=texture;
     surface_pass_=handle;
@@ -1382,23 +1345,23 @@ bool GPUDrivenDrawPipeline::CreatePipelines() {
     }
     */
 
-    // Load Cluster Binning shader
-    auto binningShaderCode = LoadShaderBytecode("ClusterBinning", "cluster_binning_kernel", device_);
+    // Load Cluster Binning shader (optional on Dawn where direct meshlet draw bypasses binning/visibility)
+    const bool optionalOnDawn = (device_->GetPlatform() == rhi::RHIPlatform::Dawn);
+    auto binningShaderCode = LoadShaderBytecode("ClusterBinning", "cluster_binning_kernel", device_, optionalOnDawn);
     if (!binningShaderCode.empty()) {
-        rhi::ShaderHandle binningShader = device_->CreateShader(
+        binning_shader_ = device_->CreateShader(
             binningShaderCode.data(),
             binningShaderCode.size(),
             rhi::ShaderStage::Compute,
             "cluster_binning_kernel"
         );
 
-        if (binningShader != rhi::handles::INVALID_SHADER) {
+        if (binning_shader_ != rhi::handles::INVALID_SHADER) {
             // T4.6.5 part 17.2: Vulkan validation rejects pipelines whose SPIR-V
             // uses descriptors not declared in the layout. Metal is permissive —
             // empty PipelineLayoutDesc still allows buffer(N) binding at runtime.
             // Build a 4-binding DSL (clusters/config/bins/bin_counter) on Vulkan
             // to match ClusterBinning.comp.
-            rhi::PipelineLayoutHandle binningLayout = rhi::handles::INVALID_PIPELINE_LAYOUT;
             // D3D12 与 Vulkan 同形：root signature 同样要求显式声明 flat 绑定。
             const bool isVulkan = (device_->GetPlatform() == rhi::RHIPlatform::Vulkan ||
                                    device_->GetPlatform() == rhi::RHIPlatform::D3D12);
@@ -1436,53 +1399,52 @@ bool GPUDrivenDrawPipeline::CreatePipelines() {
                 rhi::DescriptorSetLayoutDesc dslDesc{};
                 dslDesc.bindingCount = 4;
                 dslDesc.bindings = binningBindings;
-                rhi::DescriptorSetLayoutHandle dsl = device_->CreateDescriptorSetLayout(dslDesc);
-
-                rhi::PipelineLayoutDesc plDesc{};
-                plDesc.setLayoutCount = 1;
-                plDesc.setLayouts = &dsl;
-                binningLayout = device_->CreatePipelineLayout(plDesc);
-                // DSL lifecycle: short-lived; safe to release after layout built.
-                device_->DestroyDescriptorSetLayout(dsl);
+                binning_descriptor_layout_ = device_->CreateDescriptorSetLayout(dslDesc);
+                if (binning_descriptor_layout_ != rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
+                    rhi::PipelineLayoutDesc plDesc{};
+                    plDesc.setLayoutCount = 1;
+                    plDesc.setLayouts = &binning_descriptor_layout_;
+                    binning_pipeline_layout_ = device_->CreatePipelineLayout(plDesc);
+                }
             }
 
             rhi::ComputePipelineDesc binningPipelineDesc{};
-            binningPipelineDesc.computeShader = binningShader;
+            binningPipelineDesc.computeShader = binning_shader_;
             binningPipelineDesc.threadGroupSize = {64, 1, 1};
-            if (isVulkan) binningPipelineDesc.layout = binningLayout;
+            if (isVulkan) binningPipelineDesc.layout = binning_pipeline_layout_;
 
-            binning_pipeline_ = device_->CreateComputePipeline(binningPipelineDesc);
+            if (!isVulkan || binning_pipeline_layout_ != rhi::handles::INVALID_PIPELINE_LAYOUT)
+                binning_pipeline_ = device_->CreateComputePipeline(binningPipelineDesc);
             if (binning_pipeline_ != rhi::handles::INVALID_PIPELINE) {
                 // std::cout << "[GPUDrivenDrawPipeline] Cluster Binning pipeline created successfully" << std::endl;
             } else {
                 PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Failed to create Cluster Binning pipeline" << std::endl;
             }
-            if (isVulkan) device_->DestroyPipelineLayout(binningLayout);
         }
     } else {
         // std::cout << "[GPUDrivenDrawPipeline] Cluster Binning shader not found, using CPU fallback" << std::endl;
     }
 
-    // Load Visibility Buffer shaders and create graphics pipeline
-    auto visibilityVertexShaderCode = LoadShaderBytecode("VisibilityBuffer", "visibility_vertex_shader", device_);
-    auto visibilityFragmentShaderCode = LoadShaderBytecode("VisibilityBuffer", "visibility_fragment_shader", device_);
+    // Load Visibility Buffer shaders and create graphics pipeline (optional on Dawn)
+    auto visibilityVertexShaderCode = LoadShaderBytecode("VisibilityBuffer", "visibility_vertex_shader", device_, optionalOnDawn);
+    auto visibilityFragmentShaderCode = LoadShaderBytecode("VisibilityBuffer", "visibility_fragment_shader", device_, optionalOnDawn);
 
     if (!visibilityVertexShaderCode.empty() && !visibilityFragmentShaderCode.empty()) {
-        rhi::ShaderHandle visibilityVS = device_->CreateShader(
+        visibility_vs_ = device_->CreateShader(
             visibilityVertexShaderCode.data(),
             visibilityVertexShaderCode.size(),
             rhi::ShaderStage::Vertex,
             "visibility_vertex_shader"
         );
 
-        rhi::ShaderHandle visibilityFS = device_->CreateShader(
+        visibility_fs_ = device_->CreateShader(
             visibilityFragmentShaderCode.data(),
             visibilityFragmentShaderCode.size(),
             rhi::ShaderStage::Pixel,
             "visibility_fragment_shader"
         );
 
-        if (visibilityVS != rhi::handles::INVALID_SHADER && visibilityFS != rhi::handles::INVALID_SHADER) {
+        if (visibility_vs_ != rhi::handles::INVALID_SHADER && visibility_fs_ != rhi::handles::INVALID_SHADER) {
             // T4.6.5 part 22.1: Vulkan validation rejects pipelines whose SPIR-V
             // uses descriptors not declared in the layout. Metal is permissive.
             // Build an 8-binding DSL matching the rewritten VisibilityBuffer.vert
@@ -1548,8 +1510,8 @@ bool GPUDrivenDrawPipeline::CreatePipelines() {
 
             if (visibility_pipeline_layout_ != rhi::handles::INVALID_PIPELINE_LAYOUT) {
                 rhi::GraphicsPipelineDesc visibilityPipelineDesc{};
-                visibilityPipelineDesc.vertexShader = visibilityVS;
-                visibilityPipelineDesc.pixelShader = visibilityFS;
+                visibilityPipelineDesc.vertexShader = visibility_vs_;
+                visibilityPipelineDesc.pixelShader = visibility_fs_;
                 visibilityPipelineDesc.layout = visibility_pipeline_layout_;
 
                 // Visibility buffer format: R32_UINT (packed cluster_id + primitive_id)
@@ -1624,7 +1586,7 @@ bool GPUDrivenDrawPipeline::CreatePipelines() {
                                 device_->GetPlatform() == rhi::RHIPlatform::D3D12) &&
         albedoMips && std::strcmp(albedoMips, "1") == 0 &&
         !(forceAlbedoLod0 && std::strcmp(forceAlbedoLod0, "1") == 0);
-    std::vector<u8> gpuDrawVertexShaderCode = LoadShaderBytecode(
+    auto gpuDrawVertexShaderCode = LoadShaderBytecode(
         tangentFrame ? "GPUDrivenDrawTangentFrame" : "GPUDrivenDraw", "gpu_driven_vertex_shader", device_);
     if (LegacyNormalSignsEnabled(device_)) {
         gpuDrawVertexShaderCode=LoadShaderBytecode("GPUDrivenDrawQualifiedNormal.vert", "gpu_driven_vertex_shader",device_);
@@ -1638,7 +1600,7 @@ bool GPUDrivenDrawPipeline::CreatePipelines() {
         device_->GetPlatform() != rhi::RHIPlatform::Metal) {
         fragmentName = "GPUDrivenDrawWorld.frag";
     }
-    std::vector<u8> gpuDrawFragmentShaderCode = LoadShaderBytecode(fragmentName, "gpu_driven_fragment_shader", device_);
+    auto gpuDrawFragmentShaderCode = LoadShaderBytecode(fragmentName, "gpu_driven_fragment_shader", device_);
     if ((tangentFrame || visibility_config_.player_world_materials) &&
         (gpuDrawVertexShaderCode.empty() || gpuDrawFragmentShaderCode.empty())) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[VK_TANGENT_FRAME] required shader missing" << std::endl;
@@ -1660,22 +1622,22 @@ bool GPUDrivenDrawPipeline::CreatePipelines() {
         const char* vsEntry = "gpu_driven_vertex_shader";
         const char* fsEntry = "gpu_driven_fragment_shader";
 
-        rhi::ShaderHandle gpuDrawVS = device_->CreateShader(
+        auto& gpuDrawPipelineDesc = surface_base_pipeline_;
+        gpuDrawPipelineDesc.vertexShader = device_->CreateShader(
             gpuDrawVertexShaderCode.data(),
             gpuDrawVertexShaderCode.size(),
             rhi::ShaderStage::Vertex,
             vsEntry
         );
-        rhi::ShaderHandle gpuDrawFS = device_->CreateShader(
+        gpuDrawPipelineDesc.pixelShader = device_->CreateShader(
             gpuDrawFragmentShaderCode.data(),
             gpuDrawFragmentShaderCode.size(),
             rhi::ShaderStage::Pixel,
             fsEntry
         );
 
-        // std::cout << "[GPUDrivenDrawPipeline] VS handle: " << gpuDrawVS << ", FS handle: " << gpuDrawFS << std::endl;
-
-        if (gpuDrawVS != rhi::handles::INVALID_SHADER && gpuDrawFS != rhi::handles::INVALID_SHADER) {
+        if (gpuDrawPipelineDesc.vertexShader != rhi::handles::INVALID_SHADER &&
+            gpuDrawPipelineDesc.pixelShader != rhi::handles::INVALID_SHADER) {
             // Create GPU Draw descriptor layout
             rhi::DescriptorSetLayoutBinding gpuDrawBindings[14];  // Updated to 9 for element buffer
             gpuDrawBindings[0].binding = 0;
@@ -1780,9 +1742,6 @@ bool GPUDrivenDrawPipeline::CreatePipelines() {
             }
 
             // Create the main GPU Draw graphics pipeline with proper depth testing
-            rhi::GraphicsPipelineDesc gpuDrawPipelineDesc{};
-            gpuDrawPipelineDesc.vertexShader = gpuDrawVS;
-            gpuDrawPipelineDesc.pixelShader = gpuDrawFS;
             gpuDrawPipelineDesc.layout = draw_pipeline_layout_;
 
             // 🔥 NEW: GBuffer render targets (4 outputs)
@@ -1810,7 +1769,6 @@ bool GPUDrivenDrawPipeline::CreatePipelines() {
 
             gpuDrawPipelineDesc.cullMode = rhi::CullMode::None; // Keep disabled - meshlet winding may vary
 
-            surface_base_pipeline_ = gpuDrawPipelineDesc;
             draw_pipeline_ = device_->CreateGraphicsPipeline(gpuDrawPipelineDesc);
             if (draw_pipeline_ != rhi::handles::INVALID_PIPELINE) {
                 // std::cout << "[GPUDrivenDrawPipeline] GPU Driven Draw pipeline created successfully!" << std::endl;
@@ -1823,8 +1781,9 @@ bool GPUDrivenDrawPipeline::CreatePipelines() {
             // state, fill mode = lines). Failure is non-fatal — view mode 1
             // falls back to the solid pipeline.
             if (draw_pipeline_ != rhi::handles::INVALID_PIPELINE) {
-                gpuDrawPipelineDesc.fillMode = rhi::FillMode::Wireframe;
-                draw_pipeline_wireframe_ = device_->CreateGraphicsPipeline(gpuDrawPipelineDesc);
+                auto wireframe = gpuDrawPipelineDesc;
+                wireframe.fillMode = rhi::FillMode::Wireframe;
+                draw_pipeline_wireframe_ = device_->CreateGraphicsPipeline(wireframe);
                 if (draw_pipeline_wireframe_ == rhi::handles::INVALID_PIPELINE) {
                     PRIMAL_LOG_STREAM(Warn, "Render") << "[GPUDrivenDrawPipeline] Wireframe pipeline unavailable — view mode 1 falls back to shaded" << std::endl;
                 }
@@ -1840,7 +1799,7 @@ bool GPUDrivenDrawPipeline::CreatePipelines() {
         PRIMAL_LOG_STREAM(Error, "Render") << "[VK_TANGENT_FRAME] pipeline creation failed" << std::endl;
         return false;
     }
-    auto resolveShaderCode = LoadShaderBytecode("VisibilityBufferResolve", "ComputeMain", device_);
+    auto resolveShaderCode = LoadShaderBytecode("VisibilityBufferResolve", "ComputeMain", device_, optionalOnDawn);
 
     if (resolveShaderCode.empty()) {
         // VisibilityBufferResolve is part of the visibility-buffer path, which is bypassed
@@ -1879,6 +1838,11 @@ bool GPUDrivenDrawPipeline::CreatePipelines() {
     resolveBindings[4].descriptorType = rhi::DescriptorType::StorageBuffer;
     resolveBindings[4].descriptorCount = 1;
     resolveBindings[4].stageFlags = rhi::ShaderStage::Compute;
+    if (ExactNaniteComputeViews(device_->GetPlatform())) {
+        // VisibilityBufferResolve reads clusterData as ByteAddressBuffer t4.
+        resolveBindings[4].readonly = true;
+        resolveBindings[4].flags = rhi::DescriptorBindingFlags::ExactAccess;
+    }
     
     rhi::DescriptorSetLayoutDesc resolveLayoutDesc{};
     resolveLayoutDesc.bindingCount = 5;
@@ -1898,23 +1862,22 @@ bool GPUDrivenDrawPipeline::CreatePipelines() {
         return true;
     }
     
-    rhi::ShaderHandle resolveShader = device_->CreateShader(
+    resolve_shader_ = device_->CreateShader(
         resolveShaderCode.data(),
         resolveShaderCode.size(),
         rhi::ShaderStage::Compute,
         "ComputeMain"
     );
-    if (resolveShader == rhi::handles::INVALID_SHADER) {
+    if (resolve_shader_ == rhi::handles::INVALID_SHADER) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Failed to create resolve shader" << std::endl;
         return true;
     }
     
     rhi::ComputePipelineDesc resolvePipelineDesc{};
     resolvePipelineDesc.layout = resolve_pipeline_layout_;
-    resolvePipelineDesc.computeShader = resolveShader;
+    resolvePipelineDesc.computeShader = resolve_shader_;
     resolvePipelineDesc.threadGroupSize = {8, 8, 1};
     resolve_pipeline_ = device_->CreateComputePipeline(resolvePipelineDesc);
-    device_->DestroyShader(resolveShader);
     if (resolve_pipeline_ == rhi::handles::INVALID_PIPELINE) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Failed to create resolve compute pipeline" << std::endl;
         return true;
@@ -2052,6 +2015,9 @@ void GPUDrivenDrawPipeline::DestroyGlobalGeometryBuffers() {
     total_meshlet_count_ = 0;
     cluster_map_entry_count_ = 0;
     skinned_vertex_ranges_.clear();
+    total_meshlet_vertex_count_ = total_meshlet_triangle_count_ = total_vertex_count_ = 0;
+    cpu_meshlet_cache_.clear();
+    geometry_signature_ = 0;
     cpu_cluster_meshlets_.clear();
     cpu_cluster_meshlets_valid_ = false;
     results_ = {};
@@ -2065,20 +2031,30 @@ bool GPUDrivenDrawPipeline::ReplaceMergedInstances(const RenderSceneSnapshot& sn
     desc.bindFlags = u32(rhi::BufferUsageFlags::Storage) | u32(rhi::ResourceUsage::UnorderedAccess);
     desc.usage = rhi::GPUMemoryUsage::Dynamic;
     auto replacement = device_->CreateBuffer(desc);
-    if (replacement != rhi::handles::INVALID_RESOURCE) {
-        if (void* mapped = device_->MapBuffer(replacement)) {
-            std::memcpy(mapped, instances.data(), desc.size);
-            device_->UnmapBuffer(replacement);
-        } else if (!device_->UpdateBufferData(replacement, instances.data(), desc.size, 0)) {
-            device_->DestroyBuffer(replacement);
-            replacement = rhi::handles::INVALID_RESOURCE;
-        }
+    if (!UploadGeometryBuffer(*device_, replacement, instances.data(), desc.size, desc.size)) {
+        if (replacement != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(replacement);
+        return false;
     }
     // Earlier submissions retain their pose until their descriptors retire.
     if (global_instance_data_buffer_ != rhi::handles::INVALID_RESOURCE)
         device_->DestroyBuffer(global_instance_data_buffer_);
     global_instance_data_buffer_ = replacement;
-    return replacement != rhi::handles::INVALID_RESOURCE;
+    return true;
+}
+
+u32 GPUDrivenDrawPipeline::GetCullingMeshletCount(const RenderSceneSnapshot& snapshot) const {
+    const auto& instances = snapshot.GetInstanceData();
+    if (snapshot.HasPendingGeometry() || snapshot.GetGeometrySignature() != geometry_signature_ ||
+        snapshot.GetClusterRefCount() != cluster_map_entry_count_ ||
+        snapshot.GetInstanceCount() != instances.size() || instances.empty() ||
+        cluster_map_entry_count_ == 0 ||
+        cpu_cluster_meshlets_.empty() || cpu_cluster_meshlets_.size() != cluster_map_entry_count_ ||
+        !cpu_cluster_meshlets_valid_ || total_meshlet_count_ == 0 ||
+        global_meshlet_buffer_ == rhi::handles::INVALID_RESOURCE ||
+        cluster_map_buffer_ == rhi::handles::INVALID_RESOURCE) {
+        return 0;
+    }
+    return total_meshlet_count_;
 }
 
 void GPUDrivenDrawPipeline::UpdateGeometryData(const RenderSceneSnapshot& scene_snapshot) {
@@ -2101,6 +2077,16 @@ void GPUDrivenDrawPipeline::UpdateMergedSkinning(const RenderSceneSnapshot& snap
 }
 
 void GPUDrivenDrawPipeline::UpdateGeometryData(const RenderSceneSnapshot& scene_snapshot, bool refreshInstances) {
+    (void)TryUpdateGeometryData(scene_snapshot, refreshInstances);
+}
+
+bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& scene_snapshot, bool refreshInstances) {
+    if (!device_) return false;
+    const auto failUpload = [this]() {
+        PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDraw] Incomplete merged geometry upload";
+        DestroyGlobalGeometryBuffers();
+        return false;
+    };
     // [PassDebugView 排查] 快照实例数变化时打一条——观察编辑器 RG 路径下
     // 场景几何是否到达 Nanite。
     {
@@ -2113,114 +2099,179 @@ void GPUDrivenDrawPipeline::UpdateGeometryData(const RenderSceneSnapshot& scene_
                 << " builtMeshlets=" << total_meshlet_count_ << std::endl;
         }
     }
+    // Even a newly available one-meshlet asset needs a fresh snapshot:
+    // the placeholder has the same count but different bounds.
+    if (scene_snapshot.HasPendingGeometry()) {
+        if (total_meshlet_count_) DestroyGlobalGeometryBuffers();
+        return false;
+    }
     const auto& instanceData = scene_snapshot.GetInstanceData();
     const auto geometryKey = [](const InstanceData& instance) -> u64 {
         const auto* mesh = RenderMesh::GetByEntityId(instance.entity_id);
         const u64 skinnedOwner = mesh && mesh->HasSkinning() ? u64(instance.entity_id) + 1 : 0;
         return (skinnedOwner << 32) | instance.geometry_id;
     };
-    std::vector<u64> geometryKeys;
-    geometryKeys.reserve(instanceData.size());
-    u64 signature = 1469598103934665603ull;
     bool hasSkinning = false;
+    u64 sig = scene_snapshot.GetGeometrySignature();
     for (const auto& instance : instanceData) {
         const u64 key = geometryKey(instance);
-        geometryKeys.push_back(key);
-        hasSkinning |= key >> 32 != 0;
-        signature = (signature ^ (key * 0x9E3779B97F4A7C15ull + instance.cluster_count)) * 1099511628211ull;
-        signature = (signature ^ instance.material_id) * 1099511628211ull;
+        if (key >> 32) {
+            hasSkinning = true;
+            sig = (sig ^ (key * 0x9E3779B97F4A7C15ull + instance.cluster_count)) * 1099511628211ull;
+        }
     }
     if (total_meshlet_count_ > 0) {
-        // [PassDebugView 排查] 原实现恒早退：编辑器运行中注册的实体（用户
-        // 启动后拖入/后注册的 sphere 等）没有全局 meshlet/cluster map/
-        // instance 数据 → 所有 Nanite 视图缺 mesh。改为几何集签名变化
-        // 即全量重建（编辑器增删频率低，重建成本可接受）。
-        if (instanceData.empty()) return;
-        if (signature == geometry_signature_) {
-            if (refreshInstances || global_instance_data_buffer_ == rhi::handles::INVALID_RESOURCE)
-                ReplaceMergedInstances(scene_snapshot);
-            return;
+        if (instanceData.empty()) { DestroyGlobalGeometryBuffers(); return true; }
+        if (sig == geometry_signature_ && GetCullingMeshletCount(scene_snapshot)) {
+            if ((refreshInstances || global_instance_data_buffer_ == rhi::handles::INVALID_RESOURCE) &&
+                !ReplaceMergedInstances(scene_snapshot)) return failUpload();
+            return true;
         }
         PRIMAL_LOG_STREAM(Info, "Render")
             << "[NaniteGeo] geometry set changed — rebuilding global buffers (instances="
             << instanceData.size() << ")" << std::endl;
         DestroyGlobalGeometryBuffers();
+        geometry_signature_ = sig;
+    } else {
+        geometry_signature_ = sig;
     }
-    geometry_signature_ = signature;
 
-    std::set<u64> processedGeometries;
+    const u32 totalClusters = scene_snapshot.GetClusterRefCount();
+    if (instanceData.size() != scene_snapshot.GetInstanceCount()) return failUpload();
 
-    // std::cout << "[GPUDrivenDrawPipeline] Building Global Geometry Buffers..." << std::endl;
-
-    // 1. Calculate total sizes
     struct PackedV3 { float x, y, z; };
+    struct VertexElement {
+        u32 colorTSign;       // 4 bytes
+        u32 normal;           // 4 bytes (stored as uint, unpacked to vec2)
+        u32 tangent;          // 4 bytes (stored as uint, unpacked to vec2)
+        u32 padding;          // 4 bytes (padding for alignment)
+        math::v2 uv;          // 8 bytes
+        // Total: 4+4+4+4+8 = 24 bytes
+    };
+    static_assert(sizeof(VertexElement) == 24);
 
-    u32 totalMeshlets = 0;
-    u32 totalVertices = 0;
-    u32 totalTriangles = 0; // total meshlet triangle indices (bytes or count?) - count
-    u32 totalPositions = 0;
-    u32 totalElements = 0; // 🔥 NEW: For element buffer (Normal, Tangent, UV)
+    utl::vector<rhi::RHIMeshlet> mergedMeshlets;
+    utl::vector<u32> mergedVertices;
+    utl::vector<u8> mergedTriangles;
+    utl::vector<PackedV3> mergedPositions;
+    utl::vector<VertexElement> mergedElements;
+    utl::vector<ClusterMapEntry> clusterMapData;
 
-    // Use packed float3 for positions to match Metal's packed_float3 and typical disk format
+    // Resolve each asset just once. The old size and fill passes copied the
+    // entire asset twice and could observe different versions during import.
+    auto appendGeometry = [&](const InstanceData& instance, u64 key) -> u32 {
+        const id::id_type geometry = instance.geometry_id;
+        rhi::RHIMeshAsset meshAsset;
+        if (!content::get_rhi_mesh_asset(content::get_rhi_mesh_id(geometry), meshAsset) ||
+            meshAsset.position_buffer.empty() || meshAsset.position_buffer.size() % sizeof(PackedV3))
+            return 0;
 
-    // Cache synthesized meshlet data per-geometry so the fill loop below can
-    // re-use it without recomputing. Sponza.model has no MSHL sections — we
-    // generate meshlets on the fly from the index buffer.
-    std::unordered_map<id::id_type, SynthesizedMeshlets> synthesized;
-
-    for (u32 i = 0; i < instanceData.size(); ++i) {
-        const auto& instance = instanceData[i];
-        const u64 key = geometryKeys[i];
-        if (processedGeometries.count(key)) continue;
-
-        graphics::rhi::RHIMeshAsset meshAsset;
-        // [PassDebugView 排查] 必须与下方填充循环一致地走 get_rhi_mesh_id
-        // 两步解析：geometry_content_id 是 hierarchy ID 空间，直接当 rhi
-        // asset ID 查会拿到别的网格 → 尺寸按错资产算、数据按对资产填，
-        // 错位产生退化几何（内置 Plane 只剩一条细线）。hierarchy ID 与
-        // rhi asset ID 只在注册时序恰好重合时才相等（corridor 侥幸命中）。
-        if (prism::content::get_rhi_mesh_asset(
-                prism::content::get_rhi_mesh_id(instance.geometry_id), meshAsset)) {
-            const bool needsSynthesis = meshAsset.meshlets.empty();
-            if (needsSynthesis) {
-                SynthesizedMeshlets& synth = synthesized[instance.geometry_id];
-                if (synth.meshlets.empty()) SynthesizeMeshlets(meshAsset, synth);
-                totalMeshlets += (u32)synth.meshlets.size();
-                totalVertices += (u32)synth.meshlet_vertices.size();
-                totalTriangles += (u32)synth.meshlet_triangles.size();
-            } else {
-                totalMeshlets += (u32)meshAsset.meshlets.size();
-                totalVertices += (u32)meshAsset.meshlet_vertices.size();
-                totalTriangles += (u32)meshAsset.meshlet_triangles.size();
-            }
-
-            // RHIMeshAsset stores positions as bytes
-            // Assuming the asset data is tightly packed float3 (12 bytes)
-            totalPositions += (u32)(meshAsset.position_buffer.size() / sizeof(PackedV3));
-
-            // 🔥 NEW: Element buffer (Normal, Tangent, UV)
-            // Element buffer size should match position buffer size (one element per vertex)
-            totalElements += (u32)(meshAsset.position_buffer.size() / sizeof(PackedV3));
-
-            processedGeometries.insert(key);
-        } else {
-            // Asset resolution failed for this instance — skip silently,
-            // the geometry simply won't appear in the merged buffers.
+        const u64 positions = meshAsset.position_buffer.size() / sizeof(PackedV3);
+        if (positions > UINT32_MAX - mergedPositions.size()) return 0;
+        const u32 posCount = static_cast<u32>(positions);
+        const u32 currentPositionOffset = static_cast<u32>(mergedPositions.size());
+        if (key >> 32) skinned_vertex_ranges_.emplace_back(instance.entity_id, currentPositionOffset);
+        const u64 required = currentPositionOffset + positions;
+        if (required > mergedPositions.capacity()) {
+            const u64 capacity = mergedPositions.capacity();
+            mergedPositions.reserve(std::max(required, capacity + capacity / 2));
         }
-    }
+        mergedPositions.resize(required);
+        std::memcpy(mergedPositions.data() + currentPositionOffset, meshAsset.position_buffer.data(),
+                    meshAsset.position_buffer.size());
 
-    if (totalMeshlets == 0) {
-        return;
-    }
+        u32 elemCount = posCount;
+        const u64 srcTotal = meshAsset.element_buffer.size();
+        const u8* srcData = meshAsset.element_buffer.data();
+        const u64 srcStride = (elemCount > 0) ? (srcTotal / elemCount) : 0;
+        if (srcStride == 24 || srcStride == 20) {
+            const u64 uvOffset = (srcStride == 24) ? 16 : 12;
+            for(u32 i=0; i<elemCount; ++i) {
+                const u8* src = srcData + i * srcStride;
+                VertexElement dest{};
+                dest.colorTSign = (u32)src[0] | ((u32)src[1] << 8) |
+                                  ((u32)src[2] << 16) | ((u32)src[3] << 24);
+                u16 n0, n1, t0, t1;
+                memcpy(&n0, src + 4, sizeof(u16));
+                memcpy(&n1, src + 6, sizeof(u16));
+                memcpy(&t0, src + 8, sizeof(u16));
+                memcpy(&t1, src + 10, sizeof(u16));
+                dest.normal = ((u32)n0 << 16) | (u32)n1;
+                dest.tangent = ((u32)t0 << 16) | (u32)t1;
+                dest.padding = 0;
+                memcpy(&dest.uv, src + uvOffset, sizeof(math::v2));
+                mergedElements.push_back(dest);
+            }
+        } else if (meshAsset.element_buffer.size() >= u64(elemCount) * 8) {
+            const u8* srcData = meshAsset.element_buffer.data();
+            for(u32 i=0; i<elemCount; ++i) {
+                const u8* src = srcData + u64(i) * 8;
+                VertexElement dest{};
+                dest.colorTSign = (u32)src[0] | ((u32)src[1] << 8) | ((u32)src[2] << 16) | ((u32)src[3] << 24);
+                u16 n0 = *reinterpret_cast<const u16*>(src + 4);
+                u16 n1 = *reinterpret_cast<const u16*>(src + 6);
+                dest.normal = ((u32)n0 << 16) | (u32)n1;
+                dest.tangent = 0;
+                dest.padding = 0;
+                dest.uv = math::v2{0.0f, 0.0f};
+                mergedElements.push_back(dest);
+            }
+        } else {
+            // Element buffer missing or wrong size - fill with defaults
+            VertexElement defaultElem{};
+            defaultElem.colorTSign = 0xFFFFFFFF;
+            defaultElem.normal = 0x80008000; // {0, 0} → Z=1 (up)
+            defaultElem.tangent = 0x80008000;
+            defaultElem.uv = math::v2{0.0f, 0.0f};
+            for(u32 i=0; i<elemCount; ++i) mergedElements.push_back(defaultElem);
+        }
 
-    PRIMAL_LOG_STREAM(Info, "Render") << "[GPUDrivenDrawPipeline] Building Global Buffers:" << std::endl;
-    PRIMAL_LOG_STREAM(Info, "Render") << "  Meshlets: " << totalMeshlets << std::endl;
-    PRIMAL_LOG_STREAM(Info, "Render") << "  Vertices: " << totalVertices << std::endl;
-    PRIMAL_LOG_STREAM(Info, "Render") << "  Triangles: " << totalTriangles << std::endl;
-    PRIMAL_LOG_STREAM(Info, "Render") << "  Positions: " << totalPositions << std::endl;
-    PRIMAL_LOG_STREAM(Info, "Render") << "  Elements: " << totalElements << std::endl;
+        if(LegacyNormalSignsEnabled(device_))
+            RecoverLegacyRasterSigns(meshAsset,mergedElements,mergedElements.size()-elemCount);
 
-    // 2. Allocate Global Buffers
+        auto appendMeshlets = [&](const auto& source) -> u32 {
+            const auto& vertices = source.meshlet_vertices;
+            const auto& triangles = source.meshlet_triangles;
+            if (source.meshlets.empty() || source.meshlets.size() > UINT32_MAX - mergedMeshlets.size() ||
+                vertices.size() > UINT32_MAX - mergedVertices.size() ||
+                triangles.size() > UINT32_MAX - 3u - mergedTriangles.size()) return 0;
+            const u32 vertexBase = static_cast<u32>(mergedVertices.size());
+            const u32 triangleBase = static_cast<u32>(mergedTriangles.size());
+            for (const auto& m : source.meshlets) {
+                if (m.vertex_count > kMeshletMaxVertices || m.triangle_count > kMeshletMaxTriangles ||
+                    u64(m.vertex_offset) + m.vertex_count > vertices.size() ||
+                    u64(m.triangle_offset) + 3u * m.triangle_count > triangles.size()) return 0;
+                if (!meshAsset.meshlets.empty() &&
+                    !ValidLocalTriangleIndices(triangles.data(), triangles.size(), m.triangle_offset,
+                                               m.triangle_count, m.vertex_count)) return 0;
+                auto global = m;
+                global.vertex_offset += vertexBase;
+                global.triangle_offset += triangleBase;
+                mergedMeshlets.push_back(global);
+            }
+            for (u32 idx : vertices) {
+                if (idx >= posCount) return 0;
+                mergedVertices.push_back(idx + currentPositionOffset);
+            }
+            for (u8 idx : triangles) mergedTriangles.push_back(idx);
+            return static_cast<u32>(source.meshlets.size());
+        };
+        if (!meshAsset.meshlets.empty()) return appendMeshlets(meshAsset);
+        SynthesizedMeshlets synthesized;
+        SynthesizeMeshlets(meshAsset, synthesized);
+        return appendMeshlets(synthesized);
+    };
+
+    if (!BuildMergedClusterMapKeyed(instanceData, totalClusters, geometryKey, appendGeometry, clusterMapData,
+                                    cpu_cluster_meshlets_)) return failUpload();
+    if (!totalClusters) return true;
+
+    const u32 totalMeshlets = static_cast<u32>(mergedMeshlets.size());
+    const u32 totalVertices = static_cast<u32>(mergedVertices.size());
+    const u32 totalTriangles = static_cast<u32>(mergedTriangles.size());
+    const u32 totalPositions = static_cast<u32>(mergedPositions.size());
+    const u32 totalElements = static_cast<u32>(mergedElements.size());
+
     // R19（2026-11-16，run 43887484324）：本函数创建的全部全局 buffer 的
     // bindFlags 补显式 ResourceUsage::UnorderedAccess 位。D3D12 端 R16 reroute
     // 据此把宿主可见堆（Dynamic→UPLOAD）改道 DEFAULT+ALLOW_UNORDERED_ACCESS
@@ -2265,282 +2316,22 @@ void GPUDrivenDrawPipeline::UpdateGeometryData(const RenderSceneSnapshot& scene_
     global_vertex_buffer_ = device_->CreateBuffer(positionDesc);
 
     // 🔥 NEW: Global Elements (Normal, Tangent, UV)
-    // Each element is 20 bytes: ColorTSign(4) + Normal(4) + Tangent(4) + UV(8)
-    // Matches TestParticleSponza VertexElement format (NO padding)
     rhi::BufferDesc elementDesc{};
-    elementDesc.size = totalElements * 24; // 24 bytes per vertex element
+    elementDesc.size = totalElements * sizeof(VertexElement);
     elementDesc.bindFlags = (u32)(rhi::BufferUsageFlags::Storage) | (u32)(rhi::ResourceUsage::UnorderedAccess);
     elementDesc.usage = positionDesc.usage;
     global_element_buffer_ = device_->CreateBuffer(elementDesc);
 
-    // 3. Fill Data
-    // We need staging buffers or map/unmap. Since these are Static, we might need staging.
-    // For simplicity in this test, let's assume we can create staging buffers, fill them, and copy.
-    // Or just use CreateBuffer with initial data if supported (RHI abstract might hide it).
-    // Here we'll allocate CPU memory, fill it, and use a helper to upload.
-
-    utl::vector<rhi::RHIMeshlet> mergedMeshlets;
-    mergedMeshlets.reserve(totalMeshlets);
-
-    utl::vector<u32> mergedVertices;
-    mergedVertices.reserve(totalVertices);
-
-    // Meshlet triangle indices (byte-packed u8).
-    utl::vector<u8> mergedTriangles;
-    mergedTriangles.reserve(totalTriangles);
-
-    utl::vector<PackedV3> mergedPositions;
-    mergedPositions.reserve(totalPositions);
-
-    // 🔥 Vertex elements (Normal, Tangent, UV) - 24 bytes per vertex
-    // Uses padding to match traditional rendering format
-    struct VertexElement {
-        u32 colorTSign;       // 4 bytes
-        u32 normal;           // 4 bytes (stored as uint, unpacked to vec2)
-        u32 tangent;          // 4 bytes (stored as uint, unpacked to vec2)
-        u32 padding;          // 4 bytes (padding for alignment)
-        math::v2 uv;          // 8 bytes
-        // Total: 4+4+4+4+8 = 24 bytes
+    // Publish a generation only once its raster and culling inputs are complete.
+    auto upload = [this](rhi::ResourceHandle handle, const auto& source, const rhi::BufferDesc& desc) {
+        return UploadGeometryBuffer(*device_, handle, source.data(),
+                                    u64(source.size()) * sizeof(*source.data()), desc.size);
     };
-    utl::vector<VertexElement> mergedElements;
-    mergedElements.reserve(totalElements);
-
-    u32 currentMeshletOffset = 0;
-    u32 currentVertexOffset = 0;   // Offset in global_meshlet_vertices_buffer
-    u32 currentTriangleOffset = 0; // Offset in global_meshlet_triangles_buffer
-    u32 currentPositionOffset = 0; // Offset in global_vertex_buffer
-
-    processedGeometries.clear();
-
-    // Re-iterate to fill data (order must match iteration in Culling Pipeline?)
-    // Culling Pipeline iterates instances. Instances point to GeometryID.
-    // We need a map: GeometryID -> GlobalMeshletStartIndex
-    // But wait, InstanceData has `cluster_start`. This is set by `SceneSnapshot`.
-    // We need to ensure `SceneSnapshot`'s `cluster_start` matches our packing order.
-    // `SceneSnapshot` assigns `cluster_start` sequentially based on instance order.
-    // BUT we are packing based on Unique Geometry.
-    // This is a mismatch!
-    
-    // CORRECTION:
-    // If we pack by Unique Geometry, then multiple instances sharing the same geometry 
-    // will share the same meshlet data.
-    // The `cluster_start` in `InstanceData` is currently:
-    //   instance[0].cluster_start = 0
-    //   instance[1].cluster_start = instance[0].cluster_count
-    // This implies `cluster_start` is a unique range for THAT INSTANCE.
-    // If we use Instanced Drawing where InstanceID -> ClusterID, we need to map:
-    //   InstanceID -> [GlobalClusterStart, GlobalClusterEnd]
-    // 
-    // In `GPUCullingPipeline`, we output `visible_cluster_indices`.
-    // These indices are in the range [0, TotalClustersInScene].
-    // "TotalClustersInScene" assumes we duplicated clusters for each instance?
-    // Let's check `RenderSceneSnapshot::Initialize`.
-    
-    // If `RenderSceneSnapshot` treats clusters as unique per instance (which it seems to do),
-    // then our Global Buffer should also duplicate meshlets for each instance? 
-    // NO, that defeats the purpose of instancing.
-    
-    // GPU-Driven Rendering typically works by:
-    // 1. Culling produces a list of visible (MeshletID, InstanceID) pairs.
-    // 2. OR Culling produces a list of visible ClusterIDs, where ClusterID encodes (MeshID, LocalClusterID).
-    
-    // In our case, `GPUCullingPipeline` outputs `visible_cluster_indices`.
-    // These indices correspond to the flattened list of all clusters in all instances.
-    // So if Instance 0 has 10 clusters, and Instance 1 has 10 clusters (same mesh):
-    //   Cluster 0-9 -> Instance 0
-    //   Cluster 10-19 -> Instance 1
-    
-    // So, `GlobalMeshletBuffer` should store UNIQUE Meshlets (per geometry).
-    // And we need a way to map FlattenedClusterID -> (GeometryID, LocalClusterID, InstanceID).
-    
-    // BUT `GPUCullingPipeline` logic:
-    //   results_.visible_cluster_indices.push_back(instance.cluster_start + c);
-    
-    // If we want to use `DrawIndirect(vertexCount, instanceCount, ...)`,
-    // and `instanceCount` = `visible_cluster_count`.
-    // Vertex Shader runs `visible_cluster_count` times.
-    // `instanceID` (0..visible_count) -> `ClusterID` (from compacted buffer).
-    
-    // Now, what does `ClusterID` represent?
-    // It represents `instance.cluster_start + local_cluster_index`.
-    // This `ClusterID` is unique for every cluster of every instance.
-    
-    // We need to map `ClusterID` -> `MeshletData`.
-    // If we duplicate MeshletData for every instance, memory usage explodes.
-    // We should map `ClusterID` -> `(GlobalMeshletIndex, InstanceIndex)`.
-    
-    // Since we don't have a buffer for that mapping yet, we can create one!
-    // `GlobalClusterMapBuffer`:
-    //    struct ClusterMap { uint globalMeshletIndex; uint instanceIndex; };
-    //    Buffer[TotalClustersInScene]
-    
-    // Then Shader:
-    //    uint flatClusterID = compact_cluster_ids[instanceID];
-    //    ClusterMap map = cluster_map[flatClusterID];
-    //    Meshlet meshlet = global_meshlets[map.globalMeshletIndex];
-    //    // transform using map.instanceIndex
-    
-    // So we need:
-    // 1. `GlobalMeshlets` (Unique)
-    // 2. `ClusterMap` (Per Instance Cluster)
-    
-    // Let's build `GlobalMeshlets` (Unique) first.
-    std::unordered_map<u64, u32> geometryToGlobalMeshletBase;
-    
-    for (u32 i = 0; i < instanceData.size(); ++i) {
-        const auto& instance = instanceData[i];
-        const u64 key = geometryKeys[i];
-        if (processedGeometries.count(key)) continue;
-        
-        graphics::rhi::RHIMeshAsset meshAsset;
-        if (prism::content::get_rhi_mesh_asset(
-                prism::content::get_rhi_mesh_id(instance.geometry_id), meshAsset)) {
-            
-            geometryToGlobalMeshletBase[key] = currentMeshletOffset;
-            if (key >> 32) skinned_vertex_ranges_.emplace_back(instance.entity_id, currentPositionOffset);
-            
-            // Copy Positions
-            // Assume input is packed float3 (12 bytes)
-            u32 posCount = (u32)(meshAsset.position_buffer.size() / sizeof(PackedV3));
-            const PackedV3* posSrc = reinterpret_cast<const PackedV3*>(meshAsset.position_buffer.data());
-            for(u32 i=0; i<posCount; ++i) mergedPositions.push_back(posSrc[i]);
-
-            // Copy Elements (Normal, Tangent, UV)
-            // Source is static_normal_texture (Geometry.h). Layout depends on
-            // platform: Mac's simd::float2 has alignof=8 forcing sizeof=24,
-            // other platforms sizeof=20. Either way the leading 12 bytes are
-            //   [0..3]  u8 color[3] + u8 t_sign
-            //   [4..7]  u16 normal[2]   (LE: low16 = normal[0]=X, high16 = normal[1]=Y)
-            //   [8..11] u16 tangent[2]  (same layout as normal)
-            // UV follows: 20-byte src → offset 12; 24-byte src → offset 16.
-            //
-            // Dest VertexElement packs normal as u32 with X in HIGH 16 and Y in
-            // LOW 16 — that's what GPUDrivenDraw.wgsl::unpack_normal expects
-            // (hi = (packed>>16)&0xFFFF → f.x; lo = packed&0xFFFF → f.y).
-            //
-            // The previous DIRECT COPY branch blitted the raw source u32 at
-            // bytes 4-7, which on LE is (Y<<16)|X — silently swapping X/Y in
-            // the shader. For a (0,1,0) floor normal that yields f≈(1,0), d>1
-            // fallback fires, and the resulting tilted N breaks deferred light
-            // direction. Field-by-field extraction is the only correct path.
-            u32 elemCount = posCount;
-            const u64 srcTotal = meshAsset.element_buffer.size();
-            const u8* srcData = meshAsset.element_buffer.data();
-            const u64 srcStride = (elemCount > 0) ? (srcTotal / elemCount) : 0;
-            if (srcStride == 24 || srcStride == 20) {
-                const u64 uvOffset = (srcStride == 24) ? 16 : 12;
-                for(u32 i=0; i<elemCount; ++i) {
-                    const u8* src = srcData + i * srcStride;
-                    VertexElement dest{};
-                    dest.colorTSign = (u32)src[0] | ((u32)src[1] << 8) |
-                                      ((u32)src[2] << 16) | ((u32)src[3] << 24);
-                    // memcpy avoids alignment UB — element_buffer.data() is
-                    // only 1-byte aligned, so reinterpret_cast<u16*> is UB on
-                    // strict-alignment ISAs even though x86/ARM tolerate it.
-                    u16 n0, n1, t0, t1;
-                    memcpy(&n0, src + 4, sizeof(u16));
-                    memcpy(&n1, src + 6, sizeof(u16));
-                    memcpy(&t0, src + 8, sizeof(u16));
-                    memcpy(&t1, src + 10, sizeof(u16));
-                    dest.normal = ((u32)n0 << 16) | (u32)n1;
-                    dest.tangent = ((u32)t0 << 16) | (u32)t1;
-                    dest.padding = 0;
-                    memcpy(&dest.uv, src + uvOffset, sizeof(math::v2));
-                    mergedElements.push_back(dest);
-                }
-            } else if (meshAsset.element_buffer.size() >= elemCount * 8) {
-                // 8-byte source format (static_normal: color[3]+t_sign+normal[2]) - convert to 24-byte
-                const u8* srcData = meshAsset.element_buffer.data();
-                for(u32 i=0; i<elemCount; ++i) {
-                    const u8* src = srcData + i * 8;
-                    VertexElement dest{};
-                    dest.colorTSign = (u32)src[0] | ((u32)src[1] << 8) | ((u32)src[2] << 16) | ((u32)src[3] << 24);
-                    u16 n0 = *reinterpret_cast<const u16*>(src + 4);
-                    u16 n1 = *reinterpret_cast<const u16*>(src + 6);
-                    dest.normal = ((u32)n0 << 16) | (u32)n1;
-                    dest.tangent = 0; // No tangent data
-                    dest.padding = 0;
-                    dest.uv = math::v2{0.0f, 0.0f};
-                    mergedElements.push_back(dest);
-                }
-            } else {
-                // Element buffer missing or wrong size - fill with defaults
-                VertexElement defaultElem{};
-                defaultElem.colorTSign = 0xFFFFFFFF;
-                defaultElem.normal = 0x80008000; // {0, 0} → Z=1 (up)
-                defaultElem.tangent = 0x80008000;
-                defaultElem.uv = math::v2{0.0f, 0.0f};
-                for(u32 i=0; i<elemCount; ++i) mergedElements.push_back(defaultElem);
-            }
-
-            if(LegacyNormalSignsEnabled(device_))
-                RecoverLegacyRasterSigns(meshAsset,mergedElements,mergedElements.size()-elemCount);
-
-            // Copy MeshletVertices (Global Vertex Indices)
-            // Need to offset by currentPositionOffset
-            const bool hasSynth = synthesized.find(instance.geometry_id) != synthesized.end();
-            if (hasSynth) {
-                const auto& synth = synthesized[instance.geometry_id];
-                for (u32 idx : synth.meshlet_vertices) {
-                    mergedVertices.push_back(idx + currentPositionOffset);
-                }
-                for (u8 idx : synth.meshlet_triangles) {
-                    mergedTriangles.push_back(idx);
-                }
-                for (const auto& m : synth.meshlets) {
-                    rhi::RHIMeshlet newM = m;
-                    newM.vertex_offset += currentVertexOffset;
-                    newM.triangle_offset += currentTriangleOffset;
-                    mergedMeshlets.push_back(newM);
-                }
-                currentMeshletOffset += (u32)synth.meshlets.size();
-                currentVertexOffset += (u32)synth.meshlet_vertices.size();
-                currentTriangleOffset += (u32)synth.meshlet_triangles.size();
-            } else {
-                for(u32 idx : meshAsset.meshlet_vertices) {
-                    mergedVertices.push_back(idx + currentPositionOffset);
-                }
-                for(u8 idx : meshAsset.meshlet_triangles) {
-                    mergedTriangles.push_back(idx);
-                }
-                for(const auto& m : meshAsset.meshlets) {
-                    rhi::RHIMeshlet newM = m;
-                    newM.vertex_offset += currentVertexOffset;
-                    newM.triangle_offset += currentTriangleOffset;
-                    mergedMeshlets.push_back(newM);
-                }
-                currentMeshletOffset += (u32)meshAsset.meshlets.size();
-                currentVertexOffset += (u32)meshAsset.meshlet_vertices.size();
-                currentTriangleOffset += (u32)meshAsset.meshlet_triangles.size();
-            }
-            currentPositionOffset += posCount;
-
-            processedGeometries.insert(key);
-        }
-    }
-    
-    // Upload Unique Geometry Data
-    auto UploadBuffer = [&](rhi::ResourceHandle buffer, const void* data, u64 size, bool deviceLocal = false) {
-        // Simple map/unmap or staging
-        // R19：D3D12 端全局 buffer 已因显式 UA 位改道 DEFAULT+ALLOW_UNORDERED_
-        // ACCESS，持久 Map 随之失效——Map 失败即回落 UpdateBufferData（staging
-        // 环拷贝；帧内排队到下一命令缓冲 Begin 编码，构造帧首帧可能读到零
-        // 初始化数据，次帧起为真实几何）。其余后端（Metal/Vulkan/Dawn）Dynamic
-        // 仍为宿主可见堆，Map 命中，与既有逐字节路径相同（Mac 输出零变化）。
-        void* ptr = deviceLocal ? nullptr : device_->MapBuffer(buffer);
-        if (ptr) {
-            memcpy(ptr, data, size);
-            device_->UnmapBuffer(buffer);
-        } else if (!device_->UpdateBufferData(buffer, data, size, 0)) {
-             PRIMAL_LOG_STREAM(Error, "Render") << "Failed to map buffer for upload!" << std::endl;
-        }
-    };
-    
-    UploadBuffer(global_meshlet_buffer_, mergedMeshlets.data(), mergedMeshlets.size() * sizeof(rhi::RHIMeshlet));
-    UploadBuffer(global_meshlet_vertices_buffer_, mergedVertices.data(), mergedVertices.size() * sizeof(u32));
-    UploadBuffer(global_meshlet_triangles_buffer_, mergedTriangles.data(), mergedTriangles.size() * sizeof(u8));
-    UploadBuffer(global_vertex_buffer_, mergedPositions.data(), mergedPositions.size() * sizeof(PackedV3), deviceLocalGeometry);
-    UploadBuffer(global_element_buffer_, mergedElements.data(), mergedElements.size() * sizeof(VertexElement), deviceLocalGeometry);
+    if (!upload(global_meshlet_buffer_, mergedMeshlets, meshletDesc) ||
+        !upload(global_meshlet_vertices_buffer_, mergedVertices, meshletVerticesDesc) ||
+        !upload(global_meshlet_triangles_buffer_, mergedTriangles, meshletTrianglesDesc) ||
+        !upload(global_vertex_buffer_, mergedPositions, positionDesc) ||
+        !upload(global_element_buffer_, mergedElements, elementDesc)) return failUpload();
 
     // Dawn Storage buffers are GPU-only; MapBuffer returns zeroed staging and
     // Unmap uploads those zeros back, clobbering the data. Cache the CPU-side
@@ -2548,100 +2339,19 @@ void GPUDrivenDrawPipeline::UpdateGeometryData(const RenderSceneSnapshot& scene_
     // touching the GPU buffer.
     cpu_meshlet_cache_ = std::move(mergedMeshlets);
 
-    // Meshlet data quality checks removed - not needed for debugging material mapping
-
-    // 4. Build Cluster Map (Flattened Cluster ID -> Global Meshlet ID)
-    // We need to iterate instances again to build this map
-    // Total Clusters = sum(instance.cluster_count)
-    u32 totalClusters = 0;
-    for(const auto& inst : instanceData) totalClusters += inst.cluster_count;
-
-    // 🔥 NEW DEBUG: Print material mapping info
-//    std::cout << "[GPUDrivenDrawPipeline] Building ClusterMap with " << totalClusters
-//              << " clusters from " << instanceData.size() << " instances..." << std::endl;
-    
-    struct ClusterMap {
-        u32 globalMeshletIndex;
-        u32 instanceIndex;
-        u32 materialID;  // 🔥 NEW: Per-cluster material ID
-        u32 padding;     // Maintain alignment
-    };
-    
-    utl::vector<ClusterMap> clusterMapData;
-    clusterMapData.reserve(totalClusters);
-    cpu_cluster_meshlets_.clear();
-    cpu_cluster_meshlets_.reserve(totalClusters);
-    cpu_cluster_meshlets_valid_ = true;
-    
-    for(u32 i=0; i<(u32)instanceData.size(); ++i) {
-        const auto& instance = instanceData[i];
-
-        // CRITICAL FIX: Always create cluster_map entries for ALL instances
-        // to match the cluster_refs indexing scheme used by culling pipeline
-        // Even if geometry_id is not found, we need to maintain index consistency
-
-        u32 baseMeshletIndex = 0; // Default fallback
-        if (const auto found = geometryToGlobalMeshletBase.find(geometryKeys[i]);
-            found != geometryToGlobalMeshletBase.end()) {
-            baseMeshletIndex = found->second;
-        } else {
-            // Fallback: use sequential indexing to prevent crashes
-            // This may render incorrectly but won't cause flickering from OOB access
-            baseMeshletIndex = static_cast<u32>(clusterMapData.size());
-            cpu_cluster_meshlets_valid_ = false;
-        }
-
-        // 🔥 NEW DEBUG: Print material info for each instance
-//        std::cout << "[GPUDrivenDrawPipeline]   Instance " << i
-//                  << " (geometry_id=" << instance.geometry_id
-//                  << ", material_id=" << instance.material_id
-//                  << ", clusters=" << instance.cluster_count << ")" << std::endl;
-
-        // 🔥 CRITICAL DEBUG: Print baseMeshletIndex and range
-//        std::cout << "    baseMeshletIndex=" << baseMeshletIndex
-//                  << ", cluster range=[" << baseMeshletIndex
-//                  << "-" << (baseMeshletIndex + instance.cluster_count - 1) << "]" << std::endl;
-
-        // 🔍 NEW DEBUG: 显示每个cluster使用的material ID（前3个和最后3个）
-//        std::cout << "    Cluster material assignments (showing first 3 and last 3):" << std::endl;
-        for(u32 c=0; c<instance.cluster_count; ++c) {
-            ClusterMap map;
-            map.globalMeshletIndex = baseMeshletIndex + c;
-            map.instanceIndex = i; // Index into Instance Data Buffer (transforms)
-            // 🔥 NEW: Use instance material_id for now
-            // TODO: This needs to be per-cluster material_id from meshlet/submesh mapping
-            // [PassDebugView 排查] meshInfo->gpuMaterialId 目前无写入点，恒为
-            // invalid(0xFFFFFFFF)→ PS 以 0xFFFFFFFC*12 越界索引材质 buffer
-            // 读零 → tint 黑 → albedo 全黑。无效时钳到 0 = 默认白模记录
-            //（CreateResources 里填充的 untextured default material）。
-            map.materialID = (instance.material_id == id::invalid_id) ? 0u : instance.material_id;
-            map.padding = 0;
-            clusterMapData.push_back(map);
-            cpu_cluster_meshlets_.push_back(map.globalMeshletIndex);
-            if (map.globalMeshletIndex >= cpu_meshlet_cache_.size()) cpu_cluster_meshlets_valid_ = false;
-
-            // 只显示前3个和后3个cluster的详细信息
-            if (c < 3 || c >= instance.cluster_count - 3) {
-//                std::cout << "      Cluster " << c << " (meshlet " << map.globalMeshletIndex
-//                          << ") → material_id=" << map.materialID << std::endl;
-            } else if (c == 3) {
-//                std::cout << "      ... (skipping " << (instance.cluster_count - 6) << " clusters)" << std::endl;
-            }
-        }
-    }
-    
     // Allocate and Upload Cluster Map Buffer
     rhi::BufferDesc mapDesc{};
-    mapDesc.size = totalClusters * sizeof(ClusterMap);
+    mapDesc.size = totalClusters * sizeof(ClusterMapEntry);
     mapDesc.bindFlags = (u32)(rhi::BufferUsageFlags::Storage) | (u32)(rhi::ResourceUsage::UnorderedAccess);  // R19 UA 位（同上）
     mapDesc.usage = rhi::GPUMemoryUsage::Dynamic;
     
     cluster_map_buffer_ = device_->CreateBuffer(mapDesc);
+    if (clusterMapData.size() != scene_snapshot.GetClusterRefCount() ||
+        !upload(cluster_map_buffer_, clusterMapData, mapDesc) ||
+        !ReplaceMergedInstances(scene_snapshot)) return failUpload();
+    cpu_cluster_meshlets_valid_ = true;
     cluster_map_entry_count_ = static_cast<u32>(clusterMapData.size());
-    UploadBuffer(cluster_map_buffer_, clusterMapData.data(), clusterMapData.size() * sizeof(ClusterMap));
-
-    // Publish the same current transforms and material IDs used by CPU culling.
-    ReplaceMergedInstances(scene_snapshot);
+    ++meshlet_revision_;
 
     PRIMAL_LOG_STREAM(Info, "Render") << "[GPUDraw] Global buffers built: totalMeshlets=" << totalMeshlets
               << " totalPositions=" << totalPositions
@@ -2702,6 +2412,7 @@ void GPUDrivenDrawPipeline::UpdateGeometryData(const RenderSceneSnapshot& scene_
 //    std::cout << "  Total positions: " << totalPositions << std::endl;
 //    std::cout << "  Total instances: " << instanceDataFull.size() << std::endl;
 //    std::cout << "  Total clusters: " << clusterMapData.size() << std::endl;
+    return true;
 }
 
 bool GPUDrivenDrawPipeline::CreateGeometryBuffers(u32 vertex_count, u32 index_count) {
@@ -2914,14 +2625,23 @@ bool GPUDrivenDrawPipeline::Execute(rhi::RHICommandBuffer* cmd_buffer,
                                    const math::m4x4& projection_matrix,
                                    const CullingResults& culling_results,
                                    u32 frame_index,
-                                   u32 buffer_index) {
+                                   u32 buffer_index,
+                                   NaniteStreamingManager* streaming) {
     if (!initialized_) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Not initialized" << std::endl;
         return false;
     }
 
-    if (frame_index == 0) {
-//        std::cout << "[GPUDrivenDrawPipeline] Executing pipeline - Frame " << frame_index << std::endl;
+    // RenderGraph imports physical slots before recording. Only a successful
+    // cull publishes the pair that can be consumed by the two raster passes.
+    if (!cmd_buffer || buffer_index >= frame_resources_.size()) return false;
+    if (scene_snapshot.GetInstanceCount() && scene_snapshot.GetClusterRefCount() &&
+        (culling_results.indirect_args_buffer == rhi::handles::INVALID_RESOURCE ||
+         culling_results.visible_cluster_list_buffer == rhi::handles::INVALID_RESOURCE ||
+         (culling_pipeline_ && !culling_pipeline_->CanConsumeResults(culling_results, buffer_index)))) {
+        results_ = {};
+        has_prev_frame_ = false;
+        return false;
     }
 
     // Cache camera matrices for use in Stage3
@@ -3002,7 +2722,7 @@ bool GPUDrivenDrawPipeline::Execute(rhi::RHICommandBuffer* cmd_buffer,
     }
 
     // Update geometry data from scene snapshot
-    UpdateGeometryData(scene_snapshot);
+    if (!TryUpdateGeometryData(scene_snapshot)) return false;
 
     // Stage 1: Cluster Binning
     if (!Stage1_ClusterBinning(cmd_buffer, scene_snapshot, culling_results, frame_index)) {
@@ -3010,9 +2730,23 @@ bool GPUDrivenDrawPipeline::Execute(rhi::RHICommandBuffer* cmd_buffer,
         return false;
     }
 
+    // Optional page workload: the same packed headers and exact descriptor
+    // range feed both raster stages. Unsupported requests keep the global SSBO.
+    rhi::DescriptorBufferInfo meshlets{global_meshlet_buffer_, 0, ~0ULL};
+    NaniteStreamingManager* pageOwner = nullptr;
+    if (streaming && streaming->GetConfig().enable_meshlet_page_draw && cpu_cluster_meshlets_valid_ &&
+        !scene_snapshot.GetInstanceData().empty() && cpu_meshlet_cache_.size() == total_meshlet_count_) {
+        const auto page = streaming->RecordMeshletPage(*cmd_buffer, scene_snapshot.GetInstanceData()[0].geometry_id,
+            meshlet_revision_, {cpu_meshlet_cache_.data(), total_meshlet_count_}, frame_index, buffer_index);
+        if (page.buffer != rhi::handles::INVALID_RESOURCE) {
+            meshlets = page;
+            pageOwner = streaming;
+        }
+    }
+
     // Stage 2: Visibility Buffer
     if (!Stage2_VisibilityBuffer(cmd_buffer, scene_snapshot, view_matrix, projection_matrix,
-                                  culling_results, frame_index, buffer_index)) {
+                                  culling_results, frame_index, buffer_index, meshlets, pageOwner)) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Visibility Buffer failed" << std::endl;
         return false;
     }
@@ -3025,7 +2759,8 @@ bool GPUDrivenDrawPipeline::Execute(rhi::RHICommandBuffer* cmd_buffer,
     // background blue).
     if (render_mode_ != GPURenderMode::VisibilityBufferOnly) {
         // Stage 3: GPU Draw Calls
-        if (!Stage3_GPUDrawCalls(cmd_buffer, scene_snapshot, culling_results, results_, frame_index, buffer_index)) {
+        if (!Stage3_GPUDrawCalls(cmd_buffer, scene_snapshot, culling_results, results_, frame_index, buffer_index,
+                                meshlets, pageOwner)) {
             PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] GPU Draw Calls failed" << std::endl;
             return false;
         }
@@ -3158,7 +2893,9 @@ bool GPUDrivenDrawPipeline::Stage2_VisibilityBuffer(rhi::RHICommandBuffer* cmd_b
                                                     const math::m4x4& projection_matrix,
                                                     const CullingResults& culling_results,
                                                     u32 frame_index,
-                                                    u32 buffer_index) {
+                                                    u32 buffer_index,
+                                                    const rhi::DescriptorBufferInfo& meshletInfo,
+                                                    NaniteStreamingManager* pageOwner) {
     (void)view_matrix;
     (void)projection_matrix;
 
@@ -3244,30 +2981,11 @@ bool GPUDrivenDrawPipeline::Stage2_VisibilityBuffer(rhi::RHICommandBuffer* cmd_b
         device_->UnmapBuffer(visFrame.visibility_cb);
     }
 
-    // 2. Resolve read_buffer_index + per-frame buffers FIRST.
-    // compact_cluster_ids (visible cluster list) changes every frame, so the
-    // descriptor set must be rewritten unconditionally — not one-shot.
-    // Same-frame read: culling and visibility raster are sequenced in the same
-    // command buffer (pipeline barrier guarantees ordering).
-    u32 read_buffer_index = buffer_index;
-    rhi::ResourceHandle indirectBuffer = rhi::handles::INVALID_RESOURCE;
-    if (culling_pipeline_) {
-        indirectBuffer = culling_pipeline_->GetIndirectBuffer(read_buffer_index);
-    } else if (culling_results.indirect_args_buffer != rhi::handles::INVALID_RESOURCE) {
-        indirectBuffer = culling_results.indirect_args_buffer;
-    }
-    if (indirectBuffer == rhi::handles::INVALID_RESOURCE) {
-        PRIMAL_LOG_STREAM(Error, "Render") << "[Stage2] No valid indirect buffer — skipping visibility raster" << std::endl;
-        return false;
-    }
-    rhi::ResourceHandle correctVisibleClusterBuffer = culling_results.visible_cluster_list_buffer;
-    if (culling_pipeline_) {
-        correctVisibleClusterBuffer = culling_pipeline_->GetVisibleClusterListBuffer(read_buffer_index);
-    }
+    const auto indirectBuffer = culling_results.indirect_args_buffer;
+    const auto correctVisibleClusterBuffer = culling_results.visible_cluster_list_buffer;
 
     // 3. Write descriptor set every frame (8 bindings) into the per-frame set.
     rhi::DescriptorBufferInfo cbInfo{ visFrame.visibility_cb, 0, ~0ULL };
-    rhi::DescriptorBufferInfo meshletInfo{ global_meshlet_buffer_, 0, ~0ULL };
     rhi::DescriptorBufferInfo meshletVertsInfo{ global_meshlet_vertices_buffer_, 0, ~0ULL };
     rhi::DescriptorBufferInfo meshletTrisInfo{ global_meshlet_triangles_buffer_, 0, ~0ULL };
     rhi::DescriptorBufferInfo positionsInfo{ global_vertex_buffer_, 0, ~0ULL };
@@ -3345,9 +3063,169 @@ bool GPUDrivenDrawPipeline::Stage2_VisibilityBuffer(rhi::RHICommandBuffer* cmd_b
                                     0, 1, dsHandles, 0, nullptr);
 
     cmd_buffer->DrawIndirect(indirectBuffer, 0, 1);
+    if (pageOwner) pageOwner->RecordPageDraw(buffer_index);
     cmd_buffer->EndRenderPass();
 
     return true;
+}
+
+void GPUDrivenDrawPipeline::DestroyStage3DynamicUbo() {
+    if (device_) {
+        for (rhi::ResourceHandle page : stage3_ubo_pages_) {
+            if (page != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(page);
+        }
+    }
+    stage3_ubo_pages_.clear();
+    stage3_dynamic_ubo_.reset();
+    stage3_ubo_pending_ = {};
+    stage3_ubo_pending_valid_ = false;
+    stage3_ubo_pending_ticket_ = 0;
+    stage3_ubo_resident_bytes_ = 0;
+    stage3_ubo_gave_up_ = false;
+    stage3_ubo_logged_adopt_ = false;
+    stage3_ubo_logged_cache_ = false;
+    stage3_ubo_logged_fallback_ = false;
+}
+
+bool GPUDrivenDrawPipeline::TryStage3DynamicUbo(const void* bytes, u32 byteCount, u64 bindingHash,
+                                                u32 frameIndex, u32 snapshotIndex,
+                                                rhi::ResourceHandle& outBuffer, u32& outDynamicOffset,
+                                                bool& outSkipDescriptorWrite) {
+    outBuffer = rhi::handles::INVALID_RESOURCE;
+    outDynamicOffset = 0;
+    outSkipDescriptorWrite = false;
+    stage3_ubo_pending_valid_ = false;
+    if (stage3_ubo_gave_up_ || !device_ || !bytes || byteCount < rhi::p2_ubo::kStage3DrawConstantsBytes) {
+        return false;
+    }
+    const auto features = rhi::p2_upload::QueryFeatures();
+    if (!features.uRequested || !rhi::p2_upload::DynamicUboImplemented()) return false;
+    if (!rhi::p2_ubo::DynamicUboNonZeroOffsetAllowed(device_->GetPlatform())) {
+        if (!stage3_ubo_logged_fallback_) {
+            rhi::p2_upload::NoteDynamicUboEffective(false);
+            const char* reason = device_->GetPlatform() == rhi::RHIPlatform::D3D12 ? "d3d12" : "platform";
+            rhi::p2_ubo::LogDynamicUboStatus("fallback", reason, 0, 0, 0, 0, {});
+            rhi::p2_upload::LogFeatureState(rhi::p2_upload::QueryFeatures());
+            stage3_ubo_logged_fallback_ = true;
+        }
+        stage3_ubo_gave_up_ = true;
+        return false;
+    }
+    if (!stage3_dynamic_ubo_) {
+        rhi::p2_ubo::UboPoolConfig cfg;
+        cfg.alignment = rhi::p2_ubo::QueryMinUniformBufferOffsetAlignment(device_);
+        if (cfg.alignment == 0u) cfg.alignment = 256u;
+        cfg.payloadBytes = rhi::p2_ubo::kStage3DrawConstantsBytes;
+        cfg.budgetBytes = rhi::p2_ubo::kDynamicUboBudgetBytes;
+        cfg.snapshotCount = 3;
+        const u32 stride = rhi::p2_ubo::AlignUpU32(cfg.payloadBytes, cfg.alignment);
+        cfg.pageBytes = 64ull * 1024ull;
+        if (cfg.pageBytes < stride) cfg.pageBytes = stride;
+        stage3_dynamic_ubo_ = std::make_unique<rhi::p2_ubo::P2DynamicUboPool>(cfg);
+        if (!stage3_dynamic_ubo_->ConfigOk()) {
+            stage3_dynamic_ubo_.reset();
+            rhi::p2_upload::NoteDynamicUboEffective(false);
+            rhi::p2_ubo::LogDynamicUboStatus("fallback", "config", 0, 0, 0, 0, {});
+            rhi::p2_upload::LogFeatureState(rhi::p2_upload::QueryFeatures());
+            stage3_ubo_logged_fallback_ = true;
+            stage3_ubo_gave_up_ = true;
+            return false;
+        }
+    }
+
+    auto& pool = *stage3_dynamic_ubo_;
+    const u64 ticket = static_cast<u64>(frameIndex) + 1ull;
+    if (ticket > 3ull) pool.CompleteThrough(ticket - 3ull);
+
+    rhi::p2_ubo::ReserveDesc reserve;
+    reserve.bindingHash = bindingHash;
+    reserve.preferredSnapshot = snapshotIndex % pool.SnapshotCount();
+    reserve.lockSnapshot = true;
+    reserve.avoidInFlightPages = true;
+    rhi::p2_ubo::Slice slice;
+    const auto status = pool.Reserve(reserve, slice);
+    if (status != rhi::p2_ubo::ReserveStatus::Ok) {
+        if (status == rhi::p2_ubo::ReserveStatus::RejectedBudget ||
+            status == rhi::p2_ubo::ReserveStatus::RejectedConfig) {
+            rhi::p2_upload::NoteDynamicUboEffective(false);
+            rhi::p2_ubo::LogDynamicUboStatus("fallback", "budget", pool.Stride(), 0, 0, 0, pool.Stats());
+            rhi::p2_upload::LogFeatureState(rhi::p2_upload::QueryFeatures());
+            stage3_ubo_logged_fallback_ = true;
+            stage3_ubo_gave_up_ = true;
+        }
+        return false;
+    }
+
+    if (slice.pageId >= stage3_ubo_pages_.size()) {
+        stage3_ubo_pages_.resize(static_cast<size_t>(slice.pageId) + 1, rhi::handles::INVALID_RESOURCE);
+    }
+    rhi::ResourceHandle pageBuffer = stage3_ubo_pages_[slice.pageId];
+    if (pageBuffer == rhi::handles::INVALID_RESOURCE) {
+        rhi::BufferDesc desc{};
+        desc.size = pool.PageBytes();
+        desc.type = rhi::BufferType::Constant;
+        desc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
+        desc.bindFlags = static_cast<u32>(rhi::BufferUsageFlags::Uniform);
+        desc.name = "P2Stage3DynamicUbo";
+        pageBuffer = device_->CreateBuffer(desc);
+        if (pageBuffer == rhi::handles::INVALID_RESOURCE ||
+            stage3_ubo_resident_bytes_ + desc.size > rhi::p2_ubo::kDynamicUboBudgetBytes) {
+            if (pageBuffer != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(pageBuffer);
+            pool.Abort(slice);
+            rhi::p2_upload::NoteDynamicUboEffective(false);
+            rhi::p2_ubo::LogDynamicUboStatus("fallback", "budget", pool.Stride(), 0, 0, 0, pool.Stats());
+            rhi::p2_upload::LogFeatureState(rhi::p2_upload::QueryFeatures());
+            stage3_ubo_logged_fallback_ = true;
+            stage3_ubo_gave_up_ = true;
+            return false;
+        }
+        stage3_ubo_pages_[slice.pageId] = pageBuffer;
+        stage3_ubo_resident_bytes_ += desc.size;
+    }
+
+    void* mapped = device_->MapBuffer(pageBuffer, slice.dynamicOffset, slice.logicalBytes);
+    if (!mapped) {
+        pool.Abort(slice);
+        return false;
+    }
+    std::memcpy(mapped, bytes, slice.logicalBytes);
+    device_->UnmapBuffer(pageBuffer);
+
+    stage3_ubo_pending_ = slice;
+    stage3_ubo_pending_ticket_ = ticket;
+    stage3_ubo_pending_valid_ = true;
+    outBuffer = pageBuffer;
+    outDynamicOffset = slice.dynamicOffset;
+    outSkipDescriptorWrite = !slice.descriptorWrite;
+    return true;
+}
+
+void GPUDrivenDrawPipeline::FinishStage3DynamicUbo(bool writeOk, bool bindOk) {
+    if (!stage3_ubo_pending_valid_ || !stage3_dynamic_ubo_) {
+        stage3_ubo_pending_valid_ = false;
+        return;
+    }
+    if (writeOk && bindOk) {
+        const rhi::p2_ubo::Slice slice = stage3_ubo_pending_;
+        stage3_dynamic_ubo_->Commit(slice, stage3_ubo_pending_ticket_);
+        if (!stage3_ubo_logged_adopt_) {
+            rhi::p2_upload::NoteDynamicUboEffective(true);
+            rhi::p2_ubo::LogDynamicUboStatus(
+                "adopted", "stage3", stage3_dynamic_ubo_->Stride(), slice.dynamicOffset,
+                slice.pageId, slice.snapshotId, stage3_dynamic_ubo_->Stats());
+            rhi::p2_upload::LogFeatureState(rhi::p2_upload::QueryFeatures());
+            stage3_ubo_logged_adopt_ = true;
+        }
+        if (slice.cacheHit && !stage3_ubo_logged_cache_) {
+            rhi::p2_ubo::LogDynamicUboStatus(
+                "cache_hit", "bindings_unchanged", stage3_dynamic_ubo_->Stride(),
+                slice.dynamicOffset, slice.pageId, slice.snapshotId, stage3_dynamic_ubo_->Stats());
+            stage3_ubo_logged_cache_ = true;
+        }
+    } else {
+        stage3_dynamic_ubo_->Abort(stage3_ubo_pending_);
+    }
+    stage3_ubo_pending_valid_ = false;
 }
 
 bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffer,
@@ -3355,7 +3233,9 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
                                                  const CullingResults& culling_results,
                                                  const GPUDrawResults& intermediate_results,
                                                  u32 frame_index,
-                                                 u32 buffer_index) {
+                                                 u32 buffer_index,
+                                                 const rhi::DescriptorBufferInfo& meshletBufferInfo,
+                                                 NaniteStreamingManager* pageOwner) {
     (void)intermediate_results;
 
 
@@ -3410,19 +3290,6 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
     if (resourceIndex >= frame_resources_.size()) resourceIndex = 0;
     FrameResource& currentFrame = frame_resources_[resourceIndex];
 
-    // CRITICAL FIX: Use N-2 delay for reading culling results.
-    // The culling pipeline writes to buffer[N], but the GPU may still be reading
-    // from buffer[N] when frame N+3's Stage 0 resets it. Reading from buffer[(N+1)%3]
-    // (1-frame delay) ensures the GPU has finished reading before we write again.
-    // This is the standard triple-buffer synchronization pattern.
-    //
-    // HOWEVER: within a single command buffer (Vulkan RG path), the culling pass
-    // and draw pass are sequenced by pipeline barriers — reading the SAME frame's
-    // culling results is safe and correct. The N-1 delay was a Metal remnant that
-    // caused the first frame to read uninitialized indirect args (slot N-1 never
-    // written), producing near-empty GBuffer. Use buffer_index (same-frame read).
-    u32 read_buffer_index = buffer_index;
-
     rhi::DescriptorSetHandle globalDrawDS = currentFrame.global_draw_descriptor_set;
     rhi::ResourceHandle cameraConstBuffer = currentFrame.camera_constants_buffer;
 
@@ -3456,6 +3323,12 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
                                        // must be jitter-inclusive on BOTH
                                        // sides for TAA's reprojection.
     } drawConsts;
+    static_assert(sizeof(DrawConstants) == rhi::p2_ubo::kStage3DrawConstantsBytes,
+                  "Stage3 DrawConstants must stay 368 bytes");
+    static_assert(sizeof(math::m4x4) == 64, "DrawConstants matrix must stay 64 bytes");
+    static_assert(sizeof(math::v2) == 8, "DrawConstants jitter must stay 8 bytes");
+    static_assert(offsetof(DrawConstants, prev_jitter) + sizeof(math::v2) == sizeof(DrawConstants),
+                  "prev_jitter is the DrawConstants tail");
 
     drawConsts.view_matrix = cached_view_matrix_;
     drawConsts.proj_matrix = cached_proj_matrix_;
@@ -3477,31 +3350,56 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
         ? utils::GetJitterOffset(frame_index, visibility_config_.width, visibility_config_.height)
         : math::v2{0.0f, 0.0f};
     drawConsts.prev_jitter = prev_jitter_;   // what the previous frame rendered with
-    prev_jitter_ = drawConsts.jitter;        // store for next frame
+    // prev_jitter_ / last_raster_jitter_* advance only after write and bind both succeed.
 
-    last_raster_jitter_frame_=~u32(0);
-    void* constData = device_->MapBuffer(cameraConstBuffer);
-    if (constData) {
-        memcpy(constData, &drawConsts, sizeof(DrawConstants));
-        device_->UnmapBuffer(cameraConstBuffer);
-        last_raster_jitter_ndc_=drawConsts.jitter;
-        last_raster_jitter_frame_=frame_index;
+    auto mixBinding = [](u64 hash, u64 value) {
+        return hash ^ (value + 0x9e3779b97f4a7c15ull + (hash << 6) + (hash >> 2));
+    };
+    u64 bindingHash = 14695981039346656037ull;
+    bindingHash = mixBinding(bindingHash, meshletBufferInfo.buffer);
+    bindingHash = mixBinding(bindingHash, meshletBufferInfo.offset);
+    bindingHash = mixBinding(bindingHash, global_meshlet_vertices_buffer_);
+    bindingHash = mixBinding(bindingHash, global_meshlet_triangles_buffer_);
+    bindingHash = mixBinding(bindingHash, global_vertex_buffer_);
+    bindingHash = mixBinding(bindingHash, culling_results.visible_cluster_list_buffer);
+    bindingHash = mixBinding(bindingHash, cluster_map_buffer_);
+    bindingHash = mixBinding(bindingHash, global_instance_data_buffer_);
+    bindingHash = mixBinding(bindingHash, global_element_buffer_);
+    bindingHash = mixBinding(bindingHash, global_material_data_buffer_);
+    bindingHash = mixBinding(bindingHash, albedo_texture_array_);
+    bindingHash = mixBinding(bindingHash, normal_texture_array_);
+    bindingHash = mixBinding(bindingHash, orm_texture_array_);
+    bindingHash = mixBinding(bindingHash, texture_sampler_);
+
+    rhi::ResourceHandle constBuffer = cameraConstBuffer;
+    u32 dynamicOffset = 0;
+    bool skipDescriptorUpdate = false;
+    bool writeOk = false;
+    // Switch default off. D3D12 and a failed adopt stay on the 3-slot buffer with offset 0.
+    const bool usedDynamic = TryStage3DynamicUbo(
+        &drawConsts, static_cast<u32>(sizeof(DrawConstants)), bindingHash, frame_index, resourceIndex,
+        constBuffer, dynamicOffset, skipDescriptorUpdate);
+    if (usedDynamic) {
+        writeOk = true;
+    } else {
+        constBuffer = cameraConstBuffer;
+        dynamicOffset = 0;
+        skipDescriptorUpdate = false;
+        void* constData = device_->MapBuffer(cameraConstBuffer);
+        if (constData) {
+            memcpy(constData, &drawConsts, sizeof(DrawConstants));
+            device_->UnmapBuffer(cameraConstBuffer);
+            writeOk = true;
+        }
     }
 
-    // Update Descriptor Set with Global Buffers
-    rhi::DescriptorBufferInfo globalConstInfo{ cameraConstBuffer, 0, sizeof(DrawConstants) };
-    rhi::DescriptorBufferInfo meshletBufferInfo{ global_meshlet_buffer_, 0, ~0ULL };
+    // Descriptor base stays 0. dynamicOffset is applied once in BindDescriptorSets.
+    rhi::DescriptorBufferInfo globalConstInfo{ constBuffer, 0, sizeof(DrawConstants) };
     rhi::DescriptorBufferInfo meshletVerticesInfo{ global_meshlet_vertices_buffer_, 0, ~0ULL };
     rhi::DescriptorBufferInfo meshletTrianglesInfo{ global_meshlet_triangles_buffer_, 0, ~0ULL };
     rhi::DescriptorBufferInfo positionBufferInfo{ global_vertex_buffer_, 0, ~0ULL };
 
-    rhi::ResourceHandle correctVisibleClusterBuffer = culling_results.visible_cluster_list_buffer;
-    if (culling_pipeline_) {
-        // CRITICAL FIX: Use the same delayed reading for visible cluster list
-        correctVisibleClusterBuffer = culling_pipeline_->GetVisibleClusterListBuffer(read_buffer_index);
-    }
-    
-    rhi::DescriptorBufferInfo compactClusterInfo{ correctVisibleClusterBuffer, 0, ~0ULL };
+    rhi::DescriptorBufferInfo compactClusterInfo{ culling_results.visible_cluster_list_buffer, 0, ~0ULL };
     rhi::DescriptorBufferInfo clusterMapInfo{ cluster_map_buffer_, 0, ~0ULL };
     rhi::DescriptorBufferInfo instanceInfo{ global_instance_data_buffer_, 0, ~0ULL };
 
@@ -3608,7 +3506,11 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
     writes[13].descriptorType = rhi::DescriptorType::Sampler;
     writes[13].imageInfo = &samplerInfo;
 
-    device_->UpdateDescriptorSets(14, writes);
+    // Cache hit: the 13 non-UBO bindings and this page's UBO buffer are unchanged.
+    // A page switch or any of those 13 bindings still rewrites a non-in-flight set.
+    if (!skipDescriptorUpdate) {
+        device_->UpdateDescriptorSets(14, writes);
+    }
 
     // Bind Pipeline and Descriptor Set
     // NOTE: No memory barrier needed here - Metal automatically handles encoder transitions
@@ -3621,8 +3523,22 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
     cmd_buffer->BindGraphicsPipeline(materialSurface ? surface_pipeline_ : gbufferPipeline);
 
     rhi::DescriptorSetHandle dsHandles[1] = { globalDrawDS };
-    u32 dynOffsets[1] = { 0 };
+    u32 dynOffsets[1] = { dynamicOffset };
     cmd_buffer->BindDescriptorSets(rhi::PipelineBindPoint::Graphics, draw_pipeline_layout_, 0, 1, dsHandles, 1, dynOffsets);
+    const bool bindOk = writeOk;
+    rhi::p2_ubo::RasterJitterState jitterState;
+    jitterState.prevX = prev_jitter_.x;
+    jitterState.prevY = prev_jitter_.y;
+    jitterState.lastX = last_raster_jitter_ndc_.x;
+    jitterState.lastY = last_raster_jitter_ndc_.y;
+    jitterState.lastFrame = last_raster_jitter_frame_;
+    if (rhi::p2_ubo::CommitRasterJitter(jitterState, drawConsts.jitter.x, drawConsts.jitter.y,
+                                        frame_index, writeOk, bindOk)) {
+        prev_jitter_ = {jitterState.prevX, jitterState.prevY};
+        last_raster_jitter_ndc_ = {jitterState.lastX, jitterState.lastY};
+        last_raster_jitter_frame_ = jitterState.lastFrame;
+    }
+    FinishStage3DynamicUbo(writeOk, bindOk);
 
     // Phase 9.3b: Draw streaming meshes (GPU SurfaceNets terrain) before the
     // Nanite cluster draw. Uses the same render pass and currently-bound pipeline
@@ -3630,25 +3546,9 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
     // material pipeline if needed).
     DrawStreamingMeshes(cmd_buffer);
 
-    // Indirect Draw
-
-    // DrawIndirect — use the culling pipeline's indirect args from the SAME
-    // frame slot as the visible cluster list (read_buffer_index). Mixing
-    // current-frame indirect args with previous-frame cluster list causes
-    // instanceCount/visible_count mismatch → meshlets read OOB/stale entries.
-    rhi::ResourceHandle indirectBuffer = rhi::handles::INVALID_RESOURCE;
-    if (culling_pipeline_) {
-        indirectBuffer = culling_pipeline_->GetIndirectBuffer(read_buffer_index);
-    } else if (culling_results.indirect_args_buffer != rhi::handles::INVALID_RESOURCE) {
-        indirectBuffer = culling_results.indirect_args_buffer;
-    }
-
-    if (indirectBuffer != rhi::handles::INVALID_RESOURCE) {
-        cmd_buffer->DrawIndirect(indirectBuffer, 0, 1);
-        results_.total_draw_calls = 1;
-    } else {
-        PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDraw] ERROR: No valid indirect buffer available!" << std::endl;
-    }
+    cmd_buffer->DrawIndirect(culling_results.indirect_args_buffer, 0, 1);
+    if (pageOwner) pageOwner->RecordPageDraw(buffer_index);
+    results_.total_draw_calls = 1;
 
     cmd_buffer->EndRenderPass();
 
@@ -4072,6 +3972,7 @@ bool GPUDrivenDrawPipeline::InitializeShadowResources(u32 num_instances, u32 max
         blitBindings[2].stageFlags = rhi::ShaderStage::Compute;
 
         rhi::DescriptorSetLayoutDesc blitLayoutDesc{ 3, blitBindings };
+        utils::ExactComputeReads(device_->GetPlatform(), blitBindings, blitLayoutDesc.bindingCount, {0});
         shadow_blit_set_layout_ = device_->CreateDescriptorSetLayout(blitLayoutDesc);
         if (shadow_blit_set_layout_ == rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) PRIMAL_SHADOW_INIT_FAIL();
 
@@ -4364,7 +4265,7 @@ bool GPUDrivenDrawPipeline::ExecuteShadowCulling(rhi::RHICommandBuffer* cmd_buff
     if (scene_snapshot.GetInstanceCount() == 0) return true;
 
     // Ensure global geometry buffers are built before shadow passes run
-    UpdateGeometryData(scene_snapshot);
+    if (!TryUpdateGeometryData(scene_snapshot)) return false;
 
     u32 bi = buffer_index % 3;
     auto& frame = shadow_frames_[bi];

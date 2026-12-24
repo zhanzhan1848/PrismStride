@@ -1,5 +1,6 @@
 #include "../../TestFramework.h"
 #include "Graphics/RenderGraph/RenderGraph.h"
+#include "Graphics/RenderGraph/LumenCompareCapture.h"
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include "EngineTest/Utils/TestEnv.h"   // R4: portable setenv/unsetenv (MSVC lacks POSIX ones)
 #include <iostream>
@@ -8,16 +9,21 @@
 
 using namespace prism::graphics::rendergraph;
 using namespace prism::graphics::rhi;
+namespace lumencompare = prism::graphics::lumencompare;
 
 // Mock RHI Device
 class MockRHICommandBuffer : public RHICommandBuffer {
 public:
     u32 timestampWrites=0,timestampResets=0,dispatches=0;
+    u32 renderPassBegins=0,renderPassEnds=0,timestampedRenderPasses=0;
     MockRHICommandBuffer(RHIDeviceBase& device) : RHICommandBuffer(device, CommandQueueType::Graphics) {}
 
-    virtual void BeginRenderPass(const RenderPassDesc& desc) override {}
+    virtual void BeginRenderPass(const RenderPassDesc& desc) override {
+        ++renderPassBegins;
+        if (desc.enableTimestamp) ++timestampedRenderPasses;
+    }
     virtual void BeginRenderPass(RenderPassHandle renderPass) override {}
-    virtual void EndRenderPass() override {}
+    virtual void EndRenderPass() override { ++renderPassEnds; }
     
     virtual void SetViewport(const ViewportDesc& viewport) override {}
     virtual void SetScissor(const Rect& scissor) override {}
@@ -66,6 +72,7 @@ protected:
 class MockRHIDevice : public RHIDeviceBase {
 public:
     bool timestampsAvailable=false;u32 queryCreates=0,queryDestroys=0,queryReads=0;
+    u32 bufferDestroys=0,commandBufferDestroys=0;
     // 最小化实现，仅用于测试 RenderGraph
     virtual bool IsValid() const override { return true; }
     virtual const DeviceInfo& GetDeviceInfo() const override { static DeviceInfo info; return info; }
@@ -106,8 +113,8 @@ public:
     virtual PipelineHandle CreateGraphicsPipeline(const GraphicsPipelineDesc& desc) override { return handles::INVALID_PIPELINE; }
     virtual PipelineHandle CreateComputePipeline(const ComputePipelineDesc& desc) override { return handles::INVALID_PIPELINE; }
     virtual CommandBufferHandle CreateCommandBuffer(CommandQueueType type) override { return handles::INVALID_COMMAND_BUFFER; }
-    virtual void DestroyCommandBuffer(CommandBufferHandle handle) override {}
-    virtual void DestroyBuffer(ResourceHandle handle) override {}
+    virtual void DestroyCommandBuffer(CommandBufferHandle handle) override {++commandBufferDestroys;}
+    virtual void DestroyBuffer(ResourceHandle handle) override {++bufferDestroys;}
     virtual void DestroyTexture(ResourceHandle handle) override {}
     virtual void DestroyShader(ShaderHandle) override {}
     virtual void DestroyPipeline(PipelineHandle) override {}
@@ -358,6 +365,113 @@ Engine::Test::TestResult TestMemoryAliasing() {
     return Engine::Test::TestResult::Passed;
 }
 
+Engine::Test::TestResult TestResourceHandleNamespaces() {
+    using Engine::Test::TestResult;
+    MockRHIDevice device;
+    RenderGraph graph(device);
+    struct Data { RGResourceHandle texture, buffer; };
+    TextureDesc texture{};
+    texture.size = {32, 32, 1};
+    BufferDesc buffer{};
+    buffer.size = 64;
+
+    const auto external = graph.ImportResource("LegacyTexture", 1, ResourceState::ShaderResource);
+    const auto& first = graph.AddPass<Data>("First", RGPassType::Compute,
+        [&](Data& data, RenderGraphBuilder& builder) {
+            data.texture = builder.CreateTexture("LiveTexture", texture);
+            data.buffer = builder.CreateBuffer("OnePassBuffer", buffer);
+        }, [](const Data&, RenderGraphContext&) {});
+    const auto& second = graph.AddPass<Data>("Second", RGPassType::Compute,
+        [&](Data& data, RenderGraphBuilder& builder) {
+            builder.Read(first.texture, ResourceState::ShaderResource);
+            builder.Read(external, ResourceState::ShaderResource);
+            data.texture = builder.CreateTexture("IndependentTexture", texture);
+            data.buffer = builder.CreateBuffer("NextBuffer", buffer);
+            builder.SideEffect();
+        }, [](const Data&, RenderGraphContext&) {});
+
+    graph.Compile();
+    const auto physical = [&](auto handle) { return graph.GetResource(handle)->GetPhysicalHandle(); };
+    if (physical(first.texture) != physical(first.buffer) || physical(first.buffer) != physical(second.buffer) ||
+        physical(first.texture) == physical(second.texture)) return TestResult::Failed;
+    for (const auto& barrier : graph.GetPasses()[0]->GetBarriers()) {
+        if (barrier.beforeState != ResourceState::Unknown) return TestResult::Failed;
+    }
+    const auto& barriers = graph.GetPasses()[1]->GetBarriers();
+    return barriers.size() == 3 ? TestResult::Passed : TestResult::Failed;
+}
+
+Engine::Test::TestResult TestTrackedTextureCompletion() {
+    using Engine::Test::TestResult;
+    MockRHIDevice device;
+    RenderGraph graph(device);
+    MockRHICommandBuffer cmd(device);
+
+    struct Data { RGResourceHandle texture; };
+    const auto writer = [&](const char* name) {
+        return graph.AddPass<Data>(name, RGPassType::Compute,
+            [&](Data& data, RenderGraphBuilder& builder) {
+                TextureDesc desc{};
+                desc.size = {32, 32, 1};
+                data.texture = builder.CreateTexture(name, desc, ResourceState::UnorderedAccess);
+                graph.GetResource(data.texture)->AddFlag(RGResourceFlags::SubmissionTracked);
+                builder.SideEffect();
+            }, [](const Data&, RenderGraphContext&) {}).texture;
+    };
+
+    graph.SetTrackedRecordingSlot(0);
+    const auto old = writer("old");
+    const auto next = writer("next");
+    graph.Compile();
+    const auto original = graph.GetResource(old)->GetPhysicalHandle();
+    const auto& barriers = graph.GetPasses()[1]->GetBarriers();
+    if (graph.GetResource(next)->GetPhysicalHandle() != original || barriers.size() != 1 ||
+        barriers[0].resource != original || barriers[0].beforeState != ResourceState::UnorderedAccess ||
+        barriers[0].afterState != ResourceState::UnorderedAccess || !graph.ExecuteChecked(&cmd))
+        return TestResult::Failed;
+    if (!graph.SubmitTrackedResources(0)) return TestResult::Failed;
+
+    graph.Clear();
+    graph.SetTrackedRecordingSlot(1);
+    const auto pending = writer("different_slot");
+    graph.Compile();
+    if (graph.GetResource(pending)->GetPhysicalHandle() == original || !graph.ExecuteChecked(&cmd))
+        return TestResult::Failed;
+    if (!graph.SubmitTrackedResources(1)) return TestResult::Failed;
+
+    graph.Clear();
+    graph.SetTrackedRecordingSlot(0);
+    if (graph.ExecuteChecked(&cmd)) return TestResult::Failed;
+    for (int i = 0; i < 5; ++i) graph.Clear();
+    if (graph.GetPoolSize() != 2) return TestResult::Failed;
+    device.FrameSlotCompletions().Publish(0);
+    graph.PollTrackedResources(0);
+    graph.Clear();
+    if (graph.GetPoolSize() != 1) return TestResult::Failed;
+
+    writer("discarded");
+    graph.Compile();
+    if (!graph.ExecuteChecked(&cmd)) return TestResult::Failed;
+    graph.CancelTrackedResources();
+    graph.Clear();
+    if (graph.GetPoolSize() != 1) return TestResult::Failed;
+
+    device.FrameSlotCompletions().Publish(1);
+    graph.PollTrackedResources(1);
+    graph.Clear();
+    if (graph.GetPoolSize() != 0) return TestResult::Failed;
+
+    graph.SetTrackedRecordingSlot(0);
+    writer("lost_receipt");
+    graph.Compile();
+    if (!graph.ExecuteChecked(&cmd) || graph.SubmitTrackedResources(1)) return TestResult::Failed;
+    for (int i = 0; i < 5; ++i) graph.Clear();
+    if (graph.GetPoolSize() != 1 || graph.CanRetireTrackedTexture()) return TestResult::Failed;
+    graph.CompleteTrackedResourcesAfterWait(false);
+    graph.Clear();
+    return graph.GetPoolSize() == 0 && graph.CanRetireTrackedTexture() ? TestResult::Passed : TestResult::Failed;
+}
+
 Engine::Test::TestResult TestTimestampPolicy() {
     const char* old=std::getenv("PRIMAL_RG_TIMESTAMPS");const bool hadOld=old!=nullptr;const std::string oldValue=old?old:"";
     bool passed=true;
@@ -387,6 +501,81 @@ Engine::Test::TestResult TestTimestampPolicy() {
     return passed?Engine::Test::TestResult::Passed:Engine::Test::TestResult::Failed;
 }
 
+Engine::Test::TestResult TestCheckedExecutionFailureAndRecovery() {
+    const char* old = std::getenv("PRIMAL_RG_TIMESTAMPS");
+    const bool hadOld = old != nullptr;
+    const std::string oldValue = old ? old : "";
+    primaltest::SetEnv("PRIMAL_RG_TIMESTAMPS", "1");
+
+    MockRHIDevice device;
+    device.timestampsAvailable = true;
+    MockRHICommandBuffer cmd(device);
+    bool downstreamExecuted = false;
+    bool passed = true;
+    auto savedItems = std::move(lumencompare::items);
+    const bool savedCaptureEnabled = lumencompare::enabled;
+    const u32 savedPassIndex = lumencompare::passIndex;
+    lumencompare::items.clear();
+    lumencompare::enabled = true;
+    lumencompare::passIndex = 0;
+    lumencompare::Item pendingCapture;
+    pendingCapture.staging = ResourceHandle{91};
+    lumencompare::items.push_back(std::move(pendingCapture));
+    {
+        RenderGraph graph(device);
+        struct Data {};
+        graph.AddPass<Data>("FailedProducer", RGPassType::Graphics, RGPassCategory::Main,
+            [](Data&, RenderGraphBuilder& builder) {
+                builder.SideEffect();
+                builder.DeclareRenderPass(RGRenderPassDesc{});
+            },
+            [](const Data&, RenderGraphContext& context) {
+                context.cmdBuffer->Dispatch(1, 1, 1);
+                context.Fail();
+            });
+        graph.AddPass<Data>("StaleConsumer", RGPassType::Compute, RGPassCategory::Main,
+            [](Data&, RenderGraphBuilder& builder) { builder.SideEffect(); },
+            [&](const Data&, RenderGraphContext&) { downstreamExecuted = true; });
+        graph.Compile();
+        passed = passed && !graph.ExecuteChecked(&cmd);
+        passed = passed && !downstreamExecuted && cmd.dispatches == 1;
+        passed = passed && cmd.renderPassBegins == 1 && cmd.renderPassEnds == 1 &&
+                 cmd.timestampedRenderPasses == 1;
+
+        // The host owns staging cleanup after destroying the failed,
+        // unsubmitted command buffer that could reference these allocations.
+        passed = passed && lumencompare::items.size() == 1 && device.bufferDestroys == 0;
+        device.DestroyCommandBuffer(CommandBufferHandle{1});
+        passed = passed && lumencompare::DiscardPending(&device);
+        passed = passed && lumencompare::items.empty() && !lumencompare::enabled &&
+                 device.bufferDestroys == 1 && device.commandBufferDestroys == 1;
+
+        // The failed recording is not timestamp-ready. Rotating past its
+        // query frame must not ask the device to publish its partial results.
+        graph.Clear();
+        passed = passed && device.queryReads == 0;
+
+        graph.AddPass<Data>("Recovery", RGPassType::Compute, RGPassCategory::Main,
+            [](Data&, RenderGraphBuilder& builder) { builder.SideEffect(); },
+            [](const Data&, RenderGraphContext& context) { context.cmdBuffer->Dispatch(1, 1, 1); });
+        graph.Compile();
+        passed = passed && graph.ExecuteChecked(&cmd);
+        passed = passed && cmd.dispatches == 2 && cmd.timestampWrites == 2;
+        graph.Clear(); // Resolves the failed frame's query slot.
+        passed = passed && device.queryReads == 0;
+        graph.Clear(); // Resolves only the subsequent successful frame.
+        passed = passed && device.queryReads == 1;
+    }
+    passed = passed && device.queryCreates == device.queryDestroys;
+    lumencompare::items = std::move(savedItems);
+    lumencompare::enabled = savedCaptureEnabled;
+    lumencompare::passIndex = savedPassIndex;
+
+    if (hadOld) primaltest::SetEnv("PRIMAL_RG_TIMESTAMPS", oldValue.c_str());
+    else primaltest::UnsetEnv("PRIMAL_RG_TIMESTAMPS");
+    return passed ? Engine::Test::TestResult::Passed : Engine::Test::TestResult::Failed;
+}
+
 Engine::Test::TestResult TestFullWidthImportIdentity() {
     MockRHIDevice device;
     RenderGraph graph(device);
@@ -410,7 +599,13 @@ int main() {
         {"ResourceDependency", TestResourceDependency, "Tests resource dependency between passes"},
         {"PassCulling", TestPassCulling, "Tests pass culling logic"},
         {"MemoryAliasing", TestMemoryAliasing, "Tests resource memory aliasing"},
-        {"TimestampPolicy", TestTimestampPolicy, "Exact-0 disables every query operation and preserves dispatches"}
+        {"ResourceHandleNamespaces", TestResourceHandleNamespaces,
+         "Tests pooling and barrier state when texture and buffer handles have the same value"},
+        {"TrackedTextureCompletion", TestTrackedTextureCompletion,
+         "Same-layout reuse and slot-specific completion govern transient retirement"},
+        {"TimestampPolicy", TestTimestampPolicy, "Exact-0 disables every query operation and preserves dispatches"},
+        {"CheckedExecutionFailureAndRecovery", TestCheckedExecutionFailureAndRecovery,
+         "A failed producer closes its render pass, blocks consumers and recovers on the next graph"}
     };
 
     Engine::Test::TestStats stats;

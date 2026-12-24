@@ -124,6 +124,43 @@ bool DawnDevice::initializeImpl() {
     wgpuAdapter_ = adapterData.adapter;
 
     // 3. Request Device (async with polling)
+    isSoftwareAdapter_ = false;
+    if (!deviceLost_) {
+        deviceLost_ = std::make_shared<std::atomic<bool>>(false);
+    } else {
+        deviceLost_->store(false, std::memory_order_release);
+    }
+    if (!validationErrorCount_) {
+        validationErrorCount_ = std::make_shared<std::atomic<u32>>(0u);
+    } else {
+        validationErrorCount_->store(0u, std::memory_order_release);
+    }
+    std::string adapterDisplayName = "unknown";
+    {
+        WGPUAdapterInfo info{};
+        info.nextInChain = nullptr;
+        if (wgpuAdapterGetInfo(wgpuAdapter_, &info) == WGPUStatus_Success) {
+            std::string name;
+            auto appendView = [&](WGPUStringView v) {
+                if (v.data && v.length != 0) {
+                    const size_t len = (v.length == WGPU_STRLEN) ? std::strlen(v.data) : v.length;
+                    if (len > 0) {
+                        if (!name.empty()) name += " ";
+                        name.append(v.data, len);
+                    }
+                }
+            };
+            appendView(info.vendor);
+            appendView(info.architecture);
+            appendView(info.description);
+            if (!name.empty()) adapterDisplayName = name;
+            isSoftwareAdapter_ =
+                (info.adapterType == WGPUAdapterType_CPU) ||
+                IsDawnSoftwareAdapterName(adapterDisplayName);
+            wgpuAdapterInfoFreeMembers(info);
+        }
+    }
+
     WGPULimits requiredLimits{};
     requiredLimits.nextInChain = nullptr;
     requiredLimits.maxBufferSize = 256 * 1024 * 1024;               // 256 MB
@@ -133,23 +170,33 @@ bool DawnDevice::initializeImpl() {
     WGPULimits adapterLimits{};
     adapterLimits.nextInChain = nullptr;
     if (wgpuAdapterGetLimits(wgpuAdapter_, &adapterLimits) == WGPUStatus_Success) {
-        // Start from adapter-supported limits, then override our requirements
+        // Query adapter limits first and clamp any unsupported desired requirement
+        // to the adapter's actual ceiling so software adapters (e.g. SwiftShader with
+        // maxStorageTexturesPerShaderStage=4) never fail device creation while hardware
+        // adapters (>=8) retain their full 8-slot capability without downgrade.
+        DawnLimitValues adapterVals{};
+        adapterVals.maxBufferSize = adapterLimits.maxBufferSize;
+        adapterVals.maxStorageBufferBindingSize = adapterLimits.maxStorageBufferBindingSize;
+        adapterVals.maxUniformBufferBindingSize = adapterLimits.maxUniformBufferBindingSize;
+        adapterVals.maxStorageBuffersPerShaderStage = adapterLimits.maxStorageBuffersPerShaderStage;
+        adapterVals.maxStorageTexturesPerShaderStage = adapterLimits.maxStorageTexturesPerShaderStage;
+        adapterVals.maxTextureDimension3D = adapterLimits.maxTextureDimension3D;
+
+        limitsNegotiation_ = NegotiateDawnDeviceLimits(adapterVals, DefaultDesiredDawnLimits());
+
         requiredLimits = adapterLimits;
-        requiredLimits.maxBufferSize = (std::max)(requiredLimits.maxBufferSize, 256ull * 1024ull * 1024ull);
-        requiredLimits.maxStorageBufferBindingSize = (std::max)(requiredLimits.maxStorageBufferBindingSize, 128ull * 1024ull * 1024ull);
-        requiredLimits.maxUniformBufferBindingSize = (std::max)(requiredLimits.maxUniformBufferBindingSize, 64ull * 1024ull);
-        // Phase 4 — DDGI trace needs 7+ bindings in one stage. WebGPU spec floor is 8;
-        // raise to adapter-supported value so the engine doesn't silently fail on
-        // implementations that report only the floor.
-        requiredLimits.maxStorageBuffersPerShaderStage =
-            (std::max)(requiredLimits.maxStorageBuffersPerShaderStage,
-                       static_cast<decltype(requiredLimits.maxStorageBuffersPerShaderStage)>(8));
-        requiredLimits.maxStorageTexturesPerShaderStage =
-            (std::max)(requiredLimits.maxStorageTexturesPerShaderStage,
-                       static_cast<decltype(requiredLimits.maxStorageTexturesPerShaderStage)>(8));
-        // GlobalSDF cascades are 128³; leave headroom for future larger volumes.
-        requiredLimits.maxTextureDimension3D =
-            (std::max)(requiredLimits.maxTextureDimension3D, 256u);
+        requiredLimits.maxBufferSize = limitsNegotiation_.negotiated.maxBufferSize;
+        requiredLimits.maxStorageBufferBindingSize = limitsNegotiation_.negotiated.maxStorageBufferBindingSize;
+        requiredLimits.maxUniformBufferBindingSize = limitsNegotiation_.negotiated.maxUniformBufferBindingSize;
+        requiredLimits.maxStorageBuffersPerShaderStage = limitsNegotiation_.negotiated.maxStorageBuffersPerShaderStage;
+        requiredLimits.maxStorageTexturesPerShaderStage = limitsNegotiation_.negotiated.maxStorageTexturesPerShaderStage;
+        requiredLimits.maxTextureDimension3D = limitsNegotiation_.negotiated.maxTextureDimension3D;
+
+        if (limitsNegotiation_.capabilityUnsupported) {
+            const std::string msg = limitsNegotiation_.FormatCapabilityUnsupportedLog(adapterDisplayName);
+            primal::diag::Emit(primal::diag::kLevelWarn, "RHI", msg.c_str());
+            PRIMAL_LOG_STREAM(Warn, "RHI") << msg << std::endl;
+        }
     }
 
     WGPUDeviceDescriptor deviceDesc{};
@@ -175,8 +222,14 @@ bool DawnDevice::initializeImpl() {
         .mode = WGPUCallbackMode_AllowSpontaneous,
         .callback = [](WGPUDevice const* device, WGPUDeviceLostReason reason, WGPUStringView message, void* userdata1, void* userdata2) {
             (void)device;
-            (void)userdata1;
             (void)userdata2;
+            if (userdata1) {
+                std::unique_ptr<std::shared_ptr<std::atomic<bool>>> owner(
+                    static_cast<std::shared_ptr<std::atomic<bool>>*>(userdata1));
+                if (*owner) {
+                    (*owner)->store(true, std::memory_order_release);
+                }
+            }
             const char* reasonStr = "Unknown";
             switch (reason) {
                 case WGPUDeviceLostReason_Unknown:            reasonStr = "Unknown"; break;
@@ -191,15 +244,17 @@ bool DawnDevice::initializeImpl() {
             prism::diag::Emit(prism::diag::kLevelError, "RHI", msg.c_str());
             PRIMAL_LOG_STREAM(Info, "RHI") << msg << std::endl;
         },
-        .userdata1 = nullptr,
+        .userdata1 = new std::shared_ptr<std::atomic<bool>>(deviceLost_),
         .userdata2 = nullptr,
     };
     deviceDesc.uncapturedErrorCallbackInfo = WGPUUncapturedErrorCallbackInfo{
         .nextInChain = nullptr,
         .callback = [](WGPUDevice const* device, WGPUErrorType type, WGPUStringView message, void* userdata1, void* userdata2) {
             (void)device;
-            (void)userdata1;
             (void)userdata2;
+            if (type != WGPUErrorType_NoError && userdata1) {
+                static_cast<std::atomic<u32>*>(userdata1)->fetch_add(1u, std::memory_order_relaxed);
+            }
             const char* typeStr = "Unknown";
             switch (type) {
                 case WGPUErrorType_NoError:     typeStr = "NoError"; break;
@@ -214,7 +269,7 @@ bool DawnDevice::initializeImpl() {
             prism::diag::Emit(prism::diag::kLevelError, "RHI", msg.c_str());
             PRIMAL_LOG_STREAM(Info, "RHI") << msg << std::endl;
         },
-        .userdata1 = nullptr,
+        .userdata1 = validationErrorCount_.get(),
         .userdata2 = nullptr,
     };
 
@@ -321,6 +376,10 @@ bool DawnDevice::initializeImpl() {
     descriptorSetAllocator_.Reserve(8192);
     renderPassAllocator_.Reserve(1024);
 
+#ifdef __EMSCRIPTEN__
+    wasmLifetime_ = std::make_shared<WasmLifetime>(WasmLifetime{this});
+#endif
+
     return true;
 }
 
@@ -361,6 +420,10 @@ WGPUTextureView DawnDevice::GetDummyTextureView() {
 }
 
 void DawnDevice::shutdownImpl() {
+#ifdef __EMSCRIPTEN__
+    wasmLifetime_->device = nullptr;
+    wasmLifetime_.reset();
+#endif
     // Release dummy texture
     if (dummyTextureView_) { wgpuTextureViewRelease(dummyTextureView_); dummyTextureView_ = nullptr; }
     if (dummyTexture_) { wgpuTextureRelease(dummyTexture_); dummyTexture_ = nullptr; }

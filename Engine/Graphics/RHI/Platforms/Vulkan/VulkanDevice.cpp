@@ -15,8 +15,10 @@
 #include "Engine/Graphics/Utilities/CPUStallAudit.h"
 
 #include "Graphics/RHI/Core/RHICommand.h"
+#include "Graphics/RHI/Core/P2UploadFeatures.h"
 #include "VulkanBackendLinks.h"
 #include "VulkanTexture.h"
+#include "VulkanAllocationTrace.h"
 #include "VulkanCommandBuffer.h"
 #include "VulkanHangDiag.h"
 // Phase 4
@@ -38,6 +40,7 @@
 #include <iostream>
 #include <vector>
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <set>
 
@@ -136,9 +139,12 @@ bool VulkanDevice::initializeImpl() {
     pipelineAllocator_->Reserve(256);
     renderPassAllocator_->Reserve(64);
 
-    // Staging allocator — 4 frame ring of 16MB HOST_VISIBLE pool
+    // Staging allocator — 4 frame ring: 64 MiB desktop (4x16 MiB), 32 MiB on <=6 GB discrete GPU (4x8 MiB).
     // P4c-F4:传入 queue + family,FlushBlocking(立即模式)可直接提交
-    stagingAllocator_.Initialize(device_, vmaAllocator_, graphicsQueue_, graphicsQueueFamily_);
+    const u64 stagingPoolBytes =
+        VulkanStagingAllocator::PoolSizeForDevice(isDiscreteGpu_, deviceLocalHeapBytes_);
+    stagingAllocator_.Initialize(this, device_, vmaAllocator_, graphicsQueue_, graphicsQueueFamily_,
+                               stagingPoolBytes, nonCoherentAtomSize_);
 
     // === P4c-F6: SetComputeBytes >128B 隐式 UBO 回退基建 ===
     // 1MB HOST_VISIBLE UBO + UNIFORM_BUFFER_DYNAMIC descriptor(set 3 约定,
@@ -234,6 +240,12 @@ bool VulkanDevice::initializeImpl() {
     } else {
         PRIMAL_LOG_STREAM(Info, "RHI") << "[VulkanDevice] Initialized (validation disabled)." << std::endl;
     }
+    // P2.3: U effective follows the adopt latch (armed when requested, cleared on failure).
+    p2_upload::LogFeatureState(p2_upload::QueryFeatures());
+    if (syncValidationEnabled_) {
+        PRIMAL_LOG_STREAM(Info, "RHI")
+            << "[VulkanDevice] synchronization validation enabled" << std::endl;
+    }
     // R10 taskC：诊断初始化（memory budget 扩展支持 + 初始余量；门控）。
     hangdiag::NoteInit(physicalDevice_, device_);
     lifecycleGeneration_=AllocateVulkanDeviceGeneration();
@@ -241,9 +253,19 @@ bool VulkanDevice::initializeImpl() {
 }
 
 void VulkanDevice::shutdownImpl() {
+    const auto* option = std::getenv("PRIMAL_P1_PLAYER");
+    const auto trace = [enabled = option && std::strcmp(option, "1") == 0](const char* step) {
+        if (enabled) PRIMAL_LOG_STREAM(Info, "RHI") << "[P1VulkanExit] completed=" << step << std::endl;
+    };
     lifecycleGeneration_=0;
     if (device_ != VK_NULL_HANDLE) {
-        vkDeviceWaitIdle(device_);
+        const VkResult idle = vkDeviceWaitIdle(device_);
+        if (idle == VK_SUCCESS) {
+            trace("wait");
+        } else {
+            PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanDevice] Shutdown wait failed: "
+                                             << static_cast<int>(idle) << std::endl;
+        }
     }
 
     // P4c-F6: 隐式 compute UBO 基建(pool → set → layout → buffer)
@@ -271,13 +293,16 @@ void VulkanDevice::shutdownImpl() {
 
     // 1) GC 双趟:第一趟把所有延迟销毁的 lambda 执行;allocators 释放时可能再入队
     gc_.Shutdown();
+    trace("initial_gc");
 
     // 2) 释放 per-type allocators(VulkanBuffer 析构会再次 DeferredDestroy)
     bufferAllocator_.Shutdown();
+    trace("buffers");
     syncAllocator_.Shutdown();
     queryPoolAllocator_.Shutdown();
     if (commandBufferAllocator_) commandBufferAllocator_->Shutdown();
     if (textureAllocator_)       textureAllocator_->Shutdown();
+    trace("textures");
     // Phase 4
     if (renderPassAllocator_)          renderPassAllocator_->Shutdown();
     if (pipelineAllocator_)            pipelineAllocator_->Shutdown();
@@ -289,22 +314,30 @@ void VulkanDevice::shutdownImpl() {
 
     // 3) GC 第二趟:跑上面 allocators 释放时入队的 lambda
     gc_.Shutdown();
+    trace("final_gc");
 
     // 4) Staging allocator 持有 VkBuffer + VmaAllocation,必须在 VMA 销毁前释放
     stagingAllocator_.Shutdown();
+    trace("staging");
 
     // 5) VMA allocator
     destroyVmaAllocator();
+    trace("vma");
 
     // 6) Native device / instance
     if (device_ != VK_NULL_HANDLE) {
         destroyLogicalDevice();
+        trace("device");
     }
     if (debugMessenger_ != VK_NULL_HANDLE) {
         teardownDebugMessenger();
+        trace("messenger");
     }
     if (instance_ != VK_NULL_HANDLE) {
+        if (option && std::strcmp(option, "1") == 0)
+            PRIMAL_LOG_STREAM(Info, "RHI") << "[P1VulkanExit] begin=instance" << std::endl;
         destroyInstance();
+        trace("instance");
     }
 }
 
@@ -320,6 +353,11 @@ void VulkanDevice::waitIdleImpl() const {
     // R10 taskC：WaitIdle 返回 device lost 时 fail-fast（门控）。
     if (lastWaitIdleResult_.load() == VK_ERROR_DEVICE_LOST)
         hangdiag::ReportDeviceLost("VulkanDevice::WaitIdle", lastWaitIdleResult_.load());
+}
+
+bool VulkanDevice::WaitIdleConfirmed() const {
+    waitIdleImpl();
+    return GetLastWaitIdleResult() == VK_SUCCESS;
 }
 
 void VulkanDevice::beginFrameImpl() {
@@ -588,10 +626,11 @@ ResourceHandle VulkanDevice::createBufferImpl(const BufferDesc& desc) {
         bufferAllocator_.Free(id);
         return handles::INVALID_RESOURCE;
     }
-    buffer->SetHandle(ResourceHandle(id));
+    const ResourceHandle handle = ResourceHandle(bufferAllocator_.MakeHandle(id));
+    buffer->SetHandle(handle);
     // 不调 ResourceManager::Instance().RegisterResource — 跨 dylib ODR 单例分裂,
     // 改用 device-local GetBuffer() 查表。UpdateBufferData override 走这条路。
-    return ResourceHandle(id);
+    return handle;
 }
 
 void VulkanDevice::destroyBufferImpl(ResourceHandle handle) {
@@ -782,6 +821,40 @@ void VulkanDevice::destroyTextureImpl(ResourceHandle handle) {
     textureAllocator_->Free(static_cast<u32>(handle));
 }
 
+bool VulkanDevice::DestroyBufferAfterCompletion(rhi::ResourceHandle handle, u64 lastUseTicket,
+                                                u64 completedTicket) {
+    if (handle == handles::INVALID_RESOURCE || !lastUseTicket || completedTicket < lastUseTicket ||
+        deferred_frame_counter_ || std::getenv("PRIMAL_DEFERRED_FREE")) return false;
+    VulkanBuffer* buffer = GetBuffer(handle);
+    if (!buffer || !buffer->GetNativeBuffer() || !buffer->GetAllocation()) return false;
+    buffer->DestroyAfterCompletion();
+    bufferAllocator_.Free(static_cast<u32>(handle));
+    if (TraceAllocations()) {
+        PRIMAL_LOG_STREAM(Info, "RHI") << "[P1SCRelease] type=Buffer handle=" << handle
+            << " last_use=" << lastUseTicket << " completed=" << completedTicket << std::endl;
+    }
+    return true;
+}
+
+bool VulkanDevice::DestroyTextureAfterCompletion(rhi::ResourceHandle handle, u64 lastUseTicket,
+                                                  u64 completedTicket) {
+    // A deferred slot must keep its native object live until the allocator
+    // invalidates the handle. Preserve that configuration unchanged.
+    if (handle == handles::INVALID_RESOURCE || !lastUseTicket || completedTicket < lastUseTicket ||
+        deferred_frame_counter_ || std::getenv("PRIMAL_DEFERRED_FREE")) return false;
+    VulkanTexture* texture = GetTexture(handle);
+    if (!texture || !texture->OwnsImage() || !texture->GetNativeImage() || !texture->GetAllocation())
+        return false;
+    // Free invalidates the generation immediately in this mode.
+    texture->DestroyAfterCompletion();
+    textureAllocator_->Free(static_cast<u32>(handle));
+    if (TraceAllocations()) {
+        PRIMAL_LOG_STREAM(Info, "RHI") << "[P1SCRelease] handle=" << handle
+            << " last_use=" << lastUseTicket << " completed=" << completedTicket << std::endl;
+    }
+    return true;
+}
+
 void VulkanDevice::RetireTexture(rhi::ResourceHandle handle) {
     if (handle == handles::INVALID_RESOURCE) return;
     VulkanTexture* tex = GetTexture(handle);
@@ -853,6 +926,29 @@ void VulkanDevice::destroyCommandBufferImpl(CommandBufferHandle handle) {
 // Phase 4: Shader / Sampler / Descriptor / Pipeline / RenderPass create/destroy
 // ============================================================================
 
+bool VulkanDevice::SubmitOnGraphicsQueue(const VkSubmitInfo& info, VkFence fence, u64* outTicket) {
+    const u32 slot = getCurrentFrameIndexImpl() % MAX_FRAMES_IN_FLIGHT;
+    u64 ticket = 0;
+    VkResult res = VK_ERROR_UNKNOWN;
+    {
+        std::lock_guard<std::mutex> lock(graphicsQueueMutex_);
+        primal::graphics::cpu_stall_audit::Scope cpuScope("vulkan.submit.queue_submit");
+        hangdiag::ScopedHangWatch watch("queueSubmit", "SubmitOnGraphicsQueue");
+        res = vkQueueSubmit(graphicsQueue_, 1, &info, fence);
+        if (res == VK_SUCCESS) {
+            ticket = graphicsTimeline_.Commit(FrameSlotCompletions(), slot);
+        }
+    }
+    if (res != VK_SUCCESS) {
+        if (res == VK_ERROR_DEVICE_LOST) hangdiag::ReportDeviceLost("SubmitOnGraphicsQueue", res);
+        return false;
+    }
+    hangdiag::NoteSignalFence(fence);
+    hangdiag::NoteSubmitOk(1);
+    if (outTicket) *outTicket = ticket;
+    return true;
+}
+
 bool VulkanDevice::submitImpl(const QueueSubmitInfo& info) {
     lastWaitIdleResult_.store(VK_NOT_READY,std::memory_order_release);
     if (info.cmdBuffer == handles::INVALID_COMMAND_BUFFER) return false;
@@ -915,21 +1011,10 @@ bool VulkanDevice::submitImpl(const QueueSubmitInfo& info) {
     si.signalSemaphoreCount = signalSem != VK_NULL_HANDLE ? 1 : 0;
     si.pSignalSemaphores = &signalSem;
 
-    VkResult res;
-    {
-        prism::graphics::cpu_stall_audit::Scope cpuScope("vulkan.submit.queue_submit");
-        // R10 taskC：vkQueueSubmit 在队列 wedged 时可能阻塞在驱动内——
-        // 门控看门狗；成功后登记 fence/计数供超时 dump 使用。
-        hangdiag::ScopedHangWatch watch("queueSubmit", "submitImpl");
-        res = vkQueueSubmit(graphicsQueue_, 1, &si, signalFence);
-    }
-    if (res != VK_SUCCESS) {
-        if (res == VK_ERROR_DEVICE_LOST) hangdiag::ReportDeviceLost("submitImpl", res);
-        PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanDevice] submitImpl vkQueueSubmit failed: " << res << std::endl;
+    if (!SubmitOnGraphicsQueue(si, signalFence, nullptr)) {
+        PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanDevice] submitImpl vkQueueSubmit failed" << std::endl;
         return false;
     }
-    hangdiag::NoteSignalFence(signalFence);
-    hangdiag::NoteSubmitOk(1);
     // T4.6.5 part 24.7 (B8 root cause): mark cmd buffer state as Submitted so
     // the base class WaitForCompletion() gate (RHICommand.h:362) lets
     // waitForCompletionImpl actually fire. Without this, state_ stays at
@@ -1355,6 +1440,11 @@ void VulkanDevice::destroyVmaAllocator() {
 // VkInstance 创建
 // ============================================================================
 
+// File-scope so the debug callback and the query functions share one counter.
+// An anonymous-namespace copy would not be visible to VulkanValidationErrorCount.
+std::atomic<u32> g_validationErrors{0};
+std::atomic<u32> g_syncHazards{0};
+
 namespace {
 
 VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
@@ -1362,17 +1452,21 @@ VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
     VkDebugUtilsMessageTypeFlagsEXT,
     const VkDebugUtilsMessengerCallbackDataEXT* data,
     void*) {
+    if (data && data->pMessage && std::strstr(data->pMessage, "SYNC-HAZARD") != nullptr) {
+        g_syncHazards.fetch_add(1, std::memory_order_relaxed);
+    }
     const char* tag = "[Vulkan validation]";
     // 单点汇聚重定向（CLI 规划 §11.3 轨道 B）：验证层消息同步进 diag 通道，
     // EngineDLL 注入发射器后宿主（编辑器面板/CLI/黑匣子）可达；未注入时空操作。
     if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
+        g_validationErrors.fetch_add(1, std::memory_order_relaxed);
         std::string msg = std::string(tag) + " ERROR: " + (data->pMessage ? data->pMessage : "");
         prism::diag::Emit(prism::diag::kLevelError, "RHI", msg.c_str());
         PRIMAL_LOG_STREAM(Error, "RHI") << msg << std::endl;
     } else if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) {
         std::string msg = std::string(tag) + " WARN:  " + (data->pMessage ? data->pMessage : "");
         prism::diag::Emit(prism::diag::kLevelWarn, "RHI", msg.c_str());
-        PRIMAL_LOG_STREAM(Error, "RHI") << msg << std::endl;
+        PRIMAL_LOG_STREAM(Warn, "RHI") << msg << std::endl;
     } else if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_INFO_BIT_EXT) {
         // Info is noisy; route to cout at verbose level only.
     }
@@ -1394,6 +1488,19 @@ bool supportsLayer(VkInstance instance, const char* layerName) {
 }
 
 } // anonymous namespace
+
+u32 VulkanValidationErrorCount() {
+    return g_validationErrors.load(std::memory_order_relaxed);
+}
+
+u32 VulkanSyncHazardCount() {
+    return g_syncHazards.load(std::memory_order_relaxed);
+}
+
+void ResetVulkanValidationCounts() {
+    g_validationErrors.store(0, std::memory_order_relaxed);
+    g_syncHazards.store(0, std::memory_order_relaxed);
+}
 
 bool VulkanDevice::createInstance() {
     VkApplicationInfo appInfo{};
@@ -1445,6 +1552,22 @@ bool VulkanDevice::createInstance() {
     createInfo.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
 #endif
 
+    syncValidationEnabled_ = false;
+    VkValidationFeaturesEXT syncValidation{};
+    const VkValidationFeatureEnableEXT syncEnables[] = {
+        VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT
+    };
+    if (validationEnabled_) {
+        const char* syncEnv = std::getenv("PRIMAL_VULKAN_SYNC_VALIDATION");
+        if (syncEnv && syncEnv[0] && std::strcmp(syncEnv, "0") != 0) {
+            syncValidation.sType = VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT;
+            syncValidation.enabledValidationFeatureCount = 1;
+            syncValidation.pEnabledValidationFeatures = syncEnables;
+            createInfo.pNext = &syncValidation;
+            syncValidationEnabled_ = true;
+        }
+    }
+
     VkResult result = vkCreateInstance(&createInfo, nullptr, &instance_);
     if (result != VK_SUCCESS) {
         PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanDevice] vkCreateInstance failed: " << result << std::endl;
@@ -1454,9 +1577,151 @@ bool VulkanDevice::createInstance() {
     return true;
 }
 
+#if defined(_MSC_VER) && defined(_WIN32)
+namespace {
+// Private P1 Player only. One little-endian file per destruction, including
+// when the observer could not be installed. Never persist a process address,
+// module path, thread ID, stack, message text or environment.
+struct InstanceTrace {
+    LONG magic, stage, observer, thread, image, offset;
+};
+static_assert(sizeof(InstanceTrace) == 24);
+constexpr LONG kInstanceTraceMagic = 0x31564b50; // PKV1
+enum : LONG { kArmed = 1, kUnavailable, kBusy, kRemoveFailed };
+enum : LONG { kIdle, kPreparing, kObserving, kWriting, kObserved, kClosed };
+struct ExitImage { uintptr_t base, size; };
+constexpr const wchar_t* kExitImages[] = {
+    L"vulkan-1.dll", L"VkLayer_khronos_validation.dll", L"nvoglv64.dll", L"nvapi64.dll",
+    L"ucrtbase.dll", L"ntdll.dll", L"kernelbase.dll", L"EngineDLL.dll", nullptr
+};
+constexpr size_t kExitImageCount = std::size(kExitImages);
+struct ExitWindow {
+    volatile LONG state{};
+    DWORD caller{};
+    ExitImage images[kExitImageCount]{};
+    InstanceTrace* trace{};
+};
+ExitWindow exitWindow{};
+
+ExitImage SnapshotImage(const wchar_t* name) {
+    HMODULE module = GetModuleHandleW(name);
+    if (!module) return {};
+    const auto base = reinterpret_cast<uintptr_t>(module);
+    uintptr_t size = 0;
+    MEMORY_BASIC_INFORMATION region{};
+    while (VirtualQuery(reinterpret_cast<const void*>(base + size), &region, sizeof(region)) == sizeof(region)
+           && region.Type == MEM_IMAGE && region.AllocationBase == module && region.RegionSize
+           && region.RegionSize <= UINT32_MAX - size)
+        size += region.RegionSize;
+    return {base, size};
+}
+
+LONG CALLBACK ObserveInstanceFault(EXCEPTION_POINTERS* info) {
+    if (!info || !info->ExceptionRecord || info->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
+        InterlockedCompareExchange(&exitWindow.state, kWriting, kObserving) != kObserving)
+        return EXCEPTION_CONTINUE_SEARCH;
+
+    // A first-chance AV may subsequently be handled. A single writer owns the
+    // pre-faulted mapping until kObserved. No loader, heap, logging or locks.
+    const auto pc = reinterpret_cast<uintptr_t>(info->ExceptionRecord->ExceptionAddress);
+    auto* trace = exitWindow.trace;
+    for (size_t i = 0; i < kExitImageCount; ++i) {
+        const auto& range = exitWindow.images[i];
+        if (pc < range.base || pc - range.base >= range.size) continue;
+        InterlockedExchange(&trace->image, static_cast<LONG>(i + 1));
+        InterlockedExchange(&trace->offset, static_cast<LONG>(pc - range.base));
+        break;
+    }
+    InterlockedExchange(&trace->thread, GetCurrentThreadId() == exitWindow.caller ? 1 : 2);
+    InterlockedExchange(&exitWindow.state, kObserved);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+// Keep SEH out of functions with C++ objects requiring unwinding. A caught
+// exception outside this frame also disarms the observer and frees the view.
+void DestroyObservedInstance(VkInstance instance, InstanceTrace* trace, void* handler, HMODULE owner) {
+    __try {
+        InterlockedExchange(&trace->stage, 1);
+        if (handler) InterlockedExchange(&exitWindow.state, kObserving);
+        vkDestroyInstance(instance, nullptr);
+        InterlockedExchange(&trace->stage, 2);
+    } __finally {
+        if (handler) {
+            // No new writer after closing. Only a concurrent AV can require
+            // yielding here, while its bounded stores finish on another thread.
+            while (InterlockedCompareExchange(&exitWindow.state, kClosed, kObserving) == kWriting)
+                SwitchToThread();
+            if (RemoveVectoredExceptionHandler(handler))
+                FreeLibrary(owner);
+            else
+                InterlockedExchange(&trace->observer, kRemoveFailed);
+            exitWindow.trace = nullptr;
+            // If unregistration failed the inert handler must never re-arm.
+            InterlockedExchange(&exitWindow.state, trace->observer == kRemoveFailed ? kClosed : kIdle);
+        }
+        UnmapViewOfFile(trace);
+    }
+}
+
+void DestroyPlayerInstance(VkInstance instance, const wchar_t* path) {
+    HANDLE file = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE mapping = file != INVALID_HANDLE_VALUE
+        ? CreateFileMappingW(file, nullptr, PAGE_READWRITE, 0, sizeof(InstanceTrace), nullptr) : nullptr;
+    if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+    void* view = mapping ? MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, sizeof(InstanceTrace)) : nullptr;
+    if (mapping) CloseHandle(mapping);
+    if (!view) {
+        PRIMAL_LOG_STREAM(Info, "RHI") << "[P1VulkanProbe] record=unavailable";
+        vkDestroyInstance(instance, nullptr);
+        return;
+    }
+
+    auto* trace = ::new (view) InstanceTrace{kInstanceTraceMagic, 0, kBusy, 0, 0, 0};
+    PRIMAL_LOG_STREAM(Info, "RHI") << "[P1VulkanProbe] record=ready";
+    void* handler = nullptr;
+    HMODULE owner = nullptr;
+    if (InterlockedCompareExchange(&exitWindow.state, kPreparing, kIdle) == kIdle) {
+        for (size_t i = 0; i < kExitImageCount; ++i)
+            exitWindow.images[i] = SnapshotImage(kExitImages[i]);
+        exitWindow.caller = GetCurrentThreadId();
+        exitWindow.trace = trace;
+        // Retain this module only while its callback is registered. If
+        // removal fails, leave that reference alive until the Player exits.
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                               reinterpret_cast<const wchar_t*>(&exitWindow), &owner))
+            handler = AddVectoredExceptionHandler(1, ObserveInstanceFault);
+        trace->observer = handler ? kArmed : kUnavailable;
+        if (!handler) {
+            if (owner) FreeLibrary(owner);
+            exitWindow.trace = nullptr;
+            InterlockedExchange(&exitWindow.state, kIdle);
+        }
+    }
+    DestroyObservedInstance(instance, trace, handler, owner);
+}
+} // namespace
+#endif
+
 void VulkanDevice::destroyInstance() {
     if (instance_ != VK_NULL_HANDLE) {
-        vkDestroyInstance(instance_, nullptr);
+#if defined(_MSC_VER) && defined(_WIN32)
+        wchar_t path[MAX_PATH]{};
+        const char* probe = std::getenv("PRIMAL_P1_PLAYER");
+        const DWORD length = probe && std::strcmp(probe, "1") == 0
+            ? GetEnvironmentVariableW(L"PRIMAL_P1_FAULT_DIR", path, MAX_PATH) : 0;
+        static volatile LONG sequence{};
+        if (length && length < MAX_PATH - 48 &&
+            swprintf_s(path + length, MAX_PATH - length, L"\\primal-instance-trace-%lu-%ld",
+                       GetCurrentProcessId(), InterlockedIncrement(&sequence)) > 0) {
+            DestroyPlayerInstance(instance_, path);
+        } else
+#endif
+        {
+#if defined(_MSC_VER) && defined(_WIN32)
+            if (length) PRIMAL_LOG_STREAM(Info, "RHI") << "[P1VulkanProbe] record=path_unavailable";
+#endif
+            vkDestroyInstance(instance_, nullptr);
+        }
         instance_ = VK_NULL_HANDLE;
     }
 }
@@ -1481,10 +1746,16 @@ bool VulkanDevice::setupDebugMessenger() {
     ci.pfnUserCallback = debugCallback;
     ci.pUserData = nullptr;
 
-    if (fn(instance_, &ci, nullptr, &debugMessenger_) != VK_SUCCESS) {
+    // Resolve the pair before creating the child object. The destroy
+    // dispatch must still be available when the device is already gone.
+    const auto destroy = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(
+        vkGetInstanceProcAddr(instance_, "vkDestroyDebugUtilsMessengerEXT"));
+    if (!destroy || fn(instance_, &ci, nullptr, &debugMessenger_) != VK_SUCCESS) {
         debugMessenger_ = VK_NULL_HANDLE;
         return false;
     }
+
+    destroyDebugMessenger_ = destroy;
 
     // 顺手加载 vkSetDebugUtilsObjectNameEXT(资源 label,给 VulkanBuffer/VulkanTexture 用)
     vkSetDebugUtilsObjectName_ = reinterpret_cast<PFN_vkSetDebugUtilsObjectNameEXT>(
@@ -1496,11 +1767,9 @@ bool VulkanDevice::setupDebugMessenger() {
 
 void VulkanDevice::teardownDebugMessenger() {
     if (debugMessenger_ == VK_NULL_HANDLE) return;
-    auto fn = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(
-        vkGetInstanceProcAddr(instance_, "vkDestroyDebugUtilsMessengerEXT"));
-    if (fn) {
-        fn(instance_, debugMessenger_, nullptr);
-    }
+    destroyDebugMessenger_(instance_, debugMessenger_, nullptr);
+    destroyDebugMessenger_ = nullptr;
+    vkSetDebugUtilsObjectName_ = nullptr;
     debugMessenger_ = VK_NULL_HANDLE;
 }
 
@@ -1554,7 +1823,22 @@ bool VulkanDevice::pickPhysicalDevice() {
 
     VkPhysicalDeviceProperties props{};
     vkGetPhysicalDeviceProperties(physicalDevice_, &props);
+    nonCoherentAtomSize_ = props.limits.nonCoherentAtomSize ? props.limits.nonCoherentAtomSize : 256u;
+    isDiscreteGpu_ = (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU);
+    deviceLocalHeapBytes_ = 0;
+    {
+        VkPhysicalDeviceMemoryProperties memProps{};
+        vkGetPhysicalDeviceMemoryProperties(physicalDevice_, &memProps);
+        for (u32 i = 0; i < memProps.memoryHeapCount; ++i) {
+            if (memProps.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+                deviceLocalHeapBytes_ += memProps.memoryHeaps[i].size;
+            }
+        }
+    }
     PRIMAL_LOG_STREAM(Info, "RHI") << "[VulkanDevice] Picked physical device: " << props.deviceName << std::endl;
+    PRIMAL_LOG_STREAM(Info, "RHI") << "[VulkanDevice] MemoryProfile: discrete=" << (isDiscreteGpu_ ? 1 : 0)
+        << " device_local_mib=" << (deviceLocalHeapBytes_ / (1024ULL * 1024ULL))
+        << " non_coherent_atom_size=" << nonCoherentAtomSize_ << std::endl;
     // Multiple ICDs can expose the same GPU name. Record the selected driver's
     // identity so captures cannot silently attribute another compiler's output.
     if (props.apiVersion >= VK_API_VERSION_1_2) {
@@ -1765,7 +2049,7 @@ bool VulkanDevice::createLogicalDevice() {
                 indexingFeaturesEXT.descriptorBindingPartiallyBound = VK_TRUE;
                 descriptorIndexingSupported_ = true;
             }
-            PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanDevice] descriptor indexing enabled ("
+            PRIMAL_LOG_STREAM(Info, "RHI") << "[VulkanDevice] descriptor indexing enabled ("
                       << (api12 ? "Vulkan 1.2+ core" : "VK_EXT_descriptor_indexing")
                       << ") — N-volume GI gather available" << std::endl;
         }

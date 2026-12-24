@@ -1,16 +1,9 @@
 /**
  * @file VTStreamingRGPass.h
  * @brief VT M2.2 — Virtual Texture 流送 pass 的 RenderGraph 声明
- * @details 把 VT 系统的每帧工作(页表 UAV 更新 + 流送上传 + 淘汰)注册进
- *          RenderGraph:setup 阶段导入页表并声明 写(UAV)→读(SRV) 转换,
- *          execute 阶段调用 virtual_texture_system::update(frame)。
- *          feedback 回读拷贝由渲染方在材质 pass 的命令缓冲上经
- *          record_feedback/AttachVTFeedback 记录(本 pass 不重复)。
- *
- * 依赖声明:
- *   - 页表:写(UnorderedAccess)后 读(ShaderResource)— RG 自动生成
- *     UAV→SRV barrier,后续材质 pass 采样可见(替代系统内部的手动
- *     barrier 序列,与管线其余 pass 的同步语义统一)。
+ * @details update() 通过独立命令缓冲上传并更新页表，内部完成
+ *          SRV → UAV → SRV。图只记录发布后的可采样状态，保留写依赖。
+ *          feedback 在材质 pass 上由 record_feedback/AttachVTFeedback 记录。
  *
  * @author GameEngine VulkanCPP Team
  * @date 2026-08-23
@@ -43,11 +36,11 @@ inline void AddVTStreamingPass(rendergraph::RenderGraph& graph,
         rendergraph::RGPassType::Compute,
         rendergraph::RGPassCategory::None,
         [ptRG](VTStreamingPassData& data, rendergraph::RenderGraphBuilder& builder) {
-            // 页表:导入(SRV)→ 本 pass 写(UAV);pass 结束 RG 生成
-            // UAV→SRV 转换(结束状态在 Write 时指定),后续材质 pass 采样可见。
-            // 流送上传的 atlas 拷贝与 barrier 由系统 update() 内部闭合。
-            data.page_table = builder.Write(ptRG, ResourceState::UnorderedAccess);
-            builder.Read(data.page_table, ResourceState::ShaderResource);
+            // The graph command is submitted *after* update's private commands.
+            // A pre-pass UAV transition recorded here would run too late, and
+            // the private command would see a layout that only exists on paper.
+            builder.SideEffect();
+            data.page_table = builder.Write(ptRG, ResourceState::ShaderResource);
         },
         [inputs](const VTStreamingPassData&, rendergraph::RenderGraphContext&) {
             virtual_texture_system::instance().update(inputs.frame_index);

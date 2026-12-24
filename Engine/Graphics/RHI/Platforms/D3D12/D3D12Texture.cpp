@@ -569,12 +569,8 @@ bool D3D12Texture::createDescriptors() {    D3D12Device& dev = static_cast<D3D12
             << " DSV=" << (wantDsv ? fmtName(dxgiFull) : std::string("none"))
             << " SRV=" << fmtName(DepthSrvFormat(texDesc_.format)) << std::endl;
     }
-    // R39（黑帧线）：每个纹理创建回显 GPU VA——同堆内两资源 VA 区间相交
-    // 即分配器别名/重叠实锤（R37 rg 探针读出 velocity 类数据的
-    // memory-overlap 假说判别面）。VA=0 仅 wrap/view 特例。
-    // R39c：实测本构建 GPU VA 全 0（9394/9394，含正常渲染的资源）——
-    // GetGPUVirtualAddress 不可用作判据，改报 D3D12MA 分配偏移/大小
-    //（placed 堆内唯一，offset 区间相交 = 别名实锤）。
+    // Textures have no GPU virtual address. Retain the legacy zero field for
+    // log consumers and use the heap identity and allocation range below.
     // R64：补 heap 指针 + 堆代数——R39c 审计的结构性缺口是缺 heap 身份
     //（不同堆同 offset 合法、同堆同 offset=别名，offset 单独不可判）。
     // heap=0 = committed/wrap（无共享堆）；heap 非 0 时同堆 offset 区间
@@ -587,7 +583,7 @@ bool D3D12Texture::createDescriptors() {    D3D12Device& dev = static_cast<D3D12
             << " array=" << static_cast<unsigned>(rd2.DepthOrArraySize)
             << " mips=" << rd2.MipLevels
             << " fmt=" << static_cast<unsigned>(texDesc_.format)
-            << " va=" << (resource_ ? resource_->GetGPUVirtualAddress() : 0ull)
+            << " va=" << GpuVA()
             << " heap=" << (allocation_ ? reinterpret_cast<u64>(allocation_->GetHeap()) : 0ull)
             << " alloff=" << AllocOffset() << " allsz=" << AllocSize()
             << " heapgen=" << static_cast<D3D12Device&>(device_).GetDescriptorHeaps().HeapGeneration()

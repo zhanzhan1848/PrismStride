@@ -3,6 +3,7 @@
 // D3D12Fence.cpp — fence 目标值 / GPU 完成值查询实现（M0 F0-8；M1 补
 // PeekNextTarget 供分帧槽护拦登记）。
 #include "D3D12Fence.h"
+#include "../../Core/FenceWait.h"
 
 #if defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12
 
@@ -55,9 +56,10 @@ u64 D3D12FencePool::GetCompletedValue() const {
 bool D3D12FencePool::Wait(u64 target, u32 timeoutMs) {
     if (!fence_ || !event_) return false;
     if (deviceRemoved_) return false;  // 语义：等待已无意义，调用方走丢失路径
-    if (fence_->GetCompletedValue() >= target) return true;
-    if (FAILED(fence_->SetEventOnCompletion(target, event_))) return false;
-    return ::WaitForSingleObject(event_, timeoutMs) == WAIT_OBJECT_0;
+    return WaitForFenceTarget(target, [this] { return GetCompletedValue(); }, [&] {
+        return SUCCEEDED(fence_->SetEventOnCompletion(target, event_)) &&
+               ::WaitForSingleObject(event_, timeoutMs) == WAIT_OBJECT_0;
+    });
 }
 
 } // namespace prism::graphics::rhi::d3d12

@@ -126,8 +126,13 @@ void D3D12UploadRing::Initialize(D3D12Device* device, u64 poolSize) {
 }
 
 void D3D12UploadRing::Shutdown() {
+    failedList_.Reset();
+    failedAllocator_.Reset();
     for (u32 i = 0; i < FRAME_SLOTS; ++i) {
         FramePool& pool = pools_[i];
+        pool.copyList.Reset();
+        pool.copyAllocator.Reset();
+        pool.copyTarget = pool.recordedBuffers = pool.encodedEnd = 0;
         if (pool.buffer) pool.buffer->Unmap(0, nullptr);
         // D3D12MA CreateResource 的所有权契约：ppvResource 与 Allocation 各持
         // 一份引用，两者都要 Release（顺序：先资源后 allocation）。
@@ -147,54 +152,35 @@ void D3D12UploadRing::Shutdown() {
         pool.oversizedStaging.clear();
     }
     device_ = nullptr;
+    order_ = {};
+    failed_ = false;
 }
 
 // ============================================================================
 // 帧槽轮转（fence 完成值复用判定）
 // ============================================================================
 
-void D3D12UploadRing::BeginFrame() {
-    if (!device_) return;
-    currentSlot_ = (currentSlot_ + 1) % FRAME_SLOTS;
-    FramePool& pool = pools_[currentSlot_];
-    if (!pool.buffer) return;
+u64 D3D12UploadRing::NextFrameGuard() const {
+    const auto& pool = pools_[NextSlot()];
+    if (failed_ || pools_[currentSlot_].recordedBuffers || pool.recordedBuffers) return UINT64_MAX;
+    return device_ && pool.buffer && pool.mappedPtr ? pool.lastUseTarget : UINT64_MAX;
+}
 
-    // 复用判定：该槽上次消费提交的 fence 目标值已完成才归零 bump。
-    // 正常路径 RenderSystem::BeginFrame 已等过帧槽 fence（立即通过）；
-    // 未完成则 CPU 等待——绝不覆写可能在飞的 staging 数据。
-    const u64 guard = pool.lastUseTarget;
-    if (guard != 0) {
-        D3D12FencePool& fence = device_->GetFencePool();
-        if (fence.GetCompletedValue() < guard) {
-            // 硬件深队列下此等待是真实路径（WARP 近同步几乎不触发）——
-            // R20-B 埋点：等待前后各一行（fence 差值=在飞深度）。
-            PRIMAL_LOG_STREAM(Warn, "RHI")
-                << "[D3D12Upload] slot " << currentSlot_
-                << " staging still in flight (fence target " << guard
-                << ", completed " << fence.GetCompletedValue()
-                << ") — CPU waiting before reuse" << std::endl;
-            if (!fence.Wait(guard, 10000)) {
-                PRIMAL_LOG_STREAM(Error, "RHI")
-                    << "[D3D12Upload] BeginFrame reuse wait TIMEOUT (slot="
-                    << currentSlot_ << ", target=" << guard << ")" << std::endl;
-                return;  // 在飞数据不可覆写——本槽本帧弃用（bump 不归零）
-            }
-            if (UploadTraceEnabled()) {
-                PRIMAL_LOG_STREAM(Info, "RHI.D3D12")
-                    << "[D3D12Upload] slot " << currentSlot_
-                    << " reuse wait passed (target=" << guard
-                    << ", completed=" << fence.GetCompletedValue() << ")" << std::endl;
-            }
-        }
+void D3D12UploadRing::AdvanceAfterWait() {
+    currentSlot_ = NextSlot();
+    auto& pool = pools_[currentSlot_];
+    pool.encodedEnd = 0;
+    // Do not overwrite a texture transfer deferred to the next Begin.
+    if (pool.pending.empty()) {
+        pool.offset = 0;
+        pool.oversizedStaging.clear();
     }
-    pool.offset = 0;
-    pool.oversizedStaging.clear();
 }
 
 D3D12UploadRing::Allocation D3D12UploadRing::Allocate(u64 size, u64 alignment) {
     Allocation out{};
     FramePool& pool = pools_[currentSlot_];
-    if (!pool.buffer || size == 0) {
+    if (failed_ || !pool.buffer || !pool.mappedPtr || size == 0) {
         out.overflow = true;
         return out;
     }
@@ -218,7 +204,7 @@ D3D12UploadRing::Allocation D3D12UploadRing::Allocate(u64 size, u64 alignment) {
     }
     const u64 align = alignment > 1 ? alignment : 1;
     u64 bump = (pool.offset + align - 1) & ~(align - 1);
-    if (bump + size > pool.capacity) {
+    if (bump < pool.offset || bump > pool.capacity || size > pool.capacity - bump) {
         // R20-B 埋点：overflow 细节（请求量 vs 剩余量）——加载期 bump 累积
         // 卡死链（FlushBlocking 归零修复前）在此显形：重试仍 overflow 即
         // 该链特征（正常重试在归零后必然成功，单笔 > 容量除外）。
@@ -244,6 +230,78 @@ D3D12UploadRing::Allocation D3D12UploadRing::Allocate(u64 size, u64 alignment) {
 // ============================================================================
 // 挂起拷贝队列
 // ============================================================================
+
+bool D3D12UploadRing::RecordBufferCopy(const Allocation& alloc, ID3D12Resource* dst,
+                                       u64 dstOffset, u64 size) {
+    auto& pool = pools_[currentSlot_];
+    if (failed_ || !device_ || !dst || !size || alloc.overflow || !pool.buffer ||
+        alloc.stagingResource != pool.buffer || alloc.offset > pool.offset || size > pool.offset - alloc.offset)
+        return false;
+    if (!pool.recordedBuffers) {
+        auto* native = device_->GetNativeDevice();
+        if (!native) return false;
+        if (!pool.copyAllocator && FAILED(native->CreateCommandAllocator(
+                D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&pool.copyAllocator)))) return false;
+        if (!pool.copyList) {
+            if (FAILED(native->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    pool.copyAllocator.Get(), nullptr, IID_PPV_ARGS(&pool.copyList)))) return false;
+        } else {
+            // Multiple submissions in the same frame reuse this list only
+            // after the earlier copy, independent of the graphics fence.
+            auto& fence = device_->GetFencePool();
+            if (!pool.copyTarget || !fence.Wait(pool.copyTarget, 10000) ||
+                FAILED(pool.copyAllocator->Reset()) ||
+                FAILED(pool.copyList->Reset(pool.copyAllocator.Get(), nullptr))) {
+                PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12Upload] buffer list reuse failed";
+                return false;
+            }
+        }
+    }
+    pool.copyList->CopyBufferRegion(dst, dstOffset, pool.buffer, alloc.offset, size);
+    order_.Record();
+    ++pool.recordedBuffers;
+    return true;
+}
+
+void D3D12UploadRing::AbandonRecording(const BufferUploadOrder::Recording& recording) {
+    // A batch may contain writes made by nested recorders. Never replay a
+    // canceled list's targets, nor silently drop only part of a shared batch.
+    if (order_.HasUnsubmitted(recording)) {
+        failed_ = true;
+        PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12Upload] canceled recording with pending buffer data";
+    }
+}
+
+bool D3D12UploadRing::SubmitRecordedBuffers() {
+    auto& pool = pools_[currentSlot_];
+    if (failed_) return false;
+    if (!pool.recordedBuffers) return true;
+    auto* queue = device_->GetGraphicsQueue();
+    if (!queue || FAILED(pool.copyList->Close())) {
+        PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12Upload] buffer list close failed";
+        failed_ = true;
+        return false;
+    }
+    auto& fence = device_->GetFencePool();
+    pool.copyTarget = pool.lastUseTarget = fence.NextTarget();
+    ID3D12CommandList* lists[] = {pool.copyList.Get()};
+    // A distinct execute is required for buffer COPY_DEST to decay to
+    // COMMON. Both executes are ordered on the same DIRECT queue.
+    queue->ExecuteCommandLists(1, lists);
+    if (!fence.Signal(queue, pool.copyTarget)) {
+        PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12Upload] buffer signal failed";
+        failed_ = true;
+        return false;
+    }
+    if (UploadTraceEnabled()) {
+        PRIMAL_LOG_STREAM(Info, "RHI.D3D12")
+            << "[D3D12Upload] before-consumer slot=" << currentSlot_
+            << " copies=" << pool.recordedBuffers << " target=" << pool.copyTarget << std::endl;
+    }
+    order_.Submitted();
+    pool.recordedBuffers = 0;
+    return true;
+}
 
 void D3D12UploadRing::QueueCopyBuffer(const Allocation& alloc, ID3D12Resource* dst,
                                       u64 dstOffset, u64 size) {
@@ -370,22 +428,44 @@ void D3D12UploadRing::EncodePoolCopies(ID3D12GraphicsCommandList* cmd, FramePool
 
 void D3D12UploadRing::EncodePendingCopies(ID3D12GraphicsCommandList* cmd) {
     if (!device_ || !cmd) return;
-    EncodePoolCopies(cmd, pools_[currentSlot_]);
+    auto& pool = pools_[currentSlot_];
+    if (!pool.pending.empty()) {
+        pool.encodedEnd = pool.offset;
+        EncodePoolCopies(cmd, pool);
+    }
 }
 
 // ============================================================================
 // 阻塞 flush（资产加载期；无帧上下文）
 // ============================================================================
 
-void D3D12UploadRing::FlushBlocking() {
-    if (!device_) return;
+bool D3D12UploadRing::FlushBlocking() {
+    if (!device_) return false;
     FramePool& pool = pools_[currentSlot_];
-    if (pool.pending.empty()) return;
+    if (device_->IsFrameRecording() && !pool.pending.empty()) {
+        // Texture state transitions must stay ordered with the graphics
+        // recording. A blocking list would also advance its state tracker.
+        failed_ = true;
+        PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12Upload] mixed texture overflow during recording";
+        return false;
+    }
+    if (!SubmitRecordedBuffers()) return false;
+    if (pool.pending.empty()) {
+        // Ring pressure during recording. Do not retire a graphics list's
+        // encoded texture sources using an unrelated copy completion.
+        if (pool.lastUseTarget && !device_->GetFencePool().Wait(pool.lastUseTarget, 10000)) {
+            failed_ = true;
+            PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12Upload] staging reuse wait failed";
+            return false;
+        }
+        pool.offset = pool.encodedEnd;
+        return true;
+    }
 
     using Microsoft::WRL::ComPtr;
     ID3D12Device* native = device_->GetNativeDevice();
     ID3D12CommandQueue* queue = device_->GetGraphicsQueue();
-    if (!native || !queue || !pool.buffer) return;
+    if (!native || !queue || !pool.buffer) return false;
 
     if (UploadTraceEnabled()) {
         PRIMAL_LOG_STREAM(Info, "RHI.D3D12")
@@ -399,17 +479,21 @@ void D3D12UploadRing::FlushBlocking() {
     if (FAILED(native->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
                                               IID_PPV_ARGS(&allocator)))) {
         PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12Upload] FlushBlocking allocator failed" << std::endl;
-        return;
+        return false;
     }
     ComPtr<ID3D12GraphicsCommandList> list;
     if (FAILED(native->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
                                          allocator.Get(), nullptr, IID_PPV_ARGS(&list)))) {
         PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12Upload] FlushBlocking list failed" << std::endl;
-        return;
+        return false;
     }
     const auto previouslyEncoded = pool.oversizedStaging.size();
     EncodePoolCopies(list.Get(), pool);
-    list->Close();
+    if (FAILED(list->Close())) {
+        failed_ = true;
+        PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12Upload] FlushBlocking close failed";
+        return false;
+    }
 
     // 提交 + fence 目标值登记（复用判定依据）+ CPU 等待。
     // R20-B 核查结论（十九测黑帧排查）：Signal 用 ID3D12CommandQueue::Signal
@@ -428,10 +512,16 @@ void D3D12UploadRing::FlushBlocking() {
     ID3D12CommandList* lists[] = {list.Get()};
     queue->ExecuteCommandLists(1, lists);
     if (!fence.Signal(queue, target)) {
+        failed_ = true;
+        failedAllocator_.Attach(allocator.Detach());
+        failedList_.Attach(list.Detach());
         PRIMAL_LOG_STREAM(Error, "RHI") << "[D3D12Upload] FlushBlocking signal failed" << std::endl;
-        return;
+        return false;
     }
     if (!fence.Wait(target, 10000)) {
+        failed_ = true;
+        failedAllocator_.Attach(allocator.Detach());
+        failedList_.Attach(list.Detach());
         // R20-B：超时不再静默——数据未确认落 GPU，调用方若继续读/采样
         // 即黑资源；bump 不归零（在飞数据不可覆写），复用判定仍拦在下一次
         // BeginFrame/FlushBlocking。
@@ -439,22 +529,17 @@ void D3D12UploadRing::FlushBlocking() {
             << "[D3D12Upload] FlushBlocking fence wait TIMEOUT (10000ms, slot="
             << currentSlot_ << ", target=" << target
             << ", completed=" << fence.GetCompletedValue() << ")" << std::endl;
-        return;
+        return false;
     }
-    // R20-B 修复：等待成功后归零 bump——本批 staging 拷贝已全部被 GPU 消费，
-    // 槽立即可安全复用。原实现不归零：加载期（无 BeginFrame 帧上下文）
-    // bump 单调累积，16MB 耗尽后 Allocate overflow → FlushBlocking（pending
-    // 已被上一笔清空而空转）→ 重试仍 overflow → 上传失败且部分调用方
-    // （RenderMesh::Create）不查返回值即静默丢顶点数据（未初始化 DEFAULT
-    // heap = 硬件显存垃圾 / WARP 零页——渲染黑帧或图元错乱）。十九测资产
-    // Sponza.model 7.4MB < 16MB 未触发；资产超 16MB 或重复加载必踩。
+    // The blocking copy is complete. Graphics lists encoded from this
+    // slot are not necessarily submitted yet, so preserve their prefix.
     if (UploadTraceEnabled()) {
         PRIMAL_LOG_STREAM(Info, "RHI.D3D12")
             << "[D3D12Upload] FlushBlocking done: slot=" << currentSlot_
             << " target=" << target << " completed=" << fence.GetCompletedValue()
-            << " bumpOffset " << pool.offset << " -> 0" << std::endl;
+            << " bumpOffset " << pool.offset << " -> " << pool.encodedEnd << std::endl;
     }
-    pool.offset = 0;
+    pool.offset = pool.encodedEnd;
     pool.oversizedStaging.resize(previouslyEncoded);
     // R17-A：本函数自带一次独立 ExecuteCommandLists 提交——D3D12 的 buffer
     // 衰减发生在每个 ECL 完成边界，tracker 建模须在此同步推进（此前仅设备
@@ -462,6 +547,7 @@ void D3D12UploadRing::FlushBlocking() {
     // 过的 buffer 在 tracker 里滞留提升态，后续显式转换的 StateBefore 与
     // GPU 已衰减的 COMMON 失配——与设备路径同一分歧族，runbook §26-A）。
     (void)device_->GetStateTracker().OnSubmitBoundary();
+    return true;
 }
 
 } // namespace prism::graphics::rhi::d3d12

@@ -156,6 +156,7 @@ bool D3D12DescriptorHeapManager::Initialize(ID3D12Device* device, const Config& 
         PRIMAL_LOG_STREAM(Error, "RHI")
             << "[D3D12DescriptorHeaps] CBV/SRV/UAV limbo heap creation failed"
             << " (same-slot stale migration content will not be preserved)" << std::endl;
+        if (stableTables_) return false; // buffer view sources require this heap
     } else {
         cbvSrvUavLimboCpuStart_ = cbvSrvUavLimboHeap_->GetCPUDescriptorHandleForHeapStart();
     }
@@ -199,6 +200,10 @@ bool D3D12DescriptorHeapManager::Initialize(ID3D12Device* device, const Config& 
     // R22-S1：sampler 表内容级共享记账（策略见 D3D12DescriptorSlotPolicy.h）。
     samplerSharing_.Init(kSamplerSharingMaxEntries);
 
+    if (stableTables_) {
+        bufferViewSources_.Init(config.cbvSrvUavCapacity);
+        bufferViewSources_.SetName("setBufferViews");
+    }
     cbvSrvUavPersistentSlots_.Init(config.cbvSrvUavPersistentCapacity);
     rtvSlots_.Init(config.rtvCapacity);
     dsvSlots_.Init(config.dsvCapacity);
@@ -217,6 +222,7 @@ bool D3D12DescriptorHeapManager::Initialize(ID3D12Device* device, const Config& 
         << "[D3D12DescriptorHeaps] heaps ready: cbvSrvUav=" << config.cbvSrvUavCapacity
         << " (persistent " << config.cbvSrvUavPersistentCapacity
         << ", per-slot " << mainLinear_.SlotCapacity() << ")"
+        << ", stableTables=" << (stableTables_ ? 1 : 0)
         << ", sampler=" << config.samplerCapacity
         << " (persistent " << config.samplerPersistentCapacity
         << ", per-slot " << samplerLinear_.SlotCapacity() << ")"
@@ -262,8 +268,8 @@ bool FrameTraceEnabled() {
 }
 } // namespace
 
-void D3D12DescriptorHeapManager::BeginFrame(u32 frameSlot, D3D12FencePool& fence) {
-    currentSlot_ = frameSlot % frameSlotCount_;
+void D3D12DescriptorHeapManager::AdvanceAfterWait(u32 frameSlot, const D3D12FencePool& fence) {
+    currentSlot_ = mainLinear_.SlotIndexOf(frameSlot);
     // R34：堆水位周期遥测（每 60 BeginFrame 一行）——rotation 惰性（harness
     // 宿主形态）下线性 bump 单调涨，sharing stats 仅在新 sampler 内容时打、
     // 会漏掉撞顶时刻；SPGI/blit 死写与线性/持久容量临界的判别面。
@@ -284,17 +290,6 @@ void D3D12DescriptorHeapManager::BeginFrame(u32 frameSlot, D3D12FencePool& fence
     // 作废，RegionIsCurrent 按 (slot, epoch) 双键判定，见策略头注）。
     mainLinear_.BeginFrame(frameSlot);
     samplerLinear_.BeginFrame(frameSlot);
-    // 复用判定：该槽上一轮分配的护拦目标值是否已被 GPU 完成。
-    // RenderSystem::BeginFrame 已等过本槽 fence（正常路径立即通过）；
-    // 未完成（旁路提交顺序）则 CPU 等待——绝不覆写在飞描述符。
-    const u64 guard = perSlotGuardTarget_[currentSlot_];
-    if (guard != 0 && fence.GetCompletedValue() < guard) {
-        PRIMAL_LOG_STREAM(Warn, "RHI")
-            << "[D3D12DescriptorHeaps] slot " << currentSlot_
-            << " descriptor region still in flight (fence target " << guard
-            << ") — CPU waiting before reuse" << std::endl;
-        fence.Wait(guard, 10000);
-    }
     // R23 limbo 快照：把刚回收槽上一轮的线性区内容（shadow 副本）在任何新
     // 分配覆写之前整段拷入 limbo 堆。此后同槽旧纪元 set 的迁移（cbIdx 三缓
     // 冲 set 每第 3 帧回归）从 limbo 取源——既消除 debug-layer #653 的区间
@@ -311,7 +306,7 @@ void D3D12DescriptorHeapManager::BeginFrame(u32 frameSlot, D3D12FencePool& fence
     //    截断后高位 set 从 limbo 拷到旧纪元陈旧描述符 = FwdVelocity 错位
     //    机制闭环）。
     //  ② valid 标志取代 epoch==0 哨兵——prevEpoch=0 是合法首周期纪元。
-    if (device_) {
+    if (device_ && !stableTables_) {
         const u64 prevEpoch = mainLinear_.SlotEpoch(currentSlot_) - 1;
         const u32 n = mainLinear_.LastCycleHighFor(currentSlot_);
         if (n > 0 && cbvSrvUavLimboHeap_) {
@@ -351,7 +346,7 @@ void D3D12DescriptorHeapManager::BeginFrame(u32 frameSlot, D3D12FencePool& fence
             << " mainAllTimeHW=" << mainLinear_.HighWaterFor(currentSlot_)
             << " samplerLastCycle=" << samplerLinear_.LastCycleHighFor(currentSlot_)
             << "/" << samplerLinear_.SlotCapacity()
-            << " guard=" << guard
+            << " guard=" << perSlotGuardTarget_[currentSlot_]
             << " fenceCompleted=" << fence.GetCompletedValue() << std::endl;
     }
 }
@@ -624,6 +619,7 @@ bool D3D12DescriptorSetLayout::Initialize() {
     // 段排列：主段（CBV 类 binding 升序 → SRV 类 → UAV 类）→ sampler 段
     // （Sampler/Combined binding 升序）。偏移在段内累计。
     struct Item {
+        DescriptorType declared;
         u32 binding;
         u32 count;
         D3D12_DESCRIPTOR_RANGE_TYPE mainType;
@@ -636,7 +632,7 @@ bool D3D12DescriptorSetLayout::Initialize() {
         bool hasMain, hasSampler;
         ClassifyBinding(b, mainType, hasMain, hasSampler);
         if (!hasMain && !hasSampler) continue;  // Unknown 类跳过（防御）
-        items.push_back({b.binding, b.descriptorCount ? b.descriptorCount : 1,
+        items.push_back({b.descriptorType, b.binding, b.descriptorCount ? b.descriptorCount : 1,
                          mainType, hasMain, hasSampler});
     }
     // 主段排序：类优先级（CBV<SRV<UAV）→ binding 升序。
@@ -655,6 +651,7 @@ bool D3D12DescriptorSetLayout::Initialize() {
     slotTable_.clear();
     for (const Item& item : items) {
         BindingClass info;
+        info.declared = item.declared;
         info.count = item.count;
         if (item.hasMain) {
             info.hasMain = true;
@@ -721,7 +718,7 @@ bool D3D12DescriptorSetLayout::Initialize() {
     // BuildRootSignature 的重叠自检会整布局拒绝，宁缺毋滥）。
     {
         const u32 computeBit = static_cast<u32>(ShaderStage::Compute);
-        struct TwinRow { u32 binding; u32 count; D3D12_DESCRIPTOR_RANGE_TYPE type; };
+        struct TwinRow { u32 binding; u32 count; D3D12_DESCRIPTOR_RANGE_TYPE type; DescriptorType declared{}; };
         utl::vector<TwinRow> twinRows;
         // 已获孪生的 binding 集（防御性去重——单声明 binding 本不会重复入循环）
         utl::vector<u32> seenTwinBindings;
@@ -746,7 +743,9 @@ bool D3D12DescriptorSetLayout::Initialize() {
                     != multiDeclaredBindings.end()) continue;
             const bool computeVisible =
                 (static_cast<u32>(b.stageFlags) & computeBit) != 0;
-            if (!computeVisible) continue;
+            // The root ranges and paired writes both query this same slot table.
+            // The natural row above remains mandatory for an exact declaration.
+            if (!computeVisible || UsesExactComputeView(b)) continue;
             D3D12_DESCRIPTOR_RANGE_TYPE naturalType;
             bool hasMainRow, hasSamplerRow;
             ClassifyBinding(b, naturalType, hasMainRow, hasSamplerRow);
@@ -804,11 +803,13 @@ bool D3D12DescriptorSetLayout::Initialize() {
             }
             if (overlap) continue;
             seenTwinBindings.push_back(b.binding);
+            candidate.declared = b.descriptorType;
             twinRows.push_back(candidate);
         }
         // 孪生偏移接在自然行之后（自然行偏移不变——既有消费面零扰动）。
         for (const TwinRow& t : twinRows) {
             BindingClass info;
+            info.declared = t.declared;
             info.count = t.count;
             info.hasMain = true;
             info.mainType = t.type;

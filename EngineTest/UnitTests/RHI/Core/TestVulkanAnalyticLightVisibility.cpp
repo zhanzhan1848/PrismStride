@@ -2,6 +2,9 @@
 #include "Graphics/Utilities/GeometryFirstHit.h"
 #include "VulkanStorageBufferFixture.h"
 #include "Graphics/Scene/WorldLightSnapshot.h"
+#ifdef WORLD_SUN_BOUNDS_HLSL_SPV
+#include "WorldSunBoundsFixture.h"
+#endif
 #include <array>
 #include <cstring>
 #include <numbers>
@@ -92,6 +95,13 @@ void verify(const ray_geometry::SceneBVH& scene, const std::vector<Query>& queri
             " got " + std::to_string(results[i]));
     }
 }
+
+#ifdef WORLD_SUN_BOUNDS_HLSL_SPV
+TestResult runSunBounds() {
+    test_sun::verify(dispatch, WORLD_SUN_BOUNDS_HLSL_SPV);
+    return TestResult::Passed;
+}
+#endif
 
 TestResult run() {
     auto scene = makeScene();
@@ -297,6 +307,9 @@ TestResult runPhotometry() {
 }
 int main() {
     auto suite = std::make_shared<TestSuite>("VulkanAnalyticLightVisibility");
+#ifdef WORLD_SUN_BOUNDS_HLSL_SPV
+    suite->AddTestCase(TestCase("world_sun_bounds_hlsl", runSunBounds));
+#endif
     suite->AddTestCase(TestCase("finite_segments_and_directional_escape",run));
     suite->AddTestCase(TestCase("rectangle_flux_sidedness_and_penumbra",runRectangle));
     suite->AddTestCase(TestCase("photometry_independent_shadows_and_65th_light",runPhotometry));

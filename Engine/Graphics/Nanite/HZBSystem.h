@@ -1,7 +1,7 @@
 #pragma once
 
 #include "CommonHeaders.h"
-#include "../RHI/Core/RHITypes.h"
+#include "HZBMipViews.h"
 
 namespace prism::graphics::rhi {
     class RHIDeviceBase;
@@ -83,6 +83,7 @@ public:
     // Allocation readiness does not imply occluder depth exists. Cull before
     // the first successful GPU build must conservatively keep geometry.
     // The caller submits the recorded build before a later frame consumes it.
+    void InvalidateHistory() { history_valid_ = false; }
     bool HasValidHistory() const { return IsReady() && history_valid_; }
 
     /**
@@ -107,7 +108,6 @@ private:
     bool CreateHZBComputePipeline();
     bool CreateHZBSampler();
 
-    bool GenerateHZBOnCPU(rhi::ResourceHandle depth_texture);
     bool GenerateHZBOnGPU(rhi::RHICommandBuffer* cmd_buffer, rhi::ResourceHandle depth_texture,
                           u32 frame_slot);
 
@@ -121,6 +121,9 @@ private:
     rhi::ResourceHandle hzb_texture_{ rhi::handles::INVALID_RESOURCE };
     rhi::ResourceHandle last_depth_texture_{ rhi::handles::INVALID_RESOURCE };
     rhi::SamplerHandle hzb_sampler_{ rhi::handles::INVALID_SAMPLER };
+    HZBMipViews mip_views_;
+    rhi::ShaderHandle copy_shader_{ rhi::handles::INVALID_SHADER };
+    rhi::ShaderHandle mip_shader_{ rhi::handles::INVALID_SHADER };
     rhi::PipelineHandle hzb_copy_pipeline_{ rhi::handles::INVALID_PIPELINE };
     rhi::PipelineHandle hzb_downsample_pipeline_{ rhi::handles::INVALID_PIPELINE };
     rhi::PipelineLayoutHandle hzb_pipeline_layout_{ rhi::handles::INVALID_PIPELINE_LAYOUT };
@@ -137,7 +140,7 @@ private:
     // MoltenVK 判 set 在用(03047)并作废整条 recording。持久池下每个 set
     // 每帧槽只更新一次,槽间由 BeginFrame 的 fence 等待隔离。
     static constexpr u32 kMipPoolFrames = 3;
-    static constexpr u32 kMipPoolPerFrame = 16;
+    static constexpr u32 kMipPoolPerFrame = HZBMipViews::kCapacity - 1;
     rhi::DescriptorSetHandle mip_set_pool_[kMipPoolFrames][kMipPoolPerFrame]{};
     // copy 阶段(Dawn/Vulkan)同理:每帧一槽,避免「帧内创建销毁→GC 同 id
     // 回收→旧 pending command buffer 握着新 set」的 03047。

@@ -114,14 +114,14 @@ void main(uint3 gid : SV_DispatchThreadID)
         }
 
         const uint4 meta0 = instances.Load4(inst_base + 128u);
+        const uint cluster_count_i = meta0.w;
         const uint4 meta1 = instances.Load4(inst_base + 144u);
         const uint global_cluster_base = meta1.x;
-        if (global_cluster_base >= cluster_count) {
+        if (global_cluster_base > cluster_count ||
+            cluster_count_i > cluster_count - global_cluster_base) {
             continue;
         }
-        const uint cluster_count_i = min(meta0.w, cluster_count - global_cluster_base);
 
-        // WGSL :408-465 — per-cluster expansion.
         for (uint i = 0u; i < cluster_count_i; i = i + 1u) {
             const uint cluster_map_idx = global_cluster_base + i;
 
@@ -134,8 +134,12 @@ void main(uint3 gid : SV_DispatchThreadID)
             float3 cluster_world_center = float3(inst_cx, inst_cy, inst_cz);
             float cluster_world_radius = inst_radius;
 
-            const uint4 cmap_entry = cluster_map.Load4(cluster_map_idx * 16u);
-            const uint meshlet_idx = cmap_entry.x;
+            // t12 may be a placeholder on first use or a scene switch.
+            uint meshlet_idx = total_meshlet_count;
+            [branch] if (total_meshlet_count != 0u) {
+                const uint4 entry = cluster_map.Load4(cluster_map_idx * 16u);
+                if (entry.y == instance_id) meshlet_idx = entry.x;
+            }
             if (meshlet_idx < total_meshlet_count) {
                 const uint m_base = meshlet_idx * 64u;
                 const float4 cone1 = asfloat(meshlets.Load4(m_base + 32u));

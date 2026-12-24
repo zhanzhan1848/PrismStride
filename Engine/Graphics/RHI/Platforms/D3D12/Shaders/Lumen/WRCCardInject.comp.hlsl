@@ -1,5 +1,6 @@
 // Vulkan reference: Lumen/WRCCardInject.comp (wrc_card_inject).
 #include "../Common/HalfPacking.hlsli"
+#include "RawBufferDimensions.hlsli"
 
 struct SurfaceCacheCard
 {
@@ -227,6 +228,7 @@ void main(StageInput input)
     {
         return;
     }
+    if (pi >= byteSize(cardList) / 136u) return;
     uint count = cardList.Load((pi * 17u) * 8);
     if (count == 0u)
     {
@@ -248,6 +250,7 @@ void main(StageInput input)
     {
         uint2 entry = cardList.Load2((((pi * 17u) + 1u) + i) * 8);
         uint cardIdx = entry.x;
+        if (cardIdx >= byteSize(cards) / 64u) return;
         float w = asfloat(entry.y);
         if (w <= 0.0f)
         {

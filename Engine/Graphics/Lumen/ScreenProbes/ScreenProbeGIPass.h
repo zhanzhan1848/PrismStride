@@ -445,6 +445,7 @@ private:
     void CreateBuffers();
 
     bool              initialized_{ false };
+    utl::vector<rhi::ShaderHandle> owned_shaders_;
     rhi::RHIDeviceBase* device_{ nullptr };
     ScreenProbeParams params_{};
     u32               render_width_{ 0 };

@@ -175,6 +175,7 @@ void wrc_card_inject() {
     // 反弹专项 v4: 能量守恒聚合注入——先聚合全部可见卡片的加权 radiance /
     // 方向 / 总权重，再一次 mix 进聚合方向槽。v3 的逐卡独立 mix 会累积覆盖
     // trace 测量（16×0.3 后仅剩 0.7^16）——洗平对比度的根因。
+    if (pi >= uint(cardList.data.length()) / 17u) return;
     uint count = cardList.data[pi * 17u].x;
     if (count == 0u) return;
     count = min(count, 16u);
@@ -196,6 +197,7 @@ void wrc_card_inject() {
     for (uint i = 0u; i < count; ++i) {
         uvec2 entry = cardList.data[pi * 17u + 1u + i];
         uint cardIdx = entry.x;
+        if (cardIdx >= uint(cards.data.length())) return;
         float w = uintBitsToFloat(entry.y);
         if (w <= 0.0) break;   // CPU 已按权重降序；0 之后全部无效
 

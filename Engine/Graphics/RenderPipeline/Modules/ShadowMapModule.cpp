@@ -6,6 +6,7 @@
 #include "Graphics/RenderGraph/RenderGraph.h"
 #include "Graphics/RenderGraph/RenderGraphBuilder.h"
 #include "Graphics/Passes/BlurPass.h"
+#include "Graphics/Utils/ComputeViewAccess.h"
 #include "Engine/Common/CoreLogStream.h"
 #include <array>
 #include <vector>
@@ -147,6 +148,8 @@ bool ShadowMapModule::InitializeShadowFilter(ShaderHandle shadow_filter_shader) 
         bindings.push_back(
             {0, DescriptorType::SampledImage, 1, ShaderStage::Compute, nullptr});  // depthTex (Metal texture(0))
     }
+    utils::ExactComputeReads(device_->GetPlatform(), bindings.data(), static_cast<u32>(bindings.size()),
+                             {1, 2, 4, 5, 7, 8});
     shadow_filter_set_layout_ = device_->CreateDescriptorSetLayout(
         {static_cast<u32>(bindings.size()), bindings.data()});
     shadow_filter_layout_ = device_->CreatePipelineLayout({1, &shadow_filter_set_layout_});

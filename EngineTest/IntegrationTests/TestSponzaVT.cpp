@@ -13,7 +13,7 @@
  *   - 多帧渲染稳定无崩溃(VT/非 VT 材质混跑)
  *
  * vtex 资产:优先用预烘焙目录 /tmp/sponza_vt(75 张全量,scripts/vt/
- * bake_sponza.sh 产物);不存在时测试内烘焙 4 张代表纹理(子集覆盖,
+ * bake_sponza.sh 产物);不存在时使用 vtbake 烘焙的 4 张代表纹理(子集覆盖,
  * 其余材质自动回退常规路径 — 严格模式语义)。
  */
 
@@ -47,6 +47,10 @@ using namespace Engine::Test;
 
 namespace {
 
+#ifndef SPONZA_VT_ASSET_DIR
+#define SPONZA_VT_ASSET_DIR "EngineTest/assets"
+#endif
+
 // Keep the existing prebaked fixture location on Unix.
 const auto kVTTempDir =
 #ifdef _WIN32
@@ -55,7 +59,8 @@ const auto kVTTempDir =
     std::filesystem::path("/tmp");
 #endif
 
-// 测试内烘焙子集(每张 ~1-3s)
+#ifndef SPONZA_VT_SUBSET_DIR
+// Standalone builds without the host vtbake executable bake on demand.
 bool BakeSubset(const std::string& outDir) {
     namespace fs = std::filesystem;
     fs::create_directories(outDir);
@@ -66,11 +71,7 @@ bool BakeSubset(const std::string& outDir) {
         {"Sponza_Ceiling_diffuse.png", "color"},
     };
     for (auto& [png, kind] : names) {
-        // R11/T5: ctest 现锚定 WORKING_DIRECTORY=源码根（见 IntegrationTests/
-        // CMakeLists），源码根相对是主路径；保留旧 "../../../" 形态回退，
-        // 手动从 Darwin/<Config> 目录直跑时仍可用。两处都打不开则按既有
-        // 语义跳过该贴图（asset not found）。
-        std::string src = "EngineTest/assets/models/Sponza/" + std::string(png);
+        std::string src = SPONZA_VT_ASSET_DIR "/models/Sponza/" + std::string(png);
         int w = 0, h = 0, comp = 0;
         stbi_uc* px = stbi_load(src.c_str(), &w, &h, &comp, 4);
         if (!px) {
@@ -97,6 +98,7 @@ bool BakeSubset(const std::string& outDir) {
     }
     return true;
 }
+#endif
 
 struct DeviceFixture {
     rhi::RHIDeviceBase* base{nullptr};
@@ -129,9 +131,14 @@ TestResult TestSponzaVT_Integration() {
             for (auto& e : std::filesystem::directory_iterator(vtexDir, ec))
                 if (e.path().extension() == ".vtex") ++n;
         if (n < 10) {
+#ifdef SPONZA_VT_SUBSET_DIR
+            vtexDir = SPONZA_VT_SUBSET_DIR;
+            std::cout << "[SponzaVT] 使用构建时烘焙子集 → " << vtexDir << std::endl;
+#else
             vtexDir = (kVTTempDir / "sponza_vt_subset").string();
             std::cout << "[SponzaVT] 预烘焙目录不可用,测试内烘焙子集 → " << vtexDir << std::endl;
             TEST_ASSERT(BakeSubset(vtexDir), "bake subset");
+#endif
         } else {
             std::cout << "[SponzaVT] 使用预烘焙目录(" << n << " 张)" << std::endl;
         }
@@ -171,7 +178,7 @@ TestResult TestSponzaVT_Integration() {
     TEST_ASSERT(fr->IsVirtualTextureEnabled(), "VT mode enabled");
 
     // 真实 Sponza 全场景(393 代理 — FSR-VK-GAP 崩溃复现规模)
-    TEST_ASSERT(pipeline.LoadEditorScene("EngineTest/assets/Sponza.model"), "LoadEditorScene");
+    TEST_ASSERT(pipeline.LoadEditorScene(SPONZA_VT_ASSET_DIR "/Sponza.model"), "LoadEditorScene");
     const u32 vtCount = fr->VTMaterialCount();
     std::cout << "[SponzaVT] VT materials: " << vtCount << std::endl;
     TEST_ASSERT(vtCount > 0, "VT materials created (mesh path)");

@@ -1,4 +1,5 @@
 #include "HZBSystem.h"
+#include "NaniteComputeAccess.h"
 #include "../RHI/Core/RHIDevice.h"
 #include "../RHI/Core/RHICommand.h"
 #include "../RHI/Core/RHIMath.h"
@@ -11,16 +12,6 @@
 #include <iostream>
 #include <sstream>
 #include "Engine/Common/CoreLogStream.h"
-#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
-// iOS：dev 绝对路径不可用——真机缺文件；模拟器读 ~/Desktop（TCC 保护目录）
-// 令 open() 无限阻塞（2026-11-27 实测）。指向必然不存在的相对路径使候选
-// 快速失败，模块按既定路径软降级；桌面指向不变。
-#include <TargetConditionals.h>
-#define PRIMAL_DEV_ROOT "primal_dev_root_unavailable/"
-#else
-#define PRIMAL_DEV_ROOT "/Users/zhanyuanwei/Desktop/GameEngine_VulkanCPP/"
-#endif
-
 namespace prism::graphics::nanite {
 
 HZBSystem::~HZBSystem() {
@@ -28,12 +19,14 @@ HZBSystem::~HZBSystem() {
 }
 
 bool HZBSystem::Initialize(rhi::RHIDeviceBase* device, const Config& config) {
-    history_valid_ = false;
     if (initialized_) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Already initialized" << std::endl;
         return false;
     }
 
+    if (!device || !config.max_width || !config.max_height || !config.min_mip_size)
+        return false;
+    history_valid_ = false;
     device_ = device;
     config_ = config;
 
@@ -51,19 +44,11 @@ bool HZBSystem::Initialize(rhi::RHIDeviceBase* device, const Config& config) {
 //    std::cout << "  Min Mip Size: " << config_.min_mip_size << "x" << config_.min_mip_size << std::endl;
 //    std::cout << "  GPU Generation: " << (config_.generate_on_gpu ? "Enabled" : "Disabled") << std::endl;
 
-    if (!CreateHZBResources()) {
-        PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Failed to create HZB resources" << std::endl;
+    if (!CreateHZBResources() || !CreateHZBSampler() ||
+        (config_.generate_on_gpu && !CreateHZBComputePipeline())) {
+        // CPU generation is a placeholder and cannot initialize a GPU texture.
+        Shutdown();
         return false;
-    }
-
-    if (!CreateHZBSampler()) {
-        PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Failed to create HZB sampler" << std::endl;
-        return false;
-    }
-
-    if (config_.generate_on_gpu && !CreateHZBComputePipeline()) {
-//        std::cout << "[HZBSystem] GPU pipeline creation failed, falling back to CPU" << std::endl;
-        config_.generate_on_gpu = false;
     }
 
     initialized_ = true;
@@ -75,41 +60,39 @@ bool HZBSystem::Initialize(rhi::RHIDeviceBase* device, const Config& config) {
 
 void HZBSystem::Shutdown() {
     history_valid_ = false;
-    if (!initialized_) return;
+    if (!device_) return;
 
-//    std::cout << "[HZBSystem] Shutting down..." << std::endl;
-
-    // Cleanup resources
-    if (device_) {
-        // TODO: Properly destroy resources via RHI
-        hzb_texture_ = rhi::handles::INVALID_RESOURCE;
-        hzb_sampler_ = rhi::handles::INVALID_SAMPLER;
-        hzb_copy_pipeline_ = rhi::handles::INVALID_PIPELINE;
-        hzb_downsample_pipeline_ = rhi::handles::INVALID_PIPELINE;
-        hzb_pipeline_layout_ = rhi::handles::INVALID_PIPELINE_LAYOUT;
-        hzb_copy_pipeline_layout_ = rhi::handles::INVALID_PIPELINE_LAYOUT;
-        hzb_descriptor_layout_ = rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
-        hzb_copy_descriptor_layout_ = rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
-
-        // P0.1:释放持久 mip/copy 描述符集池(03047 修复引入)。
-        // 同样跳过 0(全局 UBO set 的合法句柄)以防未初始化状态泄漏到这里。
-        for (u32 f = 0; f < kMipPoolFrames; ++f) {
-            if (copy_set_pool_[f] != rhi::handles::INVALID_DESCRIPTOR_SET &&
-                static_cast<u32>(copy_set_pool_[f]) != 0u) {
-                device_->DestroyDescriptorSet(copy_set_pool_[f]);
-                copy_set_pool_[f] = rhi::handles::INVALID_DESCRIPTOR_SET;
-            }
-            for (u32 m = 0; m < kMipPoolPerFrame; ++m) {
-                if (mip_set_pool_[f][m] != rhi::handles::INVALID_DESCRIPTOR_SET &&
-                    static_cast<u32>(mip_set_pool_[f][m]) != 0u) {
-                    device_->DestroyDescriptorSet(mip_set_pool_[f][m]);
-                    mip_set_pool_[f][m] = rhi::handles::INVALID_DESCRIPTOR_SET;
-                }
-            }
+    // Pipeline shutdown drains submitted work before releasing these owners.
+    // Partial initialization is also safe here: every slot starts invalid.
+    auto release = [this](auto& handle, auto invalid, auto destroy) {
+        if (handle != invalid) {
+            (device_->*destroy)(handle);
+            handle = invalid;
         }
-    }
+    };
+    using Device = rhi::RHIDeviceBase;
+    for (auto& set : copy_set_pool_)
+        release(set, rhi::handles::INVALID_DESCRIPTOR_SET, &Device::DestroyDescriptorSet);
+    for (auto& frame : mip_set_pool_)
+        for (auto& set : frame)
+            release(set, rhi::handles::INVALID_DESCRIPTOR_SET, &Device::DestroyDescriptorSet);
+    mip_views_.Reset(*device_);
+    release(hzb_texture_, rhi::handles::INVALID_RESOURCE, &Device::DestroyTexture);
+    release(hzb_sampler_, rhi::handles::INVALID_SAMPLER, &Device::DestroySampler);
+    release(hzb_copy_pipeline_, rhi::handles::INVALID_PIPELINE, &Device::DestroyPipeline);
+    release(hzb_downsample_pipeline_, rhi::handles::INVALID_PIPELINE, &Device::DestroyPipeline);
+    release(copy_shader_, rhi::handles::INVALID_SHADER, &Device::DestroyShader);
+    release(mip_shader_, rhi::handles::INVALID_SHADER, &Device::DestroyShader);
+    release(hzb_copy_pipeline_layout_, rhi::handles::INVALID_PIPELINE_LAYOUT, &Device::DestroyPipelineLayout);
+    release(hzb_pipeline_layout_, rhi::handles::INVALID_PIPELINE_LAYOUT, &Device::DestroyPipelineLayout);
+    release(hzb_copy_descriptor_layout_, rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT, &Device::DestroyDescriptorSetLayout);
+    release(hzb_descriptor_layout_, rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT, &Device::DestroyDescriptorSetLayout);
 
+    last_result_ = {};
+    last_depth_texture_ = rhi::handles::INVALID_RESOURCE;
+    mip_levels_ = 0;
     initialized_ = false;
+    device_ = nullptr;
 }
 
 bool HZBSystem::CreateHZBResources() {
@@ -123,7 +106,8 @@ bool HZBSystem::CreateHZBResources() {
         mip_levels_++;
     }
 
-    if (!CreateHZBTexture()) {
+    mip_levels_ = std::max(1u, mip_levels_);
+    if (mip_levels_ > HZBMipViews::kCapacity || !CreateHZBTexture()) {
         return false;
     }
 
@@ -197,6 +181,8 @@ bool HZBSystem::CreateHZBComputePipeline() {
             { 1, rhi::DescriptorType::StorageImage, 1, rhi::ShaderStage::Compute, nullptr }
         };
         mipBindings[0].unfilterableFloat = true; // source is R32Float (UnfilterableFloat in WebGPU)
+        if (ExactNaniteComputeViews(platform))
+            mipBindings[0].flags = rhi::DescriptorBindingFlags::ExactAccess; // t0, output is u1
         mipBindings[1].format = rhi::DataFormat::R32_Float;  // HZBMip: texture_storage_2d<r32float, write>
         rhi::DescriptorSetLayoutDesc mipLayoutDesc{ 2, mipBindings };
         hzb_descriptor_layout_ = device_->CreateDescriptorSetLayout(mipLayoutDesc);
@@ -217,6 +203,8 @@ bool HZBSystem::CreateHZBComputePipeline() {
             { 0, rhi::DescriptorType::SampledDepthImage, 1, rhi::ShaderStage::Compute, nullptr },
             { 1, rhi::DescriptorType::StorageImage,      1, rhi::ShaderStage::Compute, nullptr }
         };
+        if (ExactNaniteComputeViews(platform))
+            copyBindings[0].flags = rhi::DescriptorBindingFlags::ExactAccess; // t0, output is u1
         copyBindings[1].format = rhi::DataFormat::R32_Float;  // HZBCopy: texture_storage_2d<r32float, write>
         rhi::DescriptorSetLayoutDesc copyLayoutDesc{ 2, copyBindings };
         hzb_copy_descriptor_layout_ = device_->CreateDescriptorSetLayout(copyLayoutDesc);
@@ -290,21 +278,21 @@ bool HZBSystem::CreateHZBComputePipeline() {
             PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Failed to load HZBMip shader" << std::endl;
             return false;
         }
-        PRIMAL_LOG_STREAM(Error, "Render") << "[HZB] Loaded shaders: HZBCopy=" << copySrc.size()
+        PRIMAL_LOG_STREAM(Info, "Render") << "[HZB] Loaded shaders: HZBCopy=" << copySrc.size()
                   << " HZBMip=" << mipSrc.size() << std::endl;
 
-        rhi::ShaderHandle copyShader = device_->CreateShader(
+        copy_shader_ = device_->CreateShader(
             copySrc.data(), copySrc.size(), rhi::ShaderStage::Compute, "copy_depth_to_hzb_mip0");
-        PRIMAL_LOG_STREAM(Error, "Render") << "[HZB] copyShader handle: " << copyShader << std::endl;
-        if (copyShader == rhi::handles::INVALID_SHADER) {
+        PRIMAL_LOG_STREAM(Info, "Render") << "[HZB] copy_shader_ handle: " << copy_shader_ << std::endl;
+        if (copy_shader_ == rhi::handles::INVALID_SHADER) {
             PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Failed to compile HZB copy shader" << std::endl;
             return false;
         }
 
-        rhi::ShaderHandle mipShader = device_->CreateShader(
+        mip_shader_ = device_->CreateShader(
             mipSrc.data(), mipSrc.size(), rhi::ShaderStage::Compute, "generate_hzb_mip_level");
-        PRIMAL_LOG_STREAM(Error, "Render") << "[HZB] mipShader handle: " << mipShader << std::endl;
-        if (mipShader == rhi::handles::INVALID_SHADER) {
+        PRIMAL_LOG_STREAM(Info, "Render") << "[HZB] mip_shader_ handle: " << mip_shader_ << std::endl;
+        if (mip_shader_ == rhi::handles::INVALID_SHADER) {
             PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Failed to compile HZB mip shader" << std::endl;
             return false;
         }
@@ -312,11 +300,11 @@ bool HZBSystem::CreateHZBComputePipeline() {
         rhi::ComputePipelineDesc copyPipeDesc{};
         copyPipeDesc.layout = hzb_copy_pipeline_layout_;
         copyPipeDesc.threadGroupSize = {16, 16, 1};
-        copyPipeDesc.computeShader = copyShader;
-        PRIMAL_LOG_STREAM(Error, "Render") << "[HZB] Creating copy pipeline (shader=" << copyShader
+        copyPipeDesc.computeShader = copy_shader_;
+        PRIMAL_LOG_STREAM(Info, "Render") << "[HZB] Creating copy pipeline (shader=" << copy_shader_
                   << ", layout=" << hzb_copy_pipeline_layout_ << ")" << std::endl;
         hzb_copy_pipeline_ = device_->CreateComputePipeline(copyPipeDesc);
-        PRIMAL_LOG_STREAM(Error, "Render") << "[HZB] Copy pipeline result: " << hzb_copy_pipeline_ << std::endl;
+        PRIMAL_LOG_STREAM(Info, "Render") << "[HZB] Copy pipeline result: " << hzb_copy_pipeline_ << std::endl;
         if (hzb_copy_pipeline_ == rhi::handles::INVALID_PIPELINE) {
             PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Failed to create HZB copy pipeline" << std::endl;
             return false;
@@ -325,7 +313,7 @@ bool HZBSystem::CreateHZBComputePipeline() {
         rhi::ComputePipelineDesc mipPipeDesc{};
         mipPipeDesc.layout = hzb_pipeline_layout_;
         mipPipeDesc.threadGroupSize = {16, 16, 1};
-        mipPipeDesc.computeShader = mipShader;
+        mipPipeDesc.computeShader = mip_shader_;
         hzb_downsample_pipeline_ = device_->CreateComputePipeline(mipPipeDesc);
         if (hzb_downsample_pipeline_ == rhi::handles::INVALID_PIPELINE) {
             PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Failed to create HZB mip pipeline" << std::endl;
@@ -369,15 +357,16 @@ bool HZBSystem::CreateHZBComputePipeline() {
     }
 
     // Load HZB generation Metal shader
-    const std::string relPath = "Engine/Graphics/Metal/shaders/HZBGeneration.metal";
-    std::string shaderPath = utils::ShaderRegistry::ResolveShaderPath(relPath);
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+    // Preserve the iOS fallback without probing the developer checkout.
+    const std::string shaderPath = "primal_dev_root_unavailable/Engine/Graphics/Metal/shaders/HZBGeneration.metal";
+#else
+    const auto shaderPath = utils::ShaderRegistry::ResolveShaderPath(
+        "Engine/Graphics/Metal/shaders/HZBGeneration.metal");
+#endif
 //    std::cout << "[HZBSystem] Loading shader from: " << shaderPath << std::endl;
 
     std::ifstream shaderFile(shaderPath);
-    if (!shaderFile.is_open()) {
-        shaderPath = PRIMAL_DEV_ROOT "Engine/Graphics/Metal/shaders/HZBGeneration.metal";
-        shaderFile.open(shaderPath);
-    }
     if (!shaderFile.is_open()) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] ❌ Failed to open shader file: " << shaderPath << std::endl;
         return false;
@@ -390,24 +379,24 @@ bool HZBSystem::CreateHZBComputePipeline() {
 
 //    std::cout << "[HZBSystem] Shader code size: " << shaderCode.size() << " bytes" << std::endl;
 
-    rhi::ShaderHandle copyShader = device_->CreateShader(
+    copy_shader_ = device_->CreateShader(
         shaderCode.data(),
         shaderCode.size(),
         rhi::ShaderStage::Compute,
         "copy_depth_to_hzb_mip0"
     );
-    if (copyShader == rhi::handles::INVALID_SHADER) {
+    if (copy_shader_ == rhi::handles::INVALID_SHADER) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] ❌ Failed to create HZB base copy shader" << std::endl;
         return false;
     }
 
-    rhi::ShaderHandle downsampleShader = device_->CreateShader(
+    mip_shader_ = device_->CreateShader(
         shaderCode.data(),
         shaderCode.size(),
         rhi::ShaderStage::Compute,
         "generate_hzb_mip_level_basic"
     );
-    if (downsampleShader == rhi::handles::INVALID_SHADER) {
+    if (mip_shader_ == rhi::handles::INVALID_SHADER) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] ❌ Failed to create HZB downsample shader" << std::endl;
         return false;
     }
@@ -416,14 +405,14 @@ bool HZBSystem::CreateHZBComputePipeline() {
     pipelineDesc.layout = hzb_pipeline_layout_;
     pipelineDesc.threadGroupSize = {16, 16, 1}; // Match HZB_THREAD_GROUP_SIZE in shader
 
-    pipelineDesc.computeShader = copyShader;
+    pipelineDesc.computeShader = copy_shader_;
     hzb_copy_pipeline_ = device_->CreateComputePipeline(pipelineDesc);
     if (hzb_copy_pipeline_ == rhi::handles::INVALID_PIPELINE) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] ❌ Failed to create HZB copy pipeline" << std::endl;
         return false;
     }
 
-    pipelineDesc.computeShader = downsampleShader;
+    pipelineDesc.computeShader = mip_shader_;
     hzb_downsample_pipeline_ = device_->CreateComputePipeline(pipelineDesc);
     if (hzb_downsample_pipeline_ == rhi::handles::INVALID_PIPELINE) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] ❌ Failed to create HZB downsample pipeline" << std::endl;
@@ -453,20 +442,15 @@ HZBSystem::BuildResult HZBSystem::BuildHZB(rhi::ResourceHandle depth_texture,
 //    std::cout << "[HZBSystem] BuildHZB called: generate_on_gpu=" << config_.generate_on_gpu
 //              << ", cmd_buffer=" << (cmd_buffer ? "valid" : "null") << std::endl;
 
-    if (config_.generate_on_gpu && cmd_buffer) {
-//        std::cout << "[HZBSystem] Attempting GPU HZB generation..." << std::endl;
+    if (config_.generate_on_gpu && cmd_buffer &&
+        depth_texture != rhi::handles::INVALID_RESOURCE) {
         history_valid_ = GenerateHZBOnGPU(cmd_buffer, depth_texture, frame_slot);
-        if (!history_valid_) {
-            PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] ❌ GPU HZB generation failed, falling back to CPU" << std::endl;
-            GenerateHZBOnCPU(depth_texture);
-        }
-    } else {
-//        std::cout << "[HZBSystem] Using CPU HZB generation (generate_on_gpu=" << config_.generate_on_gpu
-//                  << ", cmd_buffer=" << (cmd_buffer ? "valid" : "null") << ")" << std::endl;
-        GenerateHZBOnCPU(depth_texture);
     }
-    // GenerateHZBOnCPU is currently a no-write placeholder. It must never
-    // qualify as valid occlusion history, even though it returns true.
+    if (!history_valid_) {
+        // No CPU implementation writes this texture. Do not publish a handle.
+        last_result_ = {};
+        return {};
+    }
 
     auto end_time = std::chrono::high_resolution_clock::now();
     result.build_time_ms = std::chrono::duration<float, std::milli>(end_time - start_time).count();
@@ -476,18 +460,6 @@ HZBSystem::BuildResult HZBSystem::BuildHZB(rhi::ResourceHandle depth_texture,
 //    std::cout << "[HZBSystem] HZB built in " << result.build_time_ms << " ms" << std::endl;
 
     return result;
-}
-
-bool HZBSystem::GenerateHZBOnCPU(rhi::ResourceHandle depth_texture) {
-//    std::cout << "[HZBSystem] CPU HZB generation - PLACEHOLDER" << std::endl;
-
-    // TODO: Implement CPU-based HZB generation
-    // 1. Read depth texture data
-    // 2. Generate mip levels using max depth filtering
-    // 3. Upload mip levels to GPU
-
-    // For now, create a simple placeholder HZB
-    return true;
 }
 
 bool HZBSystem::GenerateHZBOnGPU(rhi::RHICommandBuffer* cmd_buffer, rhi::ResourceHandle depth_texture,
@@ -513,10 +485,12 @@ bool HZBSystem::GenerateHZBOnGPU(rhi::RHICommandBuffer* cmd_buffer, rhi::Resourc
     }
 //    std::cout << "[HZBSystem] ✅ HZB texture is valid: " << hzb_texture_ << std::endl;
 
-    std::vector<rhi::ResourceHandle> temporaryViews;
-    std::vector<rhi::DescriptorSetHandle> temporaryDescriptorSets;
+    if (!mip_views_.Ensure(*device_, hzb_texture_, mip_levels_)) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Failed to acquire HZB mip views" << std::endl;
+        return false;
+    }
 
-    const bool isDawn = (device_->GetPlatform() == rhi::RHIPlatform::Dawn ||
+    const bool separateCopyLayout = (device_->GetPlatform() == rhi::RHIPlatform::Dawn ||
                          device_->GetPlatform() == rhi::RHIPlatform::Vulkan ||
                          device_->GetPlatform() == rhi::RHIPlatform::D3D12);
     // Vulkan requires explicit per-mip layout transitions (UNDEFINED → GENERAL for
@@ -524,16 +498,11 @@ bool HZBSystem::GenerateHZBOnGPU(rhi::RHICommandBuffer* cmd_buffer, rhi::Resourc
     // Dawn's InsertBarrier is a no-op (WebGPU tracks internally). Metal's path
     // reuses the single descriptor layout and doesn't reach this branch.
     // D3D12 与 Vulkan 同形：per-mip 显式屏障交由 D3D12 状态跟踪器翻译。
-    const bool isVulkan = (device_->GetPlatform() == rhi::RHIPlatform::Vulkan ||
+    const bool explicitBarriers = (device_->GetPlatform() == rhi::RHIPlatform::Vulkan ||
                            device_->GetPlatform() == rhi::RHIPlatform::D3D12);
-    // P0.1:池槽位有效性检查——0 是全局 UBO set 的合法句柄,不可复用。
-    auto isValidSet = [](rhi::DescriptorSetHandle h) {
-        return h != rhi::handles::INVALID_DESCRIPTOR_SET &&
-               static_cast<u32>(h) != 0u;
-    };
     auto emitImageBarrier = [&](rhi::ResourceHandle tex, u32 mip,
                                  rhi::ResourceState before, rhi::ResourceState after) {
-        if (!isVulkan) return;
+        if (!explicitBarriers) return;
         rhi::ResourceBarrier b{};
         b.resource = tex;
         b.beforeState = before;
@@ -543,56 +512,24 @@ bool HZBSystem::GenerateHZBOnGPU(rhi::RHICommandBuffer* cmd_buffer, rhi::Resourc
         cmd_buffer->InsertBarrier(&b, 1);
     };
 
-    // On Dawn the copy stage needs a separate descriptor set (reads texture_depth_2d
-    // via SampledDepthImage); mip stages share the regular SampledImage layout.
-    rhi::DescriptorSetDesc descriptorDesc{};
-    descriptorDesc.layout = hzb_descriptor_layout_;
-
-    // Metal reuses one descriptor set for both stages. Dawn/Vulkan allocate a
-    // fresh set per HZBMip iteration — updating a bound set without
-    // UPDATE_AFTER_BIND trips Vulkan validation ("descriptor set updated without
-    // UPDATE_AFTER_BIND").
-    rhi::DescriptorSetHandle descriptorSet = rhi::handles::INVALID_DESCRIPTOR_SET;
-    if (!isDawn) {
-        descriptorSet = device_->CreateDescriptorSet(descriptorDesc);
-        if (descriptorSet == rhi::handles::INVALID_DESCRIPTOR_SET) {
-            PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Failed to create HZB descriptor set" << std::endl;
-            return false;
+    // Acquire the whole slot before recording the first command. Bindings in
+    // other slots remain immutable until their frame fence has completed.
+    const u32 slot = frame_slot % kMipPoolFrames;
+    auto ensureSet = [this](rhi::DescriptorSetHandle& set, rhi::DescriptorSetLayoutHandle layout) {
+        if (set == rhi::handles::INVALID_DESCRIPTOR_SET) {
+            rhi::DescriptorSetDesc desc{};
+            desc.layout = layout;
+            set = device_->CreateDescriptorSet(desc);
         }
-    }
-
-    rhi::DescriptorSetHandle copyDescriptorSet = rhi::handles::INVALID_DESCRIPTOR_SET;
-    if (isDawn) {
-        // P0.1 (03047):copy set 也入持久池(按帧槽),不再帧内创建销毁——
-        // GC 同 id 回收会让下一帧的新 set 与旧 pending command buffer 撞句柄。
-        const u32 slot = frame_slot % kMipPoolFrames;
-        if (!isValidSet(copy_set_pool_[slot])) {
-            rhi::DescriptorSetDesc poolCopyDesc{};
-            poolCopyDesc.layout = hzb_copy_descriptor_layout_;
-            copy_set_pool_[slot] = device_->CreateDescriptorSet(poolCopyDesc);
-        }
-        copyDescriptorSet = copy_set_pool_[slot];
-    } else {
-        // Metal path reuses the single descriptorSet for both stages.
-        copyDescriptorSet = descriptorSet;
-    }
-
-    rhi::TextureViewDesc baseTargetViewDesc{};
-    baseTargetViewDesc.texture = hzb_texture_;
-    baseTargetViewDesc.viewType = rhi::TextureType::Texture2D;
-    baseTargetViewDesc.format = rhi::DataFormat::R32_Float;
-    baseTargetViewDesc.mostDetailedMip = 0;
-    baseTargetViewDesc.mipCount = 1;
-    baseTargetViewDesc.firstArraySlice = 0;
-    baseTargetViewDesc.arraySize = 1;
-    rhi::ResourceHandle hzbMip0View = device_->CreateTextureView(baseTargetViewDesc);
-    if (hzbMip0View == rhi::handles::INVALID_RESOURCE) {
-        PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Failed to create HZB mip0 view" << std::endl;
-        if (!isDawn) device_->DestroyDescriptorSet(descriptorSet);
-        for (auto ds : temporaryDescriptorSets) device_->DestroyDescriptorSet(ds);
+        return set != rhi::handles::INVALID_DESCRIPTOR_SET;
+    };
+    if (!ensureSet(copy_set_pool_[slot], separateCopyLayout ? hzb_copy_descriptor_layout_ : hzb_descriptor_layout_))
         return false;
-    }
-    temporaryViews.push_back(hzbMip0View);
+    for (u32 mip = 0; mip + 1 < mip_levels_; ++mip)
+        if (!ensureSet(mip_set_pool_[slot][mip], hzb_descriptor_layout_)) return false;
+
+    const auto copyDescriptorSet = copy_set_pool_[slot];
+    const auto hzbMip0View = mip_views_[0];
 
     rhi::DescriptorImageInfo baseSourceInfo{};
     baseSourceInfo.imageView = depth_texture;
@@ -608,7 +545,7 @@ bool HZBSystem::GenerateHZBOnGPU(rhi::RHICommandBuffer* cmd_buffer, rhi::Resourc
     baseWrites[0].descriptorCount = 1;
     // Dawn copy stage binds texture_depth_2d (SampledDepthImage). Metal treats
     // both depth and color textures uniformly via SampledImage.
-    baseWrites[0].descriptorType = isDawn ? rhi::DescriptorType::SampledDepthImage
+    baseWrites[0].descriptorType = separateCopyLayout ? rhi::DescriptorType::SampledDepthImage
                                           : rhi::DescriptorType::SampledImage;
     baseWrites[0].imageInfo = &baseSourceInfo;
     baseWrites[1].dstSet = copyDescriptorSet;
@@ -634,7 +571,7 @@ bool HZBSystem::GenerateHZBOnGPU(rhi::RHICommandBuffer* cmd_buffer, rhi::Resourc
     cmd_buffer->BindComputePipeline(hzb_copy_pipeline_);
     cmd_buffer->BindDescriptorSets(
         rhi::PipelineBindPoint::Compute,
-        isDawn ? hzb_copy_pipeline_layout_ : hzb_pipeline_layout_,
+        separateCopyLayout ? hzb_copy_pipeline_layout_ : hzb_pipeline_layout_,
         0, 1, copyDescriptorSets,
         0, nullptr
     );
@@ -655,73 +592,10 @@ bool HZBSystem::GenerateHZBOnGPU(rhi::RHICommandBuffer* cmd_buffer, rhi::Resourc
     emitImageBarrier(hzb_texture_, 0,
                      rhi::ResourceState::UnorderedAccess, rhi::ResourceState::ShaderResource);
 
-    for (u32 mip_level = 0; mip_level < mip_levels_ - 1; ++mip_level) {
-        rhi::TextureViewDesc sourceViewDesc{};
-        sourceViewDesc.texture = hzb_texture_;
-        sourceViewDesc.viewType = rhi::TextureType::Texture2D;
-        sourceViewDesc.format = rhi::DataFormat::R32_Float;
-        sourceViewDesc.mostDetailedMip = mip_level;
-        sourceViewDesc.mipCount = 1;
-        sourceViewDesc.firstArraySlice = 0;
-        sourceViewDesc.arraySize = 1;
-        rhi::ResourceHandle sourceView = device_->CreateTextureView(sourceViewDesc);
-        if (sourceView == rhi::handles::INVALID_RESOURCE) {
-            PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Failed to create source mip view" << std::endl;
-            for (auto view : temporaryViews) device_->DestroyTexture(view);
-            for (auto ds : temporaryDescriptorSets) device_->DestroyDescriptorSet(ds);
-            if (!isDawn) device_->DestroyDescriptorSet(descriptorSet);
-            return false;
-        }
-        temporaryViews.push_back(sourceView);
-
-        rhi::TextureViewDesc targetViewDesc{};
-        targetViewDesc.texture = hzb_texture_;
-        targetViewDesc.viewType = rhi::TextureType::Texture2D;
-        targetViewDesc.format = rhi::DataFormat::R32_Float;
-        targetViewDesc.mostDetailedMip = mip_level + 1;
-        targetViewDesc.mipCount = 1;
-        targetViewDesc.firstArraySlice = 0;
-        targetViewDesc.arraySize = 1;
-        rhi::ResourceHandle targetView = device_->CreateTextureView(targetViewDesc);
-        if (targetView == rhi::handles::INVALID_RESOURCE) {
-            PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Failed to create target mip view" << std::endl;
-            for (auto view : temporaryViews) device_->DestroyTexture(view);
-            for (auto ds : temporaryDescriptorSets) device_->DestroyDescriptorSet(ds);
-            if (!isDawn) device_->DestroyDescriptorSet(descriptorSet);
-            return false;
-        }
-        temporaryViews.push_back(targetView);
-
-        // P0.1 (03047):Dawn/Vulkan 共用持久 mip set 池(帧槽 × mip 级)。
-        // 旧实现每帧「创建 11 个 set→录制→销毁」,GC 立即回收同 id,下一帧
-        // 更新同 id set 时上一帧 pending 的 command buffer 仍握着它,
-        // MoltenVK 报 VUID-vkUpdateDescriptorSets-None-03047 并作废整条
-        // recording(级联出全部 -recording 洪泛与 submit 期布局错)。持久池
-        // 下每个 set 每帧槽仅更新一次,槽间由 BeginFrame 的 fence 隔离。
-        // Metal 的 API 宽容,仍复用单个 descriptorSet。
-        rhi::DescriptorSetHandle iterDescriptorSet;
-        if (isDawn) {
-            const u32 slot = frame_slot % kMipPoolFrames;
-            if (mip_level >= kMipPoolPerFrame) {
-                PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] mip " << mip_level
-                          << " exceeds mip set pool (" << kMipPoolPerFrame << ")" << std::endl;
-                for (auto view : temporaryViews) device_->DestroyTexture(view);
-                return false;
-            }
-            if (!isValidSet(mip_set_pool_[slot][mip_level])) {
-                rhi::DescriptorSetDesc iterDesc{};
-                iterDesc.layout = hzb_descriptor_layout_;
-                mip_set_pool_[slot][mip_level] = device_->CreateDescriptorSet(iterDesc);
-                if (!isValidSet(mip_set_pool_[slot][mip_level])) {
-                    PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Failed to create HZB mip descriptor set" << std::endl;
-                    for (auto view : temporaryViews) device_->DestroyTexture(view);
-                    return false;
-                }
-            }
-            iterDescriptorSet = mip_set_pool_[slot][mip_level];
-        } else {
-            iterDescriptorSet = descriptorSet;
-        }
+    for (u32 mip_level = 0; mip_level + 1 < mip_levels_; ++mip_level) {
+        const auto sourceView = mip_views_[mip_level];
+        const auto targetView = mip_views_[mip_level + 1];
+        const auto iterDescriptorSet = mip_set_pool_[slot][mip_level];
 
         rhi::DescriptorImageInfo sourceInfo{};
         sourceInfo.imageView = sourceView;
@@ -788,28 +662,23 @@ bool HZBSystem::GenerateHZBOnGPU(rhi::RHICommandBuffer* cmd_buffer, rhi::Resourc
     // but this caused per-mip layout tracking conflicts with InsertBarrier.
     // The descriptors that were GENERAL are no longer bound after build completes.
 
-    for (auto view : temporaryViews) device_->DestroyTexture(view);
-    for (auto ds : temporaryDescriptorSets) device_->DestroyDescriptorSet(ds);
-    if (!isDawn) device_->DestroyDescriptorSet(descriptorSet);
-
-    // 🔇 DISABLED: Verbose HZB output
-    // std::cout << "[HZBSystem] ✅ HZB generation dispatch completed" << std::endl;
-    // std::cout << "[HZBSystem] ========== GPU HZB Generation Complete ==========" << std::endl;
-
     return true;
 }
 
 bool HZBSystem::UpdateConfig(const Config& new_config) {
 //    std::cout << "[HZBSystem] Updating configuration..." << std::endl;
 
-    // Check if dimensions changed
+    if (!initialized_ || !new_config.max_width || !new_config.max_height || !new_config.min_mip_size)
+        return false;
     if (new_config.max_width != config_.max_width ||
         new_config.max_height != config_.max_height ||
-        new_config.min_mip_size != config_.min_mip_size) {
+        new_config.min_mip_size != config_.min_mip_size ||
+        new_config.generate_on_gpu != config_.generate_on_gpu) {
 
-        // Need to recreate resources
+        auto* device = device_;
+        if (!device->WaitIdleConfirmed()) return false;
         Shutdown();
-        return Initialize(device_, new_config);
+        return Initialize(device, new_config);
     }
 
     config_ = new_config;

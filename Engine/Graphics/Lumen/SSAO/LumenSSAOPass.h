@@ -67,6 +67,20 @@ public:
         const SSAOCameraData& camera_data,
         u32 current_frame_index);
 
+    // The next graph build selects the legacy Trace after a candidate failure.
+    static void RequestLegacyFallback();
+
+    // Only the opted-in pipeline resizes in place. Its retired output stays
+    // referenced until the graph's owning graphics submissions complete.
+    bool Resize(rendergraph::RenderGraph& graph, u32 width, u32 height);
+    bool IsTransientRequested() const { return transient_requested_; }
+    bool HasSubmittedFilter() const { return filter_submitted_; }
+    void InvalidateSubmittedFilter() { filter_submitted_ = false; }
+    void ResolveRecording(bool submitted) {
+        filter_submitted_ |= submitted && filter_recorded_;
+        filter_recorded_ = false;
+    }
+
     bool IsInitialized() const { return initialized_; }
 
     /// Get the filter output texture for binding in downstream passes.
@@ -76,9 +90,15 @@ private:
     void CreateDescriptorSetLayouts();
     void CreatePipelines();
     void CreateConstantBuffers();
-    void CreatePersistentTextures();
+    void CreateLegacyTrace();
+
+    bool transient_requested_ = false;
+    bool audit_enabled_ = false;
+    bool filter_recorded_ = false;
+    bool filter_submitted_ = false;
 
     bool              initialized_{ false };
+    utl::vector<rhi::ShaderHandle> owned_shaders_;
     rhi::RHIDeviceBase* device_{ nullptr };
     u32               render_width_{ 0 };
     u32               render_height_{ 0 };

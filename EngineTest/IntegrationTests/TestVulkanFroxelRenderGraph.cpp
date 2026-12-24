@@ -1652,10 +1652,15 @@ void TestVulkanFroxelRenderGraph::Run() {
 
     #endif
 
+    const auto beforePipelineFrame = pipeline_->GetFrameCount();
     pipeline_->RenderWithCommandBuffer(
         scene_, view_,
         captureTarget != handles::INVALID_RESOURCE ? captureTarget : backBuffer, targetDesc,
         cmd, frameIdx, cmdHandle, imageAvailable);
+    if (pipeline_->GetFrameCount() != beforePipelineFrame + 1 || !pipeline_->CanRecordFrame()) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "Vulkan pipeline did not record the frame";
+        std::_Exit(7);
+    }
 
     {
         rhi::ResourceBarrier toPresent{};
@@ -1668,7 +1673,7 @@ void TestVulkanFroxelRenderGraph::Run() {
         cmd->InsertBarrier(&toPresent, 1);
     }
 
-    cmd->End();
+    const bool recorded = cmd->End();
 
     const u32 imgIdx = renderSystem_.GetCurrentImageIndex() % kMaxSwapchainImages;
     const SyncHandle renderDoneSem = renderDoneSemaphores_[imgIdx];
@@ -1678,7 +1683,11 @@ void TestVulkanFroxelRenderGraph::Run() {
     submitInfo.waitSemaphore = imageAvailable;
     submitInfo.signalSemaphore = renderDoneSem;
     submitInfo.signalFence = renderSystem_.GetFrameFence(frameIdx);
-    device_->Submit(submitInfo);
+    const bool submitted = recorded && device_->Submit(submitInfo);
+    if (!pipeline_->CommitResourceSubmission(frameIdx, submitInfo.signalFence, submitted)) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "Vulkan frame submission failed";
+        std::_Exit(7);
+    }
 
     renderSystem_.EndFrame(renderDoneSem);
 

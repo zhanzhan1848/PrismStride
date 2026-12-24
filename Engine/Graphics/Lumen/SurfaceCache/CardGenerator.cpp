@@ -8,35 +8,95 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <utility>
 #include <vector>
 
 namespace prism::graphics::lumen {
 
 void CardGenerator::Initialize(rhi::RHIDeviceBase* device, uint32_t atlas_size, uint32_t page_size, uint32_t max_cards,
                                float fallback_capture_near) {
+    if (device_) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "[CardGen] Initialize requires prior Shutdown";
+        return;
+    }
     device_ = device;
     atlas_size_ = atlas_size;
     page_size_ = page_size;
     max_cards_ = max_cards;
     fallback_capture_near_ = fallback_capture_near;
 
-    rhi::BufferDesc card_desc{};
-    card_desc.size = max_cards * sizeof(SurfaceCacheCard);
-    card_desc.type = rhi::BufferType::Structured;
-    card_desc.usage = rhi::GPUMemoryUsage::Dynamic;
-    card_desc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
-    card_desc.structured.elementCount = max_cards;
-    card_desc.structured.elementStride = sizeof(SurfaceCacheCard);
-    card_data_buffer_ = device_->CreateBuffer(card_desc);
+    // The empty view is safe while asynchronous mesh registration is pending.
+    upload_valid_ = EnsureBaseBuffers();
+}
 
-    rhi::BufferDesc lookup_desc{};
-    lookup_desc.size = max_cards * sizeof(SurfaceCacheCardLookup);
-    lookup_desc.type = rhi::BufferType::Structured;
-    lookup_desc.usage = rhi::GPUMemoryUsage::Dynamic;
-    lookup_desc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
-    lookup_desc.structured.elementCount = max_cards;
-    lookup_desc.structured.elementStride = sizeof(SurfaceCacheCardLookup);
-    card_lookup_buffer_ = device_->CreateBuffer(lookup_desc);
+namespace {
+template<class T>
+rhi::ResourceHandle CreateCardBuffer(rhi::RHIDeviceBase& device, size_t count) {
+    if (!count || count > UINT32_MAX || count > SIZE_MAX / sizeof(T))
+        return rhi::handles::INVALID_RESOURCE;
+    rhi::BufferDesc desc{};
+    desc.size = count * sizeof(T);
+    desc.type = rhi::BufferType::Structured;
+    desc.usage = desc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
+    desc.structured.elementCount = static_cast<u32>(count);
+    desc.structured.elementStride = sizeof(T);
+    return device.CreateBuffer(desc);
+}
+
+template<class T>
+bool UploadCardBuffer(rhi::RHIDeviceBase& device, rhi::ResourceHandle handle,
+                      const std::vector<T>& data, size_t capacity) {
+    if (data.empty()) return true;
+    if (handle == rhi::handles::INVALID_RESOURCE || data.size() > capacity ||
+        data.size() > SIZE_MAX / sizeof(T)) return false;
+    const size_t bytes = data.size() * sizeof(T);
+    auto* dst = device.MapBuffer(handle, 0, bytes);
+    if (!dst) return false;
+    std::memcpy(dst, data.data(), bytes);
+    device.UnmapBuffer(handle);
+    return true;
+}
+
+// Holds only new allocations until commit, then only retired old handles.
+struct PendingCardBuffers {
+    explicit PendingCardBuffers(rhi::RHIDeviceBase& d) : device(d) {}
+    PendingCardBuffers(const PendingCardBuffers&) = delete;
+    PendingCardBuffers& operator=(const PendingCardBuffers&) = delete;
+    rhi::RHIDeviceBase& device;
+    rhi::ResourceHandle lookup{rhi::handles::INVALID_RESOURCE};
+    rhi::ResourceHandle pages{rhi::handles::INVALID_RESOURCE};
+    rhi::ResourceHandle offsets{rhi::handles::INVALID_RESOURCE};
+    rhi::ResourceHandle indices{rhi::handles::INVALID_RESOURCE};
+    ~PendingCardBuffers() {
+        for (auto h : {lookup, pages, offsets, indices})
+            if (h != rhi::handles::INVALID_RESOURCE) device.DestroyBuffer(h);
+    }
+};
+} // namespace
+
+bool CardGenerator::EnsureBaseBuffers() {
+    if (!device_ || !max_cards_) return false;
+    if (card_data_buffer_ != rhi::handles::INVALID_RESOURCE) return true;
+    const auto cards = CreateCardBuffer<SurfaceCacheCard>(*device_, max_cards_);
+    if (cards == rhi::handles::INVALID_RESOURCE) return false;
+    const auto lookup = CreateCardBuffer<SurfaceCacheCardLookup>(*device_, max_cards_);
+    if (lookup == rhi::handles::INVALID_RESOURCE) {
+        device_->DestroyBuffer(cards);
+        return false;
+    }
+    card_data_buffer_ = cards;
+    card_lookup_buffer_ = lookup;
+    lookup_capacity_ = max_cards_;
+    return true;
+}
+
+void CardGenerator::Shutdown() {
+    if (!device_) return;
+    for (const auto buffer : {card_data_buffer_, card_lookup_buffer_, grid_offsets_buffer_,
+                              grid_cards_buffer_, page_table_buffer_}) {
+        if (buffer != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(buffer);
+    }
+    *this = CardGenerator{};
 }
 
 void CardGenerator::RegisterMesh(const math::v3& aabb_min, const math::v3& aabb_max, uint32_t instance_id) {
@@ -122,6 +182,7 @@ void CardGenerator::RegisterMeshBaked(const rhi::RHICardBakeData& bake, const ma
 }
 
 void CardGenerator::ResetRegistrations() {
+    upload_valid_ = owner_directory_ready_ = false;
     meshes_.clear();
     baked_cards_pool_.clear();
     baked_local_.clear();
@@ -152,7 +213,14 @@ bool CardGenerator::RebuildInstance(uint32_t instance_id,
 }
 
 void CardGenerator::RebuildCardAllocation() {
-    if (!allocation_dirty_) return;
+    if (!TryRebuildCardAllocation())
+        PRIMAL_LOG_STREAM(Error, "Render") << "[CardGen] GPU upload failed";
+}
+
+bool CardGenerator::TryRebuildCardAllocation() {
+    if (!allocation_dirty_) return upload_valid_;
+    upload_valid_ = owner_directory_ready_ = false;
+    if (!device_ || !atlas_size_ || !page_size_ || !max_cards_ || meshes_.size() > UINT32_MAX) return false;
 
     cards_.clear();
     lookups_.clear();
@@ -691,25 +759,14 @@ void CardGenerator::RebuildCardAllocation() {
         }
     }
 
-    UploadToGPU();
-    BuildCardGrid();
+    if (!EnsureBaseBuffers() || !UploadToGPU()) return false;
     allocation_dirty_ = false;
     ++allocation_epoch_;   // [P2] 合成门控：SurfaceCachePass 以 epoch 变化重合成
+    upload_valid_ = true;
+    return true;
 }
 
-void CardGenerator::BuildCardGrid() {
-    // Grid rebuilds with card allocation — release stale buffers first.
-    if (grid_offsets_buffer_ != rhi::handles::INVALID_RESOURCE) {
-        device_->DestroyBuffer(grid_offsets_buffer_);
-        grid_offsets_buffer_ = rhi::handles::INVALID_RESOURCE;
-    }
-    if (grid_cards_buffer_ != rhi::handles::INVALID_RESOURCE) {
-        device_->DestroyBuffer(grid_cards_buffer_);
-        grid_cards_buffer_ = rhi::handles::INVALID_RESOURCE;
-    }
-    if (cards_.empty()) return;
-
-
+void CardGenerator::BuildCardGrid(std::vector<u32>& offsets_buf, std::vector<u32>& flat_cards) const {
     // Opt-in broadphase experiment: baked projection half-extents may not
     // contain the card's captured depth. Extend only the projection axis
     // through the owner's lookup AABB; the shader still validates each texel.
@@ -816,7 +873,6 @@ void CardGenerator::BuildCardGrid() {
     for (uint32_t i = 0; i < cell_count; ++i) {
         offsets[i + 1] = offsets[i] + static_cast<uint32_t>(per_cell[i].size());
     }
-    std::vector<uint32_t> flat_cards;
     flat_cards.reserve(offsets[cell_count]);
     for (uint32_t i = 0; i < cell_count; ++i) {
         for (uint32_t ci : per_cell[i]) flat_cards.push_back(ci);
@@ -835,85 +891,72 @@ void CardGenerator::BuildCardGrid() {
     header.dims[0] = dx; header.dims[1] = dy; header.dims[2] = dz;
     header.header_words = 16;
 
-    std::vector<uint32_t> offsets_buf;
     offsets_buf.reserve(16 + cell_count + 1);
     const auto* hdr_words = reinterpret_cast<const uint32_t*>(&header);
     offsets_buf.insert(offsets_buf.end(), hdr_words, hdr_words + 16);
     offsets_buf.insert(offsets_buf.end(), offsets.begin(), offsets.end());
-
-    auto make_u32_buffer = [&](rhi::ResourceHandle& handle, const std::vector<uint32_t>& data) {
-        rhi::BufferDesc desc{};
-        desc.size = data.size() * sizeof(uint32_t);
-        desc.type = rhi::BufferType::Structured;
-        desc.usage = rhi::GPUMemoryUsage::Dynamic;
-        desc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
-        desc.structured.elementCount = static_cast<uint32_t>(data.size());
-        desc.structured.elementStride = sizeof(uint32_t);
-        handle = device_->CreateBuffer(desc);
-        auto* mapped = static_cast<uint32_t*>(device_->MapBuffer(handle));
-        if (mapped) {
-            std::memcpy(mapped, data.data(), desc.size);
-            device_->UnmapBuffer(handle);
-        }
-    };
-    make_u32_buffer(grid_offsets_buffer_, offsets_buf);
-    make_u32_buffer(grid_cards_buffer_, flat_cards);
 }
 
-void CardGenerator::UploadToGPU() {
-    owner_directory_ready_=false;
-    if (cards_.empty()) return;
+bool CardGenerator::UploadToGPU() {
+    if (cards_.size() > max_cards_ || lookups_.size() != meshes_.size() ||
+        (page_table_enabled_ && page_table_.size() != cards_.size())) return false;
 
-    auto* card_data = static_cast<SurfaceCacheCard*>(device_->MapBuffer(card_data_buffer_));
-    if (card_data) {
-        memcpy(card_data, cards_.data(), cards_.size() * sizeof(SurfaceCacheCard));
-        device_->UnmapBuffer(card_data_buffer_);
-    }
-
-    if (!lookups_.empty()) {
-        std::vector<SurfaceCacheCardLookup> directory;
+    std::vector<u32> offsets, indices;
+    if (!cards_.empty()) BuildCardGrid(offsets, indices);
+    std::vector<SurfaceCacheCardLookup> directory;
+    bool built = false;
+    if (!cards_.empty()) {
         const char* requested=std::getenv("PRIMAL_SC_OWNER_CARD_DIRECTORY");
         // r5w2: owner directory 是纯 CPU 侧 lookup 表重建（同一 buffer、同一
         // SurfaceCacheCardLookup 48B 结构，下游 shader 只读数据内容、无布局
         // 分叉）——向 D3D12 开放，Vulkan 行为不变。
-        const bool built=(device_->GetPlatform()==rhi::RHIPlatform::Vulkan ||
+        built=(device_->GetPlatform()==rhi::RHIPlatform::Vulkan ||
                           device_->GetPlatform()==rhi::RHIPlatform::D3D12 ||
                           (device_->GetPlatform()==rhi::RHIPlatform::Metal &&
                            std::getenv("PRIMAL_METAL_MEASURED_GEOMETRY") &&
                            std::strcmp(std::getenv("PRIMAL_METAL_MEASURED_GEOMETRY"),"1")==0)) &&
             requested && std::strcmp(requested,"1")==0 &&
             lookups_.size()==meshes_.size() && BuildOwnerCardDirectory(cards_,lookups_,directory);
-        const auto* source=built?directory.data():lookups_.data();
-        auto* lookup_data = static_cast<SurfaceCacheCardLookup*>(device_->MapBuffer(card_lookup_buffer_));
-        if (lookup_data) {
-            memcpy(lookup_data, source, lookups_.size() * sizeof(SurfaceCacheCardLookup));
-            device_->UnmapBuffer(card_lookup_buffer_);
-            owner_directory_ready_=built && card_data!=nullptr;
-        }
     }
 
-    // [WRC 计划 Stream D2]: 页表缓冲（card slot → 物理页坐标 pack）。
-    // v1（无淘汰）页表与 card.atlas_offset 逐字节等价——采样契约切换
-    // （SurfaceCacheData.glsl 过表寻址）为 D2 残项，随运行时迁移一起落地。
-    if (page_table_enabled_ && !page_table_.empty()) {
-        if (page_table_buffer_ == rhi::handles::INVALID_RESOURCE) {
-            rhi::BufferDesc desc{};
-            desc.size = max_cards_ * sizeof(uint32_t);
-            desc.type = rhi::BufferType::Structured;
-            desc.usage = rhi::GPUMemoryUsage::Dynamic;
-            desc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
-            desc.structured.elementCount = max_cards_;
-            desc.structured.elementStride = sizeof(uint32_t);
-            page_table_buffer_ = device_->CreateBuffer(desc);
-        }
-        if (page_table_buffer_ != rhi::handles::INVALID_RESOURCE) {
-            auto* pt = static_cast<uint32_t*>(device_->MapBuffer(page_table_buffer_));
-            if (pt) {
-                memcpy(pt, page_table_.data(), page_table_.size() * sizeof(uint32_t));
-                device_->UnmapBuffer(page_table_buffer_);
-            }
-        }
+    PendingCardBuffers next{*device_};
+    // A registered instance needs a lookup even when all its cards were
+    // culled or the atlas is full. The card limit does not bound this table.
+    const bool grow = lookups_.size() > lookup_capacity_;
+    if (grow) {
+        next.lookup = CreateCardBuffer<SurfaceCacheCardLookup>(*device_, lookups_.size());
+        if (next.lookup == rhi::handles::INVALID_RESOURCE) return false;
     }
+    const bool addPages = !page_table_.empty() && page_table_buffer_ == rhi::handles::INVALID_RESOURCE;
+    if (addPages) {
+        next.pages = CreateCardBuffer<u32>(*device_, max_cards_);
+        if (next.pages == rhi::handles::INVALID_RESOURCE) return false;
+    }
+    if (!cards_.empty()) {
+        next.offsets = CreateCardBuffer<u32>(*device_, offsets.size());
+        if (next.offsets == rhi::handles::INVALID_RESOURCE) return false;
+        next.indices = CreateCardBuffer<u32>(*device_, indices.size());
+        if (next.indices == rhi::handles::INVALID_RESOURCE) return false;
+    }
+
+    // The owner has drained the old generation. In-place buffers may have
+    // changed on failure, so every table remains hidden until the full retry.
+    if (!UploadCardBuffer(*device_, card_data_buffer_, cards_, max_cards_) ||
+        !UploadCardBuffer(*device_, grow ? next.lookup : card_lookup_buffer_, built ? directory : lookups_,
+                          grow ? lookups_.size() : lookup_capacity_) ||
+        !UploadCardBuffer(*device_, addPages ? next.pages : page_table_buffer_, page_table_, max_cards_) ||
+        !UploadCardBuffer(*device_, next.offsets, offsets, offsets.size()) ||
+        !UploadCardBuffer(*device_, next.indices, indices, indices.size())) return false;
+
+    if (grow) {
+        std::swap(card_lookup_buffer_, next.lookup);
+        lookup_capacity_ = static_cast<u32>(lookups_.size());
+    }
+    if (addPages || page_table_.empty()) std::swap(page_table_buffer_, next.pages);
+    std::swap(grid_offsets_buffer_, next.offsets);
+    std::swap(grid_cards_buffer_, next.indices);
+    owner_directory_ready_ = built;
+    return true;
 }
 
 } // namespace

@@ -99,6 +99,9 @@ public:
     
     // Metal 特有扩展
     void BindComputeBuffers(u32 firstSlot, u32 slotCount, const ResourceHandle* buffers, const u64* offsets);
+    void BeginComputePassWithTimestamps(QueryPoolHandle queryPool, u32 beginIndex, u32 endIndex);
+    void BeginBlitPassWithTimestamps(QueryPoolHandle queryPool, u32 beginIndex, u32 endIndex);
+    double GetLastGpuDurationMs() const { return lastGpuDurationMs_; }
 
     MTL::RenderCommandEncoder* GetCurrentRenderEncoder() const { return (MTL::RenderCommandEncoder*)currentEncoder_; }
 
@@ -152,6 +155,15 @@ private:
     
     // 当前活动编码器状态
     enum class EncoderType { None, Render, Compute, Blit };
+    struct PendingEncoderTimestamp {
+        QueryPoolHandle pool = handles::INVALID_QUERY_POOL;
+        u32 beginIndex = 0;
+        u32 endIndex = 0;
+        bool active = false;
+    };
+    PendingEncoderTimestamp pendingComputeTimestamp_{};
+    PendingEncoderTimestamp pendingBlitTimestamp_{};
+    double lastGpuDurationMs_ = 0.0;
     EncoderType currentEncoderType_{EncoderType::None};
     MTL::CommandEncoder* currentEncoder_{nullptr};
     

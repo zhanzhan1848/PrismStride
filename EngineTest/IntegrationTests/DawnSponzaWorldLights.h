@@ -16,12 +16,15 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <numbers>
 #include <sstream>
 #include <string>
 #include <vector>
+#include <type_traits>
+#include <cstddef>
 
 namespace prism::tests::dawn_sponza {
 
@@ -29,9 +32,15 @@ using namespace prism::graphics;
 using namespace prism::graphics::rhi;
 namespace rhimath = prism::graphics::rhi::math;
 
+// Shared browser WebGPU verification & live telemetry cadence (aligned between mode 11 & mode 12).
+inline constexpr u32 kWebGPULiveWarmupFrames = 5u;
+inline constexpr u32 kWebGPUReportSteadyFrames = 30u;
+inline constexpr u32 kWebGPULivePublishIntervalFrames = 30u;
+
 struct DawnWorldGITier {
     const char* name = "High";
     u32 maxStorageBuffersPerStage = 8;
+    u32 maxStorageTexturesPerStage = 8;
     u64 maxStorageBufferBindingSize = 128ull * 1024ull * 1024ull;
     u32 maxTextureDimension2D = 8192;
     u32 shadowPageSide = 256;    // 4x4 atlas = 1024x1024 (High) or 512x512 (Balanced/Constrained)
@@ -41,6 +50,8 @@ struct DawnWorldGITier {
     u32 bounceSpacing = 64;      // frozen V5 64px tile -> 8px fine-field
     bool fineField = true;
     bool dynamicReconstruction = false; // Play has moving emitters even when the camera is still.
+    bool storageTextures8SlotSupported = true;
+    bool storageTextures8SlotFallback = false;
 };
 
 inline DawnWorldGITier SelectDawnWorldGITier(DawnDevice& device, bool interactiveBrowser = false) {
@@ -48,9 +59,13 @@ inline DawnWorldGITier SelectDawnWorldGITier(DawnDevice& device, bool interactiv
     WGPULimits limits = WGPU_LIMITS_INIT;
     if (wgpuDeviceGetLimits(device.GetNativeDevice(), &limits) == WGPUStatus_Success) {
         tier.maxStorageBuffersPerStage = limits.maxStorageBuffersPerShaderStage;
+        tier.maxStorageTexturesPerStage = limits.maxStorageTexturesPerShaderStage;
         tier.maxStorageBufferBindingSize = limits.maxStorageBufferBindingSize;
         tier.maxTextureDimension2D = limits.maxTextureDimension2D;
     }
+    tier.storageTextures8SlotSupported =
+        device.Supports8StorageTexturesPerStage() && tier.maxStorageTexturesPerStage >= 8;
+    tier.storageTextures8SlotFallback = !tier.storageTextures8SlotSupported;
     const char* forcedTier = std::getenv("PRIMAL_DAWN_GI_TIER");
     if (forcedTier && std::strcmp(forcedTier, "constrained") == 0) {
         tier.name = "Constrained";
@@ -77,7 +92,10 @@ inline DawnWorldGITier SelectDawnWorldGITier(DawnDevice& device, bool interactiv
     }
     if (const char* s = std::getenv("PRIMAL_WORLD_BOUNCE_SAMPLES"); s && *s) {
         const u32 v = static_cast<u32>(std::atoi(s));
-        if (v == 64 || v == 128 || v == 256 || v == 512) tier.bounceSamples = v;
+        // P0 tiers use 64/128/256/512; diagnostic runs may use lower spp (8/16/32).
+        if (v == 8 || v == 16 || v == 32 || v == 64 || v == 128 || v == 256 || v == 512) {
+            tier.bounceSamples = v;
+        }
     }
     if (const char* sp = std::getenv("PRIMAL_WORLD_BOUNCE_SPACING"); sp && *sp) {
         const u32 v = static_cast<u32>(std::atoi(sp));
@@ -298,7 +316,7 @@ public:
 
     struct alignas(16) BounceView {
         rhimath::m4x4 inverseVP;
-        float jitter[4]{};
+        float jitter[4]{}; // xy: raster jitter, z: first bounce tile row
         u32 counts[4]{}; // cards, owners, sampleCount, phaseFlags
         rhimath::m4x4 forward[16]{};
         float poses[16][4]{};
@@ -755,14 +773,19 @@ public:
     }
 
     // Record Deferred multi-light direct + WorldBounceReference + WorldBounceReconstruct
+    // Complete each band before overwriting the slot's bounce uniform.
+    // The ordinary renderer records a single dispatch and never waits here.
+    template<class CompleteRows = std::nullptr_t>
     bool RecordLightingAndBounce(DawnCommandBuffer& cmd, u32 frame,
                                  const rhimath::m4x4& viewProj, const rhimath::v3& cameraPos,
                                  bool skyEnabled, bool useCSMForSun0,
                                  const rhimath::v3& sunDir = {0.5f, -0.7f, 0.3f},
                                  const rhimath::v3& sunColor = {1.0f, 0.96f, 0.90f},
                                  bool runBounce = true,
-                                 std::array<float, 2> jitter = {0.0f, 0.0f}) {
-        if (!ready_ || !geometryReady_) return false;
+                                 std::array<float, 2> jitter = {0.0f, 0.0f},
+                                 u32 batchRows = 0, CompleteRows completeRows = nullptr) {
+        constexpr bool segmented = !std::is_same_v<CompleteRows, std::nullptr_t>;
+        if (!ready_ || !geometryReady_ || (segmented ? (!runBounce || !batchRows || !gridH_) : batchRows != 0u)) return false;
         auto& slot = slots_[frame % 3];
 
         // 1. Pack & upload WorldLightsBuffer (16B header + N*112B records, padded >= 128B)
@@ -854,7 +877,12 @@ public:
             cmd.BindComputePipeline(deferredPipeline_);
             DescriptorSetHandle sets[] = {slot.deferredSet0, slot.group1Set};
             cmd.BindDescriptorSets(PipelineBindPoint::Compute, deferredPipeLayout_, 0, 2, sets, 0, nullptr);
+            [[maybe_unused]] u32 beforeDispatch = 0;
+            if constexpr (segmented) beforeDispatch = cmd.GetStats().computeDispatchCount;
             cmd.Dispatch((width_ + 7u) / 8u, (height_ + 7u) / 8u, 1u);
+            if constexpr (segmented) {
+                if (cmd.GetStats().computeDispatchCount != beforeDispatch + 1u) return false;
+            }
             cmd.MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::AllCommands,
                               AccessFlag::ShaderWrite, AccessFlag::MemoryRead);
         }
@@ -884,7 +912,6 @@ public:
                 bv.poses[h][2] = historyValid_[h] ? 1.0f : 0.0f;
                 bv.poses[h][3] = 0.0f;
             }
-            if (!device_->UpdateBufferData(slot.bounceUbo, &bv, sizeof(bv))) return false;
 
             DescriptorImageInfo refImgs[6] = {
                 {handles::INVALID_SAMPLER, gbuf_[0], ResourceState::ShaderResource},
@@ -912,13 +939,28 @@ public:
 
             cmd.MemoryBarrier(PipelineStage::AllCommands, PipelineStage::ComputeShader,
                               AccessFlag::MemoryWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
-            cmd.BindComputePipeline(bounceRefPipeline_);
             DescriptorSetHandle refSets[] = {slot.bounceRefSet0, slot.group1Set};
-            cmd.BindDescriptorSets(PipelineBindPoint::Compute, bounceRefPipeLayout_, 0, 2, refSets, 0, nullptr);
-            cmd.Dispatch(gridW_, gridH_, 1u);
-            cmd.MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
-                              AccessFlag::ShaderWrite, AccessFlag::ShaderRead);
-
+            for (u32 first = 0; first < gridH_;) {
+                const u32 rows = segmented ? std::min(batchRows, gridH_ - first) : gridH_;
+                bv.jitter[2] = static_cast<float>(first);
+                if (!device_->UpdateBufferData(slot.bounceUbo, &bv, sizeof(bv))) return false;
+                cmd.BindComputePipeline(bounceRefPipeline_);
+                cmd.BindDescriptorSets(PipelineBindPoint::Compute, bounceRefPipeLayout_, 0, 2, refSets, 0, nullptr);
+                [[maybe_unused]] u32 beforeDispatch = 0;
+                if constexpr (segmented) beforeDispatch = cmd.GetStats().computeDispatchCount;
+                cmd.Dispatch(gridW_, rows, 1u);
+                if constexpr (segmented) {
+                    if (cmd.GetStats().computeDispatchCount != beforeDispatch + 1u) return false;
+                }
+                cmd.MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
+                                  AccessFlag::ShaderWrite, AccessFlag::ShaderRead);
+                if constexpr (segmented) {
+                    if (!completeRows(gridW_, first, rows)) return false;
+                }
+                first += rows;
+            }
+            // Reconstruct once using the whole coarse grid. The decoder uses
+            // jitter.xy only. Its single phase update is independent of bands.
             DescriptorImageInfo recImgs[4] = {
                 {handles::INVALID_SAMPLER, gbuf_[0], ResourceState::ShaderResource},
                 {handles::INVALID_SAMPLER, gbuf_[1], ResourceState::ShaderResource},
@@ -940,12 +982,123 @@ public:
 
             cmd.BindComputePipeline(bounceRecPipeline_);
             cmd.BindDescriptorSets(PipelineBindPoint::Compute, bounceRecPipeLayout_, 0, 1, &slot.bounceRecSet0, 0, nullptr);
+            [[maybe_unused]] u32 beforeDispatch = 0;
+            if constexpr (segmented) beforeDispatch = cmd.GetStats().computeDispatchCount;
             cmd.Dispatch((recW_ + 7u) / 8u, (recH_ + 7u) / 8u, 1u);
+            if constexpr (segmented) {
+                if (cmd.GetStats().computeDispatchCount != beforeDispatch + 1u) return false;
+            }
             cmd.MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::AllCommands,
                               AccessFlag::ShaderWrite, AccessFlag::MemoryRead);
 
             bouncePhaseCount_++;
         }
+        return true;
+    }
+
+    // Lightweight 1x1x1, 1-sample warmup submission for bounceRefPipeline_ and
+    // bounceRecPipeline_ so cold shader/PSO compilation completes before steady
+    // MeasureFrame timing without altering tier_.bounceSamples or bounce history.
+    bool RecordBounceWarmup(DawnCommandBuffer& cmd, u32 frame, const rhimath::m4x4& viewProj) {
+        if (!ready_ || !geometryReady_) return false;
+        auto& slot = slots_[frame % 3];
+
+        const u32 count = static_cast<u32>(packedLights_.size());
+        const u32 pages = static_cast<u32>(activePages_.size());
+        const u32 header[4] = {
+            kWorldLightRecordVersion,
+            count,
+            geometryReady_ ? 1u : 0u,
+            (pages & 0xffffu) | ((tier_.rectSampleSide & 0xffffu) << 16u)
+        };
+        const u64 uploadBytes = std::max<u64>(16u + u64(count) * sizeof(WorldLightRecord), 128u);
+        std::vector<u8> tableBytes(uploadBytes, 0);
+        std::memcpy(tableBytes.data(), header, 16);
+        if (count > 0) {
+            std::memcpy(tableBytes.data() + 16, packedLights_.data(), u64(count) * sizeof(WorldLightRecord));
+        }
+        if (!device_->UpdateBufferData(slot.lightsBuf, tableBytes.data(), uploadBytes)) return false;
+
+        {
+            DescriptorBufferInfo bi[5] = {
+                {slot.lightsBuf, 0, uploadBytes},
+                {bvh_[0], 0, bvhBytes_[0]},
+                {bvh_[1], 0, bvhBytes_[1]},
+                {bvh_[2], 0, bvhBytes_[2]},
+                {bvh_[3], 0, bvhBytes_[3]},
+            };
+            WriteDescriptorSet w[5]{};
+            for (u32 i = 0; i < 5; ++i) {
+                w[i] = {slot.group1Set, i, 0, 1, DescriptorType::StorageBuffer, nullptr, &bi[i]};
+            }
+            device_->UpdateDescriptorSets(5, w);
+        }
+
+        BounceView bv{};
+        bv.inverseVP = rhimath::Inverse(viewProj);
+        bv.counts[0] = cardCount_;
+        bv.counts[1] = ownerCount_;
+        bv.counts[2] = 1u; // minimal 1-sample warmup; never alters tier_.bounceSamples
+        bv.counts[3] = 1u | (tier_.fineField ? 0x200u : 0u);
+        if (!device_->UpdateBufferData(slot.bounceUbo, &bv, sizeof(bv))) return false;
+
+        DescriptorImageInfo refImgs[6] = {
+            {handles::INVALID_SAMPLER, gbuf_[0], ResourceState::ShaderResource},
+            {handles::INVALID_SAMPLER, gbuf_[1], ResourceState::ShaderResource},
+            {handles::INVALID_SAMPLER, cardTex_[0], ResourceState::ShaderResource},
+            {handles::INVALID_SAMPLER, cardTex_[1], ResourceState::ShaderResource},
+            {handles::INVALID_SAMPLER, cardTex_[2], ResourceState::ShaderResource},
+            {handles::INVALID_SAMPLER, bounceCoarse_, ResourceState::UnorderedAccess},
+        };
+        DescriptorBufferInfo refBufs[4] = {
+            {slot.bounceUbo, 0, sizeof(BounceView)},
+            {ownersBuf_, 0, ownersBytes_},
+            {cardsBuf_, 0, cardsBytes_},
+            {bounceHistory_, 0, historyBytes_},
+        };
+        WriteDescriptorSet wRef[10]{};
+        wRef[0] = {slot.bounceRefSet0, 0, 0, 1, DescriptorType::SampledDepthImage, &refImgs[0], nullptr};
+        for (u32 i = 1; i <= 4; ++i)
+            wRef[i] = {slot.bounceRefSet0, i, 0, 1, DescriptorType::SampledImage, &refImgs[i], nullptr};
+        wRef[5] = {slot.bounceRefSet0, 5, 0, 1, DescriptorType::StorageImage, &refImgs[5], nullptr};
+        wRef[6] = {slot.bounceRefSet0, 6, 0, 1, DescriptorType::UniformBuffer, nullptr, &refBufs[0]};
+        for (u32 i = 7; i <= 9; ++i)
+            wRef[i] = {slot.bounceRefSet0, i, 0, 1, DescriptorType::StorageBuffer, nullptr, &refBufs[i - 6]};
+        device_->UpdateDescriptorSets(10, wRef);
+
+        cmd.MemoryBarrier(PipelineStage::AllCommands, PipelineStage::ComputeShader,
+                          AccessFlag::MemoryWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
+        cmd.BindComputePipeline(bounceRefPipeline_);
+        DescriptorSetHandle refSets[] = {slot.bounceRefSet0, slot.group1Set};
+        cmd.BindDescriptorSets(PipelineBindPoint::Compute, bounceRefPipeLayout_, 0, 2, refSets, 0, nullptr);
+        cmd.Dispatch(1u, 1u, 1u);
+        cmd.MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
+                          AccessFlag::ShaderWrite, AccessFlag::ShaderRead);
+
+        DescriptorImageInfo recImgs[4] = {
+            {handles::INVALID_SAMPLER, gbuf_[0], ResourceState::ShaderResource},
+            {handles::INVALID_SAMPLER, gbuf_[1], ResourceState::ShaderResource},
+            {handles::INVALID_SAMPLER, bounceCoarse_, ResourceState::ShaderResource},
+            {handles::INVALID_SAMPLER, bounceReconstructed_, ResourceState::UnorderedAccess},
+        };
+        DescriptorBufferInfo recBufs[2] = {
+            {slot.bounceUbo, 0, sizeof(BounceView)},
+            {bounceHistory_, 0, historyBytes_},
+        };
+        WriteDescriptorSet wRec[6]{};
+        wRec[0] = {slot.bounceRecSet0, 0, 0, 1, DescriptorType::SampledDepthImage, &recImgs[0], nullptr};
+        wRec[1] = {slot.bounceRecSet0, 1, 0, 1, DescriptorType::SampledImage, &recImgs[1], nullptr};
+        wRec[2] = {slot.bounceRecSet0, 2, 0, 1, DescriptorType::SampledImage, &recImgs[2], nullptr};
+        wRec[3] = {slot.bounceRecSet0, 3, 0, 1, DescriptorType::StorageImage, &recImgs[3], nullptr};
+        wRec[4] = {slot.bounceRecSet0, 4, 0, 1, DescriptorType::UniformBuffer, nullptr, &recBufs[0]};
+        wRec[5] = {slot.bounceRecSet0, 5, 0, 1, DescriptorType::StorageBuffer, nullptr, &recBufs[1]};
+        device_->UpdateDescriptorSets(6, wRec);
+
+        cmd.BindComputePipeline(bounceRecPipeline_);
+        cmd.BindDescriptorSets(PipelineBindPoint::Compute, bounceRecPipeLayout_, 0, 1, &slot.bounceRecSet0, 0, nullptr);
+        cmd.Dispatch(1u, 1u, 1u);
+        cmd.MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::AllCommands,
+                          AccessFlag::ShaderWrite, AccessFlag::MemoryRead);
         return true;
     }
 

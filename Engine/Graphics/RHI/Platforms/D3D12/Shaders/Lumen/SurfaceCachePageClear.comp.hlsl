@@ -17,6 +17,8 @@ void main(StageInput input)
 {
     uint tid = input.dispatchThreadID.x;
     uint count = rb.Load(0);
+    // A leading zero-area rectangle preserves the existing rectangle ABI.
+    bool mainOnly = count > 1u && rb.Load(12) == 0u && rb.Load(16) == 0u;
     for (uint r = 0u; r < count; r++)
     {
         uint base = 1u + (r * 4u);
@@ -32,6 +34,7 @@ void main(StageInput input)
         lighting0[uv] = 0.0f.xxxx;
         lighting1[uv] = 0.0f.xxxx;
         lighting2[uv] = 0.0f.xxxx;
+        if (mainOnly) return;
         nodirect0[uv] = 0.0f.xxxx;
         nodirect1[uv] = 0.0f.xxxx;
         nodirect2[uv] = 0.0f.xxxx;

@@ -385,7 +385,7 @@ struct DeviceFixture {
         vk = static_cast<VulkanDevice*>(base);
         return true;
     }
-    ~DeviceFixture() { if (base) base->Shutdown(); }
+    ~DeviceFixture() { DestroyRHIDevice(base); }
 };
 
 // Upload cube pixels: a single staging buffer + 6 layer-targeted CopyBufferToTexture.

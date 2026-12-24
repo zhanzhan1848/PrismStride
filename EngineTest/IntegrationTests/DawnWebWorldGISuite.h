@@ -21,6 +21,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <numbers>
 #include <sstream>
@@ -177,8 +178,17 @@ public:
     };
 
     bool Initialize() {
+        const auto initStart = std::chrono::steady_clock::now();
         width_ = 1280;
         height_ = 720;
+        if (const char* wEnv = std::getenv("PRIMAL_WEBGPU_WIDTH"); wEnv && *wEnv) {
+            const int v = std::atoi(wEnv);
+            if (v > 0) width_ = static_cast<u32>(v);
+        }
+        if (const char* hEnv = std::getenv("PRIMAL_WEBGPU_HEIGHT"); hEnv && *hEnv) {
+            const int v = std::atoi(hEnv);
+            if (v > 0) height_ = static_cast<u32>(v);
+        }
         platform::window_init_info wi{};
         wi.width = width_;
         wi.height = height_;
@@ -269,6 +279,8 @@ public:
         tone_.bloomIntensity = 0.0f;
 
         RebuildScene(false);
+        initCompileMs_ = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - initStart).count();
         RunVerificationAndPublish();
         // Leave scene in onscreen multi-light view for live interactive frames & visual screenshot
         RebuildScene(false);
@@ -327,11 +339,12 @@ public:
         const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
         liveFrame_++;
         frameCounter_++;
-        if (liveFrame_ > 5) {
+        if (liveFrame_ > kWebGPULiveWarmupFrames) {
             liveMsSum_ += ms;
             liveMsCount_++;
         }
-        if (liveFrame_ == 30 || liveFrame_ == 60) {
+        if (liveFrame_ >= kWebGPULivePublishIntervalFrames &&
+            (liveFrame_ % kWebGPULivePublishIntervalFrames) == 0u) {
             const double avgMs = liveMsCount_ ? (liveMsSum_ / double(liveMsCount_)) : ms;
             EM_ASM({
                 var o = {};
@@ -456,7 +469,60 @@ private:
         worldGI_.UpdateGeometry(scene, ownerMats);
     }
 
+    void WarmupPipelines(rhimath::v3 eye, rhimath::v3 target, double& stage1Ms, double& bounceWarmupMs) {
+        const rhimath::m4x4 vp = MakeCameraVP(eye, target);
+        UploadBoxUniforms(vp);
+
+        // Stage 1: warm up local shadow raster, GBuffer raster, and deferred lighting
+        // compute pipeline without running the heavy multi-sample bounce pass yet.
+        const auto s1Start = std::chrono::steady_clock::now();
+        bool stage1Ok = false;
+        {
+            auto cmdH = device_->CreateCommandBuffer(CommandQueueType::Graphics);
+            auto* cmd = device_->GetCommandBuffer(cmdH);
+            cmd->Begin();
+            worldGI_.RecordLocalShadows(*cmd, frameCounter_, 12.0f, [&](DawnCommandBuffer& c) { DrawBoxes(c, false); });
+            RecordGBuffer(*cmd);
+            worldGI_.RecordLightingAndBounce(*cmd, frameCounter_, vp, eye, false, false,
+                                             {0.5f, -0.7f, 0.3f}, {1.0f, 0.96f, 0.90f}, false);
+            cmd->End();
+            QueueSubmitInfo submit{}; submit.cmdBuffer = cmdH;
+            device_->Submit(submit);
+            stage1Ok = cmd->WaitForCompletionWithTimeout(kDawnWarmupQueueWaitTimeoutMs);
+            device_->DestroyCommandBuffer(cmdH);
+            frameCounter_++;
+        }
+        stage1Ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - s1Start).count();
+
+        // Stage 2: warm up WorldBounceReference & WorldBounceReconstruct compute PSOs
+        // with a minimal 1x1x1, 1-sample dispatch so cold driver compilation completes
+        // before the first full MeasureFrame submission.
+        const auto s2Start = std::chrono::steady_clock::now();
+        bool bounceOk = false;
+        if (!device_->IsDeviceLost()) {
+            auto cmdH = device_->CreateCommandBuffer(CommandQueueType::Graphics);
+            auto* cmd = device_->GetCommandBuffer(cmdH);
+            cmd->Begin();
+            worldGI_.RecordBounceWarmup(*cmd, frameCounter_, vp);
+            cmd->End();
+            QueueSubmitInfo submit{}; submit.cmdBuffer = cmdH;
+            device_->Submit(submit);
+            bounceOk = cmd->WaitForCompletionWithTimeout(kDawnWarmupQueueWaitTimeoutMs);
+            device_->DestroyCommandBuffer(cmdH);
+            frameCounter_++;
+        }
+        bounceWarmupMs = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - s2Start).count();
+
+        worldGI_.InvalidateBounceHistory();
+        std::printf("[WEBGPU_WORLD_GI_TIMING] tier=%s phase=warmup init_compile_ms=%.2f warmup_stage1_ms=%.2f warmup_bounce_ms=%.2f warmup_total_ms=%.2f stage1_ok=%d bounce_ok=%d\n",
+                    tier_.name, initCompileMs_, stage1Ms, bounceWarmupMs, stage1Ms + bounceWarmupMs,
+                    stage1Ok ? 1 : 0, bounceOk ? 1 : 0);
+    }
+
     FrameSample MeasureFrame(rhimath::v3 eye, rhimath::v3 target, std::array<float, 3> centerAlbedo) {
+        const auto frameStart = std::chrono::steady_clock::now();
         const rhimath::m4x4 vp = MakeCameraVP(eye, target);
         UploadBoxUniforms(vp);
 
@@ -486,8 +552,26 @@ private:
         cmd->End();
         QueueSubmitInfo submit{}; submit.cmdBuffer = cmdH;
         device_->Submit(submit);
-        cmd->WaitForCompletion();
+        const bool completed = cmd->WaitForCompletion();
         device_->DestroyCommandBuffer(cmdH);
+
+        const double frameMs = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - frameStart).count();
+        if (!firstFrameRecorded_) {
+            firstFrameRecorded_ = true;
+            firstFrameMs_ = frameMs;
+            std::printf("[WEBGPU_WORLD_GI_TIMING] tier=%s phase=first_frame first_frame_ms=%.2f completed=%d\n",
+                        tier_.name, firstFrameMs_, completed ? 1 : 0);
+        } else {
+            steadyFrameMsSum_ += frameMs;
+            if (frameMs > steadyFrameMsMax_) steadyFrameMsMax_ = frameMs;
+            steadyFrameCount_++;
+        }
+
+        if (!completed || device_->IsDeviceLost()) {
+            device_->DestroyBuffer(rb);
+            return {};
+        }
 
         const auto* mapped = static_cast<const u8*>(device_->MapBuffer(rb, 0, blockBytes * 2));
         auto avgBlock = [&](u64 baseOff) -> std::array<float, 3> {
@@ -523,10 +607,22 @@ private:
         const auto spot = MakeTwoRoomSpot();
         worldGI_.SetLights({&spot, 1}, 1.0f);
 
+        firstFrameRecorded_ = false;
+        firstFrameMs_ = 0.0;
+        steadyFrameMsSum_ = 0.0;
+        steadyFrameMsMax_ = 0.0;
+        steadyFrameCount_ = 0;
+        double warmupStage1Ms = 0.0;
+        double warmupBounceMs = 0.0;
+        WarmupPipelines({2.0f, 1.0f, -1.6f}, {1.0f, 0.0f, -0.25f}, warmupStage1Ms, warmupBounceMs);
+
         auto settle = [&](rhimath::v3 eye, rhimath::v3 target, std::array<float, 3> alb, u32 n) {
             worldGI_.InvalidateBounceHistory();
             FrameSample s{};
-            for (u32 i = 0; i < n; ++i) s = MeasureFrame(eye, target, alb);
+            for (u32 i = 0; i < n; ++i) {
+                if (device_->IsDeviceLost()) break;
+                s = MeasureFrame(eye, target, alb);
+            }
             return s;
         };
 
@@ -569,15 +665,34 @@ private:
         const bool passMulti = worldGI_.ActiveShadowPages() == 7 && multiSample.direct[2] > 0.1f && multiSample.indirectRadiance[0] > 0.01f;
         const bool allPass = passOn && passOff && passSealed && passDoor && passRot && passMulti;
 
+        const double warmupTotalMs = warmupStage1Ms + warmupBounceMs;
+        const double steadyAvgMs = steadyFrameCount_ ? (steadyFrameMsSum_ / double(steadyFrameCount_)) : 0.0;
+        std::printf("[WEBGPU_WORLD_GI_TIMING] tier=%s phase=summary init_compile_ms=%.2f warmup_stage1_ms=%.2f warmup_bounce_ms=%.2f warmup_total_ms=%.2f first_frame_ms=%.2f steady_frame_avg_ms=%.2f steady_frame_max_ms=%.2f steady_frames=%u\n",
+                    tier_.name, initCompileMs_, warmupStage1Ms, warmupBounceMs, warmupTotalMs,
+                    firstFrameMs_, steadyAvgMs, steadyFrameMsMax_, steadyFrameCount_);
+
         std::ostringstream json;
         json << "{"
              << "\"passed\":" << (allPass ? "true" : "false") << ","
              << "\"tier\":\"" << tier_.name << "\","
+             << "\"timings\":{"
+               << "\"initCompileMs\":" << initCompileMs_ << ","
+               << "\"warmupStage1Ms\":" << warmupStage1Ms << ","
+               << "\"warmupBounceMs\":" << warmupBounceMs << ","
+               << "\"warmupTotalMs\":" << warmupTotalMs << ","
+               << "\"firstFrameMs\":" << firstFrameMs_ << ","
+               << "\"steadyFrameAvgMs\":" << steadyAvgMs << ","
+               << "\"steadyFrameMaxMs\":" << steadyFrameMsMax_ << ","
+               << "\"steadyFrameCount\":" << steadyFrameCount_
+             << "},"
              << "\"limits\":{"
                << "\"maxStorageBuffersPerShaderStage\":" << tier_.maxStorageBuffersPerStage << ","
+               << "\"maxStorageTexturesPerShaderStage\":" << tier_.maxStorageTexturesPerStage << ","
                << "\"maxStorageBufferBindingSize\":" << tier_.maxStorageBufferBindingSize << ","
                << "\"maxTextureDimension2D\":" << tier_.maxTextureDimension2D
              << "},"
+             << "\"capabilityFallback\":" << (tier_.storageTextures8SlotFallback ? "true" : "false") << ","
+             << "\"storageTextures8SlotSupported\":" << (tier_.storageTextures8SlotSupported ? "true" : "false") << ","
              << "\"config\":{"
                << "\"shadowPageSide\":" << tier_.shadowPageSide << ","
                << "\"rectSamples\":" << (tier_.rectSampleSide * tier_.rectSampleSide) << ","
@@ -634,6 +749,12 @@ private:
     u32 liveFrame_ = 0;
     double liveMsSum_ = 0.0;
     u32 liveMsCount_ = 0;
+    double initCompileMs_ = 0.0;
+    bool firstFrameRecorded_ = false;
+    double firstFrameMs_ = 0.0;
+    double steadyFrameMsSum_ = 0.0;
+    double steadyFrameMsMax_ = 0.0;
+    u32 steadyFrameCount_ = 0;
     std::chrono::steady_clock::time_point liveStart_;
 };
 

@@ -11,6 +11,7 @@
 //   stage4_cluster_expansion         — single-threaded deterministic expand
 //   stage5_occlusion_culling         — HZB-based occlusion (gated by uniform)
 //   stage6_compact_visible_list      — atomic compaction
+//   stage6_compact_stable            — optional stable compaction (one workgroup)
 //   stage7_build_indirect_commands   — single-thread indirect args build
 //
 // Bindings (single WebGPU namespace; mirrors C++ culling_descriptor_layout_):
@@ -107,8 +108,7 @@ struct CullingUniforms {
 
 // 48 bytes/entry — matches C++ allocation (12 u32s). Use individual f32s
 // instead of vec3 to keep tight 4-byte alignment and avoid WGSL's vec3
-// 16-byte alignment rule. Order matches Metal ClusterVisibility minus the
-// 12 bytes of pre-float3 padding (which C++ allocation doesn't reserve).
+// 16-byte alignment rule. Matches Metal ClusterVisibility with packed_float3.
 struct ClusterVisibility {
     is_visible: u32,        //  0
     cluster_index: u32,     //  4
@@ -396,11 +396,14 @@ fn stage4_cluster_expansion(@builtin(global_invocation_id) gid: vec3<u32>) {
             lod_level = load_instance_vis(instance_id).lod_level;
         }
 
+        let cluster_count = inst.meta0.w;
         let global_cluster_base = inst.meta1.x;
-        if (global_cluster_base >= uniforms.cluster_count) {
+        // Validate the entire map span without wrapping base + count. A
+        // single geometry can own more than 256 clusters.
+        if (global_cluster_base > uniforms.cluster_count ||
+            cluster_count > uniforms.cluster_count - global_cluster_base) {
             continue;
         }
-        let cluster_count = min(inst.meta0.w, uniforms.cluster_count - global_cluster_base);
 
         for (var i: u32 = 0u; i < cluster_count; i = i + 1u) {
             let cluster_map_idx = global_cluster_base + i;
@@ -417,8 +420,15 @@ fn stage4_cluster_expansion(@builtin(global_invocation_id) gid: vec3<u32>) {
             // bounds if globalMeshletIndex is OOB or uniform sentinel.
             var cluster_world_center = vec3<f32>(inst.bounds_center_x, inst.bounds_center_y, inst.bounds_center_z);
             var cluster_world_radius = inst.bounds_radius;
-            let cmap_entry = cluster_map[cluster_map_idx];
-            let meshlet_idx = cmap_entry.globalMeshletIndex;
+            // When the map is unavailable binding 12 holds only a placeholder.
+            // Test the real geometry pair before accessing even the first row.
+            var meshlet_idx = uniforms.total_meshlet_count;
+            if (uniforms.total_meshlet_count != 0u) {
+                let entry = cluster_map[cluster_map_idx];
+                if (entry.instanceIndex == instance_id) {
+                    meshlet_idx = entry.globalMeshletIndex;
+                }
+            }
             if (meshlet_idx < uniforms.total_meshlet_count) {
                 let m = meshlets[meshlet_idx];
                 // MeshletData packing (mirrors RHIMeshlet): cone1.w = center.x,
@@ -584,6 +594,57 @@ fn stage6_compact_visible_list(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 
+// One group owns the entire input. Each lane processes a contiguous slice,
+// so the prefix of 64 counts is also the prefix in Stage 4 input order.
+// The separate entry leaves the original dispatch and bindings unchanged.
+// Each nonempty slice lends one of its first row's three padding
+// words to the scan. This avoids a second resource and a Workgroup
+// array with an explicit ArrayStride in the pinned SPIR-V compiler.
+// Only word 9 is scratch. Stages 4 and 5 own words 0 through 8.
+fn stage6_offset(first: u32) -> u32 {
+    return first * 12u + 9u;
+}
+
+fn stage6_id(row: u32) -> u32 {
+    let base = row * 12u;
+    let id = cluster_visibility[base + 1u];
+    return select(0xFFFFFFFFu, id, cluster_visibility[base] != 0u && id < uniforms.cluster_count);
+}
+
+@compute @workgroup_size(64, 1, 1)
+fn stage6_compact_stable(@builtin(local_invocation_index) lane: u32) {
+    let total = min(atomicLoad(&cluster_visibility_counter), uniforms.cluster_count);
+    let width = (total + 63u) / 64u;
+    let first = lane * width;
+    let limit = min(first + width, total);
+    var count = 0u;
+    for (var i = first; i < limit; i++) {
+        if (stage6_id(i) != 0xFFFFFFFFu) { count++; }
+    }
+    if (first < total) { cluster_visibility[stage6_offset(first)] = count; }
+    storageBarrier();
+    if (lane == 0u) {
+        var prefix = 0u;
+        for (var start = 0u; start < total; start += width) {
+            let at = stage6_offset(start);
+            let n = cluster_visibility[at];
+            cluster_visibility[at] = prefix;
+            prefix += n;
+        }
+        atomicStore(&visible_counter, prefix);
+    }
+    storageBarrier();
+    if (first >= total) { return; }
+    var dst = cluster_visibility[stage6_offset(first)];
+    for (var i = first; i < limit; i++) {
+        let id = stage6_id(i);
+        if (id != 0xFFFFFFFFu) {
+            visible_cluster_list[dst] = id;
+            dst++;
+        }
+    }
+}
+
 // ---- Stage 7: Build indirect commands ---------------------------------------
 
 @compute @workgroup_size(64, 1, 1)
@@ -596,11 +657,8 @@ fn stage7_build_indirect_commands(@builtin(global_invocation_id) gid: vec3<u32>)
     if (visible_count > uniforms.cluster_count) {
         visible_count = uniforms.cluster_count;
     }
-    if (visible_count > MAX_INSTANCES) {
-        visible_count = MAX_INSTANCES;
-    }
 
-    // Matches Metal:1430 — 384 verts = 128 triangles (one meshlet's worth).
+    // One draw instance per visible cluster, independent of scene instance count.
     indirect_commands[0] = 384u;            // vertex_count
     indirect_commands[1] = visible_count;   // instance_count (one draw per visible meshlet)
     indirect_commands[2] = 0u;              // first_vertex

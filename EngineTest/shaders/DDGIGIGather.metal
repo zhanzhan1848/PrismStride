@@ -412,8 +412,15 @@ kernel void ddgi_gi_gather(
             lowFrequencyGI /= lowFrequencyW;
             // 45% 可见性抗拒漏光 + 55% 低频保底（细薄几何的探针被
             // Chebyshev 拒掉时近距反弹仍保留）。
-            result = mix(lowFrequencyGI, result, 0.45f);
+            float lowFrequencyBlend = fvMeta.w >= 0.0f
+                ? clamp(fvMeta.w, 0.0f, 1.0f) : 0.55f;
+            result = mix(result, lowFrequencyGI, lowFrequencyBlend);
         }
+        // Preserve aggregate visibility after normalized probe interpolation;
+        // otherwise uniformly rejected probes divide back to full energy.
+        const float visibilityConfidence = clamp(
+            totalW / max(lowFrequencyW, 1e-4f), 0.0f, 1.0f);
+        result *= visibilityConfidence;
 
         // Radiance-unit base for the specular blend (pre-correction scale);
         // the diffuse output gets the radiance→irradiance factor instead.

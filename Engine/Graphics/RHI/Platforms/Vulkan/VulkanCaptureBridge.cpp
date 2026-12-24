@@ -13,6 +13,8 @@
 
 #include "VulkanDevice.h"
 #include "VulkanTexture.h"
+#include "third_party/VulkanMemoryAllocator/include/vk_mem_alloc.h"
+#include "Graphics/RenderGraph/P0GraphMemory.h"
 #include "VulkanBackendLinks.h"
 
 namespace prism::graphics::rhicapture {
@@ -39,6 +41,54 @@ bool ResolveTextureVulkan(rhi::RHIDeviceBase& base, rhi::ResourceHandle handle,
 const bool kVulkanTextureResolverRegistered =
     (RegisterTextureResolver(rhi::RHIPlatform::Vulkan, &ResolveTextureVulkan), true);
 
+// Read-only queries, invoked only by the explicit P0 main-graph observer.
+bool ResolveGraphMemory(rhi::RHIDeviceBase& base, rhi::ResourceHandle handle,
+                        bool isTexture, GraphMemory& out) {
+    if (base.GetPlatform() != rhi::RHIPlatform::Vulkan) return false;
+    auto& device = static_cast<rhi::VulkanDevice&>(base);
+    VmaAllocation allocation{};
+    VkMemoryRequirements requirements{};
+    if (isTexture) {
+        auto* texture = device.GetTexture(handle);
+        if (!texture || !texture->GetNativeImage()) return false;
+        out.object = (u64)(uintptr_t)texture->GetNativeImage();
+        out.layout = static_cast<u32>(texture->GetCurrentLayout());
+        out.hasLayout = true; // tracked mip zero at encode end, not a GPU observation
+        allocation = texture->GetAllocation();
+        if (!allocation || texture->IsView()) return true;
+        VkMemoryDedicatedRequirements dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
+        VkMemoryRequirements2 details{VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, &dedicated};
+        VkImageMemoryRequirementsInfo2 image{VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2};
+        image.image = texture->GetNativeImage();
+        vkGetImageMemoryRequirements2(device.GetNativeDevice(), &image, &details);
+        requirements = details.memoryRequirements;
+        out.requirementsBytes = requirements.size;
+        out.memoryTypeBits = requirements.memoryTypeBits;
+        out.dedicatedRequired = dedicated.requiresDedicatedAllocation;
+        out.dedicatedPreferred = dedicated.prefersDedicatedAllocation;
+    } else {
+        if (handle > UINT32_MAX) return false; // Vulkan buffer lookup truncates to u32.
+        // The public diagnostic exposes the allocation only. Do not infer
+        // VkBuffer or its required alignment from the allocation offset.
+        allocation = device.GetBufferAllocation(handle);
+        if (!allocation) return false;
+    }
+    out.allocation = (u64)(uintptr_t)allocation;
+    VmaAllocationInfo2 info{};
+    vmaGetAllocationInfo2(device.GetVmaAllocator(), allocation, &info);
+    out.block = (u64)(uintptr_t)info.allocationInfo.deviceMemory;
+    out.offset = info.allocationInfo.offset;
+    out.bytes = info.allocationInfo.size;
+    out.blockBytes = info.blockSize;
+    out.dedicatedAllocation = info.dedicatedMemory;
+    out.alignment = requirements.alignment;
+    out.memoryType = info.allocationInfo.memoryType;
+    return true;
+}
+
+const bool kGraphMemoryRegistered =
+    (GraphMemorySlot(rhi::RHIPlatform::Vulkan) = &ResolveGraphMemory, true);
+
 } // namespace
 
 } // namespace prism::graphics::rhicapture
@@ -50,6 +100,7 @@ namespace prism::graphics::rhi {
 /// 静态对象即可强制链接器拉入整个翻译单元。幂等。
 void EnsureVulkanCaptureBridgeLinked() {
     (void)rhicapture::kVulkanTextureResolverRegistered;
+    (void)rhicapture::kGraphMemoryRegistered;
 }
 
 } // namespace prism::graphics::rhi

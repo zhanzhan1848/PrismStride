@@ -47,6 +47,7 @@ public:
 
     void Initialize(rhi::RHIDeviceBase* device, uint32_t atlas_size, uint32_t page_size, uint32_t max_cards,
                     float fallback_capture_near = -1.f);
+    void Shutdown();
     void RegisterMesh(const math::v3& aabb_min, const math::v3& aabb_max, uint32_t instance_id);
     // T4.2: register an instance whose mesh carries offline card bake data.
     // Baked cards are mesh-local; `world` places them into the same space the
@@ -71,7 +72,15 @@ public:
         }
         return false;
     }
+    // Single render thread. Before a dirty rebuild the owner must retire every
+    // old GPU reader and discard any unsubmitted command referencing these
+    // buffers. As with Shutdown, a frame index alone is not a completion proof.
+    // The CPU layout remains available to hosts that upload it independently.
     void RebuildCardAllocation();
+    [[nodiscard]] bool TryRebuildCardAllocation();
+    // A pending RebuildInstance does not unpublish the current GPU layout.
+    // After upload failure the whole view is invalid until a successful retry.
+    bool HasValidUpload() const { return upload_valid_; }
 
     // ============================================================================
     // [WRC 计划 Stream D2/D3/E2]
@@ -90,7 +99,7 @@ public:
     bool IsPageTableEnabled() const { return page_table_enabled_; }
     /// D2: 页表（每卡一个 u32 = 页坐标 pack：x_page<<16 | y_page）。
     const std::vector<u32>& GetPageTable() const { return page_table_; }
-    rhi::ResourceHandle GetPageTableBuffer() const { return page_table_buffer_; }
+    rhi::ResourceHandle GetPageTableBuffer() const { return upload_valid_ ? page_table_buffer_ : rhi::handles::INVALID_RESOURCE; }
     /// D3: 卡片服务新近度（LightEval Top-K / card-view capture 两侧刷新）。
     void TouchCard(u32 card_idx, u32 frame) {
         if (card_idx < card_last_touch_.size()) card_last_touch_[card_idx] = frame;
@@ -100,12 +109,12 @@ public:
     bool RebuildInstance(uint32_t instance_id,
                          const math::v3& aabb_min, const math::v3& aabb_max);
 
-    rhi::ResourceHandle GetCardDataBuffer() const { return card_data_buffer_; }
-    rhi::ResourceHandle GetCardLookupBuffer() const { return card_lookup_buffer_; }
-    rhi::ResourceHandle GetGridOffsetsBuffer() const { return grid_offsets_buffer_; }
-    rhi::ResourceHandle GetGridCardsBuffer() const { return grid_cards_buffer_; }
-    uint32_t GetCardCount() const { return card_count_; }
-    uint32_t GetLookupCount() const { return static_cast<uint32_t>(meshes_.size()); }
+    rhi::ResourceHandle GetCardDataBuffer() const { return upload_valid_ ? card_data_buffer_ : rhi::handles::INVALID_RESOURCE; }
+    rhi::ResourceHandle GetCardLookupBuffer() const { return upload_valid_ ? card_lookup_buffer_ : rhi::handles::INVALID_RESOURCE; }
+    rhi::ResourceHandle GetGridOffsetsBuffer() const { return upload_valid_ ? grid_offsets_buffer_ : rhi::handles::INVALID_RESOURCE; }
+    rhi::ResourceHandle GetGridCardsBuffer() const { return upload_valid_ ? grid_cards_buffer_ : rhi::handles::INVALID_RESOURCE; }
+    uint32_t GetCardCount() const { return upload_valid_ ? card_count_ : 0; }
+    uint32_t GetLookupCount() const { return upload_valid_ ? static_cast<uint32_t>(lookups_.size()) : 0; }
     // X2/A3: 配置容量（== LumenConfig::surface_cache_max_cards）。旧 SPGI 注入点
     // 上传的 cardCount 是该容量值；SurfaceCacheView 同时携带活跃值与容量。
     uint32_t GetMaxCardCount() const { return max_cards_; }
@@ -118,7 +127,7 @@ public:
     // [Phase 0 仪表]：本次分配中因全局 max_cards 被截断（capacity_full）的
     // 实例数——卡数膨胀风险的直接观测量（对齐计划 §4 Phase 0）。
     uint32_t GetCapacityTruncatedMeshCount() const { return capacity_truncated_meshes_; }
-    // [P2] 分配纪元：每次 RebuildCardAllocation 递增。SurfaceCachePass 以此
+    // [P2] 分配纪元：每次完整上传成功后递增。SurfaceCachePass 以此
     // 门控静态页合成（合成内容随放置坐标/分辨率失效）。
     uint32_t GetAllocationEpoch() const { return allocation_epoch_; }
     // [P2] 本纪元内被挤页释放的 atlas rect（页复用拒绝旧引用：SurfaceCachePass
@@ -130,8 +139,9 @@ public:
     uint32_t GetStaticCardCount() const { return static_card_count_; }
 
 private:
-    void UploadToGPU();
-    void BuildCardGrid();
+    bool EnsureBaseBuffers();
+    bool UploadToGPU();
+    void BuildCardGrid(std::vector<u32>& offsets_buf, std::vector<u32>& flat_cards) const;
 
     rhi::RHIDeviceBase* device_ = nullptr;
     uint32_t atlas_size_ = 0;
@@ -149,6 +159,8 @@ private:
     uint32_t static_card_count_ = 0;
     std::vector<SurfaceCacheCardLookup> lookups_;
     bool owner_directory_ready_=false;
+    bool upload_valid_ = false;
+    uint32_t lookup_capacity_ = 0;
     uint32_t card_count_ = 0;
     uint32_t baked_mesh_count_ = 0;
     uint32_t fallback_mesh_count_ = 0;

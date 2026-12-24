@@ -83,7 +83,10 @@ private:
 // 静态注册：RenderGraph / 测试经中立 GetEntry() 分派。
 VulkanPassTimestampEntry gVulkanPassTimestampEntry;
 const bool gVulkanPassTimestampEntryRegistered =
-    (RegisterEntry(&gVulkanPassTimestampEntry), true);
+    (RegisterEntry(&gVulkanPassTimestampEntry, [](RHIDeviceBase* device, u64 submitted, u64 completed) {
+        if (device && device->GetPlatform() == RHIPlatform::Vulkan)
+            instance.ReadAfterP1Drain(static_cast<VulkanDevice*>(device), submitted, completed);
+    }), true);
 
 } // namespace
 

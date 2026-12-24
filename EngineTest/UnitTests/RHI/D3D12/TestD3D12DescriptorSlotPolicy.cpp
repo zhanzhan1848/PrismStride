@@ -34,6 +34,10 @@
  */
 
 #include "../../TestFramework.h"
+#include "Graphics/RHI/Core/FenceWait.h"
+#include "Graphics/Utils/ComputeViewAccess.h"
+#include "Graphics/RHI/Platforms/D3D12/D3D12TwinAudit.h"
+#include "Graphics/RHI/Platforms/D3D12/D3D12BufferUploadOrder.h"
 #include "Graphics/RHI/Platforms/D3D12/D3D12DescriptorSlotPolicy.h"
 
 #include <vector>
@@ -91,6 +95,162 @@ bool RegionsDisjoint(const std::vector<SetRegion>& regions) {
 }
 
 } // namespace
+
+TestResult TestExactComputeView() {
+    using namespace primal::graphics::rhi;
+    DescriptorSetLayoutBinding b{3, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr};
+    b.readonly = true;
+    TEST_ASSERT(!UsesExactComputeView(b), "legacy readonly may still consume UAV");
+    b.flags = DescriptorBindingFlags::ExactAccess;
+    TEST_ASSERT(UsesExactComputeView(b) && b.descriptorCount == 1, "scalar t3");
+    b.readonly = false;
+    TEST_ASSERT(UsesExactComputeView(b), "scalar storage UAV");
+    for (auto type : {DescriptorType::SampledImage, DescriptorType::SampledDepthImage}) {
+        b.descriptorType = type;
+        TEST_ASSERT(UsesExactComputeView(b), "sampled t0 or t8");
+    }
+    for (auto type : {DescriptorType::StorageImage, DescriptorType::Sampler, DescriptorType::UniformBuffer}) {
+        b.descriptorType = type;
+        TEST_ASSERT(!UsesExactComputeView(b), "unverified access must remain untouched");
+    }
+    b.descriptorType = DescriptorType::StorageBuffer;
+    for (u32 count : {0u, 2u, 16u}) {
+        b.descriptorCount = count;
+        TEST_ASSERT(!UsesExactComputeView(b), "no implicit or array declarations");
+    }
+    b.descriptorCount = 1;
+    b.flags = b.flags | DescriptorBindingFlags::PartiallyBound;
+    TEST_ASSERT(!UsesExactComputeView(b), "no mixed flags");
+    b.flags = DescriptorBindingFlags::ExactAccess;
+    b.stageFlags = ShaderStage::Compute | ShaderStage::Vertex;
+    TEST_ASSERT(!UsesExactComputeView(b), "no mixed visibility");
+    return TestResult::Passed;
+}
+
+TestResult TestPassComputeReads() {
+    using namespace primal::graphics::rhi;
+    namespace views = primal::graphics::utils;
+    const auto cs = ShaderStage::Compute;
+    DescriptorSetLayoutBinding b[]{
+        {14, DescriptorType::StorageBuffer, 1, cs},
+        {5, DescriptorType::StorageBuffer, 1, cs},
+        {6, DescriptorType::StorageImage, 1, cs},
+        {7, DescriptorType::SampledImage, 1, cs},
+        {7, DescriptorType::Sampler, 1, cs},
+        {9, DescriptorType::SampledDepthImage, 1, cs},
+        {9, DescriptorType::StorageBuffer, 1, cs},
+        {15, DescriptorType::StorageBuffer, 2, cs},
+        {16, DescriptorType::StorageBuffer, 1, ShaderStage::Vertex},
+        {17, DescriptorType::StorageBuffer, 1, cs},
+    };
+    b[9].flags = DescriptorBindingFlags::PartiallyBound;
+    views::ExactComputeReads(RHIPlatform::Vulkan, b, 10, {5, 7});
+    TEST_ASSERT(!UsesExactComputeView(b[1]) && !b[1].readonly && !UsesExactComputeView(b[3]), "other APIs");
+    views::detail::MarkComputeReads(b, 10, {5, 6, 7, 9, 15, 16, 17, 30});
+    TEST_ASSERT(UsesExactComputeView(b[1]) && b[1].readonly, "t5 by register, not array index");
+    TEST_ASSERT(UsesExactComputeView(b[3]) && !b[3].readonly, "sampled t7 with separate sampler");
+    for (u32 i : {0u, 2u, 4u, 5u, 6u, 7u, 8u, 9u}) {
+        TEST_ASSERT(!UsesExactComputeView(b[i]) && !b[i].readonly, "no unproven layout changes");
+    }
+    return TestResult::Passed;
+}
+
+TestResult TestRecordedBufferOrder() {
+    primal::graphics::rhi::d3d12::BufferUploadOrder order;
+    auto abandoned = order.Begin();
+    order.Record();
+    auto unrelated = order.Begin();
+    order.End(unrelated);
+    order.Record();
+    order.End(abandoned);
+    TEST_ASSERT(order.HasUnsubmitted(abandoned), "canceled writes must prevent consumption");
+    TEST_ASSERT(!order.HasUnsubmitted(unrelated), "empty nested list cannot cancel uploads");
+    order.Submitted();
+    auto later = order.Begin();
+    order.Record();
+    order.End(later);
+    TEST_ASSERT(!order.HasUnsubmitted(abandoned), "retired recording cannot invalidate later uploads");
+    TEST_ASSERT(order.HasUnsubmitted(later), "second batch remains pending");
+    order.Submitted();
+    TEST_ASSERT(!order.HasUnsubmitted(later), "direct and device submissions settle the same sequence");
+    return TestResult::Passed;
+}
+
+TestResult TestGuardedFrameCommit() {
+    using primal::graphics::rhi::TryBeginGuardedFrame;
+    using primal::graphics::rhi::WaitForFenceTarget;
+    auto mainHeap = MakeProductionLikePolicy();
+    auto samplers = MakeProductionLikePolicy();
+    constexpr u32 uploadSlots = kFrameSlots + 1;
+    u64 descriptors[kFrameSlots]{}, uploads[uploadSlots]{}, offsets[uploadSlots]{};
+    u64 frame = 0, target = 0;
+    u32 uploadSlot = 0, checks = 0, events = 0;
+    auto begin = [&](u64 before, u64 after, bool signaled, u32 slots = kFrameSlots) {
+        const u32 nextUpload = (uploadSlot + 1) % uploadSlots;
+        return TryBeginGuardedFrame(frame, slots,
+            [&](u32 slot) { return descriptors[mainHeap.SlotIndexOf(slot)]; },
+            uploads[nextUpload],
+            [&](u64 guard) {
+                ++checks;
+                target = guard;
+                return WaitForFenceTarget(guard, [&] { return before; }, [&] {
+                    ++events;
+                    before = after;
+                    return signaled;
+                });
+            },
+            [&] {
+                const auto slot = static_cast<u32>(++frame % slots);
+                mainHeap.BeginFrame(slot);
+                samplers.BeginFrame(slot);
+                uploadSlot = nextUpload;
+                offsets[uploadSlot] = 0;
+            });
+    };
+    TEST_ASSERT(!begin(UINT64_MAX, 0, false) && checks == 1 && !events && !frame,
+                "a removed device cannot reuse even a fresh pair of slots");
+    TEST_ASSERT(begin(0, 0, false) && !target && !events && frame == 1,
+                "fresh slots require a live fence but no prior submission or event");
+    u32 base = 0;
+    TEST_ASSERT(mainHeap.Alloc(7, base) && samplers.Alloc(3, base), "populate slot one");
+    TEST_ASSERT(begin(0, 0, false) && begin(0, 0, false) && frame == 3 &&
+                mainHeap.Alloc(11, base) && samplers.Alloc(5, base), "populate slot zero");
+    // Frame 4 recycles descriptor slot 1 and upload slot 0. Neither ring
+    // may move if the shared timeline has only reached the smaller guard.
+    descriptors[1] = 8;
+    uploads[0] = 13;
+    offsets[0] = 4096;
+    const auto priorChecks = checks;
+    TEST_ASSERT(!begin(8, 13, false) && !begin(8, 9, true) && !begin(8, UINT64_MAX, true) &&
+                target == 13 && checks == priorChecks + 3 && events == 3,
+                "timeout, stale event and removal each reject a single combined wait");
+    TEST_ASSERT(frame == 3 && uploadSlot == 3 && offsets[0] == 4096 &&
+                mainHeap.CurrentSlot() == 0 && mainHeap.Bump() == 11 && samplers.Bump() == 5 &&
+                mainHeap.SlotEpoch(1) == 1 && samplers.SlotEpoch(1) == 1,
+                "failed waits leave offsets, bumps and both descriptor epochs unchanged");
+    TEST_ASSERT(begin(8, 13, true) && frame == 4 && !uploadSlot && !offsets[0] &&
+                mainHeap.CurrentSlot() == 1 && !mainHeap.Bump() && !samplers.Bump() &&
+                mainHeap.LastCycleHighFor(1) == 7 && samplers.LastCycleHighFor(1) == 3 &&
+                mainHeap.SlotEpoch(1) == 2 && samplers.SlotEpoch(1) == 2,
+                "retry recycles the same slots once with intact previous high-water marks");
+    descriptors[2] = 21;
+    uploads[1] = 16;
+    TEST_ASSERT(!begin(16, 20, true) && target == 21 && frame == 4 && !uploadSlot &&
+                begin(21, 0, false) && frame == 5 && uploadSlot == 1,
+                "the descriptor guard can also be newer");
+    const auto validChecks = checks;
+    descriptors[0] = UINT64_MAX;
+    TEST_ASSERT(!begin(21, 21, true), "invalid descriptor guard");
+    descriptors[0] = 0;
+    uploads[2] = UINT64_MAX;
+    TEST_ASSERT(!begin(21, 21, true), "invalid or unavailable upload pool");
+    uploads[2] = 0;
+    TEST_ASSERT(!begin(21, 21, true, 0) && frame == 5, "no modulo by zero");
+    frame = UINT64_MAX;
+    TEST_ASSERT(!begin(21, 21, true) && frame == UINT64_MAX && checks == validChecks &&
+                uploadSlot == 1, "reject invalid geometry or overflow before waiting or rotating");
+    return TestResult::Passed;
+}
 
 TestResult TestCapacityBoundsAndExplicitFailure() {
     auto p = MakeProductionLikePolicy();
@@ -568,9 +728,214 @@ TestResult TestConstantBufferViewRange() {
     return TestResult::Passed;
 }
 
+namespace {
+std::string TwinReport(twin_audit::Audit& trace) {
+    std::string report;
+    trace.Report([&](const std::string& s) { report += s + "\n"; });
+    return report;
+}
+
+void TwinPair(twin_audit::Audit& trace, twin_audit::Region region, bool sameRequest = true) {
+    const auto request = trace.Request();
+    trace.Write(11, region, {request, 7, 1, 2, 1, false, true, false, true});
+    trace.Write(11, region, {sameRequest ? request : trace.Request(), 7, 1, 2, 3, true, false, false, false});
+}
+} // namespace
+
+TestResult TestStableDescriptorSources() {
+    using namespace primal::graphics::rhi;
+    using Kind = DescriptorSource::Kind;
+    DescriptorSources sources;
+    DescriptorBufferInfo buffer{};
+    DescriptorImageInfo image{};
+    WriteDescriptorSet write{};
+    write.bufferInfo = &buffer;
+    TEST_ASSERT(DescriptorSources::Accepts(DescriptorType::UniformBuffer, write), "untyped buffer source");
+    TEST_ASSERT(!DescriptorSources::Accepts(DescriptorType::Sampler, write), "sampler cannot take a buffer");
+    write.imageInfo = &image;
+    TEST_ASSERT(!DescriptorSources::Accepts(DescriptorType::UniformBuffer, write), "ambiguous pointer pair");
+    write.bufferInfo = nullptr;
+    write.descriptorType = DescriptorType::SampledImage;
+    TEST_ASSERT(!DescriptorSources::Accepts(DescriptorType::UniformBuffer, write), "image cannot populate CBV");
+    TEST_ASSERT(!DescriptorSources::Accepts(DescriptorType::StorageImage, write), "wrong image usage");
+    TEST_ASSERT(DescriptorSources::Accepts(DescriptorType::SampledDepthImage, write), "depth SRV");
+    TEST_ASSERT(!DescriptorSources::RawRange(1, 4) && !DescriptorSources::RawRange(0, 0) &&
+                !DescriptorSources::RawRange(0, 3) && !DescriptorSources::RawRange(4, u64(1) << 34) &&
+                DescriptorSources::RawRange(4, 8), "RAW offsets and element count");
+    sources.main.resize(4);
+    sources.samplers.resize(1);
+    TEST_ASSERT(DescriptorSources::Fits(2, 2, 4) && !DescriptorSources::Fits(3, 2, 4) &&
+                !DescriptorSources::Fits(0, 0, 1) && !DescriptorSources::Fits(~u32(0), 2, 4) &&
+                !DescriptorSources::Fits(2, ~u32(0), 4), "bounds before arithmetic");
+    TEST_ASSERT(!sources.NeedsRange(true, 0, 1, 0, 1), "batch updates share an unpublished range");
+    sources.published = true;
+    TEST_ASSERT(!sources.NeedsRange(false, 0, 1, 0, 1), "unchanged binding is reusable");
+    TEST_ASSERT(sources.NeedsRange(true, 0, 1, 0, 1), "post-bind write cannot overwrite the first table");
+    TEST_ASSERT(sources.NeedsRange(false, 0, 1, 0, 5), "same-slot gap survives multiple turnovers");
+    TEST_ASSERT(sources.NeedsRange(false, 0, 1, 1, 1), "cross-slot requires a new range");
+    u64 current = (u64(1) << 32) | 8;
+    u32 visited = 0;
+    auto valid = [&](const DescriptorSource& src) {
+        ++visited;
+        return src.handle == current && src.slot < 128;
+    };
+    sources.main[1].kind = Kind::Buffer; // exact t binding, required before publication
+    TEST_ASSERT(!sources.Valid(valid), "unwritten required view");
+    sources.main[1] = {current, 26, Kind::Buffer};
+    sources.main[2] = {current, 12, Kind::TextureSrv};
+    sources.main[3] = {current, 13, Kind::TextureUav};
+    sources.samplers[0] = {current, 0, Kind::Sampler};
+    TEST_ASSERT(sources.Valid(valid) && visited == 4, "only actual slots, including sampler zero");
+    sources.samplers.resize(2);
+    TEST_ASSERT(!sources.Valid(valid), "partial sampler table cannot be shared");
+    sources.samplers.resize(1);
+    current += u64(1) << 32;
+    TEST_ASSERT(!sources.Valid(valid), "same pool index, different generation");
+    for (u32 i = 1; i < 4; ++i) sources.main[i].handle = current;
+    TEST_ASSERT(!sources.Valid(valid), "stale sampler still fails after main overwrite");
+    sources.samplers[0].handle = current;
+    TEST_ASSERT(sources.Valid(valid), "full replacement restores a valid table");
+    sources.main[1].slot = ~u32(0);
+    TEST_ASSERT(!sources.Valid(valid), "CPU source allocation failed");
+    sources.main[1] = sources.samplers[0];
+    TEST_ASSERT(!sources.Valid(valid), "do not mix heap types");
+    return TestResult::Passed;
+}
+
+TestResult TestSubmittedComputeReads() {
+    constexpr twin_audit::Region region{100, 2, 1, 3};
+    const int list{}, pso{};
+    for (int fault = 0; fault <= 15; ++fault) {
+        twin_audit::Audit trace(false, true);
+        trace.ProgramCreated(&pso, {{fault == 11 ? "PS" : "CS", 64, 401}});
+        trace.Create(11, region);
+        trace.ExpectRead(11, 5, 0, false);
+        trace.ExpectRead(11, 8, 1, true);
+        twin_audit::View buffer{trace.Request(), 5, 0, 1, 0, fault == 2, fault == 3, fault == 4, fault != 5};
+        buffer.cbv = fault == 6;
+        if (fault != 1) trace.Write(11, region, buffer);
+        trace.Write(11, region, {trace.Request(), 8, 0, 1, 1, false, false, true, true});
+        trace.Bind(&list, true, 0, 11, region, fault != 7);
+        trace.Consume(&list, true, &pso);
+        if (fault == 8) trace.Write(11, region, buffer);
+        if (fault == 9) trace.Free(11);
+        if (fault == 10) trace.Reset(&list);
+        if (fault != 12) trace.Submitted(&list, fault == 13 ? 0 : fault == 14 ? ~u64(0) : 9);
+        if (!fault || fault == 15) {
+            trace.Reset(&list);
+            trace.Bind(&list, true, 0, 11, {200, 2, 2, 4}, true);
+            trace.Consume(&list, true, &pso);
+            trace.Submitted(&list, fault == 15 ? 8 : 10);
+        }
+        const auto rows = TwinReport(trace);
+        if (!fault) {
+            TEST_ASSERT(rows.find("binding=5 offset=0 image=0 uses=2 first_fence=9 last_fence=10") != std::string::npos,
+                        "submitted buffer proof");
+            TEST_ASSERT(rows.find("binding=8 offset=1 image=1 uses=2 first_fence=9 last_fence=10") != std::string::npos,
+                        "submitted image proof");
+            TEST_ASSERT(rows.find("submitted=2 invalid=0 exact_rows=2 exact_uses=4") != std::string::npos,
+                        "proof survives a verified migration");
+        } else {
+            TEST_ASSERT(rows.find("invalid=0") == std::string::npos, "reject incorrect or unsubmitted table");
+        }
+    }
+    return TestResult::Passed;
+}
+
+TestResult TestPageSubmissionAudit() {
+    constexpr twin_audit::Region region{100, 2, 1, 3};
+    const int list{}, pso{};
+    for (int fault = 0; fault <= 7; ++fault) {
+        twin_audit::Audit trace(true);
+        trace.ProgramCreated(&pso, {{"CS", 64, 401}});
+        trace.Create(11, region);
+        trace.Write(11, region, {trace.Request(), 0, 0, 1, 0, false, false, true, true});
+        if (fault != 1) trace.Write(11, region, {trace.Request(), 1, 0, 1, 1, true, fault == 2, true, true});
+        trace.Bind(&list, true, 0, 11, region, fault != 3);
+        trace.Consume(&list, true, &pso);
+        if (fault == 4) trace.Write(11, region, {trace.Request(), 0, 0, 1, 0, false, false, true, true});
+        if (fault == 5) trace.Free(11);
+        if (fault != 6) trace.Submitted(&list, fault == 7 ? 0 : 9);
+        std::string rows;
+        trace.ReportPage([&](const auto& row) { rows += row + "\n"; });
+        if (!fault) {
+            TEST_ASSERT(rows.find("samplers=0 views=T0,U1 fence=9") != std::string::npos, "submitted offsets");
+            TEST_ASSERT(TwinReport(trace).find("invalid=0") != std::string::npos, "complete table");
+        } else {
+            TEST_ASSERT(TwinReport(trace).find("invalid=0") == std::string::npos, "missing or invalid view");
+        }
+    }
+    return TestResult::Passed;
+}
+
+TestResult TestTwinAudit() {
+    twin_audit::Audit trace;
+    constexpr twin_audit::Region region{100, 4, 1, 3};
+    const int list{}, pso{};
+    trace.ProgramCreated(&pso, {{"CS", 64, 401}});
+    trace.Create(11, region);
+    TwinPair(trace, region);
+    trace.Bind(&list, true, 2, 11, region, true);
+    trace.Consume(&list, false, &pso); // compute arguments do not apply to graphics
+    trace.Consume(&list, true, &pso);
+    trace.Consume(&list, true, &pso);
+    trace.Root(&list, true);
+    trace.Consume(&list, true, &pso);
+    trace.Submitted(&list, 5);
+    trace.Reset(&list);
+    // Shadow migration retains request identity across a real table rebind.
+    trace.Bind(&list, true, 2, 11, {200, 4, 0, 4}, true);
+    trace.Consume(&list, true, &pso);
+    trace.Submitted(&list, 6);
+    const auto report = TwinReport(trace);
+    TEST_ASSERT(report.find("space=2 binding=7 element=1 count=2 offset=3 peer=1") != std::string::npos, "array mapping");
+    TEST_ASSERT(report.find("uav=1 twin=0 image=0 paired=1 stale=0 layout=1 uses=3 first=1") != std::string::npos,
+                "natural UAV skipped, twin SRV written once");
+    TEST_ASSERT(report.find("rows=1 missing=1 observed=1 accesses=3 submitted=2 invalid=0") != std::string::npos,
+                "aggregate reads only on actual submissions");
+    return TestResult::Passed;
+}
+
+TestResult TestTwinAuditConflicts() {
+    constexpr twin_audit::Region region{100, 4, 1, 3};
+    const int list{}, pso{};
+    twin_audit::Audit trace;
+    trace.ProgramCreated(&pso, {{"CS", 64, 401}});
+    trace.Create(11, region);
+    trace.Write(11, region, {trace.Request(), 7, 1, 2, 3, true, false, false, true});
+    trace.Free(11);
+    trace.Create(11, region); // handle and physical slot reused
+    TwinPair(trace, region, false);
+    trace.Bind(&list, true, 2, 11, region, false);
+    trace.Consume(&list, true, &pso);
+    TwinPair(trace, region); // rewrite after encoding
+    trace.Submitted(&list, 5);
+    trace.Consume(&list, true, &pso);
+    trace.Reset(&list); // discarded, never submitted
+    trace.Bind(&list, true, 2, 11, region, true);
+    trace.Free(11);
+    trace.Create(11, region);
+    trace.Consume(&list, true, &pso); // prior generation's table must not bind the replacement
+    const auto report = TwinReport(trace);
+    TEST_ASSERT(report.find("paired=0 stale=1 layout=0") != std::string::npos, "old slot and unrelated request");
+    TEST_ASSERT(report.find("paired=1 stale=1 layout=0") != std::string::npos, "rewrite preserves stale slot");
+    TEST_ASSERT(report.find("rows=2 missing=2 observed=2 accesses=2 submitted=1 invalid=3") != std::string::npos,
+                "detect rewrite, missing submission and stale lease");
+    return TestResult::Passed;
+}
+
 void RegisterD3D12DescriptorSlotPolicyTests() {
     auto suite = std::make_shared<TestSuite>("D3D12DescriptorSlotPolicyTests");
+    suite->AddTestCase(TestCase("ExactComputeView", TestExactComputeView));
+    suite->AddTestCase(TestCase("PassComputeReads", TestPassComputeReads));
+    suite->AddTestCase(TestCase("StableDescriptorSources", TestStableDescriptorSources));
+    suite->AddTestCase(TestCase("SubmittedComputeReads", TestSubmittedComputeReads));
+    suite->AddTestCase(TestCase("PageSubmissionAudit", TestPageSubmissionAudit));
+    suite->AddTestCase(TestCase("TwinAudit", TestTwinAudit));
+    suite->AddTestCase(TestCase("TwinAuditConflicts", TestTwinAuditConflicts));
     suite->AddTestCase(TestCase("ConstantBufferViewRange", TestConstantBufferViewRange));
+    suite->AddTestCase(TestCase("RecordedBufferOrder", TestRecordedBufferOrder));
+    suite->AddTestCase(TestCase("GuardedFrameCommit", TestGuardedFrameCommit));
     suite->AddTestCase(TestCase("CapacityBoundsAndExplicitFailure", TestCapacityBoundsAndExplicitFailure));
     suite->AddTestCase(TestCase("PerFrameRecycleNotMonotonic", TestPerFrameRecycleNotMonotonic));
     suite->AddTestCase(TestCase("SlotGeometry", TestSlotGeometry));

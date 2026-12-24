@@ -3,6 +3,7 @@
 #include "Graphics/RenderGraph/RenderGraphBuilder.h"
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include "Graphics/RHI/Core/RHICommand.h"
+#include "Graphics/Utils/ComputeViewAccess.h"
 #include "Graphics/Utils/ShaderRegistry.h"
 #include "Graphics/Dawn/ShaderLoader.h"
 #include <fstream>
@@ -204,6 +205,7 @@ static bool EnsurePipelines(RHIDeviceBase& device) {
         DescriptorSetLayoutDesc dslDesc;
         dslDesc.bindingCount = 6;
         dslDesc.bindings = bindings;
+        utils::ExactComputeReads(platform, bindings, dslDesc.bindingCount, {0, 2, 3});
         s_TraceDSL = device.CreateDescriptorSetLayout(dslDesc);
         auto [p, l] = createPipeline(traceCS, s_TraceDSL);
         s_TracePipeline = p; s_TraceLayout = l;
@@ -223,6 +225,7 @@ static bool EnsurePipelines(RHIDeviceBase& device) {
         DescriptorSetLayoutDesc dslDesc;
         dslDesc.bindingCount = 5;
         dslDesc.bindings = bindings;
+        utils::ExactComputeReads(platform, bindings, dslDesc.bindingCount, {2});
         s_TemporalDSL = device.CreateDescriptorSetLayout(dslDesc);
         auto [p, l] = createPipeline(temporalCS, s_TemporalDSL);
         s_TemporalPipeline = p; s_TemporalLayout = l;
@@ -241,6 +244,7 @@ static bool EnsurePipelines(RHIDeviceBase& device) {
         DescriptorSetLayoutDesc dslDesc;
         dslDesc.bindingCount = 4;
         dslDesc.bindings = bindings;
+        utils::ExactComputeReads(platform, bindings, dslDesc.bindingCount, {1});
         s_UpsampleDSL = device.CreateDescriptorSetLayout(dslDesc);
         auto [p, l] = createPipeline(upsampleCS, s_UpsampleDSL);
         s_UpsamplePipeline = p; s_UpsampleLayout = l;
@@ -275,7 +279,7 @@ static bool EnsurePipelines(RHIDeviceBase& device) {
     createSets(s_TemporalSets, s_TemporalDSL);
     createSets(s_UpsampleSets, s_UpsampleDSL);
 
-    PRIMAL_LOG_STREAM(Error, "Render") << "[SSR] Pipelines created — trace=" << static_cast<u64>(s_TracePipeline)
+    PRIMAL_LOG_STREAM(Info, "Render") << "[SSR] Pipelines created — trace=" << static_cast<u64>(s_TracePipeline)
               << " temporal=" << static_cast<u64>(s_TemporalPipeline)
               << " upsample=" << static_cast<u64>(s_UpsamplePipeline) << std::endl;
 
@@ -397,7 +401,7 @@ const SSRPassData& AddSSRPass(RenderGraph& graph,
             ResourceHandle outPhys = outRes ? outRes->GetPhysicalHandle() : handles::INVALID_RESOURCE;
 
             if (logThisFrame) {
-                PRIMAL_LOG_STREAM(Error, "Render") << "[SSR] Resolved — hdr=" << static_cast<u64>(hdrHandle)
+                PRIMAL_LOG_STREAM(Info, "Render") << "[SSR] Resolved — hdr=" << static_cast<u64>(hdrHandle)
                           << " depth=" << static_cast<u64>(depthHandle)
                           << " hzb=" << static_cast<u64>(hzbHandle)
                           << " vel=" << static_cast<u64>(velocityHandle)
@@ -656,7 +660,7 @@ const SSRPassData& AddSSRPass(RenderGraph& graph,
             }
 
             if (logThisFrame) {
-                PRIMAL_LOG_STREAM(Error, "Render") << "[SSR] Execute complete frame=" << frameIndex
+                PRIMAL_LOG_STREAM(Info, "Render") << "[SSR] Execute complete frame=" << frameIndex
                           << " dispatched trace+temporal+upsample+blit" << std::endl;
             }
         }

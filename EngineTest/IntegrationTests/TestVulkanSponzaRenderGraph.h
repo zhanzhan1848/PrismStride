@@ -10,7 +10,7 @@
 // source of recurring fence/command-buffer-in-use validation errors.
 
 #include "RenderTestFramework.h"
-#include "Engine/Graphics/RHI/Core/RHIDevice.h"
+#include "Engine/Graphics/RHI/Core/RHIDeviceFactory.h"
 #include "Engine/Graphics/RHI/Systems/RenderSystem.h"
 #include "Engine/Graphics/RHI/Components/RHICamera.h"
 #include <chrono>
@@ -64,6 +64,17 @@ private:
     bool InitializeDevice();
     bool InitializeWindowAndRenderSystem();
     bool InitializePipeline();
+    bool LoadPipelineShaders();
+    bool ConfigurePipeline();
+    bool FinishRecreateStage();
+    struct RecreateState {
+        static constexpr u32 frames = 123; // past GI warmup, whole three-slot periods
+        bool enabled{};
+        u32 generation{}, outputWidth{}, outputHeight{};
+        u32 Width() const { return generation == 1 ? 1280 : 1920; }
+        u32 Height() const { return generation == 1 ? 720 : 1080; }
+        primal::graphics::StandardRenderPipeline::ShaderHandles shaders{};
+    } recreate_;
     bool LoadSponzaScene();
     // T2.1 (F7): Vulkan GI numerical band gate — frame-90 readback of probe
     // L0 + gather output, PASS/FAIL bands aligned with TestMetalGIFusion,
@@ -96,7 +107,9 @@ private:
 
     prism::platform::window window_;
     prism::graphics::rhi::RHIDeviceBase* device_{nullptr};
-    std::unique_ptr<prism::graphics::rhi::RHIDeviceBase> deviceOwnership_;
+    std::unique_ptr<prism::graphics::rhi::RHIDeviceBase,
+                    decltype(&prism::graphics::rhi::DestroyRHIDevice)>
+        deviceOwnership_{nullptr, &prism::graphics::rhi::DestroyRHIDevice};
     prism::graphics::RenderSystem renderSystem_;
     std::unique_ptr<prism::graphics::StandardRenderPipeline> pipeline_;
     prism::graphics::RenderScene scene_;

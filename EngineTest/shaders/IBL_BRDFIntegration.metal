@@ -43,7 +43,7 @@ kernel void CS_BRDFIntegration(
         {
             float G = GeometrySmith_IBL(N, V, L, roughness);
             float G_Vis = (G * VdotH) / (NdotH * NdotV);
-            float Fc = pow(1.0 - VdotH, 5.0);
+            float Fc = pow(max(0.0f, 1.0f - VdotH), 5.0f);
 
             A += (1.0 - Fc) * G_Vis;
             B += Fc * G_Vis;

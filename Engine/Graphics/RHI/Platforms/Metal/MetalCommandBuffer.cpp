@@ -302,11 +302,21 @@ bool MetalCommandBuffer::waitForCompletionImpl() {
     
     mtlCommandBuffer_->waitUntilCompleted();
     
+    // waitUntilCompleted also returns for a failed submission. Do not
+    // publish page contents or advance a completion ticket in that case.
+    if (mtlCommandBuffer_->status() != MTL::CommandBufferStatusCompleted) {
+        lastGpuDurationMs_ = 0.0;
+        return false;
+    }
+
     // Update execution time stats safely here
     CFTimeInterval start = mtlCommandBuffer_->GPUStartTime();
     CFTimeInterval end = mtlCommandBuffer_->GPUEndTime();
-    if (start != 0 && end != 0) {
-        stats_.commandExecutionTime = (float)((end - start) * 1000.0);
+    if (start > 0.0 && end >= start) {
+        lastGpuDurationMs_ = (end - start) * 1000.0;
+        stats_.commandExecutionTime = static_cast<float>(lastGpuDurationMs_);
+    } else {
+        lastGpuDurationMs_ = 0.0;
     }
     
     return true;
@@ -320,8 +330,18 @@ void MetalCommandBuffer::endCurrentEncoder() {
     currentEncoderType_ = EncoderType::None;
 }
 
+void MetalCommandBuffer::BeginComputePassWithTimestamps(QueryPoolHandle queryPool, u32 beginIndex, u32 endIndex) {
+    endCurrentEncoder();
+    pendingComputeTimestamp_ = {queryPool, beginIndex, endIndex, queryPool != handles::INVALID_QUERY_POOL};
+}
+
+void MetalCommandBuffer::BeginBlitPassWithTimestamps(QueryPoolHandle queryPool, u32 beginIndex, u32 endIndex) {
+    endCurrentEncoder();
+    pendingBlitTimestamp_ = {queryPool, beginIndex, endIndex, queryPool != handles::INVALID_QUERY_POOL};
+}
+
 MTL::BlitCommandEncoder* MetalCommandBuffer::getBlitEncoder() {
-    if (currentEncoderType_ == EncoderType::Blit) {
+    if (currentEncoderType_ == EncoderType::Blit && !pendingBlitTimestamp_.active) {
         return static_cast<MTL::BlitCommandEncoder*>(currentEncoder_);
     }
     
@@ -329,14 +349,31 @@ MTL::BlitCommandEncoder* MetalCommandBuffer::getBlitEncoder() {
     
     if (!mtlCommandBuffer_) return nullptr;
     
-    MTL::BlitCommandEncoder* encoder = mtlCommandBuffer_->blitCommandEncoder();
+    MTL::BlitCommandEncoder* encoder = nullptr;
+    if (pendingBlitTimestamp_.active) {
+        MetalDevice& metalDevice = static_cast<MetalDevice&>(device_);
+        MetalQueryPool* pool = metalDevice.GetQueryPool(pendingBlitTimestamp_.pool);
+        if (pool && pool->GetType() == MetalQueryType::Timestamp &&
+            pool->GetNativeBuffer() && pool->GetCapabilities().atStageBoundary) {
+            MTL::BlitPassDescriptor* blitDesc = MTL::BlitPassDescriptor::blitPassDescriptor();
+            auto* att = blitDesc->sampleBufferAttachments()->object(0);
+            att->setSampleBuffer(pool->GetNativeBuffer());
+            att->setStartOfEncoderSampleIndex(pendingBlitTimestamp_.beginIndex);
+            att->setEndOfEncoderSampleIndex(pendingBlitTimestamp_.endIndex);
+            encoder = mtlCommandBuffer_->blitCommandEncoder(blitDesc);
+        }
+        pendingBlitTimestamp_.active = false;
+    }
+    if (!encoder) {
+        encoder = mtlCommandBuffer_->blitCommandEncoder();
+    }
     currentEncoder_ = encoder;
     currentEncoderType_ = EncoderType::Blit;
     return encoder;
 }
 
 MTL::ComputeCommandEncoder* MetalCommandBuffer::getComputeEncoder() {
-    if (currentEncoderType_ == EncoderType::Compute) {
+    if (currentEncoderType_ == EncoderType::Compute && !pendingComputeTimestamp_.active) {
         return static_cast<MTL::ComputeCommandEncoder*>(currentEncoder_);
     }
 
@@ -344,7 +381,24 @@ MTL::ComputeCommandEncoder* MetalCommandBuffer::getComputeEncoder() {
 
     if (!mtlCommandBuffer_) return nullptr;
 
-    MTL::ComputeCommandEncoder* encoder = mtlCommandBuffer_->computeCommandEncoder();
+    MTL::ComputeCommandEncoder* encoder = nullptr;
+    if (pendingComputeTimestamp_.active) {
+        MetalDevice& metalDevice = static_cast<MetalDevice&>(device_);
+        MetalQueryPool* pool = metalDevice.GetQueryPool(pendingComputeTimestamp_.pool);
+        if (pool && pool->GetType() == MetalQueryType::Timestamp &&
+            pool->GetNativeBuffer() && pool->GetCapabilities().atStageBoundary) {
+            MTL::ComputePassDescriptor* compDesc = MTL::ComputePassDescriptor::computePassDescriptor();
+            auto* att = compDesc->sampleBufferAttachments()->object(0);
+            att->setSampleBuffer(pool->GetNativeBuffer());
+            att->setStartOfEncoderSampleIndex(pendingComputeTimestamp_.beginIndex);
+            att->setEndOfEncoderSampleIndex(pendingComputeTimestamp_.endIndex);
+            encoder = mtlCommandBuffer_->computeCommandEncoder(compDesc);
+        }
+        pendingComputeTimestamp_.active = false;
+    }
+    if (!encoder) {
+        encoder = mtlCommandBuffer_->computeCommandEncoder();
+    }
     currentEncoder_ = encoder;
     currentEncoderType_ = EncoderType::Compute;
     // Metal pipeline state is per-encoder: a bind that succeeded on a previous
@@ -473,7 +527,8 @@ void MetalCommandBuffer::BeginRenderPass(const RenderPassDesc& desc) {
         MetalDevice& metalDevice = static_cast<MetalDevice&>(device_);
         MetalQueryPool* pool = metalDevice.GetQueryPool(desc.timestampQueryPool);
         
-        if (pool && pool->GetType() == MetalQueryType::Timestamp) {
+        if (pool && pool->GetType() == MetalQueryType::Timestamp &&
+            pool->GetCapabilities().atStageBoundary) {
             MTL::CounterSampleBuffer* buffer = pool->GetNativeBuffer();
             if (buffer) {
                 MTL::RenderPassSampleBufferAttachmentDescriptor* attachment = passDesc->sampleBufferAttachments()->object(0);
@@ -1175,39 +1230,47 @@ void MetalCommandBuffer::BindDescriptorSets(PipelineBindPoint bindPoint,
 }
 
 void MetalCommandBuffer::WriteTimestamp(QueryPoolHandle queryPool, u32 queryIndex) {
+    if (!mtlCommandBuffer_ || queryPool == handles::INVALID_QUERY_POOL) return;
     MetalDevice& metalDevice = static_cast<MetalDevice&>(device_);
     MetalQueryPool* pool = metalDevice.GetQueryPool(queryPool);
     if (!pool || pool->GetType() != MetalQueryType::Timestamp) return;
-    
+    if (queryIndex >= pool->GetCount()) return;
+
     MTL::CounterSampleBuffer* buffer = pool->GetNativeBuffer();
     if (!buffer) return;
-    
-    if (currentEncoderType_ == EncoderType::None) {
-        getBlitEncoder();
+
+    const auto& caps = pool->GetCapabilities();
+    if (currentEncoderType_ == EncoderType::Render && caps.atDrawBoundary) {
+        auto* encoder = static_cast<MTL::RenderCommandEncoder*>(currentEncoder_);
+        encoder->sampleCountersInBuffer(buffer, queryIndex, true);
+        return;
     }
-    
-    switch (currentEncoderType_) {
-        case EncoderType::Render: {
-            auto encoder = static_cast<MTL::RenderCommandEncoder*>(currentEncoder_);
-            // Apple Silicon devices do not support sampleCountersInBuffer in Render Encoder.
-            // Use RenderPassDesc sampleBufferAttachments instead.
-            // encoder->sampleCountersInBuffer(buffer, queryIndex, true);
-            break;
+    if (currentEncoderType_ == EncoderType::Compute && caps.atDispatchBoundary) {
+        auto* encoder = static_cast<MTL::ComputeCommandEncoder*>(currentEncoder_);
+        encoder->sampleCountersInBuffer(buffer, queryIndex, true);
+        return;
+    }
+    if (currentEncoderType_ == EncoderType::Blit && caps.atBlitBoundary) {
+        auto* encoder = static_cast<MTL::BlitCommandEncoder*>(currentEncoder_);
+        encoder->sampleCountersInBuffer(buffer, queryIndex, true);
+        return;
+    }
+
+    // Apple Silicon 等仅支持 AtStageBoundary 的设备：通过轻量 BlitPassDescriptor
+    // 在 encoder 起点采样单个时间戳，并执行 1 字节 private fillBuffer 防止驱动裁剪空 encoder。
+    if (caps.atStageBoundary && currentEncoderType_ != EncoderType::Render) {
+        endCurrentEncoder();
+        MTL::BlitPassDescriptor* blitDesc = MTL::BlitPassDescriptor::blitPassDescriptor();
+        auto* att = blitDesc->sampleBufferAttachments()->object(0);
+        att->setSampleBuffer(buffer);
+        att->setStartOfEncoderSampleIndex(queryIndex);
+        att->setEndOfEncoderSampleIndex(MTL::CounterDontSample);
+        if (MTL::BlitCommandEncoder* enc = mtlCommandBuffer_->blitCommandEncoder(blitDesc)) {
+            if (MTL::Buffer* scratch = pool->GetTimestampScratchBuffer()) {
+                enc->fillBuffer(scratch, NS::Range(0, 1), 0);
+            }
+            enc->endEncoding();
         }
-        case EncoderType::Compute: {
-            auto encoder = static_cast<MTL::ComputeCommandEncoder*>(currentEncoder_);
-            // Similarly for Compute
-            // encoder->sampleCountersInBuffer(buffer, queryIndex, true);
-            break;
-        }
-        case EncoderType::Blit: {
-            auto encoder = static_cast<MTL::BlitCommandEncoder*>(currentEncoder_);
-            // Similarly for Blit
-            // encoder->sampleCountersInBuffer(buffer, queryIndex, true);
-            break;
-        }
-        default:
-            break;
     }
 }
 

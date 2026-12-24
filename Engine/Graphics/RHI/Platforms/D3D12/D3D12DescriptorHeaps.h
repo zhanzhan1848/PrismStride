@@ -6,11 +6,8 @@
 //   1. CBV/SRV/UAV 主堆：唯一 shader-visible 堆（单命令列表同时只能绑一个
 //      CBV/SRV/UAV 堆——全局唯一堆 = descriptor table 绑定模型的硬前提）。
 //      分配策略 = 分帧槽线性分配 + 每槽 fence 完成值回收 + 槽纪元（R21-C）：
-//        - BeginFrame(slot)：若该槽上次提交的 fence 目标值已完成
-//          （D3D12FencePool::GetCompletedValue >= perSlotGuardTarget[slot]），
-//          bump offset 归零（该槽上一轮描述符已不在飞行中，安全复用）；
-//          未完成则 CPU 等待该目标值（防御非 RenderSystem 宿主的提交顺序）。
-//          同时该槽纪元（epoch）自增——旧纪元的全部线性区段作废。
+//        - 设备 TryBeginFrame 统一确认描述符与上传槽的 fence 目标值后，
+//          才允许 bump offset 归零和槽纪元（epoch）自增。
 //        - Alloc(count)：从当前槽线性 bump；容量耗尽 = 显式失败（false），
 //          不静默回绕（回绕会让在飞描述符被覆写）。
 //        - set 区段时效 = (帧槽, 纪元) 双键戳（R21-C）：EnsureSetRegionCurrent
@@ -168,6 +165,7 @@ public:
     /// 主段（CBV/SRV/UAV 主堆）与 sampler 段可同时存在（CombinedImageSampler：
     /// 图像进 SRV 段 + 采样器进 sampler 段）。
     struct BindingClass {
+        DescriptorType declared = DescriptorType::Unknown;
         bool hasMain = false;                    ///< 进主表（CBV/SRV/UAV）
         u32 mainOffset = 0;                      ///< 主段内偏移
         D3D12_DESCRIPTOR_RANGE_TYPE mainType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
@@ -288,6 +286,7 @@ private:
     /// 持"自迭代器"的访问（MSVC Debug 迭代器调试代理的 _Mycont 回指在
     /// 位搬迁后失效；begin()/end()/range-for/erase 会经它解引用旧地址）。
     std::vector<u32> samplerSrcSlots_;
+    DescriptorSources sources_;
 };
 
 // ============================================================================
@@ -338,10 +337,6 @@ public:
     // ------------------------------------------------------------------
     // 帧槽线性分配（shader-visible CBV/SRV/UAV 主堆）
     // ------------------------------------------------------------------
-    /// 帧槽推进：护拦目标值已完成 → bump 归零；否则 CPU 等待（fence 完成值
-    /// 判定，见文件头）。每帧 BeginFrame（RenderSystem::BeginFrame 之后）调用。
-    void BeginFrame(u32 frameSlot, D3D12FencePool& fence);
-
     /// 当前槽线性分配 count 个描述符；失败（容量耗尽）返回 false。
     bool AllocShaderVisible(u32 count, u32& outBaseSlot);
 
@@ -471,6 +466,7 @@ public:
     // 让 Windows Debug 下越界槽位崩在我们代码行而非 D3D12 运行时内部）
     // ------------------------------------------------------------------
     u32 CbvSrvUavCapacity() const { return cbvSrvUavCapacity_; }
+    bool StableTables() const { return stableTables_; }
     u32 SamplerCapacity() const { return samplerCapacity_; }
 
     // ------------------------------------------------------------------
@@ -497,6 +493,13 @@ public:
     u32 SamplerLinearCapacity() const { return samplerLinear_.SlotCapacity(); }
 
 private:
+    friend class primal::graphics::rhi::D3D12Device;
+    u64 FrameGuard(u32 frameSlot) const {
+        const u32 slot = mainLinear_.SlotIndexOf(frameSlot);
+        return slot < perSlotGuardTarget_.size() ? perSlotGuardTarget_[slot] : UINT64_MAX;
+    }
+    void AdvanceAfterWait(u32 frameSlot, const D3D12FencePool& fence);
+
     /// 持久槽位 free-list（RTV/DSV/Sampler 共用实现）
     class SlotPool {
     public:
@@ -572,6 +575,10 @@ private:
     std::vector<u8> mainLimboValid_;       ///< R42：limbo 快照有效标志（epoch 0 合法，0 哨兵废除）
     std::vector<u8> samplerLimboValid_;    ///< R42：同上（sampler 线性区）
 
+    // Candidate only. The existing CPU-only snapshot heap becomes a
+    // set-owned buffer-view store, disjoint from texture persistent slots.
+    bool stableTables_ = false;
+    SlotPool bufferViewSources_;
     SlotPool cbvSrvUavPersistentSlots_;
     SlotPool rtvSlots_;
     SlotPool dsvSlots_;

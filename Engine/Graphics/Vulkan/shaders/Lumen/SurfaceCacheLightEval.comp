@@ -596,12 +596,13 @@ void surface_cache_light_eval()
     // and republishes a removed lamp through the two-frame history slot.
     vec3 prev_light = vec3(0.0);
 #else
-    vec3 prev_light = imageLoad(prev_lighting_atlas, ivec2(atlas_uv)).rgb;
-    // The feedback slot is not written on the first frames, and Vulkan/heap
-    // textures are not zero-initialized: sanitize NaN/Inf/extreme garbage so
-    // multi-bounce feedback cannot latch a poisoned value into the atlas.
-    if (any(isnan(prev_light)) || any(isinf(prev_light))) prev_light = vec3(0.0);
-    prev_light = clamp(prev_light, vec3(0.0), vec3(256.0));
+    // The N-2 lighting slot is available only after a successful producer submission.
+    vec3 prev_light = vec3(0.0);
+    if (flp.params.sc_params.indirect_temporal_weight > 0.0 && flp.params.radiosity_solo == 0u) {
+        prev_light = imageLoad(prev_lighting_atlas, ivec2(atlas_uv)).rgb;
+        if (any(isnan(prev_light)) || any(isinf(prev_light))) prev_light = vec3(0.0);
+        prev_light = clamp(prev_light, vec3(0.0), vec3(256.0));
+    }
 #endif
     // Phase 2.2（GI 能量根治方案）: SC_FEEDBACK 0.70 手工系数删除（连同旧
     // ×0.5 半档）——反馈项改物理形式 prev_light·ρ·(1/π)，即扩散一跳

@@ -51,7 +51,17 @@ inline Entry*& RegisteredEntry() {
     return entry;
 }
 
-inline void RegisterEntry(Entry* entry) { RegisteredEntry() = entry; }
+// Optional final read after a host-certified graphics drain. No slot
+// completion is published here and the entry vtable is unchanged.
+using DrainReader = void (*)(RHIDeviceBase*, u64 submitted, u64 completed);
+inline DrainReader& RegisteredDrainReader() {
+    static DrainReader reader = nullptr;
+    return reader;
+}
+inline void RegisterEntry(Entry* entry, DrainReader reader = nullptr) {
+    RegisteredEntry() = entry;
+    RegisteredDrainReader() = reader;
+}
 
 /// 便捷入口：未注册时返回 nullptr。
 inline Entry* GetEntry() { return RegisteredEntry(); }

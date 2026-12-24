@@ -25,8 +25,13 @@ float3 importanceSampleGGXTangent(float2 xi, float roughness)
 {
     float a = roughness * roughness;
     float phi = 6.2831855f * xi.x;
-    float cosTheta = sqrt(clamp((1.0f - xi.y) / (1.0f + (((a * a) - 1.0f) * xi.y)), 0.0f, 1.0f));
-    float sinTheta = sqrt(max(1.0f - (cosTheta * cosTheta), 0.0f));
+    // Hammersley y is in [0,1). At low roughness a*a - 1 rounds to
+    // -1 in float. Use the two nonnegative terms directly for both roots.
+    float z = 1.0f - xi.y;
+    float radial = a * a * xi.y;
+    float den = z + radial;
+    float cosTheta = sqrt(clamp(z / den, 0.0f, 1.0f));
+    float sinTheta = sqrt(clamp(radial / den, 0.0f, 1.0f));
     return float3(cos(phi) * sinTheta, sin(phi) * sinTheta, cosTheta);
 }
 

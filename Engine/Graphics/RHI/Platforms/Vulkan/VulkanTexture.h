@@ -137,6 +137,11 @@ public:
 protected:
     void destroyImpl() override;
 
+private:
+    // Only VulkanDevice may release an owned image after checking completion.
+    void DestroyAfterCompletion();
+    void destroyImplWithCompletionProof(bool completed);
+
     /// P4c-F3: 仅 GPUMemoryUsage::Staging/Readback(VMA HOST_VISIBLE 持久映射)
     /// 返回映射指针;DEVICE_LOCAL 返回 nullptr 并打一次 warn。
     /// 与 Metal 的行为差异:Metal ReplaceRegion 本质也是内核 staging,

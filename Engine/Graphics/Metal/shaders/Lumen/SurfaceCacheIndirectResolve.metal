@@ -151,12 +151,13 @@ kernel void surfaceCacheIndirectResolve(
     // B: consumed current hits — the tile's history is legitimate carry data.
     if (currentEstimateValid) {
         atomic_fetch_or_explicit(&tile_valid[tvWord], tvBit, memory_order_relaxed);
+    } else if (tileWasValid && params.temporal_weight <= 0.0f) {
+        atomic_fetch_and_explicit(&tile_valid[tvWord], ~tvBit, memory_order_relaxed);
     }
 
-    // T3.3: temporal accumulation — see Vulkan twin (mix with the previous
-    // frame's slot; frame_index >= 2 guarantees history exists).
+    // A zero weight also disables carry after a late start or slot reset.
     const float tw = clamp(params.temporal_weight, 0.0f, 0.95f);
-    const bool hasHistory = params.frame_index >= 2u;
+    const bool hasHistory = params.frame_index >= 2u && tw > 0.0f;
 
     for (uint dy = 0; dy < tile_size; ++dy) {
         for (uint dx = 0; dx < tile_size; ++dx) {
@@ -175,7 +176,7 @@ kernel void surfaceCacheIndirectResolve(
             }
             float3 albedo = albedo_atlas.read(texel).rgb;
             float3 current = indirect * albedo;
-            if (hasHistory && tw > 0.0f) {
+            if (hasHistory) {
                 float3 prev = prev_indirect_out.read(texel).rgb;
                 current = mix(current, prev, tw);
             }

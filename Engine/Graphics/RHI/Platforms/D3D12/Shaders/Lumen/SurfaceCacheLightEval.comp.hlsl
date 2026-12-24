@@ -434,12 +434,14 @@ void main(StageInput input)
         float backTerm = max(-signedNdotL, 0.0f) * backTransmittance;
         direct_light += ((asfloat(lights.Load4(li * 48 + 16)).xyz * (frontTerm + backTerm)) * attenuation);
     }
-    float3 prev_light = prev_lighting_atlas[int2(atlas_uv)].xyz;
-    if (((any(isnan(prev_light))) || (any(isinf(prev_light)))))
+    // The N-2 lighting slot is available only after a successful producer submission.
+    float3 prev_light = 0.0f.xxx;
+    if (flp_params.sc_params.indirect_temporal_weight > 0.0f && flp_params.radiosity_solo == 0u)
     {
-        prev_light = 0.0f.xxx;
+        prev_light = prev_lighting_atlas[int2(atlas_uv)].xyz;
+        if (any(isnan(prev_light)) || any(isinf(prev_light))) prev_light = 0.0f.xxx;
+        prev_light = clamp(prev_light, 0.0f.xxx, 256.0f.xxx);
     }
-    prev_light = clamp(prev_light, 0.0f.xxx, 256.0f.xxx);
     bool probeInVolume = false;
     float3 param_4 = world_pos;
     float3 param_5 = normal;

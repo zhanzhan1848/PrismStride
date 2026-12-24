@@ -3,6 +3,7 @@
 
 namespace prism::jobsystem {
 
+thread_local JobScheduler* JobScheduler::t_scheduler = nullptr;
 thread_local u32 JobScheduler::t_thread_index = u32_invalid_id;
 
 JobScheduler::JobScheduler(const JobSchedulerConfig& config)
@@ -10,8 +11,6 @@ JobScheduler::JobScheduler(const JobSchedulerConfig& config)
     , _main_thread_queue(std::make_unique<JobQueue>(config.max_jobs_per_queue))
     , _main_thread_id(std::this_thread::get_id())
 {
-    std::random_device rd;
-    _rng.seed(rd());
 }
 
 JobScheduler::~JobScheduler()
@@ -24,6 +23,7 @@ JobScheduler::~JobScheduler()
 
 bool JobScheduler::Initialize()
 {
+    std::lock_guard<std::mutex> lifecycle(_shutdown_mutex);
     if (_is_running.load())
     {
         return false;
@@ -62,41 +62,58 @@ bool JobScheduler::Initialize()
         _workers[i] = std::move(worker);
     }
     
-    // Start worker threads
-    _is_running.store(true);
-    _is_shutting_down.store(false);
-
+    _next_queue.store(0);
 #ifndef __EMSCRIPTEN__
-    // WASM build runs without pthreads (-s USE_PTHREADS=0); std::thread
-    // constructor throws system_error(ENOSYS) and -fno-exceptions turns it
-    // into abort(). JobSystem is initialized but no workers spawn —
-    // submitted jobs queue and run inline via ProcessMainThreadJobs.
-    // TestDawnForwardRenderer doesn't submit any jobs, so this is safe.
-    for (u32 i = 0; i < _worker_count; ++i)
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+    try
+#endif
     {
-        _workers[i]->is_running.store(true);
-        _workers[i]->thread = std::thread(&JobScheduler::WorkerLoop, this, i);
+        for (u32 i = 0; i < _worker_count; ++i)
+        {
+            _workers[i]->is_running.store(true);
+            _workers[i]->thread = std::thread(&JobScheduler::WorkerLoop, this, i);
+        }
+    }
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+    catch (...)
+    {
+        StopWorkers();
+        return false;
     }
 #endif
-
+#endif
+    _is_running.store(true);
     return true;
 }
 
 void JobScheduler::Shutdown()
 {
-    if (!_is_running.load())
+    std::lock_guard<std::mutex> lifecycle(_shutdown_mutex);
     {
-        return;
+        std::lock_guard<std::mutex> lock(_job_pool_mutex);
+        if (!_is_running.load())
+            return;
+        _is_shutting_down.store(true);
     }
-    
-    _is_shutting_down.store(true);
-    
-    // Wake up all workers
+
+    // Keep helpers alive for children of already accepted jobs.
+    WaitAll();
+    StopWorkers();
+    _job_pool.clear();
+    std::lock_guard<std::mutex> lock(_job_pool_mutex);
+    _is_running.store(false);
+    _is_shutting_down.store(false);
+}
+
+void JobScheduler::StopWorkers()
+{
     for (auto& worker : _workers)
-    {
         worker->is_running.store(false);
-    }
-    
+#ifndef __EMSCRIPTEN__
+    _work_epoch.fetch_add(1, std::memory_order_release);
+    _work_epoch.notify_all();
+#endif
+
     // Wait for all workers to finish
     for (auto& worker : _workers)
     {
@@ -109,9 +126,6 @@ void JobScheduler::Shutdown()
     _workers.clear();
     _queues.clear();
     _worker_count = 0;
-    
-    _is_running.store(false);
-    _is_shutting_down.store(false);
 }
 
 u32 JobScheduler::GetActiveWorkerCount() const
@@ -127,18 +141,42 @@ u32 JobScheduler::GetActiveWorkerCount() const
     return count;
 }
 
-Job* JobScheduler::AllocateJob()
+Job* JobScheduler::AllocateJob(Submission& batch, u32 count, JobAffinity affinity)
 {
     std::lock_guard<std::mutex> lock(_job_pool_mutex);
+    if (!batch.remaining)
+    {
+        if (!_is_running.load() || (_is_shutting_down.load() && !IsWorkerThread()))
+            return nullptr;
+#ifdef __EMSCRIPTEN__
+        if (affinity.strict) return nullptr;
+#else
+        if (affinity.strict && affinity.preferred_thread >= _worker_count) return nullptr;
+#endif
+    }
     _job_pool.emplace_back();
+    if (!batch.remaining)
+    {
+        // Reserve only once, after successfully allocating the first job.
+        batch.remaining = static_cast<u64>(count) + 1;
+        _pending_job_count.fetch_add(batch.remaining);
+    }
     return &_job_pool.back();
 }
 
-void JobScheduler::FreeJob(Job* job)
+void JobScheduler::Submission::Publish(Job* job, const std::shared_ptr<JobStateTracker>& tracker)
 {
-    // Jobs are not individually freed - deque grows as needed
-    // and is cleared when scheduler shuts down
-    (void)job;
+    if (scheduler.EnqueueJob(job))
+    {
+        // Once visible the job may already be running, or even finished.
+        --remaining;
+        return;
+    }
+
+    // Never published. Reclaim the capture and report this item as completed
+    // with failure. The batch guard retires its pending share on return.
+    job->function = {};
+    tracker->NotifyJobFailed();
 }
 
 JobHandle JobScheduler::Submit(JobFunction&& function,
@@ -147,7 +185,9 @@ JobHandle JobScheduler::Submit(JobFunction&& function,
 {
     auto tracker = std::make_shared<JobStateTracker>(1);
     
-    Job* job = AllocateJob();
+    Submission batch{ *this };
+    Job* job = AllocateJob(batch, 1, affinity);
+    if (!job) return {};
     job->function = [func = std::move(function), tracker](u32 thread_index) mutable
     {
         func(thread_index);
@@ -156,11 +196,7 @@ JobHandle JobScheduler::Submit(JobFunction&& function,
     job->priority = priority;
     job->affinity = affinity;
     
-    ++_pending_job_count;
-    
-    u32 preferred_thread = affinity.HasAffinity() ? affinity.preferred_thread : u32_invalid_id;
-    EnqueueJob(job, preferred_thread);
-    
+    batch.Publish(job, tracker);
     return JobHandle(tracker);
 }
 
@@ -175,9 +211,11 @@ JobHandle JobScheduler::SubmitParallel(u32 count,
     
     auto tracker = std::make_shared<JobStateTracker>(count);
     
+    Submission batch{ *this };
     for (u32 i = 0; i < count; ++i)
     {
-        Job* job = AllocateJob();
+        Job* job = AllocateJob(batch, count);
+        if (!job) return {};
         job->function = [i, func = function, tracker](u32 thread_index) mutable
         {
             func(i, thread_index);
@@ -185,10 +223,8 @@ JobHandle JobScheduler::SubmitParallel(u32 count,
         };
         job->priority = priority;
         
-        ++_pending_job_count;
-        EnqueueJob(job);
+        batch.Publish(job, tracker);
     }
-    
     return JobHandle(tracker);
 }
 
@@ -215,30 +251,40 @@ void JobScheduler::Wait(const JobHandle& handle)
 
 void JobScheduler::WaitAll()
 {
-    while (_pending_job_count.load() > 0)
+    WaitAll(nullptr);
+}
+
+void JobScheduler::WaitAll(void (*pump)())
+{
+    // Workers wait for their children via Wait(handle), not for themselves.
+    assert(!IsWorkerThread() && (!pump || IsMainThread()));
+    for (;;)
     {
-        if (IsWorkerThread())
+        const u64 epoch = _completion_epoch.load(std::memory_order_acquire);
+        if (pump) pump();
+        if (_pending_job_count.load() == 0)
         {
-            TryExecuteJob(t_thread_index);
+            // A finishing job or the pump itself may have published more callbacks.
+            if (!pump || _completion_epoch.load(std::memory_order_acquire) == epoch)
+                return;
+            continue;
         }
-        else
-        {
-            std::unique_lock<std::mutex> lock(_wait_mutex);
-            _wait_cv.wait_for(lock, std::chrono::milliseconds(1), [this] {
-                return _pending_job_count.load() == 0;
-            });
-        }
+#ifndef __EMSCRIPTEN__
+        _completion_epoch.wait(epoch, std::memory_order_acquire);
+#else
+        return; // Only an enclosing inline call can still be pending.
+#endif
     }
 }
 
 u32 JobScheduler::GetCurrentThreadIndex() const
 {
-    return t_thread_index;
+    return IsWorkerThread() ? t_thread_index : u32_invalid_id;
 }
 
 bool JobScheduler::IsWorkerThread() const
 {
-    return t_thread_index != u32_invalid_id;
+    return t_scheduler == this;
 }
 
 bool JobScheduler::IsMainThread() const
@@ -269,26 +315,17 @@ bool JobScheduler::StealWork(u32 thief_index, Job*& out_job)
         return false;
     }
     
-    // Try stealing from random victim
-    u32 victim_index;
+    // A single random miss cannot prove there is no work before parking.
+    for (u32 offset = 1; offset <= _worker_count; ++offset)
     {
-        std::lock_guard<std::mutex> lock(_rng_mutex);
-        std::uniform_int_distribution<u32> dist(0, _worker_count - 1);
-        victim_index = dist(_rng);
+        const u32 victim = (thief_index + offset) % _worker_count;
+        if (victim == thief_index) continue;
+        if (auto stolen = _queues[victim]->Steal())
+        {
+            out_job = *stolen;
+            return true;
+        }
     }
-    
-    if (victim_index == thief_index)
-    {
-        victim_index = (victim_index + 1) % _worker_count;
-    }
-    
-    auto stolen = _queues[victim_index]->Steal();
-    if (stolen.has_value())
-    {
-        out_job = stolen.value();
-        return true;
-    }
-    
     return false;
 }
 
@@ -311,37 +348,31 @@ bool JobScheduler::GetLocalJob(u32 thread_index, Job*& out_job)
 
 void JobScheduler::WorkerLoop(u32 thread_index)
 {
+#ifndef __EMSCRIPTEN__
+    t_scheduler = this;
     t_thread_index = thread_index;
-    
-    while (_workers[thread_index]->is_running.load())
+    for (;;)
     {
+        // Observe the epoch before checking stop and all eligible queues. A
+        // publication racing the scan changes the value even if notify came early.
+        const u64 epoch = _work_epoch.load(std::memory_order_acquire);
+        if (!_workers[thread_index]->is_running.load()) break;
         if (!TryExecuteJob(thread_index))
-        {
-            // No work available, yield
-            std::this_thread::yield();
-        }
+            _work_epoch.wait(epoch, std::memory_order_acquire);
     }
+    t_thread_index = u32_invalid_id;
+    t_scheduler = nullptr;
+#else
+    (void)thread_index;
+#endif
 }
 
 bool JobScheduler::TryExecuteJob(u32 thread_index)
 {
     Job* job;
-    
-    // Try to get a local job first
-    if (thread_index < _worker_count && GetLocalJob(thread_index, job))
-    {
-        ExecuteJob(job, thread_index);
-        return true;
-    }
-    
-    // Try to steal from other queues
-    if (StealWork(thread_index, job))
-    {
-        ExecuteJob(job, thread_index);
-        return true;
-    }
-    
-    return false;
+    if (!TryGetJob(thread_index, job)) return false;
+    ExecuteJob(job, thread_index);
+    return true;
 }
 
 bool JobScheduler::TryGetJob(u32 thread_index, Job*& out_job)
@@ -358,9 +389,10 @@ bool JobScheduler::TryGetJob(u32 thread_index, Job*& out_job)
 
 void JobScheduler::ExecuteJob(Job* job, u32 thread_index)
 {
+    bool already_executing = false;
     if (thread_index < _worker_count)
     {
-        _workers[thread_index]->is_executing.store(true);
+        already_executing = _workers[thread_index]->is_executing.exchange(true);
     }
     
     // Execute job (no exceptions - if job crashes, it crashes)
@@ -368,45 +400,53 @@ void JobScheduler::ExecuteJob(Job* job, u32 thread_index)
     
     if (thread_index < _worker_count)
     {
-        _workers[thread_index]->is_executing.store(false);
+        _workers[thread_index]->is_executing.store(already_executing);
     }
-    
-    // Decrement pending count and notify waiters
-    u32 prev_count = _pending_job_count.fetch_sub(1);
-    if (prev_count == 1)
-    {
-        _wait_cv.notify_all();
-    }
+
+    CompletePending();
 }
 
-void JobScheduler::EnqueueJob(Job* job, u32 preferred_thread)
+void JobScheduler::CompletePending(u64 count)
 {
-    if (job == nullptr)
+    if (_pending_job_count.fetch_sub(count) == count)
+        NotifyWaiters();
+}
+
+void JobScheduler::NotifyWaiters()
+{
+    _completion_epoch.fetch_add(1, std::memory_order_release);
+#ifndef __EMSCRIPTEN__
+    _completion_epoch.notify_all();
+#endif
+}
+
+bool JobScheduler::EnqueueJob(Job* job)
+{
+#ifdef __EMSCRIPTEN__
+    // No pthreads in this build. Never wait for a worker that cannot start.
+    ExecuteJob(job, u32_invalid_id);
+#else
+    const auto affinity = job->affinity;
+    const bool preferred = affinity.preferred_thread < _worker_count;
+    const bool pinned = preferred && affinity.strict;
+    u32 target = preferred ? affinity.preferred_thread
+                           : _next_queue.fetch_add(1, std::memory_order_relaxed) % _worker_count;
+    const bool stealable = !pinned && _config.enable_work_stealing;
+    u32 attempts = stealable ? _worker_count : 1;
+    while (!_queues[target]->TryPush(job, pinned))
     {
-        return;
+        if (--attempts == 0) return false;
+        if (++target == _worker_count) target = 0;
     }
-    
-    // Handle strict affinity
-    if (job->affinity.strict && job->affinity.HasAffinity())
-    {
-        u32 target = job->affinity.preferred_thread;
-        if (target < _worker_count)
-        {
-            _queues[target]->Push(job);
-            return;
-        }
-    }
-    
-    // Handle non-strict affinity with fallback
-    if (job->affinity.HasAffinity() && job->affinity.preferred_thread < _worker_count)
-    {
-        _queues[job->affinity.preferred_thread]->Push(job);
-        return;
-    }
-    
-    // Round-robin distribution
-    u32 target = _next_queue.fetch_add(1) % _worker_count;
-    _queues[target]->Push(job);
+    _work_epoch.fetch_add(1, std::memory_order_release);
+    // Wake one helper per stealable item, including a burst to a single queue.
+    // A shared wait cannot choose the owner of a non-stealable job.
+    if (stealable)
+        _work_epoch.notify_one();
+    else
+        _work_epoch.notify_all();
+#endif
+    return true;
 }
 
 } // namespace prism::jobsystem

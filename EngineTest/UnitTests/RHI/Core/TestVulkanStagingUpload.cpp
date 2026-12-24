@@ -24,6 +24,8 @@
 #include "Graphics/RHI/Platforms/Vulkan/VulkanCommandBuffer.h"
 #include "Graphics/RHI/Platforms/Vulkan/VulkanTexture.h"
 #include "Graphics/RHI/Platforms/Vulkan/VulkanStagingAllocator.h"
+#include "Graphics/RHI/Platforms/Vulkan/VulkanUploadAudit.h"
+#include "Graphics/RenderGraph/LumenCompareCapture.h"
 #endif
 
 #include "Utils/ImageCompare.h"
@@ -242,19 +244,15 @@ TestResult TestRollingGradient300Frames() {
     TEST_ASSERT(mismatched == 0, "untouched guard rows byte-identical across frames 1→300");
 
     // P4c-F4 跨后端:与 Metal staged 路径参照帧(TestMetalP4cReferences 以
-    // updateData 上传同一 CPU 期望帧生成)SSIM ≥ 0.95;参照缺失时 skip。
+    // updateData 上传同一 CPU 期望帧生成)SSIM ≥ 0.95，缺少已入库的参照时失败。
     {
         std::vector<u8> ref;
         u32 rw = 0, rh = 0;
-        if (et::LoadPNG("Assets/ReferenceImages/P4c-F4/rolling_final_metal.png", ref, rw, rh)
-            && rw == kW && rh == kH) {
-            float ssim = et::ComputeSSIM(finalRB.data(), ref.data(), kW, kH);
-            std::cout << "[TestVulkanStagingUpload] SSIM vs Metal staged ref: " << ssim << std::endl;
-            TEST_ASSERT(ssim >= 0.95f, "rolling final vs Metal staged path SSIM >= 0.95");
-        } else {
-            std::cerr << "[TestVulkanStagingUpload] Metal reference missing — skipping SSIM"
-                      << std::endl;
-        }
+        const bool loaded = et::LoadPNG("Assets/ReferenceImages/P4c-F4/rolling_final_metal.png", ref, rw, rh);
+        TEST_ASSERT(loaded && rw == kW && rh == kH, "Metal staged reference missing or wrong extent");
+        const float ssim = et::ComputeSSIM(finalRB.data(), ref.data(), kW, kH);
+        std::cout << "[TestVulkanStagingUpload] SSIM vs Metal staged ref: " << ssim << std::endl;
+        TEST_ASSERT(ssim >= 0.95f, "rolling final vs Metal staged path SSIM >= 0.95");
     }
 
     fx.base->DestroyCommandBuffer(cmd);
@@ -368,15 +366,276 @@ TestResult TestFlushBlockingNoFrameContext() {
     return TestResult::Passed;
 }
 
+// The same two writes run twice. Reserve unused address space (no extra GPU
+// work) so only the second write overflows, with the first blit still pending.
+TestResult TestAuditUploadPair() {
+    DeviceFixture fx;
+    TEST_ASSERT(fx.Init(), "Vulkan device init");
+    constexpr u32 patchSide = 64, payloadSide = 1024;
+    constexpr u64 bigBytes = u64(payloadSide) * payloadSide * 4;
+    auto& pool = fx.vk->GetStagingAllocator();
+    std::vector<u8> data(bigBytes);
+    for (size_t i = 0; i < data.size(); ++i)
+        data[i] = static_cast<u8>(i * 17u + (i >> 11) + (i >> 17));
+    for (unsigned force = 0; force != 2; ++force) {
+        fx.base->BeginFrame();
+        auto a = MakeTexture(fx, patchSide, patchSide, "AuditPrefix");
+        auto b = MakeTexture(fx, payloadSide, payloadSide, "AuditPayload");
+        TEST_ASSERT(a != handles::INVALID_RESOURCE && b != handles::INVALID_RESOURCE, "upload pair textures");
+        auto* prefix = fx.vk->GetTexture(a);
+        auto* payload = fx.vk->GetTexture(b);
+        auto cmd = fx.base->CreateCommandBuffer(CommandQueueType::Graphics);
+        auto* vcmd = fx.vk->GetCommandBuffer(cmd);
+        TEST_ASSERT(prefix && payload && vcmd && vcmd->Reset() && vcmd->Begin(), "upload recording context");
+        TEST_ASSERT(!pool.HasPendingBlits(), "clean ring");
+        upload_audit::Begin(force ? "ring_overflow" : "ring_normal");
+        auto* audit = upload_audit::active;
+        TEST_ASSERT(audit != nullptr, "upload audit requested");
+        audit->fixture = true;
+        if (force) {
+            audit->reserve = pool.GetPoolCapacity() - bigBytes;
+            TEST_ASSERT(pool.Allocate(audit->reserve).cpuPtr, "reserve only, no copy or blit");
+        }
+        const auto uploadStart = upload_audit::Now();
+        TEST_ASSERT(prefix->UpdateData(data.data(), patchSide * patchSide * 4, 0), "queued prefix");
+        TEST_ASSERT(pool.HasPendingBlits(), "prefix pending before second update");
+        TEST_ASSERT(payload->UpdateData(data.data(), bigBytes, 0), "second upload");
+        TEST_ASSERT(pool.HasPendingBlits() == !force && vcmd->End(), "pending normal or drained overflow");
+        if (!force) {
+            // Nothing was encoded in the first recording. The next Begin
+            // consumes both pending blits in one actual queue submission.
+            TEST_ASSERT(vcmd->Reset() && vcmd->Begin() && !pool.HasPendingBlits() && vcmd->End(), "encode pair");
+            audit->command = &audit->ring;
+            TEST_ASSERT(vcmd->Submit(0) && vcmd->WaitForCompletion(), "fenced upload");
+            audit->command = nullptr;
+        }
+        audit->uploadNs = upload_audit::Now() - uploadStart;
+        audit->fixture = false; // Keep readback work out of the upload counters.
+        const auto first = ReadbackTexture(fx, a, patchSide, patchSide);
+        const auto second = ReadbackTexture(fx, b, payloadSide, payloadSide);
+        TEST_ASSERT(first.size() == patchSide * patchSide * 4 && second.size() == bigBytes, "readback sizes");
+        TEST_ASSERT(!std::memcmp(first.data(), data.data(), first.size()) && second == data,
+                    "both payloads exact, including the flushed prefix");
+        audit->readbackBytes = first.size() + second.size();
+        audit->fingerprint = 14695981039346656037ULL;
+        for (const auto* bytes : {&first, &second})
+            for (const auto byte : *bytes)
+                audit->fingerprint = (audit->fingerprint ^ byte) * 1099511628211ULL;
+        upload_audit::End(*fx.vk);
+        fx.base->DestroyCommandBuffer(cmd);
+        fx.base->DestroyTexture(a);
+        fx.base->DestroyTexture(b);
+        fx.base->EndFrame();
+    }
+    return TestResult::Passed;
+}
+
+// ============================================================================
+// Case 4: P2 Staging Budget Ceiling & Telemetry (6 GB discrete <= 32 MiB)
+// ============================================================================
+TestResult TestStagingBudgetPolicy() {
+    // Pure policy checks across device tiers.
+    constexpr u64 kMiB = 1024ULL * 1024ULL;
+    TEST_ASSERT(VulkanStagingAllocator::PoolSizeForDevice(true, 6ULL * 1024ULL * kMiB) *
+                    VulkanStagingAllocator::FRAME_COUNT == 32ULL * kMiB,
+                "6 GB discrete GPU total staging must be <= 32 MiB (4x8 MiB)");
+    TEST_ASSERT(VulkanStagingAllocator::PoolSizeForDevice(false, 48ULL * 1024ULL * kMiB) *
+                    VulkanStagingAllocator::FRAME_COUNT == 64ULL * kMiB,
+                "Desktop/unified total staging defaults to 64 MiB (4x16 MiB)");
+
+    DeviceFixture fx;
+    TEST_ASSERT(fx.Init(), "Vulkan device init");
+    auto& staging = fx.vk->GetStagingAllocator();
+    const u64 expectedPool = VulkanStagingAllocator::PoolSizeForDevice(
+        fx.vk->IsDiscreteGpu(), fx.vk->GetDeviceLocalHeapBytes());
+    const u64 expectedTotal = expectedPool * VulkanStagingAllocator::FRAME_COUNT;
+    TEST_ASSERT(staging.GetPoolCapacity() == expectedPool, "live pool capacity matches device tier");
+    TEST_ASSERT(staging.GetTotalAllocatedBytes() == expectedTotal, "live total staging matches device tier");
+    if (fx.vk->IsDiscreteGpu() && fx.vk->GetDeviceLocalHeapBytes() <= VulkanStagingAllocator::DISCRETE_6GB_VRAM_THRESHOLD) {
+        TEST_ASSERT(staging.GetTotalAllocatedBytes() <= 32ULL * kMiB, "6 GB discrete staging <= 32 MiB");
+    } else {
+        TEST_ASSERT(staging.GetTotalAllocatedBytes() <= 64ULL * kMiB, "desktop staging <= 64 MiB");
+    }
+
+    // Exercise a small allocation so high-water telemetry reflects real usage.
+    auto alloc = staging.Allocate(64 * 1024, 256);
+    TEST_ASSERT(!alloc.overflow && alloc.cpuPtr != nullptr, "budget telemetry allocation");
+    TEST_ASSERT(staging.GetHighWaterBytes() >= 64 * 1024, "high-water tracks real usage");
+    TEST_ASSERT(staging.GetHighWaterBytes() <= staging.GetTotalAllocatedBytes(), "high-water within ceiling");
+    std::cout << "[VulkanStagingAllocator] staging_total_bytes=" << staging.GetTotalAllocatedBytes()
+              << " staging_pool_bytes=" << staging.GetPoolCapacity()
+              << " staging_high_water_bytes=" << staging.GetHighWaterBytes()
+              << " staging_physical_peak_bytes=" << staging.GetPhysicalPeakBytes()
+              << " discrete_gpu=" << (fx.vk->IsDiscreteGpu() ? 1 : 0)
+              << " device_local_bytes=" << fx.vk->GetDeviceLocalHeapBytes() << std::endl;
+    TEST_ASSERT(staging.GetPhysicalPeakBytes() >= staging.GetTotalAllocatedBytes(),
+                "physical peak includes resident pool bytes");
+    if (fx.vk->IsDiscreteGpu() && fx.vk->GetDeviceLocalHeapBytes() <= VulkanStagingAllocator::DISCRETE_6GB_VRAM_THRESHOLD) {
+        TEST_ASSERT(staging.GetPhysicalPeakBytes() <= 32ULL * kMiB, "6 GB discrete physical staging peak <= 32 MiB");
+    } else {
+        TEST_ASSERT(staging.GetPhysicalPeakBytes() <= 64ULL * kMiB, "desktop physical staging peak <= 64 MiB");
+    }
+    return TestResult::Passed;
+}
+
+// ============================================================================
+// Case 5: P2 Non-Coherent HOST_VISIBLE && !HOST_COHERENT Flush Probe
+// ============================================================================
+TestResult TestNonCoherentFlushProbe() {
+    DeviceFixture fx;
+    TEST_ASSERT(fx.Init(), "Vulkan device init");
+
+    VulkanStagingAllocator::NonCoherentProbeResult probe{};
+    const bool ok = fx.vk->GetStagingAllocator().RunNonCoherentFlushProbe(
+        fx.vk->GetNativePhysicalDevice(), probe, /*simulateWaitTimeout=*/false);
+    if (probe.allocationFailed) {
+        std::cout << "[P2NonCoherent] status=allocation_failed non_coherent_heap_count="
+                  << probe.nonCoherentHeapCount << " memory_property_flags=0x0" << std::endl;
+        TEST_ASSERT(false, "non-coherent heap exists but allocation failed (must not misclassify as unavailable)");
+    }
+    TEST_ASSERT(ok, "non-coherent flush probe execution succeeded");
+
+    if (probe.unavailable) {
+        std::cout << "[P2NonCoherent] status=unavailable non_coherent_heap_count=" << probe.nonCoherentHeapCount
+                  << " memory_property_flags=0x0" << std::endl;
+        return TestResult::Passed;
+    }
+
+    TEST_ASSERT(probe.verified, "non-coherent flush + copy + readback verified");
+    TEST_ASSERT((probe.memoryPropertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0 &&
+                    (probe.memoryPropertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0,
+                "verified memory type must be HOST_VISIBLE && !HOST_COHERENT");
+    std::cout << "[P2NonCoherent] status=verified non_coherent_heap_count=" << probe.nonCoherentHeapCount
+              << " memory_type_index=" << probe.memoryTypeIndex
+              << " memory_property_flags=0x" << std::hex << probe.memoryPropertyFlags << std::dec
+              << " atom_size=" << probe.atomSize
+              << " payload_bytes=" << probe.payloadBytes
+              << " guard_ok=1" << std::endl;
+    return TestResult::Passed;
+}
+
+// ============================================================================
+// Case 6: P2 Probe Wait-Timeout Quarantine Fault Injection (No In-Flight UAF)
+// ============================================================================
+TestResult TestNonCoherentTimeoutQuarantine() {
+    DeviceFixture fx;
+    TEST_ASSERT(fx.Init(), "Vulkan device init");
+    auto& staging = fx.vk->GetStagingAllocator();
+    TEST_ASSERT(staging.GetQuarantinedCount() == 0, "clean quarantine before fault");
+
+    VulkanStagingAllocator::NonCoherentProbeResult probe{};
+    const bool ok = staging.RunNonCoherentFlushProbe(
+        fx.vk->GetNativePhysicalDevice(), probe, /*simulateWaitTimeout=*/true);
+    TEST_ASSERT(!ok, "simulated wait timeout must fail probe");
+    TEST_ASSERT(probe.waitTimedOut && probe.quarantined, "timeout must quarantine in-flight resources");
+    TEST_ASSERT(staging.GetQuarantinedCount() == 1, "in-flight probe resources held in quarantine");
+    TEST_ASSERT(staging.DrainQuarantinedAfterDeviceIdle(), "confirmed device idle drains quarantine");
+    TEST_ASSERT(staging.GetQuarantinedCount() == 0, "quarantine empty after confirmed idle");
+    std::cout << "[P2NonCoherentQuarantine] status=verified quarantined_before_idle=1 drained_after_idle=1"
+              << std::endl;
+    return TestResult::Passed;
+}
+
+// ============================================================================
+// Case 7: P2 Unconfirmed Pool Return Isolation Across Full Ring Rotations
+// ============================================================================
+TestResult TestUnconfirmedPoolReturnIsolation() {
+    DeviceFixture fx;
+    TEST_ASSERT(fx.Init(), "Vulkan device init");
+    auto& ring = fx.vk->GetStagingAllocator();
+    constexpr u64 span = 65536;
+
+    VkBuffer qBuf = VK_NULL_HANDLE;
+    VmaAllocation qAlloc = nullptr;
+    void* qPtr = nullptr;
+    u32 qSlot = UINT32_MAX;
+    TEST_ASSERT(ring.BorrowIdlePoolSlice(span, qBuf, qAlloc, qPtr, qSlot), "borrow idle pool slice");
+    // Simulate unknown GPU completion without touching the slice.
+    ring.ReleaseIdlePoolSlice(qSlot, false);
+    TEST_ASSERT(ring.GetQuarantinedCount() == 1, "quarantined pool counted");
+
+    for (u32 i = 0; i < VulkanStagingAllocator::FRAME_COUNT * 2; ++i) {
+        ring.BeginFrame();
+        auto alloc = ring.Allocate(span, 256);
+        TEST_ASSERT(!alloc.overflow, "healthy slots remain allocatable while 1 slot quarantined");
+        TEST_ASSERT(alloc.stagingBuffer != qBuf,
+                    "BeginFrame/Allocate must never reuse an unconfirmed quarantined slot");
+    }
+
+    // Also quarantine the remaining slots and verify Allocate refuses reuse rather than clobbering.
+    for (u32 i = 0; i < VulkanStagingAllocator::FRAME_COUNT; ++i) {
+        ring.BeginFrame();
+    }
+    std::vector<u32> extraSlots;
+    for (u32 k = 0; k < VulkanStagingAllocator::FRAME_COUNT; ++k) {
+        VkBuffer b = VK_NULL_HANDLE;
+        VmaAllocation a = nullptr;
+        void* p = nullptr;
+        u32 s = UINT32_MAX;
+        if (ring.BorrowIdlePoolSlice(span, b, a, p, s)) {
+            ring.ReleaseIdlePoolSlice(s, false);
+            extraSlots.push_back(s);
+        }
+    }
+    TEST_ASSERT(ring.GetQuarantinedCount() == VulkanStagingAllocator::FRAME_COUNT,
+                "all slots quarantined");
+    ring.BeginFrame();
+    auto allBlocked = ring.Allocate(span, 256);
+    TEST_ASSERT(allBlocked.overflow, "all-quarantined ring must refuse allocation with overflow");
+
+    TEST_ASSERT(ring.DrainQuarantinedAfterDeviceIdle(), "confirmed device idle drains all quarantined pools");
+    TEST_ASSERT(ring.GetQuarantinedCount() == 0, "quarantine cleared after confirmed idle");
+    ring.BeginFrame();
+    auto recovered = ring.Allocate(span, 256);
+    TEST_ASSERT(!recovered.overflow && recovered.cpuPtr != nullptr, "ring recovers after confirmed drain");
+    std::cout << "[P2PoolIsolation] status=verified reused_before_drain=0 all_quarantined_overflow=1 drained=1"
+              << std::endl;
+    return TestResult::Passed;
+}
+
 void RegisterVulkanStagingUploadTests() {
     auto suite = std::make_shared<TestSuite>("VulkanStagingUploadTests");
     suite->AddTestCase(TestCase("RollingGradient300Frames",   TestRollingGradient300Frames));
     suite->AddTestCase(TestCase("OverflowFallback",           TestOverflowFallback));
     suite->AddTestCase(TestCase("FlushBlockingNoFrameContext", TestFlushBlockingNoFrameContext));
+    suite->AddTestCase(TestCase("StagingBudgetPolicy",        TestStagingBudgetPolicy));
+    suite->AddTestCase(TestCase("NonCoherentFlushProbe",      TestNonCoherentFlushProbe));
+    suite->AddTestCase(TestCase("NonCoherentTimeoutQuarantine", TestNonCoherentTimeoutQuarantine));
+    suite->AddTestCase(TestCase("UnconfirmedPoolReturnIsolation", TestUnconfirmedPoolReturnIsolation));
+    if (upload_audit::Requested())
+        suite->AddTestCase(TestCase("AuditUploadPair", TestAuditUploadPair));
     TestRunner::RegisterTestSuite(suite);
 }
 
-int main() {
+int main(int argc, char** argv) {
+    // CPU fault injection. A failed completion must stop this isolated
+    // measurement before simulated cleanup, with no GPU work or receipt.
+    if (argc == 2 && std::strcmp(argv[1], "--probe-failed-wait") == 0) {
+        if (!upload_audit::Requested()) return 2;
+        upload_audit::Begin("failed_wait_control");
+        if (!upload_audit::active) return 2;
+        upload_audit::Record(upload_audit::active->ring.idle, upload_audit::Now(), VK_TIMEOUT);
+        return 3;
+    }
+    if (argc == 2 && std::strcmp(argv[1], "--probe-unconfirmed-drain") == 0) {
+        namespace capture = primal::graphics::lumencompare;
+        DeviceFixture fx;
+        if (!fx.Init() || !std::getenv("LUMEN_COMPARE_DIR")) return 2;
+        BufferDesc d{};
+        d.type = BufferType::Raw;
+        d.size = 64;
+        d.memoryUsage = GPUMemoryUsage::Readback;
+        capture::Item item;
+        item.bytes = item.stagingBytes = d.size;
+        item.staging = fx.base->CreateBuffer(d);
+        if (item.staging == handles::INVALID_RESOURCE) return 2;
+        capture::items.push_back(item);
+        capture::enabled = true;
+        const bool ok = capture::Drain(fx.base, 0, 0, capture::DrainMode::SimulateUnconfirmedForTest);
+        if (ok || capture::items.size() != 1 || capture::items[0].status != "pending" ||
+            !fx.vk->GetBufferAllocation(item.staging)) std::_Exit(3);
+        std::_Exit(7);
+    }
     RegisterVulkanStagingUploadTests();
     const auto runStats = TestRunner::RunAllSuites();
     return runStats.failedTests == 0 ? 0 : 1;

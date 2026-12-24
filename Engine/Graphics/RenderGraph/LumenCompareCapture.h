@@ -5,6 +5,7 @@
 // 任何 Platforms/* 头，不再 static_cast 后端设备——Vulkan 行为零变化，
 // 特化在 Platforms/Vulkan/VulkanCaptureBridge.cpp，D3D12 待 M1 同模式提供）。
 #include "RenderGraphPass.h"
+#include "Engine/Common/CoreLogStream.h"
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include "Graphics/RenderGraph/RHICaptureBridge.h"
 #include <cstdlib>
@@ -83,6 +84,18 @@ inline void AfterPass(RHIDeviceBase& base, RHICommandBuffer* cmd, const RenderGr
     for (const auto& output : pass.GetOutputs()) {
         auto* resource = output.resource;
         if (!resource) continue;
+        // A color attachment may be registered by both Write and
+        // DeclareRenderPass. Capture an identical declaration once. Keep
+        // separate passes, resource versions and mismatched states visible.
+        bool repeated = false;
+        for (const auto& prior : pass.GetOutputs()) {
+            if (&prior == &output) break;
+            if (prior.resource == resource && prior.state == output.state) {
+                repeated = true;
+                break;
+            }
+        }
+        if (repeated) continue;
         Item item;
         item.pass = pass.GetName(); item.name = resource->GetName();
         // An explicit observer window keeps per-frame response traces small.
@@ -177,13 +190,17 @@ inline void AfterPass(RHIDeviceBase& base, RHICommandBuffer* cmd, const RenderGr
         cmd->MemoryBarrier(PipelineStage::AllCommands, PipelineStage::Transfer, AccessFlag::MemoryWrite, AccessFlag::TransferRead);
         if (texture) {
             ResourceBarrier barrier{}; barrier.resource = item.physical;
-            barrier.beforeState = output.state; barrier.afterState = ResourceState::CopySource;
+            // SSAO leaves persistent outputs in SRV for consumers outside the graph.
+            // The split transient Trace still exits its own pass in UAV.
+            const auto state = item.pass == "LumenSSAO" || item.pass == "LumenSSAO_Filter"
+                ? ResourceState::ShaderResource : output.state;
+            barrier.beforeState = state; barrier.afterState = ResourceState::CopySource;
             cmd->InsertBarrier(&barrier, 1);
             BufferTextureCopyRegion region{}; region.imageSubresource.layerCount = 1;
             region.imageOffset = {static_cast<s32>(item.sourceX), static_cast<s32>(item.sourceY), 0};
             region.imageExtent = {item.width, item.height, item.depth};
             cmd->CopyTextureToBuffer(item.physical, item.staging, &region, 1);
-            barrier.beforeState = ResourceState::CopySource; barrier.afterState = output.state;
+            barrier.beforeState = ResourceState::CopySource; barrier.afterState = state;
             cmd->InsertBarrier(&barrier, 1);
         } else {
             cmd->CopyBuffer(item.physical, item.staging, 0, 0, item.bytes);
@@ -239,38 +256,58 @@ inline void BufferSlice(RHIDeviceBase* base, RHICommandBuffer* cmd, const std::s
         AccessFlag::MemoryRead|AccessFlag::MemoryWrite|AccessFlag::HostRead);
     items.push_back(item);
 }
-inline bool Drain(RHIDeviceBase* device, u64 engineFrame, u32 giAgeAfterRender) {
+// Call only after a failed, unsubmitted recording's command buffer has been
+// destroyed. AfterPass records copies that reference these staging allocations.
+inline bool DiscardPending(RHIDeviceBase* device) {
+    if (!device) return false;
+    for (auto& item : items) {
+        if (item.staging == handles::INVALID_RESOURCE) continue;
+        device->DestroyBuffer(item.staging);
+        item.staging = handles::INVALID_RESOURCE;
+    }
+    items.clear();
+    passIndex = 0;
+    enabled = false;
+    return true;
+}
+// If queue completion is unknown, fail before touching the command or staging
+// storage. The capture host must terminate without ordinary device teardown.
+enum class DrainMode { Normal, SimulateUnconfirmedForTest };
+inline bool Drain(RHIDeviceBase* device, u64 engineFrame, u32 giAgeAfterRender,
+                  DrainMode mode = DrainMode::Normal) {
     if (!enabled) return true;
     const std::filesystem::path directory = std::filesystem::path(std::getenv("LUMEN_COMPARE_DIR")) / ("frame-" + std::to_string(ordinal));
     std::filesystem::create_directories(directory);
     const auto handle = device->CreateCommandBuffer(CommandQueueType::Graphics);
+    if (handle == handles::INVALID_COMMAND_BUFFER) return false;
     auto* cmd = GetCommandBuffer(handle);
-    bool completed = cmd && cmd->Begin();
-    if (completed) completed = cmd->End() && cmd->Submit() && cmd->WaitForCompletion();
-    if (handle != handles::INVALID_COMMAND_BUFFER) device->DestroyCommandBuffer(handle);
-    bool ioOk = completed;
+    if (!cmd || !cmd->Begin() || !cmd->End() || !cmd->Submit()) return false;
+    if (mode == DrainMode::SimulateUnconfirmedForTest) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "[LUMEN_COMPARE] injected unknown completion after submit" << std::endl;
+        return false;
+    }
+    if (!cmd->WaitForCompletion()) return false;
+    device->DestroyCommandBuffer(handle);
+    bool ioOk = true;
     for (auto& item : items) {
         if (item.staging == handles::INVALID_RESOURCE) continue;
-        item.status = "submission_failed";
-        if (completed) {
-            const u64 mapBytes = item.stagingBytes ? item.stagingBytes : item.bytes;
-            void* data = device->MapBuffer(item.staging, 0, mapBytes);
-            if (data) {
-                std::ofstream out(directory / item.file, std::ios::binary);
-                if (item.stagingRowPitch > item.rowBytes && item.rowBytes > 0) {
-                    const char* src = static_cast<const char*>(data);
-                    const u64 totalRows = u64(item.height) * std::max(1u, item.depth);
-                    for (u64 row = 0; row < totalRows; ++row) {
-                        out.write(src + row * item.stagingRowPitch, item.rowBytes);
-                    }
-                } else {
-                    out.write(static_cast<const char*>(data), item.bytes);
+        const u64 mapBytes = item.stagingBytes ? item.stagingBytes : item.bytes;
+        void* data = device->MapBuffer(item.staging, 0, mapBytes);
+        if (data) {
+            std::ofstream out(directory / item.file, std::ios::binary);
+            if (item.stagingRowPitch > item.rowBytes && item.rowBytes > 0) {
+                const char* src = static_cast<const char*>(data);
+                const u64 totalRows = u64(item.height) * std::max(1u, item.depth);
+                for (u64 row = 0; row < totalRows; ++row) {
+                    out.write(src + row * item.stagingRowPitch, item.rowBytes);
                 }
-                out.close();
-                item.status = out ? "captured" : "write_failed";
-                device->UnmapBuffer(item.staging);
-            } else item.status = "map_failed";
-        }
+            } else {
+                out.write(static_cast<const char*>(data), item.bytes);
+            }
+            out.close();
+            item.status = out ? "captured" : "write_failed";
+            device->UnmapBuffer(item.staging);
+        } else item.status = "map_failed";
         if (item.status != "captured") ioOk = false;
         device->DestroyBuffer(item.staging);
     }
@@ -280,7 +317,7 @@ inline bool Drain(RHIDeviceBase* device, u64 engineFrame, u32 giAgeAfterRender) 
          << ",\"staging_budget_bytes\":" << stagingBudgetBytes
          << ",\"elapsed_seconds\":" << std::chrono::duration<double>(std::chrono::steady_clock::now()-clockStart).count()
          << ",\"frame_origin\":\"first measured GI view after optional raster-only preparation (one based)\",\"completion_checked\":"
-         << (completed ? "true" : "false") << ",\"complete\":";
+         << "true,\"complete\":";
     bool all = ioOk && !items.empty();
     for (const auto& item : items) all = all && item.status == "captured";
     meta << (all ? "true" : "false") << ",\"resources\":[";

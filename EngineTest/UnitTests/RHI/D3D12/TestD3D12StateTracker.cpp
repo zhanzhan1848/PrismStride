@@ -72,6 +72,23 @@ TestResult TestStateMappingTable() {
 }
 
 // ===== ②③ 显式 transition / 相同状态 no-op / COMMON 提升 =====
+TestResult TestUploadHeapShaderRead() {
+    for (const auto heap : {kD3D12HeapType_Default, kD3D12HeapType_Upload,
+                            kD3D12HeapType_Readback, kD3D12HeapType_Custom}) {
+        for (u32 src = 0; src <= static_cast<u32>(ResourceState::IndirectArgument); ++src) {
+            for (u32 dst = 0; dst <= static_cast<u32>(ResourceState::IndirectArgument); ++dst) {
+                const auto before = static_cast<ResourceState>(src);
+                const auto after = static_cast<ResourceState>(dst);
+                const bool matches = heap == kD3D12HeapType_Upload && before == ResourceState::Unknown &&
+                                     after == ResourceState::ShaderResource;
+                TEST_ASSERT(UploadHeapSatisfiesShaderRead(heap, before, after) == matches,
+                            "Only an unqualified SRV read can reuse GENERIC_READ here");
+            }
+        }
+    }
+    return TestResult::Passed;
+}
+
 TestResult TestTransitionBasics() {
     D3D12StateTracker tracker;
     // 纹理 3 mip；显式初始 CopyDest（写类：注册即显式状态，非提升）
@@ -978,6 +995,7 @@ void RegisterD3D12StateTrackerTests() {
     auto suite = std::make_shared<TestSuite>("D3D12StateTrackerTests");
     suite->AddTestCase(TestCase("UnsupportedUavDoesNotChangeState", TestUnsupportedUavDoesNotChangeState));
     suite->AddTestCase(TestCase("StateMappingTable", TestStateMappingTable));
+    suite->AddTestCase(TestCase("UploadHeapShaderRead", TestUploadHeapShaderRead));
     suite->AddTestCase(TestCase("TransitionBasics", TestTransitionBasics));
     suite->AddTestCase(TestCase("BufferPromotion", TestBufferPromotion));
     suite->AddTestCase(TestCase("UavWawAlwaysBarriers", TestUavWawAlwaysBarriers));

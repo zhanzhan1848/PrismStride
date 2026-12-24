@@ -360,6 +360,8 @@ EDITOR_INTERFACE void ResizeRenderSurface(u32 id, u32 width, u32 height)
 #include "../Graphics/RHI/Core/RHIDevice.h"
 #include "DiagnosticsAPI.h"
 #include "EngineAPIInternal.h"
+#include <cstdlib>
+#include <cstring>
 
 using namespace prism;
 
@@ -427,7 +429,12 @@ EDITOR_INTERFACE u32 InitializeEngine(u32 rhiPlatform, u32 enableDebug)
 
 EDITOR_INTERFACE void ShutdownEngine()
 {
+    const auto* option = std::getenv("PRIMAL_P1_PLAYER");
+    const auto trace = [enabled = option && std::strcmp(option, "1") == 0](const char* name) {
+        if (enabled) PRIMAL_LOG_STREAM(Info, "Engine") << "[P1EngineExit] completed=" << name << std::endl;
+    };
     engine_dll::ReleaseDefaultMaterial();
+    trace("default_material");
 	// 先 graphics::shutdown() 释放 metal::core 对 _external_device 的 retain + 所有 Metal 资源
 	// 再 shutdown_rhi() 释放 rhi::MetalDevice 对 mtlDevice_ 的所有权
 #if defined(__clang__)
@@ -438,12 +445,14 @@ EDITOR_INTERFACE void ShutdownEngine()
 #pragma warning(disable : 4996) // 同上：graphics::shutdown() 弃用为刻意的逆序三步拆装
 #endif
 	graphics::shutdown();
+    trace("graphics");
 #if defined(__clang__)
 #pragma GCC diagnostic pop
 #else
 #pragma warning(pop)
 #endif
 	graphics::shutdown_rhi();
+    trace("rhi");
 }
 
 EDITOR_INTERFACE void FlushGPU()

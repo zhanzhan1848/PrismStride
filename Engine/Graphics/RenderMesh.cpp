@@ -161,6 +161,29 @@ bool RenderMesh::Create(rhi::RHIDeviceBase* device,
             const void* vertices, u32 vertexCount, u32 vertexStride,
             const void* indices, u32 indexCount,
             rhi::DataIndexType indexType) {
+    return CreateInternal(device, entityId, vertices, vertexCount, vertexStride,
+                          indices, indexCount, indexType, true, true);
+}
+
+bool RenderMesh::CreateUnpublished(rhi::RHIDeviceBase* device,
+                                   primal::id::id_type entityId,
+                                   const void* vertices, u32 vertexCount, u32 vertexStride,
+                                   const void* indices, u32 indexCount,
+                                   rhi::DataIndexType indexType) {
+    return CreateInternal(device, entityId, vertices, vertexCount, vertexStride,
+                          indices, indexCount, indexType, false, false);
+}
+
+void RenderMesh::Publish() {
+    Register();
+}
+
+bool RenderMesh::CreateInternal(rhi::RHIDeviceBase* device,
+                                primal::id::id_type entityId,
+                                const void* vertices, u32 vertexCount, u32 vertexStride,
+                                const void* indices, u32 indexCount,
+                                rhi::DataIndexType indexType,
+                                bool uploadVertices, bool publish) {
     if (!device || !vertices || vertexCount == 0 || vertexStride == 0) {
         return false;
     }
@@ -217,11 +240,11 @@ bool RenderMesh::Create(rhi::RHIDeviceBase* device,
         }
     }
 
-    if (!device->UpdateBufferData(vertexBuffer_, vertices, vertexBufferSize)) {
+    if (uploadVertices && !device->UpdateBufferData(vertexBuffer_, vertices, vertexBufferSize)) {
         Destroy(device);
         return false;
     }
-    Register();
+    if (publish) Register();
 
     return true;
 }

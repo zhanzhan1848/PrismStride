@@ -9,6 +9,8 @@
 #include "Graphics/RenderPipeline/Modules/WorldBounceReference.h"
 #include "Graphics/RenderGraph/RenderGraph.h"
 #include "Graphics/RHI/Core/RHIGPUOptimizer.h"
+#include "Graphics/RHI/Core/RHIResourceLedger.h"
+#include "Graphics/RHI/Core/P1OnDemandLifecycle.h"
 #include "Graphics/RenderPipeline/RenderPasses/Debug/GeometryDebugPass.h"
 #include "Graphics/RenderPipeline/RenderPasses/PostProcess/ToonPass.h"
 #include "Graphics/Lumen/SurfaceCache/SurfaceCachePass.h"
@@ -76,10 +78,20 @@ public:
     StandardRenderPipeline() = default;
     explicit StandardRenderPipeline(bool product_world_gi, bool editor_world_lights = false);
     bool WorldGIReady() const;
+    // Native parity fixture only. Keep world shadow, deferred, SC, DDGI and
+    // bounce selection on the same existing initialization policy.
+    bool ForceLegacyLightingForTest() {
+        if (device_ || product_world_gi_) return false;
+        force_legacy_lighting_for_test_ = true;
+        return true;
+    }
     ~StandardRenderPipeline() override;
 
     bool Initialize(rhi::RHIDeviceBase* device) override;
     void Shutdown() override;
+    // A failed wait leaves ownership with the caller. Keep the pipeline and
+    // its device alive until retry, or terminate the failed graphics host.
+    bool TryShutdown();
     void Render(RenderScene& scene, RenderView& view, rhi::ResourceHandle target, const rhi::TextureDesc& targetDesc, rhi::SyncHandle signalFence = rhi::handles::INVALID_SYNC) override;
 
     /// Render using a pre-allocated command buffer (matches TestNaniteStreamingPipeline pattern).
@@ -107,11 +119,55 @@ public:
 
     const PipelineStatistics& GetStats() const { return stats_; }
 
+    /// P1 shared resource ledger (A-group observability). Both on-demand candidates default OFF.
+    rhi::RHIResourceLedger& GetResourceLedger() { return resource_ledger_; }
+    const rhi::RHIResourceLedger& GetResourceLedger() const { return resource_ledger_; }
+    const rhi::P1LifecycleConfig& GetP1CandidateConfigRequested() const { return p1_candidate_requested_; }
+    const rhi::P1CandidateSwitchReceipt& GetP1SwitchReceipt() const { return p1_switch_receipt_; }
+    // The borrowed-command host must opt in before initialization and pass
+    // its actual graphics fence to CommitResourceSubmission after each Submit.
+    void EnableResourceSubmissions(bool meshletPageDraw = false) {
+        track_resource_submissions_ = true;
+        meshlet_page_draw_ = meshletPageDraw;
+    }
+    // Opt-in for a single RenderSystem with fixed command/fence pairs. Do
+    // not mix synchronous Render calls into a borrowed-command session.
+    bool EnableBorrowedLightSlots() {
+        if (device_ || !track_resource_submissions_) return false;
+        borrowed_light_slots_ = true;
+        return true;
+    }
+    void SetP1CandidateConfig(const rhi::P1LifecycleConfig& requested);
+    // Only for a list known never to have reached the queue. A failed
+    // fence signal or a timed-out wait must use the completion path.
+    void DiscardResourceRecording(u32 slot);
+    // A slot is reused every third frame. A delayed discard must identify
+    // the actual recording captured by the host, just like a submission.
+    [[nodiscard]] bool DiscardResourceRecording(u32 slot, rhi::SyncHandle fence,
+                                                 rhi::CommandBufferHandle command, u64 serial);
+    bool CanRecordFrame() const { return !requires_recording_rebuild_; }
+    // No frame commands were encoded. The caller can release its unsubmitted
+    // command buffer and retry the same frame after the asset becomes ready.
+    bool GeometryFrameDeferred() const { return geometry_frame_deferred_; }
+    bool CommitResourceSubmission(u32 slot, rhi::SyncHandle fence, bool submitted);
+    bool CommitResourceSubmission(u32 slot, rhi::SyncHandle fence, bool submitted,
+                                  rhi::CommandBufferHandle command, u64 serial);
+    bool DrainResourceSubmissions();
+    // Synchronous hosts keep ownership on success. On failure this function
+    // destroys the command or holds it until a confirmed graphics drain.
+    bool FinishOffscreenSubmission(u32 slot, rhi::SyncHandle fence,
+                                   rhi::CommandBufferHandle handle, bool submitted);
+    bool RecoverPendingSubmission() { return !uncertain_submission_ || DrainResourceSubmissions(); }
+    const rhi::GraphicsSubmissionTimeline& ResourceSubmissions() const { return resource_submissions_; }
+    const nanite::NaniteStreamingManager* GetStreamingManager() const { return streaming_manager_; }
+
     /// Override specific quality flags. Call AFTER SetLumenConfig — triggers re-init of Lumen passes.
     void SetQualityOverride(bool enable_screen_probes, bool enable_surface_cache = false);
 
     // --- Runtime pass configuration ---
     void SetPassEnabled(RenderPassID pass, bool enabled);
+    // Frame-boundary override. Resume uses the existing SSAO subsystem.
+    void SetScreenSpaceAOSuspended(bool suspended);
     bool IsPassEnabled(RenderPassID pass) const;
     bool IsPassActive(RenderPassID pass) const;
     static constexpr u32 GetPassCount() { return static_cast<u32>(RenderPassID::Count); }
@@ -405,6 +461,8 @@ public:
     // 正常 FinalBlit。切换是 per-frame 值，无管线重建。
     void SetPassDebugView(u32 view);
     u32 GetPassDebugView() const { return debug_view_; }
+    // -2 no SC diagnostic, -1 FinalBlit fallback, 0..2 atlas slot, 3 shared auxiliary image.
+    int GetP1DebugSlot() const { return p1_debug_slot_; }
     // WRC 探针球 overlay（对齐 SetProbeSphereDebug 的 DDGI 先例）。
     // [P0 2026-09-21] env PRIMAL_WRC_PROBE_SPHERES=1 = 测试/离线入口（此前
     // 仅编辑器 C ABI 可达）；显式 setter 仍可覆盖。
@@ -493,7 +551,7 @@ public:
     // [双稳态修复] 场景卡片注册（从 NeedsFullRebuild 分支提取——
     // 内容就绪重注册路径复用同一实现）。
     void RegisterSceneCardsForCache(const RenderScene& scene);
-    void TryLatchGIContentReady();
+    [[nodiscard]] bool TryLatchGIContentReady();
     // Persist across lazy GI-volume creation / auto-fit rebuilds.
     // Caller certifies offline texture is experimental RG16F evidence.
     void SetOfflineSDFHitEvidence(u32 mode) {
@@ -639,13 +697,33 @@ private:
     void ShutdownSubsystems();
     void ShutdownLumenPasses();
 
-    void UpdatePerFrame(RenderScene& scene, RenderView& view);
+    bool UpdatePerFrame(RenderScene& scene, RenderView& view);
+    void ResizeSSAOForGBuffer(rendergraph::RenderGraph& graph, rhi::ResourceHandle normal,
+                              rhi::ResourceHandle depth);
     void BuildRenderGraph(rhi::ResourceHandle backBuffer, u32 currentBufferIndex);
     void CaptureWorldLights(const RenderScene& scene);
     void UploadWorldLightCandidates(u32 index, WorldLightBinding& frame);
     void RefreshLightingHistory();
     u64 world_geometry_revision_{};
     bool NeedsWorldRadianceCache() const;
+    bool NeedsSurfaceLighting() const;
+    // Only the isolated smoke fixture substitutes a wait result. Production
+    // always calls the real command wait, without a switch or a device hook.
+    friend struct OffscreenWaitRecoveryProbe;
+    template<class Wait>
+    bool FinishOffscreenSubmissionWithWait(u32 slot, rhi::SyncHandle fence, rhi::CommandBufferHandle handle,
+                                           bool submitted, Wait wait) {
+        const bool committed = CommitResourceSubmission(slot, fence, submitted);
+        auto* cmd = rhi::GetCommandBuffer(handle);
+        return ResolveOffscreenSubmission(slot, handle, submitted, committed && cmd && wait(*cmd));
+    }
+    bool ResolveOffscreenSubmission(u32 slot, rhi::CommandBufferHandle handle, bool submitted, bool completed);
+    void PublishResourceCompletion();
+    void PollResourceSubmissions(u32 slot);
+    void InvalidateDiscardedSurfaceState();
+    bool DiscardCurrentRecording(u32 slot);
+    void RejectNaniteRecording(u32 slot);
+    void RefreshCandidateReceipt();
     bool NeedsFarProbeUpdates() const;
     bool NeedsGlossyProbeIrradiance() const;
     bool NeedsScreenSpaceAO() const;
@@ -658,12 +736,15 @@ private:
     u32 world_shadow_pages_ = 0;
     bool product_world_gi_ = false;
     bool editor_world_lights_ = false;
+    bool force_legacy_lighting_for_test_ = false;
     bool world_lights_enabled_ = false;
     bool world_bounce_requested_ = false;
     int sky_display_mode_{-1};
     rhi::ResourceHandle display_sky_cube_{rhi::handles::INVALID_RESOURCE};
     rhi::ResourceHandle diffuse_sky_cube_{rhi::handles::INVALID_RESOURCE};
     rhi::ShaderHandle world_light_shader_{rhi::handles::INVALID_SHADER};
+    rhi::ShaderHandle world_light_fast_shader_{rhi::handles::INVALID_SHADER};
+    rhi::ShaderHandle world_light_miss_cs_{rhi::handles::INVALID_SHADER};
     std::vector<WorldLightRecord> world_light_records_;
     u64 candidate_scene_epoch_{~u64(0)}, candidate_revision_{};
     u32 candidate_cell_capacity_{};
@@ -729,6 +810,26 @@ private:
     rhi::RHIDeviceBase* device_{nullptr};
     std::unique_ptr<rendergraph::RenderGraph> renderGraph_;
     std::unique_ptr<rhi::RHIGPUOptimizer> gpuOptimizer_;
+    // P1 step ①: shared ledger + dual candidate switches (default both off = legacy alloc).
+    rhi::RHIResourceLedger resource_ledger_{false};
+    rhi::GraphicsSubmissionTimeline resource_submissions_{};
+    rhi::SyncHandle latest_graphics_fence_{rhi::handles::INVALID_SYNC};
+    bool track_resource_submissions_{false};
+    bool meshlet_page_draw_{false};
+    bool recorded_surface_cache_{false};
+    bool borrowed_light_slots_{};
+    lumen::LightDispatchSlots light_slots_;
+    lumen::LightDispatchRecording light_recording_{};
+    u32 borrowed_slot_{UINT32_MAX};
+    int p1_debug_slot_{-2};
+    bool uncertain_submission_{false};
+    bool geometry_frame_deferred_{false};
+    bool requires_recording_rebuild_{false};
+    u32 uncertain_slot_{};
+    rhi::CommandBufferHandle retained_command_{rhi::handles::INVALID_COMMAND_BUFFER};
+    rhi::P1LifecycleConfig p1_candidate_requested_{};
+    rhi::P1LifecycleConfig p1_candidate_effective_{};
+    rhi::P1CandidateSwitchReceipt p1_switch_receipt_{};
 
     rhi::ResourceHandle outputResource_{rhi::handles::INVALID_RESOURCE};
     rhi::TextureDesc outputDesc_;
@@ -814,6 +915,7 @@ private:
     bool sc_gate_diag_logged_ = false;   // [R2.3] 门禁阻塞实例一次性诊断
     lumen::GIPlatformProfile gi_profile_{};                // T4.5/C5 capability ceiling
     std::unique_ptr<lumen::LumenSSAOPass> ssao_pass_;
+    bool screen_space_ao_suspended_{false};
     std::unique_ptr<lumen::LumenSSGIPass> ssgi_pass_;
     std::unique_ptr<lumen::SurfaceCachePass> surface_cache_pass_;
     std::unique_ptr<lumen::ScreenProbeGIPass> screen_probe_pass_;
@@ -1027,7 +1129,8 @@ private:
     /// field clear, temporal reset, and static probe cache hash validation.
     /// Called by both Render() and BuildRenderGraph() before current_scene_
     /// rebinds; internally no-ops unless the scene pointer actually changed.
-    void OnSceneChanged(const RenderScene& scene, bool first_bind);
+    [[nodiscard]] bool OnSceneChanged(const RenderScene& scene, bool first_bind);
+    bool scene_reset_pending_{};
     const RenderScene* last_bound_scene_{nullptr};
 
     // Per-frame data

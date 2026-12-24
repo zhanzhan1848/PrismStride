@@ -75,6 +75,7 @@ struct WorldLightBinding {
     std::array<rhi::ResourceHandle, 4> sun_depth{};
     std::array<rendergraph::RGResourceHandle, 4> sun_depth_rg{};
     rhi::ResourceHandle metal_meta{rhi::handles::INVALID_RESOURCE};
+    bool sun_only{false};
 };
 
 } // namespace prism::graphics

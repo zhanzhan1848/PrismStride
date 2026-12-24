@@ -473,6 +473,34 @@ bool findGeometryCache(vec3 hitPos,vec3 rayO,vec3 rayD,uint owner,uint triangle,
     return bestCard!=0xffffffffu;
 }
 
+#ifdef PRIMAL_P1_TILE_EMA
+// One invocation per tile. The four fixed windows match p1_sc_readback.py.
+// Record the actual operands used by this invocation, without resampling.
+void recordP1Tile(uint probe, uint currentRays, uint measurements, uint flags,
+                  float weight, vec3 incident, vec3 fetched, vec3 result) {
+    const uvec2 origins[4] = uvec2[4](uvec2(0, 0), uvec2(80, 48), uvec2(156, 104), uvec2(248, 248));
+    if (ray_stats.data.length() < 16 + 256 * 16) return;
+    for (uint i = 0u; i < 4u; ++i) {
+        uvec2 pixel = gl_GlobalInvocationID.xy - origins[i];
+        if (any(greaterThanEqual(pixel, uvec2(8)))) continue;
+        uint at = 16u + 16u * (64u * i + 8u * pixel.y + pixel.x);
+        ray_stats.data[at] = irp.params.frame_index + 1u;
+        ray_stats.data[at + 1u] = probe;
+        ray_stats.data[at + 2u] = currentRays;
+        ray_stats.data[at + 3u] = measurements;
+        ray_stats.data[at + 4u] = flags;
+        ray_stats.data[at + 5u] = floatBitsToUint(weight);
+        ray_stats.data[at + 6u] = floatBitsToUint(irp.params.tile_growth_cap);
+        for (uint c = 0u; c < 3u; ++c) {
+            ray_stats.data[at + 7u + c] = floatBitsToUint(incident[c]);
+            ray_stats.data[at + 10u + c] = floatBitsToUint(fetched[c]);
+            ray_stats.data[at + 13u + c] = floatBitsToUint(result[c]);
+        }
+        return;
+    }
+}
+#endif
+
 #ifndef SC_BOUNDARY_RADIOSITY_PROOF
 void surface_cache_indirect_resolve()
 {
@@ -695,22 +723,36 @@ void surface_cache_indirect_resolve()
     // history is legitimate carry data. Non-refreshed tiles keep whatever
     // validity they had (their hits were not touched).
     if (currentEstimateValid) atomicOr(tile_valid.data[tvWord], tvBit);
+    else if (tileWasValid && irp.params.temporal_weight <= 0.0)
+        atomicAnd(tile_valid.data[tvWord], ~tvBit); // A=0 must not become valid on the next carry.
 
     // T3.3: temporal accumulation — the trace ray directions are frame-hashed
     // (blue-noise-ish), so per-frame tile estimates carry visible variance.
     // EMA against the previous frame's slot: weight comes from the resolve
-    // params (0.9 ⇒ ~10-frame convergence). invVP check: first frames
-    // (frame_index < 2) write directly — no history exists yet.
+    // params (0.9 ⇒ ~10-frame convergence). A zero weight invalidates
+    // every history read, including carry and growth after a late start.
     const float tw = clamp(irp.params.temporal_weight, 0.0, 0.95);
-    const bool hasHistory = irp.params.frame_index >= 2u;
+    const bool hasHistory = irp.params.frame_index >= 2u && tw > 0.0;
+#ifdef PRIMAL_P1_TILE_EMA
+    vec3 p1Incident = indirect;
+    vec3 p1Fetched = vec3(-1.0);
+    uint p1Flags = (refreshed ? 1u : 0u) | (tileWasValid ? 2u : 0u) |
+                   (currentEstimateValid ? 4u : 0u) | (hasHistory ? 8u : 0u);
+#endif
 
     // [稳定性 2026-09-21] tile 增长率钳制：SC↔tile↔prev 回路局部增益>1 的
     // 区域（封闭龛）指数泵浦 → 全局坍黑（实测 SC_INDIRECT=0 时 6/6 稳定，
     // 默认 ~20% 坍黑率；坍黑态逐位可复现=确定性第二稳态）。每帧 tile 新增
     // 幅度上限 cap×prev + ε——回路增益上界化；灯光跳变仍在数帧内跟上
     //（env PRIMAL_SC_TILE_GROWTH_CAP，0=关）。
-    if (irp.params.tile_growth_cap > 0.0 && currentEstimateValid && tileWasValid && hasHistory) {
+    // Direct expansion never writes tile_grid.
+    if (irp.params.recon_enabled != 0u && irp.params.tile_growth_cap > 0.0 &&
+        currentEstimateValid && tileWasValid && hasHistory) {
         vec3 prevCap = texelFetch(prev_tile_grid, ivec2(probe_x, probe_y), 0).rgb;
+#ifdef PRIMAL_P1_TILE_EMA
+        p1Fetched = prevCap;
+        p1Flags |= 16u;
+#endif
         if (all(greaterThanEqual(prevCap, vec3(0.0)))) {
             vec3 cap = prevCap * irp.params.tile_growth_cap + vec3(0.02);
             indirect = min(indirect, prevCap + cap);
@@ -727,19 +769,32 @@ void surface_cache_indirect_resolve()
         vec3 tileValue = indirect;
         float tileValid;
         if (!currentEstimateValid) {
-            tileValid = (tileWasValid && hasHistory) ? 1.0 : 0.0;
-            vec3 prev = (tileWasValid && hasHistory)
-                ? texelFetch(prev_tile_grid, ivec2(probe_x, probe_y), 0).rgb : vec3(0.0);
-            tileValue = prev;
-        } else if (hasHistory && tw > 0.0) {
+            tileValid = 0.0;
+            if (tileWasValid && hasHistory) {
+                tileValue = texelFetch(prev_tile_grid, ivec2(probe_x, probe_y), 0).rgb;
+#ifdef PRIMAL_P1_TILE_EMA
+                p1Fetched = tileValue;
+                p1Flags |= 32u;
+#endif
+                tileValid = 1.0;
+            }
+        } else if (hasHistory) {
             vec3 prev = texelFetch(prev_tile_grid, ivec2(probe_x, probe_y), 0).rgb;
             tileValue = mix(indirect, prev, tw);
+#ifdef PRIMAL_P1_TILE_EMA
+            if ((p1Flags & 16u) != 0u && any(notEqual(p1Fetched, prev))) p1Flags |= 128u;
+            p1Fetched = prev;
+            p1Flags |= 64u;
+#endif
             // WRC 计划 Stream B3: 本帧刷新但零有效测量（全部射线被跳过）→
             // A=0 显式无效——"valid black"会伪装成一次"无间接"测量。
             tileValid = 1.0;
         } else {
             tileValid = 1.0;
         }
+#ifdef PRIMAL_P1_TILE_EMA
+        recordP1Tile(probe_idx, currentRayCount, measurementCount, p1Flags, tw, p1Incident, p1Fetched, tileValue);
+#endif
         imageStore(tile_grid, ivec2(probe_x, probe_y), vec4(tileValue, tileValid));
 
         // Compat evidence at the TILE CENTER: owning card by atlas-rect
@@ -789,7 +844,7 @@ void surface_cache_indirect_resolve()
 
             vec3 albedo = imageLoad(albedo_atlas, ivec2(texel)).rgb;
             vec3 current = indirect * albedo;
-            if (hasHistory && tw > 0.0) {
+            if (hasHistory) {
                 vec3 prev = texelFetch(prev_indirect_out, ivec2(texel), 0).rgb;
                 current = mix(current, prev, tw);
             }

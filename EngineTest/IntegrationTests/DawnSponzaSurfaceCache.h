@@ -32,12 +32,15 @@ public:
             const auto blas=content::get_rhi_mesh_blas(id);if(!blas||!generator_.BindGeometryIdentity(i,blas->geometry_digest))return false;
             meshes_.push_back(meshes[i].mesh);
         }
-        generator_.RebuildCardAllocation();cards_=generator_.GetCards();
+        // The capture owns its packed cards and directory, but the screen
+        // probe pass also consumes both grid buffers owned by the generator.
+        if(!generator_.TryRebuildCardAllocation())return false;
+        cards_=generator_.GetCards();
         if(cards_.empty()||generator_.GetCapacityTruncatedMeshCount())return false;
         if(!graphics::lumen::BuildOwnerCardDirectory(cards_,generator_.GetLookups(),directory_))return false;
         auto buffer=[&](u64 size,const void* data,BufferType type){BufferDesc d{};d.size=size;d.type=type;d.memoryUsage=GPUMemoryUsage::Static;
             auto h=device.CreateBuffer(d);if(h!=handles::INVALID_RESOURCE&&data&&!device.UpdateBufferData(h,data,size)){device.DestroyBuffer(h);return handles::INVALID_RESOURCE;}return h;};
-        // Own checked uploads, independent of CardGenerator's legacy Map path.
+        // Separate packed buffers for the capture shader.
         cardsBuffer_=buffer(cards_.size()*64,cards_.data(),BufferType::Raw);directoryBuffer_=buffer(directory_.size()*48,directory_.data(),BufferType::Raw);
         if(cardsBuffer_==handles::INVALID_RESOURCE||directoryBuffer_==handles::INVALID_RESOURCE)return false;
         const DataFormat formats[]{DataFormat::RGBA8_UNorm,DataFormat::RG16_Float,DataFormat::R32_Float,DataFormat::D32_Float};
@@ -154,8 +157,9 @@ public:
         if(pipeline_!=handles::INVALID_PIPELINE)device_->DestroyPipeline(pipeline_);if(pipelineLayout_!=handles::INVALID_PIPELINE_LAYOUT)device_->DestroyPipelineLayout(pipelineLayout_);if(layout_!=handles::INVALID_DESCRIPTOR_SET_LAYOUT)device_->DestroyDescriptorSetLayout(layout_);
         for(auto s:{vertex_,fragment_})if(s!=handles::INVALID_SHADER)device_->DestroyShader(s);
         for(auto t:atlases_)if(t!=handles::INVALID_RESOURCE)device_->DestroyTexture(t);
-        for(auto b:{readback_,params_,cardsBuffer_,directoryBuffer_,generator_.GetCardDataBuffer(),generator_.GetCardLookupBuffer(),generator_.GetGridOffsetsBuffer(),generator_.GetGridCardsBuffer(),generator_.GetPageTableBuffer()})if(b!=handles::INVALID_RESOURCE)device_->DestroyBuffer(b);
-        device_=nullptr;ready_=false;captured_=0;captureCursor_=0;captureSeeded_=false;encodedDraws_=0;recordFrames_=0;cards_.clear();directory_.clear();meshes_.clear();generator_=graphics::lumen::CardGenerator{};
+        for(auto b:{readback_,params_,cardsBuffer_,directoryBuffer_})if(b!=handles::INVALID_RESOURCE)device_->DestroyBuffer(b);
+        device_=nullptr;ready_=false;captured_=0;captureCursor_=0;captureSeeded_=false;encodedDraws_=0;recordFrames_=0;cards_.clear();directory_.clear();meshes_.clear();
+        generator_.Shutdown();
         readback_=params_=cardsBuffer_=directoryBuffer_=handles::INVALID_RESOURCE;atlases_.fill(handles::INVALID_RESOURCE);vertex_=fragment_=handles::INVALID_SHADER;pipeline_=handles::INVALID_PIPELINE;pipelineLayout_=handles::INVALID_PIPELINE_LAYOUT;layout_=handles::INVALID_DESCRIPTOR_SET_LAYOUT;
     }
 private:

@@ -2,6 +2,8 @@
 #include "CookedMeshAdapter.h"
 #include "Graphics/Scene/WorldSurfaceMaterial.h"
 #include "Utilities/Hash.h"
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include "ContentToEngine.h"
 #include "../JobSystem/JobSystem.h"
@@ -32,30 +34,55 @@ AsyncResourceLoader* AsyncResourceLoader::Get()
 
 bool AsyncResourceLoader::Initialize()
 {
-    if (!jobsystem::JobSystem::IsRunning())
-    {
-        if (!jobsystem::JobSystem::Initialize())
-        {
-            return false;
-        }
-    }
-
-    if (s_instance)
-    {
-        return true;
-    }
-
-    s_instance = new AsyncResourceLoader();
+    using jobsystem::JobSystem;
+    if (s_instance && s_instance->_shutting_down) return false;
+    const bool start = !JobSystem::IsRunning();
+    if (start && !JobSystem::Initialize()) return false;
+    if (!s_instance) s_instance = new AsyncResourceLoader();
+    if (start) s_instance->_owned_job_generation = JobSystem::Generation();
     return true;
 }
 
 void AsyncResourceLoader::Shutdown()
 {
-    if (s_instance)
+    using jobsystem::JobSystem;
+    if (!s_instance || s_instance->_shutting_down) return;
+    s_instance->_shutting_down = true;
+
+    // Borrowed pools outlive the loader. Never stop a replacement singleton
+    // even if the allocator happened to reuse the same address.
+    const auto owned = s_instance->_owned_job_generation;
+    if (owned && owned == JobSystem::Generation())
     {
-        delete s_instance;
-        s_instance = nullptr;
+        JobSystem::Shutdown();
+        const char* trace = std::getenv("PRIMAL_P1_PLAYER");
+        if (trace && std::strcmp(trace, "1") == 0 && !JobSystem::IsRunning())
+            PRIMAL_LOG_STREAM(Info, "Player") << "[P1PlayerExit] completed=asset_workers" << std::endl;
     }
+    else
+    {
+        // The host owns the main queue. Only wait for our resource writers,
+        // before content::shutdown tears down their destinations.
+        while (!s_instance->_in_flight.empty())
+        {
+            s_instance->_in_flight.front().Wait();
+            s_instance->_in_flight.pop();
+        }
+    }
+    delete s_instance;
+    s_instance = nullptr;
+}
+
+jobsystem::JobHandle AsyncResourceLoader::Track(jobsystem::JobHandle handle)
+{
+    if (_owned_job_generation != jobsystem::JobSystem::Generation() && !handle.IsComplete())
+    {
+        std::lock_guard<std::mutex> lock(_upload_mutex);
+        while (!_in_flight.empty() && _in_flight.front().IsComplete())
+            _in_flight.pop();
+        _in_flight.push(handle);
+    }
+    return handle;
 }
 
 utl::vector<TextureLoadResult> AsyncResourceLoader::LoadTexturesParallel(
@@ -244,7 +271,7 @@ jobsystem::JobHandle AsyncResourceLoader::LoadTexturesAsync(
             }
         });
     
-    return handle;
+    return Track(handle);
 }
 
 static bool decode_model_surface(const std::string& modelPath,
@@ -317,7 +344,7 @@ jobsystem::JobHandle AsyncResourceLoader::LoadMeshAsync(
         return jobsystem::JobHandle();
     }
     
-    return jobsystem::JobSystem::Schedule([path, complete_callback]()
+    auto handle = jobsystem::JobSystem::Schedule([path, complete_callback]()
     {
         std::ifstream file(path, std::ios::binary | std::ios::ate);
         if (!file.is_open())
@@ -374,6 +401,8 @@ jobsystem::JobHandle AsyncResourceLoader::LoadMeshAsync(
             });
         }
     });
+    if (handle.HasFailed()) return {};
+    return Track(handle);
 }
 
 void AsyncResourceLoader::ProcessPendingUploads()

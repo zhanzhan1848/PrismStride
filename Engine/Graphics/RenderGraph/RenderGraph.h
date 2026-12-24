@@ -4,7 +4,8 @@
 #include "RenderGraphResource.h"
 #include "RenderGraphPass.h"
 #include "RenderGraphBuilder.h"
-#include <memory>
+#include "Graphics/RHI/Core/FrameSlotCompletion.h"
+#include <array>
 #include <memory>
 #include <unordered_map>
 
@@ -88,6 +89,24 @@ public:
      */
     void Execute(rhi::RHICommandBuffer* cmdBuffer);
 
+    // Execute and report whether every active pass produced valid outputs.
+    // Existing callers retain the legacy void entry point above.
+    bool ExecuteChecked(rhi::RHICommandBuffer* cmdBuffer);
+
+    // The host resolves tracked graph recordings through its real submission path.
+    void SetTrackedRecordingSlot(u32 slot) { trackedRecordingSlot_ = slot; }
+    bool SubmitTrackedResources(u32 slot);
+    void PollTrackedResources(u32 slot);
+    void CancelTrackedResources();
+    void CompleteTrackedResourcesAfterWait(bool recordingExecuted);
+    void QuarantineTrackedResources();
+    bool HasTrackedResourcesInRecording() const { return hasTrackedRecording_; }
+    bool CanRetireTrackedTexture() const { return !hasTrackedRecording_ && !trackedCompletionUncertain_; }
+    void RetireTrackedTexture(rhi::ResourceHandle texture);
+    u64 GetTrackedPendingSubmissions() const {
+        return trackedSubmissions_.Submitted() - trackedSubmissions_.Completed();
+    }
+
     // 内部接口供 Builder 使用
     rhi::RHIDeviceBase& GetDevice() { return device_; }
     RGResourceHandle CreateTexture(const std::string& name, const rhi::TextureDesc& desc);
@@ -125,6 +144,11 @@ private:
         rhi::BufferDesc bufDesc;
         u64 lastUsedFrame = 0;
         bool isTexture = false;
+        bool submissionTracked = false;
+        bool recorded = false;
+        bool quarantined = false;
+        bool discarded = false;
+        u64 lastSubmission = 0;
     };
 
     // 编译阶段子步骤
@@ -156,6 +180,15 @@ private:
     // 资源池
     utl::vector<PooledResource> resourcePool_;
     u64 currentFrame_ = 0;
+    rhi::GraphicsSubmissionTimeline trackedSubmissions_;
+    std::array<u64, 3> trackedSlotTickets_{};
+    struct RetiredTexture { rhi::ResourceHandle handle; u64 ticket; };
+    utl::vector<RetiredTexture> retiredTextures_;
+    u32 trackedRecordingSlot_ = UINT32_MAX;
+    u64 trackedRecordingSerial_ = 0;
+    bool hasTrackedRecording_ = false;
+    bool trackedCompletionUncertain_ = false;
+    bool auditTrackedResources_ = false;
 
     // Immutable for this graph's lifetime. Exact PRIMAL_RG_TIMESTAMPS=0 only
     // disables diagnostics, independently of all production synchronization.

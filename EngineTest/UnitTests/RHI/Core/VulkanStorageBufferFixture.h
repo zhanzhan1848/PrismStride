@@ -29,7 +29,7 @@ struct GPU {
         if(layout!=handles::INVALID_DESCRIPTOR_SET_LAYOUT) base->DestroyDescriptorSetLayout(layout);
         if(shader!=handles::INVALID_SHADER) base->DestroyShader(shader);
         for(auto b:buffers) base->DestroyBuffer(b);
-        base->Shutdown();
+        DestroyRHIDevice(base);
     }
     ResourceHandle buffer(size_t bytes,BufferType type,GPUMemoryUsage usage,const void* data=nullptr) {
         BufferDesc b{}; b.size=bytes;b.type=type;b.memoryUsage=usage;b.name="VulkanStorageBufferTest";

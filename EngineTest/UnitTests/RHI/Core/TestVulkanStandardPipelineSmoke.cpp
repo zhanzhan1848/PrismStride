@@ -31,6 +31,14 @@
  */
 
 #include "../../TestFramework.h"
+#include "EngineTest/Utils/SponzaTextureUpload.h"
+#include "Common/CoreDiag.h"
+#include "Common/CoreLogStream.h"
+#include "Common/CommonHeaders.h"
+#include "Graphics/Lumen/DDGISlotMap.h"
+#include <atomic>
+#include <filesystem>
+#include <limits>
 #include <cstdlib>
 #include "Graphics/PCG/PCGSDFReadbackManager.h"  // HalfToFloat
 
@@ -66,6 +74,7 @@
 
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
 #include "Graphics/RHI/Platforms/Vulkan/VulkanDevice.h"
+#include "Graphics/RHI/Platforms/Vulkan/VulkanUploadAudit.h"
 #include "Graphics/RHI/Platforms/Vulkan/VulkanCommandBuffer.h"
 #include "Graphics/RHI/Platforms/Vulkan/VulkanTexture.h"
 #endif
@@ -88,6 +97,19 @@ namespace rhimath = prism::graphics::rhi::math;
 
 namespace {
 
+// This standalone host has no EngineDLL emitter. Preserve CoreDiag's stderr
+// fallback and latch validation errors, including those reported on shutdown.
+// The backend forwards each error through both Emit and PRIMAL_LOG_STREAM.
+std::atomic<bool> validationFailed{false};
+void SmokeEmitter(void*, std::uint32_t level, const char* category, const char* message) {
+    if (!message) return;
+    constexpr char prefix[] = "[Vulkan validation] ERROR:";
+    if (level == primal::diag::kLevelError && category && std::strcmp(category, "RHI") == 0 &&
+        std::strncmp(message, prefix, sizeof(prefix) - 1) == 0)
+        validationFailed.store(true);
+    std::fprintf(stderr, "%s\n", message);
+}
+
 struct DeviceFixture {
     RHIDeviceBase* base{nullptr};
     VulkanDevice* vk{nullptr};
@@ -99,9 +121,13 @@ struct DeviceFixture {
         base = CreateRHIDevice(desc);
         if (!base) return false;
         vk = static_cast<VulkanDevice*>(base);
+        if (!vk->HasActiveValidation()) {
+            PRIMAL_LOG_STREAM(Error, "RHI") << "[SmokeReadback] missing active Vulkan validation";
+            return false;
+        }
         return true;
     }
-    ~DeviceFixture() { if (base) base->Shutdown(); }
+    ~DeviceFixture() { DestroyRHIDevice(base); }
 };
 
 m4x4 make_identity_m4x4() {
@@ -123,57 +149,13 @@ m4x4 make_identity_m4x4() {
 
 ResourceHandle CreateTextureFromData(RHIDeviceBase* device, int w, int h,
     const unsigned char* data, DataFormat format = DataFormat::RGBA8_UNorm) {
-    using namespace prism::graphics::rhi;
-    u32 mipLevels = 1;
-    { u32 maxDim = std::max((u32)w, (u32)h); while (maxDim > 1) { mipLevels++; maxDim /= 2; } }
-
-    TextureDesc desc{};
-    desc.size = {(u32)w, (u32)h, 1};
-    desc.format = format;
-    desc.type = TextureType::Texture2D;
-    desc.mipLevels = mipLevels;
-    desc.usage = TextureUsage::ShaderResource | TextureUsage::CopyDest | TextureUsage::CopySource;
-
-    ResourceHandle tex = device->CreateTexture(desc);
-    if (tex == handles::INVALID_RESOURCE) return handles::INVALID_RESOURCE;
-
-    // Staging buffer for mip 0 data.
-    const u64 kBytes = (u64)w * h * 4;
-    BufferDesc sdesc{};
-    sdesc.size = kBytes;
-    sdesc.type = BufferType::Raw;
-    sdesc.memoryUsage = GPUMemoryUsage::Dynamic;
-    sdesc.name = "TexStaging";
-    ResourceHandle staging = device->CreateBuffer(sdesc);
-    if (staging == handles::INVALID_RESOURCE) {
-        device->DestroyTexture(tex);
-        return handles::INVALID_RESOURCE;
-    }
-    if (!device->UpdateBufferData(staging, data, kBytes, 0)) {
-        device->DestroyBuffer(staging);
-        device->DestroyTexture(tex);
-        return handles::INVALID_RESOURCE;
-    }
-
-    CommandBufferHandle cmd = device->CreateCommandBuffer(CommandQueueType::Graphics);
-    VulkanCommandBuffer* vcmd = static_cast<VulkanDevice*>(device)->GetCommandBuffer(cmd);
-    vcmd->Reset();
-    vcmd->Begin();
-    BufferTextureCopyRegion region{};
-    region.bufferOffset = 0;
-    region.bufferRowLength = 0;  // tightly packed
-    region.bufferImageHeight = 0;
-    region.imageSubresource = { 0, 0, 1 };  // baseArrayLayer=0, mipLevel=0, layerCount=1
-    region.imageOffset = { 0, 0, 0 };
-    region.imageExtent = { (u32)w, (u32)h, 1 };
-    vcmd->CopyBufferToTexture(staging, tex, &region, 1);
-    if (mipLevels > 1) vcmd->GenerateMipmaps(tex);
-    vcmd->End();
-    vcmd->Submit(0);
-    vcmd->WaitForCompletion();
-    device->DestroyCommandBuffer(cmd);
-    device->DestroyBuffer(staging);
-    return tex;
+    const auto upload = prism::test::sponza::UploadRgba8(*device, rhi::GetCommandBuffer,
+        static_cast<upload_audit::Session*>(nullptr), w, h, data, format);
+    if (upload.unconfirmed)
+        prism::diag::FatalPipelineExit("[SmokeReadback] Texture upload completion unconfirmed");
+    if (upload.failure)
+        PRIMAL_LOG_STREAM(Error, "RHI") << "[SmokeReadback] texture upload failed at " << upload.failure;
+    return upload.texture;
 }
 
 ResourceHandle LoadTextureFromFile(RHIDeviceBase* device, const std::string& path,
@@ -402,6 +384,115 @@ TestResult TestVulkanEditorRender_ForwardSceneRenderer() {
     return TestResult::Passed;
 }
 
+namespace prism::graphics {
+struct OffscreenWaitRecoveryProbe {
+    // Reproduce the first and fourth recording using the same handles.
+    // No queue submission is made. The test owns the synthetic publication.
+    static TestResult CheckDiscardIdentity() {
+        StandardRenderPipeline probe;
+        probe.EnableResourceSubmissions();
+        TEST_ASSERT(probe.EnableBorrowedLightSlots(), "Borrowed light slots");
+        rhi::FrameSlotCompletion published;
+        constexpr rhi::CommandBufferHandle cmd = 0;
+        constexpr rhi::SyncHandle fence = 1;
+        for (u32 frame = 0; frame < 4; ++frame) {
+            const u32 slot = frame % 3;
+            published.Invalidate();
+            TEST_ASSERT(published.Publish(slot), "Publish slot");
+            const u64 serial = probe.light_slots_.Begin(published, frame, slot, cmd + slot, fence + slot);
+            TEST_ASSERT(serial == 1 + frame / 3, "Reserve same command/fence pair per slot");
+            probe.borrowed_slot_ = slot;
+            probe.light_recording_ = {cmd + slot, fence + slot, serial};
+            if (frame == 3) {
+                probe.DiscardResourceRecording(0);
+                TEST_ASSERT(!probe.DiscardResourceRecording(0, fence, cmd, 1) &&
+                            !probe.DiscardResourceRecording(1, fence, cmd, serial) &&
+                            !probe.DiscardResourceRecording(0, fence + 1, cmd, serial) &&
+                            !probe.DiscardResourceRecording(0, fence, cmd + 1, serial) &&
+                            !probe.DrainResourceSubmissions() && probe.light_slots_.Pending(0, 2),
+                            "No old, partial or foreign receipt can cancel a borrowed command");
+            }
+            TEST_ASSERT(probe.DiscardResourceRecording(slot, fence + slot, cmd + slot, serial) &&
+                        !probe.DiscardResourceRecording(slot, fence + slot, cmd + slot, serial) &&
+                        !probe.light_slots_.Pending(), "Only the matching discard succeeds once");
+        }
+        return TestResult::Passed;
+    }
+
+    static TestResult Run(StandardRenderPipeline& pipeline, rhi::VulkanDevice& device,
+                          RenderScene& scene, RenderView& view, rhi::ResourceHandle target,
+                          const rhi::TextureDesc& desc) {
+        using namespace rhi;
+        const auto& timeline = pipeline.ResourceSubmissions();
+        for (u32 slot = 0; slot < 2; ++slot) {
+            const auto fence = device.CreateSync();
+            const auto handle = device.CreateCommandBuffer(CommandQueueType::Graphics);
+            auto* cmd = rhi::GetCommandBuffer(handle);
+            TEST_ASSERT(fence != handles::INVALID_SYNC && cmd && cmd->Reset() && cmd->Begin(), "Begin offscreen");
+            pipeline.RenderWithCommandBuffer(scene, view, target, desc, cmd, slot, handle, fence);
+            const auto draws = cmd->GetStats().drawCallCount;
+            TEST_ASSERT(pipeline.GetFrameCount() == slot + 1 && draws && pipeline.recorded_surface_cache_,
+                        "Expected a rendered frame with Surface Cache");
+            QueueSubmitInfo info{};
+            info.cmdBuffer = handle;
+            info.signalFence = fence;
+            TEST_ASSERT(cmd->End() && device.Submit(info), "Real graphics submit");
+            if (slot == 0) {
+                bool injected = false;
+                const bool accepted = pipeline.FinishOffscreenSubmissionWithWait(slot, fence, handle, true,
+                    [&](RHICommandBuffer& submitted) {
+                        injected = &submitted == cmd && submitted.GetState() == CommandBufferState::Submitted &&
+                                   timeline.Submitted() == 1 && timeline.Completed() == 0;
+                        return false; // Simulate a timeout once. Leave device waits and fence state intact.
+                    });
+                TEST_ASSERT(injected && !accepted && device.GetLastWaitIdleResult() == VK_SUCCESS &&
+                            !pipeline.uncertain_submission_ && pipeline.retained_command_ == handles::INVALID_COMMAND_BUFFER &&
+                            !rhi::GetCommandBuffer(handle), "Failed wait must drain and release its own command");
+            } else {
+                TEST_ASSERT(pipeline.FinishOffscreenSubmission(slot, fence, handle, true) &&
+                            rhi::GetCommandBuffer(handle) == cmd, "Next command must complete and remain caller-owned");
+                device.DestroyCommandBuffer(handle);
+            }
+            TEST_ASSERT(timeline.Submitted() == slot + 1 && timeline.Completed() == slot + 1 &&
+                        pipeline.CanRecordFrame() && pipeline.RecoverPendingSubmission() &&
+                        !rhi::GetCommandBuffer(handle) && device.WaitForSync(fence, 0),
+                        "Submission, release, or real fence not confirmed");
+            device.DestroySync(fence);
+            if (slot == 0) {
+                // The real queue is now drained. Insert a synthetic pending
+                // ticket without a fence so no GPU wait can confirm it. Even
+                // an empty replacement must leave the prior staging intact.
+                const auto savedTimeline = timeline;
+                const auto savedFence = pipeline.latest_graphics_fence_;
+                const auto epoch = pipeline.surface_scene_epoch_;
+                auto* snapshot = pipeline.scene_snapshot_.get();
+                TEST_ASSERT(snapshot && snapshot->GetInstanceCount() && snapshot->GetClusterRefCount(),
+                            "Expected live culling inputs");
+                const auto instances = snapshot->GetInstanceCount();
+                const auto clusters = snapshot->GetClusterRefCount();
+                snapshot->MarkFullRebuild();
+                pipeline.latest_graphics_fence_ = handles::INVALID_SYNC;
+                pipeline.resource_submissions_.Commit(device.FrameSlotCompletions(), slot);
+                RenderScene empty;
+                const bool accepted = pipeline.UpdatePerFrame(empty, view);
+                pipeline.resource_submissions_ = savedTimeline;
+                pipeline.latest_graphics_fence_ = savedFence;
+                TEST_ASSERT(!accepted && snapshot->NeedsFullRebuild() &&
+                            snapshot->GetInstanceCount() == instances && snapshot->GetClusterRefCount() == clusters &&
+                            pipeline.surface_scene_epoch_ == epoch,
+                            "Unconfirmed completion must defer the snapshot before Rebind");
+                PRIMAL_LOG_STREAM(Info, "Render") << "[P1SnapshotRetry] deferred=1 instances=" << instances
+                    << " clusters=" << clusters << " epoch=" << epoch;
+            }
+            PRIMAL_LOG_STREAM(Info, "Render") << "[P1WaitRecovery] submitted=" << timeline.Submitted()
+                << " completed=" << timeline.Completed() << " wait_injected=" << int(slot == 0)
+                << " draws=" << draws << " can_record=1 released=1";
+        }
+        return TestResult::Passed;
+    }
+};
+} // namespace prism::graphics
+
 // T4.6.5 part 26 — Sponza end-to-end on Vulkan production Render() path.
 // Replaces Part 24's empty scene with the full Sponza scene: loads Sponza.model
 // via SceneDataAdapter, creates per-mesh MaterialInstance + game_entity +
@@ -411,7 +502,30 @@ TestResult TestVulkanEditorRender_ForwardSceneRenderer() {
 // Pattern lifted from TestDawnForwardRenderer.cpp:430-460 (Sponza load),
 // 640-753 (per-mesh setup), 2530-2615 (material registry wiring). Camera
 // defaults from TestDawnForwardRenderer.h:111-113.
-TestResult TestVulkanStandardPipelineRender_NonEditor() {
+TestResult TestVulkanStandardPipelineRender_NonEditor(bool waitRecovery) {
+    const char* assets = std::getenv("PRIMAL_TEST_ASSET_DIR");
+    const auto testRoot = std::filesystem::path(__FILE__).parent_path().parent_path().parent_path().parent_path();
+    const auto assetDir = assets && *assets ? std::filesystem::path(assets) : testRoot / "assets";
+    const std::string baseDir = assetDir.generic_string() + "/";
+    // Signed-v3 asset: the legacy Sponza.model encodes t_sign low bits as zero
+    // for every vertex (normal/tangent Z signs lost) — surfaces decode facing
+    // away from the light, direct lighting dies, and gamma-lifting the flat
+    // dark result reads as a washed-out pale image. Same repaired asset the
+    // Metal integration test uses; same SceneDataAdapter loader.
+    const std::string modelPath = baseDir + "Sponza_pipeline_signed_v3.model";
+    std::ifstream file(modelPath, std::ios::binary | std::ios::ate);
+    if (!file.is_open()) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "[Part26] Cannot open " << modelPath
+            << ". Set PRIMAL_TEST_ASSET_DIR to the signed Sponza fixture directory.";
+        return TestResult::Failed;
+    }
+    std::streamsize modelSize = file.tellg();
+    TEST_ASSERT(modelSize > 0 && static_cast<u64>(modelSize) <= (std::numeric_limits<u32>::max)(),
+                "Invalid signed Sponza asset size");
+    file.seekg(0, std::ios::beg);
+    primal::utl::vector<char> modelBuffer(static_cast<u64>(modelSize));
+    TEST_ASSERT(file.read(modelBuffer.data(), modelSize), "Read Sponza_pipeline_signed_v3.model");
+
     DeviceFixture fx;
     TEST_ASSERT(fx.Init(), "Vulkan device init");
 
@@ -422,14 +536,13 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
         return TestResult::Failed;
     }
 
-    StandardRenderPipeline pipeline;
-    TEST_ASSERT(pipeline.Initialize(fx.base), "Initialize");
+    struct JobSystemScope {
+        ~JobSystemScope() { primal::jobsystem::JobSystem::Shutdown(); }
+    } jobs;
 
-    // Register with global device manager so content::create_resource can
-    // reach the Vulkan device when GPUMaterialRegistry creates placeholder
-    // textures. Without this, create_texture_resource falls through to the
-    // legacy add_texture path which asserts (Renderer.cpp:448).
-    rhi::g_deviceManager.RegisterDevice(fx.base);
+    StandardRenderPipeline pipeline;
+    if (waitRecovery) pipeline.EnableResourceSubmissions();
+    TEST_ASSERT(pipeline.Initialize(fx.base), "Initialize");
 
     // Load shaders (real DeferredLighting port from Part 25 + Blit for FinalBlit).
     auto loadSpv = [](const char* relpath) -> std::vector<u8> {
@@ -509,20 +622,6 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
     // -------------------------------------------------------------
     // Step 1: Load Sponza.model via SceneDataAdapter.
     // -------------------------------------------------------------
-    const std::string baseDir = "/Users/zhanyuanwei/Desktop/GameEngine_VulkanCPP/EngineTest/assets/";
-    // Signed-v3 asset: the legacy Sponza.model encodes t_sign low bits as zero
-    // for every vertex (normal/tangent Z signs lost) — surfaces decode facing
-    // away from the light, direct lighting dies, and gamma-lifting the flat
-    // dark result reads as a washed-out pale image. Same repaired asset the
-    // Metal integration test uses; same SceneDataAdapter loader.
-    const std::string modelPath = baseDir + "Sponza_pipeline_signed_v3.model";
-    std::ifstream file(modelPath, std::ios::binary | std::ios::ate);
-    TEST_ASSERT(file.is_open(), "Open Sponza_pipeline_signed_v3.model");
-    std::streamsize modelSize = file.tellg();
-    file.seekg(0, std::ios::beg);
-    std::vector<char> modelBuffer(static_cast<size_t>(modelSize));
-    TEST_ASSERT(file.read(modelBuffer.data(), modelSize), "Read Sponza_pipeline_signed_v3.model");
-
     SceneDataAdapter adapter;
     auto sceneMeshes = adapter.LoadRenderItemData(
         fx.base, modelBuffer.data(), (u32)modelBuffer.size());
@@ -698,6 +797,13 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
     texSamplerDesc.maxLod = 100.0f;
     texSamplerDesc.comparisonFunc = ComparisonFunc::Never;
     SamplerHandle texSampler = fx.base->CreateSampler(texSamplerDesc);
+    TEST_ASSERT(texSampler != handles::INVALID_SAMPLER, "Create material array sampler");
+    // The draw pipeline owns its defaults. This fixture only lends it the
+    // material registry's arrays and our sampler while recording the scene.
+    const auto defaultAlbedo = gpuDraw.GetAlbedoTextureArray();
+    const auto defaultNormal = gpuDraw.GetNormalTextureArray();
+    const auto defaultORM = gpuDraw.GetORMTextureArray();
+    const auto defaultSampler = gpuDraw.GetTextureSampler();
     gpuDraw.SetTextureArrays(
         registry->GetAlbedoTextureArray(),
         registry->GetNormalTextureArray(),
@@ -760,46 +866,101 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
         std::cout << "[CPUScreenRecon] center@0.955: world=(" << wp.x << "," << wp.y << "," << wp.z << ")" << std::endl;
     }
 
-    std::cout << "[Part26] Invoking StandardRenderPipeline::Render()..." << std::endl;
-    // GI warmup: DDGI probes EMA-accumulate and GlobalSDF voxelization retries
-    // once the streaming upload populates gpuDraw's global buffers (skipped on
-    // frame 0). A single frame leaves probes at the dim sky-estimate init and
-    // the SDF empty, so GI collapses to the floor constant. Render a warmup
-    // sequence and measure the settled state.
-    for (int warm = 0; warm < 30; ++warm) {
-        pipeline.Render(scene, view, renderTarget, rtDesc);
+    if (waitRecovery) {
+        TEST_ASSERT(OffscreenWaitRecoveryProbe::Run(pipeline, *fx.vk, scene, view, renderTarget, rtDesc)
+                    == TestResult::Passed, "Offscreen wait recovery");
+    } else {
+        std::cout << "[Part26] Invoking StandardRenderPipeline::Render()..." << std::endl;
+        // GI warmup: DDGI probes EMA-accumulate and GlobalSDF voxelization retries
+        // once the streaming upload populates gpuDraw's global buffers (skipped on
+        // frame 0). A single frame leaves probes at the dim sky-estimate init and
+        // the SDF empty, so GI collapses to the floor constant. Render a warmup
+        // sequence and measure the settled state.
+        for (int warm = 0; warm < 30; ++warm) {
+            const auto before = pipeline.GetFrameCount();
+            pipeline.Render(scene, view, renderTarget, rtDesc);
+            TEST_ASSERT(pipeline.GetFrameCount() == before + 1, "Vulkan warmup frame was not completed");
+        }
+        std::cout << "[Part26] Render() completed 30 GI warmup frames." << std::endl;
     }
-    std::cout << "[Part26] Render() x31 returned (30 GI warmup frames)." << std::endl;
+
+    // Use the same mip-0 extent for staging, copying and indexing every dump.
+    // Gather, fusion and SSGI can run at independent resolutions.
+    bool readbacksOK = true;
+    auto readTexture = [&](const char* tag, ResourceHandle tex, DataFormat expected, auto inspect) {
+        auto fail = [&](const char* reason) {
+            readbacksOK = false;
+            PRIMAL_LOG_STREAM(Error, "RHI") << "[SmokeReadback] " << tag << " failed: " << reason;
+        };
+        u32 tw = 0, th = 0;
+        if (tex == handles::INVALID_RESOURCE || !fx.base->GetTextureSize(tex, tw, th) || !tw || !th)
+            return fail("invalid texture extent");
+        const auto format = fx.base->GetTextureFormat(tex);
+        if (format != expected) {
+            PRIMAL_LOG_STREAM(Error, "RHI") << "[SmokeReadback] " << tag
+                << " expected=" << expected << " actual=" << format;
+            return fail("unexpected texture format");
+        }
+        u32 stride = 0;
+        switch (format) {
+        case DataFormat::RGBA16_Float: stride = 8; break;
+        case DataFormat::BGRA8_UNorm:
+        case DataFormat::D32_Float:    stride = 4; break;
+        case DataFormat::R8_UNorm:     stride = 1; break;
+        default: return fail("unsupported texture format");
+        }
+        const u64 pixels = static_cast<u64>(tw) * th;
+        if (pixels > (std::numeric_limits<std::size_t>::max)() / stride)
+            return fail("readback size overflow");
+        BufferDesc desc{};
+        desc.size = pixels * stride;
+        desc.type = BufferType::Raw;
+        desc.memoryUsage = GPUMemoryUsage::Readback;
+        desc.name = tag;
+        const auto buffer = fx.base->CreateBuffer(desc);
+        if (buffer == handles::INVALID_RESOURCE) return fail("CreateBuffer");
+        const auto handle = fx.base->CreateCommandBuffer(CommandQueueType::Graphics);
+        auto* cmd = fx.vk->GetCommandBuffer(handle);
+        u64 capacity = 0;
+        bool complete = false;
+        if (fx.base->GetBufferByteSize(buffer, capacity) && capacity >= desc.size &&
+            cmd && cmd->Reset() && cmd->Begin()) {
+            BufferTextureCopyRegion region{};
+            region.imageSubresource = {0, 0, 1};
+            region.imageExtent = {tw, th, 1};
+            // VulkanCommandBuffer transitions to transfer source and restores the resting layout.
+            cmd->CopyTextureToBuffer(tex, buffer, &region, 1);
+            cmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Host,
+                               AccessFlag::TransferWrite, AccessFlag::HostRead);
+            if (cmd->End() && cmd->Submit(0)) {
+                complete = cmd->WaitForCompletion();
+                if (!complete && !fx.base->WaitIdleConfirmed()) {
+                    fail("pending copy cannot be safely released");
+                    std::fflush(stderr);
+                    std::_Exit(7);
+                }
+            }
+        }
+        if (handle != handles::INVALID_COMMAND_BUFFER) fx.base->DestroyCommandBuffer(handle);
+        const auto* data = complete ? static_cast<const u8*>(fx.base->MapBuffer(buffer, 0, desc.size)) : nullptr;
+        if (data) {
+            inspect(data, tw, th);
+            fx.base->UnmapBuffer(buffer);
+        } else {
+            fail(complete ? "MapBuffer" : "record, submit or wait");
+        }
+        fx.base->DestroyBuffer(buffer);
+    };
 
     // === Quantitative attribution dumps: deferred(direct) / gather(GI) / final ===
-    {
-        auto dumpStats = [&](const char* tag, rhi::ResourceHandle tex, u32 tw, u32 th,
-                             bool halfFloat, u32 strideBytes) {
-            if (tex == rhi::handles::INVALID_RESOURCE) {
-                std::cout << "[ChainDump] " << tag << " INVALID" << std::endl;
-                return;
-            }
-            BufferDesc bDesc{};
-            bDesc.size = (u64)tw * th * strideBytes;
-            bDesc.type = BufferType::Raw;
-            bDesc.memoryUsage = rhi::GPUMemoryUsage::Readback;
-            rhi::ResourceHandle db = fx.base->CreateBuffer(bDesc);
-            CommandBufferHandle dc = fx.base->CreateCommandBuffer(CommandQueueType::Graphics);
-            auto* vdc = fx.vk->GetCommandBuffer(dc);
-            vdc->Reset(); vdc->Begin();
-            rhi::ResourceBarrier bk{};
-            bk.resource = tex; bk.beforeState = rhi::ResourceState::ShaderResource;
-            bk.afterState = rhi::ResourceState::CopySource;
-            bk.subresource = 0xFFFFFFFF; bk.queueFamily = 0xFFFFFFFF;
-            vdc->InsertBarrier(&bk, 1);
-            rhi::BufferTextureCopyRegion gn{};
-            gn.imageSubresource = {0, 0, 1};
-            gn.imageExtent = {tw, th, 1};
-            vdc->CopyTextureToBuffer(tex, db, &gn, 1);
-            vdc->End(); vdc->Submit(0); vdc->WaitForCompletion();
-            fx.base->DestroyCommandBuffer(dc);
-            auto* m = static_cast<u8*>(fx.base->MapBuffer(db, 0, bDesc.size));
-            if (m) {
+    if (!waitRecovery) {
+        const u32 nextFrame = static_cast<u32>(pipeline.GetFrameCount());
+        const u32 lastFrame = nextFrame - 1;
+        const u32 completedSlot = lumen::DDGISlotsForFrame(lastFrame).currentIndex;
+        auto dumpStats = [&](const char* tag, ResourceHandle tex, DataFormat format) {
+            readTexture(tag, tex, format, [&](const u8* m, u32 tw, u32 th) {
+                const bool halfFloat = format == DataFormat::RGBA16_Float;
+                const u32 strideBytes = halfFloat ? 8 : 4;
                 double sum = 0.0, mx = 0.0; u64 n = 0, over1 = 0;
                 auto h2f = prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat;
                 for (u32 y = 0; y < th; y += 4) {
@@ -817,124 +978,53 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
                     }
                 }
                 std::cout << "[ChainDump] " << tag << " avgLum=" << (sum / n)
-                          << " maxLum=" << mx << " over1=" << over1 << "/" << n << std::endl;
-                fx.base->UnmapBuffer(db);
-            }
-            fx.base->DestroyBuffer(db);
+                          << " maxLum=" << mx << " over1=" << over1 << "/" << n
+                          << " extent=" << tw << "x" << th << std::endl;
+            });
         };
         if (auto* dmod = pipeline.GetDeferredLightingModule())
-            dumpStats("deferred(direct)", dmod->GetOutputTexture(0), W, H, true, 8);
-        if (auto* gmod = pipeline.GetGIGatherModule()) {
-            // Print a few RGB pixels of the half-res gather output for diagnosis.
-            rhi::ResourceHandle gt = gmod->GetOutputTexture();
-            if (gt != rhi::handles::INVALID_RESOURCE) {
-                u32 tw = W / 2, th = H / 2;
-                BufferDesc gbDesc{};
-                gbDesc.size = (u64)tw * th * 8;
-                gbDesc.type = BufferType::Raw;
-                gbDesc.memoryUsage = rhi::GPUMemoryUsage::Readback;
-                rhi::ResourceHandle gb = fx.base->CreateBuffer(gbDesc);
-                CommandBufferHandle gc = fx.base->CreateCommandBuffer(CommandQueueType::Graphics);
-                auto* vgc = fx.vk->GetCommandBuffer(gc);
-                vgc->Reset(); vgc->Begin();
-                rhi::ResourceBarrier gbk{};
-                gbk.resource = gt; gbk.beforeState = rhi::ResourceState::ShaderResource;
-                gbk.afterState = rhi::ResourceState::CopySource;
-                gbk.subresource = 0xFFFFFFFF; gbk.queueFamily = 0xFFFFFFFF;
-                vgc->InsertBarrier(&gbk, 1);
-                rhi::BufferTextureCopyRegion ggn{};
-                ggn.imageSubresource = {0, 0, 1};
-                ggn.imageExtent = {tw, th, 1};
-                vgc->CopyTextureToBuffer(gt, gb, &ggn, 1);
-                vgc->End(); vgc->Submit(0); vgc->WaitForCompletion();
-                fx.base->DestroyCommandBuffer(gc);
-                auto* gm = static_cast<u8*>(fx.base->MapBuffer(gb, 0, gbDesc.size));
-                if (gm) {
-                    auto h2f = prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat;
-                    std::cout << "[GatherPixels]";
-                    for (u32 i = 0; i < 5; ++i) {
-                        u32 x = 40 + i * 100, y = 100 + i * 60;
-                        const u16* px = reinterpret_cast<const u16*>(&gm[((u64)y * tw + x) * 8]);
-                        std::cout << " (" << x << "," << y << ": "
-                                  << h2f(px[0]) << "," << h2f(px[1]) << "," << h2f(px[2]) << ")";
-                    }
-                    std::cout << std::endl;
-                    fx.base->UnmapBuffer(gb);
-                }
-                fx.base->DestroyBuffer(gb);
+            dumpStats("deferred(direct)", dmod->GetOutputTexture(completedSlot), DataFormat::RGBA16_Float);
+        auto* gather = pipeline.GetGIGatherModule();
+        const auto gt = gather ? gather->GetOutputTexture() : handles::INVALID_RESOURCE;
+        readTexture("GatherPixels", gt, DataFormat::RGBA16_Float, [&](const u8* gm, u32 tw, u32 th) {
+            auto h2f = prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat;
+            std::cout << "[GatherPixels]";
+            for (u32 i = 0; i < 5; ++i) {
+                // Preserve the five original positions on a 640 x 360 reference grid.
+                const u32 x = static_cast<u32>((40ull + i * 100ull) * tw / 640);
+                const u32 y = static_cast<u32>((100ull + i * 60ull) * th / 360);
+                const u16* px = reinterpret_cast<const u16*>(&gm[((u64)y * tw + x) * 8]);
+                std::cout << " (" << x << "," << y << ": "
+                          << h2f(px[0]) << "," << h2f(px[1]) << "," << h2f(px[2]) << ")";
             }
-        }
+            std::cout << std::endl;
+        });
         // Raw depth content stats (D32, 4 bytes/texel) after the full render.
         {
             auto& gpuDrawD = prism::graphics::nanite::GPUDrivenDrawPipeline::Get();
             rhi::ResourceHandle dt = gpuDrawD.GetGBufferDepthSampleable();
-            if (dt != rhi::handles::INVALID_RESOURCE) {
-                BufferDesc dbDesc{};
-                dbDesc.size = (u64)W * H * 4;
-                dbDesc.type = BufferType::Raw;
-                dbDesc.memoryUsage = rhi::GPUMemoryUsage::Readback;
-                rhi::ResourceHandle db = fx.base->CreateBuffer(dbDesc);
-                CommandBufferHandle dc = fx.base->CreateCommandBuffer(CommandQueueType::Graphics);
-                auto* vdc = fx.vk->GetCommandBuffer(dc);
-                vdc->Reset(); vdc->Begin();
-                rhi::ResourceBarrier bk{};
-                bk.resource = dt; bk.beforeState = rhi::ResourceState::ShaderResource;
-                bk.afterState = rhi::ResourceState::CopySource;
-                bk.subresource = 0xFFFFFFFF; bk.queueFamily = 0xFFFFFFFF;
-                vdc->InsertBarrier(&bk, 1);
-                rhi::BufferTextureCopyRegion gn{};
-                gn.imageSubresource = {0, 0, 1};
-                gn.imageExtent = {W, H, 1};
-                vdc->CopyTextureToBuffer(dt, db, &gn, 1);
-                vdc->End(); vdc->Submit(0); vdc->WaitForCompletion();
-                fx.base->DestroyCommandBuffer(dc);
-                auto* dm = static_cast<u8*>(fx.base->MapBuffer(db, 0, dbDesc.size));
-                if (dm) {
-                    double mn = 1e9, mx = -1e9, sum = 0; u64 n = 0;
-                    for (u32 y = 0; y < H; y += 4) {
-                        for (u32 x = 0; x < W; x += 4) {
-                            float d;
-                            std::memcpy(&d, &dm[((u64)y * W + x) * 4], 4);
-                            mn = std::min(mn, (double)d); mx = std::max(mx, (double)d);
-                            sum += d; ++n;
-                        }
+            readTexture("depthRaw", dt, DataFormat::D32_Float, [&](const u8* dm, u32 tw, u32 th) {
+                double mn = 1e9, mx = -1e9, sum = 0; u64 n = 0;
+                for (u32 y = 0; y < th; y += 4) {
+                    for (u32 x = 0; x < tw; x += 4) {
+                        float d;
+                        std::memcpy(&d, &dm[((u64)y * tw + x) * 4], 4);
+                        mn = std::min(mn, (double)d); mx = std::max(mx, (double)d);
+                        sum += d; ++n;
                     }
-                    std::cout << "[ChainDump] depthRaw min=" << mn << " max=" << mx
-                              << " avg=" << (sum / n) << std::endl;
-                    fx.base->UnmapBuffer(db);
                 }
-                fx.base->DestroyBuffer(db);
-            }
+                std::cout << "[ChainDump] depthRaw min=" << mn << " max=" << mx
+                          << " avg=" << (sum / n) << std::endl;
+            });
         }
-        if (auto* gmod = pipeline.GetGIGatherModule())
-            dumpStats("gather(GI,half)", gmod->GetOutputTexture(), W / 2, H / 2, true, 8);
-        // Shadow visibility (R8 half-res): how much direct light survives.
+        dumpStats("gather(GI)", gt, DataFormat::RGBA16_Float);
+        // Visibility is optional when the shadow module does not produce a texture.
         if (auto* smod = pipeline.GetShadowMapModule()) {
-            rhi::ResourceHandle vt = smod->GetShadowVisibilityTexture(0);
+            rhi::ResourceHandle vt = smod->GetShadowVisibilityTexture(completedSlot);
             if (vt != rhi::handles::INVALID_RESOURCE) {
-                BufferDesc vbDesc{};
-                vbDesc.size = (u64)(W / 2) * (H / 2);
-                vbDesc.type = BufferType::Raw;
-                vbDesc.memoryUsage = rhi::GPUMemoryUsage::Readback;
-                rhi::ResourceHandle vb = fx.base->CreateBuffer(vbDesc);
-                CommandBufferHandle vc = fx.base->CreateCommandBuffer(CommandQueueType::Graphics);
-                auto* vvc = fx.vk->GetCommandBuffer(vc);
-                vvc->Reset(); vvc->Begin();
-                rhi::ResourceBarrier vbk{};
-                vbk.resource = vt; vbk.beforeState = rhi::ResourceState::ShaderResource;
-                vbk.afterState = rhi::ResourceState::CopySource;
-                vbk.subresource = 0xFFFFFFFF; vbk.queueFamily = 0xFFFFFFFF;
-                vvc->InsertBarrier(&vbk, 1);
-                rhi::BufferTextureCopyRegion vgn{};
-                vgn.imageSubresource = {0, 0, 1};
-                vgn.imageExtent = {W / 2, H / 2, 1};
-                vvc->CopyTextureToBuffer(vt, vb, &vgn, 1);
-                vvc->End(); vvc->Submit(0); vvc->WaitForCompletion();
-                fx.base->DestroyCommandBuffer(vc);
-                auto* vm = static_cast<u8*>(fx.base->MapBuffer(vb, 0, vbDesc.size));
-                if (vm) {
+                readTexture("shadowVis", vt, DataFormat::R8_UNorm, [&](const u8* vm, u32 tw, u32 th) {
                     double sum = 0; u64 lit = 0, occ = 0, mid = 0, n = 0;
-                    for (u64 i = 0; i < vbDesc.size; i += 4) {
+                    for (u64 i = 0; i < static_cast<u64>(tw) * th; i += 4) {
                         double v = vm[i] / 255.0;
                         sum += v; ++n;
                         if (v > 0.9) ++lit; else if (v < 0.1) ++occ; else ++mid;
@@ -942,60 +1032,35 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
                     std::cout << "[ChainDump] shadowVis avg=" << (sum / n)
                               << " lit(>0.9)=" << lit << " mid=" << mid
                               << " occ(<0.1)=" << occ << "/" << n << std::endl;
-                    fx.base->UnmapBuffer(vb);
-                }
-                fx.base->DestroyBuffer(vb);
+                });
             }
         }
         // GBuffer normal samples: decode a grid of world normals (BGRA8, *2-1).
         {
-            // TEMP-DIAG: in mode 4 the ALBEDO holds the geometric world normal.
             auto& gpuDrawNS = prism::graphics::nanite::GPUDrivenDrawPipeline::Get();
-            rhi::ResourceHandle nt = gpuDrawNS.GetGBufferAlbedo();
-            if (nt != rhi::handles::INVALID_RESOURCE) {
-                BufferDesc nbDesc{};
-                nbDesc.size = (u64)W * H * 4;
-                nbDesc.type = BufferType::Raw;
-                nbDesc.memoryUsage = rhi::GPUMemoryUsage::Readback;
-                rhi::ResourceHandle nb = fx.base->CreateBuffer(nbDesc);
-                CommandBufferHandle nc = fx.base->CreateCommandBuffer(CommandQueueType::Graphics);
-                auto* vnc = fx.vk->GetCommandBuffer(nc);
-                vnc->Reset(); vnc->Begin();
-                rhi::ResourceBarrier nbk{};
-                nbk.resource = nt; nbk.beforeState = rhi::ResourceState::ShaderResource;
-                nbk.afterState = rhi::ResourceState::CopySource;
-                nbk.subresource = 0xFFFFFFFF; nbk.queueFamily = 0xFFFFFFFF;
-                vnc->InsertBarrier(&nbk, 1);
-                rhi::BufferTextureCopyRegion ngn{};
-                ngn.imageSubresource = {0, 0, 1};
-                ngn.imageExtent = {W, H, 1};
-                vnc->CopyTextureToBuffer(nt, nb, &ngn, 1);
-                vnc->End(); vnc->Submit(0); vnc->WaitForCompletion();
-                fx.base->DestroyCommandBuffer(nc);
-                auto* nm = static_cast<u8*>(fx.base->MapBuffer(nb, 0, nbDesc.size));
-                if (nm) {
-                    std::cout << "[ChainDump] gbufferNormal decoded grid (row x: nrm):" << std::endl;
-                    for (u32 row : {100u, 360u, 620u, 700u}) {
-                        std::cout << "  y=" << row << ":";
-                        for (u32 x = 80; x < W; x += 320) {
-                            const u8* p = &nm[((u64)row * W + x) * 4];
-                            float nx = (p[2] / 255.0f) * 2 - 1;  // BGRA
-                            float ny = (p[1] / 255.0f) * 2 - 1;
-                            float nz = (p[0] / 255.0f) * 2 - 1;
-                            std::cout << " (" << x << ":" << nx << "," << ny << "," << nz << ")";
-                        }
-                        std::cout << std::endl;
+            rhi::ResourceHandle nt = gpuDrawNS.GetGBufferNormal();
+            readTexture("gbufferNormal", nt, DataFormat::BGRA8_UNorm, [&](const u8* nm, u32 tw, u32 th) {
+                std::cout << "[ChainDump] gbufferNormal decoded grid (row x: nrm):" << std::endl;
+                for (u32 ry : {100u, 360u, 620u, 700u}) {
+                    const auto row = static_cast<u32>(static_cast<u64>(ry) * th / H);
+                    std::cout << "  y=" << row << ":";
+                    for (u32 rx = 80; rx < W; rx += 320) {
+                        const auto x = static_cast<u32>(static_cast<u64>(rx) * tw / W);
+                        const u8* p = &nm[((u64)row * tw + x) * 4];
+                        float nx = (p[2] / 255.0f) * 2 - 1;  // BGRA
+                        float ny = (p[1] / 255.0f) * 2 - 1;
+                        float nz = (p[0] / 255.0f) * 2 - 1;
+                        std::cout << " (" << x << ":" << nx << "," << ny << "," << nz << ")";
                     }
-                    fx.base->UnmapBuffer(nb);
+                    std::cout << std::endl;
                 }
-                fx.base->DestroyBuffer(nb);
-            }
+            });
         }
-        dumpStats("final(BGRA8)", renderTarget, W, H, false, 4);
+        dumpStats("final(BGRA8)", renderTarget, DataFormat::BGRA8_UNorm);
         // DDGI probe irradiance sanity: probe 0's SH9 coefficients from the
-        // slot GIGather reads on frame 0 (host-visible buffer, direct map).
+        // slot GIGather read on the last completed frame.
         if (auto* ddgiP = pipeline.GetDDGIPass()) {
-            rhi::ResourceHandle irr = ddgiP->GetIrradianceBuffer(2);
+            rhi::ResourceHandle irr = ddgiP->GetIrradianceBuffer(lastFrame);
             if (irr != rhi::handles::INVALID_RESOURCE) {
                 float* m = static_cast<float*>(fx.base->MapBuffer(irr, 0, 36 * sizeof(float)));
                 if (m) {
@@ -1007,49 +1072,28 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
             }
         }
         if (auto* fmod = pipeline.GetFusionCompositeModule()) {
-            dumpStats("fusionIndirect(half)", fmod->GetIndirectOutput(0), W / 2, H / 2, true, 8);
-            dumpStats("fusionOutput(HDR)", fmod->GetFusionOutput(0), W, H, true, 8);
+            // Indirect takes the next frame's previous slot, composite takes the current slot.
+            dumpStats("fusionIndirect", fmod->GetIndirectOutput(nextFrame), DataFormat::RGBA16_Float);
+            dumpStats("fusionOutput(HDR)", fmod->GetFusionOutput(lastFrame), DataFormat::RGBA16_Float);
+        } else {
+            PRIMAL_LOG_STREAM(Error, "RHI") << "[SmokeReadback] missing fusion module";
+            readbacksOK = false;
         }
         // Volume fog scatter (RGBA16F): RGB=scatter lift, A=transmittance.
         if (auto* fmod2 = pipeline.GetFroxelFogPass())
-            dumpStats("volScatter(fog)", fmod2->GetScatterTexture(0), W, H, true, 8);
+            dumpStats("volScatter(fog)", fmod2->GetScatterTexture(completedSlot), DataFormat::RGBA16_Float);
     }
 
     // === SurfaceCache lighting-atlas dump (SC visual verification) ===
     // Reads back the card atlas LightEval produced (RGBA16F) and writes an
     // 8-bit BMP. Non-zero + spatially-varied content = Capture gathered real
     // Sponza material and LightEval lit it.
-    {
+    if (!waitRecovery) {
         auto* scPass = pipeline.GetSurfaceCachePass();
         if (scPass) {
-            const u32 AW = 2048, AH = 2048;   // atlas_size default
-            // Diagnostic A: albedo atlas (RGBA8, 4B/texel — same readback path
-            // as the working GBuffer dumps). If non-zero, dispatches + readback
-            // are fine and the issue is LightEval output or 16F readback.
-            {
-                rhi::ResourceHandle atlas = scPass->GetEmissiveAtlas();
-                if (atlas != rhi::handles::INVALID_RESOURCE) {
-                BufferDesc abDesc{};
-                abDesc.size = (u64)AW * AH * 8;
-                abDesc.type = BufferType::Raw;
-                abDesc.memoryUsage = rhi::GPUMemoryUsage::Readback;
-                rhi::ResourceHandle ab = fx.base->CreateBuffer(abDesc);
-                CommandBufferHandle acmd = fx.base->CreateCommandBuffer(CommandQueueType::Graphics);
-                auto* vacmd = fx.vk->GetCommandBuffer(acmd);
-                vacmd->Reset(); vacmd->Begin();
-                rhi::ResourceBarrier ab_{};
-                ab_.resource = atlas; ab_.beforeState = rhi::ResourceState::UnorderedAccess;
-                ab_.afterState = rhi::ResourceState::CopySource;
-                ab_.subresource = 0xFFFFFFFF; ab_.queueFamily = 0xFFFFFFFF;
-                vacmd->InsertBarrier(&ab_, 1);
-                rhi::BufferTextureCopyRegion ar{};
-                ar.imageSubresource = {0, 0, 1};
-                ar.imageExtent = {AW, AH, 1};
-                vacmd->CopyTextureToBuffer(atlas, ab, &ar, 1);
-                vacmd->End(); vacmd->Submit(0); vacmd->WaitForCompletion();
-                fx.base->DestroyCommandBuffer(acmd);
-                auto* amapped = static_cast<u8*>(fx.base->MapBuffer(ab, 0, (u64)AW * AH * 8));
-                if (amapped) {
+            // Diagnostic A: emissive atlas (RGBA16F).
+            if (auto atlas = scPass->GetEmissiveAtlas(); atlas != handles::INVALID_RESOURCE) {
+                readTexture("SC emissive", atlas, DataFormat::RGBA16_Float, [&](const u8* amapped, u32 AW, u32 AH) {
                     u64 nonZero = 0;
                     for (u64 i = 0; i < (u64)AW * AH * 8; ++i) if (amapped[i]) ++nonZero;
                     std::ofstream bmp("sc_emissive_atlas.raw", std::ios::binary);
@@ -1057,38 +1101,13 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
                     if (bmp.is_open()) bmp.close();
                     std::cout << "[SCDump] EMISSIVE atlas (binding3 target) nonZeroBytes=" << nonZero
                               << "/" << (u64)AW * AH * 8 << std::endl;
-                    fx.base->UnmapBuffer(ab);
-                }
-                fx.base->DestroyBuffer(ab);
-                }
+                });
             }
             // Diagnostic B: lighting atlas (RGBA16F) — all 3 triple-buffer slots.
             for (u32 slot = 0; slot < 3; ++slot) {
-            rhi::ResourceHandle atlas = scPass->GetLightingAtlas(slot);
-            if (atlas == rhi::handles::INVALID_RESOURCE) continue;
-                BufferDesc abDesc{};
-                abDesc.size = (u64)AW * AH * 8;   // RGBA16F = 8 bytes/texel
-                abDesc.type = BufferType::Raw;
-                abDesc.memoryUsage = rhi::GPUMemoryUsage::Readback;
-                rhi::ResourceHandle ab = fx.base->CreateBuffer(abDesc);
-
-                CommandBufferHandle acmd = fx.base->CreateCommandBuffer(CommandQueueType::Graphics);
-                auto* vacmd = fx.vk->GetCommandBuffer(acmd);
-                vacmd->Reset(); vacmd->Begin();
-                rhi::ResourceBarrier ab_{};
-                ab_.resource = atlas; ab_.beforeState = rhi::ResourceState::ShaderResource;
-                ab_.afterState = rhi::ResourceState::CopySource;
-                ab_.subresource = 0xFFFFFFFF; ab_.queueFamily = 0xFFFFFFFF;
-                vacmd->InsertBarrier(&ab_, 1);
-                rhi::BufferTextureCopyRegion ar{};
-                ar.imageSubresource = {0, 0, 1};
-                ar.imageExtent = {AW, AH, 1};
-                vacmd->CopyTextureToBuffer(atlas, ab, &ar, 1);
-                vacmd->End(); vacmd->Submit(0); vacmd->WaitForCompletion();
-                fx.base->DestroyCommandBuffer(acmd);
-
-                auto* amapped = static_cast<u8*>(fx.base->MapBuffer(ab, 0, (u64)AW * AH * 8));
-                {
+                const auto atlas = scPass->GetLightingAtlas(slot);
+                if (atlas == handles::INVALID_RESOURCE) continue;
+                readTexture("SC lighting", atlas, DataFormat::RGBA16_Float, [&](const u8* amapped, u32 AW, u32 AH) {
                     auto* vtex = fx.vk->GetTexture(atlas);
                     std::cout << "[SCDump] slot " << slot << " handle=" << (u64)atlas
                               << " mapped=" << (amapped ? "yes" : "NO")
@@ -1096,10 +1115,8 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
                               << " view=" << (vtex && vtex->GetNativeView() ? "ok" : "NULL")
                               << " image=" << (vtex && vtex->GetNativeImage() ? "ok" : "NULL")
                               << std::endl;
-                }
-                if (amapped) {
                     // f16 → 8-bit, tonemap via simple clamp, write BMP
-                    std::vector<u8> rgb((size_t)AW * AH * 4, 0);
+                    primal::utl::vector<u8> rgb(static_cast<u64>(AW) * AH * 4);
                     u64 nonZero = 0; double lumSum = 0.0;
                     for (u32 y = 0; y < AH; ++y) {
                         for (u32 x = 0; x < AW; ++x) {
@@ -1121,7 +1138,7 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
                         u32 fs = 54 + AW * AH * 4;
                         u8 hdr[54] = {};
                         hdr[0]='B'; hdr[1]='M';
-                        hdr[2]=fs&0xFF; hdr[3]=(fs>>8)&0xFF; hdr[4]=(fs>>16)&0xFF;
+                        hdr[2]=fs&0xFF; hdr[3]=(fs>>8)&0xFF; hdr[4]=(fs>>16)&0xFF; hdr[5]=(fs>>24)&0xFF;
                         hdr[10]=54; hdr[14]=40;
                         hdr[18]=AW&0xFF; hdr[19]=(AW>>8)&0xFF;
                         hdr[22]=AH&0xFF; hdr[23]=(AH>>8)&0xFF;
@@ -1135,45 +1152,23 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
                               << nonZero << "/" << (u64)AW * AH
                               << " avgLum=" << (lumSum / ((double)AW * AH))
                               << std::endl;
-                    fx.base->UnmapBuffer(ab);
-                }
-                fx.base->DestroyBuffer(ab);
+                });
             }
         }
     }
 
     // === DeferredLighting output dump (composition-chain diagnosis) ===
-    {
+    if (!waitRecovery) {
         auto* dlMod = pipeline.GetDeferredLightingModule();
         if (dlMod) {
             for (u32 slot = 0; slot < 3; ++slot) {
                 rhi::ResourceHandle dtex = dlMod->GetOutputTexture(slot);
                 if (dtex == rhi::handles::INVALID_RESOURCE) continue;
-                BufferDesc dbDesc{};
-                dbDesc.size = (u64)W * H * 8;
-                dbDesc.type = BufferType::Raw;
-                dbDesc.memoryUsage = rhi::GPUMemoryUsage::Readback;
-                rhi::ResourceHandle db = fx.base->CreateBuffer(dbDesc);
-                CommandBufferHandle dcmd = fx.base->CreateCommandBuffer(CommandQueueType::Graphics);
-                auto* vdcmd = fx.vk->GetCommandBuffer(dcmd);
-                vdcmd->Reset(); vdcmd->Begin();
-                rhi::ResourceBarrier dbk{};
-                dbk.resource = dtex; dbk.beforeState = rhi::ResourceState::ShaderResource;
-                dbk.afterState = rhi::ResourceState::CopySource;
-                dbk.subresource = 0xFFFFFFFF; dbk.queueFamily = 0xFFFFFFFF;
-                vdcmd->InsertBarrier(&dbk, 1);
-                rhi::BufferTextureCopyRegion dgn{};
-                dgn.imageSubresource = {0, 0, 1};
-                dgn.imageExtent = {W, H, 1};
-                vdcmd->CopyTextureToBuffer(dtex, db, &dgn, 1);
-                vdcmd->End(); vdcmd->Submit(0); vdcmd->WaitForCompletion();
-                fx.base->DestroyCommandBuffer(dcmd);
-                auto* dm = static_cast<u8*>(fx.base->MapBuffer(db, 0, (u64)W * H * 8));
-                if (dm) {
+                readTexture("deferred slot", dtex, DataFormat::RGBA16_Float, [&](const u8* dm, u32 tw, u32 th) {
                     double rSum = 0.0, gSum = 0.0, bSum = 0.0; u64 n = 0;
-                    for (u32 y = 0; y < H; y += 4) {
-                        for (u32 x = 0; x < W; x += 4) {
-                            const u16* px = reinterpret_cast<const u16*>(&dm[((u64)y * W + x) * 8]);
+                    for (u32 y = 0; y < th; y += 4) {
+                        for (u32 x = 0; x < tw; x += 4) {
+                            const u16* px = reinterpret_cast<const u16*>(&dm[((u64)y * tw + x) * 8]);
                             rSum += prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[0]); gSum += prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[1]); bSum += prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[2]); ++n;
                         }
                     }
@@ -1182,51 +1177,28 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
                               << " G(NdotL)=" << (gSum / n)
                               << " B=" << (bSum / n)
                               << " (" << n << " samples)" << std::endl;
-                    fx.base->UnmapBuffer(db);
-                }
-                fx.base->DestroyBuffer(db);
+                });
             }
         }
     }
 
     // === SSGI output dump (diagnosis: is SSGI producing black?) ===
-    {
+    if (!waitRecovery) {
         auto* ssgiPass = pipeline.GetSSGIPass();
-        // Dump trace (half-res) and filter (full-res) to narrow down zero source
+        // Dump trace and filter to narrow down zero sources.
         if (ssgiPass && ssgiPass->IsInitialized()) {
-            struct TexInfo { rhi::ResourceHandle tex; const char* name; u32 tw, th; };
+            struct TexInfo { ResourceHandle tex; const char* name; };
             TexInfo infos[] = {
-                {ssgiPass->GetTraceTexture(), "trace(half)", W/2, H/2},
-                {ssgiPass->GetFilterTexture(), "filter(full)", W, H},
+                {ssgiPass->GetTraceTexture(), "trace"},
+                {ssgiPass->GetFilterTexture(), "filter"},
             };
-            for (auto& ti : infos) {
-                if (ti.tex == rhi::handles::INVALID_RESOURCE) continue;
-                BufferDesc tbDesc{};
-                tbDesc.size = (u64)ti.tw * ti.th * 8;
-                tbDesc.type = BufferType::Raw;
-                tbDesc.memoryUsage = rhi::GPUMemoryUsage::Readback;
-                rhi::ResourceHandle tb = fx.base->CreateBuffer(tbDesc);
-                CommandBufferHandle tcmd = fx.base->CreateCommandBuffer(CommandQueueType::Graphics);
-                auto* vtcmd = fx.vk->GetCommandBuffer(tcmd);
-                vtcmd->Reset(); vtcmd->Begin();
-                rhi::ResourceBarrier tbk{};
-                tbk.resource = ti.tex; tbk.beforeState = rhi::ResourceState::ShaderResource;
-                tbk.afterState = rhi::ResourceState::CopySource;
-                tbk.subresource = 0xFFFFFFFF; tbk.queueFamily = 0xFFFFFFFF;
-                vtcmd->InsertBarrier(&tbk, 1);
-                rhi::BufferTextureCopyRegion tgn{};
-                tgn.imageSubresource = {0, 0, 1};
-                tgn.imageExtent = {ti.tw, ti.th, 1};
-                vtcmd->CopyTextureToBuffer(ti.tex, tb, &tgn, 1);
-                vtcmd->End(); vtcmd->Submit(0); vtcmd->WaitForCompletion();
-                fx.base->DestroyCommandBuffer(tcmd);
-                auto* tm = static_cast<u8*>(fx.base->MapBuffer(tb, 0, (u64)ti.tw * ti.th * 8));
-                if (tm) {
+            for (const auto& ti : infos) {
+                readTexture(ti.name, ti.tex, DataFormat::RGBA16_Float, [&](const u8* tm, u32 tw, u32 th) {
                     double rSum=0, gSum=0; u64 nz=0;
-                    u64 total = ((ti.th+7)/8) * ((ti.tw+7)/8);
-                    for (u32 y = 0; y < ti.th; y += 8) {
-                        for (u32 x = 0; x < ti.tw; x += 8) {
-                            const u16* px = reinterpret_cast<const u16*>(&tm[((u64)y * ti.tw + x) * 8]);
+                    const u64 total = ((th + 7ull) / 8) * ((tw + 7ull) / 8);
+                    for (u32 y = 0; y < th; y += 8) {
+                        for (u32 x = 0; x < tw; x += 8) {
+                            const u16* px = reinterpret_cast<const u16*>(&tm[((u64)y * tw + x) * 8]);
                             rSum += prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[0]); gSum += prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[1]);
                             if (prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[0]) > 0.001f) ++nz;
                         }
@@ -1234,54 +1206,29 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
                     std::cout << "[SSGIDump] " << ti.name
                               << " R=" << (rSum/total) << " G=" << (gSum/total)
                               << " nonZero=" << nz << "/" << total << std::endl;
-                    fx.base->UnmapBuffer(tb);
-                }
-                fx.base->DestroyBuffer(tb);
+                });
             }
         }
         // Temporal dump
         if (ssgiPass && ssgiPass->IsInitialized()) {
             for (u32 slot = 0; slot < 3; ++slot) {
                 rhi::ResourceHandle stex = ssgiPass->GetTemporalTexture(slot);
-                if (stex == rhi::handles::INVALID_RESOURCE) continue;
-                BufferDesc sbDesc{};
-                sbDesc.size = (u64)W * H * 8;   // RGBA16F
-                sbDesc.type = BufferType::Raw;
-                sbDesc.memoryUsage = rhi::GPUMemoryUsage::Readback;
-                rhi::ResourceHandle sb = fx.base->CreateBuffer(sbDesc);
-                CommandBufferHandle scmd = fx.base->CreateCommandBuffer(CommandQueueType::Graphics);
-                auto* vscmd = fx.vk->GetCommandBuffer(scmd);
-                vscmd->Reset(); vscmd->Begin();
-                rhi::ResourceBarrier sbk{};
-                sbk.resource = stex; sbk.beforeState = rhi::ResourceState::ShaderResource;
-                sbk.afterState = rhi::ResourceState::CopySource;
-                sbk.subresource = 0xFFFFFFFF; sbk.queueFamily = 0xFFFFFFFF;
-                vscmd->InsertBarrier(&sbk, 1);
-                rhi::BufferTextureCopyRegion sgn{};
-                sgn.imageSubresource = {0, 0, 1};
-                sgn.imageExtent = {W, H, 1};
-                vscmd->CopyTextureToBuffer(stex, sb, &sgn, 1);
-                vscmd->End(); vscmd->Submit(0); vscmd->WaitForCompletion();
-                fx.base->DestroyCommandBuffer(scmd);
-                auto* sm = static_cast<u8*>(fx.base->MapBuffer(sb, 0, (u64)W * H * 8));
-                if (sm) {
+                readTexture("SSGI temporal", stex, DataFormat::RGBA16_Float, [&](const u8* sm, u32 tw, u32 th) {
                     double rSum=0, gSum=0, bSum=0, aSum=0; u64 nz=0;
-                    for (u32 y = 0; y < H; y += 8) {
-                        for (u32 x = 0; x < W; x += 8) {
-                            const u16* px = reinterpret_cast<const u16*>(&sm[((u64)y * W + x) * 8]);
+                    for (u32 y = 0; y < th; y += 8) {
+                        for (u32 x = 0; x < tw; x += 8) {
+                            const u16* px = reinterpret_cast<const u16*>(&sm[((u64)y * tw + x) * 8]);
                             rSum += prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[0]); gSum += prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[1]);
                             bSum += prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[2]); aSum += prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[3]);
                             if (prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[0]) > 0.001f || prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[1]) > 0.001f || prism::graphics::pcg::PCGSDFReadbackManager::HalfToFloat(px[2]) > 0.001f) ++nz;
                         }
                     }
-                    u64 total = ((H+7)/8) * ((W+7)/8);
+                    const u64 total = ((th + 7ull) / 8) * ((tw + 7ull) / 8);
                     std::cout << "[SSGIDump] slot " << slot
                               << " R=" << (rSum/total) << " G=" << (gSum/total)
                               << " B=" << (bSum/total) << " A(hitDist)=" << (aSum/total)
                               << " nonZero=" << nz << "/" << total << std::endl;
-                    fx.base->UnmapBuffer(sb);
-                }
-                fx.base->DestroyBuffer(sb);
+                });
             }
         }
     }
@@ -1289,141 +1236,113 @@ TestResult TestVulkanStandardPipelineRender_NonEditor() {
     // === GBuffer diagnostic dump (Phase 2 debugging) ===
     // Dump Nanite GBuffer albedo + depth to BMP to isolate whether the all-black
     // output comes from GBuffer (Nanite raster) or DeferredLighting.
-    {
+    if (!waitRecovery) {
         auto& gpuDraw = nanite::GPUDrivenDrawPipeline::Get();
         rhi::ResourceHandle gbAlbedo = gpuDraw.GetGBufferAlbedo();
         rhi::ResourceHandle gbDepth = gpuDraw.GetGBufferDepthSampleable();
 
         auto dumpTexture = [&](rhi::ResourceHandle tex, const char* name, bool isDepth) {
-            if (tex == rhi::handles::INVALID_RESOURCE) {
-                std::cerr << "[GBufferDump] " << name << " = INVALID" << std::endl;
-                return;
-            }
-            BufferDesc dbDesc{};
-            dbDesc.size = W * H * 4;
-            dbDesc.type = BufferType::Raw;
-            dbDesc.memoryUsage = rhi::GPUMemoryUsage::Readback;
-            rhi::ResourceHandle db = fx.base->CreateBuffer(dbDesc);
-
-            CommandBufferHandle dcmd = fx.base->CreateCommandBuffer(CommandQueueType::Graphics);
-            auto* vdcmd = fx.vk->GetCommandBuffer(dcmd);
-            vdcmd->Reset(); vdcmd->Begin();
-            rhi::ResourceBarrier b{};
-            b.resource = tex; b.beforeState = rhi::ResourceState::ShaderResource;
-            b.afterState = rhi::ResourceState::CopySource;
-            b.subresource = 0xFFFFFFFF; b.queueFamily = 0xFFFFFFFF;
-            vdcmd->InsertBarrier(&b, 1);
-            rhi::BufferTextureCopyRegion dr{};
-            dr.imageSubresource = {0, 0, 1};
-            dr.imageExtent = {W, H, 1};
-            vdcmd->CopyTextureToBuffer(tex, db, &dr, 1);
-            vdcmd->End(); vdcmd->Submit(0); vdcmd->WaitForCompletion();
-            fx.base->DestroyCommandBuffer(dcmd);
-
-            auto* dmapped = static_cast<u8*>(fx.base->MapBuffer(db, 0, W * H * 4));
-            if (dmapped) {
+            readTexture(name, tex, isDepth ? DataFormat::D32_Float : DataFormat::BGRA8_UNorm,
+                        [&](const u8* dmapped, u32 tw, u32 th) {
                 std::string fn = std::string("gbuffer_") + name + ".bmp";
                 std::ofstream bmp(fn, std::ios::binary);
                 if (bmp.is_open()) {
-                    u32 fs = 54 + W * H * 4;
+                    u32 fs = 54 + tw * th * 4;
                     u8 hdr[54] = {};
                     hdr[0]='B'; hdr[1]='M';
-                    hdr[2]=fs&0xFF; hdr[3]=(fs>>8)&0xFF;
+                    hdr[2]=fs&0xFF; hdr[3]=(fs>>8)&0xFF; hdr[4]=(fs>>16)&0xFF; hdr[5]=(fs>>24)&0xFF;
                     hdr[10]=54; hdr[14]=40;
-                    hdr[18]=W&0xFF; hdr[19]=(W>>8)&0xFF;
-                    hdr[22]=H&0xFF; hdr[23]=(H>>8)&0xFF;
+                    hdr[18]=tw&0xFF; hdr[19]=(tw>>8)&0xFF;
+                    hdr[22]=th&0xFF; hdr[23]=(th>>8)&0xFF;
                     hdr[26]=1; hdr[28]=32;
                     bmp.write(reinterpret_cast<const char*>(hdr), 54);
-                    for (u32 y = H; y-- > 0;) bmp.write(reinterpret_cast<const char*>(&dmapped[y*W*4]), W*4);
+                    for (u32 y = th; y-- > 0;) bmp.write(reinterpret_cast<const char*>(&dmapped[static_cast<u64>(y)*tw*4]), tw*4);
                     bmp.close();
                     // Count non-zero pixels
-                    u32 nz = 0;
-                    for (u32 i = 0; i < W*H*4; ++i) if (dmapped[i]) ++nz;
-                    std::cout << "[GBufferDump] " << name << " saved (" << fn << "), nonZeroBytes=" << nz << "/" << (W*H*4) << std::endl;
+                    u64 nz = 0;
+                    for (u64 i = 0; i < static_cast<u64>(tw)*th*4; ++i) if (dmapped[i]) ++nz;
+                    std::cout << "[GBufferDump] " << name << " saved (" << fn << "), nonZeroBytes=" << nz << "/" << (static_cast<u64>(tw)*th*4) << std::endl;
                 }
-                fx.base->UnmapBuffer(db);
-            }
-            fx.base->DestroyBuffer(db);
+            });
         };
         dumpTexture(gbAlbedo, "albedo", false);
         dumpTexture(gbDepth, "depth", true);
         dumpTexture(gpuDraw.GetGBufferNormal(), "normal", false);
-
-        // Also dump DeferredLighting output if available
-        // DeferredLightingModule output is RGBA16F at full res
-        // Accessing via deferred_module_ is private, so we skip — the renderTarget
-        // dump below already captures what FinalBlit produced.
     }
 
-    // Readback via CopyTextureToBuffer.
-    constexpr u64 kBytes = (u64)W * H * 4;
-    BufferDesc rbDesc{};
-    rbDesc.size = kBytes;
-    rbDesc.type = BufferType::Raw;
-    rbDesc.memoryUsage = GPUMemoryUsage::Readback;
-    rbDesc.name = "SponzaReadback";
-    ResourceHandle readback = fx.base->CreateBuffer(rbDesc);
-    TEST_ASSERT(readback != handles::INVALID_RESOURCE, "CreateBuffer readback");
-
-    CommandBufferHandle cmdHandle = fx.base->CreateCommandBuffer(CommandQueueType::Graphics);
-    VulkanCommandBuffer* vcmd = fx.vk->GetCommandBuffer(cmdHandle);
-    TEST_ASSERT(vcmd->Reset() && vcmd->Begin(), "Begin readback");
-
-    BufferTextureCopyRegion region{};
-    region.imageSubresource = { 0, 0, 1 };  // { baseArrayLayer, mipLevel, layerCount }
-    region.imageExtent = { W, H, 1 };
-    vcmd->CopyTextureToBuffer(renderTarget, readback, &region, 1);
-
-    TEST_ASSERT(vcmd->End() && vcmd->Submit(0) && vcmd->WaitForCompletion(),
-                "Submit readback");
-    fx.base->DestroyCommandBuffer(cmdHandle);
-
-    u8* mapped = static_cast<u8*>(fx.base->MapBuffer(readback, 0, kBytes));
-    TEST_ASSERT(mapped != nullptr, "MapBuffer readback");
-    if (mapped) {
-        // Save PNG for visual verification.
-        std::string pngPath = "sponza_vulkan.png";
-        EngineTest::SavePNG(pngPath.c_str(), mapped, W, H);
-        std::cout << "[Part26] Saved " << pngPath << " (" << W << "x" << H << ")" << std::endl;
-
-        // T4.6.5 part 26: smoke bar is "Render() returns without crash".
-        // Output verification (non-trivial pixels) deferred — current run
-        // produces all-black output due to known validation errors in HZB
-        // depth layout tracking (3 errors). Visual verification needs:
-        //   - HZBSystem depth transition DEPTH_STENCIL_ATTACHMENT_OPTIMAL → SHADER_READ_ONLY_OPTIMAL
-        //   - Meshlet raster pipeline producing actual GBuffer writes
-        // Follow-up parts (27+) scope.
-        bool anyNonZero = false;
-        for (u64 i = 0; i < kBytes; ++i) {
-            if (mapped[i] != 0) { anyNonZero = true; break; }
+    // A black image with opaque alpha must not pass either readback check.
+    readTexture("SponzaReadback", renderTarget, DataFormat::BGRA8_UNorm,
+                [&](const u8* bgra, u32 tw, u32 th) {
+        if (tw != W || th != H) {
+            PRIMAL_LOG_STREAM(Error, "RHI") << "[SmokeReadback] unexpected output extent=" << tw << "x" << th;
+            readbacksOK = false;
+            return;
         }
-        std::cout << "[Part26] Output anyNonZero=" << (anyNonZero ? "true" : "false")
-                  << " (smoke bar = PNG saved, output verification deferred)" << std::endl;
-        fx.base->UnmapBuffer(readback);
-    }
+        constexpr u64 bytes = static_cast<u64>(W) * H * 4;
+        u64 lit = 0;
+        for (u64 i = 0; i < bytes; i += 4)
+            lit += (bgra[i] | bgra[i + 1] | bgra[i + 2]) != 0;
+        if (!lit) {
+            PRIMAL_LOG_STREAM(Error, "RHI") << "[SmokeReadback] empty RGB output";
+            readbacksOK = false;
+        }
+        if (waitRecovery) {
+            PRIMAL_LOG_STREAM(Info, "Render") << "[P1WaitRecovery] frame=2 lit_rgb_pixels=" << lit;
+            return;
+        }
+        primal::utl::vector<u8> rgba(bytes);
+        for (u64 i = 0; i < bytes; i += 4) {
+            rgba[i] = bgra[i + 2];
+            rgba[i + 1] = bgra[i + 1];
+            rgba[i + 2] = bgra[i];
+            rgba[i + 3] = bgra[i + 3];
+        }
+        constexpr char pngPath[] = "sponza_vulkan.png";
+        if (!EngineTest::SavePNG(pngPath, rgba.data(), W, H)) {
+            PRIMAL_LOG_STREAM(Error, "RHI") << "[SmokeReadback] SavePNG failed: " << pngPath;
+            readbacksOK = false;
+        } else {
+            PRIMAL_LOG_STREAM(Info, "Render") << "[Part26] Saved " << pngPath
+                << " (" << W << "x" << H << ") lit_rgb_pixels=" << lit;
+        }
+    });
 
     // -------------------------------------------------------------
     // Cleanup (order matters: pipeline + registry first to release any
     // references they hold to clusters/entities/textures).
     // -------------------------------------------------------------
-    pipeline.Shutdown();
+    TEST_ASSERT(pipeline.TryShutdown(), "Pipeline drain before releasing borrowed materials");
+    TEST_ASSERT(!fx.vk->GetTexture(defaultAlbedo) && !fx.vk->GetTexture(defaultNormal) &&
+                !fx.vk->GetTexture(defaultORM) && !fx.vk->GetSampler(defaultSampler),
+                "Pipeline retained its default material bindings after shutdown");
+    TEST_ASSERT(gpuDraw.GetAlbedoTextureArray() == handles::INVALID_RESOURCE &&
+                gpuDraw.GetNormalTextureArray() == handles::INVALID_RESOURCE &&
+                gpuDraw.GetORMTextureArray() == handles::INVALID_RESOURCE &&
+                gpuDraw.GetTextureSampler() == handles::INVALID_SAMPLER, "Stale draw bindings after shutdown");
+    TEST_ASSERT(fx.vk->GetTexture(registry->GetAlbedoTextureArray()) &&
+                fx.vk->GetTexture(registry->GetNormalTextureArray()) &&
+                fx.vk->GetTexture(registry->GetORMTextureArray()) &&
+                fx.vk->GetSampler(texSampler), "Pipeline destroyed borrowed resources");
     registry->Shutdown(fx.base);
+    TEST_ASSERT(registry->GetAlbedoTextureArray() == handles::INVALID_RESOURCE &&
+                registry->GetNormalTextureArray() == handles::INVALID_RESOURCE &&
+                registry->GetORMTextureArray() == handles::INVALID_RESOURCE, "Registry arrays still bound");
     delete registry;
 
     // Remove cluster components + entities (reverse order).
     for (auto& c : clusterComps) prism::cluster::remove(c);
     for (auto& e : entities) { if (e.is_valid()) prism::game_entity::remove(e.get_id()); }
 
-    fx.base->DestroyBuffer(readback);
     fx.base->DestroyTexture(renderTarget);
-    // texSampler ownership transferred to GPUDrivenDrawPipeline via SetTextureArrays;
-    // pipeline.Shutdown() destroys it. Don't double-destroy here.
+    fx.base->DestroySampler(texSampler);
     fx.base->DestroySampler(materialSampler);
     fx.base->DestroyTexture(fallbackDiffuse);
     fx.base->DestroyTexture(fallbackNormal);
     fx.base->DestroyTexture(fallbackORM);
 
     prism::jobsystem::JobSystem::Shutdown();
+    TEST_ASSERT(readbacksOK, "Vulkan diagnostic texture readback failed");
+    TEST_ASSERT(!validationFailed.load(), "Vulkan validation reported an error");
     return TestResult::Passed;
 }
 
@@ -1436,11 +1355,20 @@ void RegisterVulkanStandardPipelineSmoke_Tests() {
     suite->AddTestCase(TestCase("EditorRender_ForwardSceneRenderer",
                                 TestVulkanEditorRender_ForwardSceneRenderer));
     suite->AddTestCase(TestCase("Render_NonEditor",
-                                TestVulkanStandardPipelineRender_NonEditor));
+                                [] { return TestVulkanStandardPipelineRender_NonEditor(false); }));
     TestRunner::RegisterTestSuite(suite);
 }
 
-int main() {
+int main(int argc, char** argv) {
+    primal::diag::SetEmitter(SmokeEmitter, nullptr);
+    if (argc == 2 && std::strcmp(argv[1], "--p1-wait-recovery") == 0) {
+        if (OffscreenWaitRecoveryProbe::CheckDiscardIdentity() != TestResult::Passed) return 1;
+        const auto result = TestVulkanStandardPipelineRender_NonEditor(true);
+        primal::content::shutdown();
+        return result == TestResult::Passed && !validationFailed.load() ? 0 : 1;
+    }
+    if (argc == 2 && std::strcmp(argv[1], "--p1-discard-identity") == 0)
+        return OffscreenWaitRecoveryProbe::CheckDiscardIdentity() == TestResult::Passed ? 0 : 1;
     RegisterVulkanStandardPipelineSmoke_Tests();
     const auto runStats = TestRunner::RunAllSuites();
     // Test cases register procedural mesh assets in the Content-layer static
@@ -1449,7 +1377,7 @@ int main() {
     // process exit and asserts !_size (FreeList.h:27). RHIGpuMesh cleanup is
     // device-independent-safe per ContentToEngine.cpp shutdown().
     prism::content::shutdown();
-    return runStats.failedTests == 0 ? 0 : 1;
+    return runStats.failedTests == 0 && !validationFailed.load() ? 0 : 1;
 }
 
 #else

@@ -6,18 +6,14 @@
 #include "../../Graphics/RHI/Core/RHIDevice.h"
 #include "../../Graphics/RHI/Core/RHICommand.h"
 #include "../../Graphics/RHI/Core/RHIGpuMesh.h"
-#include "../../Graphics/RHI/Core/RHIMeshAsset.h"
+#include "../../Graphics/RHI/Core/RHIMath.h"
 #include "../../Content/ContentToEngine.h"
-#ifdef __APPLE__
-#if defined(__APPLE__)
-#include <simd/simd.h>
-#endif
-#endif
 #include <iostream>
 #include <cmath>
-#include <limits>
 #include <mutex>
-#include <unordered_map>
+#include <optional>
+#include <algorithm>
+#include <cstring>
 #include "Engine/Common/CoreLogStream.h"
 
 namespace prism::graphics {
@@ -27,124 +23,36 @@ id::id_type InstanceData::ResolveRHIMeshId() const {
 }
 
 namespace {
-
-// Cache of local-space AABB (center + extent) keyed by geometry_id.
-// Position-buffer-derived bounds only change when the mesh asset reloads,
-// which doesn't happen at runtime for Sponza. Avoids recomputing bounds
-// per-instance per-frame for 393+ meshes.
-struct LocalBounds {
-    math::v3 center;
-    math::v3 extent;
-    bool valid;
-};
-
-std::mutex& bounds_cache_mutex() {
-    static std::mutex m;
-    return m;
-}
-std::unordered_map<id::id_type, LocalBounds>& bounds_cache() {
-    static std::unordered_map<id::id_type, LocalBounds> c;
-    return c;
+void AppendGeometrySignature(u64& signature, const InstanceData& instance, u64 revision) {
+    signature = (signature ^ (u64(instance.geometry_id) * 0x9E3779B97F4A7C15ull +
+                              u64(instance.cluster_count))) * 1099511628211ull;
+    signature = (signature ^ instance.material_id) * 1099511628211ull;
+    signature = (signature ^ revision) * 1099511628211ull;
 }
 
-// Computes local-space AABB for a geometry. Uses cached result when available.
-// gpu_mesh may be null on WASM (Sponza) — falls back to position_buffer.
-LocalBounds ComputeLocalBounds(nanite::NaniteRuntimeResource* resource,
-                                id::id_type geometry_id) {
-    {
-        std::lock_guard<std::mutex> lock(bounds_cache_mutex());
-        auto it = bounds_cache().find(geometry_id);
-        if (it != bounds_cache().end()) {
-            return it->second;
-        }
+void UpdateInstanceTransformAndBounds(InstanceData& instance,
+                                      const RenderProxy& proxy,
+                                      const std::optional<nanite::NaniteResourceManager::GeometryView>& resource) {
+    instance.world_matrix = proxy.transform;
+    instance.inverse_world_matrix = rhi::math::Inverse(proxy.transform);
+    if (!resource || !resource->asset_resolved) {
+        instance.bounds_center = math::xyz(math::column(proxy.transform, 3));
+        instance.bounds_radius = 1.f;
+        return;
     }
 
-    LocalBounds result{};
-
-    const f32* boundsMin = nullptr;
-    const f32* boundsMax = nullptr;
-    if (resource && resource->gpu_mesh) {
-        boundsMin = resource->gpu_mesh->GetBoundsMin();
-        boundsMax = resource->gpu_mesh->GetBoundsMax();
-    }
-
-    auto is_finite_bounds = [](const f32* p) -> bool {
-        if (!p) return false;
-        for (int i = 0; i < 3; ++i) {
-            if (!std::isfinite(p[i])) return false;
-            if (std::abs(p[i]) > 1.0e6f) return false;
-        }
-        return true;
-    };
-
-    // Reject zero/degenerate bounds: gpu_mesh->GetBoundsMin/Max returns
-    // asset.sdf.bounds_min/max which are zero-initialized for meshes that
-    // weren't SDF-baked (common for test scenes). Trusting zeros makes
-    // bounds_radius=0, which causes stage1 to cull every instance whenever
-    // the world origin is even slightly behind the camera plane.
-    auto has_meaningful_extent = [](const f32* mn, const f32* mx) -> bool {
-        for (int i = 0; i < 3; ++i) {
-            if (mx[i] - mn[i] < 1e-6f) return false;
-        }
-        return true;
-    };
-
-    if (is_finite_bounds(boundsMin) && is_finite_bounds(boundsMax)
-        && has_meaningful_extent(boundsMin, boundsMax)) {
-        result.center = {
-            (boundsMin[0] + boundsMax[0]) * 0.5f,
-            (boundsMin[1] + boundsMax[1]) * 0.5f,
-            (boundsMin[2] + boundsMax[2]) * 0.5f
-        };
-        result.extent = {
-            (boundsMax[0] - boundsMin[0]) * 0.5f,
-            (boundsMax[1] - boundsMin[1]) * 0.5f,
-            (boundsMax[2] - boundsMin[2]) * 0.5f
-        };
-        result.valid = true;
-    } else {
-        // Recompute from raw vertex positions in the mesh asset.
-        // Runs when gpu_mesh is null (WASM Sponza) OR when gpu_mesh
-        // exists but its bounds are garbage (SDF-baked without bounds
-        // metadata).
-        // Recompute from raw vertex positions in the mesh asset.
-        // Runs when gpu_mesh is null (WASM Sponza) OR when gpu_mesh
-        // exists but its bounds are garbage (SDF-baked without bounds
-        // metadata).
-        // [PassDebugView 排查] geometry_id 是 hierarchy ID 空间，须
-        // get_rhi_mesh_id 两步解析后才能查 rhi_mesh_assets。
-        graphics::rhi::RHIMeshAsset asset;
-        if (prism::content::get_rhi_mesh_asset(
-                prism::content::get_rhi_mesh_id(geometry_id), asset)
-            && asset.num_vertices > 0
-            && asset.position_buffer.size() >= asset.num_vertices * sizeof(f32) * 3) {
-            const f32* pos = reinterpret_cast<const f32*>(asset.position_buffer.data());
-            f32 mn[3] = { std::numeric_limits<f32>::max(), std::numeric_limits<f32>::max(), std::numeric_limits<f32>::max() };
-            f32 mx[3] = { std::numeric_limits<f32>::lowest(), std::numeric_limits<f32>::lowest(), std::numeric_limits<f32>::lowest() };
-            for (u32 vi = 0; vi < asset.num_vertices; ++vi) {
-                for (int k = 0; k < 3; ++k) {
-                    f32 v = pos[vi * 3 + k];
-                    if (v < mn[k]) mn[k] = v;
-                    if (v > mx[k]) mx[k] = v;
-                }
-            }
-            result.center = { (mn[0] + mx[0]) * 0.5f, (mn[1] + mx[1]) * 0.5f, (mn[2] + mx[2]) * 0.5f };
-            result.extent = { (mx[0] - mn[0]) * 0.5f, (mx[1] - mn[1]) * 0.5f, (mx[2] - mn[2]) * 0.5f };
-            result.valid = true;
-        } else {
-            result.center = { 0, 0, 0 };
-            result.extent = { 1, 1, 1 };
-            result.valid = false;
-            PRIMAL_LOG_STREAM(Error, "Scene") << "[BOUNDS_FALLBACK] geometry_id=" << geometry_id
-                      << " no gpu_mesh AND no position_buffer — using (0,0,0)/1.0" << std::endl;
-        }
-    }
-
-    std::lock_guard<std::mutex> lock(bounds_cache_mutex());
-    bounds_cache()[geometry_id] = result;
-    return result;
+    const auto& bounds = resource->local_bounds;
+    instance.bounds_center = rhi::math::TransformPoint(proxy.transform, bounds.center);
+    // Opposite corners have the same distance from the transformed center.
+    // Four half-diagonals give the tight enclosing radius of the affine box,
+    // including shear and reflection, without inflating rotated rigid meshes.
+    const auto x = math::xyz(math::column(proxy.transform, 0)) * bounds.extent.x;
+    const auto y = math::xyz(math::column(proxy.transform, 1)) * bounds.extent.y;
+    const auto z = math::xyz(math::column(proxy.transform, 2)) * bounds.extent.z;
+    instance.bounds_radius = std::sqrt(std::max({
+        rhi::math::LengthSquared(x + y + z), rhi::math::LengthSquared(x + y - z),
+        rhi::math::LengthSquared(x - y + z), rhi::math::LengthSquared(x - y - z)}));
 }
-
 } // anonymous namespace
 
 bool RenderSceneSnapshot::Initialize(rhi::RHIDeviceBase* device,
@@ -195,6 +103,11 @@ void RenderSceneSnapshot::Shutdown() {
     cluster_ref_count_ = 0;
     instance_capacity_ = 0;
     cluster_ref_capacity_ = 0;
+    geometry_signature_ = 0;
+    resource_epoch_ = 0;
+    pending_geometry_count_ = 0;
+    last_update_was_partial_ = false;
+    instance_data_cpu_.clear();
     initialized_ = false;
 }
 
@@ -316,11 +229,17 @@ bool RenderSceneSnapshot::ResizeBuffersIfNeeded(u32 required_instances, u32 requ
 
 bool RenderSceneSnapshot::Rebind(const RenderScene& scene) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
+    last_update_was_partial_ = false;
     
     utl::vector<InstanceData> instances;
     utl::vector<ClusterRef> cluster_refs;
+    u64 geometry_signature = 1469598103934665603ull;
+    const auto& resources = nanite::NaniteResourceManager::Get();
+    const u64 epoch = resources.ResourceEpoch();
     
-    if (!ExtractSceneData(scene, instances, cluster_refs)) {
+    u32 pendingGeometry = 0;
+    if (!ExtractSceneData(scene, instances, cluster_refs, geometry_signature, pendingGeometry) ||
+        epoch != resources.ResourceEpoch()) {
         return false;
     }
     
@@ -340,6 +259,9 @@ bool RenderSceneSnapshot::Rebind(const RenderScene& scene) {
     instance_count_ = static_cast<u32>(instances.size());
     cluster_ref_count_ = static_cast<u32>(cluster_refs.size());
     instance_data_cpu_ = std::move(instances);
+    geometry_signature_ = geometry_signature;
+    resource_epoch_ = epoch;
+    pending_geometry_count_ = pendingGeometry;
     needs_full_rebuild_ = false;
 
     // [PassDebugView 排查] Rebind 完成摘要（实例/引用计数 + GPU 缓冲有效性）。
@@ -356,55 +278,103 @@ bool RenderSceneSnapshot::Rebind(const RenderScene& scene) {
 
 bool RenderSceneSnapshot::PartialUpdate(const RenderScene& scene,
                                         const utl::vector<game_entity::entity_id>& dirty_entities) {
-    if (dirty_entities.empty()) {
-        return true;
-    }
-    
     std::lock_guard<std::recursive_mutex> lock(mutex_);
-    
-    if (needs_full_rebuild_) {
-        return Rebind(scene);
+    last_update_was_partial_ = false;
+
+    auto fullRebind = [&]() {
+        const bool rebound = Rebind(scene);
+        if (!rebound) needs_full_rebuild_ = true;
+        return rebound;
+    };
+    auto& resourceManager = nanite::NaniteResourceManager::Get();
+    if (resource_epoch_ != resourceManager.ResourceEpoch()) return fullRebind();
+    if (dirty_entities.empty() && !HasPendingGeometry()) return true;
+    if (needs_full_rebuild_) return fullRebind();
+
+    // Validate the complete ordered scene before applying transform-only writes.
+    // Any membership, geometry, material, cluster range or clean-transform change
+    // takes the authoritative full extraction path.
+    utl::vector<game_entity::entity_id> sortedDirty = dirty_entities;
+    std::sort(sortedDirty.begin(), sortedDirty.end());
+    if (std::adjacent_find(sortedDirty.begin(), sortedDirty.end()) != sortedDirty.end())
+        return fullRebind();
+
+    utl::vector<u32> changedIndices;
+    utl::vector<InstanceData> changedInstances;
+    changedIndices.reserve(sortedDirty.size());
+    changedInstances.reserve(sortedDirty.size());
+    u32 snapshotIndex = 0;
+    u32 clusterOffset = 0;
+    u32 matchedDirty = 0;
+    u32 pendingGeometry = 0;
+    u64 signature = 1469598103934665603ull;
+
+    const auto proxies = scene.CopyProxies();
+    for (const RenderProxy& proxy : proxies) {
+        const cluster::component_cache* cache = cluster::get(proxy.meshId);
+        if (!cache || !cache->exists) continue;
+        if (snapshotIndex >= instance_data_cpu_.size()) return fullRebind();
+
+        const InstanceData& current = instance_data_cpu_[snapshotIndex];
+        const auto resource = resourceManager.GetOrCreateGeometryView(cache->geometry_content_id);
+        const u32 clusterCount = resource ? resource->cluster_data.cluster_count : 0;
+        if (resource && !resource->asset_resolved) ++pendingGeometry;
+        const bool isDirty = std::binary_search(sortedDirty.begin(), sortedDirty.end(),
+                                                game_entity::entity_id{proxy.entityId});
+        if (isDirty) ++matchedDirty;
+
+        if (current.entity_id != proxy.entityId || current.geometry_id != cache->geometry_content_id ||
+            current.material_id != proxy.materialId || current.cluster_count != clusterCount ||
+            current.cluster_start != clusterOffset || current.cluster_map_base != clusterOffset)
+            return fullRebind();
+
+        AppendGeometrySignature(signature, current, resource ? resource->revision : 0);
+        const bool transformChanged = std::memcmp(&current.world_matrix, &proxy.transform,
+                                                   sizeof(proxy.transform)) != 0;
+        if (transformChanged && !isDirty) return fullRebind();
+        if (isDirty && transformChanged) {
+            InstanceData updated = current;
+            UpdateInstanceTransformAndBounds(updated, proxy, resource);
+            changedIndices.push_back(snapshotIndex);
+            changedInstances.push_back(updated);
+        }
+        clusterOffset += clusterCount;
+        ++snapshotIndex;
     }
-    
-    utl::vector<InstanceData> instances;
-    utl::vector<ClusterRef> cluster_refs;
-    
-    if (!UpdateInstances(scene, dirty_entities, instances, cluster_refs)) {
-        return false;
+
+    if (snapshotIndex != instance_data_cpu_.size() || clusterOffset != cluster_ref_count_ ||
+        matchedDirty != sortedDirty.size() || pendingGeometry != pending_geometry_count_ ||
+        signature != geometry_signature_ || resource_epoch_ != resourceManager.ResourceEpoch())
+        return fullRebind();
+
+    // Both arrays follow snapshot order. Map each contiguous run once, without
+    // overwriting clean gaps, and publish the CPU changes only after all maps succeed.
+    for (u32 first = 0; first < changedIndices.size();) {
+        u32 end = first + 1;
+        while (end < changedIndices.size() && changedIndices[end] == changedIndices[end - 1] + 1)
+            ++end;
+        if (!UploadInstanceData(changedInstances.data() + first, end - first, changedIndices[first])) {
+            needs_full_rebuild_ = true;
+            return false;
+        }
+        first = end;
     }
-    
-    if (instances.empty()) {
-        return true;
-    }
-    
-    if (!ResizeBuffersIfNeeded(static_cast<u32>(instances.size()),
-                               static_cast<u32>(cluster_refs.size()))) {
-        return false;
-    }
-    
-    if (!UploadInstanceData(instances.data(), static_cast<u32>(instances.size()))) {
-        return false;
-    }
-    
-    if (!UploadClusterRefs(cluster_refs.data(), static_cast<u32>(cluster_refs.size()))) {
-        return false;
-    }
-    
-    instance_count_ = static_cast<u32>(instances.size());
-    cluster_ref_count_ = static_cast<u32>(cluster_refs.size());
-    
+    for (u32 i = 0; i < changedInstances.size(); ++i)
+        instance_data_cpu_[changedIndices[i]] = changedInstances[i];
+    last_update_was_partial_ = !dirty_entities.empty();
     return true;
 }
 
 
-bool RenderSceneSnapshot::UploadInstanceData(const InstanceData* data, u32 count) {
+bool RenderSceneSnapshot::UploadInstanceData(const InstanceData* data, u32 count, u64 first_instance) {
     if (!data || count == 0) {
         return true;
     }
     
     const u64 data_size = count * sizeof(InstanceData);
     
-    void* mapped = device_->MapBuffer(instance_staging_buffer_, 0, data_size);
+    const u64 offset = first_instance * sizeof(InstanceData);
+    void* mapped = device_->MapBuffer(instance_staging_buffer_, offset, data_size);
     if (!mapped) {
         return false;
     }
@@ -435,13 +405,17 @@ bool RenderSceneSnapshot::UploadClusterRefs(const ClusterRef* refs, u32 count) {
 
 bool RenderSceneSnapshot::ExtractSceneData(const RenderScene& scene,
                                           utl::vector<InstanceData>& out_instances,
-                                          utl::vector<ClusterRef>& out_cluster_refs) {
+                                          utl::vector<ClusterRef>& out_cluster_refs,
+                                          u64& out_geometry_signature,
+                                          u32& out_pending_geometry_count) {
     const auto proxies = scene.CopyProxies();
 
     // std::cout << "[RenderSceneSnapshot] ExtractSceneData: " << proxies.size() << " proxies" << std::endl;
 
     out_instances.clear();
     out_cluster_refs.clear();
+    out_geometry_signature = 1469598103934665603ull;
+    out_pending_geometry_count = 0;
 
     out_instances.reserve(proxies.size());
 
@@ -464,16 +438,12 @@ bool RenderSceneSnapshot::ExtractSceneData(const RenderScene& scene,
         //           << " (valid=" << (cluster_cache->geometry_content_id != id::invalid_id) << ")" << std::endl;
 
         InstanceData instance{};
-        instance.world_matrix = proxy.transform;
-        instance.inverse_world_matrix = rhi::math::Inverse(proxy.transform);
-
         instance.geometry_id = cluster_cache->geometry_content_id;
         instance.material_id = proxy.materialId;
         instance.entity_id = proxy.entityId;
         instance.cluster_start = static_cast<u32>(out_cluster_refs.size());
 
-        nanite::NaniteRuntimeResource* resource =
-            resource_manager.GetOrCreateResource(cluster_cache->geometry_content_id);
+        const auto resource = resource_manager.GetOrCreateGeometryView(cluster_cache->geometry_content_id);
 
         // [PassDebugView 排查] 每次全量重建打印收录摘要（实例数/cluster 数/世界平移）。
         {
@@ -491,37 +461,19 @@ bool RenderSceneSnapshot::ExtractSceneData(const RenderScene& scene,
 
         if (resource) {
             instance.cluster_count = resource->cluster_data.cluster_count;
+            if (!resource->asset_resolved) ++out_pending_geometry_count;
 
             // CRITICAL: Initialize cluster_map_base to match cluster_start for compact layout
             // This assumes we are doing a full rebuild where cluster_refs is contiguous
             instance.cluster_map_base = instance.cluster_start;
 
-            // Local-space AABB cached by geometry_id (computed once).
-            LocalBounds lb = ComputeLocalBounds(resource, instance.geometry_id);
-            const math::v3& localCenter = lb.center;
-            const math::v3& localExtent = lb.extent;
-
-            // Transform to world space
-            math::v4 worldCenter4 = proxy.transform * math::v4{localCenter.x, localCenter.y, localCenter.z, 1.0f};
-            instance.bounds_center = {worldCenter4.x, worldCenter4.y, worldCenter4.z};
-
-            // Calculate radius as max extent scaled by transform
-            f32 maxLocalExtent = std::max({localExtent.x, localExtent.y, localExtent.z});
-
-            const math::m4x4& transform = proxy.transform;
-            f32 maxScale = std::max({
-                std::abs(math::elem(transform, 0, 0)), std::abs(math::elem(transform, 0, 1)), std::abs(math::elem(transform, 0, 2)),
-                std::abs(math::elem(transform, 1, 0)), std::abs(math::elem(transform, 1, 1)), std::abs(math::elem(transform, 1, 2)),
-                std::abs(math::elem(transform, 2, 0)), std::abs(math::elem(transform, 2, 1)), std::abs(math::elem(transform, 2, 2))
-            });
-            instance.bounds_radius = maxLocalExtent * maxScale;
-
+            UpdateInstanceTransformAndBounds(instance, proxy, resource);
             instance.padding = 0;
 
             // std::cout << "[RenderSceneSnapshot]   geometry_id " << instance.geometry_id
             //           << " -> " << instance.cluster_count << " clusters" << std::endl;
 
-            for (u32 i = 0; i < resource->cluster_data.cluster_count; ++i) {
+            for (u32 i = 0; i < instance.cluster_count; ++i) {
                 ClusterRef ref{};
                 ref.geometry_id = instance.geometry_id;
                 ref.cluster_index = instance.cluster_start + i;
@@ -538,12 +490,12 @@ bool RenderSceneSnapshot::ExtractSceneData(const RenderScene& scene,
             }
         } else {
             instance.cluster_count = 0;
-            instance.bounds_center = {0, 0, 0};
-            instance.bounds_radius = 1.0f;
+            UpdateInstanceTransformAndBounds(instance, proxy, resource);
             instance.padding = 0;
         }
 
         out_instances.push_back(instance);
+        AppendGeometrySignature(out_geometry_signature, instance, resource ? resource->revision : 0);
     }
 
 
@@ -553,117 +505,6 @@ bool RenderSceneSnapshot::ExtractSceneData(const RenderScene& scene,
     // std::cout << "  Total instances: " << out_instances.size() << std::endl;
     // std::cout << "  Total cluster refs: " << out_cluster_refs.size() << std::endl;
 
-    return true;
-}
-
-bool RenderSceneSnapshot::UpdateInstances(const RenderScene& scene,
-                                         const utl::vector<game_entity::entity_id>& dirty_entities,
-                                         utl::vector<InstanceData>& instances,
-                                         utl::vector<ClusterRef>& cluster_refs) {
-    instances.clear();
-    instances.reserve(dirty_entities.size());
-
-    auto& resource_manager = nanite::NaniteResourceManager::Get();
-
-    const utl::vector<RenderProxy>& proxies = scene.GetProxies();
-
-    // CRITICAL: Track global cluster offset for cluster_map indexing
-    u32 global_cluster_offset = 0;
-
-    for (game_entity::entity_id entity_id : dirty_entities) {
-        auto it = std::find_if(proxies.begin(), proxies.end(),
-                              [entity_id](const RenderProxy& p) {
-                                  return p.entityId == (id::id_type)entity_id;
-                              });
-        
-        if (it == proxies.end()) {
-            continue;
-        }
-        
-        const RenderProxy& proxy = *it;
-        
-        const cluster::component_cache* cluster_cache = 
-            cluster::get(proxy.meshId);
-        
-        if (!cluster_cache || !cluster_cache->exists) {
-            continue;
-        }
-        
-        InstanceData instance{};
-        instance.world_matrix = proxy.transform;
-        instance.inverse_world_matrix = rhi::math::Inverse(proxy.transform);
-
-        instance.geometry_id = cluster_cache->geometry_content_id;
-        instance.material_id = proxy.materialId;
-        instance.entity_id = proxy.entityId;
-        instance.cluster_start = static_cast<u32>(cluster_refs.size());
-        instance.cluster_map_base = global_cluster_offset; // CRITICAL: Set cluster_map base index
-        instance.padding = 0;
-
-
-        nanite::NaniteRuntimeResource* resource =
-            resource_manager.GetOrCreateResource(cluster_cache->geometry_content_id);
-
-        if (resource) {
-            instance.cluster_count = resource->cluster_data.cluster_count;
-
-            // Local-space AABB cached by geometry_id (computed once).
-            LocalBounds lb = ComputeLocalBounds(resource, instance.geometry_id);
-            const math::v3& localCenter = lb.center;
-            const math::v3& localExtent = lb.extent;
-
-            // Transform to world space
-            math::v4 worldCenter4 = proxy.transform * math::v4{localCenter.x, localCenter.y, localCenter.z, 1.0f};
-            instance.bounds_center = {worldCenter4.x, worldCenter4.y, worldCenter4.z};
-
-            // Calculate radius as max extent scaled by transform
-            f32 maxLocalExtent = std::max({localExtent.x, localExtent.y, localExtent.z});
-
-            const math::m4x4& transform = proxy.transform;
-            f32 maxScale = std::max({
-                std::abs(math::elem(transform, 0, 0)), std::abs(math::elem(transform, 0, 1)), std::abs(math::elem(transform, 0, 2)),
-                std::abs(math::elem(transform, 1, 0)), std::abs(math::elem(transform, 1, 1)), std::abs(math::elem(transform, 1, 2)),
-                std::abs(math::elem(transform, 2, 0)), std::abs(math::elem(transform, 2, 1)), std::abs(math::elem(transform, 2, 2))
-            });
-            instance.bounds_radius = maxLocalExtent * maxScale;
-
-            // DEBUG: Print cluster index assignment
-            PRIMAL_LOG_STREAM(Info, "Scene") << "[RenderSceneSnapshot] Instance " << instances.size()
-                      << " geometry_id=" << instance.geometry_id
-                      << " cluster_map_base=" << instance.cluster_map_base
-                      << " cluster_count=" << instance.cluster_count
-                      << " range=[" << instance.cluster_map_base
-                      << "-" << (instance.cluster_map_base + instance.cluster_count - 1) << "]" << std::endl;
-
-            for (u32 i = 0; i < instance.cluster_count; ++i) {
-                ClusterRef ref{};
-                ref.geometry_id = instance.geometry_id;
-                ref.cluster_index = i;
-
-                // Set meshlet_id: simplified 1:1 mapping with cluster_index
-                // TODO: Implement proper meshlet_id mapping when needed
-                const auto& proxy = scene.GetProxies()[instance.geometry_id];
-                auto* resource = nanite::NaniteResourceManager::Get().GetOrCreateResource(proxy.meshId);
-                if (resource && resource->gpu_mesh && i < resource->gpu_mesh->GetMeshletCount()) {
-                    ref.meshlet_id = i;  // Direct cluster->meshlet mapping
-                } else {
-                    ref.meshlet_id = 0;  // Fallback to first meshlet
-                }
-
-                cluster_refs.push_back(ref);
-            }
-        } else {
-            instance.cluster_count = 0;
-            instance.bounds_center = {0, 0, 0};
-            instance.bounds_radius = 1.0f;
-        }
-
-        instances.push_back(instance);
-
-        // CRITICAL: Update global cluster offset for next instance
-        global_cluster_offset += instance.cluster_count;
-    }
-    
     return true;
 }
 

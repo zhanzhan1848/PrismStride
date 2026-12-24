@@ -342,6 +342,85 @@ set_target_properties(UnitD3D12BindSlotMirror PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests
 )
 
+# P0/P1 跨后端基线：RHI 资源账本 / P1 按需生命周期 / D3D12 时间戳状态机 / Metal encoder 计时单测
+foreach(_p0_test_spec
+        "UnitRHIResourceLedger;RHI/Core/TestRHIResourceLedger.cpp"
+        "UnitP2GeometryPagePool;RHI/Core/TestP2GeometryPagePool.cpp"
+        "UnitP2GeometryLoadBatch;RHI/Core/TestP2GeometryLoadBatch.cpp"
+        "UnitP2DynamicUbo;RHI/Core/TestP2DynamicUbo.cpp"
+        "UnitP1OnDemandLifecycle;RHI/Core/TestP1OnDemandLifecycle.cpp"
+        "UnitSponzaTextureUpload;RHI/Core/TestSponzaTextureUpload.cpp"
+        "UnitSurfaceCacheOptionalAtlases;Graphics/TestSurfaceCacheOptionalAtlases.cpp"
+        "UnitLightDispatchSlots;Graphics/TestLightDispatchSlots.cpp"
+        "UnitCardUpload;Graphics/TestCardUpload.cpp"
+        "UnitAssetJobLifetime;Content/TestAssetJobLifetime.cpp"
+        "UnitHZBMipViews;Graphics/TestHZBMipViews.cpp"
+        "UnitD3D12TimestampTracker;RHI/D3D12/TestD3D12TimestampTracker.cpp"
+        "UnitMetalEncoderTiming;RHI/Metal/TestMetalEncoderTiming.cpp")
+    list(GET _p0_test_spec 0 _p0_name)
+    list(GET _p0_test_spec 1 _p0_src)
+    add_executable(${_p0_name} ${_p0_src})
+    target_include_directories(${_p0_name} PRIVATE
+        ${CMAKE_SOURCE_DIR}
+        ${CMAKE_SOURCE_DIR}/Engine
+        ${CMAKE_SOURCE_DIR}/Engine/Common
+    )
+    add_test(NAME ${_p0_name} COMMAND ${_p0_name})
+    set_target_properties(${_p0_name} PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests
+    )
+endforeach()
+target_link_libraries(UnitP2GeometryPagePool PRIVATE Engine)
+target_link_libraries(UnitP2GeometryLoadBatch PRIVATE Engine)
+target_link_libraries(UnitP2DynamicUbo PRIVATE Engine)
+target_link_libraries(UnitCardUpload PRIVATE Engine)
+target_link_libraries(UnitAssetJobLifetime PRIVATE Engine)
+set_tests_properties(UnitAssetJobLifetime PROPERTIES TIMEOUT 60)
+
+# Exercise the existing world-light packer and WLG1 builder without a device.
+# Timings and exported trajectories are opt-in via Testing/DynamicGI/wlg1_cpu.py.
+add_executable(UnitWorldLightGrid Graphics/TestWorldLightGrid.cpp)
+target_include_directories(UnitWorldLightGrid PRIVATE
+    ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
+if(APPLE)
+    target_include_directories(UnitWorldLightGrid PRIVATE ${CMAKE_SOURCE_DIR}/OSAPI/MAC)
+endif()
+add_test(NAME UnitWorldLightGrid COMMAND UnitWorldLightGrid)
+set_target_properties(UnitWorldLightGrid PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests)
+
+add_executable(UnitMeshletSynthesis
+    Nanite/TestMeshletSynthesis.cpp
+    ${CMAKE_SOURCE_DIR}/Engine/Graphics/Nanite/MeshletSynthesis.cpp)
+target_include_directories(UnitMeshletSynthesis PRIVATE
+    ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
+if(APPLE)
+    target_include_directories(UnitMeshletSynthesis PRIVATE ${CMAKE_SOURCE_DIR}/OSAPI/MAC)
+endif()
+add_test(NAME UnitMeshletSynthesis COMMAND UnitMeshletSynthesis)
+set_target_properties(UnitMeshletSynthesis PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests)
+
+add_executable(UnitOfflineSDFInput Nanite/TestOfflineSDFInput.cpp)
+target_include_directories(UnitOfflineSDFInput PRIVATE
+    ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
+if(APPLE)
+    target_include_directories(UnitOfflineSDFInput PRIVATE ${CMAKE_SOURCE_DIR}/OSAPI/MAC)
+endif()
+target_link_libraries(UnitOfflineSDFInput PRIVATE Engine)
+add_test(NAME UnitOfflineSDFInput COMMAND UnitOfflineSDFInput)
+set_target_properties(UnitOfflineSDFInput PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests)
+
+# Use the production page manager with a CPU-allocated mock RHI on every platform.
+add_executable(TestNaniteStreamingManager
+    Graphics/TestNaniteStreamingManager.cpp
+    ${CMAKE_SOURCE_DIR}/Engine/Graphics/Nanite/NaniteStreamingManager.cpp
+    ${CMAKE_SOURCE_DIR}/Engine/Graphics/RHI/Core/RHIGarbageCollector.cpp)
+target_include_directories(TestNaniteStreamingManager PRIVATE
+    ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
+if(APPLE)
+    target_include_directories(TestNaniteStreamingManager PRIVATE ${CMAKE_SOURCE_DIR}/OSAPI/MAC)
+endif()
+add_test(NAME TestNaniteStreamingManager COMMAND TestNaniteStreamingManager)
+
 # R21-C：描述符帧槽线性分配 + 槽纪元策略（header-only 平台中立模型，
 # Windows 生产侧 D3D12DescriptorHeapManager 同源引用）——所有平台编译运行。
 add_executable(UnitD3D12DescriptorSlotPolicy RHI/D3D12/TestD3D12DescriptorSlotPolicy.cpp)
@@ -394,6 +473,7 @@ if(ENABLE_VULKAN)
     # add_test 所在目录为 CWD，测试以相对路径 Engine/Graphics/*/shaders 读文件）。
     set(VULKAN_SHADERS_SRC ${CMAKE_SOURCE_DIR}/Engine/Graphics/Vulkan/shaders)
     if(EXISTS "${VULKAN_SHADERS_SRC}")
+        file(GLOB_RECURSE VULKAN_TEST_MODULES CONFIGURE_DEPENDS "${VULKAN_SHADERS_SRC}/*.spv")
         set(VULKAN_SHADERS_STAMP ${CMAKE_BINARY_DIR}/Tests/UnitTests/vulkan_shaders_copy.stamp)
         add_custom_command(OUTPUT ${VULKAN_SHADERS_STAMP}
             COMMAND ${CMAKE_COMMAND} -E copy_directory
@@ -403,12 +483,98 @@ if(ENABLE_VULKAN)
                     ${VULKAN_SHADERS_SRC}
                     ${CMAKE_BINARY_DIR}/EngineTest/UnitTests/Engine/Graphics/Vulkan/shaders
             COMMAND ${CMAKE_COMMAND} -E touch ${VULKAN_SHADERS_STAMP}
-            DEPENDS ${VULKAN_SHADERS_SRC}
+            DEPENDS ${VULKAN_SHADERS_SRC} ${VULKAN_TEST_MODULES}
             COMMENT "Copying Vulkan shaders for TestVulkan* tests"
             VERBATIM
         )
         add_custom_target(VulkanShadersCopy DEPENDS ${VULKAN_SHADERS_STAMP})
     endif()
+    # Failure-injection fixture uses the production shader loaders and mock
+    # RHI objects. Keep its modules private so it can run without a GPU or
+    # prebuilt engine shader tree, including on case-sensitive filesystems.
+    set(_lifetime_dir "${CMAKE_CURRENT_BINARY_DIR}/LumenLifetimeMock")
+    set(_lifetime_sources "${CMAKE_SOURCE_DIR}/Engine/Graphics/Vulkan/shaders/Lumen")
+    set(_lifetime_modules)
+    set(_sc_fault_dir "${CMAKE_CURRENT_BINARY_DIR}/SurfaceCacheFault")
+    set(_sc_fault_modules)
+    file(GLOB _lifetime_includes CONFIGURE_DEPENDS "${_lifetime_sources}/*.glsl"
+        "${_lifetime_sources}/ShaderLib/*.glsl")
+    foreach(_module IN ITEMS
+            "DDGITraceRays;ddgi_trace_rays" "DDGITraceSDF;ddgi_trace_sdf"
+            "DDGITraceFinalize;ddgi_trace_finalize" "DDGIUpdateIrradiance;ddgi_update_irradiance"
+            "DDGIUpdateDepth;ddgi_update_depth" "WRCTraceSDF;wrc_trace_sdf"
+            "WRCTraceFinalize;wrc_trace_finalize" "WRCUpdateRadiance;wrc_update_radiance"
+            "WRCPrefilterIrradiance;wrc_prefilter_irradiance" "WRCCardInject;wrc_card_inject"
+            "SurfaceCachePageClear;surface_cache_page_clear"
+            "SurfaceCacheIndirectResolve;surface_cache_indirect_resolve"
+            "SurfaceCacheIndirectReconstruct;surface_cache_indirect_reconstruct")
+        list(GET _module 0 _shader)
+        list(GET _module 1 _entry)
+        if(_shader MATCHES "^SurfaceCache")
+            set(_fixture _sc_fault)
+        else()
+            set(_fixture _lifetime)
+        endif()
+        set(_dest "${${_fixture}_dir}/Engine/Graphics/Vulkan/shaders/Lumen")
+        set(_source "${_lifetime_sources}/${_shader}.comp")
+        set(_output "${_dest}/${_shader}.comp.spv")
+        add_custom_command(OUTPUT "${_output}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${_dest}"
+            COMMAND "${UNITTEST_GLSLANG}" -V --source-entrypoint main -e "${_entry}"
+                --preamble-text "#extension GL_GOOGLE_include_directive : require"
+                "${_source}" -o "${_output}"
+            DEPENDS "${_source}" ${_lifetime_includes} "${UNITTEST_GLSLANG}" VERBATIM)
+        list(APPEND ${_fixture}_modules "${_output}")
+    endforeach()
+    add_executable(UnitLumenPassLifetime Graphics/TestLumenPassLifetime.cpp ${_lifetime_modules})
+    target_include_directories(UnitLumenPassLifetime PRIVATE ${CMAKE_SOURCE_DIR}
+        ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
+    target_link_libraries(UnitLumenPassLifetime PRIVATE Engine)
+    add_test(NAME UnitLumenPassLifetime COMMAND UnitLumenPassLifetime)
+    set_tests_properties(UnitLumenPassLifetime PROPERTIES WORKING_DIRECTORY "${_lifetime_dir}")
+    set_target_properties(UnitLumenPassLifetime PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/Tests/UnitTests")
+
+    add_executable(TestVulkanSurfaceCacheOptionalAtlases
+        RHI/Core/TestVulkanSurfaceCacheOptionalAtlases.cpp ${_sc_fault_modules})
+    target_include_directories(TestVulkanSurfaceCacheOptionalAtlases PRIVATE
+        ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
+    target_link_libraries(TestVulkanSurfaceCacheOptionalAtlases PRIVATE Engine)
+    target_compile_definitions(TestVulkanSurfaceCacheOptionalAtlases PRIVATE ENABLE_VULKAN=1)
+    # CTest PASS_REGULAR_EXPRESSION alone overrides a nonzero process exit.
+    # Require the runtime's positive layer receipt AND a successful exit.
+    file(GENERATE OUTPUT "${_sc_fault_dir}/check.cmake" CONTENT [=[
+        execute_process(COMMAND "${TEST_EXE}" RESULT_VARIABLE result
+            OUTPUT_VARIABLE log ERROR_VARIABLE log)
+        message("${log}")
+        if(NOT result STREQUAL "0" OR NOT log MATCHES "Initialized with validation layers enabled")
+            message(FATAL_ERROR "Vulkan SC recovery failed or validation missing (exit ${result})")
+        endif()
+        if(log MATCHES "Vulkan validation. (WARN|ERROR)|validation disabled|debug messenger setup failed|VUID-|VK_ERROR_|Double-free")
+            message(FATAL_ERROR "Vulkan SC recovery reported a driver or validation failure")
+        endif()
+        foreach(ordinal IN ITEMS 2 3)
+            math(EXPR ticket "${ordinal} - 1")
+            if(NOT log MATCHES "failAt=${ordinal} rollback=${ticket} cleared=6 valid=128 rejected=128 completed=${ticket} retiring=0")
+                message(FATAL_ERROR "Missing SC recovery result for texture ${ordinal}")
+            endif()
+        endforeach()
+        if(NOT log MATCHES "rollback=2,3,5,6 legacy=2 slotted=6 submitted=4 completed=4 verified_pairs=6")
+            message(FATAL_ERROR "Missing verified SC light and dispatch slot contents")
+        endif()
+        if(NOT log MATCHES "frame=256 slot=2 before=0,1 completed=7,5 reset=0,1")
+            message(FATAL_ERROR "Missing verified WRC counter readback and reset")
+        endif()
+        foreach(mode IN ITEMS tile direct)
+            if(NOT log MATCHES "resolve=${mode} cold_mask=1 warm_mask=3 carry=1 invalid=2")
+                message(FATAL_ERROR "Missing SC history result for ${mode}")
+            endif()
+        endforeach()
+    ]=])
+    add_test(NAME TestVulkanSurfaceCacheOptionalAtlases COMMAND "${CMAKE_COMMAND}"
+        "-DTEST_EXE=$<TARGET_FILE:TestVulkanSurfaceCacheOptionalAtlases>" -P "${_sc_fault_dir}/check.cmake")
+    set_tests_properties(TestVulkanSurfaceCacheOptionalAtlases PROPERTIES
+        WORKING_DIRECTORY "${_sc_fault_dir}" TIMEOUT 60)
+
     set(METAL_SHADERS_SRC ${CMAKE_SOURCE_DIR}/Engine/Graphics/Metal/shaders)
     if(EXISTS "${METAL_SHADERS_SRC}")
         # TestVulkanStandardPipelineSmoke 的 ForwardSceneRenderer 以 Metal 源码作
@@ -486,6 +652,30 @@ if(ENABLE_VULKAN)
     )
     add_dependencies(TestVulkanVTPrimitives UnitTestAssetsCopy VTPrimitivesTestShaders)
 
+    # VirtualTextureSystem and RuntimeVTVolume open Assets/Shaders relative to
+    # the process working directory. Compile there, away from UnitTestAssetsCopy
+    # and any locally generated SPIR-V in the source tree.
+    set(vt_shader_dir "${CMAKE_CURRENT_BINARY_DIR}/Assets/Shaders")
+    set(vt_test_modules)
+    foreach(vt_shader IN ITEMS
+            VTProto_UpdatePageTable.comp VTProto_Sample.comp
+            VTSys_UpdatePageTable.comp VTSys_TestSample.comp VTSys_LayerSample.comp
+            VTTest_GBufferFill.vert GBufferVT.frag
+            RVTCapture.vert RVTCapture.frag RVTCompress.comp RVTFinalize.comp)
+        if(vt_shader STREQUAL "GBufferVT.frag")
+            set(vt_source "${CMAKE_SOURCE_DIR}/Engine/Graphics/Vulkan/shaders/Forward/${vt_shader}")
+        else()
+            set(vt_source "${CMAKE_SOURCE_DIR}/EngineTest/assets/shaders/${vt_shader}")
+        endif()
+        set(vt_module "${vt_shader_dir}/${vt_shader}.spv")
+        add_custom_command(OUTPUT "${vt_module}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${vt_shader_dir}"
+            COMMAND "${UNITTEST_GLSLANG}" -V "${vt_source}" -o "${vt_module}"
+            DEPENDS "${vt_source}" "${UNITTEST_GLSLANG}" VERBATIM)
+        list(APPEND vt_test_modules "${vt_module}")
+    endforeach()
+    add_custom_target(VTTestShaders DEPENDS ${vt_test_modules})
+
     # VT M0 原型: 页表 + 物理 atlas + 两段式采样端到端
     add_executable(TestVulkanVTPrototype RHI/Core/TestVulkanVTPrototype.cpp)
     target_include_directories(TestVulkanVTPrototype PRIVATE
@@ -499,7 +689,7 @@ if(ENABLE_VULKAN)
     set_target_properties(TestVulkanVTPrototype PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests
     )
-    add_dependencies(TestVulkanVTPrototype UnitTestAssetsCopy)
+    add_dependencies(TestVulkanVTPrototype VTTestShaders)
 
     # Phase 2: Sync (VkFence + VkSemaphore) 句柄池 + timeout 行为
     add_executable(TestVulkanSync RHI/Core/TestVulkanSync.cpp)
@@ -701,7 +891,54 @@ if(ENABLE_VULKAN)
     target_link_libraries(TestVulkanStagingUpload PRIVATE Engine)
     target_compile_definitions(TestVulkanStagingUpload PRIVATE ENABLE_VULKAN=1)
     add_test(NAME TestVulkanStagingUpload COMMAND TestVulkanStagingUpload)
+    add_test(NAME TestVulkanUnconfirmedDrain COMMAND ${CMAKE_COMMAND}
+        -DBINARY=$<TARGET_FILE:TestVulkanStagingUpload>
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/RHI/Core/CheckUnconfirmedDrain.cmake)
+    add_test(NAME UnitVulkanUploadProbeFailure COMMAND ${CMAKE_COMMAND}
+        -DBINARY=$<TARGET_FILE:TestVulkanStagingUpload>
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/RHI/Core/CheckUploadProbeFailure.cmake)
+    # CTest starts in EngineTest/UnitTests, while UnitTestAssetsCopy deploys
+    # the tracked Metal P4c-F4 image under Tests/UnitTests/Assets.
+    add_dependencies(TestVulkanStagingUpload UnitTestAssetsCopy)
+    set_tests_properties(TestVulkanStagingUpload PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/Tests/UnitTests")
     set_target_properties(TestVulkanStagingUpload PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests
+    )
+
+    add_executable(TestVulkanP2StreamDraw
+        RHI/Core/TestVulkanP2StreamDraw.cpp
+        ${CMAKE_SOURCE_DIR}/EngineTest/IntegrationTests/P2StreamDrawHost.cpp
+    )
+    target_include_directories(TestVulkanP2StreamDraw PRIVATE
+        ${CMAKE_SOURCE_DIR}
+        ${CMAKE_SOURCE_DIR}/Engine
+        ${CMAKE_SOURCE_DIR}/Engine/Common
+        ${CMAKE_SOURCE_DIR}/EngineTest
+        ${CMAKE_SOURCE_DIR}/EngineTest/IntegrationTests
+    )
+    target_link_libraries(TestVulkanP2StreamDraw PRIVATE Engine)
+    target_compile_definitions(TestVulkanP2StreamDraw PRIVATE ENABLE_VULKAN=1)
+    add_test(NAME TestVulkanP2StreamDraw COMMAND TestVulkanP2StreamDraw)
+    set_tests_properties(TestVulkanP2StreamDraw PROPERTIES TIMEOUT 180)
+    set_target_properties(TestVulkanP2StreamDraw PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests
+    )
+
+    add_executable(TestVulkanP2DynamicUbo
+        RHI/Core/TestVulkanP2DynamicUbo.cpp
+    )
+    target_include_directories(TestVulkanP2DynamicUbo PRIVATE
+        ${CMAKE_SOURCE_DIR}
+        ${CMAKE_SOURCE_DIR}/Engine
+        ${CMAKE_SOURCE_DIR}/Engine/Common
+        ${CMAKE_SOURCE_DIR}/EngineTest
+    )
+    target_link_libraries(TestVulkanP2DynamicUbo PRIVATE Engine)
+    target_compile_definitions(TestVulkanP2DynamicUbo PRIVATE ENABLE_VULKAN=1)
+    add_test(NAME TestVulkanP2DynamicUbo COMMAND TestVulkanP2DynamicUbo)
+    set_tests_properties(TestVulkanP2DynamicUbo PROPERTIES TIMEOUT 180)
+    set_target_properties(TestVulkanP2DynamicUbo PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests
     )
 
@@ -990,7 +1227,9 @@ if(ENABLE_VULKAN)
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests
     )
     # stale-test port: shared UnitTestAssetsCopy target replaces racy per-target POST_BUILD copy
-    add_dependencies(TestVulkanIBLPrecomputer UnitTestAssetsCopy)
+    # Production IBL loads Engine/Graphics/Vulkan/shaders/*.spv, unlike
+    # the math fixtures, which consume the generated Assets/Shaders files.
+    add_dependencies(TestVulkanIBLPrecomputer UnitTestAssetsCopy VulkanShadersCopy)
 
     # Phase 4b-T4.2: production ForwardRenderer end-to-end smoke test on Vulkan.
     # Validates T4.1 bypassProd gating — ForwardRenderer::Initialize creates
@@ -1032,10 +1271,24 @@ if(ENABLE_VULKAN)
     target_link_libraries(TestVulkanNaniteSmoke PRIVATE Engine)
     target_compile_definitions(TestVulkanNaniteSmoke PRIVATE ENABLE_VULKAN=1)
     add_test(NAME TestVulkanNaniteSmoke COMMAND TestVulkanNaniteSmoke)
+    add_test(NAME TestVulkanNaniteInstances COMMAND TestVulkanNaniteSmoke --vulkan-instances)
+    set_tests_properties(TestVulkanNaniteInstances PROPERTIES ENVIRONMENT "PRIMAL_SHADER_ROOT=${CMAKE_SOURCE_DIR}")
     set_target_properties(TestVulkanNaniteSmoke PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests
     )
     add_dependencies(TestVulkanNaniteSmoke VulkanShadersCopy)
+    if(APPLE)
+        add_test(NAME TestMetalNanitePageDraw COMMAND TestVulkanNaniteSmoke --metal-pages)
+        set_tests_properties(TestMetalNanitePageDraw PROPERTIES
+            ENVIRONMENT "MTL_DEBUG_LAYER=1;PRIMAL_SHADER_ROOT=${CMAKE_SOURCE_DIR}")
+    elseif(WIN32 AND ENABLE_D3D12)
+        add_test(NAME TestD3D12NaniteInstances COMMAND TestVulkanNaniteSmoke --d3d12-instances)
+        set_tests_properties(TestD3D12NaniteInstances PROPERTIES
+            ENVIRONMENT "PRIMAL_SHADER_ROOT=${CMAKE_SOURCE_DIR};PRIMAL_P1_D3D12_SCENE=1;PRIMAL_D3D12_VALIDATION=1;PRIMAL_D3D12_ERROR_LOG=1;PRIMAL_P1_D3D12_EXACT_NANITE=1")
+        add_test(NAME TestD3D12NanitePageDraw COMMAND TestVulkanNaniteSmoke --d3d12-pages)
+        set_tests_properties(TestD3D12NanitePageDraw PROPERTIES
+            ENVIRONMENT "PRIMAL_SHADER_ROOT=${CMAKE_SOURCE_DIR};PRIMAL_P1_D3D12_SCENE=1;PRIMAL_D3D12_VALIDATION=1;PRIMAL_D3D12_ERROR_LOG=1;PRIMAL_P1_D3D12_EXACT_NANITE=1;PRIMAL_P1_D3D12_PAGE_AUDIT=1;PRIMAL_P1_D3D12_TWIN_AUDIT=1")
+    endif()
 
     # Tier 4.5.1: StandardRenderPipeline plumbing smoke on Vulkan.
     # Validates minimal Initialize() + no-op RenderWithCommandBuffer path.
@@ -1133,6 +1386,9 @@ if(ENABLE_VULKAN)
     )
     # stale-test port: shared UnitTestAssetsCopy target replaces racy per-target POST_BUILD copy
     add_dependencies(TestVulkanIBL_IrradiancePrefilter UnitTestAssetsCopy)
+    set_tests_properties(TestVulkanIBL_BRDFLUT TestVulkanIBLPrecomputer
+        TestVulkanIBL_Equirect TestVulkanIBL_IrradiancePrefilter PROPERTIES
+        FAIL_REGULAR_EXPRESSION "Vulkan validation\\] (WARN|ERROR);Validation requested but VK_LAYER_KHRONOS_validation not present;debug messenger setup failed;validation disabled;VUID-;VK_ERROR_DEVICE_LOST")
 
     # Phase 4b-T3.6: SSR Pass placeholder (compute, multi-texture + mat4 UBO).
     add_executable(TestVulkanSSRPass
@@ -1274,6 +1530,16 @@ if(BUILD_VTBAKE)
     )
 endif()
 
+if(NOT EMSCRIPTEN)
+    # Real VT worker and queue on the CPU-backed RHI. No shader or baker dependency.
+    add_executable(UnitVTStreamingQueue Graphics/TestVTStreamingQueue.cpp)
+    target_include_directories(UnitVTStreamingQueue PRIVATE
+        ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
+    target_link_libraries(UnitVTStreamingQueue PRIVATE Engine)
+    add_test(NAME UnitVTStreamingQueue COMMAND UnitVTStreamingQueue)
+    set_tests_properties(UnitVTStreamingQueue PROPERTIES TIMEOUT 30)
+endif()
+
 # VT M2: SVT 运行时闭环(feedback 驱动流送 + 淘汰;需 Vulkan + astc/zlib)
 if(BUILD_VTBAKE AND ENABLE_VULKAN)
     add_executable(TestVTSVTRuntime
@@ -1302,7 +1568,7 @@ if(BUILD_VTBAKE AND ENABLE_VULKAN)
     endif()
     target_compile_definitions(TestVTSVTRuntime PRIVATE ENABLE_VULKAN=1)
     add_test(NAME TestVTSVTRuntime COMMAND TestVTSVTRuntime)
-    set_tests_properties(TestVTSVTRuntime PROPERTIES FAIL_REGULAR_EXPRESSION "Vulkan validation\\] ERROR")
+    set_tests_properties(TestVTSVTRuntime PROPERTIES FAIL_REGULAR_EXPRESSION "VUID-;Vulkan validation.*ERROR")
     set_target_properties(TestVTSVTRuntime PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests
     )
@@ -1495,6 +1761,19 @@ if(APPLE)
         ${CMAKE_SOURCE_DIR}/OSAPI/MAC
     )
     # MetalMath是header-only的，不需要链接Metal框架，只需要Foundation等
+
+    if(NOT PRIMAL_IOS)
+        add_executable(TestMetalIBLCoverage RHI/Metal/TestMetalIBLCoverage.cpp)
+        target_include_directories(TestMetalIBLCoverage PRIVATE
+            ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common
+            ${CMAKE_SOURCE_DIR}/OSAPI/MAC)
+        target_link_libraries(TestMetalIBLCoverage PRIVATE Engine
+            "-framework Foundation" "-framework Metal" "-framework MetalKit" "-framework QuartzCore")
+        add_test(NAME TestMetalIBLCoverage COMMAND TestMetalIBLCoverage)
+        # Use the production RHI shaders, without the test host's legacy shaders/ overrides.
+        set_tests_properties(TestMetalIBLCoverage PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+            ENVIRONMENT "MTL_DEBUG_LAYER=1;PRIMAL_METAL_VALIDATE=1" TIMEOUT 120 RUN_SERIAL TRUE)
+    endif()
 
     # 创建Metal Pipeline测试
     add_executable(TestMetalPipeline Graphics/Metal/TestMetalPipeline.cpp)
@@ -2099,33 +2378,6 @@ if(APPLE)
 
     #### Nanite 单元测试 ####
 
-    # 创建 Nanite Streaming Manager 测试
-    add_executable(TestNaniteStreamingManager Graphics/TestNaniteStreamingManager.cpp
-        ${CMAKE_SOURCE_DIR}/Engine/Graphics/Nanite/NaniteStreamingManager.cpp
-    )
-    target_include_directories(TestNaniteStreamingManager PRIVATE 
-        ${CMAKE_SOURCE_DIR}
-        ${CMAKE_SOURCE_DIR}/Engine
-        ${CMAKE_SOURCE_DIR}/Engine/Common
-        ${CMAKE_SOURCE_DIR}/OSAPI/MAC
-    )
-    target_link_libraries(TestNaniteStreamingManager PRIVATE 
-        Engine
-        "-framework Foundation"
-        "-framework Metal"
-        "-framework MetalKit"
-        "-framework QuartzCore"
-    )
-    target_compile_definitions(TestNaniteStreamingManager PRIVATE 
-        $<$<CONFIG:Debug>:DEBUG> 
-        $<$<CONFIG:Debug>:_DEBUG> 
-        PROJECT_ROOT="${CMAKE_SOURCE_DIR}"
-    )
-    add_test(NAME TestNaniteStreamingManager COMMAND TestNaniteStreamingManager)
-    set_target_properties(TestNaniteStreamingManager PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests
-    )
-
     # 创建 Cluster Component 测试
     add_executable(TestClusterComponent Components/TestClusterComponent.cpp
         ${CMAKE_SOURCE_DIR}/Engine/Components/Cluster.cpp
@@ -2158,37 +2410,36 @@ if(APPLE)
     target_include_directories(UnitClusterSlotReuse PRIVATE
         ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
     add_test(NAME UnitClusterSlotReuse COMMAND UnitClusterSlotReuse)
+endif()
 
-    # 创建 Scene Snapshot 测试
-    add_executable(TestSceneSnapshot Graphics/TestSceneSnapshot.cpp
-        ${CMAKE_SOURCE_DIR}/Engine/Graphics/Scene/RenderSceneSnapshot.cpp
-        ${CMAKE_SOURCE_DIR}/Engine/Graphics/Scene/SceneExtractionSystem.cpp
-    )
-    target_include_directories(TestSceneSnapshot PRIVATE 
+# The snapshot and shader fixtures use CPU devices on both desktop hosts.
+if(APPLE OR WIN32)
+    add_executable(TestSceneSnapshot Graphics/TestSceneSnapshot.cpp)
+    target_include_directories(TestSceneSnapshot PRIVATE
         ${CMAKE_SOURCE_DIR}
         ${CMAKE_SOURCE_DIR}/Engine
         ${CMAKE_SOURCE_DIR}/Engine/Common
-        ${CMAKE_SOURCE_DIR}/OSAPI/MAC
     )
-    target_link_libraries(TestSceneSnapshot PRIVATE 
-        Engine
-        "-framework Foundation"
-        "-framework Metal"
-        "-framework MetalKit"
-        "-framework QuartzCore"
-    )
+    target_link_libraries(TestSceneSnapshot PRIVATE Engine)
+    if(APPLE)
+        target_include_directories(TestSceneSnapshot PRIVATE ${CMAKE_SOURCE_DIR}/OSAPI/MAC)
+        target_link_libraries(TestSceneSnapshot PRIVATE
+            "-framework Foundation"
+            "-framework Metal"
+            "-framework MetalKit"
+            "-framework QuartzCore"
+        )
+    endif()
     target_compile_definitions(TestSceneSnapshot PRIVATE 
         $<$<CONFIG:Debug>:DEBUG> 
         $<$<CONFIG:Debug>:_DEBUG> 
         PROJECT_ROOT="${CMAKE_SOURCE_DIR}"
     )
     add_test(NAME TestSceneSnapshot COMMAND TestSceneSnapshot)
+    set_tests_properties(TestSceneSnapshot PROPERTIES ENVIRONMENT "PRIMAL_SHADER_ROOT=${CMAKE_SOURCE_DIR}")
     set_target_properties(TestSceneSnapshot PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests
     )
-
-    ####
-
 endif()
 
 # RHI GPU优化测试
@@ -3039,6 +3290,7 @@ target_include_directories(TestJobSystem PRIVATE
     ${CMAKE_SOURCE_DIR}/EngineTest/UnitTests
 )
 add_test(NAME TestJobSystem COMMAND TestJobSystem)
+set_tests_properties(TestJobSystem PROPERTIES TIMEOUT 90)
 set_target_properties(TestJobSystem PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests
 )
@@ -4577,6 +4829,28 @@ if(ENABLE_VULKAN)
     target_compile_definitions(TestVulkanAnalyticLightVisibility PRIVATE ENABLE_VULKAN=1
         ANALYTIC_LIGHT_VISIBILITY_SPV="${ANALYTIC_LIGHT_VISIBILITY_SPV}"
         ANALYTIC_LIGHT_PHOTOMETRY_SPV="${ANALYTIC_LIGHT_PHOTOMETRY_SPV}")
+    # Run the same production HLSL decoder on a Vulkan device when DXC is
+    # available. Native D3D12 always runs it from the shared shader catalog.
+    if(DEFINED ENV{D3D12_DXC} AND EXISTS "$ENV{D3D12_DXC}")
+        set(PRIMAL_SUN_PROBE_DXC "$ENV{D3D12_DXC}")
+    else()
+        find_program(PRIMAL_SUN_PROBE_DXC NAMES dxc)
+    endif()
+    if(PRIMAL_SUN_PROBE_DXC)
+        set(SUN_BOUNDS_SHADER_DIR ${CMAKE_SOURCE_DIR}/Engine/Graphics/RHI/Platforms/D3D12/Shaders)
+        set(SUN_BOUNDS_PROBE ${SUN_BOUNDS_SHADER_DIR}/Tests/WorldSunBounds.comp.hlsl)
+        set(SUN_BOUNDS_SPV ${GG_CONNECTION_DIR}/world-sun-bounds-hlsl.comp.spv)
+        add_custom_command(OUTPUT ${SUN_BOUNDS_SPV}
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${GG_CONNECTION_DIR}
+            COMMAND ${PRIMAL_SUN_PROBE_DXC} -spirv -fspv-target-env=vulkan1.1 -HV 2021
+                -T cs_6_0 -E main -Fo ${SUN_BOUNDS_SPV} ${SUN_BOUNDS_PROBE}
+            DEPENDS ${SUN_BOUNDS_PROBE} ${SUN_BOUNDS_SHADER_DIR}/Lumen/WorldLightsCommon.hlsli
+                ${SUN_BOUNDS_SHADER_DIR}/Lumen/RawBufferDimensions.hlsli
+                ${SUN_BOUNDS_SHADER_DIR}/Nanite/WorldSurfaceMaterial.hlsli VERBATIM)
+        target_sources(TestVulkanAnalyticLightVisibility PRIVATE ${SUN_BOUNDS_SPV})
+        target_compile_definitions(TestVulkanAnalyticLightVisibility PRIVATE
+            WORLD_SUN_BOUNDS_HLSL_SPV="${SUN_BOUNDS_SPV}")
+    endif()
     set_target_properties(TestVulkanAnalyticLightVisibility PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests)
     add_test(NAME TestVulkanAnalyticLightVisibility COMMAND TestVulkanAnalyticLightVisibility)
@@ -5029,6 +5303,10 @@ if(WIN32 AND ENABLE_D3D12)
         primal_stage_d3d12_agility(TestD3D12AnalyticLightVisibility)
     endif()
     add_test(NAME TestD3D12AnalyticLightVisibility COMMAND TestD3D12AnalyticLightVisibility)
+    add_test(NAME TestD3D12RecordingUpload COMMAND TestD3D12AnalyticLightVisibility --upload-only)
+    set_tests_properties(TestD3D12RecordingUpload PROPERTIES
+        ENVIRONMENT "PRIMAL_D3D12_VALIDATION=1;PRIMAL_D3D12_ERROR_LOG=1;PRIMAL_D3D12_WARP=0"
+        FAIL_REGULAR_EXPRESSION "D3D12:validation[^\n]*severity=(ERROR|CORRUPTION);DXGI_ERROR_DEVICE_;ID3D12InfoQueue unavailable")
 endif()
 
 # ---- runtime-ui S1: Engine/UI Headless（布局/命中/文档/诊断）----
@@ -5221,4 +5499,119 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Animation/TestAnimKinematics.cpp")
     add_executable(UnitTestAnimWorldResume Animation/TestAnimWorldResume.cpp)
     target_link_libraries(UnitTestAnimWorldResume PRIVATE Engine)
     add_test(NAME UnitTestAnimWorldResume COMMAND UnitTestAnimWorldResume)
+endif()
+
+# ---- P0 跨后端基线：帧时采集故障注入、D3D12 时间戳中立核、Metal 真机 encoder 计时 ----
+add_executable(UnitRHIFrameTelemetry RHI/TestRHIFrameTelemetry.cpp)
+target_include_directories(UnitRHIFrameTelemetry PRIVATE
+    ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
+target_link_libraries(UnitRHIFrameTelemetry PRIVATE Engine)
+add_test(NAME UnitRHIFrameTelemetry COMMAND UnitRHIFrameTelemetry)
+set_target_properties(UnitRHIFrameTelemetry PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests)
+
+add_executable(UnitD3D12TimestampLogic RHI/D3D12/TestD3D12TimestampLogic.cpp)
+target_include_directories(UnitD3D12TimestampLogic PRIVATE
+    ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
+target_link_libraries(UnitD3D12TimestampLogic PRIVATE Engine)
+add_test(NAME UnitD3D12TimestampLogic COMMAND UnitD3D12TimestampLogic)
+set_target_properties(UnitD3D12TimestampLogic PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests)
+
+add_executable(UnitDawnDeviceLimits RHI/Dawn/TestDawnDeviceLimits.cpp)
+target_include_directories(UnitDawnDeviceLimits PRIVATE
+    ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
+add_test(NAME UnitDawnDeviceLimits COMMAND UnitDawnDeviceLimits)
+set_target_properties(UnitDawnDeviceLimits PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests)
+
+if(APPLE AND NOT IOS)
+    add_executable(UnitMetalEncoderTimingGpu Graphics/Metal/TestMetalEncoderTiming.cpp)
+    target_include_directories(UnitMetalEncoderTimingGpu PRIVATE
+        ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
+    target_link_libraries(UnitMetalEncoderTimingGpu PRIVATE
+        Engine "-framework Metal" "-framework MetalKit" "-framework Foundation")
+    add_test(NAME UnitMetalEncoderTimingGpu COMMAND UnitMetalEncoderTimingGpu)
+    set_target_properties(UnitMetalEncoderTimingGpu PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests)
+endif()
+
+if(WIN32 AND ENABLE_D3D12)
+    add_executable(UnitD3D12TimestampGpu RHI/D3D12/TestD3D12TimestampGpu.cpp)
+    target_include_directories(UnitD3D12TimestampGpu PRIVATE
+        ${CMAKE_SOURCE_DIR}
+        ${CMAKE_SOURCE_DIR}/Engine
+        ${CMAKE_SOURCE_DIR}/Engine/Common
+        "${CMAKE_SOURCE_DIR}/third_party/D3D12MemAlloc/include")
+    target_compile_definitions(UnitD3D12TimestampGpu PRIVATE ENABLE_D3D12=1)
+    target_link_libraries(UnitD3D12TimestampGpu PRIVATE Engine d3d12 dxgi)
+    add_test(NAME UnitD3D12TimestampGpu COMMAND UnitD3D12TimestampGpu)
+    set_target_properties(UnitD3D12TimestampGpu PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests)
+endif()
+
+if(ENABLE_VULKAN)
+    find_package(Vulkan QUIET)
+    if(Vulkan_FOUND AND EXISTS "${CMAKE_SOURCE_DIR}/Tools/RenderBaseline/vulkan_lavapipe_offscreen_smoke.cpp")
+        add_executable(UnitVulkanOffscreenSmoke ${CMAKE_SOURCE_DIR}/Tools/RenderBaseline/vulkan_lavapipe_offscreen_smoke.cpp)
+        target_link_libraries(UnitVulkanOffscreenSmoke PRIVATE Vulkan::Vulkan)
+        add_test(NAME UnitVulkanOffscreenSmoke COMMAND UnitVulkanOffscreenSmoke --prefer-hardware)
+        set_target_properties(UnitVulkanOffscreenSmoke PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests)
+    endif()
+endif()
+
+# GPU regression for the optional P1 stable compaction candidate. The test
+# compiles the candidate WGSL to a private SPIR-V module (or reads the candidate
+# Metal source) and invokes both production entrypoints through the platform
+# RHI. CTest labels let GPU runners select the backend explicitly.
+if(ENABLE_VULKAN OR (APPLE AND NOT IOS))
+    add_executable(TestStableClusterCompaction RHI/Core/TestStableClusterCompaction.cpp)
+    target_include_directories(TestStableClusterCompaction PRIVATE
+        ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
+    target_link_libraries(TestStableClusterCompaction PRIVATE Engine)
+    set_target_properties(TestStableClusterCompaction PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests)
+
+    if(ENABLE_VULKAN)
+        set(STABLE_COMPACTION_TEST_SPV
+            "${CMAKE_CURRENT_BINARY_DIR}/StableClusterCompaction/GPUCullingPipeline.spv")
+        set(STABLE_COMPACTION_WGSL
+            "${CMAKE_SOURCE_DIR}/Engine/Graphics/Dawn/shaders/Nanite/GPUCullingPipeline.wgsl")
+        add_custom_command(OUTPUT "${STABLE_COMPACTION_TEST_SPV}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory
+                    "${CMAKE_CURRENT_BINARY_DIR}/StableClusterCompaction"
+            COMMAND "${Python3_EXECUTABLE}" "${compile_wgsl}" "${PRIMAL_NAGA}"
+                    "${STABLE_COMPACTION_WGSL}" "${STABLE_COMPACTION_TEST_SPV}"
+            DEPENDS "${compile_wgsl}" "${STABLE_COMPACTION_WGSL}"
+            VERBATIM)
+        add_custom_target(StableClusterCompactionShader DEPENDS "${STABLE_COMPACTION_TEST_SPV}")
+        add_dependencies(TestStableClusterCompaction StableClusterCompactionShader)
+        target_compile_definitions(TestStableClusterCompaction PRIVATE
+            ENABLE_VULKAN=1
+            STABLE_COMPACTION_VULKAN_SPV="${STABLE_COMPACTION_TEST_SPV}")
+        add_test(NAME TestStableClusterCompactionVulkan
+            COMMAND TestStableClusterCompaction vulkan)
+        add_test(NAME TestClusterExpansionVulkan
+            COMMAND TestStableClusterCompaction vulkan expand)
+        set_tests_properties(TestStableClusterCompactionVulkan TestClusterExpansionVulkan PROPERTIES
+            RUN_SERIAL TRUE
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+            LABELS "gpu;vulkan;stable-compaction")
+    endif()
+
+    if(APPLE AND NOT IOS)
+        target_link_libraries(TestStableClusterCompaction PRIVATE
+            "-framework Metal" "-framework Foundation")
+        target_compile_definitions(TestStableClusterCompaction PRIVATE
+            STABLE_COMPACTION_METAL_SOURCE="${CMAKE_SOURCE_DIR}/EngineTest/shaders/GPUCullingPipeline.metal")
+        add_test(NAME TestStableClusterCompactionMetal
+            COMMAND TestStableClusterCompaction metal)
+        add_test(NAME TestClusterExpansionMetal
+            COMMAND TestStableClusterCompaction metal expand)
+        set_tests_properties(TestStableClusterCompactionMetal TestClusterExpansionMetal PROPERTIES
+            RUN_SERIAL TRUE
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+            LABELS "gpu;metal;stable-compaction")
+    endif()
 endif()

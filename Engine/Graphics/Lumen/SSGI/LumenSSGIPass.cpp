@@ -1,3 +1,4 @@
+#include "Graphics/Lumen/PassResourceRelease.h"
 #include "LumenSSGIPass.h"
 #include "Graphics/RenderGraph/RenderGraph.h"
 #include "Graphics/RenderGraph/RenderGraphBuilder.h"
@@ -247,13 +248,23 @@ bool LumenSSGIPass::Initialize(RHIDeviceBase* device, u32 render_width, u32 rend
 }
 
 void LumenSSGIPass::Shutdown() {
-    if (!initialized_) return;
+    if (!initialized_ || !device_) return;
     initialized_ = false;
-
+    ReleasePassHandles<&RHIDeviceBase::DestroyDescriptorSet, handles::INVALID_DESCRIPTOR_SET>(
+        *device_, trace_ds_, temporal_ds_, filter_ds_, halfres_denoise_ds_);
+    ReleasePassHandles<&RHIDeviceBase::DestroyPipeline, handles::INVALID_PIPELINE>(
+        *device_, trace_pipeline_, temporal_pipeline_, filter_pipeline_, halfres_denoise_pipeline_);
+    ReleasePassHandles<&RHIDeviceBase::DestroyPipelineLayout, handles::INVALID_PIPELINE_LAYOUT>(
+        *device_, trace_layout_, temporal_layout_, filter_layout_, halfres_denoise_layout_);
+    ReleasePassHandles<&RHIDeviceBase::DestroyDescriptorSetLayout, handles::INVALID_DESCRIPTOR_SET_LAYOUT>(
+        *device_, trace_set_layout_, temporal_set_layout_, filter_set_layout_, halfres_denoise_set_layout_);
+    ReleasePassHandles<&RHIDeviceBase::DestroyTexture, handles::INVALID_RESOURCE>(
+        *device_, trace_texture_, trace_denoised_texture_, temporal_textures_, filter_texture_);
+    ReleasePassHandles<&RHIDeviceBase::DestroyBuffer, handles::INVALID_RESOURCE>(
+        *device_, global_cb_, params_cb_, temporal_params_cb_, filter_params_cb_, halfres_denoise_cb_);
+    for (auto shader : owned_shaders_) device_->DestroyShader(shader);
+    owned_shaders_.clear();
     device_ = nullptr;
-
-    // No explicit GPU resource destruction needed — handles are POD types
-    // managed by the RHI device's garbage collector.
 }
 
 // ============================================================================
@@ -366,7 +377,9 @@ void LumenSSGIPass::CreatePipelines() {
     auto CompileShader = [&](const char* name, const char* entry) -> ShaderHandle {
         auto code = LoadShaderBytecode(device_, name);
         if (code.empty()) return handles::INVALID_SHADER;
-        return device_->CreateShader(code.data(), code.size(), ShaderStage::Compute, entry);
+        const auto shader = device_->CreateShader(code.data(), code.size(), ShaderStage::Compute, entry);
+        if (shader != handles::INVALID_SHADER) owned_shaders_.push_back(shader);
+        return shader;
     };
 
     // Compile shaders

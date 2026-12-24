@@ -62,6 +62,7 @@
 //     （本类缺陷的机械化防御，不再依赖各清空点手工不漏）。Ensure 失败
 //     路径全部显式 Error（原 null RS/PSO 静默 return false = 无日志黑帧）。
 #pragma once
+#include "D3D12BufferUploadOrder.h"
 #include <cstdint>
 
 namespace prism::graphics::rhi {
@@ -104,6 +105,7 @@ struct D3D12BindSlotMirror {
 
 #include "../../Core/RHICommand.h"
 #include "D3D12StateTracker.h"
+#include "D3D12DescriptorSlotPolicy.h"
 
 namespace prism::graphics::rhi {
 
@@ -167,6 +169,8 @@ public:
                        u32 offset, u32 size, const void* pValues) override;
     void SetComputeBytes(u32 index, const void* data, u32 size) override;
     void WriteTimestamp(QueryPoolHandle queryPool, u32 queryIndex) override;
+    void ResetQueryPool(QueryPoolHandle queryPool, u32 firstQuery, u32 queryCount) override;
+    void OnSubmitted(u64 frameId, u64 fenceTarget);
     void Draw(u32 vertexCount, u32 startVertex = 0,
               u32 instanceCount = 1, u32 startInstance = 0) override;
     void DrawIndexed(u32 indexCount, u32 startIndex = 0, u32 baseVertex = 0,
@@ -226,6 +230,7 @@ private:
     /// move/destroy 的单一落点（原三处手工清空列表的漂移面收口；任何未来
     /// 新增的 list Reset 路径必须经由本函数，世代递增保证旧镜像全部失效）。
     void ClearBindingMirrors();
+    bool ValidateTables();
 
     static constexpr u32 kAllocatorSlots = MAX_FRAMES_IN_FLIGHT + 1;  // 4 池轮转
     Microsoft::WRL::ComPtr<ID3D12CommandAllocator> allocators_[kAllocatorSlots];
@@ -260,9 +265,25 @@ private:
     bool warnedEnsureNullRs_ = false;      // Ensure* 撞空根签名管线（一次性，R21-B）
     bool warnedEnsureNullPso_ = false;     // Ensure* 撞空 PSO 管线（一次性，R21-B）
     bool warnedPushRsDiverge_ = false;     // PushConstants 布局签名与槽位分歧（一次性，R21-B）
+    BufferUploadOrder::Recording uploadRecording_{};
+    // A list may outlive the set. Keep only the resource generations and
+    // heap epoch that its immutable GPU ranges actually depend on.
+    struct RecordedView {
+        DescriptorSource source;
+        PipelineHandle pipeline;
+        DescriptorSetHandle set;
+        u32 space, offset;
+    };
+    utl::vector<RecordedView> tableResources_;
+    u32 tableOwner_{~u32(0)};
+    u64 tableEpoch_{};
+    void AbandonRecording();
     bool isRecording_ = false;                       // 设备 IsFrameRecording 镜像
     D3D12_CPU_DESCRIPTOR_HANDLE currentDsv_{};
     bool hasCurrentDsv_ = false;
+    QueryPoolHandle renderPassTimestampPool_{handles::INVALID_QUERY_POOL};
+    u32 renderPassEndTimestamp_{};
+    primal::utl::vector<QueryPoolHandle> touchedTimestampPools_;
 };
 
 } // namespace prism::graphics::rhi::d3d12

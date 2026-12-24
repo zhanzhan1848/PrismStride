@@ -13,7 +13,10 @@
 #include "Utilities/Hash.h"
 #include <unordered_map>
 #include "Graphics/RHI/Core/RHIMeshAsset.h"
+#include "Graphics/RHI/Core/P2GeometryLoadBatch.h"
+#include "Graphics/RHI/Core/P2UploadFeatures.h"
 #include "Engine/Common/CoreLogStream.h"
+#include <vector>
 
 namespace prism::graphics {
 
@@ -82,6 +85,157 @@ private:
 // Helper for alignment
 // inline u32 align_up(u32 s, u32 a) { return (s + a - 1) & ~(a - 1); }
 
+struct PipelinePendingMesh {
+    SceneDataMeshInfo info;
+    std::vector<u8> vertices;
+    u64 payload = 0;
+    u64 capacity = 0;
+};
+
+void DestroyUnpublishedMesh(rhi::RHIDeviceBase* device, SceneDataMeshInfo& entry) {
+    if (entry.mesh) {
+        entry.mesh->Destroy(device);
+        delete entry.mesh;
+        entry.mesh = nullptr;
+    }
+    if (entry.ownsMeshContentResource && entry.meshEntityId != id::invalid_id) {
+        content::destroy_resource(entry.meshEntityId, content::asset_type::mesh, content::GraphicsAPI::RHI);
+        entry.ownsMeshContentResource = false;
+        entry.meshEntityId = id::invalid_id;
+    }
+}
+
+class PipelineBatchSession {
+public:
+    PipelineBatchSession(rhi::RHIDeviceBase* device, bool enabled, bool& hardFail)
+        : device_(device), enabled_(enabled), hardFail_(&hardFail) {}
+
+    ~PipelineBatchSession() {
+        if (!enabled_ || committed_) return;
+        if (!logged_ && !pending_.empty()) {
+            rhi::p2_geometry::GeometryBatchReport report{};
+            rhi::p2_geometry::LogGeometryBatchStatus("rolled_back", "abort", report,
+                                                    static_cast<u32>(pending_.size()));
+            rhi::p2_upload::NoteGeometryBatchEffective(false);
+            rhi::p2_upload::LogFeatureState(rhi::p2_upload::QueryFeatures());
+            if (hardFail_) *hardFail_ = true;
+            logged_ = true;
+        }
+        Rollback();
+    }
+
+    void Add(SceneDataMeshInfo info, const u8* bytes, u64 payload, u64 capacity) {
+        PipelinePendingMesh pending{};
+        pending.info = std::move(info);
+        pending.payload = payload;
+        pending.capacity = capacity;
+        if (bytes && payload) {
+            pending.vertices.resize(static_cast<size_t>(payload));
+            std::memcpy(pending.vertices.data(), bytes, static_cast<size_t>(payload));
+        }
+        pending_.push_back(std::move(pending));
+    }
+
+    bool Commit(utl::vector<SceneDataMeshInfo>& out) {
+        if (!enabled_) {
+            committed_ = true;
+            return true;
+        }
+        if (pending_.empty()) {
+            committed_ = true;
+            return true;
+        }
+        std::vector<rhi::p2_geometry::GeometryBatchItem> items;
+        items.reserve(pending_.size());
+        for (const auto& pending : pending_) {
+            rhi::p2_geometry::GeometryBatchItem item{};
+            item.resourceId = pending.info.meshEntityId;
+            item.buffer = pending.info.mesh ? pending.info.mesh->GetVertexBuffer()
+                                            : rhi::handles::INVALID_RESOURCE;
+            item.generation = static_cast<u32>(item.buffer >> 32);
+            item.dstOffset = 0;
+            item.dstCapacity = pending.capacity;
+            item.src = pending.vertices.data();
+            item.srcBytes = pending.payload;
+            item.payloadBytes = pending.payload;
+            if (!pending.info.mesh || item.generation == 0 ||
+                item.buffer == rhi::handles::INVALID_RESOURCE) {
+                rhi::p2_geometry::GeometryBatchReport empty{};
+                rhi::p2_geometry::LogGeometryBatchStatus("rolled_back", "generation", empty,
+                                                        static_cast<u32>(pending_.size()));
+                Fail("generation");
+                return false;
+            }
+            items.push_back(item);
+        }
+        const u64 vram = device_->GetDeviceInfo().dedicatedVideoMemory;
+        constexpr u64 kDiscrete6GiBThreshold = 6656ULL * 1024ULL * 1024ULL;
+        const auto poolCfg = (vram > 0 && vram <= kDiscrete6GiBThreshold)
+            ? rhi::p2_geometry::P2GeometryPagePool::ConfigDiscrete6GiB()
+            : rhi::p2_geometry::P2GeometryPagePool::ConfigDesktop();
+        const auto report = rhi::p2_geometry::RunGeometryLoadBatch(
+            device_, items.data(), static_cast<u32>(items.size()), poolCfg);
+        if (!report.ok) {
+            rhi::p2_geometry::LogGeometryBatchStatus("rolled_back", "submit", report,
+                                                    static_cast<u32>(pending_.size()));
+            Fail("submit");
+            return false;
+        }
+        for (u32 index : report.fallbackIndices) {
+            if (index >= pending_.size()) {
+                Fail("fallback");
+                return false;
+            }
+            auto& pending = pending_[index];
+            if (!device_->UpdateBufferData(pending.info.mesh->GetVertexBuffer(),
+                                           pending.vertices.data(), pending.payload, 0)) {
+                rhi::p2_geometry::LogGeometryBatchStatus("rolled_back", "sync", report,
+                                                        static_cast<u32>(pending_.size()));
+                Fail("sync");
+                return false;
+            }
+        }
+        for (auto& pending : pending_) {
+            pending.info.mesh->Publish();
+            out.push_back(pending.info);
+            pending.info.mesh = nullptr;
+            pending.info.ownsMeshContentResource = false;
+        }
+        const u32 meshCount = static_cast<u32>(pending_.size());
+        pending_.clear();
+        committed_ = true;
+        if (report.batched > 0 && report.submitCount > 0) {
+            rhi::p2_geometry::LogGeometryBatchStatus("published", "batch", report, meshCount);
+            rhi::p2_upload::NoteGeometryBatchEffective(true);
+        } else {
+            rhi::p2_geometry::LogGeometryBatchStatus("fallback_sync", "budget", report, meshCount);
+            rhi::p2_upload::NoteGeometryBatchEffective(false);
+        }
+        rhi::p2_upload::LogFeatureState(rhi::p2_upload::QueryFeatures());
+        return true;
+    }
+
+private:
+    void Fail(const char*) {
+        if (hardFail_) *hardFail_ = true;
+        logged_ = true;
+        rhi::p2_upload::NoteGeometryBatchEffective(false);
+        rhi::p2_upload::LogFeatureState(rhi::p2_upload::QueryFeatures());
+    }
+
+    void Rollback() {
+        for (auto& pending : pending_) DestroyUnpublishedMesh(device_, pending.info);
+        pending_.clear();
+    }
+
+    rhi::RHIDeviceBase* device_ = nullptr;
+    bool enabled_ = false;
+    bool committed_ = false;
+    bool logged_ = false;
+    bool* hardFail_ = nullptr;
+    std::vector<PipelinePendingMesh> pending_;
+};
+
 } // namespace
 
 // 函数说明: 从二进制数据中加载渲染项数据（网格）。
@@ -133,6 +287,10 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadRenderItemData(rhi::RHIDevi
     }
 
     // --- Old format parser below ---
+    bool legacyBatchHardFail = false;
+    const bool legacyBatchOn = device && device->GetPlatform() == rhi::RHIPlatform::Vulkan &&
+                               rhi::p2_upload::QueryFeatures().gRequested;
+    PipelineBatchSession legacyBatchSession(device, legacyBatchOn, legacyBatchHardFail);
 
     BlobReader reader(parseData, parseSize);
     // Use parseData for all raw pointer access in the old parser.
@@ -798,9 +956,14 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadRenderItemData(rhi::RHIDevi
              RenderMesh* mesh = new RenderMesh();
              rhi::DataIndexType idxType = (indexSize == 2) ? rhi::DataIndexType::UInt16 : rhi::DataIndexType::UInt32;
              
-             if (mesh->Create(device, meshEntityId,
-                              interleavedVertices.data(), vertexCount, TARGET_VERTEX_STRIDE,
-                              idxPtr, indexCount, idxType)) {
+             const bool created = legacyBatchOn
+                 ? mesh->CreateUnpublished(device, meshEntityId,
+                                           interleavedVertices.data(), vertexCount, TARGET_VERTEX_STRIDE,
+                                           idxPtr, indexCount, idxType)
+                 : mesh->Create(device, meshEntityId,
+                                interleavedVertices.data(), vertexCount, TARGET_VERTEX_STRIDE,
+                                idxPtr, indexCount, idxType);
+             if (created) {
                  SceneDataMeshInfo info;
                  info.mesh = mesh;
                  info.meshEntityId = meshEntityId;
@@ -821,13 +984,27 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadRenderItemData(rhi::RHIDevi
                     info.metallicTexturePath = tempMaterials[materialIndex].metallic;
                 }
                 info.name = "Mesh_" + std::to_string(lod) + "_" + std::to_string(i);
-                result.push_back(info);
+                if (legacyBatchOn) {
+                    const u64 payload = static_cast<u64>(vertexCount) * TARGET_VERTEX_STRIDE;
+                    u64 capacity = 0;
+                    if (!device->GetBufferByteSize(mesh->GetVertexBuffer(), capacity) || capacity < payload) {
+                        capacity = (payload + 255ull) & ~255ull;
+                    }
+                    legacyBatchSession.Add(std::move(info), interleavedVertices.data(), payload, capacity);
+                } else {
+                    result.push_back(info);
+                }
              } else {
                  delete mesh;
+                 if (legacyBatchOn) {
+                     content::destroy_resource(meshEntityId, content::asset_type::mesh, content::GraphicsAPI::RHI);
+                     return {};
+                 }
              }
         }
     }
     
+    if (legacyBatchOn && !legacyBatchSession.Commit(result)) return {};
     return result;
 }
 
@@ -1460,11 +1637,15 @@ ImportedResources SceneDataAdapter::ImportResources(const void* data, u32 size) 
 //   [u32 magic_mshl][meshlets...]
 //   [u32 magic_sdf][sdf data...]
 // ============================================================================
+
 utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadPipelineFormat(
     rhi::RHIDeviceBase* device, const void* data, u32 size, bool& cardBakeError, bool baseLodOnly) {
 
     utl::vector<SceneDataMeshInfo> result;
     cardBakeError = false;
+    const bool batchOn = device && device->GetPlatform() == rhi::RHIPlatform::Vulkan &&
+                         rhi::p2_upload::QueryFeatures().gRequested;
+    PipelineBatchSession batchSession(device, batchOn, cardBakeError);
     auto rejectCardBake = [&]() {
         cardBakeError = true;
         for (auto& entry : result) {
@@ -1783,9 +1964,12 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadPipelineFormat(
             rhi::DataIndexType idxType = (idxSize == 2)
                 ? rhi::DataIndexType::UInt16 : rhi::DataIndexType::UInt32;
 
-            if (mesh->Create(device, meshEntityId,
-                             interleaved.data(), vertCount, TARGET_VERTEX_STRIDE,
-                             idxPtr, idxCount, idxType)) {
+            const bool created = batchOn
+                ? mesh->CreateUnpublished(device, meshEntityId, interleaved.data(), vertCount,
+                                          TARGET_VERTEX_STRIDE, idxPtr, idxCount, idxType)
+                : mesh->Create(device, meshEntityId, interleaved.data(), vertCount,
+                               TARGET_VERTEX_STRIDE, idxPtr, idxCount, idxType);
+            if (created) {
                 SceneDataMeshInfo info;
                 info.mesh = mesh;
                 info.meshEntityId = meshEntityId;
@@ -1803,15 +1987,30 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadPipelineFormat(
                     info.diffuseTexturePath = materials[matIdx].diffuse;
                     info.normalTexturePath = materials[matIdx].normal;
                 }
-                result.push_back(info);
+                if (batchOn) {
+                    const u64 payload = static_cast<u64>(vertCount) * TARGET_VERTEX_STRIDE;
+                    u64 capacity = 0;
+                    if (!device->GetBufferByteSize(mesh->GetVertexBuffer(), capacity) || capacity < payload) {
+                        capacity = (payload + 255ull) & ~255ull;
+                    }
+                    batchSession.Add(std::move(info), interleaved.data(), payload, capacity);
+                } else {
+                    result.push_back(info);
+                }
             } else {
                 PRIMAL_LOG_STREAM(Error, "Scene") << "[Pipeline] Failed to create RenderMesh for \""
                           << meshName << "\"" << std::endl;
                 delete mesh;
+                if (batchOn) {
+                    content::destroy_resource(meshEntityId, content::asset_type::mesh, content::GraphicsAPI::RHI);
+                    cardBakeError = true;
+                    return {};
+                }
             }
         }
     }
 
+    if (batchOn && !batchSession.Commit(result)) return {};
     return result;
 }
 

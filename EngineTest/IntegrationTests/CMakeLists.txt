@@ -179,14 +179,45 @@ add_executable(TestSponzaVT
     ${CMAKE_SOURCE_DIR}/ContentTools/common/VTBaker.cpp
 )
 setup_test_target(TestSponzaVT)
-# R11/T5: 测试按相对路径读 EngineTest/assets/Sponza.model、Engine/Graphics/
-# Vulkan/shaders/*.spv、EngineTest/assets/models/Sponza/*.png——此前 add_test 无
-# WORKING_DIRECTORY（CWD=CMAKE_CURRENT_BINARY_DIR），十测 Windows 30s 超时零
-# 输出、macOS ctest 亦复现失败；锚定源码根后三类路径全部可解析（BakeSubset
-# 的 png 路径已同步改为源码根相对+旧形态回退）。仅对本测试设置，不影响
-# setup_test_target 的其余集成测试。
-set_tests_properties(Engine_Integration_Tests_TestSponzaVT PROPERTIES
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+if(TARGET VTTestShaders AND TARGET VulkanShadersCopy)
+    # Share the generated page-table kernel and the normal engine shader tree.
+    # Sponza.model stays next to its source textures, outside the build tree.
+    get_target_property(sponza_vt_cwd VTTestShaders BINARY_DIR)
+    add_dependencies(TestSponzaVT VTTestShaders VulkanShadersCopy)
+    set_tests_properties(Engine_Integration_Tests_TestSponzaVT PROPERTIES
+        WORKING_DIRECTORY "${sponza_vt_cwd}")
+    target_compile_definitions(TestSponzaVT PRIVATE
+        SPONZA_VT_ASSET_DIR="${CMAKE_SOURCE_DIR}/EngineTest/assets")
+    if(TARGET vtbake AND NOT CMAKE_CROSSCOMPILING)
+        # Bake the same four fallback textures with the existing encoder. The
+        # inputs and the encoder are build dependencies, so reruns can reuse them.
+        set(vt_subset "${CMAKE_CURRENT_BINARY_DIR}/sponza_vt_subset/$<CONFIG>")
+        set(vt_subset_files)
+        foreach(stem IN ITEMS Sponza_Arch_diffuse Sponza_Arch_normal
+                              Sponza_Arch_roughness Sponza_Ceiling_diffuse)
+            set(kind color)
+            if(stem MATCHES "_normal$")
+                set(kind normal)
+            elseif(stem MATCHES "_roughness$")
+                set(kind scalar)
+            endif()
+            set(png "${CMAKE_SOURCE_DIR}/EngineTest/assets/models/Sponza/${stem}.png")
+            set(vtex "${vt_subset}/${stem}.vtex")
+            add_custom_command(OUTPUT "${vtex}"
+                COMMAND ${CMAKE_COMMAND} -E make_directory "${vt_subset}"
+                COMMAND vtbake "${png}" "${vtex}.tmp" --kind ${kind}
+                COMMAND ${CMAKE_COMMAND} -E rename "${vtex}.tmp" "${vtex}"
+                DEPENDS vtbake "${png}" VERBATIM)
+            list(APPEND vt_subset_files "${vtex}")
+        endforeach()
+        add_custom_target(SponzaVTSubset DEPENDS ${vt_subset_files})
+        add_dependencies(TestSponzaVT SponzaVTSubset)
+        target_compile_definitions(TestSponzaVT PRIVATE SPONZA_VT_SUBSET_DIR="${vt_subset}")
+    endif()
+else()
+    set_tests_properties(Engine_Integration_Tests_TestSponzaVT PROPERTIES
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+endif()
 target_include_directories(TestSponzaVT PRIVATE
     ${CMAKE_SOURCE_DIR}/ContentTools/common
     ${CMAKE_SOURCE_DIR}/third_party/astc-encoder/Source
@@ -381,11 +412,13 @@ if(APPLE)
     add_executable(TestVulkanSponzaRenderGraph
         "Main.cpp"
         "TestVulkanSponzaRenderGraph.cpp"
+        "P2StreamDrawHost.cpp"
         "MacKeyboard.mm"
         ${COMMON_HEADERS}
         "${CMAKE_CURRENT_SOURCE_DIR}/../../Engine/Input/InputMac.mm"
     )
     setup_test_target(TestVulkanSponzaRenderGraph)
+    target_include_directories(TestVulkanSponzaRenderGraph PRIVATE ${CMAKE_SOURCE_DIR}/third_party/VulkanMemoryAllocator/include)
     # Diagnostic-only live-SC 2..256-ray witness. Never overwrites production modules.
     # R3 agent T (Windows 构建面): REQUIRED → 探测式——无 glslangValidator 的
     # 机器 configure 不再硬失败。工具缺失时跳过两个 custom_command/target/
@@ -1180,11 +1213,19 @@ if(WIN32 AND ENABLE_VULKAN)
     add_executable(TestVulkanSponzaRenderGraph
         "Main.cpp"
         "TestVulkanSponzaRenderGraph.cpp"
+        "P2StreamDrawHost.cpp"
         ${COMMON_HEADERS}
     )
     setup_test_target(TestVulkanSponzaRenderGraph)
+    target_include_directories(TestVulkanSponzaRenderGraph PRIVATE ${CMAKE_SOURCE_DIR}/third_party/VulkanMemoryAllocator/include)
     target_compile_definitions(TestVulkanSponzaRenderGraph PRIVATE
         "TEST_VULKAN_SPONZA_RENDERGRAPH=1" "TEST_RENDERER=0" "ENABLE_VULKAN=1" ${TVSRG_WIN_SC_DEFS})
+    if(ENABLE_D3D12)
+        # The Windows P1 capture reads the active DXGI adapter and InfoQueue.
+        target_compile_definitions(TestVulkanSponzaRenderGraph PRIVATE ENABLE_D3D12=1)
+        target_include_directories(TestVulkanSponzaRenderGraph PRIVATE
+            "${CMAKE_SOURCE_DIR}/third_party/D3D12MemAlloc/include")
+    endif()
     if(TARGET SCBoundGeometryWitnessShaderWin)
         add_dependencies(TestVulkanSponzaRenderGraph SCBoundGeometryWitnessShaderWin)
     endif()

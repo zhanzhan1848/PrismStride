@@ -1,14 +1,19 @@
+#include "Graphics/Lumen/PassResourceRelease.h"
 #include "LumenSSAOPass.h"
+#include "Graphics/RenderGraph/P0GraphAudit.h"
 #include "Graphics/RenderGraph/RenderGraph.h"
 #include "Graphics/RenderGraph/RenderGraphBuilder.h"
 #include "Graphics/RenderGraph/RenderGraphPass.h"
 #include "Graphics/RenderGraph/RenderGraphResource.h"
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include "Graphics/RHI/Core/RHIMath.h"
+#include "Graphics/Utils/ComputeViewAccess.h"
 #include "Graphics/Utils/ShaderRegistry.h"
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <set>
 #include <vector>
@@ -186,7 +191,37 @@ static std::vector<u8> LoadShaderBytecode(rhi::RHIDeviceBase* device, const char
     return std::vector<u8>(resolved.begin(), resolved.end());
 }
 
-// Per-pass data for render graph
+bool Enabled(const char* name) {
+    const char* value = std::getenv(name);
+    return value && std::strcmp(value, "1") == 0;
+}
+
+std::atomic<bool> legacyFallback{false};
+
+ResourceHandle ResolveTexture(RenderGraphContext& context, RGResourceHandle handle) {
+    auto* resource = context.graph->GetResource(handle);
+    return resource ? resource->GetPhysicalHandle() : handles::INVALID_RESOURCE;
+}
+
+TextureDesc SSAOTextureDesc(u32 width, u32 height) {
+    TextureDesc desc{};
+    desc.size = {width, height, 1};
+    desc.format = DataFormat::R16_Float;
+    desc.usage = TextureUsage::ShaderResource | TextureUsage::UnorderedAccess | TextureUsage::CopySource;
+    return desc;
+}
+
+void FinishSSAOTexture(RenderGraphContext& context, ResourceHandle texture) {
+    ResourceBarrier barrier{};
+    barrier.resource = texture;
+    barrier.beforeState = ResourceState::UnorderedAccess;
+    barrier.afterState = ResourceState::ShaderResource;
+    barrier.subresource = RHI_ALL_SUBRESOURCES;
+    barrier.queueFamily = 0xFFFFFFFF;
+    context.cmdBuffer->InsertBarrier(&barrier, 1);
+    if (auto* record = p0rg::Match(context.graph)) record->ssaoBarriers.push_back(barrier);
+}
+
 struct LumenSSAOData {
     RGResourceHandle ssao_trace;
     RGResourceHandle ssao_output;
@@ -232,7 +267,14 @@ bool LumenSSAOPass::Initialize(RHIDeviceBase* device, u32 render_width, u32 rend
     CreateDescriptorSetLayouts();
     CreatePipelines();
     CreateConstantBuffers();
-    CreatePersistentTextures();
+    transient_requested_ = Enabled("PRIMAL_P3_SSAO_TRANSIENT");
+    audit_enabled_ = Enabled("PRIMAL_P3_RG_AUDIT");
+    if (half_w && half_h) {
+        filter_texture_ = device_->CreateTexture(SSAOTextureDesc(render_width_, render_height_));
+        if (filter_texture_ != handles::INVALID_RESOURCE)
+            device_->PrimeTextureLayout(filter_texture_);
+        if (!transient_requested_ || legacyFallback.load()) CreateLegacyTrace();
+    }
 
     initialized_ = true;
 
@@ -242,8 +284,23 @@ bool LumenSSAOPass::Initialize(RHIDeviceBase* device, u32 render_width, u32 rend
 }
 
 void LumenSSAOPass::Shutdown() {
-    if (!initialized_) return;
+    if (!initialized_ || !device_) return;
     initialized_ = false;
+    filter_recorded_ = filter_submitted_ = false;
+    ReleasePassHandles<&RHIDeviceBase::DestroyDescriptorSet, handles::INVALID_DESCRIPTOR_SET>(
+        *device_, trace_ds_, filter_ds_);
+    ReleasePassHandles<&RHIDeviceBase::DestroyPipeline, handles::INVALID_PIPELINE>(
+        *device_, trace_pipeline_, filter_pipeline_);
+    ReleasePassHandles<&RHIDeviceBase::DestroyPipelineLayout, handles::INVALID_PIPELINE_LAYOUT>(
+        *device_, trace_layout_, filter_layout_);
+    ReleasePassHandles<&RHIDeviceBase::DestroyDescriptorSetLayout, handles::INVALID_DESCRIPTOR_SET_LAYOUT>(
+        *device_, trace_set_layout_, filter_set_layout_);
+    ReleasePassHandles<&RHIDeviceBase::DestroyTexture, handles::INVALID_RESOURCE>(
+        *device_, trace_texture_, filter_texture_);
+    ReleasePassHandles<&RHIDeviceBase::DestroyBuffer, handles::INVALID_RESOURCE>(
+        *device_, global_cb_, trace_params_cb_, filter_params_cb_);
+    for (auto shader : owned_shaders_) device_->DestroyShader(shader);
+    owned_shaders_.clear();
     device_ = nullptr;
 }
 
@@ -268,6 +325,7 @@ void LumenSSAOPass::CreateDescriptorSetLayouts() {
             {3, DescriptorType::UniformBuffer,    1, ShaderStage::Compute, nullptr},   // GlobalShaderData
             {4, DescriptorType::UniformBuffer,    1, ShaderStage::Compute, nullptr},   // SSAOTraceParams
         };
+        utils::ExactComputeReads(device_->GetPlatform(), traceBindings, 5, {0, 1});
         trace_set_layout_ = device_->CreateDescriptorSetLayout({5, traceBindings});
     } else {
         DescriptorSetLayoutBinding traceBindings[] = {
@@ -290,6 +348,7 @@ void LumenSSAOPass::CreateDescriptorSetLayouts() {
             {4, DescriptorType::UniformBuffer,    1, ShaderStage::Compute, nullptr},   // GlobalShaderData
             {5, DescriptorType::UniformBuffer,    1, ShaderStage::Compute, nullptr},   // FilterParams
         };
+        utils::ExactComputeReads(device_->GetPlatform(), filterBindings, 6, {1, 2});
         filter_set_layout_ = device_->CreateDescriptorSetLayout({6, filterBindings});
     } else {
         DescriptorSetLayoutBinding filterBindings[] = {
@@ -308,7 +367,9 @@ void LumenSSAOPass::CreatePipelines() {
     auto CompileShader = [&](const char* name, const char* entry) -> ShaderHandle {
         auto code = LoadShaderBytecode(device_, name);
         if (code.empty()) return handles::INVALID_SHADER;
-        return device_->CreateShader(code.data(), code.size(), ShaderStage::Compute, entry);
+        const auto shader = device_->CreateShader(code.data(), code.size(), ShaderStage::Compute, entry);
+        if (shader != handles::INVALID_SHADER) owned_shaders_.push_back(shader);
+        return shader;
     };
 
     auto traceShader = CompileShader("SSAOTrace", "ssao_trace");
@@ -380,34 +441,39 @@ void LumenSSAOPass::CreateConstantBuffers() {
     CreateCBs(filter_params_cb_, 32);     // SSAOFilterParams
 }
 
-void LumenSSAOPass::CreatePersistentTextures() {
-    u32 half_w = render_width_ / 2;
-    u32 half_h = render_height_ / 2;
-
-    // Half-res trace output (R16_Float)
-    {
-        TextureDesc desc{};
-        desc.size = {half_w, half_h, 1};
-        desc.format = DataFormat::R16_Float;
-        desc.usage = TextureUsage::ShaderResource | TextureUsage::UnorderedAccess | TextureUsage::CopySource;
-        trace_texture_ = device_->CreateTexture(desc);
-    device_->PrimeTextureLayout(trace_texture_);  // P0-B 首帧 priming
-    }
-
-    // Full-res filter output (R16_Float)
-    {
-        TextureDesc desc{};
-        desc.size = {render_width_, render_height_, 1};
-        desc.format = DataFormat::R16_Float;
-        desc.usage = TextureUsage::ShaderResource | TextureUsage::UnorderedAccess | TextureUsage::CopySource;
-        filter_texture_ = device_->CreateTexture(desc);
-    device_->PrimeTextureLayout(filter_texture_);  // P0-B 首帧 priming
-    }
+void LumenSSAOPass::CreateLegacyTrace() {
+    if (trace_texture_ != handles::INVALID_RESOURCE) return;
+    trace_texture_ = device_->CreateTexture(SSAOTextureDesc(render_width_ / 2, render_height_ / 2));
+    if (!transient_requested_ && trace_texture_ != handles::INVALID_RESOURCE)
+        device_->PrimeTextureLayout(trace_texture_);
 }
 
-// ============================================================================
-// AddPass — main entry point called per frame
-// ============================================================================
+bool LumenSSAOPass::Resize(RenderGraph& graph, u32 width, u32 height) {
+    if (render_width_ == width && render_height_ == height) return true;
+    if (!initialized_ || !transient_requested_ || !graph.CanRetireTrackedTexture()) return false;
+
+    auto replacement = handles::INVALID_RESOURCE;
+    if (width >= 2 && height >= 2) {
+        replacement = device_->CreateTexture(SSAOTextureDesc(width, height));
+        if (replacement == handles::INVALID_RESOURCE) return false;
+    }
+    graph.RetireTrackedTexture(filter_texture_);
+    graph.RetireTrackedTexture(trace_texture_);
+    filter_texture_ = replacement;
+    trace_texture_ = handles::INVALID_RESOURCE;
+    filter_submitted_ = filter_recorded_ = false;
+    render_width_ = width;
+    render_height_ = height;
+    if (audit_enabled_) {
+        PRIMAL_LOG_STREAM(Info, "Render") << "[P3SSAO] event=resize width=" << width
+            << " height=" << height << " filter=" << replacement << std::endl;
+    }
+    return true;
+}
+
+void LumenSSAOPass::RequestLegacyFallback() {
+    legacyFallback.store(true);
+}
 
 LumenSSAOOutput LumenSSAOPass::AddPass(
     RenderGraph& graph,
@@ -416,212 +482,267 @@ LumenSSAOOutput LumenSSAOPass::AddPass(
     const SSAOCameraData& camera_data,
     u32 current_frame_index)
 {
-    LumenSSAOOutput output{};
+    const u32 half_w = render_width_ / 2;
+    const u32 half_h = render_height_ / 2;
+    if (!initialized_ || !half_w || !half_h) return {};
 
-    auto traceHandle = graph.ImportResource("LumenSSAO_Trace", trace_texture_);
-    auto filterHandle = graph.ImportResource("LumenSSAO_Filter", filter_texture_);
+    const bool transient = transient_requested_ && !legacyFallback.load();
+    if (!transient) CreateLegacyTrace();
 
-    output.ssao_output = filterHandle;
+    const auto filter = transient_requested_
+        ? graph.ImportTexture("LumenSSAO_Filter", filter_texture_, SSAOTextureDesc(render_width_, render_height_))
+        : graph.ImportResource("LumenSSAO_Filter", filter_texture_);
+    if (transient_requested_) graph.GetResource(filter)->AddFlag(RGResourceFlags::SubmissionTracked);
+    const u32 frameIdx = current_frame_index % 3;
+    const bool flatBindings = device_->GetPlatform() == RHIPlatform::Vulkan ||
+                              device_->GetPlatform() == RHIPlatform::D3D12;
+    constexpr u32 TG = 8;
+    if (audit_enabled_) {
+        PRIMAL_LOG_STREAM(Info, "Render")
+            << "[P3SSAO] requested=" << transient_requested_ << " effective=" << transient
+            << " heap_requested=" << Enabled("PRIMAL_P3_HEAP_ALIAS")
+            << " heap_effective=0 heap_reason=not_admitted frame=" << camera_data.frame_index
+            << " slot=" << frameIdx << " width=" << render_width_ << " height=" << render_height_
+            << " reason=" << (transient ? "enabled" : transient_requested_ ? "fallback" : "disabled")
+            << std::endl;
+    }
 
-    graph.AddPass<LumenSSAOData>("LumenSSAO",
-        RGPassType::Compute, RGPassCategory::Lighting,
+    const auto fail = [transient, frame = camera_data.frame_index, frameIdx](
+                          RenderGraphContext& context, const char* reason) {
+        if (transient) RequestLegacyFallback();
+        PRIMAL_LOG_STREAM(Error, "Render") << "[P3SSAO] failed frame=" << frame
+            << " slot=" << frameIdx << " reason=" << reason << std::endl;
+        context.Fail();
+    };
 
-        // Setup lambda
-        [gbuffer_normal, gbuffer_depth, traceHandle, filterHandle](
-            LumenSSAOData& data, RenderGraphBuilder& builder) {
-            builder.Read(gbuffer_normal, ResourceState::ShaderResource);
-            builder.Read(gbuffer_depth, ResourceState::ShaderResource);
+    const auto recordTrace = [=, this](const LumenSSAOData& data, RenderGraphContext& context) {
+        auto* cmd = context.cmdBuffer;
+        const auto traceTex = ResolveTexture(context, data.ssao_trace);
+        const auto normalTex = ResolveTexture(context, gbuffer_normal);
+        const auto depthTex = ResolveTexture(context, gbuffer_depth);
+        if (!cmd || traceTex == handles::INVALID_RESOURCE || normalTex == handles::INVALID_RESOURCE ||
+            depthTex == handles::INVALID_RESOURCE || trace_pipeline_ == handles::INVALID_PIPELINE ||
+            trace_layout_ == handles::INVALID_PIPELINE_LAYOUT ||
+            trace_ds_[frameIdx] == handles::INVALID_DESCRIPTOR_SET ||
+            global_cb_[frameIdx] == handles::INVALID_RESOURCE ||
+            trace_params_cb_[frameIdx] == handles::INVALID_RESOURCE) {
+            return fail(context, "trace_resources");
+        }
 
-            data.ssao_trace = builder.Write(traceHandle, ResourceState::UnorderedAccess);
-            data.ssao_output = builder.Write(filterHandle, ResourceState::UnorderedAccess);
-        },
+        struct GlobalShaderData {
+            math::m4x4 View;
+            math::m4x4 Projection;
+            math::m4x4 InvProjection;
+            math::m4x4 ViewProjection;
+            math::m4x4 PreviousViewProjection;
+            math::m4x4 InvViewProjection;
+            math::v4   CameraPositionAndViewWidth;
+            math::v4   CameraDirectionAndViewHeight;
+            u32        NumDirectionalLights;
+            float      DeltaTime;
+            float      FrameCount;
+            float      padding;
+        };
 
-        // Execute lambda
-        [this, camera_data, current_frame_index, gbuffer_normal, gbuffer_depth](
-            const LumenSSAOData& data, RenderGraphContext& context) {
-            auto cmd = context.cmdBuffer;
-            if (!cmd) return;
+        auto* mapped = static_cast<GlobalShaderData*>(device_->MapBuffer(global_cb_[frameIdx]));
+        if (!mapped) return fail(context, "global_constants");
+        {
+            mapped->View = camera_data.view_matrix;
+            mapped->Projection = camera_data.proj_matrix;
+            mapped->InvProjection = rhi::math::Inverse(camera_data.proj_matrix);
+            mapped->ViewProjection = camera_data.view_matrix * camera_data.proj_matrix;
+            mapped->PreviousViewProjection = camera_data.prev_view_matrix * camera_data.prev_proj_matrix;
+            mapped->InvViewProjection = rhi::math::Inverse(mapped->ViewProjection);
 
-            const bool isVk = device_->GetPlatform() == rhi::RHIPlatform::Vulkan ||
-                              device_->GetPlatform() == rhi::RHIPlatform::D3D12;
-            u32 frameIdx = current_frame_index % 3;
-            u32 half_w = render_width_ / 2;
-            u32 half_h = render_height_ / 2;
-            constexpr u32 TG = 8;
-
-            auto ResolveTexture = [&](RGResourceHandle handle) -> ResourceHandle {
-                auto* res = context.graph->GetResource(handle);
-                if (res) return res->GetPhysicalHandle();
-                return handles::INVALID_RESOURCE;
+            math::m4x4 invView = rhi::math::Inverse(camera_data.view_matrix);
+            mapped->CameraPositionAndViewWidth = {
+                math::elem(invView, 3, 0), math::elem(invView, 3, 1),
+                math::elem(invView, 3, 2), (float)render_width_
             };
 
-            ResourceHandle normalTex = ResolveTexture(gbuffer_normal);
-            ResourceHandle depthTex  = ResolveTexture(gbuffer_depth);
+            auto& vm = camera_data.view_matrix;
+            mapped->CameraDirectionAndViewHeight = {
+                -math::elem(vm, 2, 0), -math::elem(vm, 2, 1),
+                -math::elem(vm, 2, 2), (float)render_height_
+            };
 
-            // ---- Upload GlobalShaderData ----
-            {
-                struct GlobalShaderData {
-                    math::m4x4 View;
-                    math::m4x4 Projection;
-                    math::m4x4 InvProjection;
-                    math::m4x4 ViewProjection;
-                    math::m4x4 PreviousViewProjection;
-                    math::m4x4 InvViewProjection;
-                    math::v4   CameraPositionAndViewWidth;
-                    math::v4   CameraDirectionAndViewHeight;
-                    u32        NumDirectionalLights;
-                    float      DeltaTime;
-                    float      FrameCount;
-                    float      padding;
-                };
-
-                auto* mapped = static_cast<GlobalShaderData*>(device_->MapBuffer(global_cb_[frameIdx]));
-                if (mapped) {
-                    mapped->View = camera_data.view_matrix;
-                    mapped->Projection = camera_data.proj_matrix;
-                    mapped->InvProjection = rhi::math::Inverse(camera_data.proj_matrix);
-                    mapped->ViewProjection = camera_data.view_matrix * camera_data.proj_matrix;
-                    mapped->PreviousViewProjection = camera_data.prev_view_matrix * camera_data.prev_proj_matrix;
-                    mapped->InvViewProjection = rhi::math::Inverse(mapped->ViewProjection);
-
-                    math::m4x4 invView = rhi::math::Inverse(camera_data.view_matrix);
-                    mapped->CameraPositionAndViewWidth = {
-                        math::elem(invView, 3, 0), math::elem(invView, 3, 1),
-                        math::elem(invView, 3, 2), (float)render_width_
-                    };
-
-                    auto& vm = camera_data.view_matrix;
-                    mapped->CameraDirectionAndViewHeight = {
-                        -math::elem(vm, 2, 0), -math::elem(vm, 2, 1),
-                        -math::elem(vm, 2, 2), (float)render_height_
-                    };
-
-                    mapped->NumDirectionalLights = 0;
-                    mapped->DeltaTime = camera_data.delta_time;
-                    mapped->FrameCount = (float)camera_data.frame_index;
-                    device_->UnmapBuffer(global_cb_[frameIdx]);
-                }
-            }
-
-            // ================================================================
-            // Sub-pass 1: GTAO Trace (half-res)
-            // ================================================================
-            if (trace_pipeline_ != handles::INVALID_PIPELINE &&
-                trace_texture_ != handles::INVALID_RESOURCE) {
-                struct SSAOTraceParamsData {
-                    float radius;
-                    float power;
-                    u32   direction_count;
-                    u32   sample_count;
-                    u32   frame_index;
-                    u32   output_width;
-                    u32   output_height;
-                    float near_plane;
-                    float far_plane;
-                };
-                auto* traceParams = static_cast<SSAOTraceParamsData*>(device_->MapBuffer(trace_params_cb_[frameIdx]));
-                if (traceParams) {
-                    traceParams->radius = params_.radius;
-                    traceParams->power = params_.power;
-                    traceParams->direction_count = params_.direction_count;
-                    traceParams->sample_count = params_.sample_count;
-                    traceParams->frame_index = camera_data.frame_index;
-                    traceParams->output_width = half_w;
-                    traceParams->output_height = half_h;
-                    traceParams->near_plane = 0.1f;
-                    traceParams->far_plane = 1000.0f;
-                    device_->UnmapBuffer(trace_params_cb_[frameIdx]);
-                }
-
-                DescriptorData traceDesc[] = {
-                    {0, DescriptorType::SampledImage,  normalTex},
-                    {1, isVk ? DescriptorType::SampledDepthImage : DescriptorType::SampledImage, depthTex},
-                    {2, DescriptorType::StorageImage,  trace_texture_},
-                    {isVk ? 3u : 0u, DescriptorType::UniformBuffer, global_cb_[frameIdx]},
-                    {isVk ? 4u : 1u, DescriptorType::UniformBuffer, trace_params_cb_[frameIdx]},
-                };
-                UpdateDescriptorSet(device_, trace_ds_[frameIdx], traceDesc, 5);
-
-                cmd->BindComputePipeline(trace_pipeline_);
-                const DescriptorSetHandle sets[] = { trace_ds_[frameIdx] };
-                cmd->BindDescriptorSets(PipelineBindPoint::Compute, trace_layout_, 0, 1, sets, 0, nullptr);
-
-                u32 gx = (half_w + TG - 1) / TG;
-                u32 gy = (half_h + TG - 1) / TG;
-                cmd->Dispatch(gx, gy, 1);
-            }
-
-            // Barrier: trace UAV -> SRV
-            {
-                ResourceBarrier barrier{};
-                barrier.resource = trace_texture_;
-                barrier.beforeState = ResourceState::UnorderedAccess;
-                barrier.afterState = ResourceState::ShaderResource;
-                barrier.subresource = 0xFFFFFFFF;
-                cmd->InsertBarrier(&barrier, 1);
-            }
-
-            // ================================================================
-            // Sub-pass 2: Bilateral Filter (full-res)
-            // ================================================================
-            if (filter_pipeline_ != handles::INVALID_PIPELINE &&
-                filter_texture_ != handles::INVALID_RESOURCE) {
-                struct FilterParamsData {
-                    float sigma_depth;
-                    float sigma_normal;
-                    u32   kernel_radius;
-                    u32   full_width;
-                    u32   full_height;
-                    u32   half_width;
-                    u32   half_height;
-                };
-                auto* filterParams = static_cast<FilterParamsData*>(device_->MapBuffer(filter_params_cb_[frameIdx]));
-                if (filterParams) {
-                    filterParams->sigma_depth = params_.filter_sigma_depth;
-                    filterParams->sigma_normal = params_.filter_sigma_normal;
-                    filterParams->kernel_radius = params_.filter_kernel_radius;
-                    filterParams->full_width = render_width_;
-                    filterParams->full_height = render_height_;
-                    filterParams->half_width = half_w;
-                    filterParams->half_height = half_h;
-                    device_->UnmapBuffer(filter_params_cb_[frameIdx]);
-                }
-
-                DescriptorData filterDesc[] = {
-                    {0, DescriptorType::SampledImage,  trace_texture_},
-                    {1, DescriptorType::SampledImage,  normalTex},
-                    {2, isVk ? DescriptorType::SampledDepthImage : DescriptorType::SampledImage, depthTex},
-                    {3, DescriptorType::StorageImage,  filter_texture_},
-                    {isVk ? 4u : 0u, DescriptorType::UniformBuffer, global_cb_[frameIdx]},
-                    {isVk ? 5u : 1u, DescriptorType::UniformBuffer, filter_params_cb_[frameIdx]},
-                };
-                UpdateDescriptorSet(device_, filter_ds_[frameIdx], filterDesc, 6);
-
-                cmd->BindComputePipeline(filter_pipeline_);
-                const DescriptorSetHandle filterSets[] = { filter_ds_[frameIdx] };
-                cmd->BindDescriptorSets(PipelineBindPoint::Compute, filter_layout_, 0, 1, filterSets, 0, nullptr);
-
-                u32 gx = (render_width_ + TG - 1) / TG;
-                u32 gy = (render_height_ + TG - 1) / TG;
-                cmd->Dispatch(gx, gy, 1);
-            }
-
-            // D5 barrier: filter UAV -> SRV so downstream FusionComposite and
-            // readback can sample. Metal handles this implicitly at encoder
-            // boundaries; Vulkan needs an explicit barrier.
-            {
-                ResourceBarrier barrier{};
-                barrier.resource = filter_texture_;
-                barrier.beforeState = ResourceState::UnorderedAccess;
-                barrier.afterState = ResourceState::ShaderResource;
-                barrier.subresource = 0xFFFFFFFF;
-                cmd->InsertBarrier(&barrier, 1);
-            }
-
+            mapped->NumDirectionalLights = 0;
+            mapped->DeltaTime = camera_data.delta_time;
+            mapped->FrameCount = (float)camera_data.frame_index;
+            device_->UnmapBuffer(global_cb_[frameIdx]);
+            if (auto* r = p0rg::Match(context.graph)) r->mapMask |= 1u;
         }
-    );
 
-    return output;
+        struct SSAOTraceParamsData {
+            float radius;
+            float power;
+            u32   direction_count;
+            u32   sample_count;
+            u32   frame_index;
+            u32   output_width;
+            u32   output_height;
+            float near_plane;
+            float far_plane;
+        };
+        auto* traceParams = static_cast<SSAOTraceParamsData*>(device_->MapBuffer(trace_params_cb_[frameIdx]));
+        if (!traceParams) return fail(context, "trace_constants");
+        {
+            traceParams->radius = params_.radius;
+            traceParams->power = params_.power;
+            traceParams->direction_count = params_.direction_count;
+            traceParams->sample_count = params_.sample_count;
+            traceParams->frame_index = camera_data.frame_index;
+            traceParams->output_width = half_w;
+            traceParams->output_height = half_h;
+            traceParams->near_plane = 0.1f;
+            traceParams->far_plane = 1000.0f;
+            device_->UnmapBuffer(trace_params_cb_[frameIdx]);
+            if (auto* r = p0rg::Match(context.graph)) {
+                r->mapMask |= 2u;
+                r->directions = params_.direction_count;
+                r->samples = params_.sample_count;
+            }
+        }
+
+        DescriptorData traceDesc[] = {
+            {0, DescriptorType::SampledImage,  normalTex},
+            {1, flatBindings ? DescriptorType::SampledDepthImage : DescriptorType::SampledImage, depthTex},
+            {2, DescriptorType::StorageImage,  traceTex},
+            {flatBindings ? 3u : 0u, DescriptorType::UniformBuffer, global_cb_[frameIdx]},
+            {flatBindings ? 4u : 1u, DescriptorType::UniformBuffer, trace_params_cb_[frameIdx]},
+        };
+        UpdateDescriptorSet(device_, trace_ds_[frameIdx], traceDesc, 5);
+
+        cmd->BindComputePipeline(trace_pipeline_);
+        const DescriptorSetHandle sets[] = { trace_ds_[frameIdx] };
+        cmd->BindDescriptorSets(PipelineBindPoint::Compute, trace_layout_, 0, 1, sets, 0, nullptr);
+
+        u32 gx = (half_w + TG - 1) / TG;
+        u32 gy = (half_h + TG - 1) / TG;
+        cmd->Dispatch(gx, gy, 1);
+        if (auto* r = p0rg::Match(context.graph))
+            r->bindings.push_back({"trace", r->pass, frameIdx, traceDesc[2].binding, sets[0],
+                traceDesc[2].resource, gx, gy, handles::INVALID_RESOURCE, traceDesc[0].resource,
+                traceDesc[1].resource, traceDesc[3].resource, traceDesc[4].resource});
+        if (audit_enabled_) {
+            PRIMAL_LOG_STREAM(Info, "Render") << "[P3SSAOBinding] stage=trace frame="
+                << camera_data.frame_index << " slot=" << frameIdx << " logical=" << data.ssao_trace.index
+                << " binding=2 object=" << traceTex << " groups_x=" << gx << " groups_y=" << gy << std::endl;
+        }
+    };
+
+    const auto recordFilter = [=, this](const LumenSSAOData& data, RenderGraphContext& context) {
+        auto* cmd = context.cmdBuffer;
+        const auto traceTex = ResolveTexture(context, data.ssao_trace);
+        const auto filterTex = ResolveTexture(context, data.ssao_output);
+        const auto normalTex = ResolveTexture(context, gbuffer_normal);
+        const auto depthTex = ResolveTexture(context, gbuffer_depth);
+        if (!cmd || traceTex == handles::INVALID_RESOURCE || filterTex == handles::INVALID_RESOURCE ||
+            normalTex == handles::INVALID_RESOURCE || depthTex == handles::INVALID_RESOURCE ||
+            filter_pipeline_ == handles::INVALID_PIPELINE || filter_layout_ == handles::INVALID_PIPELINE_LAYOUT ||
+            filter_ds_[frameIdx] == handles::INVALID_DESCRIPTOR_SET ||
+            filter_params_cb_[frameIdx] == handles::INVALID_RESOURCE) {
+            return fail(context, "filter_resources");
+        }
+        if (transient) {
+            const auto* producer = context.graph->GetResource(data.ssao_trace)->GetProducer();
+            if (!producer || producer->IsCulled()) return fail(context, "trace_producer_missing");
+        }
+
+        struct FilterParamsData {
+            float sigma_depth;
+            float sigma_normal;
+            u32   kernel_radius;
+            u32   full_width;
+            u32   full_height;
+            u32   half_width;
+            u32   half_height;
+        };
+        auto* filterParams = static_cast<FilterParamsData*>(device_->MapBuffer(filter_params_cb_[frameIdx]));
+        if (!filterParams) return fail(context, "filter_constants");
+        {
+            filterParams->sigma_depth = params_.filter_sigma_depth;
+            filterParams->sigma_normal = params_.filter_sigma_normal;
+            filterParams->kernel_radius = params_.filter_kernel_radius;
+            filterParams->full_width = render_width_;
+            filterParams->full_height = render_height_;
+            filterParams->half_width = half_w;
+            filterParams->half_height = half_h;
+            device_->UnmapBuffer(filter_params_cb_[frameIdx]);
+            if (auto* r = p0rg::Match(context.graph)) {
+                r->mapMask |= 4u;
+                r->kernel = params_.filter_kernel_radius;
+            }
+        }
+
+        DescriptorData filterDesc[] = {
+            {0, DescriptorType::SampledImage,  traceTex},
+            {1, DescriptorType::SampledImage,  normalTex},
+            {2, flatBindings ? DescriptorType::SampledDepthImage : DescriptorType::SampledImage, depthTex},
+            {3, DescriptorType::StorageImage,  filterTex},
+            {flatBindings ? 4u : 0u, DescriptorType::UniformBuffer, global_cb_[frameIdx]},
+            {flatBindings ? 5u : 1u, DescriptorType::UniformBuffer, filter_params_cb_[frameIdx]},
+        };
+        UpdateDescriptorSet(device_, filter_ds_[frameIdx], filterDesc, 6);
+
+        cmd->BindComputePipeline(filter_pipeline_);
+        const DescriptorSetHandle filterSets[] = { filter_ds_[frameIdx] };
+        cmd->BindDescriptorSets(PipelineBindPoint::Compute, filter_layout_, 0, 1, filterSets, 0, nullptr);
+
+        u32 gx = (render_width_ + TG - 1) / TG;
+        u32 gy = (render_height_ + TG - 1) / TG;
+        cmd->Dispatch(gx, gy, 1);
+        if (auto* r = p0rg::Match(context.graph))
+            r->bindings.push_back({"filter", r->pass, frameIdx, filterDesc[3].binding, filterSets[0],
+                filterDesc[3].resource, gx, gy, filterDesc[0].resource, filterDesc[1].resource,
+                filterDesc[2].resource, filterDesc[4].resource, filterDesc[5].resource});
+        if (audit_enabled_) {
+            PRIMAL_LOG_STREAM(Info, "Render") << "[P3SSAOBinding] stage=filter frame="
+                << camera_data.frame_index << " slot=" << frameIdx << " logical=" << data.ssao_trace.index
+                << " binding=0 object=" << traceTex << " output_binding=3 output=" << filterTex
+                << " groups_x=" << gx << " groups_y=" << gy << std::endl;
+        }
+        // Deferred and Fusion also consume this persistent image outside the graph.
+        FinishSSAOTexture(context, filterTex);
+        filter_recorded_ = transient_requested_;
+    };
+
+    const auto readGBuffer = [=](RenderGraphBuilder& builder) {
+        builder.Read(gbuffer_normal, ResourceState::ShaderResource);
+        builder.Read(gbuffer_depth, ResourceState::ShaderResource);
+    };
+    if (transient) {
+        const auto trace = graph.AddPass<LumenSSAOData>("LumenSSAO_Trace",
+            RGPassType::Compute, RGPassCategory::Lighting,
+            [&](LumenSSAOData& data, RenderGraphBuilder& builder) {
+                readGBuffer(builder);
+                data.ssao_trace = builder.CreateTexture("LumenSSAO_Trace",
+                    SSAOTextureDesc(half_w, half_h), ResourceState::UnorderedAccess);
+                graph.GetResource(data.ssao_trace)->AddFlag(RGResourceFlags::SubmissionTracked);
+            }, recordTrace).ssao_trace;
+
+        graph.AddPass<LumenSSAOData>("LumenSSAO_Filter", RGPassType::Compute, RGPassCategory::Lighting,
+            [=](LumenSSAOData& data, RenderGraphBuilder& builder) {
+                readGBuffer(builder);
+                data.ssao_trace = builder.Read(trace, ResourceState::ShaderResource);
+                data.ssao_output = builder.Write(filter, ResourceState::UnorderedAccess);
+            }, recordFilter);
+    } else {
+        const auto trace = graph.ImportResource("LumenSSAO_Trace", trace_texture_);
+        graph.AddPass<LumenSSAOData>("LumenSSAO", RGPassType::Compute, RGPassCategory::Lighting,
+            [=](LumenSSAOData& data, RenderGraphBuilder& builder) {
+                readGBuffer(builder);
+                data.ssao_trace = builder.Write(trace, ResourceState::UnorderedAccess);
+                data.ssao_output = builder.Write(filter, ResourceState::UnorderedAccess);
+            },
+            [=](const LumenSSAOData& data, RenderGraphContext& context) {
+                recordTrace(data, context);
+                if (context.HasFailed()) return;
+                FinishSSAOTexture(context, ResolveTexture(context, data.ssao_trace));
+                recordFilter(data, context);
+            });
+    }
+    return {filter};
 }
 
 } // namespace prism::graphics::lumen

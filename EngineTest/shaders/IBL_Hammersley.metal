@@ -28,8 +28,13 @@ inline float3 ImportanceSampleGGX(float2 Xi, float3 N, float roughness)
     float a = roughness * roughness;
 
     float phi = 2.0 * PI * Xi.x;
-    float cosTheta = sqrt((1.0 - Xi.y) / (1.0 + (a*a - 1.0) * Xi.y));
-    float sinTheta = sqrt(1.0 - cosTheta*cosTheta);
+    // Hammersley y is in [0,1). At low roughness a*a - 1 rounds to
+    // -1 in float. Use the two nonnegative terms directly for both roots.
+    float z = 1.0f - Xi.y;
+    float radial = a * a * Xi.y;
+    float den = z + radial;
+    float cosTheta = sqrt(clamp(z / den, 0.0f, 1.0f));
+    float sinTheta = sqrt(clamp(radial / den, 0.0f, 1.0f));
 
     // Tangent Space
     float3 H;

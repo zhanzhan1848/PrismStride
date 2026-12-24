@@ -5,6 +5,7 @@
 #include "Graphics/Utilities/GeometryBVHStore.h"
 #include "Graphics/Utilities/ExperimentalSAHMesh.h"
 #include "Engine/Common/CoreLogStream.h"
+#include "Graphics/Utils/ComputeViewAccess.h"
 #include "Graphics/Utils/ShaderRegistry.h"
 #include <fstream>
 #include <vector>
@@ -135,6 +136,7 @@ bool EnvironmentVisibilityModule::Initialize(RHIDeviceBase* device,ShaderHandle 
         {15,DescriptorType::StorageBuffer,1,ShaderStage::Compute,nullptr},
         {16,DescriptorType::StorageBuffer,1,ShaderStage::Compute,nullptr}};
     for(u32 i=6;i<10;++i)bindings[i].readonly=true;
+    utils::ExactComputeReads(device_->GetPlatform(), bindings, 10, {0, 1, 2, 5, 13, 14, 15, 16});
     set_layout_=device_->CreateDescriptorSetLayout({10,bindings});
     if(set_layout_==handles::INVALID_DESCRIPTOR_SET_LAYOUT){Shutdown();return false;}
     layout_=device_->CreatePipelineLayout({1,&set_layout_});

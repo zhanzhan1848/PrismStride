@@ -8,11 +8,9 @@
  *            IBLPrecomputer::ComputeBRDFIntegrationMap(64)
  *              → dispatches IBL_BRDFIntegration.spv, returns ResourceHandle
  *
- *          This test does NOT re-validate the shader math (Tier 3 test
- *          TestVulkanIBL_BRDFLUT already does that with CPU parity). The
- *          bar here is purely "production path works": Initialize succeeds,
- *          Compute returns a valid handle, output texture has non-zero data,
- *          and zero validation errors.
+ *          Check the low-roughness rows of both the 64 and 512 maps
+ *          against a double-precision integration. The separate 64²
+ *          TestVulkanIBL_BRDFLUT still checks every pixel.
  *
  * Acceptance:
  *   - Initialize() returns true
@@ -22,6 +20,8 @@
  */
 
 #include "../../TestFramework.h"
+#include "Engine/Common/CoreLogStream.h"
+#include <algorithm>
 #include "Utils/ImageCompare.h"
 #include "Graphics/RHI/Core/RHIDeviceFactory.h"
 #include "Graphics/RHI/Core/RHIDevice.h"
@@ -35,6 +35,7 @@
 #endif
 
 #include <cmath>
+#include <numbers>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
@@ -61,12 +62,41 @@ struct DeviceFixture {
         vk = static_cast<VulkanDevice*>(base);
         return true;
     }
-    ~DeviceFixture() { if (base) base->Shutdown(); }
+    ~DeviceFixture() { DestroyRHIDevice(base); }
 };
+
+// Independent double reference for the two edge texels. Evaluate the
+// original GGX quotient in double, without the GPU's split factorization.
+// Build radical-inverse coordinates from the bits, one at a time.
+double ReferenceEdge(u32 side, u32 row, bool grazing) {
+    const double nz = (grazing ? 0.5 : side - 0.5) / side;
+    const double vx = std::sqrt(1.0 - nz * nz);
+    const double roughness = (row + 0.5) / side;
+    const double alpha = roughness * roughness;
+    const double k = alpha * 0.5;
+    const auto smith = [k](double d) { return d / (d * (1.0 - k) + k); };
+    constexpr u32 samples = 1024;
+    double sum = 0.0;
+    for (u32 i = 0; i < samples; ++i) {
+        double y = 0.0, weight = 0.5;
+        for (u32 bits = i; bits; bits >>= 1, weight *= 0.5)
+            y += (bits & 1u) * weight;
+        const double phi = 2.0 * std::numbers::pi * i / samples;
+        const double hz = std::sqrt((1.0 - y) / (1.0 + (alpha * alpha - 1.0) * y));
+        const double hx = std::cos(phi) * std::sqrt((std::max)(0.0, 1.0 - hz * hz));
+        const double vh = vx * hx + nz * hz;
+        const double nl = 2.0 * vh * hz - nz;
+        if (nl <= 0.0) continue;
+        const double visibility = smith(nz) * smith(nl) * vh / (hz * nz + 0.0001);
+        const double fresnel = std::pow(1.0 - vh, 5.0);
+        sum += (grazing ? fresnel : 1.0 - fresnel) * visibility;
+    }
+    return sum / samples;
+}
 
 } // anonymous namespace
 
-TestResult TestIBLPrecomputer_BRDFLUT_Path() {
+TestResult TestIBLPrecomputer_BRDFLUT_Path(u32 side) {
     DeviceFixture fx;
     TEST_ASSERT(fx.Init(), "Vulkan device init");
 
@@ -77,14 +107,14 @@ TestResult TestIBLPrecomputer_BRDFLUT_Path() {
     bool ok = precomputer.Initialize();
     TEST_ASSERT(ok, "IBLPrecomputer::Initialize on Vulkan");
 
-    // 2. Compute BRDF LUT at small size (64×64) for fast turnaround.
-    ResourceHandle lut = precomputer.ComputeBRDFIntegrationMap(64);
+    // 2. Check the smoke size and the actual desktop production size.
+    ResourceHandle lut = precomputer.ComputeBRDFIntegrationMap(side);
     TEST_ASSERT(lut != handles::INVALID_RESOURCE, "ComputeBRDFIntegrationMap");
 
     // 3. Read back the LUT to verify non-zero output. BRDF LUT is RGBA16F,
     //    well-known non-trivial data (A from ~0 to ~1, B from 0 to ~0.5).
     BufferDesc readbackDesc{};
-    readbackDesc.size = u64(64) * 64 * 8;  // RGBA16F = 8 bytes/px
+    readbackDesc.size = u64(side) * side * 8;  // RGBA16F = 8 bytes/px
     readbackDesc.type = BufferType::Raw;
     readbackDesc.memoryUsage = GPUMemoryUsage::Readback;
     readbackDesc.name = "IBLPrecomputer_LUT_Readback";
@@ -109,7 +139,7 @@ TestResult TestIBLPrecomputer_BRDFLUT_Path() {
     region.imageSubresource.baseArrayLayer = 0;
     region.imageSubresource.layerCount = 1;
     region.imageOffset = {0, 0, 0};
-    region.imageExtent = {64, 64, 1};
+    region.imageExtent = {side, side, 1};
     vcmd->CopyTextureToBuffer(lut, readback, &region, 1);
 
     TEST_ASSERT(vcmd->End() && vcmd->Submit(0) && vcmd->WaitForCompletion(), "Submit");
@@ -120,7 +150,8 @@ TestResult TestIBLPrecomputer_BRDFLUT_Path() {
     TEST_ASSERT(mapped != nullptr, "MapBuffer readback");
 
     u32 nonZero = 0;
-    for (u32 i = 0; i < 64 * 64; ++i) {
+    bool finite = true;
+    for (u32 i = 0; i < side * side; ++i) {
         u8* p = static_cast<u8*>(mapped) + i * 8;
         u16 hr, hg, hb, ha;
         std::memcpy(&hr, p + 0, 2);
@@ -128,9 +159,10 @@ TestResult TestIBLPrecomputer_BRDFLUT_Path() {
         std::memcpy(&hb, p + 4, 2);
         std::memcpy(&ha, p + 6, 2);
         if (hr || hg || hb || ha) ++nonZero;
+        finite &= (hr & 0x7c00u) != 0x7c00u && (hg & 0x7c00u) != 0x7c00u;
     }
 
-    // Sample (NdotV~1, roughness~1) corner — known A ≈ 0.421, B ≈ 0.455.
+    // Sample (NdotV~1, roughness~1) corner — expected A near 0.31 and B near zero.
     auto half_to_float = [](u16 h) -> float {
         u32 sign = (h >> 15) & 0x1;
         u32 exp = (h >> 10) & 0x1F;
@@ -141,7 +173,18 @@ TestResult TestIBLPrecomputer_BRDFLUT_Path() {
         std::memcpy(&f, &bits, 4);
         return f;
     };
-    u8* corner = static_cast<u8*>(mapped) + ((63 * 64 + 63) * 8);
+    // At 512², roughness^4 - 1 rounds to -1 for rows 0..6. Check all
+    // those rows plus the transition, not only the opposite corner.
+    double edgeError = 0.0;
+    for (u32 row = 0; row < (side == 512 ? 9u : 1u); ++row) {
+        const auto* start = static_cast<const u8*>(mapped) + row * side * 8;
+        u16 mirror{}, grazing{};
+        std::memcpy(&mirror, start + (side - 1) * 8, 2);
+        std::memcpy(&grazing, start + 2, 2);
+        edgeError = (std::max)(edgeError, std::abs(half_to_float(mirror) - ReferenceEdge(side, row, false)));
+        edgeError = (std::max)(edgeError, std::abs(half_to_float(grazing) - ReferenceEdge(side, row, true)));
+    }
+    u8* corner = static_cast<u8*>(mapped) + (side * side - 1) * 8;
     u16 cR, cG;
     std::memcpy(&cR, corner + 0, 2);
     std::memcpy(&cG, corner + 2, 2);
@@ -150,12 +193,14 @@ TestResult TestIBLPrecomputer_BRDFLUT_Path() {
 
     fx.base->UnmapBuffer(readback);
 
-    std::cout << "[TestVulkanIBLPrecomputer] nonZero texels: " << nonZero << "/" << (64 * 64)
+    std::cout << "[TestVulkanIBLPrecomputer] nonZero texels: " << nonZero << "/" << (side * side)
               << "  corner(NdotV~1,rough~1) A=" << cornerA << " B=" << cornerB
-              << " (expected A≈0.42 B≈0.46)" << std::endl;
+              << " (expected A≈0.31 B≈0)" << std::endl;
 
+    PRIMAL_LOG_STREAM(Info, "Render") << "[BRDFLUT] side=" << side << " max edge error=" << edgeError;
+    TEST_ASSERT(finite && edgeError < 0.001, "Low-roughness GGX edges vs double reference");
     // Smoke bar: most texels should be non-zero (LUT is non-trivial).
-    TEST_ASSERT(nonZero > (64 * 64 * 8 / 10), "BRDF LUT has >80% non-zero texels");
+    TEST_ASSERT(nonZero > (side * side * 8 / 10), "BRDF LUT has >80% non-zero texels");
     // Anchor sanity: roughness=1 + NdotV=1 should give A in [0.3, 0.6].
     TEST_ASSERT(cornerA > 0.3f && cornerA < 0.6f, "corner A in expected range");
 
@@ -167,7 +212,8 @@ TestResult TestIBLPrecomputer_BRDFLUT_Path() {
 
 void RegisterVulkanIBLPrecomputer_Tests() {
     auto suite = std::make_shared<TestSuite>("VulkanIBLPrecomputer_Tests");
-    suite->AddTestCase(TestCase("BRDFLUT_Path", TestIBLPrecomputer_BRDFLUT_Path));
+    suite->AddTestCase(TestCase("BRDFLUT_Path", [] { return TestIBLPrecomputer_BRDFLUT_Path(64); }));
+    suite->AddTestCase(TestCase("BRDFLUT_Desktop", [] { return TestIBLPrecomputer_BRDFLUT_Path(512); }));
     TestRunner::RegisterTestSuite(suite);
 }
 

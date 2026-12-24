@@ -1,0 +1,11 @@
+--- FusionIndirect.frag
++++ FusionIndirect.frag
+@@ -77,5 +77,7 @@
+     }
+     // Sum of weights stays one, amplification <= 1.25. Keep valid black taps.
+-    return base + support * (compatible - support * base);
++    // Weak or split support cannot reliably identify the target plane.
++    float confidence = smoothstep(0.5, 0.75, support);
++    return base + confidence * support * (compatible - support * base);
+ }
+

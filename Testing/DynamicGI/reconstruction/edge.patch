@@ -1,0 +1,49 @@
+--- WorldBounceReconstruct.comp
++++ WorldBounceReconstruct.comp
+@@ -24,5 +24,6 @@
+ }
+
+-bool receiverPlane(ivec2 p, float z, ivec2 full, vec3 world, out vec3 plane, out float surfaceStep) {
++bool receiverPlane(ivec2 p, float z, ivec2 full, vec3 world, out vec3 plane, out float surfaceStep, out bool edge) {
++    edge = false;
+     vec3 axis[2];
+     for (int i = 0; i < 2; ++i) {
+@@ -40,4 +41,7 @@
+         if (!left && !right) { surfaceStep = 0.0; return false; }
+         float el = abs((z-zl1)-(zl1-zl2)), er = abs((z-zr1)-(zr1-zr2));
++        // Projected depth is affine within a plane. A large second difference
++        // on either side marks a silhouette even if the other side fits well.
++        edge = edge || !left || !right || max(el, er) > 0.05 * (1.0 - z);
+         bool useLeft = left && (!right || el < er);
+         axis[i] = worldAt(vec2(useLeft ? lo : hi), useLeft ? zl2 : zr2, vec2(full)) - world;
+@@ -66,5 +70,7 @@
+         float footprint = max(.0001, max(dx, dy));
+         vec3 g; float surfaceStep = 0.0;
+-        bool havePlane = receiverPlane(pixel,depth,full,world,g,surfaceStep);
++        bool edge;
++        bool havePlane = receiverPlane(pixel,depth,full,world,g,surfaceStep,edge);
++        edge = edge || !havePlane;
+         if (!havePlane) g = n;
+         if (dot(g, n) < 0.0) g = -g;
+@@ -119,4 +125,6 @@
+                     // two on a plane; the existing support thresholds still apply.
+                     vec2 center = puv * vec2(fine) - 0.5;
++                    // Snap to the old four taps on depth breaks.
++                    if (edge) center = floor(center) + 0.5;
+                     ivec2 base = ivec2(floor(center + 0.5));
+                     for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+@@ -176,5 +184,5 @@
+                     if (curvedTotal > total) {
+                         // Fade the existing wider fallback out before its hard cutoff.
+-                        float keep = smoothstep(8.0, 24.0, total);
++                        float keep = edge ? 0.0 : smoothstep(8.0, 24.0, total);
+                         result = mix(curvedResult, result * (curvedTotal / max(total, 1e-5)), keep);
+                         total = curvedTotal;
+@@ -222,5 +230,6 @@
+                 vec3 delta = worldAt(vec2(source),sd,vec2(full))-world;
+                 vec3 otherPlane; float otherStep;
+-                bool commonPlane = havePlane && receiverPlane(source,sd,full,world+delta,otherPlane,otherStep);
++                bool sourceEdge;
++                bool commonPlane = havePlane && receiverPlane(source,sd,full,world+delta,otherPlane,otherStep,sourceEdge);
+                 if (commonPlane && dot(otherPlane, sn) < 0.0) otherPlane = -otherPlane;
+                 commonPlane = commonPlane && dot(g, otherPlane) > 0.94;

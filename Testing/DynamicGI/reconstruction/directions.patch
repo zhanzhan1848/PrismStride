@@ -1,0 +1,10 @@
+--- WorldBounceReference.comp
++++ WorldBounceReference.comp
+@@ -517,4 +517,7 @@
+             for (uint k = 0u; k < nRays; ++k) {
+                 uint i = min(k * 64u + b, count - 1u);
++                // Sponza V5 one-bounce only: split the four rays across quadrants.
++                if (!guided && count == 256u && !extend && rc.y == 0u)
++                    i = k * 64u + (b ^ k ^ ((b >> 2u) & 3u));
+                 uint skyPath = age * count + i;
+                 if (extend)

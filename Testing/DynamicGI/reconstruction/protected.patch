@@ -1,0 +1,18 @@
+--- WorldBounceReconstruct.comp
++++ WorldBounceReconstruct.comp
+@@ -82,7 +82,14 @@
+ void soften(inout vec4 sum, vec3 peak, float total, ivec2 pixel, float depth, ivec2 full, bool edge) {
+     if (total >= 24.0 || luminanceE(peak) <= 0.0) return;
+-    float share = luminanceE(peak) / luminanceE(sum.rgb);
++    // EV0 experiment only. A neutral 18% Lambertian receiver needs
++    // about pi * 5.15e-5 / 0.18 of irradiance to cross half a code.
++    // Use that as a soft lower bound, not as an albedo estimate.
++    float knee = 0.0009 * total;
++    float energy = luminanceE(sum.rgb);
++    if (energy <= knee) return;
++    float share = luminanceE(peak) / energy;
+     if (share <= 0.25 || (!edge && !footprintBreak(pixel, depth, full))) return;
+     float risk = smoothstep(0.25, 0.75, share) * (1.0 - smoothstep(8.0, 24.0, total));
++    risk *= smoothstep(knee, 2.0 * knee, energy);
+     sum.rgb -= peak * (risk * 8.0 / (total + 8.0));
+ }

@@ -1,0 +1,18 @@
+--- WorldBounceReference.comp
++++ WorldBounceReference.comp
+@@ -518,6 +518,13 @@
+                 uint i = min(k * 64u + b, count - 1u);
+                 // Sponza V5 one-bounce only: split the four rays across quadrants.
+-                if (!guided && count == 256u && !extend && rc.y == 0u)
+-                    i = k * 64u + (b ^ k ^ ((b >> 2u) & 3u));
++                if (!guided && count == 256u && !extend && rc.y == 0u) {
++                    // Interleave radius and reversed-azimuth strata. For fixed
++                    // phase, each aligned 2x2 covers all 16 bins on both axes.
++                    uint p = b & 3u, lo = (b >> 2u) & 3u, hi = b >> 4u;
++                    uint twice = ((k << 1u) & 3u) ^ ((k >> 1u) * 3u);
++                    uint radius = hi ^ lo ^ p;
++                    uint angle = lo ^ twice;
++                    i = (k << 6u) | (radius << 4u) | (angle << 2u) | (p ^ k ^ lo);
++                }
+                 uint skyPath = age * count + i;
+                 if (extend)

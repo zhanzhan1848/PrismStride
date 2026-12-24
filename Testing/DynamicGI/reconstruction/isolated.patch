@@ -1,0 +1,97 @@
+--- WorldBounceReconstruct.comp
++++ WorldBounceReconstruct.comp
+@@ -55,4 +55,37 @@
+ }
+
++// A bilinear reconstruction tap reaches farther than the +/-2 pixels
++// used for fitting its plane. Also detect a break just beyond that fit.
++bool footprintBreak(ivec2 p, float z, ivec2 full) {
++    for (int i = 0; i < 4; ++i) {
++        ivec2 d = i < 2 ? ivec2(1,0) : ivec2(0,1);
++        if ((i & 1) != 0) d = -d;
++        float a = texelFetch(receiverDepth, clamp(p+d, ivec2(0), full-1), 0).r;
++        float b = texelFetch(receiverDepth, clamp(p+2*d, ivec2(0), full-1), 0).r;
++        float c = texelFetch(receiverDepth, clamp(p+3*d, ivec2(0), full-1), 0).r;
++        if (abs(a - 2.0*b + c) > 0.05*(1.0-z)) return true;
++    }
++    return false;
++}
++
++float luminanceE(vec3 v) { return dot(v, vec3(0.2126, 0.7152, 0.0722)); }
++
++void addTap(inout vec4 sum, inout vec3 peak, float w, uvec4 v) {
++    vec4 term = w * vec4(unpackHalf2x16(v.x), unpackHalf2x16(v.y));
++    sum += term;
++    if (luminanceE(term.rgb) > luminanceE(peak)) peak = term.rgb;
++}
++
++// Total includes valid zero samples. Leave every other contribution,
++// coverage and normalization intact. The original 8/24 support band
++// governs how quickly we restore the peak as history accumulates.
++void soften(inout vec4 sum, vec3 peak, float total, ivec2 pixel, float depth, ivec2 full, bool edge) {
++    if (total >= 24.0 || luminanceE(peak) <= 0.0) return;
++    float share = luminanceE(peak) / luminanceE(sum.rgb);
++    if (share <= 0.25 || (!edge && !footprintBreak(pixel, depth, full))) return;
++    float risk = smoothstep(0.25, 0.75, share) * (1.0 - smoothstep(8.0, 24.0, total));
++    sum.rgb -= peak * (risk * 8.0 / (total + 8.0));
++}
++
+ void main() {
+     ivec2 xy = ivec2(gl_GlobalInvocationID.xy), extent = imageSize(reconstructed);
+@@ -84,4 +117,5 @@
+             }
+             float total = 0.0;
++            vec3 peak = vec3(0);
+             if (validPhases < 16u && validPhases > 0u) {
+                 float tileSpan2 = 10000.0 * stepPx * stepPx;
+@@ -110,5 +144,5 @@
+                         if (dot(g, sg) < 0.90 || dist >= 2.0 * tol) continue;
+                         float w = smoothstep(0.65, 0.97, nd) * (1.0 - smoothstep(tol, 2.0 * tol, dist));
+-                        result += w * vec4(unpackHalf2x16(v.x), unpackHalf2x16(v.y));
++                        addTap(result, peak, w, v);
+                         total += w;
+                     }
+@@ -147,5 +181,5 @@
+                         vec2 overlap = clamp(1.5 - abs(vec2(q) - center), 0.0, 1.0);
+                         w *= overlap.x * overlap.y;
+-                        result += w * vec4(unpackHalf2x16(v.x), unpackHalf2x16(v.y));
++                        addTap(result, peak, w, v);
+                         total += w;
+                     }
+@@ -153,4 +187,5 @@
+                 if (total < 24.0) {
+                     vec4 curvedResult = vec4(0.0);
++                    vec3 curvedPeak = vec3(0);
+                     float curvedTotal = 0.0;
+                     float disoccSpan2 = 784.0 * stepPx * stepPx;
+@@ -178,5 +213,5 @@
+                             if (dist >= 2.0 * tol) continue;
+                             float w = smoothstep(0.65, 0.97, nd) * (1.0 - smoothstep(tol, 2.0 * tol, dist));
+-                            curvedResult += w * vec4(unpackHalf2x16(v.x), unpackHalf2x16(v.y));
++                            addTap(curvedResult, curvedPeak, w, v);
+                             curvedTotal += w;
+                         }
+@@ -185,4 +220,7 @@
+                         // Fade the existing wider fallback out before its hard cutoff.
+                         float keep = edge ? 0.0 : smoothstep(8.0, 24.0, total);
++                        if (keep > 0.0) soften(result, peak, total, pixel, depth, full, edge);
++                        soften(curvedResult, curvedPeak, curvedTotal, pixel, depth, full, edge);
++                        peak = vec3(0); // Both branches have already been evaluated.
+                         result = mix(curvedResult, result * (curvedTotal / max(total, 1e-5)), keep);
+                         total = curvedTotal;
+@@ -212,10 +250,13 @@
+                         if (dist >= 2.0 * tol) continue;
+                         float w = max(nd, 0.1) * (1.0 - smoothstep(tol, 2.0 * tol, dist));
+-                        result += w * vec4(unpackHalf2x16(v.x), unpackHalf2x16(v.y));
++                        addTap(result, peak, w, v);
+                         total += w;
+                     }
+                 }
+             }
+-            if (total > 1e-5) result /= total;
++            if (total > 1e-5) {
++                soften(result, peak, total, pixel, depth, full, edge);
++                result /= total;
++            }
+         } else {
+             float tolerance = max(.0002, 2.0 * footprint);

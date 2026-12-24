@@ -165,6 +165,8 @@ private:
     // view_.SetViewMatrix(camera_.GetViewMatrix()) + view_.UpdateFrustum().
     primal::graphics::rhi::RHICamera camera_;
     bool cameraInitialized_{false};
+    bool synchronousBounce_{};
+    bool adaptiveLights_{}, nextTemporal_{};
     std::chrono::steady_clock::time_point lastFrameTime_;
 
     // T4.6.5 part 30.13 (X5 fix): per-swapchain-image render-done semaphores.

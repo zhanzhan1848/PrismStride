@@ -96,7 +96,24 @@ static void UpdateDesc(RHIDeviceBase* device, DescriptorSetHandle set, const Des
     device->UpdateDescriptorSets(count, writes);
 }
 
-bool DeferredLightingModule::AllocateLightHistory(RHIDeviceBase* device, u32 width, u32 height) {
+void DeferredLightingModule::SelectTemporal(bool request, u64 completed, bool rejectSecond) {
+    // Only a successful submission owns a ticket. A rapid return can reuse
+    // storage on the same queue, but must never restore stale confidence.
+    if (!request) {
+        adaptive_active_ = allocation_failed_ = di_valid_for_draw_ = false;
+        ResetLightHistory();
+        if (HasLightHistory() && completed >= last_temporal_ticket_) ReleaseLightHistory();
+        return;
+    }
+    if (!HasLightHistory() && !allocation_failed_) {
+        allocation_failed_ = !AllocateLightHistory(device_, render_width_, render_height_, rejectSecond);
+        if (allocation_failed_)
+            PRIMAL_LOG_STREAM(Warn, "Render") << "[P8BAllocation] history unavailable, keeping exact";
+    }
+    adaptive_active_ = HasLightHistory();
+}
+
+bool DeferredLightingModule::AllocateLightHistory(RHIDeviceBase* device, u32 width, u32 height, bool rejectSecond) {
     // One receiver word plus eight 24-bit reservoirs, in seven std430 planes.
     BufferDesc desc{};
     desc.name = "DeferredLightReservoirs";
@@ -106,7 +123,7 @@ bool DeferredLightingModule::AllocateLightHistory(RHIDeviceBase* device, u32 wid
     desc.bindFlags = static_cast<u32>(BufferUsageFlags::Storage);
     desc.usage = desc.memoryUsage = GPUMemoryUsage::Static;
     for (auto& buffer : di_history_) {
-        buffer = device->CreateBuffer(desc);
+        buffer = rejectSecond && &buffer == &di_history_[1] ? handles::INVALID_RESOURCE : device->CreateBuffer(desc);
         if (buffer == handles::INVALID_RESOURCE) {
             if (di_history_[0] != handles::INVALID_RESOURCE) device->DestroyBuffer(di_history_[0]);
             di_history_[0] = handles::INVALID_RESOURCE;
@@ -184,7 +201,7 @@ bool DeferredLightingModule::Initialize(RHIDeviceBase* device,
         } else {
             layoutBindings.push_back({35, DescriptorType::SampledImage, 1, ShaderStage::Pixel, nullptr});
             layoutBindings.push_back({36, DescriptorType::StorageBuffer, 1, ShaderStage::Pixel, nullptr});
-            if (HasLightHistory()) {
+            if (HasLightHistory() || adaptive_shader_ != handles::INVALID_SHADER) {
                 layoutBindings.push_back({37, DescriptorType::StorageBuffer, 1, ShaderStage::Pixel, nullptr});
                 layoutBindings.push_back({38, DescriptorType::StorageBuffer, 1, ShaderStage::Pixel, nullptr});
             }
@@ -469,6 +486,10 @@ bool DeferredLightingModule::Initialize(RHIDeviceBase* device,
         pd.vertexAttributes.clear();
         pd.vertexBindings.clear();
         pipeline_ = device->CreateGraphicsPipeline(pd);
+        if (adaptive_shader_ != handles::INVALID_SHADER) {
+            pd.pixelShader = adaptive_shader_;
+            adaptive_pipeline_ = device->CreateGraphicsPipeline(pd);
+        }
         // Keep the traversal stack out of the unshadowed sampling loop.
         // Both pipelines use the same descriptor layout and reservoir history.
         if (shadowed_point_shader != handles::INVALID_SHADER) {
@@ -549,13 +570,22 @@ void DeferredLightingModule::SetScreenSunFastShaders(ShaderHandle fast_pixel_sha
     screen_sun_miss_buffers_ = missBuffers;
 }
 
-void DeferredLightingModule::Shutdown() {
+void DeferredLightingModule::ReleaseLightHistory() {
     for (auto& buffer : di_history_) {
         if (buffer != handles::INVALID_RESOURCE) device_->DestroyBuffer(buffer);
         buffer = handles::INVALID_RESOURCE;
     }
-    di_history_bytes_ = 0;
+    di_history_bytes_ = last_temporal_ticket_ = 0;
     ResetLightHistory();
+}
+
+void DeferredLightingModule::Shutdown() {
+    ReleaseLightHistory();
+    if (CanSwitchLights()) device_->DestroyPipeline(adaptive_pipeline_);
+    adaptive_pipeline_ = handles::INVALID_PIPELINE;
+    if (adaptive_shader_ != handles::INVALID_SHADER) device_->DestroyShader(adaptive_shader_);
+    adaptive_shader_ = handles::INVALID_SHADER;
+    adaptive_active_ = allocation_failed_ = di_valid_for_draw_ = false;
     if (di_shadowed_pipeline_ != handles::INVALID_PIPELINE)
         device_->DestroyPipeline(di_shadowed_pipeline_);
     di_shadowed_pipeline_ = handles::INVALID_PIPELINE;
@@ -824,9 +854,10 @@ ResourceHandle DeferredLightingModule::UpdateLightingBindings(const DeferredLigh
             // independent draws per raster frame, without reuploading the grid.
             if (world_lights_ && device_->GetPlatform() == RHIPlatform::Vulkan)
                 sd->reflectionPlane2.x = float(inputs.raster_frame & 0x00ffffffu);
-            if (HasLightHistory()) {
+            if (UseLightHistory()) {
                 const bool valid = rasterValid && !inputs.camera_cut && di_last_epoch_ != 0 &&
                     di_last_epoch_ == inputs.di_light_epoch && di_last_frame_ + 1 == inputs.raster_frame;
+                di_valid_for_draw_ = valid;
                 sd->reflectionPlane2.y = valid ? 1.f : 0.f;
                 sd->reflectionPlane2.z = di_audit_ ? 1.f : 0.f;
                 const auto& points = inputs.world_lights.di_points;
@@ -1041,10 +1072,14 @@ ResourceHandle DeferredLightingModule::UpdateLightingBindings(const DeferredLigh
             world[7] = {35,DescriptorType::SampledImage,validOrFallback(frame.display_sky,iblCubeFallback)};
             world[8] = {36,DescriptorType::StorageBuffer,frame.candidates,1,frame.candidate_bytes};
             u32 count = 9;
-            if (HasLightHistory()) {
+            if (UseLightHistory()) {
                 const u32 write = inputs.raster_frame & 1u;
                 world[count++] = {37, DescriptorType::StorageBuffer, di_history_[1 - write], 1, di_history_bytes_};
                 world[count++] = {38, DescriptorType::StorageBuffer, di_history_[write], 1, di_history_bytes_};
+            } else if (adaptive_shader_ != handles::INVALID_SHADER) {
+                // Rebind only the acquired slot. The exact shader reads neither.
+                world[count++] = {37, DescriptorType::StorageBuffer, probe_depth_dummy_, 1, 4};
+                world[count++] = {38, DescriptorType::StorageBuffer, probe_depth_dummy_, 1, 4};
             }
             UpdateDesc(device_, descriptor_sets_[cbIdx], world, count);
             WorldLightAudit::BindUAV(device_, descriptor_sets_[cbIdx], frame, 0);
@@ -1084,7 +1119,8 @@ ResourceHandle DeferredLightingModule::UpdateLightingBindings(const DeferredLigh
         const auto stable = di_stable_[shadowed ? 1 : 0];
         const bool reduced = points.reused_table && points.uniform_step && stable != handles::INVALID_PIPELINE;
         const bool specialized = shadowed && di_shadowed_pipeline_ != handles::INVALID_PIPELINE;
-        di_slot_[cbIdx] = reduced ? stable : specialized ? di_shadowed_pipeline_ : pipeline_;
+        di_slot_[cbIdx] = adaptive_active_ ? adaptive_pipeline_ :
+                          reduced ? stable : specialized ? di_shadowed_pipeline_ : pipeline_;
         if (di_audit_ || (lumencompare::enabled && lumencompare::Selected("Deferred.WorldLights")))
             PRIMAL_LOG_STREAM(Info, "Render") << "[Deferred.WorldLights] slot=" << cbIdx
                 << " table=" << frame.table << " bytes=" << frame.table_bytes
@@ -1224,7 +1260,7 @@ DeferredLightingOutputs DeferredLightingModule::AddPasses(rendergraph::RenderGra
                            screen_sun_fast_pipeline_ != handles::INVALID_PIPELINE &&
                            screen_sun_miss_pipeline_ != handles::INVALID_PIPELINE &&
                            screen_sun_miss_buffers_[cbIdx] != handles::INVALID_RESOURCE;
-    if (HasLightHistory()) {
+    if (UseLightHistory()) {
         // Same graphics queue. Make last frame's writes visible and finish
         // reading the buffer about to be reused before entering the render pass.
         struct PrepareDI {};

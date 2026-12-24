@@ -1,0 +1,30 @@
+--- WorldBounceReference.comp
++++ WorldBounceReference.comp
+@@ -509,4 +509,8 @@
+     float best = 0.0;
+     uint support = 0u;
++    // A single bright card should not redirect an entire receiver patch.
++    // Require a second lane with a positive estimate and overlapping cone.
++    vec3 second = vec3(0);
++    float nextScore = 0.0;
+     for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+         ivec2 q = center + ivec2(x, y);
+@@ -532,9 +536,15 @@
+         float score = other.pointY.w * receive * dot(other.normal, -dir) / (tilt * d2);
+         if (score > best) {
++            nextScore = best;
++            second = axis;
+             best = score;
+             axis = dir;
+-        }
+-    }
+-    return support >= 3u ? axis : vec3(0);
++        } else if (score > nextScore) {
++            nextScore = score;
++            second = dir;
++        }
++    }
++    const float overlap = 2.0 * 0.98 * 0.98 - 1.0;
++    return support >= 3u && dot(axis, second) >= overlap ? axis : vec3(0);
+ }
+

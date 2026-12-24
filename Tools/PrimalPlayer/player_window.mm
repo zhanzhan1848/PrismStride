@@ -3,11 +3,14 @@
 
 #include "player_window.h"
 #include "PlayerActivity.h"
+#include "Engine/Common/CoreLogStream.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <deque>
 
 static void PlayerAudioSetSuspended(bool suspended);
@@ -15,6 +18,8 @@ static void PlayerAudioSetSuspended(bool suspended);
 namespace {
 NSApplication* g_app = nullptr;
 NSWindow* g_window = nullptr;
+bool watchPressureWindow = false;
+bool firstPressureFrame = false;
 NSView* g_content = nullptr;
 bool g_shouldClose = false;
 PlayerActivity g_activity;
@@ -323,6 +328,14 @@ void* PlayerWindowCreate(int width, int height, const char* title, int resizable
         // 相机桥：内容视图兼任 first responder 接收键鼠（Esc 在其 keyDown
         // 里走关闭路径）。退出路径 = 关闭按钮 / Esc，行为一致。
         [g_window makeFirstResponder:g_content];
+        const auto* probe = std::getenv("PRIMAL_P8C_TEST_CEILING");
+        watchPressureWindow = probe && !std::strcmp(probe, "1");
+        if (watchPressureWindow) {
+            g_window.level = NSFloatingWindowLevel;
+            firstPressureFrame = true;
+            g_window.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace;
+            g_window.animationBehavior = NSWindowAnimationBehaviorNone;
+        }
         [g_window makeKeyAndOrderFront:nil];
         [g_app activateIgnoringOtherApps:YES];
         return (void*)g_content;
@@ -347,6 +360,19 @@ int PlayerWindowPump(void)
             [g_app sendEvent:event];
         }
         [g_app updateWindows];
+        if (watchPressureWindow) {
+            // AppKit may publish occlusion only after presenting the first drawable.
+            const bool shown = g_window.isVisible && !g_window.isMiniaturized && !g_app.isHidden;
+            const bool visible = (g_window.occlusionState & NSWindowOcclusionStateVisible) != 0;
+            if (!shown || (!firstPressureFrame && !visible)) {
+                PRIMAL_LOG_STREAM(Warn, "Player") << "[P8C] hidden window shown=" << int(shown)
+                    << " occlusion=" << int(visible);
+                return 0;
+            }
+            if (firstPressureFrame)
+                PRIMAL_LOG_STREAM(Info, "Player") << "[P8C] window shown=1 occlusion=" << int(visible);
+            firstPressureFrame = false;
+        }
     }
     return g_shouldClose ? 0 : 1;
 }

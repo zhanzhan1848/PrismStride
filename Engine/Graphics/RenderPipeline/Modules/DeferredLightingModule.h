@@ -82,7 +82,16 @@ public:
                     bool screen_sun_cache = false, bool screen_sun_audit = false,
                     rhi::ShaderHandle shadowed_point_shader = rhi::handles::INVALID_SHADER,
                     std::array<rhi::ShaderHandle, 2> stable_neighbors = {rhi::handles::INVALID_SHADER, rhi::handles::INVALID_SHADER});
-    bool AllocateLightHistory(rhi::RHIDeviceBase* device, u32 width, u32 height);
+    bool AllocateLightHistory(rhi::RHIDeviceBase* device, u32 width, u32 height, bool rejectSecond = false);
+    // Explicit Vulkan experiment. The two PSOs share one descriptor layout.
+    void PrepareTemporalVariant(rhi::ShaderHandle shader) { adaptive_shader_ = shader; }
+    bool CanSwitchLights() const { return adaptive_pipeline_ != rhi::handles::INVALID_PIPELINE; }
+    void SelectTemporal(bool request, u64 completed, bool rejectSecond);
+    void NoteLightSubmission(u64 ticket) { if (adaptive_active_) last_temporal_ticket_ = ticket; }
+    bool TemporalSelected() const { return adaptive_active_; }
+    bool HistoryValidForDraw() const { return di_valid_for_draw_; }
+    u64 HistoryLastUse() const { return last_temporal_ticket_; }
+    u64 HistoryBytes() const { return 2 * di_history_bytes_; }
     bool HasLightHistory() const { return di_history_bytes_ != 0; }
     void ResetLightHistory() { di_last_epoch_ = 0; }
     void SetScreenSunFastShaders(rhi::ShaderHandle fast_pixel_shader, rhi::ShaderHandle miss_compute_shader);
@@ -123,6 +132,12 @@ private:
     rhi::RHIDeviceBase* device_ = nullptr;
     bool world_lights_ = false;
     bool shadow_atlas_ = false;
+    bool UseLightHistory() const { return HasLightHistory() && (!CanSwitchLights() || adaptive_active_); }
+    void ReleaseLightHistory();
+    rhi::ShaderHandle adaptive_shader_{rhi::handles::INVALID_SHADER};
+    rhi::PipelineHandle adaptive_pipeline_{rhi::handles::INVALID_PIPELINE};
+    bool adaptive_active_{}, allocation_failed_{}, di_valid_for_draw_{};
+    u64 last_temporal_ticket_{};
     // The prior drawing frame is independent of the three descriptor/fence slots.
     std::array<rhi::ResourceHandle, 2> di_history_{rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE};
     rhi::PipelineHandle di_shadowed_pipeline_{rhi::handles::INVALID_PIPELINE};

@@ -1,0 +1,30 @@
+--- WorldBounceReconstruct.comp
++++ WorldBounceReconstruct.comp
+@@ -116,6 +116,9 @@
+                     if (clip.w <= 0.0) continue;
+                     vec2 puv = (clip.xy / clip.w + phase.xy) * vec2(0.5, -0.5) + 0.5;
+-                    ivec2 base = ivec2(floor(puv * vec2(fine) - 0.5));
+-                    for (int y = 0; y <= 1; ++y) for (int x = 0; x <= 1; ++x) {
++                    // Fractional overlap with a two-cell box. Each axis sums to
++                    // two on a plane; the existing support thresholds still apply.
++                    vec2 center = puv * vec2(fine) - 0.5;
++                    ivec2 base = ivec2(floor(center + 0.5));
++                    for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
+                         ivec2 q = base + ivec2(x, y);
+                         if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, fine))) continue;
+@@ -134,4 +137,6 @@
+                         if (dot(g, sg) < 0.90 || dist >= 2.0 * tol) continue;
+                         float w = smoothstep(0.65, 0.97, nd) * (1.0 - smoothstep(tol, 2.0 * tol, dist));
++                        vec2 overlap = clamp(1.5 - abs(vec2(q) - center), 0.0, 1.0);
++                        w *= overlap.x * overlap.y;
+                         result += w * vec4(unpackHalf2x16(v.x), unpackHalf2x16(v.y));
+                         total += w;
+@@ -170,5 +175,7 @@
+                     }
+                     if (curvedTotal > total) {
+-                        result = curvedResult;
++                        // Fade the existing wider fallback out before its hard cutoff.
++                        float keep = smoothstep(8.0, 24.0, total);
++                        result = mix(curvedResult, result * (curvedTotal / max(total, 1e-5)), keep);
+                         total = curvedTotal;
+                     }

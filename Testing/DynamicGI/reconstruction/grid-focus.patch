@@ -1,0 +1,44 @@
+--- WorldBounceReference.comp
++++ WorldBounceReference.comp
+@@ -394,5 +394,6 @@
+ // V5 single sun. A tight pair of light-space depth bounds suggests a
+ // possible lit surface, never its radiance or visibility from this receiver.
+-vec3 discoverSurface(vec3 p, vec3 n, uint at) {
++vec3 discoverSurface(vec3 p, vec3 n, uint at, out float cap) {
++    cap = 0.98;
+     if (worldSun.bounds.length() < 5 + 2 * 256 * 256 ||
+         !worldSunOwner(0u, worldLights.records[0])) return vec3(0);
+@@ -406,5 +407,5 @@
+     vec2 spiral = vec2(cos(angle), sin(angle));
+     vec3 axis = vec3(0);
+-    float best = 0.0;
++    float best = 0.0, range2 = 0.0;
+     for (int j = 0; j < 12; ++j) {
+         vec2 samplePos = planar + spiral * (0.8 * float(j + 1));
+@@ -432,6 +433,11 @@
+             best = score;
+             axis = dir;
+-        }
+-    }
++            range2 = d2;
++        }
++    }
++    // A fixed angular radius samples far beyond a distant projected cell.
++    // Aim within one cell diagonal, never wider than the original cap.
++    if (best > 0.0)
++        cap = clamp(inversesqrt(1.0 + dot(grid.xy, grid.xy) / range2), 0.98, 0.9998);
+     return axis;
+ }
+@@ -573,10 +579,10 @@
+             uint b = spacetimeRank64(uvec2(fxy), age);
+             vec3 axis = vec3(0);
++            float cap = 0.98;
+             if (!guided && count == 256u && !extend && rc.y == 0u &&
+                 worldSkySamples() == 0u && worldLightCount() == 1u && worldLights.records[0].identity.y == 0u)
+-                axis = discoverSurface(origin, fn, at);
++                axis = discoverSurface(origin, fn, at, cap);
+             bool mixture = dot(axis, axis) > 0.0;
+             uint reserved = reservedRay(at);
+-            const float cap = 0.98;
+             vec4 accum = vec4(0.0);
+             vec3 tail = vec3(0);

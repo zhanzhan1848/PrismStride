@@ -152,6 +152,14 @@ inline bool MemoryBudgetSupported(VkPhysicalDevice phys) {
     return false;
 }
 
+// Optional mirror of the existing periodic diagnostic, scoped by the caller
+// to BeginFrame. Multiple local heaps cannot be treated as one free pool.
+struct LocalBudgetSample {
+    uint64_t used{}, budget{};
+    unsigned heaps{};
+};
+inline thread_local LocalBudgetSample* observedBudget{};
+
 inline void PrintMemoryBudget(const char* tag, const char* prefix = "[VK-HANG]") {
     if (g_phys == VK_NULL_HANDLE) return;
     if (g_memoryBudgetSupported.load() < 0) {
@@ -167,6 +175,11 @@ inline void PrintMemoryBudget(const char* tag, const char* prefix = "[VK-HANG]")
     props2.pNext = &budget;
     vkGetPhysicalDeviceMemoryProperties2(g_phys, &props2);
     for (uint32_t i = 0; i < props2.memoryProperties.memoryHeapCount; ++i) {
+        if (observedBudget && (props2.memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) {
+            observedBudget->used = budget.heapUsage[i];
+            observedBudget->budget = budget.heapBudget[i];
+            ++observedBudget->heaps;
+        }
         const double usedMB = static_cast<double>(budget.heapUsage[i]) / (1024.0 * 1024.0);
         const double budMB = static_cast<double>(budget.heapBudget[i]) / (1024.0 * 1024.0);
         fprintf(stderr, "%s %s membudget heap=%u used=%.1fMB budget=%.1fMB%s frame=%llu\n",

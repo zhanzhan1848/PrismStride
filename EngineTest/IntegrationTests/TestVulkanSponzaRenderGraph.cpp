@@ -41,6 +41,8 @@
 #include "Engine/Graphics/RHI/Core/RHIPassTimestampAudit.h"
 #include "Engine/Graphics/RHI/Platforms/Vulkan/VulkanCommandBuffer.h"
 #include "P2StreamDrawHost.h"
+#include "SponzaAdaptiveShadow.h"
+#include "SponzaAdaptiveQuality.h"
 #include "Engine/Graphics/RHI/Platforms/Vulkan/VulkanSampler.h"
 #if defined(__APPLE__) && __has_include(<MoltenVK/mvk_private_api.h>)
 #include <MoltenVK/mvk_private_api.h>
@@ -613,10 +615,11 @@ bool TestVulkanSponzaRenderGraph::Initialize() {
     // The 60 Hz callback can still be coalesced with a sleeping display
     // even while the P4 activity prevents App Nap. Request precise timers
     // for the presentation measurement only, without preventing idle sleep.
-    if (device_->GetPlatform() == RHIPlatform::Vulkan && EnvEnabled("SPONZA_TIMING_ONLY") &&
-        EnvEnabled("PRIMAL_P4_LIGHT_TIMING")) {
+    const bool lightReplay = std::getenv("PRIMAL_P8B_REPLAY") || EnvEnabled("PRIMAL_P8B_QUALITY");
+    if (synchronousBounce_ || lightReplay || (device_->GetPlatform() == RHIPlatform::Vulkan &&
+        EnvEnabled("SPONZA_TIMING_ONLY") && EnvEnabled("PRIMAL_P4_LIGHT_TIMING"))) {
         const bool precise = EnvEnabled("PRIMAL_VK_PRESENT_TIMING");
-        trackPresentationWindow_ = precise && EnvEnabled("PRIMAL_P4_KEEP_VISIBLE");
+        trackPresentationWindow_ = (synchronousBounce_ || lightReplay || precise) && EnvEnabled("PRIMAL_P4_KEEP_VISIBLE");
         if (trackPresentationWindow_) {
             primal::test::KeepPresentationWindowVisible(window_.handle());
             PRIMAL_LOG_STREAM(Info, "Render") << "[WorldLightTiming] keep_visible=1";
@@ -728,7 +731,20 @@ bool TestVulkanSponzaRenderGraph::InitializeWindowAndRenderSystem() {
 }
 
 bool TestVulkanSponzaRenderGraph::InitializePipeline() {
-    pipeline_ = std::make_unique<StandardRenderPipeline>();
+    // Vulkan records one whole frame without D3D12 row splitting. The shared
+    // cache banks and stage uniforms require completion before the next frame.
+    using Submission = StandardRenderPipeline::BounceSubmission;
+    synchronousBounce_ = device_->GetPlatform() == RHIPlatform::Vulkan && EnvEnabled("SPONZA_SYNC_BOUNCE");
+    pipeline_ = std::make_unique<StandardRenderPipeline>(false, synchronousBounce_
+        ? Submission::SynchronousVulkanTest : Submission::SingleList);
+    adaptiveLights_ = device_->GetPlatform() == RHIPlatform::Vulkan && EnvEnabled("PRIMAL_P8B");
+    nextTemporal_ = false;
+    if (adaptiveLights_) {
+        const auto* seed = std::getenv("PRIMAL_VK_LIGHT_SEED");
+        pipeline_->EnableAdaptiveLights(seed ? u32(std::strtoul(seed, nullptr, 10)) : 0u);
+    }
+    if (synchronousBounce_)
+        PRIMAL_LOG_STREAM(Info, "Render") << "[SponzaBounce] synchronous_frame=1";
     primal::test::LifetimeCapture().Configure(*pipeline_, *device_, [](
         RHIDeviceBase& base, std::ostream& out, const ResourceLedgerEvent* event) {
 #if defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12
@@ -3604,9 +3620,22 @@ void TestVulkanSponzaRenderGraph::Run() {
 
     ResourceHandle backBuffer;
     SyncHandle signalFence;
+    static const bool shadowRequested = EnvEnabled("PRIMAL_P8_SHADOW");
+    static const char* replayLights = std::getenv("PRIMAL_P8B_REPLAY");
+    static const bool coordinateRequested = EnvEnabled("PRIMAL_P8D");
+    static const bool injectPressure = EnvEnabled("PRIMAL_P8D_TEST_CEILING");
+    static const auto* replayGI = std::getenv("PRIMAL_P8D_REPLAY_GI");
+    const bool coordinate = coordinateRequested && !synchronousBounce_ && !replayLights &&
+                            timingOnly && timingEnabled && primal::test::ResourceLifetimeCapture::PerformanceRun() &&
+                            device_->GetPlatform() == RHIPlatform::Vulkan;
+    const bool observeShadow = (coordinate || shadowRequested || (adaptiveLights_ && !replayLights)) && timingEnabled && timingOnly &&
+                               device_->GetPlatform() == RHIPlatform::Vulkan;
+    hangdiag::LocalBudgetSample localBudget;
+    if (observeShadow) hangdiag::observedBudget = &localBudget;
     const auto beginStart = timingEnabled ? FrameClock::now() : FrameClock::time_point{};
     bool beginOk=false;
     { primal::graphics::cpu_stall_audit::Scope phase("frame.begin");beginOk=renderSystem_.BeginFrame(backBuffer, signalFence); }
+    if (observeShadow) hangdiag::observedBudget = nullptr;
     cpuAudit.BeginResult(beginOk);
     if (!beginOk) {
         if(timingEnabled) std::cerr << "[FRAME_TIMING] begin_failed frame=" << frameCount_ << std::endl;
@@ -3780,8 +3809,11 @@ void TestVulkanSponzaRenderGraph::Run() {
     // F0-11: 中立入口，传 RHIDeviceBase*（特化内部做后端分派与转型）。
     u64 passTimestampTicket=0;
     int frameTimestampPair=-1;
+    pass_timestamp::FrameCosts costs;
     if (auto* const passTimestampEntry=pass_timestamp::GetEntry()) {
+        if (observeShadow) pass_timestamp::observedCosts = &costs;
         passTimestampTicket=passTimestampEntry->Begin(device_,cmd,cmdHandle,frameIdx,renderSystem_.GetFrameFence(frameIdx),frameCount_);
+        if (observeShadow) pass_timestamp::observedCosts = nullptr;
         if (passTimestampTicket) frameTimestampPair = passTimestampEntry->BeginPass(cmd,"FrameCommandBuffer",false);
     }
 
@@ -4065,6 +4097,37 @@ void TestVulkanSponzaRenderGraph::Run() {
     if (EnvEnabled("PRIMAL_P3_SSAO_SWITCH")) {
         pipeline_->SetScreenSpaceAOSuspended(frameCount_ >= 3 && frameCount_ < 5);
         if (frameCount_ == 8) lumen::LumenSSAOPass::RequestLegacyFallback();
+    }
+    bool wantTemporal = nextTemporal_;
+    static thread_local primal::test::SponzaAdaptiveQuality quality;
+    if (coordinate) {
+        if (!frameCount_) quality = {};
+        const auto pos = camera_.GetPosition();
+        const auto rot = camera_.GetRotation();
+        wantTemporal = quality.Begin(*pipeline_, frameCount_, {pos.x, pos.y, pos.z, rot.x, rot.y, rot.z},
+                                     nextTemporal_, injectPressure, localBudget);
+    } else if (replayGI && replayLights && !timingOnly) {
+        if (frameCount_ >= std::strlen(replayGI)) std::_Exit(7);
+        const auto tier = replayGI[frameCount_];
+        if (tier != '1' && tier != '2' && tier != '4') std::_Exit(7);
+        pipeline_->ReplayGITier(1.f / float(tier - '0'));
+    }
+    if (adaptiveLights_) {
+        // Replays isolate capture cost from the actual timing decision.
+        // F rejects the second history allocation. B injects insufficient headroom.
+        char mode = 0;
+        if (replayLights) {
+            if (frameCount_ >= std::strlen(replayLights)) std::_Exit(7);
+            mode = replayLights[frameCount_];
+            wantTemporal = mode != '0';
+            if (mode == 'B') localBudget = {900, 1000, 1};
+        }
+        if (localBudget.heaps) {
+            const auto* deferred = pipeline_->GetDeferredLightingModule();
+            wantTemporal &= localBudget.heaps == 1 && AdaptiveRenderShadow::FitsBudget(
+                localBudget.used, localBudget.budget, deferred && deferred->TemporalSelected());
+        }
+        pipeline_->RequestTemporalLights(wantTemporal, mode == 'F');
     }
     const u64 beforePipelineFrame = pipeline_->GetFrameCount();
     pipeline_->RenderWithCommandBuffer(
@@ -4441,7 +4504,11 @@ void TestVulkanSponzaRenderGraph::Run() {
     }
     // Records the failed attempt (and may terminate a traced run). D3D12
     // retains its existing uncertain-submit handling in the pipeline.
-    primal::test::LifetimeCapture().AfterSubmit(*pipeline_, frameIdx, submitInfo, lightSerial, submitted);
+    const bool committed = primal::test::LifetimeCapture().AfterSubmit(*pipeline_, frameIdx, submitInfo, lightSerial, submitted);
+    if (synchronousBounce_ && !pipeline_->WaitForBorrowedBounceFrame(submitInfo.signalFence, committed)) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "[SponzaBounce] frame completion failed at " << frameCount_;
+        std::_Exit(7);
+    }
     if (auto* const passTimestampEntry=pass_timestamp::GetEntry())
         passTimestampEntry->Commit(frameIdx,cmdHandle,submitInfo.signalFence,frameCount_,passTimestampTicket,varianceCommandEnded,submitted);
     pipeline_->CommitVarianceFenceFrame(frameIdx,cmdHandle,submitInfo.signalFence,frameCount_,varianceSubmissionTicket,submitted && varianceCommandEnded);
@@ -4473,6 +4540,27 @@ void TestVulkanSponzaRenderGraph::Run() {
     if (frameCount_ == 0 && upload_audit::active && device_->GetPlatform() == RHIPlatform::Vulkan) {
         if (!submitted) ++upload_audit::active->errors;
         upload_audit::End(*static_cast<VulkanDevice*>(device_));
+    }
+    if (observeShadow) {
+        static thread_local primal::test::SponzaAdaptiveShadow shadow;
+        if (!frameCount_) shadow = {};
+        if (coordinate) {
+            if (!committed) std::_Exit(7);
+            quality.Finish(*pipeline_);
+        }
+        nextTemporal_ = shadow.Record(*pipeline_, *device_, frameCount_, renderMs, localBudget, costs,
+                                      coordinate && quality.Restricted(), coordinate && quality.Moving());
+    }
+    if (adaptiveLights_) {
+        const auto* d = pipeline_->GetDeferredLightingModule();
+        if (!committed || !d) std::_Exit(7);
+        const auto& timeline = pipeline_->ResourceSubmissions();
+        PRIMAL_LOG_STREAM(Info, "Render") << "[P8B] frame=" << frameCount_
+            << " ready=" << int(d->CanSwitchLights()) << " request=" << int(wantTemporal)
+            << " temporal=" << int(d->TemporalSelected()) << " valid=" << int(d->HistoryValidForDraw())
+            << " cut=" << int(pipeline_->WasCameraCutThisFrame()) << " bytes=" << d->HistoryBytes()
+            << " last=" << d->HistoryLastUse() << " submitted=" << timeline.Submitted()
+            << " completed=" << timeline.Completed();
     }
     if (timingEnabled) {
         const auto& f=renderSystem_.GetFrameTiming();const auto& s=pipeline_->GetStats();

@@ -1,0 +1,25 @@
+--- WorldBounceReference.comp
++++ WorldBounceReference.comp
+@@ -540,6 +540,20 @@
+                     float r2 = (float(i) + 0.5) / float(count);
+                     float angle = (unitPhase(i) + 0.137) * 2.0 * bouncePi;
+-                    vec3 ray = fn * sqrt(1.0 - r2) + sqrt(r2) * (tangent * cos(angle) + bitangent * sin(angle));
+-                    accum += incidentRadiance(origin, ray, farT, skyPath, primaryRays);
++                    vec3 azimuth = tangent * cos(angle) + bitangent * sin(angle);
++                    float jacobian = 1.0;
++                    if (count == 256u && !extend && rc.y == 0u && worldSkySamples() == 0u &&
++                        worldLightCount() == 1u && worldLights.records[0].identity.y == 0u) {
++                        // Single sun: a lit surface facing us is more likely opposite
++                        // the direction to the light. Warp azimuth only, with full support.
++                        vec3 forward = normalize(worldLights.records[0].directionOuter.xyz);
++                        vec3 a = 0.12 * (forward - fn * dot(fn, forward));
++                        float aa = dot(a, a), au = dot(a, azimuth);
++                        float den = 1.0 + aa + 2.0 * au;
++                        azimuth = ((1.0 - aa) * azimuth + 2.0 * (1.0 + au) * a) / den;
++                        jacobian = (1.0 - aa) / den;
++                    }
++                    vec3 ray = fn * sqrt(1.0 - r2) + sqrt(r2) * azimuth;
++                    vec4 Li = incidentRadiance(origin, ray, farT, skyPath, primaryRays);
++                    accum += vec4(Li.rgb * jacobian, Li.a);
+                 }
+             }

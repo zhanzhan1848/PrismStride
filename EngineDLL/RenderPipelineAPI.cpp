@@ -8,6 +8,7 @@
 #include "Graphics/RenderPipeline/StandardRenderPipeline.h"
 #include "Graphics/RenderPipeline/ResourceLifetimeCycle.h"
 #include "Graphics/Nanite/NaniteStreamingManager.h"
+#include "Graphics/Nanite/NanitePoolPressure.h"
 #include "Graphics/RenderPipeline/StreamingMesh.h"
 #include "Graphics/Fluid/OceanMesh.h"
 #include "Graphics/Fluid/LiquidMesh.h"
@@ -721,6 +722,40 @@ struct PlayerResourceTracking {
     Cycle script;
     u32 cycles{};
     static constexpr u32 maxCycles = 20;
+    bool pressureEnabled{}, pressureReplay{};
+    primal::graphics::nanite::NanitePoolPressure pressure;
+    u64 testCeiling{};
+
+    void UpdatePressure(StandardRenderPipeline& pipeline, u64 ticket) {
+        auto* manager = pipeline.GetStreamingManager();
+        if (!manager) return;
+        auto sample = pressure.Read(*manager);
+        const u64 nativeBudget = sample.budget;
+        const u64 frame = ticket - 1;
+        // Explicit Player probe. Only the policy ceiling is injected. Keep
+        // the real usage, production draw path and allocator untouched.
+        if (pressureReplay && nativeBudget) {
+            if (frame == 16 && sample.used > sample.block / 2)
+                testCeiling = (sample.used - sample.block / 2) * 100 / 85;
+            if ((frame >= 12 && frame < 16) || (frame >= 143 && frame < 147)) sample.budget = 0;
+            else if (frame >= 16 && frame < 140) sample.budget = testCeiling;
+            else if (frame >= 140 && frame < 143) sample.budget = 64ull << 20;
+        }
+        const bool wasLive = manager->IsPagePoolAllocated();
+        const auto result = pressure.Apply(*manager, ticket, sample);
+        if (!pressureReplay && frame % 30 && wasLive == manager->IsPagePoolAllocated() &&
+            std::strcmp(result.action, "restore_failed")) return;
+        const auto& stats = manager->GetStats();
+        const u64 gap = sample.budget && sample.used > sample.budget ? sample.used - sample.budget : 0;
+        PRIMAL_LOG_STREAM(Info, "Render") << "[P8C] frame=" << frame << " completed=" << ticket
+            << " heap=" << sample.heap << " used=" << sample.used << " native=" << nativeBudget
+            << " budget=" << sample.budget << " gap=" << gap << " limit=" << result.limit
+            << " block=" << sample.block << " expected=" << result.expected << " returned=" << result.returned
+            << " before=" << result.before << " after=" << result.after << " last=" << result.lastUse
+            << " action=" << result.action << " live=" << int(manager->IsPagePoolAllocated())
+            << " generation=" << manager->GetPagePoolGeneration() << " draws=" << stats.submitted_page_draws
+            << " fallback=" << stats.page_fallback_count << " uploads=" << stats.total_clusters_streamed;
+    }
 
     static bool Enabled(const char* key) {
         const char* value = std::getenv(key);
@@ -783,6 +818,7 @@ struct PlayerResourceTracking {
             Observe(pipeline, "submission_failed");
             return false;
         }
+        if (pressureEnabled) UpdatePressure(pipeline, timeline.Completed());
         if (!previous) Observe(pipeline, "first_completed");
         if (cycles && previous >= Cycle::warmup && previous < Cycle::warmup + cycles * Cycle::steps)
             Observe(pipeline, "switch_completed");
@@ -1193,13 +1229,16 @@ static u32 CreateOwnedPipeline(u64 device_handle, bool world_gi) {
     using BounceSubmission = StandardRenderPipeline::BounceSubmission;
     auto* pipeline = new StandardRenderPipeline(world_gi, world_gi ? BounceSubmission::SynchronousRows
                                                                  : BounceSubmission::SingleList);
-    const bool track = world_gi && PlayerResourceTracking::Enabled("PRIMAL_P1_PLAYER");
+    const bool pressureRequested = world_gi && device->GetPlatform() == rhi::RHIPlatform::Vulkan &&
+        PlayerResourceTracking::Enabled("PRIMAL_P8C");
+    const bool pressure = pressureRequested && !PlayerResourceTracking::Enabled("PRIMAL_P1_NANITE");
+    const bool track = pressureRequested || (world_gi && PlayerResourceTracking::Enabled("PRIMAL_P1_PLAYER"));
     if (track) {
         const auto& info = device->GetDeviceInfo();
         PRIMAL_LOG_STREAM(Info, "Render") << "[P1PlayerDevice] hardware="
             << u32(info.adapterKind == rhi::AdapterKind::Hardware)
             << " adapter=" << info.deviceName << std::endl;
-        pipeline->EnableResourceSubmissions();
+        pipeline->EnableResourceSubmissions(pressureRequested && PlayerResourceTracking::Enabled("PRIMAL_P1_PAGE_DRAW"));
         pipeline->SetP1CandidateConfig({PlayerResourceTracking::Enabled("PRIMAL_P1_SC"),
                                         PlayerResourceTracking::Enabled("PRIMAL_P1_NANITE")});
     }
@@ -1241,6 +1280,8 @@ static u32 CreateOwnedPipeline(u64 device_handle, bool world_gi) {
             pipeline->GetP1CandidateConfigRequested().onDemandSurfaceCache &&
             pipeline->GetP1CandidateConfigRequested().onDemandNanite)
             g_player_tracking.cycles = PlayerResourceTracking::maxCycles;
+        g_player_tracking.pressureEnabled = pressure;
+        g_player_tracking.pressureReplay = pressure && PlayerResourceTracking::Enabled("PRIMAL_P8C_TEST_CEILING");
         g_player_tracking.Observe(*pipeline, "initialized");
     }
     g_owned_pipeline = pipeline;

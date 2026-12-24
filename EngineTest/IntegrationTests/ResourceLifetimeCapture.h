@@ -152,7 +152,7 @@ public:
             !Enabled("PRIMAL_P1_NANITE") || Enabled("PRIMAL_P1_PAGE_DRAW") ||
             device.GetPlatform() != graphics::rhi::RHIPlatform::Vulkan)) std::_Exit(7);
         lightSlots_ = Enabled("PRIMAL_P1_SC_LIGHT_SLOTS");
-        tracking_ = lightSlots_ || out_.is_open() || timing_ || Enabled("PRIMAL_P1_PAGE_DRAW") ||
+        tracking_ = Enabled("PRIMAL_P8B") || lightSlots_ || out_.is_open() || timing_ || Enabled("PRIMAL_P1_PAGE_DRAW") ||
                     Enabled("PRIMAL_P1_SC") || Enabled("PRIMAL_P1_NANITE");
         if (!tracking_) return;
         pipeline.EnableResourceSubmissions(Enabled("PRIMAL_P1_PAGE_DRAW"));
@@ -204,18 +204,17 @@ public:
         return device_->FrameSlotCompletions().Serial(slot);
     }
 
-    void AfterSubmit(graphics::StandardRenderPipeline& pipeline, u32 slot,
+    bool AfterSubmit(graphics::StandardRenderPipeline& pipeline, u32 slot,
                      const graphics::rhi::QueueSubmitInfo& submit, u64 serial, bool ok) {
         const auto fence = submit.signalFence;
         if (!tracking_) {
-            (void)pipeline.CommitResourceSubmission(slot, fence, ok);
-            return;
+            return pipeline.CommitResourceSubmission(slot, fence, ok);
         }
         if (out_.is_open()) ObserveCompletion(pipeline);
         if (!pipeline.CommitResourceSubmission(slot, fence, ok, submit.cmdBuffer, serial)) {
             if (out_.is_open()) Snapshot(pipeline, "submit_failed");
             if (lightSlots_ || out_.is_open()) std::_Exit(7);
-            return;
+            return false;
         }
         const auto submitted = pipeline.ResourceSubmissions().Submitted();
         if (lightSlots_ && out_.is_open())
@@ -234,6 +233,7 @@ public:
             ObserveCompletion(pipeline);
             Snapshot(pipeline, "cycle_drained");
         }
+        return true;
     }
 
     void Finish(graphics::StandardRenderPipeline& pipeline) {

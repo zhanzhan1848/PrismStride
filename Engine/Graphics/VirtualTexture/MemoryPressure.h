@@ -19,7 +19,7 @@ public:
 
     explicit MemoryPressure(Count capacity) : maximum_(capacity), limit_(capacity) {}
 
-    Decision step(Bytes used, Bytes budget, Bytes block, Count allocated) {
+    Decision step(Bytes used, Bytes budget, Bytes block, Count allocated, bool allowRecovery = true) {
         const bool shock = previousBudget_ && budget < previousBudget_ &&
                            previousBudget_ - budget >= previousBudget_ / 5 && used > budget;
         previousBudget_ = budget;
@@ -39,7 +39,7 @@ public:
             const Count target = used - safe <= possible ? middle : 1;
             limit_ = std::min(limit_, target);
             high_ = low_ = 0;
-        } else if (low_ >= 300 && limit_ < maximum_) {
+        } else if (allowRecovery && low_ >= 300 && limit_ < maximum_) {
             // Rebuilding a tier must not immediately put us back over budget.
             const Count next = limit_ < middle ? middle : maximum_;
             const Bytes growth = next > allocated ? (next - allocated) * block : 0;

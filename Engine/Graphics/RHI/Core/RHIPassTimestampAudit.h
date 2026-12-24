@@ -23,6 +23,14 @@
 
 namespace primal::graphics::rhi::pass_timestamp {
 
+// Optional sink scoped to the host's Begin call. Only previously certified
+// timings are copied, on the recording thread. Negative means unavailable.
+struct FrameCosts {
+    u64 source{};
+    double frameMs{-1}, directMs{-1}, bounceMs{-1};
+};
+inline thread_local FrameCosts* observedCosts{};
+
 /// 平台中立审计入口。方法语义与 Vulkan Audit 类同名方法一一对应；
 /// 返回值语义见 VulkanPassTimestampAudit.h（Begin 返回 0 = 未启用/被拒）。
 class Entry {

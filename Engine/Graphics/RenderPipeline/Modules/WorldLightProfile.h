@@ -13,6 +13,7 @@ struct WorldLightProfile {
     using Clock = std::chrono::steady_clock;
     bool enabled{};
     u64 revision{}, records{}, ids{}, shadows{};
+    u32 litPoints{};
     u64 input{}, packed{}, table_bytes{}, grid_bytes{}, written{}, reserved{}, grid_version{};
     u64 pack_ns{}, compare_ns{}, table_ns{}, lookup_ns{}, build_ns{}, upload_ns{}, digest_ns{};
     u32 slot{}, budget{}, pages{}, dirty{}, projected{}, overflow{}, capacity{};
@@ -35,16 +36,19 @@ struct WorldLightProfile {
         records = rhi::card_surface_identity::Hash(lights.data(), lights.size_bytes());
         ids = 0xcbf29ce484222325ull;
         shadows = 0;
+        litPoints = 0;
         for (const auto& light : lights) {
             ids = rhi::card_surface_identity::Hash(light.identity, sizeof(u32), ids);
             shadows += light.identity[2];
+            const auto& c = light.color_intensity;
+            litPoints += light.identity[1] == 1 && c.w > 0 && std::max({c.x, c.y, c.z}) > 0;
         }
         digest_ns = Elapsed(start);
     }
 
     void BeginFrame() {
         // Only the identity of the last unchanged canonical snapshot persists.
-        *this = WorldLightProfile{true, revision, records, ids, shadows};
+        *this = WorldLightProfile{true, revision, records, ids, shadows, litPoints};
     }
 
     friend std::ostream& operator<<(std::ostream& out, const WorldLightProfile& p) {

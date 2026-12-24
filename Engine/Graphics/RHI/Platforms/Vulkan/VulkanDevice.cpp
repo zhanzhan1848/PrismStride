@@ -1988,7 +1988,9 @@ bool VulkanDevice::createLogicalDevice() {
         // R12-3.2（Windows GI-off f301 AV 诊断）：PRIMAL_VK_MEM_BUDGET_DIAG=1
         // 时启用 VK_EXT_memory_budget——heapUsage/heapBudget 只有扩展启用后才
         // 保证有效。默认关闭时零行为变化（不加扩展、不查询）。
-        if (hangdiag::BudgetDiagEnabled()) {
+        // The opt-in Player controller reads the actual heap at completion, independent of the periodic log.
+        const char* playerPressure = std::getenv("PRIMAL_P8C");
+        if (hangdiag::BudgetDiagEnabled() || (playerPressure && !std::strcmp(playerPressure, "1"))) {
             for (const auto& e : avail) {
                 if (std::strcmp(e.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0) {
                     deviceExtensions.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);

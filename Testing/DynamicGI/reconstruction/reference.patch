@@ -1,0 +1,22 @@
+--- WorldBounceReference.comp
++++ WorldBounceReference.comp
+@@ -511,5 +511,9 @@
+
+             uint count = frame.counts.z;
+-            uint nRays = max(count >> 6u, 1u);
++            uint nRays = 64u;
++            uint seed = at + 0x9e3779b9u;
++            seed = (seed ^ (seed >> 16u)) * 0x7feb352du;
++            seed = (seed ^ (seed >> 15u)) * 0x846ca68bu;
++            seed ^= seed >> 16u;
+             uint b = spacetimeRank64(uvec2(fxy), age);
+             vec4 accum = vec4(0.0);
+@@ -535,6 +539,6 @@
+                         accum += incidentRadiance(origin, ray, farT, skyPath, primaryRays) * (2.0 * cosPDF / (cosPDF + conePDF));
+                 } else {
+-                    float r2 = (float(i) + 0.5) / float(count);
+-                    float angle = (unitPhase(i) + 0.137) * 2.0 * bouncePi;
++                    float r2 = (float(k) + (float(seed & 65535u) + 0.5) / 65536.0) / 64.0;
++                    float angle = (unitPhase(k) + float(seed >> 16u) / 65536.0) * 2.0 * bouncePi;
+                     vec3 ray = fn * sqrt(1.0 - r2) + sqrt(r2) * (tangent * cos(angle) + bitangent * sin(angle));
+                     accum += incidentRadiance(origin, ray, farT, skyPath, primaryRays);

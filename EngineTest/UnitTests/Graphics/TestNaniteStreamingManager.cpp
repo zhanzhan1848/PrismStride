@@ -704,6 +704,34 @@ bool ProcessAndComplete(NaniteStreamingManager& manager, MockRHIDeviceForStreami
     return true;
 }
 
+TestResult TestPressureProtection() {
+    MockRHIDeviceForStreaming device;
+    NaniteStreamingManager manager;
+    NaniteStreamingConfig config{};
+    config.page_pool_size_bytes = 1024;
+    config.page_size_bytes = 256;
+    config.enable_meshlet_page_draw = true;
+    TEST_ASSERT(manager.Initialize(&device, config) && !manager.CanWithdrawPagePool(), "no completion");
+    manager.OnFenceCompleted(1, 1);
+    TEST_ASSERT(manager.CanWithdrawPagePool(), "cold pool at a completed boundary");
+    StreamingCommands commands(device);
+    RHIMeshlet header{};
+    TEST_ASSERT(commands.Begin() && manager.RecordMeshletPage(commands, 5, 1, {&header, 1}, 2, 0).range &&
+                !manager.CanWithdrawPagePool(), "protect recorded table");
+    manager.RecordPageDraw(0);
+    TEST_ASSERT(commands.End() && commands.Submit() && manager.OnDrawSubmitted(2, 0, 2) &&
+                !manager.CanWithdrawPagePool() && commands.WaitForCompletion(), "protect in-flight use");
+    manager.OnFenceCompleted(2, 2);
+    TEST_ASSERT(manager.CanWithdrawPagePool(), "completed merged headers are reconstructible");
+    SetupMockResourceManager(manager);
+    manager.RequestCluster(5, 1, 1, {});
+    TEST_ASSERT(!manager.CanWithdrawPagePool(), "queued asset request");
+    TEST_ASSERT(ProcessAndComplete(manager, device, 3) && manager.IsClusterResident(5, 1) &&
+                !manager.CanWithdrawPagePool(), "asset-local page remains protected");
+    TEST_ASSERT(manager.Shutdown(), "shutdown after completed upload");
+    return TestResult::Passed;
+}
+
 TestResult TestP1QueuedRequests() {
     MockRHIDeviceForStreaming device;
     NaniteStreamingManager manager;
@@ -1111,6 +1139,7 @@ int main() {
     suite.AddTestCase(TestCase("MergedGeometryRanges", []() -> TestResult {
         return TestMergedGeometryRanges() ? TestResult::Passed : TestResult::Failed;
     }));
+    suite.AddTestCase(TestCase("PressureProtection", TestPressureProtection));
     suite.AddTestCase(TestCase("P1QueuedRequests", TestP1QueuedRequests));
     suite.AddTestCase(TestCase("P1FailureAndRetry", TestP1FailureAndRetry));
     suite.AddTestCase(TestCase("P1InFlightSceneRebind", TestInFlightSceneRebind));

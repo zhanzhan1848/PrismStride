@@ -76,7 +76,7 @@ class NaniteStreamingManager;
 class StandardRenderPipeline : public RenderPipeline {
 public:
     StandardRenderPipeline() = default;
-    enum class BounceSubmission { SingleList, SynchronousRows };
+    enum class BounceSubmission { SingleList, SynchronousRows, SynchronousVulkanTest };
     explicit StandardRenderPipeline(bool vulkan_world_gi, BounceSubmission bounce = BounceSubmission::SingleList);
     bool WorldGIReady() const;
     // Native parity fixture only. Keep world shadow, deferred, SC, DDGI and
@@ -121,6 +121,26 @@ public:
     bool SetFluidPreviewStudio(bool enabled);
 
     const PipelineStatistics& GetStats() const { return stats_; }
+    const GIAdaptiveGovernor& GetGIGovernor() const { return gi_governor_; }
+    // One borrowed frame. The governor remains the only writer of GI budgets.
+    void SetNextGIPermission(GIAdaptiveGovernor::Permission permission) { gi_permission_ = permission; }
+    void ReplayGITier(f32 tier) {
+        gi_governor_.ReplayTier(tier);
+        gi_permission_ = GIAdaptiveGovernor::Permission::Hold;
+    }
+    bool MultiBounceConfigured() const { return world_bounce_reference_.MultiBounceConfigured(); }
+    std::pair<u32, u32> RenderExtent() const { return {render_width_, render_height_}; }
+    // Vulkan borrowed-command host, opt-in before initialization. Manual
+    // sampling and the screen-space sun cache retain their existing priority.
+    void EnableAdaptiveLights(u32 seed) { adaptive_seed_ = seed; }
+    void RequestTemporalLights(bool want, bool rejectSecondForTest = false) {
+        temporal_requested_ = want;
+        // The request is made before the next frame captures its lights
+        // and updates its GI governor. Keep the source of the cost vote.
+        if (want) requested_workload_ = LightWorkloadNow();
+        reject_history_for_test_ = rejectSecondForTest;
+    }
+    bool SampledLightingConfigured() const { return world_light_sampling_seed_.has_value(); }
     const WorldLightProfile& GetWorldLightProfile() const { return world_light_profile_; }
 
     /// P1 shared resource ledger (A-group observability). Both on-demand candidates default OFF.
@@ -156,6 +176,14 @@ public:
     bool CommitResourceSubmission(u32 slot, rhi::SyncHandle fence, bool submitted);
     bool CommitResourceSubmission(u32 slot, rhi::SyncHandle fence, bool submitted,
                                   rhi::CommandBufferHandle command, u64 serial);
+    // Borrowed swapchain list. Commit its receipt exactly once before calling.
+    // Only the bounce history is resolved here. The host retains the list and fence.
+    [[nodiscard]] bool WaitForBorrowedBounceFrame(rhi::SyncHandle fence, bool committed) {
+        if (bounce_submission_ != BounceSubmission::SynchronousVulkanTest) return false;
+        const bool completed = committed && device_->WaitForSync(fence, ~u32(0));
+        world_bounce_reference_.ResolveRecording(completed);
+        return completed;
+    }
     bool DrainResourceSubmissions();
     // Synchronous hosts keep ownership on success. On failure this function
     // destroys the command or holds it until a confirmed graphics drain.
@@ -163,6 +191,7 @@ public:
                                    rhi::CommandBufferHandle handle, bool submitted);
     bool RecoverPendingSubmission() { return !uncertain_submission_ || DrainResourceSubmissions(); }
     const rhi::GraphicsSubmissionTimeline& ResourceSubmissions() const { return resource_submissions_; }
+    nanite::NaniteStreamingManager* GetStreamingManager() { return streaming_manager_; }
     const nanite::NaniteStreamingManager* GetStreamingManager() const { return streaming_manager_; }
 
     /// Override specific quality flags. Call AFTER SetLumenConfig — triggers re-init of Lumen passes.
@@ -745,6 +774,18 @@ private:
     bool segmented_bounce_{};
     bool force_legacy_lighting_for_test_ = false;
     bool world_lights_enabled_ = false;
+    struct LightWorkload {
+        u64 ids;
+        float giScale;
+        bool giFixed;
+        bool operator==(const LightWorkload&) const = default;
+    };
+    LightWorkload LightWorkloadNow() const {
+        return {world_light_profile_.ids, gi_governor_.Scale(), gi_governor_.FixedScale() > 0};
+    }
+    LightWorkload requested_workload_{};
+    std::optional<u32> adaptive_seed_;
+    bool temporal_requested_{}, reject_history_for_test_{}, adaptive_proposal_{};
     std::optional<u32> world_light_sampling_seed_; // Vulkan main view, selected with the shader
     bool world_bounce_requested_ = false;
     int sky_display_mode_{-1};
@@ -982,6 +1023,7 @@ private:
 
     // T4.1: frame-rate-driven GI quality governor (FPS ≥ 30 floor).
     GIAdaptiveGovernor gi_governor_;
+    std::optional<GIAdaptiveGovernor::Permission> gi_permission_;
     u32 gi_base_probe_budget_ = 0;   // full-quality DDGI probe update count
     u32 gi_base_page_budget_ = 0;    // full-quality LightEval page budget
     // GI 能量所有权修复 Phase 5a: GIHistoryValidity 最小版——灯光修改事件

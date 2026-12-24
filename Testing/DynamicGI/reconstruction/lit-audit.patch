@@ -1,0 +1,50 @@
+--- WorldBounceReference.comp
++++ WorldBounceReference.comp
+@@ -189,6 +189,9 @@
+ }
+
++// V5 audit uses scattered light, never the coverage alpha of an escape.
++float litDistance;
+ vec4 incidentRadiance(vec3 origin, vec3 ray, float farT, uint pathIndex, inout uint rays) {
+     ++rays;
++    litDistance = 0.0;
+     vec3 p, n, reflectance;
+     uvec3 identity;
+@@ -288,4 +291,6 @@
+         light += bouncePi * worldSkyIncident(diffuseSky, skySampler, p, n, xi);
+     }
++    if (any(greaterThan(reflectance * light, vec3(0))))
++        litDistance = length(p - origin);
+     return vec4(emitted + reflectance * light / bouncePi, 1.0);
+ }
+@@ -490,4 +495,5 @@
+         barrier();
+
++        vec4 hits = vec4(0.0);
+         if (laneValid && !reused) {
+             vec3 geom;
+@@ -542,4 +548,5 @@
+                     vec3 ray = fn * sqrt(1.0 - r2) + sqrt(r2) * (tangent * cos(angle) + bitangent * sin(angle));
+                     accum += incidentRadiance(origin, ray, farT, skyPath, primaryRays);
++                    if (litDistance > 0.0) hits.x += 1.0;
+                 }
+             }
+@@ -556,5 +563,9 @@
+         }
+
+-        sums[lane] = laneValid ? laneValue : vec4(0.0);
++        // The fine field reconstructs from history and uses only the size of
++        // the coarse output. All per-tile counts fit exactly in half floats.
++        bool auditHits = (frame.counts.w & 0x400u) != 0u;
++        hits.y = float(hits.x > 0.0);
++        sums[lane] = auditHits ? hits : (laneValid ? laneValue : vec4(0.0));
+         sharedCounts[lane] = laneValid ? 1u : 0u;
+         barrier();
+@@ -568,5 +579,6 @@
+         if (lane == 0u) {
+             uint cnt = sharedCounts[0];
+-            imageStore(outputIrradiance, tile, cnt > 0u ? sums[0] / float(cnt) : vec4(0.0));
++            imageStore(outputIrradiance, tile, auditHits ? sums[0] :
++                       (cnt > 0u ? sums[0] / float(cnt) : vec4(0.0)));
+             tileWorkState = (sharedStateFlags & 1u) == 0u ? 0u : ((sharedStateFlags & 2u) != 0u ? 1u : 2u);
+         }

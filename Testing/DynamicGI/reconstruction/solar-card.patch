@@ -1,0 +1,220 @@
+--- WorldBounceReference.comp
++++ WorldBounceReference.comp
+@@ -107,4 +107,23 @@
+ }
+
++bool readBounceCard(uint first, uint end, uint owner, vec3 p, vec3 ray, inout vec3 n, inout vec3 reflectance) {
++    float best = 1e30;
++    for (uint i = first; i < end; ++i) {
++        SurfaceCacheCard c = cards.data[i];
++        if (c.mesh_instance_id != owner) continue;
++        vec3 rho; float key;
++        if (!scQueryCardCandidate(c,p,-ray,0.0001,cardDepth,cardAlbedo,vec3(0),rho,key) || key >= best) continue;
++        vec2 uv;
++        if (!worldToCardUVMarginPad(p,c,uv,1.0/float(max(c.resolution,1u)),0.0)) continue;
++        ivec2 xy = ivec2(clamp(uv,vec2(c.atlas_offset_x,c.atlas_offset_y),
++                             vec2(c.atlas_offset_x+c.resolution-1u,c.atlas_offset_y+c.resolution-1u)));
++        if (texelFetch(cardAlbedo,xy,0).a < 0.5) continue;
++        vec3 materialNormal = octDecode(texelFetch(cardNormal,xy,0).rg);
++        if (dot(materialNormal,-ray) <= 0.0) continue;
++        reflectance = rho; n = materialNormal; best = key;
++    }
++    return best != 1e30;
++}
++
+ // Return emission and coverage separately from the diffuse scattering data.
+ // Misses, missing cards and black surfaces cannot extend a diffuse path.
+@@ -130,20 +149,6 @@
+     uint first = lookup._pad0, end = lookup._pad1;
+     if (end <= first || end > limit) {first = 0u; end = limit;}
+-    float best = 1e30;
+-    for (uint i = first; i < end; ++i) {
+-        SurfaceCacheCard c = cards.data[i];
+-        if (c.mesh_instance_id != owner) continue;
+-        vec3 rho; float key;
+-        if (!scQueryCardCandidate(c,p,-ray,0.0001,cardDepth,cardAlbedo,vec3(0),rho,key) || key >= best) continue;
+-        vec2 uv;
+-        if (!worldToCardUVMarginPad(p,c,uv,1.0/float(max(c.resolution,1u)),0.0)) continue;
+-        ivec2 xy = ivec2(clamp(uv,vec2(c.atlas_offset_x,c.atlas_offset_y),
+-                             vec2(c.atlas_offset_x+c.resolution-1u,c.atlas_offset_y+c.resolution-1u)));
+-        if (texelFetch(cardAlbedo,xy,0).a < 0.5) continue;
+-        vec3 materialNormal = octDecode(texelFetch(cardNormal,xy,0).rg);
+-        if (dot(materialNormal,-ray) <= 0.0) continue;
+-        reflectance = rho; n = materialNormal; best = key;
+-    }
+-    if (best == 1e30) return vec4(emitted, any(greaterThan(emitted,vec3(0))) ? 1.0 : 0.0);
++    bool foundCard = readBounceCard(first, end, owner, p, ray, n, reflectance);
++    if (!foundCard) return vec4(emitted, any(greaterThan(emitted,vec3(0))) ? 1.0 : 0.0);
+     return vec4(emitted,1);
+ }
+@@ -392,9 +397,50 @@
+ }
+
+-// V5 single sun. A tight pair of light-space depth bounds suggests a
+-// possible lit surface, never its radiance or visibility from this receiver.
+-vec3 discoverSurface(vec3 p, vec3 n, uint at) {
+-    if (worldSun.bounds.length() < 5 + 2 * 256 * 256 ||
+-        !worldSunOwner(0u, worldLights.records[0])) return vec3(0);
++// One potential reflector per refreshed receiver. None of this estimate
++// enters the integral. The actual ray still checks coverage and both paths.
++struct Reflector {
++    vec4 pointY;
++    vec3 normal;
++    uint receiver;
++    vec3 origin;
++    uint plane;
++};
++shared Reflector seeds[64];
++
++// Find the full-cell triangle that supplied the lower bound, not just the
++// first triangle sorted by its highest vertex. Bound the scan to a small prefix.
++uint projectedOwner(ivec2 q, float lower, out float height) {
++    const int cells = 256 * 256;
++    uint indices = floatBitsToUint(worldSun.bounds[4].w);
++    uint ids = floatBitsToUint(worldSun.bounds[2].w);
++    vec4 span = worldSun.bounds[5 + 2*cells + q.y*256 + q.x];
++    if (span.x < 0.0) return frame.counts.y;
++    for (uint i = 0u; i < min(8u, uint(span.y)); ++i) {
++        uint offset = floatBitsToUint(span.x) + i;
++        uint id = floatBitsToUint(worldSun.bounds[indices + offset/4u][offset%4u]);
++        int t = 5 + 3*cells + 3*int(id);
++        vec4 a = worldSun.bounds[t], e = worldSun.bounds[t+1], f = worldSun.bounds[t+2];
++        if (a.w < lower) break;
++        vec2 d = vec2(q) + 0.5 - a.xy, g = f.xy - e.xy;
++        float z = a.z + dot(d, vec2(e.z, f.z));
++        if (f.w <= 1e-12 || abs((z - e.w) - lower) > worldSun.bounds[3].w) continue;
++        vec3 sides = vec3(e.x*d.y-e.y*d.x, d.x*f.y-d.y*f.x,
++                          g.x*(d.y-e.y)-g.y*(d.x-e.x));
++        vec3 radius = 0.5*vec3(abs(e.x)+abs(e.y),abs(f.x)+abs(f.y),abs(g.x)+abs(g.y));
++        if (any(lessThanEqual(sides, radius))) continue;
++        uvec4 pair = floatBitsToUint(worldSun.bounds[ids + id/2u]);
++        uint instance = (id & 1u) == 0u ? pair.x : pair.z;
++        height = z;
++        return geometryInstances.data[instance].identity.y;
++    }
++    return frame.counts.y;
++}
++
++vec4 solarCard(vec3 p, vec3 n, uint at, out vec3 sourceNormal) {
++    sourceNormal = vec3(0);
++    if (worldSun.bounds.length() < 5 + 3 * 256 * 256 ||
++        !worldSunOwner(0u, worldLights.records[0]) || worldSun.bounds[3].z != 256.0 ||
++        floatBitsToUint(worldSun.bounds[4].w) == 0u || floatBitsToUint(worldSun.bounds[2].w) == 0u)
++        return vec4(0);
+     vec4 u = worldSun.bounds[0], v = worldSun.bounds[1];
+     vec3 sun = worldSun.bounds[2].xyz;
+@@ -405,6 +451,7 @@
+     float angle = float(at * 2654435769u) * (2.0 * bouncePi / 4294967296.0);
+     vec2 spiral = vec2(cos(angle), sin(angle));
+-    vec3 axis = vec3(0);
+-    float best = 0.0;
++    ivec2 cell = ivec2(0);
++    float best = 0.0, floorZ = 0.0;
++    vec3 geometric = vec3(0);
+     for (int j = 0; j < 12; ++j) {
+         vec2 samplePos = planar + spiral * (0.8 * float(j + 1));
+@@ -431,8 +478,63 @@
+         if (score > best) {
+             best = score;
++            cell = q;
++            floorZ = lo;
++            geometric = face;
++        }
++    }
++    if (best <= 0.0) return vec4(0);
++    float z;
++    uint owner = projectedOwner(cell, floorZ, z);
++    if (owner >= min(frame.counts.y, uint(owners.data.length()))) return vec4(0);
++    SurfaceCacheCardLookup directory = owners.data[owner];
++    uint first = directory._pad0, end = directory._pad1;
++    if (first >= end || end > min(frame.counts.x, uint(cards.data.length()))) return vec4(0);
++    vec2 offset = (vec2(cell) + 0.5) * grid.xy - planar;
++    vec3 delta = u.xyz * offset.x + v.xyz * offset.y + sun * (z - height);
++    vec3 rho = vec3(0);
++    readBounceCard(first, end, owner, p + delta, normalize(delta), sourceNormal, rho);
++    vec4 light = worldLights.records[0].colorIntensity;
++    vec3 reflected = rho * light.rgb * (light.w * max(dot(sourceNormal, sun), 0.0) / bouncePi);
++    // Convert projected area with the triangle plane, not the material normal.
++    // Use the material normal above only to estimate reflected radiance.
++    sourceNormal = geometric;
++    return vec4(p + delta, dot(reflected, vec3(0.2126, 0.7152, 0.0722)));
++}
++
++// An immediate neighborhood is a proxy for support in both reconstruction
++// footprints. Do not share across a workgroup edge or read live history.
++vec3 supportedDirection(uint lane, vec3 p, vec3 n, vec3 g, float footprint) {
++    ivec2 center = ivec2(int(lane & 7u), int(lane >> 3u));
++    vec3 axis = vec3(0);
++    float best = 0.0;
++    uint support = 0u;
++    for (int y = -1; y <= 1; ++y) for (int x = -1; x <= 1; ++x) {
++        ivec2 q = center + ivec2(x, y);
++        if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(8)))) continue;
++        Reflector other = seeds[q.y * 8 + q.x];
++        if (other.receiver == 0u) continue;
++        vec3 v = other.origin - p;
++        vec3 sn = normalize(unpackUnorm4x8(other.receiver).xyz * 2.0 - 1.0);
++        vec3 sg = octDecode(unpackUnorm2x16(other.plane));
++        float tol = max(0.001, 2.0 * footprint + 0.006 * length(v));
++        if (dot(n, sn) < 0.90 || dot(g, sg) < 0.94 ||
++            max(abs(dot(g, v)), abs(dot(sg, v))) > tol) continue;
++        ++support;
++        if (other.pointY.w <= 0.0) continue;
++        vec3 delta = other.pointY.xyz - p;
++        float d2 = dot(delta, delta);
++        if (d2 < 0.25) continue;
++        vec3 dir = delta * inversesqrt(d2);
++        float receive = dot(n, dir);
++        if (receive <= 0.21) continue;
++        // One projected cell. Its common area cancels in the ranking.
++        float tilt = max(0.1, dot(other.normal, worldSun.bounds[2].xyz));
++        float score = other.pointY.w * receive * dot(other.normal, -dir) / (tilt * d2);
++        if (score > best) {
++            best = score;
+             axis = dir;
+         }
+     }
+-    return axis;
++    return support >= 3u ? axis : vec3(0);
+ }
+
+@@ -546,12 +648,23 @@
+                 : vec4(0.0);
+         }
++        vec3 geom = fn;
++        vec3 origin = fp + 0.0002 * fn;
++        seeds[lane].receiver = 0u;
++        if (laneValid && !reused) {
++            bool planeValid = receiverPlane(fpixel, fdepth, full, fp, geom);
++            if (!planeValid) geom = fn;
++            if (dot(geom, fn) < 0.0) geom = -geom;
++            if (planeValid && frame.counts.z == 256u && !extend && rc.y == 0u &&
++                worldSkySamples() == 0u && worldLightCount() == 1u && worldLights.records[0].identity.y == 0u) {
++                seeds[lane].receiver = packedRawN;
++                seeds[lane].origin = fp;
++                seeds[lane].plane = packUnorm2x16(octEncode(geom));
++                seeds[lane].pointY = solarCard(origin, fn, at, seeds[lane].normal);
++            }
++        }
+         barrier();
+
+         vec4 hits = vec4(0.0);
+         if (laneValid && !reused) {
+-            vec3 geom;
+-            if (!receiverPlane(fpixel, fdepth, full, fp, geom)) geom = fn;
+-            if (dot(geom, fn) < 0.0) geom = -geom;
+-            vec3 origin = fp + 0.0002 * fn;
+             GeometryNode root = geometryTop.data[0];
+             float farT = length(max(abs(root.hi.xyz - origin), abs(root.lo.xyz - origin))) + 0.01;
+@@ -573,7 +686,8 @@
+             uint b = spacetimeRank64(uvec2(fxy), age);
+             vec3 axis = vec3(0);
+-            if (!guided && count == 256u && !extend && rc.y == 0u &&
+-                worldSkySamples() == 0u && worldLightCount() == 1u && worldLights.records[0].identity.y == 0u)
+-                axis = discoverSurface(origin, fn, at);
++            if (!guided && seeds[lane].receiver != 0u) {
++                float footprint = length(worldAt(vec2(fpixel) + vec2(1, 0), fdepth, vec2(full)) - fp);
++                axis = supportedDirection(lane, fp, fn, geom, footprint);
++            }
+             bool mixture = dot(axis, axis) > 0.0;
+             uint reserved = reservedRay(at);

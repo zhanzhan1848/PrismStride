@@ -1,0 +1,130 @@
+--- WorldBounceReference.comp
++++ WorldBounceReference.comp
+@@ -384,4 +384,56 @@
+ }
+
++// A positive exploratory hit, not its radiance, survives one phase.
++// Alpha of the packed receiver normal is otherwise 255. Codes 1..224
++// identify one of 4 ordinary or 3 mixture exploration paths and a log range.
++vec3 explore(vec3 n, uint b, uint k, bool mixture) {
++    uint i = k * 64u + (b ^ k ^ ((b >> 2u) & 3u));
++    float r2 = (float(i) + 0.5) / (mixture ? 192.0 : 256.0);
++    float az = mixture ? unitPhase(b) + float(k) / 3.0 : unitPhase(i);
++    return orientedDirection(n, sqrt(1.0 - r2), (az + 0.137) * (2.0 * bouncePi));
++}
++
++vec3 litProposal(vec3 fp, vec3 fn, vec3 geom, float footprint, ivec2 fine, uint age) {
++    uint prev = (age + 15u) & 15u;
++    vec4 pose = frame.poses[prev];
++    if (pose.z < 0.5) return vec3(0);
++    vec4 clip = frame.forward[prev] * vec4(fp, 1.0);
++    if (clip.w <= 0.0) return vec3(0);
++    vec2 uv = (clip.xy / clip.w + pose.xy) * vec2(0.5, -0.5) + 0.5;
++    vec2 off = vec2((float(prev) + 0.5) / 16.0, fract(unitPhase(prev) + 1.0 / 32.0));
++    ivec2 base = ivec2(floor(uv * vec2(fine) - off));
++    float best = 16.0 * footprint;
++    uint code = 0u, b = 0u;
++    vec3 delta = vec3(0), normal = vec3(0);
++    for (int j = 0; j < 4; ++j) {
++        ivec2 q = base + ivec2(j & 1, j >> 1);
++        if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, fine))) continue;
++        uint index = (prev * uint(fine.y) + uint(q.y)) * uint(fine.x) + uint(q.x);
++        uvec4 key = history.entries[index].key;
++        uint tag = key.w >> 24u;
++        if (tag == 0u || tag == 255u) continue;
++        vec3 v = uintBitsToFloat(key.xyz) - fp;
++        float d = length(v);
++        vec3 sn = normalize(unpackUnorm4x8(key.w).xyz * 2.0 - 1.0);
++        if (d >= best || dot(fn, sn) < 0.90) continue;
++        vec3 sg = octDecode(unpackUnorm2x16(history.entries[index].irradiance.z));
++        if (dot(geom, sg) < 0.94 ||
++            max(abs(dot(geom, v)), abs(dot(sg, v))) > 2.0 * footprint + 0.006 * d) continue;
++        best = d;
++        delta = v;
++        normal = sn;
++        b = spacetimeRank64(uvec2(q), prev);
++        code = tag;
++    }
++    if (code == 0u) return vec3(0);
++    uint index = (code - 1u) >> 5u;
++    float range = exp2(float((code - 1u) & 31u) / 3.0 - 3.0);
++    if (range < 3.0 * best) return vec3(0);
++    vec3 incoming = explore(normal, b, index & 3u, index >= 4u);
++    vec3 axis = normalize(delta + 0.0002 * (normal - fn) + range * incoming);
++    // Keep the entire cap above the current hemisphere horizon.
++    return dot(axis, fn) > 0.21 ? axis : vec3(0);
++}
++
+ void main() {
+     ivec2 tile = ivec2(gl_WorkGroupID.xy);
+@@ -471,5 +523,6 @@
+             atomicOr(sharedStateFlags, 1u);
+             if (!onlyThird && (rc.y == 0u || cacheHit) && (frame.counts.w & 0x100u) != 0u &&
+-                history.entries[at].key.w == packedRawN &&
++                history.entries[at].key.w != 0u &&
++                (history.entries[at].key.w | 0xff000000u) == packedRawN &&
+                 history.entries[at].irradiance.w == depthBits) {
+                 reused = true;
+@@ -498,5 +551,6 @@
+         if (laneValid && !reused) {
+             vec3 geom;
+-            if (!receiverPlane(fpixel, fdepth, full, fp, geom)) geom = fn;
++            bool havePlane = receiverPlane(fpixel, fdepth, full, fp, geom);
++            if (!havePlane) geom = fn;
+             if (dot(geom, fn) < 0.0) geom = -geom;
+             vec3 origin = fp + 0.0002 * fn;
+@@ -519,4 +573,14 @@
+             uint nRays = max(count >> 6u, 1u);
+             uint b = spacetimeRank64(uvec2(fxy), age);
++            vec3 axis = vec3(0);
++            if (havePlane && !guided && count == 256u && !extend && rc.y == 0u &&
++                worldSkySamples() == 0u && worldLightCount() == 1u && worldLights.records[0].identity.y == 0u) {
++                float footprint = length(worldAt(vec2(fpixel) + vec2(1, 0), fdepth, vec2(full)) - fp);
++                axis = litProposal(fp, fn, geom, footprint, fine, age);
++            }
++            bool mixture = dot(axis, axis) > 0.0;
++            const float cap = 0.98;
++            float strongest = 0.0;
++            uint proposal = 255u;
+             vec4 accum = vec4(0.0);
+             vec3 tail = vec3(0);
+@@ -547,6 +611,29 @@
+                     float angle = (unitPhase(i) + 0.137) * 2.0 * bouncePi;
+                     vec3 ray = fn * sqrt(1.0 - r2) + sqrt(r2) * (tangent * cos(angle) + bitangent * sin(angle));
+-                    accum += incidentRadiance(origin, ray, farT, skyPath, primaryRays);
+-                    if (litDistance > 0.0) hits.x += 1.0;
++                    bool aimed = mixture && k == 3u;
++                    float weight = 1.0;
++                    if (mixture) {
++                        // Three cosine strata span the whole hemisphere. The fourth
++                        // ray is uniform in the cap. Balance weights apply to both.
++                        ray = aimed ? orientedDirection(axis, mix(1.0, cap, (float(b) + 0.5) / 64.0),
++                                                      (unitPhase(b) + 0.618034) * 2.0 * bouncePi)
++                                    : explore(fn, b, k, true);
++                        float cosine = dot(fn, ray);
++                        float cone = dot(axis, ray) >= cap ? 0.5 / (1.0 - cap) : 0.0;
++                        weight = 4.0 * cosine / (3.0 * cosine + cone);
++                    }
++                    vec4 Li = incidentRadiance(origin, ray, farT, skyPath, primaryRays);
++                    accum += vec4(Li.rgb * weight, Li.a);
++                    if (aimed) hits.z += 1.0;
++                    if (litDistance > 0.0) {
++                        hits.x += 1.0;
++                        if (aimed) hits.w += 1.0;
++                        float y = dot(Li.rgb, vec3(0.2126, 0.7152, 0.0722));
++                        if (!aimed && y > strongest && litDistance >= 0.125) {
++                            uint bin = uint(min(31.0, round((log2(litDistance) + 3.0) * 3.0)));
++                            proposal = 1u + 32u * (k + (mixture ? 4u : 0u)) + bin;
++                            strongest = y;
++                        }
++                    }
+                 }
+             }
+@@ -555,5 +642,6 @@
+             if (onlyThird && !cacheHit) laneValue.rgb = vec3(0);
+             if (rc.y != 0u && !onlyThird) laneValue.rgb = onlySecond ? cachedE : laneValue.rgb + cachedE;
+-            history.entries[at].key = uvec4(floatBitsToUint(fp), packedRawN);
++            uint tagged = (packedRawN & 0x00ffffffu) | (proposal << 24u);
++            history.entries[at].key = uvec4(floatBitsToUint(fp), tagged);
+             history.entries[at].irradiance = uvec4(
+                 packHalf2x16(laneValue.xy),

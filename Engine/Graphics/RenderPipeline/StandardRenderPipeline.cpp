@@ -358,7 +358,8 @@ WorldLightBinding StandardRenderPipeline::UploadWorldLights(rendergraph::RenderG
             frame.surface_geometry_bytes = size;
         }
     }
-    if (geometryReady && world_light_sampling_seed_ && !full && !wlg2) {
+    if (geometryReady && (world_light_sampling_seed_ ||
+        (temporal_requested_ && deferred_module_->CanSwitchLights())) && !full && !wlg2) {
         if (di_box_digest_ != rasterGeometryDigest) {
             di_empty_box_ = BuildLightEmptyBox(surface_cache_pass_->GetCertifiedSceneGeometry(), camera_position_);
             di_box_digest_ = rasterGeometryDigest;
@@ -766,9 +767,39 @@ void StandardRenderPipeline::UploadWorldLightCandidates(u32 index, bool wlg2, Wo
         const auto& instances = scene_snapshot_->GetInstanceData();
         const std::span<const InstanceData> receivers{instances.data(), static_cast<std::size_t>(instances.size())};
         candidate_words_ = BuildWorldLightGrid(receivers, world_light_records_, capacity);
-        if (world_light_sampling_seed_)
+        // Keep the WLS1 suffix valid when only the PSO changes. Exact WLG1
+        // uses the original offsets and never reads beyond the cell lists.
+        adaptive_proposal_ = false;
+        di_points_ = {};
+        if (world_light_sampling_seed_ || (deferred_module_->CanSwitchLights() && world_light_records_.size() <= 4096)) {
+            const auto before = candidate_words_.size();
             di_points_ = AppendWorldLightSampling(candidate_words_, world_light_records_,
-                                                  *world_light_sampling_seed_);
+                                                  world_light_sampling_seed_.value_or(adaptive_seed_.value_or(0)));
+            adaptive_proposal_ = candidate_words_.size() > before;
+            // Opt-in P8D variants only. Certify the whole tail (including
+            // the exact hero) once per snapshot, without reordering lights.
+            const char* dense = std::getenv("PRIMAL_P8D_DENSE_POINTS");
+            if (adaptive_proposal_ && dense && std::strcmp(dense, "1") == 0 &&
+                deferred_module_->CanSwitchLights() && world_light_records_.size() > 32 &&
+                world_light_records_.front().identity[1] == 0u) {
+                const auto first = world_light_records_.begin() + 1;
+                auto low = first->position_range, high = low;
+                const bool simple = std::all_of(first, world_light_records_.end(), [&](const auto& l) {
+                    const auto& p = l.position_range;
+                    low.x = std::min(low.x, p.x); high.x = std::max(high.x, p.x);
+                    low.y = std::min(low.y, p.y); high.y = std::max(high.y, p.y);
+                    low.z = std::min(low.z, p.z); high.z = std::max(high.z, p.z);
+                    return l.identity[1] == 1u && !l.identity[2] && l.identity[3];
+                });
+                if (simple) {
+                    // WLD1 = WLS1 + world-space point bounds. Older sampling
+                    // shaders reject this table and retain exact traversal.
+                    candidate_words_[before] = 0x574c4431u;
+                    for (float v : {low.x, low.y, low.z, high.x, high.y, high.z})
+                        candidate_words_.push_back(std::bit_cast<u32>(v));
+                }
+            }
+        }
         candidate_lights_=world_light_records_;
         candidate_cell_capacity_=capacity;
         candidate_scene_epoch_=surface_scene_epoch_;
@@ -2315,6 +2346,7 @@ bool StandardRenderPipeline::CommitResourceSubmission(u32 slot, SyncHandle fence
         return false;
     }
     latest_graphics_fence_ = fence;
+    if (deferred_module_) deferred_module_->NoteLightSubmission(ticket);
     recorded_surface_cache_ = false;
     RefreshCandidateReceipt();
     return !streaming_manager_ || streaming_manager_->OnDrawSubmitted(frameCount_, slot, ticket);
@@ -2870,8 +2902,13 @@ void StandardRenderPipeline::InitializeSubsystems() {
             if (!code.empty()) reconstruct = device_->CreateShader(code.data(), code.size(), ShaderStage::Compute,
                                                                    isMetalBounce ? "worldBounceReconstruct" : "main");
         }
+        // Zero excludes asynchronous owners. The Sponza fixture has 32,640
+        // fine receivers, and can explicitly request room for retained keys.
+        u32 cacheSlotLimit = bounce_submission_ == BounceSubmission::SynchronousRows ? 8192u : 0u;
+        if (bounce_submission_ == BounceSubmission::SynchronousVulkanTest && wlPlatform == RHIPlatform::Vulkan)
+            cacheSlotLimit = 65536u;
         if (!world_bounce_reference_.Initialize(*device_,shader,render_width_,render_height_,bounceSamples,spacing,
-                                                reconstruct,order,bounce_submission_ == BounceSubmission::SynchronousRows))
+                                                reconstruct,order,cacheSlotLimit))
             PRIMAL_LOG_STREAM(Error,"Render") << "[WorldBounceReference] initialization failed";
     }
     world_shadow_pages_ = 0;
@@ -3156,6 +3193,16 @@ void StandardRenderPipeline::InitializeSubsystems() {
                     } else {
                         PRIMAL_LOG_STREAM(Warn, "Render") << "[WorldLightSampling] shader unavailable, using exact lighting";
                     }
+                }
+                if (adaptive_seed_ && bounce_submission_ == BounceSubmission::SingleList &&
+                    !std::getenv("PRIMAL_VK_LIGHT_SAMPLING") &&
+                    wlPlatform == RHIPlatform::Vulkan && track_resource_submissions_ && world_light_profile_.enabled &&
+                    !MultiBounceConfigured() && device_->SupportsFragmentStorageWrites() &&
+                    render_width_ == 1920 && render_height_ == 1080 &&
+                    option("PRIMAL_VK_LIGHT_GRID") != "0" && option("PRIMAL_P4_WLG2") != "1") {
+                    deferred_module_->PrepareTemporalVariant(loadWorldShader(world_shadow_pages_ ?
+                        "Forward/DeferredLighting_world_atlas_temporal_sample" :
+                        "Forward/DeferredLighting_world_temporal_sample"));
                 }
                 if (!world_light_sampling_seed_)
                     world_light_shader_ = loadWorldShader(world_shadow_pages_ ? "Forward/DeferredLighting_world_atlas" :
@@ -7980,6 +8027,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         lightRecording = {cmdHandle, signalFence, device_->FrameSlotCompletions().Serial(bufferIndex)};
     }
     PollResourceSubmissions(bufferIndex);
+    const auto priorLights = light_snapshot_;
     p0rg::Scope observeGraph(renderGraph_.get(), "rwcb", frameCount_, bufferIndex,
                              render_width_, render_height_, targetDesc.size.x, targetDesc.size.y,
                              viewport_size_changed_, settings_.quality.enable_ssao && !screen_space_ao_suspended_);
@@ -8012,7 +8060,14 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     }
 
     // T4.1: governor tick — scale the GI budgets for this frame (FPS ≥ 30 floor).
-    gi_governor_.RecordFrame();
+    // UploadWorldLights may force an immediate return to exact on a
+    // changed light set, even when the prior frame requested retention.
+    if (gi_permission_ && priorLights != light_snapshot_ &&
+        deferred_module_ && deferred_module_->TemporalSelected())
+        gi_permission_ = GIAdaptiveGovernor::Permission::Hold;
+    gi_governor_.RecordFrame(std::chrono::steady_clock::now(),
+                             gi_permission_.value_or(GIAdaptiveGovernor::Permission::Normal));
+    gi_permission_.reset();
     cpu_stall_audit::GovernorScale(gi_governor_.Scale());
     if (ddgi_pass_ && ddgi_pass_->IsInitialized()) {
         ddgi_pass_->SetMaxProbesPerFrame(
@@ -8973,6 +9028,19 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             shadowOut = shadow_module_->AddPasses(graph, shadowIn);
         }
         const auto worldLights = UploadWorldLights(graph, cbIdx, false, worldSun, shadowOut);
+        if (deferred_module_->CanSwitchLights()) {
+            // The host's prior cost sample cannot override THIS frame's WLG1,
+            // capacity, projection or proposal availability.
+            const auto& p = world_light_profile_;
+            const bool ready = worldLights.grid_layout == 1 && adaptive_proposal_ && p.geometry &&
+                p.capacity == 32 && p.overflow >= 256 && p.litPoints >= 128 && p.packed <= 4096 &&
+                !p.projected && !p.pages && worldLights.di_points.unshadowed;
+            // Never enter on the previous population's votes. Once active,
+            // membership changes invalidate samples independently of storage.
+            const bool eligible = deferred_module_->TemporalSelected() || requested_workload_ == LightWorkloadNow();
+            deferred_module_->SelectTemporal(temporal_requested_ && ready && eligible,
+                resource_submissions_.Completed(), reject_history_for_test_);
+        }
         if (world_lights_enabled_ &&
             (worldLights.slot != cbIdx || worldLights.table == handles::INVALID_RESOURCE ||
              worldLights.table_bytes < 16 || (device_->GetPlatform() == RHIPlatform::Metal &&

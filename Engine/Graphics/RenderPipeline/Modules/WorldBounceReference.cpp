@@ -82,7 +82,7 @@ void WorldBounceReference::ResolveRecording(bool completed) {
 }
 
 bool WorldBounceReference::Initialize(RHIDeviceBase& device, ShaderHandle shader, u32 width, u32 height, u32 samples,
-                                      u32 spacing, ShaderHandle reconstructShader, Order order, bool synchronousOwner) {
+                                      u32 spacing, ShaderHandle reconstructShader, Order order, u32 cacheSlotLimit) {
     if (shader == handles::INVALID_SHADER) {
         if (reconstructShader != handles::INVALID_SHADER) device.DestroyShader(reconstructShader);
         return false;
@@ -104,8 +104,8 @@ bool WorldBounceReference::Initialize(RHIDeviceBase& device, ShaderHandle shader
         const u32 tiles = output_desc_.size.x * output_desc_.size.y;
         const u32 capacity = CacheOption("PRIMAL_WORLD_BOUNCE_CAPACITY", 8192);
         const u32 updates = CacheOption("PRIMAL_WORLD_BOUNCE_UPDATES", std::min(128u, tiles));
-        if (synchronousOwner && fine_field_ && samples == 256 && spacing == 64 && tiles <= 510 &&
-            capacity && capacity <= 8192 && !(capacity & (capacity - 1)) && updates && updates <= tiles) {
+        if (fine_field_ && samples == 256 && spacing == 64 && tiles <= 510 &&
+            capacity && capacity <= cacheSlotLimit && !(capacity & (capacity - 1)) && updates && updates <= tiles) {
             capacity_ = capacity;
             updates_ = updates;
         } else {

@@ -58,6 +58,12 @@ shared uvec2 pointPrefix; // unshadowed points, then all calibrated points
 // A spotlight footprint is a proposal for a bounce direction, never a radiance
 // or visibility estimate. The cosine component retains support on every surface.
 vec4 spotHitSphere(vec3 receiver, GeometryNode root) {
+#ifdef PRIMAL_P8D_DENSE_POINTS
+    // No spots in a certified snapshot, regardless of the receiver cell.
+    uint count = worldAnalyticCount();
+    if (densePointTable(WorldLightCandidates(0u, count, count, 0u, 0u, 0u)) != 0u)
+        return vec4(0);
+#endif
     uint selected = 0u;
     float maxWeight = 0.0;
     uvec2 prefix = uvec2(0u);
@@ -187,11 +193,13 @@ vec4 incidentRadiance(vec3 origin, vec3 ray, float farT, uint pathIndex, inout u
     vec3 p, n, reflectance;
     uvec3 identity;
     vec4 surface = traceSurface(origin, ray, farT, p, n, reflectance, identity);
+#ifndef PRIMAL_P8D_ONE_ONLY
     if ((frame.counts.w & 0x2000u) != 0u && frame.rc.x == 0u) {
         // Third-order diagnostic. Only the previous E2 publication can supply light.
         vec3 e = any(greaterThan(reflectance, vec3(0))) ? previousIrradiance(p, n, identity) : vec3(0);
         return vec4(reflectance * e / bouncePi, surface.a);
     }
+#endif
     if (!any(greaterThan(reflectance, vec3(0)))) return surface;
     vec3 emitted = surface.rgb;
     vec3 light = vec3(0);
@@ -252,6 +260,12 @@ vec4 incidentRadiance(vec3 origin, vec3 ray, float farT, uint pathIndex, inout u
         }
         prefix = points;
 #endif
+#ifdef PRIMAL_P8D_DENSE_POINTS
+        // The leading sun makes pointPrefix zero. Shade it first with the
+        // regular visibility path, then reuse the point-only integrator.
+        bool dense = densePointTable(candidates) != 0u;
+        if (dense) candidates.count = 1u;
+#endif
         for (uint ordinal=prefix; ordinal<candidates.count; ++ordinal) {
             uint i=worldCandidateIndex(candidates,ordinal);
             vec3 L, incoming;
@@ -259,6 +273,10 @@ vec4 incidentRadiance(vec3 origin, vec3 ray, float farT, uint pathIndex, inout u
                 if (worldLightSample(i, sampleIndex, p, n, L, incoming)) light += incoming * max(dot(n,L),0.0);
             }
         }
+#ifdef PRIMAL_P8D_DENSE_POINTS
+        if (dense)
+            for (uint i=1u; i<candidates.analytic; ++i) addUnshadowedPoint(i, p, n, light);
+#endif
 #ifdef PRIMAL_P4_LIGHT_AUDIT
         worldAuditLinear(light);
 #endif
@@ -369,11 +387,17 @@ void main() {
     uint phase = frame.counts.w & 0xffu;
     uint tileWorkState = 0u;
     uint primaryRays = 0u, secondaryRays = 0u;
+#ifdef PRIMAL_P8D_ONE_ONLY
+    // Isolated V5 shader package. No cache jobs or second leg in this run.
+    const bool extend = false, onlyThird = false, onlySecond = false;
+    const uvec4 rc = uvec4(0u);
+#else
     bool extend = frame.rc.y == 0u && (frame.counts.w & 0x800u) != 0u;
     bool onlyThird = (frame.counts.w & 0x2000u) != 0u;
     bool onlySecond = (frame.counts.w & 0x1000u) != 0u;
 
     uvec4 rc = frame.rc;
+#endif
     uint generation = frame.revision.x;
     bool previousValid = frame.revision.y != 0u;
 #define LOAD(i) work.state[(i)]
@@ -395,6 +419,11 @@ void main() {
 #undef RESERVE
 
     if ((frame.counts.w & 0x200u) != 0u && phase > 0u) {
+#ifdef PRIMAL_P8D_COHERENT_BOUNCE
+        // The low rank bit selects the azimuth half. Dispatch even rows,
+        // then odd rows, but retain all logical receiver indices and order.
+        lane = (lane & 7u) | ((lane & 24u) << 1u) | ((lane & 32u) >> 2u);
+#endif
         uint age = phase - 1u;
         ivec2 fine = ivec2(grid) * 8;
         ivec2 fxy = tile * 8 + ivec2(int(lane & 7u), int(lane >> 3u));

@@ -1,5 +1,6 @@
 #pragma once
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
+#include "Graphics/RHI/Core/RHIPassTimestampAudit.h"
 #include "Graphics/RHI/Platforms/Vulkan/PassTimestampTicket.h"
 #include "Graphics/RHI/Platforms/Vulkan/VulkanDevice.h"
 #include "Graphics/RHI/Platforms/Vulkan/VulkanCommandBuffer.h"
@@ -81,6 +82,14 @@ class Audit {
             if(!p.graphics){status="incomplete_recording";if(p.start&&p.end){called=true;result=vkGetQueryPoolResults(device_->GetNativeDevice(),data.pool,p.first,2,sizeof(q),q,sizeof(Q),VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
                 const auto evaluated=Evaluate(int32_t(result),q[0].available,q[1].available,q[0].tick,q[1].tick,validBits_,period_,elapsed);
                 status=evaluated.reason;ns=evaluated.nanoseconds;}}
+            if (observedCosts && !drained && !data.overflow && data.graphs == 1 &&
+                !p.occurrence && !std::strcmp(status, "accepted")) {
+                observedCosts->source = ticket->frame;
+                const double ms = double(ns) * 1e-6;
+                if (!std::strcmp(p.name, "FrameCommandBuffer")) observedCosts->frameMs = ms;
+                if (!std::strcmp(p.name, "DeferredLighting")) observedCosts->directMs = ms;
+                if (!std::strcmp(p.name, "WorldBounceReference")) observedCosts->bounceMs = ms;
+            }
             char duration[80];if(std::strcmp(status,"accepted")==0)std::snprintf(duration,sizeof(duration),"%.3Lf",ns);else std::snprintf(duration,sizeof(duration),"unavailable");
             char out[1024];std::snprintf(out,sizeof(out),"[VK_PASS_TIMESTAMP_AUDIT] source_frame=%llu read_frame=%llu slot=%u graph=%u pass=%s occurrence=%u begin_index=%u end_index=%u pool=%llu generation=%llu cmd=%llu fence=%llu ticket=%llu recorded_serial=%llu completion_serial=%s device_generation=%llu host_bound_ns=%.21Lg vk_called=%u vk_result=%d start_tick=%llu end_tick=%llu start_available=%llu end_available=%llu valid_bits=%u period_ns=%.9g elapsed_ns=%s status=%s",
                 (unsigned long long)ticket->frame,(unsigned long long)readFrame,slot,p.graph,p.name,p.occurrence,p.first,p.first+1,(unsigned long long)(uintptr_t)data.pool,(unsigned long long)ticket->generation,(unsigned long long)ticket->command,(unsigned long long)ticket->fence,(unsigned long long)ticket->ticket,(unsigned long long)ticket->serial,completion,(unsigned long long)owner_.binding.Generation(),elapsed,unsigned(called),int(result),(unsigned long long)q[0].tick,(unsigned long long)q[1].tick,(unsigned long long)q[0].available,(unsigned long long)q[1].available,validBits_,period_,duration,status);Log(out);

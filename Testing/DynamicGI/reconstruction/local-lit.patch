@@ -1,0 +1,68 @@
+--- WorldBounceReference.comp
++++ WorldBounceReference.comp
+@@ -384,12 +384,13 @@
+ }
+
+-// A positive exploratory hit, not its radiance, survives one phase.
+-// Alpha of the packed receiver normal is otherwise 255. Codes 1..224
+-// identify one of 4 ordinary or 3 mixture exploration paths and a log range.
+-vec3 explore(vec3 n, uint b, uint k, bool mixture) {
+-    uint i = k * 64u + (b ^ k ^ ((b >> 2u) & 3u));
+-    float r2 = (float(i) + 0.5) / (mixture ? 192.0 : 256.0);
+-    float az = mixture ? unitPhase(b) + float(k) / 3.0 : unitPhase(i);
+-    return orientedDirection(n, sqrt(1.0 - r2), (az + 0.137) * (2.0 * bouncePi));
++// The packed normal's unused alpha stores a positive exploration hit.
++// 1..128 encode a four-way ordinal and log range. Never publish the reserved
++// ray, even without a guide: future proposals cannot depend on this decision.
++uint reservedRay(uint at) {
++    // Stable PCG permutation of the fine point and phase, separate from
++    // the Bayer ranks. Omit each of the four strata with equal probability.
++    uint state = at * 747796405u + 2891336453u;
++    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
++    return (word ^ (word >> 22u)) & 3u;
+ }
+
+@@ -430,5 +431,7 @@
+     float range = exp2(float((code - 1u) & 31u) / 3.0 - 3.0);
+     if (range < 3.0 * best) return vec3(0);
+-    vec3 incoming = explore(normal, b, index & 3u, index >= 4u);
++    uint i = index * 64u + (b ^ index ^ ((b >> 2u) & 3u));
++    float r2 = (float(i) + 0.5) / 256.0;
++    vec3 incoming = orientedDirection(normal, sqrt(1.0 - r2), (unitPhase(i) + 0.137) * 2.0 * bouncePi);
+     vec3 axis = normalize(delta + 0.0002 * (normal - fn) + range * incoming);
+     // Keep the entire cap above the current hemisphere horizon.
+@@ -580,4 +583,5 @@
+             }
+             bool mixture = dot(axis, axis) > 0.0;
++            uint reserved = reservedRay(at);
+             const float cap = 0.98;
+             float strongest = 0.0;
+@@ -611,12 +615,12 @@
+                     float angle = (unitPhase(i) + 0.137) * 2.0 * bouncePi;
+                     vec3 ray = fn * sqrt(1.0 - r2) + sqrt(r2) * (tangent * cos(angle) + bitangent * sin(angle));
+-                    bool aimed = mixture && k == 3u;
++                    bool aimed = mixture && k == reserved;
+                     float weight = 1.0;
+                     if (mixture) {
+-                        // Three cosine strata span the whole hemisphere. The fourth
+-                        // ray is uniform in the cap. Balance weights apply to both.
+-                        ray = aimed ? orientedDirection(axis, mix(1.0, cap, (float(b) + 0.5) / 64.0),
+-                                                      (unitPhase(b) + 0.618034) * 2.0 * bouncePi)
+-                                    : explore(fn, b, k, true);
++                        // Randomly reserving one ordinal leaves three original
++                        // cosine rays in expectation. Balance both techniques.
++                        if (aimed)
++                            ray = orientedDirection(axis, mix(1.0, cap, (float(b) + 0.5) / 64.0),
++                                                    (unitPhase(b) + 0.618034) * 2.0 * bouncePi);
+                         float cosine = dot(fn, ray);
+                         float cone = dot(axis, ray) >= cap ? 0.5 / (1.0 - cap) : 0.0;
+@@ -630,7 +634,7 @@
+                         if (aimed) hits.w += 1.0;
+                         float y = dot(Li.rgb, vec3(0.2126, 0.7152, 0.0722));
+-                        if (!aimed && y > strongest && litDistance >= 0.125) {
++                        if (k != reserved && y > strongest && litDistance >= 0.125) {
+                             uint bin = uint(min(31.0, round((log2(litDistance) + 3.0) * 3.0)));
+-                            proposal = 1u + 32u * (k + (mixture ? 4u : 0u)) + bin;
++                            proposal = 1u + 32u * k + bin;
+                             strongest = y;
+                         }

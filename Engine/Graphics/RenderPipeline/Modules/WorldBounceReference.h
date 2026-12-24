@@ -17,7 +17,8 @@ public:
     static Order RequestedOrder();
     static bool CacheRequested();
     bool Initialize(rhi::RHIDeviceBase& device, rhi::ShaderHandle shader, u32 width, u32 height, u32 samples,
-                    u32 spacing, rhi::ShaderHandle reconstructShader, Order order, bool synchronousOwner);
+                    u32 spacing, rhi::ShaderHandle reconstructShader, Order order, u32 cacheSlotLimit);
+    bool MultiBounceConfigured() const { return IsEnabled() && depth_flags_ != 0; }
     bool ReusesStaticInputs() const { return IsEnabled() && reuse_; }
     void Invalidate();
     void ResolveRecording(bool completed);

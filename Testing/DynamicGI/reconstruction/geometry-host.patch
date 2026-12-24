@@ -1,0 +1,17 @@
+--- WorldBounceReference.cpp
++++ WorldBounceReference.cpp
+@@ -580,5 +580,11 @@
+         fusion.ddgi_rg = filtered;
+         fusion.ddgi_tex = slot.reconstructed;
+-    }
+-}
+-}
++        // V5 isolated Vulkan host only. FusionIndirect reads geometry instead
++        // of the two disabled approximations, including the existing RG edges.
++        fusion.ssgi_rg = depthRG;
++        fusion.ssgi_tex = depth;
++        fusion.spgi_rg = normalRG;
++        fusion.spgi_tex = normal;
++    }
++}
++}

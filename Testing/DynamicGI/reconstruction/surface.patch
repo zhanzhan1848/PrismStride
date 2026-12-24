@@ -1,0 +1,47 @@
+--- FusionIndirect.frag
++++ FusionIndirect.frag
+@@ -47,8 +47,41 @@
+ };
+
++// The private V5 host binds depth and normal in the unused SSGI/SPGI slots.
++// V5 renders at 1920 x 1080 and reconstructs at exactly quarter resolution.
++vec3 receiverNormal(ivec2 p) {
++    return normalize(2.0 * texelFetch(spgiColor, p, 0).xyz - 1.0);
++}
++
++vec3 upsample(ivec2 p) {
++    vec2 uv = (vec2(p) + 0.5) * 0.25 - 0.5;
++    ivec2 cell = ivec2(floor(uv));
++    vec2 t = fract(uv);
++    float z = texelFetch(ssgiColor, p, 0).r;
++    if (z >= 1.0) return vec3(0.0);
++    vec3 n = receiverNormal(p);
++    vec3 base = vec3(0.0), compatible = vec3(0.0);
++    float support = 0.0;
++    for (int i = 0; i < 4; ++i) {
++        ivec2 d = ivec2(i & 1, i >> 1);
++        ivec2 q = clamp(cell + d, ivec2(0), textureSize(ddgiColor, 0) - 1);
++        ivec2 center = q * 4 + 2;
++        vec2 axis = mix(1.0 - t, t, vec2(d));
++        float w = axis.x * axis.y;
++        float dz = abs(z - texelFetch(ssgiColor, center, 0).r);
++        float g = (1.0 - smoothstep(0.05, 0.15, dz / (1.0 - z)))
++                * smoothstep(0.8, 0.95, dot(n, receiverNormal(center)));
++        vec3 value = w * texelFetch(ddgiColor, q, 0).rgb;
++        base += value;
++        compatible += g * value;
++        support += w * g;
++    }
++    // Sum of weights stays one, amplification <= 1.25. Keep valid black taps.
++    return base + support * (compatible - support * base);
++}
++
+ void fusion_indirect() {
+-    vec4 ssgi4   = texture(sampler2D(ssgiColor, defaultSampler), inUv);
+-    vec3 ddgi    = texture(sampler2D(ddgiColor, defaultSampler), inUv).rgb;
+-    vec4 spgi4   = texture(sampler2D(spgiColor, defaultSampler), inUv);
++    vec4 ssgi4 = vec4(0.0);
++    vec3 ddgi = upsample(ivec2(gl_FragCoord.xy));
++    vec4 spgi4 = vec4(0.0);
+ #ifdef GI_NO_DDGI
+     ddgi = vec3(0.0);

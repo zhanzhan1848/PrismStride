@@ -989,6 +989,34 @@ vec3 worldLightResponse(vec3 towardLight, vec3 incoming, vec3 N, vec3 V, vec3 F0
 }
 #endif
 
+#ifdef PRIMAL_P8D_PAIRED_POINTS
+// Independent contributions. Reuse inverse distance for the window and
+// attenuation, retaining the original one-centimetre regularization.
+vec3 denseResponse(vec4 pos, vec4 c, vec3 worldPos, vec3 N, vec3 V, float NdotV, vec3 F0,
+                   vec3 baseDiffuse, float a2, float ggxView, float roughness) {
+    vec3 delta = pos.xyz - worldPos;
+    float d2 = dot(delta, delta);
+    float cosine = dot(N, delta);
+    if (cosine <= 0.0 || d2 <= 1e-12 || (pos.w > 0.0 && d2 >= pos.w * pos.w)) return vec3(0.0);
+
+    float invD = inversesqrt(d2);
+    float nl = cosine * invD;
+    float window = pos.w > 0.0 ? 1.0 - smoothstep(0.8, 1.0, (d2 * invD) / pos.w) : 1.0;
+    vec3 energy = c.rgb * (max(c.w, 0.0) * nl * window * min(invD * invD, 1e4));
+    if (shadowParams.z == 14.0) return energy;
+    vec3 h = V + delta * invD;
+    h *= inversesqrt(max(dot(h, h), 1e-12));
+    float nh = max(dot(N, h), 0.0);
+    float d = nh * nh * (a2 - 1.0) + 1.0;
+    float g = nl * (1.0 - roughness) + roughness;
+    float spec = (ggxView * nl) / ((PI * d * d) * g * (4.0 * NdotV * nl + 0.001));
+    float u = clamp(1.0 - dot(h, V), 0.0, 1.0);
+    float u2 = u * u;
+    vec3 f = F0 + (1.0 - F0) * (u2 * u2 * u);
+    return (baseDiffuse + f * (spec - baseDiffuse)) * energy;
+}
+#endif
+
 #ifdef PRIMAL_WORLD_LIGHT_TEMPORAL
 uint diTag = 0u;
 void deferredLighting() {
@@ -1317,9 +1345,29 @@ void main() {
         ? cell.x + 4u * cell.y : 16u;
     worldAuditQuery(candidates, worldPos, pixel, 0u, probe);
 #endif
+#ifdef PRIMAL_P8D_DENSE_POINTS
+    uint dense = densePointTable(candidates);
+    bool exactPoints = dense != 0u;
+#endif
 #ifdef PRIMAL_WORLD_LIGHT_SAMPLING
     uint exactCount;
     uint table = lightSamplingTable(candidates, exactCount);
+#ifdef PRIMAL_P8D_DENSE_POINTS
+    if (dense != 0u) {
+        // Decide before drawing tickets. A missed near light cannot be
+        // detected by inspecting winners. Exact pixels leave diTag zero.
+        uint end = uint(worldGrid.words.length());
+        vec3 lo = uintBitsToFloat(uvec3(worldGrid.words[end-6u], worldGrid.words[end-5u], worldGrid.words[end-4u]));
+        vec3 hi = uintBitsToFloat(uvec3(worldGrid.words[end-3u], worldGrid.words[end-2u], worldGrid.words[end-1u]));
+        const float guardMetres = 2.5;
+        exactPoints = all(greaterThanEqual(worldPos, lo - guardMetres)) &&
+                      all(lessThanEqual(worldPos, hi + guardMetres));
+        if (!exactPoints) {
+            table = dense;
+            exactCount = 2u;
+        }
+    }
+#endif
     if (table != 0u) candidates.count = exactCount + lightDraws + (candidates.count - candidates.analytic);
 #ifdef PRIMAL_WORLD_LIGHT_TEMPORAL
     if (table != 0u) {
@@ -1372,7 +1420,13 @@ void main() {
 #else
     bool simplePoints = pointsOnly && reflectionPlane3.z > 0.0 && reflectionPlane3.w != 0.0;
 #endif
+#ifdef PRIMAL_P8D_DENSE_POINTS
+    if (dense != 0u && table != 0u && reflectionPlane3.z > 0.0 && reflectionPlane3.w != 0.0)
+        simplePoints = true;
+    uint generalCount = exactPoints ? 1u : (simplePoints ? exactCount : candidates.count);
+#else
     uint generalCount = simplePoints ? 1u : candidates.count;
+#endif
     float geometryV = GeometrySchlickGGX(NdotV, roughness);
 #ifdef PRIMAL_WORLD_LIGHT_NEIGHBOR
     // View and material terms are fixed for the exact and sampled lights.
@@ -1380,6 +1434,10 @@ void main() {
     diGGX = vec2(alpha2 - 1.0, alpha2 * geometryV);
     diDiffuse = (1.0 - metallic) * albedo / PI;
 #endif
+    for (uint ordinal=0u; ordinal<generalCount; ++ordinal) {
+#elif defined(PRIMAL_P8D_DENSE_POINTS)
+    float geometryV = GeometrySchlickGGX(NdotV, roughness);
+    uint generalCount = exactPoints ? 1u : candidates.count;
     for (uint ordinal=0u; ordinal<generalCount; ++ordinal) {
 #else
     for (uint ordinal=0u; ordinal<candidates.count; ++ordinal) {
@@ -1422,11 +1480,67 @@ void main() {
 #endif
         }
     }
+#ifdef PRIMAL_P8D_DENSE_POINTS
+    if (exactPoints) {
+        // Factor all material-only terms out of the exact sum. The incident
+        // radiance, masking, GGX and Fresnel use the same full precision inputs.
+        vec3 baseDiffuse = (1.0 - metallic) * albedo / PI;
+        float a2 = roughness * roughness * roughness * roughness;
+        float ggxView = a2 * geometryV;
+#ifdef PRIMAL_P8D_PAIRED_POINTS
+        // Let two lights issue independently, then sum in canonical order.
+        uint i = 1u;
+        for (; i+1u < candidates.analytic; i += 2u) {
+            vec3 first = denseResponse(worldLights.records[i].positionRange, worldLights.records[i].colorIntensity,
+                                         worldPos, N, V, NdotV, F0, baseDiffuse, a2, ggxView, roughness);
+            vec3 second = denseResponse(worldLights.records[i+1u].positionRange, worldLights.records[i+1u].colorIntensity,
+                                         worldPos, N, V, NdotV, F0, baseDiffuse, a2, ggxView, roughness);
+            Lo += first;
+            Lo += second;
+        }
+        if (i < candidates.analytic) {
+            Lo += denseResponse(worldLights.records[i].positionRange, worldLights.records[i].colorIntensity,
+                                         worldPos, N, V, NdotV, F0, baseDiffuse, a2, ggxView, roughness);
+        }
+#else
+        for (uint i=1u; i<candidates.analytic; ++i) {
+            vec4 pos = worldLights.records[i].positionRange;
+            vec3 delta = pos.xyz - worldPos;
+            float d2 = dot(delta, delta);
+            float cosine = dot(N, delta);
+            if (cosine <= 0.0 || d2 <= 1e-12 || (pos.w > 0.0 && d2 >= pos.w * pos.w)) continue;
+            vec4 c = worldLights.records[i].colorIntensity;
+            float invD = inversesqrt(d2);
+            float nl = cosine * invD;
+            float window = pos.w > 0.0 ? 1.0 - smoothstep(0.8, 1.0, sqrt(d2) / pos.w) : 1.0;
+            vec3 energy = c.rgb * (max(c.w, 0.0) * nl * window / max(d2, 1e-4));
+            if (shadowParams.z == 14.0) {
+                Lo += energy;
+                continue;
+            }
+            vec3 h = V + delta * invD;
+            h *= inversesqrt(max(dot(h, h), 1e-12));
+            float nh = max(dot(N, h), 0.0);
+            float d = nh * nh * (a2 - 1.0) + 1.0;
+            float g = nl * (1.0 - roughness) + roughness;
+            float spec = (ggxView * nl) / ((PI * d * d) * g * (4.0 * NdotV * nl + 0.001));
+            float u = clamp(1.0 - dot(h, V), 0.0, 1.0);
+            float u2 = u * u;
+            vec3 f = F0 + (1.0 - F0) * (u2 * u2 * u);
+            Lo += (baseDiffuse + f * (spec - baseDiffuse)) * energy;
+        }
+#endif
+    }
+#endif
 #ifdef PRIMAL_WORLD_LIGHT_TEMPORAL
     if (simplePoints) {
         for (uint draw = 0u; draw < lightDraws; ++draw) {
             float weight;
+#ifdef PRIMAL_P8D_DENSE_POINTS
+            uint i = sampledLightIndex(table, exactCount, candidates.analytic, draw + exactCount, worldPos, N, weight);
+#else
             uint i = sampledLightIndex(table, 1u, candidates.analytic, draw + 1u, worldPos, N, weight);
+#endif
             vec4 pos = worldLights.records[i].positionRange;
             vec4 c = worldLights.records[i].colorIntensity;
             vec3 delta = pos.xyz - worldPos;

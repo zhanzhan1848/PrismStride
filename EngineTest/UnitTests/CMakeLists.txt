@@ -4976,6 +4976,14 @@ add_executable(UnitGIAdaptiveGovernor Graphics/TestGIAdaptiveGovernor.cpp)
 target_include_directories(UnitGIAdaptiveGovernor PRIVATE ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
 add_test(NAME UnitGIAdaptiveGovernor COMMAND UnitGIAdaptiveGovernor)
 
+add_executable(UnitAdaptiveQuality Graphics/TestAdaptiveQuality.cpp)
+target_include_directories(UnitAdaptiveQuality PRIVATE ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
+add_test(NAME UnitAdaptiveQuality COMMAND UnitAdaptiveQuality)
+
+add_executable(UnitAdaptiveRenderShadow Graphics/TestAdaptiveRenderShadow.cpp)
+target_include_directories(UnitAdaptiveRenderShadow PRIVATE ${CMAKE_SOURCE_DIR}/Engine)
+add_test(NAME UnitAdaptiveRenderShadow COMMAND UnitAdaptiveRenderShadow)
+
 add_executable(UnitMemoryPressure Graphics/TestMemoryPressure.cpp)
 target_include_directories(UnitMemoryPressure PRIVATE ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
 add_test(NAME UnitMemoryPressure COMMAND UnitMemoryPressure)

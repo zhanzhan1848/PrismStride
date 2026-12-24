@@ -27,8 +27,17 @@ namespace primal::graphics {
 
 class GIAdaptiveGovernor {
 public:
+    enum class Permission { Normal, ReduceOnly, Hold };
+
+    Permission LastPermission() const { return permission_; }
+
+    // For offline image comparison only. FixedScale still takes priority.
+    void ReplayTier(f32 tier) { scale_ = tier; }
+
     // Record one frame; call once per rendered frame (graph build entry).
-    void RecordFrame(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()) {
+    void RecordFrame(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now(),
+                     Permission permission = Permission::Normal) {
+        permission_ = permission;
         if (!last_frame_) {
             last_frame_ = now;
             return;
@@ -43,10 +52,14 @@ public:
         // EMA over frame time (ms)
         ema_ms_ = ema_ms_ * (1.0 - kAlpha) + dtMs * kAlpha;
 
+        if (permission == Permission::Hold) {
+            over_frames_ = under_frames_ = 0;
+            return;
+        }
         if (ema_ms_ > kOverMs) {
             ++over_frames_;
             under_frames_ = 0;
-        } else if (ema_ms_ < kUnderMs) {
+        } else if (permission == Permission::Normal && ema_ms_ < kUnderMs) {
             ++under_frames_;
             over_frames_ = 0;
         } else {
@@ -64,7 +77,7 @@ public:
         }
     }
 
-    f32 Scale() const {
+    static f32 FixedScale() {
         // An explicit quality lock allows separate timings of identical real probe/page work.
         static const float fixed=[] {
             const char* value=std::getenv("PRIMAL_GI_FIXED_SCALE");
@@ -74,7 +87,11 @@ public:
             if(std::strcmp(value,"1.0")==0 || std::strcmp(value,"1")==0) return 1.f;
             return 0.f;
         }();
-        return fixed>0.f ? fixed : scale_;
+        return fixed;
+    }
+    f32 Scale() const {
+        const auto fixed = FixedScale();
+        return fixed > 0.f ? fixed : scale_;
     }
     double EmaMs() const { return ema_ms_; }
 
@@ -93,6 +110,7 @@ private:
     static constexpr f32 kMinScale   = 0.25f;
 
     std::optional<std::chrono::steady_clock::time_point> last_frame_;
+    Permission permission_{};
     double ema_ms_ = 16.7;
     u32 over_frames_ = 0;
     u32 under_frames_ = 0;

@@ -43,6 +43,7 @@ bool NaniteStreamingManager::Shutdown() {
     stats_ = {};
     last_submit_ticket_ = completed_ticket_ = current_frame_ = 0;
     request_explicit_ = false;
+    meshlet_pool_suspended_ = false;
     source_ = nullptr;
     source_context_ = nullptr;
     initialized_ = false;
@@ -59,11 +60,24 @@ bool NaniteStreamingManager::SetOnDemandPagePoolEnabled(bool enabled, u64 frame)
     // Rebinding the same policy can start a separate generation immediately.
     // A policy change still requires the host to drain all previous work.
     if (enabled != config_.on_demand_page_pool && !retiring_page_pools_.empty()) return false;
-    if (!enabled && !AllocatePagePool(frame)) return false;
+    if (!enabled && !meshlet_pool_suspended_ && !AllocatePagePool(frame)) return false;
     if (enabled && IsPagePoolAllocated() && cluster_page_info_.empty() && pending_requests_.empty())
         BeginSceneUnload(frame, 0, 0);
+    if (enabled) meshlet_pool_suspended_ = false;
     config_.on_demand_page_pool = enabled;
     return true;
+}
+
+bool NaniteStreamingManager::CanWithdrawPagePool() const {
+    std::lock_guard lock(mutex_);
+    if (!IsPagePoolAllocated() || config_.on_demand_page_pool || !completed_ticket_ ||
+        pool_last_use_ > completed_ticket_ || pending_draw_.slot != UINT32_MAX ||
+        !pending_requests_.empty() || !pending_uploads_.empty() || !uploads_.empty() ||
+        !retiring_spans_.empty() || !retiring_page_pools_.empty()) return false;
+    // Only merged headers have a permanently available global SSBO fallback.
+    // Asset-local clusters share this pool but cannot be discarded as a cache.
+    return std::all_of(cluster_page_info_.begin(), cluster_page_info_.end(),
+        [](const auto& entry) { return id::id_type(entry.first >> 32) == id::invalid_id; });
 }
 
 bool NaniteStreamingManager::AllocatePagePool(u64 frame) {
@@ -92,9 +106,7 @@ bool NaniteStreamingManager::AllocatePagePool(u64 frame) {
     return true;
 }
 
-bool NaniteStreamingManager::BeginSceneUnload(u64 frame, u32 slot, u64 retire_ticket) {
-    std::lock_guard lock(mutex_);
-    if (pending_draw_.slot != UINT32_MAX) return false;
+void NaniteStreamingManager::ResetPoolPages() {
     cluster_page_info_.clear();
     // The whole detached pool now owns these spans through pool_last_use_.
     // Their indices must never return to a later generation's free list.
@@ -102,6 +114,12 @@ bool NaniteStreamingManager::BeginSceneUnload(u64 frame, u32 slot, u64 retire_ti
     free_pages_.clear();
     pending_requests_.clear();
     stats_.current_resident_clusters = stats_.pending_requests_count = stats_.page_pool_usage = 0;
+}
+
+bool NaniteStreamingManager::BeginSceneUnload(u64 frame, u32 slot, u64 retire_ticket) {
+    std::lock_guard lock(mutex_);
+    if (pending_draw_.slot != UINT32_MAX) return false;
+    ResetPoolPages();
     if (IsPagePoolAllocated()) {
         const auto ticket = std::max(retire_ticket, pool_last_use_);
         if (ledger_ && page_pool_ledger_handle_)
@@ -398,7 +416,7 @@ rhi::DescriptorBufferInfo NaniteStreamingManager::RecordMeshletPage(
         ++stats_.page_fallback_count;
         return rhi::DescriptorBufferInfo{};
     };
-    if (geometry == id::invalid_id || !revision || headers.empty() ||
+    if (meshlet_pool_suspended_ || geometry == id::invalid_id || !revision || headers.empty() ||
         headers.size_bytes() > kMaxStorageRange || config_.page_size_bytes % 4 ||
         headers.size_bytes() > config_.page_pool_size_bytes / config_.page_size_bytes * config_.page_size_bytes ||
         !CanRecord(cmd, slot))

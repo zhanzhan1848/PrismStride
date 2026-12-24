@@ -10,6 +10,21 @@ struct WorldLightCandidates {
     uint localEnd, globalFirst, globalEnd;
 };
 
+#ifdef PRIMAL_P8D_DENSE_POINTS
+// WLD1 certifies one sun followed by calibrated, unshadowed points.
+// Specialize only canonical full scans. Cell slices and meshes stay generic.
+uint densePointTable(WorldLightCandidates list) {
+    uint size = uint(worldGrid.words.length());
+    if (list.first != 0u || list.count != list.analytic || size < 20u ||
+        worldGrid.words[0] != 0x574c4731u || worldGrid.words[3] != list.analytic) return 0u;
+    uint base = 20u + 2u * 512u + worldGrid.words[13];
+    // Two exact indices (sun, hero), CDF pairs, then the six bounds.
+    if (size != base + 3u + 2u + 2u * (list.analytic - 2u) + 6u ||
+        worldGrid.words[base] != 0x574c4431u) return 0u;
+    return base;
+}
+#endif
+
 // WLG2 binds one metadata record beyond the authored lights in the main SSBO.
 // It never participates in individual light queries or mesh ownership.
 bool worldGridMetaBound() {

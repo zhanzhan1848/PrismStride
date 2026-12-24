@@ -318,6 +318,23 @@ static inline int wlEnvironmentAnyHit(thread const WorldLightContext& ctx,
     return endpoint ? -1 : 0;
 }
 
+#ifndef PRIMAL_GI_COHERENT_BVH
+#define PRIMAL_GI_COHERENT_BVH 1
+#endif
+
+static inline bool wlClosestBox(GeometryNode n, float3 o, float3 d, float nearT, float farT) {
+#if PRIMAL_GI_COHERENT_BVH
+    // Both world and instance rays have already passed the finite check.
+    if (all(d != 0.0f)) {
+        float3 a = (n.lo.xyz - o) / d;
+        float3 b = (n.hi.xyz - o) / d;
+        float3 t0 = min(a, b), t1 = max(a, b);
+        return max(max(max(nearT, t0.x), t0.y), t0.z) <= min(min(min(farT, t1.x), t1.y), t1.z);
+    }
+#endif
+    return wlGeometryBox(n, o, d, nearT, farT);
+}
+
 // Closest-hit traversal with alpha-mask coverage (mirrors GeometryFirstHit.glsl for bounce)
 static inline int wlGeometryFirstHit(thread WorldLightContext& ctx,
                                      float3 origin, float3 direction, float nearT, float farT,
@@ -336,41 +353,50 @@ static inline int wlGeometryFirstHit(thread WorldLightContext& ctx,
         nearT < 0.0f || farT < nearT || dot(direction, direction) == 0.0f) return -1;
     float bestT = farT;
     bool found = false;
-    uint ts[64];
+    uint ts[64], bs[64];
     uint tp = 1u, topVisited = 0u;
+    uint bp = 0u, bottomVisited = 0u;
     ts[0] = 0u;
-    while (tp != 0u) {
-        if (topVisited++ >= topN) return -1;
-        uint at = ts[--tp];
-        if (at >= topN) return -1;
-        GeometryNode n = ctx.geometryTop[at];
-        if (!wlNodeValid(n)) return -1;
-        if (!wlGeometryBox(n, origin, direction, nearT, bestT)) continue;
-        if (n.links.w == 0u) {
-            if (tp + 2u > 64u || n.links.x >= topN || n.links.y >= topN) return -1;
-            ts[tp++] = n.links.x;
-            ts[tp++] = n.links.y;
-            continue;
+    GeometryInstance inst = {};
+    float3 localO = float3(0.0f, 0.0f, 0.0f), localD = localO;
+    float instDet = 0.0f;
+    // Leave the pending TLAS stack intact while advancing a BLAS. With
+    // stepping disabled, the inner loop drains each instance as before.
+    while (tp != 0u || bp != 0u) {
+        if (bp == 0u) {
+            if (topVisited++ >= topN) return -1;
+            uint at = ts[--tp];
+            if (at >= topN) return -1;
+            GeometryNode n = ctx.geometryTop[at];
+            if (!wlNodeValid(n)) return -1;
+            if (!wlClosestBox(n, origin, direction, nearT, bestT)) continue;
+            if (n.links.w == 0u) {
+                if (tp + 2u > 64u || n.links.x >= topN || n.links.y >= topN) return -1;
+                ts[tp++] = n.links.x;
+                ts[tp++] = n.links.y;
+                continue;
+            }
+            if (n.links.z >= instN) return -1;
+            inst = ctx.geometryInstances[n.links.z];
+            localO = float3(dot(inst.inverse0, float4(origin, 1.0f)),
+                            dot(inst.inverse1, float4(origin, 1.0f)),
+                            dot(inst.inverse2, float4(origin, 1.0f)));
+            localD = float3(dot(inst.inverse0.xyz, direction),
+                            dot(inst.inverse1.xyz, direction),
+                            dot(inst.inverse2.xyz, direction));
+            if (!wlFinite3(localO) || !wlFinite3(localD)) return -1;
+            instDet = dot(inst.inverse0.xyz, cross(inst.inverse1.xyz, inst.inverse2.xyz));
+            bottomVisited = 0u;
+            bs[bp++] = inst.identity.x;
+            if (PRIMAL_GI_COHERENT_BVH != 0) continue;
         }
-        if (n.links.z >= instN) return -1;
-        GeometryInstance inst = ctx.geometryInstances[n.links.z];
-        float3 localO = float3(dot(inst.inverse0, float4(origin, 1.0f)),
-                               dot(inst.inverse1, float4(origin, 1.0f)),
-                               dot(inst.inverse2, float4(origin, 1.0f)));
-        float3 localD = float3(dot(inst.inverse0.xyz, direction),
-                               dot(inst.inverse1.xyz, direction),
-                               dot(inst.inverse2.xyz, direction));
-        if (!wlFinite3(localO) || !wlFinite3(localD)) return -1;
-        uint bs[64];
-        uint bp = 1u, bottomVisited = 0u;
-        bs[0] = inst.identity.x;
-        while (bp != 0u) {
+        do {
             if (bottomVisited++ >= botN) return -1;
-            at = bs[--bp];
+            uint at = bs[--bp];
             if (at >= botN) return -1;
             GeometryNode b = ctx.geometryBottom[at];
             if (!wlNodeValid(b)) return -1;
-            if (!wlGeometryBox(b, localO, localD, nearT, bestT)) continue;
+            if (!wlClosestBox(b, localO, localD, nearT, bestT)) continue;
             if (b.links.w == 0u) {
                 if (bp + 2u > 64u || b.links.x >= botN || b.links.y >= botN) return -1;
                 bs[bp++] = b.links.x;
@@ -406,9 +432,9 @@ static inline int wlGeometryFirstHit(thread WorldLightContext& ctx,
                 outOwner = inst.identity.y;
                 outPrimitive = primitive;
                 ctx.closestBary = float2(u, bary);
-                ctx.closestFront = (planeDet * dot(inst.inverse0.xyz, cross(inst.inverse1.xyz, inst.inverse2.xyz)) < 0.0f);
+                ctx.closestFront = (planeDet * instDet < 0.0f);
             }
-        }
+        } while (PRIMAL_GI_COHERENT_BVH == 0 && bp != 0u);
     }
     return found ? 1 : 0;
 }

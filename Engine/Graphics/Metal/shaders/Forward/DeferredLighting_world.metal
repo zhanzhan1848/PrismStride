@@ -93,6 +93,36 @@ static inline float3 wlFresnelSchlickRoughness(float cosTheta, float3 F0, float 
     return F0 + (max(float3(1.0f - roughness), F0) - F0) * pow(clamp(1.0f - cosTheta, 0.0f, 1.0f), 5.0f);
 }
 
+#if (!defined(PRIMAL_GI_PAIRED_POINTS) || PRIMAL_GI_PAIRED_POINTS) && !defined(PRIMAL_P4_LIGHT_AUDIT)
+#define GI_EXACT_POINT_PAIRS
+// A calibrated unshadowed point has one analytic sample. Keep this
+// backend's BRDF, distance window, debug mode and addition order.
+static inline float3 exactPoint(float4 pos, float4 color, float3 world, float3 N, float3 V, float3 F0,
+                float3 albedo, float nonMetal, float roughness, float a2,
+                float nv, float geometryV, bool irradianceOnly) {
+    float3 delta = pos.xyz - world;
+    float d2 = dot(delta, delta);
+    if (d2 <= 1e-12 || (pos.w > 0.0 && d2 >= pos.w * pos.w) || color.w <= 0.0) return float3(0.0);
+    float3 L = delta * rsqrt(d2);
+    float nl = dot(N, L);
+    if (nl <= 0.0) return float3(0.0);
+    float attenuation = 1.0 / max(d2, 1e-4);
+    if (pos.w > 0.0) attenuation *= 1.0 - smoothstep(0.8, 1.0, sqrt(d2) / pos.w);
+    float3 incoming = color.rgb * (color.w * attenuation);
+    if (irradianceOnly) return incoming * nl;
+    float3 h = V + L;
+    h *= rsqrt(max(dot(h, h), 1e-12));
+    float nh = max(dot(N, h), 0.0);
+    float d = nh * nh * (a2 - 1.0) + 1.0;
+    float distribution = a2 / (3.14159265359f * d * d + 1e-7f);
+    float3 f = wlFresnelSchlick(max(dot(h, V), 0.0), F0);
+    float3 spec = distribution * (geometryV * wlGeometrySchlickGGX(nl, roughness)) * f /
+                (4.0 * nv * nl + 0.001);
+    float3 lambert = (float3(1.0) - f) * nonMetal * albedo / 3.14159265359f;
+    return (lambert + spec) * incoming * nl;
+}
+#endif
+
 static inline WorldDeferredMRT evaluateWorldDeferred(
     WorldDeferredVertexOut in,
     constant WorldDeferredViewData& viewData,
@@ -182,6 +212,12 @@ static inline WorldDeferredMRT evaluateWorldDeferred(
 
     float3 Lo = float3(0.0f);
     WorldLightCandidates candidates = wlLightCandidates(ctx, worldPos);
+#ifdef GI_EXACT_POINT_PAIRS
+    float pointA = roughness * roughness;
+    float pointA2 = pointA * pointA;
+    float pointGeometryV = wlGeometrySchlickGGX(NdotV, roughness);
+    float pointDiffuse = 1.0 - metallic;
+#endif
 #ifdef PRIMAL_P4_LIGHT_AUDIT
     uint2 pixel = uint2(in.position.xy);
     uint2 stepXY = max(uint2(albedoTex.get_width(), albedoTex.get_height()) / 4u, uint2(1u));
@@ -191,6 +227,27 @@ static inline WorldDeferredMRT evaluateWorldDeferred(
 #endif
     for (uint ordinal = 0u; ordinal < candidates.count; ++ordinal) {
         uint i = wlCandidateIndex(ctx, candidates, ordinal);
+#ifdef GI_EXACT_POINT_PAIRS
+        // Full scans, including overflow, use canonical analytic ordinals.
+        // Never advance a merged grid cursor or pair across a mesh emitter.
+        if (candidates.first == 0u && ordinal + 1u < candidates.analytic) {
+            uint4 firstID = ctx.worldLights->records[i].identity;
+            uint4 secondID = ctx.worldLights->records[i + 1u].identity;
+            if (firstID.y == 1u && firstID.z == 0u && firstID.w != 0u &&
+                secondID.y == 1u && secondID.z == 0u && secondID.w != 0u) {
+                float3 first = exactPoint(ctx.worldLights->records[i].positionRange, ctx.worldLights->records[i].colorIntensity,
+                    worldPos, N, V, F0, albedo, pointDiffuse, roughness, pointA2, NdotV, pointGeometryV,
+                    sceneData.shadowParams.z == 14.0);
+                float3 second = exactPoint(ctx.worldLights->records[i + 1u].positionRange, ctx.worldLights->records[i + 1u].colorIntensity,
+                    worldPos, N, V, F0, albedo, pointDiffuse, roughness, pointA2, NdotV, pointGeometryV,
+                    sceneData.shadowParams.z == 14.0);
+                Lo += first;
+                Lo += second;
+                ++ordinal;
+                continue;
+            }
+        }
+#endif
 #ifdef PRIMAL_P4_LIGHT_AUDIT
         bool shaded = false;
 #endif

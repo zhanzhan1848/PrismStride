@@ -93,7 +93,20 @@ vec3 geometryTriangleNormal(vec3 a,vec3 b) {
                 geometryDifferenceOfProducts(a.x,b.y,a.y,b.x));
 }
 bool geometryBox(GeometryNode n,vec3 o,vec3 d,float nearT,float farT) {
-#ifdef PRIMAL_P8D_COHERENT_BOUNCE
+    for(uint k=0u;k<3u;++k) {
+        if(d[k]==0.) { if(o[k]<n.lo[k] || o[k]>n.hi[k]) return false; }
+        else { float a=(n.lo[k]-o[k])/d[k], b=(n.hi[k]-o[k])/d[k]; nearT=max(nearT,min(a,b)); farT=min(farT,max(a,b)); if(nearT>farT) return false; }
+    } return true;
+}
+
+// World-surface closest hits only. DDGI has independent stack, audit and
+// any-hit variants. Keep those and the segment-visibility query unchanged.
+#ifndef PRIMAL_GI_COHERENT_BVH
+#define PRIMAL_GI_COHERENT_BVH 1
+#endif
+#if PRIMAL_GI_COHERENT_BVH && defined(GI_SURFACE_TABLE_BINDING)
+#define GI_STEP_CLOSEST_HIT
+bool geometryClosestBox(GeometryNode n,vec3 o,vec3 d,float nearT,float farT) {
     // Same segment and per-axis divisions. Keep the original parallel handling.
     if (all(notEqual(d, vec3(0.0))) && !any(isnan(d)) && !any(isinf(d))) {
         vec3 a = (n.lo.xyz - o) / d;
@@ -101,12 +114,10 @@ bool geometryBox(GeometryNode n,vec3 o,vec3 d,float nearT,float farT) {
         vec3 t0 = min(a, b), t1 = max(a, b);
         return max(max(max(nearT, t0.x), t0.y), t0.z) <= min(min(min(farT, t1.x), t1.y), t1.z);
     }
-#endif
-    for(uint k=0u;k<3u;++k) {
-        if(d[k]==0.) { if(o[k]<n.lo[k] || o[k]>n.hi[k]) return false; }
-        else { float a=(n.lo[k]-o[k])/d[k], b=(n.hi[k]-o[k])/d[k]; nearT=max(nearT,min(a,b)); farT=min(farT,max(a,b)); if(nearT>farT) return false; }
-    } return true;
+    return geometryBox(n, o, d, nearT, farT);
 }
+#endif
+
 #ifndef SC_GEO_NONZERO_ONLY
 #define SC_GEO_NONZERO_ONLY false
 #endif
@@ -140,7 +151,7 @@ int auditTraversalUnknown(uint flag) { auditFlags|=flag; return -1; }
 #endif
 // -1 unknown, 0 proven segment miss, 1 first opaque two-sided triangle.
 int geometryFirstHit(vec3 o,vec3 d,float nearT,float farT,out float bestT,out uint owner,out uint bestPrimitive) {
-#ifdef PRIMAL_P8D_COHERENT_BOUNCE
+#ifdef GI_STEP_CLOSEST_HIT
     // Advance one node per iteration, so lanes tracing a long instance
     // no longer block other lanes from reaching their next instance.
     bestT=farT; owner=0u; bestPrimitive=0xffffffffu; bool found=false;
@@ -162,7 +173,7 @@ int geometryFirstHit(vec3 o,vec3 d,float nearT,float farT,out float bestT,out ui
             if(at>=geometryTop.data.length()) GEO_UNKNOWN(2u);
             b=geometryTop.data[at];
         }
-        if (!geometryBox(b,bottom?lo:o,bottom?ld:d,nearT,bestT)) continue;
+        if (!geometryClosestBox(b,bottom?lo:o,bottom?ld:d,nearT,bestT)) continue;
         if (b.links.w==0u) {
             if (bottom) {
                 if (bp+2u>bs.length()) GEO_UNKNOWN(4u);
@@ -398,14 +409,14 @@ int geometryFirstHit(vec3 o,vec3 d,float nearT,float farT,out float bestT,out ui
                 owner=inst.identity.y; bestPrimitive=primitive; bestT=t; found=true;
 #ifdef GI_SURFACE_TABLE_BINDING
                 worldClosestBary=vec2(u,bary);
-#ifdef PRIMAL_P8D_COHERENT_BOUNCE
+#ifdef GI_STEP_CLOSEST_HIT
                 worldClosestFront=(planeDet*determinantSign<0.0);
 #else
                 worldClosestFront=(planeDet*dot(inst.inverse0.xyz,cross(inst.inverse1.xyz,inst.inverse2.xyz))<0.0);
 #endif
 #endif
             }
-#ifndef PRIMAL_P8D_COHERENT_BOUNCE
+#ifndef GI_STEP_CLOSEST_HIT
         }
 #endif
     } return found?1:0;
@@ -414,4 +425,5 @@ int geometryFirstHit(vec3 o,vec3 d,float nearT,float farT,out float bestT,out ui
 #undef ts
 #endif
 
+#undef GI_STEP_CLOSEST_HIT
 #undef GEO_UNKNOWN

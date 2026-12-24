@@ -1,7 +1,9 @@
 """Vulkan Sponza P8D. Use a fresh OUT, first timing then quality.
 python3 -B Testing/DynamicGI/sponza_p8d.py OUT timing --binary BIN --assets ASSETS
 Use --conflict for the separate static window. Stage probes replays the main GI tiers without the V5 diffuse override.
---dense-points builds the optional shaders under OUT only. Use a fresh OUT.
+Without variant flags, use the regular optimized build. Flags select isolated
+ablations under OUT, enabling just the listed options. --dense-points adds
+the experimental near-light temporal guard.
 --coherent-bounce retains the same V5 rays and groups receivers by azimuth.
 --paired-points additionally schedules independent pairs on the exact path.
 In quality and verify, --reference OLD reuses the OLD/quality/locked schedule.
@@ -77,8 +79,8 @@ def probe_frames(root):
 
 
 def dense_shaders(a):
-    # The one-bounce compute shader must never replace the general engine
-    # package. Resolve all other modules from this same isolated copy.
+    # Only the near-light experiment needs the private WLD1 variant.
+    # The regular bounce shader retains explicit and cached higher orders.
     shaders = Path("Engine/Graphics/Vulkan/shaders")
     root = a.output/"dense"
     target = root/shaders
@@ -86,12 +88,11 @@ def dense_shaders(a):
         shutil.copytree(a.binary.parent/shaders, target)
     atlas = ["PRIMAL_WORLD_SHADOW_ATLAS"]
     temporal = atlas + ["PRIMAL_WORLD_LIGHT_SAMPLING", "PRIMAL_WORLD_LIGHT_TEMPORAL"]
-    bounce = ["PRIMAL_P8D_ONE_ONLY"]
-    if a.coherent_bounce:
-        bounce.append("PRIMAL_P8D_COHERENT_BOUNCE")
-    exact = atlas
-    if a.paired_points:
-        exact = atlas + ["PRIMAL_P8D_COHERENT_BOUNCE", "PRIMAL_P8D_PAIRED_POINTS"]
+    coherent = int(a.coherent_bounce)
+    paired = int(a.paired_points)
+    bounce = [f"PRIMAL_GI_COHERENT_BVH={coherent}", f"PRIMAL_GI_GROUP_AZIMUTH={coherent}",
+              f"PRIMAL_GI_PAIRED_POINTS={paired}"]
+    exact = atlas + [f"PRIMAL_GI_PAIRED_POINTS={paired}"]
     variants = [
         ("Forward/DeferredLighting.frag", "Forward/DeferredLighting_world_atlas.frag.spv", exact),
         ("Forward/DeferredLighting.frag", "Forward/DeferredLighting_world_atlas_temporal_sample.frag.spv", temporal),
@@ -100,7 +101,8 @@ def dense_shaders(a):
     hashes = {}
     for source, name, defines in variants:
         if a.stage == "timing":
-            subprocess.run(["glslangValidator", "--quiet", "-V", "-DPRIMAL_P8D_DENSE_POINTS",
+            subprocess.run(["glslangValidator", "--quiet", "-V",
+                            *(["-DPRIMAL_P8D_DENSE_POINTS"] if a.dense_points else []),
                             *("-D"+d for d in defines), bench.ROOT/shaders/source, "-o", target/name], check=True)
         hashes[name] = bench.digest(target/name)
     a.shader_root = root
@@ -118,7 +120,7 @@ def run(a):
         raise ValueError("courtyard changed")
     manifest = dict(base=native.git("rev-parse", "HEAD"), binary=bench.digest(a.binary),
                     model_sha256=bench.digest(a.assets/"Sponza.model"), courtyard=bench.digest(lamps))
-    if a.dense_points:
+    if a.dense_points or a.coherent_bounce or a.paired_points:
         manifest["dense_shaders"] = dense_shaders(a)
     with tempfile.TemporaryDirectory(dir=root, prefix="sdf-") as tmp:
         cache = Path(tmp)/"sponza.sdf.cache"
@@ -206,7 +208,7 @@ def timing_report(root, name, conflict):
     block = 256 << 20
     # A faster exact path may never win enough votes. This is a valid
     # pressure-only trace, not evidence of an actual lighting conflict.
-    pressure_only = (conflict and run["environment"].get("PRIMAL_P8D_DENSE_POINTS") == "1"
+    pressure_only = (conflict
                      and all(x["temporal"] == "0" for x in grants)
                      and all(x["advice"] != "evaluate_temporal" for x in shadow[144:192]))
     if (released != (193 if conflict and not pressure_only else 192) or
@@ -346,16 +348,12 @@ if __name__ == "__main__":
     ap.add_argument("--assets", type=Path, default=bench.ROOT/"EngineTest/assets")
     ap.add_argument("--conflict", action="store_true", help="short static 256-light contention window")
     ap.add_argument("--cases", nargs="+", choices=MODES)
-    ap.add_argument("--dense-points", action="store_true", help="isolated Vulkan V5 one-bounce variants")
+    ap.add_argument("--dense-points", action="store_true", help="isolated near-light temporal guard")
     ap.add_argument("--coherent-bounce", action="store_true", help="interleave TLAS and BLAS work in the V5 one-bounce shader")
     ap.add_argument("--paired-points", action="store_true", help="issue two exact point evaluations at a time")
     ap.add_argument("--reference", type=Path, help="reuse a previous exact capture schedule for quality")
     ap.add_argument("--replay-temporal", action="store_true", help="force the reference's static temporal sequence")
     a = ap.parse_args()
-    if a.paired_points and not a.coherent_bounce:
-        ap.error("--paired-points requires --coherent-bounce")
-    if a.coherent_bounce and not a.dense_points:
-        ap.error("--coherent-bounce requires --dense-points")
     if a.reference and a.stage != "verify" and (a.stage != "quality" or a.cases != ["auto"]):
         ap.error("--reference requires quality --cases auto or verify")
     if a.replay_temporal and not (a.stage == "quality" and a.reference and a.conflict and a.dense_points):

@@ -15,7 +15,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 
-from sponza_routes import bench, dense_lights, native, settings
+from sponza_routes import bench, dense_lights, native, primary_local_heap, settings
 
 START, DENSE, RETURN, END = 120, 144, 240, 280
 PASSES = {"FrameCommandBuffer": "gpu_ms", "DeferredLighting": "direct_ms",
@@ -71,8 +71,9 @@ def verify(root):
             raise ValueError("missing or duplicate host frame")
     timings = {(int(r["source_frame"]), r["pass"]): r for r in receipts("[VK_PASS_TIMESTAMP_AUDIT]")
                if r.get("pass") in PASSES and r.get("occurrence") == "0" and r.get("status") == "accepted"}
-    budgets = {int(f)-1: (float(u), float(b)) for u, b, f in re.findall(
-        r"periodic membudget heap=\d+ used=([\d.]+)MB budget=([\d.]+)MB \(device-local\) frame=(\d+)", log)}
+    budgets = {(int(f)-1, h): (float(u), float(b)) for h, u, b, f in re.findall(
+        r"periodic membudget heap=(\d+) used=([\d.]+)MB budget=([\d.]+)MB \(device-local\) frame=(\d+)", log)}
+    primary = primary_local_heap(log, (h for _, h in budgets))
     window = collections.deque(maxlen=16)
     candidate = False
     changes = []
@@ -91,8 +92,9 @@ def verify(root):
                 float(row["scale"]) != .25):
             raise ValueError(f"unexpected effective workload or visibility at F{f}")
         age = int(row["age"])
-        if age >= 30 or any(abs(int(row[k])/2**20 - mb) > .051 for k, mb in
-                            zip(("used", "budget"), budgets[f-age])):
+        sample = budgets.get((f-age, primary))
+        if (age >= 30 or not sample or row.get("heap", primary) != primary or
+                any(abs(int(row[k])/2**20 - mb) > .051 for k, mb in zip(("used", "budget"), sample))):
             raise ValueError(f"unmatched local heap sample at F{f}")
         source = f-3
         if source >= START:

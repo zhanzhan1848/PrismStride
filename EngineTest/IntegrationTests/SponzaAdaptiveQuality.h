@@ -20,7 +20,8 @@ class SponzaAdaptiveQuality {
     Quality::Grant grant_{};
     Pool::Result receipt_{};
     std::array<float, 6> pose_{};
-    u64 completed_{}, nativeBudget_{};
+    u64 completed_{}, nativeBudget_{}, poolNative_{}, poolBudget_{};
+    int heap_{-1}, poolHeap_{-1};
     float priorScale_{};
     unsigned limit_{2};
 
@@ -42,20 +43,31 @@ public:
 
         receipt_ = {};
         const auto ticket = p.ResourceSubmissions().Completed();
-        // Only the device-local heap count is reused for the P8B gate.
-        // P7 uses a fresh sample of the actual pool heap.
-        if (budget.heaps) {
+        // The lighting history uses the primary heap estimate. P7 always
+        // controls the heap that actually backs the pool.
+        if (budget.heap >= 0) {
             periodic_ = budget;
             sampled_ = frame;
         }
+        auto primary = frame - sampled_ < 30 ? periodic_ : decltype(periodic_){};
+        nativeBudget_ = primary.budget;
+        poolHeap_ = -1;
+        poolNative_ = poolBudget_ = 0;
         auto* manager = p.GetStreamingManager();
         if (manager && !manager->IsOnDemandPagePoolEnabled()) {
             auto s = pressure_.Read(*manager);
-            nativeBudget_ = s.budget;
+            poolHeap_ = s.heap;
+            poolNative_ = s.budget;
             // Test-only budget shock. The driver and measured usage are untouched.
             if (inject && frame >= 192 && frame < 196 && s.used > (128ull << 20))
                 s.budget = std::min(s.budget, s.used - (u64(128) << 20));
-            budget = {s.used, periodic_.heaps == 1 ? s.budget : 0, periodic_.heaps};
+            poolBudget_ = s.budget;
+            // Publish a fresh lighting sample only if both heap IDs match.
+            // Passing a cached periodic value back would also reset its age.
+            if (s.heap >= 0 && s.heap == periodic_.heap) {
+                nativeBudget_ = poolNative_;
+                budget = primary = {s.used, s.budget, s.heap, periodic_.capacity};
+            }
             if (ticket > completed_) {
                 completed_ = ticket;
                 const bool live = manager->IsPagePoolAllocated();
@@ -63,15 +75,11 @@ public:
                 limit_ = receipt_.limit;
                 input_.poolChanged = live != manager->IsPagePoolAllocated();
             }
-        } else {
-            // A manual pool lock does not lock the lighting policy. Reuse
-            // only fresh periodic diagnostics, never tick P7 from them.
-            budget = frame - sampled_ < 30 ? periodic_ : decltype(periodic_){};
-            nativeBudget_ = budget.heaps == 1 ? budget.budget : 0;
         }
         input_.restricted = limit_ < 2;
-        input_.used = budget.used;
-        input_.budget = budget.heaps == 1 ? budget.budget : 0;
+        heap_ = primary.heap;
+        input_.used = primary.used;
+        input_.budget = primary.budget;
         grant_ = policy_.Decide(input_);
         p.SetNextGIPermission(grant_.gi);
         return grant_.temporal;
@@ -89,6 +97,8 @@ public:
             switched ? (temporal ? "temporal" : "exact") :
             giChanged ? (scale > priorScale_ ? "gi_up" : "gi_down") : "none";
         PRIMAL_LOG_STREAM(Info, "Render") << "[P8D] frame=" << input_.frame
+            << " heap=" << heap_ << " pool_heap=" << poolHeap_
+            << " pool_native=" << poolNative_ << " pool_budget=" << poolBudget_
             << " prefix=" << completed_ << " native=" << nativeBudget_ << " used=" << input_.used
             << " budget=" << input_.budget << " limit=" << limit_ << " pool=" << receipt_.action
             << " returned=" << receipt_.returned << " before=" << receipt_.before << " after=" << receipt_.after

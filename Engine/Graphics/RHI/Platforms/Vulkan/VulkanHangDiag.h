@@ -34,6 +34,7 @@
 
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
 
+#include "VulkanLocalBudget.h"
 #include <vulkan/vulkan.h>
 
 #include <atomic>
@@ -154,10 +155,6 @@ inline bool MemoryBudgetSupported(VkPhysicalDevice phys) {
 
 // Optional mirror of the existing periodic diagnostic, scoped by the caller
 // to BeginFrame. Multiple local heaps cannot be treated as one free pool.
-struct LocalBudgetSample {
-    uint64_t used{}, budget{};
-    unsigned heaps{};
-};
 inline thread_local LocalBudgetSample* observedBudget{};
 
 inline void PrintMemoryBudget(const char* tag, const char* prefix = "[VK-HANG]") {
@@ -174,12 +171,11 @@ inline void PrintMemoryBudget(const char* tag, const char* prefix = "[VK-HANG]")
     props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
     props2.pNext = &budget;
     vkGetPhysicalDeviceMemoryProperties2(g_phys, &props2);
+    LocalBudgetSample primary;
     for (uint32_t i = 0; i < props2.memoryProperties.memoryHeapCount; ++i) {
-        if (observedBudget && (props2.memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)) {
-            observedBudget->used = budget.heapUsage[i];
-            observedBudget->budget = budget.heapBudget[i];
-            ++observedBudget->heaps;
-        }
+        const auto& heap = props2.memoryProperties.memoryHeaps[i];
+        if (heap.flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+            primary.ConsiderLocal(int(i), heap.size, budget.heapUsage[i], budget.heapBudget[i]);
         const double usedMB = static_cast<double>(budget.heapUsage[i]) / (1024.0 * 1024.0);
         const double budMB = static_cast<double>(budget.heapBudget[i]) / (1024.0 * 1024.0);
         fprintf(stderr, "%s %s membudget heap=%u used=%.1fMB budget=%.1fMB%s frame=%llu\n",
@@ -188,6 +184,9 @@ inline void PrintMemoryBudget(const char* tag, const char* prefix = "[VK-HANG]")
                     ? " (device-local)" : "",
                 static_cast<unsigned long long>(g_frame.load()));
     }
+    if (observedBudget) *observedBudget = primary;
+    if (primary.heap >= 0 && std::strcmp(tag, "init") == 0)
+        fprintf(stderr, "%s init primary_local_heap=%d\n", prefix, primary.heap);
 }
 
 // ---------------------------------------------------------------------------

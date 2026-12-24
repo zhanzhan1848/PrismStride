@@ -1,4 +1,5 @@
 #include "Graphics/RenderPipeline/Modules/AdaptiveRenderShadow.h"
+#include "Graphics/RHI/Platforms/Vulkan/VulkanLocalBudget.h"
 
 #include <iostream>
 #include <string_view>
@@ -41,6 +42,22 @@ int main(int argc, char** argv) {
         }
         return std::cin.eof() && s.in.frame ? 0 : 2;
     }
+    // A small host-visible aperture can also be device-local. Its free
+    // space must neither disqualify nor subsidize the primary heap.
+    using primal::graphics::rhi::hangdiag::LocalBudgetSample;
+    LocalBudgetSample primary;
+    CHECK(primary.heap < 0 && !primary.budget);
+    primary.ConsiderLocal(0, 256, 250, 255);
+    primary.ConsiderLocal(2, 8192, 3200, 6144);
+    primary.ConsiderLocal(3, 256, 1, 240);
+    CHECK(primary.heap == 2 && primary.used == 3200 && primary.budget == 6144);
+    primary.ConsiderLocal(4, 8192, 3, 8000);
+    CHECK(primary.heap == 2);
+    LocalBudgetSample unavailable;
+    unavailable.ConsiderLocal(1, 8192, 1200, 0);
+    unavailable.ConsiderLocal(2, 256, 1, 235);
+    CHECK(unavailable.heap == 1 && !Shadow::FitsBudget(unavailable.used, unavailable.budget, true));
+
     DenseScene cycling;
     for (int i = 0; i < 24; ++i) {
         cycling.in.lightIds = i % 3;

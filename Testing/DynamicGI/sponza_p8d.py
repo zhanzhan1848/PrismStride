@@ -244,7 +244,7 @@ def timing_report(root, name, conflict):
             continue
         if (int(row["prefix"]) != int(light[f-1]["completed"]) or
                 int(row["prefix"]) <= int(grants[f-1]["prefix"]) or
-                (row["budget"] != row["native"]) != (192 <= f < 196) or
+                (row.get("pool_budget", row["budget"]) != row.get("pool_native", row["native"])) != (192 <= f < 196) or
                 int(row["limit"]) != (1 if 192 <= f < 495 else 2) or
                 int(frames[f]["wl_near_updates"]) != int(882*float(row["scale"]))):
             raise ValueError(f"wrong ticket, ceiling, limit or GI work F{f}")

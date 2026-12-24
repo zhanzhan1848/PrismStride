@@ -23,7 +23,7 @@ public:
                 bool poolRestricted = false, bool moving = false) {
         using Clock = std::chrono::steady_clock;
         const auto start = Clock::now();
-        if (sample.heaps) {
+        if (sample.heap >= 0) {
             budget_ = sample;
             sampleFrame_ = frame;
         }
@@ -59,7 +59,7 @@ public:
         in.litPoints = p.litPoints;
         in.overflowCells = p.overflow;
         in.usedBytes = budget_.used;
-        in.budgetBytes = budget_.heaps == 1 ? budget_.budget : 0;
+        in.budgetBytes = budget_.budget;
         in.budgetAge = unsigned(frame - sampleFrame_);
         in.poolRestricted = poolRestricted;
         in.motionVeto = moving;
@@ -71,7 +71,7 @@ public:
         PRIMAL_LOG_STREAM(Info, "Render") << "[P8Shadow] frame=" << frame
             << " source=" << gpu.source << " gpu_ms=" << gpu.frameMs << " direct_ms=" << gpu.directMs
             << " bounce_ms=" << gpu.bounceMs << " points=" << p.litPoints << " compatible=" << in.compatible
-            << " used=" << in.usedBytes << " budget=" << in.budgetBytes << " age=" << in.budgetAge
+            << " heap=" << budget_.heap << " used=" << in.usedBytes << " budget=" << in.budgetBytes << " age=" << in.budgetAge
             << " gi_owner=" << advice.giOwner << " scale=" << in.giScale << " ema_ms=" << governor.EmaMs()
             << " bounce=" << advice.bounce << " sampled=" << sampled << " history=" << history
             << " samples=" << advice.samples << " votes=" << advice.votes

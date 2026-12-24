@@ -78,6 +78,24 @@ def capture(a, case, out, config):
                                 ["FrameCommandBuffer", "WorldBounceReference"])
 
 
+def primary_local_heap(log, indices):
+    """Old single-heap captures predate the explicit physical heap ID."""
+    match = re.search(r"init primary_local_heap=(\d+)", log)
+    if match:
+        return match[1]
+    unique = {str(i) for i in indices}
+    return next(iter(unique)) if len(unique) == 1 else None
+
+
+def peak_local_mib(log, metrics):
+    samples = metrics["device_local_heap_observations"]
+    if not isinstance(samples, dict):
+        return None
+    heaps = {str(i): v for i, v in samples.items()}
+    selected = heaps.get(primary_local_heap(log, heaps))
+    return selected["max_used"]["used_mib"] if selected else None
+
+
 def summarize(case, run, m, log):
     """Use observed submits, not the requested flags, to qualify a window."""
     scene = native.scene_observation(log, "vulkan")
@@ -110,13 +128,12 @@ def summarize(case, run, m, log):
     if sys.platform == "darwin" and any(f.get("window_visible") != "1" for f in measured):
         raise ValueError(f"{case}: window occluded")
     display = m["physical_display"]
-    heap = m["device_local_heap_observations"]
     return dict(case=case, scene=scene, cpu_p95_ms=m["host_ms"]["render_cpu_ms"]["p95"],
                 gpu_p95_ms=m["gpu_ms"]["FrameCommandBuffer"]["p95"],
                 direct_p95_ms=m["gpu_ms"]["DeferredLighting"]["p95"],
                 bounce_p95_ms=m["gpu_ms"]["WorldBounceReference"]["p95"],
                 displayed_p95_ms=display["interval_ms"]["p95"] if display["valid"] else None,
-                peak_sample_mib=heap["0"]["max_used"]["used_mib"] if isinstance(heap, dict) and "0" in heap else None)
+                peak_sample_mib=peak_local_mib(log, m))
 
 
 def readback(a, out, config):

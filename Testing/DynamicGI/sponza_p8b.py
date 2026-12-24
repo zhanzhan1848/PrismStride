@@ -12,7 +12,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 
-from sponza_routes import bench, dense_lights, native, settings
+from sponza_routes import bench, dense_lights, native, peak_local_mib, settings
 
 END = 416
 N = END + 3
@@ -263,7 +263,7 @@ def timing(root, mode):
     g = m["gpu_ms"]
     return dict(route=route, gpu_ms=g["FrameCommandBuffer"], direct_ms=g["DeferredLighting"],
                 cpu_ms=m["host_ms"]["render_cpu_ms"], present_ms=display["interval_ms"],
-                peak_mib=m["device_local_heap_observations"]["0"]["max_used"]["used_mib"])
+                peak_mib=peak_local_mib(log, m))
 
 
 if __name__ == "__main__":

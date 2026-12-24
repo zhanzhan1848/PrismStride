@@ -4120,11 +4120,11 @@ void TestVulkanSponzaRenderGraph::Run() {
             if (frameCount_ >= std::strlen(replayLights)) std::_Exit(7);
             mode = replayLights[frameCount_];
             wantTemporal = mode != '0';
-            if (mode == 'B') localBudget = {900, 1000, 1};
+            if (mode == 'B') localBudget = {900, 1000, 0};
         }
-        if (localBudget.heaps) {
+        if (localBudget.heap >= 0) {
             const auto* deferred = pipeline_->GetDeferredLightingModule();
-            wantTemporal &= localBudget.heaps == 1 && AdaptiveRenderShadow::FitsBudget(
+            wantTemporal &= AdaptiveRenderShadow::FitsBudget(
                 localBudget.used, localBudget.budget, deferred && deferred->TemporalSelected());
         }
         pipeline_->RequestTemporalLights(wantTemporal, mode == 'F');

@@ -1,4 +1,6 @@
 """Visible Vulkan Player pressure probe. Use an exported static World GI scene.
+Build in a separate directory with -DENABLE_VULKAN=ON -DPRIMAL_ISOLATED_OUTPUTS=ON
+and -DPRIMAL_P8C_TEST_PROBE=ON. Normal Player and EngineDLL builds omit injection.
 python3 -B Testing/DynamicGI/player_pressure.py OUT --player BINARY --world project.primalworld
 With only OUT, recheck an existing capture (including a SHA archive) offline.
 """

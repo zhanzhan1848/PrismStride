@@ -33,10 +33,13 @@ NanitePoolPressure::Result NanitePoolPressure::Apply(NaniteStreamingManager& m, 
     }
     if (decision.limit == 2) {
         if (m.meshlet_pool_suspended_) {
-            m.meshlet_pool_suspended_ = false;
-            // Restore the eager policy. A failed creation keeps the normal
-            // global-buffer fallback and can retry on an actual request.
-            r.action = m.AllocatePagePool(completed) ? "restore" : "restore_failed";
+            if (m.AllocatePagePool(completed)) {
+                m.meshlet_pool_suspended_ = false;
+                r.action = "restore";
+            } else {
+                r.limit = control_.recoveryFailed(1);
+                r.action = "restore_failed";
+            }
         }
         return r;
     }

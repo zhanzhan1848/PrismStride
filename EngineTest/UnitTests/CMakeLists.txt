@@ -403,8 +403,11 @@ set_target_properties(UnitOfflineSDFInput PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${
 # Use the production page manager with a CPU-allocated mock RHI on every platform.
 add_executable(TestNaniteStreamingManager
     Graphics/TestNaniteStreamingManager.cpp
+    ${CMAKE_SOURCE_DIR}/Engine/Graphics/Nanite/NanitePoolPressure.cpp
     ${CMAKE_SOURCE_DIR}/Engine/Graphics/Nanite/NaniteStreamingManager.cpp
     ${CMAKE_SOURCE_DIR}/Engine/Graphics/RHI/Core/RHIGarbageCollector.cpp)
+# Exercise the controller against the test's CPU budget/return stubs, without the Vulkan SDK.
+target_compile_definitions(TestNaniteStreamingManager PRIVATE ENABLE_VULKAN=1)
 target_include_directories(TestNaniteStreamingManager PRIVATE
     ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
 if(APPLE)

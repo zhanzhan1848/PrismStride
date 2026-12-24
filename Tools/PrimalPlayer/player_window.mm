@@ -18,8 +18,10 @@ static void PlayerAudioSetSuspended(bool suspended);
 namespace {
 NSApplication* g_app = nullptr;
 NSWindow* g_window = nullptr;
+#if defined(PRIMAL_P8C_TEST_PROBE) && PRIMAL_P8C_TEST_PROBE
 bool watchPressureWindow = false;
 bool firstPressureFrame = false;
+#endif
 NSView* g_content = nullptr;
 bool g_shouldClose = false;
 PlayerActivity g_activity;
@@ -328,6 +330,7 @@ void* PlayerWindowCreate(int width, int height, const char* title, int resizable
         // 相机桥：内容视图兼任 first responder 接收键鼠（Esc 在其 keyDown
         // 里走关闭路径）。退出路径 = 关闭按钮 / Esc，行为一致。
         [g_window makeFirstResponder:g_content];
+#if defined(PRIMAL_P8C_TEST_PROBE) && PRIMAL_P8C_TEST_PROBE
         const auto* probe = std::getenv("PRIMAL_P8C_TEST_CEILING");
         watchPressureWindow = probe && !std::strcmp(probe, "1");
         if (watchPressureWindow) {
@@ -336,6 +339,7 @@ void* PlayerWindowCreate(int width, int height, const char* title, int resizable
             g_window.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace;
             g_window.animationBehavior = NSWindowAnimationBehaviorNone;
         }
+#endif
         [g_window makeKeyAndOrderFront:nil];
         [g_app activateIgnoringOtherApps:YES];
         return (void*)g_content;
@@ -360,6 +364,7 @@ int PlayerWindowPump(void)
             [g_app sendEvent:event];
         }
         [g_app updateWindows];
+#if defined(PRIMAL_P8C_TEST_PROBE) && PRIMAL_P8C_TEST_PROBE
         if (watchPressureWindow) {
             // AppKit may publish occlusion only after presenting the first drawable.
             const bool shown = g_window.isVisible && !g_window.isMiniaturized && !g_app.isHidden;
@@ -373,6 +378,7 @@ int PlayerWindowPump(void)
                 PRIMAL_LOG_STREAM(Info, "Player") << "[P8C] window shown=1 occlusion=" << int(visible);
             firstPressureFrame = false;
         }
+#endif
     }
     return g_shouldClose ? 0 : 1;
 }

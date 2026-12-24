@@ -261,7 +261,9 @@ void NaniteStreamingManager::ProcessRequests(u64 frame) {
 }
 
 bool NaniteStreamingManager::CanRecord(const rhi::RHICommandBuffer& cmd, u32 slot) const {
-    return initialized_ && cmd.CanRecord() && cmd.GetType() == rhi::CommandQueueType::Graphics &&
+    // Both queued uploads and meshlet draws can lazily allocate the same pool.
+    return initialized_ && !meshlet_pool_suspended_ && cmd.CanRecord() &&
+           cmd.GetType() == rhi::CommandQueueType::Graphics &&
            slot < rhi::MAX_FRAMES_IN_FLIGHT && pending_draw_.slot == UINT32_MAX &&
            device_->GetPlatform() != rhi::RHIPlatform::Dawn;
 }
@@ -416,7 +418,7 @@ rhi::DescriptorBufferInfo NaniteStreamingManager::RecordMeshletPage(
         ++stats_.page_fallback_count;
         return rhi::DescriptorBufferInfo{};
     };
-    if (meshlet_pool_suspended_ || geometry == id::invalid_id || !revision || headers.empty() ||
+    if (geometry == id::invalid_id || !revision || headers.empty() ||
         headers.size_bytes() > kMaxStorageRange || config_.page_size_bytes % 4 ||
         headers.size_bytes() > config_.page_pool_size_bytes / config_.page_size_bytes * config_.page_size_bytes ||
         !CanRecord(cmd, slot))

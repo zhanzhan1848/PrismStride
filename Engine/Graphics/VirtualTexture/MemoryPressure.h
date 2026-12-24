@@ -51,6 +51,14 @@ public:
         return {limit_, allocated > limit_ ? (allocated - limit_) * block : 0};
     }
 
+    // If a granted growth fails, hold the actual tier until another full
+    // low-water interval has elapsed. Keep the real budget for shock detection.
+    Count recoveryFailed(Count retainedLimit) {
+        limit_ = std::min(limit_, retainedLimit);
+        low_ = 0;
+        return limit_;
+    }
+
 private:
     Count maximum_, limit_, high_{}, low_{};
     Bytes previousBudget_{};

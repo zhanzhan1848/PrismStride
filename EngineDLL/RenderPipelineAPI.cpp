@@ -722,9 +722,14 @@ struct PlayerResourceTracking {
     Cycle script;
     u32 cycles{};
     static constexpr u32 maxCycles = 20;
-    bool pressureEnabled{}, pressureReplay{};
+    bool pressureEnabled{};
     primal::graphics::nanite::NanitePoolPressure pressure;
+#if defined(PRIMAL_P8C_TEST_PROBE) && PRIMAL_P8C_TEST_PROBE
+    bool pressureReplay{};
     u64 testCeiling{};
+#else
+    static constexpr bool pressureReplay = false;
+#endif
 
     void UpdatePressure(StandardRenderPipeline& pipeline, u64 ticket) {
         auto* manager = pipeline.GetStreamingManager();
@@ -732,6 +737,7 @@ struct PlayerResourceTracking {
         auto sample = pressure.Read(*manager);
         const u64 nativeBudget = sample.budget;
         const u64 frame = ticket - 1;
+#if defined(PRIMAL_P8C_TEST_PROBE) && PRIMAL_P8C_TEST_PROBE
         // Explicit Player probe. Only the policy ceiling is injected. Keep
         // the real usage, production draw path and allocator untouched.
         if (pressureReplay && nativeBudget) {
@@ -741,6 +747,7 @@ struct PlayerResourceTracking {
             else if (frame >= 16 && frame < 140) sample.budget = testCeiling;
             else if (frame >= 140 && frame < 143) sample.budget = 64ull << 20;
         }
+#endif
         const bool wasLive = manager->IsPagePoolAllocated();
         const auto result = pressure.Apply(*manager, ticket, sample);
         if (!pressureReplay && frame % 30 && wasLive == manager->IsPagePoolAllocated() &&
@@ -1281,7 +1288,9 @@ static u32 CreateOwnedPipeline(u64 device_handle, bool world_gi) {
             pipeline->GetP1CandidateConfigRequested().onDemandNanite)
             g_player_tracking.cycles = PlayerResourceTracking::maxCycles;
         g_player_tracking.pressureEnabled = pressure;
+#if defined(PRIMAL_P8C_TEST_PROBE) && PRIMAL_P8C_TEST_PROBE
         g_player_tracking.pressureReplay = pressure && PlayerResourceTracking::Enabled("PRIMAL_P8C_TEST_CEILING");
+#endif
         g_player_tracking.Observe(*pipeline, "initialized");
     }
     g_owned_pipeline = pipeline;

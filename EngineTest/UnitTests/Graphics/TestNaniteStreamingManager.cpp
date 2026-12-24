@@ -2,6 +2,7 @@
 #include "Engine/Common/PrimitiveTypes.h"
 #include "Engine/Common/Id.h"
 #include "Engine/Graphics/Nanite/NaniteStreamingManager.h"
+#include "Engine/Graphics/Nanite/NanitePoolPressure.h"
 #include "MockStreamingDevice.h"
 #include "Engine/Graphics/Nanite/GeometryUpload.h"
 #include <iostream>
@@ -13,6 +14,23 @@ using namespace primal::graphics;
 using Engine::Test::TestResult;
 using Engine::Test::TestSuite;
 using Engine::Test::TestCase;
+
+// Only the two driver calls are replaced. Exercise the production P7/P8C
+// controller, pool retirement, allocation and queued requests on the CPU.
+namespace primal::graphics::rhi {
+PoolBudget ReadVulkanPoolBudget(RHIDeviceBase&, ResourceHandle, PoolBudget previous) {
+    return previous;
+}
+
+bool ReturnVulkanPoolBuffer(RHIDeviceBase& device, ResourceHandle handle, u64 last, u64 completed,
+                            int, u64& before, u64& after) {
+    if (!last || last > completed) return false;
+    before = static_cast<MockRHIDeviceForStreaming&>(device).bufferStorage_.at(handle).size();
+    device.DestroyBuffer(handle);
+    after = 0;
+    return true;
+}
+} // namespace primal::graphics::rhi
 
 namespace {
     void SetupMockResourceManager(NaniteStreamingManager& manager) {
@@ -732,6 +750,52 @@ TestResult TestPressureProtection() {
     return TestResult::Passed;
 }
 
+TestResult TestPressureRecovery() {
+    struct PoolDevice : MockRHIDeviceForStreaming {
+        RHIPlatform GetPlatform() const override { return RHIPlatform::Vulkan; }
+    } device;
+    NaniteStreamingManager manager;
+    NaniteStreamingConfig config{};
+    config.page_pool_size_bytes = 1024;
+    config.page_size_bytes = 256;
+    config.enable_meshlet_page_draw = true;
+    TEST_ASSERT(manager.Initialize(&device, config), "eager pool");
+    SetupMockResourceManager(manager);
+    NanitePoolPressure pressure;
+    u64 ticket = 0;
+    const auto tick = [&](u64 budget = 8192) {
+        ++ticket;
+        manager.OnFenceCompleted(ticket, ticket);
+        return pressure.Apply(manager, ticket, {3072, budget, config.page_pool_size_bytes, 0});
+    };
+    tick();
+    TEST_ASSERT(tick(2048).returned == config.page_pool_size_bytes && !manager.IsPagePoolAllocated(),
+                "budget shock withdraws the pool");
+    manager.RequestCluster(5, 1, 1, {});
+    TEST_ASSERT(ProcessAndComplete(manager, device, ticket) && !manager.IsPagePoolAllocated() &&
+                manager.GetStats().pending_requests_count == 1, "suspended uploads stay queued");
+
+    device.failAt = device.createCalls + 1;
+    for (int i = 0; i < 299; ++i) tick();
+    const auto failed = tick();
+    TEST_ASSERT(failed.limit == 1 && !std::strcmp(failed.action, "restore_failed") &&
+                device.createCalls == device.failAt, "failed allocation rolls back the grant");
+    StreamingCommands commands(device);
+    RHIMeshlet header{};
+    TEST_ASSERT(commands.Begin() && !manager.RecordMeshletPage(commands, 5, 1, {&header, 1}, ticket, 0).range &&
+                !manager.ProcessRequests(ticket, commands, 0) && commands.End(),
+                "draw fallback and queued uploads stay suspended after failure");
+    for (int i = 0; i < 299; ++i) tick();
+    TEST_ASSERT(device.createCalls == device.failAt && !manager.IsPagePoolAllocated(),
+                "no new allocation before a fresh low-water interval");
+    TEST_ASSERT(tick().limit == 2 && manager.IsPagePoolAllocated() && manager.GetPagePoolGeneration() == 2,
+                "restore after cooldown");
+    TEST_ASSERT(ProcessAndComplete(manager, device, ticket + 1) && manager.IsClusterResident(5, 1),
+                "queued asset survives suspension and retry");
+    TEST_ASSERT(manager.Shutdown() && device.bufferStorage_.empty() && !device.doubleDestroy, "release once");
+    return TestResult::Passed;
+}
+
 TestResult TestP1QueuedRequests() {
     MockRHIDeviceForStreaming device;
     NaniteStreamingManager manager;
@@ -1140,6 +1204,7 @@ int main() {
         return TestMergedGeometryRanges() ? TestResult::Passed : TestResult::Failed;
     }));
     suite.AddTestCase(TestCase("PressureProtection", TestPressureProtection));
+    suite.AddTestCase(TestCase("PressureRecovery", TestPressureRecovery));
     suite.AddTestCase(TestCase("P1QueuedRequests", TestP1QueuedRequests));
     suite.AddTestCase(TestCase("P1FailureAndRetry", TestP1FailureAndRetry));
     suite.AddTestCase(TestCase("P1InFlightSceneRebind", TestInFlightSceneRebind));

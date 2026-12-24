@@ -52,7 +52,7 @@ public:
             static_cast<unsigned long long>(index_), compile.count, encode.count,
             static_cast<long long>(compile.wallNs), static_cast<long long>(encode.wallNs),
             static_cast<long long>(compile.threadNs), static_cast<long long>(encode.threadNs));
-        primal::diag::Emit(primal::diag::kLevelInfo, "Render", row);
+        prism::diag::Emit(prism::diag::kLevelInfo, "Render", row);
     }
 
 private:

@@ -3,10 +3,10 @@
 using prism::graphics::lumen::VarianceFenceTicket;
 using prism::graphics::rhi::FrameSlotCompletion;
 int main(){int tests=0,fail=0;auto check=[&](bool ok,const char* label){++tests;if(!ok){++fail;std::fprintf(stderr,"FAIL %s\n",label);}};
- check(!primal::graphics::lumen::ShouldFallbackVarianceFence(44,45,false),"legacy fallback waits for miss limit");
- check(primal::graphics::lumen::ShouldFallbackVarianceFence(45,45,false),"legacy fallback triggers at miss limit");
- check(!primal::graphics::lumen::ShouldFallbackVarianceFence(90,45,true),"strict source-frame experiment keeps rejecting uncertified reads");
- check(!primal::graphics::lumen::ShouldFallbackVarianceFence(45,0,false),"disabled fallback limit does not trigger");
+ check(!prism::graphics::lumen::ShouldFallbackVarianceFence(44,45,false),"legacy fallback waits for miss limit");
+ check(prism::graphics::lumen::ShouldFallbackVarianceFence(45,45,false),"legacy fallback triggers at miss limit");
+ check(!prism::graphics::lumen::ShouldFallbackVarianceFence(90,45,true),"strict source-frame experiment keeps rejecting uncertified reads");
+ check(!prism::graphics::lumen::ShouldFallbackVarianceFence(45,0,false),"disabled fallback limit does not trigger");
  FrameSlotCompletion c;VarianceFenceTicket t,other;constexpr auto invalid=VarianceFenceTicket::Invalid;
  check(!t.Begin(c,0,1,2,0,1),"no completion proof");c.Publish(0);
  check(t.Begin(c,0,1,2,0,1),"initial successful begin");check(!t.Take(10,64),"initial signaled fence proves no copy");

@@ -4,7 +4,7 @@
 #include <iostream>
 #include <string>
 
-using namespace primal::graphics::rhi;
+using namespace prism::graphics::rhi;
 
 static void TestSwiftShader4SlotClampsAndFlagsUnsupported() {
     DawnLimitValues swiftShader{};

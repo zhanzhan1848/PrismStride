@@ -159,6 +159,7 @@ public:
                                    rhi::CommandBufferHandle handle, bool submitted);
     bool RecoverPendingSubmission() { return !uncertain_submission_ || DrainResourceSubmissions(); }
     const rhi::GraphicsSubmissionTimeline& ResourceSubmissions() const { return resource_submissions_; }
+    nanite::NaniteStreamingManager* GetStreamingManager() { return streaming_manager_; }
     const nanite::NaniteStreamingManager* GetStreamingManager() const { return streaming_manager_; }
 
     /// Override specific quality flags. Call AFTER SetLumenConfig — triggers re-init of Lumen passes.

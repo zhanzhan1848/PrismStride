@@ -108,6 +108,7 @@ struct sample_pass {
     ResourceHandle outBuf = 0;
     ResourceHandle outReadback = 0;
     ResourceHandle paramsBuf = 0;
+    bool firstBarrier_ = true;
     static constexpr u32 kOutW = 256;
 
     bool build(RHIDeviceBase* dev, ResourceHandle pageTable, ResourceHandle atlas,

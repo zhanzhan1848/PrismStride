@@ -5093,6 +5093,11 @@ bool StandardRenderPipeline::ResolvePassDebugViewSource(
         // [F3 扩展 2026-09-20] SC 剩余存储全可视化。
         case PassDebugView::SCEmissive: {
             if (!surface_cache_pass_ || !surface_cache_pass_->IsInitialized()) return false;
+            // World card capture only binds the emissive attachment for surface materials.
+            // A cleared atlas alone is not evidence that this channel was produced.
+            if (strict_debug_capture_ && surface_cache_pass_->UsesWorldLights() &&
+                surface_cache_pass_->IsCardViewEnabled() && !gpuDraw.HasWorldSurfaceMaterials())
+                return false;
             const ResourceHandle tex = surface_cache_pass_->GetEmissiveAtlas();
             if (tex == handles::INVALID_RESOURCE) return false;
             out_source = graph.ImportResource("PassDebug_SCEmissive", tex);

@@ -1,7 +1,7 @@
 """Exercise strict pass capture on a fresh, disposable Sponza editor session.
 
-The session must have an editor camera and initialized Surface Cache. This
-checks capture provenance and restoration. Review the resulting images separately.
+Use the stock Sponza editor camera and world-light card capture. This fixture
+has no world surface material attachment. Review the images separately.
 """
 import argparse
 import json
@@ -55,8 +55,8 @@ def check(cli, socket, output):
         require(state['applied'] and state['forward'] == (preset == 0), state)
         for view in ('off', 'albedo', 'gi_indirect', 'sc_emissive'):
             label = f'{index}-p{preset}-{view}'
-            if view == 'gi_indirect' and preset != 3:
-                call('editor.pass-capture', '截图失败，视图 gi_indirect', view=view, strict=True,
+            if view == 'sc_emissive' or (view == 'gi_indirect' and preset != 3):
+                call('editor.pass-capture', f'截图失败，视图 {view}', view=view, strict=True,
                      path=str(output / (label + '.png')))
                 continue
             capture(label, view, 'off', preset, view=view)

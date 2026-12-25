@@ -223,7 +223,7 @@ foreach ($g in $runGroups) {
         'PRIMAL_DIRECT_LIGHT', 'PRIMAL_LIGHT_DIR', 'SPONZA_REFERENCE', 'PRIMAL_TEST_LIGHT_FILE',
         'TAA_OFF', 'PRIMAL_SHADOW_RENDER_OFF', 'PRIMAL_D3D12_BLACK_STAGE_FRAME',
         'PRIMAL_F350_SC_ATLAS', 'PRIMAL_F350_DDGI_SH', 'PRIMAL_F350_DDGI_DEPTH',
-        'PRIMAL_F350_DDGI_RAYS', 'DDGI_ANALYTIC_NO_HISTORY',
+        'PRIMAL_F350_DDGI_RAYS', 'PRIMAL_F350_CLOTH_MIPS', 'DDGI_ANALYTIC_NO_HISTORY',
         'PRIMAL_D3D12_GBV', 'PRIMAL_D3D12_BLACK_STAGE_DUMP', 'PRIMAL_D3D12_API_TRACE',
         'PRIMAL_D3D12_DEFERRED_PROBE', 'PRIMAL_DUMP_MATRIX', 'PRIMAL_D3D12_RTVAUDIT',
         'PRIMAL_D3D12_DEFERRED_CLEAR_SENTINEL', 'PRIMAL_D3D12_DEFERRED_COPY_WRITE', 'PRIMAL_DEFERRED_SAMPLES'
@@ -398,6 +398,7 @@ foreach ($g in $runGroups) {
 
     if ($g.diag -eq 12) {
         $env:DDGI_RAY_SAMPLE = '0'
+        $env:PRIMAL_F350_CLOTH_MIPS = '1'
         # 2026-11-25: SC lighting-atlas parity digest. DDGI Finalize and SPGI
         # TraceFinalize both sample this atlas; the vault shows ~10-12% in both,
         # so compare the atlas itself instead of guessing between GI paths.
@@ -518,7 +519,7 @@ foreach ($g in $runGroups) {
         'PRIMAL_D3D12_API_TRACE','PRIMAL_D3D12_DEFERRED_PROBE','PRIMAL_D3D12_GBV',
         'PRIMAL_D3D12_DEFERRED_CLEAR_SENTINEL','PRIMAL_D3D12_RTVAUDIT','PRIMAL_D3D12_DEFERRED_COPY_WRITE',
         'PRIMAL_D3D12_WARP','PRIMAL_RENDER_SCALE','SPGI_OFF','DDGI_ANALYTIC_NO_HISTORY','PRIMAL_F350_SC_ATLAS','PRIMAL_F350_DDGI_SH','PRIMAL_F350_DDGI_DEPTH','PRIMAL_F350_DDGI_RAYS',
-        'PRIMAL_F350_SC_RAYS', 'PRIMAL_F350_GI_BINDINGS','PRIMAL_DEFERRED_SAMPLES','SPONZA_CAPTURE_FRAME','SPONZA_MAX_FRAMES','RHI_TEST_PLATFORM')) {
+        'PRIMAL_F350_SC_RAYS', 'PRIMAL_F350_GI_BINDINGS','PRIMAL_F350_CLOTH_MIPS','PRIMAL_DEFERRED_SAMPLES','SPONZA_CAPTURE_FRAME','SPONZA_MAX_FRAMES','RHI_TEST_PLATFORM')) {
         $value = [Environment]::GetEnvironmentVariable($key)
         if ($null -ne $value) { $launchEnv[$key] = $value }
     }
@@ -536,8 +537,8 @@ $json = ConvertTo-Json -InputObject $results -Depth 4
 Set-Content -Path (Join-Path $OutDir 'f350_gates.json') -Value $json -Encoding UTF8
 Write-Output '[f350] all groups done; gates written to f350_gates.json'
 if ($diagResults.Count -gt 0) {
-    # R29 诊断组独立 gates 文件——parity_report 只消费 f350_gates.json，
-    # 诊断组不影响任何门禁裁决。R70：A3 隔离调用（PRIMAL_F350_A3_ONLY=1）
+    # 模式 0 两组的捕获契约参与判定，其余消融组仅用于诊断。
+    # R70：A3 隔离调用（PRIMAL_F350_A3_ONLY=1）
     # 写独立 a3_gates.json，防同 OutDir 复用时覆盖主调用的 diag_gates.json。
     $diagGatesName = if ($env:PRIMAL_F350_A3_ONLY -eq '1') { 'a3_gates.json' } else { 'diag_gates.json' }
     $diagJson = ConvertTo-Json -InputObject $diagResults -Depth 4

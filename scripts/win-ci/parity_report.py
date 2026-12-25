@@ -299,6 +299,15 @@ def main():
 
     # Explicit mode 0 controls.
     mode0 = {"rows": [], "triptych": None}
+    # A late failure can leave a valid frame-350 PPM from a failed process.
+    with open(os.path.join(ppm_dir, "diag_gates.json"), encoding="utf-8-sig") as fh:
+        controls = {g["group"]: g for g in json.load(fh)}
+    for api, ppm in MODE0_PPM.items():
+        control = controls.get(api + "-gion-mode0", {})
+        if not control.get("contract_ok") or control.get("ppm") != ppm:
+            mode0["rows"].append({"label": api + " mode 0", "psnr": None, "ssim": None,
+                                  "mean_abs": None, "gate": "FAIL capture contract"})
+            any_fail = True
     mode0_paths = {k: os.path.join(ppm_dir, v) for k, v in MODE0_PPM.items()}
     missing_mode0 = [k for k, path in mode0_paths.items() if not os.path.isfile(path)]
     if missing_mode0:

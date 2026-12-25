@@ -101,6 +101,7 @@
 #include <atomic>
 #include <stdexcept>
 #include <unordered_map>
+#include <map>
 
 using namespace prism::graphics;
 using namespace prism::graphics::rhi;
@@ -132,6 +133,73 @@ ResourceHandle CreateTextureFromData(RHIDeviceBase* device, int w, int h,
             upload_audit::StopProbe("texture upload still in flight after failed drain", -1);
     }
     return upload.texture;
+}
+
+// Compare the bytes sampled by the draw, after each backend's array build.
+// Run once after the last frame. Do not include staging padding in the digest.
+bool ReportClothMips(RHIDeviceBase& device, const nanite::GPUMaterialRegistry& materials,
+                     const prism::utl::vector<SceneDataMeshInfo>& meshes) {
+    const auto array = materials.GetAlbedoTextureArray();
+    const TextureDesc* desc = nullptr;
+    if (device.GetPlatform() == RHIPlatform::Vulkan) {
+        if (auto* tex = static_cast<VulkanDevice&>(device).GetTexture(array)) desc = &tex->GetTextureDesc();
+    }
+#if defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12
+    if (device.GetPlatform() == RHIPlatform::D3D12) {
+        if (auto* tex = static_cast<D3D12Device&>(device).GetTexture(array)) desc = &tex->GetTextureDesc();
+    }
+#endif
+    if (!desc || desc->format != DataFormat::RGBA8_sRGB || desc->mipLevels < 2) return false;
+    std::map<u32, std::string> layers;
+    for (const auto& mesh : meshes) {
+        const auto& path = mesh.diffuseTexturePath;
+        const auto name = path.substr(path.find_last_of("/\\") + 1);
+        if (name != "Sponza_Fabric_Red_diffuse.png" && name != "Sponza_Fabric_Green_diffuse.png" &&
+            name != "Sponza_Curtain_Red_diffuse.png" && name != "Sponza_Curtain_Green_diffuse.png") continue;
+        if (mesh.gpuMaterialId >= materials.GetMaterialCount()) return false;
+        const u32 layer = materials.GetMaterialData()[mesh.gpuMaterialId].albedo_texture_idx;
+        if (!layer || layer >= desc->arraySize) return false;
+        layers.emplace(layer, name);
+    }
+    if (layers.empty()) return false;
+    std::vector<BufferTextureCopyRegion> copies;
+    BufferDesc staging{};
+    staging.memoryUsage = GPUMemoryUsage::Readback;
+    staging.bindFlags = static_cast<u32>(BufferUsageFlags::TransferDst);
+    staging.size = 0;
+    for (const auto& [layer, name] : layers) {
+        for (u32 mip = 0; mip < desc->mipLevels; ++mip) {
+            auto& r = copies.emplace_back();
+            r.imageSubresource = {mip, layer, 1};
+            r.imageExtent = {std::max(1u, desc->size.x >> mip), std::max(1u, desc->size.y >> mip), 1};
+            r.bufferRowLength = (r.imageExtent.width + 63u) & ~63u;
+            r.bufferOffset = (staging.size + 511ull) & ~511ull;
+            staging.size = r.bufferOffset + 4ull * r.bufferRowLength * r.imageExtent.height;
+        }
+    }
+    const auto readback = device.CreateBuffer(staging);
+    if (readback == handles::INVALID_RESOURCE) return false;
+    const auto run = primal::test::sponza::RunImmediate(device, rhi::GetCommandBuffer, CommandQueueType::Graphics,
+        [&](RHICommandBuffer* cmd) {
+            cmd->CopyTextureToBuffer(array, readback, copies.data(), static_cast<u32>(copies.size()));
+            cmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Host, AccessFlag::TransferWrite, AccessFlag::HostRead);
+        }, [](bool) {});
+    if (run.unconfirmed) upload_audit::StopProbe("cloth mip readback still in flight", -1);
+    const auto* data = run.failure ? nullptr : static_cast<const u8*>(device.MapBuffer(readback));
+    if (data) {
+        for (const auto& r : copies) {
+            u64 digest = 0xcbf29ce484222325ull;
+            for (u32 y = 0; y < r.imageExtent.height; ++y)
+                digest = rhi::card_surface_identity::Hash(data + r.bufferOffset + 4ull * y * r.bufferRowLength,
+                                                          4u * r.imageExtent.width, digest);
+            const auto layer = r.imageSubresource.baseArrayLayer;
+            PRIMAL_LOG_STREAM(Info, "Render") << "[F350Cloth] source=" << layers.at(layer) << " layer=" << layer
+                << " mip=" << r.imageSubresource.mipLevel << " fnv64=" << digest;
+        }
+        device.UnmapBuffer(readback);
+    }
+    device.DestroyBuffer(readback);
+    return data != nullptr;
 }
 
 ResourceHandle LoadTextureFromFile(RHIDeviceBase* device, const std::string& path,
@@ -8067,6 +8135,11 @@ void TestVulkanSponzaRenderGraph::Run() {
             }
             if (testGBufferPressure && !p3GBufferPressure.FinishAfterDrain(*static_cast<VulkanDevice*>(device_))) {
                 PRIMAL_LOG_STREAM(Error, "Render") << "[P3GBuffer] incomplete pressure sequence" << std::endl;
+                std::_Exit(7);
+            }
+            if (EnvEnabled("PRIMAL_F350_CLOTH_MIPS") &&
+                (!materialRegistry_ || !ReportClothMips(*device_, *materialRegistry_, sceneMeshes_))) {
+                PRIMAL_LOG_STREAM(Error, "Render") << "[F350Cloth] albedo array readback failed" << std::endl;
                 std::_Exit(7);
             }
             std::cout << "[SponzaRun] SPONZA_MAX_FRAMES=" << mf

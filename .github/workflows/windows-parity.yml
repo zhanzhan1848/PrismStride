@@ -133,6 +133,10 @@ on:
         required: false
         type: boolean
         default: false
+      large_worlds:
+        description: 'Require frozen Bistro and joined Player worlds on this runner (PRIMAL_SCENE_SCALE_ROOT)'
+        type: boolean
+        default: false
       editor_window:
         description: 'Run the Avalonia editor and capture the two-material world through the live CLI'
         required: false
@@ -800,12 +804,27 @@ jobs:
           }
           exit $rc
 
+      - name: A0 frozen worlds on the runner (summary only)
+        if: ${{ !cancelled() && (inputs.large_worlds || inputs.player_window) }}
+        shell: powershell
+        run: |
+          $player = (Resolve-Path 'Windows/Release/PrimalPlayer.exe').Path
+          $env:PRIMAL_SHADER_ROOT = Split-Path -Parent $player
+          $rc = 0
+          foreach ($api in 'vulkan', 'd3d12') {
+            python -B Testing/SceneScalability/check_large_worlds.py $player $api "ci-out/player-window/$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT/$api/large" ${{ inputs.large_worlds && '--required' || '' }}
+            if ($LASTEXITCODE -ne 0) { $rc = 1 }
+          }
+          exit $rc
+
       - name: Profile fixed-step Player CPU and GPU submissions without readback (no display verdict)
         if: ${{ !cancelled() && inputs.player_window && steps.gi_inputs.outcome == 'success' && env.PRIMAL_PARITY_HEAVY == '1' }}
         shell: powershell
         run: |
           $player = (Resolve-Path 'Windows/Release/PrimalPlayer.exe').Path
           $env:PRIMAL_SHADER_ROOT = Split-Path -Parent $player
+          $presentMon = Get-Command PresentMon.exe -CommandType Application -ErrorAction SilentlyContinue
+          Write-Output "[display] PresentMon available on PATH=$([bool]$presentMon)"
           $rc = 0
           foreach ($api in 'vulkan', 'd3d12') {
             python -B Testing/SceneScalability/check_player_window.py $player ci-out/dynamic-gi/rooms $api "ci-out/player-window/$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT/$api/submissions" --profile-submissions
@@ -876,7 +895,7 @@ jobs:
           retention-days: 14
 
       - name: Upload Player window traces and target images
-        if: ${{ !cancelled() && inputs.player_window }}
+        if: ${{ !cancelled() && (inputs.player_window || inputs.large_worlds) }}
         uses: actions/upload-artifact@v4
         with:
           name: player-window-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}

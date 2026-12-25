@@ -26,6 +26,11 @@ using namespace rhi;
 // ============================================================================
 
 namespace {
+bool UsesSurfaceValidity(RHIPlatform platform) {
+    return platform == RHIPlatform::Vulkan || platform == RHIPlatform::D3D12 ||
+           platform == RHIPlatform::Metal;
+}
+
 struct DescriptorData {
     u32 binding;
     DescriptorType type;
@@ -66,7 +71,7 @@ void UpdateDescriptorSet(RHIDeviceBase* device, DescriptorSetHandle set,
 //   ddgi_card_radiance_avg:           Vulkan flat: texture(0) atlas, buffer(1)
 //                                     SurfaceCacheParams, buffer(2) cards,
 //                                     buffer(3) card_radiance out; Metal keeps
-//                                     buffer(0-2) + texture(0).
+//                                     buffer(0-2) + texture(0-2).
 //   ddgi_probe_irradiance_from_cards: buffer(0) DDGIVolumeData, buffer(1) ranges,
 //                                     buffer(2) contribs, buffer(3) card_radiance,
 //                                     buffer(4) irradiance hist, buffer(5) irradiance out
@@ -99,8 +104,12 @@ bool SCDDGIIntegrationModule::Initialize(RHIDeviceBase* device,
             bindings[1] = {1, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr};  // cards
             bindings[2] = {2, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr};  // card_radiance (out)
             bindings[3] = {0, DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr};  // lighting atlas
+            if (device->GetPlatform() == RHIPlatform::Metal) {
+                bindings[4] = {1, DescriptorType::SampledImage, 1, ShaderStage::Compute, nullptr};
+                bindings[5] = {2, DescriptorType::SampledImage, 1, ShaderStage::Compute, nullptr};
+            }
         }
-        const u32 cardBindingCount = isVk ? 6u : 4u;
+        const u32 cardBindingCount = UsesSurfaceValidity(device->GetPlatform()) ? 6u : 4u;
         utils::ExactComputeReads(device->GetPlatform(), bindings, cardBindingCount, {2});
         card_radiance_set_layout_ = device->CreateDescriptorSetLayout({cardBindingCount, bindings});
         card_radiance_layout_ = device->CreatePipelineLayout({1, &card_radiance_set_layout_});
@@ -588,11 +597,10 @@ void SCDDGIIntegrationModule::AddPass(rendergraph::RenderGraph& graph, const SCD
     (void)traceOnce;
 
     struct PassData {};
-    // Vulkan's new measured-validity inputs participate in the same RG
+    // The measured surface inputs participate in the same RG
     // identity as their real capture/LightEval producers, including layouts.
     rendergraph::RGResourceHandle albedoRG{}, depthRG{};
-    if (device_->GetPlatform() == RHIPlatform::Vulkan ||
-        device_->GetPlatform() == RHIPlatform::D3D12) {
+    if (UsesSurfaceValidity(device_->GetPlatform())) {
         albedoRG = graph.ImportResource("SCDDGI_SurfaceAlbedo", inputs.surface_cache_pass->GetAlbedoAtlas());
         depthRG = graph.ImportResource("SCDDGI_SurfaceDepth", inputs.surface_cache_pass->GetDepthAtlas());
     }
@@ -944,13 +952,13 @@ void SCDDGIIntegrationModule::AddPass(rendergraph::RenderGraph& graph, const SCD
                           std::getenv("PRIMAL_SC_LEGACY_SURFACE") &&
                           std::strcmp(std::getenv("PRIMAL_SC_LEGACY_SURFACE"), "1") == 0)
                              ? "legacy_energy_validity" :
-                         device_->GetPlatform() == RHIPlatform::Vulkan
+                         UsesSurfaceValidity(device_->GetPlatform())
                              ? "measured_surface_validity" : "backend_legacy_validity")
                      << "\",\"surface_policy_wire\":"
                      << ((device_->GetPlatform() == RHIPlatform::Vulkan &&
                           std::getenv("PRIMAL_SC_LEGACY_SURFACE") &&
                           std::strcmp(std::getenv("PRIMAL_SC_LEGACY_SURFACE"), "1") == 0) ? 1u : 0u)
-                     << ",\"validity\":\"card-data prefix card_count; card-radiance prefix radiance_block_count; contrib-list only ranges[start,count]; Vulkan measured policy reads actual albedo payload bit7 and finite nonnegative depth; finite black radiance remains valid\"}\n";
+                     << ",\"validity\":\"card-data prefix card_count; card-radiance prefix radiance_block_count; contrib-list only ranges[start,count]; measured policy reads actual albedo payload bit7 and finite nonnegative depth; finite black radiance remains valid\"}\n";
             }
 
             // --- Sub-pass 1: CardRadianceAvg ---
@@ -973,12 +981,13 @@ void SCDDGIIntegrationModule::AddPass(rendergraph::RenderGraph& graph, const SCD
                         {1, DescriptorType::StorageBuffer, sc->GetCardDataBuffer()},
                         {2, DescriptorType::StorageBuffer, card_radiance_buf_},
                         {0, DescriptorType::SampledImage,  sc->GetLightingAtlas(frameIdx)},
+                        {1, DescriptorType::SampledImage,  sc->GetAlbedoAtlas()},
+                        {2, DescriptorType::SampledImage,  sc->GetDepthAtlas()},
                     };
                     memcpy(params, p, sizeof(p));
                 }
                 UpdateDescriptorSet(device_, card_radiance_ds_[frameIdx], params,
-                    (device_->GetPlatform() == RHIPlatform::Vulkan ||
-                     device_->GetPlatform() == RHIPlatform::D3D12) ? 6u : 4u);
+                    UsesSurfaceValidity(device_->GetPlatform()) ? 6u : 4u);
                 compare("SCDDGI.CardAvgInputs", "lighting", sc->GetLightingAtlas(frameIdx), false, ResourceState::ShaderResource);
                 compare("SCDDGI.CardAvgInputs", "albedo", sc->GetAlbedoAtlas(), false, ResourceState::ShaderResource);
                 compare("SCDDGI.CardAvgInputs", "depth", sc->GetDepthAtlas(), false, ResourceState::ShaderResource);

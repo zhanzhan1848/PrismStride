@@ -53,7 +53,7 @@ def check_ssr(directory, frame, backend, gallery, orm, resource, data):
     return dict(result, samples=samples, hits=hits)
 
 
-def decode(directory, report, require_emission=False, *, ssr_backend=None, gallery=False):
+def decode(directory, report, require_emission=False, *, ssr_backend=None, gallery=False, check_cards=False):
     meta = json.loads((directory / 'capture.json').read_text())
     native = json.loads((directory / 'culling.json').read_text())
     ordinal = meta['ordinal']
@@ -77,6 +77,20 @@ def decode(directory, report, require_emission=False, *, ssr_backend=None, galle
         require(r['source_offset'] == 0 and len(data) >= length * 4 and
                 (stage != 'GI.GBuffer' or len(data) == length * 4), f'Invalid {stage}/{name} range')
         return memoryview(data).cast('I')[:length]
+
+    if check_cards:
+        # The gallery has both lit and unlit surfaces. Exclude unused buffer capacity.
+        sc = json.loads((directory / 'scddgi.json').read_text())
+        _, data = read('SCDDGI.CardAvgOutput', 'card-radiance')
+        blocks = sc['radiance_block_count']
+        require(sc['frame'] == ordinal and 0 < blocks * 16 <= len(data), 'Invalid card radiance range')
+        covered = black = 0
+        for r, g, b, w in struct.iter_unpack('<4f', data[:blocks * 16]):
+            require(w in (0, .25, .5, .75, 1) and all(map(math.isfinite, (r, g, b))), 'Invalid card sample')
+            covered += w > 0
+            black += w > 0 and r == g == b == 0
+        require(0 < black < covered, 'Expected measured black and lit gallery blocks')
+        report['cards'] = dict(blocks=blocks, covered=covered, black=black)
 
     constants = words('constants', 72)
     require(not any(constants[67:]), 'Nonzero reserved words in culling constants')

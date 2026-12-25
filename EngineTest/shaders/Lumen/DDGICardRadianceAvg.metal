@@ -12,6 +12,44 @@ using namespace metal;
 
 #include "Lumen/SurfaceCacheData.metal"
 
+kernel void ddgi_card_radiance_avg_measured(
+    uint gid [[thread_position_in_grid]],
+
+    constant SurfaceCacheParams& params [[buffer(0)]],
+    device const SurfaceCacheCard* cards [[buffer(1)]],
+    device float4* card_radiance        [[buffer(2)]],
+
+    texture2d<float, access::read> lighting_atlas [[texture(0)]],
+    texture2d<float, access::read> albedo_atlas   [[texture(1)]],
+    texture2d<float, access::read> depth_atlas    [[texture(2)]]
+) {
+    uint cardIndex = gid / 16u;
+    if (cardIndex >= params.max_cards) return;
+    device const SurfaceCacheCard& card = cards[cardIndex];
+    uint2 block = uint2(gid % 4u, (gid / 4u) % 4u);
+    uint2 origin = uint2(card.atlas_offset_x, card.atlas_offset_y);
+    float3 sum = 0.0f;
+    uint valid = 0u;
+    // Use the rasterized surface tag. A measured black texel still covers the block.
+    if (card.resolution != 0u) {
+        for (uint i = 0; i < 4; ++i) {
+            uint2 sampleIndex = block * 2u + uint2(i % 2u, i / 2u);
+            uint2 uv = origin + (sampleIndex * 2u + 1u) * card.resolution / 16u;
+            float4 albedo = albedo_atlas.read(uv);
+            uint payload = uint(round(saturate(albedo.a) * 255.0f));
+            float depth = depth_atlas.read(uv).r;
+            float3 r = lighting_atlas.read(uv).xyz;
+            if ((payload & 128u) && isfinite(depth) && depth >= 0.0f &&
+                all(isfinite(albedo)) && all(isfinite(r))) {
+                sum += r;
+                ++valid;
+            }
+        }
+    }
+    card_radiance[gid] = valid ? float4(sum / float(valid), float(valid) * 0.25f) : float4(0.0f);
+}
+
+// TestNaniteStreamingPipeline still supplies only the lighting atlas.
 kernel void ddgi_card_radiance_avg(
     uint gid [[thread_position_in_grid]],
 

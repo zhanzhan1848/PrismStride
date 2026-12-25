@@ -143,8 +143,12 @@ endfunction()
 
 enable_testing()
 
-# stale-test port: one-time (per build) copy of shaders/assets into the shared
-# Darwin/Debug output directory used by every integration test target.
+# Editing a nested MSL file does not change the shaders directory timestamp.
+# Track source contents for hosts that compile the deployed copies at runtime.
+if(APPLE)
+    file(GLOB_RECURSE ITEST_METAL_SOURCES
+        "${CMAKE_CURRENT_SOURCE_DIR}/../shaders/*.metal")
+endif()
 set(ITEST_ASSETS_STAMP ${CMAKE_BINARY_DIR}/IntegrationTestsAssetsCopy.stamp)
 if(PRIMAL_ISOLATED_OUTPUTS AND WIN32)
     set(ITEST_ASSETS_STAMP "${PRIMAL_INTEGRATION_OUTPUT_DIR}/IntegrationTestsAssetsCopy.stamp")
@@ -164,6 +168,7 @@ add_custom_command(OUTPUT ${ITEST_ASSETS_STAMP}
         ${PRIMAL_INTEGRATION_OUTPUT_DIR}/assets
     COMMAND ${CMAKE_COMMAND} -E touch ${ITEST_ASSETS_STAMP}
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/../shaders ${CMAKE_CURRENT_SOURCE_DIR}/../assets
+            ${ITEST_METAL_SOURCES}
     COMMENT "Copying EngineTest shaders/assets to output directory"
     VERBATIM
 )

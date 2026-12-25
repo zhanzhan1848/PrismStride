@@ -2416,7 +2416,7 @@ void StandardRenderPipeline::SelfLoadPipelineShaders() {
         load("Lumen/FusionComposite", "DeferredLighting.metal", "", "fragmentFusionEnvironment",
              ShaderStage::Pixel, fusion_composite_ps_);
         load("Lumen/DDGICardRadianceAvg.comp", "DDGICardRadianceAvg.metal", "Lumen/",
-             "ddgi_card_radiance_avg", ShaderStage::Compute, sc_card_radiance_shader_);
+             "ddgi_card_radiance_avg_measured", ShaderStage::Compute, sc_card_radiance_shader_);
         load("Lumen/DDGIProbeIrradianceFromCards.comp", "DDGIProbeIrradianceFromCards.metal", "Lumen/",
              "ddgi_probe_irradiance_from_cards", ShaderStage::Compute, sc_probe_irradiance_shader_);
     } else if (platform == rhi::RHIPlatform::Vulkan || platform == rhi::RHIPlatform::D3D12) {

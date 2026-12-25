@@ -348,7 +348,7 @@ namespace {
     const shader_file_info kGIGather       { "DDGIGIGather.metal",     "ddgi_gi_gather",                 ::shader_type::compute };
     const shader_file_info kFusionIndirect { "DeferredLighting.metal", "fragmentFusionIndirect",         ::shader_type::pixel  };
     const shader_file_info kFusionComposite{ "DeferredLighting.metal", "fragmentFusionEnvironment",                 ::shader_type::pixel  };
-    const shader_file_info kSCCardRadiance { "Lumen/DDGICardRadianceAvg.metal",           "ddgi_card_radiance_avg",              ::shader_type::compute };
+    const shader_file_info kSCCardRadiance { "Lumen/DDGICardRadianceAvg.metal",           "ddgi_card_radiance_avg_measured",              ::shader_type::compute };
     const shader_file_info kSCProbeIrr     { "Lumen/DDGIProbeIrradianceFromCards.metal",  "ddgi_probe_irradiance_from_cards",    ::shader_type::compute };
 }
 

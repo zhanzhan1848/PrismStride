@@ -787,11 +787,23 @@ jobs:
           & $python.Source Testing/SceneScalability/check_player_window.py $player ci-out/dynamic-gi/rooms d3d12 "ci-out/player-window/$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT/d3d12" --draw-capture
           exit $LASTEXITCODE
 
-      - name: Build the editor and CLI for native viewport checks
+      - name: Set up the editor runtime and Avalonia source generators
         if: ${{ !cancelled() && inputs.editor_window }}
+        id: editor_sdk
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/viewport-dotnet
+
+      - name: Build the editor and CLI for native viewport checks
+        if: ${{ !cancelled() && steps.editor_sdk.outcome == 'success' }}
         id: editor_build
         shell: powershell
         run: |
+          dotnet --version
           dotnet build PrimalEditor_Avalonia -c DebugEditor --nologo
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet build PrimalCli -c DebugEditor --nologo

@@ -58,6 +58,7 @@
 #include <thread>
 #include "Graphics/Utils/ShaderRegistry.h"
 #include <fstream>
+#include <iomanip>
 #include <set>
 #include <sstream>
 #include <unordered_map>
@@ -7514,21 +7515,30 @@ void R34UavWriteProbe(rhi::RHIDeviceBase* device, rhi::ResourceHandle srcTex,
 // Top-N by average GPU ms.
 // ============================================================================
 // The sequence identifies the graph's timestamp recording/resolution, not display.
-static void AuditGraphTiming(const RenderGraph& graph, u64 frame, const char* entry) {
+static void AuditGraphTiming(RenderGraph& graph, u64 frame, const char* entry) {
     if (!cpu_stall_audit::Timing() || !cpu_stall_audit::state.active) return;
-    char message[512];
-    std::snprintf(message, sizeof(message),
-        "[CPU_STALL_RG] {\"frame\":%llu,\"graph\":%u,\"entry\":\"%s\","
-        "\"recording_sequence\":%llu,\"resolved_sequence\":%llu,\"fresh\":%u,"
-        "\"query_read_ok\":%u,\"read_min\":%llu,\"read_max\":%llu,"
-        "\"previous_bound\":%llu,\"query_read_cpu_ms\":%.6f}",
-        (unsigned long long)frame, cpu_stall_audit::state.graph, entry,
-        (unsigned long long)graph.GetTimestampRecordingSequence(),
-        (unsigned long long)graph.GetTimestampResolvedSequence(),
-        unsigned(graph.HasFreshTimestampResults()), unsigned(graph.WasTimestampQueryReadSuccessful()),
-        (unsigned long long)graph.GetTimestampReadMin(), (unsigned long long)graph.GetTimestampReadMax(),
-        (unsigned long long)graph.GetTimestampPreviousBound(), graph.GetTimestampQueryReadCpuMs());
-    prism::diag::Emit(prism::diag::kLevelInfo, "Render", message);
+    const bool fresh = graph.HasFreshTimestampResults();
+    std::ostringstream out;
+    out << "[CPU_STALL_RG] {\"frame\":" << frame
+        << ",\"graph\":" << cpu_stall_audit::state.graph << ",\"entry\":" << std::quoted(entry)
+        << ",\"recording_sequence\":" << graph.GetTimestampRecordingSequence()
+        << ",\"resolved_sequence\":" << graph.GetTimestampResolvedSequence()
+        << ",\"fresh\":" << fresh << ",\"query_read_ok\":" << graph.WasTimestampQueryReadSuccessful()
+        << ",\"read_min\":" << graph.GetTimestampReadMin() << ",\"read_max\":" << graph.GetTimestampReadMax()
+        << ",\"previous_bound\":" << graph.GetTimestampPreviousBound()
+        << ",\"query_read_cpu_ms\":" << graph.GetTimestampQueryReadCpuMs();
+    if (fresh) {
+        out << ",\"timestamp_period_ns\":" << std::setprecision(12) << graph.GetDevice().GetTimestampPeriod()
+            << ",\"pass_ms\":{";
+        const char* separator = "";
+        for (const auto& [name, ms] : graph.GetPassExecutionTimes()) {
+            out << separator << std::quoted(name) << ':' << ms;
+            separator = ",";
+        }
+        out << '}';
+    }
+    out << '}';
+    prism::diag::Emit(prism::diag::kLevelInfo, "Render", out.str().c_str());
 }
 
 static void ReportGraphPassTimes(RenderGraph& graph) {

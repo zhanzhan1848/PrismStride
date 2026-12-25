@@ -14,14 +14,27 @@ from player_world_lights import rgba
 
 
 def check(player, rooms, backend, output, draw_capture=False):
-    output.mkdir(parents=True)
     world = rooms / 'panel-world' / 'project.primalworld'
+    result, bare = replay(player, world, backend, output, draw_capture=draw_capture)
+    if draw_capture:
+        hud, overlay = replay(player, world, backend, output / 'hud', hud=True)
+        hud.update(verify_hud(bare, overlay))
+        result['hud'] = hud
+    (output / 'submission.json').write_text(json.dumps(result, indent=2))
+    print(result)
+
+
+def replay(player, world, backend, output, *, draw_capture=False, hud=False):
+    output.mkdir(parents=True)
     env = dict(os.environ, PRIMAL_PRESENT_DIAG='1', PRIMAL_TONE_ADAPT='0', PRIMAL_TONE_EV='0',
                PRIMAL_RENDER_SCALE='.5', PRIMAL_GI_VIS_DIVISOR='4', PRIMAL_SC_RADIOSITY_STRIDE='4',
                PRIMAL_VK_WORLD_BOUNCE_REUSE='1', PRIMAL_VK_WORLD_BOUNCE_SAMPLES='256',
                PRIMAL_VK_WORLD_BOUNCE_SPACING='64', PRIMAL_VK_WORLD_SKY_SAMPLES='0')
     if draw_capture:
-        env.update(LUMEN_COMPARE_DIR=str(output / 'draw'), LUMEN_COMPARE_FRAMES='40',
+        # These receipts attribute work to submitted frames. The synchronous
+        # draw readback makes this replay unsuitable for performance samples.
+        env.update(PRIMAL_PLAYER_STAGE_TIMING='1', PRIMAL_CPU_STALL_AUDIT='1',
+                   LUMEN_COMPARE_DIR=str(output / 'draw'), LUMEN_COMPARE_FRAMES='40',
                    LUMEN_COMPARE_CULL_STAGES='1', LUMEN_COMPARE_PASSES=(
                        'Culling.Result,Culling.AfterExpansion,Culling.AfterOcclusion,GI.GBuffer,'
                        'DeferredLighting,FusionIndirect,SurfaceCache.WorldLights'))
@@ -35,6 +48,9 @@ def check(player, rooms, backend, output, draw_capture=False):
     args = [player, '--backend', backend, '--world', world, '--world-gi', '--debug', '--fixed',
             '--width', '1920', '--height', '1080', '--dryrun', '40', '--clock-trace', trace,
             '--record', output / 'final', '--record-frames', '2', '--record-every', '39']
+    if hud:
+        env.pop('LUMEN_COMPARE_DIR', None)
+        args.extend(['--ui-doc', Path(__file__).resolve().parents[1] / 'RuntimeUI/fixtures/hud_s1.pui.json'])
     with log.open('wb') as stream:
         subprocess.run(args, stdout=stream, stderr=subprocess.STDOUT, env=env, check=True, timeout=160)
     text = log.read_text(errors='replace')
@@ -74,8 +90,33 @@ def check(player, rooms, backend, output, draw_capture=False):
         result.update(backbuffer_max_rgb_error=error, backbuffer_sha256=hashlib.sha256(backbuffer.read_bytes()).hexdigest())
     if draw_capture:
         result['draw'] = verify_draw(output / 'draw', text, int(rows[-1]['last_step']))
-    (output / 'submission.json').write_text(json.dumps(result, indent=2))
-    print(result)
+        frames = re.findall(r'\[Player.Stage\] kind=frame .*? frame=(\d+) step=(\d+) ', text)
+        if frames != [(r['render_frame'], r['last_step']) for r in rows]:
+            raise ValueError(f'Player stage trace and submitted frames disagree in {log}')
+    return result, pixels
+
+
+def verify_hud(bare, overlay):
+    # rgba() checks opaque alpha, so equal byte ranges also mean equal RGB8.
+    for y in range(48, 1080):
+        spans = ((0, 860), (1060, 1920)) if 984 <= y < 1032 else ((0, 1920),)
+        for left, right in spans:
+            span = slice(4 * (y * 1920 + left), 4 * (y * 1920 + right))
+            if bare[span] != overlay[span]:
+                raise ValueError(f'HUD changed the scene outside its controls at row {y}')
+
+    def pixels(x0, y0, width, height):
+        for y in range(y0, y0 + height):
+            start = 4 * (y * 1920 + x0)
+            for i in range(start, start + 4 * width, 4):
+                yield overlay[i:i + 3]
+
+    # The 160 px progress bar is 75% filled. Allow for text over the blue button.
+    green = sum(g > max(r, b) + 60 for r, g, b in pixels(380, 18, 120, 12))
+    blue = sum(b > max(r, g) + 60 for r, g, b in pixels(860, 984, 200, 48))
+    if green < 120 * 12 * .9 or blue < 200 * 48 * .75:
+        raise ValueError(f'Expected green progress and blue button, got {green} and {blue} pixels')
+    return dict(green_pixels=green, blue_pixels=blue, outside_unchanged=True)
 
 
 def verify_draw(directory, text, step):
@@ -104,6 +145,6 @@ if __name__ == '__main__':
     parser.add_argument('rooms', type=Path)
     parser.add_argument('backend', choices=('vulkan', 'metal', 'd3d12'))
     parser.add_argument('output', type=Path)
-    parser.add_argument('--draw-capture', action='store_true', help='Record actual draw inputs at frame 40')
+    parser.add_argument('--draw-capture', action='store_true', help='Record frame 40 draw inputs and compare a HUD replay')
     args = parser.parse_args()
     check(args.player.resolve(), args.rooms.resolve(), args.backend, args.output.resolve(), args.draw_capture)

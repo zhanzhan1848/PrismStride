@@ -1567,10 +1567,6 @@ bool GPUDrivenDrawPipeline::CreatePipelines() {
     }
     
     // The tangent-frame variant requires qualified tangent.z and handedness data.
-    // r5w2: 变体是 naga WGSL→SPIR-V 双入口单模块（与基础 GPUDrivenDraw 同
-    // 形），D3D12 走 build_d3d12_shaders.py R3b spv 旁路链的 .cso 镜像
-    //（LoadShaderBytecode 的 D3D12 中缀回退解析 <name>.<entry>.cso）——
-    // 门向 D3D12 开放，Vulkan 行为不变。
     const char* tangentFrameSetting = std::getenv("PRIMAL_VK_TANGENT_FRAME");
     const bool tangentFrame = (device_->GetPlatform() == rhi::RHIPlatform::Vulkan ||
                                device_->GetPlatform() == rhi::RHIPlatform::D3D12) &&
@@ -1580,6 +1576,7 @@ bool GPUDrivenDrawPipeline::CreatePipelines() {
         return false;
     }
 
+    world_tangent_frame_ = tangentFrame && visibility_config_.player_world_materials;
     const char* albedoMips = std::getenv("PRIMAL_VK_ALBEDO_MIPS");
     const char* forceAlbedoLod0 = std::getenv("PRIMAL_VK_ALBEDO_SAMPLE_LOD0");
     const bool useAlbedoMips = (device_->GetPlatform() == rhi::RHIPlatform::Vulkan ||
@@ -3322,7 +3319,8 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
         math::m4x4 prev_proj_matrix;   // Previous frame proj matrix
         u32 has_prev_frame;            // 1 if previous frame data is available
         u32 debug_mode;                // 0=off, 1=meshlet, 2=triangle, 3=mesh
-        u32 padding2[2];               // Alignment padding to 16 bytes
+        u32 surface_word_count;
+        u32 world_tangent_frame;
         // --- TAA jitter (368 bytes total) ---
         math::v2 jitter;               // TAA sub-pixel jitter (current frame)
         math::v2 prev_jitter;          // previous frame's jitter — velocity
@@ -3349,8 +3347,8 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
     drawConsts.prev_proj_matrix = prev_proj_matrix_;
     drawConsts.has_prev_frame = has_prev_frame_ ? 1u : 0u;
     drawConsts.debug_mode = meshlet_debug_mode_;
-    drawConsts.padding2[0] = HasWorldSurfaceMaterials() ? static_cast<u32>(world_surface_bytes_ / sizeof(u32)) : 0u;
-    drawConsts.padding2[1] = 0;
+    drawConsts.surface_word_count = HasWorldSurfaceMaterials() ? static_cast<u32>(world_surface_bytes_ / sizeof(u32)) : 0u;
+    drawConsts.world_tangent_frame = world_tangent_frame_ ? 1u : 0u;
     // TAA sub-pixel jitter (Halton(2,3) sequence, 16-sample cycle).
     drawConsts.jitter = jitter_enabled_
         ? utils::GetJitterOffset(frame_index, visibility_config_.width, visibility_config_.height)

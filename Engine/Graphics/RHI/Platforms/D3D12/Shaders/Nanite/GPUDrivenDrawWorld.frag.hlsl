@@ -20,7 +20,7 @@ struct DrawConstants {
     uint has_prev_frame;
     uint debug_mode;
     uint pad2_1;
-    uint pad2_2;
+    uint world_tangent_frame;
     float2 jitter;
     float2 prev_jitter;
 };
@@ -152,6 +152,8 @@ StageOutput main(StageInput input) {
         float3 nSamp = normal_textures.SampleLevel(texture_sampler, float3(scaled_uv, float(mat.normal_texture_idx)), 0.0f).xyz;
         if (length(nSamp) > 0.1f) {
             float3 B = normalize(cross(N, T));
+            if (u.world_tangent_frame && dot(cross(normalize(input.normal), T), input.bitangent) < 0.0f)
+                B = -B;
             float3x3 tbn = float3x3(T, B, N);
             world_normal = normalize(mul(nSamp * 2.0f - 1.0f, tbn));
         }

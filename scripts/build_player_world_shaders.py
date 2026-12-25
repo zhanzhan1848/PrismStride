@@ -17,7 +17,7 @@ def player_fragment():
     # The baseline is also a hash-qualified Sponza experiment input. Derive the
     # Player fragment from the same material layout and UV/normal decode.
     start = source.index('    // Double-sided normal orientation')
-    end = source.index('    let T = normalize(in.tangent);', start)
+    end = source.index('    let mat = load_material(in.material_id);', start)
     source = source[:start] + '''    // Orient the geometric normal towards the eye in either view convention.
     // Orthographic rays are parallel to view Z. Perspective rays pass through the eye.
     var N = normalize(in.normal);
@@ -27,6 +27,13 @@ def player_fragment():
     let toEye = select(-viewPos, vec3<f32>(0.0, 0.0, -viewPos.z), uniforms.proj_matrix[3].w != 0.0);
     if (dot(viewGeom, toEye) < 0.0) { geomN = -geomN; }
     if (dot(N, geomN) < 0.0) { N = -N; }
+    let T = normalize(in.tangent);
+    var B = normalize(cross(N, T));
+    // pad2_2 selects the qualified tangent vertex variant. Old meshes use the original frame.
+    if (uniforms.pad2_2 != 0u && dot(cross(normalize(in.normal), T), in.bitangent) < 0.0) {
+        B = -B;
+    }
+
 ''' + source[end:]
     # 0xffffffff is the valid no-texture material index (white times authored tint).
     old = '    } else {\n        // Bad idx → RED'

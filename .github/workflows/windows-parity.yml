@@ -819,7 +819,7 @@ jobs:
           if (-not $python) { $python = Get-Command python3 -ErrorAction Stop }
           & $python.Source Testing/SceneScalability/check_editor_window.py `
             --editor Darwin/PrimalEditor_Avalonia/DebugEditor/PrimalEditor_Avalonia.exe --cli Darwin/PrimalCli/DebugEditor/primal.exe `
-            --engine Windows/Release/EngineDLL.dll --tools "$build/bin/Release" --backend d3d12 `
+            --engine Windows/Release/EngineDLL.dll --tools "$build/bin/Release" --backend d3d12 --shader-root "$env:GITHUB_WORKSPACE" `
             --output "ci-out/editor-window/$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT/d3d12"
           exit $LASTEXITCODE
 

@@ -105,11 +105,6 @@ struct ClusterVisibility {
 };
 static_assert(sizeof(ClusterVisibility) == 12 * sizeof(uint), "cluster visibility stride");
 
-// Frustum Planes for culling (traditional method)
-struct FrustumPlanes {
-    float4 planes[6]; // left, right, top, bottom, near, far
-};
-
 // Cone-based frustum representation (more efficient for tile-based culling)
 struct ConeFrustum {
     float3 cone_direction;  // Direction from camera through tile center
@@ -150,107 +145,6 @@ constant uint MAX_DEBUG_ENTRIES = 1000;
 constant uint STAGE1_DEBUG_OFFSET = 0;           // Stage 1 uses indices 0-499
 constant uint STAGE4_DEBUG_OFFSET = 500;         // Stage 4 uses indices 500-999
 constant uint STAGE_DEBUG_COUNT = 500;           // 500 entries per stage
-
-float4 normalize_plane(float4 plane) {
-    float3 normal = plane.xyz;
-    float length = sqrt(normal.x * normal.x + normal.y * normal.y + normal.z * normal.z);
-    if (length > 0.0001) {
-        return float4(normal / length, plane.w / length);
-    }
-    return plane;
-}
-
-// Extract frustum planes from view-projection matrix for WORLD-SPACE culling
-// 🔥 FINAL ATTEMPT: Use traditional row-wise extraction without transpose
-FrustumPlanes extract_frustum_planes(float4x4 view_projection_matrix) {
-    FrustumPlanes frustum;
-
-    // 🔥 BACK TO WORKING: Use column-based extraction that was working before
-    float4x4 vp = view_projection_matrix;
-
-    // Access columns directly
-    float4 col0 = vp[0]; // First column
-    float4 col1 = vp[1]; // Second column
-    float4 col2 = vp[2]; // Third column
-    float4 col3 = vp[3]; // Fourth column
-
-    // Standard extraction without negation
-    frustum.planes[0] = normalize_plane(col3 + col0); // Left
-    frustum.planes[1] = normalize_plane(col3 - col0); // Right
-    frustum.planes[2] = normalize_plane(col3 + col1); // Bottom
-    frustum.planes[3] = normalize_plane(col3 - col1); // Top
-    frustum.planes[4] = normalize_plane(col3 + col2); // Near
-    frustum.planes[5] = normalize_plane(col3 - col2); // Far
-
-    return frustum;
-}
-
-// Test sphere against frustum planes with proper tolerance
-// 🔥 DEBUG VERSION: Returns which plane caused culling for debugging
-int test_sphere_frustum_debug(BoundingSphere sphere, FrustumPlanes frustum, float debug_distances[6]) {
-    // 🔥 FIX: Use depth-based relative tolerance
-    // In view space, we care about Z depth for tolerance calculation
-    float depth = abs(sphere.center.z); // Distance from camera in depth
-    float relative_tolerance = max(0.5, depth * 0.02); // 2% of depth, minimum 0.5
-    float effective_radius = sphere.radius + relative_tolerance;
-
-    // Test all 6 planes with the corrected formulas
-    for (int i = 0; i < 6; i++) {
-        float4 plane = frustum.planes[i];
-
-        // Skip invalid planes
-        float3 normal = plane.xyz;
-        float normal_length = length(normal);
-
-        if (normal_length < 0.001) {
-            debug_distances[i] = 0.0;
-            continue;
-        }
-
-        // Calculate distance from sphere center to plane
-        float distance = dot(float4(float3(sphere.center), 1.0), plane);
-        debug_distances[i] = distance; // Store distance for debugging
-
-        // 🔥 BACK TO ORIGINAL: Use standard culling logic
-        // For outward-pointing planes: distance < -effective_radius means outside frustum
-        if (distance < -effective_radius) {
-            return i; // Return which plane caused culling
-        }
-    }
-
-    return -1; // No culling
-}
-
-// Non-debug version for performance
-bool test_sphere_frustum(BoundingSphere sphere, FrustumPlanes frustum) {
-    // 🔥 FIX: Use depth-based relative tolerance
-    float depth = abs(sphere.center.z); // Distance from camera in depth
-    float relative_tolerance = max(0.5, depth * 0.02); // 2% of depth, minimum 0.5
-    float effective_radius = sphere.radius + relative_tolerance;
-
-    // Test all 6 planes with the corrected formulas
-    for (int i = 0; i < 6; i++) {
-        float4 plane = frustum.planes[i];
-
-        // Skip invalid planes
-        float3 normal = plane.xyz;
-        float normal_length = length(normal);
-
-        if (normal_length < 0.001) {
-            continue;
-        }
-
-        // Calculate distance from sphere center to plane
-        float distance = dot(float4(float3(sphere.center), 1.0), plane);
-
-        // 🔥 BACK TO ORIGINAL: Use standard culling logic
-        if (distance < -effective_radius) {
-            return false;
-        }
-    }
-
-    return true;
-}
 
 // More efficient cone-based intersection test (based on CullLights.hlsl approach)
 bool intersect_cone_frustum(BoundingSphere sphere, ConeFrustum cone_frustum) {
@@ -334,36 +228,6 @@ uint select_lod_level(float distance, float screen_space_error, float lod_bias, 
     }
 
     return max_lod_levels - 1;
-}
-
-// Normal Cone backface culling test
-// meshopt convention: cone_axis points along average face normal (outward)
-// cone_cutoff = sin(half_angle) of normal cone
-// Cull when dot(view_dir, cone_axis_world) >= cone_cutoff + radius/dist
-bool is_backface_culled(
-    const device MeshletData& meshlet,
-    float3 meshlet_center_world,
-    float3 camera_position_ws,
-    float4x4 world_matrix,
-    float meshlet_world_radius)
-{
-    // Transform cone_axis from local to world space (rotation only)
-    float3 cone_axis_local = float3(meshlet.cone_axis[0], meshlet.cone_axis[1], meshlet.cone_axis[2]);
-    float axis_len = length(cone_axis_local);
-    if (axis_len < 0.001f) return false;
-    float3 cone_axis_world = normalize((world_matrix * float4(cone_axis_local, 0.0f)).xyz);
-
-    float3 view_dir = meshlet_center_world - camera_position_ws;
-    float dist = length(view_dir);
-    if (dist < 1e-6f) return false;
-    view_dir /= dist;
-
-    float dp = dot(view_dir, cone_axis_world);
-
-    // Conservative: add radius/distance + safety margin
-    float cutoff = meshlet.cone_cutoff + meshlet_world_radius / dist + 0.1f;
-
-    return dp >= cutoff; // true = backfacing
 }
 
 // ============================================================================
@@ -507,71 +371,14 @@ kernel void stage1_instance_frustum_culling(
         return;
     }
 
-    // 🔥 FIX: Use very conservative tolerance to avoid false positives
-    float conservative_tolerance = 2.0; // Fixed large tolerance for safety
-    float effective_radius = bounds_radius + conservative_tolerance;
-
-    // Extract view-space frustum planes
-    FrustumPlanes view_frustum = extract_frustum_planes(uniforms.view_projection_matrix);
-
-    // Test against side planes only (skip near/far as we already tested them)
-    for (int i = 0; i < 4; i++) { // Only test Left, Right, Bottom, Top
-        float4 plane = view_frustum.planes[i];
-        float3 normal = plane.xyz;
-        float normal_length = length(normal);
-
-        if (normal_length < 0.001) continue;
-
-        // 🔥 FIX: For side planes in view space, only use XY coordinates
-        // Create a 3D point with Z=0 for side plane testing (since side planes are perpendicular to Z axis)
-        float3 view_pos_xy_only = float3(view_center_4.xy, 0.0);
-        float distance = dot(float4(view_pos_xy_only, 1.0), plane);
-
-        // Conservative culling check - only cull if clearly outside
-        if (distance < -effective_radius * 2.0) { // Extra safety factor
-
-            // 🔥 DEBUG: Record culled objects for debugging
-            if (uniforms.enable_debug_output) {
-                uint debug_idx = atomic_fetch_add_explicit(cluster_visibility_counter, 1, memory_order_relaxed);
-                debug_idx = STAGE1_DEBUG_OFFSET + (debug_idx % STAGE_DEBUG_COUNT);
-
-                if (debug_idx < MAX_DEBUG_ENTRIES) {
-                    float distance_to_camera = length(bounds_center - uniforms.camera_position.xyz);
-                    debug_buffer[debug_idx].view_space_z = view_center_4.z;
-                    debug_buffer[debug_idx].bounds_radius = bounds_radius;
-                    debug_buffer[debug_idx].distance_to_camera = distance_to_camera;
-                    debug_buffer[debug_idx].is_visible = 0;
-                    debug_buffer[debug_idx].instance_id = instance_id;
-                    debug_buffer[debug_idx].cluster_id = 0xFFFFFFFF;
-                    debug_buffer[debug_idx].culling_reason = 0; // Frustum
-                    debug_buffer[debug_idx].culling_plane = i; // Which side plane caused culling
-
-                    // Calculate all plane distances for debugging
-                    for (int p = 0; p < 6; p++) {
-                        float4 current_plane = view_frustum.planes[p];
-                        if (p < 4) { // Side planes use XY only
-                            float3 current_view_pos_xy = float3(view_center_4.xy, 0.0);
-                            debug_buffer[debug_idx].plane_distances[p] = dot(float4(current_view_pos_xy, 1.0), current_plane);
-                        } else { // Near/Far planes use full XYZ
-                            debug_buffer[debug_idx].plane_distances[p] = dot(float4(view_center_4.xyz, 1.0), current_plane);
-                        }
-                    }
-                }
-            }
-
-            instance_visibility[instance_id].is_visible = 0;
-            instance_visibility[instance_id].instance_index = instance_id;
-            instance_visibility[instance_id].lod_level = 0;
-            instance_visibility[instance_id].distance_rank = 0;
-            return;
-        }
-    }
-
+    // Match WGSL's conservative near/far test. World-space side planes
+    // evaluated on view-space XY lose depth and reject visible instances.
+    // The rasterizer clips the sides. HZB still runs on expanded clusters.
     // If we get here, object is visible
     instance_visibility[instance_id].is_visible = 1;
     instance_visibility[instance_id].instance_index = instance_id;
     instance_visibility[instance_id].lod_level = 0;
-    float distance_z = max(0.0, -view_center_4.z);
+    float distance_z = max(0.0, view_z);
     instance_visibility[instance_id].distance_rank = (uint)(distance_z * 100.0);
 
     // 🔥 DEBUG: Record ALL instances (both visible and culled) for Stage 1 analysis
@@ -597,21 +404,9 @@ kernel void stage1_instance_frustum_culling(
             debug_buffer[debug_idx].culling_reason = 2; // None (reached here = not culled)
             debug_buffer[debug_idx].culling_plane = 0xFFFFFFFF; // None
 
-            // 🔥 DEBUG: Calculate plane distances for analysis even if not culled
-            FrustumPlanes view_frustum = extract_frustum_planes(uniforms.view_projection_matrix);
-
-            // Calculate distances to all 6 planes for debugging
-            for (int p = 0; p < 6; p++) {
-                float4 plane = view_frustum.planes[p];
-
-                // For side planes, use XY only
-                if (p < 4) { // Left, Right, Bottom, Top
-                    float3 view_pos_xy_only = float3(view_center_4.xy, 0.0);
-                    debug_buffer[debug_idx].plane_distances[p] = dot(float4(view_pos_xy_only, 1.0), plane);
-                } else { // Near, Far
-                    debug_buffer[debug_idx].plane_distances[p] = dot(float4(view_center_4.xyz, 1.0), plane);
-                }
-            }
+            for (int p = 0; p < 4; p++) debug_buffer[debug_idx].plane_distances[p] = 0.0f;
+            debug_buffer[debug_idx].plane_distances[4] = view_z;
+            debug_buffer[debug_idx].plane_distances[5] = uniforms.far_plane - view_z;
         }
     }
 }
@@ -741,7 +536,6 @@ kernel void stage4_cluster_expansion(
             float cluster_bounds_radius = instance.bounds_radius;
             bool cluster_visible = true;
             int cluster_culling_plane_idx = -1;
-            bool backface_culled = false;
             uint actual_meshlet_id = 0xffffffffu;
             float backface_cos_angle_val = 0.0;
             float backface_cutoff_val = 0.0;
@@ -772,34 +566,19 @@ kernel void stage4_cluster_expansion(
                 cluster_culling_plane_idx = 5;
             }
 
-            if (!force_pass && cluster_visible && actual_meshlet_id < uniforms.total_meshlet_count) {
-                const device MeshletData& meshlet = meshlets[actual_meshlet_id];
-                if (meshlet.radius > 0.01f) {
-                    backface_culled = is_backface_culled(meshlet, cluster_world_center,
-                        uniforms.camera_position.xyz, instance.world_matrix, cluster_bounds_radius);
-                    cluster_visible = !backface_culled;
-                    if (uniforms.enable_debug_output) {
-                        const float3 axis(meshlet.cone_axis[0], meshlet.cone_axis[1], meshlet.cone_axis[2]);
-                        if (length(axis) > 0.001f) {
-                            const float3 world_axis = normalize((instance.world_matrix * float4(axis, 0.0f)).xyz);
-                            backface_cos_angle_val = dot(normalize(cluster_world_center - uniforms.camera_position.xyz), world_axis);
-                        }
-                        backface_cutoff_val = meshlet.cone_cutoff;
-                    }
-                }
-            }
-
+            // Draw uses CullMode::None for double-sided geometry. A normal
+            // cone cannot reject its back faces before rasterization.
             if (!force_pass && uniforms.enable_debug_output) {
-                uint culling_reason;
-                if (backface_culled) {
-                    culling_reason = 3; // 3 = Backface culled
-                } else if (!cluster_visible && cluster_culling_plane_idx >= 0) {
-                    culling_reason = 0; // 0 = Frustum culled (cluster-level)
-                } else if (cluster_visible) {
-                    culling_reason = 2; // 2 = None (visible)
-                } else {
-                    culling_reason = 0; // 0 = Other culled
+                if (actual_meshlet_id < uniforms.total_meshlet_count) {
+                    const device MeshletData& meshlet = meshlets[actual_meshlet_id];
+                    const float3 axis(meshlet.cone_axis[0], meshlet.cone_axis[1], meshlet.cone_axis[2]);
+                    if (length(axis) > 0.001f) {
+                        const float3 world_axis = normalize((instance.world_matrix * float4(axis, 0.0f)).xyz);
+                        backface_cos_angle_val = dot(normalize(cluster_world_center - uniforms.camera_position.xyz), world_axis);
+                    }
+                    backface_cutoff_val = meshlet.cone_cutoff;
                 }
+                const uint culling_reason = cluster_visible ? 2u : 0u;
 
                 // Write debug data for this cluster - use Stage 4 offset to avoid conflicts with Stage 1
                 uint debug_idx = STAGE4_DEBUG_OFFSET + (debug_write_pos % STAGE_DEBUG_COUNT);
@@ -825,7 +604,7 @@ kernel void stage4_cluster_expansion(
                     debug_buffer[debug_idx].meshlet_id = actual_meshlet_id;
                     debug_buffer[debug_idx].backface_cos_angle = backface_cos_angle_val;
                     debug_buffer[debug_idx].backface_cutoff = backface_cutoff_val;
-                    debug_buffer[debug_idx].is_backface_culled = backface_culled ? 1 : 0;
+                    debug_buffer[debug_idx].is_backface_culled = 0;
 
                     debug_write_pos++;
                 }

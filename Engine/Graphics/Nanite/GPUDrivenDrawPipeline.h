@@ -514,6 +514,7 @@ private:
     rhi::RHIDeviceBase* device_{ nullptr };
     BinningConfig binning_config_;
     VisibilityBufferConfig visibility_config_;
+    bool world_tangent_frame_{false};
     GPUDrawResults results_;
 
     HZBSystem* hzb_system_{ nullptr };

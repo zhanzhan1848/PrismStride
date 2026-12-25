@@ -4,6 +4,7 @@
 #if defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12
 #include "EngineAPIInternal.h"
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 #include "Engine/Common/CoreLogStream.h"
 #include "Engine/Graphics/Renderer.h"
@@ -26,6 +27,7 @@ struct WindowSurface {
     rhi::CommandBufferHandle command = rhi::handles::INVALID_COMMAND_BUFFER;
     u64 presented = 0;
     u64 captureFrame = 0;
+    bool tracePresentation = false;
 } window;
 }
 
@@ -58,6 +60,8 @@ EDITOR_INTERFACE u32 PlayerD3D12SurfaceOpen(void* nativeWindow, u32 width, u32 h
     // encoded, so convert to SDR UNORM without applying a second transfer function.
     desc.format = rhi::DataFormat::BGRA8_UNorm;
     window.device = device;
+    if (const char* timing = std::getenv("PRIMAL_PLAYER_PRESENT_TIMING"))
+        window.tracePresentation = std::strcmp(timing, "1") == 0;
     if (const char* frame = std::getenv("PRIMAL_PRESENT_CAPTURE_FRAME"))
         window.captureFrame = std::strtoull(frame, nullptr, 10);
     window.chain = static_cast<rhi::d3d12::D3D12SwapChain*>(device->CreateSwapChain(desc));
@@ -135,6 +139,7 @@ EDITOR_INTERFACE u32 PlayerD3D12SurfacePresent(u64 target) {
     }
     if (!window.chain->PresentChecked(rhi::handles::INVALID_SYNC)) return 0;
     ++window.presented;
+    if (window.tracePresentation) window.chain->TracePresentation(window.presented);
     return 1;
 }
 #else

@@ -3,6 +3,11 @@ name: Sponza viewport
 
 on:
   workflow_dispatch:
+    inputs:
+      player_gallery:
+        description: 'Compare the Sponza gallery with and without HUD in native Player windows'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -197,6 +202,22 @@ jobs:
           $failed = $false
           foreach ($backend in @('vulkan', 'd3d12')) {
             python Testing/RuntimeUI/check_play_hud.py --engine Windows/Release/EngineDLL.dll --backend $backend --output "$env:PRIMAL_P4_WORK/captures/hud-$backend"
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+          }
+          if ($failed) { exit 1 }
+      - name: Sponza gallery draw and Player window pairing
+        if: ${{ !cancelled() && inputs.player_gallery && steps.cook.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $work = $env:PRIMAL_P4_WORK
+          dotnet publish Tools/PrimalBuild -c Release --nologo -o "$work/exporter"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B Testing/SceneScalability/prepare_gallery.py --project "$work/project/Sponza.primal" --primal-build "$work/exporter/PrimalBuild.exe" --output "$work/gallery"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PRIMAL_SHADER_ROOT = Join-Path $env:GITHUB_WORKSPACE Windows/Release
+          $failed = $false
+          foreach ($backend in @('vulkan', 'd3d12')) {
+            python -B Testing/SceneScalability/check_player_window.py Windows/Release/PrimalPlayer.exe "$work/gallery" $backend "$work/captures/gallery/$backend" --gallery
             if ($LASTEXITCODE -ne 0) { $failed = $true }
           }
           if ($failed) { exit 1 }

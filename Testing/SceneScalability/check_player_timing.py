@@ -18,12 +18,15 @@ def payload(line, tag):
     return json.JSONDecoder().raw_decode(line.split(tag, 1)[1].lstrip())[0]
 
 
-def check(directory):
+def check(directory, logic_steps=1560):
     log = (directory / "player.log").read_text(errors="replace")
     backend = re.search(r"\[player\] active RHI backend=(\w+)", log)
     if not backend:
         raise ValueError("missing backend")
-    if ("[player] record" in log or "[StrictCapture]" in log or
+    if "activity=suspended" in log:
+        raise ValueError("Player suspended during A/A")
+    capture_tags = ("[player] record", "[StrictCapture]", "[SavePNG]", "[NeuralCapture] initialized")
+    if (any(tag in log for tag in capture_tags) or
             any(directory.rglob("capture.json")) or any(directory.rglob("*.png"))):
         raise ValueError("synchronous capture in timing run")
 
@@ -71,27 +74,36 @@ def check(directory):
                 or c["render_ok"] != row["render_ok"] or c["blit_ok"] != row["blit_ok"]):
             raise ValueError(f"invalid clock at {n}")
         step, start = step + count, t
+        if n in WINDOW and int(c["dropped_steps"]):
+            raise ValueError(f"dropped simulation steps at {n}")
+    if step != logic_steps:
+        raise ValueError(f"expected {logic_steps} steps, got {step}")
 
     # Sequence IDs are graph-local. Resolve them to their original recording
     # frame, including results returned after the measured window.
-    sources, spans = {}, {}
+    slots, spans = {}, {}
+    recorded = resolved = last_lo = last_hi = 0
     for n, g in graphs.items():
         seq = int(g["recording_sequence"])
-        if seq <= 0 or seq in sources:
+        if seq <= recorded:
             raise ValueError(f"invalid or duplicate recording sequence at {n}")
-        sources[seq] = n
-    for n, g in graphs.items():
+        recorded = seq
+        slot = audits[n]["slot"]
+        previous = slots.get(slot)
+        slots[slot] = (seq, n)
         if not g["fresh"] or not g["query_read_ok"]:
             continue
         seq = int(g["resolved_sequence"])
-        source = sources.get(seq)
-        if source is None or source > n or source in spans:
-            raise ValueError(f"unknown, future or duplicate resolved sequence at {n}")
+        if not previous or previous[0] != seq or seq <= resolved:
+            raise ValueError(f"wrong slot or repeated resolved sequence at {n}")
         period = float(g["timestamp_period_ns"])
         lo, hi, bound = (int(g[k]) for k in ("read_min", "read_max", "previous_bound"))
         if not math.isfinite(period) or period <= 0 or not (0 <= bound < lo < hi):
             raise ValueError(f"invalid GPU range at {n}")
-        spans[source] = (hi - lo) * period / 1e6
+        if lo <= last_lo or hi <= last_hi:
+            raise ValueError(f"repeated or reversed GPU timestamps at {n}")
+        resolved, last_lo, last_hi = seq, lo, hi
+        spans[previous[1]] = (hi - lo) * period / 1e6
 
     if "[WorldGI.Displayed]" not in log:
         raise ValueError("physical display unmeasured")
@@ -99,7 +111,20 @@ def check(directory):
     if ([int(n) for n, _ in cameras] != list(range(1, len(clock) + 1))
             or len({pose for _, pose in cameras}) != 1 or "[Player.InputEdge]" in log):
         raise ValueError("missing or moving camera in static run")
-    display, _ = displayed_intervals(log, range(120, 720))
+    reports = []
+    for line in re.findall(r"\[WorldGI.Displayed\] .*", log):
+        d = dict(re.findall(r"(\w+)=(\d+)", line))
+        n = int(d["id"])
+        if not WINDOW.start - 1 <= n < WINDOW.stop:
+            continue
+        if backend.group(1) == "metal":
+            if not 0 < int(d["submit_ns"]) <= int(d["actual_ns"]):
+                raise ValueError(f"display before submission at {n}")
+        elif not n <= int(d["queried_id"]) <= len(clock):
+            raise ValueError(f"invalid display query at {n}")
+        reports.append(line)
+    reports.extend(line for line in log.splitlines() if "[WorldGI.DisplayTiming]" in line)
+    display, _ = displayed_intervals("\n".join(reports), range(WINDOW.start - 1, WINDOW.stop - 1))
     if not display["valid"]:
         raise ValueError("missing, duplicate or nonmonotonic physical display intervals")
     display["source"] = ("Metal drawable.presentedTime" if backend.group(1) == "metal"
@@ -130,11 +155,12 @@ def check(directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rounds", type=Path, nargs=2)
+    parser.add_argument("--logic-steps", type=int, default=1560)
     args = parser.parse_args()
     results = []
     for directory in args.rounds:
         try:
-            results.append(check(directory))
+            results.append(check(directory, args.logic_steps))
         except (ValueError, KeyError, OSError, TypeError, OverflowError) as e:
             results.append(dict(directory=str(directory), valid=False, error=str(e)))
     valid = (all(r["valid"] for r in results) and args.rounds[0].resolve() != args.rounds[1].resolve()

@@ -13,41 +13,50 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'DynamicGI'))
 from player_world_lights import rgba
 
 
-def check(player, rooms, backend, output, draw_capture=False):
-    world = rooms / 'panel-world' / 'project.primalworld'
-    result, bare = replay(player, world, backend, output, draw_capture=draw_capture)
+def check(player, rooms, backend, output, draw_capture=False, gallery=False):
+    world = (rooms if gallery else rooms / 'panel-world') / 'project.primalworld'
+    draw_capture = draw_capture or gallery
+    result, bare = replay(player, world, backend, output, draw_capture=draw_capture, gallery=gallery)
     if draw_capture:
-        hud, overlay = replay(player, world, backend, output / 'hud', hud=True)
+        hud, overlay = replay(player, world, backend, output / 'hud', hud=True, gallery=gallery)
         hud.update(verify_hud(bare, overlay))
         result['hud'] = hud
     (output / 'submission.json').write_text(json.dumps(result, indent=2))
     print(result)
 
 
-def replay(player, world, backend, output, *, draw_capture=False, hud=False):
+def replay(player, world, backend, output, *, draw_capture=False, hud=False, gallery=False):
+    last = 21 if gallery else 40
     output.mkdir(parents=True)
     env = dict(os.environ, PRIMAL_PRESENT_DIAG='1', PRIMAL_TONE_ADAPT='0', PRIMAL_TONE_EV='0',
-               PRIMAL_RENDER_SCALE='.5', PRIMAL_GI_VIS_DIVISOR='4', PRIMAL_SC_RADIOSITY_STRIDE='4',
-               PRIMAL_VK_WORLD_BOUNCE_REUSE='1', PRIMAL_VK_WORLD_BOUNCE_SAMPLES='256',
-               PRIMAL_VK_WORLD_BOUNCE_SPACING='64', PRIMAL_VK_WORLD_SKY_SAMPLES='0')
+               PRIMAL_RENDER_SCALE='.5')
+    if gallery:
+        # The project is cooked from the pinned SponzaTangentFrames model.
+        env['PRIMAL_VK_TANGENT_FRAME'] = '1'
+    else:
+        env.update(PRIMAL_GI_VIS_DIVISOR='4', PRIMAL_SC_RADIOSITY_STRIDE='4',
+                   PRIMAL_VK_WORLD_BOUNCE_REUSE='1', PRIMAL_VK_WORLD_BOUNCE_SAMPLES='256',
+                   PRIMAL_VK_WORLD_BOUNCE_SPACING='64', PRIMAL_VK_WORLD_SKY_SAMPLES='0')
     if draw_capture:
         # These receipts attribute work to submitted frames. The synchronous
         # draw readback makes this replay unsuitable for performance samples.
+        if os.name == 'nt':
+            env.update(PRIMAL_PLAYER_PRESENT_TIMING='1', PRIMAL_VK_PRESENT_TIMING='1')
         env.update(PRIMAL_PLAYER_STAGE_TIMING='1', PRIMAL_CPU_STALL_AUDIT='1',
-                   LUMEN_COMPARE_DIR=str(output / 'draw'), LUMEN_COMPARE_FRAMES='40',
+                   LUMEN_COMPARE_DIR=str(output / 'draw'), LUMEN_COMPARE_FRAMES=str(last),
                    LUMEN_COMPARE_CULL_STAGES='1', LUMEN_COMPARE_PASSES=(
                        'Culling.Result,Culling.AfterExpansion,Culling.AfterOcclusion,GI.GBuffer,'
                        'DeferredLighting,FusionIndirect,SurfaceCache.WorldLights'))
         env.pop('LUMEN_COMPARE_TEXTURE_ROIS', None)
     backbuffer = output / 'backbuffer.png'
     if backend == 'd3d12':
-        env.update(PRIMAL_PRESENT_CAPTURE_FRAME='40', PRIMAL_PRESENT_CAPTURE_PNG=str(backbuffer.resolve()))
+        env.update(PRIMAL_PRESENT_CAPTURE_FRAME=str(last), PRIMAL_PRESENT_CAPTURE_PNG=str(backbuffer.resolve()))
     trace = output / 'clock.csv'
     log = output / 'player.log'
-    # Match the room test at frames 1 and 40. Readback is excluded from timing runs.
+    # Read the first and last targets of each fixture. Readback is excluded from timing runs.
     args = [player, '--backend', backend, '--world', world, '--world-gi', '--debug', '--fixed',
-            '--width', '1920', '--height', '1080', '--dryrun', '40', '--clock-trace', trace,
-            '--record', output / 'final', '--record-frames', '2', '--record-every', '39']
+            '--width', '1920', '--height', '1080', '--dryrun', str(last), '--clock-trace', trace,
+            '--record', output / 'final', '--record-frames', '2', '--record-every', str(last - 1)]
     if hud:
         env.pop('LUMEN_COMPARE_DIR', None)
         args.extend(['--ui-doc', Path(__file__).resolve().parents[1] / 'RuntimeUI/fixtures/hud_s1.pui.json'])
@@ -59,7 +68,7 @@ def replay(player, world, backend, output, *, draw_capture=False, hud=False):
             or re.search(r'\[D3D12:validation\].*severity=(ERROR|CORRUPTION)', text)):
         raise ValueError(f'Backend or validation failure in {log}')
     rows = list(csv.DictReader(trace.read_text().splitlines()))
-    if len(rows) != 40 or any(int(r['render_frame']) != i or r['render_ok'] != '1' or r['blit_ok'] != '1'
+    if len(rows) != last or any(int(r['render_frame']) != i or r['render_ok'] != '1' or r['blit_ok'] != '1'
                               for i, r in enumerate(rows, 1)):
         raise ValueError(f'Incomplete window replay in {trace}')
     if backend == 'metal':
@@ -76,7 +85,9 @@ def replay(player, world, backend, output, *, draw_capture=False, hud=False):
     pixels = rgba(image, (1920, 1080))
     center = 4 * (540 * 1920 + 960)
     red, green, blue = pixels[center:center + 3]
-    if red < 120 or red <= 4 * max(green, blue):
+    if gallery:
+        check_gallery(pixels, text)
+    elif red < 120 or red <= 4 * max(green, blue):
         raise ValueError(f'Expected illuminated red panel at center of {image}')
     result = dict(backend=backend, submitted=submitted, target_rgb=[red, green, blue],
                   target_sha256=hashlib.sha256(image.read_bytes()).hexdigest(),
@@ -89,7 +100,7 @@ def replay(player, world, backend, output, *, draw_capture=False, hud=False):
             raise ValueError(f'DXGI backbuffer differs from the render target by up to {error} levels')
         result.update(backbuffer_max_rgb_error=error, backbuffer_sha256=hashlib.sha256(backbuffer.read_bytes()).hexdigest())
     if draw_capture:
-        result['draw'] = verify_draw(output / 'draw', text, int(rows[-1]['last_step']))
+        result['draw'] = verify_draw(output / 'draw', text, int(rows[-1]['last_step']), gallery)
         frames = re.findall(r'\[Player.Stage\] kind=frame .*? frame=(\d+) step=(\d+) ', text)
         if frames != [(r['render_frame'], r['last_step']) for r in rows]:
             raise ValueError(f'Player stage trace and submitted frames disagree in {log}')
@@ -119,19 +130,42 @@ def verify_hud(bare, overlay):
     return dict(green_pixels=green, blue_pixels=blue, outside_unchanged=True)
 
 
-def verify_draw(directory, text, step):
+def check_gallery(pixels, text):
+    paths = re.findall(r"\[player\] bound world texture '([^']+)'", text)
+    if len(set(paths)) != 72:
+        raise ValueError('Incomplete Sponza texture bindings')
+    # Sample fabric patches on both sides, away from HUD and screen edges.
+    for left, channel in ((410, 0), (1290, 1)):
+        colored = 0
+        for y in range(500, 820, 4):
+            for x in range(left, left + 220, 4):
+                i = 4 * (y * 1920 + x)
+                r, g, b = pixels[i:i+3]
+                foreground, other = (r, g) if channel == 0 else (g, r)
+                if foreground > max(other, b) + 40:
+                    colored += 1
+        if colored < 400:
+            raise ValueError(f'Missing gallery fabric around x={left}, colored samples={colored}')
+
+
+def verify_draw(directory, text, step, gallery=False):
     from check_draw_capture import decode
     from report import capture
 
     report = {}
-    decode(directory / 'frame-40', report)
+    decode(directory / f'frame-{step}', report)
     receipt = re.findall(r'\[DrawCapture\] completed_frame=(\d+) slot=(\d+) command=(\d+) fence=(\d+)', text)
     if len(receipt) != 1:
         raise ValueError(f'Expected one completed draw, got {receipt}')
     frame, slot, command, fence = map(int, receipt[0])
     if (frame != report['engine_frame'] or slot != report['culling']['slot']
-            or len(report['instances']) != 15 or not report['visible']):
-        raise ValueError(f'Incomplete two-room draw at frame {frame}, slot {slot}')
+            or len(report['instances']) != (395 if gallery else 15) or not report['visible']):
+        raise ValueError(f'Incomplete draw at frame {frame}, slot {slot}')
+    if gallery:
+        eye = report['camera']['position']
+        if (report['culling']['cluster_refs'] != 3317 or
+                any(abs(a - b) > .001 for a, b in zip(eye, (8., 1.7, 0.)))):
+            raise ValueError('Gallery mesh or camera mismatch')
     report.update(command=command, fence=None if fence == 2**64 - 1 else fence,
                   completion="command_wait", logic_step=step)
     (directory / 'draw.json').write_text(json.dumps(report, indent=2))
@@ -146,5 +180,6 @@ if __name__ == '__main__':
     parser.add_argument('backend', choices=('vulkan', 'metal', 'd3d12'))
     parser.add_argument('output', type=Path)
     parser.add_argument('--draw-capture', action='store_true', help='Record frame 40 draw inputs and compare a HUD replay')
+    parser.add_argument('--gallery', action='store_true', help='Use a cooked gallery world directory and check frame 21 with and without HUD')
     args = parser.parse_args()
-    check(args.player.resolve(), args.rooms.resolve(), args.backend, args.output.resolve(), args.draw_capture)
+    check(args.player.resolve(), args.rooms.resolve(), args.backend, args.output.resolve(), args.draw_capture, args.gallery)

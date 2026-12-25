@@ -53,6 +53,7 @@ public:
                           SyncHandle fence = handles::INVALID_SYNC) override;
     void Present(SyncHandle semaphore) override;
     bool PresentChecked(SyncHandle semaphore);
+    void TracePresentation(u64 submittedFrame) const;
     bool UseSdrDisplayEncoding();
 
     u32 GetCurrentBackBufferIndex() const override;

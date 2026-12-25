@@ -392,6 +392,23 @@ bool D3D12SwapChain::PresentChecked(SyncHandle semaphore) {
     return hr == S_OK;
 }
 
+void D3D12SwapChain::TracePresentation(u64 submittedFrame) const {
+    // The scheduler's QPC sample and the last displayed image may refer
+    // to different refreshes. Preserve both counters, including gaps.
+    UINT last = 0;
+    DXGI_FRAME_STATISTICS stats{};
+    const auto idResult = swapChain_->GetLastPresentCount(&last);
+    const auto statsResult = swapChain_->GetFrameStatistics(&stats);
+    LARGE_INTEGER frequency{};
+    QueryPerformanceFrequency(&frequency);
+    PRIMAL_LOG_STREAM(Info, "RHI") << "[Player.DXGI] submitted=" << submittedFrame
+        << " id_hr=" << idResult << " last_present=" << last
+        << " stats_hr=" << statsResult << " present=" << stats.PresentCount
+        << " present_refresh=" << stats.PresentRefreshCount
+        << " sync_refresh=" << stats.SyncRefreshCount
+        << " sync_qpc=" << stats.SyncQPCTime.QuadPart << " qpc_hz=" << frequency.QuadPart;
+}
+
 void D3D12SwapChain::Resize(u32 width, u32 height) {
     if (!swapChain_) return;
     D3D12Device& dev = static_cast<D3D12Device&>(device_);

@@ -2,6 +2,9 @@
 // 使 main.cpp 的 PRIMAL_PLAYER_WINDOW 路径在三端可用。
 #include "player_window.h"
 #include "PlayerActivity.h"
+#include "../../Engine/Common/CoreLogStream.h"
+#include <cstdlib>
+#include <cstring>
 
 #include "Platform/PlayerWindowHost.h"
 
@@ -31,6 +34,38 @@ namespace
     int g_ui_backspace_pressed = 0;
     unsigned g_ui_text_codepoint = 0;
     bool g_created = false;
+#ifdef _WIN32
+    // Observe the production KeysAtTime fallback without changing the keys
+    // consumed by the game. Win32 timestamps are WndProc dispatch times.
+    bool g_inputTiming = false;
+    unsigned g_movement = 0, g_edge = 0, g_pending = 0, g_logicEdge = 0;
+    std::uint64_t g_inputFrame = 0;
+
+    void TraceMovement(const prism::platform::PlayerWindowEvent& event)
+    {
+        using ET = prism::platform::PlayerWindowEventType;
+        if (event.type == ET::FocusLost || event.type == ET::Suspend)
+        {
+            g_movement = g_pending = 0;
+            g_logicEdge = g_edge;
+            return;
+        }
+        if (event.type != ET::KeyDown && event.type != ET::KeyUp) return;
+        constexpr unsigned movement = kPlayerKeyW | kPlayerKeyA | kPlayerKeyS |
+                                      kPlayerKeyD | kPlayerKeyQ | kPlayerKeyE;
+        const unsigned bit = event.keyBits & movement;
+        const bool pressed = event.type == ET::KeyDown;
+        const unsigned keys = pressed ? (g_movement | bit) : (g_movement & ~bit);
+        if (keys == g_movement) return; // Ignore auto-repeat.
+        g_movement = keys;
+        ++g_edge;
+        ++g_pending;
+        PRIMAL_LOG_STREAM(Info, "Player") << "[Player.InputEdge] edge=" << g_edge
+            << " pressed=" << int(pressed) << " event_ns=" << event.time.count()
+            << " pump_ns=" << prism::platform::PlayerWindowHost::NowNs().count()
+            << " source=win32_dispatch clock=steady";
+    }
+#endif
 
     void ClearInput()
     {
@@ -69,6 +104,11 @@ void* PlayerWindowCreate(int width, int height, const char* title, int resizable
         return nullptr;
     }
     g_created = true;
+#ifdef _WIN32
+    const auto* timing = std::getenv("PRIMAL_PLAYER_PRESENT_TIMING");
+    g_inputTiming = timing && std::strcmp(timing, "1") == 0;
+    g_inputFrame = g_edge = g_logicEdge = g_pending = g_movement = 0;
+#endif
     g_input = {};
     g_pointer_x = g_pointer_y = 0.f;
     ClearInput();
@@ -84,6 +124,9 @@ int PlayerWindowPump(void)
     for (const auto& e : ev)
     {
         using ET = prism::platform::PlayerWindowEventType;
+#ifdef _WIN32
+        if (g_inputTiming) TraceMovement(e);
+#endif
         switch (e.type)
         {
         case ET::Suspend:
@@ -154,6 +197,19 @@ uint64_t PlayerWindowActivity(void) { return g_activity.Snapshot(); }
 void PlayerWindowPollInput(PlayerInputState* out)
 {
     if (!out) return;
+#ifdef _WIN32
+    if (g_inputTiming)
+    {
+        ++g_inputFrame;
+        if (g_pending)
+        {
+            PRIMAL_LOG_STREAM(Info, "Player") << "[Player.InputPoll] render_frame=" << g_inputFrame
+                << " edge=" << g_edge << " edges=" << g_pending << " poll_ns=" << prism::platform::PlayerWindowHost::NowNs().count()
+                << " clock=steady";
+            g_pending = 0;
+        }
+    }
+#endif
     out->keys = g_host ? ToPlayerKeys(g_host->KeysHeld()) : 0;
     out->look_dx = g_look_dx;
     out->look_dy = g_look_dy;
@@ -177,7 +233,17 @@ void PlayerWindowPollInput(PlayerInputState* out)
 unsigned PlayerWindowKeysAtTime(int64_t boundary_ns)
 {
     if (!g_host) return 0;
-    return ToPlayerKeys(g_host->KeysAtTime(prism::platform::SteadyNs{ boundary_ns }));
+    const auto keys = ToPlayerKeys(g_host->KeysAtTime(prism::platform::SteadyNs{ boundary_ns }));
+#ifdef _WIN32
+    if (g_inputTiming && g_edge != g_logicEdge)
+    {
+        g_logicEdge = g_edge;
+        PRIMAL_LOG_STREAM(Info, "Player") << "[Player.InputLogic] render_frame=" << g_inputFrame
+            << " edge=" << g_logicEdge << " boundary_steady_ns=" << boundary_ns
+            << " keys=" << keys << " source=held";
+    }
+#endif
+    return keys;
 }
 
 void PlayerWindowDestroy(void)

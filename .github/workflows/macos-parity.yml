@@ -106,6 +106,10 @@ on:
         required: false
         type: boolean
         default: false
+      player_gallery:
+        description: 'Compare the Sponza gallery with and without HUD in native Player windows'
+        type: boolean
+        default: false
       player_timing:
         description: 'Measure two real-time Player runs per backend, capped at 30 Hz without readback'
         required: false
@@ -484,7 +488,39 @@ jobs:
           bash scripts/macos_ci_env.sh run python3 Testing/SceneScalability/check_player_window.py \
             "$PLAYER" ci-out/dynamic-gi/rooms vulkan "ci-out/player-window/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/vulkan" --draw-capture
 
+      - name: Sponza gallery draw and Player window pairing
+        if: ${{ !cancelled() && inputs.player_gallery }}
+        run: |
+          work="$RUNNER_TEMP/gallery-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          bin="$PWD/build-macparity-vulkan/artifacts/Release"
+          bash scripts/macos_ci_env.sh run cmake --build build-macparity-vulkan --target ContentTools --parallel "$(bash scripts/macos_ci_env.sh jobs)"
+          python3 scripts/fetch_assets.py --manifest asset-manifests/robot.json --root . fetch sponza-play-p0 --source "$PRIMAL_SPONZA_R2_URL"
+          python3 scripts/fetch_assets.py --manifest asset-manifests/sponza.json --root . fetch sponza-play-p1 --source "$PRIMAL_SPONZA_R2_URL"
+          python3 -m venv --system-site-packages "$work/venv"
+          py="$work/venv/bin/python"
+          "$py" -m pip install Pillow
+          dotnet publish Tools/PrimalBuild -c Release --nologo -o "$work/exporter"
+          "$py" scripts/prepare_default_play.py --robot EngineTest/assets/robots/robot_v1_zoned.glb --run EngineTest/assets/robots/meshy_run.glb \
+            --contenttools "$bin/libContentTools.dylib" --output "$work/project/Content/DefaultPlay" --sponza EngineTest/assets/SponzaTangentFrames.model
+          "$py" -B Testing/SceneScalability/prepare_gallery.py --project "$work/project/Sponza.primal" --primal-build "$work/exporter/PrimalBuild" --output "$work/gallery"
+          export PRIMAL_SHADER_ROOT="$PWD"
+          rc=0
+          for api in metal vulkan; do
+            "$py" -B Testing/SceneScalability/check_player_window.py "$bin/PrimalPlayer" "$work/gallery" "$api" "ci-out/gallery/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/$api" --gallery || rc=1
+          done
+          exit "$rc"
+
+      - name: Upload gallery targets and draw receipts
+        if: ${{ !cancelled() && inputs.player_gallery }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: gallery-macOS-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ci-out/gallery/${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 3
+          if-no-files-found: error
+
       - name: Measure fixed-camera Player A/A without readback
+        timeout-minutes: 6
         if: ${{ !cancelled() && inputs.player_timing && steps.gi_inputs.outcome == 'success' }}
         env:
           PRIMAL_CPU_STALL_AUDIT: '1'

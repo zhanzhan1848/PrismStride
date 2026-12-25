@@ -4685,6 +4685,7 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
                     if (!cmd) return;
                     rhi::ResourceBarrier b{};
                     b.resource = sc_ray_hits_buf_;
+                    b.resourceType = rhi::ResourceType::Buffer;
                     b.beforeState = rhi::ResourceState::UnorderedAccess;
                     b.afterState = rhi::ResourceState::ShaderResource;
                     b.subresource = 0xFFFFFFFF;
@@ -4818,6 +4819,7 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
                 {
                     rhi::ResourceBarrier barrier{};
                     barrier.resource = sc_card_radiance_buf_;
+                    barrier.resourceType = rhi::ResourceType::Buffer;
                     barrier.beforeState = rhi::ResourceState::UnorderedAccess;
                     barrier.afterState = rhi::ResourceState::ShaderResource;
                     barrier.subresource = 0xFFFFFFFF;
@@ -5026,10 +5028,12 @@ void TestNaniteStreamingPipeline::BuildRenderGraph(
                     {
                         rhi::ResourceBarrier barriers[2]{};
                         barriers[0].resource = ddgiIrrBuf;
+                        barriers[0].resourceType = rhi::ResourceType::Buffer;
                         barriers[0].beforeState = rhi::ResourceState::UnorderedAccess;
                         barriers[0].afterState = rhi::ResourceState::ShaderResource;
                         barriers[0].subresource = 0xFFFFFFFF;
                         barriers[1].resource = ddgiDepthBuf;
+                        barriers[1].resourceType = rhi::ResourceType::Buffer;
                         barriers[1].beforeState = rhi::ResourceState::UnorderedAccess;
                         barriers[1].afterState = rhi::ResourceState::ShaderResource;
                         barriers[1].subresource = 0xFFFFFFFF;

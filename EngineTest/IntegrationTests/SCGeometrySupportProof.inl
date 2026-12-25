@@ -141,6 +141,7 @@ static bool RunSCGeometrySupportProof(RHIDeviceBase* device,
     cmd->MemoryBarrier(PipelineStage::Host|PipelineStage::Transfer,PipelineStage::ComputeShader,
                        AccessFlag::HostWrite|AccessFlag::TransferWrite,AccessFlag::ShaderRead);
     ResourceBarrier barrier{}; barrier.resource=resources.buffers[3];
+    barrier.resourceType=ResourceType::Buffer;
     barrier.beforeState=ResourceState::Unknown; barrier.afterState=ResourceState::UnorderedAccess;
     cmd->InsertBarrier(&barrier,1);
     cmd->BindComputePipeline(resources.pipeline);
@@ -153,6 +154,7 @@ static bool RunSCGeometrySupportProof(RHIDeviceBase* device,
     barrier.beforeState=ResourceState::UnorderedAccess; barrier.afterState=ResourceState::CopySource;
     cmd->InsertBarrier(&barrier,1);
     ResourceBarrier destination{}; destination.resource=resources.buffers[4];
+    destination.resourceType=ResourceType::Buffer;
     destination.beforeState=ResourceState::Unknown; destination.afterState=ResourceState::CopyDest;
     cmd->InsertBarrier(&destination,1);
     cmd->CopyBuffer(resources.buffers[3],resources.buffers[4],0,0,sizes[3]);
@@ -160,6 +162,7 @@ static bool RunSCGeometrySupportProof(RHIDeviceBase* device,
     cmd->MemoryBarrier(PipelineStage::Host,PipelineStage::Transfer,AccessFlag::HostWrite,AccessFlag::TransferRead);
     for(u32 i=0;i<3;++i) {
         ResourceBarrier source{}; source.resource=resources.buffers[i];
+        source.resourceType=ResourceType::Buffer;
         source.beforeState=ResourceState::ShaderResource; source.afterState=ResourceState::CopySource;
         cmd->InsertBarrier(&source,1);
         destination.resource=resources.buffers[i+5]; cmd->InsertBarrier(&destination,1);

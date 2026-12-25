@@ -2356,6 +2356,8 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
 
             // Barrier: probe buffers written
             {
+                if (splitIsVk) cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
+                    AccessFlag::ShaderWrite, AccessFlag::ShaderRead);
                 ResourceBarrier barriers[2]{};
                 barriers[0].resource = probe_positions_buffer_[frameIdx];
                 barriers[0].resourceType = rhi::ResourceType::Buffer;
@@ -2381,6 +2383,8 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
                 zero_buffer_ != handles::INVALID_RESOURCE &&
                 compact_stats_buffer_ != handles::INVALID_RESOURCE) {
                 cmd->CopyBuffer(zero_buffer_, compact_stats_buffer_, 0, 0, 32);
+                if (splitIsVk) cmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::ComputeShader,
+                    AccessFlag::TransferWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
 
                 struct CompactCB { u32 slots; u32 capacity; u32 pad[2]; };
                 CompactCB ccb{slot_count_, radiance_capacity_, 0, 0};
@@ -2795,6 +2799,8 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
 
             // Barrier: radiance buffer written
             {
+                if (splitIsVk) cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
+                    AccessFlag::ShaderWrite, AccessFlag::ShaderRead);
                 ResourceBarrier barrier{};
                 barrier.resource = probe_radiance_buffer_;
                 barrier.resourceType = rhi::ResourceType::Buffer;

@@ -2789,6 +2789,7 @@ u32 M5RecordCull(RHIDeviceBase* device, RHICommandBuffer* cmd, M5GpuDrivenState&
     for (ResourceHandle h : {s.argsBuf, s.counterBuf}) {
         ResourceBarrier rb{};
         rb.resource = h;
+        rb.resourceType = ResourceType::Buffer;
         rb.beforeState = ResourceState::UnorderedAccess;  // 调用方声明（参考）
         rb.afterState = ResourceState::UnorderedAccess;
         rb.subresource = 0xFFFFFFFF;
@@ -2835,6 +2836,7 @@ u32 M5RecordCull(RHIDeviceBase* device, RHICommandBuffer* cmd, M5GpuDrivenState&
     {
         ResourceBarrier rb{};
         rb.resource = s.argsBuf;
+        rb.resourceType = ResourceType::Buffer;
         rb.beforeState = ResourceState::UnorderedAccess;
         rb.afterState = ResourceState::IndirectArgument;
         rb.subresource = 0xFFFFFFFF;
@@ -2858,6 +2860,7 @@ void M5RecordReadback(RHICommandBuffer* cmd, M5GpuDrivenState& s) {
     {
         ResourceBarrier rb{};
         rb.resource = s.argsBuf;
+        rb.resourceType = ResourceType::Buffer;
         rb.beforeState = ResourceState::IndirectArgument;
         rb.afterState = ResourceState::CopySource;
         rb.subresource = 0xFFFFFFFF;
@@ -2867,6 +2870,7 @@ void M5RecordReadback(RHICommandBuffer* cmd, M5GpuDrivenState& s) {
     {
         ResourceBarrier rb{};
         rb.resource = s.counterBuf;
+        rb.resourceType = ResourceType::Buffer;
         rb.beforeState = ResourceState::UnorderedAccess;
         rb.afterState = ResourceState::CopySource;
         rb.subresource = 0xFFFFFFFF;

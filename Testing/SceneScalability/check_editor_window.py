@@ -222,6 +222,8 @@ def check(args, work):
             proc.wait(timeout=30)
 
     text = log_path.read_text(encoding='utf-8', errors='replace')
+    if '[LineBatchRenderer] Initialized successfully.' not in text:
+        raise ValueError(f'Editor line shader initialization failed in {log_path}')
     submissions = re.findall(r'\[EditorViewport\] backend=(\w+) submitted=(\d+) failed=(\d+) size=(\d+)x(\d+)', text)
     if not submissions or any(api.lower() != args.backend or int(failed) for api, _, failed, *_ in submissions):
         raise ValueError(f'Backend or window failure in {log_path}')

@@ -71,49 +71,19 @@ bool LineBatchRenderer::Initialize(RHIDeviceBase* device) {
     vertex_shader_ = handles::INVALID_SHADER;
     pixel_shader_ = handles::INVALID_SHADER;
     if (usesVertexStorage) {
-        // SPIR-V / DXIL path: try relative, then dev-machine fallback (Vulkan).
-        // D3D12: relPath 先经 ShaderRegistry 平台感知解析换镜像 .cso。
-        RHIDeviceBase* deviceForLoader = device;
-        auto loadSpv = [deviceForLoader](const char* relPath) -> std::vector<u8> {
-            if (deviceForLoader->GetPlatform() == RHIPlatform::D3D12) {
-                const std::string resolved = utils::ShaderRegistry::ResolveShaderPath(
-                    deviceForLoader->GetPlatform(), relPath);
-                std::ifstream fd(resolved, std::ios::binary | std::ios::ate);
-                if (fd.is_open()) {
-                    const size_t sz = static_cast<size_t>(fd.tellg());
-                    std::vector<u8> buf(sz);
-                    fd.seekg(0);
-                    fd.read(reinterpret_cast<char*>(buf.data()), sz);
-                    return buf;
-                }
-                return {};
-            }
-            {
-                std::ifstream f(relPath, std::ios::binary | std::ios::ate);
-                if (f.is_open()) {
-                    const size_t sz = static_cast<size_t>(f.tellg());
-                    std::vector<u8> buf(sz);
-                    f.seekg(0);
-                    f.read(reinterpret_cast<char*>(buf.data()), sz);
-                    return buf;
-                }
-            }
-            const char* FALLBACK_ROOT = "/Users/zhanyuanwei/Desktop/GameEngine_VulkanCPP/";
-            std::string fb = std::string(FALLBACK_ROOT) + relPath;
-            std::ifstream f(fb, std::ios::binary | std::ios::ate);
-            if (f.is_open()) {
-                const size_t sz = static_cast<size_t>(f.tellg());
-                std::vector<u8> buf(sz);
-                f.seekg(0);
-                f.read(reinterpret_cast<char*>(buf.data()), sz);
-                return buf;
-            }
-            return {};
+        const auto loadBinary = [device](const char* relative) -> std::vector<u8> {
+            const auto path = utils::ShaderRegistry::ResolveShaderPath(device->GetPlatform(), relative);
+            std::ifstream file(path, std::ios::binary | std::ios::ate);
+            if (!file || file.tellg() <= 0) return {};
+            std::vector<u8> bytes(static_cast<size_t>(file.tellg()));
+            file.seekg(0);
+            if (!file.read(reinterpret_cast<char*>(bytes.data()), bytes.size())) return {};
+            return bytes;
         };
-        auto vertBytes = loadSpv("Engine/Graphics/Vulkan/shaders/Forward/Line.vert.spv");
-        auto fragBytes = loadSpv("Engine/Graphics/Vulkan/shaders/Forward/Line.frag.spv");
+        auto vertBytes = loadBinary("Engine/Graphics/Vulkan/shaders/Forward/Line.vert.spv");
+        auto fragBytes = loadBinary("Engine/Graphics/Vulkan/shaders/Forward/Line.frag.spv");
         if (vertBytes.empty() || fragBytes.empty()) {
-            PRIMAL_LOG_STREAM(Error, "Render") << "[LineBatchRenderer] Failed to load Vulkan Line SPIR-V." << std::endl;
+            PRIMAL_LOG_STREAM(Error, "Render") << "[LineBatchRenderer] Failed to load compiled line shaders." << std::endl;
             return false;
         }
         vertex_shader_ = device_->CreateShader(vertBytes.data(), vertBytes.size(),

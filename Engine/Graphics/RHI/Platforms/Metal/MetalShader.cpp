@@ -33,42 +33,20 @@ bool MetalShader::Initialize() {
 
     NS::Error* error = nullptr;
 
-    // Detect binary input: a metallib starts with the "MTLB" magic at
-    // offset 0. If the data is binary, the source-compile fallback
-    // below would fail too (compiling metallib bytes as if they were
-    // .metal source text produces a null library silently). Detect
-    // binary up front and skip the source fallback to avoid the wasted
-    // work + a confusing "Compiling from source..." log line.
-    const bool is_binary = (size_ >= 4 && std::memcmp(data_, "MTLB", 4) == 0);
-
-    // Create dispatch data to hold the source/binary
-    dispatch_data_t dispatchData = dispatch_data_create(data_, size_, nullptr, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
-
-    // Try to create library from data (assuming binary/metallib)
-    library_ = device_.GetNativeDevice()->newLibrary(dispatchData, &error);
-
-    if (dispatchData) {
-        dispatch_release(dispatchData);
-    }
-
-    // If binary creation failed, try as source code (only for non-binary data).
-    // Binary input is already a valid metallib; if newLibrary rejected it,
-    // it's a different problem (corrupt, wrong version, GPU-incompatible) and
-    // the source fallback would only make things worse.
-    if (!library_ && !is_binary) {
+    // Source and compiled libraries require different Metal entry points.
+    const bool is_binary = size_ >= 4 && std::memcmp(data_, "MTLB", 4) == 0;
+    if (is_binary) {
+        auto binary = dispatch_data_create(data_, size_, nullptr, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+        if (!binary) return false;
+        library_ = device_.GetNativeDevice()->newLibrary(binary, &error);
+        dispatch_release(binary);
+    } else {
         // iOS（LiveScanRelighting）：允许运行时 MSL 源编译——编辑器前向路径
         // （ForwardSceneRenderer）的 .metal 源随 App bundle 部署，ResolveShaderPath
         // 按 exe 目录命中后在此编译（一次性，秒级）。桌面 dev 绝对路径的
         // 加载器已在宿主侧按能力跳过（Nanite/PassDebugView/ProbeSphere 等），
         // 其文件读取在真机快速失败、不会走到这里。2026-11-27 曾在此设
         // 「blob-only 禁令」，实测编辑器路径必须源编译后解除。
-        if (error) {
-            PRIMAL_LOG_STREAM(Error, "RHI") << "[MetalShader] Failed to create library from binary: "
-                      << error->localizedDescription()->utf8String() << std::endl;
-            // Error is autoreleased, do not release manually
-            error = nullptr;
-        }
-
         PRIMAL_LOG_STREAM(Info, "RHI") << "[MetalShader] Compiling from source... (size: " << size_ << " bytes)" << std::endl;
         std::string sourceStr(static_cast<const char*>(data_), size_);
         NS::String* source = NS::String::alloc()->init(sourceStr.c_str(), NS::UTF8StringEncoding);
@@ -93,18 +71,6 @@ bool MetalShader::Initialize() {
         library_ = device_.GetNativeDevice()->newLibrary(source, options, &error);
         source->release();
         options->release();
-    } else if (!library_ && is_binary) {
-        // Binary metallib failed to load. The source-compile fallback
-        // would only waste time on binary input. Log the error and let
-        // the function return false with library_ = nullptr.
-        if (error) {
-            PRIMAL_LOG_STREAM(Error, "RHI") << "[MetalShader] Failed to load metallib (size=" << size_
-                      << "): " << error->localizedDescription()->utf8String() << std::endl;
-            // Error is autoreleased, do not release manually
-            error = nullptr;
-        } else {
-            PRIMAL_LOG_STREAM(Error, "RHI") << "[MetalShader] Failed to load metallib (size=" << size_ << ")" << std::endl;
-        }
     }
 
     if (!library_) {
@@ -118,6 +84,7 @@ bool MetalShader::Initialize() {
             PRIMAL_LOG_STREAM(Error, "RHI") << "[MetalShader] Error: " 
                       << error->localizedDescription()->utf8String() << std::endl;
             
+            if (is_binary) return false;
             // Print source code for debugging
             PRIMAL_LOG_STREAM(Error, "RHI") << "[MetalShader] Source Code (First 200 lines):" << std::endl;
             const char* sourceStr = static_cast<const char*>(data_);

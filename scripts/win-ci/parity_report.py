@@ -200,7 +200,8 @@ def main():
     for name in ("vulkan-gion", "vulkan-gioff", "vulkan-gion-mode0"):
         with open(os.path.join(ppm_dir, name + ".stderr.log"), "rb") as fh:
             log = fh.read()
-        enabled = b"Initialized with validation layers enabled" in log
+        enabled = (b"Initialized with validation layers enabled" in log
+                   and b"Debug messenger initialized." in log)
         errors = log.count(b"[Vulkan validation] ERROR:")
         any_fail |= not enabled or errors > 0
         validation.append("%s enabled=%s errors=%d" % (name, enabled, errors))

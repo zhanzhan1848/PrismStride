@@ -6139,6 +6139,7 @@ void TestVulkanSponzaRenderGraph::Run() {
                     }
                     ResourceBarrier barrier{};
                     barrier.resource = source;
+                    barrier.resourceType = ResourceType::Buffer;
                     barrier.beforeState = ResourceState::UnorderedAccess;
                     barrier.afterState = ResourceState::CopySource;
                     cmd->InsertBarrier(&barrier, 1);
@@ -6658,12 +6659,14 @@ void TestVulkanSponzaRenderGraph::Run() {
                 cmd->Begin();
                 ResourceBarrier toCopy{};
                 toCopy.resource = momentSource;
+                toCopy.resourceType = ResourceType::Buffer;
                 toCopy.beforeState = ResourceState::UnorderedAccess;
                 toCopy.afterState = ResourceState::CopySource;
                 cmd->InsertBarrier(&toCopy, 1);
                 cmd->CopyBuffer(momentSource, momentStage, 0, 0, momentBytes);
                 ResourceBarrier back{};
                 back.resource = momentSource;
+                back.resourceType = ResourceType::Buffer;
                 back.beforeState = ResourceState::CopySource;
                 back.afterState = ResourceState::UnorderedAccess;
                 cmd->InsertBarrier(&back, 1);
@@ -6698,12 +6701,14 @@ void TestVulkanSponzaRenderGraph::Run() {
                 cmd->Begin();
                 ResourceBarrier toCopy{};
                 toCopy.resource = shSource;
+                toCopy.resourceType = ResourceType::Buffer;
                 toCopy.beforeState = ResourceState::UnorderedAccess;
                 toCopy.afterState = ResourceState::CopySource;
                 cmd->InsertBarrier(&toCopy, 1);
                 cmd->CopyBuffer(shSource, shStage, 0, 0, shBytes);
                 ResourceBarrier back{};
                 back.resource = shSource;
+                back.resourceType = ResourceType::Buffer;
                 back.beforeState = ResourceState::CopySource;
                 back.afterState = ResourceState::UnorderedAccess;
                 cmd->InsertBarrier(&back, 1);
@@ -8014,12 +8019,14 @@ void TestVulkanSponzaRenderGraph::Run() {
                     capCmd->Begin();
                     ResourceBarrier toCopy{};
                     toCopy.resource = vol.irradiance;
+                    toCopy.resourceType = ResourceType::Buffer;
                     toCopy.beforeState = ResourceState::UnorderedAccess;
                     toCopy.afterState = ResourceState::CopySource;
                     capCmd->InsertBarrier(&toCopy, 1);
                     capCmd->CopyBuffer(vol.irradiance, staging, 0, 0, total * sizeof(float));
                     ResourceBarrier back{};
                     back.resource = vol.irradiance;
+                    back.resourceType = ResourceType::Buffer;
                     back.beforeState = ResourceState::CopySource;
                     back.afterState = ResourceState::UnorderedAccess;
                     capCmd->InsertBarrier(&back, 1);

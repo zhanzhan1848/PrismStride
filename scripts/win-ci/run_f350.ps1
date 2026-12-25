@@ -497,6 +497,10 @@ foreach ($g in $runGroups) {
         $contract = $contract -and ($observed -match 'RaySampleMode = 7 \(measured') -and
             ($observed -notmatch 'RaySampleMode = (?!7\b)|unsupported for this backend|falling back to mode')
     }
+    if ($g.diag -eq 12) {
+        $contract = $contract -and ($observed -match 'RaySampleMode = 0\b') -and
+            ($observed -notmatch 'RaySampleMode = (?!0\b)|unsupported for this backend|falling back to mode')
+    }
     if ($canonicalGI) {
         $adapter = if ($MeasuredWarpSmoke) { 'WARP' } else { 'hw' }
         $contract = $contract -and ($g.api -ne 'd3d12' -or $observed -match "adapter=$adapter\)") -and

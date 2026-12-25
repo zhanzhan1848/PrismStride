@@ -45,22 +45,23 @@ def check_visual(directory, log):
                     math.hypot(sample['x'] - prev['x'], sample['z'] - prev['z']) > .02):
                 raise ValueError(f'Camera moved but the spot did not at frame {n}')
         samples.append(sample)
+        # Check every recorded pose, including motion between stops. A stale
+        # picture can differ from its neighbour and still show the wrong pose.
+        # The spot is at (-1.5, 1.5, 1.9), camera faces +Z, vfov=60°.
+        depth = 1.9 - sample['z']
+        expected_x = 960 + 540 * math.sqrt(3) * (-1.5 - sample['x']) / depth
+        expected_width = samples[0]['width'] * (1.9 - samples[0]['z']) / depth
+        if not (abs(center - expected_x) <= 6 and abs(width - expected_width) <= 12):
+            raise ValueError(f'Spot does not match camera at {sample}, expected {expected_x=}, {expected_width=}')
 
-    # Use the last settled sample between releases and the next press. In
-    # panel-world the spot is at (-1.5, 1.5, 1.9), camera faces +Z, vfov=60°.
+    # Use the last settled sample between releases and the next press.
     stops = []
     edges = [int(n) for n, _ in polls]
     for start, end in zip([1] + edges[1::2], edges[::2] + [len(frames) + 1]):
         settled = [s for s in samples if start <= s['frame'] < end]
         if not settled:
             raise ValueError(f'No settled picture between frames {start} and {end}')
-        s = settled[-1]
-        depth = 1.9 - s['z']
-        expected_x = 960 + 540 * math.sqrt(3) * (-1.5 - s['x']) / depth
-        expected_width = samples[0]['width'] * (1.9 - samples[0]['z']) / depth
-        if not (abs(s['center'] - expected_x) <= 6 and abs(s['width'] - expected_width) <= 12):
-            raise ValueError(f'Spot does not match camera at {s}, expected {expected_x=}, {expected_width=}')
-        stops.append(s)
+        stops.append(settled[-1])
     # W/S change spot size with depth. A/D shift its centre opposite the camera.
     motions = [('W', 'z', 1, 'width', 1), ('S', 'z', -1, 'width', -1),
                ('A', 'x', -1, 'center', 1), ('D', 'x', 1, 'center', -1)]

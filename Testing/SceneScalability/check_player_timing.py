@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "DynamicGI"))
 from bench_bounce import displayed_intervals, distribution
 
 WINDOW = range(121, 721)
+FRAME_STAGES = ("logic", "pre_render", "render_call", "present_call")
 DISPLAY_BUDGET_MS = 33.34
 PANEL_PASSES = {"NaniteCulling", "NaniteSceneRender", "DeferredLighting", "ShadowFilter",
                 "LumenDDGI", "LumenSurfaceCache", "FusionComposite", "FinalBlit"}
@@ -175,7 +176,7 @@ def check(directory, logic_steps=1560, expected_backend=None, *, fixed_submissio
     pose = (position + " " + rotation).strip()
     if not all(math.isfinite(float(v.split("=")[1])) for v in pose.split()[1:]):
         raise ValueError("invalid camera pose")
-    step = start = 0
+    step = start = cpu_end = 0
     for n, c in enumerate(clock, 1):
         if n not in stages:
             raise ValueError(f"missing frame {n}")
@@ -186,12 +187,19 @@ def check(directory, logic_steps=1560, expected_backend=None, *, fixed_submissio
             raise ValueError(f"camera moved or clock mismatch at {n}")
         count = int(c["step_count"])
         t = int(row["start_ns"])
+        end = int(row["ns"])
+        # Player.Stage splits one steady-clock interval at three boundaries.
+        # clock.csv measures start to start, including time outside those stages.
+        durations = [int(row[k + "_ns"]) for k in FRAME_STAGES]
+        if (min(durations) < 0 or sum(durations) != end - t or end <= t
+                or t < cpu_end or (n > 1 and int(c["elapsed_ns"]) != t - start)):
+            raise ValueError(f"inconsistent CPU intervals at frame {n}")
         if (int(c["render_frame"]) != n or count < 0 or int(c["last_step"]) != step + count
                 or int(c["first_step"]) != (step + 1 if count else 0)
-                or int(row["step"]) != step + count or t <= start or int(row["ns"]) < t
+                or int(row["step"]) != step + count
                 or c["render_ok"] != row["render_ok"] or c["blit_ok"] != row["blit_ok"]):
             raise ValueError(f"invalid clock at {n}")
-        step, start = step + count, t
+        step, start, cpu_end = step + count, t, end
         if n in WINDOW and int(c["dropped_steps"]):
             raise ValueError(f"dropped simulation steps at {n}")
     if step != logic_steps:
@@ -268,8 +276,7 @@ def check(directory, logic_steps=1560, expected_backend=None, *, fixed_submissio
         gpu = passes[n]
         if not gpu or any(ms <= 0 for ms in gpu.values()):
             raise ValueError(f"missing or invalid GPU pass at {n}")
-        sample = {k + "_ms": int(row[k + "_ns"]) / 1e6
-                  for k in ("logic", "pre_render", "render_call", "present_call")}
+        sample = {k + "_ms": int(row[k + "_ns"]) / 1e6 for k in FRAME_STAGES}
         sample.update(render_cpu_ms=float(audit["run_ms"]), rg_span_ms=spans[n], main_command_gpu_ms=main_spans[n])
         if surfaces:
             sample["surface_gpu_ms"], sample["main_to_surface_elapsed_ms"] = surfaces[n]
@@ -284,6 +291,7 @@ def check(directory, logic_steps=1560, expected_backend=None, *, fixed_submissio
         for k, v in sample.items():
             values.setdefault(k, []).append(v)
     return dict(valid=True, directory=str(directory), backend=backend.group(1), scene=identity[1],
+                first_frame_ns=int(stages[1]["start_ns"]), last_frame_end_ns=cpu_end,
                 startup=dict(dropped_steps=sum(int(c["dropped_steps"]) for c in clock[:WINDOW.start-1]),
                              load_to_prepare_ms=(prepare-load)/1e6, prepare_to_ready_ms=(ready-prepare)/1e6),
                 camera=pose, camera_rotation_recorded=bool(rotation),
@@ -308,7 +316,11 @@ def main():
             results.append(check(directory, args.logic_steps, args.backend, fixed_submissions=args.fixed_submissions))
         except (ValueError, KeyError, OSError, TypeError, OverflowError) as e:
             results.append(dict(directory=str(directory), valid=False, error=str(e)))
-    valid = (all(r["valid"] for r in results) and args.rounds[0].resolve() != args.rounds[1].resolve()
+    # The host runs the two processes serially. Copying a run to a second
+    # directory must not qualify as an independent zero-noise measurement.
+    overlap = (all(r["valid"] for r in results) and
+               max(r["first_frame_ns"] for r in results) < min(r["last_frame_end_ns"] for r in results))
+    valid = (all(r["valid"] for r in results) and not overlap
              and all(results[0][key] == results[1][key] for key in ("backend", "scene", "camera", "no_dispatch"))
              and results[0]["metrics"].keys() == results[1]["metrics"].keys())
     noise = {}
@@ -319,6 +331,7 @@ def main():
             noise["physical_display_ms"] = abs(a["physical_display"]["interval_ms"]["p95"] -
                                                 b["physical_display"]["interval_ms"]["p95"])
     print(json.dumps(dict(valid=valid, rounds=results, p95_absolute_noise_ms=noise,
+                          error="overlapping A/A recording intervals" if overlap else None,
                           measurement="fixed_step_submissions" if args.fixed_submissions else "real_time_display",
                           physical_display_verified=valid and not args.fixed_submissions,
                           scope="Main GPU command excludes surface blit. Main-to-surface elapsed includes gaps. GPU passes can overlap. "

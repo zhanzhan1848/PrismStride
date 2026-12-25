@@ -2042,9 +2042,30 @@ bool GPUDrivenDrawPipeline::ReplaceMergedInstances(const RenderSceneSnapshot& sn
     return true;
 }
 
+namespace {
+u64 MergedGeometryKey(const InstanceData& instance) {
+    const auto* mesh = RenderMesh::GetByEntityId(instance.entity_id);
+    const u64 owner = mesh && mesh->HasSkinning() ? u64(instance.entity_id) + 1 : 0;
+    return (owner << 32) | instance.geometry_id;
+}
+
+// A skinned instance owns a private vertex range. Upload and culling must
+// agree on the owner and its slot, even when two slots share the same asset.
+u64 MergedGeometrySignature(const RenderSceneSnapshot& snapshot) {
+    u64 signature = snapshot.GetGeometrySignature();
+    const auto& instances = snapshot.GetInstanceData();
+    for (size_t slot = 0; slot < instances.size(); ++slot) {
+        const u64 key = MergedGeometryKey(instances[slot]);
+        if (key >> 32)
+            signature = (signature ^ (key * 0x9E3779B97F4A7C15ull + slot)) * 1099511628211ull;
+    }
+    return signature;
+}
+} // namespace
+
 u32 GPUDrivenDrawPipeline::GetCullingMeshletCount(const RenderSceneSnapshot& snapshot) const {
     const auto& instances = snapshot.GetInstanceData();
-    if (snapshot.HasPendingGeometry() || snapshot.GetGeometrySignature() != geometry_signature_ ||
+    if (snapshot.HasPendingGeometry() || MergedGeometrySignature(snapshot) != geometry_signature_ ||
         snapshot.GetClusterRefCount() != cluster_map_entry_count_ ||
         snapshot.GetInstanceCount() != instances.size() || instances.empty() ||
         cluster_map_entry_count_ == 0 ||
@@ -2106,23 +2127,9 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
         return false;
     }
     const auto& instanceData = scene_snapshot.GetInstanceData();
-    const auto geometryKey = [](const InstanceData& instance) -> u64 {
-        const auto* mesh = RenderMesh::GetByEntityId(instance.entity_id);
-        const u64 skinnedOwner = mesh && mesh->HasSkinning() ? u64(instance.entity_id) + 1 : 0;
-        return (skinnedOwner << 32) | instance.geometry_id;
-    };
-    bool hasSkinning = false;
-    u64 sig = scene_snapshot.GetGeometrySignature();
-    for (const auto& instance : instanceData) {
-        const u64 key = geometryKey(instance);
-        if (key >> 32) {
-            hasSkinning = true;
-            sig = (sig ^ (key * 0x9E3779B97F4A7C15ull + instance.cluster_count)) * 1099511628211ull;
-        }
-    }
     if (total_meshlet_count_ > 0) {
         if (instanceData.empty()) { DestroyGlobalGeometryBuffers(); return true; }
-        if (sig == geometry_signature_ && GetCullingMeshletCount(scene_snapshot)) {
+        if (GetCullingMeshletCount(scene_snapshot)) {
             if ((refreshInstances || global_instance_data_buffer_ == rhi::handles::INVALID_RESOURCE) &&
                 !ReplaceMergedInstances(scene_snapshot)) return failUpload();
             return true;
@@ -2131,10 +2138,8 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
             << "[NaniteGeo] geometry set changed — rebuilding global buffers (instances="
             << instanceData.size() << ")" << std::endl;
         DestroyGlobalGeometryBuffers();
-        geometry_signature_ = sig;
-    } else {
-        geometry_signature_ = sig;
     }
+    geometry_signature_ = MergedGeometrySignature(scene_snapshot);
 
     const u32 totalClusters = scene_snapshot.GetClusterRefCount();
     if (instanceData.size() != scene_snapshot.GetInstanceCount()) return failUpload();
@@ -2262,7 +2267,7 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
         return appendMeshlets(synthesized);
     };
 
-    if (!BuildMergedClusterMapKeyed(instanceData, totalClusters, geometryKey, appendGeometry, clusterMapData,
+    if (!BuildMergedClusterMapKeyed(instanceData, totalClusters, MergedGeometryKey, appendGeometry, clusterMapData,
                                     cpu_cluster_meshlets_)) return failUpload();
     if (!totalClusters) return true;
 
@@ -2308,7 +2313,7 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
     // Stage their uploads once so static and skinned geometry both use device memory.
     const auto platform = device_->GetPlatform();
     const bool deviceLocalGeometry = platform == rhi::RHIPlatform::Vulkan ||
-        (hasSkinning && platform != rhi::RHIPlatform::Metal);
+        (!skinned_vertex_ranges_.empty() && platform != rhi::RHIPlatform::Metal);
     rhi::BufferDesc positionDesc{};
     positionDesc.size = totalPositions * sizeof(PackedV3);
     positionDesc.bindFlags = (u32)(rhi::BufferUsageFlags::Storage) | (u32)(rhi::ResourceUsage::UnorderedAccess); // Vertex pulling

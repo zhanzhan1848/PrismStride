@@ -716,6 +716,15 @@ static float3 scSampleDiffuseHistoryIrradianceOverPi(float3 pos, float3 N,
     return float3(0.0f);
 }
 
+// Mirrors EvaluateSkyBase and the lower-hemisphere boundary in DDGITraceFinalize.comp.
+// A scene with authored sky lighting disables this procedural source via SkyColor.xyz.
+static float3 ddgiEscapeSky(float3 dir, constant DDGIVolumeData& volume) {
+    const float up = clamp(dir.y, 0.0f, 1.0f);
+    const float lower = dir.y < 0.0f ? 1.0f - clamp(volume.SdfOrigins[0].w, 0.0f, 1.0f) : 1.0f;
+    const float3 sky = mix(float3(4.40f, 4.20f, 3.80f), float3(5.50f, 5.76f, 6.00f), pow(up, 0.45f));
+    return sky * volume.SkyColor.xyz * lower;
+}
+
 kernel void ddgi_trace_finalize(
     uint2 tid2d [[thread_position_in_threadgroup]],
     uint2 gid2d [[threadgroup_position_in_grid]],
@@ -804,9 +813,7 @@ kernel void ddgi_trace_finalize(
                 }
             }
         } else if (hitDistance==-2.0f && originKnown && volume.GeometryCardCounts.z==1u) {
-            float up=clamp(rayDir.y,0.0f,1.0f);
-            float lower=rayDir.y<0.0f ? 1.0f-clamp(volume.SdfOrigins[0].w,0.0f,1.0f):1.0f;
-            measured.xyz=mix(float3(4.40f,4.20f,3.80f),float3(5.50f,5.76f,6.00f),pow(up,0.45f))*volume.SkyColor.xyz*lower;
+            measured.xyz = ddgiEscapeSky(rayDir, volume);
         }
         ray_buffer[probeIdx*volume.RaysPerProbe+rayId].radiance_and_dist=measured;
         continue; // no legacy prev-screen, analytic, nearby-card or sky fallback
@@ -962,7 +969,7 @@ kernel void ddgi_trace_finalize(
         // C3 归因旋钮：逃逸能量断电。
         result.radiance_and_dist.xyz = float3(0.0f);
 #else
-        result.radiance_and_dist.xyz = DDGI_SKY_COLOR;
+        result.radiance_and_dist.xyz = ddgiEscapeSky(rayDir, volume);
 #endif
     } else {
         // C3.3：步数耗尽（密闭内部爬行，非天空）——仅回退探针周边 SC 卡，

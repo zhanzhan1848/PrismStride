@@ -106,6 +106,11 @@ on:
         required: false
         type: boolean
         default: false
+      editor_window:
+        description: 'Run the Avalonia editor and capture the two-material world through the live CLI'
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: macos-parity-${{ github.ref }}-${{ github.event_name == 'schedule' && 'nightly' || 'ci' }}
@@ -468,6 +473,41 @@ jobs:
           export PRIMAL_SHADER_ROOT="$PWD"
           bash scripts/macos_ci_env.sh run python3 Testing/SceneScalability/check_player_window.py \
             "$PLAYER" ci-out/dynamic-gi/rooms vulkan "ci-out/player-window/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/vulkan"
+
+      - name: Build the editor and CLI for native viewport checks
+        if: ${{ !cancelled() && inputs.editor_window }}
+        id: editor_build
+        run: |
+          bash scripts/macos_ci_env.sh run cmake --build build-macparity-vulkan --target ContentTools --parallel "$(bash scripts/macos_ci_env.sh jobs)"
+          dotnet build PrimalEditor_Avalonia -c DebugEditor --nologo
+          dotnet build PrimalCli -c DebugEditor --nologo
+
+      - name: Editor window and strict emission (metal)
+        if: ${{ !cancelled() && steps.editor_build.outcome == 'success' }}
+        run: |
+          bin="$PWD/build-macparity-vulkan/artifacts/Release"
+          bash scripts/macos_ci_env.sh run python3 Testing/SceneScalability/check_editor_window.py \
+            --editor Darwin/PrimalEditor_Avalonia/DebugEditor/PrimalEditor_Avalonia --cli Darwin/PrimalCli/DebugEditor/primal \
+            --engine "$bin/libEngineDLL.dylib" --backend metal --shader-root "$PWD" \
+            --output "ci-out/editor-window/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/metal"
+
+      - name: Editor window and strict emission (vulkan)
+        if: ${{ !cancelled() && steps.editor_build.outcome == 'success' }}
+        run: |
+          bin="$PWD/build-macparity-vulkan/artifacts/Release"
+          bash scripts/macos_ci_env.sh run python3 Testing/SceneScalability/check_editor_window.py \
+            --editor Darwin/PrimalEditor_Avalonia/DebugEditor/PrimalEditor_Avalonia --cli Darwin/PrimalCli/DebugEditor/primal \
+            --engine "$bin/libEngineDLL.dylib" --backend vulkan --shader-root "$bin" \
+            --output "ci-out/editor-window/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/vulkan"
+
+      - name: Upload editor window targets and receipts
+        if: ${{ !cancelled() && inputs.editor_window }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: editor-window-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ci-out/editor-window/${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Upload Player window traces and target images
         if: ${{ !cancelled() && inputs.player_window }}

@@ -68,24 +68,8 @@ end
     return colors
 
 
-def run(player, cooker, exporter, root, backend='vulkan'):
-    project = root / 'source-project'
+def write_panel_project(project):
     assets = project / 'Content/Panel'
-    assets.mkdir(parents=True, exist_ok=True)
-    write_geometry(assets, [('panel', (-1.5,-1,-.05), (1.5,1,.05), 'black')], 'red')
-    asset_file = assets / 'rooms.gltf'
-    doc = json.loads(asset_file.read_text())
-    half_texture(assets / 'emission.png', (0,0,0,255), (255,255,255,255))
-    doc['images'].append({'uri':'emission.png'})
-    doc['textures'].append({'source':len(doc['images'])-1})
-    doc['extensionsUsed'] = ['KHR_materials_emissive_strength']
-    doc['materials'][2].update(emissiveTexture={'index':len(doc['textures'])-1},
-        alphaMode='MASK', alphaCutoff=.5, doubleSided=True, emissiveFactor=[1,.5,.25],
-        extensions={'KHR_materials_emissive_strength':{'emissiveStrength':8}})
-    asset_file.write_text(json.dumps(doc))
-    with (root/'cook.log').open('w') as log:
-        subprocess.run([cooker,'--pipeline','rooms.gltf','panel.mesh','--no-lod','--no-remesh','--gi-data'],
-                       cwd=assets,stdout=log,stderr=subprocess.STDOUT,check=True)
     def save(path, value):
         path.write_text(json.dumps(value,indent=2))
     def guid(name):
@@ -105,6 +89,52 @@ def run(player, cooker, exporter, root, backend='vulkan'):
              entity('camera',[component('transform',PositionZ=-5),
                              component('camera',ProjectionType=0,FieldOfView=52,NearZ=.1,FarZ=80,IsMain=True)]),
              entity('panel',[component('transform'),component('meshRenderer',MeshGuid=guid('mesh'))])]})
+
+
+def write_panel_geometry(assets):
+    assets.mkdir(parents=True, exist_ok=True)
+    asset_file = assets / 'rooms.gltf'
+    # One model entity, two LOD0 primitives, two independent material records.
+    # Both cook with their normal lower-detail chains.
+    write_geometry(assets, [('left', (-1.35,-.65,-.05), (-.15,.65,.05), 'red'),
+                            ('right', (.15,-.65,-.05), (1.35,.65,.05), 'black')], 'red')
+    pair = json.loads(asset_file.read_text())
+    pair['extensionsUsed'] = ['KHR_materials_emissive_strength']
+    for material, color in ((pair['materials'][0], [1,0,0]), (pair['materials'][2], [0,0,1])):
+        material.update(emissiveFactor=color, doubleSided=True,
+                        extensions={'KHR_materials_emissive_strength': {'emissiveStrength':8}})
+    asset_file.write_text(json.dumps(pair))
+
+
+def cook_panel_pair(cooker, project, log_path):
+    assets = project / 'Content/Panel'
+    write_panel_geometry(assets)
+    with log_path.open('w') as log:
+        subprocess.run([cooker,'--pipeline','rooms.gltf','panel.mesh','--no-lod','--no-remesh','--gi-data'],
+                       cwd=assets,stdout=log,stderr=subprocess.STDOUT,check=True)
+    write_panel_project(project)
+    return project / 'Panel.primal'
+
+
+def run(player, cooker, exporter, root, backend='vulkan'):
+    project = root / 'source-project'
+    assets = project / 'Content/Panel'
+    assets.mkdir(parents=True, exist_ok=True)
+    write_geometry(assets, [('panel', (-1.5,-1,-.05), (1.5,1,.05), 'black')], 'red')
+    asset_file = assets / 'rooms.gltf'
+    doc = json.loads(asset_file.read_text())
+    half_texture(assets / 'emission.png', (0,0,0,255), (255,255,255,255))
+    doc['images'].append({'uri':'emission.png'})
+    doc['textures'].append({'source':len(doc['images'])-1})
+    doc['extensionsUsed'] = ['KHR_materials_emissive_strength']
+    doc['materials'][2].update(emissiveTexture={'index':len(doc['textures'])-1},
+        alphaMode='MASK', alphaCutoff=.5, doubleSided=True, emissiveFactor=[1,.5,.25],
+        extensions={'KHR_materials_emissive_strength':{'emissiveStrength':8}})
+    asset_file.write_text(json.dumps(doc))
+    with (root/'cook.log').open('w') as log:
+        subprocess.run([cooker,'--pipeline','rooms.gltf','panel.mesh','--no-lod','--no-remesh','--gi-data'],
+                       cwd=assets,stdout=log,stderr=subprocess.STDOUT,check=True)
+    write_panel_project(project)
     packages={}
     for side in ('original','reversed'):
         if side == 'reversed':
@@ -119,19 +149,7 @@ def run(player, cooker, exporter, root, backend='vulkan'):
         if not (bundle/mesh_name).is_file() or len(list((bundle/'_assets/world-surfaces').glob('*.png'))) < 2:
             raise ValueError('Portable world lacks the cooked mesh, emission image or alpha-mask dependency')
         packages[side]=portable/'project.primalworld'
-    # One model entity, two LOD0 primitives, two independent material records.
-    # Both cook with their normal lower-detail chains.
-    write_geometry(assets, [('left', (-1.35,-.65,-.05), (-.15,.65,.05), 'red'),
-                            ('right', (.15,-.65,-.05), (1.35,.65,.05), 'black')], 'red')
-    pair = json.loads(asset_file.read_text())
-    pair['extensionsUsed'] = ['KHR_materials_emissive_strength']
-    for material, color in ((pair['materials'][0], [1,0,0]), (pair['materials'][2], [0,0,1])):
-        material.update(emissiveFactor=color, doubleSided=True,
-                        extensions={'KHR_materials_emissive_strength': {'emissiveStrength':8}})
-    asset_file.write_text(json.dumps(pair))
-    with (root/'parts-cook.log').open('w') as log:
-        subprocess.run([cooker,'--pipeline','rooms.gltf','panel.mesh','--no-lod','--no-remesh','--gi-data'],
-                       cwd=assets,stdout=log,stderr=subprocess.STDOUT,check=True)
+    cook_panel_pair(cooker, project, root/'parts-cook.log')
     with (root/'parts-export.log').open('w') as log:
         subprocess.run([exporter,project/'Panel.primal','--export-world',root/'parts'],
                        stdout=log,stderr=subprocess.STDOUT,check=True,timeout=120)

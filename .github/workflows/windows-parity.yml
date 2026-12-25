@@ -133,6 +133,11 @@ on:
         required: false
         type: boolean
         default: false
+      editor_window:
+        description: 'Run the Avalonia editor and capture the two-material world through the live CLI'
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: windows-parity-${{ github.ref }}-${{ github.event_name == 'schedule' && 'nightly' || 'ci' }}
@@ -781,6 +786,51 @@ jobs:
           if (-not $python) { $python = Get-Command python3 -ErrorAction Stop }
           & $python.Source Testing/SceneScalability/check_player_window.py $player ci-out/dynamic-gi/rooms d3d12 "ci-out/player-window/$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT/d3d12"
           exit $LASTEXITCODE
+
+      - name: Build the editor and CLI for native viewport checks
+        if: ${{ !cancelled() && inputs.editor_window }}
+        id: editor_build
+        shell: powershell
+        run: |
+          dotnet build PrimalEditor_Avalonia -c DebugEditor --nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build PrimalCli -c DebugEditor --nologo
+          exit $LASTEXITCODE
+
+      - name: Editor window and strict emission (vulkan)
+        if: ${{ !cancelled() && steps.editor_build.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $build = if ($env:PRIMAL_CI_BUILD_DIR) { $env:PRIMAL_CI_BUILD_DIR } else { 'build-winparity' }
+          $python = Get-Command python -ErrorAction SilentlyContinue
+          if (-not $python) { $python = Get-Command python3 -ErrorAction Stop }
+          & $python.Source Testing/SceneScalability/check_editor_window.py `
+            --editor Darwin/PrimalEditor_Avalonia/DebugEditor/PrimalEditor_Avalonia.exe --cli Darwin/PrimalCli/DebugEditor/primal.exe `
+            --engine Windows/Release/EngineDLL.dll --tools "$build/bin/Release" --backend vulkan `
+            --output "ci-out/editor-window/$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT/vulkan"
+          exit $LASTEXITCODE
+
+      - name: Editor window and strict emission (d3d12)
+        if: ${{ !cancelled() && steps.editor_build.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $build = if ($env:PRIMAL_CI_BUILD_DIR) { $env:PRIMAL_CI_BUILD_DIR } else { 'build-winparity' }
+          $python = Get-Command python -ErrorAction SilentlyContinue
+          if (-not $python) { $python = Get-Command python3 -ErrorAction Stop }
+          & $python.Source Testing/SceneScalability/check_editor_window.py `
+            --editor Darwin/PrimalEditor_Avalonia/DebugEditor/PrimalEditor_Avalonia.exe --cli Darwin/PrimalCli/DebugEditor/primal.exe `
+            --engine Windows/Release/EngineDLL.dll --tools "$build/bin/Release" --backend d3d12 `
+            --output "ci-out/editor-window/$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT/d3d12"
+          exit $LASTEXITCODE
+
+      - name: Upload editor window targets and receipts
+        if: ${{ !cancelled() && inputs.editor_window }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: editor-window-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ci-out/editor-window/${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Upload Player window traces and target images
         if: ${{ !cancelled() && inputs.player_window }}

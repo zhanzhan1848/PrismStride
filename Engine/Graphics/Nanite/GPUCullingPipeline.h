@@ -310,8 +310,8 @@ private:
         // 都不再全拒。偏移必须与 EngineTest/shaders/GPUCullingPipeline.metal
         // 的 CullingUniforms 追加字段对齐（total_meshlet_count 之后）。
         float view_forward_sign;
-        u32 _pad_cm1;
-        u32 _pad_cm2;
+        // Two reserved shader words and the last three words of the 16-byte aligned upload.
+        u32 reserved[5]{};
     };
 
     bool CreatePipelines();

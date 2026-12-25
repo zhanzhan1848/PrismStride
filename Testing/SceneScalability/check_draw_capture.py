@@ -48,6 +48,7 @@ def decode(directory, report, require_emission=False):
         return memoryview(data).cast('I')[:length]
 
     constants = words('constants', 72)
+    require(not any(constants[67:]), 'Nonzero reserved words in culling constants')
     camera = struct.unpack_from('<52f', constants)
     require(all(map(math.isfinite, camera)) and all(any(camera[i:i+16]) for i in (0, 16, 32)),
             'Invalid camera matrices')

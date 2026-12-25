@@ -344,13 +344,10 @@ bool GPUCullingPipeline::CreateBuffers() {
 
         // Culling constants buffer
         rhi::BufferDesc constantsDesc{};
-        // T4.6.5 part 35.3: struct is 276 bytes (3 m4x4 + v4 + 17 u32/float
-        // after Part 35.2 added total_meshlet_count). Round up to 16-byte
-        // alignment for Vulkan UBO requirements (288 bytes). Previous 272-byte
-        // allocation caused memcpy to overflow by 4 bytes and WGSL reads of
-        // _pad_cm1/_pad_cm2 were outside the descriptor range.
-        constexpr u32 kCullingConstantsBufSize = 288;
-        constantsDesc.size = kCullingConstantsBufSize;
+        static_assert(sizeof(CullingConstants) == 288);
+        static_assert(offsetof(CullingConstants, cluster_count) == 248);
+        static_assert(offsetof(CullingConstants, reserved) == 268);
+        constantsDesc.size = sizeof(CullingConstants);
         constantsDesc.type = rhi::BufferType::Constant;
         constantsDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
         constantsDesc.bindFlags = static_cast<u32>(rhi::ResourceUsage::ConstantBuffer) | static_cast<u32>(rhi::BufferUsageFlags::TransferDst);
@@ -1464,19 +1461,7 @@ bool GPUCullingPipeline::UpdateCullingConstants(u32 frame_index, const CullingCo
     if (current_frame_res.culling_constants_buffer != rhi::handles::INVALID_RESOURCE) {
         void* mapped = device_->MapBuffer(current_frame_res.culling_constants_buffer);
         if (mapped) {
-            // T4.6.5 part 35.3: struct sizeof on Apple is 288 bytes (m4x4
-            // alignment-16 forces trailing pad; field layout is 3*64 + 16 +
-            // 17*4 = 276, padded to 288). Buffer allocation is also 288, so
-            // the memcpy covers the full struct.
-            constexpr u32 kStructBytes = sizeof(CullingConstants);
-            constexpr u32 kBufBytes = 288;
-            static_assert(kStructBytes == 288, "CullingConstants layout changed");
-            static_assert(offsetof(CullingConstants, cluster_count) == 248);
-            memcpy(mapped, &constants, kStructBytes);
-            // Defensive: if struct ever shrinks, zero the trailing bytes.
-            if (kBufBytes > kStructBytes) {
-                memset(static_cast<u8*>(mapped) + kStructBytes, 0, kBufBytes - kStructBytes);
-            }
+            memcpy(mapped, &constants, sizeof(constants));
             device_->UnmapBuffer(current_frame_res.culling_constants_buffer);
             return true;
         }
@@ -1600,10 +1585,6 @@ bool GPUCullingPipeline::UpdateCullingDescriptorSet(const RenderSceneSnapshot& s
     constants.cluster_count = std::min(snapshot.GetClusterRefCount(), config_.max_clusters_per_dispatch);
     constants.force_pass_all = force_pass_all_debug_ ? 1u : 0u;
     constants.enable_debug_output = 1;
-    // view_forward_sign 已在本函数上方（near/far 赋值处）按投影矩阵算出；
-    // 勿在此处清零覆盖。
-    constants._pad_cm1 = 0;
-    constants._pad_cm2 = 0;
 
     // DEBUG: Print struct data after assignment
     // std::cout << "[GPUCulling] DEBUG - CullingConstants data:" << std::endl;

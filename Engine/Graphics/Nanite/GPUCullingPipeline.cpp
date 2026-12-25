@@ -762,7 +762,8 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
     // the state tracker that the two draw inputs were first used as UAVs.
     // Record those uses before the reset. Otherwise COMMON promotion may
     // swallow the transitions at the compute -> graphics boundary.
-    const bool captureStates = lumencompare::enabled && device_->GetPlatform() == rhi::RHIPlatform::D3D12 &&
+    const bool trackDrawInputs = device_->GetPlatform() == rhi::RHIPlatform::D3D12;
+    const bool captureStates = lumencompare::enabled && trackDrawInputs &&
         std::getenv("LUMEN_COMPARE_CULL_STAGES");
     if (captureStates) {
         // Stage snapshots copy live UAVs between dispatches. Track their first
@@ -771,8 +772,7 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
                             current_frame_res.cluster_visibility_counter_buffer, current_frame_res.visible_counter_buffer})
             cmdBuffer->RequireBufferState(buffer, rhi::ResourceState::UnorderedAccess);
     }
-    const bool exactDrawInputs = captureStates || ExactNaniteComputeViews(device_->GetPlatform());
-    if (exactDrawInputs) {
+    if (trackDrawInputs) {
         if (current_frame_res.visible_cluster_list_buffer == rhi::handles::INVALID_RESOURCE ||
             current_frame_res.indirect_args_buffer == rhi::handles::INVALID_RESOURCE) return false;
         cmdBuffer->RequireBufferState(current_frame_res.visible_cluster_list_buffer, rhi::ResourceState::UnorderedAccess);
@@ -903,7 +903,7 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
         accesses = accesses | rhi::AccessFlag::TransferRead;
     }
     cmdBuffer->MemoryBarrier(rhi::PipelineStage::ComputeShader, stages, rhi::AccessFlag::ShaderWrite, accesses);
-    if (exactDrawInputs) {
+    if (trackDrawInputs) {
         cmdBuffer->RequireBufferState(current_frame_res.visible_cluster_list_buffer, rhi::ResourceState::ShaderResource);
         cmdBuffer->RequireBufferState(current_frame_res.indirect_args_buffer, rhi::ResourceState::IndirectArgument);
     }

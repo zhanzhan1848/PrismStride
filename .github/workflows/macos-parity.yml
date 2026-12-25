@@ -499,7 +499,8 @@ jobs:
           python3 -m venv --system-site-packages "$work/venv"
           py="$work/venv/bin/python"
           "$py" -m pip install Pillow
-          dotnet publish Tools/PrimalBuild -c Release --nologo -o "$work/exporter"
+          # The exporter references editor code but does not need an editor .app.
+          dotnet publish Tools/PrimalBuild -c Release -p:_PrimalEditorAvaloniaWrapDone=true --nologo -o "$work/exporter"
           "$py" scripts/prepare_default_play.py --robot EngineTest/assets/robots/robot_v1_zoned.glb --run EngineTest/assets/robots/meshy_run.glb \
             --contenttools "$bin/libContentTools.dylib" --output "$work/project/Content/DefaultPlay" --sponza EngineTest/assets/SponzaTangentFrames.model
           "$py" -B Testing/SceneScalability/prepare_gallery.py --project "$work/project/Sponza.primal" --primal-build "$work/exporter/PrimalBuild" --output "$work/gallery"

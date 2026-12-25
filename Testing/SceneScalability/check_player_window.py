@@ -21,8 +21,22 @@ def check(player, rooms, backend, output, draw_capture=False, gallery=False):
         hud, overlay = replay(player, world, backend, output / 'hud', hud=True, gallery=gallery)
         hud.update(verify_hud(bare, overlay))
         result['hud'] = hud
+    # Check the ordinary cold frame as well as the diagnostic draw. Capture
+    # can introduce buffer transitions that hide missing draw dependencies.
     (output / 'submission.json').write_text(json.dumps(result, indent=2))
+    if not gallery:
+        check_panel(output, result)
+        if draw_capture:
+            check_panel(output / 'hud', result['hud'])
     print(result)
+
+
+def check_panel(directory, receipt):
+    for index, key in enumerate(('first_rgb', 'target_rgb')):
+        red, green, blue = receipt[key]
+        if red < 120 or red <= 4 * max(green, blue):
+            image = directory / f'final/frame_{index:04}.png'
+            raise ValueError(f'Expected illuminated red panel at center of {image}, got {receipt[key]}')
 
 
 def replay(player, world, backend, output, *, draw_capture=False, hud=False, gallery=False):
@@ -81,15 +95,17 @@ def replay(player, world, backend, output, *, draw_capture=False, hud=False, gal
     if submitted != len(rows):
         raise ValueError(f'Expected {len(rows)} submissions, got {submitted} in {log}')
 
+    first = output / 'final/frame_0000.png'
+    initial = rgba(first, (1920, 1080))
     image = output / 'final/frame_0001.png'
     pixels = rgba(image, (1920, 1080))
     center = 4 * (540 * 1920 + 960)
     red, green, blue = pixels[center:center + 3]
     if gallery:
+        check_gallery(initial, text)
         check_gallery(pixels, text)
-    elif red < 120 or red <= 4 * max(green, blue):
-        raise ValueError(f'Expected illuminated red panel at center of {image}')
     result = dict(backend=backend, submitted=submitted, target_rgb=[red, green, blue],
+                  first_rgb=list(initial[center:center + 3]), first_sha256=hashlib.sha256(first.read_bytes()).hexdigest(),
                   target_sha256=hashlib.sha256(image.read_bytes()).hexdigest(),
                   world_sha256=hashlib.sha256(world.read_bytes()).hexdigest())
     if backend == 'd3d12':

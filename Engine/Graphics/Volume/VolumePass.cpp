@@ -657,13 +657,17 @@ VolumeOutput VolumePass::AddPass(RenderGraph& graph, const VolumeInputs& inputs)
 
             // Barrier: density buffers UAV -> SRV
             {
+                cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
+                                   AccessFlag::ShaderWrite, AccessFlag::ShaderRead);
                 ResourceBarrier barriers[2]{};
                 barriers[0].resource = density_accum_buffer_[outIdx];
+                barriers[0].resourceType = ResourceType::Buffer;
                 barriers[0].beforeState = ResourceState::UnorderedAccess;
                 barriers[0].afterState = ResourceState::ShaderResource;
                 barriers[0].subresource = 0xFFFFFFFF;
 
                 barriers[1].resource = transmittance_log_buffer_[outIdx];
+                barriers[1].resourceType = ResourceType::Buffer;
                 barriers[1].beforeState = ResourceState::UnorderedAccess;
                 barriers[1].afterState = ResourceState::ShaderResource;
                 barriers[1].subresource = 0xFFFFFFFF;

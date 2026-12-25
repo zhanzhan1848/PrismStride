@@ -2358,10 +2358,12 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
             {
                 ResourceBarrier barriers[2]{};
                 barriers[0].resource = probe_positions_buffer_[frameIdx];
+                barriers[0].resourceType = rhi::ResourceType::Buffer;
                 barriers[0].beforeState = ResourceState::UnorderedAccess;
                 barriers[0].afterState = ResourceState::ShaderResource;
                 barriers[0].subresource = 0xFFFFFFFF;
                 barriers[1].resource = probe_normals_buffer_[frameIdx];
+                barriers[1].resourceType = rhi::ResourceType::Buffer;
                 barriers[1].beforeState = ResourceState::UnorderedAccess;
                 barriers[1].afterState = ResourceState::ShaderResource;
                 barriers[1].subresource = 0xFFFFFFFF;
@@ -2795,6 +2797,7 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
             {
                 ResourceBarrier barrier{};
                 barrier.resource = probe_radiance_buffer_;
+                barrier.resourceType = rhi::ResourceType::Buffer;
                 barrier.beforeState = ResourceState::UnorderedAccess;
                 barrier.afterState = ResourceState::ShaderResource;
                 barrier.subresource = 0xFFFFFFFF;
@@ -2886,6 +2889,7 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
             {
                 ResourceBarrier barrier{};
                 barrier.resource = probe_avg_radiance_[frameIdx];
+                barrier.resourceType = rhi::ResourceType::Buffer;
                 barrier.beforeState = ResourceState::UnorderedAccess;
                 barrier.afterState = ResourceState::ShaderResource;
                 barrier.subresource = 0xFFFFFFFF;
@@ -2962,6 +2966,7 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
             {
                 ResourceBarrier barrier{};
                 barrier.resource = filteredSH;
+                barrier.resourceType = rhi::ResourceType::Buffer;
                 barrier.beforeState = ResourceState::UnorderedAccess;
                 barrier.afterState = ResourceState::ShaderResource;
                 barrier.subresource = 0xFFFFFFFF;
@@ -3047,10 +3052,12 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
             if (filteredSH != probe_avg_radiance_[frameIdx]) {
                 ResourceBarrier copies[2]{};
                 copies[0].resource = filteredSH;
+                copies[0].resourceType = rhi::ResourceType::Buffer;
                 copies[0].beforeState = ResourceState::UnorderedAccess;
                 copies[0].afterState = ResourceState::CopySource;
                 copies[0].subresource = 0xFFFFFFFF;
                 copies[1].resource = probe_avg_radiance_[frameIdx];
+                copies[1].resourceType = rhi::ResourceType::Buffer;
                 copies[1].beforeState = ResourceState::ShaderResource;
                 copies[1].afterState = ResourceState::CopyDest;
                 copies[1].subresource = 0xFFFFFFFF;
@@ -3075,6 +3082,7 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
             {
                 ResourceBarrier barrier{};
                 barrier.resource = filteredSH;
+                barrier.resourceType = rhi::ResourceType::Buffer;
                 barrier.beforeState = ResourceState::UnorderedAccess;
                 barrier.afterState = ResourceState::ShaderResource;
                 barrier.subresource = 0xFFFFFFFF;

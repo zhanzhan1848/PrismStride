@@ -7319,6 +7319,7 @@ void R23BlackStageDumpBufferStats(rhi::RHIDeviceBase* device, const char* name,
             if (c->Begin()) {
                 ResourceBarrier toCopy{};
                 toCopy.resource = buf;
+                toCopy.resourceType = ResourceType::Buffer;
                 toCopy.beforeState = ResourceState::Unknown;
                 toCopy.afterState = ResourceState::CopySource;
                 toCopy.subresource = RHI_ALL_SUBRESOURCES;

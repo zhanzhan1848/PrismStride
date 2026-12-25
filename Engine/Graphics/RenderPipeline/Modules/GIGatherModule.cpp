@@ -1408,33 +1408,13 @@ GIGatherOutputs GIGatherModule::AddPasses(rendergraph::RenderGraph& graph, const
                 // 2026-09-17 P0：近场重定位起点与 irr/depth 同为本帧 trace 产物。
                 auto roBuf = nvolViews[0].IsValid() ? nvolViews[0].relocated_origins
                                                     : handles::INVALID_RESOURCE;
-                if (irrBuf != handles::INVALID_RESOURCE) {
-                    barriers[bc].resource = irrBuf;
-                    barriers[bc].beforeState = ResourceState::UnorderedAccess;
-                    barriers[bc].afterState = ResourceState::ShaderResource;
-                    barriers[bc].subresource = 0xFFFFFFFF;
-                    bc++;
-                }
-                if (depthBuf != handles::INVALID_RESOURCE) {
-                    barriers[bc].resource = depthBuf;
-                    barriers[bc].beforeState = ResourceState::UnorderedAccess;
-                    barriers[bc].afterState = ResourceState::ShaderResource;
-                    barriers[bc].subresource = 0xFFFFFFFF;
-                    bc++;
-                }
-                if (confBuf != handles::INVALID_RESOURCE) {
-                    barriers[bc].resource = confBuf;
-                    barriers[bc].beforeState = ResourceState::UnorderedAccess;
-                    barriers[bc].afterState = ResourceState::ShaderResource;
-                    barriers[bc].subresource = 0xFFFFFFFF;
-                    bc++;
-                }
-                if (roBuf != handles::INVALID_RESOURCE) {
-                    barriers[bc].resource = roBuf;
-                    barriers[bc].beforeState = ResourceState::UnorderedAccess;
-                    barriers[bc].afterState = ResourceState::ShaderResource;
-                    barriers[bc].subresource = 0xFFFFFFFF;
-                    bc++;
+                for (auto handle : {irrBuf, depthBuf, confBuf, roBuf}) {
+                    if (handle == handles::INVALID_RESOURCE) continue;
+                    auto& barrier = barriers[bc++];
+                    barrier.resource = handle;
+                    barrier.resourceType = ResourceType::Buffer;
+                    barrier.beforeState = ResourceState::UnorderedAccess;
+                    barrier.afterState = ResourceState::ShaderResource;
                 }
                 if (bc > 0) cmd->InsertBarrier(barriers, bc);
             }

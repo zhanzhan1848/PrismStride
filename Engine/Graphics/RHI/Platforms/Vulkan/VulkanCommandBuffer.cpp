@@ -751,12 +751,14 @@ void VulkanCommandBuffer::InsertBarrier(const ResourceBarrier* barriers, u32 bar
     if (!barriers || barrierCount == 0) return;
     VulkanDevice& vk = static_cast<VulkanDevice&>(device_);
 
-    // 这里只对 texture 做完整的 ImageMemoryBarrier;Buffer 路径 phase 5 再加(暂未在测试用到)
+    // Buffer dependencies use explicit MemoryBarrier calls. Never interpret
+    // a buffer handle as an image from the independent texture pool.
     std::vector<VkImageMemoryBarrier> imgBarriers;
     imgBarriers.reserve(barrierCount);
 
     for (u32 i = 0; i < barrierCount; ++i) {
         const ResourceBarrier& rb = barriers[i];
+        if (rb.resourceType == ResourceType::Buffer) continue;
         VulkanTexture* tex = vk.GetTexture(rb.resource);
         if (!tex) continue;
 

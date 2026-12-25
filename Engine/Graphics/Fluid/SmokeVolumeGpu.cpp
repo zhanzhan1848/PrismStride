@@ -56,6 +56,7 @@ void transition_buffer(RHICommandBuffer& command, ResourceHandle handle,
     if (before == after) return;
     ResourceBarrier barrier{};
     barrier.resource = handle;
+    barrier.resourceType = ResourceType::Buffer;
     barrier.beforeState = before;
     barrier.afterState = after;
     command.InsertBarrier(&barrier, 1);

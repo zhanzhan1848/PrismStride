@@ -723,6 +723,10 @@ void RenderGraph::InsertBarriers() {
             if (state != access.state || (write && state == rhi::ResourceState::UnorderedAccess)) {
                 rhi::ResourceBarrier barrier{};
                 barrier.resource = handle;
+                if (access.resource->GetType() == RGResourceType::Buffer)
+                    barrier.resourceType = rhi::ResourceType::Buffer;
+                else if (access.resource->GetType() == RGResourceType::Texture)
+                    barrier.resourceType = rhi::ResourceType::Texture;
                 barrier.beforeState = state;
                 barrier.afterState = access.state;
                 barrier.subresource = rhi::RHI_ALL_SUBRESOURCES;

@@ -340,9 +340,11 @@ void WorldBounceReference::AddPass(RenderGraph& graph, FusionInputs& fusion,
             if (device_->GetPlatform() == RHIPlatform::D3D12) {
                 ResourceBarrier uavBarriers[2]{};
                 uavBarriers[0].resource = slot.work;
+                uavBarriers[0].resourceType = ResourceType::Buffer;
                 uavBarriers[0].beforeState = ResourceState::Unknown;
                 uavBarriers[0].afterState = ResourceState::UnorderedAccess;
                 uavBarriers[1].resource = cache_buffer_;
+                uavBarriers[1].resourceType = ResourceType::Buffer;
                 uavBarriers[1].beforeState = ResourceState::Unknown;
                 uavBarriers[1].afterState = ResourceState::UnorderedAccess;
                 cmd->InsertBarrier(uavBarriers, 2);
@@ -386,6 +388,7 @@ void WorldBounceReference::AddPass(RenderGraph& graph, FusionInputs& fusion,
                 if (device_->GetPlatform() == RHIPlatform::D3D12) {
                     ResourceBarrier cacheSrv{};
                     cacheSrv.resource = cache_buffer_;
+                    cacheSrv.resourceType = ResourceType::Buffer;
                     cacheSrv.beforeState = ResourceState::Unknown;
                     cacheSrv.afterState = ResourceState::ShaderResource;
                     cmd->InsertBarrier(&cacheSrv, 1);

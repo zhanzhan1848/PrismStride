@@ -700,7 +700,19 @@ Engine::Test::TestResult TestFullWidthImportIdentity() {
         textureRG.index != bufferRG.index && aliasRG.index == textureRG.index &&
         newRG.index != textureRG.index && newRG.index != bufferRG.index &&
         graph.GetResource(textureRG)->GetPhysicalHandle() == texture;
-    return correct ? Engine::Test::TestResult::Passed : Engine::Test::TestResult::Failed;
+    struct Data {};
+    graph.AddPass<Data>("UseBothPools", RGPassType::Compute,
+        [&](Data&, RenderGraphBuilder& builder) {
+            builder.Read(sameSlot, ResourceState::ShaderResource);
+            builder.Write(bufferRG, ResourceState::UnorderedAccess);
+            builder.SideEffect();
+        }, [](const Data&, RenderGraphContext&) {});
+    graph.Compile();
+    const auto& barriers = graph.GetPasses()[0]->GetBarriers();
+    const bool typed = barriers.size() == 2 &&
+        barriers[0].resource == slot && barriers[0].resourceType == ResourceType::Texture &&
+        barriers[1].resource == slot && barriers[1].resourceType == ResourceType::Buffer;
+    return correct && typed ? Engine::Test::TestResult::Passed : Engine::Test::TestResult::Failed;
 }
 
 int main() {

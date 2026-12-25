@@ -1005,6 +1005,7 @@ void SCDDGIIntegrationModule::AddPass(rendergraph::RenderGraph& graph, const SCD
             {
                 ResourceBarrier barrier{};
                 barrier.resource = card_radiance_buf_;
+                barrier.resourceType = ResourceType::Buffer;
                 barrier.beforeState = ResourceState::UnorderedAccess;
                 barrier.afterState = ResourceState::ShaderResource;
                 barrier.subresource = 0xFFFFFFFF;

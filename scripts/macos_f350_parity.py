@@ -315,12 +315,18 @@ def main():
     for gname in ("mac-vulkan-gion", "mac-vulkan-gioff", "mac-vulkan-mode0"):
         cfg = REFS[gname]
         rec = run_group(gname, repo, exe, out_dir, args.no_progress_secs, args.hard_cap_secs)
+        with open(os.path.join(out_dir, gname + ".stderr.log"), "rb") as fh:
+            log = fh.read()
+        rec["validation_enabled"] = b"Initialized with validation layers enabled" in log
+        rec["validation_errors"] = log.count(b"[Vulkan validation] ERROR:")
         records.append(rec)
 
         row = {
             "group": gname,
             "label": cfg["label"],
             "exit_code": rec["exit_code"],
+            "validation_enabled": rec["validation_enabled"],
+            "validation_errors": rec["validation_errors"],
             "elapsed_s": rec["elapsed_s"],
             "psnr_db": None,
             "ssim": None,
@@ -358,12 +364,16 @@ def main():
 
         non_black = luma >= 5.0
         psnr_pass = (psnr == float("inf")) or (psnr >= cfg["gate_db"])
-        if non_black and psnr_pass:
+        if non_black and psnr_pass and rec["validation_enabled"] and not rec["validation_errors"]:
             row["status"] = "PASS"
             row["reason"] = "non-black & PSNR >= %.1f dB" % cfg["gate_db"]
         else:
             row["status"] = "FAIL"
             reasons = []
+            if not rec["validation_enabled"]:
+                reasons.append("Vulkan validation not confirmed")
+            if rec["validation_errors"]:
+                reasons.append("%d Vulkan validation errors" % rec["validation_errors"])
             if not non_black:
                 reasons.append("black frame (luma=%.2f)" % luma)
             if not psnr_pass:

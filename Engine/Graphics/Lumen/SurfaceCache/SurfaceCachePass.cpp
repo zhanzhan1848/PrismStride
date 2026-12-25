@@ -5654,6 +5654,7 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                         }
                         rhi::ResourceBarrier rb{};
                         rb.resource = ray_hits_buffer_;
+                        rb.resourceType = rhi::ResourceType::Buffer;
                         rb.beforeState = rhi::ResourceState::UnorderedAccess;
                         rb.afterState  = rhi::ResourceState::UnorderedAccess;
                         rb.subresource = 0xFFFFFFFF;

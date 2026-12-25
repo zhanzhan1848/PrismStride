@@ -196,6 +196,15 @@ def main():
 
     rows = []
     any_fail = False
+    validation = []
+    for name in ("vulkan-gion", "vulkan-gioff", "vulkan-gion-mode0"):
+        with open(os.path.join(ppm_dir, name + ".stderr.log"), "rb") as fh:
+            log = fh.read()
+        enabled = b"Initialized with validation layers enabled" in log
+        errors = log.count(b"[Vulkan validation] ERROR:")
+        any_fail |= not enabled or errors > 0
+        validation.append("%s enabled=%s errors=%d" % (name, enabled, errors))
+    print("[parity] Vulkan validation: " + ", ".join(validation))
     for g in gates:
         name = g["group"]
         label = GROUP_LABELS.get(name, name)
@@ -390,6 +399,8 @@ def main():
 
     lines = []
     lines.append("### Windows parity f350 vs frozen references")
+    lines.append("")
+    lines.append("Vulkan validation (required, zero errors) " + ", ".join(validation))
     lines.append("")
     lines.append("Frozen references: Mac Vulkan mode-7 GI-on `%s`, Mac Vulkan "
                  "GI-off `%s`, Windows Vulkan mode-0 `%s`." %

@@ -358,7 +358,10 @@ kernel void skinVerticesKernel(
 			ResourceBarrier outputs[2]{};
 			outputs[0].resource = inputs.out_positions;
 			outputs[1].resource = inputs.out_normals;
-			for (auto& output : outputs) output.afterState = ResourceState::UnorderedAccess;
+			for (auto& output : outputs) {
+				output.resourceType = ResourceType::Buffer;
+				output.afterState = ResourceState::UnorderedAccess;
+			}
 			c->InsertBarrier(outputs, 2);
 			c->BindComputePipeline(cache->pipeline);
 			c->BindDescriptorSets(PipelineBindPoint::Compute, cache->pipelineLayout, 0, 1, &set, 0, nullptr);

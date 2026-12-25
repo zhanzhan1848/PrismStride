@@ -4125,8 +4125,10 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                 if (depth_provenance_enabled_) {
                     ResourceBarrier barriers[2]{};
                     barriers[0].resource=depth_provenance_buffers_[histIdx];
+                    barriers[0].resourceType = rhi::ResourceType::Buffer;
                     barriers[0].beforeState=ResourceState::ShaderResource;barriers[0].afterState=ResourceState::CopySource;
                     barriers[1].resource=depth_provenance_buffers_[outIdx];
+                    barriers[1].resourceType = rhi::ResourceType::Buffer;
                     barriers[1].beforeState=ResourceState::UnorderedAccess;barriers[1].afterState=ResourceState::CopyDest;
                     cmd->InsertBarrier(barriers,2);
                     cmd->CopyBuffer(depth_provenance_buffers_[histIdx],depth_provenance_buffers_[outIdx],

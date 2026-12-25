@@ -199,6 +199,7 @@ struct ResourceBarrier {
     ResourceHandle resource;                    ///< 资源句柄
     ResourceState beforeState;                   ///< 转换前状态
     ResourceState afterState;                    ///< 转换后状态
+    ResourceType resourceType{ResourceType::Unknown}; ///< Independent pools can issue identical handles.
     u32 subresource;                       ///< 子资源索引
     u32 queueFamily;                       ///< 队列族索引
     

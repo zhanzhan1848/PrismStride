@@ -102,9 +102,8 @@ def replay(player, world, backend, output, *, draw_capture=False, hud=False, gal
         check_ssr = not any(env.get(key, '').startswith('0') for key in ('PRIMAL_REFL', 'PRIMAL_SSR'))
         if check_ssr:
             env['LUMEN_COMPARE_PASSES'] += ',SSRPass,FusionComposite.Inputs'
-        check_cards = gallery and backend == 'metal'
-        if check_cards:
-            env['LUMEN_COMPARE_PASSES'] += ',SCDDGI.CardAvgOutput'
+        if gallery:
+            env['LUMEN_COMPARE_PASSES'] += ',SurfaceCache.Policy,SCDDGI.CardAvgOutput'
         env.pop('LUMEN_COMPARE_TEXTURE_ROIS', None)
     backbuffer = output / 'backbuffer.png'
     if backend == 'd3d12':
@@ -160,7 +159,7 @@ def replay(player, world, backend, output, *, draw_capture=False, hud=False, gal
         result.update(backbuffer_max_rgb_error=error, backbuffer_sha256=hashlib.sha256(backbuffer.read_bytes()).hexdigest())
     if draw_capture:
         result['draw'] = verify_draw(output / 'draw', text, int(rows[-1]['last_step']), gallery,
-                                     ssr_backend=backend if check_ssr else None, check_cards=check_cards)
+                                     ssr_backend=backend if check_ssr else None)
         frames = re.findall(r'\[Player.Stage\] kind=frame .*? frame=(\d+) step=(\d+) ', text)
         if frames != [(r['render_frame'], r['last_step']) for r in rows]:
             raise ValueError(f'Player stage trace and submitted frames disagree in {log}')
@@ -208,12 +207,12 @@ def check_gallery(pixels, text):
             raise ValueError(f'Missing gallery fabric around x={left}, colored samples={colored}')
 
 
-def verify_draw(directory, text, step, gallery=False, *, ssr_backend=None, check_cards=False):
+def verify_draw(directory, text, step, gallery=False, *, ssr_backend=None):
     from check_draw_capture import decode
     from report import capture
 
     report = {}
-    decode(directory / f'frame-{step}', report, ssr_backend=ssr_backend, gallery=gallery, check_cards=check_cards)
+    decode(directory / f'frame-{step}', report, ssr_backend=ssr_backend, gallery=gallery)
     receipt = re.findall(r'\[DrawCapture\] completed_frame=(\d+) slot=(\d+) command=(\d+) fence=(\d+)', text)
     if len(receipt) != 1:
         raise ValueError(f'Expected one completed draw, got {receipt}')

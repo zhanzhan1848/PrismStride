@@ -3067,11 +3067,12 @@ void SurfaceCachePass::AddCardCapturePasses(
         material_card_captured_.size() == total && (!lumencompare::enabled || P1RecoveryOnly(device_))) {
         bool complete = true;
         for (u32 i=0; i<total; ++i) {
-            if (cards[i].resolution && !(cards[i]._pad1[1] & 1u) && !material_card_captured_[i]) { complete=false; break; }
+            if (cards[i].resolution && !(cards[i]._pad1[1] & 1u) &&
+                material_card_captured_[i].capture == Uncaptured) { complete=false; break; }
         }
         if (complete) {
-            if (!history_.Recording() && std::find(material_card_captured_.begin(), material_card_captured_.end(),
-                                                    CapturedWithSurface) != material_card_captured_.end())
+            if (!history_.Recording() && std::any_of(material_card_captured_.begin(), material_card_captured_.end(),
+                    [](const MaterialCard& c) { return c.capture == CapturedWithSurface; }))
                 emissive_source_ = "immutable_cards";
             return;
         }
@@ -3133,7 +3134,8 @@ void SurfaceCachePass::AddCardCapturePasses(
                 // 后端不设旗标，走原路径）。
                 if (card._pad1[1] & 1u) return false;
                 const size_t materialIndex = &card - cards.data();
-                if (reuseMaterial && materialIndex < material_card_captured_.size() && material_card_captured_[materialIndex]) return false;
+                if (reuseMaterial && materialIndex < material_card_captured_.size() &&
+                    material_card_captured_[materialIndex].capture != Uncaptured) return false;
                 if (source_writer_audit_requested_ && !source_writer_audit_enabled_)
                     return false;
                 if (geometry_audit_requested_ && !geometry_audit_enabled_)
@@ -3215,9 +3217,13 @@ void SurfaceCachePass::AddCardCapturePasses(
                         << "diagnostic closed without production fallback" << std::endl;
                 }
                 if (captureOk && world_lights_) {
-                    material_card_captured_.resize(cards.size(), Uncaptured);
-                    if (!material_card_captured_[materialIndex]) ++material_capture_revision_;
-                    material_card_captured_[materialIndex] = drewSurface ? CapturedWithSurface : Captured;
+                    material_card_captured_.resize(cards.size());
+                    auto& material = material_card_captured_[materialIndex];
+                    if (material.capture == Uncaptured) {
+                        ++material_capture_revision_;
+                        material.unlit_slots = 0x7u;
+                    }
+                    material.capture = drewSurface ? CapturedWithSurface : Captured;
                     if (drewSurface) emissive_source_ = "card_draw";
                 }
                 return captureOk;
@@ -3549,6 +3555,8 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
             u32 total_texels = 0;
 
             std::vector<CardDispatchInfo> dispatch_info(card_count);
+            std::vector<CardDispatchInfo> firstLighting;
+            const u8 slotBit = 1u << outIdx;
             // [WRC 计划 Stream D1]: 卡片集重建后新鲜度表跟随扩容（新卡 0 =
             // 最陈旧，首轮即被 Top-K 拾起）。
             if (card_light_last_frame_.size() < cards.size()) {
@@ -3567,6 +3575,8 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                 // [SC per-mesh P2] bit0 = static：CardFill 据此跳过（静态卡
                 // 表面只能来自离线 owner 页，SDF 回填不得覆盖——§3.2）。
                 dispatch_info[i]._pad[0] = cards[i]._pad1[1] & 1u;
+                if (i < material_card_captured_.size() && (material_card_captured_[i].unlit_slots & slotBit))
+                    firstLighting.push_back(dispatch_info[i]);
                 total_texels += count;
             }
 
@@ -3710,6 +3720,21 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                         light_eval_rr_cursor_ = (start + taken) % source_card_count;
                     }
                 }
+            }
+
+            // Capture fills the material atlas over several frames. A slot seeded
+            // before a card was captured only contains a clear for that card.
+            // Keep the refresh budget and cursor intact, adding each late card
+            // once per slot unless this dispatch already covers it.
+            if (card_count < card_generator_.GetCardCount()) {
+                for (auto card : firstLighting) {
+                    if (std::any_of(dispatch_info.begin(), dispatch_info.end(),
+                            [&](const auto& d) { return d.card_index == card.card_index; })) continue;
+                    card.texel_offset = total_texels;
+                    total_texels += card.texel_count;
+                    dispatch_info.push_back(card);
+                }
+                card_count = static_cast<u32>(dispatch_info.size());
             }
 
             // Upload dispatch info to GPU
@@ -5206,6 +5231,8 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                 cmd->Dispatch(groups, 1, 1);
                 if (groups) {
                     wroteLighting = true;
+                    for (const auto& card : firstLighting)
+                        material_card_captured_[card.card_index].unlit_slots &= ~slotBit;
                     history_.RecordLighting();
                     page_clear_.RecordLighting();
                     if (radiosityActive) {

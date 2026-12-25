@@ -53,7 +53,27 @@ def check_ssr(directory, frame, backend, gallery, orm, resource, data):
     return dict(result, samples=samples, hits=hits)
 
 
-def decode(directory, report, require_emission=False, *, ssr_backend=None, gallery=False, check_cards=False):
+def check_gallery_cards(sc, ordinal, cards, data):
+    # Owner 223 in the frozen gallery is lit, but its material arrives after
+    # the ring's first three frames. Find it by owner, not by atlas position.
+    blocks = sc['radiance_block_count']
+    require(sc['frame'] == ordinal and 0 < blocks * 16 <= len(data) and
+            blocks == sc['card_count'] * sc['blocks_per_card'] and
+            len(cards) == sc['card_count'] * 64, 'Invalid gallery card range')
+    covered = black = late_lit = 0
+    for i, (r, g, b, w) in enumerate(struct.iter_unpack('<4f', data[:blocks * 16])):
+        require(w in (0, .25, .5, .75, 1) and all(map(math.isfinite, (r, g, b))), 'Invalid card sample')
+        if w > 0:
+            covered += 1
+            black += r == g == b == 0
+            owner, = struct.unpack_from('<I', cards, (i // sc['blocks_per_card']) * 64 + 48)
+            late_lit += owner == 223 and max(r, g, b) > .01
+    require(black, 'Expected covered black blocks in the gallery')
+    require(late_lit, 'No lighting on late-captured gallery owner 223')
+    return dict(blocks=blocks, covered=covered, black=black, owner223_lit=late_lit)
+
+
+def decode(directory, report, require_emission=False, *, ssr_backend=None, gallery=False):
     meta = json.loads((directory / 'capture.json').read_text())
     native = json.loads((directory / 'culling.json').read_text())
     ordinal = meta['ordinal']
@@ -78,19 +98,11 @@ def decode(directory, report, require_emission=False, *, ssr_backend=None, galle
                 (stage != 'GI.GBuffer' or len(data) == length * 4), f'Invalid {stage}/{name} range')
         return memoryview(data).cast('I')[:length]
 
-    if check_cards:
-        # The gallery has both lit and unlit surfaces. Exclude unused buffer capacity.
+    if gallery:
         sc = json.loads((directory / 'scddgi.json').read_text())
+        _, cards = read('SurfaceCache.Policy', 'cards')
         _, data = read('SCDDGI.CardAvgOutput', 'card-radiance')
-        blocks = sc['radiance_block_count']
-        require(sc['frame'] == ordinal and 0 < blocks * 16 <= len(data), 'Invalid card radiance range')
-        covered = black = 0
-        for r, g, b, w in struct.iter_unpack('<4f', data[:blocks * 16]):
-            require(w in (0, .25, .5, .75, 1) and all(map(math.isfinite, (r, g, b))), 'Invalid card sample')
-            covered += w > 0
-            black += w > 0 and r == g == b == 0
-        require(0 < black < covered, 'Expected measured black and lit gallery blocks')
-        report['cards'] = dict(blocks=blocks, covered=covered, black=black)
+        report['cards'] = check_gallery_cards(sc, ordinal, cards, data)
 
     constants = words('constants', 72)
     require(not any(constants[67:]), 'Nonzero reserved words in culling constants')

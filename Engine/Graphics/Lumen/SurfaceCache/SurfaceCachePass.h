@@ -467,7 +467,11 @@ private:
     u32  card_view_cursor_{ 0 };          // face cursor over card indices
     u64 material_capture_revision_{};
     enum CardCapture : u8 { Uncaptured, Captured, CapturedWithSurface };
-    std::vector<CardCapture> material_card_captured_;
+    struct MaterialCard {
+        CardCapture capture{Uncaptured};
+        u8 unlit_slots{};  // One initial lighting evaluation per atlas slot.
+    };
+    std::vector<MaterialCard> material_card_captured_;
     const char* emissive_source_{};
     u64 material_reuse_epoch_{};
     bool card_view_seeded_{ false };      // all faces captured at least once

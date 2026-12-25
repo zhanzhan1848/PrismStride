@@ -1,5 +1,5 @@
 {
-  "$version": "511feef407ce1850",
+  "$version": "51c091a10ea35a95",
   "protocol": "primal.cli.v1",
   "commands": [
     {
@@ -673,7 +673,7 @@
     {
       "verb": "editor.pass-view",
       "channel": "editor",
-      "description": "切换视口 pass 可视化视图（整屏显示该 pass 结果）。可选值由引擎枚举：off/albedo/normal/orm/depth/velocity/visibility/meshlet/cluster/mesh/ssao/deferred/gi_indirect/spgi/sc_atlas/sc_albedo/sc_normal/sc_depth/spgi_raw/sc_emissive/sc_shadow/sc_indirect/sc_tile/sc_tile_aux（editor.schema 返回的命令描述为准）。前置：选中非 off 视图会强制编辑器切到完整渲染图路径，off 恢复最新基础预设。可选 renderPreset=0..3 同步切换工具栏基础预设，需打开世界编辑器。失败语义：未知名返回 InvalidParams 并附合法名单；目标 pass 未启用/内容未就绪时引擎回退正常画面（日志提示），命令仍成功。相关：editor.pass-capture 可一步切视图+截图。",
+      "description": "切换视口 pass 可视化视图（整屏显示该 pass 结果）。可选值由引擎枚举：off/albedo/normal/orm/depth/velocity/visibility/meshlet/cluster/mesh/ssao/deferred/gi_indirect/spgi/sc_atlas/sc_albedo/sc_normal/sc_depth/spgi_raw/sc_emissive/sc_shadow/sc_indirect/sc_tile/sc_tile_aux（editor.schema 返回的命令描述为准）。前置：选中非 off 视图会强制编辑器切到完整渲染图路径，off 恢复最新基础预设。可选 renderPreset=0..3 同步切换工具栏基础预设，需打开世界编辑器。失败语义：未知名返回 InvalidParams 并附合法名单；目标 pass 未启用/内容未就绪时引擎回退正常画面（日志提示），命令仍成功。返回 shadow、ssao、ddgi 三项原生配置开关，不代表本帧已绘制。editor.pass-capture 可一步切视图+截图。",
       "example": "{\"view\":\"albedo\"}",
       "params": [
         {

@@ -68,13 +68,16 @@ def run_matrix(call, output, scenes=None, *, panel=False, interrupt=None):
         require(state['applied'] and state['preset'] == preset and not state['forward'], state)
         state = call('editor.pass-view', view='off')
         require(state['applied'] and state['forward'] == (preset == 0), state)
-        for view in ('off', 'albedo', 'gi_indirect', 'sc_emissive'):
+        require(state['shadow'] == state['ssao'] == (preset >= 2) and state['ddgi'] == (preset == 3), state)
+        # For presets with no GI, observe Off after the failure without selecting it again.
+        views = ('off', 'albedo', 'gi_indirect') if preset == 3 else ('albedo', 'gi_indirect', 'off')
+        for view in (*views, 'sc_emissive'):
             label = view if panel and index == 0 else f'{index}-p{preset}-{view}'
             if (view == 'sc_emissive' and not panel) or (view == 'gi_indirect' and preset != 3):
                 call('editor.pass-capture', f'截图失败，视图 {view}', view=view, strict=True,
                      path=str(output / (label + '.png')))
                 continue
-            capture(label, view, 'off', preset, view=view)
+            capture(label, view, 'off', preset, view=None if view == 'off' else view)
             if panel and index == 0:
                 if view == 'off':
                     capture('deferred', 'deferred', 'off', preset, view='deferred')

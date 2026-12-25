@@ -64,6 +64,7 @@ def stage(args, work):
         (prefs / folder).mkdir(parents=True)
     env = dict(os.environ, PRIMAL_OPEN_PROJECT=str(project), PRIMAL_REPO_ROOT=str(ROOT),
                PRIMAL_SHADER_ROOT=str(args.shader_root or args.engine.parent), PRIMAL_EDITOR_RHI=args.backend,
+               PRIMAL_CAPTURE_RECOVERY_DIR=str(args.output),
                PRIMAL_PRESENT_DIAG='1', PRIMAL_TONE_ADAPT='0', PRIMAL_TONE_EV='0',
                XDG_CONFIG_HOME=str(prefs / 'config'), XDG_DATA_HOME=str(prefs / 'data'),
                XDG_CACHE_HOME=str(prefs / 'cache'), CFFIXED_USER_HOME=str(prefs), DOTNET_CLI_HOME=str(prefs),
@@ -100,20 +101,33 @@ def measure(path, width, height, view, preset, shifted=False):
     # a translation of 2.25 moves both panel centres by 0.162 viewport heights.
     center = width // 2 + (round(.162 * height) if shifted else 0)
     row = [rgb(center + int(height * dx), height // 2) for dx in (-.052, 0, .052)]
-    stats = dict(sha256=digest(path), centre_x=center, centre_row=row)
-    if max(row[1]) > 10:
+    stats = dict(sha256=digest(path), rgba_sha256=hashlib.sha256(pixels).hexdigest(), centre_x=center, centre_row=row)
+    left, gap, right = row
+    if max(gap) > 10:
         raise ValueError(f'Expected black between panels in {path}: {row}')
-    if view in ('albedo', 'gi_indirect') or (view == 'off' and preset == 0):
-        # Both panels have white albedo. Indirect lighting can vary with history,
-        # and the forward preview renders the pair in grey without emission.
-        for panel in (row[0], row[2]):
-            if (max(panel) <= 10 or (view == 'albedo' and min(panel) < 245)
-                    or (view == 'off' and max(panel) - min(panel) > 20)):
-                raise ValueError(f'Expected both {view} panels in {path}: {row}')
+    # The fixture has white albedo and pure red/blue emission at strength 8.
+    # Sample the interiors, away from raster jitter and the camera helper.
+    white = (255, 255, 255)
+    if view == 'albedo':
+        if left != white or right != white:
+            raise ValueError(f'Expected white albedo on both panels in {path}: {row}')
         return stats
+    emitted = left[0] > max(left[1:]) + 20 and right[2] > max(right[:2]) + 20
+    if view == 'gi_indirect' or (view == 'off' and preset == 0):
+        # Indirect illumination varies with history but must be distinguishable
+        # from the white material and the directly visible emissive pair.
+        if emitted or any(max(p) <= 10 or p == white or
+                          (view == 'off' and max(p) - min(p) > 20) for p in (left, right)):
+            raise ValueError(f'Expected both {view} panels without direct emission in {path}: {row}')
+        return stats
+
+    if view == 'deferred' and (left != (255, 0, 0) or right != (0, 0, 255)):
+        raise ValueError(f'Expected saturated deferred emission in {path}: {row}')
 
     # The 3D panels straddle screen centre. The atlas can allocate their cards anywhere.
     atlas = view == 'sc_emissive'
+    if atlas == emitted:
+        raise ValueError(f'Unexpected red/blue panel positions for {view} in {path}: {row}')
     lo, hi = (0, height) if atlas else (height * 2 // 5, height * 3 // 5)
     red = blue = 0
     for y in range(lo, hi, 2):
@@ -125,9 +139,48 @@ def measure(path, width, height, view, preset, shifted=False):
                 blue += 1
     if min(red, blue) < 8:
         raise ValueError(f'Expected red and blue on black in {path}: {red}, {blue} samples')
-    if not atlas and (row[0][0] <= max(row[0][1:]) + 20 or row[2][2] <= max(row[2][:2]) + 20):
-        raise ValueError(f'Panel positions or colors mismatch in {path}: {row}')
     return dict(stats, red_samples=red, blue_samples=blue)
+
+
+def verify_panel_controls(captures, targets):
+    # The second scene translates the mesh only. The camera stays fixed through
+    # preset changes, failed writes, interrupted captures and both scene loads.
+    camera = captures['off']['camera']
+    for label, data in captures.items():
+        if data['camera'] != camera:
+            raise ValueError(f'Editor camera changed during {label}: {data["camera"]}')
+    # Use other views as negative controls. Repeated frames of one view are fine.
+    observed = {}
+    for label, data in targets.items():
+        view = 'forward' if data['view'] == 'off' and data['preset'] == 0 else data['view']
+        previous = observed.setdefault(data['rgba_sha256'], view)
+        if previous != view:
+            raise ValueError(f'{label} duplicates the {previous} image')
+    return camera
+
+
+def verify_recoveries(out, text, initial, submitted):
+    # Missing GI in presets 0..2, invalid directory, write denial, disconnect,
+    # timeout. An ordinary viewport tick may precede the next CLI capture.
+    expected = [('off', p) for p in range(4)] + [('albedo', 3)] * 3
+    records = re.findall(r'\[CaptureRecovery\] id=(\d+) submitted=(\d+) view=(\w+) preset=(\d+) '
+                         r'world=(\d+) camera=(\d+) saved=(\w+)', text)
+    if len(records) != len(expected):
+        raise ValueError(f'Expected {len(expected)} first presents after failure, got {records}')
+    results = {}
+    previous = 0
+    for i, (record, (view, preset)) in enumerate(zip(records, expected), 1):
+        number, count, actual, mode, world, camera, saved = record
+        if (int(number) != i or not previous < int(count) <= submitted or saved != 'True'
+                or (actual, int(mode)) != (view, preset) or int(camera) != initial['camera']['id']
+                or int(world) != initial['nativeWorldGeneration']):
+            raise ValueError(f'Unexpected recovery {i} for {view} preset {preset}: {record}')
+        previous = int(count)
+        label = f'recovery-{i}'
+        stats = measure(out / (label + '.png'), initial['width'], initial['height'], view, preset)
+        results[label] = dict(stats, submitted=previous, view=view, preset=preset,
+                              world=int(world), camera=int(camera))
+    return results
 
 
 def interrupt_capture(cli, socket, env, out, name, previous, capture):
@@ -249,6 +302,8 @@ def check(args, work):
                 raise ValueError(f'Missing material writer for {label} in {log_path}')
             stats['source'] = receipt.group(1)
         summary['targets'][label] = dict(stats, frame=frame, world=world, preset=preset, view=view)
+    summary['recoveries'] = verify_recoveries(out, text, captures['off'], summary['submitted'])
+    summary['camera'] = verify_panel_controls(captures, {**summary['targets'], **summary['recoveries']})
     # Allow temporal lighting to settle differently. Both endpoints must retain both panels.
     first, last = (summary['targets'][name]['centre_row'] for name in ('off', '4-p3-off'))
     summary['return_rgb_delta'] = [[b - a for a, b in zip(x, y)] for x, y in zip(first, last)]

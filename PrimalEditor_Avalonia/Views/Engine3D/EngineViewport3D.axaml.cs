@@ -27,6 +27,9 @@ public partial class EngineViewport3D : UserControl
     private static EngineViewport3D? s_liveViewport;
     private TopLevel? _topLevel;
     private static readonly bool TracePresentation = Environment.GetEnvironmentVariable("PRIMAL_PRESENT_DIAG") == "1";
+    private static readonly string? RecoveryDirectory = Environment.GetEnvironmentVariable("PRIMAL_CAPTURE_RECOVERY_DIR");
+    private bool _traceRecovery;
+    private int _recoveryId;
     private long _submittedFrames;
     private long _failedPresents;
     private uint _cameraId = NativeEngineBridge.InvalidCameraId;
@@ -507,6 +510,9 @@ public partial class EngineViewport3D : UserControl
         return session.StepPlaySession((float)_renderTargetWidth / _renderTargetHeight);
     }
 
+    // Sample the next actual submission. An ordinary tick can precede the next CLI call.
+    internal void TraceCaptureRecovery() => _traceRecovery = !string.IsNullOrEmpty(RecoveryDirectory);
+
     private bool PresentFrame()
     {
         // An out-of-date Vulkan image fails this request. The next acquire
@@ -516,6 +522,16 @@ public partial class EngineViewport3D : UserControl
         else ++_failedPresents;
         if (TracePresentation || (submitted ? _submittedFrames : _failedPresents) == 1)
             Logger.Current.Info($"[EditorViewport] backend={_host.Name} submitted={_submittedFrames} failed={_failedPresents} size={_renderTargetWidth}x{_renderTargetHeight}");
+        if (submitted && _traceRecovery)
+        {
+            _traceRecovery = false;
+            var world = EditorServices.WorldEditor;
+            var generation = world?.SceneSynchronizer.NativeWorldGeneration(world.ActiveScene) ?? 0;
+            var view = NativeEngineBridge.PipelineGetPassDebugViewName(NativeEngineBridge.PipelineGetPassDebugView());
+            var path = System.IO.Path.Combine(RecoveryDirectory!, $"recovery-{++_recoveryId}.png");
+            bool saved = NativeEngineBridge.SaveRenderTargetAsPng(_renderTarget, path);
+            Logger.Current.Info($"[CaptureRecovery] id={_recoveryId} submitted={_submittedFrames} view={view} preset={world?.EditorRenderModeIndex} world={generation} camera={_cameraId} saved={saved}");
+        }
         return submitted;
     }
 

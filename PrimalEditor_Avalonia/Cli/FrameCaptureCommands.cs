@@ -190,7 +190,7 @@ public sealed class FrameCaptureCommands
                       "（editor.schema 返回的命令描述为准）。前置：选中非 off 视图会强制编辑器切到完整渲染图" +
                       "路径，off 恢复最新基础预设。可选 renderPreset=0..3 同步切换工具栏基础预设，需打开世界编辑器。失败语义：未知名返回 InvalidParams 并" +
                       "附合法名单；目标 pass 未启用/内容未就绪时引擎回退正常画面（日志提示），命令仍成功。" +
-                      "相关：editor.pass-capture 可一步切视图+截图。",
+                      "返回 shadow、ssao、ddgi 三项原生配置开关，不代表本帧已绘制。editor.pass-capture 可一步切视图+截图。",
         Example = """{"view":"albedo"}""")]
     public object PassView(string view, int? renderPreset = null)
     {
@@ -212,6 +212,9 @@ public sealed class FrameCaptureCommands
             NativeEngineBridge.PipelineSetPassDebugView((uint)index);
         return new { view = view.ToLowerInvariant(), index,
             applied = NativeEngineBridge.PipelineGetPassDebugView() == (uint)index,
+            shadow = NativeEngineBridge.IsRenderPassEnabled(NativeEngineBridge.RenderPassId.Shadow),
+            ssao = NativeEngineBridge.IsRenderPassEnabled(NativeEngineBridge.RenderPassId.SSAO),
+            ddgi = NativeEngineBridge.IsRenderPassEnabled(NativeEngineBridge.RenderPassId.DDGI),
             preset = world?.EditorRenderModeIndex, forward = NativeEngineBridge.PipelineIsEditorMode() };
     }
 
@@ -284,9 +287,13 @@ public sealed class FrameCaptureCommands
                 sceneGuid, sceneGeneration
             };
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex)
         {
-            throw new CliError(CliErrorCodes.EngineError, $"无法写入截图 {resolved}", ex.Message);
+            // The temporary override has unwound, before the UI thread can render again.
+            if (strict) viewport.TraceCaptureRecovery();
+            if (ex is IOException or UnauthorizedAccessException)
+                throw new CliError(CliErrorCodes.EngineError, $"无法写入截图 {resolved}", ex.Message);
+            throw;
         }
     }
 

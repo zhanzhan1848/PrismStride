@@ -141,6 +141,10 @@ on:
         description: 'Check Player motion images using targeted Win32 window messages (no display or latency verdict)'
         type: boolean
         default: false
+      cloth_lod0:
+        description: 'Diagnose mode 0 cloth differences with albedo sampling fixed to LOD 0, separate from parity gates'
+        type: boolean
+        default: false
       large_worlds:
         description: 'Require frozen Bistro and joined Player worlds on this runner (PRIMAL_SCENE_SCALE_ROOT)'
         type: boolean
@@ -776,6 +780,24 @@ jobs:
           & $python scripts/win-ci/parity_report.py --repo . --gates ci-out/f350/f350_gates.json --out ci-out/f350 --summary $env:GITHUB_STEP_SUMMARY
           "$LASTEXITCODE" | Out-File ci-out/parity_gate_exit.txt -Encoding ascii
           exit 0
+
+      - name: Compare mode 0 cloth without albedo gradients
+        if: ${{ inputs.cloth_lod0 }}
+        shell: powershell
+        run: |
+          $build = if ($env:PRIMAL_CI_BUILD_DIR) { $env:PRIMAL_CI_BUILD_DIR } else { 'build-winparity' }
+          $exe = (Resolve-Path -LiteralPath (Join-Path $build 'bin\Release\TestVulkanSponzaRenderGraph.exe') -ErrorAction Stop).Path
+          & ./scripts/win-ci/run_f350.ps1 -Repo (Get-Location).Path -Exe $exe -OutDir ci-out/cloth-lod0 -AlbedoLod0Pair
+          exit $LASTEXITCODE
+
+      - name: Upload cloth sampling diagnostic
+        if: ${{ !cancelled() && inputs.cloth_lod0 }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: cloth-lod0
+          path: ci-out/cloth-lod0
+          if-no-files-found: error
+          retention-days: 3
 
       - name: Player window submission and target (vulkan)
         if: ${{ !cancelled() && inputs.player_window && steps.gi_inputs.outcome == 'success' }}

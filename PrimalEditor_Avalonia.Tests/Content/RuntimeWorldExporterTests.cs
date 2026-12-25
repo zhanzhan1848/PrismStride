@@ -41,6 +41,7 @@ public sealed class RuntimeWorldExporterTests : IDisposable
         Assert.Contains($"entry {hall.Guid.Value:D}", first);
         Assert.Equal(2, sceneRows.Count);
         string Payload(string row) => File.ReadAllText(Path.Combine(output, row.Split('"')[1]));
+        Assert.All(sceneRows, row => Assert.DoesNotContain("\r", Payload(row)));
         Assert.Contains($"seqpos \"@{handle.EntityGuid.Value:D}\"", Payload(sceneRows[0]));
         Assert.Contains($"cross_ref {hall.Guid.Value:D} {handle.EntityGuid.Value:D}", Payload(sceneRows[1]));
         Assert.Equal(2, Payload(sceneRows[0]).Split('\n').Count(x => x.StartsWith("identity ")));

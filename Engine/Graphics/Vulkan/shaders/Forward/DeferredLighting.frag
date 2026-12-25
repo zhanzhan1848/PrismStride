@@ -322,10 +322,15 @@ float DistributionGGX(vec3 N, vec3 H, float a) {
     return nom / denom;
 }
 
-float GeometrySchlickGGX(float NdotV, float k) {
-    float r = k + 1.0;
-    float a = (r * r) / 8.0;
-    return NdotV / (NdotV * (1.0 - k) + k);
+float GeometrySchlickGGX(float NdotV, float roughness) {
+#ifdef PRIMAL_WORLD_LIGHTS
+    float r = roughness + 1.0;
+    float k = (r * r) / 8.0;
+    return NdotV / (NdotV * (1.0 - k) + k + 1e-7);
+#else
+    // Preserve the legacy material path shared with CommonFunction.metal.
+    return NdotV / (NdotV * (1.0 - roughness) + roughness);
+#endif
 }
 
 float GeometrySmith(vec3 N, vec3 V, vec3 L, float k) {

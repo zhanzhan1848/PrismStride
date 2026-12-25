@@ -190,6 +190,8 @@ def verify_draw(directory, text, step, gallery=False):
                   completion="command_wait", logic_step=step)
     (directory / 'draw.json').write_text(json.dumps(report, indent=2))
     capture.archive(argparse.Namespace(output=directory, clean=True))
+    if report.get('environment_valid') is not False:
+        raise ValueError('Neither fixture supplies a specular environment. Expected a zero IBL validity mask.')
     ids = json.dumps(sorted(report['visible_cluster_ids'])).encode()
     return dict(frame=frame, slot=slot, command=command, logic_step=step, visible=report['visible'],
                 visible_ids_sha256=hashlib.sha256(ids).hexdigest())

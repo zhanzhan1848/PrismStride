@@ -143,7 +143,9 @@ float3 wlFresnelSchlickRoughness(float cosTheta, float3 F0, float roughness) {
 StageOutput main(StageInput input) {
     StageOutput output;
     output.outColor = float4(0.0f, 0.0f, 0.0f, 1.0f);
-    output.outEnvironmentSpecular = float4(0.0f, 0.0f, 0.0f, 1.0f);
+    // Fusion uses alpha to select IBL over the probe reflection. Only the
+    // prefiltered environment paths below have a valid sample.
+    output.outEnvironmentSpecular = float4(0.0f, 0.0f, 0.0f, 0.0f);
 
     float depth = depthTex.Sample(defaultSampler, input.inUv).r;
     if (depth >= 1.0f) {

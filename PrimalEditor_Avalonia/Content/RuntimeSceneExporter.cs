@@ -261,7 +261,8 @@ public static class RuntimeSceneExporter
                 PrimalEditor_Avalonia.Common.Logger.Warning($"[Run] sequence track skipped (target not in scene): {sk}");
         }
 
-        File.WriteAllText(path, sb.ToString());
+        // World bundles hash the exact scene and prefab bytes, including line endings.
+        File.WriteAllText(path, sb.ToString().Replace("\r\n", "\n"));
         PrimalEditor_Avalonia.Common.Logger.Info(
             $"[Run] runtime scene exported: {path}{(ctx.Portable ? $"（portable，{ctx.CopiedFiles.Count} 个资产复制进 {ctx.AssetsDir}）" : "")}");
         return path;

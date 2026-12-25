@@ -124,6 +124,14 @@ def decode(directory, report, require_emission=False):
     report['rejected_clusters'] = dict(instance_frustum=refs - eligible, expansion=eligible - expanded,
                                        occlusion=expanded - visible)
 
+    if any(r['pass'] == 'DeferredLighting' and r['name'] == 'EnvironmentSpecular' for r in meta['resources']):
+        r, data = read('DeferredLighting', 'EnvironmentSpecular')
+        require(r['format'] == 55 and len(data) == r['width'] * r['height'] * 8,
+                'Expected RGBA16F environment specular')
+        # Alpha is a validity mask. A black sample with alpha one still
+        # suppresses the probe reflection at composition time.
+        report['environment_valid'] = any(data[6::8]) or any(data[7::8])
+
     textures = report['gbuffer'] = {}
     for name in ('albedo', 'normal', 'orm', 'depth', 'emission'):
         if name == 'emission' and not require_emission and not any(

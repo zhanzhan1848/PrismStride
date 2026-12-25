@@ -18,9 +18,10 @@ def raw_bytes(run, path):
     if path.exists():
         return path.read_bytes()
     manifest = json.loads((run / 'raw-manifest.json').read_text())
-    relative = str(path.relative_to(run))
-    record = next(r for r in manifest['files'] if r['path'] == relative)
-    data = gzip.decompress((run / record['object']).read_bytes())
+    # A Windows capture can be reviewed on macOS and vice versa.
+    relative = path.relative_to(run).as_posix()
+    record = next(r for r in manifest['files'] if r['path'].replace('\\', '/') == relative)
+    data = gzip.decompress((run / record['object'].replace('\\', '/')).read_bytes())
     import hashlib
     if hashlib.sha256(data).hexdigest() != record['sha256']:
         raise ValueError(f'archive SHA mismatch: {relative}')

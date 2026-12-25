@@ -133,6 +133,10 @@ on:
         required: false
         type: boolean
         default: false
+      player_display:
+        description: 'Measure fixed-step Player display intervals with PID-filtered PresentMon (requires existing ETW access)'
+        type: boolean
+        default: false
       large_worlds:
         description: 'Require frozen Bistro and joined Player worlds on this runner (PRIMAL_SCENE_SCALE_ROOT)'
         type: boolean
@@ -823,11 +827,27 @@ jobs:
         run: |
           $player = (Resolve-Path 'Windows/Release/PrimalPlayer.exe').Path
           $env:PRIMAL_SHADER_ROOT = Split-Path -Parent $player
-          $presentMon = Get-Command PresentMon.exe -CommandType Application -ErrorAction SilentlyContinue
-          Write-Output "[display] PresentMon available on PATH=$([bool]$presentMon)"
           $rc = 0
           foreach ($api in 'vulkan', 'd3d12') {
             python -B Testing/SceneScalability/check_player_window.py $player ci-out/dynamic-gi/rooms $api "ci-out/player-window/$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT/$api/submissions" --profile-submissions
+            if ($LASTEXITCODE -ne 0) { $rc = 1 }
+          }
+          exit $rc
+
+      - name: Match Player presents to Windows display events
+        if: ${{ !cancelled() && inputs.player_display && steps.gi_inputs.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $player = (Resolve-Path 'Windows/Release/PrimalPlayer.exe').Path
+          $env:PRIMAL_SHADER_ROOT = Split-Path -Parent $player
+          $tool = Join-Path $env:RUNNER_TEMP "PresentMon-$env:GITHUB_RUN_ID.exe"
+          curl.exe --fail --location --retry 2 --max-time 90 -o "$tool" https://github.com/GameTechDev/PresentMon/releases/download/v2.6.1/PresentMon-2.6.1-x64.exe
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -Algorithm SHA256 -Path $tool).Hash -ne '809c339627136cb618b1c702a330045614d90bed42a9a4c74f0d817d8142845a') {
+            throw 'PresentMon release unavailable or hash mismatch'
+          }
+          $rc = 0
+          foreach ($api in 'd3d12', 'vulkan') {
+            python -B Testing/SceneScalability/check_windows_display.py $player ci-out/dynamic-gi/rooms $tool "ci-out/player-window/$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT/$api/display" $api
             if ($LASTEXITCODE -ne 0) { $rc = 1 }
           }
           exit $rc
@@ -895,7 +915,7 @@ jobs:
           retention-days: 14
 
       - name: Upload Player window traces and target images
-        if: ${{ !cancelled() && (inputs.player_window || inputs.large_worlds) }}
+        if: ${{ !cancelled() && (inputs.player_window || inputs.large_worlds || inputs.player_display) }}
         uses: actions/upload-artifact@v4
         with:
           name: player-window-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}

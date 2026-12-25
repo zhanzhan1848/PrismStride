@@ -149,7 +149,9 @@ EDITOR_INTERFACE u32 PlayerVulkanSurfacePresent(u64 target) {
     submit.signalSemaphore = image.renderDone;
     if (!device->Submit(submit)) return 0;
     device->SetDisplayAuditFrame(static_cast<u32>(window.presented));
-    if (!window.chain->PresentChecked(image.renderDone, &window.presentOutOfDate)) return 0;
+    if (!engine_dll::PresentPlayerFrame(window.presented + 1, [&] {
+        return window.chain->PresentChecked(image.renderDone, &window.presentOutOfDate);
+    })) return 0;
     ++window.presented;
     if (graphics::CommandGpuTiming::Requested()) image.timing.presentId = window.presented;
     return 1;

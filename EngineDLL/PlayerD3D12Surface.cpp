@@ -149,7 +149,9 @@ EDITOR_INTERFACE u32 PlayerD3D12SurfacePresent(u64 target) {
                                                          width, height, bgra.data(), bgra.size()) ||
             !engine_dll::SaveBgra8AsPng(bgra.data(), width, height, path)) return 0;
     }
-    if (!window.chain->PresentChecked(rhi::handles::INVALID_SYNC)) return 0;
+    if (!engine_dll::PresentPlayerFrame(window.presented + 1, [&] {
+        return window.chain->PresentChecked(rhi::handles::INVALID_SYNC);
+    })) return 0;
     ++window.presented;
     if (timing) timing->presentId = window.presented;
     if (window.tracePresentation) window.chain->TracePresentation(window.presented);

@@ -377,7 +377,7 @@ void SurfaceCachePass::ResetSurfaceAtlas(RHICommandBuffer* cmd, u32 slot) {
     const bool texturesOnly = DesktopMetal(device_->GetPlatform());
     if (!cmd || atlas_init_pipeline_ == handles::INVALID_PIPELINE ||
         (!texturesOnly && atlas_reset_cb_ == handles::INVALID_RESOURCE)) return;
-    if (atlas_seeded_ && surface_seed_epoch_ == card_generator_.GetAllocationEpoch()) return;
+    if (SurfaceAtlasCurrent()) return;
     ResourceBarrier barriers[4]{};
     const ResourceHandle images[] = {albedo_atlas_, normal_atlas_, depth_atlas_, emissive_atlas_};
     for (u32 i = 0; i < 4; ++i) {
@@ -3054,11 +3054,14 @@ void SurfaceCachePass::AddCardCapturePasses(
                     ctx.Fail();
                     return;
                 }
-                ResetSurfaceAtlas(ctx.cmdBuffer, slot);
+                if (SurfaceAtlasCurrent())
+                    ctx.MarkNoDispatch();
+                else
+                    ResetSurfaceAtlas(ctx.cmdBuffer, slot);
             });
     }
 
-    if (reuseMaterial && atlas_seeded_ && surface_seed_epoch_ == card_generator_.GetAllocationEpoch() &&
+    if (reuseMaterial && SurfaceAtlasCurrent() &&
         // The isolated P1 observer does not consume card rasterization.
         // Keep normal comparison passes' existing request for a fresh capture.
         material_card_captured_.size() == total && (!lumencompare::enabled || P1RecoveryOnly(device_))) {

@@ -2009,7 +2009,7 @@ void D3D12Device::EnsureSetRegionCurrent(d3d12::D3D12DescriptorSet* set, u64 src
                 << "[D3D12Device] beyond-limbo #" << s_blSeq.fetch_add(1, std::memory_order_relaxed)
                 << " slot=" << oldOwnerSlot << " epoch=" << oldOwnerEpoch
                 << " old_base=" << oldBase
-                << " new_base=" << set->BaseSlot()
+                << " new_base=" << newBase
                 << " main_count=" << set->MainCount()
                 << std::endl;
         }

@@ -5365,22 +5365,23 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
                     std::abort();
                 if (!RefreshDDGIAnalyticFirstRhoSources())
                     std::abort();
+            }
+        );
 
-                // Step 1d: GlobalSDF voxelization — inline after NaniteSceneRender
-                // (mesh buffers are now populated for this frame).
-                {
-                    static int s_vox_check = 0;
-                    if (s_vox_check < 3) {
-                        auto& gsdf = nanite::GlobalSDF::Get();
-                        PRIMAL_LOG_STREAM(Info, "Render") << "[VOX_CHECK] sceneRender done, sdfInit=" << gsdf.IsInitialized()
-                                  << " voxReady=" << gsdf.IsVoxelizationReady()
-                                  << " cascade0Needs=" << (gsdf.GetConfig().cascade_count > 0 ? "check" : "n/a")
-                                  << std::endl;
-                        s_vox_check++;
-                    }
-                }
-                auto& globalSDF = nanite::GlobalSDF::Get();
-                if (globalSDF.IsInitialized()) {
+        // Attribute voxelization to its own timestamp pair, after the mesh
+        // buffers are populated and before HZB and the lighting passes.
+        if (nanite::GlobalSDF::Get().IsInitialized()) {
+            graph.AddPass<NanitePassData>(
+                "GlobalSDF_Voxelization",
+                RGPassType::Compute,
+                [&](NanitePassData& data, RenderGraphBuilder& builder) {
+                    builder.SideEffect();
+                    data.scene_snapshot = scene_snapshot_.get();
+                    data.buffer_index = cbIdx;
+                },
+                [](const NanitePassData& data, RenderGraphContext& ctx) {
+                    auto& gpuDraw = nanite::GPUDrivenDrawPipeline::Get();
+                    auto& globalSDF = nanite::GlobalSDF::Get();
                     nanite::SDFVoxelizationResources voxResources;
                     voxResources.vertex_buffer = gpuDraw.GetGlobalVertexBuffer();
                     voxResources.meshlet_buffer = gpuDraw.GetGlobalMeshletBuffer();
@@ -5388,17 +5389,20 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
                     voxResources.meshlet_triangles_buffer = gpuDraw.GetGlobalMeshletTrianglesBuffer();
                     voxResources.cluster_map_buffer = gpuDraw.GetClusterMapBuffer();
                     voxResources.instance_data_buffer = gpuDraw.GetGlobalInstanceDataBuffer();
-                    voxResources.num_instances = data.scene_snapshot ? data.scene_snapshot->GetInstanceCount() : 0;
+                    voxResources.num_instances = data.scene_snapshot->GetInstanceCount();
                     globalSDF.SetVoxelizationResources(voxResources);
 
+                    bool needed = false;
                     for (u32 c = 0; c < globalSDF.GetConfig().cascade_count; ++c) {
                         if (globalSDF.CascadeNeedsVoxelization(c)) {
-                            globalSDF.DispatchVoxelization(cmd, c, data.buffer_index);
+                            needed = true;
+                            globalSDF.DispatchVoxelization(ctx.cmdBuffer, c, data.buffer_index);
                         }
                     }
+                    if (!needed) ctx.MarkNoDispatch();
                 }
-            }
-        );
+            );
+        }
 
         // Pass 1c: HZB build
         // T1.2 (C3): declare the HZB write (and depth read) so the mip chain
@@ -5424,53 +5428,6 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
                     if (!hzb_system_->HasValidHistory()) ctx.Fail();
                 }
             );
-        }
-
-        // Step 1d: GlobalSDF voxelization
-        {
-            auto& globalSDF = nanite::GlobalSDF::Get();
-            // Always register the pass if SDF is initialized — buffer handles
-            // are refreshed inside the execute lambda.
-            if (globalSDF.IsInitialized()) {
-                graph.AddPass<NanitePassData>(
-                    "GlobalSDF_Voxelization",
-                    RGPassType::Compute,
-                    [&](NanitePassData& data, RenderGraphBuilder& builder) {
-                        builder.SideEffect();
-                        data.buffer_index = cbIdx;
-                    },
-                    [this](const NanitePassData& data, RenderGraphContext& ctx) {
-                        auto& gpuDraw = nanite::GPUDrivenDrawPipeline::Get();
-                        auto& globalSDF = nanite::GlobalSDF::Get();
-                        if (!gpuDraw.IsInitialized()) return;
-
-                        static int s_vox_diag = 0;
-                        if (s_vox_diag < 5) {
-                            PRIMAL_LOG_STREAM(Error, "Render") << "[SDF_VOX] pass executing, ready=" << globalSDF.IsVoxelizationReady()
-                                      << " instances=" << (scene_snapshot_ ? scene_snapshot_->GetInstanceCount() : 0)
-                                      << std::endl;
-                            s_vox_diag++;
-                        }
-
-                        // Refresh buffer handles each frame (may change with streaming)
-                        nanite::SDFVoxelizationResources voxResources;
-                        voxResources.vertex_buffer = gpuDraw.GetGlobalVertexBuffer();
-                        voxResources.meshlet_buffer = gpuDraw.GetGlobalMeshletBuffer();
-                        voxResources.meshlet_vertices_buffer = gpuDraw.GetGlobalMeshletVerticesBuffer();
-                        voxResources.meshlet_triangles_buffer = gpuDraw.GetGlobalMeshletTrianglesBuffer();
-                        voxResources.cluster_map_buffer = gpuDraw.GetClusterMapBuffer();
-                        voxResources.instance_data_buffer = gpuDraw.GetGlobalInstanceDataBuffer();
-                        voxResources.num_instances = scene_snapshot_ ? scene_snapshot_->GetInstanceCount() : 0;
-                        globalSDF.SetVoxelizationResources(voxResources);
-
-                        for (u32 c = 0; c < globalSDF.GetConfig().cascade_count; ++c) {
-                            if (globalSDF.CascadeNeedsVoxelization(c)) {
-                                globalSDF.DispatchVoxelization(ctx.cmdBuffer, c, data.buffer_index);
-                            }
-                        }
-                    }
-                );
-            }
         }
     }
 
@@ -7538,7 +7495,13 @@ static void AuditGraphTiming(RenderGraph& graph, u64 frame, const char* entry) {
             out << separator << std::quoted(name) << ':' << ms;
             separator = ",";
         }
-        out << '}';
+        out << "},\"no_dispatch\":[";
+        separator = "";
+        for (const auto& name : graph.GetPassesWithoutDispatch()) {
+            out << separator << std::quoted(name);
+            separator = ",";
+        }
+        out << ']';
     }
     out << '}';
     prism::diag::Emit(prism::diag::kLevelInfo, "Render", out.str().c_str());
@@ -7553,8 +7516,7 @@ static void ReportGraphPassTimes(RenderGraph& graph) {
 
     static std::unordered_map<std::string, double> sumMs;
     static std::unordered_map<std::string, u32> cnt;
-    // sun-audit P3: P50/P95 帧时统计——每帧各 pass 样本与帧总 GPU ms
-    //（120 帧窗口，报告后清空）。
+    // Pass sums are diagnostic only. Concurrent intervals can overlap.
     static std::unordered_map<std::string, std::vector<double>> valsMs;
     static std::vector<double> frameTotals;
     static u32 frames = 0;
@@ -7586,7 +7548,7 @@ static void ReportGraphPassTimes(RenderGraph& graph) {
     auto percentile = [](std::vector<double> v, double p) -> double {
         if (v.empty()) return 0.0;
         std::sort(v.begin(), v.end());
-        const size_t idx = std::min((size_t)(p * (v.size() - 1)), v.size() - 1);
+        const size_t idx = static_cast<size_t>(std::ceil(p * v.size())) - 1;
         return v[idx];
     };
 
@@ -7599,14 +7561,13 @@ static void ReportGraphPassTimes(RenderGraph& graph) {
     std::vector<std::pair<std::string, double>> rows;
     double total = 0.0;
     for (const auto& [n, s] : sumMs) {
-        rows.push_back({n, s / samples});
+        rows.push_back({n, s / cnt.at(n)});
         total += s / samples;
     }
     std::sort(rows.begin(), rows.end(),
               [](const auto& a, const auto& b) { return a.second > b.second; });
 
     PRIMAL_LOG_STREAM(Error, "Render") << "[RG-Perf] === GPU pass ms over " << samples << " valid samples ===" << std::endl;
-    // sun-audit P3: 帧总 GPU 时间 P50/P95（切镜尖峰在此窗口内可见）
     PRIMAL_LOG_STREAM(Error, "Render") << "[RG-Perf] PASS_SUM p50=" << totalP50
                                        << " p95=" << totalP95
                                        << " mean=" << totalMean << " ms" << std::endl;
@@ -7614,7 +7575,8 @@ static void ReportGraphPassTimes(RenderGraph& graph) {
     for (const auto& [n, avg] : rows) {
         if (shown++ >= 24) break;
         const double p95 = percentile(valsMs[n], 0.95);
-        PRIMAL_LOG_STREAM(Error, "Render") << "  " << avg << "  p95=" << p95 << "  " << n << std::endl;
+        PRIMAL_LOG_STREAM(Error, "Render") << "  " << avg << "  p95=" << p95 << "  " << n
+                                          << " samples=" << cnt.at(n) << std::endl;
     }
     PRIMAL_LOG_STREAM(Error, "Render") << "[RG-Perf] TOTAL(sum of passes) = " << total << " ms/frame" << std::endl;
 

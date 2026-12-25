@@ -123,6 +123,7 @@ public:
     // 最近一次完整有效读回的各 Pass GPU 耗时 (ms)。同名 Pass 的耗时相加。
     // 仅 HasFreshTimestampResults() 为 true 时代表本次新读回。
     const std::unordered_map<std::string, double>& GetPassExecutionTimes() const { return passExecutionTimes_; }
+    const auto& GetPassesWithoutDispatch() const { return noDispatchPasses_; }
     bool AreTimestampsEnabled() const { return timestampsEnabled_; }
     u64 GetTimestampRecordingSequence() const { return timestampRecordingSequence_; }
     u64 GetTimestampResolvedSequence() const { return timestampResolvedSequence_; }
@@ -195,7 +196,8 @@ private:
     struct FrameQueryData {
         rhi::QueryPoolHandle queryPool = rhi::handles::INVALID_QUERY_POOL;
         u32 capacity = 0;
-        utl::vector<std::string> passNames; // Index i corresponds to queries 2*i and 2*i+1
+        struct Pass { std::string name; bool noDispatch = false; };
+        utl::vector<Pass> passes; // Index i corresponds to queries 2*i and 2*i+1
         u64 recordingSequence = 0;
         u64 slotSerial = 0;
         u64 lastSampleEnd = 0;
@@ -211,6 +213,7 @@ private:
     bool querySlotAvailable_ = true;
     
     std::unordered_map<std::string, double> passExecutionTimes_;
+    utl::vector<std::string> noDispatchPasses_;
     u64 timestampRecordingSequence_ = 0;
     u64 timestampResolvedSequence_ = 0;
     bool timestampResultsFresh_ = false;

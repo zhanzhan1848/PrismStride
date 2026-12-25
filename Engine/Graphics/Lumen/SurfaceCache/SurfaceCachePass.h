@@ -503,6 +503,9 @@ private:
     };
     // Immutable zero policy CB for the Vulkan full-atlas pre-capture reset.
     rhi::ResourceHandle atlas_reset_cb_{rhi::handles::INVALID_RESOURCE};
+    bool SurfaceAtlasCurrent() const {
+        return atlas_seeded_ && surface_seed_epoch_ == card_generator_.GetAllocationEpoch();
+    }
     void ResetSurfaceAtlas(rhi::RHICommandBuffer* cmd, u32 frame_slot);
     bool HasOfflineSDFSource() const;
 

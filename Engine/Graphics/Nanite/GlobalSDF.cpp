@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <set>
@@ -775,18 +776,25 @@ void GlobalSDF::DispatchMipChain(rhi::RHICommandBuffer* cmd, u32 cascade_index) 
         cascade.mip_textures[2], cascade.mip_textures[3] };
 
     u32 prevRes = cascade.resolution;
+    u32 refreshed = 0;
     for (u32 k = 0; k < cascade.mip_count; ++k) {
         const u32 curRes = std::max<u32>(1u, prevRes >> 1);
 
         auto& mipSet = cascade_bindings_[cascade_index].mips[k];
-        if (mipSet == rhi::handles::INVALID_DESCRIPTOR_SET) {
+        const bool create = mipSet == rhi::handles::INVALID_DESCRIPTOR_SET;
+        if (create) {
             mipSet = device_->CreateDescriptorSet({mip_set_layout_});
             if (mipSet == rhi::handles::INVALID_DESCRIPTOR_SET) return;
+        }
+        // A static cascade may skip many D3D12 heap rotations. The set handle
+        // survives, but both UAV descriptors must be written into its new range.
+        if (create || device_->GetPlatform() == rhi::RHIPlatform::D3D12) {
             const DescriptorData params[] = {
                 {0, rhi::DescriptorType::StorageImage, levels[k]},
                 {1, rhi::DescriptorType::StorageImage, levels[k + 1]},
             };
             UpdateDescriptorSet(device_, mipSet, params, 2);
+            if (!create) ++refreshed;
         }
 
         // Storage-image 描述符固定绑 GENERAL,两侧必须真的处于 GENERAL:
@@ -829,6 +837,9 @@ void GlobalSDF::DispatchMipChain(rhi::RHICommandBuffer* cmd, u32 cascade_index) 
 
         prevRes = curRes;
     }
+    if (refreshed && std::getenv("PRIMAL_PRESENT_DIAG"))
+        PRIMAL_LOG_STREAM(Info, "Render") << "[GlobalSDF] cascade=" << cascade_index
+            << " refreshed_mip_tables=" << refreshed;
 
     // 链后收尾:同帧下游消费方(SurfaceCache tile march/ATLAS_INIT、SPGI、
     // DDGI trace)以 SampledImage 采样级联 SDF 与 mip,必须落在

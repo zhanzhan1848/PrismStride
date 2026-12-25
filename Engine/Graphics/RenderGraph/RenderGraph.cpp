@@ -422,10 +422,10 @@ void RenderGraph::Compile() {
     u32 requiredQueries = static_cast<u32>(activePasses_.size() * 2);
 
     // 记录 Pass Names
-    currentFrameData.passNames.clear();
-    currentFrameData.passNames.reserve(activePasses_.size());
+    currentFrameData.passes.clear();
+    currentFrameData.passes.reserve(activePasses_.size());
     for(auto* pass : activePasses_) {
-        currentFrameData.passNames.push_back(pass->GetName());
+        currentFrameData.passes.push_back({pass->GetName()});
     }
 
     // 检查并创建/重建 QueryPool
@@ -774,9 +774,6 @@ bool RenderGraph::ExecuteChecked(rhi::RHICommandBuffer* cmdBuffer) {
     // F0-11: 中立入口（未注册后端 = nullptr = no-op，同旧平台门）。
     rhi::pass_timestamp::Entry* const timestampAudit = rhi::pass_timestamp::GetEntry();
     if (timestampAudit) timestampAudit->Graph(cmdBuffer);
-    RenderGraphContext context;
-    context.cmdBuffer = cmdBuffer;
-    context.graph = this;
 
     auto& currentFrameData = queryFrames_[currentQueryFrameIndex_];
     rhi::QueryPoolHandle queryPool = currentFrameData.queryPool;
@@ -880,7 +877,12 @@ bool RenderGraph::ExecuteChecked(rhi::RHICommandBuffer* cmdBuffer) {
         }
 
         // std::cout << "RenderGraph: Executing Pass " << pass->GetName() << std::endl;
+        RenderGraphContext context;
+        context.cmdBuffer = cmdBuffer;
+        context.graph = this;
         { cpu_stall_audit::Scope cpuPass(pass->GetName().c_str()); pass->Execute(context); }
+        if (enableTimestamp)
+            currentFrameData.passes[i].noDispatch = !hasRenderPass && context.HasNoDispatch();
 
         if (hasRenderPass) {
             cmdBuffer->EndRenderPass();
@@ -998,7 +1000,7 @@ void RenderGraph::ResolveTimestamps() {
     frameData.ready = false;
     if (!readable || frameData.queryPool == rhi::handles::INVALID_QUERY_POOL) return;
 
-    u32 passCount = static_cast<u32>(frameData.passNames.size());
+    u32 passCount = static_cast<u32>(frameData.passes.size());
     if (passCount == 0) return;
 
     utl::vector<u64> results(passCount * 2);
@@ -1017,6 +1019,7 @@ void RenderGraph::ResolveTimestamps() {
     // pass names represent multiple invocations and their durations are summed.
     {
         std::unordered_map<std::string, double> times;
+        utl::vector<std::string> noDispatch;
         const double timestampPeriod = device_.GetTimestampPeriod();
         // The engine uses fast-math. Inspect IEEE bits so NaN/Inf cannot be optimized away.
         const auto positiveFinite = [](double x) {
@@ -1028,22 +1031,34 @@ void RenderGraph::ResolveTimestamps() {
         for (u32 i = 0; i < passCount; ++i) {
             const u64 start = results[2 * i];
             const u64 end = results[2 * i + 1];
-            if (!start || end <= start) {
+            const auto& pass = frameData.passes[i];
+            if (!start || end < start || (end == start && !pass.noDispatch)) {
+                if (timingEnabled) {
+                    static thread_local std::unordered_set<std::string> reported;
+                    if (reported.insert(pass.name).second)
+                        PRIMAL_LOG_STREAM(Warn, "Render") << "[RG-Perf] invalid pair pass=" << pass.name
+                            << " sequence=" << frameData.recordingSequence << " query=" << 2 * i
+                            << " start=" << start << " end=" << end;
+                }
                 valid = false;
                 continue;
             }
             if (!timestampReadMin_ || start < timestampReadMin_) timestampReadMin_ = start;
             if (end > timestampReadMax_) timestampReadMax_ = end;
+            if (pass.noDispatch) {
+                noDispatch.push_back(pass.name);
+                continue;
+            }
             const double durationMs = static_cast<double>(end - start) * timestampPeriod / 1000000.0;
             if (!positiveFinite(durationMs)) valid = false;
-            times[frameData.passNames[i]] += durationMs;
+            times[pass.name] += durationMs;
         }
         // Different frame slots may run concurrently. A confirmed slot
         // cannot overlap its own previous use, and both global endpoints
         // must advance. Standalone users retain the stricter disjoint check.
         if (currentQueryFrameIndex_ >= standaloneQueryCount)
             timestampPreviousBound_ = std::max(frameData.lastSampleEnd, timestampLastStart_);
-        if (valid && timestampReadMin_ > timestampPreviousBound_ &&
+        if (valid && !times.empty() && timestampReadMin_ > timestampPreviousBound_ &&
             timestampReadMax_ > timestampLastTickBound_ &&
             frameData.recordingSequence > timestampResolvedSequence_) {
             if (timestampReadMin_ <= timestampLastTickBound_ && std::getenv("RG_PROF")) {
@@ -1057,6 +1072,7 @@ void RenderGraph::ResolveTimestamps() {
             frameData.lastSampleEnd = timestampReadMax_;
             timestampLastStart_ = timestampReadMin_;
             passExecutionTimes_ = std::move(times);
+            noDispatchPasses_ = std::move(noDispatch);
             timestampResolvedSequence_ = frameData.recordingSequence;
             timestampLastTickBound_ = timestampReadMax_;
             timestampResultsFresh_ = true;

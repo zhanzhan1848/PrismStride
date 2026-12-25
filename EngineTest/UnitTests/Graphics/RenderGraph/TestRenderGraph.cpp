@@ -524,14 +524,18 @@ Engine::Test::TestResult TestTimestampReadValidation() {
     bool passed = true;
     {
         RenderGraph graph(device);
-        auto run = [&](bool readOk, std::vector<u64> values) {
+        auto run = [&](bool readOk, std::vector<u64> values, bool idleFirst = false) {
             device.timestampReadOk = readOk;
             device.timestampValues = std::move(values);
             struct Data {};
             for (int i = 0; i < 2; ++i) {
-                graph.AddPass<Data>("Repeated", RGPassType::Compute, RGPassCategory::Main,
+                const bool idle = idleFirst && i == 0;
+                graph.AddPass<Data>(idle ? "Idle" : "Repeated", RGPassType::Compute, RGPassCategory::Main,
                     [](Data&, RenderGraphBuilder& b) { b.SideEffect(); },
-                    [](const Data&, RenderGraphContext& c) { c.cmdBuffer->Dispatch(1, 1, 1); });
+                    [idle](const Data&, RenderGraphContext& c) {
+                        if (idle) c.MarkNoDispatch();
+                        else c.cmdBuffer->Dispatch(1, 1, 1);
+                    });
             }
             graph.Compile();
             graph.Execute(&cmd);
@@ -558,6 +562,12 @@ Engine::Test::TestResult TestTimestampReadValidation() {
         passed = passed && !graph.HasFreshTimestampResults() && graph.GetTimestampResolvedSequence() == sequence;
         run(true, {60, 70, 80, 90});
         passed = passed && graph.HasFreshTimestampResults() && graph.GetTimestampResolvedSequence() > sequence;
+        run(true, {91, 91, 94, 98});
+        passed = passed && !graph.HasFreshTimestampResults();
+        run(true, {91, 91, 94, 98}, true);
+        passed = passed && graph.HasFreshTimestampResults() &&
+                 graph.GetPassesWithoutDispatch().size() == 1 && graph.GetPassesWithoutDispatch()[0] == "Idle" &&
+                 graph.GetPassExecutionTimes().size() == 1 && graph.GetPassExecutionTimes().count("Repeated");
 
         // The graphics scope on Vulkan must write both timestamps itself.
         // Neither a repeated slot nor a discarded recording grants a read.

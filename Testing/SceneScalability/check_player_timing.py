@@ -13,6 +13,9 @@ from bench_bounce import displayed_intervals, distribution
 
 WINDOW = range(121, 721)
 DISPLAY_BUDGET_MS = 33.34
+PANEL_PASSES = {"NaniteCulling", "NaniteSceneRender", "DeferredLighting", "ShadowFilter",
+                "LumenDDGI", "LumenSurfaceCache", "FusionComposite", "FinalBlit"}
+CONDITIONAL_PASSES = {"GlobalSDF_Voxelization", "SurfaceCachePrepare"}
 CPU_STAGES = {"render.scene_change", "render.update_per_frame", "graph.clear", "graph.build",
               "graph.compile", "graph.execute", "render.end_submit", "render.wait_completion",
               "render.finish_submission"}
@@ -200,6 +203,7 @@ def check(directory, logic_steps=1560, expected_backend=None, *, fixed_submissio
     # Sequence IDs are graph-local. Resolve them to their original recording
     # frame, including results returned after the measured window.
     slots, spans, main_spans, passes = {}, {}, {}, {}
+    no_dispatch = None
     recorded = resolved = last_lo = last_hi = previous_end = 0
     for n, g in graphs.items():
         seq = int(g["recording_sequence"])
@@ -227,6 +231,15 @@ def check(directory, logic_steps=1560, expected_backend=None, *, fixed_submissio
             if source not in commands:
                 raise ValueError(f"missing main GPU command at {source}")
             passes[source] = g["pass_ms"]
+            # This fixture is stationary after warm-up. An idle compute pass
+            # has no duration sample and must remain idle across the window.
+            idle = sorted(g.get("no_dispatch", []))
+            if (not PANEL_PASSES.issubset(passes[source]) or
+                    not CONDITIONAL_PASSES.issubset(set(passes[source]).union(idle))):
+                raise ValueError(f"missing panel GPU stage at {source}")
+            if set(idle).intersection(passes[source]) or (no_dispatch is not None and idle != no_dispatch):
+                raise ValueError(f"inconsistent static dispatch at {source}")
+            no_dispatch = idle
             command = commands[source]
             main_spans[source] = command_ms(command, backend.group(1), g, previous_end)
             previous_end = command["end"]
@@ -274,6 +287,7 @@ def check(directory, logic_steps=1560, expected_backend=None, *, fixed_submissio
                 startup=dict(dropped_steps=sum(int(c["dropped_steps"]) for c in clock[:WINDOW.start-1]),
                              load_to_prepare_ms=(prepare-load)/1e6, prepare_to_ready_ms=(ready-prepare)/1e6),
                 camera=pose, camera_rotation_recorded=bool(rotation),
+                no_dispatch=no_dispatch,
                 metrics={k: distribution(v) for k, v in values.items()},
                 physical_display=display, whole_frame_gpu_ms=None)
 
@@ -295,7 +309,7 @@ def main():
         except (ValueError, KeyError, OSError, TypeError, OverflowError) as e:
             results.append(dict(directory=str(directory), valid=False, error=str(e)))
     valid = (all(r["valid"] for r in results) and args.rounds[0].resolve() != args.rounds[1].resolve()
-             and all(results[0][key] == results[1][key] for key in ("backend", "scene", "camera"))
+             and all(results[0][key] == results[1][key] for key in ("backend", "scene", "camera", "no_dispatch"))
              and results[0]["metrics"].keys() == results[1]["metrics"].keys())
     noise = {}
     if valid:

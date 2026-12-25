@@ -21,8 +21,14 @@ struct RenderGraphContext {
     void Fail() { failed = true; }
     bool HasFailed() const { return failed; }
 
+    // An unchanged compute input can require no dispatch. Keep its graph
+    // dependencies, but distinguish this case from a measured GPU duration.
+    void MarkNoDispatch() { noDispatch = true; }
+    bool HasNoDispatch() const { return noDispatch; }
+
 private:
     bool failed{};
+    bool noDispatch{};
 };
 
 struct RGPassResourceDef {

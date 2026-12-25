@@ -167,6 +167,10 @@ public sealed class CliServer : IDisposable
                     continue;
                 }
 
+                // No concurrent reader while dispatching. Check for EOF only
+                // when a handler needs it, without consuming a subsequent frame.
+                request.IsDisconnected = () => ct.IsCancellationRequested ||
+                    (client.Poll(0, SelectMode.SelectRead) && client.Available == 0);
                 await DispatchAsync(stream, request, receivedAt).ConfigureAwait(false);
             }
         }

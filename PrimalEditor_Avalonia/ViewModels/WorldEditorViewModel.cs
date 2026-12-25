@@ -581,7 +581,12 @@ public class WorldEditorViewModel : Document, ISceneEntityContext, IDeferredCont
                 // teardown. Anything that needs the legacy
                 // CreateGameEntity path should call those APIs
                 // explicitly during creation, never from a scene-swap.
-                SceneSynchronizer.Teardown();
+                // Retain imported IDs while moving between scenes of this project.
+                // Reimporting the same textures consumes new layers in the live GPU array.
+                // AssignProject replaces Project before changing ActiveScene.
+                bool keepAssets = _project != null && _activeScene != null && value != null &&
+                    _project.Scenes.Contains(_activeScene) && _project.Scenes.Contains(value);
+                SceneSynchronizer.Teardown(keepProjectAssets: keepAssets);
                 if (_activeScene != null)
                     _activeScene.PropertyChanged -= OnActiveScenePropertyChanged;
                 _activeScene = value;
@@ -601,7 +606,7 @@ public class WorldEditorViewModel : Document, ISceneEntityContext, IDeferredCont
                     }
                     if (NativeEngineBridge.IsLoaded)
                     {
-                        SceneSynchronizer.Sync(_activeScene);
+                        SceneSynchronizer.Sync(_activeScene, keepProjectAssets: keepAssets);
                         ApplyActiveSceneLightmapToNative();
                     }
                     SceneEnvironmentViewModel.Attach(_activeScene.Environment);

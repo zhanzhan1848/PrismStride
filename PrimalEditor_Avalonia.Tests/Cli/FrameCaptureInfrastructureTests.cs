@@ -40,6 +40,32 @@ public sealed class FrameCaptureInfrastructureTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CaptureToFile_CancelledDuringEncoding_PreservesFileAndPreviousView(bool disconnect)
+    {
+        var path = Path.Combine(_dir, "capture.png");
+        File.WriteAllText(path, "previous");
+        uint current = 1;
+        bool closed = false;
+        var workflow = new CliRequest { IsDisconnected = () => closed };
+        var request = workflow.ForStep("wf-0", "editor.pass-capture", default);
+        var error = Assert.Throws<CliError>(() =>
+            FrameCaptureCommands.CaptureToFile(path, request, current, 2, false, view => current = view, pending =>
+            {
+                Assert.Equal(2u, current);
+                File.WriteAllText(pending, "late");
+                if (disconnect) closed = true;
+                else request.DeadlineUptimeMs = Environment.TickCount64;
+                return true;
+            }));
+        Assert.Equal(CliErrorCodes.EngineError, error.Code);
+        Assert.Equal(1u, current);
+        Assert.Equal("previous", File.ReadAllText(path));
+        Assert.Single(Directory.GetFiles(_dir));
+    }
+
+    [Theory]
     [InlineData(0x0000, 0f)]          // +0
     [InlineData(0x8000, -0f)]         // -0
     [InlineData(0x3C00, 1f)]          // 1.0

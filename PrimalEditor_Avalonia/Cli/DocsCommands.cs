@@ -99,7 +99,7 @@ public sealed class WorkflowCommands
                       "steps 每项 {\"verb\":\"…\",\"params\":{…}}；只接受本 Registry 已注册的 verb（白名单即安全）。" +
                       "steps 内联传入，或 file 给出 JSON 文件路径。编辑类步骤会进 undo 栈，与手工执行一致。",
         Example = """{"steps":[{"verb":"scene.tree"},{"verb":"editor.ping"}]}""")]
-    public object WorkflowRun(string? file = null, WorkflowStep[]? steps = null)
+    public object WorkflowRun(string? file = null, WorkflowStep[]? steps = null, CliRequest? request = null)
     {
         if (steps == null || steps.Length == 0)
         {
@@ -139,6 +139,7 @@ public sealed class WorkflowCommands
         if (steps!.Length > 64)
             throw CliError.InvalidParams("steps 上限 64", "拆分成多次 workflow.run");
 
+        request ??= new CliRequest();
         var results = new List<object>();
         foreach (var (step, index) in steps!.Select((s, i) => (s, i)))
         {
@@ -148,12 +149,9 @@ public sealed class WorkflowCommands
                 throw CliError.NotFound($"verb '{step.Verb}'",
                     "用 editor.schema 查看可用命令（注意 workflow 只能调用已注册 verb）");
 
-            var response = _registry.InvokeAsync(new Primal.CliFramework.CliRequest
-            {
-                Id = $"wf-{index}",
-                Verb = step.Verb!,
-                Params = step.Params ?? System.Text.Json.JsonSerializer.SerializeToElement(new { }),
-            }).GetAwaiter().GetResult();
+            var child = request.ForStep($"wf-{index}", step.Verb!,
+                step.Params ?? System.Text.Json.JsonSerializer.SerializeToElement(new { }));
+            var response = _registry.InvokeAsync(child).GetAwaiter().GetResult();
 
             results.Add(new
             {

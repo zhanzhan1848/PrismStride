@@ -690,6 +690,13 @@ public:
     // will pass to ForwardSceneRenderer. Used by GlobalSDFMeshNode to pick
     // the matching triple-buffer slot for SurfaceNets writes.
     u64 GetFrameCount() const { return frameCount_; }
+    const math::m4x4& FrameViewMatrix() const { return view_matrix_; }
+    const math::m4x4& FrameProjectionMatrix() const { return proj_matrix_; }
+
+    // The editor can replace every live entity without replacing default_scene_.
+    // Keep current_scene_ and pending work intact. The next render follows the
+    // normal scene-switch drain, cache reset and retry path.
+    void InvalidateSceneBinding() { last_bound_scene_ = nullptr; }
 
     // Diagnostic phase boundary: retain prepared geometry, recreate GI state
     // on the next render. Requires the opt-in comparison capture environment.

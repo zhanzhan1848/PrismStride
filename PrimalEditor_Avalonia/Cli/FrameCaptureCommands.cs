@@ -239,21 +239,24 @@ public sealed class FrameCaptureCommands
             throw new CliError(CliErrorCodes.EngineError, "严格捕获需要已就绪的编辑器相机和有效视图");
 
         var world = EditorServices.WorldEditor;
+        var sceneGeneration = world?.SceneGeneration;
+        var sceneGuid = world?.ActiveScene?.Guid.Value;
+        var expectedWorld = world?.SceneSynchronizer.NativeWorldGeneration(world.ActiveScene) ?? 0;
         string resolved = Path.GetFullPath(path);
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(resolved)!);
-            var result = CaptureWithView(previous, requested, restore, NativeEngineBridge.PipelineSetPassDebugView, () =>
+            var result = CaptureToFile(resolved, request, previous, requested, restore,
+                NativeEngineBridge.PipelineSetPassDebugView, pending =>
             {
-                request?.ThrowIfExpired();
-                if (!viewport.TryCaptureScreenshot(resolved, strict ? requested : null,
-                        out int width, out int height, out ulong frame))
+                if (!viewport.TryCaptureScreenshot(pending, strict ? requested : null, expectedWorld,
+                        out int width, out int height, out var receipt))
                     throw new CliError(CliErrorCodes.EngineError, $"截图失败，视图 {requestedName}",
                         strict ? "检查目标通道是否启用、严格捕获接口和本帧提交是否可用" : "检查视口和文件写入权限");
-                var captured = new { width, height, frame, bytes = new FileInfo(resolved).Length,
+                if (!ReferenceEquals(world, EditorServices.WorldEditor) || sceneGeneration != world?.SceneGeneration ||
+                    (strict && receipt.WorldGeneration != world?.SceneSynchronizer.NativeWorldGeneration(world.ActiveScene)))
+                    throw new CliError(CliErrorCodes.EngineError, "截图期间已切换场景");
+                return new { width, height, receipt, bytes = new FileInfo(pending).Length,
                     forward = NativeEngineBridge.PipelineIsEditorMode() };
-                request?.ThrowIfExpired();
-                return captured;
             });
             // Keep the original view/viewIndex fields as the post-command state for older clients.
             var active = NativeEngineBridge.PipelineGetPassDebugView();
@@ -266,18 +269,52 @@ public sealed class FrameCaptureCommands
                 viewIndex = active,
                 restored = restore && !string.IsNullOrWhiteSpace(view) && active == previous,
                 requestedView = requestedName,
-                capturedView = strict ? requestedName : null,
-                sourceFrame = strict ? (ulong?)result.frame : null,
+                capturedView = strict ? NativeEngineBridge.PipelineGetPassDebugViewName(result.receipt.DebugView) : null,
+                sourceFrame = strict ? (ulong?)result.receipt.SourceFrame : null,
+                nativeWorldGeneration = strict ? (ulong?)result.receipt.WorldGeneration : null,
+                geometryRevision = strict ? (ulong?)result.receipt.GeometryRevision : null,
+                camera = strict ? new
+                {
+                    id = result.receipt.CameraId,
+                    viewColumnMajor = result.receipt.View,
+                    projectionColumnMajor = result.receipt.Projection
+                } : null,
                 result.forward, strict,
                 preset = world?.EditorRenderModeIndex,
-                sceneGuid = world?.ActiveScene?.Guid.Value,
-                sceneGeneration = world?.SceneGeneration
+                sceneGuid, sceneGeneration
             };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             throw new CliError(CliErrorCodes.EngineError, $"无法写入截图 {resolved}", ex.Message);
         }
+    }
+
+    // Native rendering and PNG encoding are synchronous. Publish by same-directory
+    // rename only after both finish, while failure can still unwind the view.
+    internal static T CaptureToFile<T>(string path, CliRequest? request, uint previous, uint requested,
+        bool restore, Action<uint> select, Func<string, T> capture)
+    {
+        request?.ThrowIfCancelled();
+        var directory = Path.GetDirectoryName(path)!;
+        Directory.CreateDirectory(directory);
+        var pending = Path.Combine(directory, $".primal-{Guid.NewGuid():N}.tmp");
+        return CaptureWithView(previous, requested, restore, select, () =>
+        {
+            try
+            {
+                request?.ThrowIfCancelled();
+                var result = capture(pending);
+                request?.ThrowIfCancelled();
+                File.Move(pending, path, overwrite: true);
+                return result;
+            }
+            catch
+            {
+                File.Delete(pending);
+                throw;
+            }
+        });
     }
 
     // Commands run synchronously on the UI thread. Each nested call owns just its own override.

@@ -595,16 +595,16 @@ public partial class EngineViewport3D : UserControl
     }
 
     public bool TryCaptureScreenshot(string absolutePath, out int width, out int height)
-        => TryCaptureScreenshot(absolutePath, null, out width, out height, out _);
+        => TryCaptureScreenshot(absolutePath, null, 0, out width, out height, out _);
 
     // The UI thread holds the viewport lock from rendering through readback.
     // A strict request names the pass (including Off) whose draw must complete.
-    internal bool TryCaptureScreenshot(string absolutePath, uint? strictView, out int width, out int height,
-        out ulong sourceFrame)
+    internal bool TryCaptureScreenshot(string absolutePath, uint? strictView, ulong expectedWorld,
+        out int width, out int height, out NativeEngineBridge.DebugFrameReceipt receipt)
     {
         width = _renderTargetWidth;
         height = _renderTargetHeight;
-        sourceFrame = 0;
+        receipt = default;
         if (!NativeEngineBridge.IsLoaded || !_viewportInitialized) return false;
         if (_renderTarget == 0 || _host == null || !_host.IsReady) return false;
         if (!NativeEngineBridge.IsValidCamera(_cameraId)) return false;
@@ -617,8 +617,8 @@ public partial class EngineViewport3D : UserControl
                 // RWCB builds an editor camera view. Do not substitute it for a Play or scene camera.
                 if (_runtimePreview || IsLookingThroughSceneCamera) return false;
                 NativeEngineBridge.ClearDebugLines();
-                if (!NativeEngineBridge.PipelineRenderDebugFrameStrict(_renderTarget, _cameraId, surfaceId,
-                        view, out sourceFrame) ||
+                if (!NativeEngineBridge.PipelineRenderDebugFrameWithReceipt(_renderTarget, _cameraId, surfaceId,
+                        view, expectedWorld, out receipt) ||
                     !NativeEngineBridge.BlitRenderTargetToSurface(_renderTarget, surfaceId)) return false;
             }
             else if (!RenderFrameWhileLocked(surfaceId)) return false;

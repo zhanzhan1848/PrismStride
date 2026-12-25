@@ -5,6 +5,7 @@ has no world surface material attachment. Review the images separately.
 """
 import argparse
 import json
+import math
 from pathlib import Path
 import subprocess
 
@@ -14,7 +15,7 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def check(cli, socket, output):
+def check(cli, socket, output, scenes=None):
     output.mkdir(parents=True)
     source = None
     last_frame = -1
@@ -42,10 +43,14 @@ def check(cli, socket, output):
         require(data['strict'] and data['requestedView'] == data['capturedView'] == expected_view
                 and data['view'] == active and data['preset'] == preset, data)
         require(data['forward'] == (preset == 0 and expected_view == 'off'), data)
-        identity = data['sceneGuid'], data['sceneGeneration']
+        camera = data['camera']
+        for matrix in (camera['viewColumnMajor'], camera['projectionColumnMajor']):
+            require(len(matrix) == 16 and all(map(math.isfinite, matrix)) and any(matrix), camera)
+        identity = data['sceneGuid'], data['sceneGeneration'], data['nativeWorldGeneration']
         require(all(identity) and source in (None, identity) and data['sourceFrame'] > last_frame, data)
         require(path.stat().st_size == data['bytes'] > 0, data)
         source, last_frame = identity, data['sourceFrame']
+        return data
 
     for index, preset in enumerate((3, 0, 1, 2, 3)):
         call('editor.pass-view', view='albedo')
@@ -73,11 +78,35 @@ def check(cli, socket, output):
     finally:
         call('editor.pass-view', view='off')
 
+    if scenes:
+        from PIL import Image, ImageChops, ImageStat
+        first, other = scenes
+        original = source[0]
+        for name, path in [('away', other), ('back', first)]:
+            old = source
+            loaded = call('scene.load', path=str(path.resolve()))['scene']
+            require(loaded['isActive'] and loaded['sceneGuid'] != old[0], loaded)
+            source = None
+            result = capture(name, 'off', 'off', 3)
+            require(result['sceneGuid'] == loaded['sceneGuid'] and source[2] > old[2], result)
+        require(source[0] == original, source)
+        capture('back-albedo', 'albedo', 'off', 3, view='albedo')
+        # Same camera and material, allow a pixel of raster jitter. A different
+        # native generation alone cannot establish that texture bindings survived.
+        with Image.open(output / 'restored.png') as a, Image.open(output / 'back-albedo.png') as b:
+            a, b = a.convert('RGB'), b.convert('RGB')
+            require(a.size == b.size and a.getcolors(256) is None, 'Expected textured Sponza wall')
+            require(b.getcolors(256) is None, 'Texture missing after return to Sponza')
+            delta = ImageStat.Stat(ImageChops.difference(a, b)).mean
+            require(max(delta) < 10, f'Wall changed after returning to the same camera: {delta}')
+
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cli', type=Path, required=True)
     parser.add_argument('--socket', required=True)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--round-trip', type=Path, nargs=2, metavar=('ORIGINAL', 'OTHER'),
+                        help='Load the other scene, then return and check both native world changes.')
     args = parser.parse_args()
-    check(args.cli.resolve(), args.socket, args.output.resolve())
+    check(args.cli.resolve(), args.socket, args.output.resolve(), args.round_trip)

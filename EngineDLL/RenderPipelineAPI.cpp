@@ -753,6 +753,9 @@ EDITOR_INTERFACE u32 EntityGetWorldAABB(id::id_type id, f32* out_min, f32* out_m
 
 namespace {
 StandardRenderPipeline* g_owned_pipeline = nullptr;
+// The editor synchronizes its live ECS and submits captures on the same UI
+// thread. A generation is scoped to this engine process, not the scene GUID.
+u64 g_editor_world_generation = 0;
 
 // The offscreen World GI player is synchronous in both graph entries. Only
 // the opt-in smoke test borrows this fence, always after the previous ticket
@@ -1346,7 +1349,26 @@ EDITOR_INTERFACE u32 CreateVulkanWorldGIPipeline(u64 device_handle) {
     return CreateOwnedPipeline(device_handle, true);
 }
 
+// Publish only after a full scene sync. Incremental edits keep their world.
+EDITOR_INTERFACE u64 PipelinePublishEditorWorld(const u32* entities, u32 count) {
+    static u64 next_generation = 0;
+    g_editor_world_generation = 0;
+    if (!g_owned_pipeline || (count && !entities)) return 0;
+    for (u32 i = 0; i < count; ++i) {
+        const game_entity::entity_id entity{entities[i]};
+        if (!game_entity::entity_exists(entity)) return 0;
+    }
+    g_owned_pipeline->InvalidateSceneBinding();
+    g_editor_world_generation = ++next_generation;
+    return g_editor_world_generation;
+}
+
+EDITOR_INTERFACE void PipelineReleaseEditorWorld(u64 generation) {
+    if (g_editor_world_generation == generation) g_editor_world_generation = 0;
+}
+
 EDITOR_INTERFACE void DestroyStandardRenderPipeline() {
+    g_editor_world_generation = 0;
     stop_fluid_session();
     destroy_float_sphere_mesh_cache();
     if (g_owned_pipeline) {
@@ -2156,6 +2178,44 @@ EDITOR_INTERFACE u32 PipelineRenderDebugFrameStrict(u64 target_handle, u32 camer
         pipeline->GetFrameCount() != frame + 1 ||
         !pipeline->WasDebugViewDrawn()) return 0;
     *out_frame = frame;
+    return 1;
+}
+
+// Mirrors NativeEngineBridge.DebugFrameReceipt. Both matrices are column-major.
+struct DebugFrameReceipt {
+    u64 world_generation;
+    u64 source_frame;
+    u64 geometry_revision;
+    u32 camera_id;
+    u32 debug_view;
+    f32 view[16];
+    f32 projection[16];
+};
+static_assert(sizeof(DebugFrameReceipt) == 160);
+
+EDITOR_INTERFACE u32 PipelineRenderDebugFrameWithReceipt(u64 target, u32 camera_id, u32 surface_id,
+                                                         u32 view, u64 expected_world,
+                                                         DebugFrameReceipt* out) {
+    if (!out) return 0;
+    *out = {};
+    auto* pipeline = g_owned_pipeline;
+    if (!pipeline || !expected_world || expected_world != g_editor_world_generation) return 0;
+    u64 frame{};
+    if (!PipelineRenderDebugFrameStrict(target, camera_id, surface_id, view, &frame) ||
+        expected_world != g_editor_world_generation || pipeline->GetPassDebugView() != view) return 0;
+
+    // The strict entry has confirmed the graphics submission and command wait.
+    out->world_generation = g_editor_world_generation;
+    out->source_frame = frame;
+    out->geometry_revision = pipeline->GetCurrentScene()->GeometryRevision();
+    out->camera_id = camera_id;
+    out->debug_view = pipeline->GetPassDebugView();
+    for (u32 col = 0; col < 4; ++col) {
+        for (u32 row = 0; row < 4; ++row) {
+            out->view[4 * col + row] = prism::math::elem(pipeline->FrameViewMatrix(), col, row);
+            out->projection[4 * col + row] = prism::math::elem(pipeline->FrameProjectionMatrix(), col, row);
+        }
+    }
     return 1;
 }
 

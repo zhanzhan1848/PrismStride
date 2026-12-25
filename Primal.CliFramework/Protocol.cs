@@ -30,10 +30,27 @@ public sealed class CliRequest
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? DeadlineUptimeMs { get; set; }
 
+    // Supplied only by the local transport. A workflow step shares the
+    // connection and absolute deadline of its caller.
+    internal Func<bool>? IsDisconnected { get; set; }
+
+    public CliRequest ForStep(string id, string verb, JsonElement parameters) => new()
+    {
+        Id = id, Verb = verb, Params = parameters,
+        DeadlineUptimeMs = DeadlineUptimeMs, IsDisconnected = IsDisconnected,
+    };
+
     public void ThrowIfExpired()
     {
         if (DeadlineUptimeMs is long deadline && Environment.TickCount64 >= deadline)
             throw new CliError(CliErrorCodes.EngineError, $"命令 {Verb} 已超时");
+    }
+
+    public void ThrowIfCancelled()
+    {
+        ThrowIfExpired();
+        if (IsDisconnected?.Invoke() == true)
+            throw new CliError(CliErrorCodes.EngineError, $"命令 {Verb} 已取消");
     }
 
     [JsonIgnore]

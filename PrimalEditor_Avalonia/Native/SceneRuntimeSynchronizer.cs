@@ -39,6 +39,11 @@ public sealed class SceneRuntimeSynchronizer
     private readonly RuntimeAssetMap _assets;
     private readonly RuntimeMaterialMap _materials;
     private readonly List<GameEntity> _live = new();
+    private Scene? _nativeScene;
+    private ulong _nativeWorldGeneration;
+
+    internal ulong NativeWorldGeneration(Scene? scene) =>
+        ReferenceEquals(_nativeScene, scene) ? _nativeWorldGeneration : 0;
     private readonly Dictionary<AssetGuid, uint> _materialGraphIds = new();
     private readonly Dictionary<string, ulong> _worldTextureIds = new(StringComparer.OrdinalIgnoreCase);
     private ulong _defaultMaterialId;
@@ -213,6 +218,9 @@ public sealed class SceneRuntimeSynchronizer
 
     public void Teardown(bool keepProjectAssets = false)
     {
+        if (_nativeWorldGeneration != 0) _bridge.ReleaseEditorWorld(_nativeWorldGeneration);
+        _nativeWorldGeneration = 0;
+        _nativeScene = null;
         EndPlay();
 
         ClearAllSoftBodies();
@@ -301,15 +309,16 @@ public sealed class SceneRuntimeSynchronizer
         // avoids leaking a material id per toolbar click.
         if (_defaultMaterialId == 0) _defaultMaterialId = _bridge.CreateDefaultMaterial();
 
+        bool createdAll = true;
         foreach (var entity in RuntimeSceneExporter.Enumerate(scene.Entities))
         {
-            if (entity.EntityGuid.Value == Guid.Empty) continue;
+            if (entity.EntityGuid.Value == Guid.Empty) { createdAll = false; continue; }
             var position = entity.GetTransform();
             var entityId = _bridge.CreateEntity(
                 position?.PositionX ?? 0f,
                 position?.PositionY ?? 0f,
                 position?.PositionZ ?? 0f);
-            if (entityId == NativeEngineBridge.InvalidEntityId) continue;
+            if (entityId == NativeEngineBridge.InvalidEntityId) { createdAll = false; continue; }
             _entities.Register(entity.EntityGuid, entityId);
             _live.Add(entity);
         }
@@ -438,7 +447,15 @@ public sealed class SceneRuntimeSynchronizer
 
         // 稳定键注册表（2026-11-05 lightmap 稳定键计划）：场景激活/加载完成
         //（全部实体创建、网格绑定后）全量推送。
-        PushEntityIdentities();
+        if (PushEntityIdentities() && createdAll)
+        {
+            var ids = _entities.Enumerate().Select(pair => pair.Value).ToArray();
+            if (ids.Length == _live.Count)
+            {
+                _nativeWorldGeneration = _bridge.PublishEditorWorld(ids);
+                _nativeScene = scene;
+            }
+        }
     }
 
     // ---- 实体稳定键注册表推送（2026-11-05 lightmap 稳定键计划） ----
@@ -481,20 +498,21 @@ public sealed class SceneRuntimeSynchronizer
     /// 推送全量快照（幂等）。失败仅记日志不抛异常——引擎注册表保持旧态时
     /// bake 回退易失 runtime id 键（现行为），不阻塞场景同步。
     /// </summary>
-    private void PushEntityIdentities()
+    private bool PushEntityIdentities()
     {
-        if (!_bridge.IsLoaded) return;
+        if (!_bridge.IsLoaded) return false;
         try
         {
             var snapshot = BuildIdentitySnapshot(_entities, _bridge);
-            if (!_bridge.SetEntityIdentities(snapshot))
-                Logger.Warning(
-                    $"SceneRuntimeSynchronizer: identity push rejected ({snapshot.Length} entries) — engine registry stale");
+            if (_bridge.SetEntityIdentities(snapshot)) return true;
+            Logger.Warning(
+                $"SceneRuntimeSynchronizer: identity push rejected ({snapshot.Length} entries) — engine registry stale");
         }
         catch (Exception ex)
         {
             Logger.Error("SceneRuntimeSynchronizer: identity push failed", ex);
         }
+        return false;
     }
 
     private void BindSceneMesh(uint runtimeId, MeshRendererComponent meshRenderer)

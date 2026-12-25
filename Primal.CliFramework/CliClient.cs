@@ -93,12 +93,22 @@ public sealed class CliClient : IDisposable
         timeoutCts.CancelAfter(timeoutMs);
 
         var json = JsonSerializer.Serialize(request, CliCommandRegistry.JsonOptions);
-        await _stream.WriteAsync(FrameIO.EncodeFrame(json), timeoutCts.Token).ConfigureAwait(false);
-        await _stream.FlushAsync(timeoutCts.Token).ConfigureAwait(false);
+        try
+        {
+            await _stream.WriteAsync(FrameIO.EncodeFrame(json), timeoutCts.Token).ConfigureAwait(false);
+            await _stream.FlushAsync(timeoutCts.Token).ConfigureAwait(false);
 
-        var frame = await FrameIO.ReadFrameAsync(_stream, timeoutCts.Token).ConfigureAwait(false);
-        return JsonSerializer.Deserialize<CliResponse>(frame, CliCommandRegistry.JsonOptions)
-               ?? throw new IOException("Empty response frame");
+            var frame = await FrameIO.ReadFrameAsync(_stream, timeoutCts.Token).ConfigureAwait(false);
+            return JsonSerializer.Deserialize<CliResponse>(frame, CliCommandRegistry.JsonOptions)
+                   ?? throw new IOException("Empty response frame");
+        }
+        catch (OperationCanceledException)
+        {
+            // Signal cancellation to the host. A late or partially read
+            // response also makes this connection unsafe to reuse.
+            Dispose();
+            throw;
+        }
     }
 
     /// <summary>One-shot helper: connect (discovering if needed), invoke, disconnect.

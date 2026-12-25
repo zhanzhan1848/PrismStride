@@ -34,6 +34,8 @@ public static class NativeEngineBridge
         AIAssetPipelineSettings.AssertSize();
         // 同一契约覆盖实体稳定键注册表镜像（2026-11-05 lightmap 稳定键计划）。
         EntityIdentityC.AssertSize();
+        if (Marshal.SizeOf<DebugFrameReceipt>() != 160)
+            throw new InvalidOperationException("DebugFrameReceipt ABI size mismatch");
     }
 
     /// <summary>
@@ -534,6 +536,45 @@ public static class NativeEngineBridge
         if (!_isLoaded) return false;
         try { return _PipelineRenderDebugFrameStrict(target, cameraId, surfaceId, view, out sourceFrame) != 0; }
         catch (EntryPointNotFoundException) { return false; } // Older engines only support compatibility screenshots.
+    }
+
+    [DllImport("PrimalEngine", EntryPoint = "PipelinePublishEditorWorld", CallingConvention = CallingConvention.Cdecl)]
+    private static extern ulong _PipelinePublishEditorWorld([In] uint[] entities, uint count);
+
+    internal static ulong PipelinePublishEditorWorld(uint[] entities)
+    {
+        if (!_isLoaded) return 0;
+        try { return _PipelinePublishEditorWorld(entities, (uint)entities.Length); }
+        catch (EntryPointNotFoundException) { return 0; } // Older engines lack capture receipts.
+    }
+
+    [DllImport("PrimalEngine", EntryPoint = "PipelineReleaseEditorWorld", CallingConvention = CallingConvention.Cdecl)]
+    private static extern void _PipelineReleaseEditorWorld(ulong generation);
+
+    internal static void PipelineReleaseEditorWorld(ulong generation)
+    {
+        if (_isLoaded && generation != 0) _PipelineReleaseEditorWorld(generation);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct DebugFrameReceipt
+    {
+        public ulong WorldGeneration, SourceFrame, GeometryRevision;
+        public uint CameraId, DebugView;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 16)] public float[] View;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 16)] public float[] Projection;
+    }
+
+    [DllImport("PrimalEngine", EntryPoint = "PipelineRenderDebugFrameWithReceipt", CallingConvention = CallingConvention.Cdecl)]
+    private static extern uint _PipelineRenderDebugFrameWithReceipt(ulong target, uint cameraId, uint surfaceId,
+        uint view, ulong expectedWorld, out DebugFrameReceipt receipt);
+
+    internal static bool PipelineRenderDebugFrameWithReceipt(ulong target, uint cameraId, uint surfaceId,
+        uint view, ulong expectedWorld, out DebugFrameReceipt receipt)
+    {
+        receipt = default;
+        if (!_isLoaded || expectedWorld == 0) return false;
+        return _PipelineRenderDebugFrameWithReceipt(target, cameraId, surfaceId, view, expectedWorld, out receipt) != 0;
     }
 
     [DllImport("PrimalEngine", EntryPoint = "PipelineGetPassDebugView", CallingConvention = CallingConvention.Cdecl)]

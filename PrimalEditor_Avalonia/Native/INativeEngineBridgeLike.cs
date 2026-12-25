@@ -179,6 +179,9 @@ public interface INativeEngineBridgeLike
 
     /// <summary>清空引擎侧稳定键注册表（场景关闭/重同步前）。默认 no-op。</summary>
     void ClearEntityIdentities() { }
+
+    ulong PublishEditorWorld(uint[] entities) => 0;
+    void ReleaseEditorWorld(ulong generation) { }
 }
 
 public sealed class NativeEngineBridgeAdapter : INativeEngineBridgeLike
@@ -508,4 +511,6 @@ public sealed class NativeEngineBridgeAdapter : INativeEngineBridgeLike
         NativeEngineBridge.PipelineSetEntityIdentities(identities);
 
     public void ClearEntityIdentities() => NativeEngineBridge.PipelineClearEntityIdentities();
+    public ulong PublishEditorWorld(uint[] entities) => NativeEngineBridge.PipelinePublishEditorWorld(entities);
+    public void ReleaseEditorWorld(ulong generation) => NativeEngineBridge.PipelineReleaseEditorWorld(generation);
 }

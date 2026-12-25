@@ -137,6 +137,10 @@ on:
         description: 'Measure fixed-step Player display intervals with PID-filtered PresentMon (requires existing ETW access)'
         type: boolean
         default: false
+      player_input:
+        description: 'Check Player motion images using targeted Win32 window messages (no display or latency verdict)'
+        type: boolean
+        default: false
       large_worlds:
         description: 'Require frozen Bistro and joined Player worlds on this runner (PRIMAL_SCENE_SCALE_ROOT)'
         type: boolean
@@ -795,6 +799,19 @@ jobs:
           & $python.Source Testing/SceneScalability/check_player_window.py $player ci-out/dynamic-gi/rooms d3d12 "ci-out/player-window/$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT/d3d12" --draw-capture
           exit $LASTEXITCODE
 
+      - name: Check Player movement against recorded red panel positions
+        if: ${{ !cancelled() && inputs.player_input && steps.gi_inputs.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $player = (Resolve-Path 'Windows/Release/PrimalPlayer.exe').Path
+          $env:PRIMAL_SHADER_ROOT = Split-Path -Parent $player
+          $rc = 0
+          foreach ($api in 'vulkan', 'd3d12') {
+            python -B Testing/SceneScalability/check_windows_motion.py $player ci-out/dynamic-gi/rooms $api "ci-out/player-window/$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT/$api/motion"
+            if ($LASTEXITCODE -ne 0) { $rc = 1 }
+          }
+          exit $rc
+
       - name: Check the last addressable cluster and one over capacity
         if: ${{ !cancelled() && inputs.player_window }}
         shell: powershell
@@ -915,7 +932,7 @@ jobs:
           retention-days: 14
 
       - name: Upload Player window traces and target images
-        if: ${{ !cancelled() && (inputs.player_window || inputs.large_worlds || inputs.player_display) }}
+        if: ${{ !cancelled() && (inputs.player_window || inputs.large_worlds || inputs.player_display || inputs.player_input) }}
         uses: actions/upload-artifact@v4
         with:
           name: player-window-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}

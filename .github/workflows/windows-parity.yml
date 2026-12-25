@@ -787,6 +787,32 @@ jobs:
           & $python.Source Testing/SceneScalability/check_player_window.py $player ci-out/dynamic-gi/rooms d3d12 "ci-out/player-window/$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT/d3d12" --draw-capture
           exit $LASTEXITCODE
 
+      - name: Check the last addressable cluster and one over capacity
+        if: ${{ !cancelled() && inputs.player_window }}
+        shell: powershell
+        run: |
+          $player = (Resolve-Path 'Windows/Release/PrimalPlayer.exe').Path
+          $env:PRIMAL_SHADER_ROOT = Split-Path -Parent $player
+          $rc = 0
+          foreach ($api in 'vulkan', 'd3d12') {
+            python -B Testing/SceneScalability/check_dispatch_limit.py $player $api "ci-out/player-window/$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT/$api/limit"
+            if ($LASTEXITCODE -ne 0) { $rc = 1 }
+          }
+          exit $rc
+
+      - name: Profile fixed-step Player CPU and GPU submissions without readback (no display verdict)
+        if: ${{ !cancelled() && inputs.player_window && steps.gi_inputs.outcome == 'success' && env.PRIMAL_PARITY_HEAVY == '1' }}
+        shell: powershell
+        run: |
+          $player = (Resolve-Path 'Windows/Release/PrimalPlayer.exe').Path
+          $env:PRIMAL_SHADER_ROOT = Split-Path -Parent $player
+          $rc = 0
+          foreach ($api in 'vulkan', 'd3d12') {
+            python -B Testing/SceneScalability/check_player_window.py $player ci-out/dynamic-gi/rooms $api "ci-out/player-window/$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT/$api/submissions" --profile-submissions
+            if ($LASTEXITCODE -ne 0) { $rc = 1 }
+          }
+          exit $rc
+
       - name: Set up the editor runtime and Avalonia source generators
         if: ${{ !cancelled() && inputs.editor_window }}
         id: editor_sdk

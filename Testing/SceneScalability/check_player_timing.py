@@ -71,7 +71,40 @@ def surface_intervals(log, commands, frames, backend):
     return samples
 
 
-def check(directory, logic_steps=1560, expected_backend=None):
+def physical_display(log, backend, frame_count):
+    if "[WorldGI.Displayed]" not in log:
+        raise ValueError("physical display unmeasured")
+    reports = []
+    for line in re.findall(r"\[WorldGI.Displayed\] .*", log):
+        d = dict(re.findall(r"(\w+)=(\d+)", line))
+        n = int(d["id"])
+        if not WINDOW.start - 1 <= n < WINDOW.stop:
+            continue
+        if backend == "metal":
+            if not 0 < int(d["submit_ns"]) <= int(d["actual_ns"]):
+                raise ValueError(f"display before submission at {n}")
+        elif not n <= int(d["queried_id"]) <= frame_count:
+            raise ValueError(f"invalid display query at {n}")
+        reports.append(line)
+    reports.extend(line for line in log.splitlines() if "[WorldGI.DisplayTiming]" in line)
+    display, intervals = displayed_intervals("\n".join(reports), range(WINDOW.start - 1, WINDOW.stop - 1))
+    if not display["valid"]:
+        raise ValueError("missing, duplicate or nonmonotonic physical display intervals")
+    display["source"] = ("Metal drawable.presentedTime" if backend == "metal"
+                         else "VK_GOOGLE_display_timing.actualPresentTime")
+
+    count = streak = longest = 0
+    for ms in intervals.values():
+        streak = streak + 1 if ms > DISPLAY_BUDGET_MS else 0
+        longest = max(longest, streak)
+        count += ms > DISPLAY_BUDGET_MS
+    display["long_frames"] = dict(threshold_ms=DISPLAY_BUDGET_MS, count=count,
+                                  fraction=count / len(intervals), longest_run=longest)
+
+    return display
+
+
+def check(directory, logic_steps=1560, expected_backend=None, *, fixed_submissions=False):
     log = (directory / "player.log").read_text(errors="replace")
     backend = re.search(r"\[player\] active RHI backend=(\w+)", log)
     if not backend:
@@ -198,34 +231,12 @@ def check(directory, logic_steps=1560, expected_backend=None):
             main_spans[source] = command_ms(command, backend.group(1), g, previous_end)
             previous_end = command["end"]
 
-    if "[WorldGI.Displayed]" not in log:
-        raise ValueError("physical display unmeasured")
-    reports = []
-    for line in re.findall(r"\[WorldGI.Displayed\] .*", log):
-        d = dict(re.findall(r"(\w+)=(\d+)", line))
-        n = int(d["id"])
-        if not WINDOW.start - 1 <= n < WINDOW.stop:
-            continue
-        if backend.group(1) == "metal":
-            if not 0 < int(d["submit_ns"]) <= int(d["actual_ns"]):
-                raise ValueError(f"display before submission at {n}")
-        elif not n <= int(d["queried_id"]) <= len(clock):
-            raise ValueError(f"invalid display query at {n}")
-        reports.append(line)
-    reports.extend(line for line in log.splitlines() if "[WorldGI.DisplayTiming]" in line)
-    display, intervals = displayed_intervals("\n".join(reports), range(WINDOW.start - 1, WINDOW.stop - 1))
-    if not display["valid"]:
-        raise ValueError("missing, duplicate or nonmonotonic physical display intervals")
-    display["source"] = ("Metal drawable.presentedTime" if backend.group(1) == "metal"
-                         else "VK_GOOGLE_display_timing.actualPresentTime")
-
-    count = streak = longest = 0
-    for ms in intervals.values():
-        streak = streak + 1 if ms > DISPLAY_BUDGET_MS else 0
-        longest = max(longest, streak)
-        count += ms > DISPLAY_BUDGET_MS
-    display["long_frames"] = dict(threshold_ms=DISPLAY_BUDGET_MS, count=count,
-                                  fraction=count / len(intervals), longest_run=longest)
+    if fixed_submissions:
+        if any(int(row["step_count"]) != 1 for row in clock) or "[player] dryrun complete:" not in log:
+            raise ValueError("expected a deterministic fixed-step replay")
+        display = None
+    else:
+        display = physical_display(log, backend.group(1), len(clock))
 
     surfaces = surface_intervals(log, commands, WINDOW, backend.group(1)) if expected_backend or "[Player.SurfaceGPU]" in log else {}
     values = {}
@@ -239,6 +250,8 @@ def check(directory, logic_steps=1560, expected_backend=None):
         cpu = [r for r in audit["records"] if r["name"] in CPU_STAGES]
         if len(cpu) != len(CPU_STAGES) or {r["name"] for r in cpu} != CPU_STAGES:
             raise ValueError(f"missing or repeated CPU stage at {n}")
+        cpu.extend(r for r in audit["records"] if r["name"] in (
+            "render.report_graph_timing", "render.record_depth_history", "render.record_color_history"))
         gpu = passes[n]
         if not gpu or any(ms <= 0 for ms in gpu.values()):
             raise ValueError(f"missing or invalid GPU pass at {n}")
@@ -258,7 +271,8 @@ def check(directory, logic_steps=1560, expected_backend=None):
         for k, v in sample.items():
             values.setdefault(k, []).append(v)
     return dict(valid=True, directory=str(directory), backend=backend.group(1), scene=identity[1],
-                startup=dict(load_to_prepare_ms=(prepare-load)/1e6, prepare_to_ready_ms=(ready-prepare)/1e6),
+                startup=dict(dropped_steps=sum(int(c["dropped_steps"]) for c in clock[:WINDOW.start-1]),
+                             load_to_prepare_ms=(prepare-load)/1e6, prepare_to_ready_ms=(ready-prepare)/1e6),
                 camera=pose, camera_rotation_recorded=bool(rotation),
                 metrics={k: distribution(v) for k, v in values.items()},
                 physical_display=display, whole_frame_gpu_ms=None)
@@ -268,12 +282,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rounds", type=Path, nargs=2)
     parser.add_argument("--logic-steps", type=int, default=1560)
-    parser.add_argument("--backend", choices=("metal", "vulkan"), help="Require the actual backend and full pose")
+    parser.add_argument("--backend", choices=("metal", "vulkan", "d3d12"), help="Require the actual backend and full pose")
+    parser.add_argument("--fixed-submissions", action="store_true",
+                        help="Profile deterministic --dryrun CPU/GPU submissions only. No display claim.")
     args = parser.parse_args()
+    if args.fixed_submissions and not args.backend:
+        parser.error("--fixed-submissions requires --backend")
     results = []
     for directory in args.rounds:
         try:
-            results.append(check(directory, args.logic_steps, args.backend))
+            results.append(check(directory, args.logic_steps, args.backend, fixed_submissions=args.fixed_submissions))
         except (ValueError, KeyError, OSError, TypeError, OverflowError) as e:
             results.append(dict(directory=str(directory), valid=False, error=str(e)))
     valid = (all(r["valid"] for r in results) and args.rounds[0].resolve() != args.rounds[1].resolve()
@@ -283,9 +301,12 @@ def main():
     if valid:
         a, b = results
         noise = {k: abs(v["p95"] - b["metrics"][k]["p95"]) for k, v in a["metrics"].items()}
-        noise["physical_display_ms"] = abs(a["physical_display"]["interval_ms"]["p95"] -
-                                            b["physical_display"]["interval_ms"]["p95"])
+        if not args.fixed_submissions:
+            noise["physical_display_ms"] = abs(a["physical_display"]["interval_ms"]["p95"] -
+                                                b["physical_display"]["interval_ms"]["p95"])
     print(json.dumps(dict(valid=valid, rounds=results, p95_absolute_noise_ms=noise,
+                          measurement="fixed_step_submissions" if args.fixed_submissions else "real_time_display",
+                          physical_display_verified=valid and not args.fixed_submissions,
                           scope="Main GPU command excludes surface blit. Main-to-surface elapsed includes gaps. GPU passes can overlap. "
                                 "CPU stages nest, including wait in finish_submission. Do not sum durations."),
                      indent=2, allow_nan=False))

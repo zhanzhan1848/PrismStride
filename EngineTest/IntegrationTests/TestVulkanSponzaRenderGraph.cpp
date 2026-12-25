@@ -1470,12 +1470,13 @@ bool TestVulkanSponzaRenderGraph::LoadSponzaScene() {
     // touch RHI state and may not be thread-safe, so they stay on main
     // thread after the parallel decode phase completes.
     const u32 meshCount = (u32)sceneMeshes_.size();
-    // Like TestModularPipeline, share identical source textures inside this scene.
-    // This changes material array layer indices, so isolate the P1 comparison.
+    // Use the same opt-in source sharing for Vulkan visual runs and P1.
+    // Tracing must not be required to fit the source and array textures in memory.
     const auto* tracePath = std::getenv("PRIMAL_P1_TRACE");
-    const bool shareLinear = EnvEnabled("PRIMAL_P1_SHARE_LINEAR_MAPS") && tracePath && *tracePath &&
+    const bool shareLinear = EnvEnabled("PRIMAL_P1_SHARE_LINEAR_MAPS") &&
         (device_->GetPlatform() == RHIPlatform::Vulkan ||
-         (device_->GetPlatform() == RHIPlatform::D3D12 && EnvEnabled("PRIMAL_P1_D3D12_SCENE")));
+         (device_->GetPlatform() == RHIPlatform::D3D12 && tracePath && *tracePath &&
+          EnvEnabled("PRIMAL_P1_D3D12_SCENE")));
     struct DecodedTex {
         int width{0}, height{0};
         std::unique_ptr<unsigned char[], decltype(&stbi_image_free)> data{nullptr, stbi_image_free};
@@ -1483,6 +1484,7 @@ bool TestVulkanSponzaRenderGraph::LoadSponzaScene() {
         std::string source;
     };
     std::vector<DecodedTex> decAlbedo(meshCount), decNormal(meshCount), decORM(meshCount);
+    std::atomic<bool> ormExtentMismatch{false};
     // §13/§14：per-mesh 平均色（方案 A 回退值）——stbi 释放前计算（此前
     // 读已释放内存属 UB，堆运气下碰巧正确，本轮修正）。
     std::vector<std::array<float, 3>> avgAlbedo(meshCount, {1.0f, 1.0f, 1.0f});
@@ -1553,9 +1555,10 @@ bool TestVulkanSponzaRenderGraph::LoadSponzaScene() {
             DecodedTex rough, metal;
             decode(deriveSibling(kRoughSuf, 2), rough);
             decode(deriveSibling(kMetalSuf, 2), metal);
-            if (shareLinear && rough.valid && metal.valid &&
+            if (rough.valid && metal.valid &&
                 (rough.width != metal.width || rough.height != metal.height)) {
                 PRIMAL_LOG_STREAM(Error, "Render") << "[Sponza] mismatched roughness and metallic extents";
+                ormExtentMismatch = true;
                 return;
             }
             if (rough.valid || metal.valid) {
@@ -1587,6 +1590,7 @@ bool TestVulkanSponzaRenderGraph::LoadSponzaScene() {
     const auto decodeStart = upload_audit::Start(audit);
     auto decodeHandle = prism::jobsystem::JobSystem::ParallelForWithThread(meshCount, decodeJob);
     prism::jobsystem::JobSystem::Wait(decodeHandle);
+    if (ormExtentMismatch) return false;
     if (audit) audit->decodeNs = upload_audit::Now() - decodeStart;
     auto t1 = std::chrono::high_resolution_clock::now();
     std::chrono::duration<double, std::milli> decodeMs = t1 - t0;

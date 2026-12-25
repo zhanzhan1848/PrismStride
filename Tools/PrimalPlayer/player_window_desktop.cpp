@@ -13,6 +13,10 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #if defined(_WIN32) || defined(__linux__)
 
 namespace
@@ -108,6 +112,14 @@ void* PlayerWindowCreate(int width, int height, const char* title, int resizable
     const auto* timing = std::getenv("PRIMAL_PLAYER_PRESENT_TIMING");
     g_inputTiming = timing && std::strcmp(timing, "1") == 0;
     g_inputFrame = g_edge = g_logicEdge = g_pending = g_movement = 0;
+    if (g_inputTiming) {
+        DWORD session = 0;
+        const bool known = ProcessIdToSessionId(GetCurrentProcessId(), &session) != FALSE;
+        PRIMAL_LOG_STREAM(Info, "Player") << "[Player.Desktop] session_known=" << known
+            << " active_console=" << (known && session == WTSGetActiveConsoleSessionId())
+            << " remote=" << (GetSystemMetrics(SM_REMOTESESSION) != 0)
+            << " foreground=" << (GetForegroundWindow() == g_host->GetNativeSurface().handle);
+    }
 #endif
     g_input = {};
     g_pointer_x = g_pointer_y = 0.f;

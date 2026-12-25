@@ -44,9 +44,7 @@ def check_panel(directory, receipt):
             raise ValueError(f'Expected illuminated red panel at center of {image}, got {receipt[key]}')
 
 
-def replay(player, world, backend, output, *, draw_capture=False, hud=False, gallery=False):
-    last = 21 if gallery else 40
-    output.mkdir(parents=True)
+def fixture_env(gallery):
     env = dict(os.environ, PRIMAL_PRESENT_DIAG='1', PRIMAL_TONE_ADAPT='0', PRIMAL_TONE_EV='0',
                PRIMAL_RENDER_SCALE='.5')
     if gallery:
@@ -56,6 +54,39 @@ def replay(player, world, backend, output, *, draw_capture=False, hud=False, gal
         env.update(PRIMAL_GI_VIS_DIVISOR='4', PRIMAL_SC_RADIOSITY_STRIDE='4',
                    PRIMAL_VK_WORLD_BOUNCE_REUSE='1', PRIMAL_VK_WORLD_BOUNCE_SAMPLES='256',
                    PRIMAL_VK_WORLD_BOUNCE_SPACING='64', PRIMAL_VK_WORLD_SKY_SAMPLES='0')
+    return env
+
+
+def profile_submissions(player, rooms, backend, output):
+    """Run separate, unrecorded fixed steps on hosts without a display clock."""
+    world = rooms / 'panel-world/project.primalworld'
+    env = fixture_env(False)
+    for key in ('LUMEN_COMPARE_DIR', 'PRIMAL_PRESENT_CAPTURE_PNG'):
+        env.pop(key, None)
+    env.update(PRIMAL_PLAYER_PRESENT_TIMING='1', PRIMAL_VK_PRESENT_TIMING='1', PRIMAL_FRAME_TIMING='1',
+               PRIMAL_PLAYER_STAGE_TIMING='1', PRIMAL_CPU_STALL_AUDIT='1')
+    output.mkdir(parents=True)
+    (output / 'inputs.sha').write_text(''.join(
+        f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n'
+        for p in (player, player.with_name('EngineDLL.dll'), world)))
+    # Allow the three outstanding timestamp slots to resolve after frame 720.
+    for directory in (output / 'a1', output / 'a2'):
+        directory.mkdir()
+        with (directory / 'player.log').open('wb') as log:
+            subprocess.run([player, '--backend', backend, '--world-gi', '--world', world, '--fixed',
+                            '--width', '1920', '--height', '1080', '--dryrun', '724',
+                            '--clock-trace', directory / 'clock.csv'], env=env, stdout=log,
+                           stderr=subprocess.STDOUT, check=True, timeout=240)
+    with (output / 'summary.json').open('wb') as report:
+        subprocess.run([sys.executable, '-B', Path(__file__).with_name('check_player_timing.py'),
+                        output / 'a1', output / 'a2', '--backend', backend, '--logic-steps', '724',
+                        '--fixed-submissions'], stdout=report, check=True)
+
+
+def replay(player, world, backend, output, *, draw_capture=False, hud=False, gallery=False):
+    last = 21 if gallery else 40
+    output.mkdir(parents=True)
+    env = fixture_env(gallery)
     if draw_capture:
         # These receipts attribute work to submitted frames. The synchronous
         # draw readback makes this replay unsuitable for performance samples.
@@ -204,6 +235,10 @@ if __name__ == '__main__':
     parser.add_argument('backend', choices=('vulkan', 'metal', 'd3d12'))
     parser.add_argument('output', type=Path)
     parser.add_argument('--draw-capture', action='store_true', help='Record frame 40 draw inputs and compare a HUD replay')
+    parser.add_argument('--profile-submissions', action='store_true', help='Windows fixed-step CPU and GPU only, no capture or display verdict')
     parser.add_argument('--gallery', action='store_true', help='Use a cooked gallery world directory and check frame 21 with and without HUD')
     args = parser.parse_args()
-    check(args.player.resolve(), args.rooms.resolve(), args.backend, args.output.resolve(), args.draw_capture, args.gallery)
+    if args.profile_submissions:
+        profile_submissions(args.player.resolve(), args.rooms.resolve(), args.backend, args.output.resolve())
+    else:
+        check(args.player.resolve(), args.rooms.resolve(), args.backend, args.output.resolve(), args.draw_capture, args.gallery)

@@ -7518,6 +7518,7 @@ void R34UavWriteProbe(rhi::RHIDeviceBase* device, rhi::ResourceHandle srcTex,
 // The sequence identifies the graph's timestamp recording/resolution, not display.
 static void AuditGraphTiming(RenderGraph& graph, u64 frame, const char* entry) {
     if (!cpu_stall_audit::Timing() || !cpu_stall_audit::state.active) return;
+    cpu_stall_audit::Scope phase("render.report_graph_timing");
     const bool fresh = graph.HasFreshTimestampResults();
     std::ostringstream out;
     out << "[CPU_STALL_RG] {\"frame\":" << frame
@@ -10644,6 +10645,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     CaptureDrawGBuffer(device_, cmd, gpuDraw, scene_snapshot_.get());
 
     if (depth_history_ && gpuDraw.IsInitialized()) {
+        cpu_stall_audit::Scope phase("render.record_depth_history");
         if (depth_history_->StoreCurrentFrameDepth(gpuDraw.GetGBufferDepthSampleable(), cmd, static_cast<u32>(frameCount_))) {
             // Depth copy for frame N landed — cache frame N's view-projection so
             // next frame's TAA can reproject against this depth (the buffer the
@@ -10653,6 +10655,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
         }
     }
     if (color_history_ && deferred_module_) {
+        cpu_stall_audit::Scope phase("render.record_color_history");
         color_history_->StoreCurrentFrameColor(
             deferred_module_->GetOutputTexture(cbIdx), cmd, static_cast<u32>(frameCount_));
     }

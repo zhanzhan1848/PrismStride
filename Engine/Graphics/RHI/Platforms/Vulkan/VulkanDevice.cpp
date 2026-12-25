@@ -1925,11 +1925,19 @@ bool VulkanDevice::createLogicalDevice() {
         audit_present_id_ = 0;
         const char* displayTiming = std::getenv("PRIMAL_VK_PRESENT_TIMING");
         if (displayTiming && std::strcmp(displayTiming,"1")==0) {
-            display_timing_enabled_ = std::any_of(avail.begin(),avail.end(),[](const auto& e) {
-                return std::strcmp(e.extensionName,VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME)==0;
-            });
+            const auto advertised = [&avail](const char* name) {
+                return std::any_of(avail.begin(), avail.end(), [name](const auto& e) {
+                    return std::strcmp(e.extensionName, name) == 0;
+                });
+            };
+            display_timing_enabled_ = advertised(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
             if (display_timing_enabled_) deviceExtensions.push_back(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
-            PRIMAL_LOG_STREAM(Info,"RHI") << "[WorldGI.DisplayTiming] extension_supported=" << display_timing_enabled_;
+            PRIMAL_LOG_STREAM(Info,"RHI") << "[WorldGI.DisplayTiming] extension_supported=" << display_timing_enabled_
+                << " advertised_ext_present_timing=" << advertised("VK_EXT_present_timing")
+                << " present_id=" << advertised("VK_KHR_present_id")
+                << " present_wait=" << advertised("VK_KHR_present_wait")
+                << " present_id2=" << advertised("VK_KHR_present_id2")
+                << " present_wait2=" << advertised("VK_KHR_present_wait2");
         }
         for (const auto& e : avail) {
             if (std::strcmp(e.extensionName, VK_EXT_SHADER_VIEWPORT_INDEX_LAYER_EXTENSION_NAME) == 0) {

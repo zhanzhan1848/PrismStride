@@ -166,6 +166,9 @@ def build_group_env(group_name, ppm_path, no_progress_secs):
     env["PRIMAL_SC_OWNER_CARD_DIRECTORY"] = "1"
     env["SPGI_DDGI_VISIBILITY"] = "2"
     env["PRIMAL_VK_ALBEDO_MIPS"] = "1"
+    # Keep identical linear maps resident once, including while the array
+    # copy is in flight on the 16 GiB mini. Preserve every material binding.
+    env["PRIMAL_P1_SHARE_LINEAR_MAPS"] = "1"
     env["PRIMAL_DDGI_TRAVERSAL_AUDIT"] = "0"
     env["SPONZA_MAX_FRAMES"] = "400"
     env["SPONZA_CAPTURE_FRAME"] = "350"
@@ -248,6 +251,7 @@ def run_group(group_name, repo, exe, out_dir, no_progress_secs, hard_cap_secs):
         "ppm_exists": ppm_exists,
         "ppm_sha256": ppm_sha,
         "direct_light_override": env.get("PRIMAL_DIRECT_LIGHT"),
+        "shared_linear_maps": env["PRIMAL_P1_SHARE_LINEAR_MAPS"] == "1",
     }
 
 

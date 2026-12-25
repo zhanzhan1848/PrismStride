@@ -862,7 +862,9 @@ bool StandardRenderPipeline::OnSceneChanged(const RenderScene& scene, bool first
     if (screen_probe_pass_ && screen_probe_pass_->IsInitialized()) {
         screen_probe_pass_->RequestTemporalReset();
     }
-    camera_cut_this_frame_ = true;   // switch is a cut for TAA purposes
+    // UpdatePerFrame computes the cut flag afresh, even for a same-pose switch.
+    prev_matrices_valid_ = false;
+    PostProcess::ResetTAAHistory();
 
     PRIMAL_LOG_STREAM(Info, "Render")
         << "[Lumen] Scene " << (first_bind ? "bound" : "switch")
@@ -916,7 +918,7 @@ void StandardRenderPipeline::ResetComparisonGIHistory() {
     gi_content_ready_frame_ = 0xFFFFFFFFu;
     sc_registration_done_ = false;
     sc_registration_deferred_frames_ = 0;
-    camera_cut_this_frame_ = true;
+    prev_matrices_valid_ = false;
     PostProcess::ResetTAAHistory();
     settings_dirty_ = true; // ApplyConfigChanges recreates Lumen passes.
     PRIMAL_LOG_STREAM(Info, "Render") << "[LUMEN_COMPARE] GI history reset after raster preparation" << std::endl;
@@ -5185,6 +5187,18 @@ bool StandardRenderPipeline::ResolvePassDebugViewSource(
     return out_source.IsValid();
 }
 
+bool StandardRenderPipeline::CanTraceScreenReflections() const {
+    if (!settings_.quality.enable_ssr || !hzb_system_ || !frameCount_) return false;
+    // A viewport change can precede recreation of the full-resolution inputs.
+    // A skipped frame also breaks the consecutive-frame SSR history chain.
+    const auto size = hzb_system_->GetMipDimensions(0);
+    u32 width{}, height{};
+    return size.x == render_width_ && size.y == render_height_ &&
+           device_->GetTextureSize(nanite::GPUDrivenDrawPipeline::Get().GetGBufferDepthSampleable(),
+                                   width, height) &&
+           width == render_width_ && height == render_height_;
+}
+
 void StandardRenderPipeline::ResizeSSAOForGBuffer(RenderGraph& graph, ResourceHandle normal,
                                                         ResourceHandle depth) {
     if (!ssao_pass_ || !ssao_pass_->IsTransientRequested() || !NeedsScreenSpaceAO()) return;
@@ -6058,7 +6072,7 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
     // reflection-color texture that FusionComposite blends additively into the
     // scene. GBuffer ORM (.g=roughness, .b=metallic) gates reflection strength.
     PostProcess::SSRPassData ssrOut;
-    if (!lmMutex && settings_.quality.enable_ssr && hzb_system_ && frameCount_ > 0) {
+    if (!lmMutex && CanTraceScreenReflections()) {
         RGResourceHandle hdrSSR;
         if (deferredOut.deferred_output_rg.IsValid()) {
             hdrSSR = deferredOut.deferred_output_rg;
@@ -6076,7 +6090,7 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
         math::m4x4 invProj = Inverse(proj_matrix_);
         ssrOut = PostProcess::AddSSRPass(graph, hdrSSR, depthSSR, hzbSSR, velSSR, ormSSR,
             render_width_, render_height_, static_cast<u32>(frameCount_),
-            proj_matrix_, invProj, settings_.ssr);
+            proj_matrix_, invProj, settings_.ssr, hzb_system_->GetMipLevels(), camera_cut_this_frame_);
     }
 
     // ========================================================================
@@ -9380,7 +9394,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         // Trace → Temporal → Upsample. Output is a pure reflection-color texture
         // (RGBA16F: RGB=reflection, A=strength). FusionComposite blends it in.
         PostProcess::SSRPassData ssrOutRWCB;
-        if (!lmMutex && settings_.quality.enable_ssr && hzb_system_ && frameCount_ > 0) {
+        if (!lmMutex && CanTraceScreenReflections()) {
             RGResourceHandle hdrSSR;
             if (deferredOut.deferred_output_rg.IsValid()) {
                 hdrSSR = deferredOut.deferred_output_rg;
@@ -9395,7 +9409,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             math::m4x4 invProjRWCB = Inverse(proj_matrix_);
             ssrOutRWCB = PostProcess::AddSSRPass(graph, hdrSSR, depthSSR, hzbSSR, velSSR, ormSSR,
                 render_width_, render_height_, static_cast<u32>(frameCount_),
-                proj_matrix_, invProjRWCB, settings_.ssr);
+                proj_matrix_, invProjRWCB, settings_.ssr, hzb_system_->GetMipLevels(), camera_cut_this_frame_);
         }
 
         // --- Fluid Render ---

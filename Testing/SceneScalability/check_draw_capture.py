@@ -22,7 +22,38 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def decode(directory, report, require_emission=False):
+def check_ssr(directory, frame, backend, gallery, orm, resource, data):
+    width, height = resource['width'], resource['height']
+    require((width, height, resource['format']) == (1920, 1080, 55) and len(data) == width * height * 8,
+            'Expected full-resolution RGBA16F SSR')
+    # FusionCompositeModule exports the live descriptor list only on Vulkan.
+    slot = None
+    if backend == 'vulkan':
+        inputs = json.loads((directory / 'environment-composite-inputs.json').read_text())
+        slot = [b['resource'] for b in inputs['bindings'] if b['binding'] == 3]
+        require(inputs['frame'] == frame and slot == [resource['physical']] and slot[0] != inputs['black_resource'],
+                'FusionComposite slot 3 does not reference the current SSR output')
+    result = dict(sha256=hashlib.sha256(data).hexdigest(), slot3=slot[0] if slot else None)
+    if not gallery:
+        require(data.count(0) == len(data), 'Unexpected reflection on the fully rough panels')
+        return dict(result, all_zero=True)
+
+    # Sample the same 16-pixel grid on all backends, including misses.
+    require(len(orm) == width * height * 4, 'Expected full-resolution ORM for SSR')
+    hits = samples = 0
+    for y in range(8, height, 16):
+        for x in range(8, width, 16):
+            pixel = struct.unpack_from('<4e', data, (y * width + x) * 8)
+            require(all(map(math.isfinite, pixel)) and 0 <= pixel[3] <= 1, f'Invalid SSR at {x},{y}')
+            if orm[(y * width + x) * 4 + 1] >= 217:  # roughness >= 0.85
+                require(pixel[3] == 0, f'SSR on a rough surface at {x},{y}')
+            samples += 1
+            hits += pixel[3] > .01 and max(pixel[:3]) > .001
+    require(hits, 'No reflected radiance in the gallery')
+    return dict(result, samples=samples, hits=hits)
+
+
+def decode(directory, report, require_emission=False, *, ssr_backend=None, gallery=False):
     meta = json.loads((directory / 'capture.json').read_text())
     native = json.loads((directory / 'culling.json').read_text())
     ordinal = meta['ordinal']
@@ -140,6 +171,9 @@ def decode(directory, report, require_emission=False):
             continue
         r, data = read('GI.GBuffer', name)
         require(r['width'] * r['height'] * r['bpp'] == len(data), f'Invalid {name} texture')
+        if ssr_backend and name == 'orm':
+            report['ssr'] = check_ssr(directory, meta['engine_frame'], ssr_backend, gallery, data,
+                                      *read('SSRPass', 'SSR_Reflection'))
         textures[name] = dict(width=r['width'], height=r['height'], format=r['format'],
                               file=r['file'], sha256=hashlib.sha256(data).hexdigest())
 

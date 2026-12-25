@@ -34,7 +34,8 @@ fn measured_fusion_composite(@builtin(global_invocation_id) id: vec3<u32>) {
     let r = roughness * vec4<f32>(-1., -.0275, -.572, .022) + vec4<f32>(1., .0425, 1.04, -.04);
     let a004 = min(r.x * r.x, exp2(-9.28 * noV)) * r.x + r.y;
     let ab = vec2<f32>(-1.04, 1.04) * a004 + r.zw;
-    let glossy = specular.rgb * (f0 * ab.x + ab.y) * (1. - roughness * roughness) * .75;
+    let specularResponse = f0 * ab.x + ab.y;
+    let glossy = specular.rgb * specularResponse * (1. - roughness * roughness) * .75;
     let ssrWeight = clamp(ssr.a, 0., 1.);
     let offscreenWeight = clamp(offscreen.a, 0., 1.);
     let ownership = environmentPolicy.x * clamp(environment.a, 0., 1.);
@@ -44,7 +45,7 @@ fn measured_fusion_composite(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let measured = environment.rgb * visibility * environmentPolicy.y;
     let fallback = mix(glossy, measured, ownership);
-    var reflection = ssr.rgb + offscreen.rgb * offscreenWeight * (1. - ssrWeight)
+    var reflection = ssr.rgb * specularResponse + offscreen.rgb * offscreenWeight * (1. - ssrWeight)
                   + fallback * (1. - ssrWeight) * (1. - offscreenWeight);
     if (environmentPolicy.z > .5) {
         indirect = vec3<f32>(0);

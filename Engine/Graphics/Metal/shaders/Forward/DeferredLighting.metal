@@ -909,13 +909,14 @@ fragment float4 fragmentFusion(
     float a004 = min(r.x * r.x, exp2(-9.28f * NoV)) * r.x + r.y;
     float2 ab = float2(-1.04f, 1.04f) * a004 + r.zw;
     float3 F0 = mix(float3(0.04f), albedo, metallic);
-    float3 reflection = ddgiSpec.rgb * (F0 * ab.x + ab.y);
+    float3 specularResponse = F0 * ab.x + ab.y;
+    float3 reflection = ddgiSpec.rgb * specularResponse;
     // (1 - roughness²) suppresses the double count with the diffuse indirect —
     // the widened lobe converges to E(N) which FusionIndirect already adds.
     reflection *= (1.0f - roughness * roughness) * 0.75f;
     // Host slots 0..6 match FusionCompositeModule. SSR RGB already carries
     // its producer strength; alpha only relinquishes the glossy fallback.
-    reflection = ssr.rgb + reflection * (1.0f - clamp(ssr.a, 0.0f, 1.0f));
+    reflection = ssr.rgb * specularResponse + reflection * (1.0f - clamp(ssr.a, 0.0f, 1.0f));
 
     // Beer-Lambert: attenuate scene by transmittance, add scattered light.
     // T8.13 sync: output HDR linear — Vulkan FusionComposite.frag parity
@@ -1071,13 +1072,14 @@ fragment float4 fragmentFusionEnvironment(
     float a004=min(r.x*r.x,exp2(-9.28f*nov))*r.x+r.y;
     float2 ab=float2(-1.04f,1.04f)*a004+r.zw;
     float3 f0=mix(float3(.04f),albedo,orm.b);
-    float3 glossy=ddgi.rgb*(f0*ab.x+ab.y)*(1.f-roughness*roughness)*.75f;
+    float3 specularResponse=f0*ab.x+ab.y;
+    float3 glossy=ddgi.rgb*specularResponse*(1.f-roughness*roughness)*.75f;
     float ssrW=clamp(ssr.a,0.f,1.f),offW=clamp(off.a,0.f,1.f);
     float environmentW=environmentParams.x*clamp(environment.a,0.f,1.f);
     float visibility=environmentParams.w>.5f?clamp(environmentVisibility.sample(s,in.uv).r,0.f,1.f):1.f;
     environment.rgb*=visibility;
     float3 fallback=mix(glossy,environment.rgb*environmentParams.y,environmentW);
-    float3 reflection=ssr.rgb+off.rgb*offW*(1.f-ssrW)+fallback*(1.f-ssrW)*(1.f-offW);
+    float3 reflection=ssr.rgb*specularResponse+off.rgb*offW*(1.f-ssrW)+fallback*(1.f-ssrW)*(1.f-offW);
     if(environmentParams.z>.5f){indirect=float3(0);reflection=environment.rgb*environmentParams.y*environmentW;}
     float3 f=f0+(float3(1)-f0)*pow(1.f-nov,5.f);
     float3 result=(scene+indirect*(1.f-orm.b)*(float3(1)-f)+reflection)*vol.a+vol.rgb;

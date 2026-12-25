@@ -28,7 +28,7 @@ struct SSRPassData {
  *          The output is a pure reflection-color texture (NOT blended into HDR).
  *          FusionComposite reads it and additively blends into the scene.
  *
- * @param hdrTexture         TAA-resolved HDR (reflection radiance source)
+ * @param hdrTexture         HDR reflection radiance source
  * @param depthTexture       Full-res depth (read in trace + upsample)
  * @param hzbTexture         Hierarchical Z buffer (read in trace)
  * @param velocityTexture    Per-pixel motion vectors (read in temporal)
@@ -38,6 +38,8 @@ struct SSRPassData {
  * @param proj               Current frame projection matrix
  * @param invProj            Inverse projection matrix
  * @param params             SSR tuning (strength, max_roughness, etc.)
+ * @param hzbMipLevels       Levels allocated by the HZB producer
+ * @param cameraCut          Discard the previous view's temporal history
  */
 const SSRPassData& AddSSRPass(RenderGraph& graph,
                               RGResourceHandle hdrTexture,
@@ -47,7 +49,7 @@ const SSRPassData& AddSSRPass(RenderGraph& graph,
                               RGResourceHandle gbufferOrmTexture,
                               u32 width, u32 height, u32 frameIndex,
                               const math::m4x4& proj, const math::m4x4& invProj,
-                              const SSRConfig& params);
+                              const SSRConfig& params, u32 hzbMipLevels, bool cameraCut);
 
 } // namespace PostProcess
 } // namespace prism::graphics

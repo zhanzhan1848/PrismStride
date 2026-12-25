@@ -9,7 +9,6 @@
 #include <fstream>
 #include <sstream>
 #include <iostream>
-#include <cmath>
 #include <optional>
 #include <cstdlib>
 #include "Engine/Common/CoreLogStream.h"
@@ -99,12 +98,13 @@ static std::vector<u8> LoadShaderBytes(RHIPlatform platform, const char* shaderN
     std::string src;
 #ifdef __EMSCRIPTEN__
     // Dawn/WGSL on web: use the Dawn shader loader.
-    auto lastSlash = std::string(lumenDir).find_last_of('/');
     path = std::string(shaderName);
     src = dawn::LoadWGSL(shaderName);
 #else
-    path = utils::ShaderRegistry::ResolveShaderPath(
-        utils::ShaderRegistry::GetShaderPath(platform, shaderName));
+    // The Forward renderer still uses the old root-level Metal shaders.
+    path = utils::ShaderRegistry::ResolveShaderPath(platform == RHIPlatform::Metal
+        ? utils::ShaderRegistry::GetLumenShaderPath(platform, shaderName)
+        : utils::ShaderRegistry::GetShaderPath(platform, shaderName));
     std::ifstream file(path);
     if (!file.is_open()) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[SSR] Shader empty: " << shaderName << " (path=" << path << ")" << std::endl;
@@ -145,30 +145,18 @@ static bool EnsurePipelines(RHIDeviceBase& device) {
         }
         ShaderHandle h = device.CreateShader(bytes.data(), bytes.size(),
                                              ShaderStage::Compute, entry);
-        PRIMAL_LOG_STREAM(Error, "Render") << "[SSR] LoadShader " << name << " -> handle=" << static_cast<u64>(h)
+        PRIMAL_LOG_STREAM(Info, "Render") << "[SSR] LoadShader " << name << " -> handle=" << static_cast<u64>(h)
                   << " (size=" << bytes.size() << " binary=" << isBinary << ")" << std::endl;
         return h;
     };
-
-    // Metal shader names: SSRPass.metal has the trace entry, SSRComposite.metal has upsample.
-    // The Metal trace entry is "ssr_trace" in SSRPass.metal; temporal is "ssr_temporal" in
-    // SSRTemporal.metal; upsample is "ssr_composite" in SSRComposite.metal.
-    // ShaderRegistry resolves "SSRPass" → SSRPass.metal, "SSRTemporal" → SSRTemporal.metal,
-    // "SSRComposite" → SSRComposite.metal. For Vulkan/Dawn we use the same names so the
-    // Lumen/ subdir lookup works.
-    // R13: D3D12 与 Vulkan 同名（镜像按 Vulkan 相对路径布局）。
-    const bool binaryNames = (platform == RHIPlatform::Vulkan || platform == RHIPlatform::D3D12);
-    const char* traceName    = (binaryNames || platform == RHIPlatform::Dawn) ? "SSRTrace" : "SSRPass";
-    const char* temporalName = binaryNames ? "SSRTemporal"  : "SSRTemporal";
-    const char* upsampleName = binaryNames ? "SSRComposite" : "SSRComposite";
 
     const char* traceEntry = "ssr_trace";
 #ifdef __EMSCRIPTEN__
     if (std::getenv("PRIMAL_DAWN_FORWARD_SHOWCASE")) traceEntry = "ssr_trace_showcase";
 #endif
-    ShaderHandle traceCS    = loadShader(traceName, traceEntry);
-    ShaderHandle temporalCS = loadShader(temporalName, "ssr_temporal");
-    ShaderHandle upsampleCS = loadShader(upsampleName, "ssr_composite");
+    ShaderHandle traceCS    = loadShader("SSRTrace", traceEntry);
+    ShaderHandle temporalCS = loadShader("SSRTemporal", "ssr_temporal");
+    ShaderHandle upsampleCS = loadShader("SSRComposite", "ssr_composite");
 
     if (traceCS == handles::INVALID_SHADER || temporalCS == handles::INVALID_SHADER ||
         upsampleCS == handles::INVALID_SHADER) {
@@ -294,7 +282,20 @@ static bool EnsurePipelines(RHIDeviceBase& device) {
     return true;
 }
 
-static void CreatePersistentTextures(RHIDeviceBase& device, u32 width, u32 height) {
+static bool CreatePersistentTextures(RHIDeviceBase& device, u32 width, u32 height) {
+    static u32 previousWidth = 0, previousHeight = 0;
+    if (previousWidth != width || previousHeight != height) {
+        auto release = [&](ResourceHandle& texture) {
+            if (texture != handles::INVALID_RESOURCE) device.DestroyTexture(texture);
+            texture = handles::INVALID_RESOURCE;
+        };
+        release(s_TraceTexture);
+        release(s_TemporalTexture);
+        for (auto& texture : s_TemporalHistory) release(texture);
+        s_LastHistoryFrame.reset();
+        previousWidth = width;
+        previousHeight = height;
+    }
     u32 halfW = width / 2;
     u32 halfH = height / 2;
 
@@ -312,9 +313,11 @@ static void CreatePersistentTextures(RHIDeviceBase& device, u32 width, u32 heigh
 
     if (s_TraceTexture == handles::INVALID_RESOURCE) s_TraceTexture = createHalfTex("SSR trace");
     if (s_TemporalTexture == handles::INVALID_RESOURCE) s_TemporalTexture = createHalfTex("SSR temporal");
-    for (u32 i = 0; i < MAX_FRAMES; ++i)
-        if (s_TemporalHistory[i] == handles::INVALID_RESOURCE)
-            s_TemporalHistory[i] = createHalfTex("SSR history");
+    for (auto& texture : s_TemporalHistory) {
+        if (texture == handles::INVALID_RESOURCE) texture = createHalfTex("SSR history");
+        if (texture == handles::INVALID_RESOURCE) return false;
+    }
+    return s_TraceTexture != handles::INVALID_RESOURCE && s_TemporalTexture != handles::INVALID_RESOURCE;
 }
 
 const SSRPassData& AddSSRPass(RenderGraph& graph,
@@ -325,7 +328,7 @@ const SSRPassData& AddSSRPass(RenderGraph& graph,
     RGResourceHandle gbufferOrmTexture,
     u32 width, u32 height, u32 frameIndex,
     const math::m4x4& proj, const math::m4x4& invProj,
-    const SSRConfig& ssrCfg) {
+    const SSRConfig& ssrCfg, u32 hzbMipLevels, bool cameraCut) {
 
     u32 fi = frameIndex % MAX_FRAMES;
     s_TraceSetIdx[fi] = 0;
@@ -335,8 +338,9 @@ const SSRPassData& AddSSRPass(RenderGraph& graph,
     static bool s_firstAddCall = true;
     if (s_firstAddCall) {
         s_firstAddCall = false;
-        PRIMAL_LOG_STREAM(Error, "Render") << "[SSR] AddSSRPass first call — frame=" << frameIndex
+        PRIMAL_LOG_STREAM(Info, "Render") << "[SSR] AddSSRPass first call — frame=" << frameIndex
                   << " w=" << width << " h=" << height
+                  << " hzbMips=" << hzbMipLevels
                   << " hdrValid=" << (hdrTexture != kInvalidRGResourceHandle)
                   << " depthValid=" << (depthTexture != kInvalidRGResourceHandle)
                   << " hzbValid=" << (hzbTexture != kInvalidRGResourceHandle)
@@ -345,14 +349,13 @@ const SSRPassData& AddSSRPass(RenderGraph& graph,
     }
 
     auto& device = graph.GetDevice();
-    if (!EnsurePipelines(device)) {
+    if (width < 3 || height < 3 || !hzbMipLevels || !EnsurePipelines(device) ||
+        !CreatePersistentTextures(device, width, height)) {
         // Do not advertise an unwritten reflection texture to FusionComposite.
         static const SSRPassData unavailable{};
         return unavailable;
     }
-    CreatePersistentTextures(device, width, height);
 
-    u32 hzbMipLevels = u32(std::ceil(std::log2(std::max(width, height))));
     u32 halfW = width / 2;
     u32 halfH = height / 2;
 
@@ -377,14 +380,14 @@ const SSRPassData& AddSSRPass(RenderGraph& graph,
         },
         [hdrTexture, depthTexture, hzbTexture, velocityTexture, gbufferOrmTexture,
          width, height, halfW, halfH, fi, histIdx,
-         hzbMipLevels, proj, invProj, frameIndex, ssrCfg]
+         hzbMipLevels, proj, invProj, frameIndex, ssrCfg, cameraCut]
          (const SSRPassData& data, RenderGraphContext& context) {
             static u32 s_execCount = 0;
             bool logThisFrame = (s_execCount < 3u);
             ++s_execCount;
 
             if (logThisFrame) {
-                PRIMAL_LOG_STREAM(Error, "Render") << "[SSR] Execute frame=" << frameIndex
+                PRIMAL_LOG_STREAM(Info, "Render") << "[SSR] Execute frame=" << frameIndex
                           << " tracePipe=" << static_cast<u64>(s_TracePipeline)
                           << " temporalPipe=" << static_cast<u64>(s_TemporalPipeline)
                           << " upsamplePipe=" << static_cast<u64>(s_UpsamplePipeline) << std::endl;
@@ -420,14 +423,16 @@ const SSRPassData& AddSSRPass(RenderGraph& graph,
             }
 
             if (hdrHandle == handles::INVALID_RESOURCE || depthHandle == handles::INVALID_RESOURCE ||
-                outPhys == handles::INVALID_RESOURCE) {
+                hzbHandle == handles::INVALID_RESOURCE || velocityHandle == handles::INVALID_RESOURCE ||
+                ormHandle == handles::INVALID_RESOURCE || outPhys == handles::INVALID_RESOURCE) {
                 if (logThisFrame) PRIMAL_LOG_STREAM(Error, "Render") << "[SSR] Execute abort: invalid resource handle" << std::endl;
+                context.Fail();
                 return;
             }
 
             // These persistent images are private to SSR. The graph only
             // transitions its declared inputs and output.
-            const bool hasHistory = s_LastHistoryFrame && frameIndex != 0 &&
+            const bool hasHistory = !cameraCut && s_LastHistoryFrame && frameIndex != 0 &&
                                     *s_LastHistoryFrame == frameIndex - 1;
             const ResourceHandle history = hasHistory ? s_TemporalHistory[histIdx] : s_TraceTexture;
             ResourceBarrier initial[3]{};
@@ -465,12 +470,23 @@ const SSRPassData& AddSSRPass(RenderGraph& graph,
                     auto* p = static_cast<TraceParamsCPU*>(s_TraceParamsMapped[fi]);
                     p->invProj = invProj;
                     p->proj = proj;
+                    // All SSR kernels unproject into -Z-forward view space. For
+                    // +Z cameras reflect the view basis on both sides of the
+                    // round trip. Clip-space depth stays in [0,1].
+                    if (math::elem(invProj, 3, 2) > 0.0f) {
+                        for (u32 i = 0; i < 4; ++i) {
+                            math::set_elem(p->proj, 2, i, -math::elem(proj, 2, i));
+                            math::set_elem(p->invProj, i, 2, -math::elem(invProj, i, 2));
+                        }
+                    }
                     p->screenSize = {(f32)width, (f32)height, 1.0f / width, 1.0f / height};
                     p->halfScreenSize = {(f32)halfW, (f32)halfH, 1.0f / halfW, 1.0f / halfH};
                     p->maxDistance = ssrCfg.max_trace_distance;
                     p->thickness = ssrCfg.thickness;
-                    p->nearPlane = 0.1f;
-                    p->farPlane = 1000.0f;
+                    const auto z = math::column(p->invProj, 2);
+                    const auto w = math::column(p->invProj, 3);
+                    p->nearPlane = -w.z / w.w;
+                    p->farPlane = -(z.z + w.z) / (z.w + w.w);
                     p->hzbMipLevels = hzbMipLevels;
                     p->frameIndex = frameIndex;
                     p->_pad0 = 0; p->_pad1 = 0;
@@ -524,8 +540,7 @@ const SSRPassData& AddSSRPass(RenderGraph& graph,
             // Sub-pass 2: Temporal (half-res)
             //   bindings: 0=spatial(trace), 1=history, 2=velocity, 3=output, 4=params
             // ============================================================
-            if (s_TemporalPipeline != handles::INVALID_PIPELINE &&
-                s_TemporalHistory[histIdx] != handles::INVALID_RESOURCE) {
+            {
                 struct TemporalParamsCPU {
                     f32 feedback;
                     u32 halfWidth;

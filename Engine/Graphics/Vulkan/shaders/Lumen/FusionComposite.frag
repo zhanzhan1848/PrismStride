@@ -67,17 +67,12 @@ void fusion_composite() {
     float NoV = clamp(ddgiSpec.a, 0.05, 1.0);
     vec2 ab = envBRDFApproxAB(roughness, NoV);
     vec3 F0 = mix(vec3(0.04), albedo, metallic);
-    vec3 ddgiGlossy = ddgiSpec.rgb * (F0 * ab.x + ab.y);
+    vec3 specularResponse = F0 * ab.x + ab.y;
+    vec3 ddgiGlossy = ddgiSpec.rgb * specularResponse;
     ddgiGlossy *= (1.0 - roughness * roughness) * 0.75;
 
-    // [R3 2026-09-20] 粗糙度接力整定：ssr.rgb 已在 SSRComposite 内乘过
-    // roughFade × strength(0.7)——旧 ×ssrW×0.25 是把强度二次衰减（v1 前
-    // SSR 默认关、该路径从未被消费）。ssr.rgb 本身随 ssrW→0 收敛到 0，
-    // 加法形态 + relay 兜底即为接力语义。
-    // [R4/R5] 屏幕外 specular（WRC 探针 / SC 卡片 specular trace）：生产端
-    // 已按 Fresnel 加权，仅在 SSR 未命中段 (1-ssrW) 接力；glossy relay 让出
-    // 已被屏幕外 specular 覆盖的份额。v1（reflOff=black）行为退化回
-    //   reflection = ssr.rgb + (1-ssrW)·ddgiGlossy。
+    // SSR carries incoming radiance weighted by hit confidence and strength.
+    // Apply the receiver's BRDF once. Offscreen specular already includes it.
     float ssrW = clamp(ssr.a, 0.0, 1.0);
     float offW = clamp(reflOff.a, 0.0, 1.0);
     // Alpha marks an evaluated surface, not brightness. Scale=0 must not
@@ -90,7 +85,7 @@ void fusion_composite() {
     environment.rgb *= environmentGeometryVisibility;
 
     vec3 fallbackReflection = mix(ddgiGlossy, environment.rgb * environmentParams.y, environmentWeight);
-    vec3 reflection = ssr.rgb
+    vec3 reflection = ssr.rgb * specularResponse
                     + reflOff.rgb * offW * (1.0 - ssrW)
                     + fallbackReflection * (1.0 - ssrW) * (1.0 - offW);
 

@@ -53,7 +53,8 @@ StageOutput main(StageInput input)
     float param_1 = NoV;
     float2 ab = envBRDFApproxAB(param, param_1);
     float3 F0 = lerp(0.04f.xxx, albedo, metallic.xxx);
-    float3 ddgiGlossy = ddgiSpec.xyz * ((F0 * ab.x) + ab.y.xxx);
+    float3 specularResponse = F0 * ab.x + ab.y.xxx;
+    float3 ddgiGlossy = ddgiSpec.xyz * specularResponse;
     ddgiGlossy *= ((1.0f - (roughness * roughness)) * 0.75f);
     float ssrW = clamp(ssr.w, 0.0f, 1.0f);
     float offW = clamp(reflOff.w, 0.0f, 1.0f);
@@ -74,7 +75,7 @@ StageOutput main(StageInput input)
     environment.y = _228.y;
     environment.z = _228.z;
     float3 fallbackReflection = lerp(ddgiGlossy, environment.xyz * environmentParams.y, environmentWeight.xxx);
-    float3 reflection = (ssr.xyz + ((reflOff.xyz * offW) * (1.0f - ssrW))) + ((fallbackReflection * (1.0f - ssrW)) * (1.0f - offW));
+    float3 reflection = (ssr.xyz * specularResponse + ((reflOff.xyz * offW) * (1.0f - ssrW))) + ((fallbackReflection * (1.0f - ssrW)) * (1.0f - offW));
     float3 F = F0 + ((1.0f.xxx - F0) * pow(1.0f - NoV, 5.0f));
     float kD = 1.0f - metallic;
     if (environmentParams.z > 0.5f)

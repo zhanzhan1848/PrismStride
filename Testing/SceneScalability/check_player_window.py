@@ -23,6 +23,8 @@ def check(player, rooms, backend, output, draw_capture=False, gallery=False):
         hud, overlay = replay(player, world, backend, output / 'hud', hud=True, draw_capture=True, gallery=gallery)
         if hud['draw']['visible_ids_sha256'] != result['draw']['visible_ids_sha256']:
             raise ValueError('HUD changed the visible cluster IDs or their draw order')
+        if result['draw']['ssr'] and hud['draw']['ssr']['sha256'] != result['draw']['ssr']['sha256']:
+            raise ValueError('HUD changed the reflection texture before composition')
         hud['first_hud'] = verify_hud(bare[0], overlay[0])
         hud.update(verify_hud(bare[1], overlay[1]))
         result['hud'] = hud
@@ -97,6 +99,9 @@ def replay(player, world, backend, output, *, draw_capture=False, hud=False, gal
                    LUMEN_COMPARE_CULL_STAGES='1', LUMEN_COMPARE_PASSES=(
                        'Culling.Result,Culling.AfterExpansion,Culling.AfterOcclusion,GI.GBuffer,'
                        'DeferredLighting,FusionIndirect,SurfaceCache.WorldLights'))
+        check_ssr = not any(env.get(key, '').startswith('0') for key in ('PRIMAL_REFL', 'PRIMAL_SSR'))
+        if check_ssr:
+            env['LUMEN_COMPARE_PASSES'] += ',SSRPass,FusionComposite.Inputs'
         env.pop('LUMEN_COMPARE_TEXTURE_ROIS', None)
     backbuffer = output / 'backbuffer.png'
     if backend == 'd3d12':
@@ -151,7 +156,8 @@ def replay(player, world, backend, output, *, draw_capture=False, hud=False, gal
             raise ValueError(f'DXGI backbuffer differs from the render target by up to {error} levels')
         result.update(backbuffer_max_rgb_error=error, backbuffer_sha256=hashlib.sha256(backbuffer.read_bytes()).hexdigest())
     if draw_capture:
-        result['draw'] = verify_draw(output / 'draw', text, int(rows[-1]['last_step']), gallery)
+        result['draw'] = verify_draw(output / 'draw', text, int(rows[-1]['last_step']), gallery,
+                                     ssr_backend=backend if check_ssr else None)
         frames = re.findall(r'\[Player.Stage\] kind=frame .*? frame=(\d+) step=(\d+) ', text)
         if frames != [(r['render_frame'], r['last_step']) for r in rows]:
             raise ValueError(f'Player stage trace and submitted frames disagree in {log}')
@@ -199,12 +205,12 @@ def check_gallery(pixels, text):
             raise ValueError(f'Missing gallery fabric around x={left}, colored samples={colored}')
 
 
-def verify_draw(directory, text, step, gallery=False):
+def verify_draw(directory, text, step, gallery=False, *, ssr_backend=None):
     from check_draw_capture import decode
     from report import capture
 
     report = {}
-    decode(directory / f'frame-{step}', report)
+    decode(directory / f'frame-{step}', report, ssr_backend=ssr_backend, gallery=gallery)
     receipt = re.findall(r'\[DrawCapture\] completed_frame=(\d+) slot=(\d+) command=(\d+) fence=(\d+)', text)
     if len(receipt) != 1:
         raise ValueError(f'Expected one completed draw, got {receipt}')
@@ -224,7 +230,7 @@ def verify_draw(directory, text, step, gallery=False):
     if report.get('environment_valid') is not False:
         raise ValueError('Neither fixture supplies a specular environment. Expected a zero IBL validity mask.')
     ids = json.dumps(report['visible_cluster_ids']).encode()
-    return dict(frame=frame, slot=slot, command=command, logic_step=step, visible=report['visible'],
+    return dict(frame=frame, slot=slot, command=command, logic_step=step, visible=report['visible'], ssr=report.get('ssr'),
                 visible_ids_sha256=hashlib.sha256(ids).hexdigest())
 
 

@@ -879,9 +879,11 @@ void Engine_Test::RenderFrame() {
     // HZB generation from depth buffer — needed for SSAO/SSR consumers.
     // (NoEffects/ShadowOnly skip — they're visualization modes.)
     auto hzbHandle = rendergraph::kInvalidRGResourceHandle;
+    u32 hzbMipLevels = 0;
     if (renderMode_ != DawnRenderMode::NoEffects && renderMode_ != DawnRenderMode::ShadowOnly) {
         const auto& hzbOut = PostProcess::AddHZBPass(*renderGraph_, depthRG, width_, height_);
         hzbHandle = hzbOut.hzbTexture;
+        hzbMipLevels = hzbOut.mipLevels;
     }
 
     // 3c: Deferred path now goes through the full post-process chain (TAA →
@@ -928,7 +930,8 @@ void Engine_Test::RenderFrame() {
             auto ormRG = renderGraph_->ImportTexture("GBufferORM_SSR", orm, ormDescForRG);
             const auto& ssrOut = PostProcess::AddSSRPass(*renderGraph_, taaHDR, depthRG, hzbHandle,
                                                           velMrtRG, ormRG, width_, height_, frameIndex_,
-                                                          view_.GetProjectionMatrix(), invProj, SSRConfig{});
+                                                          view_.GetProjectionMatrix(), invProj, SSRConfig{},
+                                                          hzbMipLevels, false);
             // SSRPass now returns reflection only. Preserve the TAA scene and
             // add the reflection once in the tone-map pass below.
             ssrHandle = ssrOut.outputColor;

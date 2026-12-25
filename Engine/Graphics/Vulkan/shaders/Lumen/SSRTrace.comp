@@ -48,8 +48,9 @@ layout(set = 0, binding = 5, std140) uniform SSRTraceParams {
 const uint MAX_STEPS = 128u;
 
 float ndcDepthToLinear(float ndcDepth) {
-    return (2.0 * params.nearPlane * params.farPlane) /
-           (params.farPlane + params.nearPlane - ndcDepth * (params.farPlane - params.nearPlane));
+    // Match reconstructViewPos for the actual [0,1] depth projection.
+    vec4 view = params.invProj[2] * ndcDepth + params.invProj[3];
+    return -view.z / view.w;
 }
 
 vec3 reconstructViewPos(vec2 uv, float ndcDepth) {
@@ -136,7 +137,7 @@ TraceResult traceRayHZB(vec3 rayOriginView, vec3 rayDirView, vec2 sourceUV) {
 
     float stepSize = params.maxDistance / float(MAX_STEPS);
     float t = 0.0;
-    uint mip = 1u;
+    uint mip = min(1u, params.hzbMipLevels - 1u);
 
     for (uint step_i = 0u; step_i < MAX_STEPS; step_i++) {
         t += stepSize;

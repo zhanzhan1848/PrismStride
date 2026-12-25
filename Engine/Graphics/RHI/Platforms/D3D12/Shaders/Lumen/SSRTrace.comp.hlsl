@@ -37,7 +37,8 @@ struct StageInput
 
 float ndcDepthToLinear(float ndcDepth)
 {
-    return ((2.0f * params_nearPlane) * params_farPlane) / ((params_farPlane + params_nearPlane) - (ndcDepth * (params_farPlane - params_nearPlane)));
+    float4 view = params_invProj[2] * ndcDepth + params_invProj[3];
+    return -view.z / view.w;
 }
 
 float3 reconstructViewPos(float2 uv, float ndcDepth)
@@ -92,7 +93,7 @@ TraceResult traceRayHZB(float3 rayOriginView, float3 rayDirView, float2 sourceUV
     result.hit = false;
     float stepSize = params_maxDistance / 128.0f;
     float t = 0.0f;
-    uint mip = 1u;
+    uint mip = min(1u, params_hzbMipLevels - 1u);
     for (uint step_i = 0u; step_i < 128u; step_i++)
     {
         t += stepSize;

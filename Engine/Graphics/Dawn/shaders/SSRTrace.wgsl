@@ -138,7 +138,7 @@ fn traceRayHZB(rayOriginView: vec3f, rayDirView: vec3f, sourceUV: vec2f) -> Trac
 
     let stepSize = params.maxDistance / f32(MAX_STEPS);
     var t: f32 = 0.0;
-    var mip: u32 = 1u;
+    var mip: u32 = min(1u, params.hzbMipLevels - 1u);
 
     for (var step_i: u32 = 0u; step_i < MAX_STEPS; step_i++) {
         t += stepSize;

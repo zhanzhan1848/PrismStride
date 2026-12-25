@@ -707,6 +707,7 @@ private:
     void ShutdownLumenPasses();
 
     bool UpdatePerFrame(RenderScene& scene, RenderView& view);
+    bool CanTraceScreenReflections() const;
     void ResizeSSAOForGBuffer(rendergraph::RenderGraph& graph, rhi::ResourceHandle normal,
                               rhi::ResourceHandle depth);
     void BuildRenderGraph(rhi::ResourceHandle backBuffer, u32 currentBufferIndex);

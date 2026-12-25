@@ -24,17 +24,19 @@ param(
     [int]$NoProgressSecs = 300,
     [int]$HardCapSecs = 1500,
     [switch]$MeasuredWarpSmoke,
-    [switch]$AlbedoLod0Pair
+    [switch]$AlbedoLod0Pair,
+    [switch]$TrilinearPair
 )
 
 $ErrorActionPreference = 'Continue'
+$clothPair = $AlbedoLod0Pair -or $TrilinearPair
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 if (-not (Test-Path $Exe)) {
     Write-Output "[f350] FATAL exe not found: $Exe"
     Set-Content -Path (Join-Path $OutDir 'f350_gates.json') -Value '[]' -Encoding UTF8
-    if ($MeasuredWarpSmoke -or $AlbedoLod0Pair) { exit 1 }; exit 0
+    if ($MeasuredWarpSmoke -or $clothPair) { exit 1 }; exit 0
 }
 
 # Ordered group list. gi = 1 -> GI on, 0 -> GI off (GI_ISOLATE=all).
@@ -126,7 +128,7 @@ if ($env:PRIMAL_F350_GBV_DIAG -eq '1') {
 # A=DDGI_RAY_SAMPLE+SPGI_DDGI_VISIBILITY（采样/可见性查询侧）；
 # B=DDGI_MEASURED_GEOMETRY+GEOMETRY_VISIBILITY+TRAVERSAL_AUDIT（几何侧）。
 # Gated explicit mode-0 pair (always required by parity_report.py in full mode).
-if ($AlbedoLod0Pair -or $env:PRIMAL_F350_MODE0_PAIR -eq '1' -or $env:PRIMAL_F350_DEFERRED_SAMPLES -eq '1') {
+if ($clothPair -or $env:PRIMAL_F350_MODE0_PAIR -eq '1' -or $env:PRIMAL_F350_DEFERRED_SAMPLES -eq '1') {
     $diagGroups += @{ name = 'vulkan-gion-mode0'; api = 'vulkan'; gi = 1;
                       ppm = 'art2_win_vulkan_mode0_f350.ppm'; diag = 12 }
     # Explicit mode 0 remains the history-on control against the frozen capture.
@@ -197,11 +199,17 @@ $diagResults = @()
 
 $runGroups = $groups + $diagGroups + $minEnvGroups + $pixlikeGroups
 if ($MeasuredWarpSmoke) { $runGroups = @($groups[0]) }
-if ($AlbedoLod0Pair) {
-    # Separate diagnostic invocation. Keep the texture arrays and tangent frame;
-    # only change albedo SampleGrad to SampleLevel(0).
+Remove-Item Env:PRIMAL_VK_ALBEDO_SAMPLE_LOD0, Env:PRIMAL_F350_TRILINEAR -ErrorAction SilentlyContinue
+if ($clothPair) {
+    # Keep diagnostic outputs separate. Change only one sampling setting.
     $runGroups = @($diagGroups | Where-Object { $_.diag -eq 12 -and !$_.noHistory })
-    $env:PRIMAL_VK_ALBEDO_SAMPLE_LOD0 = '1'
+    if ($TrilinearPair) {
+        $env:PRIMAL_F350_TRILINEAR = '1'
+        $pairFile = 'trilinear.json'
+    } else {
+        $env:PRIMAL_VK_ALBEDO_SAMPLE_LOD0 = '1'
+        $pairFile = 'lod0.json'
+    }
 }
 
 foreach ($g in $runGroups) {
@@ -487,6 +495,7 @@ foreach ($g in $runGroups) {
         'adapter=(WARP|hw)\)', '\[F350DDGISelect\]',
         '\[LumenDDGI\] (RaySampleMode =|DDGI_RAY_SAMPLE=)', '\[F350GI\]', '\[F350Gather\]',
         '\[Part30.4\] model path:', '\[Part37\] Loading HDR:', '\[VK_TANGENT_FRAME\] enabled; fragment=',
+        '\[SponzaSampler\] material',
         "Frame $captureFrame captured", "SPONZA_MAX_FRAMES=$maxFrames reached"
     ) | ForEach-Object { $_.Line })
     $observed = ($anchors -join "`n")
@@ -509,6 +518,9 @@ foreach ($g in $runGroups) {
             ($observed -notmatch 'RaySampleMode = (?!0\b)|unsupported for this backend|falling back to mode')
         if ($AlbedoLod0Pair) {
             $contract = $contract -and ($observed -match 'fragment=GPUDrivenDrawTangentFrame;')
+        } elseif ($TrilinearPair) {
+            $contract = $contract -and ($observed -match 'fragment=GPUDrivenDrawTangentFrameAlbedoMips\.frag;') -and
+                ($observed -match '\[SponzaSampler\] material max_anisotropy=1 assigned=true\b')
         }
     }
     if ($canonicalGI) {
@@ -527,7 +539,7 @@ foreach ($g in $runGroups) {
     $launchEnv = [ordered]@{}
     foreach ($key in @('PRIMAL_TEST_MODEL','PRIMAL_VK_TANGENT_FRAME','GI_ISOLATE','PRIMAL_DIRECT_LIGHT','DDGI_RAY_SAMPLE',
         'DDGI_MEASURED_GEOMETRY','PRIMAL_D3D12_MEASURED_GEOMETRY','PRIMAL_DDGI_GEOMETRY_VISIBILITY','PRIMAL_DDGI_GEOMETRY_QUERY_KERNEL',
-        'SPGI_DDGI_VISIBILITY','PRIMAL_SC_OWNER_CARD_DIRECTORY','PRIMAL_VK_ALBEDO_MIPS','PRIMAL_VK_ALBEDO_SAMPLE_LOD0',
+        'SPGI_DDGI_VISIBILITY','PRIMAL_SC_OWNER_CARD_DIRECTORY','PRIMAL_VK_ALBEDO_MIPS','PRIMAL_VK_ALBEDO_SAMPLE_LOD0','PRIMAL_F350_TRILINEAR',
         'PRIMAL_DDGI_VARIANCE_FENCED','DDGI_VARIANCE_FENCE_AUDIT','PRIMAL_DDGI_TRAVERSAL_AUDIT','TAA_OFF','PRIMAL_SHADOW_RENDER_OFF','PRIMAL_LIGHTING_DEBUG',
         'PRIMAL_D3D12_BLACK_STAGE_DUMP','PRIMAL_D3D12_BLACK_STAGE_FRAME','PRIMAL_DUMP_MATRIX',
         'PRIMAL_D3D12_API_TRACE','PRIMAL_D3D12_DEFERRED_PROBE','PRIMAL_D3D12_GBV',
@@ -547,8 +559,8 @@ foreach ($g in $runGroups) {
     if ($g.diag -or $g.minenv -or $g.pixlike) { $diagResults += $entry } else { $results += $entry }
 }
 
-if ($AlbedoLod0Pair) {
-    ConvertTo-Json -InputObject $diagResults -Depth 4 | Set-Content (Join-Path $OutDir 'lod0.json') -Encoding UTF8
+if ($clothPair) {
+    ConvertTo-Json -InputObject $diagResults -Depth 4 | Set-Content (Join-Path $OutDir $pairFile) -Encoding UTF8
     if ($diagResults.Count -ne 2 -or ($diagResults | Where-Object { !$_.contract_ok })) { exit 1 }
     exit 0
 }

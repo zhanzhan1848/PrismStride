@@ -2141,9 +2141,6 @@ bool TestVulkanSponzaRenderGraph::LoadSponzaScene() {
     // Vulkan 支持档相同的 8x 基准。
     if (device_->GetPlatform() == RHIPlatform::D3D12) {
         textureAnisotropy = 8;
-        std::cerr << "[Part30.4] D3D12: sampler anisotropy fixed at 8x "
-                     "(Vulkan capability query is a Vulkan-only path)"
-                  << std::endl;
     } else if (auto* vkDevice = static_cast<VulkanDevice*>(device_)) {
         VkPhysicalDeviceFeatures supportedFeatures{};
         vkGetPhysicalDeviceFeatures(vkDevice->GetNativePhysicalDevice(),
@@ -2156,16 +2153,26 @@ bool TestVulkanSponzaRenderGraph::LoadSponzaScene() {
                 1u, std::min(8u, static_cast<u32>(physicalProperties.limits.maxSamplerAnisotropy)));
         }
     }
-    texSamplerDesc.maxAnisotropy = textureAnisotropy;
+    // F350 control: keep SampleGrad and the complete mip chain.
+    texSamplerDesc.maxAnisotropy = EnvEnabled("PRIMAL_F350_TRILINEAR") ? 1u : textureAnisotropy;
     texSamplerDesc.minLod = 0.0f;
     texSamplerDesc.maxLod = 100.0f;
     texSamplerDesc.comparisonFunc = ComparisonFunc::Never;
     texSampler_ = device_->CreateSampler(texSamplerDesc);
+    if (texSampler_ == handles::INVALID_SAMPLER) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "[SponzaSampler] material sampler creation failed" << std::endl;
+        return false;
+    }
     gpuDraw.SetTextureArrays(
         materialRegistry_->GetAlbedoTextureArray(),
         materialRegistry_->GetNormalTextureArray(),
         materialRegistry_->GetORMTextureArray(),
         texSampler_);
+    if (EnvEnabled("PRIMAL_F350_CLOTH_MIPS")) {
+        PRIMAL_LOG_STREAM(Info, "Render") << "[SponzaSampler] material max_anisotropy="
+            << texSamplerDesc.maxAnisotropy << " assigned=" << (gpuDraw.GetTextureSampler() == texSampler_)
+            << std::endl;
+    }
     if (const char* native=std::getenv("DDGI_FIRST_NATIVE_NORMAL");
         native && std::strcmp(native,"1")==0) {
         if (firstNativeTriangleMapping.empty()) {

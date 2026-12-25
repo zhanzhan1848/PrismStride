@@ -1828,8 +1828,8 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
         if (device_->GetPlatform() == RHIPlatform::Metal &&
             surface_cache_albedo_atlas_ != handles::INVALID_RESOURCE)
             scAlbedoHandle = graph.ImportResource("SurfaceCache_Albedo_ForProbes", surface_cache_albedo_atlas_);
-        scCardDataHandle = graph.ImportResource("SurfaceCache_CardData_ForProbes", surface_cache_card_data_buffer_);
-        scCardLookupHandle = graph.ImportResource("SurfaceCache_CardLookup_ForProbes", surface_cache_card_lookup_buffer_);
+        scCardDataHandle = graph.ImportBuffer("SurfaceCache_CardData_ForProbes", surface_cache_card_data_buffer_);
+        scCardLookupHandle = graph.ImportBuffer("SurfaceCache_CardLookup_ForProbes", surface_cache_card_lookup_buffer_);
     }
 
     // T3.5: import the cascade double buffer for this frame. Write side gets
@@ -1868,8 +1868,8 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
          device_->GetPlatform() == rhi::RHIPlatform::Metal) &&
         ddgi_depth_buffer_ != handles::INVALID_RESOURCE &&
         ddgi_relocated_origins_ != handles::INVALID_RESOURCE) {
-        ddgiDepthRG = graph.ImportResource("SPGI_DDGI_DepthHistory", ddgi_depth_buffer_);
-        ddgiOriginsRG = graph.ImportResource("SPGI_DDGI_EffectiveOrigins", ddgi_relocated_origins_);
+        ddgiDepthRG = graph.ImportBuffer("SPGI_DDGI_DepthHistory", ddgi_depth_buffer_);
+        ddgiOriginsRG = graph.ImportBuffer("SPGI_DDGI_EffectiveOrigins", ddgi_relocated_origins_);
     }
 
     graph.AddPass<ScreenProbePassData>("ScreenProbeGI",

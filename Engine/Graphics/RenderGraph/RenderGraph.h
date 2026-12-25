@@ -49,7 +49,7 @@ public:
     }
 
     /**
-     * @brief 导入外部资源 (已废弃，请使用 ImportTexture 或 ImportBuffer)
+     * @brief 导入无描述符的外部纹理。缓冲区必须使用 ImportBuffer。
      * @param initialState 资源在导入时的真实 GPU 状态。Unknown 表示调用方未声明,
      *                     RG 无法生成正确的 from-initial-state barrier。
      *                     对于已知状态(如刚被作为 RenderTarget 写入)的导入资源,
@@ -71,7 +71,7 @@ public:
      * @param initialState 缓冲区在导入时的真实 GPU 状态
      */
     RGResourceHandle ImportBuffer(const std::string& name, rhi::ResourceHandle resource,
-                                   const rhi::BufferDesc& desc,
+                                   const rhi::BufferDesc& desc = {},
                                    rhi::ResourceState initialState = rhi::ResourceState::Unknown);
 
     /**
@@ -165,16 +165,12 @@ private:
     
     // 资源查找表 (Name -> Handle) - 仅用于调试或查找
     std::unordered_map<std::string, RGResourceHandle> resourceMap_;
-    // T1.1 (C2): single physical import identity — one rhi resource may map to
-    // at most ONE RG identity per frame. Duplicate imports create alias
-    // blind spots (RAW deps across identities are invisible to the
-    // scheduler). Enforcement: alias imports are now MERGED onto the first
-    // identity (P0-B), so all declarations share one resource state; enable
-    // a per-frame trace with PRIMAL_RG_STRICT_IMPORT=1.
-    std::unordered_map<rhi::ResourceHandle, RGResourceHandle> importedPhysical_;
-    // Returns the existing identity for this physical resource this frame,
-    // or an invalid handle when this is the first import.
-    RGResourceHandle ResolveImportIdentity(const std::string& name, rhi::ResourceHandle resource);
+    // An allocator slot is unique within its resource class only. Legacy
+    // texture imports must still alias explicitly described textures.
+    using ImportMap = std::unordered_map<rhi::ResourceHandle, RGResourceHandle>;
+    ImportMap importedTextures_, importedBuffers_;
+    RGResourceHandle ResolveImportIdentity(const ImportMap& imports, const std::string& name,
+                                           rhi::ResourceHandle resource);
 
     // 执行顺序 (经过拓扑排序和剔除后)
     utl::vector<RenderGraphPass*> activePasses_;

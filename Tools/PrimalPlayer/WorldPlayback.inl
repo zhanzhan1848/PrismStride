@@ -13,6 +13,7 @@ public:
     struct Request {
         std::string op, key;
         PrefabInstance instance;
+        std::uint64_t timingId{};
     };
     std::vector<Request> requests;
     bool accepting{true};
@@ -94,11 +95,19 @@ public:
         if (op=="switch") {
             std::erase_if(requests,[](const Request& pending) { return pending.op=="switch"; });
         }
+        if (player_stage::enabled()) {
+            req.timingId = ++player_stage::next_request;
+            const auto previous = player_stage::request;
+            player_stage::request = req.timingId;
+            player_stage::event(op == "switch" || op == "new" ? "request_scene" : "request", req.key.c_str());
+            player_stage::request = previous;
+        }
         requests.push_back(std::move(req)); return true;
     }
 
     bool prepare(const std::string& id, const world::Snapshot* saved, RuntimeScene& out,
                  PrefabInstances& dynamic, std::string& error) const {
+        player_stage::Scope timing("prepare", id);
         const auto path=package.scenes.find(id);
         if (path==package.scenes.end() || !LoadRuntimeScene(path->second,out)) {
             error="cannot load scene "+id; return false;
@@ -154,6 +163,7 @@ public:
             }
             if (!referenced[e.reference_scene].contains(e.reference_entity)) { error="missing reference from "+e.identity+" to "+e.reference_scene+"/"+e.reference_entity; return false; }
         }
+        timing.ok = true;
         return true;
     }
 

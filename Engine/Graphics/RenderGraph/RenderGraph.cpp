@@ -81,11 +81,12 @@ void RenderGraph::Clear(u32 acquiredSlot) {
     resources_.clear();
     resourceMap_.clear();
     activePasses_.clear();
-    // importedPhysical_ is per-frame bookkeeping (see header): stale entries
+    // Import identity is per-frame bookkeeping (see header): stale entries
     // from previous frames would flag every legitimate re-import of a
     // persistent texture (frame-slot rotation, shadow visibility, ...) as a
     // duplicate and hide real per-frame alias merges.
-    importedPhysical_.clear();
+    importedTextures_.clear();
+    importedBuffers_.clear();
 
     currentFrame_++;
     if (!hasTrackedRecording_) trackedRecordingSlot_ = UINT32_MAX;
@@ -257,9 +258,10 @@ void RenderGraph::CleanupPool() {
 // onto the existing identity instead of creating a second, blind one —
 // Read/Write declarations from every alias land on the same resource state,
 // so producer/consumer edges and barriers stay visible.
-RGResourceHandle RenderGraph::ResolveImportIdentity(const std::string& name, rhi::ResourceHandle resource) {
-    auto it = importedPhysical_.find(resource);
-    if (it == importedPhysical_.end()) {
+RGResourceHandle RenderGraph::ResolveImportIdentity(const ImportMap& imports, const std::string& name,
+                                                        rhi::ResourceHandle resource) {
+    auto it = imports.find(resource);
+    if (it == imports.end()) {
         return kInvalidRGResourceHandle;
     }
     if (std::getenv("PRIMAL_RG_STRICT_IMPORT")) {
@@ -277,13 +279,13 @@ RGResourceHandle RenderGraph::ResolveImportIdentity(const std::string& name, rhi
 
 RGResourceHandle RenderGraph::ImportResource(const std::string& name, rhi::ResourceHandle resource,
                                               rhi::ResourceState initialState) {
-    RGResourceHandle existing = ResolveImportIdentity(name, resource);
+    RGResourceHandle existing = ResolveImportIdentity(importedTextures_, name, resource);
     if (existing.IsValid()) {
         resourceMap_[name] = existing;
         return existing;
     }
     RGResourceHandle handle = {static_cast<u32>(resources_.size() + 1), 0};
-    importedPhysical_.emplace(resource, handle);
+    importedTextures_.emplace(resource, handle);
     auto rgResource = std::make_unique<RenderGraphResource>(name, handle, RGResourceType::Unknown);
     rgResource->SetImportedResource(resource);
     rgResource->SetInitialState(initialState);
@@ -297,13 +299,13 @@ RGResourceHandle RenderGraph::ImportResource(const std::string& name, rhi::Resou
 RGResourceHandle RenderGraph::ImportTexture(const std::string& name, rhi::ResourceHandle resource,
                                              const rhi::TextureDesc& desc,
                                              rhi::ResourceState initialState) {
-    RGResourceHandle existing = ResolveImportIdentity(name, resource);
+    RGResourceHandle existing = ResolveImportIdentity(importedTextures_, name, resource);
     if (existing.IsValid()) {
         resourceMap_[name] = existing;
         return existing;
     }
     RGResourceHandle handle = {static_cast<u32>(resources_.size() + 1), 0};
-    importedPhysical_.emplace(resource, handle);
+    importedTextures_.emplace(resource, handle);
     auto rgResource = std::make_unique<RenderGraphTexture>(name, handle, desc);
     rgResource->SetImportedResource(resource);
     rgResource->AddFlag(RGResourceFlags::Imported);
@@ -318,13 +320,13 @@ RGResourceHandle RenderGraph::ImportTexture(const std::string& name, rhi::Resour
 RGResourceHandle RenderGraph::ImportBuffer(const std::string& name, rhi::ResourceHandle resource,
                                             const rhi::BufferDesc& desc,
                                             rhi::ResourceState initialState) {
-    RGResourceHandle existing = ResolveImportIdentity(name, resource);
+    RGResourceHandle existing = ResolveImportIdentity(importedBuffers_, name, resource);
     if (existing.IsValid()) {
         resourceMap_[name] = existing;
         return existing;
     }
     RGResourceHandle handle = {static_cast<u32>(resources_.size() + 1), 0};
-    importedPhysical_.emplace(resource, handle);
+    importedBuffers_.emplace(resource, handle);
     auto rgResource = std::make_unique<RenderGraphBuffer>(name, handle, desc);
     rgResource->SetImportedResource(resource);
     rgResource->AddFlag(RGResourceFlags::Imported);

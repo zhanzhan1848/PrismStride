@@ -1,4 +1,5 @@
-    const auto releaseWorldScene = [&] {
+    const auto releaseWorldScene = [&](const std::string& sceneId) {
+        player_stage::event("release", sceneId.c_str());
         if (neural_observer) neural_observer->NewScene();
         worldPlayer.accepting=false;
         if (!headless) {
@@ -42,8 +43,10 @@
         PhysicsShutdown();
         worldPlayer.requests.clear();
         worldPlayer.accepting=true;
+        player_stage::event("release_end", sceneId.c_str());
     };
     const auto replaceWorld = [&](world::Session& state, RuntimeScene next, PrefabInstances dynamic) {
+        player_stage::event("replace", state.active.c_str());
         const auto id=state.active;
         auto stored=state.scenes.find(id);
         const auto* snapshot=stored==state.scenes.end() ? nullptr : &stored->second;
@@ -82,6 +85,8 @@
         std::vector<WorldPlayback::Request> batch;
         batch.swap(worldPlayer.requests);
         for (const auto& req : batch) {
+            player_stage::request = req.timingId;
+            player_stage::event("request_dequeued", req.key.c_str());
             worldError.clear();
             if (req.op=="spawn") {
                 // A begin_play hook can replace a previously queued scene switch.
@@ -97,6 +102,8 @@
             } else if (req.op=="save") {
                 if (worldPlayer.capture(scene,previous_seq_frame,worldError)) worldPlayer.save(req.key,worldError);
             } else if (req.op=="switch" && req.key==worldPlayer.session.active) {
+                player_stage::event("request_end", req.key.c_str());
+                player_stage::request = 0;
                 continue;
             } else {
                 world::Session next;
@@ -115,9 +122,12 @@
                 }
                 if (ready) {
                     auto original=std::move(worldPlayer.session);
-                    releaseWorldScene();
+                    releaseWorldScene(original.active);
                     worldPlayer.session=std::move(next);
                     if (replaceWorld(worldPlayer.session,std::move(targetScene),std::move(dynamic))) {
+                        ++player_stage::generation;
+                        player_stage::event("world_active", worldPlayer.session.active.c_str());
+                        player_stage::request = 0;
                         worldPlayer.lastError.clear();
                         worldStatus(scene.scene_name);
                         PRIMAL_LOG_STREAM(Info,"World") << "active=" << worldPlayer.session.active << " local=" << worldPlayer.localStep
@@ -125,7 +135,7 @@
                         return true;
                     }
                     auto cause=worldError;
-                    releaseWorldScene();
+                    releaseWorldScene(worldPlayer.session.active);
                     worldPlayer.session=std::move(original);
                     RuntimeScene recovered; PrefabInstances oldInstances;
                     auto& old=worldPlayer.session;
@@ -133,12 +143,17 @@
                         || !replaceWorld(old,std::move(recovered),std::move(oldInstances))) {
                         PRIMAL_LOG_STREAM(Error,"World") << "cannot recover previous scene: " << worldError << std::endl;
                         run_failed=true;
+                    } else {
+                        ++player_stage::generation;
+                        player_stage::event("world_recovered", old.active.c_str());
                     }
                     worldError=std::move(cause);
                 }
             }
             worldPlayer.lastError=worldError;
             if (!worldError.empty()) worldStatus(req.op+" "+req.key+": "+worldError);
+            player_stage::event("request_end", req.key.c_str(), worldError.empty());
+            player_stage::request = 0;
         }
         return false;
     };

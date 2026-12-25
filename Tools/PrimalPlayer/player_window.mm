@@ -369,6 +369,11 @@ int PlayerWindowPump(void)
                                inMode:NSDefaultRunLoopMode
                               dequeue:YES];
             if (!event) break;
+            if (g_playerTiming && !g_movementEdge && event.type == NSEventTypeKeyDown) {
+                PRIMAL_LOG_STREAM(Info, "Player") << "[Player.KeyPump] active=" << int(g_app.active)
+                    << " key_window=" << int(g_window.keyWindow)
+                    << " input_responder=" << int(g_window.firstResponder == g_content);
+            }
             [g_app sendEvent:event];
         }
         [g_app updateWindows];

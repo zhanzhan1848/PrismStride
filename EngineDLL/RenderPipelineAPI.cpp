@@ -47,6 +47,7 @@
 #include "Graphics/Lumen/StaticProbe/StaticProbeBaker.h"
 #include "Content/ContentToEngine.h"
 #include "Graphics/Utilities/GeometryFirstHit.h"
+#include "Graphics/Utilities/CPUStallAudit.h"
 #include <cmath>
 #include <array>
 #include <cstdlib>
@@ -2101,6 +2102,7 @@ EDITOR_INTERFACE u32 PipelineRenderFrameRWCB(u64 target_handle, u32 camera_id_in
     const u32 bufferIndex = static_cast<u32>(p->GetFrameCount() % 3);
     const bool track = g_player_tracking.Active(p);
     if (track && !g_player_tracking.Begin(*p, "external")) return 0;
+    prism::graphics::cpu_stall_audit::RunGuard cpuAudit(p->GetFrameCount());
     const bool wasComplete = g_editor_slot_completed[bufferIndex];
     if (!begin_offscreen_frame(device, bufferIndex, d3d12Frame)) return 0;
     const auto finishD3D12Frame = [&]() {
@@ -2119,6 +2121,8 @@ EDITOR_INTERFACE u32 PipelineRenderFrameRWCB(u64 target_handle, u32 camera_id_in
         return 0;
     }
 
+    cpuAudit.BeginResult(true);
+    prism::graphics::cpu_stall_audit::BindSlot(bufferIndex, 0, false, false);
     const auto before = p->GetFrameCount();
     const auto fence = track ? g_player_tracking.fence : rhi::handles::INVALID_SYNC;
     p->RenderWithCommandBuffer(*scene, view, entry->texture->GetHandle(), desc,
@@ -2136,8 +2140,20 @@ EDITOR_INTERFACE u32 PipelineRenderFrameRWCB(u64 target_handle, u32 camera_id_in
     QueueSubmitInfo submitInfo{};
     submitInfo.cmdBuffer = cmdHandle;
     submitInfo.signalFence = fence;
-    const bool submitted = cmd->End() && p->GetFrameCount() == before + 1 && device->Submit(submitInfo);
-    const bool completed = p->FinishOffscreenSubmission(bufferIndex, fence, cmdHandle, submitted);
+    bool submitted = false;
+    {
+        prism::graphics::cpu_stall_audit::Scope phase("render.end_submit");
+        if (cmd->End() && p->GetFrameCount() == before + 1) {
+            submitted = device->Submit(submitInfo);
+            cpuAudit.SubmitResult(submitted);
+        }
+    }
+    bool completed;
+    {
+        // Includes the existing completion wait and resource retirement.
+        prism::graphics::cpu_stall_audit::Scope phase("render.finish_submission");
+        completed = p->FinishOffscreenSubmission(bufferIndex, fence, cmdHandle, submitted);
+    }
     const bool tracked = !track || g_player_tracking.Finish(*p, before, completed);
     if (!completed) return 0; // retained or destroyed by FinishOffscreenSubmission
     device->DestroyCommandBuffer(cmdHandle);
@@ -2157,6 +2173,7 @@ EDITOR_INTERFACE u32 PipelineRenderFrameRWCB(u64 target_handle, u32 camera_id_in
             gc.Update(completed);
         }
     }
+    cpuAudit.ReachedFrameTail();
     return capture.Finish(true);
 }
 

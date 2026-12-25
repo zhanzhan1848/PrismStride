@@ -1,9 +1,10 @@
-"""Exercise strict pass capture on a fresh, disposable Sponza editor session.
+"""Exercise strict pass capture on a disposable editor session.
 
-Use the stock Sponza editor camera and world-light card capture. This fixture
-has no world surface material attachment. Review the images separately.
+The standalone Sponza fixture has no world surface materials. The panel window
+test shares this matrix and checks the positive emissive source separately.
 """
 import argparse
+from functools import partial
 import json
 import math
 import os
@@ -16,25 +17,32 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def check(cli, socket, output, scenes=None):
-    output.mkdir(parents=True)
+def invoke(cli, socket, output, verb, expected_message=None, *, env=None, **params):
+    path = Path(params['path']) if expected_message else None
+    previous = path.read_bytes() if path and path.is_file() else None
+    result = subprocess.run([cli, '--socket', socket, '--timeout', '180000', verb, json.dumps(params)],
+                            env=env, capture_output=True, timeout=190)
+    # The client emits UTF-8 even when the Windows runner uses a different code page.
+    response = json.loads(result.stdout.decode('utf-8-sig'))
+    with (output / 'commands.jsonl').open('a', encoding='utf-8') as log:
+        print(json.dumps(dict(verb=verb, params=params, response=response, rc=result.returncode)), file=log)
+    if expected_message:
+        require(result.returncode == 4 and not response['ok'] and
+                response['error']['code'] == 'ENGINE_ERROR' and
+                response['error']['message'] == expected_message, response)
+        if previous is None:
+            require(not path.exists(), 'Failure produced a purported capture')
+        else:
+            require(path.read_bytes() == previous, 'Failed capture replaced the previous image')
+        return
+    require(result.returncode == 0 and response['ok'], response)
+    return response['data']
+
+
+def run_matrix(call, output, scenes=None, *, panel=False):
     source = None
     last_frame = -1
-
-    def call(verb, expected_message=None, **params):
-        result = subprocess.run([cli, '--socket', socket, '--timeout', '180000', verb, json.dumps(params)],
-                                text=True, capture_output=True, timeout=190)
-        response = json.loads(result.stdout)
-        with (output / 'commands.jsonl').open('a') as log:
-            print(json.dumps(dict(verb=verb, params=params, response=response, rc=result.returncode)), file=log)
-        if expected_message:
-            require(result.returncode == 4 and not response['ok'] and
-                    response['error']['code'] == 'ENGINE_ERROR' and
-                    response['error']['message'] == expected_message, response)
-            require(not Path(params['path']).exists(), 'Failure produced a purported capture')
-            return
-        require(result.returncode == 0 and response['ok'], response)
-        return response['data']
+    captures = {}
 
     def capture(label, expected_view, active, preset, *, view=None, restore=True):
         nonlocal source, last_frame
@@ -51,6 +59,7 @@ def check(cli, socket, output, scenes=None):
         require(all(identity) and source in (None, identity) and data['sourceFrame'] > last_frame, data)
         require(path.stat().st_size == data['bytes'] > 0, data)
         source, last_frame = identity, data['sourceFrame']
+        captures[label] = data
         return data
 
     for index, preset in enumerate((3, 0, 1, 2, 3)):
@@ -60,12 +69,17 @@ def check(cli, socket, output, scenes=None):
         state = call('editor.pass-view', view='off')
         require(state['applied'] and state['forward'] == (preset == 0), state)
         for view in ('off', 'albedo', 'gi_indirect', 'sc_emissive'):
-            label = f'{index}-p{preset}-{view}'
-            if view == 'sc_emissive' or (view == 'gi_indirect' and preset != 3):
+            label = view if panel and index == 0 else f'{index}-p{preset}-{view}'
+            if (view == 'sc_emissive' and not panel) or (view == 'gi_indirect' and preset != 3):
                 call('editor.pass-capture', f'截图失败，视图 {view}', view=view, strict=True,
                      path=str(output / (label + '.png')))
                 continue
             capture(label, view, 'off', preset, view=view)
+            if panel and index == 0:
+                if view == 'off':
+                    capture('deferred', 'deferred', 'off', preset, view='deferred')
+                if view == 'sc_emissive':
+                    capture('sc_emissive-second', view, 'off', preset, view=view)
 
     invalid = output / 'not-a-directory'
     invalid.touch()
@@ -83,9 +97,19 @@ def check(cli, socket, output, scenes=None):
                 call('editor.pass-capture', '截图失败，视图 normal', view='normal', strict=True,
                      restore=False, path=str(locked / 'denied.png'))
                 require(not any(locked.iterdir()), 'Partial file left after write denial')
-                capture('after-denial', 'albedo', 'albedo', 3)
             finally:
                 locked.chmod(0o755)
+        else:
+            # Windows ignores the directory mode. Deny the final overwrite instead.
+            locked = output / 'persistent.png'
+            locked.chmod(0o444)
+            try:
+                call('editor.pass-capture', f'无法写入截图 {locked}', view='normal', strict=True,
+                     restore=False, path=str(locked))
+                require(not any(output.glob('.primal-*.tmp')), 'Temporary PNG left after write denial')
+            finally:
+                locked.chmod(0o644)
+        capture('after-denial', 'albedo', 'albedo', 3)
         capture('temporary', 'off', 'albedo', 3, view='off')
         capture('restored', 'albedo', 'albedo', 3)
     finally:
@@ -112,6 +136,13 @@ def check(cli, socket, output, scenes=None):
             require(b.getcolors(256) is None, 'Texture missing after return to Sponza')
             delta = ImageStat.Stat(ImageChops.difference(a, b)).mean
             require(max(delta) < 10, f'Wall changed after returning to the same camera: {delta}')
+
+    return captures
+
+
+def check(cli, socket, output, scenes=None):
+    output.mkdir(parents=True)
+    return run_matrix(partial(invoke, cli, socket, output), output, scenes)
 
 
 if __name__ == '__main__':

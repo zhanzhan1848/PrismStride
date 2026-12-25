@@ -2985,18 +2985,18 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
     // Import persistent probe buffers/textures into render graph.
     // T4.4: rg_name_prefix_ disambiguates near/far volume instances.
     const std::string tag = rg_name_prefix_.empty() ? std::string{} : (rg_name_prefix_ + "_");
-    auto irradianceOutHandle = graph.ImportResource(
+    auto irradianceOutHandle = graph.ImportBuffer(
         tag + "LumenDDGI_Irradiance_" + std::to_string(outIdx), irradiance_buffers_[outIdx]);
-    auto irradianceHistHandle = graph.ImportResource(
+    auto irradianceHistHandle = graph.ImportBuffer(
         tag + "LumenDDGI_IrradianceHist_" + std::to_string(histIdx), irradiance_buffers_[histIdx]);
-    auto depthOutHandle = graph.ImportResource(
+    auto depthOutHandle = graph.ImportBuffer(
         tag + "LumenDDGI_Depth_" + std::to_string(outIdx), depth_buffers_[outIdx]);
-    auto depthHistHandle = graph.ImportResource(
+    auto depthHistHandle = graph.ImportBuffer(
         tag + "LumenDDGI_DepthHist_" + std::to_string(histIdx), depth_buffers_[histIdx]);
     RGResourceHandle provenanceOutHandle{},provenanceHistHandle{};
     if (depth_provenance_enabled_) {
-        provenanceOutHandle=graph.ImportResource(tag+"DDGI_DepthProvenance_"+std::to_string(outIdx),depth_provenance_buffers_[outIdx]);
-        provenanceHistHandle=graph.ImportResource(tag+"DDGI_DepthProvenanceHist_"+std::to_string(histIdx),depth_provenance_buffers_[histIdx]);
+        provenanceOutHandle=graph.ImportBuffer(tag+"DDGI_DepthProvenance_"+std::to_string(outIdx),depth_provenance_buffers_[outIdx]);
+        provenanceHistHandle=graph.ImportBuffer(tag+"DDGI_DepthProvenanceHist_"+std::to_string(histIdx),depth_provenance_buffers_[histIdx]);
     }
 
     output.ddgi_irradiance = irradianceOutHandle;

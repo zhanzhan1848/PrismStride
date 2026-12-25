@@ -2083,7 +2083,10 @@ bool StandardRenderPipeline::CommitResourceSubmission(u32 slot, SyncHandle fence
 bool StandardRenderPipeline::FinishOffscreenSubmission(u32 slot, SyncHandle fence,
                                                         CommandBufferHandle handle, bool submitted) {
     return FinishOffscreenSubmissionWithWait(slot, fence, handle, submitted,
-        [](RHICommandBuffer& cmd) { return cmd.WaitForCompletion(); });
+        [](RHICommandBuffer& cmd) {
+            cpu_stall_audit::Scope phase("render.wait_completion");
+            return cmd.WaitForCompletion();
+        });
 }
 
 bool StandardRenderPipeline::ResolveOffscreenSubmission(u32 slot, CommandBufferHandle handle,
@@ -7510,6 +7513,24 @@ void R34UavWriteProbe(rhi::RHIDeviceBase* device, rhi::ResourceHandle srcTex,
 // this only aggregates passExecutionTimes_ over a window and prints the
 // Top-N by average GPU ms.
 // ============================================================================
+// The sequence identifies the graph's timestamp recording/resolution, not display.
+static void AuditGraphTiming(const RenderGraph& graph, u64 frame, const char* entry) {
+    if (!cpu_stall_audit::Timing() || !cpu_stall_audit::state.active) return;
+    char message[512];
+    std::snprintf(message, sizeof(message),
+        "[CPU_STALL_RG] {\"frame\":%llu,\"graph\":%u,\"entry\":\"%s\","
+        "\"recording_sequence\":%llu,\"resolved_sequence\":%llu,\"fresh\":%u,"
+        "\"query_read_ok\":%u,\"read_min\":%llu,\"read_max\":%llu,"
+        "\"previous_bound\":%llu,\"query_read_cpu_ms\":%.6f}",
+        (unsigned long long)frame, cpu_stall_audit::state.graph, entry,
+        (unsigned long long)graph.GetTimestampRecordingSequence(),
+        (unsigned long long)graph.GetTimestampResolvedSequence(),
+        unsigned(graph.HasFreshTimestampResults()), unsigned(graph.WasTimestampQueryReadSuccessful()),
+        (unsigned long long)graph.GetTimestampReadMin(), (unsigned long long)graph.GetTimestampReadMax(),
+        (unsigned long long)graph.GetTimestampPreviousBound(), graph.GetTimestampQueryReadCpuMs());
+    prism::diag::Emit(prism::diag::kLevelInfo, "Render", message);
+}
+
 static void ReportGraphPassTimes(RenderGraph& graph) {
     static const bool enabled = [] {
         const char* value = std::getenv("RG_PROF");
@@ -8555,6 +8576,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
 
         graph.Compile();
         graph.Execute(cmd);
+        AuditGraphTiming(graph, frameCount_, "with_command_buffer");
         ReportGraphPassTimes(graph);
         stats_.passExecutionTimes = graph.GetPassExecutionTimes();
         stats_.timestampRecordingSequence = graph.GetTimestampRecordingSequence();
@@ -8586,6 +8608,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
 
         graph.Compile();
         graph.Execute(cmd);
+        AuditGraphTiming(graph, frameCount_, "with_command_buffer");
         ReportGraphPassTimes(graph);
         stats_.passExecutionTimes = graph.GetPassExecutionTimes();
         stats_.timestampRecordingSequence = graph.GetTimestampRecordingSequence();
@@ -10299,6 +10322,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
                 ? "[SurfaceCache] borrowed graph recording failed" : "[RenderGraph] recording failed");
             return;
         }
+        AuditGraphTiming(graph, frameCount_, "with_command_buffer");
         ReportGraphPassTimes(graph);
         stats_.passExecutionTimes = graph.GetPassExecutionTimes();
         stats_.timestampRecordingSequence = graph.GetTimestampRecordingSequence();
@@ -10358,6 +10382,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
 
         graph.Compile();
         graph.Execute(cmd);
+        AuditGraphTiming(graph, frameCount_, "with_command_buffer");
         ReportGraphPassTimes(graph);
         stats_.passExecutionTimes = graph.GetPassExecutionTimes();
         stats_.timestampRecordingSequence = graph.GetTimestampRecordingSequence();
@@ -10452,6 +10477,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
 void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
                                      ResourceHandle target, const TextureDesc& targetDesc,
                                      SyncHandle signalFence) {
+    cpu_stall_audit::RunGuard cpuAudit(frameCount_);
     if (borrowed_light_slots_) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[SurfaceCache] synchronous Render on a borrowed-command pipeline";
         return;
@@ -10461,9 +10487,12 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     if(environment_visibility_module_)environment_visibility_module_->ResetPairReceipt();
     if (gi_gather_module_) { gi_gather_module_->ResetCrossRayPairReceipt(); gi_gather_module_->ResetInstancePayloadReceipt(); gi_gather_module_->ResetEqualBoxReceipt(); gi_gather_module_->ResetGeometryCompactTraversalUsed(); gi_gather_module_->ResetGeometryUpperBVHUsed(); gi_gather_module_->ResetGeometryQueryKernelUsed(); gi_gather_module_->ResetGeometryBoundsFirstUsed(); }
     if (product_world_gi_) SyncEntitiesToRenderScene(scene);
-    if (!OnSceneChanged(scene, current_scene_ == nullptr)) {
-        geometry_frame_deferred_ = true;
-        return;
+    {
+        cpu_stall_audit::Scope phase("render.scene_change");
+        if (!OnSceneChanged(scene, current_scene_ == nullptr)) {
+            geometry_frame_deferred_ = true;
+            return;
+        }
     }
     current_scene_ = &scene;
     frame_view_ = &view;  // consumed by the optional GeometryDebug overlay
@@ -10482,8 +10511,11 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
                              render_width_, render_height_, targetDesc.size.x, targetDesc.size.y,
                              viewport_size_changed_, settings_.quality.enable_ssao && !screen_space_ao_suspended_);
     if (settings_dirty_ && !ApplyConfigChanges()) return;
-    geometry_frame_deferred_ = !UpdatePerFrame(scene, view);
-    if (geometry_frame_deferred_) return;
+    {
+        cpu_stall_audit::Scope phase("render.update_per_frame");
+        geometry_frame_deferred_ = !UpdatePerFrame(scene, view);
+        if (geometry_frame_deferred_) return;
+    }
 
     // --- Editor mode: lightweight forward rendering ---
     if (editor_mode_ && forward_renderer_) {
@@ -10496,6 +10528,8 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
             return;
         }
 
+        cpuAudit.BeginResult(true);
+        cpu_stall_audit::BindSlot(cbIdx, 0, false, false);
         // Sync entities to RenderScene
         if (!static_entity_ids_.empty() || !pcg_entity_ids_.empty()) {
             SyncEntitiesToRenderScene(scene);
@@ -10534,8 +10568,18 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
         QueueSubmitInfo submitInfo{};
         submitInfo.cmdBuffer = cmdHandle;
         submitInfo.signalFence = signalFence;
-        if (!FinishOffscreenSubmission(cbIdx, signalFence, cmdHandle,
-                                       cmd->End() && device_->Submit(submitInfo))) return;
+        bool submitted = false;
+        {
+            cpu_stall_audit::Scope phase("render.end_submit");
+            if (cmd->End()) {
+                submitted = device_->Submit(submitInfo);
+                cpuAudit.SubmitResult(submitted);
+            }
+        }
+        {
+            cpu_stall_audit::Scope phase("render.finish_submission");
+            if (!FinishOffscreenSubmission(cbIdx, signalFence, cmdHandle, submitted)) return;
+        }
         device_->DestroyCommandBuffer(cmdHandle);
 
         frameCount_++;
@@ -10546,6 +10590,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
 
         auto endTime = std::chrono::high_resolution_clock::now();
         stats_.cpuFrameTimeMs = std::chrono::duration<double, std::milli>(endTime - startTime).count();
+        cpuAudit.ReachedFrameTail();
         return;
     }
 
@@ -10569,6 +10614,8 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
         return;
     }
 
+    cpuAudit.BeginResult(true);
+    cpu_stall_audit::BindSlot(cbIdx, 0, false, false);
     if (world_lights_enabled_)
         cmd->MemoryBarrier(PipelineStage::Host, PipelineStage::VertexShader | PipelineStage::FragmentShader | PipelineStage::ComputeShader,
                            AccessFlag::HostWrite, AccessFlag::ShaderRead | AccessFlag::UniformRead);
@@ -10581,6 +10628,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
         return;
     }
 
+    AuditGraphTiming(*renderGraph_, frameCount_, "render");
     CaptureDrawGBuffer(device_, cmd, gpuDraw, scene_snapshot_.get());
 
     if (depth_history_ && gpuDraw.IsInitialized()) {
@@ -10600,8 +10648,19 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     QueueSubmitInfo submitInfo{};
     submitInfo.cmdBuffer = cmdHandle;
     submitInfo.signalFence = signalFence;
-    const bool submitted = cmd->End() && device_->Submit(submitInfo);
-    if (!FinishOffscreenSubmission(cbIdx, signalFence, cmdHandle, submitted)) return;
+    bool submitted = false;
+    {
+        cpu_stall_audit::Scope phase("render.end_submit");
+        if (cmd->End()) {
+            submitted = device_->Submit(submitInfo);
+            cpuAudit.SubmitResult(submitted);
+        }
+    }
+    {
+        // Includes the existing completion wait and resource retirement.
+        cpu_stall_audit::Scope phase("render.finish_submission");
+        if (!FinishOffscreenSubmission(cbIdx, signalFence, cmdHandle, submitted)) return;
+    }
     if (lumencompare::enabled && std::getenv("LUMEN_COMPARE_CULL_STAGES")) {
         PRIMAL_LOG_STREAM(Info, "Render") << "[DrawCapture] completed_frame=" << frameCount_
             << " slot=" << cbIdx << " command=" << cmdHandle << " fence=" << signalFence;
@@ -10637,6 +10696,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
 
     auto endTime = std::chrono::high_resolution_clock::now();
     stats_.cpuFrameTimeMs = std::chrono::duration<double, std::milli>(endTime - startTime).count();
+    cpuAudit.ReachedFrameTail();
 }
 
 } // namespace prism::graphics

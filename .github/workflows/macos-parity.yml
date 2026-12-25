@@ -485,7 +485,7 @@ jobs:
           PLAYER="$PWD/build-macparity-vulkan/artifacts/Release/PrimalPlayer"
           export PRIMAL_SHADER_ROOT="$PWD"
           OUT="$PWD/ci-out/player-input/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          HELPER="$RUNNER_TEMP/window-input-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          HELPER="$RUNNER_TEMP/primal-window-input"
           xcrun swiftc Testing/CharacterAnimation/sponza_window_input.swift -o "$HELPER"
           rc=0
           for api in metal vulkan; do

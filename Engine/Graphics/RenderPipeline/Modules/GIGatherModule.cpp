@@ -992,11 +992,11 @@ GIGatherOutputs GIGatherModule::AddPasses(rendergraph::RenderGraph& graph, const
                           : ((inputs.current_buffer_index + 2) % 3);
 
     // Import DDGI buffers
-    auto irrHandle = graph.ImportResource("DDGIIrrRead", inputs.ddgi_pass->GetIrradianceBufferBySlot(ddgiReadIdx));
-    auto depthHandle = graph.ImportResource("DDGIDepthRead", inputs.ddgi_pass->GetDepthBufferBySlot(ddgiReadIdx));
+    auto irrHandle = graph.ImportBuffer("DDGIIrrRead", inputs.ddgi_pass->GetIrradianceBufferBySlot(ddgiReadIdx));
+    auto depthHandle = graph.ImportBuffer("DDGIDepthRead", inputs.ddgi_pass->GetDepthBufferBySlot(ddgiReadIdx));
     // T4.4: far volume read dependency (ordering vs. its trace pass).
     if (inputs.ddgi_far_pass && inputs.ddgi_far_pass->IsInitialized()) {
-        graph.ImportResource("DDGIFarIrrRead", inputs.ddgi_far_pass->GetIrradianceBufferBySlot(ddgiReadIdx));
+        graph.ImportBuffer("DDGIFarIrrRead", inputs.ddgi_far_pass->GetIrradianceBufferBySlot(ddgiReadIdx));
     }
     // T6.3 sub-B: 附加 volume（索引 ≥2）的读依赖注册——与 far import 同模式，
     // 把第 3/4 个 volume 的 irradiance 纳入本帧图（别名注册 + 与其 trace pass
@@ -1006,7 +1006,7 @@ GIGatherOutputs GIGatherModule::AddPasses(rendergraph::RenderGraph& graph, const
     if (inputs.volume_count > 2) {
         for (u32 vi = 2; vi < inputs.volume_count && vi < GIGatherInputs::kMaxVolumes; ++vi) {
             if (inputs.volume_views[vi].IsValid())
-                graph.ImportResource("DDGINvolIrrRead" + std::to_string(vi),
+                graph.ImportBuffer("DDGINvolIrrRead" + std::to_string(vi),
                                      inputs.volume_views[vi].irradiance);
         }
     }

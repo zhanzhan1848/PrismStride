@@ -2562,6 +2562,41 @@ static void ReleaseSceneGeometry(RuntimeScene& scene)
 
 #include "PrefabRuntime.inl"
 
+// Wall-clock diagnostics remain continuous when the simulation clock resets.
+namespace player_stage {
+using Clock = std::chrono::steady_clock;
+static bool enabled() {
+    static const bool value = [] {
+        const char* env = std::getenv("PRIMAL_PLAYER_STAGE_TIMING");
+        return env && std::strcmp(env, "1") == 0;
+    }();
+    return value;
+}
+static std::int64_t now() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
+}
+static std::uint64_t request = 0, next_request = 0, generation = 1;
+static void event(const char* kind, const char* scene, bool ok = true) {
+    if (!enabled()) return;
+    PRIMAL_LOG_STREAM(Info, "Player") << "[Player.Stage] kind=" << kind << " ns=" << now()
+        << " req=" << request << " gen=" << generation << " scene=" << (scene && *scene ? scene : "-")
+        << " ok=" << int(ok) << std::endl;
+}
+struct Scope {
+    const char* name;
+    const std::string& scene;
+    bool ok = false;
+    Scope(const char* name, const std::string& scene) : name(name), scene(scene) {
+        event(name, this->scene.c_str());
+    }
+    ~Scope() {
+        if (!enabled()) return;
+        PRIMAL_LOG_STREAM(Info, "Player") << "[Player.Stage] kind=" << name << "_end ns=" << now()
+            << " req=" << request << " gen=" << generation << " scene=" << (scene.empty() ? "-" : scene)
+            << " ok=" << int(ok) << std::endl;
+    }
+};
+}
 #include "WorldPlayback.inl"
 
 // --- Run 录制（Part B，Docs/2026-09-05 规划）：渲染帧与捕获帧 1:1 ---
@@ -2959,6 +2994,7 @@ extern "C" int player_main(int argc, char** argv)
         std::fprintf(stderr, "[player] cannot resolve argument paths from the working directory\n");
         return 2;
     }
+    player_stage::event("startup_load", "-");
     WorldPlayback worldPlayer;
     const bool hasWorld = !world_path.empty();
     std::string worldError;
@@ -3007,6 +3043,7 @@ extern "C" int player_main(int argc, char** argv)
             std::fprintf(stderr, "[player] chdir(%s) failed — shader blob may not load\n", dir.c_str());
     }
 
+    player_stage::event("startup_prepare", hasWorld ? worldPlayer.session.active.c_str() : "-");
     RuntimeScene scene;
     const world::Snapshot* initialSnapshot = load_slot.empty() ? nullptr : &worldPlayer.session.scenes.at(worldPlayer.session.active);
     if (hasWorld) {
@@ -3571,6 +3608,7 @@ extern "C" int player_main(int argc, char** argv)
             }
         }
     }
+    player_stage::event("startup_ready", hasWorld ? worldPlayer.session.active.c_str() : "-");
     auto last_frame_time = Clock::now();
     auto next_presentation = last_frame_time;
     auto next_rates_poll = last_frame_time;
@@ -3851,6 +3889,7 @@ extern "C" int player_main(int argc, char** argv)
             if (committed_steps >= logic_limit) break;
             continue;
         }
+        const auto stageLogicEnd = player_stage::enabled() ? player_stage::now() : 0;
         const auto logicEnd = budgetStamp();
         if (step_count && !fluid_case_path.empty() && !FluidSessionPublish()) {
             std::fprintf(stderr, "[player] native fluid session publication failed\n");
@@ -4055,16 +4094,32 @@ extern "C" int player_main(int argc, char** argv)
             if (run_failed) break;
         }
         const auto renderStart = budgetStamp();
+        const auto stageRenderStart = player_stage::enabled() ? player_stage::now() : 0;
         const bool rendered = (useSceneCamera
             ? PipelineRenderFrameForSceneCamera(target, camera_id, surface_id, camera.entity_id)
             : render(target, camera_id, surface_id)) != 0;
+        const auto stageRenderEnd = player_stage::enabled() ? player_stage::now() : 0;
         int blit_ok = -1;
         if (rendered && windowed) {
             blit_ok = presentWindow ? int(presentWindow(target)) : int(BlitRenderTargetToSurface(target, surface_id));
         }
+        const auto stagePresentEnd = player_stage::enabled() && rendered && windowed
+            ? player_stage::now() : stageRenderEnd;
 #if defined(PRIMAL_IOS)
         if (capturing) PlayerIOSEndMetalCapture();
 #endif
+        if (player_stage::enabled()) {
+            const auto frameStart = std::chrono::duration_cast<Nanoseconds>(frame_now.time_since_epoch()).count();
+            PRIMAL_LOG_STREAM(Info, "Player") << "[Player.Stage] kind=frame ns=" << stagePresentEnd
+                << " start_ns=" << frameStart << " gen=" << player_stage::generation
+                << " scene=" << (hasWorld ? worldPlayer.session.active : "-")
+                << " frame=" << rendered_frames + 1 << " step=" << committed_steps
+                << " logic_ns=" << stageLogicEnd - frameStart
+                << " pre_render_ns=" << stageRenderStart - stageLogicEnd
+                << " render_call_ns=" << stageRenderEnd - stageRenderStart
+                << " present_call_ns=" << stagePresentEnd - stageRenderEnd
+                << " render_ok=" << int(rendered) << " blit_ok=" << blit_ok << std::endl;
+        }
         const auto renderEnd = budgetStamp();
         if (measureVisualWork) {
             previousWorkUs = static_cast<std::uint64_t>(micros(renderEnd - frame_now));
@@ -4086,8 +4141,9 @@ extern "C" int player_main(int argc, char** argv)
         }
 #endif
         if (clock_trace.is_open()) {
+            const auto committed_this_frame = committed_steps - steps_before;
             clock_trace << rendered_frames + 1 << ',' << elapsed.count() << ','
-                        << (step_count ? steps_before + 1 : 0) << ',' << step_count << ','
+                        << (committed_this_frame ? steps_before + 1 : 0) << ',' << committed_this_frame << ','
                         << committed_steps << ',' << int(rendered) << ',' << blit_ok << ','
                         << logic_clock.DroppedSteps() << '\n';
         }

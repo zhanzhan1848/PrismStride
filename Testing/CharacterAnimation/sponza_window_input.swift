@@ -30,6 +30,11 @@ if args[3] == "focus" {
 }
 guard isFront() else { exit(3) }
 if args[3] == "key" {
+    // postToPid returns no status when macOS refuses synthetic input.
+    guard CGPreflightPostEventAccess() else {
+        fputs("macOS denied keyboard event posting (CGPreflightPostEventAccess=false). No key sent.\n", stderr)
+        exit(7)
+    }
     let code = CGKeyCode(args[4])!
     CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!.postToPid(pid)
     Thread.sleep(forTimeInterval: Double(args[5])!)

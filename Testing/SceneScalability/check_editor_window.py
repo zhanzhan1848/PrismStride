@@ -1,5 +1,6 @@
 """Run a private editor on the two-panel project. Strict targets and window submissions are separate evidence."""
 import argparse
+from functools import partial
 import gzip
 import hashlib
 import json
@@ -11,6 +12,11 @@ import subprocess
 import sys
 import tempfile
 import time
+
+if __package__:
+    from .check_editor_capture import invoke, run_matrix
+else:
+    from check_editor_capture import invoke, run_matrix
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'Testing/DynamicGI'))
@@ -95,20 +101,9 @@ def check(args, work):
     exe, project, env = stage(args, work)
     scene = json.loads(project.read_text(encoding='utf-8'))['DefaultScene']
     log_path = out / 'editor.log'
-    captures = {}
-    with log_path.open('wb') as log, (out / 'commands.jsonl').open('w', encoding='utf-8') as ledger:
+    with log_path.open('wb') as log:
         proc = subprocess.Popen([exe], cwd=exe.parent, env=env, stdout=log, stderr=subprocess.STDOUT)
         paths = [p / '.primal' / f'editor-{proc.pid}.sock' for p in (Path.home(), work / 'prefs')]
-
-        def invoke(verb, **params):
-            result = subprocess.run([args.cli, '--socket', socket, '--timeout', '120000', verb, json.dumps(params)],
-                                    env=env, capture_output=True, timeout=130)
-            response = json.loads(result.stdout)
-            print(json.dumps(dict(verb=verb, params=params, response=response, rc=result.returncode)),
-                  file=ledger, flush=True)
-            if result.returncode or not response['ok']:
-                raise RuntimeError(f'{verb}: {response}')
-            return response['data']
 
         try:
             deadline = time.monotonic() + 150
@@ -117,22 +112,14 @@ def check(args, work):
                     raise RuntimeError(f'Editor exited with {proc.returncode}. See {log_path}')
                 socket = next((s for s in paths if s.exists()), None)
                 if socket and b'[EditorViewport] backend=' in log_path.read_bytes():
-                    ping = invoke('editor.ping')
+                    call = partial(invoke, args.cli, socket, out, env=env)
+                    ping = call('editor.ping')
                     if ping['pid'] == proc.pid and ping['engineInitialized'] and ping['scene']:
                         break
                 time.sleep(.5)
             else:
                 raise TimeoutError(f'Editor did not present or open the command socket. See {log_path}')
-            invoke('editor.pass-view', view='off', renderPreset=3)
-            for label in ('off', 'deferred', 'sc_emissive', 'sc_emissive-second'):
-                view = label.split('-')[0]
-                path = out / (label + '.png')
-                data = invoke('editor.pass-capture', view=view, strict=True, path=str(path))
-                if not (data['strict'] and data['requestedView'] == data['capturedView'] == view
-                        and data['preset'] == 3 and data['sceneGuid'] == scene and data['nativeWorldGeneration']
-                        and data['bytes'] == path.stat().st_size > 0):
-                    raise ValueError(data)
-                captures[label] = data
+            captures = run_matrix(call, out, panel=True)
         finally:
             if proc.poll() is None:
                 proc.terminate()
@@ -149,22 +136,26 @@ def check(args, work):
         raise ValueError(f'Window submission or validation failure in {log_path}')
     summary = dict(backend=args.backend, submitted=int(count), failed=0, engine_sha256=digest(args.engine),
                    mesh_sha256=digest(project.parent / 'Content/Panel/panel.mesh'), targets={})
-    world = captures['off']['nativeWorldGeneration']
-    previous = -1
     for label, data in captures.items():
-        frame = data['sourceFrame']
-        if (frame <= previous or data['nativeWorldGeneration'] != world or
-                (data['width'], data['height']) != (int(width), int(height))):
+        frame, world = data['sourceFrame'], data['nativeWorldGeneration']
+        if data['sceneGuid'] != scene or (data['width'], data['height']) != (int(width), int(height)):
             raise ValueError(data)
-        previous = frame
-        atlas = label.startswith('sc_emissive')
-        stats = measure(out / (label + '.png'), int(width), int(height), atlas)
+        view, preset = data['capturedView'], data['preset']
+        atlas = view == 'sc_emissive'
+        path = out / (label + '.png')
+        if atlas or view == 'deferred' or (view == 'off' and preset == 3):
+            stats = measure(path, int(width), int(height), atlas)
+        else:
+            stats = dict(sha256=digest(path))
         if atlas:
             receipt = re.search(rf'\[StrictCapture\] sc_emissive frame={frame} world={world} source=(card_draw|immutable_cards)\b', text)
             if not receipt:
                 raise ValueError(f'Missing material writer for {label} in {log_path}')
             stats['source'] = receipt.group(1)
-        summary['targets'][label] = dict(stats, frame=frame, world=world)
+        summary['targets'][label] = dict(stats, frame=frame, world=world, preset=preset, view=view)
+    # Allow temporal lighting to settle differently. Both endpoints must retain both panels.
+    first, last = (summary['targets'][name]['centre_row'] for name in ('off', '4-p3-off'))
+    summary['return_rgb_delta'] = [[b - a for a, b in zip(x, y)] for x, y in zip(first, last)]
     (out / 'submission.json').write_text(json.dumps(summary, indent=2))
     print(json.dumps(summary))
 

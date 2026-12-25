@@ -688,10 +688,16 @@ Engine::Test::TestResult TestFullWidthImportIdentity() {
     constexpr ResourceHandle texture = (ResourceHandle{1} << 32) | slot;
     constexpr ResourceHandle replacement = (ResourceHandle{2} << 32) | slot;
     const auto bufferRG = graph.ImportBuffer("Constants", slot, BufferDesc{});
+    // Independent pools may issue the same full handle (e.g. Metal slots).
+    const auto sameSlot = graph.ImportTexture("ToneMapping_Output", slot, TextureDesc{});
+    const auto sameSlotAlias = graph.ImportResource("FinalColor", slot);
+    const auto sameBuffer = graph.ImportBuffer("ProbeLookup", slot, BufferDesc{});
     const auto textureRG = graph.ImportTexture("Lighting", texture, TextureDesc{});
     const auto aliasRG = graph.ImportResource("LightingForFusion", texture);
     const auto newRG = graph.ImportTexture("Replacement", replacement, TextureDesc{});
-    const bool correct = textureRG.index != bufferRG.index && aliasRG.index == textureRG.index &&
+    const bool correct = sameSlot.index != bufferRG.index && sameSlotAlias.index == sameSlot.index &&
+        sameBuffer.index == bufferRG.index && graph.GetResource(sameSlot)->GetType() == RGResourceType::Texture &&
+        textureRG.index != bufferRG.index && aliasRG.index == textureRG.index &&
         newRG.index != textureRG.index && newRG.index != bufferRG.index &&
         graph.GetResource(textureRG)->GetPhysicalHandle() == texture;
     return correct ? Engine::Test::TestResult::Passed : Engine::Test::TestResult::Failed;

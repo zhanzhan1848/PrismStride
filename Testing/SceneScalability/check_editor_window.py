@@ -90,7 +90,7 @@ def panel_scenes(project):
     return first, other
 
 
-def measure(path, width, height, view, preset, shifted=False):
+def measure(path, width, height, view, preset, shifted=False, *, preview_reference=None):
     pixels = rgba(path, (width, height))
 
     def rgb(x, y):
@@ -103,7 +103,24 @@ def measure(path, width, height, view, preset, shifted=False):
     row = [rgb(center + int(height * dx), height // 2) for dx in (-.052, 0, .052)]
     stats = dict(sha256=digest(path), rgba_sha256=hashlib.sha256(pixels).hexdigest(), centre_x=center, centre_row=row)
     left, gap, right = row
-    if max(gap) > 10:
+    gap_samples = [gap]
+    if preview_reference is not None:
+        # A normal Forward tick draws the editor grid. The subsequent strict
+        # capture clears it. Vulkan and D3D12 Forward/Line.frag emit solid green.
+        clean = rgba(preview_reference, (width, height))
+        green = (51, 255, 102)
+        line = int.from_bytes(bytes((*green, 255)), sys.byteorder)
+        changed = 0
+        for actual, expected in zip(memoryview(pixels).cast('I'), memoryview(clean).cast('I')):
+            if actual != expected:
+                if actual != line:
+                    raise ValueError(f'Forward recovery differs outside the editor grid in {path}')
+                changed += 1
+        stats['grid_pixels'] = changed
+        if gap == green:
+            # The axes cross at the origin. Require the black gap on both sides.
+            gap_samples = [rgb(center + x, height // 2 + y) for x in (-2, 2) for y in (-2, 2)]
+    if any(max(p) > 10 for p in gap_samples):
         raise ValueError(f'Expected black between panels in {path}: {row}')
     # The fixture has white albedo and pure red/blue emission at strength 8.
     # Sample the interiors, away from raster jitter and the camera helper.
@@ -177,7 +194,8 @@ def verify_recoveries(out, text, initial, submitted):
             raise ValueError(f'Unexpected recovery {i} for {view} preset {preset}: {record}')
         previous = int(count)
         label = f'recovery-{i}'
-        stats = measure(out / (label + '.png'), initial['width'], initial['height'], view, preset)
+        stats = measure(out / (label + '.png'), initial['width'], initial['height'], view, preset,
+                        preview_reference=(out / '1-p0-off.png') if preset == 0 else None)
         results[label] = dict(stats, submitted=previous, view=view, preset=preset,
                               world=int(world), camera=int(camera))
     return results

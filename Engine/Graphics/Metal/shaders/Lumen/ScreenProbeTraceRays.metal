@@ -599,6 +599,12 @@ kernel void screen_probe_trace_hzb(
     }
 }
 
+// SDF distances and far-cache stops share this origin with Finalize. HZB
+// retains its own two-voxel bias. DDGI visibility does not move either ray.
+static float3 screenProbeSDFOrigin(float3 position, float3 normal, constant ScreenProbeGlobalData& global) {
+    return position + normal * global.sdf_voxel_sizes[0].x * 0.25f;
+}
+
 // ============================================================================
 // T5.1 2b: SDF far-field trace — texture3D + probe buffers only. Skips rays
 // the HZB kernel already resolved (hit_buffer.w == 1).
@@ -664,10 +670,7 @@ kernel void screen_probe_trace_sdf(
         rayDir = orientAroundNormal(rayDir, probeNormal);
     }
 
-    // The SDF distance is relative to this origin; Finalize uses the same
-    // candidate bias. HZB keeps its independent two-voxel origin.
-    const bool measured = global.tier_counts.w > 0.5f;
-    float3 origin = probePos + probeNormal * global.sdf_voxel_sizes[0].x * (measured ? 0.25f : 2.0f);
+    const float3 origin = screenProbeSDFOrigin(probePos, probeNormal, global);
     // F1: cap the march at far_cache_start (0 disables).
     float cacheStart = global.cache_params.x;
     float maxDist = (cacheStart > 0.0f)
@@ -688,10 +691,10 @@ kernel void screen_probe_trace_sdf(
             break;
         }
 
-        // Relaxed advancement: overstep when far, conservative when close
+        // Use the same configured far step as the other split SDF kernels.
         float advance;
         if (d > hitThreshold * 4.0f) {
-            advance = d * (measured ? global.hint_params.z : 1.2f);
+            advance = d * global.hint_params.z;
         } else {
             advance = max(d, minStep);
         }
@@ -701,7 +704,9 @@ kernel void screen_probe_trace_sdf(
         remainingDist -= advance;
     }
 
-    if (measured ? hitDistance >= 0.0f : hitDistance > 0.0f) {
+    // The first sample can already be inside the hit threshold. Finalize
+    // still has to validate the surface before accepting its radiance.
+    if (hitDistance >= 0.0f) {
         // T4.3 二批: per-mesh detail refinement of the coarse GlobalSDF hit
         // (distance only — screen probes carry their own GBuffer normals).
         float3 detailN;
@@ -710,7 +715,7 @@ kernel void screen_probe_trace_sdf(
             // refined hitDistance already in out-param
         }
         float packedHint = 0.0f;
-        if (measured) {
+        if (global.diag_params.y >= 0.0f) {
             const float3 hitPos = origin + rayDir * hitDistance;
             const float h = max(global.sdf_voxel_sizes[0].x, 0.0001f);
             float3 gradient;
@@ -911,8 +916,7 @@ kernel void screen_probe_trace_finalize(
         rayDir = spgiJitterRotation(probeIdx, global.camera_position.w) * rayDir;
         rayDir = orientAroundNormal(rayDir, probeNormal);
     }
-    float3 origin = posData.xyz + probeNormal * global.sdf_voxel_sizes[0].x
-        * (global.tier_counts.w > 0.5f ? 0.25f : 2.0f);
+    const float3 origin = screenProbeSDFOrigin(posData.xyz, probeNormal, global);
 
     float4 hit = hit_buffer[global_id];
     const bool measured = global.tier_counts.w > 0.5f;
@@ -939,7 +943,7 @@ kernel void screen_probe_trace_finalize(
         float3 hitPos = origin + rayDir * hit.x;
         bool usedSurfaceCache = false;
         float3 hintForQuery=float3(0.0f);
-        if (measured && global.diag_params.y>=0.0f) {
+        if (global.diag_params.y >= 0.0f) {
             const uint packed=as_type<uint>(hit.y);
             const short2 encoded=as_type<short2>(ushort2(ushort(packed&65535u),ushort(packed>>16u)));
             const float2 octS=max(float2(encoded)/32767.0f,float2(-1.0f));

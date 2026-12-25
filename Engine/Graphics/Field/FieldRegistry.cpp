@@ -1,6 +1,11 @@
 #include "Graphics/Field/FieldRegistry.h"
+#include <algorithm>
 
 namespace prism::graphics::field {
+
+static u32 CascadeIndex(const FieldDescriptor& desc) {
+    return desc.GetUInt(FieldAttr::CascadeIndex, 0);
+}
 
 FieldRegistry& FieldRegistry::Get() {
     static FieldRegistry instance;
@@ -8,19 +13,20 @@ FieldRegistry& FieldRegistry::Get() {
 }
 
 void FieldRegistry::Register(const FieldDescriptor& desc) {
-    // Check if already registered — update if so
+    // Keep other fields at stable addresses when a world is unloaded.
+    u32 slot = count_;
     for (u32 i = 0; i < count_; i++) {
-        if (entries_[i].active && entries_[i].semantic == desc.semantic) {
-            entries_[i].desc = desc;
-            return;
+        const auto& entry = entries_[i];
+        if (!entry.active) {
+            if (slot == count_) slot = i;
+        } else if (entry.semantic == desc.semantic && CascadeIndex(entry.desc) == CascadeIndex(desc)) {
+            slot = i;
+            break;
         }
     }
-    // Add new entry
-    if (count_ < MAX_FIELDS) {
-        entries_[count_].semantic = desc.semantic;
-        entries_[count_].desc = desc;
-        entries_[count_].active = true;
-        count_++;
+    if (slot < MAX_FIELDS) {
+        entries_[slot] = {desc.semantic, desc, true};
+        if (slot == count_) ++count_;
     }
 }
 
@@ -28,14 +34,14 @@ void FieldRegistry::Unregister(FieldSemantic semantic) {
     for (u32 i = 0; i < count_; i++) {
         if (entries_[i].active && entries_[i].semantic == semantic) {
             entries_[i].active = false;
-            return;
         }
     }
 }
 
 void FieldRegistry::Update(FieldSemantic semantic, const FieldDescriptor& desc) {
     for (u32 i = 0; i < count_; i++) {
-        if (entries_[i].active && entries_[i].semantic == semantic) {
+        if (entries_[i].active && entries_[i].semantic == semantic &&
+            CascadeIndex(entries_[i].desc) == CascadeIndex(desc)) {
             entries_[i].desc = desc;
             return;
         }
@@ -43,39 +49,29 @@ void FieldRegistry::Update(FieldSemantic semantic, const FieldDescriptor& desc) 
 }
 
 const FieldDescriptor* FieldRegistry::Find(FieldSemantic semantic) const {
+    const FieldDescriptor* first = nullptr;
     for (u32 i = 0; i < count_; i++) {
-        if (entries_[i].active && entries_[i].semantic == semantic)
-            return &entries_[i].desc;
+        const auto& entry = entries_[i];
+        if (entry.active && entry.semantic == semantic && (!first || CascadeIndex(entry.desc) < CascadeIndex(*first)))
+            first = &entry.desc;
     }
-    return nullptr;
+    return first;
 }
 
 u32 FieldRegistry::FindCascaded(FieldSemantic base_semantic,
                                   FieldDescriptor* out,
                                   u32 max_count) const {
+    // Sort before truncating so the returned parameters follow the texture slots.
+    const FieldDescriptor* matches[MAX_FIELDS];
     u32 found = 0;
-    for (u32 i = 0; i < count_ && found < max_count; i++) {
-        if (!entries_[i].active) continue;
-        const auto& desc = entries_[i].desc;
-        // Match by type + semantic prefix
-        // Cascade entries share the same semantic base, differ by CascadeIndex attr
-        if (desc.semantic == base_semantic ||
-            (static_cast<u32>(desc.semantic) == static_cast<u32>(base_semantic) &&
-             desc.Has(FieldAttr::CascadeIndex))) {
-            out[found++] = desc;
-        }
-    }
-    // Sort by cascade index
-    for (u32 i = 0; i < found; i++) {
-        for (u32 j = i + 1; j < found; j++) {
-            if (out[i].GetUInt(FieldAttr::CascadeIndex, 0) >
-                out[j].GetUInt(FieldAttr::CascadeIndex, 0)) {
-                FieldDescriptor tmp = out[i];
-                out[i] = out[j];
-                out[j] = tmp;
-            }
-        }
-    }
+    for (u32 i = 0; i < count_; ++i)
+        if (entries_[i].active && entries_[i].semantic == base_semantic)
+            matches[found++] = &entries_[i].desc;
+    std::sort(matches, matches + found, [](const auto* a, const auto* b) {
+        return CascadeIndex(*a) < CascadeIndex(*b);
+    });
+    found = std::min(found, max_count);
+    for (u32 i = 0; i < found; ++i) out[i] = *matches[i];
     return found;
 }
 

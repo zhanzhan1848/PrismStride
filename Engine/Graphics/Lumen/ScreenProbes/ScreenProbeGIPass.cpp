@@ -2097,9 +2097,9 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
                     gd.sdf_resolutions = {static_cast<float>(offline_sdf_resolution_),
                                           0.0f, 0.0f, 1.0f};
                 } else if (sdfAvailable) {
-                    field::FieldDescriptor sdf_cascades[4];
+                    field::FieldDescriptor sdf_cascades[3];
                     u32 cascadeCount = field::FieldRegistry::Get().FindCascaded(
-                        field::FieldSemantic::GlobalSDF, sdf_cascades, 4);
+                        field::FieldSemantic::GlobalSDF, sdf_cascades, std::size(sdf_cascades));
                     if (cascadeCount > 0) {
                         field::FieldView::WriteSDFToScreenProbe(sdf_cascades, cascadeCount, gd);
                     }

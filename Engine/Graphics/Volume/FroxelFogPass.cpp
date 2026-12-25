@@ -1044,9 +1044,9 @@ FroxelOutput FroxelFogPass::AddPass(RenderGraph& graph, const FroxelInputs& inpu
 
                     // SDF cascades from FieldRegistry
                     {
-                        field::FieldDescriptor sdf_cascades[4];
+                        field::FieldDescriptor sdf_cascades[3];
                         u32 count = field::FieldRegistry::Get().FindCascaded(
-                            field::FieldSemantic::GlobalSDF, sdf_cascades, 4);
+                            field::FieldSemantic::GlobalSDF, sdf_cascades, std::size(sdf_cascades));
 
                         for (u32 c = 0; c < 3; ++c) {
                             if (c < count) {

@@ -596,9 +596,9 @@ VolumeOutput VolumePass::AddPass(RenderGraph& graph, const VolumeInputs& inputs)
 
                     // SDF cascade data — populated from FieldRegistry via FieldView
                     {
-                        field::FieldDescriptor sdf_cascades[4];
+                        field::FieldDescriptor sdf_cascades[3];
                         u32 count = field::FieldRegistry::Get().FindCascaded(
-                            field::FieldSemantic::GlobalSDF, sdf_cascades, 4);
+                            field::FieldSemantic::GlobalSDF, sdf_cascades, std::size(sdf_cascades));
                         if (count > 0) {
                             field::FieldView::WriteSDFToVolumeParams(sdf_cascades, count, vp);
                         } else {

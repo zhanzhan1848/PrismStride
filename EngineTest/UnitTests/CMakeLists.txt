@@ -353,6 +353,7 @@ foreach(_p0_test_spec
         "UnitSurfaceCacheOptionalAtlases;Graphics/TestSurfaceCacheOptionalAtlases.cpp"
         "UnitLightDispatchSlots;Graphics/TestLightDispatchSlots.cpp"
         "UnitCardUpload;Graphics/TestCardUpload.cpp"
+        "UnitFieldRegistry;Graphics/TestFieldRegistry.cpp"
         "UnitAssetJobLifetime;Content/TestAssetJobLifetime.cpp"
         "UnitHZBMipViews;Graphics/TestHZBMipViews.cpp"
         "UnitD3D12TimestampTracker;RHI/D3D12/TestD3D12TimestampTracker.cpp"
@@ -374,6 +375,7 @@ target_link_libraries(UnitP2GeometryPagePool PRIVATE Engine)
 target_link_libraries(UnitP2GeometryLoadBatch PRIVATE Engine)
 target_link_libraries(UnitP2DynamicUbo PRIVATE Engine)
 target_link_libraries(UnitCardUpload PRIVATE Engine)
+target_link_libraries(UnitFieldRegistry PRIVATE Engine)
 target_link_libraries(UnitAssetJobLifetime PRIVATE Engine)
 set_tests_properties(UnitAssetJobLifetime PROPERTIES TIMEOUT 60)
 

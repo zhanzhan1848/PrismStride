@@ -86,6 +86,8 @@ void FinalBlitModule::Shutdown() {
     }
     pipelines_by_format_.clear();
     pipeline_ = handles::INVALID_PIPELINE;
+    if (window_set_ != handles::INVALID_DESCRIPTOR_SET) device_->DestroyDescriptorSet(window_set_);
+    window_set_ = handles::INVALID_DESCRIPTOR_SET;
     for (auto& set : descriptor_sets_) {
         if (set != handles::INVALID_DESCRIPTOR_SET) device_->DestroyDescriptorSet(set);
         set = handles::INVALID_DESCRIPTOR_SET;
@@ -138,6 +140,32 @@ PipelineHandle FinalBlitModule::GetPipeline(DataFormat format) {
     return EnsurePipeline(format);
 }
 
+void FinalBlitModule::Draw(RHICommandBuffer* cmd, PipelineHandle targetPipeline, DescriptorSetHandle set,
+                           ResourceHandle inputTex, u32 width, u32 height) {
+    DescData params[] = {
+        {0, DescriptorType::SampledImage, inputTex, handles::INVALID_SAMPLER},
+        {1, DescriptorType::Sampler,      handles::INVALID_RESOURCE, default_sampler_},
+    };
+    UpdateDesc(device_, set, params, 2);
+
+    cmd->SetViewport({{0, 0}, {static_cast<float>(width), static_cast<float>(height)}, 0, 1});
+    cmd->SetScissor({{0, 0}, {width, height}});
+
+    cmd->BindGraphicsPipeline(targetPipeline);
+    cmd->BindDescriptorSets(PipelineBindPoint::Graphics, layout_, 0, 1, &set, 0, nullptr);
+    cmd->Draw(3, 0, 1, 0);
+}
+
+bool FinalBlitModule::DrawWindow(RHICommandBuffer* cmd, ResourceHandle input, u32 width, u32 height) {
+    if (!device_ || pipeline_ == handles::INVALID_PIPELINE) return false;
+    // Keep the graph's descriptor (the pre-UI scene) intact. The window reads the completed UI target.
+    if (window_set_ == handles::INVALID_DESCRIPTOR_SET)
+        window_set_ = device_->CreateDescriptorSet({set_layout_});
+    if (window_set_ == handles::INVALID_DESCRIPTOR_SET) return false;
+    Draw(cmd, pipeline_, window_set_, input, width, height);
+    return true;
+}
+
 void FinalBlitModule::AddPass(rendergraph::RenderGraph& graph, const FinalBlitInputs& inputs) {
     const PipelineHandle targetPipeline = EnsurePipeline(inputs.output_format);
     if (targetPipeline == handles::INVALID_PIPELINE) return;
@@ -186,19 +214,7 @@ void FinalBlitModule::AddPass(rendergraph::RenderGraph& graph, const FinalBlitIn
             }
 
             if (!cmd || inputTex == handles::INVALID_RESOURCE) return;
-            DescData params[] = {
-                {0, DescriptorType::SampledImage, inputTex, handles::INVALID_SAMPLER},
-                {1, DescriptorType::Sampler,      handles::INVALID_RESOURCE, default_sampler_},
-            };
-            UpdateDesc(device_, descriptor_sets_[cbIdx], params, 2);
-
-            cmd->SetViewport({{0, 0}, {static_cast<float>(inputs.render_width), static_cast<float>(inputs.render_height)}, 0, 1});
-            cmd->SetScissor({{0, 0}, {inputs.render_width, inputs.render_height}});
-
-            cmd->BindGraphicsPipeline(targetPipeline);
-            const DescriptorSetHandle sets[] = { descriptor_sets_[cbIdx] };
-            cmd->BindDescriptorSets(PipelineBindPoint::Graphics, layout_, 0, 1, sets, 0, nullptr);
-            cmd->Draw(3, 0, 1, 0);
+            Draw(cmd, targetPipeline, descriptor_sets_[cbIdx], inputTex, inputs.render_width, inputs.render_height);
             if (inputs.draw_recorded) *inputs.draw_recorded = true;
         }
     );

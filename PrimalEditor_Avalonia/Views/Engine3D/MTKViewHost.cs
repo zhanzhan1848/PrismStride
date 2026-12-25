@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.InteropServices;
 using Avalonia.Controls;
 using Avalonia.Platform;
 
@@ -37,6 +38,11 @@ public sealed class MTKViewHost : NativeControlHost
     /// </summary>
     public IntPtr HostViewHandle { get; private set; } = IntPtr.Zero;
 
+    internal event Action? NativeControlDestroying;
+
+    [DllImport("user32.dll")]
+    private static extern bool EnableWindow(IntPtr window, bool enable);
+
     protected override IPlatformHandle CreateNativeControlCore(IPlatformHandle parent)
     {
         // Avalonia creates a child NSView and returns its handle.
@@ -49,6 +55,17 @@ public sealed class MTKViewHost : NativeControlHost
         // host control's bounds.
         var child = base.CreateNativeControlCore(parent);
         HostViewHandle = child.Handle;
+        // The HWND is for presentation only. Let Avalonia's InputCapture
+        // receive clicks, wheel and focus instead of the native child.
+        if (OperatingSystem.IsWindows() && child.HandleDescriptor == "HWND")
+            EnableWindow(HostViewHandle, false);
         return child;
+    }
+
+    protected override void DestroyNativeControlCore(IPlatformHandle control)
+    {
+        NativeControlDestroying?.Invoke();
+        HostViewHandle = IntPtr.Zero;
+        base.DestroyNativeControlCore(control);
     }
 }

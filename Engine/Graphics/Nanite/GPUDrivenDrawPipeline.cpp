@@ -5678,7 +5678,9 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
                                                    rhi::ResourceHandle geometry_rt1,
                                                    rhi::ResourceHandle geometry_rt2,
                                                    rhi::ResourceHandle geometry_rt3,
-                                                   bool diffuse_reflectance, rhi::ResourceHandle emission_rt) {
+                                                   bool diffuse_reflectance, rhi::ResourceHandle emission_rt,
+                                                   bool* drew_surface) {
+    if (drew_surface) *drew_surface = false;
     const bool surface=emission_rt!=rhi::handles::INVALID_RESOURCE;
     if (surface && card_surface_pipeline_==rhi::handles::INVALID_PIPELINE) return false;
     if (!card_capture_initialized_ || !cmd_buffer) return false;
@@ -5746,6 +5748,7 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
     };
 
     u32 totalVisible = 0;
+    bool visibleSurface = false;
     utl::vector<u32> visibleClusters;
     visibleClusters.reserve(card_capture_max_clusters_);
     {
@@ -5760,6 +5763,7 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
                 if (owner_only && instIdx != owning_instance_id) continue;
                 if (!sphereVsFrustum(inst.bounds_center, inst.bounds_radius)) continue;
                 const float instScale = BoundingSphereScale(inst.world_matrix);
+                const size_t firstVisible = visibleClusters.size();
                 for (u32 c = 0; c < inst.cluster_count; ++c) {
                     u32 globalIdx = inst.cluster_start + c;
                     if (globalIdx >= cpu_cluster_meshlets_.size()) continue;
@@ -5773,6 +5777,8 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
                                          meshlet.radius * instScale)) continue;
                     visibleClusters.push_back(globalIdx);
                 }
+                if (surface && !visibleSurface && visibleClusters.size() != firstVisible)
+                    visibleSurface = bool(GetWorldSurfaceSource(inst.material_id));
             }
             totalVisible = static_cast<u32>(visibleClusters.size());
         }
@@ -5947,6 +5953,7 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
         rpDesc.colorAttachments[3].format = rhi::DataFormat::RGBA16_Float;
         drawFace(card_surface_pipeline_);
     }
+    if (drew_surface) *drew_surface = visibleSurface && totalVisible > 0;
     return true;
 }
 

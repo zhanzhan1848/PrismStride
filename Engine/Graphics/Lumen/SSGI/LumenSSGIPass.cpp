@@ -151,11 +151,7 @@ static std::vector<u8> LoadShaderBytecode(rhi::RHIDeviceBase* device, const char
             "Engine/Graphics/Vulkan/shaders/Lumen/" + std::string(shaderName) + ".comp.spv",
         };
         for (const auto& path : candidates) {
-            // Vulkan 保持裸路径直开（原行为零变化）；D3D12 换镜像路径后走
-            // CWD-walk 解析，缺失时返回原样路径 → open 失败 → 下面的统一报错。
-            const std::string openPath = (platform == rhi::RHIPlatform::D3D12)
-                ? utils::ShaderRegistry::ResolveShaderPath(platform, path)
-                : path;
+            const auto openPath = utils::ShaderRegistry::ResolveShaderPath(platform, path);
             std::ifstream file(openPath, std::ios::binary | std::ios::ate);
             if (!file.is_open()) continue;
             std::streamsize size = file.tellg();

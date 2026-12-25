@@ -321,7 +321,8 @@ public partial class App : Application
             }
             try { NativeEngineBridge.FlushGPU(); } catch { }
             try { NativeEngineBridge.DestroyStandardRenderPipeline(); } catch { }
-            // 退出兜底（OnDetached 注释里约定的"App.OnExit 清理"）：会话期间
+            Views.Engine3D.EngineViewport3D.CloseNativeViewport();
+            // 退出时清理其余原生表面。会话期间
             // 表面被有意保留，引擎 ShutdownEngine 不清表面/窗口注册表，遗留
             // 条目会在静态析构阶段触发 free_list 泄漏哨兵断言（FreeList.h:27，
             // SIGABRT）。必须在 ShutdownEngine 前移除。

@@ -24,6 +24,11 @@ namespace PrimalEditor_Avalonia.Views.Engine3D;
 public partial class EngineViewport3D : UserControl
 {
     private IEditorViewportHost? _host;
+    private static EngineViewport3D? s_liveViewport;
+    private TopLevel? _topLevel;
+    private static readonly bool TracePresentation = Environment.GetEnvironmentVariable("PRIMAL_PRESENT_DIAG") == "1";
+    private long _submittedFrames;
+    private long _failedPresents;
     private uint _cameraId = NativeEngineBridge.InvalidCameraId;
     private uint _cameraEntityId = NativeEngineBridge.InvalidEntityId;  // entity the camera is bound to; mutated by orbit/pan/zoom
     private bool _viewportInitialized;
@@ -131,6 +136,11 @@ public partial class EngineViewport3D : UserControl
                 if (_playHud && _playPointer == null) ProcessPlayHudPointer(new Point(-1, -1), 0);
             };
             _inputCapture.PointerReleased += OnPointerReleased;
+            _inputCapture.PointerCaptureLost += (_, _) =>
+            {
+                _activeButton = MouseButton.None;
+                if (_playPointer != null || _playHudPointer != null) ReleasePlayInput();
+            };
             _inputCapture.PointerWheelChanged += OnPointerWheelChanged;
         }
         KeyDown += OnKeyDown;
@@ -153,6 +163,9 @@ public partial class EngineViewport3D : UserControl
     private void OnAttached(object? sender, VisualTreeAttachmentEventArgs e)
     {
         _isAttached = true;
+        _retryCount = 0;
+        _topLevel = TopLevel.GetTopLevel(this);
+        if (_topLevel != null) _topLevel.ScalingChanged += OnLayoutUpdated;
         // OnDetached unsubscribes LayoutUpdated（标签页切换 / Dock 重布局会
         // detach）；不在此处补订阅的话，第二次 attach 之后 resize 处理永久
         // 失效——布局变化不再触发 _host.Resize / 渲染目标重建，原生表面就会
@@ -160,10 +173,8 @@ public partial class EngineViewport3D : UserControl
         LayoutUpdated -= OnLayoutUpdated;
         LayoutUpdated += OnLayoutUpdated;
 
-        // 标签页往返（Sequencer ⇄ World Editor）：表面保持存活（见
-        // OnDetached），这里直接恢复渲染循环，不做销毁级重建——
-        // RemoveRenderSurface/DestroyRenderTarget 的会话中途调用会踩中
-        // 引擎静态注册表断言（libEngineDLL 二次加载后 surfaces 为空）。
+        // A dock switch can preserve the native child. Only recreate a surface
+        // when Avalonia actually destroyed its child NSView or HWND.
         if (_viewportInitialized && _host is { IsReady: true })
         {
             StartRenderLoop();
@@ -171,7 +182,6 @@ public partial class EngineViewport3D : UserControl
             return;
         }
 
-        if (_viewportInitialized) return;
         if (!NativeEngineBridge.IsLoaded)
         {
             ShowPlaceholder(true);
@@ -189,15 +199,16 @@ public partial class EngineViewport3D : UserControl
     private bool _isAttached;
     private DispatcherTimer? _retryTimer;
 
+    private (int Width, int Height) OutputSize()
+    {
+        var scale = _host!.RenderScaling;
+        return scale == 1 ? ((int)Bounds.Width, (int)Bounds.Height)
+            : ((int)Math.Round(Bounds.Width * scale), (int)Math.Round(Bounds.Height * scale));
+    }
+
     private bool TryInitializeFromLayout()
     {
-        if (!_isAttached) return false;
-        if (_viewportInitialized) return true;
-        if (!NativeEngineBridge.IsLoaded) return false;
-
-        int width = (int)Bounds.Width;
-        int height = (int)Bounds.Height;
-        if (width <= 0 || height <= 0) return false;
+        if (!_isAttached || !NativeEngineBridge.IsLoaded) return false;
 
         try
         {
@@ -210,16 +221,19 @@ public partial class EngineViewport3D : UserControl
                     return false;
                 }
                 _host = EditorViewportHostFactory.CreateForCurrentPlatform(mtkHost);
+                mtkHost.NativeControlDestroying += CloseSurface;
                 Logger.Info($"Editor viewport host: {_host.Name}");
             }
 
-            if (!_host.TryInitialize(width, height))
+            var (width, height) = OutputSize();
+            if (width <= 0 || height <= 0 || !_host.TryInitialize(width, height)) return false;
+            s_liveViewport = this;
+            if (_viewportInitialized)
             {
-                // Host reported the underlying view is not yet ready
-                // (host view handle zero, or surface creation refused).
-                // The host has already cleaned up; caller may retry on
-                // the next layout pass.
-                return false;
+                ResizeOutput(width, height);
+                StartRenderLoop();
+                SyncOverlay();
+                return true;
             }
 
             // The RHI is now bound; size the StandardRenderPipeline to
@@ -237,8 +251,12 @@ public partial class EngineViewport3D : UserControl
             }
             else
             {
-                Logger.Warning("StandardRenderPipeline creation failed — falling back to legacy gpass path");
+                Logger.Error($"[EditorViewport] backend={_host.Name} pipeline creation failed");
+                ShowPlaceholder(true);
+                return false;
             }
+
+            if (!TryCreateOutputTarget(width, height)) return false;
 
             // Set up a default editor camera so the forward pipeline has
             // a view to render from. Scene content (entities, lights,
@@ -253,18 +271,6 @@ public partial class EngineViewport3D : UserControl
             // Push the initial orbit state to the engine so the camera
             // starts at the expected default view.
             ApplyCameraTransform();
-
-            _renderTarget = NativeEngineBridge.CreateRenderTarget(
-                width, height, NativeEngineBridge.RenderTargetFormat.RGBA16F);
-            if (_renderTarget == 0)
-            {
-                Logger.Warning("CreateRenderTarget failed — viewport will show clear color only");
-            }
-            else
-            {
-                _renderTargetWidth = width;
-                _renderTargetHeight = height;
-            }
 
             _viewportInitialized = true;
             ShowPlaceholder(false);
@@ -501,6 +507,18 @@ public partial class EngineViewport3D : UserControl
         return session.StepPlaySession((float)_renderTargetWidth / _renderTargetHeight);
     }
 
+    private bool PresentFrame()
+    {
+        // An out-of-date Vulkan image fails this request. The next acquire
+        // rebuilds its swap chain, without crediting a frame that was missed.
+        bool submitted = _host!.Present(_renderTarget);
+        if (submitted) ++_submittedFrames;
+        else ++_failedPresents;
+        if (TracePresentation || (submitted ? _submittedFrames : _failedPresents) == 1)
+            Logger.Current.Info($"[EditorViewport] backend={_host.Name} submitted={_submittedFrames} failed={_failedPresents} size={_renderTargetWidth}x{_renderTargetHeight}");
+        return submitted;
+    }
+
     private void OnRenderFrameCore()
     {
         if (!NativeEngineBridge.IsLoaded || !_viewportInitialized) return;
@@ -560,7 +578,7 @@ public partial class EngineViewport3D : UserControl
                     _gizmoMode);
             }
 
-            var surfaceId = (uint)_host!.SurfaceId;
+            var surfaceId = _host!.SurfaceId;
             // Render through the editor's Track A camera by default
             // (IsEditorCamera=true, SyncCamerasFromECS bypassed). When the
             // user picks a scene Camera entity via LookThroughCamera, route
@@ -582,7 +600,7 @@ public partial class EngineViewport3D : UserControl
             {
                 rendered = NativeEngineBridge.PipelineRenderFrameForEditorCamera(_renderTarget, _cameraId, surfaceId);
             }
-            bool blitted = rendered && NativeEngineBridge.BlitRenderTargetToSurface(_renderTarget, surfaceId);
+            bool blitted = rendered && PresentFrame();
             if (world != null && rendered && blitted)
                 RuntimeFramePresented?.Invoke(_playStep, _playStepSeconds ?? renderSeconds, world);
 
@@ -611,7 +629,7 @@ public partial class EngineViewport3D : UserControl
         if (System.Threading.Interlocked.CompareExchange(ref _renderInProgress, 1, 0) != 0) return false;
         try
         {
-            var surfaceId = (uint)_host.SurfaceId;
+            var surfaceId = _host.SurfaceId;
             if (strictView is uint view)
             {
                 // RWCB builds an editor camera view. Do not substitute it for a Play or scene camera.
@@ -619,7 +637,7 @@ public partial class EngineViewport3D : UserControl
                 NativeEngineBridge.ClearDebugLines();
                 if (!NativeEngineBridge.PipelineRenderDebugFrameWithReceipt(_renderTarget, _cameraId, surfaceId,
                         view, expectedWorld, out receipt) ||
-                    !NativeEngineBridge.BlitRenderTargetToSurface(_renderTarget, surfaceId)) return false;
+                    !PresentFrame()) return false;
             }
             else if (!RenderFrameWhileLocked(surfaceId)) return false;
             return NativeEngineBridge.SaveRenderTargetAsPng(_renderTarget, absolutePath);
@@ -647,7 +665,7 @@ public partial class EngineViewport3D : UserControl
         if (System.Threading.Interlocked.CompareExchange(ref _renderInProgress, 1, 0) != 0) return false;
         try
         {
-            var surfaceId = (uint)_host.SurfaceId;
+            var surfaceId = _host.SurfaceId;
             bool rendered = sceneCameraEntityId != 0 && sceneCameraEntityId != NativeEngineBridge.InvalidEntityId
                 ? NativeEngineBridge.PipelineRenderFrameForSceneCamera(_renderTarget, _cameraId, surfaceId, sceneCameraEntityId)
                 : NativeEngineBridge.PipelineRenderFrameForEditorCamera(_renderTarget, _cameraId, surfaceId);
@@ -678,7 +696,7 @@ public partial class EngineViewport3D : UserControl
         if (System.Threading.Interlocked.CompareExchange(ref _renderInProgress, 1, 0) != 0) return false;
         try
         {
-            if (!RenderFrameWhileLocked((uint)_host.SurfaceId)) return false;
+            if (!RenderFrameWhileLocked(_host.SurfaceId)) return false;
 
             long pixelBytes = (long)_renderTargetWidth * _renderTargetHeight * 8;
             var buffer = new byte[pixelBytes];
@@ -722,7 +740,7 @@ public partial class EngineViewport3D : UserControl
             for (int i = 0; i < count; i++)
             {
                 var sw = System.Diagnostics.Stopwatch.StartNew();
-                if (!RenderFrameWhileLocked((uint)_host.SurfaceId))
+                if (!RenderFrameWhileLocked(_host.SurfaceId))
                     return false;
                 var path = System.IO.Path.Combine(directory, $"frame_{i:D4}.png");
                 if (!NativeEngineBridge.SaveRenderTargetAsPng(_renderTarget, path))
@@ -746,7 +764,7 @@ public partial class EngineViewport3D : UserControl
         // Debug frames require the RWCB path and a blit before readback.
         if (!_runtimePreview && NativeEngineBridge.PipelineGetPassDebugView() != 0)
             return NativeEngineBridge.PipelineRenderFrameRWCB(_renderTarget, _cameraId, surfaceId)
-                && NativeEngineBridge.BlitRenderTargetToSurface(_renderTarget, surfaceId);
+                && PresentFrame();
         if (!IsLookingThroughSceneCamera)
             return NativeEngineBridge.PipelineRenderFrameForEditorCamera(_renderTarget, _cameraId, surfaceId);
         if (_runtimePreview) UpdatePlayCamera();
@@ -792,17 +810,31 @@ public partial class EngineViewport3D : UserControl
         _pendingInit = false;
         _retryTimer?.Stop();
         _retryTimer = null;
-        // 标签页切换（Sequencer ⇄ World Editor）会 detach 本控件。这里只
-        // 暂停渲染循环，**保留**原生表面 / 渲染目标 / 相机状态——会话中途
-        // 的 RemoveRenderSurface 会打中 libEngineDLL 二次加载副本的空
-        // surfaces 注册表（断言崩溃），且销毁级重建会把用户相机位姿清掉。
-        // 重新 attach 时 OnAttached 直接 StartRenderLoop 复用表面。
-        // （进程退出的清理由 App.OnExit / dylib 卸载兜底。）
+        if (_topLevel != null) _topLevel.ScalingChanged -= OnLayoutUpdated;
+        _topLevel = null;
+        ReleasePlayInput();
         StopPreviewFrameCapture();
         StopRenderLoop();
         LayoutUpdated -= OnLayoutUpdated;
-        // _renderTarget / _host（原生表面）/ 相机与预览状态全部保留，
-        // 供重新 attach 时复用（见 OnAttached 的 keep-alive 分支）。
+    }
+
+    private void CloseSurface()
+    {
+        if (_host is not { IsReady: true }) return;
+        StopRenderLoop();
+        _host.Destroy();
+        _pendingInit = _isAttached;
+    }
+
+    internal static void CloseNativeViewport()
+    {
+        if (s_liveViewport is not { } viewport) return;
+        viewport._isAttached = false;
+        viewport._retryTimer?.Stop();
+        viewport.CloseSurface();
+        NativeEngineBridge.DestroyRenderTarget(viewport._renderTarget);
+        viewport._renderTarget = 0;
+        s_liveViewport = null;
     }
 
     // LayoutUpdated fires after the visual tree's layout pass completes. The
@@ -818,7 +850,7 @@ public partial class EngineViewport3D : UserControl
         // non-zero bounds) before allocating the MTKView. OnSizeChanged
         // can fire with a valid child size but a 0x0 parent, which puts
         // the MTKView at the wrong location.
-        if (_pendingInit && !_viewportInitialized)
+        if (_pendingInit)
         {
             var parentReady = this.Parent is Control p && p.Bounds.Width > 0 && p.Bounds.Height > 0;
             if (parentReady && Bounds.Width > 0 && Bounds.Height > 0)
@@ -834,56 +866,51 @@ public partial class EngineViewport3D : UserControl
 
         if (!_viewportInitialized) return;
         if (_host == null || !_host.IsReady) return;
-        var width = (int)Bounds.Width;
-        var height = (int)Bounds.Height;
+        var (width, height) = OutputSize();
         if (width <= 0 || height <= 0) return;
+        ResizeOutput(width, height);
+        SyncOverlay();
+    }
 
-        var sizeChanged = _lastWidth != width || _lastHeight != height;
-        if (sizeChanged)
+    private bool TryCreateOutputTarget(int width, int height)
+    {
+        var target = NativeEngineBridge.CreateRenderTarget(width, height, NativeEngineBridge.RenderTargetFormat.RGBA16F);
+        if (target == 0)
         {
-            _lastWidth = width;
-            _lastHeight = height;
-            _host.Resize(width, height);
-            // Keep the allocated internal render buffers. The final blit and
-            // projection follow the output target size independently.
-            if (_renderTarget != 0)
-            {
-                NativeEngineBridge.DestroyRenderTarget(_renderTarget);
-                _renderTarget = NativeEngineBridge.CreateRenderTarget(
-                    width, height, NativeEngineBridge.RenderTargetFormat.RGBA16F);
-                if (_renderTarget == 0)
-                {
-                    Logger.Warning("CreateRenderTarget (resize) failed — viewport may show stale content");
-                }
-                else
-                {
-                    _renderTargetWidth = width;
-                    _renderTargetHeight = height;
-                }
-            }
+            Logger.Error($"[EditorViewport] failed to create RGBA16F target {width}x{height}");
+            return false;
+        }
+        NativeEngineBridge.DestroyRenderTarget(_renderTarget);
+        _renderTarget = target;
+        _renderTargetWidth = width;
+        _renderTargetHeight = height;
+        return true;
+    }
 
-            // Camera aspect ratio must follow the surface aspect so the
-            // projected view doesn't stretch on resize. The constructor
-            // captured the initial aspect; update it here.
-            if (_cameraEntityId != NativeEngineBridge.InvalidEntityId && width > 0 && height > 0)
-            {
-                NativeEngineBridge.SetEntityCameraAspectRatio(_cameraEntityId, (float)width / height);
-            }
+    private void ResizeOutput(int width, int height)
+    {
+        // Keep the allocated internal render buffers. The final blit and
+        // projection follow the output target size independently.
+        if (_renderTargetWidth == width && _renderTargetHeight == height) return;
+        if (!TryCreateOutputTarget(width, height)) return;
+        _host!.Resize(width, height);
 
-            // 透过场景相机取景（runtime 预览 / LookThroughCamera）时，场景
-            // 相机的纵横比也必须跟随 surface。否则任何 resize（典型：打开
-            // Sequencer 面板挤压视口）后画面仍按开始预览时的旧纵横比投影，
-            // 看起来被拉伸/压扁。编辑器相机在上面已同步，这里补场景相机。
-            if (IsLookingThroughSceneCamera && width > 0 && height > 0)
-            {
-                NativeEngineBridge.SetEntityCameraAspectRatio(_lookThroughSceneEntityId, (float)width / height);
-            }
+        // Camera aspect ratio must follow the surface aspect so the
+        // projected view doesn't stretch on resize. The constructor
+        // captured the initial aspect; update it here.
+        if (_cameraEntityId != NativeEngineBridge.InvalidEntityId)
+        {
+            NativeEngineBridge.SetEntityCameraAspectRatio(_cameraEntityId, (float)width / height);
         }
 
-        // Sync camera state to the managed overlay (grid/axes/gizmo) on
-        // every layout pass. Cheap — the overlay only invalidates if
-        // anything actually changed.
-        SyncOverlay();
+        // 透过场景相机取景（runtime 预览 / LookThroughCamera）时，场景
+        // 相机的纵横比也必须跟随 surface。否则任何 resize（典型：打开
+        // Sequencer 面板挤压视口）后画面仍按开始预览时的旧纵横比投影，
+        // 看起来被拉伸/压扁。编辑器相机在上面已同步，这里补场景相机。
+        if (IsLookingThroughSceneCamera)
+        {
+            NativeEngineBridge.SetEntityCameraAspectRatio(_lookThroughSceneEntityId, (float)width / height);
+        }
     }
 
     private void SyncOverlay()
@@ -1090,9 +1117,6 @@ public partial class EngineViewport3D : UserControl
         }
     }
 
-    private int _lastWidth;
-    private int _lastHeight;
-
     // LayoutUpdated drives init and positioning because OnSizeChanged can
     // fire before the parent Border has a real layout (Bounds = 0x0), which
     // would place the MTKView at the wrong screen coordinates.
@@ -1108,7 +1132,7 @@ public partial class EngineViewport3D : UserControl
         {
             _retryTimer?.Stop();
             _retryTimer = null;
-            if (!_isAttached || _viewportInitialized) return;
+            if (!_isAttached || (_viewportInitialized && _host is { IsReady: true })) return;
             if (TryInitializeFromLayout()) return;
             ScheduleRetry();
         };
@@ -1817,12 +1841,14 @@ public partial class EngineViewport3D : UserControl
     {
         var pointer = _playPointer;
         _playPointer = null;
-        pointer?.Capture(null);
+        if (pointer != null && (pointer.Captured == _inputCapture || pointer.Captured == this))
+            pointer.Capture(null);
         if (_playHudPointer is { } hudPointer)
         {
             _playHudPointer = null;
             ProcessPlayHudPointer(new Point(-1, -1), 2);
-            hudPointer.Capture(null);
+            if (hudPointer.Captured == _inputCapture || hudPointer.Captured == this)
+                hudPointer.Capture(null);
         }
         _playKeys.Clear();
         _playShiftHeld = false;
@@ -1904,7 +1930,7 @@ public partial class EngineViewport3D : UserControl
             NativeEngineBridge.ClearDebugLines();
             NativeEngineBridge.PipelineSetPassDebugView(0);
             NativeEngineBridge.PipelineSetEditorMode(true);
-            var surfaceId = (uint)_host.SurfaceId;
+            var surfaceId = _host.SurfaceId;
             if (!NativeEngineBridge.PipelineRenderFrameForSceneCamera(
                     _renderTarget, _cameraId, surfaceId, synchronizer.PlayCamera))
                 throw new InvalidOperationException("无法绘制试玩首帧");

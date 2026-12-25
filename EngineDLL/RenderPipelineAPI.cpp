@@ -164,6 +164,11 @@ bool light_desc_floats_ok(const PipelineLightDesc* d) {
 }
 }
 
+prism::graphics::FinalBlitModule* prism::engine_dll::GetWindowBlit() {
+    auto* pipeline = GetStdPipeline();
+    return pipeline ? pipeline->GetFinalBlitModule() : nullptr;
+}
+
 extern "C" {
 
 // ============================================================================
@@ -2177,6 +2182,10 @@ EDITOR_INTERFACE u32 PipelineRenderDebugFrameStrict(u64 target_handle, u32 camer
     if (!PipelineRenderFrameRWCB(target_handle, camera_id, surface_id) ||
         pipeline->GetFrameCount() != frame + 1 ||
         !pipeline->WasDebugViewDrawn()) return 0;
+    if (view == static_cast<u32>(graphics::PassDebugView::SCEmissive)) {
+        PRIMAL_LOG_STREAM(Info, "Render") << "[StrictCapture] sc_emissive frame=" << frame
+            << " world=" << g_editor_world_generation << " source=" << pipeline->GetSurfaceCachePass()->EmissiveSource();
+    }
     *out_frame = frame;
     return 1;
 }

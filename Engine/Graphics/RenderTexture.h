@@ -82,6 +82,11 @@ public:
      */
     bool ReadBack(rhi::RHIDeviceBase* device, void* data, u64 size);
 
+    /// Synchronously read mip zero of a borrowed 2D render target, in native channel order.
+    /// The destination is tightly packed even when the GPU requires padded rows.
+    static bool ReadBack2D(rhi::RHIDeviceBase* device, rhi::ResourceHandle source,
+                           rhi::DataFormat format, u32 width, u32 height, void* data, u64 size);
+
     /**
      * @brief 销毁纹理资源
      * @details 释放 RHI 资源并从注册表中注销

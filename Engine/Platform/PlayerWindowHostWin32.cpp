@@ -47,6 +47,14 @@ namespace prism::platform
 
             bool Create(const PlayerWindowDesc& desc, std::string& error)
             {
+                // Per-monitor DPI awareness (best-effort; fail soft on old Windows).
+                using SetDpiCtx = BOOL(WINAPI*)(DPI_AWARENESS_CONTEXT);
+                if (auto* fn = reinterpret_cast<SetDpiCtx>(
+                        GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext")))
+                {
+                    fn(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+                }
+
                 hinstance_ = GetModuleHandleW(nullptr);
                 WNDCLASSEXW wc{};
                 wc.cbSize = sizeof(wc);
@@ -88,13 +96,6 @@ namespace prism::platform
                     return false;
                 }
 
-                // Per-monitor DPI awareness (best-effort; fail soft on old Windows).
-                using SetDpiCtx = BOOL(WINAPI*)(DPI_AWARENESS_CONTEXT);
-                if (auto* fn = reinterpret_cast<SetDpiCtx>(
-                        GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext")))
-                {
-                    fn(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-                }
                 UpdateDpiFromHwnd();
 
                 ImmAssociateContextEx(hwnd_, nullptr, IACE_DEFAULT);
@@ -227,14 +228,15 @@ namespace prism::platform
             {
                 RECT rc{};
                 if (hwnd_) GetClientRect(hwnd_, &rc);
-                content_w_ = rc.right - rc.left;
-                content_h_ = rc.bottom - rc.top;
-                if (content_w_ < 1) content_w_ = 1;
-                if (content_h_ < 1) content_h_ = 1;
-                fb_w_ = static_cast<int>(content_w_ * scale_ + 0.5f);
-                fb_h_ = static_cast<int>(content_h_ * scale_ + 0.5f);
+                // Per-monitor aware client coordinates are already physical pixels.
+                fb_w_ = rc.right - rc.left;
+                fb_h_ = rc.bottom - rc.top;
                 if (fb_w_ < 1) fb_w_ = 1;
                 if (fb_h_ < 1) fb_h_ = 1;
+                content_w_ = static_cast<int>(fb_w_ / scale_ + 0.5f);
+                content_h_ = static_cast<int>(fb_h_ / scale_ + 0.5f);
+                if (content_w_ < 1) content_w_ = 1;
+                if (content_h_ < 1) content_h_ = 1;
             }
 
             void PushActivity(bool suspended)
@@ -269,13 +271,13 @@ namespace prism::platform
                 switch (msg)
                 {
                 case WM_CLOSE:
+                    // Keep the HWND alive until the owner releases its swapchain and host.
                     self->close_ = true;
                     self->Emit(PlayerWindowEvent{ PlayerWindowEventType::CloseRequested });
-                    DestroyWindow(hwnd);
                     return 0;
                 case WM_DESTROY:
                     self->hwnd_ = nullptr;
-                    PostQuitMessage(0);
+                    self->close_ = true;
                     return 0;
                 case WM_SIZE:
                 {
@@ -311,13 +313,19 @@ namespace prism::platform
                 case WM_ACTIVATE:
                 {
                     const bool active = LOWORD(wparam) != WA_INACTIVE;
+                    if (!active)
+                    {
+                        self->keys_ = 0;
+                        if (GetCapture() == hwnd)
+                            ReleaseCapture();
+                    }
                     self->PushActivity(!active);
                     PlayerWindowEvent e{};
                     e.type = active ? PlayerWindowEventType::FocusGained : PlayerWindowEventType::FocusLost;
                     self->Emit(e);
                     e.type = active ? PlayerWindowEventType::Resume : PlayerWindowEventType::Suspend;
                     self->Emit(e);
-                    return 0;
+                    break; // Let DefWindowProc set keyboard focus on activation.
                 }
                 case WM_KEYDOWN:
                 case WM_SYSKEYDOWN:
@@ -335,8 +343,9 @@ namespace prism::platform
                             self->close_ = true;
                             self->Emit(PlayerWindowEvent{ PlayerWindowEventType::CloseRequested });
                         }
+                        return 0;
                     }
-                    return 0;
+                    break; // Unmapped system keys (including Alt+F4) belong to Windows.
                 }
                 case WM_KEYUP:
                 case WM_SYSKEYUP:
@@ -349,8 +358,9 @@ namespace prism::platform
                         e.type = PlayerWindowEventType::KeyUp;
                         e.keyBits = bit;
                         self->Emit(e);
+                        return 0;
                     }
-                    return 0;
+                    break;
                 }
                 case WM_CHAR:
                 {

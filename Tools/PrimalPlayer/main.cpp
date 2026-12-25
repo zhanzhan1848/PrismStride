@@ -142,6 +142,7 @@ std::uint32_t GetEngineRHIPlatform();
 #ifdef PRIMAL_PLAYER_VULKAN_SURFACE
 std::uint32_t PlayerVulkanSurfaceOpen(void* window, std::uint32_t width, std::uint32_t height);
 std::uint32_t PlayerVulkanSurfacePresent(std::uint64_t target);
+std::uint32_t PlayerVulkanSurfacePresentOutOfDate();
 void PlayerVulkanSurfaceClose();
 #endif
 #ifdef _WIN32
@@ -404,6 +405,9 @@ std::uint32_t PipelineRenderFrameForSceneCamera(std::uint64_t target_handle, std
                                                std::uint32_t surface_id, std::uint32_t scene_camera_entity_id);
 std::uint32_t BlitRenderTargetToSurface(std::uint64_t target_handle, std::uint32_t surface_id);
 std::uint32_t CreateRenderSurface(void* host, std::int32_t width, std::int32_t height);
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+std::uint32_t CreateEmbeddedRenderSurface(void* host, std::int32_t width, std::int32_t height);
+#endif
 void          RemoveRenderSurface(std::uint32_t id);
 std::uint32_t PipelineSetEnvironmentMaps(const char* display, const char* diffuse);
 void          PipelineClearEnvironmentMap();
@@ -3349,8 +3353,15 @@ extern "C" int player_main(int argc, char** argv)
         }
 #else
         {
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+            // Present inside the PlayerInputView. A second NSWindow steals key
+            // focus and routes movement away from the Player's first responder.
+            surface_id = CreateEmbeddedRenderSurface(host_view, static_cast<std::int32_t>(width),
+                                                       static_cast<std::int32_t>(height));
+#else
             surface_id = CreateRenderSurface(host_view, static_cast<std::int32_t>(width),
                                               static_cast<std::int32_t>(height));
+#endif
             opened = surface_id != kInvalidSurfaceId;
         }
 #endif
@@ -4081,6 +4092,13 @@ extern "C" int player_main(int argc, char** argv)
                         << logic_clock.DroppedSteps() << '\n';
         }
         const bool drawable_timed_out = drawable_timeout.Expired(blit_ok == 0, Clock::now());
+#ifdef PRIMAL_PLAYER_VULKAN_SURFACE
+        // Let the next acquire rebuild after a resize race. A missed present
+        // never advances the frame counter or qualifies for a recording.
+        if (blit_ok == 0 && presentWindow == PlayerVulkanSurfacePresent &&
+            !logic_limit && dryrun_frames <= 0 && !record.enabled && !drawable_timed_out &&
+            PlayerVulkanSurfacePresentOutOfDate()) continue;
+#endif
         if (!rendered || (blit_ok == 0 && (logic_limit || dryrun_frames > 0 || presentWindow || drawable_timed_out))) {
             std::fprintf(stderr, "[player] rendering failed (render=%d blit=%d)\n", int(rendered), blit_ok);
             run_failed = true;

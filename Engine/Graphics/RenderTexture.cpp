@@ -167,11 +167,15 @@ bool RenderTexture::UploadDataAsync(rhi::RHIDeviceBase* device, const void* data
     return true;
 }
 
-bool RenderTexture::ReadBack(rhi::RHIDeviceBase* device, void* data, u64 size) {
-    if (!device || !IsValid() || !data || size == 0) return false;
-    
+namespace {
+bool ReadTexture(rhi::RHIDeviceBase* device, rhi::ResourceHandle source, rhi::Extent3D extent,
+                 void* data, u64 rowBytes, u64 rows) {
+    if (!device || source == rhi::handles::INVALID_RESOURCE || !data || !rowBytes || !rows) return false;
+    // D3D12CommandBuffer derives a 256-byte placed footprint from the unpadded texel width.
+    const bool d3d12 = device->GetPlatform() == rhi::RHIPlatform::D3D12;
+    const u64 rowPitch = d3d12 && extent.depth == 1 ? (rowBytes + 255) & ~u64(255) : rowBytes;
     rhi::BufferDesc buffer{};
-    buffer.size = size;
+    buffer.size = rowPitch * rows;
     buffer.usage = buffer.memoryUsage = rhi::GPUMemoryUsage::Readback;
     buffer.bindFlags = static_cast<u32>(rhi::BufferUsageFlags::TransferDst);
     const auto staging = device->CreateBuffer(buffer);
@@ -184,16 +188,22 @@ bool RenderTexture::ReadBack(rhi::RHIDeviceBase* device, void* data, u64 size) {
     if (cmd && cmd->Begin()) {
         rhi::BufferTextureCopyRegion region{};
         region.imageSubresource = {0, 0, 1};
-        region.imageExtent = {desc_.size.x, desc_.size.y, desc_.size.z};
-        cmd->CopyTextureToBuffer(textureHandle_, staging, &region, 1);
+        region.imageExtent = extent;
+        cmd->CopyTextureToBuffer(source, staging, &region, 1);
         cmd->MemoryBarrier(rhi::PipelineStage::Transfer, rhi::PipelineStage::Host,
                            rhi::AccessFlag::TransferWrite, rhi::AccessFlag::HostRead);
         rhi::QueueSubmitInfo submit{};
         submit.cmdBuffer = handle;
-        if (cmd->End() && device->Submit(submit)) {
+        if (cmd->End() && (!d3d12 || cmd->GetStats().copyCommandCount == 1) && device->Submit(submit)) {
             if (cmd->WaitForCompletion()) {
-                if (const void* mapped = device->MapBuffer(staging, 0, size)) {
-                    std::memcpy(data, mapped, size);
+                if (const auto* mapped = static_cast<const u8*>(device->MapBuffer(staging, 0, buffer.size))) {
+                    if (rowPitch == rowBytes) {
+                        std::memcpy(data, mapped, rowBytes * rows);
+                    } else {
+                        auto* dst = static_cast<u8*>(data);
+                        for (u64 y = 0; y < rows; ++y)
+                            std::memcpy(dst + y * rowBytes, mapped + y * rowPitch, rowBytes);
+                    }
                     device->UnmapBuffer(staging);
                     copied = true;
                 }
@@ -205,6 +215,36 @@ bool RenderTexture::ReadBack(rhi::RHIDeviceBase* device, void* data, u64 size) {
     if (handle != rhi::handles::INVALID_COMMAND_BUFFER) device->DestroyCommandBuffer(handle);
     device->DestroyBuffer(staging);
     return copied;
+}
+
+} // namespace
+
+bool RenderTexture::ReadBack2D(rhi::RHIDeviceBase* device, rhi::ResourceHandle source,
+                               rhi::DataFormat format, u32 width, u32 height, void* data, u64 size) {
+    using rhi::DataFormat;
+    u32 bytes;
+    switch (format) {
+        case DataFormat::RGBA16_Float: bytes = 8; break;
+        case DataFormat::BGRA8_UNorm:
+        case DataFormat::RGBA8_UNorm:
+        case DataFormat::RG8B8A8_UNorm:
+        case DataFormat::D24_UNorm_S8_UInt: bytes = 4; break;
+        case DataFormat::R8_UNorm: bytes = 1; break;
+        default: return false;
+    }
+    const u64 rowBytes = u64(width) * bytes;
+    if (!height || rowBytes > size / height) return false;
+    // An incorrect source format changes the footprint computed by CopyTextureToBuffer.
+    if (device && device->GetPlatform() == rhi::RHIPlatform::D3D12 && device->GetTextureFormat(source) != format)
+        return false;
+    return ReadTexture(device, source, {width, height, 1}, data, rowBytes, height);
+}
+
+bool RenderTexture::ReadBack(rhi::RHIDeviceBase* device, void* data, u64 size) {
+    if (device && device->GetPlatform() == rhi::RHIPlatform::D3D12 && desc_.size.z == 1)
+        return ReadBack2D(device, textureHandle_, desc_.format, desc_.size.x, desc_.size.y, data, size);
+
+    return ReadTexture(device, textureHandle_, {desc_.size.x, desc_.size.y, desc_.size.z}, data, size, 1);
 }
 
 bool RenderTexture::GenerateMipmaps(rhi::RHIDeviceBase* device) {

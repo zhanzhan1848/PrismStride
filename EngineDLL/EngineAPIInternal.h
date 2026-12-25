@@ -5,7 +5,7 @@
 #include "CommonHeaders.h"
 
 namespace prism::graphics { struct render_surface; }
-namespace prism::graphics { class RenderTexture; }
+namespace prism::graphics { class RenderTexture; class FinalBlitModule; }
 
 namespace prism::engine_dll {
 
@@ -27,5 +27,7 @@ struct RenderTargetEntry {
 
 // 1-based handle → entry. nullptr if out-of-range or destroyed.
 RenderTargetEntry* GetRenderTarget(u64 handle);
+graphics::FinalBlitModule* GetWindowBlit();
+bool SaveBgra8AsPng(const u8* bgra, u32 width, u32 height, const char* path);
 
 } // namespace prism::engine_dll

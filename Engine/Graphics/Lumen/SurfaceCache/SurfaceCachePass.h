@@ -156,6 +156,9 @@ public:
     // Enabled via env SC_CARDVIEW=1; when on, AddPass skips the screen-space
     // capture_gather dispatch (the two paths are mutually exclusive).
     bool IsCardViewEnabled() const { return card_view_enabled_; }
+    // A strict request resets this before recording and reads it after the submission completes.
+    void ResetEmissiveSource() { emissive_source_ = nullptr; }
+    const char* EmissiveSource() const { return emissive_source_; }
     // Vulkan-only, exact opt-in SC_CAPTURE_SOURCE_AUDIT=1.  These accessors
     // expose the actual persistent writer image for the DUMP2 readback; no
     // writer allocation exists when the gate is off.
@@ -463,7 +466,9 @@ private:
     bool card_view_enabled_{ false };
     u32  card_view_cursor_{ 0 };          // face cursor over card indices
     u64 material_capture_revision_{};
-    std::vector<u8> material_card_captured_;
+    enum CardCapture : u8 { Uncaptured, Captured, CapturedWithSurface };
+    std::vector<CardCapture> material_card_captured_;
+    const char* emissive_source_{};
     u64 material_reuse_epoch_{};
     bool card_view_seeded_{ false };      // all faces captured at least once
     u32  card_view_faces_total_{ 0 };

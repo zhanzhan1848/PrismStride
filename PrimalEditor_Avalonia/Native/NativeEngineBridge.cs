@@ -370,6 +370,27 @@ public static class NativeEngineBridge
     [DllImport("PrimalEngine", EntryPoint = "ResizeRenderSurface", CallingConvention = CallingConvention.Cdecl)]
     private static extern void _ResizeRenderSurface(uint id, uint width, uint height);
 
+    [DllImport("PrimalEngine", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern uint PlayerVulkanSurfaceOpen(IntPtr view, uint width, uint height);
+
+    [DllImport("PrimalEngine", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern uint PlayerVulkanSurfacePresent(ulong target);
+
+    [DllImport("PrimalEngine", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void PlayerVulkanSurfaceClose();
+
+    [DllImport("PrimalEngine", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern uint PlayerD3D12SurfaceOpen(IntPtr view, uint width, uint height);
+
+    [DllImport("PrimalEngine", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern uint PlayerD3D12SurfacePresent(ulong target);
+
+    [DllImport("PrimalEngine", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void PlayerD3D12SurfaceClose();
+
+    [DllImport("PrimalEngine", CallingConvention = CallingConvention.Cdecl)]
+    private static extern uint GetEngineRHIPlatform();
+
     // ====== RHI Engine Lifecycle (EngineAPI.cpp InitializeEngine/ShutdownEngine) ======
 
     [DllImport("PrimalEngine", EntryPoint = "InitializeEngine", CallingConvention = CallingConvention.Cdecl)]
@@ -2429,35 +2450,35 @@ public static class NativeEngineBridge
     public const uint RHIPlatformVulkan = 2;
     public const uint RHIPlatformD3D12 = 1;
 
-    /// <summary>
-    /// Returns the RHI platform id for the current host OS. This is the
-    /// single point at which the editor maps "running on macOS" to "use
-    /// Metal"; callers (CLI headless init, the MacMetalViewportHost
-    /// implementation) use this rather than hard-coding the constant.
-    /// </summary>
+    // Resolve before the first editor, material preview or headless camera
+    // creates the process-wide RHI. An explicit selection must never fall back.
     public static uint DefaultRHIPlatformForCurrentPlatform()
     {
-        if (System.OperatingSystem.IsMacOS()) return RHIPlatformMetal;
-        if (System.OperatingSystem.IsWindows()) return RHIPlatformD3D12;
-        return RHIPlatformVulkan;
+        var selection = Environment.GetEnvironmentVariable("PRIMAL_EDITOR_RHI") ??
+                        Environment.GetEnvironmentVariable("PRIMAL_RHI");
+        return selection?.Trim().ToLowerInvariant() switch
+        {
+            null or "" => OperatingSystem.IsMacOS() ? RHIPlatformMetal :
+                          OperatingSystem.IsWindows() ? RHIPlatformD3D12 : RHIPlatformVulkan,
+            "metal" when OperatingSystem.IsMacOS() => RHIPlatformMetal,
+            "d3d12" when OperatingSystem.IsWindows() => RHIPlatformD3D12,
+            "vulkan" => RHIPlatformVulkan,
+            _ => throw new NotSupportedException($"Unsupported editor RHI '{selection}' on this platform")
+        };
     }
 
     public static bool InitializeEngine(uint rhiPlatform = RHIPlatformMetal, bool enableDebug = false)
     {
         if (!_isLoaded) return false;
-        // C++ initialize_with_device() returns false on a second call because
-        // g_rhiDevice is already non-null. The MacMetalViewportHost path calls
-        // InitializeEngine from inside TryInitialize, which itself is retried
-        // every 50ms until the host NSView grows non-zero bounds. On the
-        // retry after the first successful init, the native call "fails"
-        // (returning 0) and the bridge prints a spurious warning even
-        // though the engine is fully running. Treat "already initialized"
-        // as success so retries are silent.
-        if (IsEngineInitialized()) return true;
         try
         {
-            var result = _InitializeEngine(rhiPlatform, enableDebug ? 1u : 0u);
-            return result != 0;
+            // Layout retries can reuse the existing device only on the requested backend.
+            if (!IsEngineInitialized() && _InitializeEngine(rhiPlatform, enableDebug ? 1u : 0u) == 0)
+                return false;
+            var actual = GetEngineRHIPlatform();
+            if (actual == rhiPlatform) return true;
+            Logger.Error($"Editor RHI mismatch, requested={rhiPlatform} actual={actual}");
+            return false;
         }
         catch (Exception ex)
         {

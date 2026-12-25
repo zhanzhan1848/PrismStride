@@ -92,16 +92,17 @@ void VulkanSwapChain::destroySurface() {
 
 VkSurfaceFormatKHR VulkanSwapChain::chooseSurfaceFormat(
     const std::vector<VkSurfaceFormatKHR>& available) const {
-    // 偏好 BGRA8_UNorm + sRGB-nonlinear(跨平台兼容性最好)
+    // The view wraps the image with swapChainDesc_.format. Player output is
+    // already encoded, so an sRGB blit destination would also encode it twice.
     for (const auto& f : available) {
-        if (f.format == VK_FORMAT_B8G8R8A8_UNORM &&
+        if ((f.format == VK_FORMAT_B8G8R8A8_UNORM ||
+             (available.size() == 1 && f.format == VK_FORMAT_UNDEFINED)) &&
             f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
-            return f;
+            return {VK_FORMAT_B8G8R8A8_UNORM, f.colorSpace};
         }
     }
-    return available.empty() ? VkSurfaceFormatKHR{VK_FORMAT_B8G8R8A8_UNORM,
-                                                  VK_COLOR_SPACE_SRGB_NONLINEAR_KHR}
-                             : available[0];
+    if (swapChainDesc_.format == DataFormat::BGRA8_UNorm || available.empty()) return {};
+    return available.front();
 }
 
 VkPresentModeKHR VulkanSwapChain::choosePresentMode(
@@ -149,10 +150,13 @@ bool VulkanSwapChain::createSwapchain(VkSwapchainKHR oldSwapchain) {
 
     // === 查询 surface formats ===
     u32 formatCount = 0;
-    vkGetPhysicalDeviceSurfaceFormatsKHR(pd, surface_, &formatCount, nullptr);
+    if (vkGetPhysicalDeviceSurfaceFormatsKHR(pd, surface_, &formatCount, nullptr) != VK_SUCCESS)
+        return false;
     std::vector<VkSurfaceFormatKHR> formats(formatCount);
     if (formatCount > 0) {
-        vkGetPhysicalDeviceSurfaceFormatsKHR(pd, surface_, &formatCount, formats.data());
+        if (vkGetPhysicalDeviceSurfaceFormatsKHR(pd, surface_, &formatCount, formats.data()) != VK_SUCCESS)
+            return false;
+        formats.resize(formatCount);
     }
 
     // === 查询 present modes ===
@@ -164,6 +168,11 @@ bool VulkanSwapChain::createSwapchain(VkSwapchainKHR oldSwapchain) {
     }
 
     VkSurfaceFormatKHR surfaceFormat = chooseSurfaceFormat(formats);
+    if (surfaceFormat.format == VK_FORMAT_UNDEFINED) {
+        PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanSwapChain] No compatible surface format for BGRA8_UNorm / sRGB nonlinear"
+                                        << std::endl;
+        return false;
+    }
     VkPresentModeKHR   presentMode   = choosePresentMode(modes);
     VkExtent2D         extent        = chooseSwapExtent(caps);
 
@@ -423,7 +432,8 @@ void VulkanSwapChain::Present(SyncHandle semaphore) {
     PresentChecked(semaphore);
 }
 
-bool VulkanSwapChain::PresentChecked(SyncHandle semaphore) {
+bool VulkanSwapChain::PresentChecked(SyncHandle semaphore, bool* outOfDate) {
+    if (outOfDate) *outOfDate = false;
     if (swapchain_ == VK_NULL_HANDLE) return false;
     VulkanDevice& vk = static_cast<VulkanDevice&>(device_);
 
@@ -479,8 +489,9 @@ bool VulkanSwapChain::PresentChecked(SyncHandle semaphore) {
     if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR) {
         // P4c-F2: 置标志,下一帧 Acquire 入口重建 — 不在 present 返回
         // 路径里同步重建(避免打断当前帧的收尾)。
-        PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanSwapChain] Present out-of-date/suboptimal — will recreate next frame"
-                  << std::endl;
+        if (outOfDate) *outOfDate = res == VK_ERROR_OUT_OF_DATE_KHR;
+        PRIMAL_LOG_STREAM(Warn, "RHI") << "[VulkanSwapChain] Present result=" << res << " — will recreate next frame"
+                                      << std::endl;
         needsRecreate_ = true;
     } else if (res == VK_ERROR_SURFACE_LOST_KHR) {
         PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanSwapChain] Present SURFACE_LOST — recreating surface" << std::endl;
@@ -501,7 +512,7 @@ void VulkanSwapChain::Resize(u32 width, u32 height) {
 
     // P4c-F2: 显式 resize 复用与隐式失效相同的重建路径
     // (GC Flush 保证 view 先于旧 swapchain 销毁)。
-    if (!Recreate()) return;
+    if (Recreate()) needsRecreate_ = false;
 }
 
 } // namespace prism::graphics::rhi

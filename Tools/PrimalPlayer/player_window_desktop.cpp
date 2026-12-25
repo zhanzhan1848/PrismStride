@@ -32,6 +32,15 @@ namespace
     unsigned g_ui_text_codepoint = 0;
     bool g_created = false;
 
+    void ClearInput()
+    {
+        g_look_dx = g_look_dy = g_scroll = 0.f;
+        g_dragging = 0;
+        g_pointer_buttons = g_pointer_pressed = g_pointer_released = 0;
+        g_ui_tab_pressed = g_ui_shift_tab_pressed = g_ui_backspace_pressed = 0;
+        g_ui_text_codepoint = 0;
+    }
+
     unsigned ToPlayerKeys(unsigned hostBits)
     {
         using namespace prism::platform;
@@ -61,12 +70,9 @@ void* PlayerWindowCreate(int width, int height, const char* title, int resizable
     }
     g_created = true;
     g_input = {};
-    g_look_dx = g_look_dy = g_scroll = 0.f;
-    g_dragging = 0;
     g_pointer_x = g_pointer_y = 0.f;
-    g_pointer_buttons = g_pointer_pressed = g_pointer_released = 0;
-    g_ui_tab_pressed = g_ui_shift_tab_pressed = g_ui_backspace_pressed = 0;
-    g_ui_text_codepoint = 0;
+    ClearInput();
+    g_activity.Set(PlayerActivity::Focus, false);
     return g_host->GetNativeSurface().handle;
 }
 
@@ -81,14 +87,11 @@ int PlayerWindowPump(void)
         switch (e.type)
         {
         case ET::Suspend:
+        case ET::FocusLost:
+            ClearInput();
             g_activity.Set(PlayerActivity::Focus, true);
             break;
         case ET::Resume:
-            g_activity.Set(PlayerActivity::Focus, false);
-            break;
-        case ET::FocusLost:
-            g_activity.Set(PlayerActivity::Focus, true);
-            break;
         case ET::FocusGained:
             g_activity.Set(PlayerActivity::Focus, false);
             break;

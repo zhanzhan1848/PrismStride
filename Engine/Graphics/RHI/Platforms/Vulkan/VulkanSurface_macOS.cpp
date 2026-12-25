@@ -2,7 +2,7 @@
  * @file VulkanSurface_macOS.cpp
  * @brief macOS VkSurfaceKHR 创建 — 通过 vkCreateMetalSurfaceEXT + CAMetalLayer
  * @details 使用 objc_msgSend 而非 .mm,避免 CMake glob 改动。
- *          window 句柄约定为 NSWindow*(与 MetalSwapChain 一致)。
+ *          窗口宿主传 NSWindow*，嵌入的编辑器视口传 NSView*。
  */
 
 #include "VulkanSurface.h"
@@ -22,12 +22,13 @@ using IdSend      = ::id (*)(::id, ::SEL);
 using IdSendStr   = ::id (*)(::id, ::SEL);
 using VoidSend    = void (*)(::id, ::SEL);
 using VoidSendBool = void (*)(::id, ::SEL, BOOL);
-using IdSendId    = ::id (*)(::id, ::SEL, ::id);
+using VoidSendId  = void (*)(::id, ::SEL, ::id);
 
 ::id GetContentView(::id window) {
     auto msg = reinterpret_cast<IdSend>(objc_msgSend);
     ::SEL sel = sel_registerName("contentView");
-    return msg(window, sel);
+    if (class_respondsToSelector(object_getClass(window), sel)) return msg(window, sel);
+    return class_respondsToSelector(object_getClass(window), sel_registerName("setLayer:")) ? window : nil;
 }
 
 ::id GetLayer(::id view) {
@@ -43,7 +44,7 @@ void SetWantsLayer(::id view, BOOL b) {
 }
 
 void SetLayer(::id view, ::id layer) {
-    auto msg = reinterpret_cast<IdSendId>(objc_msgSend);  // 也作 void 返回,但 cast 兼容
+    auto msg = reinterpret_cast<VoidSendId>(objc_msgSend);
     ::SEL sel = sel_registerName("setLayer:");
     msg(view, sel, layer);
 }
@@ -75,10 +76,7 @@ bool CreateVulkanSurface(VkInstance instance, void* window, VkSurfaceKHR* outSur
 
     ::id windowId = reinterpret_cast<::id>(window);
     ::id contentView = GetContentView(windowId);
-    if (!contentView) {
-        // 也许 caller 直接传了 NSView 而非 NSWindow
-        contentView = windowId;
-    }
+    if (!contentView) return false;
 
     // 确保 view 有 layer-backed(若没有则创建 CAMetalLayer)
     SetWantsLayer(contentView, YES);
@@ -87,6 +85,16 @@ bool CreateVulkanSurface(VkInstance instance, void* window, VkSurfaceKHR* outSur
         layer = CreateCAMetalLayer();
         if (!layer) return false;
         SetLayer(contentView, layer);
+    }
+
+    // A hosted layer does not inherit the NSView's Retina scale. MoltenVK
+    // derives the swapchain extent from bounds multiplied by contentsScale.
+    auto send = reinterpret_cast<IdSend>(objc_msgSend);
+    if (auto* owner = send(contentView, sel_registerName("window"))) {
+        using GetScale = double (*)(::id, ::SEL);
+        using SetScale = void (*)(::id, ::SEL, double);
+        const double scale = reinterpret_cast<GetScale>(objc_msgSend)(owner, sel_registerName("backingScaleFactor"));
+        reinterpret_cast<SetScale>(objc_msgSend)(layer, sel_registerName("setContentsScale:"), scale);
     }
 
     // vkCreateMetalSurfaceEXT (来自 VK_EXT_metal_surface,instance 已在 VulkanDevice 启用)

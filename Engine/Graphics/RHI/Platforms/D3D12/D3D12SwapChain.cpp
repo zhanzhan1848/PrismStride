@@ -362,8 +362,7 @@ bool D3D12SwapChain::AcquireNextImage(u32* imageIndex, SyncHandle semaphore, Syn
 }
 
 bool D3D12SwapChain::UseSdrDisplayEncoding() {
-    // Player's RGBA16F target already contains the display-encoded FinalBlit.
-    // The default for an FP16 swap chain is linear scRGB, which would encode it again.
+    // The BGRA8 output contains display-encoded SDR values from the Player or editor.
     constexpr auto sdr = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
     UINT support = 0;
     return swapChain_ && SUCCEEDED(swapChain_->CheckColorSpaceSupport(sdr, &support)) &&

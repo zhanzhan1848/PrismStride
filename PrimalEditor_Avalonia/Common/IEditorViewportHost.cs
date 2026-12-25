@@ -1,5 +1,6 @@
 using System;
 using PrimalEditor_Avalonia.Views.Engine3D;
+using PrimalEditor_Avalonia.Native;
 
 namespace PrimalEditor_Avalonia.Common;
 
@@ -19,7 +20,7 @@ namespace PrimalEditor_Avalonia.Common;
 ///      Returns false if the underlying view is not yet ready (caller may
 ///      schedule a retry on the next layout pass).
 ///   4. On size change, call Resize.
-///   5. On detached, call Destroy.
+///   5. Before the native child is destroyed, call Destroy.
 /// </summary>
 public interface IEditorViewportHost
 {
@@ -35,8 +36,14 @@ public interface IEditorViewportHost
     /// <summary>True once the host view exists and TryInitialize succeeded.</summary>
     bool IsReady { get; }
 
-    /// <summary>Engine-side surface id (0 if not yet created).</summary>
-    int SurfaceId { get; }
+    /// <summary>Legacy Metal surface, or uint.MaxValue for an external swap chain.</summary>
+    uint SurfaceId { get; }
+
+    /// <summary>Output pixels per layout unit. Metal's embedded view takes points.</summary>
+    double RenderScaling => 1;
+
+    /// <summary>Submit the completed RGBA16F target to this native child.</summary>
+    bool Present(ulong target);
 
     /// <summary>
     /// Create the engine render surface attached to <see cref="HostViewHandle"/>.
@@ -69,8 +76,10 @@ public static class EditorViewportHostFactory
     /// </summary>
     public static IEditorViewportHost CreateForCurrentPlatform(MTKViewHost mtkHost)
     {
-        if (OperatingSystem.IsMacOS()) return new MacMetalViewportHost(mtkHost);
-        if (OperatingSystem.IsWindows()) return new WindowsD3D12ViewportHost();
+        var rhi = NativeEngineBridge.DefaultRHIPlatformForCurrentPlatform();
+        if (rhi == NativeEngineBridge.RHIPlatformMetal) return new MacMetalViewportHost(mtkHost);
+        if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS())
+            return new SwapChainViewportHost(mtkHost, rhi);
         return new LinuxVulkanViewportHost();
     }
 }

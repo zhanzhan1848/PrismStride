@@ -27,12 +27,18 @@ public:
 
     void AddPass(rendergraph::RenderGraph& graph, const FinalBlitInputs& inputs);
 
+    // Record a format conversion inside a caller-owned BGRA8 render pass.
+    bool DrawWindow(rhi::RHICommandBuffer* cmd, rhi::ResourceHandle input, u32 width, u32 height);
+
     rhi::PipelineHandle GetPipeline() const { return pipeline_; }
     rhi::PipelineHandle GetPipeline(rhi::DataFormat format);
     rhi::PipelineLayoutHandle GetPipelineLayout() const { return layout_; }
     rhi::DescriptorSetHandle GetDescriptorSet(u32 idx) const { return idx < 3 ? descriptor_sets_[idx] : rhi::handles::INVALID_DESCRIPTOR_SET; }
 
 private:
+    void Draw(rhi::RHICommandBuffer* cmd, rhi::PipelineHandle pipeline, rhi::DescriptorSetHandle set,
+              rhi::ResourceHandle input, u32 width, u32 height);
+    rhi::DescriptorSetHandle window_set_ = rhi::handles::INVALID_DESCRIPTOR_SET;
     rhi::PipelineHandle EnsurePipeline(rhi::DataFormat format);
     rhi::RHIDeviceBase* device_ = nullptr;
 

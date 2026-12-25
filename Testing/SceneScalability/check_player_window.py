@@ -20,6 +20,9 @@ def check(player, rooms, backend, output):
                PRIMAL_RENDER_SCALE='.5', PRIMAL_GI_VIS_DIVISOR='4', PRIMAL_SC_RADIOSITY_STRIDE='4',
                PRIMAL_VK_WORLD_BOUNCE_REUSE='1', PRIMAL_VK_WORLD_BOUNCE_SAMPLES='256',
                PRIMAL_VK_WORLD_BOUNCE_SPACING='64', PRIMAL_VK_WORLD_SKY_SAMPLES='0')
+    backbuffer = output / 'backbuffer.png'
+    if backend == 'd3d12':
+        env.update(PRIMAL_PRESENT_CAPTURE_FRAME='40', PRIMAL_PRESENT_CAPTURE_PNG=str(backbuffer.resolve()))
     trace = output / 'clock.csv'
     log = output / 'player.log'
     # Match the room test at frames 1 and 40. Readback is excluded from timing runs.
@@ -29,7 +32,9 @@ def check(player, rooms, backend, output):
     with log.open('wb') as stream:
         subprocess.run(args, stdout=stream, stderr=subprocess.STDOUT, env=env, check=True, timeout=160)
     text = log.read_text(errors='replace')
-    if f'[player] active RHI backend={backend}' not in text or '[Vulkan validation] ERROR:' in text:
+    if (f'[player] active RHI backend={backend}' not in text or '[Vulkan validation] ERROR:' in text
+            or 'footprint exceeds destination buffer' in text or '[D3D12_RTPASS] color attachment SKIPPED' in text
+            or re.search(r'\[D3D12:validation\].*severity=(ERROR|CORRUPTION)', text)):
         raise ValueError(f'Backend or validation failure in {log}')
     rows = list(csv.DictReader(trace.read_text().splitlines()))
     if len(rows) != 40 or any(int(r['render_frame']) != i or r['render_ok'] != '1' or r['blit_ok'] != '1'
@@ -54,6 +59,13 @@ def check(player, rooms, backend, output):
     result = dict(backend=backend, submitted=submitted, target_rgb=[red, green, blue],
                   target_sha256=hashlib.sha256(image.read_bytes()).hexdigest(),
                   world_sha256=hashlib.sha256(world.read_bytes()).hexdigest())
+    if backend == 'd3d12':
+        displayed = rgba(backbuffer, (1920, 1080))
+        # FP16 to UNORM rounding can differ by one code. Check every RGB channel and the orientation.
+        error = max(abs(a - b) for i, (a, b) in enumerate(zip(displayed, pixels)) if i % 4 != 3)
+        if error > 1:
+            raise ValueError(f'DXGI backbuffer differs from the render target by up to {error} levels')
+        result.update(backbuffer_max_rgb_error=error, backbuffer_sha256=hashlib.sha256(backbuffer.read_bytes()).hexdigest())
     (output / 'submission.json').write_text(json.dumps(result, indent=2))
     print(result)
 

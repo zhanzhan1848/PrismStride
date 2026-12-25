@@ -1204,6 +1204,7 @@ void SurfaceCachePass::CancelRecording() {
     page_clear_.CancelRecording();
     optional_atlases_.CancelRecording();
     if (history_.Recording()) {
+        ResetEmissiveSource();
         // A discarded capture must not suppress the next material reset.
         atlas_seeded_ = false;
         card_view_seeded_ = false;
@@ -3065,7 +3066,12 @@ void SurfaceCachePass::AddCardCapturePasses(
         for (u32 i=0; i<total; ++i) {
             if (cards[i].resolution && !(cards[i]._pad1[1] & 1u) && !material_card_captured_[i]) { complete=false; break; }
         }
-        if (complete) return;
+        if (complete) {
+            if (!history_.Recording() && std::find(material_card_captured_.begin(), material_card_captured_.end(),
+                                                    CapturedWithSurface) != material_card_captured_.end())
+                emissive_source_ = "immutable_cards";
+            return;
+        }
     }
     struct CapPassData {};
     graph.AddPass<CapPassData>(
@@ -3175,6 +3181,7 @@ void SurfaceCachePass::AddCardCapturePasses(
                     mirror_u ? hu : -hu, mirror_u ? -hu : hu, -hv, hv,
                     nearDepth, captureFar);
 
+                bool drewSurface = false;
                 const bool captureOk = gpuDraw.ExecuteCardCapturePass(
                     cmd, scene_snapshot, view, proj,
                     math::v4{center.x, center.y, center.z, 1.0f},
@@ -3191,7 +3198,8 @@ void SurfaceCachePass::AddCardCapturePasses(
                     /*geometry_rt1=*/geometry_audit_enabled_ ? geometry_witness_[1] : handles::INVALID_RESOURCE,
                     /*geometry_rt2=*/geometry_audit_enabled_ ? geometry_witness_[2] : handles::INVALID_RESOURCE,
                     /*geometry_rt3=*/geometry_audit_enabled_ ? geometry_witness_[3] : handles::INVALID_RESOURCE,
-                    /*diffuse_reflectance=*/world_lights_, materialSurface ? emissive_atlas_ : handles::INVALID_RESOURCE);
+                    /*diffuse_reflectance=*/world_lights_, materialSurface ? emissive_atlas_ : handles::INVALID_RESOURCE,
+                    &drewSurface);
                 if (!captureOk && (source_writer_audit_requested_ || geometry_audit_requested_)) {
                     source_writer_audit_failed_ = true;
                     source_writer_audit_enabled_ = false;
@@ -3204,12 +3212,10 @@ void SurfaceCachePass::AddCardCapturePasses(
                         << "diagnostic closed without production fallback" << std::endl;
                 }
                 if (captureOk && world_lights_) {
-                    material_card_captured_.resize(cards.size(), 0);
-                    const size_t index = &card - cards.data();
-                    if (!material_card_captured_[index]) {
-                        material_card_captured_[index] = 1;
-                        ++material_capture_revision_;
-                    }
+                    material_card_captured_.resize(cards.size(), Uncaptured);
+                    if (!material_card_captured_[materialIndex]) ++material_capture_revision_;
+                    material_card_captured_[materialIndex] = drewSurface ? CapturedWithSurface : Captured;
+                    if (drewSurface) emissive_source_ = "card_draw";
                 }
                 return captureOk;
             };
@@ -4194,9 +4200,11 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                     PRIMAL_LOG_STREAM(Error, "Render")
                         << "[SC_STATIC] no composite dispatched, missing_pages=" << scMissing << std::endl;
                 }
-                if (compositeUploaded && scMissing == 0)
+                if (compositeUploaded && scMissing == 0) {
                     static_composite_epoch_ = card_generator_.GetAllocationEpoch();
-                    if(collectBoundaryAtlas && boundaryAtlasValid)boundary_atlas_epoch_=static_composite_epoch_;
+                    emissive_source_ = "static_pages";
+                }
+                if(collectBoundaryAtlas && boundaryAtlasValid)boundary_atlas_epoch_=static_composite_epoch_;
             }
 
 
@@ -4319,6 +4327,7 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                     cmd->BindComputePipeline(capture_write_pipeline_);
                     cmd->Dispatch((frame_data.render_width + 7) / 8,
                                   (frame_data.render_height + 7) / 8, 1);
+                    if (frame_data.render_width && frame_data.render_height) emissive_source_ = "gather_write";
                 }
 
                 cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,

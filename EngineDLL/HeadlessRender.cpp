@@ -132,7 +132,69 @@ namespace
         out.resize(produced);
         return true;
     }
+
+    int WritePng(const std::vector<uint8_t>& raw, u32 width, u32 height, const char* path) {
+        std::vector<uint8_t> idat;
+        if (!deflate_idat(raw, idat)) {
+            std::fprintf(stderr, "[SavePNG] deflate failed\n");
+            return 0;
+        }
+
+        std::vector<uint8_t> png;
+        png.insert(png.end(), kPngSignature, kPngSignature + 8);
+
+        // IHDR
+        std::vector<uint8_t> ihdr(13);
+        ihdr[0] = (width  >> 24) & 0xFF; ihdr[1] = (width  >> 16) & 0xFF;
+        ihdr[2] = (width  >>  8) & 0xFF; ihdr[3] =  width         & 0xFF;
+        ihdr[4] = (height >> 24) & 0xFF; ihdr[5] = (height >> 16) & 0xFF;
+        ihdr[6] = (height >>  8) & 0xFF; ihdr[7] = height        & 0xFF;
+        ihdr[8] = 8;    // bit depth per channel
+        ihdr[9] = 6;    // color type: RGBA
+        ihdr[10] = 0;   // compression
+        ihdr[11] = 0;   // filter
+        ihdr[12] = 0;   // interlace
+        append_chunk(png, "IHDR", ihdr);
+
+        append_chunk(png, "IDAT", idat);
+        append_chunk(png, "IEND", {});
+
+        const char* out_path = path;
+        if (!out_path) {
+            out_path = "headless_render.png";
+        }
+        FILE* fp = std::fopen(out_path, "wb");
+        if (!fp) {
+            std::fprintf(stderr, "[SavePNG] cannot open '%s' for writing\n", out_path);
+            return 0;
+        }
+        const size_t wrote = std::fwrite(png.data(), 1, png.size(), fp);
+        std::fclose(fp);
+        if (wrote != png.size()) {
+            std::fprintf(stderr, "[SavePNG] short write to '%s'\n", out_path);
+            return 0;
+        }
+        std::fprintf(stderr, "[SavePNG] wrote %zux%zu RGBA8 (%zu bytes) to '%s'\n",
+                     static_cast<size_t>(width), static_cast<size_t>(height),
+                     png.size(), out_path);
+        return 1;
+    }
 }  // namespace
+
+bool prism::engine_dll::SaveBgra8AsPng(const u8* bgra, u32 width, u32 height, const char* path) {
+    const size_t stride = 1 + size_t(width) * 4;
+    std::vector<u8> raw(stride * height);
+    for (u32 y = 0; y < height; ++y) {
+        auto* row = raw.data() + y * stride + 1;
+        for (u32 x = 0; x < width; ++x, bgra += 4, row += 4) {
+            row[0] = bgra[2];
+            row[1] = bgra[1];
+            row[2] = bgra[0];
+            row[3] = bgra[3];
+        }
+    }
+    return WritePng(raw, width, height, path) != 0;
+}
 
 extern "C" {
 
@@ -175,50 +237,7 @@ EDITOR_INTERFACE int SaveRenderTargetAsPng(u64 target_handle,
         raw.insert(raw.end(), scanline.begin(), scanline.end());
     }
 
-    std::vector<uint8_t> idat;
-    if (!deflate_idat(raw, idat)) {
-        std::fprintf(stderr, "[SavePNG] deflate failed\n");
-        return 0;
-    }
-
-    std::vector<uint8_t> png;
-    png.insert(png.end(), kPngSignature, kPngSignature + 8);
-
-    // IHDR
-    std::vector<uint8_t> ihdr(13);
-    ihdr[0] = (width  >> 24) & 0xFF; ihdr[1] = (width  >> 16) & 0xFF;
-    ihdr[2] = (width  >>  8) & 0xFF; ihdr[3] =  width         & 0xFF;
-    ihdr[4] = (height >> 24) & 0xFF; ihdr[5] = (height >> 16) & 0xFF;
-    ihdr[6] = (height >>  8) & 0xFF; ihdr[7] = height        & 0xFF;
-    ihdr[8] = 8;    // bit depth per channel
-    ihdr[9] = 6;    // color type: RGBA
-    ihdr[10] = 0;   // compression
-    ihdr[11] = 0;   // filter
-    ihdr[12] = 0;   // interlace
-    append_chunk(png, "IHDR", ihdr);
-
-    append_chunk(png, "IDAT", idat);
-    append_chunk(png, "IEND", {});
-
-    const char* out_path = path;
-    if (!out_path) {
-        out_path = "headless_render.png";
-    }
-    FILE* fp = std::fopen(out_path, "wb");
-    if (!fp) {
-        std::fprintf(stderr, "[SavePNG] cannot open '%s' for writing\n", out_path);
-        return 0;
-    }
-    const size_t wrote = std::fwrite(png.data(), 1, png.size(), fp);
-    std::fclose(fp);
-    if (wrote != png.size()) {
-        std::fprintf(stderr, "[SavePNG] short write to '%s'\n", out_path);
-        return 0;
-    }
-    std::fprintf(stderr, "[SavePNG] wrote %zux%zu RGBA8 (%zu bytes) to '%s'\n",
-                 static_cast<size_t>(width), static_cast<size_t>(height),
-                 png.size(), out_path);
-    return 1;
+    return WritePng(raw, width, height, path);
 }
 
 }  // extern "C"

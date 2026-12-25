@@ -29,6 +29,7 @@ struct WindowSurface {
     rhi::SyncHandle acquire = rhi::handles::INVALID_SYNC;
     std::vector<ImageSubmission> images;
     u64 presented = 0;
+    bool presentOutOfDate = false;
 } window;
 
 const char* present_mode_name(VkPresentModeKHR mode) {
@@ -69,6 +70,7 @@ EDITOR_INTERFACE u32 PlayerVulkanSurfaceOpen(void* nativeWindow, u32 width, u32 
     desc.window = static_cast<platform::window_handle>(nativeWindow);
     desc.width = width;
     desc.height = height;
+    desc.format = rhi::DataFormat::BGRA8_UNorm;
     desc.presentMode = rhi::PresentMode::Immediate;
     desc.enableVsync = false;
     window.chain = static_cast<rhi::VulkanSwapChain*>(device->CreateSwapChain(desc));
@@ -84,6 +86,7 @@ EDITOR_INTERFACE u32 PlayerVulkanSurfaceOpen(void* nativeWindow, u32 width, u32 
 }
 
 EDITOR_INTERFACE u32 PlayerVulkanSurfacePresent(u64 target) {
+    window.presentOutOfDate = false;
     auto* entry = engine_dll::GetRenderTarget(target);
     if (!window.chain || !entry || !entry->texture) return 0;
     const auto source = entry->texture->GetHandle();
@@ -138,12 +141,14 @@ EDITOR_INTERFACE u32 PlayerVulkanSurfacePresent(u64 target) {
     submit.signalSemaphore = image.renderDone;
     if (!device->Submit(submit)) return 0;
     device->SetDisplayAuditFrame(static_cast<u32>(window.presented));
-    if (!window.chain->PresentChecked(image.renderDone)) return 0;
+    if (!window.chain->PresentChecked(image.renderDone, &window.presentOutOfDate)) return 0;
     ++window.presented;
     return 1;
 }
+EDITOR_INTERFACE u32 PlayerVulkanSurfacePresentOutOfDate() { return window.presentOutOfDate ? 1u : 0u; }
 #else
 EDITOR_INTERFACE u32 PlayerVulkanSurfaceOpen(void*, u32, u32) { return 0; }
 EDITOR_INTERFACE u32 PlayerVulkanSurfacePresent(u64) { return 0; }
+EDITOR_INTERFACE u32 PlayerVulkanSurfacePresentOutOfDate() { return 0; }
 EDITOR_INTERFACE void PlayerVulkanSurfaceClose() {}
 #endif

@@ -38,7 +38,7 @@ public:
     bool AcquireNextImage(u32* imageIndex, SyncHandle semaphore = handles::INVALID_SYNC,
                           SyncHandle fence = handles::INVALID_SYNC) override;
     void Present(SyncHandle semaphore) override;
-    bool PresentChecked(SyncHandle semaphore);
+    bool PresentChecked(SyncHandle semaphore, bool* outOfDate = nullptr);
     VkPresentModeKHR GetPresentMode() const { return presentMode_; }
 
     u32 GetCurrentBackBufferIndex() const override { return currentIndex_; }

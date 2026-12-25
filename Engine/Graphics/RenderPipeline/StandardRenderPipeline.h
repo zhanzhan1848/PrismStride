@@ -207,22 +207,12 @@ public:
     const pcg::PCGSDFReadbackManager* GetPCGSDFReadback() const { return &pcg_sdf_readback_; }
 
     /// Set logical viewport dimensions.
-    /// Actual render resolution = logical × quality_config_.render_scale.
+    /// Actual render resolution = logical × preset scale × PRIMAL_RENDER_SCALE.
     /// A13/T0.11: a size change arms viewport_size_changed_, consumed at the
     /// top of the next frame — TAA/SPGI history reset so no pass blends a
     /// stale different-size history into the resized output. (Full GBuffer/GI
     /// texture recreation remains engine-policy work, see the A13 notes.)
-    void SetViewportSize(u32 width, u32 height) {
-        const u32 newW = static_cast<u32>(width  * settings_.quality.render_scale);
-        const u32 newH = static_cast<u32>(height * settings_.quality.render_scale);
-        if (newW != render_width_ || newH != render_height_) {
-            viewport_size_changed_ = true;
-        }
-        logical_width_ = width;
-        logical_height_ = height;
-        render_width_  = newW;
-        render_height_ = newH;
-    }
+    void SetViewportSize(u32 width, u32 height);
 
     /// Inject pre-compiled shader handles. Call before SetLumenConfig.
     struct ShaderHandles {
@@ -444,14 +434,21 @@ public:
     }
 
     rhi::RHIDeviceBase* GetDevice() const { return device_; }
+    FinalBlitModule* GetFinalBlitModule() const { return final_blit_module_.get(); }
 
     // --- Editor mode (lightweight forward rendering) ---
     // Debug views use the full graph, preserving the latest requested mode for Off.
     void SetEditorMode(bool enabled);
     bool IsEditorMode() const { return editor_mode_; }
-    void SetStrictDebugCapture(bool enabled) { strict_debug_capture_ = enabled; }
+    void SetStrictDebugCapture(bool enabled) {
+        strict_debug_capture_ = enabled;
+        if (enabled && surface_cache_pass_) surface_cache_pass_->ResetEmissiveSource();
+    }
     bool WasDebugViewDrawn() const {
-        return debug_view_drawn_ && (debug_view_ != static_cast<u32>(PassDebugView::GIIndirect) || indirect_drawn_);
+        if (!debug_view_drawn_) return false;
+        if (debug_view_ == static_cast<u32>(PassDebugView::SCEmissive))
+            return surface_cache_pass_ && surface_cache_pass_->EmissiveSource();
+        return debug_view_ != static_cast<u32>(PassDebugView::GIIndirect) || indirect_drawn_;
     }
     bool LoadEditorScene(const std::string& model_path) {
         if (!forward_renderer_) return false;
@@ -745,6 +742,9 @@ private:
                                         u32 sun_index, const ShadowMapOutputs& shadows);
     WorldShadowAtlas world_shadow_atlas_;
     u32 world_shadow_pages_ = 0;
+    bool UsesWorldSurfaceMaterials() const {
+        return product_world_gi_ || (editor_world_lights_ && world_lights_enabled_);
+    }
     bool product_world_gi_ = false;
     bool editor_world_lights_ = false;
     bool force_legacy_lighting_for_test_ = false;

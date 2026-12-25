@@ -1518,6 +1518,23 @@ void StandardRenderPipeline::ClearFluidVolumeGrid() {
     if (fluid_render_pass_) fluid_render_pass_->ClearVolumeGrid();
 }
 
+void StandardRenderPipeline::SetViewportSize(u32 width, u32 height) {
+    static const float s_renderScaleEnv = [] {
+        if (const char* e = std::getenv("PRIMAL_RENDER_SCALE")) {
+            const float v = static_cast<float>(std::atof(e));
+            if (v > 0.1f && v <= 2.0f) return v;
+        }
+        return 1.0f;
+    }();
+    const u32 newWidth = static_cast<u32>(width * settings_.quality.render_scale * s_renderScaleEnv);
+    const u32 newHeight = static_cast<u32>(height * settings_.quality.render_scale * s_renderScaleEnv);
+    if (newWidth != render_width_ || newHeight != render_height_) viewport_size_changed_ = true;
+    logical_width_ = width;
+    logical_height_ = height;
+    render_width_ = newWidth;
+    render_height_ = newHeight;
+}
+
 void StandardRenderPipeline::SetLumenConfig(const lumen::LumenConfig& config) {
     settings_.lumen = config;
     settings_.quality = PipelineQualityConfig::FromPreset(config.quality);
@@ -1529,17 +1546,7 @@ void StandardRenderPipeline::SetLumenConfig(const lumen::LumenConfig& config) {
     // quality 档位不一致时以 axes 为准。
     ApplyGIAxis1_SpaceCaches(settings_);
 
-    // Apply render scale: GPU resolution = logical window size × scale
-    // PRIMAL_RENDER_SCALE：离线对比实验用渲染比例覆盖（默认 1.0 零影响）。
-    static const float s_renderScaleEnv = [] {
-        if (const char* e = std::getenv("PRIMAL_RENDER_SCALE")) {
-            const float v = static_cast<float>(std::atof(e));
-            if (v > 0.1f && v <= 2.0f) return v;
-        }
-        return 1.0f;
-    }();
-    render_width_  = static_cast<u32>(logical_width_  * settings_.quality.render_scale * s_renderScaleEnv);
-    render_height_ = static_cast<u32>(logical_height_ * settings_.quality.render_scale * s_renderScaleEnv);
+    SetViewportSize(logical_width_, logical_height_);
 
     PRIMAL_LOG_STREAM(Info, "Render") << "[Pipeline] Render scale=" << settings_.quality.render_scale
               << " logical=" << logical_width_ << "x" << logical_height_
@@ -1852,17 +1859,7 @@ void StandardRenderPipeline::UpdateSettings(const RenderPipelineSettings& settin
     settings_ = settings;
     settings_dirty_ = true;
 
-    // Re-derive render dimensions if scale changed
-    // PRIMAL_RENDER_SCALE：离线对比实验用渲染比例覆盖（默认 1.0 零影响）。
-    static const float s_renderScaleEnv = [] {
-        if (const char* e = std::getenv("PRIMAL_RENDER_SCALE")) {
-            const float v = static_cast<float>(std::atof(e));
-            if (v > 0.1f && v <= 2.0f) return v;
-        }
-        return 1.0f;
-    }();
-    render_width_  = static_cast<u32>(logical_width_  * settings_.quality.render_scale * s_renderScaleEnv);
-    render_height_ = static_cast<u32>(logical_height_ * settings_.quality.render_scale * s_renderScaleEnv);
+    SetViewportSize(logical_width_, logical_height_);
 }
 
 void StandardRenderPipeline::RefreshCandidateReceipt() {
@@ -2594,7 +2591,7 @@ void StandardRenderPipeline::InitializeSubsystems() {
     if (kNaniteSubsystemsEnabled && !gpuDraw.IsInitialized()) {
         nanite::BinningConfig binningConfig{};
         nanite::VisibilityBufferConfig visConfig{};
-        visConfig.player_world_materials = product_world_gi_;
+        visConfig.player_world_materials = UsesWorldSurfaceMaterials();
         visConfig.width = render_width_;
         visConfig.height = render_height_;
         gpuDraw.Initialize(device_, binningConfig, visConfig);
@@ -4695,7 +4692,7 @@ id::id_type StandardRenderPipeline::RegisterMeshPart(id::id_type geometry_conten
     u32 gpu_material_id = 0;
     if (slot != (u32)-1) {
         auto& draw = nanite::GPUDrivenDrawPipeline::Get();
-        if (product_world_gi_) {
+        if (UsesWorldSurfaceMaterials()) {
             gpu_material_id = draw.RegisterContentMaterial({albedo_id, normal_id, orm_id},
                                                           content::get_mesh_surface(geometry_content_id));
         } else if (texture_count) {
@@ -4775,7 +4772,7 @@ bool StandardRenderPipeline::UpdateMeshPartTextures(id::id_type eid, const id::i
     mat.set_orm_texture(textureIds[2]);
     auto* info = forward_renderer_->GetMeshInfoMutable(slot);
     auto& draw = nanite::GPUDrivenDrawPipeline::Get();
-    if (product_world_gi_) {
+    if (UsesWorldSurfaceMaterials()) {
         info->gpuMaterialId = draw.RegisterContentMaterial({textureIds[0], textureIds[1], textureIds[2]},
                                                          content::get_mesh_surface(info->meshEntityId));
     } else {

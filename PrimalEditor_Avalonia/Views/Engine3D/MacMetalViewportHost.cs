@@ -28,7 +28,9 @@ public sealed class MacMetalViewportHost : IEditorViewportHost
 
     public bool IsReady => _surfaceId != uint.MaxValue;
 
-    public int SurfaceId => _surfaceId == uint.MaxValue ? 0 : (int)_surfaceId;
+    public uint SurfaceId => _surfaceId;
+
+    public bool Present(ulong target) => IsReady && NativeEngineBridge.BlitRenderTargetToSurface(target, _surfaceId);
 
     public bool TryInitialize(int width, int height)
     {

@@ -220,6 +220,7 @@ foreach ($g in $runGroups) {
         'PRIMAL_DDGI_VARIANCE_FENCED', 'DDGI_VARIANCE_FENCE_AUDIT', 'PRIMAL_GI_FIXED_SCALE',
         'PRIMAL_D3D12_MEASURED_GEOMETRY', 'PRIMAL_F350_SC_RAYS', 'PRIMAL_F350_GI_BINDINGS', 'PRIMAL_VK_HANG_DIAG', 'PRIMAL_SPGI_SKIP', 'GI_ISOLATE',
         'PRIMAL_DDGI_GEOMETRY_QUERY_KERNEL', 'RHI_TEST_PLATFORM', 'PRIMAL_LIGHTING_DEBUG',
+        'PRIMAL_DIRECT_LIGHT', 'PRIMAL_LIGHT_DIR', 'SPONZA_REFERENCE', 'PRIMAL_TEST_LIGHT_FILE',
         'TAA_OFF', 'PRIMAL_SHADOW_RENDER_OFF', 'PRIMAL_D3D12_BLACK_STAGE_FRAME',
         'PRIMAL_F350_SC_ATLAS', 'PRIMAL_F350_DDGI_SH', 'PRIMAL_F350_DDGI_DEPTH',
         'PRIMAL_F350_DDGI_RAYS', 'DDGI_ANALYTIC_NO_HISTORY',
@@ -295,7 +296,12 @@ foreach ($g in $runGroups) {
         $env:PRIMAL_DUMP_MATRIX = '1'
     }
     if ($g.gi -eq 1) { $env:PRIMAL_DDGI_GEOMETRY_QUERY_KERNEL = '1' }
-    else { $env:GI_ISOLATE = 'all' }
+    else {
+        # Match the frozen GI-off sun (e506b669). The scene light otherwise
+        # overrides deferred lighting and warms this reference comparison.
+        $env:GI_ISOLATE = 'all'
+        $env:PRIMAL_DIRECT_LIGHT = '3,3,3'
+    }
     # R66 minenv 对分覆盖（在 canonical 设置与 gi 设置之后执行才能摘干净）。
     # minenv=1：摘掉全部附加旋钮（DDGI 族+SC+ALBEDO_MIPS——R63b 最小 env 同款）。
     # minenv=2：恢复 DDGI 族（QUERY_KERNEL 含内）。minenv=3：恢复 SC+ALBEDO_MIPS。
@@ -504,7 +510,7 @@ foreach ($g in $runGroups) {
     }
 
     $launchEnv = [ordered]@{}
-    foreach ($key in @('PRIMAL_TEST_MODEL','PRIMAL_VK_TANGENT_FRAME','GI_ISOLATE','DDGI_RAY_SAMPLE',
+    foreach ($key in @('PRIMAL_TEST_MODEL','PRIMAL_VK_TANGENT_FRAME','GI_ISOLATE','PRIMAL_DIRECT_LIGHT','DDGI_RAY_SAMPLE',
         'DDGI_MEASURED_GEOMETRY','PRIMAL_D3D12_MEASURED_GEOMETRY','PRIMAL_DDGI_GEOMETRY_VISIBILITY','PRIMAL_DDGI_GEOMETRY_QUERY_KERNEL',
         'SPGI_DDGI_VISIBILITY','PRIMAL_SC_OWNER_CARD_DIRECTORY','PRIMAL_VK_ALBEDO_MIPS',
         'PRIMAL_DDGI_VARIANCE_FENCED','DDGI_VARIANCE_FENCE_AUDIT','PRIMAL_DDGI_TRAVERSAL_AUDIT','TAA_OFF','PRIMAL_SHADOW_RENDER_OFF','PRIMAL_LIGHTING_DEBUG',

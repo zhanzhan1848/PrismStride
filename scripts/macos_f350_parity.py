@@ -154,6 +154,7 @@ def build_group_env(group_name, ppm_path, no_progress_secs):
         "PRIMAL_F350_GI_BINDINGS", "PRIMAL_VK_HANG_DIAG", "PRIMAL_SPGI_SKIP",
         "GI_ISOLATE", "PRIMAL_DDGI_GEOMETRY_QUERY_KERNEL", "RHI_TEST_PLATFORM",
         "PRIMAL_LIGHTING_DEBUG", "TAA_OFF", "PRIMAL_SHADOW_RENDER_OFF",
+        "PRIMAL_DIRECT_LIGHT", "PRIMAL_LIGHT_DIR", "SPONZA_REFERENCE", "PRIMAL_TEST_LIGHT_FILE",
     ):
         env.pop(key, None)
 
@@ -180,6 +181,9 @@ def build_group_env(group_name, ppm_path, no_progress_secs):
     elif group_name == "mac-vulkan-gioff":
         env["DDGI_RAY_SAMPLE"] = "7"
         env["GI_ISOLATE"] = "all"
+        # The frozen GI-off reference (e506b669) used the white deferred
+        # sun. Leave GI-on and mode 0 on their existing scene light.
+        env["PRIMAL_DIRECT_LIGHT"] = "3,3,3"
     elif group_name == "mac-vulkan-mode0":
         env["DDGI_RAY_SAMPLE"] = "0"
         env["PRIMAL_DDGI_GEOMETRY_QUERY_KERNEL"] = "1"
@@ -243,6 +247,7 @@ def run_group(group_name, repo, exe, out_dir, no_progress_secs, hard_cap_secs):
         "ppm_path": ppm_path,
         "ppm_exists": ppm_exists,
         "ppm_sha256": ppm_sha,
+        "direct_light_override": env.get("PRIMAL_DIRECT_LIGHT"),
     }
 
 

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 if __package__:
     from .check_editor_capture import invoke, run_matrix
@@ -72,7 +73,23 @@ def stage(args, work):
     return exe, project, env
 
 
-def measure(path, width, height, atlas):
+def panel_scenes(project):
+    manifest = json.loads(project.read_text(encoding='utf-8'))
+    first = project.parent / 'Scenes' / (manifest['DefaultScene'] + '.scene')
+    shifted = json.loads(first.read_text(encoding='utf-8'))
+    shifted['$id'] = str(uuid.uuid5(uuid.UUID(manifest['DefaultScene']), 'shifted'))
+    shifted['Name'] = 'Shifted'
+    panel = next(e for e in shifted['Entities'] if e['Name'] == 'panel')
+    transform = next(c for c in panel['Components'] if c['$type'] == 'transform')
+    transform['Data']['PositionX'] = 2.25
+    other = first.with_name(shifted['$id'] + '.scene')
+    other.write_text(json.dumps(shifted), encoding='utf-8')
+    manifest['Scenes'].append(shifted['$id'])
+    project.write_text(json.dumps(manifest), encoding='utf-8')
+    return first, other
+
+
+def measure(path, width, height, atlas, shifted=False):
     pixels = rgba(path, (width, height))
 
     def rgb(x, y):
@@ -82,24 +99,30 @@ def measure(path, width, height, atlas):
     # The 3D panels straddle screen centre. The atlas can allocate their cards anywhere.
     lo, hi = (0, height) if atlas else (height * 2 // 5, height * 3 // 5)
     red = blue = 0
+    # At the default editor camera (distance 12, vertical FOV 60 degrees)
+    # a translation of 2.25 moves both panel centres by 0.162 viewport heights.
+    center = width // 2 + (round(.162 * height) if shifted else 0)
     for y in range(lo, hi, 2):
         for x in range(0, width, 2):
             r, g, b = rgb(x, y)
-            if (atlas or x < width // 2) and r > 120 and r > max(g, b) + 20:
+            if (atlas or x < center) and r > 120 and r > max(g, b) + 20:
                 red += 1
-            if (atlas or x > width // 2) and b > 120 and b > max(r, g) + 20:
+            if (atlas or x > center) and b > 120 and b > max(r, g) + 20:
                 blue += 1
-    if min(red, blue) < 8 or max(rgb(width // 2, height // 2)) > 10:
+    if min(red, blue) < 8 or max(rgb(center, height // 2)) > 10:
         raise ValueError(f'Expected red and blue on black in {path}: {red}, {blue} samples')
+    row = [rgb(center + int(height * dx), height // 2) for dx in (-.052, 0, .052)]
+    if not atlas and (row[0][0] <= max(row[0][1:]) + 20 or row[2][2] <= max(row[2][:2]) + 20):
+        raise ValueError(f'Panel positions or colors mismatch in {path}: {row}')
     return dict(red_samples=red, blue_samples=blue, sha256=digest(path),
-                centre_row=[rgb(width // 2 + int(height * dx), height // 2) for dx in (-.052, 0, .052)])
+                centre_x=center, centre_row=row)
 
 
 def check(args, work):
     out = args.output
     out.mkdir(parents=True)
     exe, project, env = stage(args, work)
-    scene = json.loads(project.read_text(encoding='utf-8'))['DefaultScene']
+    scenes = panel_scenes(project)
     log_path = out / 'editor.log'
     with log_path.open('wb') as log:
         proc = subprocess.Popen([exe], cwd=exe.parent, env=env, stdout=log, stderr=subprocess.STDOUT)
@@ -119,7 +142,7 @@ def check(args, work):
                 time.sleep(.5)
             else:
                 raise TimeoutError(f'Editor did not present or open the command socket. See {log_path}')
-            captures = run_matrix(call, out, panel=True)
+            captures = run_matrix(call, out, scenes, panel=True)
         finally:
             if proc.poll() is None:
                 proc.terminate()
@@ -138,13 +161,15 @@ def check(args, work):
                    mesh_sha256=digest(project.parent / 'Content/Panel/panel.mesh'), targets={})
     for label, data in captures.items():
         frame, world = data['sourceFrame'], data['nativeWorldGeneration']
+        shifted = label == 'away'
+        scene = scenes[1 if shifted else 0].stem
         if data['sceneGuid'] != scene or (data['width'], data['height']) != (int(width), int(height)):
             raise ValueError(data)
         view, preset = data['capturedView'], data['preset']
         atlas = view == 'sc_emissive'
         path = out / (label + '.png')
         if atlas or view == 'deferred' or (view == 'off' and preset == 3):
-            stats = measure(path, int(width), int(height), atlas)
+            stats = measure(path, int(width), int(height), atlas, shifted)
         else:
             stats = dict(sha256=digest(path))
         if atlas:

@@ -116,7 +116,6 @@ def run_matrix(call, output, scenes=None, *, panel=False):
         call('editor.pass-view', view='off')
 
     if scenes:
-        from PIL import Image, ImageChops, ImageStat
         first, other = scenes
         original = source[0]
         for name, path in [('away', other), ('back', first)]:
@@ -125,8 +124,12 @@ def run_matrix(call, output, scenes=None, *, panel=False):
             require(loaded['isActive'] and loaded['sceneGuid'] != old[0], loaded)
             source = None
             result = capture(name, 'off', 'off', 3)
-            require(result['sceneGuid'] == loaded['sceneGuid'] and source[2] > old[2], result)
+            require(result['sceneGuid'] == loaded['sceneGuid'] and source[1] > old[1] and source[2] > old[2], result)
         require(source[0] == original, source)
+        if panel:
+            # The window check uses the same colored mesh in two different positions.
+            return captures
+        from PIL import Image, ImageChops, ImageStat
         capture('back-albedo', 'albedo', 'off', 3, view='albedo')
         # Same camera and material, allow a pixel of raster jitter. A different
         # native generation alone cannot establish that texture bindings survived.

@@ -1852,13 +1852,7 @@ bool ForwardSceneRenderer::LoadScene(const std::string& model_path) {
         material_textures_.push_back(normal);
         material_textures_.push_back(orm);
 
-        DescData params[] = {
-            {0, DescriptorType::SampledImage, albedo},
-            {1, DescriptorType::SampledImage, normal},
-            {2, DescriptorType::SampledImage, orm},
-            {3, DescriptorType::Sampler, static_cast<ResourceHandle>(default_sampler_)},
-        };
-        UpdateDesc(device_, matSet, params, 4);
+        UpdateMaterialSet(matSet, albedo, normal, orm);
         material_ds_.push_back(matSet);
         // VT M2 mesh 路径:.vtex 齐备时额外建 VT 材质(draw 点据此选管线;
         // 常规 set 保留 — shadow 等 pass 仍用其布局)
@@ -2346,6 +2340,11 @@ void ForwardSceneRenderer::WriteMaterialTextures(rhi::DescriptorSetHandle matSet
         if (h != handles::INVALID_RESOURCE) orm = h;
     }
 
+    UpdateMaterialSet(matSet, albedo, normal, orm);
+}
+
+void ForwardSceneRenderer::UpdateMaterialSet(DescriptorSetHandle matSet, ResourceHandle albedo,
+                                             ResourceHandle normal, ResourceHandle orm) {
     DescData params[] = {
         {0, DescriptorType::SampledImage, albedo},
         {1, DescriptorType::SampledImage, normal},
@@ -3758,6 +3757,20 @@ void ForwardSceneRenderer::Render(RHICommandBuffer* cmd,
     }
 
     // --- Direct rendering (bypass render graph for reliability) ---
+
+    // While the editor shows a graph pass, the D3D12 frame slots can be
+    // recycled repeatedly. Restore the material views before the first shadow draw.
+    if (refresh_editor_materials_) {
+        if (device_->GetPlatform() == RHIPlatform::D3D12) {
+            for (u32 slot = 0; slot < material_ds_.size(); ++slot) {
+                if (material_ds_[slot] == handles::INVALID_DESCRIPTOR_SET) continue;
+                const auto base = slot * 3;
+                UpdateMaterialSet(material_ds_[slot], material_textures_[base],
+                                  material_textures_[base + 1], material_textures_[base + 2]);
+            }
+        }
+        refresh_editor_materials_ = false;
+    }
 
     // Pre-fill shadow VP constant buffers (before any render passes)
     for (int c = 0; c < 2; c++) {

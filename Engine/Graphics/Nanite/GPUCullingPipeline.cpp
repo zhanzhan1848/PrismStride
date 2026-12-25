@@ -728,6 +728,10 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
     if (!basic_descriptor_sets_created_) {
         if (!CreateDescriptorSets(snapshot, meshlets, clusterMap)) return false;
         basic_descriptor_sets_created_ = true;
+    } else if (device_->GetPlatform() == rhi::RHIPlatform::D3D12) {
+        // A skipped culling pass can outlive the slot's descriptor snapshot.
+        // Unchanged geometry does not imply that its counters and UAVs survived.
+        WriteCullingDescriptors(bufferIndex, snapshot, meshlets, clusterMap);
     }
     if (!UpdateHZBBinding(bufferIndex)) return false;
     const std::array<rhi::ResourceHandle, 4> geometry{
@@ -1400,181 +1404,58 @@ bool GPUCullingPipeline::CreateDescriptorSets(const RenderSceneSnapshot& snapsho
             return false;
         }
 
-        // Set up all bindings for this frame's descriptor set
-        auto& frame_res = frame_resources_[i];
-        rhi::WriteDescriptorSet writes[13];  // T4.6.5 part 35.2: bumped from 12 to 13 (added cluster_map)
-        rhi::DescriptorBufferInfo bufferInfos[13];  // T4.6.5 part 35.2: bumped from 12 to 13
-        rhi::DescriptorImageInfo imageInfo;
-        u32 writeCount = 0;
-
-        // Binding 0: Instance data
-        bufferInfos[writeCount].buffer = snapshot.GetInstanceBuffer();
-        bufferInfos[writeCount].offset = 0;
-        bufferInfos[writeCount].range = ~0ull;
-        writes[writeCount].dstSet = culling_descriptor_sets_[i];
-        writes[writeCount].dstBinding = 0;
-        writes[writeCount].descriptorCount = 1;
-        writes[writeCount].descriptorType = rhi::DescriptorType::StorageBuffer;
-        writes[writeCount].bufferInfo = &bufferInfos[writeCount];
-        writeCount++;
-
-        // Binding 1: Instance visibility (frame-specific)
-        bufferInfos[writeCount].buffer = frame_res.instance_visibility_buffer;
-        bufferInfos[writeCount].offset = 0;
-        bufferInfos[writeCount].range = ~0ull;
-        writes[writeCount].dstSet = culling_descriptor_sets_[i];
-        writes[writeCount].dstBinding = 1;
-        writes[writeCount].descriptorCount = 1;
-        writes[writeCount].descriptorType = rhi::DescriptorType::StorageBuffer;
-        writes[writeCount].bufferInfo = &bufferInfos[writeCount];
-        writeCount++;
-
-        // Binding 2: Culling constants (frame-specific)
-        // WGSL uniform structs are padded to a 16-byte multiple; CullingConstants
-        // T4.6.5 part 35.3: descriptor range matches the 288-byte buffer
-        // allocation. WGSL CullingUniforms has 21 fields (3 mat4 + 1 vec4 +
-        // 17 u32/float) = 276 bytes; 16-byte aligned → 288.
-        bufferInfos[writeCount].buffer = frame_res.culling_constants_buffer;
-        bufferInfos[writeCount].offset = 0;
-        bufferInfos[writeCount].range = 288;
-        writes[writeCount].dstSet = culling_descriptor_sets_[i];
-        writes[writeCount].dstBinding = 2;
-        writes[writeCount].descriptorCount = 1;
-        writes[writeCount].descriptorType = rhi::DescriptorType::UniformBuffer;
-        writes[writeCount].bufferInfo = &bufferInfos[writeCount];
-        writeCount++;
-
-        // Binding 3: Cluster reference
-        bufferInfos[writeCount].buffer = snapshot.GetClusterRefBuffer();
-        bufferInfos[writeCount].offset = 0;
-        bufferInfos[writeCount].range = ~0ull;
-        writes[writeCount].dstSet = culling_descriptor_sets_[i];
-        writes[writeCount].dstBinding = 3;
-        writes[writeCount].descriptorCount = 1;
-        writes[writeCount].descriptorType = rhi::DescriptorType::StorageBuffer;
-        writes[writeCount].bufferInfo = &bufferInfos[writeCount];
-        writeCount++;
-
-        // Binding 4: Cluster visibility (frame-specific)
-        bufferInfos[writeCount].buffer = frame_res.cluster_visibility_buffer;
-        bufferInfos[writeCount].offset = 0;
-        bufferInfos[writeCount].range = ~0ull;
-        writes[writeCount].dstSet = culling_descriptor_sets_[i];
-        writes[writeCount].dstBinding = 4;
-        writes[writeCount].descriptorCount = 1;
-        writes[writeCount].descriptorType = rhi::DescriptorType::StorageBuffer;
-        writes[writeCount].bufferInfo = &bufferInfos[writeCount];
-        writeCount++;
-
-        // Binding 5: Visible counter (frame-specific)
-        bufferInfos[writeCount].buffer = frame_res.visible_counter_buffer;
-        bufferInfos[writeCount].offset = 0;
-        bufferInfos[writeCount].range = sizeof(u32);
-        writes[writeCount].dstSet = culling_descriptor_sets_[i];
-        writes[writeCount].dstBinding = 5;
-        writes[writeCount].descriptorCount = 1;
-        writes[writeCount].descriptorType = rhi::DescriptorType::StorageBuffer;
-        writes[writeCount].bufferInfo = &bufferInfos[writeCount];
-        writeCount++;
-
-        // Binding 6: Visible cluster list (frame-specific)
-        bufferInfos[writeCount].buffer = frame_res.visible_cluster_list_buffer;
-        bufferInfos[writeCount].offset = 0;
-        bufferInfos[writeCount].range = ~0ull;
-        writes[writeCount].dstSet = culling_descriptor_sets_[i];
-        writes[writeCount].dstBinding = 6;
-        writes[writeCount].descriptorCount = 1;
-        writes[writeCount].descriptorType = rhi::DescriptorType::StorageBuffer;
-        writes[writeCount].bufferInfo = &bufferInfos[writeCount];
-        writeCount++;
-
-        // Binding 7: Indirect commands (frame-specific)
-        bufferInfos[writeCount].buffer = frame_res.indirect_args_buffer;
-        bufferInfos[writeCount].offset = 0;
-        bufferInfos[writeCount].range = sizeof(u32) * 5;
-        writes[writeCount].dstSet = culling_descriptor_sets_[i];
-        writes[writeCount].dstBinding = 7;
-        writes[writeCount].descriptorCount = 1;
-        writes[writeCount].descriptorType = rhi::DescriptorType::StorageBuffer;
-        writes[writeCount].bufferInfo = &bufferInfos[writeCount];
-        writeCount++;
-
-        // Binding 8: HZB texture
-        // Use HZBSystem's texture if available, otherwise fall back to internal hiz_buffer_
-        rhi::ResourceHandle hzbTexture = hiz_buffer_;
-        if (hzb_system_ && hzb_system_->IsReady()) {
-            hzbTexture = hzb_system_->GetHZBTexture();
-            if (hzbTexture == rhi::handles::INVALID_RESOURCE) {
-//                std::cout << "[GPUCulling] HZBSystem texture invalid, falling back to internal buffer" << std::endl;
-                hzbTexture = hiz_buffer_;
-            } else {
-//                std::cout << "[GPUCulling] Frame " << i << ": Using HZBSystem texture " << hzbTexture << std::endl;
-            }
-        } else {
-//            std::cout << "[GPUCulling] Frame " << i << ": HZB system not ready, using fallback buffer" << std::endl;
-        }
-
-        imageInfo.imageView = hzbTexture;
-        imageInfo.imageLayout = rhi::ResourceState::ShaderResource;
-        writes[writeCount].dstSet = culling_descriptor_sets_[i];
-        writes[writeCount].dstBinding = 8;
-        writes[writeCount].descriptorCount = 1;
-        writes[writeCount].descriptorType = rhi::DescriptorType::SampledImage;
-        writes[writeCount].imageInfo = &imageInfo;
-        writeCount++;
-
-        // Binding 9: Cluster visibility counter (frame-specific) - NEW
-        bufferInfos[writeCount].buffer = frame_res.cluster_visibility_counter_buffer;
-        bufferInfos[writeCount].offset = 0;
-        bufferInfos[writeCount].range = sizeof(u32);
-        writes[writeCount].dstSet = culling_descriptor_sets_[i];
-        writes[writeCount].dstBinding = 9;
-        writes[writeCount].descriptorCount = 1;
-        writes[writeCount].descriptorType = rhi::DescriptorType::StorageBuffer;
-        writes[writeCount].bufferInfo = &bufferInfos[writeCount];
-        writeCount++;
-
-        // Keep the write list identical to the selected layout.
-        if (device_->GetPlatform() != rhi::RHIPlatform::Dawn &&
-            !ExactNaniteComputeViews(device_->GetPlatform())) {
-        bufferInfos[writeCount].buffer = culling_debug_buffers_[i];
-        bufferInfos[writeCount].offset = 0;
-        bufferInfos[writeCount].range = sizeof(prism::graphics::nanite::CullingDebugData) * MAX_DEBUG_ENTRIES;
-        writes[writeCount].dstSet = culling_descriptor_sets_[i];
-        writes[writeCount].dstBinding = 10;
-        writes[writeCount].descriptorCount = 1;
-        writes[writeCount].descriptorType = rhi::DescriptorType::StorageBuffer;
-        writes[writeCount].bufferInfo = &bufferInfos[writeCount];
-        writeCount++;
-        }
-
-        // Bind a complete meshlet/map pair or a shared, live placeholder.
-        bufferInfos[writeCount].buffer = meshlets;
-        bufferInfos[writeCount].offset = 0;
-        bufferInfos[writeCount].range = ~0ull; // Use full range for both real and placeholder buffers
-        writes[writeCount].dstSet = culling_descriptor_sets_[i];
-        writes[writeCount].dstBinding = 11;
-        writes[writeCount].descriptorCount = 1;
-        writes[writeCount].descriptorType = rhi::DescriptorType::StorageBuffer;
-        writes[writeCount].bufferInfo = &bufferInfos[writeCount];
-        writeCount++;
-
-        bufferInfos[writeCount].buffer = clusterMap;
-        bufferInfos[writeCount].offset = 0;
-        bufferInfos[writeCount].range = ~0ull;
-        writes[writeCount].dstSet = culling_descriptor_sets_[i];
-        writes[writeCount].dstBinding = 12;
-        writes[writeCount].descriptorCount = 1;
-        writes[writeCount].descriptorType = rhi::DescriptorType::StorageBuffer;
-        writes[writeCount].bufferInfo = &bufferInfos[writeCount];
-        writeCount++;
-
-        device_->UpdateDescriptorSets(writeCount, writes);
-        bound_hzb_[i] = hzbTexture;
-        bound_geometry_[i] = {snapshot.GetInstanceBuffer(), snapshot.GetClusterRefBuffer(), meshlets, clusterMap};
-        // std::cout << "[GPUCulling] Created and configured descriptor set for frame " << i << std::endl;
+        WriteCullingDescriptors(i, snapshot, meshlets, clusterMap);
     }
     return true;
+}
+
+void GPUCullingPipeline::WriteCullingDescriptors(u32 slot, const RenderSceneSnapshot& snapshot,
+                                                 rhi::ResourceHandle meshlets, rhi::ResourceHandle clusterMap) {
+    const auto& frame = frame_resources_[slot];
+    const auto set = culling_descriptor_sets_[slot];
+    rhi::WriteDescriptorSet writes[13]{};
+    rhi::DescriptorBufferInfo buffers[13]{};
+    u32 count = 0;
+    const auto buffer = [&](u32 binding, rhi::ResourceHandle resource, u64 range = ~u64(0)) {
+        buffers[binding] = {resource, 0, range};
+        auto& w = writes[count++];
+        w.dstSet = set;
+        w.dstBinding = binding;
+        w.descriptorCount = 1;
+        w.descriptorType = binding == 2 ? rhi::DescriptorType::UniformBuffer : rhi::DescriptorType::StorageBuffer;
+        w.bufferInfo = &buffers[binding];
+    };
+
+    buffer(0, snapshot.GetInstanceBuffer());
+    buffer(1, frame.instance_visibility_buffer);
+    buffer(2, frame.culling_constants_buffer, sizeof(CullingConstants));
+    buffer(3, snapshot.GetClusterRefBuffer());
+    buffer(4, frame.cluster_visibility_buffer);
+    buffer(5, frame.visible_counter_buffer, sizeof(u32));
+    buffer(6, frame.visible_cluster_list_buffer);
+    buffer(7, frame.indirect_args_buffer, 5 * sizeof(u32));
+
+    rhi::DescriptorImageInfo hzb{};
+    hzb.imageView = hzb_system_ && hzb_system_->IsReady() ? hzb_system_->GetHZBTexture() : hiz_buffer_;
+    if (hzb.imageView == rhi::handles::INVALID_RESOURCE) hzb.imageView = hiz_buffer_;
+    hzb.imageLayout = rhi::ResourceState::ShaderResource;
+    auto& image = writes[count++];
+    image.dstSet = set;
+    image.dstBinding = 8;
+    image.descriptorCount = 1;
+    image.descriptorType = rhi::DescriptorType::SampledImage;
+    image.imageInfo = &hzb;
+
+    buffer(9, frame.cluster_visibility_counter_buffer, sizeof(u32));
+    const auto platform = device_->GetPlatform();
+    if (platform != rhi::RHIPlatform::Dawn && !ExactNaniteComputeViews(platform))
+        buffer(10, culling_debug_buffers_[slot], sizeof(CullingDebugData) * MAX_DEBUG_ENTRIES);
+    buffer(11, meshlets);
+    buffer(12, clusterMap);
+
+    device_->UpdateDescriptorSets(count, writes);
+    bound_hzb_[slot] = hzb.imageView;
+    bound_geometry_[slot] = {snapshot.GetInstanceBuffer(), snapshot.GetClusterRefBuffer(), meshlets, clusterMap};
 }
 
 // Update culling constants data for current frame

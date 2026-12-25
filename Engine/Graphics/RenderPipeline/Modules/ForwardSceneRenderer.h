@@ -129,7 +129,10 @@ public:
                              const math::v3& camera_position,
                              double seconds,
                              u32 width, u32 height);
-    void SetEditorMode(bool enabled) { editor_mode_ = enabled; }
+    void SetEditorMode(bool enabled) {
+        if (enabled && !editor_mode_) refresh_editor_materials_ = true;
+        editor_mode_ = enabled;
+    }
     void RenderDynamicInstances(rhi::RHICommandBuffer* cmd,
                                 const math::m4x4& vp_matrix,
                                 u32 frame_index,
@@ -268,6 +271,9 @@ private:
     std::vector<u32> free_registered_mesh_slots_;
     utl::vector<rhi::ResourceHandle> material_textures_; // albedo, normal, ORM per mesh
     std::vector<u32> albedo_flags_; // indexed by mesh slot, like material_ds_
+    bool refresh_editor_materials_ = false;
+    void UpdateMaterialSet(rhi::DescriptorSetHandle set, rhi::ResourceHandle albedo,
+                           rhi::ResourceHandle normal, rhi::ResourceHandle orm);
     void WriteMaterialTextures(rhi::DescriptorSetHandle set, id::id_type albedoId, id::id_type normalId,
                                id::id_type ormId, rhi::ResourceHandle& albedo,
                                rhi::ResourceHandle& normal, rhi::ResourceHandle& orm);

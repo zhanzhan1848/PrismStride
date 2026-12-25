@@ -318,6 +318,8 @@ private:
     bool CreateBuffers();
     bool CreateDescriptorSets(const RenderSceneSnapshot& snapshot,
                               rhi::ResourceHandle meshlets, rhi::ResourceHandle clusterMap);
+    void WriteCullingDescriptors(u32 slot, const RenderSceneSnapshot& snapshot,
+                                 rhi::ResourceHandle meshlets, rhi::ResourceHandle clusterMap);
     bool UpdateHZBBinding(u32 slot);
     bool UpdateCullingConstants(u32 frame_index, const CullingConstants& constants);
 

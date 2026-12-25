@@ -13,7 +13,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def check_gpu_overlay(lib, backend, output, hud, rules):
+def check_menu_labels(pixels, labels):
+    # 保存 and 继续 have the same font and layout. Missing glyphs produce
+    # identical boxes, even when the buttons and their icons are correct.
+    def strokes(left, top, width, height):
+        return {(x, y) for y in range(height) for x in range(width)
+                if min(pixels.getpixel((left + x, top + y))) > 160}
+
+    save, resume = (strokes(*rect) for rect in labels)
+    difference = len(save ^ resume)
+    assert save and resume and difference > len(save | resume) * .1, "Missing or indistinguishable 保存 / 继续"
+    return difference
+
+
+def check_gpu_overlay(lib, backend, output, hud, rules, labels):
     from PIL import Image
 
     width, height = 320, 240
@@ -79,6 +92,8 @@ def check_gpu_overlay(lib, backend, output, hud, rules):
                     row.setdefault(str(preset), {})[stage] = {
                         "barPixels": filled, "crosshairRGB": crosshair, "backgroundRGB": background,
                     }
+                    if stage == "menu":
+                        row[str(preset)][stage]["labelPixelDifference"] = check_menu_labels(pixels, labels)
                     if active:
                         # Both store controls have a cyan icon over their own button.
                         for left in (180, 248):
@@ -122,6 +137,7 @@ def main():
         "UiUnloadDocument": (None,),
         "UiLayout": (None, U, U, F), "UiLayoutPassCount": (c.c_uint64,),
         "UiGetNodeRect": (U, c.c_char_p, *[c.POINTER(F)] * 4),
+        "UiSetBindingValue": (U, c.c_char_p, c.c_char_p),
         "UiPlayLoadDocumentFile": (U, c.c_char_p),
         "UiPlayLoadDocumentJson": (U, c.c_char_p), "UiPlayUnloadDocument": (None,),
         "UiPlayLayout": (None, U, U, F), "UiPlaySetBinding": (None, c.c_char_p, c.c_char_p),
@@ -243,11 +259,17 @@ def main():
             path = str(doc).encode()
             assert lib.UiLoadDocumentFile(path)
             try:
-                lib.UiLayout(640, 480, 1)
+                # Resolve label bounds from the same document at the menu capture size.
+                lib.UiSetBindingValue(b"player.menuVisible", b"true")
+                lib.UiLayout(320, 240, 1)
                 assert lib.UiGetNodeRect(b"castLight", *map(c.byref, rect))
+                labels = []
+                for node in (b"saveCheckpointLabel", b"continueCheckpointLabel"):
+                    assert lib.UiGetNodeRect(node, *map(c.byref, rect))
+                    labels.append(tuple(round(v.value) for v in rect))
             finally:
                 lib.UiUnloadDocument()
-            check_gpu_overlay(lib, args.backend, output, path, rules)
+            check_gpu_overlay(lib, args.backend, output, path, rules, labels)
 
 
 if __name__ == "__main__":

@@ -192,11 +192,9 @@ jobs:
             }
           }
           if ($failed) { exit 1 }
-      - name: Verify HUD input, first draw, bindings, and cleanup on both backends
+      - name: Verify HUD input, first draw, labels, bindings, and cleanup on both backends
         if: ${{ !cancelled() && steps.cook.outcome == 'success' }}
         shell: powershell
-        env:
-          PRIMAL_UI_NO_SYSTEM_FONT: '1'
         run: |
           $env:PRIMAL_SHADER_ROOT = Join-Path $env:GITHUB_WORKSPACE Windows/Release
           $failed = $false

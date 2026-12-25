@@ -1,13 +1,12 @@
 // Windows-only: requires ENABLE_D3D12 (_WIN32)
 //
-// D3D12BackendLinks.cpp — capture/timestamp 观测的 D3D12 特化占位（M1）。
+// D3D12BackendLinks.cpp — timestamp 观测的 D3D12 特化占位（M1）。
 #include "D3D12BackendLinks.h"
 
 #if defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12
 
 #include "Engine/Common/CoreLogStream.h"
 #include "Graphics/RHI/Core/RHIPassTimestampAudit.h"
-#include "Graphics/RenderGraph/RHICaptureBridge.h"
 
 namespace prism::graphics::rhi {
 
@@ -44,14 +43,9 @@ void EnsureD3D12BackendLinksLinked() {
 
     if (!gD3D12LinksLogged) {
         gD3D12LinksLogged = true;
-        // capture：不注册 resolver —— BackendCaptureSupported(D3D12)==false
-        // 是中立层的显式"后端不支持"路径（capture 层据此干净跳过）。注册一个
-        // 恒 false 的 resolver 会把门翻成 true，让 capture 层产出空证据集
-        // ——比不注册更糟。M3+（capture 观测充实）替换为真实 resolver。
+        // D3D12Device.cpp registers the real texture resolver independently.
         PRIMAL_LOG_STREAM(Info, "RHI")
-            << "[D3D12BackendLinks] observation backends: pass-timestamp="
-            << "NOT-SUPPORTED(M1 stub, Begin->0); texture-capture="
-            << "NOT-SUPPORTED(M1; resolver unregistered by design)" << std::endl;
+            << "[D3D12BackendLinks] pass-timestamp=NOT-SUPPORTED(M1 stub, Begin->0)" << std::endl;
     }
 }
 

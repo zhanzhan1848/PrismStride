@@ -8,18 +8,14 @@
 // 由 D3D12Device::initializeImpl 显式调用——设备必然被链接，锚点引用强制
 // 拉入注册 TU。调用幂等。
 //
-// M1 注册策略（不静默的 not-supported，见 D3D12BackendLinks.cpp 注释）：
-//   - RHICaptureBridge：不注册 resolver（BackendCaptureSupported=false 是
-//     中立层的"后端不支持"显式语义；注册一个恒 false 的 resolver 反而会把
-//     该门翻成 true，令 capture 层产出空证据）。锚点调用时一次性日志
-//     声明状态。
+// 纹理捕获由 D3D12Device.cpp 直接注册。此处只注册时间戳入口。
 //   - RHIPassTimestampAudit：注册显式 not-supported Entry（Begin 返回 0
 //     = "未启用/被拒" 契约语义；其余方法 no-op）——调用方可观测非静默。
 #if defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12
 
 namespace prism::graphics::rhi {
 
-/// 强制拉入 D3D12BackendLinks.cpp（capture 状态声明 + timestamp
+/// 强制拉入 D3D12BackendLinks.cpp（timestamp
 /// not-supported Entry 注册）。幂等；initializeImpl 调用。
 void EnsureD3D12BackendLinksLinked();
 

@@ -1956,7 +1956,11 @@ void D3D12CommandBufferImpl::CopyTextureToBuffer(ResourceHandle srcTexture,
         box.right = box.left + r.imageExtent.width;
         box.bottom = box.top + r.imageExtent.height;
         box.back = box.front + r.imageExtent.depth;
-        commandList_->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, &box);
+        // A depth-stencil copy must cover a whole subresource with no source box.
+        const bool entire = !r.imageSubresource.mipLevel && !box.left && !box.top && !box.front &&
+            box.right == texDesc.Width && box.bottom == texDesc.Height &&
+            box.back == (texDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? texDesc.DepthOrArraySize : 1u);
+        commandList_->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, entire ? nullptr : &box);
     }
 
     for (u32 j = 0; j < subs.size(); ++j) {

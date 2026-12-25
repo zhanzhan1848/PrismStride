@@ -106,6 +106,11 @@ on:
         required: false
         type: boolean
         default: false
+      player_input:
+        description: 'Check isolated Player keyboard movement and displayed frames on a dedicated desktop'
+        required: false
+        type: boolean
+        default: false
       editor_window:
         description: 'Run the Avalonia editor and capture the two-material world through the live CLI'
         required: false
@@ -464,7 +469,7 @@ jobs:
           PLAYER="$PWD/build-macparity-vulkan/artifacts/Release/PrimalPlayer"
           export PRIMAL_SHADER_ROOT="$PWD"
           bash scripts/macos_ci_env.sh run python3 Testing/SceneScalability/check_player_window.py \
-            "$PLAYER" ci-out/dynamic-gi/rooms metal "ci-out/player-window/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/metal"
+            "$PLAYER" ci-out/dynamic-gi/rooms metal "ci-out/player-window/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/metal" --draw-capture
 
       - name: Player window submission and target (vulkan)
         if: ${{ !cancelled() && inputs.player_window && steps.gi_inputs.outcome == 'success' }}
@@ -472,7 +477,30 @@ jobs:
           PLAYER="$PWD/build-macparity-vulkan/artifacts/Release/PrimalPlayer"
           export PRIMAL_SHADER_ROOT="$PWD"
           bash scripts/macos_ci_env.sh run python3 Testing/SceneScalability/check_player_window.py \
-            "$PLAYER" ci-out/dynamic-gi/rooms vulkan "ci-out/player-window/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/vulkan"
+            "$PLAYER" ci-out/dynamic-gi/rooms vulkan "ci-out/player-window/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/vulkan" --draw-capture
+
+      - name: Check Player input and visible movement on the Mac mini
+        if: ${{ !cancelled() && inputs.player_input && steps.gi_inputs.outcome == 'success' }}
+        run: |
+          PLAYER="$PWD/build-macparity-vulkan/artifacts/Release/PrimalPlayer"
+          export PRIMAL_SHADER_ROOT="$PWD"
+          OUT="$PWD/ci-out/player-input/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          HELPER="$RUNNER_TEMP/window-input-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          xcrun swiftc Testing/CharacterAnimation/sponza_window_input.swift -o "$HELPER"
+          rc=0
+          for api in metal vulkan; do
+            python3 Testing/SceneScalability/check_player_motion.py "$PLAYER" "$PWD/ci-out/dynamic-gi/rooms" "$api" "$OUT/$api" --input-helper "$HELPER" || rc=1
+          done
+          exit "$rc"
+
+      - name: Upload input timing and separate visual samples
+        if: ${{ !cancelled() && inputs.player_input }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: player-input-macOS-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ci-out/player-input/${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Build the editor and CLI for native viewport checks
         if: ${{ !cancelled() && inputs.editor_window }}

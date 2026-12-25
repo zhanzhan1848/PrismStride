@@ -87,10 +87,10 @@ bool CreateVulkanSurface(VkInstance instance, void* window, VkSurfaceKHR* outSur
         SetLayer(contentView, layer);
     }
 
-    // A hosted layer does not inherit the NSView's Retina scale. MoltenVK
-    // derives the swapchain extent from bounds multiplied by contentsScale.
+    // The embedded editor supplies backing pixels. Standalone NSWindow hosts
+    // request their own output extent in points, independent of monitor scale.
     auto send = reinterpret_cast<IdSend>(objc_msgSend);
-    if (auto* owner = send(contentView, sel_registerName("window"))) {
+    if (auto* owner = windowId == contentView ? send(contentView, sel_registerName("window")) : nil) {
         using GetScale = double (*)(::id, ::SEL);
         using SetScale = void (*)(::id, ::SEL, double);
         const double scale = reinterpret_cast<GetScale>(objc_msgSend)(owner, sel_registerName("backingScaleFactor"));

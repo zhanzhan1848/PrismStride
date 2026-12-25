@@ -773,7 +773,7 @@ jobs:
           $env:PRIMAL_SHADER_ROOT = Split-Path -Parent $player
           $python = Get-Command python -ErrorAction SilentlyContinue
           if (-not $python) { $python = Get-Command python3 -ErrorAction Stop }
-          & $python.Source Testing/SceneScalability/check_player_window.py $player ci-out/dynamic-gi/rooms vulkan "ci-out/player-window/$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT/vulkan"
+          & $python.Source Testing/SceneScalability/check_player_window.py $player ci-out/dynamic-gi/rooms vulkan "ci-out/player-window/$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT/vulkan" --draw-capture
           exit $LASTEXITCODE
 
       - name: Player window submission and target (d3d12)
@@ -784,7 +784,7 @@ jobs:
           $env:PRIMAL_SHADER_ROOT = Split-Path -Parent $player
           $python = Get-Command python -ErrorAction SilentlyContinue
           if (-not $python) { $python = Get-Command python3 -ErrorAction Stop }
-          & $python.Source Testing/SceneScalability/check_player_window.py $player ci-out/dynamic-gi/rooms d3d12 "ci-out/player-window/$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT/d3d12"
+          & $python.Source Testing/SceneScalability/check_player_window.py $player ci-out/dynamic-gi/rooms d3d12 "ci-out/player-window/$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT/d3d12" --draw-capture
           exit $LASTEXITCODE
 
       - name: Build the editor and CLI for native viewport checks

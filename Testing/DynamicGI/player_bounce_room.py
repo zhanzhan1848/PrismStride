@@ -129,12 +129,13 @@ def capture(player, directory, pose, run_name, samples_per_receiver=128, receive
     world = directory/(pose+'-world')/'project.primalworld'
     output = directory / (pose + '-' + run_name)
     output.mkdir(parents=True)
-    passes='DeferredLighting,FusionIndirect,WorldBounceReference,SurfaceCache.WorldLights,SurfaceCache.Policy,GI.GBuffer'
+    # This test reads lighting, not geometry. The window test captures full
+    # GBuffer attachments, including D3D12 depth which disallows a cropped copy.
+    passes='DeferredLighting,FusionIndirect,WorldBounceReference,SurfaceCache.WorldLights,SurfaceCache.Policy'
     columns = (1920 + receiver_spacing - 1) // receiver_spacing
     rows = (1080 + receiver_spacing - 1) // receiver_spacing
     rois=['DeferredLighting/DeferredOutput@956,536,8,8','FusionIndirect/FusionIndirect@956,536,8,8',
-          f'WorldBounceReference/WorldBounceIrradiance@{(columns-1)//2},{(rows-1)//2},2,2','GI.GBuffer/albedo@956,536,8,8',
-          'GI.GBuffer/depth@956,536,8,8','GI.GBuffer/normal@956,536,8,8']
+          f'WorldBounceReference/WorldBounceIrradiance@{(columns-1)//2},{(rows-1)//2},2,2']
     env = capture_environment(output, samples_per_receiver, receiver_spacing, '32,40', passes, rois)
     log_path = output/'player.log'
     try:

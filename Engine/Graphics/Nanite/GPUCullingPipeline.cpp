@@ -762,7 +762,16 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
     // the state tracker that the two draw inputs were first used as UAVs.
     // Record those uses before the reset. Otherwise COMMON promotion may
     // swallow the transitions at the compute -> graphics boundary.
-    const bool exactDrawInputs = ExactNaniteComputeViews(device_->GetPlatform());
+    const bool captureStates = lumencompare::enabled && device_->GetPlatform() == rhi::RHIPlatform::D3D12 &&
+        std::getenv("LUMEN_COMPARE_CULL_STAGES");
+    if (captureStates) {
+        // Stage snapshots copy live UAVs between dispatches. Track their first
+        // use so CopyBuffer can restore UAV access before the next dispatch.
+        for (auto buffer : {current_frame_res.instance_visibility_buffer, current_frame_res.cluster_visibility_buffer,
+                            current_frame_res.cluster_visibility_counter_buffer, current_frame_res.visible_counter_buffer})
+            cmdBuffer->RequireBufferState(buffer, rhi::ResourceState::UnorderedAccess);
+    }
+    const bool exactDrawInputs = captureStates || ExactNaniteComputeViews(device_->GetPlatform());
     if (exactDrawInputs) {
         if (current_frame_res.visible_cluster_list_buffer == rhi::handles::INVALID_RESOURCE ||
             current_frame_res.indirect_args_buffer == rhi::handles::INVALID_RESOURCE) return false;

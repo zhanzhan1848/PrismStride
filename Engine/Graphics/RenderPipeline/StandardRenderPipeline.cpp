@@ -30,6 +30,7 @@
 #include "Graphics/RHI/Core/CardSurfaceIdentity.h"
 #include "Graphics/RHI/Core/RHIGpuMesh.h"  // T4.3: detail-SDF slot selection
 #include "Graphics/Nanite/GPUDrivenDrawPipeline.h"
+#include "Graphics/Nanite/GeometryUpload.h"
 #include "Graphics/Nanite/GPUCullingPipeline.h"
 #include "Graphics/Nanite/NaniteStreamingManager.h"
 #include "Graphics/Nanite/NaniteResourceManager.h"
@@ -925,6 +926,35 @@ void StandardRenderPipeline::ResetComparisonGIHistory() {
 using namespace rhi;
 using namespace rhi::math;
 using namespace rendergraph;
+
+// Observe the actual GPU bindings after a successful graph, while the same
+// frame's GBuffer and draw inputs are still live. No readbacks on ordinary frames.
+static void CaptureDrawGBuffer(rhi::RHIDeviceBase* device, rhi::RHICommandBuffer* cmd,
+                               nanite::GPUDrivenDrawPipeline& draw,
+                               const RenderSceneSnapshot* snapshot) {
+    if (!lumencompare::enabled || !lumencompare::Selected("GI.GBuffer") ||
+        !device || !cmd || !draw.IsInitialized() || !snapshot ||
+        draw.GetRenderMode() == nanite::GPURenderMode::VisibilityBufferOnly) return;
+
+    constexpr auto state = rhi::ResourceState::ShaderResource;
+    lumencompare::Output(device, cmd, "GI.GBuffer", "albedo", draw.GetGBufferAlbedo(), false, state);
+    lumencompare::Output(device, cmd, "GI.GBuffer", "normal", draw.GetGBufferNormal(), false, state);
+    lumencompare::Output(device, cmd, "GI.GBuffer", "orm", draw.GetGBufferORM(), false, state);
+    lumencompare::Output(device, cmd, "GI.GBuffer", "depth", draw.GetGBufferDepthSampleable(), false, state);
+    // There is no emission attachment for legacy materials. Do not substitute
+    // the lighting pass's black fallback for a missing producer.
+    const auto emission = draw.GetSurfaceEmission();
+    if (emission != rhi::handles::INVALID_RESOURCE)
+        lumencompare::Output(device, cmd, "GI.GBuffer", "emission", emission, false, state);
+
+    if (!std::getenv("LUMEN_COMPARE_CULL_STAGES")) return;
+    // These are the buffers bound by Stage 3, not the culling inputs. Their
+    // allocations may have spare capacity. Copy only the uploaded valid prefix.
+    lumencompare::BufferSlice(device, cmd, "GI.GBuffer", "draw-instances",
+        draw.GetGlobalInstanceDataBuffer(), 0, u64(snapshot->GetInstanceCount()) * sizeof(InstanceData));
+    lumencompare::BufferSlice(device, cmd, "GI.GBuffer", "draw-cluster-map",
+        draw.GetClusterMapBuffer(), 0, u64(draw.GetClusterMapEntryCount()) * sizeof(nanite::ClusterMapEntry));
+}
 
 RenderPipeline* RenderPipeline::s_instance = nullptr;
 
@@ -10279,12 +10309,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         stats_.timestampReadMin = graph.GetTimestampReadMin();
         stats_.timestampReadMax = graph.GetTimestampReadMax();
         stats_.timestampPreviousBound = graph.GetTimestampPreviousBound();
-        if (lumencompare::enabled) {
-            lumencompare::Output(device_, cmd, "GI.GBuffer", "albedo", gpuDraw.GetGBufferAlbedo(), false, ResourceState::ShaderResource);
-            lumencompare::Output(device_, cmd, "GI.GBuffer", "normal", gpuDraw.GetGBufferNormal(), false, ResourceState::ShaderResource);
-            lumencompare::Output(device_, cmd, "GI.GBuffer", "orm", gpuDraw.GetGBufferORM(), false, ResourceState::ShaderResource);
-            lumencompare::Output(device_, cmd, "GI.GBuffer", "depth", gpuDraw.GetGBufferDepthSampleable(), false, ResourceState::ShaderResource);
-        }
+        CaptureDrawGBuffer(device_, cmd, gpuDraw, scene_snapshot_.get());
 
 
         // Depth history for TAA reprojection — mirrors Render()'s end-of-frame
@@ -10556,6 +10581,8 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
         return;
     }
 
+    CaptureDrawGBuffer(device_, cmd, gpuDraw, scene_snapshot_.get());
+
     if (depth_history_ && gpuDraw.IsInitialized()) {
         if (depth_history_->StoreCurrentFrameDepth(gpuDraw.GetGBufferDepthSampleable(), cmd, static_cast<u32>(frameCount_))) {
             // Depth copy for frame N landed — cache frame N's view-projection so
@@ -10575,6 +10602,10 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     submitInfo.signalFence = signalFence;
     const bool submitted = cmd->End() && device_->Submit(submitInfo);
     if (!FinishOffscreenSubmission(cbIdx, signalFence, cmdHandle, submitted)) return;
+    if (lumencompare::enabled && std::getenv("LUMEN_COMPARE_CULL_STAGES")) {
+        PRIMAL_LOG_STREAM(Info, "Render") << "[DrawCapture] completed_frame=" << frameCount_
+            << " slot=" << cbIdx << " command=" << cmdHandle << " fence=" << signalFence;
+    }
 
     const auto& cmdStats = cmd->GetStats();
     stats_.drawCallCount = cmdStats.drawCallCount;

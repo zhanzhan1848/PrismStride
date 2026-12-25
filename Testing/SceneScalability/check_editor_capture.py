@@ -6,6 +6,7 @@ has no world surface material attachment. Review the images separately.
 import argparse
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 
@@ -73,6 +74,18 @@ def check(cli, socket, output, scenes=None):
     capture('after-error', 'off', 'off', 3)
     try:
         capture('persistent', 'albedo', 'albedo', 3, view='albedo', restore=False)
+        if os.name == 'posix':
+            # A real write denial occurs after the view switch, unlike an invalid parent path.
+            locked = output / 'read-only'
+            locked.mkdir(mode=0o555)
+            try:
+                require(not os.access(locked, os.W_OK), 'Run the permission check as an unprivileged user')
+                call('editor.pass-capture', '截图失败，视图 normal', view='normal', strict=True,
+                     restore=False, path=str(locked / 'denied.png'))
+                require(not any(locked.iterdir()), 'Partial file left after write denial')
+                capture('after-denial', 'albedo', 'albedo', 3)
+            finally:
+                locked.chmod(0o755)
         capture('temporary', 'off', 'albedo', 3, view='off')
         capture('restored', 'albedo', 'albedo', 3)
     finally:

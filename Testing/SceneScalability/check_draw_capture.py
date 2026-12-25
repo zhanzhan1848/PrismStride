@@ -1,0 +1,149 @@
+"""Decode one completed Player/Editor frame into a draw-input report.
+
+Set LUMEN_COMPARE_CULL_STAGES=1 and include Culling.AfterExpansion,
+Culling.AfterOcclusion, Culling.Result and GI.GBuffer in LUMEN_COMPARE_PASSES.
+This checks the GPU inputs to the draw. Pixel coverage and presentation need
+their own evidence. The capture's completion check is the readback drain.
+"""
+import argparse
+import hashlib
+import json
+import math
+from pathlib import Path
+import struct
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'Tools' / 'LumenCompare'))
+from report import raw_bytes
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def decode(directory, report, require_emission=False):
+    meta = json.loads((directory / 'capture.json').read_text())
+    native = json.loads((directory / 'culling.json').read_text())
+    ordinal = meta['ordinal']
+    count, refs = native['instances'], native['cluster_refs']
+    report.update(ordinal=ordinal, engine_frame=meta['engine_frame'], culling=native)
+    require(meta['completion_checked'] and meta['complete'], 'Incomplete GPU readback')
+    require(ordinal == native['ordinal'] == meta['engine_frame'] + 1 and directory.name == f'frame-{ordinal}',
+            'Capture and culling frame mismatch')
+
+    def read(stage, name):
+        matches = [r for r in meta['resources'] if r['pass'] == stage and r['name'] == name]
+        require(len(matches) == 1, f'Expected one {stage}/{name}, got {len(matches)}')
+        r = matches[0]
+        data = raw_bytes(directory.parent, directory / r['file'])
+        require(r['status'] == 'captured' and len(data) == r['bytes'] > 0, f'Incomplete {stage}/{name}')
+        return r, data
+
+    def words(name, length, stage='Culling.Result'):
+        r, data = read(stage, name)
+        # Only the draw slices are exact. Culling buffers may retain stale tails.
+        require(r['source_offset'] == 0 and len(data) >= length * 4 and
+                (stage != 'GI.GBuffer' or len(data) == length * 4), f'Invalid {stage}/{name} range')
+        return memoryview(data).cast('I')[:length]
+
+    constants = words('constants', 72)
+    camera = struct.unpack_from('<52f', constants)
+    require(all(map(math.isfinite, camera)) and all(any(camera[i:i+16]) for i in (0, 16, 32)),
+            'Invalid camera matrices')
+    report['camera'] = dict(view=camera[:16], projection=camera[16:32],
+                            view_projection=camera[32:48], position=camera[48:52])
+    slot, hzb = constants[54:56]
+    meshlets = constants[65]
+    report['culling_meshlets'] = meshlets
+    require(not native['force_pass'] and not constants[63], 'Culling force-pass was enabled')
+    require(not hzb or (meshlets and native['hzb_history_valid']), 'Occlusion lacks a valid map or HZB')
+    require((slot, hzb, constants[61], constants[62]) ==
+            (native['slot'], native['occlusion_enabled'], count, refs), 'Culling constants mismatch')
+
+    expanded = words('cluster-counter', 1)[0]
+    visible = words('visible-counter', 1)[0]
+    args = list(words('indirect-args', 4))
+    report.update(expanded=expanded, visible=visible, indirect_args=args)
+    require(visible <= expanded <= refs and args == [384, visible, 0, 0], 'Invalid counters or DrawIndirect')
+    require(expanded == words('cluster-counter', 1, 'Culling.AfterExpansion')[0], 'Expansion count changed')
+    ids = list(words('visible-cluster-list', visible))
+    report['visible_cluster_ids'] = ids
+    require(len(set(ids)) == visible and all(i < refs for i in ids), 'Duplicate or out-of-range draw ID')
+
+    source = words('input-instances', count * 48)
+    instances = words('draw-instances', count * 48, 'GI.GBuffer')
+    mapping = words('draw-cluster-map', refs * 4, 'GI.GBuffer')
+    ref_table = words('input-cluster-refs', refs * 4)
+    if meshlets:
+        require(meshlets == native['meshlets_before_draw'] and
+                words('input-cluster-map', refs * 4) == mapping, 'Culling and draw meshlet maps differ')
+    iv = words('instance-visibility', count * 4)
+    rows = report['instances'] = []
+    start = eligible = 0
+    for i in range(count):
+        j = i * 48
+        # RenderSceneSnapshot::InstanceData, excluding padding and SIMD spare lanes.
+        geometry, material, offset, size, base = instances[j+32:j+37]
+        require(source[j:j+37] == instances[j:j+37] and source[j+38] == instances[j+38],
+                f'Culling and draw instance {i} differ')
+        require(offset == start and (not size or base == start) and start + size <= refs,
+                f'Invalid cluster range at instance {i}')
+        passed, index = iv[4*i:4*i+2]
+        require(passed in (0, 1) and index == i, f'Invalid visibility at instance {i}')
+        first = mapping[4*base] if size else None
+        bound_material = mapping[4*base+2] if size else None
+        rows.append(dict(instance=i, entity=instances[j+38], geometry=geometry, material=material,
+                         draw_material=bound_material, cluster_start=start, cluster_count=size,
+                         meshlet_start=first, passed_frustum=bool(passed), expanded=0, visible=0))
+        for cid in range(start, start + size):
+            k = 4 * cid
+            meshlet, owner, actual = mapping[k:k+3]
+            require((ref_table[k], ref_table[k+1], owner) == (geometry, cid, i)
+                    and meshlet == first + cid - start and meshlet < (meshlets or refs)
+                    and actual == (0 if material == 0xffffffff else material), f'Bad cluster mapping at {cid}')
+        eligible += passed * size
+        start += size
+    require(start == refs, 'Instance ranges do not cover all cluster references')
+
+    before, after, final = [words('cluster-visibility', expanded * 12, stage) for stage in
+                            ('Culling.AfterExpansion', 'Culling.AfterOcclusion', 'Culling.Result')]
+    seen, kept = set(), set()
+    for j in range(0, expanded * 12, 12):
+        passed, cid, owner = after[j:j+3]
+        require(before[j] == 1 and before[j+1:j+5] == after[j+1:j+5] and after[j:j+5] == final[j:j+5]
+                and after[j+4] == slot and passed in (0, 1) and (passed or hzb), f'Invalid stage row {j//12}')
+        require(cid < refs and cid not in seen and mapping[4*cid+1] == owner and rows[owner]['passed_frustum'],
+                f'Invalid expanded cluster {cid}')
+        seen.add(cid)
+        rows[owner]['expanded'] += 1
+        rows[owner]['visible'] += passed
+        if passed:
+            kept.add(cid)
+    require(kept == set(ids), 'GPU visibility and compacted draw list differ')
+    report['rejected_clusters'] = dict(instance_frustum=refs - eligible, expansion=eligible - expanded,
+                                       occlusion=expanded - visible)
+
+    textures = report['gbuffer'] = {}
+    for name in ('albedo', 'normal', 'orm', 'depth', 'emission'):
+        if name == 'emission' and not require_emission and not any(
+                r['pass'] == 'GI.GBuffer' and r['name'] == name for r in meta['resources']):
+            continue
+        r, data = read('GI.GBuffer', name)
+        require(r['width'] * r['height'] * r['bpp'] == len(data), f'Invalid {name} texture')
+        textures[name] = dict(width=r['width'], height=r['height'], format=r['format'],
+                              file=r['file'], sha256=hashlib.sha256(data).hexdigest())
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('frame', type=Path)
+    parser.add_argument('--require-emission', action='store_true')
+    args = parser.parse_args()
+    result = {}
+    try:
+        decode(args.frame.resolve(), result, args.require_emission)
+    except (OSError, KeyError, ValueError, StopIteration) as exc:
+        result['error'] = str(exc) or 'Missing archived resource'
+    print(json.dumps(result))
+    sys.exit(int('error' in result))

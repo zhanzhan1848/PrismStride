@@ -13,13 +13,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'DynamicGI'))
 from player_world_lights import rgba
 
 
-def check(player, rooms, backend, output):
+def check(player, rooms, backend, output, draw_capture=False):
     output.mkdir(parents=True)
     world = rooms / 'panel-world' / 'project.primalworld'
     env = dict(os.environ, PRIMAL_PRESENT_DIAG='1', PRIMAL_TONE_ADAPT='0', PRIMAL_TONE_EV='0',
                PRIMAL_RENDER_SCALE='.5', PRIMAL_GI_VIS_DIVISOR='4', PRIMAL_SC_RADIOSITY_STRIDE='4',
                PRIMAL_VK_WORLD_BOUNCE_REUSE='1', PRIMAL_VK_WORLD_BOUNCE_SAMPLES='256',
                PRIMAL_VK_WORLD_BOUNCE_SPACING='64', PRIMAL_VK_WORLD_SKY_SAMPLES='0')
+    if draw_capture:
+        env.update(LUMEN_COMPARE_DIR=str(output / 'draw'), LUMEN_COMPARE_FRAMES='40',
+                   LUMEN_COMPARE_CULL_STAGES='1', LUMEN_COMPARE_PASSES=(
+                       'Culling.Result,Culling.AfterExpansion,Culling.AfterOcclusion,GI.GBuffer,'
+                       'DeferredLighting,FusionIndirect,SurfaceCache.WorldLights'))
+        env.pop('LUMEN_COMPARE_TEXTURE_ROIS', None)
     backbuffer = output / 'backbuffer.png'
     if backend == 'd3d12':
         env.update(PRIMAL_PRESENT_CAPTURE_FRAME='40', PRIMAL_PRESENT_CAPTURE_PNG=str(backbuffer.resolve()))
@@ -66,8 +72,30 @@ def check(player, rooms, backend, output):
         if error > 1:
             raise ValueError(f'DXGI backbuffer differs from the render target by up to {error} levels')
         result.update(backbuffer_max_rgb_error=error, backbuffer_sha256=hashlib.sha256(backbuffer.read_bytes()).hexdigest())
+    if draw_capture:
+        result['draw'] = verify_draw(output / 'draw', text, int(rows[-1]['last_step']))
     (output / 'submission.json').write_text(json.dumps(result, indent=2))
     print(result)
+
+
+def verify_draw(directory, text, step):
+    from check_draw_capture import decode
+    from report import capture
+
+    report = {}
+    decode(directory / 'frame-40', report)
+    receipt = re.findall(r'\[DrawCapture\] completed_frame=(\d+) slot=(\d+) command=(\d+) fence=(\d+)', text)
+    if len(receipt) != 1:
+        raise ValueError(f'Expected one completed draw, got {receipt}')
+    frame, slot, command, fence = map(int, receipt[0])
+    if (frame != report['engine_frame'] or slot != report['culling']['slot']
+            or len(report['instances']) != 15 or not report['visible']):
+        raise ValueError(f'Incomplete two-room draw at frame {frame}, slot {slot}')
+    report.update(command=command, fence=None if fence == 2**64 - 1 else fence,
+                  completion="command_wait", logic_step=step)
+    (directory / 'draw.json').write_text(json.dumps(report, indent=2))
+    capture.archive(argparse.Namespace(output=directory, clean=True))
+    return dict(frame=frame, slot=slot, command=command, logic_step=step, visible=report['visible'])
 
 
 if __name__ == '__main__':
@@ -76,5 +104,6 @@ if __name__ == '__main__':
     parser.add_argument('rooms', type=Path)
     parser.add_argument('backend', choices=('vulkan', 'metal', 'd3d12'))
     parser.add_argument('output', type=Path)
+    parser.add_argument('--draw-capture', action='store_true', help='Record actual draw inputs at frame 40')
     args = parser.parse_args()
-    check(args.player.resolve(), args.rooms.resolve(), args.backend, args.output)
+    check(args.player.resolve(), args.rooms.resolve(), args.backend, args.output.resolve(), args.draw_capture)

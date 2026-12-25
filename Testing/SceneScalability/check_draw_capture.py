@@ -73,6 +73,35 @@ def check_gallery_cards(sc, ordinal, cards, data):
     return dict(blocks=blocks, covered=covered, black=black, owner223_lit=late_lit)
 
 
+def check_gallery_gather(camera, normal, pixels, glossy, data):
+    # Glossy alpha stores N.V. Reconstruct the view ray at the gather centre,
+    # but fetch the normal at the exact source texel, including boundary ties.
+    w, h = glossy['width'], glossy['height']
+    require((normal['width'], normal['height'], normal['format']) == (1920, 1080, 32)
+            and glossy['format'] == 55 and len(data) == w * h * 8, 'Expected BGRA8 normals and RGBA16F glossy')
+    view, projection = camera['view'], camera['projection']
+    samples = 0
+    peak = 0.
+    # Avoid striding in phase with the 12-row rounding pattern.
+    for y in range(6, h, 13):
+        for x in range(6, w, 13):
+            alpha, = struct.unpack_from('<e', data, (y * w + x) * 8 + 6)
+            if alpha == 0:  # No surface or no probe contribution.
+                continue
+            sx, sy = (2*x + 1) * 1920 // (2*w), (2*y + 1) * 1080 // (2*h)
+            b, g, r = struct.unpack_from('3B', pixels, (sy * 1920 + sx) * 4)
+            n = (r - 127.5, g - 127.5, b - 127.5)
+            dx, dy = ((2*x + 1)/w - 1) / projection[0], (1 - (2*y + 1)/h) / projection[5]
+            v = tuple(-(view[i]*dx + view[i+1]*dy + view[i+2]) for i in (0, 4, 8))
+            dot = sum(a*b for a, b in zip(n, v)) / (math.hypot(*n) * math.hypot(*v))
+            error = abs(alpha - max(.05, min(1., dot)))
+            require(error <= .001, f'Gallery N.V mismatch at {x},{y} from normal {sx},{sy}: {error}')
+            peak = max(peak, error)
+            samples += 1
+    require(samples, 'No valid gallery glossy samples')
+    return dict(grid=[w, h], samples=samples, max_error=peak)
+
+
 def decode(directory, report, require_emission=False, *, ssr_backend=None, gallery=False):
     meta = json.loads((directory / 'capture.json').read_text())
     native = json.loads((directory / 'culling.json').read_text())
@@ -197,6 +226,9 @@ def decode(directory, report, require_emission=False, *, ssr_backend=None, galle
             continue
         r, data = read('GI.GBuffer', name)
         require(r['width'] * r['height'] * r['bpp'] == len(data), f'Invalid {name} texture')
+        if gallery and name == 'normal':
+            report['gather'] = check_gallery_gather(report['camera'], r, data,
+                                                     *read('DDGIGIGather', 'DDGIHalfResGlossy'))
         if ssr_backend and name == 'orm':
             report['ssr'] = check_ssr(directory, meta['engine_frame'], ssr_backend, gallery, data,
                                       *read('SSRPass', 'SSR_Reflection'))

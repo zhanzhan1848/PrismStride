@@ -160,6 +160,12 @@ float visibilityWeight(float distToProbe, float mean, float variance, float spac
     return clamp(max(cheb * 2.0f, 0.2f), 0.0f, 1.0f);
 }
 
+// Map the gather centre exactly. A normalised float can round to either
+// side of a GBuffer texel boundary at even downsampling ratios.
+static uint2 gatherSourceTexel(uint2 tid, uint2 grid, uint2 source) {
+    return ((2u * tid + 1u) * source) / (2u * grid);
+}
+
 kernel void ddgi_gi_gather(
     uint2 tid [[thread_position_in_grid]],
     depth2d<float, access::sample> depthTex [[texture(0)]],
@@ -196,6 +202,7 @@ kernel void ddgi_gi_gather(
     float4 probeCountsCB = probeCountsData[0];
     uint width = outputTex.get_width();
     uint height = outputTex.get_height();
+    const uint2 grid(width, height);
 
     bool inBounds = (tid.x < width && tid.y < height);
     float depth = 0.0f;
@@ -207,14 +214,14 @@ kernel void ddgi_gi_gather(
 
     if (inBounds) {
         uv = (float2(tid) + 0.5f) / float2(width, height);
-        depth = depthTex.sample(sampler(address::clamp_to_edge), uv);
+        depth = depthTex.read(gatherSourceTexel(tid, grid, uint2(depthTex.get_width(), depthTex.get_height())));
         if (depth < 1.0f) {
             float4x4 invVP = float4x4(viewCB[0], viewCB[1], viewCB[2], viewCB[3]);
             float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
             float4 worldPosH = invVP * float4(ndc, depth, 1.0f);
             worldPos = worldPosH.xyz / worldPosH.w;
 
-            float3 n = normalTex.sample(sampler(address::clamp_to_edge), uv).xyz;
+            float3 n = normalTex.read(gatherSourceTexel(tid, grid, uint2(normalTex.get_width(), normalTex.get_height()))).xyz;
             n = normalize(n * 2.0f - 1.0f);
             if (isnormal(n.x) && isnormal(n.y) && isnormal(n.z))
                 normal = n;
@@ -305,7 +312,8 @@ kernel void ddgi_gi_gather(
         float3 V = normalize(camPos - worldPos);
         float NdotV = clamp(dot(normal, V), 0.05f, 1.0f);
         float3 R = reflect(-V, normal);
-        float roughness = clamp(ormTex.sample(sampler(address::clamp_to_edge), uv).g, 0.04f, 1.0f);
+        uint2 ormPixel = gatherSourceTexel(tid, grid, uint2(ormTex.get_width(), ormTex.get_height()));
+        float roughness = clamp(ormTex.read(ormPixel).g, 0.04f, 1.0f);
 
         float3 reflResult = float3(0.0f);
 

@@ -28,6 +28,14 @@ def check(player, rooms, backend, output, draw_capture=False, gallery=False):
         hud['first_hud'] = verify_hud(bare[0], overlay[0])
         hud.update(verify_hud(bare[1], overlay[1]))
         result['hud'] = hud
+    # Keep both HUD runs at native defaults. Metal already gathers at 960x540.
+    # Only the other backends need a second bare target for a like-for-like view.
+    if gallery and result['gather_grid'] != [960, 540]:
+        matched, _ = replay(player, world, backend, output / 'matched', draw_capture=True,
+                            gallery=True, full_gather=True)
+        if matched['draw']['visible_ids_sha256'] != result['draw']['visible_ids_sha256']:
+            raise ValueError('Changing the gather grid changed the visible cluster IDs or their draw order')
+        result['matched'] = matched
     # Check the ordinary cold frame as well as the diagnostic draw. Capture
     # can introduce buffer transitions that hide missing draw dependencies.
     (output / 'submission.json').write_text(json.dumps(result, indent=2))
@@ -52,6 +60,9 @@ def fixture_env(gallery):
     if gallery:
         # The project is cooked from the pinned SponzaTangentFrames model.
         env['PRIMAL_VK_TANGENT_FRAME'] = '1'
+        for key in ('PRIMAL_DDGI_GATHER_BASE', 'PRIMAL_DDGI_GATHER_BASE_DIV',
+                    'PRIMAL_DDGI_FULL_RES_GATHER', 'PRIMAL_METAL_GATHER_GEOMETRY'):
+            env.pop(key, None)
     else:
         env.update(PRIMAL_GI_VIS_DIVISOR='4', PRIMAL_SC_RADIOSITY_STRIDE='4',
                    PRIMAL_VK_WORLD_BOUNCE_REUSE='1', PRIMAL_VK_WORLD_BOUNCE_SAMPLES='256',
@@ -85,10 +96,12 @@ def profile_submissions(player, rooms, backend, output):
                         '--fixed-submissions'], stdout=report, check=True)
 
 
-def replay(player, world, backend, output, *, draw_capture=False, hud=False, gallery=False):
+def replay(player, world, backend, output, *, draw_capture=False, hud=False, gallery=False, full_gather=False):
     last = 21 if gallery else 40
     output.mkdir(parents=True)
     env = fixture_env(gallery)
+    if full_gather:
+        env['PRIMAL_DDGI_FULL_RES_GATHER'] = '1'
     if draw_capture:
         # These receipts attribute work to submitted frames. The synchronous
         # draw readback makes this replay unsuitable for performance samples.
@@ -103,7 +116,7 @@ def replay(player, world, backend, output, *, draw_capture=False, hud=False, gal
         if check_ssr:
             env['LUMEN_COMPARE_PASSES'] += ',SSRPass,FusionComposite.Inputs'
         if gallery:
-            env['LUMEN_COMPARE_PASSES'] += ',SurfaceCache.Policy,SCDDGI.CardAvgOutput'
+            env['LUMEN_COMPARE_PASSES'] += ',SurfaceCache.Policy,SCDDGI.CardAvgOutput,DDGIGIGather'
         env.pop('LUMEN_COMPARE_TEXTURE_ROIS', None)
     backbuffer = output / 'backbuffer.png'
     if backend == 'd3d12':
@@ -160,6 +173,11 @@ def replay(player, world, backend, output, *, draw_capture=False, hud=False, gal
     if draw_capture:
         result['draw'] = verify_draw(output / 'draw', text, int(rows[-1]['last_step']), gallery,
                                      ssr_backend=backend if check_ssr else None)
+        if gallery:
+            grid = result['gather_grid'] = result['draw']['gather']['grid']
+            expected = [960, 540] if backend == 'metal' or full_gather else [480, 270]
+            if grid != expected:
+                raise ValueError(f'Unexpected gallery gather grid for {backend}: {grid}')
         frames = re.findall(r'\[Player.Stage\] kind=frame .*? frame=(\d+) step=(\d+) ', text)
         if frames != [(r['render_frame'], r['last_step']) for r in rows]:
             raise ValueError(f'Player stage trace and submitted frames disagree in {log}')
@@ -232,7 +250,8 @@ def verify_draw(directory, text, step, gallery=False, *, ssr_backend=None):
     if report.get('environment_valid') is not False:
         raise ValueError('Neither fixture supplies a specular environment. Expected a zero IBL validity mask.')
     ids = json.dumps(report['visible_cluster_ids']).encode()
-    return dict(frame=frame, slot=slot, command=command, logic_step=step, visible=report['visible'], ssr=report.get('ssr'),
+    return dict(frame=frame, slot=slot, command=command, logic_step=step, visible=report['visible'],
+                ssr=report.get('ssr'), gather=report.get('gather'),
                 visible_ids_sha256=hashlib.sha256(ids).hexdigest())
 
 

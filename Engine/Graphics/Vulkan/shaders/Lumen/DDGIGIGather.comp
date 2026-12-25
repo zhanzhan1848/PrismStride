@@ -552,6 +552,10 @@ void ddgi_gi_gather() {
     uvec2 groupSize = gl_WorkGroupSize.xy;
 
     ivec2 outSize = imageSize(output_tex);
+    // Map pixel centres as an exact ratio. Truncating a rounded UV can
+    // select the previous row when the centre is on a texel boundary.
+    uvec2 centers = 2u * tid + 1u;
+    uvec2 extent = 2u * uvec2(outSize);
     uint width = uint(outSize.x);
     uint height = uint(outSize.y);
     uint localIdx = tidInGroup.y * groupSize.x + tidInGroup.x;
@@ -611,10 +615,8 @@ void ddgi_gi_gather() {
 
     if (inBounds) {
         uv = (vec2(tid) + 0.5) / vec2(width, height);
-        // GBuffer is full-res, GIGather output is half-res. Use UV-based texelFetch
-        // with full-res dimensions to sample the correct GBuffer pixel.
         ivec2 fullResSize = textureSize(gbuffer_depth, 0);
-        ivec2 fullTexel = ivec2(vec2(fullResSize) * uv);
+        ivec2 fullTexel = ivec2((centers * uvec2(fullResSize)) / extent);
 #ifdef DDGI_GLOSSY_SOURCE_AUDIT
         auditDepthTexel = fullTexel;
 #endif
@@ -638,7 +640,7 @@ void ddgi_gi_gather() {
             worldPos = worldPosH.xyz / worldPosH.w;
 
             ivec2 fullNormSize = textureSize(gbuffer_normal, 0);
-            ivec2 fullNormTexel = ivec2(vec2(fullNormSize) * uv);
+            ivec2 fullNormTexel = ivec2((centers * uvec2(fullNormSize)) / extent);
 #ifdef DDGI_GLOSSY_SOURCE_AUDIT
             auditNormalTexel = fullNormTexel;
 #endif
@@ -1300,14 +1302,14 @@ void ddgi_gi_gather() {
                     // the material record and glossy calculation consume the
                     // same texel/sample/roughness values.  The macro-off
                     // branch below preserves the original two expressions.
-                    ivec2 fullOrmTexel = ivec2(vec2(textureSize(gbuffer_orm, 0)) * uv);
+                    ivec2 fullOrmTexel = ivec2((centers * uvec2(textureSize(gbuffer_orm, 0))) / extent);
                     vec4 ormSample = texelFetch(gbuffer_orm, fullOrmTexel, 0);
                     float roughness = clamp(ormSample.g, 0.04, 1.0);
                     auditFullOrmTexel = fullOrmTexel;
                     auditOrmSample = ormSample;
                     auditOrmRoughness = roughness;
 #else
-                    ivec2 fullOrmTexel = ivec2(vec2(textureSize(gbuffer_orm, 0)) * uv);
+                    ivec2 fullOrmTexel = ivec2((centers * uvec2(textureSize(gbuffer_orm, 0))) / extent);
                     float roughness = clamp(texelFetch(gbuffer_orm, fullOrmTexel, 0).g, 0.04, 1.0);
 #endif
                     vec3 radBase = measuredVisibility ? max(result, vec3(0.0))

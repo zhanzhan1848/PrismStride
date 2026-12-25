@@ -250,12 +250,14 @@ fn ddgi_gi_gather(@builtin(global_invocation_id) gid_vec: vec3<u32>) {
     }
 
     let uv: vec2<f32> = (vec2<f32>(tid) + 0.5) / vec2<f32>(outDims);
+    // Integer pixel centers keep GBuffer fetches exact at texel boundaries.
+    let pixelCenter2 = 2u * tid + vec2<u32>(1u);
+    let outputSize2 = 2u * outDims;
 
     // --- Sample depth (nearest via textureLoad) ---
     let depthDims: vec2<u32> = textureDimensions(gbuffer_depth);
-    let dtx: i32 = clamp(i32(uv.x * f32(depthDims.x)), 0, i32(depthDims.x) - 1);
-    let dty: i32 = clamp(i32(uv.y * f32(depthDims.y)), 0, i32(depthDims.y) - 1);
-    let depth: f32 = textureLoad(gbuffer_depth, vec2<i32>(dtx, dty), 0);
+    let depthTexel = vec2<i32>(pixelCenter2 * depthDims / outputSize2);
+    let depth: f32 = textureLoad(gbuffer_depth, depthTexel, 0);
 
     // Sky pixel: write zero and bail
     if (depth >= 1.0) {
@@ -265,9 +267,8 @@ fn ddgi_gi_gather(@builtin(global_invocation_id) gid_vec: vec3<u32>) {
 
     // --- Sample normal (nearest via textureLoad; Phase A quality regression) ---
     let normalDims: vec2<u32> = textureDimensions(gbuffer_normal);
-    let ntx: i32 = clamp(i32(uv.x * f32(normalDims.x)), 0, i32(normalDims.x) - 1);
-    let nty: i32 = clamp(i32(uv.y * f32(normalDims.y)), 0, i32(normalDims.y) - 1);
-    let sampledNormal: vec4<f32> = textureLoad(gbuffer_normal, vec2<i32>(ntx, nty), 0);
+    let normalTexel = vec2<i32>(pixelCenter2 * normalDims / outputSize2);
+    let sampledNormal: vec4<f32> = textureLoad(gbuffer_normal, normalTexel, 0);
     let normal: vec3<f32> = normalize(sampledNormal.xyz * 2.0 - 1.0);
 
     // --- Reconstruct world position ---

@@ -97,15 +97,15 @@ kernel void ddgi_gi_gather_geometry(uint2 tid [[thread_position_in_grid]],
     diffuse.write(float4(0),tid);specular.write(float4(0),tid);
     // This entry is deliberately measured-only. Missing data is unknown, never a legacy floor.
     if(countsCamera[1].w!=7.0f || connection.policy.x!=1u)return;
-    // Reciprocal multiplication preserves the reference texel at row boundaries.
     const float2 uv=(float2(tid)+0.5f)*(1.0f/float2(size));
-    const uint2 full=uint2(uv*float2(depth.get_width(),depth.get_height()));
+    const uint2 full=gatherSourceTexel(tid,size,uint2(depth.get_width(),depth.get_height()));
     const float z=depth.read(full);if(!isfinite(z)||z<0||z>=1)return;
     const float4x4 invVP(view[0],view[1],view[2],view[3]);
     const float4 h=gatherTransform(invVP,float4(uv.x*2-1,1-uv.y*2,z,1));
     if(!all(isfinite(h))||fabs(h.w)<1e-8f)return;
     const float3 world=h.xyz/h.w,camera=countsCamera[1].xyz;
-    float3 n=normalize(normals.read(uint2(uv*float2(normals.get_width(),normals.get_height()))).xyz*2-1);
+    const uint2 normalPixel=gatherSourceTexel(tid,size,uint2(normals.get_width(),normals.get_height()));
+    float3 n=normalize(normals.read(normalPixel).xyz*2-1);
     if(!all(isfinite(n)))n=float3(0,1,0);
     float3 receiver;const bool receiverValid=gatherSurfaceOrigin(int2(full),depth,invVP,camera,connection,receiver);
     int selected=-1;float spacing=0;
@@ -172,7 +172,8 @@ kernel void ddgi_gi_gather_geometry(uint2 tid [[thread_position_in_grid]],
     }
     if(!(total>0))return;
     result/=total;refl/=total;result*=clamp(total/max(confidenceBase,1e-4f),0.0f,1.0f);
-    const float roughness=clamp(orm.read(uint2(uv*float2(orm.get_width(),orm.get_height()))).g,0.04f,1.0f);
+    const uint2 ormPixel=gatherSourceTexel(tid,size,uint2(orm.get_width(),orm.get_height()));
+    const float roughness=clamp(orm.read(ormPixel).g,0.04f,1.0f);
     diffuse.write(float4(max(result*PROBE_SH_RAD_TO_IRRAD,float3(0)),1),tid);
     specular.write(float4(mix(refl,max(result,float3(0)),roughness*roughness),noV),tid);
 }

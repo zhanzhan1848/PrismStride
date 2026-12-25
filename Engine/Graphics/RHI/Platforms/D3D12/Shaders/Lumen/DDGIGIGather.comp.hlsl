@@ -494,6 +494,9 @@ void main(uint3 threadID : SV_DispatchThreadID, uint3 localID : SV_GroupThreadID
     uint2 groupSize = uint3(8, GROUP_HEIGHT, 1).xy;
 
     int2 outSize = imageDimensions(output_tex);
+    // Integer pixel centers keep GBuffer fetches exact at texel boundaries.
+    uint2 pixelCenter2 = 2u * tid + 1u;
+    uint2 outputSize2 = 2u * uint2(outSize);
     uint width = uint(outSize.x);
     uint height = uint(outSize.y);
     uint localIdx = tidInGroup.y * groupSize.x + tidInGroup.x;
@@ -553,10 +556,7 @@ void main(uint3 threadID : SV_DispatchThreadID, uint3 localID : SV_GroupThreadID
 
     if (inBounds) {
         uv = ((float2)(tid) + 0.5) / float2(width, height);
-        // GBuffer is full-res, GIGather output is half-res. Use UV-based texelFetch
-        // with full-res dimensions to sample the correct GBuffer pixel.
-        int2 fullResSize = textureDimensions(gbuffer_depth, 0);
-        int2 fullTexel = (int2)((float2)(fullResSize) * uv);
+        int2 fullTexel = int2(pixelCenter2 * uint2(textureDimensions(gbuffer_depth, 0)) / outputSize2);
 #ifdef DDGI_GLOSSY_SOURCE_AUDIT
         auditDepthTexel = fullTexel;
 #endif
@@ -579,8 +579,7 @@ void main(uint3 threadID : SV_DispatchThreadID, uint3 localID : SV_GroupThreadID
             float4 worldPosH = mul(float4(ndc, depth, 1.0), invVP);
             worldPos = worldPosH.xyz / worldPosH.w;
 
-            int2 fullNormSize = textureDimensions(gbuffer_normal, 0);
-            int2 fullNormTexel = (int2)((float2)(fullNormSize) * uv);
+            int2 fullNormTexel = int2(pixelCenter2 * uint2(textureDimensions(gbuffer_normal, 0)) / outputSize2);
 #ifdef DDGI_GLOSSY_SOURCE_AUDIT
             auditNormalTexel = fullNormTexel;
 #endif
@@ -1239,19 +1238,14 @@ void main(uint3 threadID : SV_DispatchThreadID, uint3 localID : SV_GroupThreadID
                     // cosine-projected) and KEEPS the 0.05 floor — glossy chain
                     // preserves its pre-B13 scale; only the diffuse leg dropped
                     // the sky-leak floor.
+                    int2 fullOrmTexel = int2(pixelCenter2 * uint2(textureDimensions(gbuffer_orm, 0)) / outputSize2);
 #ifdef DDGI_GLOSSY_SOURCE_AUDIT
-                    // The source variant names the production lookup once so
-                    // the material record and glossy calculation consume the
-                    // same texel/sample/roughness values.  The macro-off
-                    // branch below preserves the original two expressions.
-                    int2 fullOrmTexel = (int2)((float2)(textureDimensions(gbuffer_orm, 0)) * uv);
                     float4 ormSample = gbuffer_orm.Load(int3(fullOrmTexel, 0));
                     float roughness = clamp(ormSample.g, 0.04, 1.0);
                     auditFullOrmTexel = fullOrmTexel;
                     auditOrmSample = ormSample;
                     auditOrmRoughness = roughness;
 #else
-                    int2 fullOrmTexel = (int2)((float2)(textureDimensions(gbuffer_orm, 0)) * uv);
                     float roughness = clamp(gbuffer_orm.Load(int3(fullOrmTexel, 0)).g, 0.04, 1.0);
 #endif
                     float3 radBase = measuredVisibility ? max(result, (float3)(0.0))

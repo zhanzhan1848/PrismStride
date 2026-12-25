@@ -88,6 +88,10 @@ def check_gpu_overlay(lib, backend, output, hud, rules, labels):
                     # autoexposure can change the backdrop between Play and Stop.
                     crosshair = pixels.getpixel((width // 2, height // 2))
                     background = pixels.getpixel((width // 2 + 14, height // 2))
+                    # This fixture's lit sky must survive behind the overlay. A
+                    # missing world shader can leave just the HUD on black.
+                    if preset == 3:
+                        assert max(background) > 0, (backend, stage, "missing lit HUD background")
                     contrast = max(abs(a - b) for a, b in zip(crosshair, background))
                     row.setdefault(str(preset), {})[stage] = {
                         "barPixels": filled, "crosshairRGB": crosshair, "backgroundRGB": background,
@@ -246,7 +250,8 @@ def main():
         # Binary shaders ship beside EngineDLL. Metal also loads Lumen sources
         # relative to the repository, as in the editor integration tests.
         os.environ.setdefault("PRIMAL_SHADER_ROOT", str(engine_path.parent))
-        os.chdir(ROOT)
+        # The Metal library loader also resolves ./shaders/metal beside the engine.
+        os.chdir(engine_path.parent if args.backend == "metal" else ROOT)
         # A narrow Windows path can load neither the PUI nor its relative PNGs.
         # Keep the process cwd outside the fixture so the document root is necessary.
         with tempfile.TemporaryDirectory(prefix="primal-hud-") as tmp:

@@ -533,9 +533,11 @@ jobs:
           "$py" scripts/prepare_default_play.py --robot EngineTest/assets/robots/robot_v1_zoned.glb --run EngineTest/assets/robots/meshy_run.glb \
             --contenttools "$bin/libContentTools.dylib" --output "$work/project/Content/DefaultPlay" --sponza EngineTest/assets/SponzaTangentFrames.model
           "$py" -B Testing/SceneScalability/prepare_gallery.py --project "$work/project/Sponza.primal" --primal-build "$work/exporter/PrimalBuild" --output "$work/gallery"
-          export PRIMAL_SHADER_ROOT="$PWD"
           rc=0
           for api in metal vulkan; do
+            # Metal reads Lumen sources. Vulkan needs the world SPIR-V staged beside Player.
+            export PRIMAL_SHADER_ROOT="$PWD"
+            if [[ "$api" == vulkan ]]; then export PRIMAL_SHADER_ROOT="$bin"; fi
             "$py" -B Testing/SceneScalability/check_player_window.py "$bin/PrimalPlayer" "$work/gallery" "$api" "ci-out/gallery/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/$api" --gallery || rc=1
             DYLD_LIBRARY_PATH="$bin" "$py" -B Testing/RuntimeUI/check_play_hud.py --engine "$bin/libEngineDLL.dylib" \
               --backend "$api" --output "ci-out/gallery/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/hud-$api" || rc=1

@@ -85,7 +85,7 @@ void PlayerAudioUpdateVoice(int index, float volume, float pan);
 // Tears the window down. Call before ShutdownEngine.
 void PlayerWindowDestroy(void);
 
-// AppKit NSWindow for the macOS Vulkan WSI.
+// Native swapchain window (NSWindow on macOS, HWND on Windows).
 void* PlayerWindowNativeWindow(void);
 // macOS project Player menu. Commands are consumed by the same world transaction as Lua requests.
 typedef void (*PlayerWorldMenuCommand)(void*, const char*, const char*);

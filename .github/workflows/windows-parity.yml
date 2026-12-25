@@ -128,6 +128,11 @@ on:
           - fast
           - full
           - full_with_ablations
+      player_window:
+        description: 'Verify native Player window submissions and collect render targets on an interactive desktop'
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: windows-parity-${{ github.ref }}-${{ github.event_name == 'schedule' && 'nightly' || 'ci' }}
@@ -754,6 +759,37 @@ jobs:
           & $python scripts/win-ci/parity_report.py --repo . --gates ci-out/f350/f350_gates.json --out ci-out/f350 --summary $env:GITHUB_STEP_SUMMARY
           "$LASTEXITCODE" | Out-File ci-out/parity_gate_exit.txt -Encoding ascii
           exit 0
+
+      - name: Player window submission and target (vulkan)
+        if: ${{ !cancelled() && inputs.player_window && steps.gi_inputs.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $player = (Resolve-Path -LiteralPath 'Windows/Release/PrimalPlayer.exe').Path
+          $env:PRIMAL_SHADER_ROOT = Split-Path -Parent $player
+          $python = Get-Command python -ErrorAction SilentlyContinue
+          if (-not $python) { $python = Get-Command python3 -ErrorAction Stop }
+          & $python.Source Testing/SceneScalability/check_player_window.py $player ci-out/dynamic-gi/rooms vulkan "ci-out/player-window/$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT/vulkan"
+          exit $LASTEXITCODE
+
+      - name: Player window submission and target (d3d12)
+        if: ${{ !cancelled() && inputs.player_window && steps.gi_inputs.outcome == 'success' }}
+        shell: powershell
+        run: |
+          $player = (Resolve-Path -LiteralPath 'Windows/Release/PrimalPlayer.exe').Path
+          $env:PRIMAL_SHADER_ROOT = Split-Path -Parent $player
+          $python = Get-Command python -ErrorAction SilentlyContinue
+          if (-not $python) { $python = Get-Command python3 -ErrorAction Stop }
+          & $python.Source Testing/SceneScalability/check_player_window.py $player ci-out/dynamic-gi/rooms d3d12 "ci-out/player-window/$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT/d3d12"
+          exit $LASTEXITCODE
+
+      - name: Upload Player window traces and target images
+        if: ${{ !cancelled() && inputs.player_window }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: player-window-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ci-out/player-window/${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Gate verdict (fails the job if any recorded gate is red)
         shell: powershell

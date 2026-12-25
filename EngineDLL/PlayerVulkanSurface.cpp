@@ -1,7 +1,7 @@
 #include "Common.h"
 #include "CommonHeaders.h"
 
-#if defined(__APPLE__) && defined(ENABLE_VULKAN) && ENABLE_VULKAN
+#if (defined(__APPLE__) || defined(_WIN32)) && defined(ENABLE_VULKAN) && ENABLE_VULKAN
 #include "EngineAPIInternal.h"
 #include "Engine/Common/CoreLogStream.h"
 #include "Engine/Graphics/Renderer.h"
@@ -66,7 +66,7 @@ EDITOR_INTERFACE u32 PlayerVulkanSurfaceOpen(void* nativeWindow, u32 width, u32 
         device->GetPlatform() != rhi::RHIPlatform::Vulkan) return 0;
     window.device = static_cast<rhi::VulkanDevice*>(device);
     rhi::SwapChainDesc desc{};
-    desc.window = nativeWindow;
+    desc.window = static_cast<platform::window_handle>(nativeWindow);
     desc.width = width;
     desc.height = height;
     desc.presentMode = rhi::PresentMode::Immediate;
@@ -89,6 +89,15 @@ EDITOR_INTERFACE u32 PlayerVulkanSurfacePresent(u64 target) {
     const auto source = entry->texture->GetHandle();
     auto* device = window.device;
     if (!device->GetTexture(source)) return 0;
+#if defined(_WIN32)
+    // Win32 owns the WSI extent. Rebuild before acquire instead of presenting
+    // the retired size when WM_SIZE arrived between frames.
+    const auto& desc = window.chain->GetDesc();
+    RECT client{};
+    if (!GetClientRect(static_cast<HWND>(desc.window), &client) ||
+        client.right <= 0 || client.bottom <= 0) return 0;
+    window.chain->Resize(static_cast<u32>(client.right), static_cast<u32>(client.bottom));
+#endif
 
     // This copy begins at TRANSFER, earlier than the default RHI submit wait
     // stage (COLOR_ATTACHMENT_OUTPUT). Acquire by fence and wait before blitting.
@@ -123,11 +132,13 @@ EDITOR_INTERFACE u32 PlayerVulkanSurfacePresent(u64 target) {
     present.subresource = 0xffffffffu;
     present.queueFamily = 0xffffffffu;
     command->InsertBarrier(&present, 1);
-    if (!command->End()) return 0;
+    if (!command->End() || command->GetStats().copyCommandCount != 1) return 0;
     rhi::QueueSubmitInfo submit{};
     submit.cmdBuffer = image.command;
     submit.signalSemaphore = image.renderDone;
-    if (!device->Submit(submit) || !window.chain->PresentChecked(image.renderDone)) return 0;
+    if (!device->Submit(submit)) return 0;
+    device->SetDisplayAuditFrame(static_cast<u32>(window.presented));
+    if (!window.chain->PresentChecked(image.renderDone)) return 0;
     ++window.presented;
     return 1;
 }

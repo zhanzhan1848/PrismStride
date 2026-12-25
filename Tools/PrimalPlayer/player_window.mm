@@ -3,11 +3,14 @@
 
 #include "player_window.h"
 #include "PlayerActivity.h"
+#include "../../Engine/Common/CoreLogStream.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <deque>
 
 static void PlayerAudioSetSuspended(bool suspended);
@@ -22,11 +25,16 @@ PlayerActivity g_activity;
 // 输入状态（仅主线程触达——事件泵与 poll 都在主循环线程）。
 unsigned g_keys = 0;
 unsigned g_logic_keys = 0;
-struct KeyTransition { std::int64_t time_ns; unsigned keys; };
+struct KeyTransition { std::int64_t time_ns; unsigned keys; unsigned movementEdge; };
 std::deque<KeyTransition> g_key_transitions;
+
+bool g_playerTiming = false;
+std::uint64_t g_inputFrame = 0;
+unsigned g_movementEdge = 0, g_pendingEdges = 0;
 
 void SetKeys(NSEvent* event, unsigned keys) {
     if (keys == g_keys) return;
+    const unsigned changed = keys ^ g_keys;
     g_keys = keys;
     using namespace std::chrono;
     // Event timestamps and systemUptime share the AppKit boot-time epoch.
@@ -36,7 +44,20 @@ void SetKeys(NSEvent* event, unsigned keys) {
     auto stamp = now - duration_cast<nanoseconds>(duration<double>(age > 0.0 ? age : 0.0));
     if (!g_key_transitions.empty())
         stamp = std::max(stamp, nanoseconds(g_key_transitions.back().time_ns));
-    g_key_transitions.push_back({stamp.count(), keys});
+    unsigned edge = 0;
+    constexpr unsigned movement = kPlayerKeyW | kPlayerKeyA | kPlayerKeyS | kPlayerKeyD | kPlayerKeyQ | kPlayerKeyE;
+    if (g_playerTiming && (changed & movement)) {
+        edge = ++g_movementEdge;
+        ++g_pendingEdges;
+        // Use host time for comparison with MTLDrawable.presentedTime. Leave
+        // the logic scheduler's clamped steady_clock timestamp independent.
+        const double nowHost = CACurrentMediaTime();
+        const auto eventNs = event.timestamp > 0 ? static_cast<std::int64_t>((nowHost - age) * 1e9) : 0;
+        PRIMAL_LOG_STREAM(Info, "Player") << "[Player.InputEdge] edge=" << edge
+            << " pressed=" << int((keys & changed) != 0) << " event_ns=" << eventNs
+            << " pump_ns=" << static_cast<std::int64_t>(nowHost * 1e9);
+    }
+    g_key_transitions.push_back({stamp.count(), keys, edge});
 }
 float g_look_dx = 0.f;
 float g_look_dy = 0.f;
@@ -55,6 +76,7 @@ unsigned g_ui_text_codepoint = 0;
 void UpdateActivity(PlayerActivity::Reason reason, bool blocked) {
     if (!g_activity.Set(reason, blocked)) return;
     g_keys = g_logic_keys = 0;
+    g_pendingEdges = 0;
     g_key_transitions.clear();
     g_look_dx = g_look_dy = g_scroll_dy = 0;
     g_dragging = false;
@@ -278,6 +300,9 @@ void PlayerWorldMenuStatus(const char* text) {
 void* PlayerWindowCreate(int width, int height, const char* title, int resizable)
 {
     @autoreleasepool {
+        const char* timing = std::getenv("PRIMAL_PLAYER_PRESENT_TIMING");
+        g_playerTiming = timing && std::strcmp(timing, "1") == 0 && std::strcmp(getprogname(), "PrimalPlayer") == 0;
+        g_inputFrame = g_movementEdge = g_pendingEdges = 0;
         g_shouldClose = false;
         UpdateActivity(PlayerActivity::Focus, false);
         UpdateActivity(PlayerActivity::Background, false);
@@ -354,6 +379,17 @@ int PlayerWindowPump(void)
 void PlayerWindowPollInput(PlayerInputState* out)
 {
     if (!out) return;
+    // One poll per active window frame, after any suspension. An edge pair
+    // batched by AppKit can cancel out before the camera sees either state.
+    if (g_playerTiming) {
+        ++g_inputFrame;
+        if (g_pendingEdges) {
+            PRIMAL_LOG_STREAM(Info, "Player") << "[Player.InputPoll] render_frame=" << g_inputFrame
+                << " edge=" << g_movementEdge << " edges=" << g_pendingEdges
+                << " poll_ns=" << static_cast<std::int64_t>(CACurrentMediaTime() * 1e9);
+            g_pendingEdges = 0;
+        }
+    }
     out->keys = g_keys;
     out->look_dx = g_look_dx;
     out->look_dy = g_look_dy;
@@ -381,6 +417,9 @@ unsigned PlayerWindowKeysAtTime(int64_t boundary_ns)
 {
     while (!g_key_transitions.empty() && g_key_transitions.front().time_ns <= boundary_ns) {
         g_logic_keys = g_key_transitions.front().keys;
+        if (const auto edge = g_key_transitions.front().movementEdge)
+            PRIMAL_LOG_STREAM(Info, "Player") << "[Player.InputLogic] render_frame=" << g_inputFrame
+                << " edge=" << edge << " boundary_steady_ns=" << boundary_ns;
         g_key_transitions.pop_front();
     }
     return g_logic_keys;

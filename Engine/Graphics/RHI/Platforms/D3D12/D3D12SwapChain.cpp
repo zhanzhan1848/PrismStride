@@ -361,8 +361,22 @@ bool D3D12SwapChain::AcquireNextImage(u32* imageIndex, SyncHandle semaphore, Syn
     return true;
 }
 
+bool D3D12SwapChain::UseSdrDisplayEncoding() {
+    // Player's RGBA16F target already contains the display-encoded FinalBlit.
+    // The default for an FP16 swap chain is linear scRGB, which would encode it again.
+    constexpr auto sdr = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+    UINT support = 0;
+    return swapChain_ && SUCCEEDED(swapChain_->CheckColorSpaceSupport(sdr, &support)) &&
+           (support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) &&
+           SUCCEEDED(swapChain_->SetColorSpace1(sdr));
+}
+
 void D3D12SwapChain::Present(SyncHandle semaphore) {
-    if (!swapChain_) return;
+    PresentChecked(semaphore);
+}
+
+bool D3D12SwapChain::PresentChecked(SyncHandle semaphore) {
+    if (!swapChain_) return false;
     if (semaphore != handles::INVALID_SYNC && !warnedSemaphoreIgnored_) {
         warnedSemaphoreIgnored_ = true;
         PRIMAL_LOG_STREAM(Info, "RHI")
@@ -375,8 +389,8 @@ void D3D12SwapChain::Present(SyncHandle semaphore) {
             << "[D3D12SwapChain] Present failed hr=0x" << std::hex
             << static_cast<unsigned long>(hr) << std::dec << std::endl;
     }
-    // DXGI_STATUS_OCCLUDED / DEVICE_REMOVED 等：M1 记日志即返；自动重建
-    // （对齐 VulkanSwapChain needsRecreate_ 路径）登记 M2+。
+    // DXGI_STATUS_OCCLUDED is a status code, not a presented frame.
+    return hr == S_OK;
 }
 
 void D3D12SwapChain::Resize(u32 width, u32 height) {

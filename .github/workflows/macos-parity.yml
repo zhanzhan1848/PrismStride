@@ -101,6 +101,11 @@ on:
         required: false
         default: false
         type: boolean
+      player_window:
+        description: 'Verify native Player window submissions and collect render targets on an interactive desktop'
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: macos-parity-${{ github.ref }}-${{ github.event_name == 'schedule' && 'nightly' || 'ci' }}
@@ -446,6 +451,31 @@ jobs:
             ci-out/f350/*.md
             ci-out/f350/*.log
           if-no-files-found: warn
+          retention-days: 14
+
+      - name: Player window submission and target (metal)
+        if: ${{ !cancelled() && inputs.player_window && steps.gi_inputs.outcome == 'success' }}
+        run: |
+          PLAYER="$PWD/build-macparity-vulkan/artifacts/Release/PrimalPlayer"
+          export PRIMAL_SHADER_ROOT="$PWD"
+          bash scripts/macos_ci_env.sh run python3 Testing/SceneScalability/check_player_window.py \
+            "$PLAYER" ci-out/dynamic-gi/rooms metal "ci-out/player-window/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/metal"
+
+      - name: Player window submission and target (vulkan)
+        if: ${{ !cancelled() && inputs.player_window && steps.gi_inputs.outcome == 'success' }}
+        run: |
+          PLAYER="$PWD/build-macparity-vulkan/artifacts/Release/PrimalPlayer"
+          export PRIMAL_SHADER_ROOT="$PWD"
+          bash scripts/macos_ci_env.sh run python3 Testing/SceneScalability/check_player_window.py \
+            "$PLAYER" ci-out/dynamic-gi/rooms vulkan "ci-out/player-window/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/vulkan"
+
+      - name: Upload Player window traces and target images
+        if: ${{ !cancelled() && inputs.player_window }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: player-window-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ci-out/player-window/${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
           retention-days: 14
 
       - name: 汇总 macOS Parity 报告并执行最终门禁裁决

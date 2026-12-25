@@ -1,5 +1,8 @@
 #include "MetalCore.h"
 
+#include <QuartzCore/CABase.h>
+#include <cstdlib>
+#include <cstring>
 #include <mutex>  // std::call_once, std::once_flag
 
 #include "MetalSurface.h"
@@ -667,6 +670,23 @@ namespace prism::graphics::metal::core
         // execution, then released.
         drawable->retain();
 
+        // Only the standalone Player has a single ordered window submission
+        // stream. The editor can present several unrelated views in one turn.
+        static const bool playerTiming = [] {
+            const char* value = std::getenv("PRIMAL_PLAYER_PRESENT_TIMING");
+            return value && std::strcmp(value, "1") == 0 && std::strcmp(getprogname(), "PrimalPlayer") == 0;
+        }();
+        if (playerTiming) {
+            static u64 submitted = 0;
+            const u64 serial = ++submitted;
+            const u64 submitNs = static_cast<u64>(CACurrentMediaTime() * 1e9);
+            drawable->addPresentedHandler(^(MTL::Drawable* shown) {
+                // Zero means skipped. Preserve that signal for the verifier.
+                const u64 actualNs = static_cast<u64>(shown->presentedTime() * 1e9);
+                PRIMAL_LOG_STREAM(Info, "RHI") << "[WorldGI.Displayed] id=" << serial
+                    << " actual_ns=" << actualNs << " submit_ns=" << submitNs;
+            });
+        }
         cmd->presentDrawable(drawable);
 
         __block CA::MetalDrawable* block_drawable = drawable;

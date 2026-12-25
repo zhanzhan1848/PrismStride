@@ -155,3 +155,5 @@ EngineTest/UnitTests/RHI/Core/TestVulkanVTPrototype.cpp|后端专属测试|后�
 EngineTest/UnitTests/RHI/D3D12/TestD3D12Format.cpp|后端专属测试|D3D12 平台中立核单测：显式 include 中立核头（无 Windows 头，macOS 合法编译单元，F0-6/F0-7 交付物）|2026-11-03
 EngineTest/UnitTests/RHI/D3D12/TestD3D12RootSigBudget.cpp|后端专属测试|D3D12 平台中立核单测：显式 include 中立核头（无 Windows 头，macOS 合法编译单元，F0-6/F0-7 交付物）|2026-11-03
 EngineTest/UnitTests/RHI/D3D12/TestD3D12StateTracker.cpp|后端专属测试|D3D12 平台中立核单测：显式 include 中立核头（无 Windows 头，macOS 合法编译单元，F0-6/F0-7 交付物）|2026-11-03
+EngineDLL/PlayerVulkanSurface.cpp|平台宿主|macOS 和 Win32 的 Player 窗口持有 Vulkan 交换链、图像获取同步和 Present 回执|2026-12-25
+EngineDLL/PlayerD3D12Surface.cpp|平台宿主|Win32 Player 从 HWND 创建 DXGI 交换链并验证显示编码与 Present 状态|2026-12-25

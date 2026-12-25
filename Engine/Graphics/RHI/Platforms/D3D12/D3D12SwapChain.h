@@ -52,6 +52,8 @@ public:
                           SyncHandle semaphore = handles::INVALID_SYNC,
                           SyncHandle fence = handles::INVALID_SYNC) override;
     void Present(SyncHandle semaphore) override;
+    bool PresentChecked(SyncHandle semaphore);
+    bool UseSdrDisplayEncoding();
 
     u32 GetCurrentBackBufferIndex() const override;
     ResourceHandle GetBackBuffer(u32 index) const override;

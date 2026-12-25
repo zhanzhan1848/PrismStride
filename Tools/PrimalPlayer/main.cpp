@@ -139,10 +139,15 @@ void FlushGPU();
 std::uint32_t InitializeEngine(std::uint32_t rhi_platform, std::uint32_t enable_debug);
 void          ShutdownEngine();
 std::uint32_t GetEngineRHIPlatform();
-#ifdef PRIMAL_PLAYER_MAC_VULKAN
+#ifdef PRIMAL_PLAYER_VULKAN_SURFACE
 std::uint32_t PlayerVulkanSurfaceOpen(void* window, std::uint32_t width, std::uint32_t height);
 std::uint32_t PlayerVulkanSurfacePresent(std::uint64_t target);
 void PlayerVulkanSurfaceClose();
+#endif
+#ifdef _WIN32
+std::uint32_t PlayerD3D12SurfaceOpen(void* window, std::uint32_t width, std::uint32_t height);
+std::uint32_t PlayerD3D12SurfacePresent(std::uint64_t target);
+void PlayerD3D12SurfaceClose();
 #endif
 std::uint64_t GetEngineDeviceHandle();
 void          SetPipelineViewportSize(std::uint32_t width, std::uint32_t height);
@@ -210,6 +215,7 @@ std::uint32_t PhysicsCharacterGetEntityState(std::uint32_t entity, float* out8);
 std::uint32_t AddEntityCamera(std::uint32_t entity_id, std::uint32_t projection_type,
                               float field_of_view, float aspect_ratio, float near_z,
                               float far_z, const float* up_vector);
+std::uint32_t SetEntityCameraAspectRatio(std::uint32_t entity_id, float aspect);
 std::uint32_t CreateCamera(std::uint32_t entity_id, float fov, float aspect,
                            float near_z, float far_z);
 
@@ -2852,7 +2858,7 @@ extern "C" int player_main(int argc, char** argv)
         }
         else {
             std::fprintf(stderr, "[player] unknown arg: %s\n", argv[i]);
-            std::fprintf(stderr, "usage: PrimalPlayer --scene <pkg> [--fluid-case <file>] [--width W] [--height H] [--backend metal|vulkan] [--world-gi] [--offscreen] [--fixed] [--debug] [--mode 0..3] [--editor-mode 0|1]\n");
+            std::fprintf(stderr, "usage: PrimalPlayer --scene <pkg> [--fluid-case <file>] [--width W] [--height H] [--backend metal|vulkan|d3d12] [--world-gi] [--offscreen] [--fixed] [--debug] [--mode 0..3] [--editor-mode 0|1]\n");
             std::fprintf(stderr, "                   [--record <dir>] [--record-frames N] [--record-every N] [--record-metrics <file.csv>]\n");
             std::fprintf(stderr, "                   [--dryrun N] [--trace-out <file.csv>]\n");
             std::fprintf(stderr, "                   [--render-hz H] [--logic-steps N] [--clock-trace <file.csv>] [--fluid-trace <file.csv>]\n");
@@ -3042,7 +3048,7 @@ extern "C" int player_main(int argc, char** argv)
 
     void* host_view = nullptr;
     if (!headless) {
-#if defined(__APPLE__) && defined(PRIMAL_PLAYER_WINDOW) && !defined(PRIMAL_PLAYER_MAC_VULKAN)
+#if defined(__APPLE__) && defined(PRIMAL_PLAYER_WINDOW) && !defined(PRIMAL_PLAYER_VULKAN_SURFACE)
         if (platform == kPlatformVulkan) {
             std::fprintf(stderr, "[player] Vulkan needs a desktop build configured with ENABLE_VULKAN=ON\n");
             return 3;
@@ -3323,21 +3329,36 @@ extern "C" int player_main(int argc, char** argv)
     if (!headless && target == 0) { std::fprintf(stderr, "[player] CreateRenderTarget failed\n"); return 3; }
 
     std::uint32_t surface_id = kInvalidSurfaceId;
+    std::uint32_t (*presentWindow)(std::uint64_t) = nullptr;
+    void (*closeWindowSurface)() = nullptr;
 #if defined(PRIMAL_PLAYER_WINDOW)
     if (host_view) {
-#ifdef PRIMAL_PLAYER_MAC_VULKAN
+        bool opened = false;
+#ifdef PRIMAL_PLAYER_VULKAN_SURFACE
         if (platform == kPlatformVulkan) {
-            if (!PlayerVulkanSurfaceOpen(PlayerWindowNativeWindow(), width, height)) {
-                std::fprintf(stderr, "[player] Vulkan swapchain initialization failed\n");
-                DestroyRenderTarget(target);
-                shutdown_scene();
-                return 3;
-            }
+            opened = PlayerVulkanSurfaceOpen(PlayerWindowNativeWindow(), width, height) != 0;
+            presentWindow = PlayerVulkanSurfacePresent;
+            closeWindowSurface = PlayerVulkanSurfaceClose;
         } else
 #endif
+#ifdef _WIN32
+        if (platform == kPlatformD3D12) {
+            opened = PlayerD3D12SurfaceOpen(PlayerWindowNativeWindow(), width, height) != 0;
+            presentWindow = PlayerD3D12SurfacePresent;
+            closeWindowSurface = PlayerD3D12SurfaceClose;
+        }
+#else
         {
             surface_id = CreateRenderSurface(host_view, static_cast<std::int32_t>(width),
                                               static_cast<std::int32_t>(height));
+            opened = surface_id != kInvalidSurfaceId;
+        }
+#endif
+        if (!opened) {
+            PRIMAL_LOG_STREAM(Error, "Player") << "Window surface initialization failed for backend " << platform;
+            DestroyRenderTarget(target);
+            shutdown_scene();
+            return 3;
         }
     }
 #endif
@@ -3354,6 +3375,10 @@ extern "C" int player_main(int argc, char** argv)
     // 规避 PipelineRenderFrame 内部互斥锁的双线程崩溃）。无窗口平台跑固定
     // 帧数即退（CI/冒烟用）。
     const bool windowed = host_view != nullptr;
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+    const char* timingEnv = std::getenv("PRIMAL_PLAYER_PRESENT_TIMING");
+    const bool traceInputFrames = windowed && timingEnv && std::strcmp(timingEnv, "1") == 0;
+#endif
     int remaining_frames = windowed ? -1 : 120;
 
 #if defined(PRIMAL_PLAYER_WINDOW)
@@ -3585,7 +3610,13 @@ extern "C" int player_main(int argc, char** argv)
         }
         auto workStart = budgetStamp(); // Exclude the intentional render-rate sleep.
 #if defined(PRIMAL_PLAYER_WINDOW)
-        if (windowed && !PlayerWindowPump()) break;
+        if (windowed && !PlayerWindowPump()) {
+            if (dryrun_frames > rendered_frames) {
+                PRIMAL_LOG_STREAM(Error, "Player") << "Window closed before requested frame " << dryrun_frames;
+                run_failed = true;
+            }
+            break;
+        }
         if (windowed) {
             const auto activity = PlayerWindowActivity();
             if (activity != observed_activity) {
@@ -3605,10 +3636,51 @@ extern "C" int player_main(int argc, char** argv)
 #else
             const bool pauseOnFocusLoss = dryrun_frames == 0;
 #endif
-            if (pauseOnFocusLoss && PlayerActivity::Suspended(activity)) {
+            const bool paused = pauseOnFocusLoss && PlayerActivity::Suspended(activity);
+#ifdef _WIN32
+            // A minimized HWND has no drawable client area, even during a replay.
+            const bool minimized = IsIconic(static_cast<HWND>(host_view)) != FALSE;
+#else
+            constexpr bool minimized = false;
+#endif
+            if (paused || minimized) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(12));
                 continue;
             }
+#ifdef _WIN32
+            // GetClientRect and WM_MOUSE coordinates are in the same coordinate
+            // space. Applying the DPI scale here again would offset HUD hits.
+            RECT client{};
+            if (!GetClientRect(static_cast<HWND>(host_view), &client)) {
+                run_failed = true;
+                break;
+            }
+            const auto nextWidth = static_cast<std::uint32_t>(client.right);
+            const auto nextHeight = static_cast<std::uint32_t>(client.bottom);
+            if (!fixed_size && nextWidth && nextHeight && (nextWidth != width || nextHeight != height)) {
+                const auto resized = CreateRenderTarget(nextWidth, nextHeight, kRtFormatRgba16F);
+                const float aspect = static_cast<float>(nextWidth) / nextHeight;
+                const auto nextCamera = resized ? ::CreateCamera(camera.entity_id, camera.fov_deg / 180.f,
+                    aspect, camera.near_z, camera.far_z) : kInvalidEntityId;
+                if (nextCamera == kInvalidEntityId ||
+                    (useSceneCamera && !SetEntityCameraAspectRatio(camera.entity_id, aspect))) {
+                    if (nextCamera != kInvalidEntityId) RemoveCamera(nextCamera);
+                    if (resized) DestroyRenderTarget(resized);
+                    PRIMAL_LOG_STREAM(Error, "Player") << "Window resize failed " << nextWidth << "x" << nextHeight;
+                    run_failed = true;
+                    break;
+                }
+                DestroyRenderTarget(target);
+                RemoveCamera(camera_id);
+                target = resized;
+                camera_id = nextCamera;
+                width = nextWidth;
+                height = nextHeight;
+                SetPipelineViewportSize(width, height);
+                if (has_runtime_ui) UiLayout(width, height, 1.f);
+                PRIMAL_LOG_STREAM(Info, "Player") << "[Player.Window] resize=" << width << "x" << height;
+            }
+#endif
         }
         PlayerInputState input{};
         if (windowed) PlayerWindowPollInput(&input);
@@ -3977,11 +4049,7 @@ extern "C" int player_main(int argc, char** argv)
             : render(target, camera_id, surface_id)) != 0;
         int blit_ok = -1;
         if (rendered && windowed) {
-#ifdef PRIMAL_PLAYER_MAC_VULKAN
-            if (platform == kPlatformVulkan) blit_ok = int(PlayerVulkanSurfacePresent(target));
-            else
-#endif
-                blit_ok = int(BlitRenderTargetToSurface(target, surface_id));
+            blit_ok = presentWindow ? int(presentWindow(target)) : int(BlitRenderTargetToSurface(target, surface_id));
         }
 #if defined(PRIMAL_IOS)
         if (capturing) PlayerIOSEndMetalCapture();
@@ -3996,6 +4064,16 @@ extern "C" int player_main(int argc, char** argv)
                     << " sprite_limit=" << visualBudget.SpriteLimit()
                     << " sprites_omitted=" << PipelineOmittedCosmeticSprites() << std::endl;
         }
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+        if (traceInputFrames && rendered && blit_ok == 1) {
+            float eye[3]{};
+            GetEntityTransform(camera.entity_id, eye, nullptr, nullptr);
+            PRIMAL_LOG_STREAM(Info, "Player") << "[Player.InputFrame] render_frame=" << rendered_frames + 1
+                << " logic_step=" << committed_steps << " camera=" << camera.entity_id
+                << " x=" << eye[0] << " y=" << eye[1] << " z=" << eye[2]
+                << " render_ok=" << int(rendered) << " blit_ok=" << blit_ok << std::endl;
+        }
+#endif
         if (clock_trace.is_open()) {
             clock_trace << rendered_frames + 1 << ',' << elapsed.count() << ','
                         << (step_count ? steps_before + 1 : 0) << ',' << step_count << ','
@@ -4003,7 +4081,7 @@ extern "C" int player_main(int argc, char** argv)
                         << logic_clock.DroppedSteps() << '\n';
         }
         const bool drawable_timed_out = drawable_timeout.Expired(blit_ok == 0, Clock::now());
-        if (!rendered || (blit_ok == 0 && (logic_limit || platform == kPlatformVulkan || drawable_timed_out))) {
+        if (!rendered || (blit_ok == 0 && (logic_limit || dryrun_frames > 0 || presentWindow || drawable_timed_out))) {
             std::fprintf(stderr, "[player] rendering failed (render=%d blit=%d)\n", int(rendered), blit_ok);
             run_failed = true;
             break;
@@ -4172,9 +4250,7 @@ extern "C" int player_main(int argc, char** argv)
 #if defined(PRIMAL_SCAN_LIDAR)
     prism::scan::ReleaseScanMeshes();
 #endif
-#ifdef PRIMAL_PLAYER_MAC_VULKAN
-    if (windowed && platform == kPlatformVulkan) PlayerVulkanSurfaceClose();
-#endif
+    if (closeWindowSurface) closeWindowSurface();
     if (!headless) {
         // Destroy pipeline (WaitIdle + release borrowing descriptors/framebuffers)
         // BEFORE destroying the render target / surface it rendered into.

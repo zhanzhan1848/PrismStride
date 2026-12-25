@@ -38,6 +38,7 @@ set(SOURCE_FILES
     "CaptureAPI.cpp"
     "RenderTargetAPI.cpp"
     "PlayerVulkanSurface.cpp"
+    "PlayerD3D12Surface.cpp"
     "LightAPI.cpp"
     "CameraAPI.cpp"
     "PhysicsAPI.cpp"
@@ -60,6 +61,14 @@ if(APPLE AND ENABLE_VULKAN AND NOT PRIMAL_IOS)
     set_source_files_properties(PlayerVulkanSurface.cpp PROPERTIES
         COMPILE_DEFINITIONS ENABLE_VULKAN=1
         COMPILE_OPTIONS "-I${Vulkan_INCLUDE_DIR}")
+elseif(WIN32 AND ENABLE_VULKAN)
+    set_source_files_properties(PlayerVulkanSurface.cpp PROPERTIES
+        COMPILE_DEFINITIONS ENABLE_VULKAN=1
+        INCLUDE_DIRECTORIES "${Vulkan_INCLUDE_DIR}")
+endif()
+if(WIN32 AND ENABLE_D3D12)
+    set_source_files_properties(PlayerD3D12Surface.cpp PROPERTIES
+        COMPILE_DEFINITIONS ENABLE_D3D12=1)
 endif()
 
 set(HEADER_FILES

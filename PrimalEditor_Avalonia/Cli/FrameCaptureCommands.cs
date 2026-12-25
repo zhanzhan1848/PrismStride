@@ -258,6 +258,18 @@ public sealed class FrameCaptureCommands
                 if (!ReferenceEquals(world, EditorServices.WorldEditor) || sceneGeneration != world?.SceneGeneration ||
                     (strict && receipt.WorldGeneration != world?.SceneSynchronizer.NativeWorldGeneration(world.ActiveScene)))
                     throw new CliError(CliErrorCodes.EngineError, "截图期间已切换场景");
+#if DEBUGEDITOR
+                // The isolated window test stalls a completed capture before publication.
+                // Exercise the real deadline check in CaptureToFile, independent of GPU speed.
+                if (strict && request?.DeadlineUptimeMs is long deadline &&
+                    Environment.GetEnvironmentVariable("PRIMAL_CAPTURE_RECOVERY_DIR") is { Length: > 0 } dir &&
+                    File.Exists(Path.Combine(dir, ".hold-publication")))
+                {
+                    long remaining = deadline - Environment.TickCount64;
+                    if (remaining is > 0 and <= 1500)
+                        System.Threading.Thread.Sleep((int)remaining + 25);
+                }
+#endif
                 return new { width, height, receipt, bytes = new FileInfo(pending).Length,
                     forward = NativeEngineBridge.PipelineIsEditorMode() };
             });

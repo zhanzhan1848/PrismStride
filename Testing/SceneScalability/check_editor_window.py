@@ -202,18 +202,13 @@ def verify_recoveries(out, text, initial, submitted):
 
 
 def interrupt_capture(cli, socket, env, out, name, previous, capture):
-    """Interrupt an actual editor render while a persistent albedo view is active."""
+    """Interrupt a live capture while a persistent albedo view is active."""
     target = out / 'persistent.png'
     before = digest(target)
     params = dict(view='sc_emissive', path=str(target), strict=True, restore=False)
-    # Use the most recent same-preset capture on this machine. A timeout
-    # reached while still in the queue won't have a native writer receipt.
-    timeout = 10000
-    if name == 'timeout':
-        commands = (out / 'commands.jsonl').read_text().splitlines()
-        duration = next(row['response']['meta']['execMs'] for row in map(json.loads, reversed(commands))
-                        if row['params'].get('view') == 'sc_emissive' and row['response']['ok'])
-        timeout = round(duration * .6)
+    # Allow time for UI dispatch. Only the deadline case holds a rendered
+    # temporary PNG until the client's real deadline, before the final rename.
+    timeout = 1500 if name == 'timeout' else 10000
     cmd = [cli, '--socket', socket, '--timeout', str(timeout), 'editor.pass-capture', json.dumps(params)]
     with (out / 'editor.log').open('rb') as log:
         start = log.seek(0, os.SEEK_END)
@@ -236,7 +231,12 @@ def interrupt_capture(cli, socket, env, out, name, previous, capture):
                 raise ValueError('CLI completed before disconnect')
             result = dict(rc=client.returncode)
         else:
-            client = subprocess.run(cmd, env=env, capture_output=True, timeout=10)
+            hold = out / '.hold-publication'
+            hold.touch(exist_ok=False)
+            try:
+                client = subprocess.run(cmd, env=env, capture_output=True, timeout=10)
+            finally:
+                hold.unlink()
             response = json.loads(client.stdout.decode('utf-8-sig'))
             if (client.returncode != 4 or response['ok'] or response['error']['code'] != 'ENGINE_ERROR'
                     or '超时' not in response['error']['message']):

@@ -289,7 +289,8 @@ namespace {
                 for (const char* entry : {"stage0_reset_all_buffers", "stage1_instance_frustum_culling",
                                           "stage2_distance_small_object_culling", "stage3_lod_selection",
                                           "stage4_cluster_expansion", "stage5_occlusion_culling",
-                                          "stage6_compact_visible_list", "stage7_build_indirect_commands"}) {
+                                          "stage6_compact_visible_list", "stage6_compact_stable",
+                                          "stage7_build_indirect_commands"}) {
                     const auto path = utils::ShaderRegistry::GetNaniteShaderPath(
                         api, std::string("GPUCullingPipeline.") + entry);
                     TEST_ASSERT(SourceDevice::Deploy(deployed, path, entry), "Write distinct DXIL entry fixtures");

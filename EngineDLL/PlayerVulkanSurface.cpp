@@ -3,6 +3,7 @@
 
 #if (defined(__APPLE__) || defined(_WIN32)) && defined(ENABLE_VULKAN) && ENABLE_VULKAN
 #include "EngineAPIInternal.h"
+#include "PlayerSurfaceTiming.h"
 #include "Engine/Common/CoreLogStream.h"
 #include "Engine/Graphics/Renderer.h"
 #include "Engine/Graphics/RenderTexture.h"
@@ -17,6 +18,7 @@ namespace rhi = prism::graphics::rhi;
 
 namespace {
 struct ImageSubmission {
+    engine_dll::PlayerSurfaceTiming timing;
     rhi::CommandBufferHandle command = rhi::handles::INVALID_COMMAND_BUFFER;
     rhi::SyncHandle renderDone = rhi::handles::INVALID_SYNC;
 };
@@ -45,7 +47,10 @@ const char* present_mode_name(VkPresentModeKHR mode) {
 EDITOR_INTERFACE void PlayerVulkanSurfaceClose() {
     if (!window.device) return;
     window.device->WaitIdle();
+    const bool drained = window.device->GetLastWaitIdleResult() == VK_SUCCESS;
     for (auto& image : window.images) {
+        if (!drained) image.timing.presentId = 0;
+        image.timing.Shutdown(*window.device);
         if (image.command != rhi::handles::INVALID_COMMAND_BUFFER)
             window.device->DestroyCommandBuffer(image.command);
         if (image.renderDone != rhi::handles::INVALID_SYNC)
@@ -122,6 +127,8 @@ EDITOR_INTERFACE u32 PlayerVulkanSurfacePresent(u64 target) {
     }
     auto* command = device->GetCommandBuffer(image.command);
     if (!command || !command->Reset() || !command->Begin()) return 0;
+    image.timing.Resolve(*device);
+    image.timing.query.Begin(*device, *command);
     const auto& sourceDesc = entry->texture->GetDesc();
     const auto& destinationDesc = window.chain->GetDesc();
     rhi::TextureBlitRegion region{};
@@ -135,6 +142,7 @@ EDITOR_INTERFACE u32 PlayerVulkanSurfacePresent(u64 target) {
     present.subresource = 0xffffffffu;
     present.queueFamily = 0xffffffffu;
     command->InsertBarrier(&present, 1);
+    image.timing.query.End(*command);
     if (!command->End() || command->GetStats().copyCommandCount != 1) return 0;
     rhi::QueueSubmitInfo submit{};
     submit.cmdBuffer = image.command;
@@ -143,6 +151,7 @@ EDITOR_INTERFACE u32 PlayerVulkanSurfacePresent(u64 target) {
     device->SetDisplayAuditFrame(static_cast<u32>(window.presented));
     if (!window.chain->PresentChecked(image.renderDone, &window.presentOutOfDate)) return 0;
     ++window.presented;
+    if (graphics::CommandGpuTiming::Requested()) image.timing.presentId = window.presented;
     return 1;
 }
 EDITOR_INTERFACE u32 PlayerVulkanSurfacePresentOutOfDate() { return window.presentOutOfDate ? 1u : 0u; }

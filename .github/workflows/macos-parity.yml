@@ -513,10 +513,22 @@ jobs:
 
       - name: Upload gallery targets and draw receipts
         if: ${{ !cancelled() && inputs.player_gallery }}
+        id: gallery_upload
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: gallery-macOS-${{ github.run_id }}-${{ github.run_attempt }}
           path: ci-out/gallery/${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Retry interrupted gallery upload from the same capture
+        if: ${{ !cancelled() && steps.gallery_upload.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: gallery-macOS-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ci-out/gallery/${{ github.run_id }}-${{ github.run_attempt }}
+          overwrite: true
           retention-days: 3
           if-no-files-found: error
 
@@ -552,7 +564,7 @@ jobs:
               "$PLAYER" --backend "$api" --world-gi --world "$WORLD" --fixed --width 1920 --height 1080 \
                 --logic-steps 1560 --render-hz 30 --clock-trace "$out/$run/clock.csv" > "$out/$run/player.log" 2>&1 || rc=1
             done
-            python3 -B Testing/SceneScalability/check_player_timing.py "$out/a1" "$out/a2" > "$out/summary.json" || rc=1
+            python3 -B Testing/SceneScalability/check_player_timing.py "$out/a1" "$out/a2" --backend "$api" > "$out/summary.json" || rc=1
           done
           exit "$rc"
 

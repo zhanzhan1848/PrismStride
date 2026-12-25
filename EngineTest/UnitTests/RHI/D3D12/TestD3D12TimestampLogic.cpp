@@ -63,6 +63,8 @@ TestResult TestD3D12TimestampFaultGuards() {
     // fence 未到 target -> ResolveNotCompleted
     TEST_ASSERT(tracker.ValidateReadback(0, 2, 10, 19) == D3D12TimestampStatus::ResolveNotCompleted,
                 "Incomplete fence must report ResolveNotCompleted");
+    TEST_ASSERT(tracker.ValidateReadback(0, 2, 10, ~0ull) == D3D12TimestampStatus::ResolveNotCompleted,
+                "A removed device cannot confirm query completion");
 
     // 跨帧错配 -> FrameMismatch
     TEST_ASSERT(tracker.ValidateReadback(0, 2, 11, 20) == D3D12TimestampStatus::FrameMismatch,

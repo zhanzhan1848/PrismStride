@@ -4132,12 +4132,13 @@ extern "C" int player_main(int argc, char** argv)
         }
 #if defined(PRIMAL_PLAYER_WINDOW) && !TARGET_OS_IPHONE
         if (traceInputFrames && rendered && blit_ok == 1) {
-            float eye[3]{};
-            GetEntityTransform(camera.entity_id, eye, nullptr, nullptr);
+            float eye[3]{}, rotation[3]{};
+            GetEntityTransform(camera.entity_id, eye, rotation, nullptr);
             PRIMAL_LOG_STREAM(Info, "Player") << "[Player.InputFrame] render_frame=" << rendered_frames + 1
                 << " logic_step=" << committed_steps << " camera=" << camera.entity_id
                 << " x=" << eye[0] << " y=" << eye[1] << " z=" << eye[2]
-                << " render_ok=" << int(rendered) << " blit_ok=" << blit_ok << std::endl;
+                << " render_ok=" << int(rendered) << " blit_ok=" << blit_ok
+                << " rx=" << rotation[0] << " ry=" << rotation[1] << " rz=" << rotation[2] << std::endl;
         }
 #endif
         if (clock_trace.is_open()) {

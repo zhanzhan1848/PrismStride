@@ -108,7 +108,8 @@ D3D12TimestampStatus D3D12TimestampTracker::ValidateReadback(u32 firstQuery, u32
         lastResolve_.frameId != expectedFrameId) {
         return D3D12TimestampStatus::FrameMismatch;
     }
-    if (completedFenceValue < lastResolve_.fenceTarget) {
+    // ID3D12Fence reports UINT64_MAX when the device has been removed.
+    if (completedFenceValue == ~u64{0} || completedFenceValue < lastResolve_.fenceTarget) {
         return D3D12TimestampStatus::ResolveNotCompleted;
     }
     return D3D12TimestampStatus::Valid;

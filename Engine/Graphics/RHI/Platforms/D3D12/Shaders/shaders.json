@@ -109,6 +109,7 @@
   {"out": "Nanite/GPUCullingPipeline.stage3_lod_selection", "profile": "cs_6_0", "vulkan": "Nanite/GPUCullingPipeline.spv", "entry": "stage3_lod_selection"},
   {"out": "Nanite/GPUCullingPipeline.stage5_occlusion_culling", "profile": "cs_6_0", "vulkan": "Nanite/GPUCullingPipeline.spv", "entry": "stage5_occlusion_culling"},
   {"out": "Nanite/GPUCullingPipeline.stage6_compact_visible_list", "profile": "cs_6_0", "vulkan": "Nanite/GPUCullingPipeline.spv", "entry": "stage6_compact_visible_list"},
+  {"out": "Nanite/GPUCullingPipeline.stage6_compact_stable", "profile": "cs_6_0", "vulkan": "Nanite/GPUCullingPipeline.spv", "entry": "stage6_compact_stable"},
   {"out": "Nanite/GPUCullingPipeline.stage7_build_indirect_commands", "profile": "cs_6_0", "vulkan": "Nanite/GPUCullingPipeline.spv", "entry": "stage7_build_indirect_commands"},
   {"out": "Nanite/GPUDrivenDraw.gpu_driven_vertex_shader", "profile": "vs_6_0", "vulkan": "Nanite/GPUDrivenDraw.spv", "entry": "gpu_driven_vertex_shader"},
   {"out": "Nanite/GPUDrivenDraw.gpu_driven_fragment_shader", "profile": "ps_6_0", "vulkan": "Nanite/GPUDrivenDraw.spv", "entry": "gpu_driven_fragment_shader"},

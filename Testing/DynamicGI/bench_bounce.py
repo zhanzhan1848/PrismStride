@@ -23,6 +23,7 @@ def digest(path):
 def distribution(data):
     ordered = sorted(data)
     return {"samples": len(data), "median": statistics.median(data),
+            "p50": ordered[math.ceil(.50*len(ordered))-1],
             "p95": ordered[math.ceil(.95*len(ordered))-1], "p99": ordered[math.ceil(.99*len(ordered))-1],
             "worst": ordered[-1]}
 

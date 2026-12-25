@@ -39,7 +39,7 @@ def invoke(cli, socket, output, verb, expected_message=None, *, env=None, **para
     return response['data']
 
 
-def run_matrix(call, output, scenes=None, *, panel=False):
+def run_matrix(call, output, scenes=None, *, panel=False, interrupt=None):
     source = None
     last_frame = -1
     captures = {}
@@ -109,7 +109,10 @@ def run_matrix(call, output, scenes=None, *, panel=False):
                 require(not any(output.glob('.primal-*.tmp')), 'Temporary PNG left after write denial')
             finally:
                 locked.chmod(0o644)
-        capture('after-denial', 'albedo', 'albedo', 3)
+        previous = capture('after-denial', 'albedo', 'albedo', 3)
+        if interrupt:
+            for name in ('disconnect', 'timeout'):
+                previous = interrupt(name, previous, capture)
         capture('temporary', 'off', 'albedo', 3, view='off')
         capture('restored', 'albedo', 'albedo', 3)
     finally:

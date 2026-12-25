@@ -130,6 +130,66 @@ def measure(path, width, height, view, preset, shifted=False):
     return dict(stats, red_samples=red, blue_samples=blue)
 
 
+def interrupt_capture(cli, socket, env, out, name, previous, capture):
+    """Interrupt an actual editor render while a persistent albedo view is active."""
+    target = out / 'persistent.png'
+    before = digest(target)
+    params = dict(view='sc_emissive', path=str(target), strict=True, restore=False)
+    # Use the most recent same-preset capture on this machine. A timeout
+    # reached while still in the queue won't have a native writer receipt.
+    timeout = 10000
+    if name == 'timeout':
+        commands = (out / 'commands.jsonl').read_text().splitlines()
+        duration = next(row['response']['meta']['execMs'] for row in map(json.loads, reversed(commands))
+                        if row['params'].get('view') == 'sc_emissive' and row['response']['ok'])
+        timeout = round(duration * .6)
+    cmd = [cli, '--socket', socket, '--timeout', str(timeout), 'editor.pass-capture', json.dumps(params)]
+    with (out / 'editor.log').open('rb') as log:
+        start = log.seek(0, os.SEEK_END)
+        if name == 'disconnect':
+            # Terminate only our disposable CLI once the editor has switched
+            # views. Never terminate the editor or inject desktop events.
+            with subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL) as client:
+                end = time.monotonic() + 10
+                seen = b''
+                while client.poll() is None and time.monotonic() < end:
+                    seen += log.read()
+                    if re.search(rb'PassDebugView[^\r\n]*sc_emissive', seen):
+                        break
+                    time.sleep(.001)
+                else:
+                    raise ValueError('Missed the live capture before disconnect')
+                client.terminate()
+                client.wait(timeout=10)
+            if not client.returncode:
+                raise ValueError('CLI completed before disconnect')
+            result = dict(rc=client.returncode)
+        else:
+            client = subprocess.run(cmd, env=env, capture_output=True, timeout=10)
+            response = json.loads(client.stdout.decode('utf-8-sig'))
+            if (client.returncode != 4 or response['ok'] or response['error']['code'] != 'ENGINE_ERROR'
+                    or '超时' not in response['error']['message']):
+                raise ValueError(response)
+            result = dict(timeout_ms=timeout, rc=client.returncode, response=response)
+
+        # Do not select the view again. Its pixels are checked alongside the
+        # rest of the panel matrix. This request also drains the prior command.
+        restored = capture(name + '-restored', 'albedo', 'albedo', 3)
+        log.seek(start)
+        receipts = set(re.findall(rb'\[StrictCapture\] sc_emissive frame=(\d+) world=(\d+) source=(card_draw|immutable_cards)\b', log.read()))
+    if len(receipts) != 1:
+        raise ValueError(f'{name}: expected a single interrupted native capture, got {receipts}')
+    frame, world, source = receipts.pop()
+    if (not previous['sourceFrame'] < int(frame) < restored['sourceFrame']
+            or int(world) != restored['nativeWorldGeneration'] or digest(target) != before
+            or any(out.glob('.primal-*.tmp'))):
+        raise ValueError(f'{name}: stale frame, world mismatch or late file publication')
+    result.update(frame=int(frame), world=int(world), source=source.decode(), restored=restored['sourceFrame'],
+                  preserved_sha256=before)
+    (out / (name + '.json')).write_text(json.dumps(result, indent=2))
+    return restored
+
+
 def check(args, work):
     out = args.output
     out.mkdir(parents=True)
@@ -154,7 +214,8 @@ def check(args, work):
                 time.sleep(.5)
             else:
                 raise TimeoutError(f'Editor did not present or open the command socket. See {log_path}')
-            captures = run_matrix(call, out, scenes, panel=True)
+            captures = run_matrix(call, out, scenes, panel=True,
+                                  interrupt=partial(interrupt_capture, args.cli, socket, env, out))
         finally:
             if proc.poll() is None:
                 proc.terminate()

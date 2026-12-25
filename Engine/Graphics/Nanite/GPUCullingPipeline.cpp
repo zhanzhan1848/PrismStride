@@ -97,17 +97,13 @@ bool GPUCullingPipeline::Initialize(rhi::RHIDeviceBase* device, const CullingCon
 
     device_ = device;
     config_ = config;
-    // Default to deterministic cluster compaction (stage6_compact_stable) on
-    // Vulkan, Metal, and Dawn so coplanar meshlets with distinct vertex normals
+    // Default to stable compaction on all backends so coplanar meshlets
     // preserve deterministic draw order across frames and runs (eliminating
     // GBuffer normal Z-fighting and downstream WorldBounce GI flicker).
     // PRIMAL_P1_STABLE_COMPACTION=0 remains available as an opt-out for A/B debugging.
     const char* order = std::getenv("PRIMAL_P1_STABLE_COMPACTION");
     const bool optOut = order && std::strcmp(order, "0") == 0;
-    stable_compaction_ = !optOut &&
-        (device_->GetPlatform() == rhi::RHIPlatform::Vulkan ||
-         device_->GetPlatform() == rhi::RHIPlatform::Metal ||
-         device_->GetPlatform() == rhi::RHIPlatform::Dawn);
+    stable_compaction_ = !optOut;
     const char* cullDiagnostics=std::getenv("PRIMAL_VK_CULL_DIAGNOSTICS");
     vk_cull_diagnostics_enabled_=device_->GetPlatform()!=rhi::RHIPlatform::Vulkan ||
         !(cullDiagnostics && std::strcmp(cullDiagnostics,"0")==0);

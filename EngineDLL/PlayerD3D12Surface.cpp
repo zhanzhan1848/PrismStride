@@ -3,6 +3,7 @@
 
 #if defined(_WIN32) && defined(ENABLE_D3D12) && ENABLE_D3D12
 #include "EngineAPIInternal.h"
+#include "PlayerSurfaceTiming.h"
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -28,6 +29,7 @@ struct WindowSurface {
     u64 presented = 0;
     u64 captureFrame = 0;
     bool tracePresentation = false;
+    std::vector<engine_dll::PlayerSurfaceTiming> timings;
 } window;
 }
 
@@ -38,6 +40,7 @@ EDITOR_INTERFACE void PlayerD3D12SurfaceClose() {
         PRIMAL_LOG_STREAM(Error, "Engine") << "[PlayerD3D12Surface] queue drain failed";
         return;
     }
+    for (auto& timing : window.timings) timing.Shutdown(*device);
     if (window.command != rhi::handles::INVALID_COMMAND_BUFFER)
         device->DestroyCommandBuffer(window.command);
     if (window.chain) {
@@ -102,6 +105,14 @@ EDITOR_INTERFACE u32 PlayerD3D12SurfacePresent(u64 target) {
     if (device->GetTextureFormat(destination) != desc.format) return 0;
     auto* command = rhi::GetCommandBuffer(window.command);
     if (!command || !command->Reset() || !command->Begin()) return 0;
+    engine_dll::PlayerSurfaceTiming* timing = nullptr;
+    if (graphics::CommandGpuTiming::Requested()) {
+        if (index >= window.timings.size()) window.timings.resize(index + 1);
+        timing = &window.timings[index];
+        // D3D12 query readback checks the submitted DIRECT queue fence.
+        timing->Resolve(*device);
+        timing->query.Begin(*device, *command);
+    }
     rhi::ResourceBarrier read{};
     read.resource = source;
     read.beforeState = rhi::ResourceState::Unknown;
@@ -125,6 +136,7 @@ EDITOR_INTERFACE u32 PlayerD3D12SurfacePresent(u64 target) {
     present.subresource = 0xffffffffu;
     present.queueFamily = 0xffffffffu;
     command->InsertBarrier(&present, 1);
+    if (timing) timing->query.End(*command);
     if (!command->End() || !drawn || command->GetStats().drawCallCount != 1) return 0;
     rhi::QueueSubmitInfo submit{};
     submit.cmdBuffer = window.command;
@@ -139,6 +151,7 @@ EDITOR_INTERFACE u32 PlayerD3D12SurfacePresent(u64 target) {
     }
     if (!window.chain->PresentChecked(rhi::handles::INVALID_SYNC)) return 0;
     ++window.presented;
+    if (timing) timing->presentId = window.presented;
     if (window.tracePresentation) window.chain->TracePresentation(window.presented);
     return 1;
 }

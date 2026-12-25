@@ -22,7 +22,7 @@ def check(player, rooms, backend, output, draw_capture=False, gallery=False):
         # can change state transitions even when the underlying draw is unchanged.
         hud, overlay = replay(player, world, backend, output / 'hud', hud=True, draw_capture=True, gallery=gallery)
         if hud['draw']['visible_ids_sha256'] != result['draw']['visible_ids_sha256']:
-            raise ValueError('HUD changed the visible cluster set')
+            raise ValueError('HUD changed the visible cluster IDs or their draw order')
         hud['first_hud'] = verify_hud(bare[0], overlay[0])
         hud.update(verify_hud(bare[1], overlay[1]))
         result['hud'] = hud
@@ -192,7 +192,7 @@ def verify_draw(directory, text, step, gallery=False):
     capture.archive(argparse.Namespace(output=directory, clean=True))
     if report.get('environment_valid') is not False:
         raise ValueError('Neither fixture supplies a specular environment. Expected a zero IBL validity mask.')
-    ids = json.dumps(sorted(report['visible_cluster_ids'])).encode()
+    ids = json.dumps(report['visible_cluster_ids']).encode()
     return dict(frame=frame, slot=slot, command=command, logic_step=step, visible=report['visible'],
                 visible_ids_sha256=hashlib.sha256(ids).hexdigest())
 

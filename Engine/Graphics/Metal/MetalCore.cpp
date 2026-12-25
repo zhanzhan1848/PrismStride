@@ -676,9 +676,10 @@ namespace prism::graphics::metal::core
             const char* value = std::getenv("PRIMAL_PLAYER_PRESENT_TIMING");
             return value && std::strcmp(value, "1") == 0 && std::strcmp(getprogname(), "PrimalPlayer") == 0;
         }();
+        u64 serial = 0;
         if (playerTiming) {
             static u64 submitted = 0;
-            const u64 serial = ++submitted;
+            serial = ++submitted;
             const u64 submitNs = static_cast<u64>(CACurrentMediaTime() * 1e9);
             drawable->addPresentedHandler(^(MTL::Drawable* shown) {
                 // Zero means skipped. Preserve that signal for the verifier.
@@ -690,7 +691,14 @@ namespace prism::graphics::metal::core
         cmd->presentDrawable(drawable);
 
         __block CA::MetalDrawable* block_drawable = drawable;
-        cmd->addCompletedHandler(^(MTL::CommandBuffer* /*cb*/) {
+        cmd->addCompletedHandler(^(MTL::CommandBuffer* cb) {
+            if (serial && cb->status() == MTL::CommandBufferStatusCompleted) {
+                const u64 start = static_cast<u64>(cb->GPUStartTime() * 1e9);
+                const u64 end = static_cast<u64>(cb->GPUEndTime() * 1e9);
+                if (start && end > start)
+                    PRIMAL_LOG_STREAM(Info, "Player") << "[Player.SurfaceGPU] id=" << serial
+                        << " start=" << start << " end=" << end << " period_ns=1";
+            }
             // GPU is done with the drawable. Metal's presentDrawable:
             // completion block has fired (or been skipped on error paths —
             // addCompletedHandler fires regardless of presentDrawable:

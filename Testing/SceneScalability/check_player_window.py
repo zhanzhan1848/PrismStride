@@ -18,8 +18,13 @@ def check(player, rooms, backend, output, draw_capture=False, gallery=False):
     draw_capture = draw_capture or gallery
     result, bare = replay(player, world, backend, output, draw_capture=draw_capture, gallery=gallery)
     if draw_capture:
-        hud, overlay = replay(player, world, backend, output / 'hud', hud=True, gallery=gallery)
-        hud.update(verify_hud(bare, overlay))
+        # Keep identical instrumentation in the two runs. A diagnostic copy
+        # can change state transitions even when the underlying draw is unchanged.
+        hud, overlay = replay(player, world, backend, output / 'hud', hud=True, draw_capture=True, gallery=gallery)
+        if hud['draw']['visible_ids_sha256'] != result['draw']['visible_ids_sha256']:
+            raise ValueError('HUD changed the visible cluster set')
+        hud['first_hud'] = verify_hud(bare[0], overlay[0])
+        hud.update(verify_hud(bare[1], overlay[1]))
         result['hud'] = hud
     # Check the ordinary cold frame as well as the diagnostic draw. Capture
     # can introduce buffer transitions that hide missing draw dependencies.
@@ -55,7 +60,7 @@ def replay(player, world, backend, output, *, draw_capture=False, hud=False, gal
         # These receipts attribute work to submitted frames. The synchronous
         # draw readback makes this replay unsuitable for performance samples.
         if os.name == 'nt':
-            env.update(PRIMAL_PLAYER_PRESENT_TIMING='1', PRIMAL_VK_PRESENT_TIMING='1')
+            env.update(PRIMAL_PLAYER_PRESENT_TIMING='1', PRIMAL_VK_PRESENT_TIMING='1', PRIMAL_FRAME_TIMING='1')
         env.update(PRIMAL_PLAYER_STAGE_TIMING='1', PRIMAL_CPU_STALL_AUDIT='1',
                    LUMEN_COMPARE_DIR=str(output / 'draw'), LUMEN_COMPARE_FRAMES=str(last),
                    LUMEN_COMPARE_CULL_STAGES='1', LUMEN_COMPARE_PASSES=(
@@ -72,7 +77,6 @@ def replay(player, world, backend, output, *, draw_capture=False, hud=False, gal
             '--width', '1920', '--height', '1080', '--dryrun', str(last), '--clock-trace', trace,
             '--record', output / 'final', '--record-frames', '2', '--record-every', str(last - 1)]
     if hud:
-        env.pop('LUMEN_COMPARE_DIR', None)
         args.extend(['--ui-doc', Path(__file__).resolve().parents[1] / 'RuntimeUI/fixtures/hud_s1.pui.json'])
     with log.open('wb') as stream:
         subprocess.run(args, stdout=stream, stderr=subprocess.STDOUT, env=env, check=True, timeout=160)
@@ -120,7 +124,7 @@ def replay(player, world, backend, output, *, draw_capture=False, hud=False, gal
         frames = re.findall(r'\[Player.Stage\] kind=frame .*? frame=(\d+) step=(\d+) ', text)
         if frames != [(r['render_frame'], r['last_step']) for r in rows]:
             raise ValueError(f'Player stage trace and submitted frames disagree in {log}')
-    return result, pixels
+    return result, (initial, pixels)
 
 
 def verify_hud(bare, overlay):
@@ -186,7 +190,9 @@ def verify_draw(directory, text, step, gallery=False):
                   completion="command_wait", logic_step=step)
     (directory / 'draw.json').write_text(json.dumps(report, indent=2))
     capture.archive(argparse.Namespace(output=directory, clean=True))
-    return dict(frame=frame, slot=slot, command=command, logic_step=step, visible=report['visible'])
+    ids = json.dumps(sorted(report['visible_cluster_ids'])).encode()
+    return dict(frame=frame, slot=slot, command=command, logic_step=step, visible=report['visible'],
+                visible_ids_sha256=hashlib.sha256(ids).hexdigest())
 
 
 if __name__ == '__main__':

@@ -596,6 +596,10 @@ jobs:
           dotnet build PrimalEditor_Avalonia -c DebugEditor --nologo
           dotnet build PrimalCli -c DebugEditor --nologo
 
+      - name: Check nested capture, disconnect and deadline recovery
+        if: ${{ !cancelled() && steps.editor_build.outcome == 'success' }}
+        run: dotnet test PrimalEditor_Avalonia.Tests -c DebugEditor --nologo --filter "FullyQualifiedName~FrameCaptureInfrastructureTests.Capture" -- RunConfiguration.TreatNoTestsAsError=true
+
       - name: Editor window and strict emission (metal)
         if: ${{ !cancelled() && steps.editor_build.outcome == 'success' }}
         run: |

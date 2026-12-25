@@ -221,6 +221,9 @@ struct CommandStats {
     u32 renderPassCount;                    ///< 渲染通道次数
     float commandRecordingTime;                  ///< 命令记录时间（毫秒）
     float commandExecutionTime;                  ///< 命令执行时间（毫秒）
+    // Native command timestamps when provided by the backend, in seconds.
+    double gpuStartSeconds{};
+    double gpuEndSeconds{};
     
     CommandStats() : drawCallCount(0), computeDispatchCount(0),
                     copyCommandCount(0), barrierCount(0),

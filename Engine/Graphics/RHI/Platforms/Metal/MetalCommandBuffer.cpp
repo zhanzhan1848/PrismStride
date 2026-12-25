@@ -312,6 +312,9 @@ bool MetalCommandBuffer::waitForCompletionImpl() {
     // Update execution time stats safely here
     CFTimeInterval start = mtlCommandBuffer_->GPUStartTime();
     CFTimeInterval end = mtlCommandBuffer_->GPUEndTime();
+    stats_.gpuStartSeconds = start;
+    stats_.gpuEndSeconds = end;
+    stats_.commandExecutionTime = 0.0f;
     if (start > 0.0 && end >= start) {
         lastGpuDurationMs_ = (end - start) * 1000.0;
         stats_.commandExecutionTime = static_cast<float>(lastGpuDurationMs_);

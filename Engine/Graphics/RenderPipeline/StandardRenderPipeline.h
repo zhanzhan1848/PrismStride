@@ -3,6 +3,7 @@
 #include <span>
 
 #include "RenderPipeline.h"
+#include "Graphics/Utilities/CommandGpuTiming.h"
 #include "Graphics/Scene/WorldLightSnapshot.h"
 #include "Graphics/RenderPipeline/Modules/WorldShadowAtlas.h"
 #include "Graphics/Scene/WorldLightBinding.h"
@@ -820,6 +821,7 @@ private:
 
     rhi::RHIDeviceBase* device_{nullptr};
     std::unique_ptr<rendergraph::RenderGraph> renderGraph_;
+    CommandGpuTiming main_command_timing_;
     std::unique_ptr<rhi::RHIGPUOptimizer> gpuOptimizer_;
     // P1 step ①: shared ledger + dual candidate switches (default both off = legacy alloc).
     rhi::RHIResourceLedger resource_ledger_{false};

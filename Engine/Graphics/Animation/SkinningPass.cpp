@@ -2,6 +2,7 @@
 
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include "Graphics/RHI/Core/RHICommand.h"
+#include "Graphics/Utilities/CommandGpuTiming.h"
 #include "Graphics/Utils/ShaderRegistry.h"
 #include "Animation/AnimationAssets.h"
 #include "Engine/Common/CoreLogStream.h"
@@ -372,6 +373,9 @@ kernel void skinVerticesKernel(
 			}
 			c->InsertBarrier(outputs, 2);
 			ok = c->End() && c->Submit(0) && c->WaitForCompletion();
+			// Report this independent submission. Only Metal supplies native
+			// command timestamps without allocating queries on this path.
+			if (ok) CommandGpuTiming{}.AfterWait(*device, *c, cmd, "skin");
 		}
 
 		device->DestroyCommandBuffer(cmd);

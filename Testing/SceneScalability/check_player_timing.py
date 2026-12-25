@@ -18,6 +18,23 @@ def payload(line, tag):
     return json.JSONDecoder().raw_decode(line.split(tag, 1)[1].lstrip())[0]
 
 
+def command_ms(command, backend, graph, previous_end):
+    start, end, period = command["start"], command["end"], command["period_ns"]
+    if not (0 < start < end and previous_end <= start):
+        raise ValueError(f"invalid or overlapping GPU command at frame {command['frame']}")
+    if backend == "metal":
+        # Metal's command clock is in seconds, separate from the counter sampler.
+        if period != 1e9:
+            raise ValueError("invalid Metal command clock")
+    elif (not start <= graph["read_min"] < graph["read_max"] <= end
+          or period != graph["timestamp_period_ns"]):
+        raise ValueError(f"main command and graph disagree at frame {command['frame']}")
+    duration = (end - start) * period / 1e6
+    if not math.isfinite(duration) or duration <= 0:
+        raise ValueError(f"invalid command duration at frame {command['frame']}")
+    return duration
+
+
 def check(directory, logic_steps=1560):
     log = (directory / "player.log").read_text(errors="replace")
     backend = re.search(r"\[player\] active RHI backend=(\w+)", log)
@@ -30,10 +47,17 @@ def check(directory, logic_steps=1560):
             any(directory.rglob("capture.json")) or any(directory.rglob("*.png"))):
         raise ValueError("synchronous capture in timing run")
 
-    stages, audits, graphs = {}, {}, {}
+    stages, audits, graphs, commands = {}, {}, {}, {}
     pending_a, pending_g = [], []
     identity = None
     for line in log.splitlines():
+        if "[GPU_COMMAND]" in line:
+            command = payload(line, "[GPU_COMMAND]")
+            # This fixed-camera panel fixture has no animated meshes.
+            frame = int(command["frame"]) + 1
+            if frame != len(stages) + 1 or command["kind"] != "main" or frame in commands:
+                raise ValueError(f"unexpected GPU command at frame {frame}")
+            commands[frame] = command
         if "[CPU_STALL_AUDIT]" in line:
             pending_a.append(payload(line, "[CPU_STALL_AUDIT]"))
         if "[CPU_STALL_RG]" in line:
@@ -81,8 +105,8 @@ def check(directory, logic_steps=1560):
 
     # Sequence IDs are graph-local. Resolve them to their original recording
     # frame, including results returned after the measured window.
-    slots, spans = {}, {}
-    recorded = resolved = last_lo = last_hi = 0
+    slots, spans, main_spans = {}, {}, {}
+    recorded = resolved = last_lo = last_hi = previous_end = 0
     for n, g in graphs.items():
         seq = int(g["recording_sequence"])
         if seq <= recorded:
@@ -104,6 +128,10 @@ def check(directory, logic_steps=1560):
             raise ValueError(f"repeated or reversed GPU timestamps at {n}")
         resolved, last_lo, last_hi = seq, lo, hi
         spans[previous[1]] = (hi - lo) * period / 1e6
+        if previous[1] in WINDOW:
+            command = commands[previous[1]]
+            main_spans[previous[1]] = command_ms(command, backend.group(1), g, previous_end)
+            previous_end = command["end"]
 
     if "[WorldGI.Displayed]" not in log:
         raise ValueError("physical display unmeasured")
@@ -131,7 +159,7 @@ def check(directory, logic_steps=1560):
                          else "VK_GOOGLE_display_timing.actualPresentTime")
 
     values = {k: [] for k in ("logic_ms", "pre_render_ms", "render_call_ms",
-                              "render_cpu_ms", "wait_ms", "present_call_ms", "rg_span_ms")}
+                              "render_cpu_ms", "wait_ms", "present_call_ms", "rg_span_ms", "main_command_gpu_ms")}
     for n in WINDOW:
         row, audit = stages[n], audits[n]
         if (row["render_ok"] != "1" or row["blit_ok"] != "1" or not audit["frame_complete"]
@@ -142,7 +170,8 @@ def check(directory, logic_steps=1560):
             raise ValueError(f"missing completion wait at {n}")
         sample = {k + "_ms": int(row[k + "_ns"]) / 1e6
                   for k in ("logic", "pre_render", "render_call", "present_call")}
-        sample.update(render_cpu_ms=float(audit["run_ms"]), wait_ms=sum(waits), rg_span_ms=spans[n])
+        sample.update(render_cpu_ms=float(audit["run_ms"]), wait_ms=sum(waits),
+                      rg_span_ms=spans[n], main_command_gpu_ms=main_spans[n])
         if any(not math.isfinite(v) or v < 0 for v in sample.values()) or any(v < 0 for v in waits):
             raise ValueError(f"invalid duration at {n}")
         for k, v in sample.items():
@@ -172,7 +201,7 @@ def main():
         noise["physical_display_ms"] = abs(a["physical_display"]["interval_ms"]["p95"] -
                                             b["physical_display"]["interval_ms"]["p95"])
     print(json.dumps(dict(valid=valid, rounds=results, p95_absolute_noise_ms=noise,
-                          scope="RG span is not whole-frame GPU time; render CPU includes wait"),
+                          scope="Main GPU command excludes surface blit. RG overlaps it. Render CPU includes wait."),
                      indent=2, allow_nan=False))
     return 0 if valid else 1
 

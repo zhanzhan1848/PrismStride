@@ -1126,6 +1126,7 @@ bool StandardRenderPipeline::TryShutdown() {
         return false;
     }
     if (s_instance == this) s_instance = nullptr;
+    main_command_timing_.Shutdown(*device_);
     if (deferred_samples_ != handles::INVALID_RESOURCE) {
         device_->WaitIdle();
         device_->DestroyBuffer(deferred_samples_);
@@ -10626,6 +10627,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
 
     cpuAudit.BeginResult(true);
     cpu_stall_audit::BindSlot(cbIdx, 0, false, false);
+    main_command_timing_.Begin(*device_, *cmd);
     if (world_lights_enabled_)
         cmd->MemoryBarrier(PipelineStage::Host, PipelineStage::VertexShader | PipelineStage::FragmentShader | PipelineStage::ComputeShader,
                            AccessFlag::HostWrite, AccessFlag::ShaderRead | AccessFlag::UniformRead);
@@ -10661,6 +10663,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     bool submitted = false;
     {
         cpu_stall_audit::Scope phase("render.end_submit");
+        main_command_timing_.End(*cmd);
         if (cmd->End()) {
             submitted = device_->Submit(submitInfo);
             cpuAudit.SubmitResult(submitted);
@@ -10671,6 +10674,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
         cpu_stall_audit::Scope phase("render.finish_submission");
         if (!FinishOffscreenSubmission(cbIdx, signalFence, cmdHandle, submitted)) return;
     }
+    main_command_timing_.AfterWait(*device_, *cmd, cmdHandle, "main");
     if (lumencompare::enabled && std::getenv("LUMEN_COMPARE_CULL_STAGES")) {
         PRIMAL_LOG_STREAM(Info, "Render") << "[DrawCapture] completed_frame=" << frameCount_
             << " slot=" << cbIdx << " command=" << cmdHandle << " fence=" << signalFence;

@@ -809,6 +809,11 @@ jobs:
           dotnet build PrimalCli -c DebugEditor --nologo
           exit $LASTEXITCODE
 
+      - name: Check nested capture, disconnect and deadline recovery
+        if: ${{ !cancelled() && steps.editor_build.outcome == 'success' }}
+        shell: powershell
+        run: dotnet test PrimalEditor_Avalonia.Tests -c DebugEditor --nologo --filter "FullyQualifiedName~FrameCaptureInfrastructureTests.Capture" -- RunConfiguration.TreatNoTestsAsError=true
+
       - name: Editor window and strict emission (vulkan)
         if: ${{ !cancelled() && steps.editor_build.outcome == 'success' }}
         shell: powershell

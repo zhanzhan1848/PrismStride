@@ -89,19 +89,33 @@ def panel_scenes(project):
     return first, other
 
 
-def measure(path, width, height, atlas, shifted=False):
+def measure(path, width, height, view, preset, shifted=False):
     pixels = rgba(path, (width, height))
 
     def rgb(x, y):
         offset = 4 * (y * width + x)
         return tuple(pixels[offset:offset+3])
 
-    # The 3D panels straddle screen centre. The atlas can allocate their cards anywhere.
-    lo, hi = (0, height) if atlas else (height * 2 // 5, height * 3 // 5)
-    red = blue = 0
     # At the default editor camera (distance 12, vertical FOV 60 degrees)
     # a translation of 2.25 moves both panel centres by 0.162 viewport heights.
     center = width // 2 + (round(.162 * height) if shifted else 0)
+    row = [rgb(center + int(height * dx), height // 2) for dx in (-.052, 0, .052)]
+    stats = dict(sha256=digest(path), centre_x=center, centre_row=row)
+    if max(row[1]) > 10:
+        raise ValueError(f'Expected black between panels in {path}: {row}')
+    if view in ('albedo', 'gi_indirect') or (view == 'off' and preset == 0):
+        # Both panels have white albedo. Indirect lighting can vary with history,
+        # and the forward preview renders the pair in grey without emission.
+        for panel in (row[0], row[2]):
+            if (max(panel) <= 10 or (view == 'albedo' and min(panel) < 245)
+                    or (view == 'off' and max(panel) - min(panel) > 20)):
+                raise ValueError(f'Expected both {view} panels in {path}: {row}')
+        return stats
+
+    # The 3D panels straddle screen centre. The atlas can allocate their cards anywhere.
+    atlas = view == 'sc_emissive'
+    lo, hi = (0, height) if atlas else (height * 2 // 5, height * 3 // 5)
+    red = blue = 0
     for y in range(lo, hi, 2):
         for x in range(0, width, 2):
             r, g, b = rgb(x, y)
@@ -109,13 +123,11 @@ def measure(path, width, height, atlas, shifted=False):
                 red += 1
             if (atlas or x > center) and b > 120 and b > max(r, g) + 20:
                 blue += 1
-    if min(red, blue) < 8 or max(rgb(center, height // 2)) > 10:
+    if min(red, blue) < 8:
         raise ValueError(f'Expected red and blue on black in {path}: {red}, {blue} samples')
-    row = [rgb(center + int(height * dx), height // 2) for dx in (-.052, 0, .052)]
     if not atlas and (row[0][0] <= max(row[0][1:]) + 20 or row[2][2] <= max(row[2][:2]) + 20):
         raise ValueError(f'Panel positions or colors mismatch in {path}: {row}')
-    return dict(red_samples=red, blue_samples=blue, sha256=digest(path),
-                centre_x=center, centre_row=row)
+    return dict(stats, red_samples=red, blue_samples=blue)
 
 
 def check(args, work):
@@ -166,13 +178,9 @@ def check(args, work):
         if data['sceneGuid'] != scene or (data['width'], data['height']) != (int(width), int(height)):
             raise ValueError(data)
         view, preset = data['capturedView'], data['preset']
-        atlas = view == 'sc_emissive'
         path = out / (label + '.png')
-        if atlas or view == 'deferred' or (view == 'off' and preset == 3):
-            stats = measure(path, int(width), int(height), atlas, shifted)
-        else:
-            stats = dict(sha256=digest(path))
-        if atlas:
+        stats = measure(path, int(width), int(height), view, preset, shifted)
+        if view == 'sc_emissive':
             receipt = re.search(rf'\[StrictCapture\] sc_emissive frame={frame} world={world} source=(card_draw|immutable_cards)\b', text)
             if not receipt:
                 raise ValueError(f'Missing material writer for {label} in {log_path}')

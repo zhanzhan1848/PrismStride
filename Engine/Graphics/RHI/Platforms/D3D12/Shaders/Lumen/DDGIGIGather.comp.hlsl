@@ -664,11 +664,15 @@ void main(uint3 threadID : SV_DispatchThreadID, uint3 localID : SV_GroupThreadID
 #else
     uint3 counts = (uint3)(probeCounts.xyz);
 #endif
-    // Phase 1: per-pixel output. 三条互斥路由:
+    // Padded lanes must finish cooperative loads, then skip all output
+    // paths, including sky pixels and the no-volume fallback.
+    if (!inBounds) return;
+
+    // Phase 1: per-pixel output.
     //   (A) probe_vis 调试可视化(T6.3 sub-A)—— debugVis.x > 0.5;
     //   (B) flat-buffer 多 volume gather(T3.6/D1)—— fvMeta.x > 0.5
     //       (sel==0 近场数学 / sel>0 远场数学;两槽 legacy 已删除)。
-    if (inBounds && debugVis.x > 0.5) {
+    if (debugVis.x > 0.5) {
 #ifdef DDGI_TRAVERSAL_AUDIT
         if(auditSelected && measuredVisibility && !isnan(depth) && !isinf(depth) && depth<1.0)
             auditRecords.Store<uint>((auditBase+8u) * 4u, 5u);
@@ -794,7 +798,7 @@ void main(uint3 threadID : SV_DispatchThreadID, uint3 localID : SV_GroupThreadID
         // 输出 + 深度图可见性/法线加权）；否则与原远场路径同数学（spec 清零）。
         // 天空/网外像素与原路径相同的 dim ambient。
         // ====================================================================
-        if (inBounds && depth < 1.0) {
+        if (depth < 1.0) {
             int sel = -1;
             float selSpacing = 0.0;
             int nvolCount = int(fvMeta.x);
@@ -1280,7 +1284,7 @@ void main(uint3 threadID : SV_DispatchThreadID, uint3 localID : SV_GroupThreadID
     // sky, debug, inactive-volume, and unsupported zero-denominator cases.
     // The slot is implicit in the pixel index, so no CPU-side ray identity is
     // guessed or borrowed from an earlier frame.
-    if (inBounds) {
+    {
         uint record = (tid.y * width + tid.x) * 9u;
         uint depthPacked = 0u;
         if (auditDepthTexel.x >= 0 && auditDepthTexel.y >= 0 &&

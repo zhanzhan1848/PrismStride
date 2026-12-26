@@ -172,6 +172,13 @@ jobs:
       PRIMAL_MAC_PARITY_FULL: ${{ (github.event_name == 'schedule' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.suite != 'fast')) && '1' || '0' }}
       PRIMAL_SPONZA_R2_URL: https://pub-e0a46516544c4038bea407d5fe82f92a.r2.dev
     steps:
+      - name: Keep the Mac mini awake between build and capture steps
+        if: github.ref == 'refs/heads/codex/scene-scalability'
+        run: |
+          # Cover CMake generation and artifact transfer too. Tie the assertion
+          # to this job's runner worker and cap it at the job timeout.
+          /usr/bin/caffeinate -i -s -w "$PPID" -t 7200 </dev/null >/dev/null 2>&1 &
+
       - name: 检出仓库
         uses: actions/checkout@v4
         with:

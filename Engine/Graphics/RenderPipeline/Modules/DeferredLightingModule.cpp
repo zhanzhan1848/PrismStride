@@ -8,6 +8,8 @@
 #include "Graphics/RenderGraph/RenderGraph.h"
 #include "Graphics/RenderGraph/RenderGraphBuilder.h"
 #include "Graphics/Lumen/SSAO/LumenSSAOPass.h"
+#include <algorithm>
+#include <cstdlib>
 #include <cstring>
 
 namespace prism::graphics {
@@ -1231,44 +1233,62 @@ DeferredLightingOutputs DeferredLightingModule::AddPasses(rendergraph::RenderGra
                     r->bindings.push_back({"deferred", r->pass, cbIdx, 7u, sets[0], last_bound_ssao_[cbIdx]});
             });
     } else {
-        graph.AddPass<PassData>("DeferredLighting",
-            rendergraph::RGPassType::Graphics,
-            rendergraph::RGPassCategory::Lighting,
-            [deferredRG, environmentRG, clearSentinel, declareReads](PassData& data, rendergraph::RenderGraphBuilder& builder) {
-                builder.SideEffect();
-                data.output = builder.Write(deferredRG, ResourceState::RenderTarget);
-                if (environmentRG.IsValid())
-                    data.environment = builder.Write(environmentRG, ResourceState::RenderTarget);
-                declareReads(builder);
+        // Metal may spend most of a world frame tracing sky visibility in
+        // one fullscreen encoder. Keep the original pixel shader, viewport
+        // and sample order. Only the last band publishes the complete MRTs.
+        auto addBand = [&](u32 y, u32 rows, bool last) {
+            graph.AddPass<PassData>(last ? "DeferredLighting" : "WorldSkyBand." + std::to_string(y),
+                rendergraph::RGPassType::Graphics,
+                rendergraph::RGPassCategory::Lighting,
+                [deferredRG, environmentRG, clearSentinel, declareReads, y](PassData& data, rendergraph::RenderGraphBuilder& builder) {
+                    builder.SideEffect();
+                    data.output = builder.Write(deferredRG, ResourceState::RenderTarget);
+                    if (environmentRG.IsValid())
+                        data.environment = builder.Write(environmentRG, ResourceState::RenderTarget);
+                    declareReads(builder);
 
-                rendergraph::RGRenderPassDesc rpDesc;
-                rpDesc.colors.push_back({
-                    .texture = data.output,
-                    .loadOp = clearSentinel ? LoadAction::Clear : LoadAction::DontCare,
-                    .storeOp = StoreAction::Store,
-                    .clearColor = { clearSentinel ? math::v4{0.25f, 0.5f, 0.75f, 1.0f} : math::v4{0, 0, 0, 1} }
+                    rendergraph::RGRenderPassDesc rpDesc;
+                    rpDesc.colors.push_back({
+                        .texture = data.output,
+                        .loadOp = y ? LoadAction::Load : (clearSentinel ? LoadAction::Clear : LoadAction::DontCare),
+                        .storeOp = StoreAction::Store,
+                        .clearColor = { clearSentinel ? math::v4{0.25f, 0.5f, 0.75f, 1.0f} : math::v4{0, 0, 0, 1} }
+                    });
+                    if (environmentRG.IsValid())
+                        rpDesc.colors.push_back({.texture = data.environment, .loadOp = y ? LoadAction::Load : LoadAction::DontCare,
+                            .storeOp = StoreAction::Store, .clearColor = {math::v4{0, 0, 0, 0}}});
+                    builder.DeclareRenderPass(rpDesc);
+                },
+                [this, inputs, cbIdx, auditBuffer, y, rows, last](const PassData&, rendergraph::RenderGraphContext& context) {
+                    auto cmd = context.cmdBuffer;
+                    if (world_lights_ && inputs.world_lights.table == handles::INVALID_RESOURCE) return;
+                    if (!y) {
+                        auto screen = screen_sun_cache_ ? screen_sun_bindings_[cbIdx] : ScreenSunBinding{};
+                        last_bound_ssao_[cbIdx] = UpdateLightingBindings(
+                            inputs, cbIdx, screen, auditBuffer ? *auditBuffer : handles::INVALID_RESOURCE);
+                    }
+
+                    cmd->SetViewport({{0, 0}, {static_cast<float>(render_width_), static_cast<float>(render_height_)}, 0, 1});
+                    cmd->SetScissor({{0, static_cast<s32>(y)}, {render_width_, rows}});
+                    cmd->BindGraphicsPipeline(pipeline_);
+                    const DescriptorSetHandle sets[] = { descriptor_sets_[cbIdx] };
+                    cmd->BindDescriptorSets(PipelineBindPoint::Graphics, layout_, 0, 1, sets, 0, nullptr);
+                    cmd->Draw(3, 0, 1, 0);
+                    if (auto* r = p0rg::Match(context.graph); last && r)
+                        r->bindings.push_back({"deferred", r->pass, cbIdx, 7u, sets[0], last_bound_ssao_[cbIdx]});
                 });
-                if (environmentRG.IsValid())
-                    rpDesc.colors.push_back({.texture = data.environment, .loadOp = LoadAction::DontCare,
-                        .storeOp = StoreAction::Store, .clearColor = {math::v4{0, 0, 0, 0}}});
-                builder.DeclareRenderPass(rpDesc);
-            },
-            [this, inputs, cbIdx, auditBuffer](const PassData&, rendergraph::RenderGraphContext& context) {
-                auto cmd = context.cmdBuffer;
-                if (world_lights_ && inputs.world_lights.table == handles::INVALID_RESOURCE) return;
-                ScreenSunBinding screen = screen_sun_cache_ ? screen_sun_bindings_[cbIdx] : ScreenSunBinding{};
-                const ResourceHandle ssaoTex = UpdateLightingBindings(inputs, cbIdx, screen,
-                                                                      auditBuffer ? *auditBuffer : handles::INVALID_RESOURCE);
-
-                cmd->SetViewport({{0, 0}, {static_cast<float>(render_width_), static_cast<float>(render_height_)}, 0, 1});
-                cmd->SetScissor({{0, 0}, {render_width_, render_height_}});
-                cmd->BindGraphicsPipeline(pipeline_);
-                const DescriptorSetHandle sets[] = { descriptor_sets_[cbIdx] };
-                cmd->BindDescriptorSets(PipelineBindPoint::Graphics, layout_, 0, 1, sets, 0, nullptr);
-                cmd->Draw(3, 0, 1, 0);
-                if (auto* r = p0rg::Match(context.graph))
-                    r->bindings.push_back({"deferred", r->pass, cbIdx, 7u, sets[0], ssaoTex});
-            });
+        };
+        u32 bandHeight = render_height_;
+        if (device_->GetPlatform() == RHIPlatform::Metal && world_lights_ && inputs.world_lights.sky_samples) {
+            if (const char* value = std::getenv("PRIMAL_METAL_WORLD_SKY_ROWS")) {
+                const long rows = std::strtol(value, nullptr, 10);
+                if (rows > 0 && rows < render_height_) bandHeight = static_cast<u32>(rows);
+            }
+        }
+        for (u32 y = 0; y < render_height_; y += bandHeight) {
+            const u32 rows = std::min(bandHeight, render_height_ - y);
+            addBand(y, rows, y + rows == render_height_);
+        }
     }
     if (auditBuffer) {
         struct ReadSunAudit {};

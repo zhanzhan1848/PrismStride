@@ -429,6 +429,10 @@ MTL::RenderPipelineDescriptor* MetalPipeline::CreateRenderPipelineDescriptor(con
 
     if (vs) pipelineDesc->setVertexFunction(vs->GetFunction());
     if (ps) pipelineDesc->setFragmentFunction(ps->GetFunction());
+    if (device_.GetDesc().enableDebug) {
+        auto* fn = ps && ps->GetFunction() ? ps->GetFunction() : vs->GetFunction();
+        pipelineDesc->setLabel(fn->name());
+    }
 
     // Vertex Descriptor
     if (vertexDesc) {

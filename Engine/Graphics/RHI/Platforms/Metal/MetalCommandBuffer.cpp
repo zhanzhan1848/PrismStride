@@ -977,6 +977,12 @@ void MetalCommandBuffer::BindGraphicsPipeline(PipelineHandle pipeline) {
     if (mtlPipeline && mtlPipeline->GetRenderPipelineState()) {
         MTL::RenderCommandEncoder* encoder = static_cast<MTL::RenderCommandEncoder*>(currentEncoder_);
         encoder->setRenderPipelineState(mtlPipeline->GetRenderPipelineState());
+        if (metalDevice.GetDesc().enableDebug) {
+            if (auto* name = mtlPipeline->GetRenderPipelineState()->label()) {
+                encoder->setLabel(name);
+                encoder->insertDebugSignpost(name);
+            }
+        }
         renderPSOBound_ = true;
         currentGraphicsPipeline_ = pipeline;
         

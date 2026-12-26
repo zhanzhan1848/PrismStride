@@ -76,12 +76,14 @@ public:
     bool beginCalled = false;
     bool endCalled = false;
     bool submitCalled = false;
+    bool endSucceeds = true;
+    bool submitSucceeds = true;
 
     // Implement pure virtuals
     bool resetImpl() override { resetCalled = true; return true; }
     bool beginImpl() override { beginCalled = true; return true; }
-    bool endImpl() override { endCalled = true; return true; }
-    bool submitImpl(uint32_t) override { submitCalled = true; return true; }
+    bool endImpl() override { endCalled = true; return endSucceeds; }
+    bool submitImpl(uint32_t) override { submitCalled = true; return submitSucceeds; }
     bool waitForCompletionImpl() override { return true; }
     
     void BeginRenderPass(const RenderPassDesc&) override { beginRenderPassCount++; }
@@ -136,7 +138,7 @@ public:
 class MockRHIDevice : public RHIDevice<MockRHIDevice> {
 public:
     MockCommandBuffer* mockCmdBuffer{nullptr};
-    u32 waitsToFail{}, waitCalls{}, beginCalls{};
+    u32 waitsToFail{}, waitCalls{}, beginCalls{}, endCalls{};
     bool poolsReady = true;
     bool TryBeginFrame() override { return poolsReady && RHIDeviceBase::TryBeginFrame(); }
     u64 FrameCount() const { return frameCount_; }
@@ -165,7 +167,7 @@ public:
     double getTimestampPeriodImpl() const { return 1.0; }
     void waitIdleImpl() const {}
     void beginFrameImpl() { ++beginCalls; }
-    void endFrameImpl() {}
+    void endFrameImpl() { ++endCalls; }
     void presentImpl() {}
     void queryDeviceInfo(DeviceInfo&) {}
     
@@ -359,6 +361,7 @@ TestResult TestFrameHostWithoutForwardRenderer() {
     struct Probe final : MockRHIDevice {
         std::array<std::unique_ptr<Command>, MAX_FRAMES_IN_FLIGHT> commands;
         std::unordered_set<SyncHandle> live;
+        u32 commandsCreated{}, commandsReleased{};
         u32 syncAttempts{}, failAt{}, submissions{}, textures{}, depth{}, shadows{}, buffersCreated{}, layouts{};
         SyncHandle waited{handles::INVALID_SYNC};
         bool badRelease{}, tempShadowLive{}, rejectShadowCube{};
@@ -370,12 +373,14 @@ TestResult TestFrameHostWithoutForwardRenderer() {
                 auto& cmd = commands[i];
                 if (!cmd || cmd->GetHandle() == handles::INVALID_COMMAND_BUFFER) {
                     cmd = std::make_unique<Command>(*this, 70000 + i);
+                    ++commandsCreated;
                     return cmd->GetHandle();
                 }
             }
             return handles::INVALID_COMMAND_BUFFER;
         }
         void DestroyCommandBuffer(CommandBufferHandle h) override {
+            ++commandsReleased;
             if (auto* command = rhi::GetCommandBuffer(h)) command->Destroy();
             else badRelease = true;
         }
@@ -426,7 +431,7 @@ TestResult TestFrameHostWithoutForwardRenderer() {
         bool Drained() const {
             for (const auto& cmd : commands)
                 if (cmd && cmd->GetHandle() != handles::INVALID_COMMAND_BUFFER) return false;
-            return !badRelease && !mockSwapChain && live.empty() && !tempShadowLive;
+            return commandsReleased == commandsCreated && !badRelease && !mockSwapChain && live.empty() && !tempShadowLive;
         }
     } device;
     RenderSystem system;
@@ -504,7 +509,10 @@ TestResult TestFrameHostWithoutForwardRenderer() {
                     system.GetCurrentFrameIndex() == (slot + 1) % MAX_FRAMES_IN_FLIGHT && device.FrameCount() == frame + 1,
                     "Present uses the caller's semaphore and advances exactly once");
     }
-    system.Shutdown();
+    device.waitsToFail = 1;
+    TEST_ASSERT(!system.TryShutdown() && device.mockSwapChain && device.live.size() == 2 * MAX_FRAMES_IN_FLIGHT,
+                "An unconfirmed submission retains the commands, fences and acquired targets");
+    TEST_ASSERT(system.TryShutdown(), "Retry shutdown after slot fences complete");
     system.Shutdown();
     TEST_ASSERT(device.Drained() && !system.HasForwardRenderer() && !device.textures && !device.buffersCreated &&
                 !device.layouts && system.GetFrameFence(0) == handles::INVALID_SYNC, "No forward allocations or frame leaks");
@@ -555,11 +563,12 @@ TestResult TestFrameFenceTimeout() {
                 device.mockSwapChain->acquireCalls == 2 && !device.mockSwapChain->presentCalled &&
                 !slots.CanReuse(0, 0), "pool rejection cannot advance frames or publish slot completion");
     const auto rejectedSerial = slots.Serial(0);
+    system.Resize(info.width, info.height);
     device.poolsReady = true;
     device.waitsToFail = 1;
     TEST_ASSERT(system.BeginFrame(image, fence) && device.beginCalls == 1 && device.FrameCount() == 1 &&
-                device.mockSwapChain->acquireCalls == 3 && slots.CanReuse(0, rejectedSerial) &&
-                fence == system.GetFrameFence(0) && image == 999, "retry uses the same slot after completion");
+                device.mockSwapChain->acquireCalls == 2 && slots.CanReuse(0, rejectedSerial) &&
+                fence == system.GetFrameFence(0) && image == 999, "retry consumes the original acquired image");
     system.EndFrame();
     TEST_ASSERT(system.GetCurrentFrameIndex() == 1, "advance only the acquired frame");
     system.Shutdown();
@@ -580,6 +589,35 @@ TestResult TestRenderSystemInit() {
     
     system.Shutdown();
     
+    return TestResult::Passed;
+}
+
+TestResult TestForwardFrameFailure() {
+    for (bool failSubmit : {false, true}) {
+        MockRHIDevice device;
+        RenderSystem system;
+        RenderSystemInitInfo info{};
+        info.device = &device;
+        info.window = (prism::platform::window_handle)1;
+        info.width = 800;
+        info.height = 600;
+        TEST_ASSERT(system.Initialize(info), "Initialize built-in frame host");
+        auto* cmd = device.mockCmdBuffer;
+        cmd->endSucceeds = failSubmit;
+        cmd->submitSucceeds = false;
+        RenderScene scene;
+        RenderView view;
+        system.Render(scene, view);
+        system.Render(scene, view);
+        TEST_ASSERT(cmd->endCalled && cmd->submitCalled == failSubmit && !device.mockSwapChain->presentCalls &&
+                    !system.GetCurrentFrameIndex() && !device.FrameSlotCompletions().CanReuse(0, 0),
+                    "No presentation or slot publication after End or Submit fails");
+        TEST_ASSERT(device.waitCalls == 1 && device.mockSwapChain->acquireCalls == 1 &&
+                    device.beginCalls == 1 && device.endCalls == 1,
+                    "Close the device frame once, without reusing a failed fence or acquired image");
+        system.Shutdown();
+        TEST_ASSERT(!device.mockCmdBuffer && !device.mockSwapChain, "Retire the failed slot on shutdown");
+    }
     return TestResult::Passed;
 }
 
@@ -693,6 +731,7 @@ int main() {
     suite.AddTestCase(Engine::Test::TestCase("FrameHostWithoutForwardRenderer", TestFrameHostWithoutForwardRenderer));
     
     suite.AddTestCase(Engine::Test::TestCase("TestRenderSystemInit", TestRenderSystemInit));
+    suite.AddTestCase(Engine::Test::TestCase("ForwardFrameFailure", TestForwardFrameFailure));
     suite.AddTestCase(Engine::Test::TestCase("TestRenderSystemRender", TestRenderSystemRender));
     
     const auto runStats = suite.RunAllTests();

@@ -483,14 +483,9 @@ bool MetalTexture::updateRegion(const void* data, u64 size, const TextureRegionU
         }
         MetalStagingAllocator::Allocation alloc = allocator.Allocate(size, 256);
         if (alloc.overflow) {
-            // 排干队列后重试一次(对齐 Vulkan 侧 overflow 约定)
-            allocator.FlushBlocking();
-            alloc = allocator.Allocate(size, 256);
-            if (alloc.overflow) {
-                PRIMAL_LOG_STREAM(Error, "RHI") << "[MetalTexture] updateRegion: staging pool overflow, size="
-                          << size << std::endl;
-                return false;
-            }
+            PRIMAL_LOG_STREAM(Error, "RHI") << "[MetalTexture] updateRegion: staging allocation failed, size="
+                      << size << std::endl;
+            return false;
         }
         std::memcpy(alloc.cpuPtr, data, size);
         allocator.QueueBlit_Texture(alloc, mtlTexture_,

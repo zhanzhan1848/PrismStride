@@ -10,6 +10,7 @@
 #pragma once
 
 #include "MetalCommon.h"
+#include "MetalStagingAllocator.h"
 #include "../../Core/RHICommand.h"
 #include <Metal/Metal.hpp>
 
@@ -117,6 +118,7 @@ public:
     void MemoryBarrier(PipelineStage srcStageMask, PipelineStage dstStageMask, AccessFlag srcAccessMask, AccessFlag dstAccessMask) override;
 
 private:
+    SyncHandle signalFence_{handles::INVALID_SYNC};
     SyncHandle guardEventHandle_ = handles::INVALID_SYNC;
     u64 guardValue_ = 0;
 
@@ -148,6 +150,7 @@ public:
 
 private:
     MTL::CommandBuffer* mtlCommandBuffer_{nullptr}; ///< Metal命令缓冲区
+    MetalStagingAllocator::Batch uploads_;
     NS::AutoreleasePool* pool_{nullptr};            ///< 自动释放池
      // 并行渲染支持
     MTL::ParallelRenderCommandEncoder* parallelRenderEncoder_{nullptr};

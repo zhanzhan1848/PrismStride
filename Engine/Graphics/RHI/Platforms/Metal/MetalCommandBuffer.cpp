@@ -55,6 +55,7 @@ bool MetalCommandBuffer::Initialize() {
 }
 
 void MetalCommandBuffer::destroyImpl() {
+    if (!uploads_.empty()) static_cast<MetalDevice&>(device_).GetStagingAllocator().Cancel(uploads_);
     if (isSecondary_) {
         // Secondary buffers don't own the encoder or command buffer
         currentEncoder_ = nullptr;
@@ -91,10 +92,14 @@ void MetalCommandBuffer::destroyImpl() {
 }
 
 bool MetalCommandBuffer::resetImpl() {
+    if (!uploads_.empty()) static_cast<MetalDevice&>(device_).GetStagingAllocator().Cancel(uploads_);
     // Release existing resources but keep the object ready for Begin()
     // Do NOT call destroyImpl() as it destroys the guardEventHandle_ which is needed for reuse
     
     // Reset state tracking
+    waitSemaphores_.clear();
+    signalSemaphores_.clear();
+    signalFence_ = handles::INVALID_SYNC;
     currentPrimitiveType_ = MTL::PrimitiveTypeTriangle;
     currentIndexType_ = MTL::IndexTypeUInt32;
     currentIndexBuffer_ = nullptr;
@@ -187,9 +192,7 @@ bool MetalCommandBuffer::beginImpl() {
     // 先编码当前 pending staging blits,使 Begin 之前排队的上传(如加载期
     // updateData/updateRegion)先于本 cmdbuf 的用户 pass 执行。录制期间
     // 排队的 blits 仍由 submitImpl 在提交时编码(下一 cmdbuf 可见,同 Vulkan)。
-    metalDevice.GetStagingAllocator().EncodePendingBlits(mtlCommandBuffer_);
-
-    return true;
+    return metalDevice.GetStagingAllocator().EncodePendingBlits(mtlCommandBuffer_, uploads_);
 }
 
 bool MetalCommandBuffer::endImpl() {
@@ -219,22 +222,42 @@ bool MetalCommandBuffer::submitImpl(u32 waitFlags) {
     // Defensive: ensure no encoder is active before commit
     endCurrentEncoder();
 
-    // Process wait semaphores
-    for (const auto& semInfo : waitSemaphores_) {
-        MetalDevice& metalDevice = static_cast<MetalDevice&>(device_);
-        MetalSync* sync = metalDevice.GetSync(semInfo.semaphore);
-        if (sync && sync->GetNativeEvent()) {
-            mtlCommandBuffer_->encodeWait(sync->GetNativeEvent(), semInfo.value);
-        }
+    auto& metalDevice = static_cast<MetalDevice&>(device_);
+    auto* fence = metalDevice.GetSync(signalFence_);
+    if (signalFence_ != handles::INVALID_SYNC && (!fence || !fence->GetNativeEvent())) return false;
+    for (const auto& semInfo : signalSemaphores_) {
+        auto* sync = metalDevice.GetSync(semInfo.semaphore);
+        if (!sync || !sync->GetNativeEvent()) return false;
     }
 
-    // Process signal semaphores
+    // The work is already encoded. A wait appended to it would let the
+    // earlier draws run first. Precede it on this queue only for unsatisfied waits.
+    MTL::CommandBuffer* waits = nullptr;
+    for (const auto& semInfo : waitSemaphores_) {
+        auto* sync = metalDevice.GetSync(semInfo.semaphore);
+        if (!sync || !sync->GetNativeEvent()) return false;
+        if (sync->GetSignaledValue() >= semInfo.value) continue;
+        if (!waits) waits = mtlCommandBuffer_->commandQueue()->commandBuffer();
+        if (!waits) return false;
+        waits->encodeWait(sync->GetNativeEvent(), semInfo.value);
+    }
+
+    // Uploads queued since Begin belong to this submission. Its completion
+    // fence must cover these blits as well as all GPU semaphore signals.
+    if (!metalDevice.GetStagingAllocator().EncodePendingBlits(mtlCommandBuffer_, uploads_)) return false;
+    if (!uploads_.empty()) {
+        // The RHI command may be reset or destroyed before GPU completion.
+        auto batch = std::make_shared<MetalStagingAllocator::Batch>();
+        batch->swap(uploads_);
+        mtlCommandBuffer_->addCompletedHandler([batch](MTL::CommandBuffer*) { batch->clear(); });
+    }
     for (const auto& semInfo : signalSemaphores_) {
-        MetalDevice& metalDevice = static_cast<MetalDevice&>(device_);
-        MetalSync* sync = metalDevice.GetSync(semInfo.semaphore);
-        if (sync && sync->GetNativeEvent()) {
-            mtlCommandBuffer_->encodeSignalEvent(sync->GetNativeEvent(), semInfo.value);
-        }
+        auto* sync = metalDevice.GetSync(semInfo.semaphore);
+        mtlCommandBuffer_->encodeSignalEvent(sync->GetNativeEvent(), semInfo.value);
+    }
+    if (fence) {
+        fence->TrackFenceSubmission(mtlCommandBuffer_);
+        mtlCommandBuffer_->encodeSignalEvent(fence->GetNativeEvent(), fence->AcquireNextSignalValue());
     }
 
     // Add completion handler for GPU timing - REMOVED due to Use-After-Free risk
@@ -292,6 +315,7 @@ bool MetalCommandBuffer::submitImpl(u32 waitFlags) {
         }
     });
 
+    if (waits) waits->commit();
     mtlCommandBuffer_->commit();
     
     return true;

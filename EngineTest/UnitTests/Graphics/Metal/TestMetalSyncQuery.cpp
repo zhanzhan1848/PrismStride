@@ -9,10 +9,12 @@
  */
 
 #include "../../TestFramework.h"
+#include "Graphics/RHI/Platforms/Metal/MetalCommandBuffer.h"
 #include "Graphics/RHI/Platforms/Metal/MetalDevice.h"
 #include "Graphics/RHI/Platforms/Metal/MetalSync.h"
 #include "Graphics/RHI/Platforms/Metal/MetalQuery.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <thread>
@@ -229,10 +231,115 @@ TestResult TestMetalSync_Wait_CrossThreadSignal() {
     return TestResult::Passed;
 }
 
+TestResult TestMetalSubmitFenceOrdering() {
+    MetalDevice* device = CreateTestDevice();
+    TEST_ASSERT(device, "Create Metal device");
+    QueueSubmitInfo info{};
+    info.cmdBuffer = device->CreateCommandBuffer(CommandQueueType::Graphics);
+    info.waitSemaphore = device->CreateSync();
+    info.signalSemaphore = device->CreateSync();
+    info.signalFence = device->CreateSync();
+    const auto markerHandle = device->CreateSync();
+    auto* cmd = device->GetCommandBuffer(info.cmdBuffer);
+    auto* gate = device->GetSync(info.waitSemaphore);
+    auto* signal = device->GetSync(info.signalSemaphore);
+    auto* fence = device->GetSync(info.signalFence);
+    auto* marker = device->GetSync(markerHandle);
+    TEST_ASSERT(cmd && gate && signal && fence && marker && cmd->Begin(), "Begin gated command");
+    cmd->GetNative()->encodeSignalEvent(marker->GetNativeEvent(), 1);
+    TEST_ASSERT(cmd->End(), "End gated command");
+
+    // Keep the GPU wait unsatisfied long enough to observe a misplaced fence.
+    // Release it before checking any result so a failing test can drain.
+    const bool submitted = device->Submit(info);
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    const bool pending = fence->GetWaitTarget() == 1 && fence->GetSignaledValue() == 0 &&
+                         signal->GetSignaledValue() == 0 && marker->GetSignaledValue() == 0;
+    gate->Signal(1);
+    const bool completed = submitted && device->WaitForSync(info.signalFence, 2000) &&
+                           cmd->WaitForCompletion() && signal->GetSignaledValue() == 1 &&
+                           marker->GetSignaledValue() == 1;
+
+    // Consume the first signal on another queue. Repeat with the same binary
+    // semaphores while the second producer is still blocked.
+    QueueSubmitInfo read{};
+    read.cmdBuffer = device->CreateCommandBuffer(CommandQueueType::Compute);
+    read.waitSemaphore = info.signalSemaphore;
+    auto* consumer = device->GetCommandBuffer(read.cmdBuffer);
+    const auto observedHandle = device->CreateSync();
+    auto* observed = device->GetSync(observedHandle);
+    auto observe = [&](uint64_t value) {
+        if (!consumer || !observed || !consumer->Begin()) return false;
+        consumer->GetNative()->encodeSignalEvent(observed->GetNativeEvent(), value);
+        return consumer->End() && device->Submit(read);
+    };
+    const bool first = completed && observe(1) && consumer->WaitForCompletion();
+    const bool second = first && cmd->Reset() && cmd->Begin() && cmd->End() && device->Submit(info) &&
+                        consumer->Reset() && observe(2);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    const bool held = second && signal->GetSignaledValue() == 1 && observed->GetSignaledValue() == 1;
+    gate->Signal(2);
+    const bool released = second && cmd->WaitForCompletion() && consumer->WaitForCompletion() &&
+                          signal->GetSignaledValue() == 2 && observed->GetSignaledValue() == 2;
+    device->DestroyCommandBuffer(read.cmdBuffer);
+    device->DestroySync(observedHandle);
+    device->DestroyCommandBuffer(info.cmdBuffer);
+    device->DestroySync(markerHandle);
+    device->DestroySync(info.waitSemaphore);
+    device->DestroySync(info.signalSemaphore);
+    device->DestroySync(info.signalFence);
+    device->Shutdown();
+    delete device;
+    TEST_ASSERT(completed, "Releasing the wait must complete the command, semaphore and fence");
+    TEST_ASSERT(pending, "Work, semaphore and fence must remain pending until the GPU wait is released");
+    TEST_ASSERT(held && released, "The second compute wait must consume the second graphics signal");
+    return TestResult::Passed;
+}
+
+TestResult TestMetalStagingLifetime() {
+    MetalDevice* device = CreateTestDevice();
+    TEST_ASSERT(device, "Create Metal device");
+    auto& pages = device->GetStagingAllocator();
+    pages.Shutdown();
+    pages.Initialize(device->GetNativeDevice(), device->GetTransferQueue(), 256);
+    auto dst = NS::TransferPtr(device->GetNativeDevice()->newBuffer(1024, MTL::ResourceStorageModeShared));
+    auto queue = [&](uint32_t offset, uint32_t value, uint32_t size) {
+        auto upload = pages.Allocate(size);
+        if (upload.overflow) return false;
+        std::fill_n(static_cast<uint32_t*>(upload.cpuPtr), size / 4, value);
+        pages.QueueBlit_Buffer(upload, dst.get(), offset, size);
+        return true;
+    };
+    QueueSubmitInfo info{};
+    info.cmdBuffer = device->CreateCommandBuffer(CommandQueueType::Graphics);
+    auto* cmd = device->GetCommandBuffer(info.cmdBuffer);
+    TEST_ASSERT(dst && cmd && queue(0, 11, 256) && cmd->Begin(), "Encode the first full page");
+    pages.FlushBlocking(); // No transfer-queue work can retire this graphics recording.
+    TEST_ASSERT(queue(256, 22, 256) && cmd->End() && device->Submit(info) && cmd->WaitForCompletion(),
+                "The second upload must not overwrite the first");
+    auto* data = static_cast<const uint32_t*>(dst->contents());
+    const bool intact = data[0] == 11 && data[63] == 11 && data[64] == 22 && data[127] == 22;
+    TEST_ASSERT(queue(512, 33, 512) && cmd->Reset() && cmd->Begin() && cmd->End(),
+                "Record an upload larger than the page");
+    TEST_ASSERT(cmd->Reset(), "Discard before submission");
+    pages.BeginFrame();
+    TEST_ASSERT(cmd->Begin() && cmd->End() && device->Submit(info) && cmd->WaitForCompletion(),
+                "Retry queued upload on the next frame");
+    const bool retried = data[128] == 33 && data[255] == 33;
+    device->DestroyCommandBuffer(info.cmdBuffer);
+    device->Shutdown();
+    delete device;
+    TEST_ASSERT(intact, "First staging page changed before the GPU read it");
+    TEST_ASSERT(retried, "Discard lost a pending oversized upload");
+    return TestResult::Passed;
+}
+
 // 注册测试套件
 void RegisterMetalSyncQueryTests() {
     auto suite = std::make_shared<TestSuite>("MetalSyncQueryTests");
     suite->AddTestCase(TestCase("MetalSync", TestMetalSync));
+    suite->AddTestCase(TestCase("MetalSubmitFenceOrdering", TestMetalSubmitFenceOrdering));
+    suite->AddTestCase(TestCase("MetalStagingLifetime", TestMetalStagingLifetime));
     suite->AddTestCase(TestCase("MetalQueryPool", TestMetalQueryPool));
     // PR3: MetalSync 完善 — 新 API 测试
     suite->AddTestCase(TestCase("MetalSync_NewApi_ReadWrite",         TestMetalSync_NewApi_ReadWrite));

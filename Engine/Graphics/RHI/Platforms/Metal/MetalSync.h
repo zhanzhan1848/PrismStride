@@ -93,6 +93,10 @@ public:
     u64 AcquireNextSignalValue() { return ++waitTarget_; }
     /// 当前应等待的目标值(0 = 从未提交过 signalFence,视为已完成)
     u64 GetWaitTarget() const { return waitTarget_; }
+    // QueueSubmitInfo binary waits consume one signal each. A consumer can
+    // be submitted before its producer, so keep their ordinals independent.
+    u64 NextBinaryWait() const { return consumed_ + 1; }
+    void ConsumeBinaryWait() { ++consumed_; }
 
     // Keep the native submission alive for timeout diagnostics even when the
     // RHI command-buffer wrapper is recycled. No ownership of the wrapper.
@@ -101,6 +105,7 @@ public:
 private:
     MTL::SharedEvent* event_{nullptr}; ///< Metal 共享事件对象
     u64 waitTarget_{0};                ///< signalFence 提交的递增目标值
+    u64 consumed_{0};
     MTL::CommandBuffer* fenceSubmission_{nullptr};
     u64 reportedTimeoutTarget_{0};
 };

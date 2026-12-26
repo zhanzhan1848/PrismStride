@@ -131,7 +131,9 @@ bool RenderSystem::Initialize(const RenderSystemInitInfo& info) {
     return true;
 }
 
-void RenderSystem::Shutdown() {
+void RenderSystem::Shutdown() { (void)TryShutdown(); }
+
+bool RenderSystem::TryShutdown() {
     // R10-B 幂等守卫：device_ 为空 = 从未初始化（Initialize 第一步即失败）
     // 或已完成过一次 Shutdown（末尾置空 device_）——两种状态都没有待清理
     // 资源，直接返回。二次 Shutdown 不再空跑 forwardRenderer_/容器循环；
@@ -140,9 +142,34 @@ void RenderSystem::Shutdown() {
         PRIMAL_LOG_STREAM(Info, "RHI")
             << "[RenderSystem] Shutdown skipped (no device — already shut down or never initialized)"
             << std::endl;
-        return;
+        return true;
     }
     PRIMAL_LOG_STREAM(Info, "RHI") << "[RenderSystem] Shutdown Start" << std::endl;
+
+    // Keep the command's fence alive until the last use of its attachments.
+    // A D3D12 ExecuteCommandLists can succeed even when Signal fails.
+    bool needsIdle = false;
+    const bool d3d12 = device_->GetPlatform() == rhi::RHIPlatform::D3D12;
+    for (u32 i = 0; i < cmdBuffers_.size(); ++i) {
+        const auto* cmd = cmdBuffers_[i];
+        if (d3d12 &&
+            ((!cmd && forward_ready_) || (cmd && cmd->GetState() == rhi::CommandBufferState::RecordingEnded)))
+            needsIdle = true;
+        if (cmd && cmd->GetState() == rhi::CommandBufferState::Submitted &&
+            !device_->WaitForSync(frameFences_[i], 5000)) {
+            if (d3d12) {
+                // The queue's internal fence can succeed before the host fence fails.
+                needsIdle = true;
+                continue;
+            }
+            PRIMAL_LOG_STREAM(Error, "RHI") << "RenderSystem shutdown waiting for frame slot " << i;
+            return false;
+        }
+    }
+    if (needsIdle && !device_->WaitIdleConfirmed()) {
+        PRIMAL_LOG_STREAM(Error, "RHI") << "RenderSystem shutdown deferred until graphics completion";
+        return false;
+    }
     if (forward_ready_) {
         forwardRenderer_.Shutdown();
         forward_ready_ = false;
@@ -162,13 +189,9 @@ void RenderSystem::Shutdown() {
     }
     
     PRIMAL_LOG_STREAM(Info, "RHI") << "[RenderSystem] Destroying CommandBuffers" << std::endl;
-    for (u32 i = 0; i < cmdBuffers_.size(); ++i) {
-        if (cmdBuffers_[i]) {
-            cmdBuffers_[i]->Destroy();
-            cmdBuffers_[i] = nullptr;
-        }
-        cmdBufferHandles_[i] = rhi::handles::INVALID_COMMAND_BUFFER;
-    }
+    // The device owns both the command registry entry and its allocator slot.
+    for (auto handle : cmdBufferHandles_)
+        if (handle != rhi::handles::INVALID_COMMAND_BUFFER) device_->DestroyCommandBuffer(handle);
     cmdBufferHandles_.clear();
     cmdBuffers_.clear();
 
@@ -186,9 +209,11 @@ void RenderSystem::Shutdown() {
     imageSemaphores_.clear();
 
     currentFrameIndex_ = currentImageIndex_ = 0;
+    acquiredForRetry_ = false;
     frameTiming_ = {};
     device_ = nullptr;
     PRIMAL_LOG_STREAM(Info, "RHI") << "[RenderSystem] Shutdown End" << std::endl;
+    return true;
 }
 
 void RenderSystem::RegisterMaterialInstance(id::id_type id, std::shared_ptr<MaterialInstance> materialInstance) {
@@ -249,7 +274,19 @@ void RenderSystem::Wait(u32 frameIndex) {
 
 void RenderSystem::Resize(u32 width, u32 height) {
     if (swapChain_) {
+        const auto& current = swapChain_->GetDesc();
+        // A no-op resize keeps the acquired image and its pending semaphore wait.
+        if (acquiredForRetry_ && current.width == width && current.height == height) return;
         device_->WaitIdle();
+        if (acquiredForRetry_) {
+            // Resizing drops the held image. Its binary semaphore was never
+            // consumed by Submit and cannot be passed to Acquire again.
+            const auto replacement = device_->CreateSync();
+            if (replacement == rhi::handles::INVALID_SYNC) return;
+            device_->DestroySync(imageSemaphores_[currentFrameIndex_]);
+            imageSemaphores_[currentFrameIndex_] = replacement;
+            acquiredForRetry_ = false;
+        }
         swapChain_->Resize(width, height);
         if (!forward_ready_) return;
         
@@ -274,7 +311,7 @@ void RenderSystem::Resize(u32 width, u32 height) {
 bool RenderSystem::BeginFrame(rhi::ResourceHandle& outBackBuffer, rhi::SyncHandle& outSignalFence) {
     outBackBuffer = rhi::handles::INVALID_RESOURCE;
     outSignalFence = rhi::handles::INVALID_SYNC;
-    if (!device_ || !swapChain_) return false;
+    if (!device_ || !swapChain_ || cmdBuffers_.empty() || !cmdBuffers_[currentFrameIndex_]) return false;
     static const bool timingEnabled = [] { const char* e=std::getenv("PRIMAL_FRAME_TIMING");return e && std::strcmp(e,"1")==0; }();
     frameTiming_ = {};
     frameTiming_.enabled = timingEnabled;
@@ -301,7 +338,7 @@ bool RenderSystem::BeginFrame(rhi::ResourceHandle& outBackBuffer, rhi::SyncHandl
     // cascades into "image has not been acquired" errors on Submit/Present).
     const rhi::SyncHandle imageSem = imageSemaphores_[currentFrameIndex_];
     const auto acquireStart = timingEnabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    const bool acquired = swapChain_->AcquireNextImage(&currentImageIndex_, imageSem);
+    const bool acquired = acquiredForRetry_ || swapChain_->AcquireNextImage(&currentImageIndex_, imageSem);
     if (timingEnabled) {
         frameTiming_.acquireMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-acquireStart).count();
         frameTiming_.acquireSucceeded = acquired;
@@ -316,10 +353,12 @@ bool RenderSystem::BeginFrame(rhi::ResourceHandle& outBackBuffer, rhi::SyncHandl
     // acquisition will retry this slot without consuming another ring page.
     if (!device_->TryBeginFrame()) {
         // A second pool may still be in flight even though this frame fence
-        // completed. Do not publish the slot or any recording targets.
+        // completed. Keep the acquired image and its unconsumed semaphore.
+        acquiredForRetry_ = true;
         completions.Invalidate();
         return false;
     }
+    acquiredForRetry_ = false;
     outBackBuffer = swapChain_->GetBackBuffer(currentImageIndex_);
     outSignalFence = frameFences_[currentFrameIndex_];
     return true;
@@ -387,13 +426,17 @@ void RenderSystem::Render(RenderScene& scene, RenderView& view) {
     }
     ++frameCount;
 
-    if (cmdBuffers_.empty() || !cmdBuffers_[currentFrameIndex_]) {
-        PRIMAL_LOG_STREAM(Error, "RHI") << "RenderSystem: Invalid command buffer state." << std::endl;
-        return;
-    }
-
     rhi::RHICommandBuffer* cmdBuffer = cmdBuffers_[currentFrameIndex_];
     rhi::CommandBufferHandle cmdBufferHandle = cmdBufferHandles_[currentFrameIndex_];
+    // The image has been acquired. Neither a fresh acquire on its semaphore
+    // nor a wait on a potentially reset, unsignaled fence is safe. Retain the
+    // owning handle for Shutdown and stop this swapchain until reinitialized.
+    auto abandonFrame = [&](const char* operation) {
+        cmdBuffers_[currentFrameIndex_] = nullptr;
+        device_->FrameSlotCompletions().Invalidate();
+        device_->EndFrame();
+        PRIMAL_LOG_STREAM(Error, "RHI") << "RenderSystem " << operation << " failed, recreate frame host";
+    };
 
     // 0. Update GC
     auto gcStart = std::chrono::high_resolution_clock::now();
@@ -416,28 +459,22 @@ void RenderSystem::Render(RenderScene& scene, RenderView& view) {
     // 4. Command Buffer Recording
     auto recordStart = std::chrono::high_resolution_clock::now();
     
-    if (!cmdBuffer->Reset()) {
-        PRIMAL_LOG_STREAM(Error, "RHI") << "RenderSystem: Failed to reset command buffer." << std::endl;
-        return;
-    }
-
-    if (!cmdBuffer->Begin()) {
-        PRIMAL_LOG_STREAM(Error, "RHI") << "RenderSystem: Failed to begin command buffer." << std::endl;
-        return;
-    }
+    if (!cmdBuffer->Reset()) return abandonFrame("Reset");
+    if (!cmdBuffer->Begin()) return abandonFrame("Begin");
 
     // Forward Rendering
     const auto& swapDesc = swapChain_->GetDesc();
     forwardRenderer_.Render(cmdBuffer, scene, view, backBuffer, rhi::handles::INVALID_RESOURCE, depthStencilTexture_, materialInstances_, currentFrameIndex_, swapDesc.width, swapDesc.height);
-    cmdBuffer->End();
+    if (!cmdBuffer->End()) return abandonFrame("End");
     auto recordEnd = std::chrono::high_resolution_clock::now();
     
     // Submit
     rhi::QueueSubmitInfo submitInfo{};
     submitInfo.cmdBuffer = cmdBufferHandle;
-    submitInfo.signalFence = frameFences_[currentFrameIndex_]; // Use current frame fence
+    submitInfo.waitSemaphore = GetCurrentImageAvailableSemaphore();
+    submitInfo.signalFence = signalFence;
     auto submitStart = std::chrono::high_resolution_clock::now();
-    device_->Submit(submitInfo);
+    if (!device_->Submit(submitInfo)) return abandonFrame("Submit");
     auto submitEnd = std::chrono::high_resolution_clock::now();
     
     // 5. Present

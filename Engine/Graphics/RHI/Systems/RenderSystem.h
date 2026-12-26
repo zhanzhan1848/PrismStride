@@ -52,6 +52,7 @@ public:
      * @brief 关闭渲染系统
      */
     void Shutdown();
+    [[nodiscard]] bool TryShutdown();
 
     /**
      * @brief 执行渲染
@@ -200,6 +201,7 @@ private:
     utl::vector<rhi::SyncHandle> frameFences_; // CPU-GPU sync fences
     utl::vector<rhi::SyncHandle> imageSemaphores_; // T4.6.5 part 30.5: GPU-GPU acquire→draw semaphores
     u32 currentFrameIndex_{0};
+    bool acquiredForRetry_{};
     u32 currentImageIndex_{0}; // Index of the swapchain image acquired for the current frame
     FrameTiming frameTiming_{};
 

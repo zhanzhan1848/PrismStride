@@ -6,17 +6,14 @@
  *          blits into the active frame's command buffer.
  *
  * Lifecycle:
- *   - 4 frame pools (MAX_FRAMES_IN_FLIGHT=3 + 1 safety margin), each ~16MB
- *   - Each frame: BeginFrame() rotates to next pool and resets its bump offset
+ *   - BeginFrame() rotates pools. Only an unreferenced page can rewind.
  *   - Allocate(size) returns CPU-writable pointer from current frame's pool
- *   - QueueBlit_*() records pending blit into current frame's pending list
- *   - EncodePendingBlits(cmd) encodes all queued blits as a single blit encoder
- *     at the start of the frame's command buffer, then clears the queue
+ *   - QueueBlit_*() appends to the device queue, including between frames.
+ *   - Encoding transfers ownership to a command until cancellation or completion.
  *
  * Synchronization:
- *   - RenderSystem::BeginFrame waits on per-frame SharedEvent for frame N-3
- *   - After that wait, frame N-3's staging memory is GPU-safe to reclaim
- *   - We rotate to the next pool which was last used 4 frames ago — safe to bump
+ *   - A transfer flush cannot retire a graphics recording. If a page is full,
+ *     use a separate upload buffer with the same completion lifetime.
  *
  * Out-of-frame (asset load) callers:
  *   - FlushBlocking() helper allocates staging, queues blit, creates a one-shot
@@ -28,12 +25,17 @@
 
 #include "MetalCommon.h"
 #include "../../Core/RHITypes.h"
+#include <memory>
 #include <vector>
 
 namespace prism::graphics::rhi {
 
 class MetalStagingAllocator {
+    struct PendingBlit;
+    using Page = std::shared_ptr<MTL::Buffer>;
+    Page NewPage(u64 size);
 public:
+    using Batch = std::vector<PendingBlit>;
     static constexpr u32 FRAME_COUNT = MAX_FRAMES_IN_FLIGHT + 1; // 4
     // 64MB per frame——AI 生成大模型（20 万面蒙皮件）单块顶点上传可达 19.2MB+，
     // 16MB 池直接爆（RegisterMeshResource: CreateFromAsset failed → 实体无几何）。
@@ -42,9 +44,9 @@ public:
 
     struct Allocation {
         void*        cpuPtr        = nullptr;  // CPU-writable mapped pointer
-        MTL::Buffer* stagingBuffer = nullptr;  // Pool buffer containing this allocation
+        Page         stagingBuffer;
         u64          offset        = 0;        // Byte offset within stagingBuffer
-        bool         overflow      = false;    // True if pool was exhausted (caller must handle)
+        bool         overflow      = false;    // Allocation failed
     };
 
     MetalStagingAllocator() = default;
@@ -57,7 +59,7 @@ public:
      * @brief Initialize the per-frame ring pools
      * @param device Metal device (retained)
      * @param transferQueue Transfer queue (used by FlushBlocking; not retained — caller owns)
-     * @param poolSize Per-frame pool size in bytes (default 16MB)
+     * @param poolSize Per-frame pool size in bytes
      */
     void Initialize(MTL::Device* device, MTL::CommandQueue* transferQueue,
                     u64 poolSize = DEFAULT_POOL_SIZE);
@@ -68,10 +70,7 @@ public:
     void Shutdown();
 
     /**
-     * @brief Begin a new frame — rotate to next pool and reset its bump offset
-     * @details Must be called AFTER the per-frame fence wait completes (i.e.,
-     *          frame N-FRAME_COUNT's command buffer is GPU-complete).
-     *          Pending blit queue for the new frame is cleared.
+     * @brief Rotate the bump pool without dropping outstanding uploads.
      */
     void BeginFrame();
 
@@ -79,7 +78,7 @@ public:
      * @brief Allocate CPU-writable staging memory from the current frame's pool
      * @param size Bytes to allocate
      * @param alignment Byte alignment (default 256 — Metal minimum for buffer-to-texture blit)
-     * @return Allocation with cpuPtr + buffer + offset. If pool exhausted, Allocation.overflow=true.
+     * @return Allocation with cpuPtr + buffer + offset. Failure sets overflow.
      *
      * Caller writes data to cpuPtr, then calls QueueBlit_* to record the GPU copy.
      */
@@ -109,7 +108,8 @@ public:
      *          Must be called BEFORE any user render/compute passes on cmd so
      *          that staging uploads are visible to subsequent passes.
      */
-    void EncodePendingBlits(MTL::CommandBuffer* cmd);
+    [[nodiscard]] bool EncodePendingBlits(MTL::CommandBuffer* cmd, Batch& recording);
+    void Cancel(Batch& recording);
 
     /**
      * @brief Blocking flush — used when no per-frame command buffer is available
@@ -128,7 +128,7 @@ public:
 private:
     struct PendingBlit {
         // Source
-        MTL::Buffer*  srcBuffer  = nullptr;
+        Page          srcBuffer;
         u64           srcOffset  = 0;
 
         // Scene unload may release the RHI owner before the next encoder
@@ -156,15 +156,15 @@ private:
     };
 
     struct FramePool {
-        MTL::Buffer*              buffer  = nullptr;  // Shared-mode pool
+        Page                      buffer;
         u64                       offset  = 0;        // Current bump offset
         u64                       capacity = 0;
-        std::vector<PendingBlit>  pending;            // Per-frame blit queue
     };
 
     MTL::Device*         device_           = nullptr;  // Retained
     MTL::CommandQueue*   transferQueue_    = nullptr;  // Not retained (caller owns)
     FramePool            pools_[FRAME_COUNT];
+    Batch                pending_;
     u32                  currentFrame_     = 0;
     bool                 initialized_      = false;
 };

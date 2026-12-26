@@ -579,42 +579,28 @@ bool MetalDevice::ReloadShader(ShaderHandle shaderHandle, const void* data, size
 // === CRTP 实现接口 ===
 
 bool MetalDevice::submitImpl(const QueueSubmitInfo& info) {
-    MetalCommandBuffer* cmdBuf = commandBufferAllocator_.Get(static_cast<u32>(info.cmdBuffer));
-    if (cmdBuf) {
-        if (info.waitSemaphore != handles::INVALID_SYNC) {
-            // Default value 1 for binary semaphore simulation if not specified
-            cmdBuf->AddWaitSemaphore(info.waitSemaphore, 1);
-        }
-        if (info.signalSemaphore != handles::INVALID_SYNC) {
-            cmdBuf->AddSignalSemaphore(info.signalSemaphore, 1);
-        }
-
-        if (info.signalFence != handles::INVALID_SYNC) {
-            MetalSync* sync = GetSync(info.signalFence);
-            if (sync && sync->GetNativeEvent()) {
-                 // VT M0.5 修复:只记录递增目标值并编码 GPU 信号;不再 CPU 端
-                 // SetValue 预推进 signaledValue(旧实现使 WaitForSync 立即返回,
-                 // 完全不等 GPU — 详见 MetalSync.h 注释)。GPU 执行 encodeSignalEvent
-                 // 时 signaledValue 才真实推进。
-                 u64 nextVal = sync->AcquireNextSignalValue();
-                 // 直接访问 MetalCommandBuffer 的私有成员，因为是 friend
-                 if (cmdBuf->mtlCommandBuffer_) {
-                     sync->TrackFenceSubmission(cmdBuf->mtlCommandBuffer_);
-                     cmdBuf->mtlCommandBuffer_->encodeSignalEvent(sync->GetNativeEvent(), nextVal);
-                 }
-            }
-        }
-
-        // Encode all pending staging blits for this frame BEFORE the user's
-        // render/compute passes so subsequent passes see the uploaded data.
-        // EncodePendingBlits is a no-op when there are no pending blits.
-        if (cmdBuf->mtlCommandBuffer_) {
-            stagingAllocator_.EncodePendingBlits(cmdBuf->mtlCommandBuffer_);
-        }
-
-        return cmdBuf->Submit();
+    auto* cmd = GetCommandBuffer(info.cmdBuffer);
+    if (!cmd || cmd->GetState() != CommandBufferState::RecordingEnded) return false;
+    // Queue arguments belong to this attempt. A rejected submit can be
+    // retried with different semaphores on the same recorded command.
+    const auto waits = cmd->waitSemaphores_.size();
+    const auto signals = cmd->signalSemaphores_.size();
+    auto* wait = GetSync(info.waitSemaphore);
+    auto* signal = GetSync(info.signalSemaphore);
+    if ((info.waitSemaphore != handles::INVALID_SYNC && !wait) ||
+        (info.signalSemaphore != handles::INVALID_SYNC && !signal)) return false;
+    if (wait) cmd->AddWaitSemaphore(info.waitSemaphore, wait->NextBinaryWait());
+    if (signal) cmd->AddSignalSemaphore(info.signalSemaphore, signal->GetWaitTarget() + 1);
+    cmd->signalFence_ = info.signalFence;
+    const bool submitted = cmd->Submit();
+    if (submitted) {
+        if (wait) wait->ConsumeBinaryWait();
+        if (signal) signal->AcquireNextSignalValue();
     }
-    return false;
+    cmd->waitSemaphores_.resize(waits);
+    cmd->signalSemaphores_.resize(signals);
+    cmd->signalFence_ = handles::INVALID_SYNC;
+    return submitted;
 }
 
 SyncHandle MetalDevice::createSyncImpl() {

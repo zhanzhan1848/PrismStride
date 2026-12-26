@@ -14,6 +14,12 @@ MetalStagingAllocator::~MetalStagingAllocator() {
     Shutdown();
 }
 
+MetalStagingAllocator::Page MetalStagingAllocator::NewPage(u64 size) {
+    auto* buffer = device_->newBuffer(size, MTL::ResourceStorageModeShared);
+    if (!buffer) return {};
+    return Page(buffer, [](MTL::Buffer* page) { page->release(); });
+}
+
 void MetalStagingAllocator::Initialize(MTL::Device* device,
                                        MTL::CommandQueue* transferQueue,
                                        u64 poolSize) {
@@ -25,7 +31,7 @@ void MetalStagingAllocator::Initialize(MTL::Device* device,
     transferQueue_ = transferQueue;  // Not retained — MetalDevice owns it
 
     for (u32 i = 0; i < FRAME_COUNT; ++i) {
-        pools_[i].buffer = device_->newBuffer(poolSize, MTL::ResourceStorageModeShared);
+        pools_[i].buffer = NewPage(poolSize);
         if (!pools_[i].buffer) {
             // Allocation failure — abort with partial state
             PRIMAL_LOG_STREAM(Error, "RHI") << "[MetalStagingAllocator] Failed to allocate pool " << i
@@ -35,7 +41,6 @@ void MetalStagingAllocator::Initialize(MTL::Device* device,
         }
         pools_[i].capacity = poolSize;
         pools_[i].offset = 0;
-        pools_[i].pending.clear();
     }
 
     currentFrame_ = 0;
@@ -48,17 +53,8 @@ void MetalStagingAllocator::Initialize(MTL::Device* device,
 }
 
 void MetalStagingAllocator::Shutdown() {
-    if (!initialized_) return;
-
-    for (u32 i = 0; i < FRAME_COUNT; ++i) {
-        if (pools_[i].buffer) {
-            pools_[i].buffer->release();
-            pools_[i].buffer = nullptr;
-        }
-        pools_[i].pending.clear();
-        pools_[i].offset = 0;
-        pools_[i].capacity = 0;
-    }
+    pending_.clear();
+    for (auto& pool : pools_) pool = {};
 
     if (device_) {
         device_->release();
@@ -72,8 +68,8 @@ void MetalStagingAllocator::BeginFrame() {
     if (!initialized_) return;
 
     currentFrame_ = (currentFrame_ + 1) % FRAME_COUNT;
-    pools_[currentFrame_].offset = 0;
-    pools_[currentFrame_].pending.clear();
+    auto& pool = pools_[currentFrame_];
+    if (pool.buffer.use_count() == 1) pool.offset = 0;
 }
 
 MetalStagingAllocator::Allocation
@@ -89,12 +85,12 @@ MetalStagingAllocator::Allocate(u64 size, u64 alignment) {
 
     // Align offset
     u64 alignedOffset = (pool.offset + alignment - 1) & ~(alignment - 1);
-    if (alignedOffset + size > pool.capacity) {
-        PRIMAL_LOG_STREAM(Error, "RHI") << "[MetalStagingAllocator] Frame " << currentFrame_
-                  << " pool exhausted: requested=" << size
-                  << " aligned=" << alignedOffset
-                  << " capacity=" << pool.capacity << std::endl;
-        alloc.overflow = true;
+    if (alignedOffset > pool.capacity || size > pool.capacity - alignedOffset) {
+        // Keep large uploads and overflow off the live page. Never force an
+        // unrelated queue to wait or overwrite an unsubmitted command's bytes.
+        alloc.stagingBuffer = NewPage(size);
+        alloc.overflow = !alloc.stagingBuffer;
+        if (!alloc.overflow) alloc.cpuPtr = alloc.stagingBuffer->contents();
         return alloc;
     }
 
@@ -120,7 +116,7 @@ void MetalStagingAllocator::QueueBlit_Buffer(Allocation alloc,
     p.size          = size;
     p.isTexture     = false;
 
-    pools_[currentFrame_].pending.push_back(std::move(p));
+    pending_.push_back(std::move(p));
 }
 
 void MetalStagingAllocator::QueueBlit_Texture(Allocation alloc,
@@ -147,42 +143,54 @@ void MetalStagingAllocator::QueueBlit_Texture(Allocation alloc,
     p.bytesPerImage = bytesPerImage;
     p.isTexture     = true;
 
-    pools_[currentFrame_].pending.push_back(std::move(p));
+    pending_.push_back(std::move(p));
 }
 
-void MetalStagingAllocator::EncodePendingBlits(MTL::CommandBuffer* cmd) {
-    if (!initialized_ || !cmd) return;
-
-    FramePool& pool = pools_[currentFrame_];
-    if (pool.pending.empty()) return;
+bool MetalStagingAllocator::EncodePendingBlits(MTL::CommandBuffer* cmd, Batch& recording) {
+    if (pending_.empty()) return true;
+    if (!cmd) return false;
 
     MTL::BlitCommandEncoder* enc = cmd->blitCommandEncoder();
     if (!enc) {
         PRIMAL_LOG_STREAM(Error, "RHI") << "[MetalStagingAllocator] Failed to create blit encoder" << std::endl;
-        return;
+        return false;
     }
 
-    for (const auto& p : pool.pending) {
+    for (const auto& p : pending_) {
         if (p.isTexture) {
             MTL::Origin origin(p.originX, p.originY, p.originZ);
             MTL::Size  size(p.width, p.height, p.depth);
             // API: copyFromBuffer(srcBuffer, srcOffset, bytesPerRow, bytesPerImage, srcSize,
             //                     dstTexture, dstSlice, dstLevel, dstOrigin)
-            enc->copyFromBuffer(p.srcBuffer, p.srcOffset,
+            enc->copyFromBuffer(p.srcBuffer.get(), p.srcOffset,
                                 p.bytesPerRow, p.bytesPerImage,
                                 size,
                                 p.dstTexture.get(),
                                 p.slice, p.mipLevel,
                                 origin);
         } else {
-            enc->copyFromBuffer(p.srcBuffer, p.srcOffset,
+            enc->copyFromBuffer(p.srcBuffer.get(), p.srcOffset,
                                 p.dstBuffer.get(), p.dstBufferOffset,
                                 p.size);
         }
     }
 
     enc->endEncoding();
-    pool.pending.clear();
+    if (recording.empty()) recording.swap(pending_);
+    else {
+        recording.insert(recording.end(), std::make_move_iterator(pending_.begin()),
+                         std::make_move_iterator(pending_.end()));
+        pending_.clear();
+    }
+    return true;
+}
+
+void MetalStagingAllocator::Cancel(Batch& recording) {
+    if (recording.empty()) return;
+    // Begin uploads predate any writes queued while this command was open.
+    pending_.insert(pending_.begin(), std::make_move_iterator(recording.begin()),
+                    std::make_move_iterator(recording.end()));
+    recording.clear();
 }
 
 void MetalStagingAllocator::FlushBlocking() {
@@ -192,8 +200,7 @@ void MetalStagingAllocator::FlushBlocking() {
         return;
     }
 
-    FramePool& pool = pools_[currentFrame_];
-    if (pool.pending.empty() && pool.offset == 0) return;
+    if (pending_.empty()) return;
 
     MTL::CommandBuffer* cmd = transferQueue_->commandBuffer();
     if (!cmd) {
@@ -201,12 +208,14 @@ void MetalStagingAllocator::FlushBlocking() {
         return;
     }
 
-    if (!pool.pending.empty()) {
-        EncodePendingBlits(cmd);
-    }
+    Batch uploads;
+    if (!EncodePendingBlits(cmd, uploads)) return;
     cmd->commit();
     cmd->waitUntilCompleted();
-    pool.offset = 0;
+    if (cmd->status() != MTL::CommandBufferStatusCompleted) Cancel(uploads);
+    uploads.clear();
+    auto& pool = pools_[currentFrame_];
+    if (pool.buffer.use_count() == 1) pool.offset = 0;
 }
 
 } // namespace prism::graphics::rhi

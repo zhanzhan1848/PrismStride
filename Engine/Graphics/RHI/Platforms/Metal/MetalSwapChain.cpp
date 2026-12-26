@@ -187,9 +187,7 @@ bool MetalSwapChain::AcquireNextImage(u32* imageIndex, SyncHandle semaphore, Syn
     if (semaphore != handles::INVALID_SYNC) {
         MetalSync* sync = metalDevice_.GetSync(semaphore);
         if (sync) {
-            // 简单递增信号量值，模拟 Signal 行为
-            u64 val = sync->GetValue();
-            sync->SetValue(val + 1);
+            sync->Signal(sync->AcquireNextSignalValue());
         }
     }
 
@@ -215,8 +213,8 @@ void MetalSwapChain::Present(SyncHandle semaphore) {
     if (semaphore != handles::INVALID_SYNC) {
         MetalSync* sync = metalDevice_.GetSync(semaphore);
         if (sync && sync->GetNativeEvent()) {
-             // 等待当前信号量的值
-             cmdBuffer->encodeSignalEvent(sync->GetNativeEvent(), sync->GetValue());
+            cmdBuffer->encodeWait(sync->GetNativeEvent(), sync->NextBinaryWait());
+            sync->ConsumeBinaryWait();
         }
     }
     

@@ -17,12 +17,15 @@ public static class TextureTexrWriter
     public const uint FormatVersion = 1;
     public const string FormatMagic = "TEXR";
 
-    public static void Write(string outputPath, NativeEngineBridge.CookedTexturePayload payload)
+    public static void Write(string outputPath, NativeEngineBridge.CookedTexturePayload payload) =>
+        Write(outputPath, payload, sourceLabel: null);
+
+    internal static void Write(string outputPath, NativeEngineBridge.CookedTexturePayload payload, string? sourceLabel)
     {
         if (string.IsNullOrEmpty(outputPath)) throw new ArgumentException(nameof(outputPath));
         ArgumentNullException.ThrowIfNull(payload);
 
-        var sources = payload.SourcePath ?? string.Empty;
+        var sources = sourceLabel ?? payload.SourcePath ?? string.Empty;
 
         using var fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None);
         using var writer = new BinaryWriter(fs, Encoding.UTF8, leaveOpen: false);

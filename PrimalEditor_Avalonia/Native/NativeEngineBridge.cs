@@ -962,6 +962,15 @@ public static class NativeEngineBridge
         catch (Exception ex) { Logger.Error("PipelineRegisterMeshEntity failed", ex); return 0; }
     }
 
+    [DllImport("PrimalEngine", EntryPoint = "PipelineRegisterMeshEntityMaterials", CallingConvention = CallingConvention.Cdecl)]
+    private static extern ulong _PipelineRegisterMeshEntityMaterials(ulong geometry, [In] uint[] slots, [In] ulong[] textureIds, uint count);
+    public static ulong PipelineRegisterMeshEntityMaterials(ulong geometry, uint[] slots, ulong[] textureIds)
+    {
+        if (!_isLoaded || slots.Length == 0 || textureIds.Length != 3 * slots.Length) return InvalidEntityId;
+        try { return _PipelineRegisterMeshEntityMaterials(geometry, slots, textureIds, (uint)slots.Length); }
+        catch (Exception ex) { Logger.Error("PipelineRegisterMeshEntityMaterials failed", ex); return InvalidEntityId; }
+    }
+
     [DllImport("PrimalEngine", CallingConvention = CallingConvention.Cdecl)]
     internal static extern ulong CreateSkeletonResourceFromFile([MarshalAs(UnmanagedType.LPUTF8Str)] string path);
 

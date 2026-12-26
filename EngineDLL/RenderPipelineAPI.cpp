@@ -9,6 +9,7 @@
 #include "Graphics/Utils/HaltonSequence.h"
 #include "Graphics/RenderPipeline/ResourceLifetimeCycle.h"
 #include "Graphics/Nanite/NaniteStreamingManager.h"
+#include "Graphics/Nanite/GPUDrivenDrawPipeline.h"
 #include "Graphics/Nanite/NanitePoolPressure.h"
 #include "Graphics/RenderPipeline/StreamingMesh.h"
 #include "Graphics/Fluid/OceanMesh.h"
@@ -346,6 +347,29 @@ EDITOR_INTERFACE u64 PipelineRegisterMeshEntity(u64 geometry_content_id,
     const id::id_type eid = p->RegisterMeshEntity(
         static_cast<id::id_type>(geometry_content_id), tex_ptr, texture_count);
     return static_cast<u64>(eid);
+}
+
+EDITOR_INTERFACE u32 PipelineBeginWorldMaterials(u32 albedo, u32 normal, u32 orm) {
+    return nanite::GPUDrivenDrawPipeline::Get().BeginWorldMaterials({albedo, normal, orm}) ? 1u : 0u;
+}
+
+// Each entry addresses the cooked material header, independent of primitive order.
+// textureIds contains [albedo, normal, ORM] per entry, UINT32_MAX for an omitted map.
+EDITOR_INTERFACE u64 PipelineRegisterMeshEntityMaterials(u64 geometry, const u32* slots,
+                                                         const u64* textureIds, u32 count) {
+    auto* p = GetStdPipeline();
+    if (!p || geometry >= id::invalid_id || !slots || !textureIds || !count) return id::invalid_id;
+    StandardRenderPipeline::MeshMaterialTextures materials;
+    for (u32 i = 0; i < count; ++i) {
+        auto [it, inserted] = materials.try_emplace(slots[i]);
+        if (!inserted) return id::invalid_id;
+        for (size_t role = 0; role < 3; ++role) {
+            const auto texture = textureIds[size_t(i)*3 + role];
+            if (texture > id::invalid_id) return id::invalid_id;
+            it->second[role] = static_cast<id::id_type>(texture);
+        }
+    }
+    return p->RegisterMeshEntity(static_cast<id::id_type>(geometry), nullptr, 0, &materials);
 }
 
 // A budgeted material batch updates descriptors only after all earlier draws finish.

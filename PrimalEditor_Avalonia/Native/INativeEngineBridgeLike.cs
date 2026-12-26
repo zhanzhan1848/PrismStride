@@ -103,6 +103,9 @@ public interface INativeEngineBridgeLike
         SetEntityMesh(entityId, geometryContentId, narrowed, (uint)narrowed.Length);
     }
 
+    /// <summary>Bind one albedo/normal/ORM triple per explicit cooked material index.</summary>
+    bool SetEntityMeshMaterialTextures(uint entityId, ulong geometryContentId, uint[] slots, ulong[] textureIds) => false;
+
     /// <summary>Remove only the render-pipeline mesh bound to an editor entity.</summary>
     void UnbindEntityMesh(uint entityId) { }
 
@@ -393,9 +396,7 @@ public sealed class NativeEngineBridgeAdapter : INativeEngineBridgeLike
             Logger.Warning($"NativeEngineBridgeAdapter: PipelineRegisterMeshEntity returned invalid id for entity={entityId}");
             return;
         }
-        _pipelineMeshEntities[entityId] = meshEntityId;
-        if (_animationAssets.ContainsKey(entityId)) NativeEngineBridge.SetRenderMeshAnimationSource(meshEntityId, entityId);
-        if (_hierarchyMeshOwners.Contains(entityId)) AttachRenderProxy(entityId,meshEntityId);
+        TrackMeshEntity(entityId, meshEntityId);
     }
 
     public void SetEntityMeshTextures(uint entityId, ulong geometryContentId, ulong[] textureContentIds)
@@ -411,6 +412,22 @@ public sealed class NativeEngineBridgeAdapter : INativeEngineBridgeLike
             geometryContentId,
             textureContentIds.Length == 0 ? null : textureContentIds);
         if (meshEntityId == NativeEngineBridge.InvalidEntityId) return;
+        TrackMeshEntity(entityId, meshEntityId);
+    }
+
+    public bool SetEntityMeshMaterialTextures(uint entityId, ulong geometryContentId, uint[] slots, ulong[] textureIds)
+    {
+        if (entityId == NativeEngineBridge.InvalidEntityId || geometryContentId == NativeEngineBridge.InvalidContentId) return false;
+        var meshEntityId = NativeEngineBridge.PipelineRegisterMeshEntityMaterials(geometryContentId, slots, textureIds);
+        if (meshEntityId == NativeEngineBridge.InvalidEntityId) return false;
+        // A failed slot registration must leave the previous render proxy intact.
+        UnbindEntityMesh(entityId);
+        TrackMeshEntity(entityId, meshEntityId);
+        return true;
+    }
+
+    private void TrackMeshEntity(uint entityId, ulong meshEntityId)
+    {
         _pipelineMeshEntities[entityId] = meshEntityId;
         if (_animationAssets.ContainsKey(entityId)) NativeEngineBridge.SetRenderMeshAnimationSource(meshEntityId, entityId);
         if (_hierarchyMeshOwners.Contains(entityId)) AttachRenderProxy(entityId,meshEntityId);

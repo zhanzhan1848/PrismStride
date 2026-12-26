@@ -17,7 +17,7 @@ namespace PrimalEditor_Avalonia.Native;
 /// </summary>
 public static class MaterialWorldTextureResolver
 {
-    public static string?[] Resolve(string materialPath)
+    public static string?[] Resolve(string materialPath, bool preserveMissing = false)
     {
         var result = new string?[3];
         if (string.IsNullOrWhiteSpace(materialPath)) return result;
@@ -89,7 +89,7 @@ public static class MaterialWorldTextureResolver
             {
                 if (nodeIndex < 0 || nodeIndex >= nodeTypes.Count || !visited.Add(nodeIndex)) return null;
                 if (nodeTypes[nodeIndex] == "ConstantTexture")
-                    return ResolveAssetPath(texturePaths[nodeIndex], materialPath);
+                    return ResolveAssetPath(texturePaths[nodeIndex], materialPath, preserveMissing);
 
                 foreach (var link in links.Where(l => l.ToNode == nodeIndex).OrderBy(l => l.ToPin))
                 {
@@ -105,14 +105,15 @@ public static class MaterialWorldTextureResolver
         }
     }
 
-    private static string? ResolveAssetPath(string? assetPath, string materialPath)
+    private static string? ResolveAssetPath(string? assetPath, string materialPath, bool preserveMissing)
     {
         if (string.IsNullOrWhiteSpace(assetPath)) return null;
-        if (Path.IsPathRooted(assetPath)) return File.Exists(assetPath) ? assetPath : null;
+        if (Path.IsPathRooted(assetPath)) return preserveMissing || File.Exists(assetPath) ? assetPath : null;
 
+        string? projectPath = null;
         if (!string.IsNullOrWhiteSpace(AssetRegistry.ProjectRoot))
         {
-            var projectPath = Path.GetFullPath(Path.Combine(
+            projectPath = Path.GetFullPath(Path.Combine(
                 AssetRegistry.ProjectRoot!,
                 assetPath.Replace('/', Path.DirectorySeparatorChar)));
             if (File.Exists(projectPath)) return projectPath;
@@ -121,7 +122,10 @@ public static class MaterialWorldTextureResolver
         var localPath = Path.GetFullPath(Path.Combine(
             Path.GetDirectoryName(materialPath) ?? string.Empty,
             assetPath.Replace('/', Path.DirectorySeparatorChar)));
-        return File.Exists(localPath) ? localPath : null;
+        if (File.Exists(localPath)) return localPath;
+        // Multi-slot callers distinguish a declared dependency that has not
+        // arrived yet from an intentionally untextured slot.
+        return preserveMissing ? projectPath ?? localPath : null;
     }
 
     private readonly record struct Link(int FromNode, int FromPin, int ToNode, int ToPin);

@@ -110,8 +110,29 @@ namespace prism::content
     // Borrowed geometry handles for the source asset's base-level submeshes.
     // Releasing the source invalidates all returned views.
     std::vector<id::id_type> get_base_mesh_parts(id::id_type geometry_id);
-    using WorldSurfaceTable = std::unordered_map<u32, std::shared_ptr<const graphics::WorldSurfaceMaterial>>;
+    struct MeshSurfaceBinding {
+        u32 slot{u32_invalid_id};
+        u32 slotCount{};
+        std::shared_ptr<const graphics::WorldSurfaceMaterial> surface;
+    };
+    // FBX addresses the header directly. OBJ/glTF use a name hash, with
+    // zero reserved for a primitive without a material.
+    struct WorldSurfaceTable {
+        std::vector<std::shared_ptr<const graphics::WorldSurfaceMaterial>> slots;
+        std::unordered_map<u32, MeshSurfaceBinding> names;
+        MeshSurfaceBinding Resolve(u32 key, bool named) const {
+            const auto count = static_cast<u32>(slots.size());
+            if (named ? key == 0 : key == u32_invalid_id) return {u32_invalid_id, count, {}};
+            if (named) {
+                const auto i = names.find(key);
+                return i == names.end() ? MeshSurfaceBinding{} : i->second;
+            }
+            if (key >= count) return {};
+            return {key, count, slots[key]};
+        }
+    };
     void attach_mesh_surfaces(id::id_type geometry_id, const WorldSurfaceTable& materials);
+    MeshSurfaceBinding get_mesh_surface_binding(id::id_type geometry_id);
     std::shared_ptr<const graphics::WorldSurfaceMaterial> get_mesh_surface(id::id_type geometry_id);
 
     // Insert a pre-encoded fake_pointer (single_mesh_marker | submesh_view_id

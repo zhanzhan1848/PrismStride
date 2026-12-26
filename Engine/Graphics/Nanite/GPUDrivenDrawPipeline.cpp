@@ -326,7 +326,8 @@ void GPUDrivenDrawPipeline::ReleaseMaterialBindings() {
     if (defaults.sampler != rhi::handles::INVALID_SAMPLER)
         device_->DestroySampler(defaults.sampler);
     editor_albedo_array_ = editor_normal_array_ = editor_orm_array_ = rhi::handles::INVALID_RESOURCE;
-    editor_array_layers_ = 0;
+    editor_array_layers_.fill(32);
+    content_layers_reserved_ = false;
     defaults = {};
     SetTextureArrays(defaults.albedo, defaults.normal, defaults.orm, defaults.sampler);
 }
@@ -335,9 +336,10 @@ void GPUDrivenDrawPipeline::Shutdown() {
     content_material_textures_.clear();
     editor_surfaces_.assign(1, nullptr);
     editor_material_words_.clear();
-    editor_next_texture_layer_ = 1;
+    editor_next_texture_layer_.fill(1);
     editor_material_count_ = 1;
-    editor_array_layers_ = 0;
+    editor_array_layers_.fill(32);
+    content_layers_reserved_ = false;
     surface_bake_materials_.clear();
     if (!initialized_) return;
 
@@ -780,6 +782,39 @@ bool GPUDrivenDrawPipeline::EditorBlitToLayer(rhi::ResourceHandle src, rhi::Rend
     return ok;
 }
 
+bool GPUDrivenDrawPipeline::BeginWorldMaterials(const std::array<u32, 3>& counts) {
+    if (!device_ || !initialized_ || editor_material_words_.size() < 12 ||
+        global_material_data_buffer_ != editor_material_buffer_) return false;
+
+    // Called only before the first injection or after the old world's GPU
+    // drain and proxy removal. Content IDs are not reused across reloads.
+    for (auto texture : {editor_albedo_array_, editor_normal_array_, editor_orm_array_})
+        if (texture != rhi::handles::INVALID_RESOURCE) device_->DestroyTexture(texture);
+    editor_albedo_array_ = editor_normal_array_ = editor_orm_array_ = rhi::handles::INVALID_RESOURCE;
+    const auto& defaults = material_defaults_;
+    SetTextureArrays(defaults.albedo, defaults.normal, defaults.orm, defaults.sampler);
+    placeholder_textures_layout_done_ = false;
+    RegisterWorldSurfaceTable(rhi::handles::INVALID_RESOURCE, false, 0, 0);
+    content_material_textures_.clear();
+    editor_surfaces_.assign(1, nullptr);
+    editor_material_words_.resize(12); // row zero is the same in every SSBO
+    editor_material_count_ = 1;
+    ++editor_material_revision_;
+    editor_next_texture_layer_.fill(1);
+    editor_array_layers_.fill(32);
+    content_layers_reserved_ = false;
+    // An empty plan restores the ordinary path on return to an older scene.
+    if (counts == std::array<u32, 3>{}) return true;
+
+    // This single-array path covers up to 257 resident images per role.
+    // A larger manifest requires paging, never wrap it into layer zero.
+    constexpr u32 maxTexturesPerRole = 257;
+    if (*std::max_element(counts.begin(), counts.end()) > maxTexturesPerRole) return false;
+    for (size_t i = 0; i < counts.size(); ++i) editor_array_layers_[i] = counts[i] + 1;
+    content_layers_reserved_ = true;
+    return true;
+}
+
 u32 GPUDrivenDrawPipeline::RegisterContentMaterial(const std::array<u32, 3>& textureIds,
                                                    std::shared_ptr<const WorldSurfaceMaterial> surface) {
     std::array<rhi::ResourceHandle, 3> handles;
@@ -802,8 +837,14 @@ u32 GPUDrivenDrawPipeline::RegisterContentMaterial(const std::array<u32, 3>& tex
 
     // Meshes can share baked textures while retaining independent emission and opacity.
     u32 existing = 0;
+    std::array<u32, 3> layers{};
     if (resolved) {
         for (u32 i = 1; i < content_material_textures_.size(); ++i) {
+            if (content_layers_reserved_ && content_material_textures_[i]) {
+                for (size_t role = 0; role < 3; ++role)
+                    if (textureIds[role] != id::invalid_id && (*content_material_textures_[i])[role] == textureIds[role])
+                        layers[role] = editor_material_words_[12 * i + role];
+            }
             if (content_material_textures_[i] != textureIds) continue;
             existing = i;
             if (editor_surfaces_[existing] == surface && editor_material_words_[12 * existing + 11] == flags)
@@ -816,7 +857,7 @@ u32 GPUDrivenDrawPipeline::RegisterContentMaterial(const std::array<u32, 3>& tex
         materialId = AppendEditorMaterial(editor_material_words_[offset], editor_material_words_[offset+1],
                                           editor_material_words_[offset+2], std::move(surface), flags);
     } else {
-        materialId = RegisterEditorMaterial(handles[0], handles[1], handles[2], std::move(surface), flags);
+        materialId = RegisterEditorMaterial(handles[0], handles[1], handles[2], std::move(surface), flags, layers);
     }
     if (resolved && materialId) {
         if (content_material_textures_.size() <= materialId) content_material_textures_.resize(size_t(materialId) + 1);
@@ -828,7 +869,8 @@ u32 GPUDrivenDrawPipeline::RegisterContentMaterial(const std::array<u32, 3>& tex
 u32 GPUDrivenDrawPipeline::RegisterEditorMaterial(rhi::ResourceHandle albedo_tex,
                                                   rhi::ResourceHandle normal_tex,
                                                   rhi::ResourceHandle orm_tex,
-                                                  std::shared_ptr<const WorldSurfaceMaterial> surface, u32 flags) {
+                                                  std::shared_ptr<const WorldSurfaceMaterial> surface, u32 flags,
+                                                  std::array<u32, 3> reusedLayers) {
     if (!device_) return 0;
 
     if (surface && albedo_tex == rhi::handles::INVALID_RESOURCE &&
@@ -840,71 +882,65 @@ u32 GPUDrivenDrawPipeline::RegisterEditorMaterial(rhi::ResourceHandle albedo_tex
         return AppendEditorMaterial(u32_invalid_id, u32_invalid_id, u32_invalid_id, std::move(surface), 0);
     }
     constexpr u32 kCanvas = 1024;
-    constexpr u32 kLayers = 32;
-    if (editor_array_layers_ == 0) {
+    if (editor_albedo_array_ == rhi::handles::INVALID_RESOURCE) {
         rhi::TextureDesc arr{};
-        arr.size = { kCanvas, kCanvas, 1 };
-        arr.arraySize = kLayers;
         arr.mipLevels = 1;
         arr.format = rhi::DataFormat::RGBA8_UNorm;
         arr.type = rhi::TextureType::Texture2DArray;
         arr.usage = rhi::TextureUsage::ShaderResource | rhi::TextureUsage::CopyDest
                   | rhi::TextureUsage::RenderTarget;
         arr.memoryUsage = rhi::GPUMemoryUsage::Static;
-        editor_albedo_array_ = device_->CreateTexture(arr);
-        editor_normal_array_ = device_->CreateTexture(arr);
-        editor_orm_array_ = device_->CreateTexture(arr);
-        if (editor_albedo_array_ == rhi::handles::INVALID_RESOURCE ||
-            editor_normal_array_ == rhi::handles::INVALID_RESOURCE || editor_orm_array_ == rhi::handles::INVALID_RESOURCE) {
-            for (auto texture : {editor_albedo_array_, editor_normal_array_, editor_orm_array_})
+        auto createArray = [&](u32 layers) {
+            const u32 size = layers == 1 ? 1 : kCanvas;
+            arr.size = {size, size, 1};
+            arr.arraySize = layers;
+            return device_->CreateTexture(arr);
+        };
+        const rhi::ResourceHandle arrays[] = {createArray(editor_array_layers_[0]),
+                                              createArray(editor_array_layers_[1]),
+                                              createArray(editor_array_layers_[2])};
+        auto initialize = [&] {
+            rhi::ResourceBarrier barriers[3]{};
+            for (size_t i = 0; i < 3; ++i) {
+                if (arrays[i] == rhi::handles::INVALID_RESOURCE) return false;
+                barriers[i].resource = arrays[i];
+                barriers[i].beforeState = rhi::ResourceState::Unknown;
+                barriers[i].afterState = rhi::ResourceState::ShaderResource;
+                barriers[i].subresource = rhi::RHI_ALL_SUBRESOURCES;
+            }
+            const auto handle = device_->CreateCommandBuffer(rhi::CommandQueueType::Graphics);
+            if (handle == rhi::handles::INVALID_COMMAND_BUFFER) return false;
+            auto* cmd = rhi::GetCommandBuffer(handle);
+            bool ready = false;
+            if (cmd && cmd->Initialize() && cmd->Begin()) {
+                cmd->InsertBarrier(barriers, 3);
+                rhi::QueueSubmitInfo submit{};
+                submit.cmdBuffer = handle;
+                ready = cmd->End() && device_->Submit(submit);
+            }
+            device_->DestroyCommandBuffer(handle);
+            return ready;
+        };
+        if (!initialize()) {
+            for (auto texture : arrays)
                 if (texture != rhi::handles::INVALID_RESOURCE) device_->DestroyTexture(texture);
-            editor_albedo_array_ = editor_normal_array_ = editor_orm_array_ = rhi::handles::INVALID_RESOURCE;
             return 0;
         }
-        editor_array_layers_ = kLayers;
-        // The last bound array may belong to a scene. Retain our tiny defaults
-        // until shutdown, just as when an external registry overrides them.
-        SetTextureArrays(editor_albedo_array_, editor_normal_array_, editor_orm_array_,
-                         material_defaults_.sampler);
-        if (rhi::CommandBufferHandle initCbh = device_->CreateCommandBuffer(rhi::CommandQueueType::Graphics);
-            initCbh != rhi::handles::INVALID_COMMAND_BUFFER) {
-            rhi::RHICommandBuffer* initCmd = rhi::GetCommandBuffer(initCbh);
-            if (initCmd && initCmd->Initialize() && initCmd->Begin()) {
-                rhi::ResourceBarrier initBarriers[3]{};
-                initBarriers[0].resource = editor_albedo_array_;
-                initBarriers[0].beforeState = rhi::ResourceState::Unknown;
-                initBarriers[0].afterState = rhi::ResourceState::ShaderResource;
-                initBarriers[0].subresource = rhi::RHI_ALL_SUBRESOURCES;
-                initBarriers[1].resource = editor_normal_array_;
-                initBarriers[1].beforeState = rhi::ResourceState::Unknown;
-                initBarriers[1].afterState = rhi::ResourceState::ShaderResource;
-                initBarriers[1].subresource = rhi::RHI_ALL_SUBRESOURCES;
-                initBarriers[2].resource = editor_orm_array_;
-                initBarriers[2].beforeState = rhi::ResourceState::Unknown;
-                initBarriers[2].afterState = rhi::ResourceState::ShaderResource;
-                initBarriers[2].subresource = rhi::RHI_ALL_SUBRESOURCES;
-                initCmd->InsertBarrier(initBarriers, 3);
-                initCmd->End();
-                rhi::QueueSubmitInfo initSub{};
-                initSub.cmdBuffer = initCbh;
-                device_->Submit(initSub);
-            }
-            device_->DestroyCommandBuffer(initCbh);
-        }
+        editor_albedo_array_ = arrays[0];
+        editor_normal_array_ = arrays[1];
+        editor_orm_array_ = arrays[2];
+        SetTextureArrays(arrays[0], arrays[1], arrays[2], material_defaults_.sampler);
         placeholder_textures_layout_done_ = true;
     }
 
-    const u32 layer = editor_next_texture_layer_;
-    if (layer >= editor_array_layers_) {
-        PRIMAL_LOG_STREAM(Error, "Render")
-            << "[GPUDrivenDrawPipeline] editor material slots exhausted (" << layer << ")" << std::endl;
-        return 0;
-    }
-
-    if (!EnsureEditorCopyPipeline()) return 0;
-
-    auto copyLayer = [&](rhi::ResourceHandle source, rhi::ResourceHandle array) {
-        if (source == rhi::handles::INVALID_RESOURCE) return true;
+    auto copyLayer = [&](rhi::ResourceHandle source, rhi::ResourceHandle array, u32 role) {
+        if (source == rhi::handles::INVALID_RESOURCE || reusedLayers[role]) return true;
+        const u32 layer = editor_next_texture_layer_[role];
+        if (layer >= editor_array_layers_[role]) {
+            PRIMAL_LOG_STREAM(Error, "Render") << "Material array exhausted, role " << role << " layer " << layer;
+            return false;
+        }
+        if (!EnsureEditorCopyPipeline()) return false;
         rhi::ResourceHandle layerView = CreateEditorArrayLayerView(array, layer);
         if (layerView == rhi::handles::INVALID_RESOURCE) return false;
 
@@ -935,8 +971,8 @@ u32 GPUDrivenDrawPipeline::RegisterEditorMaterial(rhi::ResourceHandle albedo_tex
         });
         return copied;
     };
-    if (!copyLayer(albedo_tex, editor_albedo_array_) || !copyLayer(normal_tex, editor_normal_array_) ||
-        !copyLayer(orm_tex, editor_orm_array_)) return 0;
+    if (!copyLayer(albedo_tex, editor_albedo_array_, 0) || !copyLayer(normal_tex, editor_normal_array_, 1) ||
+        !copyLayer(orm_tex, editor_orm_array_, 2)) return 0;
 
     // [PassDebugView 排查] 回读 albedo 层 4×4 像素验证拷贝落地；写 /tmp 文件
     //（open 启动的 .app stderr 不落盘，CLI 日志环被刷屏）。
@@ -946,7 +982,9 @@ u32 GPUDrivenDrawPipeline::RegisterEditorMaterial(rhi::ResourceHandle albedo_tex
     // 进已失效 cmdbuf（十测 TestVulkanNaniteSmoke 420 条
     // InvalidCommandBuffer-VkFramebuffer destroyed 实锤）。默认关闭，
     // 仅 PRIMAL_NANITE_DIAG=1 时启用。
-    if (const char* diag=std::getenv("PRIMAL_NANITE_DIAG"); diag && diag[0]=='1') {
+    if (const char* diag=std::getenv("PRIMAL_NANITE_DIAG"); diag && diag[0]=='1' &&
+        albedo_tex != rhi::handles::INVALID_RESOURCE) {
+        const u32 layer = reusedLayers[0] ? reusedLayers[0] : editor_next_texture_layer_[0];
         u32 sw{}, sh{};
         device_->GetTextureSize(albedo_tex, sw, sh);
         rhi::BufferDesc rbDesc{};
@@ -986,10 +1024,17 @@ u32 GPUDrivenDrawPipeline::RegisterEditorMaterial(rhi::ResourceHandle albedo_tex
         }
     }
 
-    const u32 id = AppendEditorMaterial(albedo_tex == rhi::handles::INVALID_RESOURCE ? u32_invalid_id : layer,
-                                  normal_tex == rhi::handles::INVALID_RESOURCE ? u32_invalid_id : layer,
-                                  orm_tex == rhi::handles::INVALID_RESOURCE ? u32_invalid_id : layer, std::move(surface), flags);
-    if (id != 0) ++editor_next_texture_layer_;
+    const rhi::ResourceHandle sources[]{albedo_tex, normal_tex, orm_tex};
+    auto layer = [&](size_t role) {
+        if (sources[role] == rhi::handles::INVALID_RESOURCE) return u32_invalid_id;
+        return reusedLayers[role] ? reusedLayers[role] : editor_next_texture_layer_[role];
+    };
+    const u32 id = AppendEditorMaterial(layer(0), layer(1), layer(2), std::move(surface), flags);
+    if (id) {
+        for (size_t role = 0; role < 3; ++role)
+            if (!content_layers_reserved_ || (!reusedLayers[role] && sources[role] != rhi::handles::INVALID_RESOURCE))
+                ++editor_next_texture_layer_[role];
+    }
     return id;
 }
 

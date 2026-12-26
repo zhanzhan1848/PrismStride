@@ -711,18 +711,23 @@ public sealed class SceneRuntimeSynchronizer
         foreach (var materialGuid in meshRenderer.MaterialGuids)
             EnsureMaterial(materialGuid);
 
-        var textureIds = ResolveWorldTextureIds(meshRenderer);
-        _bridge.SetEntityMeshTextures(runtimeId, finalMeshContentId.Value, textureIds);
+        if (BindMeshTextures(runtimeId, finalMeshContentId.Value, meshRenderer, out var bySlot) && !bySlot)
+            ApplyEntityMaterialGraphs(runtimeId, meshRenderer);
+    }
 
-        // Apply per-material node graphs (Unreal-style material editor).
-        // We push graphs by material-GUID → sidecar resolution so the
-        // engine re-evaluates each graph with its own topology.
-        foreach (var materialGuid in meshRenderer.MaterialGuids)
+    // A compiled graph is an entity-wide override. Applying any one graph after
+    // per-slot registration would replace the other primitives' texture choices.
+    private bool ApplyEntityMaterialGraphs(uint runtimeId, MeshRendererComponent renderer)
+    {
+        var applied = false;
+        foreach (var materialGuid in renderer.MaterialGuids)
         {
             var graphId = EnsureMaterialGraph(materialGuid);
-            if (graphId != 0)
-                _bridge.ApplyMaterialGraph(runtimeId, graphId);
+            if (graphId == 0) continue;
+            _bridge.ApplyMaterialGraph(runtimeId, graphId);
+            applied = true;
         }
+        return applied;
     }
 
     internal static string PlayAssetPath(string projectRoot, string name)
@@ -1475,13 +1480,47 @@ public sealed class SceneRuntimeSynchronizer
         }
     }
 
-    private ulong[] ResolveWorldTextureIds(MeshRendererComponent renderer)
+    private bool BindMeshTextures(uint runtimeId, ulong geometry, MeshRendererComponent renderer, out bool bySlot)
     {
-        if (renderer.MaterialGuids.Count == 0) return Array.Empty<ulong>();
-        var material = AssetRegistry.GetByGuid(renderer.MaterialGuids[0].Value);
-        if (material == null) return Array.Empty<ulong>();
+        var materials = renderer.MaterialGuids;
+        bySlot = renderer.MeshGuid.Value != Guid.Empty && materials.Count > 1 &&
+            Environment.GetEnvironmentVariable("PRIMAL_MODEL_MATERIALS") == "1";
+        if (!bySlot)
+        {
+            var ids = materials.Count == 0 ? null : ResolveWorldTextureIds(materials[0]);
+            _bridge.SetEntityMeshTextures(runtimeId, geometry, ids ?? Array.Empty<ulong>());
+            return true;
+        }
 
-        var paths = MaterialWorldTextureResolver.Resolve(material.FullPath);
+        var slots = new List<uint>();
+        var textures = new List<ulong>();
+        for (var index = 0; index < materials.Count; ++index)
+        {
+            if (materials[index].Value == Guid.Empty) continue;
+            var ids = ResolveWorldTextureIds(materials[index], preserveMissing: true);
+            if (ids == null) return false; // Retry the complete assignment when the dependency arrives.
+            if (ids.Length == 0) continue;
+            slots.Add((uint)index);
+            for (var role = 0; role < 3; ++role)
+                textures.Add(role < ids.Length ? ids[role] : NativeEngineBridge.InvalidContentId);
+        }
+        if (slots.Count == 0)
+        {
+            _bridge.SetEntityMeshTextures(runtimeId, geometry, Array.Empty<ulong>());
+            return true;
+        }
+        if (_bridge.SetEntityMeshMaterialTextures(runtimeId, geometry, slots.ToArray(), textures.ToArray()))
+            return true;
+        Logger.Warning($"SceneRuntimeSynchronizer: could not bind material slots for entity={runtimeId}");
+        return false;
+    }
+
+    private ulong[]? ResolveWorldTextureIds(AssetGuid materialGuid, bool preserveMissing = false)
+    {
+        var material = AssetRegistry.GetByGuid(materialGuid.Value);
+        if (material == null) return null;
+
+        var paths = MaterialWorldTextureResolver.Resolve(material.FullPath, preserveMissing);
         var last = -1;
         for (var i = 0; i < paths.Length; i++)
             if (!string.IsNullOrWhiteSpace(paths[i])) last = i;
@@ -1513,6 +1552,7 @@ public sealed class SceneRuntimeSynchronizer
                 else
                 {
                     Logger.Warning($"SceneRuntimeSynchronizer: failed to import world texture '{path}'");
+                    if (preserveMissing) return null;
                 }
             }
             ids[i] = id;
@@ -1624,8 +1664,7 @@ public sealed class SceneRuntimeSynchronizer
         }
         if (geometryId == NativeEngineBridge.InvalidContentId) return;
 
-        var textureIds = ResolveWorldTextureIds(renderer);
-        _bridge.SetEntityMeshTextures(runtimeId, geometryId, textureIds);
+        if (!BindMeshTextures(runtimeId, geometryId, renderer, out var bySlot)) return;
 
         var transform = entity.GetTransform();
         if (transform != null)
@@ -1633,20 +1672,10 @@ public sealed class SceneRuntimeSynchronizer
             PushAuthoredTransform(entity, runtimeId, transform);
         }
 
-        var appliedAnyGraph = false;
-        foreach (var materialGuid in renderer.MaterialGuids)
-        {
-            var graphId = EnsureMaterialGraph(materialGuid);
-            if (graphId != 0)
-            {
-                _bridge.ApplyMaterialGraph(runtimeId, graphId);
-                appliedAnyGraph = true;
-            }
-        }
         // All slots lost their graphs (e.g. the inspector swapped to a
         // material without a sidecar) — drop a previously compiled variant so
         // the entity falls back to the fixed material path immediately.
-        if (!appliedAnyGraph)
+        if (!bySlot && !ApplyEntityMaterialGraphs(runtimeId, renderer))
         {
             try { _bridge.ClearEntityMaterialGraph(runtimeId); }
             catch (NotSupportedException) { /* older bridge without graph support */ }

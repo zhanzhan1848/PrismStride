@@ -17,7 +17,8 @@ namespace prism::content
     // Convert ContentTools' cooked scene container into the geometry blob
     // consumed by create_resource(asset_type::mesh). The parser is fully
     // bounds checked so untrusted/truncated files never reach assert-driven
-    // legacy blob readers.
+    // legacy blob readers. When requested, surfaces follows material header
+    // order even without an SMAT trailer. Normalized blobs have no material table.
     bool normalize_cooked_mesh_scene(
         const void* data,
         std::size_t size,

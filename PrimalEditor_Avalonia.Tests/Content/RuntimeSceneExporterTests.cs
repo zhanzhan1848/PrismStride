@@ -364,6 +364,79 @@ public sealed class RuntimeSceneExporterTests
     }
 
     [Fact]
+    public void PortableModelMaterials_KeepSparseOverridesAndSeparateSameNamedImages()
+    {
+        using var fx = new Fixture();
+        var sidecar = fx.WriteAsset("Content/model.model.json", "{}");
+        fx.WriteAssetBytes("Content/model.mesh");
+        foreach (var name in new[] { "red", "blue" })
+        {
+            fx.WriteAsset($"Content/{name}.material.json", "{}");
+            fx.WriteAsset($"Content/{name}.material.material.graph.json", MaterialGraphJson($"Content/{name}/paint.texture", null));
+            fx.WriteAsset($"Content/{name}/paint.texture", name);
+        }
+        fx.Rescan();
+        AssetGuid Material(string name) => new(AssetRegistry.Get(Path.Combine(fx.ProjectDir, $"Content/{name}.material.json"))!.Guid);
+        var scene = SceneWithMeshEntity("panels", new AssetGuid(AssetRegistry.Get(sidecar)!.Guid), Material("red"));
+        var mesh = scene.Entities[0].GetComponent<MeshRendererComponent>()!;
+        mesh.MaterialGuids.Add(default);
+        mesh.MaterialGuids.Add(Material("blue"));
+        var old = Environment.GetEnvironmentVariable("PRIMAL_MODEL_MATERIALS");
+        try
+        {
+            Environment.SetEnvironmentVariable("PRIMAL_MODEL_MATERIALS", "1");
+            var path = RuntimeSceneExporter.Export(scene, fx.ProjectDir, portable: true)!;
+            var rows = File.ReadAllLines(path).Where(l => l.StartsWith("tex")).ToArray();
+            Assert.Equal(2, rows.Length);
+            Assert.StartsWith("tex_material 0 0 \"_assets/", rows[0]);
+            Assert.StartsWith("tex_material 2 0 \"_assets/", rows[1]);
+            Assert.Equal(new[] { "red", "blue" }, rows.Select(row =>
+                File.ReadAllText(Path.Combine(Path.GetDirectoryName(path)!, row.Split('"')[1]))));
+            Assert.Contains("tex 0 \"Content/red/paint.texture\"", fx.ExportScene(scene));
+        }
+        finally { Environment.SetEnvironmentVariable("PRIMAL_MODEL_MATERIALS", old); }
+    }
+
+    [Fact]
+    public void PortableModelMaterials_RejectStaleSidecarAndMissingSourceWithoutReplacingScene()
+    {
+        using var fx = new Fixture();
+        var sidecar = fx.WriteAsset("Content/model.model.json", "{}");
+        var model = new ModelSidecar { Source = "source/model.fbx" };
+        model.Materials.Add(new ModelMaterialEntry { Name = "stale", Normal = "maps\\n.dds" });
+        model.Save(sidecar);
+        var mesh = fx.WriteAssetBytes("Content/model.mesh");
+        using (var writer = new BinaryWriter(File.Create(mesh)))
+        {
+            writer.Write(0u); // scene name
+            writer.Write(1u); // one header material, no SMAT
+            writer.Write(4u);
+            writer.Write("wall"u8);
+            writer.Write(0u);
+            writer.Write(10u);
+            writer.Write("maps\\n.dds"u8);
+        }
+        fx.Rescan();
+        var scene = SceneWithMeshEntity("wall", new AssetGuid(AssetRegistry.Get(sidecar)!.Guid), null);
+        string Export() => RuntimeSceneExporter.Export(scene, fx.ProjectDir, portable: true)!;
+        var old = Environment.GetEnvironmentVariable("PRIMAL_MODEL_MATERIALS");
+        try
+        {
+            Environment.SetEnvironmentVariable("PRIMAL_MODEL_MATERIALS", null);
+            var path = Export();
+            var before = File.ReadAllText(path);
+            Environment.SetEnvironmentVariable("PRIMAL_MODEL_MATERIALS", "1");
+            Assert.Contains("material 0", Assert.Throws<InvalidDataException>(Export).Message);
+            model.Materials[0].Name = "wall";
+            model.Save(sidecar);
+            var error = Assert.Throws<FileNotFoundException>(Export);
+            Assert.Equal(Path.Combine(fx.ProjectDir, "Content", "source", "maps", "n.dds"), error.FileName);
+            Assert.Equal(before, File.ReadAllText(path));
+        }
+        finally { Environment.SetEnvironmentVariable("PRIMAL_MODEL_MATERIALS", old); }
+    }
+
+    [Fact]
     public void Export_WritesScriptAndParamLines()
     {
         using var fx = new Fixture();

@@ -171,7 +171,11 @@ public:
                                rhi::ResourceHandle normal_tex,
                                rhi::ResourceHandle orm_tex,
                                std::shared_ptr<const WorldSurfaceMaterial> surface = {},
-                               u32 flags = 0);
+                               u32 flags = 0,
+                               std::array<u32, 3> reusedLayers = {});
+
+    // Before injection only, with no live proxies or GPU readers from the previous world.
+    bool BeginWorldMaterials(const std::array<u32, 3>& counts);
 
     u32 RegisterContentMaterial(const std::array<u32, 3>& textureIds,
                                 std::shared_ptr<const WorldSurfaceMaterial> surface);
@@ -467,6 +471,10 @@ public:
     u64 GetSurfaceBakeMaterialDigest(u32 id) const;
     u64 GetWorldBounceMaterialDigest(u32 id) const;
     rhi::ResourceHandle GetMaterialDataBuffer() const { return global_material_data_buffer_; }
+    u32 GetBoundMaterialCount() const {
+        return HasWorldSurfaceMaterials() ? world_surface_material_count_ :
+            (global_material_data_buffer_ == editor_material_buffer_ ? editor_material_count_ : 0);
+    }
     rhi::ResourceHandle GetAlbedoTextureArray() const { return albedo_texture_array_; }
     // Read-only diagnostic access for the opt-in DDGI first-surface proof.
     // These return the exact array and sampler bound by the native draw path;
@@ -636,8 +644,9 @@ private:
     rhi::ResourceHandle editor_albedo_array_{ rhi::handles::INVALID_RESOURCE };
     rhi::ResourceHandle editor_normal_array_{ rhi::handles::INVALID_RESOURCE };
     rhi::ResourceHandle editor_orm_array_{ rhi::handles::INVALID_RESOURCE };
-    u32 editor_array_layers_{ 0 };
-    u32 editor_next_texture_layer_{1};
+    std::array<u32,3> editor_array_layers_{32, 32, 32};
+    std::array<u32,3> editor_next_texture_layer_{1, 1, 1};
+    bool content_layers_reserved_{};
     // Only the content loader supplies immutable, process-unique texture IDs.
     std::vector<std::optional<std::array<u32, 3>>> content_material_textures_;
     u32 editor_material_revision_{};

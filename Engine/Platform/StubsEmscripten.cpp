@@ -30,7 +30,7 @@ std::mutex& asset_mutex() {
 }
 struct MeshEntry {
     graphics::rhi::RHIMeshAsset asset;
-    std::shared_ptr<const graphics::WorldSurfaceMaterial> surface;
+    MeshSurfaceBinding binding;
 };
 std::unordered_map<id::id_type, MeshEntry>& asset_table() {
     static std::unordered_map<id::id_type, MeshEntry> t;
@@ -164,14 +164,18 @@ void attach_mesh_surfaces(id::id_type id, const WorldSurfaceTable& materials) {
     std::lock_guard lock(asset_mutex());
     const auto mesh = asset_table().find(id);
     if (mesh == asset_table().end()) return;
-    const auto material = materials.find(mesh->second.asset.material_idx);
-    if (material != materials.end() && material->second) mesh->second.surface = material->second;
+    const auto key = mesh->second.asset.material_idx;
+    mesh->second.binding = materials.Resolve(key, key >= materials.slots.size());
+}
+
+MeshSurfaceBinding get_mesh_surface_binding(id::id_type id) {
+    std::lock_guard lock(asset_mutex());
+    const auto mesh = asset_table().find(id);
+    return mesh == asset_table().end() ? MeshSurfaceBinding{} : mesh->second.binding;
 }
 
 std::shared_ptr<const graphics::WorldSurfaceMaterial> get_mesh_surface(id::id_type id) {
-    std::lock_guard lock(asset_mutex());
-    const auto mesh = asset_table().find(id);
-    return mesh == asset_table().end() ? nullptr : mesh->second.surface;
+    return get_mesh_surface_binding(id).surface;
 }
 
 // The browser owns the decoded mesh in this table. Build the same BLAS

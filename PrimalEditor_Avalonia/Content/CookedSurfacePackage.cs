@@ -16,22 +16,27 @@ internal static class CookedSurfacePackage
     // Preserve the mesh payload byte for byte. Patch only length-prefixed reference
     // strings and the trailer length. Content-derived names permit same-named source
     // images from different models to coexist in an independently movable package.
-    internal static string? Package(string mesh, string source, string destination)
+    internal static string? Package(string mesh, string source, string destination, ModelSidecar? model = null)
     {
         using var input = File.OpenRead(mesh);
-        if (input.Length < 16) return null;
         using var reader = new BinaryReader(input, Utf8, leaveOpen: true);
-        input.Position = input.Length - 8;
-        if (reader.ReadUInt32() != Magic) return null;
-        var length = reader.ReadUInt32();
-        if (length < 16 || length > input.Length) throw new InvalidDataException("Invalid SMAT length in " + mesh);
+        input.Position = Math.Max(0, input.Length - 8);
+        var hasTrailer = input.Length >= 8 && reader.ReadUInt32() == Magic;
+        // Only a matching model sidecar identifies a bare scene container.
+        // Old normalized geometry without a material header must still pass through.
+        if (!hasTrailer && model == null) return null;
+        var length = hasTrailer ? reader.ReadUInt32() : 0u;
+        if (hasTrailer && (length < 16 || length > input.Length))
+            throw new InvalidDataException("Invalid SMAT length in " + mesh);
         var start = input.Length - length;
         input.Position = start;
-        var version = reader.ReadUInt32();
-        var count = reader.ReadUInt32();
+        var version = hasTrailer ? reader.ReadUInt32() : 0u;
+        var count = hasTrailer ? reader.ReadUInt32() : (uint)model!.Materials.Count;
         // ModelSurfaceMaterial.h v2 appends a second length-prefixed path per record.
-        if (version is not (1 or 2) || count > (length - 16) / (version == 2 ? 36u : 32u))
+        if (hasTrailer && (version is not (1 or 2) || count > (length - 16) / (version == 2 ? 36u : 32u)))
             throw new InvalidDataException("Invalid SMAT header in " + mesh);
+        if (model != null && model.Materials.Count != count)
+            throw new InvalidDataException("Sidecar and SMAT material counts disagree in " + mesh);
 
         var patches = new List<(long Offset, long End, string Path)>();
         var masks = new bool[count];
@@ -42,13 +47,20 @@ internal static class CookedSurfacePackage
                 throw new InvalidDataException("Invalid cooked material string in " + mesh);
             return Utf8.GetString(reader.ReadBytes((int)size));
         }
-        void ReadImage(bool needed, long limit)
+        void ReadImage(bool needed, long limit, int slot, string? expected = null)
         {
             var offset = input.Position;
-            var reference = ReadText(limit).Replace('\\', Path.DirectorySeparatorChar);
+            var uri = ReadText(limit);
+            if (expected != null && uri != expected)
+                throw new InvalidDataException($"Sidecar image disagrees with material {slot} in {mesh}");
+            var reference = uri.Replace('\\', Path.DirectorySeparatorChar);
             if (!needed || reference.Length == 0) return;
-            var file = Path.GetFullPath(reference, Path.GetDirectoryName(mesh)!);
-            if (!File.Exists(file)) file = Path.GetFullPath(reference, Path.GetDirectoryName(source)!);
+            var file = Path.GetFullPath(reference, Path.GetDirectoryName(model == null ? mesh : source)!);
+            if (!File.Exists(file)) file = Path.GetFullPath(reference, Path.GetDirectoryName(model == null ? source : mesh)!);
+            if (!File.Exists(file)) throw new FileNotFoundException($"Missing image for material {slot} in {mesh}", file);
+            if (model != null && Path.GetExtension(file).Equals(".dds", StringComparison.OrdinalIgnoreCase) &&
+                (expected == null || masks[slot] && expected == model.Materials[slot].Diffuse))
+                throw new InvalidDataException($"DDS opacity or emission needs a decoded surface image for material {slot} in {mesh}");
             using var image = File.OpenRead(file);
             var name = Convert.ToHexString(SHA256.HashData(image)).ToLowerInvariant() + Path.GetExtension(file);
             var relative = "world-surfaces/" + name;
@@ -63,24 +75,27 @@ internal static class CookedSurfacePackage
             finally { File.Delete(tempImage); }
             patches.Add((offset, input.Position, relative));
         }
-        for (var i = 0; i < count; ++i)
+        for (var i = 0; hasTrailer && i < count; ++i)
         {
             input.Position += 24;
             var flags = reader.ReadUInt32();
             if (flags > 3) throw new InvalidDataException("Invalid SMAT flags in " + mesh);
             masks[i] = (flags & 1) != 0;
-            ReadImage(true, input.Length - 8); // emission
-            if (version == 2) ReadImage(true, input.Length - 8); // ORM
+            ReadImage(true, input.Length - 8, i); // emission
+            if (version == 2) ReadImage(true, input.Length - 8, i, model?.Materials[i].Orm);
         }
-        if (input.Position != input.Length - 8) throw new InvalidDataException("Invalid SMAT records in " + mesh);
+        if (hasTrailer && input.Position != input.Length - 8) throw new InvalidDataException("Invalid SMAT records in " + mesh);
         input.Position = 0;
         ReadText(start);
         if (reader.ReadUInt32() != count) throw new InvalidDataException("Cooked material counts disagree in " + mesh);
-        foreach (var mask in masks)
+        for (var i = 0; i < count; ++i)
         {
-            ReadText(start);
-            ReadImage(mask, start);
-            ReadText(start);
+            var mat = model?.Materials[i];
+            var name = ReadText(start);
+            if (mat != null && (mat.Name != name || (version < 2 && mat.Orm.Length != 0)))
+                throw new InvalidDataException($"Sidecar disagrees with material {i} in {mesh}");
+            ReadImage(masks[i], start, i, mat?.Diffuse);
+            ReadImage(false, start, i, mat?.Normal);
         }
         if (patches.Count == 0) return null;
 

@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
 using PrimalEditor_Avalonia.Content;
 using PrimalEditor_Avalonia.Editors.Texture;
 using PrimalEditor_Avalonia.Import;
@@ -10,11 +11,13 @@ namespace PrimalEditor_Avalonia.Tests.Import;
 
 public sealed class TextureCookEndToEndTests
 {
-    private static bool TryLoadEngine()
+    private static bool HasTextureCooker()
     {
-        // P/Invoke resolves libContentTools.dylib at runtime; if the
-        // macOS dylib is missing from the test bin dir, skip cleanly.
-        if (!NativeEngineBridge.LoadEngine()) return false;
+        // CookTexture imports ContentTools directly. Loading the whole editor
+        // engine here changes the process-wide readiness seen by UI tests.
+        if (!NativeLibrary.TryLoad("ContentTools", typeof(NativeEngineBridge).Assembly, null, out var library))
+            return false;
+        NativeLibrary.Free(library);
 
         // Compressed cooks shell out to astcenc; make it available to the
         // native side or the tests will fail with nativeError=2 (compress).
@@ -48,7 +51,7 @@ public sealed class TextureCookEndToEndTests
     [Fact]
     public void Real_8bit_grayscale_PNG_cooks_to_TEXR()
     {
-        if (!TryLoadEngine()) return;
+        if (!HasTextureCooker()) return;
 
         var settings = new TextureImportSettings
         {
@@ -66,7 +69,7 @@ public sealed class TextureCookEndToEndTests
     [Fact]
     public void Real_chain_normal_PNG_cooks_to_TEXR()
     {
-        if (!TryLoadEngine()) return;
+        if (!HasTextureCooker()) return;
 
         var settings = new TextureImportSettings
         {
@@ -84,7 +87,7 @@ public sealed class TextureCookEndToEndTests
     [Fact]
     public void Real_albedo_PNG_cooks_to_TEXR()
     {
-        if (!TryLoadEngine()) return;
+        if (!HasTextureCooker()) return;
 
         var settings = new TextureImportSettings
         {

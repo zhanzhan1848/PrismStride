@@ -984,10 +984,12 @@ static void CaptureDrawGBuffer(rhi::RHIDeviceBase* device, rhi::RHICommandBuffer
         draw.GetGlobalInstanceDataBuffer(), 0, u64(snapshot->GetInstanceCount()) * sizeof(InstanceData));
     lumencompare::BufferSlice(device, cmd, "GI.GBuffer", "draw-cluster-map",
         draw.GetClusterMapBuffer(), 0, u64(draw.GetClusterMapEntryCount()) * sizeof(nanite::ClusterMapEntry));
+    const auto table = draw.GetMaterialDataBuffer();
+    const u64 rowBytes = u64(draw.GetBoundMaterialCount()) * 12 * sizeof(u32);
+    if (rowBytes && table != rhi::handles::INVALID_RESOURCE)
+        lumencompare::BufferSlice(device, cmd, "GI.GBuffer", "draw-material-rows", table, 0, rowBytes);
     if (draw.HasWorldSurfaceMaterials()) {
         // SMAT follows the equally sized base table. Skip embedded texels between rows and footer.
-        const auto table = draw.GetMaterialDataBuffer();
-        const u64 rowBytes = u64(draw.GetWorldSurfaceMaterialCount()) * 12 * sizeof(u32);
         constexpr u64 footerBytes = 4 * sizeof(u32);
         lumencompare::BufferSlice(device, cmd, "GI.GBuffer", "draw-surface-rows",
             table, rowBytes, rowBytes);
@@ -4721,18 +4723,46 @@ void StandardRenderPipeline::SyncEntitiesToRenderScene(RenderScene& scene) {
 
 id::id_type StandardRenderPipeline::RegisterMeshEntity(id::id_type geometry_content_id,
                                                          const id::id_type* texture_content_ids,
-                                                         u32 texture_count) {
+                                                         u32 texture_count,
+                                                         const MeshMaterialTextures* bySlot) {
     if (!forward_renderer_ || geometry_content_id == id::invalid_id) return id::invalid_id;
     const auto parts = content::get_base_mesh_parts(geometry_content_id);
     if (parts.empty()) return id::invalid_id;
-    const auto owner = RegisterMeshPart(parts.front(), texture_content_ids, texture_count);
+    if (bySlot) {
+        const auto slotCount = content::get_mesh_surface_binding(parts.front()).slotCount;
+        for (const auto part : parts) {
+            if (!slotCount || content::get_mesh_surface_binding(part).slotCount != slotCount) {
+                PRIMAL_LOG_STREAM(Error, "Render") << "Missing or ambiguous material key for geometry " << part;
+                return id::invalid_id;
+            }
+        }
+        for (const auto& [slot, ids] : *bySlot) {
+            if (slot >= slotCount) {
+                PRIMAL_LOG_STREAM(Error, "Render") << "Material slot " << slot << " outside mesh table of " << slotCount;
+                return id::invalid_id;
+            }
+            for (auto texture : ids) {
+                if (texture != id::invalid_id && content::get_rhi_texture_handle(texture) == rhi::handles::INVALID_RESOURCE)
+                    return id::invalid_id;
+            }
+        }
+    }
+    auto registerPart = [&](id::id_type part) {
+        if (bySlot) {
+            const auto slot = content::get_mesh_surface_binding(part).slot;
+            const auto it = bySlot->find(slot);
+            if (it != bySlot->end()) return RegisterMeshPart(part, it->second.data(), 3, true);
+        }
+        return RegisterMeshPart(part, texture_content_ids, texture_count, false);
+    };
+    const auto owner = registerPart(parts.front());
     if (owner == id::invalid_id || parts.size() == 1) return owner;
 
     // One authored entity owns the model. Its other primitives inherit the same
     // world transform while keeping independent material slots and BLAS geometry.
     auto& children = mesh_parts_by_owner_[owner];
     for (size_t i = 1; i < parts.size(); ++i) {
-        const auto child = RegisterMeshPart(parts[i], texture_content_ids, texture_count);
+        const auto child = registerPart(parts[i]);
         if (child == id::invalid_id) {
             UnregisterMeshEntity(owner);
             return id::invalid_id;
@@ -4748,7 +4778,7 @@ id::id_type StandardRenderPipeline::RegisterMeshEntity(id::id_type geometry_cont
 
 id::id_type StandardRenderPipeline::RegisterMeshPart(id::id_type geometry_content_id,
                                                      const id::id_type* texture_content_ids,
-                                                     u32 texture_count) {
+                                                     u32 texture_count, bool requireTextures) {
     // Create ECS entity FIRST so we have a unique id to pass to
     // RegisterMeshResource. The mesh's entity_id is what mesh_id_to_index_
     // is keyed by — if multiple entities share the same geometry asset we
@@ -4809,6 +4839,13 @@ id::id_type StandardRenderPipeline::RegisterMeshPart(id::id_type geometry_conten
                                                           content::get_mesh_surface(geometry_content_id));
         } else if (texture_count) {
             gpu_material_id = draw.RegisterContentMaterial({albedo_id, normal_id, orm_id}, nullptr);
+        }
+        if (requireTextures && !gpu_material_id) {
+            PRIMAL_LOG_STREAM(Error, "Render") << "Failed to bind material slot "
+                << content::get_mesh_surface_binding(geometry_content_id).slot;
+            forward_renderer_->UnregisterMeshResource(slot);
+            game_entity::remove(game_entity::entity_id{eid});
+            return id::invalid_id;
         }
         if (auto* mi = forward_renderer_->GetMeshInfoMutable(slot)) {
             mi->gpuMaterialId = gpu_material_id;

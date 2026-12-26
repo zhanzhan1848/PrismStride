@@ -1,3 +1,5 @@
+// This test invokes the adapter inside assertions, including in Release.
+#undef NDEBUG
 #include "Engine/Content/CookedMeshAdapter.h"
 
 #include <cassert>
@@ -24,11 +26,12 @@ namespace
         blob.insert(blob.end(), value, value + size);
     }
 
-    void write_mesh(std::vector<std::uint8_t>& blob, std::uint32_t lod_id, float threshold)
+    void write_mesh(std::vector<std::uint8_t>& blob, std::uint32_t lod_id, float threshold,
+                    std::uint32_t material = 0)
     {
         write_string(blob, "triangle");
         write(blob, lod_id);
-        write(blob, std::uint32_t{ 0 }); // material
+        write(blob, material);
         write(blob, std::uint32_t{ 0 }); // element size
         write(blob, std::uint32_t{ 0 }); // element type
         write(blob, std::uint32_t{ 3 }); // vertices
@@ -163,6 +166,34 @@ int main(int argc, char** argv)
         std::vector<std::uint8_t> legacy;
         assert(prism::content::normalize_cooked_mesh_scene(normalized.data(), normalized.size(), legacy));
         assert(legacy == normalized);
+    }
+
+    // A legacy model without SMAT still supplies material slots. Keys in
+    // primitive bodies remain verbatim, independent of header order.
+    {
+        std::vector<std::uint8_t> model;
+        write_string(model, "legacy");
+        write(model, std::uint32_t{2});
+        for (auto name : {"left", "right"}) {
+            write_string(model, name);
+            write_string(model, "base.png");
+            write_string(model, "");
+        }
+        write(model, std::uint32_t{1});
+        write_string(model, "group");
+        write(model, std::uint32_t{2});
+        const auto bodies = model.size();
+        write_mesh(model, 0, 0.f, 1);
+        write_mesh(model, 0, 0.f, 0);
+        std::vector<prism::content::CookedSurfaceEntry> slots;
+        std::vector<std::uint8_t> normalized, legacy;
+        assert(prism::content::normalize_cooked_mesh_scene(model.data(), model.size(), normalized, &error, &slots));
+        assert(slots.size() == 2 && slots[0].name == "left" && slots[1].name == "right");
+        assert(slots[0].surface.IsDefault() && slots[1].surface.IsDefault());
+        assert(normalized.size() == 16 + model.size() - bodies);
+        assert(std::memcmp(normalized.data() + 16, model.data() + bodies, model.size() - bodies) == 0);
+        assert(prism::content::normalize_cooked_mesh_scene(normalized.data(), normalized.size(), legacy, &error, &slots));
+        assert(slots.empty() && normalized == legacy);
     }
 
     // A9: lightmap UV sidecar — accepted, and the section survives

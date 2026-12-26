@@ -26,6 +26,7 @@ namespace PrimalEditor_Avalonia.Content;
 ///   mesh "<cooked .mesh path>"
 ///   builtin <sphere|box|plane|capsule>        (内置几何——player 用 ProceduralMeshCreate 现场生成)
 ///   tex <slot> "<cooked .texture path>"     (slot 0=albedo 1=normal 2=orm)
+///   tex_material <material index> <slot> "<portable .texture path>"   (按 .mesh 材质头顺序)
 ///   light type intensity r g b range inner_half_rad outer_half_rad enabled v2_rad_half cast_shadow photometric
 ///   camera projection fov_deg near far is_main
 ///   end
@@ -393,6 +394,15 @@ public static class RuntimeSceneExporter
                 $"[Run] cooked mesh not found for entity '{entity.Name}' (source={info.FullPath}) skipped");
             return;
         }
+        if (ctx.ModelTextures != null && mesh.MaterialGuids.Count == 0 &&
+            info.FullPath.EndsWith(".model.json", StringComparison.OrdinalIgnoreCase))
+        {
+            var (packed, rows) = ctx.ModelTextures.Package(cooked, info.FullPath);
+            if (packed != null) ctx.CopiedFiles[cooked] = packed;
+            sb.AppendLine($"mesh \"{ToPackagePath(ctx, cooked, entity.Name)}\"");
+            sb.Append(rows);
+            return;
+        }
         if (ctx.Portable && !ctx.CopiedFiles.ContainsKey(cooked))
         {
             var packed = CookedSurfacePackage.Package(cooked, info.FullPath, ctx.AssetsDir!);
@@ -495,22 +505,26 @@ public static class RuntimeSceneExporter
         var mesh = entity.GetComponent<MeshRendererComponent>();
         if (mesh == null || mesh.MaterialGuids.Count == 0) return;
 
-        // 世界渲染器只消费第一个材质槽的 [albedo, normal, orm] 三元组
-        // （SceneRuntimeSynchronizer.ResolveWorldTextureIds 同契约）；
-        // 多材质槽需要引擎侧 per-submesh 材质支持，待渲染专项协调
-        // （总规划 §1.2：必须新增渲染才能完成的功能明确标记待协调）。
-        var material = AssetRegistry.GetByGuid(mesh.MaterialGuids[0].Value);
-        if (material == null || string.IsNullOrEmpty(material.FullPath))
+        // Builtins and single materials keep the legacy whole-entity override.
+        var bySlot = ctx.ModelTextures != null && mesh.MeshGuid.Value != Guid.Empty && mesh.MaterialGuids.Count > 1;
+        for (var index = 0; index < (bySlot ? mesh.MaterialGuids.Count : 1); ++index)
         {
-            ctx.MissingResource(
-                $"[Run] material asset not registered, entity '{entity.Name}' — textures skipped");
-            return;
-        }
-        var paths = MaterialWorldTextureResolver.Resolve(material.FullPath);
-        for (var slot = 0; slot < paths.Length; slot++)
-        {
-            if (string.IsNullOrWhiteSpace(paths[slot])) continue;
-            sb.AppendLine($"tex {slot} \"{ToPackagePath(ctx, paths[slot]!, entity.Name)}\"");
+            var guid = mesh.MaterialGuids[index].Value;
+            if (bySlot && guid == Guid.Empty) continue;
+            var material = AssetRegistry.GetByGuid(guid);
+            if (material == null || string.IsNullOrEmpty(material.FullPath))
+            {
+                ctx.MissingResource(
+                    $"[Run] material asset not registered, entity '{entity.Name}', slot {index} — textures skipped");
+                continue;
+            }
+            var paths = MaterialWorldTextureResolver.Resolve(material.FullPath, preserveMissing: bySlot);
+            var key = bySlot ? $"tex_material {index}" : "tex";
+            for (var slot = 0; slot < paths.Length; slot++)
+            {
+                if (string.IsNullOrWhiteSpace(paths[slot])) continue;
+                sb.AppendLine($"{key} {slot} \"{ToPackagePath(ctx, paths[slot]!, entity.Name)}\"");
+            }
         }
     }
 
@@ -724,6 +738,7 @@ public static class RuntimeSceneExporter
         public readonly StringBuilder Sb = new(64 * 1024);
         public readonly bool Portable;
         public readonly string? AssetsDir;
+        public readonly ModelTexturePackage? ModelTextures;
         public readonly System.Collections.Generic.Dictionary<string, string> CopiedFiles = new();
 
         public readonly IReadOnlyDictionary<Guid, Guid>? EntityOwners;
@@ -738,6 +753,8 @@ public static class RuntimeSceneExporter
             EntityOwners = entityOwners;
             Portable = portable;
             AssetsDir = assetsDir;
+            if (portable && Environment.GetEnvironmentVariable("PRIMAL_MODEL_MATERIALS") == "1")
+                ModelTextures = new ModelTexturePackage(assetsDir!);
         }
     }
 

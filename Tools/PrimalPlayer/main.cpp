@@ -63,6 +63,7 @@ extern "C" void PlayerIOSPresentLightMarkers(std::uint32_t cameraId);
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <map>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -236,6 +237,11 @@ void          TickAssetSystem();
 std::uint64_t PipelineRegisterMeshEntity(std::uint64_t geometry_content_id,
                                          const std::uint64_t* texture_ids,
                                          std::uint32_t texture_count);
+std::uint32_t PipelineBeginWorldMaterials(std::uint32_t albedo, std::uint32_t normal, std::uint32_t orm);
+std::uint64_t PipelineRegisterMeshEntityMaterials(std::uint64_t geometry_content_id,
+                                                 const std::uint32_t* slots,
+                                                 const std::uint64_t* texture_ids,
+                                                 std::uint32_t count);
 void          PipelineUnregisterMeshEntity(std::uint64_t entity_id);
 std::uint64_t ProceduralMeshCreate(std::uint32_t mesh_type, const float* params,
                                    std::uint32_t param_count);
@@ -454,6 +460,7 @@ enum class CameraProjection : std::uint32_t { Perspective = 0, Orthographic = 1 
 // 引擎 PipelineRegisterMeshEntity 的纹理槽契约：[albedo, normal, orm]
 // （RenderPipelineAPI "typically [albedo, normal, orm]"，最多 8 槽）。
 constexpr std::uint32_t kMaxTextureSlots = 3;
+using MaterialPaths = std::array<std::string, kMaxTextureSlots>;
 
 struct RuntimeEntity {
     std::string prefab_instance;
@@ -467,7 +474,8 @@ struct RuntimeEntity {
     std::string mesh_path;
     std::string builtin;                      // v2：内置几何名（与 mesh_path 互斥）
     unsigned materialAttempts{};
-    std::string tex_paths[kMaxTextureSlots]; // 槽位空洞 = 空串
+    MaterialPaths tex_paths; // 槽位空洞 = 空串
+    std::map<std::uint32_t, MaterialPaths> material_textures; // .mesh header slot → [albedo, normal, ORM]
     std::string script_path;                 // v2：实体挂的 .lua（相对包根或绝对）
     std::vector<std::pair<std::string, std::string>> script_params; // param <k> "<v>"
     std::uint32_t engine_entity = 0xFFFFFFFFu; // 注入期回填（脚本挂载用）
@@ -817,6 +825,7 @@ bool LoadRuntimeScene(const std::string& path, RuntimeScene& out)
 
     char line[4096];
     bool in_entity = false;
+    bool has_tex = false;
     bool neural_row_seen = false;
     RuntimeEntity current;
     int line_no = 1;   // gameplay：错误定位到契约行（其他行型不用）
@@ -870,11 +879,18 @@ bool LoadRuntimeScene(const std::string& path, RuntimeScene& out)
 
         if (key == "entity") {
             in_entity = true;
+            has_tex = false;
             current = RuntimeEntity{};
             continue;
         }
         if (key == "end") {
             if (in_entity) {
+                if (!current.material_textures.empty() && (has_tex || current.mesh_path.empty() || !current.builtin.empty())) {
+                    std::fprintf(stderr, "[player] line %d: tex_material requires a cooked mesh without tex ('%s')\n",
+                                 line_no, current.name.c_str());
+                    std::fclose(f);
+                    return false;
+                }
                 if (current.sm_open) {
                     std::fprintf(stderr, "[player] line %d: statemachine block not closed "
                                  "by smend — machine discarded (entity '%s')\n",
@@ -1134,6 +1150,33 @@ bool LoadRuntimeScene(const std::string& path, RuntimeScene& out)
             continue;
         }
 
+        if (key == "tex_material") {
+            std::istringstream row(rest);
+            std::int64_t material;
+            int role;
+            std::string raw, extra;
+            if (!in_entity || !(row >> material >> role >> std::ws) || material < 0 || material >= kInvalidEntityId ||
+                role < 0 || role >= int(kMaxTextureSlots) || row.peek() != '"' ||
+                !(row >> std::quoted(raw)) || raw.empty() || row >> extra ||
+                !current.material_textures[std::uint32_t(material)][role].empty()) {
+                std::fprintf(stderr, "[player] line %d: invalid or duplicate tex_material for '%s'\n",
+                             line_no, current.name.c_str());
+                std::fclose(f);
+                return false;
+            }
+            // Portable dependencies stay relative to their own package, even when a prefab
+            // is expanded into another scene. Never substitute a same-named project asset.
+            const auto relative = std::filesystem::u8path(raw).lexically_normal();
+            std::error_code ec;
+            const auto file = std::filesystem::absolute(std::filesystem::path(path).parent_path() / relative, ec);
+            if (ec || relative.has_root_path() || *relative.begin() == ".." || !std::filesystem::is_regular_file(file, ec)) {
+                std::fprintf(stderr, "[player] line %d: missing or invalid tex_material dependency: %s\n", line_no, raw.c_str());
+                std::fclose(f);
+                return false;
+            }
+            current.material_textures[std::uint32_t(material)][role] = file.string();
+            continue;
+        }
         if (!in_entity) continue;
         if (key == "name") current.name = ParseQuoted(rest);
         else if (key == "identity") current.identity = Trim(rest);
@@ -1150,6 +1193,7 @@ bool LoadRuntimeScene(const std::string& path, RuntimeScene& out)
         else if (key == "scl") ParseFloats(rest, current.scl, 3);
         else if (key == "mesh") current.mesh_path = ParseQuoted(rest);
         else if (key == "tex") {
+            has_tex = true;
             // "tex <slot> \"<path>\"" — v2 材质槽位行；槽位越界静默忽略
             // （未来扩展槽位对旧 player 无害）。
             const long slot = std::strtol(rest.c_str(), nullptr, 10);
@@ -1851,16 +1895,16 @@ struct FlyCameraControls {
 };
 #endif
 
-std::uint32_t ReadMaterialTextures(const RuntimeEntity& e, const std::string& package_path,
+std::uint32_t ReadMaterialTextures(const MaterialPaths& paths, const std::string& package_path,
                                    std::unordered_map<std::string, std::uint64_t>& texture_cache,
                                    std::array<std::uint64_t, kMaxTextureSlots>& ids, bool* complete = nullptr) {
     if (complete) *complete = true;
     ids.fill(kInvalidEntityId);
     std::uint32_t count = 0;
     for (std::uint32_t slot = 0; slot < kMaxTextureSlots; ++slot) {
-        if (e.tex_paths[slot].empty()) continue;
+        if (paths[slot].empty()) continue;
         count = slot + 1;
-        const auto path = ResolveAssetPath(e.tex_paths[slot], package_path);
+        const auto path = ResolveAssetPath(paths[slot], package_path);
         auto [entry, fresh] = texture_cache.try_emplace(path, kInvalidEntityId);
         if (fresh) {
             entry->second = PipelineImportCookedTexture(path.c_str());
@@ -1922,6 +1966,11 @@ std::uint32_t InjectScene(RuntimeScene& scene,
 
     for (auto& e : scene.entities) {
         if (e.mesh_path.empty() && e.builtin.empty()) continue;
+        // The deferred batch ABI replaces the entire entity with one texture triple.
+        if (!e.material_textures.empty() && scene.visual_budget.materialBatchesPerFrame) {
+            PRIMAL_LOG_STREAM(Error, "Player") << "tex_material is incompatible with deferred material batches for " << e.name;
+            return 0;
+        }
 
         if (simulation_only) {
             // Meshes still participate in scripts, triggers, transforms and physics.
@@ -1958,7 +2007,7 @@ std::uint32_t InjectScene(RuntimeScene& scene,
             const std::uint64_t request = ImportMeshAsync(geometry_key.c_str());
             if (request == 0) {
                 std::fprintf(stderr, "[player] ImportMeshAsync rejected: %s\n", geometry_key.c_str());
-                if (strict) return 0;
+                if (strict || !e.material_textures.empty()) return 0;
                 continue;
             }
             std::uint32_t status = 0;
@@ -1972,25 +2021,42 @@ std::uint32_t InjectScene(RuntimeScene& scene,
             }
             if (status != 1 || static_cast<std::uint32_t>(mesh_id) == kInvalidEntityId) {
                 std::fprintf(stderr, "[player] mesh import failed (status=%u): %s\n", status, geometry_key.c_str());
-                if (strict) return 0;
+                if (strict || !e.material_textures.empty()) return 0;
                 continue;
             }
             geometries.emplace(geometry_key, mesh_id);
         }
-        // An empty texture list selects the default material. Asset ID zero
-        // is valid and must only be passed when an explicit slot resolves to it.
-        std::array<std::uint64_t, kMaxTextureSlots> texture_ids{};
-        const bool delay_material = scene.visual_budget.materialBatchesPerFrame &&
-            std::any_of(std::begin(e.tex_paths), std::end(e.tex_paths), [](const auto& path) { return !path.empty(); });
+        std::uint64_t entity;
+        bool delay_material = false;
         bool textures_loaded = true;
-        const auto texture_count = delay_material ? 0u : ReadMaterialTextures(e, package_path, texture_cache,
-            texture_ids, strict ? &textures_loaded : nullptr);
-        if (!textures_loaded) return 0;
-        const auto entity = PipelineRegisterMeshEntity(mesh_id, texture_ids.data(), texture_count);
+        std::array<std::uint64_t, kMaxTextureSlots> texture_ids{};
+        if (e.material_textures.empty()) {
+            delay_material = scene.visual_budget.materialBatchesPerFrame &&
+                std::any_of(e.tex_paths.begin(), e.tex_paths.end(), [](const auto& path) { return !path.empty(); });
+            const auto texture_count = delay_material ? 0u : ReadMaterialTextures(e.tex_paths, package_path, texture_cache,
+                texture_ids, strict ? &textures_loaded : nullptr);
+            if (!textures_loaded) return 0;
+            entity = PipelineRegisterMeshEntity(mesh_id, texture_ids.data(), texture_count);
+        } else {
+            std::vector<std::uint32_t> slots;
+            std::vector<std::uint64_t> textures;
+            slots.reserve(e.material_textures.size());
+            textures.reserve(e.material_textures.size() * kMaxTextureSlots);
+            for (const auto& [slot, paths] : e.material_textures) {
+                ReadMaterialTextures(paths, package_path, texture_cache, texture_ids, &textures_loaded);
+                if (!textures_loaded) {
+                    PRIMAL_LOG_STREAM(Error, "Player") << "Failed to import material slot " << slot << " for " << e.name;
+                    return 0;
+                }
+                slots.push_back(slot);
+                textures.insert(textures.end(), texture_ids.begin(), texture_ids.end());
+            }
+            entity = PipelineRegisterMeshEntityMaterials(mesh_id, slots.data(), textures.data(), std::uint32_t(slots.size()));
+        }
         if (static_cast<std::uint32_t>(entity) == kInvalidEntityId) {
             std::fprintf(stderr, "[player] PipelineRegisterMeshEntity failed: %s\n",
                          e.builtin.empty() ? e.mesh_path.c_str() : e.builtin.c_str());
-            if (strict) return 0;
+            if (strict || !e.material_textures.empty()) return 0;
             continue;
         }
         SetEntityTransform(static_cast<std::uint32_t>(entity), e.pos, e.rot, e.scl);
@@ -3231,8 +3297,38 @@ extern "C" int player_main(int argc, char** argv)
     if (hasWorld) WorldSetScriptHost([](void* ctx,const char* op,const char* key,const float* pos,char* result,unsigned cap) {
         return (*static_cast<WorldCallback*>(ctx))(op,key,pos,result,cap);
     },&callback);
+    bool hadSlotMaterials = false;
+    auto beginWorldMaterials = [&] {
+        const bool keyed = std::any_of(scene.entities.begin(), scene.entities.end(),
+                                       [](const auto& e) { return !e.material_textures.empty(); });
+        if (!keyed) {
+            if (!hadSlotMaterials) return true;
+            hadSlotMaterials = false;
+            return PipelineBeginWorldMaterials(0, 0, 0) != 0;
+        }
+        hadSlotMaterials = true;
+        std::array<std::unordered_set<std::string>, kMaxTextureSlots> unique;
+        auto collect = [&](const MaterialPaths& paths) {
+            for (size_t role = 0; role < paths.size(); ++role)
+                if (!paths[role].empty()) unique[role].insert(ResolveAssetPath(paths[role], scene_path));
+        };
+        for (const auto& e : scene.entities) {
+            collect(e.tex_paths);
+            for (const auto& entry : e.material_textures) collect(entry.second);
+        }
+        const auto albedo = std::uint32_t(unique[0].size());
+        const auto normal = std::uint32_t(unique[1].size());
+        const auto orm = std::uint32_t(unique[2].size());
+        PRIMAL_LOG_STREAM(Info, "Player") << "Material textures albedo=" << albedo << " normal=" << normal << " orm=" << orm;
+        return PipelineBeginWorldMaterials(albedo, normal, orm) != 0;
+    };
     auto injectWorldScene = [&](const world::Snapshot* saved) {
         player_stage::Scope injection("inject", worldPlayer.session.active);
+        if (!headless && !beginWorldMaterials()) {
+            worldError = "cannot prepare material arrays for world";
+            PRIMAL_LOG_STREAM(Error,"Player") << worldError;
+            return false;
+        }
         WorldSetRestoringScripts(saved!=nullptr);
         const auto ok=InjectScene(scene,scene_path,texture_cache,camera,mesh_entities,script_handles,headless,false,nullptr,hasWorld);
         WorldSetRestoringScripts(0);
@@ -4109,7 +4205,7 @@ extern "C" int player_main(int argc, char** argv)
                     auto& e = scene.entities[index];
                     std::array<std::uint64_t, kMaxTextureSlots> ids{};
                     bool complete = false;
-                    ReadMaterialTextures(e, scene_path, texture_cache, ids, &complete);
+                    ReadMaterialTextures(e.tex_paths, scene_path, texture_cache, ids, &complete);
                     ++e.materialAttempts;
                     if (!complete && e.materialAttempts < 3) {
                         scene.pending_materials.push_back(index);

@@ -137,7 +137,7 @@ namespace prism::content
 		std::mutex                                      rhi_mesh_mutex;
         // Protected by geometry_mutex. Secondary views borrow the parent RHI assets.
         std::unordered_map<id::id_type, std::vector<id::id_type>> mesh_part_views;
-        std::unordered_map<id::id_type,std::shared_ptr<const graphics::WorldSurfaceMaterial>> mesh_surfaces;
+        std::unordered_map<id::id_type,MeshSurfaceBinding> mesh_surfaces;
 
         // RHI GPU Meshes (created on demand)
         std::unordered_map<id::id_type, std::unique_ptr<graphics::rhi::RHIGpuMesh>> rhi_gpu_meshes;
@@ -1646,32 +1646,41 @@ namespace prism::content
     {
         std::scoped_lock lock{geometry_mutex, rhi_mesh_mutex};
         if (!geometry_hierarchies.is_valid(geometry)) return;
-        auto attach = [&](id::id_type mesh) {
-            if (!rhi_mesh_assets.is_valid(mesh)) return;
-            const auto found = materials.find(rhi_mesh_assets[mesh].material_idx);
-            if (found != materials.end() && found->second) mesh_surfaces[mesh] = found->second;
-        };
+        std::vector<id::id_type> parts;
         auto* pointer = geometry_hierarchies[geometry];
         if (reinterpret_cast<uintptr_t>(pointer) & single_mesh_marker) {
             constexpr auto shift = (sizeof(uintptr_t) - sizeof(id::id_type)) * 8;
-            attach(static_cast<id::id_type>(reinterpret_cast<uintptr_t>(pointer) >> shift));
+            parts.push_back(static_cast<id::id_type>(reinterpret_cast<uintptr_t>(pointer) >> shift));
         } else {
             geometry_hierarchy_stream hierarchy{pointer};
             for (u32 lod = 0; lod < hierarchy.lod_count(); ++lod) {
                 id::id_type* meshes{};
                 u32 count{};
                 hierarchy.gpu_ids(lod, meshes, count);
-                for (u32 i = 0; i < count; ++i) attach(meshes[i]);
+                parts.insert(parts.end(), meshes, meshes + count);
             }
         }
+        // Determine the convention once per model, so an unassigned primitive
+        // in a hashed model cannot accidentally inherit indexed slot zero.
+        const bool named = std::any_of(parts.begin(), parts.end(), [&](id::id_type mesh) {
+            const auto key = rhi_mesh_assets[mesh].material_idx;
+            return key >= materials.slots.size() && materials.names.contains(key);
+        });
+        for (const auto mesh : parts)
+            mesh_surfaces[mesh] = materials.Resolve(rhi_mesh_assets[mesh].material_idx, named);
     }
 
-    std::shared_ptr<const graphics::WorldSurfaceMaterial> get_mesh_surface(id::id_type geometry)
+    MeshSurfaceBinding get_mesh_surface_binding(id::id_type geometry)
     {
         std::scoped_lock lock{geometry_mutex, rhi_mesh_mutex};
         const auto mesh = first_rhi_mesh_locked(geometry);
         const auto i = mesh_surfaces.find(mesh);
-        return i != mesh_surfaces.end() ? i->second : nullptr;
+        return i != mesh_surfaces.end() ? i->second : MeshSurfaceBinding{};
+    }
+
+    std::shared_ptr<const graphics::WorldSurfaceMaterial> get_mesh_surface(id::id_type geometry)
+    {
+        return get_mesh_surface_binding(geometry).surface;
     }
 
     void foreach_gpu_mesh(GpuMeshCallback callback)

@@ -658,9 +658,11 @@ public:
     // texture_content_ids: [albedo, normal, ORM] content IDs (invalid_id for fallback)
     // Returns entity ID, or invalid_id on failure
     bool UpdateMeshEntityTextures(id::id_type entityId, const id::id_type textureIds[3]);
+    using MeshMaterialTextures = std::unordered_map<u32, std::array<id::id_type, 3>>;
     id::id_type RegisterMeshEntity(id::id_type geometry_content_id,
                                    const id::id_type* texture_content_ids,
-                                   u32 texture_count);
+                                   u32 texture_count,
+                                   const MeshMaterialTextures* bySlot = nullptr);
     void UnregisterMeshEntity(id::id_type entity_id);
     std::vector<ray_geometry::InstanceInput> CollectPlayGeometry(std::span<const id::id_type> meshes);
     bool SetPlayCameraCollision(const id::id_type* meshes, u32 count);
@@ -1115,7 +1117,8 @@ private:
     std::vector<u32> pcg_mesh_slot_indices_;
 
     // --- Static Entity → RenderScene bridge (Phase 3e) ---
-    id::id_type RegisterMeshPart(id::id_type geometry, const id::id_type* textures, u32 texture_count);
+    id::id_type RegisterMeshPart(id::id_type geometry, const id::id_type* textures, u32 texture_count,
+                                 bool requireTextures);
     bool UpdateMeshPartTextures(id::id_type entity, const id::id_type textures[3]);
     std::unordered_map<id::id_type, std::vector<id::id_type>> mesh_parts_by_owner_;
     std::shared_ptr<const ray_geometry::SceneBVH> play_camera_collision_;

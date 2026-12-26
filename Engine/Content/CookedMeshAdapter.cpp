@@ -395,8 +395,8 @@ namespace prism::content
             for (const auto& mesh : meshes)
                 append_bytes(geometry_blob, input.data + mesh.begin, mesh.end - mesh.begin);
         }
-        if (surfaces && !surfaceData.empty()) {
-            for (std::size_t i = 0; i < entries.size(); ++i)
+        if (surfaces) {
+            for (std::size_t i = 0; i < surfaceData.size(); ++i)
                 entries[i].surface = std::move(surfaceData[i]);
             *surfaces = std::move(entries);
         }

@@ -25,6 +25,14 @@ public sealed class SceneRuntimeSynchronizerTests
 		public ulong MeshContentId { get; set; } = 0xABCDUL;
         public HashSet<uint> Alive { get; } = new();
         public List<string> Calls { get; } = new();
+        public Func<string, ulong>? TextureImport { get; set; }
+        public List<(uint[] Slots, ulong[] Ids)> MaterialBindings { get; } = new();
+        public ulong ImportCookedTexture(string path) => TextureImport?.Invoke(path) ?? NativeEngineBridge.InvalidContentId;
+        public bool SetEntityMeshMaterialTextures(uint entityId, ulong geometryContentId, uint[] slots, ulong[] textureIds)
+        {
+            MaterialBindings.Add((slots, textureIds));
+            return true;
+        }
         public List<(uint Entity, string Skeleton, string Clip, int Index)> Animations { get; } = new();
 
         public bool AddEntityAnimation(uint entityId, AnimationPlayerComponent player, string skeletonPath, string clipPath)
@@ -1175,6 +1183,77 @@ public sealed class SceneRuntimeSynchronizerTests
         Assert.True(callList.Any(c => c.StartsWith("light(")));
         Assert.True(callList.Any(c => c.StartsWith("transform(")));
         Assert.NotEqual(0u, (uint)(entityId ?? 0u));
+    }
+
+    [Fact]
+    public void MaterialSlots_RetryLateTextureWithoutPublishingPartialBindings()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "PrimalSlots_" + Guid.NewGuid().ToString("N"));
+        var content = Path.Combine(root, "Content");
+        var previous = Environment.GetEnvironmentVariable("PRIMAL_MODEL_MATERIALS");
+        Directory.CreateDirectory(content);
+        try
+        {
+            Environment.SetEnvironmentVariable("PRIMAL_MODEL_MATERIALS", "1");
+            string WriteMaterial(string name, int pin)
+            {
+                var path = Path.Combine(content, name + ".material.json");
+                File.WriteAllText(path, "{}");
+                File.WriteAllText(Path.ChangeExtension(path, ".material.graph.json"), JsonSerializer.Serialize(new
+                {
+                    nodes = new object[] { new { type = "ConstantTexture", @params = new { asset_path = $"Content/{name}.texture" } },
+                        new { type = "MaterialOutput" } },
+                    connections = new[] { new { from_node = 0, from_pin = 0, to_node = 1, to_pin = pin } }
+                }));
+                return path;
+            }
+            var red = WriteMaterial("red", 4);
+            var normal = WriteMaterial("normal", 5);
+            var pending = WriteMaterial("pending", 6);
+            File.WriteAllText(Path.Combine(content, "red.texture"), "red");
+            AssetRegistry.Initialize(content, root);
+            AssetGuid Material(string path) => new(AssetRegistry.Get(path)!.Guid);
+            var (sync, _, _, _, bridge) = Build();
+            var redImports = 0;
+            const ulong missing = NativeEngineBridge.InvalidContentId;
+            bridge.TextureImport = path =>
+            {
+                if (!File.Exists(path)) return missing;
+                if (Path.GetFileName(path) != "red.texture") return 72;
+                ++redImports;
+                return 0;
+            };
+            sync.MaterialGraphLoaderHook = _ => 500;
+            var scene = new Scene("Main");
+            var model = new GameEntity("Panels");
+            var renderer = new MeshRendererComponent
+            {
+                MeshGuid = new AssetGuid(Guid.NewGuid()),
+                MaterialGuids = { Material(red), default, Material(normal) }
+            };
+            model.Components.Add(renderer);
+            scene.Entities.Add(model);
+            sync.Sync(scene);
+            Assert.Empty(bridge.MaterialBindings);
+
+            File.WriteAllText(Path.Combine(content, "normal.texture"), "normal");
+            sync.ReloadMaterial(Material(normal));
+            var complete = Assert.Single(bridge.MaterialBindings);
+            Assert.Equal(new uint[] { 0, 2 }, complete.Slots);
+            Assert.Equal(new ulong[] { 0, missing, missing, missing, 72, missing }, complete.Ids);
+            Assert.Equal(1, redImports);
+
+            renderer.MaterialGuids[0] = Material(pending);
+            sync.RefreshEntityMaterials(model);
+            Assert.Single(bridge.MaterialBindings);
+            Assert.DoesNotContain(bridge.Calls, c => c.StartsWith("setMesh(") || c.StartsWith("applyMaterialGraph("));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("PRIMAL_MODEL_MATERIALS", previous);
+            AssetRegistry.Reset();
+            Directory.Delete(root, recursive: true);
+        }
     }
 
 	[Fact]

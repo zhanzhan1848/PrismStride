@@ -307,9 +307,24 @@ static bool decode_model_surface(const std::string& modelPath,
         stbi_image_free(pixels);
         return true;
     };
+    materials.slots.resize(entries.size());
     for (u32 i = 0; i < entries.size(); ++i) {
         const auto& entry = entries[i];
+        u32 hash{};
+        utl::MurmurHash3_x86_32(entry.name.data(), int(entry.name.size()), 123, &hash);
+        const auto [it, unique] = materials.names.try_emplace(hash,
+            MeshSurfaceBinding{i, static_cast<u32>(entries.size()), {}});
+        // A duplicate name has no unique texture slot. Legacy SMAT still
+        // resolves the sole non-default record, as it did before slot binding.
+        if (!unique) {
+            it->second.slot = u32_invalid_id;
+            it->second.slotCount = 0;
+        }
         if (entry.surface.IsDefault()) continue;
+        if (it->second.surface) {
+            PRIMAL_LOG_STREAM(Error,"Asset") << "Ambiguous cooked material key for " << entry.name;
+            return false;
+        }
         auto material = std::make_shared<graphics::WorldSurfaceMaterial>();
         material->values = entry.surface;
         if (!readImage(entry.surface.emission_texture, material->emission) ||
@@ -317,16 +332,7 @@ static bool decode_model_surface(const std::string& modelPath,
             PRIMAL_LOG_STREAM(Error,"Asset") << "Required surface image missing for " << entry.name;
             return false;
         }
-        if (!materials.emplace(i, material).second) {
-            PRIMAL_LOG_STREAM(Error, "Asset") << "Ambiguous cooked material index " << i;
-            return false;
-        }
-        u32 hash{};
-        utl::MurmurHash3_x86_32(entry.name.data(), int(entry.name.size()), 123, &hash);
-        if (!materials.emplace(hash, material).second && hash != i) {
-            PRIMAL_LOG_STREAM(Error,"Asset") << "Ambiguous cooked material key for " << entry.name;
-            return false;
-        }
+        it->second.surface = materials.slots[i] = std::move(material);
     }
     return true;
 }
@@ -384,7 +390,7 @@ jobsystem::JobHandle AsyncResourceLoader::LoadMeshAsync(
             WorldSurfaceTable materials;
             if (decode_model_surface(path, surfaces, materials)) {
                 mesh_id = create_resource(geometry_blob.data(), asset_type::mesh);
-                if (mesh_id != id::invalid_id && !materials.empty()) attach_mesh_surfaces(mesh_id, materials);
+                if (mesh_id != id::invalid_id && !materials.slots.empty()) attach_mesh_surfaces(mesh_id, materials);
             }
         }
         else

@@ -333,6 +333,7 @@ bool compile_shaders()
 	return save_compiled_shaders(shaders);
 }
 #elif defined(__clang__)
+#include "Graphics/Utils/ShaderRegistry.h"
 #include "Graphics/Metal/MetalCore.h"
 #include "Graphics/Metal/MetalShader.h"
 
@@ -348,8 +349,21 @@ using namespace prism::graphics::metal::shader;
 
 	namespace
 	{
-		// constexpr const char* shaders_source_path{ "../../Engine/Graphics/Metal/shaders/" };
-		constexpr const char* shaders_source_path{ "/Users/zhanyuanwei/Desktop/GameEngine_VulkanCPP/EngineTest/shaders/" };
+		std::filesystem::path shader_root()
+		{
+			return graphics::utils::ShaderRegistry::ResolveShaderPath("EngineTest/shaders/");
+		}
+
+		// Commands below go through the shell. Preserve checkout paths verbatim.
+		std::string quoted_path(const std::filesystem::path& path)
+		{
+			std::string arg{"'"};
+			for (char c : path.string()) {
+				if (c == '\'') arg += "'\\''";
+				else arg += c;
+			}
+			return arg + "'";
+		}
 
 		struct engine_shader_info
 		{
@@ -397,24 +411,8 @@ using namespace prism::graphics::metal::shader;
 
 			metal_compiled_shader compile(shader_file_info info, std::filesystem::path full_path, prism::utl::vector<std::wstring>& extra_args)
 			{
-				// 读取着色器源文件
-				std::ifstream file(full_path, std::ios::in);
-				if (!file.is_open()) return {};
-				
-				std::stringstream buffer;
-				buffer << file.rdbuf();
-				std::string source = buffer.str();
-				file.close();
-				
-				if (source.empty()) return {};
-			
 				std::cout << "Compiling " << info.file_name << " : " << info.function << "\n";
-				
-				return compile(source, get_args(info, extra_args));
-			}
-
-			metal_compiled_shader compile(const std::string& source, prism::utl::vector<std::string> compiler_args)
-			{
+				const auto compiler_args = get_args(info, extra_args);
 				metal_compiled_shader result{};
 				
 				// 生成随机文件名后缀
@@ -425,20 +423,13 @@ using namespace prism::graphics::metal::shader;
 				ss << std::hex << dis(gen);
 				std::string random_suffix = ss.str();
 				
-				// 创建临时源文件
-				std::string temp_source_file = "/tmp/shader_temp_" + random_suffix + ".metal";
-				std::ofstream source_file(temp_source_file);
-				if (!source_file.is_open()) return result;
-				source_file << source;
-				source_file.close();
-				
 				// 创建临时IR文件和metallib文件
 				std::string temp_ir_file = "/tmp/shader_temp_" + random_suffix + ".ir";
 				std::string temp_metalar_file = "/tmp/shader_temp_" + random_suffix + ".metalar";
 				std::string temp_metallib_file = "/tmp/shader_temp_" + random_suffix + ".metallib";
 				
 				// 步骤1: 使用metal命令编译为IR
-				std::string compile_cmd = "xcrun -sdk macosx metal -o " + temp_ir_file + " -c " + temp_source_file;
+				std::string compile_cmd = "xcrun -sdk macosx metal -o " + temp_ir_file + " -c " + quoted_path(full_path);
 				
 				// 添加编译参数
 				for (const auto& arg : compiler_args)
@@ -451,7 +442,6 @@ using namespace prism::graphics::metal::shader;
 				FILE* pipe = popen((compile_cmd + " 2>&1").c_str(), "r");
 				if (!pipe) {
 					std::cout << "无法执行Metal编译命令" << std::endl;
-					std::remove(temp_source_file.c_str());
 					return result;
 				}
 				
@@ -465,7 +455,6 @@ using namespace prism::graphics::metal::shader;
 				if (compile_result != 0) {
 					std::cout << "\nShader compilation error: \n" << output << std::endl;
 					std::cout << "Compilation command: " << compile_cmd << std::endl;
-					std::remove(temp_source_file.c_str());
 					return result;
 				}
 				else {
@@ -477,7 +466,6 @@ using namespace prism::graphics::metal::shader;
 				pipe = popen((ar_cmd + " 2>&1").c_str(), "r");
 				if (!pipe) {
 					std::cout << "无法执行Metal-ar命令" << std::endl;
-					std::remove(temp_source_file.c_str());
 					std::remove(temp_ir_file.c_str());
 					return result;
 				}
@@ -492,7 +480,6 @@ using namespace prism::graphics::metal::shader;
 				if (ar_result != 0) {
 					std::cout << "\nMetal-ar error: \n" << output << std::endl;
 					std::cout << "AR command: " << ar_cmd << std::endl;
-					std::remove(temp_source_file.c_str());
 					std::remove(temp_ir_file.c_str());
 					return result;
 				}
@@ -505,7 +492,6 @@ using namespace prism::graphics::metal::shader;
 				pipe = popen((lib_cmd + " 2>&1").c_str(), "r");
 				if (!pipe) {
 					std::cout << "无法执行Metallib命令" << std::endl;
-					std::remove(temp_source_file.c_str());
 					std::remove(temp_ir_file.c_str());
 					std::remove(temp_metalar_file.c_str());
 					return result;
@@ -554,7 +540,6 @@ using namespace prism::graphics::metal::shader;
 				}
 				
 				// 清理临时文件
-				std::remove(temp_source_file.c_str());
 				std::remove(temp_ir_file.c_str());
 				std::remove(temp_metalar_file.c_str());
 				std::remove(temp_metallib_file.c_str());
@@ -571,7 +556,8 @@ using namespace prism::graphics::metal::shader;
 				// args.emplace_back("-std=macos-metal2.4");     // 使用Metal 2.4标准
 				args.emplace_back("-Wall");                   // 启用所有警告
 				args.emplace_back("-Wno-unused-variable");    // 禁用未使用变量警告
-				args.emplace_back("-I " + std::string(shaders_source_path)); // Include路径
+				// Compile the original file for sibling includes. Lumen/* also uses the test root.
+				args.emplace_back("-I " + quoted_path(shader_root()));
 				
 			#if _DEBUG
 				args.emplace_back("-gline-tables-only");      // 添加调试信息
@@ -606,8 +592,7 @@ using namespace prism::graphics::metal::shader;
 			for(u32 i{ 0 }; i < engine_shader::count; ++i)
 			{
 				auto& file = engine_shader_files[i];
-				full_path = shaders_source_path;
-				full_path += file.info.file_name;
+				full_path = shader_root() / file.info.file_name;
 				if (!std::filesystem::exists(full_path)) return false;
 				auto shader_file_time = std::filesystem::last_write_time(full_path);
 				if (shader_file_time > shaders_compilation_time)
@@ -615,7 +600,7 @@ using namespace prism::graphics::metal::shader;
 					return false;
 				}
 			}
-			for (const auto& entry : std::filesystem::directory_iterator{ shaders_source_path })
+			for (const auto& entry : std::filesystem::directory_iterator{ shader_root() })
 			{
 				if (entry.last_write_time() > shaders_compilation_time)
 				{
@@ -653,8 +638,7 @@ using namespace prism::graphics::metal::shader;
 	std::unique_ptr<u8[]> compile_shader(shader_file_info info, const char* file_path, prism::utl::vector<std::wstring>& extra_args)
 	{
 		std::filesystem::path full_path{ file_path };
-		full_path += info.file_name;
-		std::filesystem::path absolute_path{ std::filesystem::absolute(full_path) };
+		full_path /= info.file_name;
 		if (!std::filesystem::exists(full_path)) return {};
 
 		shader_compiler compiler{};
@@ -689,9 +673,7 @@ using namespace prism::graphics::metal::shader;
 		{
 			auto& file = engine_shader_files[i];
 	
-			full_path = shaders_source_path;
-			full_path += file.info.file_name;
-			auto p1 = std::filesystem::absolute(full_path);
+			full_path = shader_root() / file.info.file_name;
 			if (!std::filesystem::exists(full_path)) return false;
 			utl::vector<std::wstring> extra_args{};
 	

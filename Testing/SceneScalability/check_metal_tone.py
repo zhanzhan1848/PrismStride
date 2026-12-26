@@ -26,6 +26,14 @@ def check(exe, output):
                              stderr=subprocess.STDOUT, timeout=180, check=True)
         log = run.stdout.decode(errors='replace')
         # A compiler banner says nothing about which passes actually ran.
+        if '[SunContract] ' not in log:
+            for marker in ('Failed to create window', 'Failed to create Metal device',
+                           'Failed to initialize RenderSystem', 'Shader compilation error',
+                           'Failed to compile', 'Missing shader', 'Failed to initialize StandardRenderPipeline',
+                           'Failed to load Sponza'):
+                if marker in log:
+                    raise ValueError(f'Metal initialization failed: {marker}')
+            raise ValueError('Metal exited before reporting a rendered frame')
         contract = json.loads(log.rsplit('[SunContract] ', 1)[1].splitlines()[0])
         checks = dict(fusion='[FUSION_COMPOSITE] exec ' in log,
                       complete='[MetalSponza] clean exit at frame 351' in log,

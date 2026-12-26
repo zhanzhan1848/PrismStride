@@ -625,7 +625,8 @@ public sealed class SceneRuntimeSynchronizerTests
     private const int RouteWidth = 960, RouteHeight = 540;
 
     // Requires EngineDLL built with PRIMAL_EDITOR_RECOVERY_TEST_PROBE=ON.
-    private sealed record RecoveryState(HashSet<string> Meshes, NativeEngineBridge.DebugFrameReceipt Frame);
+    private sealed record RecoveryState(HashSet<string> Meshes, NativeEngineBridge.DebugFrameReceipt Frame,
+        NativeEngineBridge.DebugFrameReceipt Continued);
 
     private static RecoveryState CheckEditorRecovery(SceneRuntimeSynchronizer sync, NativeEngineBridgeAdapter bridge,
         Scene scene, RecoveryState? previous)
@@ -637,14 +638,19 @@ public sealed class SceneRuntimeSynchronizerTests
         }
         var output = Directory.CreateDirectory(Environment.GetEnvironmentVariable("PRIMAL_PLAY_ROUTE_OUTPUT")!).FullName;
         var host = bridge.CreateEntity(-3.1f, 2.17f, 0);
+        static EditorCameraPose Pose(float z) => new([-3.1f, 2.17f, z], [0, -MathF.PI / 2, 0]);
+        var live = Pose(0);
+        void Move(float z) { live = Pose(z); live.Apply(host); }
         var camera = NativeEngineBridge.CreateCamera(host, 48f / 180f, (float)RouteWidth / RouteHeight, .05f, 500f);
         Assert.True(NativeEngineBridge.IsValidCamera(camera));
         NativeEngineBridge.SetEntityTransform(host, null, [0, -MathF.PI / 2, 0], null);
         var target = NativeEngineBridge.CreateRenderTarget(RouteWidth, RouteHeight, NativeEngineBridge.RenderTargetFormat.RGBA16F);
         NativeEngineBridge.DebugFrameReceipt Capture(string name, ulong generation)
         {
-            Assert.True(NativeEngineBridge.PipelineRenderDebugFrameWithReceipt(target, camera, uint.MaxValue,
-                0, generation, out var receipt), name);
+            NativeEngineBridge.DebugFrameReceipt receipt;
+            using (sync.ReplayEditorCamera(host, live))
+                Assert.True(NativeEngineBridge.PipelineRenderDebugFrameWithReceipt(target, camera, uint.MaxValue,
+                    0, generation, out receipt), name);
             Assert.Equal(generation, receipt.WorldGeneration);
             Assert.Equal(camera, receipt.CameraId);
             Assert.Equal(0u, receipt.DebugView);
@@ -683,12 +689,16 @@ public sealed class SceneRuntimeSynchronizerTests
                 Assert.Equal(previous.Frame.Projection, fresh.Projection);
                 // Same successful poses, omitting the discarded pose entirely.
                 // A match with a cold first frame alone does not prove continuity.
+                Move(.04f);
                 var before = Capture("before-skip", generation);
+                Move(.09f);
                 var skipped = Capture("skip", generation);
                 Assert.Equal(fresh.SourceFrame + 1, before.SourceFrame);
                 Assert.Equal(before.SourceFrame + 1, skipped.SourceFrame);
-                Assert.Equal(previous.Frame.View, skipped.View);
-                Assert.Equal(previous.Frame.Projection, skipped.Projection);
+                Assert.NotEqual(fresh.View, before.View);
+                Assert.NotEqual(before.View, skipped.View);
+                Assert.Equal(previous.Continued.View, skipped.View);
+                Assert.Equal(previous.Continued.Projection, skipped.Projection);
                 // Compare the first frame eligible for presentation with the
                 // same pose sequence without the failed request.
                 using var expected = SixLabors.ImageSharp.Image.Load<SixLabors.ImageSharp.PixelFormats.Rgb24>(
@@ -706,12 +716,13 @@ public sealed class SceneRuntimeSynchronizerTests
                 Assert.True(difference <= RouteWidth * RouteHeight * 3, "Recovery diverged from the skipped frame");
                 File.WriteAllText(Path.Combine(output, "reinitialized.json"), JsonSerializer.Serialize(
                     new { meshes = keys.Count, fresh, before, skipped }, new JsonSerializerOptions { IncludeFields = true }));
-                return new(keys, fresh);
+                return new(keys, fresh, skipped);
             }
             var reference = Capture("reference", generation);
-            Assert.True(sync.AcceptEditorSubmission());
+            Assert.True(sync.AcceptEditorSubmission(live));
+            Move(.04f);
             var last = Capture("last", generation);
-            Assert.True(sync.AcceptEditorSubmission());
+            Assert.True(sync.AcceptEditorSubmission(live));
             Assert.Equal(0u, NativeEngineBridge.PipelinePrepareEditorRebuild(generation));
             Assert.Equal(1u, NativeEngineBridge.PipelineTestDiscardNextEditorFrame(generation));
             NativeEngineBridge.SetEntityTransform(host, [12, 7, 0], null, null);
@@ -719,7 +730,7 @@ public sealed class SceneRuntimeSynchronizerTests
                 0, generation, out var refused));
             Assert.Equal(0ul, refused.WorldGeneration);
             Assert.Equal(0u, NativeEngineBridge.PipelinePrepareEditorRebuild(generation + 1));
-            NativeEngineBridge.SetEntityTransform(host, [-3.1f, 2.17f, 0], null, null);
+            Move(.09f);
             uint sceneCamera = 0;
             Assert.True(sync.TryRecoverEditorPipeline(scene, RouteWidth, RouteHeight, ref target, ref sceneCamera, Preset));
             var next = sync.NativeWorldGeneration(scene);
@@ -727,21 +738,22 @@ public sealed class SceneRuntimeSynchronizerTests
             Assert.False(NativeEngineBridge.PipelineRenderDebugFrameWithReceipt(target, camera, uint.MaxValue,
                 0, generation, out _));
             var recovered = Capture("recovered", next);
-            Assert.False(sync.AcceptEditorSubmission());
+            Assert.False(sync.AcceptEditorSubmission(live));
             Assert.Equal(reference.SourceFrame, recovered.SourceFrame);
             Assert.Equal(reference.View, recovered.View);
             Assert.Equal(reference.Projection, recovered.Projection);
             var history = Capture("history", next);
-            Assert.False(sync.AcceptEditorSubmission());
+            Assert.Equal(last.View, history.View);
+            Assert.False(sync.AcceptEditorSubmission(live));
             var continued = Capture("continued", next);
-            Assert.True(sync.AcceptEditorSubmission());
+            Assert.True(sync.AcceptEditorSubmission(live));
             Assert.Equal(last.SourceFrame + 1, continued.SourceFrame);
             Assert.True(NativeEngineBridge.IsRenderPassEnabled(NativeEngineBridge.RenderPassId.DDGI));
             File.WriteAllText(Path.Combine(output, "summary.json"), JsonSerializer.Serialize(new
             {
                 meshes = keys.Count, reference, last, refused, recovered, history, continued
             }, new JsonSerializerOptions { IncludeFields = true }));
-            return new(keys, recovered);
+            return new(keys, recovered, continued);
         }
         finally
         {

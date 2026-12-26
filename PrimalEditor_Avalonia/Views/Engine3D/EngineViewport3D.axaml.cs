@@ -33,6 +33,7 @@ public partial class EngineViewport3D : UserControl
     private long _submittedFrames;
     private long _failedPresents;
     private uint _cameraId = NativeEngineBridge.InvalidCameraId;
+    private EditorCameraPose? _editorCameraPose;
     private uint _cameraEntityId = NativeEngineBridge.InvalidEntityId;  // entity the camera is bound to; mutated by orbit/pan/zoom
     private bool _viewportInitialized;
     private float _animTime;
@@ -600,27 +601,15 @@ public partial class EngineViewport3D : UserControl
             // user picks a scene Camera entity via LookThroughCamera, route
             // through the legacy entry so SyncCamerasFromECS picks that
             // entity's CameraComponent + Transform for the view matrices.
-            bool rendered;
-            if (!_runtimePreview && NativeEngineBridge.PipelineGetPassDebugView() != 0)
-            {
-                // Pass view 激活期走 RWCB 路径（RG 输出才可落盘，见
-                // Docs/2026-09-20-pass-debug-view.md）。
-                rendered = NativeEngineBridge.PipelineRenderFrameRWCB(_renderTarget, _cameraId, surfaceId);
-            }
-            else if (IsLookingThroughSceneCamera)
-            {
-                rendered = NativeEngineBridge.PipelineRenderFrameForSceneCamera(
-                    _renderTarget, _cameraId, surfaceId, _lookThroughSceneEntityId);
-            }
-            else
-            {
-                rendered = NativeEngineBridge.PipelineRenderFrameForEditorCamera(_renderTarget, _cameraId, surfaceId);
-            }
             bool editor = world == null && !_runtimePreview && !simulation.HasPlayViewport;
+            var session = editor ? EditorServices.WorldEditor?.SceneSynchronizer : null;
+            var pose = IsLookingThroughSceneCamera ? null : _editorCameraPose;
+            bool rendered;
+            using (session?.ReplayEditorCamera(_cameraEntityId, pose))
+                rendered = DrawViewport(surfaceId);
             // Leave the last presented surface alone while the replacement
             // world builds history. Play and explicit captures are independent.
-            bool blitted = rendered && (!editor ||
-                EditorServices.WorldEditor?.SceneSynchronizer.AcceptEditorSubmission() != false) && PresentFrame();
+            bool blitted = rendered && session?.AcceptEditorSubmission(pose) != false && PresentFrame();
             if (!rendered && editor) RecoverEditorAfterDiscard();
             if (world != null && rendered && blitted)
                 RuntimeFramePresented?.Invoke(_playStep, _playStepSeconds ?? renderSeconds, world);
@@ -631,6 +620,16 @@ public partial class EngineViewport3D : UserControl
         {
             System.Threading.Interlocked.Exchange(ref _renderInProgress, 0);
         }
+    }
+
+    private bool DrawViewport(uint surfaceId)
+    {
+        if (!_runtimePreview && NativeEngineBridge.PipelineGetPassDebugView() != 0)
+            return NativeEngineBridge.PipelineRenderFrameRWCB(_renderTarget, _cameraId, surfaceId);
+        if (IsLookingThroughSceneCamera)
+            return NativeEngineBridge.PipelineRenderFrameForSceneCamera(
+                _renderTarget, _cameraId, surfaceId, _lookThroughSceneEntityId);
+        return NativeEngineBridge.PipelineRenderFrameForEditorCamera(_renderTarget, _cameraId, surfaceId);
     }
 
     private void RecoverEditorAfterDiscard()
@@ -936,6 +935,7 @@ public partial class EngineViewport3D : UserControl
         // projection follow the output target size independently.
         if (_renderTargetWidth == width && _renderTargetHeight == height) return;
         if (!TryCreateOutputTarget(width, height)) return;
+        if (!_runtimePreview) EditorServices.WorldEditor?.SceneSynchronizer.ResetEditorHistory();
         _host!.Resize(width, height);
 
         // Camera aspect ratio must follow the surface aspect so the
@@ -1615,6 +1615,7 @@ public partial class EngineViewport3D : UserControl
         float[] rot = new[] { rotX, rotY, rotZ };
         float[] scl = new[] { 1f, 1f, 1f };
         NativeEngineBridge.SetEntityTransform(_cameraEntityId, pos, rot, scl);
+        _editorCameraPose = new(pos, rot);
         SaveEditorCameraState();
     }
 
@@ -1750,6 +1751,7 @@ public partial class EngineViewport3D : UserControl
     public void LookThroughCamera(uint entityId)
     {
         if (_runtimePreview) return;
+        if (_lookThroughSceneEntityId != entityId) EditorServices.WorldEditor?.SceneSynchronizer.ResetEditorHistory();
         if (entityId == 0 || entityId == NativeEngineBridge.InvalidEntityId)
         {
             _lookThroughSceneEntityId = 0;

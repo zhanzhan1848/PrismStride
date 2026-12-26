@@ -18,6 +18,13 @@ using PrimalEditor_Avalonia.Sequence;
 
 namespace PrimalEditor_Avalonia.Native;
 
+// The viewport allocates new arrays only when its orbit changes. Never
+// serialize these transient poses or apply them to a document camera.
+internal readonly record struct EditorCameraPose(float[] Position, float[] Rotation)
+{
+    public void Apply(uint entity) => NativeEngineBridge.SetEntityTransform(entity, Position, Rotation, null);
+}
+
 public sealed class SceneRuntimeSynchronizer
 {
     /// <summary>
@@ -41,18 +48,41 @@ public sealed class SceneRuntimeSynchronizer
     private readonly List<GameEntity> _live = new();
     private Scene? _nativeScene;
     private ulong _nativeWorldGeneration;
-    private int _editorHistoryDepth;
+    private (int Depth, EditorCameraPose? Older, EditorCameraPose? Latest) _editorHistory;
     private int _rebuildingHistory;
+
+    internal void ResetEditorHistory()
+    {
+        _editorHistory = default;
+        _rebuildingHistory = 0;
+    }
+
+    private sealed class RestoreCamera(uint host, EditorCameraPose live) : IDisposable
+    {
+        public void Dispose() => live.Apply(host);
+    }
+
+    internal IDisposable? ReplayEditorCamera(uint host, EditorCameraPose? live)
+    {
+        if (_rebuildingHistory == 0 || !live.HasValue) return null;
+        var saved = _rebuildingHistory == 2 ? _editorHistory.Older : _editorHistory.Latest;
+        if (!saved.HasValue) return null;
+        saved.Value.Apply(host);
+        return new RestoreCamera(host, live.Value);
+    }
 
     // A three-slot frame ring has at most two preceding frames. Refill
     // only the history we had, at one real offscreen submission per tick.
     // A rejected draw never reaches this method or consumes a slot.
-    internal bool AcceptEditorSubmission()
+    internal bool AcceptEditorSubmission(EditorCameraPose? pose)
     {
-        _editorHistoryDepth = Math.Min(2, _editorHistoryDepth + 1);
-        if (_rebuildingHistory == 0) return true;
-        --_rebuildingHistory;
-        return false;
+        if (_rebuildingHistory > 0)
+        {
+            --_rebuildingHistory;
+            return false;
+        }
+        _editorHistory = (Math.Min(2, _editorHistory.Depth + 1), _editorHistory.Latest, pose);
+        return true;
     }
 
     internal ulong NativeWorldGeneration(Scene? scene) =>
@@ -70,7 +100,7 @@ public sealed class SceneRuntimeSynchronizer
         if (IsPlaying || generation == 0 || NativeEngineBridge.PhysicsIsRunning() ||
             NativeEngineBridge.PipelinePrepareEditorRebuild(generation) == 0) return false;
 
-        int historyDepth = _editorHistoryDepth;
+        var history = _editorHistory;
         var previous = sceneCamera;
         var cameraGuid = previous == 0 ? default : _entities.Enumerate().First(p => p.Value == previous).Key;
         var pose = previous == 0 ? null : NativeEngineBridge.GetEntityLocalTransform(previous);
@@ -103,7 +133,8 @@ public sealed class SceneRuntimeSynchronizer
         }
         target = NativeEngineBridge.CreateRenderTarget(width, height, NativeEngineBridge.RenderTargetFormat.RGBA16F);
         if (target == 0) throw new InvalidOperationException("Cannot recreate the editor output");
-        _rebuildingHistory = historyDepth;
+        _editorHistory = history;
+        _rebuildingHistory = history.Depth;
         return true;
     }
 
@@ -283,7 +314,7 @@ public sealed class SceneRuntimeSynchronizer
     {
         if (_nativeWorldGeneration != 0) _bridge.ReleaseEditorWorld(_nativeWorldGeneration);
         _nativeWorldGeneration = 0;
-        _editorHistoryDepth = _rebuildingHistory = 0;
+        ResetEditorHistory();
         _nativeScene = null;
         EndPlay();
 
@@ -517,7 +548,7 @@ public sealed class SceneRuntimeSynchronizer
             if (ids.Length == _live.Count)
             {
                 _nativeWorldGeneration = _bridge.PublishEditorWorld(ids);
-                _editorHistoryDepth = _rebuildingHistory = 0;
+                ResetEditorHistory();
                 _nativeScene = scene;
             }
         }

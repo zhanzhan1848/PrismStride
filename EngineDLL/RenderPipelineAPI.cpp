@@ -891,6 +891,15 @@ PlayerResourceTracking g_player_tracking;
 // the proof slot-specific when switching between editor and runtime frames.
 // Fresh slots 0..2 have zero in-flight GPU work (matching RenderSystem's pre-signaled fences).
 std::array<bool, 3> g_editor_slot_completed{true, true, true};
+
+// Called only at the successful tail of offscreen submissions without a
+// device EndFrame. Switching debug views must not rewind the retirement queue.
+void collect_offscreen_frame(rhi::RHIDeviceBase& device) {
+    auto& gc = device.GetGarbageCollector();
+    const u64 frame = gc.AdvanceFrame();
+    gc.Update(frame > g_editor_slot_completed.size() ? frame - g_editor_slot_completed.size() : 0);
+}
+
 bool begin_offscreen_frame(rhi::RHIDeviceBase* device, u32 index, bool advanceDevice) {
     if (!device) return false;
     device->FrameSlotCompletions().Invalidate();
@@ -2070,16 +2079,7 @@ u32 PipelineRenderFrameInternal(u64 target_handle, u32 camera_id_in, u32 surface
     // mtlTexture release callbacks indefinitely — a slow leak that
     // eventually starves the allocator and can cascade into crashes
     // when the same memory is reused.
-    if (auto* dev = graphics::get_rhi_device()) {
-        static std::atomic<u64> s_frame_counter{0};
-        const u64 cur = s_frame_counter.fetch_add(1, std::memory_order_relaxed) + 1;
-        // 3-frame latency mirrors EndFrame's logic, ensuring in-flight
-        // command buffers are not destroyed before the GPU finishes.
-        const u64 completed = (cur > 3) ? (cur - 3) : 0;
-        auto& gc = dev->GetGarbageCollector();
-        gc.SetCurrentFrame(cur);
-        gc.Update(completed);
-    }
+    collect_offscreen_frame(*p->GetDevice());
     return 1;
 }
 
@@ -2206,16 +2206,7 @@ EDITOR_INTERFACE u32 PipelineRenderFrameRWCB(u64 target_handle, u32 camera_id_in
 
     // GC drain（同 PipelineRenderFrameInternal，防 deferred-destroy 积压；
     // D3D12 已在上方 BeginFrame/EndFrame 中驱动设备级 GC，避免双时钟竞争）。
-    if (!d3d12Frame) {
-        if (auto* dev = graphics::get_rhi_device()) {
-            static std::atomic<u64> s_frame_counter{0};
-            const u64 cur = s_frame_counter.fetch_add(1, std::memory_order_relaxed) + 1;
-            const u64 completed = (cur > 3) ? (cur - 3) : 0;
-            auto& gc = dev->GetGarbageCollector();
-            gc.SetCurrentFrame(cur);
-            gc.Update(completed);
-        }
-    }
+    if (!d3d12Frame) collect_offscreen_frame(*device);
     cpuAudit.ReachedFrameTail();
     return capture.Finish(true);
 }

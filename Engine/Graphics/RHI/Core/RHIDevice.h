@@ -196,7 +196,7 @@ public:
     virtual bool IsDeviceRemoved() const { return false; }
     // T4.6.5 part 35.6: frame lifecycle entrypoints exposed via the polymorphic
     // base so RenderSystem can drive them. RHIDevice::BeginFrame bumps
-    // frameCount_ + gc_.SetCurrentFrame; EndFrame runs gc_.Update to actually
+    // frameCount_ + gc_.AdvanceFrame; EndFrame runs gc_.Update to actually
     // free deferred-destroy items. Without these driven from the render loop,
     // per-frame descriptor set allocations accumulate in the GC queue and
     // exhaust the per-layout descriptor pool within ~20 frames.
@@ -417,7 +417,7 @@ public:
     void BeginFrame() override {
         assert(isValid_ && "Device not initialized");
         frameCount_++;
-        gc_.SetCurrentFrame(frameCount_);
+        gcFrame_ = gc_.AdvanceFrame();
         derived().beginFrameImpl();
     }
 
@@ -436,7 +436,7 @@ public:
         // freed descriptor sets while the cmd buffer that referenced them
         // was still in flight (VUID-vkDestroy* in-use errors).
         constexpr u64 kGcOffset = 3;
-        u64 completedFrame = frameCount_ > kGcOffset ? frameCount_ - kGcOffset : 0;
+        u64 completedFrame = gcFrame_ > kGcOffset ? gcFrame_ - kGcOffset : 0;
         gc_.Update(completedFrame);
     }
     
@@ -895,6 +895,7 @@ protected:
     DeviceInfo info_;                    ///< 设备信息
     bool isValid_;                       ///< 设备是否有效
     RHIGarbageCollector gc_;             ///< 垃圾回收器
+    u64 gcFrame_ = 0;              ///< Offscreen frames can advance GC without rotating device pools.
     u64 frameCount_ = 0;            ///< 帧计数器
     
 private:

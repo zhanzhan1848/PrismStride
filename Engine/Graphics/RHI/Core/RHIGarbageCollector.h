@@ -55,6 +55,9 @@ public:
      */
     void SetCurrentFrame(u64 frameIndex);
 
+    // One sequence per device, shared by windowed and offscreen hosts.
+    u64 AdvanceFrame();
+
 private:
     struct GarbageItem {
         u64 frameIndex;

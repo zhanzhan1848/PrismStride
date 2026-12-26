@@ -133,21 +133,18 @@ TestResult TestCleanupOldFrames() {
     bool destroyedFrame1 = false;
     bool destroyedFrame2 = false;
     
-    // Frame 1
-    helper.gc.SetCurrentFrame(1);
+    // A second host joins the device sequence after an existing frame.
+    helper.gc.SetCurrentFrame(100);
     helper.gc.DeferredDestroy([&]() { destroyedFrame1 = true; });
     
-    // Frame 2
-    helper.gc.SetCurrentFrame(2);
+    TEST_ASSERT_EQ(101ull, helper.gc.AdvanceFrame(), "Switching host must preserve the device clock");
     helper.gc.DeferredDestroy([&]() { destroyedFrame2 = true; });
     
-    // Update completed frame 1 -> should destroy frame 1 resources
-    helper.gc.Update(1);
+    helper.gc.Update(100);
     TEST_ASSERT(destroyedFrame1, "Frame 1 resources should be destroyed");
     TEST_ASSERT(!destroyedFrame2, "Frame 2 resources should NOT be destroyed");
     
-    // Update completed frame 2 -> should destroy frame 2 resources
-    helper.gc.Update(2);
+    helper.gc.Update(101);
     TEST_ASSERT(destroyedFrame2, "Frame 2 resources should be destroyed");
     
     return TestResult::Passed;

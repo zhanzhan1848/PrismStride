@@ -416,7 +416,6 @@ void RenderSystem::Render(RenderScene& scene, RenderView& view) {
     // but we can still use it for passed-in state if needed.
     // Ideally, we should deprecate the frameIndex argument or verify it matches.
     
-    static u64 frameCount = 0;
     auto renderStart = std::chrono::high_resolution_clock::now();
 
     rhi::ResourceHandle backBuffer;
@@ -424,7 +423,6 @@ void RenderSystem::Render(RenderScene& scene, RenderView& view) {
     if (!BeginFrame(backBuffer, signalFence)) {
         return;
     }
-    ++frameCount;
 
     rhi::RHICommandBuffer* cmdBuffer = cmdBuffers_[currentFrameIndex_];
     rhi::CommandBufferHandle cmdBufferHandle = cmdBufferHandles_[currentFrameIndex_];
@@ -438,18 +436,7 @@ void RenderSystem::Render(RenderScene& scene, RenderView& view) {
         PRIMAL_LOG_STREAM(Error, "RHI") << "RenderSystem " << operation << " failed, recreate frame host";
     };
 
-    // 0. Update GC
-    auto gcStart = std::chrono::high_resolution_clock::now();
-    {
-        auto& gc = device_->GetGarbageCollector();
-        gc.SetCurrentFrame(frameCount);
-        
-        if (frameCount >= rhi::MAX_FRAMES_IN_FLIGHT) {
-            gc.Update(frameCount - rhi::MAX_FRAMES_IN_FLIGHT, 2.0);
-        }
-    }
-    auto gcEnd = std::chrono::high_resolution_clock::now();
-
+    // TryBeginFrame and EndFrame own the device GC sequence.
     // 2. Update View & 3. Cull
     auto cullStart = std::chrono::high_resolution_clock::now();
     view.UpdateFrustum();

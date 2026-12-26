@@ -144,4 +144,9 @@ void RHIGarbageCollector::SetCurrentFrame(u64 frameIndex) {
     currentFrame_ = frameIndex;
 }
 
+u64 RHIGarbageCollector::AdvanceFrame() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return ++currentFrame_;
+}
+
 } // namespace prism::graphics::rhi

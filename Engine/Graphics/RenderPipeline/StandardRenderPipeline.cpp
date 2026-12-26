@@ -782,6 +782,16 @@ static PostProcess::BloomParams MakeBloomParams() {
     return p;
 }
 
+static rendergraph::RGResourceHandle BloomInput(rendergraph::RenderGraph& graph,
+                                               rendergraph::RGResourceHandle hdr, u32 slot,
+                                               rhi::ResourceHandle black) {
+    if (ShouldEnableBloom(graph.GetDevice()))
+        return PostProcess::AddBloomPass(graph, hdr, slot, MakeBloomParams()).bloomOutput;
+    // Both ACES and passthrough sample bloom. A layout transition alone leaves
+    // the texel undefined, so share the pipeline's explicitly zeroed texture.
+    return graph.ImportResource("BloomBlack", black, rhi::ResourceState::ShaderResource);
+}
+
 // A12/T0.10: cheap scene identity hash — FNV-1a over each proxy's mesh/entity
 // ids and world translation bits. Not cryptographic; enough to reject loading
 // (or keep) a static probe cache that was baked for a different scene.
@@ -6563,9 +6573,7 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
         // be enabled for the reference Vulkan HDR path without relying on the
         // transient pool's aliasing decisions.  Explicit env values remain an
         // A/B switch for captures and diagnostics.
-        auto bloomOut = ShouldEnableBloom(graph.GetDevice())
-            ? PostProcess::AddBloomPass(graph, hdrClean, cbIdx, MakeBloomParams())
-            : PostProcess::BloomPassData{};
+        const auto bloom = BloomInput(graph, hdrClean, cbIdx, black_texture_);
 
         // FusionIndirect has already applied AO and blended SSGI/DDGI/SPGI.
         // Do not feed AO/SSGI to ToneMapping again or the legacy post-process
@@ -6578,7 +6586,7 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
             : PostProcess::AddToneMappingPass(
                 graph,
                 hdrClean,                 // TAA-resolved HDR scene color
-                bloomOut.bloomOutput,     // Bloom blur result
+                bloom,
                 giAlreadyComposited ? RGResourceHandle{} : ssaoOut.ssao_output,
                 giAlreadyComposited ? RGResourceHandle{} : ssgiOut.ssgi_output,
                 velTAA,                   // velocity
@@ -9810,9 +9818,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
                 if (res) probe_taa_output_phys_ = res->GetPhysicalHandle();
             }
 
-            auto bloomRWCB = ShouldEnableBloom(graph.GetDevice())
-                ? PostProcess::AddBloomPass(graph, hdrCleanRWCB, cbIdx, MakeBloomParams())
-                : PostProcess::BloomPassData{};
+            const auto bloomRWCB = BloomInput(graph, hdrCleanRWCB, cbIdx, black_texture_);
             // FusionIndirect already owns AO/GI composition. ToneMapping only
             // receives those legacy inputs when Fusion was unavailable.
             const bool giAlreadyCompositedRWCB =
@@ -9821,7 +9827,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             toneOutRWCB = std::getenv("TONE_OFF")
                 ? PostProcess::ToneMappingPassData{}
                 : PostProcess::AddToneMappingPass(
-                    graph, hdrCleanRWCB, bloomRWCB.bloomOutput,
+                    graph, hdrCleanRWCB, bloomRWCB,
                     giAlreadyCompositedRWCB ? RGResourceHandle{} : ssaoOut.ssao_output,
                     giAlreadyCompositedRWCB ? RGResourceHandle{} : ssgiOut.ssgi_output,
                     velRWCB, static_cast<u32>(frameCount_), -1.0f, linearHDR);  // sun-audit P3: 绝对帧号

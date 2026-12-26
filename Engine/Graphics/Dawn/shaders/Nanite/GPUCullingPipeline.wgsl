@@ -102,7 +102,7 @@ struct CullingUniforms {
     enable_debug_output: u32,
     total_meshlet_count: u32,  // T4.6.5 part 35.2: OOB guard for cluster_map → meshlets lookup
     view_forward_sign: f32, // +Z for Player cameras, -Z for RH views.
-    _pad_cm1: u32,
+    global_cluster_base: u32, // Stage 6 converts validated local IDs to draw IDs.
     _pad_cm2: u32,
 };
 
@@ -589,7 +589,7 @@ fn stage6_compact_visible_list(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (is_visible != 0u && has_valid_index && has_safe_index) {
         let write_pos = atomicAdd(&visible_counter, 1u);
         if (write_pos < uniforms.cluster_count) {
-            visible_cluster_list[write_pos] = cluster_index;
+            visible_cluster_list[write_pos] = uniforms.global_cluster_base + cluster_index;
         }
     }
 }
@@ -639,7 +639,7 @@ fn stage6_compact_stable(@builtin(local_invocation_index) lane: u32) {
     for (var i = first; i < limit; i++) {
         let id = stage6_id(i);
         if (id != 0xFFFFFFFFu) {
-            visible_cluster_list[dst] = id;
+            visible_cluster_list[dst] = uniforms.global_cluster_base + id;
             dst++;
         }
     }

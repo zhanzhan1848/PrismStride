@@ -3,6 +3,7 @@
 #include "Graphics/RHI/Core/RHIMath.h"
 #include "Graphics/RHI/Core/RHIMeshAsset.h"
 #include "Graphics/Scene/RenderSceneSnapshot.h"
+#include "Graphics/Nanite/ClusterBatchPlan.h"
 
 #include <algorithm>
 #include <array>
@@ -48,11 +49,12 @@ struct alignas(16) CullingUniforms {
     u32 frameIndex{}, unusedCullingOptions[6]{};
     u32 instanceCount{}, clusterCount{}, forcePassAll{}, debugOutput{}, totalMeshletCount{};
     float viewForwardSign{};
-    u32 padding[2]{};
+    u32 globalClusterBase{}, padding{};
 };
 static_assert(sizeof(CullingUniforms) == 288);
 static_assert(offsetof(CullingUniforms, clusterCount) == 248);
 static_assert(offsetof(CullingUniforms, totalMeshletCount) == 260);
+static_assert(offsetof(CullingUniforms, globalClusterBase) == 268);
 
 struct Row {
     u32 visible;
@@ -151,7 +153,7 @@ struct Fixture {
         pipelines.push_back(pipeline);
     }
     void dispatchAndRead(const void* shader, size_t size, std::initializer_list<const char*> stages,
-                         std::initializer_list<Readback> outputs) {
+                         std::initializer_list<Readback> outputs, u32 expansionInstances = 0) {
         for (auto stage : stages) addPipeline(shader, size, stage);
         u64 bytes = 0;
         for (const auto& out : outputs) bytes += out.size;
@@ -167,7 +169,9 @@ struct Fixture {
                 AccessFlag::ShaderWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
             cmd->BindComputePipeline(pipelines[i]);
             cmd->BindDescriptorSets(PipelineBindPoint::Compute, pipelineLayout, 0, 1, &descriptorSet, 0, nullptr);
-            cmd->Dispatch(1, 1, 1); // one 64-lane group, including the empty stable scan
+            // Stage 4 uses the production instance dispatch. The stable scan and command each own one group.
+            const bool expand = std::strcmp(stages.begin()[i], "stage4_cluster_expansion") == 0;
+            cmd->Dispatch(expand ? (expansionInstances + kGroupSize - 1) / kGroupSize : 1, 1, 1);
         }
         cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::Transfer,
             AccessFlag::ShaderWrite, AccessFlag::TransferRead);
@@ -257,12 +261,11 @@ void runCase(RHIDeviceBase* device, const void* shader, size_t shaderSize, u32 c
               << " group_size=" << kGroupSize << " order=stable guards=ok indirect=ok\n";
 }
 
-void runExpansion(RHIDeviceBase* device, const void* shader, size_t size, bool force, bool mapped) {
-    namespace rhimath = primal::graphics::rhi::math;
-    constexpr u32 split = 256, total = split + 257;
-    struct ClusterMapEntry { u32 meshlet, owner, material, padding; };
-    static_assert(sizeof(ClusterMapEntry) == 16 && sizeof(RHIMeshlet) == 64);
+namespace nanite = primal::graphics::nanite;
+using Visibility = std::array<u32, 4>;
 
+CullingUniforms expansionUniforms(bool force, u32 meshletCount) {
+    namespace rhimath = primal::graphics::rhi::math;
     CullingUniforms uniforms{};
     uniforms.nearPlane = 0.1f;
     uniforms.farPlane = 100.f;
@@ -270,61 +273,48 @@ void runExpansion(RHIDeviceBase* device, const void* shader, size_t size, bool f
     uniforms.view = rhimath::MatrixIdentity();
     uniforms.viewProjection = uniforms.projection = rhimath::CreatePerspectiveMatrix(
         std::numbers::pi_v<float> / 2.f, 1.f, uniforms.nearPlane, uniforms.farPlane);
-    uniforms.instanceCount = 2;
-    uniforms.clusterCount = total;
     uniforms.forcePassAll = force;
     uniforms.frameIndex = 37;
-    uniforms.totalMeshletCount = mapped ? total + 1 : 0;
+    uniforms.totalMeshletCount = meshletCount;
+    return uniforms;
+}
 
-    std::array<graphics::InstanceData, 2> instances{};
-    std::array<std::array<u32, 4>, 2> visibility{};
-    for (u32 i = 0; i < instances.size(); ++i) {
-        auto& inst = instances[i];
-        inst.world_matrix = inst.inverse_world_matrix = uniforms.view;
-        inst.cluster_count = i ? 257 : split;
-        inst.cluster_start = inst.cluster_map_base = i ? split : 0;
-        inst.bounds_center = {4.f, 0.f, -20.f};
-        inst.bounds_radius = 4.5f;
-        visibility[i] = {force ? 0u : 1u, i, 2u, 0u}; // force must bypass hidden instances
-    }
-    std::array<RHIMeshlet, total + 1> meshlets{};
-    std::array<ClusterMapEntry, total> map{};
-    for (u32 i = 0; i < total; ++i) {
-        // Leave a gap between geometries. A flat cluster ID is not a global meshlet ID.
-        const u32 owner = i < split ? 0u : 1u;
-        map[i] = {i + owner, owner, 0, 0};
-        auto& m = meshlets[map[i].meshlet];
-        m.center[0] = i == 0 ? 8.f : (i - 1) / 64.f;
-        m.center[2] = -20.f;
-        m.radius = 0.5f;
-        m.cone_axis[2] = 1.f; // front-facing, including off-axis meshlet zero
-    }
+struct Expansion {
+    std::vector<Row> rows;
+    std::vector<u32> list;
+};
 
-    std::array<Row, total + 1> rows{};
-    std::memset(rows.data(), 0xa5, sizeof(rows));
+Expansion dispatchExpansion(RHIDeviceBase* device, const void* shader, size_t size, CullingUniforms uniforms,
+                            std::span<const graphics::InstanceData> instances, std::span<const Visibility> visibility,
+                            std::span<const RHIMeshlet> meshlets, std::span<const nanite::ClusterMapEntry> map) {
+    const bool mapped = uniforms.totalMeshletCount != 0;
+    const u32 total = static_cast<u32>(map.size());
+    uniforms.instanceCount = static_cast<u32>(instances.size());
+    uniforms.clusterCount = total;
+    std::vector<Row> rows(total + 1);
+    std::memset(rows.data(), 0xa5, rows.size() * sizeof(Row));
     const Row guard = rows.back();
     std::array<u32, 2> expanded{kCanary, kInputCanary}, visible{kCanary, kInputCanary};
-    std::array<u32, total + 1> list;
-    list.fill(kListCanary);
+    std::vector<u32> list(total + 1, kListCanary);
     std::array<u32, 6> command;
     command.fill(kCommandCanary);
 
     Fixture f(device);
     const auto buffers = f.bind({
-        {0, instances.data(), sizeof(instances)}, {1, visibility.data(), sizeof(visibility)},
-        {2, &uniforms, sizeof(uniforms)}, {4, rows.data(), sizeof(rows)},
-        {5, visible.data(), sizeof(visible)}, {6, list.data(), sizeof(list)},
+        {0, instances.data(), instances.size_bytes()}, {1, visibility.data(), visibility.size_bytes()},
+        {2, &uniforms, sizeof(uniforms)}, {4, rows.data(), rows.size() * sizeof(Row)},
+        {5, visible.data(), sizeof(visible)}, {6, list.data(), list.size() * sizeof(u32)},
         {7, command.data(), sizeof(command)}, {9, expanded.data(), sizeof(expanded)},
         {10, nullptr, 256}, // Metal debug binding, debug output disabled
-        {11, meshlets.data(), mapped ? sizeof(meshlets) : sizeof(RHIMeshlet)},
-        {12, map.data(), mapped ? sizeof(map) : sizeof(ClusterMapEntry)},
+        {11, meshlets.data(), mapped ? meshlets.size_bytes() : sizeof(RHIMeshlet)},
+        {12, map.data(), mapped ? map.size_bytes() : sizeof(nanite::ClusterMapEntry)},
     });
     f.dispatchAndRead(shader, size, {"stage4_cluster_expansion", "stage6_compact_stable",
                                    "stage7_build_indirect_commands"}, {
-        {buffers[4], rows.data(), sizeof(rows)}, {buffers[5], visible.data(), sizeof(visible)},
-        {buffers[6], list.data(), sizeof(list)}, {buffers[7], command.data(), sizeof(command)},
+        {buffers[4], rows.data(), rows.size() * sizeof(Row)}, {buffers[5], visible.data(), sizeof(visible)},
+        {buffers[6], list.data(), list.size() * sizeof(u32)}, {buffers[7], command.data(), sizeof(command)},
         {buffers[9], expanded.data(), sizeof(expanded)},
-    });
+    }, uniforms.instanceCount);
 
     check(expanded[0] == total, "Stage 4 dropped an in-frustum cluster or truncated an instance");
     check(visible[0] == total, "Stage 6 count differs from Stage 4");
@@ -333,17 +323,170 @@ void runExpansion(RHIDeviceBase* device, const void* shader, size_t size, bool f
     check(list.back() == kListCanary, "Stage 6 list guard overwritten");
     for (u32 i = 0; i < total; ++i) {
         const Row& row = rows[i];
-        check(row.visible == 1 && row.clusterId == i && row.instanceId == map[i].owner &&
-              row.lod == (force ? 0u : 2u) && row.frame == uniforms.frameIndex, "Stage 4 row metadata");
-        const auto& m = meshlets[map[i].meshlet];
+        check(row.visible == 1 && row.clusterId == i && row.instanceId == map[i].instanceIndex &&
+              row.lod == (uniforms.forcePassAll ? 0u : visibility[row.instanceId][2]) && row.frame == uniforms.frameIndex, "Stage 4 row metadata");
+        const auto& m = meshlets[map[i].globalMeshletIndex];
         check(row.x == (mapped ? m.center[0] : 4.f) && row.y == 0.f && row.z == -20.f &&
               row.radius == (mapped ? m.radius : 4.5f), "Stage 4 mapped or fallback sphere");
-        check(list[i] == i, "Stage 6 dropped, duplicated or reordered a cluster");
+        check(list[i] == uniforms.globalClusterBase + i, "Stage 6 global cluster ID mismatch");
     }
     checkCommand(command, total);
+    return {std::move(rows), std::move(list)};
+}
+
+Expansion dispatchBatch(RHIDeviceBase* device, const void* shader, size_t size, CullingUniforms uniforms,
+                        std::span<const graphics::InstanceData> instances, std::span<const Visibility> visibility,
+                        std::span<const RHIMeshlet> meshlets, std::span<const nanite::ClusterMapEntry> map,
+                        const nanite::ClusterBatch& batch) {
+    std::vector<graphics::InstanceData> local(batch.segments.size());
+    std::vector<Visibility> localVisibility(batch.segments.size());
+    std::vector<nanite::ClusterMapEntry> localMap(batch.cluster_count);
+    check(batch.Pack(instances, map, local, localMap), "pack expansion batch");
+    uniforms.globalClusterBase = static_cast<u32>(batch.global_base);
+    for (u32 i = 0; i < batch.segments.size(); ++i) {
+        localVisibility[i] = visibility[batch.segments[i].source_instance];
+        localVisibility[i][1] = i;
+    }
+    for (u32 i = 0; i < batch.cluster_count; ++i) {
+        const auto& original = map[batch.global_base + i];
+        check(localMap[i].globalMeshletIndex == original.globalMeshletIndex &&
+              localMap[i].materialID == original.materialID, "batch changed meshlet or material");
+    }
+    return dispatchExpansion(device, shader, size, uniforms, local, localVisibility, meshlets, localMap);
+}
+
+void runLargeExpansion(RHIDeviceBase* device, const void* shader, size_t size) {
+    // Mirror the asset sharing and counts in check_dispatch_limit.py, with every cluster in view.
+    std::array<graphics::InstanceData, 273> instances{};
+    std::array<Visibility, 273> visibility{};
+    std::array<RHIMeshlet, 370> meshlets{};
+    const auto uniforms = expansionUniforms(false, static_cast<u32>(meshlets.size()));
+    u32 offset = 0;
+    for (u32 i = 0; i < instances.size(); ++i) {
+        auto& inst = instances[i];
+        inst.world_matrix = inst.inverse_world_matrix = uniforms.view;
+        inst.geometry_id = i < 271 ? 42 : 7;
+        inst.material_id = 11u + i;
+        inst.cluster_start = inst.cluster_map_base = offset;
+        inst.cluster_count = i < 271 ? 369 : 1;
+        offset += inst.cluster_count;
+        visibility[i] = {1u, i, i % 4, 0u};
+    }
+    for (u32 i = 0; i < meshlets.size(); ++i) {
+        meshlets[i].center[0] = i / 64.f;
+        meshlets[i].center[2] = -20.f;
+        meshlets[i].radius = 0.5f;
+    }
+    utl::vector<nanite::ClusterMapEntry> merged;
+    utl::vector<u32> indices;
+    check(nanite::BuildMergedClusterMap(instances, 100001, [](u32 id) { return id == 42 ? 369u : 1u; },
+                                        merged, indices), "shared geometry layout");
+    u32 consumed = 0;
+    check(nanite::ForEachClusterBatch(instances, merged.size(), 10000, 100000, [&](const nanite::ClusterBatch& batch) {
+        check(batch.global_base == consumed && batch.cluster_count == (consumed ? 1u : 100000u) &&
+              batch.segments.size() == (consumed ? 1u : 272u), "expected only the last box in batch two");
+        const auto part = dispatchBatch(device, shader, size, uniforms, instances, visibility, meshlets,
+                                        {merged.data(), merged.size()}, batch);
+        for (u32 i = 0; i < batch.cluster_count; ++i, ++consumed) {
+            const auto& row = part.rows[i];
+            const u32 owner = consumed < 99999 ? consumed / 369 : 271 + (consumed - 99999);
+            const u32 meshlet = consumed < 99999 ? consumed % 369 : 369;
+            check(batch.global_base + row.clusterId == consumed && part.list[i] == consumed &&
+                  batch.segments[row.instanceId].source_instance == owner && row.lod == owner % 4 &&
+                  row.x == meshlets[meshlet].center[0], "large expansion global ID, owner or shared meshlet mismatch");
+        }
+        return true;
+    }) && consumed == 100001, "incomplete expansion at dispatch limit");
+    std::cout << "[CLUSTER_EXPANSION] batches=100000+1 instances=272+1 global_rows=" << consumed
+              << " tail_owner=272 gpu_tail_id=100000 order=stable guards=ok indirect=ok\n";
+
+    u32 batches = 0;
+    check(nanite::ForEachClusterBatch(instances, merged.size(), 271, 100000, [&](const nanite::ClusterBatch& batch) {
+        check(batch.cluster_count == (batches ? 2u : 99999u) && batch.segments.size() == (batches ? 2u : 271u),
+              "instance capacity must also limit the batch");
+        ++batches;
+        return true;
+    }) && batches == 2, "instance-limited plan");
+
+    --instances.back().cluster_map_base;
+    bool emitted = false;
+    check(!nanite::ForEachClusterBatch(instances, merged.size(), 10000, 100000,
+        [&](const nanite::ClusterBatch&) { emitted = true; return true; }) && !emitted, "bad tail allowed a partial plan");
+
+    // Check a logical offset beyond u32 without allocating a huge map.
+    instances[0].cluster_count = 0xffffffffu;
+    instances[1].cluster_start = instances[1].cluster_map_base = 0xffffffffu;
+    instances[1].cluster_count = 2;
+    u64 end = 0;
+    check(nanite::ForEachClusterBatch({instances.data(), 2}, 0x100000001ull, 2, 0x80000000u,
+        [&](const nanite::ClusterBatch& batch) {
+            check(batch.global_base == end && batch.cluster_count <= 0x80000000u, "wide cluster offset wrapped");
+            end += batch.cluster_count;
+            return true;
+        }) && end == 0x100000001ull, "wide cluster extent");
+    std::cout << "[CLUSTER_BATCH_PLAN] instance_limit=271 instances=271+2 clusters=99999+2 bad_tail=rejected wide_offsets=ok\n";
+}
+
+void runExpansion(RHIDeviceBase* device, const void* shader, size_t size, bool force, bool mapped) {
+    constexpr u32 split = 256, total = split + 257;
+    static_assert(sizeof(RHIMeshlet) == 64);
+    const auto uniforms = expansionUniforms(force, mapped ? total + 1 : 0);
+    std::array<graphics::InstanceData, 2> instances{};
+    std::array<Visibility, 2> visibility{};
+    for (u32 i = 0; i < instances.size(); ++i) {
+        auto& inst = instances[i];
+        inst.world_matrix = inst.inverse_world_matrix = uniforms.view;
+        inst.geometry_id = i;
+        inst.material_id = 11u + i;
+        inst.cluster_count = i ? 257 : split;
+        inst.cluster_start = inst.cluster_map_base = i ? split : 0;
+        inst.bounds_center = {4.f, 0.f, -20.f};
+        inst.bounds_radius = 4.5f;
+        visibility[i] = {force ? 0u : 1u, i, 2u + i, 0u}; // force must bypass hidden instances
+    }
+    std::array<RHIMeshlet, total + 1> meshlets{};
+    utl::vector<nanite::ClusterMapEntry> merged;
+    utl::vector<u32> indices;
+    check(nanite::BuildMergedClusterMap(instances, total, [](u32 id) { return id ? 257u : split; },
+                                        merged, indices), "build full expansion map");
+    std::span<nanite::ClusterMapEntry> map{merged.data(), merged.size()};
+    for (u32 i = 0; i < total; ++i) {
+        // Leave a gap between geometries. A flat cluster ID is not a global meshlet ID.
+        const u32 owner = i < split ? 0u : 1u;
+        check(map[i].instanceIndex == owner && map[i].globalMeshletIndex == i, "full expansion ownership");
+        map[i].globalMeshletIndex += owner;
+        auto& m = meshlets[map[i].globalMeshletIndex];
+        m.center[0] = i == 0 ? 8.f : (i - 1) / 64.f;
+        m.center[2] = -20.f;
+        m.radius = 0.5f;
+        m.cone_axis[2] = 1.f; // front-facing, including off-axis meshlet zero
+    }
+
+    const auto reference = dispatchExpansion(device, shader, size, uniforms, instances, visibility, meshlets, map);
     std::cout << "[CLUSTER_EXPANSION] platform=" << (device->GetPlatform() == RHIPlatform::Vulkan ? "Vulkan" : "Metal")
-              << " force_pass=" << force << " mapped=" << mapped << " instances=256+257 rows=" << expanded[0]
-              << " visible=" << visible[0] << " spheres=ok order=stable guards=ok indirect=ok\n";
+              << " force_pass=" << force << " mapped=" << mapped << " instances=256+257 rows=" << total
+              << " visible=" << total << " spheres=ok order=stable guards=ok indirect=ok\n";
+    if (!mapped || force) return;
+
+    u32 consumed = 0;
+    check(nanite::ForEachClusterBatch(instances, total, 2, 257, [&](const nanite::ClusterBatch& batch) {
+        check(batch.global_base == consumed && batch.cluster_count == (consumed ? 256 : 257),
+              "expected a split after the first cluster of the second instance");
+        const auto part = dispatchBatch(device, shader, size, uniforms, instances, visibility, meshlets, map, batch);
+        for (u32 i = 0; i < batch.cluster_count; ++i) {
+            const auto& row = part.rows[i];
+            const auto& expected = reference.rows[consumed];
+            check(batch.global_base + row.clusterId == expected.clusterId &&
+                  batch.segments[row.instanceId].source_instance == expected.instanceId &&
+                  row.lod == expected.lod &&
+                  row.x == expected.x && row.y == expected.y && row.z == expected.z && row.radius == expected.radius &&
+                  part.list[i] == reference.list[consumed], "batched expansion differs from single pass");
+            ++consumed;
+        }
+        return true;
+    }) && consumed == total, "incomplete expansion across batches");
+    std::cout << "[CLUSTER_EXPANSION] batches=257+256 global_rows=" << consumed
+              << " owners=ok meshlets=ok spheres=ok lod=ok order=stable guards=ok indirect=ok\n";
 }
 
 void runLargeIndirect(RHIDeviceBase* device, const void* shader, size_t size) {
@@ -391,6 +534,7 @@ void run(RHIPlatform platform, bool expand) {
     const std::unique_ptr<RHIDeviceBase, decltype(&DestroyRHIDevice)> device(CreateRHIDevice(desc), DestroyRHIDevice);
     check(device != nullptr, "create RHI device");
     if (expand) {
+        runLargeExpansion(device.get(), bytes.data(), bytes.size());
         runExpansion(device.get(), bytes.data(), bytes.size(), false, true);
         runExpansion(device.get(), bytes.data(), bytes.size(), true, true);
         runExpansion(device.get(), bytes.data(), bytes.size(), false, false);

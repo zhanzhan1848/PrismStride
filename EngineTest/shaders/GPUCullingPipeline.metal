@@ -82,6 +82,7 @@ struct CullingUniforms {
     // 与 CPU CullingConstants（GPUCullingPipeline.h）尾部字段逐位对齐：
     uint total_meshlet_count;   // zero when the current geometry pair is unavailable
     float view_forward_sign;    // +1 = +Z forward（LH, MetalCamera），-1 = -Z forward（RH）
+    uint global_cluster_base;   // Stage 6 converts validated local IDs to draw IDs.
 };
 
 // Intermediate visibility results (progressive filtering)
@@ -949,8 +950,7 @@ kernel void stage6_compact_visible_list(
 
         // Safety check to prevent buffer overflow
         if (write_pos < uniforms.cluster_count && write_pos < MAX_CLUSTERS) {
-            // 🔥 MODIFIED: Write the cluster_index for proper rendering
-            visible_cluster_list[write_pos] = cluster_visibility[idx].cluster_index;
+            visible_cluster_list[write_pos] = uniforms.global_cluster_base + cluster_visibility[idx].cluster_index;
         }
     }
 }
@@ -991,7 +991,7 @@ kernel void stage6_compact_stable(
     for (uint i = first; i < limit; ++i) {
         uint id = rows[i].cluster_index;
         if (rows[i].is_visible && id < uniforms.cluster_count)
-            visible_cluster_list[dst++] = id;
+            visible_cluster_list[dst++] = uniforms.global_cluster_base + id;
     }
 }
 

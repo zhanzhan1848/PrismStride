@@ -310,8 +310,10 @@ private:
         // 都不再全拒。偏移必须与 EngineTest/shaders/GPUCullingPipeline.metal
         // 的 CullingUniforms 追加字段对齐（total_meshlet_count 之后）。
         float view_forward_sign;
-        // Two reserved shader words and the last three words of the 16-byte aligned upload.
-        u32 reserved[5]{};
+        // Rows stay local through occlusion. Stage 6 publishes indices into
+        // the full cluster map shared by the visibility and GBuffer draws.
+        u32 global_cluster_base{};
+        u32 reserved[4]{};
     };
 
     bool CreatePipelines();

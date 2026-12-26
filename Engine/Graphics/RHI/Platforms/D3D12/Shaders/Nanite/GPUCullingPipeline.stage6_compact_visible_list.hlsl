@@ -60,7 +60,7 @@ struct CullingUniforms
     uint enable_debug_output;
     uint total_meshlet_count;
     uint _pad_cm0;
-    uint _pad_cm1;
+    uint global_cluster_base;
     uint _pad_cm2;
 };
 
@@ -156,7 +156,7 @@ void main(StageInput input)
         visible_counter.InterlockedAdd(0, 1u, _1014);
         if (_1014 < uniforms_1_m0.cluster_count)
         {
-            visible_cluster_list.Store(_1014 * 4 + 0, _997);
+            visible_cluster_list.Store(_1014 * 4 + 0, uniforms_1_m0.global_cluster_base + _997);
             return;
         }
         else

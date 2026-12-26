@@ -346,7 +346,7 @@ bool GPUCullingPipeline::CreateBuffers() {
         rhi::BufferDesc constantsDesc{};
         static_assert(sizeof(CullingConstants) == 288);
         static_assert(offsetof(CullingConstants, cluster_count) == 248);
-        static_assert(offsetof(CullingConstants, reserved) == 268);
+        static_assert(offsetof(CullingConstants, global_cluster_base) == 268);
         constantsDesc.size = sizeof(CullingConstants);
         constantsDesc.type = rhi::BufferType::Constant;
         constantsDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;

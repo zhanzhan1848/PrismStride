@@ -3,6 +3,7 @@
 cbuffer CullingUniforms : register(b2)
 {
     uint cluster_count : packoffset(c15.z);
+    uint global_cluster_base : packoffset(c16.w);
 };
 RWByteAddressBuffer cluster_visibility : register(u4);
 RWByteAddressBuffer visible_counter : register(u5);
@@ -44,6 +45,6 @@ void main(uint lane : SV_GroupIndex)
     for (uint i = first; i < limit; ++i) {
         uint id = visibleId(i);
         if (id < cluster_count)
-            visible_cluster_list.Store(4u * dst++, id);
+            visible_cluster_list.Store(4u * dst++, global_cluster_base + id);
     }
 }

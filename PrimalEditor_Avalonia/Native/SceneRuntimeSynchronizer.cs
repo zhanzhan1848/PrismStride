@@ -41,6 +41,19 @@ public sealed class SceneRuntimeSynchronizer
     private readonly List<GameEntity> _live = new();
     private Scene? _nativeScene;
     private ulong _nativeWorldGeneration;
+    private int _editorHistoryDepth;
+    private int _rebuildingHistory;
+
+    // A three-slot frame ring has at most two preceding frames. Refill
+    // only the history we had, at one real offscreen submission per tick.
+    // A rejected draw never reaches this method or consumes a slot.
+    internal bool AcceptEditorSubmission()
+    {
+        _editorHistoryDepth = Math.Min(2, _editorHistoryDepth + 1);
+        if (_rebuildingHistory == 0) return true;
+        --_rebuildingHistory;
+        return false;
+    }
 
     internal ulong NativeWorldGeneration(Scene? scene) =>
         ReferenceEquals(_nativeScene, scene) ? _nativeWorldGeneration : 0;
@@ -57,6 +70,7 @@ public sealed class SceneRuntimeSynchronizer
         if (IsPlaying || generation == 0 || NativeEngineBridge.PhysicsIsRunning() ||
             NativeEngineBridge.PipelinePrepareEditorRebuild(generation) == 0) return false;
 
+        int historyDepth = _editorHistoryDepth;
         var previous = sceneCamera;
         var cameraGuid = previous == 0 ? default : _entities.Enumerate().First(p => p.Value == previous).Key;
         var pose = previous == 0 ? null : NativeEngineBridge.GetEntityLocalTransform(previous);
@@ -89,6 +103,7 @@ public sealed class SceneRuntimeSynchronizer
         }
         target = NativeEngineBridge.CreateRenderTarget(width, height, NativeEngineBridge.RenderTargetFormat.RGBA16F);
         if (target == 0) throw new InvalidOperationException("Cannot recreate the editor output");
+        _rebuildingHistory = historyDepth;
         return true;
     }
 
@@ -268,6 +283,7 @@ public sealed class SceneRuntimeSynchronizer
     {
         if (_nativeWorldGeneration != 0) _bridge.ReleaseEditorWorld(_nativeWorldGeneration);
         _nativeWorldGeneration = 0;
+        _editorHistoryDepth = _rebuildingHistory = 0;
         _nativeScene = null;
         EndPlay();
 
@@ -501,6 +517,7 @@ public sealed class SceneRuntimeSynchronizer
             if (ids.Length == _live.Count)
             {
                 _nativeWorldGeneration = _bridge.PublishEditorWorld(ids);
+                _editorHistoryDepth = _rebuildingHistory = 0;
                 _nativeScene = scene;
             }
         }

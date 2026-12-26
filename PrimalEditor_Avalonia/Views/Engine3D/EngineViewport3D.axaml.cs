@@ -616,9 +616,12 @@ public partial class EngineViewport3D : UserControl
             {
                 rendered = NativeEngineBridge.PipelineRenderFrameForEditorCamera(_renderTarget, _cameraId, surfaceId);
             }
-            bool blitted = rendered && PresentFrame();
-            if (!rendered && world == null && !_runtimePreview && !simulation.HasPlayViewport)
-                RecoverEditorAfterDiscard();
+            bool editor = world == null && !_runtimePreview && !simulation.HasPlayViewport;
+            // Leave the last presented surface alone while the replacement
+            // world builds history. Play and explicit captures are independent.
+            bool blitted = rendered && (!editor ||
+                EditorServices.WorldEditor?.SceneSynchronizer.AcceptEditorSubmission() != false) && PresentFrame();
+            if (!rendered && editor) RecoverEditorAfterDiscard();
             if (world != null && rendered && blitted)
                 RuntimeFramePresented?.Invoke(_playStep, _playStepSeconds ?? renderSeconds, world);
 

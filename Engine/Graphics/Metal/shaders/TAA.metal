@@ -101,7 +101,7 @@ kernel void taa_main(
     texture2d<float, access::write> outputTex       [[texture(3)]],
     constant TAAGlobals& globals [[buffer(4)]],
     depth2d<float, access::read>   currDepthTex    [[texture(5)]],
-    texture2d<float, access::read> prevDepthTex    [[texture(6)]],
+    texture2d<float, access::sample> prevDepthTex    [[texture(6)]],
     uint2 gid [[thread_position_in_grid]])
 {
     int2 dims = int2(globals.screenSize.xy);
@@ -134,13 +134,16 @@ kernel void taa_main(
         // Disocclusion: 3×3 closest-depth compare against the prev-frame copy.
         int2 prevDims = int2(prevDepthTex.get_width(), prevDepthTex.get_height());
         int2 prevPixel = int2(historyUV * float2(prevDims));
-        float closestPrev = 1.0;
-        for (int dy = -1; dy <= 1; dy++) {
-            for (int dx = -1; dx <= 1; dx++) {
-                int2 sp = clamp(prevPixel + int2(dx, dy), int2(0), prevDims - 1);
-                closestPrev = min(closestPrev, prevDepthTex.read(uint2(sp)).r);
-            }
-        }
+        // Each gather at a texel corner covers its four adjacent samples.
+        // The four overlapping quads span the same clamped 3x3 footprint.
+        constexpr sampler depthSampler(coord::normalized, address::clamp_to_edge, filter::nearest);
+        float2 corner = float2(prevPixel) / float2(prevDims);
+        float4 top = min(prevDepthTex.gather(depthSampler, corner),
+                         prevDepthTex.gather(depthSampler, corner, int2(1, 0)));
+        float4 bottom = min(prevDepthTex.gather(depthSampler, corner, int2(0, 1)),
+                            prevDepthTex.gather(depthSampler, corner, int2(1, 1)));
+        float4 depths = min(top, bottom);
+        float closestPrev = min(1.0, min(min(depths.x, depths.y), min(depths.z, depths.w)));
         disoccluded = expectedPrevDepth > closestPrev + max(closestPrev * 0.1, 0.002);
     }
 
@@ -159,9 +162,8 @@ kernel void taa_main(
     for (int dy = -1; dy <= 1; dy++) {
         for (int dx = -1; dx <= 1; dx++) {
             if (dx == 0 && dy == 0) continue;
-            int2 npixel = pixel + int2(dx, dy);
-            if (npixel.x < 0 || npixel.x >= dims.x ||
-                npixel.y < 0 || npixel.y >= dims.y) continue;
+            // Repeating an edge pixel cannot change either extremum.
+            int2 npixel = clamp(pixel + int2(dx, dy), int2(0), dims - 1);
             float3 ncolor = currentColorTex.read(uint2(npixel)).rgb;
             neighborMin = min(neighborMin, ncolor);
             neighborMax = max(neighborMax, ncolor);

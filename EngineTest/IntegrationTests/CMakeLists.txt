@@ -1249,6 +1249,8 @@ if(APPLE AND NOT ENABLE_VULKAN)
             LABELS "GPU;Metal;NativeRegression" WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
             RUN_SERIAL TRUE TIMEOUT 90)
     endforeach()
+    # Preserve the injected NaN and the finite-pixel checks in the test host.
+    target_compile_options(TestMetalTAARaster PRIVATE -fno-fast-math)
     add_test(NAME MetalHZBMips
         COMMAND ${CMAKE_COMMAND} -E env
             "PRIMAL_NATIVE_TEST_BUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/native-regression"

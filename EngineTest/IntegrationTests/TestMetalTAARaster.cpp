@@ -52,7 +52,11 @@ int main() {
                 auto* c=queue->commandBuffer();c->renderCommandEncoder(rp)->endEncoding();c->commit();c->waitUntilCompleted();
                 Check(c->status()==MTL::CommandBufferStatusCompleted,"depth clear");
             } else {
-                std::vector<float> data(width*h,.5f);native->replaceRegion(MTL::Region(0,0,width,h),0,data.data(),width*4);
+                std::vector<float> data(width*h,.5f);
+                // A single near sample must reject history at all nine offsets,
+                // including the four corners and no pixels outside the footprint.
+                if(w==17 && width==w) data[(h/2)*w+w/2]=.1f;
+                native->replaceRegion(MTL::Region(0,0,width,h),0,data.data(),width*4);
             }
             return handle;
         };
@@ -117,7 +121,9 @@ int main() {
                             const u32 sx=u32(std::clamp(ix+dx,0,int(w)-1)),sy=u32(std::clamp(iy+dy,0,int(h)-1));
                             history+=seed[sy*w+sx]*(dx?fx:1-fx)*(dy?fy:1-fy);
                         }
-                        expected=.9f*history+.1f*currentValue;
+                        const bool occluded=w==17 && std::abs(int(px+.5f)-int(w/2))<=1 &&
+                                                      std::abs(int(py+.5f)-int(h/2))<=1;
+                        if(!occluded) expected=.9f*history+.1f*currentValue;
                     }
                 }
                 Check(std::abs(output[y*w+x]-expected)<.001f,"raster/history mismatch mode="+std::to_string(mode)+" at "+std::to_string(x)+","+std::to_string(y)+" got="+std::to_string(output[y*w+x])+" expected="+std::to_string(expected));

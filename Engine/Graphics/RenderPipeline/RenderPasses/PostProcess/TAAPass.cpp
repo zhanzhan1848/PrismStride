@@ -10,7 +10,7 @@
 #include <fstream>
 #include <sstream>
 #include <iostream>
-#include <cmath>
+#include <bit>
 #include "Engine/Common/CoreLogStream.h"
 
 namespace prism::graphics::PostProcess {
@@ -34,7 +34,8 @@ static u32 s_SetIndex[MAX_FRAMES] = {};
 
 static SamplerHandle s_LinearSampler = handles::INVALID_SAMPLER;
 
-// Triple-buffered history textures — ping-pong: read from frameIndex, write to next frame's slot
+// Backends requiring a separate sampled copy own it here. On Metal the
+// previous output already has tracked hazards and the same lifetime.
 static ResourceHandle s_HistoryTex[MAX_FRAMES] = {
     handles::INVALID_RESOURCE, handles::INVALID_RESOURCE, handles::INVALID_RESOURCE};
 static bool s_HistoryInit[MAX_FRAMES] = {}; // false until first write to this slot
@@ -46,6 +47,12 @@ struct RasterHistory {
 };
 static RasterHistory s_RasterHistory[MAX_FRAMES];
 static u64 s_ResetGeneration=0;
+
+static bool FiniteJitterComponent(float value) {
+    // The engine uses fast-math. Preserve the NaN/Inf check at the provider boundary.
+    const volatile u32 bits = std::bit_cast<u32>(value);
+    return (bits & 0x7f800000u) != 0x7f800000u;
+}
 
 static math::m4x4 ClipJitter(math::v2 jitter) {
     // Identity + jitter translation column（原实现：零矩阵→对角置 1→平移列写 jitter）。
@@ -153,10 +160,11 @@ static bool EnsurePipeline(RHIDeviceBase& device, u32 width, u32 height) {
     // BlitTexture is a 1:1 copy and validation-rejects mismatched extents.
     // destroyTextureImpl is GC-deferred, so destroying while the previous
     // frame's dispatch may still be in flight is safe.
-    bool needHistory = (s_HistoryTex[0] == handles::INVALID_RESOURCE) ||
-                       (s_TexWidth != width) || (s_TexHeight != height);
+    const auto platform = device.GetPlatform();
+    const bool copyHistory = platform != RHIPlatform::Metal;
+    bool needHistory = s_TexWidth != width || s_TexHeight != height;
     for (u32 i=0;i<MAX_FRAMES;++i)
-        needHistory = needHistory || s_HistoryTex[i] == handles::INVALID_RESOURCE ||
+        needHistory = needHistory || (copyHistory && s_HistoryTex[i] == handles::INVALID_RESOURCE) ||
             s_OutputTex[i] == handles::INVALID_RESOURCE;
     if (needHistory) {
         ++s_ResetGeneration;
@@ -174,7 +182,6 @@ static bool EnsurePipeline(RHIDeviceBase& device, u32 width, u32 height) {
 
     const bool createPipeline = s_Pipeline == handles::INVALID_PIPELINE;
 
-    auto platform = device.GetPlatform();
     if (createPipeline) {
     bool isBinary = false;
     std::vector<u8> shaderBytes = LoadShaderBytes(platform, &isBinary);
@@ -237,9 +244,11 @@ static bool EnsurePipeline(RHIDeviceBase& device, u32 width, u32 height) {
 
     for (u32 i = 0; i < MAX_FRAMES; ++i) {
         if (needHistory) {
-            s_HistoryTex[i] = device.CreateTexture(histDesc);
-            if (s_HistoryTex[i] != handles::INVALID_RESOURCE)
-                device.PrimeTextureLayout(s_HistoryTex[i]);  // P0-B 首帧 priming
+            if (copyHistory) {
+                s_HistoryTex[i] = device.CreateTexture(histDesc);
+                if (s_HistoryTex[i] != handles::INVALID_RESOURCE)
+                    device.PrimeTextureLayout(s_HistoryTex[i]);
+            }
             // 输出纹理与 history 同尺寸同生命周期（见 s_OutputTex 注释）。
             TextureDesc outTexDesc = histDesc;
             outTexDesc.name = "TAA_Output";
@@ -275,7 +284,7 @@ static bool EnsurePipeline(RHIDeviceBase& device, u32 width, u32 height) {
     bool ready = s_Pipeline != handles::INVALID_PIPELINE &&
         s_Layout != handles::INVALID_PIPELINE_LAYOUT && s_DSL != handles::INVALID_RESOURCE;
     for (u32 i=0;i<MAX_FRAMES;++i) {
-        ready = ready && s_HistoryTex[i] != handles::INVALID_RESOURCE &&
+        ready = ready && (!copyHistory || s_HistoryTex[i] != handles::INVALID_RESOURCE) &&
             s_OutputTex[i] != handles::INVALID_RESOURCE &&
             s_ParamsBuf[i] != handles::INVALID_RESOURCE && s_ParamsMapped[i];
         for (u32 j=0;j<MAX_SETS_PER_FRAME;++j)
@@ -430,7 +439,9 @@ const TAAPassData& AddTAAPass(RenderGraph& graph, RGResourceHandle inputHDR,
             if (rasterHistory) {
                 actualRasterValid = depthInputs.require_raster_jitter && depthInputs.raster_jitter_provider &&
                     depthInputs.raster_jitter_provider(actualJitter) &&
-                    std::isfinite(actualJitter.x) && std::isfinite(actualJitter.y);
+                    FiniteJitterComponent(actualJitter.x) && FiniteJitterComponent(actualJitter.y);
+                // Keep invalid coordinates out of recorded history and diagnostic JSON.
+                if (!actualRasterValid) actualJitter = {};
                 const auto& previous = s_RasterHistory[histReadIdx];
                 u32 cw=0,ch=0,pw=0,ph=0;
                 const bool depthSizesValid = depthActive &&
@@ -496,11 +507,13 @@ const TAAPassData& AddTAAPass(RenderGraph& graph, RGResourceHandle inputHDR,
             // sampled image is a validation error even though the shader never
             // samples it (invHistoryValid branch). Bind the input texture as a
             // stand-in instead; the result is identical (alpha=1 passthrough).
-            ResourceHandle histHandle = executionHistoryValid ? s_HistoryTex[histReadIdx] : inHandle;
+            const bool reuseOutput = device.GetPlatform() == RHIPlatform::Metal;
+            const auto& history = reuseOutput ? s_OutputTex : s_HistoryTex;
+            ResourceHandle histHandle = executionHistoryValid ? history[histReadIdx] : inHandle;
             // Write target is the current frame's slot — distinct from histHandle
             // (read slot) to avoid write-after-read on the same texture within
             // one command buffer.
-            ResourceHandle histWriteHandle = s_HistoryTex[fi];
+            ResourceHandle histWriteHandle = history[fi];
 
             if (inHandle == handles::INVALID_RESOURCE ||
                 velHandle == handles::INVALID_RESOURCE ||
@@ -607,42 +620,46 @@ const TAAPassData& AddTAAPass(RenderGraph& graph, RGResourceHandle inputHDR,
             cmd->BindDescriptorSets(PipelineBindPoint::Compute, s_Layout, 0, 1, &ds, 0, nullptr);
             cmd->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
 
-            // Storage 写（dispatch）→ 同 command buffer 内 blit 读之间必须显式
-            // 屏障。此前零屏障：Vulkan 是 sync2 WRITE_AFTER_READ violation；
-            // Metal 上只能靠隐式 hazard tracking 兜底（blit encoder 切换时驱动
-            // 介入），全链启用时的启动 GPU 楔死（WindowServer 连带崩溃、
-            // validation 无报告）与此形态吻合。
-            ResourceBarrier outWriteBarrier{};
-            outWriteBarrier.resource = outHandle;
-            outWriteBarrier.beforeState = ResourceState::UnorderedAccess;
-            outWriteBarrier.afterState = ResourceState::CopySource;
-            outWriteBarrier.subresource = 0xFFFFFFFF;
-            outWriteBarrier.queueFamily = 0xFFFFFFFF;
-            cmd->InsertBarrier(&outWriteBarrier, 1);
+            if (reuseOutput) {
+                // Downstream passes only sample this module-owned image. Keep
+                // the encoder boundary even when timestamp markers are off.
+                cmd->MemoryBarrier(PipelineStage::ComputeShader,
+                    PipelineStage::ComputeShader | PipelineStage::FragmentShader,
+                    AccessFlag::ShaderWrite, AccessFlag::ShaderRead);
+            } else {
+                // Make the storage write visible before copying the resolved image.
+                ResourceBarrier outWriteBarrier{};
+                outWriteBarrier.resource = outHandle;
+                outWriteBarrier.beforeState = ResourceState::UnorderedAccess;
+                outWriteBarrier.afterState = ResourceState::CopySource;
+                outWriteBarrier.subresource = 0xFFFFFFFF;
+                outWriteBarrier.queueFamily = 0xFFFFFFFF;
+                cmd->InsertBarrier(&outWriteBarrier, 1);
 
-            // Copy output → current frame's history slot so next frame reads resolved color.
-            // BlitTexture is a full-screen copy with no scaling. Destination is
-            // the current frame's slot (fi), source is the RG-managed output.
-            TextureBlitRegion blitRegion{};
-            blitRegion.srcSubresource = {0, 0, 1};
-            blitRegion.srcOffsets[0] = {0, 0, 0};
-            blitRegion.srcOffsets[1] = {(s32)width, (s32)height, 1};
-            blitRegion.dstSubresource = {0, 0, 1};
-            blitRegion.dstOffsets[0] = {0, 0, 0};
-            blitRegion.dstOffsets[1] = {(s32)width, (s32)height, 1};
-            cmd->BlitTexture(outHandle, histWriteHandle, &blitRegion, 1, FilterMode::Nearest);
+                // Copy output → current frame's history slot so next frame reads resolved color.
+                // BlitTexture is a full-screen copy with no scaling. Destination is
+                // the current frame's slot (fi), source is the RG-managed output.
+                TextureBlitRegion blitRegion{};
+                blitRegion.srcSubresource = {0, 0, 1};
+                blitRegion.srcOffsets[0] = {0, 0, 0};
+                blitRegion.srcOffsets[1] = {(s32)width, (s32)height, 1};
+                blitRegion.dstSubresource = {0, 0, 1};
+                blitRegion.dstOffsets[0] = {0, 0, 0};
+                blitRegion.dstOffsets[1] = {(s32)width, (s32)height, 1};
+                cmd->BlitTexture(outHandle, histWriteHandle, &blitRegion, 1, FilterMode::Nearest);
 
-            // BlitTexture leaves the destination in TRANSFER_DST_OPTIMAL; the
-            // next frame binds this slot as a sampled image, which requires
-            // SHADER_READ_ONLY. InsertBarrier derives oldLayout from the
-            // texture's tracked layout, so this is a no-op when already correct.
-            ResourceBarrier histBarrier{};
-            histBarrier.resource = histWriteHandle;
-            histBarrier.beforeState = ResourceState::CopyDest;
-            histBarrier.afterState = ResourceState::ShaderResource;
-            histBarrier.subresource = 0xFFFFFFFF;
-            histBarrier.queueFamily = 0xFFFFFFFF;
-            cmd->InsertBarrier(&histBarrier, 1);
+                // BlitTexture leaves the destination in TRANSFER_DST_OPTIMAL; the
+                // next frame binds this slot as a sampled image, which requires
+                // SHADER_READ_ONLY. InsertBarrier derives oldLayout from the
+                // texture's tracked layout, so this is a no-op when already correct.
+                ResourceBarrier histBarrier{};
+                histBarrier.resource = histWriteHandle;
+                histBarrier.beforeState = ResourceState::CopyDest;
+                histBarrier.afterState = ResourceState::ShaderResource;
+                histBarrier.subresource = 0xFFFFFFFF;
+                histBarrier.queueFamily = 0xFFFFFFFF;
+                cmd->InsertBarrier(&histBarrier, 1);
+            }
 
             s_HistoryInit[fi] = true;
             if (rasterHistory) {

@@ -1028,8 +1028,7 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
     }
 
     // === STAGE 5: Occlusion Culling (HZB) ===
-    const bool occlusionEnabled = mapReady && !force_pass_all_debug_ && config_.enable_occlusion_culling &&
-        hzb_system_ && hzb_system_->HasValidHistory();
+    const bool occlusionEnabled = constants.enable_occlusion_culling != 0;
     if (occlusionEnabled) {
         if (!hzb_system_->IsReady() || bound_hzb_[bufferIndex] == hiz_buffer_ ||
             bound_hzb_[bufferIndex] != hzb_system_->GetHZBTexture()) return false;
@@ -1736,9 +1735,10 @@ GPUCullingPipeline::CullingConstants GPUCullingPipeline::MakeCullingConstants(
     }
     constants.frame_index = frame_index;
     constants.total_meshlet_count = gpuDrawPipeline_ ? gpuDrawPipeline_->GetCullingMeshletCount(snapshot) : 0u;
-    // The fallback instance bounds are not precise enough for HZB tests.
+    // Skinned vertices may move independently of the scene revision.
     constants.enable_occlusion_culling = constants.total_meshlet_count && !force_pass_all_debug_ && config_.enable_occlusion_culling &&
-        hzb_system_ && hzb_system_->HasValidHistory() ? 1 : 0;
+        !gpuDrawPipeline_->HasMergedSkinning() && hzb_system_ &&
+        hzb_system_->CanCull({view_projection, snapshot.GetDepthIdentity()});
     constants.enable_lod_selection = config_.enable_lod_selection ? 1 : 0;
     constants.enable_small_object_culling = config_.enable_small_object_culling ? 1 : 0;
     constants.small_object_threshold = config_.small_object_threshold;

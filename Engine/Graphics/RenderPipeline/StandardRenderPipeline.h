@@ -491,7 +491,11 @@ public:
     /// per-frame field — the wireframe twin pipeline is created at GPUDriven
     /// init; switching only changes which handle the draw pass binds.
     /// (2=Unlit reserved; needs a deferred-shader variant, see plan A7.)
-    void SetViewMode(u32 mode) { view_mode_ = mode; }
+    void SetViewMode(u32 mode) {
+        // Solid depth cannot occlude a wireframe view through its open faces.
+        if (view_mode_ != mode && hzb_system_) hzb_system_->InvalidateHistory();
+        view_mode_ = mode;
+    }
     u32 GetViewMode() const { return view_mode_; }
 
     /// Pass Debug View 当前视图（PassDebugView 枚举值）+ 回退提示去重。

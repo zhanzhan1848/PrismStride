@@ -2,6 +2,8 @@
 
 #include "CommonHeaders.h"
 #include "HZBMipViews.h"
+#include <array>
+#include <optional>
 
 namespace prism::graphics::rhi {
     class RHIDeviceBase;
@@ -38,6 +40,14 @@ public:
         u32 build_time_ms{ 0 };           // Time taken to build HZB
     };
 
+    // Stage 5 projects the current bounds, so only matching depth is usable.
+    // Other consumers can still read an untagged pyramid.
+    struct OcclusionSource {
+        math::m4x4 view_projection;
+        std::array<u64, 4> geometry;
+    };
+    bool CanCull(const OcclusionSource& source) const;
+
     HZBSystem() = default;
     ~HZBSystem();
 
@@ -58,7 +68,8 @@ public:
      */
     BuildResult BuildHZB(rhi::ResourceHandle depth_texture,
                         rhi::RHICommandBuffer* cmd_buffer,
-                        u32 frame_slot = 0);
+                        u32 frame_slot = 0,
+                        std::optional<OcclusionSource> source = std::nullopt);
 
     /**
      * @brief Get HZB texture for reading
@@ -149,6 +160,7 @@ private:
     u32 mip_levels_{ 0 };
     bool initialized_{ false };
     bool history_valid_{ false };
+    std::optional<OcclusionSource> occlusion_source_;
     std::mutex mutex_;
 };
 

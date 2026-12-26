@@ -5,6 +5,7 @@
 #include "../../Utilities/Vector.h"
 #include "../RHI/Core/RHITypes.h"
 #include "../../EngineAPI/GameEntity.h"
+#include <array>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -73,6 +74,10 @@ public:
     u32 GetInstanceCount() const { return instance_count_; }
     u32 GetClusterRefCount() const { return cluster_ref_count_; }
     u64 GetGeometrySignature() const { return geometry_signature_; }
+    // A transform-only edit can keep the mesh map while changing occluder depth.
+    std::array<u64, 4> GetDepthIdentity() const {
+        return {source_scene_id_, source_revision_, resource_epoch_, geometry_signature_};
+    }
     // A pending one-cluster placeholder must not qualify as real draw data.
     bool HasPendingGeometry() const { return pending_geometry_count_ != 0; }
     bool LastUpdateWasPartial() const { return last_update_was_partial_; }

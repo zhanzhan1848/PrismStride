@@ -5555,7 +5555,8 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
                 [this, cbIdx](const NanitePassData& data, RenderGraphContext& ctx) {
                     auto& gpuDraw = nanite::GPUDrivenDrawPipeline::Get();
                     if (!gpuDraw.IsInitialized()) { ctx.Fail(); return; }
-                    hzb_system_->BuildHZB(gpuDraw.GetGBufferDepthSampleable(), ctx.cmdBuffer, cbIdx);
+                    hzb_system_->BuildHZB(gpuDraw.GetGBufferDepthSampleable(), ctx.cmdBuffer, cbIdx,
+                        nanite::HZBSystem::OcclusionSource{proj_matrix_ * view_matrix_, scene_snapshot_->GetDepthIdentity()});
                     if (!hzb_system_->HasValidHistory()) ctx.Fail();
                 }
             );
@@ -8594,6 +8595,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
 
     // GPU Draw (GBuffer)
     if (gpuDraw.IsInitialized() && scene_snapshot_) {
+        gpuDraw.SetViewMode(view_mode_);
         gpuDraw.SetJitterEnabled(deferredView && !sdfView && !neuralView && !legacyPostRWCB &&
                                  !taaOffRWCB && taa_jitter_enabled_ && !fluid_preview_studio_);
         auto cullingResults = culling_pipeline_
@@ -8649,8 +8651,9 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     // varied frame-to-frame because the stale HZB never matched the live
     // scene. BuildHZB writes nearest-depth mip chain via MIN filter so
     // next frame's Stage5 has correct occluder depths.
-    if (hzb_system_ && hzb_system_->IsReady() && gpuDraw.IsInitialized()) {
-        hzb_system_->BuildHZB(gpuDraw.GetGBufferDepthSampleable(), cmd, cbIdx % 3);
+    if (hzb_system_ && hzb_system_->IsReady() && gpuDraw.IsInitialized() && scene_snapshot_) {
+        hzb_system_->BuildHZB(gpuDraw.GetGBufferDepthSampleable(), cmd, cbIdx % 3,
+            nanite::HZBSystem::OcclusionSource{proj_matrix_ * view_matrix_, scene_snapshot_->GetDepthIdentity()});
         if (!hzb_system_->HasValidHistory()) {
             RejectNaniteRecording(cbIdx);
             return;

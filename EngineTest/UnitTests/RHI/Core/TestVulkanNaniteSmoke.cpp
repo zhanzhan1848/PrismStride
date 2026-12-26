@@ -406,7 +406,7 @@ enum class DrawFixture { Page, InstanceStride, Batches };
 template<u32 W, u32 H>
 static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cull, HZBSystem& hzb,
                                    GPUDrivenDrawPipeline& draw, const RenderSceneSnapshot& snap,
-                                   const m4x4& view, const m4x4& projection) {
+                                   const m4x4& view, const m4x4& projection, ResourceHandle depth) {
     struct Frame {
         std::array<u32, W * H> visibility;
         std::array<float, W * H> depth;
@@ -418,8 +418,9 @@ static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cu
                 cull.GetResults().additional_draws.empty() && draw.GetResults().total_draw_calls == 1,
                 "Single-draw reference must span both three-cluster spheres");
 
+    u32 counts[3][2]{};
     BufferDesc desc{};
-    desc.size = sizeof(frames);
+    desc.size = sizeof(frames) + sizeof(counts);
     desc.type = BufferType::Raw;
     desc.memoryUsage = GPUMemoryUsage::Readback;
     desc.name = "NaniteBatchFrames";
@@ -432,17 +433,70 @@ static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cu
     BufferTextureCopyRegion region{};
     region.imageSubresource = {0, 0, 1};
     region.imageExtent = {W, H, 1};
-    for (u32 step = 0; step < 3; ++step) {
-        // Draw once with clear depth, then with the complete preceding HZB.
-        // At the camera cut the center ray now intersects only the tail batch.
-        const bool moved = step == 2;
+    // Use real merged depth first. Then a full near blocker makes stale
+    // occlusion unambiguous on a projection change and on a camera cut.
+    for (u32 step = 0; step < 5; ++step) {
+        const bool moved = step == 4;
         auto camera = view;
+        auto lens = projection;
+        if (moved) set_elem(camera, 3, 0, -0.65f);
+        if (step == 3) set_elem(lens, 0, 0, elem(lens, 0, 0) * 0.9f);
         const auto cmd = device.CreateCommandBuffer(CommandQueueType::Graphics);
         auto* vcmd = rhi::GetCommandBuffer(cmd);
         TEST_ASSERT(vcmd && vcmd->Reset() && vcmd->Begin(), "Begin batch draw");
+        const auto capture = [&] {
+            for (auto texture : {draw.GetVisibilityBuffer(), draw.GetGBufferDepthSampleable(), draw.GetGBufferAlbedo()}) {
+                vcmd->CopyTextureToBuffer(texture, readback, &region, 1);
+                region.bufferOffset += W * H * 4;
+            }
+        };
+        if (!step) capture();
+        TEST_ASSERT(cull.ExecuteBatched(vcmd, snap, camera, lens, 0) && !cull.IsForcePassAll(),
+                    "Cull two batches on slot 0");
+        const auto& split = cull.GetResults();
+        TEST_ASSERT(split.additional_draws.size() == 1 && cull.CanConsumeResults(split, 0),
+                    "Published both draw lists");
+        if (step >= 2) {
+            vcmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::Transfer,
+                                AccessFlag::ShaderWrite, AccessFlag::TransferRead);
+            u64 offset = sizeof(frames) + (step - 2) * 2 * sizeof(u32);
+            for (auto indirect : {split.indirect_args_buffer, split.additional_draws[0].indirect_args_buffer}) {
+                vcmd->CopyBuffer(indirect, readback, sizeof(u32), offset, sizeof(u32));
+                offset += sizeof(u32);
+            }
+        }
         if (moved) {
-            // A depth attachment from a different viewport cannot replace
-            // the history. Use the valid batches without occlusion on this cut.
+            auto incomplete = split;
+            incomplete.additional_draws.clear();
+            TEST_ASSERT(!cull.CanConsumeResults(incomplete, 0), "Reject a missing trailing batch");
+            TEST_ASSERT(!draw.Execute(vcmd, snap, camera, projection, incomplete, step + 1, 0) &&
+                        draw.GetResults().total_draw_calls == 0, "Issue no draws for an incomplete list");
+            capture();
+        }
+        if (step < 2 || moved) {
+            TEST_ASSERT(draw.Execute(vcmd, snap, camera, lens, split, step + 1, 0) &&
+                        draw.GetResults().total_draw_calls == 2, "Draw both batches after culling");
+        }
+        if (step < 2) {
+            if (step == 1) {
+                RenderPassDesc blocker{};
+                blocker.depthAttachment.texture = depth;
+                blocker.depthAttachment.format = DataFormat::D32_Float;
+                blocker.depthAttachment.loadOp = LoadAction::Clear;
+                blocker.depthAttachment.storeOp = StoreAction::Store;
+                blocker.depthAttachment.clearValue.depth = 0.0f;
+                vcmd->BeginRenderPass(blocker);
+                vcmd->EndRenderPass();
+            }
+            const auto source = step == 0 ? draw.GetGBufferDepthSampleable() : depth;
+            const auto built = hzb.BuildHZB(source, vcmd, 0,
+                HZBSystem::OcclusionSource{lens * camera, snap.GetDepthIdentity()});
+            TEST_ASSERT(built.hzb_texture != handles::INVALID_RESOURCE && hzb.HasValidHistory(),
+                        "Build HZB from the complete two-batch frame or near blocker");
+        }
+        if (step < 2 || moved) capture();
+        if (moved) {
+            // Check a mismatched attachment only after the same-sized cut has drawn.
             const auto smaller = device.CreateTexture(TextureDesc{
                 {W / 2, H / 2, 1}, 1, 1, DataFormat::D32_Float, TextureType::Texture2D,
                 TextureUsage::DepthStencil | TextureUsage::ShaderResource,
@@ -452,44 +506,16 @@ static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cu
             TEST_ASSERT(rejected.hzb_texture == handles::INVALID_RESOURCE && !hzb.HasValidHistory(),
                         "Wrong-sized depth invalidates HZB before any dispatch");
             device.DestroyTexture(smaller);
-            set_elem(camera, 3, 0, -0.65f);
         }
-        const auto capture = [&] {
-            for (auto texture : {draw.GetVisibilityBuffer(), draw.GetGBufferDepthSampleable(), draw.GetGBufferAlbedo()}) {
-                vcmd->CopyTextureToBuffer(texture, readback, &region, 1);
-                region.bufferOffset += W * H * 4;
-            }
-        };
-        if (!step) capture();
-        TEST_ASSERT(cull.ExecuteBatched(vcmd, snap, camera, projection, 0) && !cull.IsForcePassAll(),
-                    "Cull two batches on slot 0");
-        const auto& split = cull.GetResults();
-        TEST_ASSERT(split.additional_draws.size() == 1 && cull.CanConsumeResults(split, 0),
-                    "Published both draw lists");
-        if (moved) {
-            auto incomplete = split;
-            incomplete.additional_draws.clear();
-            TEST_ASSERT(!cull.CanConsumeResults(incomplete, 0), "Reject a missing trailing batch");
-            TEST_ASSERT(!draw.Execute(vcmd, snap, camera, projection, incomplete, step + 1, 0) &&
-                        draw.GetResults().total_draw_calls == 0, "Issue no draws for an incomplete list");
-            capture();
-        }
-        TEST_ASSERT(draw.Execute(vcmd, snap, camera, projection, split, step + 1, 0) &&
-                    draw.GetResults().total_draw_calls == 2, "Draw both batches after culling");
-        if (!step) {
-            const auto built = hzb.BuildHZB(draw.GetGBufferDepthSampleable(), vcmd, 0);
-            TEST_ASSERT(built.hzb_texture != handles::INVALID_RESOURCE && hzb.HasValidHistory(),
-                        "Build HZB from the complete two-batch frame");
-        }
-        capture();
         vcmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Host,
                             AccessFlag::TransferWrite, AccessFlag::HostRead);
         TEST_ASSERT(vcmd->End() && vcmd->Submit(0) && vcmd->WaitForCompletion(), "Complete batch draw");
-        draw.CompleteStage3Slot(0, vcmd);
+        if (step < 2 || moved) draw.CompleteStage3Slot(0, vcmd);
         device.DestroyCommandBuffer(cmd);
     }
-    const auto* mapped = device.MapBuffer(readback, 0, sizeof(frames));
+    const auto* mapped = device.MapBuffer(readback, 0, desc.size);
     TEST_ASSERT(mapped, "Map reference, batched, HZB, held and recovered attachments");
+    std::memcpy(counts, static_cast<const char*>(mapped) + sizeof(frames), sizeof(counts));
     std::memcpy(frames, mapped, sizeof(frames));
     device.UnmapBuffer(readback);
     device.DestroyBuffer(readback);
@@ -510,6 +536,13 @@ static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cu
                         write(".bgra", frames[i].albedo), "Save batch draw attachments");
         }
     }
+
+    PRIMAL_LOG_STREAM(Info, "Render") << "[NaniteBatchDraw] blocked=" << counts[0][0] << "," << counts[0][1]
+        << " lens=" << counts[1][0] << "," << counts[1][1]
+        << " cut=" << counts[2][0] << "," << counts[2][1] << std::endl;
+    TEST_ASSERT(!counts[0][0] && !counts[0][1], "Stable view occludes both batches");
+    for (u32 i : {1u, 2u})
+        TEST_ASSERT(counts[i][0] == 3 && counts[i][1] == 3, "Changed lens or view keeps both batches");
 
     const auto& reference = frames[0];
     const auto& batched = frames[1];
@@ -915,7 +948,8 @@ static TestResult TestGPUCullingPageDraw(RHIPlatform platform, DrawFixture mode 
     vcmd->BeginRenderPass(depthPassDesc);
     vcmd->EndRenderPass();
 
-    HZBSystem::BuildResult hzbResult = hzb.BuildHZB(depthTex, vcmd);
+    HZBSystem::BuildResult hzbResult = hzb.BuildHZB(depthTex, vcmd, 0,
+        HZBSystem::OcclusionSource{projMat * viewMat, snap.GetDepthIdentity()});
     TEST_ASSERT(hzbResult.hzb_texture != handles::INVALID_RESOURCE, "BuildHZB hzb_texture");
     TEST_ASSERT(hzbResult.mip_levels >= 1, "BuildHZB mip_levels >= 1");
 
@@ -1028,7 +1062,7 @@ static TestResult TestGPUCullingPageDraw(RHIPlatform platform, DrawFixture mode 
     };
 
     if (batchDraw) {
-        auto result = CheckBatchedDraw<W, H>(*fx.base, cull, hzb, gpuDraw, snap, viewMat, projMat);
+        auto result = CheckBatchedDraw<W, H>(*fx.base, cull, hzb, gpuDraw, snap, viewMat, projMat, depthTex);
         if (result == TestResult::Passed)
             result = CheckCardCapture<W, H>(*fx.base, gpuDraw, snap, viewMat, projMat, depthTex);
         shutdownFixture();

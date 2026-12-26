@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -424,9 +425,14 @@ bool HZBSystem::CreateHZBComputePipeline() {
     return true;
 }
 
+bool HZBSystem::CanCull(const OcclusionSource& source) const {
+    return HasValidHistory() && occlusion_source_ && source.geometry == occlusion_source_->geometry &&
+           std::memcmp(&source.view_projection, &occlusion_source_->view_projection, sizeof(math::m4x4)) == 0;
+}
+
 HZBSystem::BuildResult HZBSystem::BuildHZB(rhi::ResourceHandle depth_texture,
                                           rhi::RHICommandBuffer* cmd_buffer,
-                                          u32 frame_slot) {
+                                          u32 frame_slot, std::optional<OcclusionSource> source) {
     history_valid_ = false;
     if (!initialized_) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Not initialized" << std::endl;
@@ -455,6 +461,7 @@ HZBSystem::BuildResult HZBSystem::BuildHZB(rhi::ResourceHandle depth_texture,
     auto end_time = std::chrono::high_resolution_clock::now();
     result.build_time_ms = std::chrono::duration<float, std::milli>(end_time - start_time).count();
 
+    occlusion_source_ = source;
     last_result_ = result;
 
 //    std::cout << "[HZBSystem] HZB built in " << result.build_time_ms << " ms" << std::endl;

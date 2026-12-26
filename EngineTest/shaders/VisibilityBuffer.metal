@@ -56,7 +56,7 @@ static_assert(__builtin_offsetof(InstanceData, bounds_radius) == 176, "Instance 
 
 struct VertexOut {
     float4 position [[position]];
-    uint meshlet_id [[flat]];
+    uint cluster_id [[flat]];
     uint primitive_id [[flat]];
 };
 
@@ -103,7 +103,7 @@ vertex VertexOut visibility_vertex_shader(
     if (vid >= actualVertexCount) {
         // Padding vertices → degenerate（clip 外）
         out.position = float4(2.0, 2.0, 2.0, 1.0);
-        out.meshlet_id = globalMeshletIndex;
+        out.cluster_id = globalClusterID;
         out.primitive_id = 0;
         return out;
     }
@@ -116,7 +116,7 @@ vertex VertexOut visibility_vertex_shader(
                     * instance.world_matrix * float4(world_pos, 1.0);
 
     out.position = clip_pos;
-    out.meshlet_id = globalMeshletIndex;             // 与 cluster map 反查键一致
+    out.cluster_id = globalClusterID;
     out.primitive_id = vid / 3;                      // meshlet 内本地三角形序号
     return out;
 }
@@ -126,12 +126,6 @@ fragment uint visibility_fragment_shader(
     VertexOut in [[stage_in]],
     constant DrawConstants& constants [[buffer(0)]])
 {
-    // Pack meshlet_id and primitive_id into single uint
-    // High 8 bits: meshlet_id (255 meshlets max), Low 24 bits: primitive_id (16M primitives max)
-    // PassDebugView.metal 的 cluster 反查即用 globalMeshletIndex 作键。
-    uint meshlet_part = (in.meshlet_id & 0xFF) << 24;
-    uint primitive_part = in.primitive_id & 0x00FFFFFF;
-    uint visibility_value = meshlet_part | primitive_part;
-
-    return visibility_value;
+    // R32_UINT: 24-bit cluster-map index and one-based local triangle. Zero is clear.
+    return (in.cluster_id << 8u) | (in.primitive_id + 1u);
 }

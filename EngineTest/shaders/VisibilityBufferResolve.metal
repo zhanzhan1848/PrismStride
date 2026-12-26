@@ -1,14 +1,7 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Visibility Buffer Resolve Compute Shader
-// This is the CRITICAL step that makes GPU-driven rendering work
-
-struct VisibilityEntry {
-    uint triangle_id;    // 24 bits for triangle primitive ID
-    uint material_id;    // 8 bits for material ID
-};
-
+// Debug resolve colors the cluster directly. The meshlet buffer has no instance map.
 struct ClusterData {
     uint cluster_id;
     float3 center;
@@ -37,7 +30,7 @@ kernel void ComputeMain(
     device const ClusterData* clusters [[buffer(1)]],
     uint2 global_id [[thread_position_in_grid]])
 {
-    uint2 texture_size = output_color.get_width();
+    uint2 texture_size(output_color.get_width(), output_color.get_height());
     if (global_id.x >= texture_size.x || global_id.y >= texture_size.y) {
         return;
     }
@@ -45,29 +38,16 @@ kernel void ComputeMain(
     // Read visibility buffer entry
     uint visibility_data = visibility_buffer.read(global_id).r;
 
-    // Extract triangle_id and material_id
-    uint triangle_id = visibility_data & 0x00FFFFFF;      // Lower 24 bits
-    uint material_id = (visibility_data >> 24) & 0xFF;     // Upper 8 bits
-
     // Read depth
     float depth = depth_buffer.read(global_id).r;
 
     // Default background color (blue for debugging)
     float4 final_color = float4(0.0, 0.2, 0.4, 1.0);
 
-    if (triangle_id != 0 && depth < 1.0) {
-        // Valid visible pixel - reconstruct geometry and apply shading
-
-        // TODO: Implement proper geometry reconstruction
-        // 1. Use triangle_id to find actual triangle data
-        // 2. Fetch vertex positions, normals, UVs
-        // 3. Apply proper material based on material_id
-        // 4. Calculate lighting
-        // 5. Write final color
-
-        // TEMPORARY: Simple color based on material ID for debugging
-        float material_color = float(material_id) / 255.0;
-        final_color = float4(material_color, 0.5, 1.0 - material_color, 1.0);
+    if (visibility_data != 0u && depth < 1.0) {
+        uint cluster_id = visibility_data >> 8u;
+        float cluster_color = float((cluster_id * 2654435761u) >> 24u) / 255.0;
+        final_color = float4(cluster_color, 0.5, 1.0 - cluster_color, 1.0);
 
         // Add some depth-based shading
         float depth_shading = 1.0 - depth;

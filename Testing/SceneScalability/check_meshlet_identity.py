@@ -1,7 +1,7 @@
-"""Check the default GBuffer draw for meshlets 1 and 257 in two shared instances.
+"""Check visibility pixels and the GBuffer draw for meshlets 1 and 257 in two shared instances.
 
 The compacted ID list and draw bindings are read from the GPU. Colour patches
-check the rendered locations independently. Neither identifies a Stage 2 pixel.
+check the rendered locations independently of the packed Stage 2 IDs.
 """
 import argparse
 import csv
@@ -9,6 +9,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 
@@ -67,6 +68,23 @@ def verify(root, count, draw):
         local, = struct.unpack_from('<I', refs, 16 * cid + 8)
         require(local == cid % count, f'Wrong local meshlet at cluster {cid}')
     bindings = buffer('GI.GBuffer', 'draw-instances')
+    mapping = buffer('GI.GBuffer', 'draw-cluster-map')
+    vis, = [r for r in resources if (r['pass'], r['name']) == ('Nanite.Visibility', 'packed')]
+    packed = raw_bytes(frame.parent, frame / vis['file'])
+    w, h = vis['width'], vis['height']
+    require((vis['format'], vis['bpp']) == (20, 4) and len(packed) == w * h * 4,
+            'Expected R32_UINT visibility pixels')
+    # Both stages draw the same opaque triangles in this fixture.
+    depth = memoryview(buffer('GI.GBuffer', 'depth')).cast('f')
+    ids = memoryview(packed).cast('I')
+    require(len(depth) == len(ids) and all(bool(i) == (z < 1) for i, z in zip(ids, depth)),
+            'Visibility and depth disagree on triangle coverage')
+
+    def at(u, v):
+        x, y = (2*u + 1) * w // (2*SIZE[0]), (2*v + 1) * h // (2*SIZE[1])
+        return struct.unpack_from('<I', packed, (y * w + x) * 4)[0]
+
+    require(at(1, 1) == 0, 'Expected clear background')
     pixels = rgba(root / 'final/frame_0000.png', SIZE)
     # Camera at z=-5, vertical field of view 52 degrees. Sample the interiors
     # in final-image coordinates, independent of the internal render scale.
@@ -82,20 +100,20 @@ def verify(root, count, draw):
             u, v = round(SIZE[0] / 2 + x * scale), round(SIZE[1] / 2 - y * scale)
             offsets = [4 * (j * SIZE[0] + k) for j in range(v-2, v+3) for k in range(u-2, u+3)]
             rgb = [sum(pixels[o+c] for o in offsets) / len(offsets) for c in range(3)]
-            markers.append(dict(cluster=i * count + mid, meshlet=mid, owner=i,
+            value = at(u, v)
+            cluster, primitive = value >> 8, (value & 255) - 1
+            require(cluster == i * count + mid and primitive == 0,
+                    f'Wrong visibility at {u},{v}: cluster {cluster}, primitive {primitive}')
+            require(struct.unpack_from('<2I', mapping, 16 * cluster) == (mid, i),
+                    f'Visibility resolves to the wrong meshlet or owner at {u},{v}')
+            markers.append(dict(cluster=cluster, meshlet=mid, owner=i, primitive=primitive, packed=value,
                                 entity=row['entity'], pixel=[u, v], rgb=rgb))
             require(rgb[channel] > 100 and rgb[channel] > 3 * max(rgb[1], rgb[2-channel]),
                     f'Missing illuminated marker {markers[-1]}')
     return markers
 
 
-def check(player, backend, root):
-    root.mkdir(parents=True)
-    world, count = fixture(root)
-    env = dict(os.environ, PRIMAL_TONE_ADAPT='0', PRIMAL_TONE_EV='0',
-               LUMEN_COMPARE_DIR=str(root / 'draw'), LUMEN_COMPARE_FRAMES='1',
-               LUMEN_COMPARE_CULL_STAGES='1', LUMEN_COMPARE_PASSES=(
-                   'Culling.Result,Culling.AfterExpansion,Culling.AfterOcclusion,GI.GBuffer'))
+def render(player, backend, world, root, env):
     log = root / 'player.log'
     with log.open('wb') as stream:
         run = subprocess.run([player, '--backend', backend, '--debug', '--world', world,
@@ -105,17 +123,41 @@ def check(player, backend, root):
                              env=env, stdout=stream, stderr=subprocess.STDOUT, timeout=90)
     text = log.read_text(errors='replace')
     require(run.returncode == 0 and f'active RHI backend={backend}' in text and
-            '[Vulkan validation] ERROR:' not in text, f'Player failure ({run.returncode}), see {log}')
+            '[Vulkan validation] ERROR:' not in text and
+            not re.search(r'\[D3D12:validation\].*severity=(ERROR|CORRUPTION)', text),
+            f'Player failure ({run.returncode}), see {log}')
     frames = list(csv.DictReader((root / 'clock.csv').read_text().splitlines()))
     require(len(frames) == 1 and frames[0]['render_ok'] == '1', f'Missing single rendered frame, see {log}')
+    return text
+
+
+def check(player, backend, root):
+    root.mkdir(parents=True)
+    world, count = fixture(root)
+    env = dict(os.environ, PRIMAL_TONE_ADAPT='0', PRIMAL_TONE_EV='0', PRIMAL_RENDER_SCALE='1')
+    text = render(player, backend, world, root, dict(
+        env, LUMEN_COMPARE_DIR=str(root / 'draw'), LUMEN_COMPARE_FRAMES='1', LUMEN_COMPARE_CULL_STAGES='1',
+        LUMEN_COMPARE_PASSES='Culling.Result,Culling.AfterExpansion,Culling.AfterOcclusion,GI.GBuffer,Nanite.Visibility'))
     draw = {}
     decode(root / 'draw/frame-1', draw)
     slot = draw['culling']['slot']
     require(f'[DrawCapture] completed_frame=0 slot={slot} command=' in text, 'Missing completion for captured draw')
     (root / 'draw/draw.json').write_text(json.dumps(draw, indent=2))
     capture.archive(argparse.Namespace(output=root / 'draw', clean=True))
-    result = dict(backend=backend, visible=draw['visible'], gbuffer_markers=verify(root, count, draw),
-                  stage2_pixel_identity='not observed')
+    markers = verify(root, count, draw)
+    # The debug target can be smaller than the ID texture. Check the real
+    # displayed colors as well as the raw buffer, including row orientation.
+    debug = root / 'cluster'
+    debug.mkdir()
+    render(player, backend, world, debug, dict(env, PRIMAL_PASS_DEBUG='cluster'))
+    pixels = rgba(debug / 'final/frame_0000.png', SIZE)
+    for marker, colour in zip(markers, ((235, 2, 253), (19, 17, 159), (122, 244, 221), (221, 218, 239))):
+        x, y = marker['pixel']
+        offset = (y * SIZE[0] + x) * 4
+        marker['cluster_rgb'] = list(pixels[offset:offset+3])
+        require(max(abs(a-b) for a, b in zip(marker['cluster_rgb'], colour)) <= 1,
+                f'Unexpected cluster debug color at {x},{y}: {marker}')
+    result = dict(backend=backend, visible=draw['visible'], gbuffer_markers=markers)
     (root / 'identity.json').write_text(json.dumps(result, indent=2))
     print(json.dumps(result))
 
@@ -123,7 +165,7 @@ def check(player, backend, root):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('player', type=Path)
-    parser.add_argument('backend', choices=('metal', 'vulkan'))
+    parser.add_argument('backend', choices=('metal', 'vulkan', 'd3d12'))
     parser.add_argument('output', type=Path)
     args = parser.parse_args()
     check(args.player.resolve(), args.backend, args.output.resolve())

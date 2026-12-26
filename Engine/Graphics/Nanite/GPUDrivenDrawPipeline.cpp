@@ -2759,8 +2759,14 @@ bool GPUDrivenDrawPipeline::Execute(rhi::RHICommandBuffer* cmd_buffer,
         }
     }
 
-    // Stage 2: Visibility Buffer
-    if (!Stage2_VisibilityBuffer(cmd_buffer, scene_snapshot, view_matrix, projection_matrix,
+    results_.visibility_buffer = rhi::handles::INVALID_RESOURCE;
+    // Both rasters must cover the same pixels. Stage 2 has no jitter field
+    // in its constants, so apply the same clip-space shift to its projection.
+    const auto jitter = jitter_enabled_
+        ? utils::GetJitterOffset(frame_index + jitterSampleOffset, visibility_config_.width, visibility_config_.height)
+        : math::v2{0.0f, 0.0f};
+    const auto visibilityProjection = rhi::math::MatrixTranslation({jitter.x, jitter.y, 0.f}) * projection_matrix;
+    if (!Stage2_VisibilityBuffer(cmd_buffer, scene_snapshot, view_matrix, visibilityProjection,
                                   culling_results, frame_index, buffer_index, meshlets, pageOwner)) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Visibility Buffer failed" << std::endl;
         return false;
@@ -2768,14 +2774,11 @@ bool GPUDrivenDrawPipeline::Execute(rhi::RHICommandBuffer* cmd_buffer,
 
     // T4.6.5 part 39: Stage3 only runs in GBuffer (default) or Hybrid modes.
     // VisibilityBufferOnly mode skips Stage3 — downstream passes read
-    // resolve_output_texture_ instead of GBuffer RTs. Stage2 self-gates on
-    // visibility_pipeline_ != INVALID; in GBuffer mode it's effectively a
-    // no-op (visibility_buffer_ cleared but ResolveVisibilityBuffer produces
-    // background blue).
+    // resolve_output_texture_ instead of GBuffer RTs.
     if (render_mode_ != GPURenderMode::VisibilityBufferOnly) {
         // Stage 3: GPU Draw Calls
         if (!Stage3_GPUDrawCalls(cmd_buffer, scene_snapshot, culling_results, results_, frame_index, buffer_index,
-                                meshlets, pageOwner, jitterSampleOffset)) {
+                                meshlets, pageOwner, jitter)) {
             PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] GPU Draw Calls failed" << std::endl;
             return false;
         }
@@ -2911,11 +2914,8 @@ bool GPUDrivenDrawPipeline::Stage2_VisibilityBuffer(rhi::RHICommandBuffer* cmd_b
                                                     u32 buffer_index,
                                                     const rhi::DescriptorBufferInfo& meshletInfo,
                                                     NaniteStreamingManager* pageOwner) {
-    (void)view_matrix;
-    (void)projection_matrix;
-
     // T4.6.5 part 22.5: Stage2 rasterizes meshlets into visibility_buffer_
-    // (R32_UINT packed (meshlet_id<<24)|primitive_id). Stage3 then rasterizes
+    // (R32_UINT packed (cluster_id << 8) | (primitive_id + 1)). Stage3 then rasterizes
     // the same meshlets to GBuffer using a separate pipeline. Both stages
     // share final_depth_texture_ as their depth attachment.
     //
@@ -2983,8 +2983,8 @@ bool GPUDrivenDrawPipeline::Stage2_VisibilityBuffer(rhi::RHICommandBuffer* cmd_b
         u32 _pad;
     };
     VisDrawConstants dc{};
-    dc.view_matrix = cached_view_matrix_;
-    dc.proj_matrix = cached_proj_matrix_;
+    dc.view_matrix = view_matrix;
+    dc.proj_matrix = projection_matrix;
     dc.world_matrix = rhi::math::MatrixIdentity();
     dc.view_width = visibility_config_.width;
     dc.view_height = visibility_config_.height;
@@ -3082,6 +3082,7 @@ bool GPUDrivenDrawPipeline::Stage2_VisibilityBuffer(rhi::RHICommandBuffer* cmd_b
     cmd_buffer->DrawIndirect(indirectBuffer, 0, 1);
     if (pageOwner) pageOwner->RecordPageDraw(buffer_index);
     cmd_buffer->EndRenderPass();
+    results_.visibility_buffer = visibility_buffer_;
 
     return true;
 }
@@ -3242,7 +3243,7 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
                                                  u32 buffer_index,
                                                  const rhi::DescriptorBufferInfo& meshletBufferInfo,
                                                  NaniteStreamingManager* pageOwner,
-                                                 u32 jitterSampleOffset) {
+                                                 math::v2 jitter) {
     (void)intermediate_results;
 
 
@@ -3354,9 +3355,7 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
     drawConsts.surface_word_count = HasWorldSurfaceMaterials() ? static_cast<u32>(world_surface_bytes_ / sizeof(u32)) : 0u;
     drawConsts.world_tangent_frame = world_tangent_frame_ ? 1u : 0u;
     // TAA sub-pixel jitter (Halton(2,3) sequence, 16-sample cycle).
-    drawConsts.jitter = jitter_enabled_
-        ? utils::GetJitterOffset(frame_index + jitterSampleOffset, visibility_config_.width, visibility_config_.height)
-        : math::v2{0.0f, 0.0f};
+    drawConsts.jitter = jitter;
     drawConsts.prev_jitter = prev_jitter_;   // what the previous frame rendered with
     // prev_jitter_ / last_raster_jitter_* advance only after write and bind both succeed.
 

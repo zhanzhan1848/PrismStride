@@ -64,18 +64,6 @@ float ndc_depth_to_linear(float ndcDepth, float nearPlane, float farPlane) {
     return (2.0 * nearPlane * farPlane) / (farPlane + nearPlane - ndcDepth * (farPlane - nearPlane));
 }
 
-// 从 cluster map 反查 meshlet 所在条目；未命中返回 0xFFFFFFFF。
-uint cluster_map_lookup(uint cluster_count, uint meshlet_id, out uint instance_index) {
-    for (uint i = 0u; i < cluster_count; ++i) {
-        if (cluster_map.entries[i * 4u + 0u] == meshlet_id) {
-            instance_index = cluster_map.entries[i * 4u + 1u];
-            return i;
-        }
-    }
-    instance_index = 0xFFFFFFFFu;
-    return 0xFFFFFFFFu;
-}
-
 void main() {
     const float mode = params.misc.z;
     const vec2 uv = inUv;
@@ -107,30 +95,20 @@ void main() {
         vec3 v = texture(sampler2D(srcTex, inputSamp), uv).rgb + 0.5;
         outColor = vec4(clamp(v, 0.0, 1.0), 1.0);
     } else if (mode < 9.5) {
-        // 6 Visibility(triangle) / 7 MeshletID / 8 ClusterID / 9 MeshID
-        if (background) { outColor = vec4(0.05, 0.05, 0.05, 1.0); return; }
-        ivec2 pix = ivec2(uv * params.misc2.xy);
-        uint packed = texelFetch(idTex, pix, 0).r;
-        uint tri = packed & 0x00FFFFFFu;
-        uint meshlet = (packed >> 24u) & 0xFFu;
-        if (mode < 6.5) {
-            if (tri == 0u) { outColor = vec4(0.05, 0.05, 0.05, 1.0); return; }
-            outColor = vec4(hash_id_to_color(tri), 1.0);
-        } else if (mode < 7.5) {
-            if (meshlet == 0u && tri == 0u) { outColor = vec4(0.05, 0.05, 0.05, 1.0); return; }
-            outColor = vec4(hash_id_to_color(meshlet), 1.0);
-        } else {
-            if (tri == 0u) { outColor = vec4(0.05, 0.05, 0.05, 1.0); return; }
-            uint instance_index;
-            uint entry = cluster_map_lookup(uint(params.misc.w), meshlet, instance_index);
-            if (entry == 0xFFFFFFFFu) {
-                // 反查未命中：退化为 meshlet 哈希色并偏红提示。
-                outColor = vec4(hash_id_to_color(meshlet) * 0.5 + vec3(0.25, 0.0, 0.0), 1.0);
-                return;
-            }
-            // mode 8 → cluster 序号，mode 9 → instance 序号。
-            outColor = vec4(hash_id_to_color(mode < 8.5 ? entry : instance_index), 1.0);
+        // Stage 2 stores a cluster-map index and a one-based local triangle.
+        uint packed = texelFetch(idTex, ivec2(uv * textureSize(idTex, 0)), 0).r;
+        if (d >= 1.0 || packed == 0u) { outColor = vec4(0.05, 0.05, 0.05, 1.0); return; }
+        if (mode < 6.5) { outColor = vec4(hash_id_to_color((packed & 255u) - 1u), 1.0); return; }
+
+        uint cluster = packed >> 8u;
+        if (cluster >= uint(params.misc.w)) {
+            outColor = vec4(hash_id_to_color(cluster) * 0.5 + vec3(0.25, 0.0, 0.0), 1.0);
+            return;
         }
+        uint id = cluster;
+        if (mode < 7.5) id = cluster_map.entries[cluster * 4u];
+        else if (mode >= 8.5) id = cluster_map.entries[cluster * 4u + 1u];
+        outColor = vec4(hash_id_to_color(id), 1.0);
     } else if (mode < 10.5) {
         // SSAO：R 通道灰度。
         float a = texture(sampler2D(srcTex, inputSamp), uv).r;

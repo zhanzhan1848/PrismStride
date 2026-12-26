@@ -55,16 +55,15 @@ void main() {
     // at vec2(0..63) wraps/repeats and never hits the actual pixel data, so
     // resolve output stays at the background-blue branch.
     uint visibility_data = texelFetch(visibility_buffer, ivec2(gid), 0).r;
-    uint triangle_id = visibility_data & 0x00FFFFFFu;
-    uint material_id = (visibility_data >> 24u) & 0xFFu;
-
     float depth = texelFetch(depth_buffer, ivec2(gid), 0).r;
 
     vec4 final_color = vec4(0.0, 0.2, 0.4, 1.0);
 
-    if (triangle_id != 0u && depth < 1.0) {
-        float material_color = float(material_id) / 255.0;
-        final_color = vec4(material_color, 0.5, 1.0 - material_color, 1.0);
+    // Debug resolve colors the cluster directly. The meshlet buffer has no instance map.
+    if (visibility_data != 0u && depth < 1.0) {
+        uint cluster_id = visibility_data >> 8u;
+        float cluster_color = float((cluster_id * 2654435761u) >> 24u) / 255.0;
+        final_color = vec4(cluster_color, 0.5, 1.0 - cluster_color, 1.0);
         float depth_shading = 1.0 - depth;
         final_color.rgb *= depth_shading;
     }

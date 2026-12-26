@@ -50,14 +50,13 @@ void main(StageInput input)
         return;
     }
     uint visibility_data = visibility_buffer.Load(int3(int2(gid), 0)).x;
-    uint triangle_id = visibility_data & 16777215u;
-    uint material_id = (visibility_data >> 24u) & 255u;
     float depth = depth_buffer.Load(int3(int2(gid), 0)).x;
     float4 final_color = float4(0.0f, 0.2f, 0.4f, 1.0f);
-    if ((triangle_id != 0u) && (depth < 1.0f))
-    {
-        float material_color = float(material_id) / 255.0f;
-        final_color = float4(material_color, 0.5f, 1.0f - material_color, 1.0f);
+    // Debug resolve colors the cluster directly. The meshlet buffer has no instance map.
+    if (visibility_data != 0u && depth < 1.0) {
+        uint cluster_id = visibility_data >> 8u;
+        float cluster_color = float((cluster_id * 2654435761u) >> 24u) / 255.0;
+        final_color = float4(cluster_color, 0.5, 1.0 - cluster_color, 1.0);
         float depth_shading = 1.0f - depth;
         float4 _114 = final_color;
         float3 _116 = _114.xyz * depth_shading;

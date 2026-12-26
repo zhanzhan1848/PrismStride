@@ -11,7 +11,7 @@ struct VSOut
 {
     float4 position;
     float depth;
-    uint meshlet_id;
+    uint cluster_id;
     uint primitive_id;
 };
 
@@ -50,7 +50,7 @@ struct StageOutput
 {
     float4 VSOut_position : TEXCOORD0;
     float VSOut_depth : TEXCOORD1;
-    nointerpolation uint VSOut_meshlet_id : TEXCOORD2;
+    nointerpolation uint VSOut_cluster_id : TEXCOORD2;
     nointerpolation uint VSOut_primitive_id : TEXCOORD3;
     float4 positionCS : SV_Position;
 };
@@ -85,10 +85,10 @@ StageOutput main(StageInput input)
     {
         OUT.position = 0.0f.xxxx;
         OUT.depth = 0.0f;
-        OUT.meshlet_id = 0u;
+        OUT.cluster_id = 0u;
         OUT.primitive_id = 0u;
         output.positionCS = 0.0f.xxxx;
-        { output.VSOut_position = OUT.position; output.VSOut_depth = OUT.depth; output.VSOut_meshlet_id = OUT.meshlet_id; output.VSOut_primitive_id = OUT.primitive_id; return output; }
+        { output.VSOut_position = OUT.position; output.VSOut_depth = OUT.depth; output.VSOut_cluster_id = OUT.cluster_id; output.VSOut_primitive_id = OUT.primitive_id; return output; }
     }
     uint tri_offset = meshlet.header.y;
     uint base_byte = tri_offset + vid;
@@ -103,12 +103,14 @@ StageOutput main(StageInput input)
     float4 clip_pos = mul(view_pos, dc_constants.proj_matrix);
     OUT.position = clip_pos;
     OUT.depth = clip_pos.z / clip_pos.w;
-    OUT.meshlet_id = global_meshlet_index;
+    OUT.cluster_id = global_cluster_id;
     OUT.primitive_id = vid / 3u;
     output.positionCS = clip_pos;
+    // Match the Stage 3 vertex shader on the shared negative-height viewport.
+    output.positionCS.y = -output.positionCS.y;
     output.VSOut_position = OUT.position;
     output.VSOut_depth = OUT.depth;
-    output.VSOut_meshlet_id = OUT.meshlet_id;
+    output.VSOut_cluster_id = OUT.cluster_id;
     output.VSOut_primitive_id = OUT.primitive_id;
     return output;
 }

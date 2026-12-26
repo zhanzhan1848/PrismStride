@@ -70,18 +70,6 @@ static inline float ndc_depth_to_linear(float ndcDepth, float nearPlane, float f
     return (2.0 * nearPlane * farPlane) / (farPlane + nearPlane - ndcDepth * (farPlane - nearPlane));
 }
 
-// 从 cluster map 反查 meshlet 所在条目；返回 {entryIndex, instanceIndex}，
-// 未命中 entryIndex = 0xFFFFFFFF。
-static inline float2 cluster_map_lookup(device const uint* cluster_map, uint cluster_count,
-                                        uint meshlet_id) {
-    for (uint i = 0; i < cluster_count; ++i) {
-        if (cluster_map[i * 4u + 0u] == meshlet_id) {
-            return float2(float(i), float(cluster_map[i * 4u + 1u]));
-        }
-    }
-    return float2(4294967295.0, 4294967295.0);
-}
-
 fragment float4 pass_debug_fs(PassDebugVSOut in [[stage_in]],
                               texture2d<float> src_tex [[texture(0)]],
                               texture2d<float> depth_tex [[texture(3)]],
@@ -122,30 +110,19 @@ fragment float4 pass_debug_fs(PassDebugVSOut in [[stage_in]],
         float3 v = src_tex.sample(s, uv).rgb + 0.5;
         return float4(clamp(v, 0.0, 1.0), 1.0);
     } else if (mode < 9.5) {
-        // 6 Visibility(triangle) / 7 MeshletID / 8 ClusterID / 9 MeshID
-        if (background) return float4(0.05, 0.05, 0.05, 1.0);
-        uint2 pix = uint2(uv * params.misc2.xy);
-        uint packed = id_tex.read(pix).r;
-        uint tri = packed & 0x00FFFFFFu;
-        uint meshlet = (packed >> 24u) & 0xFFu;
-        // [PassDebugView 排查] 背景判定改为 packed==0：旧 tri==0 会把每个
-        // meshlet 的第 0 号三角形当背景丢弃（黑洞随相机角度移动）。
-        if (mode < 6.5) {
-            if (packed == 0u) return float4(0.05, 0.05, 0.05, 1.0);
-            return float4(hash_id_to_color(tri), 1.0);
-        } else if (mode < 7.5) {
-            if (packed == 0u) return float4(0.05, 0.05, 0.05, 1.0);
-            return float4(hash_id_to_color(meshlet), 1.0);
-        } else {
-            if (packed == 0u) return float4(0.05, 0.05, 0.05, 1.0);
-            float2 found = cluster_map_lookup(cluster_map, (uint)params.misc.w, meshlet);
-            if (found.x >= 4294967295.0) {
-                // 反查未命中：退化为 meshlet 哈希色并偏红提示。
-                return float4(hash_id_to_color(meshlet) * 0.5 + float3(0.25, 0.0, 0.0), 1.0);
-            }
-            // mode 8 → cluster 序号，mode 9 → instance 序号。
-            return float4(hash_id_to_color(mode < 8.5 ? (uint)found.x : (uint)found.y), 1.0);
-        }
+        // Stage 2 stores a cluster-map index and a one-based local triangle.
+        float2 id_size = float2(id_tex.get_width(), id_tex.get_height());
+        uint packed = id_tex.read(uint2(uv * id_size)).r;
+        if (d >= 1.0 || packed == 0u) return float4(0.05, 0.05, 0.05, 1.0);
+        if (mode < 6.5) return float4(hash_id_to_color((packed & 255u) - 1u), 1.0);
+
+        uint cluster = packed >> 8u;
+        if (cluster >= uint(params.misc.w))
+            return float4(hash_id_to_color(cluster) * 0.5 + float3(0.25, 0.0, 0.0), 1.0);
+        uint id = cluster;
+        if (mode < 7.5) id = cluster_map[cluster * 4u];
+        else if (mode >= 8.5) id = cluster_map[cluster * 4u + 1u];
+        return float4(hash_id_to_color(id), 1.0);
     } else if (mode < 10.5) {
         // SSAO：R 通道灰度。
         float a = src_tex.sample(s, uv).r;

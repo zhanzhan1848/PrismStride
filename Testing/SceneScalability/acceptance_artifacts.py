@@ -112,6 +112,9 @@ def collect(source, output):
                 images(variant, 'final/frame_*.png')
         images(player, 'limit/100000/final/frame_*.png')
         images(player, 'parts/final/frame_0001.png')
+        images(player, 'identity/final/frame_0000.png')
+        images(player, 'identity/cluster/final/frame_0000.png')
+        summary(player / 'identity/identity.json', 'backend visible gbuffer_markers')
         summary(player / 'parts/summary.json',
                 'backend engine_frame slot completion logic_step visible_cluster_ids materials emission samples')
         summary(player / 'large/summary.json', 'backend status runs reason player_sha256 hud_sha256')

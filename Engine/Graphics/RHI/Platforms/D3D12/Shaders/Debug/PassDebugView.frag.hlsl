@@ -39,20 +39,6 @@ float3 hash_id_to_color(uint id) {
     return float3(float(h & 0xFFu) / 255.0, float((h >> 8u) & 0xFFu) / 255.0, float((h >> 16u) & 0xFFu) / 255.0);
 }
 
-uint cluster_map_lookup(uint cluster_count, uint meshlet_id, inout uint instance_index)
-{
-    for (uint i = 0u; i < cluster_count; i++)
-    {
-        if (cluster_map.Load(((i * 4u) + 0u) * 4) == meshlet_id)
-        {
-            instance_index = cluster_map.Load(((i * 4u) + 1u) * 4);
-            return i;
-        }
-    }
-    instance_index = 4294967295u;
-    return 4294967295u;
-}
-
 float3 aces_tonemap(float3 x) {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
@@ -114,56 +100,31 @@ StageOutput main(StageInput input)
                         {
                             if (mode < 9.5f)
                             {
-                                if (background)
+                                // Stage 2 stores a cluster-map index and a one-based local triangle.
+                                uint width, height;
+                                idTex.GetDimensions(width, height);
+                                uint packed = idTex.Load(int3(int2(uv * float2(width, height)), 0)).x;
+                                if (d >= 1.0f || packed == 0u)
                                 {
                                     output.outColor = float4(0.05f, 0.05f, 0.05f, 1.0f);
                                     return output;
                                 }
-                                int2 pix = int2(uv * params_misc2.xy);
-                                uint _packed = idTex.Load(int3(pix, 0)).x;
-                                uint tri = _packed & 16777215u;
-                                uint meshlet = (_packed >> 24u) & 255u;
                                 if (mode < 6.5f)
                                 {
-                                    if (tri == 0u)
-                                    {
-                                        output.outColor = float4(0.05f, 0.05f, 0.05f, 1.0f);
-                                        return output;
-                                    }
-                                    output.outColor = float4(hash_id_to_color(tri), 1.0f);
+                                    output.outColor = float4(hash_id_to_color((packed & 255u) - 1u), 1.0f);
+                                    return output;
                                 }
-                                else
+
+                                uint cluster = packed >> 8u;
+                                if (cluster >= uint(params_misc.w))
                                 {
-                                    if (mode < 7.5f)
-                                    {
-                                        if ((meshlet == 0u) && (tri == 0u))
-                                        {
-                                            output.outColor = float4(0.05f, 0.05f, 0.05f, 1.0f);
-                                            return output;
-                                        }
-                                        output.outColor = float4(hash_id_to_color(meshlet), 1.0f);
-                                    }
-                                    else
-                                    {
-                                        if (tri == 0u)
-                                        {
-                                            output.outColor = float4(0.05f, 0.05f, 0.05f, 1.0f);
-                                            return output;
-                                        }
-                                        uint param_5 = uint(params_misc.w);
-                                        uint param_6 = meshlet;
-                                        uint param_7;
-                                        uint _415 = cluster_map_lookup(param_5, param_6, param_7);
-                                        uint instance_index = param_7;
-                                        uint entry = _415;
-                                        if (entry == 4294967295u)
-                                        {
-                                            output.outColor = float4((hash_id_to_color(meshlet) * 0.5f) + float3(0.25f, 0.0f, 0.0f), 1.0f);
-                                            return output;
-                                        }
-                                        output.outColor = float4(hash_id_to_color((mode < 8.5f) ? entry : instance_index), 1.0f);
-                                    }
+                                    output.outColor = float4(hash_id_to_color(cluster) * 0.5f + float3(0.25f, 0.0f, 0.0f), 1.0f);
+                                    return output;
                                 }
+                                uint id = cluster;
+                                if (mode < 7.5f) id = cluster_map.Load(cluster * 16u);
+                                else if (mode >= 8.5f) id = cluster_map.Load(cluster * 16u + 4u);
+                                output.outColor = float4(hash_id_to_color(id), 1.0f);
                             }
                             else
                             {

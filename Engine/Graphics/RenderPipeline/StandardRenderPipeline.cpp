@@ -975,6 +975,9 @@ static void CaptureDrawGBuffer(rhi::RHIDeviceBase* device, rhi::RHICommandBuffer
         lumencompare::Output(device, cmd, "GI.GBuffer", "emission", emission, false, state);
 
     if (!std::getenv("LUMEN_COMPARE_CULL_STAGES")) return;
+    const auto visibility = draw.GetResults().visibility_buffer;
+    if (lumencompare::Selected("Nanite.Visibility") && visibility != rhi::handles::INVALID_RESOURCE)
+        lumencompare::Output(device, cmd, "Nanite.Visibility", "packed", visibility, false, state);
     // These are the buffers bound by Stage 3, not the culling inputs. Their
     // allocations may have spare capacity. Copy only the uploaded valid prefix.
     lumencompare::BufferSlice(device, cmd, "GI.GBuffer", "draw-instances",
@@ -5097,8 +5100,11 @@ bool StandardRenderPipeline::ResolvePassDebugViewSource(
             view == PassDebugView::SCIndirect || view == PassDebugView::SCTileRadiance ||
             view == PassDebugView::SCTileAux;
         if (sc_view && !sc_pass_available_this_frame_) return false;
-        if ((view == PassDebugView::MeshID || view == PassDebugView::ClusterID) &&
-            clusterMap == handles::INVALID_RESOURCE) return false;
+        // Strict editor captures use RWCB, where the draw has already recorded.
+        if (view >= PassDebugView::Visibility && view <= PassDebugView::MeshID) {
+            if (!recorded_nanite_draw_ || gpuDraw.GetResults().visibility_buffer != visBuf) return false;
+            if (view != PassDebugView::Visibility && clusterMap == handles::INVALID_RESOURCE) return false;
+        }
     }
     switch (view) {
         case PassDebugView::Albedo:

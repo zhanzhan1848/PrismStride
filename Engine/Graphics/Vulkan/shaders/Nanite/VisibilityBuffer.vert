@@ -86,7 +86,7 @@ layout(set = 0, binding = 7) readonly buffer InstanceDataBuffer {
 layout(location = 0) out VSOut {
     vec4 position;
     float depth;
-    flat uint meshlet_id;
+    flat uint cluster_id;
     flat uint primitive_id;
 } OUT;
 
@@ -113,7 +113,7 @@ void main() {
     if (vid >= actual_vertex_count) {
         OUT.position = vec4(0.0, 0.0, 0.0, 0.0);
         OUT.depth = 0.0;
-        OUT.meshlet_id = 0u;
+        OUT.cluster_id = 0u;
         OUT.primitive_id = 0u;
         gl_Position = vec4(0.0, 0.0, 0.0, 0.0);
         return;
@@ -144,8 +144,10 @@ void main() {
 
     OUT.position = clip_pos;
     OUT.depth = clip_pos.z / clip_pos.w;
-    OUT.meshlet_id = global_meshlet_index;
+    OUT.cluster_id = global_cluster_id;
     OUT.primitive_id = vid / 3u;
 
     gl_Position = clip_pos;
+    // Match Naga's Stage 3 conversion to the positive-height Vulkan viewport.
+    gl_Position.y = -gl_Position.y;
 }

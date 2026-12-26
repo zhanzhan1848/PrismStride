@@ -129,7 +129,7 @@ bool PassDebugViewModule::Initialize(RHIDeviceBase* device) {
     //   1 Sampler           — Vulkan 组合采样（Metal 忽略，用 constexpr sampler）
     //   2 UniformBuffer     — PassDebugParams
     //   3 SampledImage      — 深度纹理（线性化 + 背景判定）
-    //   4 StorageBuffer     — cluster map（ClusterID/MeshID 反查；像素着色器只读）
+    //   4 StorageBuffer     — cluster map（按可见簇读取 meshlet 和 instance）
     //   5 CombinedImageSampler — uint 源（可见性缓冲；GLSL usampler2D 的
     //     SPIR-V 契约是组合图像采样器，对齐 VisibilityBufferResolve 先例）
     DescriptorSetLayoutBinding bindings[] = {
@@ -344,7 +344,7 @@ void PassDebugViewModule::AddPass(rendergraph::RenderGraph& graph, const PassDeb
         p.proj = inputs.proj;
         p.misc = math::v4{inputs.near_plane, inputs.far_plane,
                           static_cast<f32>(static_cast<u32>(inputs.view)),
-                          static_cast<f32>(inputs.cluster_count)};
+                          inputs.cluster_map_buffer == handles::INVALID_RESOURCE ? 0.f : static_cast<f32>(inputs.cluster_count)};
         p.misc2 = math::v4{static_cast<f32>(inputs.render_width),
                            static_cast<f32>(inputs.render_height),
                            // [F3-V2 2026-09-20] z = GI HDR 视图（spgi/spgi_raw/
@@ -491,7 +491,7 @@ void PassDebugViewModule::DrawInline(rhi::RHICommandBuffer* cmd,
     if (auto* m = device_->MapBuffer(param_buffer_[slot])) {
         PassDebugParamsGpu* p = static_cast<PassDebugParamsGpu*>(m);
         p->misc = math::v4{near_p, far_p, static_cast<f32>(static_cast<u32>(view)),
-                           static_cast<f32>(cluster_count)};
+                           clusterMap == handles::INVALID_RESOURCE ? 0.f : static_cast<f32>(cluster_count)};
         p->misc2 = math::v4{static_cast<f32>(width), static_cast<f32>(height), 0.f, 0.f};
         device_->UnmapBuffer(param_buffer_[slot]);
     }

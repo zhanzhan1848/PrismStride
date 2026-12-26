@@ -506,7 +506,7 @@ private:
                              u32 buffer_index,
                              const rhi::DescriptorBufferInfo& meshletInfo,
                              NaniteStreamingManager* pageOwner,
-                             u32 jitterSampleOffset);
+                             math::v2 jitter);
     // PRIMAL_P2_DYNAMIC_UBO=1 only. Failure leaves the 3-slot path in place.
     bool TryStage3DynamicUbo(const void* bytes, u32 byteCount, u64 bindingHash,
                              u32 snapshotIndex, rhi::ResourceHandle& outBuffer,

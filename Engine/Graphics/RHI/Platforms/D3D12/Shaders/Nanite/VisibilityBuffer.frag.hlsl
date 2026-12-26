@@ -1,9 +1,10 @@
 // Vulkan reference: Nanite/VisibilityBuffer.frag (visibility_fragment_shader).
+// R32_UINT: 24-bit cluster-map index and one-based local triangle. Zero is clear.
 struct VSOut
 {
     float4 position;
     float depth;
-    uint meshlet_id;
+    uint cluster_id;
     uint primitive_id;
 };
 
@@ -13,7 +14,7 @@ struct StageInput
 {
     float4 VSOut_position : TEXCOORD0;
     float VSOut_depth : TEXCOORD1;
-    nointerpolation uint VSOut_meshlet_id : TEXCOORD2;
+    nointerpolation uint VSOut_cluster_id : TEXCOORD2;
     nointerpolation uint VSOut_primitive_id : TEXCOORD3;
 };
 
@@ -27,10 +28,8 @@ StageOutput main(StageInput input)
     StageOutput output = (StageOutput)0;
     IN.position = input.VSOut_position;
     IN.depth = input.VSOut_depth;
-    IN.meshlet_id = input.VSOut_meshlet_id;
+    IN.cluster_id = input.VSOut_cluster_id;
     IN.primitive_id = input.VSOut_primitive_id;
-    uint meshlet_part = (IN.meshlet_id & 255u) << 24u;
-    uint primitive_part = IN.primitive_id & 16777215u;
-    output.out_visibility = meshlet_part | primitive_part;
+    output.out_visibility = (IN.cluster_id << 8u) | (IN.primitive_id + 1u);
     return output;
 }

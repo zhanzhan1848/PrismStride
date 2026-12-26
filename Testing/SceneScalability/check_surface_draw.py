@@ -3,9 +3,10 @@ import argparse
 import csv
 import gzip
 import json
+import math
 from pathlib import Path
 import re
-from struct import unpack_from
+from struct import iter_unpack, pack_into, unpack_from
 import subprocess
 
 from check_dispatch_limit import entity
@@ -31,13 +32,38 @@ def patches(name, data, size, stride, fmt, expected, tolerance):
     return centers
 
 
-def check_buffers(frame):
+def linear_errors(name, data, depth, size, panels):
+    # Depth supplies coverage independently of emission. The panels lie on
+    # opposite sides of the image and have no other light in this fixture.
+    require(len(depth) == size * size, f'{name} and depth dimensions differ')
+    errors = []
+    counts = [0, 0]
+    for i, rgb in enumerate(iter_unpack('<3e2x', data)):
+        if depth[i] == 1:
+            if any(rgb):
+                raise ValueError(f'{name} outside the panels at {i % size},{i // size}: {rgb}')
+            continue
+        side = int(i % size >= size // 2)
+        counts[side] += 1
+        target = panels[side * 2]
+        # Include leakage into the unlit channels, normalized by authored intensity.
+        require(all(map(math.isfinite, rgb)), f'Nonfinite {name} at {i % size},{i // size}')
+        errors.append(max(abs(a - b) for a, b in zip(rgb, target)) / max(target))
+    require(min(counts) > 1000, f'Incomplete panel coverage for {name}: {counts}')
+    errors.sort()
+    p95, p99 = (errors[math.ceil(p * len(errors)) - 1] for p in (.95, .99))
+    result = dict(covered=counts, p95=p95, p99=p99, maximum=errors[-1])
+    require(p95 <= .01 and p99 <= .02 and errors[-1] <= .05, f'{name} linear error: {result}')
+    return result
+
+
+def check_buffers(frame, panels):
     resources = json.loads((frame / 'capture.json').read_text())['resources']
     result = {}
     # The gap is clear depth. Both panels face the camera and have no indirect contribution here.
     for stage, name, expected in [('GI.GBuffer', 'depth', ((.979896,), (1.,), (.979896,))),
-                                  ('GI.GBuffer', 'emission', PANELS),
-                                  ('DeferredLighting', 'DeferredOutput', PANELS),
+                                  ('GI.GBuffer', 'emission', panels),
+                                  ('DeferredLighting', 'DeferredOutput', panels),
                                   ('FusionIndirect', 'FusionIndirect', ((0, 0, 0),) * 3)]:
         matches = [r for r in resources if (r['pass'], r['name']) == (stage, name)]
         require(len(matches) == 1, f'Expected one {stage}/{name}, got {len(matches)}')
@@ -51,22 +77,26 @@ def check_buffers(frame):
                 f'Invalid {stage}/{name} capture')
         result[name] = patches(name, data, size, stride, '<f' if depth else '<3e', expected,
                                .0005 if depth else .01)
+        if depth:
+            depths = memoryview(data).cast('f')
+        elif name in ('emission', 'DeferredOutput'):
+            result[name + '_relative_error'] = linear_errors(name, data, depths, size, panels)
     return result
 
 
-def check_draw(draw):
+def check_draw(draw, panels):
     report = {}
     decode(draw / 'frame-5', report, require_emission=True)
     rows = report['instances']
     require(sorted(report['visible_cluster_ids']) == [0, 1] and len(rows) == 2
             and all(r['visible'] == 1 and r['surface_flags'] & 1 for r in rows)
             and len({r['draw_material'] for r in rows}) == 2
-            and [tuple(r['surface_emission']) for r in rows] == list(PANELS[::2]),
+            and [tuple(r['surface_emission']) for r in rows] == list(panels[::2]),
             f'Expected distinct red and blue panel draws, got {rows}')
-    return report, check_buffers(draw / 'frame-5')
+    return report, check_buffers(draw / 'frame-5', panels)
 
 
-def check(player, backend, root):
+def check(player, backend, root, levels):
     root.mkdir(parents=True)
     world = root / 'panel.primalworld'
     world.write_bytes(b'# primal-runtime-world v1\nproject panels\nentry test\nscene test "panel.primalrun"\n')
@@ -76,7 +106,16 @@ def check(player, backend, root):
              + entity('panel', '0 0 0', 'mesh "panel.mesh"'))
     (root / 'panel.primalrun').write_bytes(scene.encode())
     mesh = Path(__file__).with_name('fixtures') / 'panel.mesh.gz'
-    (root / 'panel.mesh').write_bytes(gzip.decompress(mesh.read_bytes()))
+    cooked = bytearray(gzip.decompress(mesh.read_bytes()))
+    panels = PANELS
+    if levels:
+        # SMAT v2 has three 36-byte rows. Only change the blue row's strength
+        # in this copy, retaining the original 8/8 panel for legacy comparisons.
+        require(unpack_from('<4sI', cooked, -8) == (b'SMAT', 124)
+                and unpack_from('<2I', cooked, -124) == (2, 3), 'Unexpected panel SMAT')
+        panels = (PANELS[0], PANELS[1], (0, 0, .25))
+        pack_into('<f', cooked, -8 - 36 + 12, panels[2][2])
+    (root / 'panel.mesh').write_bytes(cooked)
     draw = root / 'draw'
     env = fixture_env(False)
     env.pop('LUMEN_COMPARE_TEXTURE_ROIS', None)
@@ -98,7 +137,7 @@ def check(player, backend, root):
     require(len(frames) == 5 and all(row['render_frame'] == row['first_step'] == row['last_step'] == str(i)
             and row['step_count'] == row['render_ok'] == '1' and row['blit_ok'] == '-1'
             and row['dropped_steps'] == '0' for i, row in enumerate(frames, 1)), 'Unexpected offscreen clock')
-    report, samples = check_draw(draw)
+    report, samples = check_draw(draw, panels)
     receipt = re.findall(r'\[DrawCapture\] completed_frame=(\d+) slot=(\d+) command=(\d+) fence=(\d+)', text)
     require(len(receipt) == 1, f'Expected one completed draw, got {receipt}')
     frame, slot, command, fence = map(int, receipt[0])
@@ -108,7 +147,11 @@ def check(player, backend, root):
                   completion='command_wait', logic_step=5)
     rows = report['instances']
     pixels = rgba(root / 'final/frame_0001.png', (256, 256))
-    samples['final_rgb'] = patches('final', pixels, 256, 4, '<3B', ((255, 0, 0), (0, 0, 0), (0, 0, 255)), 24)
+    # EV0 uses 0.1 base exposure. ACES(.025), gamma 2.2 and saturation
+    # 1.15 give blue 43 at the center, inside the vignette-free area.
+    blue = 43 if levels else 255
+    samples['final_rgb'] = patches('final', pixels, 256, 4, '<3B',
+                                   ((255, 0, 0), (0, 0, 0), (0, 0, blue)), 6 if levels else 24)
     (draw / 'draw.json').write_text(json.dumps(report, indent=2))
     capture.archive(argparse.Namespace(output=draw, clean=True))
     summary = dict(backend=backend, engine_frame=frame, slot=slot, command=command, fence=report['fence'],
@@ -124,5 +167,6 @@ if __name__ == '__main__':
     parser.add_argument('player', type=Path)
     parser.add_argument('backend', choices=('vulkan', 'metal', 'd3d12'))
     parser.add_argument('output', type=Path)
+    parser.add_argument('--levels', action='store_true', help='Use linear red 8 and blue 0.25 for T12')
     args = parser.parse_args()
-    check(args.player.resolve(), args.backend, args.output.resolve())
+    check(args.player.resolve(), args.backend, args.output.resolve(), args.levels)

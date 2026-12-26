@@ -111,9 +111,10 @@ vertex VertexOut visibility_vertex_shader(
     uchar localVertIdx = meshlet_triangles[meshlet.triangle_offset + vid];
     uint vertIdx = meshlet_vertices[meshlet.vertex_offset + localVertIdx];
 
-    float3 world_pos = float3(positions[vertIdx]);
-    float4 clip_pos = constants.proj_matrix * constants.view_matrix
-                    * instance.world_matrix * float4(world_pos, 1.0);
+    // Match the shading vertex shader's operation order at shared edges.
+    float4 world_pos = instance.world_matrix * float4(float3(positions[vertIdx]), 1.0f);
+    float4 view_pos = constants.view_matrix * world_pos;
+    float4 clip_pos = constants.proj_matrix * view_pos;
 
     out.position = clip_pos;
     out.cluster_id = globalClusterID;

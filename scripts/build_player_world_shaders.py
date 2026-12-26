@@ -37,6 +37,25 @@ def player_fragment():
         world_normal = normalize((transpose(inst.inverse_world_matrix) * vec4<f32>(normal, 0.0)).xyz);
         if (determinant(normal_matrix) < 0.0) { tangent_sign = -tangent_sign; }
     }''')
+    # Match the visibility pass: apply jitter to the projection columns
+    # before transforming the view position. Keep the same order for history.
+    start = source.index('    out.position = uniforms.proj_matrix * view_pos;')
+    end = source.index('    } else {', source.index('        let prevClip =', start))
+    source = source[:start] + '''    out.position = raster_projection(uniforms.proj_matrix, uniforms.jitter) * view_pos;
+    out.current_clip = out.position;
+    if (uniforms.has_prev_frame != 0u) {
+        out.previous_clip = raster_projection(uniforms.prev_proj_matrix, uniforms.prev_jitter) *
+                            (uniforms.prev_view_matrix * world_pos);
+''' + source[end:] + '''
+fn raster_projection(matrix: mat4x4<f32>, jitter: vec2<f32>) -> mat4x4<f32> {
+    var proj = matrix;
+    for (var col = 0u; col < 4u; col++) {
+        let c = proj[col];
+        proj[col] = vec4<f32>(c.xy + jitter * c.w, c.zw);
+    }
+    return proj;
+}
+'''
     start = source.index('    // Double-sided normal orientation')
     end = source.index('    let scaled_uv = fract(in.uv * mat.uv_scale);', start)
     source = source[:start] + '''    // Orient the geometric normal towards the eye in either view convention.

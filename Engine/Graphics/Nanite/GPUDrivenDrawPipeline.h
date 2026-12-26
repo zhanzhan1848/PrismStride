@@ -362,6 +362,7 @@ public:
     // face; face_slot selects triple-safe scratch buffers (0..31).
     // `writer_audit` is an opt-in Vulkan-only variant.  The default call keeps
     // the original three-render-target pipeline and descriptor layout.
+    static constexpr u32 kCardCaptureSlots = 32;
     bool InitializeCardCaptureResources(u32 max_clusters, bool writer_audit = false,
                                         bool geometry_audit = false);
     void ShutdownCardCaptureResources();
@@ -770,12 +771,11 @@ private:
     // 32 face slots so a multi-face batch can coexist in flight; visible list
     // = u32 cluster ids, indirect = 4×u32, params = CardCaptureParams (176B).
     // The three buffer sets (and their descriptor sets) are TRIPLE-buffered by
-    // frame-in-flight: slot = (frame%3)*kCardCaptureSlots + face_slot%32.
+    // frame-in-flight: slot = (frame%3)*kCardCaptureSlots + face_slot.
     // Metal managed buffers are read at GPU execute time — without per-frame
     // copies the CPU rewrite for frame N+2 races frame N's read (torn indirect
     // args → wild instanceCount → GPU hang). Vulkan's same-code path tolerates
     // the race only by timing luck (52FPS, short execute windows).
-    static constexpr u32 kCardCaptureSlots = 32;
     static constexpr u32 kCardCaptureFrameCopies = 3;
     bool card_capture_initialized_{false};
     bool card_capture_writer_initialized_{false};

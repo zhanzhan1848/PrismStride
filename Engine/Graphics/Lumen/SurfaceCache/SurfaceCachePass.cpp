@@ -2990,8 +2990,11 @@ void SurfaceCachePass::AddCardCapturePasses(
             PRIMAL_LOG_STREAM(Error, "Render")
                 << "[SC_CAPTURE_SOURCE_AUDIT] GPU card writer pipeline unavailable; "
                 << "no production fallback" << std::endl;
+            return;
         }
-        return;
+        // A batched frame may still use only offline or reused cards. Let
+        // ExecuteCardCapturePass reject the first face that needs the resources.
+        if (!gpuDraw.IsBatchingEnabled()) return;
     }
     if (source_writer_audit_requested_ && !gpuDraw.IsCardCaptureWriterReady()) {
         source_writer_audit_failed_ = true;
@@ -3090,6 +3093,7 @@ void SurfaceCachePass::AddCardCapturePasses(
             return;
         }
     }
+    if (!scene_snapshot.GetInstanceCount() || !scene_snapshot.GetClusterRefCount()) return;
     struct CapPassData {};
     graph.AddPass<CapPassData>(
         "SurfaceCacheCardCapture",
@@ -3106,9 +3110,10 @@ void SurfaceCachePass::AddCardCapturePasses(
             // Seed batch must stay ≤ kCardCaptureSlots (32): scratch slots are
             // CPU-uploaded at encode time, so folding >32 faces per frame onto
             // 32 slots overwrites data for draws earlier in the same buffer.
-            u32 batch = card_view_seeded_ ? 8u : 32u;
+            constexpr u32 slots = nanite::GPUDrivenDrawPipeline::kCardCaptureSlots;
+            u32 batch = card_view_seeded_ ? 8u : slots;
             if (const char* b = std::getenv("SC_CARDVIEW_BATCH"))
-                batch = (u32)std::max(1, atoi(b));
+                batch = static_cast<u32>(std::clamp<long>(std::strtol(b, nullptr, 10), 1, slots));
 
             // Storage (GENERAL) → color-attachment layouts.  Diagnostic
             // attachments start in ShaderResource after their blocking zero
@@ -3139,20 +3144,23 @@ void SurfaceCachePass::AddCardCapturePasses(
                 cmd->InsertBarrier(&b, 1);
             }
 
+            // Publish receipts only after all scheduled faces are prepared.
+            struct CaptureReceipt { u32 index; bool withSurface; };
+            CaptureReceipt captured[slots];
             u32 faces = 0;
             // 单卡片正交捕获（两条调度路径共享；faces = face-slot，帧内唯一）。
-            auto captureOne = [&](const SurfaceCacheCard& card, u32 faceSlot) -> bool {
+            auto captureOne = [&](u32 index) {
+                const auto& card = cards[index];
                 // [SC per-mesh P2] 静态卡不走运行时 capture：表面数据只能来自
                 // 离线 owner 页（§3.2 生产约束，非诊断开关——合成管线不可用的
                 // 后端不设旗标，走原路径）。
-                if (card._pad1[1] & 1u) return false;
-                const size_t materialIndex = &card - cards.data();
-                if (reuseMaterial && materialIndex < material_card_captured_.size() &&
-                    material_card_captured_[materialIndex].capture != Uncaptured) return false;
+                if (!card.resolution || (card._pad1[1] & 1u)) return;
+                if (reuseMaterial && index < material_card_captured_.size() &&
+                    material_card_captured_[index].capture != Uncaptured) return;
                 if (source_writer_audit_requested_ && !source_writer_audit_enabled_)
-                    return false;
+                    return;
                 if (geometry_audit_requested_ && !geometry_audit_enabled_)
-                    return false;
+                    return;
                 // R4: 裸 uint 是 POSIX typedef，MSVC 无此名（C2065/C2086 级联源）→ u32。
                 const u32 axis = card.axis_direction & 0xFFu;
                 const u32 dir  = (card.axis_direction >> 8u) & 0xFFu;
@@ -3183,7 +3191,7 @@ void SurfaceCachePass::AddCardCapturePasses(
                     hu = card.extent.x; hv = card.extent.y; halfAxis = card.extent.z;
                     mirror_u = (dir == 0u);
                 }
-                if (hu <= 0.0f || hv <= 0.0f || halfAxis <= 0.0f) return false;
+                if (hu <= 0.0f || hv <= 0.0f || halfAxis <= 0.0f) return;
 
                 const math::v3 center{card.center.x, card.center.y, card.center.z};
                 const math::v3 at = center + fwd;
@@ -3205,7 +3213,7 @@ void SurfaceCachePass::AddCardCapturePasses(
                     math::v4{center.x, center.y, center.z, 1.0f},
                     math::v4{fwd.x, fwd.y, fwd.z, 0.0f},
                     nearDepth, captureFar,
-                    faceSlot,       // face_slot — unique within this frame
+                    faces,          // face_slot — unique within this frame
                     current_frame_index,
                     card.atlas_offset_x, card.atlas_offset_y, card.resolution,
                     albedo_atlas_, normal_atlas_, depth_atlas_, card_view_depth_,
@@ -3229,17 +3237,14 @@ void SurfaceCachePass::AddCardCapturePasses(
                         << "card writer draw preparation failed; "
                         << "diagnostic closed without production fallback" << std::endl;
                 }
-                if (captureOk && world_lights_) {
-                    material_card_captured_.resize(cards.size());
-                    auto& material = material_card_captured_[materialIndex];
-                    if (material.capture == Uncaptured) {
-                        ++material_capture_revision_;
-                        material.unlit_slots = 0x7u;
-                    }
-                    material.capture = drewSurface ? CapturedWithSurface : Captured;
-                    if (drewSurface) emissive_source_ = "card_draw";
+                if (captureOk) {
+                    captured[faces++] = {index, drewSurface};
+                } else if (gpuDraw.IsBatchingEnabled()) {
+                    PRIMAL_LOG_STREAM(Error, "Render") << "[CardCapture] preparation failed"
+                        << " card=" << index << " owner=" << card.mesh_instance_id
+                        << " frame=" << current_frame_index << std::endl;
+                    ctx.Fail();
                 }
-                return captureOk;
             };
 
             // [WRC 计划 Stream D1]（PRIMAL_SC_PRIORITY=1）：Top-K 替换轮转
@@ -3271,23 +3276,32 @@ void SurfaceCachePass::AddCardCapturePasses(
                                       return a.first > b.first;
                                   });
                 for (u32 k = 0; k < capRanked.size() && faces < batch; ++k) {
-                    const u32 ci = capRanked[k].second;
-                    if (captureOne(cards[ci], faces)) {
-                        card_capture_last_frame_[ci] = current_frame_index;
-                        ++faces;
-                    }
+                    captureOne(capRanked[k].second);
+                    if (ctx.HasFailed()) return;
                 }
                 if (faces > 0) card_view_seeded_ = true;
             } else {
                 for (u32 k = 0; k < total && faces < batch; ++k) {
-                    const u32 ci = (card_view_cursor_ + k) % total;
-                    const auto& card = cards[ci];
-                    if (card.resolution == 0) continue;
-                    if (captureOne(card, faces)) ++faces;
+                    captureOne((card_view_cursor_ + k) % total);
+                    if (ctx.HasFailed()) return;
                 }
 
                 card_view_cursor_ = (card_view_cursor_ + faces) % total;
                 if (card_view_cursor_ == 0 && faces > 0) card_view_seeded_ = true;
+            }
+
+            if (faces && world_lights_) material_card_captured_.resize(cards.size());
+            for (u32 i = 0; i < faces; ++i) {
+                const auto [index, withSurface] = captured[i];
+                if (kScPriorityCapture) card_capture_last_frame_[index] = current_frame_index;
+                if (!world_lights_) continue;
+                auto& material = material_card_captured_[index];
+                if (material.capture == Uncaptured) {
+                    ++material_capture_revision_;
+                    material.unlit_slots = 0x7u;
+                }
+                material.capture = withSurface ? CapturedWithSurface : Captured;
+                if (withSurface) emissive_source_ = "card_draw";
             }
 
             // Back to storage layouts for the LightEval/consumer imageLoads.

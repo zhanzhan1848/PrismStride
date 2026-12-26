@@ -563,6 +563,90 @@ static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cu
     return TestResult::Passed;
 }
 
+template<u32 W, u32 H>
+static TestResult CheckCardCapture(RHIDeviceBase& device, GPUDrivenDrawPipeline& draw,
+                                   const RenderSceneSnapshot& snap, const m4x4& view,
+                                   const m4x4& projection, ResourceHandle depth) {
+    static_assert(W == H);
+    TEST_ASSERT(draw.InitializeCardCaptureResources(3), "One card slot fits exactly one sphere");
+    RenderPassDesc clear{};
+    for (auto format : {DataFormat::RGBA8_UNorm, DataFormat::RG16_Float, DataFormat::R32_Float}) {
+        RenderPassDesc::Attachment target{};
+        target.texture = device.CreateTexture(TextureDesc{
+            {W, H, 1}, 1, 1, format, TextureType::Texture2D,
+            TextureUsage::RenderTarget | TextureUsage::CopySource, GPUMemoryUsage::Static, "CardAtlas"});
+        TEST_ASSERT(target.texture != handles::INVALID_RESOURCE, "Create card attachment");
+        target.format = format;
+        target.loadOp = LoadAction::Clear;
+        target.clearValue.color = v4{0, 0, 0, 0};
+        clear.colorAttachments.push_back(target);
+    }
+    const auto& rt = clear.colorAttachments;
+    std::array<u32, W * H> frames[3]{};
+    BufferDesc desc{};
+    desc.size = sizeof(frames);
+    desc.type = BufferType::Raw;
+    desc.memoryUsage = GPUMemoryUsage::Readback;
+    desc.name = "CardCaptureFrames";
+    const auto readback = device.CreateBuffer(desc);
+    TEST_ASSERT(readback != handles::INVALID_RESOURCE, "Create card readback");
+
+    // Reuse the same retired slot. Leave the red page loaded for the over-capacity attempt.
+    for (u32 i = 0; i < std::size(frames); ++i) {
+        const auto handle = device.CreateCommandBuffer(CommandQueueType::Graphics);
+        auto* cmd = rhi::GetCommandBuffer(handle);
+        TEST_ASSERT(cmd && cmd->Reset() && cmd->Begin(), "Begin card capture");
+        const bool ownerOnly = i != 1;
+        if (ownerOnly) {
+            cmd->BeginRenderPass(clear);
+            cmd->EndRenderPass();
+        }
+        const bool captured = draw.ExecuteCardCapturePass(cmd, snap, view, projection,
+            v4{0, 0, 5, 1}, v4{0, 0, -1, 0}, 0.1f, 100.0f, 0, 0, 0, 0, W,
+            rt[0].texture, rt[1].texture, rt[2].texture, depth, i == 2 ? 1u : 0u, ownerOnly);
+        TEST_ASSERT(captured == ownerOnly, "Accept three clusters and reject six");
+        BufferTextureCopyRegion region{};
+        region.bufferOffset = i * sizeof(frames[0]);
+        region.imageSubresource = {0, 0, 1};
+        region.imageExtent = {W, H, 1};
+        cmd->CopyTextureToBuffer(rt[0].texture, readback, &region, 1);
+        cmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Host,
+                           AccessFlag::TransferWrite, AccessFlag::HostRead);
+        TEST_ASSERT(cmd->End() && cmd->Submit(0) && cmd->WaitForCompletion(), "Complete card readback");
+        device.DestroyCommandBuffer(handle);
+    }
+    const auto* data = device.MapBuffer(readback, 0, sizeof(frames));
+    TEST_ASSERT(data, "Map card captures");
+    std::memcpy(frames, data, sizeof(frames));
+    device.UnmapBuffer(readback);
+    device.DestroyBuffer(readback);
+    for (const auto& target : rt) device.DestroyTexture(target.texture);
+
+    if (const char* root = std::getenv("PRIMAL_BATCH_DRAW_DIR"); root && *root) {
+        const auto dir = std::filesystem::path(root) / (device.GetPlatform() == RHIPlatform::Metal ? "metal" : "vulkan");
+        constexpr const char* names[] = {"card-before.rgba", "card-held.rgba", "card-retry.rgba"};
+        for (u32 i = 0; i < std::size(frames); ++i) {
+            std::ofstream file(dir / names[i], std::ios::binary);
+            file.write(reinterpret_cast<const char*>(frames[i].data()), sizeof(frames[i]));
+            file.close();
+            TEST_ASSERT(file.good(), "Save card albedo");
+        }
+    }
+    const auto singleColor = [](const auto& pixels, u32 expected) {
+        bool seen = false;
+        for (const auto pixel : pixels) {
+            if (!pixel) continue;
+            if ((pixel & 0x00FFFFFFu) != expected) return false;
+            seen = true;
+        }
+        return seen;
+    };
+    TEST_ASSERT(singleColor(frames[0], 0x0000FFu), "First card captures only the red sphere");
+    TEST_ASSERT(frames[1] == frames[0], "Rejected capture preserves every prior card texel");
+    TEST_ASSERT(singleColor(frames[2], 0xFF0000u), "Same slot recovers with only the blue sphere");
+    return TestResult::Passed;
+}
+
 // ============================================================================
 // Test 3: GPUCullingPipeline + GPUDrivenDrawPipeline end-to-end smoke
 // ============================================================================
@@ -944,7 +1028,9 @@ static TestResult TestGPUCullingPageDraw(RHIPlatform platform, DrawFixture mode 
     };
 
     if (batchDraw) {
-        const auto result = CheckBatchedDraw<W, H>(*fx.base, cull, hzb, gpuDraw, snap, viewMat, projMat);
+        auto result = CheckBatchedDraw<W, H>(*fx.base, cull, hzb, gpuDraw, snap, viewMat, projMat);
+        if (result == TestResult::Passed)
+            result = CheckCardCapture<W, H>(*fx.base, gpuDraw, snap, viewMat, projMat, depthTex);
         shutdownFixture();
         TEST_ASSERT(fx.base->WaitIdleConfirmed() && fx.base->IsValid(), "Batch fixture drain");
         TEST_ASSERT(instance_count == 6, "Reference draw includes six visible clusters");

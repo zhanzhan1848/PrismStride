@@ -5941,8 +5941,9 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
         // claim that MRT3 was captured.
         return false;
     }
-    if (scene_snapshot.GetInstanceCount() == 0) return true;
-    if (diffuse_reflectance && !cpu_cluster_meshlets_valid_) return false;
+    if (scene_snapshot.GetInstanceCount() == 0 || scene_snapshot.GetClusterRefCount() == 0) return true;
+    const bool batched = IsBatchingEnabled();
+    if ((batched || diffuse_reflectance) && !cpu_cluster_meshlets_valid_) return false;
 
     if (cluster_map_buffer_ == rhi::handles::INVALID_RESOURCE ||
         global_instance_data_buffer_ == rhi::handles::INVALID_RESOURCE ||
@@ -5954,16 +5955,13 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
         global_material_data_buffer_ == rhi::handles::INVALID_RESOURCE ||
         albedo_texture_array_ == rhi::handles::INVALID_RESOURCE ||
         texture_sampler_ == rhi::handles::INVALID_SAMPLER) {
-        // The historical production path treats an unavailable Nanite source
-        // as a no-op.  A writer audit must instead report that no actual card
-        // source was bound, so the caller can close the evidence run.
-        return !writer && !diffuse_reflectance;
+        // Only the legacy three-target path permits an unavailable source.
+        return !batched && !writer && !diffuse_reflectance;
     }
 
     // Triple-buffered scratch: (frame%3) selects the per-frame copy so the
     // CPU upload for a future frame never races this frame's GPU reads.
-    u32 slot = (frame_index % kCardCaptureFrameCopies) * kCardCaptureSlots
-             + (face_slot % kCardCaptureSlots);
+    const u32 slot = (frame_index % kCardCaptureFrameCopies) * kCardCaptureSlots + face_slot;
 
     // --- CPU cull: meshlet world spheres vs the card's view frustum
     // (ortho box encoded in view*proj — ExtractFrustumPlanes works for both).
@@ -5980,10 +5978,15 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
         return true;
     };
 
-    u32 totalVisible = 0;
+    // The first initialization owns the allocation, even if a later caller
+    // requests a larger list. Never count padding as additional cluster slots.
+    u32 visibleCapacity = card_capture_max_clusters_;
+    u64 slotBytes = 0;
+    if (device_->GetBufferByteSize(card_capture_visible_buffer_[slot], slotBytes))
+        visibleCapacity = static_cast<u32>(std::min<u64>(visibleCapacity, slotBytes / sizeof(u32)));
     bool visibleSurface = false;
     utl::vector<u32> visibleClusters;
-    visibleClusters.reserve(card_capture_max_clusters_);
+    visibleClusters.reserve(std::min(visibleCapacity, scene_snapshot.GetClusterRefCount()));
     {
         const auto& instances = scene_snapshot.GetInstanceData();
         if (!cpu_meshlet_cache_.empty()) {
@@ -6008,41 +6011,36 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
                         math::v4{localCenter.x, localCenter.y, localCenter.z, 1.0f};
                     if (!sphereVsFrustum(math::v3{worldCenter4.x, worldCenter4.y, worldCenter4.z},
                                          meshlet.radius * instScale)) continue;
+                    if (visibleClusters.size() >= visibleCapacity) {
+                        PRIMAL_LOG_STREAM(Error, "Render") << "[CardCapture] visible cluster capacity exceeded"
+                            << " owner=" << owning_instance_id << " slot=" << slot
+                            << " capacity=" << visibleCapacity << std::endl;
+                        return false;
+                    }
                     visibleClusters.push_back(globalIdx);
                 }
                 if (surface && !visibleSurface && visibleClusters.size() != firstVisible)
                     visibleSurface = bool(GetWorldSurfaceSource(inst.material_id));
             }
-            totalVisible = static_cast<u32>(visibleClusters.size());
         }
     }
 
     // Upload visible cluster ids + indirect args + params UBO.
-    if (totalVisible > 0) {
-        void* vis = device_->MapBuffer(card_capture_visible_buffer_[slot], 0,
-                                       totalVisible * sizeof(u32));
-        if (vis) {
-            memcpy(vis, visibleClusters.data(), totalVisible * sizeof(u32));
-            device_->UnmapBuffer(card_capture_visible_buffer_[slot]);
-        } else if (writer || diffuse_reflectance) {
-            // A writer run cannot claim a fresh MRT tag if its visible-list
-            // upload did not happen.  Preserve the historical default path's
-            // behavior, but fail the opt-in evidence path closed.
-            return false;
-        }
-    }
-    if (totalVisible > 0) {
-        void* args = device_->MapBuffer(card_capture_indirect_buffer_[slot], 0, sizeof(u32) * 4);
-        if (args) {
-            u32* p = static_cast<u32*>(args);
-            p[0] = 126 * 3;       // vertexCount (max meshlet verts)
-            p[1] = totalVisible;  // instanceCount = visible clusters
-            p[2] = 0;
-            p[3] = 0;
-            device_->UnmapBuffer(card_capture_indirect_buffer_[slot]);
-        } else if (writer || diffuse_reflectance) {
-            return false;
-        }
+    const u32 totalVisible = static_cast<u32>(visibleClusters.size());
+    if (!totalVisible) return true;
+    {
+        const auto bytes = totalVisible * sizeof(u32);
+        void* vis = device_->MapBuffer(card_capture_visible_buffer_[slot], 0, bytes);
+        if (!vis) return false;
+        memcpy(vis, visibleClusters.data(), bytes);
+        device_->UnmapBuffer(card_capture_visible_buffer_[slot]);
+
+        auto* args = static_cast<u32*>(device_->MapBuffer(card_capture_indirect_buffer_[slot], 0, sizeof(u32) * 4));
+        if (!args) return false;
+        args[0] = 126 * 3;       // vertexCount (max meshlet verts)
+        args[1] = totalVisible;  // instanceCount = visible clusters
+        args[2] = args[3] = 0;
+        device_->UnmapBuffer(card_capture_indirect_buffer_[slot]);
     }
     {
         void* cbMem = device_->MapBuffer(card_capture_params_buffer_[slot], 0,
@@ -6068,7 +6066,7 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
                             &surface_words, sizeof(surface_words));
             }
             device_->UnmapBuffer(card_capture_params_buffer_[slot]);
-        } else if (writer || diffuse_reflectance) {
+        } else {
             return false;
         }
     }
@@ -6172,7 +6170,7 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
         cmd_buffer->BindGraphicsPipeline(pipeline);
         const auto ds = card_capture_ds_[slot];
         cmd_buffer->BindDescriptorSets(rhi::PipelineBindPoint::Graphics,card_capture_layout_,0,1,&ds,0,nullptr);
-        if (totalVisible > 0) cmd_buffer->DrawIndirect(card_capture_indirect_buffer_[slot],0,1);
+        cmd_buffer->DrawIndirect(card_capture_indirect_buffer_[slot],0,1);
         cmd_buffer->EndRenderPass();
     };
     drawFace(geometry ? card_capture_geometry_pipeline_ : writer ? card_capture_writer_pipeline_ :
@@ -6186,7 +6184,7 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
         rpDesc.colorAttachments[3].format = rhi::DataFormat::RGBA16_Float;
         drawFace(card_surface_pipeline_);
     }
-    if (drew_surface) *drew_surface = visibleSurface && totalVisible > 0;
+    if (drew_surface) *drew_surface = visibleSurface;
     return true;
 }
 

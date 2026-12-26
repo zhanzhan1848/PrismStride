@@ -2870,25 +2870,26 @@ void TestNaniteStreamingPipeline::Run() {
     }
 
     rhi::ResourceHandle backBuffer;
-    rhi::SyncHandle imageAvailable;
-    if (renderSystem_.BeginFrame(backBuffer, imageAvailable)) {
+    rhi::SyncHandle signalFence;
+    if (renderSystem_.BeginFrame(backBuffer, signalFence)) {
         auto cmd = renderSystem_.GetCurrentCommandBuffer();
-        cmd->Reset();
-        cmd->Begin();
+        if (!cmd->Reset() || !cmd->Begin()) return renderSystem_.AbandonFrame("Begin");
 
         renderGraph_->Clear();
         // Capture the index correctly for this specific frame inside the graph setup
         u32 currentGraphBufferIndex = renderSystem_.GetCurrentFrameIndex();
         BuildRenderGraph(*renderGraph_, backBuffer, currentGraphBufferIndex);
         renderGraph_->Compile();
-        renderGraph_->Execute(cmd);
-
-        cmd->End();
+        const bool recorded = renderGraph_->ExecuteChecked(cmd);
+        const bool ended = cmd->End();
 
         rhi::QueueSubmitInfo submitInfo{};
         submitInfo.cmdBuffer = renderSystem_.GetCurrentCommandBufferHandle();
-        submitInfo.signalFence = imageAvailable;
-        device_->Submit(submitInfo);
+        submitInfo.waitSemaphore = renderSystem_.GetCurrentImageAvailableSemaphore();
+        submitInfo.signalFence = signalFence;
+        const bool submitted = recorded && ended && device_->Submit(submitInfo);
+        if (ssgiPass_) ssgiPass_->ResolveRecording(submitted);
+        if (!submitted) return renderSystem_.AbandonFrame(recorded && ended ? "Submit" : "Recording");
 
         renderSystem_.EndFrame();
         printf("[Frame %u] complete (visMode=%u)\n", (u32)frameCount_, ssgiVisMode_); fflush(stdout);

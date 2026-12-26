@@ -121,6 +121,9 @@ public:
      */
     bool BeginFrame(rhi::ResourceHandle& outBackBuffer, rhi::SyncHandle& outSignalFence);
 
+    // After a successful BeginFrame, stop this host without presenting a failed frame.
+    void AbandonFrame(const char* operation);
+
     /**
      * @brief 结束当前帧
      * @details 提交渲染结果并呈现

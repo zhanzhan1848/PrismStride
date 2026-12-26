@@ -7,6 +7,8 @@
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include "Graphics/Utils/ShaderRegistry.h"
 #include "Graphics/RHI/Core/RHIMath.h"
+#include <algorithm>
+#include <iterator>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -245,14 +247,30 @@ bool LumenSSGIPass::Initialize(RHIDeviceBase* device, u32 render_width, u32 rend
     CreatePersistentTextures();
 
     initialized_ = true;
+    if (trace_pipeline_ == handles::INVALID_PIPELINE || filter_pipeline_ == handles::INVALID_PIPELINE ||
+        temporal_pipeline_ == handles::INVALID_PIPELINE || trace_texture_ == handles::INVALID_RESOURCE ||
+        filter_texture_ == handles::INVALID_RESOURCE ||
+        std::find(std::begin(temporal_textures_), std::end(temporal_textures_), handles::INVALID_RESOURCE)
+            != std::end(temporal_textures_)) {
+        Shutdown();
+        return false;
+    }
 
     PRIMAL_LOG_STREAM(Info, "Render") << "[LumenSSGI] Initialized (" << render_width << "x" << render_height
               << ", half-res: " << half_w << "x" << half_h << ")" << std::endl;
     return true;
 }
 
+void LumenSSGIPass::ResolveRecording(bool submitted) {
+    // Offscreen rendering reports queue acceptance and then completion.
+    if (!submitted) submitted_.reset();
+    else if (recorded_) submitted_ = recorded_;
+    recorded_.reset();
+}
+
 void LumenSSGIPass::Shutdown() {
     if (!initialized_ || !device_) return;
+    ResolveRecording(false);
     initialized_ = false;
     ReleasePassHandles<&RHIDeviceBase::DestroyDescriptorSet, handles::INVALID_DESCRIPTOR_SET>(
         *device_, trace_ds_, temporal_ds_, filter_ds_, halfres_denoise_ds_);
@@ -537,12 +555,16 @@ LumenSSGIOutput LumenSSGIPass::AddPass(
     // Triple-buffered temporal indexing
     u32 outIdx = current_frame_index % 3;
     u32 histIdx = (current_frame_index + 2) % 3;
+    const bool continuous = !camera_data.camera_cut && camera_data.frame_index != 0 &&
+        submitted_ && submitted_->frame == camera_data.frame_index - 1 && submitted_->slot == histIdx;
 
     // Import temporal textures
     auto temporalOutHandle = graph.ImportTexture(
         "LumenSSGI_Temporal_" + std::to_string(outIdx), temporal_textures_[outIdx], full);
-    auto temporalHistHandle = graph.ImportTexture(
-        "LumenSSGI_TemporalHist_" + std::to_string(histIdx), temporal_textures_[histIdx], full);
+    RGResourceHandle temporalHistHandle{};
+    if (continuous)
+        temporalHistHandle = graph.ImportTexture(
+            "LumenSSGI_TemporalHist_" + std::to_string(histIdx), temporal_textures_[histIdx], full);
 
     // Store output handle — the temporally accumulated texture is the final
     // SSGI result on all backends (trace → denoise → filter → temporal).
@@ -577,7 +599,8 @@ LumenSSGIOutput LumenSSGIPass::AddPass(
             // Write to SSGI output textures
             data.ssgi_trace = builder.Write(traceHandle, ResourceState::UnorderedAccess);
             data.ssgi_temporal = builder.Write(temporalOutHandle, ResourceState::UnorderedAccess);
-            data.ssgi_temporal_hist = builder.Read(temporalHistHandle, ResourceState::ShaderResource);
+            if (temporalHistHandle.IsValid())
+                data.ssgi_temporal_hist = builder.Read(temporalHistHandle, ResourceState::ShaderResource);
             data.ssgi_output = builder.Write(filterHandle, ResourceState::UnorderedAccess);
         },
 
@@ -586,7 +609,7 @@ LumenSSGIOutput LumenSSGIPass::AddPass(
         // ====================================================================
         [this, camera_data, current_frame_index, hzb_mip_levels,
          gbuffer_normal, gbuffer_depth, gbuffer_velocity,
-         hzb_texture, prev_frame_color, outIdx, histIdx](
+         hzb_texture, prev_frame_color, outIdx, histIdx, continuous](
             const LumenSSGIData& data, RenderGraphContext& context) {
             auto cmd = context.cmdBuffer;
 
@@ -939,19 +962,21 @@ LumenSSGIOutput LumenSSGIPass::AddPass(
                     u32   full_width;
                     u32   full_height;
                 };
+                // Even at zero feedback the shader fetches a hit distance. Bind
+                // valid current data instead of reading a fresh or stale image.
+                const auto history = continuous ? temporal_textures_[histIdx] : filter_texture_;
                 auto* temporalParams = static_cast<TemporalParamsData*>(device_->MapBuffer(temporal_params_cb_[frameIdx]));
-                if (temporalParams) {
-                    temporalParams->feedback = params_.temporal_feedback;
-                    temporalParams->full_width = render_width_;
-                    temporalParams->full_height = render_height_;
-                    device_->UnmapBuffer(temporal_params_cb_[frameIdx]);
-                }
+                if (!temporalParams) { context.Fail(); return; }
+                temporalParams->feedback = continuous ? params_.temporal_feedback : 0.0f;
+                temporalParams->full_width = render_width_;
+                temporalParams->full_height = render_height_;
+                device_->UnmapBuffer(temporal_params_cb_[frameIdx]);
 
                 if (isVk) {
                     // WGSL flat: 0=spatial, 1=history, 2=velocity, 3=depth, 4=output, 5=params
                     DescriptorData d[] = {
                         {0, DescriptorType::SampledImage,      filter_texture_},
-                        {1, DescriptorType::SampledImage,      temporal_textures_[histIdx]},
+                        {1, DescriptorType::SampledImage,      history},
                         {2, DescriptorType::SampledImage,      velocityTex},
                         {3, DescriptorType::SampledDepthImage, depthTex},
                         {4, DescriptorType::StorageImage,      temporal_textures_[outIdx]},
@@ -961,7 +986,7 @@ LumenSSGIOutput LumenSSGIPass::AddPass(
                 } else {
                     DescriptorData temporalParamsDesc[] = {
                         {0, DescriptorType::SampledImage,  filter_texture_},
-                        {1, DescriptorType::SampledImage,  temporal_textures_[histIdx]},
+                        {1, DescriptorType::SampledImage,  history},
                         {2, DescriptorType::SampledImage,  velocityTex},
                         {3, DescriptorType::SampledImage,  depthTex},
                         {4, DescriptorType::SampledImage,  normalTex},
@@ -980,6 +1005,7 @@ LumenSSGIOutput LumenSSGIPass::AddPass(
                 u32 gx = (render_width_ + TG - 1) / TG;
                 u32 gy = (render_height_ + TG - 1) / TG;
                 cmd->Dispatch(gx, gy, 1);
+                recorded_ = History{camera_data.frame_index, outIdx};
             }
 
             // Barrier: temporal UAV -> SRV (final output)

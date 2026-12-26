@@ -3,6 +3,7 @@
 #include "CommonHeaders.h"
 #include "Graphics/RHI/Core/RHITypes.h"
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
+#include <optional>
 
 namespace prism::graphics::rhi {
     class RHIDeviceBase;
@@ -36,6 +37,7 @@ struct SSGICameraData {
     math::m4x4 prev_proj_matrix;
     u32        frame_index;
     float      delta_time;
+    bool       camera_cut{};
 };
 
 /// Opaque result returned from AddPass — callers hand this to downstream passes.
@@ -44,12 +46,13 @@ struct LumenSSGIOutput {
 };
 
 /**
- * @brief Self-contained SSGI pass: Trace -> Temporal -> Filter.
+ * @brief Self-contained SSGI pass: Trace -> Filter -> Temporal.
  *
  * Lifecycle:
  *   1. Initialize(device, width, height, params)   -- once
  *   2. AddPass(graph, ..., camera_data, ...)        -- every frame
- *   3. Shutdown()                                    -- once
+ *   3. ResolveRecording(submitted)                 -- after each submission attempt
+ *   4. Shutdown()                                  -- once
  *
  * The pass owns all persistent GPU resources (pipelines, descriptor sets,
  * constant buffers, temporal history textures).
@@ -62,6 +65,12 @@ public:
     bool Initialize(rhi::RHIDeviceBase* device, u32 render_width, u32 render_height,
                     const SSGIParams& params = {});
     void Shutdown();
+    // Recording a temporal dispatch does not yet put it on the graphics queue.
+    void ResolveRecording(bool submitted);
+    void InvalidateHistory() { submitted_.reset(); }
+    bool ReadyFor(u32 width, u32 height) const {
+        return initialized_ && width == render_width_ && height == render_height_;
+    }
 
     LumenSSGIOutput AddPass(
         rendergraph::RenderGraph& graph,
@@ -97,6 +106,8 @@ private:
     u32               render_width_{ 0 };
     u32               render_height_{ 0 };
     SSGIParams        params_{};
+    struct History { u32 frame, slot; };
+    std::optional<History> recorded_, submitted_;
 
     // Pipelines
     rhi::PipelineHandle    trace_pipeline_{ rhi::handles::INVALID_PIPELINE };

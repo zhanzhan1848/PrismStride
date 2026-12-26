@@ -364,6 +364,15 @@ bool RenderSystem::BeginFrame(rhi::ResourceHandle& outBackBuffer, rhi::SyncHandl
     return true;
 }
 
+void RenderSystem::AbandonFrame(const char* operation) {
+    // The acquired semaphore and a potentially reset fence cannot be reused.
+    // Retain the owning handle for Shutdown and stop until reinitialized.
+    cmdBuffers_[currentFrameIndex_] = nullptr;
+    device_->FrameSlotCompletions().Invalidate();
+    device_->EndFrame();
+    PRIMAL_LOG_STREAM(Error, "RHI") << "RenderSystem " << operation << " failed, recreate frame host";
+}
+
 void RenderSystem::EndFrame() {
     if (swapChain_) {
         swapChain_->Present(rhi::handles::INVALID_SYNC);
@@ -426,15 +435,6 @@ void RenderSystem::Render(RenderScene& scene, RenderView& view) {
 
     rhi::RHICommandBuffer* cmdBuffer = cmdBuffers_[currentFrameIndex_];
     rhi::CommandBufferHandle cmdBufferHandle = cmdBufferHandles_[currentFrameIndex_];
-    // The image has been acquired. Neither a fresh acquire on its semaphore
-    // nor a wait on a potentially reset, unsignaled fence is safe. Retain the
-    // owning handle for Shutdown and stop this swapchain until reinitialized.
-    auto abandonFrame = [&](const char* operation) {
-        cmdBuffers_[currentFrameIndex_] = nullptr;
-        device_->FrameSlotCompletions().Invalidate();
-        device_->EndFrame();
-        PRIMAL_LOG_STREAM(Error, "RHI") << "RenderSystem " << operation << " failed, recreate frame host";
-    };
 
     // TryBeginFrame and EndFrame own the device GC sequence.
     // 2. Update View & 3. Cull
@@ -446,13 +446,13 @@ void RenderSystem::Render(RenderScene& scene, RenderView& view) {
     // 4. Command Buffer Recording
     auto recordStart = std::chrono::high_resolution_clock::now();
     
-    if (!cmdBuffer->Reset()) return abandonFrame("Reset");
-    if (!cmdBuffer->Begin()) return abandonFrame("Begin");
+    if (!cmdBuffer->Reset()) return AbandonFrame("Reset");
+    if (!cmdBuffer->Begin()) return AbandonFrame("Begin");
 
     // Forward Rendering
     const auto& swapDesc = swapChain_->GetDesc();
     forwardRenderer_.Render(cmdBuffer, scene, view, backBuffer, rhi::handles::INVALID_RESOURCE, depthStencilTexture_, materialInstances_, currentFrameIndex_, swapDesc.width, swapDesc.height);
-    if (!cmdBuffer->End()) return abandonFrame("End");
+    if (!cmdBuffer->End()) return AbandonFrame("End");
     auto recordEnd = std::chrono::high_resolution_clock::now();
     
     // Submit
@@ -461,7 +461,7 @@ void RenderSystem::Render(RenderScene& scene, RenderView& view) {
     submitInfo.waitSemaphore = GetCurrentImageAvailableSemaphore();
     submitInfo.signalFence = signalFence;
     auto submitStart = std::chrono::high_resolution_clock::now();
-    if (!device_->Submit(submitInfo)) return abandonFrame("Submit");
+    if (!device_->Submit(submitInfo)) return AbandonFrame("Submit");
     auto submitEnd = std::chrono::high_resolution_clock::now();
     
     // 5. Present

@@ -156,6 +156,12 @@ void StandardRenderPipeline::CaptureWorldLights(const RenderScene& scene) {
     }
 }
 
+void StandardRenderPipeline::ResetScreenSpaceGIHistory() {
+    if (ssgi_pass_) ssgi_pass_->InvalidateHistory();
+    if (screen_probe_pass_ && screen_probe_pass_->IsInitialized())
+        screen_probe_pass_->RequestTemporalReset();
+}
+
 void StandardRenderPipeline::RefreshLightingHistory() {
     if (gi_history_dirty_) {
         gi_history_dirty_ = false;
@@ -170,12 +176,10 @@ void StandardRenderPipeline::RefreshLightingHistory() {
             else surface_cache_pass_->RequestTileValidityReset();
             surface_cache_pass_->SetPageBudget(0u);   // 一帧页预算拉满
         }
-        if (screen_probe_pass_ && screen_probe_pass_->IsInitialized()) {
-            screen_probe_pass_->RequestTemporalReset();
-        }
+        ResetScreenSpaceGIHistory();
         PRIMAL_LOG_STREAM(Info, "Render")
             << "[GIHistory] lighting changed — DDGI boost+alpha-hold, SC tile"
-               " reset+full page budget, SPGI temporal reset at frame " << now
+               " reset+full page budget, screen-space GI reset at frame " << now
             << std::endl;
     }
 }
@@ -883,9 +887,7 @@ bool StandardRenderPipeline::OnSceneChanged(const RenderScene& scene, bool first
         }
     }
 
-    if (screen_probe_pass_ && screen_probe_pass_->IsInitialized()) {
-        screen_probe_pass_->RequestTemporalReset();
-    }
+    ResetScreenSpaceGIHistory();
     // UpdatePerFrame computes the cut flag afresh, even for a same-pose switch.
     prev_matrices_valid_ = false;
     PostProcess::ResetTAAHistory();
@@ -927,8 +929,7 @@ bool StandardRenderPipeline::TryLatchGIContentReady() {
     gi_content_ready_frame_ = readyFrame;
     if (surface_cache_pass_ && surface_cache_pass_->IsInitialized())
         surface_cache_pass_->RequestTileValidityReset();
-    if (screen_probe_pass_ && screen_probe_pass_->IsInitialized())
-        screen_probe_pass_->RequestTemporalReset();
+    ResetScreenSpaceGIHistory();
 
     PRIMAL_LOG_STREAM(Info, "Render")
         << "[Lumen] GI content-ready at frame " << readyFrame
@@ -1993,6 +1994,11 @@ void StandardRenderPipeline::PollResourceSubmissions(u32 slot) {
         PublishResourceCompletion();
 }
 
+void StandardRenderPipeline::ResolveScreenSpaceRecording(bool submitted) {
+    if (ssao_pass_) ssao_pass_->ResolveRecording(submitted);
+    if (ssgi_pass_) ssgi_pass_->ResolveRecording(submitted);
+}
+
 void StandardRenderPipeline::InvalidateDiscardedSurfaceState() {
     const bool recordedHZB = hzb_system_ && hzb_system_->HasValidHistory();
     if (hzb_system_) hzb_system_->InvalidateHistory();
@@ -2051,7 +2057,7 @@ bool StandardRenderPipeline::DiscardCurrentRecording(u32 slot) {
     for (u32 i = 0; i < wrc_volume_count_; ++i)
         if (wrc_volumes_[i]) wrc_volumes_[i]->CancelProbeReadbacks();
     if (renderGraph_) renderGraph_->CancelTrackedResources();
-    if (ssao_pass_) ssao_pass_->ResolveRecording(false);
+    ResolveScreenSpaceRecording(false);
     if (geometry_frame_deferred_) return true; // Preserve history from the last submitted frame.
     if (recorded_temporal_ && recorded_nanite_draw_)
         nanite::GPUDrivenDrawPipeline::Get().CompleteStage3Slot(slot, recorded_nanite_draw_);
@@ -2112,13 +2118,13 @@ bool StandardRenderPipeline::CommitResourceSubmission(u32 slot, SyncHandle fence
     }
     if (!submitted) return false;
     if (renderGraph_ && !renderGraph_->SubmitTrackedResources(slot)) {
-        if (ssao_pass_) ssao_pass_->ResolveRecording(false);
+        ResolveScreenSpaceRecording(false);
         requires_recording_rebuild_ = uncertain_submission_ = true;
         uncertain_slot_ = slot;
         PRIMAL_LOG_STREAM(Error, "Render") << "Unrecognized tracked render graph submission";
         return false;
     }
-    if (ssao_pass_) ssao_pass_->ResolveRecording(true);
+    ResolveScreenSpaceRecording(true);
     recorded_temporal_ = false;
     if (!track_resource_submissions_) {
         if (recorded_surface_cache_ && surface_cache_pass_) surface_cache_pass_->OnRecordingSubmitted();
@@ -2167,7 +2173,7 @@ bool StandardRenderPipeline::ResolveOffscreenSubmission(u32 slot, CommandBufferH
         if (recorded_nanite_draw_)
             nanite::GPUDrivenDrawPipeline::Get().CompleteStage3Slot(slot, rhi::GetCommandBuffer(handle));
         if (renderGraph_) renderGraph_->CompleteTrackedResourcesAfterWait(true);
-        if (ssao_pass_) ssao_pass_->ResolveRecording(true);
+        ResolveScreenSpaceRecording(true);
         if (culling_pipeline_) culling_pipeline_->CompleteIndirectReadbackAfterWait(slot);
         for (u32 i = 0; i < wrc_volume_count_; ++i)
             if (wrc_volumes_[i]) wrc_volumes_[i]->CompleteProbeReadbacksAfterWait(slot);
@@ -2193,7 +2199,7 @@ bool StandardRenderPipeline::ResolveOffscreenSubmission(u32 slot, CommandBufferH
         if (renderGraph_) renderGraph_->CancelTrackedResources();
         device_->DestroyCommandBuffer(handle);
     }
-    if (ssao_pass_) ssao_pass_->ResolveRecording(false);
+    ResolveScreenSpaceRecording(false);
     PRIMAL_LOG_STREAM(Error, "Render") << "Offscreen graphics submission or wait failed";
     return false;
 }
@@ -2207,7 +2213,7 @@ bool StandardRenderPipeline::DrainResourceSubmissions() {
         if (recorded_nanite_draw_)
             nanite::GPUDrivenDrawPipeline::Get().CompleteStage3Slot(uncertain_slot_, recorded_nanite_draw_);
         if (renderGraph_) renderGraph_->CompleteTrackedResourcesAfterWait(false);
-        if (ssao_pass_) ssao_pass_->ResolveRecording(false);
+        ResolveScreenSpaceRecording(false);
         for (u32 i = 0; i < wrc_volume_count_; ++i)
             if (wrc_volumes_[i]) wrc_volumes_[i]->OnProbeReadbacksIdle();
         if (borrowed_light_slots_) {
@@ -4405,8 +4411,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                 nanite::GlobalSDF::Get().MarkAllCascadesForRevox();
                 if (ddgi_pass_ && ddgi_pass_->IsInitialized())
                     ddgi_pass_->BoostProbePriority();
-                if (screen_probe_pass_ && screen_probe_pass_->IsInitialized())
-                    screen_probe_pass_->RequestTemporalReset();
+                ResetScreenSpaceGIHistory();
                 PRIMAL_LOG_STREAM(Info, "Render")
                     << "[Lumen] Dirty transform (event-driven) — incremental "
                     << "card rebuild + revox+probe boost." << std::endl;
@@ -5378,9 +5383,7 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
     if (viewport_size_changed_) {
         viewport_size_changed_ = false;
         PostProcess::ResetTAAHistory();
-        if (screen_probe_pass_ && screen_probe_pass_->IsInitialized()) {
-            screen_probe_pass_->RequestTemporalReset();
-        }
+        ResetScreenSpaceGIHistory();
         PRIMAL_LOG_STREAM(Info, "Render")
             << "[Pipeline] Viewport resized to " << render_width_ << "x" << render_height_
             << " — screen-space history reset." << std::endl;
@@ -6156,7 +6159,7 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
     // active ⇒ SSGI passes skipped; SSGI_FORCE=1 keeps both for A/B.
     const bool spgiActive = screen_probe_pass_ && screen_probe_pass_->IsInitialized();
     const bool ssgiSuppressed = (spgiActive || world_bounce_reference_.ReusesStaticInputs()) && !std::getenv("SSGI_FORCE");
-    if (!lmMutex && ssgi_pass_ && ssgi_pass_->IsInitialized() && hzb_system_ && !ssgiSuppressed) {
+    if (!lmMutex && ssgi_pass_ && ssgi_pass_->ReadyFor(render_width_, render_height_) && hzb_system_ && !ssgiSuppressed) {
         auto gbufferNormalSSGI = gbufferInRG ? gbufferNormalRG : graph.ImportResource("GBufferNormal_SSGI", gpuDraw.GetGBufferNormal());
         auto gbufferDepthSSGI = gbufferInRG ? gbufferDepthRG : graph.ImportResource("GBufferDepth_SSGI", gpuDraw.GetGBufferDepthSampleable());
         auto gbufferVelocitySSGI = graph.ImportResource("GBufferVelocity_SSGI", gpuDraw.GetGBufferVelocity());
@@ -6177,6 +6180,7 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
         ssgiCam.prev_proj_matrix = prev_proj_matrix_;
         ssgiCam.frame_index = static_cast<u32>(frameCount_);
         ssgiCam.delta_time = 0.016f;
+        ssgiCam.camera_cut = camera_cut_this_frame_;
 
         ssgiOut = ssgi_pass_->AddPass(graph, gbufferNormalSSGI, gbufferDepthSSGI,
             gbufferVelocitySSGI, hzbHandle, prevColorSSGI,
@@ -7797,9 +7801,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     if (viewport_size_changed_) {
         viewport_size_changed_ = false;
         PostProcess::ResetTAAHistory();
-        if (screen_probe_pass_ && screen_probe_pass_->IsInitialized()) {
-            screen_probe_pass_->RequestTemporalReset();
-        }
+        ResetScreenSpaceGIHistory();
         PRIMAL_LOG_STREAM(Info, "Render")
             << "[Pipeline] Viewport resized to " << render_width_ << "x" << render_height_
             << " — screen-space history reset." << std::endl;
@@ -9305,7 +9307,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     // active ⇒ SSGI passes skipped; SSGI_FORCE=1 keeps both for A/B.
     const bool spgiActive = screen_probe_pass_ && screen_probe_pass_->IsInitialized();
     const bool ssgiSuppressed = (spgiActive || world_bounce_reference_.ReusesStaticInputs()) && !std::getenv("SSGI_FORCE");
-    if (!lmMutex && ssgi_pass_ && ssgi_pass_->IsInitialized() && hzb_system_ && !ssgiSuppressed) {
+    if (!lmMutex && ssgi_pass_ && ssgi_pass_->ReadyFor(render_width_, render_height_) && hzb_system_ && !ssgiSuppressed) {
             auto gbufferNormalSSGI = graph.ImportResource("GBufferNormal_SSGI", gpuDraw.GetGBufferNormal());
             auto gbufferDepthSSGI = graph.ImportResource("GBufferDepth_SSGI", gpuDraw.GetGBufferDepthSampleable());
             auto gbufferVelocitySSGI = graph.ImportResource("GBufferVelocity_SSGI", gpuDraw.GetGBufferVelocity());
@@ -9322,6 +9324,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             ssgiCam.prev_proj_matrix = prev_proj_matrix_;
             ssgiCam.frame_index = static_cast<u32>(frameCount_);
             ssgiCam.delta_time = settings_.advanced.delta_time_override;
+            ssgiCam.camera_cut = camera_cut_this_frame_;
 
             ssgiOut = ssgi_pass_->AddPass(graph, gbufferNormalSSGI, gbufferDepthSSGI,
                 gbufferVelocitySSGI, hzbHandle, prevColorSSGI,

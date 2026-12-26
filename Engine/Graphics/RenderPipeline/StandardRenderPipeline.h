@@ -725,6 +725,7 @@ private:
     void CaptureWorldLights(const RenderScene& scene);
     void UploadWorldLightCandidates(u32 index, WorldLightBinding& frame);
     void RefreshLightingHistory();
+    void ResetScreenSpaceGIHistory();
     u64 world_geometry_revision_{};
     bool NeedsWorldRadianceCache() const;
     bool NeedsSurfaceLighting() const;
@@ -740,6 +741,7 @@ private:
         return ResolveOffscreenSubmission(slot, handle, submitted, committed && cmd && wait(*cmd));
     }
     bool ResolveOffscreenSubmission(u32 slot, rhi::CommandBufferHandle handle, bool submitted, bool completed);
+    void ResolveScreenSpaceRecording(bool submitted);
     void PublishResourceCompletion();
     void PollResourceSubmissions(u32 slot);
     void InvalidateDiscardedSurfaceState();

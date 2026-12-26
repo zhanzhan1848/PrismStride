@@ -25,14 +25,19 @@ def check(exe, output):
         run = subprocess.run([exe], cwd=ROOT, env=env, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, timeout=180, check=True)
         log = run.stdout.decode(errors='replace')
-        if not all(s in log for s in ('clean exit at frame 351', 'logical=1280x720 render=1280x720',
-                                      'Compiling DeferredLighting.metal : fragmentFusionEnvironment')):
-            raise ValueError('Missing native resolution, Metal Fusion or complete frame sequence')
+        # A compiler banner says nothing about which passes actually ran.
+        contract = json.loads(log.rsplit('[SunContract] ', 1)[1].splitlines()[0])
+        checks = dict(fusion='[FUSION_COMPOSITE] exec ' in log,
+                      complete='[MetalSponza] clean exit at frame 351' in log,
+                      render=contract['passes']['render'], captured=frame.is_file())
+        print(json.dumps(checks), flush=True)
         w, h, rgb = read_p6(frame)
+    write_png(output / 'art2_mac_metal_f350.png', w, h, rgb)
+    if not checks['complete'] or not checks['fusion'] or checks['render'] != [1280, 720]:
+        raise ValueError(f'Metal frame provenance failed: {checks}')
     if (w, h) != (1280, 720):
         raise ValueError(f'Unexpected Metal target {w}x{h}')
-    write_png(output / 'art2_mac_metal_f350.png', w, h, rgb)
-    exposure = json.loads(log.rsplit('[SunContract] ', 1)[1].splitlines()[0])['exposure']
+    exposure = contract['exposure']
 
     def median(x0, y0, x1, y1):
         return statistics.median(rgb[i + 1] for y in range(y0, y1)
@@ -43,7 +48,7 @@ def check(exe, output):
     shadow = median(50, 140, 450, 500)
     column = median(1065, 96, 1110, 264)
     white = sum(r == g == b == 255 for r, g, b in zip(rgb[::3], rgb[1::3], rgb[2::3]))
-    result = dict(exposure=exposure, shadow_median_g=shadow, column_median_g=column,
+    result = dict(checks=checks, exposure=exposure, shadow_median_g=shadow, column_median_g=column,
                   white_pixels=white, frame=350)
     (output / 'metal-tone.json').write_text(json.dumps(result, indent=2))
     print(json.dumps(result))

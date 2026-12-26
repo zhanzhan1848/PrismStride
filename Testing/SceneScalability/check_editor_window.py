@@ -275,6 +275,9 @@ def check(args, work):
             deadline = time.monotonic() + 150
             while time.monotonic() < deadline:
                 if proc.poll() is not None:
+                    timer = re.search(rb'RenderTimer\. Native error code is: (-?\d+)', log_path.read_bytes())
+                    if timer:
+                        raise RuntimeError(f'Avalonia RenderTimer startup failed ({int(timer[1])})')
                     raise RuntimeError(f'Editor exited with {proc.returncode}. See {log_path}')
                 socket = next((s for s in paths if s.exists()), None)
                 if socket and b'[EditorViewport] backend=' in log_path.read_bytes():

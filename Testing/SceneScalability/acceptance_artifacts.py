@@ -35,6 +35,33 @@ def cloth_summary(path):
     return result
 
 
+def timing_summary(data):
+    # The checker's exception text may include a local path or part of the trace.
+    def failure_class(error):
+        if 'display' in error:
+            return 'display'
+        if any(key in error for key in ('GPU', 'command', 'surface interval', 'sequence', 'dispatch', 'RG result')):
+            return 'gpu'
+        if any(key in error for key in ('CPU', 'clock', 'simulation steps', 'startup timing', 'A/A recording')):
+            return 'cpu_clock'
+        return 'other'
+
+    timing = select(data, 'valid measurement physical_display_verified p95_absolute_noise_ms')
+    timing['rounds'] = []
+    for row in data.get('rounds', []):
+        result = select(row, 'valid backend metrics')
+        if not row['valid']:
+            result['failure_class'] = failure_class(row.get('error') or '')
+        elif row.get('physical_display'):
+            interval = row['physical_display']['interval_ms']
+            result['physical_display'] = dict(interval_ms=select(interval, 'samples median p50 p95 p99 worst'))
+        timing['rounds'].append(result)
+    if not data['valid'] and not any('failure_class' in row for row in timing['rounds']):
+        # Both rounds can pass independently while their A/A comparison fails.
+        timing['failure_class'] = failure_class(data.get('error') or '')
+    return timing
+
+
 def collect(source, output):
     run = f"{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
     output.mkdir()
@@ -82,10 +109,7 @@ def collect(source, output):
         for folder in (player / 'submissions', source / 'player-timing' / run / api):
             path = folder / 'summary.json'
             if path.is_file():
-                data = read(path)
-                timing = select(data, 'valid measurement physical_display_verified p95_absolute_noise_ms')
-                timing['rounds'] = [select(row, 'valid backend metrics') for row in data.get('rounds', [])]
-                results[path.relative_to(source).as_posix()] = timing
+                results[path.relative_to(source).as_posix()] = timing_summary(read(path))
         motion = source / 'player-input' / run / api
         summary(motion / 'timing/motion.json', 'p95_ms')
         for folder in (player / 'motion', motion / 'visual'):

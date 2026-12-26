@@ -628,6 +628,9 @@ jobs:
       - name: Check Player input and visible movement on the Mac mini
         if: ${{ !cancelled() && inputs.player_input && steps.gi_inputs.outcome == 'success' }}
         run: |
+          if ioreg -n Root -d1 -a | grep -A1 CGSSessionScreenIsLocked | grep -q '<true/>'; then
+            echo "::warning::Screen locked before Player input checks"
+          fi
           PLAYER="$PWD/build-macparity-vulkan/artifacts/Release/PrimalPlayer"
           export PRIMAL_SHADER_ROOT="$PWD"
           OUT="$PWD/ci-out/player-input/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"

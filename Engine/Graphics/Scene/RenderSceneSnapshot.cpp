@@ -230,10 +230,10 @@ bool RenderSceneSnapshot::ResizeBuffersIfNeeded(u32 required_instances, u32 requ
     return true;
 }
 
-bool RenderSceneSnapshot::NeedsFullRebuild(const RenderScene& scene) const {
+bool RenderSceneSnapshot::NeedsFullRebuild(const RenderScene& scene, u64 revision) const {
     auto& resources = nanite::NaniteResourceManager::Get();
     if (needs_full_rebuild_ || source_scene_id_ != scene.SceneIdentity() ||
-        source_revision_ != scene.GeometryRevision() || resource_epoch_ != resources.ResourceEpoch())
+        source_revision_ != revision || resource_epoch_ != resources.ResourceEpoch())
         return true;
     // An unresolved placeholder can have the same cluster count as the
     // eventual mesh. Only retry extraction when an asset actually arrived.

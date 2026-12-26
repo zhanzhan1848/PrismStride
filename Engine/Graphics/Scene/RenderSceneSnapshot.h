@@ -74,7 +74,7 @@ public:
     bool LastUpdateWasPartial() const { return last_update_was_partial_; }
     bool NeedsFullRebuild() const { return needs_full_rebuild_; }
     // For consumers without a dirty list, compare against the last published extraction.
-    bool NeedsFullRebuild(const RenderScene& scene) const;
+    bool NeedsFullRebuild(const RenderScene& scene, u64 revision) const;
     void ClearFullRebuildFlag() { needs_full_rebuild_ = false; }
     // A14: external trigger so per-frame watchers can force a re-extract
     // (e.g. entities spawned after the first frame previously stayed

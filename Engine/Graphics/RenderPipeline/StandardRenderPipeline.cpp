@@ -4001,7 +4001,8 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
     }
     // Update scene snapshot
     if (scene_snapshot_) {
-        const u64 revision = world_lights_enabled_ ? scene.GeometryRevision() : 0;
+        // Lighting invalidation and draw extraction must use the same sampled revision.
+        const u64 revision = scene.GeometryRevision();
         const bool moved = world_lights_enabled_ && revision != world_geometry_revision_;
         if (moved) {
             scene_snapshot_->MarkFullRebuild();
@@ -4023,7 +4024,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
         }
         // A replacement or a newly resident mesh can keep the proxy count
         // unchanged. Compare with the revision captured during extraction.
-        if (scene_snapshot_->NeedsFullRebuild(scene)) scene_snapshot_->MarkFullRebuild();
+        if (scene_snapshot_->NeedsFullRebuild(scene, revision)) scene_snapshot_->MarkFullRebuild();
         if (world_bounce_reference_.ReusesStaticInputs()) {
             const auto& instances = scene_snapshot_->GetInstanceData();
             auto& draw = nanite::GPUDrivenDrawPipeline::Get();

@@ -457,6 +457,13 @@ jobs:
           set -e
           echo "${RC}" > ci-out/parity_gate_exit.txt
 
+      - name: Check Metal Fusion exposure and retain the default Sponza frame
+        if: github.ref == 'refs/heads/codex/scene-scalability' && env.PRIMAL_MAC_PARITY_FULL == '1'
+        run: |
+          bash scripts/macos_ci_env.sh run cmake --build build-macparity-vulkan --target TestModularPipeline --parallel "$(bash scripts/macos_ci_env.sh jobs)"
+          bash scripts/macos_ci_env.sh run python3 -B Testing/SceneScalability/check_metal_tone.py \
+            "$PWD/build-macparity-vulkan/artifacts/Release/TestModularPipeline" "$PWD/ci-out/f350"
+
       # ==================== 5. 最终门禁裁决与视觉制品上传 ====================
       - name: 上传 Harness M2-M6 与 f350 视觉比对制品
         if: always() && github.ref != 'refs/heads/codex/scene-scalability' && env.PRIMAL_MAC_PARITY_FULL == '1'

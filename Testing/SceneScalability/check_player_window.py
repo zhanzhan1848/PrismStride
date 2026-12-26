@@ -251,7 +251,7 @@ def verify_draw(directory, text, step, gallery=False, *, ssr_backend=None):
         raise ValueError('Neither fixture supplies a specular environment. Expected a zero IBL validity mask.')
     ids = json.dumps(report['visible_cluster_ids']).encode()
     return dict(frame=frame, slot=slot, command=command, logic_step=step, visible=report['visible'],
-                ssr=report.get('ssr'), gather=report.get('gather'),
+                ssr=report.get('ssr'), gather=report.get('gather'), cards=report.get('cards'),
                 visible_ids_sha256=hashlib.sha256(ids).hexdigest())
 
 

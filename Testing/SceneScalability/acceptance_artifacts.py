@@ -1,7 +1,9 @@
 """Publish final views and aggregate checks from the current CI run, never a capture tree."""
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 
@@ -11,6 +13,26 @@ from parity_report import read_p6, write_png
 
 def select(data, fields):
     return {key: data[key] for key in fields.split() if key in data}
+
+
+def cloth_summary(path):
+    text = path.read_text(encoding='utf-8-sig', errors='replace')
+    result = {}
+    rows = sorted((source, int(layer), int(mip), int(digest))
+                  for source, layer, mip, digest in re.findall(
+                      r'\[F350Cloth\] source=(\S+) layer=(\d+) mip=(\d+) fnv64=(\d+)', text))
+    if rows:
+        result['mip_count'] = len(rows)
+        layers = {(source, layer) for source, layer, _, _ in rows}
+        # Only fingerprint a complete set of four fabrics, each with levels 0..10.
+        if len(rows) == 44 and len(layers) == 4 and all(
+                {m for s, l, m, _ in rows if (s, l) == key} == set(range(11)) for key in layers):
+            payload = json.dumps(rows, separators=(',', ':')).encode()
+            result['mips_sha256'] = hashlib.sha256(payload).hexdigest()
+    sampler = re.search(r'\[SponzaSampler\] material max_anisotropy=(\d+) assigned=(true|false)\b', text)
+    if sampler:
+        result.update(max_anisotropy=int(sampler[1]), assigned=sampler[2] == 'true')
+    return result
 
 
 def collect(source, output):
@@ -87,6 +109,11 @@ def collect(source, output):
         images(folder, 'art2_win_*_f350.ppm')
         images(folder, 'art2_mac_*_f350.png')
         images(folder, 'triptych_*.png')
+        for api in ('vulkan', 'd3d12'):
+            log = folder / f'{api}-gion-mode0.stderr.log'
+            if log.is_file() and (cloth := cloth_summary(log)):
+                results.setdefault(f'{group}/cloth.json', {})[api] = cloth
+    summary(source / 'f350/metal-tone.json')
     summary(source / 'f350/compare_mode7_interior.json', 'point_xy point_y mean_y mean_abs frac_gt8 pass budget_match')
     summary(source / 'f350/f350_report.json', 'all_ok rows')
     for path in (source / 'f350').glob('compare_*.json'):

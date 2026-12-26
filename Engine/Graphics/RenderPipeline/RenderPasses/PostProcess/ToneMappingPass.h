@@ -20,7 +20,8 @@ struct ToneProvenance {
     float exposure_ev;        ///< PRIMAL_TONE_EV（默认 0）
     float base_exposure;      ///< 路径标定基值（passthrough 0.26 / ACES 0.10）
     float exposure;           ///< base × 2^EV = UBO 实际曝光
-    bool  adapt_enabled;      ///< PRIMAL_TONE_ADAPT——存在即开（=0 不关！audit P3）
+    bool  adapt_enabled;      ///< The selected display shader uses the GPU exposure state.
+    bool  passthrough;        ///< The selected input is already display-referred, or explicitly overridden.
     bool  force_aces;         ///< PRIMAL_TONE_ACES 存在即强制 ACES 路径
     bool  force_passthrough;  ///< PRIMAL_TONE_PASSTHROUGH 存在即强制透传
     float contrast;
@@ -31,7 +32,7 @@ struct ToneProvenance {
 };
 
 /// 当前进程的有效调色参数（供采集 provenance；不动渲染状态）。
-ToneProvenance GetToneProvenance(bool worldLighting = false);
+ToneProvenance GetToneProvenance(bool linearHDR = false);
 
 // Completed-frame diagnostics; frameIndex is the native pipeline frame.
 // R27：输出纹理为模块自有持久纹理（见 TAAPass s_OutputTex 同款约定），
@@ -43,6 +44,6 @@ rhi::ResourceHandle GetToneMappingOutputTexture(u32 frameIndex);
  * @details Applies tone mapping (ACES, Reinhard, etc.) and gamma correction. 
  *          Can optionally composite Bloom and other effects.
  */
-const ToneMappingPassData& AddToneMappingPass(RenderGraph& graph, RGResourceHandle inputHDR, RGResourceHandle bloomTexture = {}, RGResourceHandle aoTexture = {}, RGResourceHandle ssgiTexture = {}, RGResourceHandle velocityTexture = {}, u32 frameIndex = 0, float additiveGainOverride = -1.0f, bool worldLighting = false);
+const ToneMappingPassData& AddToneMappingPass(RenderGraph& graph, RGResourceHandle inputHDR, RGResourceHandle bloomTexture = {}, RGResourceHandle aoTexture = {}, RGResourceHandle ssgiTexture = {}, RGResourceHandle velocityTexture = {}, u32 frameIndex = 0, float additiveGainOverride = -1.0f, bool linearHDR = false);
 
 } // namespace prism::graphics::PostProcess

@@ -87,20 +87,7 @@ static const float s_AdaptKey      = EnvFloat("PRIMAL_TONE_KEY", 0.45f);
 // "亮通 E=1.0 × 合成 4.0"（BloomPass.h 注释的变体 D 实测）；bloom 本体
 // 默认只在 Vulkan 参考路径开启，此默认不影响 Metal/legacy 观感。
 static const float s_BloomIntensity = EnvFloat("PRIMAL_BLOOM_INTENSITY", 4.0f);
-// 与执行期 usePassthrough 判定同口径的基值选择（不含管线有效性——
-// 管线 INVALID 时整个 pass 不绘制，无曝光消费方）。
-static float ToneBaseExposure(bool upstreamHDR, bool forceACES, bool forcePassthrough) {
-    const bool passthrough = !forceACES && !upstreamHDR && !forcePassthrough;
-    return passthrough ? kPassthroughBaseExposure : kACESBaseExposure;
-}
-
-// P3.1 (2026-09-15): eye adaptation——GPU 亮度统计（EyeAdaptation.comp，
-// 单 workgroup 稀疏采样 + EMA）写 1×1 适应态（r32f，log2 平均亮度），
-// tonemap 按 key/avgLum 缩放曝光。Vulkan-only v1（管线创建与调度均由
-// 平台检查守卫，Metal 无此 pass，翻转默认不影响）。
-// [2026-09-20 默认翻转 关→开]（差距分析 P3，差距④主单项）：固定曝光把
-// 室内外压进同一显示档；眼适应以亮区为基准压曝光，室内外亮度分层向 UE
-// 对齐。PRIMAL_TONE_ADAPT=0 显式回退固定 EV0 基线。
+// Eye adaptation is opt-in on Metal. Fixed exposure still uses ACES for linear HDR.
 static const bool s_AdaptEnabled = [] {
     const char* e = std::getenv("PRIMAL_TONE_ADAPT");
     return !(e && e[0] == '0');   // 默认开；=0 回退固定曝光
@@ -145,12 +132,14 @@ static const bool s_ForcePassthrough = std::getenv("PRIMAL_TONE_PASSTHROUGH") !=
 static bool s_UpstreamIsHDR = false;
 static PipelineLayoutHandle s_ToneMapLayout = handles::INVALID_PIPELINE_LAYOUT;
 
-ToneProvenance GetToneProvenance(bool worldLighting) {
+ToneProvenance GetToneProvenance(bool linearHDR) {
     ToneProvenance p{};
     p.exposure_ev = ToneExposureEV();
-    p.base_exposure = ToneBaseExposure(worldLighting || s_UpstreamIsHDR, s_ForceACES, s_ForcePassthrough);
+    p.passthrough = !s_ForceACES && (s_ForcePassthrough || !(linearHDR || s_UpstreamIsHDR)) &&
+                    s_ToneMapPassthroughPipeline != handles::INVALID_PIPELINE;
+    p.base_exposure = p.passthrough ? kPassthroughBaseExposure : kACESBaseExposure;
     p.exposure = p.base_exposure * std::pow(2.0f, p.exposure_ev);
-    p.adapt_enabled = s_AdaptEnabled;
+    p.adapt_enabled = s_AdaptEnabled && !p.passthrough && s_AdaptPipeline != handles::INVALID_PIPELINE;
     p.force_aces = s_ForceACES;
     p.force_passthrough = s_ForcePassthrough;
     p.contrast = s_GradeContrast;
@@ -431,9 +420,7 @@ static void EnsurePipeline(RHIDeviceBase& device) {
 
     s_ToneMapPipeline = device.CreateGraphicsPipeline(pipelineDesc);
 
-    // 透传管线（仅 bloom 合成，全平台）：两平台的 fusion 上游输出都是线性
-    // HDR，legacy 基准观感 = 直通显示（无 ACES）。ACES 完整管线保留为
-    // PRIMAL_TONE_ACES=1 的可选展示路径（见 exec 的选择逻辑）。
+    // Keep the legacy path for display-referred inputs and the explicit A/B control.
     {
         ShaderHandle fsPT = stageShader(ShaderStage::Pixel, "tonemap_fs_passthrough");
         if (fsPT != handles::INVALID_SHADER) {
@@ -585,7 +572,7 @@ static void EnsureOutputTextures(RHIDeviceBase& device, u32 width, u32 height) {
     s_OutTexHeight = height;
 }
 
-const ToneMappingPassData& AddToneMappingPass(RenderGraph& graph, RGResourceHandle inputHDR, RGResourceHandle bloomTexture, RGResourceHandle aoTexture, RGResourceHandle ssgiTexture, RGResourceHandle velocityTexture, u32 frameIndex, float additiveGainOverride, bool worldLighting) {
+const ToneMappingPassData& AddToneMappingPass(RenderGraph& graph, RGResourceHandle inputHDR, RGResourceHandle bloomTexture, RGResourceHandle aoTexture, RGResourceHandle ssgiTexture, RGResourceHandle velocityTexture, u32 frameIndex, float additiveGainOverride, bool linearHDR) {
     u32 fi = frameIndex % MAX_FRAMES;
     s_ToneMapSetIdx[fi] = 0;
 
@@ -646,7 +633,7 @@ const ToneMappingPassData& AddToneMappingPass(RenderGraph& graph, RGResourceHand
 
             EnsurePipeline(builder.GetGraph().GetDevice());
         },
-        [inputHDR, bloomTexture, aoTexture, ssgiTexture, velocityTexture, fi, frameIndex, additiveGainOverride, worldLighting](const ToneMappingPassData& data, RenderGraphContext& context) {
+        [inputHDR, bloomTexture, aoTexture, ssgiTexture, velocityTexture, fi, frameIndex, additiveGainOverride, linearHDR](const ToneMappingPassData& data, RenderGraphContext& context) {
             if (s_ToneMapPipeline == handles::INVALID_PIPELINE) {
                 // R9-WIN fail-fast（2026-11-12 Windows Vulkan 实证）：管线 INVALID 时
                 // 本 pass 跳过绘制后，ToneMapping_Output 成为从未被写入的瞬态、
@@ -894,6 +881,7 @@ const ToneMappingPassData& AddToneMappingPass(RenderGraph& graph, RGResourceHand
                 }
             }
 
+            const auto tone = GetToneProvenance(linearHDR);
             // Use pre-allocated descriptor set from pool
             u32 idx = s_ToneMapSetIdx[fi]++;
             if (idx >= MAX_SETS) { idx = 0; s_ToneMapSetIdx[fi] = 1; }
@@ -946,11 +934,9 @@ const ToneMappingPassData& AddToneMappingPass(RenderGraph& graph, RGResourceHand
                 writes[6].imageInfo = &imageInfos[6];
 
                 // P0.3: 曝光上传——基值 × 2^EV，EV0 逐位等于旧编译期常数。
-                const float exposure = ToneBaseExposure(worldLighting || s_UpstreamIsHDR, s_ForceACES, s_ForcePassthrough)
-                    * std::pow(2.0f, ToneExposureEV());
-                s_LastUboExposure = exposure;   // sun-audit P3: [ToneAdapt] 采样用
-                const ToneParamsUBO toneParams{ exposure,
-                                                (s_AdaptEnabled && device.GetPlatform() != RHIPlatform::Dawn) ? 1.0f : 0.0f,
+                s_LastUboExposure = tone.exposure;
+                const ToneParamsUBO toneParams{ tone.exposure,
+                                                tone.adapt_enabled ? 1.0f : 0.0f,
                                                 s_AdaptKey,
                                                 s_GradeContrast,
                                                 s_GradeSat,
@@ -990,16 +976,7 @@ const ToneMappingPassData& AddToneMappingPass(RenderGraph& graph, RGResourceHand
             cmd->BeginRenderPass(passDesc);
             cmd->SetViewport(viewport);
             cmd->SetScissor({ { 0, 0 }, { (u32)viewport.size.x, (u32)viewport.size.y } });
-            // 管线选择（2026-09-11 B10.5）：按上游单位制——
-            //   旧 Metal LDR → 透传（仅 bloom 合成，legacy 基准观感）；
-            //   世界光照及 Vulkan/Dawn（线性 HDR）→ ACES+gamma（WGSL tonemap_fs 内
-            //   含 HDR_ACES_EXPOSURE 曝光标定）。
-            // PRIMAL_TONE_ACES=1 强制 ACES；PRIMAL_TONE_PASSTHROUGH=1 强制透传
-            // （Vulkan A/B 旧行为用）。
-            const bool usePassthrough = !s_ForceACES && !worldLighting && !s_UpstreamIsHDR && !s_ForcePassthrough &&
-                s_ToneMapPassthroughPipeline != handles::INVALID_PIPELINE;
-            cmd->BindGraphicsPipeline(usePassthrough ? s_ToneMapPassthroughPipeline
-                                                     : s_ToneMapPipeline);
+            cmd->BindGraphicsPipeline(tone.passthrough ? s_ToneMapPassthroughPipeline : s_ToneMapPipeline);
 
             if (ds != handles::INVALID_RESOURCE) {
                 cmd->BindDescriptorSets(PipelineBindPoint::Graphics, s_ToneMapLayout, 0, 1, &ds, 0, nullptr);

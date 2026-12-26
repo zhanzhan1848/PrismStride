@@ -420,6 +420,24 @@ void RenderGraph::Compile() {
     if (!currentFrameData.submitted)
         currentFrameData.slotSerial = device_.FrameSlotCompletions().Serial(currentQueryFrameIndex_ - standaloneQueryCount);
     u32 requiredQueries = static_cast<u32>(activePasses_.size() * 2);
+    // A separate tail of the existing pool is read after the same confirmed
+    // slot. An incomplete stage trace must not invalidate the regular markers.
+    static const bool traceEncoders = cpu_stall_audit::Flag("PRIMAL_METAL_ENCODER_TIMING");
+    auto& trace = currentFrameData.encoders;
+    trace.first = trace.next = 0;
+    if (traceEncoders && currentQueryFrameIndex_ >= standaloneQueryCount &&
+        cpu_stall_audit::state.active && cpu_stall_audit::Timing() &&
+        device_.GetPlatform() == rhi::RHIPlatform::Metal && rhi::EncoderTimestamps::bindMetal) {
+        trace.ranges.clear();
+        trace.frame = cpu_stall_audit::state.frame;
+        trace.graph = cpu_stall_audit::state.graph;
+        trace.epoch = cpu_stall_audit::state.scene_epoch;
+        trace.complete = true;
+        trace.first = trace.next = requiredQueries;
+        // Budget four encoder pairs per pass across the graph. Never grow
+        // a query pool once recording has started.
+        requiredQueries += static_cast<u32>(activePasses_.size()) * 8;
+    }
 
     // 记录 Pass Names
     currentFrameData.passes.clear();
@@ -810,6 +828,16 @@ bool RenderGraph::ExecuteChecked(rhi::RHICommandBuffer* cmdBuffer) {
             cmdBuffer->WriteTimestamp(queryPool, static_cast<u32>(i * 2));
         }
 
+        auto& trace = currentFrameData.encoders;
+        const bool tracePass = enableTimestamp && trace.first != 0;
+        if (tracePass) {
+            trace.pool = queryPool;
+            trace.capacity = currentFrameData.capacity;
+            trace.pass = static_cast<u32>(i);
+            trace.encoder = 0;
+            rhi::EncoderTimestamps::bindMetal(cmdBuffer, &trace);
+        }
+
         // 执行 Pre-Pass Barriers
         const auto& barriers = pass->GetBarriers();
         if (!barriers.empty()) {
@@ -887,6 +915,8 @@ bool RenderGraph::ExecuteChecked(rhi::RHICommandBuffer* cmdBuffer) {
         if (hasRenderPass) {
             cmdBuffer->EndRenderPass();
         }
+
+        if (tracePass) rhi::EncoderTimestamps::bindMetal(cmdBuffer, nullptr);
 
         if (context.HasFailed()) {
             // End the pass audit even though its writes cannot be consumed.
@@ -1069,6 +1099,7 @@ void RenderGraph::ResolveTimestamps() {
                         << " end=" << timestampReadMax_ << " slot_previous_end=" << frameData.lastSampleEnd;
                 }
             }
+            if (frameData.encoders.first) ReportEncoderTimestamps(frameData, results.data());
             frameData.lastSampleEnd = timestampReadMax_;
             timestampLastStart_ = timestampReadMin_;
             passExecutionTimes_ = std::move(times);
@@ -1078,6 +1109,35 @@ void RenderGraph::ResolveTimestamps() {
             timestampResultsFresh_ = true;
         }
     }
+}
+
+void RenderGraph::ReportEncoderTimestamps(FrameQueryData& frame, const u64* markers) {
+    auto& trace = frame.encoders;
+    utl::vector<u64> samples(trace.next - trace.first);
+    bool valid = trace.complete && !samples.empty() &&
+        device_.GetQueryPoolResults(frame.queryPool, trace.first, static_cast<u32>(samples.size()),
+                                    samples.data(), sizeof(u64));
+    const auto tick = [&](u32 i) { return i < trace.first ? markers[i] : samples[i - trace.first]; };
+    // Recycled Metal counter buffers may still contain positive samples.
+    // Bound against this slot only. Other submitted slots can overlap.
+    const u64 previous = std::max(frame.lastSampleEnd, trace.lastEnd);
+    std::ostringstream out;
+    out << "[RG_ENCODERS] {\"sequence\":" << frame.recordingSequence
+        << ",\"frame\":" << trace.frame << ",\"graph\":" << trace.graph << ",\"epoch\":" << trace.epoch
+        << ",\"slot\":" << currentQueryFrameIndex_ - standaloneQueryCount
+        << ",\"serial\":" << frame.slotSerial << ",\"ranges\":[";
+    const char* separator = "";
+    for (const auto& range : trace.ranges) {
+        if (!valid) break;
+        const u64 start = tick(range.start), end = tick(range.end);
+        valid = start > previous && start < end;
+        if (valid) trace.lastEnd = std::max(trace.lastEnd, end);
+        out << separator << '[' << range.pass << ',' << std::quoted(frame.passes[range.pass].name)
+            << ',' << range.encoder << ',' << std::quoted(range.stage) << ',' << start << ',' << end << ']';
+        separator = ",";
+    }
+    out << "],\"valid\":" << valid << '}';
+    prism::diag::Emit(prism::diag::kLevelInfo, "Render", out.str().c_str());
 }
 
 } // namespace prism::graphics::rendergraph

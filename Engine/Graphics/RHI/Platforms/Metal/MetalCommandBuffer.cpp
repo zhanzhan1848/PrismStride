@@ -7,6 +7,7 @@
  */
 
 #include "MetalCommandBuffer.h"
+#include "../../Core/EncoderTimestamps.h"
 #include <cstdlib>
 #include "MetalDevice.h"
 #include "MetalBuffer.h"
@@ -22,6 +23,30 @@
 #include "Engine/Common/CoreLogStream.h"
 
 namespace prism::graphics::rhi {
+
+namespace {
+const auto registerEncoderTiming = (EncoderTimestamps::bindMetal = MetalCommandBuffer::BindEncoderTimestamps);
+}
+
+void MetalCommandBuffer::BindEncoderTimestamps(RHICommandBuffer* cmd, EncoderTimestamps* timing) {
+    auto& metal = *static_cast<MetalCommandBuffer*>(cmd);
+    // Never split an encoder just for profiling. A live encoder crossing a
+    // graph boundary cannot be attributed to either pass individually.
+    if (timing && metal.currentEncoder_) timing->complete = false;
+    metal.encoderTimestamps_ = timing;
+}
+
+void MetalCommandBuffer::trackEncoder(PendingEncoderTimestamp& pending, const char* stage) {
+    auto& timing = *encoderTimestamps_;
+    if (pending.active) {
+        timing.complete = false;
+        return;
+    }
+    const u32 base = timing.next;
+    if (!timing.Allocate(2)) return;
+    pending = {timing.pool, base, base + 1, true};
+    timing.ranges.push_back({timing.pass, timing.encoder++, stage, base, base + 1});
+}
 
 MetalCommandBuffer::MetalCommandBuffer(MetalDevice& device, CommandQueueType type)
     : RHICommandBuffer(device, type) {}
@@ -377,6 +402,7 @@ MTL::BlitCommandEncoder* MetalCommandBuffer::getBlitEncoder() {
     if (!mtlCommandBuffer_) return nullptr;
     
     MTL::BlitCommandEncoder* encoder = nullptr;
+    if (encoderTimestamps_) trackEncoder(pendingBlitTimestamp_, "blit");
     if (pendingBlitTimestamp_.active) {
         MetalDevice& metalDevice = static_cast<MetalDevice&>(device_);
         MetalQueryPool* pool = metalDevice.GetQueryPool(pendingBlitTimestamp_.pool);
@@ -390,6 +416,7 @@ MTL::BlitCommandEncoder* MetalCommandBuffer::getBlitEncoder() {
             encoder = mtlCommandBuffer_->blitCommandEncoder(blitDesc);
         }
         pendingBlitTimestamp_.active = false;
+        if (!encoder && encoderTimestamps_) encoderTimestamps_->complete = false;
     }
     if (!encoder) {
         encoder = mtlCommandBuffer_->blitCommandEncoder();
@@ -409,6 +436,7 @@ MTL::ComputeCommandEncoder* MetalCommandBuffer::getComputeEncoder() {
     if (!mtlCommandBuffer_) return nullptr;
 
     MTL::ComputeCommandEncoder* encoder = nullptr;
+    if (encoderTimestamps_) trackEncoder(pendingComputeTimestamp_, "compute");
     if (pendingComputeTimestamp_.active) {
         MetalDevice& metalDevice = static_cast<MetalDevice&>(device_);
         MetalQueryPool* pool = metalDevice.GetQueryPool(pendingComputeTimestamp_.pool);
@@ -422,6 +450,7 @@ MTL::ComputeCommandEncoder* MetalCommandBuffer::getComputeEncoder() {
             encoder = mtlCommandBuffer_->computeCommandEncoder(compDesc);
         }
         pendingComputeTimestamp_.active = false;
+        if (!encoder && encoderTimestamps_) encoderTimestamps_->complete = false;
     }
     if (!encoder) {
         encoder = mtlCommandBuffer_->computeCommandEncoder();
@@ -450,6 +479,29 @@ MTL::ComputeCommandEncoder* MetalCommandBuffer::getComputeEncoder() {
 }
 
 // === Render Commands ===
+
+void MetalCommandBuffer::trackRenderEncoder(MTL::RenderPassDescriptor* passDesc, const RenderPassDesc& desc) {
+    auto& t = *encoderTimestamps_;
+    MetalQueryPool* pool = static_cast<MetalDevice&>(device_).GetQueryPool(t.pool);
+    const bool shared = desc.enableTimestamp;
+    const u32 base = t.next;
+    if (!pool || !pool->GetNativeBuffer() || !pool->GetCapabilities().atStageBoundary ||
+        (shared && desc.timestampQueryPool != t.pool)) {
+        t.complete = false;
+    } else if (t.Allocate(shared ? 2 : 4)) {
+        // Reuse the graph's outer samples when this is an automatic pass.
+        const u32 start = shared ? desc.beginTimestampIndex : base + 2;
+        const u32 end = shared ? desc.endTimestampIndex : base + 3;
+        auto* att = passDesc->sampleBufferAttachments()->object(0);
+        att->setSampleBuffer(pool->GetNativeBuffer());
+        att->setStartOfVertexSampleIndex(start);
+        att->setEndOfVertexSampleIndex(base);
+        att->setStartOfFragmentSampleIndex(base + 1);
+        att->setEndOfFragmentSampleIndex(end);
+        t.ranges.push_back({t.pass, t.encoder, "vertex", start, base});
+        t.ranges.push_back({t.pass, t.encoder++, "fragment", base + 1, end});
+    }
+}
 
 void MetalCommandBuffer::BeginRenderPass(const RenderPassDesc& desc) {
     static int passCount = 0;
@@ -566,9 +618,12 @@ void MetalCommandBuffer::BeginRenderPass(const RenderPassDesc& desc) {
         }
     }
     
+    if (encoderTimestamps_) trackRenderEncoder(passDesc, desc);
+
     if (mtlCommandBuffer_) {
                 MTL::RenderCommandEncoder* encoder = mtlCommandBuffer_->renderCommandEncoder(passDesc);
                 if (!encoder) {
+                    if (encoderTimestamps_) encoderTimestamps_->complete = false;
                     PRIMAL_LOG_STREAM(Error, "RHI") << "[MetalCommandBuffer] Failed to create render command encoder!" << std::endl;
                     if (passDesc->colorAttachments()->object(0)->texture() == nullptr) {
                          PRIMAL_LOG_STREAM(Error, "RHI") << "  Color Attachment 0 texture is null" << std::endl;
@@ -608,7 +663,16 @@ void MetalCommandBuffer::BeginRenderPass(RenderPassHandle renderPass) {
     }
 
     if (mtlCommandBuffer_) {
+        // The cached descriptor outlives the frame slot and its query pool.
+        if (encoderTimestamps_) {
+            passDesc = passDesc->copy();
+            trackRenderEncoder(passDesc, pass->GetDesc());
+        }
         MTL::RenderCommandEncoder* encoder = mtlCommandBuffer_->renderCommandEncoder(passDesc);
+        if (encoderTimestamps_) {
+            passDesc->release();
+            if (!encoder) encoderTimestamps_->complete = false;
+        }
         currentEncoder_ = encoder;
         currentEncoderType_ = EncoderType::Render;
     renderPSOBound_ = false;
@@ -656,6 +720,7 @@ void MetalCommandBuffer::BeginRenderPass(RenderPassHandle renderPass) {
 }
 
 void MetalCommandBuffer::BeginParallelRenderPass(const RenderPassDesc& desc) {
+    if (encoderTimestamps_) encoderTimestamps_->complete = false;
     if (isSecondary_) return;
     
     endCurrentEncoder();
@@ -743,6 +808,7 @@ void MetalCommandBuffer::BeginParallelRenderPass(const RenderPassDesc& desc) {
 }
 
 void MetalCommandBuffer::BeginParallelRenderPass(RenderPassHandle renderPass) {
+    if (encoderTimestamps_) encoderTimestamps_->complete = false;
     if (isSecondary_) return;
 
     endCurrentEncoder();

@@ -5,6 +5,7 @@
 #include "RenderGraphPass.h"
 #include "RenderGraphBuilder.h"
 #include "Graphics/RHI/Core/FrameSlotCompletion.h"
+#include "Graphics/RHI/Core/EncoderTimestamps.h"
 #include <array>
 #include <memory>
 #include <unordered_map>
@@ -198,6 +199,7 @@ private:
         u32 capacity = 0;
         struct Pass { std::string name; bool noDispatch = false; };
         utl::vector<Pass> passes; // Index i corresponds to queries 2*i and 2*i+1
+        rhi::EncoderTimestamps encoders;
         u64 recordingSequence = 0;
         u64 slotSerial = 0;
         u64 lastSampleEnd = 0;
@@ -223,6 +225,7 @@ private:
 
     void ConfirmTimestampSubmission(u32 slot);
     void ResolveTimestamps();
+    void ReportEncoderTimestamps(FrameQueryData& frame, const u64* markers);
 };
 
 } // namespace prism::graphics::rendergraph

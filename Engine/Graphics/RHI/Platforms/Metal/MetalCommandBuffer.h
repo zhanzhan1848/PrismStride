@@ -17,6 +17,7 @@
 namespace prism::graphics::rhi {
 
 class MetalDevice;
+struct EncoderTimestamps;
 
 /**
  * @brief Metal 命令缓冲区
@@ -102,6 +103,7 @@ public:
     void BindComputeBuffers(u32 firstSlot, u32 slotCount, const ResourceHandle* buffers, const u64* offsets);
     void BeginComputePassWithTimestamps(QueryPoolHandle queryPool, u32 beginIndex, u32 endIndex);
     void BeginBlitPassWithTimestamps(QueryPoolHandle queryPool, u32 beginIndex, u32 endIndex);
+    static void BindEncoderTimestamps(RHICommandBuffer* cmd, EncoderTimestamps* timing);
     double GetLastGpuDurationMs() const { return lastGpuDurationMs_; }
 
     MTL::RenderCommandEncoder* GetCurrentRenderEncoder() const { return (MTL::RenderCommandEncoder*)currentEncoder_; }
@@ -166,6 +168,9 @@ private:
     };
     PendingEncoderTimestamp pendingComputeTimestamp_{};
     PendingEncoderTimestamp pendingBlitTimestamp_{};
+    EncoderTimestamps* encoderTimestamps_ = nullptr;
+    void trackEncoder(PendingEncoderTimestamp& pending, const char* stage);
+    void trackRenderEncoder(MTL::RenderPassDescriptor* passDesc, const RenderPassDesc& desc);
     double lastGpuDurationMs_ = 0.0;
     EncoderType currentEncoderType_{EncoderType::None};
     MTL::CommandEncoder* currentEncoder_{nullptr};

@@ -116,6 +116,30 @@ def physical_display(log, backend, frame_count):
     return display
 
 
+def encoder_intervals(trace, graph, audit, passes, period, previous):
+    # The terminal markers and encoder ranges are read back several frames
+    # later. Match the graph that recorded them, not the one doing the read.
+    slot = audit["slot"]
+    serial, bound = previous.get(slot, (0, 0))
+    if (not trace["valid"] or trace["frame"] != audit["frame"] or trace["graph"] != graph["graph"]
+            or trace["epoch"] != audit["scene_epoch"] or trace["slot"] != slot or trace["serial"] <= serial):
+        raise ValueError(f"invalid GPU encoder source at {audit['frame']}")
+    windows, covered, stages, latest = {}, set(), {}, bound
+    for index, name, encoder, stage, start, end in trace["ranges"]:
+        key = f"encoder.{index}.{name}.{encoder}.{stage}_ms"
+        if key in windows or not bound < start < end or stage not in ("vertex", "fragment", "compute", "blit"):
+            raise ValueError(f"invalid GPU encoder range at {audit['frame']}")
+        windows[key] = (end - start) * period / 1e6
+        latest = max(latest, end)
+        covered.add(name)
+        stages.setdefault((index, name, encoder), set()).add(stage)
+    if covered != set(passes) or any(s not in ({"vertex", "fragment"}, {"blit"}, {"compute"})
+                                    for s in stages.values()):
+        raise ValueError(f"incomplete GPU encoder coverage at {audit['frame']}")
+    previous[slot] = (trace["serial"], latest)
+    return windows
+
+
 def check(directory, logic_steps=1560, expected_backend=None, *, fixed_submissions=False):
     log = (directory / "player.log").read_text(errors="replace")
     backend = re.search(r"\[player\] active RHI backend=(\w+)", log)
@@ -131,10 +155,17 @@ def check(directory, logic_steps=1560, expected_backend=None, *, fixed_submissio
         raise ValueError("synchronous capture in timing run")
 
     stages, audits, graphs, commands = {}, {}, {}, {}
+    encoders, encoder_slots, encoder_ms = {}, {}, {}
     pending_a, pending_g = [], []
     identity = None
     startup = {}
     for line in log.splitlines():
+        if "[RG_ENCODERS]" in line:
+            trace = payload(line, "[RG_ENCODERS]")
+            seq = trace["sequence"]
+            if seq in encoders or backend.group(1) != "metal":
+                raise ValueError(f"unexpected GPU encoder trace {seq}")
+            encoders[seq] = trace
         if "[GPU_COMMAND]" in line:
             command = payload(line, "[GPU_COMMAND]")
             # This fixed-camera panel fixture has no animated meshes.
@@ -256,6 +287,11 @@ def check(directory, logic_steps=1560, expected_backend=None, *, fixed_submissio
             if set(idle).intersection(passes[source]) or (no_dispatch is not None and idle != no_dispatch):
                 raise ValueError(f"inconsistent static dispatch at {source}")
             no_dispatch = idle
+            if encoders:
+                if seq not in encoders:
+                    raise ValueError(f"missing GPU encoder trace at {source}")
+                encoder_ms[source] = encoder_intervals(encoders[seq], graphs[source], audits[source],
+                                                       passes[source], period, encoder_slots)
             command = commands[source]
             main_spans[source] = command_ms(command, backend.group(1), g, previous_end)
             previous_end = command["end"]
@@ -292,6 +328,8 @@ def check(directory, logic_steps=1560, expected_backend=None, *, fixed_submissio
             key = "wait_ms" if r["name"] == "render.wait_completion" else f"cpu.{r['name']}_ms"
             sample[key] = float(r["ms"])
         sample.update({f"gpu.{name}_ms": ms for name, ms in gpu.items()})
+        if encoders:
+            sample.update(encoder_ms[n])
         if any(not math.isfinite(v) or v < 0 for v in sample.values()):
             raise ValueError(f"invalid duration at {n}")
         if values and values.keys() != sample.keys():
@@ -314,6 +352,7 @@ def check(directory, logic_steps=1560, expected_backend=None, *, fixed_submissio
                 no_dispatch=no_dispatch,
                 metrics=metrics, diagnostic_pass_windows_ms=windows,
                 pass_timing_source="mixed_metal_markers" if metal else "command_timestamps",
+                encoder_stages_measured=bool(encoders),
                 physical_display=display, whole_frame_gpu_ms=None)
 
 
@@ -350,11 +389,13 @@ def main():
                                                 b["physical_display"]["interval_ms"]["p95"])
     print(json.dumps(dict(valid=valid, rounds=results, p95_absolute_noise_ms=noise,
                           pass_p95_eligible=valid and results[0]["pass_timing_source"] == "command_timestamps",
+                          encoder_p95_eligible=valid and results[0]["encoder_stages_measured"],
                           error="overlapping A/A recording intervals" if overlap else None,
                           measurement="fixed_step_submissions" if args.fixed_submissions else "real_time_display",
                           physical_display_verified=valid and not args.fixed_submissions,
                           scope="Main GPU command excludes surface blit. Main-to-surface elapsed includes gaps. GPU passes can overlap. "
                                 "Metal marker windows are diagnostic only and cannot establish a pass P95 baseline. "
+                                "Compare encoder stages separately. Vertex-to-fragment spans include unrelated work. "
                                 "CPU stages nest, including wait in finish_submission. Do not sum durations."),
                      indent=2, allow_nan=False))
     return 0 if valid else 1

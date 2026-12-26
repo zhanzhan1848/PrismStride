@@ -84,17 +84,18 @@ def check_gpu_overlay(lib, backend, output, hud, rules, labels):
                     pixels = frame.convert("RGB")
                     filled = sum(max(abs(a-b) for a, b in zip(pixels.getpixel((x, 33)), (85, 233, 249))) <= 2
                                  for x in range(45, 118))
-                    # Sample the same frame just beyond the 22 px reticle. Deferred
-                    # autoexposure can change the backdrop between Play and Stop.
+                    # The white centre is outlined in dark ink for bright skies.
+                    # Compare both parts to the same frame outside the 22 px reticle.
                     crosshair = pixels.getpixel((width // 2, height // 2))
+                    outline = pixels.getpixel((width // 2 + 1, height // 2))
                     background = pixels.getpixel((width // 2 + 14, height // 2))
                     # This fixture's lit sky must survive behind the overlay. A
                     # missing world shader can leave just the HUD on black.
                     if preset == 3:
                         assert max(background) > 0, (backend, stage, "missing lit HUD background")
-                    contrast = max(abs(a - b) for a, b in zip(crosshair, background))
+                    contrast = max(abs(a - b) for ink in (crosshair, outline) for a, b in zip(ink, background))
                     row.setdefault(str(preset), {})[stage] = {
-                        "barPixels": filled, "crosshairRGB": crosshair, "backgroundRGB": background,
+                        "barPixels": filled, "crosshairRGB": crosshair, "outlineRGB": outline, "backgroundRGB": background,
                     }
                     if stage == "menu":
                         row[str(preset)][stage]["labelPixelDifference"] = check_menu_labels(pixels, labels)
@@ -104,9 +105,10 @@ def check_gpu_overlay(lib, backend, output, hud, rules, labels):
                             icon = pixels.crop((left + 6, 54, left + 22, 71))
                             cyan = sum(g > 190 and b > 210 and r < 150 for r, g, b in icon.getdata())
                             assert (cyan > 15) == (stage == "menu"), (stage, cyan)
-                        assert min(crosshair) > 200 and contrast > 100, (backend, preset, stage, crosshair, background)
+                        assert min(crosshair) > 200 and min(crosshair) - max(outline) > 100 and contrast > 100, (
+                            backend, preset, stage, crosshair, outline, background)
                     else:
-                        assert contrast <= 4, (backend, preset, stage, crosshair, background)
+                        assert contrast <= 4, (backend, preset, stage, crosshair, outline, background)
                     if stage == "full":
                         assert filled == 65, (backend, preset, stage, filled)
                     elif stage in ("spent", "menu"):

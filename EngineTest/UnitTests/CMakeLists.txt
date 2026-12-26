@@ -1282,14 +1282,17 @@ if(ENABLE_VULKAN)
     target_compile_definitions(TestVulkanNaniteSmoke PRIVATE ENABLE_VULKAN=1)
     add_test(NAME TestVulkanNaniteSmoke COMMAND TestVulkanNaniteSmoke)
     add_test(NAME TestVulkanNaniteInstances COMMAND TestVulkanNaniteSmoke --vulkan-instances)
-    set_tests_properties(TestVulkanNaniteInstances PROPERTIES ENVIRONMENT "PRIMAL_SHADER_ROOT=${CMAKE_SOURCE_DIR}")
+    add_test(NAME TestNaniteBatchDrawVulkan COMMAND TestVulkanNaniteSmoke --vulkan-batches)
+    set_tests_properties(TestVulkanNaniteInstances TestNaniteBatchDrawVulkan PROPERTIES
+        ENVIRONMENT "PRIMAL_SHADER_ROOT=${CMAKE_SOURCE_DIR}")
     set_target_properties(TestVulkanNaniteSmoke PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests
     )
     add_dependencies(TestVulkanNaniteSmoke VulkanShadersCopy)
     if(APPLE)
         add_test(NAME TestMetalNanitePageDraw COMMAND TestVulkanNaniteSmoke --metal-pages)
-        set_tests_properties(TestMetalNanitePageDraw PROPERTIES
+        add_test(NAME TestNaniteBatchDrawMetal COMMAND TestVulkanNaniteSmoke --metal-batches)
+        set_tests_properties(TestMetalNanitePageDraw TestNaniteBatchDrawMetal PROPERTIES
             ENVIRONMENT "MTL_DEBUG_LAYER=1;PRIMAL_SHADER_ROOT=${CMAKE_SOURCE_DIR}")
     elseif(WIN32 AND ENABLE_D3D12)
         add_test(NAME TestD3D12NaniteInstances COMMAND TestVulkanNaniteSmoke --d3d12-instances)

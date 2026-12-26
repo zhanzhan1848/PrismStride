@@ -4587,8 +4587,21 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
         }
     }
 
-    if (!(editor_mode_ && forward_renderer_) && culling_pipeline_ && scene_snapshot_ &&
-        gpuDraw.IsInitialized() && !culling_pipeline_->FitsDispatch(*scene_snapshot_)) return false;
+    batch_main_view_ = false;
+    if (!(editor_mode_ && forward_renderer_) && culling_pipeline_ && scene_snapshot_ && gpuDraw.IsInitialized()) {
+        // Each enabled view needs its own complete list. Never turn off a
+        // requested shadow or reflection pass to make a scene fit.
+        if (culling_pipeline_->NeedsBatches(*scene_snapshot_)) {
+            batch_main_view_ = gpuDraw.IsBatchingEnabled() && !editor_mode_ &&
+                settings_.quality.IsPassEnabled(RenderPassID::DeferredLighting) &&
+                (!settings_.quality.IsPassEnabled(RenderPassID::Shadow) || shadow_module_) && !world_shadow_pages_ &&
+                !(reflection_module_ && reflection_module_->IsEnabled()) &&
+                !(surface_cache_pass_ && surface_cache_pass_->IsInitialized() &&
+                  surface_cache_pass_->GetCardGenerator().GetCapacityTruncatedMeshCount()) &&
+                culling_pipeline_->CanBatch(*scene_snapshot_);
+        }
+        if (!batch_main_view_ && !culling_pipeline_->FitsDispatch(*scene_snapshot_)) return false;
+    }
 
     LatchFrameCamera(candidateView, view.GetProjectionMatrix(), candidatePosition);
     if (streaming_manager_) streaming_manager_->UpdateLRU(frameCount_, camera_position_);
@@ -5380,11 +5393,12 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
                 auto* cmd = ctx.cmdBuffer;
 
                 // GPU Culling
-                if (!data.culling_pipeline || !data.scene_snapshot ||
-                    !data.culling_pipeline->Execute(cmd, *data.scene_snapshot, data.view_matrix,
-                                                    data.proj_matrix, data.streaming_manager, data.buffer_index)) {
-                    ctx.Fail();
-                }
+                const bool ok = batch_main_view_
+                    ? data.culling_pipeline->ExecuteBatched(cmd, *data.scene_snapshot, data.view_matrix,
+                                                          data.proj_matrix, data.buffer_index)
+                    : data.culling_pipeline->Execute(cmd, *data.scene_snapshot, data.view_matrix,
+                                                   data.proj_matrix, data.streaming_manager, data.buffer_index);
+                if (!ok) ctx.Fail();
             }
         );
 
@@ -8521,8 +8535,10 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     // Culling
     if (culling_pipeline_ && scene_snapshot_ && gpuDraw.IsInitialized()) {
         cpu_stall_audit::Scope phase("render.culling");
-        if (!culling_pipeline_->Execute(cmd, *scene_snapshot_, view_matrix_, proj_matrix_,
-                                        streaming_manager_, cbIdx)) {
+        const bool ok = batch_main_view_
+            ? culling_pipeline_->ExecuteBatched(cmd, *scene_snapshot_, view_matrix_, proj_matrix_, cbIdx)
+            : culling_pipeline_->Execute(cmd, *scene_snapshot_, view_matrix_, proj_matrix_, streaming_manager_, cbIdx);
+        if (!ok) {
             RejectNaniteRecording(cbIdx);
             return;
         }

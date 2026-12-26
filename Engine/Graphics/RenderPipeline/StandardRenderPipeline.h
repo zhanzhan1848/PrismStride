@@ -873,6 +873,7 @@ private:
 
     // --- Nanite subsystems ---
     nanite::GPUCullingPipeline* culling_pipeline_ = nullptr;
+    bool batch_main_view_ = false;
     nanite::NaniteStreamingManager* streaming_manager_ = nullptr;
     std::unique_ptr<nanite::DepthHistoryManager> depth_history_;
     std::unique_ptr<nanite::ColorHistoryManager> color_history_;

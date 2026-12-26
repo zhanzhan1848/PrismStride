@@ -7,6 +7,7 @@
 #include <mutex>
 #include <atomic>
 #include <array>
+#include <vector>
 
 namespace prism::graphics::rhi {
     class RHIDeviceBase;
@@ -70,6 +71,12 @@ struct VisibilityResult {
     uint32_t padding{ 0 };
 };
 
+struct ClusterDrawBatch {
+    rhi::ResourceHandle visible_cluster_list_buffer{rhi::handles::INVALID_RESOURCE};
+    rhi::ResourceHandle indirect_args_buffer{rhi::handles::INVALID_RESOURCE};
+    bool operator==(const ClusterDrawBatch&) const = default;
+};
+
 struct CullingResults {
     u32 visible_cluster_count{ 0 };
     u32 visible_instance_count{ 0 };
@@ -85,6 +92,10 @@ struct CullingResults {
     rhi::ResourceHandle draw_command_buffer{ rhi::handles::INVALID_RESOURCE };
 
     utl::vector<uint32_t> visible_cluster_indices;
+    // The first draw uses the two handles above. Later draws follow in map order.
+    std::vector<ClusterDrawBatch> additional_draws;
+    rhi::ResourceHandle batch_map{rhi::handles::INVALID_RESOURCE};
+    rhi::ResourceHandle batch_instances{rhi::handles::INVALID_RESOURCE};
 };
 
 class GPUCullingPipeline {
@@ -111,6 +122,10 @@ public:
                 NaniteStreamingManager* streaming_manager = nullptr,
                 u32 buffer_index = 0);  // Changed: Use pre-calculated buffer index instead of frame_index
     
+    // Record once per retired physical slot, after publishing the full draw map.
+    bool ExecuteBatched(rhi::RHICommandBuffer* cmd, const RenderSceneSnapshot& snapshot,
+                        const math::m4x4& view, const math::m4x4& projection, u32 bufferIndex);
+
     const CullingResults& GetResults() {
         // Try to update results from GPU if readback is needed
         const_cast<GPUCullingPipeline*>(this)->UpdateResults();
@@ -125,6 +140,8 @@ public:
                value.visible_cluster_list_buffer != rhi::handles::INVALID_RESOURCE &&
                value.indirect_args_buffer == results_.indirect_args_buffer &&
                value.visible_cluster_list_buffer == results_.visible_cluster_list_buffer &&
+               value.additional_draws == results_.additional_draws &&
+               value.batch_map == results_.batch_map && value.batch_instances == results_.batch_instances &&
                value.indirect_args_buffer == frame.indirect_args_buffer &&
                value.visible_cluster_list_buffer == frame.visible_cluster_list_buffer;
     }
@@ -132,6 +149,8 @@ public:
     // Limits are fixed by the physical buffers at initialization. Runtime
     // config changes must never make those allocations appear larger.
     bool FitsDispatch(const RenderSceneSnapshot& snapshot) const;
+    bool NeedsBatches(const RenderSceneSnapshot& snapshot) const;
+    bool CanBatch(const RenderSceneSnapshot& snapshot) const;
     const CullingConfig& GetConfig() const { return config_; }
     
     void SetConfig(const CullingConfig& config) { config_ = config; }
@@ -210,6 +229,24 @@ private:
     };
     std::array<FrameResources, 3> frame_resources_;
     u32 current_frame_resource_{ 0 };
+
+    // Only scratch and counters are reused between dispatches. Batch zero
+    // borrows its constants and draw buffers from the ordinary frame slot.
+    struct BatchResources {
+        rhi::DescriptorSetHandle set{rhi::handles::INVALID_DESCRIPTOR_SET};
+        rhi::ResourceHandle instances{rhi::handles::INVALID_RESOURCE};
+        rhi::ResourceHandle map{rhi::handles::INVALID_RESOURCE};
+        rhi::ResourceHandle constants{rhi::handles::INVALID_RESOURCE};
+        ClusterDrawBatch draw;
+        u32 instanceCapacity{}, clusterCapacity{};
+    };
+    std::array<std::vector<BatchResources>, 3> batches_;
+    bool ReserveBatch(BatchResources& batch, u32 instances, u32 clusters, bool first);
+
+    struct Dispatch {
+        rhi::DescriptorSetHandle set;
+        u32 instances, clusters;
+    };
 
     rhi::ResourceHandle hiz_buffer_{ rhi::handles::INVALID_RESOURCE };
     rhi::ResourceHandle occlusion_query_buffer_{ rhi::handles::INVALID_RESOURCE };
@@ -323,16 +360,15 @@ private:
     void WriteCullingDescriptors(u32 slot, const RenderSceneSnapshot& snapshot,
                                  rhi::ResourceHandle meshlets, rhi::ResourceHandle clusterMap);
     bool UpdateHZBBinding(u32 slot);
-    bool UpdateCullingConstants(u32 frame_index, const CullingConstants& constants);
+    void WriteCullingDescriptors(u32 slot, const FrameResources& frame, rhi::DescriptorSetHandle set,
+                                 rhi::ResourceHandle instances, rhi::ResourceHandle refs,
+                                 rhi::ResourceHandle meshlets, rhi::ResourceHandle clusterMap);
+    bool UploadSnapshot(rhi::RHICommandBuffer* cmd, const RenderSceneSnapshot& snapshot);
+    bool WriteBuffer(rhi::ResourceHandle buffer, const void* data, u64 size);
 
-    bool Stage0_ResetBuffers(rhi::RHICommandBuffer* cmd_buffer,
-                            const RenderSceneSnapshot& snapshot,
-                            u32 frame_index);
+    bool Stage0_ResetBuffers(rhi::RHICommandBuffer* cmd_buffer, const Dispatch& dispatch);
 
-    bool Stage1_FrustumCulling(rhi::RHICommandBuffer* cmd_buffer,
-                               const RenderSceneSnapshot& snapshot,
-                               const math::m4x4& view_projection,
-                               u32 frame_index);
+    bool Stage1_FrustumCulling(rhi::RHICommandBuffer* cmd_buffer, const Dispatch& dispatch);
     
     bool Stage2_OcclusionCulling(rhi::RHICommandBuffer* cmd_buffer,
                                  const RenderSceneSnapshot& snapshot,
@@ -352,28 +388,17 @@ private:
                                const RenderSceneSnapshot& snapshot,
                                u32 frame_index);
 
-    bool Stage4_ClusterExpansion(rhi::RHICommandBuffer* cmd_buffer,
-                                const RenderSceneSnapshot& snapshot,
-                                u32 frame_index);
+    bool Stage4_ClusterExpansion(rhi::RHICommandBuffer* cmd_buffer, const Dispatch& dispatch);
 
-    bool Stage5_OcclusionCulling(rhi::RHICommandBuffer* cmd_buffer,
-                                const RenderSceneSnapshot& snapshot,
-                                u32 frame_index);
+    bool Stage5_OcclusionCulling(rhi::RHICommandBuffer* cmd_buffer, const Dispatch& dispatch);
 
-    bool Stage6_Compaction(rhi::RHICommandBuffer* cmd_buffer,
-                          const RenderSceneSnapshot& snapshot,
-                          u32 frame_index);
+    bool Stage6_Compaction(rhi::RHICommandBuffer* cmd_buffer, const Dispatch& dispatch);
 
-    bool Stage7_BuildIndirectCommands(rhi::RHICommandBuffer* cmd_buffer,
-                                     const RenderSceneSnapshot& snapshot,
-                                     u32 frame_index);
+    bool Stage7_BuildIndirectCommands(rhi::RHICommandBuffer* cmd_buffer, const Dispatch& dispatch);
 
-    bool UpdateCullingDescriptorSet(const RenderSceneSnapshot& snapshot,
-                                   const math::m4x4& view_matrix,
-                                   const math::m4x4& projection_matrix,
-                                   const math::m4x4& view_projection,
-                                   const math::v3& camera_position,
-                                   u32 frame_index);
+    CullingConstants MakeCullingConstants(const RenderSceneSnapshot& snapshot, const math::m4x4& view_matrix,
+                                          const math::m4x4& projection_matrix, const math::m4x4& view_projection,
+                                          const math::v3& camera_position, u32 frame_index);
 
     // Helper function to get current frame's descriptor set
     rhi::DescriptorSetHandle GetCurrentFrameDescriptorSet(u32 frame_index) const {

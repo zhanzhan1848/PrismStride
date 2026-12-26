@@ -22,15 +22,15 @@ struct ClusterBatch {
     u32 cluster_count{};
     std::vector<ClusterSegment> segments;
 
-    // Slice the validated, complete merged map. Rebuilding it per segment
-    // would lose the asset offset and break shared or skinned geometry.
-    bool Pack(std::span<const InstanceData> instances, std::span<const ClusterMapEntry> merged,
+    // Slice the validated meshlet column of the merged draw map. Each
+    // segment keeps the global asset offset but uses a batch-local owner.
+    bool Pack(std::span<const InstanceData> instances, std::span<const u32> meshlets,
               std::span<InstanceData> localInstances, std::span<ClusterMapEntry> localMap) const {
         // The current R32 visibility target reserves eight bits for the
         // primitive. Reject an unrepresentable map before packing batch zero.
-        if (merged.size() > (1u << 24) ||
+        if (meshlets.size() > (1u << 24) ||
             localInstances.size() < segments.size() || localMap.size() < cluster_count ||
-            global_base > merged.size() || cluster_count > merged.size() - global_base) return false;
+            global_base > meshlets.size() || cluster_count > meshlets.size() - global_base) return false;
         for (u32 owner = 0; owner < segments.size(); ++owner) {
             const auto& part = segments[owner];
             if (part.source_instance >= instances.size() || u64(part.local_base) + part.count > cluster_count)
@@ -41,12 +41,10 @@ struct ClusterBatch {
                 u64(part.first_in_asset) + part.count > inst.cluster_count) return false;
             inst.cluster_start = inst.cluster_map_base = part.local_base;
             inst.cluster_count = part.count;
+            const u32 material = inst.material_id == id::invalid_id ? 0u : inst.material_id;
             for (u32 i = 0; i < part.count; ++i) {
                 const u32 local = part.local_base + i;
-                auto entry = merged[global_base + local];
-                if (entry.instanceIndex != part.source_instance) return false;
-                entry.instanceIndex = owner;
-                localMap[local] = entry;
+                localMap[local] = {meshlets[global_base + local], owner, material, 0u};
             }
         }
         return true;

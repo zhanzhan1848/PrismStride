@@ -395,6 +395,9 @@ ShadowMapOutputs ShadowMapModule::AddPasses(rendergraph::RenderGraph& graph, con
     for (u32 c = 0; c < 4; ++c) outputs.shadow_cascade_extents[c] = kCascadeExtents[c];
     const auto& completions = device_->FrameSlotCompletions();
     const auto& draw = *gpu_draw_pipeline_;
+    // An encoded depth is not a completed submission. Until both caches
+    // track rejection of a trailing batch, never reuse a batched recording.
+    const bool batching = draw.IsBatchingEnabled();
     WorldCascadeSource worldSource{};
     worldSource.sunId = inputs.world_sun_id;
     worldSource.sceneEpoch = inputs.world_scene_epoch;
@@ -405,7 +408,7 @@ ShadowMapOutputs ShadowMapModule::AddPasses(rendergraph::RenderGraph& graph, con
     worldSource.pipeline = draw.GetShadowDepthPipeline();
     worldSource.disableFrustumCull = std::getenv("PRIMAL_SHADOW_NO_CULL") != nullptr;
     const char* reuseOption = std::getenv("PRIMAL_VK_SUN_DEPTH_REUSE");
-    const bool certify = inputs.refresh_world_depth && worldSource.sunId != ~u32(0) &&
+    const bool certify = !batching && inputs.refresh_world_depth && worldSource.sunId != ~u32(0) &&
         worldSource.sceneEpoch && worldSource.geometryDigest && !draw.HasWorldMaskedMaterials() &&
         (reuseOption && std::strcmp(reuseOption,"1") == 0) &&
         std::none_of(worldSource.casterBuffers.begin(), worldSource.casterBuffers.end(),
@@ -430,7 +433,7 @@ ShadowMapOutputs ShadowMapModule::AddPasses(rendergraph::RenderGraph& graph, con
             worldSource.sampledDepth != handles::INVALID_RESOURCE;
         const bool cache_hit = inputs.refresh_world_depth
             ? canPublish && resident.Matches(worldSource, completions.CanReuse(cbIdx, resident.completionSerial))
-            : !draw.HasMergedSkinning() && shadow_cache_globally_valid_ && shadow_cache_valid_[cbIdx][cascade] &&
+            : !batching && !draw.HasMergedSkinning() && shadow_cache_globally_valid_ && shadow_cache_valid_[cbIdx][cascade] &&
               vp_equal(lightVP, cached_shadow_vp_[cbIdx][cascade]);
 
         outputs.shadow_matrix[cascade] = lightVP;
@@ -480,10 +483,11 @@ ShadowMapOutputs ShadowMapModule::AddPasses(rendergraph::RenderGraph& graph, con
         graph.AddPass<ShadowPassData>("ShadowCulling_C" + std::to_string(cascade),
             rendergraph::RGPassType::Compute, rendergraph::RGPassCategory::Lighting,
             [](ShadowPassData&, rendergraph::RenderGraphBuilder& builder) { builder.SideEffect(); },
-            [this, lightData, cascade, bufIdx = inputs.current_buffer_index, snap = inputs.scene_snapshot]
+            [this, lightData, cascade, bufIdx = inputs.current_buffer_index, snap = inputs.scene_snapshot, batching]
             (const ShadowPassData&, rendergraph::RenderGraphContext& context) {
                 world_recording_ok_[bufIdx % 3][cascade] =
                     gpu_draw_pipeline_->ExecuteShadowCulling(context.cmdBuffer, *snap, lightData, cascade, bufIdx);
+                if (batching && !world_recording_ok_[bufIdx % 3][cascade]) context.Fail();
             }
         );
 
@@ -492,14 +496,13 @@ ShadowMapOutputs ShadowMapModule::AddPasses(rendergraph::RenderGraph& graph, con
         graph.AddPass<ShadowPassData>("ShadowRaster_C" + std::to_string(cascade),
             rendergraph::RGPassType::Graphics, rendergraph::RGPassCategory::Lighting,
             [](ShadowPassData&, rendergraph::RenderGraphBuilder& builder) { builder.SideEffect(); },
-            [this, lightVP, cascade, bufIdx = inputs.current_buffer_index, vsm]
+            [this, lightVP, cascade, bufIdx = inputs.current_buffer_index, vsm, batching]
             (const ShadowPassData&, rendergraph::RenderGraphContext& context) {
-                if (vsm) {
-                    gpu_draw_pipeline_->ExecuteShadowMomentsRaster(context.cmdBuffer, lightVP, cascade, bufIdx);
-                } else {
-                    world_recording_ok_[bufIdx % 3][cascade] &=
-                        gpu_draw_pipeline_->ExecuteShadowRaster(context.cmdBuffer, lightVP, cascade, bufIdx);
-                }
+                const bool raster = vsm
+                    ? gpu_draw_pipeline_->ExecuteShadowMomentsRaster(context.cmdBuffer, lightVP, cascade, bufIdx)
+                    : gpu_draw_pipeline_->ExecuteShadowRaster(context.cmdBuffer, lightVP, cascade, bufIdx);
+                world_recording_ok_[bufIdx % 3][cascade] &= raster;
+                if (batching && !raster) context.Fail();
             }
         );
 
@@ -512,10 +515,11 @@ ShadowMapOutputs ShadowMapModule::AddPasses(rendergraph::RenderGraph& graph, con
                     if (shadowMapRG[cascade].IsValid())
                         builder.Write(shadowMapRG[cascade], ResourceState::UnorderedAccess);
                 },
-                [this, cascade, bufIdx = inputs.current_buffer_index, canPublish, worldSource,
+                [this, cascade, bufIdx = inputs.current_buffer_index, canPublish, worldSource, batching,
                  serial = completions.Serial(cbIdx)]
                 (const ShadowPassData&, rendergraph::RenderGraphContext& context) {
                     const bool blit = gpu_draw_pipeline_->ExecuteShadowDepthBlit(context.cmdBuffer, cascade, bufIdx);
+                    if (batching && !blit) context.Fail();
                     if (canPublish && blit && world_recording_ok_[bufIdx % 3][cascade])
                         world_depth_[bufIdx % 3][cascade] = {worldSource, serial, true};
                 }
@@ -523,7 +527,7 @@ ShadowMapOutputs ShadowMapModule::AddPasses(rendergraph::RenderGraph& graph, con
         }
 
         cached_shadow_vp_[cbIdx][cascade] = lightVP;
-        shadow_cache_valid_[cbIdx][cascade] = !inputs.refresh_world_depth;
+        shadow_cache_valid_[cbIdx][cascade] = !batching && !inputs.refresh_world_depth;
     }
 
     shadow_cache_globally_valid_ = true;

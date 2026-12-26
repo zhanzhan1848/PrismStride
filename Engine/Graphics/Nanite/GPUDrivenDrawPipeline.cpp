@@ -22,6 +22,7 @@
 #include "../../Content/ContentToEngine.h" // Needed for get_rhi_mesh_asset
 #include "../Dawn/ShaderLoader.h"
 #include "Graphics/Utils/ComputeViewAccess.h"
+#include "Graphics/RenderGraph/LumenCompareCapture.h"
 #include "../Utils/ShaderRegistry.h"
 #include "../Utils/HaltonSequence.h"
 #include "CommonHeaders.h"
@@ -182,6 +183,11 @@ bool GPUDrivenDrawPipeline::Initialize(rhi::RHIDeviceBase* device,
     device_ = device;
     binning_config_ = binning_config;
     visibility_config_ = visibility_config;
+    // One request covers all enabled consumers, including shadow views
+    // whose capacity may be exceeded before the main view's.
+    const char* batch = std::getenv("PRIMAL_BATCH_VISIBILITY");
+    batching_enabled_ = batch && std::strcmp(batch, "1") == 0 &&
+        (device_->GetPlatform() == rhi::RHIPlatform::Metal || device_->GetPlatform() == rhi::RHIPlatform::Vulkan);
 
     // std::cout << "[GPUDrivenDrawPipeline] Initializing..." << std::endl;
     // std::cout << "  Bin Size: " << binning_config_.bin_size << " pixels" << std::endl;
@@ -270,6 +276,8 @@ void GPUDrivenDrawPipeline::DestroyPipelineResources() {
     for (auto& frame : frame_resources_) {
         for (auto set : {frame.global_draw_descriptor_set, frame.visibility_descriptor_set, frame.resolve_set})
             if (set != handles::INVALID_DESCRIPTOR_SET) device_->DestroyDescriptorSet(set);
+        for (auto* sets : {&frame.extra_visibility_sets, &frame.extra_draw_sets})
+            for (auto set : *sets) device_->DestroyDescriptorSet(set);
         for (auto buffer : {frame.camera_constants_buffer, frame.visibility_cb, frame.resolve_constants})
             if (buffer != handles::INVALID_RESOURCE) device_->DestroyBuffer(buffer);
     }
@@ -2643,8 +2651,8 @@ bool GPUDrivenDrawPipeline::Execute(rhi::RHICommandBuffer* cmd_buffer,
     if (!cmd_buffer || buffer_index >= frame_resources_.size()) return false;
     // Dynamic and legacy camera constants share the same draw descriptor.
     // A busy slot cannot be overwritten by falling back to the legacy path.
-    if (const auto saved = frame_resources_[buffer_index].stage3_serial) {
-        if (!device_->FrameSlotCompletions().CanReuse(buffer_index, *saved)) {
+    if (frame_resources_[buffer_index].stage3_serial) {
+        if (!CanRecordSlot(buffer_index)) {
             PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDraw] Stage 3 slot still in use: " << buffer_index;
             return false;
         }
@@ -2657,6 +2665,28 @@ bool GPUDrivenDrawPipeline::Execute(rhi::RHICommandBuffer* cmd_buffer,
         results_ = {};
         has_prev_frame_ = false;
         return false;
+    }
+
+    // Reserve before either pass clears its targets. Each extra list is
+    // produced by the same slot as the first pair, checked above.
+    if (culling_results.batch_map != rhi::handles::INVALID_RESOURCE || !culling_results.additional_draws.empty()) {
+        if (!culling_pipeline_ || culling_results.visible_cluster_count != scene_snapshot.GetClusterRefCount() ||
+            culling_results.batch_map != cluster_map_buffer_ ||
+            culling_results.batch_instances != global_instance_data_buffer_ ||
+            !GetCullingMeshletCount(scene_snapshot)) return false;
+        auto& frame = frame_resources_[buffer_index];
+        const auto reserveSets = [&](auto& sets, rhi::DescriptorSetLayoutHandle layout) {
+            if (layout == rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) return false;
+            while (sets.size() < culling_results.additional_draws.size()) {
+                const auto set = device_->CreateDescriptorSet({layout});
+                if (set == rhi::handles::INVALID_DESCRIPTOR_SET) return false;
+                sets.push_back(set);
+            }
+            return true;
+        };
+        if (!reserveSets(frame.extra_visibility_sets, visibility_descriptor_set_layout_) ||
+            (render_mode_ != GPURenderMode::VisibilityBufferOnly &&
+             !reserveSets(frame.extra_draw_sets, draw_descriptor_layout_))) return false;
     }
 
     // Cache camera matrices for use in Stage3
@@ -2771,6 +2801,8 @@ bool GPUDrivenDrawPipeline::Execute(rhi::RHICommandBuffer* cmd_buffer,
         PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Visibility Buffer failed" << std::endl;
         return false;
     }
+    if (!culling_results.additional_draws.empty() &&
+        results_.visibility_buffer == rhi::handles::INVALID_RESOURCE) return false;
 
     // T4.6.5 part 39: Stage3 only runs in GBuffer (default) or Hybrid modes.
     // VisibilityBufferOnly mode skips Stage3 — downstream passes read
@@ -2786,12 +2818,11 @@ bool GPUDrivenDrawPipeline::Execute(rhi::RHICommandBuffer* cmd_buffer,
         {
             static u32 s_lastDraws = 0xFFFFFFFF;
             const u32 draws = results_.total_draw_calls;
-            const u32 clusters = results_.total_clusters_rendered;
             if (draws != s_lastDraws) {
                 s_lastDraws = draws;
                 PRIMAL_LOG_STREAM(Info, "Render")
                     << "[NaniteDraw] draw_calls=" << draws
-                    << " clusters_rendered=" << clusters
+                    << " cluster_refs=" << scene_snapshot.GetClusterRefCount()
                     << " total_meshlets=" << total_meshlet_count_ << std::endl;
             }
         }
@@ -2903,6 +2934,24 @@ bool GPUDrivenDrawPipeline::Stage1_ClusterBinning(rhi::RHICommandBuffer* cmd_buf
     }
 
     return true;
+}
+
+// Stage 2 and Stage 3 use the same compact-list binding and full scene
+// map. Only the list and command change between draws, never the pass.
+static void DrawAdditionalClusters(rhi::RHIDeviceBase* device, rhi::RHICommandBuffer* cmd,
+                                   std::span<const ClusterDrawBatch> batches, rhi::PipelineLayoutHandle layout,
+                                   std::span<const rhi::DescriptorSetHandle> sets,
+                                   std::span<rhi::WriteDescriptorSet> writes, rhi::DescriptorBufferInfo& list,
+                                   const u32* dynamicOffset = nullptr) {
+    for (size_t i = 0; i < batches.size(); ++i) {
+        const auto& batch = batches[i];
+        list.buffer = batch.visible_cluster_list_buffer;
+        for (auto& w : writes) w.dstSet = sets[i];
+        device->UpdateDescriptorSets(static_cast<u32>(writes.size()), writes.data());
+        cmd->BindDescriptorSets(rhi::PipelineBindPoint::Graphics, layout, 0, 1, &sets[i],
+                                dynamicOffset ? 1u : 0u, dynamicOffset);
+        cmd->DrawIndirect(batch.indirect_args_buffer, 0, 1);
+    }
 }
 
 bool GPUDrivenDrawPipeline::Stage2_VisibilityBuffer(rhi::RHICommandBuffer* cmd_buffer,
@@ -3080,17 +3129,27 @@ bool GPUDrivenDrawPipeline::Stage2_VisibilityBuffer(rhi::RHICommandBuffer* cmd_b
                                     0, 1, dsHandles, 0, nullptr);
 
     cmd_buffer->DrawIndirect(indirectBuffer, 0, 1);
+    DrawAdditionalClusters(device_, cmd_buffer, culling_results.additional_draws, visibility_pipeline_layout_,
+                           visFrame.extra_visibility_sets, writes, compactClusterInfo);
     if (pageOwner) pageOwner->RecordPageDraw(buffer_index);
     cmd_buffer->EndRenderPass();
     results_.visibility_buffer = visibility_buffer_;
+    if (render_mode_ == GPURenderMode::VisibilityBufferOnly)
+        results_.total_draw_calls = 1 + static_cast<u32>(culling_results.additional_draws.size());
 
     return true;
 }
 
+bool GPUDrivenDrawPipeline::CanRecordSlot(u32 slot) const {
+    if (slot >= frame_resources_.size()) return false;
+    const auto serial = frame_resources_[slot].stage3_serial;
+    return !serial || device_->FrameSlotCompletions().CanReuse(slot, *serial);
+}
+
 void GPUDrivenDrawPipeline::CompleteStage3Slot(u32 slot, const rhi::RHICommandBuffer* command) {
-    if (!stage3_dynamic_ubo_ || slot >= frame_resources_.size()) return;
+    if (slot >= frame_resources_.size()) return;
     if (!command || frame_resources_[slot].stage3_command != command) return;
-    stage3_dynamic_ubo_->CompleteSnapshot(slot);
+    if (stage3_dynamic_ubo_) stage3_dynamic_ubo_->CompleteSnapshot(slot);
     frame_resources_[slot].stage3_serial.reset();
     frame_resources_[slot].stage3_command = nullptr;
 }
@@ -3534,7 +3593,7 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
     rhi::DescriptorSetHandle dsHandles[1] = { globalDrawDS };
     u32 dynOffsets[1] = { slice.dynamicOffset };
     cmd_buffer->BindDescriptorSets(rhi::PipelineBindPoint::Graphics, draw_pipeline_layout_, 0, 1, dsHandles, 1, dynOffsets);
-    if (stage3_dynamic_ubo_) {
+    if (stage3_dynamic_ubo_ || culling_results.batch_map != rhi::handles::INVALID_RESOURCE) {
         const u64 serial = device_->FrameSlotCompletions().Serial(resourceIndex);
         if (usedDynamic && !CommitStage3DynamicUbo(slice, serial)) {
             cmd_buffer->EndRenderPass();
@@ -3564,8 +3623,10 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
     DrawStreamingMeshes(cmd_buffer);
 
     cmd_buffer->DrawIndirect(culling_results.indirect_args_buffer, 0, 1);
+    DrawAdditionalClusters(device_, cmd_buffer, culling_results.additional_draws, draw_pipeline_layout_,
+                           currentFrame.extra_draw_sets, writes, compactClusterInfo, dynOffsets);
     if (pageOwner) pageOwner->RecordPageDraw(buffer_index);
-    results_.total_draw_calls = 1;
+    results_.total_draw_calls = 1 + static_cast<u32>(culling_results.additional_draws.size());
 
     cmd_buffer->EndRenderPass();
 
@@ -4057,7 +4118,7 @@ bool GPUDrivenDrawPipeline::InitializeShadowResources(u32 num_instances, u32 max
             {
                 rhi::BufferDesc desc{};
                 desc.size = max_clusters * sizeof(u32);
-                desc.bindFlags = (u32)rhi::BufferUsageFlags::Storage;
+                desc.bindFlags = (u32)(rhi::BufferUsageFlags::Storage | rhi::BufferUsageFlags::TransferSrc);
                 desc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
                 frame.visible_clusters_buffer[cascade] = device_->CreateBuffer(desc);
                 if (frame.visible_clusters_buffer[cascade] == rhi::handles::INVALID_RESOURCE) PRIMAL_SHADOW_INIT_FAIL();
@@ -4077,7 +4138,8 @@ bool GPUDrivenDrawPipeline::InitializeShadowResources(u32 num_instances, u32 max
             {
                 rhi::BufferDesc desc{};
                 desc.size = sizeof(u32) * 4; // IndirectDrawArgs
-                desc.bindFlags = (u32)(rhi::BufferUsageFlags::Indirect | rhi::BufferUsageFlags::Storage);
+                desc.bindFlags = (u32)(rhi::BufferUsageFlags::Indirect | rhi::BufferUsageFlags::Storage |
+                                       rhi::BufferUsageFlags::TransferSrc);
                 desc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
                 frame.indirect_draw_buffer[cascade] = device_->CreateBuffer(desc);
                 if (frame.indirect_draw_buffer[cascade] == rhi::handles::INVALID_RESOURCE) PRIMAL_SHADOW_INIT_FAIL();
@@ -4162,6 +4224,16 @@ void GPUDrivenDrawPipeline::ShutdownShadowResources() {
 
         // P4.2: 按级联循环销毁（原具名 _0/_1 分段销毁）
         for (u32 cascade = 0; cascade < ShadowFrameResources::kShadowCascades; ++cascade) {
+            for (auto set : frame.additional_sets[cascade]) device_->DestroyDescriptorSet(set);
+            for (const auto& batch : frame.additional_draws[cascade]) {
+                if (batch.visible_cluster_list_buffer != rhi::handles::INVALID_RESOURCE)
+                    device_->DestroyBuffer(batch.visible_cluster_list_buffer);
+                if (batch.indirect_args_buffer != rhi::handles::INVALID_RESOURCE)
+                    device_->DestroyBuffer(batch.indirect_args_buffer);
+            }
+            frame.additional_sets[cascade].clear();
+            frame.additional_draws[cascade].clear();
+            frame.active_draws[cascade] = 0;
             if (frame.shadow_depth_rt[cascade] != rhi::handles::INVALID_RESOURCE) { device_->DestroyTexture(frame.shadow_depth_rt[cascade]); frame.shadow_depth_rt[cascade] = rhi::handles::INVALID_RESOURCE; }
             if (frame.shadow_map[cascade] != rhi::handles::INVALID_RESOURCE) { device_->DestroyTexture(frame.shadow_map[cascade]); frame.shadow_map[cascade] = rhi::handles::INVALID_RESOURCE; }
             if (frame.shadow_moments[cascade] != rhi::handles::INVALID_RESOURCE) { device_->DestroyTexture(frame.shadow_moments[cascade]); frame.shadow_moments[cascade] = rhi::handles::INVALID_RESOURCE; }
@@ -4275,17 +4347,29 @@ bool GPUDrivenDrawPipeline::ExecuteShadowCulling(rhi::RHICommandBuffer* cmd_buff
                                                    u32 buffer_index) {
     if (!shadow_initialized_ || !cmd_buffer) return false;
     if (cascade_index >= ShadowFrameResources::kShadowCascades) return false;
+    const u32 bi = buffer_index % 3;
+    auto& frame = shadow_frames_[bi];
+    frame.active_draws[cascade_index] = 0;
+    const bool batched = IsBatchingEnabled();
 
     // T4.6.5 part 24.1 (B4 fix): mirror Execute's empty-scene guard. Without
     // this, ExecuteShadowRaster's "geometry buffers not ready" path fires per
     // cascade per frame even though Execute() is now clean.
-    if (scene_snapshot.GetInstanceCount() == 0) return true;
+    if (scene_snapshot.GetInstanceCount() == 0) {
+        if (!batched) return true;
+        auto* args = static_cast<u32*>(device_->MapBuffer(frame.indirect_draw_buffer[cascade_index], 0, 4 * sizeof(u32)));
+        if (!args) return false;
+        args[0] = kMeshletMaxTriangles * 3;
+        args[1] = args[2] = args[3] = 0;
+        device_->UnmapBuffer(frame.indirect_draw_buffer[cascade_index]);
+        frame.active_draws[cascade_index] = 1;
+        return true;
+    }
 
     // Ensure global geometry buffers are built before shadow passes run
     if (!TryUpdateGeometryData(scene_snapshot)) return false;
 
-    u32 bi = buffer_index % 3;
-    auto& frame = shadow_frames_[bi];
+    if (batched && (!shadow_max_clusters_ || !cpu_cluster_meshlets_valid_)) return false;
 
     const auto& instances = scene_snapshot.GetInstanceData();
     const math::m4x4& lightVP = (cascade_index == 0) ? light_data.shadowMatrix0 : light_data.shadowMatrix1;
@@ -4314,6 +4398,9 @@ bool GPUDrivenDrawPipeline::ExecuteShadowCulling(rhi::RHICommandBuffer* cmd_buff
     // Dawn Storage buffers are GPU-only; MapBuffer returns zeroed staging,
     // and Unmap uploads those zeros back — clobbering the meshlet data.
     u32 totalMeshlets = 0;
+    size_t rawMeshlets = 0;
+    u32 drawCount = 1;
+    u32 tailId = 0;
     {
         if (!cpu_meshlet_cache_.empty()) {
             const auto* meshlets = cpu_meshlet_cache_.data();
@@ -4439,13 +4526,59 @@ bool GPUDrivenDrawPipeline::ExecuteShadowCulling(rhi::RHICommandBuffer* cmd_buff
             // Sort for deterministic ordering
             std::sort(visibleClusters.begin(), visibleClusters.end());
 
-            totalMeshlets = std::min(static_cast<u32>(visibleClusters.size()), shadow_max_clusters_);
+            rawMeshlets = visibleClusters.size();
+            if (rawMeshlets) tailId = visibleClusters.back();
+            totalMeshlets = static_cast<u32>(std::min(rawMeshlets, size_t(shadow_max_clusters_)));
+            if (batched && rawMeshlets) {
+                drawCount = static_cast<u32>((rawMeshlets - 1) / shadow_max_clusters_ + 1);
+                auto& draws = frame.additional_draws[cascade_index];
+                auto& sets = frame.additional_sets[cascade_index];
+                while (draws.size() < drawCount - 1) {
+                    rhi::BufferDesc desc{};
+                    desc.size = u64(shadow_max_clusters_) * sizeof(u32);
+                    desc.bindFlags = u32(rhi::BufferUsageFlags::Storage | rhi::BufferUsageFlags::TransferSrc);
+                    desc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
+                    const auto list = device_->CreateBuffer(desc);
+                    if (list == rhi::handles::INVALID_RESOURCE) return false;
+                    desc.size = 4 * sizeof(u32);
+                    desc.bindFlags = u32(rhi::BufferUsageFlags::Indirect | rhi::BufferUsageFlags::Storage |
+                                         rhi::BufferUsageFlags::TransferSrc);
+                    const auto args = device_->CreateBuffer(desc);
+                    const auto set = args == rhi::handles::INVALID_RESOURCE
+                        ? rhi::handles::INVALID_DESCRIPTOR_SET
+                        : device_->CreateDescriptorSet({shadow_depth_set_layout_});
+                    if (args == rhi::handles::INVALID_RESOURCE || set == rhi::handles::INVALID_DESCRIPTOR_SET) {
+                        device_->DestroyBuffer(list);
+                        if (args != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(args);
+                        return false;
+                    }
+                    draws.push_back({list, args});
+                    sets.push_back(set);
+                }
+                for (u32 b = 1; b < drawCount; ++b) {
+                    const size_t offset = size_t(b) * shadow_max_clusters_;
+                    const u32 count = static_cast<u32>(std::min(rawMeshlets - offset, size_t(shadow_max_clusters_)));
+                    const auto& draw = draws[b - 1];
+                    void* list = device_->MapBuffer(draw.visible_cluster_list_buffer, 0, u64(count) * sizeof(u32));
+                    if (!list) return false;
+                    memcpy(list, visibleClusters.data() + offset, u64(count) * sizeof(u32));
+                    device_->UnmapBuffer(draw.visible_cluster_list_buffer);
+                    auto* args = static_cast<u32*>(device_->MapBuffer(draw.indirect_args_buffer, 0, 4 * sizeof(u32)));
+                    if (!args) return false;
+                    args[0] = kMeshletMaxTriangles * 3;
+                    args[1] = count;
+                    args[2] = args[3] = 0;
+                    device_->UnmapBuffer(draw.indirect_args_buffer);
+                }
+            }
 
             // TEMP DIAGNOSTIC
             static u32 cullDiag = 0;
             if (cullDiag < 6) {
                 PRIMAL_LOG_STREAM(Info, "Render") << "[CullDiag] cascade=" << cascade_index << " instances=" << instances.size()
-                          << " visibleClusters=" << totalMeshlets << std::endl;
+                          << " visibleClusters=" << totalMeshlets << " raw=" << rawMeshlets
+                          << " issued=" << (batched ? rawMeshlets : totalMeshlets)
+                          << " batches=" << drawCount << " tail=" << tailId << std::endl;
                 cullDiag++;
             }
 
@@ -4471,6 +4604,31 @@ bool GPUDrivenDrawPipeline::ExecuteShadowCulling(rhi::RHICommandBuffer* cmd_buff
             p[2] = 0;                  // vertexStart
             p[3] = 0;                  // baseInstance
             device_->UnmapBuffer(frame.indirect_draw_buffer[cascade_index]);
+        }
+    }
+
+    frame.active_draws[cascade_index] = drawCount;
+    if (batched) {
+        cmd_buffer->MemoryBarrier(rhi::PipelineStage::Host,
+                                  rhi::PipelineStage::VertexShader | rhi::PipelineStage::DrawIndirect,
+                                  rhi::AccessFlag::HostWrite,
+                                  rhi::AccessFlag::ShaderRead | rhi::AccessFlag::IndirectCommandRead);
+    }
+    if (batched && lumencompare::enabled && lumencompare::Selected("Shadow.Order")) {
+        cmd_buffer->MemoryBarrier(rhi::PipelineStage::Host, rhi::PipelineStage::Transfer,
+                                  rhi::AccessFlag::HostWrite, rhi::AccessFlag::TransferRead);
+        for (u32 b = 0; b < drawCount; ++b) {
+            const size_t offset = size_t(b) * shadow_max_clusters_;
+            const u32 count = static_cast<u32>(std::min(rawMeshlets - offset, size_t(shadow_max_clusters_)));
+            const auto suffix = "-b" + std::to_string(b);
+            const auto prefix = "c" + std::to_string(cascade_index) + suffix;
+            const auto list = b ? frame.additional_draws[cascade_index][b - 1].visible_cluster_list_buffer
+                                : frame.visible_clusters_buffer[cascade_index];
+            const auto args = b ? frame.additional_draws[cascade_index][b - 1].indirect_args_buffer
+                                : frame.indirect_draw_buffer[cascade_index];
+            lumencompare::BufferSlice(device_, cmd_buffer, "Shadow.Order", prefix + "-draw", args, 0, 4 * sizeof(u32));
+            if (count) lumencompare::BufferSlice(device_, cmd_buffer, "Shadow.Order", prefix + "-ids",
+                                                 list, 0, u64(count) * sizeof(u32));
         }
     }
 
@@ -4591,6 +4749,10 @@ bool GPUDrivenDrawPipeline::ExecuteShadowRaster(rhi::RHICommandBuffer* cmd_buffe
 
     // DrawIndirect using the indirect args from culling pass
     cmd_buffer->DrawIndirect(frame.indirect_draw_buffer[cascade_index], 0, 1);
+    const size_t extra = frame.active_draws[cascade_index] ? frame.active_draws[cascade_index] - 1 : 0;
+    DrawAdditionalClusters(device_, cmd_buffer, {frame.additional_draws[cascade_index].data(), extra},
+                           shadow_depth_layout_, {frame.additional_sets[cascade_index].data(), extra},
+                           {writes, bindingCount}, bufInfos[1]);
 
     cmd_buffer->EndRenderPass();
 
@@ -4604,6 +4766,10 @@ bool GPUDrivenDrawPipeline::ExecuteShadowMomentsRaster(rhi::RHICommandBuffer* cm
     if (!shadow_initialized_ || !cmd_buffer) return false;
     if (cascade_index >= ShadowFrameResources::kShadowCascades) return false;
     if (shadow_moments_pipeline_ == rhi::handles::INVALID_PIPELINE) return false;
+    if (IsBatchingEnabled() && HasWorldMaskedMaterials()) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "[Shadow] Batched VSM has no masked fragment stage";
+        return false;
+    }
 
     u32 bi = buffer_index % 3;
     auto& frame = shadow_frames_[bi];
@@ -4618,7 +4784,7 @@ bool GPUDrivenDrawPipeline::ExecuteShadowMomentsRaster(rhi::RHICommandBuffer* cm
         global_meshlet_vertices_buffer_ == rhi::handles::INVALID_RESOURCE ||
         global_meshlet_triangles_buffer_ == rhi::handles::INVALID_RESOURCE ||
         global_vertex_buffer_ == rhi::handles::INVALID_RESOURCE) {
-        return true;
+        return false;
     }
 
     // Upload ShadowDepthUniforms — identical layout to the depth-only path;
@@ -4634,10 +4800,9 @@ bool GPUDrivenDrawPipeline::ExecuteShadowMomentsRaster(rhi::RHICommandBuffer* cm
     depthCB.padding[0] = depthCB.padding[1] = depthCB.padding[2] = 0;
 
     void* mapped = device_->MapBuffer(frame.shadow_depth_cb[cascade_index]);
-    if (mapped) {
-        memcpy(mapped, &depthCB, sizeof(ShadowDepthCB));
-        device_->UnmapBuffer(frame.shadow_depth_cb[cascade_index]);
-    }
+    if (!mapped) return false;
+    memcpy(mapped, &depthCB, sizeof(ShadowDepthCB));
+    device_->UnmapBuffer(frame.shadow_depth_cb[cascade_index]);
 
     rhi::DescriptorBufferInfo bufInfos[8];
     rhi::WriteDescriptorSet writes[8];
@@ -4687,6 +4852,10 @@ bool GPUDrivenDrawPipeline::ExecuteShadowMomentsRaster(rhi::RHICommandBuffer* cm
     cmd_buffer->BindDescriptorSets(rhi::PipelineBindPoint::Graphics, shadow_depth_layout_, 0, 1, &dsHandle, 0, nullptr);
 
     cmd_buffer->DrawIndirect(frame.indirect_draw_buffer[cascade_index], 0, 1);
+    const size_t extra = frame.active_draws[cascade_index] ? frame.active_draws[cascade_index] - 1 : 0;
+    DrawAdditionalClusters(device_, cmd_buffer, {frame.additional_draws[cascade_index].data(), extra},
+                           shadow_depth_layout_, {frame.additional_sets[cascade_index].data(), extra},
+                           writes, bufInfos[1]);
 
     cmd_buffer->EndRenderPass();
 

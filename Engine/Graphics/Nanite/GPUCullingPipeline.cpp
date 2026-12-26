@@ -1,4 +1,5 @@
 #include "GPUCullingPipeline.h"
+#include "ClusterBatchPlan.h"
 #include "Graphics/RenderGraph/LumenCompareCapture.h"
 #include "GPUDrivenDrawPipeline.h"
 #include "HZBSystem.h"
@@ -440,6 +441,17 @@ void GPUCullingPipeline::Shutdown() {
         }
     }
     
+    for (auto& slot : batches_) {
+        for (const auto& batch : slot) {
+            if (batch.set != rhi::handles::INVALID_DESCRIPTOR_SET) device_->DestroyDescriptorSet(batch.set);
+            for (auto buffer : {batch.instances, batch.map, batch.constants,
+                                batch.draw.visible_cluster_list_buffer, batch.draw.indirect_args_buffer}) {
+                if (buffer != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(buffer);
+            }
+        }
+        slot.clear();
+    }
+
     // Destroy triple-buffered frame resources
     for (auto& frame_res : frame_resources_) {
         if (frame_res.instance_visibility_buffer != rhi::handles::INVALID_RESOURCE) {
@@ -556,13 +568,30 @@ void GPUCullingPipeline::Shutdown() {
     initialized_ = false;
 }
 
+bool GPUCullingPipeline::NeedsBatches(const RenderSceneSnapshot& snapshot) const {
+    return snapshot.GetClusterRefCount() > std::min(allocated_clusters_, config_.max_clusters_per_dispatch) ||
+           snapshot.GetInstanceCount() > std::min(allocated_instances_, config_.max_instances_per_dispatch);
+}
+
+bool GPUCullingPipeline::CanBatch(const RenderSceneSnapshot& snapshot) const {
+    if (!initialized_ || !config_.enable_gpu_culling || !stable_compaction_ ||
+        !config_.max_clusters_per_dispatch || !config_.max_instances_per_dispatch ||
+        snapshot.NeedsFullRebuild() || snapshot.HasPendingGeometry()) return false;
+    const auto platform = device_->GetPlatform();
+    // The global tables remain single bindings. Respect the existing shader
+    // ABI limits even though the visibility ID alone has 24 cluster bits.
+    return (platform == rhi::RHIPlatform::Metal || platform == rhi::RHIPlatform::Vulkan) &&
+           snapshot.GetClusterRefCount() <= kMaxClusters && snapshot.GetInstanceCount() <= kMaxInstances &&
+           gpuDrawPipeline_ && gpuDrawPipeline_->GetCullingMeshletCount(snapshot);
+}
+
 bool GPUCullingPipeline::FitsDispatch(const RenderSceneSnapshot& snapshot) const {
     if (!snapshot.GetInstanceCount() || !snapshot.GetClusterRefCount()) return true;
     // A non-empty GPU draw always requires an initialized indirect command.
     if (!initialized_ || !config_.enable_gpu_culling) return false;
+    if (!NeedsBatches(snapshot)) return true;
     const u32 clusters = std::min(allocated_clusters_, config_.max_clusters_per_dispatch);
     const u32 instances = std::min(allocated_instances_, config_.max_instances_per_dispatch);
-    if (snapshot.GetClusterRefCount() <= clusters && snapshot.GetInstanceCount() <= instances) return true;
     PRIMAL_LOG_STREAM(Error, "Render") << "[GPUCulling] refusing out-of-range dispatch clusters="
         << snapshot.GetClusterRefCount() << "/" << clusters
         << " instances=" << snapshot.GetInstanceCount() << "/" << instances;
@@ -589,6 +618,171 @@ void GPUCullingPipeline::ReadIndirectCount(u32 slot, u32 sourceClusters, bool wa
             << " serial=" << device_->FrameSlotCompletions().Serial(slot);
     }
     device_->UnmapBuffer(staging);
+}
+
+bool GPUCullingPipeline::UploadSnapshot(rhi::RHICommandBuffer* cmdBuffer, const RenderSceneSnapshot& snapshot) {
+    // Publish host-written snapshot staging data. Snapshot destinations are
+    // reused across frames, after prior copies and culling shader reads.
+    cmdBuffer->MemoryBarrier(
+        rhi::PipelineStage::Host | rhi::PipelineStage::Transfer | rhi::PipelineStage::ComputeShader,
+        rhi::PipelineStage::ComputeShader | rhi::PipelineStage::Transfer,
+        rhi::AccessFlag::HostWrite | rhi::AccessFlag::TransferWrite | rhi::AccessFlag::ShaderRead,
+        rhi::AccessFlag::ShaderRead | rhi::AccessFlag::TransferRead | rhi::AccessFlag::TransferWrite
+    );
+
+    // Properly upload snapshot data from staging buffers to GPU buffers
+    // This fixes the fundamental issue where data was stuck in staging buffers
+    // Note: We need const_cast because UploadToGPUBuffers is not const (it performs GPU operations)
+    if (!const_cast<RenderSceneSnapshot&>(snapshot).UploadToGPUBuffers(cmdBuffer)) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "GPUCullingPipeline: Failed to upload snapshot data to GPU" << std::endl;
+        return false;
+    }
+
+    // A D3D12 UAV barrier alone cannot publish COPY_DEST buffers as SRVs.
+    cmdBuffer->RequireBufferState(snapshot.GetInstanceBuffer(), rhi::ResourceState::ShaderResource);
+    cmdBuffer->RequireBufferState(snapshot.GetClusterRefBuffer(), rhi::ResourceState::ShaderResource);
+    cmdBuffer->MemoryBarrier(
+        rhi::PipelineStage::Transfer,
+        rhi::PipelineStage::ComputeShader,
+        rhi::AccessFlag::TransferWrite,
+        rhi::AccessFlag::ShaderRead
+    );
+    return true;
+}
+
+bool GPUCullingPipeline::ReserveBatch(BatchResources& batch, u32 instances, u32 clusters, bool first) {
+    if (batch.set == rhi::handles::INVALID_DESCRIPTOR_SET) {
+        batch.set = device_->CreateDescriptorSet({culling_descriptor_layout_});
+        if (batch.set == rhi::handles::INVALID_DESCRIPTOR_SET) return false;
+    }
+
+    const auto allocate = [&](rhi::ResourceHandle& buffer, u64 size, rhi::ResourceUsage usage,
+                              rhi::BufferType type = rhi::BufferType::Structured) {
+        rhi::BufferDesc desc{};
+        desc.size = size;
+        desc.type = type;
+        desc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
+        desc.bindFlags = static_cast<u32>(usage) | static_cast<u32>(rhi::BufferUsageFlags::TransferDst);
+        const auto next = device_->CreateBuffer(desc);
+        if (next == rhi::handles::INVALID_RESOURCE) return false;
+        if (buffer != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(buffer);
+        buffer = next;
+        return true;
+    };
+    using Usage = rhi::ResourceUsage;
+    if (instances > batch.instanceCapacity) {
+        if (!allocate(batch.instances, sizeof(InstanceData) * instances, Usage::ShaderResource)) return false;
+        batch.instanceCapacity = instances;
+    }
+    if (clusters > batch.clusterCapacity) {
+        if (!allocate(batch.map, sizeof(ClusterMapEntry) * clusters, Usage::ShaderResource) ||
+            (!first && !allocate(batch.draw.visible_cluster_list_buffer, sizeof(u32) * clusters, Usage::UnorderedAccess)))
+            return false;
+        batch.clusterCapacity = clusters;
+    }
+    if (!first) {
+        if (batch.constants == rhi::handles::INVALID_RESOURCE &&
+            !allocate(batch.constants, sizeof(CullingConstants), Usage::ConstantBuffer, rhi::BufferType::Constant))
+            return false;
+        if (batch.draw.indirect_args_buffer == rhi::handles::INVALID_RESOURCE &&
+            !allocate(batch.draw.indirect_args_buffer, 5 * sizeof(u32), Usage::UnorderedAccess | Usage::IndirectArg))
+            return false;
+    }
+    return true;
+}
+
+bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const RenderSceneSnapshot& snapshot,
+                                         const math::m4x4& view, const math::m4x4& projection, u32 slot) {
+    results_ = {};
+    if (!initialized_ || slot >= batches_.size() || snapshot.NeedsFullRebuild()) return false;
+    if (!snapshot.GetClusterRefCount()) return !snapshot.HasPendingGeometry();
+    if (!CanBatch(snapshot) || !gpuDrawPipeline_->CanRecordSlot(slot)) return false;
+    if (!cmd || cmd->GetType() != rhi::CommandQueueType::Graphics ||
+        cmd->GetState() != rhi::CommandBufferState::Recording ||
+        snapshot.GetInstanceBuffer() == rhi::handles::INVALID_RESOURCE ||
+        snapshot.GetClusterRefBuffer() == rhi::handles::INVALID_RESOURCE) return false;
+
+    if (const char* force = std::getenv("PRIMAL_CULL_FORCEPASS"); force && *force == '1')
+        force_pass_all_debug_ = true;
+    auto constants = MakeCullingConstants(snapshot, view, projection, projection * view, extract_camera_position(view), slot);
+    if (constants.enable_occlusion_culling && (!hzb_system_->IsReady() ||
+        hzb_system_->GetHZBTexture() == rhi::handles::INVALID_RESOURCE ||
+        hzb_system_->GetHZBTexture() == hiz_buffer_)) return false;
+    constants.enable_debug_output = 0;
+    const auto& source = snapshot.GetInstanceData();
+    const std::span<const InstanceData> instances{source.data(), source.size()};
+    const auto meshlets = gpuDrawPipeline_->GetClusterMeshletIndices();
+    if (meshlets.size() != snapshot.GetClusterRefCount() || !UploadSnapshot(cmd, snapshot)) return false;
+
+    CullingResults pending;
+    auto& retained = batches_[slot];
+    u32 index = 0;
+    const auto record = [&](const ClusterBatch& batch) {
+        constants.instance_count = static_cast<u32>(batch.segments.size());
+        constants.cluster_count = batch.cluster_count;
+        constants.global_cluster_base = static_cast<u32>(batch.global_base);
+        if (index == retained.size()) retained.emplace_back();
+        auto& storage = retained[index];
+        if (!ReserveBatch(storage, constants.instance_count, constants.cluster_count, index == 0)) return false;
+
+        auto frame = frame_resources_[slot];
+        if (index) {
+            frame.culling_constants_buffer = storage.constants;
+            frame.visible_cluster_list_buffer = storage.draw.visible_cluster_list_buffer;
+            frame.indirect_args_buffer = storage.draw.indirect_args_buffer;
+        }
+        auto* localInstances = static_cast<InstanceData*>(device_->MapBuffer(storage.instances));
+        if (!localInstances) return false;
+        auto* localMap = static_cast<ClusterMapEntry*>(device_->MapBuffer(storage.map));
+        const bool packed = localMap && batch.Pack(instances, meshlets,
+            {localInstances, constants.instance_count}, {localMap, constants.cluster_count});
+        if (localMap) device_->UnmapBuffer(storage.map);
+        device_->UnmapBuffer(storage.instances);
+        if (!packed || !WriteBuffer(frame.culling_constants_buffer, &constants, sizeof(constants))) return false;
+
+        WriteCullingDescriptors(slot, frame, storage.set, storage.instances, snapshot.GetClusterRefBuffer(),
+                                gpuDrawPipeline_->GetGlobalMeshletBuffer(), storage.map);
+        // The next reset overwrites visibility rows and both counters, including
+        // the count read by Stage 7. Inputs and constants are host-written.
+        cmd->MemoryBarrier(rhi::PipelineStage::Host | rhi::PipelineStage::ComputeShader,
+                           rhi::PipelineStage::ComputeShader,
+                           rhi::AccessFlag::HostWrite | rhi::AccessFlag::ShaderRead | rhi::AccessFlag::ShaderWrite,
+                           rhi::AccessFlag::UniformRead | rhi::AccessFlag::ShaderRead | rhi::AccessFlag::ShaderWrite);
+        const Dispatch dispatch{storage.set, constants.instance_count, constants.cluster_count};
+        if (!Stage0_ResetBuffers(cmd, dispatch) || !Stage1_FrustumCulling(cmd, dispatch) ||
+            !Stage4_ClusterExpansion(cmd, dispatch) ||
+            (constants.enable_occlusion_culling && !Stage5_OcclusionCulling(cmd, dispatch)) ||
+            !Stage6_Compaction(cmd, dispatch) || !Stage7_BuildIndirectCommands(cmd, dispatch)) return false;
+        if (lumencompare::enabled && lumencompare::Selected("Culling.Order")) {
+            const auto suffix = "-" + std::to_string(index);
+            lumencompare::BufferSlice(device_, cmd, "Culling.Order", "draw" + suffix,
+                                      frame.indirect_args_buffer, 0, 4 * sizeof(u32));
+            lumencompare::BufferSlice(device_, cmd, "Culling.Order", "ids" + suffix,
+                                      frame.visible_cluster_list_buffer, 0, u64(batch.cluster_count) * sizeof(u32));
+        }
+        if (index) pending.additional_draws.push_back(storage.draw);
+        ++index;
+        return true;
+    };
+
+    if (!ForEachClusterBatch(instances, meshlets.size(),
+                             std::min(allocated_instances_, config_.max_instances_per_dispatch),
+                             std::min(allocated_clusters_, config_.max_clusters_per_dispatch), record)) return false;
+    cmd->MemoryBarrier(rhi::PipelineStage::ComputeShader,
+                       rhi::PipelineStage::DrawIndirect | rhi::PipelineStage::VertexShader,
+                       rhi::AccessFlag::ShaderWrite,
+                       rhi::AccessFlag::IndirectCommandRead | rhi::AccessFlag::ShaderRead);
+    // Like Execute, the counts are upper bounds. The per-draw indirect args
+    // contain actual counts. Never publish the final batch's scratch as a full frame.
+    pending.visible_cluster_count = snapshot.GetClusterRefCount();
+    pending.batch_map = gpuDrawPipeline_->GetClusterMapBuffer();
+    pending.batch_instances = gpuDrawPipeline_->GetGlobalInstanceDataBuffer();
+    pending.visible_instance_count = snapshot.GetInstanceCount();
+    pending.visible_cluster_list_buffer = frame_resources_[slot].visible_cluster_list_buffer;
+    pending.indirect_args_buffer = frame_resources_[slot].indirect_args_buffer;
+    current_frame_resource_ = slot;
+    results_ = std::move(pending);
+    return true;
 }
 
 bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
@@ -680,32 +874,7 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
             ReadIndirectCount(bufferIndex, *count, false);
     }
 
-    // Publish host-written snapshot staging data. Snapshot destinations are
-    // reused across frames, after prior copies and culling shader reads.
-    cmdBuffer->MemoryBarrier(
-        rhi::PipelineStage::Host | rhi::PipelineStage::Transfer | rhi::PipelineStage::ComputeShader,
-        rhi::PipelineStage::ComputeShader | rhi::PipelineStage::Transfer,
-        rhi::AccessFlag::HostWrite | rhi::AccessFlag::TransferWrite | rhi::AccessFlag::ShaderRead,
-        rhi::AccessFlag::ShaderRead | rhi::AccessFlag::TransferRead | rhi::AccessFlag::TransferWrite
-    );
-
-    // Properly upload snapshot data from staging buffers to GPU buffers
-    // This fixes the fundamental issue where data was stuck in staging buffers
-    // Note: We need const_cast because UploadToGPUBuffers is not const (it performs GPU operations)
-    if (!const_cast<RenderSceneSnapshot&>(snapshot).UploadToGPUBuffers(cmdBuffer)) {
-        PRIMAL_LOG_STREAM(Error, "Render") << "GPUCullingPipeline: Failed to upload snapshot data to GPU" << std::endl;
-        return false;
-    }
-
-    // A D3D12 UAV barrier alone cannot publish COPY_DEST buffers as SRVs.
-    cmdBuffer->RequireBufferState(snapshot.GetInstanceBuffer(), rhi::ResourceState::ShaderResource);
-    cmdBuffer->RequireBufferState(snapshot.GetClusterRefBuffer(), rhi::ResourceState::ShaderResource);
-    cmdBuffer->MemoryBarrier(
-        rhi::PipelineStage::Transfer,
-        rhi::PipelineStage::ComputeShader,
-        rhi::AccessFlag::TransferWrite,
-        rhi::AccessFlag::ShaderRead
-    );
+    if (!UploadSnapshot(cmdBuffer, snapshot)) return false;
 
     // An old pair may be retired by the draw pass later in this recording.
     // Even when the shader skips its reads the descriptor sources must stay
@@ -750,7 +919,8 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
     }
 
     // Update culling constants data
-    if (!UpdateCullingDescriptorSet(snapshot, viewMatrix, projectionMatrix, viewProjection, cameraPos, bufferIndex)) {
+    const auto constants = MakeCullingConstants(snapshot, viewMatrix, projectionMatrix, viewProjection, cameraPos, bufferIndex);
+    if (!WriteBuffer(current_frame_res.culling_constants_buffer, &constants, sizeof(constants))) {
         PRIMAL_LOG_STREAM(Error, "Render") << "GPUCullingPipeline: Failed to update culling constants" << std::endl;
         return false;
     }
@@ -782,7 +952,8 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
     // if (frameIndex == 0) {
     //     std::cout << "[GPUCulling] Stage0: GPU Buffer Reset (EVERY FRAME)" << std::endl;
     // }
-    if (!Stage0_ResetBuffers(cmdBuffer, snapshot, bufferIndex)) {
+    const Dispatch dispatch{GetCurrentFrameDescriptorSet(bufferIndex), instanceCount, clusterCount};
+    if (!Stage0_ResetBuffers(cmdBuffer, dispatch)) {
         PRIMAL_LOG_STREAM(Error, "Render") << "GPUCullingPipeline: Stage 0 failed" << std::endl;
         return false;
     }
@@ -806,7 +977,7 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
             if (len > 1e-8f) { p.x /= len; p.y /= len; p.z /= len; p.w /= len; }
             return p;
         };
-        // 与 UpdateCullingConstants 相同的投影实测法（列主序索引同上）
+        // 与 MakeCullingConstants 相同的投影实测法（列主序索引同上）
         auto clipDepthP = [&projectionMatrix](float z) {
             const float zc = math::elem(projectionMatrix, 2, 2) * z + math::elem(projectionMatrix, 3, 2);
             const float wc = math::elem(projectionMatrix, 2, 3) * z + math::elem(projectionMatrix, 3, 3);
@@ -820,7 +991,7 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
             const math::v4 vc = viewMatrix * math::v4{c.x, c.y, c.z, 1.0f};
             const float viewZ = vc.z * fwdSign; // 统一"前方为正"
             const bool nearCull = (viewZ + r) < 0.0f;
-            const bool farCull = (viewZ > 1000.0f + r); // far_plane 与 UpdateCullingConstants 的 1000 硬编码一致
+            const bool farCull = (viewZ > 1000.0f + r); // far_plane 与 MakeCullingConstants 的 1000 硬编码一致
             float side[4]; bool sideCull = false; int sidePlane = -1;
             for (int k = 0; k < 4; ++k) {
                 const math::v4 pl = mkPlane(k / 2, (k % 2 == 0) ? 1.0f : -1.0f);
@@ -840,14 +1011,14 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
         }
     }
 
-    if (!Stage1_FrustumCulling(cmdBuffer, snapshot, viewProjection, bufferIndex)) {
+    if (!Stage1_FrustumCulling(cmdBuffer, dispatch)) {
         PRIMAL_LOG_STREAM(Error, "Render") << "GPUCullingPipeline: Stage 1 failed" << std::endl;
         return false;
     }
 
     // Distance filtering and LOD selection are not scheduled in this pipeline.
     // === STAGE 4: Cluster Expansion ===
-    if (!Stage4_ClusterExpansion(cmdBuffer, snapshot, bufferIndex)) {
+    if (!Stage4_ClusterExpansion(cmdBuffer, dispatch)) {
         PRIMAL_LOG_STREAM(Error, "Render") << "GPUCullingPipeline: Stage 4 failed" << std::endl;
         return false;
     }
@@ -862,7 +1033,7 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
     if (occlusionEnabled) {
         if (!hzb_system_->IsReady() || bound_hzb_[bufferIndex] == hiz_buffer_ ||
             bound_hzb_[bufferIndex] != hzb_system_->GetHZBTexture()) return false;
-        if (!Stage5_OcclusionCulling(cmdBuffer, snapshot, bufferIndex)) {
+        if (!Stage5_OcclusionCulling(cmdBuffer, dispatch)) {
             PRIMAL_LOG_STREAM(Error, "Render") << "GPUCullingPipeline: Stage 5 failed" << std::endl;
             return false;
         }
@@ -875,7 +1046,7 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
     // if (frameIndex == 0) {
     //     std::cout << "[GPUCulling] Stage6: GPU Visible List Compaction" << std::endl;
     // }
-    if (!Stage6_Compaction(cmdBuffer, snapshot, bufferIndex)) {
+    if (!Stage6_Compaction(cmdBuffer, dispatch)) {
         PRIMAL_LOG_STREAM(Error, "Render") << "GPUCullingPipeline: Stage 6 failed" << std::endl;
         return false;
     }
@@ -884,7 +1055,7 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
     // if (frameIndex == 0) {
     //     std::cout << "[GPUCulling] Stage7: GPU Build Indirect Commands" << std::endl;
     // }
-    if (!Stage7_BuildIndirectCommands(cmdBuffer, snapshot, bufferIndex)) {
+    if (!Stage7_BuildIndirectCommands(cmdBuffer, dispatch)) {
         PRIMAL_LOG_STREAM(Error, "Render") << "GPUCullingPipeline: Stage 7 failed" << std::endl;
         return false;
     }
@@ -988,15 +1159,13 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
     return true;
 }
 
-bool GPUCullingPipeline::Stage0_ResetBuffers(rhi::RHICommandBuffer* cmdBuffer,
-                                             const RenderSceneSnapshot& snapshot,
-                                             u32 bufferIndex) {
+bool GPUCullingPipeline::Stage0_ResetBuffers(rhi::RHICommandBuffer* cmdBuffer, const Dispatch& dispatch) {
     if (reset_buffers_pipeline_ == rhi::handles::INVALID_PIPELINE) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[GPUCulling] Reset buffers pipeline not available" << std::endl;
         return false;
     }
 
-    const u32 instanceCount = snapshot.GetInstanceCount();
+    const u32 instanceCount = dispatch.instances;
     if (instanceCount == 0) {
         return true; // Nothing to reset
     }
@@ -1004,7 +1173,7 @@ bool GPUCullingPipeline::Stage0_ResetBuffers(rhi::RHICommandBuffer* cmdBuffer,
     // Bind compute pipeline and descriptor sets
     cmdBuffer->BindComputePipeline(reset_buffers_pipeline_);
 
-    rhi::DescriptorSetHandle current_descriptor_set = GetCurrentFrameDescriptorSet(bufferIndex);
+    rhi::DescriptorSetHandle current_descriptor_set = dispatch.set;
     if (current_descriptor_set != rhi::handles::INVALID_DESCRIPTOR_SET) {
         const rhi::DescriptorSetHandle descriptor_sets[] = { current_descriptor_set };
         cmdBuffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute,
@@ -1013,9 +1182,8 @@ bool GPUCullingPipeline::Stage0_ResetBuffers(rhi::RHICommandBuffer* cmdBuffer,
                                        0, nullptr);
     }
 
-    // Stage 0 resets only the active prefixes. FitsDispatch checked both
-    // counts, even when SetConfig raised the requested allocation size.
-    const u32 threadGroups = (std::max(instanceCount, snapshot.GetClusterRefCount()) + 63u) / 64u;
+    // Both dispatch entry points bound these prefixes by physical capacity.
+    const u32 threadGroups = (std::max(instanceCount, dispatch.clusters) + 63u) / 64u;
     cmdBuffer->Dispatch(threadGroups, 1, 1);
 
     // CRITICAL: Add memory barrier to ensure buffer clears are visible to subsequent stages
@@ -1031,16 +1199,13 @@ bool GPUCullingPipeline::Stage0_ResetBuffers(rhi::RHICommandBuffer* cmdBuffer,
     return true;
 }
 
-bool GPUCullingPipeline::Stage1_FrustumCulling(rhi::RHICommandBuffer* cmdBuffer,
-                                               const RenderSceneSnapshot& snapshot,
-                                               const math::m4x4& viewProjection,
-                                               u32 bufferIndex) {
+bool GPUCullingPipeline::Stage1_FrustumCulling(rhi::RHICommandBuffer* cmdBuffer, const Dispatch& dispatch) {
     if (frustum_culling_pipeline_ == rhi::handles::INVALID_PIPELINE) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[GPUCulling] Frustum culling pipeline not available" << std::endl;
         return false;
     }
 
-    const u32 instanceCount = snapshot.GetInstanceCount();
+    const u32 instanceCount = dispatch.instances;
     if (instanceCount == 0) {
         results_.visible_instance_count = 0;
         return true;
@@ -1058,7 +1223,7 @@ bool GPUCullingPipeline::Stage1_FrustumCulling(rhi::RHICommandBuffer* cmdBuffer,
     // Bind compute pipeline and descriptor sets
     cmdBuffer->BindComputePipeline(frustum_culling_pipeline_);
 
-    rhi::DescriptorSetHandle current_descriptor_set = GetCurrentFrameDescriptorSet(bufferIndex);
+    rhi::DescriptorSetHandle current_descriptor_set = dispatch.set;
     if (current_descriptor_set != rhi::handles::INVALID_DESCRIPTOR_SET) {
         const rhi::DescriptorSetHandle descriptor_sets[] = { current_descriptor_set };
         cmdBuffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute,
@@ -1232,7 +1397,7 @@ void GPUCullingPipeline::StreamingFeedback(rhi::RHICommandBuffer* cmdBuffer,
     // Actually, looking at culling constants, they use a member buffer. Let's create one for streaming too if it doesn't exist.
     // But for this quick fix to test the hypothesis:
     // We will assume the RHI handles deferred destruction or we should use a proper management.
-    // Let's look at how UpdateCullingConstants works - it uses frame_resources_[...].culling_constants_buffer.
+    // Culling uniforms use frame_resources_[...].culling_constants_buffer.
     // We should probably add a streaming_constants_buffer to FrameResources.
     
     // For now, I'll assume the immediate destruction is indeed the problem.
@@ -1408,8 +1573,13 @@ bool GPUCullingPipeline::CreateDescriptorSets(const RenderSceneSnapshot& snapsho
 
 void GPUCullingPipeline::WriteCullingDescriptors(u32 slot, const RenderSceneSnapshot& snapshot,
                                                  rhi::ResourceHandle meshlets, rhi::ResourceHandle clusterMap) {
-    const auto& frame = frame_resources_[slot];
-    const auto set = culling_descriptor_sets_[slot];
+    WriteCullingDescriptors(slot, frame_resources_[slot], culling_descriptor_sets_[slot], snapshot.GetInstanceBuffer(),
+                            snapshot.GetClusterRefBuffer(), meshlets, clusterMap);
+}
+
+void GPUCullingPipeline::WriteCullingDescriptors(u32 slot, const FrameResources& frame, rhi::DescriptorSetHandle set,
+                                                 rhi::ResourceHandle instances, rhi::ResourceHandle refs,
+                                                 rhi::ResourceHandle meshlets, rhi::ResourceHandle clusterMap) {
     rhi::WriteDescriptorSet writes[13]{};
     rhi::DescriptorBufferInfo buffers[13]{};
     u32 count = 0;
@@ -1423,10 +1593,10 @@ void GPUCullingPipeline::WriteCullingDescriptors(u32 slot, const RenderSceneSnap
         w.bufferInfo = &buffers[binding];
     };
 
-    buffer(0, snapshot.GetInstanceBuffer());
+    buffer(0, instances);
     buffer(1, frame.instance_visibility_buffer);
     buffer(2, frame.culling_constants_buffer, sizeof(CullingConstants));
-    buffer(3, snapshot.GetClusterRefBuffer());
+    buffer(3, refs);
     buffer(4, frame.cluster_visibility_buffer);
     buffer(5, frame.visible_counter_buffer, sizeof(u32));
     buffer(6, frame.visible_cluster_list_buffer);
@@ -1451,31 +1621,24 @@ void GPUCullingPipeline::WriteCullingDescriptors(u32 slot, const RenderSceneSnap
     buffer(12, clusterMap);
 
     device_->UpdateDescriptorSets(count, writes);
-    bound_hzb_[slot] = hzb.imageView;
-    bound_geometry_[slot] = {snapshot.GetInstanceBuffer(), snapshot.GetClusterRefBuffer(), meshlets, clusterMap};
-}
-
-// Update culling constants data for current frame
-bool GPUCullingPipeline::UpdateCullingConstants(u32 frame_index, const CullingConstants& constants) {
-    auto& current_frame_res = frame_resources_[current_frame_resource_];
-    if (current_frame_res.culling_constants_buffer != rhi::handles::INVALID_RESOURCE) {
-        void* mapped = device_->MapBuffer(current_frame_res.culling_constants_buffer);
-        if (mapped) {
-            memcpy(mapped, &constants, sizeof(constants));
-            device_->UnmapBuffer(current_frame_res.culling_constants_buffer);
-            return true;
-        }
+    if (set == culling_descriptor_sets_[slot]) {
+        bound_hzb_[slot] = hzb.imageView;
+        bound_geometry_[slot] = {instances, refs, meshlets, clusterMap};
     }
-    return false;
 }
 
-// Update culling data and call update constants
-bool GPUCullingPipeline::UpdateCullingDescriptorSet(const RenderSceneSnapshot& snapshot,
-                                                   const math::m4x4& view_matrix,
-                                                   const math::m4x4& projection_matrix,
-                                                   const math::m4x4& view_projection,
-                                                   const math::v3& camera_position,
-                                                   u32 frame_index) {
+bool GPUCullingPipeline::WriteBuffer(rhi::ResourceHandle buffer, const void* data, u64 size) {
+    if (buffer == rhi::handles::INVALID_RESOURCE) return false;
+    void* mapped = device_->MapBuffer(buffer);
+    if (!mapped) return false;
+    std::memcpy(mapped, data, size);
+    device_->UnmapBuffer(buffer);
+    return true;
+}
+
+GPUCullingPipeline::CullingConstants GPUCullingPipeline::MakeCullingConstants(
+    const RenderSceneSnapshot& snapshot, const math::m4x4& view_matrix, const math::m4x4& projection_matrix,
+    const math::m4x4& view_projection, const math::v3& camera_position, u32 frame_index) {
     // Prepare culling constants - use class member structure
     CullingConstants constants;
 
@@ -1594,8 +1757,7 @@ bool GPUCullingPipeline::UpdateCullingDescriptorSet(const RenderSceneSnapshot& s
     // std::cout << "  constants.cluster_count: " << constants.cluster_count << std::endl;
     // std::cout << "  constants.force_pass_all: " << constants.force_pass_all << std::endl;
 
-    // Only update culling constants buffer every frame (descriptor sets are pre-configured)
-    return UpdateCullingConstants(frame_index, constants);
+    return constants;
 }
 
 // Additional stage implementations
@@ -1672,19 +1834,17 @@ bool GPUCullingPipeline::Stage3_LODSelection(rhi::RHICommandBuffer* cmdBuffer,
     return true;
 }
 
-bool GPUCullingPipeline::Stage4_ClusterExpansion(rhi::RHICommandBuffer* cmdBuffer,
-                                                 const RenderSceneSnapshot& snapshot,
-                                                 u32 bufferIndex) {
+bool GPUCullingPipeline::Stage4_ClusterExpansion(rhi::RHICommandBuffer* cmdBuffer, const Dispatch& dispatch) {
     if (cluster_expansion_pipeline_ == rhi::handles::INVALID_PIPELINE) {
         return false;
     }
 
-    const u32 instanceCount = snapshot.GetInstanceCount();
+    const u32 instanceCount = dispatch.instances;
     if (instanceCount == 0) return true;
 
     cmdBuffer->BindComputePipeline(cluster_expansion_pipeline_);
 
-    rhi::DescriptorSetHandle current_descriptor_set = GetCurrentFrameDescriptorSet(bufferIndex);
+    rhi::DescriptorSetHandle current_descriptor_set = dispatch.set;
     if (current_descriptor_set != rhi::handles::INVALID_DESCRIPTOR_SET) {
         const rhi::DescriptorSetHandle descriptor_sets[] = { current_descriptor_set };
         cmdBuffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute,
@@ -1709,19 +1869,17 @@ bool GPUCullingPipeline::Stage4_ClusterExpansion(rhi::RHICommandBuffer* cmdBuffe
     return true;
 }
 
-bool GPUCullingPipeline::Stage5_OcclusionCulling(rhi::RHICommandBuffer* cmdBuffer,
-                                                 const RenderSceneSnapshot& snapshot,
-                                                 u32 bufferIndex) {
+bool GPUCullingPipeline::Stage5_OcclusionCulling(rhi::RHICommandBuffer* cmdBuffer, const Dispatch& dispatch) {
     if (occlusion_culling_pipeline_ == rhi::handles::INVALID_PIPELINE) {
         return false;
     }
 
-    const u32 clusterCount = snapshot.GetClusterRefCount();
+    const u32 clusterCount = dispatch.clusters;
     if (clusterCount == 0) return true;
 
     cmdBuffer->BindComputePipeline(occlusion_culling_pipeline_);
 
-    const auto set = GetCurrentFrameDescriptorSet(bufferIndex);
+    const auto set = dispatch.set;
     if (set == rhi::handles::INVALID_DESCRIPTOR_SET) return false;
     cmdBuffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute, culling_pipeline_layout_,
                                   0, 1, &set, 0, nullptr);
@@ -1734,25 +1892,23 @@ bool GPUCullingPipeline::Stage5_OcclusionCulling(rhi::RHICommandBuffer* cmdBuffe
         rhi::PipelineStage::ComputeShader,
         rhi::PipelineStage::ComputeShader,
         rhi::AccessFlag::ShaderWrite,
-        rhi::AccessFlag::ShaderRead
+        rhi::AccessFlag::ShaderRead | rhi::AccessFlag::ShaderWrite
     );
 
     return true;
 }
 
-bool GPUCullingPipeline::Stage6_Compaction(rhi::RHICommandBuffer* cmdBuffer,
-                                          const RenderSceneSnapshot& snapshot,
-                                          u32 bufferIndex) {
+bool GPUCullingPipeline::Stage6_Compaction(rhi::RHICommandBuffer* cmdBuffer, const Dispatch& dispatch) {
     if (compaction_pipeline_ == rhi::handles::INVALID_PIPELINE) {
         return false;
     }
 
-    const u32 clusterCount = snapshot.GetClusterRefCount();
+    const u32 clusterCount = dispatch.clusters;
     if (clusterCount == 0) return true;
 
     cmdBuffer->BindComputePipeline(compaction_pipeline_);
 
-    rhi::DescriptorSetHandle current_descriptor_set = GetCurrentFrameDescriptorSet(bufferIndex);
+    rhi::DescriptorSetHandle current_descriptor_set = dispatch.set;
     if (current_descriptor_set != rhi::handles::INVALID_DESCRIPTOR_SET) {
         const rhi::DescriptorSetHandle descriptor_sets[] = { current_descriptor_set };
         cmdBuffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute,
@@ -1782,9 +1938,7 @@ bool GPUCullingPipeline::Stage6_Compaction(rhi::RHICommandBuffer* cmdBuffer,
     return true;
 }
 
-bool GPUCullingPipeline::Stage7_BuildIndirectCommands(rhi::RHICommandBuffer* cmdBuffer,
-                                                     const RenderSceneSnapshot& snapshot,
-                                                     u32 bufferIndex) {
+bool GPUCullingPipeline::Stage7_BuildIndirectCommands(rhi::RHICommandBuffer* cmdBuffer, const Dispatch& dispatch) {
     if (indirect_command_pipeline_ == rhi::handles::INVALID_PIPELINE) {
         return false;
     }
@@ -1795,7 +1949,7 @@ bool GPUCullingPipeline::Stage7_BuildIndirectCommands(rhi::RHICommandBuffer* cmd
 
     cmdBuffer->BindComputePipeline(indirect_command_pipeline_);
 
-    rhi::DescriptorSetHandle current_descriptor_set = GetCurrentFrameDescriptorSet(bufferIndex);
+    rhi::DescriptorSetHandle current_descriptor_set = dispatch.set;
     if (current_descriptor_set != rhi::handles::INVALID_DESCRIPTOR_SET) {
         const rhi::DescriptorSetHandle descriptor_sets[] = { current_descriptor_set };
         cmdBuffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute,

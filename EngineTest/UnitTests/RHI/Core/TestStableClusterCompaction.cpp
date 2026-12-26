@@ -337,11 +337,11 @@ Expansion dispatchExpansion(RHIDeviceBase* device, const void* shader, size_t si
 Expansion dispatchBatch(RHIDeviceBase* device, const void* shader, size_t size, CullingUniforms uniforms,
                         std::span<const graphics::InstanceData> instances, std::span<const Visibility> visibility,
                         std::span<const RHIMeshlet> meshlets, std::span<const nanite::ClusterMapEntry> map,
-                        const nanite::ClusterBatch& batch) {
+                        const utl::vector<u32>& indices, const nanite::ClusterBatch& batch) {
     std::vector<graphics::InstanceData> local(batch.segments.size());
     std::vector<Visibility> localVisibility(batch.segments.size());
     std::vector<nanite::ClusterMapEntry> localMap(batch.cluster_count);
-    check(batch.Pack(instances, map, local, localMap), "pack expansion batch");
+    check(batch.Pack(instances, {indices.data(), indices.size()}, local, localMap), "pack expansion batch");
     uniforms.globalClusterBase = static_cast<u32>(batch.global_base);
     for (u32 i = 0; i < batch.segments.size(); ++i) {
         localVisibility[i] = visibility[batch.segments[i].source_instance];
@@ -350,7 +350,10 @@ Expansion dispatchBatch(RHIDeviceBase* device, const void* shader, size_t size, 
     for (u32 i = 0; i < batch.cluster_count; ++i) {
         const auto& original = map[batch.global_base + i];
         check(localMap[i].globalMeshletIndex == original.globalMeshletIndex &&
-              localMap[i].materialID == original.materialID, "batch changed meshlet or material");
+              localMap[i].materialID == original.materialID &&
+              localMap[i].instanceIndex < batch.segments.size() &&
+              batch.segments[localMap[i].instanceIndex].source_instance == original.instanceIndex,
+              "batch changed meshlet, material or owner");
     }
     return dispatchExpansion(device, shader, size, uniforms, local, localVisibility, meshlets, localMap);
 }
@@ -386,7 +389,7 @@ void runLargeExpansion(RHIDeviceBase* device, const void* shader, size_t size) {
         check(batch.global_base == consumed && batch.cluster_count == (consumed ? 1u : 100000u) &&
               batch.segments.size() == (consumed ? 1u : 272u), "expected only the last box in batch two");
         const auto part = dispatchBatch(device, shader, size, uniforms, instances, visibility, meshlets,
-                                        {merged.data(), merged.size()}, batch);
+                                        {merged.data(), merged.size()}, indices, batch);
         for (u32 i = 0; i < batch.cluster_count; ++i, ++consumed) {
             const auto& row = part.rows[i];
             const u32 owner = consumed < 99999 ? consumed / 369 : 271 + (consumed - 99999);
@@ -455,6 +458,7 @@ void runExpansion(RHIDeviceBase* device, const void* shader, size_t size, bool f
         const u32 owner = i < split ? 0u : 1u;
         check(map[i].instanceIndex == owner && map[i].globalMeshletIndex == i, "full expansion ownership");
         map[i].globalMeshletIndex += owner;
+        indices[i] = map[i].globalMeshletIndex;
         auto& m = meshlets[map[i].globalMeshletIndex];
         m.center[0] = i == 0 ? 8.f : (i - 1) / 64.f;
         m.center[2] = -20.f;
@@ -472,7 +476,7 @@ void runExpansion(RHIDeviceBase* device, const void* shader, size_t size, bool f
     check(nanite::ForEachClusterBatch(instances, total, 2, 257, [&](const nanite::ClusterBatch& batch) {
         check(batch.global_base == consumed && batch.cluster_count == (consumed ? 256 : 257),
               "expected a split after the first cluster of the second instance");
-        const auto part = dispatchBatch(device, shader, size, uniforms, instances, visibility, meshlets, map, batch);
+        const auto part = dispatchBatch(device, shader, size, uniforms, instances, visibility, meshlets, map, indices, batch);
         for (u32 i = 0; i < batch.cluster_count; ++i) {
             const auto& row = part.rows[i];
             const auto& expected = reference.rows[consumed];

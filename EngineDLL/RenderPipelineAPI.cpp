@@ -26,6 +26,7 @@
 #include "Graphics/RenderPipeline/GIVolumeGizmo.h"   // M6/T6.2 GI volume gizmo（轻量头）
 #include "Graphics/Lumen/LumenTypes.h"
 #include "Graphics/Scene/RenderSceneSnapshot.h"
+#include "Graphics/Scene/WorldLightBinding.h"
 #include "Graphics/RenderGraph/LumenCompareCapture.h"
 #include "PipelineLightDesc.h"
 #include "DiagnosticsAPI.h"
@@ -1310,7 +1311,11 @@ static u32 CreateOwnedPipeline(u64 device_handle, bool world_gi, bool editor_wor
     if (world_gi && device->GetPlatform() != rhi::RHIPlatform::Vulkan &&
         device->GetPlatform() != rhi::RHIPlatform::Metal &&
         device->GetPlatform() != rhi::RHIPlatform::D3D12) return 0;
-    auto* pipeline = new StandardRenderPipeline(world_gi, editor_world_lights);
+    // The Vulkan Player ships the world material shader together with its
+    // world lights. Select both for a runtime view even without the GI preset.
+    const bool worldMaterials = editor_world_lights ||
+        (device->GetPlatform() == rhi::RHIPlatform::Vulkan && WantsWorldLights(device->GetPlatform()));
+    auto* pipeline = new StandardRenderPipeline(world_gi, worldMaterials);
     const bool pressureRequested = world_gi && device->GetPlatform() == rhi::RHIPlatform::Vulkan &&
         PlayerResourceTracking::Enabled("PRIMAL_P8C");
     const bool pressure = pressureRequested && !PlayerResourceTracking::Enabled("PRIMAL_P1_NANITE");

@@ -28,11 +28,13 @@
 #include "Graphics/RHI/Core/RHIDeviceFactory.h"
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include "Graphics/RHI/Core/RHICommand.h"
+#include "Graphics/RHI/Core/RHIMath.h"
 #include "Graphics/RHI/Core/RHITypes.h"
 #include "Graphics/Nanite/HZBSystem.h"
 #include "Graphics/Nanite/GlobalSDF.h"
 #include "Graphics/Nanite/GPUCullingPipeline.h"
 #include "Graphics/Nanite/GPUDrivenDrawPipeline.h"
+#include "Graphics/Nanite/GPUMaterialRegistry.h"
 #include "Graphics/Nanite/NaniteResourceManager.h"
 #include "Graphics/Nanite/NaniteStreamingManager.h"
 #include "Graphics/Nanite/MeshletSynthesis.h"
@@ -50,10 +52,14 @@
 #include "Graphics/RHI/Platforms/Vulkan/VulkanCommandBuffer.h"
 #endif
 
-#include <iostream>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
 #include <vector>
 
 using namespace prism;
@@ -395,6 +401,123 @@ static bool InspectEmptyD3D12Visibility(RHIDeviceBase& device, const GPUDrivenDr
     return true;
 }
 
+enum class DrawFixture { Page, InstanceStride, Batches };
+
+template<u32 W, u32 H>
+static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cull,
+                                   GPUDrivenDrawPipeline& draw, const RenderSceneSnapshot& snap,
+                                   const m4x4& view, const m4x4& projection) {
+    struct Frame {
+        std::array<u32, W * H> visibility;
+        std::array<float, W * H> depth;
+        std::array<u32, W * H> albedo;
+    };
+    static_assert(sizeof(Frame) == 3 * W * H * 4);
+    Frame frames[2]{};
+    TEST_ASSERT(snap.GetInstanceCount() == 2 && snap.GetClusterRefCount() == 6 &&
+                cull.GetResults().additional_draws.empty() && draw.GetResults().total_draw_calls == 1,
+                "Single-draw reference must span both three-cluster spheres");
+
+    BufferDesc desc{};
+    desc.size = sizeof(frames);
+    desc.type = BufferType::Raw;
+    desc.memoryUsage = GPUMemoryUsage::Readback;
+    desc.name = "NaniteBatchFrames";
+    const auto readback = device.CreateBuffer(desc);
+    TEST_ASSERT(readback != handles::INVALID_RESOURCE, "Batch frame readback buffer");
+
+    // Slot 0 retired after the reference submit. Capture its attachments before
+    // the next render pass clears them, then record both batches in one command.
+    const auto cmd = device.CreateCommandBuffer(CommandQueueType::Graphics);
+    auto* vcmd = rhi::GetCommandBuffer(cmd);
+    TEST_ASSERT(vcmd && vcmd->Reset() && vcmd->Begin(), "Begin batch draw");
+    BufferTextureCopyRegion region{};
+    region.imageSubresource = {0, 0, 1};
+    region.imageExtent = {W, H, 1};
+    const auto capture = [&] {
+        for (auto texture : {draw.GetVisibilityBuffer(), draw.GetGBufferDepthSampleable(), draw.GetGBufferAlbedo()}) {
+            vcmd->CopyTextureToBuffer(texture, readback, &region, 1);
+            region.bufferOffset += W * H * 4;
+        }
+    };
+    capture();
+    auto config = cull.GetConfig();
+    config.max_clusters_per_dispatch = 3;
+    cull.SetConfig(config);
+    TEST_ASSERT(cull.ExecuteBatched(vcmd, snap, view, projection, 0) && !cull.IsForcePassAll(),
+                "Cull two batches on slot 0");
+    const auto& split = cull.GetResults();
+    TEST_ASSERT(split.additional_draws.size() == 1 && cull.CanConsumeResults(split, 0),
+                "Published both draw lists");
+    auto incomplete = split;
+    incomplete.additional_draws.clear();
+    TEST_ASSERT(!cull.CanConsumeResults(incomplete, 0), "Reject a missing trailing batch");
+    TEST_ASSERT(draw.Execute(vcmd, snap, view, projection, split, 1, 0) &&
+                draw.GetResults().total_draw_calls == 2, "Draw both batches after culling");
+    capture();
+    vcmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Host,
+                        AccessFlag::TransferWrite, AccessFlag::HostRead);
+    TEST_ASSERT(vcmd->End() && vcmd->Submit(0) && vcmd->WaitForCompletion(), "Complete batch draw");
+    draw.CompleteStage3Slot(0, vcmd);
+    device.DestroyCommandBuffer(cmd);
+    const auto* mapped = device.MapBuffer(readback, 0, sizeof(frames));
+    TEST_ASSERT(mapped, "Map both batch frames");
+    std::memcpy(frames, mapped, sizeof(frames));
+    device.UnmapBuffer(readback);
+    device.DestroyBuffer(readback);
+
+    if (const char* root = std::getenv("PRIMAL_BATCH_DRAW_DIR"); root && *root) {
+        const auto dir = std::filesystem::path(root) / (device.GetPlatform() == RHIPlatform::Metal ? "metal" : "vulkan");
+        std::filesystem::create_directories(dir);
+        for (u32 i = 0; i < 2; ++i) {
+            const std::string name = i ? "batched" : "reference";
+            const auto write = [&](const char* extension, const auto& pixels) {
+                std::ofstream file(dir / (name + extension), std::ios::binary);
+                file.write(reinterpret_cast<const char*>(pixels.data()), sizeof(pixels));
+                file.close();
+                return file.good();
+            };
+            TEST_ASSERT(write(".r32", frames[i].visibility) && write(".d32", frames[i].depth) &&
+                        write(".bgra", frames[i].albedo), "Save batch draw attachments");
+        }
+    }
+
+    const auto& reference = frames[0];
+    const auto& batched = frames[1];
+    u32 nearPixels = 0, farPixels = 0, invalid = 0, different = 0;
+    for (u32 i = 0; i < W * H; ++i) {
+        const u32 id = batched.visibility[i];
+        const float depth = batched.depth[i];
+        const u32 color = batched.albedo[i] & 0x00FFFFFFu; // BGRA8, little endian
+        if (id != reference.visibility[i] || batched.albedo[i] != reference.albedo[i] ||
+            !(std::abs(depth - reference.depth[i]) <= 1e-6f)) ++different;
+        if (!id) {
+            if (depth != 1.0f || color) ++invalid;
+            continue;
+        }
+        const u32 cluster = id >> 8;
+        if (!(id & 255u) || cluster >= 6 || !(depth >= 0.0f && depth < 1.0f)) ++invalid;
+        if (cluster < 3) {
+            ++nearPixels;
+            if (color != 0xFF0000u) ++invalid;
+        } else {
+            ++farPixels;
+            if (color != 0x0000FFu) ++invalid;
+        }
+    }
+    PRIMAL_LOG_STREAM(Info, "Render") << "[NaniteBatchDraw] near=" << nearPixels
+        << " far=" << farPixels << " invalid=" << invalid << " different=" << different << std::endl;
+    TEST_ASSERT(!different, "Single and batched visibility, depth and albedo agree over the full frame");
+    TEST_ASSERT(!invalid && nearPixels && farPixels, "Both materials agree with global cluster ownership");
+    // Both silhouettes contain the center ray. The near sphere ends at z=-6,
+    // where the far sphere starts, so the center hit must lie closer than that.
+    constexpr u32 center = (H / 2) * W + W / 2;
+    constexpr float boundary = 100.0f / 99.9f * (1.0f - 0.1f / 6.0f);
+    TEST_ASSERT(batched.visibility[center] && (batched.visibility[center] >> 8) < 3 &&
+                batched.depth[center] < boundary, "Near sphere wins the overlap after the far draw");
+    return TestResult::Passed;
+}
+
 // ============================================================================
 // Test 3: GPUCullingPipeline + GPUDrivenDrawPipeline end-to-end smoke
 // ============================================================================
@@ -416,7 +539,9 @@ static bool InspectEmptyD3D12Visibility(RHIDeviceBase& device, const GPUDrivenDr
 //   6. gpuDraw.TryUpdateGeometryData + snapshot.UploadToGPUBuffers
 //   7. cull.Execute + gpuDraw.Execute
 
-static TestResult TestGPUCullingPageDraw(RHIPlatform platform, bool instanceStride = false) {
+static TestResult TestGPUCullingPageDraw(RHIPlatform platform, DrawFixture mode = DrawFixture::Page) {
+    const bool instanceStride = mode == DrawFixture::InstanceStride;
+    const bool batchDraw = mode == DrawFixture::Batches;
     DeviceFixture fx;
     TEST_ASSERT(fx.Init(platform) && fx.base->GetPlatform() == platform, "page fixture device init");
     if (platform != RHIPlatform::Vulkan) {
@@ -473,25 +598,28 @@ static TestResult TestGPUCullingPageDraw(RHIPlatform platform, bool instanceStri
 
     RenderProxy proxy = RenderProxy::Create(entity.get_id(), clusterComp,
                                             id::invalid_id);
-    // Two disjoint copies of the same mesh exercise record 1 in the vertex
-    // shader. The original page fixture keeps its single centered sphere.
+    // The stride test uses disjoint copies. For batching, register the nearer
+    // sphere first and leave the right side of the second sphere exposed.
     game_entity::entity second;
     cluster::component secondCluster = id::invalid_id;
-    auto addSphere = [&](RenderProxy& sphere, float x) {
+    auto addSphere = [&](RenderProxy& sphere, float x, float z) {
         sphere.transform = make_identity_m4x4();
         set_elem(sphere.transform, 3, 0, x);
-        sphere.worldAABB = rhi::AABB(v3{x - 1.0f, -1.0f, -1.0f},
-                                     v3{x + 1.0f,  1.0f,  1.0f});
+        set_elem(sphere.transform, 3, 2, z);
+        sphere.worldAABB = rhi::AABB(v3{x - 1.0f, -1.0f, z - 1.0f},
+                                     v3{x + 1.0f,  1.0f, z + 1.0f});
         scene.AddProxy(sphere);
     };
-    addSphere(proxy, instanceStride ? -1.25f : 0.0f);
-    if (instanceStride) {
+    if (batchDraw) proxy.materialId = 0;
+    addSphere(proxy, batchDraw ? -0.55f : instanceStride ? -1.25f : 0.0f, 0.0f);
+    if (instanceStride || batchDraw) {
         second = game_entity::create(entInfo);
         TEST_ASSERT(second.is_valid(), "second sphere entity");
         secondCluster = cluster::create(clusterInfo, second);
         TEST_ASSERT(secondCluster != id::invalid_id, "second sphere cluster");
         auto other = RenderProxy::Create(second.get_id(), secondCluster, id::invalid_id);
-        addSphere(other, 1.25f);
+        if (batchDraw) other.materialId = 1;
+        addSphere(other, batchDraw ? 0.65f : 1.25f, batchDraw ? -2.0f : 0.0f);
     }
 
     // 5. View + projection matrices (camera at z=+5 looking at origin).
@@ -522,6 +650,7 @@ static TestResult TestGPUCullingPageDraw(RHIPlatform platform, bool instanceStri
     set_elem(projMat, 2, 2, 50.0f / (0.1f - 100.0f));
     set_elem(projMat, 2, 3, -1.0f);
     set_elem(projMat, 3, 2, -(0.1f * 100.0f) / (0.1f - 100.0f));
+    if (batchDraw) projMat = rhi::math::CreatePerspectiveMatrix(fov, aspect, 0.1f, 100.0f);
 
     // 6. RenderSceneSnapshot — walks proxies, resolves cluster components,
     // builds InstanceData + ClusterRef GPU buffers.
@@ -569,6 +698,45 @@ static TestResult TestGPUCullingPageDraw(RHIPlatform platform, bool instanceStri
     TEST_ASSERT(gpuDraw.Initialize(fx.base, BinningConfig{}, visCfg),
                 "GPUDrivenDrawPipeline::Initialize");
 
+    ResourceHandle materials = handles::INVALID_RESOURCE;
+    ResourceHandle texel = handles::INVALID_RESOURCE;
+    if (batchDraw) {
+        gpuDraw.SetRenderMode(GPURenderMode::Hybrid);
+        gpuDraw.SetJitterEnabled(false);
+        constexpr u32 none = 0xFFFFFFFFu;
+        const GPUMaterialRegistry::MaterialData tints[] = {
+            {0, none, none, {1, 0, 0}, 0, 1, 1, {1, 1}, 0},
+            {0, none, none, {0, 0, 1}, 0, 1, 1, {1, 1}, 0},
+        };
+        BufferDesc desc{};
+        desc.size = sizeof(tints);
+        desc.type = BufferType::Structured;
+        desc.bindFlags = static_cast<u32>(BufferUsageFlags::Storage);
+        desc.memoryUsage = platform == RHIPlatform::Metal ? GPUMemoryUsage::Unknown : GPUMemoryUsage::Dynamic;
+        desc.name = "NaniteBatchMaterials";
+        materials = fx.base->CreateBuffer(desc);
+        TEST_ASSERT(materials != handles::INVALID_RESOURCE, "Create batch materials");
+        auto* dst = fx.base->MapBuffer(materials);
+        TEST_ASSERT(dst, "Map batch materials");
+        std::memcpy(dst, tints, sizeof(tints));
+        fx.base->UnmapBuffer(materials);
+        gpuDraw.SetMaterialDataBuffer(materials);
+
+        // Populate the pipeline's 1x1 placeholder so both shaders sample white
+        // before tinting, independent of backend-specific missing-texture colors.
+        desc.size = 256;
+        desc.type = BufferType::Raw;
+        desc.bindFlags = static_cast<u32>(BufferUsageFlags::TransferSrc);
+        desc.memoryUsage = GPUMemoryUsage::Staging;
+        desc.name = "NaniteBatchWhite";
+        texel = fx.base->CreateBuffer(desc);
+        TEST_ASSERT(texel != handles::INVALID_RESOURCE, "Create albedo staging buffer");
+        dst = fx.base->MapBuffer(texel);
+        TEST_ASSERT(dst, "Map albedo staging buffer");
+        std::memset(dst, 0xFF, desc.size);
+        fx.base->UnmapBuffer(texel);
+    }
+
     GPUCullingPipeline& cull = GPUCullingPipeline::Get();
     CullingConfig cullCfg{};
     cullCfg.enable_occlusion_culling = true;  // T4.6.5 part 22.1: real HZB occlusion
@@ -597,6 +765,13 @@ static TestResult TestGPUCullingPageDraw(RHIPlatform platform, bool instanceStri
     TEST_ASSERT(vcmd && vcmd->Reset() && vcmd->Begin(), "Begin");
 
     TEST_ASSERT(snap.UploadToGPUBuffers(vcmd), "Upload page fixture snapshot");
+    if (batchDraw) {
+        BufferTextureCopyRegion pixel{};
+        pixel.bufferRowLength = 64;
+        pixel.imageSubresource = {0, 0, 1};
+        pixel.imageExtent = {1, 1, 1};
+        vcmd->CopyBufferToTexture(texel, gpuDraw.GetAlbedoTextureArray(), &pixel, 1);
+    }
 
     // Render-pass clear depth to 1.0 (far plane = "no occluders present"),
     // then build HZB. HZB stores closest-geometry depth per tile; with depth
@@ -706,6 +881,10 @@ static TestResult TestGPUCullingPageDraw(RHIPlatform platform, bool instanceStri
     const auto shutdownFixture = [&] {
         fx.base->DestroyBuffer(readback);
         gpuDraw.Shutdown();
+        if (batchDraw) {
+            fx.base->DestroyBuffer(materials);
+            fx.base->DestroyBuffer(texel);
+        }
         cull.Shutdown();
         hzb.Shutdown();
         fx.base->DestroyTexture(depthTex);
@@ -719,6 +898,14 @@ static TestResult TestGPUCullingPageDraw(RHIPlatform platform, bool instanceStri
         resourceManager.Shutdown();
         content::destroy_resource(geom_id, content::asset_type::mesh);
     };
+
+    if (batchDraw) {
+        const auto result = CheckBatchedDraw<W, H>(*fx.base, cull, gpuDraw, snap, viewMat, projMat);
+        shutdownFixture();
+        TEST_ASSERT(fx.base->WaitIdleConfirmed() && fx.base->IsValid(), "Batch fixture drain");
+        TEST_ASSERT(instance_count == 6, "Reference draw includes six visible clusters");
+        return result;
+    }
 
     utl::vector<u32> baselineVis(W * H);
     utl::vector<u32> baselineAlbedo(W * H);
@@ -1136,11 +1323,21 @@ void RegisterVulkanNaniteSmoke_Tests() {
 int main(int argc, char** argv) {
     if (argc == 1) {
         RegisterVulkanNaniteSmoke_Tests();
+    } else if (argc == 2 && (!std::strcmp(argv[1], "--metal-batches") ||
+                            !std::strcmp(argv[1], "--vulkan-batches"))) {
+        const auto platform = !std::strcmp(argv[1], "--metal-batches") ? RHIPlatform::Metal : RHIPlatform::Vulkan;
+        auto suite = std::make_shared<TestSuite>("NativeBatchDraw");
+        suite->AddTestCase(TestCase("BatchDraw", [platform]() {
+            return TestGPUCullingPageDraw(platform, DrawFixture::Batches);
+        }));
+        TestRunner::RegisterTestSuite(suite);
     } else if (argc == 2 && (!std::strcmp(argv[1], "--vulkan-instances") ||
                             !std::strcmp(argv[1], "--d3d12-instances"))) {
         const auto platform = !std::strcmp(argv[1], "--vulkan-instances") ? RHIPlatform::Vulkan : RHIPlatform::D3D12;
         auto suite = std::make_shared<TestSuite>("NativeVisibility");
-        suite->AddTestCase(TestCase("InstanceStride", [platform]() { return TestGPUCullingPageDraw(platform, true); }));
+        suite->AddTestCase(TestCase("InstanceStride", [platform]() {
+            return TestGPUCullingPageDraw(platform, DrawFixture::InstanceStride);
+        }));
         TestRunner::RegisterTestSuite(suite);
     } else if (argc == 2 && (!std::strcmp(argv[1], "--metal-pages") ||
                             !std::strcmp(argv[1], "--d3d12-pages"))) {

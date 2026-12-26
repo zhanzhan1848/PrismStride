@@ -9,6 +9,8 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
+#include <vector>
 #include <unordered_map>
 #include <iostream>
 
@@ -107,6 +109,7 @@ public:
 
     // Only after the matching command completed or was definitively discarded.
     void CompleteStage3Slot(u32 slot, const rhi::RHICommandBuffer* command);
+    bool CanRecordSlot(u32 slot) const;
 
     // Phase 9.3b: Issue one DrawIndirect per visible, non-tombstoned streaming
     // mesh. Must be called inside a render pass with a graphics pipeline bound.
@@ -279,6 +282,9 @@ public:
         rhi::DescriptorSetHandle shadow_blit_descriptor_set[kShadowCascades]{
             rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET,
             rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET };   // 3 bindings for D32→R32 blit
+        std::vector<ClusterDrawBatch> additional_draws[kShadowCascades];
+        std::vector<rhi::DescriptorSetHandle> additional_sets[kShadowCascades];
+        u32 active_draws[kShadowCascades]{};
     };
 
     bool InitializeShadowResources(u32 num_instances, u32 max_clusters);
@@ -287,9 +293,11 @@ public:
     rhi::DescriptorSetLayoutHandle GetShadowDepthSetLayout() const { return shadow_depth_set_layout_; }
     rhi::PipelineLayoutHandle GetShadowDepthLayout() const { return shadow_depth_layout_; }
     rhi::PipelineHandle GetShadowDepthPipeline() const { return HasWorldMaskedMaterials() ? shadow_mask_pipeline_ : shadow_depth_pipeline_; }
+    bool IsBatchingEnabled() const { return batching_enabled_; }
 
     bool CanSupplyShadowDepth(u32 count) const {
-        return shadow_initialized_ && count != 0 && count <= shadow_max_clusters_ &&
+        return shadow_initialized_ && count != 0 && shadow_max_clusters_ != 0 &&
+               (count <= shadow_max_clusters_ || IsBatchingEnabled()) &&
                count == cluster_map_entry_count_ && cpu_cluster_meshlets_valid_ &&
                global_instance_data_buffer_ != rhi::handles::INVALID_RESOURCE &&
                GetShadowDepthPipeline() != rhi::handles::INVALID_PIPELINE &&
@@ -449,6 +457,10 @@ public:
     rhi::ResourceHandle GetClusterMapBuffer() const { return cluster_map_buffer_; }
     // cluster map 条目数（PassDebugView 的 ClusterID/MeshID 反查扫描上限）。
     u32 GetClusterMapEntryCount() const { return cluster_map_entry_count_; }
+    std::span<const u32> GetClusterMeshletIndices() const {
+        if (!cpu_cluster_meshlets_valid_) return {};
+        return {cpu_cluster_meshlets_.data(), cpu_cluster_meshlets_.size()};
+    }
     rhi::ResourceHandle GetGlobalInstanceDataBuffer() const { return global_instance_data_buffer_; }
     void RemoveSurfaceBakeMaterialSource(const MaterialInstance* source);
     void SetSurfaceBakeMaterialSource(u32 id, MaterialInstance* source);
@@ -567,6 +579,8 @@ private:
         std::array<rhi::ResourceHandle, 4> resolve_inputs{};
         rhi::ResourceHandle visibility_cb{ rhi::handles::INVALID_RESOURCE };
         rhi::DescriptorSetHandle visibility_descriptor_set{ rhi::handles::INVALID_DESCRIPTOR_SET };
+        // A recorded draw must keep its own binding 5 until its slot completes.
+        std::vector<rhi::DescriptorSetHandle> extra_visibility_sets, extra_draw_sets;
     };
 
     utl::vector<FrameResource> frame_resources_;
@@ -796,6 +810,7 @@ private:
     rhi::ResourceHandle gbuffer_depth_blit_cb_{ rhi::handles::INVALID_RESOURCE };  // Resolution uniform buffer
 
     bool initialized_{ false };
+    bool batching_enabled_{ false };
     std::mutex mutex_;
 };
 

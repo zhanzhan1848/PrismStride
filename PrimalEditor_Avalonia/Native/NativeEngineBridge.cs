@@ -3245,12 +3245,26 @@ public static class NativeEngineBridge
             var managed = new Editors.Texture.TextureImportSettings();
             PrimalEditor_Avalonia.Content.AssetImportSettingsExtensions.CopyImportSettings(settings, managed);
 
+            // The macOS cook distinguishes generic two-channel data from a
+            // normal map before mapping both compression requests to ASTC.
+            const uint bc5Normal = 5;
+            uint format = OperatingSystem.IsMacOS() && managed.IsNormalMap &&
+                          managed.OutputFormat == Editors.Texture.TextureFormat.BC5_UNORM
+                ? bc5Normal : (uint)managed.OutputFormat;
+            // Native texture_dimension also has 1D at index zero.
+            uint dimension = managed.Dimension switch
+            {
+                Editors.Texture.TextureDimension.Texture2D => 1u,
+                Editors.Texture.TextureDimension.Texture3D => 2u,
+                Editors.Texture.TextureDimension.TextureCube => 3u,
+                _ => throw new ArgumentOutOfRangeException(nameof(settings.Dimension))
+            };
             var probeInfo = new TextureCookResult();
             var probeOk = _CookTextureQuery(
                 pInput,
-                (uint)managed.Dimension, managed.AlphaThreshold,
+                dimension, managed.AlphaThreshold,
                 (uint)managed.MipLevels, managed.PreferBC7 ? 1u : 0u,
-                (uint)managed.OutputFormat, managed.Compress ? 1u : 0u,
+                format, managed.Compress ? 1u : 0u,
                 out probeInfo);
 
             if (probeOk == 0 || probeInfo.ImportSucceeded == 0)
@@ -3267,9 +3281,9 @@ public static class NativeEngineBridge
                 var info = new TextureCookResult();
                 var ok = _CookTexture(
                     pInput,
-                    (uint)managed.Dimension, managed.AlphaThreshold,
+                    dimension, managed.AlphaThreshold,
                     (uint)managed.MipLevels, managed.PreferBC7 ? 1u : 0u,
-                    (uint)managed.OutputFormat, managed.Compress ? 1u : 0u,
+                    format, managed.Compress ? 1u : 0u,
                     pSlices, neededSlices, out uint slicesSize,
                     pIcon,   neededIcon,   out uint iconSize,
                     out info);

@@ -894,6 +894,8 @@ namespace prism::tools
 
 #include <CoreGraphics/CoreGraphics.h>
 #include <ImageIO/ImageIO.h>
+#include <cmath>
+#include <fstream>
 
 #define NS_PRIVATE_IMPLEMENTATION
 #define MTL_PRIVATE_IMPLEMENTATION
@@ -1203,21 +1205,12 @@ namespace prism::tools
 		 * @param levels 要生成的mip级别数
 		 * @return 成功返回true，失败返回false
 		 */
-		bool GenerateMipMaps3D(const ScratchImage& src, ScratchImage& dst, u32 levels)
+		bool GenerateMipMaps3D(const ScratchImage& src, ScratchImage& dst, u32 mipLevels)
 		{
 			const TexMetadata& metadata = src.metadata;
 			u32 width = metadata.width;
 			u32 height = metadata.height;
 			u32 depth = metadata.depth;
-			
-			// 计算实际的mip级别数
-			u32 maxPossibleLevels = get_max_mip_count(width, height, depth);
-			u32 mipLevels = std::min(levels, maxPossibleLevels);
-			if (mipLevels <= 1) {
-				// 不需要生成mipmap
-				dst = src;
-				return true;
-			}
 			
 			// 初始化目标ScratchImage
 			dst.metadata = metadata;
@@ -1246,7 +1239,7 @@ namespace prism::tools
 			for (u32 level = 0; level < mipLevels; ++level) {
 				u32 rowPitch = w * 4; // 假设RGBA8格式，每像素4字节
 				u32 slicePitch = rowPitch * h;
-				totalSize += slicePitch * d;
+				totalSize += level == 0 ? src.pixels.size() : u64(slicePitch) * d;
 				w = std::max(1u, w / 2);
 				h = std::max(1u, h / 2);
 				d = std::max(1u, d / 2);
@@ -1377,60 +1370,30 @@ namespace prism::tools
 					return;
 			}
 			
-			// 创建源纹理描述符
-			auto* srcDesc = MTL::TextureDescriptor::texture2DDescriptor(
-				(MTL::PixelFormat)pixelFormat, src.width, src.height, false);
-			srcDesc->setUsage(MTL::TextureUsageShaderRead);
-			
-			// 创建目标纹理描述符（支持mipmap生成）
-			auto* dstDesc = MTL::TextureDescriptor::texture2DDescriptor(
+			// Upload directly to level zero of the mipmapped 2D texture.
+			auto* desc = MTL::TextureDescriptor::texture2DDescriptor(
 				(MTL::PixelFormat)pixelFormat, src.width, src.height, true);
-			dstDesc->setUsage(MTL::TextureUsageShaderRead | MTL::TextureUsageRenderTarget);
-			dstDesc->setMipmapLevelCount(2); // 源级别 + 目标级别
-			
-			// 创建纹理
-			auto* srcTexture = device->newTexture(srcDesc);
-			auto* dstTexture = device->newTexture(dstDesc);
-			
-			if (!srcTexture || !dstTexture) {
-				// 纹理创建失败，回退到CPU实现
-				if (srcTexture) srcTexture->release();
-				if (dstTexture) dstTexture->release();
+			desc->setMipmapLevelCount(2);
+			desc->setStorageMode(MTL::StorageModeShared);
+			auto* texture = device->newTexture(desc);
+			if (!texture) {
 				GenerateMipLevelCPU(src, dst);
 				return;
 			}
-			
-			// 上传源图像数据到纹理
-			MTL::Region srcRegion = MTL::Region::Make2D(0, 0, src.width, src.height);
-			srcTexture->replaceRegion(srcRegion, 0, src.pixels, src.rowPitch);
-			
-			// 将源纹理数据复制到目标纹理的第0级mip
-			auto* commandQueue = device->newCommandQueue();
-			auto* commandBuffer = commandQueue->commandBuffer();
-			auto* blitEncoder = commandBuffer->blitCommandEncoder();
-			
-			// 复制源纹理到目标纹理的mip级别0
-			blitEncoder->copyFromTexture(srcTexture, NS::UInteger(1), NS::UInteger(0), MTL::Origin::Make(NS::UInteger(0), NS::UInteger(0), NS::UInteger(0)), MTL::Size::Make(src.width, src.height, 1), 
-										 dstTexture, NS::UInteger(1), NS::UInteger(0), MTL::Origin::Make(NS::UInteger(0), NS::UInteger(0), NS::UInteger(0)));
-			
-			// 生成mipmap（这会生成所有mip级别）
-			blitEncoder->generateMipmaps(dstTexture);
-			blitEncoder->endEncoding();
-			
-			// 提交并等待完成
-			commandBuffer->commit();
-			commandBuffer->waitUntilCompleted();
-			
-			// 从目标纹理的mip级别1读取数据到dst
-			MTL::Region dstRegion = MTL::Region::Make2D(0, 0, dst.width, dst.height);
-			dstTexture->getBytes(dst.pixels, dst.rowPitch, dstRegion, 1); // mip级别1
-			
-			// 清理资源
-			srcTexture->release();
-			dstTexture->release();
-			commandQueue->release();
-			srcDesc->release();
-			dstDesc->release();
+			texture->replaceRegion(MTL::Region::Make2D(0, 0, src.width, src.height), 0, src.pixels, src.rowPitch);
+			auto* queue = device->newCommandQueue();
+			auto* commands = queue->commandBuffer();
+			auto* blit = commands->blitCommandEncoder();
+			blit->generateMipmaps(texture);
+			blit->endEncoding();
+			commands->commit();
+			commands->waitUntilCompleted();
+			if (commands->status() == MTL::CommandBufferStatusCompleted)
+				texture->getBytes(dst.pixels, dst.rowPitch, MTL::Region::Make2D(0, 0, dst.width, dst.height), 1);
+			else
+				GenerateMipLevelCPU(src, dst);
+			texture->release();
+			queue->release();
 		}
 
 		/**
@@ -1440,25 +1403,13 @@ namespace prism::tools
 		 * @param levels 要生成的mip级别数
 		 * @return 成功返回true，失败返回false
 		 */
-		bool GenerateMipMaps(const ScratchImage& src, ScratchImage& dst, u32 levels)
+		bool GenerateMipMaps(const ScratchImage& src, ScratchImage& dst, u32 mipLevels)
 		{
 			const TexMetadata& metadata = src.metadata;
 			u32 width = metadata.width;
 			u32 height = metadata.height;
 			u32 arraySize = metadata.arraySize;
 			bool isCube = metadata.dimension == MTL::TextureTypeCube;
-			
-			// 计算实际的mip级别数
-			u32 maxPossibleLevels = get_max_mip_count(width, height, 1);
-			u32 mipLevels = std::min(levels, maxPossibleLevels);
-			if (mipLevels <= 1) {
-				// 不需要生成mipmap
-				dst.m_nimages = src.m_nimages;
-				dst.m_images = std::move(src.m_images);
-				dst.metadata = src.metadata;
-				dst.pixels = std::move(src.pixels);
-				return true;
-			}
 			
 			// 计算所有mip级别的总图像数
 			u32 totalImages = arraySize * mipLevels;
@@ -1479,7 +1430,7 @@ namespace prism::tools
 			for (u32 level = 0; level < mipLevels; ++level) {
 				u32 rowPitch = w * 4; // 假设RGBA8格式，每像素4字节
 				u32 slicePitch = rowPitch * h;
-				totalSize += slicePitch * arraySize * (isCube ? 6 : 1);
+				totalSize += level == 0 ? src.pixels.size() : u64(slicePitch) * arraySize * (isCube ? 6 : 1);
 				w = std::max(1u, w / 2);
 				h = std::max(1u, h / 2);
 			}
@@ -1701,6 +1652,42 @@ namespace prism::tools
 			blob.write(image.pixels, image.slicePitch);
 		}
 
+		// ImageIO expands two-channel DDS to RGBA with B=0. Only a declared
+		// normal map uses the positive hemisphere. Ordinary RG data stays intact.
+		bool is_unsigned_bc5_dds(const char* file_name)
+		{
+			std::ifstream src(file_name, std::ios::binary);
+			char header[132];
+			if (!src.read(header, sizeof header) || std::memcmp(header, "DDS ", 4)) return false;
+			const char* code = header + 84;
+			if (!std::memcmp(code, "ATI2", 4) || !std::memcmp(code, "BC5U", 4)) return true;
+			constexpr u32 bc5_unorm = 83; // DXGI_FORMAT_BC5_UNORM
+			u32 dxgi;
+			std::memcpy(&dxgi, header + 128, sizeof dxgi);
+			return !std::memcmp(code, "DX10", 4) && dxgi == bc5_unorm;
+		}
+
+		void restore_normal_z(u8* pixels, u32 width, u32 height, u64 pitch)
+		{
+			for (u32 y = 0; y < height; ++y)
+			{
+				u8* p = pixels + y * pitch;
+				for (u32 x = 0; x < width; ++x, p += 4)
+				{
+					const float nx = p[0] / 127.5f - 1.0f;
+					const float ny = p[1] / 127.5f - 1.0f;
+					const float r2 = nx * nx + ny * ny;
+					if (r2 > 1.0f)
+					{
+						const float scale = 127.5f / std::sqrt(r2);
+						p[0] = static_cast<u8>(std::round(127.5f + nx * scale));
+						p[1] = static_cast<u8>(std::round(127.5f + ny * scale));
+					}
+					p[2] = static_cast<u8>(std::round(127.5f * (1.0f + std::sqrt(std::max(0.0f, 1.0f - r2)))));
+				}
+			}
+		}
+
 		[[nodiscard]] ScratchImage load_from_file(texture_data *const data, const char *const file_name)
 		{
 			using namespace prism::content;
@@ -1859,6 +1846,8 @@ namespace prism::tools
 
 			// 计算图像大小
 			u64 imageSize = height * bytesPerRow;
+			if ((data->info.flags & texture_flags::is_imported_as_normal_map) && is_unsigned_bc5_dds(file_name))
+				restore_normal_z(pixelData.data(), width, height, bytesPerRow);
 
 			// 初始化ScratchImage
 			TexMetadata metadata = {};
@@ -1886,6 +1875,7 @@ namespace prism::tools
 			// 填充 m_images[0]
 			scratch.m_images[0].width = width;
 			scratch.m_images[0].height = height;
+			scratch.m_images[0].format = format;
 			scratch.m_images[0].rowPitch = bytesPerRow;
 			scratch.m_images[0].slicePitch = imageSize;
 			scratch.m_images[0].pixels = scratch.pixels.data();
@@ -2073,11 +2063,21 @@ namespace prism::tools
 				scratch = std::move(working_scratch);
 			}
 
-			if (settings.mip_levels != 1)
+			// Image::pixels points into scratch.pixels. Keep that owner when
+			// there are no additional levels to build, including 1x1 inputs.
+			const auto& metadata = scratch.metadata;
+			const u32 mip_levels = std::min(settings.mip_levels,
+				get_max_mip_count(metadata.width, metadata.height, metadata.depth));
+			if (mip_levels > 1)
 			{
+				// Both generators below produce four-byte pixels. Keep HDR
+				// lossless at mip zero and reject an unsupported float chain.
+				if (metadata.format == tools::MTLPixelFormatRGBA32Float)
+				{
+					data->info.import_error = import_error::mipmap_generation;
+					return {};
+				}
 				ScratchImage mip_scratch;
-				const TexMetadata& metadata{ scratch.metadata };
-				u32 mip_levels{ math::clamp(settings.mip_levels, (u32)0, get_max_mip_count((u32)metadata.width, (u32)metadata.height, (u32)metadata.depth)) };
 
 				// 生成mipmap
 				if (settings.dimension != texture_dimension::texture_3d)
@@ -2836,11 +2836,17 @@ namespace prism::tools
 	};
 
 	// Maps the managed editor TextureFormat enum (0=R8G8B8A8_UNORM,1=BC7,
-	// 2=BC1,3=BC3,4=BC5) to the native MTLPixelFormat the cook pipeline
+	// 2=BC1,3=BC3,4=BC5,5=BC5 normal) to the native MTLPixelFormat the cook pipeline
 	// expects. Metal has no BC block-compression; astcenc handles ASTC,
 	// so every block-compressed request maps to ASTC_4x4_LDR.
-	static inline u32 map_managed_output_format(u32 managed)
+	static inline u32 map_managed_output_format(u32 managed, texture_info& info)
 	{
+		constexpr u32 bc5_normal = 5;
+		if (managed == bc5_normal)
+		{
+			info.flags |= prism::content::texture_flags::is_imported_as_normal_map;
+			return tools::MTLPixelFormatASTC_4x4_LDR;
+		}
 		static constexpr u32 map[] = {
 			tools::MTLPixelFormatRGBA8Unorm,
 			tools::MTLPixelFormatASTC_4x4_LDR,
@@ -2875,7 +2881,7 @@ namespace prism::tools
 		data.import_settings.mip_levels = mip_levels_setting;
 		data.import_settings.alpha_threshold = alpha_threshold;
 		data.import_settings.prefer_bc7 = prefer_bc7;
-		data.import_settings.output_format = map_managed_output_format(output_format);
+		data.import_settings.output_format = map_managed_output_format(output_format, data.info);
 		data.import_settings.compress = compress;
 		data.import_settings.sources = const_cast<char*>(input);
 		data.import_settings.source_count = 1;
@@ -2943,7 +2949,7 @@ namespace prism::tools
 		data.import_settings.mip_levels = mip_levels_setting;
 		data.import_settings.alpha_threshold = alpha_threshold;
 		data.import_settings.prefer_bc7 = prefer_bc7;
-		data.import_settings.output_format = map_managed_output_format(output_format);
+		data.import_settings.output_format = map_managed_output_format(output_format, data.info);
 		data.import_settings.compress = compress;
 		data.import_settings.sources = const_cast<char*>(input);
 		data.import_settings.source_count = 1;

@@ -2348,6 +2348,9 @@ int VerbImportTexture(int argc, char** argv)
     struct FormatName { const char* name; u32 value; };
     static constexpr FormatName kFormats[] = {
         {"rgba8", 0}, {"bc7", 1}, {"bc1", 2}, {"bc3", 3}, {"bc5", 4},
+#if defined(__APPLE__)
+        {"bc5-normal", 5}, // Unsigned two-channel DDS normals need tangent-space Z for Metal.
+#endif
     };
 
     const char* inPath = nullptr;
@@ -2355,8 +2358,8 @@ int VerbImportTexture(int argc, char** argv)
     const char* format = "rgba8";
     u32 compress = 0;
     f32 alphaThreshold = 0.5f;
-    u32 mipLevels = 0;      // 0 = 完整 mip 链
-    u32 dimension = 2;      // 2D
+    u32 mipLevels = 0;      // Native default (single level on macOS).
+    u32 dimension = 1;      // ContentTools texture_dimension::texture_2d
     for (int i = 0; i < argc; ++i)
     {
         const auto next = [&]() -> const char* { return (i + 1 < argc) ? argv[++i] : nullptr; };
@@ -2370,7 +2373,7 @@ int VerbImportTexture(int argc, char** argv)
         else
         {
             PrintError("INVALID_PARAMS", (std::string("未知参数: ") + argv[i]).c_str(),
-                       "支持 --in/--out/--format rgba8|bc7|bc1|bc3|bc5/--compress/--alpha-threshold/--mips/--dimension");
+                       "支持 --in/--out/--format/--compress/--alpha-threshold/--mips/--dimension");
             return kExitUsage;
         }
     }
@@ -2385,8 +2388,9 @@ int VerbImportTexture(int argc, char** argv)
         if (std::strcmp(format, f.name) == 0) { formatValue = f.value; break; }
     if (formatValue == 0xFFFFFFFFu)
     {
-        PrintError("INVALID_PARAMS", (std::string("未知 --format '") + format + "'").c_str(),
-                   "有效取值: rgba8/bc7/bc1/bc3/bc5");
+        std::string allowed = "有效取值";
+        for (const auto& f : kFormats) allowed += std::string(" ") + f.name;
+        PrintError("INVALID_PARAMS", (std::string("未知 --format '") + format + "'").c_str(), allowed.c_str());
         return kExitUsage;
     }
 

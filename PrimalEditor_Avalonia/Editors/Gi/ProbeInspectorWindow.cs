@@ -90,7 +90,7 @@ public sealed class ProbeInspectorWindow : Window
         var meta = NativeEngineBridge.GIGetProbeDebugMeta();
         if (meta is not { Total: > 0 })
         {
-            _status.Text = "No completed DDGI frame. Enable GI and refresh.";
+            _status.Text = "No completed probe update. Enable GI and refresh.";
             return;
         }
 
@@ -105,8 +105,8 @@ public sealed class ProbeInspectorWindow : Window
             return;
         }
         _columns.IsVisible = true;
-        _status.Text = $"{meta.CountX}×{meta.CountY}×{meta.CountZ}   ·   {meta.Total:N0} probes   ·   " +
-                       $"{meta.Spacing:0.##} m spacing   ·   Slot {meta.FrameSlot}";
+        _status.Text = $"Snapshot {DateTime.Now:HH:mm:ss}  ·  {meta.CountX}×{meta.CountY}×{meta.CountZ} " +
+                       $"({meta.Total:N0})  ·  {meta.Spacing:0.##} m  ·  Slot {meta.FrameSlot}";
 
         for (int p = first; p < end; ++p)
         {

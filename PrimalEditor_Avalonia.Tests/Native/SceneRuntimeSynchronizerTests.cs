@@ -824,13 +824,6 @@ public sealed class SceneRuntimeSynchronizerTests
             Move(.04f);
             var last = Capture("last", generation);
             Assert.True(sync.AcceptEditorSubmission(live));
-            var grid = NativeEngineBridge.GIGetProbeDebugMeta();
-            Assert.NotNull(grid);
-            Assert.True(grid.Total > 0);
-            Assert.Equal((uint)(last.SourceFrame % 3), grid.FrameSlot);
-            // Direct inspector mapping is available on shared Metal and host-visible Vulkan buffers.
-            if (Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_BACKEND") is "metal" or "vulkan")
-                Assert.Equal((int)grid.Total * 9 * 4, NativeEngineBridge.GIProbeIrradianceReadback((int)grid.Total).Length);
             Assert.Equal(0u, NativeEngineBridge.PipelinePrepareEditorRebuild(generation));
             Assert.Equal(1u, NativeEngineBridge.PipelineTestDiscardNextEditorFrame(generation));
             NativeEngineBridge.SetEntityTransform(host, [12, 7, 0], null, null);
@@ -862,6 +855,13 @@ public sealed class SceneRuntimeSynchronizerTests
             Assert.True(sync.AcceptEditorSubmission(live));
             Assert.Equal(last.SourceFrame + 1, continued.SourceFrame);
             Assert.True(NativeEngineBridge.IsRenderPassEnabled(NativeEngineBridge.RenderPassId.DDGI));
+            var grid = NativeEngineBridge.GIGetProbeDebugMeta();
+            Assert.NotNull(grid);
+            Assert.True(grid.Total > 0);
+            Assert.Equal((uint)(continued.SourceFrame % 3), grid.FrameSlot);
+            // Direct inspector mapping is available on shared Metal and host-visible Vulkan buffers.
+            if (Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_BACKEND") is "metal" or "vulkan")
+                Assert.Equal((int)grid.Total * 9 * 4, NativeEngineBridge.GIProbeIrradianceReadback((int)grid.Total).Length);
             File.WriteAllText(Path.Combine(output, "summary.json"), JsonSerializer.Serialize(new
             {
                 meshes = keys.Count, reference, last, refused, recovered, history, continued

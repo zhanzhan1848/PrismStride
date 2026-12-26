@@ -655,14 +655,16 @@ namespace {
 u64 completed_probe_frame_count = 0;
 
 lumen::LumenDDGIPass* InspectableProbePass() {
-    auto* pipeline = GetStdPipeline();
+    auto* pipeline = g_owned_pipeline;
     if (!pipeline || !pipeline->CanRecordFrame() || pipeline->ResourceSubmissions().Pending()) return nullptr;
     const u64 count = pipeline->GetFrameCount();
-    if (!count || (pipeline == g_owned_pipeline && count != completed_probe_frame_count)) return nullptr;
+    if (!count || count != completed_probe_frame_count) return nullptr;
     auto* pass = pipeline->GetDDGIPass();
-    if (!pass || !pass->IsInitialized() || !pass->GetVolumeData().ProbeCountTotal ||
+    if (!pass || !pass->IsInitialized() || !pass->GetLastUpdateCount() ||
         pass->GetVolumeData().FrameIndex != static_cast<u32>(count - 1))
         return nullptr;
+    // Mapping a Dawn storage buffer stages a write. Unmapping would clear the field.
+    if (pass->GetDevice()->GetPlatform() == rhi::RHIPlatform::Dawn) return nullptr;
     return pass;
 }
 }

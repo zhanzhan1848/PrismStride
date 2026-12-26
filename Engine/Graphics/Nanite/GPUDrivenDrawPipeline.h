@@ -102,7 +102,8 @@ public:
                  const CullingResults& culling_results,
                  u32 frame_index = 0,
                  u32 buffer_index = 0,
-                 NaniteStreamingManager* streaming = nullptr);
+                 NaniteStreamingManager* streaming = nullptr,
+                 u32 jitterSampleOffset = 0);
 
     // Only after the matching command completed or was definitively discarded.
     void CompleteStage3Slot(u32 slot, const rhi::RHICommandBuffer* command);
@@ -502,7 +503,8 @@ private:
                              u32 frame_index,
                              u32 buffer_index,
                              const rhi::DescriptorBufferInfo& meshletInfo,
-                             NaniteStreamingManager* pageOwner);
+                             NaniteStreamingManager* pageOwner,
+                             u32 jitterSampleOffset);
     // PRIMAL_P2_DYNAMIC_UBO=1 only. Failure leaves the 3-slot path in place.
     bool TryStage3DynamicUbo(const void* bytes, u32 byteCount, u64 bindingHash,
                              u32 snapshotIndex, rhi::ResourceHandle& outBuffer,

@@ -28,8 +28,9 @@ inline float Halton(u32 index, u32 base) {
 // Safe to keep jitter on for the color path: downstream passes (HZB/SSR/SSAO)
 // consume a non-jittered depth from ForwardRenderer::RenderDawnDepthPrepass, so
 // jitter no longer leaks into reflection ray-marching.
+inline constexpr u32 JitterSampleCount = 16;
 inline math::v2 GetJitterOffset(u32 frameIndex, u32 width, u32 height) {
-    u32 i = frameIndex % 16;
+    u32 i = frameIndex % JitterSampleCount;
     // Halton returns [0, 1); remap to [-0.5, 0.5) then scale by 1/screen —
     // the standard ±half-pixel jitter. (The old *2-1 remap produced ±1 pixel,
     // a 2× over-jitter that read as visible shimmer even with TAA resolving.)

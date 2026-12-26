@@ -50,17 +50,19 @@ public sealed class SceneRuntimeSynchronizer
     private ulong _nativeWorldGeneration;
     private (int Depth, uint SceneCamera, CameraSample Older, CameraSample Latest) _editorHistory;
     private int _rebuildingHistory;
+    private uint _pendingSample = uint.MaxValue;
     internal bool IsRebuildingEditorHistory => _rebuildingHistory > 0;
 
     internal void ResetEditorHistory()
     {
         _editorHistory = default;
         _rebuildingHistory = 0;
+        _pendingSample = uint.MaxValue;
     }
 
     // A scene camera may be parented. Preserve its local TRS independently
     // of the editor orbit, which continues to move underneath Look Through.
-    private readonly record struct CameraSample(EditorCameraPose? Orbit, float[]? Local)
+    private readonly record struct CameraSample(EditorCameraPose? Orbit, float[]? Local, uint RasterSample = uint.MaxValue)
     {
         public static CameraSample Read(EditorCameraPose? orbit, uint sceneCamera) =>
             sceneCamera == 0 ? new(orbit, null) : new(null, NativeEngineBridge.GetEntityLocalTransform(sceneCamera));
@@ -84,12 +86,19 @@ public sealed class SceneRuntimeSynchronizer
 
     internal IDisposable? ReplayEditorCamera(uint host, EditorCameraPose? orbit, uint sceneCamera = 0)
     {
-        if (_rebuildingHistory == 0) return null;
-        if (_editorHistory.SceneCamera != sceneCamera) { ResetEditorHistory(); return null; }
+        if (_editorHistory.Depth != 0 && _editorHistory.SceneCamera != sceneCamera) ResetEditorHistory();
+        if (_rebuildingHistory == 0)
+        {
+            // Explicit captures can also advance this pipeline. Read its next
+            // sample and save it with the pose only if this submission succeeds.
+            _pendingSample = NativeEngineBridge.PipelineEditorRasterSample(_nativeWorldGeneration);
+            return null;
+        }
         var live = CameraSample.Read(orbit, sceneCamera);
         if (!live.Valid) { ResetEditorHistory(); return null; }
         var saved = _rebuildingHistory == 2 ? _editorHistory.Older : _editorHistory.Latest;
         var entity = sceneCamera == 0 ? host : sceneCamera;
+        NativeEngineBridge.PipelineEditorRasterSample(_nativeWorldGeneration, saved.RasterSample);
         saved.Apply(entity, live);
         return new RestoreCamera(entity, live, saved);
     }
@@ -104,7 +113,7 @@ public sealed class SceneRuntimeSynchronizer
             --_rebuildingHistory;
             return false;
         }
-        var sample = CameraSample.Read(orbit, sceneCamera);
+        var sample = CameraSample.Read(orbit, sceneCamera) with { RasterSample = _pendingSample };
         if (!sample.Valid) { ResetEditorHistory(); return true; }
         if (_editorHistory.SceneCamera != sceneCamera) ResetEditorHistory();
         _editorHistory = (Math.Min(2, _editorHistory.Depth + 1), sceneCamera, _editorHistory.Latest, sample);
@@ -130,10 +139,10 @@ public sealed class SceneRuntimeSynchronizer
         var previous = sceneCamera;
         var cameraGuid = previous == 0 ? default : _entities.Enumerate().First(p => p.Value == previous).Key;
         var pose = CameraSample.Read(null, previous);
-        if (history.SceneCamera != 0 && history.SceneCamera != previous) history = default;
         var keys = BoundMeshKeys();
         var mode = NativeEngineBridge.PipelineGetViewMode();
         var pass = NativeEngineBridge.PipelineGetPassDebugView();
+        if (history.SceneCamera != (pass != 0 ? 0 : previous)) history = default;
 
         // Unregister the old mesh proxies while their pipeline still exists.
         // A discarded command can also leave the output image's layout stale.

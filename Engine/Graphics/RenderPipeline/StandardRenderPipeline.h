@@ -533,6 +533,10 @@ public:
     /// keeps running — with jitter off it converges to a passthrough).
     void SetTAAJitter(bool on) { taa_jitter_enabled_ = on; }
     bool IsTAAJitter() const { return taa_jitter_enabled_; }
+    // A replay may sample a different point in the Halton cycle. The local
+    // frame number still owns the raster receipt, velocity and history slots.
+    void SetJitterSampleOffset(u32 offset) { jitter_sample_offset_ = offset; }
+    u32 GetJitterSampleOffset() const { return jitter_sample_offset_; }
 
     /// Planar reflection (mirror). The module renders the scene from the
     /// mirrored camera and composites the mirror quad over the HDR frame
@@ -1058,6 +1062,7 @@ private:
 
     // TAA sub-pixel jitter gate (default on; A/B togglable at runtime).
     bool taa_jitter_enabled_{true};
+    u32 jitter_sample_offset_{0};
 
     // Offline SDF data source for SDF visualization.
     bool has_offline_sdf_{false};

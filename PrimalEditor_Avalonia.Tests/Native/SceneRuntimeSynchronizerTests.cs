@@ -651,6 +651,9 @@ public sealed class SceneRuntimeSynchronizerTests
         Preset();
         sync.Sync(scene);
         uint entity = entities.GetEntityId(selected.EntityGuid)!.Value;
+        // Reuse the same three draws to exercise nonzero phase and wraparound.
+        // Both branches start at 14. The rebuilt pipeline must learn it from the saved poses.
+        Assert.Equal(14u, NativeEngineBridge.PipelineEditorRasterSample(sync.NativeWorldGeneration(scene), 14));
         var aspect = (float)RouteWidth / RouteHeight;
         Assert.True(NativeEngineBridge.SetEntityCameraAspectRatio(entity, aspect));
         var host = bridge.CreateEntity(12, 7, 0);
@@ -686,8 +689,11 @@ public sealed class SceneRuntimeSynchronizerTests
                 Move(.09f);
                 Assert.True(sync.TryRecoverEditorPipeline(scene, RouteWidth, RouteHeight, ref target, ref entity, Preset));
                 Assert.Equal(entities.GetEntityId(selected.EntityGuid), entity);
+                Assert.Equal(uint.MaxValue, NativeEngineBridge.PipelineEditorRasterSample(generation, 5));
                 Draw("recovered", 0, hidden: true);
+                Assert.Equal(15u, NativeEngineBridge.PipelineEditorRasterSample(sync.NativeWorldGeneration(scene)));
                 Draw("history", .04f, hidden: true);
+                Assert.Equal(0u, NativeEngineBridge.PipelineEditorRasterSample(sync.NativeWorldGeneration(scene)));
                 Draw("continued", .09f);
             }
             else

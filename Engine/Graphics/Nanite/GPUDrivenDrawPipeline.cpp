@@ -2631,7 +2631,8 @@ bool GPUDrivenDrawPipeline::Execute(rhi::RHICommandBuffer* cmd_buffer,
                                    const CullingResults& culling_results,
                                    u32 frame_index,
                                    u32 buffer_index,
-                                   NaniteStreamingManager* streaming) {
+                                   NaniteStreamingManager* streaming,
+                                   u32 jitterSampleOffset) {
     if (!initialized_) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Not initialized" << std::endl;
         return false;
@@ -2774,7 +2775,7 @@ bool GPUDrivenDrawPipeline::Execute(rhi::RHICommandBuffer* cmd_buffer,
     if (render_mode_ != GPURenderMode::VisibilityBufferOnly) {
         // Stage 3: GPU Draw Calls
         if (!Stage3_GPUDrawCalls(cmd_buffer, scene_snapshot, culling_results, results_, frame_index, buffer_index,
-                                meshlets, pageOwner)) {
+                                meshlets, pageOwner, jitterSampleOffset)) {
             PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] GPU Draw Calls failed" << std::endl;
             return false;
         }
@@ -3238,7 +3239,8 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
                                                  u32 frame_index,
                                                  u32 buffer_index,
                                                  const rhi::DescriptorBufferInfo& meshletBufferInfo,
-                                                 NaniteStreamingManager* pageOwner) {
+                                                 NaniteStreamingManager* pageOwner,
+                                                 u32 jitterSampleOffset) {
     (void)intermediate_results;
 
 
@@ -3351,7 +3353,7 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
     drawConsts.world_tangent_frame = world_tangent_frame_ ? 1u : 0u;
     // TAA sub-pixel jitter (Halton(2,3) sequence, 16-sample cycle).
     drawConsts.jitter = jitter_enabled_
-        ? utils::GetJitterOffset(frame_index, visibility_config_.width, visibility_config_.height)
+        ? utils::GetJitterOffset(frame_index + jitterSampleOffset, visibility_config_.width, visibility_config_.height)
         : math::v2{0.0f, 0.0f};
     drawConsts.prev_jitter = prev_jitter_;   // what the previous frame rendered with
     // prev_jitter_ / last_raster_jitter_* advance only after write and bind both succeed.

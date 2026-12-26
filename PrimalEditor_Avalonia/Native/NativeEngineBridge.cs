@@ -19,6 +19,7 @@ public static class NativeEngineBridge
     private const string LibraryWindows = "PrimalEngine.dll";
 
     private static bool _isLoaded;
+    private static bool _hasEditorRasterSample;
     private static IntPtr _libraryHandle = IntPtr.Zero;
 
     public static bool IsLoaded => _isLoaded;
@@ -82,6 +83,7 @@ public static class NativeEngineBridge
                 return false;
             }
 
+            _hasEditorRasterSample = NativeLibrary.TryGetExport(_libraryHandle, "PipelineEditorRasterSample", out _);
             _isLoaded = true;
             LoadedPath = libraryPath;
             Logger.Info($"Native engine loaded: {libraryPath ?? "default"}");
@@ -580,6 +582,12 @@ public static class NativeEngineBridge
 
     [DllImport("PrimalEngine", CallingConvention = CallingConvention.Cdecl)]
     internal static extern uint PipelinePrepareEditorRebuild(ulong expectedWorld);
+
+    [DllImport("PrimalEngine", EntryPoint = "PipelineEditorRasterSample", CallingConvention = CallingConvention.Cdecl)]
+    private static extern uint _PipelineEditorRasterSample(ulong expectedWorld, uint sample);
+
+    internal static uint PipelineEditorRasterSample(ulong world, uint sample = uint.MaxValue) =>
+        _isLoaded && _hasEditorRasterSample && world != 0 ? _PipelineEditorRasterSample(world, sample) : uint.MaxValue;
 
     // The entry point only exists in the isolated native recovery test build.
     [DllImport("PrimalEngine", CallingConvention = CallingConvention.Cdecl)]

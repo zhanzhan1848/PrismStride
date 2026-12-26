@@ -5415,7 +5415,7 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
 
                 if (!gpuDraw.Execute(cmd, *data.scene_snapshot, data.view_matrix, data.proj_matrix,
                                      cullingResults, static_cast<u32>(data.frame_count), data.buffer_index,
-                                     meshlet_page_draw_ ? data.streaming_manager : nullptr)) {
+                                     meshlet_page_draw_ ? data.streaming_manager : nullptr, jitter_sample_offset_)) {
                     ctx.Fail();
                     return;
                 }
@@ -8512,15 +8512,28 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         }
     }
 
+    // RWCB records the GBuffer immediately, before building the postprocess
+    // graph. Select this draw's jitter here, including the first replay frame.
+    const bool sdfView = !strict_debug_capture_ && sdf_visualization_enabled_ &&
+        sdf_viz_module_ && sdf_viz_module_->IsInitialized();
+    const bool neuralView = !strict_debug_capture_ && neural_debug_enabled_ &&
+        neural_debug_module_ && neural_debug_module_->IsInitialized();
+    const bool wants_gbuffer = gpuDraw.GetRenderMode() != nanite::GPURenderMode::VisibilityBufferOnly;
+    const bool deferredView = wants_gbuffer && deferred_module_ && final_blit_module_;
+    const bool legacyPostRWCB = std::getenv("PRIMAL_LEGACY_POST") != nullptr;
+    const bool taaOffRWCB = std::getenv("TAA_OFF") != nullptr;
+
     // GPU Draw (GBuffer)
     if (gpuDraw.IsInitialized() && scene_snapshot_) {
+        gpuDraw.SetJitterEnabled(deferredView && !sdfView && !neuralView && !legacyPostRWCB &&
+                                 !taaOffRWCB && taa_jitter_enabled_ && !fluid_preview_studio_);
         auto cullingResults = culling_pipeline_
             ? culling_pipeline_->GetResults()
             : nanite::CullingResults{};
         cpu_stall_audit::Scope phase("render.gpu_draw_record");
         if (!gpuDraw.Execute(cmd, *scene_snapshot_, view_matrix_, proj_matrix_,
                              cullingResults, static_cast<u32>(frameCount_), cbIdx,
-                             meshlet_page_draw_ ? streaming_manager_ : nullptr)) {
+                             meshlet_page_draw_ ? streaming_manager_ : nullptr, jitter_sample_offset_)) {
             RejectNaniteRecording(cbIdx);
             return;
         }
@@ -8559,12 +8572,6 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         }
     }
 
-    // T4.6.5 part 39: Stage2/Stage3 mutual exclusion. In VisibilityBufferOnly
-    // mode, Stage3 is skipped (gpuDraw.Execute gates internally). Downstream
-    // passes that read GBuffer RTs must also be skipped — their input handles
-    // are INVALID_RESOURCE which would cause validation errors.
-    const bool wants_gbuffer = (gpuDraw.GetRenderMode() != nanite::GPURenderMode::VisibilityBufferOnly);
-
     // T4.6.5 part 35.5: Build HZB from this frame's GBuffer depth. The
     // non-Editor path was missing this — Culling samples hzb_texture_ in
     // Stage5 occlusion, but without BuildHZB the texture contained only
@@ -8587,7 +8594,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     // ray-march pass. This avoids resource-state conflicts with passes whose
     // outputs would otherwise have no downstream consumer.
     // ========================================================================
-    if (!strict_debug_capture_ && sdf_visualization_enabled_ && sdf_viz_module_ && sdf_viz_module_->IsInitialized()) {
+    if (sdfView) {
         renderGraph_->Clear(bufferIndex);
         auto& graph = *renderGraph_;
 
@@ -8634,8 +8641,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     // Neural debug early-out (PRIMAL_NEURAL_DEBUG=1): fullscreen hash-encode +
     // MLP inference view, same early-out shape as the SDF visualization above.
     // ========================================================================
-    if (!strict_debug_capture_ && neural_debug_enabled_ && neural_debug_module_ &&
-        neural_debug_module_->IsInitialized()) {
+    if (neuralView) {
         renderGraph_->Clear(bufferIndex);
         auto& graph = *renderGraph_;
 
@@ -8669,7 +8675,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     // [PassDebugView/RG] blitBackbufferRG 跨 if/else 两分支共享（探针球 overlay
     // 与 pass view 都依赖），声明提升到分支选择之前。
     RGResourceHandle blitBackbufferRG{};
-    if (wants_gbuffer && deferred_module_ && final_blit_module_) {
+    if (deferredView) {
         renderGraph_->Clear(bufferIndex);
         auto& graph = *renderGraph_;
 
@@ -9695,7 +9701,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
 
         // --- PostProcess: TAA → Bloom → ToneMapping ---
         // Mirrors BuildRenderGraph Step 10.5. TAA resolves the sub-pixel jitter
-        // injected by GPUDrivenDraw (jitter gate is enabled below when TAA runs).
+        // injected by GPUDrivenDraw during GBuffer recording.
         RGResourceHandle ppInputRG;
         if (lightmapOutRG.IsValid()) {
             ppInputRG = lightmapOutRG;
@@ -9796,11 +9802,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         // 复现（本日绑定守卫/围栏追踪/SceneData 对齐等修复后，全链 60s+
         // 稳定×2，贴白率 0.0%/2.2%）→ 默认启用全链（TAA+Bloom+ACES），
         // PRIMAL_LEGACY_POST=1 保留旧直出路径作逃生门。
-        const bool legacyPostRWCB = std::getenv("PRIMAL_LEGACY_POST") != nullptr;
         if (ppInputRG.IsValid() && !legacyPostRWCB) {
-            // TAA resolve active on Vulkan + Metal — jitter is safe (see
-            // BuildRenderGraph Step 10.5).
-            gpuDraw.SetJitterEnabled(taa_jitter_enabled_ && !fluid_preview_studio_);
             auto velRWCB = graph.ImportResource("GBufferVelocity_TAA_RWCB", gpuDraw.GetGBufferVelocity());
             // Depth reprojection inputs — same gating as BuildRenderGraph.
             PostProcess::TAADepthInputs taaDepthRWCB;
@@ -9834,7 +9836,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             }
             // TEMP diagnosis: TAA_OFF=1 bypasses the temporal accumulation.
             RGResourceHandle hdrCleanRWCB;
-            if (std::getenv("TAA_OFF")) {
+            if (taaOffRWCB) {
                 hdrCleanRWCB = ppInputRG;
             } else {
                 auto taaRWCB = PostProcess::AddTAAPass(graph, ppInputRG, velRWCB,

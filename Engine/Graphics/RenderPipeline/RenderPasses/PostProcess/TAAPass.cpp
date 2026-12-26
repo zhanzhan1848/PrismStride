@@ -583,7 +583,7 @@ const TAAPassData& AddTAAPass(RenderGraph& graph, RGResourceHandle inputHDR,
                 }
             }
 
-            if (vulkan && lumencompare::enabled && lumencompare::Selected("TAAPass.Inputs")) {
+            if (rasterHistory && lumencompare::enabled && lumencompare::Selected("TAAPass.Inputs")) {
                 lumencompare::Output(&device,cmd,"TAAPass.Inputs","Parameters",s_ParamsBuf[fi],true,ResourceState::ShaderResource);
                 lumencompare::Output(&device,cmd,"TAAPass.Inputs","CurrentHDR",inHandle,false,ResourceState::ShaderResource);
                 lumencompare::Output(&device,cmd,"TAAPass.Inputs","HistoryColor",histHandle,false,ResourceState::ShaderResource);

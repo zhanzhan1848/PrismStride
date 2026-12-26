@@ -6,6 +6,7 @@
 #include "CommonHeaders.h"
 #include "Graphics/RenderPipeline/RenderPipeline.h"
 #include "Graphics/RenderPipeline/StandardRenderPipeline.h"
+#include "Graphics/Utils/HaltonSequence.h"
 #include "Graphics/RenderPipeline/ResourceLifetimeCycle.h"
 #include "Graphics/Nanite/NaniteStreamingManager.h"
 #include "Graphics/Nanite/NanitePoolPressure.h"
@@ -1374,12 +1375,30 @@ EDITOR_INTERFACE u64 PipelinePublishEditorWorld(const u32* entities, u32 count) 
         if (!game_entity::entity_exists(entity)) return 0;
     }
     g_owned_pipeline->InvalidateSceneBinding();
+    g_owned_pipeline->SetJitterSampleOffset(0);
     g_editor_world_generation = ++next_generation;
     return g_editor_world_generation;
 }
 
 EDITOR_INTERFACE void PipelineReleaseEditorWorld(u64 generation) {
-    if (g_editor_world_generation == generation) g_editor_world_generation = 0;
+    if (g_editor_world_generation == generation) {
+        if (g_owned_pipeline) g_owned_pipeline->SetJitterSampleOffset(0);
+        g_editor_world_generation = 0;
+    }
+}
+
+// Viewport render lock held. UINT32_MAX queries the next sample. Replaying
+// a pose rebases this world's sequence, including intervening captures.
+EDITOR_INTERFACE u32 PipelineEditorRasterSample(u64 expected_world, u32 sample) {
+    if (!g_owned_pipeline || !expected_world || expected_world != g_editor_world_generation)
+        return UINT32_MAX;
+    constexpr u32 count = prism::graphics::utils::JitterSampleCount;
+    const u32 current = static_cast<u32>(g_owned_pipeline->GetFrameCount() % count);
+    if (sample == UINT32_MAX)
+        return (current + g_owned_pipeline->GetJitterSampleOffset()) % count;
+    if (sample >= count) return UINT32_MAX;
+    g_owned_pipeline->SetJitterSampleOffset((sample + count - current) % count);
+    return sample;
 }
 
 // The editor owns the document and the mesh <-> ECS mapping. It may tear

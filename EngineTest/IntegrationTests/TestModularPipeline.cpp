@@ -1388,6 +1388,21 @@ void TestModularPipeline::Run() {
     rhi::QueueSubmitInfo submitInfo{};
     submitInfo.cmdBuffer = cmdHandle;
     submitInfo.signalFence = signalFence;
+    static const char* const discardMode = std::getenv("PRIMAL_P1_TEST_DISCARD");
+    if (capturedPipelineFrame == 0 && discardMode && std::strcmp(discardMode, "first") == 0) {
+        if (!pipeline_->CanRecordFrame() || PostProcess::GetTAAOutputTexture(0) == handles::INVALID_RESOURCE)
+            std::_Exit(2);
+        PRIMAL_LOG_STREAM(Info, "Render") << "[P1Discard] before_submit frame=0 ticket="
+            << pipeline_->ResourceSubmissions().Submitted() << " taa_output=1" << std::endl;
+        if (!pipeline_->DiscardResourceRecording(bufferIndex, signalFence, cmdHandle, lightSerial) ||
+            pipeline_->CanRecordFrame() || pipeline_->ResourceSubmissions().Submitted() ||
+            pipeline_->ResourceSubmissions().Completed()) std::_Exit(2);
+        PRIMAL_LOG_STREAM(Info, "Render") << "[P1Discard] rejected ticket=0 can_record=0" << std::endl;
+        std::fflush(stderr);
+        if (const char* trace = std::getenv("PRIMAL_P1_TRACE"); trace && *trace)
+            primal::test::LifetimeCapture().FailedFirstRecording(*pipeline_);
+        std::_Exit(7);
+    }
     if (!device_->Submit(submitInfo)) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[MetalSponza] render submission failed" << std::endl;
         std::_Exit(7);
@@ -2417,7 +2432,7 @@ void TestModularPipeline::Shutdown() {
         delete offline_sdf_merger_;
         offline_sdf_merger_ = nullptr;
     }
-    renderSystem_.Shutdown();
+    if (!renderSystem_.TryShutdown()) std::_Exit(7);
 
     if (window_.is_valid()) {
         prism::platform::remove_window(window_.get_id());

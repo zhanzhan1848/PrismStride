@@ -159,6 +159,11 @@ public:
     ReserveStatus Reserve(const ReserveDesc& desc, Slice& out);
     bool Abort(const Slice& slice);
     bool Commit(const Slice& slice, u64 ticket);
+    // A legacy constants write replaces the same descriptor set.
+    void InvalidateSnapshot(u32 snapshotId);
+    // A slot fence covers only that physical snapshot. CompleteThrough is
+    // for callers with a single, ordered submission timeline.
+    void CompleteSnapshot(u32 snapshotId);
     bool CompleteThrough(u64 ticket);
 
     bool WriteBytes(const Slice& slice, const void* data, u32 size);

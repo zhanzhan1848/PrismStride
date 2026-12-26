@@ -694,7 +694,7 @@ public:
     // The editor can replace every live entity without replacing default_scene_.
     // Keep current_scene_ and pending work intact. The next render follows the
     // normal scene-switch drain, cache reset and retry path.
-    void InvalidateSceneBinding() { last_bound_scene_ = nullptr; }
+    void InvalidateSceneBinding() { last_bound_scene_id_ = 0; }
 
     // Diagnostic phase boundary: retain prepared geometry, recreate GI state
     // on the next render. Requires the opt-in comparison capture environment.
@@ -707,6 +707,7 @@ private:
     void ShutdownLumenPasses();
 
     bool UpdatePerFrame(RenderScene& scene, RenderView& view);
+    void LatchFrameCamera(const math::m4x4& view, const math::m4x4& projection, const math::v3& position);
     bool CanTraceScreenReflections() const;
     void ResizeSSAOForGBuffer(rendergraph::RenderGraph& graph, rhi::ResourceHandle normal,
                               rhi::ResourceHandle depth);
@@ -720,6 +721,7 @@ private:
     // Only the isolated smoke fixture substitutes a wait result. Production
     // always calls the real command wait, without a switch or a device hook.
     friend struct OffscreenWaitRecoveryProbe;
+    friend struct DeferredCameraProbe;
     template<class Wait>
     bool FinishOffscreenSubmissionWithWait(u32 slot, rhi::SyncHandle fence, rhi::CommandBufferHandle handle,
                                            bool submitted, Wait wait) {
@@ -839,6 +841,8 @@ private:
     int p1_debug_slot_{-2};
     bool uncertain_submission_{false};
     bool geometry_frame_deferred_{false};
+    bool recorded_temporal_{false};
+    const rhi::RHICommandBuffer* recorded_nanite_draw_{};
     bool requires_recording_rebuild_{false};
     u32 uncertain_slot_{};
     rhi::CommandBufferHandle retained_command_{rhi::handles::INVALID_COMMAND_BUFFER};
@@ -1132,10 +1136,6 @@ private:
     bool gi_probe_enabled_{std::getenv("PRIMAL_GI_PROBE") != nullptr};
     // P3 修订: 探针源 = 上一帧 TAA 解析后的最终 HDR 物理纹理（RWCB 链）。
     rhi::ResourceHandle probe_taa_output_phys_{};
-    // A14: proxy count at the last successful snapshot extraction — differs
-    // from GetInstanceCount() because extraction skips proxies without
-    // cluster caches (a permanent gap that must not re-trigger rebuilds).
-    u32 snapshot_proxy_count_{0};
     math::v3 camera_position_{};
 
   public:
@@ -1147,10 +1147,10 @@ private:
     /// A12/T0.10: scene-switch handling — snapshot full rebuild, DDGI probe
     /// field clear, temporal reset, and static probe cache hash validation.
     /// Called by both Render() and BuildRenderGraph() before current_scene_
-    /// rebinds; internally no-ops unless the scene pointer actually changed.
+    /// rebinds. A new world may reuse a previous RenderScene address.
     [[nodiscard]] bool OnSceneChanged(const RenderScene& scene, bool first_bind);
     bool scene_reset_pending_{};
-    const RenderScene* last_bound_scene_{nullptr};
+    u64 last_bound_scene_id_{};
 
     // Per-frame data
     rhi::ResourceHandle deferred_samples_{rhi::handles::INVALID_RESOURCE};

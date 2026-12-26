@@ -2638,6 +2638,15 @@ bool GPUDrivenDrawPipeline::Execute(rhi::RHICommandBuffer* cmd_buffer,
     // RenderGraph imports physical slots before recording. Only a successful
     // cull publishes the pair that can be consumed by the two raster passes.
     if (!cmd_buffer || buffer_index >= frame_resources_.size()) return false;
+    // Dynamic and legacy camera constants share the same draw descriptor.
+    // A busy slot cannot be overwritten by falling back to the legacy path.
+    if (const auto saved = frame_resources_[buffer_index].stage3_serial) {
+        if (!device_->FrameSlotCompletions().CanReuse(buffer_index, *saved)) {
+            PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDraw] Stage 3 slot still in use: " << buffer_index;
+            return false;
+        }
+        CompleteStage3Slot(buffer_index, frame_resources_[buffer_index].stage3_command);
+    }
     if (scene_snapshot.GetInstanceCount() && scene_snapshot.GetClusterRefCount() &&
         (culling_results.indirect_args_buffer == rhi::handles::INVALID_RESOURCE ||
          culling_results.visible_cluster_list_buffer == rhi::handles::INVALID_RESOURCE ||
@@ -3072,6 +3081,14 @@ bool GPUDrivenDrawPipeline::Stage2_VisibilityBuffer(rhi::RHICommandBuffer* cmd_b
     return true;
 }
 
+void GPUDrivenDrawPipeline::CompleteStage3Slot(u32 slot, const rhi::RHICommandBuffer* command) {
+    if (!stage3_dynamic_ubo_ || slot >= frame_resources_.size()) return;
+    if (!command || frame_resources_[slot].stage3_command != command) return;
+    stage3_dynamic_ubo_->CompleteSnapshot(slot);
+    frame_resources_[slot].stage3_serial.reset();
+    frame_resources_[slot].stage3_command = nullptr;
+}
+
 void GPUDrivenDrawPipeline::DestroyStage3DynamicUbo() {
     if (device_) {
         for (rhi::ResourceHandle page : stage3_ubo_pages_) {
@@ -3080,9 +3097,6 @@ void GPUDrivenDrawPipeline::DestroyStage3DynamicUbo() {
     }
     stage3_ubo_pages_.clear();
     stage3_dynamic_ubo_.reset();
-    stage3_ubo_pending_ = {};
-    stage3_ubo_pending_valid_ = false;
-    stage3_ubo_pending_ticket_ = 0;
     stage3_ubo_resident_bytes_ = 0;
     stage3_ubo_gave_up_ = false;
     stage3_ubo_logged_adopt_ = false;
@@ -3091,13 +3105,8 @@ void GPUDrivenDrawPipeline::DestroyStage3DynamicUbo() {
 }
 
 bool GPUDrivenDrawPipeline::TryStage3DynamicUbo(const void* bytes, u32 byteCount, u64 bindingHash,
-                                                u32 frameIndex, u32 snapshotIndex,
-                                                rhi::ResourceHandle& outBuffer, u32& outDynamicOffset,
-                                                bool& outSkipDescriptorWrite) {
-    outBuffer = rhi::handles::INVALID_RESOURCE;
-    outDynamicOffset = 0;
-    outSkipDescriptorWrite = false;
-    stage3_ubo_pending_valid_ = false;
+                                                u32 snapshotIndex, rhi::ResourceHandle& outBuffer,
+                                                rhi::p2_ubo::Slice& outSlice) {
     if (stage3_ubo_gave_up_ || !device_ || !bytes || byteCount < rhi::p2_ubo::kStage3DrawConstantsBytes) {
         return false;
     }
@@ -3120,7 +3129,7 @@ bool GPUDrivenDrawPipeline::TryStage3DynamicUbo(const void* bytes, u32 byteCount
         if (cfg.alignment == 0u) cfg.alignment = 256u;
         cfg.payloadBytes = rhi::p2_ubo::kStage3DrawConstantsBytes;
         cfg.budgetBytes = rhi::p2_ubo::kDynamicUboBudgetBytes;
-        cfg.snapshotCount = 3;
+        cfg.snapshotCount = static_cast<u32>(frame_resources_.size());
         const u32 stride = rhi::p2_ubo::AlignUpU32(cfg.payloadBytes, cfg.alignment);
         cfg.pageBytes = 64ull * 1024ull;
         if (cfg.pageBytes < stride) cfg.pageBytes = stride;
@@ -3137,12 +3146,9 @@ bool GPUDrivenDrawPipeline::TryStage3DynamicUbo(const void* bytes, u32 byteCount
     }
 
     auto& pool = *stage3_dynamic_ubo_;
-    const u64 ticket = static_cast<u64>(frameIndex) + 1ull;
-    if (ticket > 3ull) pool.CompleteThrough(ticket - 3ull);
-
     rhi::p2_ubo::ReserveDesc reserve;
     reserve.bindingHash = bindingHash;
-    reserve.preferredSnapshot = snapshotIndex % pool.SnapshotCount();
+    reserve.preferredSnapshot = snapshotIndex;
     reserve.lockSnapshot = true;
     reserve.avoidInFlightPages = true;
     rhi::p2_ubo::Slice slice;
@@ -3194,41 +3200,33 @@ bool GPUDrivenDrawPipeline::TryStage3DynamicUbo(const void* bytes, u32 byteCount
     std::memcpy(mapped, bytes, slice.logicalBytes);
     device_->UnmapBuffer(pageBuffer);
 
-    stage3_ubo_pending_ = slice;
-    stage3_ubo_pending_ticket_ = ticket;
-    stage3_ubo_pending_valid_ = true;
+    outSlice = slice;
     outBuffer = pageBuffer;
-    outDynamicOffset = slice.dynamicOffset;
-    outSkipDescriptorWrite = !slice.descriptorWrite;
     return true;
 }
 
-void GPUDrivenDrawPipeline::FinishStage3DynamicUbo(bool writeOk, bool bindOk) {
-    if (!stage3_ubo_pending_valid_ || !stage3_dynamic_ubo_) {
-        stage3_ubo_pending_valid_ = false;
-        return;
+bool GPUDrivenDrawPipeline::CommitStage3DynamicUbo(const rhi::p2_ubo::Slice& slice, u64 serial) {
+    // The next publication on this slot is the earliest reuse witness.
+    // Independent slot serials must never advance a global completion prefix.
+    if (!stage3_dynamic_ubo_->Commit(slice, serial + 1)) {
+        stage3_dynamic_ubo_->Abort(slice);
+        return false;
     }
-    if (writeOk && bindOk) {
-        const rhi::p2_ubo::Slice slice = stage3_ubo_pending_;
-        stage3_dynamic_ubo_->Commit(slice, stage3_ubo_pending_ticket_);
-        if (!stage3_ubo_logged_adopt_) {
-            rhi::p2_upload::NoteDynamicUboEffective(true);
-            rhi::p2_ubo::LogDynamicUboStatus(
-                "adopted", "stage3", stage3_dynamic_ubo_->Stride(), slice.dynamicOffset,
-                slice.pageId, slice.snapshotId, stage3_dynamic_ubo_->Stats());
-            rhi::p2_upload::LogFeatureState(rhi::p2_upload::QueryFeatures());
-            stage3_ubo_logged_adopt_ = true;
-        }
-        if (slice.cacheHit && !stage3_ubo_logged_cache_) {
-            rhi::p2_ubo::LogDynamicUboStatus(
-                "cache_hit", "bindings_unchanged", stage3_dynamic_ubo_->Stride(),
-                slice.dynamicOffset, slice.pageId, slice.snapshotId, stage3_dynamic_ubo_->Stats());
-            stage3_ubo_logged_cache_ = true;
-        }
-    } else {
-        stage3_dynamic_ubo_->Abort(stage3_ubo_pending_);
+    if (!stage3_ubo_logged_adopt_) {
+        rhi::p2_upload::NoteDynamicUboEffective(true);
+        rhi::p2_ubo::LogDynamicUboStatus(
+            "adopted", "stage3", stage3_dynamic_ubo_->Stride(), slice.dynamicOffset,
+            slice.pageId, slice.snapshotId, stage3_dynamic_ubo_->Stats());
+        rhi::p2_upload::LogFeatureState(rhi::p2_upload::QueryFeatures());
+        stage3_ubo_logged_adopt_ = true;
     }
-    stage3_ubo_pending_valid_ = false;
+    if (slice.cacheHit && !stage3_ubo_logged_cache_) {
+        rhi::p2_ubo::LogDynamicUboStatus(
+            "cache_hit", "bindings_unchanged", stage3_dynamic_ubo_->Stride(),
+            slice.dynamicOffset, slice.pageId, slice.snapshotId, stage3_dynamic_ubo_->Stats());
+        stage3_ubo_logged_cache_ = true;
+    }
+    return true;
 }
 
 bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffer,
@@ -3362,6 +3360,7 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
     u64 bindingHash = 14695981039346656037ull;
     bindingHash = mixBinding(bindingHash, meshletBufferInfo.buffer);
     bindingHash = mixBinding(bindingHash, meshletBufferInfo.offset);
+    bindingHash = mixBinding(bindingHash, meshletBufferInfo.range);
     bindingHash = mixBinding(bindingHash, global_meshlet_vertices_buffer_);
     bindingHash = mixBinding(bindingHash, global_meshlet_triangles_buffer_);
     bindingHash = mixBinding(bindingHash, global_vertex_buffer_);
@@ -3376,25 +3375,24 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
     bindingHash = mixBinding(bindingHash, texture_sampler_);
 
     rhi::ResourceHandle constBuffer = cameraConstBuffer;
-    u32 dynamicOffset = 0;
-    bool skipDescriptorUpdate = false;
-    bool writeOk = false;
+    rhi::p2_ubo::Slice slice{};
     // Switch default off. D3D12 and a failed adopt stay on the 3-slot buffer with offset 0.
     const bool usedDynamic = TryStage3DynamicUbo(
-        &drawConsts, static_cast<u32>(sizeof(DrawConstants)), bindingHash, frame_index, resourceIndex,
-        constBuffer, dynamicOffset, skipDescriptorUpdate);
-    if (usedDynamic) {
-        writeOk = true;
-    } else {
-        constBuffer = cameraConstBuffer;
-        dynamicOffset = 0;
-        skipDescriptorUpdate = false;
+        &drawConsts, static_cast<u32>(sizeof(DrawConstants)), bindingHash, resourceIndex,
+        constBuffer, slice);
+    bool writeOk = usedDynamic;
+    if (!usedDynamic) {
         void* constData = device_->MapBuffer(cameraConstBuffer);
         if (constData) {
             memcpy(constData, &drawConsts, sizeof(DrawConstants));
             device_->UnmapBuffer(cameraConstBuffer);
             writeOk = true;
         }
+    }
+    if (!writeOk) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDraw] Failed to map Stage 3 camera constants for frame " << frame_index;
+        cmd_buffer->EndRenderPass();
+        return false;
     }
 
     // Descriptor base stays 0. dynamicOffset is applied once in BindDescriptorSets.
@@ -3512,7 +3510,9 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
 
     // Cache hit: the 13 non-UBO bindings and this page's UBO buffer are unchanged.
     // A page switch or any of those 13 bindings still rewrites a non-in-flight set.
-    if (!skipDescriptorUpdate) {
+    if (!usedDynamic || slice.descriptorWrite) {
+        if (!usedDynamic && stage3_dynamic_ubo_)
+            stage3_dynamic_ubo_->InvalidateSnapshot(resourceIndex);
         device_->UpdateDescriptorSets(14, writes);
     }
 
@@ -3527,8 +3527,17 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
     cmd_buffer->BindGraphicsPipeline(materialSurface ? surface_pipeline_ : gbufferPipeline);
 
     rhi::DescriptorSetHandle dsHandles[1] = { globalDrawDS };
-    u32 dynOffsets[1] = { dynamicOffset };
+    u32 dynOffsets[1] = { slice.dynamicOffset };
     cmd_buffer->BindDescriptorSets(rhi::PipelineBindPoint::Graphics, draw_pipeline_layout_, 0, 1, dsHandles, 1, dynOffsets);
+    if (stage3_dynamic_ubo_) {
+        const u64 serial = device_->FrameSlotCompletions().Serial(resourceIndex);
+        if (usedDynamic && !CommitStage3DynamicUbo(slice, serial)) {
+            cmd_buffer->EndRenderPass();
+            return false;
+        }
+        currentFrame.stage3_serial = serial;
+        currentFrame.stage3_command = cmd_buffer;
+    }
     const bool bindOk = writeOk;
     rhi::p2_ubo::RasterJitterState jitterState;
     jitterState.prevX = prev_jitter_.x;
@@ -3542,7 +3551,6 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
         last_raster_jitter_ndc_ = {jitterState.lastX, jitterState.lastY};
         last_raster_jitter_frame_ = jitterState.lastFrame;
     }
-    FinishStage3DynamicUbo(writeOk, bindOk);
 
     // Phase 9.3b: Draw streaming meshes (GPU SurfaceNets terrain) before the
     // Nanite cluster draw. Uses the same render pass and currently-bound pipeline

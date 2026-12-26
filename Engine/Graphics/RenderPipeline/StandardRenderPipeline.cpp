@@ -818,7 +818,7 @@ static u32 ComputeSceneHash(const RenderScene& scene) {
 }
 
 bool StandardRenderPipeline::OnSceneChanged(const RenderScene& scene, bool first_bind) {
-    if (!first_bind && !scene_reset_pending_ && last_bound_scene_ == &scene) return true;
+    if (!first_bind && !scene_reset_pending_ && last_bound_scene_id_ == scene.SceneIdentity()) return true;
     if (!first_bind && !scene_reset_pending_) {
         // Detach the old pool against its real last use before the shared
         // probe fields are drained. A retry must not unload another generation.
@@ -828,6 +828,10 @@ bool StandardRenderPipeline::OnSceneChanged(const RenderScene& scene, bool first
     }
     if (scene_reset_pending_) {
         if (!DrainResourceSubmissions()) return false;
+        // Two worlds can have the same local revision and camera. Neither
+        // the previous depth pyramid nor its distance field belongs here.
+        if (hzb_system_) hzb_system_->InvalidateHistory();
+        nanite::GlobalSDF::Get().MarkAllCascadesForRevox();
         if (streaming_manager_ && track_resource_submissions_ &&
             !streaming_manager_->SetOnDemandPagePoolEnabled(p1_candidate_effective_.onDemandNanite, frameCount_))
             return false;
@@ -849,7 +853,6 @@ bool StandardRenderPipeline::OnSceneChanged(const RenderScene& scene, bool first
     if (scene_snapshot_) {
         scene_snapshot_->MarkFullRebuild();
     }
-    snapshot_proxy_count_ = 0;   // re-arm the A14 growth check
     gi_content_ready_frame_ = 0xFFFFFFFFu;
     sc_registration_done_ = false;
     sc_registration_deferred_frames_ = 0;
@@ -889,7 +892,7 @@ bool StandardRenderPipeline::OnSceneChanged(const RenderScene& scene, bool first
     PRIMAL_LOG_STREAM(Info, "Render")
         << "[Lumen] Scene " << (first_bind ? "bound" : "switch")
         << " — snapshot rebuild + GI probe reset queued." << std::endl;
-    last_bound_scene_ = &scene;
+    last_bound_scene_id_ = scene.SceneIdentity();
     scene_reset_pending_ = false;
     return true;
 }
@@ -1184,8 +1187,11 @@ bool StandardRenderPipeline::TryShutdown() {
         borrowed_light_slots_ = false;
     }
     requires_recording_rebuild_ = false;
+    recorded_temporal_ = false;
+    recorded_nanite_draw_ = nullptr;
     geometry_frame_deferred_ = scene_reset_pending_ = false;
-    last_bound_scene_ = current_scene_ = nullptr;
+    last_bound_scene_id_ = 0;
+    current_scene_ = nullptr;
     device_ = nullptr;
     return true;
 }
@@ -1945,6 +1951,8 @@ void StandardRenderPipeline::PublishResourceCompletion() {
 }
 
 void StandardRenderPipeline::PollResourceSubmissions(u32 slot) {
+    recorded_temporal_ = false;
+    recorded_nanite_draw_ = nullptr;
     if (renderGraph_) renderGraph_->PollTrackedResources(slot);
     if (culling_pipeline_) culling_pipeline_->CancelIndirectReadback();
     for (u32 i = 0; i < wrc_volume_count_; ++i)
@@ -1959,6 +1967,14 @@ void StandardRenderPipeline::PollResourceSubmissions(u32 slot) {
 void StandardRenderPipeline::InvalidateDiscardedSurfaceState() {
     const bool recordedHZB = hzb_system_ && hzb_system_->HasValidHistory();
     if (hzb_system_) hzb_system_->InvalidateHistory();
+    // The camera, jitter and history indices have advanced but their
+    // matching GPU writes will never run, including on Metal. Only a
+    // fresh pipeline may use temporal history after this late discard.
+    if (recorded_temporal_) {
+        requires_recording_rebuild_ = true;
+        PRIMAL_LOG_STREAM(Error, "Render") << "Discarded temporal recording requires pipeline recreation";
+        return;
+    }
     if ((!recorded_surface_cache_ && !recordedHZB) || !device_) return;
     const auto platform = device_->GetPlatform();
     if (platform != RHIPlatform::Vulkan && platform != RHIPlatform::D3D12) return;
@@ -2008,6 +2024,8 @@ bool StandardRenderPipeline::DiscardCurrentRecording(u32 slot) {
     if (renderGraph_) renderGraph_->CancelTrackedResources();
     if (ssao_pass_) ssao_pass_->ResolveRecording(false);
     if (geometry_frame_deferred_) return true; // Preserve history from the last submitted frame.
+    if (recorded_temporal_ && recorded_nanite_draw_)
+        nanite::GPUDrivenDrawPipeline::Get().CompleteStage3Slot(slot, recorded_nanite_draw_);
     InvalidateDiscardedSurfaceState();
     if (streaming_manager_) streaming_manager_->CancelDraw(slot);
     if (recorded_surface_cache_ && surface_cache_pass_) surface_cache_pass_->CancelRecording();
@@ -2072,6 +2090,7 @@ bool StandardRenderPipeline::CommitResourceSubmission(u32 slot, SyncHandle fence
         return false;
     }
     if (ssao_pass_) ssao_pass_->ResolveRecording(true);
+    recorded_temporal_ = false;
     if (!track_resource_submissions_) {
         if (recorded_surface_cache_ && surface_cache_pass_) surface_cache_pass_->OnRecordingSubmitted();
         recorded_surface_cache_ = false;
@@ -2116,12 +2135,17 @@ bool StandardRenderPipeline::FinishOffscreenSubmission(u32 slot, SyncHandle fenc
 bool StandardRenderPipeline::ResolveOffscreenSubmission(u32 slot, CommandBufferHandle handle,
                                                          bool submitted, bool completed) {
     if (completed) {
+        if (recorded_nanite_draw_)
+            nanite::GPUDrivenDrawPipeline::Get().CompleteStage3Slot(slot, rhi::GetCommandBuffer(handle));
         if (renderGraph_) renderGraph_->CompleteTrackedResourcesAfterWait(true);
         if (ssao_pass_) ssao_pass_->ResolveRecording(true);
         if (culling_pipeline_) culling_pipeline_->CompleteIndirectReadbackAfterWait(slot);
         for (u32 i = 0; i < wrc_volume_count_; ++i)
             if (wrc_volumes_[i]) wrc_volumes_[i]->CompleteProbeReadbacksAfterWait(slot);
-        if (track_resource_submissions_ && device_->GetPlatform() == RHIPlatform::Vulkan &&
+        // Both backends wait on this command and check the native completion
+        // result. No second fence wait is needed to retire that submission.
+        if (track_resource_submissions_ &&
+            (device_->GetPlatform() == RHIPlatform::Vulkan || device_->GetPlatform() == RHIPlatform::Metal) &&
             resource_submissions_.CompleteLatest(resource_submissions_.Submitted(), true))
             PublishResourceCompletion();
         return true;
@@ -2151,6 +2175,8 @@ bool StandardRenderPipeline::DrainResourceSubmissions() {
         (borrowed_slot_ != UINT32_MAX || light_slots_.Pending())) return false;
     if (uncertain_submission_) {
         if (!device_ || !device_->WaitIdleConfirmed()) return false;
+        if (recorded_nanite_draw_)
+            nanite::GPUDrivenDrawPipeline::Get().CompleteStage3Slot(uncertain_slot_, recorded_nanite_draw_);
         if (renderGraph_) renderGraph_->CompleteTrackedResourcesAfterWait(false);
         if (ssao_pass_) ssao_pass_->ResolveRecording(false);
         for (u32 i = 0; i < wrc_volume_count_; ++i)
@@ -3939,13 +3965,9 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
         scene_sync::SyncCamerasFromECS(view, view.GetSceneCameraEntityId());
     }
 
-    // T5.2: retain last frame's matrices for SPGI probe reprojection before
-    // overwriting with the current camera.
-    prev_view_matrix_ = view_matrix_;
-    prev_proj_matrix_ = proj_matrix_;
-    view_matrix_ = view.GetViewMatrix();
-    proj_matrix_ = view.GetProjectionMatrix();
-
+    // Prepare the requested pose locally. A deferred upload or card rebuild
+    // must not advance the previous camera or reset an existing TAA history.
+    auto candidateView = view.GetViewMatrix();
     // M1 采集多机位：按当前 take 应用相机偏移（PRIMAL_NEURAL_CAPTURE_CAM_PATH）。
     // 偏移在切镜检测之前生效——take 间瞬移自然触发 camera_cut，采集统计与
     // SPGI/TAA 时序历史随之复位。
@@ -3954,68 +3976,20 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
         const math::v3 off = neural_capture_module_->GetTakeCameraOffset();
         if (off.x != 0.0f || off.y != 0.0f || off.z != 0.0f) {
             // view' = T(-off)·view：平移列 -= R·off（R 的列即 view 前 3 列）。
-            const v4 c0 = math::column(view_matrix_, 0);
-            const v4 c1 = math::column(view_matrix_, 1);
-            const v4 c2 = math::column(view_matrix_, 2);
-            math::set_elem(view_matrix_, 3, 0, math::elem(view_matrix_, 3, 0) - (c0.x * off.x + c1.x * off.y + c2.x * off.z));
-            math::set_elem(view_matrix_, 3, 1, math::elem(view_matrix_, 3, 1) - (c0.y * off.x + c1.y * off.y + c2.y * off.z));
-            math::set_elem(view_matrix_, 3, 2, math::elem(view_matrix_, 3, 2) - (c0.z * off.x + c1.z * off.y + c2.z * off.z));
-            camera_position_.x += off.x;
-            camera_position_.y += off.y;
-            camera_position_.z += off.z;
+            const v4 c0 = math::column(candidateView, 0);
+            const v4 c1 = math::column(candidateView, 1);
+            const v4 c2 = math::column(candidateView, 2);
+            math::set_elem(candidateView, 3, 0, math::elem(candidateView, 3, 0) - (c0.x * off.x + c1.x * off.y + c2.x * off.z));
+            math::set_elem(candidateView, 3, 1, math::elem(candidateView, 3, 1) - (c0.y * off.x + c1.y * off.y + c2.y * off.z));
+            math::set_elem(candidateView, 3, 2, math::elem(candidateView, 3, 2) - (c0.z * off.x + c1.z * off.y + c2.z * off.z));
         }
     }
-
-    // A10/A11: camera-cut detection. A large inter-frame jump in the view
-    // basis/translation makes every temporal reprojection (TAA/SPGI/DDGI/
-    // SSGI/GTAO) read garbage history. On a cut: re-latch prev := current so
-    // reprojection degenerates to identity for exactly one frame, flag the
-    // frame, and drop TAA history (the worst smearer).
-    camera_cut_this_frame_ = false;
-    if (!prev_matrices_valid_) {
-        prev_view_matrix_ = view_matrix_;
-        prev_proj_matrix_ = proj_matrix_;
-        prev_matrices_valid_ = true;
-        camera_cut_this_frame_ = true;   // first frame: no history to reuse
-    } else {
-        const m4x4& a = prev_view_matrix_;
-        const m4x4& b = view_matrix_;
-        float maxDelta = 0.0f;
-        for (u32 c = 0; c < 4; ++c) {
-            const v4 ca = math::column(a, c);
-            const v4 cb = math::column(b, c);
-            maxDelta = std::max(maxDelta, std::abs(ca.x - cb.x));
-            maxDelta = std::max(maxDelta, std::abs(ca.y - cb.y));
-            maxDelta = std::max(maxDelta, std::abs(ca.z - cb.z));
-        }
-        // View translation is -R^T·eye, so a cut swings it by scene-scale
-        // units while real per-frame motion (orbit/pan) stays well below.
-        // A 180° turn flips rotation rows by up to 2 — threshold 1.0 sits
-        // between real motion and any cut.
-        if (maxDelta > 1.0f) {
-            camera_cut_this_frame_ = true;
-            prev_view_matrix_ = view_matrix_;
-            prev_proj_matrix_ = proj_matrix_;
-            PostProcess::ResetTAAHistory();
-        }
-    }
-
-    static u32 viewDiag = 0;
-    if (viewDiag < 3) {
-        PRIMAL_LOG_STREAM(Info, "Render") << "[Diag] View: col0=(" << math::elem(view_matrix_, 0, 0) << "," << math::elem(view_matrix_, 0, 1) << "," << math::elem(view_matrix_, 0, 2) << ")"
-                  << " col1=(" << math::elem(view_matrix_, 1, 0) << "," << math::elem(view_matrix_, 1, 1) << "," << math::elem(view_matrix_, 1, 2) << ")"
-                  << " col2=(" << math::elem(view_matrix_, 2, 0) << "," << math::elem(view_matrix_, 2, 1) << "," << math::elem(view_matrix_, 2, 2) << ")"
-                  << " col3=(" << math::elem(view_matrix_, 3, 0) << "," << math::elem(view_matrix_, 3, 1) << "," << math::elem(view_matrix_, 3, 2) << ")"
-                  << " Proj11=" << math::elem(proj_matrix_, 1, 1) << " Proj22=" << math::elem(proj_matrix_, 2, 2)
-                  << std::endl;
-        viewDiag++;
-    }
-
-    // Extract camera position from inverse view matrix (column 3, xyz)
-    {
-        math::m4x4 invView = Inverse(view_matrix_);
-        camera_position_ = math::xyz(math::column(invView, 3));
-    }
+    const auto candidatePosition = math::xyz(math::column(Inverse(candidateView), 3));
+    const auto useForwardFallback = [&] {
+        if (!editor_mode_ || !forward_renderer_) return false;
+        LatchFrameCamera(candidateView, view.GetProjectionMatrix(), candidatePosition);
+        return true;
+    };
 
     // Publish registered ECS transforms before extracting this frame's draw
     // and shadow geometry. The legacy forward pass has its own later sync.
@@ -4047,17 +4021,9 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             }
             nanite::GlobalSDF::Get().MarkAllCascadesForRevox();
         }
-        // A14: game-mode spawn unlock — the snapshot previously refreshed only
-        // on its internal NeedsFullRebuild flag, so entities spawned after the
-        // first frame never got extracted. Compare the live proxy count with
-        // the count at the last extraction (NOT instance_count_: extraction
-        // legitimately skips proxies without cluster caches, so a permanent
-        // gap there must not re-trigger rebuilds every frame).
-        const u32 liveProxies = static_cast<u32>(scene.GetProxies().size());
-        if (!scene_snapshot_->NeedsFullRebuild() &&
-            liveProxies != snapshot_proxy_count_) {
-            scene_snapshot_->MarkFullRebuild();
-        }
+        // A replacement or a newly resident mesh can keep the proxy count
+        // unchanged. Compare with the revision captured during extraction.
+        if (scene_snapshot_->NeedsFullRebuild(scene)) scene_snapshot_->MarkFullRebuild();
         if (world_bounce_reference_.ReusesStaticInputs()) {
             const auto& instances = scene_snapshot_->GetInstanceData();
             auto& draw = nanite::GPUDrivenDrawPipeline::Get();
@@ -4079,8 +4045,8 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             bool changed = sc_material_signatures_.size() != current.size();
             for (u32 i = 0; i < current.size() && !changed; ++i)
                 changed = sc_material_signatures_[i] != nanite::GPUDrivenDrawPipeline::Get().GetSurfaceBakeMaterialDigest(current[i].material_id);
-            if (!world_lights_enabled_) for (const auto& proxy : scene.GetProxies()) {
-                u8 flag = 0; game_entity::entity_id eid{proxy.entityId};
+            if (!world_lights_enabled_ && !scene_snapshot_->NeedsFullRebuild()) for (const auto& inst : current) {
+                u8 flag = 0; game_entity::entity_id eid{inst.entity_id};
                 transform::get_updated_components_flags(&eid, 1, &flag);
                 changed |= flag != 0;
             }
@@ -4094,7 +4060,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             if (!scene_snapshot_->Rebind(scene)) {
                 if (surface_cache_pass_) surface_cache_pass_->InvalidateGeometryScene();
                 scene_snapshot_->MarkFullRebuild();
-                return editor_mode_ && forward_renderer_;
+                return useForwardFallback();
             }
             // Current merged geometry must exist before the first culling pass reads the new snapshot.
             auto& geometry = nanite::GPUDrivenDrawPipeline::Get();
@@ -4102,7 +4068,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                 !geometry.TryUpdateGeometryData(*scene_snapshot_, true)) {
                 if (surface_cache_pass_) surface_cache_pass_->InvalidateGeometryScene();
                 scene_snapshot_->MarkFullRebuild();
-                return editor_mode_ && forward_renderer_;
+                return useForwardFallback();
             }
             ++surface_scene_epoch_;
             const bool movingGeometry = moved && sc_registration_done_;
@@ -4111,7 +4077,6 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             for (const auto& inst : scene_snapshot_->GetInstanceData())
                 sc_material_signatures_.push_back(nanite::GPUDrivenDrawPipeline::Get().GetSurfaceBakeMaterialDigest(inst.material_id));
             scene_snapshot_->ClearFullRebuildFlag();
-            snapshot_proxy_count_ = liveProxies;   // A14: re-arm the growth check
 
             // Phase 1 (Lumen architecture): register real mesh bounds with
             // the Surface Cache CardGenerator. Each scene instance gets its
@@ -4353,10 +4318,12 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
         if (!world_lights_enabled_) {
             static u32 lastDirtyRebuildFrame = 0;
             bool anyDirty = false;
-            const auto& proxies = scene.GetProxies();
-            for (u32 pi = 0; pi < proxies.size(); ++pi) {
+            // Proxies without a cluster cache were skipped during extraction.
+            // Card indices always refer to the published instance array.
+            for (u32 pi = 0; pi < instances.size(); ++pi) {
                 u8 flag = 0;
-                game_entity::entity_id eid{ proxies[pi].entityId };
+                const auto& inst = instances[pi];
+                game_entity::entity_id eid{ inst.entity_id };
                 transform::get_updated_components_flags(&eid, 1, &flag);
                 if (flag == 0) continue;
                 anyDirty = true;
@@ -4366,9 +4333,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                 if (surface_cache_pass_ && surface_cache_pass_->IsInitialized()) {
                     if (surface_cache_pass_->StaticPagesEnabled()) continue;
                     auto& cardGen = surface_cache_pass_->GetCardGenerator();
-                    const auto& instances = scene_snapshot_->GetInstanceData();
-                    if (pi < instances.size()) {
-                        const auto& inst = instances[pi];
+                    {
                         math::v3 mn = inst.bounds_center - math::v3{inst.bounds_radius, inst.bounds_radius, inst.bounds_radius};
                         math::v3 mx = inst.bounds_center + math::v3{inst.bounds_radius, inst.bounds_radius, inst.bounds_radius};
                         if (rhi::RHIGpuMesh* mesh = prism::content::get_rhi_gpu_mesh(inst.ResolveRHIMeshId())) {
@@ -4570,7 +4535,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
     // Update GlobalSDF cascade origins
     auto& globalSDF = nanite::GlobalSDF::Get();
     if (globalSDF.IsInitialized() && scene_snapshot_) {
-        globalSDF.Update(*scene_snapshot_, frameCount_, camera_position_);
+        globalSDF.Update(*scene_snapshot_, frameCount_, candidatePosition);
     }
 
     // PCG SDF readback: consume previous frame's GPU data
@@ -4601,11 +4566,67 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
         }
     }
 
-    // Streaming LRU update
-    if (streaming_manager_) {
-        streaming_manager_->UpdateLRU(frameCount_, camera_position_);
-    }
+    if (!(editor_mode_ && forward_renderer_) && culling_pipeline_ && scene_snapshot_ &&
+        gpuDraw.IsInitialized() && !culling_pipeline_->FitsDispatch(*scene_snapshot_)) return false;
+
+    LatchFrameCamera(candidateView, view.GetProjectionMatrix(), candidatePosition);
+    if (streaming_manager_) streaming_manager_->UpdateLRU(frameCount_, camera_position_);
     return true;
+}
+
+// Publish the pose only when the selected rendering path can record it.
+void StandardRenderPipeline::LatchFrameCamera(const m4x4& view, const m4x4& projection, const v3& position) {
+    prev_view_matrix_ = view_matrix_;
+    prev_proj_matrix_ = proj_matrix_;
+    view_matrix_ = view;
+    proj_matrix_ = projection;
+    camera_position_ = position;
+
+    // A10/A11: camera-cut detection. A large inter-frame jump in the view
+    // basis/translation makes every temporal reprojection (TAA/SPGI/DDGI/
+    // SSGI/GTAO) read garbage history. On a cut: re-latch prev := current so
+    // reprojection degenerates to identity for exactly one frame, flag the
+    // frame, and drop TAA history (the worst smearer).
+    camera_cut_this_frame_ = false;
+    if (!prev_matrices_valid_) {
+        prev_view_matrix_ = view_matrix_;
+        prev_proj_matrix_ = proj_matrix_;
+        prev_matrices_valid_ = true;
+        camera_cut_this_frame_ = true;   // first frame: no history to reuse
+    } else {
+        const m4x4& a = prev_view_matrix_;
+        const m4x4& b = view_matrix_;
+        float maxDelta = 0.0f;
+        for (u32 c = 0; c < 4; ++c) {
+            const v4 ca = math::column(a, c);
+            const v4 cb = math::column(b, c);
+            maxDelta = std::max(maxDelta, std::abs(ca.x - cb.x));
+            maxDelta = std::max(maxDelta, std::abs(ca.y - cb.y));
+            maxDelta = std::max(maxDelta, std::abs(ca.z - cb.z));
+        }
+        // View translation is -R^T·eye, so a cut swings it by scene-scale
+        // units while real per-frame motion (orbit/pan) stays well below.
+        // A 180° turn flips rotation rows by up to 2 — threshold 1.0 sits
+        // between real motion and any cut.
+        if (maxDelta > 1.0f) {
+            camera_cut_this_frame_ = true;
+            prev_view_matrix_ = view_matrix_;
+            prev_proj_matrix_ = proj_matrix_;
+            PostProcess::ResetTAAHistory();
+        }
+    }
+
+    static u32 viewDiag = 0;
+    if (viewDiag < 3) {
+        PRIMAL_LOG_STREAM(Info, "Render") << "[Diag] View: col0=(" << math::elem(view_matrix_, 0, 0) << "," << math::elem(view_matrix_, 0, 1) << "," << math::elem(view_matrix_, 0, 2) << ")"
+                  << " col1=(" << math::elem(view_matrix_, 1, 0) << "," << math::elem(view_matrix_, 1, 1) << "," << math::elem(view_matrix_, 1, 2) << ")"
+                  << " col2=(" << math::elem(view_matrix_, 2, 0) << "," << math::elem(view_matrix_, 2, 1) << "," << math::elem(view_matrix_, 2, 2) << ")"
+                  << " col3=(" << math::elem(view_matrix_, 3, 0) << "," << math::elem(view_matrix_, 3, 1) << "," << math::elem(view_matrix_, 3, 2) << ")"
+                  << " Proj11=" << math::elem(proj_matrix_, 1, 1) << " Proj22=" << math::elem(proj_matrix_, 2, 2)
+                  << std::endl;
+        viewDiag++;
+    }
+
 }
 
 // ============================================================================
@@ -5391,6 +5412,7 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
                     return;
                 }
 
+                recorded_nanite_draw_ = cmd;
                 // GPUDrivenDraw creates/rebuilds its borrowed geometry here;
                 // rebind every actual DDGI volume before any DDGI graph pass
                 // records descriptors.  This helper is also called by the
@@ -8468,6 +8490,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         return;
     }
 
+    recorded_temporal_ = true;
     auto& gpuDraw = nanite::GPUDrivenDrawPipeline::Get();
     if (gpuDraw.IsInitialized() && scene_snapshot_) gpuDraw.UpdateMergedSkinning(*scene_snapshot_);
 
@@ -8493,6 +8516,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             RejectNaniteRecording(cbIdx);
             return;
         }
+        recorded_nanite_draw_ = cmd;
         // RenderWithCommandBuffer bypasses BuildRenderGraph's NaniteSceneRender
         // callback.  Refresh the opt-in child at the same point here, after
         // GPUDrivenDraw has created/rebuilt its real borrowed buffers and before
@@ -10575,10 +10599,13 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
         bool submitted = false;
         {
             cpu_stall_audit::Scope phase("render.end_submit");
-            if (cmd->End()) {
-                submitted = device_->Submit(submitInfo);
-                cpuAudit.SubmitResult(submitted);
+            if (!cmd->End()) {
+                DiscardCurrentRecording(cbIdx);
+                device_->DestroyCommandBuffer(cmdHandle);
+                return;
             }
+            submitted = device_->Submit(submitInfo);
+            cpuAudit.SubmitResult(submitted);
         }
         {
             cpu_stall_audit::Scope phase("render.finish_submission");
@@ -10603,18 +10630,20 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
 
     renderGraph_->Clear(cbIdx);
     current_output_format_ = targetDesc.format;  // PassDebugView 管线变体选择用
-    // Reject oversized input before allocating a command buffer.
-    if (culling_pipeline_ && scene_snapshot_ && nanite::GPUDrivenDrawPipeline::Get().IsInitialized() &&
-        !culling_pipeline_->FitsDispatch(*scene_snapshot_)) return;
     BuildRenderGraph(target, cbIdx);
     renderGraph_->Compile();
 
+    recorded_temporal_ = true;
     CommandBufferHandle cmdHandle = device_->CreateCommandBuffer(CommandQueueType::Graphics);
-    if (cmdHandle == handles::INVALID_COMMAND_BUFFER) return;
+    if (cmdHandle == handles::INVALID_COMMAND_BUFFER) {
+        DiscardCurrentRecording(cbIdx);
+        return;
+    }
 
     RHICommandBuffer* cmd = GetCommandBuffer(cmdHandle);
     if (!cmd || !cmd->Initialize() || !cmd->Begin()) {
-        if (cmd) device_->DestroyCommandBuffer(cmdHandle);
+        DiscardCurrentRecording(cbIdx);
+        device_->DestroyCommandBuffer(cmdHandle);
         return;
     }
 
@@ -10659,10 +10688,14 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     {
         cpu_stall_audit::Scope phase("render.end_submit");
         main_command_timing_.End(*cmd);
-        if (cmd->End()) {
-            submitted = device_->Submit(submitInfo);
-            cpuAudit.SubmitResult(submitted);
+        if (!cmd->End()) {
+            DiscardCurrentRecording(cbIdx);
+            device_->DestroyCommandBuffer(cmdHandle);
+            lumencompare::DiscardPending(device_);
+            return;
         }
+        submitted = device_->Submit(submitInfo);
+        cpuAudit.SubmitResult(submitted);
     }
     {
         // Includes the existing completion wait and resource retirement.

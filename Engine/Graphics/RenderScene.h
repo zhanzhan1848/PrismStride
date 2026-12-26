@@ -2,6 +2,7 @@
 #include "CommonHeaders.h"
 #include "Graphics/RenderProxy.h"
 #include "Graphics/RHI/Core/RHIGeometry.h"
+#include <atomic>
 #include <vector>
 #include <mutex>
 #include <functional>
@@ -91,14 +92,17 @@ public:
      */
     void UpdateProxy(id::id_type entityId, const RenderProxy& proxy);
 
-    // Monotonic identity for the instance geometry consumed by world-space
-    // lighting. Re-publishing an unchanged proxy leaves the revision intact.
+    // Distinct lifetimes may share an address and the same local revision.
+    u64 SceneIdentity() const { return scene_identity_; }
+
+    // Re-publishing an unchanged proxy leaves the revision intact.
     u64 GeometryRevision() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return geometry_revision_;
     }
-    std::vector<RenderProxy> CopyProxies() const {
+    std::vector<RenderProxy> CopyProxies(u64* revision = nullptr) const {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (revision) *revision = geometry_revision_;
         if (proxies_.empty()) return {};
         return {proxies_.data(), proxies_.data() + proxies_.size()};
     }
@@ -210,6 +214,8 @@ public:
     const utl::vector<StreamingMeshRecord>& GetStreamingMeshes() const { return streaming_meshes_; }
 
 private:
+    inline static std::atomic<u64> next_scene_identity_{1};
+    const u64 scene_identity_{next_scene_identity_.fetch_add(1, std::memory_order_relaxed)};
     utl::vector<RenderProxy> proxies_;      ///< Store all RenderProxies linearly
     u64 geometry_revision_{};
     utl::vector<RenderLight> lights_;       ///< Store all RenderLights linearly

@@ -4391,14 +4391,17 @@ void TestVulkanSponzaRenderGraph::Run() {
         discard = first ? beforePipelineFrame == 0 :
             (sc && sc->HasGenerationClearSet() && pipeline_->ResourceSubmissions().Submitted() != 0);
         if (discard) {
-            if (!varianceCommandEnded || !sc || !sc->IsInitialized() || !sc->HasRecordedAtlasClear() ||
-                sc->GetLightingAtlas(static_cast<u32>(beforePipelineFrame)) == handles::INVALID_RESOURCE) {
+            if (!varianceCommandEnded || !pipeline_->CanRecordFrame()) std::_Exit(2);
+            const bool expectSC = activation || pipeline_->GetSettings().quality.enable_surface_cache;
+            if (expectSC && (!sc || !sc->IsInitialized() || !sc->HasRecordedAtlasClear() ||
+                sc->GetLightingAtlas(static_cast<u32>(beforePipelineFrame)) == handles::INVALID_RESOURCE)) {
                 PRIMAL_LOG_STREAM(Error, "Render") << "[P1Discard] missing recorded Surface Cache clear" << std::endl;
                 std::_Exit(2);
             }
+            if (!expectSC && PostProcess::GetTAAOutputTexture(0) == handles::INVALID_RESOURCE) std::_Exit(2);
             PRIMAL_LOG_STREAM(Info, "Render") << "[P1Discard] before_submit frame=" << beforePipelineFrame
                 << " ticket=" << pipeline_->ResourceSubmissions().Submitted()
-                << " generation_clear=" << int(sc->HasGenerationClearSet()) << std::endl;
+                << " generation_clear=" << int(sc && sc->HasGenerationClearSet()) << std::endl;
             std::fflush(stderr);
         }
     }
@@ -4414,9 +4417,16 @@ void TestVulkanSponzaRenderGraph::Run() {
         PRIMAL_LOG_STREAM(Error, "Render") << "[SponzaRun] frame submission failed, frame=" << frameCount_
             << " ended=" << int(varianceCommandEnded) << std::endl;
     }
-    // Records the failed attempt (and may terminate a traced run). D3D12
-    // retains its existing uncertain-submit handling in the pipeline.
-    primal::test::LifetimeCapture().AfterSubmit(*pipeline_, frameIdx, submitInfo, lightSerial, submitted);
+    // The first-frame probe knows the command never reached the queue.
+    // Keep the activation and uncertain-submit probes on the failed-receipt path.
+    const bool discardFirst = discard && beforePipelineFrame == 0;
+    if (discardFirst) {
+        if (!pipeline_->DiscardResourceRecording(frameIdx, submitInfo.signalFence, cmdHandle, lightSerial) ||
+            pipeline_->CanRecordFrame() || pipeline_->ResourceSubmissions().Submitted() ||
+            pipeline_->ResourceSubmissions().Completed()) std::_Exit(2);
+    } else {
+        primal::test::LifetimeCapture().AfterSubmit(*pipeline_, frameIdx, submitInfo, lightSerial, submitted);
+    }
     if (auto* const passTimestampEntry=pass_timestamp::GetEntry())
         passTimestampEntry->Commit(frameIdx,cmdHandle,submitInfo.signalFence,frameCount_,passTimestampTicket,varianceCommandEnded,submitted);
     pipeline_->CommitVarianceFenceFrame(frameIdx,cmdHandle,submitInfo.signalFence,frameCount_,varianceSubmissionTicket,submitted && varianceCommandEnded);
@@ -4429,6 +4439,8 @@ void TestVulkanSponzaRenderGraph::Run() {
                 << int(pipeline_->CanRecordFrame()) << std::endl;
         }
         std::fflush(stderr);
+        if (const char* trace = std::getenv("PRIMAL_P1_TRACE"); discardFirst && trace && *trace)
+            primal::test::LifetimeCapture().FailedFirstRecording(*pipeline_);
         std::_Exit(7);
     }
     if (testGBufferPressure) {
@@ -8912,7 +8924,7 @@ void TestVulkanSponzaRenderGraph::Shutdown() {
     std::cerr << "[Part35.7] entities done" << std::endl;
 
     std::cerr << "[Part35.7] renderSystem_.Shutdown..." << std::endl;
-    renderSystem_.Shutdown();
+    if (!renderSystem_.TryShutdown()) std::_Exit(7);
     std::cerr << "[Part35.7] renderSystem_ done" << std::endl;
 
     // T4.6.5 part 30.13 (X5 fix): destroy per-image render-done semaphores.

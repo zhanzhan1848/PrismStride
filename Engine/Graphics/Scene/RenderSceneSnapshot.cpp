@@ -104,6 +104,8 @@ void RenderSceneSnapshot::Shutdown() {
     instance_capacity_ = 0;
     cluster_ref_capacity_ = 0;
     geometry_signature_ = 0;
+    source_scene_id_ = 0;
+    source_revision_ = 0;
     resource_epoch_ = 0;
     pending_geometry_count_ = 0;
     last_update_was_partial_ = false;
@@ -228,6 +230,23 @@ bool RenderSceneSnapshot::ResizeBuffersIfNeeded(u32 required_instances, u32 requ
     return true;
 }
 
+bool RenderSceneSnapshot::NeedsFullRebuild(const RenderScene& scene) const {
+    auto& resources = nanite::NaniteResourceManager::Get();
+    if (needs_full_rebuild_ || source_scene_id_ != scene.SceneIdentity() ||
+        source_revision_ != scene.GeometryRevision() || resource_epoch_ != resources.ResourceEpoch())
+        return true;
+    // An unresolved placeholder can have the same cluster count as the
+    // eventual mesh. Only retry extraction when an asset actually arrived.
+    if (HasPendingGeometry()) {
+        for (u32 i = 0; i < instance_data_cpu_.size(); ++i) {
+            if (instance_local_extents_cpu_[i].x >= 0) continue;
+            const auto mesh = resources.GetOrCreateGeometryView(instance_data_cpu_[i].geometry_id);
+            if (mesh && mesh->asset_resolved) return true;
+        }
+    }
+    return false;
+}
+
 bool RenderSceneSnapshot::Rebind(const RenderScene& scene) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     last_update_was_partial_ = false;
@@ -240,7 +259,8 @@ bool RenderSceneSnapshot::Rebind(const RenderScene& scene) {
     const u64 epoch = resources.ResourceEpoch();
     
     u32 pendingGeometry = 0;
-    if (!ExtractSceneData(scene, instances, local_extents, cluster_refs, geometry_signature, pendingGeometry) ||
+    u64 revision{};
+    if (!ExtractSceneData(scene, revision, instances, local_extents, cluster_refs, geometry_signature, pendingGeometry) ||
         epoch != resources.ResourceEpoch()) {
         return false;
     }
@@ -263,6 +283,8 @@ bool RenderSceneSnapshot::Rebind(const RenderScene& scene) {
     instance_data_cpu_ = std::move(instances);
     instance_local_extents_cpu_ = std::move(local_extents);
     geometry_signature_ = geometry_signature;
+    source_scene_id_ = scene.SceneIdentity();
+    source_revision_ = revision;
     resource_epoch_ = epoch;
     pending_geometry_count_ = pendingGeometry;
     needs_full_rebuild_ = false;
@@ -290,9 +312,12 @@ bool RenderSceneSnapshot::PartialUpdate(const RenderScene& scene,
         return rebound;
     };
     auto& resourceManager = nanite::NaniteResourceManager::Get();
-    if (resource_epoch_ != resourceManager.ResourceEpoch()) return fullRebind();
-    if (dirty_entities.empty() && !HasPendingGeometry()) return true;
-    if (needs_full_rebuild_) return fullRebind();
+    if (needs_full_rebuild_ || source_scene_id_ != scene.SceneIdentity() ||
+        resource_epoch_ != resourceManager.ResourceEpoch()) return fullRebind();
+    if (dirty_entities.empty() && !HasPendingGeometry()) {
+        if (source_revision_ != scene.GeometryRevision()) return fullRebind();
+        return true;
+    }
 
     // Validate the complete ordered scene before applying transform-only writes.
     // Any membership, geometry, material, cluster range or clean-transform change
@@ -312,7 +337,8 @@ bool RenderSceneSnapshot::PartialUpdate(const RenderScene& scene,
     u32 pendingGeometry = 0;
     u64 signature = 1469598103934665603ull;
 
-    const auto proxies = scene.CopyProxies();
+    u64 revision{};
+    const auto proxies = scene.CopyProxies(&revision);
     for (const RenderProxy& proxy : proxies) {
         const cluster::component_cache* cache = cluster::get(proxy.meshId);
         if (!cache || !cache->exists) continue;
@@ -364,6 +390,7 @@ bool RenderSceneSnapshot::PartialUpdate(const RenderScene& scene,
     }
     for (u32 i = 0; i < changedInstances.size(); ++i)
         instance_data_cpu_[changedIndices[i]] = changedInstances[i];
+    source_revision_ = revision;
     last_update_was_partial_ = !dirty_entities.empty();
     return true;
 }
@@ -406,13 +433,13 @@ bool RenderSceneSnapshot::UploadClusterRefs(const ClusterRef* refs, u32 count) {
     return true;
 }
 
-bool RenderSceneSnapshot::ExtractSceneData(const RenderScene& scene,
+bool RenderSceneSnapshot::ExtractSceneData(const RenderScene& scene, u64& out_revision,
                                           utl::vector<InstanceData>& out_instances,
                                           utl::vector<math::v3>& out_local_extents,
                                           utl::vector<ClusterRef>& out_cluster_refs,
                                           u64& out_geometry_signature,
                                           u32& out_pending_geometry_count) {
-    const auto proxies = scene.CopyProxies();
+    const auto proxies = scene.CopyProxies(&out_revision);
 
     // std::cout << "[RenderSceneSnapshot] ExtractSceneData: " << proxies.size() << " proxies" << std::endl;
 

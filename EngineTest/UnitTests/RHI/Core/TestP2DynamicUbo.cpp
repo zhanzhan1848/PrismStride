@@ -123,12 +123,31 @@ void TestSameFrameInFlightAndCrossPage() {
     assert(third.descriptorWrite);
     assert(!third.bindingMiss);
     assert(!pool.SnapshotBusy(third.snapshotId) || third.snapshotId != first.snapshotId);
+    assert(pool.Commit(third, 2));
     assert(pool.SnapshotBusy(first.snapshotId));
     assert(pool.Stats().uboPageSwitches == 2);
     assert(pool.Stats().descriptorCacheMisses == 0);
     assert(pool.Stats().descriptorUpdates == 2);
     assert(pool.ResidentBytes() <= kDynamicUboBudgetBytes);
     std::printf("[PASS] TestSameFrameInFlightAndCrossPage\n");
+}
+
+void TestAbortedAndReplacedDescriptor() {
+    P2DynamicUboPool pool(TwoSliceConfig());
+    const auto desc = Desc(42, true, 1);
+    Slice pending{}, retry{}, fallback{};
+    assert(pool.Reserve(desc, pending) == ReserveStatus::Ok);
+    assert(pool.Reserve(desc, retry) == ReserveStatus::RejectedInFlightSnapshot);
+    assert(pool.Abort(pending));
+    assert(pool.Stats().descriptorUpdates == 0);
+    assert(pool.Reserve(desc, retry) == ReserveStatus::Ok);
+    assert(retry.descriptorWrite && !retry.cacheHit);
+    assert(pool.Commit(retry, 1));
+    assert(pool.CompleteThrough(1));
+    pool.InvalidateSnapshot(retry.snapshotId);
+    assert(pool.Reserve(desc, fallback) == ReserveStatus::Ok);
+    assert(fallback.descriptorWrite && !fallback.cacheHit);
+    std::printf("[PASS] TestAbortedAndReplacedDescriptor\n");
 }
 
 void TestBindingMissIsSeparate() {
@@ -160,6 +179,8 @@ void TestAvoidInFlightPageAndLockedSnapshot() {
     Slice rejected{};
     assert(pool.Reserve(Desc(7, true, 0, false), rejected) == ReserveStatus::RejectedInFlightSnapshot);
     assert(!rejected.valid);
+    pool.CompleteSnapshot(other.snapshotId);
+    assert(!pool.SnapshotBusy(other.snapshotId) && pool.SnapshotBusy(first.snapshotId));
     std::printf("[PASS] TestAvoidInFlightPageAndLockedSnapshot\n");
 }
 
@@ -176,6 +197,7 @@ void TestBudgetCap() {
             assert(status == ReserveStatus::RejectedBudget);
             break;
         }
+        assert(pool.Commit(slice, 1));
         ++reserved;
         assert(pool.ResidentBytes() <= kDynamicUboBudgetBytes);
         if (reserved > 100000u) break;
@@ -229,6 +251,7 @@ int main() {
     TestLayoutAndStride();
     TestJitterHoldOnFailure();
     TestSameFrameInFlightAndCrossPage();
+    TestAbortedAndReplacedDescriptor();
     TestBindingMissIsSeparate();
     TestAvoidInFlightPageAndLockedSnapshot();
     TestBudgetCap();

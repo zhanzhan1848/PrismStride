@@ -207,13 +207,14 @@ ReserveStatus P2DynamicUboPool::Reserve(const ReserveDesc& desc, Slice& out) {
             ++stats_.descriptorCacheMisses;
             slice.bindingMiss = true;
         }
-        snap.bound = true;
+        // Reserve owns the set, but the caller still has to map the page
+        // and write the descriptor. An aborted reservation stays unbound.
+        snap.bound = false;
         snap.pageId = slice.pageId;
         snap.generation = slice.generation;
         snap.hash = desc.bindingHash;
         slice.descriptorWrite = true;
         slice.snapshotId = static_cast<u32>(writable);
-        ++stats_.descriptorUpdates;
     }
 
     slot.snapshotId = slice.snapshotId;
@@ -244,8 +245,24 @@ bool P2DynamicUboPool::Commit(const Slice& slice, u64 ticket) {
     if (!slot.held || slot.committed || slot.snapshotId != slice.snapshotId) return false;
     slot.committed = true;
     slot.ticket = ticket;
+    if (slice.descriptorWrite) {
+        snapshots_[slot.snapshotId].bound = true;
+        ++stats_.descriptorUpdates;
+    }
     ++stats_.dynamicOffsetBinds;
     return true;
+}
+
+void P2DynamicUboPool::InvalidateSnapshot(u32 snapshotId) {
+    snapshots_[snapshotId].bound = false;
+}
+
+void P2DynamicUboPool::CompleteSnapshot(u32 snapshotId) {
+    for (Page& page : pages_) {
+        for (Slot& slot : page.slots) {
+            if (slot.committed && slot.snapshotId == snapshotId) slot = {};
+        }
+    }
 }
 
 bool P2DynamicUboPool::CompleteThrough(u64 ticket) {

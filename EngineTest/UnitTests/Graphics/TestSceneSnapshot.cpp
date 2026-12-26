@@ -603,6 +603,9 @@ namespace {
         RenderScene empty_scene;
         TEST_ASSERT(snapshot.Rebind(empty_scene), 
                     "Rebind should succeed with empty scene");
+        RenderScene other;
+        TEST_ASSERT(!snapshot.NeedsFullRebuild(empty_scene) && snapshot.NeedsFullRebuild(other),
+                    "Equal local revisions do not identify the same scene");
         TEST_ASSERT_EQ(0u, snapshot.GetInstanceCount(), 
                     "Instance count should be 0 for empty scene");
         snapshot.Shutdown();
@@ -704,6 +707,7 @@ namespace {
         auto registered = primal::id::invalid_id;
         const auto verify = [&]() {
             TEST_ASSERT(snapshot.Rebind(scene) && snapshot.HasPendingGeometry(), "Unresolved snapshot");
+            TEST_ASSERT(!snapshot.NeedsFullRebuild(scene), "Do not drain again for the same placeholder");
             TEST_ASSERT_EQ(1u, snapshot.GetClusterRefCount(), "Missing asset uses one placeholder");
             TEST_ASSERT_EQ(1u, snapshot.GetInstanceCount(), "Placeholder retains the instance");
             TEST_ASSERT_EQ(0.0f, snapshot.GetInstanceData()[0].bounds_center.x, "Temporary origin bounds");
@@ -724,6 +728,7 @@ namespace {
             registered = registerTriangle(vertices);
             TEST_ASSERT_EQ(geometry, registered, "Reuse the reserved hierarchy slot");
             TEST_ASSERT(snapshot.HasPendingGeometry(), "Registration cannot mutate a published snapshot");
+            TEST_ASSERT(snapshot.NeedsFullRebuild(scene), "Detect geometry arrival without a proxy edit");
             primal::utl::vector<primal::game_entity::entity_id> clean;
             device.maps.clear();
             TEST_ASSERT(snapshot.PartialUpdate(scene, clean), "Recheck pending geometry on a clean frame");
@@ -746,6 +751,7 @@ namespace {
                 proxy.transform = transform;
                 scene.UpdateProxy(proxy.entityId, proxy);
                 if (!snapshot.PartialUpdate(scene, dirty) || !snapshot.LastUpdateWasPartial() ||
+                    snapshot.NeedsFullRebuild(scene) ||
                     snapshot.GetGeometrySignature() != originalSignature) return false;
                 const auto& updated = snapshot.GetInstanceData()[0];
                 if (std::abs(updated.bounds_radius - expectedRadius) > 1.e-5f) return false;
@@ -798,6 +804,23 @@ namespace {
                         !snapshot.HasPendingGeometry(), "Detect replacement without a pending frame");
             TEST_ASSERT_EQ(12.f, snapshot.GetInstanceData()[0].bounds_center.x, "Refresh resolved bounds");
             TEST_ASSERT(snapshot.GetGeometrySignature() != rebuiltSignature, "Refresh resolved mapping");
+
+            // Reuse the instance slot with a new generation, leaving its shared
+            // mesh, material and transform untouched. No transform is dirty.
+            const auto sameGeometry = snapshot.GetGeometrySignature();
+            const auto previousOwner = proxy.entityId;
+            proxy.entityId = primal::id::new_generation(previousOwner);
+            scene.UpdateProxy(previousOwner, proxy);
+            device.maps.clear();
+            TEST_ASSERT(snapshot.NeedsFullRebuild(scene) && snapshot.PartialUpdate(scene, clean) &&
+                        !snapshot.NeedsFullRebuild(scene) && snapshot.GetInstanceCount() == 1 &&
+                        snapshot.GetInstanceData()[0].entity_id == proxy.entityId &&
+                        snapshot.GetGeometrySignature() == sameGeometry,
+                        "Refresh the owner without changing the shared geometry");
+            TEST_ASSERT_EQ(2u, device.maps.size(), "Stage the replacement instance and its references");
+            InstanceData staged{};
+            std::memcpy(&staged, device.bufferStorage_.at(device.maps[0].buffer).data(), sizeof(staged));
+            TEST_ASSERT_EQ(proxy.entityId, staged.entity_id, "Instance staging contains the new generation");
 
             const auto unrelated = registerTriangle(second);
             const auto other = manager.GetOrCreateGeometryView(unrelated);

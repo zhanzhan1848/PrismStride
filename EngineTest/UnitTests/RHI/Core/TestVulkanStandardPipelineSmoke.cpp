@@ -32,6 +32,7 @@
 
 #include "../../TestFramework.h"
 #include "EngineTest/Utils/SponzaTextureUpload.h"
+#include "EngineTest/Utils/DeferredCameraProbe.h"
 #include "Common/CoreDiag.h"
 #include "Common/CoreLogStream.h"
 #include "Common/CommonHeaders.h"
@@ -421,7 +422,7 @@ struct OffscreenWaitRecoveryProbe {
 
     static TestResult Run(StandardRenderPipeline& pipeline, rhi::VulkanDevice& device,
                           RenderScene& scene, RenderView& view, rhi::ResourceHandle target,
-                          const rhi::TextureDesc& desc) {
+                          const rhi::TextureDesc& desc, bool inject) {
         using namespace rhi;
         const auto& timeline = pipeline.ResourceSubmissions();
         for (u32 slot = 0; slot < 2; ++slot) {
@@ -437,7 +438,7 @@ struct OffscreenWaitRecoveryProbe {
             info.cmdBuffer = handle;
             info.signalFence = fence;
             TEST_ASSERT(cmd->End() && device.Submit(info), "Real graphics submit");
-            if (slot == 0) {
+            if (inject && slot == 0) {
                 bool injected = false;
                 const bool accepted = pipeline.FinishOffscreenSubmissionWithWait(slot, fence, handle, true,
                     [&](RHICommandBuffer& submitted) {
@@ -458,12 +459,11 @@ struct OffscreenWaitRecoveryProbe {
                         !rhi::GetCommandBuffer(handle) && device.WaitForSync(fence, 0),
                         "Submission, release, or real fence not confirmed");
             device.DestroySync(fence);
-            if (slot == 0) {
+            if (inject && slot == 0) {
                 // The real queue is now drained. Insert a synthetic pending
                 // ticket without a fence so no GPU wait can confirm it. Even
                 // an empty replacement must leave the prior staging intact.
                 const auto savedTimeline = timeline;
-                const auto savedFence = pipeline.latest_graphics_fence_;
                 const auto epoch = pipeline.surface_scene_epoch_;
                 auto* snapshot = pipeline.scene_snapshot_.get();
                 TEST_ASSERT(snapshot && snapshot->GetInstanceCount() && snapshot->GetClusterRefCount(),
@@ -471,21 +471,26 @@ struct OffscreenWaitRecoveryProbe {
                 const auto instances = snapshot->GetInstanceCount();
                 const auto clusters = snapshot->GetClusterRefCount();
                 snapshot->MarkFullRebuild();
-                pipeline.latest_graphics_fence_ = handles::INVALID_SYNC;
                 pipeline.resource_submissions_.Commit(device.FrameSlotCompletions(), slot);
                 RenderScene empty;
-                const bool accepted = pipeline.UpdatePerFrame(empty, view);
+                const bool deferred = DeferredCameraProbe::Run(pipeline, empty);
                 pipeline.resource_submissions_ = savedTimeline;
-                pipeline.latest_graphics_fence_ = savedFence;
-                TEST_ASSERT(!accepted && snapshot->NeedsFullRebuild() &&
+                TEST_ASSERT(deferred && snapshot->NeedsFullRebuild() &&
                             snapshot->GetInstanceCount() == instances && snapshot->GetClusterRefCount() == clusters &&
                             pipeline.surface_scene_epoch_ == epoch,
                             "Unconfirmed completion must defer the snapshot before Rebind");
                 PRIMAL_LOG_STREAM(Info, "Render") << "[P1SnapshotRetry] deferred=1 instances=" << instances
                     << " clusters=" << clusters << " epoch=" << epoch;
+            } else if (slot == 0) {
+                // The reference also asked for a new extraction before
+                // frame two. Replay that request without the failed attempt.
+                pipeline.scene_snapshot_->MarkFullRebuild();
+            } else {
+                TEST_ASSERT(!pipeline.WasCameraCutThisFrame(),
+                            "Deferred camera must not reset the recovered view's temporal history");
             }
             PRIMAL_LOG_STREAM(Info, "Render") << "[P1WaitRecovery] submitted=" << timeline.Submitted()
-                << " completed=" << timeline.Completed() << " wait_injected=" << int(slot == 0)
+                << " completed=" << timeline.Completed() << " wait_injected=" << int(inject && slot == 0)
                 << " draws=" << draws << " can_record=1 released=1";
         }
         return TestResult::Passed;
@@ -834,6 +839,12 @@ TestResult TestVulkanStandardPipelineRender_NonEditor(bool waitRecovery) {
     v3 up{0.0f, 1.0f, 0.0f};
 
     RenderView view;
+    // The original probe looks at the exterior wall. Exercise temporal
+    // recovery on the same interior columns as the Sponza window tests.
+    if (waitRecovery) {
+        cameraPos = v3{0.f, 5.f, 0.f};
+        target = v3{1.f, 5.f, 0.f};
+    }
     m4x4 viewMat = rhimath::CreateLookAtMatrix(cameraPos, target, up);
     view.SetViewMatrix(viewMat);
     m4x4 projMat = rhimath::CreatePerspectiveMatrix(
@@ -867,7 +878,7 @@ TestResult TestVulkanStandardPipelineRender_NonEditor(bool waitRecovery) {
     }
 
     if (waitRecovery) {
-        TEST_ASSERT(OffscreenWaitRecoveryProbe::Run(pipeline, *fx.vk, scene, view, renderTarget, rtDesc)
+        TEST_ASSERT(OffscreenWaitRecoveryProbe::Run(pipeline, *fx.vk, scene, view, renderTarget, rtDesc, true)
                     == TestResult::Passed, "Offscreen wait recovery");
     } else {
         std::cout << "[Part26] Invoking StandardRenderPipeline::Render()..." << std::endl;
@@ -1271,6 +1282,7 @@ TestResult TestVulkanStandardPipelineRender_NonEditor(bool waitRecovery) {
     }
 
     // A black image with opaque alpha must not pass either readback check.
+    std::vector<u8> reference;
     readTexture("SponzaReadback", renderTarget, DataFormat::BGRA8_UNorm,
                 [&](const u8* bgra, u32 tw, u32 th) {
         if (tw != W || th != H) {
@@ -1287,8 +1299,19 @@ TestResult TestVulkanStandardPipelineRender_NonEditor(bool waitRecovery) {
             readbacksOK = false;
         }
         if (waitRecovery) {
-            PRIMAL_LOG_STREAM(Info, "Render") << "[P1WaitRecovery] frame=2 lit_rgb_pixels=" << lit;
-            return;
+            reference.assign(bgra, bgra + bytes);
+            // The interior reference has both shadow and lit masonry. A
+            // uniform clear or a few nonzero pixels cannot prove recovery.
+            u64 dark = 0, bright = 0;
+            for (u64 i = 0; i < bytes; i += 4) {
+                const unsigned rgb = bgra[i] + bgra[i + 1] + bgra[i + 2];
+                dark += rgb < 3 * 64;
+                bright += rgb > 3 * 128;
+            }
+            if (dark < W * H / 100 || bright < W * H / 100) readbacksOK = false;
+            PRIMAL_LOG_STREAM(Info, "Render") << "[P1WaitRecovery] frame=2 lit_rgb_pixels=" << lit
+                << " dark=" << dark << " bright=" << bright;
+            if (!std::getenv("PRIMAL_P1_RECOVERY_CAPTURE")) return;
         }
         primal::utl::vector<u8> rgba(bytes);
         for (u64 i = 0; i < bytes; i += 4) {
@@ -1307,10 +1330,25 @@ TestResult TestVulkanStandardPipelineRender_NonEditor(bool waitRecovery) {
         }
     });
 
-    // -------------------------------------------------------------
-    // Cleanup (order matters: pipeline + registry first to release any
-    // references they hold to clusters/entities/textures).
-    // -------------------------------------------------------------
+    if (waitRecovery) {
+        // Discard a fully encoded camera cut. The third frame must have
+        // no submission ticket, and no consumer may sample its history.
+        const auto handle = fx.base->CreateCommandBuffer(CommandQueueType::Graphics);
+        auto* cmd = fx.vk->GetCommandBuffer(handle);
+        TEST_ASSERT(cmd && cmd->Reset() && cmd->Begin(), "Begin late discard");
+        RenderView cut;
+        cut.SetIsEditorCamera(true);
+        cut.SetViewMatrix(rhimath::CreateLookAtMatrix(v3{4,5,0}, v3{5,5,0}, up));
+        cut.SetProjectionMatrix(projMat);
+        pipeline.RenderWithCommandBuffer(scene, cut, renderTarget, rtDesc, cmd, 2, handle,
+                                         handles::INVALID_SYNC);
+        TEST_ASSERT(cmd->End() && pipeline.GetFrameCount() == 3 && pipeline.WasCameraCutThisFrame(),
+                    "Record third frame with different camera");
+        pipeline.DiscardResourceRecording(2);
+        TEST_ASSERT(!pipeline.CanRecordFrame() && pipeline.ResourceSubmissions().Submitted() == 2 &&
+                    pipeline.ResourceSubmissions().Completed() == 2, "Quarantine discarded history");
+        fx.base->DestroyCommandBuffer(handle);
+    }
     TEST_ASSERT(pipeline.TryShutdown(), "Pipeline drain before releasing borrowed materials");
     TEST_ASSERT(!fx.vk->GetTexture(defaultAlbedo) && !fx.vk->GetTexture(defaultNormal) &&
                 !fx.vk->GetTexture(defaultORM) && !fx.vk->GetSampler(defaultSampler),
@@ -1323,6 +1361,37 @@ TestResult TestVulkanStandardPipelineRender_NonEditor(bool waitRecovery) {
                 fx.vk->GetTexture(registry->GetNormalTextureArray()) &&
                 fx.vk->GetTexture(registry->GetORMTextureArray()) &&
                 fx.vk->GetSampler(texSampler), "Pipeline destroyed borrowed resources");
+    if (waitRecovery) {
+        // Keep the same device, material registry and ECS world, but give
+        // the new pipeline an untouched target to rule out a stale readback.
+        const auto freshTarget = fx.base->CreateTexture(rtDesc);
+        auto fresh = std::make_unique<StandardRenderPipeline>();
+        fresh->EnableResourceSubmissions();
+        TEST_ASSERT(freshTarget != handles::INVALID_RESOURCE && fresh->Initialize(fx.base), "Recreate pipeline");
+        fresh->SetShaderHandles(shaderHandles);
+        fresh->SetLumenConfig(lumenConfig);
+        gpuDraw.SetMaterialDataBuffer(registry->GetMaterialDataBuffer());
+        gpuDraw.SetTextureArrays(registry->GetAlbedoTextureArray(), registry->GetNormalTextureArray(),
+                                 registry->GetORMTextureArray(), texSampler);
+        TEST_ASSERT(OffscreenWaitRecoveryProbe::Run(*fresh, *fx.vk, scene, view, freshTarget, rtDesc, false)
+                    == TestResult::Passed, "Clean two-frame replay on the same device");
+        readTexture("RecreatedReadback", freshTarget, DataFormat::BGRA8_UNorm,
+                    [&](const u8* bgra, u32 tw, u32 th) {
+            if (tw != W || th != H || reference.size() != W * H * 4) { readbacksOK = false; return; }
+            unsigned peak = 0;
+            for (u64 i = 0; i < reference.size(); ++i)
+                if (i % 4 != 3) peak = std::max(peak, unsigned(std::abs(int(bgra[i]) - reference[i])));
+            PRIMAL_LOG_STREAM(Info, "Render") << "[P1Recreate] discarded=3 submitted=2 replay=2 peak_rgb=" << peak;
+            if (peak > 1) readbacksOK = false;
+            if (std::getenv("PRIMAL_P1_RECOVERY_CAPTURE")) {
+                std::vector<u8> rgba(bgra, bgra + reference.size());
+                for (size_t i = 0; i < rgba.size(); i += 4) std::swap(rgba[i], rgba[i + 2]);
+                if (!EngineTest::SavePNG("recreated.png", rgba.data(), W, H)) readbacksOK = false;
+            }
+        });
+        TEST_ASSERT(fresh->TryShutdown(), "Drain recreated pipeline");
+        fx.base->DestroyTexture(freshTarget);
+    }
     registry->Shutdown(fx.base);
     TEST_ASSERT(registry->GetAlbedoTextureArray() == handles::INVALID_RESOURCE &&
                 registry->GetNormalTextureArray() == handles::INVALID_RESOURCE &&

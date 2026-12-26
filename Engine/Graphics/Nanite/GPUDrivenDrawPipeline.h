@@ -104,6 +104,9 @@ public:
                  u32 buffer_index = 0,
                  NaniteStreamingManager* streaming = nullptr);
 
+    // Only after the matching command completed or was definitively discarded.
+    void CompleteStage3Slot(u32 slot, const rhi::RHICommandBuffer* command);
+
     // Phase 9.3b: Issue one DrawIndirect per visible, non-tombstoned streaming
     // mesh. Must be called inside a render pass with a graphics pipeline bound.
     // v1 relies on whatever material/pipeline is currently bound (Task 12 will
@@ -502,11 +505,10 @@ private:
                              NaniteStreamingManager* pageOwner);
     // PRIMAL_P2_DYNAMIC_UBO=1 only. Failure leaves the 3-slot path in place.
     bool TryStage3DynamicUbo(const void* bytes, u32 byteCount, u64 bindingHash,
-                             u32 frameIndex, u32 snapshotIndex,
-                             rhi::ResourceHandle& outBuffer, u32& outDynamicOffset,
-                             bool& outSkipDescriptorWrite);
+                             u32 snapshotIndex, rhi::ResourceHandle& outBuffer,
+                             rhi::p2_ubo::Slice& outSlice);
     void DestroyStage3DynamicUbo();
-    void FinishStage3DynamicUbo(bool writeOk, bool bindOk);
+    bool CommitStage3DynamicUbo(const rhi::p2_ubo::Slice& slice, u64 serial);
 
     void SetupVisibilityBufferPipeline(rhi::RHICommandBuffer* cmd_buffer);
     rhi::ResourceHandle GetPreviousFrameDepth();
@@ -550,6 +552,8 @@ private:
     struct FrameResource {
         rhi::ResourceHandle camera_constants_buffer{ rhi::handles::INVALID_RESOURCE };
         rhi::DescriptorSetHandle global_draw_descriptor_set{ rhi::handles::INVALID_DESCRIPTOR_SET };
+        std::optional<u64> stage3_serial;
+        const rhi::RHICommandBuffer* stage3_command{};
         // T4.6.5 part 30 X10: per-frame Stage2 visibility-buffer resources.
         // Previously a single visibility_descriptor_set_ was written every frame;
         // the prior frame's cmd buffer was still pending when the next frame's
@@ -686,10 +690,7 @@ private:
     // P2.3 dynamic UBO. Default off (3-slot). Adopt only when the env switch works.
     std::unique_ptr<rhi::p2_ubo::P2DynamicUboPool> stage3_dynamic_ubo_;
     std::vector<rhi::ResourceHandle> stage3_ubo_pages_;
-    rhi::p2_ubo::Slice stage3_ubo_pending_{};
-    u64 stage3_ubo_pending_ticket_{0};
     u64 stage3_ubo_resident_bytes_{0};
-    bool stage3_ubo_pending_valid_{false};
     bool stage3_ubo_gave_up_{false};
     bool stage3_ubo_logged_adopt_{false};
     bool stage3_ubo_logged_cache_{false};

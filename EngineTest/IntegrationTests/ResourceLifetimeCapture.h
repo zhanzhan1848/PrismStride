@@ -3,6 +3,7 @@
 #include "Graphics/RenderPipeline/ResourceLifetimeCycle.h"
 #include "Graphics/Nanite/NaniteStreamingManager.h"
 #include "Graphics/Lumen/GIWarmup.h"
+#include "../Utils/DeferredCameraProbe.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -46,6 +47,7 @@ class ResourceLifetimeCapture {
     }
     u64 lastCompleted_{};
     bool initialized_{};
+    bool deferredView_{}, recoveredView_{};
     static bool Enabled(const char* name) {
         const auto* value = std::getenv(name);
         return value && !std::strcmp(value, "1");
@@ -128,6 +130,8 @@ public:
         sample_ = sample;
         timing_ = PerformanceRun();
         const auto* path = std::getenv("PRIMAL_P1_TRACE");
+        deferredView_ = recoveredView_ = false;
+        if (Enabled("PRIMAL_P1_DEFER_VIEW") && (!path || !*path)) std::_Exit(7);
         if (path && *path) {
             if (generationOrdinal)
                 out_.open(std::string(path) + "." + std::to_string(generationOrdinal - 1) + ".jsonl");
@@ -167,6 +171,11 @@ public:
             initialized_ = true;
         }
         const auto submitted = pipeline.ResourceSubmissions().Submitted();
+        if (submitted == 6 && Enabled("PRIMAL_P1_DEFER_VIEW")) {
+            if (!graphics::DeferredCameraProbe::Run(pipeline, *pipeline.GetCurrentScene())) std::_Exit(7);
+            deferredView_ = true;
+            Snapshot(pipeline, "deferred_view");
+        }
         using graphics::PassDebugView;
         if (legacyHistory_ || indirectRecovery_) beforeGIFrame_ = pipeline.GetGIFrameIndex();
         if (indirectRecovery_) {
@@ -218,6 +227,10 @@ public:
             return;
         }
         const auto submitted = pipeline.ResourceSubmissions().Submitted();
+        if (submitted == 7 && deferredView_) {
+            if (pipeline.WasCameraCutThisFrame()) std::_Exit(7);
+            recoveredView_ = true;
+        }
         if (lightSlots_ && out_.is_open())
             PRIMAL_LOG_STREAM(Info, "Render") << "[P1.LightSubmit] frame=" << submitted - 1
                 << " slot=" << slot << " serial=" << serial << " ticket=" << submitted;
@@ -247,6 +260,7 @@ public:
             Snapshot(pipeline, "shutdown_failed");
             std::_Exit(7);
         }
+        if (Enabled("PRIMAL_P1_DEFER_VIEW") && !recoveredView_) std::_Exit(7);
         if (cycles_ && pipeline.ResourceSubmissions().Submitted() != warmup + cycles_ * steps) std::_Exit(7);
         if (indirectRecovery_ && pipeline.ResourceSubmissions().Submitted() !=
             recoveryWarmup + recoveryGenerations * (recoveryOn + 1)) std::_Exit(7);

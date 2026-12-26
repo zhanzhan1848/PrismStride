@@ -73,6 +73,8 @@ public:
     bool HasPendingGeometry() const { return pending_geometry_count_ != 0; }
     bool LastUpdateWasPartial() const { return last_update_was_partial_; }
     bool NeedsFullRebuild() const { return needs_full_rebuild_; }
+    // For consumers without a dirty list, compare against the last published extraction.
+    bool NeedsFullRebuild(const RenderScene& scene) const;
     void ClearFullRebuildFlag() { needs_full_rebuild_ = false; }
     // A14: external trigger so per-frame watchers can force a re-extract
     // (e.g. entities spawned after the first frame previously stayed
@@ -103,6 +105,8 @@ private:
     u32 instance_capacity_{ 0 };
     u32 cluster_ref_capacity_{ 0 };
     u64 geometry_signature_{ 0 };
+    u64 source_scene_id_{};
+    u64 source_revision_{};
     u64 resource_epoch_{};
     u32 pending_geometry_count_{};
     bool last_update_was_partial_{};
@@ -115,7 +119,7 @@ private:
     bool ResizeBuffersIfNeeded(u32 required_instances, u32 required_cluster_refs);
     bool UploadInstanceData(const InstanceData* data, u32 count, u64 first_instance = 0);
     bool UploadClusterRefs(const ClusterRef* refs, u32 count);
-    bool ExtractSceneData(const RenderScene& scene,
+    bool ExtractSceneData(const RenderScene& scene, u64& out_revision,
                          utl::vector<InstanceData>& out_instances,
                          utl::vector<math::v3>& out_local_extents,
                          utl::vector<ClusterRef>& out_cluster_refs,

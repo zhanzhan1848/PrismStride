@@ -650,6 +650,7 @@ static TestResult TestGPUCullingPageDraw(RHIPlatform platform, bool instanceStri
 
     TEST_ASSERT(vcmd->End() && vcmd->Submit(0) && vcmd->WaitForCompletion(),
                 "Submit cull + draw");
+    gpuDraw.CompleteStage3Slot(0, vcmd);
     fx.base->DestroyCommandBuffer(cmd);
 
     // 9. Verify indirect_args_buffer has ≥1 draw command.
@@ -1020,6 +1021,7 @@ static TestResult TestGPUCullingPageDraw(RHIPlatform platform, bool instanceStri
                 PRIMAL_LOG_STREAM(Error, "Render") << "[P1Page] page fence completion unknown" << std::endl;
                 std::_Exit(7);
             }
+            gpuDraw.CompleteStage3Slot(0, vcmd);
             stream.OnFenceCompleted(ticket, step);
             fx.base->DestroyCommandBuffer(cmd);
             if (detach) {

@@ -181,7 +181,7 @@ kernel void ddgi_update_irradiance(
 
     uint confidenceBase = probeIdx * 4u;
     float conv = confidenceBuffer[confidenceBase + 3u];
-    bool firstUpdate = vol.RaySampleMode == 7 ? conv <= 0.0f : conv < 0.5f;
+    bool firstUpdate = (vol.RaySampleMode == 7 || vol.EarlyHistory != 0u) ? conv <= 0.0f : conv < 0.5f;
     float settledAlpha = clamp(vol.TemporalAlpha, 0.0f, 1.0f);
     // DDGI_FREEZE=1 通过 TemporalAlpha=1.0 传入：alpha=0 → 100% history → 探针冻结
     float alpha = firstUpdate ? 1.0f : mix(0.35f, settledAlpha, min(conv * 2.0f, 1.0f));

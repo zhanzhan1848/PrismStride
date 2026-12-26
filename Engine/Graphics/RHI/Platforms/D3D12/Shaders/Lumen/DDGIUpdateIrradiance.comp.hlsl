@@ -8,7 +8,7 @@ cbuffer DDGIVolumeData : register(b1, space0)
 {
     float4 volume_ProbeOrigin : packoffset(c0);
     float volume_ProbeSpacing : packoffset(c1);
-    float volume_pad_before_counts_0 : packoffset(c1.y);
+    uint volume_EarlyHistory : packoffset(c1.y);
     float volume_pad_before_counts_1 : packoffset(c1.z);
     float volume_pad_before_counts_2 : packoffset(c1.w);
     uint4 volume_ProbeCounts : packoffset(c2);
@@ -262,7 +262,7 @@ void main(StageInput input)
     uint confidenceBase = probeIdx * 4u;
     float conv = asfloat(confidenceBuffer.Load((confidenceBase + 3u) * 4));
     bool _784;
-    if (volume_RaySampleMode == 7)
+    if (volume_RaySampleMode == 7 || volume_EarlyHistory != 0u)
     {
         _784 = conv <= 0.0f;
     }

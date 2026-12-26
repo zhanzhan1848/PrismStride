@@ -43,7 +43,8 @@ struct DDGIVolumeData {
     float4   ProbeOrigin;             //   0: xyz = origin, w unused (C++: math::v4)
     float    ProbeSpacing;            //  16
 
-    float    _pad_before_counts[3];   //  20: matches C++ explicit padding
+    uint     EarlyHistory;            //  20
+    float    _pad_before_counts[2];   //  24
     uint     ProbeCounts[4];          //  32: [0]=Nx [1]=Ny [2]=Nz [3] unused
     uint     RaysPerProbe;            //  48
     uint     ProbeCountTotal;         //  52

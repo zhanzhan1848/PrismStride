@@ -1,4 +1,5 @@
 #version 450 core
+#extension GL_GOOGLE_include_directive : require
 // DDGIUpdateIrradiance.comp — Vulkan Lumen hand-written GLSL port of
 // DDGIUpdateIrradiance.wgsl. Entry point: ddgi_update_irradiance
 //   (glslangValidator --source-entrypoint main -e ddgi_update_irradiance)
@@ -51,7 +52,7 @@ layout(set = 0, binding = 0, std140) uniform GlobalShaderData {
 layout(set = 0, binding = 1, std140) uniform DDGIVolumeData {
     vec4  ProbeOrigin;              //   0
     float ProbeSpacing;             //  16
-    float _pad_before_counts_0;     //  20
+    uint  EarlyHistory;             //  20
     float _pad_before_counts_1;     //  24
     float _pad_before_counts_2;     //  28
     uvec4 ProbeCounts;              //  32
@@ -240,8 +241,8 @@ void ddgi_update_irradiance() {
     float conv = probe_confidence[confidenceBase + 3u];
     // Mode7 publishes only the actual cold start directly. Using conv<.5
     // here bypassed the entire young-probe EMA ramp for the first 16 updates.
-    // Legacy modes retain their established history behavior unchanged.
-    bool firstUpdate = volume.RaySampleMode == 7 ? conv <= 0.0 : conv < 0.5;
+    // Legacy modes keep the original threshold unless explicitly opted in.
+    bool firstUpdate = (volume.RaySampleMode == 7 || volume.EarlyHistory != 0u) ? conv <= 0.0 : conv < 0.5;
     // Young probes blend aggressively (alpha 0.35, τ≈3 frames) so the
     // multi-bounce SC↔probe loop becomes VISIBLE within the first seconds
     // instead of needing 300+ frames; alpha settles to the configured

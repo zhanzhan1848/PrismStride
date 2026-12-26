@@ -117,6 +117,10 @@ def main():
                          (surface, 'GPUDrivenDrawWorldSurface.frag.spv'),
                          (VK / 'Nanite/EditorTextureCopy.wgsl', 'EditorTextureCopy.spv'), (cull, 'GPUCullingPipeline.spv')):
         subprocess.run([args.naga, source, out / 'Nanite' / name], check=True)
+    irradiance = VK / 'Lumen/DDGIUpdateIrradiance.comp'
+    subprocess.run([args.glslang, '--quiet', '-V', '--source-entrypoint', 'main', '-e', 'ddgi_update_irradiance',
+                    '-Dddgi_update_irradiance=main', irradiance, '-o',
+                    out / 'Lumen/DDGIUpdateIrradiance.comp.spv'], check=True)
     reconstruct = VK / 'Lumen/WorldBounceReconstruct.comp'
     subprocess.run([args.glslang, '--quiet', '-V', reconstruct, '-o', out / 'Lumen/WorldBounceReconstruct.comp.spv'], check=True)
     bounce = VK / 'Lumen/WorldBounceReference.comp'

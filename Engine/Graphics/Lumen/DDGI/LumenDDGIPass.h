@@ -103,8 +103,8 @@ struct DDGIVolumeData {
     math::v4 ProbeOrigin;             // offset 0, 16 bytes (w unused)
     float    ProbeSpacing;            // offset 16
 
-    // Explicit padding: Metal's uint3 has 16-byte alignment → offset 32
-    float    _pad_before_counts[3];   // offset 20, 12 bytes
+    u32      EarlyHistory;            // offset 20: filter after the first valid update
+    float    _pad_before_counts[2];   // offset 24, 8 bytes
 
     // Use u32[4] to match Metal's uint3 16-byte slot (last element = padding)
     u32      ProbeCounts[4];          // offset 32, 16 bytes ([3] unused)

@@ -3119,20 +3119,17 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
 
             u32 probeCountTotal = params_.probe_count_x * params_.probe_count_y * params_.probe_count_z;
             u32 updateCount = std::min(max_probes_per_frame_, probeCountTotal);
-            // C3.5 slice 3 (deterministic stabilization): during the warm-up
-            // window the probe field stays frozen at its deterministic init
-            // while the capture and direct lighting converge the atlas —
-            // updating probes against the transient is what selects the
-            // multi-stable branch (09-10 十二). Single choke point: zeroing
-            // updateCount no-ops every downstream update dispatch (zero-size
-            // guards from C0 cover the dispatches). Phase 1a: knob shared
-            // with SC via GIWarmup.h — unified default 90 (was 0 here, which
-            // left the two modules' warmup windows inconsistent without env;
-            // see remediation plan §执行日志 for the recorded rationale).
-            {
-                const u32 kWarmupFrames = GIWarmupFrames();
-                if (kWarmupFrames > 0u && camera_data.gi_frame_index < kWarmupFrames) updateCount = 0;
-            }
+            // In bootstrap mode probes can use a ready world while the surface
+            // cache is still warming. Keep the old sampler policy by default.
+            static const bool earlyHistoryRequested = [] {
+                const char* value = std::getenv("PRIMAL_DDGI_EARLY_HISTORY");
+                return value && std::strcmp(value, "1") == 0;
+            }();
+            const bool earlyHistory = earlyHistoryRequested && !farPolicy &&
+                ray_sample_mode_ == 0 && GIProbeFeedBootstrapEnabled() &&
+                device_->GetPlatform() != RHIPlatform::Dawn;
+            if (earlyHistory ? !camera_data.gi_content_ready : camera_data.gi_frame_index < GIWarmupFrames())
+                updateCount = 0;
 
             // Resolve physical handles from render graph
             auto ResolveTexture = [&](RGResourceHandle handle) -> ResourceHandle {
@@ -3375,7 +3372,7 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                     // v4 to match Metal float3 16-byte alignment
                     vd.ProbeOrigin = {probe_origin_.x, probe_origin_.y, probe_origin_.z, 0.0f};
                     vd.ProbeSpacing = params_.probe_spacing;
-                    // _pad_before_counts[3] auto-zeroed by {}
+                    vd.EarlyHistory = earlyHistory ? 1u : 0u;
                     vd.ProbeCounts[0] = params_.probe_count_x;
                     vd.ProbeCounts[1] = params_.probe_count_y;
                     vd.ProbeCounts[2] = params_.probe_count_z;
@@ -3843,7 +3840,8 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                 if(cpuHistory)cpuHistory->scores_valid=true;
                 segment("ddgi.priority");
                 // Partial sort: top-N only, deterministic total order.
-                updateCount = DDGISelectTopProbes(priorities,
+                // Priority sorting must not reinstate updates before the world is ready.
+                updateCount = DDGISelectTopProbes(priorities, earlyHistory ? updateCount :
                     std::min(max_probes_per_frame_, probeCountTotal));
 
                 segment("ddgi.priority_sort");
@@ -3979,12 +3977,6 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                             return;
                         volume_data_.ProbeUpdateCount = updateCount;
                     } else if (auto* mapped = static_cast<DDGIVolumeData*>(device_->MapBuffer(volume_cb_[frameIdx]))) {
-                        // C3.5 slice 3 (deterministic stabilization): during the
-                        // atlas warm-up window the probe field stays frozen at
-                        // its deterministic init — updating probes against the
-                        // still-converging capture/atlas is what selects the
-                        // multi-stable branch (09-10 十二). PRIMAL_SC_WARMUP_
-                        // FRAMES gates the freeze; 0 (default) = off.
                         mapped->ProbeUpdateCount = updateCount;
                         device_->UnmapBuffer(volume_cb_[frameIdx]);
                         volume_data_.ProbeUpdateCount = updateCount;

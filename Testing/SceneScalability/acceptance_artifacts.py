@@ -111,6 +111,9 @@ def collect(source, output):
             for variant in (scene, scene / 'hud', scene / 'matched'):
                 images(variant, 'final/frame_*.png')
         images(player, 'limit/100000/final/frame_*.png')
+        images(player, 'parts/final/frame_0001.png')
+        summary(player / 'parts/summary.json',
+                'backend engine_frame slot completion logic_step visible_cluster_ids materials emission samples')
         summary(player / 'large/summary.json', 'backend status runs reason player_sha256 hud_sha256')
         summary(player / 'display/summary.json',
                 'backend measurement status reason exit_code p95_ms p95_absolute_noise_ms window_message_to_display_p95_ms')

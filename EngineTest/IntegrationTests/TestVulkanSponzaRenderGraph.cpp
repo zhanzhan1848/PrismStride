@@ -1186,6 +1186,7 @@ bool TestVulkanSponzaRenderGraph::FinishRecreateStage() {
     const auto counts = sc->GetIndirectDispatchCounts();
     const bool table = draw.HasWorldSurfaceMaterials(), masked = draw.HasWorldMaskedMaterials();
     const auto bytes = draw.GetWorldSurfaceBytes();
+    const auto materialCount = draw.GetWorldSurfaceMaterialCount();
     PRIMAL_LOG_STREAM(Info, "Render") << "[P1Recreate] {\"generation\":" << state.generation
         << ",\"device\":" << reinterpret_cast<std::uintptr_t>(vk.GetNativeDevice())
         << ",\"queue\":" << reinterpret_cast<std::uintptr_t>(vk.GetGraphicsQueue())
@@ -1218,7 +1219,7 @@ bool TestVulkanSponzaRenderGraph::FinishRecreateStage() {
             draw.SetSurfaceBakeMaterialSource(mesh.gpuMaterialId, mesh.materialInstance.get());
     }
     const auto buffer = materialRegistry_->GetMaterialDataBuffer();
-    if (table) draw.RegisterWorldSurfaceTable(buffer, masked, bytes);
+    if (table) draw.RegisterWorldSurfaceTable(buffer, masked, bytes, materialCount);
     draw.SetMaterialDataBuffer(buffer);
     draw.SetTextureArrays(materialRegistry_->GetAlbedoTextureArray(), materialRegistry_->GetNormalTextureArray(),
                           materialRegistry_->GetORMTextureArray(), texSampler_);

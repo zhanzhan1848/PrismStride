@@ -218,6 +218,26 @@ def decode(directory, report, require_emission=False, *, ssr_backend=None, galle
     report['rejected_clusters'] = dict(instance_frustum=refs - eligible, expansion=eligible - expanded,
                                        occlusion=expanded - visible)
 
+    if require_emission:
+        table, data = read('GI.GBuffer', 'draw-surface-rows')
+        footer, tail = read('GI.GBuffer', 'draw-surface-footer')
+        require(len(tail) == 16 and table['physical'] == footer['physical'],
+                'SMAT rows and footer must come from one draw binding')
+        magic, version, materials, offset = struct.unpack('<4I', tail)
+        require((magic, version) == (0x534d4154, 1) and offset == materials * 12
+                and table['source_offset'] == offset * 4 == len(data)
+                and footer['source_offset'] >= len(data) * 2, 'Invalid SMAT table layout')
+        report['surface_table'] = dict(materials=materials, offset=table['source_offset'],
+                                       footer=footer['source_offset'])
+        for row in rows:
+            if not row['visible']:
+                continue
+            material = row['draw_material']
+            require(material < materials, f'Invalid draw material {material} for SMAT')
+            flags, *rgb = struct.unpack_from('<I3f', data, material * 48)
+            require(all(map(math.isfinite, rgb)), f'Nonfinite emission in SMAT row {material}')
+            row.update(surface_flags=flags, surface_emission=rgb)
+
     if any(r['pass'] == 'DeferredLighting' and r['name'] == 'EnvironmentSpecular' for r in meta['resources']):
         r, data = read('DeferredLighting', 'EnvironmentSpecular')
         require(r['format'] == 55 and len(data) == r['width'] * r['height'] * 8,

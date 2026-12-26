@@ -981,6 +981,16 @@ static void CaptureDrawGBuffer(rhi::RHIDeviceBase* device, rhi::RHICommandBuffer
         draw.GetGlobalInstanceDataBuffer(), 0, u64(snapshot->GetInstanceCount()) * sizeof(InstanceData));
     lumencompare::BufferSlice(device, cmd, "GI.GBuffer", "draw-cluster-map",
         draw.GetClusterMapBuffer(), 0, u64(draw.GetClusterMapEntryCount()) * sizeof(nanite::ClusterMapEntry));
+    if (draw.HasWorldSurfaceMaterials()) {
+        // SMAT follows the equally sized base table. Skip embedded texels between rows and footer.
+        const auto table = draw.GetMaterialDataBuffer();
+        const u64 rowBytes = u64(draw.GetWorldSurfaceMaterialCount()) * 12 * sizeof(u32);
+        constexpr u64 footerBytes = 4 * sizeof(u32);
+        lumencompare::BufferSlice(device, cmd, "GI.GBuffer", "draw-surface-rows",
+            table, rowBytes, rowBytes);
+        lumencompare::BufferSlice(device, cmd, "GI.GBuffer", "draw-surface-footer",
+            table, draw.GetWorldSurfaceBytes() - footerBytes, footerBytes);
+    }
 }
 
 RenderPipeline* RenderPipeline::s_instance = nullptr;

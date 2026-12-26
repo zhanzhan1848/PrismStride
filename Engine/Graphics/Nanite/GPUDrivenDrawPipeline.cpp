@@ -1027,7 +1027,7 @@ u32 GPUDrivenDrawPipeline::AppendEditorMaterial(u32 albedo, u32 normal, u32 orm,
     if (hasSurface) {
         const bool mask = std::any_of(editor_surfaces_.begin(), editor_surfaces_.end(),
                                       [](const auto& m){ return m && m->values.masked; });
-        RegisterWorldSurfaceTable(replacement,mask,desc.size);
+        RegisterWorldSurfaceTable(replacement, mask, desc.size, editor_material_count_);
         SetMaterialDataBuffer(replacement);
     }
 
@@ -2991,10 +2991,12 @@ bool GPUDrivenDrawPipeline::Stage2_VisibilityBuffer(rhi::RHICommandBuffer* cmd_b
     dc.meshlet_count = total_meshlet_count_;
 
     void* mapped = device_->MapBuffer(visFrame.visibility_cb);
-    if (mapped) {
-        memcpy(mapped, &dc, sizeof(dc));
-        device_->UnmapBuffer(visFrame.visibility_cb);
+    if (!mapped) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDraw] Failed to map Stage 2 camera constants for frame " << frame_index;
+        return false;
     }
+    memcpy(mapped, &dc, sizeof(dc));
+    device_->UnmapBuffer(visFrame.visibility_cb);
 
     const auto indirectBuffer = culling_results.indirect_args_buffer;
     const auto correctVisibleClusterBuffer = culling_results.visible_cluster_list_buffer;

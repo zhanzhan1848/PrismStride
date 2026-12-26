@@ -857,7 +857,7 @@ jobs:
           }
           exit $rc
 
-      - name: Check the last addressable cluster and one over capacity
+      - name: Check cluster capacity and emissive panel draws
         if: ${{ !cancelled() && inputs.player_window }}
         shell: powershell
         run: |
@@ -866,6 +866,8 @@ jobs:
           $rc = 0
           foreach ($api in 'vulkan', 'd3d12') {
             python -B Testing/SceneScalability/check_dispatch_limit.py $player $api "ci-out/player-window/$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT/$api/limit"
+            if ($LASTEXITCODE -ne 0) { $rc = 1 }
+            python -B Testing/SceneScalability/check_surface_draw.py $player $api "ci-out/player-window/$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT/$api/parts"
             if ($LASTEXITCODE -ne 0) { $rc = 1 }
           }
           exit $rc

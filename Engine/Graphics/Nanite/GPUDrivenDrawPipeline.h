@@ -185,7 +185,8 @@ public:
         texture_sampler_ = sampler;
     }
 
-    void RegisterWorldSurfaceTable(rhi::ResourceHandle table, bool masked, u64 bytes) {
+    void RegisterWorldSurfaceTable(rhi::ResourceHandle table, bool masked, u64 bytes, u32 count) {
+        world_surface_material_count_ = count;
         world_surface_bytes_ = bytes;
         world_surface_table_ = table; world_masked_ = masked;
     }
@@ -194,6 +195,7 @@ public:
     }
     rhi::ResourceHandle GetWorldSurfaceTable() const { return world_surface_table_; }
     u64 GetWorldSurfaceBytes() const { return world_surface_bytes_; }
+    u32 GetWorldSurfaceMaterialCount() const { return world_surface_material_count_; }
     std::shared_ptr<const WorldSurfaceMaterial> GetWorldSurfaceSource(u32 id) const;
     bool HasWorldMaskedMaterials() const { return HasWorldSurfaceMaterials() && world_masked_; }
     rhi::ResourceHandle GetSurfaceEmission() const {
@@ -680,6 +682,7 @@ private:
     rhi::PipelineHandle surface_pipeline_{rhi::handles::INVALID_PIPELINE}, card_surface_pipeline_{rhi::handles::INVALID_PIPELINE};
     bool world_masked_{};
     u64 world_surface_bytes_{};
+    u32 world_surface_material_count_{};
     rhi::RenderPassHandle final_render_pass_{ rhi::handles::INVALID_RENDER_PASS };
     rhi::ResourceHandle final_color_texture_{ rhi::handles::INVALID_RESOURCE };
     rhi::ResourceHandle final_depth_texture_{ rhi::handles::INVALID_RESOURCE };

@@ -411,7 +411,8 @@ bool GPUMaterialRegistry::UploadToGPU(RHIDeviceBase* device) {
         const bool masked=std::any_of(registeredInstances_.begin(),registeredInstances_.end(),[](const auto* instance){
             return instance && instance->GetWorldSurface() && instance->GetWorldSurface()->values.masked;
         });
-        GPUDrivenDrawPipeline::Get().RegisterWorldSurfaceTable(materialDataBuffer_, masked, materialBufferDesc.size);
+        GPUDrivenDrawPipeline::Get().RegisterWorldSurfaceTable(
+            materialDataBuffer_, masked, materialBufferDesc.size, static_cast<u32>(materials_.size()));
     }
     const u64 uploadSize = materialBufferDesc.size;
     void* mappedData = device->MapBuffer(materialDataBuffer_);

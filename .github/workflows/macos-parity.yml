@@ -507,7 +507,7 @@ jobs:
           bash scripts/macos_ci_env.sh run python3 Testing/SceneScalability/check_player_window.py \
             "$PLAYER" ci-out/dynamic-gi/rooms vulkan "ci-out/player-window/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/vulkan" --draw-capture
 
-      - name: Check the last addressable cluster and one over capacity
+      - name: Check cluster capacity and emissive panel draws
         if: ${{ !cancelled() && inputs.player_window }}
         run: |
           PLAYER="$PWD/build-macparity-vulkan/artifacts/Release/PrimalPlayer"
@@ -516,6 +516,8 @@ jobs:
           for api in metal vulkan; do
             bash scripts/macos_ci_env.sh run python3 -B Testing/SceneScalability/check_dispatch_limit.py \
               "$PLAYER" "$api" "ci-out/player-window/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/$api/limit" || rc=1
+            bash scripts/macos_ci_env.sh run python3 -B Testing/SceneScalability/check_surface_draw.py \
+              "$PLAYER" "$api" "ci-out/player-window/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/$api/parts" || rc=1
           done
           exit "$rc"
 

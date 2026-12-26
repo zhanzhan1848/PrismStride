@@ -824,12 +824,21 @@ public sealed class SceneRuntimeSynchronizerTests
             Move(.04f);
             var last = Capture("last", generation);
             Assert.True(sync.AcceptEditorSubmission(live));
+            var grid = NativeEngineBridge.GIGetProbeDebugMeta();
+            Assert.NotNull(grid);
+            Assert.True(grid.Total > 0);
+            Assert.Equal((uint)(last.SourceFrame % 3), grid.FrameSlot);
+            // Direct inspector mapping is available on shared Metal and host-visible Vulkan buffers.
+            if (Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_BACKEND") is "metal" or "vulkan")
+                Assert.Equal((int)grid.Total * 9 * 4, NativeEngineBridge.GIProbeIrradianceReadback((int)grid.Total).Length);
             Assert.Equal(0u, NativeEngineBridge.PipelinePrepareEditorRebuild(generation));
             Assert.Equal(1u, NativeEngineBridge.PipelineTestDiscardNextEditorFrame(generation));
             NativeEngineBridge.SetEntityTransform(host, [12, 7, 0], null, null);
             Assert.False(NativeEngineBridge.PipelineRenderDebugFrameWithReceipt(target, camera, uint.MaxValue,
                 0, generation, out var refused));
             Assert.Equal(0ul, refused.WorldGeneration);
+            Assert.Null(NativeEngineBridge.GIGetProbeDebugMeta());
+            Assert.Empty(NativeEngineBridge.GIProbeIrradianceReadback(1));
             Assert.Equal(0u, NativeEngineBridge.PipelinePrepareEditorRebuild(generation + 1));
             Move(.09f);
             uint sceneCamera = 0;

@@ -649,11 +649,28 @@ EDITOR_INTERFACE u32 PipelineGetProbeSphereDebug() {
 //   confidence : probeIdx × float4 (rayHitRatio, temporalStability,
 //                visibilityConf, convergenceAge)
 
+namespace {
+// The volume constants are written during recording. They identify a slot,
+// but only a completed editor draw makes that slot readable by the inspector.
+u64 completed_probe_frame_count = 0;
+
+lumen::LumenDDGIPass* InspectableProbePass() {
+    auto* pipeline = GetStdPipeline();
+    if (!pipeline || !pipeline->CanRecordFrame() || pipeline->ResourceSubmissions().Pending()) return nullptr;
+    const u64 count = pipeline->GetFrameCount();
+    if (!count || (pipeline == g_owned_pipeline && count != completed_probe_frame_count)) return nullptr;
+    auto* pass = pipeline->GetDDGIPass();
+    if (!pass || !pass->IsInitialized() || !pass->GetVolumeData().ProbeCountTotal ||
+        pass->GetVolumeData().FrameIndex != static_cast<u32>(count - 1))
+        return nullptr;
+    return pass;
+}
+}
+
 EDITOR_INTERFACE u32 GIGetProbeDebugMeta(u32* out_counts_xyz, u32* out_total,
     f32* out_spacing, f32* out_origin_xyz, u32* out_frame_slot) {
-    auto* p = GetStdPipeline();
-    auto* ddgi = p ? p->GetDDGIPass() : nullptr;
-    if (!ddgi || !ddgi->IsInitialized() || !out_counts_xyz || !out_total ||
+    auto* ddgi = InspectableProbePass();
+    if (!ddgi || !out_counts_xyz || !out_total ||
         !out_spacing || !out_origin_xyz || !out_frame_slot) return 0;
     const auto& vol = ddgi->GetVolumeData();
     out_counts_xyz[0] = ddgi->GetParams().probe_count_x;
@@ -664,15 +681,15 @@ EDITOR_INTERFACE u32 GIGetProbeDebugMeta(u32* out_counts_xyz, u32* out_total,
     out_origin_xyz[0] = vol.ProbeOrigin.x;
     out_origin_xyz[1] = vol.ProbeOrigin.y;
     out_origin_xyz[2] = vol.ProbeOrigin.z;
-    *out_frame_slot = vol.FrameIndex % 3;
+    *out_frame_slot = lumen::DDGISlotsForFrame(vol.FrameIndex).currentIndex;
     return 1;
 }
 
 EDITOR_INTERFACE u32 GIProbeConfidenceReadback(f32* out, u32 cap_floats, u32* out_written) {
-    auto* p = GetStdPipeline();
-    auto* ddgi = p ? p->GetDDGIPass() : nullptr;
-    if (!ddgi || !ddgi->IsInitialized() || !out_written) return 0;
+    if (!out_written) return 0;
     *out_written = 0;
+    auto* ddgi = InspectableProbePass();
+    if (!ddgi) return 0;
     auto* device = ddgi->GetDevice();
     auto buf = ddgi->GetConfidenceBuffer();
     if (buf == rhi::handles::INVALID_RESOURCE || !out || cap_floats == 0) return 0;
@@ -689,16 +706,16 @@ EDITOR_INTERFACE u32 GIProbeConfidenceReadback(f32* out, u32 cap_floats, u32* ou
 }
 
 EDITOR_INTERFACE u32 GIProbeIrradianceReadback(f32* out, u32 cap_floats, u32* out_written) {
-    auto* p = GetStdPipeline();
-    auto* ddgi = p ? p->GetDDGIPass() : nullptr;
-    if (!ddgi || !ddgi->IsInitialized() || !out_written) return 0;
+    if (!out_written) return 0;
     *out_written = 0;
+    auto* ddgi = InspectableProbePass();
+    if (!ddgi) return 0;
     auto* device = ddgi->GetDevice();
-    auto buf = ddgi->GetIrradianceBufferLatest();
+    const auto& volume = ddgi->GetVolumeData();
+    auto buf = ddgi->GetIrradianceBuffer(volume.FrameIndex);
     if (buf == rhi::handles::INVALID_RESOURCE || !out || cap_floats == 0) return 0;
     if (auto* mapped = static_cast<const f32*>(device->MapBuffer(buf))) {
-        const u32 total4 = ddgi->GetVolumeData().ProbeCountTotal * 9u;
-        const u32 n = (cap_floats < total4) ? cap_floats : total4;
+        const u32 n = std::min(cap_floats, volume.ProbeCountTotal * 9u * 4u);
         std::memcpy(out, mapped, n * sizeof(f32));
         *out_written = n;
         device->UnmapBuffer(buf);
@@ -1368,6 +1385,7 @@ EDITOR_INTERFACE u32 CreateVulkanWorldGIPipeline(u64 device_handle) {
 // Publish only after a full scene sync. Incremental edits keep their world.
 EDITOR_INTERFACE u64 PipelinePublishEditorWorld(const u32* entities, u32 count) {
     static u64 next_generation = 0;
+    completed_probe_frame_count = 0;
     g_editor_world_generation = 0;
     if (!g_owned_pipeline || (count && !entities)) return 0;
     for (u32 i = 0; i < count; ++i) {
@@ -1382,6 +1400,7 @@ EDITOR_INTERFACE u64 PipelinePublishEditorWorld(const u32* entities, u32 count) 
 
 EDITOR_INTERFACE void PipelineReleaseEditorWorld(u64 generation) {
     if (g_editor_world_generation == generation) {
+        completed_probe_frame_count = 0;
         if (g_owned_pipeline) g_owned_pipeline->SetJitterSampleOffset(0);
         g_editor_world_generation = 0;
     }
@@ -1422,6 +1441,7 @@ EDITOR_INTERFACE u32 PipelineTestDiscardNextEditorFrame(u64 expected_world) {
 #endif
 
 EDITOR_INTERFACE void DestroyStandardRenderPipeline() {
+    completed_probe_frame_count = 0;
     g_editor_world_generation = 0;
     stop_fluid_session();
     destroy_float_sphere_mesh_cache();
@@ -2084,6 +2104,7 @@ u32 PipelineRenderFrameInternal(u64 target_handle, u32 camera_id_in, u32 surface
         if (p->GetFrameCount() != before + 1) return 0;
         // StandardRenderPipeline::Render waits on cmd->WaitForCompletion() before returning.
         g_editor_slot_completed[slot] = true;
+        if (g_editor_world_generation) completed_probe_frame_count = p->GetFrameCount();
         if (d3d12Frame) {
             device->EndFrame();
             return 1;
@@ -2221,6 +2242,7 @@ EDITOR_INTERFACE u32 PipelineRenderFrameRWCB(u64 target_handle, u32 camera_id_in
     device->DestroyCommandBuffer(cmdHandle);
     if (!tracked) return 0;
     if (trackCompletion) g_editor_slot_completed[bufferIndex] = true;
+    if (g_editor_world_generation) completed_probe_frame_count = p->GetFrameCount();
     finishD3D12Frame();
 
     // GC drain（同 PipelineRenderFrameInternal，防 deferred-destroy 积压；

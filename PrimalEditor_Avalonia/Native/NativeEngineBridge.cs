@@ -711,6 +711,7 @@ public static class NativeEngineBridge
             var buf = new float[probeCount * 4];
             if (_GIProbeConfidenceReadback(buf, (uint)buf.Length, out var written) == 0)
                 return Array.Empty<float>();
+            if (written == buf.Length) return buf;
             var result = new float[written];
             Array.Copy(buf, result, written);
             return result;
@@ -729,6 +730,7 @@ public static class NativeEngineBridge
             var buf = new float[probeCount * 9 * 4];
             if (_GIProbeIrradianceReadback(buf, (uint)buf.Length, out var written) == 0)
                 return Array.Empty<float>();
+            if (written == buf.Length) return buf;
             var result = new float[written];
             Array.Copy(buf, result, written);
             return result;

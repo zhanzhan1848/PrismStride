@@ -18,8 +18,21 @@ public sealed class ProbeInspectorWindow : Window
 {
     private static ProbeInspectorWindow? _instance;
 
-    private readonly StackPanel _rows = new();
-    private readonly TextBlock _status = new();
+    private const int ProbeWidth = 60, ConfidenceWidth = 104, SwatchWidth = 64, PageSize = 512;
+    private static readonly (string Label, float X, float Y, float Z)[] Directions =
+    [
+        ("+X", 1, 0, 0), ("−X", -1, 0, 0), ("+Y", 0, 1, 0),
+        ("−Y", 0, -1, 0), ("+Z", 0, 0, 1), ("−Z", 0, 0, -1),
+    ];
+    private readonly StackPanel _rows = new() { Spacing = 6 };
+    private readonly StackPanel _columns = NewRow();
+    private readonly NumericUpDown _first = new()
+    {
+        Minimum = 0, Maximum = 0, Value = 0, Increment = PageSize, FormatString = "0", Width = 152,
+    };
+    private readonly TextBlock _status = new() { VerticalAlignment = VerticalAlignment.Center };
+
+    private static StackPanel NewRow() => new() { Orientation = Orientation.Horizontal, Spacing = 12 };
 
     public static void ShowFor(Avalonia.Controls.Window? owner)
     {
@@ -40,19 +53,31 @@ public sealed class ProbeInspectorWindow : Window
     {
         Title = "DDGI Probe Inspector";
         Width = 720;
+        MinWidth = 700;
         Height = 560;
 
-        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), Margin = new Thickness(10) };
+        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*"), Margin = new Thickness(16) };
 
         var top = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        top.Children.Add(new TextBlock { Text = "First probe", VerticalAlignment = VerticalAlignment.Center });
+        top.Children.Add(_first);
         var refresh = new Button { Content = "Refresh" };
         refresh.Click += (_, _) => Refresh();
         top.Children.Add(refresh);
         top.Children.Add(_status);
         root.Children.Add(top);
 
-        var scroll = new ScrollViewer { Margin = new Thickness(0, 8, 0, 0) };
-        scroll.Content = _rows;
+        _columns.Margin = new Thickness(0, 16, 0, 8);
+        _columns.Children.Add(new TextBlock { Text = "Probe", Width = ProbeWidth });
+        _columns.Children.Add(new TextBlock { Text = "Confidence", Width = ConfidenceWidth });
+        foreach (var direction in Directions)
+            _columns.Children.Add(new TextBlock
+                { Text = direction.Label, Width = SwatchWidth, TextAlignment = TextAlignment.Center });
+        Grid.SetRow(_columns, 1);
+        root.Children.Add(_columns);
+
+        var scroll = new ScrollViewer { Content = _rows };
+        Grid.SetRow(scroll, 2);
         root.Children.Add(scroll);
 
         Content = root;
@@ -61,30 +86,39 @@ public sealed class ProbeInspectorWindow : Window
     public void Refresh()
     {
         _rows.Children.Clear();
+        _columns.IsVisible = false;
         var meta = NativeEngineBridge.GIGetProbeDebugMeta();
-        if (meta == null)
+        if (meta is not { Total: > 0 })
         {
-            _status.Text = "DDGI not initialized (toggle a GI render mode first)";
+            _status.Text = "No completed DDGI frame. Enable GI and refresh.";
             return;
         }
 
-        var confidence = NativeEngineBridge.GIProbeConfidenceReadback((int)meta.Total);
-        var irradiance = NativeEngineBridge.GIProbeIrradianceReadback((int)meta.Total);
-        _status.Text = $"{meta.CountX}×{meta.CountY}×{meta.CountZ} = {meta.Total} probes, " +
-                       $"spacing {meta.Spacing:0.##}m, frame slot {meta.FrameSlot}";
-
-        int shown = 0;
-        for (uint p = 0; p < meta.Total && shown < 512; ++p, ++shown)
+        _first.Maximum = (int)meta.Total - 1;
+        int first = (int)(_first.Value ?? 0);
+        int end = Math.Min((int)meta.Total, first + PageSize);
+        var confidence = NativeEngineBridge.GIProbeConfidenceReadback(end);
+        var irradiance = NativeEngineBridge.GIProbeIrradianceReadback(end);
+        if (confidence.Length != end * 4 || irradiance.Length != end * 9 * 4)
         {
-            float conv = confidence.Length >= p * 4 + 4 ? confidence[p * 4 + 3] : 0f;
-            float vis = confidence.Length >= p * 4 + 3 ? confidence[p * 4 + 2] : 0f;
+            _status.Text = "Probe data unavailable for this frame.";
+            return;
+        }
+        _columns.IsVisible = true;
+        _status.Text = $"{meta.CountX}×{meta.CountY}×{meta.CountZ}   ·   {meta.Total:N0} probes   ·   " +
+                       $"{meta.Spacing:0.##} m spacing   ·   Slot {meta.FrameSlot}";
 
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        for (int p = first; p < end; ++p)
+        {
+            float conv = confidence[p * 4 + 3];
+            float vis = confidence[p * 4 + 2];
+
+            var row = NewRow();
 
             row.Children.Add(new TextBlock
             {
                 Text = $"#{p}",
-                Width = 46,
+                Width = ProbeWidth,
                 FontFamily = new FontFamily("Menlo,Consolas,monospace"),
                 FontSize = 11,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -92,7 +126,7 @@ public sealed class ProbeInspectorWindow : Window
 
             var confBar = new Border
             {
-                Width = 80,
+                Width = ConfidenceWidth,
                 Height = 10,
                 CornerRadius = new CornerRadius(2),
                 Background = new SolidColorBrush(ConfidenceBrush(conv)),
@@ -101,34 +135,22 @@ public sealed class ProbeInspectorWindow : Window
             ToolTip.SetTip(confBar, $"convAge={conv:0.00} visConf={vis:0.00}");
             row.Children.Add(confBar);
 
-            if (irradiance.Length >= (p + 1) * 9 * 4)
+            foreach (var dir in Directions)
             {
-                foreach (var dir in new[]
+                var c = EvalSH9(irradiance, p * 9 * 4, dir.X, dir.Y, dir.Z);
+                var swatch = new Border
                 {
-                    (1f, 0f, 0f), (-1f, 0f, 0f),
-                    (0f, 1f, 0f), (0f, -1f, 0f),
-                    (0f, 0f, 1f), (0f, 0f, -1f),
-                })
-                {
-                    var c = EvalSH9(irradiance, (int)(p * 9 * 4), dir.Item1, dir.Item2, dir.Item3);
-                    var swatch = new Border
-                    {
-                        Width = 16,
-                        Height = 16,
-                        CornerRadius = new CornerRadius(2),
-                        Background = new SolidColorBrush(c),
-                    };
-                    ToolTip.SetTip(swatch,
-                        $"dir ({dir.Item1:+0;-0},{dir.Item2:+0;-0},{dir.Item3:+0;-0})");
-                    row.Children.Add(swatch);
-                }
+                    Width = SwatchWidth,
+                    Height = 20,
+                    CornerRadius = new CornerRadius(2),
+                    Background = new SolidColorBrush(c),
+                };
+                ToolTip.SetTip(swatch, dir.Label);
+                row.Children.Add(swatch);
             }
 
             _rows.Children.Add(row);
         }
-
-        if (shown == 0)
-            _rows.Children.Add(new TextBlock { Text = "(no probes)" });
     }
 
     /// <summary>SH9 → RGB，逐行镜像 CommonFunction.metal::EvalSH9Irradiance。</summary>
@@ -152,11 +174,11 @@ public sealed class ProbeInspectorWindow : Window
         Add(3, A1 * -C1 * nx);
         Add(4, A2 * C2_0 * nx * ny);
         Add(5, A2 * -C2_0 * ny * nz);
-        Add(6, A2 * C2_1 * nz);
-        Add(7, A2 * -C2_1 * nx);
-        Add(8, A2 * C2_2 * (3f * nz * nz - 1f));
+        Add(6, A2 * C2_1 * (3f * nz * nz - 1f));
+        Add(7, A2 * -C2_0 * nx * nz);
+        Add(8, A2 * C2_2 * (nx * nx - ny * ny));
 
-        float tone(float v) => v / (1f + v);
+        float tone(float v) => v > 0f ? v / (1f + v) : 0f;
         byte sq(float v) => (byte)Math.Clamp((int)(MathF.Sqrt(tone(v)) * 255f), 0, 255);
         return Color.FromRgb(sq(r), sq(g), sq(b));
     }

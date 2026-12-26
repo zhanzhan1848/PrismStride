@@ -224,6 +224,33 @@ int main() {
 
     float o[]={0,0,0},d[]={0,0,1};ray_geometry::Hit hit;
     check(ray_geometry::Trace(scene,o,d,.05,50,hit)==1 && hit.instance_id==22 && std::abs(hit.t-2)<1e-6 && hit.triangle_id==0,"nearest transformed instance");
+    {
+        ray_geometry::SceneBVH moving, reference;
+        auto poses = in;
+        bool reused = false;
+        check(moving.BuildMoving(poses, reused) && !reused, "first moving pose packs meshes");
+        const auto* nodes = moving.bottom.data();
+        const auto* triangles = moving.triangles.data();
+        math::set_elem(poses[1].world,3,0,10);
+        auto same = [](const auto& a, const auto& b) {
+            return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size()*sizeof(a[0])) == 0;
+        };
+        check(reference.Build(poses) && moving.BuildMoving(poses, reused) && reused &&
+              moving.bottom.data() == nodes && moving.triangles.data() == triangles &&
+              same(moving.top, reference.top) && same(moving.instances, reference.instances) &&
+              same(moving.bottom, reference.bottom) && same(moving.triangles, reference.triangles),
+              "moving shared mesh matches complete build without repacking");
+        float movedOrigin[]{10,0,0};
+        check(ray_geometry::Trace(moving,o,d,.05,50,hit)==1 && hit.instance_id==10 &&
+              ray_geometry::Trace(moving,movedOrigin,d,.05,50,hit)==1 && hit.instance_id==22,
+              "old position clears and mirrored blocker follows its transform");
+        poses[1].mesh = sah;
+        check(moving.BuildMoving(poses, reused) && !reused && moving.triangles.size()==2,
+              "same digest with different packing cannot retain the shared root");
+        poses[1].world = matrix(0,1,1);
+        check(!moving.BuildMoving(poses, reused) && !reused && moving.top.empty() &&
+              moving.BuildMoving(in, reused) && !reused, "invalid pose revokes residency");
+    }
     auto sahInputs=in; for (auto& entry:sahInputs) entry.mesh=sah;
     ray_geometry::SceneBVH sahScene;
     check(sahScene.Build(sahInputs) && ray_geometry::Trace(sahScene,o,d,.05,50,hit)==1 &&

@@ -6,6 +6,7 @@
 #include "TriangleSupportIndex.h"
 #include "GeometrySurfaceResample.h"
 #include "Graphics/Utilities/GeometryBVHStore.h"
+#include "Graphics/Utilities/CPUStallAudit.h"
 #include "Engine/Graphics/RHI/Core/CardSurfaceIdentity.h"
 #include "SurfaceCachePass.h"
 #include "Engine/Graphics/Lumen/GIWarmup.h"
@@ -1610,13 +1611,14 @@ bool SurfaceCachePass::SetGeometryScene(std::span<const ray_geometry::InstanceIn
             identityValid=false;
             PRIMAL_LOG_STREAM(Error,"Render") << "[SC_GEOMETRY_FIRST] BVH/SC geometry identity mismatch instance=" << instance.instance_id;
         }
-    bool loaded=false,persisted=false;
+    bool loaded=false,persisted=false,reusedMeshes=false;
     // Moving blockers reuse the meshes' resident BLAS. Persisting a complete
     // scene BVH at each distinct door pose would grow the disk cache per frame.
     const bool ok = identityValid && (persist
         ? ray_geometry::LoadOrBuildSceneBVH(instances, ray_geometry::GeometryCacheDirectory(),
                                             geometry_scene_, &loaded, &persisted)
-        : geometry_scene_.Build(instances));
+        : geometry_scene_.BuildMoving(instances, reusedMeshes));
+    if (!reusedMeshes) packed_mesh_epoch_ = geometry_epoch_;
     geometry_source_digest_=ok?ray_geometry::SceneSourceDigest(instances):0;
     if(!ok)geometry_scene_={};
     else {
@@ -1655,12 +1657,12 @@ bool SurfaceCachePass::SetGeometryScene(std::span<const ray_geometry::InstanceIn
             PRIMAL_LOG_STREAM(Info,"Render") << "[ENV_FIELD_CERT] epoch=" << geometry_epoch_ << " certified=" << hybrid_certified_;
         }
     }
-    if(ok && !persisted)PRIMAL_LOG_STREAM(Warn,"Render") << "[SC_BVH_CACHE] unable to persist scene; using validated memory BVH";
+    if(ok && persist && !persisted)PRIMAL_LOG_STREAM(Warn,"Render") << "[SC_BVH_CACHE] unable to persist scene; using validated memory BVH";
     RequestTileValidityReset();
     PRIMAL_LOG_STREAM(Info,"Render") << "[SC_GEOMETRY_FIRST] scene_complete=" << ok
         << " cache=" << (loaded?"loaded":persisted?"saved":"memory") << " source_digest=" << geometry_source_digest_
         << " instances=" << geometry_scene_.instances.size() << " blas_nodes=" << geometry_scene_.bottom.size()
-        << " triangles=" << geometry_scene_.triangles.size();
+        << " triangles=" << geometry_scene_.triangles.size() << " mesh_epoch=" << packed_mesh_epoch_;
     return ok;
 }
 
@@ -1689,6 +1691,10 @@ bool SurfaceCachePass::UploadGeometryScene(u32 frame)
         geometry_scene_.triangles.size()*sizeof(ray_geometry::Triangle),geometry_scene_.instances.size()*sizeof(ray_geometry::Instance)};
     const bool hybridCompletion=hybrid_certified_ && hybrid_owner_id_ && device_->FrameSlotCompletions().CanReuse(frame,0);
     const u64 hybridCompletionSerial=hybridCompletion?device_->FrameSlotCompletions().Serial(frame):0;
+    // Only this slot's successful upload certifies its immutable ranges.
+    // Hybrid visibility still requires a complete upload after its fence.
+    const bool resident = slot.ready && slot.packed_mesh_epoch == packed_mesh_epoch_ &&
+                          !hybrid_certified_ && !geometry_scene_.top.empty();
     hybrid_bindings_[frame]={};
     slot.ready=false; slot.upper_ready=false; slot.upper_epoch=~u64(0); slot.upper_digest=0;
     slot.compact={}; slot.compact_epoch=~u64(0); slot.compact_digest=0; slot.compact_slot=~u32(0);
@@ -1697,6 +1703,7 @@ bool SurfaceCachePass::UploadGeometryScene(u32 frame)
     const u8 zero[64]{};
     bool ok=!geometry_scene_.top.empty();
     for(u32 i=0;i<4;++i) {
+        if (resident && (i == 1 || i == 2)) continue;
         const u64 bytes=std::max<u64>(64,size[i]);
         if(slot.sizes[i]!=bytes || slot.buffers[i]==handles::INVALID_RESOURCE) {
             if(slot.buffers[i]!=handles::INVALID_RESOURCE) device_->DestroyBuffer(slot.buffers[i]);
@@ -1710,6 +1717,12 @@ bool SurfaceCachePass::UploadGeometryScene(u32 frame)
         device_->UnmapBuffer(slot.buffers[i]);
     }
     slot.epoch=ok?geometry_epoch_:~u64(0); slot.ready=ok;
+    if (ok) slot.packed_mesh_epoch = packed_mesh_epoch_;
+    if (ok && cpu_stall_audit::Timing()) {
+        PRIMAL_LOG_STREAM(Info,"Render") << "[SC_BVH_UPLOAD] slot=" << frame << " epoch=" << geometry_epoch_
+            << " mesh_epoch=" << packed_mesh_epoch_ << " tlas=" << size[0] << " blas=" << (resident ? 0 : size[1])
+            << " triangles=" << (resident ? 0 : size[2]) << " instances=" << size[3];
+    }
     if(ok && hybridCompletion && hybrid_generation_!=~u64(0)) {
         auto& b=hybrid_bindings_[frame];b.producer=this;b.producer_id=hybrid_owner_id_;b.epoch=geometry_epoch_;b.digest=geometry_source_digest_;b.generation=++hybrid_generation_;b.completion=hybridCompletionSerial;b.slot=frame;b.ready=true;
         for(u32 i=0;i<4;++i){b.handles[i]=slot.buffers[i];b.allocated[i]=slot.sizes[i];b.logical[i]=size[i];b.ready=b.ready && size[i]>0 && slot.buffers[i]!=handles::INVALID_RESOURCE;}

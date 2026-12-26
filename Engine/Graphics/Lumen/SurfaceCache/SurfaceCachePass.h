@@ -412,11 +412,12 @@ private:
     std::vector<ray_geometry::Node> geometry_upper_nodes_;
     ray_geometry::UpperBVHStats geometry_upper_stats_{};
     u64 geometry_epoch_ = 0;
+    u64 packed_mesh_epoch_ = 0;
     u64 geometry_source_digest_ = 0;
     struct GeometryBuffers {
         rhi::ResourceHandle buffers[4]{rhi::handles::INVALID_RESOURCE,rhi::handles::INVALID_RESOURCE,
             rhi::handles::INVALID_RESOURCE,rhi::handles::INVALID_RESOURCE};
-        u64 sizes[4]{}, epoch{~u64(0)};
+        u64 sizes[4]{}, epoch{~u64(0)}, packed_mesh_epoch{~u64(0)};
         bool ready = false;
         rhi::ResourceHandle equal_box_buffer{rhi::handles::INVALID_RESOURCE};
         u64 equal_box_size=0,equal_box_epoch=~u64(0),equal_box_digest=0,equal_box_flags_hash=0,equal_box_payload_hash=0,equal_box_serial=0;

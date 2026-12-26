@@ -29,9 +29,30 @@ std::shared_ptr<const MeshBLAS> BuildMeshBLAS(const rhi::RHIMeshAsset& m) {
     return result;
 }
 bool SceneBVH::Build(std::span<const InstanceInput> inputs) {
-    *this={}; if(inputs.empty()) return false;
+    return BuildInternal(inputs, nullptr);
+}
+bool SceneBVH::BuildMoving(std::span<const InstanceInput> inputs, bool& reusedMeshes) {
+    return BuildInternal(inputs, &reusedMeshes);
+}
+bool SceneBVH::BuildInternal(std::span<const InstanceInput> inputs, bool* reusedMeshes) {
+    if (reusedMeshes) *reusedMeshes = false;
+    if (inputs.empty()) { *this = {}; return false; }
+    // A digest alone does not identify a packed layout (e.g. SAH variants).
+    // Match the live immutable assets in input order, before TLAS sorting.
+    const bool reuse = reusedMeshes && std::equal(inputs.begin(), inputs.end(),
+        sources_.begin(), sources_.end(), [](const InstanceInput& in, const PackedSource& source) {
+            return in.instance_id == source.instance && in.mesh && in.mesh == source.mesh.lock();
+        });
+    if (reuse) {
+        top.clear();
+        instances.clear();
+    } else {
+        *this = {};
+        if (reusedMeshes) sources_.reserve(inputs.size());
+    }
     struct Entry { Node bounds; Instance instance; };
     std::vector<Entry> entries;
+    entries.reserve(inputs.size());
     std::unordered_map<const MeshBLAS*,u32> roots;
     for(const auto& in:inputs) {
         if(!in.mesh || in.mesh->nodes.empty() || in.mesh->triangles.empty()) { *this={}; return false; }
@@ -68,17 +89,23 @@ bool SceneBVH::Build(std::span<const InstanceInput> inputs) {
             e.bounds.hi[r]=std::nextafter(float(hi),std::numeric_limits<float>::infinity());
             if(!finite(e.bounds.lo[r])||!finite(e.bounds.hi[r])) { *this={}; return false; }
         }
-        auto [it,fresh]=roots.emplace(in.mesh.get(),u32(bottom.size()));
-        if(fresh) {
-            const u32 base=it->second,triBase=u32(triangles.size());
-            for(auto node:in.mesh->nodes) {
-                if(node.links[3]) node.links[2]+=triBase;
-                else { node.links[0]+=base; node.links[1]+=base; }
-                bottom.push_back(node);
+        if (reuse) {
+            e.instance.root = sources_[entries.size()].root;
+        } else {
+            auto [it,fresh]=roots.emplace(in.mesh.get(),u32(bottom.size()));
+            if(fresh) {
+                const u32 base=it->second,triBase=u32(triangles.size());
+                for(auto node:in.mesh->nodes) {
+                    if(node.links[3]) node.links[2]+=triBase;
+                    else { node.links[0]+=base; node.links[1]+=base; }
+                    bottom.push_back(node);
+                }
+                for(auto t:in.mesh->triangles) triangles.push_back(t);
             }
-            for(auto t:in.mesh->triangles) triangles.push_back(t);
+            e.instance.root = it->second;
+            if (reusedMeshes) sources_.push_back({in.mesh, in.instance_id, it->second});
         }
-        e.instance.root=it->second; e.instance.instance_id=in.instance_id;
+        e.instance.instance_id=in.instance_id;
         e.instance.pad[0]=u32(in.mesh->geometry_digest); e.instance.pad[1]=u32(in.mesh->geometry_digest>>32u); entries.push_back(e);
     }
     auto build=[&](auto&& self,u32 begin,u32 end)->u32 {
@@ -97,7 +124,9 @@ bool SceneBVH::Build(std::span<const InstanceInput> inputs) {
             u32 left=self(self,begin,mid),right=self(self,mid,end);
             top[at].links[0]=left; top[at].links[1]=right;
         } return at;
-    }; build(build,0,u32(entries.size())); return true;
+    }; build(build,0,u32(entries.size()));
+    if (reusedMeshes) *reusedMeshes = reuse;
+    return true;
 }
 // R4: 参数名对齐头文件 tmin/tmax——Windows 侧 rpcndr.h 把 near/far 定义为
 // 空宏（`near<0` → `<0` 等语法错级联）。

@@ -31,6 +31,16 @@ struct SceneBVH {
     std::vector<Instance> instances;
     // Complete scene or failure: incomplete geometry must never certify sky.
     bool Build(std::span<const InstanceInput> inputs);
+    // For immutable asset BLAS only. The instance transforms and TLAS are
+    // always rebuilt, including when the packed mesh ranges stay resident.
+    bool BuildMoving(std::span<const InstanceInput> inputs, bool& reusedMeshes);
+private:
+    struct PackedSource {
+        std::weak_ptr<const MeshBLAS> mesh;
+        u32 instance, root;
+    };
+    std::vector<PackedSource> sources_;
+    bool BuildInternal(std::span<const InstanceInput> inputs, bool* reusedMeshes);
 };
 struct Hit { float t{}, u{}, v{}; u32 instance_id{~0u}, triangle_id{~0u}; u64 geometry_digest{}; };
 // 0 = segment miss, 1 = nearest opaque two-sided triangle, -1 = invalid/overflow.

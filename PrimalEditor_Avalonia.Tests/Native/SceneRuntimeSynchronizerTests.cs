@@ -733,18 +733,21 @@ public sealed class SceneRuntimeSynchronizerTests
             Move(.09f);
             uint sceneCamera = 0;
             Assert.True(sync.TryRecoverEditorPipeline(scene, RouteWidth, RouteHeight, ref target, ref sceneCamera, Preset));
+            Assert.True(sync.IsRebuildingEditorHistory);
             var next = sync.NativeWorldGeneration(scene);
             Assert.True(next > generation && keys.SetEquals(sync.BoundMeshKeys()));
             Assert.False(NativeEngineBridge.PipelineRenderDebugFrameWithReceipt(target, camera, uint.MaxValue,
                 0, generation, out _));
             var recovered = Capture("recovered", next);
             Assert.False(sync.AcceptEditorSubmission(live));
+            Assert.True(sync.IsRebuildingEditorHistory);
             Assert.Equal(reference.SourceFrame, recovered.SourceFrame);
             Assert.Equal(reference.View, recovered.View);
             Assert.Equal(reference.Projection, recovered.Projection);
             var history = Capture("history", next);
             Assert.Equal(last.View, history.View);
             Assert.False(sync.AcceptEditorSubmission(live));
+            Assert.False(sync.IsRebuildingEditorHistory);
             var continued = Capture("continued", next);
             Assert.True(sync.AcceptEditorSubmission(live));
             Assert.Equal(last.SourceFrame + 1, continued.SourceFrame);

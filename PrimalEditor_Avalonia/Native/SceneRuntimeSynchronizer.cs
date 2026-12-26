@@ -50,6 +50,7 @@ public sealed class SceneRuntimeSynchronizer
     private ulong _nativeWorldGeneration;
     private (int Depth, EditorCameraPose? Older, EditorCameraPose? Latest) _editorHistory;
     private int _rebuildingHistory;
+    internal bool IsRebuildingEditorHistory => _rebuildingHistory > 0;
 
     internal void ResetEditorHistory()
     {

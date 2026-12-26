@@ -355,10 +355,15 @@ public sealed class FrameCaptureCommands
         }
     }
 
-    private static EngineViewport3D RequireViewport() =>
-        EditorServices.FindViewport()
-        ?? throw CliError.NotReady("3D 视口未就绪",
-            "在编辑器中打开一个项目并切换到世界编辑器标签后再捕获");
+    private static EngineViewport3D RequireViewport()
+    {
+        var viewport = EditorServices.FindViewport()
+            ?? throw CliError.NotReady("3D 视口未就绪",
+                "在编辑器中打开一个项目并切换到世界编辑器标签后再捕获");
+        if (viewport.IsRebuildingEditorHistory)
+            throw CliError.NotReady("视口正在恢复历史帧", "请等视口恢复绘制后再捕获");
+        return viewport;
+    }
 
     private static string ResolveDirectory(string path)
     {

@@ -642,6 +642,7 @@ public partial class EngineViewport3D : UserControl
                     ref _renderTarget, ref _lookThroughSceneEntityId, () => world.ApplyViewportPreset())) return;
             world.SceneEnvironmentViewModel.ApplyToNative();
             world.ApplyActiveSceneLightmapToNative();
+            RefreshEditorEntityBindings(world);
             Logger.Info($"[EditorViewport] restored document after discard, world={world.SceneSynchronizer.NativeWorldGeneration(scene)}");
         }
         catch (Exception ex)
@@ -652,6 +653,20 @@ public partial class EngineViewport3D : UserControl
             ShowPlaceholder(true);
             Logger.Error("Failed to restore the editor viewport after a discarded recording", ex);
         }
+    }
+
+    // All capture paths draw into the same pipeline, even those that skip the
+    // blit. Only the normal render tick may advance the two recovery frames.
+    internal bool IsRebuildingEditorHistory =>
+        !_runtimePreview && EditorServices.WorldEditor?.SceneSynchronizer.IsRebuildingEditorHistory == true;
+
+    [System.Diagnostics.CodeAnalysis.MemberNotNullWhen(true, nameof(_host))]
+    private bool TryBeginCapture()
+    {
+        if (!NativeEngineBridge.IsLoaded || !_viewportInitialized || IsRebuildingEditorHistory) return false;
+        if (_renderTarget == 0 || _host is not { IsReady: true } || !NativeEngineBridge.IsValidCamera(_cameraId))
+            return false;
+        return System.Threading.Interlocked.CompareExchange(ref _renderInProgress, 1, 0) == 0;
     }
 
     public bool TryCaptureScreenshot(string absolutePath, out int width, out int height)
@@ -665,10 +680,7 @@ public partial class EngineViewport3D : UserControl
         width = _renderTargetWidth;
         height = _renderTargetHeight;
         receipt = default;
-        if (!NativeEngineBridge.IsLoaded || !_viewportInitialized) return false;
-        if (_renderTarget == 0 || _host == null || !_host.IsReady) return false;
-        if (!NativeEngineBridge.IsValidCamera(_cameraId)) return false;
-        if (System.Threading.Interlocked.CompareExchange(ref _renderInProgress, 1, 0) != 0) return false;
+        if (!TryBeginCapture()) return false;
         try
         {
             var surfaceId = _host.SurfaceId;
@@ -701,10 +713,7 @@ public partial class EngineViewport3D : UserControl
     {
         width = _renderTargetWidth;
         height = _renderTargetHeight;
-        if (!NativeEngineBridge.IsLoaded || !_viewportInitialized) return false;
-        if (_renderTarget == 0 || _host == null || !_host.IsReady) return false;
-        if (!NativeEngineBridge.IsValidCamera(_cameraId)) return false;
-        if (System.Threading.Interlocked.CompareExchange(ref _renderInProgress, 1, 0) != 0) return false;
+        if (!TryBeginCapture()) return false;
         try
         {
             var surfaceId = _host.SurfaceId;
@@ -732,10 +741,7 @@ public partial class EngineViewport3D : UserControl
     {        width = _renderTargetWidth;
         height = _renderTargetHeight;
         rgba16f = Array.Empty<byte>();
-        if (!NativeEngineBridge.IsLoaded || !_viewportInitialized) return false;
-        if (_renderTarget == 0 || _host == null || !_host.IsReady) return false;
-        if (!NativeEngineBridge.IsValidCamera(_cameraId)) return false;
-        if (System.Threading.Interlocked.CompareExchange(ref _renderInProgress, 1, 0) != 0) return false;
+        if (!TryBeginCapture()) return false;
         try
         {
             if (!RenderFrameWhileLocked(_host.SurfaceId)) return false;
@@ -770,15 +776,10 @@ public partial class EngineViewport3D : UserControl
         width = _renderTargetWidth;
         height = _renderTargetHeight;
         if (count < 1) return false;
-        if (!NativeEngineBridge.IsLoaded || !_viewportInitialized) return false;
-        if (_renderTarget == 0 || _host == null || !_host.IsReady) return false;
-        if (!NativeEngineBridge.IsValidCamera(_cameraId)) return false;
-        if (!System.IO.Directory.Exists(directory))
-            System.IO.Directory.CreateDirectory(directory);
-
-        if (System.Threading.Interlocked.CompareExchange(ref _renderInProgress, 1, 0) != 0) return false;
+        if (!TryBeginCapture()) return false;
         try
         {
+            System.IO.Directory.CreateDirectory(directory);
             for (int i = 0; i < count; i++)
             {
                 var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -2102,12 +2103,17 @@ public partial class EngineViewport3D : UserControl
             NativeEngineBridge.PipelineSetPassDebugView(_previousPassDebugView);
         }
         RestoreAuthorCamera(restoreAuthor ? world.RuntimeEntityMap.GetEntityId(_previousSceneCamera) ?? 0u : 0u);
-        SetPickerCandidates(world.GetPickerCandidates());
-        world.Properties.RefreshEntityContext(world.SelectedEntities.Length == 1
-            ? world.GetNativeEntityId(world.SelectedEntities[0]) : 0);
+        RefreshEditorEntityBindings(world);
         SetEditorOverlaysVisible(true);
         Logger.Info("[Run] Play ended");
         RuntimePreviewEnded?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void RefreshEditorEntityBindings(WorldEditorViewModel world)
+    {
+        SetPickerCandidates(world.GetPickerCandidates());
+        world.Properties.RefreshEntityContext(world.SelectedEntities.Length == 1
+            ? world.GetNativeEntityId(world.SelectedEntities[0]) : 0);
     }
 
     /// <summary>

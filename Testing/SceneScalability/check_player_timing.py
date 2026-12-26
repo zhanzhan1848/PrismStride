@@ -298,13 +298,22 @@ def check(directory, logic_steps=1560, expected_backend=None, *, fixed_submissio
             raise ValueError(f"incomplete static pass coverage at {n}")
         for k, v in sample.items():
             values.setdefault(k, []).append(v)
+    # Metal mixes render-encoder boundaries with stand-alone blit markers.
+    # A pair of blit starts can fall entirely outside the intervening draw.
+    # Keep validating the raw samples, but never grade these as pass costs.
+    metal = backend.group(1) == "metal"
+    metrics, windows = {}, {}
+    for key, samples in values.items():
+        target = windows if metal and key.startswith("gpu.") else metrics
+        target[key] = distribution(samples)
     return dict(valid=True, directory=str(directory), backend=backend.group(1), scene=identity[1],
                 first_frame_ns=int(stages[1]["start_ns"]), last_frame_end_ns=cpu_end,
                 startup=dict(dropped_steps=sum(int(c["dropped_steps"]) for c in clock[:WINDOW.start-1]),
                              load_to_prepare_ms=(prepare-load)/1e6, prepare_to_ready_ms=(ready-prepare)/1e6),
                 camera=pose, camera_rotation_recorded=bool(rotation),
                 no_dispatch=no_dispatch,
-                metrics={k: distribution(v) for k, v in values.items()},
+                metrics=metrics, diagnostic_pass_windows_ms=windows,
+                pass_timing_source="mixed_metal_markers" if metal else "command_timestamps",
                 physical_display=display, whole_frame_gpu_ms=None)
 
 
@@ -330,7 +339,8 @@ def main():
                max(r["first_frame_ns"] for r in results) < min(r["last_frame_end_ns"] for r in results))
     valid = (all(r["valid"] for r in results) and not overlap
              and all(results[0][key] == results[1][key] for key in ("backend", "scene", "camera", "no_dispatch"))
-             and results[0]["metrics"].keys() == results[1]["metrics"].keys())
+             and results[0]["metrics"].keys() == results[1]["metrics"].keys()
+             and results[0]["diagnostic_pass_windows_ms"].keys() == results[1]["diagnostic_pass_windows_ms"].keys())
     noise = {}
     if valid:
         a, b = results
@@ -339,10 +349,12 @@ def main():
             noise["physical_display_ms"] = abs(a["physical_display"]["interval_ms"]["p95"] -
                                                 b["physical_display"]["interval_ms"]["p95"])
     print(json.dumps(dict(valid=valid, rounds=results, p95_absolute_noise_ms=noise,
+                          pass_p95_eligible=valid and results[0]["pass_timing_source"] == "command_timestamps",
                           error="overlapping A/A recording intervals" if overlap else None,
                           measurement="fixed_step_submissions" if args.fixed_submissions else "real_time_display",
                           physical_display_verified=valid and not args.fixed_submissions,
                           scope="Main GPU command excludes surface blit. Main-to-surface elapsed includes gaps. GPU passes can overlap. "
+                                "Metal marker windows are diagnostic only and cannot establish a pass P95 baseline. "
                                 "CPU stages nest, including wait in finish_submission. Do not sum durations."),
                      indent=2, allow_nan=False))
     return 0 if valid else 1

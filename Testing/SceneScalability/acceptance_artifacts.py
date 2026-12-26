@@ -46,10 +46,10 @@ def timing_summary(data):
             return 'cpu_clock'
         return 'other'
 
-    timing = select(data, 'valid measurement physical_display_verified p95_absolute_noise_ms')
+    timing = select(data, 'valid measurement physical_display_verified pass_p95_eligible p95_absolute_noise_ms')
     timing['rounds'] = []
     for row in data.get('rounds', []):
-        result = select(row, 'valid backend metrics')
+        result = select(row, 'valid backend metrics pass_timing_source diagnostic_pass_windows_ms')
         if 'startup' in row:
             result['startup'] = select(row['startup'], 'load_to_prepare_ms prepare_to_ready_ms dropped_steps')
         if not row['valid']:

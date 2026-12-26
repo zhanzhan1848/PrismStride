@@ -816,7 +816,8 @@ bool GPUDrivenDrawPipeline::BeginWorldMaterials(const std::array<u32, 3>& counts
 }
 
 u32 GPUDrivenDrawPipeline::RegisterContentMaterial(const std::array<u32, 3>& textureIds,
-                                                   std::shared_ptr<const WorldSurfaceMaterial> surface) {
+                                                   std::shared_ptr<const WorldSurfaceMaterial> surface,
+                                                   bool slotTextures) {
     std::array<rhi::ResourceHandle, 3> handles;
     bool resolved = true;
     bool textured = false;
@@ -834,6 +835,8 @@ u32 GPUDrivenDrawPipeline::RegisterContentMaterial(const std::array<u32, 3>& tex
         flags = GPUMaterialRegistry::kMaterialEmissionMaskFlag;
     else if (albedoFlags & content::texture_flags::alpha_clip)
         flags = GPUMaterialRegistry::kMaterialAlphaClipFlag;
+    if (slotTextures && textureIds[1] != id::invalid_id)
+        flags |= GPUMaterialRegistry::kMaterialTangentFrameFlag;
 
     // Meshes can share baked textures while retaining independent emission and opacity.
     u32 existing = 0;
@@ -1638,8 +1641,13 @@ bool GPUDrivenDrawPipeline::CreatePipelines() {
                                 device_->GetPlatform() == rhi::RHIPlatform::D3D12) &&
         albedoMips && std::strcmp(albedoMips, "1") == 0 &&
         !(forceAlbedoLod0 && std::strcmp(forceAlbedoLod0, "1") == 0);
-    auto gpuDrawVertexShaderCode = LoadShaderBytecode(
-        tangentFrame ? "GPUDrivenDrawTangentFrame" : "GPUDrivenDraw", "gpu_driven_vertex_shader", device_);
+    // The generated Vulkan world module contains both entry points. Only
+    // the world variant understands the material-slot tangent convention.
+    const bool worldModule = visibility_config_.player_world_materials &&
+                             device_->GetPlatform() == rhi::RHIPlatform::Vulkan;
+    const char* vertexName = worldModule ? "GPUDrivenDrawWorld.frag" :
+        (tangentFrame ? "GPUDrivenDrawTangentFrame" : "GPUDrivenDraw");
+    auto gpuDrawVertexShaderCode = LoadShaderBytecode(vertexName, "gpu_driven_vertex_shader", device_);
     if (LegacyNormalSignsEnabled(device_)) {
         gpuDrawVertexShaderCode=LoadShaderBytecode("GPUDrivenDrawQualifiedNormal.vert", "gpu_driven_vertex_shader",device_);
         if(gpuDrawVertexShaderCode.empty())return false;

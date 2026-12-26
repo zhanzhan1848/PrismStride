@@ -178,7 +178,8 @@ public:
     bool BeginWorldMaterials(const std::array<u32, 3>& counts);
 
     u32 RegisterContentMaterial(const std::array<u32, 3>& textureIds,
-                                std::shared_ptr<const WorldSurfaceMaterial> surface);
+                                std::shared_ptr<const WorldSurfaceMaterial> surface,
+                                bool slotTextures = false);
 
     // Bindings are borrowed. Their owner must keep them alive until the
     // last draw completes. Rebinding never transfers ownership to this pipeline.

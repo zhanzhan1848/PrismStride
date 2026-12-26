@@ -10,14 +10,35 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(VK / 'Nanite'))
 from build_world_surface import surface_fragment, masked_shadow
 from build_builtin_scene_shaders import build_vulkan_multilight
+from build_vulkan_tangent_frame_spv import HELPER as unpack_tangent, replace_once
 
 
 def player_fragment():
     source = (VK / 'Nanite/GPUDrivenDraw.wgsl').read_text(encoding='utf-8')
     # The baseline is also a hash-qualified Sponza experiment input. Derive the
     # Player fragment from the same material layout and UV/normal decode.
+    # This module also supplies the world's vertex entry. Retain the old
+    # convention for unmarked rows, even in a mixed scene.
+    start = source.index('    let tangent = unpack_normal(element.tangent, element.color_t_sign);')
+    end = source.index('    // Flip V', start)
+    source = source[:start] + '''    let slot_frame = material_id != 0xffffffffu &&
+        (material_data[material_id * 12u + 11u] & 8u) != 0u;
+    var tangent = unpack_normal(element.tangent, element.color_t_sign);
+    var tangent_sign = select(1.0, -1.0, (element.color_t_sign & 0xff000000u) != 0u);
+    if (slot_frame || uniforms.pad2_2 != 0u) {
+        tangent = unpack_tangent(element.tangent, element.color_t_sign);
+        tangent_sign = select(1.0, -1.0, (element.color_t_sign & 0x01000000u) != 0u);
+    }
+
+''' + source[end:] + '\n' + unpack_tangent
+    source = replace_once(source, '    var world_normal = normalize(normal_matrix * normal);',
+                          '''    var world_normal = normalize(normal_matrix * normal);
+    if (slot_frame) {
+        world_normal = normalize((transpose(inst.inverse_world_matrix) * vec4<f32>(normal, 0.0)).xyz);
+        if (determinant(normal_matrix) < 0.0) { tangent_sign = -tangent_sign; }
+    }''')
     start = source.index('    // Double-sided normal orientation')
-    end = source.index('    let mat = load_material(in.material_id);', start)
+    end = source.index('    let scaled_uv = fract(in.uv * mat.uv_scale);', start)
     source = source[:start] + '''    // Orient the geometric normal towards the eye in either view convention.
     // clip.w = k * viewZ + b. The ECS perspective camera has b = 1,
     // so its rays meet at viewZ = -b/k. Only k = 0 gives parallel rays.
@@ -34,8 +55,9 @@ def player_fragment():
     if (dot(N, geomN) < 0.0) { N = -N; }
     let T = normalize(in.tangent);
     var B = normalize(cross(N, T));
-    // pad2_2 selects the qualified tangent vertex variant. Old meshes use the original frame.
-    if (uniforms.pad2_2 != 0u && dot(cross(normalize(in.normal), T), in.bitangent) < 0.0) {
+    let mat = load_material(in.material_id);
+    if ((uniforms.pad2_2 != 0u || (mat.flags & 8u) != 0u) &&
+        dot(cross(normalize(in.normal), T), in.bitangent) < 0.0) {
         B = -B;
     }
 

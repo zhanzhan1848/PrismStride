@@ -4836,7 +4836,7 @@ id::id_type StandardRenderPipeline::RegisterMeshPart(id::id_type geometry_conten
         auto& draw = nanite::GPUDrivenDrawPipeline::Get();
         if (UsesWorldSurfaceMaterials()) {
             gpu_material_id = draw.RegisterContentMaterial({albedo_id, normal_id, orm_id},
-                                                          content::get_mesh_surface(geometry_content_id));
+                                                          content::get_mesh_surface(geometry_content_id), requireTextures);
         } else if (texture_count) {
             gpu_material_id = draw.RegisterContentMaterial({albedo_id, normal_id, orm_id}, nullptr);
         }

@@ -177,7 +177,7 @@ vertex VertexOut gpu_driven_vertex_shader(
     constant ClusterMap* cluster_map [[buffer(6)]],         // Cluster mapping
     constant InstanceData* instance_data [[buffer(7)]],     // 🔥 CHANGED: Full Instance Data
     device const VertexElement* elements [[buffer(8)]],      // Vertex elements (Normal, Tangent, UV)
-    constant ClusterMaterial* material_data [[buffer(9)]],   // Material data per material
+    constant uint* material_words [[buffer(9)]],              // 12 words per material
     uint vertexID [[vertex_id]],                            // Vertex ID within meshlet (0..383)
     uint instanceID [[instance_id]])                         // Indirect Draw Instance ID (0..VisibleClusterCount)
 {
@@ -260,6 +260,11 @@ vertex VertexOut gpu_driven_vertex_shader(
     // Transform Normal and Tangent
     float3 worldNormal = normalize(normalMatrix * normal);
     float3 worldTangent = normalize(normalMatrix * tangent);
+    if (materialID != 0xFFFFFFFFu && (material_words[12u * materialID + 11u] & 8u)) {
+        // Normals are covectors. A reflected basis also reverses UV handedness.
+        worldNormal = normalize((transpose(instance.inverse_world_matrix) * float4(normal, 0.0f)).xyz);
+        if (determinant(normalMatrix) < 0.0f) tangentSign = -tangentSign;
+    }
 
     // Degenerate check FIRST: if tangent is parallel to normal, rebuild frame
     if (abs(dot(worldTangent, worldNormal)) > 0.999) {

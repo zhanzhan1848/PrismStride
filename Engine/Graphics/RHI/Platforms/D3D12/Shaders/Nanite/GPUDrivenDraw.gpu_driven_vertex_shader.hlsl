@@ -186,6 +186,14 @@ float3 unpack_normal(uint _packed, uint color_t_sign)
     return float3(f.x, f.y, sqrt(max(0.0f, 1.0f - _210)) * (float(((color_t_sign >> 24u) & 255u) & 2u) - 1.0f));
 }
 
+float3 unpack_tangent(uint packed, uint color_t_sign)
+{
+    float2 xy = float2(packed >> 16u, packed & 65535u) * (2.0f / 65535.0f) - 1.0f;
+    if (dot(xy, xy) > 1.0f) return normalize(float3(xy, 0.0f));
+    // Shift T.z (bit 2 of the sign byte) into the normal decoder's bit 1.
+    return unpack_normal(packed, color_t_sign >> 1u);
+}
+
 StageOutput main(StageInput input)
 {
     StageOutput output = (StageOutput)0;
@@ -266,7 +274,17 @@ StageOutput main(StageInput input)
     normal_matrix[2u] = _357.world_matrix[2].xyz;
     _out.object_normal = _433;
     world_normal = normalize(mul(_433, normal_matrix));
-    world_tangent = normalize(mul(unpack_normal(_430.tangent, _430.color_t_sign), normal_matrix));
+    float3 object_tangent = unpack_normal(_430.tangent, _430.color_t_sign);
+    float tangent_sign = (_430.color_t_sign & 0xff000000u) != 0u ? -1.0f : 1.0f;
+    if (_348.data.z != 0xffffffffu && (material_data.Load(_348.data.z * 48u + 44u) & 8u) != 0u)
+    {
+        // Positions multiply on the left. Reverse the order for inverse-transpose normals.
+        world_normal = normalize(mul((float3x3)_357.inverse_world_matrix, _433));
+        object_tangent = unpack_tangent(_430.tangent, _430.color_t_sign);
+        tangent_sign = (_430.color_t_sign & 0x01000000u) != 0u ? -1.0f : 1.0f;
+        if (determinant(normal_matrix) < 0.0f) tangent_sign = -tangent_sign;
+    }
+    world_tangent = normalize(mul(object_tangent, normal_matrix));
     if (abs(dot(world_tangent, world_normal)) > 0.999f)
     {
         bool3 _537 = (abs(world_normal.y) < 0.999f).xxx;
@@ -279,7 +297,7 @@ StageOutput main(StageInput input)
     _out.uv = float2(_430.uv.x, 1.0f - _430.uv.y);
     _out.normal = world_normal;
     _out.tangent = world_tangent;
-    _out.bitangent = cross(world_normal, world_tangent) * (((_430.color_t_sign & 4278190080u) != 0u) ? (-1.0f) : 1.0f);
+    _out.bitangent = cross(world_normal, world_tangent) * tangent_sign;
     _out.material_id = _348.data.z;
     _out.meshlet_id = _348.data.x;
     _out.triangle_id = naga_div(uint(int(input.vertexID)), 3u);

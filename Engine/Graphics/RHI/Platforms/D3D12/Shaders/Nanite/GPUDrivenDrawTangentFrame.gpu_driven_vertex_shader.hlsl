@@ -276,6 +276,12 @@ StageOutput main(StageInput input)
     normal_matrix[2u] = _378.world_matrix[2].xyz;
     _out.object_normal = _454;
     world_normal = normalize(mul(_454, normal_matrix));
+    float tangent_sign = (_451.color_t_sign & 0x01000000u) != 0u ? -1.0f : 1.0f;
+    if (_369.data.z != 0xffffffffu && (material_data.Load(_369.data.z * 48u + 44u) & 8u) != 0u)
+    {
+        world_normal = normalize(mul((float3x3)_378.inverse_world_matrix, _454));
+        if (determinant(normal_matrix) < 0.0f) tangent_sign = -tangent_sign;
+    }
     world_tangent = normalize(mul(unpack_tangent(_451.tangent, _451.color_t_sign), normal_matrix));
     if (abs(dot(world_tangent, world_normal)) > 0.999f)
     {
@@ -289,7 +295,7 @@ StageOutput main(StageInput input)
     _out.uv = float2(_451.uv.x, 1.0f - _451.uv.y);
     _out.normal = world_normal;
     _out.tangent = world_tangent;
-    _out.bitangent = cross(world_normal, world_tangent) * (((_451.color_t_sign & 16777216u) != 0u) ? (-1.0f) : 1.0f);
+    _out.bitangent = cross(world_normal, world_tangent) * tangent_sign;
     _out.material_id = _369.data.z;
     _out.meshlet_id = _369.data.x;
     _out.triangle_id = naga_div(uint(int(input.vertexID)), 3u);

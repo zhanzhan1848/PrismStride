@@ -532,7 +532,8 @@ jobs:
           done
           exit "$rc"
 
-      - name: Sponza gallery draw and Player window pairing
+      - name: Cook the public Sponza Play project and export its gallery
+        id: gallery_project
         if: ${{ !cancelled() && inputs.player_gallery }}
         run: |
           work="$RUNNER_TEMP/gallery-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
@@ -548,6 +549,13 @@ jobs:
           "$py" scripts/prepare_default_play.py --robot EngineTest/assets/robots/robot_v1_zoned.glb --run EngineTest/assets/robots/meshy_run.glb \
             --contenttools "$bin/libContentTools.dylib" --output "$work/project/Content/DefaultPlay" --sponza EngineTest/assets/SponzaTangentFrames.model
           "$py" -B Testing/SceneScalability/prepare_gallery.py --project "$work/project/Sponza.primal" --primal-build "$work/exporter/PrimalBuild" --output "$work/gallery"
+
+      - name: Sponza gallery draw and Player window pairing
+        if: ${{ !cancelled() && steps.gallery_project.outcome == 'success' }}
+        run: |
+          work="$RUNNER_TEMP/gallery-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          bin="$PWD/build-macparity-vulkan/artifacts/Release"
+          py="$work/venv/bin/python"
           rc=0
           for api in metal vulkan; do
             # Metal reads Lumen sources. Vulkan needs the world SPIR-V staged beside Player.
@@ -556,6 +564,35 @@ jobs:
             "$py" -B Testing/SceneScalability/check_player_window.py "$bin/PrimalPlayer" "$work/gallery" "$api" "ci-out/gallery/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/$api" --gallery || rc=1
             DYLD_LIBRARY_PATH="$bin" "$py" -B Testing/RuntimeUI/check_play_hud.py --engine "$bin/libEngineDLL.dylib" \
               --backend "$api" --output "ci-out/gallery/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/hud-$api" || rc=1
+          done
+          exit "$rc"
+
+      - name: Follow one offscreen Sponza Play session across both portals per backend
+        if: ${{ !cancelled() && steps.gallery_project.outcome == 'success' }}
+        env:
+          PRIMAL_PLAY_TEST_PHASE: route
+          PRIMAL_TONE_ADAPT: '0'
+          PRIMAL_TONE_EV: '0'
+        run: |
+          work="$RUNNER_TEMP/gallery-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          bin="$PWD/build-macparity-vulkan/artifacts/Release"
+          dotnet build PrimalEditor_Avalonia.Tests -c DebugEditor --nologo
+          export PRIMAL_REPO_ROOT="$PWD" PRIMAL_PLAY_TEST_ENGINE="$bin/libEngineDLL.dylib"
+          export PRIMAL_PLAY_TEST_PROJECT="$work/project"
+          rc=0
+          for api in metal vulkan; do
+            export PRIMAL_SHADER_ROOT="$PWD"
+            if [[ "$api" == vulkan ]]; then export PRIMAL_SHADER_ROOT="$bin"; fi
+            export PRIMAL_PLAY_TEST_BACKEND="$api" PRIMAL_PLAY_ROUTE_OUTPUT="$PWD/ci-out/route-$api"
+            dotnet test PrimalEditor_Avalonia.Tests -c DebugEditor --no-build --environment "DYLD_LIBRARY_PATH=$bin" \
+              --filter FullyQualifiedName~NativeSponzaWorldSession --results-directory "$work" \
+              --logger "trx;LogFileName=route-$api.trx" || { rc=1; continue; }
+            python3 - "$work/route-$api.trx" <<'PY' || rc=1
+          import sys, xml.etree.ElementTree as ET
+          counts = ET.parse(sys.argv[1]).find('.//{*}ResultSummary/{*}Counters')
+          if [counts.get(k) for k in ('total', 'passed', 'notExecuted')] != ['1', '1', '0']:
+              sys.exit('Expected exactly one passing native route test with no skips')
+          PY
           done
           exit "$rc"
 

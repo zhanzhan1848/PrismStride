@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       player_gallery:
-        description: 'Compare the Sponza gallery with and without HUD in native Player windows'
+        description: 'Check the continuous editor route and compare native Player gallery windows with and without HUD'
         type: boolean
         default: false
 
@@ -150,16 +150,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python Testing/CharacterAnimation/e2e_sponza_locomotion.py --engine Windows/Release/EngineDLL.dll --project $project --source "$source/SponzaTangentFrames.model" --output "$env:PRIMAL_P4_WORK/captures/locomotion.json"
           exit $LASTEXITCODE
-      - name: Save in the test room and resume twice per backend in fresh editor test hosts
+      - name: Build the native editor test host
+        id: editor_tests
         shell: powershell
         run: |
           dotnet --version
           dotnet build PrimalEditor_Avalonia.Tests -c DebugEditor
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item Windows/Release/EngineDLL.dll "$env:PRIMAL_P4_WORK/PrimalEngine.dll"
+      - name: Save in the test room and resume twice per backend in fresh editor test hosts
+        shell: powershell
+        run: |
           $env:PRIMAL_SHADER_ROOT = Join-Path $env:GITHUB_WORKSPACE Windows/Release
           $env:PRIMAL_PLAY_TEST_PROJECT = Join-Path $env:PRIMAL_P4_WORK project
           $env:PRIMAL_PLAY_TEST_ENGINE = Join-Path $env:PRIMAL_P4_WORK PrimalEngine.dll
-          Copy-Item Windows/Release/EngineDLL.dll $env:PRIMAL_PLAY_TEST_ENGINE
           $tools = Join-Path $env:GITHUB_WORKSPACE build-sponza-p4/bin/Release
           $env:PATH = "$env:PRIMAL_P4_WORK;$env:PRIMAL_SHADER_ROOT;$tools;$env:PATH"
           $captures = Join-Path $env:PRIMAL_P4_WORK captures
@@ -190,6 +194,34 @@ jobs:
                 Copy-Item "$slot.test.json" "$captures/$name.json"
                 Copy-Item "$slot.pose.json" "$captures/$name.pose.json" -ErrorAction Stop
               } elseif ($digest -ne $saved) { throw "$name changed the original checkpoint" }
+            }
+          }
+          if ($failed) { exit 1 }
+      - name: Capture a continuous gallery and test room round trip per editor backend
+        if: ${{ !cancelled() && inputs.player_gallery && steps.editor_tests.outcome == 'success' }}
+        shell: powershell
+        env:
+          PRIMAL_PLAY_TEST_PHASE: route
+          PRIMAL_TONE_ADAPT: '0'
+          PRIMAL_TONE_EV: '0'
+        run: |
+          $env:PRIMAL_SHADER_ROOT = Join-Path $env:GITHUB_WORKSPACE Windows/Release
+          $env:PRIMAL_PLAY_TEST_PROJECT = Join-Path $env:PRIMAL_P4_WORK project
+          $env:PRIMAL_PLAY_TEST_ENGINE = Join-Path $env:PRIMAL_P4_WORK PrimalEngine.dll
+          $tools = Join-Path $env:GITHUB_WORKSPACE build-sponza-p4/bin/Release
+          $env:PATH = "$env:PRIMAL_P4_WORK;$env:PRIMAL_SHADER_ROOT;$tools;$env:PATH"
+          $captures = Join-Path $env:PRIMAL_P4_WORK captures
+          $failed = $false
+          foreach ($backend in @('vulkan', 'd3d12')) {
+            $env:PRIMAL_PLAY_TEST_BACKEND = $backend
+            $env:PRIMAL_PLAY_ROUTE_OUTPUT = Join-Path $captures "route-$backend"
+            dotnet test PrimalEditor_Avalonia.Tests -c DebugEditor --no-build --filter FullyQualifiedName~NativeSponzaWorldSession --logger "trx;LogFileName=route-$backend.trx" --results-directory $env:PRIMAL_P4_WORK
+            if ($LASTEXITCODE -ne 0) { $failed = $true; continue }
+            [xml]$trx = Get-Content -Raw -Encoding UTF8 "$env:PRIMAL_P4_WORK/route-$backend.trx"
+            $counts = $trx.TestRun.ResultSummary.Counters
+            if ($counts.total -ne '1' -or $counts.passed -ne '1' -or $counts.notExecuted -ne '0') {
+              Write-Warning "Expected one passing $backend route test without skips"
+              $failed = $true
             }
           }
           if ($failed) { exit 1 }

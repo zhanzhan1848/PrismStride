@@ -186,7 +186,10 @@ public sealed class SceneRuntimeSynchronizerTests
         {
             Assert.True(NativeEngineBridge.InitializeAssetSystem());
             Assert.True(NativeEngineBridge.InitializeEngine(backend));
-            NativeEngineBridge.SetPipelineViewportSize(320, 240);
+            if (Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_PHASE") == "route")
+                NativeEngineBridge.SetPipelineViewportSize(RouteWidth, RouteHeight);
+            else
+                NativeEngineBridge.SetPipelineViewportSize(320, 240);
             Assert.NotEqual(0u, NativeEngineBridge.CreateEditorRenderPipeline(NativeEngineBridge.GetEngineDeviceHandle()));
             AssetRegistry.Initialize(Path.Combine(project, "Content"), project);
             var loaded = Serializer.LoadProject(Path.Combine(project, "Sponza.primal"));
@@ -336,18 +339,21 @@ public sealed class SceneRuntimeSynchronizerTests
     public void NativeSponzaWorldSession() => RunSponza((sync, bridge, project) =>
     {
         var phase = Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_PHASE");
-        Assert.Contains(phase, new[] { "save", "resume1", "resume2" });
+        Assert.Contains(phase, new[] { "save", "resume1", "resume2", "route" });
         var scene = project.ActiveScene!;
         var room = project.Scenes.Single(s => s.Name == "Test Room");
         var spawn = scene.Entities.Single(e => e.Name == "Player Init Point").GetTransform()!;
-        spawn.PositionX = 8;
-        spawn.PositionZ = 0;
-        spawn.RotationY = MathF.PI / 2;
-        project.MarkDirty();
+        if (phase != "route")
+        {
+            spawn.PositionX = 8;
+            spawn.PositionZ = 0;
+            spawn.RotationY = MathF.PI / 2;
+            project.MarkDirty();
+        }
         var authored = scene.Entities.Select(e => e.EntityGuid).ToArray();
         var slot = Path.Combine(project.Path, ".Primal", "Saves", "play.slot");
         var expected = slot + ".test.json";
-        const float aspect = 4f / 3f;
+        float aspect = phase == "route" ? (float)RouteWidth / RouteHeight : 4f / 3f;
         void Step(float x = 0, float z = 0, bool jump = false)
         {
             const float dt = EditorSimulationClock.StepSeconds;
@@ -412,20 +418,6 @@ public sealed class SceneRuntimeSynchronizerTests
             }
         }
 
-        void Cross(Scene target)
-        {
-            var from = sync.PlayScene;
-            var player = sync.PlayPlayer;
-            var camera = sync.PlayCamera;
-            for (int i = 0; i < 28 && sync.PlayScene == from; ++i) Step(z: -1);
-            Assert.True(sync.PlayScene == target, sync.PlayLightMessage);
-            Assert.NotEqual(player, sync.PlayPlayer);
-            Assert.NotEqual(camera, sync.PlayCamera);
-            Assert.NotEqual(sync.PlayCamera, sync.PlayPlayer);
-            Assert.True(sync.PlayGrounded);
-            Assert.Equal(MathF.PI / 2, sync.PlayFacing, 4);
-        }
-
         void Cast()
         {
             var p = NativeEngineBridge.GetEntityPosition(sync.PlayPlayer);
@@ -440,14 +432,18 @@ public sealed class SceneRuntimeSynchronizerTests
         sync.BeginPlaySession(scene, project, project.Path, aspect);
         Assert.True(sync.PlayHasCharacter);
         Assert.Equal(100, sync.PlayMana);
-        if (phase == "save")
+        if (phase == "route")
+        {
+            CheckPlayRoute(sync, bridge, scene, room, (x, z) => Step(x, z));
+        }
+        else if (phase == "save")
         {
             Cast();
             var orb = Assert.Single(sync.PlayLights);
             for (int i = 0; i < 60 && !orb.Landed; ++i) Step();
             Assert.True(orb.Landed);
             Assert.Equal(80, sync.PlayMana);
-            Cross(room);
+            Cross(sync, room, () => Step(z: -1));
             Assert.Empty(sync.PlayLights);
             Assert.Equal(80, sync.PlayMana);
             Assert.InRange(orb.StepsRemaining, 455, 465);
@@ -525,7 +521,7 @@ public sealed class SceneRuntimeSynchronizerTests
             Cast();
             Assert.Equal(60, sync.PlayMana);
             Assert.Single(sync.PlayLights);
-            Cross(scene);
+            Cross(sync, scene, () => Step(z: -1));
             Assert.Equal(60, sync.PlayMana);
             var orb = Assert.Single(sync.PlayLights);
             Assert.True(orb.Landed);
@@ -585,11 +581,182 @@ public sealed class SceneRuntimeSynchronizerTests
         sync.EndPlaySession();
         Assert.Same(scene, project.ActiveScene);
         Assert.Equal(authored, scene.Entities.Select(e => e.EntityGuid));
-        Assert.True(project.IsDirty);
-        Assert.Equal(8, spawn.PositionX);
+        if (phase != "route") Assert.True(project.IsDirty);
+        Assert.Equal(phase == "route" ? 0 : 8, spawn.PositionX);
         Assert.Empty(sync.PlayLights);
         Assert.False(sync.IsPlaying);
     });
+
+    private static void Cross(SceneRuntimeSynchronizer sync, Scene target, Action move)
+    {
+        var from = sync.PlayScene;
+        var generation = sync.NativeWorldGeneration(from);
+        var player = sync.PlayPlayer;
+        var camera = sync.PlayCamera;
+        for (int i = 0; i < 28 && sync.PlayScene == from; ++i) move();
+        Assert.True(sync.PlayScene == target, sync.PlayLightMessage);
+        Assert.True(sync.NativeWorldGeneration(target) > generation);
+        Assert.NotEqual(player, sync.PlayPlayer);
+        Assert.NotEqual(camera, sync.PlayCamera);
+        Assert.NotEqual(sync.PlayCamera, sync.PlayPlayer);
+        Assert.True(sync.PlayGrounded);
+        Assert.Equal(MathF.PI / 2, sync.PlayFacing, 4);
+    }
+
+    private const int RouteWidth = 960, RouteHeight = 540;
+
+    // At the two portal anchors the right edge is red cloth in the gallery and stone
+    // in the room. Sample the wall beside the orb, excluding its bright mesh.
+    private static (double WallBlue, double FarBlue, double FarRed, double FarGreen) ReadRouteImage(string path)
+    {
+        using var image = SixLabors.ImageSharp.Image.Load<SixLabors.ImageSharp.PixelFormats.Rgb24>(path);
+        (double R, double G, double B) Mean(int left, int top, int width, int height)
+        {
+            double r = 0, g = 0, b = 0;
+            for (int y = top; y < top + height; ++y)
+            for (int x = left; x < left + width; ++x)
+            {
+                var pixel = image[x, y];
+                r += pixel.R;
+                g += pixel.G;
+                b += pixel.B;
+            }
+            int area = width * height;
+            return (r / area, g / area, b / area);
+        }
+        var far = Mean(825, 140, 88, 103);
+        return (Mean(514, 240, 20, 54).B, far.B, far.R, far.G);
+    }
+
+    // One offscreen render per fixed step. No checkpoint reloads, HUD or display timing.
+    private static void CheckPlayRoute(SceneRuntimeSynchronizer sync, NativeEngineBridgeAdapter bridge,
+        Scene gallery, Scene room, Action<float, float> step)
+    {
+        var output = Directory.CreateDirectory(Environment.GetEnvironmentVariable("PRIMAL_PLAY_ROUTE_OUTPUT")!).FullName;
+        var samples = new List<object>();
+        var response = new Dictionary<string, double>();
+        var host = bridge.CreateEntity(0, 0, 0);
+        const float aspect = (float)RouteWidth / RouteHeight;
+        var camera = NativeEngineBridge.CreateCamera(host, 48f / 180f, aspect, .05f, 500f);
+        var target = NativeEngineBridge.CreateRenderTarget(RouteWidth, RouteHeight, NativeEngineBridge.RenderTargetFormat.RGBA16F);
+        int drawCount = 0, logicStep = 0;
+        float height = 1.8f, width = 1;
+        void Draw()
+        {
+            sync.UpdatePlayCamera(aspect, height, width, MathF.PI / 2, .065f);
+            Assert.True(NativeEngineBridge.PipelineRenderFrameForSceneCamera(target, camera, uint.MaxValue, sync.PlayCamera));
+            ++drawCount;
+        }
+        void Advance(float x = 0, float z = 0)
+        {
+            step(x, z);
+            ++logicStep;
+            Draw();
+        }
+        void Capture(string name)
+        {
+            var generation = sync.NativeWorldGeneration(sync.PlayScene);
+            Assert.NotEqual(0ul, generation);
+            Assert.Equal(logicStep + 3, drawCount); // Match BeginRuntimePreview's three pre-roll draws.
+            var cameraTrs = NativeEngineBridge.GetEntityLocalTransform(sync.PlayCamera);
+            Assert.NotNull(cameraTrs);
+            Assert.False(NativeEngineBridge.PipelineIsEditorMode());
+            foreach (var pass in new[] { NativeEngineBridge.RenderPassId.DeferredLighting, NativeEngineBridge.RenderPassId.Shadow,
+                         NativeEngineBridge.RenderPassId.SSAO, NativeEngineBridge.RenderPassId.DDGI, NativeEngineBridge.RenderPassId.SSGI })
+                Assert.True(NativeEngineBridge.IsRenderPassEnabled(pass), pass.ToString());
+            NativeEngineBridge.FlushGPU();
+            var path = Path.Combine(output, name + ".png");
+            Assert.True(NativeEngineBridge.SaveRenderTargetAsPng(target, path));
+            var (wallBlue, farBlue, farRed, farGreen) = ReadRouteImage(path);
+            response[name] = wallBlue - farBlue;
+            if (name is "room-first" or "return-first")
+                Assert.True(farGreen > 0 && (farRed > 2 * farGreen) == (sync.PlayScene == gallery),
+                    $"{name}: unexpected right wall colour ({farRed}, {farGreen}, {farBlue})");
+            var feet = NativeEngineBridge.GetEntityPosition(sync.PlayPlayer);
+            samples.Add(new
+            {
+                name, logicStep, drawCount, generation, scene = sync.PlayScene!.Name, sync.PlaySceneStep,
+                feet = new[] { feet.x, feet.y, feet.z }, sync.PlayAnimationClip, sync.PlayMana,
+                camera = cameraTrs, wallBlue, farBlue,
+                lights = sync.PlayLights.Select(o => new { position = new[] { o.Position.X, o.Position.Y, o.Position.Z },
+                    o.Landed, o.StepsRemaining }).ToArray()
+            });
+        }
+        void Wait(int count)
+        {
+            for (int i = 0; i < count; ++i) Advance();
+        }
+        SceneRuntimeSynchronizer.PlayLightOrb Cast(string prefix)
+        {
+            Assert.True(sync.QueuePlayLight());
+            Wait(9);
+            Assert.Null(sync.PlayLightMessage);
+            var orb = Assert.Single(sync.PlayLights);
+            Assert.False(orb.Landed);
+            Capture(prefix + "-flight");
+            for (int i = 0; i < 60 && !orb.Landed; ++i) Advance();
+            Assert.True(orb.Landed);
+            Wait(16);
+            Capture(prefix + "-lit");
+            return orb;
+        }
+        try
+        {
+            NativeEngineBridge.PipelineApplyModePreset(3);
+            NativeEngineBridge.PipelineSetEditorMode(true);
+            Draw();
+            Assert.True(NativeEngineBridge.TryGetEntityWorldAABB(sync.PlayMesh, out var body));
+            height = body.maxY - body.minY;
+            width = MathF.Max(body.maxX - body.minX, body.maxZ - body.minZ);
+            NativeEngineBridge.PipelineSetEditorMode(false);
+            Draw();
+            Draw();
+            Wait(16);
+            Capture("spawn");
+            for (int i = 1; i <= 200; ++i)
+            {
+                Advance(1);
+                if (i == 100) Capture("walk");
+            }
+            Wait(16);
+            Assert.InRange(NativeEngineBridge.GetEntityPosition(sync.PlayPlayer).x, 7.99f, 8.01f);
+            Capture("gallery");
+            var original = Cast("gallery");
+            Assert.InRange(original.Position.X, 12.5f, 13f);
+            var expiry = sync.PlaySceneStep + (ulong)original.StepsRemaining;
+            Cross(sync, room, () => Advance(z: -1));
+            Assert.Empty(sync.PlayLights);
+            Assert.Equal(80, sync.PlayMana);
+            Capture("room-first");
+            Wait(16);
+            Capture("room");
+            Assert.InRange(Cast("room").Position.X, 3.70f, 3.74f);
+            Cross(sync, gallery, () => Advance(z: -1));
+            Assert.Equal(60, sync.PlayMana);
+            var restored = Assert.Single(sync.PlayLights);
+            Assert.Equal(original.Position, restored.Position);
+            Assert.Equal(original.Color, restored.Color);
+            Assert.Equal(expiry, sync.PlaySceneStep + (ulong)restored.StepsRemaining);
+            Capture("return-first");
+            Wait(16);
+            Capture("returned");
+            Wait(restored.StepsRemaining);
+            Assert.Empty(sync.PlayLights);
+            Assert.Equal(expiry, sync.PlaySceneStep);
+            Wait(16);
+            Capture("expired");
+            File.WriteAllText(Path.Combine(output, "summary.json"), JsonSerializer.Serialize(new { preset = 3, samples }));
+            var gain = response["gallery-lit"] - response["gallery"];
+            Assert.True(gain > 2 && response["room-lit"] - response["room"] > 2, "Missing local light response");
+            Assert.True(response["returned"] - response["gallery"] > 2, "Returned light is not visible");
+            Assert.True(Math.Abs(response["expired"] - response["gallery"]) < .6 * gain, "Light persisted after expiry");
+        }
+        finally
+        {
+            NativeEngineBridge.DestroyRenderTarget(target);
+            bridge.DestroyEntity(host);
+        }
+    }
 
     [Fact]
     public void SyncAnimation_ResolvesProjectPathsAndSkipsDisabledPlayers()

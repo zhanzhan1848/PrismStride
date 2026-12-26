@@ -87,6 +87,11 @@ def collect(source, output):
     for api in ('metal', 'vulkan', 'd3d12'):
         for action in ('save', 'resume1', 'resume2'):
             images(source, f'world-{api}-{action}.png')
+        route = source / f'route-{api}'
+        for event in ('spawn', 'walk', 'gallery', 'gallery-flight', 'gallery-lit', 'room-first',
+                      'room', 'room-flight', 'room-lit', 'return-first', 'returned', 'expired'):
+            images(route, event + '.png')
+        summary(route / 'summary.json', 'preset samples')
         for base in (source, source / 'gallery' / run):
             images(base / f'hud-{api}', 'preset-*.png')
             summary(base / f'hud-{api}/summary.json')

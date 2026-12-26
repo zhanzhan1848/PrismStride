@@ -963,6 +963,43 @@ public sealed class SceneRuntimeSynchronizer
         }
     }
 
+    private static readonly (float Yaw, float Pitch)[] PlayCameraAlternatives =
+        [(0, 0), (0, 0.24f), (0.36f, 0), (-0.36f, 0), (0.65f, 0.18f), (-0.65f, 0.18f)];
+
+    internal float UpdatePlayCamera(float aspect, float bodyHeight, float bodyWidth, float viewYaw, float viewPitch)
+    {
+        var player = NativeEngineBridge.GetEntityPosition(PlayPlayer);
+        var vertical = MathF.Tan(PlayCameraFov * 0.5f);
+        // The ECS projection uses clip.w = 1 + view depth.
+        // Keep the reticle above the shoulders and show the full stride.
+        var distance = MathF.Max(bodyHeight / (0.76f * vertical), bodyWidth / (1.6f * vertical * aspect)) - 1f;
+        // The ECS camera looks down its local -Z. Its +Z points from the
+        // target back to the eye, opposite the player's +Z at startup.
+        var targetY = player.y + bodyHeight * 1.11f;
+        float bestDistance = 0;
+        float bestYaw = viewYaw, bestPitch = viewPitch;
+        float[] bestDirection = [-MathF.Sin(bestYaw), 0, -MathF.Cos(bestYaw)];
+        float[] target = [player.x, targetY, player.z];
+        foreach (var (side, rise) in PlayCameraAlternatives)
+        {
+            var yaw = viewYaw + side;
+            var pitch = viewPitch + rise;
+            var horizontal = MathF.Cos(pitch);
+            float[] direction = [-horizontal * MathF.Sin(yaw), MathF.Sin(pitch), -horizontal * MathF.Cos(yaw)];
+            const float clearance = 0.15f;
+            var hit = NativeEngineBridge.PipelineTracePlayCameraCollision(target, direction, distance + clearance);
+            var usable = MathF.Max(0.07f, hit - clearance);
+            if (usable <= bestDistance) continue;
+            (bestYaw, bestPitch, bestDirection, bestDistance) = (yaw, pitch, direction, usable);
+            if (hit >= distance + clearance) break;
+        }
+        NativeEngineBridge.SetEntityLocalTransform(PlayCamera,
+            [player.x + bestDirection[0] * bestDistance, targetY + bestDirection[1] * bestDistance,
+             player.z + bestDirection[2] * bestDistance],
+            [-bestPitch, bestYaw + MathF.PI, 0], [1, 1, 1]);
+        return bestYaw;
+    }
+
     internal void StepPlayCharacter(float seconds, float worldX, float worldZ, bool jump, bool run = false)
     {
         if (!PlayHasCharacter) return;

@@ -1749,8 +1749,6 @@ public partial class EngineViewport3D : UserControl
     private float _playPitch;
     private float _playBodyHeight;
     private float _playBodyWidth;
-    private static readonly (float Yaw, float Pitch)[] PlayCameraAlternatives =
-        [(0, 0), (0, 0.24f), (0.36f, 0), (-0.36f, 0), (0.65f, 0.18f), (-0.65f, 0.18f)];
     public string? PlayStartError { get; private set; }
     private SequenceDocument? _playSequence;
     private SequenceEventScheduler? _playEvents;
@@ -2031,37 +2029,8 @@ public partial class EngineViewport3D : UserControl
             _playForward = forward;
         }
         var session = _playWorld!.SceneSynchronizer;
-        var player = NativeEngineBridge.GetEntityPosition(session.PlayPlayer);
-        var aspect = (float)_renderTargetWidth / _renderTargetHeight;
-        var vertical = MathF.Tan(SceneRuntimeSynchronizer.PlayCameraFov * 0.5f);
-        // The ECS projection uses clip.w = 1 + view depth.
-        // Keep the reticle above the shoulders and show the full stride.
-        var distance = MathF.Max(_playBodyHeight / (0.76f * vertical), _playBodyWidth / (1.6f * vertical * aspect)) - 1f;
-        // The ECS camera looks down its local -Z. Its +Z points from the
-        // target back to the eye, opposite the player's +Z at startup.
-        var targetY = player.y + _playBodyHeight * 1.11f;
-        float bestDistance = 0;
-        float bestYaw = _playYaw, bestPitch = _playPitch;
-        float[] bestDirection = [-MathF.Sin(bestYaw), 0, -MathF.Cos(bestYaw)];
-        float[] target = [player.x, targetY, player.z];
-        foreach (var (side, rise) in PlayCameraAlternatives)
-        {
-            var yaw = _playYaw + side;
-            var pitch = _playPitch + rise;
-            var horizontal = MathF.Cos(pitch);
-            float[] direction = [-horizontal * MathF.Sin(yaw), MathF.Sin(pitch), -horizontal * MathF.Cos(yaw)];
-            const float clearance = 0.15f;
-            var hit = NativeEngineBridge.PipelineTracePlayCameraCollision(target, direction, distance + clearance);
-            var usable = MathF.Max(0.07f, hit - clearance);
-            if (usable <= bestDistance) continue;
-            (bestYaw, bestPitch, bestDirection, bestDistance) = (yaw, pitch, direction, usable);
-            if (hit >= distance + clearance) break;
-        }
-        _playViewYaw = bestYaw;
-        NativeEngineBridge.SetEntityLocalTransform(session.PlayCamera,
-            [player.x + bestDirection[0] * bestDistance, targetY + bestDirection[1] * bestDistance,
-             player.z + bestDirection[2] * bestDistance],
-            [-bestPitch, bestYaw + MathF.PI, 0], [1, 1, 1]);
+        _playViewYaw = session.UpdatePlayCamera((float)_renderTargetWidth / _renderTargetHeight,
+            _playBodyHeight, _playBodyWidth, _playYaw, _playPitch);
     }
 
     private void RestoreAuthorCamera(uint entityId)

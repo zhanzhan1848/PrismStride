@@ -179,6 +179,7 @@ jobs:
           clean: false
 
       - name: 配置自托管 macOS PATH / DOTNET_ROOT / MoltenVK 并清理上次产物
+        id: prepare_outputs
         run: |
           bash scripts/macos_ci_env.sh setup-github-env
           rm -rf ci-out macparity-*.log
@@ -389,7 +390,7 @@ jobs:
           cp -f "${ROOMS}/door/metal-door/door-response.json" ci-out/dynamic-gi-metal/door-response.json || true
 
       - name: "[Part A] 上传 Dynamic GI 双后端视觉证据制品"
-        if: ${{ !cancelled() && (steps.gi_analytic.outcome != 'skipped' || steps.gi_player.outcome != 'skipped') }}
+        if: ${{ !cancelled() && github.ref != 'refs/heads/codex/scene-scalability' && (steps.gi_analytic.outcome != 'skipped' || steps.gi_player.outcome != 'skipped') }}
         uses: actions/upload-artifact@v4
         with:
           name: macos-dynamic-gi-${{ github.run_id }}
@@ -458,7 +459,7 @@ jobs:
 
       # ==================== 5. 最终门禁裁决与视觉制品上传 ====================
       - name: 上传 Harness M2-M6 与 f350 视觉比对制品
-        if: always() && env.PRIMAL_MAC_PARITY_FULL == '1'
+        if: always() && github.ref != 'refs/heads/codex/scene-scalability' && env.PRIMAL_MAC_PARITY_FULL == '1'
         uses: actions/upload-artifact@v4
         with:
           name: macos-f350-and-harness-${{ github.run_id }}
@@ -545,7 +546,7 @@ jobs:
           exit "$rc"
 
       - name: Upload gallery targets and draw receipts
-        if: ${{ !cancelled() && inputs.player_gallery }}
+        if: ${{ !cancelled() && github.ref != 'refs/heads/codex/scene-scalability' && inputs.player_gallery }}
         id: gallery_upload
         continue-on-error: true
         uses: actions/upload-artifact@v4
@@ -556,7 +557,7 @@ jobs:
           if-no-files-found: error
 
       - name: Retry interrupted gallery upload from the same capture
-        if: ${{ !cancelled() && steps.gallery_upload.outcome == 'failure' }}
+        if: ${{ !cancelled() && github.ref != 'refs/heads/codex/scene-scalability' && steps.gallery_upload.outcome == 'failure' }}
         uses: actions/upload-artifact@v4
         with:
           name: gallery-macOS-${{ github.run_id }}-${{ github.run_attempt }}
@@ -602,7 +603,7 @@ jobs:
           exit "$rc"
 
       - name: Upload timing samples and A/A noise
-        if: ${{ !cancelled() && inputs.player_timing }}
+        if: ${{ !cancelled() && github.ref != 'refs/heads/codex/scene-scalability' && inputs.player_timing }}
         uses: actions/upload-artifact@v4
         with:
           name: player-timing-macOS-${{ github.run_id }}-${{ github.run_attempt }}
@@ -625,7 +626,7 @@ jobs:
           exit "$rc"
 
       - name: Upload input timing and separate visual samples
-        if: ${{ !cancelled() && inputs.player_input }}
+        if: ${{ !cancelled() && github.ref != 'refs/heads/codex/scene-scalability' && inputs.player_input }}
         uses: actions/upload-artifact@v4
         with:
           name: player-input-macOS-${{ github.run_id }}-${{ github.run_attempt }}
@@ -664,7 +665,7 @@ jobs:
             --output "ci-out/editor-window/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/vulkan"
 
       - name: Upload editor window targets and receipts
-        if: ${{ !cancelled() && inputs.editor_window }}
+        if: ${{ !cancelled() && github.ref != 'refs/heads/codex/scene-scalability' && inputs.editor_window }}
         uses: actions/upload-artifact@v4
         with:
           name: editor-window-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -673,7 +674,7 @@ jobs:
           retention-days: 14
 
       - name: Upload Player window traces and target images
-        if: ${{ !cancelled() && (inputs.player_window || inputs.large_worlds) }}
+        if: ${{ !cancelled() && github.ref != 'refs/heads/codex/scene-scalability' && (inputs.player_window || inputs.large_worlds) }}
         uses: actions/upload-artifact@v4
         with:
           name: player-window-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -734,7 +735,7 @@ jobs:
           echo "[verdict] ALL macOS parity gates GREEN."
 
       - name: 上传 macOS Parity 日志制品
-        if: always()
+        if: always() && github.ref != 'refs/heads/codex/scene-scalability'
         uses: actions/upload-artifact@v4
         with:
           name: macos-parity-logs-${{ github.run_id }}
@@ -746,3 +747,17 @@ jobs:
             build-macparity-vulkan/Testing/Temporary/LastTest.log
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Collect public acceptance images and summaries
+        id: acceptance
+        if: always() && github.ref == 'refs/heads/codex/scene-scalability' && steps.prepare_outputs.outcome == 'success'
+        run: python3 -B Testing/SceneScalability/acceptance_artifacts.py ci-out "$RUNNER_TEMP/accept-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+
+      - name: Upload public acceptance results
+        if: always() && steps.acceptance.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: acceptance-macOS-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/accept-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 3

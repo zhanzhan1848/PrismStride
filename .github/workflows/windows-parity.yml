@@ -250,6 +250,7 @@ jobs:
           git -C $ws rev-parse HEAD
 
       - name: Summary header
+        id: clean_outputs
         shell: powershell
         run: |
           "# Windows parity run`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
@@ -263,6 +264,9 @@ jobs:
           # 清零，后续 harness/f350/上传全部只含本轮产物。
           if (Test-Path ci-out) {
             Remove-Item ci-out -Recurse -Force -ErrorAction SilentlyContinue
+            if ($env:GITHUB_REF -eq 'refs/heads/codex/scene-scalability' -and (Test-Path -LiteralPath ci-out -ErrorAction Stop)) {
+              throw 'Could not clear stale ci-out before collecting acceptance results'
+            }
             Write-Output "[cleanup] stale ci-out removed"
           }
           foreach ($f in @('msbuild-winparity.log', 'msbuild-winparity-retry.log', 'ctest-unit.log')) {
@@ -535,7 +539,7 @@ jobs:
           Write-Output "::notice::gi_door PASS close_frames=$($dr.transitions.close.settled_frames) reopen_frames=$($dr.transitions.reopen.settled_frames)"
 
       - name: Upload Vulkan Dynamic GI evidence
-        if: ${{ !cancelled() && (steps.gi_analytic.outcome != 'skipped' || steps.gi_player.outcome != 'skipped' || steps.gi_room.outcome != 'skipped') }}
+        if: ${{ github.ref != 'refs/heads/codex/scene-scalability' && !cancelled() && (steps.gi_analytic.outcome != 'skipped' || steps.gi_player.outcome != 'skipped' || steps.gi_room.outcome != 'skipped') }}
         uses: actions/upload-artifact@v4
         with:
           name: vulkan-dynamic-gi
@@ -670,7 +674,7 @@ jobs:
           exit $anyFail
 
       - name: Upload D3D12 Dynamic GI evidence
-        if: ${{ !cancelled() && steps.gi_d3d12.outcome != 'skipped' }}
+        if: ${{ github.ref != 'refs/heads/codex/scene-scalability' && !cancelled() && steps.gi_d3d12.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
           name: d3d12-dynamic-gi
@@ -801,7 +805,7 @@ jobs:
           }
 
       - name: Upload trilinear sampling diagnostic
-        if: ${{ !cancelled() && inputs.cloth_trilinear }}
+        if: ${{ github.ref != 'refs/heads/codex/scene-scalability' && !cancelled() && inputs.cloth_trilinear }}
         uses: actions/upload-artifact@v4
         with:
           name: cloth-trilinear
@@ -810,7 +814,7 @@ jobs:
           retention-days: 3
 
       - name: Upload cloth sampling diagnostic
-        if: ${{ !cancelled() && inputs.cloth_lod0 }}
+        if: ${{ github.ref != 'refs/heads/codex/scene-scalability' && !cancelled() && inputs.cloth_lod0 }}
         uses: actions/upload-artifact@v4
         with:
           name: cloth-lod0
@@ -964,7 +968,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Upload editor window targets and receipts
-        if: ${{ !cancelled() && inputs.editor_window }}
+        if: ${{ github.ref != 'refs/heads/codex/scene-scalability' && !cancelled() && inputs.editor_window }}
         uses: actions/upload-artifact@v4
         with:
           name: editor-window-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -973,7 +977,7 @@ jobs:
           retention-days: 14
 
       - name: Upload Player window traces and target images
-        if: ${{ !cancelled() && (inputs.player_window || inputs.large_worlds || inputs.player_display || inputs.player_input) }}
+        if: ${{ github.ref != 'refs/heads/codex/scene-scalability' && !cancelled() && (inputs.player_window || inputs.large_worlds || inputs.player_display || inputs.player_input) }}
         uses: actions/upload-artifact@v4
         with:
           name: player-window-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1023,7 +1027,7 @@ jobs:
           exit 0
 
       - name: Upload harness evidence
-        if: always() && env.PRIMAL_PARITY_HEAVY == '1'
+        if: ${{ github.ref != 'refs/heads/codex/scene-scalability' && always() && env.PRIMAL_PARITY_HEAVY == '1' }}
         uses: actions/upload-artifact@v4
         with:
           name: harness-m2-m6
@@ -1037,7 +1041,7 @@ jobs:
           retention-days: 14
 
       - name: Upload f350 parity evidence
-        if: always() && env.PRIMAL_PARITY_HEAVY == '1'
+        if: ${{ github.ref != 'refs/heads/codex/scene-scalability' && always() && env.PRIMAL_PARITY_HEAVY == '1' }}
         id: f350_upload
         continue-on-error: true
         uses: actions/upload-artifact@v4
@@ -1054,7 +1058,7 @@ jobs:
           retention-days: 14
 
       - name: Retry upload f350 parity evidence
-        if: always() && env.PRIMAL_PARITY_HEAVY == '1' && steps.f350_upload.outcome == 'failure'
+        if: ${{ github.ref != 'refs/heads/codex/scene-scalability' && always() && env.PRIMAL_PARITY_HEAVY == '1' && steps.f350_upload.outcome == 'failure' }}
         uses: actions/upload-artifact@v4
         with:
           overwrite: true
@@ -1093,7 +1097,7 @@ jobs:
           exit 0
 
       - name: Upload A3 isolation evidence
-        if: always() && vars.PRIMAL_CI_A3_ISO == '1'
+        if: ${{ github.ref != 'refs/heads/codex/scene-scalability' && always() && vars.PRIMAL_CI_A3_ISO == '1' }}
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
@@ -1173,7 +1177,7 @@ jobs:
           }
 
       - name: Upload PIX capture
-        if: always()
+        if: ${{ github.ref != 'refs/heads/codex/scene-scalability' && always() }}
         uses: actions/upload-artifact@v4
         with:
           name: pix-capture
@@ -1182,7 +1186,7 @@ jobs:
           retention-days: 14
 
       - name: Upload build log (failure or compiler retry)
-        if: failure() || steps.build_windows.outputs.retried == 'true'
+        if: ${{ github.ref != 'refs/heads/codex/scene-scalability' && (failure() || steps.build_windows.outputs.retried == 'true') }}
         id: build_log_upload
         continue-on-error: true
         uses: actions/upload-artifact@v4
@@ -1196,7 +1200,7 @@ jobs:
           retention-days: 14
 
       - name: Retry upload build log
-        if: always() && steps.build_log_upload.outcome == 'failure'
+        if: ${{ github.ref != 'refs/heads/codex/scene-scalability' && always() && steps.build_log_upload.outcome == 'failure' }}
         uses: actions/upload-artifact@v4
         with:
           overwrite: true
@@ -1207,3 +1211,20 @@ jobs:
             ctest-unit.log
           if-no-files-found: ignore
           retention-days: 14
+
+      - name: Prepare scene scalability acceptance results
+        id: prepare_acceptance
+        if: ${{ always() && github.ref == 'refs/heads/codex/scene-scalability' && steps.clean_outputs.outcome == 'success' }}
+        shell: powershell
+        run: |
+          python -B Testing/SceneScalability/acceptance_artifacts.py ci-out "$env:RUNNER_TEMP/accept-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          exit $LASTEXITCODE
+
+      - name: Upload scene scalability acceptance results
+        if: ${{ always() && steps.prepare_acceptance.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: acceptance-Windows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/accept-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 3

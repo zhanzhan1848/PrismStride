@@ -71,6 +71,7 @@ jobs:
       PYTHONUTF8: '1'
     steps:
       - name: Check out the pushed commit
+        id: checkout
         shell: powershell
         run: |
           "PRIMAL_P4_WORK=$env:RUNNER_TEMP/sponza-p4-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
@@ -220,8 +221,25 @@ jobs:
           }
           if ($failed) { exit 1 }
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: ${{ github.ref != 'refs/heads/codex/scene-scalability' && always() }}
         with:
           name: windows-sponza-world-session
           path: ${{ runner.temp }}/sponza-p4-${{ github.run_id }}-${{ github.run_attempt }}/captures
+          retention-days: 3
+
+      - name: Prepare scene scalability acceptance results
+        id: prepare_acceptance
+        if: ${{ always() && github.ref == 'refs/heads/codex/scene-scalability' && steps.checkout.outcome == 'success' }}
+        shell: powershell
+        run: |
+          python -B Testing/SceneScalability/acceptance_artifacts.py "$env:PRIMAL_P4_WORK/captures" "$env:RUNNER_TEMP/accept-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          exit $LASTEXITCODE
+
+      - name: Upload scene scalability acceptance results
+        if: ${{ always() && steps.prepare_acceptance.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: acceptance-Sponza-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/accept-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
           retention-days: 3

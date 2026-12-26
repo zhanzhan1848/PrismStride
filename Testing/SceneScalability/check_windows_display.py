@@ -73,7 +73,7 @@ def capture(args, folder, scratch):
                    '--output_file', trace, '--no_track_input', '--no_track_gpu', '--no_console_stats',
                    '--v1_metrics', '--qpc_time', '--terminate_on_proc_exit', '--timed', '180', '--terminate_after_timed']
         try:
-            subprocess.run(monitor, check=True, timeout=200)
+            subprocess.run(monitor, check=True, timeout=200, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             if player.wait(timeout=15):
                 raise RuntimeError('Player failed')
         finally:
@@ -109,8 +109,22 @@ if __name__ == '__main__':
         parser.add_argument(name, type=Path)
     parser.add_argument('backend', choices=['d3d12', 'vulkan'])
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory() as scratch:
-        p95 = [capture(args, args.output / name, Path(scratch)) for name in ('a1', 'a2')]
-    report = dict(measurement='fixed_step_display_intervals', backend=args.backend,
-                  p95_ms=p95, p95_absolute_noise_ms=abs(p95[0] - p95[1]))
+    report = dict(measurement='fixed_step_display_intervals', backend=args.backend)
+    try:
+        with tempfile.TemporaryDirectory() as scratch:
+            p95 = [capture(args, args.output / name, Path(scratch)) for name in ('a1', 'a2')]
+    except subprocess.CalledProcessError as error:
+        # PresentMon also warns about restricted process queries. Only a trace
+        # session denial establishes that ETW access blocked measurement.
+        denied = re.search(rb'failed to start trace session:\s*(?:access (?:is )?denied|ERROR_ACCESS_DENIED)\b',
+                           error.output, re.IGNORECASE)
+        report.update(status='failed', reason='etw_access_denied' if denied else 'presentmon_failed',
+                      exit_code=error.returncode)
+    except subprocess.TimeoutExpired:
+        report.update(status='failed', reason='capture_timeout')
+    else:
+        report.update(p95_ms=p95, p95_absolute_noise_ms=abs(p95[0] - p95[1]))
     (args.output / 'summary.json').write_text(json.dumps(report, indent=2))
+    if 'reason' in report:
+        print(args.backend, report['reason'])
+        raise SystemExit(1)

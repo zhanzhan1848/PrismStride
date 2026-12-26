@@ -10,6 +10,10 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "DynamicGI"))
 from bench_bounce import displayed_intervals, distribution
+if __package__:
+    from .check_player_input import native_display_times, verify_drawable
+else:
+    from check_player_input import native_display_times, verify_drawable
 
 WINDOW = range(121, 721)
 FRAME_STAGES = ("logic", "pre_render", "render_call", "present_call")
@@ -78,6 +82,7 @@ def surface_intervals(log, commands, frames, backend):
 def physical_display(log, backend, frame_count):
     if "[WorldGI.Displayed]" not in log:
         raise ValueError("physical display unmeasured")
+    native = native_display_times(log) if backend == "vulkan" else None
     reports = []
     for line in re.findall(r"\[WorldGI.Displayed\] .*", log):
         d = dict(re.findall(r"(\w+)=(\d+)", line))
@@ -89,6 +94,7 @@ def physical_display(log, backend, frame_count):
                 raise ValueError(f"display before submission at {n}")
         elif not n <= int(d["queried_id"]) <= frame_count:
             raise ValueError(f"invalid display query at {n}")
+        verify_drawable(native, n, int(d["actual_ns"]))
         reports.append(line)
     reports.extend(line for line in log.splitlines() if "[WorldGI.DisplayTiming]" in line)
     display, intervals = displayed_intervals("\n".join(reports), range(WINDOW.start - 1, WINDOW.stop - 1))
@@ -96,6 +102,8 @@ def physical_display(log, backend, frame_count):
         raise ValueError("missing, duplicate or nonmonotonic physical display intervals")
     display["source"] = ("Metal drawable.presentedTime" if backend == "metal"
                          else "VK_GOOGLE_display_timing.actualPresentTime")
+    if native is not None:
+        display["source"] += " verified against drawable.presentedTime"
 
     count = streak = longest = 0
     for ms in intervals.values():

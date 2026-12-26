@@ -14,6 +14,27 @@ from pathlib import Path
 import re
 
 
+def native_display_times(log):
+    """Pair a no-drop MoltenVK Player run with its own drawable ordinals."""
+    if '[Player.NativeTiming]' not in log:
+        if '[PlayerVulkanSurface] vkCreateSwapchainKHR device=Apple' in log:
+            raise ValueError('Missing native display audit for MoltenVK')
+        return None
+    times = {}
+    for frame, stamp in re.findall(r'\[Player.NativeDisplay\] id=(\d+) actual_ns=(\d+)', log):
+        n = int(frame)
+        if n in times:
+            raise ValueError(f'Duplicate native display at frame {n}')
+        times[n] = int(stamp)
+    return times
+
+
+def verify_drawable(native, n, actual_ns):
+    # The driver can substitute callback time when presentedTime is zero.
+    if native is not None and (not native.get(n) or native[n] != actual_ns):
+        raise ValueError(f'Missing or mismatched native display at frame {n}')
+
+
 def check(directory, presses, *, win32=None):
     log = (directory / 'player.log').read_text(errors='replace')
     rows = list(csv.DictReader((directory / 'clock.csv').read_text().splitlines()))
@@ -45,6 +66,7 @@ def check(directory, presses, *, win32=None):
         raise ValueError('Camera or display report does not match submission trace')
 
     times = {n: int(d['actual_ns']) for n, d in displayed.items()} if win32 is None else displayed
+    native = native_display_times(log) if win32 is None else None
     reversed_ids = sorted(n for n, t in times.items() if 0 < t <= times.get(n - 1, 0))
     edges = {}
     last_frame = 1
@@ -99,6 +121,8 @@ def check(directory, presses, *, win32=None):
                                     latency_ms=ticks * 1000 / win32['qpc_hz']))
         elif held or edge:
             actual_ns = times.get(n, 0)
+            verify_drawable(native, n - 1, times.get(n - 1, 0))
+            verify_drawable(native, n, actual_ns)
             # Vulkan reports present IDs without a host submission time.
             report = displayed.get(n, {})
             if not (0 < times.get(n - 1, 0) < actual_ns and
@@ -121,7 +145,8 @@ def check(directory, presses, *, win32=None):
     return dict(presses=samples, p95_ms=ordered[math.ceil(.95 * len(ordered)) - 1],
                 submitted=len(rows), displayed_reports=len(displayed),
                 skipped_reports=sum(t <= 0 for t in times.values()), missing_reports=expected - len(times),
-                nonmonotonic_reports=reversed_ids)
+                nonmonotonic_reports=reversed_ids,
+                native_zero_reports=None if native is None else sum(t == 0 for t in native.values()))
 
 
 if __name__ == '__main__':

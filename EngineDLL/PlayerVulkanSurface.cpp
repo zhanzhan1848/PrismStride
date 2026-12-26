@@ -11,6 +11,8 @@
 #include "Engine/Graphics/RHI/Platforms/Vulkan/VulkanDevice.h"
 #include "Engine/Graphics/RHI/Platforms/Vulkan/VulkanSwapChain.h"
 
+#include <cstdlib>
+#include <cstring>
 #include <vector>
 
 using namespace prism;
@@ -78,6 +80,14 @@ EDITOR_INTERFACE u32 PlayerVulkanSurfaceOpen(void* nativeWindow, u32 width, u32 
     desc.format = rhi::DataFormat::BGRA8_UNorm;
     desc.presentMode = rhi::PresentMode::Immediate;
     desc.enableVsync = false;
+#if defined(__APPLE__)
+    // Compare display receipts under FIFO without changing the default
+    // presentation contract or imposing a CPU frame-rate limit.
+    if (const auto* fifo = std::getenv("PRIMAL_VK_PLAYER_FIFO"); fifo && std::strcmp(fifo, "1") == 0) {
+        desc.presentMode = rhi::PresentMode::FIFO;
+        desc.enableVsync = true;
+    }
+#endif
     window.chain = static_cast<rhi::VulkanSwapChain*>(device->CreateSwapChain(desc));
     window.acquire = device->CreateSync();
     if (!window.chain || window.acquire == rhi::handles::INVALID_SYNC) {

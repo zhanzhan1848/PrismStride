@@ -83,6 +83,8 @@ def run(args, visual):
     command = [args.player, '--backend', args.backend, '--world-gi', '--world',
                args.rooms / 'panel-world/project.primalworld', '--fixed', '--width', '1920', '--height', '1080',
                '--logic-steps', '320' if visual else '470', '--clock-trace', directory / 'clock.csv']
+    if args.render_hz:
+        command += ['--render-hz', str(args.render_hz)]
     if visual:
         command += ['--record', directory / 'frames', '--record-every', str(STRIDE)]
     keys = KEYS if visual else KEYS * 2
@@ -117,6 +119,7 @@ def run(args, visual):
     if f'[player] active RHI backend={args.backend}' not in text or 'activity=suspended' in text:
         raise ValueError(f'Wrong backend or lost focus, see {log}')
     result = check_visual(directory, text) if visual else check_timing(directory, len(keys))
+    result['render_hz'] = args.render_hz
     (directory / 'motion.json').write_text(json.dumps(result, indent=2))
     print(directory, result['stops'] if visual else result['p95_ms'])
 
@@ -128,6 +131,7 @@ if __name__ == '__main__':
     parser.add_argument('backend', choices=('metal', 'vulkan'))
     parser.add_argument('output', type=Path)
     parser.add_argument('--input-helper', type=Path, required=True)
+    parser.add_argument('--render-hz', type=int, default=0, help='Player render cadence in Hz, 0 for uncapped')
     args = parser.parse_args()
     args.player, args.rooms, args.output = args.player.resolve(), args.rooms.resolve(), args.output.resolve()
     run(args, visual=False)

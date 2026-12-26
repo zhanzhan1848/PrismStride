@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import <QuartzCore/CAMetalLayer.h>
 #import <QuartzCore/QuartzCore.h>
 
 #include "player_window.h"
@@ -354,7 +355,36 @@ void* PlayerWindowCreate(int width, int height, const char* title, int resizable
     }
 }
 
-void* PlayerWindowNativeWindow(void) { return (void*)g_window; }
+// MoltenVK can report a callback time even for a drawable that was
+// never displayed. Observe only this Player's layer, in timing runs.
+@interface PlayerTimingLayer : CAMetalLayer {
+    uint64_t nextId;
+}
+@end
+
+@implementation PlayerTimingLayer
+- (id<CAMetalDrawable>)nextDrawable {
+    id<CAMetalDrawable> image = [super nextDrawable];
+    if (image) {
+        const uint64_t ordinal = ++nextId;
+        [image addPresentedHandler:^(id<MTLDrawable> item) {
+            PRIMAL_LOG_STREAM(Info, "Player") << "[Player.NativeDisplay] id=" << ordinal
+                << " actual_ns=" << static_cast<uint64_t>(item.presentedTime * 1e9);
+        }];
+    }
+    return image;
+}
+@end
+
+void* PlayerWindowNativeWindow(void) {
+    // The macOS native-window entry is used by PlayerVulkanSurfaceOpen.
+    // The Metal path already observes the exact drawable it presents.
+    if (g_playerTiming && ![g_content.layer isKindOfClass:[PlayerTimingLayer class]]) {
+        g_content.layer = [PlayerTimingLayer layer];
+        PRIMAL_LOG_STREAM(Info, "Player") << "[Player.NativeTiming] source=CAMetalLayer";
+    }
+    return (void*)g_window;
+}
 
 uint64_t PlayerWindowActivity(void) { return g_activity.Snapshot(); }
 

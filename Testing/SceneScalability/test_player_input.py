@@ -35,6 +35,16 @@ class PlayerInputTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, reason):
                     check(root, 1)
 
+            # All driver times remain strictly increasing even when a callback
+            # supplies a positive substitute for an undisplayed drawable.
+            native = '[Player.NativeTiming] source=CAMetalLayer\n' + ''.join(
+                f'[Player.NativeDisplay] id={n} actual_ns={10*n}\n' for n in range(1, 5))
+            log.write_text(trace + native)
+            self.assertEqual(check(root, 1)['native_zero_reports'], 0)
+            log.write_text(trace + native.replace('id=3 actual_ns=30', 'id=3 actual_ns=0'))
+            with self.assertRaisesRegex(ValueError, 'native display at frame 3'):
+                check(root, 1)
+
             # The Win32 window-message clock and the Player steady clock have
             # unrelated epochs. Match the first moving frame to physical QPC.
             trace = trace.replace('pump_ns=', 'source=win32_dispatch pump_ns=')

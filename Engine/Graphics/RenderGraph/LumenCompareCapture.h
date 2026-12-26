@@ -171,7 +171,7 @@ inline void AfterPass(RHIDeviceBase& base, RHICommandBuffer* cmd, const RenderGr
                 ? ((item.rowBytes + 255u) & ~u64(255u))
                 : item.rowBytes;
             item.stagingBytes = item.stagingRowPitch * item.height * item.depth;
-        } else if (roiWidth || !base.GetBufferByteSize(item.physical, item.bytes)) {
+        } else if (!isBuffer || roiWidth || !base.GetBufferByteSize(item.physical, item.bytes)) {
             item.status = "resource_unresolved"; items.push_back(item); continue;
         } else {
             item.stagingBytes = item.bytes;
@@ -190,9 +190,10 @@ inline void AfterPass(RHIDeviceBase& base, RHICommandBuffer* cmd, const RenderGr
         cmd->MemoryBarrier(PipelineStage::AllCommands, PipelineStage::Transfer, AccessFlag::MemoryWrite, AccessFlag::TransferRead);
         if (texture) {
             ResourceBarrier barrier{}; barrier.resource = item.physical;
-            // SSAO leaves persistent outputs in SRV for consumers outside the graph.
+            barrier.resourceType = ResourceType::Texture;
+            // SSAO and SSGI transition persistent outputs to SRV inside the pass.
             // The split transient Trace still exits its own pass in UAV.
-            const auto state = item.pass == "LumenSSAO" || item.pass == "LumenSSAO_Filter"
+            const auto state = item.pass == "LumenSSAO" || item.pass == "LumenSSAO_Filter" || item.pass == "LumenSSGI"
                 ? ResourceState::ShaderResource : output.state;
             barrier.beforeState = state; barrier.afterState = ResourceState::CopySource;
             cmd->InsertBarrier(&barrier, 1);

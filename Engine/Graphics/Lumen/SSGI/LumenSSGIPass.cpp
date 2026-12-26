@@ -24,6 +24,14 @@ using namespace rendergraph;
 
 namespace {
 
+TextureDesc SSGITextureDesc(u32 width, u32 height) {
+    TextureDesc desc{};
+    desc.size = {width, height, 1};
+    desc.format = DataFormat::RGBA16_Float;
+    desc.usage = TextureUsage::ShaderResource | TextureUsage::UnorderedAccess | TextureUsage::CopySource;
+    return desc;
+}
+
 // ============================================================================
 // Descriptor update helper (from TestNaniteStreamingPipeline pattern)
 // ============================================================================
@@ -489,48 +497,18 @@ void LumenSSGIPass::CreateConstantBuffers() {
 }
 
 void LumenSSGIPass::CreatePersistentTextures() {
-    u32 half_w = render_width_ / 2;
-    u32 half_h = render_height_ / 2;
-
-    // Half-res trace output
-    {
-        TextureDesc desc{};
-        desc.size = {half_w, half_h, 1};
-        desc.format = DataFormat::RGBA16_Float;
-        desc.usage = TextureUsage::ShaderResource | TextureUsage::UnorderedAccess;
-        trace_texture_ = device_->CreateTexture(desc);
-        device_->PrimeTextureLayout(trace_texture_);  // P0-B 首帧 priming
-    }
-
-    // Half-res denoised trace output
-    {
-        TextureDesc desc{};
-        desc.size = {half_w, half_h, 1};
-        desc.format = DataFormat::RGBA16_Float;
-        desc.usage = TextureUsage::ShaderResource | TextureUsage::UnorderedAccess;
-        trace_denoised_texture_ = device_->CreateTexture(desc);
-        device_->PrimeTextureLayout(trace_denoised_texture_);  // P0-B 首帧 priming
-    }
-
-    // Full-res temporal textures (triple-buffered)
-    for (int i = 0; i < 3; i++) {
-        TextureDesc desc{};
-        desc.size = {render_width_, render_height_, 1};
-        desc.format = DataFormat::RGBA16_Float;
-        desc.usage = TextureUsage::ShaderResource | TextureUsage::UnorderedAccess;
-        temporal_textures_[i] = device_->CreateTexture(desc);
-        device_->PrimeTextureLayout(temporal_textures_[i]);  // P0-B 首帧 priming
-    }
-
-    // Full-res filter output
-    {
-        TextureDesc desc{};
-        desc.size = {render_width_, render_height_, 1};
-        desc.format = DataFormat::RGBA16_Float;
-        desc.usage = TextureUsage::ShaderResource | TextureUsage::UnorderedAccess;
-        filter_texture_ = device_->CreateTexture(desc);
-        device_->PrimeTextureLayout(filter_texture_);  // P0-B 首帧 priming
-    }
+    const auto half = SSGITextureDesc(render_width_ / 2, render_height_ / 2);
+    const auto full = SSGITextureDesc(render_width_, render_height_);
+    const auto create = [this](const TextureDesc& desc) {
+        auto texture = device_->CreateTexture(desc);
+        device_->PrimeTextureLayout(texture);
+        return texture;
+    };
+    trace_texture_ = create(half);
+    trace_denoised_texture_ = create(half);
+    for (auto& temporal : temporal_textures_)
+        temporal = create(full);
+    filter_texture_ = create(full);
 }
 
 // ============================================================================
@@ -551,18 +529,20 @@ LumenSSGIOutput LumenSSGIPass::AddPass(
     LumenSSGIOutput output{};
 
     // Import persistent textures into render graph
-    auto traceHandle = graph.ImportResource("LumenSSGI_Trace", trace_texture_);
-    auto filterHandle = graph.ImportResource("LumenSSGI_Filter", filter_texture_);
+    const auto half = SSGITextureDesc(render_width_ / 2, render_height_ / 2);
+    const auto full = SSGITextureDesc(render_width_, render_height_);
+    auto traceHandle = graph.ImportTexture("LumenSSGI_Trace", trace_texture_, half);
+    auto filterHandle = graph.ImportTexture("LumenSSGI_Filter", filter_texture_, full);
 
     // Triple-buffered temporal indexing
     u32 outIdx = current_frame_index % 3;
     u32 histIdx = (current_frame_index + 2) % 3;
 
     // Import temporal textures
-    auto temporalOutHandle = graph.ImportResource(
-        "LumenSSGI_Temporal_" + std::to_string(outIdx), temporal_textures_[outIdx]);
-    auto temporalHistHandle = graph.ImportResource(
-        "LumenSSGI_TemporalHist_" + std::to_string(histIdx), temporal_textures_[histIdx]);
+    auto temporalOutHandle = graph.ImportTexture(
+        "LumenSSGI_Temporal_" + std::to_string(outIdx), temporal_textures_[outIdx], full);
+    auto temporalHistHandle = graph.ImportTexture(
+        "LumenSSGI_TemporalHist_" + std::to_string(histIdx), temporal_textures_[histIdx], full);
 
     // Store output handle — the temporally accumulated texture is the final
     // SSGI result on all backends (trace → denoise → filter → temporal).

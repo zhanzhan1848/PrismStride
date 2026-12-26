@@ -122,9 +122,14 @@ def decode(directory, report, require_emission=False, *, ssr_backend=None, galle
         require(r['status'] == 'captured' and len(data) == r['bytes'] > 0, f'Incomplete {stage}/{name}')
         return r, data
 
-    def words(name, length, stage='Culling.Result'):
+    def words(name, length, stage='Culling.Result', *, capacity=None):
         r, data = read(stage, name)
-        # Only the draw slices are exact. Culling buffers may retain stale tails.
+        # Full culling allocations must hold the worst case, even if only one
+        # cluster survives. Decode the written prefix only, never a stale tail.
+        if capacity is not None:
+            require(len(data) >= capacity * 4, f'Undersized {stage}/{name} for {refs} cluster references')
+            if stage == 'Culling.Result':
+                report.setdefault('culling_buffer_bytes', {})[name] = len(data)
         require(r['source_offset'] == 0 and len(data) >= length * 4 and
                 (stage != 'GI.GBuffer' or len(data) == length * 4), f'Invalid {stage}/{name} range')
         return memoryview(data).cast('I')[:length]
@@ -156,7 +161,7 @@ def decode(directory, report, require_emission=False, *, ssr_backend=None, galle
     report.update(expanded=expanded, visible=visible, indirect_args=args)
     require(visible <= expanded <= refs and args == [384, visible, 0, 0], 'Invalid counters or DrawIndirect')
     require(expanded == words('cluster-counter', 1, 'Culling.AfterExpansion')[0], 'Expansion count changed')
-    ids = list(words('visible-cluster-list', visible))
+    ids = list(words('visible-cluster-list', visible, capacity=refs))
     report['visible_cluster_ids'] = ids
     require(len(set(ids)) == visible and all(i < refs for i in ids), 'Duplicate or out-of-range draw ID')
 
@@ -195,7 +200,7 @@ def decode(directory, report, require_emission=False, *, ssr_backend=None, galle
         start += size
     require(start == refs, 'Instance ranges do not cover all cluster references')
 
-    before, after, final = [words('cluster-visibility', expanded * 12, stage) for stage in
+    before, after, final = [words('cluster-visibility', expanded * 12, stage, capacity=refs * 12) for stage in
                             ('Culling.AfterExpansion', 'Culling.AfterOcclusion', 'Culling.Result')]
     seen, kept = set(), set()
     for j in range(0, expanded * 12, 12):

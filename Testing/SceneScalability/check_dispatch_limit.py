@@ -14,18 +14,19 @@ from check_player_window import rgba
 from report import capture, raw_bytes
 
 
-def tile(group=1):
+def tile(group=1, n=369, first=None):
     # Repack the same triangles for a single-draw shadow reference. The
     # one-triangle layout is also used by check_meshlet_identity.py.
-    n = 369
     positions, meshlets, triangles = bytearray(), bytearray(), bytearray()
     centers = []
     for i in range(n):
         x, y = (i % 21) * .02, (i // 21) * .02
         positions += pack('<9f', x, y, 0, x+.015, y, 0, x, y+.015, 0)
         centers.append((x+.005, y+.005, 0))
-    for i in range(0, n, group):
-        block = centers[i:i+group]
+    first = first or group
+    starts = [0, *range(first, n, group)]
+    for i in starts:
+        block = centers[i:i+(group if i else first)]
         count = len(block)
         center = block[count // 2]
         radius = max(math.dist(center, c) for c in block) + .012
@@ -34,7 +35,7 @@ def tile(group=1):
         triangles += bytes(-len(triangles) % 4)
     indices = pack(f'<{3*n}I', *range(3*n))
     body = (pack('<8If', 0, 0, 0, 0, 0, 3*n, 4, 3*n, 0.) + positions + indices
-            + pack('<4sI', b'MSHL', len(range(0, n, group))) + meshlets + pack('<I', 3*n) + indices
+            + pack('<4sI', b'MSHL', len(starts)) + meshlets + pack('<I', 3*n) + indices
             + pack('<I', len(triangles)) + triangles + b'SDF ' + bytes(48))
     return pack('<IfII', 1, 0., 1, len(body)) + body
 
@@ -43,7 +44,7 @@ def entity(name, position, component):
     return f'entity\nidentity {name}\nname "{name}"\npos {position}\n{component}\nend\n'
 
 
-def decode_order(directory, *, reference=False, shadows=False):
+def decode_order(directory, batches, *, shadows=False, reference=False):
     meta = json.loads((directory / 'capture.json').read_text())
     if not (meta['completion_checked'] and meta['complete'] and meta['ordinal'] == 1 and meta['engine_frame'] == 0):
         raise ValueError(f'Incomplete first-frame GPU readback in {directory}')
@@ -61,20 +62,24 @@ def decode_order(directory, *, reference=False, shadows=False):
 
     # Only the indirect instanceCount prefix of each main-view list is live.
     commands, ids = [], []
-    main = [('', 5151, 2)] if reference else [('-0', 100000, 1), ('-1', 1, 1)]
-    for suffix, capacity, count in main:
+    expected = []
+    for index, (capacity, witnesses) in enumerate(batches):
+        suffix = f'-{index}' if len(batches) > 1 else ''
+        count = len(witnesses)
+        expected.extend(witnesses)
         args = unpack_from('<4I', read('Culling.Order', 'draw' + suffix, 4))
         if args != (384, count, 0, 0):
             raise ValueError(f'Unexpected main draw{suffix} {args} in {directory}')
         commands.append(args)
         ids.extend(unpack_from(f'<{count}I', read('Culling.Order', 'ids' + suffix, capacity)))
-    if ids != ([5149, 5150] if reference else [99999, 100000]):
+    if ids != expected:
         raise ValueError(f'Unexpected global IDs {ids} in {directory}')
     report = dict(ordinal=1, engine_frame=0, indirect_args=commands, visible_cluster_ids=ids)
     maps = []
     if shadows:
         if not reference:
-            counts = [10000] * 10 + [1]
+            total = sum(capacity for capacity, _ in batches)
+            counts = [min(10000, total - i) for i in range(0, total, 10000)]
             for cascade in range(4):
                 for batch, count in enumerate(counts):
                     prefix = f'c{cascade}-b{batch}'
@@ -98,7 +103,26 @@ def decode_order(directory, *, reference=False, shadows=False):
     return report, maps
 
 
-def check(player, backend, root, *, batched=False, shadows=False):
+def boundary_scene(root, header, total, instances):
+    # Put a single red box at the end of each dispatch. All other clusters
+    # sit behind the camera, including the partial tile before each box.
+    limit = 10000 if instances else 100000
+    scene, batches = [header], []
+    for index, start in enumerate(range(0, total, limit)):
+        size = min(total - start, limit)
+        batches.append((size, [start + size - 1]))
+        copies, tail = divmod(size - 1, 1 if instances else 369)
+        source = 'builtin box' if instances else 'mesh "tile.mesh"'
+        scene.extend(entity(f'grid{index}-{i}', '0 0 -8', source) for i in range(copies))
+        if tail:
+            (root / f'tail{tail}.mesh').write_bytes(tile(n=tail))
+            scene.append(entity(f'tail{index}', '0 0 -8', f'mesh "tail{tail}.mesh"'))
+        x = (0, 1.5, -1.5)[index]
+        scene.append(entity(f'box{index}', f'{x} 0 0', 'builtin box'))
+    return ''.join(scene), batches
+
+
+def check(player, backend, root, *, batched=False, shadows=False, boundaries=False):
     root.mkdir(parents=True)
     (root / 'tile.mesh').write_bytes(tile())
     # 271 x 369 = 99,999 cluster references behind the camera. Only the
@@ -106,11 +130,13 @@ def check(player, backend, root, *, batched=False, shadows=False):
     scene = '# primal-runtime-scene v2\n'
     scene += entity('camera', '0 0 -5', 'camera 0 52 0.1 80 1')
     scene += entity('lamp', '0 0 -2.5', 'light 1 1000 1 0 0 8 0 0 1 v2_rad_half 0 1')
+    header = scene
     scene += ''.join(entity(f'grid{i}', f'{(i%17-8)*.5} {(i//17-8)*.5} -8', 'mesh "tile.mesh"')
                      for i in range(271))
     scene += entity('last', '0 0 0', 'builtin box')
     both = scene + entity('overflow', '1.5 0 0', 'builtin box')
     worlds = {100000: scene, 100001: both}
+    plans = {5151: [(5151, [5149, 5150])], 100001: [(100000, [99999]), (1, [100000])]}
     runs = [('100000', 100000), ('100001', 100001)]
     if batched:
         runs.append(('100001-batched', 100001))
@@ -119,6 +145,22 @@ def check(player, backend, root, *, batched=False, shadows=False):
         (root / 'grouped.mesh').write_bytes(tile(group=20))
         worlds[5151] = both.replace('"tile.mesh"', '"grouped.mesh"')
         runs.extend([('shadows/reference', 5151), ('shadows/batched', 100001)])
+        if boundaries:
+            # 369 triangles per tile. Changing the first group from 10 to 19
+            # reduces the tile from 37 to 36 clusters without moving a vertex.
+            (root / 'large.mesh').write_bytes(tile(group=10))
+            (root / 'small.mesh').write_bytes(tile(group=10, first=19))
+            for total in (9999, 10000, 10001):
+                key = f'cascade-{total}'
+                smaller = 271 * 37 + 2 - total
+                worlds[key] = both.replace('"tile.mesh"', '"small.mesh"', smaller).replace('"tile.mesh"', '"large.mesh"')
+                plans[key] = [(total, [total - 2, total - 1])]
+                runs.append((f'shadows/{total}', key))
+    if boundaries:
+        for kind, counts in [('instances', (9999, 10000, 10001)), ('clusters', (99999, 144449, 194322, 200001))]:
+            for count in counts:
+                worlds[count], plans[count] = boundary_scene(root, header, count, kind == 'instances')
+                runs.append((f'{kind}-{count}', count))
     for count, content in worlds.items():
         world = root / f'{count}.primalworld'
         world.write_bytes(f'# primal-runtime-world v1\nproject limit\nentry test\nscene test "{count}.primalrun"\n'.encode())
@@ -131,7 +173,7 @@ def check(player, backend, root, *, batched=False, shadows=False):
         env = dict(os.environ, PRIMAL_TONE_ADAPT='0', PRIMAL_TONE_EV='0')
         env.pop('PRIMAL_BATCH_VISIBILITY', None)
         refuse = name == '100001'
-        mode1 = name == '100001-batched'
+        mode1 = name == '100001-batched' or name.startswith(('instances-', 'clusters-'))
         shadow = name.startswith('shadows/')
         reference = name == 'shadows/reference'
         if not refuse:
@@ -170,10 +212,10 @@ def check(player, backend, root, *, batched=False, shadows=False):
         result.check_returncode()
         if mode1 or shadow:
             if (f'mode {1 if mode1 else 3}, pipeline runtime' not in text
-                    or f'[NaniteDraw] draw_calls={1 if reference else 2} ' not in text
+                    or f'[NaniteDraw] draw_calls={len(plans[count])} ' not in text
                     or 'Validation Error' in text or 'MTLCommandBufferError' in text):
                 raise ValueError(f'Expected a clean runtime view, see {log}')
-            report, maps = decode_order(out / 'draw/frame-1', reference=reference, shadows=shadow)
+            report, maps = decode_order(out / 'draw/frame-1', plans[count], shadows=shadow, reference=reference)
         else:
             report = {}
             decode(out / 'draw/frame-1', report)
@@ -184,12 +226,11 @@ def check(player, backend, root, *, batched=False, shadows=False):
                     or report['visible_cluster_ids'] != [count-1] or not report['instances'][-1]['visible']):
                 raise ValueError(f'Expected only final cluster 99999, see {log}')
         (out / 'draw/draw.json').write_text(json.dumps(report, indent=2))
-        # Archive the pair together so identical shadow maps share one object.
-        if not reference:
-            capture.archive(argparse.Namespace(output=out.parent if shadow else out / 'draw', clean=True))
+        if not shadow:
+            capture.archive(argparse.Namespace(output=out / 'draw', clean=True))
         pixels = rgba(out / 'final/frame_0000.png', (256, 192))
         # At 52 degrees vertical FOV the second center projects 59 pixels right.
-        for x in ((128, 187) if mode1 or shadow else (128,)):
+        for x in (128, 187, 69)[:len(report['visible_cluster_ids'])]:
             offset = (96 * 256 + x) * 4
             r, g, b = pixels[offset:offset+3]
             if frames[0]['render_ok'] != '1' or r < 120 or r <= 4 * max(g, b):
@@ -204,6 +245,9 @@ def check(player, backend, root, *, batched=False, shadows=False):
             if pixels != reference_pixels:
                 raise ValueError(f'Final RGBA pixels differ from the single-draw reference in {out}')
             print(backend, 'All four shadow maps and the final frame match byte-for-byte')
+    if shadows:
+        # Group all shadow references so identical maps share one object.
+        capture.archive(argparse.Namespace(output=root / 'shadows', clean=True))
 
 
 if __name__ == '__main__':
@@ -213,5 +257,7 @@ if __name__ == '__main__':
     parser.add_argument('output', type=Path)
     parser.add_argument('--batched', action='store_true', help='Replay the 100001-cluster world in two runtime draws')
     parser.add_argument('--shadows', action='store_true', help='Compare batched world-GI shadows to a single-draw reference')
+    parser.add_argument('--boundaries', action='store_true', help='Exercise instance and cluster limits with one visible box per draw')
     args = parser.parse_args()
-    check(args.player.resolve(), args.backend, args.output.resolve(), batched=args.batched, shadows=args.shadows)
+    check(args.player.resolve(), args.backend, args.output.resolve(), batched=args.batched,
+          shadows=args.shadows, boundaries=args.boundaries)

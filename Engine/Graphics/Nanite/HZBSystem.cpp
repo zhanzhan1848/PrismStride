@@ -485,6 +485,15 @@ bool HZBSystem::GenerateHZBOnGPU(rhi::RHICommandBuffer* cmd_buffer, rhi::Resourc
     }
 //    std::cout << "[HZBSystem] ✅ HZB texture is valid: " << hzb_texture_ << std::endl;
 
+    // Mip zero copies one texel per thread. A stale extent after resizing
+    // would leave old depth in the pyramid or sample outside the source.
+    u32 width{}, height{};
+    if (device_->GetTextureSize(depth_texture, width, height) &&
+        (width != config_.max_width || height != config_.max_height)) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] depth " << width << "x" << height
+            << " does not match pyramid " << config_.max_width << "x" << config_.max_height;
+        return false;
+    }
     if (!mip_views_.Ensure(*device_, hzb_texture_, mip_levels_)) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Failed to acquire HZB mip views" << std::endl;
         return false;

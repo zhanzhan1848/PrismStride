@@ -404,7 +404,7 @@ static bool InspectEmptyD3D12Visibility(RHIDeviceBase& device, const GPUDrivenDr
 enum class DrawFixture { Page, InstanceStride, Batches };
 
 template<u32 W, u32 H>
-static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cull,
+static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cull, HZBSystem& hzb,
                                    GPUDrivenDrawPipeline& draw, const RenderSceneSnapshot& snap,
                                    const m4x4& view, const m4x4& projection) {
     struct Frame {
@@ -413,7 +413,7 @@ static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cu
         std::array<u32, W * H> albedo;
     };
     static_assert(sizeof(Frame) == 3 * W * H * 4);
-    Frame frames[2]{};
+    Frame frames[5]{};
     TEST_ASSERT(snap.GetInstanceCount() == 2 && snap.GetClusterRefCount() == 6 &&
                 cull.GetResults().additional_draws.empty() && draw.GetResults().total_draw_calls == 1,
                 "Single-draw reference must span both three-cluster spheres");
@@ -426,42 +426,70 @@ static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cu
     const auto readback = device.CreateBuffer(desc);
     TEST_ASSERT(readback != handles::INVALID_RESOURCE, "Batch frame readback buffer");
 
-    // Slot 0 retired after the reference submit. Capture its attachments before
-    // the next render pass clears them, then record both batches in one command.
-    const auto cmd = device.CreateCommandBuffer(CommandQueueType::Graphics);
-    auto* vcmd = rhi::GetCommandBuffer(cmd);
-    TEST_ASSERT(vcmd && vcmd->Reset() && vcmd->Begin(), "Begin batch draw");
-    BufferTextureCopyRegion region{};
-    region.imageSubresource = {0, 0, 1};
-    region.imageExtent = {W, H, 1};
-    const auto capture = [&] {
-        for (auto texture : {draw.GetVisibilityBuffer(), draw.GetGBufferDepthSampleable(), draw.GetGBufferAlbedo()}) {
-            vcmd->CopyTextureToBuffer(texture, readback, &region, 1);
-            region.bufferOffset += W * H * 4;
-        }
-    };
-    capture();
     auto config = cull.GetConfig();
     config.max_clusters_per_dispatch = 3;
     cull.SetConfig(config);
-    TEST_ASSERT(cull.ExecuteBatched(vcmd, snap, view, projection, 0) && !cull.IsForcePassAll(),
-                "Cull two batches on slot 0");
-    const auto& split = cull.GetResults();
-    TEST_ASSERT(split.additional_draws.size() == 1 && cull.CanConsumeResults(split, 0),
-                "Published both draw lists");
-    auto incomplete = split;
-    incomplete.additional_draws.clear();
-    TEST_ASSERT(!cull.CanConsumeResults(incomplete, 0), "Reject a missing trailing batch");
-    TEST_ASSERT(draw.Execute(vcmd, snap, view, projection, split, 1, 0) &&
-                draw.GetResults().total_draw_calls == 2, "Draw both batches after culling");
-    capture();
-    vcmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Host,
-                        AccessFlag::TransferWrite, AccessFlag::HostRead);
-    TEST_ASSERT(vcmd->End() && vcmd->Submit(0) && vcmd->WaitForCompletion(), "Complete batch draw");
-    draw.CompleteStage3Slot(0, vcmd);
-    device.DestroyCommandBuffer(cmd);
+    BufferTextureCopyRegion region{};
+    region.imageSubresource = {0, 0, 1};
+    region.imageExtent = {W, H, 1};
+    for (u32 step = 0; step < 3; ++step) {
+        // Draw once with clear depth, then with the complete preceding HZB.
+        // At the camera cut the center ray now intersects only the tail batch.
+        const bool moved = step == 2;
+        auto camera = view;
+        const auto cmd = device.CreateCommandBuffer(CommandQueueType::Graphics);
+        auto* vcmd = rhi::GetCommandBuffer(cmd);
+        TEST_ASSERT(vcmd && vcmd->Reset() && vcmd->Begin(), "Begin batch draw");
+        if (moved) {
+            // A depth attachment from a different viewport cannot replace
+            // the history. Use the valid batches without occlusion on this cut.
+            const auto smaller = device.CreateTexture(TextureDesc{
+                {W / 2, H / 2, 1}, 1, 1, DataFormat::D32_Float, TextureType::Texture2D,
+                TextureUsage::DepthStencil | TextureUsage::ShaderResource,
+                GPUMemoryUsage::Static, "OtherViewportDepth"});
+            TEST_ASSERT(smaller != handles::INVALID_RESOURCE, "Create smaller depth");
+            const auto rejected = hzb.BuildHZB(smaller, vcmd, 0);
+            TEST_ASSERT(rejected.hzb_texture == handles::INVALID_RESOURCE && !hzb.HasValidHistory(),
+                        "Wrong-sized depth invalidates HZB before any dispatch");
+            device.DestroyTexture(smaller);
+            set_elem(camera, 3, 0, -0.65f);
+        }
+        const auto capture = [&] {
+            for (auto texture : {draw.GetVisibilityBuffer(), draw.GetGBufferDepthSampleable(), draw.GetGBufferAlbedo()}) {
+                vcmd->CopyTextureToBuffer(texture, readback, &region, 1);
+                region.bufferOffset += W * H * 4;
+            }
+        };
+        if (!step) capture();
+        TEST_ASSERT(cull.ExecuteBatched(vcmd, snap, camera, projection, 0) && !cull.IsForcePassAll(),
+                    "Cull two batches on slot 0");
+        const auto& split = cull.GetResults();
+        TEST_ASSERT(split.additional_draws.size() == 1 && cull.CanConsumeResults(split, 0),
+                    "Published both draw lists");
+        if (moved) {
+            auto incomplete = split;
+            incomplete.additional_draws.clear();
+            TEST_ASSERT(!cull.CanConsumeResults(incomplete, 0), "Reject a missing trailing batch");
+            TEST_ASSERT(!draw.Execute(vcmd, snap, camera, projection, incomplete, step + 1, 0) &&
+                        draw.GetResults().total_draw_calls == 0, "Issue no draws for an incomplete list");
+            capture();
+        }
+        TEST_ASSERT(draw.Execute(vcmd, snap, camera, projection, split, step + 1, 0) &&
+                    draw.GetResults().total_draw_calls == 2, "Draw both batches after culling");
+        if (!step) {
+            const auto built = hzb.BuildHZB(draw.GetGBufferDepthSampleable(), vcmd, 0);
+            TEST_ASSERT(built.hzb_texture != handles::INVALID_RESOURCE && hzb.HasValidHistory(),
+                        "Build HZB from the complete two-batch frame");
+        }
+        capture();
+        vcmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Host,
+                            AccessFlag::TransferWrite, AccessFlag::HostRead);
+        TEST_ASSERT(vcmd->End() && vcmd->Submit(0) && vcmd->WaitForCompletion(), "Complete batch draw");
+        draw.CompleteStage3Slot(0, vcmd);
+        device.DestroyCommandBuffer(cmd);
+    }
     const auto* mapped = device.MapBuffer(readback, 0, sizeof(frames));
-    TEST_ASSERT(mapped, "Map both batch frames");
+    TEST_ASSERT(mapped, "Map reference, batched, HZB, held and recovered attachments");
     std::memcpy(frames, mapped, sizeof(frames));
     device.UnmapBuffer(readback);
     device.DestroyBuffer(readback);
@@ -469,8 +497,9 @@ static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cu
     if (const char* root = std::getenv("PRIMAL_BATCH_DRAW_DIR"); root && *root) {
         const auto dir = std::filesystem::path(root) / (device.GetPlatform() == RHIPlatform::Metal ? "metal" : "vulkan");
         std::filesystem::create_directories(dir);
-        for (u32 i = 0; i < 2; ++i) {
-            const std::string name = i ? "batched" : "reference";
+        constexpr const char* names[] = {"reference", "batched", "history", "held", "recovered"};
+        for (u32 i = 0; i < std::size(frames); ++i) {
+            const std::string name = names[i];
             const auto write = [&](const char* extension, const auto& pixels) {
                 std::ofstream file(dir / (name + extension), std::ios::binary);
                 file.write(reinterpret_cast<const char*>(pixels.data()), sizeof(pixels));
@@ -515,6 +544,22 @@ static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cu
     constexpr float boundary = 100.0f / 99.9f * (1.0f - 0.1f / 6.0f);
     TEST_ASSERT(batched.visibility[center] && (batched.visibility[center] >> 8) < 3 &&
                 batched.depth[center] < boundary, "Near sphere wins the overlap after the far draw");
+    const auto& history = frames[2];
+    const auto& held = frames[3];
+    const auto& recovered = frames[4];
+    TEST_ASSERT(std::memcmp(&history, &batched, sizeof(Frame)) == 0,
+                "Culling against the preceding HZB preserves both visible silhouettes");
+    TEST_ASSERT(std::memcmp(&held, &history, sizeof(Frame)) == 0,
+                "Rejected draw leaves all prior IDs, depths and colors untouched");
+    const u32 centerCluster = recovered.visibility[center] >> 8;
+    TEST_ASSERT(centerCluster >= 3 && centerCluster < 6 && (recovered.visibility[center] & 255u) &&
+                recovered.depth[center] > held.depth[center] && recovered.depth[center] < 1.0f &&
+                (recovered.albedo[center] & 0x00FFFFFFu) == 0x0000FFu,
+                "Restored tail draws the blue sphere at the new camera center");
+    constexpr u32 left = (H / 2) * W + W / 4;
+    TEST_ASSERT(recovered.visibility[left] && (recovered.visibility[left] >> 8) < 3 &&
+                recovered.depth[left] < boundary && (recovered.albedo[left] & 0x00FFFFFFu) == 0xFF0000u,
+                "Restored first batch still draws the red sphere at left");
     return TestResult::Passed;
 }
 
@@ -665,11 +710,10 @@ static TestResult TestGPUCullingPageDraw(RHIPlatform platform, DrawFixture mode 
     TEST_ASSERT(snap.GetInstanceCount() >= 1, "snapshot has 1+ instance");
 
     // 6b. Depth texture + HZBSystem for occlusion culling.
-    // 256×256 matches Test 1 dimensions. Camera at z=5 with sphere radius=1
-    // fills the near field. Clear to the far plane so Stage5 sees no occluder.
-    constexpr u32 kDepthW = 256, kDepthH = 256;
+    // Mip zero is a 1:1 copy. The first clear and subsequent GBuffer depths
+    // must both match the HZB dimensions.
     TextureDesc depthDesc{
-        {kDepthW, kDepthH, 1}, 1, 1,
+        {W, H, 1}, 1, 1,
         DataFormat::D32_Float,
         TextureType::Texture2D,
         TextureUsage::DepthStencil | TextureUsage::CopySource | TextureUsage::ShaderResource,
@@ -681,8 +725,8 @@ static TestResult TestGPUCullingPageDraw(RHIPlatform platform, DrawFixture mode 
 
     HZBSystem hzb;
     HZBSystem::Config hzbCfg{};
-    hzbCfg.max_width = kDepthW;
-    hzbCfg.max_height = kDepthH;
+    hzbCfg.max_width = W;
+    hzbCfg.max_height = H;
     hzbCfg.min_mip_size = 8;
     hzbCfg.enable_compression = false;
     hzbCfg.generate_on_gpu = true;
@@ -900,7 +944,7 @@ static TestResult TestGPUCullingPageDraw(RHIPlatform platform, DrawFixture mode 
     };
 
     if (batchDraw) {
-        const auto result = CheckBatchedDraw<W, H>(*fx.base, cull, gpuDraw, snap, viewMat, projMat);
+        const auto result = CheckBatchedDraw<W, H>(*fx.base, cull, hzb, gpuDraw, snap, viewMat, projMat);
         shutdownFixture();
         TEST_ASSERT(fx.base->WaitIdleConfirmed() && fx.base->IsValid(), "Batch fixture drain");
         TEST_ASSERT(instance_count == 6, "Reference draw includes six visible clusters");

@@ -117,6 +117,7 @@ void MetalCommandBuffer::destroyImpl() {
 }
 
 bool MetalCommandBuffer::resetImpl() {
+    renderPassFailed_ = false;
     if (!uploads_.empty()) static_cast<MetalDevice&>(device_).GetStagingAllocator().Cancel(uploads_);
     // Release existing resources but keep the object ready for Begin()
     // Do NOT call destroyImpl() as it destroys the guardEventHandle_ which is needed for reuse
@@ -238,7 +239,7 @@ bool MetalCommandBuffer::endImpl() {
         pool_ = nullptr;
     }
     
-    return true;
+    return !renderPassFailed_;
 }
 
 bool MetalCommandBuffer::submitImpl(u32 waitFlags) {
@@ -503,6 +504,26 @@ void MetalCommandBuffer::trackRenderEncoder(MTL::RenderPassDescriptor* passDesc,
     }
 }
 
+// A later encoder cannot repair an omitted pass. Reject the recording
+// at End, before any command, upload or fence from it can be submitted.
+void MetalCommandBuffer::failRenderPass(const char* reason) {
+    renderPassFailed_ = true;
+    if (encoderTimestamps_) encoderTimestamps_->complete = false;
+    PRIMAL_LOG_STREAM(Error, "RHI") << "[MetalCommandBuffer] " << reason << std::endl;
+}
+
+bool MetalCommandBuffer::bindRenderEncoder(MTL::RenderCommandEncoder* encoder) {
+    if (!encoder) {
+        failRenderPass("Failed to create render command encoder");
+        return false;
+    }
+    currentEncoder_ = encoder;
+    currentEncoderType_ = EncoderType::Render;
+    renderPSOBound_ = false;
+    currentGraphicsPipeline_ = handles::INVALID_PIPELINE;
+    return true;
+}
+
 void MetalCommandBuffer::BeginRenderPass(const RenderPassDesc& desc) {
     static int passCount = 0;
     passCount++;
@@ -562,7 +583,8 @@ void MetalCommandBuffer::BeginRenderPass(const RenderPassDesc& desc) {
                     ));
                 }
             } else {
-                 PRIMAL_LOG_STREAM(Error, "RHI") << "[MetalCommandBuffer] Failed to bind color attachment " << i << ": Texture or NativeTexture is null" << std::endl;
+                failRenderPass("Missing color attachment texture");
+                return;
             }
         }
     }
@@ -593,6 +615,9 @@ void MetalCommandBuffer::BeginRenderPass(const RenderPassDesc& desc) {
                 case StoreAction::DontCare: metalStoreAction = MTL::StoreActionDontCare; break;
             }
             da->setStoreAction(metalStoreAction);
+        } else {
+            failRenderPass("Missing depth attachment texture");
+            return;
         }
     }
 
@@ -620,28 +645,9 @@ void MetalCommandBuffer::BeginRenderPass(const RenderPassDesc& desc) {
     
     if (encoderTimestamps_) trackRenderEncoder(passDesc, desc);
 
-    if (mtlCommandBuffer_) {
-                MTL::RenderCommandEncoder* encoder = mtlCommandBuffer_->renderCommandEncoder(passDesc);
-                if (!encoder) {
-                    if (encoderTimestamps_) encoderTimestamps_->complete = false;
-                    PRIMAL_LOG_STREAM(Error, "RHI") << "[MetalCommandBuffer] Failed to create render command encoder!" << std::endl;
-                    if (passDesc->colorAttachments()->object(0)->texture() == nullptr) {
-                         PRIMAL_LOG_STREAM(Error, "RHI") << "  Color Attachment 0 texture is null" << std::endl;
-                    }
-                }
-                currentEncoder_ = encoder;
-                currentEncoderType_ = EncoderType::Render;
-    renderPSOBound_ = false;
-    currentGraphicsPipeline_ = handles::INVALID_PIPELINE;
-                
-                // Initial state setup (viewport, scissor)
-                SetViewport(desc.viewport);
-                SetScissor(desc.scissor);
-            } else {
-                PRIMAL_LOG_STREAM(Error, "RHI") << "[MetalCommandBuffer] mtlCommandBuffer_ is null in BeginRenderPass!" << std::endl;
-            }
-    
-    // Descriptor is autoreleased
+    if (!bindRenderEncoder(mtlCommandBuffer_ ? mtlCommandBuffer_->renderCommandEncoder(passDesc) : nullptr)) return;
+    SetViewport(desc.viewport);
+    SetScissor(desc.scissor);
 }
 
 void MetalCommandBuffer::BeginRenderPass(RenderPassHandle renderPass) {
@@ -652,13 +658,13 @@ void MetalCommandBuffer::BeginRenderPass(RenderPassHandle renderPass) {
     MetalDevice& metalDevice = static_cast<MetalDevice&>(device_);
     MetalRenderPass* pass = metalDevice.GetRenderPass(renderPass);
     if (!pass) {
-        PRIMAL_LOG_STREAM(Error, "RHI") << "[MetalCommandBuffer] Invalid RenderPass handle" << std::endl;
+        failRenderPass("Invalid RenderPass handle");
         return;
     }
 
     MTL::RenderPassDescriptor* passDesc = pass->GetNativeRenderPassDescriptor();
     if (!passDesc) {
-        PRIMAL_LOG_STREAM(Error, "RHI") << "[MetalCommandBuffer] Failed to get native RenderPass descriptor" << std::endl;
+        failRenderPass("Missing native RenderPass descriptor");
         return;
     }
 
@@ -669,23 +675,9 @@ void MetalCommandBuffer::BeginRenderPass(RenderPassHandle renderPass) {
             trackRenderEncoder(passDesc, pass->GetDesc());
         }
         MTL::RenderCommandEncoder* encoder = mtlCommandBuffer_->renderCommandEncoder(passDesc);
-        if (encoderTimestamps_) {
-            passDesc->release();
-            if (!encoder) encoderTimestamps_->complete = false;
-        }
-        currentEncoder_ = encoder;
-        currentEncoderType_ = EncoderType::Render;
-    renderPSOBound_ = false;
-    currentGraphicsPipeline_ = handles::INVALID_PIPELINE;
-
-        if (!encoder) {
-            static int nullEncoderCount = 0;
-            nullEncoderCount++;
-            if (nullEncoderCount <= 3) {
-                PRIMAL_LOG_STREAM(Error, "RHI") << "[MetalCommandBuffer] CRITICAL: renderCommandEncoder returned nilULL!" << std::endl;
-                PRIMAL_LOG_STREAM(Error, "RHI") << "  This means the render pass will be completely silent (no draws, no depth writes)." << std::endl;
-            }
-        } else {
+        if (encoderTimestamps_) passDesc->release();
+        if (!bindRenderEncoder(encoder)) return;
+        {
             // DIAGNOSTIC: Check ALL attachments in the descriptor
             static int okCount = 0;
             okCount++;
@@ -716,6 +708,8 @@ void MetalCommandBuffer::BeginRenderPass(RenderPassHandle renderPass) {
         const auto& desc = pass->GetDesc();
         SetViewport(desc.viewport);
         SetScissor(desc.scissor);
+    } else {
+        failRenderPass("Missing command buffer");
     }
 }
 

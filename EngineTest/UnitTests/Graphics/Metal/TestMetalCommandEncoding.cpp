@@ -1,4 +1,8 @@
 #include "../../TestFramework.h"
+#include <algorithm>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include "Graphics/RHI/Platforms/Metal/MetalDevice.h"
 #include "Graphics/RHI/Platforms/Metal/MetalCommandBuffer.h"
 #include "Graphics/RHI/Platforms/Metal/MetalBuffer.h"
@@ -50,8 +54,6 @@ private:
         // 2. 准备 RenderPassDesc
         RenderPassDesc passDesc;
         RenderPassDesc::Attachment colorAtt;
-        // 这里我们不需要真正的 Texture，只要 RenderPass 不崩溃即可
-        // 但 Metal 可能会校验 Texture 是否存在。为了稳妥，创建一个简单的 Texture。
         
         TextureDesc texDesc;
         texDesc.type = TextureType::Texture2D;
@@ -82,34 +84,65 @@ private:
         passDesc.scissor.offset = { 0, 0 };
         passDesc.scissor.extent = { 256, 256 };
 
-        // 3. 编码 RenderPass
-        cmdBuffer->Begin();
-        std::cout << "[Test] CommandBuffer Begin called" << std::endl;
+        constexpr size_t pixels = 256 * 256;
+        BufferDesc rb{};
+        constexpr size_t bytes = pixels * 4;
+        rb.size = bytes * 3;
+        rb.type = BufferType::Raw;
+        rb.memoryUsage = GPUMemoryUsage::Readback;
+        const auto readback = device_->CreateBuffer(rb);
+        TEST_ASSERT_NE(readback, handles::INVALID_RESOURCE, "Create pass readback");
+        auto clear = [&](float r, float g, float b) {
+            passDesc.colorAttachments[0].clearValue = ClearValue{prism::math::v4{r, g, b, 1.f}};
+            cmdBuffer->BeginRenderPass(passDesc);
+            cmdBuffer->SetViewport(passDesc.viewport);
+            cmdBuffer->SetScissor(passDesc.scissor);
+            cmdBuffer->EndRenderPass();
+        };
+        size_t frame = 0;
+        auto finish = [&](const char* name, uint32_t expected) {
+            BufferTextureCopyRegion copy{};
+            copy.bufferOffset = frame * bytes;
+            copy.imageSubresource = {0, 0, 1};
+            copy.imageExtent = {256, 256, 1};
+            cmdBuffer->CopyTextureToBuffer(texHandle, readback, &copy, 1);
+            QueueSubmitInfo info{};
+            info.cmdBuffer = cmdBufferHandle;
+            if (!cmdBuffer->End() || !device_->Submit(info) || !cmdBuffer->WaitForCompletion()) return false;
+            const auto* mapped = static_cast<const uint32_t*>(device_->MapBuffer(readback));
+            if (!mapped) return false;
+            const auto* data = mapped + frame++ * pixels;
+            bool ok = std::all_of(data, data + pixels, [expected](uint32_t v) { return v == expected; });
+            if (const auto* root = std::getenv("PRIMAL_METAL_PASS_DIR"); root && *root) {
+                std::ofstream file(std::filesystem::path(root) / name, std::ios::binary);
+                file.write(reinterpret_cast<const char*>(data), bytes);
+                file.close();
+                ok &= file.good();
+            }
+            device_->UnmapBuffer(readback);
+            return ok;
+        };
 
-        std::cout << "[Test] Calling BeginRenderPass" << std::endl;
-        cmdBuffer->BeginRenderPass(passDesc);
-        std::cout << "[Test] BeginRenderPass called" << std::endl;
-        
-        // 设置 Viewport 和 Scissor (已经在 BeginRenderPass 中自动设置，这里再次手动设置以验证)
-        cmdBuffer->SetViewport(passDesc.viewport);
-        cmdBuffer->SetScissor(passDesc.scissor);
+        TEST_ASSERT(cmdBuffer->Begin(), "Begin reference");
+        clear(1, 0, 0);
+        TEST_ASSERT(finish("before.rgba", 0xff0000ffu), "Reference red");
 
-        // Dummy Draw (没有绑定 Pipeline 和 Buffer，可能会有 Validation Error，但在 Unit Test 中只要不 Crash 就算通过)
-        // 注意：Metal 验证层可能会报错，但我们主要测试 CommandBuffer 的状态流转
-        // cmdBuffer->Draw(3, 0, 1, 0);
-        // std::cout << "[Test] Draw called" << std::endl;
-
+        // A missing middle pass rejects the entire recording. Neither green
+        // clear may reach the previous frame, even though the last pass is valid.
+        TEST_ASSERT(cmdBuffer->Reset() && cmdBuffer->Begin(), "Begin negative recording");
+        clear(0, 1, 0);
+        cmdBuffer->BeginRenderPass(handles::INVALID_RENDER_PASS);
         cmdBuffer->EndRenderPass();
-        std::cout << "[Test] EndRenderPass called" << std::endl;
+        clear(0, 1, 0);
+        TEST_ASSERT(!cmdBuffer->End(), "Missing pass accepted as a complete recording");
+        TEST_ASSERT(!cmdBuffer->Submit(), "Incomplete recording submitted");
+        TEST_ASSERT(cmdBuffer->Reset() && cmdBuffer->Begin(), "Read after rejection");
+        TEST_ASSERT(finish("held.rgba", 0xff0000ffu), "Rejected recording must preserve red");
 
-        cmdBuffer->End();
-        std::cout << "[Test] CommandBuffer End called" << std::endl;
-
-        // 4. 提交
-        QueueSubmitInfo submitInfo;
-        submitInfo.cmdBuffer = cmdBufferHandle;
-        device_->Submit(submitInfo);
-        std::cout << "[Test] Submit called" << std::endl;
+        TEST_ASSERT(cmdBuffer->Reset() && cmdBuffer->Begin(), "Begin retry");
+        clear(0, 0, 1);
+        TEST_ASSERT(finish("retry.rgba", 0xffff0000u), "Retry must replace red with blue");
+        device_->DestroyBuffer(readback);
         
         // 清理
         device_->DestroyTexture(texHandle);

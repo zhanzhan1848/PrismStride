@@ -21,6 +21,7 @@
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
 
 #include "../../Core/RHICommand.h"
+#include "VulkanStagingAllocator.h"
 
 namespace prism::graphics::rhi {
 
@@ -148,6 +149,7 @@ private:
     // P4c-F4: beginImpl/endImpl/resetImpl 维护 — 驱动 VulkanDevice 的
     // IsFrameRecording()(帧内上传走 staging 队列的分流依据)。
     bool            isRecording_{false};
+    VulkanStagingAllocator::BlitBatch stagedBlits_;
 
     // P4c-F7: secondary 状态(SECONDARY 级分配 + 继承 renderpass)
     bool            isSecondary_{false};

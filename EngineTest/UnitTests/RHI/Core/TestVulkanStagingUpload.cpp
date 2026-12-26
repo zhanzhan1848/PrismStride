@@ -366,6 +366,32 @@ TestResult TestFlushBlockingNoFrameContext() {
     return TestResult::Passed;
 }
 
+TestResult TestSingleSubmissionUpload() {
+    DeviceFixture fx;
+    TEST_ASSERT(fx.Init(), "Vulkan device init");
+    constexpr u32 side = 16;
+    auto tex = MakeTexture(fx, side, side, "SingleSubmission");
+    auto* texture = fx.vk->GetTexture(tex);
+    auto handle = fx.base->CreateCommandBuffer(CommandQueueType::Graphics);
+    auto* cmd = fx.vk->GetCommandBuffer(handle);
+    std::vector<u8> bytes(side * side * 4, 0x19);
+    TEST_ASSERT(texture && cmd && texture->UpdateData(bytes.data(), bytes.size(), 0), "seed old texture");
+
+    fx.base->BeginFrame();
+    TEST_ASSERT(cmd->Reset() && cmd->Begin(), "begin the frame's only graphics command");
+    for (size_t i = 0; i < bytes.size(); ++i) bytes[i] = static_cast<u8>(i * 17u);
+    TEST_ASSERT(texture->UpdateData(bytes.data(), bytes.size(), 0), "stage during recording");
+    TEST_ASSERT(cmd->End() && cmd->Submit(0) && cmd->WaitForCompletion(), "submit once");
+    fx.base->EndFrame();
+    fx.base->BeginFrame();
+    const auto actual = ReadbackTexture(fx, tex, side, side);
+    fx.base->EndFrame();
+    fx.base->DestroyCommandBuffer(handle);
+    fx.base->DestroyTexture(tex);
+    TEST_ASSERT(actual == bytes, "the next frame must see the staged payload after pool rotation");
+    return TestResult::Passed;
+}
+
 // The same two writes run twice. Reserve unused address space (no extra GPU
 // work) so only the second write overflows, with the first blit still pending.
 TestResult TestAuditUploadPair() {
@@ -402,9 +428,9 @@ TestResult TestAuditUploadPair() {
         TEST_ASSERT(payload->UpdateData(data.data(), bigBytes, 0), "second upload");
         TEST_ASSERT(pool.HasPendingBlits() == !force && vcmd->End(), "pending normal or drained overflow");
         if (!force) {
-            // Nothing was encoded in the first recording. The next Begin
-            // consumes both pending blits in one actual queue submission.
-            TEST_ASSERT(vcmd->Reset() && vcmd->Begin() && !pool.HasPendingBlits() && vcmd->End(), "encode pair");
+            // Cancelling the primary must requeue its two uploads in order.
+            TEST_ASSERT(!pool.HasPendingBlits() && vcmd->Reset() && pool.HasPendingBlits(), "requeue cancelled pair");
+            TEST_ASSERT(vcmd->Begin() && !pool.HasPendingBlits() && vcmd->End(), "encode pair");
             audit->command = &audit->ring;
             TEST_ASSERT(vcmd->Submit(0) && vcmd->WaitForCompletion(), "fenced upload");
             audit->command = nullptr;
@@ -598,6 +624,7 @@ void RegisterVulkanStagingUploadTests() {
     suite->AddTestCase(TestCase("RollingGradient300Frames",   TestRollingGradient300Frames));
     suite->AddTestCase(TestCase("OverflowFallback",           TestOverflowFallback));
     suite->AddTestCase(TestCase("FlushBlockingNoFrameContext", TestFlushBlockingNoFrameContext));
+    suite->AddTestCase(TestCase("SingleSubmissionUpload", TestSingleSubmissionUpload));
     suite->AddTestCase(TestCase("StagingBudgetPolicy",        TestStagingBudgetPolicy));
     suite->AddTestCase(TestCase("NonCoherentFlushProbe",      TestNonCoherentFlushProbe));
     suite->AddTestCase(TestCase("NonCoherentTimeoutQuarantine", TestNonCoherentTimeoutQuarantine));

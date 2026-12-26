@@ -121,6 +121,10 @@ TestResult TestExactComputeView() {
     b.descriptorCount = 1;
     b.flags = b.flags | DescriptorBindingFlags::PartiallyBound;
     TEST_ASSERT(!UsesExactComputeView(b), "no mixed flags");
+    b.flags = DescriptorBindingFlags::ExactAccess | DescriptorBindingFlags::WritableStorage;
+    TEST_ASSERT(!UsesExactComputeView(b) &&
+                (b.flags & DescriptorBindingFlags::WritableStorage) != DescriptorBindingFlags::None,
+                "a graphics storage write must remain distinct from the scalar compute policy");
     b.flags = DescriptorBindingFlags::ExactAccess;
     b.stageFlags = ShaderStage::Compute | ShaderStage::Vertex;
     TEST_ASSERT(!UsesExactComputeView(b), "no mixed visibility");

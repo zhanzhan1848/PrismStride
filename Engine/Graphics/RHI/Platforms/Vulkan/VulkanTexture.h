@@ -96,6 +96,10 @@ public:
     void SetMipLayout(u32 mip, VkImageLayout l) {
         if (mip < mipLayouts_.size()) mipLayouts_[mip] = l;
     }
+    void SetUploadLayout(u32 mip, VkImageLayout layout) {
+        if (mipLayouts_.empty()) SetCurrentLayout(layout);
+        else SetMipLayout(mip, layout);
+    }
 
     /// 该纹理应使用的 image aspect mask — 深度格式(DEPTH 或 DEPTH+STENCIL)返回
     /// `VK_IMAGE_ASPECT_DEPTH_BIT`,其它返回 `VK_IMAGE_ASPECT_COLOR_BIT`。

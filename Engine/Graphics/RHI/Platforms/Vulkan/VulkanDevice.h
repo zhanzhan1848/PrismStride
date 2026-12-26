@@ -124,7 +124,7 @@ public:
 
     /// P4c-F4: 当前是否有 VulkanCommandBuffer 处于 recording 状态
     /// (beginImpl ++, endImpl/resetImpl --)。纹理 updateData 等上传路径据此
-    /// 分流:帧内走 staging 队列(下一 cmdbuf Begin 编码,零逐次等待),
+    /// 分流:帧内走 staging 队列(primary 在 Begin 和 End 编码，零逐次等待),
     /// 无帧上下文走同步 one-shot(资产加载期语义)。
     bool IsFrameRecording() const { return recordingCount_.load() > 0; }
     void IncrementRecording() { recordingCount_.fetch_add(1); }

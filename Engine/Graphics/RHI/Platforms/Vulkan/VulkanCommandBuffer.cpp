@@ -32,6 +32,7 @@
 #include <fstream>
 #include <mutex>
 #include <unordered_set>
+#include <utility>
 
 namespace prism::graphics::rhi {
 
@@ -53,6 +54,10 @@ VulkanCommandBuffer::VulkanCommandBuffer(VulkanCommandBuffer&& other) noexcept
       cmdBuffer_(other.cmdBuffer_),
       submitFence_(other.submitFence_),
       queueFamily_(other.queueFamily_),
+      externalFenceSignaled_(other.externalFenceSignaled_),
+      externalFence_(other.externalFence_),
+      isRecording_(std::exchange(other.isRecording_, false)),
+      stagedBlits_(std::move(other.stagedBlits_)),
       scope_(other.scope_),
       rasterAuditPipeline_(other.rasterAuditPipeline_),
       rasterAuditSerial_(other.rasterAuditSerial_) {
@@ -73,6 +78,10 @@ VulkanCommandBuffer& VulkanCommandBuffer::operator=(VulkanCommandBuffer&& other)
         cmdBuffer_ = other.cmdBuffer_;
         submitFence_ = other.submitFence_;
         queueFamily_ = other.queueFamily_;
+        externalFenceSignaled_ = other.externalFenceSignaled_;
+        externalFence_ = other.externalFence_;
+        isRecording_ = std::exchange(other.isRecording_, false);
+        stagedBlits_ = std::move(other.stagedBlits_);
         scope_ = other.scope_;
         rasterAuditPipeline_ = other.rasterAuditPipeline_;
         rasterAuditSerial_ = other.rasterAuditSerial_;
@@ -161,6 +170,14 @@ bool VulkanCommandBuffer::Initialize() {
 
 void VulkanCommandBuffer::destroyImpl() {
     VulkanDevice& vk = static_cast<VulkanDevice&>(device_);
+    if (isRecording_) {
+        isRecording_ = false;
+        vk.DecrementRecording();
+    }
+    // The device destroys submitted commands only after their fence or shutdown idle.
+    if (!stagedBlits_.empty())
+        vk.GetStagingAllocator().FinishBlits(stagedBlits_, state_ == CommandBufferState::Executed ||
+                                                          state_ == CommandBufferState::Submitted);
     VkDevice dev = vk.GetNativeDevice();
     if (submitFence_ != VK_NULL_HANDLE) {
         hangdiag::RetireFence(submitFence_);
@@ -180,6 +197,7 @@ void VulkanCommandBuffer::destroyImpl() {
 bool VulkanCommandBuffer::resetImpl() {
     if (cmdBuffer_ == VK_NULL_HANDLE) return false;
     VkDevice dev = static_cast<VulkanDevice&>(device_).GetNativeDevice();
+    if (!stagedBlits_.empty() && state_ == CommandBufferState::Submitted && !IsSubmitFinished()) return false;
 
     // P4c-F4: recording 中被 Reset 视为放弃录制,回退计数
     if (isRecording_) {
@@ -194,6 +212,9 @@ bool VulkanCommandBuffer::resetImpl() {
         return false;
     }
 
+    if (!stagedBlits_.empty())
+        static_cast<VulkanDevice&>(device_).GetStagingAllocator().FinishBlits(
+            stagedBlits_, state_ == CommandBufferState::Submitted || state_ == CommandBufferState::Executed);
     // Reset fence too (so next Submit can ping it)
     if (submitFence_ != VK_NULL_HANDLE) {
         vkResetFences(dev, 1, &submitFence_);
@@ -242,12 +263,16 @@ bool VulkanCommandBuffer::beginImpl() {
         // P4c-F4 接线:帧首把 staging 队列的 pending blits 编码进本 cmdbuf
         // (用户 pass 之前 — 对齐 Metal "单 blit encoder 前置" 语义)。
         // 帧内 Queue 的上传由此落 GPU,消除逐次 fence 等待。
-        static_cast<VulkanDevice&>(device_).GetStagingAllocator().EncodePendingBlits(cmdBuffer_);
+        static_cast<VulkanDevice&>(device_).GetStagingAllocator().EncodePendingBlits(cmdBuffer_, stagedBlits_);
     }
     return true;
 }
 
 bool VulkanCommandBuffer::endImpl() {
+    // A primary may be the only command in a frame. Include uploads queued
+    // while recording in its fence, before rotating to the next staging page.
+    if (!isSecondary_ && scope_ != Scope::RenderPass)
+        static_cast<VulkanDevice&>(device_).GetStagingAllocator().EncodePendingBlits(cmdBuffer_, stagedBlits_);
     VkResult res = vkEndCommandBuffer(cmdBuffer_);
     if (res != VK_SUCCESS) {
         PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanCommandBuffer] vkEndCommandBuffer failed: " << res << std::endl;
@@ -261,9 +286,10 @@ bool VulkanCommandBuffer::endImpl() {
 }
 
 bool VulkanCommandBuffer::IsSubmitFinished() const {
-    if (submitFence_ == VK_NULL_HANDLE) return true;
+    const VkFence fence = externalFenceSignaled_ ? externalFence_ : submitFence_;
+    if (fence == VK_NULL_HANDLE) return true;
     const VulkanDevice& vk = static_cast<const VulkanDevice&>(device_);
-    return vkGetFenceStatus(vk.GetNativeDevice(), submitFence_) == VK_SUCCESS;
+    return vkGetFenceStatus(vk.GetNativeDevice(), fence) == VK_SUCCESS;
 }
 
 bool VulkanCommandBuffer::submitImpl(u32 /*waitFlags*/) {
@@ -302,6 +328,7 @@ bool VulkanCommandBuffer::submitImpl(u32 /*waitFlags*/) {
         const auto resetResult = vkResetFences(vk.GetNativeDevice(), 1, &submitFence_);
         if (upload_audit::active && upload_audit::active->command && resetResult != VK_SUCCESS)
             ++upload_audit::active->errors;
+        if (resetResult != VK_SUCCESS) return false;
     }
 
     auto* audit = upload_audit::active ? upload_audit::active->command : nullptr;
@@ -312,10 +339,19 @@ bool VulkanCommandBuffer::submitImpl(u32 /*waitFlags*/) {
         PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanCommandBuffer] vkQueueSubmit failed" << std::endl;
         return false;
     }
+    // Executed -> Begin can reuse a device-submitted command without Reset.
+    // This submission signalled our own fence, not the prior external fence.
+    externalFenceSignaled_ = false;
+    externalFence_ = VK_NULL_HANDLE;
     return true;
 }
 
 bool VulkanCommandBuffer::waitForCompletionImpl() {
+    const auto finish = [this](bool completed) {
+        if (completed && !stagedBlits_.empty())
+            static_cast<VulkanDevice&>(device_).GetStagingAllocator().FinishBlits(stagedBlits_, true);
+        return completed;
+    };
     // T4.6.5 part 30.6 (X7 fix): if the last device->Submit used an external
     // signalFence, this cmd buffer's internal submitFence_ was NOT signaled
     // by that submit. Caller's WaitForSync(external_fence) is authoritative;
@@ -330,24 +366,24 @@ bool VulkanCommandBuffer::waitForCompletionImpl() {
         // R10 taskC：门控时改用有界轮询（超时/lost 在内部终止进程），
         // 门控关闭时保持原 5s 超时单次调用逐字节不变。
         if (hangdiag::Enabled())
-            return hangdiag::BoundedWaitFence(extDev, "VulkanCommandBuffer::WaitForCompletion(external)", externalFence_);
+            return finish(hangdiag::BoundedWaitFence(extDev, "VulkanCommandBuffer::WaitForCompletion(external)", externalFence_));
         VkResult extRes = vkWaitForFences(extDev, 1, &externalFence_, VK_TRUE, 5ULL * 1000ULL * 1000ULL * 1000ULL);
         if (extRes == VK_TIMEOUT) {
             PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanCommandBuffer] External fence WaitForCompletion TIMEOUT (5s)" << std::endl;
         }
         if (extRes == VK_ERROR_DEVICE_LOST) hangdiag::ReportDeviceLost("VulkanCommandBuffer::WaitForCompletion(external)", extRes);
-        return extRes == VK_SUCCESS;
+        return finish(extRes == VK_SUCCESS);
     }
 
     VkDevice dev = static_cast<VulkanDevice&>(device_).GetNativeDevice();
     if (submitFence_ == VK_NULL_HANDLE) return false;
     if (hangdiag::Enabled())
-        return hangdiag::BoundedWaitFence(dev, "VulkanCommandBuffer::WaitForCompletion", submitFence_);
+        return finish(hangdiag::BoundedWaitFence(dev, "VulkanCommandBuffer::WaitForCompletion", submitFence_));
     auto* audit = upload_audit::active ? upload_audit::active->command : nullptr;
     const auto start = upload_audit::Start(audit);
     VkResult res = vkWaitForFences(dev, 1, &submitFence_, VK_TRUE, 5ULL * 1000ULL * 1000ULL * 1000ULL);
     if (audit) upload_audit::Record(audit->fence, start, res);
-    if (res == VK_SUCCESS) return true;
+    if (res == VK_SUCCESS) return finish(true);
     if (res == VK_TIMEOUT) {
         PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanCommandBuffer] WaitForCompletion TIMEOUT (5s)" << std::endl;
         return false;
@@ -747,18 +783,74 @@ void VulkanCommandBuffer::GenerateMipmaps(ResourceHandle texture) {
     UpdateStats(CommandType::GenerateMipmaps);
 }
 
+namespace {
+struct BufferScope {
+    VkPipelineStageFlags stages;
+    VkAccessFlags access;
+};
+
+BufferScope bufferScope(ResourceState state, VkBufferUsageFlags usage) {
+    constexpr auto shaders = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    switch (state) {
+        case ResourceState::CopySource:
+            return {VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT};
+        case ResourceState::CopyDest:
+            return {VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT};
+        case ResourceState::IndirectArgument:
+            return {VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT};
+        case ResourceState::UnorderedAccess:
+            return {shaders, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
+        case ResourceState::ShaderResource: {
+            // RHI has no separate vertex, index or constant read states.
+            // A storage buffer can also be consumed by vertex input.
+            BufferScope read{shaders, VK_ACCESS_SHADER_READ_BIT};
+            if (usage & VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) read.access |= VK_ACCESS_UNIFORM_READ_BIT;
+            if (usage & (VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT))
+                read.stages |= VK_PIPELINE_STAGE_VERTEX_INPUT_BIT;
+            if (usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) read.access |= VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+            if (usage & VK_BUFFER_USAGE_INDEX_BUFFER_BIT) read.access |= VK_ACCESS_INDEX_READ_BIT;
+            return read;
+        }
+        case ResourceState::General:
+            return {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
+        default:
+            // A newly allocated buffer has no image layout or declared previous GPU use.
+            return {};
+    }
+}
+} // namespace
+
 void VulkanCommandBuffer::InsertBarrier(const ResourceBarrier* barriers, u32 barrierCount) {
     if (!barriers || barrierCount == 0) return;
     VulkanDevice& vk = static_cast<VulkanDevice&>(device_);
 
-    // Buffer dependencies use explicit MemoryBarrier calls. Never interpret
-    // a buffer handle as an image from the independent texture pool.
+    std::vector<VkBufferMemoryBarrier> bufferBarriers;
+    VkPipelineStageFlags srcStages = 0, dstStages = 0;
     std::vector<VkImageMemoryBarrier> imgBarriers;
     imgBarriers.reserve(barrierCount);
 
     for (u32 i = 0; i < barrierCount; ++i) {
         const ResourceBarrier& rb = barriers[i];
-        if (rb.resourceType == ResourceType::Buffer) continue;
+        if (rb.resourceType == ResourceType::Buffer) {
+            VulkanBuffer* buf = vk.GetBuffer(rb.resource);
+            if (!buf || !buf->GetNativeBuffer()) continue;
+            const auto before = bufferScope(rb.beforeState, buf->UsageFlags());
+            const auto after = bufferScope(rb.afterState, buf->UsageFlags());
+            if (!before.stages || !after.stages) continue;
+            VkBufferMemoryBarrier b{};
+            b.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+            b.srcAccessMask = before.access;
+            b.dstAccessMask = after.access;
+            b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            b.buffer = buf->GetNativeBuffer();
+            b.size = VK_WHOLE_SIZE;
+            bufferBarriers.push_back(b);
+            srcStages |= before.stages;
+            dstStages |= after.stages;
+            continue;
+        }
         VulkanTexture* tex = vk.GetTexture(rb.resource);
         if (!tex) continue;
 
@@ -884,10 +976,11 @@ void VulkanCommandBuffer::InsertBarrier(const ResourceBarrier* barriers, u32 bar
         }
     }
 
-    if (!imgBarriers.empty()) {
-        vkCmdPipelineBarrier(cmdBuffer_,
-            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
-            0, nullptr, 0, nullptr,
+    // Maintain the existing image scopes for mixed batches.
+    if (!imgBarriers.empty()) srcStages = dstStages = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    if (!imgBarriers.empty() || !bufferBarriers.empty()) {
+        vkCmdPipelineBarrier(cmdBuffer_, srcStages, dstStages, 0,
+            0, nullptr, static_cast<u32>(bufferBarriers.size()), bufferBarriers.data(),
             static_cast<u32>(imgBarriers.size()), imgBarriers.data());
     }
     UpdateStats(CommandType::Barrier);

@@ -589,14 +589,12 @@ bool VulkanTexture::updateDataImpl(const void* data, u64 size, u64 offset) {
     // currentLayout_ → TRANSFER_DST → 拷贝 → 回 currentLayout_(UNDEFINED 时
     // 提升为用途位决定的回落布局——R11 前硬编码 SRO,对无 SAMPLED 位的深度图
     // 触发 VUID-01211)。
-    const VkImageLayout layoutBefore = currentLayout_;
+    VkImageLayout layoutBefore = GetMipLayout(0);
     const VkImageLayout layoutAfter =
         (layoutBefore != VK_IMAGE_LAYOUT_UNDEFINED && layoutBefore != VK_IMAGE_LAYOUT_PREINITIALIZED)
             ? layoutBefore : GetRestingLayout();
 
-    // === P4c-F4: 帧内模式 — staging 队列(下一 cmdbuf Begin 编码,零等待) ===
-    // 契约:帧内更新的数据在下一个 command buffer 开始时可见;需要本 cmdbuf
-    // 立即可见的调用方应使用无帧上下文的同步路径(资产加载期)。
+    // 录制中排队，primary End 编码，下一命令可见。布局随实际编码推进。
     auto* capture = upload_audit::active;
     auto* audit = capture && capture->fixture ? &capture->fallback : nullptr;
     if (vkDev.IsFrameRecording()) {
@@ -617,19 +615,17 @@ bool VulkanTexture::updateDataImpl(const void* data, u64 size, u64 offset) {
                                       /*currentLayout=*/layoutBefore,
                                       /*backLayout=*/layoutAfter,
                                       /*aspect=*/aspect,
-                                      /*texelSize=*/static_cast<u32>(bpt));
-            // P0-B 定位: 帧内上传 trace（谁在帧录制期上传纹理并留下
-            // TRANSFER_DST 中间态到下一 Begin 才闭合）
+                                      /*texelSize=*/static_cast<u32>(bpt), GetHandle());
             if (std::getenv("PRIMAL_RG_LAYOUT_TRACE")) {
                 fprintf(stderr, "[TEXUPLOAD] img=0x%llx name='%s' %ux%u deferred-upload\n",
                         (unsigned long long)(uintptr_t)vkImage_,
                         texDesc_.name.c_str(), width, height);
             }
-            SetCurrentLayout(layoutAfter);
             return true;
         }
         // overflow fallback:排干已 queue 数据后走一次性路径(README 记录)
-        staging.FlushBlocking();
+        if (!staging.FlushBlocking()) return false;
+        layoutBefore = GetMipLayout(0);
     }
 
     if (audit) {
@@ -665,6 +661,10 @@ bool VulkanTexture::updateDataImpl(const void* data, u64 size, u64 offset) {
     const auto copyStart = upload_audit::Start(audit);
     std::memcpy(stagingInfo.pMappedData, data, size);
     if (audit) upload_audit::Record(audit->copy, copyStart);
+    if (vmaFlushAllocation(allocator, stagingAlloc, 0, size) != VK_SUCCESS) {
+        vmaDestroyBuffer(allocator, stagingBuf, stagingAlloc);
+        return false;
+    }
 
     // 2. transient pool + one-shot cmdbuf(VulkanBuffer 慢路径同款)。
     VkCommandPoolCreateInfo pci{};
@@ -691,7 +691,12 @@ bool VulkanTexture::updateDataImpl(const void* data, u64 size, u64 offset) {
     bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     const auto beginResult = vkBeginCommandBuffer(cmd, &bi);
-    if (audit && beginResult != VK_SUCCESS) upload_audit::StopProbe("begin upload", beginResult);
+    if (beginResult != VK_SUCCESS) {
+        if (audit) upload_audit::StopProbe("begin upload", beginResult);
+        vkDestroyCommandPool(vkDevice, pool, nullptr);
+        vmaDestroyBuffer(allocator, stagingBuf, stagingAlloc);
+        return false;
+    }
 
     auto imageBarrier = [&](VkImageLayout oldL, VkImageLayout newL,
                             VkAccessFlags srcAccess, VkPipelineStageFlags srcStage,
@@ -760,26 +765,9 @@ bool VulkanTexture::updateDataImpl(const void* data, u64 size, u64 offset) {
                          VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
             break;
     }
-    const auto endResult = vkEndCommandBuffer(cmd);
-    if (audit && endResult != VK_SUCCESS) upload_audit::StopProbe("end upload", endResult);
+    if (!vkDev.GetStagingAllocator().SubmitBlocking(pool, cmd, stagingBuf, stagingAlloc, false)) return false;
 
-    // 3. submit + wait(同步语义:调用方期望返回后即可采样)。
-    VkSubmitInfo si{};
-    si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    si.commandBufferCount = 1;
-    si.pCommandBuffers = &cmd;
-    const auto submitStart = upload_audit::Start(audit);
-    const auto submitResult = vkQueueSubmit(vkDev.GetGraphicsQueue(), 1, &si, VK_NULL_HANDLE);
-    if (audit) upload_audit::Record(audit->submit, submitStart, submitResult);
-    const auto waitStart = upload_audit::Start(audit);
-    const auto waitResult = vkQueueWaitIdle(vkDev.GetGraphicsQueue());
-    if (audit) upload_audit::Record(audit->idle, waitStart, waitResult);
-
-    vkFreeCommandBuffers(vkDevice, pool, 1, &cmd);
-    vkDestroyCommandPool(vkDevice, pool, nullptr);
-    vmaDestroyBuffer(allocator, stagingBuf, stagingAlloc);
-
-    SetCurrentLayout(layoutAfter);
+    SetUploadLayout(0, layoutAfter);
     return true;
 }
 
@@ -875,12 +863,12 @@ bool VulkanTexture::updateRegion(const void* data, u64 size, const TextureRegion
     // 的深度图非法,VUID-01201/01211 家族) — 两者不能混用(旧实现把提升值同时
     // 当 old 传给首屏障,触发 validation "expects SHADER_READ_ONLY, got
     // UNDEFINED")。
-    const VkImageLayout layoutBefore = trackedLayout;
+    VkImageLayout layoutBefore = trackedLayout;
     const VkImageLayout layoutAfter =
         (trackedLayout != VK_IMAGE_LAYOUT_UNDEFINED && trackedLayout != VK_IMAGE_LAYOUT_PREINITIALIZED)
             ? trackedLayout : GetRestingLayout();
 
-    // === 帧内模式:staging 队列(下一 cmdbuf Begin 编码,零等待) ===
+    // 帧内模式同 UpdateData，布局随实际编码推进。
     if (vkDev.IsFrameRecording()) {
         VulkanStagingAllocator& staging = vkDev.GetStagingAllocator();
         VulkanStagingAllocator::Allocation alloc = staging.Allocate(size, 256);
@@ -894,12 +882,11 @@ bool VulkanTexture::updateRegion(const void* data, u64 size, const TextureRegion
                                       /*currentLayout=*/layoutBefore,
                                       /*backLayout=*/layoutAfter,
                                       /*aspect=*/aspect,
-                                      /*texelSize=*/static_cast<u32>(bpt));
-            if (mipLayouts_.empty()) SetCurrentLayout(layoutAfter);
-            else SetMipLayout(region.mipLevel, layoutAfter);
+                                      /*texelSize=*/static_cast<u32>(bpt), GetHandle());
             return true;
         }
-        staging.FlushBlocking();
+        if (!staging.FlushBlocking()) return false;
+        layoutBefore = GetMipLayout(region.mipLevel);
     }
 
     // === 立即模式:一次性 staging + one-shot cmdbuf(资产加载期语义) ===
@@ -921,6 +908,10 @@ bool VulkanTexture::updateRegion(const void* data, u64 size, const TextureRegion
         return false;
     }
     std::memcpy(stagingInfo.pMappedData, data, size);
+    if (vmaFlushAllocation(allocator, stagingAlloc, 0, size) != VK_SUCCESS) {
+        vmaDestroyBuffer(allocator, stagingBuf, stagingAlloc);
+        return false;
+    }
 
     VkCommandPoolCreateInfo pci{};
     pci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -945,7 +936,11 @@ bool VulkanTexture::updateRegion(const void* data, u64 size, const TextureRegion
     VkCommandBufferBeginInfo bi{};
     bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(cmd, &bi);
+    if (vkBeginCommandBuffer(cmd, &bi) != VK_SUCCESS) {
+        vkDestroyCommandPool(vkDevice, pool, nullptr);
+        vmaDestroyBuffer(allocator, stagingBuf, stagingAlloc);
+        return false;
+    }
 
     auto imageBarrier = [&](VkImageLayout oldL, VkImageLayout newL,
                             VkAccessFlags srcAccess, VkPipelineStageFlags srcStage,
@@ -988,47 +983,11 @@ bool VulkanTexture::updateRegion(const void* data, u64 size, const TextureRegion
                  VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                  VK_ACCESS_SHADER_READ_BIT,
                  VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-    vkEndCommandBuffer(cmd);
+    // Keep the per-region fence so the validation layer retires the command
+    // before the transient pool is destroyed, even at high upload rates.
+    if (!vkDev.GetStagingAllocator().SubmitBlocking(pool, cmd, stagingBuf, stagingAlloc, true)) return false;
 
-    // VT M0.9: 带 fence 提交再 vkWaitForFences — validation layer 的后台
-    // retire 线程在"无 fence submit + waitIdle + 立即 free transient pool"
-    // 高频序列下存在内部竞争(layer 内 QueueSubState::Retire 崩溃,80 次/帧
-    // 级上传可复现)。fence 信号强制 layer 同步完成 retire,再释放资源。
-    VkFence submitFence = VK_NULL_HANDLE;
-    VkFenceCreateInfo fci{};
-    fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-    if (vkCreateFence(vkDevice, &fci, nullptr, &submitFence) != VK_SUCCESS) {
-        submitFence = VK_NULL_HANDLE;
-    }
-    VkSubmitInfo si{};
-    si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    si.commandBufferCount = 1;
-    si.pCommandBuffers = &cmd;
-    vkQueueSubmit(vkDev.GetGraphicsQueue(), 1, &si, submitFence);
-    if (submitFence != VK_NULL_HANDLE) {
-        // R10 taskC：UINT64_MAX fence 等待在 device lost 后永不返回；
-        // PRIMAL_VK_HANG_DIAG=1 时改为有界轮询，门控关闭时原调用不变。
-        if (hangdiag::Enabled()) {
-            hangdiag::NoteSignalFence(submitFence);
-            hangdiag::BoundedWaitFence(vkDevice, "VulkanTexture.uploadFence", submitFence);
-        } else {
-            vkWaitForFences(vkDevice, 1, &submitFence, VK_TRUE, UINT64_MAX);
-        }
-    } else {
-        hangdiag::ScopedHangWatch wait("queueWaitIdle", "VulkanTexture.upload");
-        vkQueueWaitIdle(vkDev.GetGraphicsQueue());
-    }
-
-    vkFreeCommandBuffers(vkDevice, pool, 1, &cmd);
-    vkDestroyCommandPool(vkDevice, pool, nullptr);
-    if (submitFence != VK_NULL_HANDLE) {
-        hangdiag::RetireFence(submitFence);
-        vkDestroyFence(vkDevice, submitFence, nullptr);
-    }
-    vmaDestroyBuffer(allocator, stagingBuf, stagingAlloc);
-
-    if (mipLayouts_.empty()) SetCurrentLayout(layoutAfter);
-    else SetMipLayout(region.mipLevel, layoutAfter);
+    SetUploadLayout(region.mipLevel, layoutAfter);
     return true;
 }
 

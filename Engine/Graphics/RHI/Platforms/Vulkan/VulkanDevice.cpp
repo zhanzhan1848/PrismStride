@@ -363,8 +363,7 @@ bool VulkanDevice::WaitIdleConfirmed() const {
 void VulkanDevice::beginFrameImpl() {
     currentFrameIndex_.store((currentFrameIndex_.load() + 1) % desc_.maxFramesInFlight);
     hangdiag::NoteFrameBegin(memoryBudgetEnabled_ ? physicalDevice_ : VK_NULL_HANDLE);
-    // 每帧 BeginFrame 把当前 frame 的 staging pool bump offset 归零
-    // (上一帧的 blit 应已 submit 完成,frame N+MAX_FRAMES_IN_FLIGHT 的 pool 安全复用)
+    // The ring skips pages still owned by pending blits or recorded commands.
     stagingAllocator_.BeginFrame();
 
     // R12-3.4: 纹理 retire 队列的帧时钟无条件推进（RetireTexture 排入的槽位
@@ -912,8 +911,9 @@ void VulkanDevice::destroyCommandBufferImpl(CommandBufferHandle handle) {
     // test both destroy per-frame cmd buffers immediately after Submit — they
     // rely on the device layer to handle sync. Wait for the fence before
     // freeing; WaitForCompletion is a no-op if state_ != Submitted.
-    if (cmd->GetState() == rhi::CommandBufferState::Submitted) {
-        cmd->WaitForCompletion();
+    if (cmd->GetState() == rhi::CommandBufferState::Submitted && !cmd->WaitForCompletion()) {
+        PRIMAL_LOG_STREAM(Error, "RHI") << "Deferring Vulkan command destruction until submission completes";
+        return;
     }
     UnregisterCommandBuffer(handle);
     // VulkanCommandBuffer::~VulkanCommandBuffer 同步 vkDestroyFence/Pool — 因为命令缓冲内部

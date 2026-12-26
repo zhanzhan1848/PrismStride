@@ -21,6 +21,7 @@
 #include "Graphics/RHI/Platforms/Vulkan/VulkanBuffer.h"
 #include "Graphics/RHI/Platforms/Vulkan/VulkanTexture.h"
 #include "Graphics/RHI/Platforms/Vulkan/VulkanCommandBuffer.h"
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 #endif
@@ -49,10 +50,18 @@ struct VulkanDeviceFixture {
 };
 } // anonymous namespace
 
-// === 用例 1:CopyBuffer — Dynamic src 写入已知 pattern,拷贝到 Dynamic dst,读回对比 ===
+// === 用例 1:CopyBuffer — 同一命令写入并读取中间缓冲，核对逐字节结果及同步验证 ===
 TestResult TestVulkanCommandBufferCopyBuffer() {
+#if defined(_WIN32)
+    _putenv_s("PRIMAL_VULKAN_SYNC_VALIDATION", "1");
+#else
+    setenv("PRIMAL_VULKAN_SYNC_VALIDATION", "1", 1);
+#endif
     VulkanDeviceFixture fx;
     TEST_ASSERT_NOT_NULL(fx.vk, "VulkanDevice should be created");
+    TEST_ASSERT(fx.vk->HasActiveValidation() && fx.vk->SyncValidationEnabled(),
+                "Copy dependency requires active synchronization validation");
+    ResetVulkanValidationCounts();
 
     constexpr u64 kSize = 4096;
     BufferDesc sdesc{};
@@ -63,8 +72,11 @@ TestResult TestVulkanCommandBufferCopyBuffer() {
 
     ResourceHandle src = fx.base->CreateBuffer(sdesc);
     ResourceHandle dst = fx.base->CreateBuffer(sdesc);
+    sdesc.memoryUsage = GPUMemoryUsage::Static;
+    ResourceHandle intermediate = fx.base->CreateBuffer(sdesc);
     TEST_ASSERT(src != handles::INVALID_RESOURCE, "src buffer should be created");
     TEST_ASSERT(dst != handles::INVALID_RESOURCE, "dst buffer should be created");
+    TEST_ASSERT(intermediate != handles::INVALID_RESOURCE, "intermediate buffer should be created");
 
     // 写入 pattern — 每 4 字节递增
     std::vector<u32> pattern(kSize / 4);
@@ -85,7 +97,16 @@ TestResult TestVulkanCommandBufferCopyBuffer() {
 
     TEST_ASSERT(vcmd->Reset(), "Reset should succeed");
     TEST_ASSERT(vcmd->Begin(), "Begin should succeed");
-    vcmd->CopyBuffer(src, dst, 0, 0, kSize);
+    vcmd->CopyBuffer(src, intermediate, 0, 0, kSize);
+    ResourceBarrier barrier{};
+    barrier.resourceType = ResourceType::Buffer;
+    barrier.resource = intermediate;
+    barrier.beforeState = ResourceState::CopyDest;
+    barrier.afterState = ResourceState::CopySource;
+    vcmd->InsertBarrier(&barrier, 1);
+    vcmd->CopyBuffer(intermediate, dst, 0, 0, kSize);
+    vcmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Host,
+                        AccessFlag::TransferWrite, AccessFlag::HostRead);
     TEST_ASSERT(vcmd->End(), "End should succeed");
     TEST_ASSERT(vcmd->Submit(0), "Submit should succeed");
     TEST_ASSERT(vcmd->WaitForCompletion(), "WaitForCompletion should succeed within 5s");
@@ -101,7 +122,10 @@ TestResult TestVulkanCommandBufferCopyBuffer() {
 
     fx.base->DestroyCommandBuffer(cmd);
     fx.base->DestroyBuffer(src);
+    fx.base->DestroyBuffer(intermediate);
     fx.base->DestroyBuffer(dst);
+    TEST_ASSERT(VulkanSyncHazardCount() == 0 && VulkanValidationErrorCount() == 0,
+                "CopyDest to CopySource must make the intermediate write visible");
     return TestResult::Passed;
 }
 

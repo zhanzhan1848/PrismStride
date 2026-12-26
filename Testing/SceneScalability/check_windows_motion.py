@@ -24,13 +24,16 @@ def post_key(process, key, down):
         window = wintypes.HWND(hwnd)
         user.GetWindowThreadProcessId(window, ctypes.byref(pid))
         if pid.value == process.pid and process.poll() is None:
+            posted = ctypes.c_longlong()
+            if not ctypes.windll.kernel32.QueryPerformanceCounter(ctypes.byref(posted)):
+                raise ctypes.WinError()
             if not user.PostMessageW(window, 0x100 if down else 0x101, ord(key), 1 if down else 0xc0000001):
                 raise ctypes.WinError()
-            return
+            return posted.value
     raise RuntimeError('Missing owned Player window')
 
 
-def replay(process, log):
+def replay(process, log, warmup=0):
     # FlyCameraControls uses elapsed time even in fixed-step mode. Release by
     # displacement and wait for a settled recorded frame before the next key.
     deadline = time.monotonic() + 120
@@ -46,16 +49,20 @@ def replay(process, log):
                     return int(match[1]), float(match[2]), float(match[3])
             raise RuntimeError(f'Motion replay did not finish, see {log}')
 
+        posted = []
         frame, x, z = pose()
+        while frame < warmup:
+            frame, x, z = pose()
         for key in 'WSAD':
             settle = frame + STRIDE + 1
             while frame < settle:
                 frame, x, z = pose()
             start = (x, z)
-            post_key(process, key, True)
+            posted.append(post_key(process, key, True))
             while max(abs(x - start[0]), abs(z - start[1])) < .48:
                 frame, x, z = pose()
-            post_key(process, key, False)
+            posted.append(post_key(process, key, False))
+        return posted
 
 
 def verify(folder, backend):

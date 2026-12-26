@@ -1,4 +1,4 @@
-"""Match isolated AppKit movement presses to camera changes and first displayed Player frames.
+"""Match isolated movement presses to camera changes and first displayed Player frames.
 
 Use PRIMAL_PLAYER_PRESENT_TIMING=1, plus PRIMAL_VK_PRESENT_TIMING=1 on
 MoltenVK, and --clock-trace. The script expects separate press/release
@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 
 
-def check(directory, presses):
+def check(directory, presses, *, win32=None):
     log = (directory / 'player.log').read_text(errors='replace')
     rows = list(csv.DictReader((directory / 'clock.csv').read_text().splitlines()))
     if not rows or any(int(r['render_frame']) != i or r['render_ok'] != '1' or r['blit_ok'] != '1'
@@ -35,14 +35,16 @@ def check(directory, presses):
     polls = records('Player.InputPoll', 'edge')
     logic = records('Player.InputLogic', 'edge')
     frames = records('Player.InputFrame', 'render_frame')
-    displayed = records('WorldGI.Displayed', 'id')
+    # For Win32, PostMessage and PresentMon use raw QPC. The independently
+    # checked steady-clock event/poll fields never enter this subtraction.
+    displayed = records('WorldGI.Displayed', 'id') if win32 is None else win32['displayed_qpc']
     if (presses < 1 or events.keys() != set(range(1, 2 * presses + 1))
             or events.keys() != polls.keys() or events.keys() != logic.keys()):
         raise ValueError('Missing or coalesced movement edges')
     if frames.keys() != set(range(1, len(rows) + 1)) or not displayed.keys() <= frames.keys():
         raise ValueError('Camera or display report does not match submission trace')
 
-    times = {n: int(d['actual_ns']) for n, d in displayed.items()}
+    times = {n: int(d['actual_ns']) for n, d in displayed.items()} if win32 is None else displayed
     reversed_ids = sorted(n for n, t in times.items() if 0 < t <= times.get(n - 1, 0))
     edges = {}
     last_frame = 1
@@ -62,6 +64,12 @@ def check(directory, presses):
         event_ns = int(ev['event_ns'])
         if not (last_event < event_ns <= int(ev['pump_ns']) <= int(poll['poll_ns'])):
             raise ValueError(f'Invalid input timing at edge {edge}')
+        if win32 is not None:
+            post = win32['posted_qpc'][edge - 1]
+            if (ev.get('source') != 'win32_dispatch' or int(logic[edge]['keys']) != (1, 0, 4, 0, 2, 0, 8, 0)[edge - 1]
+                    or not 0 < post <= win32['present_qpc'][n] <= times[n]
+                    or (edge > 1 and post <= win32['posted_qpc'][edge - 2])):
+                raise ValueError(f'Unmatched Win32 message or Present at edge {edge}')
         edges[n] = edge
         last_frame, last_event = n, event_ns
         last_logic_frame, last_boundary = logic_frame, boundary
@@ -81,7 +89,15 @@ def check(directory, presses):
         moved = previous is not None and previous != position
         if not all(map(math.isfinite, position)) or moved != held:
             raise ValueError(f'Camera motion does not match input at frame {n}')
-        if held or edge:
+        if win32 is not None and (held or edge):
+            if not 0 < times.get(n - 1, 0) < times.get(n, 0):
+                raise ValueError(f'Missing or reversed screen time at frame {n}')
+            if edge and held:
+                ticks = times[n] - win32['posted_qpc'][edge - 1]
+                samples.append(dict(edge=edge, frame=n, step=int(current['logic_step']),
+                                    logic_input_frame=int(logic[edge]['render_frame']), positions=[previous, position],
+                                    latency_ms=ticks * 1000 / win32['qpc_hz']))
+        elif held or edge:
             actual_ns = times.get(n, 0)
             # Vulkan reports present IDs without a host submission time.
             report = displayed.get(n, {})
@@ -101,9 +117,10 @@ def check(directory, presses):
                                     event_ns=event_ns, actual_ns=actual_ns, latency_ms=(actual_ns - event_ns) / 1e6))
         previous = position
     ordered = sorted(s['latency_ms'] for s in samples)
+    expected = len(rows) if win32 is None else max(edges) - min(edges) + 2
     return dict(presses=samples, p95_ms=ordered[math.ceil(.95 * len(ordered)) - 1],
                 submitted=len(rows), displayed_reports=len(displayed),
-                skipped_reports=sum(t <= 0 for t in times.values()), missing_reports=len(rows) - len(times),
+                skipped_reports=sum(t <= 0 for t in times.values()), missing_reports=expected - len(times),
                 nonmonotonic_reports=reversed_ids)
 
 

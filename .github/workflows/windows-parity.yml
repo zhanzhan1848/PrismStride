@@ -134,7 +134,7 @@ on:
         type: boolean
         default: false
       player_display:
-        description: 'Measure fixed-step Player display intervals with PID-filtered PresentMon (requires existing ETW access)'
+        description: 'Measure display intervals with PresentMon (requires existing ETW access). With player_input also time a separate message replay.'
         type: boolean
         default: false
       player_input:
@@ -908,8 +908,10 @@ jobs:
             throw 'PresentMon release unavailable or hash mismatch'
           }
           $rc = 0
+          $motion = @()
+          if ('${{ inputs.player_input }}' -eq 'true') { $motion = @('--motion') }
           foreach ($api in 'd3d12', 'vulkan') {
-            python -B Testing/SceneScalability/check_windows_display.py $player ci-out/dynamic-gi/rooms $tool "ci-out/player-window/$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT/$api/display" $api
+            python -B Testing/SceneScalability/check_windows_display.py $player ci-out/dynamic-gi/rooms $tool "ci-out/player-window/$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT/$api/display" $api @motion
             if ($LASTEXITCODE -ne 0) { $rc = 1 }
           }
           exit $rc

@@ -35,6 +35,19 @@ class PlayerInputTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, reason):
                     check(root, 1)
 
+            # The Win32 window-message clock and the Player steady clock have
+            # unrelated epochs. Match the first moving frame to physical QPC.
+            trace = trace.replace('pump_ns=', 'source=win32_dispatch pump_ns=')
+            trace = trace.replace('boundary_steady_ns=300', 'keys=1 boundary_steady_ns=300')
+            trace = trace.replace('boundary_steady_ns=400', 'keys=0 boundary_steady_ns=400')
+            log.write_text('\n'.join(line for line in trace.splitlines() if 'WorldGI.Displayed' not in line))
+            qpc = dict(posted_qpc=[10100, 10300], present_qpc={2: 10120, 4: 10320}, qpc_hz=10000,
+                       displayed_qpc={1: 10050, 2: 10150, 3: 10250, 4: 10350})
+            self.assertEqual(check(root, 1, win32=qpc)['p95_ms'], 5)
+            qpc['present_qpc'][2] = 10099
+            with self.assertRaisesRegex(ValueError, 'Unmatched Win32'):
+                check(root, 1, win32=qpc)
+
 
 if __name__ == '__main__':
     unittest.main()

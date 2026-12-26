@@ -110,7 +110,7 @@ def collect(source, output):
         images(player, 'limit/100000/final/frame_*.png')
         summary(player / 'large/summary.json', 'backend status runs reason player_sha256 hud_sha256')
         summary(player / 'display/summary.json',
-                'backend measurement status reason exit_code p95_ms p95_absolute_noise_ms')
+                'backend measurement status reason exit_code p95_ms p95_absolute_noise_ms window_message_to_display_p95_ms')
 
         # Keep distributions, not timestamps, process IDs or local directory names.
         for folder in (player / 'submissions', source / 'player-timing' / run / api):

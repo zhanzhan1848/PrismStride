@@ -21,6 +21,7 @@ static constexpr u32 MAX_FRAMES = 3;
 static constexpr u32 MAX_SETS_PER_FRAME = 2;
 
 static PipelineHandle s_Pipeline = handles::INVALID_PIPELINE;
+static ShaderHandle s_Shader = handles::INVALID_SHADER;
 static PipelineLayoutHandle s_Layout = handles::INVALID_PIPELINE_LAYOUT;
 static DescriptorSetLayoutHandle s_DSL = handles::INVALID_RESOURCE;
 // Handles are u64 with INVALID == (u64)-1 — zero-init would read as a valid
@@ -144,6 +145,10 @@ static std::vector<u8> LoadShaderBytes(RHIPlatform platform, bool* outIsBinary) 
 }
 
 static bool EnsurePipeline(RHIDeviceBase& device, u32 width, u32 height) {
+    // A failed PSO creation may have left layouts and per-slot allocations.
+    if (s_Pipeline == handles::INVALID_PIPELINE &&
+        (s_Layout != handles::INVALID_PIPELINE_LAYOUT || s_DSL != handles::INVALID_DESCRIPTOR_SET_LAYOUT))
+        ShutdownTAAPass(device);
     // History textures must follow the render size — the output→history
     // BlitTexture is a 1:1 copy and validation-rejects mismatched extents.
     // destroyTextureImpl is GC-deferred, so destroying while the previous
@@ -212,6 +217,8 @@ static bool EnsurePipeline(RHIDeviceBase& device, u32 width, u32 height) {
     pipeDesc.layout = s_Layout;
     pipeDesc.threadGroupSize = {8, 8, 1};
     s_Pipeline = device.CreateComputePipeline(pipeDesc);
+    if (s_Pipeline != handles::INVALID_PIPELINE) s_Shader = cs;
+    else device.DestroyShader(cs);
 
     // Linear sampler no longer needed — sampleBilinear uses textureLoad only.
     // Keeping the field for ABI but not creating/binding the sampler.
@@ -664,6 +671,37 @@ void ResetTAAHistory() {
         s_RasterHistory[i] = {};
     }
     s_LastFrameIndex = ~0u;
+}
+
+void ShutdownTAAPass(RHIDeviceBase& device) {
+    for (u32 i = 0; i < MAX_FRAMES; ++i) {
+        for (auto& set : s_SetPool[i]) {
+            if (set != handles::INVALID_DESCRIPTOR_SET) device.DestroyDescriptorSet(set);
+            set = handles::INVALID_DESCRIPTOR_SET;
+        }
+        if (s_ParamsBuf[i] != handles::INVALID_RESOURCE) {
+            if (s_ParamsMapped[i]) device.UnmapBuffer(s_ParamsBuf[i]);
+            device.DestroyBuffer(s_ParamsBuf[i]);
+        }
+        if (s_HistoryTex[i] != handles::INVALID_RESOURCE) device.DestroyTexture(s_HistoryTex[i]);
+        if (s_OutputTex[i] != handles::INVALID_RESOURCE) device.DestroyTexture(s_OutputTex[i]);
+        s_ParamsBuf[i] = s_HistoryTex[i] = s_OutputTex[i] = handles::INVALID_RESOURCE;
+        s_ParamsMapped[i] = nullptr;
+        s_SetIndex[i] = 0;
+    }
+    if (s_Pipeline != handles::INVALID_PIPELINE) device.DestroyPipeline(s_Pipeline);
+    if (s_Shader != handles::INVALID_SHADER) device.DestroyShader(s_Shader);
+    if (s_Layout != handles::INVALID_PIPELINE_LAYOUT) device.DestroyPipelineLayout(s_Layout);
+    if (s_DSL != handles::INVALID_DESCRIPTOR_SET_LAYOUT) device.DestroyDescriptorSetLayout(s_DSL);
+    if (s_LinearSampler != handles::INVALID_SAMPLER) device.DestroySampler(s_LinearSampler);
+    s_Pipeline = handles::INVALID_PIPELINE;
+    s_Shader = handles::INVALID_SHADER;
+    s_Layout = handles::INVALID_PIPELINE_LAYOUT;
+    s_DSL = handles::INVALID_DESCRIPTOR_SET_LAYOUT;
+    s_LinearSampler = handles::INVALID_SAMPLER;
+    s_TexWidth = s_TexHeight = 0;
+    s_DiagnosticView = {};
+    ResetTAAHistory();
 }
 
 } // namespace prism::graphics::PostProcess

@@ -117,22 +117,18 @@ namespace prism::graphics::metal::taa
 
     bool initialize()
     {
-        return create_taa_texture(initial_dimensions) && 
+        dimensions = initial_dimensions;
+        return create_taa_texture(dimensions) &&
                 create_pipeline() && 
                 create_sampler();
     }
 
     void shutdown()
     {
-        if(prev_taa_texture.texture() != nullptr)
-        {
-            prev_taa_texture.texture()->release();
-        }
-
-        if(curr_taa_texture.texture() != nullptr)
-        {
-            curr_taa_texture.texture()->release();
-        }
+        // Drop the wrapper's reference too. The next device must not enqueue
+        // the old textures again when it creates its first history pair.
+        prev_taa_texture.release();
+        curr_taa_texture.release();
 
         if(taa_pipeline != nullptr)
         {

@@ -5,8 +5,12 @@
 namespace prism::graphics::rendergraph {
     class RenderGraph;
 }
+namespace prism::graphics::rhi { class RHIDeviceBase; }
 
 namespace prism::graphics::PostProcess {
+
+// Call after draining the device that created the pass resources.
+void ShutdownToneMappingPass(rhi::RHIDeviceBase& device);
 
 using namespace rendergraph;
 

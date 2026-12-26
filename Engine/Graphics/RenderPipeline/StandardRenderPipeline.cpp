@@ -1164,9 +1164,12 @@ bool StandardRenderPipeline::TryShutdown() {
     ShutdownSubsystems();
     ShutdownLumenPasses();
 
-    // Release file-static PostProcess singletons (Bloom's BlurPass holds a
-    // persistently-mapped param buffer) while device_ is still alive — their
-    // static destructors run at program exit, after the device is destroyed.
+    // These passes own file-static descriptors and mapped buffers. Release
+    // them on their original device, even on a same-size editor restart.
+    renderpass::ShutdownToonPass(*device_);
+    PostProcess::ShutdownToneMappingPass(*device_);
+    PostProcess::ShutdownTAAPass(*device_);
+    PostProcess::ShutdownSSRPass(*device_);
     PostProcess::ShutdownBloomPass();
 
     if (black_texture_ != handles::INVALID_RESOURCE && device_) {

@@ -24,6 +24,9 @@ using namespace rhi;
 
 static PipelineHandle s_ToneMapPipeline = handles::INVALID_PIPELINE;
 static PipelineHandle s_ToneMapPassthroughPipeline = handles::INVALID_PIPELINE;
+// Pipeline hot reload refers to the original shader handles.
+static ShaderHandle s_ToneShaders[4] = {
+    handles::INVALID_SHADER, handles::INVALID_SHADER, handles::INVALID_SHADER, handles::INVALID_SHADER};
 // R9-WIN fail-fast 诊断上下文：EnsurePipeline 最近一次模块加载的路径/字节数，
 // 供 Execute 期 fatal 日志定位（只在管线 INVALID 的失败路径被读，正常路径零影响）。
 static std::string s_LastShaderPath;
@@ -117,6 +120,10 @@ static ResourceHandle s_AdaptParamsBuf[3] = {
     handles::INVALID_RESOURCE, handles::INVALID_RESOURCE, handles::INVALID_RESOURCE};
 static std::chrono::steady_clock::time_point s_AdaptLastTime{};
 static bool s_AdaptHasTime = false;
+static bool s_AdaptPrimed = false;
+static ResourceHandle s_LogBuf[2] = {handles::INVALID_RESOURCE, handles::INVALID_RESOURCE};
+static u64 s_CopiedFrame[2] = {~0ull, ~0ull};
+static u64 s_NextLog = 0;
 static float s_LastUboExposure = 0.0f;  // sun-audit P3: 最近一次写入 UBO 的曝光
 // PRIMAL_TONE_ACES=1：强制走完整 ACES+gamma 展示管线（默认按平台选择）。
 static const bool s_ForceACES = std::getenv("PRIMAL_TONE_ACES") != nullptr;
@@ -163,7 +170,10 @@ static ResourceHandle s_DummyVelocityTextureView = handles::INVALID_RESOURCE;
 // Pre-allocated descriptor set pool (no per-frame allocation)
 static constexpr u32 MAX_FRAMES = 3;
 static constexpr u32 MAX_SETS = 2;
-static DescriptorSetHandle s_ToneMapSets[MAX_FRAMES][MAX_SETS] = {};
+static DescriptorSetHandle s_ToneMapSets[MAX_FRAMES][MAX_SETS] = {
+    {handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET},
+    {handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET},
+    {handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET}};
 static u32 s_ToneMapSetIdx[MAX_FRAMES] = {};
 // P0.3: 曝光参数 UBO（三帧环，EnsurePipeline 创建）
 static ResourceHandle s_ToneParamsBuf[MAX_FRAMES] = {
@@ -205,6 +215,8 @@ static std::string LoadShaderSource(const std::string& path) {
 
 static void EnsurePipeline(RHIDeviceBase& device) {
     if (s_ToneMapPipeline != handles::INVALID_PIPELINE) return;
+    if (s_ToneMapLayout != handles::INVALID_PIPELINE_LAYOUT || s_ToneMapDSL != handles::INVALID_DESCRIPTOR_SET_LAYOUT)
+        ShutdownToneMappingPass(device);
 
     auto platform = device.GetPlatform();
     s_UpstreamIsHDR = platform != RHIPlatform::Metal || MetalEyeAdaptationEnabled(platform);
@@ -252,6 +264,8 @@ static void EnsurePipeline(RHIDeviceBase& device) {
 #endif
     ShaderHandle fs = stageShader(ShaderStage::Pixel, fragmentEntry);
     if (vs == handles::INVALID_SHADER || fs == handles::INVALID_SHADER) {
+        if (vs != handles::INVALID_SHADER) device.DestroyShader(vs);
+        if (fs != handles::INVALID_SHADER) device.DestroyShader(fs);
         // R9-WIN：阶段被拒（上层已打过 [VulkanShader] reject / cso 缺失日志）时
         // 明示后果——本 pass 是帧输出必需管线，Execute 期将 fail-fast 退出，
         // 不再是旧行为的每帧静默跳过 + watchdog 死等。
@@ -427,11 +441,18 @@ static void EnsurePipeline(RHIDeviceBase& device) {
             GraphicsPipelineDesc ptDesc = pipelineDesc;
             ptDesc.pixelShader = fsPT;
             s_ToneMapPassthroughPipeline = device.CreateGraphicsPipeline(ptDesc);
+            if (s_ToneMapPassthroughPipeline != handles::INVALID_PIPELINE) s_ToneShaders[2] = fsPT;
+            else device.DestroyShader(fsPT);
         }
         if (s_ToneMapPassthroughPipeline == handles::INVALID_PIPELINE) {
             std::cerr << "[ToneMapping] passthrough pipeline unavailable — using ACES" << std::endl;
         }
     }
+    if (s_ToneMapPipeline != handles::INVALID_PIPELINE || s_ToneMapPassthroughPipeline != handles::INVALID_PIPELINE)
+        s_ToneShaders[0] = vs;
+    else device.DestroyShader(vs);
+    if (s_ToneMapPipeline != handles::INVALID_PIPELINE) s_ToneShaders[1] = fs;
+    else device.DestroyShader(fs);
 
     // Pre-allocate descriptor set pool
     for (u32 f = 0; f < MAX_FRAMES; ++f)
@@ -503,6 +524,8 @@ static void EnsurePipeline(RHIDeviceBase& device) {
                 apipeDesc.layout = s_AdaptLayout;
                 apipeDesc.threadGroupSize = {16, 16, 1};
                 s_AdaptPipeline = device.CreateComputePipeline(apipeDesc);
+                if (s_AdaptPipeline != handles::INVALID_PIPELINE) s_ToneShaders[3] = adaptCS;
+                else device.DestroyShader(adaptCS);
 
                 // 1×1 r32f 适应态 ×2（ping-pong；读写双用途）
                 for (u32 i = 0; i < 2; ++i) {
@@ -728,7 +751,6 @@ const ToneMappingPassData& AddToneMappingPass(RenderGraph& graph, RGResourceHand
                 // SHADER_READ_ONLY_OPTIMAL and trips VUID-09600. Prime both
                 // states once (backend resolves oldLayout from tracked layout).
                 // Content garbage is already sanitized in EyeAdaptation.comp.
-                static bool s_AdaptPrimed = false;
                 if (!s_AdaptPrimed) {
                     ResourceBarrier prime[2]{};
                     prime[0].resource = s_AdaptState[0];
@@ -822,20 +844,17 @@ const ToneMappingPassData& AddToneMappingPass(RenderGraph& graph, RGResourceHand
                 // ubo_exposure × key / exp2(log2Lum)（ToneMapping shader 公式）。
                 static const bool s_adaptLog = std::getenv("PRIMAL_TONE_ADAPT_LOG") != nullptr;
                 if (s_adaptLog) {
-                    static ResourceHandle s_logBuf[2] = {handles::INVALID_RESOURCE, handles::INVALID_RESOURCE};
-                    static u64 s_copiedFrame[2] = {~0ull, ~0ull};
-                    static u64 s_nextLog = 0;
                     const u64 fr = frameIndex;
-                    if (fr >= s_nextLog) {
-                        s_nextLog = (fr >= 340 && fr <= 420) ? fr + 1 : fr + 30;
+                    if (fr >= s_NextLog) {
+                        s_NextLog = (fr >= 340 && fr <= 420) ? fr + 1 : fr + 30;
                         // ① 报告 2 帧前的拷贝
                         const u32 lag = (u32)((fr + 2) % 2);
-                        if (s_copiedFrame[lag] != ~0ull && s_logBuf[lag] != handles::INVALID_RESOURCE) {
+                        if (s_CopiedFrame[lag] != ~0ull && s_LogBuf[lag] != handles::INVALID_RESOURCE) {
                             const float* v = static_cast<const float*>(
-                                device.MapBuffer(s_logBuf[lag], 0, 16));
+                                device.MapBuffer(s_LogBuf[lag], 0, 16));
                             if (v) {
                                 const float log2L = std::max(v[0], -20.0f);
-                                std::cerr << "[ToneAdapt] frame=" << s_copiedFrame[lag]
+                                std::cerr << "[ToneAdapt] frame=" << s_CopiedFrame[lag]
                                           << " log2Lum=" << log2L
                                           << " avgLum=" << std::exp2(log2L)
                                           << " ubo_exposure=" << s_LastUboExposure
@@ -843,19 +862,19 @@ const ToneMappingPassData& AddToneMappingPass(RenderGraph& graph, RGResourceHand
                                           << " effective_exposure="
                                           << s_LastUboExposure * s_AdaptKey / std::exp2(log2L)
                                           << std::endl;
-                                device.UnmapBuffer(s_logBuf[lag]);
+                                device.UnmapBuffer(s_LogBuf[lag]);
                             }
                         }
                         // ② 记录本帧拷贝（主 cmd，布局同 CB 跟踪）
                         const u32 slot = (u32)(fr % 2);
-                        if (s_logBuf[slot] == handles::INVALID_RESOURCE) {
+                        if (s_LogBuf[slot] == handles::INVALID_RESOURCE) {
                             BufferDesc tb{};
                             tb.size = 16;
                             tb.bindFlags = (u32)BufferUsageFlags::TransferDst;
                             tb.memoryUsage = GPUMemoryUsage::Readback;
-                            s_logBuf[slot] = device.CreateBuffer(tb);
+                            s_LogBuf[slot] = device.CreateBuffer(tb);
                         }
-                        if (s_logBuf[slot] != handles::INVALID_RESOURCE) {
+                        if (s_LogBuf[slot] != handles::INVALID_RESOURCE) {
                             ResourceBarrier b1{};
                             b1.resource = s_AdaptState[s_AdaptPing];
                             b1.beforeState = ResourceState::ShaderResource;
@@ -867,7 +886,7 @@ const ToneMappingPassData& AddToneMappingPass(RenderGraph& graph, RGResourceHand
                             tr.imageSubresource.layerCount = 1;
                             tr.imageExtent = {1, 1, 1};
                             cmd->CopyTextureToBuffer(s_AdaptState[s_AdaptPing],
-                                                     s_logBuf[slot], &tr, 1);
+                                                     s_LogBuf[slot], &tr, 1);
                             ResourceBarrier b2{};
                             b2.resource = s_AdaptState[s_AdaptPing];
                             b2.beforeState = ResourceState::CopySource;
@@ -875,7 +894,7 @@ const ToneMappingPassData& AddToneMappingPass(RenderGraph& graph, RGResourceHand
                             b2.subresource = 0xFFFFFFFF;
                             b2.queueFamily = 0xFFFFFFFF;
                             cmd->InsertBarrier(&b2, 1);
-                            s_copiedFrame[slot] = fr;
+                            s_CopiedFrame[slot] = fr;
                         }
                     }
                 }
@@ -990,6 +1009,62 @@ const ToneMappingPassData& AddToneMappingPass(RenderGraph& graph, RGResourceHand
 
 rhi::ResourceHandle GetToneMappingOutputTexture(u32 frameIndex) {
     return s_OutputTex[frameIndex % MAX_FRAMES];
+}
+
+void ShutdownToneMappingPass(RHIDeviceBase& device) {
+    for (u32 i = 0; i < MAX_FRAMES; ++i) {
+        for (auto& set : s_ToneMapSets[i]) {
+            if (set != handles::INVALID_DESCRIPTOR_SET) device.DestroyDescriptorSet(set);
+            set = handles::INVALID_DESCRIPTOR_SET;
+        }
+        if (s_AdaptSets[i] != handles::INVALID_DESCRIPTOR_SET) device.DestroyDescriptorSet(s_AdaptSets[i]);
+        if (s_ToneParamsBuf[i] != handles::INVALID_RESOURCE) device.DestroyBuffer(s_ToneParamsBuf[i]);
+        if (s_AdaptParamsBuf[i] != handles::INVALID_RESOURCE) device.DestroyBuffer(s_AdaptParamsBuf[i]);
+        if (s_OutputTex[i] != handles::INVALID_RESOURCE) device.DestroyTexture(s_OutputTex[i]);
+        s_AdaptSets[i] = handles::INVALID_DESCRIPTOR_SET;
+        s_ToneParamsBuf[i] = s_AdaptParamsBuf[i] = s_OutputTex[i] = handles::INVALID_RESOURCE;
+        s_ToneMapSetIdx[i] = 0;
+    }
+    if (s_ToneMapPipeline != handles::INVALID_PIPELINE) device.DestroyPipeline(s_ToneMapPipeline);
+    if (s_ToneMapPassthroughPipeline != handles::INVALID_PIPELINE) device.DestroyPipeline(s_ToneMapPassthroughPipeline);
+    if (s_AdaptPipeline != handles::INVALID_PIPELINE) device.DestroyPipeline(s_AdaptPipeline);
+    for (auto& shader : s_ToneShaders) {
+        if (shader != handles::INVALID_SHADER) device.DestroyShader(shader);
+        shader = handles::INVALID_SHADER;
+    }
+    if (s_ToneMapLayout != handles::INVALID_PIPELINE_LAYOUT) device.DestroyPipelineLayout(s_ToneMapLayout);
+    if (s_AdaptLayout != handles::INVALID_PIPELINE_LAYOUT) device.DestroyPipelineLayout(s_AdaptLayout);
+    if (s_ToneMapDSL != handles::INVALID_DESCRIPTOR_SET_LAYOUT) device.DestroyDescriptorSetLayout(s_ToneMapDSL);
+    if (s_AdaptDSL != handles::INVALID_DESCRIPTOR_SET_LAYOUT) device.DestroyDescriptorSetLayout(s_AdaptDSL);
+    if (s_ToneMapSampler != handles::INVALID_SAMPLER) device.DestroySampler(s_ToneMapSampler);
+    s_ToneMapPipeline = s_ToneMapPassthroughPipeline = s_AdaptPipeline = handles::INVALID_PIPELINE;
+    s_ToneMapLayout = s_AdaptLayout = handles::INVALID_PIPELINE_LAYOUT;
+    s_ToneMapDSL = s_AdaptDSL = handles::INVALID_DESCRIPTOR_SET_LAYOUT;
+    s_ToneMapSampler = handles::INVALID_SAMPLER;
+    auto releaseTexture = [&](ResourceHandle& texture) {
+        if (texture != handles::INVALID_RESOURCE) device.DestroyTexture(texture);
+        texture = handles::INVALID_RESOURCE;
+    };
+    // The views have their own RHI handles and must be destroyed before the source images.
+    releaseTexture(s_DummyTextureView);
+    releaseTexture(s_DummyAOTextureView);
+    releaseTexture(s_DummySSGITextureView);
+    releaseTexture(s_DummyVelocityTextureView);
+    releaseTexture(s_DummyTexture);
+    releaseTexture(s_DummyAOTexture);
+    releaseTexture(s_DummySSGITexture);
+    releaseTexture(s_DummyVelocityTexture);
+    for (auto& state : s_AdaptState) releaseTexture(state);
+    for (u32 i = 0; i < 2; ++i) {
+        if (s_LogBuf[i] != handles::INVALID_RESOURCE) device.DestroyBuffer(s_LogBuf[i]);
+        s_LogBuf[i] = handles::INVALID_RESOURCE;
+        s_CopiedFrame[i] = ~0ull;
+    }
+    s_OutTexWidth = s_OutTexHeight = s_AdaptPing = 0;
+    s_AdaptPrimed = s_AdaptHasTime = s_UpstreamIsHDR = false;
+    s_AdaptLastTime = {};
+    s_LastUboExposure = 0.0f;
+    s_NextLog = 0;
 }
 
 } // namespace prism::graphics::PostProcess

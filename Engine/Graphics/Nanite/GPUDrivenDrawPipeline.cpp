@@ -337,6 +337,8 @@ void GPUDrivenDrawPipeline::Shutdown() {
 
     // Cleanup resources
     if (device_) {
+        ShutdownCardCaptureResources();
+        ShutdownReflectionResources();
         DestroyStage3DynamicUbo();
         DestroyPipelineResources();
 

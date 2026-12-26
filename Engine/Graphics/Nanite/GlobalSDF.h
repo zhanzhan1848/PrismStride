@@ -152,6 +152,7 @@ private:
     // Voxelization pipeline resources
     bool voxelization_ready_{ false };
     SDFVoxelizationResources vox_resources_;
+    rhi::ShaderHandle vox_shader_{ rhi::handles::INVALID_SHADER };
     rhi::PipelineHandle vox_pipeline_{ rhi::handles::INVALID_PIPELINE };
     rhi::PipelineLayoutHandle vox_layout_{ rhi::handles::INVALID_PIPELINE_LAYOUT };
     // T3.2 (D7): min-mipmap chain dispatch primitives (created lazily)
@@ -170,7 +171,7 @@ private:
         CascadeBindings() { mips.fill(rhi::handles::INVALID_DESCRIPTOR_SET); }
     };
     std::vector<CascadeBindings> cascade_bindings_;
-    bool mip_pipeline_tried_{ false };
+    rhi::ShaderHandle mip_shader_{ rhi::handles::INVALID_SHADER };
     rhi::DescriptorSetLayoutHandle vox_set_layout_{ rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT };
 
     // Strategy-pattern provider. When non-null, DispatchVoxelization routes here

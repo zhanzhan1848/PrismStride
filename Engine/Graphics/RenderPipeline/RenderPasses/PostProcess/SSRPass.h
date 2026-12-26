@@ -7,12 +7,16 @@
 namespace prism::graphics::rendergraph {
     class RenderGraph;
 }
+namespace prism::graphics::rhi { class RHIDeviceBase; }
 
 namespace prism::graphics {
 
 using namespace rendergraph;
 
 namespace PostProcess {
+
+// Call after draining the device that created the pass resources.
+void ShutdownSSRPass(rhi::RHIDeviceBase& device);
 
 struct SSRPassData {
     RGResourceHandle outputColor;   // Full-res RGBA16F: RGB=reflection color, A=strength mask

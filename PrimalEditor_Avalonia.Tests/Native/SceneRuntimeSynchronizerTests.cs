@@ -336,15 +336,29 @@ public sealed class SceneRuntimeSynchronizerTests
     });
 
     [SponzaFact]
-    public void NativeSponzaWorldSession() => RunSponza((sync, bridge, project) =>
+    public void NativeSponzaWorldSession()
+    {
+        if (Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_PHASE") != "recovery")
+        {
+            RunSponza(CheckPlaySession);
+            return;
+        }
+        // The second run creates a new RHI device in the same process. A
+        // pipeline-only rebuild cannot expose stale device-global bindings.
+        RecoveryState? previous = null;
+        for (int run = 0; run < 2; ++run)
+        {
+            RunSponza((sync, bridge, project) =>
+                previous = CheckEditorRecovery(sync, bridge, project.ActiveScene!, previous));
+            Assert.False(NativeEngineBridge.IsEngineInitialized());
+            Assert.Equal(0ul, NativeEngineBridge.GetEngineDeviceHandle());
+        }
+    }
+
+    private static void CheckPlaySession(SceneRuntimeSynchronizer sync, NativeEngineBridgeAdapter bridge, Project project)
     {
         var phase = Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_PHASE");
         var scene = project.ActiveScene!;
-        if (phase == "recovery")
-        {
-            CheckEditorRecovery(sync, bridge, scene);
-            return;
-        }
         Assert.Contains(phase, new[] { "save", "resume1", "resume2", "route" });
         var room = project.Scenes.Single(s => s.Name == "Test Room");
         var spawn = scene.Entities.Single(e => e.Name == "Player Init Point").GetTransform()!;
@@ -590,7 +604,7 @@ public sealed class SceneRuntimeSynchronizerTests
         Assert.Equal(phase == "route" ? 0 : 8, spawn.PositionX);
         Assert.Empty(sync.PlayLights);
         Assert.False(sync.IsPlaying);
-    });
+    }
 
     private static void Cross(SceneRuntimeSynchronizer sync, Scene target, Action move)
     {
@@ -611,7 +625,10 @@ public sealed class SceneRuntimeSynchronizerTests
     private const int RouteWidth = 960, RouteHeight = 540;
 
     // Requires EngineDLL built with PRIMAL_EDITOR_RECOVERY_TEST_PROBE=ON.
-    private static void CheckEditorRecovery(SceneRuntimeSynchronizer sync, NativeEngineBridgeAdapter bridge, Scene scene)
+    private sealed record RecoveryState(HashSet<string> Meshes, NativeEngineBridge.DebugFrameReceipt Frame);
+
+    private static RecoveryState CheckEditorRecovery(SceneRuntimeSynchronizer sync, NativeEngineBridgeAdapter bridge,
+        Scene scene, RecoveryState? previous)
     {
         static void Preset()
         {
@@ -631,7 +648,21 @@ public sealed class SceneRuntimeSynchronizerTests
             Assert.Equal(generation, receipt.WorldGeneration);
             Assert.Equal(camera, receipt.CameraId);
             Assert.Equal(0u, receipt.DebugView);
-            Assert.True(NativeEngineBridge.SaveRenderTargetAsPng(target, Path.Combine(output, name + ".png")));
+            var path = Path.Combine(output, name + ".png");
+            Assert.True(NativeEngineBridge.SaveRenderTargetAsPng(target, path));
+            // A stale device binding can return a valid camera receipt and a
+            // completely white target. Check the two curtains at this pose.
+            using var image = SixLabors.ImageSharp.Image.Load<SixLabors.ImageSharp.PixelFormats.Rgb24>(path);
+            int red = 0, green = 0;
+            for (int y = 215; y < 245; ++y)
+            for (int x = 0; x < 42; ++x)
+            {
+                var left = image[106 + x, y];
+                var right = image[699 + x, y];
+                red += left.R - left.G;
+                green += right.G - right.R;
+            }
+            Assert.True(Math.Min(red, green) > 42 * 30 * 40, $"Missing gallery curtains in {name}");
             return receipt;
         }
         try
@@ -641,6 +672,27 @@ public sealed class SceneRuntimeSynchronizerTests
             var generation = sync.NativeWorldGeneration(scene);
             var keys = sync.BoundMeshKeys();
             Assert.NotEmpty(keys);
+            if (previous != null)
+            {
+                Assert.True(keys.SetEquals(previous.Meshes) && generation > previous.Frame.WorldGeneration);
+                Assert.False(NativeEngineBridge.PipelineRenderDebugFrameWithReceipt(target, camera, uint.MaxValue,
+                    0, previous.Frame.WorldGeneration, out _));
+                var fresh = Capture("reinitialized", generation);
+                Assert.Equal(previous.Frame.SourceFrame, fresh.SourceFrame);
+                Assert.Equal(previous.Frame.View, fresh.View);
+                Assert.Equal(previous.Frame.Projection, fresh.Projection);
+                // Same successful poses, omitting the discarded pose entirely.
+                // A match with a cold first frame alone does not prove continuity.
+                var before = Capture("before-skip", generation);
+                var skipped = Capture("skip", generation);
+                Assert.Equal(fresh.SourceFrame + 1, before.SourceFrame);
+                Assert.Equal(before.SourceFrame + 1, skipped.SourceFrame);
+                Assert.Equal(previous.Frame.View, skipped.View);
+                Assert.Equal(previous.Frame.Projection, skipped.Projection);
+                File.WriteAllText(Path.Combine(output, "reinitialized.json"), JsonSerializer.Serialize(
+                    new { meshes = keys.Count, fresh, before, skipped }, new JsonSerializerOptions { IncludeFields = true }));
+                return new(keys, fresh);
+            }
             var reference = Capture("reference", generation);
             var last = Capture("last", generation);
             Assert.Equal(0u, NativeEngineBridge.PipelinePrepareEditorRebuild(generation));
@@ -666,6 +718,7 @@ public sealed class SceneRuntimeSynchronizerTests
             {
                 meshes = keys.Count, reference, last, refused, recovered
             }, new JsonSerializerOptions { IncludeFields = true }));
+            return new(keys, recovered);
         }
         finally
         {

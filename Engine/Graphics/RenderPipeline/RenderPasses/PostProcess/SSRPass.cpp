@@ -22,35 +22,47 @@ static constexpr u32 MAX_SETS = 4;
 
 // === Trace pipeline ===
 static PipelineHandle s_TracePipeline = handles::INVALID_PIPELINE;
+static ShaderHandle s_Shaders[3] = {handles::INVALID_SHADER, handles::INVALID_SHADER, handles::INVALID_SHADER};
 static PipelineLayoutHandle s_TraceLayout = handles::INVALID_PIPELINE_LAYOUT;
 static DescriptorSetLayoutHandle s_TraceDSL = handles::INVALID_RESOURCE;
-static DescriptorSetHandle s_TraceSets[MAX_FRAMES][MAX_SETS] = {};
+static DescriptorSetHandle s_TraceSets[MAX_FRAMES][MAX_SETS] = {
+    {handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET},
+    {handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET},
+    {handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET}};
 static u32 s_TraceSetIdx[MAX_FRAMES] = {};
-static ResourceHandle s_TraceParamsBuf[MAX_FRAMES] = {};
+static ResourceHandle s_TraceParamsBuf[MAX_FRAMES] = {handles::INVALID_RESOURCE, handles::INVALID_RESOURCE, handles::INVALID_RESOURCE};
 static void* s_TraceParamsMapped[MAX_FRAMES] = {};
 
 // === Temporal pipeline ===
 static PipelineHandle s_TemporalPipeline = handles::INVALID_PIPELINE;
 static PipelineLayoutHandle s_TemporalLayout = handles::INVALID_PIPELINE_LAYOUT;
 static DescriptorSetLayoutHandle s_TemporalDSL = handles::INVALID_RESOURCE;
-static DescriptorSetHandle s_TemporalSets[MAX_FRAMES][MAX_SETS] = {};
+static DescriptorSetHandle s_TemporalSets[MAX_FRAMES][MAX_SETS] = {
+    {handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET},
+    {handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET},
+    {handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET}};
 static u32 s_TemporalSetIdx[MAX_FRAMES] = {};
-static ResourceHandle s_TemporalParamsBuf[MAX_FRAMES] = {};
+static ResourceHandle s_TemporalParamsBuf[MAX_FRAMES] = {handles::INVALID_RESOURCE, handles::INVALID_RESOURCE, handles::INVALID_RESOURCE};
 static void* s_TemporalParamsMapped[MAX_FRAMES] = {};
 
 // === Upsample (was Composite) pipeline ===
 static PipelineHandle s_UpsamplePipeline = handles::INVALID_PIPELINE;
 static PipelineLayoutHandle s_UpsampleLayout = handles::INVALID_PIPELINE_LAYOUT;
 static DescriptorSetLayoutHandle s_UpsampleDSL = handles::INVALID_RESOURCE;
-static DescriptorSetHandle s_UpsampleSets[MAX_FRAMES][MAX_SETS] = {};
+static DescriptorSetHandle s_UpsampleSets[MAX_FRAMES][MAX_SETS] = {
+    {handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET},
+    {handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET},
+    {handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET}};
 static u32 s_UpsampleSetIdx[MAX_FRAMES] = {};
-static ResourceHandle s_UpsampleParamsBuf[MAX_FRAMES] = {};
+static ResourceHandle s_UpsampleParamsBuf[MAX_FRAMES] = {handles::INVALID_RESOURCE, handles::INVALID_RESOURCE, handles::INVALID_RESOURCE};
 static void* s_UpsampleParamsMapped[MAX_FRAMES] = {};
 
 // === Persistent textures ===
 static ResourceHandle s_TraceTexture = handles::INVALID_RESOURCE;       // half-res RGBA16F
 static ResourceHandle s_TemporalTexture = handles::INVALID_RESOURCE;    // half-res RGBA16F (this frame's output)
 static std::optional<u32> s_LastHistoryFrame;
+static u32 s_PreviousWidth = 0, s_PreviousHeight = 0;
+static bool s_ensureFailedPermanently = false;
 static ResourceHandle s_TemporalHistory[MAX_FRAMES] = {                 // half-res triple-buffered history
     handles::INVALID_RESOURCE, handles::INVALID_RESOURCE, handles::INVALID_RESOURCE
 };
@@ -128,7 +140,6 @@ static bool EnsurePipelines(RHIDeviceBase& device) {
     // [卡顿修复] 着色器缺失/入口不匹配是一次性代码问题——失败后每帧重试
     // 编译 MSL 是可感知的 CPU 卡顿源。置粘性失败位：每会话只尝试一次
     //（代码变更 + 重启即恢复）。
-    static bool s_ensureFailedPermanently = false;
     if (s_ensureFailedPermanently) return false;
 
     auto platform = device.GetPlatform();
@@ -160,10 +171,15 @@ static bool EnsurePipelines(RHIDeviceBase& device) {
 
     if (traceCS == handles::INVALID_SHADER || temporalCS == handles::INVALID_SHADER ||
         upsampleCS == handles::INVALID_SHADER) {
+        for (auto shader : {traceCS, temporalCS, upsampleCS})
+            if (shader != handles::INVALID_SHADER) device.DestroyShader(shader);
         PRIMAL_LOG_STREAM(Error, "Render") << "[SSR] Shader compilation failed — aborting pipeline creation (will not retry this session)" << std::endl;
         s_ensureFailedPermanently = true;
         return false;
     }
+    s_Shaders[0] = traceCS;
+    s_Shaders[1] = temporalCS;
+    s_Shaders[2] = upsampleCS;
 
     auto createPipeline = [&](ShaderHandle cs, DescriptorSetLayoutHandle dsl) -> std::pair<PipelineHandle, PipelineLayoutHandle> {
         PipelineLayoutDesc plDesc;
@@ -199,6 +215,10 @@ static bool EnsurePipelines(RHIDeviceBase& device) {
         s_TraceDSL = device.CreateDescriptorSetLayout(dslDesc);
         auto [p, l] = createPipeline(traceCS, s_TraceDSL);
         s_TracePipeline = p; s_TraceLayout = l;
+        if (p == handles::INVALID_PIPELINE) {
+            device.DestroyShader(s_Shaders[0]);
+            s_Shaders[0] = handles::INVALID_SHADER;
+        }
     }
 
     // Temporal DSL: spatial + history + velocity + output + uniform
@@ -219,6 +239,10 @@ static bool EnsurePipelines(RHIDeviceBase& device) {
         s_TemporalDSL = device.CreateDescriptorSetLayout(dslDesc);
         auto [p, l] = createPipeline(temporalCS, s_TemporalDSL);
         s_TemporalPipeline = p; s_TemporalLayout = l;
+        if (p == handles::INVALID_PIPELINE) {
+            device.DestroyShader(s_Shaders[1]);
+            s_Shaders[1] = handles::INVALID_SHADER;
+        }
     }
 
     // Upsample DSL: ssr_halfres + orm + output + uniform
@@ -238,6 +262,10 @@ static bool EnsurePipelines(RHIDeviceBase& device) {
         s_UpsampleDSL = device.CreateDescriptorSetLayout(dslDesc);
         auto [p, l] = createPipeline(upsampleCS, s_UpsampleDSL);
         s_UpsamplePipeline = p; s_UpsampleLayout = l;
+        if (p == handles::INVALID_PIPELINE) {
+            device.DestroyShader(s_Shaders[2]);
+            s_Shaders[2] = handles::INVALID_SHADER;
+        }
     }
 
     if (!ready()) {
@@ -283,8 +311,7 @@ static bool EnsurePipelines(RHIDeviceBase& device) {
 }
 
 static bool CreatePersistentTextures(RHIDeviceBase& device, u32 width, u32 height) {
-    static u32 previousWidth = 0, previousHeight = 0;
-    if (previousWidth != width || previousHeight != height) {
+    if (s_PreviousWidth != width || s_PreviousHeight != height) {
         auto release = [&](ResourceHandle& texture) {
             if (texture != handles::INVALID_RESOURCE) device.DestroyTexture(texture);
             texture = handles::INVALID_RESOURCE;
@@ -293,8 +320,8 @@ static bool CreatePersistentTextures(RHIDeviceBase& device, u32 width, u32 heigh
         release(s_TemporalTexture);
         for (auto& texture : s_TemporalHistory) release(texture);
         s_LastHistoryFrame.reset();
-        previousWidth = width;
-        previousHeight = height;
+        s_PreviousWidth = width;
+        s_PreviousHeight = height;
     }
     u32 halfW = width / 2;
     u32 halfH = height / 2;
@@ -687,6 +714,51 @@ const SSRPassData& AddSSRPass(RenderGraph& graph,
             }
         }
     );
+}
+
+void ShutdownSSRPass(RHIDeviceBase& device) {
+    auto release = [&](PipelineHandle& pipeline, PipelineLayoutHandle& layout,
+                       DescriptorSetLayoutHandle& dsl,
+                       DescriptorSetHandle (&sets)[MAX_FRAMES][MAX_SETS],
+                       ResourceHandle (&buffers)[MAX_FRAMES], void* (&mapped)[MAX_FRAMES],
+                       u32 (&indices)[MAX_FRAMES]) {
+        for (u32 i = 0; i < MAX_FRAMES; ++i) {
+            for (auto& set : sets[i]) {
+                if (set != handles::INVALID_DESCRIPTOR_SET) device.DestroyDescriptorSet(set);
+                set = handles::INVALID_DESCRIPTOR_SET;
+            }
+            if (buffers[i] != handles::INVALID_RESOURCE) {
+                if (mapped[i]) device.UnmapBuffer(buffers[i]);
+                device.DestroyBuffer(buffers[i]);
+            }
+            buffers[i] = handles::INVALID_RESOURCE;
+            mapped[i] = nullptr;
+            indices[i] = 0;
+        }
+        if (pipeline != handles::INVALID_PIPELINE) device.DestroyPipeline(pipeline);
+        if (layout != handles::INVALID_PIPELINE_LAYOUT) device.DestroyPipelineLayout(layout);
+        if (dsl != handles::INVALID_DESCRIPTOR_SET_LAYOUT) device.DestroyDescriptorSetLayout(dsl);
+        pipeline = handles::INVALID_PIPELINE;
+        layout = handles::INVALID_PIPELINE_LAYOUT;
+        dsl = handles::INVALID_DESCRIPTOR_SET_LAYOUT;
+    };
+    release(s_TracePipeline, s_TraceLayout, s_TraceDSL, s_TraceSets, s_TraceParamsBuf, s_TraceParamsMapped, s_TraceSetIdx);
+    release(s_TemporalPipeline, s_TemporalLayout, s_TemporalDSL, s_TemporalSets, s_TemporalParamsBuf, s_TemporalParamsMapped, s_TemporalSetIdx);
+    release(s_UpsamplePipeline, s_UpsampleLayout, s_UpsampleDSL, s_UpsampleSets, s_UpsampleParamsBuf, s_UpsampleParamsMapped, s_UpsampleSetIdx);
+    for (auto& shader : s_Shaders) {
+        if (shader != handles::INVALID_SHADER) device.DestroyShader(shader);
+        shader = handles::INVALID_SHADER;
+    }
+    auto releaseTexture = [&](ResourceHandle& texture) {
+        if (texture != handles::INVALID_RESOURCE) device.DestroyTexture(texture);
+        texture = handles::INVALID_RESOURCE;
+    };
+    releaseTexture(s_TraceTexture);
+    releaseTexture(s_TemporalTexture);
+    for (auto& texture : s_TemporalHistory) releaseTexture(texture);
+    s_LastHistoryFrame.reset();
+    s_PreviousWidth = s_PreviousHeight = 0;
+    s_ensureFailedPermanently = false;
 }
 
 } // namespace prism::graphics::PostProcess

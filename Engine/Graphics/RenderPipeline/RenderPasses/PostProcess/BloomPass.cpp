@@ -18,6 +18,7 @@ namespace prism::graphics::PostProcess {
 using namespace rhi;
 
 static PipelineHandle s_BrightPassPipeline = handles::INVALID_PIPELINE;
+static ShaderHandle s_BrightVS = handles::INVALID_SHADER, s_BrightFS = handles::INVALID_SHADER;
 static PipelineLayoutHandle s_BrightPassLayout = handles::INVALID_PIPELINE_LAYOUT;
 static DescriptorSetLayoutHandle s_BrightPassDSL = handles::INVALID_DESCRIPTOR_SET_LAYOUT;
 static SamplerHandle s_BrightPassSampler = handles::INVALID_SAMPLER;
@@ -324,6 +325,13 @@ const BloomPassData& AddBloomPass(RenderGraph& graph, RGResourceHandle inputColo
                                 s_BrightPassSets[f][s] = device.CreateDescriptorSet(dsDesc);
                             }
                     }
+                    if (s_BrightPassPipeline != handles::INVALID_PIPELINE) {
+                        s_BrightVS = vs;
+                        s_BrightFS = fs;
+                    } else {
+                        if (vs != handles::INVALID_SHADER) device.DestroyShader(vs);
+                        if (fs != handles::INVALID_SHADER) device.DestroyShader(fs);
+                    }
                 }
             }
         },
@@ -541,6 +549,9 @@ void ShutdownBloomPass() {
         }
         if (s_BrightPassPipeline != handles::INVALID_PIPELINE)
             s_BloomDevice->DestroyPipeline(s_BrightPassPipeline);
+        if (s_BrightVS != handles::INVALID_SHADER) s_BloomDevice->DestroyShader(s_BrightVS);
+        if (s_BrightFS != handles::INVALID_SHADER) s_BloomDevice->DestroyShader(s_BrightFS);
+        s_BrightVS = s_BrightFS = handles::INVALID_SHADER;
         if (s_BrightPassLayout != handles::INVALID_PIPELINE_LAYOUT)
             s_BloomDevice->DestroyPipelineLayout(s_BrightPassLayout);
         if (s_BrightPassDSL != handles::INVALID_DESCRIPTOR_SET_LAYOUT)

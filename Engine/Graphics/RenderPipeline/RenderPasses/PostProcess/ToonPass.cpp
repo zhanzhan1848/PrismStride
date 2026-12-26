@@ -17,6 +17,7 @@ using namespace rhi;
 static constexpr u32 MAX_FRAMES = 3;
 
 static PipelineHandle s_Pipeline = handles::INVALID_PIPELINE;
+static ShaderHandle s_ToonShader = handles::INVALID_SHADER;
 static PipelineLayoutHandle s_Layout = handles::INVALID_PIPELINE_LAYOUT;
 static DescriptorSetLayoutHandle s_DSL = handles::INVALID_RESOURCE;
 static DescriptorSetHandle s_SetPool[MAX_FRAMES] = {
@@ -116,6 +117,8 @@ static bool EnsurePipeline(RHIDeviceBase& device) {
     pipeDesc.layout = s_Layout;
     pipeDesc.threadGroupSize = {8, 8, 1};
     s_Pipeline = device.CreateComputePipeline(pipeDesc);
+    if (s_Pipeline != handles::INVALID_PIPELINE) s_ToonShader = cs;
+    else device.DestroyShader(cs);
 
     for (u32 i = 0; i < MAX_FRAMES; ++i) {
         if (s_ParamsBuf[i] == handles::INVALID_RESOURCE) {
@@ -135,6 +138,27 @@ static bool EnsurePipeline(RHIDeviceBase& device) {
     }
 
     return s_Pipeline != handles::INVALID_PIPELINE;
+}
+
+void ShutdownToonPass(RHIDeviceBase& device) {
+    for (u32 i = 0; i < MAX_FRAMES; ++i) {
+        if (s_SetPool[i] != handles::INVALID_DESCRIPTOR_SET) device.DestroyDescriptorSet(s_SetPool[i]);
+        if (s_ParamsBuf[i] != handles::INVALID_RESOURCE) {
+            if (s_ParamsMapped[i]) device.UnmapBuffer(s_ParamsBuf[i]);
+            device.DestroyBuffer(s_ParamsBuf[i]);
+        }
+        s_SetPool[i] = handles::INVALID_DESCRIPTOR_SET;
+        s_ParamsBuf[i] = handles::INVALID_RESOURCE;
+        s_ParamsMapped[i] = nullptr;
+    }
+    if (s_Pipeline != handles::INVALID_PIPELINE) device.DestroyPipeline(s_Pipeline);
+    if (s_ToonShader != handles::INVALID_SHADER) device.DestroyShader(s_ToonShader);
+    s_ToonShader = handles::INVALID_SHADER;
+    if (s_Layout != handles::INVALID_PIPELINE_LAYOUT) device.DestroyPipelineLayout(s_Layout);
+    if (s_DSL != handles::INVALID_DESCRIPTOR_SET_LAYOUT) device.DestroyDescriptorSetLayout(s_DSL);
+    s_Pipeline = handles::INVALID_PIPELINE;
+    s_Layout = handles::INVALID_PIPELINE_LAYOUT;
+    s_DSL = handles::INVALID_DESCRIPTOR_SET_LAYOUT;
 }
 
 const ToonPassData& AddToonPass(RenderGraph& graph, RGResourceHandle inputColor,

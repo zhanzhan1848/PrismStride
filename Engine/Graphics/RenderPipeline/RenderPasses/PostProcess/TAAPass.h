@@ -6,12 +6,16 @@
 namespace prism::graphics::rendergraph {
     class RenderGraph;
 }
+namespace prism::graphics::rhi { class RHIDeviceBase; }
 
 namespace prism::graphics {
 
 using namespace rendergraph;
 
 namespace PostProcess {
+
+// Call after draining the device that created the pass resources.
+void ShutdownTAAPass(rhi::RHIDeviceBase& device);
 
 struct TAAPassData {
     RGResourceHandle output;

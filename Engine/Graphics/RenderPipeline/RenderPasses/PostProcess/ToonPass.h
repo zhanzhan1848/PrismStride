@@ -2,6 +2,8 @@
 
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 
+namespace prism::graphics::rhi { class RHIDeviceBase; }
+
 namespace prism::graphics::rendergraph {
     class RenderGraph;
 }
@@ -9,6 +11,8 @@ namespace prism::graphics::rendergraph {
 namespace prism::graphics::renderpass {
 
 using namespace rendergraph;
+
+void ShutdownToonPass(rhi::RHIDeviceBase& device);
 
 struct ToonPassData {
     RGResourceHandle toonOutput;

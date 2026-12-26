@@ -215,8 +215,7 @@ namespace prism::graphics::metal::core
 
         void __attribute__((noinline)) process_deferred_release(u32 frame_idx)
  		{
- 			if (deferred_release_mutex_ptr)
- 				std::lock_guard lock{ *deferred_release_mutex_ptr };
+            std::lock_guard lock{ *deferred_release_mutex_ptr };
 
 			// NOTE: we clear this flag in the beginning. If we'd clear it at the end
 			//		 then it might overwrite some other thread that was trying to set it.
@@ -281,8 +280,7 @@ namespace prism::graphics::metal::core
 		void deferred_release(MTL::Resource* resource)
 		{
 			const u32 frame_idx{ current_frame_index() };
-			if (deferred_release_mutex_ptr)
-				std::lock_guard lock{ *deferred_release_mutex_ptr };
+			std::lock_guard lock{ *deferred_release_mutex_ptr };
 			deferred_releases[frame_idx].push_back(resource);
 			set_deferred_release_flag();
 		}

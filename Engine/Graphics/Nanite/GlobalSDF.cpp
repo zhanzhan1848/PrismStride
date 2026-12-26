@@ -54,11 +54,8 @@ bool GlobalSDF::Initialize(rhi::RHIDeviceBase* device, const GlobalSDFConfig& co
                           std::pow(config.cascade_scale_factor, i);
     }
     
-    if (!CreateCascades()) {
-        return false;
-    }
-
-    if (!CreateGlobalTexture()) {
+    if (!CreateCascades() || !CreateGlobalTexture()) {
+        Shutdown();
         return false;
     }
 
@@ -82,7 +79,7 @@ bool GlobalSDF::Initialize(rhi::RHIDeviceBase* device, const GlobalSDFConfig& co
 }
 
 void GlobalSDF::Shutdown() {
-    if (!initialized_) {
+    if (!device_) {
         // Even when Initialize() never ran, a prior SetDataProvider() may have
         // plugged in a provider. Reset it here while device_ is still non-null
         // (set by Initialize on first init) — the provider's destructor calls
@@ -93,7 +90,7 @@ void GlobalSDF::Shutdown() {
         return;
     }
 
-    UnregisterFromFieldRegistry();
+    if (initialized_) UnregisterFromFieldRegistry();
 
     // Tear down data_provider_ BEFORE freeing cascades/device — its destructor
     // issues device_->Destroy* calls that require a live device.
@@ -112,19 +109,34 @@ void GlobalSDF::Shutdown() {
         }
     }
     cascade_bindings_.clear();
+    // Layout numbers are local to the device. Retire the lazy mip chain
+    // together with the voxelization pipeline before another device starts.
+    using namespace rhi;
+    for (auto* p : {&vox_pipeline_, &mip_pipeline_}) {
+        if (*p != handles::INVALID_PIPELINE) device_->DestroyPipeline(*p);
+        *p = handles::INVALID_PIPELINE;
+    }
+    for (auto* layout : {&vox_layout_, &mip_layout_}) {
+        if (*layout != handles::INVALID_PIPELINE_LAYOUT) device_->DestroyPipelineLayout(*layout);
+        *layout = handles::INVALID_PIPELINE_LAYOUT;
+    }
+    for (auto* layout : {&vox_set_layout_, &mip_set_layout_}) {
+        if (*layout != handles::INVALID_DESCRIPTOR_SET_LAYOUT) device_->DestroyDescriptorSetLayout(*layout);
+        *layout = handles::INVALID_DESCRIPTOR_SET_LAYOUT;
+    }
+    for (auto* shader : {&vox_shader_, &mip_shader_}) {
+        if (*shader != handles::INVALID_SHADER) device_->DestroyShader(*shader);
+        *shader = handles::INVALID_SHADER;
+    }
     for (auto& cascade : cascades_) {
-        if (cascade.sdf_texture != rhi::handles::INVALID_RESOURCE) {
-            FreeTexture(cascade.sdf_texture);
-            cascade.sdf_texture = rhi::handles::INVALID_RESOURCE;
-        }
+        for (auto& mip : cascade.mip_textures) FreeTexture(mip);
+        FreeTexture(cascade.sdf_texture);
     }
-
-    if (global_sdf_texture_ != rhi::handles::INVALID_RESOURCE) {
-        FreeTexture(global_sdf_texture_);
-        global_sdf_texture_ = rhi::handles::INVALID_RESOURCE;
-    }
-
+    FreeTexture(global_sdf_texture_);
     cascades_.clear();
+    vox_resources_ = {};
+    init_resources_valid_ = voxelization_ready_ = false;
+    provider_frame_counter_ = 0;
     device_ = nullptr;
     initialized_ = false;
 }
@@ -589,6 +601,7 @@ bool GlobalSDF::InitVoxelization(const SDFVoxelizationResources& resources) {
     if (!initialized_ || !device_) return false;
 
     vox_resources_ = resources;
+    if (voxelization_ready_) return true;
 
     // Load shader source
     auto code = LoadShaderSource("GlobalSDFVoxelization", device_);
@@ -603,9 +616,8 @@ bool GlobalSDF::InitVoxelization(const SDFVoxelizationResources& resources) {
         return false;
     }
 
-    auto shader = device_->CreateShader(code.data(), code.size(),
-                                         rhi::ShaderStage::Compute, "voxelize_sdf");
-    if (shader == rhi::handles::INVALID_SHADER) {
+    vox_shader_ = device_->CreateShader(code.data(), code.size(), rhi::ShaderStage::Compute, "voxelize_sdf");
+    if (vox_shader_ == rhi::handles::INVALID_SHADER) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[GlobalSDF] Failed to compile voxelization shader" << std::endl;
         Shutdown();
         init_resources_valid_ = false;
@@ -672,7 +684,7 @@ bool GlobalSDF::InitVoxelization(const SDFVoxelizationResources& resources) {
     // Create compute pipeline
     {
         rhi::ComputePipelineDesc pipeDesc{};
-        pipeDesc.computeShader = shader;
+        pipeDesc.computeShader = vox_shader_;
         pipeDesc.layout = vox_layout_;
         pipeDesc.threadGroupSize = {4, 4, 4};
         vox_pipeline_ = device_->CreateComputePipeline(pipeDesc);
@@ -739,24 +751,27 @@ bool GlobalSDF::CreateMipPipeline() {
         ? "GlobalSDFVoxelization" : "GlobalSDFMipmap";
     auto code = LoadShaderSource(shaderName, device_);
     if (code.empty()) return false;
-    auto shader = device_->CreateShader(code.data(), code.size(),
-                                        rhi::ShaderStage::Compute, "global_sdf_mipmap");
-    if (shader == rhi::handles::INVALID_SHADER) return false;
+    if (mip_shader_ == rhi::handles::INVALID_SHADER)
+        mip_shader_ = device_->CreateShader(code.data(), code.size(), rhi::ShaderStage::Compute, "global_sdf_mipmap");
+    if (mip_shader_ == rhi::handles::INVALID_SHADER) return false;
 
     rhi::DescriptorSetLayoutBinding bindings[] = {
         {0, rhi::DescriptorType::StorageImage, 1, rhi::ShaderStage::Compute, nullptr},  // src (read)
         {1, rhi::DescriptorType::StorageImage, 1, rhi::ShaderStage::Compute, nullptr},  // dst (write)
     };
-    mip_set_layout_ = device_->CreateDescriptorSetLayout({2, bindings});
+    if (mip_set_layout_ == rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT)
+        mip_set_layout_ = device_->CreateDescriptorSetLayout({2, bindings});
     if (mip_set_layout_ == rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) return false;
 
     rhi::PipelineLayoutDesc plDesc;
     plDesc.setLayoutCount = 1;
     plDesc.setLayouts = &mip_set_layout_;
-    mip_layout_ = device_->CreatePipelineLayout(plDesc);
+    if (mip_layout_ == rhi::handles::INVALID_PIPELINE_LAYOUT)
+        mip_layout_ = device_->CreatePipelineLayout(plDesc);
+    if (mip_layout_ == rhi::handles::INVALID_PIPELINE_LAYOUT) return false;
 
     rhi::ComputePipelineDesc pipeDesc{};
-    pipeDesc.computeShader = shader;
+    pipeDesc.computeShader = mip_shader_;
     pipeDesc.layout = mip_layout_;
     pipeDesc.threadGroupSize = {4, 4, 4};
     mip_pipeline_ = device_->CreateComputePipeline(pipeDesc);

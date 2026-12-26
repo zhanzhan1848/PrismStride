@@ -440,15 +440,24 @@ struct OffscreenWaitRecoveryProbe {
             TEST_ASSERT(cmd->End() && device.Submit(info), "Real graphics submit");
             if (inject && slot == 0) {
                 bool injected = false;
+                auto* liveDevice = pipeline.device_;
                 const bool accepted = pipeline.FinishOffscreenSubmissionWithWait(slot, fence, handle, true,
                     [&](RHICommandBuffer& submitted) {
                         injected = &submitted == cmd && submitted.GetState() == CommandBufferState::Submitted &&
                                    timeline.Submitted() == 1 && timeline.Completed() == 0;
-                        return false; // Simulate a timeout once. Leave device waits and fence state intact.
+                        // Withhold idle confirmation from the eager drain as well.
+                        // The native device, command and fence remain live.
+                        pipeline.device_ = nullptr;
+                        return false;
                     });
-                TEST_ASSERT(injected && !accepted && device.GetLastWaitIdleResult() == VK_SUCCESS &&
+                const bool held = !pipeline.RecoverPendingSubmission() && pipeline.uncertain_submission_ &&
+                    pipeline.retained_command_ == handle && rhi::GetCommandBuffer(handle) == cmd &&
+                    timeline.Submitted() == 1 && timeline.Completed() == 0;
+                pipeline.device_ = liveDevice;
+                const bool recovered = pipeline.RecoverPendingSubmission();
+                TEST_ASSERT(injected && !accepted && held && recovered && device.GetLastWaitIdleResult() == VK_SUCCESS &&
                             !pipeline.uncertain_submission_ && pipeline.retained_command_ == handles::INVALID_COMMAND_BUFFER &&
-                            !rhi::GetCommandBuffer(handle), "Failed wait must drain and release its own command");
+                            !rhi::GetCommandBuffer(handle), "Only confirmed idle may retire the timed-out command");
             } else {
                 TEST_ASSERT(pipeline.FinishOffscreenSubmission(slot, fence, handle, true) &&
                             rhi::GetCommandBuffer(handle) == cmd, "Next command must complete and remain caller-owned");
@@ -1353,7 +1362,8 @@ TestResult TestVulkanStandardPipelineRender_NonEditor(bool waitRecovery) {
     TEST_ASSERT(!fx.vk->GetTexture(defaultAlbedo) && !fx.vk->GetTexture(defaultNormal) &&
                 !fx.vk->GetTexture(defaultORM) && !fx.vk->GetSampler(defaultSampler),
                 "Pipeline retained its default material bindings after shutdown");
-    TEST_ASSERT(gpuDraw.GetAlbedoTextureArray() == handles::INVALID_RESOURCE &&
+    TEST_ASSERT(!gpuDraw.IsCardCaptureReady() &&
+                gpuDraw.GetAlbedoTextureArray() == handles::INVALID_RESOURCE &&
                 gpuDraw.GetNormalTextureArray() == handles::INVALID_RESOURCE &&
                 gpuDraw.GetORMTextureArray() == handles::INVALID_RESOURCE &&
                 gpuDraw.GetTextureSampler() == handles::INVALID_SAMPLER, "Stale draw bindings after shutdown");

@@ -89,7 +89,8 @@ kernel void ddgi_probe_irradiance_from_cards(
     for (uint i = 0; i < 9u; ++i) {
         float3 history = irradiance_history[base + i].xyz;
         uint3 bits = as_type<uint3>(history);
-        if (((bits.x | bits.y | bits.z) & 0x7F800000u) == 0x7F800000u)
+        // Test each exponent separately. OR across finite channels (e.g. 1 and 2) can look infinite.
+        if (any((bits & 0x7F800000u) == 0x7F800000u))
             history = float3(0.0);
 
         float3 filtered = mix(history, sh[i], alpha);

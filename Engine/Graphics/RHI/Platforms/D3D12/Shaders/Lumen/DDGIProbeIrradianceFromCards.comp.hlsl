@@ -136,7 +136,7 @@ void main(StageInput input)
     {
         float3 history = asfloat(irradianceHistoryBuffer.Load4((base + i_3) * 16)).xyz;
         uint3 bits = asuint(history);
-        if ((((bits.x | bits.y) | bits.z) & 2139095040u) == 2139095040u)
+        if (any((bits & 0x7F800000u) == 0x7F800000u))
         {
             history = 0.0f.xxx;
         }

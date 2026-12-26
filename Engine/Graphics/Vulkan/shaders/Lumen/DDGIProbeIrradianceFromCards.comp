@@ -186,7 +186,8 @@ void ddgi_probe_irradiance_from_cards() {
     for (uint i = 0u; i < 9u; ++i) {
         vec3 history = irradiance_history[base + i].xyz;
         uvec3 bits = floatBitsToUint(history);
-        if (((bits.x | bits.y | bits.z) & 0x7F800000u) == 0x7F800000u)
+        // Test each exponent separately. OR across finite channels (e.g. 1 and 2) can look infinite.
+        if (any(equal(bits & 0x7F800000u, uvec3(0x7F800000u))))
             history = vec3(0.0);
 
         vec3 filtered = mix(history, sh[i], alpha);

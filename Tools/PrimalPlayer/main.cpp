@@ -505,6 +505,7 @@ struct RuntimeEntity {
     std::uint64_t soft_id = 0;
     std::uint64_t soft_asset = 0;
     bool has_camera = false;
+    bool player_init = false;
     std::uint32_t camera_projection = 0;
     float camera_fov_deg = 60.f;
     float camera_near = 0.1f;
@@ -557,15 +558,37 @@ struct RuntimeEntity {
     SmTask task_cur;
 };
 
-// 渲染相机最终选择：主相机 > 第一个场景相机 > 默认机位。
+// 渲染相机最终选择：主相机 > 第一个场景相机 > 玩家起点 > 旧包默认机位。
 struct ChosenCamera {
     std::uint32_t entity_id = kInvalidEntityId;
     float fov_deg = 60.f;
     float near_z = 0.1f;
     float far_z = 1000.f;
     float pos[3]{0.f, 0.f, -8.f};
-    float rot[3]{0.f, 0.f, 0.f}; // 欧拉度——飞行相机的 yaw/pitch 播种值
+    float rot[3]{0.f, 0.f, 0.f}; // Euler radians
 };
+
+static bool UsesSceneCameraEntry() {
+    const char* entry = std::getenv("PRIMAL_TEST_PLAYER_GRAPH_ENTRY");
+    return entry && std::strcmp(entry, "scene-camera") == 0;
+}
+
+// Match the initial, unobstructed Play framing. This is an independent
+// observer, not a camera component on the gameplay spawn entity.
+static void FramePlayerStart(ChosenCamera& camera, const RuntimeEntity& start) {
+    constexpr float height = 1.8f, pitch = 0.065f, pi = 3.14159265f;
+    const float distance = height / (0.76f * std::tan(pi / 6.f)) - 1.f;
+    const float yaw = start.rot[1];
+    camera.pos[0] = start.pos[0] - std::cos(pitch) * std::sin(yaw) * distance;
+    camera.pos[1] = start.pos[1] + height * 1.11f + std::sin(pitch) * distance;
+    camera.pos[2] = start.pos[2] - std::cos(pitch) * std::cos(yaw) * distance;
+    // ECS looks along local -Z. The ordinary Player camera looks along +Z.
+    const bool ecs = UsesSceneCameraEntry();
+    camera.rot[0] = ecs ? -pitch : pitch;
+    camera.rot[1] = ecs ? yaw + pi : yaw;
+    camera.near_z = 0.05f;
+    camera.far_z = 500.f;
+}
 
 // ---- sequence S1（2026-10-15）：运行包序列行（seqmeta/seqprop+seqkey/
 // seqpos+seqposkey）。求值语义与编辑器 SequenceEvaluator 逐位一致：区间外
@@ -1322,6 +1345,8 @@ bool LoadRuntimeScene(const std::string& path, RuntimeScene& out)
             current.light_enabled = enabled != 0;
             current.light_cast_shadow = cast_shadow != 0;
             current.light_photometric = photometric != 0;
+        } else if (key == "player_init") {
+            current.player_init = true;
         } else if (key == "camera") {
             float v[5];
             if (ParseFloats(rest, v, 5)) {
@@ -2027,17 +2052,22 @@ std::uint32_t InjectScene(RuntimeScene& scene,
     if (chosen.entity_id != kInvalidEntityId)
         GetEntityTransform(chosen.entity_id,chosen.pos,chosen.rot,nullptr);
 
-    // 场景没有相机：默认机位 (0,0,-8) 看 +Z。
+    // Only a tagged root can seed the observer. Old packages retain their
+    // original view even if an entity happens to have the marker's old name.
     if (!append && !simulation_only && chosen.entity_id == kInvalidEntityId) {
-        const std::uint32_t entity = CreateEntity(0.f, 0.f, -8.f);
+        for (const auto& e : scene.entities) {
+            if (e.player_init && e.prefab_instance.empty() && e.transform_parent.empty()) {
+                FramePlayerStart(chosen, e);
+                break;
+            }
+        }
+        const std::uint32_t entity = CreateEntity(chosen.pos[0], chosen.pos[1], chosen.pos[2]);
         if (entity == kInvalidEntityId) {  // 只认哨兵——slot 0 是合法分配（primal-engine 同约定）
             std::fprintf(stderr, "[player] default camera CreateEntity failed\n");
             return 0;
         }
-        const float pos[3]{0.f, 0.f, -8.f};
-        const float rot[3]{0.f, 0.f, 0.f};
         const float scl[3]{1.f, 1.f, 1.f};
-        SetEntityTransform(entity, pos, rot, scl);
+        SetEntityTransform(entity, chosen.pos, chosen.rot, scl);
         chosen.entity_id = entity;
     }
     // gameplay S1：名字表登记（谓词按名惰性解析；在全部实体创建后统一登记，
@@ -3281,7 +3311,7 @@ extern "C" int player_main(int argc, char** argv)
         return 3;
     }
     const char* graphEntry = std::getenv("PRIMAL_TEST_PLAYER_GRAPH_ENTRY");
-    const bool useSceneCamera = !headless && graphEntry && std::strcmp(graphEntry, "scene-camera") == 0;
+    const bool useSceneCamera = !headless && UsesSceneCameraEntry();
     if (useSceneCamera && !AddEntityCamera(camera.entity_id, 0, camera.fov_deg * 3.14159265f / 180.f,
                                           float(width) / height, camera.near_z, camera.far_z, nullptr)) {
         std::fprintf(stderr, "[player] failed to attach the scene camera component\n");

@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using PrimalEditor_Avalonia.Components;
 using PrimalEditor_Avalonia.Content;
+using PrimalEditor_Avalonia.Entities;
 using PrimalEditor_Avalonia.GameProject;
 using PrimalEditor_Avalonia.GameProject.Identifiers;
 using Xunit;
@@ -26,6 +27,50 @@ public sealed class RuntimeSceneExporterTests
 
         Assert.Same(actor, entities.Single(e => e.Name == "Door"));
         Assert.Same(player, entities.Single(e => e.Name == "Player"));
+    }
+
+    [Fact]
+    public void PlayerInit_UsesFirstEnabledTaggedSceneRootAfterRename()
+    {
+        using var fx = new Fixture();
+        var scene = new Scene("Landing");
+        var decoy = new GameEntity("Player Init Point");
+        var child = SceneDefaults.CreatePlayerInitPoint();
+        child.Parent = decoy;
+        child.InheritParentTransform = true;
+        decoy.Children.Add(child);
+        scene.Entities.Add(decoy);
+        var prefab = SceneDefaults.CreatePlayerInitPoint();
+        prefab.Components.Add(new PrefabInstanceComponent());
+        scene.Entities.Add(prefab);
+        var disabled = SceneDefaults.CreatePlayerInitPoint();
+        disabled.IsEnabled = false;
+        scene.Entities.Add(disabled);
+        var spawn = SceneDefaults.CreatePlayerInitPoint();
+        spawn.Name = "Dock";
+        spawn.GetTransform()!.PositionX = 7;
+        scene.Entities.Add(spawn);
+        scene.Entities.Add(SceneDefaults.CreatePlayerInitPoint());
+
+        var output = fx.ExportScene(scene);
+        Assert.Single(output.Split('\n'), line => line == "player_init");
+        Assert.Contains($"identity {spawn.EntityGuid.Value:D}\nname \"Dock\"\npos 7 0 0\nrot 0 0 0\nscl 1 1 1\nplayer_init\nend\n", output);
+    }
+
+    [Fact]
+    public void PlayerInit_ExplicitCameraOnChildTakesPrecedence()
+    {
+        using var fx = new Fixture();
+        var scene = new Scene("Camera");
+        var spawn = SceneDefaults.CreatePlayerInitPoint();
+        var camera = new GameEntity("View") { Parent = spawn };
+        camera.Components.Add(new CameraComponent());
+        spawn.Children.Add(camera);
+        scene.Entities.Add(spawn);
+
+        var output = fx.ExportScene(scene);
+        Assert.Contains("\ncamera ", output);
+        Assert.DoesNotContain("\nplayer_init\n", output);
     }
 
     [Fact]

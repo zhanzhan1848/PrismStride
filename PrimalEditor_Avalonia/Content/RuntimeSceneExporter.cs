@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using PrimalEditor_Avalonia.Components;
+using PrimalEditor_Avalonia.Entities;
 using PrimalEditor_Avalonia.GameProject;
 using PrimalEditor_Avalonia.Native;
 
@@ -21,6 +22,7 @@ namespace PrimalEditor_Avalonia.Content;
 ///   entity
 ///   name "Name"
 ///   pos x y z                    / rot x y z / scl x y z
+///   player_init                  (无相机、非模板场景中首个启用的非预制体顶层出生点，使用本实体变换)
 ///   mesh "<cooked .mesh path>"
 ///   builtin <sphere|box|plane|capsule>        (内置几何——player 用 ProceduralMeshCreate 现场生成)
 ///   tex <slot> "<cooked .texture path>"     (slot 0=albedo 1=normal 2=orm)
@@ -185,6 +187,11 @@ public static class RuntimeSceneExporter
 
         var mainCameraGuid = scene.Environment.MainCameraEntityGuid;
         var sceneEntities = Enumerate(scene.Entities).ToArray();
+        var playerInit = isTemplate || sceneEntities.Any(e => e.GetComponent<CameraComponent>() != null)
+            ? null
+            : scene.Entities.FirstOrDefault(e => e.IsEnabled && e.Parent is null &&
+                e.GetComponent<EntityMetadata>()?.Tags.Contains(SceneDefaults.PlayerInitTag) == true &&
+                e.GetComponent<PrefabInstanceComponent>() is null);
         bool hasTransformEdges = sceneEntities.Any(e => e.InheritParentTransform && e.Parent is not null);
         foreach (var entity in sceneEntities)
         {
@@ -202,6 +209,7 @@ public static class RuntimeSceneExporter
                 sb.AppendLine($"transform_parent {parent.EntityGuid.Value:D}");
             sb.AppendLine($"name \"{entity.Name.Replace("\"", "'")}\"");
             AppendTransform(sb, entity);
+            if (ReferenceEquals(entity, playerInit)) sb.AppendLine("player_init");
             AppendMesh(sb, ctx, entity);
             AppendTextures(sb, ctx, entity);
             AppendScript(sb, ctx, entity);

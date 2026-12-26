@@ -1314,7 +1314,8 @@ void ddgi_gi_gather() {
 #endif
                     vec3 radBase = measuredVisibility ? max(result, vec3(0.0))
                         : max(result, vec3(0.05, 0.05, 0.06));
-                    vec3 specIrr = mix(reflResult, radBase, roughness * roughness);
+                    // Resolve signed SH first. The filtered texture carries radiance.
+                    vec3 specIrr = max(mix(reflResult, radBase, roughness * roughness), vec3(0.0));
                     imageStore(spec_output_tex, ivec2(tid), measuredVisibility && !(totalW > 0.0)
                         ? vec4(0.0) : vec4(specIrr, NdotV));
                 } else {

@@ -435,7 +435,9 @@ kernel void ddgi_gi_gather(
         float3 radBase = max(resultRadiance, float3(0.05f, 0.05f, 0.06f));  // B4: radiance units for specular
 
         // Glossy output: RGB = lobe radiance, A = NdotV (DFG in FusionComposite).
-        float3 specIrr = mix(reflResult, radBase, roughness * roughness);
+        // Keep SH contributions signed until the lobe is resolved. Negative
+        // radiance in the filtered glossy texture would subtract diffuse light.
+        float3 specIrr = max(mix(reflResult, radBase, roughness * roughness), float3(0.0f));
         specularTex.write(float4(specIrr, NdotV), tid);
 
         float3 diffOut = max(result, float3(0.05f, 0.05f, 0.06f));   // B4: irradiance built in-band

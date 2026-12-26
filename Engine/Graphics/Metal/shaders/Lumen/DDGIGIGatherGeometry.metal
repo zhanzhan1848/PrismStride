@@ -175,5 +175,6 @@ kernel void ddgi_gi_gather_geometry(uint2 tid [[thread_position_in_grid]],
     const uint2 ormPixel=gatherSourceTexel(tid,size,uint2(orm.get_width(),orm.get_height()));
     const float roughness=clamp(orm.read(ormPixel).g,0.04f,1.0f);
     diffuse.write(float4(max(result*PROBE_SH_RAD_TO_IRRAD,float3(0)),1),tid);
-    specular.write(float4(mix(refl,max(result,float3(0)),roughness*roughness),noV),tid);
+    const float3 specIrr = max(mix(refl, max(result, float3(0)), roughness * roughness), float3(0));
+    specular.write(float4(specIrr, noV), tid);
 }

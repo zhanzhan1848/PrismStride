@@ -212,7 +212,9 @@ kernel void ddgi_gi_gather(
         float3 radBase = max(result, float3(0.05f, 0.05f, 0.06f));  // sky-leak ambient floor
 
         // Glossy output: RGB = lobe radiance, A = NdotV (DFG in FusionComposite).
-        float3 specIrr = mix(reflResult, radBase, roughness * roughness);
+        // Keep SH contributions signed until the lobe is resolved. Negative
+        // radiance in the filtered glossy texture would subtract diffuse light.
+        float3 specIrr = max(mix(reflResult, radBase, roughness * roughness), float3(0.0f));
         specularTex.write(float4(specIrr, NdotV), tid);
 
         float3 diffOut = max(radBase * PROBE_SH_RAD_TO_IRRAD, float3(0.05f, 0.05f, 0.06f));

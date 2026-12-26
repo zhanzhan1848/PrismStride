@@ -1250,7 +1250,8 @@ void main(uint3 threadID : SV_DispatchThreadID, uint3 localID : SV_GroupThreadID
 #endif
                     float3 radBase = measuredVisibility ? max(result, (float3)(0.0))
                         : max(result, float3(0.05, 0.05, 0.06));
-                    float3 specIrr = lerp(reflResult, radBase, roughness * roughness);
+                    // Resolve signed SH first. The filtered texture carries radiance.
+                    float3 specIrr = max(lerp(reflResult, radBase, roughness * roughness), 0.0);
                     spec_output_tex[(int2)(tid)] = measuredVisibility && !(totalW > 0.0)
                         ? (float4)(0.0) : float4(specIrr, NdotV);
                 } else {

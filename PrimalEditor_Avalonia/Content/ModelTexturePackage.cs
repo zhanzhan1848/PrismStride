@@ -73,7 +73,7 @@ internal sealed class ModelTexturePackage(string assetsDir)
         try
         {
             // Do not embed host paths in the portable TEXR header.
-            TextureTexrWriter.Write(temp, payload, sourceLabel: string.Empty);
+            TextureTexrWriter.WritePortableRgba8(temp, payload, settings.IsSRGB);
             string name;
             using (var data = File.OpenRead(temp))
                 name = Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant() + ".texture";

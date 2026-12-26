@@ -17,15 +17,27 @@ public static class TextureTexrWriter
     public const uint FormatVersion = 1;
     public const string FormatMagic = "TEXR";
 
-    public static void Write(string outputPath, NativeEngineBridge.CookedTexturePayload payload) =>
-        Write(outputPath, payload, sourceLabel: null);
+    public static void Write(string outputPath, NativeEngineBridge.CookedTexturePayload payload)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        Write(outputPath, payload, payload.SourcePath ?? string.Empty, payload.Flags, payload.Format);
+    }
 
-    internal static void Write(string outputPath, NativeEngineBridge.CookedTexturePayload payload, string? sourceLabel)
+    // The model exporter has verified one uncompressed RGBA8 level. The cooker
+    // returns native format IDs (Metal 70 on Mac) and receives no IsSRGB bit.
+    // Store portable DXGI IDs so sampling decodes base color exactly once.
+    internal static void WritePortableRgba8(string outputPath, NativeEngineBridge.CookedTexturePayload payload,
+                                            bool srgb)
+    {
+        const uint isSrgb = 0x40;
+        Write(outputPath, payload, string.Empty, srgb ? payload.Flags | isSrgb : payload.Flags & ~isSrgb,
+              srgb ? 29u : 28u);
+    }
+
+    private static void Write(string outputPath, NativeEngineBridge.CookedTexturePayload payload,
+                              string sources, uint flags, uint format)
     {
         if (string.IsNullOrEmpty(outputPath)) throw new ArgumentException(nameof(outputPath));
-        ArgumentNullException.ThrowIfNull(payload);
-
-        var sources = sourceLabel ?? payload.SourcePath ?? string.Empty;
 
         using var fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None);
         using var writer = new BinaryWriter(fs, Encoding.UTF8, leaveOpen: false);
@@ -48,9 +60,9 @@ public static class TextureTexrWriter
         writer.Write(payload.Width);
         writer.Write(payload.Height);
         writer.Write(payload.ArraySize);
-        writer.Write(payload.Flags);
+        writer.Write(flags);
         writer.Write(payload.MipLevels);
-        writer.Write(payload.Format);
+        writer.Write(format);
 
         var compressed = ZlibCompress(payload.Slices);
         writer.Write((uint)compressed.Length);

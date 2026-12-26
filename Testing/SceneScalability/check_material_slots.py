@@ -36,7 +36,9 @@ def package(exporter, root):
     require(magic == b'SMAT', 'Panel mesh changed')
     body = mesh[:-size]
     rows = []
-    for name, code in [('red', 0x001f), ('grey', 0x07e0), ('black', 0xf800)]:
+    # Include a midtone (RGB565 component 8/31) to distinguish a single
+    # sRGB conversion from raw bytes or double decoding.
+    for name, code in [('red', 0x401f), ('grey', 0x07e0), ('black', 0xf808)]:
         # Names and colors intentionally disagree. Slot one is unused.
         uri = name + '/color.dds'
         record = name + '.png'
@@ -160,7 +162,9 @@ def check(player, backend, root, world):
         rgb = pixels[i*4:i*4+3]
         if color['format'] == 32:
             rgb = rgb[::-1]
-        require(rgb == (b'\0\0\xff', b'\xff\0\0')[side], f'Wrong slot at {i%w},{i//w}: {rgb.hex()}')
+        mid, green, primary = rgb[::-1] if side else rgb
+        require(primary == 255 and green == 0 and abs(mid - 14) <= 1,
+                f'Wrong slot or sRGB conversion at {i%w},{i//w}: {rgb.hex()}')
     require(min(counts) > 1000, 'Missing panel')
     result['covered'] = counts
     result['panel_rgb'] = panel_colors(root / 'final/frame_0001.png')

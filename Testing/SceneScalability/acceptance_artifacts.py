@@ -91,7 +91,9 @@ def collect(source, output):
         for event in ('spawn', 'walk', 'gallery', 'gallery-flight', 'gallery-lit', 'room-first',
                       'room', 'room-flight', 'room-lit', 'return-first', 'returned', 'expired'):
             images(route, event + '.png')
-        summary(route / 'summary.json', 'preset samples')
+        summary(route / 'summary.json', 'preset samples foldRed neighbourRed')
+        for view in ('visible', 'normal', 'albedo'):
+            images(source / f'diagnostic-{api}' / view, 'frame_0001.png')
         for base in (source, source / 'gallery' / run):
             images(base / f'hud-{api}', 'preset-*.png')
             summary(base / f'hud-{api}/summary.json')

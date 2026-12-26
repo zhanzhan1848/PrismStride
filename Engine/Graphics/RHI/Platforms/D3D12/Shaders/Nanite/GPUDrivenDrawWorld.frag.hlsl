@@ -122,7 +122,12 @@ StageOutput main(StageInput input) {
     float3 geomN = cross(ddy(input.world_pos), ddx(input.world_pos));
     float3 viewPos = mul(float4(input.world_pos, 1.0f), u.view_matrix).xyz;
     float3 viewGeom = mul(float4(geomN, 0.0f), u.view_matrix).xyz;
-    float3 toEye = (u.proj_matrix[3].w != 0.0f) ? float3(0.0f, 0.0f, -viewPos.z) : -viewPos;
+    // clip.w = k * viewZ + b. ECS perspective has b = 1, not a parallel projection.
+    float k = u.proj_matrix[2].w;
+    float3 toEye = float3(0.0f, 0.0f, -viewPos.z);
+    if (k != 0.0f) {
+        toEye = float3(-viewPos.xy, -viewPos.z - u.proj_matrix[3].w / k);
+    }
     if (dot(viewGeom, toEye) < 0.0f) geomN = -geomN;
     if (dot(N, geomN) < 0.0f) N = -N;
 

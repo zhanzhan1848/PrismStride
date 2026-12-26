@@ -72,14 +72,15 @@ struct StageOutput {
 };
 
 float3 wlEvaluateProceduralSky(float3 dir, float3 sunDir, float3 sunColor) {
+    // Match EvaluateSky in SkyAtmosphere.glsl for the procedural background only.
     float3 d = normalize(dir);
-    float up = clamp(d.y, 0.0f, 1.0f);
-    float3 sky = lerp(float3(4.40f, 4.20f, 3.80f), float3(5.50f, 5.76f, 6.00f), pow(up, 0.45f));
-    float sunCos = max(dot(d, normalize(sunDir)), 0.0f);
-    float sunLuma = max(dot(sunColor, float3(0.2126f, 0.7152f, 0.0722f)), 1e-4f);
-    float3 sunTint = sunColor / sunLuma;
-    sky += sunTint * (pow(sunCos, 64.0f) * 0.8f + pow(sunCos, 1024.0f) * 8.0f);
-    return sky;
+    float3 sky = lerp(float3(4.40f, 4.20f, 3.80f), float3(5.50f, 5.76f, 6.00f),
+                     pow(saturate(d.y), 0.45f));
+    float3 reference = float3(1.0f, 0.85f, 0.6f);
+    float3 weights = float3(0.2126f, 0.7152f, 0.0722f);
+    float luminance = dot(sunColor, weights);
+    float3 halo = luminance > 1e-4f ? sunColor * (dot(reference, weights) / luminance) : reference;
+    return sky + halo * pow(saturate(dot(d, normalize(sunDir))), 16.0f) * 1.2f;
 }
 
 float wlDistributionGGX(float3 N, float3 H, float roughness) {
@@ -149,7 +150,9 @@ StageOutput main(StageInput input) {
 
     float depth = depthTex.Sample(defaultSampler, input.inUv).r;
     if (depth >= 1.0f) {
-        if (shadowParams.z == 14.0f || shadowParams.z == 15.0f) {
+        // Normal, albedo, irradiance and emission describe geometry only.
+        float debug = shadowParams.z;
+        if (debug == 1.0f || debug == 4.0f || debug == 14.0f || debug == 15.0f) {
             return output;
         }
         float2 skyNdc = float2(input.inUv.x * 2.0f - 1.0f, 1.0f - input.inUv.y * 2.0f);

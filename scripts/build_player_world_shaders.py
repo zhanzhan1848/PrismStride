@@ -19,12 +19,17 @@ def player_fragment():
     start = source.index('    // Double-sided normal orientation')
     end = source.index('    let mat = load_material(in.material_id);', start)
     source = source[:start] + '''    // Orient the geometric normal towards the eye in either view convention.
-    // Orthographic rays are parallel to view Z. Perspective rays pass through the eye.
+    // clip.w = k * viewZ + b. The ECS perspective camera has b = 1,
+    // so its rays meet at viewZ = -b/k. Only k = 0 gives parallel rays.
     var N = normalize(in.normal);
     var geomN = cross(dpdy(in.world_pos), dpdx(in.world_pos));
     let viewPos = (uniforms.view_matrix * vec4<f32>(in.world_pos, 1.0)).xyz;
     let viewGeom = (uniforms.view_matrix * vec4<f32>(geomN, 0.0)).xyz;
-    let toEye = select(-viewPos, vec3<f32>(0.0, 0.0, -viewPos.z), uniforms.proj_matrix[3].w != 0.0);
+    let k = uniforms.proj_matrix[2].w;
+    var toEye = vec3<f32>(0.0, 0.0, -viewPos.z);
+    if (k != 0.0) {
+        toEye = vec3<f32>(-viewPos.xy, -viewPos.z - uniforms.proj_matrix[3].w / k);
+    }
     if (dot(viewGeom, toEye) < 0.0) { geomN = -geomN; }
     if (dot(N, geomN) < 0.0) { N = -N; }
     let T = normalize(in.tangent);

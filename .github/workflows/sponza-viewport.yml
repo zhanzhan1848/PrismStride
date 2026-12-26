@@ -215,6 +215,8 @@ jobs:
           foreach ($backend in @('vulkan', 'd3d12')) {
             $env:PRIMAL_PLAY_TEST_BACKEND = $backend
             $env:PRIMAL_PLAY_ROUTE_OUTPUT = Join-Path $captures "route-$backend"
+            python -B Testing/DynamicGI/player_environment.py Windows/Release/PrimalPlayer.exe --diagnostic-backend $backend --evidence "$captures/diagnostic-$backend"
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
             dotnet test PrimalEditor_Avalonia.Tests -c DebugEditor --no-build --filter FullyQualifiedName~NativeSponzaWorldSession --logger "trx;LogFileName=route-$backend.trx" --results-directory $env:PRIMAL_P4_WORK
             if ($LASTEXITCODE -ne 0) { $failed = $true; continue }
             [xml]$trx = Get-Content -Raw -Encoding UTF8 "$env:PRIMAL_P4_WORK/route-$backend.trx"

@@ -584,6 +584,7 @@ jobs:
             export PRIMAL_SHADER_ROOT="$PWD"
             if [[ "$api" == vulkan ]]; then export PRIMAL_SHADER_ROOT="$bin"; fi
             export PRIMAL_PLAY_TEST_BACKEND="$api" PRIMAL_PLAY_ROUTE_OUTPUT="$PWD/ci-out/route-$api"
+            python3 -B Testing/DynamicGI/player_environment.py "$bin/PrimalPlayer" --diagnostic-backend "$api" --evidence "ci-out/diagnostic-$api" || rc=1
             dotnet test PrimalEditor_Avalonia.Tests -c DebugEditor --no-build --environment "DYLD_LIBRARY_PATH=$bin" \
               --filter FullyQualifiedName~NativeSponzaWorldSession --results-directory "$work" \
               --logger "trx;LogFileName=route-$api.trx" || { rc=1; continue; }

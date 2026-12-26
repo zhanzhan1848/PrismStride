@@ -607,7 +607,8 @@ public sealed class SceneRuntimeSynchronizerTests
 
     // At the two portal anchors the right edge is red cloth in the gallery and stone
     // in the room. Sample the wall beside the orb, excluding its bright mesh.
-    private static (double WallBlue, double FarBlue, double FarRed, double FarGreen) ReadRouteImage(string path)
+    private static (double WallBlue, double FarBlue, double FarRed, double FarGreen, double FoldRed, double NeighbourRed)
+        ReadRouteImage(string path)
     {
         using var image = SixLabors.ImageSharp.Image.Load<SixLabors.ImageSharp.PixelFormats.Rgb24>(path);
         (double R, double G, double B) Mean(int left, int top, int width, int height)
@@ -625,7 +626,8 @@ public sealed class SceneRuntimeSynchronizerTests
             return (r / area, g / area, b / area);
         }
         var far = Mean(825, 140, 88, 103);
-        return (Mean(514, 240, 20, 54).B, far.B, far.R, far.G);
+        return (Mean(514, 240, 20, 54).B, far.B, far.R, far.G,
+            Mean(865, 181, 18, 42).R, Mean(839, 181, 14, 42).R);
     }
 
     // One offscreen render per fixed step. No checkpoint reloads, HUD or display timing.
@@ -635,6 +637,7 @@ public sealed class SceneRuntimeSynchronizerTests
         var output = Directory.CreateDirectory(Environment.GetEnvironmentVariable("PRIMAL_PLAY_ROUTE_OUTPUT")!).FullName;
         var samples = new List<object>();
         var response = new Dictionary<string, double>();
+        double foldRed = 0, neighbourRed = 0;
         var host = bridge.CreateEntity(0, 0, 0);
         const float aspect = (float)RouteWidth / RouteHeight;
         var camera = NativeEngineBridge.CreateCamera(host, 48f / 180f, aspect, .05f, 500f);
@@ -667,7 +670,8 @@ public sealed class SceneRuntimeSynchronizerTests
             NativeEngineBridge.FlushGPU();
             var path = Path.Combine(output, name + ".png");
             Assert.True(NativeEngineBridge.SaveRenderTargetAsPng(target, path));
-            var (wallBlue, farBlue, farRed, farGreen) = ReadRouteImage(path);
+            var (wallBlue, farBlue, farRed, farGreen, fold, neighbour) = ReadRouteImage(path);
+            if (name == "gallery") (foldRed, neighbourRed) = (fold, neighbour);
             response[name] = wallBlue - farBlue;
             if (name is "room-first" or "return-first")
                 Assert.True(farGreen > 0 && (farRed > 2 * farGreen) == (sync.PlayScene == gallery),
@@ -745,7 +749,10 @@ public sealed class SceneRuntimeSynchronizerTests
             Assert.Equal(expiry, sync.PlaySceneStep);
             Wait(16);
             Capture("expired");
-            File.WriteAllText(Path.Combine(output, "summary.json"), JsonSerializer.Serialize(new { preset = 3, samples }));
+            File.WriteAllText(Path.Combine(output, "summary.json"), JsonSerializer.Serialize(new { preset = 3, samples, foldRed, neighbourRed }));
+            // Both patches face the eye on the same red curtain. Parallel rays incorrectly
+            // flip the fold into shadow, while the neighbouring patch stays lit.
+            Assert.True(foldRed * 2 > neighbourRed, $"Dark curtain fold at gallery stop: {foldRed} vs {neighbourRed}");
             var gain = response["gallery-lit"] - response["gallery"];
             Assert.True(gain > 2 && response["room-lit"] - response["room"] > 2, "Missing local light response");
             Assert.True(response["returned"] - response["gallery"] > 2, "Returned light is not visible");

@@ -26,10 +26,13 @@ def write_hdr(path, dome, cap=None, cap_rows=0, width=128, height=64):
                      b''.join(row(cap if y < cap_rows else dome) for y in range(height)))
 
 
-def check(exe, root, forward_backend=None):
+def check(exe, root, forward_backend=None, diagnostic_backend=None):
     mode = ['--world-gi']
     settings = dict(os.environ, PRIMAL_TONE_ADAPT='0', PRIMAL_TONE_EV='0')
     rotation = ''
+    if diagnostic_backend:
+        mode.extend(['--backend', diagnostic_backend])
+        settings.pop('PRIMAL_LIGHTING_DEBUG', None)
     if forward_backend:
         mode = ['--backend', forward_backend, '--mode', '0', '--editor-mode', '1']
         settings.update(PRIMAL_TEST_PLAYER_GRAPH_ENTRY='scene-camera', PRIMAL_WORLD_LIGHTS='1')
@@ -39,8 +42,14 @@ def check(exe, root, forward_backend=None):
     for name, rgb in colors.items():
         write_hdr(root/'assets'/f'{name}.hdr',rgb)
     results = {}
-    for name, display, diffuse, shown in (('visible','red','blue',True),('hidden','red','blue',False),
-                                          ('same','red','red',True),('blue','blue','blue',True)):
+    cases = [('visible','red','blue',True)]
+    if diagnostic_backend:
+        cases.extend((view, 'red', 'blue', True) for view in ('normal', 'albedo'))
+    else:
+        cases.extend([('hidden','red','blue',False),('same','red','red',True),('blue','blue','blue',True)])
+    for name, display, diffuse, shown in cases:
+        if diagnostic_backend and name != 'visible':
+            settings['PRIMAL_LIGHTING_DEBUG'] = name
         scene = root/f'{name}.primalrun'
         env = [0.]*24
         env[14], env[16] = int(shown), 1
@@ -67,6 +76,15 @@ def check(exe, root, forward_backend=None):
         print(json.dumps({name:results[name]}),flush=True)
     baseline = results['visible']
     assert baseline['background'][0] > baseline['background'][2]+30
+    if diagnostic_backend:
+        # The red display HDR must not fill empty pixels in geometry diagnostics.
+        for view in ('normal', 'albedo'):
+            assert max(results[view]['background']) <= 2, results[view]
+        # Flat -Z normal encoded into [0,1], white material. ACES would darken both.
+        for view, expected in [('normal', (128,128,0)), ('albedo', (255,255,255))]:
+            actual = results[view]['receiver']
+            assert max(abs(a-b) for a,b in zip(actual,expected)) <= 2, results[view]
+        return
     assert max(results['hidden']['background']) <= 2
     assert max(abs(a-b) for a,b in zip(baseline['receiver'],results['hidden']['receiver'])) <= 2
     assert baseline['receiver'][2] > results['same']['receiver'][2] + 20
@@ -79,11 +97,13 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('player',type=Path)
     p.add_argument('--evidence',type=Path)
-    p.add_argument('--forward-backend', choices=('metal', 'vulkan', 'd3d12'))
+    backend = p.add_mutually_exclusive_group()
+    backend.add_argument('--forward-backend', choices=('metal', 'vulkan', 'd3d12'))
+    backend.add_argument('--diagnostic-backend', choices=('metal', 'vulkan', 'd3d12'))
     args = p.parse_args()
     if args.evidence:
         args.evidence.mkdir(parents=True,exist_ok=True)
-        check(args.player.resolve(),args.evidence.resolve(),args.forward_backend)
+        check(args.player.resolve(),args.evidence.resolve(),args.forward_backend,args.diagnostic_backend)
     else:
         with tempfile.TemporaryDirectory() as d:
-            check(args.player.resolve(),Path(d),args.forward_backend)
+            check(args.player.resolve(),Path(d),args.forward_backend,args.diagnostic_backend)

@@ -126,6 +126,18 @@ static f32 SCDirectIntensityScale() {
     return scale;
 }
 
+// Only bypass GI and tone mapping for diagnostics produced by this shader.
+static bool BlitRawLightingDebug(rhi::RHIPlatform platform, bool worldLights) {
+    const char* view = std::getenv("PRIMAL_LIGHTING_DEBUG");
+    if (!view) return false;
+    if (std::strcmp(view, "normal") == 0 || std::strcmp(view, "albedo") == 0) {
+        return platform == rhi::RHIPlatform::Vulkan ||
+               (worldLights && (platform == rhi::RHIPlatform::Metal || platform == rhi::RHIPlatform::D3D12));
+    }
+    return platform == rhi::RHIPlatform::Vulkan &&
+           (std::strcmp(view, "ndotl") == 0 || std::strcmp(view, "shadow") == 0);
+}
+
 void StandardRenderPipeline::CaptureWorldLights(const RenderScene& scene) {
     if (!world_lights_enabled_) return;
     auto records = PackWorldLights(scene.CopyLights(), SCDirectIntensityScale());
@@ -6945,13 +6957,9 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
             blitIn.input_rg = deferredOut.deferred_output_rg;
             blitIn.input_tex = deferredOut.deferred_output_tex;
         }
-        if (const char* debug = std::getenv("PRIMAL_LIGHTING_DEBUG");
-            debug && device_->GetPlatform() == rhi::RHIPlatform::Vulkan) {
-            if (std::strcmp(debug, "normal") == 0 || std::strcmp(debug, "ndotl") == 0 ||
-                std::strcmp(debug, "shadow") == 0 || std::strcmp(debug, "albedo") == 0) {
-                blitIn.input_rg = deferredOut.deferred_output_rg;
-                blitIn.input_tex = deferredOut.deferred_output_tex;
-            }
+        if (BlitRawLightingDebug(device_->GetPlatform(), world_lights_enabled_)) {
+            blitIn.input_rg = deferredOut.deferred_output_rg;
+            blitIn.input_tex = deferredOut.deferred_output_tex;
         }
         blitIn.output_format = current_output_format_;
         blitIn.backbuffer_rg = graph.ImportResource("BackBuffer", backBuffer);
@@ -10144,15 +10152,9 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             blitIn.input_rg = deferredOut.deferred_output_rg;
             blitIn.input_tex = deferredOut.deferred_output_tex;
         }
-        // Vulkan numerical debug views must reach the target unchanged.
-        // In particular, GI and ACES can make a zero shadow mask look nonzero.
-        if (const char* debug = std::getenv("PRIMAL_LIGHTING_DEBUG");
-            debug && device_->GetPlatform() == rhi::RHIPlatform::Vulkan) {
-            if (std::strcmp(debug, "normal") == 0 || std::strcmp(debug, "ndotl") == 0 ||
-                std::strcmp(debug, "shadow") == 0 || std::strcmp(debug, "albedo") == 0) {
-                blitIn.input_rg = deferredOut.deferred_output_rg;
-                blitIn.input_tex = deferredOut.deferred_output_tex;
-            }
+        if (BlitRawLightingDebug(device_->GetPlatform(), world_lights_enabled_)) {
+            blitIn.input_rg = deferredOut.deferred_output_rg;
+            blitIn.input_tex = deferredOut.deferred_output_tex;
         }
         if (strict_debug_capture_ && debug_view_ == 0) {
             // Require the current post-process output for a normal capture.

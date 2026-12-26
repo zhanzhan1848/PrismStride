@@ -51,18 +51,15 @@ struct WorldDeferredMRT {
 };
 
 static inline float3 wlEvaluateProceduralSky(float3 rayDir, float3 sunDir, float3 sunColor) {
+    // Match EvaluateSky in SkyAtmosphere.glsl for the procedural background only.
     float3 d = normalize(rayDir);
-    float up = clamp(d.y, 0.0f, 1.0f);
-    float3 zenith  = float3(0.18f, 0.38f, 0.78f);
-    float3 horizon = float3(0.68f, 0.78f, 0.90f);
-    float3 ground  = float3(0.10f, 0.09f, 0.08f);
-    float3 sky = mix(horizon, zenith, pow(up, 0.55f));
-    if (d.y < 0.0f) sky = mix(horizon * 0.4f, ground, clamp(-d.y * 4.0f, 0.0f, 1.0f));
-    float sunCos = max(dot(d, normalize(sunDir)), 0.0f);
-    float sunLuma = max(dot(sunColor, float3(0.2126f, 0.7152f, 0.0722f)), 1e-4f);
-    float3 sunTint = sunColor / sunLuma;
-    sky += sunTint * (pow(sunCos, 64.0f) * 0.8f + pow(sunCos, 1024.0f) * 8.0f);
-    return sky;
+    float3 sky = mix(float3(4.40f, 4.20f, 3.80f), float3(5.50f, 5.76f, 6.00f),
+                     pow(saturate(d.y), 0.45f));
+    float3 reference = float3(1.0f, 0.85f, 0.6f);
+    float3 weights = float3(0.2126f, 0.7152f, 0.0722f);
+    float luminance = dot(sunColor, weights);
+    float3 halo = luminance > 1e-4f ? sunColor * (dot(reference, weights) / luminance) : reference;
+    return sky + halo * pow(saturate(dot(d, normalize(sunDir))), 16.0f) * 1.2f;
 }
 
 static inline float wlDistributionGGX(float3 N, float3 H, float roughness) {
@@ -153,7 +150,9 @@ static inline WorldDeferredMRT evaluateWorldDeferred(
     float depth = depthTex.sample(nearest, in.uv);
 
     if (depth >= 1.0f) {
-        if (sceneData.shadowParams.z == 14.0f || sceneData.shadowParams.z == 15.0f) {
+        // Normal, albedo, irradiance and emission describe geometry only.
+        float debug = sceneData.shadowParams.z;
+        if (debug == 1.0f || debug == 4.0f || debug == 14.0f || debug == 15.0f) {
             return out;
         }
         float2 ndcBg = float2(in.uv.x * 2.0f - 1.0f, 1.0f - in.uv.y * 2.0f);

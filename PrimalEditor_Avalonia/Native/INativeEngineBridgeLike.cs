@@ -431,12 +431,10 @@ public sealed class NativeEngineBridgeAdapter : INativeEngineBridgeLike
     public void ApplyMaterialGraph(uint entityId, uint graphId)
     {
         if (!NativeEngineBridge.IsLoaded) return;
-        if (entityId == 0 || graphId == 0) return;
+        if (entityId == NativeEngineBridge.InvalidEntityId || graphId == 0) return;
 
-        // Evaluate the graph to a populated material_init_info struct.
-        // The session is adopted (not owned) so we don't double-free.
-        using var session = MaterialGraphSession.Adopt(graphId);
-
+        // The synchronizer owns the cached graph across all mesh bindings.
+        // Read the handle directly so the first binding cannot dispose it.
         var materialEntityId = _pipelineMeshEntities.TryGetValue(entityId, out var pipelineEntityId)
             ? (uint)pipelineEntityId
             : entityId;
@@ -449,7 +447,7 @@ public sealed class NativeEngineBridgeAdapter : INativeEngineBridgeLike
         // the entity keeps the fixed three-slot material.
         try
         {
-            var json = session.SerializeJson();
+            var json = MaterialGraphNative.SerializeJson(graphId);
             var expanded = PrimalEditor_Avalonia.Editors.Material.MaterialGraphSessionLocator
                 .PreparePreviewJson(json ?? string.Empty);
             if (!string.IsNullOrEmpty(expanded) &&
@@ -463,7 +461,7 @@ public sealed class NativeEngineBridgeAdapter : INativeEngineBridgeLike
             Logger.Warning($"ApplyMaterialGraph: world push skipped ({ex.Message})");
         }
 
-        if (!session.TryEvaluate(out var info)) return;
+        if (!MaterialGraphNative.TryEvaluate(graphId, out var info)) return;
 
         if (info.Technique != 0)
             NativeEngineBridge.SetMaterialTechnique(materialEntityId, info.Technique);

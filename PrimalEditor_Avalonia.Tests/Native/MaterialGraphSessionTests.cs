@@ -240,12 +240,14 @@ public sealed class MaterialGraphSessionTests
                 //    the MaterialAPI.SetMaterial* setters keyed by entity id.
                 var adapter = new NativeEngineBridgeAdapter();
                 var entityId = adapter.CreateEntity(0f, 0f, 0f);
-                Assert.NotEqual(0u, entityId);
+                Assert.NotEqual(NativeEngineBridge.InvalidEntityId, entityId);
 
                 try
                 {
-                    var ex = Record.Exception(() => adapter.ApplyMaterialGraph(entityId, loadedId));
-                    Assert.Null(ex);
+                    adapter.ApplyMaterialGraph(entityId, loadedId);
+                    // The next mesh can still read the same cached graph.
+                    Assert.True(MaterialGraphNative.TryEvaluate(loadedId, out var shared));
+                    Assert.Equal(info.BaseColorR, shared.BaseColorR, 2);
                 }
                 finally { adapter.DestroyEntity(entityId); }
             }

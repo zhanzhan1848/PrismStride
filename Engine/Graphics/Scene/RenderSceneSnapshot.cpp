@@ -247,20 +247,22 @@ bool RenderSceneSnapshot::NeedsFullRebuild(const RenderScene& scene, u64 revisio
     return false;
 }
 
-bool RenderSceneSnapshot::Rebind(const RenderScene& scene) {
+bool RenderSceneSnapshot::Rebind(const RenderScene& scene, std::optional<u64> expectedRevision) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
+    const auto& resources = nanite::NaniteResourceManager::Get();
+    const u64 epoch = resources.ResourceEpoch();
+    u64 revision{};
+    const auto proxies = scene.CopyProxies(&revision);
+    if (expectedRevision && revision != *expectedRevision) return false;
+
     last_update_was_partial_ = false;
     
     utl::vector<InstanceData> instances;
     utl::vector<math::v3> local_extents;
     utl::vector<ClusterRef> cluster_refs;
     u64 geometry_signature = 1469598103934665603ull;
-    const auto& resources = nanite::NaniteResourceManager::Get();
-    const u64 epoch = resources.ResourceEpoch();
-    
     u32 pendingGeometry = 0;
-    u64 revision{};
-    if (!ExtractSceneData(scene, revision, instances, local_extents, cluster_refs, geometry_signature, pendingGeometry) ||
+    if (!ExtractSceneData(proxies, instances, local_extents, cluster_refs, geometry_signature, pendingGeometry) ||
         epoch != resources.ResourceEpoch()) {
         return false;
     }
@@ -433,16 +435,12 @@ bool RenderSceneSnapshot::UploadClusterRefs(const ClusterRef* refs, u32 count) {
     return true;
 }
 
-bool RenderSceneSnapshot::ExtractSceneData(const RenderScene& scene, u64& out_revision,
+bool RenderSceneSnapshot::ExtractSceneData(std::span<const RenderProxy> proxies,
                                           utl::vector<InstanceData>& out_instances,
                                           utl::vector<math::v3>& out_local_extents,
                                           utl::vector<ClusterRef>& out_cluster_refs,
                                           u64& out_geometry_signature,
                                           u32& out_pending_geometry_count) {
-    const auto proxies = scene.CopyProxies(&out_revision);
-
-    // std::cout << "[RenderSceneSnapshot] ExtractSceneData: " << proxies.size() << " proxies" << std::endl;
-
     out_instances.clear();
     out_local_extents.clear();
     out_cluster_refs.clear();

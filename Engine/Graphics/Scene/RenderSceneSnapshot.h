@@ -6,6 +6,8 @@
 #include "../RHI/Core/RHITypes.h"
 #include "../../EngineAPI/GameEntity.h"
 #include <mutex>
+#include <optional>
+#include <span>
 
 namespace prism::graphics::rhi {
     class RHIDeviceBase;
@@ -14,6 +16,7 @@ namespace prism::graphics::rhi {
 namespace prism::graphics {
 
 class RenderScene;
+struct RenderProxy;
 
 // GPU memory layout: 192 bytes total, 16-byte aligned for optimal GPU access
 struct InstanceData {
@@ -61,7 +64,8 @@ public:
     
     void Shutdown();
     
-    bool Rebind(const RenderScene& scene);
+    // Pin extraction to the revision used for lighting invalidation, when supplied.
+    bool Rebind(const RenderScene& scene, std::optional<u64> expectedRevision = std::nullopt);
     bool PartialUpdate(const RenderScene& scene, const utl::vector<game_entity::entity_id>& dirty_entities);
     
     rhi::ResourceHandle GetInstanceBuffer() const { return instance_buffer_; }
@@ -119,7 +123,7 @@ private:
     bool ResizeBuffersIfNeeded(u32 required_instances, u32 required_cluster_refs);
     bool UploadInstanceData(const InstanceData* data, u32 count, u64 first_instance = 0);
     bool UploadClusterRefs(const ClusterRef* refs, u32 count);
-    bool ExtractSceneData(const RenderScene& scene, u64& out_revision,
+    bool ExtractSceneData(std::span<const RenderProxy> proxies,
                          utl::vector<InstanceData>& out_instances,
                          utl::vector<math::v3>& out_local_extents,
                          utl::vector<ClusterRef>& out_cluster_refs,

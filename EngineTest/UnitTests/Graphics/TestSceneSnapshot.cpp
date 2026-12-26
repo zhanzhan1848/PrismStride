@@ -823,6 +823,22 @@ namespace {
             std::memcpy(&staged, device.bufferStorage_.at(device.maps[0].buffer).data(), sizeof(staged));
             TEST_ASSERT_EQ(proxy.entityId, staged.entity_id, "Instance staging contains the new generation");
 
+            // A same-ID edit lands between the lighting decision and snapshot extraction.
+            const u64 sampled = scene.GeometryRevision();
+            ++proxy.materialId;
+            scene.UpdateProxy(proxy.entityId, proxy);
+            const u64 edited = scene.GeometryRevision();
+            device.maps.clear();
+            TEST_ASSERT(!snapshot.Rebind(scene, sampled) && device.maps.empty(),
+                        "Reject a stale lighting revision before mapping staging buffers");
+            TEST_ASSERT(!snapshot.NeedsFullRebuild(scene, sampled) && snapshot.NeedsFullRebuild(scene, edited) &&
+                        snapshot.GetGeometrySignature() == sameGeometry && snapshot.GetInstanceCount() == 1 &&
+                        snapshot.GetInstanceData()[0].material_id == staged.material_id,
+                        "The published revision and instance survive rejection");
+            TEST_ASSERT(snapshot.Rebind(scene, edited) && !snapshot.NeedsFullRebuild(scene, edited) &&
+                        snapshot.GetInstanceData()[0].material_id == proxy.materialId && device.maps.size() == 2,
+                        "Retry stages the edited snapshot at the matching revision");
+
             const auto unrelated = registerTriangle(second);
             const auto other = manager.GetOrCreateGeometryView(unrelated);
             device.maps.clear();

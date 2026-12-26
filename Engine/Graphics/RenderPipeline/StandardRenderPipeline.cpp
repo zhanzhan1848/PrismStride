@@ -4061,7 +4061,10 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             // asynchronous card registration succeeds. Preserve the old
             // snapshot and its retry flag until the previous copy completes.
             if (frameCount_ && !DrainResourceSubmissions()) return false;
-            if (!scene_snapshot_->Rebind(scene)) {
+            if (!scene_snapshot_->Rebind(scene, revision)) {
+                // A writer won the race during the drain. Retry lighting and
+                // extraction together without publishing the fallback camera.
+                if (scene.GeometryRevision() != revision) return false;
                 if (surface_cache_pass_) surface_cache_pass_->InvalidateGeometryScene();
                 scene_snapshot_->MarkFullRebuild();
                 return useForwardFallback();

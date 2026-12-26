@@ -321,16 +321,20 @@ TestResult TestMetalStagingLifetime() {
     const bool intact = data[0] == 11 && data[63] == 11 && data[64] == 22 && data[127] == 22;
     TEST_ASSERT(queue(512, 33, 512) && cmd->Reset() && cmd->Begin() && cmd->End(),
                 "Record an upload larger than the page");
-    TEST_ASSERT(cmd->Reset(), "Discard before submission");
+    const auto patchHandle = device->CreateCommandBuffer(CommandQueueType::Graphics);
+    auto* patch = device->GetCommandBuffer(patchHandle);
+    TEST_ASSERT(patch && queue(512, 44, 256) && patch->Begin() && patch->End(), "Record a newer patch");
+    TEST_ASSERT(cmd->Reset() && patch->Reset(), "Cancel both before submission in recording order");
+    device->DestroyCommandBuffer(patchHandle);
     pages.BeginFrame();
     TEST_ASSERT(cmd->Begin() && cmd->End() && device->Submit(info) && cmd->WaitForCompletion(),
                 "Retry queued upload on the next frame");
-    const bool retried = data[128] == 33 && data[255] == 33;
+    const bool retried = data[128] == 44 && data[255] == 33;
     device->DestroyCommandBuffer(info.cmdBuffer);
     device->Shutdown();
     delete device;
     TEST_ASSERT(intact, "First staging page changed before the GPU read it");
-    TEST_ASSERT(retried, "Discard lost a pending oversized upload");
+    TEST_ASSERT(retried, "Discard lost or reordered the pending uploads");
     return TestResult::Passed;
 }
 

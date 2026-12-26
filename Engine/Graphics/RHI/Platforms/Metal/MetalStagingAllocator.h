@@ -127,6 +127,7 @@ public:
 
 private:
     struct PendingBlit {
+        u64           sequence = 0;
         // Source
         Page          srcBuffer;
         u64           srcOffset  = 0;
@@ -165,6 +166,7 @@ private:
     MTL::CommandQueue*   transferQueue_    = nullptr;  // Not retained (caller owns)
     FramePool            pools_[FRAME_COUNT];
     Batch                pending_;
+    u64                  nextSequence_ = 0;
     u32                  currentFrame_     = 0;
     bool                 initialized_      = false;
 };

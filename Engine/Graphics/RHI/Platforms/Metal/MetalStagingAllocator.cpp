@@ -3,6 +3,7 @@
  */
 
 #include "MetalStagingAllocator.h"
+#include <algorithm>
 #include <cassert>
 #include <cstring>
 #include <iostream>
@@ -115,6 +116,7 @@ void MetalStagingAllocator::QueueBlit_Buffer(Allocation alloc,
     p.dstBufferOffset = dstOffset;
     p.size          = size;
     p.isTexture     = false;
+    p.sequence      = nextSequence_++;
 
     pending_.push_back(std::move(p));
 }
@@ -142,6 +144,7 @@ void MetalStagingAllocator::QueueBlit_Texture(Allocation alloc,
     p.bytesPerRow   = bytesPerRow;
     p.bytesPerImage = bytesPerImage;
     p.isTexture     = true;
+    p.sequence      = nextSequence_++;
 
     pending_.push_back(std::move(p));
 }
@@ -187,9 +190,12 @@ bool MetalStagingAllocator::EncodePendingBlits(MTL::CommandBuffer* cmd, Batch& r
 
 void MetalStagingAllocator::Cancel(Batch& recording) {
     if (recording.empty()) return;
-    // Begin uploads predate any writes queued while this command was open.
-    pending_.insert(pending_.begin(), std::make_move_iterator(recording.begin()),
+    // Several recordings may be cancelled in any order. Replay writes in
+    // the order the caller issued them, including overlapping subregions.
+    pending_.insert(pending_.end(), std::make_move_iterator(recording.begin()),
                     std::make_move_iterator(recording.end()));
+    std::sort(pending_.begin(), pending_.end(),
+              [](const auto& a, const auto& b) { return a.sequence < b.sequence; });
     recording.clear();
 }
 

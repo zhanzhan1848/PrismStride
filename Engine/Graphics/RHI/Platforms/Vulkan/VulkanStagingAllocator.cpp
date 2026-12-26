@@ -282,6 +282,7 @@ void VulkanStagingAllocator::QueueBlit_Buffer(Allocation alloc,
     b.slot = alloc.slot;
     std::lock_guard<std::mutex> lock(telemetryMutex_);
     ++pools_[b.slot].readers;
+    b.sequence = nextSequence_++;
     pending_.push_back(b);
 }
 
@@ -317,6 +318,7 @@ void VulkanStagingAllocator::QueueBlit_Texture(Allocation alloc,
     b.slot = alloc.slot;
     std::lock_guard<std::mutex> lock(telemetryMutex_);
     ++pools_[b.slot].readers;
+    b.sequence = nextSequence_++;
     pending_.push_back(b);
 }
 
@@ -439,13 +441,17 @@ void VulkanStagingAllocator::FinishBlits(BlitBatch& recorded, bool completed) {
         // No work reached the queue. Undo texture state in reverse order and
         // replay these uploads ahead of later writes, retaining their pages.
         for (auto it = recorded.rbegin(); it != recorded.rend(); ++it) {
-            if (it->texture == handles::INVALID_RESOURCE) continue;
+            // A later upload can preserve a layout first established by an
+            // earlier, also cancelled command. Only undo actual transitions.
+            if (it->texture == handles::INVALID_RESOURCE || it->currentLayout == it->backLayout) continue;
             auto* texture = vkDevice_->GetTexture(it->texture);
             if (texture && texture->GetNativeImage() == it->dstTexture)
                 texture->SetUploadLayout(it->mipLevel, it->currentLayout);
         }
         std::lock_guard<std::mutex> lock(telemetryMutex_);
-        pending_.insert(pending_.begin(), recorded.begin(), recorded.end());
+        pending_.insert(pending_.end(), recorded.begin(), recorded.end());
+        std::sort(pending_.begin(), pending_.end(),
+                  [](const auto& a, const auto& b) { return a.sequence < b.sequence; });
     }
     recorded.clear();
 }

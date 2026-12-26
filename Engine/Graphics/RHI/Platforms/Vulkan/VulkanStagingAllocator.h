@@ -186,6 +186,7 @@ public:
 
 private:
     struct PendingBlit {
+        u64       sequence   = 0;
         // Source
         u32       slot       = 0;
         VkBuffer  srcBuffer  = VK_NULL_HANDLE;
@@ -272,6 +273,7 @@ private:
     u64            physicalPeakBytes_{0};
     std::vector<QuarantinedProbe> quarantinedProbes_;
     BlitBatch      pending_;
+    u64            nextSequence_ = 0;
     FramePool      pools_[FRAME_COUNT];
     u32            currentFrame_{0};
     bool           initialized_{false};

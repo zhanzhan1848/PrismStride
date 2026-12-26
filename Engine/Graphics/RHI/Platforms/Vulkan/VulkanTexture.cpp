@@ -623,10 +623,11 @@ bool VulkanTexture::updateDataImpl(const void* data, u64 size, u64 offset) {
             }
             return true;
         }
-        // overflow fallback:排干已 queue 数据后走一次性路径(README 记录)
-        if (!staging.FlushBlocking()) return false;
-        layoutBefore = GetMipLayout(0);
     }
+    // Cancelled recordings can leave older writes queued outside a frame.
+    // Drain them before a newer direct write, just as for ring overflow.
+    if (!vkDev.GetStagingAllocator().FlushBlocking()) return false;
+    layoutBefore = GetMipLayout(0);
 
     if (audit) {
         audit->Request(size);
@@ -885,9 +886,9 @@ bool VulkanTexture::updateRegion(const void* data, u64 size, const TextureRegion
                                       /*texelSize=*/static_cast<u32>(bpt), GetHandle());
             return true;
         }
-        if (!staging.FlushBlocking()) return false;
-        layoutBefore = GetMipLayout(region.mipLevel);
     }
+    if (!vkDev.GetStagingAllocator().FlushBlocking()) return false;
+    layoutBefore = GetMipLayout(region.mipLevel);
 
     // === 立即模式:一次性 staging + one-shot cmdbuf(资产加载期语义) ===
     VkBufferCreateInfo stagingCI{};

@@ -29,6 +29,7 @@
 #endif
 
 #include "Utils/ImageCompare.h"
+#include <algorithm>
 
 #include <cstdlib>
 #include <cstring>
@@ -385,10 +386,18 @@ TestResult TestSingleSubmissionUpload() {
     fx.base->EndFrame();
     fx.base->BeginFrame();
     const auto actual = ReadbackTexture(fx, tex, side, side);
+    TEST_ASSERT(actual == bytes, "the next frame must see the staged payload after pool rotation");
+    // A later immediate write must not be undone when a cancelled upload is retried.
+    std::fill(bytes.begin(), bytes.end(), 0x27);
+    TEST_ASSERT(cmd->Reset() && cmd->Begin() && texture->UpdateData(bytes.data(), bytes.size(), 0) &&
+                cmd->End() && cmd->Reset(), "cancel a complete texture upload before submission");
+    std::fill_n(bytes.begin(), side * 4, 0x92);
+    TEST_ASSERT(texture->UpdateData(bytes.data(), side * 4, 0), "replace just the first row immediately");
+    const auto retried = ReadbackTexture(fx, tex, side, side);
     fx.base->EndFrame();
     fx.base->DestroyCommandBuffer(handle);
     fx.base->DestroyTexture(tex);
-    TEST_ASSERT(actual == bytes, "the next frame must see the staged payload after pool rotation");
+    TEST_ASSERT(retried == bytes, "cancelled upload must precede the newer row update");
     return TestResult::Passed;
 }
 

@@ -167,7 +167,8 @@ public sealed class SceneRuntimeSynchronizerTests
         }
     }
 
-    private static void RunSponza(Action<SceneRuntimeSynchronizer, NativeEngineBridgeAdapter, Project> check)
+    private static void RunSponza(Action<SceneRuntimeSynchronizer, NativeEngineBridgeAdapter, Project> check,
+        RuntimeEntityMap? entities = null)
     {
         var project = Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_PROJECT")!;
         var engine = Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_ENGINE");
@@ -180,13 +181,13 @@ public sealed class SceneRuntimeSynchronizerTests
             _ => throw new ArgumentException("Set PRIMAL_PLAY_TEST_BACKEND to metal, vulkan or d3d12.")
         };
         var bridge = new NativeEngineBridgeAdapter();
-        var sync = new SceneRuntimeSynchronizer(bridge, new(), new(), new());
+        var sync = new SceneRuntimeSynchronizer(bridge, entities ?? new(), new(), new());
         Assert.True(NativeEngineBridge.LoadEngine(engine), NativeEngineBridge.LoadError);
         try
         {
             Assert.True(NativeEngineBridge.InitializeAssetSystem());
             Assert.True(NativeEngineBridge.InitializeEngine(backend));
-            if (Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_PHASE") is "route" or "recovery")
+            if (Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_PHASE") is "route" or "recovery" or "look-through-recovery")
                 NativeEngineBridge.SetPipelineViewportSize(RouteWidth, RouteHeight);
             else
                 NativeEngineBridge.SetPipelineViewportSize(320, 240);
@@ -338,6 +339,16 @@ public sealed class SceneRuntimeSynchronizerTests
     [SponzaFact]
     public void NativeSponzaWorldSession()
     {
+        if (Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_PHASE") == "look-through-recovery")
+        {
+            foreach (var discard in new[] { true, false })
+            {
+                var entities = new RuntimeEntityMap();
+                RunSponza((sync, bridge, project) =>
+                    CheckLookThroughRecovery(sync, bridge, project.ActiveScene!, entities, discard), entities);
+            }
+            return;
+        }
         if (Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_PHASE") != "recovery")
         {
             RunSponza(CheckPlaySession);
@@ -625,6 +636,104 @@ public sealed class SceneRuntimeSynchronizerTests
     private const int RouteWidth = 960, RouteHeight = 540;
 
     // Requires EngineDLL built with PRIMAL_EDITOR_RECOVERY_TEST_PROBE=ON.
+    private static void CheckLookThroughRecovery(SceneRuntimeSynchronizer sync, NativeEngineBridgeAdapter bridge,
+        Scene scene, RuntimeEntityMap entities, bool discard)
+    {
+        static void Preset()
+        {
+            NativeEngineBridge.PipelineApplyModePreset(3);
+            NativeEngineBridge.PipelineSetEditorMode(false);
+        }
+        var output = Directory.CreateDirectory(Environment.GetEnvironmentVariable("PRIMAL_PLAY_ROUTE_OUTPUT")!).FullName;
+        var authored = new Transform { PositionX = 12, PositionY = 7, RotationY = -1.52f };
+        var selected = new GameEntity("Look Through") { Components = { authored, new CameraComponent() } };
+        scene.Entities.Add(selected);
+        Preset();
+        sync.Sync(scene);
+        uint entity = entities.GetEntityId(selected.EntityGuid)!.Value;
+        var aspect = (float)RouteWidth / RouteHeight;
+        Assert.True(NativeEngineBridge.SetEntityCameraAspectRatio(entity, aspect));
+        var host = bridge.CreateEntity(12, 7, 0);
+        var camera = NativeEngineBridge.CreateCamera(host, 48f / 180f, aspect, .05f, 500f);
+        var target = NativeEngineBridge.CreateRenderTarget(RouteWidth, RouteHeight, NativeEngineBridge.RenderTargetFormat.RGBA16F);
+        void Move(float z) => NativeEngineBridge.SetEntityLocalTransform(entity, [-3.1f, 2.17f, z], null, [1, 1, 1]);
+        void Draw(string name, float expectedZ, bool hidden = false)
+        {
+            using (sync.ReplayEditorCamera(host, null, entity))
+            {
+                Assert.Equal(expectedZ, NativeEngineBridge.GetEntityLocalTransform(entity)![2]);
+                Assert.True(NativeEngineBridge.PipelineRenderFrameForSceneCamera(target, camera, uint.MaxValue, entity));
+            }
+            Assert.Equal(!hidden, sync.AcceptEditorSubmission(null, entity));
+            if (hidden) Assert.Equal(.09f, NativeEngineBridge.GetEntityLocalTransform(entity)![2]);
+            Assert.True(NativeEngineBridge.SaveRenderTargetAsPng(target, Path.Combine(output, name + ".png")));
+        }
+        try
+        {
+            Move(0);
+            Draw(discard ? "reference" : "reinitialized", 0);
+            Move(.04f);
+            Draw(discard ? "last" : "before-skip", .04f);
+            if (discard)
+            {
+                // The private after-End hook lives on RWCB. Only the failed draw
+                // uses that entry. All successful images use the selected ECS camera.
+                var generation = sync.NativeWorldGeneration(scene);
+                Assert.Equal(1u, NativeEngineBridge.PipelineTestDiscardNextEditorFrame(generation));
+                Move(7);
+                Assert.False(NativeEngineBridge.PipelineRenderDebugFrameWithReceipt(target, camera, uint.MaxValue,
+                    0, generation, out _));
+                Move(.09f);
+                Assert.True(sync.TryRecoverEditorPipeline(scene, RouteWidth, RouteHeight, ref target, ref entity, Preset));
+                Assert.Equal(entities.GetEntityId(selected.EntityGuid), entity);
+                Draw("recovered", 0, hidden: true);
+                Draw("history", .04f, hidden: true);
+                Draw("continued", .09f);
+            }
+            else
+            {
+                Move(.09f);
+                Draw("skip", .09f);
+                CompareRecoveryImages(output, checkMotion: true);
+            }
+            Assert.Equal(12f, authored.PositionX);
+            Assert.Equal(0f, authored.PositionZ);
+        }
+        finally
+        {
+            NativeEngineBridge.DestroyRenderTarget(target);
+            bridge.DestroyEntity(host);
+        }
+    }
+
+    private static void CompareRecoveryImages(string output, bool checkMotion = false)
+    {
+        // Compare the first frame eligible for presentation with the
+        // same pose sequence without the failed request.
+        using var expected = SixLabors.ImageSharp.Image.Load<SixLabors.ImageSharp.PixelFormats.Rgb24>(
+            Path.Combine(output, "skip.png"));
+        using var actual = SixLabors.ImageSharp.Image.Load<SixLabors.ImageSharp.PixelFormats.Rgb24>(
+            Path.Combine(output, "continued.png"));
+        using var before = checkMotion ? SixLabors.ImageSharp.Image.Load<SixLabors.ImageSharp.PixelFormats.Rgb24>(
+            Path.Combine(output, "before-skip.png")) : null;
+        long difference = 0;
+        int colored = 0, moved = 0;
+        for (int y = 0; y < RouteHeight; ++y)
+        for (int x = 0; x < RouteWidth; ++x)
+        {
+            var a = actual[x, y];
+            var b = expected[x, y];
+            difference += Math.Abs(a.R - b.R) + Math.Abs(a.G - b.G) + Math.Abs(a.B - b.B);
+            if (before == null) continue;
+            if (Math.Abs(a.R - a.B) > 20) ++colored;
+            var c = before[x, y];
+            if (Math.Abs(a.R - c.R) + Math.Abs(a.G - c.G) + Math.Abs(a.B - c.B) > 36) ++moved;
+        }
+        if (checkMotion)
+            Assert.True(colored > 1000 && moved > 1000, $"Look Through failed: colored={colored}, moved={moved}");
+        Assert.True(difference <= RouteWidth * RouteHeight * 3, "Recovery diverged from the skipped frame");
+    }
+
     private sealed record RecoveryState(HashSet<string> Meshes, NativeEngineBridge.DebugFrameReceipt Frame,
         NativeEngineBridge.DebugFrameReceipt Continued);
 
@@ -699,21 +808,7 @@ public sealed class SceneRuntimeSynchronizerTests
                 Assert.NotEqual(before.View, skipped.View);
                 Assert.Equal(previous.Continued.View, skipped.View);
                 Assert.Equal(previous.Continued.Projection, skipped.Projection);
-                // Compare the first frame eligible for presentation with the
-                // same pose sequence without the failed request.
-                using var expected = SixLabors.ImageSharp.Image.Load<SixLabors.ImageSharp.PixelFormats.Rgb24>(
-                    Path.Combine(output, "skip.png"));
-                using var actual = SixLabors.ImageSharp.Image.Load<SixLabors.ImageSharp.PixelFormats.Rgb24>(
-                    Path.Combine(output, "continued.png"));
-                long difference = 0;
-                for (int y = 0; y < RouteHeight; ++y)
-                for (int x = 0; x < RouteWidth; ++x)
-                {
-                    var a = actual[x, y];
-                    var b = expected[x, y];
-                    difference += Math.Abs(a.R - b.R) + Math.Abs(a.G - b.G) + Math.Abs(a.B - b.B);
-                }
-                Assert.True(difference <= RouteWidth * RouteHeight * 3, "Recovery diverged from the skipped frame");
+                CompareRecoveryImages(output);
                 File.WriteAllText(Path.Combine(output, "reinitialized.json"), JsonSerializer.Serialize(
                     new { meshes = keys.Count, fresh, before, skipped }, new JsonSerializerOptions { IncludeFields = true }));
                 return new(keys, fresh, skipped);

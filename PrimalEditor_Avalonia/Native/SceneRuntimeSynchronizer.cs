@@ -48,7 +48,7 @@ public sealed class SceneRuntimeSynchronizer
     private readonly List<GameEntity> _live = new();
     private Scene? _nativeScene;
     private ulong _nativeWorldGeneration;
-    private (int Depth, EditorCameraPose? Older, EditorCameraPose? Latest) _editorHistory;
+    private (int Depth, uint SceneCamera, CameraSample Older, CameraSample Latest) _editorHistory;
     private int _rebuildingHistory;
     internal bool IsRebuildingEditorHistory => _rebuildingHistory > 0;
 
@@ -58,31 +58,56 @@ public sealed class SceneRuntimeSynchronizer
         _rebuildingHistory = 0;
     }
 
-    private sealed class RestoreCamera(uint host, EditorCameraPose live) : IDisposable
+    // A scene camera may be parented. Preserve its local TRS independently
+    // of the editor orbit, which continues to move underneath Look Through.
+    private readonly record struct CameraSample(EditorCameraPose? Orbit, float[]? Local)
     {
-        public void Dispose() => live.Apply(host);
+        public static CameraSample Read(EditorCameraPose? orbit, uint sceneCamera) =>
+            sceneCamera == 0 ? new(orbit, null) : new(null, NativeEngineBridge.GetEntityLocalTransform(sceneCamera));
+
+        public bool Valid => Orbit.HasValue || Local != null;
+
+        public void Apply(uint host, CameraSample current)
+        {
+            if (Local is not { } trs) { Orbit?.Apply(host); return; }
+            // Avoid an Euler round trip for a dolly or a stationary camera.
+            var rotation = current.Local is { } old && old.AsSpan(3, 3).SequenceEqual(trs.AsSpan(3, 3))
+                ? null : trs[3..6];
+            NativeEngineBridge.SetEntityLocalTransform(host, trs[..3], rotation, trs[6..]);
+        }
     }
 
-    internal IDisposable? ReplayEditorCamera(uint host, EditorCameraPose? live)
+    private sealed class RestoreCamera(uint host, CameraSample live, CameraSample saved) : IDisposable
     {
-        if (_rebuildingHistory == 0 || !live.HasValue) return null;
+        public void Dispose() => live.Apply(host, saved);
+    }
+
+    internal IDisposable? ReplayEditorCamera(uint host, EditorCameraPose? orbit, uint sceneCamera = 0)
+    {
+        if (_rebuildingHistory == 0) return null;
+        if (_editorHistory.SceneCamera != sceneCamera) { ResetEditorHistory(); return null; }
+        var live = CameraSample.Read(orbit, sceneCamera);
+        if (!live.Valid) { ResetEditorHistory(); return null; }
         var saved = _rebuildingHistory == 2 ? _editorHistory.Older : _editorHistory.Latest;
-        if (!saved.HasValue) return null;
-        saved.Value.Apply(host);
-        return new RestoreCamera(host, live.Value);
+        var entity = sceneCamera == 0 ? host : sceneCamera;
+        saved.Apply(entity, live);
+        return new RestoreCamera(entity, live, saved);
     }
 
     // A three-slot frame ring has at most two preceding frames. Refill
     // only the history we had, at one real offscreen submission per tick.
     // A rejected draw never reaches this method or consumes a slot.
-    internal bool AcceptEditorSubmission(EditorCameraPose? pose)
+    internal bool AcceptEditorSubmission(EditorCameraPose? orbit, uint sceneCamera = 0)
     {
         if (_rebuildingHistory > 0)
         {
             --_rebuildingHistory;
             return false;
         }
-        _editorHistory = (Math.Min(2, _editorHistory.Depth + 1), _editorHistory.Latest, pose);
+        var sample = CameraSample.Read(orbit, sceneCamera);
+        if (!sample.Valid) { ResetEditorHistory(); return true; }
+        if (_editorHistory.SceneCamera != sceneCamera) ResetEditorHistory();
+        _editorHistory = (Math.Min(2, _editorHistory.Depth + 1), sceneCamera, _editorHistory.Latest, sample);
         return true;
     }
 
@@ -104,7 +129,8 @@ public sealed class SceneRuntimeSynchronizer
         var history = _editorHistory;
         var previous = sceneCamera;
         var cameraGuid = previous == 0 ? default : _entities.Enumerate().First(p => p.Value == previous).Key;
-        var pose = previous == 0 ? null : NativeEngineBridge.GetEntityLocalTransform(previous);
+        var pose = CameraSample.Read(null, previous);
+        if (history.SceneCamera != 0 && history.SceneCamera != previous) history = default;
         var keys = BoundMeshKeys();
         var mode = NativeEngineBridge.PipelineGetViewMode();
         var pass = NativeEngineBridge.PipelineGetPassDebugView();
@@ -128,8 +154,8 @@ public sealed class SceneRuntimeSynchronizer
         {
             sceneCamera = _entities.GetEntityId(cameraGuid) ??
                 throw new InvalidOperationException("Editor recovery lost the selected camera");
-            if (pose != null)
-                NativeEngineBridge.SetEntityLocalTransform(sceneCamera, pose[..3], pose[3..6], pose[6..]);
+            if (pose.Valid) pose.Apply(sceneCamera, CameraSample.Read(null, sceneCamera));
+            if (history.SceneCamera != 0) history.SceneCamera = sceneCamera;
             NativeEngineBridge.SetEntityCameraAspectRatio(sceneCamera, (float)width / height);
         }
         target = NativeEngineBridge.CreateRenderTarget(width, height, NativeEngineBridge.RenderTargetFormat.RGBA16F);
@@ -578,7 +604,8 @@ public sealed class SceneRuntimeSynchronizer
         var snapshot = new List<NativeEngineBridge.EntityIdentityC>();
         foreach (var (guid, nativeId) in entities.Enumerate())
         {
-            if (nativeId == 0 || nativeId == NativeEngineBridge.InvalidEntityId) continue;
+            // Slot zero is valid when the scene is created before the viewport.
+            if (nativeId == NativeEngineBridge.InvalidEntityId) continue;
             // 只有 mesh 实体才有管线侧实体（PipelineRegisterMeshEntity 路径）；
             // 灯光/相机等纯组件实体不参与 bake，跳过。
             if (bridge.TryGetRenderMeshEntityId(nativeId) is not { } meshEntityId) continue;

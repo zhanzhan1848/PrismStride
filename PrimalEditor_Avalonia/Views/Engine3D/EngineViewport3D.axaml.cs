@@ -603,13 +603,16 @@ public partial class EngineViewport3D : UserControl
             // entity's CameraComponent + Transform for the view matrices.
             bool editor = world == null && !_runtimePreview && !simulation.HasPlayViewport;
             var session = editor ? EditorServices.WorldEditor?.SceneSynchronizer : null;
-            var pose = IsLookingThroughSceneCamera ? null : _editorCameraPose;
+            // RWCB always renders the editor orbit, even with Look Through selected.
+            bool debug = !_runtimePreview && NativeEngineBridge.PipelineGetPassDebugView() != 0;
+            uint sceneCamera = debug ? 0 : _lookThroughSceneEntityId;
+            var pose = _editorCameraPose;
             bool rendered;
-            using (session?.ReplayEditorCamera(_cameraEntityId, pose))
-                rendered = DrawViewport(surfaceId);
+            using (session?.ReplayEditorCamera(_cameraEntityId, pose, sceneCamera))
+                rendered = DrawViewport(surfaceId, debug, sceneCamera);
             // Leave the last presented surface alone while the replacement
             // world builds history. Play and explicit captures are independent.
-            bool blitted = rendered && session?.AcceptEditorSubmission(pose) != false && PresentFrame();
+            bool blitted = rendered && session?.AcceptEditorSubmission(pose, sceneCamera) != false && PresentFrame();
             if (!rendered && editor) RecoverEditorAfterDiscard();
             if (world != null && rendered && blitted)
                 RuntimeFramePresented?.Invoke(_playStep, _playStepSeconds ?? renderSeconds, world);
@@ -622,13 +625,13 @@ public partial class EngineViewport3D : UserControl
         }
     }
 
-    private bool DrawViewport(uint surfaceId)
+    private bool DrawViewport(uint surfaceId, bool debug, uint sceneCamera)
     {
-        if (!_runtimePreview && NativeEngineBridge.PipelineGetPassDebugView() != 0)
+        if (debug)
             return NativeEngineBridge.PipelineRenderFrameRWCB(_renderTarget, _cameraId, surfaceId);
-        if (IsLookingThroughSceneCamera)
+        if (sceneCamera != 0)
             return NativeEngineBridge.PipelineRenderFrameForSceneCamera(
-                _renderTarget, _cameraId, surfaceId, _lookThroughSceneEntityId);
+                _renderTarget, _cameraId, surfaceId, sceneCamera);
         return NativeEngineBridge.PipelineRenderFrameForEditorCamera(_renderTarget, _cameraId, surfaceId);
     }
 

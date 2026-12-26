@@ -130,10 +130,10 @@ public sealed class EntityIdentitySnapshotTests
         var meshA = new EntityGuid(Guid.NewGuid());
         var meshB = new EntityGuid(Guid.NewGuid());
         var bare = new EntityGuid(Guid.NewGuid());
-        entities.Register(meshA, 10);
+        entities.Register(meshA, 0); // The first source entity can also occupy ECS slot zero.
         entities.Register(meshB, 11);
         entities.Register(bare, 12);
-        bridge.MeshEntities[10] = 1000;   // 仅 mesh 实体有管线侧 id
+        bridge.MeshEntities[0] = 1000;
         // 边界：管线 mesh id 0 合法（EngineDLL RenderPipelineAPI.cpp 注释：
         // "0 is a VALID entity id (first slot allocated by ECS)"），不得被过滤。
         bridge.MeshEntities[11] = 0;

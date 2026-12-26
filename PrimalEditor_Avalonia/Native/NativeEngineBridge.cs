@@ -578,6 +578,13 @@ public static class NativeEngineBridge
         if (_isLoaded && generation != 0) _PipelineReleaseEditorWorld(generation);
     }
 
+    [DllImport("PrimalEngine", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern uint PipelinePrepareEditorRebuild(ulong expectedWorld);
+
+    // The entry point only exists in the isolated native recovery test build.
+    [DllImport("PrimalEngine", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern uint PipelineTestDiscardNextEditorFrame(ulong expectedWorld);
+
     [StructLayout(LayoutKind.Sequential)]
     internal struct DebugFrameReceipt
     {

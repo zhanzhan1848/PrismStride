@@ -1373,6 +1373,26 @@ EDITOR_INTERFACE void PipelineReleaseEditorWorld(u64 generation) {
     if (g_editor_world_generation == generation) g_editor_world_generation = 0;
 }
 
+// The editor owns the document and the mesh <-> ECS mapping. It may tear
+// those down only after we confirm the old pipeline has no outstanding use.
+EDITOR_INTERFACE u32 PipelinePrepareEditorRebuild(u64 expected_world) {
+    auto* p = g_owned_pipeline;
+    if (!p || !expected_world || expected_world != g_editor_world_generation ||
+        p->CanRecordFrame() || g_fluid_session || g_point_cache_playback || g_player_tracking.Active(p))
+        return 0;
+    return p->DrainResourceSubmissions() ? 1u : 0u;
+}
+
+#if defined(PRIMAL_EDITOR_RECOVERY_TEST_PROBE)
+static u64 discard_editor_world = 0;
+EDITOR_INTERFACE u32 PipelineTestDiscardNextEditorFrame(u64 expected_world) {
+    if (!expected_world || expected_world != g_editor_world_generation ||
+        !g_owned_pipeline || !g_owned_pipeline->CanRecordFrame()) return 0;
+    discard_editor_world = expected_world;
+    return 1;
+}
+#endif
+
 EDITOR_INTERFACE void DestroyStandardRenderPipeline() {
     g_editor_world_generation = 0;
     stop_fluid_session();
@@ -1937,6 +1957,7 @@ u32 PipelineRenderFrameInternal(u64 target_handle, u32 camera_id_in, u32 surface
                 return 0;
             }
             if (g_fluid_uncertain_slot == slot) g_fluid_uncertain_slot = SIZE_MAX;
+            g_editor_slot_completed[slot] = true;
             device->DestroyCommandBuffer(g_fluid_commands[slot]);
             device->DestroySync(g_fluid_fences[slot]);
             g_fluid_commands[slot] = rhi::handles::INVALID_COMMAND_BUFFER;
@@ -1947,8 +1968,10 @@ u32 PipelineRenderFrameInternal(u64 target_handle, u32 camera_id_in, u32 surface
         // completion of the submission that EndFrame is about to retire.
         const bool deviceFrame = device->GetPlatform() == rhi::RHIPlatform::Vulkan ||
                                  device->GetPlatform() == rhi::RHIPlatform::D3D12;
+        const bool wasComplete = g_editor_slot_completed[slot];
         if (!begin_offscreen_frame(device, static_cast<u32>(slot), deviceFrame)) return 0;
-        const auto abortFrame = [&]() -> u32 {
+        const auto abortFrame = [&](bool attemptedSubmit = false) -> u32 {
+            if (!attemptedSubmit) g_editor_slot_completed[slot] = wasComplete;
             if (deviceFrame) {
                 // A failed recording has no new slot fence. Finish older work
                 // before the caller can retry and rotate this slot again.
@@ -2001,7 +2024,7 @@ u32 PipelineRenderFrameInternal(u64 target_handle, u32 camera_id_in, u32 surface
             }
             device->DestroySync(fence);
             device->DestroyCommandBuffer(commandHandle);
-            return abortFrame();
+            return abortFrame(true);
         }
         if (g_fluid_volume_pending[slot]) {
             g_fluid_volume_slot_generation[slot] = g_fluid_volume_pending_generation[slot];
@@ -2113,9 +2136,14 @@ EDITOR_INTERFACE u32 PipelineRenderFrameRWCB(u64 target_handle, u32 camera_id_in
 
     // 命令缓冲生命周期由本入口管理（编辑器无 RenderSystem 宿主）。
     CommandBufferHandle cmdHandle = get_rhi_device()->CreateCommandBuffer(CommandQueueType::Graphics);
-    if (cmdHandle == handles::INVALID_COMMAND_BUFFER) { finishD3D12Frame(); return 0; }
+    if (cmdHandle == handles::INVALID_COMMAND_BUFFER) {
+        g_editor_slot_completed[bufferIndex] = wasComplete;
+        finishD3D12Frame();
+        return 0;
+    }
     RHICommandBuffer* cmd = rhi::GetCommandBuffer(cmdHandle);
     if (!cmd || !cmd->Initialize() || !cmd->Begin()) {
+        g_editor_slot_completed[bufferIndex] = wasComplete;
         get_rhi_device()->DestroyCommandBuffer(cmdHandle);
         finishD3D12Frame();
         return 0;
@@ -2143,10 +2171,25 @@ EDITOR_INTERFACE u32 PipelineRenderFrameRWCB(u64 target_handle, u32 camera_id_in
     bool submitted = false;
     {
         prism::graphics::cpu_stall_audit::Scope phase("render.end_submit");
-        if (cmd->End() && p->GetFrameCount() == before + 1) {
-            submitted = device->Submit(submitInfo);
-            cpuAudit.SubmitResult(submitted);
+        bool ready = cmd->End() && p->GetFrameCount() == before + 1;
+#if defined(PRIMAL_EDITOR_RECOVERY_TEST_PROBE)
+        if (ready && discard_editor_world && discard_editor_world == g_editor_world_generation) {
+            PRIMAL_LOG_STREAM(Info, "Render") << "[EditorRecovery] discard after End world=" << discard_editor_world;
+            discard_editor_world = 0;
+            ready = false;
         }
+#endif
+        if (!ready) {
+            // This list never reached Submit. A failed queue signal, in
+            // contrast, can still leave a command executing on D3D12.
+            p->DiscardResourceRecording(bufferIndex);
+            g_editor_slot_completed[bufferIndex] = wasComplete;
+            device->DestroyCommandBuffer(cmdHandle);
+            finishD3D12Frame();
+            return 0;
+        }
+        submitted = device->Submit(submitInfo);
+        cpuAudit.SubmitResult(submitted);
     }
     bool completed;
     {

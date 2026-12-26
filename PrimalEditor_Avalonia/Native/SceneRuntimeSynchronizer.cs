@@ -44,6 +44,54 @@ public sealed class SceneRuntimeSynchronizer
 
     internal ulong NativeWorldGeneration(Scene? scene) =>
         ReferenceEquals(_nativeScene, scene) ? _nativeWorldGeneration : 0;
+
+    internal HashSet<string> BoundMeshKeys() =>
+        BuildIdentitySnapshot(_entities, _bridge).Select(row => row.StableKey).ToHashSet();
+
+    // Only the owner of the authoring document may rebuild its native entities.
+    // The caller holds the viewport render lock through this entire operation.
+    internal bool TryRecoverEditorPipeline(Scene scene, int width, int height, ref ulong target,
+        ref uint sceneCamera, Action applyPreset)
+    {
+        var generation = NativeWorldGeneration(scene);
+        if (IsPlaying || generation == 0 || NativeEngineBridge.PhysicsIsRunning() ||
+            NativeEngineBridge.PipelinePrepareEditorRebuild(generation) == 0) return false;
+
+        var previous = sceneCamera;
+        var cameraGuid = previous == 0 ? default : _entities.Enumerate().First(p => p.Value == previous).Key;
+        var pose = previous == 0 ? null : NativeEngineBridge.GetEntityLocalTransform(previous);
+        var keys = BoundMeshKeys();
+        var mode = NativeEngineBridge.PipelineGetViewMode();
+        var pass = NativeEngineBridge.PipelineGetPassDebugView();
+
+        // Unregister the old mesh proxies while their pipeline still exists.
+        // A discarded command can also leave the output image's layout stale.
+        Teardown();
+        NativeEngineBridge.DestroyStandardRenderPipeline();
+        NativeEngineBridge.DestroyRenderTarget(target);
+        target = 0;
+        NativeEngineBridge.SetPipelineViewportSize(width, height);
+        if (NativeEngineBridge.CreateEditorRenderPipeline(NativeEngineBridge.GetEngineDeviceHandle()) == 0)
+            throw new InvalidOperationException("Cannot recreate the editor pipeline");
+        applyPreset();
+        NativeEngineBridge.PipelineSetViewMode(mode);
+        NativeEngineBridge.PipelineSetPassDebugView(pass);
+        Sync(scene);
+        if (NativeWorldGeneration(scene) <= generation || !keys.SetEquals(BoundMeshKeys()))
+            throw new InvalidOperationException("Editor recovery did not restore all mesh bindings");
+        if (previous != 0)
+        {
+            sceneCamera = _entities.GetEntityId(cameraGuid) ??
+                throw new InvalidOperationException("Editor recovery lost the selected camera");
+            if (pose != null)
+                NativeEngineBridge.SetEntityLocalTransform(sceneCamera, pose[..3], pose[3..6], pose[6..]);
+            NativeEngineBridge.SetEntityCameraAspectRatio(sceneCamera, (float)width / height);
+        }
+        target = NativeEngineBridge.CreateRenderTarget(width, height, NativeEngineBridge.RenderTargetFormat.RGBA16F);
+        if (target == 0) throw new InvalidOperationException("Cannot recreate the editor output");
+        return true;
+    }
+
     private readonly Dictionary<AssetGuid, uint> _materialGraphIds = new();
     private readonly Dictionary<string, ulong> _worldTextureIds = new(StringComparer.OrdinalIgnoreCase);
     private ulong _defaultMaterialId;

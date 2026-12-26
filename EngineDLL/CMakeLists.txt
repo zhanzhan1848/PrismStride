@@ -51,6 +51,11 @@ set(SOURCE_FILES
     "${CMAKE_SOURCE_DIR}/Engine/Graphics/EditorShaderManager.cpp"
 )
 
+option(PRIMAL_EDITOR_RECOVERY_TEST_PROBE "Enable the isolated editor recording-discard test" OFF)
+if(PRIMAL_EDITOR_RECOVERY_TEST_PROBE)
+    set_property(SOURCE RenderPipelineAPI.cpp APPEND PROPERTY COMPILE_DEFINITIONS PRIMAL_EDITOR_RECOVERY_TEST_PROBE=1)
+endif()
+
 if(APPLE)
     list(APPEND SOURCE_FILES "EngineAPI_mac.mm")
 endif()

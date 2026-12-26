@@ -617,6 +617,8 @@ public partial class EngineViewport3D : UserControl
                 rendered = NativeEngineBridge.PipelineRenderFrameForEditorCamera(_renderTarget, _cameraId, surfaceId);
             }
             bool blitted = rendered && PresentFrame();
+            if (!rendered && world == null && !_runtimePreview && !simulation.HasPlayViewport)
+                RecoverEditorAfterDiscard();
             if (world != null && rendered && blitted)
                 RuntimeFramePresented?.Invoke(_playStep, _playStepSeconds ?? renderSeconds, world);
 
@@ -625,6 +627,28 @@ public partial class EngineViewport3D : UserControl
         finally
         {
             System.Threading.Interlocked.Exchange(ref _renderInProgress, 0);
+        }
+    }
+
+    private void RecoverEditorAfterDiscard()
+    {
+        var world = ResolveWorldEditorViewModel();
+        if (world?.ActiveScene is not { } scene) return;
+        try
+        {
+            if (!world.SceneSynchronizer.TryRecoverEditorPipeline(scene, _renderTargetWidth, _renderTargetHeight,
+                    ref _renderTarget, ref _lookThroughSceneEntityId, () => world.ApplyViewportPreset())) return;
+            world.SceneEnvironmentViewModel.ApplyToNative();
+            world.ApplyActiveSceneLightmapToNative();
+            Logger.Info($"[EditorViewport] restored document after discard, world={world.SceneSynchronizer.NativeWorldGeneration(scene)}");
+        }
+        catch (Exception ex)
+        {
+            // Never present a partial rebuild as a successful recovery.
+            _viewportInitialized = false;
+            StopRenderLoop();
+            ShowPlaceholder(true);
+            Logger.Error("Failed to restore the editor viewport after a discarded recording", ex);
         }
     }
 

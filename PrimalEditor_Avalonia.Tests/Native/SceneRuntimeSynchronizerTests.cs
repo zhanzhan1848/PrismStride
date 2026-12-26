@@ -186,7 +186,7 @@ public sealed class SceneRuntimeSynchronizerTests
         {
             Assert.True(NativeEngineBridge.InitializeAssetSystem());
             Assert.True(NativeEngineBridge.InitializeEngine(backend));
-            if (Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_PHASE") == "route")
+            if (Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_PHASE") is "route" or "recovery")
                 NativeEngineBridge.SetPipelineViewportSize(RouteWidth, RouteHeight);
             else
                 NativeEngineBridge.SetPipelineViewportSize(320, 240);
@@ -339,8 +339,13 @@ public sealed class SceneRuntimeSynchronizerTests
     public void NativeSponzaWorldSession() => RunSponza((sync, bridge, project) =>
     {
         var phase = Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_PHASE");
-        Assert.Contains(phase, new[] { "save", "resume1", "resume2", "route" });
         var scene = project.ActiveScene!;
+        if (phase == "recovery")
+        {
+            CheckEditorRecovery(sync, bridge, scene);
+            return;
+        }
+        Assert.Contains(phase, new[] { "save", "resume1", "resume2", "route" });
         var room = project.Scenes.Single(s => s.Name == "Test Room");
         var spawn = scene.Entities.Single(e => e.Name == "Player Init Point").GetTransform()!;
         if (phase != "route")
@@ -604,6 +609,70 @@ public sealed class SceneRuntimeSynchronizerTests
     }
 
     private const int RouteWidth = 960, RouteHeight = 540;
+
+    // Requires EngineDLL built with PRIMAL_EDITOR_RECOVERY_TEST_PROBE=ON.
+    private static void CheckEditorRecovery(SceneRuntimeSynchronizer sync, NativeEngineBridgeAdapter bridge, Scene scene)
+    {
+        static void Preset()
+        {
+            NativeEngineBridge.PipelineApplyModePreset(3);
+            NativeEngineBridge.PipelineSetEditorMode(false);
+        }
+        var output = Directory.CreateDirectory(Environment.GetEnvironmentVariable("PRIMAL_PLAY_ROUTE_OUTPUT")!).FullName;
+        var host = bridge.CreateEntity(-3.1f, 2.17f, 0);
+        var camera = NativeEngineBridge.CreateCamera(host, 48f / 180f, (float)RouteWidth / RouteHeight, .05f, 500f);
+        Assert.True(NativeEngineBridge.IsValidCamera(camera));
+        NativeEngineBridge.SetEntityTransform(host, null, [0, -MathF.PI / 2, 0], null);
+        var target = NativeEngineBridge.CreateRenderTarget(RouteWidth, RouteHeight, NativeEngineBridge.RenderTargetFormat.RGBA16F);
+        NativeEngineBridge.DebugFrameReceipt Capture(string name, ulong generation)
+        {
+            Assert.True(NativeEngineBridge.PipelineRenderDebugFrameWithReceipt(target, camera, uint.MaxValue,
+                0, generation, out var receipt), name);
+            Assert.Equal(generation, receipt.WorldGeneration);
+            Assert.Equal(camera, receipt.CameraId);
+            Assert.Equal(0u, receipt.DebugView);
+            Assert.True(NativeEngineBridge.SaveRenderTargetAsPng(target, Path.Combine(output, name + ".png")));
+            return receipt;
+        }
+        try
+        {
+            Preset();
+            sync.Sync(scene);
+            var generation = sync.NativeWorldGeneration(scene);
+            var keys = sync.BoundMeshKeys();
+            Assert.NotEmpty(keys);
+            var reference = Capture("reference", generation);
+            var last = Capture("last", generation);
+            Assert.Equal(0u, NativeEngineBridge.PipelinePrepareEditorRebuild(generation));
+            Assert.Equal(1u, NativeEngineBridge.PipelineTestDiscardNextEditorFrame(generation));
+            NativeEngineBridge.SetEntityTransform(host, [12, 7, 0], null, null);
+            Assert.False(NativeEngineBridge.PipelineRenderDebugFrameWithReceipt(target, camera, uint.MaxValue,
+                0, generation, out var refused));
+            Assert.Equal(0ul, refused.WorldGeneration);
+            Assert.Equal(0u, NativeEngineBridge.PipelinePrepareEditorRebuild(generation + 1));
+            NativeEngineBridge.SetEntityTransform(host, [-3.1f, 2.17f, 0], null, null);
+            uint sceneCamera = 0;
+            Assert.True(sync.TryRecoverEditorPipeline(scene, RouteWidth, RouteHeight, ref target, ref sceneCamera, Preset));
+            var next = sync.NativeWorldGeneration(scene);
+            Assert.True(next > generation && keys.SetEquals(sync.BoundMeshKeys()));
+            Assert.False(NativeEngineBridge.PipelineRenderDebugFrameWithReceipt(target, camera, uint.MaxValue,
+                0, generation, out _));
+            var recovered = Capture("recovered", next);
+            Assert.Equal(reference.SourceFrame, recovered.SourceFrame);
+            Assert.Equal(reference.View, recovered.View);
+            Assert.Equal(reference.Projection, recovered.Projection);
+            Assert.True(NativeEngineBridge.IsRenderPassEnabled(NativeEngineBridge.RenderPassId.DDGI));
+            File.WriteAllText(Path.Combine(output, "summary.json"), JsonSerializer.Serialize(new
+            {
+                meshes = keys.Count, reference, last, refused, recovered
+            }, new JsonSerializerOptions { IncludeFields = true }));
+        }
+        finally
+        {
+            NativeEngineBridge.DestroyRenderTarget(target);
+            bridge.DestroyEntity(host);
+        }
+    }
 
     // At the two portal anchors the right edge is red cloth in the gallery and stone
     // in the room. Sample the wall beside the orb, excluding its bright mesh.

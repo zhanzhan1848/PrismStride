@@ -310,11 +310,9 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
     // the per-probe read budget unchanged.
     const float maxDist = std::max(probeSpacing * 6.0f, 24.0f);
 
-    struct ProbeBuilder {
-        SCProbeCardContrib entries[SC_MAX_CONTRIBS_PER_PROBE];
-        u32 count = 0;
-    };
-    std::vector<ProbeBuilder> builders(total_probes_);
+    std::vector<SCProbeContribRange> ranges(total_probes_);
+    std::vector<SCProbeCardContrib> flat;
+    flat.reserve(size_t(total_probes_) * SC_MAX_CONTRIBS_PER_PROBE);
 
     struct Candidate {
         SCProbeCardContrib contribution{};
@@ -337,7 +335,8 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
     constexpr float SH_C2_2 = 0.546274f;
 
     for (u32 probeIdx = 0; probeIdx < total_probes_; ++probeIdx) {
-        auto& b = builders[probeIdx];
+        auto& range = ranges[probeIdx];
+        range.start = static_cast<u32>(flat.size());
         const u32 ix = probeIdx % ddgiParams.probe_count_x;
         const u32 iy = (probeIdx / ddgiParams.probe_count_x) % ddgiParams.probe_count_y;
         const u32 iz = probeIdx / (ddgiParams.probe_count_x * ddgiParams.probe_count_y);
@@ -354,6 +353,12 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
             const uint8_t axis = card.axis_direction & 0xFF;
             const uint8_t dir  = (card.axis_direction >> 8) & 0xFF;
             if (axis > 2) continue;
+
+            // Every block lies on this plane, so its facing is independent of
+            // the chosen block. Keep the exact angular cutoff below.
+            const float side = axis == 0 ? probePos.x - card.center.x :
+                               axis == 1 ? probePos.y - card.center.y : probePos.z - card.center.z;
+            if (dir ? side <= 0.0f : side >= 0.0f) continue;
 
             // Project the probe onto the card plane in the two tangential
             // axes.  The clamped projection selects the spatially nearest
@@ -538,31 +543,29 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
         // backfill the best occluded candidates at a strongly reduced weight.
         // This keeps visibility meaningful without turning conservative card
         // overlap into false black occlusion.
+        // Keep the first blocked candidates in weight order. Backfill never
+        // needs more than a probe budget and must not repeat the blocker scan.
+        const Candidate* blocked[SC_MAX_CONTRIBS_PER_PROBE];
+        u32 blockedCount = 0;
         for (const Candidate& candidate : candidates) {
-            if (b.count >= SC_MAX_CONTRIBS_PER_PROBE) break;
-            if (isOccluded(candidate)) continue;
-            b.entries[b.count++] = candidate.contribution;
+            if (range.count == SC_MAX_CONTRIBS_PER_PROBE) break;
+            if (isOccluded(candidate)) {
+                if (blockedCount < SC_MAX_CONTRIBS_PER_PROBE) blocked[blockedCount++] = &candidate;
+                continue;
+            }
+            flat.push_back(candidate.contribution);
+            ++range.count;
             ++visibleContributionCount;
         }
         constexpr float kOccludedBackfillWeight = 0.15f;
-        for (const Candidate& candidate : candidates) {
-            if (b.count >= SC_MAX_CONTRIBS_PER_PROBE) break;
-            if (!isOccluded(candidate)) continue;
-            SCProbeCardContrib attenuated = candidate.contribution;
+        for (u32 i = 0; i < blockedCount && range.count < SC_MAX_CONTRIBS_PER_PROBE; ++i) {
+            SCProbeCardContrib attenuated = blocked[i]->contribution;
             for (float& shWeight : attenuated.sh_weights)
                 shWeight *= kOccludedBackfillWeight;
-            b.entries[b.count++] = attenuated;
+            flat.push_back(attenuated);
+            ++range.count;
             ++occludedBackfillCount;
         }
-    }
-
-    std::vector<SCProbeContribRange> ranges(total_probes_);
-    std::vector<SCProbeCardContrib> flat;
-    flat.reserve((size_t)total_probes_ * SC_MAX_CONTRIBS_PER_PROBE);
-    for (u32 p = 0; p < total_probes_; ++p) {
-        ranges[p].start = (u32)flat.size();
-        ranges[p].count = builders[p].count;
-        for (u32 i = 0; i < builders[p].count; ++i) flat.push_back(builders[p].entries[i]);
     }
 
     {

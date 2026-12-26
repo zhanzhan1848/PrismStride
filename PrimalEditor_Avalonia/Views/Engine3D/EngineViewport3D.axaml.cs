@@ -825,7 +825,7 @@ public partial class EngineViewport3D : UserControl
         if (lifetime?.MainWindow?.DataContext is not ViewModels.MainWindowViewModel mainVm) return;
         var weVm = mainVm.WorldEditor;
         if (weVm?.ActiveScene == null) return;
-        weVm.SceneSynchronizer.Sync(weVm.ActiveScene);
+        if (!weVm.SceneSynchronizer.Sync(weVm.ActiveScene)) return;
         // ActiveScene is commonly attached before this control creates the
         // StandardRenderPipeline. Re-apply HDR/skybox state now that the
         // ForwardSceneRenderer exists; otherwise the first push was a no-op.
@@ -2090,7 +2090,8 @@ public partial class EngineViewport3D : UserControl
         ClosePlayHud();
         var world = _playWorld!;
         bool restoreAuthor = ReferenceEquals(world.ActiveScene, _playAuthorScene);
-        world.SceneSynchronizer.EndPlaySession(restoreAuthor);
+        if (!world.SceneSynchronizer.EndPlaySession(restoreAuthor))
+            ShowPlayHint(world.SceneSynchronizer.LastSyncError);
         _playAuthorScene = null;
         _playWorld = null;
         _playSequence = null;

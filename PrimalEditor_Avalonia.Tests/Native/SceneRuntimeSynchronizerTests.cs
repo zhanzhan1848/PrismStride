@@ -6,6 +6,7 @@ using System.Linq;
 using PrimalEditor_Avalonia.Components;
 using PrimalEditor_Avalonia.Content;
 using PrimalEditor_Avalonia.Common;
+using PrimalEditor_Avalonia.Entities;
 using PrimalEditor_Avalonia.Sequence;
 using PrimalEditor_Avalonia.GameProject;
 using PrimalEditor_Avalonia.GameProject.Identifiers;
@@ -176,9 +177,14 @@ public sealed class SceneRuntimeSynchronizerTests
     }
 
     private static void RunSponza(Action<SceneRuntimeSynchronizer, NativeEngineBridgeAdapter, Project> check,
-        RuntimeEntityMap? entities = null)
+        RuntimeEntityMap? entities = null) =>
+        RunNativeProject(Path.Combine(Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_PROJECT")!, "Sponza.primal"),
+            check, entities, Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_PHASE") is "route" or "recovery" or "look-through-recovery");
+
+    private static void RunNativeProject(string projectFile,
+        Action<SceneRuntimeSynchronizer, NativeEngineBridgeAdapter, Project> check, RuntimeEntityMap? entities, bool wide)
     {
-        var project = Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_PROJECT")!;
+        var project = Path.GetDirectoryName(Path.GetFullPath(projectFile))!;
         var engine = Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_ENGINE");
         Assert.True(File.Exists(engine), $"Missing PRIMAL_PLAY_TEST_ENGINE library: {engine}");
         var backend = Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_BACKEND") switch
@@ -195,13 +201,13 @@ public sealed class SceneRuntimeSynchronizerTests
         {
             Assert.True(NativeEngineBridge.InitializeAssetSystem());
             Assert.True(NativeEngineBridge.InitializeEngine(backend));
-            if (Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_PHASE") is "route" or "recovery" or "look-through-recovery")
+            if (wide)
                 NativeEngineBridge.SetPipelineViewportSize(RouteWidth, RouteHeight);
             else
                 NativeEngineBridge.SetPipelineViewportSize(320, 240);
             Assert.NotEqual(0u, NativeEngineBridge.CreateEditorRenderPipeline(NativeEngineBridge.GetEngineDeviceHandle()));
             AssetRegistry.Initialize(Path.Combine(project, "Content"), project);
-            var loaded = Serializer.LoadProject(Path.Combine(project, "Sponza.primal"));
+            var loaded = Serializer.LoadProject(projectFile);
             Assert.NotNull(loaded);
             Serializer.LoadProjectScenes(loaded);
             check(sync, bridge, loaded);
@@ -215,6 +221,159 @@ public sealed class SceneRuntimeSynchronizerTests
             NativeEngineBridge.ShutdownEngine();
             AssetRegistry.Reset();
         }
+    }
+
+    private sealed class ModelSlotsFactAttribute : FactAttribute
+    {
+        public ModelSlotsFactAttribute()
+        {
+            if (Environment.GetEnvironmentVariable("PRIMAL_EDITOR_MODEL_PROJECT") == null)
+                Skip = "Requires an isolated copy of a model project and one native test process per backend.";
+        }
+    }
+
+    [ModelSlotsFact]
+    public void NativeEditorModelSlots()
+    {
+        Assert.Equal("1", Environment.GetEnvironmentVariable("PRIMAL_MODEL_MATERIALS"));
+        var checkPanel = Environment.GetEnvironmentVariable("PRIMAL_EDITOR_PANEL_CHECK") == "1";
+        var output = Directory.CreateDirectory(Environment.GetEnvironmentVariable("PRIMAL_PLAY_ROUTE_OUTPUT")!).FullName;
+        var entities = new RuntimeEntityMap();
+        RunNativeProject(Environment.GetEnvironmentVariable("PRIMAL_EDITOR_MODEL_PROJECT")!, (sync, bridge, project) =>
+        {
+            var scene = project.ActiveScene!;
+            NativeEngineBridge.PipelineApplyModePreset(3);
+            NativeEngineBridge.PipelineSetEditorMode(false);
+            Assert.True(sync.Sync(scene));
+            var generation = sync.NativeWorldGeneration(scene);
+            Assert.NotEqual(0ul, generation);
+            var live = RuntimeSceneExporter.Enumerate(scene.Entities).Where(e => e.IsEnabled).ToArray();
+            var models = live.Where(e => e.GetComponent<MeshRendererComponent>() is { } renderer &&
+                AssetRegistry.GetByGuid(renderer.MeshGuid.Value)?.FullPath.EndsWith(".model.json",
+                    StringComparison.OrdinalIgnoreCase) == true).ToArray();
+            Assert.NotEmpty(models);
+            foreach (var model in models)
+            {
+                Assert.Empty(model.GetComponent<MeshRendererComponent>()!.MaterialGuids);
+                Assert.NotNull(bridge.TryGetRenderMeshEntityId(entities.GetEntityId(model.EntityGuid)!.Value));
+            }
+
+            // The viewport camera occupies the authored camera's position.
+            // Hide editor-only helpers exactly as in Play, without hiding any model.
+            sync.HideEditorHelpersForPlay();
+            var observer = live.Where(e => e.GetComponent<CameraComponent>() != null)
+                .OrderByDescending(e => e.EntityGuid.Value == scene.Environment.MainCameraEntityGuid).FirstOrDefault();
+            var lens = observer?.GetComponent<CameraComponent>();
+            var pose = observer?.GetTransform();
+            if (observer == null)
+            {
+                // Camera-less worlds use the same framing as FramePlayerStart, looking along local +Z.
+                var start = live.First(e => e.Parent == null && e.GetComponent<PrefabInstanceComponent>() == null &&
+                    e.GetComponent<EntityMetadata>()?.Tags.Contains(SceneDefaults.PlayerInitTag) == true).GetTransform()!;
+                const float pitch = .065f, height = 1.8f;
+                var distance = height / (.76f * MathF.Tan(MathF.PI / 6f)) - 1f;
+                pose = new Transform
+                {
+                    PositionX = start.PositionX - MathF.Cos(pitch) * MathF.Sin(start.RotationY) * distance,
+                    PositionY = start.PositionY + height * 1.11f + MathF.Sin(pitch) * distance,
+                    PositionZ = start.PositionZ - MathF.Cos(pitch) * MathF.Cos(start.RotationY) * distance,
+                    RotationX = pitch, RotationY = start.RotationY
+                };
+            }
+            Assert.NotNull(pose);
+            var host = bridge.CreateEntity(pose.PositionX, pose.PositionY, pose.PositionZ);
+            NativeEngineBridge.SetEntityTransform(host, null, [pose.RotationX, pose.RotationY, pose.RotationZ], null);
+            var camera = NativeEngineBridge.CreateCamera(host, (lens?.FieldOfViewDegrees ?? 60f) / 180f,
+                (float)RouteWidth / RouteHeight, lens?.NearPlane ?? .05f, lens?.FarPlane ?? 500f);
+            Assert.True(NativeEngineBridge.IsValidCamera(camera));
+            var target = NativeEngineBridge.CreateRenderTarget(RouteWidth, RouteHeight, NativeEngineBridge.RenderTargetFormat.RGBA16F);
+            try
+            {
+                var receipts = new List<NativeEngineBridge.DebugFrameReceipt>();
+                SixLabors.ImageSharp.PixelFormats.Rgb24[]? firstAlbedo = null;
+                void Capture(uint view, string name)
+                {
+                    // Replay the same subpixel sample for the retained frame.
+                    if (checkPanel && view == 1)
+                        Assert.Equal(0u, NativeEngineBridge.PipelineEditorRasterSample(generation, 0));
+                    NativeEngineBridge.PipelineSetPassDebugView(view);
+                    Assert.True(NativeEngineBridge.PipelineRenderDebugFrameWithReceipt(target, camera, uint.MaxValue,
+                        view, generation, out var receipt), name);
+                    Assert.Equal((generation, camera, view), (receipt.WorldGeneration, receipt.CameraId, receipt.DebugView));
+                    receipts.Add(receipt);
+                    var path = Path.Combine(output, name + ".png");
+                    Assert.True(NativeEngineBridge.SaveRenderTargetAsPng(target, path));
+                    using var image = SixLabors.ImageSharp.Image.Load<SixLabors.ImageSharp.PixelFormats.Rgb24>(path);
+                    Assert.Equal((RouteWidth, RouteHeight), (image.Width, image.Height));
+                    if (view == 2) return;
+                    if (!checkPanel)
+                    {
+                        Assert.True(Enumerable.Range(0, image.Height).Any(y => Enumerable.Range(0, image.Width)
+                            .Any(x => !image[x, y].Equals(image[0, 0]))), $"Uniform {name} image");
+                        return;
+                    }
+
+                    // The fixed panel fixture uses two distinct slots with a clear gap between them.
+                    var left = image[410, 270];
+                    var gap = image[480, 270];
+                    var right = image[550, 270];
+                    Assert.True(left.B > 200 && left.G < 30 && left.R is > 30 and < 110, $"{name} left {left}");
+                    Assert.True(right.R > 200 && right.G < 30 && right.B is > 30 and < 110, $"{name} right {right}");
+                    Assert.True(gap.Equals(image[300, 270]), $"{name} gap {gap}, background {image[300, 270]}");
+                    if (view == 1)
+                    {
+                        var pixels = new SixLabors.ImageSharp.PixelFormats.Rgb24[image.Width * image.Height];
+                        image.CopyPixelDataTo(pixels);
+                        if (firstAlbedo == null) firstAlbedo = pixels;
+                        else Assert.True(firstAlbedo.AsSpan().SequenceEqual(pixels), "Albedo changed after rejected sync");
+                    }
+                }
+
+                Capture(1, "albedo");
+                Capture(2, "normal");
+                Capture(0, "final");
+                if (checkPanel)
+                {
+                    var model = Assert.Single(models);
+                    var renderer = model.GetComponent<MeshRendererComponent>()!;
+                    var original = renderer.MeshGuid;
+                    var asset = AssetRegistry.GetByGuid(original.Value)!;
+                    var mapping = entities.Enumerate().ToArray();
+                    var id = entities.GetEntityId(model.EntityGuid)!.Value;
+                    var proxy = bridge.TryGetRenderMeshEntityId(id);
+                    // Keep both geometry and sidecar intact, omitting only their relative images.
+                    // The cooked resolver needs a project-relative path in the isolated test copy.
+                    var scratch = Directory.CreateDirectory(Path.Combine(AssetRegistry.ProjectRoot!, $"missing-panel-{Guid.NewGuid():N}"));
+                    var sidecar = Path.Combine(scratch.FullName, "panel.model.json");
+                    try
+                    {
+                        File.Copy(asset.FullPath, sidecar);
+                        File.Copy(CookedArtifactResolver.ResolveCookedPath(asset)!, Path.Combine(scratch.FullName, "panel.mesh"));
+                        renderer.MeshGuid = new AssetGuid(AssetRegistry.Register(sidecar)!.Guid);
+                        Assert.False(sync.Sync(scene));
+                        Assert.Equal(generation, sync.NativeWorldGeneration(scene));
+                        Assert.Equal(mapping, entities.Enumerate().ToArray());
+                        Assert.Equal(proxy, bridge.TryGetRenderMeshEntityId(id));
+                        Capture(1, "albedo-retained");
+                    }
+                    finally
+                    {
+                        renderer.MeshGuid = original;
+                        AssetRegistry.Unregister(sidecar);
+                        scratch.Delete(recursive: true);
+                    }
+                }
+                File.WriteAllText(Path.Combine(output, "summary.json"), JsonSerializer.Serialize(new
+                {
+                    models = models.Length, receipts
+                }, new JsonSerializerOptions { IncludeFields = true }));
+            }
+            finally
+            {
+                NativeEngineBridge.DestroyRenderTarget(target);
+                bridge.DestroyEntity(host);
+            }
+        }, entities, wide: true);
     }
 
     [Fact]

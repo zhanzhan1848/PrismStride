@@ -121,6 +121,7 @@ public class WorldEditorViewModel : Document, ISceneEntityContext, IDeferredCont
         {
             if (_project != value)
             {
+                ActiveScene = null;
                 _project = value;
                 Scenes.Clear();
                 Entities.Clear();
@@ -569,55 +570,60 @@ public class WorldEditorViewModel : Document, ISceneEntityContext, IDeferredCont
     public Scene? ActiveScene
     {
         get => _activeScene;
-        set
+        set => TryActivateScene(value);
+    }
+
+    // CLI reloads keep the document object. Stage the replacement entities
+    // separately so a rejected import cannot mutate the current selection.
+    internal bool TryActivateScene(Scene? value, Scene? reload = null)
+    {
+        if (_activeScene == value && reload == null) return true;
+        bool keepAssets = _project != null && _activeScene != null && value != null;
+        // Project assignment can precede the first viewport. In that case
+        // ResyncActiveScene is the first owner of the editor GPU resources.
+        bool syncNow = value != null && NativeEngineBridge.IsLoaded &&
+            (Environment.GetEnvironmentVariable("PRIMAL_MODEL_MATERIALS") != "1" || NativeEngineBridge.HasRenderPipeline);
+        if (syncNow)
         {
-            if (_activeScene != value)
+            if (!SceneSynchronizer.Sync(reload ?? value!, keepAssets))
             {
-                // Single sync path: SceneRuntimeSynchronizer. Earlier
-                // iterations also called EngineSync.PushScene and
-                // LoadEntitiesAsync here, but those duplicated the
-                // creation of native entities (one engine entity per
-                // C# GameEntity x2) and left ghost IDs behind on
-                // teardown. Anything that needs the legacy
-                // CreateGameEntity path should call those APIs
-                // explicitly during creation, never from a scene-swap.
-                // Retain imported IDs while moving between scenes of this project.
-                // Reimporting the same textures consumes new layers in the live GPU array.
-                // AssignProject replaces Project before changing ActiveScene.
-                bool keepAssets = _project != null && _activeScene != null && value != null &&
-                    _project.Scenes.Contains(_activeScene) && _project.Scenes.Contains(value);
-                SceneSynchronizer.Teardown(keepProjectAssets: keepAssets);
-                if (_activeScene != null)
-                    _activeScene.PropertyChanged -= OnActiveScenePropertyChanged;
-                _activeScene = value;
-                SceneGeneration++;
-                SetHierarchyError(string.Empty);
-                if (_activeScene != null)
-                    _activeScene.PropertyChanged += OnActiveScenePropertyChanged;
-                SelectedEntities = System.Array.Empty<GameEntity>();
-                _allEntities.Clear();
-                Entities.Clear();
-                if (_activeScene != null)
-                {
-                    foreach (var entity in _activeScene.Entities)
-                    {
-                        _allEntities.Add(entity);
-                        Entities.Add(entity);
-                    }
-                    if (NativeEngineBridge.IsLoaded)
-                    {
-                        SceneSynchronizer.Sync(_activeScene, keepProjectAssets: keepAssets);
-                        ApplyActiveSceneLightmapToNative();
-                    }
-                    SceneEnvironmentViewModel.Attach(_activeScene.Environment);
-                }
-                else
-                {
-                    SceneEnvironmentViewModel.Attach(null);
-                }
-                OnPropertyChanged(nameof(ActiveScene));
+                SetHierarchyError(SceneSynchronizer.LastSyncError);
+                return false;
             }
         }
+        else SceneSynchronizer.Teardown(keepAssets);
+
+        if (_activeScene != null)
+            _activeScene.PropertyChanged -= OnActiveScenePropertyChanged;
+        if (reload != null)
+        {
+            Serializer.ApplyScenePayload(value!, reload);
+            SceneSynchronizer.AdoptReloadedScene(reload, value!);
+        }
+        _activeScene = value;
+        SceneGeneration++;
+        SetHierarchyError(string.Empty);
+        if (_activeScene != null)
+            _activeScene.PropertyChanged += OnActiveScenePropertyChanged;
+        SelectedEntities = System.Array.Empty<GameEntity>();
+        _allEntities.Clear();
+        Entities.Clear();
+        if (_activeScene != null)
+        {
+            foreach (var entity in _activeScene.Entities)
+            {
+                _allEntities.Add(entity);
+                Entities.Add(entity);
+            }
+            if (syncNow) ApplyActiveSceneLightmapToNative();
+            SceneEnvironmentViewModel.Attach(_activeScene.Environment);
+        }
+        else
+        {
+            SceneEnvironmentViewModel.Attach(null);
+        }
+        OnPropertyChanged(nameof(ActiveScene));
+        return true;
     }
 
     internal RuntimeEntityMap RuntimeEntityMap { get; } = new();
@@ -958,12 +964,9 @@ public class WorldEditorViewModel : Document, ISceneEntityContext, IDeferredCont
     public void RemoveScene(Scene? scene)
     {
         if (scene == null || _project == null || _project.Scenes.Count <= 1) return;
+        if (ActiveScene == scene && !TryActivateScene(_project.Scenes.First(s => s != scene))) return;
         _project.Scenes.Remove(scene);
         Scenes.Remove(scene);
-        if (ActiveScene == scene)
-        {
-            ActiveScene = _project.Scenes.FirstOrDefault();
-        }
         MarkProjectDirty();
         PrimalEditor_Avalonia.Common.Logger.Info($"Removed scene: {scene.Name}");
     }

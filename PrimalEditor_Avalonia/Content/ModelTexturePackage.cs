@@ -3,20 +3,24 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
-using System.Text;
 using PrimalEditor_Avalonia.Editors.Texture;
 using PrimalEditor_Avalonia.Import;
 using PrimalEditor_Avalonia.Native;
 
 namespace PrimalEditor_Avalonia.Content;
 
-/// <summary>Convert explicit model references to relocatable, role-specific Player textures.</summary>
-internal sealed class ModelTexturePackage(string assetsDir)
+/// <summary>Convert explicit model references to relocatable, role-specific textures.</summary>
+internal sealed class ModelTexturePackage(string assetsDir,
+    Func<NativeEngineBridge.CookedTexturePayload, int, string, ulong>? upload = null)
 {
-    private readonly Dictionary<string, (string? Mesh, string Rows)> _models = new();
-    private readonly Dictionary<(string Path, int Role), string> _textures = new();
+    internal readonly record struct Texture(string? RelativePath, ulong ContentId);
+    internal readonly record struct Row(uint Slot, int Role, Texture Texture);
+    internal readonly record struct Result(string? Mesh, IReadOnlyList<Row> Rows);
 
-    internal (string? Mesh, string Rows) Package(string mesh, string sidecar)
+    private readonly Dictionary<string, Result> _models = new();
+    private readonly Dictionary<(string Path, int Role), Texture> _textures = new();
+
+    internal Result Package(string mesh, string sidecar)
     {
         if (_models.TryGetValue(sidecar, out var cached)) return cached;
         var model = ModelSidecar.Load(sidecar) ?? throw new InvalidDataException("Invalid model sidecar " + sidecar);
@@ -27,8 +31,8 @@ internal sealed class ModelTexturePackage(string assetsDir)
         // with unused definitions is not evidence of a binding to slot zero.
         if (Path.GetExtension(source).ToLowerInvariant() is ".gltf" or ".glb" or ".obj" &&
             model.Submeshes.Count != 0 && model.Submeshes.All(part => part.MaterialIndex == 0))
-            return _models[sidecar] = (packed, string.Empty);
-        var rows = new StringBuilder();
+            return _models[sidecar] = new Result(packed, Array.Empty<Row>());
+        var rows = new List<Row>();
         for (var index = 0; index < model.Materials.Count; ++index)
         {
             var material = model.Materials[index];
@@ -47,13 +51,13 @@ internal sealed class ModelTexturePackage(string assetsDir)
                     path = Cook(file, role, location);
                     _textures.Add((file, role), path);
                 }
-                rows.AppendLine($"tex_material {index} {role} \"{path}\"");
+                rows.Add(new Row((uint)index, role, path));
             }
         }
-        return _models[sidecar] = (packed, rows.ToString());
+        return _models[sidecar] = new Result(packed, rows.AsReadOnly());
     }
 
-    private string Cook(string file, int role, string location)
+    private Texture Cook(string file, int role, string location)
     {
         // The world renderer resamples mip zero into its own arrays. BC5 here
         // selects normal decoding for two-channel inputs, not block compression.
@@ -68,6 +72,7 @@ internal sealed class ModelTexturePackage(string assetsDir)
         // A native two-channel or compressed payload cannot be read as RGBA8.
         if (payload.Format is not (70 or 28 or 29) || payload.ArraySize != 1 || payload.MipLevels != 1)
             throw new InvalidDataException($"Expected one RGBA8 mip for {location}, got format {payload.Format}");
+        if (upload != null) return new(null, upload(payload, role, location));
         Directory.CreateDirectory(assetsDir);
         var temp = Path.Combine(assetsDir, ".texture-" + Guid.NewGuid().ToString("N"));
         try
@@ -78,7 +83,7 @@ internal sealed class ModelTexturePackage(string assetsDir)
             using (var data = File.OpenRead(temp))
                 name = Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant() + ".texture";
             File.Move(temp, Path.Combine(assetsDir, name), overwrite: true);
-            return $"{RuntimeSceneExporter.PortableAssetsDirName}/{name}";
+            return new($"{RuntimeSceneExporter.PortableAssetsDirName}/{name}", NativeEngineBridge.InvalidContentId);
         }
         finally { File.Delete(temp); }
     }

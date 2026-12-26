@@ -167,24 +167,29 @@ public static class Serializer
                     Logger.Warning($"Scene payload unreadable, keeping empty placeholder: {path}");
                     continue;
                 }
-                // Preserve the placeholder's position so that
-                // WorldEditorViewModel.ActiveScene setter (which
-                // compares by reference) keeps working. We swap the
-                // placeholder's content in-place.
-                scene.Name = loaded.Name;
-                scene.Entities.Clear();
-                foreach (var entity in loaded.Entities)
-                    scene.Entities.Add(entity);
-                CopyEnvironment(loaded.Environment, scene.Environment);
-                scene.LightmapPage = loaded.LightmapPage;
-                scene.AwaitingPayload = false;
-                scene.EditorCamera.CopyFrom(loaded.EditorCamera);
+                ApplyScenePayload(scene, loaded);
             }
             catch (Exception ex)
             {
                 Logger.Warning($"Scene payload failed to load ({path}): {ex.Message}");
             }
         }
+    }
+
+    // Initial project load and same-GUID reload both retain the document.
+    // Edits (including root deletion) must target it, not the temporary scene.
+    internal static void ApplyScenePayload(Scene scene, Scene loaded)
+    {
+        scene.Name = loaded.Name;
+        scene.Entities.Clear();
+        foreach (var entity in Content.RuntimeSceneExporter.Enumerate(loaded.Entities))
+            entity.ParentScene = scene;
+        foreach (var entity in loaded.Entities)
+            scene.Entities.Add(entity);
+        CopyEnvironment(loaded.Environment, scene.Environment);
+        scene.LightmapPage = loaded.LightmapPage;
+        scene.AwaitingPayload = false;
+        scene.EditorCamera.CopyFrom(loaded.EditorCamera);
     }
 
     public static SceneDocument ToSceneDocument(Scene scene)

@@ -871,6 +871,18 @@ public static class NativeEngineBridge
         catch (Exception ex) { Logger.Error("ReloadPipelineShader failed", ex); return false; }
     }
 
+    [DllImport("PrimalEngine", EntryPoint = "HasRenderPipeline", CallingConvention = CallingConvention.Cdecl)]
+    private static extern uint _HasRenderPipeline();
+    internal static bool HasRenderPipeline
+    {
+        get
+        {
+            if (!_isLoaded) return false;
+            try { return _HasRenderPipeline() != 0; }
+            catch (Exception ex) { Logger.Error("HasRenderPipeline failed", ex); return false; }
+        }
+    }
+
     // Mesh entity registration. texture_content_ids is u64 array of
     // content::add_texture handles; pass null/0 for untextured mesh.
     [DllImport("PrimalEngine", EntryPoint = "PipelineImportCookedTexture", CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
@@ -880,6 +892,39 @@ public static class NativeEngineBridge
         if (!_isLoaded || string.IsNullOrWhiteSpace(path)) return InvalidContentId;
         try { return _PipelineImportCookedTexture(MarshalUtf8(path)); }
         catch (Exception ex) { Logger.Error("PipelineImportCookedTexture failed", ex); return InvalidContentId; }
+    }
+
+    [DllImport("PrimalEngine", EntryPoint = "PipelineImportEditorRgba8", CallingConvention = CallingConvention.Cdecl)]
+    private static extern ulong _PipelineImportEditorRgba8([In] byte[] slice, uint size, uint width, uint height,
+                                                          uint format, uint flags, uint srgb);
+    internal static ulong PipelineImportEditorRgba8(CookedTexturePayload payload, bool srgb)
+    {
+        if (!_isLoaded || payload.ArraySize != 1 || payload.MipLevels != 1 || payload.SettingsCompress != 0)
+            return InvalidContentId;
+        try
+        {
+            return _PipelineImportEditorRgba8(payload.Slices, (uint)payload.Slices.Length, payload.Width,
+                payload.Height, payload.Format, payload.Flags, srgb ? 1u : 0u);
+        }
+        catch (Exception ex) { Logger.Error("PipelineImportEditorRgba8 failed", ex); return InvalidContentId; }
+    }
+
+    [DllImport("PrimalEngine", EntryPoint = "PipelineBeginEditorMaterials", CallingConvention = CallingConvention.Cdecl)]
+    private static extern uint _PipelineBeginEditorMaterials(uint albedo, uint normal, uint orm);
+    public static bool PipelineBeginEditorMaterials(uint albedo, uint normal, uint orm)
+    {
+        if (!_isLoaded) return false;
+        try { return _PipelineBeginEditorMaterials(albedo, normal, orm) != 0; }
+        catch (Exception ex) { Logger.Error("PipelineBeginEditorMaterials failed", ex); return false; }
+    }
+
+    [DllImport("PrimalEngine", EntryPoint = "PipelineReleaseCookedTexture", CallingConvention = CallingConvention.Cdecl)]
+    private static extern uint _PipelineReleaseCookedTexture(ulong id);
+    public static bool PipelineReleaseCookedTexture(ulong id)
+    {
+        if (!_isLoaded || id >= InvalidContentId) return false;
+        try { return _PipelineReleaseCookedTexture(id) != 0; }
+        catch (Exception ex) { Logger.Error("PipelineReleaseCookedTexture failed", ex); return false; }
     }
 
     // scripting S1：Lua 脚本实例生命周期（EngineDLL/ScriptAPI.cpp）。

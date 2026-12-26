@@ -98,18 +98,14 @@ public sealed class SceneCommands
 
         // guid 与已打开场景相同 → 就地换内容后保持引用稳定（与 LoadProjectScenes 同策略）。
         var existing = worldEditor.Scenes.FirstOrDefault(s => s.Guid.Value == loaded.Guid.Value);
+        if (!worldEditor.TryActivateScene(existing ?? loaded, existing != null ? loaded : null))
+            throw new CliError(CliErrorCodes.EngineError, worldEditor.HierarchyTransformError,
+                "检查模型依赖和渲染日志后重试");
         if (existing != null)
-        {
-            existing.Name = loaded.Name;
-            existing.Entities.Clear();
-            foreach (var entity in loaded.Entities) existing.Entities.Add(entity);
-            worldEditor.ActiveScene = existing;
             return new { loaded = true, activated = true, scene = DescribeScene(existing, created: false) };
-        }
 
         project.Scenes.Add(loaded);
         worldEditor.Scenes.Add(loaded);
-        worldEditor.ActiveScene = loaded;
         worldEditor.MarkProjectDirty();
         return new { loaded = true, activated = true, scene = DescribeScene(loaded, created: false) };
     }

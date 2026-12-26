@@ -270,11 +270,27 @@ EDITOR_INTERFACE u32 ReloadPipelineShader(u64 shader_handle, const void* data, u
 // Mesh Entity Registration (content_id → ECS entity → render pipeline)
 // ============================================================================
 
+EDITOR_INTERFACE u32 HasRenderPipeline() {
+    return GetStdPipeline() != nullptr ? 1u : 0u;
+}
+
 // Import a cooked texture on the exact RHI device owned by the World Editor's
 // StandardRenderPipeline. The generic content import path cannot infer this
 // device because editor-created devices are not registered in the legacy
 // global device manager; importing there produces a content id without an RHI
 // handle and ForwardSceneRenderer consequently falls back to white.
+static u64 ImportPipelineTexture(rhi::RHIDeviceBase* device, const u8* bytes, const char* label) {
+    const auto texture_id = content::create_resource(
+        bytes, content::asset_type::texture, content::GraphicsAPI::RHI, device);
+    if (texture_id == id::invalid_id) return id::invalid_id;
+    if (content::get_rhi_texture_handle(texture_id) == rhi::handles::INVALID_RESOURCE) {
+        PRIMAL_LOG_STREAM(Error, "Engine") << "[ImportPipelineTexture] texture has no RHI handle: " << label;
+        content::destroy_resource(texture_id, content::asset_type::texture);
+        return id::invalid_id;
+    }
+    return texture_id;
+}
+
 EDITOR_INTERFACE u64 PipelineImportCookedTexture(const char* path) {
     auto* p = GetStdPipeline();
     if (!p || !p->GetDevice() || !path) {
@@ -291,22 +307,45 @@ EDITOR_INTERFACE u64 PipelineImportCookedTexture(const char* path) {
         return static_cast<u64>(id::invalid_id);
     }
 
-    const auto texture_id = content::create_resource(
-        bytes.data(), content::asset_type::texture,
-        content::GraphicsAPI::RHI, p->GetDevice());
-    if (texture_id == id::invalid_id) {
-        return static_cast<u64>(id::invalid_id);
-    }
-    if (content::get_rhi_texture_handle(texture_id) == rhi::handles::INVALID_RESOURCE) {
-        PRIMAL_LOG_STREAM(Error, "Engine") << "[PipelineImportCookedTexture] texture has no RHI handle: "
-                  << path << std::endl;
-        content::destroy_resource(texture_id, content::asset_type::texture);
-        return static_cast<u64>(id::invalid_id);
-    }
-    return static_cast<u64>(texture_id);
+    return ImportPipelineTexture(p->GetDevice(), bytes.data(), path);
 }
 
-// Releases a texture imported by PipelineImportCookedTexture once every
+// One cooked 2D slice: width, height, row pitch, slice pitch (u32), then RGBA8.
+// The editor retains the supplied bytes only for this synchronous upload.
+EDITOR_INTERFACE u64 PipelineImportEditorRgba8(const u8* slice, u32 size, u32 width, u32 height,
+                                              u32 format, u32 flags, u32 srgb) {
+    auto* p = GetStdPipeline();
+    using F = content::texture_flags;
+    u32 layout[4];
+    if (!p || !p->GetDevice() || !slice || size < sizeof(layout) || !width || !height ||
+        (format != 28 && format != 29 && format != 70) || srgb > 1 ||
+        (flags & (F::is_hdr | F::is_cube_map | F::is_volume_map)) ||
+        (srgb && (flags & F::is_imported_as_normal_map))) return id::invalid_id;
+
+    std::memcpy(layout, slice, sizeof(layout));
+    const auto [w, h, rowPitch, slicePitch] = layout;
+    if (w != width || h != height || rowPitch < u64(width) * 4 ||
+        slicePitch != u64(rowPitch) * height || slicePitch != size - sizeof(layout)) return id::invalid_id;
+
+    // Match portable TEXR sampling. The Metal cooker uses format 70, while
+    // ContentToEngine takes DXGI IDs and Vulkan expects tightly packed rows.
+    flags = srgb ? flags | F::is_srgb : flags & ~F::is_srgb;
+    const u32 row = width * 4, pixels = row * height;
+    const u32 header[] = {width, height, 1, flags, 1, srgb ? 29u : 28u, row, pixels};
+    std::vector<u8> raw(sizeof(header) + pixels);
+    std::memcpy(raw.data(), header, sizeof(header));
+    const u8* src = slice + sizeof(layout);
+    u8* dst = raw.data() + sizeof(header);
+    if (rowPitch == row) {
+        std::memcpy(dst, src, pixels);
+    } else {
+        for (u32 y = 0; y < height; ++y)
+            std::memcpy(dst + y * row, src + y * rowPitch, row);
+    }
+    return ImportPipelineTexture(p->GetDevice(), raw.data(), "editor RGBA8");
+}
+
+// Releases a texture imported by either pipeline texture path once every
 // consumer is gone. An already released or failed import is harmless.
 EDITOR_INTERFACE u32 PipelineReleaseCookedTexture(u64 id64) {
     const auto tid = static_cast<id::id_type>(id64);
@@ -351,6 +390,14 @@ EDITOR_INTERFACE u64 PipelineRegisterMeshEntity(u64 geometry_content_id,
 
 EDITOR_INTERFACE u32 PipelineBeginWorldMaterials(u32 albedo, u32 normal, u32 orm) {
     return nanite::GPUDrivenDrawPipeline::Get().BeginWorldMaterials({albedo, normal, orm}) ? 1u : 0u;
+}
+
+// Editor proxies have been removed by the synchronizer. Confirm the last
+// submission before replacing the arrays or releasing their source textures.
+EDITOR_INTERFACE u32 PipelineBeginEditorMaterials(u32 albedo, u32 normal, u32 orm) {
+    auto* pipeline = GetStdPipeline();
+    if (!pipeline || !pipeline->DrainResourceSubmissions()) return 0;
+    return PipelineBeginWorldMaterials(albedo, normal, orm);
 }
 
 // Each entry addresses the cooked material header, independent of primitive order.

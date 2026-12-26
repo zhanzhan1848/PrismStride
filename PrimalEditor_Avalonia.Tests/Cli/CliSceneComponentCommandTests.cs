@@ -169,6 +169,29 @@ public sealed class CliSceneComponentCommandTests : IDisposable
     }
 
     [Fact]
+    public void SceneLoad_SameGuidKeepsDocumentAndRefreshesHierarchy()
+    {
+        var staged = new Scene("Replacement") { Guid = _scene.Guid };
+        var entity = new GameEntity("Loaded");
+        entity.Components.Add(new Transform());
+        staged.Entities.Add(entity);
+        var path = Path.Combine(_projectDir, "replacement.scene");
+        Serializer.SaveScene(staged, path);
+        var generation = _worldEditor.SceneGeneration;
+
+        var response = Invoke("scene.load", new { path });
+
+        Assert.True(response.Ok, response.Error?.Message);
+        Assert.Same(_scene, _worldEditor.ActiveScene);
+        Assert.Same(_scene, Assert.Single(_project.Scenes));
+        Assert.Equal(generation + 1, _worldEditor.SceneGeneration);
+        Assert.Same(Assert.Single(_scene.Entities), Assert.Single(_worldEditor.Entities));
+        Assert.Equal(entity.EntityGuid, _scene.Entities[0].EntityGuid);
+        _worldEditor.RemoveEntity(_scene.Entities[0]);
+        Assert.Empty(Serializer.ToSceneDocument(_scene).Entities);
+    }
+
+    [Fact]
     public void SceneLoad_MissingFile_ReturnsNotFound()
     {
         var response = Invoke("scene.load", new { path = "Scenes/does-not-exist.scene" });

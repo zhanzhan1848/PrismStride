@@ -176,6 +176,7 @@ public sealed class SceneRuntimeSynchronizer
 
     private readonly Dictionary<AssetGuid, uint> _materialGraphIds = new();
     private readonly Dictionary<string, ulong> _worldTextureIds = new(StringComparer.OrdinalIgnoreCase);
+    private EditorModelMaterials? _modelMaterials;
     private ulong _defaultMaterialId;
     private readonly Dictionary<BuiltinMeshKind, ulong> _builtinGeometryIds = new();
     private readonly Dictionary<EditorHelperKind, ulong> _editorHelperGeometryIds = new();
@@ -348,6 +349,16 @@ public sealed class SceneRuntimeSynchronizer
 
     public void Teardown(bool keepProjectAssets = false)
     {
+        TeardownEntities(keepProjectAssets);
+        if (_modelMaterials != null && _bridge.BeginWorldMaterials(0, 0, 0))
+        {
+            _modelMaterials.Dispose();
+            _modelMaterials = null;
+        }
+    }
+
+    private void TeardownEntities(bool keepProjectAssets)
+    {
         if (_nativeWorldGeneration != 0) _bridge.ReleaseEditorWorld(_nativeWorldGeneration);
         _nativeWorldGeneration = 0;
         ResetEditorHistory();
@@ -426,11 +437,61 @@ public sealed class SceneRuntimeSynchronizer
 		PushEntityIdentities();
 	}
 
-    public void Sync(Scene scene, bool keepProjectAssets = false)
+    internal void AdoptReloadedScene(Scene staged, Scene document)
+    {
+        if (_nativeScene == staged) _nativeScene = document;
+    }
+
+    internal string LastSyncError { get; private set; } = string.Empty;
+
+    public bool Sync(Scene scene, bool keepProjectAssets = false)
     {
         ArgumentNullException.ThrowIfNull(scene);
-        Teardown(keepProjectAssets);
-        if (!_bridge.IsLoaded) return;
+        LastSyncError = string.Empty;
+        if (!_bridge.IsLoaded) return false;
+        EditorModelMaterials? next;
+        try
+        {
+            next = EditorModelMaterials.Prepare(_bridge, scene, ResolveCookedArtifactPath);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
+        {
+            LastSyncError = ex.Message;
+            Logger.Warning(LastSyncError);
+            return false;
+        }
+
+        // Keep the previous plan alive until registration succeeds. A missing
+        // image or failed upload above leaves all current native IDs untouched.
+        var previous = _nativeScene;
+        var old = _modelMaterials;
+        TeardownEntities(keepProjectAssets);
+        if (BindPrepared(scene, next))
+        {
+            old?.Dispose();
+            return true;
+        }
+
+        LastSyncError = "Cannot bind model materials for " + scene.Name;
+        TeardownEntities(keepProjectAssets);
+        if (previous != null && keepProjectAssets && !BindPrepared(previous, old))
+        {
+            TeardownEntities(keepProjectAssets);
+            LastSyncError += ". Could not restore the previous scene";
+        }
+        if (_nativeScene == null && _modelMaterials != null && _bridge.BeginWorldMaterials(0, 0, 0))
+            _modelMaterials = null;
+        if (_modelMaterials != next) next?.Dispose();
+        if (_modelMaterials != old) old?.Dispose();
+        Logger.Warning(LastSyncError);
+        return false;
+    }
+
+    private bool BindPrepared(Scene scene, EditorModelMaterials? plan)
+    {
+        if (plan != null ? !plan.Begin() : _modelMaterials != null && !_bridge.BeginWorldMaterials(0, 0, 0))
+            return false;
+        _modelMaterials = plan;
 
         // Pre-create the editor's default white PBR material once per
         // scene activation. Entities whose MeshRendererComponent has
@@ -461,7 +522,7 @@ public sealed class SceneRuntimeSynchronizer
             var meshRenderer = entity.GetComponent<MeshRendererComponent>();
             if (meshRenderer is null) continue;
             if (_entities.GetEntityId(entity.EntityGuid) is { } runtimeId)
-                BindSceneMesh(runtimeId, meshRenderer);
+                createdAll &= BindSceneMesh(runtimeId, meshRenderer);
         }
 
         foreach (var entity in _live)
@@ -588,6 +649,8 @@ public sealed class SceneRuntimeSynchronizer
                 _nativeScene = scene;
             }
         }
+        // Existing authoring scenes allow a material dependency to arrive late.
+        return plan == null || _nativeWorldGeneration != 0;
     }
 
     // ---- 实体稳定键注册表推送（2026-11-05 lightmap 稳定键计划） ----
@@ -648,8 +711,9 @@ public sealed class SceneRuntimeSynchronizer
         return false;
     }
 
-    private void BindSceneMesh(uint runtimeId, MeshRendererComponent meshRenderer)
+    private bool BindSceneMesh(uint runtimeId, MeshRendererComponent meshRenderer)
     {
+        bool required = meshRenderer.MaterialGuids.Count == 0 && _modelMaterials?.HasSlots(meshRenderer.MeshGuid) == true;
         if (meshRenderer.MeshGuid.Value != Guid.Empty &&
             _assets.GetContentId(meshRenderer.MeshGuid) is null)
         {
@@ -668,7 +732,7 @@ public sealed class SceneRuntimeSynchronizer
                 if (string.IsNullOrEmpty(cookedPath))
                 {
                     Logger.Warning($"SceneRuntimeSynchronizer: cooked artifact missing for {info.FullPath}");
-                    return;
+                    return !required;
                 }
             }
             else if (UseSourceAsFallback)
@@ -681,9 +745,9 @@ public sealed class SceneRuntimeSynchronizer
             else
             {
                 Logger.Warning($"SceneRuntimeSynchronizer: mesh asset not registered (guid={meshRenderer.MeshGuid})");
-                return;
+                return !required;
             }
-            var contentId = _bridge.ImportMesh(cookedPath!);
+            var contentId = _bridge.ImportMesh(_modelMaterials?.ResolveMesh(meshRenderer.MeshGuid, cookedPath!) ?? cookedPath!);
             if (contentId != NativeEngineBridge.InvalidContentId)
                 _assets.Register(meshRenderer.MeshGuid, contentId);
         }
@@ -702,7 +766,7 @@ public sealed class SceneRuntimeSynchronizer
             finalMeshContentId = EnsureBuiltinGeometry(meshRenderer.BuiltinMesh);
         }
         if (!finalMeshContentId.HasValue ||
-            finalMeshContentId.Value == NativeEngineBridge.InvalidContentId) return;
+            finalMeshContentId.Value == NativeEngineBridge.InvalidContentId) return !required;
 
         // Keep the editor-side material runtime map populated for
         // material lifecycle/state tracking. Forward rendering binds the
@@ -711,8 +775,9 @@ public sealed class SceneRuntimeSynchronizer
         foreach (var materialGuid in meshRenderer.MaterialGuids)
             EnsureMaterial(materialGuid);
 
-        if (BindMeshTextures(runtimeId, finalMeshContentId.Value, meshRenderer, out var bySlot) && !bySlot)
-            ApplyEntityMaterialGraphs(runtimeId, meshRenderer);
+        if (!BindMeshTextures(runtimeId, finalMeshContentId.Value, meshRenderer, out var bySlot)) return !required;
+        if (!bySlot) ApplyEntityMaterialGraphs(runtimeId, meshRenderer);
+        return true;
     }
 
     // A compiled graph is an entity-wide override. Applying any one graph after
@@ -760,7 +825,7 @@ public sealed class SceneRuntimeSynchronizer
         return session;
     }
 
-    internal void EndPlaySession(bool restoreAuthor = true)
+    internal bool EndPlaySession(bool restoreAuthor = true)
     {
         EndPlay();
         if (_playSession != IntPtr.Zero)
@@ -769,12 +834,16 @@ public sealed class SceneRuntimeSynchronizer
             _playSession = IntPtr.Zero;
             GameplayNative.WorldDiscardPendingState();
         }
-        if (restoreAuthor && _authorScene != null && PlayScene != _authorScene)
-            Sync(_authorScene, keepProjectAssets: true);
+        var restored = !restoreAuthor || _authorScene == null || PlayScene == _authorScene ||
+                       Sync(_authorScene, keepProjectAssets: true);
+        // A failed preflight retains the current world. On Stop, it belongs
+        // to Play and must never be exposed to the authoring tools.
+        if (!restored) Teardown(keepProjectAssets: true);
         _authorScene = PlayScene = null;
         _playProject = null;
         _portals = [];
         _enteredPortal = null;
+        return restored;
     }
 
     private (uint[] Handles, string[] Ids) PlayIdentities()
@@ -828,7 +897,7 @@ public sealed class SceneRuntimeSynchronizer
         else if (GameplayNative.WorldError is { Length: > 0 } error) throw new InvalidDataException(error);
         else if (arrival == null) throw new InvalidDataException("缺少玩家检查点");
         NativeEngineBridge.FlushGPU();
-        Sync(scene, keepProjectAssets: true);
+        if (!Sync(scene, keepProjectAssets: true)) throw new InvalidOperationException(LastSyncError);
         GameplayNative.WorldDiscardPendingState();
         GameplayNative.WorldSetRestoringScripts(saved == null ? 0 : 1);
         try { BeginPlay(scene, _playRoot, aspectRatio, arrival); }
@@ -957,6 +1026,8 @@ public sealed class SceneRuntimeSynchronizer
     internal void BeginPlay(Scene scene, string projectRoot, float aspectRatio, Transform? arrival = null)
     {
         if (IsPlaying) throw new InvalidOperationException("The scene is already playing");
+        if (_modelMaterials?.CanFitPlayRobot == false)
+            throw new InvalidOperationException("No free texture layer for the Play character");
         IsPlaying = true;
         try
         {
@@ -1058,15 +1129,7 @@ public sealed class SceneRuntimeSynchronizer
             if (!NativeEngineBridge.SetPlayCameraCollision(cameraObstacles))
                 throw new InvalidOperationException("Cannot prepare static geometry for the Play follow camera");
 
-            foreach (var entity in _live)
-            {
-                if (entity.GetComponent<MeshRendererComponent>() != null ||
-                    _entities.GetEntityId(entity.EntityGuid) is not { } id || _bridge.TryGetRenderMeshEntityId(id) == null)
-                    continue;
-                _bridge.UnbindEntityMesh(id);
-                _hiddenPlayHelpers.Add(entity);
-            }
-            PushEntityIdentities();
+            HideEditorHelpersForPlay();
 
             foreach (var entity in _live)
                 if (_entities.GetEntityId(entity.EntityGuid) is { } id)
@@ -1396,6 +1459,13 @@ public sealed class SceneRuntimeSynchronizer
             catch { /* engine might be torn down already */ }
         }
 
+        // A saved graph can reference entirely new images under the same GUID.
+        if (!IsPlaying && _nativeScene != null && _modelMaterials?.HasOverride(materialGuid) == true)
+        {
+            Sync(_nativeScene, keepProjectAssets: true);
+            return;
+        }
+
         foreach (var entity in _live)
         {
             var renderer = entity.GetComponent<MeshRendererComponent>();
@@ -1480,9 +1550,27 @@ public sealed class SceneRuntimeSynchronizer
         }
     }
 
+    internal void HideEditorHelpersForPlay()
+    {
+        foreach (var entity in _live)
+        {
+            if (entity.GetComponent<MeshRendererComponent>() != null ||
+                _entities.GetEntityId(entity.EntityGuid) is not { } id || _bridge.TryGetRenderMeshEntityId(id) == null)
+                continue;
+            _bridge.UnbindEntityMesh(id);
+            _hiddenPlayHelpers.Add(entity);
+        }
+        PushEntityIdentities();
+    }
+
     private bool BindMeshTextures(uint runtimeId, ulong geometry, MeshRendererComponent renderer, out bool bySlot)
     {
         var materials = renderer.MaterialGuids;
+        if (materials.Count == 0 && _modelMaterials?.HasSlots(renderer.MeshGuid) == true)
+        {
+            bySlot = true;
+            return _modelMaterials.Bind(runtimeId, geometry, renderer.MeshGuid);
+        }
         bySlot = renderer.MeshGuid.Value != Guid.Empty && materials.Count > 1 &&
             Environment.GetEnvironmentVariable("PRIMAL_MODEL_MATERIALS") == "1";
         if (!bySlot)
@@ -1645,7 +1733,7 @@ public sealed class SceneRuntimeSynchronizer
         if (!_bridge.IsLoaded) return;
         if (_entities.GetEntityId(entity.EntityGuid) is not { } runtimeId) return;
         var renderer = entity.GetComponent<MeshRendererComponent>();
-        if (renderer == null) return;
+        if (renderer == null || ReplanIfNeeded(renderer)) return;
 
         ulong geometryId;
         if (_assets.GetContentId(renderer.MeshGuid) is { } imported
@@ -1686,6 +1774,24 @@ public sealed class SceneRuntimeSynchronizer
         PushEntityIdentities();
     }
 
+    // Switching from an override to model slots (or adding a new image)
+    // may change the array sizes. Never keep using pre-resync entity IDs.
+    private bool ReplanIfNeeded(MeshRendererComponent mesh)
+    {
+        if (IsPlaying || _nativeScene == null || Environment.GetEnvironmentVariable("PRIMAL_MODEL_MATERIALS") != "1")
+            return false;
+        if (mesh.MaterialGuids.Count != 0)
+        {
+            if (_modelMaterials == null || mesh.MaterialGuids.All(g => g.Value == Guid.Empty || _modelMaterials.HasOverride(g)))
+                return false;
+        }
+        else if (mesh.MeshGuid.Value == Guid.Empty || _modelMaterials?.HasModel(mesh.MeshGuid) == true ||
+                 AssetRegistry.GetByGuid(mesh.MeshGuid.Value)?.FullPath.EndsWith(".model.json", StringComparison.OrdinalIgnoreCase) != true)
+            return false;
+        Sync(_nativeScene, keepProjectAssets: true);
+        return true;
+    }
+
     /// <summary>Import and rebind geometry after the Inspector replaces a Mesh asset.</summary>
     public void RefreshEntityMesh(GameEntity entity)
     {
@@ -1693,7 +1799,7 @@ public sealed class SceneRuntimeSynchronizer
         if (!_bridge.IsLoaded) return;
         if (_entities.GetEntityId(entity.EntityGuid) is not { } runtimeId) return;
         var renderer = entity.GetComponent<MeshRendererComponent>();
-        if (renderer == null) return;
+        if (renderer == null || ReplanIfNeeded(renderer)) return;
 
         if (renderer.MeshGuid.Value == Guid.Empty && renderer.BuiltinMesh == BuiltinMeshKind.None)
         {
@@ -1781,6 +1887,7 @@ public sealed class SceneRuntimeSynchronizer
         if (!_bridge.IsLoaded) return;
         if (entity.EntityGuid.Value == Guid.Empty) return;
         if (_entities.GetEntityId(entity.EntityGuid) is not null) return;
+        if (entity.GetComponent<MeshRendererComponent>() is { } mesh && ReplanIfNeeded(mesh)) return;
 
         if (_defaultMaterialId == 0)
         {

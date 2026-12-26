@@ -77,6 +77,16 @@ public interface INativeEngineBridgeLike
     /// <summary>Load an engine-cooked .texture/TEXR artifact.</summary>
     ulong ImportCookedTexture(string cookedPath) => NativeEngineBridge.InvalidContentId;
 
+    /// <summary>Upload one uncompressed, single-mip RGBA8 model texture on the active pipeline device.</summary>
+    ulong ImportEditorRgba8(NativeEngineBridge.CookedTexturePayload payload, bool srgb) =>
+        NativeEngineBridge.InvalidContentId;
+
+    /// <summary>Reserve distinct images per role after draining the old world and removing its proxies.</summary>
+    bool BeginWorldMaterials(uint albedo, uint normal, uint orm) => false;
+
+    /// <summary>Release an imported texture once all consumers have retired. Content id zero is valid.</summary>
+    bool ReleaseCookedTexture(ulong id) => false;
+
     /// <summary>
     /// Allocate a runtime material handle for the given shader Guid.
     /// Returns 0 when the engine cannot satisfy the request (e.g. shader
@@ -346,6 +356,15 @@ public sealed class NativeEngineBridgeAdapter : INativeEngineBridgeLike
 
     public ulong ImportCookedTexture(string cookedPath) =>
         NativeEngineBridge.PipelineImportCookedTexture(cookedPath);
+
+    public ulong ImportEditorRgba8(NativeEngineBridge.CookedTexturePayload payload, bool srgb) =>
+        NativeEngineBridge.PipelineImportEditorRgba8(payload, srgb);
+
+    public bool BeginWorldMaterials(uint albedo, uint normal, uint orm) =>
+        NativeEngineBridge.PipelineBeginEditorMaterials(albedo, normal, orm);
+
+    public bool ReleaseCookedTexture(ulong id) =>
+        NativeEngineBridge.PipelineReleaseCookedTexture(id);
 
     public uint CreateMaterial(AssetGuid shaderGuid)
     {

@@ -400,7 +400,8 @@ public static class RuntimeSceneExporter
             var (packed, rows) = ctx.ModelTextures.Package(cooked, info.FullPath);
             if (packed != null) ctx.CopiedFiles[cooked] = packed;
             sb.AppendLine($"mesh \"{ToPackagePath(ctx, cooked, entity.Name)}\"");
-            sb.Append(rows);
+            foreach (var row in rows)
+                sb.AppendLine($"tex_material {row.Slot} {row.Role} \"{row.Texture.RelativePath}\"");
             return;
         }
         if (ctx.Portable && !ctx.CopiedFiles.ContainsKey(cooked))

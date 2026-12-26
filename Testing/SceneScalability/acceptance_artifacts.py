@@ -50,6 +50,8 @@ def timing_summary(data):
     timing['rounds'] = []
     for row in data.get('rounds', []):
         result = select(row, 'valid backend metrics')
+        if 'startup' in row:
+            result['startup'] = select(row['startup'], 'load_to_prepare_ms prepare_to_ready_ms dropped_steps')
         if not row['valid']:
             result['failure_class'] = failure_class(row.get('error') or '')
         elif row.get('physical_display'):
@@ -105,6 +107,7 @@ def collect(source, output):
         player = source / 'player-window' / run / api
         for scene in (player, source / 'gallery' / run / api, source / 'gallery' / api):
             summary(scene / 'submission.json')
+            summary(scene / 'activation/summary.json', 'backend measurement switches')
             for variant in (scene, scene / 'hud', scene / 'matched'):
                 images(variant, 'final/frame_*.png')
         images(player, 'limit/100000/final/frame_*.png')

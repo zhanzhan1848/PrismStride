@@ -3202,11 +3202,13 @@ extern "C" int player_main(int argc, char** argv)
         return (*static_cast<WorldCallback*>(ctx))(op,key,pos,result,cap);
     },&callback);
     auto injectWorldScene = [&](const world::Snapshot* saved) {
+        player_stage::Scope injection("inject", worldPlayer.session.active);
         WorldSetRestoringScripts(saved!=nullptr);
         const auto ok=InjectScene(scene,scene_path,texture_cache,camera,mesh_entities,script_handles,headless,false,nullptr,hasWorld);
         WorldSetRestoringScripts(0);
         if (!ok) { worldError="scene injection failed"; return false; }
-        return !saved || worldPlayer.restore(scene,*saved,worldError);
+        injection.ok = !saved || worldPlayer.restore(scene,*saved,worldError);
+        return injection.ok;
     };
     if (!injectWorldScene(initialSnapshot) ||
         (!headless && camera.entity_id == kInvalidEntityId)) {
@@ -3658,6 +3660,8 @@ extern "C" int player_main(int argc, char** argv)
             else if (now - next_presentation >= render_period) next_presentation = now;
         }
         auto workStart = budgetStamp(); // Exclude the intentional render-rate sleep.
+        std::uint64_t pollGeneration = 0;
+        bool windowActive = false;
 #if defined(PRIMAL_PLAYER_WINDOW)
         if (windowed && !PlayerWindowPump()) {
             if (dryrun_frames > rendered_frames) {
@@ -3732,7 +3736,11 @@ extern "C" int player_main(int argc, char** argv)
 #endif
         }
         PlayerInputState input{};
-        if (windowed) PlayerWindowPollInput(&input);
+        if (windowed) {
+            pollGeneration = player_stage::generation;
+            windowActive = !PlayerActivity::Suspended(observed_activity);
+            PlayerWindowPollInput(&input);
+        }
         if (has_runtime_ui && windowed) {
             // 指针 → UiAPI；命中控件时清零 look/拖拽，避免穿透到飞行相机。
             std::uint32_t consumed = 0;
@@ -3797,6 +3805,8 @@ extern "C" int player_main(int argc, char** argv)
         last_frame_time = frame_now;
         // Recorded dryrun inputs advance one committed step per requested frame.
         const auto due_steps = (headless || dryrun_frames > 0) ? 1u : logic_clock.Advance(elapsed);
+        // A switch at the end of a step resets the clock before this frame is logged.
+        const auto droppedSteps = logic_clock.DroppedSteps();
         auto step_count = due_steps;
         if (logic_limit)
             step_count = static_cast<unsigned>((std::min<std::uint64_t>)(step_count, logic_limit - committed_steps));
@@ -3808,6 +3818,7 @@ extern "C" int player_main(int argc, char** argv)
             rate_read_failed = !ok;
             next_rates_poll = frame_now + std::chrono::milliseconds(100);
         }
+        const auto firstTickGeneration = player_stage::generation;
         for (unsigned index = 0; index < step_count; ++index) {
 #if defined(PRIMAL_PLAYER_WINDOW)
             if (windowed) {
@@ -4114,6 +4125,11 @@ extern "C" int player_main(int argc, char** argv)
                 << " start_ns=" << frameStart << " gen=" << player_stage::generation
                 << " scene=" << (hasWorld ? worldPlayer.session.active : "-")
                 << " frame=" << rendered_frames + 1 << " step=" << committed_steps
+                << " poll_gen=" << pollGeneration << " active=" << int(windowActive)
+                << " first_tick_gen=" << (committed_steps > steps_before ? firstTickGeneration : 0)
+                << " steps=" << committed_steps - steps_before << " scheduled=" << step_count
+                << " local_step=" << (hasWorld ? worldPlayer.localStep : committed_steps)
+                << " camera=" << camera.entity_id << " pending_materials=" << scene.pending_materials.size()
                 << " logic_ns=" << stageLogicEnd - frameStart
                 << " pre_render_ns=" << stageRenderStart - stageLogicEnd
                 << " render_call_ns=" << stageRenderEnd - stageRenderStart
@@ -4146,7 +4162,7 @@ extern "C" int player_main(int argc, char** argv)
             clock_trace << rendered_frames + 1 << ',' << elapsed.count() << ','
                         << (committed_this_frame ? steps_before + 1 : 0) << ',' << committed_this_frame << ','
                         << committed_steps << ',' << int(rendered) << ',' << blit_ok << ','
-                        << logic_clock.DroppedSteps() << '\n';
+                        << droppedSteps << '\n';
         }
         const bool drawable_timed_out = drawable_timeout.Expired(blit_ok == 0, Clock::now());
 #ifdef PRIMAL_PLAYER_VULKAN_SURFACE

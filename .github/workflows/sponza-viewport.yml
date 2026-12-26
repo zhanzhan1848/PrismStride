@@ -252,6 +252,8 @@ jobs:
           foreach ($backend in @('vulkan', 'd3d12')) {
             python -B Testing/SceneScalability/check_player_window.py Windows/Release/PrimalPlayer.exe "$work/gallery" $backend "$work/captures/gallery/$backend" --gallery
             if ($LASTEXITCODE -ne 0) { $failed = $true }
+            python -B Testing/SceneScalability/check_world_activation.py Windows/Release/PrimalPlayer.exe $backend "$work/captures/gallery/$backend/activation"
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
           }
           if ($failed) { exit 1 }
       - uses: actions/upload-artifact@v4

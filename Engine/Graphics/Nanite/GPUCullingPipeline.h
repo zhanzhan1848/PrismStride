@@ -120,11 +120,12 @@ public:
                 const math::m4x4& view_matrix,
                 const math::m4x4& projection_matrix,
                 NaniteStreamingManager* streaming_manager = nullptr,
-                u32 buffer_index = 0);  // Changed: Use pre-calculated buffer index instead of frame_index
+                u32 buffer_index = 0, math::v2 jitter = {});
     
     // Record once per retired physical slot, after publishing the full draw map.
     bool ExecuteBatched(rhi::RHICommandBuffer* cmd, const RenderSceneSnapshot& snapshot,
-                        const math::m4x4& view, const math::m4x4& projection, u32 bufferIndex);
+                        const math::m4x4& view, const math::m4x4& projection, u32 bufferIndex,
+                        math::v2 jitter = {});
 
     const CullingResults& GetResults() {
         // Try to update results from GPU if readback is needed
@@ -398,7 +399,7 @@ private:
 
     CullingConstants MakeCullingConstants(const RenderSceneSnapshot& snapshot, const math::m4x4& view_matrix,
                                           const math::m4x4& projection_matrix, const math::m4x4& view_projection,
-                                          const math::v3& camera_position, u32 frame_index);
+                                          const math::v3& camera_position, u32 frame_index, math::v2 jitter);
 
     // Helper function to get current frame's descriptor set
     rhi::DescriptorSetHandle GetCurrentFrameDescriptorSet(u32 frame_index) const {

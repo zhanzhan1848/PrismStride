@@ -2685,6 +2685,12 @@ void GPUDrivenDrawPipeline::DrawStreamingMeshes(rhi::RHICommandBuffer* cmd_buffe
     });
 }
 
+math::v2 GPUDrivenDrawPipeline::RasterJitterNDC(u32 frame, u32 sampleOffset) const {
+    return jitter_enabled_
+        ? utils::GetJitterOffset(frame + sampleOffset, visibility_config_.width, visibility_config_.height)
+        : math::v2{0.0f, 0.0f};
+}
+
 bool GPUDrivenDrawPipeline::Execute(rhi::RHICommandBuffer* cmd_buffer,
                                    const RenderSceneSnapshot& scene_snapshot,
                                    const math::m4x4& view_matrix,
@@ -2845,9 +2851,7 @@ bool GPUDrivenDrawPipeline::Execute(rhi::RHICommandBuffer* cmd_buffer,
     results_.visibility_buffer = rhi::handles::INVALID_RESOURCE;
     // Both rasters must cover the same pixels. Stage 2 has no jitter field
     // in its constants, so apply the same clip-space shift to its projection.
-    const auto jitter = jitter_enabled_
-        ? utils::GetJitterOffset(frame_index + jitterSampleOffset, visibility_config_.width, visibility_config_.height)
-        : math::v2{0.0f, 0.0f};
+    const auto jitter = RasterJitterNDC(frame_index, jitterSampleOffset);
     const auto visibilityProjection = rhi::math::MatrixTranslation({jitter.x, jitter.y, 0.f}) * projection_matrix;
     if (!Stage2_VisibilityBuffer(cmd_buffer, scene_snapshot, view_matrix, visibilityProjection,
                                   culling_results, frame_index, buffer_index, meshlets, pageOwner)) {

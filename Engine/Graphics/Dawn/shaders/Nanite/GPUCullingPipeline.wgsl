@@ -412,8 +412,7 @@ fn stage4_cluster_expansion(@builtin(global_invocation_id) gid: vec3<u32>) {
             // Old mitigation (instance bounds for all clusters) made Stage5 HZB
             // test every cluster at instance center → thin geometry (pillars,
             // cloth) was false-occluded by closer nearby floor sampled at
-            // min-filter mip. Per-cluster bounds mean small clusters fall
-            // under the 0.08 screen-space threshold and skip HZB entirely.
+            // min-filter mip. Stage 5 now checks each projected footprint.
             //
             // First-frame defense: cluster_map may be empty (built inside
             // gpuDraw.Execute which runs AFTER cull). Fall back to instance
@@ -496,77 +495,42 @@ fn stage5_occlusion_culling(@builtin(global_invocation_id) gid: vec3<u32>) {
     );
     let radius = bitcast<f32>(cluster_visibility[base + 8u]);
 
-    let clip_pos = uniforms.view_projection_matrix * vec4<f32>(center, 1.0);
-    if (clip_pos.w <= 0.0) {
-        return; // Behind camera, assume visible.
-    }
+    let clip = uniforms.view_projection_matrix * vec4<f32>(center, 1.0);
+    let rows = transpose(uniforms.view_projection_matrix);
+    let rw = rows[3].xyz;
+    let min_w = clip.w - radius * length(rw);
+    if (!(radius > 0.0 && min_w > 1e-5)) { return; }
 
-    let ndc = clip_pos.xy / clip_pos.w;
-    // T4.6.5 part 35: HZB texture has top-left origin (framebuffer convention
-    // after naga's automatic Y-flip in vertex shaders). NDC.y = +1 (world-up)
-    // → top of screen → uv.y = 0 (row 0 of HZB). NDC.y = -1 (world-down) →
-    // bottom → uv.y = 1. Old math `ndc.y * 0.5 + 0.5` assumed OpenGL
-    // bottom-left texture origin and produced world-up geometry sampling
-    // world-down HZB region → false-occlusion of ceiling / upper-half scene.
-    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
-        return; // Off-screen, assume visible.
-    }
+    // Bound the perspective divide over the sphere, keeping z and w correlated.
+    let ndc = clip.xyz / clip.w;
+    let extent = (radius / min_w) * vec3<f32>(
+        length(rows[0].xyz - ndc.x * rw),
+        length(rows[1].xyz - ndc.y * rw),
+        length(rows[2].xyz - ndc.z * rw));
+    let nearest = ndc.z - extent.z - 1e-5;
+    if (!(nearest > 0.0 && nearest < 1.0)) { return; }
 
-    // Conservative filter: skip HZB for clusters < 8% of screen width.
-    let screen_space_radius = radius / clip_pos.w;
-    if (screen_space_radius < 0.08) {
-        return;
-    }
+    let uv = ndc.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+    let uv_min = uv - extent.xy * 0.5;
+    let uv_max = uv + extent.xy * 0.5;
+    if (!(all(uv_min >= vec2<f32>(0.0)) && all(uv_max <= vec2<f32>(1.0)))) { return; }
 
-    // Distance-based mip selection.
-    let camera_distance = length(center - uniforms.camera_position.xyz);
-    var selected_mip: i32 = 0;
-    if (camera_distance < 5.0) {
-        selected_mip = 0;
-    } else if (camera_distance < 15.0) {
-        selected_mip = 1;
-    } else if (camera_distance < 30.0) {
-        selected_mip = 2;
-    } else {
-        selected_mip = 3;
-    }
+    // Include one pixel of raster jitter. Coarser min-depth mips cannot prove
+    // full coverage, so keep large footprints and test smaller ones at mip 0.
+    let dims = vec2<i32>(textureDimensions(hzb_texture, 0));
+    let lo = max(vec2<i32>(floor(uv_min * vec2<f32>(dims))) - vec2<i32>(1), vec2<i32>(0));
+    let hi = min(vec2<i32>(ceil(uv_max * vec2<f32>(dims))) + vec2<i32>(1), dims);
+    let size = hi - lo;
+    if (size.x * size.y > 2048) { return; }
 
-    let dims = textureDimensions(hzb_texture, selected_mip);
-    let pixel_pos = vec2<u32>(u32(uv.x * f32(dims.x)), u32(uv.y * f32(dims.y)));
-    let hzb_depth = textureLoad(hzb_texture, vec2<i32>(pixel_pos), selected_mip).r;
-
-    let cluster_depth = clip_pos.z / clip_pos.w;
-
-    // Dynamic bias (matches Metal:1286-1307).
-    var dist_factor = 1.0;
-    if (camera_distance < 10.0) {
-        dist_factor = 2.0;
-    } else if (camera_distance < 25.0) {
-        dist_factor = 1.5;
-    }
-    let mip_factor = 1.0 + f32(selected_mip) * 0.2;
-    let base_bias = 0.02 * dist_factor * mip_factor;
-    let radius_bias = radius * 0.15;
-    let total_bias = base_bias + radius_bias;
-
-    if (hzb_depth < cluster_depth - total_bias) {
-        // Require significant depth difference, scaled by camera distance.
-        let depth_diff = cluster_depth - hzb_depth;
-        var min_occlusion = 0.1;
-        if (camera_distance < 8.0) {
-            min_occlusion = 0.3;
-        } else if (camera_distance < 20.0) {
-            min_occlusion = 0.2;
-        }
-        if (depth_diff > min_occlusion) {
-            // Skip culling for near-camera + non-base mip (avoids wall false-positive).
-            if (camera_distance < 5.0 && selected_mip > 0) {
-                return;
-            }
-            cluster_visibility[base + 0u] = 0u; // Mark as occluded.
+    let mid = min(vec2<i32>(uv * vec2<f32>(dims)), dims - vec2<i32>(1));
+    if (!(textureLoad(hzb_texture, mid, 0).r < nearest)) { return; }
+    for (var y = lo.y; y < hi.y; y++) {
+        for (var x = lo.x; x < hi.x; x++) {
+            if (!(textureLoad(hzb_texture, vec2<i32>(x, y), 0).r < nearest)) { return; }
         }
     }
+    cluster_visibility[base] = 0u;
 }
 
 // ---- Stage 6: Compact visible list ------------------------------------------

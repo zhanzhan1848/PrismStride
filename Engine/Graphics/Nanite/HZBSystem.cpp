@@ -426,7 +426,10 @@ bool HZBSystem::CreateHZBComputePipeline() {
 }
 
 bool HZBSystem::CanCull(const OcclusionSource& source) const {
+    // Even an expanded rectangle cannot reveal a subpixel gap that the
+    // preceding sample missed. Compare the actual raster offsets as well.
     return HasValidHistory() && occlusion_source_ && source.geometry == occlusion_source_->geometry &&
+           source.jitter.x == occlusion_source_->jitter.x && source.jitter.y == occlusion_source_->jitter.y &&
            std::memcmp(&source.view_projection, &occlusion_source_->view_projection, sizeof(math::m4x4)) == 0;
 }
 

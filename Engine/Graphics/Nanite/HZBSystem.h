@@ -45,6 +45,7 @@ public:
     struct OcclusionSource {
         math::m4x4 view_projection;
         std::array<u64, 4> geometry;
+        math::v2 jitter{};
     };
     bool CanCull(const OcclusionSource& source) const;
 

@@ -692,7 +692,8 @@ bool GPUCullingPipeline::ReserveBatch(BatchResources& batch, u32 instances, u32 
 }
 
 bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const RenderSceneSnapshot& snapshot,
-                                         const math::m4x4& view, const math::m4x4& projection, u32 slot) {
+                                         const math::m4x4& view, const math::m4x4& projection, u32 slot,
+                                         math::v2 jitter) {
     results_ = {};
     if (!initialized_ || slot >= batches_.size() || snapshot.NeedsFullRebuild()) return false;
     if (!snapshot.GetClusterRefCount()) return !snapshot.HasPendingGeometry();
@@ -704,7 +705,7 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
 
     if (const char* force = std::getenv("PRIMAL_CULL_FORCEPASS"); force && *force == '1')
         force_pass_all_debug_ = true;
-    auto constants = MakeCullingConstants(snapshot, view, projection, projection * view, extract_camera_position(view), slot);
+    auto constants = MakeCullingConstants(snapshot, view, projection, projection * view, extract_camera_position(view), slot, jitter);
     if (constants.enable_occlusion_culling && (!hzb_system_->IsReady() ||
         hzb_system_->GetHZBTexture() == rhi::handles::INVALID_RESOURCE ||
         hzb_system_->GetHZBTexture() == hiz_buffer_)) return false;
@@ -790,7 +791,7 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
                  const math::m4x4& viewMatrix,
                  const math::m4x4& projectionMatrix,
                  NaniteStreamingManager* streamingManager,
-                 u32 bufferIndex) {
+                 u32 bufferIndex, math::v2 jitter) {
     // Leave no previously published buffers on failure or an empty frame.
     results_ = {};
     ++execute_call_count_;
@@ -919,7 +920,7 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
     }
 
     // Update culling constants data
-    const auto constants = MakeCullingConstants(snapshot, viewMatrix, projectionMatrix, viewProjection, cameraPos, bufferIndex);
+    const auto constants = MakeCullingConstants(snapshot, viewMatrix, projectionMatrix, viewProjection, cameraPos, bufferIndex, jitter);
     if (!WriteBuffer(current_frame_res.culling_constants_buffer, &constants, sizeof(constants))) {
         PRIMAL_LOG_STREAM(Error, "Render") << "GPUCullingPipeline: Failed to update culling constants" << std::endl;
         return false;
@@ -1637,7 +1638,7 @@ bool GPUCullingPipeline::WriteBuffer(rhi::ResourceHandle buffer, const void* dat
 
 GPUCullingPipeline::CullingConstants GPUCullingPipeline::MakeCullingConstants(
     const RenderSceneSnapshot& snapshot, const math::m4x4& view_matrix, const math::m4x4& projection_matrix,
-    const math::m4x4& view_projection, const math::v3& camera_position, u32 frame_index) {
+    const math::m4x4& view_projection, const math::v3& camera_position, u32 frame_index, math::v2 jitter) {
     // Prepare culling constants - use class member structure
     CullingConstants constants;
 
@@ -1738,7 +1739,7 @@ GPUCullingPipeline::CullingConstants GPUCullingPipeline::MakeCullingConstants(
     // Skinned vertices may move independently of the scene revision.
     constants.enable_occlusion_culling = constants.total_meshlet_count && !force_pass_all_debug_ && config_.enable_occlusion_culling &&
         !gpuDrawPipeline_->HasMergedSkinning() && hzb_system_ &&
-        hzb_system_->CanCull({view_projection, snapshot.GetDepthIdentity()});
+        hzb_system_->CanCull({view_projection, snapshot.GetDepthIdentity(), jitter});
     constants.enable_lod_selection = config_.enable_lod_selection ? 1 : 0;
     constants.enable_small_object_culling = config_.enable_small_object_culling ? 1 : 0;
     constants.small_object_threshold = config_.small_object_threshold;

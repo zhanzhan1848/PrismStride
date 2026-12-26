@@ -1597,6 +1597,16 @@ void StandardRenderPipeline::ClearFluidVolumeGrid() {
     if (fluid_render_pass_) fluid_render_pass_->ClearVolumeGrid();
 }
 
+bool StandardRenderPipeline::BuildMainHZB(rhi::RHICommandBuffer* cmd, u32 slot) {
+    auto& draw = nanite::GPUDrivenDrawPipeline::Get();
+    math::v2 jitter{};
+    std::optional<nanite::HZBSystem::OcclusionSource> source;
+    if (draw.GetLastRasterJitterNDC(static_cast<u32>(frameCount_), jitter))
+        source = nanite::HZBSystem::OcclusionSource{proj_matrix_ * view_matrix_, scene_snapshot_->GetDepthIdentity(), jitter};
+    hzb_system_->BuildHZB(draw.GetGBufferDepthSampleable(), cmd, slot, source);
+    return hzb_system_->HasValidHistory();
+}
+
 void StandardRenderPipeline::SetViewportSize(u32 width, u32 height) {
     static const float s_renderScaleEnv = [] {
         if (const char* e = std::getenv("PRIMAL_RENDER_SCALE")) {
@@ -5429,12 +5439,13 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
             [this](const NanitePassData& data, RenderGraphContext& ctx) {
                 auto* cmd = ctx.cmdBuffer;
 
-                // GPU Culling
+                const auto jitter = nanite::GPUDrivenDrawPipeline::Get().RasterJitterNDC(
+                    static_cast<u32>(data.frame_count), jitter_sample_offset_);
                 const bool ok = batch_main_view_
                     ? data.culling_pipeline->ExecuteBatched(cmd, *data.scene_snapshot, data.view_matrix,
-                                                          data.proj_matrix, data.buffer_index)
+                                                          data.proj_matrix, data.buffer_index, jitter)
                     : data.culling_pipeline->Execute(cmd, *data.scene_snapshot, data.view_matrix,
-                                                   data.proj_matrix, data.streaming_manager, data.buffer_index);
+                                                   data.proj_matrix, data.streaming_manager, data.buffer_index, jitter);
                 if (!ok) ctx.Fail();
             }
         );
@@ -5555,9 +5566,7 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
                 [this, cbIdx](const NanitePassData& data, RenderGraphContext& ctx) {
                     auto& gpuDraw = nanite::GPUDrivenDrawPipeline::Get();
                     if (!gpuDraw.IsInitialized()) { ctx.Fail(); return; }
-                    hzb_system_->BuildHZB(gpuDraw.GetGBufferDepthSampleable(), ctx.cmdBuffer, cbIdx,
-                        nanite::HZBSystem::OcclusionSource{proj_matrix_ * view_matrix_, scene_snapshot_->GetDepthIdentity()});
-                    if (!hzb_system_->HasValidHistory()) ctx.Fail();
+                    if (!BuildMainHZB(ctx.cmdBuffer, cbIdx)) ctx.Fail();
                 }
             );
         }
@@ -8570,18 +8579,6 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     auto& gpuDraw = nanite::GPUDrivenDrawPipeline::Get();
     if (gpuDraw.IsInitialized() && scene_snapshot_) gpuDraw.UpdateMergedSkinning(*scene_snapshot_);
 
-    // Culling
-    if (culling_pipeline_ && scene_snapshot_ && gpuDraw.IsInitialized()) {
-        cpu_stall_audit::Scope phase("render.culling");
-        const bool ok = batch_main_view_
-            ? culling_pipeline_->ExecuteBatched(cmd, *scene_snapshot_, view_matrix_, proj_matrix_, cbIdx)
-            : culling_pipeline_->Execute(cmd, *scene_snapshot_, view_matrix_, proj_matrix_, streaming_manager_, cbIdx);
-        if (!ok) {
-            RejectNaniteRecording(cbIdx);
-            return;
-        }
-    }
-
     // RWCB records the GBuffer immediately, before building the postprocess
     // graph. Select this draw's jitter here, including the first replay frame.
     const bool sdfView = !strict_debug_capture_ && sdf_visualization_enabled_ &&
@@ -8593,11 +8590,27 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     const bool legacyPostRWCB = std::getenv("PRIMAL_LEGACY_POST") != nullptr;
     const bool taaOffRWCB = std::getenv("TAA_OFF") != nullptr;
 
-    // GPU Draw (GBuffer)
     if (gpuDraw.IsInitialized() && scene_snapshot_) {
         gpuDraw.SetViewMode(view_mode_);
         gpuDraw.SetJitterEnabled(deferredView && !sdfView && !neuralView && !legacyPostRWCB &&
                                  !taaOffRWCB && taa_jitter_enabled_ && !fluid_preview_studio_);
+    }
+
+    // Culling
+    if (culling_pipeline_ && scene_snapshot_ && gpuDraw.IsInitialized()) {
+        cpu_stall_audit::Scope phase("render.culling");
+        const auto jitter = gpuDraw.RasterJitterNDC(static_cast<u32>(frameCount_), jitter_sample_offset_);
+        const bool ok = batch_main_view_
+            ? culling_pipeline_->ExecuteBatched(cmd, *scene_snapshot_, view_matrix_, proj_matrix_, cbIdx, jitter)
+            : culling_pipeline_->Execute(cmd, *scene_snapshot_, view_matrix_, proj_matrix_, streaming_manager_, cbIdx, jitter);
+        if (!ok) {
+            RejectNaniteRecording(cbIdx);
+            return;
+        }
+    }
+
+    // GPU Draw (GBuffer)
+    if (gpuDraw.IsInitialized() && scene_snapshot_) {
         auto cullingResults = culling_pipeline_
             ? culling_pipeline_->GetResults()
             : nanite::CullingResults{};
@@ -8652,9 +8665,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     // scene. BuildHZB writes nearest-depth mip chain via MIN filter so
     // next frame's Stage5 has correct occluder depths.
     if (hzb_system_ && hzb_system_->IsReady() && gpuDraw.IsInitialized() && scene_snapshot_) {
-        hzb_system_->BuildHZB(gpuDraw.GetGBufferDepthSampleable(), cmd, cbIdx % 3,
-            nanite::HZBSystem::OcclusionSource{proj_matrix_ * view_matrix_, scene_snapshot_->GetDepthIdentity()});
-        if (!hzb_system_->HasValidHistory()) {
+        if (!BuildMainHZB(cmd, cbIdx % 3)) {
             RejectNaniteRecording(cbIdx);
             return;
         }

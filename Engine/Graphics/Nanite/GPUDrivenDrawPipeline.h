@@ -438,6 +438,7 @@ public:
     /// as per-frame pixel crawl.
     void SetJitterEnabled(bool enabled) { jitter_enabled_ = enabled; }
     bool IsJitterEnabled() const { return jitter_enabled_; }
+    math::v2 RasterJitterNDC(u32 frame, u32 sampleOffset) const;
     bool GetLastRasterJitterNDC(u32 frame, math::v2& value) const {
         if (last_raster_jitter_frame_ != frame) return false;
         value=last_raster_jitter_ndc_; return true;

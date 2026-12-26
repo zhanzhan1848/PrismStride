@@ -854,6 +854,7 @@ bool StandardRenderPipeline::OnSceneChanged(const RenderScene& scene, bool first
         scene_snapshot_->MarkFullRebuild();
     }
     gi_content_ready_frame_ = 0xFFFFFFFFu;
+    if (sc_ddgi_module_) sc_ddgi_module_->InvalidateAssignment();
     sc_registration_done_ = false;
     sc_registration_deferred_frames_ = 0;
     sc_gate_diag_logged_ = false;

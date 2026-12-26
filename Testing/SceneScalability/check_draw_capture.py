@@ -57,6 +57,8 @@ def check_gallery_cards(sc, ordinal, cards, data):
     # Owner 223 in the frozen gallery is lit, but its material arrives after
     # the ring's first three frames. Find it by owner, not by atlas position.
     blocks = sc['radiance_block_count']
+    require(sc['assignment_card_count'] == sc['card_count'],
+            'Probe assignment does not cover the current gallery card table')
     require(sc['frame'] == ordinal and 0 < blocks * 16 <= len(data) and
             blocks == sc['card_count'] * sc['blocks_per_card'] and
             len(cards) == sc['card_count'] * 64, 'Invalid gallery card range')

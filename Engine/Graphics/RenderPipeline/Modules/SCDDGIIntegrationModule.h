@@ -3,6 +3,8 @@
 #include "CommonHeaders.h"
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
+#include "Graphics/Lumen/SurfaceCache/SurfaceCacheTypes.h"
+#include <vector>
 
 namespace prism::graphics {
 namespace rendergraph { class RenderGraph; }
@@ -68,6 +70,10 @@ public:
     }
 
     void AddPass(rendergraph::RenderGraph& graph, const SCDDGIInputs& inputs);
+    void InvalidateAssignment() {
+        assignment_cards_.clear();
+        dump_pending_frame_ = 0xFFFFFFFFu; // Pending readback indexes the discarded layout.
+    }
 
 private:
     // T2.1: lazily create the card→probe projection buffers and build the
@@ -106,13 +112,11 @@ private:
     };
     u32  total_probes_ = 0;
     u32  max_cards_ = 0;
-    bool assignment_built_ = false;
-    // T8.13 fix (Metal two-state GI flip): the SC card set is rebuilt at
-    // runtime (placeholder cards -> streamed scene cards), which shuffles
-    // card indices. The per-probe contribution assignment baked card indices
-    // ONCE, so after a rebuild the injection aggregated WRONG cards'
-    // radiance — intermittent probe corruption. Track the count and rebuild.
-    u32 assignment_card_count_ = 0;
+    // Empty until all contribution buffers and the matching parameters are published.
+    // Grid dimensions and spacing are fixed at initialization.
+    std::vector<lumen::SurfaceCacheCard> assignment_cards_;
+    u32 assignment_epoch_ = 0;
+    math::v3 assignment_origin_{};
 
     // Phase 3（GI 能量所有权修复）: confidence 零 stand-in——PRIMAL_SC_
     // INJECT_SETTLED=0 或 DDGI confidence 无效时绑定（settled=0 = 旧式注入）。

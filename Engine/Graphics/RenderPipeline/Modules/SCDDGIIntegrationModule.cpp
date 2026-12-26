@@ -168,12 +168,33 @@ void SCDDGIIntegrationModule::Shutdown() {}
 // ============================================================================
 
 bool SCDDGIIntegrationModule::EnsureResources(lumen::LumenDDGIPass* ddgi, lumen::SurfaceCachePass* sc) {
-    if (assignment_built_) return true;
     if (!ddgi || !sc || !ddgi->IsInitialized() || !sc->IsInitialized()) return false;
 
+    const auto& generator = sc->GetCardGenerator();
+    const auto& cards = generator.GetCards();
+    const auto& origin = ddgi->GetVolumeData().ProbeOrigin;
+    if (!assignment_cards_.empty() && assignment_cards_.size() == generator.GetCardCount() &&
+        assignment_origin_.x == origin.x && assignment_origin_.y == origin.y && assignment_origin_.z == origin.z) {
+        // Re-registering a moving entity can reupload the very same projection.
+        // Block weights depend on the ordered rectangles, not their atlas offsets.
+        const auto sameProjection = [](const auto& a, const auto& b) {
+            return (a.resolution != 0) == (b.resolution != 0) && a.axis_direction == b.axis_direction &&
+                   a.center.x == b.center.x && a.center.y == b.center.y && a.center.z == b.center.z &&
+                   a.extent.x == b.extent.x && a.extent.y == b.extent.y && a.extent.z == b.extent.z;
+        };
+        if (assignment_epoch_ == generator.GetAllocationEpoch() ||
+            std::equal(cards.begin(), cards.end(), assignment_cards_.begin(), sameProjection)) {
+            assignment_epoch_ = generator.GetAllocationEpoch();
+            return true;
+        }
+    }
+
+    // A failed upload can leave a mix of old and new buffers. Even a return
+    // to the original layout must rebuild before recording another dispatch.
+    InvalidateAssignment();
     const auto& params = ddgi->GetParams();
     total_probes_ = params.probe_count_x * params.probe_count_y * params.probe_count_z;
-    max_cards_ = 4096;   // matches SurfaceCacheParams max_cards default
+    max_cards_ = generator.GetMaxCardCount();
     if (total_probes_ == 0 || sc->GetCardGenerator().GetCardCount() == 0) return false;
 
     if (card_radiance_buf_ == handles::INVALID_RESOURCE) {
@@ -213,6 +234,8 @@ bool SCDDGIIntegrationModule::EnsureResources(lumen::LumenDDGIPass* ddgi, lumen:
         d.memoryUsage = GPUMemoryUsage::Dynamic;
         sc_params_cb_ = device_->CreateBuffer(d);
     }
+    if (probe_contrib_range_buf_ == handles::INVALID_RESOURCE || flat_contrib_buf_ == handles::INVALID_RESOURCE ||
+        sc_params_cb_ == handles::INVALID_RESOURCE) return false;
     for (int i = 0; i < 3; ++i) {
         if (ddgi_vol_cb_[i] == handles::INVALID_RESOURCE) {
             BufferDesc d{};
@@ -221,6 +244,7 @@ bool SCDDGIIntegrationModule::EnsureResources(lumen::LumenDDGIPass* ddgi, lumen:
             d.usage = GPUMemoryUsage::Dynamic;
             d.memoryUsage = GPUMemoryUsage::Dynamic;
             ddgi_vol_cb_[i] = device_->CreateBuffer(d);
+            if (ddgi_vol_cb_[i] == handles::INVALID_RESOURCE) return false;
         }
         if (sc_inject_cb_ == handles::INVALID_RESOURCE) {
             BufferDesc d{};
@@ -229,6 +253,7 @@ bool SCDDGIIntegrationModule::EnsureResources(lumen::LumenDDGIPass* ddgi, lumen:
             d.usage = GPUMemoryUsage::Dynamic;
             d.memoryUsage = GPUMemoryUsage::Dynamic;
             sc_inject_cb_ = device_->CreateBuffer(d);
+            if (sc_inject_cb_ == handles::INVALID_RESOURCE) return false;
             // 注入模式（x 分量）：PRIMAL_SC_INJECT_MODE=legacy45|gate|coldstart
             //（默认 coldstart）；PRIMAL_SC_INJECT_SETTLED=0 兼容映射 legacy45。
             float mode = 2.0f;
@@ -243,6 +268,10 @@ bool SCDDGIIntegrationModule::EnsureResources(lumen::LumenDDGIPass* ddgi, lumen:
             if (float* m = static_cast<float*>(device_->MapBuffer(sc_inject_cb_))) {
                 m[0] = mode; m[1] = 0.0f; m[2] = 0.0f; m[3] = 0.0f;
                 device_->UnmapBuffer(sc_inject_cb_);
+            } else {
+                device_->DestroyBuffer(sc_inject_cb_);
+                sc_inject_cb_ = handles::INVALID_RESOURCE;
+                return false;
             }
             PRIMAL_LOG_STREAM(Info, "Render")
                 << "[SCDDGI] inject mode=" << (mode < 0.5f ? "legacy45"
@@ -250,7 +279,11 @@ bool SCDDGIIntegrationModule::EnsureResources(lumen::LumenDDGIPass* ddgi, lumen:
         }
     }
 
-    return BuildCardProbeAssignment(ddgi, sc);
+    if (!BuildCardProbeAssignment(ddgi, sc)) return false;
+    assignment_cards_ = cards;
+    assignment_origin_ = {origin.x, origin.y, origin.z};
+    assignment_epoch_ = generator.GetAllocationEpoch();
+    return true;
 }
 
 // ============================================================================
@@ -534,39 +567,31 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
 
     {
         auto* mapped = static_cast<SCProbeContribRange*>(device_->MapBuffer(probe_contrib_range_buf_));
-        if (mapped) {
-            memcpy(mapped, ranges.data(), ranges.size() * sizeof(SCProbeContribRange));
-            device_->UnmapBuffer(probe_contrib_range_buf_);
-        }
+        if (!mapped) return false;
+        memcpy(mapped, ranges.data(), ranges.size() * sizeof(SCProbeContribRange));
+        device_->UnmapBuffer(probe_contrib_range_buf_);
     }
-    {
+    if (!flat.empty()) {
         auto* mapped = static_cast<SCProbeCardContrib*>(device_->MapBuffer(flat_contrib_buf_));
-        if (mapped) {
-            memcpy(mapped, flat.data(), flat.size() * sizeof(SCProbeCardContrib));
-            device_->UnmapBuffer(flat_contrib_buf_);
-        }
+        if (!mapped) return false;
+        memcpy(mapped, flat.data(), flat.size() * sizeof(SCProbeCardContrib));
+        device_->UnmapBuffer(flat_contrib_buf_);
     }
     {
         auto* mapped = static_cast<lumen::SurfaceCacheParams*>(device_->MapBuffer(sc_params_cb_));
         if (!mapped) return false; // Never dispatch with unknown validity policy/size.
-        if (mapped) {
-            lumen::SurfaceCacheParams params{};
-            params.atlas_size = sc->GetAtlasSize();
-            params.page_size = sc->GetPageSize();
-            params.max_cards = cardCount;
-            params.lookup_count = sc->GetCardGenerator().GetLookupCount();
-            // Preserve the wire layout; only Vulkan consumes this policy bit.
-            // Explicit opt-in exists for same-binary legacy diagnostics.
-            const char* legacy = std::getenv("PRIMAL_SC_LEGACY_SURFACE");
-            params._pad = device_->GetPlatform() == RHIPlatform::Vulkan &&
-                legacy && std::strcmp(legacy, "1") == 0 ? 1u : 0u;
-            *mapped = params;
-            device_->UnmapBuffer(sc_params_cb_);
-        }
+        lumen::SurfaceCacheParams params{};
+        params.atlas_size = sc->GetAtlasSize();
+        params.page_size = sc->GetPageSize();
+        params.max_cards = cardCount;
+        params.lookup_count = sc->GetCardGenerator().GetLookupCount();
+        const char* legacy = std::getenv("PRIMAL_SC_LEGACY_SURFACE");
+        params._pad = device_->GetPlatform() == RHIPlatform::Vulkan &&
+            legacy && std::strcmp(legacy, "1") == 0 ? 1u : 0u;
+        *mapped = params;
+        device_->UnmapBuffer(sc_params_cb_);
     }
 
-    assignment_card_count_ = sc->GetCardGenerator().GetCardCount();
-    assignment_built_ = true;
     PRIMAL_LOG_STREAM(Info, "Render") << "[SC→DDGI] Card→Probe assignment built: " << cardCount << " cards, "
               << total_probes_ << " probes, " << flat.size() << " contributions (visible="
               << visibleContributionCount << ", occluded-backfill=" << occludedBackfillCount
@@ -632,20 +657,13 @@ void SCDDGIIntegrationModule::AddPass(rendergraph::RenderGraph& graph, const SCD
             auto* sc = inputs.surface_cache_pass;
 
             const u32 cardCount = sc->GetCardGenerator().GetCardCount();
-            if (cardCount == 0) return;
-            if (!EnsureResources(ddgi, sc)) return;
-            // T8.13 fix: rebuild the per-probe card assignment whenever the
-            // SC card set was regenerated (count changed) — the baked card
-            // indices go stale otherwise (see header note).
-            if (assignment_card_count_ != cardCount) {
-                // Rate-limit: card counts can oscillate while streaming
-                // registers meshes; a rebuild is heavy CPU (probes x cards).
-                static u32 lastRebuildFrame = 0;
-                if (inputs.frame_index - lastRebuildFrame >= 90u) {
-                    lastRebuildFrame = inputs.frame_index;
-                    assignment_built_ = false;
-                    if (!EnsureResources(ddgi, sc)) return;
-                }
+            if (cardCount == 0) {
+                InvalidateAssignment();
+                return;
+            }
+            if (!EnsureResources(ddgi, sc)) {
+                context.Fail();
+                return;
             }
 
             // SC_DUMP_CARDS=1 — deferred print of the previous dump's copy.
@@ -933,7 +951,7 @@ void SCDDGIIntegrationModule::AddPass(rendergraph::RenderGraph& graph, const SCD
                 meta << "{\"frame\":" << lumencompare::ordinal << ",\"native_frame\":" << inputs.frame_index
                      << ",\"write_slot\":" << frameIdx << ",\"history_slot\":" << histIdx
                      << ",\"card_count\":" << cardCount << ",\"allocation_epoch\":" << sc->GetCardGenerator().GetAllocationEpoch()
-                     << ",\"assignment_card_count\":" << assignment_card_count_
+                     << ",\"assignment_card_count\":" << assignment_cards_.size()
                      << ",\"blocks_per_card\":" << SC_CARD_BLOCK_COUNT
                      << ",\"radiance_block_count\":" << cardCount * SC_CARD_BLOCK_COUNT
                      << ",\"probe_count\":" << ddgi->GetVolumeData().ProbeCountTotal
@@ -1091,10 +1109,9 @@ void SCDDGIIntegrationModule::AddPass(rendergraph::RenderGraph& graph, const SCD
             {
                 const auto& ddgiVol = ddgi->GetVolumeData();
                 auto* vol = static_cast<lumen::DDGIVolumeData*>(device_->MapBuffer(ddgi_vol_cb_[frameIdx]));
-                if (vol) {
-                    *vol = ddgiVol;
-                    device_->UnmapBuffer(ddgi_vol_cb_[frameIdx]);
-                }
+                if (!vol) { context.Fail(); return; }
+                *vol = ddgiVol;
+                device_->UnmapBuffer(ddgi_vol_cb_[frameIdx]);
 
                 // Phase 3: confidence 绑定（binding 6）。PRIMAL_SC_INJECT_
                 // SETTLED=0 回滚 → 零 stand-in → settled=0 → 旧式 0.45 恒档。

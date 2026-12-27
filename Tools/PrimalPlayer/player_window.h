@@ -72,6 +72,11 @@ void* PlayerWindowCreate(int width, int height, const char* title, int resizable
 // should stay up.
 int PlayerWindowPump(void);
 
+#if defined(__APPLE__)
+// AppKit points, in the same coordinate space as pointer events and UI layout.
+void PlayerWindowContentSize(uint32_t* width, uint32_t* height);
+#endif
+
 // Low bit = suspended. Other bits change on each effective suspend/resume.
 uint64_t PlayerWindowActivity(void);
 

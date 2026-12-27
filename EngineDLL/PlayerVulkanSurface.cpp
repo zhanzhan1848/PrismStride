@@ -100,6 +100,12 @@ EDITOR_INTERFACE u32 PlayerVulkanSurfaceOpen(void* nativeWindow, u32 width, u32 
     return 1;
 }
 
+// AppKit reports a change in logical size. The swap chain selects the actual
+// drawable extent, which may differ from the window size on a Retina display.
+EDITOR_INTERFACE void PlayerVulkanSurfaceResize(u32 width, u32 height) {
+    if (window.chain && width && height) window.chain->Resize(width, height);
+}
+
 EDITOR_INTERFACE u32 PlayerVulkanSurfacePresent(u64 target) {
     window.presentOutOfDate = false;
     auto* entry = engine_dll::GetRenderTarget(target);
@@ -169,6 +175,7 @@ EDITOR_INTERFACE u32 PlayerVulkanSurfacePresent(u64 target) {
 EDITOR_INTERFACE u32 PlayerVulkanSurfacePresentOutOfDate() { return window.presentOutOfDate ? 1u : 0u; }
 #else
 EDITOR_INTERFACE u32 PlayerVulkanSurfaceOpen(void*, u32, u32) { return 0; }
+EDITOR_INTERFACE void PlayerVulkanSurfaceResize(u32, u32) {}
 EDITOR_INTERFACE u32 PlayerVulkanSurfacePresent(u64) { return 0; }
 EDITOR_INTERFACE u32 PlayerVulkanSurfacePresentOutOfDate() { return 0; }
 EDITOR_INTERFACE void PlayerVulkanSurfaceClose() {}

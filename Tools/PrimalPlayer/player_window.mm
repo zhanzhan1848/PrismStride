@@ -391,6 +391,13 @@ void* PlayerWindowNativeWindow(void) {
 
 uint64_t PlayerWindowActivity(void) { return g_activity.Snapshot(); }
 
+void PlayerWindowContentSize(uint32_t* width, uint32_t* height)
+{
+    const NSSize size = g_content.bounds.size;
+    *width = static_cast<uint32_t>(size.width);
+    *height = static_cast<uint32_t>(size.height);
+}
+
 int PlayerWindowPump(void)
 {
     if (!g_app || g_shouldClose) return 0;

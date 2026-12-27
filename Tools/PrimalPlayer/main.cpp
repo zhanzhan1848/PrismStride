@@ -134,6 +134,8 @@ extern "C" {
 std::uint64_t PlayerIOSViewportPixels();
 void PlayerIOSApplyRenderPipelineRequest();
 void PlayerIOSSetCameraProjection(std::uint32_t id, float aspect, const float* up, float fov);
+#endif
+#if defined(__APPLE__)
 void ResizeRenderSurface(std::uint32_t id, std::uint32_t width, std::uint32_t height);
 #endif
 void FlushGPU();
@@ -143,6 +145,7 @@ std::uint32_t GetEngineRHIPlatform();
 #ifdef PRIMAL_PLAYER_VULKAN_SURFACE
 std::uint32_t PlayerVulkanSurfaceOpen(void* window, std::uint32_t width, std::uint32_t height);
 std::uint32_t PlayerVulkanSurfacePresent(std::uint64_t target);
+void PlayerVulkanSurfaceResize(std::uint32_t width, std::uint32_t height);
 std::uint32_t PlayerVulkanSurfacePresentOutOfDate();
 void PlayerVulkanSurfaceClose();
 #endif
@@ -3769,6 +3772,38 @@ extern "C" int player_main(int argc, char** argv)
             },&callback);
     }
 #endif
+#if defined(_WIN32) || (defined(__APPLE__) && !TARGET_OS_IPHONE)
+    const auto resizeViewport = [&](std::uint32_t nextWidth, std::uint32_t nextHeight) {
+        if (!nextWidth || !nextHeight || (nextWidth == width && nextHeight == height)) return true;
+        const auto resized = CreateRenderTarget(nextWidth, nextHeight, kRtFormatRgba16F);
+        const float aspect = static_cast<float>(nextWidth) / nextHeight;
+        const auto nextCamera = resized ? ::CreateCamera(camera.entity_id, camera.fov_deg / 180.f,
+            aspect, camera.near_z, camera.far_z) : kInvalidEntityId;
+        if (nextCamera == kInvalidEntityId ||
+            (useSceneCamera && !SetEntityCameraAspectRatio(camera.entity_id, aspect))) {
+            if (nextCamera != kInvalidEntityId) RemoveCamera(nextCamera);
+            if (resized) DestroyRenderTarget(resized);
+            PRIMAL_LOG_STREAM(Error, "Player") << "Window resize failed " << nextWidth << "x" << nextHeight;
+            return false;
+        }
+        DestroyRenderTarget(target);
+        RemoveCamera(camera_id);
+        target = resized;
+        camera_id = nextCamera;
+        width = nextWidth;
+        height = nextHeight;
+        SetPipelineViewportSize(width, height);
+#if defined(__APPLE__)
+        if (surface_id != kInvalidSurfaceId) ResizeRenderSurface(surface_id, width, height);
+#ifdef PRIMAL_PLAYER_VULKAN_SURFACE
+        if (presentWindow == PlayerVulkanSurfacePresent) PlayerVulkanSurfaceResize(width, height);
+#endif
+#endif
+        if (has_runtime_ui) UiLayout(width, height, 1.f);
+        PRIMAL_LOG_STREAM(Info, "Player") << "[Player.Window] resize=" << width << "x" << height;
+        return true;
+    };
+#endif
     #include "WorldCommands.inl"
     while (!run_failed) {
 #if defined(__APPLE__) && !TARGET_OS_IPHONE
@@ -3833,30 +3868,19 @@ extern "C" int player_main(int argc, char** argv)
                 run_failed = true;
                 break;
             }
-            const auto nextWidth = static_cast<std::uint32_t>(client.right);
-            const auto nextHeight = static_cast<std::uint32_t>(client.bottom);
-            if (!fixed_size && nextWidth && nextHeight && (nextWidth != width || nextHeight != height)) {
-                const auto resized = CreateRenderTarget(nextWidth, nextHeight, kRtFormatRgba16F);
-                const float aspect = static_cast<float>(nextWidth) / nextHeight;
-                const auto nextCamera = resized ? ::CreateCamera(camera.entity_id, camera.fov_deg / 180.f,
-                    aspect, camera.near_z, camera.far_z) : kInvalidEntityId;
-                if (nextCamera == kInvalidEntityId ||
-                    (useSceneCamera && !SetEntityCameraAspectRatio(camera.entity_id, aspect))) {
-                    if (nextCamera != kInvalidEntityId) RemoveCamera(nextCamera);
-                    if (resized) DestroyRenderTarget(resized);
-                    PRIMAL_LOG_STREAM(Error, "Player") << "Window resize failed " << nextWidth << "x" << nextHeight;
+            if (!fixed_size && !resizeViewport(static_cast<std::uint32_t>(client.right),
+                                               static_cast<std::uint32_t>(client.bottom))) {
+                run_failed = true;
+                break;
+            }
+#elif defined(__APPLE__) && !TARGET_OS_IPHONE
+            if (!fixed_size && world_gi) {
+                std::uint32_t nextWidth, nextHeight;
+                PlayerWindowContentSize(&nextWidth, &nextHeight);
+                if (!resizeViewport(nextWidth, nextHeight)) {
                     run_failed = true;
                     break;
                 }
-                DestroyRenderTarget(target);
-                RemoveCamera(camera_id);
-                target = resized;
-                camera_id = nextCamera;
-                width = nextWidth;
-                height = nextHeight;
-                SetPipelineViewportSize(width, height);
-                if (has_runtime_ui) UiLayout(width, height, 1.f);
-                PRIMAL_LOG_STREAM(Info, "Player") << "[Player.Window] resize=" << width << "x" << height;
             }
 #endif
         }

@@ -62,6 +62,7 @@ struct CascadeUniforms {
     uint     res_z;            // offset 24
     uint     num_instances;    // offset 28
     uint     tile_axis;        // offset 32, zero for full walk
+    uint     tile_offset;      // offset 36: compact workgroup list, or zero
 };
 
 // ============================================================================
@@ -119,7 +120,7 @@ static float pointToTriangleDistance(
 // ============================================================================
 
 kernel void voxelize_sdf(
-    uint3 tid [[thread_position_in_grid]],
+    uint3 local_tid [[thread_position_in_grid]],
 
     // Output: cascade SDF texture (R16_Float)
     texture3d<float, access::write> sdf_output [[texture(0)]],
@@ -139,6 +140,12 @@ kernel void voxelize_sdf(
     device const uint* voxel_tiles                 [[buffer(7)]]
 )
 {
+    uint3 tid = local_tid;
+    const uint axis = cascade.tile_axis;
+    if (cascade.tile_offset) {
+        const uint cell = voxel_tiles[cascade.tile_offset + local_tid.x / 4u];
+        tid = 4u * uint3(cell % axis, (cell / axis) % axis, cell / (axis * axis)) + (local_tid % 4u);
+    }
     uint3 resolution = uint3(cascade.res_x, cascade.res_y, cascade.res_z);
     if (any(tid >= resolution)) return;
 
@@ -153,7 +160,6 @@ kernel void voxelize_sdf(
     // sentinel (1e9) — 1e10 aliased with it and sparse regions read as miss.
     float minDist = 1e6f;
 
-    const uint axis = cascade.tile_axis;
     uint cursor = 0, end = numInstances;
     if (axis) {
         const uint3 tile = tid / 4u;

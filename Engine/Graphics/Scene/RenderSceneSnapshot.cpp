@@ -434,8 +434,10 @@ bool RenderSceneSnapshot::UpdateInstances(const RenderScene& scene,
         changed_instances_.push_back({changedIndices[first], end - first});
         first = end;
     }
+    previous_pose_ = GetDepthIdentity();
     for (u32 i = 0; i < changedInstances.size(); ++i)
-        instance_data_cpu_[changedIndices[i]] = changedInstances[i];
+        std::swap(instance_data_cpu_[changedIndices[i]], changedInstances[i]);
+    previous_transforms_ = std::move(changedInstances);
     source_revision_ = revision;
     last_update_was_partial_ = motion_upload_ || !dirty_entities.empty();
     if (motion_upload_)

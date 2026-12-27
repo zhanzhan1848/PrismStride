@@ -1053,6 +1053,8 @@ namespace {
                         snapshot.ChangedInstances().size() == 1 && snapshot.ChangedInstances()[0].first == 1 &&
                         snapshot.ChangedInstances()[0].count == 1 && snapshot.GetDepthIdentity() != previousPose &&
                         tracker.maps.size() == 1 && stagedX(1) == 9.f, "A pinned motion updates one instance and depth identity");
+            TEST_ASSERT(snapshot.PreviousTransforms(previousPose).empty(),
+                        "A pending full copy cannot serve as the base for incremental voxelization");
             auto masked = scene.GetProxies()[1];
             masked.alpha_cutoff = .25f;
             scene.UpdateProxy(masked.entityId, masked);

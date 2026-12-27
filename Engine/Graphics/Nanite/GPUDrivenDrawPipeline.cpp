@@ -2160,7 +2160,9 @@ bool GPUDrivenDrawPipeline::ReplaceMergedInstances(const RenderSceneSnapshot& sn
     rhi::BufferDesc desc{};
     desc.size = instances.size() * sizeof(InstanceData);
     desc.bindFlags = u32(rhi::BufferUsageFlags::Storage) | u32(rhi::ResourceUsage::UnorderedAccess);
-    desc.usage = rhi::GPUMemoryUsage::Dynamic;
+    // An external command buffer is already recording when pose patches land.
+    // Metal must map them directly, before this frame's draws and voxelization.
+    desc.usage = desc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
     auto replacement = device_->CreateBuffer(desc);
     if (!UploadGeometryBuffer(*device_, replacement, instances.data(), desc.size, desc.size)) {
         if (replacement != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(replacement);

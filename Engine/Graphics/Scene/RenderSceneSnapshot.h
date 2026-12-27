@@ -77,6 +77,12 @@ public:
     bool RefreshTransforms(const RenderScene& scene, u64 expectedRevision, u32* missingGeometry = nullptr);
     struct InstanceRange { u32 first, count; };
     std::span<const InstanceRange> ChangedInstances() const { return changed_instances_; }
+    // An incremental consumer needs both footprints, including the one vacated.
+    std::span<const InstanceData> PreviousTransforms(const std::array<u64, 4>& pose) const {
+        if (!motion_upload_ || !last_update_was_partial_ || full_copy_pending_ ||
+            changed_instances_.empty() || pose != previous_pose_) return {};
+        return {previous_transforms_.data(), previous_transforms_.size()};
+    }
     void ResolveUpload(bool submitted);
     
     rhi::ResourceHandle GetInstanceBuffer() const { return instance_buffer_; }
@@ -130,6 +136,8 @@ private:
     u32 pending_geometry_count_{};
     bool last_update_was_partial_{};
     std::vector<InstanceRange> changed_instances_;
+    std::array<u64, 4> previous_pose_{};
+    utl::vector<InstanceData> previous_transforms_;
     bool full_copy_pending_{true};
     bool copy_recorded_{};
     bool motion_upload_{};

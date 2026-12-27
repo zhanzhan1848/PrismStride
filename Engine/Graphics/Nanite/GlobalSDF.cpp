@@ -287,6 +287,7 @@ void GlobalSDF::UpdateCascade(SDFCascade& cascade, const RenderSceneSnapshot& sn
         || new_origin.y != cascade.origin.y
         || new_origin.z != cascade.origin.z) {
         cascade.needs_voxelization = true;
+        cascade_bindings_[cascade.cascade_index].meshlet_revision = 0;
     }
     cascade.origin = new_origin;
 }
@@ -294,9 +295,10 @@ void GlobalSDF::UpdateCascade(SDFCascade& cascade, const RenderSceneSnapshot& sn
 // T4.1 (D8): mark ALL cascades for re-voxelization — called on dirty
 // transform events so the SDF tracks geometry that moved without changing
 // the proxy count (which A14's count-based check cannot detect).
-void GlobalSDF::MarkAllCascadesForRevox() {
+void GlobalSDF::MarkAllCascadesForRevox(bool transform_change) {
     for (auto& cascade : cascades_) {
         if (cascade.is_valid) cascade.needs_voxelization = true;
+        if (!transform_change) cascade_bindings_[cascade.cascade_index].meshlet_revision = 0;
     }
 }
 
@@ -892,7 +894,8 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
 // runs. The prefix contains absolute word offsets, including an end sentinel.
 // Only discard tiles outside the shader's expanded meshlet sphere. The shader
 // still performs both sphere tests and the original triangle walk per voxel.
-static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxelizationInput& input) {
+static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxelizationInput& input,
+                                        std::span<const InstanceData> previous, u32& tileOffset, u32& tileCount) {
     constexpr u32 maxWords = 4u * 1024 * 1024; // Fall back to the full walk, never truncate.
     if (input.meshlets.empty() || input.cluster_meshlets.empty() || cascade.resolution > 128) return {};
     const u32 axis = (cascade.resolution + 3) / 4;
@@ -902,12 +905,12 @@ static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxe
         std::vector<u32> words;
         u32 instance = ~0u;
         u32 count_index{};
+        bool dirty{};
     };
     std::vector<Tile> tiles(axis * axis * axis);
     u32 size = static_cast<u32>(tiles.size()) + 1;
-    for (u32 i = 0; i < input.instances.size(); ++i) {
-        const auto& inst = input.instances[i];
-        if (u64(inst.cluster_start) + inst.cluster_count > input.cluster_meshlets.size()) return {};
+    const auto visit = [&](const InstanceData& inst, auto&& emit) {
+        if (u64(inst.cluster_start) + inst.cluster_count > input.cluster_meshlets.size()) return false;
         const auto& world = inst.world_matrix;
         float maxScaleSq = 0.f;
         for (u32 col = 0; col < 3; ++col) {
@@ -921,7 +924,7 @@ static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxe
         const float scale = std::sqrt(maxScaleSq);
         for (u32 c = 0; c < inst.cluster_count; ++c) {
             const u32 id = input.cluster_meshlets[inst.cluster_start + c];
-            if (id >= input.meshlets.size()) return {};
+            if (id >= input.meshlets.size()) return false;
             const auto& meshlet = input.meshlets[id];
             const float radius = meshlet.radius * scale + 2.f * cascade.voxel_size;
             u32 lo[3], hi[3];
@@ -936,26 +939,47 @@ static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxe
                 // Allow for GPU fused operations and cancellation at large coordinates.
                 const float expanded = radius + 32.f * std::numeric_limits<float>::epsilon() * magnitude;
                 const float d = center - origin[row];
-                if (!std::isfinite(d) || !std::isfinite(expanded)) return {};
+                if (!std::isfinite(d) || !std::isfinite(expanded)) return false;
                 lo[row] = u32(std::clamp(std::floor((d - expanded) / side), 0.f, float(axis)));
                 hi[row] = u32(std::clamp(std::floor((d + expanded) / side) + 1.f, 0.f, float(axis)));
             }
             for (u32 z = lo[2]; z < hi[2]; ++z)
             for (u32 y = lo[1]; y < hi[1]; ++y)
             for (u32 x = lo[0]; x < hi[0]; ++x) {
-                auto& tile = tiles[x + axis * (y + axis * z)];
-                if (tile.instance != i) {
-                    tile.instance = i;
-                    tile.words.push_back(i);
-                    tile.count_index = static_cast<u32>(tile.words.size());
-                    tile.words.push_back(0);
-                    size += 2;
-                }
-                if (++size > maxWords) return {};
-                tile.words.push_back(id);
-                ++tile.words[tile.count_index];
+                if (!emit(tiles[x + axis * (y + axis * z)], id)) return false;
             }
         }
+        return true;
+    };
+
+    // Use the same conservative test on the old and new poses. Even tiles
+    // that lost their last contributor must run to restore the empty value.
+    if (!previous.empty()) {
+        auto mark = [](Tile& tile, u32) { tile.dirty = true; return true; };
+        for (const auto& old : previous) if (!visit(old, mark)) return {};
+        for (const auto& range : input.snapshot->ChangedInstances())
+            for (u32 i = range.first; i < range.first + range.count; ++i)
+                if (!visit(input.instances[i], mark)) return {};
+        tileCount = static_cast<u32>(std::count_if(tiles.begin(), tiles.end(), [](const Tile& t) { return t.dirty; }));
+        size += tileCount;
+    }
+
+    for (u32 i = 0; i < input.instances.size(); ++i) {
+        const auto append = [&](Tile& tile, u32 id) {
+            if (tileCount && !tile.dirty) return true;
+            if (tile.instance != i) {
+                tile.instance = i;
+                tile.words.push_back(i);
+                tile.count_index = static_cast<u32>(tile.words.size());
+                tile.words.push_back(0);
+                size += 2;
+            }
+            if (++size > maxWords) return false;
+            tile.words.push_back(id);
+            ++tile.words[tile.count_index];
+            return true;
+        };
+        if (!visit(input.instances[i], append)) return {};
     }
     std::vector<u32> table(tiles.size() + 1);
     table.reserve(size);
@@ -963,14 +987,25 @@ static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxe
         table[i] = static_cast<u32>(table.size());
         table.insert(table.end(), tiles[i].words.begin(), tiles[i].words.end());
     }
-    table[tiles.size()] = size;
+    table[tiles.size()] = static_cast<u32>(table.size());
+    if (tileCount) {
+        tileOffset = static_cast<u32>(table.size());
+        for (u32 i = 0; i < tiles.size(); ++i)
+            if (tiles[i].dirty) table.push_back(i);
+    }
     return table;
 }
 
-u32 GlobalSDF::UploadVoxelTiles(VoxelizationSlot& slot, const SDFCascade& cascade, SDFVoxelizationInput input) {
-    if (input.instances.size() != vox_resources_.num_instances || input.meshlets.empty()) return 0;
-    const auto table = BuildVoxelTiles(cascade, input);
-    if (table.empty()) return 0;
+GlobalSDF::VoxelDispatch GlobalSDF::UploadVoxelTiles(VoxelizationSlot& slot, const SDFCascade& cascade,
+                                                    SDFVoxelizationInput input) {
+    if (input.instances.size() != vox_resources_.num_instances || input.meshlets.empty()) return {};
+    const auto& bindings = cascade_bindings_[cascade.cascade_index];
+    std::span<const InstanceData> previous;
+    if (input.snapshot && bindings.meshlet_revision && bindings.meshlet_revision == input.meshlet_revision)
+        previous = input.snapshot->PreviousTransforms(bindings.pose);
+    VoxelDispatch dispatch{(cascade.resolution + 3) / 4};
+    const auto table = BuildVoxelTiles(cascade, input, previous, dispatch.tile_offset, dispatch.tile_count);
+    if (table.empty()) return {};
     if (slot.tile_capacity < table.size()) {
         rhi::BufferDesc desc{};
         desc.name = "GlobalSDF.VoxelTiles";
@@ -979,19 +1014,22 @@ u32 GlobalSDF::UploadVoxelTiles(VoxelizationSlot& slot, const SDFCascade& cascad
         desc.bindFlags = u32(rhi::BufferUsageFlags::Storage);
         desc.size = table.size() * sizeof(u32);
         const auto replacement = device_->CreateBuffer(desc);
-        if (replacement == rhi::handles::INVALID_RESOURCE) return 0;
+        if (replacement == rhi::handles::INVALID_RESOURCE) return {};
         if (slot.tiles != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(slot.tiles);
         slot.tiles = replacement;
         slot.tile_capacity = static_cast<u32>(table.size());
     }
     auto* dest = device_->MapBuffer(slot.tiles);
-    if (!dest) return 0;
+    if (!dest) return {};
     std::memcpy(dest, table.data(), table.size() * sizeof(u32));
     device_->UnmapBuffer(slot.tiles);
     if (!cascade.ever_voxelized)
         PRIMAL_LOG_STREAM(Info, "Render") << "[GlobalSDF] cascade=" << cascade.cascade_index
             << " tile_words=" << table.size() << std::endl;
-    return (cascade.resolution + 3) / 4;
+    if (dispatch.tile_count && std::getenv("PRIMAL_PRESENT_DIAG"))
+        PRIMAL_LOG_STREAM(Info, "Render") << "[GlobalSDF] cascade=" << cascade.cascade_index
+            << " motion_groups=" << dispatch.tile_count << "/" << dispatch.axis * dispatch.axis * dispatch.axis;
+    return dispatch;
 }
 
 void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_index, u32 frame_slot,
@@ -1019,6 +1057,7 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
     // uses AnalyticSDFProvider; runtime Nanite path leaves this null and uses
     // the legacy vox_pipeline_ below).
     if (data_provider_ && data_provider_->IsReady()) {
+        cascade_bindings_[cascade_index].meshlet_revision = 0;
         // Use per-frame counter for triple-buffer slot, NOT cascade_index%3.
         // With only cascade 0 dispatched, cascade_index%3 is always 0, which
         // causes params_cb_[0] to be rewritten every frame while the previous
@@ -1050,9 +1089,11 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
     }
 
     // Determine frame index for triple-buffered resources
-    auto& slot = cascade_bindings_[cascade_index].frame[frame_slot % kFrameSlots];
-    const u32 tileAxis = UploadVoxelTiles(slot, cascade, input);
-    const auto tileBuffer = tileAxis ? slot.tiles : vox_resources_.cluster_map_buffer;
+    auto& bindings = cascade_bindings_[cascade_index];
+    auto& slot = bindings.frame[frame_slot % kFrameSlots];
+    const auto dispatch = UploadVoxelTiles(slot, cascade, input);
+    const auto tileBuffer = dispatch.axis ? slot.tiles : vox_resources_.cluster_map_buffer;
+    bindings.meshlet_revision = 0;
 
     // Upload cascade uniforms
     {
@@ -1065,7 +1106,7 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
             f32 origin_x, origin_y, origin_z, voxel_size;  // offset 0-15
             u32 res_x, res_y, res_z;                      // offset 16-27
             u32 num_instances;                            // offset 28-31
-            u32 tile_axis, _pad[3];
+            u32 tile_axis, tile_offset, _pad[2];
         };
 
         auto* mapped = static_cast<CascadeUniformsCB*>(device_->MapBuffer(slot.uniforms));
@@ -1078,7 +1119,8 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
             mapped->res_y = cascade.resolution;
             mapped->res_z = cascade.resolution;
             mapped->num_instances = vox_resources_.num_instances;
-            mapped->tile_axis = tileAxis;
+            mapped->tile_axis = dispatch.axis;
+            mapped->tile_offset = dispatch.tile_offset;
             device_->UnmapBuffer(slot.uniforms);
         } else {
             static bool logMapFail = false;
@@ -1127,7 +1169,7 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
         }
     }
 
-    if (tileAxis) {
+    if (dispatch.axis) {
         cmd->MemoryBarrier(rhi::PipelineStage::Host, rhi::PipelineStage::ComputeShader,
             rhi::AccessFlag::HostWrite, rhi::AccessFlag::ShaderRead | rhi::AccessFlag::UniformRead);
     }
@@ -1146,12 +1188,9 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
     const rhi::DescriptorSetHandle sets[] = { slot.set };
     cmd->BindDescriptorSets(rhi::PipelineBindPoint::Compute, vox_layout_, 0, 1, sets, 0, nullptr);
 
-    // Dispatch: (resolution/4, resolution/4, resolution/4) groups with threadGroupSize (4,4,4)
-    u32 res = cascade.resolution;
-    u32 gx = (res + 3) / 4;
-    u32 gy = (res + 3) / 4;
-    u32 gz = (res + 3) / 4;
-    cmd->Dispatch(gx, gy, gz);
+    const u32 axis = (cascade.resolution + 3) / 4;
+    if (dispatch.tile_count) cmd->Dispatch(dispatch.tile_count, 1, 1);
+    else cmd->Dispatch(axis, axis, axis);
 
     // Record the dispatch for this cascade and mark it satisfied until the
     // next origin snap. One-shot semantics: each origin change records exactly
@@ -1173,6 +1212,10 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
     // T3.2 (D7): regenerate the conservative min-mip chain so cone-aware
     // sampling (and future consumers) see this cascade's fresh data.
     const bool mipsReady = DispatchMipChain(cmd, cascade_index);
+    if (mipsReady && dispatch.axis && input.snapshot) {
+        bindings.pose = input.snapshot->GetDepthIdentity();
+        bindings.meshlet_revision = input.meshlet_revision;
+    }
     if (mipsReady && lumencompare::enabled && lumencompare::Selected("GlobalSDF.Volume")) {
         for (u32 level = 0; level <= cascade.mip_count; ++level) {
             const auto texture = level ? cascade.mip_textures[level - 1] : cascade.sdf_texture;
@@ -1206,6 +1249,7 @@ static inline u16 f32_to_f16(f32 f) {
 bool GlobalSDF::DebugFill(std::function<f32(const math::v3&)> sdf_fn) {
     if (!initialized_ || !device_) return false;
     if (!sdf_fn) return false;
+    for (auto& bindings : cascade_bindings_) bindings.meshlet_revision = 0;
 
     // Find max cascade resolution to size the staging buffer once.
     u32 max_res = 0;

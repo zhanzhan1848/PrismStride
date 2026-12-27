@@ -838,7 +838,8 @@ static nanite::SDFVoxelizationInput VoxelizationInput(const nanite::GPUDrivenDra
     const char* tiles = std::getenv("PRIMAL_SDF_VOXEL_TILES");
     if (tiles && std::strcmp(tiles, "0") == 0) return {};
     const auto& instances = snapshot->GetInstanceData();
-    return {{instances.data(), instances.size()}, draw.GetVoxelizationMeshlets(*snapshot), draw.GetClusterMeshletIndices()};
+    return {{instances.data(), instances.size()}, draw.GetVoxelizationMeshlets(*snapshot),
+            draw.GetClusterMeshletIndices(), snapshot, draw.GetMeshletRevision()};
 }
 
 // A12/T0.10: cheap scene identity hash — FNV-1a over each proxy's mesh/entity
@@ -2087,6 +2088,7 @@ void StandardRenderPipeline::ResolveScreenSpaceRecording(bool submitted) {
 }
 
 void StandardRenderPipeline::InvalidateDiscardedSurfaceState() {
+    nanite::GlobalSDF::Get().MarkAllCascadesForRevox();
     const bool recordedHZB = hzb_system_ && hzb_system_->HasValidHistory();
     if (hzb_system_) hzb_system_->InvalidateHistory();
     // The camera, jitter and history indices have advanced but their
@@ -2292,6 +2294,7 @@ bool StandardRenderPipeline::ResolveOffscreenSubmission(u32 slot, CommandBufferH
     // A failed queue Signal can follow ExecuteCommandLists. A failed wait
     // says nothing about completion. Keep this handle off the free list and
     // block both graph entries until the device confirms all prior work.
+    nanite::GlobalSDF::Get().MarkAllCascadesForRevox();
     if (submitted || uncertain_submission_) {
         // Idle makes replacement safe but cannot confirm that the copy ran.
         if (scene_snapshot_) scene_snapshot_->MarkFullRebuild();
@@ -4244,7 +4247,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                 if (screen_probe_pass_)
                     screen_probe_pass_->SetOfflineSDFSource(none, offline_sdf_origin_, offline_sdf_extent_, 0);
             }
-            nanite::GlobalSDF::Get().MarkAllCascadesForRevox();
+            nanite::GlobalSDF::Get().MarkAllCascadesForRevox(tryMotion);
         }
         // A replacement or a newly resident mesh can keep the proxy count
         // unchanged. Compare with the revision captured during extraction.
@@ -4307,6 +4310,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             }
             // Current merged geometry must exist before the first culling pass reads the new snapshot.
             auto& geometry = nanite::GPUDrivenDrawPipeline::Get();
+            const auto previousMeshlets = geometry.GetMeshletRevision();
             // Only the untracked synchronous path above waited for device
             // idle. A pipeline-local fence cannot retire another view's reads.
             const bool patchDraw = tryMotion && scene_snapshot_->LastUpdateWasPartial() &&
@@ -4317,6 +4321,9 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                 scene_snapshot_->MarkFullRebuild();
                 return useForwardFallback();
             }
+            if (!moved && (previousPose != scene_snapshot_->GetDepthIdentity() ||
+                           previousMeshlets != geometry.GetMeshletRevision()))
+                nanite::GlobalSDF::Get().MarkAllCascadesForRevox();
             ++surface_scene_epoch_;
             // A persisted scene has no live mesh owners. Start the motion path
             // on the initial pose so the first edit can reuse the packed BLAS.

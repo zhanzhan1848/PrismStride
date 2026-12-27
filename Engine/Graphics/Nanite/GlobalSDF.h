@@ -79,6 +79,8 @@ struct SDFVoxelizationInput {
     std::span<const InstanceData> instances;
     std::span<const rhi::RHIMeshlet> meshlets;
     std::span<const u32> cluster_meshlets;
+    const RenderSceneSnapshot* snapshot{};
+    u64 meshlet_revision{};
 };
 
 class GlobalSDF {
@@ -95,7 +97,7 @@ public:
 
     const SDFCascade& GetCascade(u32 index) const;
     /// T4.1 (D8): mark all cascades for re-voxelization on dirty transforms.
-    void MarkAllCascadesForRevox();
+    void MarkAllCascadesForRevox(bool transform_change = false);
     const rhi::ResourceHandle GetGlobalTexture() const { return global_sdf_texture_; }
     const GlobalSDFConfig& GetConfig() const { return config_; }
     const GlobalSDFStats& GetStats() const { return stats_; }
@@ -177,8 +179,11 @@ private:
         rhi::ResourceHandle tiles{rhi::handles::INVALID_RESOURCE};
         u32 tile_capacity{};
     };
-    u32 UploadVoxelTiles(VoxelizationSlot& slot, const SDFCascade& cascade, SDFVoxelizationInput input);
+    struct VoxelDispatch { u32 axis{}, tile_offset{}, tile_count{}; };
+    VoxelDispatch UploadVoxelTiles(VoxelizationSlot& slot, const SDFCascade& cascade, SDFVoxelizationInput input);
     struct CascadeBindings {
+        std::array<u64, 4> pose{};
+        u64 meshlet_revision{};
         VoxelizationSlot frame[kFrameSlots];
         // The two storage textures of a mip are immutable for this cascade.
         std::array<rhi::DescriptorSetHandle, SDFCascade::kMaxMipLevels> mips;

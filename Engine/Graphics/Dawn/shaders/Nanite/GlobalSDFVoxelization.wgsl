@@ -23,7 +23,7 @@ struct CascadeUniforms {
     origin: vec4<f32>,
     // res_x, res_y, res_z, num_instances. vec4<u32> keeps 16-byte uniform stride.
     params: vec4<u32>,
-    tiles: vec4<u32>, // x = tiles per axis, zero for full walk
+    tiles: vec4<u32>, // x = tiles per axis, y = compact workgroup list offset or zero
 };
 
 // Matches C++ InstanceData (RenderSceneSnapshot.h:19-34, sizeof == 192).
@@ -190,7 +190,13 @@ fn instance_distance(inst_idx: u32, voxel_pos: vec3<f32>, voxel_size: f32, best:
 }
 
 @compute @workgroup_size(4, 4, 4)
-fn voxelize_sdf(@builtin(global_invocation_id) tid: vec3<u32>) {
+fn voxelize_sdf(@builtin(global_invocation_id) local_tid: vec3<u32>) {
+    var tid = local_tid;
+    let axis = cascade.tiles.x;
+    if (cascade.tiles.y != 0u) {
+        let cell = voxel_tiles[cascade.tiles.y + local_tid.x / 4u];
+        tid = 4u * vec3<u32>(cell % axis, (cell / axis) % axis, cell / (axis * axis)) + local_tid % 4u;
+    }
     let resolution = cascade.params.xyz;
     if (any(tid >= resolution)) { return; }
 
@@ -206,7 +212,6 @@ fn voxelize_sdf(@builtin(global_invocation_id) tid: vec3<u32>) {
 
     // Keep the full walk separate so its inner loop still uses a direct
     // cluster-map load on MoltenVK.
-    let axis = cascade.tiles.x;
     if (axis == 0u) {
         for (var i = 0u; i < num_instances; i++) {
             if (min_dist <= 0.0) { break; }

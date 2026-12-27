@@ -255,7 +255,7 @@ static void write_entity_transform(id::id_type id, const f32* position, const f3
 
 	if (flags) {
 		cache.flags = flags;
-		if (local) transform::update_local(cache);
+		if (local) transform::update_local(cache, engine_dll::SyncKinematicPose);
 		else transform::update(&cache, 1);
 	}
 }
@@ -283,8 +283,6 @@ EDITOR_INTERFACE void SetEntityLocalTransform(id::id_type id, const f32* positio
 	const game_entity::entity_id eid{id};
 	if (!game_entity::entity_exists(eid) || !game_entity::has_component_bit(eid,static_cast<u8>(component_bit::Transform))) return;
 	write_entity_transform(id,position,rotation,scale,true);
-	if ((position || rotation) && game_entity::has_component_bit(eid,static_cast<u8>(component_bit::RigidBody)))
-		engine_dll::SyncKinematicPose(id);
 }
 
 EDITOR_INTERFACE u32 GetEntityWorldMatrix(id::id_type id, f32* column_major_16)

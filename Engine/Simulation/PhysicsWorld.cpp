@@ -813,6 +813,21 @@ bool body_set_transform(u64 id, const math::v3& position, const math::v3& euler)
     return true;
 }
 
+void sync_kinematic_owner_pose(u64 id)
+{
+    auto& ws = state();
+    JPH::BodyID jid;
+    game_entity::entity owner;
+    if (!ws.initialized || !ws.bodies.get(id, jid, owner) || !has_transform(owner)) return;
+    auto& bi = ws.system->GetBodyInterface();
+    if (bi.GetMotionType(jid) != JPH::EMotionType::Kinematic ||
+        !bi.GetLinearVelocity(jid).IsNearZero() || !bi.GetAngularVelocity(jid).IsNearZero()) return;
+    // A paused Play session still queries collisions. Never feed a world-space
+    // teleport back into the child while the parent is propagating its pose.
+    const auto tc = owner.transform();
+    bi.SetPositionAndRotationWhenChanged(jid, world_position(tc), world_rotation(tc), JPH::EActivation::Activate);
+}
+
 bool body_set_linear_velocity(u64 id, const math::v3& v)
 {
     world_state& ws = state();

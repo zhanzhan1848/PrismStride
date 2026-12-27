@@ -79,7 +79,7 @@ namespace prism::transform {
 			}
 		}
 
-		void invalidate_children(u32 index)
+		void invalidate_children(u32 index, pose_observer on_changed = nullptr)
 		{
 			auto first = children.find(index);
 			if (first == children.end()) return;
@@ -89,6 +89,7 @@ namespace prism::transform {
 				pending.pop_back();
 				has_transform[child] = 0;
 				changes_from_previous_frame[child] |= component_flags::all;
+				if (on_changed) on_changed(child);
 				auto next = children.find(child);
 				if (next != children.end()) pending.insert(pending.end(),next->second.begin(),next->second.end());
 			}
@@ -484,7 +485,7 @@ namespace prism::transform {
 		}
 	}
 
-	void update_local(const component_cache& c)
+	void update_local(const component_cache& c, pose_observer on_changed)
 	{
 		begin_transform_writes();
 		const auto i = id::index(c.id);
@@ -493,7 +494,8 @@ namespace prism::transform {
 		if (c.flags & component_flags::orientation) set_orientation(c.id,c.orientation);
 		if (c.flags & component_flags::position) set_position(c.id,c.position);
 		if (c.flags & component_flags::scale) set_scale(c.id,c.scale);
-		invalidate_children(i);
+		if (on_changed) on_changed(i);
+		invalidate_children(i, on_changed);
 	}
 
 	void update(const component_cache *const cache, u32 count)

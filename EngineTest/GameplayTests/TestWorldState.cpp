@@ -15,6 +15,7 @@ extern "C" {
 uint32_t CreateEntity(float, float, float);
 void DestroyEntity(uint32_t);
 void SetEntityLocalTransform(uint32_t, const float*, const float*, const float*);
+uint32_t SetEntityTransformParent(uint32_t, uint32_t, uint32_t);
 uint32_t GetEntityPosition(uint32_t, float*);
 uint32_t ScriptEnsureSystems();
 uint64_t ScriptCreateForEntity(uint32_t, const char*, const char**, const char**, uint32_t);
@@ -143,15 +144,18 @@ void check_play_world(const std::filesystem::path& dir) {
         require(ScriptStateTryGetPath(path.c_str(),text,sizeof(text))==1, "read stable player's mana");
         return std::atoi(text);
     };
-    const float slab[] = {.06f,1.2f,1}, lifted[] = {2,3.7f,0};
+    const float slab[] = {.06f,1.2f,1}, lifted[] = {1,2.5f,0};
+    const auto carrier = CreateEntity(1,0,0);
     const auto gate = CreateEntity(2,1.2f,0), trigger = CreateEntity(2,1.2f,0);
     for (auto id : {gate,trigger})
         require(AddEntityCollider(id,0,slab,zero,id==trigger,1) &&
                 AddEntityRigidBody(id,2,1,0,.5f,zero), "materialize Play door and trigger");
     require(PhysicsCharacterSpawnEntity(handles[0],spawn)==3, "closed door blocks spawn");
-    SetEntityLocalTransform(gate,lifted,zero,nullptr);
+    require(SetEntityTransformParent(gate,carrier,1), "attach door without moving it");
+    SetEntityLocalTransform(carrier,lifted,zero,nullptr);
     require(PhysicsCharacterSpawnEntity(handles[0],spawn)==1, "lifted door and trigger allow spawn");
     DestroyEntity(gate);
+    DestroyEntity(carrier);
     DestroyEntity(trigger);
     require(WorldPlayRestore(session,scenes[0],handles,ids,2,80) && mana()==80, "initial balance");
     const auto dynamic = CreateEntity(8,2,0);

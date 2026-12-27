@@ -191,17 +191,10 @@ soft_asset_table& soft_assets()
 
 } // anonymous namespace
 
-void prism::engine_dll::SyncKinematicPose(u32 entityId)
+void prism::engine_dll::SyncKinematicPose(u32 entityIndex)
 {
-    const auto it = g_materialized_bodies.find(id::index(entityId));
-    if (it == g_materialized_bodies.end()) return;
-    const rigidbody::component rb{rigidbody::rigidbody_component_id{entityId}};
-    if (rigidbody::mode(rb) != static_cast<u32>(simulation::body_desc::mode::kinematic)) return;
-    // Hierarchy and velocity-driven bodies already have their own step integration.
-    const auto entity = entity_from_raw(entityId);
-    const auto v = rigidbody::linear_velocity(rb);
-    if (v.x || v.y || v.z || transform::participates_in_hierarchy(entity.transform())) return;
-    simulation::body_set_transform(it->second, entity.position(), body_euler(entity));
+    const auto it = g_materialized_bodies.find(entityIndex);
+    if (it != g_materialized_bodies.end()) simulation::sync_kinematic_owner_pose(it->second);
 }
 
 extern "C" {

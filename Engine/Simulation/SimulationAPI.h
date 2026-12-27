@@ -94,6 +94,7 @@ u64      body_create(const body_desc& d);    // 返回 engine body id（从 1 �
 bool     body_remove(u64 id);
 bool     body_get_transform(u64 id, body_transform& out);
 bool     body_set_transform(u64 id, const math::v3& position, const math::v3& euler); // teleport + 唤醒
+void     sync_kinematic_owner_pose(u64 id);
 bool     body_set_linear_velocity(u64 id, const math::v3& v);
 bool     body_apply_impulse(u64 id, const math::v3& impulse);
 

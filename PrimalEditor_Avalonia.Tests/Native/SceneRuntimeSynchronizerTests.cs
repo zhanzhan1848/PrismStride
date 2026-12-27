@@ -1497,6 +1497,10 @@ public sealed class SceneRuntimeSynchronizerTests
         collider.IsTrigger = false;
         door.Components.Add(new RigidBodyComponent { Mode = RigidBodyMode.Kinematic });
         Assert.False(SceneRuntimeSynchronizer.IsStaticPlayObstacle(door));
+        var panel = new GameEntity("Panel") { Parent = door, InheritParentTransform = true };
+        Assert.False(SceneRuntimeSynchronizer.IsStaticPlayObstacle(panel));
+        panel.InheritParentTransform = false;
+        Assert.True(SceneRuntimeSynchronizer.IsStaticPlayObstacle(panel));
     }
 
     [Fact]

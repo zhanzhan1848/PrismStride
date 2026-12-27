@@ -1023,9 +1023,14 @@ public sealed class SceneRuntimeSynchronizer
     }
 
     // A moving mesh baked into the static queries would remain at its starting pose.
-    internal static bool IsStaticPlayObstacle(GameEntity entity) =>
-        entity.GetComponent<ColliderComponent>()?.IsTrigger != true &&
-        (entity.GetComponent<RigidBodyComponent>()?.Mode ?? RigidBodyMode.Static) == RigidBodyMode.Static;
+    internal static bool IsStaticPlayObstacle(GameEntity entity)
+    {
+        for (GameEntity? node = entity; node != null; node = node.InheritParentTransform ? node.Parent : null)
+            if (node.GetComponent<ColliderComponent>()?.IsTrigger == true ||
+                node.GetComponent<RigidBodyComponent>() is { Mode: not RigidBodyMode.Static })
+                return false;
+        return true;
+    }
 
     // Play owns the Lua instances. begin_play runs synchronously inside creation, so
     // editing, scene activation and viewport re-sync must never attach a script.

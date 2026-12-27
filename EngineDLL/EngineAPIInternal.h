@@ -14,7 +14,7 @@ namespace prism::engine_dll {
 void ReleaseDefaultMaterial();
 
 // Apply an explicit editor pose before Play collision queries, even when paused.
-void SyncKinematicPose(u32 entityId);
+void SyncKinematicPose(u32 entityIndex);
 
 // Returns pointer to the render_surface at the given index, or nullptr if out of range.
 graphics::render_surface* GetSurface(u32 id);

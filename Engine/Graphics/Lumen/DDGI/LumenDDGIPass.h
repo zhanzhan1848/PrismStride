@@ -64,6 +64,7 @@ struct DDGIRuntimeParams {
     // grid's min corner (probe[0] world position).
     math::v3 probe_origin = math::splat3(0.0f);
     bool     use_probe_origin = false;
+    bool     seed_first_bounce = false;
 };
 
 /// Per-frame camera data that the caller must provide.
@@ -750,6 +751,14 @@ private:
         rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT };
 
     // Descriptor sets (triple-buffered)
+    rhi::DescriptorSetHandle seed_projection_ds_[3]{
+        rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET
+    };
+    rhi::DescriptorSetHandle seed_finalize_ds_[3]{
+        rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET
+    };
+    rhi::ResourceHandle seed_confidence_{rhi::handles::INVALID_RESOURCE};
+    rhi::ResourceHandle seed_opensky_{rhi::handles::INVALID_RESOURCE};
     rhi::DescriptorSetHandle trace_ds_[3]{
         rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET
     };

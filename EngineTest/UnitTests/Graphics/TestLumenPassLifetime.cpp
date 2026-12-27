@@ -776,7 +776,10 @@ int main() {
     CheckWRCCardList();
     CheckWRCProbeReadbacks();
     CheckWRCDiagnosticReadbacks();
-    CheckLifetime<LumenDDGIPass>("DDGI", DDGIRuntimeParams{});
+    DDGIRuntimeParams nearParams{};
+    // PRIMAL_DDGI_EARLY_HISTORY=1 also exercises the transient projection resources.
+    nearParams.seed_first_bounce = true;
+    CheckLifetime<LumenDDGIPass>("DDGI", nearParams);
     CheckLifetime<LumenWRCPass>("WRC", WRCRuntimeParams{});
     return 0;
 }

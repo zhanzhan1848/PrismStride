@@ -3538,6 +3538,8 @@ void StandardRenderPipeline::InitializeLumenPasses() {
                 farBudgetEnv && (std::strcmp(farBudgetEnv,"512")==0 || std::strcmp(farBudgetEnv,"2048")==0) &&
                 vp.rays_per_probe==128 && !(normalCacheEnv && std::strcmp(normalCacheEnv,"1")==0);
             vp.deferred_field_reset=farExperiment;
+            const char* seed = std::getenv("PRIMAL_DDGI_SEED_FIRST_BOUNCE");
+            vp.seed_first_bounce = vi == 0 && !farExperiment && seed && std::strcmp(seed, "1") == 0;
             if (vi>0 && farExperiment) {
                 vp.far_update_budget=static_cast<u32>(std::strtoul(farBudgetEnv,nullptr,10));
                 vp.max_probes_per_frame=vp.far_update_budget;

@@ -4,6 +4,7 @@
 // R3（MSVC C1001 预防性拆分）：shader 装载/诊断读回辅助已搬至独立 TU
 // （LoadShaderBytecode / DumpRelocatedOriginStats，逐字搬移，行为零变化）。
 #include "LumenDDGIPassIO.h"
+#include <array>
 #include <bit>
 #include "Graphics/RenderGraph/LumenCompareCapture.h"
 #include "LumenDDGIPass.h"
@@ -520,6 +521,9 @@ bool LumenDDGIPass::InitializeResources(RHIDeviceBase* device, const DDGIRuntime
     volume_data_.ProbeOrigin = math::v4{probe_origin_.x, probe_origin_.y, probe_origin_.z, 0.0f};
 
     // Create descriptor set layouts
+    params_.seed_first_bounce = params_.seed_first_bounce && UsesEarlyHistory() &&
+        !params_.deferred_field_reset && !analytic_first_rho_requested_ && !first_surface_requested_ &&
+        !first_zero_cross_requested_ && !first_native_normal_requested_;
     CreateDescriptorSetLayouts();
     if (trace_set_layout_ == handles::INVALID_DESCRIPTOR_SET_LAYOUT ||
         irradiance_set_layout_ == handles::INVALID_DESCRIPTOR_SET_LAYOUT ||
@@ -543,6 +547,8 @@ bool LumenDDGIPass::InitializeResources(RHIDeviceBase* device, const DDGIRuntime
          (sdf_trace_pipeline_ == handles::INVALID_PIPELINE || finalize_pipeline_ == handles::INVALID_PIPELINE)))
         return false;
     for (u32 slot = 0; slot < 3; ++slot) {
+        if (params_.seed_first_bounce && (seed_projection_ds_[slot] == handles::INVALID_DESCRIPTOR_SET ||
+                                         seed_finalize_ds_[slot] == handles::INVALID_DESCRIPTOR_SET)) return false;
         if (trace_ds_[slot] == handles::INVALID_DESCRIPTOR_SET ||
             irradiance_ds_[slot] == handles::INVALID_DESCRIPTOR_SET ||
             depth_ds_[slot] == handles::INVALID_DESCRIPTOR_SET ||
@@ -1139,7 +1145,7 @@ void LumenDDGIPass::Shutdown() {
     depth_readback_ring_.shutdown(device_);
 
     ReleasePassHandles<&RHIDeviceBase::DestroyDescriptorSet, handles::INVALID_DESCRIPTOR_SET>(
-        *device_, trace_ds_, irradiance_ds_, depth_ds_, sdf_trace_ds_, finalize_ds_,
+        *device_, trace_ds_, irradiance_ds_, depth_ds_, sdf_trace_ds_, finalize_ds_, seed_projection_ds_, seed_finalize_ds_,
         first_surface_sdf_trace_ds_, first_native_normal_sdf_trace_ds_, analytic_first_rho_finalize_ds_);
     ReleasePassHandles<&RHIDeviceBase::DestroyPipeline, handles::INVALID_PIPELINE>(
         *device_, trace_pipeline_, irradiance_pipeline_, depth_pipeline_, sdf_trace_pipeline_, finalize_pipeline_,
@@ -1158,7 +1164,7 @@ void LumenDDGIPass::Shutdown() {
         *device_, global_cb_, volume_cb_, finalize_vp_cb_, detail_table_cb_, irradiance_buffers_, depth_buffers_,
         depth_provenance_buffers_, probe_update_list_buffers_, probe_positions_, probe_dispatch_count_buffer_,
         field_reset_template_, ray_data_buffer_, hit_distance_buffer_, hit_normal_buffer_, relocated_origins_,
-        confidence_buffer_, opensky_buffer_, sc_params_buffer_,
+        confidence_buffer_, opensky_buffer_, seed_confidence_, seed_opensky_, sc_params_buffer_,
         sc_dummy_.card_lookup, sc_dummy_.card_data, sc_dummy_.grid_offsets, sc_dummy_.grid_cards,
         first_surface_nodes_buffer_, first_surface_triangles_buffer_, first_surface_audit_buffer_,
         first_native_normal_triangle_mapping_buffer_, first_native_normal_audit_buffer_,
@@ -2002,6 +2008,7 @@ void LumenDDGIPass::CreatePipelines() {
         {
             DescriptorSetDesc dsDesc{irradiance_set_layout_};
             irradiance_ds_[i] = device_->CreateDescriptorSet(dsDesc);
+            if (params_.seed_first_bounce) seed_projection_ds_[i] = device_->CreateDescriptorSet(dsDesc);
         }
         {
             DescriptorSetDesc dsDesc{depth_set_layout_};
@@ -2024,6 +2031,7 @@ void LumenDDGIPass::CreatePipelines() {
         if (finalize_set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
             DescriptorSetDesc dsDesc{finalize_set_layout_};
             finalize_ds_[i] = device_->CreateDescriptorSet(dsDesc);
+            if (params_.seed_first_bounce) seed_finalize_ds_[i] = device_->CreateDescriptorSet(dsDesc);
         }
         if (analytic_first_rho_requested_ &&
             analytic_first_rho_finalize_set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
@@ -2216,6 +2224,10 @@ bool LumenDDGIPass::CreateProbeTextures() {
         float initAge = (static_volume_ && static_volume_->IsLoaded() && ray_sample_mode_ != 7u) ? 0.5f : 0.0f;
         confidence_buffer_ = device_->CreateBuffer(desc);
         if (confidence_buffer_ == handles::INVALID_RESOURCE) return false;
+        if (params_.seed_first_bounce) {
+            seed_confidence_ = device_->CreateBuffer(desc);
+            if (seed_confidence_ == handles::INVALID_RESOURCE) return false;
+        }
 
         // R20：经 FillProbeBufferBytes（D3D12 DEFAULT 改道后 Map 可能失效）
         {
@@ -2248,6 +2260,10 @@ bool LumenDDGIPass::CreateProbeTextures() {
         desc.structured.elementStride = 2u * sizeof(float);
         opensky_buffer_ = device_->CreateBuffer(desc);
         if (opensky_buffer_ == handles::INVALID_RESOURCE) return false;
+        if (params_.seed_first_bounce) {
+            seed_opensky_ = device_->CreateBuffer(desc);
+            if (seed_opensky_ == handles::INVALID_RESOURCE) return false;
+        }
         // R20：清零经 FillProbeBufferBytes（Map 失效时 staging 回落）
         {
             const std::vector<float> skyInit(static_cast<size_t>(totalProbes) * 2u, 0.0f);
@@ -4104,6 +4120,16 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
             auto prepareBuffers = [&](ResourceState next, std::initializer_list<ResourceHandle> buffers) {
                 for (const auto buffer : buffers) cmd->RequireBufferState(buffer, next);
             };
+            const DescriptorData irradianceParams[] = {
+                {0, DescriptorType::UniformBuffer, global_cb_[frameIdx]},
+                {1, DescriptorType::UniformBuffer, volume_cb_[frameIdx]},
+                {2, DescriptorType::StorageBuffer, ray_data_buffer_},
+                {3, DescriptorType::StorageBuffer, irradiance_buffers_[histIdx]},
+                {4, DescriptorType::StorageBuffer, irradiance_buffers_[outIdx]},
+                {5, DescriptorType::StorageBuffer, probe_update_list_buffers_[frameIdx]},
+                {6, DescriptorType::StorageBuffer, confidence_buffer_},
+                {7, DescriptorType::StorageBuffer, opensky_buffer_},
+            };
             // Sparse updates must begin from the complete previous probe field.
             // The update kernels only overwrite probes in probeUpdateList; without
             // this inheritance, untouched probes retain whatever happened to be
@@ -4415,6 +4441,29 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                         }
                     }
 
+                    // Only the first complete near-field update may seed the analytic
+                    // bounce. The previous slot stays immutable, including on cuts.
+                    const bool seedBounce = params_.seed_first_bounce && camera_data.gi_content_ready &&
+                        camera_data.gi_frame_index == 0 && updateCount == probeCountTotal &&
+                        !(static_volume_ && static_volume_->IsLoaded()) &&
+                        !ray_source_audit_enabled_ && !analytic_audit_enabled_ &&
+                        volume_data_.SkyColor.w == static_cast<float>(DDGIAnalyticHistoryMode::LambertDiffuse);
+                    // The source witness describes one Finalize, not the pair.
+                    // A capture request must never change the rendered result.
+                    const bool sourceFrame = lumencompare::enabled && finIsVk && !useAnalyticFirstRho &&
+                        (lumencompare::ordinal == 3 || lumencompare::ordinal == 4) && rg_name_prefix_.empty();
+                    if (sourceFrame && seedBounce && (lumencompare::Selected("DDGI.SourceInputsNear") ||
+                                                      lumencompare::Selected("DDGI.SourceWitnessNear")))
+                        PRIMAL_LOG_STREAM(Warn, "Render") << "[DDGISeed] single-pass source witness unavailable";
+                    auto bindFinalize = [&](auto& bindings) {
+                        UpdateDescriptorSet(device_, finalize_ds_[frameIdx], bindings, std::size(bindings));
+                        if (seedBounce) {
+                            auto seeded = std::to_array(bindings);
+                            for (auto& item : seeded)
+                                if (item.binding == 10) item.resource = irradiance_buffers_[outIdx];
+                            UpdateDescriptorSet(device_, seed_finalize_ds_[frameIdx], seeded.data(), seeded.size());
+                        }
+                    };
                     // Flat bindings on Vulkan; Metal overlap.
                     if (finIsVk && useAnalyticFirstRho) {
                         // Candidate-only host/transfer producer dependency.
@@ -4484,14 +4533,11 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                             sc_grid_offsets_buffer_, sc_grid_cards_buffer_});
                         // The native Finalize shader declares hit normals at u14.
                         prepareBuffers(ResourceState::UnorderedAccess, {ray_data_buffer_, hit_normal_buffer_});
-                        UpdateDescriptorSet(device_, finalize_ds_[frameIdx], finalizeParams, 18);
+                        bindFinalize(finalizeParams);
                         // Source attribution observes the ordinary near finalizer,
                         // not a replacement shader. Only the requested native F2/F3
                         // executions (display ordinals 3/4) expose these snapshots.
-                        if (lumencompare::enabled && lumencompare::ordinal <= 6 &&
-                            (lumencompare::ordinal == 3 || lumencompare::ordinal == 4) &&
-                            rg_name_prefix_.empty() &&
-                            lumencompare::Selected("DDGI.SourceInputsNear")) {
+                        if (sourceFrame && !seedBounce && lumencompare::Selected("DDGI.SourceInputsNear")) {
                             struct SourceInput { u32 binding; const char* name; bool buffer; };
                             const SourceInput sources[] = {
                                 {0, "sc-lighting", false}, {13, "sc-depth", false},
@@ -4513,9 +4559,7 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                             // bound descriptor of this split-finalize shader.
                             lumencompare::Output(device_, cmd, "DDGI.SourceInputsNear", "global", global_cb_[frameIdx], true);
                         }
-                        if (lumencompare::enabled && lumencompare::ordinal <= 6 &&
-                            (lumencompare::ordinal == 3 || lumencompare::ordinal == 4) &&
-                            rg_name_prefix_.empty() &&
+                        if (sourceFrame && !seedBounce &&
                             (lumencompare::Selected("DDGI.SourceInputsNear") ||
                              lumencompare::Selected("DDGI.SourceWitnessNear"))) {
                             const auto directory = std::filesystem::path(std::getenv("LUMEN_COMPARE_DIR")) /
@@ -4577,7 +4621,7 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                             {11, DescriptorType::StorageBuffer, hit_normal_buffer_}, // T4.3 (read)
                             {12, DescriptorType::StorageBuffer, relocated_origins_}, // P0: relocated origins (read)
                         };
-                        UpdateDescriptorSet(device_, finalize_ds_[frameIdx], finalizeParams, 16);
+                        bindFinalize(finalizeParams);
                     }
 
                     const PipelineHandle finalizePipeline = useAnalyticFirstRho
@@ -4591,10 +4635,43 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                     cmd->BindDescriptorSets(PipelineBindPoint::Compute, finalizeLayout, 0, 1, sets, 0, nullptr);
 
                     cmd->Dispatch(updateCount, 1, 1);
-                    if (lumencompare::enabled && lumencompare::ordinal <= 6 &&
-                        (lumencompare::ordinal == 3 || lumencompare::ordinal == 4) &&
-                        rg_name_prefix_.empty() && finIsVk && !useAnalyticFirstRho &&
-                        lumencompare::Selected("DDGI.SourceWitnessNear"))
+                    if (seedBounce) {
+                        // Project the first trace into the unpublished output slot.
+                        // Keep age and sky statistics private until the real update.
+                        cmd->MemoryBarrier(PipelineStage::AllCommands | PipelineStage::Host, PipelineStage::Transfer,
+                            AccessFlag::MemoryWrite | AccessFlag::MemoryRead | AccessFlag::HostWrite,
+                            AccessFlag::TransferWrite | AccessFlag::TransferRead);
+                        cmd->CopyBuffer(confidence_buffer_, seed_confidence_, 0, 0, u64(probeCountTotal) * 16);
+                        cmd->CopyBuffer(opensky_buffer_, seed_opensky_, 0, 0, u64(probeCountTotal) * 8);
+                        cmd->MemoryBarrier(PipelineStage::Transfer | PipelineStage::ComputeShader, PipelineStage::ComputeShader,
+                            AccessFlag::TransferWrite | AccessFlag::TransferRead | AccessFlag::ShaderWrite,
+                            AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
+                        auto projection = std::to_array(irradianceParams);
+                        projection[6].resource = seed_confidence_;
+                        projection[7].resource = seed_opensky_;
+                        prepareBuffers(ResourceState::ShaderResource, {ray_data_buffer_, irradiance_buffers_[histIdx]});
+                        prepareBuffers(ResourceState::UnorderedAccess, {irradiance_buffers_[outIdx], seed_confidence_, seed_opensky_});
+                        UpdateDescriptorSet(device_, seed_projection_ds_[frameIdx], projection.data(), projection.size());
+                        cmd->BindComputePipeline(irradiance_pipeline_);
+                        cmd->BindDescriptorSets(PipelineBindPoint::Compute, irradiance_layout_, 0, 1,
+                                                &seed_projection_ds_[frameIdx], 0, nullptr);
+                        cmd->Dispatch(device_->GetPlatform() == RHIPlatform::Metal ? updateCount : (updateCount + 63) / 64, 1, 1);
+                        // Reuse the same distances, normals and ray origins. Finalize
+                        // can now sample incident light from the current scene.
+                        cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
+                            AccessFlag::ShaderRead | AccessFlag::ShaderWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
+                        prepareBuffers(ResourceState::ShaderResource, {irradiance_buffers_[outIdx]});
+                        prepareBuffers(ResourceState::UnorderedAccess, {ray_data_buffer_});
+                        cmd->BindComputePipeline(finalize_pipeline_);
+                        cmd->BindDescriptorSets(PipelineBindPoint::Compute, finalize_layout_, 0, 1,
+                                                &seed_finalize_ds_[frameIdx], 0, nullptr);
+                        cmd->Dispatch(updateCount, 1, 1);
+                        cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
+                            AccessFlag::ShaderRead | AccessFlag::ShaderWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
+                        PRIMAL_LOG_STREAM(Info, "Render") << "[DDGISeed] frame=" << current_frame_index
+                                                           << " probes=" << probeCountTotal;
+                    }
+                    if (sourceFrame && !seedBounce && lumencompare::Selected("DDGI.SourceWitnessNear"))
                         lumencompare::Output(device_, cmd, "DDGI.SourceWitnessNear", "source-witness", hit_normal_buffer_, true);
                     if (lumencompare::enabled) lumencompare::Output(device_, cmd, "DDGI.Finalize", rg_name_prefix_+"ray-radiance-distance", ray_data_buffer_, true);
                     if (measured_geometry_requested_ && lumencompare::enabled) lumencompare::Output(device_, cmd, "DDGI.Finalize", rg_name_prefix_+"hit-normal-source", hit_normal_buffer_, true);
@@ -4727,17 +4804,6 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                 irradiance_buffers_[outIdx] != handles::INVALID_RESOURCE) {
                 static int s_irr_diag = 0;
                 if (s_irr_diag < 3) { PRIMAL_LOG_STREAM(Error, "Render") << "[DDGI_IRR] exec " << s_irr_diag << std::endl; s_irr_diag++; }
-                // Update irradiance descriptor set
-                DescriptorData irradianceParams[] = {
-                    {0, DescriptorType::UniformBuffer, global_cb_[frameIdx]},
-                    {1, DescriptorType::UniformBuffer, volume_cb_[frameIdx]},
-                    {2, DescriptorType::StorageBuffer, ray_data_buffer_},
-                    {3, DescriptorType::StorageBuffer, irradiance_buffers_[histIdx]},
-                    {4, DescriptorType::StorageBuffer, irradiance_buffers_[outIdx]},
-                    {5, DescriptorType::StorageBuffer, probe_update_list_buffers_[frameIdx]},
-                    {6, DescriptorType::StorageBuffer, confidence_buffer_},
-                    {7, DescriptorType::StorageBuffer, opensky_buffer_},
-                };
                 prepareBuffers(ResourceState::ShaderResource, {ray_data_buffer_, irradiance_buffers_[histIdx]});
                 prepareBuffers(ResourceState::UnorderedAccess, {irradiance_buffers_[outIdx], confidence_buffer_, opensky_buffer_});
                 UpdateDescriptorSet(device_, irradiance_ds_[frameIdx], irradianceParams, 8);

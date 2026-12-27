@@ -223,16 +223,12 @@ std::uint32_t CreateCamera(std::uint32_t entity_id, float fov, float aspect,
 
 std::uint32_t InitializeAssetSystem();
 void          ShutdownAssetSystem();
-std::uint64_t ImportMeshAsync(const char* path);
-void          TryGetMeshImportResult(std::uint64_t request_id,
-                                     std::uint64_t* out_mesh_content_id, std::uint32_t* out_status);
+std::uint64_t PlayerImportCookedMesh(const char* path, std::uint32_t timeout_ms);
 std::uint32_t PipelineReleaseCookedTexture(std::uint64_t textureId);
 std::uint32_t PipelineAssignMeshTextureBatch(const std::uint32_t* entities, const std::uint64_t* textureIds, std::uint32_t count);
 void PipelineSetCosmeticSpriteLimit(std::uint32_t limit);
 std::uint32_t PipelineOmittedCosmeticSprites();
 std::uint64_t PipelineImportCookedTexture(const char* path);
-void          TickMainThreadJobs();
-void          TickAssetSystem();
 
 std::uint64_t PipelineRegisterMeshEntity(std::uint64_t geometry_content_id,
                                          const std::uint64_t* texture_ids,
@@ -2004,23 +2000,9 @@ std::uint32_t InjectScene(RuntimeScene& scene,
             std::fprintf(stderr, "[player] builtin geometry '%s' created (content=%llu)\n",
                          e.builtin.c_str(), static_cast<unsigned long long>(mesh_id));
         } else {
-            const std::uint64_t request = ImportMeshAsync(geometry_key.c_str());
-            if (request == 0) {
-                std::fprintf(stderr, "[player] ImportMeshAsync rejected: %s\n", geometry_key.c_str());
-                if (strict || !e.material_textures.empty()) return 0;
-                continue;
-            }
-            std::uint32_t status = 0;
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
-            while (std::chrono::steady_clock::now() < deadline) {
-                TickMainThreadJobs();
-                TickAssetSystem();
-                TryGetMeshImportResult(request, &mesh_id, &status);
-                if (status != 0) break;
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            }
-            if (status != 1 || static_cast<std::uint32_t>(mesh_id) == kInvalidEntityId) {
-                std::fprintf(stderr, "[player] mesh import failed (status=%u): %s\n", status, geometry_key.c_str());
+            mesh_id = PlayerImportCookedMesh(geometry_key.c_str(), 60'000);
+            if (static_cast<std::uint32_t>(mesh_id) == kInvalidEntityId) {
+                std::fprintf(stderr, "[player] mesh import failed or timed out: %s\n", geometry_key.c_str());
                 if (strict || !e.material_textures.empty()) return 0;
                 continue;
             }
@@ -3204,7 +3186,7 @@ extern "C" int player_main(int argc, char** argv)
         std::fprintf(stderr, "[player] active RHI backend=%s\n",
                      platform == kPlatformVulkan ? "vulkan" : (platform == kPlatformD3D12 ? "d3d12" : "metal"));
 
-        // ImportMeshAsync 依赖 JobSystem/AsyncResourceLoader（LoadMeshAsync 在
+        // PlayerImportCookedMesh 依赖 JobSystem/AsyncResourceLoader（LoadMeshAsync 在
         // JobSystem 未运行时直接拒绝请求）——编辑器在启动序列里调
         // InitializeAssetSystem，宿主此前漏调导致所有 mesh 实体被拒（存量问题③）。
         if (InitializeAssetSystem() == 0) {

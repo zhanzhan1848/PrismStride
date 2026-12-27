@@ -1,4 +1,11 @@
 #include "EngineAPIInternal.h"
+#include <chrono>
+#include <cstdint>
+
+// A borrowed job pool can deliver a main-thread callback after asset shutdown.
+// Content IDs may already have been reused in the new registry.
+namespace { std::uint64_t g_asset_generation{}; }
+
 #if defined(_MSC_VER)
 #include "Common.h"
 #include "CommonHeaders.h"
@@ -57,6 +64,7 @@ extern "C" {
     EDITOR_INTERFACE void ShutdownAssetSystem()
     {
         prism::content::AsyncResourceLoader::Shutdown();
+        ++g_asset_generation;
         {
             std::lock_guard<std::mutex> lock(g_mesh_requests_mutex);
             g_mesh_requests.clear();
@@ -272,6 +280,7 @@ extern "C" {
     EDITOR_INTERFACE void ShutdownAssetSystem()
     {
         prism::content::AsyncResourceLoader::Shutdown();
+        ++g_asset_generation;
         {
             std::lock_guard<std::mutex> lock(g_mesh_requests_mutex);
             g_mesh_requests.clear();
@@ -431,4 +440,28 @@ extern "C" {
     }
 }
 
+#endif
+
+#if defined(_MSC_VER) || defined(__clang__)
+EDITOR_INTERFACE u64 PlayerImportCookedMesh(const char* path, u32 timeout_ms)
+{
+    using namespace prism;
+    auto* loader = content::AsyncResourceLoader::Get();
+    if (!path || !loader) return id::invalid_id;
+
+    // This synchronous Player call has a single consumer. A late callback
+    // owns its mesh after timeout and must not publish into the next world.
+    auto result = std::make_shared<id::id_type>(id::invalid_id);
+    auto work = loader->LoadMeshAsync(path, [owner = std::weak_ptr{result}, generation = g_asset_generation](id::id_type mesh) {
+        if (generation != g_asset_generation) return;
+        if (auto out = owner.lock()) *out = mesh;
+        else if (id::is_valid(mesh)) content::destroy_resource(mesh, content::asset_type::mesh);
+    });
+    // The worker queues the callback before signaling its job handle.
+    // Waiting on the callback itself would block the thread that delivers it.
+    if (!work || !work.WaitFor(std::chrono::milliseconds(timeout_ms))) return id::invalid_id;
+    TickMainThreadJobs();
+    TickAssetSystem();
+    return *result;
+}
 #endif

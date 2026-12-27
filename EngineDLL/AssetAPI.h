@@ -28,6 +28,11 @@ extern "C" {
 
     EDITOR_INTERFACE u64 ImportMeshAsync(const char* path);
 
+    // Player main thread only. Wait for the worker for up to timeout_ms,
+    // then deliver its main-thread callback. Returns UINT32_MAX on failure.
+    // The caller owns a valid mesh (including zero) until PlayerReleaseMeshAsset.
+    EDITOR_INTERFACE u64 PlayerImportCookedMesh(const char* path, u32 timeout_ms);
+
     EDITOR_INTERFACE void TryGetMeshImportResult(u64 request_id, u64* out_mesh_content_id, u32* out_status);
 
     EDITOR_INTERFACE void TickAssetSystem();

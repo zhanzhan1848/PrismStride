@@ -66,16 +66,52 @@ def package(exporter, root):
     return bundle / 'project.primalworld'
 
 
-def panel_colors(path, swapped=False):
+def panel_colors(path, swapped=False, check_camera=False):
     final = rgba(path, (256, 256))
     centers = [list(final[i:i+3]) for i in ((128*256 + x)*4 for x in (97, 159))]
     for rgb, channel in zip(centers, (0, 2) if swapped else (2, 0)):
         require(rgb[channel] > 100 and rgb[channel] > 2 * max(rgb[:channel] + rgb[channel+1:]),
                 f'Unlit or incorrect final panel in {path}: {rgb}')
+    if check_camera:
+        # B shifts the camera right. Only B covers x=60, only A covers x=180.
+        edges = [max(final[i:i+3]) for i in ((128*256 + x)*4 for x in (60, 180))]
+        lit, empty = edges if swapped else edges[::-1]
+        require(lit > 100 and empty <= 1,
+                f'Unexpected camera or stale panel in {path}: {edges}')
     return centers
 
 
-def check_switch(player, backend, root, world):
+def switch_trace(log, sequence):
+    events = [dict(re.findall(r'(\w+)=(\S+)', line)) for line in log.splitlines() if '[Player.Stage]' in line]
+    frames = [e for e in events if e['kind'] == 'frame']
+    activations = [e for e in events if e['kind'] == 'world_active']
+    require(len(frames) == len(sequence) and len(activations) == len(sequence)//2 - 1,
+            'Incomplete world replay')
+    require(any(e['kind'] == 'prepare_end' and e['scene'] == 'Broken' and e['ok'] == '0'
+                for e in events), 'Broken did not fail during preparation')
+    local = {'A': 0, 'B': 0}
+    previous, generation = 'A', 1
+    switches = []
+    for n, (key, row) in enumerate(zip(sequence, frames), 1):
+        local[previous] += 1
+        require(int(row['first_tick_gen']) == generation and row['steps'] == row['scheduled'] == '1',
+                f'Unexpected simulation owner at frame {n}')
+        if key != previous:
+            active = activations[len(switches)]
+            generation += 1
+            require(active['scene'] == key and int(active['gen']) == generation and
+                    int(row['start_ns']) <= int(active['ns']) <= int(row['ns']),
+                    f'Incorrect activation at frame {n}')
+            switches.append(dict(frame=n, scene=key, logic_ms=int(row['logic_ns'])/1e6))
+        require(int(row['frame']) == int(row['step']) == n and row['scene'] == key and
+                int(row['gen']) == generation and int(row['local_step']) == local[key] and
+                row['render_ok'] == '1' and row['pending_materials'] == '0',
+                f'Incomplete or incorrect world at frame {n}')
+        previous = key
+    return switches
+
+
+def check_switch(player, backend, root, world, rounds):
     root.mkdir()
     scene, = world.parent.glob('data/*/*.primalrun')
     shutil.copytree(scene.parent / '_assets', root / '_assets', copy_function=os.link)
@@ -83,13 +119,15 @@ def check_switch(player, backend, root, world):
     a = scene.read_text().replace('scene "Panel"', 'scene "A"')
     b = re.sub(r'^tex_material ([02]) 0 ', lambda m: f'tex_material {2-int(m[1])} 0 ', a, flags=re.M)
     b = b.replace('scene "A"', 'scene "B"').replace('\nidentity ', '\nidentity B-')
+    b = b.replace('pos 0 0 -5\n', 'pos 0.35 0 -5\n')
     broken = re.sub(r'^tex_material 0 0 ".*"$', 'tex_material 0 0 "_assets/missing.texture"', b, flags=re.M)
     (root / 'broken.primalrun').write_text(broken.replace('scene "B"', 'scene "Broken"'))
     manifest = '# primal-runtime-world v1\nproject slots\nentry A\nscene Broken "broken.primalrun"\n'
     for key, text, action in [
         ('A', a, """if s.n == 2 then assert(world.switch('Broken')) end
-    if s.n == 3 then assert(world.error() ~= ''); assert(world.switch('B')) end"""),
-        ('B', b, "if s.n == 2 then assert(world.switch('A')) end"),
+    if s.n == 3 then assert(world.error() ~= '') end
+    if s.n >= 3 and s.n % 2 == 1 then assert(world.switch('B')) end"""),
+        ('B', b, "if s.n % 2 == 0 then assert(world.switch('A')) end"),
     ]:
         manifest += f'scene {key} "{key}.primalrun"\n'
         (root / f'{key}.primalrun').write_text(
@@ -106,21 +144,24 @@ return M
     path.write_text(manifest)
     env = fixture_env(False)
     env.pop('LUMEN_COMPARE_DIR', None)
-    env['PRIMAL_RENDER_SCALE'] = '1'
+    env.update(PRIMAL_RENDER_SCALE='1', PRIMAL_PLAYER_STAGE_TIMING='1')
+    sequence = 'AA' + 'BBAA' * rounds
     log = root / 'player.log'
     with log.open('wb') as stream:
         subprocess.run([player, '--backend', backend, '--debug', '--world', path, '--world-gi',
-                        '--offscreen', '--width', '256', '--height', '256', '--fixed', '--dryrun', '6',
-                        '--record', root / 'final', '--save-dir', root / 'slots'], cwd=root,
-                       env=env, stdout=stream, stderr=subprocess.STDOUT, timeout=90, check=True)
+                        '--offscreen', '--width', '256', '--height', '256', '--fixed', '--dryrun', str(len(sequence)),
+                        '--record', root / 'final', '--record-frames', str(len(sequence)), '--save-dir', root / 'slots'],
+                       cwd=root, env=env, stdout=stream, stderr=subprocess.STDOUT, timeout=90 + 6*rounds, check=True)
     text = log.read_text(errors='replace')
     require(f'active RHI backend={backend}' in text and '[Vulkan validation] ERROR:' not in text and
             'assertion failed' not in text and 'missing or invalid tex_material dependency:' in text,
             f'Expected a rejected texture dependency and successful switches: {log}')
     # Dryrun commits one step before each render. Failed preparation must leave A visible.
-    colors = [panel_colors(root / f'final/frame_{i:04}.png', key == 'B') for i, key in enumerate('AABBAA')]
-    (root / 'result.json').write_text(json.dumps(dict(panel_rgb=colors), indent=2))
-    print(backend, 'A → rejected → B → A', colors)
+    switches = switch_trace(text, sequence)
+    colors = [panel_colors(root / f'final/frame_{i:04}.png', key == 'B', check_camera=True)
+              for i, key in enumerate(sequence)]
+    (root / 'result.json').write_text(json.dumps(dict(panel_rgb=colors, switches=switches), indent=2))
+    print(backend, 'rejected texture, switches', len(switches), 'frames', len(colors))
 
 
 def check(player, backend, root, world):
@@ -179,9 +220,12 @@ if __name__ == '__main__':
     parser.add_argument('backend')
     parser.add_argument('output', type=Path)
     parser.add_argument('--switch', action='store_true', help='Also replay a rejected texture and A → B → A')
+    parser.add_argument('--round-trips', type=int, default=1, help='A → B → A cycles with --switch (50 for T18)')
     args = parser.parse_args()
+    if args.round_trips < 1:
+        parser.error('--round-trips must be positive')
     root = args.output.resolve()
     world = package(args.exporter.resolve(), root)
     check(args.player.resolve(), args.backend, root / args.backend, world)
     if args.switch:
-        check_switch(args.player.resolve(), args.backend, root / args.backend / 'switch', world)
+        check_switch(args.player.resolve(), args.backend, root / args.backend / 'switch', world, args.round_trips)

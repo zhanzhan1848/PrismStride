@@ -489,6 +489,10 @@ void main(uint3 threadID : SV_DispatchThreadID, uint3 localID : SV_GroupThreadID
     geometryPayloadReset();
 #endif
     const bool measuredVisibility = cameraPos.w == 7.0;
+    // A negative cameraPos.w disables legacy ambient while keeping sample validity.
+    const bool ambientDisabled = cameraPos.w < 0.0;
+    const float4 outsideGI = measuredVisibility ? (float4)(0.0)
+        : (ambientDisabled ? float4(0.0, 0.0, 0.0, 1.0) : float4(0.03, 0.03, 0.035, 1.0));
     uint2 tid = threadID.xy;
     uint2 tidInGroup = localID.xy;
     uint2 groupSize = uint3(8, GROUP_HEIGHT, 1).xy;
@@ -1234,10 +1238,8 @@ void main(uint3 threadID : SV_DispatchThreadID, uint3 localID : SV_GroupThreadID
                 if (sel == 0) {
                     // Glossy output(与 legacy 近场一致):RGB = lobe radiance,
                     // A = NdotV(DFG 在 FusionComposite)。
-                    // B13: specular keeps RADIANCE units (lobe sampling is not
-                    // cosine-projected) and KEEPS the 0.05 floor — glossy chain
-                    // preserves its pre-B13 scale; only the diffuse leg dropped
-                    // the sky-leak floor.
+                    // B13: specular keeps radiance units. Only legacy ambient
+                    // contributes a floor to the roughness blend.
                     int2 fullOrmTexel = int2(pixelCenter2 * uint2(textureDimensions(gbuffer_orm, 0)) / outputSize2);
 #ifdef DDGI_GLOSSY_SOURCE_AUDIT
                     float4 ormSample = gbuffer_orm.Load(int3(fullOrmTexel, 0));
@@ -1248,7 +1250,7 @@ void main(uint3 threadID : SV_DispatchThreadID, uint3 localID : SV_GroupThreadID
 #else
                     float roughness = clamp(gbuffer_orm.Load(int3(fullOrmTexel, 0)).g, 0.04, 1.0);
 #endif
-                    float3 radBase = measuredVisibility ? max(result, (float3)(0.0))
+                    float3 radBase = (measuredVisibility || ambientDisabled) ? max(result, (float3)(0.0))
                         : max(result, float3(0.05, 0.05, 0.06));
                     // Resolve signed SH first. The filtered texture carries radiance.
                     float3 specIrr = max(lerp(reflResult, radBase, roughness * roughness), 0.0);
@@ -1258,19 +1260,19 @@ void main(uint3 threadID : SV_DispatchThreadID, uint3 localID : SV_GroupThreadID
                     spec_output_tex[(int2)(tid)] = (float4)(0.0);
                 }
             } else {
-                // Outside all volumes: dim ambient (legacy parity).
-                output_tex[(int2)(tid)] = measuredVisibility ? (float4)(0.0) : float4(0.03, 0.03, 0.035, 1.0);
+                // Outside all volumes.
+                output_tex[(int2)(tid)] = outsideGI;
                 spec_output_tex[(int2)(tid)] = (float4)(0.0);
             }
         } else {
-            // Sky / no-depth pixels: legacy parity dim ambient.
-            output_tex[(int2)(tid)] = measuredVisibility ? (float4)(0.0) : float4(0.03, 0.03, 0.035, 1.0);
+            // Sky / no-depth pixels.
+            output_tex[(int2)(tid)] = outsideGI;
             spec_output_tex[(int2)(tid)] = (float4)(0.0);
         }
     } else {
         // T3.6/D1: legacy 两槽路径已删除。fvMeta.x==0（flat 未上传——
-        // GIGatherModule 拿不到 volume 数据时的防御分支）→ dim ambient。
-        output_tex[(int2)(tid)] = measuredVisibility ? (float4)(0.0) : float4(0.03, 0.03, 0.035, 1.0);
+        // GIGatherModule 拿不到 volume 数据时的防御分支）。
+        output_tex[(int2)(tid)] = outsideGI;
         spec_output_tex[(int2)(tid)] = (float4)(0.0);
     }
 

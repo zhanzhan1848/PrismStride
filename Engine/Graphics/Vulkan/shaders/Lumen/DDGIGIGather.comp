@@ -547,6 +547,10 @@ void ddgi_gi_gather() {
     geometryPayloadReset();
 #endif
     const bool measuredVisibility = cameraPos.w == 7.0;
+    // A negative cameraPos.w disables legacy ambient while keeping sample validity.
+    const bool ambientDisabled = cameraPos.w < 0.0;
+    const vec4 outsideGI = measuredVisibility ? vec4(0.0)
+        : (ambientDisabled ? vec4(0.0, 0.0, 0.0, 1.0) : vec4(0.03, 0.03, 0.035, 1.0));
     uvec2 tid = gl_GlobalInvocationID.xy;
     uvec2 tidInGroup = gl_LocalInvocationID.xy;
     uvec2 groupSize = gl_WorkGroupSize.xy;
@@ -1293,10 +1297,8 @@ void ddgi_gi_gather() {
                 if (sel == 0) {
                     // Glossy output(与 legacy 近场一致):RGB = lobe radiance,
                     // A = NdotV(DFG 在 FusionComposite)。
-                    // B13: specular keeps RADIANCE units (lobe sampling is not
-                    // cosine-projected) and KEEPS the 0.05 floor — glossy chain
-                    // preserves its pre-B13 scale; only the diffuse leg dropped
-                    // the sky-leak floor.
+                    // B13: specular keeps radiance units. Only legacy ambient
+                    // contributes a floor to the roughness blend.
 #ifdef DDGI_GLOSSY_SOURCE_AUDIT
                     // The source variant names the production lookup once so
                     // the material record and glossy calculation consume the
@@ -1312,7 +1314,7 @@ void ddgi_gi_gather() {
                     ivec2 fullOrmTexel = ivec2((centers * uvec2(textureSize(gbuffer_orm, 0))) / extent);
                     float roughness = clamp(texelFetch(gbuffer_orm, fullOrmTexel, 0).g, 0.04, 1.0);
 #endif
-                    vec3 radBase = measuredVisibility ? max(result, vec3(0.0))
+                    vec3 radBase = (measuredVisibility || ambientDisabled) ? max(result, vec3(0.0))
                         : max(result, vec3(0.05, 0.05, 0.06));
                     // Resolve signed SH first. The filtered texture carries radiance.
                     vec3 specIrr = max(mix(reflResult, radBase, roughness * roughness), vec3(0.0));
@@ -1322,19 +1324,19 @@ void ddgi_gi_gather() {
                     imageStore(spec_output_tex, ivec2(tid), vec4(0.0));
                 }
             } else {
-                // Outside all volumes: dim ambient (legacy parity).
-                imageStore(output_tex, ivec2(tid), measuredVisibility ? vec4(0.0) : vec4(0.03, 0.03, 0.035, 1.0));
+                // Outside all volumes.
+                imageStore(output_tex, ivec2(tid), outsideGI);
                 imageStore(spec_output_tex, ivec2(tid), vec4(0.0));
             }
         } else {
-            // Sky / no-depth pixels: legacy parity dim ambient.
-            imageStore(output_tex, ivec2(tid), measuredVisibility ? vec4(0.0) : vec4(0.03, 0.03, 0.035, 1.0));
+            // Sky / no-depth pixels.
+            imageStore(output_tex, ivec2(tid), outsideGI);
             imageStore(spec_output_tex, ivec2(tid), vec4(0.0));
         }
     } else {
         // T3.6/D1: legacy 两槽路径已删除。fvMeta.x==0（flat 未上传——
-        // GIGatherModule 拿不到 volume 数据时的防御分支）→ dim ambient。
-        imageStore(output_tex, ivec2(tid), measuredVisibility ? vec4(0.0) : vec4(0.03, 0.03, 0.035, 1.0));
+        // GIGatherModule 拿不到 volume 数据时的防御分支）。
+        imageStore(output_tex, ivec2(tid), outsideGI);
         imageStore(spec_output_tex, ivec2(tid), vec4(0.0));
     }
 

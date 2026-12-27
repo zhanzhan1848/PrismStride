@@ -12,7 +12,7 @@
 //     gate, NO cross-bilateral, NO temporal accumulation (the Vulkan legacy
 //     path has none of these; leak safety lives in the probe content)
 //   - diffuse output = radiance × π (PROBE_SH_RAD_TO_IRRAD) with an absolute
-//     sky-leak floor (0.05, 0.05, 0.06)
+//     sky-leak floor (0.05, 0.05, 0.06) only when ambient is enabled
 //   - glossy output = R-lobe radiance blended to the diffuse limit by
 //     roughness², alpha = NdotV (DFG happens in FusionComposite)
 //   - outside the near grid: dim ambient (0.03, 0.03, 0.035) — the far
@@ -265,9 +265,11 @@ kernel void ddgi_gi_gather(
         }
     }
 
+    // Negative cameraPos.w disables ambient floors while preserving sample validity.
+    const bool ambientDisabled = probeCountsData[1].w < 0.0f;
+    const float3 outsideAmbient = ambientDisabled ? float3(0.0f) : float3(0.03f, 0.03f, 0.035f);
     if (inBounds && sel < 0) {
-        // 网外/天空：dim ambient（legacy parity）。
-        outputTex.write(float4(0.03f, 0.03f, 0.035f, 1.0f), tid);
+        outputTex.write(float4(outsideAmbient, 1.0f), tid);
         specularTex.write(float4(0.0f), tid);
     }
 
@@ -432,7 +434,8 @@ kernel void ddgi_gi_gather(
 
         // Radiance-unit base for the specular blend (pre-correction scale);
         // the diffuse output gets the radiance→irradiance factor instead.
-        float3 radBase = max(resultRadiance, float3(0.05f, 0.05f, 0.06f));  // B4: radiance units for specular
+        const float3 nearFloor = ambientDisabled ? float3(0.0f) : float3(0.05f, 0.05f, 0.06f);
+        float3 radBase = max(resultRadiance, nearFloor);
 
         // Glossy output: RGB = lobe radiance, A = NdotV (DFG in FusionComposite).
         // Keep SH contributions signed until the lobe is resolved. Negative
@@ -440,7 +443,7 @@ kernel void ddgi_gi_gather(
         float3 specIrr = max(mix(reflResult, radBase, roughness * roughness), float3(0.0f));
         specularTex.write(float4(specIrr, NdotV), tid);
 
-        float3 diffOut = max(result, float3(0.05f, 0.05f, 0.06f));   // B4: irradiance built in-band
+        float3 diffOut = max(result, nearFloor);   // B4: irradiance built in-band
 
         // Vulkan legacy parity: the probe/SC chain owns temporal convergence.
         // An additional screen-space EMA masks the triple-buffer phase bug and
@@ -493,11 +496,12 @@ kernel void ddgi_gi_gather(
         }
         if (ftotalW > 0.0f) {
             fresult /= ftotalW;
-            fresult = max(fresult * PROBE_SH_RAD_TO_IRRAD, float3(0.02f, 0.02f, 0.025f));
+            const float3 farFloor = ambientDisabled ? float3(0.0f) : float3(0.02f, 0.02f, 0.025f);
+            fresult = max(fresult * PROBE_SH_RAD_TO_IRRAD, farFloor);
             outputTex.write(float4(fresult, 1.0f), tid);
             specularTex.write(float4(0.0f), tid);
         } else {
-            outputTex.write(float4(0.03f, 0.03f, 0.035f, 1.0f), tid);
+            outputTex.write(float4(outsideAmbient, 1.0f), tid);
             specularTex.write(float4(0.0f), tid);
         }
     }

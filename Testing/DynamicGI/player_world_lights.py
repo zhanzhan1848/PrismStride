@@ -135,6 +135,7 @@ def check(exe, dest, forward_backend=None):
         red = capture(exe, dest, name + '-red', '1 0 0', yaw)
         blue = capture(exe, dest, name + '-blue', '0 0 1', yaw)
         print(json.dumps(dict(camera=name, dark=dark, red=red, blue=blue)), flush=True)
+        assert max(dark[:3]) == 0, (name, dark)
         assert red[0] > dark[0] + 20 and red[0] > red[2] + 20
         assert blue[2] > dark[2] + 20 and blue[2] > blue[0] + 20
     front = capture(exe, dest, 'rectangle-front', '1 0 0', 0, rectangle=False)

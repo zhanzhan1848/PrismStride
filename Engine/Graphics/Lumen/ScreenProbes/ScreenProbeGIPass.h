@@ -186,9 +186,9 @@ static_assert(sizeof(RadianceCascadeParams) == 80, "RadianceCascade shader const
 class SurfaceCachePass;
 
 class ScreenProbeGIPass {
-    bool authored_sky_ = false;
+    bool procedural_sky_ = true;
 public:
-    void SetAuthoredSky(bool active) { authored_sky_ = active; }
+    void SetProceduralSkyEnabled(bool enabled) { procedural_sky_ = enabled; }
     ScreenProbeGIPass() = default;
     ~ScreenProbeGIPass();
 

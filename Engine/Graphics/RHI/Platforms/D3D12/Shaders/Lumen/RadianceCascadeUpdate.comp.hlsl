@@ -52,7 +52,7 @@ void main(StageInput input)
     float3 gridMax = cp_ddgi_counts.xyz - 1.0f.xxx;
     if (((any(bool3(gp.x < 0.0f.xxx.x, gp.y < 0.0f.xxx.y, gp.z < 0.0f.xxx.z))) || (any(bool3(gp.x > gridMax.x, gp.y > gridMax.y, gp.z > gridMax.z)))))
     {
-        sh[0] = float3(0.10634723f, 0.10634723f, 0.12407177f);
+        sh[0] = cp_ddgi_counts.w > 0.0f ? 0.0f.xxx : float3(0.10634723f, 0.10634723f, 0.12407177f);
         sh[1] = 0.0f.xxx;
         sh[2] = 0.0f.xxx;
         sh[3] = 0.0f.xxx;

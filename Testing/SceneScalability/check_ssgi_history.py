@@ -4,8 +4,11 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 from check_dispatch_limit import entity
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'DynamicGI'))
+from player_world_lights import rgba
 
 
 def inspect(root):
@@ -37,10 +40,16 @@ def inspect(root):
         temporal = pixels(f'LumenSSGI_Temporal_{frame % 3}')
         changed = sum(a != b for a, b in zip(spatial, temporal))
         red_changed = any((a ^ b) & 0x7fff for a, b in zip(spatial, temporal))
-        rows.append(dict(frame=frame, history=taa['history_valid'], changed_pixels=changed, red_changed=red_changed))
+        final = rgba(root / 'final' / f'frame_{frame:04d}.png', (256, 192))
+        peak = [max(final[c::4]) for c in range(3)]
+        rows.append(dict(frame=frame, history=taa['history_valid'], changed_pixels=changed,
+                         red_changed=red_changed, peak_rgb=peak))
     (root / 'ssgi.json').write_text(json.dumps(rows, indent=2))
     if any((not row['red_changed']) if row['history'] else row['changed_pixels'] for row in rows):
         raise ValueError(f'Expected exact spatial output on startup and cut, blending on motion: {rows}')
+    # A cleared environment must not add a white sky as the probes warm up.
+    if any(r < 128 or max(g, b) > 16 for r, g, b in (row['peak_rgb'] for row in rows)):
+        raise ValueError(f'Expected red illumination from the only lamp: {rows}')
     return rows
 
 

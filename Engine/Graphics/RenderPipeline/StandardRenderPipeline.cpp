@@ -437,8 +437,10 @@ WorldLightBinding StandardRenderPipeline::UploadWorldLights(rendergraph::RenderG
         frame.diffuse_sky = diffuse_sky_cube_;
         frame.sky_samples = static_cast<u32>(std::clamp(samples, 1L, 512L));
     }
-    if (screen_probe_pass_) screen_probe_pass_->SetAuthoredSky(frame.sky_samples > 0);
-    if (ddgi_pass_) ddgi_pass_->SetAuthoredSky(frame.sky_samples > 0);
+    frame.procedural_sky = frame.sky_samples == 0 && (!diffuse_sky_cleared_ || scene_ambient_enabled_);
+    if (screen_probe_pass_) screen_probe_pass_->SetProceduralSkyEnabled(frame.procedural_sky);
+    for (auto& volume : ddgi_volumes_)
+        if (volume) volume->SetProceduralSkyEnabled(frame.procedural_sky);
     const u32 header[4]{kWorldLightRecordVersion | (frame.sky_samples << 16), static_cast<u32>(world_light_records_.size()), geometryReady ? 1u : 0u, pages.count};
     const u32 meshEmitterCount = (geometryReady && surface_geometry_words_.size() > 2) ? surface_geometry_words_[2] : 0u;
     frame.sun_only = (world_light_records_.size() == 1 && world_light_records_[0].identity[1] == 0u &&

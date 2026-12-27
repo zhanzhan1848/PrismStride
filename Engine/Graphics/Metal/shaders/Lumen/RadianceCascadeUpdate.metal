@@ -82,7 +82,8 @@ kernel void radianceCascadeUpdate(
         // so divide by C0 — the finalize evaluation multiplies by C0 again,
         // netting the same 0.03 radiance (constant matches the .comp).
         const float C0 = 0.28209479f;
-        cascadeOutL0.write(float4(float3(0.03f, 0.03f, 0.035f) / C0, 1.0f), tid);
+        float3 sky = cp.ddgi_counts.w > 0.0f ? float3(0.0f) : float3(0.03f, 0.03f, 0.035f) / C0;
+        cascadeOutL0.write(float4(sky, 1.0f), tid);
         cascadeOutL1x.write(float4(0.0f, 0.0f, 0.0f, 1.0f), tid);
         cascadeOutL1y.write(float4(0.0f, 0.0f, 0.0f, 1.0f), tid);
         cascadeOutL1z.write(float4(0.0f, 0.0f, 0.0f, 1.0f), tid);

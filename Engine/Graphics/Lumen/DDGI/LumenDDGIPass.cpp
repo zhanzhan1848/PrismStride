@@ -3431,7 +3431,7 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                     // Mode 11 canonical radiance inputs — live-tunable (default
                     // sky 0.4 / albedo 0.5). SkyColor.xyz preserve the 0.85/0.85/1.0
                     // tint ratio; Albedo.xyz are set uniformly.
-                    float sky = authored_sky_ ? 0.f : GIDebug().sky_color_intensity;
+                    const float sky = procedural_sky_ ? GIDebug().sky_color_intensity : 0.f;
                     float alb = GIDebug().albedo_intensity;
                     // T8.13 P4: fully neutral sky tint — the old
                     // (0.85,0.85,1.0) blue bias accumulated in every probe

@@ -178,6 +178,36 @@ bool TestReusedBuffers() {
     return true;
 }
 
+bool TestFallbackCoverage() {
+    GuardedDevice d;
+    CardGenerator gen;
+    gen.Initialize(&d, 128, 32, 32);
+    gen.EnablePageTable();
+    Register(gen, 3); // 18 faces cannot fit in 16 pages.
+    REQUIRE(!gen.TryRebuildCardAllocation() && Unpublished(gen) && !gen.GetAllocationEpoch());
+    gen.ResetRegistrations();
+    Register(gen, 2);
+    REQUIRE(gen.TryRebuildCardAllocation() && CheckTables(gen, d, true));
+    REQUIRE(gen.GetCardCount() == 12 && gen.GetLookupCount() == 2);
+    bool used[4][4]{};
+    u32 counts[2]{};
+    for (const auto& c : gen.GetCards()) {
+        REQUIRE(c.mesh_instance_id < 2 && c.resolution >= 32 && c.resolution % 32 == 0);
+        ++counts[c.mesh_instance_id];
+        REQUIRE(c.atlas_offset_x % 32 == 0 && c.atlas_offset_y % 32 == 0);
+        REQUIRE(c.atlas_offset_x + c.resolution <= 128 && c.atlas_offset_y + c.resolution <= 128);
+        for (u32 y = c.atlas_offset_y; y < c.atlas_offset_y + c.resolution; y += 32)
+            for (u32 x = c.atlas_offset_x; x < c.atlas_offset_x + c.resolution; x += 32) {
+                REQUIRE(!used[y / 32][x / 32]);
+                used[y / 32][x / 32] = true;
+            }
+    }
+    REQUIRE(counts[0] == 6 && counts[1] == 6);
+    gen.Shutdown();
+    REQUIRE(d.Clean());
+    return true;
+}
+
 bool TestInitAndEmpty() {
     for (u32 failure : {1u, 2u}) {
         GuardedDevice d;
@@ -232,6 +262,7 @@ bool TestDawnCPUView() {
 } // namespace
 
 int main() {
+    if (primaltest::SetEnv("PRIMAL_SC_INCLUDE_FALLBACK_CARDS", "0")) return 1;
     for (const bool owner : {false, true}) {
         if (primaltest::SetEnv("PRIMAL_SC_OWNER_CARD_DIRECTORY", owner ? "1" : "0") ||
             !TestCapacity(1, owner) || !TestCapacity(4096, owner)) return 1;
@@ -241,6 +272,7 @@ int main() {
         for (u32 i = 1; i <= 4; ++i) if (!TestFailure(i, 0, warm)) return 1;
     }
     if (!TestReusedBuffers() || !TestInitAndEmpty() || !TestDawnGridCleanup() || !TestDawnCPUView()) return 1;
+    if (primaltest::SetEnv("PRIMAL_SC_INCLUDE_FALLBACK_CARDS", "1") || !TestFallbackCoverage()) return 1;
     PRIMAL_LOG_STREAM(Info, "Test") << "[CardUpload] lookup growth, empty, recovery, Dawn CPU layout passed";
     return 0;
 }

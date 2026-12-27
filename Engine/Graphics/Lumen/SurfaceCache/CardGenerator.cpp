@@ -255,6 +255,33 @@ bool CardGenerator::TryRebuildCardAllocation() {
         return e[u] * e[v] * 4.0f;
     };
 
+    // Keep the fallback geometry identical for planning and emission.
+    auto visit_fallback = [&](const MeshInstanceInfo& mesh, auto&& visit) {
+        const auto half = (mesh.aabb_max - mesh.aabb_min) * 0.5f;
+        const auto center = (mesh.aabb_min + mesh.aabb_max) * 0.5f;
+        const math::v4 ext{half.x, half.y, half.z, 0.f};
+        float max_area = 0.f;
+        for (u32 axis = 0; axis < 3; ++axis) max_area = std::max(max_area, view_area(ext, axis));
+        for (u32 axis = 0; axis < 3; ++axis) for (u32 dir = 0; dir < 2; ++dir) {
+            if (view_area(ext, axis) < 0.01f || view_area(ext, axis) < max_area * 0.05f) continue;
+            float origin[3]{center.x, center.y, center.z};
+            float extent[3]{half.x, half.y, half.z};
+            if (fallback_capture_near_ >= 0.f) {
+                const float padding = std::max(.001f, 8.f * std::numeric_limits<float>::epsilon() *
+                                                       std::abs(origin[axis]));
+                const float shift = extent[axis] + fallback_capture_near_ + padding;
+                origin[axis] += dir ? -shift : shift;
+                extent[axis] += shift;
+            }
+            visit(math::v4{origin[0], origin[1], origin[2], 0.f},
+                  math::v4{extent[0], extent[1], extent[2], 0.f}, axis | (dir << 8),
+                  max_area, axis * 2 + dir);
+        }
+    };
+    const char* fallback_env = std::getenv("PRIMAL_SC_INCLUDE_FALLBACK_CARDS");
+    const bool plan_fallback = fallback_env && std::strcmp(fallback_env, "1") == 0 &&
+        (device_->GetPlatform() == rhi::RHIPlatform::Metal || device_->GetPlatform() == rhi::RHIPlatform::Vulkan) &&
+        std::any_of(meshes_.begin(), meshes_.end(), [](const auto& mesh) { return !mesh.baked_card_count; });
     // ======================================================================
     // [SC 卡片 Lumen 对齐 Phase 2] 秩轮转预装箱：baked 卡片在 pool 内已按
     // 离线贪心的选取顺序存放（rank 0 = 该 mesh 覆盖面积最大的主卡）。装箱
@@ -266,6 +293,8 @@ bool CardGenerator::TryRebuildCardAllocation() {
     // ======================================================================
     struct BakedPlacement { u32 res = 0, ox = 0, oy = 0; bool placed = false; };
     std::vector<BakedPlacement> baked_placement(baked_cards_pool_.size());
+    std::vector<BakedPlacement> fallback_placement;
+    u64 fallback_candidates = 0, fallback_placed = 0, fallback_atlas_misses = 0, fallback_empty_meshes = 0;
     // Diagnostic-only packing ledger. Each row is the actual rank-interleaved
     // attempt, including failed placements; no atlas decision depends on it.
     const char* pack_trace_path = std::getenv("SC_PACK_TRACE_PATH");
@@ -425,23 +454,89 @@ bool CardGenerator::TryRebuildCardAllocation() {
         });
         const bool coverage_requested=coverage_env ? std::strcmp(coverage_env,"1")==0
             : coverage_packing_default_ && has_static_mesh;
-        if(device_->GetPlatform()==rhi::RHIPlatform::Vulkan && coverage_requested) {
-            const char* densityEnv=std::getenv("PRIMAL_SC_DENSITY_PACK");
-            const bool densityRefinement=densityEnv && std::strcmp(densityEnv,"1")==0;
-            std::vector<CoverageCardRequest> requests;
-            std::vector<size_t> pool_mesh(baked_cards_pool_.size());
-            std::vector<u32> pool_rank(baked_cards_pool_.size());
+        auto append_baked_requests = [&](std::vector<CoverageCardRequest>& requests,
+                                         std::vector<size_t>& pool_mesh,
+                                         std::vector<u32>& pool_rank) {
             for(size_t mi=0;mi<meshes_.size();++mi) for(u32 rank=0;rank<meshes_[mi].baked_card_count;++rank) {
                 u32 at=meshes_[mi].baked_card_start+rank;
                 const auto& bc=baked_cards_pool_[at];
                 const float area=view_area(bc.extent,bc.axis_direction&0xffu);
                 if(area<=0.f) continue;
-                pool_mesh[at]=mi;pool_rank[at]=rank;
+                pool_mesh[at]=mi; pool_rank[at]=rank;
                 const u32 axis=bc.axis_direction&0xffu;
                 const float side[3]={bc.extent.x,bc.extent.y,bc.extent.z};
                 const float span=2.f*std::max(side[axis==0?1:0],side[axis==2?1:2]);
                 requests.push_back({at,rank,requested_for(bc),area,span});
             }
+        };
+        if (plan_fallback) {
+            // Synthetic IDs follow the baked pool and are local to this plan.
+            if (baked_cards_pool_.size() > UINT32_MAX ||
+                meshes_.size() > (UINT32_MAX - baked_cards_pool_.size()) / 6u) {
+                if (pack_trace) std::fclose(pack_trace);
+                PRIMAL_LOG_STREAM(Error, "Render") << "[SC_FALLBACK_PACK] index capacity exceeded";
+                return false;
+            }
+            const u32 base = static_cast<u32>(baked_cards_pool_.size());
+            fallback_placement.resize(meshes_.size() * 6u);
+            std::vector<CoverageCardRequest> requests;
+            std::vector<size_t> pool_mesh(baked_cards_pool_.size());
+            std::vector<u32> pool_rank(baked_cards_pool_.size());
+            append_baked_requests(requests, pool_mesh, pool_rank);
+            for (u32 mi = 0; mi < meshes_.size(); ++mi) {
+                const auto& mesh = meshes_[mi];
+                if (mesh.baked_card_count) continue;
+                visit_fallback(mesh, [&](const math::v4& center, const math::v4& extent,
+                                         u32 direction, float, u32 face) {
+                    SurfaceCacheCard card{};
+                    card.center = center; card.extent = extent; card.axis_direction = direction;
+                    const u32 axis = direction & 0xffu;
+                    const float e[3]{extent.x, extent.y, extent.z};
+                    const float span = 2.f * std::max(e[axis == 0 ? 1 : 0], e[axis == 2 ? 1 : 2]);
+                    requests.push_back({base + mi * 6u + face, face, requested_for(card),
+                                        view_area(extent, axis), span});
+                    ++fallback_candidates;
+                });
+            }
+            CoverageCardPlan plan;
+            if (!PlanCoverageCards(requests, atlas_size_, page_size_, max_cards_, plan) ||
+                plan.placements.size() != requests.size()) {
+                if (pack_trace) std::fclose(pack_trace);
+                PRIMAL_LOG_STREAM(Error, "Render") << "[SC_FALLBACK_PACK] complete=false candidates="
+                    << requests.size() << " placed=" << plan.placements.size() << " atlas=" << atlas_size_
+                    << " page=" << page_size_ << " max_cards=" << max_cards_;
+                return false;
+            }
+            u64 reduced = 0;
+            std::vector<u32> requested(base + fallback_placement.size());
+            for (const auto& req : requests) requested[req.pool_index] = req.requested_resolution;
+            for (const auto& pl : plan.placements) {
+                auto& dest = pl.pool_index < base ? baked_placement[pl.pool_index] : fallback_placement[pl.pool_index - base];
+                dest = {pl.resolution, pl.atlas_offset_x, pl.atlas_offset_y, true};
+                if (pl.resolution < requested[pl.pool_index]) ++reduced;
+                if (pack_trace) {
+                    const bool fallback = pl.pool_index >= base;
+                    const u32 face = fallback ? (pl.pool_index - base) % 6u : 0u;
+                    const size_t mi = fallback ? (pl.pool_index - base) / 6u : pool_mesh[pl.pool_index];
+                    const u32 rank = fallback ? face : pool_rank[pl.pool_index];
+                    const u32 axis = fallback ? face / 2u : baked_cards_pool_[pl.pool_index].axis_direction & 0xffu;
+                    const u32 direction = fallback ? face % 2u : (baked_cards_pool_[pl.pool_index].axis_direction >> 8) & 0xffu;
+                    std::fprintf(pack_trace,"%u,%u,%zu,%u,%u,%u,%u,%u,%u,%u,%u,1,%u,%u,%u,%u,%u,%u\n",
+                        pack_step++,rank,mi,meshes_[mi].instance_id,pl.pool_index,axis,direction,
+                        requested[pl.pool_index],pl.atlas_offset_x,pl.atlas_offset_y,pl.resolution,pl.resolution,
+                        pl.atlas_offset_x,pl.atlas_offset_y,pl.atlas_offset_x+pl.resolution,pl.atlas_offset_y,pl.resolution);
+                }
+            }
+            coverage_packed = true;
+            PRIMAL_LOG_STREAM(Info, "Render") << "[SC_FALLBACK_PACK] complete=true candidates=" << requests.size()
+                << " fallback=" << fallback_candidates << " planned=" << plan.placements.size() << " reduced=" << reduced;
+        } else if(device_->GetPlatform()==rhi::RHIPlatform::Vulkan && coverage_requested) {
+            const char* densityEnv=std::getenv("PRIMAL_SC_DENSITY_PACK");
+            const bool densityRefinement=densityEnv && std::strcmp(densityEnv,"1")==0;
+            std::vector<CoverageCardRequest> requests;
+            std::vector<size_t> pool_mesh(baked_cards_pool_.size());
+            std::vector<u32> pool_rank(baked_cards_pool_.size());
+            append_baked_requests(requests, pool_mesh, pool_rank);
             CoverageCardPlan plan;
             coverage_packed=PlanCoverageCards(requests,atlas_size_,page_size_,max_cards_,plan,densityRefinement);
             if(coverage_packed) {
@@ -503,16 +598,10 @@ bool CardGenerator::TryRebuildCardAllocation() {
     }
     if (pack_trace) std::fclose(pack_trace);
 
-    for (auto& mesh : meshes_) {
+    for (size_t mesh_index = 0; mesh_index < meshes_.size(); ++mesh_index) {
+        auto& mesh = meshes_[mesh_index];
         const bool baked = mesh.baked_card_count > 0;
         if (baked) ++baked_mesh_count_; else ++fallback_mesh_count_;
-
-        math::v3 half_extent{};
-        math::v3 center{};
-        if (!baked) {
-            half_extent = (mesh.aabb_max - mesh.aabb_min) * 0.5f;
-            center = (mesh.aabb_min + mesh.aabb_max) * 0.5f;
-        }
 
         SurfaceCacheCardLookup lookup;
         lookup.aabb_min = {mesh.aabb_min.x, mesh.aabb_min.y, mesh.aabb_min.z, 0.0f};
@@ -521,29 +610,20 @@ bool CardGenerator::TryRebuildCardAllocation() {
         lookup.card_count = 0;
         lookup._pad[0] = lookup._pad[1] = 0;
 
-        // Max projection area — degenerate-view filter baseline (fallback
-        // only; the bake already applied its own selection offline).
-        float max_proj_area = 0.0f;
-        if (!baked) {
-            for (uint8_t a = 0; a < 3; ++a) {
-                max_proj_area = std::max(max_proj_area, view_area(
-                    math::v4{half_extent.x, half_extent.y, half_extent.z, 0.0f}, a));
-            }
-        }
-
         bool capacity_full = false;
-
-        // Fallback 发卡（6 向 AABB 推导）：过滤 + 装箱 + 推卡。
-        // [SC 卡片 Lumen 对齐 Phase 1]：baked 卡片不走此路径（秩轮转预装箱
-        // 见上），且 baked 卡片豁免"最大投影 5%"剔除——v2 的局部小卡正是
-        // coverage 贪心的产出，重要性排序已由离线贪心完成。
         auto emit_card = [&](const math::v4& card_center, const math::v4& card_extent,
-                             uint32_t axis_direction) -> bool {
-            if (cards_.size() >= max_cards_) { capacity_full = true; return false; }
-            SurfaceCacheCard card;
-            if (!pack_placement(card_center, card_extent, axis_direction,
-                                /*apply_fraction_filter=*/true, max_proj_area, card)) {
-                return false;
+                             u32 axis_direction, float max_area, u32 face) {
+            if (cards_.size() >= max_cards_) { capacity_full = true; return; }
+            SurfaceCacheCard card{};
+            if (plan_fallback) {
+                const auto& pl = fallback_placement[mesh_index * 6u + face];
+                if (!pl.placed) { capacity_full = true; return; }
+                card.center = card_center; card.extent = card_extent; card.axis_direction = axis_direction;
+                card.resolution = static_cast<uint16_t>(pl.res);
+                card.atlas_offset_x = pl.ox; card.atlas_offset_y = pl.oy;
+            } else if (!pack_placement(card_center, card_extent, axis_direction, true, max_area, card)) {
+                ++fallback_atlas_misses;
+                return;
             }
             card.mesh_instance_id = mesh.instance_id;
 
@@ -561,8 +641,8 @@ bool CardGenerator::TryRebuildCardAllocation() {
             card._pad1[2] = 0u;
             static_refs_.push_back(CardStaticRef{});
             cards_.push_back(card);
+            ++fallback_placed;
             lookup.card_count++;
-            return true;
         };
 
         if (baked) {
@@ -612,27 +692,12 @@ bool CardGenerator::TryRebuildCardAllocation() {
                 lookup.card_count++;
             }
         } else {
-            // Fallback source: legacy 6-direction AABB derivation.
-            for (uint8_t axis = 0; axis < 3 && !capacity_full; ++axis) {
-                for (uint8_t dir = 0; dir < 2 && !capacity_full; ++dir) {
-                    float origin[3]{center.x, center.y, center.z};
-                    float extent[3]{half_extent.x, half_extent.y, half_extent.z};
-                    if (fallback_capture_near_ >= 0.f) {
-                        // An exterior eye sees the actual front face even on a pane
-                        // thinner than the capture near plane. Keep the opposite face
-                        // inside the card bounds used for spatial queries.
-                        const float padding = std::max(.001f, 8.f * std::numeric_limits<float>::epsilon() *
-                                                              std::abs(origin[axis]));
-                        const float shift = extent[axis] + fallback_capture_near_ + padding;
-                        origin[axis] += dir ? -shift : shift;
-                        extent[axis] += shift;
-                    }
-                    emit_card(math::v4{origin[0], origin[1], origin[2], 0.f},
-                              math::v4{extent[0], extent[1], extent[2], 0.f},
-                              static_cast<uint32_t>(axis) | (static_cast<uint32_t>(dir) << 8));
-                }
-                if (cards_.size() >= max_cards_) break;
-            }
+            visit_fallback(mesh, [&](const math::v4& center, const math::v4& extent,
+                                     u32 direction, float max_area, u32 face) {
+                if (!plan_fallback) ++fallback_candidates;
+                emit_card(center, extent, direction, max_area, face);
+            });
+            if (!lookup.card_count) ++fallback_empty_meshes;
         }
         if (capacity_full) ++capacity_truncated_meshes_;
 
@@ -640,6 +705,12 @@ bool CardGenerator::TryRebuildCardAllocation() {
         lookups_.push_back(lookup);
     }
 
+    const char* audit_env = std::getenv("PRIMAL_CPU_STALL_AUDIT");
+    if (plan_fallback || (audit_env && std::strcmp(audit_env, "1") == 0))
+        PRIMAL_LOG_STREAM(Info, "Render") << "[SC_FALLBACK_COVERAGE] candidates=" << fallback_candidates
+        << " atlas_misses=" << fallback_atlas_misses << " zero_card_meshes=" << fallback_empty_meshes
+        << " planned=" << (plan_fallback ? fallback_candidates : 0) << " placed=" << fallback_placed
+        << " max_card_misses=" << (fallback_candidates - fallback_placed - fallback_atlas_misses);
     card_count_ = static_cast<uint32_t>(cards_.size());
 
     // T8.13 P3: resolution distribution + packing audit

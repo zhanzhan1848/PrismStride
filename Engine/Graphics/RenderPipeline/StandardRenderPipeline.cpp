@@ -4108,7 +4108,10 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             // Rebind writes the shared culling staging buffers even before
             // asynchronous card registration succeeds. Preserve the old
             // snapshot and its retry flag until the previous copy completes.
-            if (frameCount_ && !DrainResourceSubmissions()) return false;
+            if (frameCount_) {
+                cpu_stall_audit::Scope phase("render.scene_drain");
+                if (!DrainResourceSubmissions()) return false;
+            }
             if (!scene_snapshot_->Rebind(scene, revision)) {
                 // A writer won the race during the drain. Retry lighting and
                 // extraction together without publishing the fallback camera.
@@ -4323,6 +4326,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                     }
                 }
                     if(surface_cache_pass_ && (world_lights_enabled_ || surface_cache_pass_->WantsGeometryFirstHit() || environment_visibility_module_ || (ddgi_pass_ && ddgi_pass_->UsesMeasuredVisibility()))) {
+                        cpu_stall_audit::Scope phase("render.scene_bvh_build");
                         std::vector<ray_geometry::InstanceInput> geometryInstances;
                         geometryInstances.reserve(instances.size());
                         for(u32 id=0;id<instances.size();++id) {
@@ -4333,7 +4337,8 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                             world_lights_enabled_ && !geometryInstances.empty())
                             scene_snapshot_->MarkFullRebuild(); // retry incomplete streamed geometry
                     }
-                    if (!cardGen.TryRebuildCardAllocation()) {
+                    if (cpu_stall_audit::Scope phase("render.scene_card_allocation");
+                        !cardGen.TryRebuildCardAllocation()) {
                         sc_registration_done_ = false;
                         surface_cache_pass_->InvalidateGeometryScene();
                         scene_snapshot_->MarkFullRebuild();

@@ -78,10 +78,18 @@ inline bool PlanCoverageCards(std::span<const CoverageCardRequest> requests,
     std::stable_sort(order.begin(),order.end(),[&](uint32_t a,uint32_t b) {return resolutions[a]>resolutions[b];});
     const uint32_t side=atlas/page;
     std::vector<uint8_t> occupied(uint64_t(side)*side,0);
+    // Equal-size squares visit the same grid in row-major order. No earlier
+    // cell can become free. Smaller squares start over to fill the gaps.
+    uint32_t previous_width=0;
+    uint64_t next_cell=0;
     for(uint32_t i:order) {
         uint32_t res=resolutions[i], width=res/page;
+        if(width!=previous_width) {previous_width=width;next_cell=0;}
+        const uint32_t columns=side/width;
         bool placed=false;
-        for(uint32_t y=0;y+width<=side && !placed;y+=width) for(uint32_t x=0;x+width<=side && !placed;x+=width) {
+        while(next_cell<uint64_t(columns)*columns && !placed) {
+            const auto cell=next_cell++;
+            const uint32_t x=uint32_t(cell%columns)*width, y=uint32_t(cell/columns)*width;
             bool free=true;
             for(uint32_t v=y;v<y+width && free;++v) for(uint32_t u=x;u<x+width;++u)
                 if(occupied[uint64_t(v)*side+u]) {free=false;break;}

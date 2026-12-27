@@ -355,6 +355,10 @@ int main() {
     for(const auto& pl:plan.placements) refined[pl.pool_index]=pl.resolution;
     check(refined[1]==64 && refined[2]==64 && refined[4]==64 && refined[0]==32 && refined[3]==32,
           "main-card rank refinement does not drop lower-rank coverage");
+    check(plan.placements.size()==5 && plan.placements[3].pool_index==0 && plan.placements[4].pool_index==3 &&
+          plan.placements[3].atlas_offset_x==64 && plan.placements[3].atlas_offset_y==64 &&
+          plan.placements[4].atlas_offset_x==96 && plan.placements[4].atlas_offset_y==64 && plan.cursor_y==128,
+          "smaller cards use the first unoccupied cells in row-major order");
     priority[1].projected_area=std::bit_cast<float>(0x7fc00000u);
     check(!PlanCoverageCards(priority,128,32,8,plan),"nonfinite coverage priority rejected");
     priority[1].projected_area=1.f;

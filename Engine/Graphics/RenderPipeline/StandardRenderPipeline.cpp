@@ -832,6 +832,15 @@ static rendergraph::RGResourceHandle BloomInput(rendergraph::RenderGraph& graph,
     return graph.ImportResource("BloomBlack", black, rhi::ResourceState::ShaderResource);
 }
 
+static nanite::SDFVoxelizationInput VoxelizationInput(const nanite::GPUDrivenDrawPipeline& draw,
+                                                     const RenderSceneSnapshot* snapshot) {
+    if (!snapshot) return {};
+    const char* tiles = std::getenv("PRIMAL_SDF_VOXEL_TILES");
+    if (tiles && std::strcmp(tiles, "0") == 0) return {};
+    const auto& instances = snapshot->GetInstanceData();
+    return {{instances.data(), instances.size()}, draw.GetVoxelizationMeshlets(*snapshot), draw.GetClusterMeshletIndices()};
+}
+
 // A12/T0.10: cheap scene identity hash — FNV-1a over each proxy's mesh/entity
 // ids and world translation bits. Not cryptographic; enough to reject loading
 // (or keep) a static probe cache that was baked for a different scene.
@@ -5815,7 +5824,8 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
                     for (u32 c = 0; c < globalSDF.GetConfig().cascade_count; ++c) {
                         if (globalSDF.CascadeNeedsVoxelization(c)) {
                             needed = true;
-                            globalSDF.DispatchVoxelization(ctx.cmdBuffer, c, data.buffer_index);
+                            globalSDF.DispatchVoxelization(ctx.cmdBuffer, c, data.buffer_index,
+                                VoxelizationInput(gpuDraw, data.scene_snapshot));
                         }
                     }
                     if (!needed) ctx.MarkNoDispatch();
@@ -9045,7 +9055,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
 
             for (u32 c = 0; c < globalSDF.GetConfig().cascade_count; ++c) {
                 if (globalSDF.CascadeNeedsVoxelization(c)) {
-                    globalSDF.DispatchVoxelization(cmd, c, cbIdx);
+                    globalSDF.DispatchVoxelization(cmd, c, cbIdx, VoxelizationInput(gpuDraw, scene_snapshot_.get()));
                     recorded_voxelization_ = true;
                 }
             }

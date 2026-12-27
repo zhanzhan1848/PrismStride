@@ -61,6 +61,7 @@ struct CascadeUniforms {
     uint     res_y;            // offset 20
     uint     res_z;            // offset 24
     uint     num_instances;    // offset 28
+    uint     tile_axis;        // offset 32, zero for full walk
 };
 
 // ============================================================================
@@ -134,7 +135,8 @@ kernel void voxelize_sdf(
     device const uint* meshlet_vertex_indices     [[buffer(3)]],
     device const uchar* meshlet_triangle_indices  [[buffer(4)]],
     device const ClusterMap* cluster_map          [[buffer(5)]],
-    device const InstanceData* instance_data      [[buffer(6)]]
+    device const InstanceData* instance_data      [[buffer(6)]],
+    device const uint* voxel_tiles                 [[buffer(7)]]
 )
 {
     uint3 resolution = uint3(cascade.res_x, cascade.res_y, cascade.res_z);
@@ -151,9 +153,25 @@ kernel void voxelize_sdf(
     // sentinel (1e9) — 1e10 aliased with it and sparse regions read as miss.
     float minDist = 1e6f;
 
-    for (uint instIdx = 0; instIdx < numInstances; ++instIdx) {
+    const uint axis = cascade.tile_axis;
+    uint cursor = 0, end = numInstances;
+    if (axis) {
+        const uint3 tile = tid / 4u;
+        const uint cell = tile.x + axis * (tile.y + axis * tile.z);
+        cursor = voxel_tiles[cell];
+        end = voxel_tiles[cell + 1];
+    }
+    while (cursor < end) {
         // Early out: can't get better than zero
         if (minDist <= 0.0f) break;
+        // Advance past the complete run before the per-voxel instance cull.
+        uint instIdx = cursor++, first = 0, count = 0;
+        if (axis) {
+            instIdx = voxel_tiles[instIdx];
+            count = voxel_tiles[cursor++];
+            first = cursor;
+            cursor += count;
+        }
         // CRITICAL: Use thread-local copy, NOT 'constant' reference.
         InstanceData inst = instance_data[instIdx];
 
@@ -171,13 +189,10 @@ kernel void voxelize_sdf(
 
         // Iterate clusters (meshlets) for this instance
         uint clusterStart = inst.cluster_start;
-        uint clusterCount = inst.cluster_count;
+        uint clusterCount = axis ? count : inst.cluster_count;
 
         for (uint c = 0; c < clusterCount; ++c) {
-            uint globalClusterIdx = clusterStart + c;
-            // Thread-local copies (NOT 'constant' references to 'device' data)
-            ClusterMap cmap = cluster_map[globalClusterIdx];
-            uint meshletIdx = cmap.globalMeshletIndex;
+            uint meshletIdx = axis ? voxel_tiles[first + c] : cluster_map[clusterStart + c].globalMeshletIndex;
 
             MeshletData meshlet = meshlets[meshletIdx];
 

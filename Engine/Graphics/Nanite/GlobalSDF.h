@@ -12,6 +12,9 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <span>
+
+namespace prism::graphics::rhi { struct RHIMeshlet; }
 
 namespace prism::graphics::nanite {
 
@@ -71,6 +74,13 @@ struct SDFVoxelizationResources {
     u32 num_instances{ 0 };
 };
 
+// Mirrors the buffers supplied for this dispatch. Never retain snapshot spans.
+struct SDFVoxelizationInput {
+    std::span<const InstanceData> instances;
+    std::span<const rhi::RHIMeshlet> meshlets;
+    std::span<const u32> cluster_meshlets;
+};
+
 class GlobalSDF {
 public:
     static GlobalSDF& Get();
@@ -117,7 +127,8 @@ public:
     /// If a data_provider_ is set (Strategy pattern), uses it instead of the legacy
     /// Nanite-meshlet vox_pipeline_. This is the path editor_mode uses.
     void DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_index);
-    void DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_index, u32 frame_slot);
+    void DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_index, u32 frame_slot,
+                              SDFVoxelizationInput input = {});
 
     bool IsVoxelizationReady() const;
 
@@ -163,7 +174,10 @@ private:
     struct VoxelizationSlot {
         rhi::DescriptorSetHandle set{rhi::handles::INVALID_DESCRIPTOR_SET};
         rhi::ResourceHandle uniforms{rhi::handles::INVALID_RESOURCE};
+        rhi::ResourceHandle tiles{rhi::handles::INVALID_RESOURCE};
+        u32 tile_capacity{};
     };
+    u32 UploadVoxelTiles(VoxelizationSlot& slot, const SDFCascade& cascade, SDFVoxelizationInput input);
     struct CascadeBindings {
         VoxelizationSlot frame[kFrameSlots];
         // The two storage textures of a mip are immutable for this cascade.
@@ -192,7 +206,7 @@ private:
     void MergeCascades();
 
     bool CreateMipPipeline();
-    void DispatchMipChain(rhi::RHICommandBuffer* cmd, u32 cascade_index);
+    bool DispatchMipChain(rhi::RHICommandBuffer* cmd, u32 cascade_index);
     void UpdateStats(u64 current_frame);
 
     bool AllocateTexture(rhi::ResourceHandle& handle, u32 resolution, u32 mip_levels);

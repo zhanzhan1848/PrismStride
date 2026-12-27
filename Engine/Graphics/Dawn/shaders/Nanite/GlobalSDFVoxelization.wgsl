@@ -15,6 +15,7 @@
 //   5: storage<read> array<u32>             — meshlet_triangle_indices (u32 per byte; C++ repacks u8→u32)
 //   6: storage<read> array<ClusterMap>      — cluster index map
 //   7: storage<read> array<InstanceData>    — instance descriptors
+//   8: storage<read> array<u32>             — tile offsets and ordered meshlet runs
 
 struct CascadeUniforms {
     // xyz = cascade origin, w = voxel_size. Matches C++ CascadeUniformsCB
@@ -22,6 +23,7 @@ struct CascadeUniforms {
     origin: vec4<f32>,
     // res_x, res_y, res_z, num_instances. vec4<u32> keeps 16-byte uniform stride.
     params: vec4<u32>,
+    tiles: vec4<u32>, // x = tiles per axis, zero for full walk
 };
 
 // Matches C++ InstanceData (RenderSceneSnapshot.h:19-34, sizeof == 192).
@@ -108,6 +110,84 @@ fn point_to_triangle_distance(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>, c: vec3<
 @group(0) @binding(5) var<storage, read> meshlet_triangle_indices: array<u32>;
 @group(0) @binding(6) var<storage, read> cluster_map: array<ClusterMap>;
 @group(0) @binding(7) var<storage, read> instance_data: array<InstanceData>;
+@group(0) @binding(8) var<storage, read> voxel_tiles: array<u32>;
+
+fn meshlet_distance(meshlet_idx: u32, inst: InstanceData, inst_max_scale: f32,
+                    voxel_pos: vec3<f32>, voxel_size: f32, best: f32) -> f32 {
+    var min_dist = best;
+    let meshlet = meshlets[meshlet_idx];
+
+    // Reconstruct meshlet center & radius (RHIMeshlet.h:7-19).
+    // center = (cone1.w, cone2.x, cone2.y), radius = cone2.z.
+    let meshlet_center = vec3<f32>(meshlet.cone1.w, meshlet.cone2.x, meshlet.cone2.y);
+    let meshlet_radius = meshlet.cone2.z * inst_max_scale;
+
+    // Transform meshlet center to world space.
+    let world_center = inst.world_matrix * vec4<f32>(meshlet_center, 1.0);
+    let dist_to_meshlet = length(voxel_pos - world_center.xyz) - meshlet_radius;
+    if (dist_to_meshlet > voxel_size * 2.0) { return min_dist; }
+
+    let tri_offset = meshlet.header.y;   // bytes (matches metal)
+    let tri_count = meshlet.header.w;
+    let vert_offset = meshlet.header.x;
+
+    for (var t: u32 = 0u; t < tri_count; t++) {
+        // meshlet_triangle_indices is bound as array<u32> but the C++ data
+        // is u8 per byte (RHIMeshAsset.h:49 utl::vector<u8>). Read individual
+        // bytes via word/shift math — avoids C++ repack.
+        let base_byte = tri_offset + t * 3u;
+        let w0 = base_byte / 4u;
+        let w1 = (base_byte + 1u) / 4u;
+        let w2 = (base_byte + 2u) / 4u;
+        let i0 = (meshlet_triangle_indices[w0] >> ((base_byte % 4u) * 8u)) & 0xFFu;
+        let i1 = (meshlet_triangle_indices[w1] >> (((base_byte + 1u) % 4u) * 8u)) & 0xFFu;
+        let i2 = (meshlet_triangle_indices[w2] >> (((base_byte + 2u) % 4u) * 8u)) & 0xFFu;
+
+        let gi0 = meshlet_vertex_indices[vert_offset + i0];
+        let gi1 = meshlet_vertex_indices[vert_offset + i1];
+        let gi2 = meshlet_vertex_indices[vert_offset + i2];
+
+        // Vertex positions are packed_float3 (12 bytes/vertex) → array<f32> view.
+        let lp0 = vec3<f32>(vertex_positions[gi0 * 3u], vertex_positions[gi0 * 3u + 1u], vertex_positions[gi0 * 3u + 2u]);
+        let lp1 = vec3<f32>(vertex_positions[gi1 * 3u], vertex_positions[gi1 * 3u + 1u], vertex_positions[gi1 * 3u + 2u]);
+        let lp2 = vec3<f32>(vertex_positions[gi2 * 3u], vertex_positions[gi2 * 3u + 1u], vertex_positions[gi2 * 3u + 2u]);
+
+        let wp0 = (inst.world_matrix * vec4<f32>(lp0, 1.0)).xyz;
+        let wp1 = (inst.world_matrix * vec4<f32>(lp1, 1.0)).xyz;
+        let wp2 = (inst.world_matrix * vec4<f32>(lp2, 1.0)).xyz;
+
+        let d = point_to_triangle_distance(voxel_pos, wp0, wp1, wp2);
+        min_dist = min(min_dist, d);
+    }
+    return min_dist;
+}
+
+fn instance_distance(inst_idx: u32, voxel_pos: vec3<f32>, voxel_size: f32, best: f32,
+                     tiled: bool, first: u32, count: u32) -> f32 {
+    var min_dist = best;
+    let inst = instance_data[inst_idx];
+
+    // Instance bounding sphere cull (matches metal:159-161).
+    let inst_center = vec3<f32>(inst.bounds_center_x, inst.bounds_center_y, inst.bounds_center_z);
+    let to_center = voxel_pos - inst_center;
+    let dist_to_bounds = length(to_center) - inst.bounds_radius;
+    if (dist_to_bounds > voxel_size * 4.0) { return min_dist; }
+
+    // B12: meshlet radius is local-space; scale by the instance's max axis
+    // scale so uniformly-scaled instances are not over-culled.
+    let inst_max_scale = max(max(length(inst.world_matrix[0].xyz), length(inst.world_matrix[1].xyz)), length(inst.world_matrix[2].xyz));
+
+    if (tiled) {
+        for (var c = 0u; c < count; c++) {
+            min_dist = meshlet_distance(voxel_tiles[first + c], inst, inst_max_scale, voxel_pos, voxel_size, min_dist);
+        }
+    } else {
+        for (var c = 0u; c < inst.meta0.w; c++) {
+            min_dist = meshlet_distance(cluster_map[inst.meta0.z + c].data.x, inst, inst_max_scale, voxel_pos, voxel_size, min_dist);
+        }
+    }
+    return min_dist;
+}
 
 @compute @workgroup_size(4, 4, 4)
 fn voxelize_sdf(@builtin(global_invocation_id) tid: vec3<u32>) {
@@ -124,73 +204,25 @@ fn voxelize_sdf(@builtin(global_invocation_id) tid: vec3<u32>) {
     // sentinel (1e9) — 1e10 aliased with it and sparse regions read as miss.
     var min_dist = 1.0e6;
 
-    for (var inst_idx: u32 = 0u; inst_idx < num_instances; inst_idx++) {
-        if (min_dist <= 0.0) { break; }
-
-        let inst = instance_data[inst_idx];
-
-        // Instance bounding sphere cull (matches metal:159-161).
-        let inst_center = vec3<f32>(inst.bounds_center_x, inst.bounds_center_y, inst.bounds_center_z);
-        let to_center = voxel_pos - inst_center;
-        let dist_to_bounds = length(to_center) - inst.bounds_radius;
-        if (dist_to_bounds > voxel_size * 4.0) { continue; }
-
-        let cluster_start = inst.meta0.z;
-        let cluster_count = inst.meta0.w;
-
-        // B12: meshlet radius is local-space; scale by the instance's max axis
-        // scale so uniformly-scaled instances are not over-culled.
-        let inst_max_scale = max(max(length(inst.world_matrix[0].xyz), length(inst.world_matrix[1].xyz)), length(inst.world_matrix[2].xyz));
-
-        for (var c: u32 = 0u; c < cluster_count; c++) {
-            let global_cluster_idx = cluster_start + c;
-            let cmap = cluster_map[global_cluster_idx];
-            let meshlet_idx = cmap.data.x;
-
-            let meshlet = meshlets[meshlet_idx];
-
-            // Reconstruct meshlet center & radius (RHIMeshlet.h:7-19).
-            // center = (cone1.w, cone2.x, cone2.y), radius = cone2.z.
-            let meshlet_center = vec3<f32>(meshlet.cone1.w, meshlet.cone2.x, meshlet.cone2.y);
-            let meshlet_radius = meshlet.cone2.z * inst_max_scale;
-
-            // Transform meshlet center to world space.
-            let world_center = inst.world_matrix * vec4<f32>(meshlet_center, 1.0);
-            let dist_to_meshlet = length(voxel_pos - world_center.xyz) - meshlet_radius;
-            if (dist_to_meshlet > voxel_size * 2.0) { continue; }
-
-            let tri_offset = meshlet.header.y;   // bytes (matches metal)
-            let tri_count = meshlet.header.w;
-            let vert_offset = meshlet.header.x;
-
-            for (var t: u32 = 0u; t < tri_count; t++) {
-                // meshlet_triangle_indices is bound as array<u32> but the C++ data
-                // is u8 per byte (RHIMeshAsset.h:49 utl::vector<u8>). Read individual
-                // bytes via word/shift math — avoids C++ repack.
-                let base_byte = tri_offset + t * 3u;
-                let w0 = base_byte / 4u;
-                let w1 = (base_byte + 1u) / 4u;
-                let w2 = (base_byte + 2u) / 4u;
-                let i0 = (meshlet_triangle_indices[w0] >> ((base_byte % 4u) * 8u)) & 0xFFu;
-                let i1 = (meshlet_triangle_indices[w1] >> (((base_byte + 1u) % 4u) * 8u)) & 0xFFu;
-                let i2 = (meshlet_triangle_indices[w2] >> (((base_byte + 2u) % 4u) * 8u)) & 0xFFu;
-
-                let gi0 = meshlet_vertex_indices[vert_offset + i0];
-                let gi1 = meshlet_vertex_indices[vert_offset + i1];
-                let gi2 = meshlet_vertex_indices[vert_offset + i2];
-
-                // Vertex positions are packed_float3 (12 bytes/vertex) → array<f32> view.
-                let lp0 = vec3<f32>(vertex_positions[gi0 * 3u], vertex_positions[gi0 * 3u + 1u], vertex_positions[gi0 * 3u + 2u]);
-                let lp1 = vec3<f32>(vertex_positions[gi1 * 3u], vertex_positions[gi1 * 3u + 1u], vertex_positions[gi1 * 3u + 2u]);
-                let lp2 = vec3<f32>(vertex_positions[gi2 * 3u], vertex_positions[gi2 * 3u + 1u], vertex_positions[gi2 * 3u + 2u]);
-
-                let wp0 = (inst.world_matrix * vec4<f32>(lp0, 1.0)).xyz;
-                let wp1 = (inst.world_matrix * vec4<f32>(lp1, 1.0)).xyz;
-                let wp2 = (inst.world_matrix * vec4<f32>(lp2, 1.0)).xyz;
-
-                let d = point_to_triangle_distance(voxel_pos, wp0, wp1, wp2);
-                min_dist = min(min_dist, d);
-            }
+    // Keep the full walk separate so its inner loop still uses a direct
+    // cluster-map load on MoltenVK.
+    let axis = cascade.tiles.x;
+    if (axis == 0u) {
+        for (var i = 0u; i < num_instances; i++) {
+            if (min_dist <= 0.0) { break; }
+            min_dist = instance_distance(i, voxel_pos, voxel_size, min_dist, false, 0u, 0u);
+        }
+    } else {
+        let tile = tid / 4u;
+        let cell = tile.x + axis * (tile.y + axis * tile.z);
+        var cursor = voxel_tiles[cell];
+        let end = voxel_tiles[cell + 1u];
+        while (cursor < end) {
+            if (min_dist <= 0.0) { break; }
+            let i = voxel_tiles[cursor];
+            let count = voxel_tiles[cursor + 1u];
+            min_dist = instance_distance(i, voxel_pos, voxel_size, min_dist, true, cursor + 2u, count);
+            cursor += count + 2u;
         }
     }
 

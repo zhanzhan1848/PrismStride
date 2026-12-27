@@ -503,6 +503,11 @@ public:
     rhi::ResourceHandle GetClusterMapBuffer() const { return cluster_map_buffer_; }
     // cluster map 条目数（PassDebugView 的 ClusterID/MeshID 反查扫描上限）。
     u32 GetClusterMapEntryCount() const { return cluster_map_entry_count_; }
+    std::span<const rhi::RHIMeshlet> GetVoxelizationMeshlets(const RenderSceneSnapshot& snapshot) const {
+        if (!batching_enabled_ || HasMergedSkinning() || instance_pose_ != snapshot.GetDepthIdentity() ||
+            !GetCullingMeshletCount(snapshot) || cpu_meshlet_cache_.size() != total_meshlet_count_) return {};
+        return {cpu_meshlet_cache_.data(), cpu_meshlet_cache_.size()};
+    }
     std::span<const u32> GetClusterMeshletIndices() const {
         if (!cpu_cluster_meshlets_valid_) return {};
         return {cpu_cluster_meshlets_.data(), cpu_cluster_meshlets_.size()};

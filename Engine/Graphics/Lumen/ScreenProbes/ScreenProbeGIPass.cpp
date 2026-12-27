@@ -2529,9 +2529,8 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
                     }
                     // --- 2a: HZB near-field (optional first stage) ---
                     if (hzbReady) {
-                        // Infer the descriptor count: importance sampling adds a
-                        // sixth binding after the original five HZB resources;
-                        // P2 adds the compactList map (dummy when tier3 off).
+                        // Only Vulkan and D3D12 declare compactList, even when
+                        // tier 3 is off and the binding uses the dummy buffer.
                         const DescriptorData hzbParams[] = {
                             {0, DescriptorType::SampledImage, hzb_texture_},
                             {splitIsVk ? 1u : 0u, DescriptorType::StorageBuffer, probe_positions_buffer_[frameIdx]},
@@ -2542,8 +2541,7 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
                             {6, DescriptorType::StorageBuffer,
                                 tier3_enabled_ ? compact_list_buffer_ : dummy_buffer_},
                         };
-                        UpdateDescriptorSet(device_, hzb_trace_ds_[frameIdx], hzbParams,
-                                            static_cast<uint32_t>(std::size(hzbParams)));
+                        UpdateDescriptorSet(device_, hzb_trace_ds_[frameIdx], hzbParams, splitIsVk ? 7u : 6u);
                         cmd->RequireBufferState(hit_distance_buffer_, ResourceState::UnorderedAccess);
                         cmd->BindComputePipeline(hzb_trace_pipeline_);
                         const DescriptorSetHandle sets[] = { hzb_trace_ds_[frameIdx] };

@@ -302,7 +302,7 @@ namespace prism::content
 			// keeps the canonical elements_type. T4.2: card_bake_flag (0x20)
 			// stripped the same way; the "CDBK" section is read below.
 			// T4.3: sdf_signed_flag (0x40) recorded into the SDF data.
-			asset.elements_type = raw_elem_type & ~(lightmap_uv_flag | card_bake_flag | sdf_signed_flag);
+			asset.SetCookedElementsType(raw_elem_type);
 			const bool has_lightmap_uvs{ (raw_elem_type & lightmap_uv_flag) != 0 };
 			const bool has_card_bake{ (raw_elem_type & card_bake_flag) != 0 };
 			asset.sdf.signed_encoding = (raw_elem_type & sdf_signed_flag) ? u8(1) : u8(0);
@@ -1695,7 +1695,10 @@ namespace prism::content
         std::scoped_lock lock{geometry_mutex, rhi_mesh_mutex};
         const auto mesh = first_rhi_mesh_locked(geometry);
         const auto i = mesh_surfaces.find(mesh);
-        return i != mesh_surfaces.end() ? i->second : MeshSurfaceBinding{};
+        auto binding = i != mesh_surfaces.end() ? i->second : MeshSurfaceBinding{};
+        // Normalized geometry can declare the basis without a material table.
+        if (rhi_mesh_assets.is_valid(mesh)) binding.hasTangentFrame = rhi_mesh_assets[mesh].has_tangent_frame;
+        return binding;
     }
 
     std::shared_ptr<const graphics::WorldSurfaceMaterial> get_mesh_surface(id::id_type geometry)

@@ -58,8 +58,8 @@ def fixture_env(gallery):
     env = dict(os.environ, PRIMAL_PRESENT_DIAG='1', PRIMAL_TONE_ADAPT='0', PRIMAL_TONE_EV='0',
                PRIMAL_RENDER_SCALE='.5')
     if gallery:
-        # The project is cooked from the pinned SponzaTangentFrames model.
-        env['PRIMAL_VK_TANGENT_FRAME'] = '1'
+        # Exercise the cooked mesh flags, including the two unmarked boxes.
+        env.pop('PRIMAL_VK_TANGENT_FRAME', None)
         for key in ('PRIMAL_DDGI_GATHER_BASE', 'PRIMAL_DDGI_GATHER_BASE_DIV',
                     'PRIMAL_DDGI_FULL_RES_GATHER', 'PRIMAL_METAL_GATHER_GEOMETRY'):
             env.pop(key, None)

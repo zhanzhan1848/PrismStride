@@ -608,8 +608,6 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadRenderItemData(rhi::RHIDevi
              const bool hasCardBake = (elementsType & 0x20) != 0;
              // T4.3: bit 0x40 = SDF data is signed-distance packed.
              const bool hasSdfSigned = (elementsType & 0x40) != 0;
-             elementsType &= ~0x70u;
-             (void)elementsType;
              (void)primitiveTopology;
 
              
@@ -673,7 +671,7 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadRenderItemData(rhi::RHIDevi
              meshAsset.index_size = indexSize;
              meshAsset.num_vertices = vertexCount;
              meshAsset.num_indices = indexCount;
-             meshAsset.elements_type = elementsType;
+             meshAsset.SetCookedElementsType(elementsType);
              
              // Copy position buffer (12 bytes per vertex)
              meshAsset.position_buffer.resize(positionSize);
@@ -1435,9 +1433,6 @@ ImportedResources SceneDataAdapter::ImportResources(const void* data, u32 size) 
             const bool hasLightmapUV = (elementsType & 0x10) != 0;
             // T4.2: bit 0x20 flags the card bake ("CDBK") section.
             const bool hasCardBake = (elementsType & 0x20) != 0;
-            // T4.3: bit 0x40 = SDF data signed-distance encoding.
-            elementsType &= ~0x70u;
-            (void)elementsType;
 
             u32 positionSize = 12 * vertexCount;
             u32 elementBufferSize = elementSize * vertexCount;
@@ -1470,7 +1465,7 @@ ImportedResources SceneDataAdapter::ImportResources(const void* data, u32 size) 
             meshAsset.index_size = indexSize;
             meshAsset.num_vertices = vertexCount;
             meshAsset.num_indices = indexCount;
-            meshAsset.elements_type = elementsType;
+            meshAsset.SetCookedElementsType(elementsType);
             meshAsset.position_buffer.resize(positionSize);
             memcpy(meshAsset.position_buffer.data(), posPtr, positionSize);
             meshAsset.element_buffer.resize(elementBufferSize);
@@ -1767,7 +1762,6 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadPipelineFormat(
             // does not parse SDF sections — masked off for canonical type only.
             const bool hasSdfSigned = (elemType & 0x40) != 0;
             (void)hasSdfSigned;
-            elemType &= ~0x70u;
             u32 vertCount = readU32();
             u32 idxSize = readU32();
             u32 idxCount = readU32();
@@ -1935,7 +1929,7 @@ utl::vector<SceneDataMeshInfo> SceneDataAdapter::LoadPipelineFormat(
             meshAsset.index_size = idxSize;
             meshAsset.num_vertices = vertCount;
             meshAsset.num_indices = idxCount;
-            meshAsset.elements_type = elemType;
+            meshAsset.SetCookedElementsType(elemType);
             meshAsset.card_bake.cards = std::move(bakedCards);
             meshAsset.card_bake.surfels = std::move(bakedSurfels);
             meshAsset.position_buffer.resize(posSize);

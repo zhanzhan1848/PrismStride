@@ -117,6 +117,7 @@ namespace prism::content
         u32 slot{u32_invalid_id};
         u32 slotCount{};
         std::shared_ptr<const graphics::WorldSurfaceMaterial> surface;
+        bool hasTangentFrame{};
     };
     // FBX addresses the header directly. OBJ/glTF use a name hash, with
     // zero reserved for a primitive without a material.

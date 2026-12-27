@@ -24,11 +24,11 @@ EDGES = (('equator', .6, (32587, 65535), (-361, 65535, 0)),
          ('invalid', -.6, (0xDA83, 0xDA83), (0, 0, -1)))
 
 
-def quad(u_sign, edge=None):
+def quad(u_sign, edge=None, *, tangent_frame=False):
     # Face the camera (-Z). In the authored frame dP/dU = +/-X and dP/dV = -Y.
     corners = [(-1, 1), (1, 1), (1, -1), (-1, 1), (1, -1), (-1, -1)]
     body = bytearray(tile(group=2, n=2)[16:])
-    pack_into('<II', body, 12, 20, 3)  # static_normal_texture
+    pack_into('<II', body, 12, 20, 3 | (0x80 if tangent_frame else 0))  # static_normal_texture
     elements = bytearray()
     for i, (x, y) in enumerate(corners):
         # Tilt the edge panels towards +Y so both +Y and -Z face the eye.
@@ -54,10 +54,12 @@ def fixture(root):
     scene = '# primal-runtime-scene v2\n' + entity('camera', '0 0 -5', 'camera 0 52 0.1 80 1')
     scene += entity('lamp', '0 -4 -4', 'light 1 4000 1 1 1 12 0 0 1 v2_rad_half 0 1')
     for u in (1, -1):
-        (root / f'quad{u}.mesh').write_bytes(quad(u))
+        # Same normal texture, explicit mesh basis instead of a material slot.
+        (root / f'quad{u}.mesh').write_bytes(quad(u, tangent_frame=u < 0))
     for name, u, sx in CELLS:
+        binding = 'tex_material 0 1' if u > 0 else 'tex 1'
         scene += entity(name, f'{-1.125*u} {1.125*sx} 0',
-                        f'scl {sx} 1 2\nmesh "quad{u}.mesh"\ntex_material 0 1 "tilt.texture"')
+                        f'scl {sx} 1 2\nmesh "quad{u}.mesh"\n{binding} "tilt.texture"')
     for name, y, xy, _ in EDGES:
         (root / f'{name}.mesh').write_bytes(quad(1, xy))
         scene += entity(name, f'0 {y} 0', f'scl .18 .18 .18\nmesh "{name}.mesh"')
@@ -138,6 +140,7 @@ def verify(root):
                 abs(world[13] - 1.125*sx) < 1e-4, f'Unexpected world transform for {name}')
         material = rows[cid]['draw_material']
         require(unpack_from('<I', table, 48*material + 4)[0] == 1, f'Missing normal layer for {name}')
+        require(unpack_from('<I', table, 48*material + 44)[0] & 8, f'Missing tangent frame for {name}')
         offset = 4 * (int(SIZE[1]/2 - SIZE[1]*scale*sx)*SIZE[0] + int(SIZE[0]/2 - SIZE[1]*scale*u))
         results[name] = dict(measure(histograms[cid], tilted_normal(u, sx)), cluster=cid,
                              final=list(final[offset:offset+3]))
@@ -162,6 +165,7 @@ if __name__ == '__main__':
     root = args.output.resolve()
     root.mkdir(parents=True)
     env = fixture_env(False)
+    env.pop('PRIMAL_VK_TANGENT_FRAME', None)
     env.pop('LUMEN_COMPARE_TEXTURE_ROIS', None)
     env.update(PRIMAL_RENDER_SCALE='1', LUMEN_COMPARE_DIR=str(root / 'draw'), LUMEN_COMPARE_FRAMES='1',
                LUMEN_COMPARE_CULL_STAGES='1', LUMEN_COMPARE_PASSES=(

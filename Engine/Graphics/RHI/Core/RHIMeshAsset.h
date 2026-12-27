@@ -88,6 +88,14 @@ namespace prism::graphics::rhi
         u32 lod_id;
         u32 material_idx;
         f32 lod_threshold;
+        bool has_tangent_frame{false};
+
+        void SetCookedElementsType(u32 type) {
+            // The upper nibble describes UVs, cards, signed SDF and the
+            // packed tangent basis. It is not part of the vertex layout.
+            elements_type = type & ~0xf0u;
+            has_tangent_frame = (type & 0x80u) != 0;
+        }
         
         // Immutable runtime BLAS, shared across instances and asset snapshots.
         std::shared_ptr<const ray_geometry::MeshBLAS> triangle_blas;

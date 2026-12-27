@@ -199,6 +199,18 @@ def decode(directory, report, require_emission=False, *, ssr_backend=None, galle
         eligible += passed * size
         start += size
     require(start == refs, 'Instance ranges do not cover all cluster references')
+    if gallery:
+        # The step and portal reuse gallery textures on ordinary built-in boxes.
+        # The material row must retain the geometry's tangent convention.
+        _, data = read('GI.GBuffer', 'draw-material-rows')
+        materials = list(struct.iter_unpack('<12I', data))
+        mapped = [materials[r['draw_material']] for r in rows if r['cluster_count']]
+        tagged = [m[1] for m in mapped if m[11] & 8]
+        legacy = [m[1] for m in mapped if m[1] != 0xffffffff and not (m[11] & 8)]
+        require(len(tagged) == 392 and all(0 < layer < 0xffffffff for layer in tagged)
+                and len(legacy) == 2 and set(legacy) <= set(tagged),
+                'Expected 392 gallery normal maps and two unmarked instances sharing their layers')
+        report['tangent_frames'] = dict(qualified=len(tagged), shared_legacy_layers=legacy)
 
     before, after, final = [words('cluster-visibility', expanded * 12, stage, capacity=refs * 12) for stage in
                             ('Culling.AfterExpansion', 'Culling.AfterOcclusion', 'Culling.Result')]

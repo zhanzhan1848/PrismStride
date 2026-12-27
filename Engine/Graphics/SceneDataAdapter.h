@@ -37,6 +37,7 @@ struct SceneDataMeshInfo {
 
     // 🔥 NEW: GPU Material Registry MaterialID (for GPU-driven rendering)
     prism::id::id_type gpuMaterialId{prism::id::invalid_id};
+    bool hasTangentFrame{false}; // Keep the geometry convention across texture replacements.
 };
 
 // Phase 4: Resource import result — content IDs only, no GPU objects

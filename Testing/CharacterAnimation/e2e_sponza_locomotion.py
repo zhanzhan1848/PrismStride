@@ -49,12 +49,16 @@ def check_cooked_sponza(project, reference, groups, entities):
         assert renderer["MeshGuid"] == meta["Guid"] and meta["IsValid"], name
         assert model["materials"] == [{"name": name, "diffuse": diffuse, "normal": normal}], name
         assert model["mesh"] == f"{stem}.mesh" and model["submeshes"] == [m for _, m in bodies], name
-        # The normalized LOD envelope changes, but every source body including
-        # index buffers, meshlets, cards and SDFs must be present and unmodified.
+        # The pinned tangent fixture sets one metadata bit. Compare all other
+        # bytes, including every vertex, index, meshlet, card and SDF.
         with (content / model["mesh"]).open("rb") as mesh:
             assert struct.unpack("<IfII", mesh.read(16)) == (1, -1., len(bodies), sum(len(b) for b, _ in bodies)), name
             for body, child in bodies:
-                assert mesh.read(len(body)) == body, (name, child["name"])
+                cooked = bytearray(mesh.read(len(body)))
+                flag = 16 + len(child["name"].encode("utf-8"))
+                assert cooked[flag] == body[flag] | 0x80, (name, child["name"])
+                cooked[flag] = body[flag]
+                assert cooked == body, (name, child["name"])
                 parts += 1
                 triangles += child["index_count"] // 3
             assert not mesh.read(1), name

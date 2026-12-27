@@ -61,6 +61,7 @@ struct PackedMeshView {
     // T4.3: elements_type::sdf_signed_flag — the mesh's SDF data array is a
     // signed distance (pack_float<16>(dist + max_dim, 0, 2*max_dim)).
     bool                        sdf_signed{false};
+    bool                        has_tangent_frame{false};
 
     // SDF data is shallow-copied; reader does NOT walk into sdf.data/voxels/
     // vector_field arrays because Phase 1 validation doesn't need them.

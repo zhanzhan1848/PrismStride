@@ -821,7 +821,7 @@ bool GPUDrivenDrawPipeline::BeginWorldMaterials(const std::array<u32, 3>& counts
 
 u32 GPUDrivenDrawPipeline::RegisterContentMaterial(const std::array<u32, 3>& textureIds,
                                                    std::shared_ptr<const WorldSurfaceMaterial> surface,
-                                                   bool slotTextures) {
+                                                   bool hasTangentFrame) {
     std::array<rhi::ResourceHandle, 3> handles;
     bool resolved = true;
     bool textured = false;
@@ -845,7 +845,7 @@ u32 GPUDrivenDrawPipeline::RegisterContentMaterial(const std::array<u32, 3>& tex
         if (cutout) surface = std::move(cutout);
         else flags = GPUMaterialRegistry::kMaterialAlphaClipFlag;
     }
-    if (slotTextures && textureIds[1] != id::invalid_id)
+    if (hasTangentFrame && textureIds[1] != id::invalid_id)
         flags |= GPUMaterialRegistry::kMaterialTangentFrameFlag;
 
     // Meshes can share baked textures while retaining independent emission and opacity.

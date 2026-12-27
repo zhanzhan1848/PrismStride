@@ -48,7 +48,7 @@ public:
     // Opaque albedo alpha stores 1 - emission weight for tagged textures only.
     static constexpr uint32_t kMaterialEmissionMaskFlag = 0x2u;
     static constexpr uint32_t kMaterialAlphaClipFlag = 0x4u;
-    // Explicit material-slot normal maps use independent tangent Z and handedness bits.
+    // Qualified meshes and explicit material slots use independent tangent Z and handedness bits.
     static constexpr uint32_t kMaterialTangentFrameFlag = 0x8u;
     static constexpr uint32_t kMaterialVTIdShift = 4;
     static constexpr uint32_t kMaterialVTIdMask = 0xFu;

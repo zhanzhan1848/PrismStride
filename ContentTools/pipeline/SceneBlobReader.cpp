@@ -284,10 +284,13 @@ bool ReadNextPackedMesh(const u8*& cursor_in, const u8* end, PackedMeshView& out
         (out.elements_type & elements::elements_type::card_bake_flag) != 0;
     out.sdf_signed =
         (out.elements_type & elements::elements_type::sdf_signed_flag) != 0;
+    out.has_tangent_frame =
+        (out.elements_type & elements::elements_type::tangent_frame_flag) != 0;
     out.elements_type = (elements::elements_type::type)
         (out.elements_type & ~(elements::elements_type::lightmap_uv_flag |
                                elements::elements_type::card_bake_flag |
-                               elements::elements_type::sdf_signed_flag));
+                               elements::elements_type::sdf_signed_flag |
+                               elements::elements_type::tangent_frame_flag));
 
     // Buffers
     if (!c.read_bytes(out.position_buffer, (size_t)12 * out.num_vertices)) {

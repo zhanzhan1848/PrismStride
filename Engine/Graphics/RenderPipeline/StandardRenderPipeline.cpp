@@ -4910,9 +4910,12 @@ id::id_type StandardRenderPipeline::RegisterMeshPart(id::id_type geometry_conten
     u32 gpu_material_id = 0;
     if (slot != (u32)-1) {
         auto& draw = nanite::GPUDrivenDrawPipeline::Get();
+        bool hasTangentFrame = false;
         if (UsesWorldSurfaceMaterials()) {
+            const auto binding = content::get_mesh_surface_binding(geometry_content_id);
+            hasTangentFrame = requireTextures || binding.hasTangentFrame;
             gpu_material_id = draw.RegisterContentMaterial({albedo_id, normal_id, orm_id},
-                                                          content::get_mesh_surface(geometry_content_id), requireTextures);
+                                                          binding.surface, hasTangentFrame);
         } else if (texture_count) {
             gpu_material_id = draw.RegisterContentMaterial({albedo_id, normal_id, orm_id}, nullptr);
         }
@@ -4925,6 +4928,7 @@ id::id_type StandardRenderPipeline::RegisterMeshPart(id::id_type geometry_conten
         }
         if (auto* mi = forward_renderer_->GetMeshInfoMutable(slot)) {
             mi->gpuMaterialId = gpu_material_id;
+            mi->hasTangentFrame = hasTangentFrame;
         }
     }
 
@@ -5014,7 +5018,8 @@ bool StandardRenderPipeline::UpdateMeshPartTextures(id::id_type eid, const id::i
     auto* info = forward_renderer_->GetMeshInfoMutable(slot);
     auto& draw = nanite::GPUDrivenDrawPipeline::Get();
     const auto next = draw.RegisterContentMaterial({textureIds[0], textureIds[1], textureIds[2]},
-        UsesWorldSurfaceMaterials() ? content::get_mesh_surface(info->meshEntityId) : nullptr);
+        UsesWorldSurfaceMaterials() ? content::get_mesh_surface(info->meshEntityId) : nullptr,
+        info->hasTangentFrame);
     if (next == id::invalid_id) {
         const id::id_type previous[]{mat.albedo_texture(), mat.normal_texture(), mat.orm_texture()};
         forward_renderer_->ReplaceMeshTextures(eid, previous);

@@ -25,11 +25,15 @@ def pack_string(value):
     return struct.pack("<I", len(text)) + text
 
 
+def sponza_assets():
+    return json.loads((ROOT / "asset-manifests/sponza.json").read_text())["assets"]
+
+
 def read_sponza(path):
     # Split the existing reference at material boundaries while preserving every
     # packed vertex, triangle, meshlet, card and SDF segment.
     data = path.read_bytes()
-    expected = next(asset["sha256"] for asset in json.loads((ROOT / "asset-manifests/sponza.json").read_text())["assets"]
+    expected = next(asset["sha256"] for asset in sponza_assets()
                     if Path(asset["path"]).name == path.name)
     if hashlib.sha256(data).hexdigest() != expected:
         raise ValueError(f"Reference Sponza does not match its manifest: {path}")
@@ -169,6 +173,7 @@ def make_project(reference, project, scratch):
     from PIL import Image
 
     groups, floor_y, source_hash = read_sponza(reference)
+    tangent_frame = any(a["id"] == "sponza-tangent" and a["sha256"] == source_hash for a in sponza_assets())
     content = project / "Content" / "Sponza"
     scenes = project / "Scenes"
     content.mkdir(parents=True, exist_ok=True)
@@ -197,11 +202,19 @@ def make_project(reference, project, scratch):
             continue
         stem = f"sponza-{number:02}"
         mesh = content / f"{stem}.mesh"
-        # Engine normalized single-LOD container. Keep the original bodies verbatim.
+        # Only the verified tangent source declares independent handedness and
+        # tangent Z. The same textures are also used on unrelated room meshes.
         with mesh.open("wb") as out:
             out.write(struct.pack("<IfII", 1, -1.0, len(bodies), sum(len(body) for body, _ in bodies)))
             for body, _ in bodies:
-                out.write(body)
+                if not tangent_frame:
+                    out.write(body)
+                    continue
+                flags_at = 16 + struct.unpack_from("<I", body)[0]  # name, LOD, material, stride
+                flags = struct.unpack_from("<I", body, flags_at)[0]
+                out.write(body[:flags_at])
+                out.write(struct.pack("<I", flags | 0x80))
+                out.write(body[flags_at + 4:])
         model = mesh.with_suffix(".model.json")
         save(model, {"version": 1, "source": reference.name, "mesh": mesh.name,
                     "materials": [{"name": name, "diffuse": diffuse, "normal": normal}],

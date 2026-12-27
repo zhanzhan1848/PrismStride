@@ -63,6 +63,10 @@ namespace prism::tools {
 				// bit off and record it next to the parsed sdf_data. Old
 				// blobs (bit clear) decode unchanged.
 				sdf_signed_flag					= 0x40,
+
+				// Metadata only. Packed signs use bit 0 for handedness,
+				// bit 1 for normal Z and bit 2 for tangent Z.
+				tangent_frame_flag				= 0x80,
 			};
 		};
 

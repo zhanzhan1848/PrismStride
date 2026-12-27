@@ -179,7 +179,7 @@ public sealed class SceneRuntimeSynchronizerTests
     private static void RunSponza(Action<SceneRuntimeSynchronizer, NativeEngineBridgeAdapter, Project> check,
         RuntimeEntityMap? entities = null) =>
         RunNativeProject(Path.Combine(Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_PROJECT")!, "Sponza.primal"),
-            check, entities, Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_PHASE") is "route" or "recovery" or "look-through-recovery");
+            check, entities, Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_PHASE") is "route" or "passage" or "recovery" or "look-through-recovery");
 
     private static void RunNativeProject(string projectFile,
         Action<SceneRuntimeSynchronizer, NativeEngineBridgeAdapter, Project> check, RuntimeEntityMap? entities, bool wide)
@@ -537,10 +537,28 @@ public sealed class SceneRuntimeSynchronizerTests
     {
         var phase = Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_PHASE");
         var scene = project.ActiveScene!;
-        Assert.Contains(phase, new[] { "save", "resume1", "resume2", "route" });
+        Assert.Contains(phase, new[] { "save", "resume1", "resume2", "route", "passage" });
+        bool route = phase is "route" or "passage";
         var room = project.Scenes.Single(s => s.Name == "Test Room");
         var spawn = scene.Entities.Single(e => e.Name == "Player Init Point").GetTransform()!;
-        if (phase != "route")
+        if (phase == "passage")
+        {
+            void Box(string name, float x, float y, float z, float sx, float sy, float sz)
+            {
+                var obstacle = new GameEntity(name);
+                obstacle.Components.Add(new Transform { PositionX = x, PositionY = y, PositionZ = z,
+                    ScaleX = sx, ScaleY = sy, ScaleZ = sz });
+                obstacle.Components.Add(new MeshRendererComponent { BuiltinMesh = BuiltinMeshKind.Box });
+                obstacle.Components.Add(new EntityMetadata { Tags = { SceneDefaults.PlayMeshCollisionTag } });
+                scene.Entities.Add(obstacle);
+            }
+            Box("Canopy", -1.25f, 1.92f, 0, 5.5f, .04f, 5);
+            Box("Left", 4.3f, .65f, -.4f, 4.6f, 1.4f, .1f);
+            Box("Right", 4.3f, .65f, .4f, 4.6f, 1.4f, .1f);
+            Box("Step", 4.25f, .095f, 0, 1.9f, .24f, .7f);
+            Box("Stop", 6.5f, .9f, 0, .02f, 2, .7f);
+        }
+        if (!route)
         {
             spawn.PositionX = 8;
             spawn.PositionZ = 0;
@@ -550,13 +568,13 @@ public sealed class SceneRuntimeSynchronizerTests
         var authored = scene.Entities.Select(e => e.EntityGuid).ToArray();
         var slot = Path.Combine(project.Path, ".Primal", "Saves", "play.slot");
         var expected = slot + ".test.json";
-        float aspect = phase == "route" ? (float)RouteWidth / RouteHeight : 4f / 3f;
+        float aspect = route ? (float)RouteWidth / RouteHeight : 4f / 3f;
         void Step(float x = 0, float z = 0, bool jump = false)
         {
             const float dt = EditorSimulationClock.StepSeconds;
             sync.StepPlayLights(dt);
             NativeEngineBridge.PipelineTick(dt);
-            sync.StepPlayCharacter(dt, x, z, jump);
+            sync.StepPlayCharacter(dt, x, z, jump, run: phase == "passage");
             sync.StepPlaySession(aspect);
         }
 
@@ -629,9 +647,9 @@ public sealed class SceneRuntimeSynchronizerTests
         sync.BeginPlaySession(scene, project, project.Path, aspect);
         Assert.True(sync.PlayHasCharacter);
         Assert.Equal(100, sync.PlayMana);
-        if (phase == "route")
+        if (route)
         {
-            CheckPlayRoute(sync, bridge, scene, room, (x, z) => Step(x, z));
+            CheckPlayRoute(sync, bridge, scene, room, (x, z) => Step(x, z), phase == "passage");
         }
         else if (phase == "save")
         {
@@ -778,8 +796,8 @@ public sealed class SceneRuntimeSynchronizerTests
         sync.EndPlaySession();
         Assert.Same(scene, project.ActiveScene);
         Assert.Equal(authored, scene.Entities.Select(e => e.EntityGuid));
-        if (phase != "route") Assert.True(project.IsDirty);
-        Assert.Equal(phase == "route" ? 0 : 8, spawn.PositionX);
+        if (!route) Assert.True(project.IsDirty);
+        Assert.Equal(route ? 0 : 8, spawn.PositionX);
         Assert.Empty(sync.PlayLights);
         Assert.False(sync.IsPlaying);
     }
@@ -1069,7 +1087,7 @@ public sealed class SceneRuntimeSynchronizerTests
 
     // One offscreen render per fixed step. No checkpoint reloads, HUD or display timing.
     private static void CheckPlayRoute(SceneRuntimeSynchronizer sync, NativeEngineBridgeAdapter bridge,
-        Scene gallery, Scene room, Action<float, float> step)
+        Scene gallery, Scene room, Action<float, float> step, bool passage)
     {
         var output = Directory.CreateDirectory(Environment.GetEnvironmentVariable("PRIMAL_PLAY_ROUTE_OUTPUT")!).FullName;
         var samples = new List<object>();
@@ -1080,10 +1098,16 @@ public sealed class SceneRuntimeSynchronizerTests
         var camera = NativeEngineBridge.CreateCamera(host, 48f / 180f, aspect, .05f, 500f);
         var target = NativeEngineBridge.CreateRenderTarget(RouteWidth, RouteHeight, NativeEngineBridge.RenderTargetFormat.RGBA16F);
         int drawCount = 0, logicStep = 0;
-        float height = 1.8f, width = 1;
+        float height = 1.8f, width = 1, viewYaw = MathF.PI / 2;
         void Draw()
         {
-            sync.UpdatePlayCamera(aspect, height, width, MathF.PI / 2, .065f);
+            var pitch = passage ? logicStep switch
+            {
+                > 20 and <= 24 => .36f,
+                > 24 and <= 32 => -.12f,
+                _ => .065f
+            } : .065f;
+            viewYaw = sync.UpdatePlayCamera(aspect, height, width, MathF.PI / 2, pitch);
             Assert.True(NativeEngineBridge.PipelineRenderFrameForSceneCamera(target, camera, uint.MaxValue, sync.PlayCamera));
             ++drawCount;
         }
@@ -1107,6 +1131,12 @@ public sealed class SceneRuntimeSynchronizerTests
             NativeEngineBridge.FlushGPU();
             var path = Path.Combine(output, name + ".png");
             Assert.True(NativeEngineBridge.SaveRenderTargetAsPng(target, path));
+            if (passage)
+            {
+                samples.Add(new { name, logicStep, drawCount, generation, camera = cameraTrs,
+                    aimY = NativeEngineBridge.GetEntityOrientation(sync.PlayCamera).y });
+                return;
+            }
             var (wallBlue, farBlue, farRed, farGreen, fold, neighbour) = ReadRouteImage(path);
             if (name == "gallery") (foldRed, neighbourRed) = (fold, neighbour);
             response[name] = wallBlue - farBlue;
@@ -1154,6 +1184,41 @@ public sealed class SceneRuntimeSynchronizerTests
             Draw();
             Wait(16);
             Capture("spawn");
+            if (passage)
+            {
+                var generation = sync.NativeWorldGeneration(gallery);
+                var path = new List<object>();
+                var initialAim = NativeEngineBridge.GetEntityOrientation(sync.PlayCamera).y;
+                float previousHeight = 0;
+                for (int i = 1; i <= 100; ++i)
+                {
+                    // Hold forward + sprint, using the last camera heading as the viewport does.
+                    var (x, z) = MathF.SinCos(viewYaw);
+                    Advance(x, z);
+                    var p = NativeEngineBridge.GetEntityPosition(sync.PlayPlayer);
+                    var eye = NativeEngineBridge.GetEntityPosition(sync.PlayCamera);
+                    path.Add(new { i, p.x, p.y, p.z, eyeX = eye.x, eyeY = eye.y, eyeZ = eye.z, viewYaw,
+                        sync.PlayGrounded, sync.PlayHorizontalSpeed });
+                    Assert.Equal(generation, sync.NativeWorldGeneration(sync.PlayScene));
+                    Assert.InRange(MathF.Abs(p.z), 0, .06f); // 70 cm aisle, 58 cm capsule
+                    Assert.True(p.x < 6.49f); // near face of the 2 cm wall
+                    if (eye.x <= 1.5f) Assert.InRange(eye.y, p.y + 1, 1.89f);
+                    if (i == 16)
+                        Assert.True(MathF.Abs(NativeEngineBridge.GetEntityOrientation(sync.PlayCamera).y - initialAim) > .1f);
+                    if (i == 55) Assert.InRange(p.y, .195f, .235f); // 24 cm above gallery floor
+                    var eyeHeight = eye.y - p.y;
+                    if (i > 55) Assert.True(eyeHeight - previousHeight < .1f, $"Camera popped at step {i}");
+                    previousHeight = eyeHeight;
+                    if (i is 8 or 9 or 16 or 32 or 55 or 62 or 66 or 76 or 100) Capture($"passage-{i}");
+                }
+                File.WriteAllText(Path.Combine(output, "summary.json"), JsonSerializer.Serialize(new { samples, path }));
+                var end = NativeEngineBridge.GetEntityPosition(sync.PlayPlayer);
+                Assert.InRange(end.x, 6.16f, 6.21f);
+                Assert.InRange(end.y, -.045f, -.005f);
+                Assert.True(sync.PlayGrounded && sync.PlayHorizontalSpeed < .1f);
+                Assert.True(previousHeight > height * 1.11f);
+                return;
+            }
             for (int i = 1; i <= 200; ++i)
             {
                 Advance(1);

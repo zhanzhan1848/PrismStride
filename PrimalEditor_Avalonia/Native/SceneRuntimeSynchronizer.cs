@@ -243,6 +243,7 @@ public sealed class SceneRuntimeSynchronizer
     private readonly float[] _playCharacterState = new float[8];
     private ulong _playCollisionBody;
     private float _playFacing;
+    private float _playCameraLowering;
     internal PlayRobotAnimation PlayAnimation { get; } = new();
     private (string AssetRoot, ulong Mesh, ulong[] Textures)? _defaultRobot;
     private readonly List<GameEntity> _hiddenPlayHelpers = new();
@@ -1175,8 +1176,9 @@ public sealed class SceneRuntimeSynchronizer
         }
     }
 
-    private static readonly (float Yaw, float Pitch)[] PlayCameraAlternatives =
-        [(0, 0), (0, 0.24f), (0.36f, 0), (-0.36f, 0), (0.65f, 0.18f), (-0.65f, 0.18f)];
+    private static readonly (float Yaw, float Pitch, bool Shoulder)[] PlayCameraAlternatives =
+        [(0, 0, false), (0, 0, true), (0, 0.24f, false), (0.36f, 0, false), (-0.36f, 0, false),
+         (0.65f, 0.18f, false), (-0.65f, 0.18f, false)];
 
     internal float UpdatePlayCamera(float aspect, float bodyHeight, float bodyWidth, float viewYaw, float viewPitch)
     {
@@ -1189,16 +1191,23 @@ public sealed class SceneRuntimeSynchronizer
         // The ECS camera looks down its local -Z. Its +Z points from the
         // target back to the eye, opposite the player's +Z at startup.
         var targetY = player.y + bodyHeight * 1.11f;
+        var shoulderY = player.y + bodyHeight - PlayCapsuleRadius;
+        var bestTargetY = targetY;
         float bestDistance = 0;
         float bestYaw = viewYaw, bestPitch = viewPitch;
         float[] bestDirection = [-MathF.Sin(bestYaw), 0, -MathF.Cos(bestYaw)];
         float[] target = [player.x, targetY, player.z];
         float[] lower = [player.x, player.y + PlayCapsuleRadius, player.z];
         var lowerDirection = new float[3];
-        foreach (var (side, rise) in PlayCameraAlternatives)
+        // Allow aiming within the capsule under a canopy. When the pitch
+        // reverses, discard any extra lowering from the previous angle.
+        var shoulderPitch = MathF.Min(viewPitch, MathF.Atan2(shoulderY - lower[1], distance));
+        var shoulderTarget = shoulderY - MathF.Max(0, distance * MathF.Sin(shoulderPitch));
+        foreach (var (side, rise, shoulder) in PlayCameraAlternatives)
         {
             var yaw = viewYaw + side;
-            var pitch = viewPitch + rise;
+            var pitch = shoulder ? shoulderPitch : viewPitch + rise;
+            target[1] = shoulder ? shoulderTarget : MathF.Max(shoulderTarget, targetY - _playCameraLowering);
             var horizontal = MathF.Cos(pitch);
             float[] direction = [-horizontal * MathF.Sin(yaw), MathF.Sin(pitch), -horizontal * MathF.Cos(yaw)];
             const float clearance = PlayCapsuleRadius;
@@ -1208,7 +1217,7 @@ public sealed class SceneRuntimeSynchronizer
             // A raised sightline can clear a wall while the body stays hidden.
             // Project the lower ray's hit fraction back onto the camera path.
             var ray = new Vector3(direction) * usable;
-            ray.Y += targetY - lower[1];
+            ray.Y += target[1] - lower[1];
             var length = ray.Length();
             (ray / length).CopyTo(lowerDirection);
             var lowerHit = NativeEngineBridge.PipelineTracePlayCameraCollision(lower, lowerDirection, length);
@@ -1217,10 +1226,19 @@ public sealed class SceneRuntimeSynchronizer
                 usable = MathF.Max(0.07f, usable * (lowerHit / length) - clearance);
                 if (usable <= bestDistance) continue;
             }
-            (bestYaw, bestPitch, bestDirection, bestDistance) = (yaw, pitch, direction, usable);
+            // Check the unlowered eye so recovery cannot lift through a roof
+            // even when both sightlines already clear its edge.
+            var drop = targetY + direction[1] * usable - shoulderY;
+            if (!shoulder && drop > 0)
+            {
+                float[] eye = [player.x + direction[0] * usable, shoulderY + drop, player.z + direction[2] * usable];
+                if (NativeEngineBridge.PipelineTracePlayCameraCollision(eye, [0, -1, 0], drop) < drop) continue;
+            }
+            (bestYaw, bestPitch, bestDirection, bestDistance, bestTargetY) = (yaw, pitch, direction, usable, target[1]);
             if (hit >= distance + clearance && lowerHit >= length) break;
         }
-        var eyeY = targetY + bestDirection[1] * bestDistance;
+        _playCameraLowering = targetY - bestTargetY;
+        var eyeY = bestTargetY + bestDirection[1] * bestDistance;
         if (bestDistance < distance)
         {
             // Keep the feet in frame without moving the tested eye. For clip.w = z + 1,
@@ -1241,6 +1259,8 @@ public sealed class SceneRuntimeSynchronizer
 
     internal void StepPlayCharacter(float seconds, float worldX, float worldZ, bool jump, bool run = false)
     {
+        // Raise at most one sprint stride per simulation step, independent of redraws.
+        _playCameraLowering = MathF.Max(0, _playCameraLowering - seconds * PlayRobotAnimation.RunSpeed);
         if (!PlayHasCharacter) return;
         var wasGrounded = PlayGrounded;
         var moving = worldX != 0f || worldZ != 0f;
@@ -1371,6 +1391,7 @@ public sealed class SceneRuntimeSynchronizer
         if (_playCollisionBody != 0) NativeEngineBridge.PhysicsBodyRemove(_playCollisionBody);
         _playCollisionBody = 0;
         PlayHasCharacter = false;
+        _playCameraLowering = 0;
         PlaySpawnWarning = null;
         Array.Clear(_playCharacterState);
         PlayAnimation.Reset(0);

@@ -219,6 +219,12 @@ u32 StandardRenderPipeline::SelectWorldSun(math::v3& direction, ShadowMapInputs&
     return chosen;
 }
 
+bool StandardRenderPipeline::WorldLightUploadReady(const WorldLightBinding& binding, u32 slot) const {
+    if (!world_lights_enabled_ || (!borrowed_light_slots_ && !(batch_main_view_ && world_shadow_pages_))) return true;
+    return binding.slot == slot && binding.table != rhi::handles::INVALID_RESOURCE && binding.table_bytes >= 16 &&
+           (device_->GetPlatform() != rhi::RHIPlatform::Metal || binding.metal_meta != rhi::handles::INVALID_RESOURCE);
+}
+
 WorldLightBinding StandardRenderPipeline::UploadWorldLights(rendergraph::RenderGraph& graph, u32 index, bool synchronous,
                                                             u32 sun_index, const ShadowMapOutputs& shadows) {
     using namespace rhi;
@@ -322,9 +328,19 @@ WorldLightBinding StandardRenderPipeline::UploadWorldLights(rendergraph::RenderG
         frame.surface_emission_rg=graph.ImportResource("WorldSurfaceEmission",frame.surface_emission);
     else frame.surface_emission=black_texture_;
     WorldShadowPages pages;
+    const bool requirePages = batch_main_view_ && world_shadow_pages_ != 0;
+    if (requirePages && !geometryReady && std::any_of(world_light_records_.begin(), world_light_records_.end(),
+            [](const auto& light) { return light.identity[2] && light.color_intensity.w > 0; })) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "[WorldLights] missing caster geometry for batched shadows";
+        return {};
+    }
     if (world_shadow_pages_ && geometryReady)
         pages = world_shadow_atlas_.AddPass(graph, nanite::GPUDrivenDrawPipeline::Get(), *scene_snapshot_,
                                             world_light_records_, index, world_shadow_pages_,surface_scene_epoch_,rasterGeometryDigest);
+    if (requirePages && pages.failed) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "[WorldLights] incomplete local shadow pages for slot " << index;
+        return {};
+    }
     frame.shadow_atlas_rg = pages.depth_rg;
     frame.shadow_atlas = pages.count
         ? pages.depth
@@ -431,6 +447,10 @@ WorldLightBinding StandardRenderPipeline::UploadWorldLights(rendergraph::RenderG
                 }
             }
         }
+    }
+    if (requirePages && sun_index < world_light_records_.size() && frame.sun_info != slot.sun_info) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "[WorldLights] incomplete sun cascades for slot " << index;
+        return {};
     }
     frame.sky_sampler = deferred_module_->GetSampler();
     frame.sky_display_mode = sky_display_mode_;
@@ -4707,7 +4727,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
         if (culling_pipeline_->NeedsBatches(*scene_snapshot_)) {
             batch_main_view_ = gpuDraw.IsBatchingEnabled() && !editor_mode_ &&
                 settings_.quality.IsPassEnabled(RenderPassID::DeferredLighting) &&
-                (!settings_.quality.IsPassEnabled(RenderPassID::Shadow) || shadow_module_) && !world_shadow_pages_ &&
+                (!settings_.quality.IsPassEnabled(RenderPassID::Shadow) || shadow_module_) &&
                 !(surface_cache_pass_ && surface_cache_pass_->IsInitialized() &&
                   surface_cache_pass_->GetCardGenerator().GetCapacityTruncatedMeshCount()) &&
                 culling_pipeline_->CanBatch(*scene_snapshot_);
@@ -5472,7 +5492,7 @@ void StandardRenderPipeline::ResizeSSAOForGBuffer(RenderGraph& graph, ResourceHa
     ssao_pass_->Resize(graph, normalWidth, normalHeight);
 }
 
-void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbIdx) {
+bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbIdx) {
     sc_pass_available_this_frame_ = false;
     CaptureWorldLights(*current_scene_);
     auto& graph = *renderGraph_;
@@ -5731,6 +5751,7 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
         shadowOut = shadow_module_->AddPasses(graph, shadowIn);
     }
     const auto worldLights = UploadWorldLights(graph, cbIdx, true, worldSun, shadowOut);
+    if (!WorldLightUploadReady(worldLights, cbIdx)) return false;
 
     // ========================================================================
     // Step 3: SSAO
@@ -7342,6 +7363,7 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
         uiIn.output_format = current_output_format_;
         ui_overlay_module_->AddPass(graph, uiIn);
     }
+    return true;
 }
 
 // ============================================================================
@@ -9044,13 +9066,10 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             shadowOut = shadow_module_->AddPasses(graph, shadowIn);
         }
         const auto worldLights = UploadWorldLights(graph, cbIdx, false, worldSun, shadowOut);
-        if (borrowed_light_slots_ && world_lights_enabled_ &&
-            (worldLights.slot != cbIdx || worldLights.table == handles::INVALID_RESOURCE ||
-             worldLights.table_bytes < 16 || (device_->GetPlatform() == RHIPlatform::Metal &&
-                                               worldLights.metal_meta == handles::INVALID_RESOURCE))) {
+        if (!WorldLightUploadReady(worldLights, cbIdx)) {
             DiscardCurrentRecording(cbIdx);
             requires_recording_rebuild_ = true;
-            PRIMAL_LOG_STREAM(Error, "Render") << "[WorldLights] incomplete borrowed slot upload";
+            PRIMAL_LOG_STREAM(Error, "Render") << "[WorldLights] incomplete slot upload";
             return;
         }
 
@@ -10972,7 +10991,10 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
 
     renderGraph_->Clear(cbIdx);
     current_output_format_ = targetDesc.format;  // PassDebugView 管线变体选择用
-    BuildRenderGraph(target, cbIdx);
+    if (!BuildRenderGraph(target, cbIdx)) {
+        DiscardCurrentRecording(cbIdx);
+        return;
+    }
     renderGraph_->Compile();
 
     recorded_temporal_ = true;

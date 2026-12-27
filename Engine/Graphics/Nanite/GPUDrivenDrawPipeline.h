@@ -301,6 +301,7 @@ public:
     rhi::PipelineLayoutHandle GetShadowDepthLayout() const { return shadow_depth_layout_; }
     rhi::PipelineHandle GetShadowDepthPipeline() const { return HasWorldMaskedMaterials() ? shadow_mask_pipeline_ : shadow_depth_pipeline_; }
     bool IsBatchingEnabled() const { return batching_enabled_; }
+    u32 GetShadowBatchCapacity() const { return shadow_max_clusters_; }
     bool CanCullBatchSides(const RenderSceneSnapshot& snapshot) const;
 
     bool CanSupplyShadowDepth(u32 count) const {

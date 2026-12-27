@@ -89,8 +89,11 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
     if (index >= slots_.size() || budget == 0 || snapshot.NeedsFullRebuild()) return result;
     auto pages = AllocateViews(lights, snapshot, std::min(budget, kPages));
     if (pages.empty()) return result;
+    result.failed = true;
     if (!draw.TryUpdateGeometryData(snapshot)) return result;
     const u32 clusters = draw.GetClusterMapEntryCount();
+    const u32 batchSize = draw.IsBatchingEnabled() ? draw.GetShadowBatchCapacity() : clusters;
+    if (!batchSize) return result;
     auto pipeline = draw.GetShadowDepthPipeline();
     auto layout = draw.GetShadowDepthLayout();
     auto setLayout = draw.GetShadowDepthSetLayout();
@@ -104,6 +107,8 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
         draw.GetGlobalMeshletBuffer(), draw.GetGlobalMeshletVerticesBuffer(), draw.GetGlobalMeshletTrianglesBuffer(),
         draw.GetGlobalVertexBuffer()};
     if (std::find(sources.begin(), sources.end(), handles::INVALID_RESOURCE) != sources.end()) return result;
+    if (draw.HasWorldMaskedMaterials() && (draw.GetGlobalElementBuffer() == handles::INVALID_RESOURCE ||
+        draw.GetMaterialDataBuffer() == handles::INVALID_RESOURCE)) return result;
     TextureDesc desc{};
     desc.name = "WorldLightShadowAtlas";
     desc.size = {kPageSize * kColumns, kPageSize * kColumns, 1};
@@ -118,7 +123,7 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
         slot.uniforms == handles::INVALID_RESOURCE) return result;
 
     // All snapshot clusters, including casters outside the camera frustum.
-    // Never truncate this list. An incomplete raster source takes the BVH route.
+    // All pages share a global ID table. The instance base selects a bounded slice.
     if (slot.cluster_count != clusters) {
         auto replacement = UploadBuffer(d, u64(clusters)*sizeof(u32), BufferType::Structured, "WorldLightShadowCasters");
         if (replacement == handles::INVALID_RESOURCE) return result;
@@ -144,7 +149,11 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
     d.UnmapBuffer(slot.uniforms);
     const auto maskTable=draw.HasWorldMaskedMaterials() ? draw.GetMaterialDataBuffer() : handles::INVALID_RESOURCE;
     const char* cacheOption=std::getenv("PRIMAL_VK_SHADOW_PAGE_REUSE");
-    const bool cache=d.SupportsDepthAttachmentRectClear() && (!cacheOption || std::strcmp(cacheOption,"0")!=0);
+    // As with cascades, a split recording may be discarded before submission.
+    // Repaint its slot instead of publishing unsubmitted pages for reuse.
+    const bool split = clusters > batchSize;
+    if (split) slot.resident_count = 0;
+    const bool cache=!split && d.SupportsDepthAttachmentRectClear() && (!cacheOption || std::strcmp(cacheOption,"0")!=0);
     const bool sameScene=cache && slot.geometry_epoch==geometryEpoch && slot.geometry_digest==geometryDigest &&
                          slot.mask_table==maskTable;
     std::array<PageKey,kPages> keys{};
@@ -176,6 +185,7 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
     result.count = u32(pages.size());
     result.depth = slot.atlas;
     result.depth_rg = graph.ImportTexture(desc.name, slot.atlas, desc);
+    result.failed = !result.depth_rg.IsValid();
     const bool clearAll=dirty==((1u<<pages.size())-1u);
     if (lumencompare::enabled && lumencompare::Selected("SurfaceCache.WorldLights"))
         PRIMAL_LOG_STREAM(Info,"Render") << "[WorldShadowPages] slot=" << index << " views=" << pages.size()
@@ -193,11 +203,12 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
             pass.depthStencil.depthStoreOp = StoreAction::Store;
             builder.DeclareRenderPass(pass);
         },
-        [sets=slot.sets, count=result.count, clusters, pipeline, layout,dirty,clearAll,&slot,keys,geometryEpoch,geometryDigest,maskTable](const Data&, RenderGraphContext& ctx) {
+        [sets=slot.sets, count=result.count, clusters, batchSize, split, pipeline, layout,dirty,clearAll,&slot,keys,geometryEpoch,geometryDigest,maskTable](const Data&, RenderGraphContext& ctx) {
             auto* cmd = ctx.cmdBuffer;
             if (lumencompare::enabled && lumencompare::Selected("WorldLightShadowRaster"))
                 PRIMAL_LOG_STREAM(Info, "Render") << "[WorldLightShadowRaster] pages=" << count
-                    << " caster_clusters=" << clusters << " pipeline=" << pipeline;
+                    << " caster_clusters=" << clusters << " pipeline=" << pipeline
+                    << " draws_per_page=" << 1 + (clusters - 1) / batchSize;
             cmd->BindGraphicsPipeline(pipeline);
             for (u32 i=0; i<count; ++i) {
                 if ((dirty & (1u<<i))==0) continue;
@@ -206,8 +217,13 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
                 cmd->SetViewport({{float(x),float(y)},{float(kPageSize),float(kPageSize)},0.f,1.f});
                 cmd->SetScissor({{s32(x),s32(y)},{kPageSize,kPageSize}});
                 cmd->BindDescriptorSets(PipelineBindPoint::Graphics, layout, 0, 1, &sets[i], 0, nullptr);
-                cmd->Draw(nanite::kMeshletMaxTriangles*3, 0, clusters, 0);
+                for (u32 base = 0; base < clusters;) {
+                    const u32 size = std::min(batchSize, clusters - base);
+                    cmd->Draw(nanite::kMeshletMaxTriangles*3, 0, size, base);
+                    base += size;
+                }
             }
+            if (split) return;
             slot.resident=keys; slot.resident_count=count;
             slot.geometry_epoch=geometryEpoch; slot.geometry_digest=geometryDigest; slot.mask_table=maskTable;
         });

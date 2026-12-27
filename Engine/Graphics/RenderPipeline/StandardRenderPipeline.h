@@ -747,7 +747,8 @@ private:
     bool CanTraceScreenReflections() const;
     void ResizeSSAOForGBuffer(rendergraph::RenderGraph& graph, rhi::ResourceHandle normal,
                               rhi::ResourceHandle depth);
-    void BuildRenderGraph(rhi::ResourceHandle backBuffer, u32 currentBufferIndex);
+    bool BuildRenderGraph(rhi::ResourceHandle backBuffer, u32 currentBufferIndex);
+    bool WorldLightUploadReady(const WorldLightBinding& binding, u32 slot) const;
     void CaptureWorldLights(const RenderScene& scene);
     void UploadWorldLightCandidates(u32 index, WorldLightBinding& frame);
     void RefreshLightingHistory();

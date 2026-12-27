@@ -15,6 +15,7 @@ struct WorldShadowPages {
     rhi::ResourceHandle depth{rhi::handles::INVALID_RESOURCE};
     rhi::ResourceHandle views{rhi::handles::INVALID_RESOURCE};
     u32 count{};
+    bool failed{}; // An allocated view could not be supplied. No eligible light is a valid empty result.
 };
 
 class WorldShadowAtlas {

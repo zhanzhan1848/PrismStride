@@ -4,12 +4,17 @@ from tempfile import TemporaryDirectory
 import unittest
 
 if __package__:
-    from .check_player_input import check
+    from .check_player_input import check, mac_display_coverage
 else:
-    from check_player_input import check
+    from check_player_input import check, mac_display_coverage
 
 
 class PlayerInputTest(unittest.TestCase):
+    def test_substituted_callback_is_not_first_display(self):
+        result = mac_display_coverage({1: 42, 2: 20, 3: 30}, {1: 0, 2: 20, 3: 30}, launch_ns=5)
+        self.assertEqual(result, dict(matched_reports=2, first_displayed_frame=2,
+                                      launch_to_first_display_ms=15 / 1e6))
+
     def test_held_key_requires_new_camera_and_display_frames(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -28,7 +33,9 @@ class PlayerInputTest(unittest.TestCase):
                           f'[WorldGI.Displayed] id={n} actual_ns={10*n} submit_ns={10*n-1}\n')
             log = root / 'player.log'
             log.write_text(trace)
-            self.assertEqual(check(root, 1)['presses'][0]['frame'], 2)
+            sample = check(root, 1)['presses'][0]
+            self.assertEqual(sample['frame'], 2)
+            self.assertAlmostEqual(sample['event_to_poll_ms'] + sample['poll_to_display_ms'], sample['latency_ms'])
             # Corrupt only the second moving frame. Checking the press alone misses both failures.
             for old, new, reason in [('x=2', 'x=1', 'Camera motion'), ('actual_ns=30', 'actual_ns=0', 'display')]:
                 log.write_text(trace.replace(old, new, 1))

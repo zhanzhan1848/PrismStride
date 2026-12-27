@@ -35,7 +35,20 @@ def verify_drawable(native, n, actual_ns):
         raise ValueError(f'Missing or mismatched native display at frame {n}')
 
 
-def check(directory, presses, *, win32=None):
+def mac_display_coverage(times, native, launch_ns=None):
+    # Keep raw driver counts separate. Metal reports drawable times directly.
+    # MoltenVK can report a callback for a skipped drawable, even out of order.
+    matched = [n for n, t in times.items() if t > 0 and (native is None or native.get(n) == t)]
+    first = min(matched, default=None)
+    coverage = dict(matched_reports=len(matched), first_displayed_frame=first)
+    if launch_ns is not None and first is not None:
+        if not 0 < launch_ns < times[first]:
+            raise ValueError('Display time does not follow Player launch')
+        coverage['launch_to_first_display_ms'] = (times[first] - launch_ns) / 1e6
+    return coverage
+
+
+def check(directory, presses, *, win32=None, launch_ns=None):
     log = (directory / 'player.log').read_text(errors='replace')
     rows = list(csv.DictReader((directory / 'clock.csv').read_text().splitlines()))
     if not rows or any(int(r['render_frame']) != i or r['render_ok'] != '1' or r['blit_ok'] != '1'
@@ -136,13 +149,18 @@ def check(directory, presses, *, win32=None):
                 raise ValueError(f'Missing submission or invalid display query at frame {n}')
             if edge and held:
                 event_ns = int(events[edge]['event_ns'])
+                poll_ns = int(polls[edge]['poll_ns'])
                 samples.append(dict(edge=edge, frame=n, step=int(current['logic_step']),
                                     logic_input_frame=int(logic[edge]['render_frame']), positions=[previous, position],
+                                    event_to_poll_ms=(poll_ns - event_ns) / 1e6,
+                                    poll_to_display_ms=(actual_ns - poll_ns) / 1e6,
                                     event_ns=event_ns, actual_ns=actual_ns, latency_ms=(actual_ns - event_ns) / 1e6))
         previous = position
     ordered = sorted(s['latency_ms'] for s in samples)
     expected = len(rows) if win32 is None else max(edges) - min(edges) + 2
+    coverage = mac_display_coverage(times, native, launch_ns) if win32 is None else {}
     return dict(presses=samples, p95_ms=ordered[math.ceil(.95 * len(ordered)) - 1],
+                **coverage,
                 submitted=len(rows), displayed_reports=len(displayed),
                 skipped_reports=sum(t <= 0 for t in times.values()), missing_reports=expected - len(times),
                 nonmonotonic_reports=reversed_ids,

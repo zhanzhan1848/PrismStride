@@ -89,6 +89,8 @@ def run(args, visual):
         command += ['--record', directory / 'frames', '--record-every', str(STRIDE)]
     keys = KEYS if visual else KEYS * 2
     with log.open('wb') as stream:
+        # Same macOS uptime clock as CACurrentMediaTime, unlike the logic trace.
+        launch_ns = time.monotonic_ns()
         proc = subprocess.Popen(command, env=env, stdout=stream, stderr=subprocess.STDOUT)
 
         def send(*action):
@@ -118,7 +120,7 @@ def run(args, visual):
     text = log.read_text(errors='replace')
     if f'[player] active RHI backend={args.backend}' not in text or 'activity=suspended' in text:
         raise ValueError(f'Wrong backend or lost focus, see {log}')
-    result = check_visual(directory, text) if visual else check_timing(directory, len(keys))
+    result = check_visual(directory, text) if visual else check_timing(directory, len(keys), launch_ns=launch_ns)
     result['render_hz'] = args.render_hz
     (directory / 'motion.json').write_text(json.dumps(result, indent=2))
     print(directory, result['stops'] if visual else result['p95_ms'])

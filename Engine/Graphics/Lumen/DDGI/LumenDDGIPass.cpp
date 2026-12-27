@@ -2965,6 +2965,15 @@ bool LumenDDGIPass::UpdateProbeOrigin(const math::v3& camera_position)
 
 // ============================================================================
 
+bool LumenDDGIPass::UsesEarlyHistory() const {
+    static const bool requested = [] {
+        const char* value = std::getenv("PRIMAL_DDGI_EARLY_HISTORY");
+        return value && std::strcmp(value, "1") == 0;
+    }();
+    return requested && params_.far_update_budget == 0 && ray_sample_mode_ == 0 &&
+           GIProbeFeedBootstrapEnabled() && device_->GetPlatform() != RHIPlatform::Dawn;
+}
+
 LumenDDGIOutput LumenDDGIPass::AddPass(
     RenderGraph& graph,
     RGResourceHandle prev_frame_color,
@@ -3121,13 +3130,7 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
             u32 updateCount = std::min(max_probes_per_frame_, probeCountTotal);
             // In bootstrap mode probes can use a ready world while the surface
             // cache is still warming. Keep the old sampler policy by default.
-            static const bool earlyHistoryRequested = [] {
-                const char* value = std::getenv("PRIMAL_DDGI_EARLY_HISTORY");
-                return value && std::strcmp(value, "1") == 0;
-            }();
-            const bool earlyHistory = earlyHistoryRequested && !farPolicy &&
-                ray_sample_mode_ == 0 && GIProbeFeedBootstrapEnabled() &&
-                device_->GetPlatform() != RHIPlatform::Dawn;
+            const bool earlyHistory = UsesEarlyHistory();
             if (earlyHistory ? !camera_data.gi_content_ready : camera_data.gi_frame_index < GIWarmupFrames())
                 updateCount = 0;
 

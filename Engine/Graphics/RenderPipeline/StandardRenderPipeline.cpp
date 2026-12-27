@@ -902,6 +902,17 @@ bool StandardRenderPipeline::OnSceneChanged(const RenderScene& scene, bool first
     return true;
 }
 
+bool StandardRenderPipeline::UseCurrentProbeLighting(rendergraph::RGResourceHandle lighting,
+                                                     rendergraph::RGResourceHandle direct,
+                                                     rendergraph::RGResourceHandle irradiance) const {
+    // Current-frame DDGI is published before screen probes. On the first frame
+    // the previous slot may still be the cleared field, even with a ready scene.
+    return product_world_gi_ && gi_content_ready_frame_ != 0xFFFFFFFFu &&
+           lighting.IsValid() && direct.IsValid() && irradiance.IsValid() &&
+           ddgi_pass_ && ddgi_pass_->IsInitialized() && !ddgi_pass_->GetParams().deferred_field_reset &&
+           ddgi_pass_->UsesEarlyHistory();
+}
+
 bool StandardRenderPipeline::TryLatchGIContentReady() {
     if (gi_content_ready_frame_ != 0xFFFFFFFFu) return true;
 
@@ -6224,7 +6235,10 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
     // ========================================================================
 
     lumen::ScreenProbeGIOutput spgiOut;
-    if (!lmMutex && screen_probe_pass_ && screen_probe_pass_->IsInitialized() && frameCount_ > 0 &&
+    const bool currentLighting = UseCurrentProbeLighting(scLightingRG, deferredOut.deferred_output_rg,
+                                                         ddgiOut.ddgi_irradiance);
+    if (!lmMutex && screen_probe_pass_ && screen_probe_pass_->IsInitialized() &&
+        (frameCount_ > 0 || currentLighting) &&
         (!world_bounce_reference_.ReusesStaticInputs() || neural_capture_module_ || neural_denoise_module_ || neural_nr_module_)) {
         // [WRC] A3（fallback_spgi_to_wrc 边）：远场段优先消费 WRC。near volume
         // 的 cache view + 消费计数缓冲传入；边关断/WRC 未启用 → 空视图
@@ -6242,15 +6256,12 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
                                                     rhi::handles::INVALID_RESOURCE, false);
             }
         }
-        // T2.2: DDGI probe fallback for miss rays (hist slot — one frame
-        // behind, no read/write race with this frame's DDGI update).
+        // T2.2: DDGI probe fallback for miss rays.
         if (ddgi_pass_ && ddgi_pass_->IsInitialized()) {
             if (settings_.lumen.axes.fallback_spgi_to_ddgi) {
-                // X2/A3: volume 数据走统一 Cache View（ddgi_pass_ 别名 ddgi_volumes_[0]）。
-                // Phase 1d: previousIndex = 上一完成帧（原 frame+2 裸算）。
-                screen_probe_pass_->SetDDGIFallbackData(
-                    ddgi_pass_->GetVolumeViewBySlot(
-                        lumen::DDGISlotsForFrame(static_cast<u32>(frameCount_)).previousIndex));
+                const auto slots = lumen::DDGISlotsForFrame(static_cast<u32>(frameCount_));
+                screen_probe_pass_->SetDDGIFallbackData(ddgi_pass_->GetVolumeViewBySlot(
+                    currentLighting ? slots.currentIndex : slots.previousIndex));
             } else {
                 // X3/A6 轴4: fallback 边关断 → Clear 语义（空 view 置
                 // ddgi_fallback_available_=false，miss 回落天空常量）
@@ -6294,7 +6305,8 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
                                            hzb_system_->GetMipLevels());
         }
         spgiOut = screen_probe_pass_->AddPass(graph, spDepth, spNormal,
-            spRadiance, spCam, static_cast<u32>(frameCount_), spHzb);
+            spRadiance, spCam, static_cast<u32>(frameCount_), spHzb,
+            currentLighting ? ddgiOut.ddgi_irradiance : RGResourceHandle{});
 
         // M1 采集：SPGI gather 输出（Denoise 前）+ GBuffer 特征 → Welford
         // 累积（PRIMAL_NEURAL_CAPTURE=1 门控；未激活时零足迹）。
@@ -9336,16 +9348,17 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
 
         // --- SPGI (Screen Probe GI) ---
         lumen::ScreenProbeGIOutput spgiOut;
-        if (!lmMutex && screen_probe_pass_ && screen_probe_pass_->IsInitialized() && frameCount_ > 0 &&
-        (!world_bounce_reference_.ReusesStaticInputs() || neural_capture_module_ || neural_denoise_module_ || neural_nr_module_)) {
+        const bool currentLighting = UseCurrentProbeLighting(scLightingRG, deferredOut.deferred_output_rg,
+                                                             ddgiOut.ddgi_irradiance);
+        if (!lmMutex && screen_probe_pass_ && screen_probe_pass_->IsInitialized() &&
+            (frameCount_ > 0 || currentLighting) &&
+            (!world_bounce_reference_.ReusesStaticInputs() || neural_capture_module_ || neural_denoise_module_ || neural_nr_module_)) {
             // T2.2: DDGI probe fallback for miss rays
             if (ddgi_pass_ && ddgi_pass_->IsInitialized()) {
                 if (settings_.lumen.axes.fallback_spgi_to_ddgi) {
-                    // X2/A3: volume 数据走统一 Cache View（ddgi_pass_ 别名 ddgi_volumes_[0]）。
-                    // Phase 1d: previousIndex = 上一完成帧（twin 站点同步）。
-                    screen_probe_pass_->SetDDGIFallbackData(
-                        ddgi_pass_->GetVolumeViewBySlot(
-                            lumen::DDGISlotsForFrame(static_cast<u32>(frameCount_)).previousIndex));
+                    const auto slots = lumen::DDGISlotsForFrame(static_cast<u32>(frameCount_));
+                    screen_probe_pass_->SetDDGIFallbackData(ddgi_pass_->GetVolumeViewBySlot(
+                        currentLighting ? slots.currentIndex : slots.previousIndex));
                 } else {
                     // X3/A6 轴4: fallback 边关断 → Clear 语义（空 view 置
                     // ddgi_fallback_available_=false，miss 回落天空常量）
@@ -9397,7 +9410,8 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
                                                hzb_system_->GetMipLevels());
             }
             spgiOut = screen_probe_pass_->AddPass(graph, spDepth, spNormal,
-                spRadiance, spCam, static_cast<u32>(frameCount_), spHzb);
+                spRadiance, spCam, static_cast<u32>(frameCount_), spHzb,
+                currentLighting ? ddgiOut.ddgi_irradiance : RGResourceHandle{});
 
             // M1 采集（第二渲染路径，同上）。
             if (neural_capture_module_ && neural_capture_module_->IsInitialized()) {

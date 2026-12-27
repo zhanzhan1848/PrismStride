@@ -572,6 +572,8 @@ public:
     // 内容就绪重注册路径复用同一实现）。
     void RegisterSceneCardsForCache(const RenderScene& scene);
     [[nodiscard]] bool TryLatchGIContentReady();
+    bool UseCurrentProbeLighting(rendergraph::RGResourceHandle lighting, rendergraph::RGResourceHandle direct,
+                                 rendergraph::RGResourceHandle irradiance) const;
     // Persist across lazy GI-volume creation / auto-fit rebuilds.
     // Caller certifies offline texture is experimental RG16F evidence.
     void SetOfflineSDFHitEvidence(u32 mode) {

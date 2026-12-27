@@ -204,7 +204,8 @@ public:
         rendergraph::RGResourceHandle prev_frame_color,
         const ScreenProbeCameraData& camera_data,
         u32 current_frame_index,
-        rendergraph::RGResourceHandle hzb_texture = rendergraph::RGResourceHandle{});  // T5.1 near-field
+        rendergraph::RGResourceHandle hzb_texture = {},
+        rendergraph::RGResourceHandle current_irradiance = {});
 
     bool IsInitialized() const { return initialized_; }
 

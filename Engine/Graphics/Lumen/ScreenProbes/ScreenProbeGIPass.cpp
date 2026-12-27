@@ -1774,7 +1774,8 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
     RGResourceHandle prev_frame_color,
     const ScreenProbeCameraData& camera_data,
     u32 current_frame_index,
-    RGResourceHandle hzb_texture)
+    RGResourceHandle hzb_texture,
+    RGResourceHandle current_irradiance)
 {
     ScreenProbeGIOutput output{};
 
@@ -1879,12 +1880,14 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
         // ====================================================================
         // Setup lambda: declare resource dependencies
         // ====================================================================
-        [this, gbuffer_depth, gbuffer_normal, prev_frame_color, hzb_texture, giOutputHandle, giFilteredHandle,
+        [this, gbuffer_depth, gbuffer_normal, prev_frame_color, hzb_texture, current_irradiance, giOutputHandle, giFilteredHandle,
          scLightingHandle, scNodirectHandle, scCardDataHandle, scCardLookupHandle, scDepthHandle, scAlbedoHandle, cascadeWriteRG, cascadePrevRG, ddgiDepthRG, ddgiOriginsRG](
             ScreenProbePassData& data, RenderGraphBuilder& builder) {
             // Read GBuffer inputs
             builder.Read(gbuffer_depth, ResourceState::ShaderResource);
             builder.Read(gbuffer_normal, ResourceState::ShaderResource);
+            if (current_irradiance.IsValid() && ddgi_fallback_available_)
+                builder.Read(current_irradiance, ResourceState::ShaderResource);
             if (ddgiDepthRG.IsValid()) builder.Read(ddgiDepthRG, ResourceState::ShaderResource);
             if (ddgiOriginsRG.IsValid()) builder.Read(ddgiOriginsRG, ResourceState::ShaderResource);
 

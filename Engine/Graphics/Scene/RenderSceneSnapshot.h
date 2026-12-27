@@ -67,11 +67,14 @@ public:
     void Shutdown();
     
     // Pin extraction to the revision used for lighting invalidation, when supplied.
-    bool Rebind(const RenderScene& scene, std::optional<u64> expectedRevision = std::nullopt);
+    // Supplying missingGeometry requires a complete snapshot. Report the number
+    // of unresolved proxies and leave the previous staging data intact on a miss.
+    bool Rebind(const RenderScene& scene, std::optional<u64> expectedRevision = std::nullopt,
+                u32* missingGeometry = nullptr);
     bool PartialUpdate(const RenderScene& scene, const utl::vector<game_entity::entity_id>& dirty_entities);
     // The world pipeline samples a revision, not an ECS dirty list. Extract
     // changed rows from that exact revision or rebind if the layout changed.
-    bool RefreshTransforms(const RenderScene& scene, u64 expectedRevision);
+    bool RefreshTransforms(const RenderScene& scene, u64 expectedRevision, u32* missingGeometry = nullptr);
     struct InstanceRange { u32 first, count; };
     std::span<const InstanceRange> ChangedInstances() const { return changed_instances_; }
     void ResolveUpload(bool submitted);
@@ -140,13 +143,13 @@ private:
     bool UploadInstanceData(const InstanceData* data, u32 count, u64 first_instance = 0);
     bool UploadClusterRefs(const ClusterRef* refs, u32 count);
     bool UpdateInstances(const RenderScene& scene, const utl::vector<game_entity::entity_id>& dirty,
-                         std::optional<u64> expectedRevision);
+                         std::optional<u64> expectedRevision, u32* missingGeometry = nullptr);
     bool ExtractSceneData(std::span<const RenderProxy> proxies,
                          utl::vector<InstanceData>& out_instances,
                          utl::vector<math::v3>& out_local_extents,
                          utl::vector<ClusterRef>& out_cluster_refs,
                          u64& out_geometry_signature,
-                         u32& out_pending_geometry_count);
+                         u32& out_pending_geometry_count, bool requireComplete);
 };
 
 } // namespace prism::graphics

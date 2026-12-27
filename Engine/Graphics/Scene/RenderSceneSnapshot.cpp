@@ -256,28 +256,33 @@ bool RenderSceneSnapshot::NeedsFullRebuild(const RenderScene& scene, u64 revisio
     return false;
 }
 
-bool RenderSceneSnapshot::Rebind(const RenderScene& scene, std::optional<u64> expectedRevision) {
+bool RenderSceneSnapshot::Rebind(const RenderScene& scene, std::optional<u64> expectedRevision, u32* missingGeometry) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (missingGeometry) *missingGeometry = 0;
     const auto& resources = nanite::NaniteResourceManager::Get();
     const u64 epoch = resources.ResourceEpoch();
     u64 revision{};
     const auto proxies = scene.CopyProxies(&revision);
     if (expectedRevision && revision != *expectedRevision) return false;
 
-    last_update_was_partial_ = false;
-    changed_instances_.clear();
-    motion_upload_ = copy_recorded_ = false;
-    full_copy_pending_ = true;
-    
     utl::vector<InstanceData> instances;
     utl::vector<math::v3> local_extents;
     utl::vector<ClusterRef> cluster_refs;
     u64 geometry_signature = 1469598103934665603ull;
     u32 pendingGeometry = 0;
-    if (!ExtractSceneData(proxies, instances, local_extents, cluster_refs, geometry_signature, pendingGeometry) ||
-        epoch != resources.ResourceEpoch()) {
+    if (!ExtractSceneData(proxies, instances, local_extents, cluster_refs, geometry_signature,
+                          pendingGeometry, missingGeometry != nullptr) || epoch != resources.ResourceEpoch()) {
         return false;
     }
+    if (missingGeometry && pendingGeometry) {
+        *missingGeometry = pendingGeometry;
+        return false;
+    }
+
+    last_update_was_partial_ = false;
+    changed_instances_.clear();
+    motion_upload_ = copy_recorded_ = false;
+    full_copy_pending_ = true;
     
     if (!ResizeBuffersIfNeeded(static_cast<u32>(instances.size()), 
                                static_cast<u32>(cluster_refs.size()))) {
@@ -320,19 +325,19 @@ bool RenderSceneSnapshot::PartialUpdate(const RenderScene& scene,
     return UpdateInstances(scene, dirty_entities, std::nullopt);
 }
 
-bool RenderSceneSnapshot::RefreshTransforms(const RenderScene& scene, u64 expectedRevision) {
-    return UpdateInstances(scene, {}, expectedRevision);
+bool RenderSceneSnapshot::RefreshTransforms(const RenderScene& scene, u64 expectedRevision, u32* missingGeometry) {
+    return UpdateInstances(scene, {}, expectedRevision, missingGeometry);
 }
 
 bool RenderSceneSnapshot::UpdateInstances(const RenderScene& scene,
                                          const utl::vector<game_entity::entity_id>& dirty_entities,
-                                         std::optional<u64> expectedRevision) {
+                                         std::optional<u64> expectedRevision, u32* missingGeometry) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
-    last_update_was_partial_ = false;
+    if (missingGeometry) *missingGeometry = 0;
 
     auto fullRebind = [&]() {
-        const bool rebound = Rebind(scene, expectedRevision);
-        if (!rebound) needs_full_rebuild_ = true;
+        const bool rebound = Rebind(scene, expectedRevision, missingGeometry);
+        if (!rebound && !(missingGeometry && *missingGeometry)) needs_full_rebuild_ = true;
         return rebound;
     };
     auto& resourceManager = nanite::NaniteResourceManager::Get();
@@ -340,6 +345,7 @@ bool RenderSceneSnapshot::UpdateInstances(const RenderScene& scene,
         resource_epoch_ != resourceManager.ResourceEpoch()) return fullRebind();
     if (!expectedRevision && dirty_entities.empty() && !HasPendingGeometry()) {
         if (source_revision_ != scene.GeometryRevision()) return fullRebind();
+        last_update_was_partial_ = false;
         return true;
     }
 
@@ -367,11 +373,15 @@ bool RenderSceneSnapshot::UpdateInstances(const RenderScene& scene,
     if (layoutRevision > source_revision_) return fullRebind();
     for (const RenderProxy& proxy : proxies) {
         const cluster::component_cache* cache = cluster::get(proxy.meshId);
-        if (!cache || !cache->exists) continue;
+        if (!cache || !cache->exists) {
+            if (missingGeometry) return fullRebind();
+            continue;
+        }
         if (snapshotIndex >= instance_data_cpu_.size()) return fullRebind();
 
         const InstanceData& current = instance_data_cpu_[snapshotIndex];
         const auto resource = resourceManager.GetOrCreateGeometryView(cache->geometry_content_id);
+        if (missingGeometry && (!resource || !resource->asset_resolved)) return fullRebind();
         const u32 clusterCount = resource ? resource->cluster_data.cluster_count : 0;
         if (resource && !resource->asset_resolved) ++pendingGeometry;
         const bool isDirty = std::binary_search(sortedDirty.begin(), sortedDirty.end(),
@@ -406,6 +416,7 @@ bool RenderSceneSnapshot::UpdateInstances(const RenderScene& scene,
     // overwriting clean gaps, and publish the CPU changes only after all maps succeed.
     // If another pose arrived before the previous one reached the queue,
     // staging still contains both edits. Copy it in full on the next submit.
+    last_update_was_partial_ = false;
     full_copy_pending_ |= !changed_instances_.empty();
     changed_instances_.clear();
     copy_recorded_ = false;
@@ -477,7 +488,7 @@ bool RenderSceneSnapshot::ExtractSceneData(std::span<const RenderProxy> proxies,
                                           utl::vector<math::v3>& out_local_extents,
                                           utl::vector<ClusterRef>& out_cluster_refs,
                                           u64& out_geometry_signature,
-                                          u32& out_pending_geometry_count) {
+                                          u32& out_pending_geometry_count, bool requireComplete) {
     out_instances.clear();
     out_local_extents.clear();
     out_cluster_refs.clear();
@@ -497,6 +508,7 @@ bool RenderSceneSnapshot::ExtractSceneData(std::span<const RenderProxy> proxies,
         //           << ", entity_id=" << proxy.entityId << std::endl;
 
         if (!cluster_cache || !cluster_cache->exists) {
+            if (requireComplete) ++out_pending_geometry_count;
             // std::cout << "[RenderSceneSnapshot]     -> No cluster component or not exists" << std::endl;
             continue;
         }
@@ -557,6 +569,7 @@ bool RenderSceneSnapshot::ExtractSceneData(std::span<const RenderProxy> proxies,
                 out_cluster_refs.push_back(ref);
             }
         } else {
+            if (requireComplete) ++out_pending_geometry_count;
             instance.cluster_count = 0;
             UpdateInstanceTransformAndBounds(instance, proxy, resource);
             instance.padding = 0;

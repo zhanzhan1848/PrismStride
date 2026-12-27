@@ -4192,9 +4192,17 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                 if (!DrainResourceSubmissions()) return false;
             }
             const auto previousPose = scene_snapshot_->GetDepthIdentity();
-            const bool refreshed = tryMotion ? scene_snapshot_->RefreshTransforms(scene, revision)
-                                             : scene_snapshot_->Rebind(scene, revision);
+            u32 missingGeometry = 0;
+            auto* missing = product_world_gi_ && !editor_mode_ ? &missingGeometry : nullptr;
+            const bool refreshed = tryMotion ? scene_snapshot_->RefreshTransforms(scene, revision, missing)
+                                             : scene_snapshot_->Rebind(scene, revision, missing);
             if (!refreshed) {
+                if (missingGeometry) {
+                    PRIMAL_LOG_STREAM(Warn, "Render") << "[MissingGeometry] revision=" << revision
+                        << " unresolved=" << missingGeometry << " retained_clusters=" << scene_snapshot_->GetClusterRefCount();
+                    retry_reason_ = RetryReason::PendingGeometry;
+                    return false;
+                }
                 // A writer won the race during the drain. Retry lighting and
                 // extraction together without publishing the fallback camera.
                 if (scene.GeometryRevision() != revision) return false;

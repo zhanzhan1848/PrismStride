@@ -162,7 +162,7 @@ public:
     // No frame commands were encoded. The caller can release its unsubmitted
     // command buffer and retry the same frame after the asset becomes ready.
     bool GeometryFrameDeferred() const { return geometry_frame_deferred_; }
-    enum class RetryReason { None, CardBudget, BatchMap };
+    enum class RetryReason { None, CardBudget, BatchMap, PendingGeometry };
     RetryReason GetRetryReason() const { return retry_reason_; }
     bool CommitResourceSubmission(u32 slot, rhi::SyncHandle fence, bool submitted);
     bool CommitResourceSubmission(u32 slot, rhi::SyncHandle fence, bool submitted,

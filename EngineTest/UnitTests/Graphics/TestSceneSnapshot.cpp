@@ -780,6 +780,18 @@ namespace {
             TEST_ASSERT(manager.Initialize(&device), "Restart manager with the old slot unresolved");
             proxy.transform = rhi::math::MatrixIdentity();
             scene.UpdateProxy(proxy.entityId, proxy);
+            const auto previous = snapshot.GetDepthIdentity();
+            const auto ranges = snapshot.ChangedInstances().size();
+            device.maps.clear();
+            u32 missing{};
+            TEST_ASSERT(!snapshot.Rebind(scene, scene.GeometryRevision(), &missing) && missing == 1,
+                        "Defer a required mesh before staging the placeholder");
+            missing = 0;
+            TEST_ASSERT(!snapshot.RefreshTransforms(scene, scene.GeometryRevision(), &missing) && missing == 1,
+                        "A transform refresh also requires complete geometry when it rebinds");
+            TEST_ASSERT(device.maps.empty() && snapshot.GetDepthIdentity() == previous &&
+                        snapshot.LastUpdateWasPartial() && snapshot.ChangedInstances().size() == ranges &&
+                        !snapshot.HasPendingGeometry(), "Retain the last complete snapshot and staged pose");
             TEST_ASSERT(snapshot.PartialUpdate(scene, clean) && snapshot.HasPendingGeometry(),
                         "Resource retirement invalidates a clean snapshot");
             TEST_ASSERT_EQ(0.f, snapshot.GetInstanceData()[0].bounds_center.x, "No stale center");

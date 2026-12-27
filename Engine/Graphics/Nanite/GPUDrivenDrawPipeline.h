@@ -153,7 +153,9 @@ public:
     void UpdateGeometryData(const RenderSceneSnapshot& scene_snapshot, bool refreshInstances);
     void UpdateMergedSkinning(const RenderSceneSnapshot& scene_snapshot);
     bool HasMergedSkinning() const { return !skinned_vertex_ranges_.empty(); }
-    bool TryUpdateGeometryData(const RenderSceneSnapshot& scene_snapshot, bool refreshInstances = false);
+    // Pass the prior pose only after draining shared draw buffer readers.
+    bool TryUpdateGeometryData(const RenderSceneSnapshot& scene_snapshot, bool refreshInstances = false,
+                               const std::array<u64, 4>* drainedPose = nullptr);
     // [PassDebugView 排查] 几何集签名重建：销毁一次构建的全局几何缓冲
     void DestroyGlobalGeometryBuffers();
     bool CreateGeometryBuffers(u32 vertex_count, u32 index_count);
@@ -640,6 +642,7 @@ private:
     // [PassDebugView 排查] 几何集签名：实例集（geometry_id+cluster_count 序列）
     // 变化时触发全局几何缓冲重建，晚注册实体不再缺 mesh
     u64 geometry_signature_{ 0 };
+    std::array<u64, 4> instance_pose_{};
     std::vector<std::pair<id::id_type, u32>> skinned_vertex_ranges_;
     u64 meshlet_revision_{ 0 };
     bool ReplaceMergedInstances(const RenderSceneSnapshot& scene_snapshot);

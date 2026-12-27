@@ -1032,6 +1032,24 @@ namespace {
             TEST_ASSERT_EQ(7.0f, stagedX(1), "Recovery preserves the clean gap");
             TEST_ASSERT_EQ(12.0f, stagedX(2), "Recovery includes the failed range");
 
+            const auto previousPose = snapshot.GetDepthIdentity();
+            tracker.maps.clear();
+            move(1, 9.0f);
+            TEST_ASSERT(!snapshot.RefreshTransforms(scene, previousPose[1]) && tracker.maps.empty() &&
+                        snapshot.GetDepthIdentity() == previousPose, "A stale pose cannot replace staging");
+            TEST_ASSERT(snapshot.RefreshTransforms(scene, scene.GeometryRevision()) && snapshot.LastUpdateWasPartial() &&
+                        snapshot.ChangedInstances().size() == 1 && snapshot.ChangedInstances()[0].first == 1 &&
+                        snapshot.ChangedInstances()[0].count == 1 && snapshot.GetDepthIdentity() != previousPose &&
+                        tracker.maps.size() == 1 && stagedX(1) == 9.f, "A pinned motion updates one instance and depth identity");
+            auto masked = scene.GetProxies()[1];
+            masked.alpha_cutoff = .25f;
+            scene.UpdateProxy(masked.entityId, masked);
+            move(0, 13.f);
+            tracker.maps.clear();
+            TEST_ASSERT(snapshot.RefreshTransforms(scene, scene.GeometryRevision()) &&
+                        !snapshot.LastUpdateWasPartial() && tracker.maps.size() == 2 &&
+                        snapshot.ChangedInstances().empty(), "A later transform cannot hide an earlier mask edit");
+
             auto* expanded = primal::graphics::nanite::NaniteResourceManager::Get().GetOrCreateResource(900002u);
             TEST_ASSERT_NOT_NULL(expanded, "Changed geometry resource should remain available");
             expanded->cluster_data.cluster_count = 5;

@@ -23,11 +23,17 @@ id::id_type InstanceData::ResolveRHIMeshId() const {
 }
 
 namespace {
-void AppendGeometrySignature(u64& signature, const InstanceData& instance, u64 revision) {
+void AppendGeometrySignature(u64& signature, const InstanceData& instance,
+                             const std::optional<nanite::NaniteResourceManager::GeometryView>& resource) {
+    const u64 revision = resource ? resource->revision : 0;
     signature = (signature ^ (u64(instance.geometry_id) * 0x9E3779B97F4A7C15ull +
                               u64(instance.cluster_count))) * 1099511628211ull;
     signature = (signature ^ instance.material_id) * 1099511628211ull;
     signature = (signature ^ revision) * 1099511628211ull;
+    // A CPU mesh can acquire its GPU association without a new asset
+    // revision. Its cluster references then stop using the fallback ID 0.
+    if (resource && resource->gpu_mesh && instance.cluster_count > 1)
+        signature = (signature ^ resource->gpu_mesh->GetMeshletCount()) * 1099511628211ull;
 }
 
 void UpdateInstanceTransformAndBounds(InstanceData& instance,
@@ -109,6 +115,9 @@ void RenderSceneSnapshot::Shutdown() {
     resource_epoch_ = 0;
     pending_geometry_count_ = 0;
     last_update_was_partial_ = false;
+    changed_instances_.clear();
+    motion_upload_ = copy_recorded_ = false;
+    full_copy_pending_ = true;
     instance_data_cpu_.clear();
     instance_local_extents_cpu_.clear();
     initialized_ = false;
@@ -256,6 +265,9 @@ bool RenderSceneSnapshot::Rebind(const RenderScene& scene, std::optional<u64> ex
     if (expectedRevision && revision != *expectedRevision) return false;
 
     last_update_was_partial_ = false;
+    changed_instances_.clear();
+    motion_upload_ = copy_recorded_ = false;
+    full_copy_pending_ = true;
     
     utl::vector<InstanceData> instances;
     utl::vector<math::v3> local_extents;
@@ -305,18 +317,28 @@ bool RenderSceneSnapshot::Rebind(const RenderScene& scene, std::optional<u64> ex
 
 bool RenderSceneSnapshot::PartialUpdate(const RenderScene& scene,
                                         const utl::vector<game_entity::entity_id>& dirty_entities) {
+    return UpdateInstances(scene, dirty_entities, std::nullopt);
+}
+
+bool RenderSceneSnapshot::RefreshTransforms(const RenderScene& scene, u64 expectedRevision) {
+    return UpdateInstances(scene, {}, expectedRevision);
+}
+
+bool RenderSceneSnapshot::UpdateInstances(const RenderScene& scene,
+                                         const utl::vector<game_entity::entity_id>& dirty_entities,
+                                         std::optional<u64> expectedRevision) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     last_update_was_partial_ = false;
 
     auto fullRebind = [&]() {
-        const bool rebound = Rebind(scene);
+        const bool rebound = Rebind(scene, expectedRevision);
         if (!rebound) needs_full_rebuild_ = true;
         return rebound;
     };
     auto& resourceManager = nanite::NaniteResourceManager::Get();
     if (needs_full_rebuild_ || source_scene_id_ != scene.SceneIdentity() ||
         resource_epoch_ != resourceManager.ResourceEpoch()) return fullRebind();
-    if (dirty_entities.empty() && !HasPendingGeometry()) {
+    if (!expectedRevision && dirty_entities.empty() && !HasPendingGeometry()) {
         if (source_revision_ != scene.GeometryRevision()) return fullRebind();
         return true;
     }
@@ -339,8 +361,10 @@ bool RenderSceneSnapshot::PartialUpdate(const RenderScene& scene,
     u32 pendingGeometry = 0;
     u64 signature = 1469598103934665603ull;
 
-    u64 revision{};
-    const auto proxies = scene.CopyProxies(&revision);
+    u64 revision{}, layoutRevision{};
+    const auto proxies = scene.CopyProxies(&revision, &layoutRevision);
+    if (expectedRevision && revision != *expectedRevision) return false;
+    if (layoutRevision > source_revision_) return fullRebind();
     for (const RenderProxy& proxy : proxies) {
         const cluster::component_cache* cache = cluster::get(proxy.meshId);
         if (!cache || !cache->exists) continue;
@@ -359,11 +383,11 @@ bool RenderSceneSnapshot::PartialUpdate(const RenderScene& scene,
             current.cluster_start != clusterOffset || current.cluster_map_base != clusterOffset)
             return fullRebind();
 
-        AppendGeometrySignature(signature, current, resource ? resource->revision : 0);
+        AppendGeometrySignature(signature, current, resource);
         const bool transformChanged = std::memcmp(&current.world_matrix, &proxy.transform,
                                                    sizeof(proxy.transform)) != 0;
-        if (transformChanged && !isDirty) return fullRebind();
-        if (isDirty && transformChanged) {
+        if (transformChanged && !expectedRevision && !isDirty) return fullRebind();
+        if (transformChanged) {
             InstanceData updated = current;
             UpdateInstanceTransformAndBounds(updated, proxy, resource);
             changedIndices.push_back(snapshotIndex);
@@ -380,20 +404,33 @@ bool RenderSceneSnapshot::PartialUpdate(const RenderScene& scene,
 
     // Both arrays follow snapshot order. Map each contiguous run once, without
     // overwriting clean gaps, and publish the CPU changes only after all maps succeed.
+    // If another pose arrived before the previous one reached the queue,
+    // staging still contains both edits. Copy it in full on the next submit.
+    full_copy_pending_ |= !changed_instances_.empty();
+    changed_instances_.clear();
+    copy_recorded_ = false;
+    motion_upload_ = expectedRevision.has_value();
     for (u32 first = 0; first < changedIndices.size();) {
         u32 end = first + 1;
         while (end < changedIndices.size() && changedIndices[end] == changedIndices[end - 1] + 1)
             ++end;
         if (!UploadInstanceData(changedInstances.data() + first, end - first, changedIndices[first])) {
+            changed_instances_.clear();
+            full_copy_pending_ = true;
             needs_full_rebuild_ = true;
             return false;
         }
+        changed_instances_.push_back({changedIndices[first], end - first});
         first = end;
     }
     for (u32 i = 0; i < changedInstances.size(); ++i)
         instance_data_cpu_[changedIndices[i]] = changedInstances[i];
     source_revision_ = revision;
-    last_update_was_partial_ = !dirty_entities.empty();
+    last_update_was_partial_ = motion_upload_ || !dirty_entities.empty();
+    if (motion_upload_)
+        PRIMAL_LOG_STREAM(Info, "Render") << "[SnapshotMotion] revision=" << revision
+            << " instances=" << instance_count_ << " changed=" << changedIndices.size()
+            << " ranges=" << changed_instances_.size();
     return true;
 }
 
@@ -530,7 +567,7 @@ bool RenderSceneSnapshot::ExtractSceneData(std::span<const RenderProxy> proxies,
             (resource && resource->asset_resolved)
                 ? resource->local_bounds.extent
                 : math::v3{-1.f, -1.f, -1.f});
-        AppendGeometrySignature(out_geometry_signature, instance, resource ? resource->revision : 0);
+        AppendGeometrySignature(out_geometry_signature, instance, resource);
     }
 
 
@@ -541,6 +578,14 @@ bool RenderSceneSnapshot::ExtractSceneData(std::span<const RenderProxy> proxies,
     // std::cout << "  Total cluster refs: " << out_cluster_refs.size() << std::endl;
 
     return true;
+}
+
+void RenderSceneSnapshot::ResolveUpload(bool submitted) {
+    if (submitted && copy_recorded_) {
+        changed_instances_.clear();
+        full_copy_pending_ = false;
+    }
+    copy_recorded_ = false;
 }
 
 bool RenderSceneSnapshot::UploadToGPUBuffers(rhi::RHICommandBuffer* cmd_buffer) {
@@ -554,6 +599,18 @@ bool RenderSceneSnapshot::UploadToGPUBuffers(rhi::RHICommandBuffer* cmd_buffer) 
         return false;
     }
 
+    if (motion_upload_ && !full_copy_pending_) {
+        u64 bytes = 0;
+        for (const auto& range : changed_instances_) {
+            const u64 offset = range.first * sizeof(InstanceData);
+            const u64 size = range.count * sizeof(InstanceData);
+            cmd_buffer->CopyBuffer(instance_staging_buffer_, instance_buffer_, offset, offset, size);
+            bytes += size;
+        }
+        copy_recorded_ = true;
+        PRIMAL_LOG_STREAM(Info, "Scene") << "[SnapshotCopy] instance_bytes=" << bytes << " cluster_bytes=0";
+        return true;
+    }
     // Copy instance data from staging buffer to GPU buffer
     // [PassDebugView 排查] 上传摘要一次性打印（实例/引用计数 + 缓冲有效性）。
     {
@@ -608,6 +665,7 @@ bool RenderSceneSnapshot::UploadToGPUBuffers(rhi::RHICommandBuffer* cmd_buffer) 
         //           << " cluster refs (" << cluster_ref_size << " bytes) to GPU" << std::endl;
     }
 
+    copy_recorded_ = true;
     return true;
 }
 

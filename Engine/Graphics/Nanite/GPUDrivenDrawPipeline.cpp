@@ -2071,6 +2071,7 @@ void GPUDrivenDrawPipeline::DestroyGlobalGeometryBuffers() {
     global_vertex_buffer_ = rhi::handles::INVALID_RESOURCE;
     global_element_buffer_ = rhi::handles::INVALID_RESOURCE;
     global_instance_data_buffer_ = rhi::handles::INVALID_RESOURCE;
+    instance_pose_ = {};
     cluster_map_buffer_ = rhi::handles::INVALID_RESOURCE;
     total_meshlet_count_ = 0;
     cluster_map_entry_count_ = 0;
@@ -2099,6 +2100,7 @@ bool GPUDrivenDrawPipeline::ReplaceMergedInstances(const RenderSceneSnapshot& sn
     if (global_instance_data_buffer_ != rhi::handles::INVALID_RESOURCE)
         device_->DestroyBuffer(global_instance_data_buffer_);
     global_instance_data_buffer_ = replacement;
+    instance_pose_ = snapshot.GetDepthIdentity();
     return true;
 }
 
@@ -2161,7 +2163,8 @@ void GPUDrivenDrawPipeline::UpdateGeometryData(const RenderSceneSnapshot& scene_
     (void)TryUpdateGeometryData(scene_snapshot, refreshInstances);
 }
 
-bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& scene_snapshot, bool refreshInstances) {
+bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& scene_snapshot, bool refreshInstances,
+                                                 const std::array<u64, 4>* drainedPose) {
     if (!device_) return false;
     const auto failUpload = [this]() {
         PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDraw] Incomplete merged geometry upload";
@@ -2190,6 +2193,19 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
     if (total_meshlet_count_ > 0) {
         if (instanceData.empty()) { DestroyGlobalGeometryBuffers(); return true; }
         if (GetCullingMeshletCount(scene_snapshot)) {
+            if (drainedPose && *drainedPose == instance_pose_ &&
+                global_instance_data_buffer_ != rhi::handles::INVALID_RESOURCE) {
+                u64 bytes = 0;
+                for (const auto& range : scene_snapshot.ChangedInstances()) {
+                    const u64 size = range.count * sizeof(InstanceData);
+                    if (!device_->UpdateBufferData(global_instance_data_buffer_, instanceData.data() + range.first,
+                                                   size, range.first * sizeof(InstanceData))) return failUpload();
+                    bytes += size;
+                }
+                instance_pose_ = scene_snapshot.GetDepthIdentity();
+                PRIMAL_LOG_STREAM(Info, "Render") << "[DrawMotion] instance_bytes=" << bytes;
+                return true;
+            }
             if ((refreshInstances || global_instance_data_buffer_ == rhi::handles::INVALID_RESOURCE) &&
                 !ReplaceMergedInstances(scene_snapshot)) return failUpload();
             return true;

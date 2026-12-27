@@ -100,9 +100,10 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         return geometry_revision_;
     }
-    std::vector<RenderProxy> CopyProxies(u64* revision = nullptr) const {
+    std::vector<RenderProxy> CopyProxies(u64* revision = nullptr, u64* layoutRevision = nullptr) const {
         std::lock_guard<std::mutex> lock(mutex_);
         if (revision) *revision = geometry_revision_;
+        if (layoutRevision) *layoutRevision = layout_revision_;
         if (proxies_.empty()) return {};
         return {proxies_.data(), proxies_.data() + proxies_.size()};
     }
@@ -218,6 +219,7 @@ private:
     const u64 scene_identity_{next_scene_identity_.fetch_add(1, std::memory_order_relaxed)};
     utl::vector<RenderProxy> proxies_;      ///< Store all RenderProxies linearly
     u64 geometry_revision_{};
+    u64 layout_revision_{}; // Last non-transform change, sampled under the same lock.
     utl::vector<RenderLight> lights_;       ///< Store all RenderLights linearly
     utl::vector<RenderReflectionPlane> reflectionPlanes_;
     utl::vector<StreamingMeshRecord> streaming_meshes_;

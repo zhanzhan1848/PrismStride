@@ -136,6 +136,9 @@ private:
         clear(0, 1, 0);
         TEST_ASSERT(!cmdBuffer->End(), "Missing pass accepted as a complete recording");
         TEST_ASSERT(!cmdBuffer->Submit(), "Incomplete recording submitted");
+        TEST_ASSERT(cmdBuffer->Reset() && cmdBuffer->Begin(), "Begin missing copy");
+        cmdBuffer->CopyBuffer(handles::INVALID_RESOURCE, readback, 0, 0, 4);
+        TEST_ASSERT(!cmdBuffer->End() && !cmdBuffer->Submit(), "Missing copy must reject recording");
         TEST_ASSERT(cmdBuffer->Reset() && cmdBuffer->Begin(), "Read after rejection");
         TEST_ASSERT(finish("held.rgba", 0xff0000ffu), "Rejected recording must preserve red");
 

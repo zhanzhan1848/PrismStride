@@ -8,7 +8,7 @@ namespace prism::graphics {
 void RenderScene::AddProxy(const RenderProxy& proxy) {
     std::lock_guard<std::mutex> lock(mutex_);
     proxies_.push_back(proxy);
-    ++geometry_revision_;
+    layout_revision_ = ++geometry_revision_;
 }
 
 void RenderScene::RemoveProxy(id::id_type entityId) {
@@ -16,7 +16,7 @@ void RenderScene::RemoveProxy(id::id_type entityId) {
     for (u64 i = 0; i < proxies_.size(); ++i) {
         if (proxies_[i].entityId == entityId) {
             proxies_.erase(i);
-            ++geometry_revision_;
+            layout_revision_ = ++geometry_revision_;
             return;
         }
     }
@@ -31,8 +31,9 @@ void RenderScene::UpdateProxy(id::id_type entityId, const RenderProxy& newProxy)
             if (proxy.entityId != newProxy.entityId || proxy.meshId != newProxy.meshId ||
                 proxy.contentMeshId != newProxy.contentMeshId || proxy.materialId != newProxy.materialId ||
                 proxy.technique != newProxy.technique || proxy.graphVariant != newProxy.graphVariant ||
-                proxy.alpha_cutoff != newProxy.alpha_cutoff ||
-                std::memcmp(&proxy.transform, &newProxy.transform, sizeof(proxy.transform)) != 0)
+                proxy.alpha_cutoff != newProxy.alpha_cutoff)
+                layout_revision_ = ++geometry_revision_;
+            else if (std::memcmp(&proxy.transform, &newProxy.transform, sizeof(proxy.transform)) != 0)
                 ++geometry_revision_;
             proxy = newProxy;
             return;
@@ -40,7 +41,7 @@ void RenderScene::UpdateProxy(id::id_type entityId, const RenderProxy& newProxy)
     }
     // If not found, add it to maintain consistency
     proxies_.push_back(newProxy);
-    ++geometry_revision_;
+    layout_revision_ = ++geometry_revision_;
 }
 
 void RenderScene::AddLight(const RenderLight& light) {
@@ -149,7 +150,7 @@ void RenderScene::Cull(const rhi::Frustum& frustum, utl::vector<const RenderProx
 
 void RenderScene::Clear() {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!proxies_.empty()) ++geometry_revision_;
+    if (!proxies_.empty()) layout_revision_ = ++geometry_revision_;
     proxies_.clear();
     lights_.clear();
 }

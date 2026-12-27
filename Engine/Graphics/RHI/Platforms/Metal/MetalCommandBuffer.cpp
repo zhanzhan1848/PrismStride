@@ -117,7 +117,7 @@ void MetalCommandBuffer::destroyImpl() {
 }
 
 bool MetalCommandBuffer::resetImpl() {
-    renderPassFailed_ = false;
+    recordingFailed_ = false;
     if (!uploads_.empty()) static_cast<MetalDevice&>(device_).GetStagingAllocator().Cancel(uploads_);
     // Release existing resources but keep the object ready for Begin()
     // Do NOT call destroyImpl() as it destroys the guardEventHandle_ which is needed for reuse
@@ -239,7 +239,7 @@ bool MetalCommandBuffer::endImpl() {
         pool_ = nullptr;
     }
     
-    return !renderPassFailed_;
+    return !recordingFailed_;
 }
 
 bool MetalCommandBuffer::submitImpl(u32 waitFlags) {
@@ -504,17 +504,17 @@ void MetalCommandBuffer::trackRenderEncoder(MTL::RenderPassDescriptor* passDesc,
     }
 }
 
-// A later encoder cannot repair an omitted pass. Reject the recording
+// A later encoder cannot repair a missing pass or copy. Reject the recording
 // at End, before any command, upload or fence from it can be submitted.
-void MetalCommandBuffer::failRenderPass(const char* reason) {
-    renderPassFailed_ = true;
+void MetalCommandBuffer::failRecording(const char* reason) {
+    recordingFailed_ = true;
     if (encoderTimestamps_) encoderTimestamps_->complete = false;
     PRIMAL_LOG_STREAM(Error, "RHI") << "[MetalCommandBuffer] " << reason << std::endl;
 }
 
 bool MetalCommandBuffer::bindRenderEncoder(MTL::RenderCommandEncoder* encoder) {
     if (!encoder) {
-        failRenderPass("Failed to create render command encoder");
+        failRecording("Failed to create render command encoder");
         return false;
     }
     currentEncoder_ = encoder;
@@ -583,7 +583,7 @@ void MetalCommandBuffer::BeginRenderPass(const RenderPassDesc& desc) {
                     ));
                 }
             } else {
-                failRenderPass("Missing color attachment texture");
+                failRecording("Missing color attachment texture");
                 return;
             }
         }
@@ -616,7 +616,7 @@ void MetalCommandBuffer::BeginRenderPass(const RenderPassDesc& desc) {
             }
             da->setStoreAction(metalStoreAction);
         } else {
-            failRenderPass("Missing depth attachment texture");
+            failRecording("Missing depth attachment texture");
             return;
         }
     }
@@ -658,13 +658,13 @@ void MetalCommandBuffer::BeginRenderPass(RenderPassHandle renderPass) {
     MetalDevice& metalDevice = static_cast<MetalDevice&>(device_);
     MetalRenderPass* pass = metalDevice.GetRenderPass(renderPass);
     if (!pass) {
-        failRenderPass("Invalid RenderPass handle");
+        failRecording("Invalid RenderPass handle");
         return;
     }
 
     MTL::RenderPassDescriptor* passDesc = pass->GetNativeRenderPassDescriptor();
     if (!passDesc) {
-        failRenderPass("Missing native RenderPass descriptor");
+        failRecording("Missing native RenderPass descriptor");
         return;
     }
 
@@ -709,7 +709,7 @@ void MetalCommandBuffer::BeginRenderPass(RenderPassHandle renderPass) {
         SetViewport(desc.viewport);
         SetScissor(desc.scissor);
     } else {
-        failRenderPass("Missing command buffer");
+        failRecording("Missing command buffer");
     }
 }
 
@@ -1702,7 +1702,7 @@ void MetalCommandBuffer::CopyBuffer(ResourceHandle src, ResourceHandle dst, u64 
         return;
     }
     MTL::BlitCommandEncoder* encoder = getBlitEncoder();
-    if (!encoder) return;
+    if (!encoder) return failRecording("Missing buffer copy encoder");
     
     MetalDevice& metalDevice = static_cast<MetalDevice&>(device_);
     MetalBuffer* srcBuf = metalDevice.GetBuffer(src);
@@ -1716,6 +1716,8 @@ void MetalCommandBuffer::CopyBuffer(ResourceHandle src, ResourceHandle dst, u64 
             dstOffset,
             size
         );
+    } else {
+        failRecording("Missing buffer copy resource");
     }
 }
 

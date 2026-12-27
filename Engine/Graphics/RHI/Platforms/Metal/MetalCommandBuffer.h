@@ -129,7 +129,7 @@ private:
      * @details 如果有活跃的编码器，结束它
      */
     void endCurrentEncoder();
-    void failRenderPass(const char* reason);
+    void failRecording(const char* reason);
     bool bindRenderEncoder(MTL::RenderCommandEncoder* encoder);
 
     /**
@@ -159,7 +159,7 @@ private:
      // 并行渲染支持
     MTL::ParallelRenderCommandEncoder* parallelRenderEncoder_{nullptr};
     bool isSecondary_{false};
-    bool renderPassFailed_{false};
+    bool recordingFailed_{false};
     
     // 当前活动编码器状态
     enum class EncoderType { None, Render, Compute, Blit };

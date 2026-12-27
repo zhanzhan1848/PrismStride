@@ -257,6 +257,7 @@ bool VulkanCommandBuffer::beginImpl() {
     // Draw/SetViewport 等命令的 scope 守卫放行(secondary 不能显式
     // BeginRenderPass,否则永远无法录绘制命令)。
     scope_ = isSecondary_ ? Scope::RenderPass : Scope::None;
+    copyFailed_ = false;
     isRecording_ = true;
     static_cast<VulkanDevice&>(device_).IncrementRecording();
     if (!isSecondary_) {
@@ -282,7 +283,7 @@ bool VulkanCommandBuffer::endImpl() {
         isRecording_ = false;
         static_cast<VulkanDevice&>(device_).DecrementRecording();
     }
-    return true;
+    return !copyFailed_;
 }
 
 bool VulkanCommandBuffer::IsSubmitFinished() const {
@@ -420,7 +421,11 @@ void VulkanCommandBuffer::CopyBuffer(ResourceHandle src, ResourceHandle dst,
     VulkanDevice& vk = static_cast<VulkanDevice&>(device_);
     VulkanBuffer* srcBuf = vk.GetBuffer(src);
     VulkanBuffer* dstBuf = vk.GetBuffer(dst);
-    if (!srcBuf || !dstBuf || !srcBuf->GetNativeBuffer() || !dstBuf->GetNativeBuffer()) return;
+    if (!srcBuf || !dstBuf || !srcBuf->GetNativeBuffer() || !dstBuf->GetNativeBuffer()) {
+        copyFailed_ = true;
+        PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanCommandBuffer] Missing buffer copy resource";
+        return;
+    }
 
     VkBufferCopy region{};
     region.srcOffset = srcOffset;

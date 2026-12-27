@@ -430,6 +430,11 @@ struct OffscreenWaitRecoveryProbe {
             const auto handle = device.CreateCommandBuffer(CommandQueueType::Graphics);
             auto* cmd = rhi::GetCommandBuffer(handle);
             TEST_ASSERT(fence != handles::INVALID_SYNC && cmd && cmd->Reset() && cmd->Begin(), "Begin offscreen");
+            if (inject && slot == 0) {
+                cmd->CopyBuffer(handles::INVALID_RESOURCE, handles::INVALID_RESOURCE, 0, 0, 4);
+                TEST_ASSERT(!cmd->End() && !cmd->Submit() && cmd->Reset() && cmd->Begin(),
+                            "Missing copy must reject recording and allow retry");
+            }
             pipeline.RenderWithCommandBuffer(scene, view, target, desc, cmd, slot, handle, fence);
             const auto draws = cmd->GetStats().drawCallCount;
             TEST_ASSERT(pipeline.GetFrameCount() == slot + 1 && draws && pipeline.recorded_surface_cache_,
@@ -479,7 +484,8 @@ struct OffscreenWaitRecoveryProbe {
                             "Expected live culling inputs");
                 const auto instances = snapshot->GetInstanceCount();
                 const auto clusters = snapshot->GetClusterRefCount();
-                snapshot->MarkFullRebuild();
+                TEST_ASSERT(snapshot->NeedsFullRebuild(),
+                            "A failed wait cannot certify the previous pose or cluster copy");
                 pipeline.resource_submissions_.Commit(device.FrameSlotCompletions(), slot);
                 RenderScene empty;
                 const bool deferred = DeferredCameraProbe::Run(pipeline, empty);
@@ -491,9 +497,10 @@ struct OffscreenWaitRecoveryProbe {
                 PRIMAL_LOG_STREAM(Info, "Render") << "[P1SnapshotRetry] deferred=1 instances=" << instances
                     << " clusters=" << clusters << " epoch=" << epoch;
             } else if (slot == 0) {
-                // The reference also asked for a new extraction before
-                // frame two. Replay that request without the failed attempt.
+                // Replay frame two with the same inputs as recovery. An
+                // unconfirmed wait invalidates both the copy and SSGI history.
                 pipeline.scene_snapshot_->MarkFullRebuild();
+                pipeline.ResolveScreenSpaceRecording(false);
             } else {
                 TEST_ASSERT(!pipeline.WasCameraCutThisFrame(),
                             "Deferred camera must not reset the recovered view's temporal history");

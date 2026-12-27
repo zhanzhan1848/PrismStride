@@ -1995,6 +1995,7 @@ void StandardRenderPipeline::PublishResourceCompletion() {
 }
 
 void StandardRenderPipeline::PollResourceSubmissions(u32 slot) {
+    if (scene_snapshot_) scene_snapshot_->ResolveUpload(false);
     recorded_temporal_ = false;
     recorded_nanite_draw_ = nullptr;
     if (renderGraph_) renderGraph_->PollTrackedResources(slot);
@@ -2071,6 +2072,7 @@ bool StandardRenderPipeline::DiscardCurrentRecording(u32 slot) {
     for (u32 i = 0; i < wrc_volume_count_; ++i)
         if (wrc_volumes_[i]) wrc_volumes_[i]->CancelProbeReadbacks();
     if (renderGraph_) renderGraph_->CancelTrackedResources();
+    if (scene_snapshot_) scene_snapshot_->ResolveUpload(false);
     ResolveScreenSpaceRecording(false);
     if (geometry_frame_deferred_) return true; // Preserve history from the last submitted frame.
     if (recorded_temporal_ && recorded_nanite_draw_)
@@ -2138,6 +2140,7 @@ bool StandardRenderPipeline::CommitResourceSubmission(u32 slot, SyncHandle fence
         PRIMAL_LOG_STREAM(Error, "Render") << "Unrecognized tracked render graph submission";
         return false;
     }
+    if (scene_snapshot_) scene_snapshot_->ResolveUpload(true);
     ResolveScreenSpaceRecording(true);
     recorded_temporal_ = false;
     if (!track_resource_submissions_) {
@@ -2204,6 +2207,8 @@ bool StandardRenderPipeline::ResolveOffscreenSubmission(u32 slot, CommandBufferH
     // says nothing about completion. Keep this handle off the free list and
     // block both graph entries until the device confirms all prior work.
     if (submitted || uncertain_submission_) {
+        // Idle makes replacement safe but cannot confirm that the copy ran.
+        if (scene_snapshot_) scene_snapshot_->MarkFullRebuild();
         if (renderGraph_) renderGraph_->QuarantineTrackedResources();
         retained_command_ = handle;
         uncertain_submission_ = true;
@@ -4055,8 +4060,14 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
         // Lighting invalidation and draw extraction must use the same sampled revision.
         const u64 revision = scene.GeometryRevision();
         const bool moved = world_lights_enabled_ && revision != world_geometry_revision_;
+        static const bool patchTransforms = [] {
+            const char* value = std::getenv("PRIMAL_SC_PATCH_TRANSFORMS");
+            return value && std::strcmp(value, "1") == 0;
+        }();
+        const bool tryMotion = patchTransforms && moved && frameCount_ && sc_registration_done_ &&
+            !scene_snapshot_->HasPendingGeometry() &&
+            (device_->GetPlatform() == RHIPlatform::Metal || device_->GetPlatform() == RHIPlatform::Vulkan);
         if (moved) {
-            scene_snapshot_->MarkFullRebuild();
             gi_history_dirty_ = true;
             if (sc_registration_done_ && has_offline_sdf_) {
                 // A baked world field certifies the previous pose. Keep the
@@ -4075,7 +4086,8 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
         }
         // A replacement or a newly resident mesh can keep the proxy count
         // unchanged. Compare with the revision captured during extraction.
-        if (scene_snapshot_->NeedsFullRebuild(scene, revision)) scene_snapshot_->MarkFullRebuild();
+        if (!tryMotion && (moved || scene_snapshot_->NeedsFullRebuild(scene, revision)))
+            scene_snapshot_->MarkFullRebuild();
         if (world_bounce_reference_.ReusesStaticInputs()) {
             const auto& instances = scene_snapshot_->GetInstanceData();
             auto& draw = nanite::GPUDrivenDrawPipeline::Get();
@@ -4104,7 +4116,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             }
             if (changed) scene_snapshot_->MarkFullRebuild();
         }
-        if (scene_snapshot_->NeedsFullRebuild()) {
+        if (tryMotion || scene_snapshot_->NeedsFullRebuild()) {
             // Rebind writes the shared culling staging buffers even before
             // asynchronous card registration succeeds. Preserve the old
             // snapshot and its retry flag until the previous copy completes.
@@ -4112,7 +4124,10 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                 cpu_stall_audit::Scope phase("render.scene_drain");
                 if (!DrainResourceSubmissions()) return false;
             }
-            if (!scene_snapshot_->Rebind(scene, revision)) {
+            const auto previousPose = scene_snapshot_->GetDepthIdentity();
+            const bool refreshed = tryMotion ? scene_snapshot_->RefreshTransforms(scene, revision)
+                                             : scene_snapshot_->Rebind(scene, revision);
+            if (!refreshed) {
                 // A writer won the race during the drain. Retry lighting and
                 // extraction together without publishing the fallback camera.
                 if (scene.GeometryRevision() != revision) return false;
@@ -4122,8 +4137,12 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             }
             // Current merged geometry must exist before the first culling pass reads the new snapshot.
             auto& geometry = nanite::GPUDrivenDrawPipeline::Get();
+            // Only the untracked synchronous path above waited for device
+            // idle. A pipeline-local fence cannot retire another view's reads.
+            const bool patchDraw = tryMotion && scene_snapshot_->LastUpdateWasPartial() &&
+                                   !track_resource_submissions_;
             if (geometry.IsInitialized() &&
-                !geometry.TryUpdateGeometryData(*scene_snapshot_, true)) {
+                !geometry.TryUpdateGeometryData(*scene_snapshot_, true, patchDraw ? &previousPose : nullptr)) {
                 if (surface_cache_pass_) surface_cache_pass_->InvalidateGeometryScene();
                 scene_snapshot_->MarkFullRebuild();
                 return useForwardFallback();

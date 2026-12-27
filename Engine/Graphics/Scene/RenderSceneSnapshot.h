@@ -9,6 +9,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <vector>
 
 namespace prism::graphics::rhi {
     class RHIDeviceBase;
@@ -68,6 +69,12 @@ public:
     // Pin extraction to the revision used for lighting invalidation, when supplied.
     bool Rebind(const RenderScene& scene, std::optional<u64> expectedRevision = std::nullopt);
     bool PartialUpdate(const RenderScene& scene, const utl::vector<game_entity::entity_id>& dirty_entities);
+    // The world pipeline samples a revision, not an ECS dirty list. Extract
+    // changed rows from that exact revision or rebind if the layout changed.
+    bool RefreshTransforms(const RenderScene& scene, u64 expectedRevision);
+    struct InstanceRange { u32 first, count; };
+    std::span<const InstanceRange> ChangedInstances() const { return changed_instances_; }
+    void ResolveUpload(bool submitted);
     
     rhi::ResourceHandle GetInstanceBuffer() const { return instance_buffer_; }
     rhi::ResourceHandle GetClusterRefBuffer() const { return cluster_ref_buffer_; }
@@ -119,6 +126,10 @@ private:
     u64 resource_epoch_{};
     u32 pending_geometry_count_{};
     bool last_update_was_partial_{};
+    std::vector<InstanceRange> changed_instances_;
+    bool full_copy_pending_{true};
+    bool copy_recorded_{};
+    bool motion_upload_{};
     
     bool needs_full_rebuild_{ true };
     bool initialized_{ false };
@@ -128,6 +139,8 @@ private:
     bool ResizeBuffersIfNeeded(u32 required_instances, u32 required_cluster_refs);
     bool UploadInstanceData(const InstanceData* data, u32 count, u64 first_instance = 0);
     bool UploadClusterRefs(const ClusterRef* refs, u32 count);
+    bool UpdateInstances(const RenderScene& scene, const utl::vector<game_entity::entity_id>& dirty,
+                         std::optional<u64> expectedRevision);
     bool ExtractSceneData(std::span<const RenderProxy> proxies,
                          utl::vector<InstanceData>& out_instances,
                          utl::vector<math::v3>& out_local_extents,

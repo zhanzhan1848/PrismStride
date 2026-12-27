@@ -439,28 +439,31 @@ void CheckWRCCardList() {
 }
 
 // Diagnostic results use the recording slot, even when it differs from
-// frame % 3. Each of the three destinations is mapped at most once.
+// frame % 3. Counters and traced rays share the same receipt.
 void CheckWRCDiagnosticReadbacks() {
     struct Device final : LifetimeDevice {
-        std::array<ResourceHandle, 3> observed{};
+        std::array<ResourceHandle, 4> observed{};
         void* MapBuffer(ResourceHandle h, u64 offset, u64 size) override {
-            if (readbackBytes.count(h)) observed[readbackMaps % 3] = h;
+            if (readbackBytes.count(h)) observed[readbackMaps % observed.size()] = h;
             return LifetimeDevice::MapBuffer(h, offset, size);
         }
     } device;
     auto& fences = device.FrameSlotCompletions();
     WRCProbeReadbacks reads;
-    reads.Initialize(device, 8, 8, false, true);
-    CHECK(device.readbackBytes.size() == 9);
+    reads.Initialize(device, 8, 2, true, true);
+    reads.EnableProbeDiagnostics({}, true);
+    CHECK(device.readbackBytes.size() == 15);
     constexpr auto none = handles::INVALID_RESOURCE;
     auto capture = [&](u32 slot, u32 frame) {
         CHECK(slot != frame % 3 && fences.Publish(slot));
         reads.Begin(slot, "test");
         CHECK(!reads.Record(frame - 1, false).Any());
-        const auto dst = reads.Record(frame, true);
+        const u32 updates[] = {7, 2};
+        const auto dst = reads.Record(frame, true, updates);
         CHECK(dst.counts == none && device.readbackBytes.at(dst.funnel) == 64 &&
               device.readbackBytes.at(dst.bins) == 8192 && device.readbackBytes.at(dst.cardFailures) == 16384);
-        const std::array destinations{dst.funnel, dst.bins, dst.cardFailures};
+        CHECK(device.readbackBytes.at(dst.rays) == 8 * kWRCDirsPerProbe * 4 * sizeof(float));
+        const std::array destinations{dst.funnel, dst.bins, dst.cardFailures, dst.rays};
         for (u32 i = 0; i < destinations.size(); ++i) {
             auto& bytes = device.bufferStorage_.at(destinations[i]);
             const u32 marker = frame + i;
@@ -488,22 +491,22 @@ void CheckWRCDiagnosticReadbacks() {
     CHECK(device.readbackMaps == 0);
     CHECK(fences.Publish(2));
     reads.Begin(2, "test");
-    CHECK(device.readbackMaps == 3 && device.observed == first);
+    CHECK(device.readbackMaps == 4 && device.observed == first);
     reads.Begin(2, "test");
-    CHECK(device.readbackMaps == 3);
+    CHECK(device.readbackMaps == 4);
 
     const auto next = capture(0, 358);
     reads.Commit(0, true);
     reads.CompleteAfterWait(2, "test");
-    CHECK(device.readbackMaps == 3);
+    CHECK(device.readbackMaps == 4);
     device.rejectMap = next[1];
     reads.CompleteAfterWait(0, "test");
     device.rejectMap = none;
-    CHECK(device.readbackMaps == 6 && device.observed == next);
+    CHECK(device.readbackMaps == 8 && device.observed == next);
     const auto last = capture(2, 478);
     reads.Commit(2, true);
     reads.OnConfirmedIdle("test");
-    CHECK(device.readbackMaps == 9 && device.observed == last);
+    CHECK(device.readbackMaps == 12 && device.observed == last);
     reads.Shutdown();
     device.CheckDrained();
 }

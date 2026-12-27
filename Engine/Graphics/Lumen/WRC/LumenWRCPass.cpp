@@ -285,27 +285,20 @@ bool LumenWRCPass::InitializeResources(rhi::RHIDeviceBase* device, const WRCRunt
         if (dummy_buffer_ == handles::INVALID_RESOURCE || dummy_2d_ == handles::INVALID_RESOURCE) return false;
     }
 
-    // GIDebug wrc 通道读回环（PRIMAL_WRC_DUMP=1 时经它做 radiance dump）。
-    if (WRCDumpEnabled()) {
-        dump_ring_.initialize(device_, u64(probeTotal) * kWRCProbeStrideU32 * sizeof(u32), 3);
-    }
-    // [Q2 排查] 射线去向构成读回环（PRIMAL_WRC_TRACE_STATS=1）。
-    trace_stats_enabled_ = [] {
+    const bool traceStats = [] {
         const char* e = std::getenv("PRIMAL_WRC_TRACE_STATS");
         return e && e[0] == '1';
     }();
     // [R1] 拒绝位置分箱 dump（PRIMAL_WRC_BOUNDS_DUMP=1）。
-    bounds_dump_enabled_ = [] {
+    const bool boundsDump = [] {
         const char* e = std::getenv("PRIMAL_WRC_BOUNDS_DUMP");
         return e && e[0] == '1';
     }();
-    readbacks_.Initialize(*device_, probeTotal, budget, trace_stats_enabled_, bounds_dump_enabled_);
-    if (trace_stats_enabled_ || bounds_dump_enabled_) {
-        rays_ring_.initialize(device_, u64(probeTotal) * kWRCDirsPerProbe * sizeof(math::v4), 3);
-    }
+    readbacks_.Initialize(*device_, probeTotal, budget, traceStats, boundsDump);
+    readbacks_.EnableProbeDiagnostics(params_, traceStats);
     // WRCTraceFinalize writes all three counters whenever DebugChannel is
     // enabled, including radiance dumps that do not request a funnel copy.
-    if (WRCDumpEnabled() || trace_stats_enabled_ || bounds_dump_enabled_) {
+    if (WRCDumpEnabled() || traceStats || boundsDump) {
         // A single immutable upload source covers the largest clear. The
         // destinations need explicit UAV usage for D3D12 DEFAULT heaps.
         BufferDesc zeros{};
@@ -360,16 +353,11 @@ bool LumenWRCPass::InitializeResources(rhi::RHIDeviceBase* device, const WRCRunt
         if (dbg_buf_ == handles::INVALID_RESOURCE || bins_buf_ == handles::INVALID_RESOURCE ||
             card_fail_buf_ == handles::INVALID_RESOURCE) return false;
     }
-    // [A2 验收] prefilter SH9 读回环（prefilter 开启时启用）。Initialize 早于
-    // 管线侧 SetPrefilterEnabled 调用——此处直接读 env 同源判定。
+    // Initialize precedes SetPrefilterEnabled. A dump also needs the SH dispatch.
     prefilter_enabled_ = prefilter_enabled_ || [] {
         const char* e = std::getenv("PRIMAL_WRC_PREFILTER");
         return e && e[0] == '1';
     }();
-    if (prefilter_enabled_ || WRCDumpEnabled()) {
-        // [P4 2026-09-21] DUMP=1 即标准启用（指标不再依赖 PREFILTER 附属开关）。
-        prefilter_ring_.initialize(device_, u64(probeTotal) * 9u * sizeof(math::v4), 3);
-    }
 
     CreatePipelines();
     if (trace_pipeline_ == handles::INVALID_PIPELINE ||
@@ -401,10 +389,7 @@ void LumenWRCPass::Shutdown() {
     // Also unwind partial initialization, before initialized_ was set.
     if (!device_) return;
     initialized_ = false;
-    dump_ring_.shutdown(device_);
     readbacks_.Shutdown();
-    prefilter_ring_.shutdown(device_);
-    rays_ring_.shutdown(device_);
 
     ReleasePassHandles<&RHIDeviceBase::DestroyDescriptorSet, handles::INVALID_DESCRIPTOR_SET>(
         *device_, trace_ds_, finalize_ds_, update_ds_, prefilter_ds_, inject_ds_);
@@ -429,9 +414,6 @@ void LumenWRCPass::Shutdown() {
     probe_field_seeded_ = false;
     card_list_ready_ = false;
     card_list_card_count_ = card_list_epoch_ = 0;
-    dump_copies_ = prefilter_copies_ = rays_copies_ = 0;
-    dump_stats_ = {};
-    prefilter_check_ = {};
     device_ = nullptr;
 }
 
@@ -788,7 +770,23 @@ void WRCProbeReadbacks::Initialize(RHIDeviceBase& device, u32 total, u32 budget,
         WarnOnce("SC card failure allocation failed");
 }
 
+void WRCProbeReadbacks::EnableProbeDiagnostics(const WRCRuntimeParams& grid, bool traceStats) {
+    if (traceStats && !rays_.initialize(device_, u64(total_) * kWRCDirsPerProbe * sizeof(math::v4)))
+        WarnOnce("ray allocation failed");
+    if (!WRCDumpEnabled()) return;
+    gridX_ = grid.probe_count_x;
+    gridY_ = grid.probe_count_y;
+    if (!probes_.initialize(device_, u64(total_) * kWRCProbeStrideU32 * sizeof(u32)))
+        WarnOnce("probe allocation failed");
+    else if (!sh_.initialize(device_, u64(total_) * 9u * sizeof(math::v4)))
+        WarnOnce("prefilter allocation failed");
+}
+
 void WRCProbeReadbacks::Shutdown() {
+    rays_.shutdown(device_);
+    probes_.shutdown(device_);
+    sh_.shutdown(device_);
+    for (auto& indices : traced_) indices = {};
     counts_.shutdown(device_);
     funnel_.shutdown(device_);
     bins_.shutdown(device_);
@@ -803,6 +801,8 @@ void WRCProbeReadbacks::Shutdown() {
 
 void WRCProbeReadbacks::ResetAfterDrain() {
     copies_ = {};
+    dump_stats_ = {};
+    prefilter_check_ = {};
     pending_ = false;
     slot_ = committedSlot_ = UINT32_MAX;
     nextRequest_ = lastCompleted_ = offset_ = 0;
@@ -824,14 +824,19 @@ void WRCProbeReadbacks::Begin(u32 slot, const std::string& tag) {
         Read(slot, *sample, tag, "slot_fence");
 }
 
-WRCProbeReadbacks::Destinations WRCProbeReadbacks::Record(u32 frame, bool sampleDiagnostics) {
+WRCProbeReadbacks::Destinations WRCProbeReadbacks::Record(
+        u32 frame, bool sampleDiagnostics, const u32* updates, bool prefilter) {
     const bool counts = counts_.is_initialized() && frame % 256u == 0;
     Sample sample{};
     sample.frame = frame;
     sample.funnel = sampleDiagnostics && funnel_.is_initialized();
     sample.bins = sampleDiagnostics && bins_.is_initialized();
     sample.cardFailures = sampleDiagnostics && cardFailures_.is_initialized();
-    if (!counts && !sample.funnel && !sample.bins && !sample.cardFailures) return {};
+    sample.rays = sampleDiagnostics && rays_.is_initialized() && (budget_ == total_ || updates);
+    sample.probes = sampleDiagnostics && probes_.is_initialized();
+    sample.sh = sample.probes && prefilter && sh_.is_initialized();
+    if (!counts && !sample.funnel && !sample.bins && !sample.cardFailures && !sample.rays && !sample.probes)
+        return {};
     // A new recording may be discarded. Keep the last confirmed ranking
     // available until another counter copy has actually completed.
     if (counts) sample.request = nextRequest_ + 1;
@@ -839,12 +844,19 @@ WRCProbeReadbacks::Destinations WRCProbeReadbacks::Record(u32 frame, bool sample
         WarnOnce("missing host slot or previous writer not completed");
         return {};
     }
+    // Finalize writes only the absolute probe indices in this upload.
+    // Snapshot a partial list only after this physical slot is ours.
+    if (sample.rays && budget_ < total_)
+        traced_[slot_].assign(updates, updates + budget_);
     if (counts) nextRequest_ = sample.request;
     pending_ = true;
     return {counts ? counts_.buffer(slot_) : handles::INVALID_RESOURCE,
             sample.funnel ? funnel_.buffer(slot_) : handles::INVALID_RESOURCE,
             sample.bins ? bins_.buffer(slot_) : handles::INVALID_RESOURCE,
-            sample.cardFailures ? cardFailures_.buffer(slot_) : handles::INVALID_RESOURCE};
+            sample.cardFailures ? cardFailures_.buffer(slot_) : handles::INVALID_RESOURCE,
+            sample.rays ? rays_.buffer(slot_) : handles::INVALID_RESOURCE,
+            sample.probes ? probes_.buffer(slot_) : handles::INVALID_RESOURCE,
+            sample.sh ? sh_.buffer(slot_) : handles::INVALID_RESOURCE};
 }
 
 void WRCProbeReadbacks::Commit(u32 slot, bool submitted) {
@@ -975,6 +987,20 @@ void WRCProbeReadbacks::Read(u32 slot, Sample sample, const std::string& tag, co
             << " top-boundsFail-cards:" << cardTops
             << " source_frame=" << sample.frame << " slot=" << slot << " completion=" << completion
             << std::endl;
+    });
+    if (!sample.rays && !sample.probes) return;
+    const std::string receipt = " tag=" + (tag.empty() ? "near" : tag) +
+        " source_frame=" + std::to_string(sample.frame) + " slot=" + std::to_string(slot) +
+        " completion=" + completion;
+    inspect(sample.rays, rays_, "ray map failed", [&](const u32* words) {
+        ReportRays(reinterpret_cast<const math::v4*>(words), slot, receipt);
+    });
+    inspect(sample.probes, probes_, "probe map failed", [&](const u32* pd) {
+        prefilter_check_ = {};
+        ReportProbes(pd, receipt);
+        inspect(sample.sh, sh_, "prefilter map failed", [&](const u32* words) {
+            CheckPrefilter(pd, reinterpret_cast<const math::v4*>(words), receipt);
+        });
     });
 }
 
@@ -1142,6 +1168,9 @@ void LumenWRCPass::AddPass(
 
             // ---- volume UBO + 预算 update list（A5 需求驱动优先级窗口）----
             const u32 updateCount = budget;
+            const bool prefilter = (prefilter_enabled_ || WRCDumpEnabled()) &&
+                                   prefilter_pipeline_ != handles::INVALID_PIPELINE;
+            WRCProbeReadbacks::Destinations copies;
             {
                 WRCVolumeData vd{};
                 FillVolumeData(vd, camera_data, current_frame_index);
@@ -1168,6 +1197,8 @@ void LumenWRCPass::AddPass(
                 //   2) 剩余名额按轮转游标从 0 计数探针中补齐（新探针/冷探针
                 //      保底进度）。
                 readbacks_.FillUpdateList(list);
+                copies = readbacks_.Record(current_frame_index, current_frame_index % 120u == 118u,
+                                           list, prefilter);
                 device_->UnmapBuffer(update_list_[frameIdx]);
             }
 
@@ -1308,78 +1339,6 @@ cmd->BindComputePipeline(update_pipeline_);
                     u64(probeTotal) * kWRCProbeMetaStrideU32 * sizeof(u32));
             }
 
-            // Keep all three reports on the original funnel source frame.
-            // The host slot receipt determines when that frame is readable.
-            const auto copies = readbacks_.Record(current_frame_index, current_frame_index % 120u == 118u);
-            if (copies.Any()) {
-                cmd->MemoryBarrier(PipelineStage::ComputeShader | PipelineStage::Transfer | PipelineStage::Host,
-                                   PipelineStage::Transfer,
-                                   AccessFlag::ShaderWrite | AccessFlag::TransferWrite | AccessFlag::HostWrite,
-                                   AccessFlag::TransferRead);
-                if (copies.counts != handles::INVALID_RESOURCE)
-                    cmd->CopyBuffer(consume_counter_, copies.counts, 0, 0, u64(probeTotal) * sizeof(u32));
-                if (copies.funnel != handles::INVALID_RESOURCE)
-                    cmd->CopyBuffer(dbg_buf_, copies.funnel, 0, 0, kFunnelBytes);
-                if (copies.bins != handles::INVALID_RESOURCE)
-                    cmd->CopyBuffer(bins_buf_, copies.bins, 0, 0, kBinBytes);
-                if (copies.cardFailures != handles::INVALID_RESOURCE)
-                    cmd->CopyBuffer(card_fail_buf_, copies.cardFailures, 0, 0, kCardFailBytes);
-                cmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Host | PipelineStage::ComputeShader,
-                                   AccessFlag::TransferRead | AccessFlag::TransferWrite,
-                                   AccessFlag::HostRead | AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
-            }
-
-            // ---- [Q2 排查] 射线去向构成读回：命中(w>=0)/耗尽(w=-1)/
-            // 逃逸天空(w<=-1.5) 逐探针统计（PRIMAL_WRC_TRACE_STATS=1）。
-            if (trace_stats_enabled_ && rays_ring_.is_initialized() &&
-                rays_copies_ > 2u && current_frame_index >= 2u &&
-                (current_frame_index % 120u) == 0u) {
-                const u32 rRb = rays_ring_.slot_for_frame(current_frame_index - 2u);
-                if (void* rp = rays_ring_.map(device_, rRb)) {
-                    const auto* rays = static_cast<const math::v4*>(rp);
-                    const u32 K = kWRCDirsPerProbe;
-                    u64 nHit = 0, nExh = 0, nEsc = 0, nTot = 0;
-                    u32 skyHi = 0, probesValid = 0;   // 逃逸占比 >50% 的探针数
-                    double hitLum = 0.0, escLum = 0.0;
-                    u64 hitN = 0, escN = 0;
-                    for (u32 pi = 0; pi < probeTotal; ++pi) {
-                        // 独立有效性判定：从未更新探针的全零射线（w=0 且亮度 0）。
-                        u64 esc = 0, zero = 0;
-                        for (u32 k = 0; k < K; ++k) {
-                            const math::v4 r = rays[pi * K + k];
-                            if (r.w == 0.0f && r.x == 0.0f && r.y == 0.0f && r.z == 0.0f) ++zero;
-                        }
-                        if (zero == K) continue;
-                        ++probesValid;
-                        for (u32 k = 0; k < K; ++k) {
-                            const math::v4 r = rays[pi * K + k];
-                            ++nTot;
-                            if (r.w >= 0.0f) {
-                                ++nHit; ++hitN;
-                                hitLum += 0.2126 * r.x + 0.7152 * r.y + 0.0722 * r.z;
-                            } else if (r.w <= -1.5f) {
-                                ++nEsc; ++escN; ++esc;
-                                escLum += 0.2126 * r.x + 0.7152 * r.y + 0.0722 * r.z;
-                            } else { ++nExh; }
-                        }
-                        if (esc * 2u > K) ++skyHi;
-                    }
-                    rays_ring_.unmap(device_, rRb);
-                    if (nTot) {
-                        PRIMAL_LOG_STREAM(Info, "Render")
-                            << "[WRC_TRACE_STATS] tag=" << (rg_name_prefix_.empty() ? "near" : rg_name_prefix_)
-                            << " probes=" << probesValid
-                            << " hit=" << (100.0 * nHit / nTot) << "% exhausted="
-                            << (100.0 * nExh / nTot) << "% escape_sky="
-                            << (100.0 * nEsc / nTot) << "% | hitLum="
-                            << (hitN ? hitLum / hitN : 0.0) << " escLum="
-                            << (escN ? escLum / escN : 0.0)
-                            << " | probes_escape_gt50%=" << skyHi
-                            << "/" << probesValid << std::endl;
-                    }
-                }
-            }
-
             // ---- dispatch 3.5: WRCCardInject 卡片→探针直投影（反弹修复，
             // SDF 可见性门控需要 sdfTextures 就位）----
             if (card_inject_enabled_ && inject_pipeline_ != handles::INVALID_PIPELINE &&
@@ -1409,7 +1368,7 @@ cmd->BindComputePipeline(update_pipeline_);
             }
 
             // ---- dispatch 4（调试/降级 + [P4] DUMP=1 标准指标）----
-            if ((prefilter_enabled_ || WRCDumpEnabled()) && prefilter_pipeline_ != handles::INVALID_PIPELINE) {
+            if (prefilter) {
                 DescriptorData params[] = {
                     {2, DescriptorType::UniformBuffer, volume_cb_[frameIdx]},
                     {4, DescriptorType::StorageBuffer, probe_data_},
@@ -1417,280 +1376,280 @@ cmd->BindComputePipeline(update_pipeline_);
                 };
                 UpdateDescriptorSet(device_, prefilter_ds_[frameIdx], params, 3);
                 DescriptorSetHandle sets[] = { prefilter_ds_[frameIdx] };
-cmd->BindComputePipeline(prefilter_pipeline_);
-                                cmd->BindDescriptorSets(PipelineBindPoint::Compute, prefilter_layout_, 0, 1, sets, 0, nullptr);
+                cmd->BindComputePipeline(prefilter_pipeline_);
+                cmd->BindDescriptorSets(PipelineBindPoint::Compute, prefilter_layout_, 0, 1, sets, 0, nullptr);
                 cmd->Dispatch((probeTotal + 63) / 64, 1, 1);
             }
 
-            const bool copySH = (prefilter_enabled_ || WRCDumpEnabled()) && prefilter_ring_.is_initialized();
-            const bool copyRays = trace_stats_enabled_ && rays_ring_.is_initialized();
-            const bool copyProbes = WRCDumpEnabled() && dump_ring_.is_initialized();
-            // These diagnostic copies also run when no render-graph capture
-            // supplies a compute-to-transfer dependency.
-            if (copySH || copyRays || copyProbes)
-                cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::Transfer,
-                                   AccessFlag::ShaderWrite, AccessFlag::TransferRead);
-            if (copySH) {
-                const u32 pfCopySlot = prefilter_ring_.slot_for_frame(current_frame_index);
-                cmd->CopyBuffer(prefilter_sh_, prefilter_ring_.buffer(pfCopySlot), 0, 0,
-                                u64(probeTotal) * 9u * sizeof(math::v4));
-                ++prefilter_copies_;
-            }
-
-            // ---- [Q2 排查] 射线去向构成 copy（+2 帧读回）----
-            if (copyRays) {
-                const u32 raysSlot = rays_ring_.slot_for_frame(current_frame_index);
-                cmd->CopyBuffer(ray_data_, rays_ring_.buffer(raysSlot), 0, 0,
-                                u64(probeTotal) * kWRCDirsPerProbe * sizeof(math::v4));
-                ++rays_copies_;
-            }
-
-            // ---- GIDebug wrc 通道：PRIMAL_WRC_DUMP=1 radiance dump ----
-            // 读回环模式（同 DDGI 深度 ring）：本帧 copy，2 帧后 map——
-            // BeginFrame fence 保证同槽写者完成。
-            if (copyProbes) {
-                const u64 bytes = u64(probeTotal) * kWRCProbeStrideU32 * sizeof(u32);
-                const u32 copySlot = dump_ring_.slot_for_frame(current_frame_index);
-                cmd->CopyBuffer(probe_data_, dump_ring_.buffer(copySlot), 0, 0, bytes);
-                ++dump_copies_;
-                if (dump_copies_ > 2 && (current_frame_index % 120u) == 0u) {
-                    const u32 rbSlot = dump_ring_.slot_for_frame(current_frame_index - 2u);
-                    if (void* p = dump_ring_.map(device_, rbSlot)) {
-                        const u32* pd = static_cast<const u32*>(p);
-                        DumpStats stats;
-                        stats.total_probes = probeTotal;
-                        double lumSum = 0.0;
-                        u32 counted = 0;
-                        // [P4 2026-09-21] 角向方差分布（全 64 方向亮度 var/mean）。
-                        std::vector<float> angVarRatios;
-                        u32 monoCount = 0;
-                        auto h16 = [](u32 h) {
-                            u32 sign = (h >> 15) & 1u, e2 = (h >> 10) & 0x1Fu, m = h & 0x3FFu;
-                            if (e2 == 0u) return 0.0f;
-                            u32 bits = (sign << 31) | ((e2 + 112u) << 23) | (m << 13);
-                            float f; std::memcpy(&f, &bits, 4); return f;
-                        };
-                        // [P2 SoA] dump 读回按布局 v2 寻址（radiance/meta 双区域）。
-                        const u32 radStride = kWRCProbeRadianceStrideU32;
-                        for (u32 pi = 0; pi < probeTotal; ++pi) {
-                            const u32 rbase = pi * radStride;
-                            const u32 metaBase = probeTotal * radStride + pi * kWRCProbeMetaStrideU32;
-                            const u32 state = pd[metaBase + 2u];
-                            if ((state & kWRCProbeStateValid) == 0u) continue;
-                            if ((state & kWRCProbeStateInGeometry) != 0u) { ++stats.in_geometry_probes; continue; }
-                            ++stats.valid_probes;
-                            // 8 方向子采样亮度（dump 只为诊断；保持原口径——
-                            // meanLum(sub) 是 P2 布局重构的逐位对照基线）。
-                            for (u32 d = 0; d < kWRCDirsPerProbe; d += 8u) {
-                                u32 lo = pd[rbase + d * 2u];
-                                u32 hi = pd[rbase + d * 2u + 1u];
-                                float r = h16(lo & 0xFFFFu), g = h16(lo >> 16), b = h16(hi & 0xFFFFu);
-                                lumSum += 0.2126f * r + 0.7152f * g + 0.0722f * b;
-                                ++counted;
-                            }
-                            // 全 64 方向亮度 mean/var → 归一化比率。
-                            float m = 0.0f;
-                            float lums[kWRCDirsPerProbe];
-                            for (u32 d = 0; d < kWRCDirsPerProbe; ++d) {
-                                u32 lo = pd[rbase + d * 2u];
-                                u32 hi = pd[rbase + d * 2u + 1u];
-                                lums[d] = 0.2126f * h16(lo & 0xFFFFu)
-                                        + 0.7152f * h16(lo >> 16)
-                                        + 0.0722f * h16(hi & 0xFFFFu);
-                                m += lums[d];
-                            }
-                            m /= float(kWRCDirsPerProbe);
-                            if (m > 1e-4f) {
-                                float v = 0.0f;
-                                for (u32 d = 0; d < kWRCDirsPerProbe; ++d) {
-                                    const float dv = lums[d] - m;
-                                    v += dv * dv;
-                                }
-                                v /= float(kWRCDirsPerProbe);
-                                const float ratio = v / (m * m);
-                                angVarRatios.push_back(ratio);
-                                if (ratio < 0.01f) ++monoCount;
-                            }
-                        }
-                        stats.mean_lum = counted ? float(lumSum / counted) : 0.0f;
-                        if (!angVarRatios.empty()) {
-                            std::sort(angVarRatios.begin(), angVarRatios.end());
-                            stats.ang_var_p50 = angVarRatios[angVarRatios.size() / 2];
-                            stats.ang_var_p95 = angVarRatios[std::min(
-                                (size_t)(angVarRatios.size() * 0.95), angVarRatios.size() - 1)];
-                            stats.ang_var_max = angVarRatios.back();
-                            stats.mono_fraction = float(monoCount) / float(angVarRatios.size());
-                        }
-                        dump_ring_.unmap(device_, rbSlot);
-                        dump_stats_ = stats;
-                        PRIMAL_LOG_STREAM(Info, "Render")
-                            << "[WRC_DUMP] frame=" << current_frame_index
-                            << " valid=" << stats.valid_probes << "/" << stats.total_probes
-                            << " inGeometry=" << stats.in_geometry_probes
-                            << " meanLum(sub)=" << stats.mean_lum << std::endl;
-                        // [P4] 角向方差（各向异性健康度）标准输出。
-                        PRIMAL_LOG_STREAM(Info, "Render")
-                            << "[WRC_ANGVAR] frame=" << current_frame_index
-                            << " probes=" << angVarRatios.size()
-                            << " var/mean p50=" << stats.ang_var_p50
-                            << " p95=" << stats.ang_var_p95
-                            << " max=" << stats.ang_var_max
-                            << " mono(<1%)=" << (100.0 * stats.mono_fraction) << "%"
-                            << std::endl;
-                    }
-                }
-            }
-
-            if (copySH || copyRays || copyProbes)
+            // One receipt covers all channels from this submission. Copy SH
+            // only together with the probes used by its dispatch.
+            if (copies.Any()) {
+                cmd->MemoryBarrier(PipelineStage::ComputeShader | PipelineStage::Transfer | PipelineStage::Host,
+                                   PipelineStage::Transfer,
+                                   AccessFlag::ShaderWrite | AccessFlag::TransferWrite | AccessFlag::HostWrite,
+                                   AccessFlag::TransferRead);
+                if (copies.counts != handles::INVALID_RESOURCE)
+                    cmd->CopyBuffer(consume_counter_, copies.counts, 0, 0, u64(probeTotal) * sizeof(u32));
+                if (copies.funnel != handles::INVALID_RESOURCE)
+                    cmd->CopyBuffer(dbg_buf_, copies.funnel, 0, 0, kFunnelBytes);
+                if (copies.bins != handles::INVALID_RESOURCE)
+                    cmd->CopyBuffer(bins_buf_, copies.bins, 0, 0, kBinBytes);
+                if (copies.cardFailures != handles::INVALID_RESOURCE)
+                    cmd->CopyBuffer(card_fail_buf_, copies.cardFailures, 0, 0, kCardFailBytes);
+                if (copies.rays != handles::INVALID_RESOURCE)
+                    cmd->CopyBuffer(ray_data_, copies.rays, 0, 0, u64(probeTotal) * kWRCDirsPerProbe * sizeof(math::v4));
+                if (copies.probes != handles::INVALID_RESOURCE)
+                    cmd->CopyBuffer(probe_data_, copies.probes, 0, 0, u64(probeTotal) * kWRCProbeStrideU32 * sizeof(u32));
+                if (copies.sh != handles::INVALID_RESOURCE)
+                    cmd->CopyBuffer(prefilter_sh_, copies.sh, 0, 0, u64(probeTotal) * 9u * sizeof(math::v4));
                 cmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Host | PipelineStage::ComputeShader,
                                    AccessFlag::TransferRead | AccessFlag::TransferWrite,
-                                   AccessFlag::HostRead | AccessFlag::ShaderWrite);
-
-            // ---- [A2 验收] prefilter SH9 vs 消费端 cos 加权积分——探针级
-            // 误差统计（+2 帧读回；[P4] PRIMAL_WRC_DUMP=1 即标准输出，
-            // PRIMAL_WRC_PREFILTER 保留为独立 A/B 位）。
-            if (copySH && copyProbes &&
-                prefilter_copies_ > 2u && current_frame_index >= 2u &&
-                (current_frame_index % 120u) == 0u) {
-                const u32 pfRb = prefilter_ring_.slot_for_frame(current_frame_index - 2u);
-                const u32 dumpSlot = dump_ring_.slot_for_frame(current_frame_index - 2u);
-                void* shP = prefilter_ring_.map(device_, pfRb);
-                void* pdP = dump_ring_.map(device_, dumpSlot);
-                if (shP && pdP) {
-                    const auto* sh9 = static_cast<const math::v4*>(shP);
-                    const u32* pd = static_cast<const u32*>(pdP);
-                    const u32 K = kWRCDirsPerProbe;
-                    auto shBasis = [](const math::v3& d, float Y[9]) {
-                        const float C0 = 0.282095f, C1 = 0.488603f;
-                        Y[0] = C0;
-                        Y[1] = -C1 * d.y; Y[2] = C1 * d.z; Y[3] = -C1 * d.x;
-                        const float A = 1.092548f, B = 0.315392f, C = 0.546274f;
-                        Y[4] = A * d.x * d.y;
-                        Y[5] = -A * d.y * d.z;
-                        Y[6] = B * (3.0f * d.z * d.z - 1.0f);
-                        Y[7] = -A * d.x * d.z;
-                        Y[8] = C * (d.x * d.x - d.y * d.y);
-                    };
-                    auto unpack = [](u32 lo, u32 hi) {
-                        auto h16 = [](u32 h) {
-                            u32 sign = (h >> 15) & 1u, e2 = (h >> 10) & 0x1Fu, m = h & 0x3FFu;
-                            if (e2 == 0u) return 0.0f;
-                            u32 bits = (sign << 31) | ((e2 + 112u) << 23) | (m << 13);
-                            float f; std::memcpy(&f, &bits, 4); return f;
-                        };
-                        return math::v3{ h16(lo & 0xFFFFu), h16(lo >> 16), h16(hi & 0xFFFFu) };
-                    };
-                    std::vector<float> relErrs;
-                    u32 worstProbe = 0xFFFFFFFFu;
-                    float worstErr = -1.0f;
-                    // [P2 SoA] 布局 v2 寻址。
-                    const u32 radStride = kWRCProbeRadianceStrideU32;
-                    for (u32 pi = 0; pi < probeTotal; ++pi) {
-                        const u32 base = pi * radStride;
-                        const u32 metaBase = probeTotal * radStride + pi * kWRCProbeMetaStrideU32;
-                        const u32 state = pd[metaBase + 2u];
-                        if ((state & 1u) == 0u || (state & 2u) != 0u) continue;
-                        std::vector<float> lobe(K);
-                        float meanLum = 0.0f;
-                        for (u32 k = 0; k < K; ++k) {
-                            auto dirOf = [&](u32 j) {
-                                float y = 1.0f - 2.0f * (float(j) + 0.5f) / float(K);
-                                float r = std::sqrt(std::max(1.0f - y * y, 0.0f));
-                                float a = 2.399963229728653f * float(j);
-                                return math::v3{ std::cos(a) * r, y, std::sin(a) * r };
-                            };
-                            const math::v3 dk = dirOf(k);
-                            float acc0 = 0, acc1 = 0, acc2 = 0, wSum = 0.0f;
-                            for (u32 j = 0; j < K; ++j) {
-                                const math::v3 dj = dirOf(j);
-                                const float c = dk.x * dj.x + dk.y * dj.y + dk.z * dj.z;
-                                if (c <= 0.25f) continue;
-                                const float w = c * c * c * c * c * c;
-                                const math::v3 Lj = unpack(pd[base + j * 2u], pd[base + j * 2u + 1u]);
-                                acc0 += Lj.x * w; acc1 += Lj.y * w; acc2 += Lj.z * w;
-                                wSum += w;
-                            }
-                            lobe[k] = (wSum > 0.0f)
-                                ? (0.2126f * acc0 + 0.7152f * acc1 + 0.0722f * acc2) / wSum : 0.0f;
-                            const math::v3 Lk = unpack(pd[base + k * 2u], pd[base + k * 2u + 1u]);
-                            meanLum += 0.2126f * Lk.x + 0.7152f * Lk.y + 0.0722f * Lk.z;
-                        }
-                        meanLum /= float(K);
-                        if (meanLum <= 1e-4f) continue;   // 零能量探针不入统计
-                        float errSum = 0.0f;
-                        for (u32 k = 0; k < K; ++k) {
-                            auto dirOf = [&](u32 j) {
-                                float y = 1.0f - 2.0f * (float(j) + 0.5f) / float(K);
-                                float r = std::sqrt(std::max(1.0f - y * y, 0.0f));
-                                float a = 2.399963229728653f * float(j);
-                                return math::v3{ std::cos(a) * r, y, std::sin(a) * r };
-                            };
-                            const math::v3 dk = dirOf(k);
-                            float Y[9];
-                            shBasis(dk, Y);
-                            float lum = 0.0f;
-                            for (u32 i = 0; i < 9u; ++i) {
-                                const math::v4& c = sh9[pi * 9u + i];
-                                lum += (0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z) * Y[i];
-                            }
-                            errSum += std::abs(lum - lobe[k]);
-                        }
-                        relErrs.push_back(errSum / (float(K) * std::max(meanLum, 1e-4f)));
-                        // [P4] 记录最差探针（坐标可回溯定位：咔嚓面/方向塌缩）。
-                        const float relErr = relErrs.back();
-                        if (relErr > worstErr) { worstErr = relErr; worstProbe = pi; }
-                    }
-                    prefilter_ring_.unmap(device_, pfRb);
-                    dump_ring_.unmap(device_, dumpSlot);
-                    if (!relErrs.empty()) {
-                        std::sort(relErrs.begin(), relErrs.end());
-                        const float med = relErrs[relErrs.size() / 2];
-                        const float p95 = relErrs[std::min(
-                            (size_t)(relErrs.size() * 0.95), relErrs.size() - 1)];
-                        const float mx = relErrs.back();
-                        prefilter_check_.probes_checked = (u32)relErrs.size();
-                        prefilter_check_.median_rel_err = med;
-                        prefilter_check_.p95_rel_err = p95;
-                        prefilter_check_.max_rel_err = mx;
-                        // [P4 2026-09-21] 最差探针网格坐标 + P95>15% 阈值门。
-                        prefilter_check_.worst_probe = worstProbe;
-                        prefilter_check_.p95_over_threshold = p95 > 0.15f;
-                        const u32 cx = params_.probe_count_x;
-                        const u32 cy = params_.probe_count_y;
-                        if (worstProbe != 0xFFFFFFFFu) {
-                            prefilter_check_.worst_coords[0] = worstProbe % cx;
-                            prefilter_check_.worst_coords[1] = (worstProbe / cx) % cy;
-                            prefilter_check_.worst_coords[2] = worstProbe / (cx * cy);
-                        }
-                        const bool pass = med < 0.05f;
-                        // P4: 阈值门 P95>15% 告警（独立于中位 PASS/FAIL 线）。
-                        const bool warn95 = prefilter_check_.p95_over_threshold;
-                        if (pass && !warn95) {
-                            PRIMAL_LOG_STREAM(Info, "Render")
-                                << "[WRC_PF_CHECK] frame=" << current_frame_index
-                                << " probes=" << relErrs.size()
-                                << " median=" << med << " p95=" << p95 << " max=" << mx
-                                << "  PASS(<5%)" << std::endl;
-                        } else {
-                            PRIMAL_LOG_STREAM(Error, "Render")
-                                << "[WRC_PF_CHECK] frame=" << current_frame_index
-                                << " probes=" << relErrs.size()
-                                << " median=" << med << " p95=" << p95 << " max=" << mx
-                                << (pass ? "  PASS(<5%)" : "  FAIL(>=5%)")
-                                << (warn95 ? "  WARN(P95>15%)" : "")
-                                << " worstProbe=" << worstProbe
-                                << " coords=(" << prefilter_check_.worst_coords[0]
-                                << "," << prefilter_check_.worst_coords[1]
-                                << "," << prefilter_check_.worst_coords[2] << ")"
-                                << std::endl;
-                        }
-                    }
-                } else {
-                    if (shP) prefilter_ring_.unmap(device_, pfRb);
-                    if (pdP) dump_ring_.unmap(device_, dumpSlot);
-                }
+                                   AccessFlag::HostRead | AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
             }
         });
+}
+
+void WRCProbeReadbacks::ReportRays(const math::v4* rays, u32 slot, const std::string& receipt) const {
+    const u32 K = kWRCDirsPerProbe;
+    u64 nHit = 0, nExh = 0, nEsc = 0;
+    u32 skyHi = 0;
+    double hitLum = 0.0, escLum = 0.0;
+    for (u32 i = 0; i < budget_; ++i) {
+        const u32 pi = budget_ == total_ ? i : traced_[slot][i];
+        u32 esc = 0;
+        for (u32 k = 0; k < K; ++k) {
+            const math::v4 r = rays[pi * K + k];
+            if (r.w >= 0.0f) {
+                ++nHit;
+                hitLum += 0.2126 * r.x + 0.7152 * r.y + 0.0722 * r.z;
+            } else if (r.w <= -1.5f) {
+                ++nEsc;
+                ++esc;
+                escLum += 0.2126 * r.x + 0.7152 * r.y + 0.0722 * r.z;
+            } else { ++nExh; }
+        }
+        if (esc * 2u > K) ++skyHi;
+    }
+    const u64 nTot = u64(budget_) * K;
+    PRIMAL_LOG_STREAM(Info, "Render")
+        << "[WRC_TRACE_STATS]" << receipt
+        << " probes=" << budget_
+        << " hit=" << (100.0 * nHit / nTot) << "% exhausted="
+        << (100.0 * nExh / nTot) << "% escape_sky="
+        << (100.0 * nEsc / nTot) << "% | hitLum="
+        << (nHit ? hitLum / nHit : 0.0) << " escLum="
+        << (nEsc ? escLum / nEsc : 0.0)
+        << " | probes_escape_gt50%=" << skyHi << "/" << budget_ << std::endl;
+}
+
+void WRCProbeReadbacks::ReportProbes(const u32* pd, const std::string& receipt) {
+    const u32 probeTotal = total_;
+    DumpStats stats;
+    stats.total_probes = probeTotal;
+    double lumSum = 0.0;
+    u32 counted = 0;
+    // [P4 2026-09-21] 角向方差分布（全 64 方向亮度 var/mean）。
+    std::vector<float> angVarRatios;
+    u32 monoCount = 0;
+    auto h16 = [](u32 h) {
+        u32 sign = (h >> 15) & 1u, e2 = (h >> 10) & 0x1Fu, m = h & 0x3FFu;
+        if (e2 == 0u) return 0.0f;
+        u32 bits = (sign << 31) | ((e2 + 112u) << 23) | (m << 13);
+        float f; std::memcpy(&f, &bits, 4); return f;
+    };
+    // [P2 SoA] dump 读回按布局 v2 寻址（radiance/meta 双区域）。
+    const u32 radStride = kWRCProbeRadianceStrideU32;
+    for (u32 pi = 0; pi < probeTotal; ++pi) {
+        const u32 rbase = pi * radStride;
+        const u32 metaBase = probeTotal * radStride + pi * kWRCProbeMetaStrideU32;
+        const u32 state = pd[metaBase + 2u];
+        if ((state & kWRCProbeStateInGeometry) != 0u) { ++stats.in_geometry_probes; continue; }
+        if ((state & kWRCProbeStateValid) == 0u) continue;
+        ++stats.valid_probes;
+        // 8 方向子采样亮度（dump 只为诊断；保持原口径——
+        // meanLum(sub) 是 P2 布局重构的逐位对照基线）。
+        for (u32 d = 0; d < kWRCDirsPerProbe; d += 8u) {
+            u32 lo = pd[rbase + d * 2u];
+            u32 hi = pd[rbase + d * 2u + 1u];
+            float r = h16(lo & 0xFFFFu), g = h16(lo >> 16), b = h16(hi & 0xFFFFu);
+            lumSum += 0.2126f * r + 0.7152f * g + 0.0722f * b;
+            ++counted;
+        }
+        // 全 64 方向亮度 mean/var → 归一化比率。
+        float m = 0.0f;
+        float lums[kWRCDirsPerProbe];
+        for (u32 d = 0; d < kWRCDirsPerProbe; ++d) {
+            u32 lo = pd[rbase + d * 2u];
+            u32 hi = pd[rbase + d * 2u + 1u];
+            lums[d] = 0.2126f * h16(lo & 0xFFFFu)
+                    + 0.7152f * h16(lo >> 16)
+                    + 0.0722f * h16(hi & 0xFFFFu);
+            m += lums[d];
+        }
+        m /= float(kWRCDirsPerProbe);
+        if (m > 1e-4f) {
+            float v = 0.0f;
+            for (u32 d = 0; d < kWRCDirsPerProbe; ++d) {
+                const float dv = lums[d] - m;
+                v += dv * dv;
+            }
+            v /= float(kWRCDirsPerProbe);
+            const float ratio = v / (m * m);
+            angVarRatios.push_back(ratio);
+            if (ratio < 0.01f) ++monoCount;
+        }
+    }
+    stats.mean_lum = counted ? float(lumSum / counted) : 0.0f;
+    if (!angVarRatios.empty()) {
+        std::sort(angVarRatios.begin(), angVarRatios.end());
+        stats.ang_var_p50 = angVarRatios[angVarRatios.size() / 2];
+        stats.ang_var_p95 = angVarRatios[std::min(
+            (size_t)(angVarRatios.size() * 0.95), angVarRatios.size() - 1)];
+        stats.ang_var_max = angVarRatios.back();
+        stats.mono_fraction = float(monoCount) / float(angVarRatios.size());
+    }
+    dump_stats_ = stats;
+    PRIMAL_LOG_STREAM(Info, "Render")
+        << "[WRC_DUMP]" << receipt
+        << " valid=" << stats.valid_probes << "/" << stats.total_probes
+        << " inGeometry=" << stats.in_geometry_probes
+        << " meanLum(sub)=" << stats.mean_lum << std::endl;
+    // [P4] 角向方差（各向异性健康度）标准输出。
+    PRIMAL_LOG_STREAM(Info, "Render")
+        << "[WRC_ANGVAR]" << receipt
+        << " probes=" << angVarRatios.size()
+        << " var/mean p50=" << stats.ang_var_p50
+        << " p95=" << stats.ang_var_p95
+        << " max=" << stats.ang_var_max
+        << " mono(<1%)=" << (100.0 * stats.mono_fraction) << "%"
+        << std::endl;
+}
+
+void WRCProbeReadbacks::CheckPrefilter(const u32* pd, const math::v4* sh9, const std::string& receipt) {
+    const u32 probeTotal = total_;
+    const u32 K = kWRCDirsPerProbe;
+    auto shBasis = [](const math::v3& d, float Y[9]) {
+        const float C0 = 0.282095f, C1 = 0.488603f;
+        Y[0] = C0;
+        Y[1] = -C1 * d.y; Y[2] = C1 * d.z; Y[3] = -C1 * d.x;
+        const float A = 1.092548f, B = 0.315392f, C = 0.546274f;
+        Y[4] = A * d.x * d.y;
+        Y[5] = -A * d.y * d.z;
+        Y[6] = B * (3.0f * d.z * d.z - 1.0f);
+        Y[7] = -A * d.x * d.z;
+        Y[8] = C * (d.x * d.x - d.y * d.y);
+    };
+    auto unpack = [](u32 lo, u32 hi) {
+        auto h16 = [](u32 h) {
+            u32 sign = (h >> 15) & 1u, e2 = (h >> 10) & 0x1Fu, m = h & 0x3FFu;
+            if (e2 == 0u) return 0.0f;
+            u32 bits = (sign << 31) | ((e2 + 112u) << 23) | (m << 13);
+            float f; std::memcpy(&f, &bits, 4); return f;
+        };
+        return math::v3{ h16(lo & 0xFFFFu), h16(lo >> 16), h16(hi & 0xFFFFu) };
+    };
+    // All probes in this report use the same 64 directions and SH basis.
+    math::v3 directions[kWRCDirsPerProbe];
+    float basis[kWRCDirsPerProbe][9];
+    for (u32 k = 0; k < K; ++k) {
+        const float y = 1.0f - 2.0f * (float(k) + 0.5f) / float(K);
+        const float r = std::sqrt(std::max(1.0f - y * y, 0.0f));
+        const float a = 2.399963229728653f * float(k);
+        directions[k] = {std::cos(a) * r, y, std::sin(a) * r};
+        shBasis(directions[k], basis[k]);
+    }
+    std::vector<float> relErrs;
+    u32 worstProbe = 0xFFFFFFFFu;
+    float worstErr = -1.0f;
+    // [P2 SoA] 布局 v2 寻址。
+    const u32 radStride = kWRCProbeRadianceStrideU32;
+    for (u32 pi = 0; pi < probeTotal; ++pi) {
+        const u32 base = pi * radStride;
+        const u32 metaBase = probeTotal * radStride + pi * kWRCProbeMetaStrideU32;
+        const u32 state = pd[metaBase + 2u];
+        if ((state & 1u) == 0u || (state & 2u) != 0u) continue;
+        float lobe[kWRCDirsPerProbe];
+        float meanLum = 0.0f;
+        for (u32 k = 0; k < K; ++k) {
+            const auto& dk = directions[k];
+            float acc0 = 0, acc1 = 0, acc2 = 0, wSum = 0.0f;
+            for (u32 j = 0; j < K; ++j) {
+                const auto& dj = directions[j];
+                const float c = dk.x * dj.x + dk.y * dj.y + dk.z * dj.z;
+                if (c <= 0.25f) continue;
+                const float w = c * c * c * c * c * c;
+                const math::v3 Lj = unpack(pd[base + j * 2u], pd[base + j * 2u + 1u]);
+                acc0 += Lj.x * w; acc1 += Lj.y * w; acc2 += Lj.z * w;
+                wSum += w;
+            }
+            lobe[k] = (wSum > 0.0f)
+                ? (0.2126f * acc0 + 0.7152f * acc1 + 0.0722f * acc2) / wSum : 0.0f;
+            const math::v3 Lk = unpack(pd[base + k * 2u], pd[base + k * 2u + 1u]);
+            meanLum += 0.2126f * Lk.x + 0.7152f * Lk.y + 0.0722f * Lk.z;
+        }
+        meanLum /= float(K);
+        if (meanLum <= 1e-4f) continue;   // 零能量探针不入统计
+        float errSum = 0.0f;
+        for (u32 k = 0; k < K; ++k) {
+            const auto& Y = basis[k];
+            float lum = 0.0f;
+            for (u32 i = 0; i < 9u; ++i) {
+                const math::v4& c = sh9[pi * 9u + i];
+                lum += (0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z) * Y[i];
+            }
+            errSum += std::abs(lum - lobe[k]);
+        }
+        relErrs.push_back(errSum / (float(K) * std::max(meanLum, 1e-4f)));
+        // [P4] 记录最差探针（坐标可回溯定位：咔嚓面/方向塌缩）。
+        const float relErr = relErrs.back();
+        if (relErr > worstErr) { worstErr = relErr; worstProbe = pi; }
+    }
+    if (!relErrs.empty()) {
+        std::sort(relErrs.begin(), relErrs.end());
+        const float med = relErrs[relErrs.size() / 2];
+        const float p95 = relErrs[std::min(
+            (size_t)(relErrs.size() * 0.95), relErrs.size() - 1)];
+        const float mx = relErrs.back();
+        prefilter_check_.probes_checked = (u32)relErrs.size();
+        prefilter_check_.median_rel_err = med;
+        prefilter_check_.p95_rel_err = p95;
+        prefilter_check_.max_rel_err = mx;
+        // [P4 2026-09-21] 最差探针网格坐标 + P95>15% 阈值门。
+        prefilter_check_.worst_probe = worstProbe;
+        prefilter_check_.p95_over_threshold = p95 > 0.15f;
+        const u32 cx = gridX_;
+        const u32 cy = gridY_;
+        if (worstProbe != 0xFFFFFFFFu) {
+            prefilter_check_.worst_coords[0] = worstProbe % cx;
+            prefilter_check_.worst_coords[1] = (worstProbe / cx) % cy;
+            prefilter_check_.worst_coords[2] = worstProbe / (cx * cy);
+        }
+        const bool pass = med < 0.05f;
+        // P4: 阈值门 P95>15% 告警（独立于中位 PASS/FAIL 线）。
+        const bool warn95 = prefilter_check_.p95_over_threshold;
+        if (pass && !warn95) {
+            PRIMAL_LOG_STREAM(Info, "Render")
+                << "[WRC_PF_CHECK]" << receipt
+                << " probes=" << relErrs.size()
+                << " median=" << med << " p95=" << p95 << " max=" << mx
+                << "  PASS(<5%)" << std::endl;
+        } else {
+            PRIMAL_LOG_STREAM(Error, "Render")
+                << "[WRC_PF_CHECK]" << receipt
+                << " probes=" << relErrs.size()
+                << " median=" << med << " p95=" << p95 << " max=" << mx
+                << (pass ? "  PASS(<5%)" : "  FAIL(>=5%)")
+                << (warn95 ? "  WARN(P95>15%)" : "")
+                << " worstProbe=" << worstProbe
+                << " coords=(" << prefilter_check_.worst_coords[0]
+                << "," << prefilter_check_.worst_coords[1]
+                << "," << prefilter_check_.worst_coords[2] << ")"
+                << std::endl;
+        }
+    } else {
+        PRIMAL_LOG_STREAM(Info, "Render") << "[WRC_PF_CHECK]" << receipt
+            << " probes=0 skipped=no_lit_probes" << std::endl;
+    }
 }
 
 } // namespace prism::graphics::lumen

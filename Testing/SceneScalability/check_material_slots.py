@@ -66,15 +66,17 @@ def package(exporter, root):
     return bundle / 'project.primalworld'
 
 
-def panel_colors(path, swapped=False, check_camera=False):
+def panel_colors(path, swapped=False, check_camera=False, ecs=False):
     final = rgba(path, (256, 256))
     centers = [list(final[i:i+3]) for i in ((128*256 + x)*4 for x in (97, 159))]
-    for rgb, channel in zip(centers, (0, 2) if swapped else (2, 0)):
+    for rgb, channel in zip(centers, (0, 2) if swapped != ecs else (2, 0)):
         require(rgb[channel] > 100 and rgb[channel] > 2 * max(rgb[:channel] + rgb[channel+1:]),
                 f'Unlit or incorrect final panel in {path}: {rgb}')
     if check_camera:
-        # B shifts the camera right. Only B covers x=60, only A covers x=180.
-        edges = [max(final[i:i+3]) for i in ((128*256 + x)*4 for x in (60, 180))]
+        # B shifts right in world space. Sample a B-only and an A-only point
+        # in each projection. ECS looks down local -Z with the opposite X axis.
+        points = (185, 84) if ecs else (60, 180)
+        edges = [max(final[i:i+3]) for i in ((128*256 + x)*4 for x in points)]
         lit, empty = edges if swapped else edges[::-1]
         require(lit > 100 and empty <= 1,
                 f'Unexpected camera or stale panel in {path}: {edges}')
@@ -111,12 +113,14 @@ def switch_trace(log, sequence):
     return switches
 
 
-def check_switch(player, backend, root, world, rounds):
+def check_switch(player, backend, root, world, rounds, ecs=False):
     root.mkdir()
     scene, = world.parent.glob('data/*/*.primalrun')
     shutil.copytree(scene.parent / '_assets', root / '_assets', copy_function=os.link)
     # Keep the exported bundle intact. Both scenes use the same mesh and TEXRs.
     a = scene.read_text().replace('scene "Panel"', 'scene "A"')
+    if ecs:
+        a = a.replace('rot 0 0 0\n', 'rot 0 3.14159265 0\n', 1)
     b = re.sub(r'^tex_material ([02]) 0 ', lambda m: f'tex_material {2-int(m[1])} 0 ', a, flags=re.M)
     b = b.replace('scene "A"', 'scene "B"').replace('\nidentity ', '\nidentity B-')
     b = b.replace('pos 0 0 -5\n', 'pos 0.35 0 -5\n')
@@ -145,6 +149,8 @@ return M
     env = fixture_env(False)
     env.pop('LUMEN_COMPARE_DIR', None)
     env.update(PRIMAL_RENDER_SCALE='1', PRIMAL_PLAYER_STAGE_TIMING='1')
+    if ecs:
+        env['PRIMAL_TEST_PLAYER_GRAPH_ENTRY'] = 'scene-camera'
     sequence = 'AA' + 'BBAA' * rounds
     log = root / 'player.log'
     with log.open('wb') as stream:
@@ -158,7 +164,7 @@ return M
             f'Expected a rejected texture dependency and successful switches: {log}')
     # Dryrun commits one step before each render. Failed preparation must leave A visible.
     switches = switch_trace(text, sequence)
-    colors = [panel_colors(root / f'final/frame_{i:04}.png', key == 'B', check_camera=True)
+    colors = [panel_colors(root / f'final/frame_{i:04}.png', key == 'B', check_camera=True, ecs=ecs)
               for i, key in enumerate(sequence)]
     (root / 'result.json').write_text(json.dumps(dict(panel_rgb=colors, switches=switches), indent=2))
     print(backend, 'rejected texture, switches', len(switches), 'frames', len(colors))
@@ -229,3 +235,4 @@ if __name__ == '__main__':
     check(args.player.resolve(), args.backend, root / args.backend, world)
     if args.switch:
         check_switch(args.player.resolve(), args.backend, root / args.backend / 'switch', world, args.round_trips)
+        check_switch(args.player.resolve(), args.backend, root / args.backend / 'scene-camera', world, 1, ecs=True)

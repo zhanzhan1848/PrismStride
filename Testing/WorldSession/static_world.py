@@ -16,8 +16,12 @@ with tempfile.TemporaryDirectory(prefix="primal-static-world-") as work:
 function M:update()
     local s = state.entities[entity_id]
     s.n=(s.n or 0)+1
-    if s.n==1 then entity.set_position(4,0,0); assert(world.switch('B')) end
-    if s.n==2 then assert(world.save('returned')) end
+    if s.n==1 then
+        entity.set_position(4,0,0)
+        assert(world.switch('B'))
+        assert(world.save('stale'))
+    end
+    if s.n==2 then assert(world.save(world.error()=='' and 'returned' or 'recovered')) end
 end
 return M
 """)
@@ -45,10 +49,11 @@ return M
     assert (baseline/"returned.sav").read_bytes()==(restart/"returned.sav").read_bytes()
     original=(root/"b.lua").read_text()
     (root/"b.lua").write_text("invalid lua !!!")
-    # Candidate injection fails after the old scene was suspended. Its next step
-    # must still save the old world at A:2 rather than restarting it at A:1.
+    # A recovered scene discards the retired instance's queued save and
+    # observes the switch error on its next step at A:2.
     run(root/"rollback",2)
-    assert (root/"rollback"/"returned.sav").is_file()
+    assert not (root/"rollback"/"stale.sav").exists()
+    assert (root/"rollback"/"recovered.sav").is_file()
     (root/"b.lua").write_text(original)
     world.write_text(world.read_text().replace("project demo","project other"))
     assert "foreign" in run(restart,1,"--load-slot","mid",success=False)

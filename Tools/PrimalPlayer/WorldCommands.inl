@@ -56,10 +56,7 @@
         worldPlayer.localStep=snapshot ? snapshot->steps : 0;
         previous_seq_frame=snapshot ? snapshot->sequenceFrame : -1;
         if (!injectWorldScene(snapshot)) return false;
-        if (!headless) {
-            camera_id=::CreateCamera(camera.entity_id,camera.fov_deg/180.f,static_cast<float>(width)/height,camera.near_z,camera.far_z);
-            if (camera_id==kInvalidEntityId) { worldError="could not create scene camera"; return false; }
-        }
+        if (!activateCamera()) return false;
         startSceneAudio();
 #if defined(PRIMAL_PLAYER_WINDOW)
         has_content_ui=windowed && !scene.ui_catalog.empty();
@@ -88,6 +85,7 @@
             player_stage::request = req.timingId;
             player_stage::event("request_dequeued", req.key.c_str());
             worldError.clear();
+            bool retired = false;
             if (req.op=="spawn") {
                 // A begin_play hook can replace a previously queued scene switch.
                 // Restore the original requests if the instance fails to attach.
@@ -123,6 +121,7 @@
                 if (ready) {
                     auto original=std::move(worldPlayer.session);
                     releaseWorldScene(original.active);
+                    retired = true;
                     worldPlayer.session=std::move(next);
                     if (replaceWorld(worldPlayer.session,std::move(targetScene),std::move(dynamic))) {
                         ++player_stage::generation;
@@ -154,6 +153,8 @@
             if (!worldError.empty()) worldStatus(req.op+" "+req.key+": "+worldError);
             player_stage::event("request_end", req.key.c_str(), worldError.empty());
             player_stage::request = 0;
+            // Even a recovered scene has a new instance. End this batch and step loop.
+            if (retired) return true;
         }
         return false;
     };

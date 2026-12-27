@@ -2118,6 +2118,9 @@ std::uint32_t InjectScene(RuntimeScene& scene,
         SetEntityTransform(entity, chosen.pos, chosen.rot, scl);
         chosen.entity_id = entity;
     }
+    // A fallback camera has no scene row. Make it reachable by rollback
+    // even if attaching scripts or physics below fails.
+    out_camera = chosen;
     // gameplay S1：名字表登记（谓词按名惰性解析；在全部实体创建后统一登记，
     // 与实体在包中的出现顺序解耦）。无名实体不参与名字引用。
     for (const auto& e : scene.entities) {
@@ -2627,7 +2630,6 @@ std::uint32_t InjectScene(RuntimeScene& scene,
         g_seq_ik_chain.push_back(GetEntityRigChainIndex(found->engine_entity, t.chain.c_str()));
     }
 
-    out_camera = chosen;
     return 1;
 }
 
@@ -3379,20 +3381,29 @@ extern "C" int player_main(int argc, char** argv)
         }
     }
 #endif
-    // 相机 slot：对选中的相机实体调一次 CreateCamera（fov 契约 degrees/180）。
-    std::uint32_t camera_id =
-        headless ? kInvalidEntityId : ::CreateCamera(camera.entity_id, camera.fov_deg / 180.f,
-                       static_cast<float>(width) / static_cast<float>(height),
-                       camera.near_z, camera.far_z);
-    if (!headless && camera_id == kInvalidEntityId) {  // 只认哨兵——slot 0 合法
-        std::fprintf(stderr, "[player] CreateCamera failed\n");
-        return 3;
-    }
     const char* graphEntry = std::getenv("PRIMAL_TEST_PLAYER_GRAPH_ENTRY");
     const bool useSceneCamera = !headless && UsesSceneCameraEntry();
-    if (useSceneCamera && !AddEntityCamera(camera.entity_id, 0, camera.fov_deg * 3.14159265f / 180.f,
-                                          float(width) / height, camera.near_z, camera.far_z, nullptr)) {
-        std::fprintf(stderr, "[player] failed to attach the scene camera component\n");
+    std::uint32_t camera_id = kInvalidEntityId;
+    const auto activateCamera = [&] {
+        if (headless) return true;
+        const float aspect = static_cast<float>(width) / height;
+        // The render slot takes degrees / 180. The ECS projection takes radians.
+        camera_id = ::CreateCamera(camera.entity_id, camera.fov_deg / 180.f, aspect, camera.near_z, camera.far_z);
+        if (camera_id == kInvalidEntityId) {
+            worldError = "could not create scene camera";
+            return false;
+        }
+        if (useSceneCamera && !AddEntityCamera(camera.entity_id, 0, camera.fov_deg * 3.14159265f / 180.f,
+                                              aspect, camera.near_z, camera.far_z, nullptr)) {
+            RemoveCamera(camera_id);
+            camera_id = kInvalidEntityId;
+            worldError = "failed to attach the scene camera component";
+            return false;
+        }
+        return true;
+    };
+    if (!activateCamera()) {
+        PRIMAL_LOG_STREAM(Error, "Player") << worldError << std::endl;
         return 3;
     }
 

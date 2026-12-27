@@ -1,4 +1,5 @@
 #include "Graphics/Utilities/GeometryFirstHit.h"
+#include "Graphics/Lumen/SurfaceCache/SparseUploadRanges.h"
 #include "Graphics/Utilities/GeometryBVHStore.h"
 #include "Graphics/RHI/Core/FrameSlotCompletion.h"
 #include "Graphics/Utilities/ExperimentalSAHMesh.h"
@@ -12,6 +13,31 @@ using namespace prism::graphics;
 int main() {
     int tests=0,fail=0;
     auto check=[&](bool ok,const char* name){++tests;if(!ok){++fail;std::cerr<<"FAIL "<<name<<'\n';}};
+    {
+        // Three independently reused slots may contain different generations.
+        const std::vector<u32> source={1,8,9,4,7};
+        std::vector<u32> slots[3]={{1,2,3,4,5},{5,4,3,2,1},source};
+        const unsigned expectedRanges[]={2,1,0}, expectedRecords[]={3,5,0};
+        for (unsigned i=0; i<3; ++i) {
+            auto& mirror=slots[i];
+            auto gpu=mirror;
+            unsigned ranges=0;
+            std::size_t written=0;
+            const bool ok=lumen::UploadChangedRecords(source,mirror,[&](const void* data,std::size_t bytes,std::size_t offset) {
+                ++ranges;
+                written+=bytes;
+                std::memcpy(reinterpret_cast<unsigned char*>(gpu.data())+offset,data,bytes);
+                return true;
+            });
+            check(ok && ranges==expectedRanges[i] && written==expectedRecords[i]*sizeof(u32) &&
+                  gpu==source && mirror==source,"per-slot sparse upload matches full bytes");
+        }
+        auto mirror=std::vector<u32>{1,2,3,4,5};
+        unsigned calls=0;
+        check(!lumen::UploadChangedRecords(source,mirror,[&](const void*,std::size_t,std::size_t) {
+            return ++calls<2;
+        }) && calls==2,"sparse upload reports partial failure");
+    }
     check(!InstanceNormalCacheQueryReady(false,false),"cache request without query opt-in stays on original pipeline");
     check(!InstanceNormalCacheQueryReady(false,true),"created query pipeline alone cannot opt in cache");
     check(!InstanceNormalCacheQueryReady(true,false),"query shader/pipeline failure disables cache and setter re-enable");

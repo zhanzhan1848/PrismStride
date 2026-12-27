@@ -419,6 +419,10 @@ private:
             rhi::handles::INVALID_RESOURCE,rhi::handles::INVALID_RESOURCE};
         u64 sizes[4]{}, epoch{~u64(0)}, packed_mesh_epoch{~u64(0)};
         bool ready = false;
+        // Opt-in CPU copies describe the last successful upload of this slot.
+        std::vector<ray_geometry::Node> sparse_top;
+        std::vector<ray_geometry::Instance> sparse_instances;
+        u64 sparse_serial = 0;
         rhi::ResourceHandle equal_box_buffer{rhi::handles::INVALID_RESOURCE};
         u64 equal_box_size=0,equal_box_epoch=~u64(0),equal_box_digest=0,equal_box_flags_hash=0,equal_box_payload_hash=0,equal_box_serial=0;
         u64 equal_box_sources[4]{},equal_box_source_sizes[4]{};u32 equal_box_slot=~u32(0);bool equal_box_ready=false;

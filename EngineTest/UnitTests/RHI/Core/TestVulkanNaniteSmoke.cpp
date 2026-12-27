@@ -72,6 +72,27 @@ namespace et = EngineTest;
 
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
 
+namespace prism::graphics::nanite {
+struct BatchRecordingProbe {
+    // Withhold only the tail constants. The first dispatch is already encoded
+    // when the second batch encounters the missing buffer.
+    static bool CancelTail(GPUCullingPipeline& pipeline, RHICommandBuffer* cmd,
+                           RenderSceneSnapshot& snapshot, const m4x4& view, const m4x4& lens) {
+        if (pipeline.prepared_.count != 2 || pipeline.prepared_.slot != 0) return false;
+        const auto previous = pipeline.GetResults();
+        if (!pipeline.CanConsumeResults(previous, 0)) return false;
+        auto& tail = pipeline.batches_[0][1].constants;
+        const auto saved = tail;
+        tail = handles::INVALID_RESOURCE;
+        const bool recorded = pipeline.ExecuteBatched(cmd, snapshot, view, lens, 0);
+        tail = saved;
+        snapshot.ResolveUpload(false);
+        return !recorded && !pipeline.CanConsumeResults(previous, 0) &&
+               pipeline.GetResults().indirect_args_buffer == handles::INVALID_RESOURCE;
+    }
+};
+}
+
 namespace {
 
 struct DeviceFixture {
@@ -491,7 +512,7 @@ enum class DrawFixture { Page, InstanceStride, Batches };
 
 template<u32 W, u32 H>
 static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cull, HZBSystem& hzb,
-                                   GPUDrivenDrawPipeline& draw, const RenderSceneSnapshot& snap,
+                                   GPUDrivenDrawPipeline& draw, RenderSceneSnapshot& snap,
                                    const m4x4& view, const m4x4& projection, ResourceHandle depth) {
     struct Frame {
         std::array<u32, W * H> visibility;
@@ -544,6 +565,16 @@ static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cu
         if (step == 4) set_elem(lens, 0, 0, elem(lens, 0, 0) * 0.9f);
         TEST_ASSERT(cull.PrepareBatches(snap, 0) == GPUCullingPipeline::BatchPreparation::Ready,
                     "Pack all batches before recording");
+        if (step == 3) {
+            const auto cancelled = device.CreateCommandBuffer(CommandQueueType::Graphics);
+            auto* partial = rhi::GetCommandBuffer(cancelled);
+            TEST_ASSERT(partial && partial->Reset() && partial->Begin(), "Begin same-slot cancellation");
+            TEST_ASSERT(BatchRecordingProbe::CancelTail(cull, partial, snap, camera, lens) && partial->End(),
+                        "Cancel the tail without publishing a stale or partial draw");
+            device.DestroyCommandBuffer(cancelled);
+            TEST_ASSERT(cull.PrepareBatches(snap, 0) == GPUCullingPipeline::BatchPreparation::Ready,
+                        "Repack the same slot after discarding its command");
+        }
         const auto cmd = device.CreateCommandBuffer(CommandQueueType::Graphics);
         auto* vcmd = rhi::GetCommandBuffer(cmd);
         TEST_ASSERT(vcmd && vcmd->Reset() && vcmd->Begin(), "Begin batch draw");

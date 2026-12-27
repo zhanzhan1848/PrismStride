@@ -245,6 +245,7 @@ private:
         u32 instanceCapacity{}, clusterCapacity{};
         u32 instanceCount{}, clusterCount{}, globalBase{};
     };
+    friend struct BatchRecordingProbe;
     std::array<std::vector<BatchResources>, 3> batches_;
     struct PreparedBatches {
         std::array<u64, 4> identity{};

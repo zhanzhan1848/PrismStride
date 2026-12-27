@@ -97,11 +97,13 @@ public:
 
     /// Render using a pre-allocated command buffer (matches TestNaniteStreamingPipeline pattern).
     /// The caller manages CB lifecycle: Reset() + Begin() before, End() + Submit() after.
+    /// Only a synchronous host able to discard this whole list may opt into batch retry.
     void RenderWithCommandBuffer(RenderScene& scene, RenderView& view,
                                   rhi::ResourceHandle target, const rhi::TextureDesc& targetDesc,
                                   rhi::RHICommandBuffer* cmd, u32 bufferIndex,
                                   rhi::CommandBufferHandle cmdHandle,
-                                  rhi::SyncHandle signalFence = rhi::handles::INVALID_SYNC);
+                                  rhi::SyncHandle signalFence = rhi::handles::INVALID_SYNC,
+                                  bool allowBatchRetry = false);
 
     u64 BeginVarianceFenceFrame(u32 slot,rhi::CommandBufferHandle command,rhi::SyncHandle fence,u64 nativeFrame);
     void CommitVarianceFenceFrame(u32 slot,rhi::CommandBufferHandle command,rhi::SyncHandle fence,u64 nativeFrame,u64 ticket,bool success);
@@ -159,10 +161,10 @@ public:
     [[nodiscard]] bool DiscardResourceRecording(u32 slot, rhi::SyncHandle fence,
                                                  rhi::CommandBufferHandle command, u64 serial);
     bool CanRecordFrame() const { return !requires_recording_rebuild_; }
-    // No frame commands were encoded. The caller can release its unsubmitted
-    // command buffer and retry the same frame after the asset becomes ready.
+    // No frame was submitted. End and discard the entire list, including
+    // any partially recorded culling work, before retrying the same step.
     bool GeometryFrameDeferred() const { return geometry_frame_deferred_; }
-    enum class RetryReason { None, CardBudget, BatchMap, PendingGeometry };
+    enum class RetryReason { None, CardBudget, BatchMap, PendingGeometry, BatchRecording };
     RetryReason GetRetryReason() const { return retry_reason_; }
     bool CommitResourceSubmission(u32 slot, rhi::SyncHandle fence, bool submitted);
     bool CommitResourceSubmission(u32 slot, rhi::SyncHandle fence, bool submitted,
@@ -743,16 +745,24 @@ private:
     void ShutdownSubsystems();
     void ShutdownLumenPasses();
 
-    bool UpdatePerFrame(RenderScene& scene, RenderView& view, bool lightingGraph, u32 slot);
+    struct FrameCommand {
+        rhi::RHICommandBuffer* cmd{};
+        rhi::CommandBufferHandle owned{rhi::handles::INVALID_COMMAND_BUFFER};
+        bool batchesRecorded{};
+    };
+    bool BeginMainCommand(FrameCommand& command);
+    bool UpdatePerFrame(RenderScene& scene, RenderView& view, bool lightingGraph, u32 slot,
+                        FrameCommand* command = nullptr);
     void LatchFrameCamera(const math::m4x4& view, const math::m4x4& projection, const math::v3& position);
     bool CanTraceScreenReflections() const;
     void ResizeSSAOForGBuffer(rendergraph::RenderGraph& graph, rhi::ResourceHandle normal,
                               rhi::ResourceHandle depth);
-    bool BuildRenderGraph(rhi::ResourceHandle backBuffer, u32 currentBufferIndex);
+    bool BuildRenderGraph(rhi::ResourceHandle backBuffer, u32 currentBufferIndex, bool batchesRecorded);
     bool WorldLightUploadReady(const WorldLightBinding& binding, u32 slot) const;
     void CaptureWorldLights(const RenderScene& scene);
     void UploadWorldLightCandidates(u32 index, WorldLightBinding& frame);
     void RefreshLightingHistory();
+    void AdvanceGIBudgets();
     void ResetScreenSpaceGIHistory();
     u64 world_geometry_revision_{};
     bool NeedsWorldRadianceCache() const;

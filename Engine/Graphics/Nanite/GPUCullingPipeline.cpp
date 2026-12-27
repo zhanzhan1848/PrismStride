@@ -787,7 +787,13 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
             frame.visible_cluster_list_buffer = storage.draw.visible_cluster_list_buffer;
             frame.indirect_args_buffer = storage.draw.indirect_args_buffer;
         }
-        if (!WriteBuffer(frame.culling_constants_buffer, &constants, sizeof(constants))) return false;
+        const auto cancel = [&](const char* reason) {
+            PRIMAL_LOG_STREAM(Warn, "Render") << "[BatchRecord] cancelled slot=" << slot
+                << " batch=" << index << " base=" << storage.globalBase << " count=" << storage.clusterCount
+                << " reason=" << reason;
+            return false;
+        };
+        if (!WriteBuffer(frame.culling_constants_buffer, &constants, sizeof(constants))) return cancel("constants");
         WriteCullingDescriptors(slot, frame, storage.set, storage.instances, snapshot.GetClusterRefBuffer(),
                                 gpuDrawPipeline_->GetGlobalMeshletBuffer(), storage.map);
         // The next reset overwrites visibility rows and both counters, including
@@ -800,7 +806,7 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
         if (!Stage0_ResetBuffers(cmd, dispatch) || !Stage1_FrustumCulling(cmd, dispatch) ||
             !Stage4_ClusterExpansion(cmd, dispatch.set, dispatch.clusters) ||
             (constants.enable_occlusion_culling && !Stage5_OcclusionCulling(cmd, dispatch)) ||
-            !Stage6_Compaction(cmd, dispatch) || !Stage7_BuildIndirectCommands(cmd, dispatch)) return false;
+            !Stage6_Compaction(cmd, dispatch) || !Stage7_BuildIndirectCommands(cmd, dispatch)) return cancel("dispatch");
         if (lumencompare::enabled && lumencompare::Selected("Culling.Order")) {
             const auto suffix = "-" + std::to_string(index);
             lumencompare::BufferSlice(device_, cmd, "Culling.Order", "draw" + suffix,

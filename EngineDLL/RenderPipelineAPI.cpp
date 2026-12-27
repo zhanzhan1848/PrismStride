@@ -2392,7 +2392,7 @@ EDITOR_INTERFACE u32 PipelineRenderFrameRWCB(u64 target_handle, u32 camera_id_in
     const auto before = p->GetFrameCount();
     const auto fence = track ? g_player_tracking.fence : rhi::handles::INVALID_SYNC;
     p->RenderWithCommandBuffer(*scene, view, entry->texture->GetHandle(), desc,
-                               cmd, bufferIndex, cmdHandle, fence);
+                               cmd, bufferIndex, cmdHandle, fence, true);
 
     if (p->GeometryFrameDeferred()) {
         // No Submit call, so there is no in-flight list or uncertain fence.

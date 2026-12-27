@@ -166,6 +166,15 @@ void StandardRenderPipeline::ResetScreenSpaceGIHistory() {
         screen_probe_pass_->RequestTemporalReset();
 }
 
+void StandardRenderPipeline::AdvanceGIBudgets() {
+    gi_governor_.RecordFrame();
+    cpu_stall_audit::GovernorScale(gi_governor_.Scale());
+    if (ddgi_pass_ && ddgi_pass_->IsInitialized())
+        ddgi_pass_->SetMaxProbesPerFrame(GIAdaptiveGovernor::ScaleBudget(gi_base_probe_budget_, gi_governor_.Scale()));
+    if (surface_cache_pass_ && surface_cache_pass_->IsInitialized())
+        surface_cache_pass_->SetPageBudget(GIAdaptiveGovernor::ScaleBudget(gi_base_page_budget_, gi_governor_.Scale()));
+}
+
 void StandardRenderPipeline::RefreshLightingHistory() {
     if (gi_history_dirty_) {
         gi_history_dirty_ = false;
@@ -4075,7 +4084,22 @@ void StandardRenderPipeline::ShutdownLumenPasses() {
 // Per-frame Update
 // ============================================================================
 
-bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view, bool lightingGraph, u32 slot) {
+bool StandardRenderPipeline::BeginMainCommand(FrameCommand& command) {
+    const auto handle = device_->CreateCommandBuffer(CommandQueueType::Graphics);
+    if (handle == handles::INVALID_COMMAND_BUFFER) return false;
+    auto* cmd = GetCommandBuffer(handle);
+    if (!cmd || !cmd->Initialize() || !cmd->Begin()) {
+        device_->DestroyCommandBuffer(handle);
+        return false;
+    }
+    command.cmd = cmd;
+    command.owned = handle;
+    main_command_timing_.Begin(*device_, *cmd);
+    return true;
+}
+
+bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view, bool lightingGraph, u32 slot,
+                                            FrameCommand* command) {
     // === Phase 3: ECS Camera → RenderView 同步 ===
     // 在读 view.GetViewMatrix() 之前先让 ECS Camera 组件覆盖 RenderView 的矩阵。
     // 如果场景里没有 Camera entity，SyncCamerasFromECS no-op，view 保留上游 caller
@@ -4754,6 +4778,27 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             const auto result = culling_pipeline_->PrepareBatches(*scene_snapshot_, slot);
             if (result == Preparation::MapFailed) retry_reason_ = RetryReason::BatchMap;
             if (result != Preparation::Ready) return false;
+
+            // In the synchronous Player the first commands only copy snapshot
+            // buffers and dispatch culling against the previous, read-only HZB.
+            // Record them before advancing the camera or building any GI passes.
+            const auto platform = device_->GetPlatform();
+            if (command && product_world_gi_ && lightingGraph && !borrowed_light_slots_ &&
+                !gpuDraw.HasMergedSkinning() && (platform == RHIPlatform::Metal || platform == RHIPlatform::Vulkan)) {
+                const bool external = command->cmd != nullptr;
+                if (!external && !BeginMainCommand(*command)) return false;
+                cpu_stall_audit::Scope phase("render.culling");
+                gpuDraw.SetJitterEnabled(taa_jitter_enabled_ && !fluid_preview_studio_ &&
+                    !std::getenv("TAA_OFF") && !(external && std::getenv("PRIMAL_LEGACY_POST")));
+                const auto jitter = gpuDraw.RasterJitterNDC(static_cast<u32>(frameCount_), jitter_sample_offset_);
+                if (!culling_pipeline_->ExecuteBatched(command->cmd, *scene_snapshot_, candidateView,
+                                                       view.GetProjectionMatrix(), slot, jitter)) {
+                    scene_snapshot_->ResolveUpload(false);
+                    retry_reason_ = RetryReason::BatchRecording;
+                    return false;
+                }
+                command->batchesRecorded = true;
+            }
         }
     }
 
@@ -5507,7 +5552,7 @@ void StandardRenderPipeline::ResizeSSAOForGBuffer(RenderGraph& graph, ResourceHa
     ssao_pass_->Resize(graph, normalWidth, normalHeight);
 }
 
-bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbIdx) {
+bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbIdx, bool batchesRecorded) {
     sc_pass_available_this_frame_ = false;
     CaptureWorldLights(*current_scene_);
     auto& graph = *renderGraph_;
@@ -5552,17 +5597,7 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
             << " — screen-space history reset." << std::endl;
     }
 
-    // T4.1: governor tick — scale the GI budgets for this frame (FPS ≥ 30 floor).
-    gi_governor_.RecordFrame();
-    if (ddgi_pass_ && ddgi_pass_->IsInitialized()) {
-        ddgi_pass_->SetMaxProbesPerFrame(
-            GIAdaptiveGovernor::ScaleBudget(gi_base_probe_budget_, gi_governor_.Scale()));
-    }
-    if (surface_cache_pass_ && surface_cache_pass_->IsInitialized()) {
-        surface_cache_pass_->SetPageBudget(
-            GIAdaptiveGovernor::ScaleBudget(gi_base_page_budget_, gi_governor_.Scale()));
-    }
-
+    AdvanceGIBudgets();
     RefreshLightingHistory();
 
     // NOTE: GBuffer and culling buffers are NOT tracked through the render graph.
@@ -5588,7 +5623,7 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
     };
 
     // Pass 1a: HZB + Culling
-    if (culling_pipeline_ && scene_snapshot_ && gpuDraw.IsInitialized()) {
+    if (!batchesRecorded && culling_pipeline_ && scene_snapshot_ && gpuDraw.IsInitialized()) {
         graph.AddPass<NanitePassData>(
             "NaniteCulling",
             RGPassType::Compute,
@@ -5616,6 +5651,9 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
             }
         );
 
+    }
+
+    if (culling_pipeline_ && scene_snapshot_ && gpuDraw.IsInitialized()) {
         // Pass 1b: GPU Draw — declare Read on culling buffers to force a
         // Compute→Graphics barrier, and Write on GBuffer textures for downstream passes.
         // Phase 5b: GBuffer Write 声明实际落地（Vulkan）——下游全部经
@@ -8040,7 +8078,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     ResourceHandle target, const TextureDesc& targetDesc,
     RHICommandBuffer* cmd, u32 bufferIndex,
     CommandBufferHandle cmdHandle,
-    SyncHandle signalFence)
+    SyncHandle signalFence, bool allowBatchRetry)
 {
     cpu_stall_audit::Scope cpuRender("render.with_command_buffer");
     recorded_voxelization_ = false;
@@ -8091,17 +8129,10 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             << " — screen-space history reset." << std::endl;
     }
 
-    // T4.1: governor tick — scale the GI budgets for this frame (FPS ≥ 30 floor).
-    gi_governor_.RecordFrame();
-    cpu_stall_audit::GovernorScale(gi_governor_.Scale());
-    if (ddgi_pass_ && ddgi_pass_->IsInitialized()) {
-        ddgi_pass_->SetMaxProbesPerFrame(
-            GIAdaptiveGovernor::ScaleBudget(gi_base_probe_budget_, gi_governor_.Scale()));
-    }
-    if (surface_cache_pass_ && surface_cache_pass_->IsInitialized()) {
-        surface_cache_pass_->SetPageBudget(
-            GIAdaptiveGovernor::ScaleBudget(gi_base_page_budget_, gi_governor_.Scale()));
-    }
+    // A deferred Player attempt must not consume another GI scheduling tick.
+    const bool deferBudgets = allowBatchRetry && product_world_gi_ && world_lights_enabled_ &&
+                              nanite::GPUDrivenDrawPipeline::Get().IsBatchingEnabled();
+    if (!deferBudgets) AdvanceGIBudgets();
 
     if (product_world_gi_) SyncEntitiesToRenderScene(scene);
     if (!world_lights_enabled_) RefreshLightingHistory();
@@ -8822,11 +8853,14 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         neural_debug_module_ && neural_debug_module_->IsInitialized();
     const bool wants_gbuffer = gpuDraw.GetRenderMode() != nanite::GPURenderMode::VisibilityBufferOnly;
     const bool deferredView = wants_gbuffer && deferred_module_ && final_blit_module_;
+    FrameCommand prefix{cmd};
     {
         cpu_stall_audit::Scope phase("render.update_per_frame");
-        geometry_frame_deferred_ = !UpdatePerFrame(scene, view, deferredView && !sdfView && !neuralView, cbIdx);
+        geometry_frame_deferred_ = !UpdatePerFrame(scene, view, deferredView && !sdfView && !neuralView, cbIdx,
+                                                    allowBatchRetry ? &prefix : nullptr);
         if (geometry_frame_deferred_) return;
     }
+    if (deferBudgets) AdvanceGIBudgets();
     if (world_lights_enabled_) RefreshLightingHistory();
 
     // --- Editor mode: lightweight forward rendering ---
@@ -8883,7 +8917,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     }
 
     // Culling
-    if (culling_pipeline_ && scene_snapshot_ && gpuDraw.IsInitialized()) {
+    if (!prefix.batchesRecorded && culling_pipeline_ && scene_snapshot_ && gpuDraw.IsInitialized()) {
         cpu_stall_audit::Scope phase("render.culling");
         const auto jitter = gpuDraw.RasterJitterNDC(static_cast<u32>(frameCount_), jitter_sample_offset_);
         const bool ok = batch_main_view_
@@ -10917,10 +10951,25 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
                              render_width_, render_height_, targetDesc.size.x, targetDesc.size.y,
                              viewport_size_changed_, settings_.quality.enable_ssao && !screen_space_ao_suspended_);
     if (settings_dirty_ && !ApplyConfigChanges()) return;
+    FrameCommand main;
+    const auto markRecording = [&] {
+        cpuAudit.BeginResult(true);
+        cpu_stall_audit::BindSlot(cbIdx, 0, false, false);
+    };
+    const auto discardPrefix = [&] {
+        if (!main.cmd) return;
+        if (!main.cmd->End()) retry_reason_ = RetryReason::None;
+        device_->DestroyCommandBuffer(main.owned);
+        lumencompare::DiscardPending(device_);
+    };
     {
         cpu_stall_audit::Scope phase("render.update_per_frame");
-        geometry_frame_deferred_ = !UpdatePerFrame(scene, view, true, cbIdx);
-        if (geometry_frame_deferred_) return;
+        geometry_frame_deferred_ = !UpdatePerFrame(scene, view, true, cbIdx, &main);
+        if (main.cmd) markRecording();
+        if (geometry_frame_deferred_) {
+            discardPrefix();
+            return;
+        }
     }
 
     // --- Editor mode: lightweight forward rendering ---
@@ -11008,29 +11057,23 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
 
     renderGraph_->Clear(cbIdx);
     current_output_format_ = targetDesc.format;  // PassDebugView 管线变体选择用
-    if (!BuildRenderGraph(target, cbIdx)) {
+    if (!BuildRenderGraph(target, cbIdx, main.batchesRecorded)) {
         DiscardCurrentRecording(cbIdx);
+        discardPrefix();
         return;
     }
     renderGraph_->Compile();
 
     recorded_temporal_ = true;
-    CommandBufferHandle cmdHandle = device_->CreateCommandBuffer(CommandQueueType::Graphics);
-    if (cmdHandle == handles::INVALID_COMMAND_BUFFER) {
-        DiscardCurrentRecording(cbIdx);
-        return;
+    if (!main.cmd) {
+        if (!BeginMainCommand(main)) {
+            DiscardCurrentRecording(cbIdx);
+            return;
+        }
+        markRecording();
     }
-
-    RHICommandBuffer* cmd = GetCommandBuffer(cmdHandle);
-    if (!cmd || !cmd->Initialize() || !cmd->Begin()) {
-        DiscardCurrentRecording(cbIdx);
-        device_->DestroyCommandBuffer(cmdHandle);
-        return;
-    }
-
-    cpuAudit.BeginResult(true);
-    cpu_stall_audit::BindSlot(cbIdx, 0, false, false);
-    main_command_timing_.Begin(*device_, *cmd);
+    const auto cmdHandle = main.owned;
+    auto* cmd = main.cmd;
     if (world_lights_enabled_)
         cmd->MemoryBarrier(PipelineStage::Host, PipelineStage::VertexShader | PipelineStage::FragmentShader | PipelineStage::ComputeShader,
                            AccessFlag::HostWrite, AccessFlag::ShaderRead | AccessFlag::UniformRead);

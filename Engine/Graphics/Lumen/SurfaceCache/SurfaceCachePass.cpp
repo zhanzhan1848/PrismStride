@@ -26,6 +26,7 @@
 #include "Graphics/Nanite/GlobalSDF.h"
 #include "Graphics/Nanite/GPUDrivenDrawPipeline.h"
 #include "Graphics/Scene/RenderSceneSnapshot.h"
+#include "Graphics/RenderMesh.h"
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -375,11 +376,80 @@ struct SurfaceCacheRGData {
 
 } // anonymous namespace
 
-void SurfaceCachePass::ResetSurfaceAtlas(RHICommandBuffer* cmd, u32 slot) {
-    const bool texturesOnly = DesktopMetal(device_->GetPlatform());
+bool SurfaceCachePass::PrepareSurfacePages(const RenderSceneSnapshot& scene, u32 slot, u32& pageCount) {
+    // Reuse is limited to owner-only, rigid fallback cards. A slot index
+    // alone is not an identity across a scene rebind.
+    auto& draw = nanite::GPUDrivenDrawPipeline::Get();
+    auto& current = pending_surface_;
+    current.scene = scene.GetDepthIdentity();
+    current.bindings = {draw.GetMaterialDataBuffer(), draw.GetAlbedoTextureArray(),
+                        draw.GetNormalTextureArray(), draw.GetORMTextureArray(), draw.GetTextureSampler()};
+    current.cards = card_generator_.GetCards();
+    current.owners.reserve(scene.GetInstanceCount());
+    for (const auto& inst : scene.GetInstanceData()) {
+        const auto* mesh = RenderMesh::GetByEntityId(inst.entity_id);
+        const u64 material = mesh && mesh->HasSkinning() ? 0 : draw.GetWorldBounceMaterialDigest(inst.material_id);
+        current.owners.push_back({inst.entity_id, inst.geometry_id, inst.material_id, material, inst.world_matrix});
+    }
+    auto& pages = reset_pages_[slot];
+    const auto& completed = device_->FrameSlotCompletions();
+    if (!atlas_seeded_ || retained_surface_.cards.empty() || !completed.CanReuse(slot, pages.serial)) return false;
+
+    // Start dirty, including any pages vacated by a changed allocation.
+    const u32 side = atlas_size_ / 32;
+    std::vector<u8> dirty(side * side, 1);
+    u32 kept = 0;
+    material_card_captured_.resize(current.cards.size());
+    for (u32 i = 0; i < current.cards.size(); ++i) {
+        auto& receipt = material_card_captured_[i];
+        if (receipt.capture == Uncaptured || !CanRetainSurfaceCard(retained_surface_, current, i)) {
+            receipt = {};
+            continue;
+        }
+        const auto& c = current.cards[i];
+        for (u32 y = 0; y < c.resolution; y += 32)
+            for (u32 x = 0; x < c.resolution; x += 32)
+                dirty[(c.atlas_offset_y + y) / 32 * side + (c.atlas_offset_x + x) / 32] = 0;
+        ++kept;
+    }
+    if (!kept) return false;
+    pageCount = static_cast<u32>(std::count(dirty.begin(), dirty.end(), u8{1}));
+    if (pageCount) {
+        const u64 bytes = u64(pageCount) * sizeof(CardDispatchInfo);
+        auto* dst = static_cast<CardDispatchInfo*>(device_->MapBuffer(pages.buffer, 0, bytes));
+        if (!dst) return false;
+        for (u32 i = 0; i < dirty.size(); ++i) {
+            if (!dirty[i]) continue;
+            *dst++ = {0, 1024, 32, i % side * 32, i / side * 32, 0, {0, 0}};
+        }
+        device_->UnmapBuffer(pages.buffer);
+        pages.serial = completed.Serial(slot);
+    }
+    if (cpu_stall_audit::Timing())
+        PRIMAL_LOG_STREAM(Info, "Render") << "[SC_SURFACE_REUSE] epoch=" << card_generator_.GetAllocationEpoch()
+            << " retained=" << kept << " clear_pages=" << pageCount;
+    return true;
+}
+
+bool SurfaceCachePass::ResetSurfaceAtlas(RHICommandBuffer* cmd, u32 slot, const RenderSceneSnapshot* scene) {
+    const bool texturesOnly = DesktopMetal(device_->GetPlatform()) && !retain_surfaces_;
     if (!cmd || atlas_init_pipeline_ == handles::INVALID_PIPELINE ||
-        (!texturesOnly && atlas_reset_cb_ == handles::INVALID_RESOURCE)) return;
-    if (SurfaceAtlasCurrent()) return;
+        (!texturesOnly && atlas_reset_cb_ == handles::INVALID_RESOURCE)) return false;
+    if (SurfaceAtlasCurrent()) return false;
+    u32 pageCount = 0;
+    bool partial = false;
+    if (retain_surfaces_) {
+        pending_surface_ = {};
+        if (scene && !scene->HasPendingGeometry() && !card_generator_.GetBakedMeshCount())
+            partial = PrepareSurfacePages(*scene, slot, pageCount);
+        // Only a successful submission publishes the new owner evidence.
+        retained_surface_ = {};
+        if (partial && !pageCount) {
+            surface_seed_epoch_ = card_generator_.GetAllocationEpoch();
+            RequestTileValidityReset();
+            return false;
+        }
+    }
     ResourceBarrier barriers[4]{};
     const ResourceHandle images[] = {albedo_atlas_, normal_atlas_, depth_atlas_, emissive_atlas_};
     for (u32 i = 0; i < 4; ++i) {
@@ -395,23 +465,26 @@ void SurfaceCachePass::ResetSurfaceAtlas(RHICommandBuffer* cmd, u32 slot) {
         {1, DescriptorType::StorageImage, normal_atlas_},
         {2, DescriptorType::StorageImage, depth_atlas_},
         {3, DescriptorType::StorageImage, emissive_atlas_},
-        {metal ? 1u : 4u, DescriptorType::UniformBuffer, atlas_reset_cb_},
-        {metal ? 2u : 5u, DescriptorType::StorageBuffer, GetCardDispatchBuffer(slot)},
+        {metal ? 1u : 4u, DescriptorType::UniformBuffer, partial ? page_reset_cb_ : atlas_reset_cb_},
+        {metal ? 2u : 5u, DescriptorType::StorageBuffer, partial ? reset_pages_[slot].buffer : GetCardDispatchBuffer(slot)},
         {6, DescriptorType::StorageBuffer, triangle_atlas_buffer_},
     };
     cmd->RequireBufferState(triangle_atlas_buffer_, ResourceState::UnorderedAccess);
+    if (partial) cmd->MemoryBarrier(PipelineStage::Host, PipelineStage::ComputeShader,
+                                    AccessFlag::HostWrite, AccessFlag::ShaderRead);
     UpdateDescriptorSet(device_, atlas_init_set_[slot], params, texturesOnly ? 4u : metal ? 6u : 7u);
     cmd->BindComputePipeline(atlas_init_pipeline_);
     cmd->BindDescriptorSets(PipelineBindPoint::Compute, atlas_init_layout_, 0, 1,
                            &atlas_init_set_[slot], 0, nullptr);
-    cmd->Dispatch((atlas_size_ * atlas_size_ + 255u) / 256u, 1, 1);
+    cmd->Dispatch(partial ? pageCount * 4u : (atlas_size_ * atlas_size_ + 255u) / 256u, 1, 1);
     cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::AllCommands,
                       AccessFlag::ShaderWrite, AccessFlag::MemoryRead | AccessFlag::MemoryWrite);
     atlas_seeded_ = true;
     surface_seed_epoch_ = card_generator_.GetAllocationEpoch();
-    material_card_captured_.clear();
+    if (!partial) material_card_captured_.clear();
     ++material_capture_revision_;
     RequestTileValidityReset();
+    return true;
 }
 
 
@@ -643,6 +716,12 @@ bool SurfaceCachePass::Initialize(RHIDeviceBase* device, const LumenConfig& conf
     // measured cross-run image difference did not establish a single cause.
     atlas_size_ = config.surface_cache_atlas_size;
     page_size_ = config.surface_cache_page_size;
+    const char* reuse = std::getenv("PRIMAL_SC_RETAIN_STATIC_SURFACES");
+    const char* packed = std::getenv("PRIMAL_SC_INCLUDE_FALLBACK_CARDS");
+    retain_surfaces_ = reuse && std::strcmp(reuse, "1") == 0 && packed && std::strcmp(packed, "1") == 0 &&
+        worldLights && page_size_ == 32 && atlas_size_ % 32 == 0 &&
+        (DesktopMetal(device->GetPlatform()) || device->GetPlatform() == RHIPlatform::Vulkan) &&
+        FullSurfaceReset(device->GetPlatform(), worldLights);
     if (atlas_size_ % std::min(SCRadiosityTileSize(), atlas_size_) != 0) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[SurfaceCache] incomplete radiosity tile at atlas edge";
         return false;
@@ -905,7 +984,7 @@ bool SurfaceCachePass::Initialize(RHIDeviceBase* device, const LumenConfig& conf
         for (auto buffer : *slots) if (buffer == handles::INVALID_RESOURCE) return false;
     const bool desktopMetal = DesktopMetal(device_->GetPlatform());
     const bool fullReset = FullSurfaceReset(device_->GetPlatform(), world_lights_);
-    if (fullReset && !desktopMetal && atlas_reset_cb_ == handles::INVALID_RESOURCE) {
+    if (fullReset && (!desktopMetal || retain_surfaces_) && atlas_reset_cb_ == handles::INVALID_RESOURCE) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[SurfaceCache] surface reset CB unavailable" << std::endl;
         return false;
     }
@@ -1206,6 +1285,8 @@ void SurfaceCachePass::CancelRecording() {
     page_clear_.CancelRecording();
     optional_atlases_.CancelRecording();
     if (history_.Recording()) {
+        retained_surface_ = {};
+        pending_surface_ = {};
         ResetEmissiveSource();
         // A discarded capture must not suppress the next material reset.
         atlas_seeded_ = false;
@@ -1220,6 +1301,9 @@ void SurfaceCachePass::CancelRecording() {
 }
 
 void SurfaceCachePass::Shutdown() {
+    retained_surface_ = {};
+    pending_surface_ = {};
+    retain_surfaces_ = false;
     history_.Reset();
     pending_seeds_ = {};
     if (!device_) return;
@@ -1312,6 +1396,12 @@ void SurfaceCachePass::Shutdown() {
         device_->DestroyBuffer(card_fill_audit_.tables_staging);
     if (atlas_reset_cb_ != handles::INVALID_RESOURCE) device_->DestroyBuffer(atlas_reset_cb_);
     atlas_reset_cb_ = handles::INVALID_RESOURCE;
+    if (page_reset_cb_ != handles::INVALID_RESOURCE) device_->DestroyBuffer(page_reset_cb_);
+    page_reset_cb_ = handles::INVALID_RESOURCE;
+    for (auto& pages : reset_pages_) {
+        if (pages.buffer != handles::INVALID_RESOURCE) device_->DestroyBuffer(pages.buffer);
+        pages = {};
+    }
     if (light_writer_snapshot_.staging != handles::INVALID_RESOURCE)
         device_->DestroyBuffer(light_writer_snapshot_.staging);
     light_writer_snapshot_ = {};
@@ -1518,7 +1608,7 @@ void SurfaceCachePass::CreateConstantBuffers() {
 
     CreateCBs(global_cb_, 512);    // GlobalShaderData (padded)
     CreateCBs(params_cb_, 512);    // SurfaceCacheParams (padded)
-    if (device_->GetPlatform() == RHIPlatform::Vulkan ||
+    if (retain_surfaces_ || device_->GetPlatform() == RHIPlatform::Vulkan ||
         device_->GetPlatform() == RHIPlatform::D3D12 ||
         (!DesktopMetal(device_->GetPlatform()) && MetalQualifiedSurface(device_->GetPlatform(), world_lights_))) {
         BufferDesc reset{};
@@ -1532,6 +1622,34 @@ void SurfaceCachePass::CreateConstantBuffers() {
         } else {
             if (atlas_reset_cb_ != handles::INVALID_RESOURCE) device_->DestroyBuffer(atlas_reset_cb_);
             atlas_reset_cb_ = handles::INVALID_RESOURCE;
+        }
+    }
+    if (retain_surfaces_) {
+        BufferDesc policy{};
+        policy.size = 512;
+        policy.type = BufferType::Constant;
+        policy.usage = policy.memoryUsage = GPUMemoryUsage::Dynamic;
+        page_reset_cb_ = device_->CreateBuffer(policy);
+        auto* data = page_reset_cb_ == handles::INVALID_RESOURCE ? nullptr : device_->MapBuffer(page_reset_cb_);
+        if (!data) {
+            retain_surfaces_ = false;
+        } else {
+            FlattenedLightingParams reset{};
+            reset.sc_params._pad = 2;
+            std::memcpy(data, &reset, sizeof(reset));
+            device_->UnmapBuffer(page_reset_cb_);
+            BufferDesc desc{};
+            desc.name = "SC_DirtySurfacePages";
+            desc.type = BufferType::Structured;
+            desc.usage = desc.memoryUsage = GPUMemoryUsage::Dynamic;
+            desc.bindFlags = u32(BufferUsageFlags::Storage);
+            desc.structured.elementCount = (atlas_size_ / 32) * (atlas_size_ / 32);
+            desc.structured.elementStride = sizeof(CardDispatchInfo);
+            desc.size = u64(desc.structured.elementCount) * sizeof(CardDispatchInfo);
+            for (auto& pages : reset_pages_) {
+                pages.buffer = device_->CreateBuffer(desc);
+                if (pages.buffer == handles::INVALID_RESOURCE) { retain_surfaces_ = false; break; }
+            }
         }
     }
     CreateCBs(capture_cb_, 96);    // CaptureParams: invViewProj (64) + counts (16) padded
@@ -2338,7 +2456,7 @@ void SurfaceCachePass::CreateDescriptorSetLayouts() {
         DescriptorSetLayoutBinding* b = bindings;
         b[5].readonly = true;
         const bool desktopMetal = DesktopMetal(device_->GetPlatform());
-        atlas_init_set_layout_ = device_->CreateDescriptorSetLayout({desktopMetal ? 4u : 6u, bindings});
+        atlas_init_set_layout_ = device_->CreateDescriptorSetLayout({desktopMetal && !retain_surfaces_ ? 4u : 6u, bindings});
         if (desktopMetal) page_clear_set_layout_ = device_->CreateDescriptorSetLayout({3, bindings});
     }
 
@@ -2582,7 +2700,7 @@ void SurfaceCachePass::CreatePipelines() {
     ShaderHandle atlasInitShader = handles::INVALID_SHADER;
     {
         atlasInitShader = CompileComputeShader("SurfaceCacheAtlasInit",
-            isVk ? "surface_cache_atlas_init" :
+            isVk ? "surface_cache_atlas_init" : retain_surfaces_ ? "surfaceCacheAtlasPageReset" :
                 FullSurfaceReset(device_->GetPlatform(), world_lights_) ? "surfaceCacheAtlasReset" : "surfaceCacheAtlasInit");
     }
     // Vulkan-only: GBuffer-gather capture (real rendered surfaces → card atlas)
@@ -3121,7 +3239,7 @@ void SurfaceCachePass::AddCardCapturePasses(
                 builder.Write(materialDependency, ResourceState::UnorderedAccess);
                 builder.SideEffect();
             },
-            [this, current_frame_index, recording](const PrepareData&, RenderGraphContext& ctx) {
+            [this, current_frame_index, recording, &scene_snapshot, immutableSceneEpoch](const PrepareData&, RenderGraphContext& ctx) {
                 const auto slot = DDGISlotsForFrame(current_frame_index).writeIndex;
                 if (borrowed_light_slots_ &&
                     (!ctx.cmdBuffer || !ctx.cmdBuffer->CanRecord() ||
@@ -3131,10 +3249,12 @@ void SurfaceCachePass::AddCardCapturePasses(
                     ctx.Fail();
                     return;
                 }
-                if (SurfaceAtlasCurrent())
-                    ctx.MarkNoDispatch();
-                else
-                    ResetSurfaceAtlas(ctx.cmdBuffer, slot);
+                const bool ownerOnly = kScCaptureOwnerOnly && !immutableSceneEpoch &&
+                    !source_writer_audit_requested_ && !geometry_audit_requested_;
+                if (!ResetSurfaceAtlas(ctx.cmdBuffer, slot, ownerOnly ? &scene_snapshot : nullptr)) {
+                    if (SurfaceAtlasCurrent()) ctx.MarkNoDispatch();
+                    else ctx.Fail();
+                }
             });
     }
 
@@ -3354,6 +3474,10 @@ void SurfaceCachePass::AddCardCapturePasses(
             if (faces && world_lights_) material_card_captured_.resize(cards.size());
             for (u32 i = 0; i < faces; ++i) {
                 const auto [index, withSurface] = captured[i];
+                // A recapture without reallocation may borrow different
+                // materials. The old snapshot no longer certifies that face.
+                if (index < retained_surface_.cards.size())
+                    retained_surface_.cards[index].resolution = 0;
                 if (kScPriorityCapture) card_capture_last_frame_[index] = current_frame_index;
                 if (!world_lights_) continue;
                 auto& material = material_card_captured_[index];

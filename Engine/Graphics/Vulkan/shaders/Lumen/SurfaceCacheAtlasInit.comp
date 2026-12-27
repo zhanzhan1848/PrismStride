@@ -40,7 +40,13 @@ void surface_cache_atlas_init() {
     const bool legacySurface = (pb.params.sc_params._pad & 1u) != 0u;
     ivec2 dims = imageSize(depth_atlas);
     ivec2 atlas_uv;
-    if (legacySurface) {
+    if ((pb.params.sc_params._pad & 2u) != 0u) {
+        // Each entry identifies one dirty 32 x 32 page. The host dispatches
+        // four groups per entry and never uses the LightEval upload here.
+        CardDispatchInfo page = cd.dispatch[tid / 1024u];
+        atlas_uv = ivec2(page.atlas_offset_x + tid % 32u,
+                         page.atlas_offset_y + (tid / 32u) % 32u);
+    } else if (legacySurface) {
         if (tid >= pb.params.total_texels) return;
         uint lo = 0u;
         uint hi = pb.params.card_count;

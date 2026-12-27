@@ -8,6 +8,7 @@
 #include "Graphics/RHI/Core/P1OnDemandLifecycle.h"
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 #include "SurfaceCacheTypes.h"
+#include "SurfaceReuse.h"
 #include "LightDispatchBuffers.h"
 #include "SurfaceCacheOptionalAtlases.h"
 #include "SurfaceCacheHistory.h"
@@ -18,6 +19,7 @@
 #include <array>    // R3 IWYU: std::array 使用点直接补齐（MSVC 传递链风险）
 #include <vector>
 #include <string>
+#include <utility>
 #include "Graphics/Utilities/GeometryFirstHit.h"
 #include "Graphics/Utilities/GeometryBVHStore.h"
 #include "Graphics/Utilities/EnvironmentHybridCertificate.h"
@@ -122,6 +124,7 @@ public:
     // Hosts without ticket tracking must still acknowledge a successful
     // graphics submission. A discarded recording never advances either clear.
     void OnRecordingSubmitted() {
+        CommitSurfaceReuse();
         page_clear_.OnRecordingSubmitted();
         optional_atlases_.OnRecordingSubmitted();
         history_.Submitted();
@@ -131,6 +134,7 @@ public:
     bool RecordLedgerLastUseSubmit(u64 frame, u32 frameSlot, u64 submitTicket) {
         const bool accepted = optional_atlases_.Submitted(frame, frameSlot, submitTicket);
         if (accepted) {
+            CommitSurfaceReuse();
             page_clear_.OnRecordingSubmitted();
             history_.Submitted();
             pending_seeds_.Submitted();
@@ -355,7 +359,7 @@ public:
     }
     bool WantsGeometryFirstHit() const { return geometry_first_requested_; }
     bool SetGeometryScene(std::span<const ray_geometry::InstanceInput> instances, bool persist = true);
-    void InvalidateGeometryScene() { hybrid_certified_=false;hybrid_field_.clear();for(auto& b:hybrid_bindings_)b={}; geometry_scene_={}; geometry_equal_box_.reset(); geometry_compact_={}; geometry_upper_nodes_.clear(); geometry_upper_stats_={}; geometry_source_digest_=0; ++geometry_epoch_; RequestTileValidityReset(); }
+    void InvalidateGeometryScene() { retained_surface_={}; pending_surface_={}; hybrid_certified_=false;hybrid_field_.clear();for(auto& b:hybrid_bindings_)b={}; geometry_scene_={}; geometry_equal_box_.reset(); geometry_compact_={}; geometry_upper_nodes_.clear(); geometry_upper_stats_={}; geometry_source_digest_=0; ++geometry_epoch_; RequestTileValidityReset(); }
 
     bool IsInitialized() const { return initialized_; }
     bool HasWorldLightPipeline() const {
@@ -515,7 +519,21 @@ private:
     bool SurfaceAtlasCurrent() const {
         return atlas_seeded_ && surface_seed_epoch_ == card_generator_.GetAllocationEpoch();
     }
-    void ResetSurfaceAtlas(rhi::RHICommandBuffer* cmd, u32 frame_slot);
+    bool ResetSurfaceAtlas(rhi::RHICommandBuffer* cmd, u32 frame_slot, const RenderSceneSnapshot* scene = nullptr);
+    bool PrepareSurfacePages(const RenderSceneSnapshot& scene, u32 slot, u32& pageCount);
+    void CommitSurfaceReuse() {
+        if (!pending_surface_.cards.empty()) {
+            retained_surface_ = std::move(pending_surface_);
+            pending_surface_ = {};
+        }
+    }
+    bool retain_surfaces_{};
+    SurfaceReuseSnapshot retained_surface_, pending_surface_;
+    rhi::ResourceHandle page_reset_cb_{rhi::handles::INVALID_RESOURCE};
+    struct ResetPages {
+        rhi::ResourceHandle buffer{rhi::handles::INVALID_RESOURCE};
+        u64 serial{};
+    } reset_pages_[3];
     bool HasOfflineSDFSource() const;
 
     // Descriptor set layouts

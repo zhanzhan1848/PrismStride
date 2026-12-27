@@ -5,6 +5,7 @@
 #include "Engine/Graphics/Lumen/SurfaceCache/GeometrySurfaceResample.h"
 #include "Engine/Graphics/Lumen/SurfaceCache/CoverageCardBudget.h"
 #include "Engine/Graphics/Lumen/SurfaceCache/SurfaceStaticPages.h"
+#include "Engine/Graphics/Lumen/SurfaceCache/SurfaceReuse.h"
 #include "Engine/Graphics/RHI/Core/CardSurfaceIdentity.h"
 #include "Engine/Graphics/RHI/Core/CardBoundarySidecar.h"
 #include "Engine/Graphics/Lumen/SurfaceCache/BoundaryStaticSamples.h"
@@ -13,6 +14,7 @@
 #include "Engine/Graphics/Lumen/SurfaceCache/BoundaryRadianceCache.h"
 #include "Engine/Graphics/Lumen/SurfaceCache/BoundaryMixedIndex.h"
 #include "Engine/Graphics/RHI/Core/FrameSlotCompletion.h"
+#include "Engine/Utilities/MathAccess.h"
 #include <filesystem>
 #include <iostream>
 #include <cstring>
@@ -52,6 +54,31 @@ int main() {
     };
     int failures = 0, checks = 0;
     auto check = [&](bool ok, const char* name) { ++checks; if (!ok) { ++failures; std::cerr << "FAIL " << name << '\n'; } };
+    {
+        SurfaceReuseSnapshot previous{{11, 1, 3, 4}, {{7, 2, 0, 19, {}}, {8, 2, 0, 19, {}}}, {}};
+        previous.cards.resize(2);
+        for (u32 i = 0; i < 2; ++i) {
+            previous.cards[i].mesh_instance_id = i;
+            previous.cards[i].resolution = 32;
+            previous.cards[i].atlas_offset_x = 32 * i;
+        }
+        auto now = previous;
+        ++now.scene[1];
+        prism::math::set_elem(now.owners[0].world, 3, 0, 1.f);
+        check(!CanRetainSurfaceCard(previous, now, 0) && CanRetainSurfaceCard(previous, now, 1),
+              "moving one owner keeps the unchanged tail card across scene revisions");
+        now.owners[1].entity = prism::id::new_generation(previous.owners[1].entity);
+        check(!CanRetainSurfaceCard(previous, now, 1), "same slot with another entity generation");
+        now = previous;
+        now.cards[1].atlas_offset_x = 64;
+        check(!CanRetainSurfaceCard(previous, now, 1), "relocated card needs a fresh capture");
+        now = previous;
+        ++now.bindings[1];
+        check(!CanRetainSurfaceCard(previous, now, 1), "borrowed albedo binding changed");
+        now = previous;
+        now.owners[1].materialDigest = previous.owners[1].materialDigest = 0;
+        check(!CanRetainSurfaceCard(previous, now, 1), "unknown material cannot certify reuse");
+    }
     {
         struct V {float x,y,z,w;};struct Matrix {V columns[4];};
         struct Card {V center,extent;uint32_t axis_direction,resolution;};

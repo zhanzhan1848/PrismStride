@@ -89,13 +89,15 @@ def render(args):
         add(vec(-6 + i % 17 * .75, .18, 11 + i // 17 * 10 / ((args.static - 3) // 17)), vec(.16, .36, .16))
     moving = [add(position(i, 0), vec(.29, .76, .29) if i else vec(.48, 2.12, .48)) for i in range(args.moving)]
     assert len(set(handles)) == args.static + args.moving
-    # Compare frames 9 through 40 inclusive. Keep readback outside this interval.
-    for frame in range(42):
+    # Keep readback outside the default timing interval (9 through 40).
+    # Other lengths observe consecutive frames, e.g. tail capture and reuse.
+    samples = (5, 41) if args.frames == 42 else (args.frames - 2, args.frames - 1)
+    for frame in range(args.frames):
         for i, entity in enumerate(moving):
             engine.SetEntityTransform(entity, position(i, frame), None, None)
         engine.PipelineTick(1 / 60)
         assert engine.PipelineRenderFrameForSceneCamera(target, camera, invalid, eye), frame
-        if frame in (5, 41):
+        if frame in samples:
             engine.FlushGPU()
             assert engine.SaveRenderTargetAsPng(target, os.fsencode(args.out / f'{frame}.png'))
     for entity in reversed(handles):
@@ -117,5 +119,10 @@ if __name__ == '__main__':
     parser.add_argument('--backend', choices=['metal', 'vulkan'], required=True)
     parser.add_argument('--static', type=int, choices=[32, 128, 512], required=True)
     parser.add_argument('--moving', type=int, choices=[1, 10, 100], required=True)
+    parser.add_argument('--frames', type=int, default=42,
+                        help='Render at least two frames. Non-default runs save the last two images.')
     parser.add_argument('--out', type=Path, required=True)
-    render(parser.parse_args())
+    args = parser.parse_args()
+    if args.frames < 2:
+        parser.error('--frames must be at least 2')
+    render(args)

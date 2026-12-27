@@ -80,6 +80,28 @@ kernel void surfaceCacheAtlasReset(uint tid [[thread_position_in_grid]],
     emissive.write(float4(0), uv);
 }
 
+// The opt-in desktop path binds its own page list, separate from LightEval.
+// With a zero policy it also handles initial and recovery clears.
+kernel void surfaceCacheAtlasPageReset(uint tid [[thread_position_in_grid]],
+    texture2d<float, access::write> albedo [[texture(0)]],
+    texture2d<float, access::write> normal [[texture(1)]],
+    texture2d<float, access::write> depth [[texture(2)]],
+    texture2d<float, access::write> emissive [[texture(3)]],
+    constant AtlasInitParams& policy [[buffer(1)]],
+    device const CardDispatchInfo* pages [[buffer(2)]]) {
+    const uint width = depth.get_width();
+    if (tid >= width * depth.get_height()) return;
+    uint2 uv(tid % width, tid / width);
+    if (policy.params.sc_params._pad & 2u) {
+        const auto page = pages[tid / 1024u];
+        uv = uint2(page.atlas_offset_x + tid % 32u, page.atlas_offset_y + (tid / 32u) % 32u);
+    }
+    albedo.write(float4(0), uv);
+    normal.write(float4(0.5f,0.5f,0,1), uv);
+    depth.write(float4(-1,0,0,1), uv);
+    emissive.write(float4(0), uv);
+}
+
 // The desktop host binds all three textures of one slot. No per-frame buffers
 // are needed, so a failed light or card upload still has a valid neutral output.
 kernel void surfaceCacheLightingReset(uint tid [[thread_position_in_grid]],

@@ -46,8 +46,9 @@ inline bool BuildWorldSurfaceGeometry(const RenderSceneSnapshot& scene,
         words[record] = inst.material_id;
         const auto source = draw.GetWorldSurfaceSource(inst.material_id);
         if (!source) continue;
-        rhi::RHIMeshAsset mesh{};
-        if (!content::get_rhi_mesh_asset(inst.ResolveRHIMeshId(), mesh)) return false;
+        const auto meshOwner = content::acquire_rhi_mesh_asset(inst.ResolveRHIMeshId());
+        if (!meshOwner) return false;
+        const auto& mesh = *meshOwner;
         if (!mesh.num_vertices || mesh.num_indices % 3 || (mesh.index_size != 2 && mesh.index_size != 4) ||
             mesh.index_buffer.size() != size_t(mesh.num_indices) * mesh.index_size ||
             mesh.element_buffer.size() % mesh.num_vertices) return false;

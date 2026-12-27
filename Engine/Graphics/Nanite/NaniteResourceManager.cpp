@@ -17,8 +17,9 @@ void NaniteStreamingManager::SetNaniteResourceManager(NaniteResourceManager* man
     SetClusterSource([](void* context, id::id_type geometry, u32 index, rhi::RHIMeshlet& header) {
         auto* resources = static_cast<NaniteResourceManager*>(context);
         if (!resources || !resources->GetOrCreateResource(geometry)) return false;
-        rhi::RHIMeshAsset asset{};
-        if (!content::get_rhi_mesh_asset(content::get_rhi_mesh_id(geometry), asset)) return false;
+        const auto assetOwner = content::acquire_rhi_mesh_asset(content::get_rhi_mesh_id(geometry));
+        if (!assetOwner) return false;
+        const auto& asset = *assetOwner;
         if (!asset.meshlets.empty()) {
             if (index >= asset.meshlets.size()) return false;
             header = asset.meshlets[index];
@@ -169,8 +170,9 @@ void NaniteResourceManager::ResolveGeometryLocked(NaniteRuntimeResource& resourc
 
     const auto meshId = content::get_rhi_mesh_id(resource.geometry_id);
     if (meshId == id::invalid_id) return;
-    rhi::RHIMeshAsset asset{};
-    if (!content::get_rhi_mesh_asset(meshId, asset)) return;
+    const auto assetOwner = content::acquire_rhi_mesh_asset(meshId);
+    if (!assetOwner) return;
+    const auto& asset = *assetOwner;
     u32 count = static_cast<u32>(asset.meshlets.size());
     if (!count) {
         if (!asset.num_indices) return;

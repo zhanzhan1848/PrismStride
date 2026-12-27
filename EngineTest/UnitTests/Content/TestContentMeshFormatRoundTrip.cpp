@@ -199,6 +199,9 @@ public:
                 return TestResult::Failed;
             }
             const auto acceleration = content::get_rhi_mesh_blas(meshId);
+            graphics::rhi::RHIMeshAsset copy{};
+            if (!content::get_rhi_mesh_asset(meshId, copy) || copy.triangle_blas != acceleration)
+                return TestResult::Failed;
             if (!acceleration || acceleration->triangles.size() != (part == 0 ? 8u : 4u)) {
                 std::cerr << "Primitive " << part << " has " << (acceleration ? acceleration->triangles.size() : 0)
                           << " BLAS triangles" << std::endl;
@@ -224,8 +227,26 @@ public:
         if (a.num_vertices != 6 || a.meshlets.size() != 1) return TestResult::Failed;
         if (a.meshlets[0].cone_apex[0] != 1.5f) return TestResult::Failed;
 
+        const auto held = content::acquire_rhi_mesh_asset(sub[0]);
+        if (!held || held != content::acquire_rhi_mesh_asset(sub[0])) return TestResult::Failed;
+        a.num_vertices = 99;
+        a.position_buffer.clear();
+        if (held->num_vertices != 6 || held->position_buffer.empty()) return TestResult::Failed;
+
         content::destroy_resource(geom, content::asset_type::mesh);
-        return TestResult::Passed;
+        if (content::acquire_rhi_mesh_asset(sub[0])) return TestResult::Failed;
+        if (held->num_vertices != 6 || held->position_buffer.empty()) return TestResult::Failed;
+
+        // A new registration may reuse the slot while the old reader is alive.
+        const auto replacement = content::create_resource(blob.data(), content::asset_type::mesh);
+        if (!id::is_valid(replacement)) return TestResult::Failed;
+        id::id_type replacementSub = id::invalid_id;
+        content::get_submesh_gpu_ids(replacement, 1, &replacementSub);
+        const auto replacementAsset = content::acquire_rhi_mesh_asset(replacementSub);
+        const bool valid = replacementAsset && replacementAsset != held &&
+                           replacementAsset->num_vertices == 6 && held->num_vertices == 6;
+        content::destroy_resource(replacement, content::asset_type::mesh);
+        return valid ? TestResult::Passed : TestResult::Failed;
     }
 
     // A9: lightmap UV sidecar — header flag routes parse_mesh_to_asset and

@@ -54,13 +54,14 @@ RenderMesh* RenderMesh::CreateFromAsset(rhi::RHIDeviceBase* device,
     const prism::id::id_type rhi_id = content::get_rhi_mesh_id(geometry_content_id);
 
     // Fetch RHIMeshAsset from content system
-    rhi::RHIMeshAsset asset;
-    if (!content::get_rhi_mesh_asset(rhi_id, asset)) {
+    const auto assetOwner = content::acquire_rhi_mesh_asset(rhi_id);
+    if (!assetOwner) {
         PRIMAL_LOG_STREAM(Error, "Engine") << "RenderMesh::CreateFromAsset: Failed to get RHIMeshAsset for geometry_id "
                   << geometry_content_id << " (rhi_id=" << rhi_id << ")" << std::endl;
         return nullptr;
     }
 
+    const auto& asset = *assetOwner;
     if (asset.num_vertices == 0 || asset.position_buffer.empty()) {
         PRIMAL_LOG_STREAM(Error, "Engine") << "RenderMesh::CreateFromAsset: Empty asset for geometry_id "
                   << geometry_content_id << std::endl;

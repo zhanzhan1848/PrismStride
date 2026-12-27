@@ -29,8 +29,9 @@ std::mutex& asset_mutex() {
     return m;
 }
 struct MeshEntry {
-    graphics::rhi::RHIMeshAsset asset;
+    std::shared_ptr<const graphics::rhi::RHIMeshAsset> asset;
     MeshSurfaceBinding binding;
+    std::shared_ptr<const graphics::ray_geometry::MeshBLAS> blas;
 };
 std::unordered_map<id::id_type, MeshEntry>& asset_table() {
     static std::unordered_map<id::id_type, MeshEntry> t;
@@ -84,7 +85,8 @@ id::id_type next_texture_id{0x80000001};
 id::id_type register_mesh_asset(graphics::rhi::RHIMeshAsset& asset) {
     std::lock_guard<std::mutex> lock(asset_mutex());
     id::id_type id = next_mesh_id++;
-    asset_table().emplace(id, MeshEntry{std::move(asset), {}});
+    asset.triangle_blas.reset(); // Geometry may have changed since the copy.
+    asset_table().emplace(id, MeshEntry{std::make_shared<const graphics::rhi::RHIMeshAsset>(std::move(asset)), {}, {}});
     return id;
 }
 
@@ -99,11 +101,24 @@ void foreach_gpu_mesh(GpuMeshCallback callback) {
     for (auto& [id, mesh] : bucket->second) callback(id, mesh.get());
 }
 
-bool get_rhi_mesh_asset(id::id_type id, graphics::rhi::RHIMeshAsset& out) {
+std::shared_ptr<const graphics::rhi::RHIMeshAsset> acquire_rhi_mesh_asset(id::id_type id) {
     std::lock_guard<std::mutex> lock(asset_mutex());
     auto it = asset_table().find(id);
-    if (it == asset_table().end()) return false;
-    out = it->second.asset;
+    return it == asset_table().end() ? nullptr : it->second.asset;
+}
+
+bool get_rhi_mesh_asset(id::id_type id, graphics::rhi::RHIMeshAsset& out) {
+    std::shared_ptr<const graphics::rhi::RHIMeshAsset> owner;
+    std::shared_ptr<const graphics::ray_geometry::MeshBLAS> blas;
+    {
+        std::lock_guard<std::mutex> lock(asset_mutex());
+        auto it = asset_table().find(id);
+        if (it == asset_table().end()) return false;
+        owner = it->second.asset;
+        blas = it->second.blas;
+    }
+    out = *owner;
+    out.triangle_blas = std::move(blas);
     return true;
 }
 
@@ -121,10 +136,10 @@ graphics::rhi::RHIGpuMesh* get_rhi_gpu_mesh(id::id_type id) {
             if (it != bucket->second.end()) return it->second.get();
         }
     }
-    graphics::rhi::RHIMeshAsset asset;
-    if (!get_rhi_mesh_asset(id, asset)) return nullptr;
+    const auto asset = acquire_rhi_mesh_asset(id);
+    if (!asset) return nullptr;
     auto mesh = std::make_unique<graphics::rhi::RHIGpuMesh>();
-    if (!mesh->Initialize(*device, asset)) {
+    if (!mesh->Initialize(*device, *asset)) {
         return nullptr;
     }
 
@@ -168,7 +183,7 @@ void attach_mesh_surfaces(id::id_type id, const WorldSurfaceTable& materials) {
     std::lock_guard lock(asset_mutex());
     const auto mesh = asset_table().find(id);
     if (mesh == asset_table().end()) return;
-    const auto key = mesh->second.asset.material_idx;
+    const auto key = mesh->second.asset->material_idx;
     mesh->second.binding = materials.Resolve(key, key >= materials.slots.size());
 }
 
@@ -188,23 +203,23 @@ std::shared_ptr<const graphics::ray_geometry::MeshBLAS> get_rhi_mesh_blas(id::id
     std::lock_guard lock(asset_mutex());
     auto it = asset_table().find(id);
     if (it == asset_table().end()) return {};
-    auto& asset = it->second.asset;
-    if (!asset.triangle_blas)
-        asset.triangle_blas = graphics::ray_geometry::BuildMeshBLAS(asset);
-    return asset.triangle_blas;
+    auto& entry = it->second;
+    if (!entry.blas)
+        entry.blas = graphics::ray_geometry::BuildMeshBLAS(*entry.asset);
+    return entry.blas;
 }
 
 bool get_rhi_mesh_card_bake(id::id_type id, graphics::rhi::RHICardBakeData& out) {
     std::lock_guard lock(asset_mutex());
     auto it = asset_table().find(id);
-    out = it == asset_table().end() ? graphics::rhi::RHICardBakeData{} : it->second.asset.card_bake;
+    out = it == asset_table().end() ? graphics::rhi::RHICardBakeData{} : it->second.asset->card_bake;
     return !out.cards.empty();
 }
 
 bool has_rhi_mesh_card_bake(id::id_type id) {
     std::lock_guard lock(asset_mutex());
     auto it = asset_table().find(id);
-    return it != asset_table().end() && !it->second.asset.card_bake.cards.empty();
+    return it != asset_table().end() && !it->second.asset->card_bake.cards.empty();
 }
 
 // 签名必须与 ContentToEngine.h 的声明逐参一致（第 4 参 preferred_device 带默认

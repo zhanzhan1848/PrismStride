@@ -19,7 +19,7 @@
 #include "../RenderScene.h"
 #include "../RenderMesh.h"
 #include "../RenderPipeline/StreamingMesh.h"
-#include "../../Content/ContentToEngine.h" // Needed for get_rhi_mesh_asset
+#include "../../Content/ContentToEngine.h"
 #include "../Dawn/ShaderLoader.h"
 #include "Graphics/Utils/ComputeViewAccess.h"
 #include "Graphics/RenderGraph/LumenCompareCapture.h"
@@ -2312,13 +2312,13 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
     utl::vector<VertexElement> mergedElements;
     utl::vector<ClusterMapEntry> clusterMapData;
 
-    // Resolve each asset just once. The old size and fill passes copied the
-    // entire asset twice and could observe different versions during import.
+    // Hold the immutable asset while appending its geometry.
     auto appendGeometry = [&](const InstanceData& instance, u64 key) -> u32 {
         const id::id_type geometry = instance.geometry_id;
-        rhi::RHIMeshAsset meshAsset;
-        if (!content::get_rhi_mesh_asset(content::get_rhi_mesh_id(geometry), meshAsset) ||
-            meshAsset.position_buffer.empty() || meshAsset.position_buffer.size() % sizeof(PackedV3))
+        const auto meshOwner = content::acquire_rhi_mesh_asset(content::get_rhi_mesh_id(geometry));
+        if (!meshOwner) return 0;
+        const auto& meshAsset = *meshOwner;
+        if (meshAsset.position_buffer.empty() || meshAsset.position_buffer.size() % sizeof(PackedV3))
             return 0;
 
         const u64 positions = meshAsset.position_buffer.size() / sizeof(PackedV3);

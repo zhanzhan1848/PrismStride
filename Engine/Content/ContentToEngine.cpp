@@ -155,7 +155,20 @@ namespace prism::content
         std::atomic<u32>                                rhi_texture_id_counter{ 0x80000000 };
 
 		// RHI Mesh Assets
-		utl::free_list<graphics::rhi::RHIMeshAsset>     rhi_mesh_assets;
+		struct MeshEntry {
+            std::shared_ptr<const graphics::rhi::RHIMeshAsset> asset;
+            std::shared_ptr<const graphics::ray_geometry::MeshBLAS> blas;
+        };
+        utl::free_list<MeshEntry> rhi_mesh_assets;
+
+        // Called with rhi_mesh_mutex held. Removed entries are destroyed by
+        // free_list::remove; its non-destructing vector preserves tombstones
+        // when it grows.
+        id::id_type add_mesh_asset(graphics::rhi::RHIMeshAsset&& asset) {
+            auto blas = std::move(asset.triangle_blas);
+            auto owner = std::make_shared<const graphics::rhi::RHIMeshAsset>(std::move(asset));
+            return rhi_mesh_assets.add(MeshEntry{std::move(owner), std::move(blas)});
+        }
 		std::mutex                                      rhi_mesh_mutex;
         // Protected by geometry_mutex. Secondary views borrow the parent RHI assets.
         std::unordered_map<id::id_type, std::vector<id::id_type>> mesh_part_views;
@@ -595,8 +608,11 @@ namespace prism::content
 			graphics::rhi::RHIMeshAsset asset;
 			parse_mesh_to_asset(blob, asset);
 			
-			std::lock_guard lock{ rhi_mesh_mutex };
-			const id::id_type rhi_id{ rhi_mesh_assets.add(asset) };
+            id::id_type rhi_id;
+            {
+                std::lock_guard lock{ rhi_mesh_mutex };
+                rhi_id = add_mesh_asset(std::move(asset));
+            }
 
 			// create a fake pointer and put it in the geometry hierarchies
 			static_assert(sizeof(uintptr_t) > sizeof(id::id_type));
@@ -632,7 +648,7 @@ namespace prism::content
 					parse_mesh_to_asset(blob, asset);
 					
 					std::lock_guard lock{ rhi_mesh_mutex };
-					rhi_ids[submesh_index++] = rhi_mesh_assets.add(asset);
+					rhi_ids[submesh_index++] = add_mesh_asset(std::move(asset));
 					
 					assert(submesh_index < (1 << 16));
 				}
@@ -1474,27 +1490,38 @@ namespace prism::content
     {
         std::lock_guard lock{rhi_mesh_mutex};
         if (!rhi_mesh_assets.is_valid(id)) return {};
-        auto& asset=rhi_mesh_assets[id];
-        if (!asset.triangle_blas) {
+        auto& entry = rhi_mesh_assets[id];
+        const auto& asset = *entry.asset;
+        if (!entry.blas) {
             bool persisted=false;
-            asset.triangle_blas=graphics::ray_geometry::LoadOrBuildMeshBLAS(asset,
+            entry.blas=graphics::ray_geometry::LoadOrBuildMeshBLAS(asset,
                 graphics::ray_geometry::GeometryCacheDirectory(),nullptr,&persisted);
-            if(asset.triangle_blas && !persisted)
-                PRIMAL_LOG_STREAM(Warn,"Render") << "[SC_BVH_CACHE] unable to persist mesh digest=" << asset.triangle_blas->geometry_digest;
+            if(entry.blas && !persisted)
+                PRIMAL_LOG_STREAM(Warn,"Render") << "[SC_BVH_CACHE] unable to persist mesh digest=" << entry.blas->geometry_digest;
         }
-        return asset.triangle_blas;
+        return entry.blas;
     }
 
-	bool get_rhi_mesh_asset(id::id_type id, graphics::rhi::RHIMeshAsset& asset)
-	{
-		std::lock_guard lock{ rhi_mesh_mutex };
-		// 调用方可能传入未加载任何内容时的任意 id（如 NaniteResourceManager
-		// 在单测/无资产环境下直接 GetOrCreateResource）——必须先做槽位有效性
-		// 检查，否则 free_list::operator[] 在 Debug 断言、Release 越界读。
-		if (!rhi_mesh_assets.is_valid(id)) return false;
-		asset = rhi_mesh_assets[id];
-		return true;
-	}
+    std::shared_ptr<const graphics::rhi::RHIMeshAsset> acquire_rhi_mesh_asset(id::id_type id)
+    {
+        std::lock_guard lock{rhi_mesh_mutex};
+        return rhi_mesh_assets.is_valid(id) ? rhi_mesh_assets[id].asset : nullptr;
+    }
+
+    bool get_rhi_mesh_asset(id::id_type id, graphics::rhi::RHIMeshAsset& asset)
+    {
+        std::shared_ptr<const graphics::rhi::RHIMeshAsset> owner;
+        std::shared_ptr<const graphics::ray_geometry::MeshBLAS> blas;
+        {
+            std::lock_guard lock{rhi_mesh_mutex};
+            if (!rhi_mesh_assets.is_valid(id)) return false;
+            owner = rhi_mesh_assets[id].asset;
+            blas = rhi_mesh_assets[id].blas;
+        }
+        asset = *owner;
+        asset.triangle_blas = std::move(blas);
+        return true;
+    }
 
 	bool get_rhi_mesh_card_bake(id::id_type id, graphics::rhi::RHICardBakeData& out)
 	{
@@ -1505,7 +1532,7 @@ namespace prism::content
 		out.cards.clear();
 		out.surfels.clear();
 		if (!rhi_mesh_assets.is_valid(id)) return false;
-		const graphics::rhi::RHICardBakeData& bake{ rhi_mesh_assets[id].card_bake };
+		const graphics::rhi::RHICardBakeData& bake{ rhi_mesh_assets[id].asset->card_bake };
 		out.cards = bake.cards;
 		out.surfels = bake.surfels;
 		// [SC per-mesh 计划 P0/P2] 双摘要随拷贝输出——注册循环用它向
@@ -1519,7 +1546,7 @@ namespace prism::content
 	{
 		std::lock_guard lock{ rhi_mesh_mutex };
 		if (!rhi_mesh_assets.is_valid(id)) return false;
-		return !rhi_mesh_assets[id].card_bake.cards.empty();
+		return !rhi_mesh_assets[id].asset->card_bake.cards.empty();
 	}
 
     graphics::rhi::RHIGpuMesh* get_rhi_gpu_mesh(id::id_type id)
@@ -1535,20 +1562,18 @@ namespace prism::content
         if (graphics::rhi::g_deviceManager.GetDeviceCount() == 0) return nullptr;
         
         // Get Asset
-        graphics::rhi::RHIMeshAsset asset;
-        {
-            // Avoid deadlock? No, rhi_mesh_mutex is different.
-            if (!get_rhi_mesh_asset(id, asset)) {
-                // [PassDebugView 排查] 一次性打印（编辑器导入 mesh 的 gpu_mesh=null 断点定位）。
-                static bool s_assetMissLogged = false;
-                if (!s_assetMissLogged) {
-                    s_assetMissLogged = true;
-                    PRIMAL_LOG_STREAM(Error, "Content")
-                        << "[GpuMeshDiag] get_rhi_mesh_asset(" << id << ") failed — mesh not in rhi_mesh_assets" << std::endl;
-                }
-                return nullptr;
+        const auto assetOwner = acquire_rhi_mesh_asset(id);
+        if (!assetOwner) {
+            // [PassDebugView 排查] 一次性打印（编辑器导入 mesh 的 gpu_mesh=null 断点定位）。
+            static bool s_assetMissLogged = false;
+            if (!s_assetMissLogged) {
+                s_assetMissLogged = true;
+                PRIMAL_LOG_STREAM(Error, "Content")
+                    << "[GpuMeshDiag] get_rhi_mesh_asset(" << id << ") failed — mesh not in rhi_mesh_assets" << std::endl;
             }
+            return nullptr;
         }
+        const auto& asset = *assetOwner;
 
         auto* device = graphics::rhi::g_deviceManager.GetActiveDevice();
         if (!device) return nullptr;
@@ -1590,7 +1615,7 @@ namespace prism::content
         id::id_type rhi_id;
         {
             std::lock_guard lock{ rhi_mesh_mutex };
-            rhi_id = rhi_mesh_assets.add(std::move(asset));
+            rhi_id = add_mesh_asset(std::move(asset));
         }
 
         // Create geometry_hierarchies entry (single_mesh_marker encoding) so the
@@ -1644,7 +1669,7 @@ namespace prism::content
         // Older normalized blobs stored lower-detail alternatives beside the
         // full-detail primitives in the first group. Keep only the finest level.
         auto level = [&](u32 i) {
-            const auto lod = rhi_mesh_assets[meshes[i]].lod_id;
+            const auto lod = rhi_mesh_assets[meshes[i]].asset->lod_id;
             return lod == u32_invalid_id ? 0u : lod;
         };
         u32 finest = u32_invalid_id;
@@ -1683,11 +1708,11 @@ namespace prism::content
         // Determine the convention once per model, so an unassigned primitive
         // in a hashed model cannot accidentally inherit indexed slot zero.
         const bool named = std::any_of(parts.begin(), parts.end(), [&](id::id_type mesh) {
-            const auto key = rhi_mesh_assets[mesh].material_idx;
+            const auto key = rhi_mesh_assets[mesh].asset->material_idx;
             return key >= materials.slots.size() && materials.names.contains(key);
         });
         for (const auto mesh : parts)
-            mesh_surfaces[mesh] = materials.Resolve(rhi_mesh_assets[mesh].material_idx, named);
+            mesh_surfaces[mesh] = materials.Resolve(rhi_mesh_assets[mesh].asset->material_idx, named);
     }
 
     MeshSurfaceBinding get_mesh_surface_binding(id::id_type geometry)
@@ -1697,7 +1722,7 @@ namespace prism::content
         const auto i = mesh_surfaces.find(mesh);
         auto binding = i != mesh_surfaces.end() ? i->second : MeshSurfaceBinding{};
         // Normalized geometry can declare the basis without a material table.
-        if (rhi_mesh_assets.is_valid(mesh)) binding.hasTangentFrame = rhi_mesh_assets[mesh].has_tangent_frame;
+        if (rhi_mesh_assets.is_valid(mesh)) binding.hasTangentFrame = rhi_mesh_assets[mesh].asset->has_tangent_frame;
         return binding;
     }
 
@@ -1762,6 +1787,8 @@ namespace prism::content
         // Clear Content Resources
         {
             std::lock_guard lock{ rhi_mesh_mutex };
+            for (u32 i = 0; i < rhi_mesh_assets.capacity(); ++i)
+                if (rhi_mesh_assets.is_valid(i)) rhi_mesh_assets.remove(i);
             rhi_mesh_assets.clear();
             mesh_surfaces.clear();
         }

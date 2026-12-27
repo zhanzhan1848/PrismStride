@@ -1,5 +1,6 @@
 #pragma once
 #include <vector>
+#include <memory>
 #include "CommonHeaders.h"
 #include <unordered_map>
 namespace prism::graphics { struct WorldSurfaceMaterial; }
@@ -96,6 +97,8 @@ namespace prism::content
     std::shared_ptr<const graphics::WorldSurfaceMaterial> get_texture_cutout(id::id_type texture_id);
     graphics::rhi::ResourceHandle get_rhi_texture_handle(id::id_type id);
     std::shared_ptr<const graphics::ray_geometry::MeshBLAS> get_rhi_mesh_blas(id::id_type id);
+    // Keeps the immutable CPU data alive independently of the registry slot.
+    std::shared_ptr<const graphics::rhi::RHIMeshAsset> acquire_rhi_mesh_asset(id::id_type id);
     bool get_rhi_mesh_asset(id::id_type id, graphics::rhi::RHIMeshAsset& asset);
     // T4.2：只拷贝 id 对应资产的 card bake（无数据返回 false）。供运行时
     // 卡片注册按实例调用——避免整资产拷贝，也避免 get_rhi_gpu_mesh 的按需建 GPU mesh。

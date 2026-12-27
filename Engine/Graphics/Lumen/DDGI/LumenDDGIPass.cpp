@@ -3433,6 +3433,10 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                     vd.ProbeOrigin = {probe_origin_.x, probe_origin_.y, probe_origin_.z, 0.0f};
                     vd.ProbeSpacing = params_.probe_spacing;
                     vd.EarlyHistory = earlyHistory ? 1u : 0u;
+                    // A freshly cleared field has no settled depth. Restart its filter
+                    // without changing the ray sequence or absolute provenance stamps.
+                    if (earlyHistory && camera_data.gi_content_ready)
+                        vd.DepthHistoryStart = camera_data.frame_index - camera_data.gi_frame_index;
                     vd.ProbeCounts[0] = params_.probe_count_x;
                     vd.ProbeCounts[1] = params_.probe_count_y;
                     vd.ProbeCounts[2] = params_.probe_count_z;

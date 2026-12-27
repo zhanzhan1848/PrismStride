@@ -106,7 +106,8 @@ struct DDGIVolumeData {
     float    ProbeSpacing;            // offset 16
 
     u32      EarlyHistory;            // offset 20: filter after the first valid update
-    float    _pad_before_counts[2];   // offset 24, 8 bytes
+    u32      DepthHistoryStart;       // offset 24: frame at which the probe field was cleared
+    float    _pad_before_counts;      // offset 28
 
     // Use u32[4] to match Metal's uint3 16-byte slot (last element = padding)
     u32      ProbeCounts[4];          // offset 32, 16 bytes ([3] unused)
@@ -154,6 +155,7 @@ struct DDGIVolumeData {
     math::v4 SkyColor;                // offset 304: xyz = sky color, w = analytic history (legacy0/off1/Lambert2)
     math::v4 Albedo;                  // offset 320: xyz = uniform albedo, w unused
 };
+static_assert(offsetof(DDGIVolumeData, DepthHistoryStart) == 24 && sizeof(DDGIVolumeData) == 336);
 
 // ============================================================================
 // DDGIRayData — GPU storage buffer element (must match Metal shader)

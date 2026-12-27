@@ -44,7 +44,8 @@ struct DDGIVolumeData {
     float    ProbeSpacing;            //  16
 
     uint     EarlyHistory;            //  20
-    float    _pad_before_counts[2];   //  24
+    uint     DepthHistoryStart;       //  24
+    float    _pad_before_counts;      //  28
     uint     ProbeCounts[4];          //  32: [0]=Nx [1]=Ny [2]=Nz [3] unused
     uint     RaysPerProbe;            //  48
     uint     ProbeCountTotal;         //  52

@@ -63,7 +63,7 @@ layout(set = 0, binding = 1, std140) uniform DDGIVolumeData {
     vec4  ProbeOrigin;              //   0
     float ProbeSpacing;             //  16
     float _pad_before_counts_0;     //  20
-    float _pad_before_counts_1;     //  24
+    uint  DepthHistoryStart;        //  24
     float _pad_before_counts_2;     //  28
     uvec4 ProbeCounts;              //  32
     uint  RaysPerProbe;             //  48
@@ -292,7 +292,8 @@ void ddgi_update_depth() {
 
     // Smooth alpha ramp for depth
     const float rampFrames = 60.0;
-    float t = clamp(float(max(volume.FrameIndex, 1u) - 1u) / rampFrames, 0.0, 1.0);
+    uint depthFrame = volume.FrameIndex - volume.DepthHistoryStart;
+    float t = clamp(float(max(depthFrame, 1u) - 1u) / rampFrames, 0.0, 1.0);
     float alpha = mix(1.0, volume.DepthBlurSigma, t);
 
     for (uint texelIdx = 0u; texelIdx < texels; texelIdx++) {

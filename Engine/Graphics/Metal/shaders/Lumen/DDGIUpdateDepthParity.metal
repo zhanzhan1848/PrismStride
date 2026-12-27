@@ -14,7 +14,8 @@
  *     only), so under any non-uniform RaySampleMode its texel mapping
  *     desynchronizes from the traced directions (exactly the failure the comp
  *     header warns about). Mode 0 makes the two identical.
- *   - few-sample variance floor ProbeSpacing² × 0.1 (comp) vs × 0.02 (engine)
+ *   - few-sample variance floor ProbeSpacing² × 0.1 (engine default × 0.02,
+ *     early history × 0.1)
  *   - serial per-probe projection in lane (0,0) of the one-group-per-probe
  *     dispatch; the comp assigns one probe per invocation
  * Unchanged: miss-ray skip, octahedral binning, mean/variance math, min
@@ -92,7 +93,8 @@ kernel void ddgi_update_depth(
 
     // Smooth alpha ramp for depth
     const float rampFrames = 60.0f;
-    float t = clamp(float(max(volume.FrameIndex, 1u) - 1u) / rampFrames, 0.0f, 1.0f);
+    uint depthFrame = volume.FrameIndex - volume.DepthHistoryStart;
+    float t = clamp(float(max(depthFrame, 1u) - 1u) / rampFrames, 0.0f, 1.0f);
     float alpha = mix(1.0f, volume.DepthBlurSigma, t);
 
     for (uint texelIdx = 0u; texelIdx < texels; texelIdx++) {

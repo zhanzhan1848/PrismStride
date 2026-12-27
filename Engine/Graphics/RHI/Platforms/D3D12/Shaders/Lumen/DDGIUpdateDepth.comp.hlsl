@@ -9,7 +9,7 @@ cbuffer DDGIVolumeData : register(b1, space0)
     float4 volume_ProbeOrigin : packoffset(c0);
     float volume_ProbeSpacing : packoffset(c1);
     float volume_pad_before_counts_0 : packoffset(c1.y);
-    float volume_pad_before_counts_1 : packoffset(c1.z);
+    uint volume_DepthHistoryStart : packoffset(c1.z);
     float volume_pad_before_counts_2 : packoffset(c1.w);
     uint4 volume_ProbeCounts : packoffset(c2);
     uint volume_RaysPerProbe : packoffset(c3);
@@ -302,7 +302,8 @@ void main(StageInput input)
     }
     uint floatsPerProbe = texels * 2u;
     uint probeBase = probeIdx * floatsPerProbe;
-    float t_2 = clamp(float(max(volume_FrameIndex, 1u) - 1u) / 60.0f, 0.0f, 1.0f);
+    uint depthFrame = volume_FrameIndex - volume_DepthHistoryStart;
+    float t_2 = clamp(float(max(depthFrame, 1u) - 1u) / 60.0f, 0.0f, 1.0f);
     float alpha = lerp(1.0f, volume_DepthBlurSigma, t_2);
     float _1234;
     float _1247;

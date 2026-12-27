@@ -142,7 +142,8 @@ kernel void ddgi_update_depth(
     }
 
     float rampFrames = 60.0f;
-    float rampT = saturate(float(max(volume.FrameIndex, 1u) - 1u) / rampFrames);
+    uint depthFrame = volume.FrameIndex - volume.DepthHistoryStart;
+    float rampT = saturate(float(max(depthFrame, 1u) - 1u) / rampFrames);
     float alpha = mix(1.0f, volume.DepthBlurSigma, rampT);
     if (measured) {
         float variance = max(sumDistSq / sumWeight, 0.0f);
@@ -158,7 +159,10 @@ kernel void ddgi_update_depth(
     float variance = abs(sumDistSq / float(rayCount) - mean * mean);
 
     if (rayCount < 4u) {
-        variance = max(variance, volume.ProbeSpacing * volume.ProbeSpacing * 0.02f);
+        // A cold field takes the first sample at full weight. Match the
+        // sparse-sample uncertainty used by Vulkan and D3D12 in this mode.
+        float floorScale = volume.EarlyHistory != 0u ? 0.1f : 0.02f;
+        variance = max(variance, volume.ProbeSpacing * volume.ProbeSpacing * floorScale);
     }
     variance = max(variance, 0.001f);
 

@@ -27,6 +27,8 @@
 #include "../Utils/HaltonSequence.h"
 #include "CommonHeaders.h"
 #include <cassert>
+#include <bit>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <cstring>
@@ -188,6 +190,8 @@ bool GPUDrivenDrawPipeline::Initialize(rhi::RHIDeviceBase* device,
     const char* batch = std::getenv("PRIMAL_BATCH_VISIBILITY");
     batching_enabled_ = batch && std::strcmp(batch, "1") == 0 &&
         (device_->GetPlatform() == rhi::RHIPlatform::Metal || device_->GetPlatform() == rhi::RHIPlatform::Vulkan);
+    const char* frustum = std::getenv("PRIMAL_BATCH_FRUSTUM");
+    batch_frustum_enabled_ = batching_enabled_ && frustum && std::strcmp(frustum, "1") == 0;
 
     // std::cout << "[GPUDrivenDrawPipeline] Initializing..." << std::endl;
     // std::cout << "  Bin Size: " << binning_config_.bin_size << " pixels" << std::endl;
@@ -2125,6 +2129,10 @@ u64 MergedGeometrySignature(const RenderSceneSnapshot& snapshot) {
 }
 } // namespace
 
+bool GPUDrivenDrawPipeline::CanCullBatchSides(const RenderSceneSnapshot& snapshot) const {
+    return batch_frustum_enabled_ && instance_pose_ == snapshot.GetDepthIdentity();
+}
+
 u32 GPUDrivenDrawPipeline::GetCullingMeshletCount(const RenderSceneSnapshot& snapshot) const {
     const auto& instances = snapshot.GetInstanceData();
     if (snapshot.HasPendingGeometry() || MergedGeometrySignature(snapshot) != geometry_signature_ ||
@@ -2318,6 +2326,10 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
                 triangles.size() > UINT32_MAX - 3u - mergedTriangles.size()) return 0;
             const u32 vertexBase = static_cast<u32>(mergedVertices.size());
             const u32 triangleBase = static_cast<u32>(mergedTriangles.size());
+            for (u32 idx : vertices) {
+                if (idx >= posCount) return 0;
+                mergedVertices.push_back(idx + currentPositionOffset);
+            }
             for (const auto& m : source.meshlets) {
                 if (m.vertex_count > kMeshletMaxVertices || m.triangle_count > kMeshletMaxTriangles ||
                     u64(m.vertex_offset) + m.vertex_count > vertices.size() ||
@@ -2328,11 +2340,32 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
                 auto global = m;
                 global.vertex_offset += vertexBase;
                 global.triangle_offset += triangleBase;
+                // The cooked sphere can round inward. Verify the local radius
+                // once per static meshlet, leaving HZB and shadow bounds intact.
+                // The merged header's last word is zero for deforming geometry.
+                static_assert(offsetof(rhi::RHIMeshlet, padding) == 60);
+                global.padding = 0;
+                if (batch_frustum_enabled_ && !(key >> 32)) {
+                    double maxSquared = 0;
+                    for (u32 i = 0; i < m.vertex_count; ++i) {
+                        const auto& p = mergedPositions[mergedVertices[global.vertex_offset + i]];
+                        const double x = double(p.x) - m.center[0];
+                        const double y = double(p.y) - m.center[1];
+                        const double z = double(p.z) - m.center[2];
+                        const double squared = x*x + y*y + z*z;
+                        // This target uses fast math. Test the exponent bits
+                        // explicitly so invalid geometry cannot enable culling.
+                        const volatile u64 bits = std::bit_cast<u64>(squared);
+                        if (((bits >> 52) & 0x7ffu) == 0x7ffu) { maxSquared = 0; break; }
+                        maxSquared = std::max(maxSquared, squared);
+                    }
+                    if (maxSquared > 0) {
+                        // Round a positive radius outward by one float ULP.
+                        const u32 bits = std::bit_cast<u32>(float(std::sqrt(maxSquared)));
+                        if (bits < 0x7f7fffffu) global.padding = bits + 1u;
+                    }
+                }
                 mergedMeshlets.push_back(global);
-            }
-            for (u32 idx : vertices) {
-                if (idx >= posCount) return 0;
-                mergedVertices.push_back(idx + currentPositionOffset);
             }
             for (u8 idx : triangles) mergedTriangles.push_back(idx);
             return static_cast<u32>(source.meshlets.size());

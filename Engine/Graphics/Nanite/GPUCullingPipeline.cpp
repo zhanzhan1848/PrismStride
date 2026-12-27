@@ -349,6 +349,7 @@ bool GPUCullingPipeline::CreateBuffers() {
         static_assert(offsetof(CullingConstants, cluster_count) == 248);
         static_assert(offsetof(CullingConstants, global_cluster_base) == 268);
         static_assert(offsetof(CullingConstants, packed_batch) == 272);
+        static_assert(offsetof(CullingConstants, clip_guard_x) == 276);
         constantsDesc.size = sizeof(CullingConstants);
         constantsDesc.type = rhi::BufferType::Constant;
         constantsDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
@@ -712,6 +713,12 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
         hzb_system_->GetHZBTexture() == hiz_buffer_)) return false;
     constants.enable_debug_output = 0;
     constants.packed_batch = 1;
+    if (!force_pass_all_debug_ && gpuDrawPipeline_->CanCullBatchSides(snapshot)) {
+        // Cover both the unjittered view and the actual raster shift, with
+        // a small NDC margin for projection roundoff at the viewport edge.
+        constants.clip_guard_x = 1.001f + std::abs(jitter.x);
+        constants.clip_guard_y = 1.001f + std::abs(jitter.y);
+    }
     const auto& source = snapshot.GetInstanceData();
     const std::span<const InstanceData> instances{source.data(), source.size()};
     const auto meshlets = gpuDrawPipeline_->GetClusterMeshletIndices();

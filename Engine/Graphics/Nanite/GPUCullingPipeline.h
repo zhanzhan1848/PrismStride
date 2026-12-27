@@ -352,7 +352,8 @@ private:
         // the full cluster map shared by the visibility and GBuffer draws.
         u32 global_cluster_base{};
         u32 packed_batch{}; // ClusterBatch::Pack supplies a dense map with local owners.
-        u32 reserved[3]{};
+        float clip_guard_x{}, clip_guard_y{}; // Zero keeps all side-plane candidates.
+        u32 reserved{};
     };
 
     bool CreatePipelines();

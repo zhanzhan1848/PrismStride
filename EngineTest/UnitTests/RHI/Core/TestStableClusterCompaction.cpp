@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -40,7 +41,7 @@ void check(bool ok, const char* message) {
 }
 
 // Byte-for-byte CullingUniforms ABI used by GPUCullingPipeline.wgsl and Metal.
-// Three matrices + camera float4 + 17 scalar words = 276 bytes, rounded to
+// Three matrices + camera float4 + 19 scalar words = 284 bytes, rounded to
 // 288 by the 16-byte uniform alignment.
 struct alignas(16) CullingUniforms {
     primal::math::m4x4 view{}, projection{}, viewProjection{};
@@ -50,12 +51,14 @@ struct alignas(16) CullingUniforms {
     u32 instanceCount{}, clusterCount{}, forcePassAll{}, debugOutput{}, totalMeshletCount{};
     float viewForwardSign{};
     u32 globalClusterBase{}, packedBatch{};
+    float clipGuardX{}, clipGuardY{};
 };
 static_assert(sizeof(CullingUniforms) == 288);
 static_assert(offsetof(CullingUniforms, clusterCount) == 248);
 static_assert(offsetof(CullingUniforms, totalMeshletCount) == 260);
 static_assert(offsetof(CullingUniforms, globalClusterBase) == 268);
 static_assert(offsetof(CullingUniforms, packedBatch) == 272);
+static_assert(offsetof(CullingUniforms, clipGuardX) == 276);
 
 struct Row {
     u32 visible;
@@ -287,7 +290,8 @@ struct Expansion {
 
 Expansion dispatchExpansion(RHIDeviceBase* device, const void* shader, size_t size, CullingUniforms uniforms,
                             std::span<const graphics::InstanceData> instances, std::span<const Visibility> visibility,
-                            std::span<const RHIMeshlet> meshlets, std::span<const nanite::ClusterMapEntry> map) {
+                            std::span<const RHIMeshlet> meshlets, std::span<const nanite::ClusterMapEntry> map,
+                            std::initializer_list<u32> outside = {}) {
     const bool mapped = uniforms.totalMeshletCount != 0;
     const u32 total = static_cast<u32>(map.size());
     uniforms.instanceCount = static_cast<u32>(instances.size());
@@ -325,14 +329,17 @@ Expansion dispatchExpansion(RHIDeviceBase* device, const void* shader, size_t si
     u32 count = 0;
     for (u32 i = 0; i < total; ++i) {
         const Row& row = rows[i];
-        if (uniforms.packedBatch && !uniforms.forcePassAll && !visibility[map[i].instanceIndex][0]) {
-            check(!row.visible, "hidden instance wrote a visible row");
+        if ((uniforms.packedBatch && !uniforms.forcePassAll && !visibility[map[i].instanceIndex][0]) ||
+            std::find(outside.begin(), outside.end(), i) != outside.end()) {
+            check(!row.visible, "rejected cluster wrote a visible row");
             continue;
         }
         check(row.visible == 1 && row.clusterId == i && row.instanceId == map[i].instanceIndex &&
               row.lod == (uniforms.forcePassAll ? 0u : visibility[row.instanceId][2]) && row.frame == uniforms.frameIndex, "Stage 4 row metadata");
         const auto& m = meshlets[map[i].globalMeshletIndex];
-        check(row.x == (mapped ? m.center[0] : 4.f) && row.y == 0.f && row.z == -20.f &&
+        const auto center = instances[row.instanceId].world_matrix *
+                            primal::math::v4{m.center[0], m.center[1], m.center[2], 1.f};
+        check(row.x == (mapped ? center.x : 4.f) && row.y == (mapped ? center.y : 0.f) && row.z == (mapped ? center.z : -20.f) &&
               row.radius == (mapped ? m.radius : 4.5f), "Stage 4 mapped or fallback sphere");
         check(list[count++] == uniforms.globalClusterBase + i, "Stage 6 global cluster ID mismatch");
     }
@@ -504,6 +511,34 @@ void runExpansion(RHIDeviceBase* device, const void* shader, size_t size, bool f
         }
         return true;
     }) && consumed == total, "incomplete expansion across batches");
+
+    // At z=-20 and 90 degrees the horizontal viewport spans [-20, 20].
+    // Keep a jitter-edge sphere and an offscreen row without a verified bound.
+    auto sides = uniforms;
+    sides.packedBatch = 1;
+    sides.clipGuardX = 1.01f;
+    sides.clipGuardY = 1.001f;
+    meshlets[0].center[0] = -30.f;
+    meshlets[1].center[0] = 30.f;
+    meshlets[2].center[0] = 21.1f;
+    meshlets[3].center[0] = 30.f;
+    for (u32 i = 0; i < 3; ++i) meshlets[i].padding = std::bit_cast<u32>(0.5f);
+    dispatchExpansion(device, shader, size, sides, instances, visibility, meshlets, map, {0, 1});
+    sides.forcePassAll = 1;
+    dispatchExpansion(device, shader, size, sides, instances, visibility, meshlets, map);
+
+    // Rounding a large world translation before subtracting the eye moves
+    // the center outside the viewport, but x=0.2532 still rasterizes inside.
+    sides.forcePassAll = 0;
+    sides.clipGuardX = 1.001f;
+    sides.view = graphics::rhi::math::MatrixTranslation({-65536.f, 0.f, 0.f});
+    sides.viewProjection = sides.projection * sides.view;
+    instances[0].world_matrix = graphics::rhi::math::MatrixTranslation({65536.f, 0.f, 0.f});
+    instances[0].cluster_count = 1;
+    meshlets[0].center[0] = 0.254f;
+    meshlets[0].center[2] = -0.254f;
+    meshlets[0].padding = std::bit_cast<u32>(0.000895f);
+    dispatchExpansion(device, shader, size, sides, std::span(instances).first(1), visibility, meshlets, map.first(1));
     std::cout << "[CLUSTER_EXPANSION] batches=257+256 global_rows=" << consumed
               << " owners=ok meshlets=ok spheres=ok lod=ok order=stable guards=ok indirect=ok\n";
 }

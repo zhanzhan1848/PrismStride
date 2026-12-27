@@ -301,6 +301,7 @@ public:
     rhi::PipelineLayoutHandle GetShadowDepthLayout() const { return shadow_depth_layout_; }
     rhi::PipelineHandle GetShadowDepthPipeline() const { return HasWorldMaskedMaterials() ? shadow_mask_pipeline_ : shadow_depth_pipeline_; }
     bool IsBatchingEnabled() const { return batching_enabled_; }
+    bool CanCullBatchSides(const RenderSceneSnapshot& snapshot) const;
 
     bool CanSupplyShadowDepth(u32 count) const {
         return shadow_initialized_ && count != 0 && shadow_max_clusters_ != 0 &&
@@ -845,6 +846,7 @@ private:
 
     bool initialized_{ false };
     bool batching_enabled_{ false };
+    bool batch_frustum_enabled_{ false };
     std::mutex mutex_;
 };
 

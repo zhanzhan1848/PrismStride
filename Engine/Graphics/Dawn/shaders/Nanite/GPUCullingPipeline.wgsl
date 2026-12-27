@@ -81,7 +81,7 @@ struct ClusterMapEntry {
     _pad: u32,
 };
 
-// Matches C++ CullingConstants (276 bytes rounded to 288).
+// Matches C++ CullingConstants (284 bytes rounded to 288).
 struct CullingUniforms {
     view_matrix: mat4x4<f32>,
     projection_matrix: mat4x4<f32>,
@@ -104,6 +104,8 @@ struct CullingUniforms {
     view_forward_sign: f32, // +Z for Player cameras, -Z for RH views.
     global_cluster_base: u32, // Stage 6 converts validated local IDs to draw IDs.
     packed_batch: u32,
+    clip_guard_x: f32,
+    clip_guard_y: f32,
 };
 
 // 48 bytes/entry — matches C++ allocation (12 u32s). Use individual f32s
@@ -352,6 +354,11 @@ fn stage3_lod_selection(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 // ---- Stage 4: Cluster expansion --------------------------------------------
 
+// Apply |M| to a nonnegative coordinate bound without cancellation.
+fn magnitude_bound(m: mat4x4<f32>, p: vec4<f32>) -> vec4<f32> {
+    return abs(m[0])*p.x + abs(m[1])*p.y + abs(m[2])*p.z + abs(m[3])*p.w;
+}
+
 // Writes cluster_visibility[write_pos] from packed fields.
 fn store_cluster_vis(write_pos: u32, is_visible: u32, cluster_index: u32,
                      instance_index: u32, lod_level: u32, frame_index: u32,
@@ -443,6 +450,24 @@ fn stage4_cluster_expansion(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let local_center = vec3<f32>(m.cone1.w, m.cone2.x, m.cone2.y);
                 let local_radius = m.cone2.z;
                 let world_center_4 = inst.world_matrix * vec4<f32>(local_center, 1.0);
+                // Project the verified local sphere. Row lengths bound the
+                // clip coordinates even under shear. Keep eye-plane crossings.
+                let r = m.cone2.w;
+                if (batch && !force_pass_all && uniforms.clip_guard_x > 0.0 && r > 0.0) {
+                    let clip = uniforms.projection_matrix * (uniforms.view_matrix * world_center_4);
+                    let rows = transpose(uniforms.view_projection_matrix * inst.world_matrix);
+                    // Cover FP32 roundoff in both the center and vertex paths,
+                    // including cancellation between world and eye translations.
+                    let world_bound = magnitude_bound(inst.world_matrix, vec4<f32>(abs(local_center) + vec3<f32>(r), 1.0));
+                    let view_bound = magnitude_bound(uniforms.view_matrix, world_bound);
+                    let error = (32.0 / 8388608.0) * magnitude_bound(uniforms.projection_matrix, view_bound);
+                    let dw = r * length(rows[3].xyz) + error.w;
+                    let dxy = r * vec2<f32>(length(rows[0].xyz), length(rows[1].xyz)) + error.xy;
+                    let guard = vec2<f32>(uniforms.clip_guard_x, uniforms.clip_guard_y);
+                    if (clip.w > dw && any(abs(clip.xy) > guard * (clip.w + dw) + dxy)) {
+                        continue;
+                    }
+                }
                 cluster_world_center = world_center_4.xyz;
                 // Radius scales by max axis scale of the world matrix.
                 let col0_len = length(inst.world_matrix[0].xyz);
@@ -452,9 +477,7 @@ fn stage4_cluster_expansion(@builtin(global_invocation_id) gid: vec3<u32>) {
                 cluster_world_radius = local_radius * max_scale;
             }
 
-            // Per-cluster far-plane cull only. Side-plane test removed: it
-            // used view-space XY against world-space VP planes (math mismatch
-            // that produced false-positive culls for off-axis geometry).
+            // The existing far-plane test applies with or without a verified sphere.
             var cluster_visible = true;
             if (!force_pass_all) {
                 let view_center_4 = uniforms.view_matrix *

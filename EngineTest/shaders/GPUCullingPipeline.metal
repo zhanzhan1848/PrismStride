@@ -84,6 +84,8 @@ struct CullingUniforms {
     float view_forward_sign;    // +1 = +Z forward（LH, MetalCamera），-1 = -Z forward（RH）
     uint global_cluster_base;   // Stage 6 converts validated local IDs to draw IDs.
     uint packed_batch;          // One invocation per row of the validated map.
+    float clip_guard_x;
+    float clip_guard_y;
 };
 
 // Intermediate visibility results (progressive filtering)
@@ -499,6 +501,10 @@ kernel void stage3_lod_selection(
 // Stage 4: Cluster-Level Expansion & Culling
 // ============================================================================
 
+inline float4 magnitude_bound(float4x4 m, float4 p) {
+    return abs(m[0])*p.x + abs(m[1])*p.y + abs(m[2])*p.z + abs(m[3])*p.w;
+}
+
 kernel void stage4_cluster_expansion(
     device const InstanceVisibility* instance_visibility [[buffer(1)]],
     device const uint4* cluster_map [[buffer(12)]], // global meshlet, instance, material, reserved
@@ -560,7 +566,23 @@ kernel void stage4_cluster_expansion(
                     actual_meshlet_id = entry.x;
                     const device MeshletData& meshlet = meshlets[entry.x];
                     const float3 center(meshlet.center[0], meshlet.center[1], meshlet.center[2]);
-                    cluster_world_center = (instance.world_matrix * float4(center, 1.0)).xyz;
+                    const float4 world_center = instance.world_matrix * float4(center, 1.0);
+                    // Bound clip X, Y and W directly from the verified local
+                    // radius, independent of the scale and handedness of W.
+                    const float r = as_type<float>(meshlet.padding);
+                    if (batch && !force_pass && uniforms.clip_guard_x > 0.0f && r > 0.0f) {
+                        const float4 clip = uniforms.projection_matrix * (uniforms.view_matrix * world_center);
+                        const float4x4 rows = transpose(uniforms.view_projection_matrix * instance.world_matrix);
+                        // Match the WGSL bound before world/eye translation cancellation.
+                        const float4 world_bound = magnitude_bound(instance.world_matrix, float4(abs(center) + r, 1.f));
+                        const float4 view_bound = magnitude_bound(uniforms.view_matrix, world_bound);
+                        const float4 error = (32.f / 8388608.f) * magnitude_bound(uniforms.projection_matrix, view_bound);
+                        const float dw = r * length(rows[3].xyz) + error.w;
+                        const float2 dxy = r * float2(length(rows[0].xyz), length(rows[1].xyz)) + error.xy;
+                        const float2 guard(uniforms.clip_guard_x, uniforms.clip_guard_y);
+                        if (clip.w > dw && any(abs(clip.xy) > guard * (clip.w + dw) + dxy)) continue;
+                    }
+                    cluster_world_center = world_center.xyz;
                     const float3 x = instance.world_matrix[0].xyz;
                     const float3 y = instance.world_matrix[1].xyz;
                     const float3 z = instance.world_matrix[2].xyz;

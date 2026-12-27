@@ -75,11 +75,16 @@ private:
     {
         JobScheduler& scheduler;
         u64 remaining{};
-        void Publish(Job* job, const std::shared_ptr<JobStateTracker>& tracker);
-        ~Submission() { if (remaining) scheduler.CompletePending(remaining); }
+        Job* unpublished{};
+        void Publish(const std::shared_ptr<JobStateTracker>& tracker);
+        ~Submission() {
+            if (unpublished) scheduler.RecycleJob(unpublished);
+            if (remaining) scheduler.CompletePending(remaining);
+        }
     };
 
     Job* AllocateJob(Submission& batch, u32 count, JobAffinity affinity = {});
+    void RecycleJob(Job* job);
     void CompletePending(u64 count = 1);
     void NotifyWaiters();
     bool EnqueueJob(Job* job);
@@ -98,6 +103,7 @@ private:
     
     // Job pool for memory management
     std::deque<Job> _job_pool;
+    Job* _free_jobs{};
     std::mutex _job_pool_mutex;
     
     static thread_local JobScheduler* t_scheduler;

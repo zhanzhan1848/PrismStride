@@ -99,8 +99,9 @@ void JobScheduler::Shutdown()
     // Keep helpers alive for children of already accepted jobs.
     WaitAll();
     StopWorkers();
-    _job_pool.clear();
     std::lock_guard<std::mutex> lock(_job_pool_mutex);
+    _free_jobs = nullptr;
+    _job_pool.clear();
     _is_running.store(false);
     _is_shutting_down.store(false);
 }
@@ -154,28 +155,45 @@ Job* JobScheduler::AllocateJob(Submission& batch, u32 count, JobAffinity affinit
         if (affinity.strict && affinity.preferred_thread >= _worker_count) return nullptr;
 #endif
     }
-    _job_pool.emplace_back();
+    if (_free_jobs) {
+        batch.unpublished = _free_jobs;
+        _free_jobs = _free_jobs->next_free;
+        batch.unpublished->next_free = nullptr;
+    } else {
+        batch.unpublished = &_job_pool.emplace_back();
+    }
     if (!batch.remaining)
     {
         // Reserve only once, after successfully allocating the first job.
         batch.remaining = static_cast<u64>(count) + 1;
         _pending_job_count.fetch_add(batch.remaining);
     }
-    return &_job_pool.back();
+    return batch.unpublished;
 }
 
-void JobScheduler::Submission::Publish(Job* job, const std::shared_ptr<JobStateTracker>& tracker)
+void JobScheduler::RecycleJob(Job* job)
 {
-    if (scheduler.EnqueueJob(job))
+    // Captures can own arbitrary resources. Drop them before locking the pool.
+    *job = Job{};
+    std::lock_guard<std::mutex> lock(_job_pool_mutex);
+    job->next_free = _free_jobs;
+    _free_jobs = job;
+}
+
+void JobScheduler::Submission::Publish(const std::shared_ptr<JobStateTracker>& tracker)
+{
+    if (scheduler.EnqueueJob(unpublished))
     {
         // Once visible the job may already be running, or even finished.
+        unpublished = nullptr;
         --remaining;
         return;
     }
 
     // Never published. Reclaim the capture and report this item as completed
     // with failure. The batch guard retires its pending share on return.
-    job->function = {};
+    scheduler.RecycleJob(unpublished);
+    unpublished = nullptr;
     tracker->NotifyJobFailed();
 }
 
@@ -196,7 +214,7 @@ JobHandle JobScheduler::Submit(JobFunction&& function,
     job->priority = priority;
     job->affinity = affinity;
     
-    batch.Publish(job, tracker);
+    batch.Publish(tracker);
     return JobHandle(tracker);
 }
 
@@ -223,7 +241,7 @@ JobHandle JobScheduler::SubmitParallel(u32 count,
         };
         job->priority = priority;
         
-        batch.Publish(job, tracker);
+        batch.Publish(tracker);
     }
     return JobHandle(tracker);
 }
@@ -397,6 +415,7 @@ void JobScheduler::ExecuteJob(Job* job, u32 thread_index)
     
     // Execute job (no exceptions - if job crashes, it crashes)
     job->function(thread_index);
+    RecycleJob(job);
     
     if (thread_index < _worker_count)
     {

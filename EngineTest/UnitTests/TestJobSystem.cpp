@@ -330,9 +330,12 @@ TestResult TestJobSchedulerFullQueue()
                          batch.GetCompletedCount() == 31 && batch.GetTotalCount() == 32;
     const bool failed = rejected(normal, 1) && rejected(pinned, 1) && rejected(full, 3);
     const bool untouched = !accepted.load() && !unexpected.load();
+    std::weak_ptr<WorkerGate> captured = gate;
     gate->Release();
+    gate.reset();
     TEST_ASSERT(started && partial && failed && untouched, "Queue overflow must report each rejected item");
     scheduler.WaitAll();
+    TEST_ASSERT(captured.expired(), "A completed job retained its capture until shutdown");
     TEST_ASSERT(blocker.IsComplete() && !blocker.HasFailed() && batch.IsComplete() && batch.HasFailed() &&
                 batch.GetCompletedCount() == 32 && accepted.load() == 1 && !unexpected.load(),
                 "Only the admitted prefix should run");

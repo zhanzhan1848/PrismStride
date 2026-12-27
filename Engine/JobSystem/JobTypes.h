@@ -59,6 +59,7 @@ struct Job
     std::atomic<u32>* completion_counter{ nullptr };  // Optional counter to decrement on completion
     u32 parent_job_id{ invalid_job_id };
     const char* name{ nullptr };  // Debug name
+    Job* next_free{};             // Only linked while owned by the scheduler pool
     
     Job() = default;
     Job(JobFunction&& func, JobPriority prio = JobPriority::Normal)

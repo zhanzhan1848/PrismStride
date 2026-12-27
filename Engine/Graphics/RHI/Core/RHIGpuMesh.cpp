@@ -8,6 +8,7 @@ namespace prism::graphics::rhi
 {
     RHIGpuMesh::RHIGpuMesh(RHIGpuMesh&& other) noexcept
         : device_(other.device_)
+        , registration_(other.registration_)
         , position_buffer_(other.position_buffer_)
         , element_buffer_(other.element_buffer_)
         , index_buffer_(other.index_buffer_)
@@ -49,6 +50,7 @@ namespace prism::graphics::rhi
             Destroy();
 
             device_ = other.device_;
+            registration_ = other.registration_;
             position_buffer_ = other.position_buffer_;
             element_buffer_ = other.element_buffer_;
             index_buffer_ = other.index_buffer_;
@@ -93,32 +95,23 @@ namespace prism::graphics::rhi
         Destroy();
     }
 
+    void RHIGpuMesh::ReleaseAfterIdle(RHIDeviceBase& owner)
+    {
+        // A device may have been recreated at the same address.
+        if (device_ != &owner || !registration_ || g_deviceManager.GetDevice(registration_) != device_)
+            return;
+        for (auto h : {position_buffer_, element_buffer_, index_buffer_, meshlet_buffer_,
+                       meshlet_vertices_buffer_, meshlet_triangles_buffer_})
+            if (h != handles::INVALID_RESOURCE) owner.DestroyBuffer(h);
+        for (auto h : {sdf_texture_, voxel_texture_, vector_field_texture_})
+            if (h != handles::INVALID_RESOURCE) owner.DestroyTexture(h);
+        Destroy();
+    }
+
     void RHIGpuMesh::Destroy()
     {
-        // Safe destruction with minimal device interaction
-        // Only attempt to destroy resources if device pointer is definitely valid
-        // This prevents crashes during shutdown when device might be destroyed
-        if (device_ != nullptr)
-        {
-            // Use a conservative approach - only destroy if we're confident device is valid
-            // We can't safely call IsValid() on a potentially dangling pointer
-            // So we just check for nullptr and skip resource cleanup if device might be invalid
-            // Resources will be cleaned up when device is destroyed anyway
-
-            // Uncomment below if you want to attempt cleanup (might crash):
-            /*
-            if (position_buffer_ != handles::INVALID_RESOURCE) device_->DestroyBuffer(position_buffer_);
-            if (element_buffer_ != handles::INVALID_RESOURCE) device_->DestroyBuffer(element_buffer_);
-            if (index_buffer_ != handles::INVALID_RESOURCE) device_->DestroyBuffer(index_buffer_);
-            if (meshlet_buffer_ != handles::INVALID_RESOURCE) device_->DestroyBuffer(meshlet_buffer_);
-            if (meshlet_vertices_buffer_ != handles::INVALID_RESOURCE) device_->DestroyBuffer(meshlet_vertices_buffer_);
-            if (meshlet_triangles_buffer_ != handles::INVALID_RESOURCE) device_->DestroyBuffer(meshlet_triangles_buffer_);
-            if (sdf_texture_ != handles::INVALID_RESOURCE) device_->DestroyTexture(sdf_texture_);
-            if (voxel_texture_ != handles::INVALID_RESOURCE) device_->DestroyTexture(voxel_texture_);
-            if (vector_field_texture_ != handles::INVALID_RESOURCE) device_->DestroyTexture(vector_field_texture_);
-            */
-        }
-
+        // Destruction alone does not prove that the device is live or the GPU is idle.
+        registration_ = 0;
         position_buffer_ = handles::INVALID_RESOURCE;
         element_buffer_ = handles::INVALID_RESOURCE;
         index_buffer_ = handles::INVALID_RESOURCE;
@@ -145,6 +138,7 @@ namespace prism::graphics::rhi
     {
         Destroy();
         device_ = &device;
+        registration_ = g_deviceManager.GetRegistrationId(&device);
 
         index_count_ = asset.num_indices;
         vertex_count_ = asset.num_vertices;

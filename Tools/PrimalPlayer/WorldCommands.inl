@@ -1,9 +1,14 @@
     const auto releaseWorldScene = [&](const std::string& sceneId) {
         player_stage::event("release", sceneId.c_str());
+        const auto idleDevice = headless ? 0u : PlayerWaitForSceneIdle();
+        if (!headless && !idleDevice) {
+            worldError = "cannot confirm device idle for scene release";
+            player_stage::event("release_end", sceneId.c_str(), false);
+            return false;
+        }
         if (neural_observer) neural_observer->NewScene();
         worldPlayer.accepting=false;
         if (!headless) {
-            FlushGPU();
             if (camera_id!=kInvalidEntityId) RemoveCamera(camera_id);
             camera_id=kInvalidEntityId;
         }
@@ -36,7 +41,7 @@
         if (defaultCamera) DestroyEntity(camera.entity_id);
         camera=ChosenCamera{};
         mesh_entities.clear();
-        ReleaseSceneGeometry(scene);
+        ReleaseSceneGeometry(scene, idleDevice);
         for (const auto& [_,texture] : texture_cache)
             if (static_cast<uint32_t>(texture)!=kInvalidEntityId) PipelineReleaseCookedTexture(texture);
         texture_cache.clear();
@@ -44,6 +49,7 @@
         worldPlayer.requests.clear();
         worldPlayer.accepting=true;
         player_stage::event("release_end", sceneId.c_str());
+        return true;
     };
     const auto replaceWorld = [&](world::Session& state, RuntimeScene next, PrefabInstances dynamic) {
         player_stage::event("replace", state.active.c_str());
@@ -118,9 +124,8 @@
                     auto saved=next.scenes.find(next.active);
                     ready=worldPlayer.prepare(next.active,saved==next.scenes.end() ? nullptr : &saved->second,targetScene,dynamic,worldError);
                 }
-                if (ready) {
+                if (ready && releaseWorldScene(worldPlayer.session.active)) {
                     auto original=std::move(worldPlayer.session);
-                    releaseWorldScene(original.active);
                     retired = true;
                     worldPlayer.session=std::move(next);
                     if (replaceWorld(worldPlayer.session,std::move(targetScene),std::move(dynamic))) {
@@ -134,19 +139,23 @@
                         return true;
                     }
                     auto cause=worldError;
-                    releaseWorldScene(worldPlayer.session.active);
-                    worldPlayer.session=std::move(original);
-                    RuntimeScene recovered; PrefabInstances oldInstances;
-                    auto& old=worldPlayer.session;
-                    if (!worldPlayer.prepare(old.active,&old.scenes.at(old.active),recovered,oldInstances,worldError)
-                        || !replaceWorld(old,std::move(recovered),std::move(oldInstances))) {
-                        PRIMAL_LOG_STREAM(Error,"World") << "cannot recover previous scene: " << worldError << std::endl;
-                        run_failed=true;
+                    if (!releaseWorldScene(worldPlayer.session.active)) {
+                        PRIMAL_LOG_STREAM(Error,"World") << worldError << std::endl;
+                        run_failed = true;
                     } else {
-                        ++player_stage::generation;
-                        player_stage::event("world_recovered", old.active.c_str());
+                        worldPlayer.session=std::move(original);
+                        RuntimeScene recovered; PrefabInstances oldInstances;
+                        auto& old=worldPlayer.session;
+                        if (!worldPlayer.prepare(old.active,&old.scenes.at(old.active),recovered,oldInstances,worldError)
+                            || !replaceWorld(old,std::move(recovered),std::move(oldInstances))) {
+                            PRIMAL_LOG_STREAM(Error,"World") << "cannot recover previous scene: " << worldError << std::endl;
+                            run_failed=true;
+                        } else {
+                            ++player_stage::generation;
+                            player_stage::event("world_recovered", old.active.c_str());
+                        }
+                        worldError=std::move(cause);
                     }
-                    worldError=std::move(cause);
                 }
             }
             worldPlayer.lastError=worldError;

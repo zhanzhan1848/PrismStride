@@ -1,6 +1,19 @@
 #pragma once
 #include <stdint.h>
 
+#if defined(__APPLE__) && defined(__cplusplus)
+// The standalone Player owns its event loop, including offscreen frames.
+class PlayerFramePool {
+public:
+    PlayerFramePool();
+    ~PlayerFramePool();
+    PlayerFramePool(const PlayerFramePool&) = delete;
+    PlayerFramePool& operator=(const PlayerFramePool&) = delete;
+private:
+    void* pool_;
+};
+#endif
+
 // Minimal AppKit window for PrimalPlayer (plan §Run/Stop Phase 1; 输入桥
 // 2026-10-09 关闭原留痕①的 Esc 缺口). The engine surface attaches to the
 // returned NSView via CreateRenderSurface(host, w, h); the event loop pumps

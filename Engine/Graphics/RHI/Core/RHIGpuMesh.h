@@ -21,7 +21,9 @@ namespace prism::graphics::rhi
         // 注意：此操作可能是同步阻塞的，因为它涉及创建 Staging Buffer 和执行 Copy 命令
         bool Initialize(RHIDeviceBase& device, const RHIMeshAsset& asset);
         
-        // 销毁所有 GPU 资源
+        // Only after the owner has confirmed idle and detached all borrowers.
+        void ReleaseAfterIdle(RHIDeviceBase& owner);
+        // Forget handles without calling a potentially retired device.
         void Destroy();
 
         [[nodiscard]] bool IsValid() const { return device_ != nullptr; }
@@ -61,6 +63,7 @@ namespace prism::graphics::rhi
 
     private:
         RHIDeviceBase* device_{ nullptr };
+        u32 registration_{};
         
         ResourceHandle position_buffer_{ handles::INVALID_RESOURCE };
         ResourceHandle element_buffer_{ handles::INVALID_RESOURCE };

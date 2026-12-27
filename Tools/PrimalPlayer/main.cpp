@@ -358,7 +358,8 @@ std::uint32_t PhysicsSoftSetWindWorldMpsV1(std::uint64_t soft_id, const float* w
 std::uint32_t NavigationHasAsset();
 void NavigationRemoveEntity(std::uint64_t entity);
 void GameplayRemoveEntity(std::uint32_t entity);
-void PlayerReleaseMeshAsset(std::uint64_t content_id);
+std::uint32_t PlayerWaitForSceneIdle();
+void PlayerReleaseMeshAfterIdle(std::uint64_t content_id, std::uint32_t registration);
 void          PhysicsShutdown(void);
 void          PhysicsCharacterRemoveEntity(std::uint32_t entity_id);
 std::uint32_t RemoveEntityCollider(std::uint32_t entity_id);
@@ -2633,10 +2634,10 @@ std::uint32_t InjectScene(RuntimeScene& scene,
     return 1;
 }
 
-static void ReleaseSceneGeometry(RuntimeScene& scene)
+static void ReleaseSceneGeometry(RuntimeScene& scene, std::uint32_t idleDevice)
 {
     for (const auto& [key, content] : scene.geometry_assets)
-        if (static_cast<std::uint32_t>(content) != kInvalidEntityId) PlayerReleaseMeshAsset(content);
+        if (static_cast<std::uint32_t>(content) != kInvalidEntityId) PlayerReleaseMeshAfterIdle(content, idleDevice);
     scene.geometry_assets.clear();
 }
 
@@ -3249,7 +3250,7 @@ extern "C" int player_main(int argc, char** argv)
         }
         FluidSessionStop();
         DestroyStandardRenderPipeline();  // WaitIdle and release all borrowing descriptors first.
-        ReleaseSceneGeometry(scene);
+        ReleaseSceneGeometry(scene, PlayerWaitForSceneIdle());
         std::size_t owned = 0, released = 0;
         for (const auto& entry : texture_cache) {
             if (static_cast<std::uint32_t>(entry.second) == kInvalidEntityId) continue;
@@ -3768,6 +3769,9 @@ extern "C" int player_main(int argc, char** argv)
 #endif
     #include "WorldCommands.inl"
     while (!run_failed) {
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+        PlayerFramePool framePool;
+#endif
         if (hasWorld && worldPlayer.saveReady()) {
             if (!worldPlayer.waitSave(worldError)) { worldPlayer.lastError=worldError; worldStatus(worldError); }
             else worldStatus(scene.scene_name+" — saved "+worldPlayer.lastSavedSlot);
@@ -4478,6 +4482,6 @@ extern "C" int player_main(int argc, char** argv)
         if (device || rendered_frames) run_failed = true;
     }
     shutdown_scene();
-    std::fprintf(stderr, "[player] clean exit\n");
+    std::fputs(run_failed ? "[player] run failed\n" : "[player] clean exit\n", stderr);
     return run_failed ? 4 : 0;
 }

@@ -32,6 +32,10 @@ extern "C" {
     // then deliver its main-thread callback. Returns UINT32_MAX on failure.
     // The caller owns a valid mesh (including zero) until PlayerReleaseMeshAsset.
     EDITOR_INTERFACE u64 PlayerImportCookedMesh(const char* path, u32 timeout_ms);
+    // At a Player frame boundary. Zero means the device did not confirm idle.
+    // Detach scene entities before releasing their assets, without submitting new work.
+    EDITOR_INTERFACE u32 PlayerWaitForSceneIdle();
+    EDITOR_INTERFACE void PlayerReleaseMeshAfterIdle(u64 content_id, u32 registration);
 
     EDITOR_INTERFACE void TryGetMeshImportResult(u64 request_id, u64* out_mesh_content_id, u32* out_status);
 

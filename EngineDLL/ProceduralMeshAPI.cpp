@@ -22,6 +22,8 @@
 #include "CommonHeaders.h"
 #include "Content/ProceduralMesh.h"
 #include "Content/ContentToEngine.h"
+#include "Graphics/Renderer.h"
+#include "Graphics/RHI/Core/RHIDevice.h"
 
 using namespace prism;
 
@@ -112,6 +114,22 @@ EDITOR_INTERFACE void PlayerReleaseMeshAsset(u64 content_id) {
     const auto geometry = static_cast<id::id_type>(content_id);
     if (id::is_valid(geometry))
         prism::content::destroy_resource(geometry, prism::content::asset_type::mesh);
+}
+
+// One wait per scene, before unregistering the entities. No new submissions
+// are permitted between this boundary and release of the scene's meshes.
+EDITOR_INTERFACE u32 PlayerWaitForSceneIdle() {
+    auto* device = graphics::get_rhi_device();
+    if (!device || !device->WaitIdleConfirmed()) return 0;
+    return graphics::rhi::g_deviceManager.GetRegistrationId(device);
+}
+
+EDITOR_INTERFACE void PlayerReleaseMeshAfterIdle(u64 content_id, u32 registration) {
+    auto* owner = graphics::rhi::g_deviceManager.GetDevice(registration);
+    if (owner)
+        content::destroy_mesh_after_idle(static_cast<id::id_type>(content_id), *owner);
+    else
+        PlayerReleaseMeshAsset(content_id);
 }
 
 // Release all engine-side content-system resources (meshes, shaders, textures).

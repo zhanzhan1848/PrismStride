@@ -16,6 +16,9 @@
 
 static void PlayerAudioSetSuspended(bool suspended);
 
+PlayerFramePool::PlayerFramePool() : pool_([[NSAutoreleasePool alloc] init]) {}
+PlayerFramePool::~PlayerFramePool() { [(NSAutoreleasePool*)pool_ drain]; }
+
 namespace {
 NSApplication* g_app = nullptr;
 NSWindow* g_window = nullptr;

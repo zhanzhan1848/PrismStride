@@ -83,6 +83,8 @@ namespace prism::content
                                           GraphicsAPI api = GraphicsAPI::RHI,
                                           graphics::rhi::RHIDeviceBase* preferred_device = nullptr);
     void destroy_resource(id::id_type id, asset_type::type type, GraphicsAPI api = GraphicsAPI::RHI);
+    // The caller has detached the mesh from the scene and confirmed device idle.
+    void destroy_mesh_after_idle(id::id_type id, graphics::rhi::RHIDeviceBase& owner);
 
     // 释放 register_mesh_asset 返回的裸 rhi_mesh_assets id(destroy_resource
     // 走 geometry_hierarchies 包装 id 的解码路径,不能用于裸 id)

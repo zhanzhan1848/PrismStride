@@ -742,7 +742,7 @@ namespace prism::content
 			geometry_hierarchies.remove(id);
 		}
 
-		void destroy_rhi_geometry_resource(id::id_type id)
+		void destroy_rhi_geometry_resource(id::id_type id, graphics::rhi::RHIDeviceBase* idle_owner = nullptr)
 		{
 			std::lock_guard lock{ geometry_mutex };
 			// Editor teardown may converge here after an entity/resource was
@@ -754,48 +754,33 @@ namespace prism::content
                 mesh_part_views.erase(parts);
             }
 			u8* const pointer{ geometry_hierarchies[id] };
-			if ((uintptr_t)pointer & single_mesh_marker)
-			{
-				static_assert(sizeof(uintptr_t) > sizeof(id::id_type));
-				constexpr u8 shift_bits{ (sizeof(uintptr_t) - sizeof(id::id_type)) << 3 };
-				const id::id_type rhi_id{ (id::id_type)((uintptr_t)pointer >> shift_bits) };
-				
-				{
-					std::lock_guard rhi_lock{ rhi_mesh_mutex };
-					mesh_surfaces.erase(rhi_id);
-					rhi_mesh_assets.remove(rhi_id);
-				}
-
+            const auto release_part = [idle_owner](id::id_type rhi_id) {
                 {
-                    std::lock_guard gpu_lock{ rhi_gpu_mesh_mutex };
-                    rhi_gpu_meshes.erase(rhi_id);
+                    std::lock_guard rhi_lock{rhi_mesh_mutex};
+                    mesh_surfaces.erase(rhi_id);
+                    rhi_mesh_assets.remove(rhi_id);
                 }
-			}
-			else
-			{
-				geometry_hierarchy_stream stream{ pointer };
-				const u32 lod_count{ stream.lod_count() };
-				u32 id_index{ 0 };
-				for (u32 lod{ 0 }; lod < lod_count; ++lod)
-				{
-					for (u32 i{ 0 }; i < stream.lod_offsets()[lod].count; ++i)
-					{
-						const id::id_type rhi_id{ stream.gpu_ids()[id_index++] };
-						
-						{
-							std::lock_guard rhi_lock{ rhi_mesh_mutex };
-							mesh_surfaces.erase(rhi_id);
-							rhi_mesh_assets.remove(rhi_id);
-						}
-
-                        {
-                            std::lock_guard gpu_lock{ rhi_gpu_mesh_mutex };
-                            rhi_gpu_meshes.erase(rhi_id);
-                        }
-					}
-				}
-				free(pointer);
-			}
+                std::lock_guard gpu_lock{rhi_gpu_mesh_mutex};
+                const auto it = rhi_gpu_meshes.find(rhi_id);
+                if (it == rhi_gpu_meshes.end()) return;
+                if (idle_owner) it->second->ReleaseAfterIdle(*idle_owner);
+                rhi_gpu_meshes.erase(it);
+            };
+            if ((uintptr_t)pointer & single_mesh_marker)
+            {
+                static_assert(sizeof(uintptr_t) > sizeof(id::id_type));
+                constexpr u8 shift_bits{ (sizeof(uintptr_t) - sizeof(id::id_type)) << 3 };
+                release_part(static_cast<id::id_type>((uintptr_t)pointer >> shift_bits));
+            }
+            else
+            {
+                geometry_hierarchy_stream stream{pointer};
+                u32 id_index = 0;
+                for (u32 lod = 0; lod < stream.lod_count(); ++lod)
+                    for (u32 i = 0; i < stream.lod_offsets()[lod].count; ++i)
+                        release_part(stream.gpu_ids()[id_index++]);
+                free(pointer);
+            }
 			geometry_hierarchies.remove(id);
 		}
 
@@ -1508,7 +1493,7 @@ namespace prism::content
 
     graphics::rhi::RHIGpuMesh* get_rhi_gpu_mesh(id::id_type id)
     {
-        std::lock_guard lock{ rhi_gpu_mesh_mutex };
+        std::unique_lock lock{ rhi_gpu_mesh_mutex };
         auto it = rhi_gpu_meshes.find(id);
         if (it != rhi_gpu_meshes.end())
         {
@@ -1539,6 +1524,10 @@ namespace prism::content
 
         auto mesh = std::make_unique<graphics::rhi::RHIGpuMesh>();
         if (!mesh->Initialize(*device, asset)) {
+            // This mesh was never published, so scene teardown cannot find
+            // its earlier uploads. Do not hold the cache lock while waiting.
+            lock.unlock();
+            if (device->WaitIdleConfirmed()) mesh->ReleaseAfterIdle(*device);
             // [PassDebugView 排查] Initialize 失败点（SDF 上传/缓冲上传等）。
             static bool s_initFailLogged = false;
             if (!s_initFailLogged) {
@@ -1691,6 +1680,11 @@ namespace prism::content
                 callback(pair.first, pair.second.get());
             }
         }
+    }
+
+    void destroy_mesh_after_idle(id::id_type id, graphics::rhi::RHIDeviceBase& owner)
+    {
+        destroy_rhi_geometry_resource(id, &owner);
     }
 
 	void destroy_resource(id::id_type id, asset_type::type type, GraphicsAPI api)

@@ -10,6 +10,8 @@
 #include "../../TestFramework.h"
 #include "../../Graphics/MockStreamingDevice.h"
 #include "Graphics/RHI/Core/RHIDeviceFactory.h"
+#include "Graphics/RHI/Core/RHIGpuMesh.h"
+#include "Content/ContentToEngine.h"
 #include <cstdio>
 #if defined(__APPLE__)
 #include "Graphics/RHI/Platforms/Metal/MetalDevice.h"
@@ -79,6 +81,42 @@ TestResult TestDestroyRegisteredDevice() {
         TEST_ASSERT(preserved && ordered, "Destroy modified the surviving devices or their order");
         TEST_ASSERT(before.Restored(), "Device registry did not return to its original state");
     }
+    return TestResult::Passed;
+}
+TestResult TestIdleMeshRelease() {
+    struct UploadDevice : primal::graphics::MockRHIDeviceForStreaming {
+        RHIPlatform GetPlatform() const override { return RHIPlatform::Dawn; }
+        bool WaitIdleConfirmed() const override { return true; }
+    } device;
+    RHIMeshAsset asset{};
+    asset.position_buffer.resize(36);
+    asset.element_buffer.resize(12);
+    asset.index_buffer.resize(6);
+    asset.index_size = 2;
+    asset.num_vertices = asset.num_indices = 3;
+    auto id = g_deviceManager.RegisterDevice(&device);
+    RHIGpuMesh source;
+    const bool loaded = source.Initialize(device, asset) && device.bufferStorage_.size() == 3;
+    RHIGpuMesh owner(std::move(source));
+    owner.ReleaseAfterIdle(device);
+    const bool released = device.bufferStorage_.empty() && !owner.IsValid();
+
+    // Even an identical pointer must not release handles in a different registration.
+    const bool reloaded = owner.Initialize(device, asset);
+    g_deviceManager.UnregisterDevice(id);
+    id = g_deviceManager.RegisterDevice(&device);
+    owner.ReleaseAfterIdle(device);
+    const bool untouched = device.bufferStorage_.size() == 3;
+    // The second buffer fails before the mesh enters the cache.
+    device.failAt = device.createCalls + 2;
+    const auto geometry = prism::content::register_mesh_asset(asset);
+    const auto part = prism::content::get_rhi_mesh_id(geometry);
+    const bool rolledBack = !prism::content::get_rhi_gpu_mesh(part) && device.bufferStorage_.size() == 3;
+    prism::content::destroy_mesh_after_idle(geometry, device);
+    g_deviceManager.UnregisterDevice(id);
+    TEST_ASSERT(loaded && released && reloaded && !device.doubleDestroy, "Idle mesh buffers not released exactly once");
+    TEST_ASSERT(untouched, "Retired mesh touched the replacement device");
+    TEST_ASSERT(rolledBack, "Failed mesh upload retained its first buffer");
     return TestResult::Passed;
 }
 } // namespace
@@ -174,6 +212,7 @@ TestResult TestDestroyNullIsSafe() {
 void RegisterRHIDeviceFactoryTests() {
     auto suite = std::make_shared<TestSuite>("RHIDeviceFactoryTests");
     suite->AddTestCase(TestCase("DestroyRegisteredDevice", TestDestroyRegisteredDevice));
+    suite->AddTestCase(TestCase("IdleMeshRelease", TestIdleMeshRelease));
     suite->AddTestCase(TestCase("CreateMetalDevice", TestCreateMetalDevice));
     suite->AddTestCase(TestCase("UnimplementedBackendsReturnNull", TestUnimplementedBackendsReturnNull));
     suite->AddTestCase(TestCase("UnknownPlatformReturnsNull", TestUnknownPlatformReturnsNull));

@@ -681,7 +681,7 @@ public:
                                    const MeshMaterialTextures* bySlot = nullptr);
     void UnregisterMeshEntity(id::id_type entity_id);
     std::vector<ray_geometry::InstanceInput> CollectPlayGeometry(std::span<const id::id_type> meshes);
-    bool SetPlayCameraCollision(const id::id_type* meshes, u32 count);
+    bool SetPlayCameraCollision(const id::id_type* meshes, u32 count, bool cache);
     float TracePlayCameraCollision(const float* origin, const float* direction, float distance) const;
 
     // --- Light entity registration (Path B C ABI support) ---

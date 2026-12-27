@@ -379,6 +379,7 @@ public sealed class SceneRuntimeSynchronizer
         // resources remain valid until the editor releases the project.
         if (!keepProjectAssets)
         {
+            _bridge.ClearPlayShapeCache();
             _assets.Clear();
             _materials.Clear();
             foreach (var graphId in _materialGraphIds.Values)
@@ -1192,6 +1193,8 @@ public sealed class SceneRuntimeSynchronizer
         float bestYaw = viewYaw, bestPitch = viewPitch;
         float[] bestDirection = [-MathF.Sin(bestYaw), 0, -MathF.Cos(bestYaw)];
         float[] target = [player.x, targetY, player.z];
+        float[] lower = [player.x, player.y + PlayCapsuleRadius, player.z];
+        var lowerDirection = new float[3];
         foreach (var (side, rise) in PlayCameraAlternatives)
         {
             var yaw = viewYaw + side;
@@ -1202,8 +1205,20 @@ public sealed class SceneRuntimeSynchronizer
             var hit = NativeEngineBridge.PipelineTracePlayCameraCollision(target, direction, distance + clearance);
             var usable = MathF.Max(0.07f, hit - clearance);
             if (usable <= bestDistance) continue;
+            // A raised sightline can clear a wall while the body stays hidden.
+            // Project the lower ray's hit fraction back onto the camera path.
+            var ray = new Vector3(direction) * usable;
+            ray.Y += targetY - lower[1];
+            var length = ray.Length();
+            (ray / length).CopyTo(lowerDirection);
+            var lowerHit = NativeEngineBridge.PipelineTracePlayCameraCollision(lower, lowerDirection, length);
+            if (lowerHit < length)
+            {
+                usable = MathF.Max(0.07f, usable * (lowerHit / length) - clearance);
+                if (usable <= bestDistance) continue;
+            }
             (bestYaw, bestPitch, bestDirection, bestDistance) = (yaw, pitch, direction, usable);
-            if (hit >= distance + clearance) break;
+            if (hit >= distance + clearance && lowerHit >= length) break;
         }
         var eyeY = targetY + bestDirection[1] * bestDistance;
         if (bestDistance < distance)

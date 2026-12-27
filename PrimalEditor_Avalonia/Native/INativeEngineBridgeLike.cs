@@ -195,6 +195,7 @@ public interface INativeEngineBridgeLike
 
     ulong PublishEditorWorld(uint[] entities) => 0;
     void ReleaseEditorWorld(ulong generation) { }
+    void ClearPlayShapeCache() { }
 }
 
 public sealed class NativeEngineBridgeAdapter : INativeEngineBridgeLike
@@ -547,4 +548,8 @@ public sealed class NativeEngineBridgeAdapter : INativeEngineBridgeLike
     public void ClearEntityIdentities() => NativeEngineBridge.PipelineClearEntityIdentities();
     public ulong PublishEditorWorld(uint[] entities) => NativeEngineBridge.PipelinePublishEditorWorld(entities);
     public void ReleaseEditorWorld(ulong generation) => NativeEngineBridge.PipelineReleaseEditorWorld(generation);
+    public void ClearPlayShapeCache()
+    {
+        if (NativeEngineBridge.IsLoaded) NativeEngineBridge.PipelineClearPlayShapeCache();
+    }
 }

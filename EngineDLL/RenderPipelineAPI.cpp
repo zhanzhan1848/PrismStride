@@ -50,6 +50,7 @@
 #include "Graphics/Lumen/StaticProbe/StaticProbeBaker.h"
 #include "Content/ContentToEngine.h"
 #include "Graphics/Utilities/GeometryFirstHit.h"
+#include "Graphics/Utilities/GeometryBVHStore.h"
 #include "Graphics/Utilities/CPUStallAudit.h"
 #include <cmath>
 #include <array>
@@ -560,10 +561,19 @@ EDITOR_INTERFACE u32 PipelineIsEditorMode() {
     return p->IsEditorMode() ? 1u : 0u;
 }
 
+static bool play_collision_cache_enabled() {
+    const auto* value = std::getenv("PRIMAL_PLAY_COLLISION_CACHE");
+    return value && std::strcmp(value, "1") == 0;
+}
+
+EDITOR_INTERFACE void PipelineClearPlayShapeCache() {
+    simulation::clear_play_shape_cache();
+}
+
 // Clear with count=0. Mesh IDs are registered render proxies for authored static geometry.
 EDITOR_INTERFACE u32 PipelineSetPlayCameraCollision(const u32* meshes, u32 count) {
     auto* p = GetStdPipeline();
-    return p && (meshes || !count) && p->SetPlayCameraCollision(meshes, count);
+    return p && (meshes || !count) && p->SetPlayCameraCollision(meshes, count, play_collision_cache_enabled());
 }
 
 // Turn the selected render proxies (including their mesh parts) into a single
@@ -572,6 +582,21 @@ EDITOR_INTERFACE u64 PipelineCreatePlayMeshBody(const u32* meshes, u32 count) {
     auto* pipeline = GetStdPipeline();
     if (!pipeline || !meshes || !count) return 0;
     const auto geometry = pipeline->CollectPlayGeometry({meshes, count});
+    simulation::body_desc body{};
+    body.m = simulation::body_desc::mode::static_body;
+    body.layer = simulation::layers::kStatic;
+    simulation::play_mesh_source source;
+    if (play_collision_cache_enabled()) {
+        source.key = ray_geometry::SceneSourceDigest(geometry);
+        source.trusted_directory = std::getenv("PRIMAL_PLAY_SHAPE_CACHE_DIR");
+    }
+    if (source.key) {
+        u64 id = 0;
+        const bool hit = simulation::try_create_cached_play_body(body, source, id);
+        PRIMAL_LOG_STREAM(Info, "Simulation") << "[PlayCollision] mesh cached=" << hit
+                                               << " instances=" << geometry.size();
+        if (hit) return id;
+    }
     std::vector<prism::math::v3> vertices;
     std::vector<u32> indices;
     for (const auto& instance : geometry) {
@@ -589,11 +614,8 @@ EDITOR_INTERFACE u64 PipelineCreatePlayMeshBody(const u32* meshes, u32 count) {
         }
     }
     if (indices.empty()) return 0;
-    simulation::body_desc body{};
-    body.m = simulation::body_desc::mode::static_body;
-    body.layer = simulation::layers::kStatic;
     return simulation::body_create_mesh(body, vertices.data(), static_cast<u32>(vertices.size()),
-        indices.data(), static_cast<u32>(indices.size()));
+        indices.data(), static_cast<u32>(indices.size()), source);
 }
 
 // Origin and unit direction are world-space float3. Return the first hit in metres or maxDistance.
@@ -1565,6 +1587,7 @@ EDITOR_INTERFACE u32 PipelineTestDiscardNextEditorFrame(u64 expected_world) {
 #endif
 
 EDITOR_INTERFACE void DestroyStandardRenderPipeline() {
+    simulation::clear_play_shape_cache();
     completed_probe_frame_count = 0;
     g_editor_world_generation = 0;
     stop_fluid_session();

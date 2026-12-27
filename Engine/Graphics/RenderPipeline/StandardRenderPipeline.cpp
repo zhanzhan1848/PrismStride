@@ -4914,13 +4914,15 @@ std::vector<ray_geometry::InstanceInput> StandardRenderPipeline::CollectPlayGeom
     for (const auto& proxy : GetCurrentScene()->GetProxies()) {
         if (!pending.erase(proxy.entityId)) continue;
         const auto geometry = content::get_rhi_mesh_id(proxy.contentMeshId);
-        colliders.push_back({content::get_rhi_mesh_blas(geometry), proxy.transform, proxy.entityId});
+        // Play consumes hit distances only. A new ECS generation of the same
+        // ordered meshes and world transforms should reuse the same collision data.
+        colliders.push_back({content::get_rhi_mesh_blas(geometry), proxy.transform, static_cast<u32>(colliders.size())});
     }
     if (!pending.empty()) return {}; // Never publish a partial floor or wall.
     return colliders;
 }
 
-bool StandardRenderPipeline::SetPlayCameraCollision(const id::id_type* meshes, u32 count) {
+bool StandardRenderPipeline::SetPlayCameraCollision(const id::id_type* meshes, u32 count, bool cache) {
     if (!count) {
         play_camera_collision_.reset();
         return true;
@@ -4928,7 +4930,21 @@ bool StandardRenderPipeline::SetPlayCameraCollision(const id::id_type* meshes, u
     auto colliders = CollectPlayGeometry({meshes, count});
     if (colliders.empty()) return false;
     auto collision = std::make_shared<ray_geometry::SceneBVH>();
-    if (!collision->Build(colliders)) return false;
+    if (cache) {
+        // Bound editor churn to four files. A slot collision costs a rebuild,
+        // since the reader still checks the complete geometry and pose key.
+        const u64 key = ray_geometry::SceneSourceDigest(colliders);
+        const auto slot = (key ^ (key >> 32)) % 4;
+        const auto path = ray_geometry::GeometryCacheDirectory() / "play" /
+                          ("camera-" + std::to_string(slot) + ".tlas");
+        const bool loaded = key && ray_geometry::LoadSceneBVH(path, key, *collision);
+        if (!loaded) {
+            if (!collision->Build(colliders)) return false;
+            if (key) ray_geometry::SaveSceneBVH(path, *collision, key);
+        }
+        PRIMAL_LOG_STREAM(Info, "Render") << "[PlayCollision] camera cached=" << loaded
+                                           << " instances=" << colliders.size();
+    } else if (!collision->Build(colliders)) return false;
     play_camera_collision_ = std::move(collision);
     return true;
 }

@@ -203,8 +203,15 @@ bool character_move_intent(u64 id, f32 dir_x, f32 dir_z);
 bool character_get_state(u64 id, character_state& out);
 // The viewport reconstructs a single swept capsule on static geometry.
 bool can_rebuild_play_world(game_entity::entity_id player);
+// Only Play supplies a key. A hit reuses geometry, never a previous body ID.
+struct play_mesh_source {
+    u64 key{};
+    const char* trusted_directory{};
+};
+bool try_create_cached_play_body(const body_desc& d, play_mesh_source source, u64& body);
+void clear_play_shape_cache();
 u64  body_create_mesh(const body_desc& d, const math::v3* vertices, u32 vcount,
-                      const u32* indices, u32 icount);
+                      const u32* indices, u32 icount, play_mesh_source source = {});
 
 
 // ---- Soft-body capability query (SB0; no world required) ----

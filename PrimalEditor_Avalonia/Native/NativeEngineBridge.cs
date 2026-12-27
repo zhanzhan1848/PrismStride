@@ -1171,6 +1171,9 @@ public static class NativeEngineBridge
     internal static extern ulong PipelineCreatePlayMeshBody(uint[] meshIds, uint count);
 
     [DllImport("PrimalEngine", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void PipelineClearPlayShapeCache();
+
+    [DllImport("PrimalEngine", CallingConvention = CallingConvention.Cdecl)]
     internal static extern float PipelineTracePlayCameraCollision(float[] origin, float[] direction, float maxDistance);
 
     // GI probe freeze (plan §2 A10): freeze DDGI probe updates so a static

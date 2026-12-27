@@ -1,4 +1,5 @@
 #include "PhysicsWorld.h"
+#include "PlayMeshCache.h"
 #include "ShapeFactory.h"
 #include "SoftBodyRuntime.h"
 #include "Fluid/LiquidSolver.h"
@@ -93,6 +94,8 @@ struct world_state
     std::unique_ptr<simulation_debug_renderer>      debug_renderer;
 #endif
     body_entity_map                                 bodies;
+    JPH::ShapeRefC                                  play_shape;
+    u64                                             play_shape_key{0};
     struct water_surface {
         JPH::BodyID jid;
         float radius, mass, height, density, drag;
@@ -531,6 +534,7 @@ void shutdown()
     // Jolt 顺序：先销毁 PhysicsSystem（其 body 池引用 factory 注册的类型），再拆 factory。
     ws.characters.clear();
     ws.joints.clear();
+    clear_play_shape_cache();
     ws.system.reset();
     ws.jobs_single.reset();
     ws.jobs_mt.reset();
@@ -938,8 +942,30 @@ u64 body_create_convex(const body_desc& d, const math::v3* points, u32 count)
     return create_body_with_shape(d, result.Get());
 }
 
+void clear_play_shape_cache()
+{
+    auto& ws = state();
+    ws.play_shape = nullptr;
+    ws.play_shape_key = 0;
+}
+
+bool try_create_cached_play_body(const body_desc& d, play_mesh_source source, u64& body)
+{
+    auto& ws = state();
+    if (!ws.initialized || d.m != body_desc::mode::static_body || !source.key) return false;
+    if (ws.play_shape_key != source.key) {
+        auto restored = play_mesh_cache::load(source);
+        if (!restored) return false;
+        ws.play_shape = std::move(restored);
+        ws.play_shape_key = source.key;
+        PRIMAL_LOG_STREAM(Info, "Simulation") << "[PlayCollision] restored local Jolt mesh";
+    }
+    body = create_body_with_shape(d, ws.play_shape);
+    return true;
+}
+
 u64 body_create_mesh(const body_desc& d, const math::v3* vertices, u32 vcount,
-                     const u32* indices, u32 icount)
+                     const u32* indices, u32 icount, play_mesh_source source)
 {
     world_state& ws = state();
     if (!ws.initialized || vertices == nullptr || indices == nullptr) return 0;
@@ -948,6 +974,8 @@ u64 body_create_mesh(const body_desc& d, const math::v3* vertices, u32 vcount,
         return 0;
     }
 
+    // Keep just one shape per physics world. Live bodies own their own reference.
+    if (source.key) clear_play_shape_cache();
     JPH::TriangleList triangles;
     triangles.reserve(icount / 3);
     for (u32 i = 0; i + 2 < icount; i += 3) {
@@ -964,7 +992,13 @@ u64 body_create_mesh(const body_desc& d, const math::v3* vertices, u32 vcount,
         PRIMAL_LOG_STREAM(Error, "Simulation") << "body_create_mesh: " << result.GetError().c_str() << std::endl;
         return 0;
     }
-    return create_body_with_shape(d, result.Get());
+    const auto body = create_body_with_shape(d, result.Get());
+    if (body && source.key) {
+        ws.play_shape = result.Get();
+        ws.play_shape_key = source.key;
+        play_mesh_cache::save(source, *ws.play_shape);
+    }
+    return body;
 }
 
 // ---------------------------------------------------------------------------

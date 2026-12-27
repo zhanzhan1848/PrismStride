@@ -8,7 +8,9 @@
 #include "CommonHeaders.h"
 #include "Simulation/SimulationAPI.h"
 
+#include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <iostream>
 
 using namespace prism;
@@ -155,7 +157,28 @@ void test_viewport_capsule()
     ground.position = math::v3{ 0, 0, 0 };
     const math::v3 floor[] = {{-10, 0, -10}, {-10, 0, 10}, {10, 0, 10}, {10, 0, -10}};
     const u32 indices[] = {0, 1, 2, 0, 2, 3};
-    check(sim::body_create_mesh(ground, floor, 4, indices, 6) != 0, "static triangle floor created");
+    sim::play_mesh_source source{42};
+#if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) || (defined(_WIN64) && (defined(_M_X64) || defined(__x86_64__)))
+    namespace fs = std::filesystem;
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto dir = fs::temp_directory_path() / ("primal-play-" + std::to_string(stamp));
+    const auto path = dir.string();
+    if (fs::create_directory(dir)) source.trusted_directory = path.c_str();
+    else check(false, "create isolated Play cache directory");
+#endif
+    const u64 firstFloor = sim::body_create_mesh(ground, floor, 4, indices, 6, source);
+    check(firstFloor && sim::body_remove(firstFloor), "retire first Play floor");
+    u64 freshFloor{};
+    check(!sim::try_create_cached_play_body(ground, {43}, freshFloor), "changed Play geometry misses cache");
+    check(sim::try_create_cached_play_body(ground, {42}, freshFloor) && freshFloor && freshFloor != firstFloor,
+          "same Play floor reuses shape with a new body");
+    sim::clear_play_shape_cache();
+    check(!sim::try_create_cached_play_body(ground, {42}, freshFloor), "project unload drops cache but keeps live floor");
+    if (source.trusted_directory) {
+        check(sim::body_remove(freshFloor) && sim::try_create_cached_play_body(ground, source, freshFloor) && freshFloor,
+              "restore local mesh after dropping in-memory shape");
+        std::filesystem::remove_all(source.trusted_directory);
+    }
     auto step = ground;
     step.position = math::v3{ 0, 0.12f, 2.4f };
     step.half_extents = math::v3{ 1.2f, 0.12f, 0.9f };

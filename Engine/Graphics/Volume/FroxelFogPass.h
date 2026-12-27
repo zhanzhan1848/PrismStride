@@ -63,6 +63,7 @@ public:
 
     bool Initialize(rhi::RHIDeviceBase* device, u32 render_width, u32 render_height,
                     const FroxelGridConfig& config = {});
+    bool Resize(u32 width, u32 height);
     void Shutdown();
     FroxelOutput AddPass(rendergraph::RenderGraph& graph, const FroxelInputs& inputs);
     bool IsInitialized() const { return initialized_; }
@@ -123,7 +124,7 @@ private:
     void CreateConstantBuffers();
     void CreateNoiseTexture();
     void CreateFroxelTextures();
-    void CreateScatterTextures();
+    void ReleaseScatterTextures();
 
     bool              initialized_{ false };
     rhi::RHIDeviceBase* device_{ nullptr };
@@ -137,8 +138,7 @@ private:
     bool  temporal_enabled_{ false };            // reproject pass 是否执行
     bool  temporal_available_{ false };          // reproject 管线编译成功
 
-    // WP3: 上一帧 inverse view-projection（重投影用）。首帧用当前矩阵
-    // （恒等重投影，temporal 输出 = 轻微平滑的当前值，无鬼影）。
+    // WP3: 首帧及尺寸变化后首次使用当前矩阵，跳过历史混合。
     math::m4x4 prev_inv_view_proj_{};
     bool       has_prev_camera_{ false };
 

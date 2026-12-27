@@ -198,8 +198,6 @@ bool VolumeRenderer::Initialize(RHIDeviceBase* device, u32 render_width, u32 ren
     if (initialized_) return true;
 
     device_ = device;
-    render_width_ = render_width;
-    render_height_ = render_height;
 
     CreatePipeline();
     if (pipeline_ == handles::INVALID_PIPELINE) {
@@ -210,7 +208,7 @@ bool VolumeRenderer::Initialize(RHIDeviceBase* device, u32 render_width, u32 ren
     CreateDescriptorSets();
     CreateConstantBuffers();
     CreateNoiseTexture();
-    CreateOutputTextures();
+    if (!Resize(render_width, render_height)) return false;
 
     initialized_ = true;
     PRIMAL_LOG_STREAM(Info, "Engine") << "[VolumeRenderer] Initialized (" << render_width << "x" << render_height << ")"
@@ -222,6 +220,7 @@ bool VolumeRenderer::Initialize(RHIDeviceBase* device, u32 render_width, u32 ren
 
 void VolumeRenderer::Shutdown() {
     if (!initialized_) return;
+    ReleaseOutputTextures();
     initialized_ = false;
     device_ = nullptr;
 }
@@ -413,16 +412,34 @@ void VolumeRenderer::CreateNoiseTexture() {
     PRIMAL_LOG_STREAM(Info, "Engine") << "[VolumeRenderer] Noise texture created (128³ FBM Worley)" << std::endl;
 }
 
-void VolumeRenderer::CreateOutputTextures() {
-    for (int i = 0; i < 3; i++) {
-        TextureDesc desc{};
-        desc.size = {render_width_, render_height_, 1};
-        desc.format = DataFormat::RGBA16_Float;
-        desc.type = TextureType::Texture2D;
-        desc.usage = TextureUsage::ShaderResource | TextureUsage::RenderTarget;
-        desc.memoryUsage = GPUMemoryUsage::Static;
-        scatter_texture_[i] = device_->CreateTexture(desc);
+void VolumeRenderer::ReleaseOutputTextures() {
+    for (auto& texture : scatter_texture_) {
+        if (texture != handles::INVALID_RESOURCE) device_->DestroyTexture(texture);
+        texture = handles::INVALID_RESOURCE;
     }
+    render_width_ = render_height_ = 0;
+}
+
+bool VolumeRenderer::Resize(u32 width, u32 height) {
+    if (!device_ || !width || !height) return false;
+    if (width == render_width_ && height == render_height_) return true;
+    ReleaseOutputTextures();
+    TextureDesc desc{};
+    desc.size = {width, height, 1};
+    desc.format = DataFormat::RGBA16_Float;
+    desc.type = TextureType::Texture2D;
+    desc.usage = TextureUsage::ShaderResource | TextureUsage::RenderTarget;
+    desc.memoryUsage = GPUMemoryUsage::Static;
+    for (auto& texture : scatter_texture_) {
+        texture = device_->CreateTexture(desc);
+        if (texture == handles::INVALID_RESOURCE) {
+            ReleaseOutputTextures();
+            return false;
+        }
+    }
+    render_width_ = width;
+    render_height_ = height;
+    return true;
 }
 
 rhi::ResourceHandle VolumeRenderer::GetScatterTexture(u32 frame_index) const {

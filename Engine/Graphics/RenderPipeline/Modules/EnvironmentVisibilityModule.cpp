@@ -121,7 +121,7 @@ bool EnvironmentVisibilityModule::SupportsPlatform(RHIPlatform platform) {
 bool EnvironmentVisibilityModule::Initialize(RHIDeviceBase* device,ShaderHandle trace,ShaderHandle resolve,u32 w,u32 h,u32 targetW,u32 targetH) {
     if(!device||!SupportsPlatform(device->GetPlatform())||!w||!h||!targetW||!targetH||trace==handles::INVALID_SHADER||resolve==handles::INVALID_SHADER)return false;
     if(device_)Shutdown();
-    device_=device;width_=w;height_=h;target_width_=targetW;target_height_=targetH;
+    device_=device;
     const char* frameAudit=std::getenv("PRIMAL_PAIR_FRAME_AUDIT");frame_audit_enabled_=frameAudit && std::strcmp(frameAudit,"1")==0;
     for(auto& serial:experimental_consumed_serials_)serial=0;
     DescriptorSetLayoutBinding bindings[10]={
@@ -189,33 +189,53 @@ bool EnvironmentVisibilityModule::Initialize(RHIDeviceBase* device,ShaderHandle 
         }
         PRIMAL_LOG_STREAM(Info,"Render") << "[ENV_TRACE_WORKGROUP] startup=1 requested=" << workgroup_requested_ << " valid=" << workgroupValid << " pipeline_ready=" << (workgroup_pipeline_!=handles::INVALID_PIPELINE) << std::endl;
     }
-    // Outputs follow the GI target grid (logical-viewport derived); the trace
-    // grid is its half. Consumers sample these by normalised uv, so the size is
-    // independent of the raster render target.
-    for(u32 i=0;i<3;++i) {
-        half_[i]=device_->CreateTexture(VisibilityTexture((targetW+1)/2,(targetH+1)/2));
-        full_[i]=device_->CreateTexture(VisibilityTexture(targetW,targetH));
-        if(half_[i]==handles::INVALID_RESOURCE||full_[i]==handles::INVALID_RESOURCE){Shutdown();return false;}
-    }
     BufferDesc dummy{};dummy.size=64;dummy.type=BufferType::Structured;
     dummy.usage=dummy.memoryUsage=GPUMemoryUsage::Dynamic;dummy.bindFlags=u32(BufferUsageFlags::Storage);
     dummy_geometry_=device_->CreateBuffer(dummy);
     auto* zero=dummy_geometry_!=handles::INVALID_RESOURCE?device_->MapBuffer(dummy_geometry_):nullptr;
     if(!zero){Shutdown();return false;}std::memset(zero,0,64);device_->UnmapBuffer(dummy_geometry_);
-    // Immutable fail-closed parameters let a failed per-frame MapBuffer
+    // Fixed per-size parameters let a failed per-frame MapBuffer
     // still dispatch black output instead of retaining a prior white frame.
     BufferDesc failed{};failed.size=VisibilityCBSize(device_);failed.type=BufferType::Constant;
     failed.usage=failed.memoryUsage=GPUMemoryUsage::Dynamic;failed.bindFlags=u32(BufferUsageFlags::Uniform);
     unsupported_cb_=device_->CreateBuffer(failed);
-    auto* failedMap=unsupported_cb_!=handles::INVALID_RESOURCE?device_->MapBuffer(unsupported_cb_):nullptr;
-    if(!failedMap){Shutdown();return false;}
-    VisibilityCB unsupported{};unsupported.dimensions[0]=width_;unsupported.dimensions[1]=height_;
-    unsupported.dimensions[2]=(target_width_+1)/2;unsupported.dimensions[3]=(target_height_+1)/2;
-    unsupported.target[0]=target_width_;unsupported.target[1]=target_height_;
+    if(!IsInitialized() || !Resize(w,h,targetW,targetH)){Shutdown();return false;}
+    return true;
+}
+
+void EnvironmentVisibilityModule::ReleaseScreenTargets() {
+    for(u32 i=0;i<3;++i) {
+        if(half_[i]!=handles::INVALID_RESOURCE)device_->DestroyTexture(half_[i]);
+        if(full_[i]!=handles::INVALID_RESOURCE)device_->DestroyTexture(full_[i]);
+        half_[i]=full_[i]=handles::INVALID_RESOURCE;
+    }
+    width_=height_=target_width_=target_height_=0;
+}
+
+bool EnvironmentVisibilityModule::Resize(u32 w,u32 h,u32 targetW,u32 targetH) {
+    if(!device_ || !w || !h || !targetW || !targetH || unsupported_cb_==handles::INVALID_RESOURCE)return false;
+    if(width_==w && height_==h && target_width_==targetW && target_height_==targetH)return true;
+    auto* failedMap=device_->MapBuffer(unsupported_cb_);
+    if(!failedMap)return false;
+    VisibilityCB unsupported{};unsupported.dimensions[0]=w;unsupported.dimensions[1]=h;
+    unsupported.dimensions[2]=(targetW+1)/2;unsupported.dimensions[3]=(targetH+1)/2;
+    unsupported.target[0]=targetW;unsupported.target[1]=targetH;
     unsupported.policy[1]=0x80000000u;
     std::memset(failedMap,0,VisibilityCBSize(device_));
     std::memcpy(failedMap,&unsupported,sizeof(unsupported));device_->UnmapBuffer(unsupported_cb_);
-    if(!IsInitialized()){Shutdown();return false;}return true;
+    // The resolve follows the GI target grid. The trace uses half that grid,
+    // independent of the raster size. Keep the scene BVH and its upload slots.
+    ReleaseScreenTargets();
+    for(u32 i=0;i<3;++i) {
+        half_[i]=device_->CreateTexture(VisibilityTexture((targetW+1)/2,(targetH+1)/2));
+        full_[i]=device_->CreateTexture(VisibilityTexture(targetW,targetH));
+        if(half_[i]==handles::INVALID_RESOURCE || full_[i]==handles::INVALID_RESOURCE) {
+            ReleaseScreenTargets();
+            return false;
+        }
+    }
+    width_=w;height_=h;target_width_=targetW;target_height_=targetH;
+    return true;
 }
 void EnvironmentVisibilityModule::Shutdown() {
     if(!device_)return;
@@ -237,10 +257,8 @@ void EnvironmentVisibilityModule::Shutdown() {
         if(pipelines_[p]!=handles::INVALID_PIPELINE)device_->DestroyPipeline(pipelines_[p]);
         pipelines_[p]=handles::INVALID_PIPELINE;
     }
+    ReleaseScreenTargets();
     for(u32 i=0;i<3;++i) {
-        if(half_[i]!=handles::INVALID_RESOURCE)device_->DestroyTexture(half_[i]);
-        if(full_[i]!=handles::INVALID_RESOURCE)device_->DestroyTexture(full_[i]);
-        half_[i]=full_[i]=handles::INVALID_RESOURCE;
         for(auto& b:own_geometry_[i].buffers){if(b!=handles::INVALID_RESOURCE)device_->DestroyBuffer(b);b=handles::INVALID_RESOURCE;}
         own_geometry_[i].epoch=~u64(0);own_geometry_[i].ready=false;
     }

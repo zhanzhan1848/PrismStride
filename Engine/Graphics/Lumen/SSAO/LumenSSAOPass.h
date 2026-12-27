@@ -70,8 +70,9 @@ public:
     // The next graph build selects the legacy Trace after a candidate failure.
     static void RequestLegacyFallback();
 
-    // Only the opted-in pipeline resizes in place. Its retired output stays
-    // referenced until the graph's owning graphics submissions complete.
+    // After queue completion both persistent and transient passes may resize.
+    bool Resize(u32 width, u32 height);
+    // With work still in flight only the tracked, transient path may resize.
     bool Resize(rendergraph::RenderGraph& graph, u32 width, u32 height);
     bool IsTransientRequested() const { return transient_requested_; }
     bool HasSubmittedFilter() const { return filter_submitted_; }
@@ -90,7 +91,8 @@ private:
     void CreateDescriptorSetLayouts();
     void CreatePipelines();
     void CreateConstantBuffers();
-    void CreateLegacyTrace();
+    rhi::ResourceHandle CreateLegacyTrace(u32 width, u32 height);
+    bool ResizeTextures(u32 width, u32 height, rendergraph::RenderGraph* graph);
 
     bool transient_requested_ = false;
     bool audit_enabled_ = false;

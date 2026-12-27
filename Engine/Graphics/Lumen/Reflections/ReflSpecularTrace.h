@@ -37,6 +37,7 @@ public:
     ~ReflSpecularTracePass();
 
     bool Initialize(rhi::RHIDeviceBase* device, u32 width, u32 height);
+    bool Resize(u32 width, u32 height);
     void Shutdown();
     bool IsInitialized() const { return initialized_; }
 

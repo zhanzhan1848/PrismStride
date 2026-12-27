@@ -72,6 +72,7 @@ public:
     // Metal 侧尚未移植）返回 false，调用方视为模块不存在。
     bool Initialize(rhi::RHIDeviceBase* device, rhi::ShaderHandle full_screen_vs,
                     u32 render_width, u32 render_height);
+    bool Resize(u32 width, u32 height);
     void Shutdown();
 
     // M0 骨架入口：注册过程生成的渐变页（全屏 debug 覆盖）；M4 起 Editor

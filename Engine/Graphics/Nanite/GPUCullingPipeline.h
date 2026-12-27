@@ -173,6 +173,7 @@ public:
     // Set HZB System for occlusion culling
     void SetHZBSystem(class HZBSystem* hzb_system) {
         hzb_system_ = hzb_system;
+        bound_hzb_.fill(rhi::handles::INVALID_RESOURCE);
         // Rebind each slot only after the host has waited for its fence.
     }
 

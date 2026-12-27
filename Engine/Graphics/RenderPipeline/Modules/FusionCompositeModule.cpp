@@ -125,8 +125,6 @@ bool FusionCompositeModule::Initialize(RHIDeviceBase* device,
                                          ShaderHandle composite_ps,
                                          u32 render_width, u32 render_height) {
     device_ = device;
-    render_width_ = render_width;
-    render_height_ = render_height;
     vertex_shader_ = composite_vs;
 
     // Vulkan needs an explicit Sampler descriptor (Metal uses implicit samplers).
@@ -178,17 +176,7 @@ bool FusionCompositeModule::Initialize(RHIDeviceBase* device,
             }
         }
 
-        // Full-res indirect output.  SPGI and material data contain thin
-        // receiver geometry that cannot survive an unguided half-res resolve.
-        // DDGI itself remains half-res and is linearly sampled as low-frequency
-        // lighting by the fragment shader.
-        TextureDesc indDesc{};
-        indDesc.size = {render_width, render_height, 1};
-        indDesc.format = DataFormat::RGBA16_Float;
-        indDesc.usage = TextureUsage::ShaderResource | TextureUsage::RenderTarget |
-                        TextureUsage::CopySource;  // TEMP: IND_STATS readback
-        for (int i = 0; i < 3; ++i)
-            indirect_output_[i] = device->CreateTexture(indDesc);
+        if (!Resize(render_width, render_height)) return false;
 
         if (composite_vs != handles::INVALID_SHADER && indirect_ps != handles::INVALID_SHADER) {
             GraphicsPipelineDesc pd{};
@@ -245,14 +233,6 @@ bool FusionCompositeModule::Initialize(RHIDeviceBase* device,
 
         for (int i = 0; i < 3; ++i)
             composite_ds_[i] = device->CreateDescriptorSet({composite_set_layout_});
-
-        // Full-res output (BGRA8_UNorm)
-        TextureDesc outDesc{};
-        outDesc.size = {render_width, render_height, 1};
-        outDesc.format = DataFormat::RGBA16_Float;  // HDR — FinalBlit does tonemap
-        outDesc.usage = TextureUsage::ShaderResource | TextureUsage::RenderTarget;
-        for (int i = 0; i < 3; ++i)
-            fusion_output_[i] = device->CreateTexture(outDesc);
 
         // Volume identity texture: 1x1 RGBA16_Float = (0,0,0,1)
         // transmittance=1 means scene passes through unchanged when no volume effect
@@ -348,11 +328,26 @@ bool FusionCompositeModule::Initialize(RHIDeviceBase* device,
 }
 
 void FusionCompositeModule::Shutdown() {
+    ReleaseScreenTargets();
     for (auto& params : environment_params_) {
         if (device_ && params != handles::INVALID_RESOURCE)
             device_->DestroyBuffer(params);
         params = handles::INVALID_RESOURCE;
     }
+    if (device_ && volume_identity_tex_ != handles::INVALID_RESOURCE) {
+        device_->DestroyTexture(volume_identity_tex_);
+        volume_identity_tex_ = handles::INVALID_RESOURCE;
+    }
+}
+
+void FusionCompositeModule::ReleaseScreenTargets() {
+    for (auto* ring : {&indirect_output_, &fusion_output_}) {
+        for (auto& texture : *ring) {
+            if (texture != handles::INVALID_RESOURCE) device_->DestroyTexture(texture);
+            texture = handles::INVALID_RESOURCE;
+        }
+    }
+    render_width_ = render_height_ = 0;
     for (auto& source : roi_audit_sources_) {
         if (device_ && source.staging!=handles::INVALID_RESOURCE)
             device_->DestroyBuffer(source.staging);
@@ -363,20 +358,12 @@ void FusionCompositeModule::Shutdown() {
             roi_audit_composite_bound_[slot][binding] = handles::INVALID_RESOURCE;
         roi_audit_composite_bound_frame_[slot] = 0;
         roi_audit_composite_bound_valid_[slot] = false;
+        environment_audit_frame_[slot] = ~u32(0);
     }
     roi_audit_queued_=roi_audit_dumped_=false;
     for (auto& valid : roi_audit_indirect_bound_valid_) valid=false;
-    if (device_ && volume_identity_tex_ != handles::INVALID_RESOURCE) {
-        device_->DestroyTexture(volume_identity_tex_);
-        volume_identity_tex_ = handles::INVALID_RESOURCE;
-    }
-    for (auto& staging : async_stats_staging_) {
-        if (device_ && staging != handles::INVALID_RESOURCE) {
-            device_->DestroyBuffer(staging);
-            staging = handles::INVALID_RESOURCE;
-        }
-    }
-    for (auto* ring : {&primary_stats_staging_, &fusion_stats_staging_, &ddgi_stats_staging_}) {
+    for (auto* ring : {&async_stats_staging_, &primary_stats_staging_, &fusion_stats_staging_,
+                       &ddgi_stats_staging_, &spgi_stats_staging_}) {
         for (auto& staging : *ring) {
             if (device_ && staging != handles::INVALID_RESOURCE) {
                 device_->DestroyBuffer(staging);
@@ -384,6 +371,31 @@ void FusionCompositeModule::Shutdown() {
             }
         }
     }
+}
+
+bool FusionCompositeModule::Resize(u32 width, u32 height) {
+    if (!device_ || !width || !height) return false;
+    if (render_width_ == width && render_height_ == height) return true;
+    ReleaseScreenTargets();
+
+    // Keep thin SPGI receivers at full resolution through both HDR passes.
+    TextureDesc composite{};
+    composite.size = {width, height, 1};
+    composite.format = DataFormat::RGBA16_Float;
+    composite.usage = TextureUsage::ShaderResource | TextureUsage::RenderTarget;
+    auto indirect = composite;
+    indirect.usage = indirect.usage | TextureUsage::CopySource;
+    for (u32 i = 0; i < 3; ++i) {
+        indirect_output_[i] = device_->CreateTexture(indirect);
+        fusion_output_[i] = device_->CreateTexture(composite);
+        if (indirect_output_[i] == handles::INVALID_RESOURCE || fusion_output_[i] == handles::INVALID_RESOURCE) {
+            ReleaseScreenTargets();
+            return false;
+        }
+    }
+    render_width_ = width;
+    render_height_ = height;
+    return true;
 }
 
 // ============================================================================
@@ -1416,7 +1428,7 @@ FusionOutputs FusionCompositeModule::AddPasses(rendergraph::RenderGraph& graph, 
                         }
                     }
 
-                    // 2) 惰性建本槽 readback 缓冲（尺寸固定——诊断门不做 resize 跟踪）。
+                    // 2) 惰性建本槽 readback 缓冲，尺寸变化时随输出释放。
                     auto ensureStaging = [&](rhi::ResourceHandle& slot) {
                         if (slot == handles::INVALID_RESOURCE) {
                             BufferDesc bd{};

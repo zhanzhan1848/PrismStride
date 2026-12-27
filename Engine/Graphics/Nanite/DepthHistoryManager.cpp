@@ -38,9 +38,9 @@ bool DepthHistoryManager::Initialize(rhi::RHIDeviceBase* device, const Config& c
     device_ = device;
     config_ = config;
 
-    if (config_.buffer_count < 2 || config_.buffer_count > 4) {
+    if (config_.buffer_count < 2 || config_.buffer_count > depth_buffers_.size()) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[DepthHistoryManager] Invalid buffer count: " << config_.buffer_count
-                  << " (must be 2-4)" << std::endl;
+                  << " (must be 2-" << depth_buffers_.size() << ")" << std::endl;
         return false;
     }
 
@@ -58,41 +58,50 @@ bool DepthHistoryManager::Initialize(rhi::RHIDeviceBase* device, const Config& c
     return true;
 }
 
+void DepthHistoryManager::ReleaseTextures() {
+    for (auto& buffer : depth_buffers_) {
+        if (buffer.texture != rhi::handles::INVALID_RESOURCE) device_->DestroyTexture(buffer.texture);
+        buffer = {};
+    }
+    current_write_index_ = 0;
+}
+
+bool DepthHistoryManager::Resize(u32 width, u32 height) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    ReleaseTextures();
+    config_.width = width;
+    config_.height = height;
+    return CreateDepthResources();
+}
+
 void DepthHistoryManager::Shutdown() {
-    if (!initialized_) return;
+    if (!device_) return;
 
     std::lock_guard<std::mutex> lock(mutex_);
 
-    if (device_) {
-        for (auto& depth_buffer : depth_buffers_) {
-            depth_buffer.texture = rhi::handles::INVALID_RESOURCE;
-            depth_buffer.frame_index = 0xFFFFFFFF;
-            depth_buffer.is_valid = false;
-        }
+    ReleaseTextures();
 
-        if (depth_copy_pipeline_ != rhi::handles::INVALID_PIPELINE)
-            device_->DestroyPipeline(depth_copy_pipeline_);
-        if (depth_copy_layout_ != rhi::handles::INVALID_PIPELINE_LAYOUT)
-            device_->DestroyPipelineLayout(depth_copy_layout_);
-        if (depth_copy_ds_layout_ != rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT)
-            device_->DestroyDescriptorSetLayout(depth_copy_ds_layout_);
-        for (u32 s = 0; s < kCopySetSlots; ++s) {
-            if (depth_copy_ds_[s] != rhi::handles::INVALID_DESCRIPTOR_SET)
-                device_->DestroyDescriptorSet(depth_copy_ds_[s]);
-            depth_copy_ds_[s] = rhi::handles::INVALID_DESCRIPTOR_SET;
-        }
-        if (depth_copy_cb_ != rhi::handles::INVALID_RESOURCE)
-            device_->DestroyBuffer(depth_copy_cb_);
-
-        depth_copy_pipeline_ = rhi::handles::INVALID_PIPELINE;
-        depth_copy_layout_ = rhi::handles::INVALID_PIPELINE_LAYOUT;
-        depth_copy_ds_layout_ = rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
-        for (u32 s = 0; s < kCopySetSlots; ++s) depth_copy_ds_[s] = rhi::handles::INVALID_DESCRIPTOR_SET;
-        depth_copy_cb_ = rhi::handles::INVALID_RESOURCE;
+    if (depth_copy_pipeline_ != rhi::handles::INVALID_PIPELINE)
+        device_->DestroyPipeline(depth_copy_pipeline_);
+    if (depth_copy_layout_ != rhi::handles::INVALID_PIPELINE_LAYOUT)
+        device_->DestroyPipelineLayout(depth_copy_layout_);
+    if (depth_copy_ds_layout_ != rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT)
+        device_->DestroyDescriptorSetLayout(depth_copy_ds_layout_);
+    for (u32 s = 0; s < kCopySetSlots; ++s) {
+        if (depth_copy_ds_[s] != rhi::handles::INVALID_DESCRIPTOR_SET)
+            device_->DestroyDescriptorSet(depth_copy_ds_[s]);
+        depth_copy_ds_[s] = rhi::handles::INVALID_DESCRIPTOR_SET;
     }
+    if (depth_copy_cb_ != rhi::handles::INVALID_RESOURCE)
+        device_->DestroyBuffer(depth_copy_cb_);
+
+    depth_copy_pipeline_ = rhi::handles::INVALID_PIPELINE;
+    depth_copy_layout_ = rhi::handles::INVALID_PIPELINE_LAYOUT;
+    depth_copy_ds_layout_ = rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
+    depth_copy_cb_ = rhi::handles::INVALID_RESOURCE;
 
     initialized_ = false;
-    current_write_index_ = 0;
+    device_ = nullptr;
 }
 
 bool DepthHistoryManager::CreateDepthResources() {

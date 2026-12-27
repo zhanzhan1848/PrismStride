@@ -520,19 +520,6 @@ bool FluidRenderPass::CreateResources() {
         particle_buffers_[slot] = device_->CreateBuffer(particleDesc);
         if (particle_buffers_[slot] == handles::INVALID_RESOURCE) return false;
 
-        const u32 tilesX = (render_width_ + kTileSize - 1) / kTileSize;
-        const u32 tilesY = (render_height_ + kTileSize - 1) / kTileSize;
-        BufferDesc tileRangesDesc{};
-        tileRangesDesc.size = u64(tilesX) * tilesY * sizeof(GpuTileRange);
-        tileRangesDesc.type = BufferType::Structured;
-        tileRangesDesc.usage = GPUMemoryUsage::Dynamic;
-        tileRangesDesc.memoryUsage = GPUMemoryUsage::Dynamic;
-        tileRangesDesc.bindFlags = static_cast<u32>(BufferUsageFlags::Storage);
-        tileRangesDesc.structured.elementCount = tilesX * tilesY;
-        tileRangesDesc.structured.elementStride = sizeof(GpuTileRange);
-        tile_range_buffers_[slot] = device_->CreateBuffer(tileRangesDesc);
-        if (tile_range_buffers_[slot] == handles::INVALID_RESOURCE) return false;
-
         BufferDesc tileParticlesDesc{};
         tileParticlesDesc.size = u64(kMaxTileReferences) * sizeof(u32);
         tileParticlesDesc.type = BufferType::Structured;
@@ -554,9 +541,31 @@ bool FluidRenderPass::CreateResources() {
         extinctionDesc.structured.elementStride = sizeof(float);
         extinction_buffers_[slot] = device_->CreateBuffer(extinctionDesc);
         if (extinction_buffers_[slot] == handles::INVALID_RESOURCE) return false;
+    }
+    return Resize(render_width_, render_height_);
+}
 
+bool FluidRenderPass::Resize(u32 width, u32 height) {
+    const u32 tilesX = (width + kTileSize - 1) / kTileSize;
+    const u32 tilesY = (height + kTileSize - 1) / kTileSize;
+    for (u32 slot = 0; slot < kFrameSlots; ++slot) {
+        if (tile_range_buffers_[slot] != handles::INVALID_RESOURCE)
+            device_->DestroyBuffer(tile_range_buffers_[slot]);
+        BufferDesc tileRangesDesc{};
+        tileRangesDesc.size = u64(tilesX) * tilesY * sizeof(GpuTileRange);
+        tileRangesDesc.type = BufferType::Structured;
+        tileRangesDesc.usage = GPUMemoryUsage::Dynamic;
+        tileRangesDesc.memoryUsage = GPUMemoryUsage::Dynamic;
+        tileRangesDesc.bindFlags = static_cast<u32>(BufferUsageFlags::Storage);
+        tileRangesDesc.structured.elementCount = tilesX * tilesY;
+        tileRangesDesc.structured.elementStride = sizeof(GpuTileRange);
+        tile_range_buffers_[slot] = device_->CreateBuffer(tileRangesDesc);
+        if (tile_range_buffers_[slot] == handles::INVALID_RESOURCE) return false;
+
+        if (output_textures_[slot] != handles::INVALID_RESOURCE)
+            device_->DestroyTexture(output_textures_[slot]);
         TextureDesc outputDesc{};
-        outputDesc.size = {render_width_, render_height_, 1};
+        outputDesc.size = {width, height, 1};
         outputDesc.format = DataFormat::RGBA16_Float;
         outputDesc.type = TextureType::Texture2D;
         outputDesc.usage = TextureUsage::RenderTarget | TextureUsage::ShaderResource | TextureUsage::UnorderedAccess | TextureUsage::CopySource;
@@ -565,6 +574,8 @@ bool FluidRenderPass::CreateResources() {
         output_textures_[slot] = device_->CreateTexture(outputDesc);
         if (output_textures_[slot] == handles::INVALID_RESOURCE) return false;
     }
+    render_width_ = width;
+    render_height_ = height;
     return true;
 }
 

@@ -53,6 +53,7 @@ public:
 
     bool Initialize(rhi::RHIDeviceBase* device, u32 render_width, u32 render_height,
                     const VolumeRuntimeParams& params = {});
+    bool Resize(u32 width, u32 height);
     void Shutdown();
 
     VolumeOutput AddPass(rendergraph::RenderGraph& graph, const VolumeInputs& inputs);
@@ -64,7 +65,7 @@ private:
     void CreatePipelines();
     void CreateConstantBuffers();
     void CreateNoiseTexture();
-    void CreatePersistentBuffers();
+    void ReleaseScreenTargets();
 
     bool              initialized_{ false };
     rhi::RHIDeviceBase* device_{ nullptr };

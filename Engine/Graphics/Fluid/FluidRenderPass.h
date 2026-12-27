@@ -42,6 +42,7 @@ public:
     bool Initialize(rhi::RHIDeviceBase* device, u32 render_width, u32 render_height,
                     const FluidConfig& config = {});
     void Shutdown();
+    bool Resize(u32 width, u32 height);
     bool SetParticles(const std::vector<FluidParticle>& particles);
     bool SetVolumeGrid(const FluidVolumeGrid& volume, u32 frame_index);
     void ClearVolumeGrid();

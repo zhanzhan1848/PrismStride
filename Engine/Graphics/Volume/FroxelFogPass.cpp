@@ -229,8 +229,6 @@ bool FroxelFogPass::Initialize(RHIDeviceBase* device, u32 render_width, u32 rend
                                 const FroxelGridConfig& config) {
     if (initialized_) return true;
     device_ = device;
-    render_width_ = render_width;
-    render_height_ = render_height;
     config_ = config;
 
     CreateDescriptorSetLayouts();
@@ -268,7 +266,7 @@ bool FroxelFogPass::Initialize(RHIDeviceBase* device, u32 render_width, u32 rend
     if (config_.cloud_enable > 0.0f)
         CreateCloudTexture();
     CreateFroxelTextures();
-    CreateScatterTextures();
+    if (!Resize(render_width, render_height)) return false;
 
     initialized_ = true;
 
@@ -288,6 +286,7 @@ void FroxelFogPass::Shutdown() {
             return slot.directory != handles::INVALID_RESOURCE;
         })) device_->WaitIdle();
     for (auto& slot : particle_slots_) DestroyParticleSlot(slot);
+    ReleaseScatterTextures();
     initialized_ = false;
     device_ = nullptr;
 }
@@ -806,19 +805,36 @@ void FroxelFogPass::CreateFroxelTextures() {
     }
 }
 
-void FroxelFogPass::CreateScatterTextures() {
-    u32 half_w = render_width_ / 2;
-    u32 half_h = render_height_ / 2;
-
-    for (int i = 0; i < 3; i++) {
-        TextureDesc desc{};
-        desc.size = {half_w, half_h, 1};
-        desc.format = DataFormat::RGBA16_Float;
-        desc.type = TextureType::Texture2D;
-        desc.usage = TextureUsage::ShaderResource | TextureUsage::UnorderedAccess;
-        desc.memoryUsage = GPUMemoryUsage::Static;
-        scatter_texture_[i] = device_->CreateTexture(desc);
+void FroxelFogPass::ReleaseScatterTextures() {
+    for (auto& texture : scatter_texture_) {
+        if (texture != handles::INVALID_RESOURCE) device_->DestroyTexture(texture);
+        texture = handles::INVALID_RESOURCE;
     }
+    render_width_ = render_height_ = 0;
+    has_prev_camera_ = false;
+}
+
+bool FroxelFogPass::Resize(u32 width, u32 height) {
+    if (!device_ || width < 2 || height < 2) return false;
+    if (width == render_width_ && height == render_height_) return true;
+    // The 3D froxel grid and particle atlas are independent of the 2D resolve.
+    ReleaseScatterTextures();
+    TextureDesc desc{};
+    desc.size = {width / 2, height / 2, 1};
+    desc.format = DataFormat::RGBA16_Float;
+    desc.type = TextureType::Texture2D;
+    desc.usage = TextureUsage::ShaderResource | TextureUsage::UnorderedAccess;
+    desc.memoryUsage = GPUMemoryUsage::Static;
+    for (auto& texture : scatter_texture_) {
+        texture = device_->CreateTexture(desc);
+        if (texture == handles::INVALID_RESOURCE) {
+            ReleaseScatterTextures();
+            return false;
+        }
+    }
+    render_width_ = width;
+    render_height_ = height;
+    return true;
 }
 
 // ============================================================================
@@ -1009,7 +1025,7 @@ FroxelOutput FroxelFogPass::AddPass(RenderGraph& graph, const FroxelInputs& inpu
                     {
                         const u32 marchSteps = (march_steps_override_ != 0xFFFFFFFFu)
                             ? march_steps_override_ : config_.march_steps;
-                        const float blend = temporal_enabled_ ? config_.temporal_blend : 0.0f;
+                        const float blend = temporal_enabled_ && has_prev_camera_ ? config_.temporal_blend : 0.0f;
                         fp.VolumeParams4 = {(float)marchSteps, config_.march_distance,
                                             useSpgi ? 1.0f : 0.0f, blend};
                     }

@@ -64,6 +64,8 @@ public:
 
     bool Initialize(rhi::RHIDeviceBase* device, u32 render_width, u32 render_height,
                     const SSGIParams& params = {});
+    // Call between frames after the last submission using these textures completes.
+    bool Resize(u32 width, u32 height);
     void Shutdown();
     // Recording a temporal dispatch does not yet put it on the graphics queue.
     void ResolveRecording(bool submitted);
@@ -100,7 +102,6 @@ private:
     void CreateDescriptorSetLayouts();
     void CreatePipelines();
     void CreateConstantBuffers();
-    void CreatePersistentTextures();
 
     bool              initialized_{ false };
     utl::vector<rhi::ShaderHandle> owned_shaders_;

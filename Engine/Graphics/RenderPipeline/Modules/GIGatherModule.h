@@ -94,6 +94,8 @@ public:
     bool Initialize(rhi::RHIDeviceBase* device, rhi::ShaderHandle shader,
                     u32 render_width, u32 render_height,
                     rhi::ShaderHandle glossy_source_audit_shader = rhi::handles::INVALID_SHADER);
+    // Pass the same base extent as Initialize, after all prior GPU uses complete.
+    bool Resize(u32 render_width, u32 render_height);
     void Shutdown();
 
     GIGatherOutputs AddPasses(rendergraph::RenderGraph& graph, const GIGatherInputs& inputs);
@@ -144,6 +146,8 @@ public:
     const workgroup_experiment::Receipt& GetWorkgroupReceipt() const { return workgroup_receipt_; }
 
 private:
+    bool CreateConstantBuffers();
+    void ReleaseTargets();
     PairReceipt pair_receipt_{};
     bool pair_requested_=false,pair_env_requested_=false;u64 pair_shader_hash_=0;
     rhi::ShaderHandle pair_shader_{rhi::handles::INVALID_SHADER};
@@ -248,8 +252,7 @@ private:
     u64 glossy_material_audit_bytes_{0};
     bool glossy_source_audit_enabled_{false};
     rhi::RHIDeviceBase* device_ = nullptr;
-    u32 render_width_ = 0;
-    u32 render_height_ = 0;
+    u32 gather_divisor_ = 1;
     u32 gather_width_ = 0;
     u32 gather_height_ = 0;
 
@@ -303,6 +306,7 @@ private:
     rhi::ResourceHandle out_staging_{rhi::handles::INVALID_RESOURCE};
     u64  out_staging_size_ = 0;
     u32  out_dump_frame_ = 0xFFFFFFFFu;
+    u32  out_dump_width_ = 0, out_dump_height_ = 0;
 };
 
 } // namespace prism::graphics

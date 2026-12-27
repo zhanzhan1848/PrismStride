@@ -99,7 +99,7 @@ bool WorldBounceReference::Initialize(RHIDeviceBase& device, ShaderHandle shader
     }
     if (!IsEnabled()) {Shutdown(device); return false;}
     output_desc_.type = TextureType::Texture2D;
-    output_desc_.size = {(width+spacing-1)/spacing,(height+spacing-1)/spacing,1};
+    spacing_ = spacing;
     output_desc_.format = DataFormat::RGBA16_Float;
     output_desc_.usage = TextureUsage::ShaderResource | TextureUsage::UnorderedAccess | TextureUsage::CopySource;
     output_desc_.name = "WorldBounceIrradiance";
@@ -124,9 +124,18 @@ bool WorldBounceReference::Initialize(RHIDeviceBase& device, ShaderHandle shader
             reconstruct_pipeline_ = device.CreateComputePipeline(desc);
         if (reconstruct_pipeline_ == handles::INVALID_PIPELINE) {Shutdown(device); return false;}
         reconstruct_desc_ = output_desc_;
-        reconstruct_desc_.size = {(width+3)/4,(height+3)/4,1};
         reconstruct_desc_.name = "WorldBounceReconstructed";
     }
+    if (Resize(width, height)) return true;
+    Shutdown(device);
+    return false;
+}
+
+bool WorldBounceReference::Resize(u32 width, u32 height) {
+    auto& device = *device_;
+    ReleaseReceivers(device);
+    output_desc_.size = {(width+spacing_-1)/spacing_,(height+spacing_-1)/spacing_,1};
+    reconstruct_desc_.size = {(width+3)/4,(height+3)/4,1};
     BufferDesc uniform{};
     uniform.type = BufferType::Constant;
     uniform.size = sizeof(BounceView);
@@ -140,13 +149,13 @@ bool WorldBounceReference::Initialize(RHIDeviceBase& device, ShaderHandle shader
     history.usage = history.memoryUsage = GPUMemoryUsage::Static;
     history.bindFlags = u32(BufferUsageFlags::Storage);
     cache_buffer_ = device.CreateBuffer(history);
-    if (cache_buffer_ == handles::INVALID_RESOURCE) {Shutdown(device); return false;}
+    if (cache_buffer_ == handles::INVALID_RESOURCE) return false;
     for (auto& slot : slots_) {
-        if (spacing > 16) {
+        if (spacing_ > 16) {
             slot.reconstructed = device.CreateTexture(reconstruct_desc_);
             slot.reconstruct_set = device.CreateDescriptorSet({reconstruct_set_layout_});
             if (slot.reconstructed == handles::INVALID_RESOURCE || slot.reconstruct_set == handles::INVALID_DESCRIPTOR_SET) {
-                Shutdown(device); return false;
+                return false;
             }
         }
         auto work = history;
@@ -158,14 +167,16 @@ bool WorldBounceReference::Initialize(RHIDeviceBase& device, ShaderHandle shader
         slot.texture = device.CreateTexture(output_desc_);
         slot.uniform = device.CreateBuffer(uniform);
         if (slot.set == handles::INVALID_DESCRIPTOR_SET || slot.texture == handles::INVALID_RESOURCE ||
-            (slot.uniform == handles::INVALID_RESOURCE || slot.work == handles::INVALID_RESOURCE)) {Shutdown(device); return false;}
+            (slot.uniform == handles::INVALID_RESOURCE || slot.work == handles::INVALID_RESOURCE)) return false;
     }
     PRIMAL_LOG_STREAM(Info,"Render") << "[WorldBounceReference] grid=" << output_desc_.size.x << "x"
         << output_desc_.size.y << " cosine_samples=" << samples_ << " material=owner_card direct=world_snapshot";
     return true;
 }
 
-void WorldBounceReference::Shutdown(RHIDeviceBase& device) {
+void WorldBounceReference::ReleaseReceivers(RHIDeviceBase& device) {
+    Invalidate();
+    have_camera_ = false;
     if (cache_buffer_ != handles::INVALID_RESOURCE) device.DestroyBuffer(cache_buffer_);
     cache_buffer_ = handles::INVALID_RESOURCE;
     for (auto& slot : slots_) {
@@ -177,6 +188,10 @@ void WorldBounceReference::Shutdown(RHIDeviceBase& device) {
         if (slot.work != handles::INVALID_RESOURCE) device.DestroyBuffer(slot.work);
         slot = {};
     }
+}
+
+void WorldBounceReference::Shutdown(RHIDeviceBase& device) {
+    ReleaseReceivers(device);
     if (reconstruct_pipeline_ != handles::INVALID_PIPELINE) device.DestroyPipeline(reconstruct_pipeline_);
     if (reconstruct_layout_ != handles::INVALID_PIPELINE_LAYOUT) device.DestroyPipelineLayout(reconstruct_layout_);
     if (reconstruct_set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT) device.DestroyDescriptorSetLayout(reconstruct_set_layout_);

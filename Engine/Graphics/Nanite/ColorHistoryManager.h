@@ -60,6 +60,7 @@ public:
      * @brief Shutdown and cleanup resources
      */
     void Shutdown();
+    bool Resize(u32 width, u32 height);
 
     /**
      * @brief Store current frame color buffer
@@ -104,6 +105,7 @@ public:
 
 private:
     bool CreateColorResources();
+    void ReleaseTextures();
     bool CopyColorTexture(rhi::ResourceHandle source, rhi::ResourceHandle destination,
                          rhi::RHICommandBuffer* cmd_buffer);
 

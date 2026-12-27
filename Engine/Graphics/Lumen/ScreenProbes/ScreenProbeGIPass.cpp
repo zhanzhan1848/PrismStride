@@ -281,24 +281,10 @@ bool ScreenProbeGIPass::Initialize(RHIDeviceBase* device,
 
     device_ = device;
     params_ = params;
-    render_width_ = render_width;
-    render_height_ = render_height;
-
-    // Compute probe grid dimensions
-    grid_width_ = 1 + (render_width - 1) / params_.downsample_factor;
-    grid_height_ = 1 + (render_height - 1) / params_.downsample_factor;
-    if (u64(grid_width_) * grid_height_ > std::numeric_limits<u32>::max() / 4u) return false;
-
     // SPGI probe-distribution plan（P0-P4）: env 旋钮快照。tier3 是 Vulkan
     // pilot——Metal 旧链无 compact/lightvar 通道，强制回退棋盘两档语义。
-    const u32 tiles = grid_width_ * grid_height_;
     tier3_enabled_ = SpgiPlanEnvU32("PRIMAL_SPGI_TIER3", 0) != 0 &&
                      device_->GetPlatform() == RHIPlatform::Vulkan;
-    slot_count_ = tier3_enabled_ ? tiles * 4u : tiles;
-    const u32 capDefault = tiles * 2u;
-    radiance_capacity_ = tier3_enabled_
-        ? std::min(slot_count_, std::max(SpgiPlanEnvU32("PRIMAL_SPGI_TIER3_CAP", capDefault), tiles))
-        : tiles;
     const u32 lightVarTopK = SpgiPlanEnvU32("PRIMAL_SPGI_LIGHTVAR_TOPK", 512);
     light_var_enabled_ = tier3_enabled_ && lightVarTopK > 0;
     tier_rays_enabled_ = tier3_enabled_ && SpgiPlanEnvU32("PRIMAL_SPGI_TIER_RAYS", 0) != 0;
@@ -312,10 +298,7 @@ bool ScreenProbeGIPass::Initialize(RHIDeviceBase* device,
         light_var_enabled_ = false;
         tier_rays_enabled_ = false;
     }
-    slot_count_ = tier3_enabled_ ? tiles * 4u : tiles;
-    radiance_capacity_ = tier3_enabled_
-        ? std::min(slot_count_, std::max(SpgiPlanEnvU32("PRIMAL_SPGI_TIER3_CAP", capDefault), tiles))
-        : tiles;
+    if (!SetGridSize(render_width, render_height, params.downsample_factor)) return false;
 
     if (!CreateProbeStorage()) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[ScreenProbeGI] GPU probe storage initialization failed";
@@ -326,7 +309,10 @@ bool ScreenProbeGIPass::Initialize(RHIDeviceBase* device,
     CreateDescriptorSetLayouts();
     CreatePipelines();
     CreateConstantBuffers();
-    CreateBuffers();
+    if (!CreateBuffers()) {
+        Shutdown();
+        return false;
+    }
     CreateRadianceCascade();
 
     initialized_ = true;
@@ -355,7 +341,7 @@ bool ScreenProbeGIPass::Initialize(RHIDeviceBase* device,
 }
 
 void ScreenProbeGIPass::Shutdown() {
-    if (!initialized_ || !device_) return;
+    if (!device_) return;
     initialized_ = false;
     ReleasePassHandles<&RHIDeviceBase::DestroyDescriptorSet, handles::INVALID_DESCRIPTOR_SET>(
         *device_, place_ds_, trace_ds_, hzb_trace_ds_, sdf_trace_ds_, finalize_ds_, avg_ds_, temporal_ds_,
@@ -1223,6 +1209,36 @@ static void SpgiStageMark(u32 frameIdx, const char* stage) {
     }
 }
 
+bool ScreenProbeGIPass::SetGridSize(u32 width, u32 height, u32 spacing) {
+    render_width_ = width;
+    render_height_ = height;
+    params_.downsample_factor = spacing;
+    grid_width_ = 1 + (width - 1) / spacing;
+    grid_height_ = 1 + (height - 1) / spacing;
+    if (u64(grid_width_) * grid_height_ > std::numeric_limits<u32>::max() / 4u) return false;
+    const u32 tiles = grid_width_ * grid_height_;
+    slot_count_ = tier3_enabled_ ? tiles * 4u : tiles;
+    radiance_capacity_ = tier3_enabled_
+        ? std::min(slot_count_, std::max(SpgiPlanEnvU32("PRIMAL_SPGI_TIER3_CAP", tiles * 2u), tiles))
+        : tiles;
+    return true;
+}
+
+// The pipeline drained all three slots. Keep the world radiance cascade,
+// descriptor layouts and pipelines while replacing the screen lattice.
+bool ScreenProbeGIPass::Resize(u32 width, u32 height, u32 spacing) {
+    if (!SetGridSize(width, height, spacing)) return false;
+    ReleaseProbeStorage();
+    ReleasePassHandles<&RHIDeviceBase::DestroyTexture, handles::INVALID_RESOURCE>(
+        *device_, output_texture_, output_texture_filtered_);
+    ReleasePassHandles<&RHIDeviceBase::DestroyBuffer, handles::INVALID_RESOURCE>(
+        *device_, slot_to_compact_buffer_, compact_list_buffer_, compact_stats_buffer_,
+        lightvar_state_buffer_, lightvar_mask_buffer_, lightvar_stats_buffer_, zero_buffer_);
+    if (!CreateProbeStorage() || !CreateOutputs() || !CreateCompactionBuffers()) return false;
+    RequestTemporalReset();
+    return true;
+}
+
 bool ScreenProbeGIPass::CreateProbeStorage() {
     const u32 probeCount = slot_count_;
     const u32 radianceProbes = radiance_capacity_;
@@ -1313,7 +1329,7 @@ void ScreenProbeGIPass::ReleaseProbeStorage() {
     release(probe_opensky_buffer_);
 }
 
-void ScreenProbeGIPass::CreateBuffers() {
+bool ScreenProbeGIPass::CreateBuffers() {
     // P2: tier3 lays probes out as tile*4 slots; radiance arrays are sized
     // by the compacted capacity (not the full slot grid — the 4× radiance
     // expansion is exactly what the plan rejects).
@@ -1388,27 +1404,7 @@ void ScreenProbeGIPass::CreateBuffers() {
         denoise_cb_[i] = device_->CreateBuffer(desc);
     }
 
-    // Output texture: full-resolution RGBA16_Float (raw Gather output)
-    {
-        TextureDesc desc{};
-        desc.size = {render_width_, render_height_, 1};
-        desc.format = DataFormat::RGBA16_Float;
-        desc.type = TextureType::Texture2D;
-        desc.usage = TextureUsage::ShaderResource | TextureUsage::UnorderedAccess;
-        output_texture_ = device_->CreateTexture(desc);
-        device_->PrimeTextureLayout(output_texture_);  // P0-B 首帧 priming
-    }
-
-    // Filtered output texture: full-resolution RGBA16_Float (Denoise output)
-    {
-        TextureDesc desc{};
-        desc.size = {render_width_, render_height_, 1};
-        desc.format = DataFormat::RGBA16_Float;
-        desc.type = TextureType::Texture2D;
-        desc.usage = TextureUsage::ShaderResource | TextureUsage::UnorderedAccess;
-        output_texture_filtered_ = device_->CreateTexture(desc);
-        device_->PrimeTextureLayout(output_texture_filtered_);  // P0-B 首帧 priming
-    }
+    if (!CreateOutputs()) return false;
 
     // Dummy buffer for Metal validation when surface cache is unavailable
     {
@@ -1439,6 +1435,25 @@ void ScreenProbeGIPass::CreateBuffers() {
         device_->PrimeTextureLayout(dummy_texture_2d_);  // P0-B 首帧 priming
     }
 
+    return CreateCompactionBuffers();
+}
+
+bool ScreenProbeGIPass::CreateOutputs() {
+    TextureDesc desc{};
+    desc.size = {render_width_, render_height_, 1};
+    desc.format = DataFormat::RGBA16_Float;
+    desc.type = TextureType::Texture2D;
+    desc.usage = TextureUsage::ShaderResource | TextureUsage::UnorderedAccess;
+    for (auto* output : {&output_texture_, &output_texture_filtered_}) {
+        *output = device_->CreateTexture(desc);
+        if (*output == handles::INVALID_RESOURCE) return false;
+        device_->PrimeTextureLayout(*output);
+    }
+    return true;
+}
+
+bool ScreenProbeGIPass::CreateCompactionBuffers() {
+    const u32 probeCount = slot_count_;
     // --- P2/P3 (Vulkan pilot): compaction maps + lightvar state ---
     if (tier3_enabled_) {
         const u32 tiles = grid_width_ * grid_height_;
@@ -1529,7 +1544,12 @@ void ScreenProbeGIPass::CreateBuffers() {
                 }
             }
         }
+        return slot_to_compact_buffer_ != handles::INVALID_RESOURCE && compact_list_buffer_ != handles::INVALID_RESOURCE &&
+               compact_stats_buffer_ != handles::INVALID_RESOURCE && zero_buffer_ != handles::INVALID_RESOURCE &&
+               (!light_var_enabled_ || (lightvar_state_buffer_ != handles::INVALID_RESOURCE &&
+                lightvar_mask_buffer_ != handles::INVALID_RESOURCE && lightvar_stats_buffer_ != handles::INVALID_RESOURCE));
     }
+    return true;
 }
 
 // ============================================================================

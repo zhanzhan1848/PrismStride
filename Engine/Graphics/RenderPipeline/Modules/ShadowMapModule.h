@@ -65,6 +65,7 @@ class ShadowMapModule {
 public:
     bool Initialize(rhi::RHIDeviceBase* device, nanite::GPUDrivenDrawPipeline* gpu_draw_pipeline,
                     u32 render_width, u32 render_height, u32 num_instances, u32 max_clusters);
+    bool Resize(u32 width, u32 height);
     void Shutdown();
 
     // Must call after Initialize(). Accepts a pre-compiled compute shader for shadow filtering.
@@ -82,7 +83,7 @@ public:
     bool IsVSMEnabled() const { return vsm_enabled_; }
 
 private:
-    bool InitializeShadowFilterPipeline();
+    void ReleaseFilterTargets();
     math::m4x4 ComputeCascadeVP(math::v3 lightDir, math::v3 cameraPos,
                                 float orthoExtent, u32 shadowMapSize,
                                 const ShadowMapInputs& inputs, u32 cascade,

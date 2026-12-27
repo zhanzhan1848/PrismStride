@@ -214,15 +214,13 @@ bool VolumePass::Initialize(RHIDeviceBase* device, u32 render_width, u32 render_
     if (initialized_) return true;
 
     device_ = device;
-    render_width_ = render_width;
-    render_height_ = render_height;
     params_ = params;
 
     CreateDescriptorSetLayouts();
     CreatePipelines();
     CreateConstantBuffers();
     CreateNoiseTexture();
-    CreatePersistentBuffers();
+    if (!Resize(render_width, render_height)) return false;
 
     initialized_ = true;
 
@@ -235,6 +233,7 @@ bool VolumePass::Initialize(RHIDeviceBase* device, u32 render_width, u32 render_
 
 void VolumePass::Shutdown() {
     if (!initialized_) return;
+    ReleaseScreenTargets();
     initialized_ = false;
     device_ = nullptr;
 }
@@ -445,10 +444,23 @@ void VolumePass::CreateNoiseTexture() {
     PRIMAL_LOG_STREAM(Info, "Engine") << "[VolumePass] Noise texture created and uploaded (128^3, FBM Worley)" << std::endl;
 }
 
-void VolumePass::CreatePersistentBuffers() {
-    u32 half_w = render_width_ / 2;
-    u32 half_h = render_height_ / 2;
-    u32 pixelCount = half_w * half_h;
+void VolumePass::ReleaseScreenTargets() {
+    for (u32 i = 0; i < 3; ++i) {
+        if (density_accum_buffer_[i] != handles::INVALID_RESOURCE) device_->DestroyBuffer(density_accum_buffer_[i]);
+        if (transmittance_log_buffer_[i] != handles::INVALID_RESOURCE) device_->DestroyBuffer(transmittance_log_buffer_[i]);
+        if (scatter_texture_[i] != handles::INVALID_RESOURCE) device_->DestroyTexture(scatter_texture_[i]);
+        density_accum_buffer_[i] = transmittance_log_buffer_[i] = scatter_texture_[i] = handles::INVALID_RESOURCE;
+    }
+    render_width_ = render_height_ = 0;
+}
+
+bool VolumePass::Resize(u32 width, u32 height) {
+    if (!device_ || width < 2 || height < 2) return false;
+    if (width == render_width_ && height == render_height_) return true;
+    ReleaseScreenTargets();
+    const u32 half_w = width / 2;
+    const u32 half_h = height / 2;
+    const u64 pixelCount = u64(half_w) * half_h;
 
     for (int i = 0; i < 3; i++) {
         {
@@ -478,7 +490,16 @@ void VolumePass::CreatePersistentBuffers() {
             desc.memoryUsage = GPUMemoryUsage::Static;
             scatter_texture_[i] = device_->CreateTexture(desc);
         }
+        if (density_accum_buffer_[i] == handles::INVALID_RESOURCE ||
+            transmittance_log_buffer_[i] == handles::INVALID_RESOURCE ||
+            scatter_texture_[i] == handles::INVALID_RESOURCE) {
+            ReleaseScreenTargets();
+            return false;
+        }
     }
+    render_width_ = width;
+    render_height_ = height;
+    return true;
 }
 
 // ============================================================================

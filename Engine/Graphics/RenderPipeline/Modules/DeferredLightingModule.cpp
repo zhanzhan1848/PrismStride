@@ -107,8 +107,6 @@ bool DeferredLightingModule::Initialize(RHIDeviceBase* device,
     device_ = device;
     vertex_shader_ = vertex_shader;
     pixel_shader_ = pixel_shader;
-    render_width_ = render_width;
-    render_height_ = render_height;
 
     // Descriptor set layout: matches fragmentLighting_gpuDriven shader signature
     // buffer(0)=ViewData, buffer(1)=SceneData, texture(2-6,9), sampler(8).
@@ -219,36 +217,7 @@ bool DeferredLightingModule::Initialize(RHIDeviceBase* device,
         probe_depth_dummy_ = device->CreateBuffer(dummyDesc);
     }
 
-    // Triple-buffered output textures (RGBA16_Float for HDR)
-    // T4.6.5 part 24.3 (B5 fix): CopySource required because the output is
-    // blitted FROM into ColorHistoryManager each frame
-    // (ColorHistoryManager::CopyColorTexture at line 225). Without
-    // TRANSFER_SRC_BIT, vkCmdBlitImage triggers
-    // VUID-vkCmdBlitImage-srcImage-00219.
-    TextureDesc outputDesc{};
-    outputDesc.size = {render_width, render_height, 1};
-    outputDesc.format = DataFormat::RGBA16_Float;
-    outputDesc.usage = TextureUsage::RenderTarget | TextureUsage::ShaderResource | TextureUsage::CopySource;
-    if (screen_sun_cache_ && !screen_sun_audit_)
-        outputDesc.usage = outputDesc.usage | TextureUsage::UnorderedAccess;
-    outputDesc.memoryUsage = GPUMemoryUsage::Static;
-    for (int i = 0; i < 3; ++i) {
-        output_textures_[i] = device->CreateTexture(outputDesc);
-        // MRT2 EnvironmentSpecular 附件：Vulkan/D3D12 同形（deferred frag 的
-        // location 1 输出走同一 20-binding flat set；Metal 原生 MRT 同形）。
-        if (device->GetPlatform() == RHIPlatform::Vulkan ||
-            device->GetPlatform() == RHIPlatform::Metal ||
-            device->GetPlatform() == RHIPlatform::D3D12)
-            environment_textures_[i] = device->CreateTexture(outputDesc);
-        if ((device->GetPlatform() == RHIPlatform::Vulkan ||
-            device->GetPlatform() == RHIPlatform::Metal ||
-             device->GetPlatform() == RHIPlatform::D3D12) &&
-            environment_textures_[i] == handles::INVALID_RESOURCE) {
-            PRIMAL_LOG_STREAM(Error, "Render") << "[DeferredLighting] Environment attachment allocation failed" << std::endl;
-            Shutdown();
-            return false;
-        }
-    }
+    if (!Resize(render_width, render_height)) return false;
 
     // Triple-buffered constant buffers
     // T4.6.5 part 24.4 (B1 fix): type=Constant required so VulkanBuffer
@@ -511,6 +480,12 @@ void DeferredLightingModule::Shutdown() {
         if (device_ && buffer != handles::INVALID_RESOURCE) device_->DestroyBuffer(buffer);
         buffer = handles::INVALID_RESOURCE;
     }
+    ReleaseScreenTargets();
+}
+
+void DeferredLightingModule::ReleaseScreenTargets() {
+    // The phase and audit buffers are indexed by pixel. The fixed-capacity
+    // miss list survives a resize and receives a fresh header on dispatch.
     screen_sun_fast_used_ = {};
     for (auto& buffer : screen_sun_audit_buffers_) {
         if (device_ && buffer != handles::INVALID_RESOURCE) device_->DestroyBuffer(buffer);
@@ -522,12 +497,45 @@ void DeferredLightingModule::Shutdown() {
     }
     screen_sun_bindings_ = {};
     last_screen_sun_camera_valid_ = false;
-    for (auto& environment : environment_textures_) {
-        if (device_ && environment != handles::INVALID_RESOURCE)
-            device_->DestroyTexture(environment);
-        environment = handles::INVALID_RESOURCE;
+    last_bound_ssao_.fill(handles::INVALID_RESOURCE);
+    for (auto* ring : {&output_textures_, &environment_textures_}) {
+        for (auto& texture : *ring) {
+            if (texture != handles::INVALID_RESOURCE) device_->DestroyTexture(texture);
+            texture = handles::INVALID_RESOURCE;
+        }
     }
-    // Resources are owned by the device; nothing else to clean up
+    render_width_ = render_height_ = 0;
+}
+
+bool DeferredLightingModule::Resize(u32 width, u32 height) {
+    if (!device_ || !width || !height) return false;
+    if (render_width_ == width && render_height_ == height) return true;
+    ReleaseScreenTargets();
+
+    const auto platform = device_->GetPlatform();
+    const bool mrt = platform == RHIPlatform::Vulkan || platform == RHIPlatform::Metal ||
+                     platform == RHIPlatform::D3D12;
+    // ColorHistoryManager blits from this HDR attachment every frame.
+    TextureDesc desc{};
+    desc.size = {width, height, 1};
+    desc.format = DataFormat::RGBA16_Float;
+    desc.usage = TextureUsage::RenderTarget | TextureUsage::ShaderResource | TextureUsage::CopySource;
+    if (screen_sun_cache_ && !screen_sun_audit_)
+        desc.usage = desc.usage | TextureUsage::UnorderedAccess;
+    desc.memoryUsage = GPUMemoryUsage::Static;
+    for (u32 i = 0; i < 3; ++i) {
+        output_textures_[i] = device_->CreateTexture(desc);
+        if (mrt) environment_textures_[i] = device_->CreateTexture(desc);
+        if (output_textures_[i] == handles::INVALID_RESOURCE ||
+            (mrt && environment_textures_[i] == handles::INVALID_RESOURCE)) {
+            PRIMAL_LOG_STREAM(Error, "Render") << "[DeferredLighting] Attachment allocation failed";
+            ReleaseScreenTargets();
+            return false;
+        }
+    }
+    render_width_ = width;
+    render_height_ = height;
+    return true;
 }
 
 bool DeferredLightingModule::ScreenSunKey::Matches(const ScreenSunKey& other) const {

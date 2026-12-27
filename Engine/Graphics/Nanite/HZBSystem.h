@@ -112,6 +112,8 @@ public:
      * @brief Update HZB configuration (rebuilds resources)
      */
     bool UpdateConfig(const Config& new_config);
+    // All referencing frame slots must have retired.
+    bool Resize(u32 width, u32 height);
 
 private:
     friend class VisibilityBufferSystem;

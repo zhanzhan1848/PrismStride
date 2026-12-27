@@ -1673,7 +1673,11 @@ void StandardRenderPipeline::SetViewportSize(u32 width, u32 height) {
     }();
     const u32 newWidth = static_cast<u32>(width * settings_.quality.render_scale * s_renderScaleEnv);
     const u32 newHeight = static_cast<u32>(height * settings_.quality.render_scale * s_renderScaleEnv);
-    if (newWidth != render_width_ || newHeight != render_height_) viewport_size_changed_ = true;
+    if (newWidth != render_width_ || newHeight != render_height_ ||
+        width != logical_width_ || height != logical_height_) {
+        viewport_size_changed_ = true;
+        if (subsystems_initialized_ && product_world_gi_ && world_lights_enabled_) resize_world_view_ = true;
+    }
     logical_width_ = width;
     logical_height_ = height;
     render_width_ = newWidth;
@@ -2697,6 +2701,99 @@ bool StandardRenderPipeline::NeedsScreenSpaceAO() const {
            (std::getenv("LUMEN_COMPARE_DIR") && lumencompare::Selected("LumenSSAO"));
 }
 
+struct GatherBase {
+    u32 width, height;
+    bool fromRender;
+};
+
+static GatherBase GatherDimensions(u32 w, u32 h, u32 logicalW, u32 logicalH) {
+    // DDGI gather 的像素预算同样按逻辑视口派生：render_scale 是光栅超采样
+    // 旋钮，而 gather 着色器用 uv × textureSize(gbuffer) 采样接收面，本来
+    // 就与源分辨率解耦。PRIMAL_DDGI_GATHER_BASE=render 可回到旧行为。
+    static const bool s_gatherRenderBase = [] {
+        const char* e = std::getenv("PRIMAL_DDGI_GATHER_BASE");
+        return e && std::strcmp(e, "render") == 0;
+    }();
+    static const u32 s_gatherBaseDiv = [] {
+        const char* e = std::getenv("PRIMAL_DDGI_GATHER_BASE_DIV");
+        // Default 2 => gather grid = ceil(logical/2)/2 = 320x180 at 720p
+        // logical. Measured on the user's SponzaTangentFrames + measured
+        // geometry profile: 9.5 ms vs 19.5 (div 1) vs 66 (render base),
+        // image delta 0.26-0.94% mean. PRIMAL_DDGI_GATHER_BASE_DIV=1
+        // restores the 640x360 grid, =render restores the old 1280x720.
+        const long v = e ? std::atol(e) : 2;
+        return static_cast<u32>(v >= 1 && v <= 4 ? v : 1);
+    }();
+    const u32 gatherBaseW = (s_gatherRenderBase ? w : (logicalW ? logicalW : w)) / s_gatherBaseDiv;
+    const u32 gatherBaseH = (s_gatherRenderBase ? h : (logicalH ? logicalH : h)) / s_gatherBaseDiv;
+    return {gatherBaseW, gatherBaseH, s_gatherRenderBase};
+}
+
+static u32 ScreenProbeSpacing(u32 width, u32 logicalWidth, u32 spacing) {
+    // Probe spacing is a SCREEN-SPACE quality metric, so it must be measured
+    // in logical pixels, not render pixels. render_scale is a raster
+    // supersampling knob (High/Ultra = 2.0); feeding it the raw spacing made
+    // the probe grid scale with the supersample factor (320x180 probes
+    // instead of 160x90 at 720p logical) and cost 19.1ms of a 110ms frame.
+    // The place kernel multiplies the grid index by this spacing in render
+    // texels, so scaling it here keeps placement covering the full screen
+    // while restoring the 1280x720-tuned probe density.
+    // PRIMAL_SPGI_SPACING_MODE=render restores the pre-2026-11-11 behaviour
+    // (spacing counted in render pixels, so render_scale multiplied the
+    // probe grid). Default 'logical' keeps the screen-space metric.
+    static const bool s_spgiRenderSpacing = [] {
+        const char* e = std::getenv("PRIMAL_SPGI_SPACING_MODE");
+        return e && std::strcmp(e, "render") == 0;
+    }();
+    return s_spgiRenderSpacing ? spacing : [&] {
+        const u32 logical = logicalWidth ? logicalWidth : width;
+        const u64 spaced = static_cast<u64>(width) * spacing;
+        const u64 scaled = std::max<u64>(1, (spaced + logical - 1) / logical);
+        return static_cast<u32>(std::min<u64>(scaled, 64));
+    }();
+}
+
+// Called before the Player opens a command buffer. Resize the screen passes
+// together and keep the geometry, shadow atlas and world-space light caches.
+bool StandardRenderPipeline::PrepareViewportResources() {
+    if (!resize_world_view_) return true;
+    const u32 w = render_width_, h = render_height_;
+    if (w < 2 || h < 2 || !DrainResourceSubmissions()) return false;
+    auto& draw = nanite::GPUDrivenDrawPipeline::Get();
+    if (!draw.Resize(w, h)) return false;
+    if (hzb_system_) {
+        if (!hzb_system_->Resize(w, h)) return false;
+        culling_pipeline_->SetHZBSystem(hzb_system_.get());
+    }
+    if (!depth_history_->Resize(w, h) || !color_history_->Resize(w, h)) return false;
+
+    const auto base = GatherDimensions(w, h, logical_width_, logical_height_);
+    if (!shadow_module_->Resize(w, h) || !deferred_module_->Resize(w, h) ||
+        !fusion_module_->Resize(w, h) || !gi_gather_module_->Resize(base.width, base.height)) return false;
+    if (environment_visibility_module_ && environment_visibility_module_->IsInitialized()) {
+        const auto div = EnvironmentVisibilityTargetDivisor();
+        if (!environment_visibility_module_->Resize(w, h, std::max(1u, logical_width_ / div),
+                                                          std::max(1u, logical_height_ / div))) return false;
+    }
+    if (world_bounce_requested_ && !world_bounce_reference_.Resize(w, h)) return false;
+    if (ssao_pass_ && !ssao_pass_->Resize(w, h)) return false;
+    if (ssgi_pass_ && !ssgi_pass_->Resize(w, h)) return false;
+    if (screen_probe_pass_ && !screen_probe_pass_->Resize(
+            w, h, ScreenProbeSpacing(w, logical_width_, settings_.lumen.screen_probes_spacing))) return false;
+    if (refl_specular_pass_ && !refl_specular_pass_->Resize(w, h)) return false;
+    if (lightmap_module_ && !lightmap_module_->Resize(w, h)) return false;
+    if (volume_pass_ && !volume_pass_->Resize(w, h)) return false;
+    if (volume_renderer_ && !volume_renderer_->Resize(w, h)) return false;
+    if (froxel_fog_pass_ && !froxel_fog_pass_->Resize(w, h)) return false;
+    if (fluid_render_pass_ && !fluid_render_pass_->Matches(device_, w, h) &&
+        !fluid_render_pass_->Resize(w, h)) return false;
+
+    // Even an unchanged camera must not reproject a slot from the old grid.
+    prev_matrices_valid_ = false;
+    resize_world_view_ = false;
+    return true;
+}
+
 void StandardRenderPipeline::InitializeSubsystems() {
 #ifndef __EMSCRIPTEN__
     // 编辑器路径（无 SetShaderHandles 引导）先自加载 RG 必需着色器，
@@ -3115,31 +3212,14 @@ void StandardRenderPipeline::InitializeSubsystems() {
 
     if (settings_.quality.enable_ddgi && gi_gather_shader_ != handles::INVALID_SHADER) {
         gi_gather_module_ = std::make_unique<GIGatherModule>();
-        // DDGI gather 的像素预算同样按逻辑视口派生：render_scale 是光栅超采样
-        // 旋钮，而 gather 着色器用 uv × textureSize(gbuffer) 采样接收面，本来
-        // 就与源分辨率解耦。PRIMAL_DDGI_GATHER_BASE=render 可回到旧行为。
-        static const bool s_gatherRenderBase = [] {
-            const char* e = std::getenv("PRIMAL_DDGI_GATHER_BASE");
-            return e && std::strcmp(e, "render") == 0;
-        }();
-        static const u32 s_gatherBaseDiv = [] {
-            const char* e = std::getenv("PRIMAL_DDGI_GATHER_BASE_DIV");
-            // Default 2 => gather grid = ceil(logical/2)/2 = 320x180 at 720p
-            // logical. Measured on the user's SponzaTangentFrames + measured
-            // geometry profile: 9.5 ms vs 19.5 (div 1) vs 66 (render base),
-            // image delta 0.26-0.94% mean. PRIMAL_DDGI_GATHER_BASE_DIV=1
-            // restores the 640x360 grid, =render restores the old 1280x720.
-            const long v = e ? std::atol(e) : 2;
-            return static_cast<u32>(v >= 1 && v <= 4 ? v : 1);
-        }();
-        const u32 gatherBaseW = (s_gatherRenderBase ? render_width_ : (logical_width_ ? logical_width_ : render_width_)) / s_gatherBaseDiv;
-        const u32 gatherBaseH = (s_gatherRenderBase ? render_height_ : (logical_height_ ? logical_height_ : render_height_)) / s_gatherBaseDiv;
+        const auto [gatherBaseW, gatherBaseH, fromRender] =
+            GatherDimensions(render_width_, render_height_, logical_width_, logical_height_);
         const bool gatherInitialized = gi_gather_module_->Initialize(
             device_, gi_gather_shader_, gatherBaseW, gatherBaseH,
             glossySourceAuditShader);
         PRIMAL_LOG_STREAM(Info, "Render") << "[DDGI_GATHER_BASE] render=" << render_width_ << "x" << render_height_
             << " gather_base=" << gatherBaseW << "x" << gatherBaseH
-            << " mode=" << (s_gatherRenderBase ? "render" : "logical") << std::endl;
+            << " mode=" << (fromRender ? "render" : "logical") << std::endl;
         if (!gatherInitialized) {
             PRIMAL_LOG_STREAM(Error, "Render")
                 << "[GIGather] initialization failed; gather path disabled"
@@ -3924,27 +4004,7 @@ void StandardRenderPipeline::InitializeLumenPasses() {
     if (settings_.quality.enable_screen_probes) {
         screen_probe_pass_ = std::make_unique<lumen::ScreenProbeGIPass>();
         lumen::ScreenProbeParams probeParams{};
-        // Probe spacing is a SCREEN-SPACE quality metric, so it must be measured
-        // in logical pixels, not render pixels. render_scale is a raster
-        // supersampling knob (High/Ultra = 2.0); feeding it the raw spacing made
-        // the probe grid scale with the supersample factor (320x180 probes
-        // instead of 160x90 at 720p logical) and cost 19.1ms of a 110ms frame.
-        // The place kernel multiplies the grid index by this spacing in render
-        // texels, so scaling it here keeps placement covering the full screen
-        // while restoring the 1280x720-tuned probe density.
-        // PRIMAL_SPGI_SPACING_MODE=render restores the pre-2026-11-11 behaviour
-        // (spacing counted in render pixels, so render_scale multiplied the
-        // probe grid). Default 'logical' keeps the screen-space metric.
-        static const bool s_spgiRenderSpacing = [] {
-            const char* e = std::getenv("PRIMAL_SPGI_SPACING_MODE");
-            return e && std::strcmp(e, "render") == 0;
-        }();
-        probeParams.downsample_factor = s_spgiRenderSpacing ? config.screen_probes_spacing : [&] {
-            const u32 logical = logical_width_ ? logical_width_ : render_width_;
-            const u64 spaced = static_cast<u64>(render_width_) * config.screen_probes_spacing;
-            const u64 spacing = std::max<u64>(1, (spaced + logical - 1) / logical);
-            return static_cast<u32>(std::min<u64>(spacing, 64));
-        }();
+        probeParams.downsample_factor = ScreenProbeSpacing(render_width_, logical_width_, config.screen_probes_spacing);
         probeParams.rays_per_probe = config.screen_probes_rays;
         // T8.13 60FPS: env override — SPGI trace is the top GPU pass (12.6ms);
         // 64→32 rays halves it (F2 importance + spatial filter + denoise
@@ -5312,7 +5372,7 @@ rendergraph::RGResourceHandle StandardRenderPipeline::MakeProbeRadianceSource(
         const char* e = std::getenv("PRIMAL_PROBE_FUSED_SUPPLY");
         return e && std::atoi(e) != 0;
     }();
-    if (!fusedSupply || !fusion_module_ || frameCount_ < 8) return {};
+    if (!fusedSupply || !fusion_module_ || frameCount_ < 8 || camera_cut_this_frame_) return {};
     if (!device_ || device_->GetPlatform() != rhi::RHIPlatform::Vulkan) return {};
     if (!(settings_.quality.enable_ssgi || settings_.quality.enable_ssr ||
           settings_.quality.enable_screen_probes) || !lumen::GIDebug().fusion) {
@@ -6056,7 +6116,7 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
         // 句柄 INVALID，integrate 走硬编码天空色 fallback（G1-G5 基准行为）。
         // 有意不走 RG 跟踪：SPGI pass 自管理该纹理，跨帧直读与 froxel
         // 模块自有纹理同模式。
-        if (screen_probe_pass_)
+        if (screen_probe_pass_ && !camera_cut_this_frame_)
             froxelIn.spgi_ambient_tex = screen_probe_pass_->GetFilteredOutputTexture();
 
         volume::VolumeCameraData volCam{};
@@ -8097,7 +8157,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     debug_view_drawn_ = false;
     indirect_drawn_ = false;
     sc_pass_available_this_frame_ = false;
-    if (!CanRecordFrame() || !RecoverPendingSubmission()) return;
+    if (!CanRecordFrame() || !RecoverPendingSubmission() || !PrepareViewportResources()) return;
     lumen::LightDispatchRecording lightRecording{};
     if (borrowed_light_slots_) {
         if (!device_ || !cmd || !cmd->CanRecord() || cmd->GetType() != CommandQueueType::Graphics ||
@@ -9764,7 +9824,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         volume::VolumeOutput volumeOut;
         if (!lmMutex && froxel_fog_pass_ && froxel_fog_pass_->IsInitialized()) {
             volume::FroxelInputs froxelIn;
-            if (screen_probe_pass_)
+            if (screen_probe_pass_ && !camera_cut_this_frame_)
                 froxelIn.spgi_ambient_tex = screen_probe_pass_->GetFilteredOutputTexture();
             froxelIn.gbuffer_depth = graph.ImportResource("GBufferDepth_Volume", gpuDraw.GetGBufferDepthSampleable());
             froxelIn.scene_color = deferredOut.deferred_output_rg;
@@ -10934,7 +10994,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     }
     geometry_frame_deferred_ = false;
     retry_reason_ = RetryReason::None;
-    if (!CanRecordFrame() || !RecoverPendingSubmission()) return;
+    if (!CanRecordFrame() || !RecoverPendingSubmission() || !PrepareViewportResources()) return;
     if(environment_visibility_module_)environment_visibility_module_->ResetPairReceipt();
     if (gi_gather_module_) { gi_gather_module_->ResetCrossRayPairReceipt(); gi_gather_module_->ResetInstancePayloadReceipt(); gi_gather_module_->ResetEqualBoxReceipt(); gi_gather_module_->ResetGeometryCompactTraversalUsed(); gi_gather_module_->ResetGeometryUpperBVHUsed(); gi_gather_module_->ResetGeometryQueryKernelUsed(); gi_gather_module_->ResetGeometryBoundsFirstUsed(); }
     if (product_world_gi_) SyncEntitiesToRenderScene(scene);

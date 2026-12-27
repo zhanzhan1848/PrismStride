@@ -20,6 +20,7 @@ public:
     ~VolumeRenderer();
 
     bool Initialize(rhi::RHIDeviceBase* device, u32 render_width, u32 render_height);
+    bool Resize(u32 width, u32 height);
     void Shutdown();
 
     /// Render proxy cube into internal scatter texture (call before render graph).
@@ -38,7 +39,7 @@ private:
     void CreateDescriptorSets();
     void CreateConstantBuffers();
     void CreateNoiseTexture();
-    void CreateOutputTextures();
+    void ReleaseOutputTextures();
 
     bool              initialized_{false};
     rhi::RHIDeviceBase* device_{nullptr};

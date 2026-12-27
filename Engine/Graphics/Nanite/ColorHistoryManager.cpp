@@ -25,9 +25,9 @@ bool ColorHistoryManager::Initialize(rhi::RHIDeviceBase* device, const Config& c
     config_ = config;
 
     // Validate configuration
-    if (config_.buffer_count < 2 || config_.buffer_count > 4) {
+    if (config_.buffer_count < 2 || config_.buffer_count > color_buffers_.size()) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[ColorHistoryManager] Invalid buffer count: " << config_.buffer_count
-                  << " (must be 2-4)" << std::endl;
+                  << " (must be 2-" << color_buffers_.size() << ")" << std::endl;
         return false;
     }
 
@@ -47,27 +47,30 @@ bool ColorHistoryManager::Initialize(rhi::RHIDeviceBase* device, const Config& c
     return true;
 }
 
-void ColorHistoryManager::Shutdown() {
-    if (!initialized_) return;
+void ColorHistoryManager::ReleaseTextures() {
+    for (auto& buffer : color_buffers_) {
+        if (buffer.texture != rhi::handles::INVALID_RESOURCE) device_->DestroyTexture(buffer.texture);
+        buffer = {};
+    }
+    current_write_index_ = 0;
+}
 
-//    std::cout << "[ColorHistoryManager] Shutting down..." << std::endl;
+bool ColorHistoryManager::Resize(u32 width, u32 height) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    ReleaseTextures();
+    config_.width = width;
+    config_.height = height;
+    return CreateColorResources();
+}
+
+void ColorHistoryManager::Shutdown() {
+    if (!device_) return;
 
     std::lock_guard<std::mutex> lock(mutex_);
 
-    // Cleanup color buffers
-    if (device_) {
-        for (auto& color_buffer : color_buffers_) {
-            if (color_buffer.texture != rhi::handles::INVALID_RESOURCE) {
-                // TODO: Properly destroy texture via RHI
-                color_buffer.texture = rhi::handles::INVALID_RESOURCE;
-            }
-            color_buffer.frame_index = 0xFFFFFFFF;
-            color_buffer.is_valid = false;
-        }
-    }
-
+    ReleaseTextures();
     initialized_ = false;
-    current_write_index_ = 0;
+    device_ = nullptr;
 }
 
 bool ColorHistoryManager::CreateColorResources() {

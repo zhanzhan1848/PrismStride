@@ -16,6 +16,7 @@ public:
     bool Initialize(rhi::RHIDeviceBase& device, rhi::ShaderHandle shader, u32 width, u32 height, u32 samples,
                     u32 spacing, rhi::ShaderHandle reconstructShader);
     bool ReusesStaticInputs() const { return IsEnabled() && reuse_; }
+    bool Resize(u32 width, u32 height);
     void Invalidate() { for (auto& phase : phases_) phase.valid = false; }
     void Shutdown(rhi::RHIDeviceBase& device);
     bool IsEnabled() const { return pipeline_ != rhi::handles::INVALID_PIPELINE; }
@@ -26,6 +27,8 @@ public:
                  rendergraph::RGResourceHandle cacheRG,
                  const std::function<bool(math::v2&)>& jitterProvider);
 private:
+    void ReleaseReceivers(rhi::RHIDeviceBase& device);
+    u32 spacing_{};
     struct Slot {
         rhi::ResourceHandle texture{rhi::handles::INVALID_RESOURCE};
         rhi::ResourceHandle work{rhi::handles::INVALID_RESOURCE};

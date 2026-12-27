@@ -248,8 +248,6 @@ bool LumenSSAOPass::Initialize(RHIDeviceBase* device, u32 render_width, u32 rend
     // Docs/2026-08-09-vulkan-lumen-gi-port-design.md §Phase 1.
 
     device_ = device;
-    render_width_ = render_width;
-    render_height_ = render_height;
     params_ = params;
     // T8.13 60FPS: env overrides for the GTAO slice budget (SSAO_DIRS /
     // SSAO_SAMPLES). 4×2 ≈ 3.2ms GPU; 2×1 ≈ 0.8ms — the cheapest lever
@@ -269,14 +267,11 @@ bool LumenSSAOPass::Initialize(RHIDeviceBase* device, u32 render_width, u32 rend
     CreateConstantBuffers();
     transient_requested_ = Enabled("PRIMAL_P3_SSAO_TRANSIENT");
     audit_enabled_ = Enabled("PRIMAL_P3_RG_AUDIT");
-    if (half_w && half_h) {
-        filter_texture_ = device_->CreateTexture(SSAOTextureDesc(render_width_, render_height_));
-        if (filter_texture_ != handles::INVALID_RESOURCE)
-            device_->PrimeTextureLayout(filter_texture_);
-        if (!transient_requested_ || legacyFallback.load()) CreateLegacyTrace();
-    }
-
     initialized_ = true;
+    if (!Resize(render_width, render_height)) {
+        Shutdown();
+        return false;
+    }
 
     PRIMAL_LOG_STREAM(Info, "Render") << "[LumenSSAO] Initialized (" << render_width << "x" << render_height
               << ", half-res: " << half_w << "x" << half_h << ")" << std::endl;
@@ -286,6 +281,7 @@ bool LumenSSAOPass::Initialize(RHIDeviceBase* device, u32 render_width, u32 rend
 void LumenSSAOPass::Shutdown() {
     if (!initialized_ || !device_) return;
     initialized_ = false;
+    render_width_ = render_height_ = 0;
     filter_recorded_ = filter_submitted_ = false;
     ReleasePassHandles<&RHIDeviceBase::DestroyDescriptorSet, handles::INVALID_DESCRIPTOR_SET>(
         *device_, trace_ds_, filter_ds_);
@@ -441,30 +437,53 @@ void LumenSSAOPass::CreateConstantBuffers() {
     CreateCBs(filter_params_cb_, 32);     // SSAOFilterParams
 }
 
-void LumenSSAOPass::CreateLegacyTrace() {
-    if (trace_texture_ != handles::INVALID_RESOURCE) return;
-    trace_texture_ = device_->CreateTexture(SSAOTextureDesc(render_width_ / 2, render_height_ / 2));
-    if (!transient_requested_ && trace_texture_ != handles::INVALID_RESOURCE)
-        device_->PrimeTextureLayout(trace_texture_);
+ResourceHandle LumenSSAOPass::CreateLegacyTrace(u32 width, u32 height) {
+    auto trace = device_->CreateTexture(SSAOTextureDesc(width / 2, height / 2));
+    if (!transient_requested_ && trace != handles::INVALID_RESOURCE)
+        device_->PrimeTextureLayout(trace);
+    return trace;
+}
+
+bool LumenSSAOPass::Resize(u32 width, u32 height) {
+    return ResizeTextures(width, height, nullptr);
 }
 
 bool LumenSSAOPass::Resize(RenderGraph& graph, u32 width, u32 height) {
+    return ResizeTextures(width, height, &graph);
+}
+
+bool LumenSSAOPass::ResizeTextures(u32 width, u32 height, RenderGraph* graph) {
+    if (!initialized_) return false;
     if (render_width_ == width && render_height_ == height) return true;
-    if (!initialized_ || !transient_requested_ || !graph.CanRetireTrackedTexture()) return false;
+    if (graph && (!transient_requested_ || !graph->CanRetireTrackedTexture())) return false;
 
     auto replacement = handles::INVALID_RESOURCE;
+    auto trace = handles::INVALID_RESOURCE;
     if (width >= 2 && height >= 2) {
         replacement = device_->CreateTexture(SSAOTextureDesc(width, height));
         if (replacement == handles::INVALID_RESOURCE) return false;
+        if (!graph) device_->PrimeTextureLayout(replacement);
+        if (!transient_requested_ || legacyFallback.load()) {
+            trace = CreateLegacyTrace(width, height);
+            if (trace == handles::INVALID_RESOURCE) {
+                device_->DestroyTexture(replacement);
+                return false;
+            }
+        }
     }
-    graph.RetireTrackedTexture(filter_texture_);
-    graph.RetireTrackedTexture(trace_texture_);
+    if (graph) {
+        graph->RetireTrackedTexture(filter_texture_);
+        graph->RetireTrackedTexture(trace_texture_);
+    } else {
+        ReleasePassHandles<&RHIDeviceBase::DestroyTexture, handles::INVALID_RESOURCE>(
+            *device_, trace_texture_, filter_texture_);
+    }
     filter_texture_ = replacement;
-    trace_texture_ = handles::INVALID_RESOURCE;
+    trace_texture_ = trace;
     filter_submitted_ = filter_recorded_ = false;
     render_width_ = width;
     render_height_ = height;
-    if (audit_enabled_) {
+    if (graph && audit_enabled_) {
         PRIMAL_LOG_STREAM(Info, "Render") << "[P3SSAO] event=resize width=" << width
             << " height=" << height << " filter=" << replacement << std::endl;
     }
@@ -487,7 +506,8 @@ LumenSSAOOutput LumenSSAOPass::AddPass(
     if (!initialized_ || !half_w || !half_h) return {};
 
     const bool transient = transient_requested_ && !legacyFallback.load();
-    if (!transient) CreateLegacyTrace();
+    if (!transient && trace_texture_ == handles::INVALID_RESOURCE)
+        trace_texture_ = CreateLegacyTrace(render_width_, render_height_);
 
     const auto filter = transient_requested_
         ? graph.ImportTexture("LumenSSAO_Filter", filter_texture_, SSAOTextureDesc(render_width_, render_height_))

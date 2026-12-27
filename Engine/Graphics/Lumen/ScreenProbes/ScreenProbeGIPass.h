@@ -196,6 +196,7 @@ public:
                     u32 render_width, u32 render_height,
                     const ScreenProbeParams& params = {});
     void Shutdown();
+    bool Resize(u32 width, u32 height, u32 spacing);
 
     ScreenProbeGIOutput AddPass(
         rendergraph::RenderGraph& graph,
@@ -442,8 +443,11 @@ private:
                                const rhi::ResourceHandle* writeTexs /*[4]*/,
                                const rhi::ResourceHandle* prevTexs /*[4]*/);
     bool CreateProbeStorage();
+    bool SetGridSize(u32 width, u32 height, u32 spacing);
+    bool CreateOutputs();
+    bool CreateCompactionBuffers();
     void ReleaseProbeStorage();
-    void CreateBuffers();
+    bool CreateBuffers();
 
     bool              initialized_{ false };
     utl::vector<rhi::ShaderHandle> owned_shaders_;

@@ -76,8 +76,6 @@ ReflSpecularTracePass::~ReflSpecularTracePass() { Shutdown(); }
 bool ReflSpecularTracePass::Initialize(RHIDeviceBase* device, u32 width, u32 height) {
     if (device->GetPlatform() != RHIPlatform::Vulkan) return false;
     device_ = device;
-    render_width_ = width;
-    render_height_ = height;
 
     // SPIR-V 直载（与 WRC 同路径——build_spv.sh LUMEN_GLSL 清单已收录）。
     const std::string rel = "Engine/Graphics/Vulkan/Shaders/Lumen/ReflSpecularTrace.comp.spv";
@@ -139,21 +137,15 @@ bool ReflSpecularTracePass::Initialize(RHIDeviceBase* device, u32 width, u32 hei
     }
     if (pipeline_ == handles::INVALID_PIPELINE) return false;
 
-    TextureDesc outDesc{};
-    outDesc.size = {width, height, 1};
-    outDesc.format = DataFormat::RGBA16_Float;
-    outDesc.type = TextureType::Texture2D;
-    outDesc.usage = TextureUsage::ShaderResource | TextureUsage::UnorderedAccess;
+    if (!Resize(width, height)) return false;
     for (u32 i = 0; i < 3; ++i) {
-        output_tex_[i] = device->CreateTexture(outDesc);
         BufferDesc cbDesc{};
         cbDesc.size = sizeof(ReflTraceParamsGPU);
         cbDesc.type = BufferType::Constant;
         cbDesc.memoryUsage = GPUMemoryUsage::Dynamic;
         params_cb_[i] = device->CreateBuffer(cbDesc);
         ds_[i] = device->CreateDescriptorSet({set_layout_});
-        if (output_tex_[i] == handles::INVALID_RESOURCE ||
-            params_cb_[i] == handles::INVALID_RESOURCE) return false;
+        if (params_cb_[i] == handles::INVALID_RESOURCE) return false;
     }
 
     // 占位资源（SC/WRC/SDF 缺席时 binding 恒有效；shader 端 scParams.x=0 /
@@ -184,6 +176,22 @@ bool ReflSpecularTracePass::Initialize(RHIDeviceBase* device, u32 width, u32 hei
     PRIMAL_LOG_STREAM(Info, "Render")
         << "[REFL] ReflSpecularTrace initialized: " << width << "x" << height
         << " probe_mode=" << (ReflProbeEnabled() ? "on" : "off") << std::endl;
+    return true;
+}
+
+bool ReflSpecularTracePass::Resize(u32 width, u32 height) {
+    render_width_ = width;
+    render_height_ = height;
+    TextureDesc desc{};
+    desc.size = {width, height, 1};
+    desc.format = DataFormat::RGBA16_Float;
+    desc.type = TextureType::Texture2D;
+    desc.usage = TextureUsage::ShaderResource | TextureUsage::UnorderedAccess;
+    for (auto& texture : output_tex_) {
+        if (texture != handles::INVALID_RESOURCE) device_->DestroyTexture(texture);
+        texture = device_->CreateTexture(desc);
+        if (texture == handles::INVALID_RESOURCE) return false;
+    }
     return true;
 }
 

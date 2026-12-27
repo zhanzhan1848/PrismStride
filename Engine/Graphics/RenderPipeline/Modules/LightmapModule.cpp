@@ -139,8 +139,6 @@ bool LightmapModule::Initialize(RHIDeviceBase* device, rhi::ShaderHandle full_sc
                                 u32 render_width, u32 render_height) {
     if (!device || full_screen_vs == handles::INVALID_SHADER) return false;
     device_ = device;
-    render_width_ = render_width;
-    render_height_ = render_height;
     full_screen_vs_ = full_screen_vs;
 
     // --- shader 自装（正确 entry 名；管线 SelfLoad 的 Vulkan 分支不适用）---
@@ -304,13 +302,9 @@ bool LightmapModule::Initialize(RHIDeviceBase* device, rhi::ShaderHandle full_sc
         sDesc.addressW = TextureAddressMode::Clamp;
         sampler_ = device->CreateSampler(sDesc);
     }
-    {
-        TextureDesc rtDesc{};
-        rtDesc.size = {render_width_, render_height_, 1};
-        rtDesc.format = DataFormat::RGBA16_Float;
-        rtDesc.usage = TextureUsage::ShaderResource | TextureUsage::RenderTarget;
-        output_tex_ = device->CreateTexture(rtDesc);
-        uv_rt_ = device->CreateTexture(rtDesc);
+    if (!Resize(render_width, render_height)) {
+        Shutdown();
+        return false;
     }
     {
         // 1×1 z=0 UV 占位（无实体时 composite 读它 → 全像素走原路径）。
@@ -704,7 +698,26 @@ void LightmapModule::RebuildEntityBuffers(const std::vector<EntitySpec>& specs) 
 
 }
 
+bool LightmapModule::Resize(u32 width, u32 height) {
+    if (width == render_width_ && height == render_height_ &&
+        output_tex_ != handles::INVALID_RESOURCE && uv_rt_ != handles::INVALID_RESOURCE) return true;
+    TextureDesc desc{};
+    desc.size = {width, height, 1};
+    desc.format = DataFormat::RGBA16_Float;
+    desc.usage = TextureUsage::ShaderResource | TextureUsage::RenderTarget;
+    if (output_tex_ != handles::INVALID_RESOURCE) device_->DestroyTexture(output_tex_);
+    if (uv_rt_ != handles::INVALID_RESOURCE) device_->DestroyTexture(uv_rt_);
+    output_tex_ = device_->CreateTexture(desc);
+    uv_rt_ = device_->CreateTexture(desc);
+    uv_rt_rg_ = {};
+    render_width_ = width;
+    render_height_ = height;
+    return output_tex_ != handles::INVALID_RESOURCE && uv_rt_ != handles::INVALID_RESOURCE;
+}
+
 void LightmapModule::AddUVPrePass(rendergraph::RenderGraph& graph, const FrameInputs& inputs) {
+    // The UV target must stay alive from import through the composite pass.
+    if (!Resize(inputs.render_width, inputs.render_height)) return;
     if (!LightmapEnabledByEnv() || !HasActiveLightmap() || entities_.empty()) return;
     if (!inputs.gbuffer_depth_rg.IsValid()) return;
 
@@ -833,22 +846,7 @@ rendergraph::RGResourceHandle LightmapModule::AddCompositePass(
         return rendergraph::RGResourceHandle{};
     }
 
-    // 尺寸变更（窗口 resize / 超采样档切换）→ 重建中间纹理。渲染图每帧
-    // 重新导入，无跨帧身份问题。
-    if (inputs.render_width != render_width_ || inputs.render_height != render_height_) {
-        render_width_ = inputs.render_width;
-        render_height_ = inputs.render_height;
-        TextureDesc rtDesc{};
-        rtDesc.size = {render_width_, render_height_, 1};
-        rtDesc.format = DataFormat::RGBA16_Float;
-        rtDesc.usage = TextureUsage::ShaderResource | TextureUsage::RenderTarget;
-        if (output_tex_ != handles::INVALID_RESOURCE) device_->DestroyTexture(output_tex_);
-        if (uv_rt_ != handles::INVALID_RESOURCE) device_->DestroyTexture(uv_rt_);
-        output_tex_ = device_->CreateTexture(rtDesc);
-        uv_rt_ = device_->CreateTexture(rtDesc);
-        PRIMAL_LOG_STREAM(Info, "Render")
-            << "[Lightmap] rt resized -> " << render_width_ << "x" << render_height_ << std::endl;
-    }
+    if (output_tex_ == handles::INVALID_RESOURCE || uv_rt_ == handles::INVALID_RESOURCE) return {};
 
     TextureDesc lmOutDesc{};
     lmOutDesc.size = {render_width_, render_height_, 1};

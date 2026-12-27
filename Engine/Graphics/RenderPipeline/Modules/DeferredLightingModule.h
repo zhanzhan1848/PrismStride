@@ -79,6 +79,7 @@ public:
                     u32 render_width, u32 render_height, bool world_lights = false, bool shadow_atlas = false,
                     bool screen_sun_cache = false, bool screen_sun_audit = false);
     void SetScreenSunFastShaders(rhi::ShaderHandle fast_pixel_shader, rhi::ShaderHandle miss_compute_shader);
+    bool Resize(u32 width, u32 height);
     void Shutdown();
 
     DeferredLightingOutputs AddPasses(rendergraph::RenderGraph& graph, const DeferredLightingInputs& inputs);
@@ -113,6 +114,7 @@ public:
     rhi::SamplerHandle GetSampler() const { return sampler_; }
 
 private:
+    void ReleaseScreenTargets();
     rhi::RHIDeviceBase* device_ = nullptr;
     bool world_lights_ = false;
     bool shadow_atlas_ = false;

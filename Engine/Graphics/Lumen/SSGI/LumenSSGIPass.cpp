@@ -8,6 +8,7 @@
 #include "Graphics/Utils/ShaderRegistry.h"
 #include "Graphics/RHI/Core/RHIMath.h"
 #include <algorithm>
+#include <utility>
 #include <iterator>
 #include <fstream>
 #include <iostream>
@@ -227,8 +228,6 @@ bool LumenSSGIPass::Initialize(RHIDeviceBase* device, u32 render_width, u32 rend
     // (no spvUnsafeArray issue). Descriptor layouts use flat bindings matching WGSL.
 
     device_ = device;
-    render_width_ = render_width;
-    render_height_ = render_height;
     params_ = params;
 
     u32 half_w = render_width / 2;
@@ -243,15 +242,9 @@ bool LumenSSGIPass::Initialize(RHIDeviceBase* device, u32 render_width, u32 rend
     // Create triple-buffered constant buffers
     CreateConstantBuffers();
 
-    // Create persistent output textures
-    CreatePersistentTextures();
-
     initialized_ = true;
     if (trace_pipeline_ == handles::INVALID_PIPELINE || filter_pipeline_ == handles::INVALID_PIPELINE ||
-        temporal_pipeline_ == handles::INVALID_PIPELINE || trace_texture_ == handles::INVALID_RESOURCE ||
-        filter_texture_ == handles::INVALID_RESOURCE ||
-        std::find(std::begin(temporal_textures_), std::end(temporal_textures_), handles::INVALID_RESOURCE)
-            != std::end(temporal_textures_)) {
+        temporal_pipeline_ == handles::INVALID_PIPELINE || !Resize(render_width, render_height)) {
         Shutdown();
         return false;
     }
@@ -272,6 +265,7 @@ void LumenSSGIPass::Shutdown() {
     if (!initialized_ || !device_) return;
     ResolveRecording(false);
     initialized_ = false;
+    render_width_ = render_height_ = 0;
     ReleasePassHandles<&RHIDeviceBase::DestroyDescriptorSet, handles::INVALID_DESCRIPTOR_SET>(
         *device_, trace_ds_, temporal_ds_, filter_ds_, halfres_denoise_ds_);
     ReleasePassHandles<&RHIDeviceBase::DestroyPipeline, handles::INVALID_PIPELINE>(
@@ -514,19 +508,35 @@ void LumenSSGIPass::CreateConstantBuffers() {
     CreateCBs(halfres_denoise_cb_, 32);  // HalfResDenoiseParams (16 bytes + padding)
 }
 
-void LumenSSGIPass::CreatePersistentTextures() {
-    const auto half = SSGITextureDesc(render_width_ / 2, render_height_ / 2);
-    const auto full = SSGITextureDesc(render_width_, render_height_);
+bool LumenSSGIPass::Resize(u32 width, u32 height) {
+    if (!initialized_ || width < 2 || height < 2) return false;
+    if (ReadyFor(width, height)) return true;
+    const auto half = SSGITextureDesc(width / 2, height / 2);
+    const auto full = SSGITextureDesc(width, height);
     const auto create = [this](const TextureDesc& desc) {
         auto texture = device_->CreateTexture(desc);
-        device_->PrimeTextureLayout(texture);
+        if (texture != handles::INVALID_RESOURCE) device_->PrimeTextureLayout(texture);
         return texture;
     };
-    trace_texture_ = create(half);
-    trace_denoised_texture_ = create(half);
-    for (auto& temporal : temporal_textures_)
-        temporal = create(full);
-    filter_texture_ = create(full);
+    auto trace = create(half);
+    auto denoised = create(half);
+    ResourceHandle temporal[3] = {create(full), create(full), create(full)};
+    auto filter = create(full);
+    const bool valid = trace != handles::INVALID_RESOURCE && filter != handles::INVALID_RESOURCE &&
+        (halfres_denoise_pipeline_ == handles::INVALID_PIPELINE || denoised != handles::INVALID_RESOURCE) &&
+        std::find(std::begin(temporal), std::end(temporal), handles::INVALID_RESOURCE) == std::end(temporal);
+    if (valid) {
+        ResolveRecording(false);
+        render_width_ = width;
+        render_height_ = height;
+        std::swap(trace, trace_texture_);
+        std::swap(denoised, trace_denoised_texture_);
+        std::swap(temporal, temporal_textures_);
+        std::swap(filter, filter_texture_);
+    }
+    ReleasePassHandles<&RHIDeviceBase::DestroyTexture, handles::INVALID_RESOURCE>(
+        *device_, trace, denoised, temporal, filter);
+    return valid;
 }
 
 // ============================================================================

@@ -95,9 +95,7 @@ void ShadowMapModule::Shutdown() {
         for (int c = 0; c < 4; ++c)
             shadow_cache_valid_[b][c] = world_depth_[b][c].encoded = false;
 
-    // T4.6.5 part 40: sampler cleanup. Other resources (pipeline/layout/DS/
-    // CB/texture) are owned by gpu_draw_pipeline_ via ShutdownShadowResources
-    // or by the device GC; sampler is module-local.
+    ReleaseFilterTargets();
     if (shadow_filter_sampler_ != handles::INVALID_SAMPLER && device_) {
         device_->DestroySampler(shadow_filter_sampler_);
         shadow_filter_sampler_ = handles::INVALID_SAMPLER;
@@ -164,21 +162,6 @@ bool ShadowMapModule::InitializeShadowFilter(ShaderHandle shadow_filter_shader) 
     shadow_filter_pipeline_ = device_->CreateComputePipeline(pd);
     if (shadow_filter_pipeline_ == handles::INVALID_PIPELINE) return false;
 
-    TextureDesc visDesc{};
-    visDesc.size = {(render_width_ / 2), (render_height_ / 2), 1};
-    visDesc.format = DataFormat::R8_UNorm;
-    visDesc.usage = TextureUsage::ShaderResource | TextureUsage::UnorderedAccess | TextureUsage::RenderTarget;
-    shadow_visibility_tex_ = device_->CreateTexture(visDesc);
-    if (shadow_visibility_tex_ == handles::INVALID_RESOURCE) return false;
-
-    // P4.1: 透光强度纹理（r8 半分辨率，与 vis 同生命周期）
-    TextureDesc transDesc{};
-    transDesc.size = {(render_width_ / 2), (render_height_ / 2), 1};
-    transDesc.format = DataFormat::R8_UNorm;
-    transDesc.usage = TextureUsage::ShaderResource | TextureUsage::UnorderedAccess | TextureUsage::RenderTarget;
-    shadow_translucent_tex_ = device_->CreateTexture(transDesc);
-    if (shadow_translucent_tex_ == handles::INVALID_RESOURCE) return false;
-
     for (int i = 0; i < 3; ++i) {
         BufferDesc cbDesc{};
         cbDesc.size = 512;
@@ -199,6 +182,36 @@ bool ShadowMapModule::InitializeShadowFilter(ShaderHandle shadow_filter_shader) 
     shadow_filter_sampler_ = device_->CreateSampler(samplerDesc);
     if (shadow_filter_sampler_ == handles::INVALID_SAMPLER) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[ShadowMapModule] CreateSampler failed" << std::endl;
+        return false;
+    }
+    return Resize(render_width_, render_height_);
+}
+
+void ShadowMapModule::ReleaseFilterTargets() {
+    if (shadow_visibility_tex_ != handles::INVALID_RESOURCE) device_->DestroyTexture(shadow_visibility_tex_);
+    if (shadow_translucent_tex_ != handles::INVALID_RESOURCE) device_->DestroyTexture(shadow_translucent_tex_);
+    shadow_visibility_tex_ = shadow_translucent_tex_ = handles::INVALID_RESOURCE;
+}
+
+bool ShadowMapModule::Resize(u32 width, u32 height) {
+    if (!device_ || width < 2 || height < 2) return false;
+    if (render_width_ == width && render_height_ == height &&
+        shadow_visibility_tex_ != handles::INVALID_RESOURCE) return true;
+    render_width_ = width;
+    render_height_ = height;
+    if (shadow_filter_pipeline_ == handles::INVALID_PIPELINE) return true;
+
+    // Cascades and their moments remain in light space. Only the two
+    // half-resolution screen filters follow the raster extent.
+    ReleaseFilterTargets();
+    TextureDesc desc{};
+    desc.size = {width / 2, height / 2, 1};
+    desc.format = DataFormat::R8_UNorm;
+    desc.usage = TextureUsage::ShaderResource | TextureUsage::UnorderedAccess | TextureUsage::RenderTarget;
+    shadow_visibility_tex_ = device_->CreateTexture(desc);
+    shadow_translucent_tex_ = device_->CreateTexture(desc);
+    if (shadow_visibility_tex_ == handles::INVALID_RESOURCE || shadow_translucent_tex_ == handles::INVALID_RESOURCE) {
+        ReleaseFilterTargets();
         return false;
     }
     return true;

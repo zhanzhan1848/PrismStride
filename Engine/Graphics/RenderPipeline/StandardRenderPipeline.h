@@ -225,11 +225,10 @@ public:
 
     /// Set logical viewport dimensions.
     /// Actual render resolution = logical × preset scale × PRIMAL_RENDER_SCALE.
-    /// A13/T0.11: a size change arms viewport_size_changed_, consumed at the
-    /// top of the next frame — TAA/SPGI history reset so no pass blends a
-    /// stale different-size history into the resized output. (Full GBuffer/GI
-    /// texture recreation remains engine-policy work, see the A13 notes.)
+    /// The World GI Player retires the previous viewport before recording.
+    /// Presentation-only resizing via the output target leaves this unchanged.
     void SetViewportSize(u32 width, u32 height);
+    bool PrepareViewportResources();
 
     /// Inject pre-compiled shader handles. Call before SetLumenConfig.
     struct ShaderHandles {
@@ -1194,6 +1193,7 @@ private:
     RenderView::CameraSource camera_source_;
     bool camera_cut_this_frame_{false};
     bool viewport_size_changed_{false};   // A13/T0.11: consumed next frame
+    bool resize_world_view_{false};
     // P1-B: PRIMAL_GI_PROBE=1 → 世界空间定点 HDR 探针（锁定相机下固定屏幕点）
     bool gi_probe_enabled_{std::getenv("PRIMAL_GI_PROBE") != nullptr};
     // P3 修订: 探针源 = 上一帧 TAA 解析后的最终 HDR 物理纹理（RWCB 链）。

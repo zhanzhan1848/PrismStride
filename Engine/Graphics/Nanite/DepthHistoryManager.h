@@ -59,6 +59,7 @@ public:
      * @brief Shutdown and cleanup resources
      */
     void Shutdown();
+    bool Resize(u32 width, u32 height);
 
     /**
      * @brief Store current frame depth buffer
@@ -126,6 +127,7 @@ public:
 
 private:
     bool CreateDepthResources();
+    void ReleaseTextures();
     bool CopyDepthTexture(rhi::ResourceHandle source, rhi::ResourceHandle destination,
                           rhi::RHICommandBuffer* cmd_buffer, u32 frame_slot);
 

@@ -1,5 +1,6 @@
 #include "GIGatherModule.h"
 #include "Graphics/Lumen/DDGI/LumenDDGIPass.h"
+#include "Graphics/Lumen/PassResourceRelease.h"
 #include "Graphics/Lumen/StaticProbe/StaticProbeVolume.h"
 #include "Graphics/RHI/Core/RHIMath.h"
 // T1.9 (E3): platform headers removed — this module is backend-agnostic
@@ -121,8 +122,6 @@ bool GIGatherModule::Initialize(RHIDeviceBase* device, ShaderHandle shader,
                                  ShaderHandle glossy_source_audit_shader) {
     if(device_)Shutdown();
     device_ = device;
-    render_width_ = render_width;
-    render_height_ = render_height;
 
     if (shader == handles::INVALID_SHADER) return false;
 
@@ -546,37 +545,56 @@ bool GIGatherModule::Initialize(RHIDeviceBase* device, ShaderHandle shader,
     const char* fullResGatherEnv = std::getenv("PRIMAL_DDGI_FULL_RES_GATHER");
     const bool fullResGatherOptIn = isVk && fullResGatherEnv &&
         std::strcmp(fullResGatherEnv, "1") == 0;
-    if ((device->GetPlatform() == RHIPlatform::Metal && !metalGeometry) || fullResGatherOptIn) {
-        gather_width_ = render_width;
-        gather_height_ = render_height;
-    } else {
-        gather_width_ = render_width / 2;
-        gather_height_ = render_height / 2;
+    gather_divisor_ = ((device->GetPlatform() == RHIPlatform::Metal && !metalGeometry) || fullResGatherOptIn) ? 1 : 2;
+    if (!Resize(render_width, render_height)) {
+        Shutdown();
+        return false;
     }
     PRIMAL_LOG_STREAM(Info, "Render") << "[DDGI_GATHER_RESOLUTION] "
         << gather_width_ << "x" << gather_height_
         << " vulkan_full_res_opt_in=" << fullResGatherOptIn << std::endl;
+    return CreateConstantBuffers();
+}
+
+void GIGatherModule::ReleaseTargets() {
+    lumen::ReleasePassHandles<&RHIDeviceBase::DestroyTexture, handles::INVALID_RESOURCE>(
+        *device_, gi_halfres_texture_, gi_halfres_history_, gi_specular_texture_,
+        glossy_source_audit_output_, glossy_source_audit_specular_);
+    lumen::ReleasePassHandles<&RHIDeviceBase::DestroyBuffer, handles::INVALID_RESOURCE>(
+        *device_, glossy_source_audit_buffer_, glossy_material_audit_buffer_);
+    gather_width_ = gather_height_ = 0;
+}
+
+bool GIGatherModule::Resize(u32 render_width, u32 render_height) {
+    const u32 width = render_width / gather_divisor_;
+    const u32 height = render_height / gather_divisor_;
+    if (!device_ || !width || !height) return false;
+    if (width == gather_width_ && height == gather_height_) return true;
+
+    ReleaseTargets();
+    auto* device = device_;
     TextureDesc texDesc{};
-    texDesc.size = {gather_width_, gather_height_, 1};
+    texDesc.size = {width, height, 1};
     texDesc.format = DataFormat::RGBA16_Float;
     texDesc.type = TextureType::Texture2D;
     texDesc.usage = TextureUsage::ShaderResource | TextureUsage::UnorderedAccess | TextureUsage::CopySource;
     gi_halfres_texture_ = device->CreateTexture(texDesc);
-    device->PrimeTextureLayout(gi_halfres_texture_);  // P0-B 首帧 priming
     texDesc.usage = TextureUsage::ShaderResource | TextureUsage::CopyDest;
     gi_halfres_history_ = device->CreateTexture(texDesc);
-    device->PrimeTextureLayout(gi_halfres_history_);  // P0-B 首帧 priming
     // T4.3: half-res glossy specular output (RGB = SH(R) radiance, A = NdotV)
     texDesc.usage = TextureUsage::ShaderResource | TextureUsage::UnorderedAccess;
     gi_specular_texture_ = device->CreateTexture(texDesc);
-    device->PrimeTextureLayout(gi_specular_texture_);  // P0-B 首帧 priming
+    for (auto texture : {gi_halfres_texture_, gi_halfres_history_, gi_specular_texture_}) {
+        if (texture == handles::INVALID_RESOURCE) return false;
+        device->PrimeTextureLayout(texture);
+    }
 
     if (glossy_source_audit_enabled_) {
         // Nine vec4 records per output pixel: the first three carry the
         // receiver/source tuple, the remaining six carry the exact packed
         // fetch/weight/index fields.  Keep the opt-in allocation bounded so a
         // diagnostic request cannot consume an unbounded amount of VRAM.
-        const u64 pixels = static_cast<u64>(gather_width_) * gather_height_;
+        const u64 pixels = static_cast<u64>(width) * height;
         constexpr u64 kRecordsPerPixel = 9;
         constexpr u64 kBytesPerRecord = 16;
         constexpr u64 kMaxBytes = 128ull * 1024ull * 1024ull;
@@ -586,11 +604,11 @@ bool GIGatherModule::Initialize(RHIDeviceBase* device, ShaderHandle shader,
                 << "[DDGI_GLOSSY_SOURCE_AUDIT] refusing auxiliary buffer size "
                 << glossy_source_audit_bytes_ << " bytes (limit=" << kMaxBytes << ")"
                 << std::endl;
-            return failAuditInitialization();
+            return false;
         }
 
         TextureDesc auditTexDesc{};
-        auditTexDesc.size = {gather_width_, gather_height_, 1};
+        auditTexDesc.size = {width, height, 1};
         auditTexDesc.format = DataFormat::RGBA16_Float;
         auditTexDesc.type = TextureType::Texture2D;
         auditTexDesc.usage = TextureUsage::ShaderResource |
@@ -605,7 +623,7 @@ bool GIGatherModule::Initialize(RHIDeviceBase* device, ShaderHandle shader,
             PRIMAL_LOG_STREAM(Error, "Render")
                 << "[DDGI_GLOSSY_SOURCE_AUDIT] auxiliary output allocation failed"
                 << std::endl;
-            return failAuditInitialization();
+            return false;
         }
         device->PrimeTextureLayout(glossy_source_audit_output_);
         device->PrimeTextureLayout(glossy_source_audit_specular_);
@@ -624,14 +642,15 @@ bool GIGatherModule::Initialize(RHIDeviceBase* device, ShaderHandle shader,
                 PRIMAL_LOG_STREAM(Error, "Render")
                     << "[DDGI_GLOSSY_SOURCE_AUDIT] auxiliary record allocation failed"
                     << std::endl;
-                return failAuditInitialization();
+                return false;
             }
-            glossy_source_audit_sets_[i] = device->CreateDescriptorSet({glossy_source_audit_set_layout_});
+            if (glossy_source_audit_sets_[i] == handles::INVALID_DESCRIPTOR_SET)
+                glossy_source_audit_sets_[i] = device->CreateDescriptorSet({glossy_source_audit_set_layout_});
             if (glossy_source_audit_sets_[i] == handles::INVALID_DESCRIPTOR_SET) {
                 PRIMAL_LOG_STREAM(Error, "Render")
                     << "[DDGI_GLOSSY_SOURCE_AUDIT] auxiliary descriptor allocation failed"
                     << std::endl;
-                return failAuditInitialization();
+                return false;
             }
         }
 
@@ -648,7 +667,7 @@ bool GIGatherModule::Initialize(RHIDeviceBase* device, ShaderHandle shader,
                 << "[DDGI_GLOSSY_SOURCE_AUDIT] refusing material buffer size "
                 << glossy_material_audit_bytes_ << " bytes (limit=" << kMaxMaterialBytes << ")"
                 << std::endl;
-            return failAuditInitialization();
+            return false;
         }
         BufferDesc materialDesc{};
         materialDesc.size = glossy_material_audit_bytes_;
@@ -664,11 +683,17 @@ bool GIGatherModule::Initialize(RHIDeviceBase* device, ShaderHandle shader,
                 PRIMAL_LOG_STREAM(Error, "Render")
                     << "[DDGI_GLOSSY_SOURCE_AUDIT] material record allocation failed"
                     << std::endl;
-                return failAuditInitialization();
+                return false;
             }
         }
     }
+    gather_width_ = width;
+    gather_height_ = height;
+    return true;
+}
 
+bool GIGatherModule::CreateConstantBuffers() {
+    auto* device = device_;
     // Constant buffers — need UniformBuffer bind flag for UBO descriptors.
     BufferDesc cbDesc{};
     cbDesc.size = 256;
@@ -801,18 +826,8 @@ void GIGatherModule::Shutdown() {
         for (u32 i = 0; i < 3; ++i) {
             if (glossy_source_audit_sets_[i] != handles::INVALID_DESCRIPTOR_SET)
                 device_->DestroyDescriptorSet(glossy_source_audit_sets_[i]);
-            if (glossy_source_audit_buffer_[i] != handles::INVALID_RESOURCE)
-                device_->DestroyBuffer(glossy_source_audit_buffer_[i]);
-            if (glossy_material_audit_buffer_[i] != handles::INVALID_RESOURCE)
-                device_->DestroyBuffer(glossy_material_audit_buffer_[i]);
             glossy_source_audit_sets_[i] = handles::INVALID_DESCRIPTOR_SET;
-            glossy_source_audit_buffer_[i] = handles::INVALID_RESOURCE;
-            glossy_material_audit_buffer_[i] = handles::INVALID_RESOURCE;
         }
-        if (glossy_source_audit_output_ != handles::INVALID_RESOURCE)
-            device_->DestroyTexture(glossy_source_audit_output_);
-        if (glossy_source_audit_specular_ != handles::INVALID_RESOURCE)
-            device_->DestroyTexture(glossy_source_audit_specular_);
         if (glossy_source_audit_pipeline_ != handles::INVALID_PIPELINE)
             device_->DestroyPipeline(glossy_source_audit_pipeline_);
         if (glossy_source_audit_layout_ != handles::INVALID_PIPELINE_LAYOUT)
@@ -859,10 +874,7 @@ void GIGatherModule::Shutdown() {
             }
             flat_irr_capacity_[i]=flat_opensky_capacity_[i]=0;
         }
-        for(auto* texture:{&gi_halfres_texture_,&gi_halfres_history_,&gi_specular_texture_}) {
-            if(*texture!=handles::INVALID_RESOURCE)device_->DestroyTexture(*texture);
-            *texture=handles::INVALID_RESOURCE;
-        }
+        ReleaseTargets();
         for(auto* buffer:{&dummy_buffer_,&out_staging_}) {
             if(*buffer!=handles::INVALID_RESOURCE)device_->DestroyBuffer(*buffer);
             *buffer=handles::INVALID_RESOURCE;
@@ -874,8 +886,6 @@ void GIGatherModule::Shutdown() {
     pipeline_=handles::INVALID_PIPELINE;layout_=handles::INVALID_PIPELINE_LAYOUT;set_layout_=handles::INVALID_DESCRIPTOR_SET_LAYOUT;
     out_staging_size_=0;out_dump_frame_=0xFFFFFFFFu;
     device_=nullptr;
-    glossy_source_audit_output_ = handles::INVALID_RESOURCE;
-    glossy_source_audit_specular_ = handles::INVALID_RESOURCE;
     glossy_source_audit_pipeline_ = handles::INVALID_PIPELINE;
     glossy_source_audit_layout_ = handles::INVALID_PIPELINE_LAYOUT;
     glossy_source_audit_set_layout_ = handles::INVALID_DESCRIPTOR_SET_LAYOUT;
@@ -930,8 +940,13 @@ GIGatherOutputs GIGatherModule::AddPasses(rendergraph::RenderGraph& graph, const
         // dispatch.  A fallback is recorded explicitly so replay cannot call
         // it a scene ORM source.
         bool complete=gather_audit_orm_metadata_valid_;
+        // A resize may have replaced the outputs since this snapshot was queued.
+        GatherAuditSource diffuse, glossy, material;
         for (u32 i=0;i<gather_audit_source_count_;++i) {
             const auto& s=gather_audit_sources_[i];
+            if (s.binding == 2) diffuse = s;
+            if (s.binding == 21) glossy = s;
+            if (s.binding == 22) material = s;
             if (s.staging==handles::INVALID_RESOURCE) { complete=false;continue; }
             auto* mapped=device_->MapBuffer(s.staging,0,s.bytes);
             if (!mapped) { complete=false;continue; }
@@ -944,22 +959,16 @@ GIGatherOutputs GIGatherModule::AddPasses(rendergraph::RenderGraph& graph, const
         }
         const std::string path=std::string(auditPrefix)+"-meta.json";
         if (FILE* out=std::fopen(path.c_str(),"w")) {
-            const auto glossySourceResource = glossy_source_audit_enabled_
-                ? glossy_source_audit_buffer_[gather_audit_slot_]
-                : handles::INVALID_RESOURCE;
-            const auto materialSourceResource = glossy_source_audit_enabled_
-                ? glossy_material_audit_buffer_[gather_audit_slot_]
-                : handles::INVALID_RESOURCE;
             std::fprintf(out,"{\"frame\":%u,\"read_frame\":%u,\"ddgi_frame\":%u,\"ray_sample_mode\":%u,\"rays_per_probe\":%u,\"width\":%u,\"height\":%u,\"complete\":%s,\"glossy_source_audit\":{\"enabled\":%s,\"records_per_pixel\":9,\"bytes\":%llu,\"resource_handle\":%llu,\"binding\":21,\"auxiliary_scope\":\"same_inputs_shadow_dispatch\",\"default_main_preserved\":true,\"comparison_policy\":\"aux_delta_only; mismatch_unknown; never_substitute\"},\"material_source_audit\":{\"enabled\":%s,\"schema\":1,\"records_per_pixel\":2,\"bytes\":%llu,\"resource_handle\":%llu,\"binding\":22,\"layout\":\"storage_buffer\",\"format\":\"vec4x2_f32\",\"runtime_format\":%u,\"record_format\":\"vec4x2_f32\",\"record_runtime_format\":0,\"record_width\":%u,\"record_height\":%u,\"orm_width\":%u,\"orm_height\":%u,\"orm_descriptor_handle\":%llu,\"orm_binding\":13,\"orm_layout\":\"shader_resource\",\"orm_format\":\"%s\",\"orm_runtime_format\":%u,\"orm_selection\":\"%s\",\"source_identity\":\"DDGI_GLOSSY_SOURCE_AUDIT material records\",\"auxiliary_scope\":\"same_inputs_shadow_dispatch\"},\"sources\":[",
-                gather_audit_frame_,inputs.frame_index,gather_audit_ddgi_frame_,gather_audit_ray_mode_,gather_audit_rays_,gather_width_,gather_height_,complete?"true":"false",
+                gather_audit_frame_,inputs.frame_index,gather_audit_ddgi_frame_,gather_audit_ray_mode_,gather_audit_rays_,diffuse.width,diffuse.height,complete?"true":"false",
                 glossy_source_audit_enabled_?"true":"false",
-                static_cast<unsigned long long>(glossy_source_audit_bytes_),
-                static_cast<unsigned long long>(glossySourceResource),
-                materialSourceResource!=handles::INVALID_RESOURCE?"true":"false",
-                static_cast<unsigned long long>(glossy_material_audit_bytes_),
-                static_cast<unsigned long long>(materialSourceResource),
+                static_cast<unsigned long long>(glossy.bytes),
+                static_cast<unsigned long long>(glossy.resource),
+                material.resource!=handles::INVALID_RESOURCE?"true":"false",
+                static_cast<unsigned long long>(material.bytes),
+                static_cast<unsigned long long>(material.resource),
                 0u,
-                gather_width_,gather_height_,gather_audit_orm_width_,gather_audit_orm_height_,
+                diffuse.width,diffuse.height,gather_audit_orm_width_,gather_audit_orm_height_,
                 static_cast<unsigned long long>(gather_audit_orm_resource_),
                 GatherAuditFormatName(gather_audit_orm_runtime_format_),
                 static_cast<u32>(gather_audit_orm_runtime_format_),
@@ -2270,9 +2279,9 @@ GIGatherOutputs GIGatherModule::AddPasses(rendergraph::RenderGraph& graph, const
             static u32 tick = 0;
             ++tick;
             if (dumpOut) {
-                const u32 dHalfW = gather_width_;
-                const u32 dHalfH = gather_height_;
                 if (out_dump_frame_ != 0xFFFFFFFFu && tick > out_dump_frame_ + 3u) {
+                    const u32 dHalfW = out_dump_width_;
+                    const u32 dHalfH = out_dump_height_;
                     if (auto* texels = static_cast<const u16*>(
                             device_->MapBuffer(out_staging_))) {
                         auto f16 = [](u16 h) -> float {
@@ -2308,6 +2317,8 @@ GIGatherOutputs GIGatherModule::AddPasses(rendergraph::RenderGraph& graph, const
                     out_dump_frame_ = 0xFFFFFFFFu;
                 }
                 if (tick % 90u == 0u && out_dump_frame_ == 0xFFFFFFFFu) {
+                    const u32 dHalfW = gather_width_;
+                    const u32 dHalfH = gather_height_;
                     const u64 size = (u64)dHalfW * dHalfH * 8u;   // RGBA16F
                     if (out_staging_ == rhi::handles::INVALID_RESOURCE ||
                         out_staging_size_ < size) {
@@ -2460,6 +2471,8 @@ GIGatherOutputs GIGatherModule::AddPasses(rendergraph::RenderGraph& graph, const
                         toSrv.subresource = 0xFFFFFFFF;
                         cmd->InsertBarrier(&toSrv, 1);
                         out_dump_frame_ = tick;
+                        out_dump_width_ = dHalfW;
+                        out_dump_height_ = dHalfH;
                     }
                 }
             }

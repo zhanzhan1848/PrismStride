@@ -82,6 +82,7 @@ public:
     bool Initialize(rhi::RHIDeviceBase* device, rhi::ShaderHandle trace_shader,
                     rhi::ShaderHandle resolve_shader, u32 source_width, u32 source_height,
                     u32 target_width, u32 target_height);
+    bool Resize(u32 w, u32 h, u32 targetW, u32 targetH);
     void Shutdown();
     EnvironmentVisibilityOutputs AddPasses(rendergraph::RenderGraph& graph,
                                            const EnvironmentVisibilityInputs& inputs);
@@ -96,6 +97,7 @@ public:
     bool IsInitialized() const { return pipelines_[0] != rhi::handles::INVALID_PIPELINE &&
         pipelines_[1] != rhi::handles::INVALID_PIPELINE; }
 private:
+    void ReleaseScreenTargets();
     HybridReceipt hybrid_receipt_{};bool hybrid_requested_=false,hybrid_env_requested_=false;u64 hybrid_shader_hash_=0;
     rhi::ShaderHandle hybrid_shader_{rhi::handles::INVALID_SHADER};rhi::PipelineHandle hybrid_pipeline_{rhi::handles::INVALID_PIPELINE};
     rhi::DescriptorSetLayoutHandle hybrid_set_layout_{rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT};rhi::PipelineLayoutHandle hybrid_layout_{rhi::handles::INVALID_PIPELINE_LAYOUT};

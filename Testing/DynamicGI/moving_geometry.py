@@ -1,6 +1,7 @@
 """A4 fixed-motion fixture. Run each mode in its own process and save stderr for SC_BVH_UPLOAD."""
 import argparse
 import ctypes as c
+import json
 import math
 import os
 from pathlib import Path
@@ -51,7 +52,11 @@ def position(index, frame):
 def render(args):
     args.out.mkdir(parents=True)
     os.environ.update(PRIMAL_CPU_STALL_AUDIT='1', PRIMAL_TONE_EV='0', PRIMAL_TONE_ADAPT='0',
-                      PRIMAL_RENDER_SCALE='1', PRIMAL_SC_GEOMETRY_CACHE_DIR=str(args.out.resolve() / 'cache'))
+                      PRIMAL_RENDER_SCALE='.5' if args.resize else '1',
+                      PRIMAL_SC_GEOMETRY_CACHE_DIR=str(args.out.resolve() / 'cache'))
+    if args.resize:
+        os.environ.update(LUMEN_COMPARE_DIR=str(args.out.resolve() / 'draw'),
+                          LUMEN_COMPARE_FRAMES='2,3,4,5,6', LUMEN_COMPARE_PASSES='Nanite.HZB,TAAPass.Inputs')
     engine = load_engine(args.engine)
     platform = {'metal': 3, 'vulkan': 2}[args.backend]
     invalid = 0xffffffff
@@ -93,11 +98,17 @@ def render(args):
     # Other lengths observe consecutive frames, e.g. tail capture and reuse.
     samples = (5, 41) if args.frames == 42 else (args.frames - 2, args.frames - 1)
     for frame in range(args.frames):
+        if args.resize and frame in (2, 4):
+            width, height = (160, 96) if frame == 2 else (240, 144)
+            engine.DestroyRenderTarget(target)
+            target = engine.CreateRenderTarget(width, height, 1)
+            assert target
+            engine.SetPipelineViewportSize(width, height)
         for i, entity in enumerate(moving):
             engine.SetEntityTransform(entity, position(i, frame), None, None)
         engine.PipelineTick(1 / 60)
         assert engine.PipelineRenderFrameForSceneCamera(target, camera, invalid, eye), frame
-        if frame in samples:
+        if args.resize or frame in samples:
             engine.FlushGPU()
             assert engine.SaveRenderTargetAsPng(target, os.fsencode(args.out / f'{frame}.png'))
     for entity in reversed(handles):
@@ -111,6 +122,17 @@ def render(args):
     engine.PlayerReleaseMeshAsset(box)
     engine.ShutdownAssetSystem()
     engine.ShutdownEngine()
+    if args.resize:
+        # A correct final blit alone can hide an old depth pyramid.
+        for n in range(2, 7):
+            directory = args.out / 'draw' / f'frame-{n}'
+            capture = json.loads((directory / 'capture.json').read_text())
+            assert capture['complete'] and capture['completion_checked']
+            mip = next(r for r in capture['resources'] if r['pass'] == 'Nanite.HZB' and r['name'] == 'mip-0')
+            taa = json.loads((directory / 'taa-inputs.json').read_text())
+            expected = (160, 96) if n in (3, 4) else (240, 144)
+            assert (mip['width'], mip['height']) == (taa['width'], taa['height']) == expected, n
+            assert taa['history_valid'] == taa['depth_valid'] == (n % 2 == 0), n
 
 
 if __name__ == '__main__':
@@ -122,7 +144,11 @@ if __name__ == '__main__':
     parser.add_argument('--frames', type=int, default=42,
                         help='Render at least two frames. Non-default runs save the last two images.')
     parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--resize', action='store_true',
+                        help='Run six frames at 240x144, 160x96, 240x144 and check depth and TAA after each switch.')
     args = parser.parse_args()
+    if args.resize:
+        args.frames = 6
     if args.frames < 2:
         parser.error('--frames must be at least 2')
     render(args)

@@ -684,6 +684,24 @@ bool HZBSystem::GenerateHZBOnGPU(rhi::RHICommandBuffer* cmd_buffer, rhi::Resourc
     return true;
 }
 
+bool HZBSystem::Resize(u32 width, u32 height) {
+    const auto previous = hzb_texture_;
+    const auto config = config_;
+    const auto levels = mip_levels_;
+    config_.max_width = width;
+    config_.max_height = height;
+    if (!CreateHZBResources()) {
+        hzb_texture_ = previous;
+        config_ = config;
+        mip_levels_ = levels;
+        return false;
+    }
+    history_valid_ = false;
+    mip_views_.Reset(*device_);
+    device_->DestroyTexture(previous);
+    return true;
+}
+
 bool HZBSystem::UpdateConfig(const Config& new_config) {
 //    std::cout << "[HZBSystem] Updating configuration..." << std::endl;
 

@@ -95,6 +95,8 @@ public:
     bool Initialize(rhi::RHIDeviceBase* device,
                    const BinningConfig& binning_config = BinningConfig{},
                    const VisibilityBufferConfig& visibility_config = VisibilityBufferConfig{});
+    // The caller must retire all commands using the previous raster targets.
+    bool Resize(u32 width, u32 height);
     void Shutdown();
 
     bool Execute(rhi::RHICommandBuffer* cmd_buffer,
@@ -540,7 +542,11 @@ private:
     void DestroyPipelineResources();
     void ReleaseMaterialBindings();
     bool CreateResources();
+    bool CreateVisibilityTexture();
+    bool CreateResolveOutput();
+    bool CreateSurfacePass();
     bool CreateRenderPasses();
+    struct RasterTargets;
     bool CreateDescriptorSets();
 
     bool Stage1_ClusterBinning(rhi::RHICommandBuffer* cmd_buffer,

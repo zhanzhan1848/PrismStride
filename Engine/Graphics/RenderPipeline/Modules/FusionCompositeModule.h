@@ -95,6 +95,7 @@ public:
                     rhi::ShaderHandle indirect_ps, rhi::ShaderHandle composite_vs,
                     rhi::ShaderHandle composite_ps,
                     u32 render_width, u32 render_height);
+    bool Resize(u32 width, u32 height);
     void Shutdown();
     bool IsInitialized() const {
         return indirect_pipeline_ != rhi::handles::INVALID_PIPELINE &&
@@ -116,6 +117,7 @@ public:
     FusionOutputs AddPasses(rendergraph::RenderGraph& graph, const FusionInputs& inputs);
 
 private:
+    void ReleaseScreenTargets();
     rhi::ResourceHandle environment_audit_inputs_[3][12]{};
     u32 environment_audit_frame_[3]{~u32(0),~u32(0),~u32(0)};
     static constexpr u32 kRoiAuditSourceCount = 13;

@@ -273,6 +273,72 @@ u64 GPUDrivenDrawPipeline::GetSurfaceBakeMaterialDigest(u32 id) const {
     return it == surface_bake_materials_.end() || it->second.lifetime.expired() ? 0 : it->second.instance->GetSurfaceBakeDigest();
 }
 
+// Keep the displaced attachments alive while creating replacements. This also
+// keeps resource handles distinct for consumers that cache texture bindings.
+struct GPUDrivenDrawPipeline::RasterTargets {
+    rhi::RenderPassDesc base;
+    rhi::RenderPassHandle visibilityPass{rhi::handles::INVALID_RENDER_PASS};
+    rhi::RenderPassHandle finalPass{rhi::handles::INVALID_RENDER_PASS};
+    rhi::RenderPassHandle surfacePass{rhi::handles::INVALID_RENDER_PASS};
+    rhi::ResourceHandle visibility{rhi::handles::INVALID_RESOURCE};
+    rhi::ResourceHandle depth{rhi::handles::INVALID_RESOURCE};
+    rhi::ResourceHandle albedo{rhi::handles::INVALID_RESOURCE};
+    rhi::ResourceHandle normal{rhi::handles::INVALID_RESOURCE};
+    rhi::ResourceHandle orm{rhi::handles::INVALID_RESOURCE};
+    rhi::ResourceHandle velocity{rhi::handles::INVALID_RESOURCE};
+    rhi::ResourceHandle emission{rhi::handles::INVALID_RESOURCE};
+    rhi::ResourceHandle resolve{rhi::handles::INVALID_RESOURCE};
+
+    void Swap(GPUDrivenDrawPipeline& draw) {
+        std::swap(base, draw.surface_base_pass_);
+        std::swap(visibilityPass, draw.visibility_render_pass_);
+        std::swap(finalPass, draw.final_render_pass_);
+        std::swap(surfacePass, draw.surface_pass_);
+        std::swap(visibility, draw.visibility_buffer_);
+        std::swap(depth, draw.final_depth_texture_);
+        std::swap(albedo, draw.gbuffer_albedo_texture_);
+        std::swap(normal, draw.gbuffer_normal_texture_);
+        std::swap(orm, draw.gbuffer_orm_texture_);
+        std::swap(velocity, draw.gbuffer_velocity_texture_);
+        std::swap(emission, draw.surface_emission_);
+        std::swap(resolve, draw.resolve_output_texture_);
+        draw.final_color_texture_ = draw.gbuffer_albedo_texture_;
+    }
+
+    void Release(rhi::RHIDeviceBase& device) const {
+        for (auto pass : {visibilityPass, finalPass, surfacePass})
+            if (pass != rhi::handles::INVALID_RENDER_PASS) device.DestroyRenderPass(pass);
+        for (auto texture : {visibility, depth, albedo, normal, orm, velocity, emission, resolve})
+            if (texture != rhi::handles::INVALID_RESOURCE) device.DestroyTexture(texture);
+    }
+};
+
+bool GPUDrivenDrawPipeline::Resize(u32 width, u32 height) {
+    using namespace rhi;
+    if (!initialized_ || !width || !height) return false;
+    if (visibility_config_.width == width && visibility_config_.height == height) return true;
+
+    RasterTargets previous;
+    previous.Swap(*this);
+    const auto config = visibility_config_;
+    visibility_config_.width = width;
+    visibility_config_.height = height;
+    if ((previous.visibility != handles::INVALID_RESOURCE && !CreateVisibilityTexture()) ||
+        (previous.resolve != handles::INVALID_RESOURCE && !CreateResolveOutput()) ||
+        !CreateRenderPasses() || (previous.surfacePass != handles::INVALID_RENDER_PASS && !CreateSurfacePass())) {
+        previous.Swap(*this);
+        previous.Release(*device_);
+        visibility_config_ = config;
+        return false;
+    }
+
+    previous.Release(*device_);
+    for (auto& frame : frame_resources_) frame.resolve_inputs = {};
+    RestoreFrameHistory({});
+    results_ = {};
+    return true;
+}
+
 // Called before the first submission on setup failure, or after the owner has
 // drained the last submission at shutdown. Layouts and sets use normal RHI GC.
 void GPUDrivenDrawPipeline::DestroyPipelineResources() {
@@ -310,9 +376,10 @@ void GPUDrivenDrawPipeline::DestroyPipelineResources() {
         *shader = handles::INVALID_SHADER;
     }
     surface_base_pipeline_ = {};
-    if (resolve_output_texture_ != handles::INVALID_RESOURCE) device_->DestroyTexture(resolve_output_texture_);
+    RasterTargets targets;
+    targets.Swap(*this);
+    targets.Release(*device_);
     if (resolve_sampler_ != handles::INVALID_SAMPLER) device_->DestroySampler(resolve_sampler_);
-    resolve_output_texture_ = handles::INVALID_RESOURCE;
     resolve_sampler_ = handles::INVALID_SAMPLER;
     resolve_slot_ = 0;
 }
@@ -359,7 +426,6 @@ void GPUDrivenDrawPipeline::Shutdown() {
         // Destroy single buffers
         if (bin_data_buffer_ != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(bin_data_buffer_);
         if (bin_counter_buffer_ != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(bin_counter_buffer_);
-        if (visibility_buffer_ != rhi::handles::INVALID_RESOURCE) device_->DestroyTexture(visibility_buffer_);
         if (indirect_draw_buffer_ != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(indirect_draw_buffer_);
         
         DestroyGlobalGeometryBuffers();
@@ -374,31 +440,7 @@ void GPUDrivenDrawPipeline::Shutdown() {
         if (vertex_uv_buffer_ != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(vertex_uv_buffer_);
         if (index_buffer_ != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(index_buffer_);
         
-        // Destroy render passes and textures
-        if (visibility_render_pass_ != rhi::handles::INVALID_RENDER_PASS) device_->DestroyRenderPass(visibility_render_pass_);
-        if (surface_pass_ != rhi::handles::INVALID_RENDER_PASS) device_->DestroyRenderPass(surface_pass_);
-        if (surface_emission_ != rhi::handles::INVALID_RESOURCE) device_->DestroyTexture(surface_emission_);
-        surface_pass_=rhi::handles::INVALID_RENDER_PASS;
-        surface_emission_=world_surface_table_=rhi::handles::INVALID_RESOURCE;
-        if (final_render_pass_ != rhi::handles::INVALID_RENDER_PASS) device_->DestroyRenderPass(final_render_pass_);
-        if (final_color_texture_ != rhi::handles::INVALID_RESOURCE) device_->DestroyTexture(final_color_texture_);
-        if (final_depth_texture_ != rhi::handles::INVALID_RESOURCE) device_->DestroyTexture(final_depth_texture_);
-
-        // GBuffer texture cleanup (albedo is same as final_color_texture_, already destroyed above)
-        if (gbuffer_normal_texture_ != rhi::handles::INVALID_RESOURCE) {
-            device_->DestroyTexture(gbuffer_normal_texture_);
-            gbuffer_normal_texture_ = rhi::handles::INVALID_RESOURCE;
-        }
-        if (gbuffer_orm_texture_ != rhi::handles::INVALID_RESOURCE) {
-            device_->DestroyTexture(gbuffer_orm_texture_);
-            gbuffer_orm_texture_ = rhi::handles::INVALID_RESOURCE;
-        }
-        if (gbuffer_velocity_texture_ != rhi::handles::INVALID_RESOURCE) {
-            device_->DestroyTexture(gbuffer_velocity_texture_);
-            gbuffer_velocity_texture_ = rhi::handles::INVALID_RESOURCE;
-        }
-        // Reset albedo handle (actual resource already destroyed via final_color_texture_)
-        gbuffer_albedo_texture_ = rhi::handles::INVALID_RESOURCE;
+        world_surface_table_ = rhi::handles::INVALID_RESOURCE;
 
         DestroyEditorCopyPipeline();
 
@@ -419,6 +461,29 @@ void GPUDrivenDrawPipeline::Shutdown() {
     last_raster_jitter_ndc_ = {0.0f, 0.0f};
     last_raster_jitter_frame_ = ~u32(0);
     initialized_ = false;
+}
+
+bool GPUDrivenDrawPipeline::CreateVisibilityTexture() {
+    // Create visibility buffer
+    rhi::TextureDesc visibilityDesc{};
+    visibilityDesc.size = { visibility_config_.width, visibility_config_.height, 1 };
+    visibilityDesc.format = visibility_config_.format;
+    // T4.6.5 part 22: RenderTarget for Stage2 color attachment + CopySource for test readback.
+    visibilityDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource
+                         | rhi::TextureUsage::RenderTarget | rhi::TextureUsage::CopySource;
+
+    visibility_buffer_ = device_->CreateTexture(visibilityDesc);
+    return visibility_buffer_ != rhi::handles::INVALID_RESOURCE;
+}
+
+bool GPUDrivenDrawPipeline::CreateResolveOutput() {
+    rhi::TextureDesc resolveOutputDesc{};
+    resolveOutputDesc.size = { visibility_config_.width, visibility_config_.height, 1 };
+    resolveOutputDesc.format = rhi::DataFormat::RGBA8_UNorm;
+    // T4.6.5 part 20: UnorderedAccess for imageStore + CopySource for test readback.
+    resolveOutputDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource | rhi::TextureUsage::CopySource;
+    resolve_output_texture_ = device_->CreateTexture(resolveOutputDesc);
+    return resolve_output_texture_ != rhi::handles::INVALID_RESOURCE;
 }
 
 bool GPUDrivenDrawPipeline::CreateResources() {
@@ -448,23 +513,9 @@ bool GPUDrivenDrawPipeline::CreateResources() {
         return false;
     }
 
-    // Create visibility buffer
-    rhi::TextureDesc visibilityDesc{};
-    visibilityDesc.size = { visibility_config_.width, visibility_config_.height, 1 };
-    visibilityDesc.format = visibility_config_.format;
-    // T4.6.5 part 22: RenderTarget for Stage2 color attachment + CopySource for test readback.
-    visibilityDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource
-                         | rhi::TextureUsage::RenderTarget | rhi::TextureUsage::CopySource;
-
-    if (device_->GetPlatform() != rhi::RHIPlatform::Dawn) {
-        visibility_buffer_ = device_->CreateTexture(visibilityDesc);
-        if (visibility_buffer_ == rhi::handles::INVALID_RESOURCE) {
-            // Visibility buffer is only consumed by Stage2_VisibilityBuffer, which is
-            // bypassed in the meshlet-draw path (mirrors Metal test, which also
-            // disables it).
-            PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Visibility buffer unavailable (skipped — "
-                         "Stage2 is bypassed in this path)" << std::endl;
-        }
+    // Stage 2 is optional at initialization. Resize must preserve it once present.
+    if (device_->GetPlatform() != rhi::RHIPlatform::Dawn && !CreateVisibilityTexture()) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Visibility buffer unavailable" << std::endl;
     }
 
     // Create indirect draw buffer
@@ -1128,28 +1179,38 @@ bool GPUDrivenDrawPipeline::EnsureWorldSurfaceRaster() {
     pso.renderTargetFormats[4]=DataFormat::RGBA16_Float;
     auto pipeline=device_->CreateGraphicsPipeline(pso);
     if (pipeline==handles::INVALID_PIPELINE) {device_->DestroyShader(shader);return false;}
-    TextureDesc desc{};
-    desc.name="WorldSurfaceEmission"; desc.size={visibility_config_.width,visibility_config_.height,1};
-    desc.format=DataFormat::RGBA16_Float;
-    desc.usage=TextureUsage::RenderTarget|TextureUsage::ShaderResource|TextureUsage::CopySource;
-    auto texture=device_->CreateTexture(desc);
-    if (texture==handles::INVALID_RESOURCE) {
-        device_->DestroyPipeline(pipeline);device_->DestroyShader(shader);return false;
-    }
-    auto pass=surface_base_pass_;
-    auto attachment=pass.colorAttachments[0];
-    attachment.texture=texture; attachment.format=desc.format;
-    attachment.clearValue.color=math::v4{0,0,0,0};
-    pass.colorAttachments.push_back(attachment);
-    auto handle=device_->CreateRenderPass(pass);
-    if (handle==handles::INVALID_RENDER_PASS) {
-        device_->DestroyPipeline(pipeline);device_->DestroyShader(shader);device_->DestroyTexture(texture);return false;
+    if (!CreateSurfacePass()) {
+        device_->DestroyPipeline(pipeline);
+        device_->DestroyShader(shader);
+        return false;
     }
     surface_fs_=shader;
     surface_pipeline_=pipeline;
-    surface_emission_=texture;
-    surface_pass_=handle;
     PRIMAL_LOG_STREAM(Info,"Render") << "[WorldSurface] GBuffer emission target ready; shader=" << name;
+    return true;
+}
+
+bool GPUDrivenDrawPipeline::CreateSurfacePass() {
+    using namespace rhi;
+    TextureDesc desc{};
+    desc.name = "WorldSurfaceEmission";
+    desc.size = {visibility_config_.width, visibility_config_.height, 1};
+    desc.format = DataFormat::RGBA16_Float;
+    desc.usage = TextureUsage::RenderTarget | TextureUsage::ShaderResource | TextureUsage::CopySource;
+    const auto texture = device_->CreateTexture(desc);
+    if (texture == handles::INVALID_RESOURCE) return false;
+    auto pass = surface_base_pass_;
+    auto attachment = pass.colorAttachments[0];
+    attachment.texture = texture;
+    attachment.format = desc.format;
+    attachment.clearValue.color = math::v4{0,0,0,0};
+    pass.colorAttachments.push_back(attachment);
+    surface_pass_ = device_->CreateRenderPass(pass);
+    if (surface_pass_ == handles::INVALID_RENDER_PASS) {
+        device_->DestroyTexture(texture);
+        return false;
+    }
+    surface_emission_ = texture;
     return true;
 }
 
@@ -1973,12 +2034,7 @@ bool GPUDrivenDrawPipeline::CreatePipelines() {
     resolveSamplerDesc.comparisonFunc = rhi::ComparisonFunc::Never;
     resolve_sampler_ = device_->CreateSampler(resolveSamplerDesc);
 
-    rhi::TextureDesc resolveOutputDesc{};
-    resolveOutputDesc.size = { visibility_config_.width, visibility_config_.height, 1 };
-    resolveOutputDesc.format = rhi::DataFormat::RGBA8_UNorm;
-    // T4.6.5 part 20: UnorderedAccess for imageStore + CopySource for test readback.
-    resolveOutputDesc.usage = rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::ShaderResource | rhi::TextureUsage::CopySource;
-    resolve_output_texture_ = device_->CreateTexture(resolveOutputDesc);
+    CreateResolveOutput();
 
     // T4.6.5 part 20: per-frame DrawConstants CB for the resolve compute shader.
     // Layout: 3 m4x4 (192B) + 4 u32 (16B) = 208 bytes; pad to 256 for 16-byte alignment safety.

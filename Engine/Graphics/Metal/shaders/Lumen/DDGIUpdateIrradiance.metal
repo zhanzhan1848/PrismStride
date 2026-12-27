@@ -183,9 +183,8 @@ kernel void ddgi_update_irradiance(
     float conv = confidenceBuffer[confidenceBase + 3u];
     bool firstUpdate = (vol.RaySampleMode == 7 || vol.EarlyHistory != 0u) ? conv <= 0.0f : conv < 0.5f;
     float settledAlpha = clamp(vol.TemporalAlpha, 0.0f, 1.0f);
-    // DDGI_FREEZE=1 通过 TemporalAlpha=1.0 传入：alpha=0 → 100% history → 探针冻结
-    float alpha = firstUpdate ? 1.0f : mix(0.35f, settledAlpha, min(conv * 2.0f, 1.0f));
-    if (settledAlpha >= 1.0f) alpha = 0.0f;  // freeze mode
+    // TemporalAlpha is the weight of the current sample, including the 1.0 endpoint.
+    const float alpha = firstUpdate ? 1.0f : mix(0.35f, settledAlpha, min(conv * 2.0f, 1.0f));
 
     float3 sh0 = shAccum[0];
     // 硬上界：l1/l2Limit 由未钳位的原始 sh0 推导时，prev-screen 反馈环的

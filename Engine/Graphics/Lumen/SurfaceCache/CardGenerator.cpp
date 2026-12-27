@@ -601,7 +601,22 @@ bool CardGenerator::TryRebuildCardAllocation() {
     }
     if (pack_trace) std::fclose(pack_trace);
 
-    for (size_t mesh_index = 0; mesh_index < meshes_.size(); ++mesh_index) {
+    // The trace shader checks the largest lookups first. Capped grid cells
+    // also inherit this order, with scene order breaking equal-volume ties.
+    std::vector<size_t> indices(meshes_.size());
+    for (size_t i = 0; i < indices.size(); ++i) indices[i] = i;
+    std::stable_sort(indices.begin(), indices.end(), [&](size_t a, size_t b) {
+        const auto volume = [](const MeshInstanceInfo& m) {
+            return (m.aabb_max.x - m.aabb_min.x) *
+                   (m.aabb_max.y - m.aabb_min.y) *
+                   (m.aabb_max.z - m.aabb_min.z);
+        };
+        return volume(meshes_[a]) > volume(meshes_[b]);
+    });
+    // The joint plan has already assigned every rectangle. Emit all parallel
+    // tables in final order, without copying the cards and static refs again.
+    for (size_t i = 0; i < meshes_.size(); ++i) {
+        const size_t mesh_index = plan_fallback ? indices[i] : i;
         auto& mesh = meshes_[mesh_index];
         const bool baked = mesh.baked_card_count > 0;
         if (baked) ++baked_mesh_count_; else ++fallback_mesh_count_;
@@ -653,9 +668,14 @@ bool CardGenerator::TryRebuildCardAllocation() {
             // pre-computed rank-interleaved atlas placements (greedy order
             // preserved within the mesh → lookup range stays contiguous).
             for (u32 bi = 0; bi < mesh.baked_card_count; ++bi) {
-                if (cards_.size() >= max_cards_) { capacity_full = true; break; }
                 const u32 pool_idx = mesh.baked_card_start + bi;
                 const BakedPlacement& pl = baked_placement[pool_idx];
+                // Zero-area faces do not consume the joint plan's budget.
+                // Filling the last slot before visiting one is not truncation.
+                if (cards_.size() >= max_cards_ && (!plan_fallback || pl.placed)) {
+                    capacity_full = true;
+                    break;
+                }
                 if (!pl.placed) continue;
                 SurfaceCacheCard card = baked_cards_pool_[pool_idx];
                 card.resolution = static_cast<uint16_t>(pl.res);
@@ -767,32 +787,9 @@ bool CardGenerator::TryRebuildCardAllocation() {
         }
     }
 
-    // Sort lookups by AABB volume descending — largest meshes first.
-    // The trace shader checks only the first N lookups (kMaxLookups),
-    // so putting the largest meshes first maximizes coverage.
-    // Must also remap card_start indices after sort.
-    if (lookups_.size() > 1) {
-        // Compute original card_start offsets
-        std::vector<u32> original_card_starts;
-        original_card_starts.reserve(lookups_.size());
-        for (auto& lk : lookups_) original_card_starts.push_back(lk.card_start);
-
-        // Sort by AABB volume descending
-        std::vector<size_t> indices(lookups_.size());
-        for (size_t i = 0; i < indices.size(); ++i) indices[i] = i;
-        // Capped grid cells retain the first cards. Equal volumes must keep
-        // their scene order across standard libraries.
-        std::stable_sort(indices.begin(), indices.end(), [&](size_t a, size_t b) {
-            auto& la = lookups_[a], lb = lookups_[b];
-            float va = (la.aabb_max.x - la.aabb_min.x) *
-                       (la.aabb_max.y - la.aabb_min.y) *
-                       (la.aabb_max.z - la.aabb_min.z);
-            float vb = (lb.aabb_max.x - lb.aabb_min.x) *
-                       (lb.aabb_max.y - lb.aabb_min.y) *
-                       (lb.aabb_max.z - lb.aabb_min.z);
-            return va > vb;
-        });
-
+    // Legacy shelf placement depends on registration order. Reorder only
+    // after emission so capacity limits retain the same owners.
+    if (!plan_fallback && lookups_.size() > 1) {
         // Reorder cards to match new lookup order
         std::vector<SurfaceCacheCard> sorted_cards;
         sorted_cards.reserve(cards_.size());
@@ -911,7 +908,13 @@ void CardGenerator::BuildCardGrid(std::vector<u32>& offsets_buf, std::vector<u32
     // Rasterize every card's AABB into the cells it overlaps. Cards_ is
     // sorted by mesh AABB volume descending, so per-cell lists inherit
     // large-mesh-first priority. Cap per cell to bound shader worst case.
-    std::vector<std::vector<uint32_t>> per_cell(cell_count);
+    // The shader's fixed limit also bounds the build scratch. Keep each
+    // cell inline so rasterizing faces never allocates a list per hit cell.
+    struct GridCell {
+        uint32_t count{};
+        uint32_t indices[kMaxCardsPerGridCell];
+    };
+    std::vector<GridCell> per_cell(cell_count);
     auto rasterize = [&](const std::vector<GridBounds>& ranges, bool unique) {
     for (uint32_t i = 0; i < cards_.size(); ++i) {
         const auto& b = ranges[i];
@@ -928,8 +931,9 @@ void CardGenerator::BuildCardGrid(std::vector<u32>& offsets_buf, std::vector<u32
             for (int y = y0; y <= y1; ++y) {
                 for (int x = x0; x <= x1; ++x) {
                     auto& list = per_cell[(uint32_t)x + dx * ((uint32_t)y + dy * (uint32_t)z)];
-                    if (list.size() < kMaxCardsPerGridCell &&
-                        (!unique || std::find(list.begin(), list.end(), i) == list.end())) list.push_back(i);
+                    if (list.count == kMaxCardsPerGridCell) continue;
+                    const auto end = list.indices + list.count;
+                    if (!unique || std::find(list.indices, end, i) == end) list.indices[list.count++] = i;
                 }
             }
         }
@@ -945,12 +949,11 @@ void CardGenerator::BuildCardGrid(std::vector<u32>& offsets_buf, std::vector<u32
 
     std::vector<uint32_t> offsets(cell_count + 1, 0);
     for (uint32_t i = 0; i < cell_count; ++i) {
-        offsets[i + 1] = offsets[i] + static_cast<uint32_t>(per_cell[i].size());
+        offsets[i + 1] = offsets[i] + per_cell[i].count;
     }
-    flat_cards.reserve(offsets[cell_count]);
-    for (uint32_t i = 0; i < cell_count; ++i) {
-        for (uint32_t ci : per_cell[i]) flat_cards.push_back(ci);
-    }
+    flat_cards.resize(offsets[cell_count]);
+    for (uint32_t i = 0; i < cell_count; ++i)
+        std::copy_n(per_cell[i].indices, per_cell[i].count, flat_cards.begin() + offsets[i]);
 
     // Assemble the offsets buffer: 64B header + prefix sums.
     SurfaceCacheCardGridHeader header{};

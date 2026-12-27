@@ -2,6 +2,7 @@
 #include "EngineTest/Utils/TestEnv.h"
 #include "Graphics/Lumen/SurfaceCache/CardGenerator.h"
 #include "Graphics/Lumen/SurfaceCache/OwnerCardRanges.h"
+#include "Graphics/RHI/Core/RHIMath.h"
 #include "Common/CoreLogStream.h"
 #include <algorithm>
 #include <cstring>
@@ -203,6 +204,16 @@ bool TestFallbackCoverage() {
             }
     }
     REQUIRE(counts[0] == 6 && counts[1] == 6);
+    // Both cubes span the same 2x2x2 grid. All twelve faces overlap
+    // every cell, which must retain the first eight in emission order.
+    std::vector<u32> grid;
+    for (u32 cell = 0; cell < 8; ++cell)
+        for (u32 i = 0; i < kMaxCardsPerGridCell; ++i) grid.push_back(i);
+    REQUIRE(d.Same(gen.GetGridCardsBuffer(), grid));
+    REQUIRE(gen.GetCards().front().mesh_instance_id == 0);
+    REQUIRE(gen.RebuildInstance(1, {-2, -2, -2}, {2, 2, 2}) && gen.TryRebuildCardAllocation());
+    REQUIRE(CheckTables(gen, d, true) && gen.GetCards().front().mesh_instance_id == 1);
+    REQUIRE(gen.GetLookups()[1].card_start == 6 && gen.GetCards()[6].mesh_instance_id == 0);
     REQUIRE(gen.BindGeometryIdentity(1, 47) && !gen.BindGeometryIdentity(1, 48));
     REQUIRE(!gen.BindGeometryIdentity(2, 99));
     gen.ResetRegistrations();
@@ -210,6 +221,16 @@ bool TestFallbackCoverage() {
     REQUIRE(gen.BindGeometryIdentity(1, 49));
     gen.RegisterMesh({-1, -1, -1}, {1, 1, 1}, 1);
     REQUIRE(!gen.BindGeometryIdentity(1, 50));
+    gen.Shutdown();
+    // A zero-area baked face has no placement. Emitting the larger cube
+    // first fills the buffer exactly, without truncating the baked mesh.
+    gen.Initialize(&d, 128, 32, 6);
+    rhi::RHICardBakeData bake{};
+    bake.cards.push_back(rhi::RHICardBakeCard{{}, 0, {1, 1, 0}, 32});
+    gen.RegisterMeshBaked(bake, rhi::math::MatrixIdentity(), 0);
+    gen.RegisterMesh({-1, -1, -1}, {1, 1, 1}, 1);
+    REQUIRE(gen.TryRebuildCardAllocation() && gen.GetCardCount() == 6 && gen.GetLookupCount() == 2);
+    REQUIRE(gen.GetCapacityTruncatedMeshCount() == 0);
     gen.Shutdown();
     REQUIRE(d.Clean());
     return true;

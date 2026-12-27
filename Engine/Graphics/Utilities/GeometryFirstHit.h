@@ -31,16 +31,25 @@ struct SceneBVH {
     std::vector<Instance> instances;
     // Complete scene or failure: incomplete geometry must never certify sky.
     bool Build(std::span<const InstanceInput> inputs);
-    // For immutable asset BLAS only. The instance transforms and TLAS are
-    // always rebuilt, including when the packed mesh ranges stay resident.
-    bool BuildMoving(std::span<const InstanceInput> inputs, bool& reusedMeshes);
+    // Refit keeps the first moving pose's leaf order while immutable BLAS
+    // identities and input order match. Full builds remain the reference.
+    bool BuildMoving(std::span<const InstanceInput> inputs, bool& reusedMeshes, bool allowRefit = false);
+    u32 RefittedLeaves() const { return refitted_leaves_; }
 private:
     struct PackedSource {
         std::weak_ptr<const MeshBLAS> mesh;
         u32 instance, root;
     };
     std::vector<PackedSource> sources_;
-    bool BuildInternal(std::span<const InstanceInput> inputs, bool* reusedMeshes);
+    struct MotionLeaf {
+        math::m4x4 world;
+        u32 node;
+    };
+    std::vector<MotionLeaf> leaves_; // indexed before partitioning, not by entity ID
+    std::vector<u32> parents_;
+    u32 refitted_leaves_{};
+    void RefitBounds(u32 node, const Node& bounds);
+    bool BuildInternal(std::span<const InstanceInput> inputs, bool* reusedMeshes, bool allowRefit);
 };
 struct Hit { float t{}, u{}, v{}; u32 instance_id{~0u}, triangle_id{~0u}; u64 geometry_digest{}; };
 // 0 = segment miss, 1 = nearest opaque two-sided triangle, -1 = invalid/overflow.

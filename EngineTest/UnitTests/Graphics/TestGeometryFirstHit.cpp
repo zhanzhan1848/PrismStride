@@ -277,6 +277,61 @@ int main() {
         check(!moving.BuildMoving(poses, reused) && !reused && moving.top.empty() &&
               moving.BuildMoving(in, reused) && !reused, "invalid pose revokes residency");
     }
+    {
+        // Move the mirrored instance across both static leaves and beyond the old root.
+        auto poses = in;
+        poses.push_back({blas, world, 35});
+        math::set_elem(poses[2].world, 3, 0, -6);
+        math::set_elem(poses[1].world, 3, 0, 12);
+        ray_geometry::SceneBVH moving, reference;
+        bool reused = false;
+        check(moving.BuildMoving(poses, reused, true) && !reused && !moving.RefittedLeaves(),
+              "initial refit layout uses a full build");
+        const auto before = moving.instances;
+        math::set_elem(poses[1].world, 3, 0, -12);
+        check(reference.Build(poses) && moving.BuildMoving(poses, reused, true) && reused &&
+              moving.RefittedLeaves() == 1, "crossing both static leaves only refits one instance");
+        bool stable = moving.instances.size() == before.size();
+        for (size_t i = 0; stable && i < before.size(); ++i)
+            stable = before[i].instance_id == moving.instances[i].instance_id &&
+                     (before[i].instance_id == 22 ||
+                      std::memcmp(&before[i], &moving.instances[i], sizeof(before[i])) == 0);
+        check(stable, "refit preserves instance slots and static records");
+        auto matches = [&](float x, float limit, u32 expected) {
+            const float origin[]{x, 0, 0};
+            ray_geometry::Hit a, b;
+            const int result = ray_geometry::Trace(reference, origin, d, .05f, limit, a);
+            return result == (expected == ~0u ? 0 : 1) &&
+                   ray_geometry::Trace(moving, origin, d, .05f, limit, b) == result &&
+                   a.instance_id == expected && b.instance_id == expected &&
+                   a.triangle_id == b.triangle_id && a.t == b.t && a.u == b.u && a.v == b.v;
+        };
+        check(matches(12, 10, ~0u) && matches(-11, 10, 22) && matches(-11, 1.9f, ~0u) &&
+              matches(-6, 10, 35) && matches(0, 10, 10), "refit matches rebuilt hits and segment misses");
+        check(moving.BuildMoving(poses, reused, true) && reused && !moving.RefittedLeaves(),
+              "unchanged transforms need no refit");
+        std::swap(poses[0], poses[2]);
+        check(moving.BuildMoving(poses, reused, true) && !reused && !moving.RefittedLeaves(),
+              "reordering inputs rebuilds the leaf mapping");
+        poses[1].world = matrix(0,1,1);
+        check(!moving.BuildMoving(poses, reused, true) && !reused && moving.top.empty(),
+              "singular refit invalidates the old tree");
+
+        // The double triangle hit rounds down, but the float slab entry
+        // rounds up. Both equal-distance candidates must reach the ID tie.
+        auto plane = std::make_shared<ray_geometry::MeshBLAS>(*blas);
+        plane->nodes[0].lo[2] = plane->nodes[0].hi[2] = plane->triangles[0].a[2] = 512;
+        poses = {{plane, matrix(1,1,1), 10}, {plane, matrix(1,1,1), 22}};
+        math::set_elem(poses[0].world, 3, 0, -.25f);
+        math::set_elem(poses[1].world, 3, 0, .25f);
+        const bool seeded = moving.BuildMoving(poses, reused, true);
+        std::swap(poses[0].world, poses[1].world);
+        const float offset[]{0, 0, -.7f}, scaledDirection[]{0, 0, 3};
+        check(seeded && moving.BuildMoving(poses, reused, true) && reused && reference.Build(poses) &&
+              ray_geometry::Trace(moving, offset, scaledDirection, .05f, 200, hit) == 1 && hit.instance_id == 10 &&
+              ray_geometry::Trace(reference, offset, scaledDirection, .05f, 200, hit) == 1 && hit.instance_id == 10,
+              "equal-distance tie picks the lower ID regardless of TLAS order");
+    }
     auto sahInputs=in; for (auto& entry:sahInputs) entry.mesh=sah;
     ray_geometry::SceneBVH sahScene;
     check(sahScene.Build(sahInputs) && ray_geometry::Trace(sahScene,o,d,.05,50,hit)==1 &&

@@ -1734,12 +1734,19 @@ bool SurfaceCachePass::SetGeometryScene(std::span<const ray_geometry::InstanceIn
             PRIMAL_LOG_STREAM(Error,"Render") << "[SC_GEOMETRY_FIRST] BVH/SC geometry identity mismatch instance=" << instance.instance_id;
         }
     bool loaded=false,persisted=false,reusedMeshes=false;
+    // Sun interval tables cache physical instance indices by input digest.
+    // A refit can have a different leaf order for the same final transforms.
+    const char* refit = std::getenv("PRIMAL_SC_REFIT_TLAS");
+    const char* intervals = std::getenv("PRIMAL_VK_SUN_INTERVALS");
+    const bool allowRefit = !persist && refit && std::strcmp(refit, "1") == 0 &&
+        !(intervals && std::strcmp(intervals, "1") == 0) && device_ &&
+        (device_->GetPlatform() == RHIPlatform::Metal || device_->GetPlatform() == RHIPlatform::Vulkan);
     // Moving blockers reuse the meshes' resident BLAS. Persisting a complete
     // scene BVH at each distinct door pose would grow the disk cache per frame.
     const bool ok = identityValid && (persist
         ? ray_geometry::LoadOrBuildSceneBVH(instances, ray_geometry::GeometryCacheDirectory(),
                                             geometry_scene_, &loaded, &persisted)
-        : geometry_scene_.BuildMoving(instances, reusedMeshes));
+        : geometry_scene_.BuildMoving(instances, reusedMeshes, allowRefit));
     if (!reusedMeshes) packed_mesh_epoch_ = geometry_epoch_;
     geometry_source_digest_=ok?ray_geometry::SceneSourceDigest(instances):0;
     if(!ok)geometry_scene_={};
@@ -1784,7 +1791,8 @@ bool SurfaceCachePass::SetGeometryScene(std::span<const ray_geometry::InstanceIn
     PRIMAL_LOG_STREAM(Info,"Render") << "[SC_GEOMETRY_FIRST] scene_complete=" << ok
         << " cache=" << (loaded?"loaded":persisted?"saved":"memory") << " source_digest=" << geometry_source_digest_
         << " instances=" << geometry_scene_.instances.size() << " blas_nodes=" << geometry_scene_.bottom.size()
-        << " triangles=" << geometry_scene_.triangles.size() << " mesh_epoch=" << packed_mesh_epoch_;
+        << " triangles=" << geometry_scene_.triangles.size() << " mesh_epoch=" << packed_mesh_epoch_
+        << " refitted_leaves=" << geometry_scene_.RefittedLeaves();
     return ok;
 }
 

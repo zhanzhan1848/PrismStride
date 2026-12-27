@@ -1247,7 +1247,8 @@ bool StandardRenderPipeline::TryShutdown() {
     requires_recording_rebuild_ = false;
     recorded_temporal_ = false;
     recorded_nanite_draw_ = nullptr;
-    geometry_frame_deferred_ = card_budget_deferred_ = scene_reset_pending_ = false;
+    geometry_frame_deferred_ = scene_reset_pending_ = false;
+    retry_reason_ = RetryReason::None;
     last_bound_scene_id_ = 0;
     current_scene_ = nullptr;
     device_ = nullptr;
@@ -4074,7 +4075,7 @@ void StandardRenderPipeline::ShutdownLumenPasses() {
 // Per-frame Update
 // ============================================================================
 
-bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view, bool lightingGraph) {
+bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view, bool lightingGraph, u32 slot) {
     // === Phase 3: ECS Camera → RenderView 同步 ===
     // 在读 view.GetViewMatrix() 之前先让 ECS Camera 组件覆盖 RenderView 的矩阵。
     // 如果场景里没有 Camera entity，SyncCamerasFromECS no-op，view 保留上游 caller
@@ -4737,8 +4738,14 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             const u64 epoch = world_bounce_reference_.ReusesStaticInputs() && world_bounce_material_signature_
                 ? surface_scene_epoch_ : 0;
             const auto budget = surface_cache_pass_->CheckCardBudget(*scene_snapshot_, static_cast<u32>(frameCount_), epoch);
-            card_budget_deferred_ = budget == lumen::SurfaceCachePass::CardBudget::Insufficient;
+            if (budget == lumen::SurfaceCachePass::CardBudget::Insufficient) retry_reason_ = RetryReason::CardBudget;
             if (budget != lumen::SurfaceCachePass::CardBudget::Ready) return false;
+        }
+        if (batch_main_view_) {
+            using Preparation = nanite::GPUCullingPipeline::BatchPreparation;
+            const auto result = culling_pipeline_->PrepareBatches(*scene_snapshot_, slot);
+            if (result == Preparation::MapFailed) retry_reason_ = RetryReason::BatchMap;
+            if (result != Preparation::Ready) return false;
         }
     }
 
@@ -8029,7 +8036,8 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
 {
     cpu_stall_audit::Scope cpuRender("render.with_command_buffer");
     recorded_voxelization_ = false;
-    geometry_frame_deferred_ = card_budget_deferred_ = false;
+    geometry_frame_deferred_ = false;
+    retry_reason_ = RetryReason::None;
     debug_view_drawn_ = false;
     indirect_drawn_ = false;
     sc_pass_available_this_frame_ = false;
@@ -8808,7 +8816,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     const bool deferredView = wants_gbuffer && deferred_module_ && final_blit_module_;
     {
         cpu_stall_audit::Scope phase("render.update_per_frame");
-        geometry_frame_deferred_ = !UpdatePerFrame(scene, view, deferredView && !sdfView && !neuralView);
+        geometry_frame_deferred_ = !UpdatePerFrame(scene, view, deferredView && !sdfView && !neuralView, cbIdx);
         if (geometry_frame_deferred_) return;
     }
     if (world_lights_enabled_) RefreshLightingHistory();
@@ -10871,7 +10879,8 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
         PRIMAL_LOG_STREAM(Error, "Render") << "[SurfaceCache] synchronous Render on a borrowed-command pipeline";
         return;
     }
-    geometry_frame_deferred_ = card_budget_deferred_ = false;
+    geometry_frame_deferred_ = false;
+    retry_reason_ = RetryReason::None;
     if (!CanRecordFrame() || !RecoverPendingSubmission()) return;
     if(environment_visibility_module_)environment_visibility_module_->ResetPairReceipt();
     if (gi_gather_module_) { gi_gather_module_->ResetCrossRayPairReceipt(); gi_gather_module_->ResetInstancePayloadReceipt(); gi_gather_module_->ResetEqualBoxReceipt(); gi_gather_module_->ResetGeometryCompactTraversalUsed(); gi_gather_module_->ResetGeometryUpperBVHUsed(); gi_gather_module_->ResetGeometryQueryKernelUsed(); gi_gather_module_->ResetGeometryBoundsFirstUsed(); }
@@ -10902,7 +10911,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     if (settings_dirty_ && !ApplyConfigChanges()) return;
     {
         cpu_stall_audit::Scope phase("render.update_per_frame");
-        geometry_frame_deferred_ = !UpdatePerFrame(scene, view, true);
+        geometry_frame_deferred_ = !UpdatePerFrame(scene, view, true, cbIdx);
         if (geometry_frame_deferred_) return;
     }
 

@@ -542,6 +542,8 @@ static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cu
         auto lens = projection;
         if (moved) set_elem(camera, 3, 0, -0.65f);
         if (step == 4) set_elem(lens, 0, 0, elem(lens, 0, 0) * 0.9f);
+        TEST_ASSERT(cull.PrepareBatches(snap, 0) == GPUCullingPipeline::BatchPreparation::Ready,
+                    "Pack all batches before recording");
         const auto cmd = device.CreateCommandBuffer(CommandQueueType::Graphics);
         auto* vcmd = rhi::GetCommandBuffer(cmd);
         TEST_ASSERT(vcmd && vcmd->Reset() && vcmd->Begin(), "Begin batch draw");

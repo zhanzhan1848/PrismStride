@@ -2062,11 +2062,16 @@ EDITOR_INTERFACE void PipelineUnregisterLightEntity(u64 entity_id) {
 // pipeline->Render. surface_id is optional — pass u32(-1) to skip the
 // surface-size sanity check (headless tests with no drawable).
 
-// A zero result alone cannot distinguish a card budget shortfall from a failed
-// submission. Only a caller on the rendering thread may retry that view.
-static thread_local bool card_budget_deferred = false;
+// Only an unsubmitted frame with a known preparation failure can be retried.
+// Query the result on the same thread before the next render call.
+using FrameRetryReason = StandardRenderPipeline::RetryReason;
+static thread_local FrameRetryReason frame_retry_reason = FrameRetryReason::None;
 EDITOR_INTERFACE u32 PipelineCardBudgetDeferred() {
-    return card_budget_deferred ? 1u : 0u;
+    return frame_retry_reason == FrameRetryReason::CardBudget ? 1u : 0u;
+}
+
+EDITOR_INTERFACE u32 PipelineFrameRetryable() {
+    return frame_retry_reason != FrameRetryReason::None ? 1u : 0u;
 }
 
 EDITOR_INTERFACE u32 PipelineRenderFrame(u64 target_handle, u32 camera_id_in, u32 surface_id) {
@@ -2081,7 +2086,7 @@ EDITOR_INTERFACE u32 PipelineRenderFrameForEditorCamera(u64 target_handle, u32 c
 
 EDITOR_INTERFACE u32 PipelineRenderFrameForSceneCamera(u64 target_handle, u32 camera_id_in,
                                                        u32 surface_id, u32 scene_camera_entity_id) {
-    card_budget_deferred = false;
+    frame_retry_reason = FrameRetryReason::None;
     if (!id::is_valid(scene_camera_entity_id)) return 0;
     prism::engine_dll::diag::AdvanceFrameCounter();
     PlayerGraphCapture capture(GetStdPipeline());
@@ -2094,7 +2099,7 @@ EDITOR_INTERFACE u32 PipelineRenderFrameForSceneCamera(u64 target_handle, u32 ca
 // anonymous namespace would hide it from C-linkage callers.
 u32 PipelineRenderFrameInternal(u64 target_handle, u32 camera_id_in, u32 surface_id,
                                 bool is_editor_camera, u32 scene_camera_entity_id) {
-    card_budget_deferred = false;
+    frame_retry_reason = FrameRetryReason::None;
     // Spec §4.1 step 2: invalid camera_id → return 0. BuildRenderViewFromCameraId
     // silently returns a default view for invalid ids, so check upfront.
     constexpr u32 kInvalidCameraId = static_cast<u32>(~0u);
@@ -2268,7 +2273,7 @@ u32 PipelineRenderFrameInternal(u64 target_handle, u32 camera_id_in, u32 surface
         if (p->GeometryFrameDeferred()) {
             g_editor_slot_completed[slot] = wasComplete;
             if (d3d12Frame) device->EndFrame();
-            card_budget_deferred = p->CardBudgetDeferred();
+            frame_retry_reason = p->GetRetryReason();
             return 0;
         }
         if (track && !g_player_tracking.Finish(*p, before)) return 0;
@@ -2306,7 +2311,7 @@ u32 PipelineRenderFrameInternal(u64 target_handle, u32 camera_id_in, u32 surface
 
 EDITOR_INTERFACE u32 PipelineRenderFrameRWCB(u64 target_handle, u32 camera_id_in,
                                              u32 surface_id) {
-    card_budget_deferred = false;
+    frame_retry_reason = FrameRetryReason::None;
     constexpr u32 kInvalidCameraId = static_cast<u32>(~0u);
     if (camera_id_in == kInvalidCameraId) return 0;
     auto* entry = engine_dll::GetRenderTarget(target_handle);
@@ -2380,7 +2385,7 @@ EDITOR_INTERFACE u32 PipelineRenderFrameRWCB(u64 target_handle, u32 camera_id_in
         device->DestroyCommandBuffer(cmdHandle);
         capture.DiscardUnsubmitted();
         finishD3D12Frame();
-        card_budget_deferred = ended && p->CardBudgetDeferred();
+        if (ended) frame_retry_reason = p->GetRetryReason();
         return 0;
     }
 

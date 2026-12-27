@@ -122,7 +122,10 @@ public:
                 NaniteStreamingManager* streaming_manager = nullptr,
                 u32 buffer_index = 0, math::v2 jitter = {});
     
-    // Record once per retired physical slot, after publishing the full draw map.
+    // Prepare before accepting the camera. Recording consumes this slot's
+    // packed ranges once, with the actual jitter and occlusion history.
+    enum class BatchPreparation { Ready, MapFailed, Invalid };
+    BatchPreparation PrepareBatches(const RenderSceneSnapshot& snapshot, u32 slot);
     bool ExecuteBatched(rhi::RHICommandBuffer* cmd, const RenderSceneSnapshot& snapshot,
                         const math::m4x4& view, const math::m4x4& projection, u32 bufferIndex,
                         math::v2 jitter = {});
@@ -240,8 +243,13 @@ private:
         rhi::ResourceHandle constants{rhi::handles::INVALID_RESOURCE};
         ClusterDrawBatch draw;
         u32 instanceCapacity{}, clusterCapacity{};
+        u32 instanceCount{}, clusterCount{}, globalBase{};
     };
     std::array<std::vector<BatchResources>, 3> batches_;
+    struct PreparedBatches {
+        std::array<u64, 4> identity{};
+        u32 slot{}, count{};
+    } prepared_;
     bool ReserveBatch(BatchResources& batch, u32 instances, u32 clusters, bool first);
 
     struct Dispatch {

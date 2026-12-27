@@ -443,6 +443,7 @@ void GPUCullingPipeline::Shutdown() {
         }
     }
     
+    prepared_ = {};
     for (auto& slot : batches_) {
         for (const auto& batch : slot) {
             if (batch.set != rhi::handles::INVALID_DESCRIPTOR_SET) device_->DestroyDescriptorSet(batch.set);
@@ -693,13 +694,67 @@ bool GPUCullingPipeline::ReserveBatch(BatchResources& batch, u32 instances, u32 
     return true;
 }
 
+GPUCullingPipeline::BatchPreparation GPUCullingPipeline::PrepareBatches(
+        const RenderSceneSnapshot& snapshot, u32 slot) {
+    prepared_ = {};
+    if (slot >= batches_.size() || !CanBatch(snapshot) || !gpuDrawPipeline_->CanRecordSlot(slot))
+        return BatchPreparation::Invalid;
+    const auto& source = snapshot.GetInstanceData();
+    const std::span<const InstanceData> instances{source.data(), source.size()};
+    const auto meshlets = gpuDrawPipeline_->GetClusterMeshletIndices();
+    if (meshlets.size() != snapshot.GetClusterRefCount()) return BatchPreparation::Invalid;
+
+    auto& retained = batches_[slot];
+    u32 index = 0;
+    auto failure = BatchPreparation::Invalid;
+    const auto prepare = [&](const ClusterBatch& batch) {
+        if (index == retained.size()) retained.emplace_back();
+        auto& storage = retained[index];
+        const auto count = static_cast<u32>(batch.segments.size());
+        if (!ReserveBatch(storage, count, batch.cluster_count, index == 0)) return false;
+
+        const auto mapFailed = [&](const char* buffer) {
+            PRIMAL_LOG_STREAM(Warn, "Render") << "[BatchMap] deferred before recording slot=" << slot
+                << " batch=" << index << " base=" << batch.global_base << " count=" << batch.cluster_count
+                << " buffer=" << buffer;
+            failure = BatchPreparation::MapFailed;
+            return false;
+        };
+        auto* localInstances = static_cast<InstanceData*>(device_->MapBuffer(storage.instances));
+        if (!localInstances) return mapFailed("instances");
+        auto* localMap = static_cast<ClusterMapEntry*>(device_->MapBuffer(storage.map));
+        if (!localMap) {
+            device_->UnmapBuffer(storage.instances);
+            return mapFailed("clusters");
+        }
+        const bool packed = batch.Pack(instances, meshlets,
+            {localInstances, count}, {localMap, batch.cluster_count});
+        device_->UnmapBuffer(storage.map);
+        device_->UnmapBuffer(storage.instances);
+        if (!packed) return false;
+        storage.instanceCount = count;
+        storage.clusterCount = batch.cluster_count;
+        storage.globalBase = static_cast<u32>(batch.global_base);
+        ++index;
+        return true;
+    };
+    if (!ForEachClusterBatch(instances, meshlets.size(),
+                             std::min(allocated_instances_, config_.max_instances_per_dispatch),
+                             std::min(allocated_clusters_, config_.max_clusters_per_dispatch), prepare)) return failure;
+    // Retained capacity can exceed this frame's demand after a scene change.
+    prepared_ = {snapshot.GetDepthIdentity(), slot, index};
+    return BatchPreparation::Ready;
+}
+
 bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const RenderSceneSnapshot& snapshot,
                                          const math::m4x4& view, const math::m4x4& projection, u32 slot,
                                          math::v2 jitter) {
     results_ = {};
+    const auto prepared = prepared_;
+    prepared_ = {};
     if (!initialized_ || slot >= batches_.size() || snapshot.NeedsFullRebuild()) return false;
     if (!snapshot.GetClusterRefCount()) return !snapshot.HasPendingGeometry();
-    if (!CanBatch(snapshot) || !gpuDrawPipeline_->CanRecordSlot(slot)) return false;
+    if (!prepared.count || prepared.slot != slot || prepared.identity != snapshot.GetDepthIdentity()) return false;
     if (!cmd || cmd->GetType() != rhi::CommandQueueType::Graphics ||
         cmd->GetState() != rhi::CommandBufferState::Recording ||
         snapshot.GetInstanceBuffer() == rhi::handles::INVALID_RESOURCE ||
@@ -719,37 +774,20 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
         constants.clip_guard_x = 1.001f + std::abs(jitter.x);
         constants.clip_guard_y = 1.001f + std::abs(jitter.y);
     }
-    const auto& source = snapshot.GetInstanceData();
-    const std::span<const InstanceData> instances{source.data(), source.size()};
-    const auto meshlets = gpuDrawPipeline_->GetClusterMeshletIndices();
-    if (meshlets.size() != snapshot.GetClusterRefCount() || !UploadSnapshot(cmd, snapshot)) return false;
-
+    if (!UploadSnapshot(cmd, snapshot)) return false;
     CullingResults pending;
-    auto& retained = batches_[slot];
-    u32 index = 0;
-    const auto record = [&](const ClusterBatch& batch) {
-        constants.instance_count = static_cast<u32>(batch.segments.size());
-        constants.cluster_count = batch.cluster_count;
-        constants.global_cluster_base = static_cast<u32>(batch.global_base);
-        if (index == retained.size()) retained.emplace_back();
-        auto& storage = retained[index];
-        if (!ReserveBatch(storage, constants.instance_count, constants.cluster_count, index == 0)) return false;
-
+    for (u32 index = 0; index < prepared.count; ++index) {
+        const auto& storage = batches_[slot][index];
+        constants.instance_count = storage.instanceCount;
+        constants.cluster_count = storage.clusterCount;
+        constants.global_cluster_base = storage.globalBase;
         auto frame = frame_resources_[slot];
         if (index) {
             frame.culling_constants_buffer = storage.constants;
             frame.visible_cluster_list_buffer = storage.draw.visible_cluster_list_buffer;
             frame.indirect_args_buffer = storage.draw.indirect_args_buffer;
         }
-        auto* localInstances = static_cast<InstanceData*>(device_->MapBuffer(storage.instances));
-        if (!localInstances) return false;
-        auto* localMap = static_cast<ClusterMapEntry*>(device_->MapBuffer(storage.map));
-        const bool packed = localMap && batch.Pack(instances, meshlets,
-            {localInstances, constants.instance_count}, {localMap, constants.cluster_count});
-        if (localMap) device_->UnmapBuffer(storage.map);
-        device_->UnmapBuffer(storage.instances);
-        if (!packed || !WriteBuffer(frame.culling_constants_buffer, &constants, sizeof(constants))) return false;
-
+        if (!WriteBuffer(frame.culling_constants_buffer, &constants, sizeof(constants))) return false;
         WriteCullingDescriptors(slot, frame, storage.set, storage.instances, snapshot.GetClusterRefBuffer(),
                                 gpuDrawPipeline_->GetGlobalMeshletBuffer(), storage.map);
         // The next reset overwrites visibility rows and both counters, including
@@ -768,16 +806,10 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
             lumencompare::BufferSlice(device_, cmd, "Culling.Order", "draw" + suffix,
                                       frame.indirect_args_buffer, 0, 4 * sizeof(u32));
             lumencompare::BufferSlice(device_, cmd, "Culling.Order", "ids" + suffix,
-                                      frame.visible_cluster_list_buffer, 0, u64(batch.cluster_count) * sizeof(u32));
+                                      frame.visible_cluster_list_buffer, 0, u64(storage.clusterCount) * sizeof(u32));
         }
         if (index) pending.additional_draws.push_back(storage.draw);
-        ++index;
-        return true;
-    };
-
-    if (!ForEachClusterBatch(instances, meshlets.size(),
-                             std::min(allocated_instances_, config_.max_instances_per_dispatch),
-                             std::min(allocated_clusters_, config_.max_clusters_per_dispatch), record)) return false;
+    }
     cmd->MemoryBarrier(rhi::PipelineStage::ComputeShader,
                        rhi::PipelineStage::DrawIndirect | rhi::PipelineStage::VertexShader,
                        rhi::AccessFlag::ShaderWrite,

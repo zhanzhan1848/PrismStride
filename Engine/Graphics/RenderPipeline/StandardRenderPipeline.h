@@ -162,7 +162,8 @@ public:
     // No frame commands were encoded. The caller can release its unsubmitted
     // command buffer and retry the same frame after the asset becomes ready.
     bool GeometryFrameDeferred() const { return geometry_frame_deferred_; }
-    bool CardBudgetDeferred() const { return card_budget_deferred_; }
+    enum class RetryReason { None, CardBudget, BatchMap };
+    RetryReason GetRetryReason() const { return retry_reason_; }
     bool CommitResourceSubmission(u32 slot, rhi::SyncHandle fence, bool submitted);
     bool CommitResourceSubmission(u32 slot, rhi::SyncHandle fence, bool submitted,
                                   rhi::CommandBufferHandle command, u64 serial);
@@ -742,7 +743,7 @@ private:
     void ShutdownSubsystems();
     void ShutdownLumenPasses();
 
-    bool UpdatePerFrame(RenderScene& scene, RenderView& view, bool lightingGraph);
+    bool UpdatePerFrame(RenderScene& scene, RenderView& view, bool lightingGraph, u32 slot);
     void LatchFrameCamera(const math::m4x4& view, const math::m4x4& projection, const math::v3& position);
     bool CanTraceScreenReflections() const;
     void ResizeSSAOForGBuffer(rendergraph::RenderGraph& graph, rhi::ResourceHandle normal,
@@ -882,7 +883,7 @@ private:
     int p1_debug_slot_{-2};
     bool uncertain_submission_{false};
     bool geometry_frame_deferred_{false};
-    bool card_budget_deferred_{false};
+    RetryReason retry_reason_{RetryReason::None};
     bool recorded_temporal_{false};
     bool recorded_voxelization_{false};
     const rhi::RHICommandBuffer* recorded_nanite_draw_{};

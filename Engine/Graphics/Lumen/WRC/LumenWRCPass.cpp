@@ -10,6 +10,7 @@
 #include "Graphics/Nanite/GlobalSDF.h"
 #include "Graphics/Lumen/GIWarmup.h"
 #include "Graphics/Lumen/SurfaceCache/SurfaceCacheTypes.h"
+#include "Graphics/Utilities/CPUStallAudit.h"
 #include <algorithm>
 #include <cstring>
 #include <fstream>
@@ -652,6 +653,7 @@ bool LumenWRCPass::UpdateProbeCardList(const SurfaceCacheCard* cards, u32 cardCo
     // remain unpublished and retry even when the card count did not change.
     card_list_ready_ = false;
     if (!cards) return false;
+    cpu_stall_audit::Scope phase("render.wrc_probe_card_list");
 
     struct ProbeCards {
         struct Entry { u32 index; float weight; };
@@ -664,6 +666,26 @@ bool LumenWRCPass::UpdateProbeCardList(const SurfaceCacheCard* cards, u32 cardCo
     const float spacing = params_.probe_spacing;
     const float radius = spacing * 1.8f;
     utl::vector<ProbeCards> table(probeTotal);
+    // Filter whole Z slices and Y rows before the exact probe test. A
+    // squared axis distance alone is a lower bound on the full distance.
+    // Keep card order through both filters, including ties at the cutoff.
+    struct Candidate { u32 index; float area, boundSquared; };
+    std::vector<Candidate> active, slice, row;
+    active.reserve(cardCount);
+    for (u32 ci = 0; ci < cardCount; ++ci) {
+        const auto& c = cards[ci];
+        if (!c.resolution) continue;
+        const float ex = c.extent.x, ey = c.extent.y, ez = c.extent.z;
+        const u32 axis = c.axis_direction & 0xFFu;
+        const float hu = (axis == 0u) ? ey : ex;
+        const float hv = (axis == 0u) ? ez : (axis == 1u ? ez : ey);
+        const float faceArea = 4.0f * hu * hv;
+        if (faceArea <= 0.0f) continue;
+        const float bound = std::sqrt(ex * ex + ey * ey + ez * ez) + radius;
+        active.push_back({ci, faceArea, bound * bound});
+    }
+    slice.reserve(active.size());
+    row.reserve(active.size());
     utl::vector<std::pair<float, u32>> picked;
     picked.reserve((std::min)(cardCount, 64u));
     u32 probesWithCards = 0;
@@ -678,22 +700,28 @@ bool LumenWRCPass::UpdateProbeCardList(const SurfaceCacheCard* cards, u32 cardCo
             probe_origin_.z + float(pz) * spacing };
 
         table[pi] = {};
+        if (!px) {
+            if (!py) {
+                slice.clear();
+                for (const auto& candidate : active) {
+                    const float dz = cards[candidate.index].center.z - probePos.z;
+                    if (dz * dz <= candidate.boundSquared) slice.push_back(candidate);
+                }
+            }
+            row.clear();
+            for (const auto& candidate : slice) {
+                const float dy = cards[candidate.index].center.y - probePos.y;
+                if (dy * dy <= candidate.boundSquared) row.push_back(candidate);
+            }
+        }
         picked.clear();
-        for (u32 ci = 0; ci < cardCount; ++ci) {
+        for (const auto& candidate : row) {
+            const u32 ci = candidate.index;
             const SurfaceCacheCard& c = cards[ci];
-            if (c.resolution == 0) continue;
             const math::v3 d{
                 c.center.x - probePos.x, c.center.y - probePos.y, c.center.z - probePos.z };
             const float d2 = d.x * d.x + d.y * d.y + d.z * d.z;
-            const float ex = c.extent.x, ey = c.extent.y, ez = c.extent.z;
-            const u32 axis = c.axis_direction & 0xFFu;
-            const float hu = (axis == 0u) ? ey : ex;
-            const float hv = (axis == 0u) ? ez : (axis == 1u ? ez : ey);
-            const float faceArea = 4.0f * hu * hv;
-            if (faceArea <= 0.0f) continue;
-            // 可达半径 = 卡片包围球 + 探针影响半径
-            const float bound = std::sqrt(ex * ex + ey * ey + ez * ez) + radius;
-            if (d2 > bound * bound) continue;
+            if (d2 > candidate.boundSquared) continue;
             // 反弹专项 v2: 可见卡片权重上限 PRIMAL_WRC_INJECT_CAP（默认
             // 0.6）——可见反弹压过天空填充；shader 端 clamp 放宽到 1.0，
             // 夹紧责任在 CPU。
@@ -703,7 +731,7 @@ bool LumenWRCPass::UpdateProbeCardList(const SurfaceCacheCard* cards, u32 cardCo
                 const float v = (float)std::atof(e);
                 return (v > 0.0f && v <= 1.0f) ? v : 0.6f;
             }();
-            const float w = std::min(faceArea / std::max(d2, 1.0f) * 0.3f, kInjectCap);
+            const float w = std::min(candidate.area / std::max(d2, 1.0f) * 0.3f, kInjectCap);
             if (w <= 0.01f) continue;
             picked.emplace_back(w, ci);
         }

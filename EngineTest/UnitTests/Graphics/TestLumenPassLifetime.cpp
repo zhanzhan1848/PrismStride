@@ -14,6 +14,7 @@
 #include <cstring>
 #include <type_traits>
 #include <unordered_map>
+#include <vector>
 
 using namespace primal::graphics;
 using namespace primal::graphics::lumen;
@@ -434,6 +435,54 @@ void CheckWRCCardList() {
     verify(previous, 17);
     device.rejectWrites = true;
     CHECK(!pass.UpdateProbeCardList(cards.data(), 17, ++epoch));
+    pass.Shutdown();
+    device.CheckDrained();
+
+    // Exhaustive reference on a translated, non-cubic grid. Half-extents
+    // (1,2,2) give a reach of 3 + 1.8 * 5 = 12. The last two faces touch
+    // the final probe exactly at the Y and Z limits, respectively.
+    device.rejectWrites = false;
+    params.probe_count_x = 3;
+    params.probe_count_y = 4;
+    params.probe_count_z = 5;
+    params.probe_spacing = 5;
+    CHECK(pass.Initialize(&device, params));
+    pass.SetVolumeOrigin({-5, 2, -10});
+    struct Face { float x, y, z; u32 direction; float area; };
+    const std::array<Face, 8> faces{{
+        {-5, 2, -10, 0, 16}, {-5, 2, -10, 0x100, 16}, {5, 7, -5, 1, 8},
+        {0, 12, 0, 2, 8}, {-3, 15, 6, 0x101, 8}, {2, 9, 8, 0x102, 8},
+        {5, 29, 10, 1, 8}, {5, 17, 22, 0, 16}
+    }};
+    for (u32 i = 0; i < faces.size(); ++i) {
+        const auto& f = faces[i];
+        cards[i].center = {f.x, f.y, f.z, 0};
+        cards[i].extent = {1, 2, 2, 0};
+        cards[i].axis_direction = f.direction;
+        cards[i].resolution = 32;
+    }
+    CHECK(pass.UpdateProbeCardList(cards.data(), static_cast<u32>(faces.size()), ++epoch));
+    const auto& bytes = device.bufferStorage_.at(device.nextBufferHandle_);
+    CHECK(bytes.size() == 60 * 136);
+    for (u32 p = 0; p < 60; ++p) {
+        std::vector<std::pair<float, u32>> expected;
+        for (u32 i = 0; i < faces.size(); ++i) {
+            const auto& f = faces[i];
+            const float dx = f.x - (-5 + 5.f * (p % 3)), dy = f.y - (2 + 5.f * (p / 3 % 4));
+            const float dz = f.z - (-10 + 5.f * (p / 12)), d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 <= 144.f)
+                expected.emplace_back((std::min)(0.6f, f.area / (std::max)(d2, 1.f) * 0.3f), i);
+        }
+        std::sort(expected.begin(), expected.end(), [](auto a, auto b) { return a.first > b.first; });
+        std::array<u32, 34> row{};
+        std::memcpy(row.data(), bytes.data() + 136 * p, sizeof(row));
+        CHECK(row[0] == expected.size() && row[1] == 0);
+        for (u32 i = 0; i < row[0]; ++i) {
+            const auto [weight, index] = expected[i];
+            const float actual = std::bit_cast<float>(row[3 + 2 * i]);
+            CHECK(row[2 + 2 * i] == index && actual >= weight - 1e-6f && actual <= weight + 1e-6f);
+        }
+    }
     pass.Shutdown();
     device.CheckDrained();
 }

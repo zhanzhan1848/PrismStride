@@ -3989,7 +3989,7 @@ bool GPUDrivenDrawPipeline::InitializeShadowResources(u32 num_instances, u32 max
         if (shadow_finalize_pipeline_ == rhi::handles::INVALID_PIPELINE) PRIMAL_SHADOW_INIT_FAIL();
     }
 
-    // --- Shadow depth descriptor layout (8 bindings) ---
+    // --- Shadow depth descriptor layout ---
     {
         rhi::DescriptorSetLayoutBinding depthBindings[10]{};
         for (int i = 0; i < 8; ++i) {
@@ -3998,6 +3998,9 @@ bool GPUDrivenDrawPipeline::InitializeShadowResources(u32 num_instances, u32 max
             depthBindings[i].stageFlags = rhi::ShaderStage::Vertex;
         }
         depthBindings[0].descriptorType = rhi::DescriptorType::UniformBuffer; // ShadowDepthUniforms
+        // Metal's shadow_mask_fs reads the surface table length from padding[0].
+        if (device_->GetPlatform() == rhi::RHIPlatform::Metal)
+            depthBindings[0].stageFlags = rhi::ShaderStage::Vertex | rhi::ShaderStage::Pixel;
         depthBindings[1].descriptorType = rhi::DescriptorType::StorageBuffer; // visible_clusters
         depthBindings[2].descriptorType = rhi::DescriptorType::StorageBuffer; // cluster_map
         depthBindings[3].descriptorType = rhi::DescriptorType::StorageBuffer; // instances

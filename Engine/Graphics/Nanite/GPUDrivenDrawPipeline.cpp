@@ -3483,7 +3483,7 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
         u32 view_width;
         u32 view_height;
         u32 meshlet_count;
-        u32 padding;
+        u32 world_materials;
         // --- New fields appended at end ---
         math::m4x4 prev_view_matrix;   // Previous frame view matrix
         math::m4x4 prev_proj_matrix;   // Previous frame proj matrix
@@ -3512,7 +3512,9 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
     // CRITICAL FIX: Pass the TOTAL meshlet count to the shader for safety checks,
     // NOT the visible cluster count (which can be 0 or small and causes out-of-bounds clipping)
     drawConsts.meshlet_count = total_meshlet_count_;
-    drawConsts.padding = 0;
+    // Metal shares its vertex entry with the legacy Sponza path. Vulkan
+    // selects the world decoder through its separate vertex module.
+    drawConsts.world_materials = visibility_config_.player_world_materials ? 1u : 0u;
     drawConsts.prev_view_matrix = prev_view_matrix_;
     drawConsts.prev_proj_matrix = prev_proj_matrix_;
     drawConsts.has_prev_frame = has_prev_frame_ ? 1u : 0u;

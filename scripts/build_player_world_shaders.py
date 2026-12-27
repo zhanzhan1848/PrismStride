@@ -16,7 +16,20 @@ from build_vulkan_tangent_frame_spv import HELPER as unpack_tangent, replace_onc
 def player_fragment():
     source = (VK / 'Nanite/GPUDrivenDraw.wgsl').read_text(encoding='utf-8')
     # The baseline is also a hash-qualified Sponza experiment input. Derive the
-    # Player fragment from the same material layout and UV/normal decode.
+    # Player fragment from the same material layout and UV decode.
+    # Only vertex normals get the UNORM16 rounding allowance. Legacy tangents
+    # also call unpack_normal and must keep their original fallback.
+    source = replace_once(source, 'unpack_normal(element.normal, element.color_t_sign)',
+                          'unpack_vertex_normal(element.normal, element.color_t_sign)')
+    source += '''
+fn unpack_vertex_normal(packed: u32, signs: u32) -> vec3<f32> {
+    let xy = vec2<f32>(f32(packed >> 16u), f32(packed & 65535u)) * (2.0 / 65535.0) - vec2<f32>(1.0);
+    let d = dot(xy, xy);
+    // Rounding XY to UNORM16 can raise length squared to (1 + sqrt(2)/65535)^2.
+    if (d > 1.0 && d <= 1.000044) { return normalize(vec3<f32>(xy, 0.0)); }
+    return unpack_normal(packed, signs);
+}
+'''
     # This module also supplies the world's vertex entry. Retain the old
     # convention for unmarked rows, even in a mixed scene.
     start = source.index('    let tangent = unpack_normal(element.tangent, element.color_t_sign);')

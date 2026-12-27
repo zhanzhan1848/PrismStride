@@ -17,16 +17,25 @@ from report import raw_bytes
 TILT = (170, 230, 204)
 # Left/right mirror U, top/bottom reflect the instance about X.
 CELLS = (('base', 1, 1), ('mirror_u', -1, 1), ('negative_x', 1, -1), ('both', -1, -1))
+# Two small untextured panels in the gap. The first rounds a near-vertical
+# normal just outside the XY disk. The second is outside any UNORM16 roundoff.
+# The invalid vector falls back to +Z, then faces the camera as -Z.
+EDGES = (('equator', .6, (32587, 65535), (-361, 65535, 0)),
+         ('invalid', -.6, (0xDA83, 0xDA83), (0, 0, -1)))
 
 
-def quad(u_sign):
+def quad(u_sign, edge=None):
     # Face the camera (-Z). In the authored frame dP/dU = +/-X and dP/dV = -Y.
     corners = [(-1, 1), (1, 1), (1, -1), (-1, 1), (1, -1), (-1, -1)]
     body = bytearray(tile(group=2, n=2)[16:])
     pack_into('<II', body, 12, 20, 3)  # static_normal_texture
     elements = bytearray()
     for i, (x, y) in enumerate(corners):
-        pack_into('<3f', body, 36 + i*12, .9*x, .9*y, 0)
+        # Tilt the edge panels towards +Y so both +Y and -Z face the eye.
+        pack_into('<3f', body, 36 + i*12, .9*x, .9*y, .1*y if edge else 0)
+        if edge:
+            elements += pack('<I4H2f', 4 << 24, *edge, 65535, 32768, 0, 0)
+            continue
         # Smooth N=(.6,0,-.8), T=sign(U)*(.8,0,.6). T.z uses bit 2,
         # independent of N.z (bit 1, clear) and handedness (bit 0).
         signs = 4 if u_sign > 0 else 1
@@ -49,6 +58,9 @@ def fixture(root):
     for name, u, sx in CELLS:
         scene += entity(name, f'{-1.125*u} {1.125*sx} 0',
                         f'scl {sx} 1 2\nmesh "quad{u}.mesh"\ntex_material 0 1 "tilt.texture"')
+    for name, y, xy, _ in EDGES:
+        (root / f'{name}.mesh').write_bytes(quad(1, xy))
+        scene += entity(name, f'0 {y} 0', f'scl .18 .18 .18\nmesh "{name}.mesh"')
     (root / 'grid.primalrun').write_text(scene)
     world = root / 'grid.primalworld'
     world.write_text('# primal-runtime-world v1\nproject grid\nentry test\nscene test "grid.primalrun"\n')
@@ -60,13 +72,16 @@ def unit(rgb):
     return [c / math.hypot(*v) for c in v]
 
 
-def measure(histogram, u, sx):
+def tilted_normal(u, sx):
     # For scale (sx,1,2), transform T by the world matrix, N by its
     # inverse transpose. Both reflections preserve the authored B=-Y.
     x, y, z = unit(TILT)
     t = x * u / math.hypot(.8, 1.2)
     n = z / math.hypot(.6, .4)
-    reference = (sx*(.8*t + .6*n), -y, 1.2*t - .4*n)
+    return (sx*(.8*t + .6*n), -y, 1.2*t - .4*n)
+
+
+def measure(histogram, reference):
     errors = []
     flips = 0
     for code, count in histogram.items():
@@ -86,8 +101,9 @@ def verify(root):
     draw = {}
     decode(frame, draw, require_emission=True)
     rows = draw['instances']
-    require(len(rows) == 4 and all(r['visible'] == r['cluster_count'] == 1 and r['surface_flags'] & 4
-                                   for r in rows), 'Expected four visible two-sided panels')
+    require(len(rows) == len(CELLS) + len(EDGES) and all(
+        r['visible'] == r['cluster_count'] == 1 and r['surface_flags'] & 4 for r in rows),
+        'Expected all two-sided panels to be visible')
     resources = json.loads((frame / 'capture.json').read_text())['resources']
 
     def read(name, stage='GI.GBuffer'):
@@ -123,11 +139,18 @@ def verify(root):
         material = rows[cid]['draw_material']
         require(unpack_from('<I', table, 48*material + 4)[0] == 1, f'Missing normal layer for {name}')
         offset = 4 * (int(SIZE[1]/2 - SIZE[1]*scale*sx)*SIZE[0] + int(SIZE[0]/2 - SIZE[1]*scale*u))
-        results[name] = dict(measure(histograms[cid], u, sx), cluster=cid, final=list(final[offset:offset+3]))
+        results[name] = dict(measure(histograms[cid], tilted_normal(u, sx)), cluster=cid,
+                             final=list(final[offset:offset+3]))
+    for name, y, _, axis in EDGES:
+        key = ids[int(h/2 - h*scale*y/1.125)*w + w//2]
+        hist = histograms[key >> 8]
+        require(key and sum(hist.values()) >= 100, f'Missing panel {name}')
+        results[name] = dict(measure(hist, [a/math.hypot(*axis) for a in axis]), cluster=key >> 8)
     (root / 'result.json').write_text(json.dumps(results, indent=2))
     for name, r in results.items():
         print(name, r)
-    require(all(r['passed'] and max(r['final']) > 0 for r in results.values()), 'T12 normal or lighting failure')
+    require(all(r['passed'] for r in results.values()) and
+            all(max(results[name]['final']) > 0 for name, _, _ in CELLS), 'T12 normal or lighting failure')
 
 
 if __name__ == '__main__':

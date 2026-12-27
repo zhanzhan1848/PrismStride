@@ -65,7 +65,7 @@ struct DrawConstants {
     uint view_width;
     uint view_height;
     uint meshlet_count;
-    uint padding;
+    uint world_materials;
     // --- New fields appended at end ---
     float4x4 prev_view_matrix;
     float4x4 prev_proj_matrix;
@@ -86,15 +86,17 @@ struct ClusterMap {
     uint padding;     // Maintain 16-byte alignment
 };
 
-float3 UnpackNormal(uint packed, uint colorTSign = 0x02000000u) {
+float3 UnpackNormal(uint packed, uint colorTSign = 0x02000000u, bool worldMaterials = false) {
     float2 f = float2((packed >> 16) & 0xFFFF, packed & 0xFFFF);
     f = f * (2.0 / 65535.0) - 1.0;
     float d = dot(f, f);
     if (d > 1.0f) {
+        // Rounding XY to UNORM16 can raise length squared to
+        // (1 + sqrt(2)/65535)^2. Keep the direction at the equator.
+        if (worldMaterials && d <= 1.000044f) return normalize(float3(f, 0.0f));
         return float3(0.0f, 0.0f, 1.0f);
     }
     float z = sqrt(max(0.0f, 1.0f - d));
-    // The frozen decoder keeps the invalid-XY fallback at +Z for either sign.
     if ((colorTSign & 0x02000000u) == 0u) z = -z;
     return float3(f.x, f.y, z);
 }
@@ -220,7 +222,7 @@ vertex VertexOut gpu_driven_vertex_shader(
     VertexElement element = elements[vertIdx];
 
     // Unpack Normal and Tangent
-    float3 normal = UnpackNormal(element.normal, element.colorTSign);
+    float3 normal = UnpackNormal(element.normal, element.colorTSign, uniforms.world_materials != 0u);
     float3 tangent = UnpackTangent(element.tangent, element.colorTSign);
 
     // t_sign byte (high byte of colorTSign):

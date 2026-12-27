@@ -7,7 +7,7 @@ struct DrawConstants
     uint view_width;
     uint view_height;
     uint meshlet_count;
-    uint padding;
+    uint world_materials;
     row_major float4x4 prev_view_matrix;
     row_major float4x4 prev_proj_matrix;
     uint has_prev_frame;
@@ -174,13 +174,15 @@ VertexElement load_vertex_element(uint idx)
     return e;
 }
 
-float3 unpack_normal(uint _packed, uint color_t_sign)
+float3 unpack_normal(uint _packed, uint color_t_sign, bool world_normal = false)
 {
     float2 f = 0.0f.xx;
     f = float2((float((_packed >> 16u) & 65535u) * 3.0518044e-05f) - 1.0f, (float(_packed & 65535u) * 3.0518044e-05f) - 1.0f);
     float _210 = dot(f, f);
     if (_210 > 1.0f)
     {
+        // UNORM16 rounding can raise length squared to (1 + sqrt(2)/65535)^2.
+        if (world_normal && _210 <= 1.000044f) return normalize(float3(f, 0.0f));
         return float3(0.0f, 0.0f, 1.0f);
     }
     return float3(f.x, f.y, sqrt(max(0.0f, 1.0f - _210)) * (float(((color_t_sign >> 24u) & 255u) & 2u) - 1.0f));
@@ -254,7 +256,7 @@ StageOutput main(StageInput input)
     uint _404 = _360.header.y + uint(int(input.vertexID));
     uint _414 = _360.header.x + ((meshlet_triangles.Load(naga_div(_404, 4u) * 4) >> (naga_mod(_404, 4u) * 8u)) & 255u);
     VertexElement _430 = load_vertex_element(meshlet_vertices.Load(_414 * 4));
-    float3 _433 = unpack_normal(_430.normal, _430.color_t_sign);
+    float3 _433 = unpack_normal(_430.normal, _430.color_t_sign, uniforms_1_m0.world_materials != 0u);
     float4 _449 = mul(float4(float3(asfloat(positions.Load((meshlet_vertices.Load(_414 * 4) * 3u) * 4)), asfloat(positions.Load(((meshlet_vertices.Load(_414 * 4) * 3u) + 1u) * 4)), asfloat(positions.Load(((meshlet_vertices.Load(_414 * 4) * 3u) + 2u) * 4))), 1.0f), _357.world_matrix);
     _out.position = mul(mul(_449, uniforms_1_m0.view_matrix), uniforms_1_m0.proj_matrix);
     _out.position = float4(_out.position.xy + (uniforms_1_m0.jitter * _out.position.w), _out.position.zw);

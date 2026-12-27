@@ -4648,7 +4648,10 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
     // }
 
     // Reset the GI histories before reserving a borrowed recording.
-    if (!TryLatchGIContentReady()) return false;
+    // The editor's forward bounds draw never records a probe update.
+    const bool forwardWarmup = editor_mode_ && forward_renderer_ && ddgi_pass_ &&
+                               ddgi_pass_->GetParams().seed_first_bounce;
+    if (!forwardWarmup && !TryLatchGIContentReady()) return false;
 
     // Both render entry points go through this preparation before encoding
     // any WRC consumer. The card rebuilder has already covered the last read.

@@ -280,6 +280,7 @@ public:
         if (scene_ambient_enabled_ != enabled) gi_history_dirty_ = true;
         scene_ambient_enabled_ = enabled;
     }
+    void SetSceneFog(bool enabled, float scatteringAlbedo, float extinctionScale, float fadeRange);
     void SetDiffuseSkyCube(rhi::ResourceHandle cube) {
         // Clearing the environment is an explicit lighting choice. Hosts that
         // never set an environment retain the legacy procedural sky.

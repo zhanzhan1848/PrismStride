@@ -1963,6 +1963,24 @@ bool StandardRenderPipeline::IsPassActive(RenderPassID pass) const {
     }
 }
 
+void StandardRenderPipeline::SetSceneFog(bool enabled, float scatteringAlbedo,
+                                         float extinctionScale, float fadeRange) {
+    auto& fog = settings_.froxel;
+    const bool wasEnabled = settings_.quality.enable_froxel_fog;
+    const bool changed = std::fabs(fog.scattering_albedo - scatteringAlbedo) > 1e-4f ||
+                         std::fabs(fog.extinction_scale - extinctionScale) > 1e-4f ||
+                         std::fabs(fog.density_fade_range - fadeRange) > 1e-3f;
+    if (enabled == wasEnabled && !changed) return;
+
+    settings_.quality.enable_froxel_fog = enabled;
+    fog.scattering_albedo = scatteringAlbedo;
+    fog.extinction_scale = extinctionScale;
+    fog.density_fade_range = fadeRange;
+    // Keep authored values for a later enable. Editing inactive fog must
+    // neither rebuild Lumen nor cancel another pending settings change.
+    if (wasEnabled || enabled) settings_dirty_ = true;
+}
+
 void StandardRenderPipeline::UpdateSettings(const RenderPipelineSettings& settings) {
     settings_ = settings;
     settings_dirty_ = true;

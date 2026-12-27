@@ -2900,28 +2900,12 @@ EDITOR_INTERFACE u32 UpdateSceneEnvironment(const f32* params)
     //   Density → extinction_scale（×10 进入可感知区间）
     //   Fog RGB → scattering_albedo（亮度）
     //   Far-Near → density_fade_range（过渡带）
-    // UpdateSettings 置 settings_dirty_；ApplyConfigChanges 依据开关创建/
-    // 销毁 froxel pass（运行时开关可用，不必重启管线）。开关未变化时跳过
-    // UpdateSettings，避免面板拖动参数导致每 tick 重建。
-    const auto& current = p->GetSettings();
     const bool fog_enabled = params[10] != 0.f;
     const float albedo = std::clamp((params[4] + params[5] + params[6]) / 3.f, 0.f, 1.f);
     const float extinction = std::clamp(params[9] * 10.f, 0.f, 10.f);
     const float fade = std::clamp(params[8] - params[7], 1.f, 500.f);
 
-    const bool fog_changed =
-        current.quality.enable_froxel_fog != fog_enabled ||
-        std::fabs(current.froxel.scattering_albedo - albedo) > 1e-4f ||
-        std::fabs(current.froxel.extinction_scale - extinction) > 1e-4f ||
-        std::fabs(current.froxel.density_fade_range - fade) > 1e-3f;
-    if (fog_changed) {
-        auto settings = current;  // 值拷贝——不污染其它设置面
-        settings.quality.enable_froxel_fog = fog_enabled;
-        settings.froxel.scattering_albedo = albedo;
-        settings.froxel.extinction_scale = extinction;
-        settings.froxel.density_fade_range = fade;
-        p->UpdateSettings(settings);
-    }
+    p->SetSceneFog(fog_enabled, albedo, extinction, fade);
     return 1;
 }
 

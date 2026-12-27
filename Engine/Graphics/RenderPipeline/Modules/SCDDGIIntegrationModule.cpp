@@ -6,6 +6,7 @@
 #include "Graphics/RenderGraph/RenderGraphBuilder.h"
 #include "Graphics/RenderGraph/LumenCompareCapture.h"
 #include "Graphics/Utils/ComputeViewAccess.h"
+#include "JobSystem/JobSystem.h"
 
 #include <algorithm>
 #include <cmath>
@@ -13,6 +14,7 @@
 #include <cstring>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <sstream>
 #include <vector>
 #include "Engine/Common/CoreLogStream.h"
@@ -323,10 +325,41 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
         float target_z = 0.0f;
     };
     constexpr u32 kCandidateLimit = SC_MAX_CONTRIBS_PER_PROBE * 3u;
-    std::vector<Candidate> candidates;
-    candidates.reserve(kCandidateLimit);
-    u64 visibleContributionCount = 0;
-    u64 occludedBackfillCount = 0;
+    // Keep the original card order for equal weights. Each consecutive
+    // block bounds both projection targets and potential occluders.
+    constexpr u32 blockSize = 16;
+    struct Bounds {
+        float low[3], high[3];
+        bool Outside(const math::v3& a, const math::v3& b) const {
+            return high[0] < a.x || high[1] < a.y || high[2] < a.z ||
+                   low[0] > b.x || low[1] > b.y || low[2] > b.z;
+        }
+    };
+    std::vector<Bounds> blocks;
+    for (u32 first = 0; first < cardCount; first += blockSize) {
+        constexpr float limit = std::numeric_limits<float>::max();
+        Bounds box{{limit, limit, limit}, {-limit, -limit, -limit}};
+        for (u32 i = first; i < std::min(first + blockSize, cardCount); ++i) {
+            const auto& c = cards[i];
+            if (!c.resolution) continue;
+            const float center[]{c.center.x, c.center.y, c.center.z};
+            const float halfSize[]{c.extent.x, c.extent.y, c.extent.z};
+            for (u32 k = 0; k < 3; ++k) {
+                // Include the rectangle epsilon and roundoff at large origins.
+                const float extent = std::abs(halfSize[k]);
+                const float pad = 0.002f + 8.0f * std::numeric_limits<float>::epsilon() *
+                    (std::abs(center[k]) + extent + maxDist);
+                box.low[k] = std::min(box.low[k], center[k] - extent - pad);
+                box.high[k] = std::max(box.high[k], center[k] + extent + pad);
+            }
+        }
+        blocks.push_back(box);
+    }
+
+    struct Batch {
+        std::vector<SCProbeCardContrib> entries;
+        u32 visible{}, backfill{};
+    };
 
     constexpr float SH_C0   = 0.282095f;
     constexpr float SH_C1   = 0.488603f;
@@ -334,9 +367,9 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
     constexpr float SH_C2_1 = 0.315392f;
     constexpr float SH_C2_2 = 0.546274f;
 
-    for (u32 probeIdx = 0; probeIdx < total_probes_; ++probeIdx) {
+    auto assign = [&](u32 probeIdx, std::vector<Candidate>& candidates, Batch& batch) {
         auto& range = ranges[probeIdx];
-        range.start = static_cast<u32>(flat.size());
+        range.start = static_cast<u32>(batch.entries.size());
         const u32 ix = probeIdx % ddgiParams.probe_count_x;
         const u32 iy = (probeIdx / ddgiParams.probe_count_x) % ddgiParams.probe_count_y;
         const u32 iz = probeIdx / (ddgiParams.probe_count_x * ddgiParams.probe_count_y);
@@ -346,7 +379,14 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
             probeOrigin.z + (float)iz * probeSpacing};
 
         candidates.clear();
+        Candidate* weakest = nullptr;
+        const math::v3 low{probePos.x - maxDist, probePos.y - maxDist, probePos.z - maxDist};
+        const math::v3 high{probePos.x + maxDist, probePos.y + maxDist, probePos.z + maxDist};
         for (u32 c = 0; c < cardCount; ++c) {
+            if (c % blockSize == 0 && blocks[c / blockSize].Outside(low, high)) {
+                c += blockSize - 1;
+                continue;
+            }
             const auto& card = cards[c];
             if (card.resolution == 0) continue;
 
@@ -440,6 +480,12 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
             // NdotL 保留——掠射角下卡片有效投影面积收缩。
             const float solidAngleCapped = std::min(solidAngle, 3.14159265f);
             const float totalWeight = solidAngleCapped * NdotL;
+            if (candidates.size() == kCandidateLimit) {
+                if (!weakest)
+                    weakest = &*std::min_element(candidates.begin(), candidates.end(),
+                        [](const Candidate& a, const Candidate& b) { return a.weight < b.weight; });
+                if (!(totalWeight > weakest->weight)) continue;
+            }
 
             // Full L0-L2 basis, signs/order matching DDGIUpdateIrradiance's
             // projection (band 6 is the C2_1 zonal term; x/y L1 and yz/xz L2
@@ -469,11 +515,8 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
             if (candidates.size() < kCandidateLimit) {
                 candidates.push_back(candidate);
             } else {
-                auto weakest = std::min_element(
-                    candidates.begin(), candidates.end(),
-                    [](const Candidate& a, const Candidate& z) { return a.weight < z.weight; });
-                if (weakest != candidates.end() && candidate.weight > weakest->weight)
-                    *weakest = candidate;
+                *weakest = candidate;
+                weakest = nullptr;
             }
         }
 
@@ -496,7 +539,15 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
             const float segmentLength2 = sx * sx + sy * sy + sz * sz;
             if (segmentLength2 <= 1e-8f) return false;
 
+            const math::v3 start{std::min(probePos.x, candidate.target_x), std::min(probePos.y, candidate.target_y),
+                                 std::min(probePos.z, candidate.target_z)};
+            const math::v3 end{std::max(probePos.x, candidate.target_x), std::max(probePos.y, candidate.target_y),
+                               std::max(probePos.z, candidate.target_z)};
             for (u32 blockerIndex = 0; blockerIndex < cardCount; ++blockerIndex) {
+                if (blockerIndex % blockSize == 0 && blocks[blockerIndex / blockSize].Outside(start, end)) {
+                    blockerIndex += blockSize - 1;
+                    continue;
+                }
                 if (blockerIndex == candidate.card) continue;
                 const auto& blocker = cards[blockerIndex];
                 if (blocker.resolution == 0) continue;
@@ -553,19 +604,51 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
                 if (blockedCount < SC_MAX_CONTRIBS_PER_PROBE) blocked[blockedCount++] = &candidate;
                 continue;
             }
-            flat.push_back(candidate.contribution);
+            batch.entries.push_back(candidate.contribution);
             ++range.count;
-            ++visibleContributionCount;
+            ++batch.visible;
         }
         constexpr float kOccludedBackfillWeight = 0.15f;
         for (u32 i = 0; i < blockedCount && range.count < SC_MAX_CONTRIBS_PER_PROBE; ++i) {
             SCProbeCardContrib attenuated = blocked[i]->contribution;
             for (float& shWeight : attenuated.sh_weights)
                 shWeight *= kOccludedBackfillWeight;
-            flat.push_back(attenuated);
+            batch.entries.push_back(attenuated);
             ++range.count;
-            ++occludedBackfillCount;
+            ++batch.backfill;
         }
+    };
+
+    // Jobs only touch their own probes. Publish the compact list in probe
+    // order after every batch has finished, regardless of worker scheduling.
+    constexpr u32 probesPerBatch = 64;
+    const u32 count = (total_probes_ + probesPerBatch - 1) / probesPerBatch;
+    std::vector<Batch> batches(count);
+    auto build = [&](u32 index) {
+        std::vector<Candidate> candidates;
+        candidates.reserve(kCandidateLimit);
+        const u32 stop = std::min(total_probes_, (index + 1) * probesPerBatch);
+        for (u32 p = index * probesPerBatch; p < stop; ++p)
+            assign(p, candidates, batches[index]);
+    };
+    using jobsystem::JobSystem;
+    if (count > 1 && JobSystem::IsRunning() && JobSystem::GetWorkerCount()) {
+        const auto jobs = JobSystem::ParallelFor(count, build);
+        JobSystem::Wait(jobs);
+        if (!jobs.IsValid() || jobs.HasFailed()) return false;
+    } else {
+        for (u32 i = 0; i < count; ++i) build(i);
+    }
+    u64 visibleContributionCount = 0;
+    u64 occludedBackfillCount = 0;
+    for (u32 i = 0; i < count; ++i) {
+        const auto& batch = batches[i];
+        const u32 stop = std::min(total_probes_, (i + 1) * probesPerBatch);
+        for (u32 p = i * probesPerBatch; p < stop; ++p)
+            ranges[p].start += static_cast<u32>(flat.size());
+        flat.insert(flat.end(), batch.entries.begin(), batch.entries.end());
+        visibleContributionCount += batch.visible;
+        occludedBackfillCount += batch.backfill;
     }
 
     {

@@ -4225,9 +4225,10 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             const char* value = std::getenv("PRIMAL_SC_PATCH_TRANSFORMS");
             return value && std::strcmp(value, "1") == 0;
         }();
-        const bool tryMotion = patchTransforms && moved && frameCount_ && sc_registration_done_ &&
-            !scene_snapshot_->HasPendingGeometry() &&
+        const bool trackTransforms = patchTransforms && world_lights_enabled_ &&
             (device_->GetPlatform() == RHIPlatform::Metal || device_->GetPlatform() == RHIPlatform::Vulkan);
+        const bool tryMotion = trackTransforms && moved && frameCount_ && sc_registration_done_ &&
+            !scene_snapshot_->HasPendingGeometry();
         if (moved) {
             gi_history_dirty_ = true;
             if (sc_registration_done_ && has_offline_sdf_) {
@@ -4317,7 +4318,9 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                 return useForwardFallback();
             }
             ++surface_scene_epoch_;
-            const bool movingGeometry = moved && sc_registration_done_;
+            // A persisted scene has no live mesh owners. Start the motion path
+            // on the initial pose so the first edit can reuse the packed BLAS.
+            const bool movingGeometry = trackTransforms || (moved && sc_registration_done_);
             world_geometry_revision_ = revision;
             sc_material_signatures_.clear();
             for (const auto& inst : scene_snapshot_->GetInstanceData())

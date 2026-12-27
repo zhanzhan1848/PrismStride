@@ -34,6 +34,7 @@ cbuffer ReflectionParams : register(b0, space0)
     float4 light_dir : packoffset(c4);
     float4 light_color : packoffset(c5);
     float4 ambient : packoffset(c6);
+    float4 clip_plane : packoffset(c7);
 };
 
 struct StageInput
@@ -48,6 +49,7 @@ struct StageOutput
     float3 vNormalW : TEXCOORD1;
     float3 vAlbedoTint : TEXCOORD2;
     nointerpolation uint vAlbedoIdx : TEXCOORD3;
+    float vPlaneDistance : TEXCOORD4;
     float4 positionCS : SV_Position;
 };
 
@@ -129,6 +131,7 @@ StageOutput main(StageInput input)
     float2 uvScale = float2(asfloat(materialData.Load((mBase + 9u) * 4)), asfloat(materialData.Load((mBase + 10u) * 4)));
     output.vUV = uv * uvScale;
     float4 worldPos = mul(float4(pos, 1.0f), inst.world_matrix);
+    output.vPlaneDistance = dot(clip_plane, worldPos);
     output.positionCS = mul(worldPos, reflected_view_projection);
     uint param_1 = packedNormal;
     uint param_2 = colorTSign;

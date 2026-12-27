@@ -12,6 +12,7 @@ struct ReflectionParams {
     float4 light_dir;
     float4 light_color;
     float4 ambient;
+    float4 clip_plane;
 };
 
 struct Meshlet {
@@ -36,6 +37,7 @@ struct VSOut {
     float3 normalW [[user(loc1)]];
     float3 albedoTint [[user(loc2)]];
     uint albedoIdx [[user(loc3)]];
+    float planeDistance [[user(loc4)]];
 };
 
 static float3 unpackNormal(uint packed, uint colorTSign) {
@@ -69,12 +71,13 @@ vertex VSOut mirror_reflection_vs(
     InstanceData inst = instances[entry.y];
 
     uint triIndex = vertexID;
-    if (triIndex >= meshlet.header.z * 3u) {
+    if (triIndex >= meshlet.header.w * 3u) {
         out.position = float4(0.0);
         out.uv = float2(0.0);
         out.normalW = float3(0.0, 1.0, 0.0);
         out.albedoTint = float3(0.0);
         out.albedoIdx = 0u;
+        out.planeDistance = 0.0;
         return out;
     }
 
@@ -103,6 +106,7 @@ vertex VSOut mirror_reflection_vs(
     out.uv = uv * uvScale;
 
     float4 worldPos = inst.world_matrix * float4(pos, 1.0);
+    out.planeDistance = dot(params.clip_plane, worldPos);
     out.position = params.reflected_view_projection * worldPos;
 
     float3 n = unpackNormal(packedNormal, colorTSign);
@@ -122,8 +126,10 @@ fragment float4 mirror_reflection_fs(
     // MSL texture2d_array takes the array index as a separate uint argument
     // (the GLSL-style float3(uv, idx) form matches no sample() overload and
     // left this pass with an invalid shader → dispatch → GPU page fault).
-    float3 albedo = albedoTextures.sample(albedoSampler, in.uv, in.albedoIdx).rgb
-                  * in.albedoTint;
+    float3 albedo = in.albedoTint;
+    if (in.albedoIdx < albedoTextures.get_array_size())
+        albedo *= albedoTextures.sample(albedoSampler, in.uv, in.albedoIdx).rgb;
+    if (in.planeDistance < 0.0) discard_fragment();
     float NdotL = max(dot(normalize(in.normalW), normalize(params.light_dir.xyz)), 0.0);
     float3 color = albedo * (params.ambient.rgb + params.light_color.rgb * NdotL);
     return float4(color, 1.0);

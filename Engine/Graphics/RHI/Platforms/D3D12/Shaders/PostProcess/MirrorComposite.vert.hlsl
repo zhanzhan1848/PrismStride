@@ -33,5 +33,7 @@ StageOutput main(StageInput input)
     float3 worldPos = (plane_position.xyz + (U * (corner.x * plane_axes.x))) + (V * (corner.y * plane_axes.y));
     output.vWorldPos = worldPos;
     output.positionCS = mul(float4(worldPos, 1.0f), view_projection);
+    // The RHI's negative viewport height follows the Vulkan raster convention.
+    output.positionCS.y = -output.positionCS.y;
     return output;
 }

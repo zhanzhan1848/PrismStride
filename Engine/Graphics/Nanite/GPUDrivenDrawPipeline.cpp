@@ -5288,9 +5288,58 @@ bool GPUDrivenDrawPipeline::ExecuteShadowDepthBlit(rhi::RHICommandBuffer* cmd_bu
 // Planar reflection (Mirror)
 // =====================================================================================
 
+template<class Visit>
+void GPUDrivenDrawPipeline::VisitViewClusters(const RenderSceneSnapshot& scene_snapshot,
+                                              const math::m4x4& view_proj, u32 owning_instance_id,
+                                              bool owner_only, Visit visit) const {
+    const auto& instances = scene_snapshot.GetInstanceData();
+    if (cpu_meshlet_cache_.empty() || (owner_only && owning_instance_id >= instances.size())) return;
+    // Both orthographic card projections and reflected cameras use world-space spheres.
+    math::v4 frustumPlanes[6];
+    ExtractFrustumPlanes(view_proj, frustumPlanes);
+
+    auto sphereVsFrustum = [&](const math::v3& center, float radius) -> bool {
+        for (int i = 0; i < 6; ++i) {
+            float dist = frustumPlanes[i].x*center.x + frustumPlanes[i].y*center.y +
+                         frustumPlanes[i].z*center.z + frustumPlanes[i].w;
+            if (dist < -radius) return false;
+        }
+        return true;
+    };
+
+    const auto* meshlets = cpu_meshlet_cache_.data();
+    const u32 end = owner_only ? owning_instance_id + 1 : static_cast<u32>(instances.size());
+    for (u32 instIdx = owner_only ? owning_instance_id : 0; instIdx < end; ++instIdx) {
+        const auto& inst = instances[instIdx];
+        if (!sphereVsFrustum(inst.bounds_center, inst.bounds_radius)) continue;
+        const float instScale = BoundingSphereScale(inst.world_matrix);
+        for (u32 c = 0; c < inst.cluster_count; ++c) {
+            u32 globalIdx = inst.cluster_start + c;
+            if (globalIdx >= cpu_cluster_meshlets_.size()) continue;
+            const u32 meshletId = cpu_cluster_meshlets_[globalIdx];
+            if (meshletId >= cpu_meshlet_cache_.size()) continue;
+            const auto& meshlet = meshlets[meshletId];
+            math::v3 localCenter{meshlet.center[0], meshlet.center[1], meshlet.center[2]};
+            math::v4 worldCenter4 = inst.world_matrix *
+                math::v4{localCenter.x, localCenter.y, localCenter.z, 1.0f};
+            if (!sphereVsFrustum(math::v3{worldCenter4.x, worldCenter4.y, worldCenter4.z},
+                                 meshlet.radius * instScale)) continue;
+            visit(globalIdx, instIdx, inst.material_id);
+        }
+    }
+}
+
+namespace {
+struct ReflectionParamsCB {
+    math::m4x4 reflected_view_projection;
+    math::v4 light_dir, light_color, ambient, clip_plane;
+};
+static_assert(sizeof(ReflectionParamsCB) == 128);
+}
+
 bool GPUDrivenDrawPipeline::InitializeReflectionResources(u32 max_clusters) {
     if (reflection_initialized_) return true;
-    if (!device_) return false;
+    if (!device_ || !max_clusters) return false;
     reflection_max_clusters_ = max_clusters;
 
     // Vulkan SPIR-V carries stage suffixes (Nanite/MirrorReflection.vert.spv);
@@ -5309,13 +5358,17 @@ bool GPUDrivenDrawPipeline::InitializeReflectionResources(u32 max_clusters) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[Mirror] Failed to load MirrorReflection shaders" << std::endl;
         return false;
     }
-    auto vs = device_->CreateShader(vsCode.data(), vsCode.size(), rhi::ShaderStage::Vertex,
-                                    isVulkanChain ? "main" : "mirror_reflection_vs");
-    auto fs = device_->CreateShader(fsCode.data(), fsCode.size(), rhi::ShaderStage::Pixel,
-                                    isVulkanChain ? "main" : "mirror_reflection_fs");
-    if (vs == rhi::handles::INVALID_SHADER || fs == rhi::handles::INVALID_SHADER) {
-        PRIMAL_LOG_STREAM(Error, "Render") << "[Mirror] Failed to create MirrorReflection shader handles" << std::endl;
+    const auto fail = [&] {
+        ShutdownReflectionResources();
         return false;
+    };
+    reflection_vs_ = device_->CreateShader(vsCode.data(), vsCode.size(), rhi::ShaderStage::Vertex,
+                                    isVulkanChain ? "main" : "mirror_reflection_vs");
+    reflection_fs_ = device_->CreateShader(fsCode.data(), fsCode.size(), rhi::ShaderStage::Pixel,
+                                    isVulkanChain ? "main" : "mirror_reflection_fs");
+    if (reflection_vs_ == rhi::handles::INVALID_SHADER || reflection_fs_ == rhi::handles::INVALID_SHADER) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "[Mirror] Failed to create MirrorReflection shader handles" << std::endl;
+        return fail();
     }
 
     // 11 bindings — flat, matches MirrorReflection.vert/.frag:
@@ -5350,11 +5403,11 @@ bool GPUDrivenDrawPipeline::InitializeReflectionResources(u32 max_clusters) {
 
         rhi::DescriptorSetLayoutDesc dslDesc{11, b};
         reflection_set_layout_ = device_->CreateDescriptorSetLayout(dslDesc);
-        if (reflection_set_layout_ == rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) return false;
+        if (reflection_set_layout_ == rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) return fail();
 
         rhi::PipelineLayoutDesc plDesc{1, &reflection_set_layout_};
         reflection_layout_ = device_->CreatePipelineLayout(plDesc);
-        if (reflection_layout_ == rhi::handles::INVALID_PIPELINE_LAYOUT) return false;
+        if (reflection_layout_ == rhi::handles::INVALID_PIPELINE_LAYOUT) return fail();
     }
 
     // Graphics pipeline — RGBA16F color + D32. The reflection matrix mirrors
@@ -5363,8 +5416,8 @@ bool GPUDrivenDrawPipeline::InitializeReflectionResources(u32 max_clusters) {
     {
         rhi::GraphicsPipelineDesc desc{};
         desc.layout = reflection_layout_;
-        desc.vertexShader = vs;
-        desc.pixelShader = fs;
+        desc.vertexShader = reflection_vs_;
+        desc.pixelShader = reflection_fs_;
         desc.renderTargetCount = 1;
         desc.renderTargetFormats[0] = rhi::DataFormat::RGBA16_Float;
         desc.depthStencilFormat = rhi::DataFormat::D32_Float;
@@ -5377,62 +5430,35 @@ bool GPUDrivenDrawPipeline::InitializeReflectionResources(u32 max_clusters) {
         reflection_pipeline_ = device_->CreateGraphicsPipeline(desc);
         if (reflection_pipeline_ == rhi::handles::INVALID_PIPELINE) {
             PRIMAL_LOG_STREAM(Error, "Render") << "[Mirror] Failed to create reflection graphics pipeline" << std::endl;
-            return false;
+            return fail();
         }
     }
 
-    // Triple-buffered buffers + descriptor sets
-    for (u32 f = 0; f < 3; ++f) {
-        rhi::BufferDesc visDesc{};
-        visDesc.size = (u64)max_clusters * 16;  // uvec4 per visible cluster
-        visDesc.bindFlags = (u32)rhi::BufferUsageFlags::Storage;
-        visDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
-        reflection_visible_buffer_[f] = device_->CreateBuffer(visDesc);
-        if (reflection_visible_buffer_[f] == rhi::handles::INVALID_RESOURCE) return false;
-
-        rhi::BufferDesc indDesc{};
-        indDesc.size = sizeof(u32) * 4;
-        indDesc.bindFlags = (u32)(rhi::BufferUsageFlags::Indirect | rhi::BufferUsageFlags::Storage);
-        indDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
-        reflection_indirect_buffer_[f] = device_->CreateBuffer(indDesc);
-        if (reflection_indirect_buffer_[f] == rhi::handles::INVALID_RESOURCE) return false;
-
-        rhi::BufferDesc cbDesc{};
-        cbDesc.size = 112;  // ReflectionParams (mat4 + 3×vec4)
-        cbDesc.type = rhi::BufferType::Constant;
-        cbDesc.bindFlags = (u32)rhi::BufferUsageFlags::Uniform;
-        cbDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
-        reflection_cb_[f] = device_->CreateBuffer(cbDesc);
-        if (reflection_cb_[f] == rhi::handles::INVALID_RESOURCE) return false;
-
-        rhi::DescriptorSetDesc dsDesc;
-        dsDesc.layout = reflection_set_layout_;
-        reflection_ds_[f] = device_->CreateDescriptorSet(dsDesc);
-        if (reflection_ds_[f] == rhi::handles::INVALID_DESCRIPTOR_SET) return false;
+    for (auto& cb : reflection_cb_) {
+        rhi::BufferDesc desc{};
+        desc.size = sizeof(ReflectionParamsCB);
+        desc.type = rhi::BufferType::Constant;
+        desc.bindFlags = u32(rhi::BufferUsageFlags::Uniform);
+        desc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
+        cb = device_->CreateBuffer(desc);
+        if (cb == rhi::handles::INVALID_RESOURCE) return fail();
     }
-
     reflection_initialized_ = true;
     return true;
 }
 
 void GPUDrivenDrawPipeline::ShutdownReflectionResources() {
-    if (!reflection_initialized_ || !device_) return;
+    if (!device_) return;
     for (u32 f = 0; f < 3; ++f) {
-        if (reflection_visible_buffer_[f] != rhi::handles::INVALID_RESOURCE) {
-            device_->DestroyBuffer(reflection_visible_buffer_[f]);
-            reflection_visible_buffer_[f] = rhi::handles::INVALID_RESOURCE;
+        for (const auto& page : reflection_pages_[f]) {
+            if (page.set != rhi::handles::INVALID_DESCRIPTOR_SET) device_->DestroyDescriptorSet(page.set);
+            if (page.args != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(page.args);
+            if (page.list != rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(page.list);
         }
-        if (reflection_indirect_buffer_[f] != rhi::handles::INVALID_RESOURCE) {
-            device_->DestroyBuffer(reflection_indirect_buffer_[f]);
-            reflection_indirect_buffer_[f] = rhi::handles::INVALID_RESOURCE;
-        }
+        reflection_pages_[f].clear();
         if (reflection_cb_[f] != rhi::handles::INVALID_RESOURCE) {
             device_->DestroyBuffer(reflection_cb_[f]);
             reflection_cb_[f] = rhi::handles::INVALID_RESOURCE;
-        }
-        if (reflection_ds_[f] != rhi::handles::INVALID_DESCRIPTOR_SET) {
-            device_->DestroyDescriptorSet(reflection_ds_[f]);
-            reflection_ds_[f] = rhi::handles::INVALID_DESCRIPTOR_SET;
         }
     }
     if (reflection_pipeline_ != rhi::handles::INVALID_PIPELINE) {
@@ -5447,6 +5473,10 @@ void GPUDrivenDrawPipeline::ShutdownReflectionResources() {
         device_->DestroyDescriptorSetLayout(reflection_set_layout_);
         reflection_set_layout_ = rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
     }
+    for (auto* shader : {&reflection_vs_, &reflection_fs_}) {
+        if (*shader != rhi::handles::INVALID_SHADER) device_->DestroyShader(*shader);
+        *shader = rhi::handles::INVALID_SHADER;
+    }
     reflection_initialized_ = false;
 }
 
@@ -5458,115 +5488,45 @@ bool GPUDrivenDrawPipeline::ExecuteReflectionPass(rhi::RHICommandBuffer* cmd_buf
                                                    const math::v4& ambient,
                                                    rhi::ResourceHandle color_rt,
                                                    rhi::ResourceHandle depth_rt,
-                                                   u32 buffer_index) {
+                                                   u32 buffer_index, const math::v4& clip_plane) {
     if (!reflection_initialized_ || !cmd_buffer) return false;
     if (color_rt == rhi::handles::INVALID_RESOURCE || depth_rt == rhi::handles::INVALID_RESOURCE) return false;
-    if (scene_snapshot.GetInstanceCount() == 0) return true;
+    u32 width = 0, height = 0;
+    if (!device_->GetTextureSize(color_rt, width, height) || !width || !height) return false;
 
-    // Geometry buffers must be ready (same guard family as the shadow passes).
-    if (cluster_map_buffer_ == rhi::handles::INVALID_RESOURCE ||
-        global_instance_data_buffer_ == rhi::handles::INVALID_RESOURCE ||
-        global_meshlet_buffer_ == rhi::handles::INVALID_RESOURCE ||
-        global_meshlet_vertices_buffer_ == rhi::handles::INVALID_RESOURCE ||
-        global_meshlet_triangles_buffer_ == rhi::handles::INVALID_RESOURCE ||
-        global_vertex_buffer_ == rhi::handles::INVALID_RESOURCE ||
-        global_element_buffer_ == rhi::handles::INVALID_RESOURCE) {
-        return true;
+    // Cull against this camera, in global cluster order. The fourth word is
+    // unused by the shaders and identifies the reference for GPU readback.
+    struct Entry { u32 meshlet, instance, material, cluster; };
+    static_assert(sizeof(Entry) == 16);
+    std::vector<Entry> visible;
+    if (scene_snapshot.GetClusterRefCount()) {
+        if (!GetCullingMeshletCount(scene_snapshot) ||
+            global_instance_data_buffer_ == rhi::handles::INVALID_RESOURCE ||
+            global_meshlet_vertices_buffer_ == rhi::handles::INVALID_RESOURCE ||
+            global_meshlet_triangles_buffer_ == rhi::handles::INVALID_RESOURCE ||
+            global_vertex_buffer_ == rhi::handles::INVALID_RESOURCE ||
+            global_element_buffer_ == rhi::handles::INVALID_RESOURCE ||
+            global_material_data_buffer_ == rhi::handles::INVALID_RESOURCE ||
+            albedo_texture_array_ == rhi::handles::INVALID_RESOURCE ||
+            texture_sampler_ == rhi::handles::INVALID_SAMPLER) return false;
+        visible.reserve(std::min(scene_snapshot.GetClusterRefCount(), reflection_max_clusters_));
+        VisitViewClusters(scene_snapshot, reflected_view_projection, 0, false,
+            [&](u32 cluster, u32 instance, u32 material) {
+                visible.push_back({cpu_cluster_meshlets_[cluster], instance, material, cluster});
+            });
+    }
+    if (!IsBatchingEnabled() && visible.size() > reflection_max_clusters_) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "[Mirror] required=" << visible.size()
+            << " capacity=" << reflection_max_clusters_ << " first_missing=" << visible[reflection_max_clusters_].cluster;
+        return false;
     }
 
-    u32 bi = buffer_index % 3;
-
-    // --- CPU frustum culling against the reflected VP (shadow-culling pattern).
-    // Writes uvec4 entries {meshletIdx, instanceIdx, materialId, pad} so the
-    // vertex shader needs no cluster-map reverse lookup.
-    math::v4 frustumPlanes[6];
-    ExtractFrustumPlanes(reflected_view_projection, frustumPlanes);
-
-    auto sphereVsFrustum = [&](const math::v3& center, float radius) -> bool {
-        for (int i = 0; i < 6; ++i) {
-            float dist = frustumPlanes[i].x*center.x + frustumPlanes[i].y*center.y +
-                         frustumPlanes[i].z*center.z + frustumPlanes[i].w;
-            if (dist < -radius) return false;
-        }
-        return true;
-    };
-
-    u32 totalVisible = 0;
-    utl::vector<math::v4> visibleEntries;  // u32 payload packed in v4
-    visibleEntries.reserve(reflection_max_clusters_);
-    {
-        const auto& instances = scene_snapshot.GetInstanceData();
-        if (!cpu_meshlet_cache_.empty()) {
-            const auto* meshlets = cpu_meshlet_cache_.data();
-            for (u32 instIdx = 0; instIdx < instances.size(); ++instIdx) {
-                const auto& inst = instances[instIdx];
-                if (!sphereVsFrustum(inst.bounds_center, inst.bounds_radius)) continue;
-                const float instScale = BoundingSphereScale(inst.world_matrix);
-                for (u32 c = 0; c < inst.cluster_count; ++c) {
-                    u32 globalIdx = inst.cluster_start + c;
-                    if (globalIdx >= cpu_cluster_meshlets_.size()) continue;
-                    const u32 meshletId = cpu_cluster_meshlets_[globalIdx];
-                    if (meshletId >= cpu_meshlet_cache_.size()) continue;
-                    const auto& meshlet = meshlets[meshletId];
-                    math::v3 localCenter{meshlet.center[0], meshlet.center[1], meshlet.center[2]};
-                    math::v4 worldCenter4 = inst.world_matrix *
-                        math::v4{localCenter.x, localCenter.y, localCenter.z, 1.0f};
-                    if (!sphereVsFrustum(math::v3{worldCenter4.x, worldCenter4.y, worldCenter4.z},
-                                         meshlet.radius * instScale)) continue;
-                    // uvec4 payload: meshletIdx, instanceIdx, materialId, pad
-                    // (bit-exact via memcpy — f32 array is just transport).
-                    u32 payload[4] = { meshletId, instIdx, inst.material_id, 0u };
-                    f32 asF32[4];
-                    static_assert(sizeof(payload) == sizeof(asF32), "u32/f32 size mismatch");
-                    memcpy(asF32, payload, sizeof(payload));
-                    visibleEntries.push_back(math::v4{asF32[0], asF32[1], asF32[2], asF32[3]});
-                }
-            }
-            std::sort(visibleEntries.begin(), visibleEntries.end(),
-                      [](const math::v4& a, const math::v4& b) { return a.x < b.x; });
-            totalVisible = static_cast<u32>(visibleEntries.size());
-        }
-    }
-
-    // Upload visible entries + indirect args + params.
-    if (totalVisible > 0) {
-        void* vis = device_->MapBuffer(reflection_visible_buffer_[bi], 0,
-                                       totalVisible * sizeof(math::v4));
-        if (vis) {
-            memcpy(vis, visibleEntries.data(), totalVisible * sizeof(math::v4));
-            device_->UnmapBuffer(reflection_visible_buffer_[bi]);
-        }
-    }
-    {
-        void* args = device_->MapBuffer(reflection_indirect_buffer_[bi], 0, sizeof(u32) * 4);
-        if (args) {
-            u32* p = static_cast<u32*>(args);
-            p[0] = 126 * 3;   // vertexCount
-            p[1] = totalVisible;
-            p[2] = 0;         // vertexStart
-            p[3] = 0;         // baseInstance
-            device_->UnmapBuffer(reflection_indirect_buffer_[bi]);
-        }
-    }
-
-    // Params UBO — matches ReflectionParams in MirrorReflection.vert/.frag.
-    struct ReflectionParamsCB {
-        math::m4x4 reflected_view_projection;
-        math::v4 light_dir;
-        math::v4 light_color;
-        math::v4 ambient;
-    };
-    {
-        void* cb = device_->MapBuffer(reflection_cb_[bi], 0, sizeof(ReflectionParamsCB));
-        if (cb) {
-            auto* p = static_cast<ReflectionParamsCB*>(cb);
-            p->reflected_view_projection = reflected_view_projection;
-            p->light_dir = light_dir;
-            p->light_color = light_color;
-            p->ambient = ambient;
-            device_->UnmapBuffer(reflection_cb_[bi]);
-        }
-    }
+    const u32 bi = buffer_index % 3;
+    const ReflectionParamsCB params{reflected_view_projection, light_dir, light_color, ambient, clip_plane};
+    void* cb = device_->MapBuffer(reflection_cb_[bi], 0, sizeof(params));
+    if (!cb) return false;
+    memcpy(cb, &params, sizeof(params));
+    device_->UnmapBuffer(reflection_cb_[bi]);
 
     // Descriptor set (11 bindings)
     rhi::DescriptorBufferInfo bufInfos[9];
@@ -5574,7 +5534,6 @@ bool GPUDrivenDrawPipeline::ExecuteReflectionPass(rhi::RHICommandBuffer* cmd_buf
     rhi::WriteDescriptorSet writes[11];
     for (int i = 0; i < 11; ++i) {
         writes[i] = {};
-        writes[i].dstSet = reflection_ds_[bi];
         writes[i].dstBinding = i;
         writes[i].descriptorCount = 1;
     }
@@ -5595,14 +5554,71 @@ bool GPUDrivenDrawPipeline::ExecuteReflectionPass(rhi::RHICommandBuffer* cmd_buf
     bufInfos[3] = { global_meshlet_triangles_buffer_, 0, ~0ULL };
     bufInfos[4] = { global_vertex_buffer_, 0, ~0ULL };
     bufInfos[5] = { global_element_buffer_, 0, ~0ULL };
-    bufInfos[6] = { reflection_visible_buffer_[bi], 0, ~0ULL };
+    bufInfos[6] = { rhi::handles::INVALID_RESOURCE, 0, ~0ULL };
     bufInfos[7] = { global_instance_data_buffer_, 0, ~0ULL };
     bufInfos[8] = { global_material_data_buffer_, 0, ~0ULL };
     imgInfos[0].imageView = albedo_texture_array_;
     imgInfos[0].imageLayout = rhi::ResourceState::ShaderResource;
     imgInfos[1].sampler = texture_sampler_;
 
-    device_->UpdateDescriptorSets(11, writes);
+    // Each slot retains its high-water page count. Prepare all pages before
+    // clearing either attachment, and issue only this frame's active prefix.
+    auto& pages = reflection_pages_[bi];
+    const bool capture = lumencompare::enabled && lumencompare::Selected("Mirror.Order");
+    u32 active = 0;
+    size_t offset = 0;
+    do {
+        if (active == pages.size()) pages.emplace_back();
+        auto& page = pages[active];
+        rhi::BufferDesc desc{};
+        desc.size = u64(reflection_max_clusters_) * sizeof(Entry);
+        desc.bindFlags = u32(rhi::BufferUsageFlags::Storage | rhi::BufferUsageFlags::TransferSrc);
+        desc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
+        if (page.list == rhi::handles::INVALID_RESOURCE) page.list = device_->CreateBuffer(desc);
+        desc.size = 4 * sizeof(u32);
+        desc.bindFlags |= u32(rhi::BufferUsageFlags::Indirect);
+        if (page.args == rhi::handles::INVALID_RESOURCE) page.args = device_->CreateBuffer(desc);
+        if (page.set == rhi::handles::INVALID_DESCRIPTOR_SET)
+            page.set = device_->CreateDescriptorSet({reflection_set_layout_});
+        if (page.list == rhi::handles::INVALID_RESOURCE || page.args == rhi::handles::INVALID_RESOURCE ||
+            page.set == rhi::handles::INVALID_DESCRIPTOR_SET) return false;
+
+        u64 bytes = 0;
+        u32 capacity = reflection_max_clusters_;
+        if (device_->GetBufferByteSize(page.list, bytes))
+            capacity = static_cast<u32>(std::min<u64>(capacity, bytes / sizeof(Entry)));
+        else if (IsBatchingEnabled()) return false;
+        if (!capacity || (!IsBatchingEnabled() && capacity < visible.size())) return false;
+        const u32 count = static_cast<u32>(std::min<size_t>(capacity, visible.size() - offset));
+        if (count) {
+            auto* list = device_->MapBuffer(page.list, 0, count * sizeof(Entry));
+            if (!list) return false;
+            memcpy(list, visible.data() + offset, count * sizeof(Entry));
+            device_->UnmapBuffer(page.list);
+            bufInfos[6].buffer = page.list;
+            for (auto& write : writes) write.dstSet = page.set;
+            device_->UpdateDescriptorSets(11, writes);
+        }
+        auto* args = static_cast<u32*>(device_->MapBuffer(page.args, 0, 4 * sizeof(u32)));
+        if (!args) return false;
+        args[0] = kMeshletMaxTriangles * 3;
+        args[1] = count;
+        args[2] = args[3] = 0;
+        device_->UnmapBuffer(page.args);
+        if (capture) {
+            cmd_buffer->MemoryBarrier(rhi::PipelineStage::Host, rhi::PipelineStage::Transfer,
+                                      rhi::AccessFlag::HostWrite, rhi::AccessFlag::TransferRead);
+            const auto suffix = "-" + std::to_string(active);
+            lumencompare::BufferSlice(device_, cmd_buffer, "Mirror.Order", "draw" + suffix, page.args, 0, 16);
+            if (count) lumencompare::BufferSlice(device_, cmd_buffer, "Mirror.Order", "entries" + suffix,
+                                                 page.list, 0, count * sizeof(Entry));
+        }
+        ++active;
+        offset += count;
+    } while (offset < visible.size());
+    cmd_buffer->MemoryBarrier(rhi::PipelineStage::Host,
+        rhi::PipelineStage::VertexShader | rhi::PipelineStage::FragmentShader | rhi::PipelineStage::DrawIndirect,
+        rhi::AccessFlag::HostWrite, rhi::AccessFlag::ShaderRead | rhi::AccessFlag::UniformRead | rhi::AccessFlag::IndirectCommandRead);
 
     // Render pass into the caller's RTs.
     rhi::RenderPassDesc rpDesc{};
@@ -5619,14 +5635,16 @@ bool GPUDrivenDrawPipeline::ExecuteReflectionPass(rhi::RHICommandBuffer* cmd_buf
     rpDesc.depthAttachment.clearValue.depth = 1.0f;
 
     cmd_buffer->BeginRenderPass(rpDesc);
-    cmd_buffer->SetViewport({{0, 0}, {1024.0f, 1024.0f}, 0, 1});
-    cmd_buffer->SetScissor({{0, 0}, {1024, 1024}});
-
-    cmd_buffer->BindGraphicsPipeline(reflection_pipeline_);
-    rhi::DescriptorSetHandle dsHandle = reflection_ds_[bi];
-    cmd_buffer->BindDescriptorSets(rhi::PipelineBindPoint::Graphics, reflection_layout_, 0, 1, &dsHandle, 0, nullptr);
-
-    cmd_buffer->DrawIndirect(reflection_indirect_buffer_[bi], 0, 1);
+    cmd_buffer->SetViewport({{0, 0}, {float(width), float(height)}, 0, 1});
+    cmd_buffer->SetScissor({{0, 0}, {width, height}});
+    if (!visible.empty()) {
+        cmd_buffer->BindGraphicsPipeline(reflection_pipeline_);
+        for (u32 i = 0; i < active; ++i) {
+            cmd_buffer->BindDescriptorSets(rhi::PipelineBindPoint::Graphics, reflection_layout_, 0, 1,
+                                           &pages[i].set, 0, nullptr);
+            cmd_buffer->DrawIndirect(pages[i].args, 0, 1);
+        }
+    }
 
     cmd_buffer->EndRenderPass();
     return true;
@@ -5893,7 +5911,7 @@ bool GPUDrivenDrawPipeline::InitializeCardCaptureResources(u32 max_clusters,
         rhi::BufferDesc visDesc{};
         visDesc.size = (u64)max_clusters * 4;  // u32 per visible cluster
         visDesc.type = rhi::BufferType::Structured;
-        visDesc.bindFlags = (u32)rhi::BufferUsageFlags::Storage;
+        visDesc.bindFlags = u32(rhi::BufferUsageFlags::Storage | rhi::BufferUsageFlags::TransferSrc);
         visDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
         visDesc.structured.elementCount = max_clusters;
         visDesc.structured.elementStride = sizeof(u32);
@@ -5902,7 +5920,8 @@ bool GPUDrivenDrawPipeline::InitializeCardCaptureResources(u32 max_clusters,
         rhi::BufferDesc indDesc{};
         indDesc.size = sizeof(u32) * 4;
         indDesc.type = rhi::BufferType::Structured;
-        indDesc.bindFlags = (u32)(rhi::BufferUsageFlags::Indirect | rhi::BufferUsageFlags::Storage);
+        indDesc.bindFlags = u32(rhi::BufferUsageFlags::Indirect | rhi::BufferUsageFlags::Storage |
+                                rhi::BufferUsageFlags::TransferSrc);
         indDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
         indDesc.structured.elementCount = 4;
         indDesc.structured.elementStride = sizeof(u32);
@@ -5996,54 +6015,12 @@ u64 GPUDrivenDrawPipeline::CardCaptureCapacity(u32 frame, u32 upperBound) const 
     return capacity;
 }
 
-template<class Visit>
-void GPUDrivenDrawPipeline::VisitCardClusters(const RenderSceneSnapshot& scene_snapshot,
-                                              const math::m4x4& view_proj, u32 owning_instance_id,
-                                              bool owner_only, Visit visit) const {
-    const auto& instances = scene_snapshot.GetInstanceData();
-    if (cpu_meshlet_cache_.empty() || (owner_only && owning_instance_id >= instances.size())) return;
-    // --- CPU cull: meshlet world spheres vs the card's view frustum
-    // (ortho box encoded in view*proj — ExtractFrustumPlanes works for both).
-    math::v4 frustumPlanes[6];
-    ExtractFrustumPlanes(view_proj, frustumPlanes);
-
-    auto sphereVsFrustum = [&](const math::v3& center, float radius) -> bool {
-        for (int i = 0; i < 6; ++i) {
-            float dist = frustumPlanes[i].x*center.x + frustumPlanes[i].y*center.y +
-                         frustumPlanes[i].z*center.z + frustumPlanes[i].w;
-            if (dist < -radius) return false;
-        }
-        return true;
-    };
-
-    const auto* meshlets = cpu_meshlet_cache_.data();
-    const u32 end = owner_only ? owning_instance_id + 1 : static_cast<u32>(instances.size());
-    for (u32 instIdx = owner_only ? owning_instance_id : 0; instIdx < end; ++instIdx) {
-        const auto& inst = instances[instIdx];
-        if (!sphereVsFrustum(inst.bounds_center, inst.bounds_radius)) continue;
-        const float instScale = BoundingSphereScale(inst.world_matrix);
-        for (u32 c = 0; c < inst.cluster_count; ++c) {
-            u32 globalIdx = inst.cluster_start + c;
-            if (globalIdx >= cpu_cluster_meshlets_.size()) continue;
-            const u32 meshletId = cpu_cluster_meshlets_[globalIdx];
-            if (meshletId >= cpu_meshlet_cache_.size()) continue;
-            const auto& meshlet = meshlets[meshletId];
-            math::v3 localCenter{meshlet.center[0], meshlet.center[1], meshlet.center[2]};
-            math::v4 worldCenter4 = inst.world_matrix *
-                math::v4{localCenter.x, localCenter.y, localCenter.z, 1.0f};
-            if (!sphereVsFrustum(math::v3{worldCenter4.x, worldCenter4.y, worldCenter4.z},
-                                 meshlet.radius * instScale)) continue;
-            visit(globalIdx, inst.material_id);
-        }
-    }
-}
-
 GPUDrivenDrawPipeline::CardCaptureReceipt GPUDrivenDrawPipeline::MeasureCardCapture(
     const RenderSceneSnapshot& snapshot, const math::m4x4& viewProjection, u32 owner,
     bool ownerOnly, u64 capacity) const {
     CardCaptureReceipt result{};
     result.capacity = capacity;
-    VisitCardClusters(snapshot, viewProjection, owner, ownerOnly, [&](u32 cluster, u32) {
+    VisitViewClusters(snapshot, viewProjection, owner, ownerOnly, [&](u32 cluster, u32, u32) {
         if (result.requiredClusters++ == capacity) result.firstMissingCluster = cluster;
     });
     return result;
@@ -6131,8 +6108,8 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
     utl::vector<u32> visibleClusters;
     visibleClusters.reserve(std::min(card_capture_max_clusters_, scene_snapshot.GetClusterRefCount()));
     u32 lastMaterial = 0;
-    VisitCardClusters(scene_snapshot, proj * view, owning_instance_id, owner_only,
-                      [&](u32 globalIdx, u32 material) {
+    VisitViewClusters(scene_snapshot, proj * view, owning_instance_id, owner_only,
+                      [&](u32 globalIdx, u32, u32 material) {
         if (receipt.requiredClusters == receipt.capacity && pageCount < available_slots) {
             const u32 capacity = CardSlotCapacity(first + pageCount);
             if (capacity) {
@@ -6212,7 +6189,7 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
 
         auto* args = static_cast<u32*>(device_->MapBuffer(card_capture_indirect_buffer_[slot], 0, sizeof(u32) * 4));
         if (!args) return false;
-        args[0] = 126 * 3;       // vertexCount (max meshlet verts)
+        args[0] = kMeshletMaxTriangles * 3;
         args[1] = totalVisible;  // instanceCount = visible clusters
         args[2] = args[3] = 0;
         device_->UnmapBuffer(card_capture_indirect_buffer_[slot]);
@@ -6249,6 +6226,19 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
         for (u32 i = 0; i < bindingCount; ++i) writes[i].dstSet = card_capture_ds_[slot];
         device_->UpdateDescriptorSets(bindingCount, writes);
         offset += totalVisible;
+    }
+
+    if (lumencompare::enabled && lumencompare::Selected("Card.Order", true)) {
+        cmd_buffer->MemoryBarrier(rhi::PipelineStage::Host, rhi::PipelineStage::Transfer,
+                                  rhi::AccessFlag::HostWrite, rhi::AccessFlag::TransferRead);
+        const auto face = "s" + std::to_string(first_slot) + "-b";
+        for (u32 page = 0; page < pageCount; ++page) {
+            const auto prefix = face + std::to_string(page);
+            lumencompare::BufferSlice(device_, cmd_buffer, "Card.Order", prefix + "-draw",
+                                      card_capture_indirect_buffer_[first + page], 0, 4 * sizeof(u32));
+            lumencompare::BufferSlice(device_, cmd_buffer, "Card.Order", prefix + "-ids",
+                                      card_capture_visible_buffer_[first + page], 0, pageSizes[page] * sizeof(u32));
+        }
     }
 
     // Render one card face into the atlas region. Colors LOAD (preserve every

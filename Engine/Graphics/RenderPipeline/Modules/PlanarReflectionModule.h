@@ -24,6 +24,7 @@ struct PlanarReflectionPlane {
 
 struct PlanarReflectionInputs {
     RenderSceneSnapshot* scene_snapshot = nullptr;
+    rendergraph::RGResourceHandle scene_depth{};
     math::m4x4 view_matrix{};
     math::m4x4 proj_matrix{};
     math::v3 camera_position{};
@@ -46,8 +47,7 @@ public:
 
     // Adds two passes:
     //   1. ReflectionRender — renders the scene from the mirrored camera
-    //      into this module's 1024² RGBA16F + D32 (SideEffect pass; the RTs
-    //      are module-internal).
+    //      into this module's 1024² RGBA16F + D32, publishing color to the graph.
     //   2. MirrorComposite  — draws the mirror quad over hdrColor (Load)
     //      sampling the reflection RT (SrcAlpha blend).
     // Call AFTER the HDR composite exists and BEFORE TAA.

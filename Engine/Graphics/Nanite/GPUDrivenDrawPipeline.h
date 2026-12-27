@@ -353,7 +353,7 @@ public:
                                const math::v4& light_dir, const math::v4& light_color,
                                const math::v4& ambient,
                                rhi::ResourceHandle color_rt, rhi::ResourceHandle depth_rt,
-                               u32 buffer_index);
+                               u32 buffer_index, const math::v4& clip_plane);
 
     // --- T8.12 card-view capture (Surface Cache atlas) ---
     // Renders the scene from ONE Surface Cache card's orthographic view into
@@ -794,16 +794,17 @@ private:
     rhi::PipelineHandle reflection_pipeline_{rhi::handles::INVALID_PIPELINE};
     rhi::PipelineLayoutHandle reflection_layout_{rhi::handles::INVALID_PIPELINE_LAYOUT};
     rhi::DescriptorSetLayoutHandle reflection_set_layout_{rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT};
-    // Triple-buffered per-frame buffers (visible-list uvec4 entries + indirect
-    // args + params CB) and descriptor sets.
-    rhi::ResourceHandle reflection_visible_buffer_[3]{
-        rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE};
-    rhi::ResourceHandle reflection_indirect_buffer_[3]{
-        rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE};
+    rhi::ShaderHandle reflection_vs_{rhi::handles::INVALID_SHADER};
+    rhi::ShaderHandle reflection_fs_{rhi::handles::INVALID_SHADER};
+    struct ReflectionPage {
+        rhi::ResourceHandle list{rhi::handles::INVALID_RESOURCE};
+        rhi::ResourceHandle args{rhi::handles::INVALID_RESOURCE};
+        rhi::DescriptorSetHandle set{rhi::handles::INVALID_DESCRIPTOR_SET};
+    };
+    // One camera per frame slot, distinct descriptor/list/command per draw.
+    std::vector<ReflectionPage> reflection_pages_[3];
     rhi::ResourceHandle reflection_cb_[3]{
         rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE};
-    rhi::DescriptorSetHandle reflection_ds_[3]{
-        rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET};
 
     // ---- T8.12 Card-View Capture Resources ----
     // 32 face slots so a multi-face batch can coexist in flight; visible list
@@ -821,7 +822,7 @@ private:
     void ReleaseCardCaptureResources(u32 slots);
     u32 CardSlotCapacity(u32 slot) const;
     template<class Visit>
-    void VisitCardClusters(const RenderSceneSnapshot& snapshot, const math::m4x4& viewProjection,
+    void VisitViewClusters(const RenderSceneSnapshot& snapshot, const math::m4x4& viewProjection,
                            u32 owner, bool ownerOnly, Visit visit) const;
     u32 card_capture_max_clusters_{0};
     rhi::ShaderHandle card_capture_vs_{rhi::handles::INVALID_SHADER};

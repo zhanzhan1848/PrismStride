@@ -25,6 +25,7 @@ struct Item {
     u32 index = 0, version = 0, width = 0, height = 0, depth = 1, bpp = 0, format = 0;
     u64 bytes = 0, stagingBytes = 0, rowBytes = 0, stagingRowPitch = 0, physical = 0, sourceOffset = 0;
     u32 sourceX = 0, sourceY = 0;
+    u32 mipLevel = 0, mipLevels = 0;
     ResourceHandle staging = handles::INVALID_RESOURCE;
 };
 inline std::vector<Item> items;
@@ -55,11 +56,14 @@ inline void Begin(u32 frameOrdinal) {
     std::string token;
     while (std::getline(in, token, ',')) if (std::strtoul(token.c_str(), nullptr, 10) == ordinal) enabled = true;
 }
-inline bool Selected(const std::string& name) {
+inline bool Selected(const std::string& name, bool exact = false) {
     const char* filter = std::getenv("LUMEN_COMPARE_PASSES");
     std::istringstream in(filter ? filter : "DDGI,SurfaceCache,ScreenProbe,GI,Fusion,TAA,Tone");
     std::string token;
-    while (std::getline(in, token, ',')) if (token == "*" || (!token.empty() && name.find(token) != std::string::npos)) return true;
+    while (std::getline(in, token, ',')) {
+        if (exact ? token == name : token == "*" || (!token.empty() && name.find(token) != std::string::npos))
+            return true;
+    }
     return false;
 }
 inline u32 PixelBytes(DataFormat f) {
@@ -74,7 +78,8 @@ inline u32 PixelBytes(DataFormat f) {
     default: return 0;
     }
 }
-inline void AfterPass(RHIDeviceBase& base, RHICommandBuffer* cmd, const RenderGraphPass& pass) {
+inline void AfterPass(RHIDeviceBase& base, RHICommandBuffer* cmd, const RenderGraphPass& pass,
+                      u32 mipLevel = 0, u32 mipLevels = 0) {
     if (!enabled) return;
     ++passIndex;
     // F0-11: 旧门 = ENABLE_VULKAN 编译 + GetPlatform()==Vulkan；新门 = 该后端
@@ -98,6 +103,7 @@ inline void AfterPass(RHIDeviceBase& base, RHICommandBuffer* cmd, const RenderGr
         if (repeated) continue;
         Item item;
         item.pass = pass.GetName(); item.name = resource->GetName();
+        item.mipLevel = mipLevel; item.mipLevels = mipLevels;
         // An explicit observer window keeps per-frame response traces small.
         // Coordinates address the producer's native texture in pixels.
         u32 roiWidth = 0, roiHeight = 0;
@@ -152,11 +158,19 @@ inline void AfterPass(RHIDeviceBase& base, RHICommandBuffer* cmd, const RenderGr
             item.format = u32(desc.format); item.bpp = PixelBytes(desc.format);
             item.width = texture->width; item.height = texture->height;
             item.depth = std::max(1u, desc.size.z);
-            // Initial format contract: complete single-subresource color textures.
-            // Unsupported depth/arrays/mips are listed explicitly, never called complete.
-            if (!item.bpp || desc.mipLevels != 1 || desc.arraySize != 1 ||
+            // Ordinary observers still require a single subresource. Only the
+            // explicit HZB observer supplies a level and the producer's count.
+            if (!item.bpp || desc.mipLevels != (mipLevels ? mipLevels : 1u) || desc.arraySize != 1 ||
                 (desc.type != TextureType::Texture2D && desc.type != TextureType::Texture3D && desc.type != TextureType::Unknown)) {
                 item.status = "unsupported_texture_layout_or_format"; items.push_back(item); continue;
+            }
+            if (mipLevels) {
+                if (desc.format != DataFormat::R32_Float || desc.type != TextureType::Texture2D ||
+                    !item.width || !item.height || mipLevel >= mipLevels || roiWidth) {
+                    item.status = "invalid_hzb_mip"; items.push_back(item); continue;
+                }
+                item.width = std::max(1u, item.width >> mipLevel);
+                item.height = std::max(1u, item.height >> mipLevel);
             }
             if (roiWidth) {
                 if (item.depth != 1 || item.sourceX > item.width || roiWidth > item.width - item.sourceX ||
@@ -198,6 +212,7 @@ inline void AfterPass(RHIDeviceBase& base, RHICommandBuffer* cmd, const RenderGr
             barrier.beforeState = state; barrier.afterState = ResourceState::CopySource;
             cmd->InsertBarrier(&barrier, 1);
             BufferTextureCopyRegion region{}; region.imageSubresource.layerCount = 1;
+            region.imageSubresource.mipLevel = mipLevel;
             region.imageOffset = {static_cast<s32>(item.sourceX), static_cast<s32>(item.sourceY), 0};
             region.imageExtent = {item.width, item.height, item.depth};
             cmd->CopyTextureToBuffer(item.physical, item.staging, &region, 1);
@@ -215,7 +230,8 @@ inline void AfterPass(RHIDeviceBase& base, RHICommandBuffer* cmd, const RenderGr
 // native output and its real state at this producer boundary.
 inline void Output(RHIDeviceBase* device, RHICommandBuffer* cmd, const std::string& stage,
                    const std::string& name, ResourceHandle handle, bool buffer,
-                   ResourceState state = ResourceState::UnorderedAccess) {
+                   ResourceState state = ResourceState::UnorderedAccess,
+                   u32 mipLevel = 0, u32 mipLevels = 0) {
     if (!enabled || !device || !cmd || handle == handles::INVALID_RESOURCE) return;
     struct Boundary final : RenderGraphPass {
         explicit Boundary(const std::string& label) : RenderGraphPass(label, RGPassType::Compute) {}
@@ -224,7 +240,7 @@ inline void Output(RHIDeviceBase* device, RHICommandBuffer* cmd, const std::stri
     RenderGraphResource resource(name, {}, buffer ? RGResourceType::Buffer : RGResourceType::Texture);
     resource.SetPhysicalHandle(handle);
     boundary.AddOutput(&resource, state);
-    AfterPass(*device, cmd, boundary);
+    AfterPass(*device, cmd, boundary, mipLevel, mipLevels);
 }
 // Explicit bounded buffer ranges for long history observations. Never infer a
 // source type from a numeric handle; caller has already identified a buffer.
@@ -312,6 +328,21 @@ inline bool Drain(RHIDeviceBase* device, u64 engineFrame, u32 giAgeAfterRender,
         if (item.status != "captured") ioOk = false;
         device->DestroyBuffer(item.staging);
     }
+    // Missing producers and filtered-out levels must fail the requested
+    // full-chain observation even if unrelated resources were captured.
+    if (Selected("Nanite.HZB", true)) {
+        u32 expected = 0, seen = 0;
+        for (const auto& item : items) if (item.pass == "Nanite.HZB") {
+            expected = item.mipLevels;
+            ++seen;
+        }
+        if (!expected || seen != expected) {
+            Item missing;
+            missing.pass = "Nanite.HZB"; missing.name = "chain";
+            missing.status = "incomplete_mip_chain";
+            items.push_back(missing);
+        }
+    }
     std::ofstream meta(directory / "capture.json");
     meta << "{\"schema\":1,\"engine\":\"primal\",\"ordinal\":" << ordinal
          << ",\"engine_frame\":" << engineFrame << ",\"gi_age_after_render\":" << giAgeAfterRender
@@ -331,7 +362,9 @@ inline bool Drain(RHIDeviceBase* device, u64 engineFrame, u32 giAgeAfterRender,
              << ",\"width\":" << s.width << ",\"height\":" << s.height << ",\"depth\":" << s.depth << ",\"bpp\":" << s.bpp
              << ",\"format\":" << s.format << ",\"bytes\":" << s.bytes
              << ",\"source_x\":" << s.sourceX << ",\"source_y\":" << s.sourceY
-             << ",\"source_offset\":" << s.sourceOffset << '}';
+             << ",\"source_offset\":" << s.sourceOffset;
+        if (s.mipLevels) meta << ",\"mip_level\":" << s.mipLevel << ",\"mip_levels\":" << s.mipLevels;
+        meta << '}';
     }
     meta << "]}\n"; meta.close();
     items.clear(); enabled = false;

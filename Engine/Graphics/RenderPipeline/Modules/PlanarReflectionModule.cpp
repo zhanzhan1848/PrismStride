@@ -51,6 +51,15 @@ bool ReadShaderBytes(const std::string& relPath, std::vector<u8>& out) {
     return true;
 }
 
+TextureDesc ReflectionTargetDesc() {
+    TextureDesc desc{};
+    desc.size = {1024, 1024, 1};
+    desc.format = DataFormat::RGBA16_Float;
+    desc.usage = TextureUsage::RenderTarget | TextureUsage::ShaderResource | TextureUsage::CopySource;
+    desc.memoryUsage = GPUMemoryUsage::Static;
+    return desc;
+}
+
 // CompositeParams — must match MirrorComposite.vert/.frag std140 layout.
 struct CompositeParamsCB {
     math::m4x4 view_projection;            // 0
@@ -77,16 +86,12 @@ bool PlanarReflectionModule::Initialize(RHIDeviceBase* device,
 
     // 1024² reflection RT + depth
     {
-        TextureDesc colorDesc{};
-        colorDesc.size = {1024, 1024, 1};
-        colorDesc.format = DataFormat::RGBA16_Float;
-        colorDesc.usage = TextureUsage::RenderTarget | TextureUsage::ShaderResource;
-        colorDesc.memoryUsage = GPUMemoryUsage::Static;
+        const auto colorDesc = ReflectionTargetDesc();
         reflection_rt_ = device_->CreateTexture(colorDesc);
         if (reflection_rt_ == handles::INVALID_RESOURCE) return false;
 
         TextureDesc depthDesc{};
-        depthDesc.size = {1024, 1024, 1};
+        depthDesc.size = colorDesc.size;
         depthDesc.format = DataFormat::D32_Float;
         depthDesc.usage = TextureUsage::DepthStencil;
         depthDesc.memoryUsage = GPUMemoryUsage::Static;
@@ -167,7 +172,9 @@ bool PlanarReflectionModule::LoadCompositeShaders() {
     pd.dstColorBlendFactor = BlendFactor::InvSrcAlpha;
     pd.srcAlphaBlendFactor = BlendFactor::One;
     pd.dstAlphaBlendFactor = BlendFactor::InvSrcAlpha;
-    pd.enableDepthTest = false;
+    pd.depthStencilFormat = DataFormat::D32_Float;
+    pd.enableDepthTest = true;
+    pd.depthFunc = ComparisonFunc::LessEqual;
     pd.enableDepthWrite = false;
     pd.cullMode = CullMode::None;
     pd.vertexAttributes.clear();
@@ -250,6 +257,9 @@ void PlanarReflectionModule::AddPasses(rendergraph::RenderGraph& graph,
 
     // Reflected view = mainView × Householder(plane). VP = mainProj × view.
     math::v3 N = Normalize(plane_.normal);
+    // Only geometry on the viewer's side belongs in the reflection.
+    if (dot(N, inputs.camera_position) < dot(N, plane_.position)) N = N * -1.0f;
+    const math::v4 clipPlane{N.x, N.y, N.z, -dot(N, plane_.position)};
     math::m4x4 reflectedView = inputs.view_matrix * MakePlanarReflectionMatrix(N, plane_.position);
     math::m4x4 reflectedVP = inputs.proj_matrix * reflectedView;
 
@@ -257,26 +267,35 @@ void PlanarReflectionModule::AddPasses(rendergraph::RenderGraph& graph,
 
     struct PassData {};
 
-    // --- Pass 1: render the reflection into the module RTs ---
+    // The graph transitions the reflection to sampled state before the
+    // composite render pass starts. Depth stays private to the mirror draw.
+    const auto mirror = graph.ImportTexture("PlanarReflectionColor", reflection_rt_, ReflectionTargetDesc());
     graph.AddPass<PassData>("PlanarReflection_Render",
         rendergraph::RGPassType::Graphics, rendergraph::RGPassCategory::Lighting,
-        [](PassData&, rendergraph::RenderGraphBuilder& builder) { builder.SideEffect(); },
-        [this, reflectedVP, inputs](const PassData&, rendergraph::RenderGraphContext& context) {
-            if (!inputs.scene_snapshot) return;
-            gpu_draw_->ExecuteReflectionPass(context.cmdBuffer, *inputs.scene_snapshot,
-                                             reflectedVP,
-                                             inputs.light_dir, inputs.light_color, inputs.ambient,
-                                             reflection_rt_, reflection_depth_,
-                                             inputs.current_buffer_index);
+        [mirror](PassData&, rendergraph::RenderGraphBuilder& builder) {
+            builder.Write(mirror, ResourceState::RenderTarget);
+        },
+        [this, reflectedVP, inputs, clipPlane](const PassData&, rendergraph::RenderGraphContext& context) {
+            if (!inputs.scene_snapshot ||
+                !gpu_draw_->ExecuteReflectionPass(context.cmdBuffer, *inputs.scene_snapshot, reflectedVP,
+                    inputs.light_dir, inputs.light_color, inputs.ambient, reflection_rt_, reflection_depth_,
+                    inputs.current_buffer_index, clipPlane))
+                context.Fail();
         }
     );
 
     // --- Pass 2: composite the mirror quad over the HDR color (Load) ---
     graph.AddPass<PassData>("PlanarReflection_Composite",
         rendergraph::RGPassType::Graphics, rendergraph::RGPassCategory::PostProcess,
-        [hdrColorRG](PassData&, rendergraph::RenderGraphBuilder& builder) {
+        [hdrColorRG, mirror, depth = inputs.scene_depth](PassData&, rendergraph::RenderGraphBuilder& builder) {
+            builder.Read(mirror, ResourceState::ShaderResource);
+            builder.Read(depth, ResourceState::DepthStencil);
             builder.Write(hdrColorRG, ResourceState::RenderTarget);
             rendergraph::RGRenderPassDesc rpDesc;
+            // Preserve the main view's depth for TAA and history capture.
+            rpDesc.depthStencil.texture = depth;
+            rpDesc.depthStencil.depthLoadOp = LoadAction::Load;
+            rpDesc.depthStencil.depthStoreOp = StoreAction::Store;
             rpDesc.colors.push_back({
                 .texture = hdrColorRG,
                 .loadOp = LoadAction::Load,
@@ -287,39 +306,30 @@ void PlanarReflectionModule::AddPasses(rendergraph::RenderGraph& graph,
         [this, reflectedVP, inputs, cbIdx, hdrColorRG]
         (const PassData&, rendergraph::RenderGraphContext& context) {
             auto cmd = context.cmdBuffer;
-
-            // The reflection RT is module-internal (outside RG tracking) —
-            // the render pass left it in RenderTarget; sampling needs
-            // ShaderResource. InsertBarrier derives oldLayout from the
-            // tracked state, so repeating this every frame is a safe no-op.
-            ResourceBarrier reflBarrier{};
-            reflBarrier.resource = reflection_rt_;
-            reflBarrier.beforeState = ResourceState::RenderTarget;
-            reflBarrier.afterState = ResourceState::ShaderResource;
-            reflBarrier.subresource = 0xFFFFFFFF;
-            reflBarrier.queueFamily = 0xFFFFFFFF;
-            cmd->InsertBarrier(&reflBarrier, 1);
+            const auto* hdr = context.graph->GetResource(hdrColorRG);
+            u32 width = 0, height = 0;
+            if (!hdr || !device_->GetTextureSize(hdr->GetPhysicalHandle(), width, height) || !width || !height) {
+                context.Fail();
+                return;
+            }
 
             // Upload composite params.
-            {
-                void* cb = device_->MapBuffer(composite_cb_[cbIdx], 0, sizeof(CompositeParamsCB));
-                if (cb) {
-                    auto* p = static_cast<CompositeParamsCB*>(cb);
-                    p->view_projection = inputs.proj_matrix * inputs.view_matrix;
-                    p->reflected_view_projection = reflectedVP;
-                    p->plane_position = math::v4{plane_.position.x, plane_.position.y,
-                                                 plane_.position.z, 0.0f};
-                    p->plane_normal = math::v4{plane_.normal.x, plane_.normal.y,
-                                               plane_.normal.z, 0.0f};
-                    p->plane_axes = math::v4{plane_.half_extents.x, plane_.half_extents.y,
-                                             0.0f, 0.0f};
-                    p->camera_position = math::v4{inputs.camera_position.x,
-                                                  inputs.camera_position.y,
-                                                  inputs.camera_position.z,
-                                                  plane_.reflectivity};
-                    device_->UnmapBuffer(composite_cb_[cbIdx]);
-                }
-            }
+            void* cb = device_->MapBuffer(composite_cb_[cbIdx], 0, sizeof(CompositeParamsCB));
+            if (!cb) { context.Fail(); return; }
+            auto* p = static_cast<CompositeParamsCB*>(cb);
+            p->view_projection = inputs.proj_matrix * inputs.view_matrix;
+            p->reflected_view_projection = reflectedVP;
+            p->plane_position = math::v4{plane_.position.x, plane_.position.y,
+                                         plane_.position.z, 0.0f};
+            p->plane_normal = math::v4{plane_.normal.x, plane_.normal.y,
+                                       plane_.normal.z, 0.0f};
+            p->plane_axes = math::v4{plane_.half_extents.x, plane_.half_extents.y,
+                                     0.0f, 0.0f};
+            p->camera_position = math::v4{inputs.camera_position.x,
+                                          inputs.camera_position.y,
+                                          inputs.camera_position.z,
+                                          plane_.reflectivity};
+            device_->UnmapBuffer(composite_cb_[cbIdx]);
 
             DescriptorBufferInfo cbInfo{composite_cb_[cbIdx], 0, sizeof(CompositeParamsCB)};
             DescriptorImageInfo texInfo;
@@ -351,6 +361,9 @@ void PlanarReflectionModule::AddPasses(rendergraph::RenderGraph& graph,
             device_->UpdateDescriptorSets(3, writes);
 
             cmd->BindGraphicsPipeline(composite_pipeline_);
+            // The graph's default viewport and scissor are empty on Metal.
+            cmd->SetViewport({{0, 0}, {float(width), float(height)}, 0, 1});
+            cmd->SetScissor({{0, 0}, {width, height}});
             DescriptorSetHandle ds = composite_ds_[cbIdx];
             cmd->BindDescriptorSets(PipelineBindPoint::Graphics, composite_layout_, 0, 1, &ds, 0, nullptr);
             cmd->Draw(6, 0, 1, 0);

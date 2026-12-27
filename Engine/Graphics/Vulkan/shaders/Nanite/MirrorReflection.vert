@@ -5,7 +5,7 @@
 // Renders the scene from a REFLECTED camera into the mirror's 1024² RT via
 // vertex pulling — same meshlet conventions as ShadowDepth/GPUDrivenDraw but
 // with a simplified forward-lit output (lambert + ambient, albedo from the
-// material texture array). Drawn via DrawIndirect(378 verts, visibleCount).
+// material texture array). Drawn via DrawIndirect(384 verts, visibleCount).
 //
 // Bindings (flat, mirrors the C++ reflection_descriptor_layout_):
 //   0 = UBO   ReflectionParams (VS|PS)
@@ -14,7 +14,7 @@
 //   3 = SSBO  meshlet triangle indices (u8 packed in u32)
 //   4 = SSBO  vertex positions    (packed_float3, 12B/vertex)
 //   5 = SSBO  vertex elements     (6 u32/vertex: color_t_sign, normal, tangent, pad, uv.x, uv.y)
-//   6 = SSBO  reflection visible entries (vec4 u32: meshletIdx, instanceIdx, materialId, pad)
+//   6 = SSBO  reflection visible entries (vec4 u32: meshletIdx, instanceIdx, materialId, clusterId)
 //   7 = SSBO  instances           (InstanceData, 192B)
 //   8 = SSBO  material data       (12 u32/material)
 
@@ -23,6 +23,7 @@ layout(std140, set = 0, binding = 0) uniform ReflectionParams {
     vec4 light_dir;                  // offset 64, xyz = TO-light direction
     vec4 light_color;                // offset 80
     vec4 ambient;                    // offset 96
+    vec4 clip_plane;                 // offset 112, camera side is nonnegative
 };
 
 struct MeshletHeader {
@@ -58,6 +59,7 @@ layout(location = 0) out vec2 vUV;
 layout(location = 1) out vec3 vNormalW;
 layout(location = 2) out vec3 vAlbedoTint;
 layout(location = 3) flat out uint vAlbedoIdx;
+layout(location = 4) out float vPlaneDistance;
 
 uint readTriangleByte(uint byteIndex) {
     uint packed = meshletTrianglesPacked[byteIndex >> 2u];
@@ -93,6 +95,7 @@ void main() {
         vNormalW = vec3(0.0, 1.0, 0.0);
         vAlbedoTint = vec3(0.0);
         vAlbedoIdx = 0u;
+        vPlaneDistance = 0.0;
         return;
     }
 
@@ -123,6 +126,7 @@ void main() {
 
     // World-space position + normal, then into the reflected clip space.
     vec4 worldPos = inst.world_matrix * vec4(pos, 1.0);
+    vPlaneDistance = dot(clip_plane, worldPos);
     gl_Position = reflected_view_projection * worldPos;
 
     vec3 n = unpackNormal(packedNormal, colorTSign);

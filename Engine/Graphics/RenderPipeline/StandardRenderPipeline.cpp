@@ -1622,7 +1622,14 @@ bool StandardRenderPipeline::BuildMainHZB(rhi::RHICommandBuffer* cmd, u32 slot) 
     std::optional<nanite::HZBSystem::OcclusionSource> source;
     if (draw.GetLastRasterJitterNDC(static_cast<u32>(frameCount_), jitter))
         source = nanite::HZBSystem::OcclusionSource{proj_matrix_ * view_matrix_, scene_snapshot_->GetDepthIdentity(), jitter};
-    hzb_system_->BuildHZB(draw.GetGBufferDepthSampleable(), cmd, slot, source);
+    const auto result = hzb_system_->BuildHZB(draw.GetGBufferDepthSampleable(), cmd, slot, source);
+    if (lumencompare::enabled && lumencompare::Selected("Nanite.HZB", true)) {
+        // Both graph and external-command paths finish every HZB mip in SRV.
+        for (u32 mip = 0; mip < result.mip_levels; ++mip)
+            lumencompare::Output(device_, cmd, "Nanite.HZB", "mip-" + std::to_string(mip),
+                                 result.hzb_texture, false, rhi::ResourceState::ShaderResource,
+                                 mip, result.mip_levels);
+    }
     return hzb_system_->HasValidHistory();
 }
 
@@ -2892,6 +2899,7 @@ void StandardRenderPipeline::InitializeSubsystems() {
     reflection_module_ = std::make_unique<PlanarReflectionModule>();
     if (!reflection_module_->Initialize(device_, &gpuDraw, 10000)) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[StandardRenderPipeline] PlanarReflection init failed — mirror disabled" << std::endl;
+        reflection_module_->Shutdown();
         reflection_module_.reset();
     }
 
@@ -4700,7 +4708,6 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             batch_main_view_ = gpuDraw.IsBatchingEnabled() && !editor_mode_ &&
                 settings_.quality.IsPassEnabled(RenderPassID::DeferredLighting) &&
                 (!settings_.quality.IsPassEnabled(RenderPassID::Shadow) || shadow_module_) && !world_shadow_pages_ &&
-                !(reflection_module_ && reflection_module_->IsEnabled()) &&
                 !(surface_cache_pass_ && surface_cache_pass_->IsInitialized() &&
                   surface_cache_pass_->GetCardGenerator().GetCapacityTruncatedMeshCount()) &&
                 culling_pipeline_->CanBatch(*scene_snapshot_);
@@ -6727,6 +6734,8 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
         scene_snapshot_) {
         PlanarReflectionInputs reflIn;
         reflIn.scene_snapshot = scene_snapshot_.get();
+        reflIn.scene_depth = gbufferDepthRG.IsValid() ? gbufferDepthRG :
+            graph.ImportResource("TAA_CanonicalDepth", gpuDraw.GetGBufferDepthSampleable());
         reflIn.view_matrix = view_matrix_;
         reflIn.proj_matrix = proj_matrix_;
         reflIn.camera_position = camera_position_;
@@ -10100,6 +10109,8 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             scene_snapshot_) {
             PlanarReflectionInputs reflInRWCB;
             reflInRWCB.scene_snapshot = scene_snapshot_.get();
+            reflInRWCB.scene_depth = gbufferDepthRG.IsValid() ? gbufferDepthRG :
+                graph.ImportResource("TAA_CanonicalDepth_RWCB", gpuDraw.GetGBufferDepthSampleable());
             reflInRWCB.view_matrix = view_matrix_;
             reflInRWCB.proj_matrix = proj_matrix_;
             reflInRWCB.camera_position = camera_position_;

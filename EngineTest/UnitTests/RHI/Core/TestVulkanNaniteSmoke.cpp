@@ -818,6 +818,84 @@ static TestResult CheckCardCapture(RHIDeviceBase& device, GPUDrivenDrawPipeline&
     return TestResult::Passed;
 }
 
+template<u32 W, u32 H>
+static TestResult CheckReflectionPages(RHIDeviceBase& device, GPUDrivenDrawPipeline& draw,
+                                       const RenderSceneSnapshot& snap, const m4x4& view,
+                                       const m4x4& projection, ResourceHandle depth) {
+    TEST_ASSERT(draw.IsBatchingEnabled(), "Reflection fixture requires batched visibility");
+    const auto color = device.CreateTexture(TextureDesc{
+        {W, H, 1}, 1, 1, DataFormat::RGBA16_Float, TextureType::Texture2D,
+        TextureUsage::RenderTarget | TextureUsage::CopySource, GPUMemoryUsage::Static, "MirrorColor"});
+    TEST_ASSERT(color != handles::INVALID_RESOURCE, "Create reflection target");
+    using Pixel = std::array<u16, 4>;
+    std::array<Pixel, W * H> frames[4]{};
+    BufferDesc desc{};
+    desc.size = sizeof(frames);
+    desc.type = BufferType::Raw;
+    desc.memoryUsage = GPUMemoryUsage::Readback;
+    desc.name = "MirrorFrames";
+    const auto readback = device.CreateBuffer(desc);
+    TEST_ASSERT(readback != handles::INVALID_RESOURCE, "Create reflection readback");
+
+    // Reflect in x = 0. Each sphere has three clusters, so the middle
+    // two-cluster page straddles the boundary between the two materials.
+    auto mirror = make_identity_m4x4();
+    set_elem(mirror, 0, 0, -1.0f);
+    auto reflected = view * mirror;
+    for (u32 i = 0; i < std::size(frames); ++i) {
+        if (i < 2) {
+            if (i) draw.ShutdownReflectionResources();
+            TEST_ASSERT(draw.InitializeReflectionResources(i ? 2 : 6), "Initialize reflection page size");
+        } else if (i == 3) {
+            set_elem(reflected, 3, 0, 50.0f); // Reuse the same slot with an empty frustum.
+        }
+        const auto handle = device.CreateCommandBuffer(CommandQueueType::Graphics);
+        auto* cmd = rhi::GetCommandBuffer(handle);
+        TEST_ASSERT(cmd && cmd->Reset() && cmd->Begin(), "Begin reflection pass");
+        TEST_ASSERT(draw.ExecuteReflectionPass(cmd, snap, projection * reflected,
+                    v4{0, 0, 1, 0}, v4{0, 0, 0, 0}, v4{1, 1, 1, 0}, color, depth, 0,
+                    i == 2 ? v4{0, 0, -1, -1} : v4{0, 0, 0, 0}),
+                    "Draw ambient-only reflection");
+        BufferTextureCopyRegion region{};
+        region.bufferOffset = i * sizeof(frames[0]);
+        region.imageSubresource = {0, 0, 1};
+        region.imageExtent = {W, H, 1};
+        cmd->CopyTextureToBuffer(color, readback, &region, 1);
+        cmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Host,
+                           AccessFlag::TransferWrite, AccessFlag::HostRead);
+        TEST_ASSERT(cmd->End() && cmd->Submit(0) && cmd->WaitForCompletion(), "Complete reflection readback");
+        device.DestroyCommandBuffer(handle);
+    }
+    const auto* data = device.MapBuffer(readback, 0, sizeof(frames));
+    TEST_ASSERT(data, "Map reflection captures");
+    std::memcpy(frames, data, sizeof(frames));
+    device.UnmapBuffer(readback);
+    device.DestroyBuffer(readback);
+    device.DestroyTexture(color);
+    if (const char* root = std::getenv("PRIMAL_BATCH_DRAW_DIR"); root && *root) {
+        const auto dir = std::filesystem::path(root) / (device.GetPlatform() == RHIPlatform::Metal ? "metal" : "vulkan");
+        constexpr const char* names[] = {"mirror-single.rgba16f", "mirror-paged.rgba16f",
+                                         "mirror-clipped.rgba16f", "mirror-empty.rgba16f"};
+        for (u32 i = 0; i < std::size(frames); ++i) {
+            std::ofstream file(dir / names[i], std::ios::binary);
+            file.write(reinterpret_cast<const char*>(frames[i].data()), sizeof(frames[i]));
+            file.close();
+            TEST_ASSERT(file.good(), "Save reflection color");
+        }
+    }
+    constexpr u16 one = 0x3c00; // binary16
+    constexpr Pixel red{one, 0, 0, one}, blue{0, 0, one, one}, clear{0, 0, 0, one};
+    constexpr u32 center = H / 2 * W + W / 2;
+    TEST_ASSERT(frames[0] == frames[1], "All reflection texels match the single draw");
+    TEST_ASSERT(frames[1][center] == red && frames[1][center + W / 8] == red &&
+                frames[1][center - W / 8] == blue, "Near red wins the overlap and far blue remains visible on the left");
+    TEST_ASSERT(frames[2][center] == blue && frames[2][center + W / 8] == clear,
+                "Clipping at z = -1 removes the near sphere and reveals the far sphere");
+    for (const auto& pixel : frames[3])
+        TEST_ASSERT(pixel == clear, "Empty reflection clears every previous page");
+    return TestResult::Passed;
+}
+
 // ============================================================================
 // Test 3: GPUCullingPipeline + GPUDrivenDrawPipeline end-to-end smoke
 // ============================================================================
@@ -1213,6 +1291,8 @@ static TestResult TestGPUCullingPageDraw(RHIPlatform platform, DrawFixture mode 
         auto result = CheckBatchedDraw<W, H>(*fx.base, cull, hzb, gpuDraw, snap, viewMat, projMat, depthTex);
         if (result == TestResult::Passed)
             result = CheckCardCapture<W, H>(*fx.base, gpuDraw, snap, viewMat, projMat, depthTex);
+        if (result == TestResult::Passed)
+            result = CheckReflectionPages<W, H>(*fx.base, gpuDraw, snap, viewMat, projMat, depthTex);
         shutdownFixture();
         TEST_ASSERT(fx.base->WaitIdleConfirmed() && fx.base->IsValid(), "Batch fixture drain");
         TEST_ASSERT(instance_count == 6, "Reference draw includes six visible clusters");

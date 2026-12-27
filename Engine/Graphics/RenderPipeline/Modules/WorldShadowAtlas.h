@@ -23,6 +23,8 @@ public:
     // Page residency belongs to the completed physical frame slot.
     // Every remaining light continues to use the scene BVH.
     static constexpr u32 kPages = 16, kPageSize = 256, kColumns = 4;
+    bool Prepare(rhi::RHIDeviceBase& device, const RenderSceneSnapshot& snapshot,
+                 std::span<const WorldLightRecord> lights, u32 slot, u32 budget);
     WorldShadowPages AddPass(rendergraph::RenderGraph& graph, nanite::GPUDrivenDrawPipeline& draw,
                              const RenderSceneSnapshot& snapshot, std::span<const WorldLightRecord> lights,
                              u32 slot, u32 budget, u64 geometry_epoch, u64 geometry_digest);
@@ -47,6 +49,7 @@ private:
         std::array<rhi::DescriptorSetHandle, kPages> sets;
         Slot() { sets.fill(rhi::handles::INVALID_DESCRIPTOR_SET); }
     };
+    static bool CreateAtlas(rhi::RHIDeviceBase& device, Slot& slot);
     std::array<Slot, 3> slots_;
 };
 } // namespace prism::graphics

@@ -164,7 +164,7 @@ public:
     // No frame was submitted. End and discard the entire list, including
     // any partially recorded culling work, before retrying the same step.
     bool GeometryFrameDeferred() const { return geometry_frame_deferred_; }
-    enum class RetryReason { None, CardBudget, BatchMap, PendingGeometry, BatchRecording };
+    enum class RetryReason { None, CardBudget, BatchMap, PendingGeometry, BatchRecording, ShadowPages };
     RetryReason GetRetryReason() const { return retry_reason_; }
     bool CommitResourceSubmission(u32 slot, rhi::SyncHandle fence, bool submitted);
     bool CommitResourceSubmission(u32 slot, rhi::SyncHandle fence, bool submitted,

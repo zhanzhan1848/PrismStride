@@ -79,6 +79,33 @@ ResourceHandle UploadBuffer(RHIDeviceBase& d, u64 bytes, BufferType type, const 
     desc.bindFlags = u32(type == BufferType::Constant ? BufferUsageFlags::Uniform : BufferUsageFlags::Storage);
     return d.CreateBuffer(desc);
 }
+
+TextureDesc ShadowAtlasDesc() {
+    constexpr u32 side = WorldShadowAtlas::kPageSize * WorldShadowAtlas::kColumns;
+    TextureDesc desc{};
+    desc.name = "WorldLightShadowAtlas";
+    desc.size = {side, side, 1};
+    desc.format = DataFormat::D32_Float;
+    desc.usage = TextureUsage::DepthStencil | TextureUsage::ShaderResource | TextureUsage::CopySource;
+    return desc;
+}
+}
+
+bool WorldShadowAtlas::CreateAtlas(RHIDeviceBase& d, Slot& slot) {
+    // Matching keys from the previous texture cannot certify the new depth pages.
+    slot.resident_count = 0;
+    slot.atlas = d.CreateTexture(ShadowAtlasDesc());
+    return slot.atlas != handles::INVALID_RESOURCE;
+}
+
+bool WorldShadowAtlas::Prepare(RHIDeviceBase& d, const RenderSceneSnapshot& snapshot,
+                               std::span<const WorldLightRecord> lights, u32 index, u32 budget) {
+    if (index >= slots_.size()) return false;
+    auto& slot = slots_[index];
+    if (slot.atlas != handles::INVALID_RESOURCE) return true;
+    // An empty selection (e.g. a point light with fewer than six pages) uses BVH.
+    if (AllocateViews(lights, snapshot, std::min(budget, kPages)).empty()) return true;
+    return CreateAtlas(d, slot);
 }
 
 WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDrivenDrawPipeline& draw,
@@ -109,18 +136,13 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
     if (std::find(sources.begin(), sources.end(), handles::INVALID_RESOURCE) != sources.end()) return result;
     if (draw.HasWorldMaskedMaterials() && (draw.GetGlobalElementBuffer() == handles::INVALID_RESOURCE ||
         draw.GetMaterialDataBuffer() == handles::INVALID_RESOURCE)) return result;
-    TextureDesc desc{};
-    desc.name = "WorldLightShadowAtlas";
-    desc.size = {kPageSize * kColumns, kPageSize * kColumns, 1};
-    desc.format = DataFormat::D32_Float;
-    desc.usage = TextureUsage::DepthStencil | TextureUsage::ShaderResource | TextureUsage::CopySource;
-    if (slot.atlas == handles::INVALID_RESOURCE) slot.atlas = d.CreateTexture(desc);
+    if (slot.atlas == handles::INVALID_RESOURCE && !CreateAtlas(d, slot)) return result;
+    const auto desc = ShadowAtlasDesc();
     if (slot.views == handles::INVALID_RESOURCE)
         slot.views = UploadBuffer(d, kPages*sizeof(Page), BufferType::Structured, "WorldLightShadowPages");
     if (slot.uniforms == handles::INVALID_RESOURCE)
         slot.uniforms = UploadBuffer(d, kPages*kUniformStride, BufferType::Constant, "WorldLightShadowVPs");
-    if (slot.atlas == handles::INVALID_RESOURCE || slot.views == handles::INVALID_RESOURCE ||
-        slot.uniforms == handles::INVALID_RESOURCE) return result;
+    if (slot.views == handles::INVALID_RESOURCE || slot.uniforms == handles::INVALID_RESOURCE) return result;
 
     // All snapshot clusters, including casters outside the camera frustum.
     // All pages share a global ID table. The instance base selects a bounded slice.

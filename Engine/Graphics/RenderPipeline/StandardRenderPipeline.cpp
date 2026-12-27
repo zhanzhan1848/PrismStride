@@ -4835,6 +4835,12 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             if (budget != lumen::SurfaceCachePass::CardBudget::Ready) return false;
         }
         if (batch_main_view_) {
+            if (command && product_world_gi_ && lightingGraph && !borrowed_light_slots_ && world_shadow_pages_ &&
+                !world_shadow_atlas_.Prepare(*device_, *scene_snapshot_, world_light_records_, slot, world_shadow_pages_)) {
+                PRIMAL_LOG_STREAM(Error, "Render") << "[WorldLights] missing local shadow atlas for slot " << slot;
+                retry_reason_ = RetryReason::ShadowPages;
+                return false;
+            }
             using Preparation = nanite::GPUCullingPipeline::BatchPreparation;
             const auto result = culling_pipeline_->PrepareBatches(*scene_snapshot_, slot);
             if (result == Preparation::MapFailed) retry_reason_ = RetryReason::BatchMap;
@@ -5622,7 +5628,6 @@ void StandardRenderPipeline::ResizeSSAOForGBuffer(RenderGraph& graph, ResourceHa
 
 bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbIdx, bool batchesRecorded) {
     sc_pass_available_this_frame_ = false;
-    CaptureWorldLights(*current_scene_);
     auto& graph = *renderGraph_;
     auto& gpuDraw = nanite::GPUDrivenDrawPipeline::Get();
     // T1.2 (C3): the HZB texture's single RG identity, imported by the
@@ -11022,6 +11027,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
                              render_width_, render_height_, targetDesc.size.x, targetDesc.size.y,
                              viewport_size_changed_, settings_.quality.enable_ssao && !screen_space_ao_suspended_);
     if (settings_dirty_ && !ApplyConfigChanges()) return;
+    if (!(editor_mode_ && forward_renderer_)) CaptureWorldLights(scene);
     FrameCommand main;
     const auto markRecording = [&] {
         cpuAudit.BeginResult(true);

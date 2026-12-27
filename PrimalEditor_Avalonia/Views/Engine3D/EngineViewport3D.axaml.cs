@@ -492,6 +492,14 @@ public partial class EngineViewport3D : UserControl
     {
         var session = world.SceneSynchronizer;
         session.StepPlayLights(stepSeconds);
+        // Collision and rendering must sample the same door pose for this step.
+        if (_playSequence is { } sequence && ReferenceEquals(session.PlayScene, _playAuthorScene))
+        {
+            int sceneStep = (int)session.PlaySceneStep + 1;
+            int frame = EditorSimulationClock.SequenceFrame(sceneStep, sequence.Fps, sequence.DurationFrames);
+            _playEvents?.Advance(frame);
+            session.ApplyPlaySequence(SequenceEvaluator.Evaluate(sequence, frame));
+        }
         NativeEngineBridge.PipelineTick(stepSeconds);
         var forward = (_playKeys.Contains(Key.W) ? 1 : 0) - (_playKeys.Contains(Key.S) ? 1 : 0);
         var side = (_playKeys.Contains(Key.D) ? 1 : 0) - (_playKeys.Contains(Key.A) ? 1 : 0);
@@ -501,13 +509,6 @@ public partial class EngineViewport3D : UserControl
         _playJumpPressed = false;
         ++_playStep;
         RuntimeStepCompleted?.Invoke(_playStep, stepSeconds, world);
-        if (_playSequence is { } sequence && ReferenceEquals(session.PlayScene, _playAuthorScene))
-        {
-            int sceneStep = (int)session.PlaySceneStep + 1;
-            int frame = EditorSimulationClock.SequenceFrame(sceneStep, sequence.Fps, sequence.DurationFrames);
-            _playEvents?.Advance(frame);
-            session.ApplyPlaySequence(SequenceEvaluator.Evaluate(sequence, frame));
-        }
         return session.StepPlaySession((float)_renderTargetWidth / _renderTargetHeight);
     }
 

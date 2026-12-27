@@ -712,6 +712,7 @@ u64 create_body_with_shape(const body_desc& d, const JPH::ShapeRefC& shape)
 
     bcs.mRestitution = d.restitution;
     bcs.mFriction = d.friction;
+    bcs.mIsSensor = d.is_sensor;
     if (d.m == body_desc::mode::dynamic) {
         // 由质量反算惯性（密度路径留给 M1 的体积校验）
         bcs.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
@@ -1200,7 +1201,7 @@ struct play_solid_body_filter final : JPH::BodyFilter
 };
 
 // A moving door blocks the capsule even while simulation is paused.
-// Camera casts and the initial floor ray still require static support.
+// The initial floor ray and static sphere casts keep their original filter.
 struct play_character_body_filter final : JPH::BodyFilter
 {
     bool ShouldCollideLocked(const JPH::Body& body) const override
@@ -1208,6 +1209,24 @@ struct play_character_body_filter final : JPH::BodyFilter
         return !body.IsSensor() && (body.IsStatic() || body.IsKinematic());
     }
 };
+
+f32 clip_play_camera_kinematic(const math::v3& from, const math::v3& dir, f32 max_dist)
+{
+    auto& ws = state();
+    if (!ws.initialized || max_dist <= 0.f) return max_dist;
+    struct moving_solid final : JPH::BodyFilter {
+        bool ShouldCollideLocked(const JPH::Body& body) const override {
+            return body.IsKinematic() && !body.IsSensor();
+        }
+    };
+    const JPH::RRayCast ray{ JPH::RVec3(from.x, from.y, from.z), JPH::Vec3(dir.x, dir.y, dir.z) * max_dist };
+    JPH::RayCastResult hit;
+    auto& system = *ws.system;
+    if (!system.GetNarrowPhaseQuery().CastRay(ray, hit,
+            system.GetDefaultBroadPhaseLayerFilter(layers::kDynamic),
+            system.GetDefaultLayerFilter(layers::kDynamic), moving_solid{})) return max_dist;
+    return max_dist * hit.mFraction;
+}
 
 bool sphere_cast_static(const math::v3& from, const math::v3& dir, f32 max_dist,
                         f32 radius, f32& out_distance)

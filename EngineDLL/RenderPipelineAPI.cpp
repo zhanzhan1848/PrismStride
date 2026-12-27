@@ -599,7 +599,10 @@ EDITOR_INTERFACE u64 PipelineCreatePlayMeshBody(const u32* meshes, u32 count) {
 // Origin and unit direction are world-space float3. Return the first hit in metres or maxDistance.
 EDITOR_INTERFACE f32 PipelineTracePlayCameraCollision(const f32* origin, const f32* direction, f32 maxDistance) {
     auto* p = GetStdPipeline();
-    return p && origin && direction ? p->TracePlayCameraCollision(origin, direction, maxDistance) : maxDistance;
+    if (!p || !origin || !direction) return maxDistance;
+    const auto limit = p->TracePlayCameraCollision(origin, direction, maxDistance);
+    return simulation::clip_play_camera_kinematic({origin[0], origin[1], origin[2]},
+        {direction[0], direction[1], direction[2]}, limit);
 }
 
 // ============================================================================

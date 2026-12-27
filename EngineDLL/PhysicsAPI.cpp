@@ -6,6 +6,7 @@
 // 单位：米、秒、弧度；右手系 Y 向上（与 Transform 一致）。
 
 #include "Common.h"
+#include "EngineAPIInternal.h"
 #include "NeuralObservation.h"
 #include "CommonHeaders.h"
 #include "Simulation/SimulationAPI.h"
@@ -129,7 +130,7 @@ bool entity_has_component_raw(id::id_type entity, u8 bit)
     return game_entity::has_component_bit(game_entity::entity_id{ entity }, bit);
 }
 
-math::v3 hierarchy_body_euler(game_entity::entity e)
+math::v3 body_euler(game_entity::entity e)
 {
     const auto q = e.rotation();
     return {std::atan2(2.f*(q.w*q.x+q.y*q.z),1.f-2.f*(q.x*q.x+q.y*q.y)),
@@ -146,12 +147,13 @@ u64 materialize_body(id::id_type entity_id, game_entity::entity entity,
     d.s = static_cast<simulation::body_desc::shape>(shape);
     d.m = static_cast<simulation::body_desc::mode>(mode);
     d.half_extents = half;
+    d.is_sensor = collider::is_trigger(collider::component{collider::collider_component_id{entity_id}});
     // 初始位姿取实体当前 transform（M2 简化：offset 不参与，M3 补）
     if (entity.is_valid()) {
         d.owner = entity;
         d.position = entity.position();
-        if (prism::transform::participates_in_hierarchy(prism::transform::component{prism::transform::transform_id{entity_id}}))
-            d.orientation_euler = hierarchy_body_euler(entity);
+        if (d.m == simulation::body_desc::mode::kinematic || prism::transform::participates_in_hierarchy(entity.transform()))
+            d.orientation_euler = body_euler(entity);
     }
     d.mass = mass;
     d.restitution = restitution;
@@ -188,6 +190,19 @@ soft_asset_table& soft_assets()
 }
 
 } // anonymous namespace
+
+void prism::engine_dll::SyncKinematicPose(u32 entityId)
+{
+    const auto it = g_materialized_bodies.find(id::index(entityId));
+    if (it == g_materialized_bodies.end()) return;
+    const rigidbody::component rb{rigidbody::rigidbody_component_id{entityId}};
+    if (rigidbody::mode(rb) != static_cast<u32>(simulation::body_desc::mode::kinematic)) return;
+    // Hierarchy and velocity-driven bodies already have their own step integration.
+    const auto entity = entity_from_raw(entityId);
+    const auto v = rigidbody::linear_velocity(rb);
+    if (v.x || v.y || v.z || transform::participates_in_hierarchy(entity.transform())) return;
+    simulation::body_set_transform(it->second, entity.position(), body_euler(entity));
+}
 
 extern "C" {
 
@@ -672,9 +687,10 @@ EDITOR_INTERFACE u32 PhysicsMaterializeAll(void)
                      : simulation::body_desc::mode::static_body;
         d.half_extents = collider::half_extents(cc);
         d.position = e.position();
-        if (prism::transform::participates_in_hierarchy(prism::transform::component{prism::transform::transform_id{e.get_id()}}))
-            d.orientation_euler = hierarchy_body_euler(e);
+        if (d.m == simulation::body_desc::mode::kinematic || prism::transform::participates_in_hierarchy(e.transform()))
+            d.orientation_euler = body_euler(e);
         d.layer = collider::layer(cc);
+        d.is_sensor = collider::is_trigger(cc);
         d.restitution = has_rb ? rigidbody::restitution(rc) : 0.05f;
         d.friction = has_rb ? rigidbody::friction(rc) : 0.5f;
         d.mass = has_rb ? rigidbody::mass(rc) : 1.f;

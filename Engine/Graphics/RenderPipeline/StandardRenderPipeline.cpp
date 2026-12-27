@@ -62,6 +62,7 @@
 #include <set>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 #include "Engine/Common/CoreLogStream.h"
 
 namespace prism::graphics {
@@ -4903,24 +4904,27 @@ bool StandardRenderPipeline::UpdateMeshEntityTextures(id::id_type eid, const id:
 
 std::vector<ray_geometry::InstanceInput> StandardRenderPipeline::CollectPlayGeometry(std::span<const id::id_type> meshes) {
     SyncEntitiesToRenderScene(*GetCurrentScene());
+    std::unordered_set<id::id_type> pending(meshes.begin(), meshes.end());
+    for (auto owner : meshes) {
+        if (auto parts = mesh_parts_by_owner_.find(owner); parts != mesh_parts_by_owner_.end())
+            pending.insert(parts->second.begin(), parts->second.end());
+    }
     std::vector<ray_geometry::InstanceInput> colliders;
+    colliders.reserve(pending.size());
     for (const auto& proxy : GetCurrentScene()->GetProxies()) {
-        const bool included = std::any_of(meshes.begin(), meshes.end(), [&](auto owner) {
-            if (owner == proxy.entityId) return true;
-            const auto parts = mesh_parts_by_owner_.find(owner);
-            return parts != mesh_parts_by_owner_.end() &&
-                std::find(parts->second.begin(), parts->second.end(), proxy.entityId) != parts->second.end();
-        });
-        if (!included) continue;
+        if (!pending.erase(proxy.entityId)) continue;
         const auto geometry = content::get_rhi_mesh_id(proxy.contentMeshId);
         colliders.push_back({content::get_rhi_mesh_blas(geometry), proxy.transform, proxy.entityId});
     }
+    if (!pending.empty()) return {}; // Never publish a partial floor or wall.
     return colliders;
 }
 
 bool StandardRenderPipeline::SetPlayCameraCollision(const id::id_type* meshes, u32 count) {
-    play_camera_collision_.reset();
-    if (!count) return true;
+    if (!count) {
+        play_camera_collision_.reset();
+        return true;
+    }
     auto colliders = CollectPlayGeometry({meshes, count});
     if (colliders.empty()) return false;
     auto collision = std::make_shared<ray_geometry::SceneBVH>();

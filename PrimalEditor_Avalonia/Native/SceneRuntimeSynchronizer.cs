@@ -247,6 +247,7 @@ public sealed class SceneRuntimeSynchronizer
     private (string AssetRoot, ulong Mesh, ulong[] Textures)? _defaultRobot;
     private readonly List<GameEntity> _hiddenPlayHelpers = new();
     internal const float PlayCameraFov = 60f * MathF.PI / 180f;
+    private const float PlayCapsuleRadius = 0.29f;
 
     private enum EditorHelperKind
     {
@@ -1021,6 +1022,11 @@ public sealed class SceneRuntimeSynchronizer
         return PlayCamera != camera;
     }
 
+    // A moving mesh baked into the static queries would remain at its starting pose.
+    internal static bool IsStaticPlayObstacle(GameEntity entity) =>
+        entity.GetComponent<ColliderComponent>()?.IsTrigger != true &&
+        (entity.GetComponent<RigidBodyComponent>()?.Mode ?? RigidBodyMode.Static) == RigidBodyMode.Static;
+
     // Play owns the Lua instances. begin_play runs synchronously inside creation, so
     // editing, scene activation and viewport re-sync must never attach a script.
     internal void BeginPlay(Scene scene, string projectRoot, float aspectRatio, Transform? arrival = null)
@@ -1086,7 +1092,7 @@ public sealed class SceneRuntimeSynchronizer
                 NativeEngineBridge.PhysicsMaterializeAll();
             }
 
-            var collisionMeshes = _live.Where(e => e.GetComponent<EntityMetadata>()?.Tags
+            var collisionMeshes = _live.Where(e => IsStaticPlayObstacle(e) && e.GetComponent<EntityMetadata>()?.Tags
                     .Contains(SceneDefaults.PlayMeshCollisionTag) == true)
                 .Select(e => _entities.GetEntityId(e.EntityGuid) is { } id ? _bridge.TryGetRenderMeshEntityId(id) : null)
                 .ToArray();
@@ -1097,7 +1103,7 @@ public sealed class SceneRuntimeSynchronizer
                     throw new InvalidOperationException("无法从已标记的场景网格建立试玩碰撞");
             }
             var spawnResult = NativeEngineBridge.PhysicsCharacterSpawnEntity(PlayPlayer,
-                [pose.PositionX, pose.PositionY, pose.PositionZ, 0.29f, 1.8f, PlayRobotAnimation.WalkSpeed, 80f, 0f]);
+                [pose.PositionX, pose.PositionY, pose.PositionZ, PlayCapsuleRadius, 1.8f, PlayRobotAnimation.WalkSpeed, 80f, 0f]);
             var anchor = $"{spawn?.Name ?? "Player Init Point"} ({pose.PositionX:F2}, {pose.PositionY:F2}, {pose.PositionZ:F2})";
             switch (spawnResult)
             {
@@ -1122,8 +1128,7 @@ public sealed class SceneRuntimeSynchronizer
                 throw new InvalidOperationException("Cannot create the Play follow camera");
 
             var cameraObstacles = _live.Where(e => e.GetComponent<MeshRendererComponent>() != null &&
-                    e.GetComponent<AnimationPlayerComponent>() == null &&
-                    (e.GetComponent<RigidBodyComponent>()?.Mode ?? RigidBodyMode.Static) == RigidBodyMode.Static)
+                    e.GetComponent<AnimationPlayerComponent>() == null && IsStaticPlayObstacle(e))
                 .Select(e => _entities.GetEntityId(e.EntityGuid) is { } id ? _bridge.TryGetRenderMeshEntityId(id) : null)
                 .OfType<uint>().ToArray();
             if (!NativeEngineBridge.SetPlayCameraCollision(cameraObstacles))
@@ -1173,7 +1178,8 @@ public sealed class SceneRuntimeSynchronizer
         var vertical = MathF.Tan(PlayCameraFov * 0.5f);
         // The ECS projection uses clip.w = 1 + view depth.
         // Keep the reticle above the shoulders and show the full stride.
-        var distance = MathF.Max(bodyHeight / (0.76f * vertical), bodyWidth / (1.6f * vertical * aspect)) - 1f;
+        var frameSlope = 0.76f * vertical;
+        var distance = MathF.Max(bodyHeight / frameSlope, bodyWidth / (1.6f * vertical * aspect)) - 1f;
         // The ECS camera looks down its local -Z. Its +Z points from the
         // target back to the eye, opposite the player's +Z at startup.
         var targetY = player.y + bodyHeight * 1.11f;
@@ -1187,15 +1193,27 @@ public sealed class SceneRuntimeSynchronizer
             var pitch = viewPitch + rise;
             var horizontal = MathF.Cos(pitch);
             float[] direction = [-horizontal * MathF.Sin(yaw), MathF.Sin(pitch), -horizontal * MathF.Cos(yaw)];
-            const float clearance = 0.15f;
+            const float clearance = PlayCapsuleRadius;
             var hit = NativeEngineBridge.PipelineTracePlayCameraCollision(target, direction, distance + clearance);
             var usable = MathF.Max(0.07f, hit - clearance);
             if (usable <= bestDistance) continue;
             (bestYaw, bestPitch, bestDirection, bestDistance) = (yaw, pitch, direction, usable);
             if (hit >= distance + clearance) break;
         }
+        var eyeY = targetY + bestDirection[1] * bestDistance;
+        if (bestDistance < distance)
+        {
+            // Keep the feet in frame without moving the tested eye. For clip.w = z + 1,
+            // solve y = frameSlope * (z + 1) for the minimum downward pitch.
+            var height = eyeY - player.y;
+            var run = bestDistance * MathF.Cos(bestPitch);
+            var range = MathF.Sqrt(height * height + run * run);
+            var edge = MathF.Atan(frameSlope);
+            var pitch = MathF.Atan2(height, run) - edge - MathF.Asin(MathF.Min(1, MathF.Sin(edge) / range));
+            bestPitch = MathF.Max(bestPitch, pitch);
+        }
         NativeEngineBridge.SetEntityLocalTransform(PlayCamera,
-            [player.x + bestDirection[0] * bestDistance, targetY + bestDirection[1] * bestDistance,
+            [player.x + bestDirection[0] * bestDistance, eyeY,
              player.z + bestDirection[2] * bestDistance],
             [-bestPitch, bestYaw + MathF.PI, 0], [1, 1, 1]);
         return bestYaw;

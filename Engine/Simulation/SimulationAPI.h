@@ -69,6 +69,7 @@ struct body_desc {
     u32      layer     { layers::kDynamic };
     game_entity::entity owner{};                 // M1：绑定 ECS 实体后由物理 tick 回写 transform
     bool     debug_draw_proxy{ true };            // 是否画线框 proxy（可视化测试）
+    bool     is_sensor{ false };
 };
 
 struct body_transform {
@@ -108,6 +109,9 @@ bool     raycast(const math::v3& from, const math::v3& dir, f32 max_dist,
 // Sweep a sphere along a unit direction against solid static geometry.
 bool     sphere_cast_static(const math::v3& from, const math::v3& dir, f32 max_dist,
                             f32 radius, f32& out_distance);
+// Clip a Play camera ray (world metres, unit direction) against moving obstacles
+// omitted from the editor's static scene BVH. Returns max_dist on a miss.
+f32      clip_play_camera_kinematic(const math::v3& from, const math::v3& dir, f32 max_dist);
 
 // 全体 body 位姿的稳定哈希（单线程模式下同平台 bit 级确定，回归门禁用）
 u64      determinism_hash();

@@ -219,8 +219,14 @@ void test_viewport_capsule()
     sim::character_get_state(character, st);
     check(gate && st.grounded && st.stuck && st.position.z > 5.5f && st.position.z < 5.7f,
           "Play stops against a closed kinematic door");
+    const math::v3 target{st.position.x, 1.998f, 5.f};
+    const auto camera = [&] { return sim::clip_play_camera_kinematic(target, {0, 0, 1}, 3.f); };
+    check(std::abs(camera() - 0.94f) < 0.01f, "Play camera stops at the closed door");
     door.position.y += 2.5f;
     check(sim::body_set_transform(gate, door.position, {}), "Play raises the same door");
+    door.position.y -= 2.5f;
+    door.is_sensor = true;
+    check(sim::body_create(door) && camera() == 3.f, "Raised door and trigger leave the camera ray clear");
     bool continuous = true;
     for (int i = 0; i < 30; ++i) {
         const auto before = st.position;

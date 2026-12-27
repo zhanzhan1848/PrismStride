@@ -1487,6 +1487,19 @@ public sealed class SceneRuntimeSynchronizerTests
     }
 
     [Fact]
+    public void SurfacePlay_StaticObstaclesExcludeTriggersAndMovingDoors()
+    {
+        var collider = new ColliderComponent();
+        var door = new GameEntity("Door") { Components = { collider } };
+        Assert.True(SceneRuntimeSynchronizer.IsStaticPlayObstacle(door));
+        collider.IsTrigger = true;
+        Assert.False(SceneRuntimeSynchronizer.IsStaticPlayObstacle(door));
+        collider.IsTrigger = false;
+        door.Components.Add(new RigidBodyComponent { Mode = RigidBodyMode.Kinematic });
+        Assert.False(SceneRuntimeSynchronizer.IsStaticPlayObstacle(door));
+    }
+
+    [Fact]
     public void SurfacePlay_SequenceWritesNativeChildPoseAndPreservesAuthoredValues()
     {
         var (sync, entities, _, _, bridge) = Build();

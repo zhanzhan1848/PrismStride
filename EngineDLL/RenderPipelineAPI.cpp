@@ -1495,6 +1495,14 @@ EDITOR_INTERFACE u32 CreateVulkanWorldGIPipeline(u64 device_handle) {
     return CreateOwnedPipeline(device_handle, true);
 }
 
+// Player replaces the contents of one RenderScene in place. Its object
+// identity cannot distinguish the replacement from an incremental edit.
+EDITOR_INTERFACE u32 PipelinePublishPlayerWorld() {
+    if (!g_owned_pipeline) return 0;
+    g_owned_pipeline->InvalidateSceneBinding();
+    return 1;
+}
+
 // Publish only after a full scene sync. Incremental edits keep their world.
 EDITOR_INTERFACE u64 PipelinePublishEditorWorld(const u32* entities, u32 count) {
     static u64 next_generation = 0;

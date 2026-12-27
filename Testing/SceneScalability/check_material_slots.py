@@ -153,8 +153,9 @@ return M
         env['PRIMAL_TEST_PLAYER_GRAPH_ENTRY'] = 'scene-camera'
     sequence = 'AA' + 'BBAA' * rounds
     log = root / 'player.log'
-    command = [player, '--backend', backend, '--debug', '--world', path, '--world-gi',
+    base = [player, '--backend', backend, '--debug', '--world-gi',
                '--offscreen', '--width', '256', '--height', '256', '--fixed', '--save-dir', root / 'slots']
+    command = base + ['--world', path]
     with log.open('wb') as stream:
         subprocess.run(command + ['--dryrun', str(len(sequence)), '--record', root / 'final',
                                   '--record-frames', str(len(sequence))],
@@ -171,6 +172,21 @@ return M
     print(backend, 'rejected texture, switches', len(switches), 'frames', len(colors))
     require(not list((root / 'slots').glob('*.sav')), 'Successful activation should not write a recovery slot')
     if not ecs:
+        # Change only the old camera. Compare B at the same frame and jitter phase.
+        shifted = root / 'shifted.primalworld'
+        shifted.write_text(manifest.replace('"A.primalrun"', '"shifted.primalrun"'))
+        (root / 'shifted.primalrun').write_text((root / 'A.primalrun').read_text().replace(
+            'pos 0 0 -5\n', 'pos -1.3 0 -5\n', 1))
+        with (root / 'shifted.log').open('wb') as stream:
+            subprocess.run(base + ['--world', shifted, '--dryrun', '3', '--record', root / 'shifted',
+                                   '--record-frames', '3'], cwd=root, env=env, timeout=90, check=True,
+                           stdout=stream, stderr=subprocess.STDOUT)
+        def peak_difference(frame):
+            before, after = (rgba(root / folder / f'frame_{frame:04}.png', (256, 256))
+                             for folder in ('final', 'shifted'))
+            return max(abs(x-y) for x,y in zip(before, after))
+        require(peak_difference(1) > 100 and peak_difference(2) <= 5,
+                'Changing the previous camera should affect A and leave the first frame of B unchanged')
         check_first_frame_recovery(command, root, env)
 
 

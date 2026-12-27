@@ -234,6 +234,7 @@ std::uint64_t PipelineRegisterMeshEntity(std::uint64_t geometry_content_id,
                                          const std::uint64_t* texture_ids,
                                          std::uint32_t texture_count);
 std::uint32_t PipelineBeginWorldMaterials(std::uint32_t albedo, std::uint32_t normal, std::uint32_t orm);
+std::uint32_t PipelinePublishPlayerWorld();
 std::uint64_t PipelineRegisterMeshEntityMaterials(std::uint64_t geometry_content_id,
                                                  const std::uint32_t* slots,
                                                  const std::uint64_t* texture_ids,

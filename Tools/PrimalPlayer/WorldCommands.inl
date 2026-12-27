@@ -77,6 +77,10 @@
         drag_light_entity=kInvalidEntityId;
 #endif
 #endif
+        if (!headless && !PipelinePublishPlayerWorld()) {
+            worldError="could not publish the replacement world";
+            return false;
+        }
         visualBudget=prism::player::VisualWorkBudget(scene.visual_budget);
         measureVisualWork=!headless && scene.visual_budget.targetWorkUs;
         previousWorkUs=0;

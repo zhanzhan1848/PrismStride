@@ -85,6 +85,14 @@ internal static class CookedSurfacePackage
             if (version == 2) ReadImage(true, input.Length - 8, i, model?.Materials[i].Orm);
         }
         if (hasTrailer && input.Position != input.Length - 8) throw new InvalidDataException("Invalid SMAT records in " + mesh);
+        // prepare_default_play groups meshes by material in a single normalized
+        // LOD. Its header has no material table. An untextured group needs
+        // neither a replacement mesh nor a slot binding.
+        input.Position = 0;
+        if (!hasTrailer && model is { Materials: [{ Diffuse: "", Normal: "", Orm: "" }], Submeshes.Count: > 0 }
+            && start > 16 && reader.ReadUInt32() == 1 && reader.ReadSingle() == -1f
+            && reader.ReadUInt32() == model.Submeshes.Count && reader.ReadUInt32() == start - 16)
+            return null;
         input.Position = 0;
         ReadText(start);
         if (reader.ReadUInt32() != count) throw new InvalidDataException("Cooked material counts disagree in " + mesh);

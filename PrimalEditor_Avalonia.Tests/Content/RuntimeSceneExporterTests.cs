@@ -398,6 +398,34 @@ public sealed class RuntimeSceneExporterTests
     }
 
     [Fact]
+    public void UntexturedPlayGroupDoesNotNeedACookedMaterialTable()
+    {
+        using var fx = new Fixture();
+        var path = fx.WriteAsset("Content/group.model.json", "{}");
+        var model = new ModelSidecar { Source = "scene.model", Mesh = "group.mesh" };
+        model.Materials.Add(new ModelMaterialEntry { Name = "plain" });
+        model.Submeshes.Add(new ModelSubmeshEntry { MaterialIndex = 12, VertexCount = 3, IndexCount = 3 });
+        model.Save(path);
+        var mesh = fx.WriteAssetBytes("Content/group.mesh");
+        using (var w = new BinaryWriter(File.Create(mesh)))
+        {
+            // Single LOD, one triangle, no meshlets or distance field.
+            w.Write(1u); w.Write(-1f); w.Write(1u); w.Write(0u);
+            w.Write(0u); w.Write(0u); w.Write(12u);
+            w.Write(0u); w.Write(0u); w.Write(3u); w.Write(2u); w.Write(3u); w.Write(-1f);
+            foreach (var v in new[] { 0f,0f,0f, 1f,0f,0f, 0f,1f,0f }) w.Write(v);
+            w.Write((ushort)0); w.Write((ushort)1); w.Write((ushort)2);
+            w.Write("MSHL"u8); w.Write(new byte[12]);
+            w.Write("SDF "u8); w.Write(new byte[48]);
+            w.BaseStream.Position = 12;
+            w.Write((uint)(w.BaseStream.Length - 16));
+        }
+        var result = new ModelTexturePackage(fx.ProjectDir).Package(mesh, path);
+        Assert.Null(result.Mesh);
+        Assert.Empty(result.Rows);
+    }
+
+    [Fact]
     public void PortableModelMaterials_RejectStaleSidecarAndMissingSourceWithoutReplacingScene()
     {
         using var fx = new Fixture();

@@ -2,6 +2,7 @@
 #include "CommonHeaders.h"
 #include "Graphics/RHI/Core/RHIMeshAsset.h"
 #include "Content/ContentToEngine.h"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -73,6 +74,26 @@ inline void WriteVertex(u8* pos, u8* elem, f32 px, f32 py, f32 pz,
 
 inline id::id_type RegisterProceduralMesh(graphics::rhi::RHIMeshAsset& asset,
                                           u32 material_idx = 0) {
+    // GPU meshes use the volume header for local bounds even without a
+    // volume. Derive those bounds from the same packed positions as the BLAS.
+    auto& sdf = asset.sdf;
+    if (sdf.data.empty() && sdf.voxels.empty() && sdf.vector_field.empty()) {
+        constexpr std::size_t stride = 3 * sizeof(f32);
+        if (!asset.num_vertices || asset.position_buffer.size() < asset.num_vertices * stride)
+            return id::invalid_id;
+        std::memset(sdf.resolution, 0, sizeof(sdf.resolution));
+        const auto* positions = asset.position_buffer.data();
+        std::memcpy(sdf.bounds_min, positions, stride);
+        std::memcpy(sdf.bounds_max, positions, stride);
+        for (u32 i = 1; i < asset.num_vertices; ++i) {
+            f32 p[3];
+            std::memcpy(p, positions + i * stride, stride);
+            for (u32 axis = 0; axis < 3; ++axis) {
+                sdf.bounds_min[axis] = std::min(sdf.bounds_min[axis], p[axis]);
+                sdf.bounds_max[axis] = std::max(sdf.bounds_max[axis], p[axis]);
+            }
+        }
+    }
     asset.lod_id = 0;
     asset.material_idx = material_idx;
     asset.lod_threshold = 0.f;

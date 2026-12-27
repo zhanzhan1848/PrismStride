@@ -753,6 +753,14 @@ static TestResult TestGPUCullingPageDraw(RHIPlatform platform, DrawFixture mode 
     // segments=16, rings=12 = 192 triangles, well above kMeshletMaxTriangles floor.
     id::id_type geom_id = content::create_sphere_mesh(1.0f, 16, 12);
     TEST_ASSERT(geom_id != id::invalid_id, "create_sphere_mesh");
+    RHIMeshAsset sphere{};
+    TEST_ASSERT(content::get_rhi_mesh_asset(content::get_rhi_mesh_id(geom_id), sphere), "registered sphere");
+    for (u32 axis = 0; axis < 3; ++axis) {
+        TEST_ASSERT(sphere.sdf.resolution[axis] == 0 &&
+                    std::abs(sphere.sdf.bounds_min[axis] + 1.f) < 1e-5f &&
+                    std::abs(sphere.sdf.bounds_max[axis] - 1.f) < 1e-5f,
+                    "procedural bounds without baked volume");
+    }
 
     // 3. Game entity + cluster component.
     transform::init_info tfInfo{};

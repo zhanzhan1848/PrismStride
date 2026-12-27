@@ -8,7 +8,7 @@
 //   stage1_instance_frustum_culling  — per-instance frustum + near/far cull
 //   stage2_distance_small_object_culling — (disabled in Metal — kept for parity)
 //   stage3_lod_selection             — per-instance LOD pick
-//   stage4_cluster_expansion         — single-threaded deterministic expand
+//   stage4_cluster_expansion         — parallel expansion of packed batches
 //   stage5_occlusion_culling         — HZB-based occlusion (gated by uniform)
 //   stage6_compact_visible_list      — atomic compaction
 //   stage6_compact_stable            — optional stable compaction (one workgroup)
@@ -81,7 +81,7 @@ struct ClusterMapEntry {
     _pad: u32,
 };
 
-// Matches C++ CullingConstants (sizeof == 260, padded to 272 = 17 vec4s).
+// Matches C++ CullingConstants (276 bytes rounded to 288).
 struct CullingUniforms {
     view_matrix: mat4x4<f32>,
     projection_matrix: mat4x4<f32>,
@@ -103,7 +103,7 @@ struct CullingUniforms {
     total_meshlet_count: u32,  // T4.6.5 part 35.2: OOB guard for cluster_map → meshlets lookup
     view_forward_sign: f32, // +Z for Player cameras, -Z for RH views.
     global_cluster_base: u32, // Stage 6 converts validated local IDs to draw IDs.
-    _pad_cm2: u32,
+    packed_batch: u32,
 };
 
 // 48 bytes/entry — matches C++ allocation (12 u32s). Use individual f32s
@@ -350,7 +350,7 @@ fn stage3_lod_selection(@builtin(global_invocation_id) gid: vec3<u32>) {
     store_instance_vis(instance_id, v);
 }
 
-// ---- Stage 4: Cluster expansion (single-threaded deterministic) -------------
+// ---- Stage 4: Cluster expansion --------------------------------------------
 
 // Writes cluster_visibility[write_pos] from packed fields.
 fn store_cluster_vis(write_pos: u32, is_visible: u32, cluster_index: u32,
@@ -370,17 +370,24 @@ fn store_cluster_vis(write_pos: u32, is_visible: u32, cluster_index: u32,
 
 @compute @workgroup_size(64, 1, 1)
 fn stage4_cluster_expansion(@builtin(global_invocation_id) gid: vec3<u32>) {
-    // Single-threaded deterministic expansion. Matches Metal:766.
-    if (gid.x != 0u) {
+    // Pack guarantees a dense map in instance order. Each invocation owns one
+    // row. Stage 0 cleared rejected rows and Stage 6 compacts them in order.
+    // The ordinary path may have only a placeholder map, so keep its serial walk.
+    let batch = uniforms.packed_batch != 0u;
+    var first_instance = 0u;
+    var end_instance = min(uniforms.instance_count, MAX_INSTANCES);
+    var write_pos: u32 = 0u;
+    if (batch) {
+        if (gid.x >= uniforms.cluster_count) { return; }
+        first_instance = cluster_map[gid.x].instanceIndex;
+        end_instance = first_instance + 1u;
+        write_pos = gid.x;
+    } else if (gid.x != 0u) {
         return;
     }
-
-    var write_pos: u32 = 0u;
     let force_pass_all = uniforms.force_pass_all != 0u;
 
-    for (var instance_id: u32 = 0u;
-         instance_id < uniforms.instance_count && instance_id < MAX_INSTANCES;
-         instance_id = instance_id + 1u) {
+    for (var instance_id = first_instance; instance_id < end_instance; instance_id++) {
 
         // Skip if force_pass_all is OFF and instance is culled.
         if (!force_pass_all) {
@@ -405,8 +412,9 @@ fn stage4_cluster_expansion(@builtin(global_invocation_id) gid: vec3<u32>) {
             continue;
         }
 
-        for (var i: u32 = 0u; i < cluster_count; i = i + 1u) {
-            let cluster_map_idx = global_cluster_base + i;
+        let first = select(global_cluster_base, gid.x, batch);
+        let end = select(global_cluster_base + cluster_count, gid.x + 1u, batch);
+        for (var cluster_map_idx = first; cluster_map_idx < end; cluster_map_idx++) {
 
             // T4.6.5 part 35.2: per-cluster bounds via cluster_map → meshlets.
             // Old mitigation (instance bounds for all clusters) made Stage5 HZB
@@ -468,7 +476,9 @@ fn stage4_cluster_expansion(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
-    atomicStore(&cluster_visibility_counter, write_pos);
+    if (gid.x == 0u) {
+        atomicStore(&cluster_visibility_counter, select(write_pos, uniforms.cluster_count, batch));
+    }
 }
 
 // ---- Stage 5: HZB occlusion culling -----------------------------------------

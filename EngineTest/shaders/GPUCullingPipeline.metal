@@ -83,6 +83,7 @@ struct CullingUniforms {
     uint total_meshlet_count;   // zero when the current geometry pair is unavailable
     float view_forward_sign;    // +1 = +Z forward（LH, MetalCamera），-1 = -Z forward（RH）
     uint global_cluster_base;   // Stage 6 converts validated local IDs to draw IDs.
+    uint packed_batch;          // One invocation per row of the validated map.
 };
 
 // Intermediate visibility results (progressive filtering)
@@ -509,15 +510,24 @@ kernel void stage4_cluster_expansion(
     constant CullingUniforms& uniforms [[buffer(2)]],
     uint3 global_id [[thread_position_in_grid]])
 {
-    // The same ordered map walk supplies bounds to Stage 5 in both modes.
-    if (global_id.x != 0) {
+    // A packed batch owns one slot per cluster. Rejected rows stay clear from
+    // Stage 0 until the stable Stage 6 scan. Ordinary draws may lack a map.
+    const bool batch = uniforms.packed_batch != 0;
+    uint first_instance = 0;
+    uint end_instance = min(uniforms.instance_count, MAX_INSTANCES);
+    uint write_pos = 0;
+    if (batch) {
+        if (global_id.x >= uniforms.cluster_count) return;
+        first_instance = cluster_map[global_id.x].y;
+        end_instance = first_instance + 1u;
+        write_pos = global_id.x;
+    } else if (global_id.x != 0) {
         return;
     }
 
     const bool force_pass = uniforms.force_pass_all != 0;
-    uint write_pos = 0;
     uint debug_write_pos = 0;
-    for (uint instance_id = 0; instance_id < uniforms.instance_count && instance_id < MAX_INSTANCES; instance_id++) {
+    for (uint instance_id = first_instance; instance_id < end_instance; instance_id++) {
         if (!force_pass && instance_visibility[instance_id].is_visible == 0) {
             continue;
         }
@@ -531,8 +541,9 @@ kernel void stage4_cluster_expansion(
             continue;
         }
 
-        for (uint i = 0; i < cluster_count; i++) {
-            const uint cluster_map_idx = global_cluster_base + i;
+        const uint first = batch ? global_id.x : global_cluster_base;
+        const uint end = batch ? global_id.x + 1u : global_cluster_base + cluster_count;
+        for (uint cluster_map_idx = first; cluster_map_idx < end; cluster_map_idx++) {
             float3 cluster_world_center = float3(instance.bounds_center);
             float cluster_bounds_radius = instance.bounds_radius;
             bool cluster_visible = true;
@@ -633,8 +644,9 @@ kernel void stage4_cluster_expansion(
         }
     }
 
-    // Update the atomic counter with final count for Stage6 to use
-    atomic_store_explicit(cluster_visibility_counter, write_pos, memory_order_relaxed);
+    if (global_id.x == 0) {
+        atomic_store_explicit(cluster_visibility_counter, batch ? uniforms.cluster_count : write_pos, memory_order_relaxed);
+    }
 }
 
 // ============================================================================

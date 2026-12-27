@@ -348,6 +348,7 @@ bool GPUCullingPipeline::CreateBuffers() {
         static_assert(sizeof(CullingConstants) == 288);
         static_assert(offsetof(CullingConstants, cluster_count) == 248);
         static_assert(offsetof(CullingConstants, global_cluster_base) == 268);
+        static_assert(offsetof(CullingConstants, packed_batch) == 272);
         constantsDesc.size = sizeof(CullingConstants);
         constantsDesc.type = rhi::BufferType::Constant;
         constantsDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
@@ -710,6 +711,7 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
         hzb_system_->GetHZBTexture() == rhi::handles::INVALID_RESOURCE ||
         hzb_system_->GetHZBTexture() == hiz_buffer_)) return false;
     constants.enable_debug_output = 0;
+    constants.packed_batch = 1;
     const auto& source = snapshot.GetInstanceData();
     const std::span<const InstanceData> instances{source.data(), source.size()};
     const auto meshlets = gpuDrawPipeline_->GetClusterMeshletIndices();
@@ -751,7 +753,7 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
                            rhi::AccessFlag::UniformRead | rhi::AccessFlag::ShaderRead | rhi::AccessFlag::ShaderWrite);
         const Dispatch dispatch{storage.set, constants.instance_count, constants.cluster_count};
         if (!Stage0_ResetBuffers(cmd, dispatch) || !Stage1_FrustumCulling(cmd, dispatch) ||
-            !Stage4_ClusterExpansion(cmd, dispatch) ||
+            !Stage4_ClusterExpansion(cmd, dispatch.set, dispatch.clusters) ||
             (constants.enable_occlusion_culling && !Stage5_OcclusionCulling(cmd, dispatch)) ||
             !Stage6_Compaction(cmd, dispatch) || !Stage7_BuildIndirectCommands(cmd, dispatch)) return false;
         if (lumencompare::enabled && lumencompare::Selected("Culling.Order")) {
@@ -1019,7 +1021,7 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
 
     // Distance filtering and LOD selection are not scheduled in this pipeline.
     // === STAGE 4: Cluster Expansion ===
-    if (!Stage4_ClusterExpansion(cmdBuffer, dispatch)) {
+    if (!Stage4_ClusterExpansion(cmdBuffer, dispatch.set, dispatch.instances)) {
         PRIMAL_LOG_STREAM(Error, "Render") << "GPUCullingPipeline: Stage 4 failed" << std::endl;
         return false;
     }
@@ -1835,27 +1837,24 @@ bool GPUCullingPipeline::Stage3_LODSelection(rhi::RHICommandBuffer* cmdBuffer,
     return true;
 }
 
-bool GPUCullingPipeline::Stage4_ClusterExpansion(rhi::RHICommandBuffer* cmdBuffer, const Dispatch& dispatch) {
+bool GPUCullingPipeline::Stage4_ClusterExpansion(rhi::RHICommandBuffer* cmdBuffer,
+                                               rhi::DescriptorSetHandle set, u32 workItems) {
     if (cluster_expansion_pipeline_ == rhi::handles::INVALID_PIPELINE) {
         return false;
     }
 
-    const u32 instanceCount = dispatch.instances;
-    if (instanceCount == 0) return true;
+    if (workItems == 0) return true;
 
     cmdBuffer->BindComputePipeline(cluster_expansion_pipeline_);
 
-    rhi::DescriptorSetHandle current_descriptor_set = dispatch.set;
-    if (current_descriptor_set != rhi::handles::INVALID_DESCRIPTOR_SET) {
-        const rhi::DescriptorSetHandle descriptor_sets[] = { current_descriptor_set };
+    if (set != rhi::handles::INVALID_DESCRIPTOR_SET) {
         cmdBuffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute,
                                        culling_pipeline_layout_,
-                                       0, 1, descriptor_sets,
+                                       0, 1, &set,
                                        0, nullptr);
     }
 
-    u32 threadGroups = (instanceCount + 63) / 64;
-    cmdBuffer->Dispatch(threadGroups, 1, 1);
+    cmdBuffer->Dispatch((workItems + 63) / 64, 1, 1);
 
     // Memory barrier: ensure cluster expansion is complete before compaction
     // CRITICAL FIX: Need to specify ShaderRead | ShaderWrite because the next stage (Occlusion or Compaction)

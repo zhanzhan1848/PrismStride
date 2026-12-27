@@ -351,7 +351,8 @@ private:
         // Rows stay local through occlusion. Stage 6 publishes indices into
         // the full cluster map shared by the visibility and GBuffer draws.
         u32 global_cluster_base{};
-        u32 reserved[4]{};
+        u32 packed_batch{}; // ClusterBatch::Pack supplies a dense map with local owners.
+        u32 reserved[3]{};
     };
 
     bool CreatePipelines();
@@ -389,7 +390,7 @@ private:
                                const RenderSceneSnapshot& snapshot,
                                u32 frame_index);
 
-    bool Stage4_ClusterExpansion(rhi::RHICommandBuffer* cmd_buffer, const Dispatch& dispatch);
+    bool Stage4_ClusterExpansion(rhi::RHICommandBuffer* cmd_buffer, rhi::DescriptorSetHandle set, u32 workItems);
 
     bool Stage5_OcclusionCulling(rhi::RHICommandBuffer* cmd_buffer, const Dispatch& dispatch);
 

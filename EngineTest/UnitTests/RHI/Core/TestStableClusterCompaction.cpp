@@ -49,12 +49,13 @@ struct alignas(16) CullingUniforms {
     u32 frameIndex{}, unusedCullingOptions[6]{};
     u32 instanceCount{}, clusterCount{}, forcePassAll{}, debugOutput{}, totalMeshletCount{};
     float viewForwardSign{};
-    u32 globalClusterBase{}, padding{};
+    u32 globalClusterBase{}, packedBatch{};
 };
 static_assert(sizeof(CullingUniforms) == 288);
 static_assert(offsetof(CullingUniforms, clusterCount) == 248);
 static_assert(offsetof(CullingUniforms, totalMeshletCount) == 260);
 static_assert(offsetof(CullingUniforms, globalClusterBase) == 268);
+static_assert(offsetof(CullingUniforms, packedBatch) == 272);
 
 struct Row {
     u32 visible;
@@ -153,7 +154,7 @@ struct Fixture {
         pipelines.push_back(pipeline);
     }
     void dispatchAndRead(const void* shader, size_t size, std::initializer_list<const char*> stages,
-                         std::initializer_list<Readback> outputs, u32 expansionInstances = 0) {
+                         std::initializer_list<Readback> outputs, u32 expansionItems = 0) {
         for (auto stage : stages) addPipeline(shader, size, stage);
         u64 bytes = 0;
         for (const auto& out : outputs) bytes += out.size;
@@ -169,9 +170,9 @@ struct Fixture {
                 AccessFlag::ShaderWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
             cmd->BindComputePipeline(pipelines[i]);
             cmd->BindDescriptorSets(PipelineBindPoint::Compute, pipelineLayout, 0, 1, &descriptorSet, 0, nullptr);
-            // Stage 4 uses the production instance dispatch. The stable scan and command each own one group.
+            // Stage 4 dispatches per cluster for packed batches. Scan and command each own one group.
             const bool expand = std::strcmp(stages.begin()[i], "stage4_cluster_expansion") == 0;
-            cmd->Dispatch(expand ? (expansionInstances + kGroupSize - 1) / kGroupSize : 1, 1, 1);
+            cmd->Dispatch(expand ? (expansionItems + kGroupSize - 1) / kGroupSize : 1, 1, 1);
         }
         cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::Transfer,
             AccessFlag::ShaderWrite, AccessFlag::TransferRead);
@@ -293,6 +294,8 @@ Expansion dispatchExpansion(RHIDeviceBase* device, const void* shader, size_t si
     uniforms.clusterCount = total;
     std::vector<Row> rows(total + 1);
     std::memset(rows.data(), 0xa5, rows.size() * sizeof(Row));
+    // The production reset clears visibility before expansion.
+    for (u32 i = 0; i < total; ++i) rows[i].visible = 0;
     const Row guard = rows.back();
     std::array<u32, 2> expanded{kCanary, kInputCanary}, visible{kCanary, kInputCanary};
     std::vector<u32> list(total + 1, kListCanary);
@@ -314,23 +317,28 @@ Expansion dispatchExpansion(RHIDeviceBase* device, const void* shader, size_t si
         {buffers[4], rows.data(), rows.size() * sizeof(Row)}, {buffers[5], visible.data(), sizeof(visible)},
         {buffers[6], list.data(), list.size() * sizeof(u32)}, {buffers[7], command.data(), sizeof(command)},
         {buffers[9], expanded.data(), sizeof(expanded)},
-    }, uniforms.instanceCount);
+    }, uniforms.packedBatch ? total : uniforms.instanceCount);
 
-    check(expanded[0] == total, "Stage 4 dropped an in-frustum cluster or truncated an instance");
-    check(visible[0] == total, "Stage 6 count differs from Stage 4");
+    check(expanded[0] == total, "Stage 4 scan range must include rejected batch rows");
     check(visible[1] == kInputCanary && expanded[1] == kInputCanary, "counter guard overwritten");
     check(std::memcmp(&guard, &rows.back(), sizeof(Row)) == 0, "Stage 4 row guard overwritten");
-    check(list.back() == kListCanary, "Stage 6 list guard overwritten");
+    u32 count = 0;
     for (u32 i = 0; i < total; ++i) {
         const Row& row = rows[i];
+        if (uniforms.packedBatch && !uniforms.forcePassAll && !visibility[map[i].instanceIndex][0]) {
+            check(!row.visible, "hidden instance wrote a visible row");
+            continue;
+        }
         check(row.visible == 1 && row.clusterId == i && row.instanceId == map[i].instanceIndex &&
               row.lod == (uniforms.forcePassAll ? 0u : visibility[row.instanceId][2]) && row.frame == uniforms.frameIndex, "Stage 4 row metadata");
         const auto& m = meshlets[map[i].globalMeshletIndex];
         check(row.x == (mapped ? m.center[0] : 4.f) && row.y == 0.f && row.z == -20.f &&
               row.radius == (mapped ? m.radius : 4.5f), "Stage 4 mapped or fallback sphere");
-        check(list[i] == uniforms.globalClusterBase + i, "Stage 6 global cluster ID mismatch");
+        check(list[count++] == uniforms.globalClusterBase + i, "Stage 6 global cluster ID mismatch");
     }
-    checkCommand(command, total);
+    check(visible[0] == count && list[count] == kListCanary && list.back() == kListCanary,
+          "Stage 6 count or output guard mismatch");
+    checkCommand(command, count);
     return {std::move(rows), std::move(list)};
 }
 
@@ -343,6 +351,7 @@ Expansion dispatchBatch(RHIDeviceBase* device, const void* shader, size_t size, 
     std::vector<nanite::ClusterMapEntry> localMap(batch.cluster_count);
     check(batch.Pack(instances, {indices.data(), indices.size()}, local, localMap), "pack expansion batch");
     uniforms.globalClusterBase = static_cast<u32>(batch.global_base);
+    uniforms.packedBatch = 1;
     for (u32 i = 0; i < batch.segments.size(); ++i) {
         localVisibility[i] = visibility[batch.segments[i].source_instance];
         localVisibility[i][1] = i;
@@ -477,6 +486,12 @@ void runExpansion(RHIDeviceBase* device, const void* shader, size_t size, bool f
         check(batch.global_base == consumed && batch.cluster_count == (consumed ? 256 : 257),
               "expected a split after the first cluster of the second instance");
         const auto part = dispatchBatch(device, shader, size, uniforms, instances, visibility, meshlets, map, indices, batch);
+        if (batch.global_base == 0) {
+            auto sparse = visibility;
+            sparse[0][0] = 0;
+            const auto tail = dispatchBatch(device, shader, size, uniforms, instances, sparse, meshlets, map, indices, batch);
+            check(tail.rows[split].visible && tail.list[0] == split, "lost the only visible cluster after a hidden prefix");
+        }
         for (u32 i = 0; i < batch.cluster_count; ++i) {
             const auto& row = part.rows[i];
             const auto& expected = reference.rows[consumed];

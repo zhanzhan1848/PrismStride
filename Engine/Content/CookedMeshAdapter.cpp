@@ -84,6 +84,7 @@ namespace prism::content
             std::size_t begin;
             std::size_t end;
             std::uint32_t lod_id;
+            std::uint32_t material_index;
             float threshold;
         };
 
@@ -121,14 +122,13 @@ namespace prism::content
             record.begin = input.offset;
             if (!input.skip_string()) return false;
 
-            std::uint32_t material_index{};
             std::uint32_t element_size{};
             std::uint32_t element_type{};
             std::uint32_t vertex_count{};
             std::uint32_t index_size{};
             std::uint32_t index_count{};
             if (!input.read_u32(record.lod_id) ||
-                !input.read_u32(material_index) ||
+                !input.read_u32(record.material_index) ||
                 !input.read_u32(element_size) ||
                 !input.read_u32(element_type) ||
                 !input.read_u32(vertex_count) ||
@@ -137,7 +137,6 @@ namespace prism::content
                 !input.read_f32(record.threshold))
                 return false;
 
-            (void)material_index;
             // element_type: low 4 bits are the canonical format; bit 0x10
             // flags the A9 lightmap UV sidecar section and is consumed below.
             if (element_size > 256 || vertex_count == 0 || vertex_count > 10000000 ||
@@ -219,7 +218,8 @@ namespace prism::content
             return true;
         }
 
-        bool validate_normalized_geometry(const std::uint8_t* data, std::size_t size)
+        bool validate_normalized_geometry(const std::uint8_t* data, std::size_t size,
+                                          std::uint32_t* single_material_key)
         {
             cursor input{ data, size };
             std::uint32_t lod_count{};
@@ -247,6 +247,9 @@ namespace prism::content
                 {
                     mesh_record record{};
                     if (!read_mesh(input, record)) return false;
+                    if (single_material_key && lod_count == 1 && mesh_count == 1 && threshold == -1.f &&
+                        record.lod_id == 0 && declared_body_size == size - bodies_begin && input.offset == size)
+                        *single_material_key = record.material_index;
                 }
                 const auto actual_body_size = input.offset - bodies_begin;
                 // Older cookers wrote zero here; newer cookers write the
@@ -285,10 +288,11 @@ namespace prism::content
         const void* data,
         std::size_t size,
         std::vector<std::uint8_t>& geometry_blob,
-        std::string* error, std::vector<CookedSurfaceEntry>* surfaces)
+        std::string* error, std::vector<CookedSurfaceEntry>* surfaces, std::uint32_t* single_material_key)
     {
         geometry_blob.clear();
         if (surfaces) surfaces->clear();
+        if (single_material_key) *single_material_key = UINT32_MAX;
         if (!data || size < sizeof(std::uint32_t) * 3)
         {
             set_error(error, "cooked mesh is empty or truncated");
@@ -296,7 +300,7 @@ namespace prism::content
         }
 
         const auto* bytes = static_cast<const std::uint8_t*>(data);
-        if (validate_normalized_geometry(bytes, size))
+        if (validate_normalized_geometry(bytes, size, single_material_key))
         {
             geometry_blob.assign(bytes, bytes + size);
             return true;

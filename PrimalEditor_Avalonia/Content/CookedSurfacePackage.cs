@@ -86,13 +86,24 @@ internal static class CookedSurfacePackage
         }
         if (hasTrailer && input.Position != input.Length - 8) throw new InvalidDataException("Invalid SMAT records in " + mesh);
         // prepare_default_play groups meshes by material in a single normalized
-        // LOD. Its header has no material table. An untextured group needs
-        // neither a replacement mesh nor a slot binding.
+        // LOD. Its header has no material table. A single split primitive can
+        // bind the sidecar's one local slot without rewriting the mesh body.
         input.Position = 0;
-        if (!hasTrailer && model is { Materials: [{ Diffuse: "", Normal: "", Orm: "" }], Submeshes.Count: > 0 }
+        if (!hasTrailer && model is { Materials: [var material], Submeshes.Count: > 0 }
             && start > 16 && reader.ReadUInt32() == 1 && reader.ReadSingle() == -1f
             && reader.ReadUInt32() == model.Submeshes.Count && reader.ReadUInt32() == start - 16)
+        {
+            if (material is { Diffuse: "", Normal: "", Orm: "" }) return null;
+            if (model.Submeshes is not [{ LodId: 0, MaterialIndex: not uint.MaxValue } part] ||
+                ReadText(start) != part.Name || reader.ReadUInt32() != part.LodId ||
+                reader.ReadUInt32() != part.MaterialIndex)
+                throw new InvalidDataException("Expected one matching split primitive in " + mesh);
+            input.Position += 8; // element size and format
+            if (reader.ReadUInt32() != part.VertexCount || reader.ReadUInt32() is not (2 or 4) ||
+                reader.ReadUInt32() != part.IndexCount)
+                throw new InvalidDataException("Split primitive counts disagree in " + mesh);
             return null;
+        }
         input.Position = 0;
         ReadText(start);
         if (reader.ReadUInt32() != count) throw new InvalidDataException("Cooked material counts disagree in " + mesh);

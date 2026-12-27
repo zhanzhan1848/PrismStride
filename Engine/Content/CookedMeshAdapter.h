@@ -19,11 +19,14 @@ namespace prism::content
     // bounds checked so untrusted/truncated files never reach assert-driven
     // legacy blob readers. When requested, surfaces follows material header
     // order even without an SMAT trailer. Normalized blobs have no material table.
+    // A single, length-delimited Play primitive can retain an original material
+    // key. Return that key separately, or UINT32_MAX if there is no such binding.
     bool normalize_cooked_mesh_scene(
         const void* data,
         std::size_t size,
         std::vector<std::uint8_t>& geometry_blob,
-        std::string* error = nullptr, std::vector<CookedSurfaceEntry>* surfaces = nullptr);
+        std::string* error = nullptr, std::vector<CookedSurfaceEntry>* surfaces = nullptr,
+        std::uint32_t* single_material_key = nullptr);
 
     // 提取容器内全部网格的三角形汤（3d-printing S1 资产桥接，2026-10-15）：
     //   positions_out：xyz 三元组浮点（所有 LOD 组的全部 mesh 顶点拼接）；

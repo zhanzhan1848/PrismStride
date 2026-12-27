@@ -26,7 +26,7 @@ namespace PrimalEditor_Avalonia.Content;
 ///   mesh "<cooked .mesh path>"
 ///   builtin <sphere|box|plane|capsule>        (内置几何——player 用 ProceduralMeshCreate 现场生成)
 ///   tex <slot> "<cooked .texture path>"     (slot 0=albedo 1=normal 2=orm)
-///   tex_material <material index> <slot> "<portable .texture path>"   (按 .mesh 材质头顺序)
+///   tex_material <material index> <slot> "<portable .texture path>"   (按 .mesh 材质头顺序，拆分的单材质单子网格使用局部索引 0)
 ///   light type intensity r g b range inner_half_rad outer_half_rad enabled v2_rad_half cast_shadow photometric
 ///   camera projection fov_deg near far is_main
 ///   end

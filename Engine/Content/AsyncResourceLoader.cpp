@@ -385,10 +385,17 @@ jobsystem::JobHandle AsyncResourceLoader::LoadMeshAsync(
         std::string parse_error;
         id::id_type mesh_id = id::invalid_id;
         std::vector<CookedSurfaceEntry> surfaces;
-        if (normalize_cooked_mesh_scene(buffer.data(), buffer.size(), geometry_blob, &parse_error, &surfaces))
+        u32 singleKey{};
+        if (normalize_cooked_mesh_scene(buffer.data(), buffer.size(), geometry_blob, &parse_error, &surfaces, &singleKey))
         {
             WorldSurfaceTable materials;
             if (decode_model_surface(path, surfaces, materials)) {
+                // A split primitive uses local slot zero. Preserve its original
+                // key in the mesh and use the existing key-to-slot lookup.
+                if (singleKey != UINT32_MAX) {
+                    materials.slots.resize(1);
+                    if (singleKey) materials.names.emplace(singleKey, MeshSurfaceBinding{0, 1, {}});
+                }
                 mesh_id = create_resource(geometry_blob.data(), asset_type::mesh);
                 if (mesh_id != id::invalid_id && !materials.slots.empty()) attach_mesh_surfaces(mesh_id, materials);
             }

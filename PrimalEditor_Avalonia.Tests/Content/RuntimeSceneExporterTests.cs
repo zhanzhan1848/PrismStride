@@ -398,7 +398,7 @@ public sealed class RuntimeSceneExporterTests
     }
 
     [Fact]
-    public void UntexturedPlayGroupDoesNotNeedACookedMaterialTable()
+    public void SplitPlayPrimitivePreservesItsOriginalMaterialKey()
     {
         using var fx = new Fixture();
         var path = fx.WriteAsset("Content/group.model.json", "{}");
@@ -423,6 +423,15 @@ public sealed class RuntimeSceneExporterTests
         var result = new ModelTexturePackage(fx.ProjectDir).Package(mesh, path);
         Assert.Null(result.Mesh);
         Assert.Empty(result.Rows);
+
+        // The keyed texture row is local to the split asset. The mesh still
+        // carries the source index, which must agree with the sidecar.
+        model.Materials[0].Diffuse = "base.png";
+        var original = File.ReadAllBytes(mesh);
+        Assert.Null(CookedSurfacePackage.Package(mesh, path, fx.ProjectDir, model));
+        Assert.Equal(original, File.ReadAllBytes(mesh));
+        model.Submeshes[0].MaterialIndex = 0;
+        Assert.Throws<InvalidDataException>(() => CookedSurfacePackage.Package(mesh, path, fx.ProjectDir, model));
     }
 
     [Fact]

@@ -192,8 +192,23 @@ int main(int argc, char** argv)
         assert(slots[0].surface.IsDefault() && slots[1].surface.IsDefault());
         assert(normalized.size() == 16 + model.size() - bodies);
         assert(std::memcmp(normalized.data() + 16, model.data() + bodies, model.size() - bodies) == 0);
-        assert(prism::content::normalize_cooked_mesh_scene(normalized.data(), normalized.size(), legacy, &error, &slots));
-        assert(slots.empty() && normalized == legacy);
+        std::uint32_t key{};
+        assert(prism::content::normalize_cooked_mesh_scene(normalized.data(), normalized.size(), legacy, &error, &slots, &key));
+        assert(slots.empty() && normalized == legacy && key == UINT32_MAX);
+    }
+
+    // A split Play primitive retains its original material index in the body.
+    {
+        std::vector<std::uint8_t> body, group, output;
+        write_mesh(body, 0, -1.f, 12);
+        write(group, 1u);
+        write(group, -1.f);
+        write(group, 1u);
+        write(group, static_cast<std::uint32_t>(body.size()));
+        group.insert(group.end(), body.begin(), body.end());
+        std::uint32_t key{};
+        assert(prism::content::normalize_cooked_mesh_scene(group.data(), group.size(), output, &error, nullptr, &key));
+        assert(key == 12 && output == group);
     }
 
     // A9: lightmap UV sidecar — accepted, and the section survives

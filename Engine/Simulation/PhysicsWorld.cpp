@@ -1199,6 +1199,16 @@ struct play_solid_body_filter final : JPH::BodyFilter
     }
 };
 
+// A moving door blocks the capsule even while simulation is paused.
+// Camera casts and the initial floor ray still require static support.
+struct play_character_body_filter final : JPH::BodyFilter
+{
+    bool ShouldCollideLocked(const JPH::Body& body) const override
+    {
+        return !body.IsSensor() && (body.IsStatic() || body.IsKinematic());
+    }
+};
+
 bool sphere_cast_static(const math::v3& from, const math::v3& dir, f32 max_dist,
                         f32 radius, f32& out_distance)
 {
@@ -1252,7 +1262,7 @@ character_spawn_result character_create_on_floor(const character_desc& d, u64& i
     JPH::Ref<JPH::CharacterVirtual> motor = new JPH::CharacterVirtual(&settings, feet, JPH::Quat::sIdentity(), &system);
     if (d.create_inner_body && motor->GetInnerBodyID().IsInvalid())
         return character_spawn_result::unavailable;
-    motor->RefreshContacts(broadphase, layer_filter, solid, {}, *ws.temp);
+    motor->RefreshContacts(broadphase, layer_filter, play_character_body_filter{}, {}, *ws.temp);
     for (const auto& contact : motor->GetActiveContacts())
         if (contact.mDistance < -0.015f)
             return character_spawn_result::obstructed;
@@ -1291,7 +1301,7 @@ bool character_step(u64 id, f32 dt, f32 dir_x, f32 dir_z, bool jump, f32 speed_o
     walk.mWalkStairsStepUp = JPH::Vec3(0, 0.32f, 0);
     walk.mStickToFloorStepDown = JPH::Vec3(0, -0.32f, 0);
     motor.ExtendedUpdate(dt, gravity, walk, ws.system->GetDefaultBroadPhaseLayerFilter(layers::kDynamic),
-        ws.system->GetDefaultLayerFilter(layers::kDynamic), play_solid_body_filter{}, {}, *ws.temp);
+        ws.system->GetDefaultLayerFilter(layers::kDynamic), play_character_body_filter{}, {}, *ws.temp);
     const auto feet = motor.GetPosition();
     const auto delta = JPH::Vec3(feet - before);
     ch.horizontal_speed = std::hypot(delta.GetX(), delta.GetZ()) / dt;

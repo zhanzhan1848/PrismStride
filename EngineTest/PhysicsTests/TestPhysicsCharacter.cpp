@@ -208,6 +208,28 @@ void test_viewport_capsule()
     sim::character_step(character, dt, 0, 0, true);
     sim::character_get_state(character, st);
     check(!st.grounded && st.position.y > 0.04f, "Play can jump again after landing");
+
+    // Keep walking after the jump. The door is beyond the end of the wall.
+    sim::body_desc door{};
+    door.m = sim::body_desc::mode::kinematic;
+    door.position = {st.position.x, 1.2f, 6.f};
+    door.half_extents = {1.f, 1.2f, 0.06f};
+    const u64 gate = sim::body_create(door);
+    for (int i = 0; i < 100; ++i) sim::character_step(character, dt, 0, 1, false);
+    sim::character_get_state(character, st);
+    check(gate && st.grounded && st.stuck && st.position.z > 5.5f && st.position.z < 5.7f,
+          "Play stops against a closed kinematic door");
+    door.position.y += 2.5f;
+    check(sim::body_set_transform(gate, door.position, {}), "Play raises the same door");
+    bool continuous = true;
+    for (int i = 0; i < 30; ++i) {
+        const auto before = st.position;
+        continuous &= sim::character_step(character, dt, 0, 1, false) && sim::character_get_state(character, st);
+        continuous &= st.grounded && std::abs(st.position.y) <= 0.02f &&
+            std::hypot(st.position.x - before.x, st.position.z - before.z) <= options.walk_speed * dt + 0.001f;
+    }
+    check(continuous && !st.stuck && st.position.z > 6.5f,
+          "Play walks through the open door without teleporting or losing floor contact");
     check(sim::character_remove(character), "Play releases the capsule");
     sim::shutdown();
 }

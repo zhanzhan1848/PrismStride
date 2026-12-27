@@ -1883,7 +1883,7 @@ EnvironmentVisibilityOutputs StandardRenderPipeline::AddEnvironmentVisibility(
     inputs.prev_view_projection=previousViewProjection;
     // The explicit legacy A/B mode pins the lobe to unoccluded; accumulating
     // that against real history would leak occluded samples into it.
-    inputs.temporal_accumulation=EnvironmentVisibilityTemporal() && !inputs.legacy_unoccluded;
+    inputs.temporal_accumulation=EnvironmentVisibilityTemporal() && !inputs.legacy_unoccluded && !camera_cut_this_frame_;
     inputs.inverse_view_projection=rhi::math::Inverse(viewProjection);
     inputs.raster_jitter_provider=[&gpuDraw,frame=static_cast<u32>(frameCount_)](rhi::math::v2& jitter){return gpuDraw.GetLastRasterJitterNDC(frame,jitter);};
     inputs.camera_position=camera_position_;inputs.current_buffer_index=slot;inputs.frame_index=static_cast<u32>(frameCount_);
@@ -4108,8 +4108,9 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
     // Editor camera 旁路：当 view.IsEditorCamera() 为 true 时，跳过 ECS 同步，
     // 否则场景里的 Camera entity 会每帧把 Editor Camera 的 view/projection
     // 覆盖掉，导致 orbit/pan/zoom 在画面上完全不可见。
+    auto source = view.GetCameraSource();
     if (!view.IsEditorCamera()) {
-        scene_sync::SyncCamerasFromECS(view, view.GetSceneCameraEntityId());
+        source.scene = scene_sync::SyncCamerasFromECS(view, view.GetSceneCameraEntityId());
     }
 
     // Prepare the requested pose locally. A deferred upload or card rebuild
@@ -4134,7 +4135,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
     const auto candidatePosition = math::xyz(math::column(Inverse(candidateView), 3));
     const auto useForwardFallback = [&] {
         if (!editor_mode_ || !forward_renderer_) return false;
-        LatchFrameCamera(candidateView, view.GetProjectionMatrix(), candidatePosition);
+        LatchFrameCamera(candidateView, view.GetProjectionMatrix(), candidatePosition, source);
         return true;
     };
 
@@ -4802,13 +4803,14 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
         }
     }
 
-    LatchFrameCamera(candidateView, view.GetProjectionMatrix(), candidatePosition);
+    LatchFrameCamera(candidateView, view.GetProjectionMatrix(), candidatePosition, source);
     if (streaming_manager_) streaming_manager_->UpdateLRU(frameCount_, camera_position_);
     return true;
 }
 
 // Publish the pose only when the selected rendering path can record it.
-void StandardRenderPipeline::LatchFrameCamera(const m4x4& view, const m4x4& projection, const v3& position) {
+void StandardRenderPipeline::LatchFrameCamera(const m4x4& view, const m4x4& projection, const v3& position,
+                                              RenderView::CameraSource source) {
     prev_view_matrix_ = view_matrix_;
     prev_proj_matrix_ = proj_matrix_;
     view_matrix_ = view;
@@ -4841,12 +4843,18 @@ void StandardRenderPipeline::LatchFrameCamera(const m4x4& view, const m4x4& proj
         // units while real per-frame motion (orbit/pan) stays well below.
         // A 180° turn flips rotation rows by up to 2 — threshold 1.0 sits
         // between real motion and any cut.
-        if (maxDelta > 1.0f) {
+        // Even co-located cameras can have independent lenses and histories.
+        if (source != camera_source_ || maxDelta > 1.0f) {
             camera_cut_this_frame_ = true;
             prev_view_matrix_ = view_matrix_;
             prev_proj_matrix_ = proj_matrix_;
             PostProcess::ResetTAAHistory();
         }
+    }
+    camera_source_ = source;
+    if (camera_cut_this_frame_) {
+        has_prev_taa_view_proj_ = false;
+        nanite::GPUDrivenDrawPipeline::Get().RestoreFrameHistory({});
     }
 
     static u32 viewDiag = 0;
@@ -7966,6 +7974,7 @@ struct StandardRenderPipeline::EditorRecording::History {
     m4x4 previousView = p.prev_view_matrix_, previousProjection = p.prev_proj_matrix_;
     m4x4 taaVP = p.prev_taa_view_proj_, environmentVP = p.environment_visibility_prev_view_projection_;
     v3 position = p.camera_position_;
+    RenderView::CameraSource source = p.camera_source_;
     u32 environmentFrame = p.environment_visibility_vp_frame_;
     bool cameraCut = p.camera_cut_this_frame_, hasTaa = p.has_prev_taa_view_proj_;
     GIAdaptiveGovernor governor = p.gi_governor_;
@@ -8064,6 +8073,7 @@ bool StandardRenderPipeline::EditorRecording::TryCancel() {
     p.prev_view_matrix_ = h->previousView;
     p.prev_proj_matrix_ = h->previousProjection;
     p.camera_position_ = h->position;
+    p.camera_source_ = h->source;
     p.prev_taa_view_proj_ = h->taaVP;
     p.has_prev_taa_view_proj_ = h->hasTaa;
     p.camera_cut_this_frame_ = h->cameraCut;
@@ -9128,7 +9138,8 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         // Deferred Lighting — lightPos = direction TO light = -lightDir
         DeferredLightingInputs deferredIn;
         deferredIn.gpu_draw_pipeline = &gpuDraw;
-        if (NeedsScreenSpaceAO() && ssao_pass_ &&
+        // This path shades before generating this frame's AO filter.
+        if (!camera_cut_this_frame_ && NeedsScreenSpaceAO() && ssao_pass_ &&
             (!ssao_pass_->IsTransientRequested() || ssao_pass_->HasSubmittedFilter())) {
             deferredIn.ssao_pass = ssao_pass_.get();
             if (ssao_pass_->IsTransientRequested()) {

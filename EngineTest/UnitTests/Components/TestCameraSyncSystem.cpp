@@ -181,7 +181,7 @@ TestResult TestMultipleCamerasFirstWins()
     TEST_ASSERT(e1.get_id() < e2.get_id(), "e1 should have lower entity_id (allocated first)");
 
     RenderView view;
-    SyncCamerasFromECS(view);
+    TEST_ASSERT(SyncCamerasFromECS(view) == e1.get_id(), "Report the automatic camera source");
 
     // First camera's FOV=0.5 → f = 1/tan(0.25) ≈ 3.916
     const f32 expected_first_f = 1.0f / std::tan(0.25f);
@@ -189,6 +189,9 @@ TestResult TestMultipleCamerasFirstWins()
     TEST_ASSERT(std::abs(proj_11 - expected_first_f) < 0.001f,
                 "Proj [1][1] should match FIRST camera's FOV (first wins)");
 
+    TEST_ASSERT(SyncCamerasFromECS(view, e2.get_id()) == e2.get_id() &&
+                std::abs(prism::math::elem(view.GetProjectionMatrix(), 1, 1) - 1.f / std::tan(.75f)) < .001f,
+                "Look Through must report the camera that supplied the projection");
     e1.Remove<Camera>();
     e2.Remove<Camera>();
     prism::game_entity::remove(e1.get_id());
@@ -240,7 +243,7 @@ TestResult TestCameraRemovedLeavesViewUnchanged()
     return TestResult::Passed;
 }
 
-void RunCameraSyncTests()
+int RunCameraSyncTests()
 {
     TestSuite suite("Camera Sync System Tests (Phase 3)");
     suite.AddTestCase(TestCase("No Camera → View Unchanged",
@@ -255,11 +258,10 @@ void RunCameraSyncTests()
     suite.AddTestCase(TestCase("Camera Removed → View Stays",
         TestCameraRemovedLeavesViewUnchanged,
         "After Remove<Camera>(), next sync leaves RenderView matrices unchanged"));
-    suite.RunAllTests();
+    return suite.RunAllTests().failedTests ? 1 : 0;
 }
 
 int main()
 {
-    RunCameraSyncTests();
-    return 0;
+    return RunCameraSyncTests();
 }

@@ -1354,7 +1354,9 @@ TestResult TestVulkanStandardPipelineRender_NonEditor(bool waitRecovery) {
         TEST_ASSERT(cmd && cmd->Reset() && cmd->Begin(), "Begin late discard");
         RenderView cut;
         cut.SetIsEditorCamera(true);
-        cut.SetViewMatrix(rhimath::CreateLookAtMatrix(v3{4,5,0}, v3{5,5,0}, up));
+        // The new camera shares the pose. Matrix deltas alone miss this cut.
+        cut.SetPlatformCamera(0, 1);
+        cut.SetViewMatrix(viewMat);
         cut.SetProjectionMatrix(projMat);
         pipeline.RenderWithCommandBuffer(scene, cut, renderTarget, rtDesc, cmd, 2, handle,
                                          handles::INVALID_SYNC);

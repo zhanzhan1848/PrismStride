@@ -33,6 +33,7 @@ RenderView BuildRenderViewFromCameraId(camera_id id, const rhi::ViewportDesc& vi
     cam.update();
 
     view.SetType(ViewType::Main);
+    view.SetPlatformCamera(static_cast<id::id_type>(id), cam.entity_id());
     view.SetViewMatrix(cam.view());
     view.SetProjectionMatrix(cam.projection());
     // RenderView::SetViewMatrix/SetProjectionMatrix auto-derive viewProjection

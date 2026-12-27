@@ -71,6 +71,17 @@ public:
      */
     void SetIsEditorCamera(bool value) { isEditorCamera_ = value; }
 
+    // Platform slots can be reused, and Look Through can drive one slot
+    // from different ECS cameras. Render targets may rotate each frame.
+    struct CameraSource {
+        id::id_type slot{id::invalid_id};
+        id::id_type owner{id::invalid_id};
+        id::id_type scene{id::invalid_id};
+        bool operator==(const CameraSource&) const = default;
+    };
+    void SetPlatformCamera(id::id_type slot, id::id_type owner) { source_ = {slot, owner}; }
+    CameraSource GetCameraSource() const { return source_; }
+
     /// <summary>Preferred ECS camera entity for a scene-camera view.</summary>
     void SetSceneCameraEntityId(id::id_type value) { sceneCameraEntityId_ = value; }
 
@@ -118,6 +129,7 @@ private:
     rhi::Rect scissor_;
     ShadowViewInfo shadowInfo_;
     bool isEditorCamera_{false};
+    CameraSource source_;
     id::id_type sceneCameraEntityId_{id::invalid_id};
 
     math::m4x4 viewMatrix_;

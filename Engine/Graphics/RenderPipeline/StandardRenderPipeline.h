@@ -753,7 +753,8 @@ private:
     bool BeginMainCommand(FrameCommand& command);
     bool UpdatePerFrame(RenderScene& scene, RenderView& view, bool lightingGraph, u32 slot,
                         FrameCommand* command = nullptr);
-    void LatchFrameCamera(const math::m4x4& view, const math::m4x4& projection, const math::v3& position);
+    void LatchFrameCamera(const math::m4x4& view, const math::m4x4& projection,
+                          const math::v3& position, RenderView::CameraSource source);
     bool CanTraceScreenReflections() const;
     void ResizeSSAOForGBuffer(rendergraph::RenderGraph& graph, rhi::ResourceHandle normal,
                               rhi::ResourceHandle depth);
@@ -1190,6 +1191,7 @@ private:
     math::m4x4 prev_view_matrix_{};
     math::m4x4 prev_proj_matrix_{};
     bool prev_matrices_valid_{false};
+    RenderView::CameraSource camera_source_;
     bool camera_cut_this_frame_{false};
     bool viewport_size_changed_{false};   // A13/T0.11: consumed next frame
     // P1-B: PRIMAL_GI_PROBE=1 → 世界空间定点 HDR 探针（锁定相机下固定屏幕点）

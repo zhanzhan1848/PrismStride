@@ -2536,15 +2536,31 @@ void LumenDDGIPass::RecordFieldReset(RHICommandBuffer* cmd) {
     field_reset_pending_=false;
 }
 
-void LumenDDGIPass::InheritProbeHistory(RHICommandBuffer* cmd,u32 out,u32 history) {
-    const u64 n=u64(params_.probe_count_x)*params_.probe_count_y*params_.probe_count_z;
-    cmd->MemoryBarrier(PipelineStage::AllCommands,PipelineStage::Transfer,
-        AccessFlag::MemoryRead | AccessFlag::MemoryWrite,AccessFlag::TransferRead | AccessFlag::TransferWrite);
-    cmd->CopyBuffer(irradiance_buffers_[history],irradiance_buffers_[out],0,0,n*144u);
-    cmd->CopyBuffer(depth_buffers_[history],depth_buffers_[out],0,0,n*512u);
-    if(depth_provenance_enabled_) cmd->CopyBuffer(depth_provenance_buffers_[history],depth_provenance_buffers_[out],0,0,n*2048u);
-    cmd->MemoryBarrier(PipelineStage::Transfer,PipelineStage::ComputeShader,
-        AccessFlag::TransferWrite,AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
+void LumenDDGIPass::InheritProbeHistory(RHICommandBuffer* cmd, u32 out, u32 history) {
+    const u64 n = u64(params_.probe_count_x) * params_.probe_count_y * params_.probe_count_z;
+    // Graph bindings describe the compute kernels. The history copy inside
+    // this pass also needs the previous writes visible to transfer reads.
+    cmd->MemoryBarrier(PipelineStage::AllCommands, PipelineStage::Transfer,
+        AccessFlag::MemoryRead | AccessFlag::MemoryWrite, AccessFlag::TransferRead | AccessFlag::TransferWrite);
+    cmd->CopyBuffer(irradiance_buffers_[history], irradiance_buffers_[out], 0, 0, n * 9 * sizeof(math::v4));
+    cmd->CopyBuffer(depth_buffers_[history], depth_buffers_[out], 0, 0, n * 128 * sizeof(float));
+    if (depth_provenance_enabled_) {
+        ResourceBarrier barriers[2]{};
+        barriers[0].resource = depth_provenance_buffers_[history];
+        barriers[0].resourceType = ResourceType::Buffer;
+        barriers[0].beforeState = ResourceState::ShaderResource;
+        barriers[0].afterState = ResourceState::CopySource;
+        barriers[1].resource = depth_provenance_buffers_[out];
+        barriers[1].resourceType = ResourceType::Buffer;
+        barriers[1].beforeState = ResourceState::UnorderedAccess;
+        barriers[1].afterState = ResourceState::CopyDest;
+        cmd->InsertBarrier(barriers, 2);
+        cmd->CopyBuffer(barriers[0].resource, barriers[1].resource, 0, 0, n * 64 * 8 * sizeof(u32));
+        for (auto& b : barriers) std::swap(b.beforeState, b.afterState);
+        cmd->InsertBarrier(barriers, 2);
+    }
+    cmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::ComputeShader,
+        AccessFlag::TransferWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
 }
 
 void LumenDDGIPass::PublishFarUpdateAudit(RHICommandBuffer* cmd,u32 slot) {
@@ -3668,10 +3684,13 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
             // ================================================================
             // Probe update scheduling — priority-based partial updates
             // ================================================================
-            // updateCount already initialized above (line 962) as min(max_probes_per_frame_, probeCountTotal).
-            // First frame: full update of all probes to initialize irradiance/depth.
-            // Subsequent frames: priority scheduling updates only top-N probes.
-            bool isFirstFrame = (camera_data.frame_index <= 1);
+            // A sparse prefix covers one side of the grid and can miss the camera.
+            // Rank it without reading variance until depth history is available.
+            const bool isFirstFrame = camera_data.frame_index <= 1;
+            const bool canRank = !farPolicy && probe_states_.size() == probeCountTotal &&
+                probe_update_list_buffers_[frameIdx] != handles::INVALID_RESOURCE;
+            const bool rankInitial = canRank && isFirstFrame && earlyHistory && rg_name_prefix_.empty() &&
+                updateCount > 0 && updateCount < probeCountTotal;
 
             // Read back variance from previous frame's depth buffer for priority scheduling.
             // histIdx is 2 frames behind — GPU has long since finished writing to it.
@@ -3703,8 +3722,7 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
             auto segmentStart=cpu_stall_audit::state.active && cpu_stall_audit::Timing()?cpu_stall_audit::Clock::now():cpu_stall_audit::Clock::time_point{};
             auto segment=[&](const char* name) {if(cpu_stall_audit::state.active && cpu_stall_audit::Timing()) {auto now=cpu_stall_audit::Clock::now();cpu_stall_audit::Add(name,std::chrono::duration<double,std::milli>(now-segmentStart).count());segmentStart=now;}};
             if(cpuHistory)cpuHistory->ready=ringReady;
-            const bool varianceScheduled=!farPolicy && (!ringReady ? !isWasm : true) && !isFirstFrame &&
-                probe_states_.size() == probeCountTotal && probe_update_list_buffers_[frameIdx] != handles::INVALID_RESOURCE;
+            const bool varianceScheduled = canRank && !isFirstFrame && (ringReady || !isWasm);
             if(varianceFenced && VarianceFenceAuditEnabled() && !varianceScheduled)++variance_audit_.skip_counts[5];
             if (varianceScheduled) {
                 const bool exactAge = varianceFenced && GetVarianceReadbackMode() == VarianceReadbackMode::SourceFrame;
@@ -3823,7 +3841,9 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                     else device_->UnmapBuffer(depth_buffers_[histIdx]);
                     segment("ddgi.variance_unmap");
                 }
+            }
 
+            if (varianceScheduled || rankInitial) {
                 // Compute priority scores and select top-N probes
                 float maxExpectedVariance = params_.probe_spacing * params_.probe_spacing;
 
@@ -4042,8 +4062,8 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                 }
             }
 
-            // First frame: fill update list with all probe indices (0..N-1)
-            if (!farPolicy && isFirstFrame && probe_update_list_buffers_[frameIdx] != handles::INVALID_RESOURCE) {
+            // Full-grid and legacy startup use sequential probe indices.
+            if (!farPolicy && isFirstFrame && !rankInitial && probe_update_list_buffers_[frameIdx] != handles::INVALID_RESOURCE) {
                 segmentStart=cpu_stall_audit::state.active && cpu_stall_audit::Timing()?cpu_stall_audit::Clock::now():cpu_stall_audit::Clock::time_point{};
                 u32* updateList = static_cast<u32*>(device_->MapBuffer(probe_update_list_buffers_[frameIdx]));
                 segment("ddgi.list_map");
@@ -4160,33 +4180,8 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
             // this inheritance, untouched probes retain whatever happened to be
             // in outIdx three frames ago and the rotating buffers develop three
             // different brightness states.
-            if (!farPolicy && updateCount < probeCountTotal) {
-                const u64 irradianceBytes = (u64)probeCountTotal * 9u * sizeof(math::v4);
-                static constexpr u32 kDepthFloatsPerProbe = 64u * 2u;
-                const u64 depthBytes = (u64)probeCountTotal * kDepthFloatsPerProbe * sizeof(float);
-                cmd->CopyBuffer(irradiance_buffers_[histIdx], irradiance_buffers_[outIdx],
-                                0, 0, irradianceBytes);
-                cmd->CopyBuffer(depth_buffers_[histIdx], depth_buffers_[outIdx],
-                                0, 0, depthBytes);
-                if (depth_provenance_enabled_) {
-                    ResourceBarrier barriers[2]{};
-                    barriers[0].resource=depth_provenance_buffers_[histIdx];
-                    barriers[0].resourceType = rhi::ResourceType::Buffer;
-                    barriers[0].beforeState=ResourceState::ShaderResource;barriers[0].afterState=ResourceState::CopySource;
-                    barriers[1].resource=depth_provenance_buffers_[outIdx];
-                    barriers[1].resourceType = rhi::ResourceType::Buffer;
-                    barriers[1].beforeState=ResourceState::UnorderedAccess;barriers[1].afterState=ResourceState::CopyDest;
-                    cmd->InsertBarrier(barriers,2);
-                    cmd->CopyBuffer(depth_provenance_buffers_[histIdx],depth_provenance_buffers_[outIdx],
-                        0,0,u64(probeCountTotal)*64u*8u*sizeof(u32));
-                    for (auto& b:barriers) std::swap(b.beforeState,b.afterState);
-                    cmd->InsertBarrier(barriers,2);
-                }
-                cmd->MemoryBarrier(
-                    PipelineStage::Transfer, PipelineStage::ComputeShader,
-                    AccessFlag::TransferWrite,
-                    AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
-            }
+            if (!farPolicy && updateCount < probeCountTotal)
+                InheritProbeHistory(cmd, outIdx, histIdx);
 
             _t3 = chr::steady_clock::now();
             // ================================================================
@@ -4466,10 +4461,10 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                         }
                     }
 
-                    // Only the first complete near-field update may seed the analytic
-                    // bounce. The previous slot stays immutable, including on cuts.
+                    // Sparse updates inherited the previous field above. Only the
+                    // selected probes are projected into the unpublished slot.
                     const bool seedBounce = params_.seed_first_bounce && camera_data.gi_content_ready &&
-                        camera_data.gi_frame_index == 0 && updateCount == probeCountTotal &&
+                        camera_data.gi_frame_index == 0 && updateCount > 0 &&
                         !(static_volume_ && static_volume_->IsLoaded()) &&
                         !ray_source_audit_enabled_ && !analytic_audit_enabled_ &&
                         volume_data_.SkyColor.w == static_cast<float>(DDGIAnalyticHistoryMode::LambertDiffuse);
@@ -4694,7 +4689,7 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                         cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
                             AccessFlag::ShaderRead | AccessFlag::ShaderWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
                         PRIMAL_LOG_STREAM(Info, "Render") << "[DDGISeed] frame=" << current_frame_index
-                                                           << " probes=" << probeCountTotal;
+                                                           << " probes=" << updateCount << "/" << probeCountTotal;
                     }
                     if (sourceFrame && !seedBounce && lumencompare::Selected("DDGI.SourceWitnessNear"))
                         lumencompare::Output(device_, cmd, "DDGI.SourceWitnessNear", "source-witness", hit_normal_buffer_, true);

@@ -169,16 +169,10 @@ bool RHIAdaptiveMemoryPool::Deallocate(u32 blockHandle) {
         activeAllocations_.erase(it);
     }
     
-    // 检查是否为热点内存块
-    bool isHotspotBlock = isHotspot(blockHandle);
-    
+    // A freed block returns to the free list. Its old handle cannot be
+    // preallocated again because the next allocation receives a fresh ID.
     deallocateFromMemoryPool(blockHandle);
-    
-    // 如果是热点块，重新加入预分配池
-    if (isHotspotBlock && adaptiveAnalysisRunning_) {
-        addToPreallocatedPool(blockHandle);
-    }
-    
+
     // 更新性能指标
     const u64 deallocationTime = getCurrentTimestamp() - startTime;
     updateDeallocationMetrics(deallocationTime);
@@ -822,15 +816,11 @@ void RHIAdaptiveMemoryPool::recordAllocation(u32 blockHandle, u64 size, u64 alig
 }
 
 void RHIAdaptiveMemoryPool::recordDeallocation(u32 blockHandle) {
-    auto it = allocationRecords_.find(blockHandle);
-    if (it != allocationRecords_.end()) {
-        it->second.deallocationTimestamp = getCurrentTimestamp();
-    }
-    
-    auto timestampIt = accessTimestamps_.find(blockHandle);
-    if (timestampIt != accessTimestamps_.end()) {
-        accessTimestamps_.erase(timestampIt);
-    }
+    allocationRecords_.erase(blockHandle);
+    accessTimestamps_.erase(blockHandle);
+    auto hot = std::find(hotspotBlocks_.begin(), hotspotBlocks_.end(), blockHandle);
+    if (hot != hotspotBlocks_.end()) hotspotBlocks_.erase(hot);
+    removeFromPreallocatedPool(blockHandle);
 }
 
 void RHIAdaptiveMemoryPool::updateHotspotStatus(u32 blockHandle) {
@@ -894,12 +884,6 @@ MemoryHotspotLevel RHIAdaptiveMemoryPool::calculateHotspotLevel(const Allocation
     } else {
         return MemoryHotspotLevel::Cold; // 低频访问
     }
-}
-
-bool RHIAdaptiveMemoryPool::isHotspot(u32 blockHandle) const {
-    auto it = allocationRecords_.find(blockHandle);
-    return (it != allocationRecords_.end() && 
-            it->second.hotspotLevel >= MemoryHotspotLevel::Hot);
 }
 
 bool RHIAdaptiveMemoryPool::shouldResizePool() {
@@ -1082,12 +1066,6 @@ u32 RHIAdaptiveMemoryPool::findFreePreallocatedBlock(u64 size, u64 alignment) {
         }
     }
     return u32_invalid_id;
-}
-
-void RHIAdaptiveMemoryPool::addToPreallocatedPool(u32 blockHandle) {
-    if (std::find(preallocatedBlocks_.begin(), preallocatedBlocks_.end(), blockHandle) == preallocatedBlocks_.end()) {
-        preallocatedBlocks_.push_back(blockHandle);
-    }
 }
 
 void RHIAdaptiveMemoryPool::removeFromPreallocatedPool(u32 blockHandle) {

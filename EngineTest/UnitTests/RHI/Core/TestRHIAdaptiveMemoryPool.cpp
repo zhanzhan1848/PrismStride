@@ -157,6 +157,7 @@ TestResult TestDeallocation() {
     // 释放内存
     bool result = pool.Deallocate(handle);
     TEST_ASSERT_TRUE(result, "Deallocation should succeed");
+    TEST_ASSERT_TRUE(pool.Validate(), "A released handle must not remain in allocation or hotspot records");
     
     // 验证释放后无法获取块信息（或者获取到无效/空闲块）
     // 注意：具体行为取决于实现，通常句柄映射会被移除

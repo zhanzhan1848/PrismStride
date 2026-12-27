@@ -416,7 +416,6 @@ private:
     // 热点分析相关
     void updateHotspotStatus(u32 blockHandle);
     MemoryHotspotLevel calculateHotspotLevel(const AllocationRecord& record);
-    bool isHotspot(u32 blockHandle) const;
     
     // 自适应调整相关
     bool shouldResizePool();
@@ -435,7 +434,6 @@ private:
     u32 findFreePreallocatedBlock(u64 size, u64 alignment);
     u32 allocateFromMemoryPool(u64 size, u64 alignment, GPUMemoryUsage usage);
     void deallocateFromMemoryPool(u32 blockHandle);
-    void addToPreallocatedPool(u32 blockHandle);
     void removeFromPreallocatedPool(u32 blockHandle);
     
     // 验证和调试方法

@@ -446,6 +446,26 @@ public:
         value=last_raster_jitter_ndc_; return true;
     }
 
+    // Velocity and the TAA jitter receipt advance during recording.
+    struct FrameHistory {
+        math::m4x4 view{}, projection{};
+        math::v2 jitter{}, rasterJitter{};
+        u32 rasterFrame{~u32(0)};
+        bool valid{};
+    };
+    FrameHistory CaptureFrameHistory() const {
+        return {prev_view_matrix_, prev_proj_matrix_, prev_jitter_, last_raster_jitter_ndc_,
+                last_raster_jitter_frame_, has_prev_frame_};
+    }
+    void RestoreFrameHistory(const FrameHistory& history) {
+        prev_view_matrix_ = history.view;
+        prev_proj_matrix_ = history.projection;
+        prev_jitter_ = history.jitter;
+        last_raster_jitter_ndc_ = history.rasterJitter;
+        last_raster_jitter_frame_ = history.rasterFrame;
+        has_prev_frame_ = history.valid;
+    }
+
     rhi::ResourceHandle GetGBufferAlbedo() const { return gbuffer_albedo_texture_; }
     rhi::ResourceHandle GetGBufferNormal() const { return gbuffer_normal_texture_; }
     rhi::ResourceHandle GetGBufferORM() const { return gbuffer_orm_texture_; }

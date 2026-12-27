@@ -31,6 +31,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -42,6 +43,54 @@ static const char* firstPrimaryRasterAuditPrefix() {
     const char* prefix = std::getenv("DDGI_FIRST_RECORD_PROOF_PREFIX");
     return enabled && std::strcmp(enabled, "1") == 0 &&
            dump && std::strcmp(dump, "2") == 0 && prefix && *prefix ? prefix : nullptr;
+}
+
+struct VulkanCommandBuffer::EditorLayoutRecording {
+    struct Layout {
+        VkImage image;
+        VkImageLayout current;
+        std::vector<VkImageLayout> mips;
+    };
+    u64 submitted;
+    std::unordered_map<ResourceHandle, Layout> original;
+};
+
+void VulkanCommandBuffer::BeginEditorLayoutRecording() {
+    auto& vk = static_cast<VulkanDevice&>(device_);
+    if (state_ != CommandBufferState::Reset || isSecondary_ ||
+        GetType() != CommandQueueType::Graphics || vk.IsFrameRecording()) return;
+    editorLayouts_ = std::make_unique<EditorLayoutRecording>();
+    std::lock_guard lock(vk.graphicsQueueMutex_);
+    editorLayouts_->submitted = vk.GraphicsTimeline().Submitted();
+}
+
+void VulkanCommandBuffer::TrackEditorLayout(const VulkanTexture& texture) {
+    if (!editorLayouts_) return;
+    auto [it, first] = editorLayouts_->original.try_emplace(texture.GetHandle());
+    if (first) it->second = {texture.vkImage_, texture.currentLayout_, texture.mipLayouts_};
+}
+
+bool VulkanCommandBuffer::CancelEditorLayoutRecording() {
+    auto& vk = static_cast<VulkanDevice&>(device_);
+    auto saved = std::move(editorLayouts_);
+    // Staging owns its own undo order. Never mix it with an editor retry.
+    if (!saved || state_ != CommandBufferState::RecordingEnded ||
+        !stagedBlits_.empty() || vk.IsFrameRecording()) return false;
+    std::lock_guard lock(vk.graphicsQueueMutex_);
+    if (vk.GraphicsTimeline().Submitted() != saved->submitted) return false;
+    // Check every generation before restoring any texture. SetCurrentLayout
+    // alone would overwrite mips that were in different layouts before Begin.
+    for (const auto& [handle, layout] : saved->original) {
+        auto* tex = vk.GetTexture(handle);
+        if (!tex || tex->GetNativeImage() != layout.image) return false;
+    }
+    if (!Reset()) return false;
+    for (auto& [handle, layout] : saved->original) {
+        auto* tex = vk.GetTexture(handle);
+        tex->currentLayout_ = layout.current;
+        tex->mipLayouts_ = std::move(layout.mips);
+    }
+    return true;
 }
 
 VulkanCommandBuffer::VulkanCommandBuffer(VulkanDevice& device, CommandQueueType type)
@@ -58,6 +107,7 @@ VulkanCommandBuffer::VulkanCommandBuffer(VulkanCommandBuffer&& other) noexcept
       externalFence_(other.externalFence_),
       isRecording_(std::exchange(other.isRecording_, false)),
       stagedBlits_(std::move(other.stagedBlits_)),
+      editorLayouts_(std::move(other.editorLayouts_)),
       scope_(other.scope_),
       rasterAuditPipeline_(other.rasterAuditPipeline_),
       rasterAuditSerial_(other.rasterAuditSerial_) {
@@ -82,6 +132,7 @@ VulkanCommandBuffer& VulkanCommandBuffer::operator=(VulkanCommandBuffer&& other)
         externalFence_ = other.externalFence_;
         isRecording_ = std::exchange(other.isRecording_, false);
         stagedBlits_ = std::move(other.stagedBlits_);
+        editorLayouts_ = std::move(other.editorLayouts_);
         scope_ = other.scope_;
         rasterAuditPipeline_ = other.rasterAuditPipeline_;
         rasterAuditSerial_ = other.rasterAuditSerial_;
@@ -195,6 +246,7 @@ void VulkanCommandBuffer::destroyImpl() {
 }
 
 bool VulkanCommandBuffer::resetImpl() {
+    editorLayouts_.reset();
     if (cmdBuffer_ == VK_NULL_HANDLE) return false;
     VkDevice dev = static_cast<VulkanDevice&>(device_).GetNativeDevice();
     if (!stagedBlits_.empty() && state_ == CommandBufferState::Submitted && !IsSubmitFinished()) return false;
@@ -230,6 +282,7 @@ bool VulkanCommandBuffer::resetImpl() {
 }
 
 bool VulkanCommandBuffer::beginImpl() {
+    if (state_ == CommandBufferState::Executed) editorLayouts_.reset();
     VkCommandBufferBeginInfo bi{};
     bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -593,6 +646,7 @@ void AlbedoMipBarrier(VulkanCommandBuffer& cmd,VulkanTexture& tex,u32 mip,VkImag
     vkCmdPipelineBarrier(cmd.GetNativeCmdBuffer(),source,dest,0,0,nullptr,0,nullptr,1,&b);
     // All layers of this mip now agree. Never use SetCurrentLayout here:
     // that would overwrite tracking for the other (possibly undefined) mips.
+    cmd.TrackEditorLayout(tex);
     tex.SetMipLayout(mip,next);
 }
 }
@@ -656,6 +710,7 @@ bool GenerateAlbedoMipChain(VulkanDevice& device,VulkanCommandBuffer& cmd,Resour
         vkCmdBlitImage(cmd.GetNativeCmdBuffer(),tex->GetNativeImage(),VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,tex->GetNativeImage(),VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&blit,VK_FILTER_LINEAR);
     }
     for(u32 mip=0;mip<d.mipLevels;++mip)AlbedoMipBarrier(cmd,*tex,mip,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    cmd.TrackEditorLayout(*tex);
     tex->SetCurrentLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     return true;
 }
@@ -784,6 +839,7 @@ void VulkanCommandBuffer::GenerateMipmaps(ResourceHandle texture) {
         VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
         0, nullptr, 0, nullptr, 1, &toRead);
 
+    TrackEditorLayout(*tex);
     tex->SetCurrentLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     UpdateStats(CommandType::GenerateMipmaps);
 }
@@ -858,6 +914,7 @@ void VulkanCommandBuffer::InsertBarrier(const ResourceBarrier* barriers, u32 bar
         }
         VulkanTexture* tex = vk.GetTexture(rb.resource);
         if (!tex) continue;
+        TrackEditorLayout(*tex);
 
         vulkan::VkLayoutAccess dstLA = vulkan::ResourceStateToVkLayout(rb.afterState);
 
@@ -996,6 +1053,7 @@ void VulkanCommandBuffer::InsertBarrier(const ResourceBarrier* barriers, u32 bar
 // ============================================================================
 CommandBufferHandle VulkanCommandBuffer::BeginSecondaryCommandBuffer(
     const SecondaryCommandBufferDesc& desc) {
+    editorLayouts_.reset();
     if (isSecondary_) {
         PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanCommandBuffer] secondary cannot nest another secondary" << std::endl;
         return handles::INVALID_COMMAND_BUFFER;
@@ -1028,6 +1086,7 @@ CommandBufferHandle VulkanCommandBuffer::BeginSecondaryCommandBuffer(
 void VulkanCommandBuffer::ExecuteSecondaryCommandBuffers(u32 count,
                                                           CommandBufferHandle* secondaries) {
     if (isSecondary_ || count == 0 || !secondaries) return;
+    editorLayouts_.reset();
     if (scope_ != Scope::RenderPass) {
         PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanCommandBuffer] ExecuteSecondaryCommandBuffers must be "
                      "called inside a render pass instance" << std::endl;
@@ -1184,6 +1243,7 @@ void VulkanCommandBuffer::TransitionImageLayout(VulkanTexture* tex, VkImageLayou
     vkCmdPipelineBarrier(cmdBuffer_, srcStage, dstStage, 0,
                          0, nullptr, 0, nullptr, 1, &b);
 
+    TrackEditorLayout(*tex);
     tex->SetCurrentLayout(newLayout);
 }
 
@@ -1468,7 +1528,10 @@ void VulkanCommandBuffer::EndRenderPass() {
     // currentLayout_ must reflect this so subsequent InsertBarrier calls
     // use the correct oldLayout.
     for (const auto& att : pendingAttachments_) {
-        if (att.tex) att.tex->SetCurrentLayout(att.finalLayout);
+        if (att.tex) {
+            TrackEditorLayout(*att.tex);
+            att.tex->SetCurrentLayout(att.finalLayout);
+        }
     }
     pendingAttachments_.clear();
 

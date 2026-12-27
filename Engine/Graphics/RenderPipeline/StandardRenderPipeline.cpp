@@ -26,6 +26,9 @@
 #include "Graphics/RenderView.h"
 
 #include "Graphics/RHI/Core/RHICommand.h"
+#if defined(ENABLE_VULKAN) && ENABLE_VULKAN
+#include "Graphics/RHI/Platforms/Vulkan/VulkanCommandBuffer.h"
+#endif
 #include "Graphics/RHI/Core/RHIMath.h"
 #include "Graphics/RHI/Core/CardSurfaceIdentity.h"
 #include "Graphics/RHI/Core/RHIGpuMesh.h"  // T4.3: detail-SDF slot selection
@@ -166,6 +169,7 @@ void StandardRenderPipeline::ResetScreenSpaceGIHistory() {
 void StandardRenderPipeline::RefreshLightingHistory() {
     if (gi_history_dirty_) {
         gi_history_dirty_ = false;
+        ++lighting_revision_;
         world_bounce_reference_.Invalidate();
         const u32 now = static_cast<u32>(frameCount_);
         if (ddgi_pass_ && ddgi_pass_->IsInitialized()) {
@@ -2060,7 +2064,7 @@ bool StandardRenderPipeline::DiscardResourceRecording(u32 slot, SyncHandle fence
     return DiscardCurrentRecording(slot);
 }
 
-bool StandardRenderPipeline::DiscardCurrentRecording(u32 slot) {
+bool StandardRenderPipeline::DiscardCurrentRecording(u32 slot, bool restored) {
     if (borrowed_light_slots_) {
         if (uncertain_submission_ || light_slots_.NeedsDrain() ||
             (borrowed_slot_ != UINT32_MAX && borrowed_slot_ != slot)) return false;
@@ -2073,11 +2077,25 @@ bool StandardRenderPipeline::DiscardCurrentRecording(u32 slot) {
         if (wrc_volumes_[i]) wrc_volumes_[i]->CancelProbeReadbacks();
     if (renderGraph_) renderGraph_->CancelTrackedResources();
     if (scene_snapshot_) scene_snapshot_->ResolveUpload(false);
-    ResolveScreenSpaceRecording(false);
+    if (restored) {
+        if (ssgi_pass_) ssgi_pass_->CancelUnsubmittedFrame();
+        if (ssao_pass_) ssao_pass_->ResolveRecording(false);
+    } else {
+        ResolveScreenSpaceRecording(false);
+    }
     if (geometry_frame_deferred_) return true; // Preserve history from the last submitted frame.
     if (recorded_temporal_ && recorded_nanite_draw_)
         nanite::GPUDrivenDrawPipeline::Get().CompleteStage3Slot(slot, recorded_nanite_draw_);
-    InvalidateDiscardedSurfaceState();
+    if (restored) {
+        // Never cull from the discarded camera's HZB receipt. The previous
+        // depth and color slots are independent of this occlusion hint.
+        if (hzb_system_) hzb_system_->InvalidateHistory();
+        recorded_temporal_ = false;
+        recorded_nanite_draw_ = nullptr;
+        recorded_surface_cache_ = false;
+    } else {
+        InvalidateDiscardedSurfaceState();
+    }
     if (streaming_manager_) streaming_manager_->CancelDraw(slot);
     if (recorded_surface_cache_ && surface_cache_pass_) surface_cache_pass_->CancelRecording();
     recorded_surface_cache_ = false;
@@ -7813,6 +7831,125 @@ void StandardRenderPipeline::CommitVarianceFenceFrame(u32 slot,rhi::CommandBuffe
     for(auto& volume:ddgi_volumes_)if(volume)volume->CommitVarianceFenceFrame(slot,command,fence,nativeFrame,ticket,success);
 }
 
+// In an idle, unchanged world the graphics queue still owns the previous
+// frame's images. Save the CPU cursors which encoding advances, not the images.
+// This object never outlives the synchronous call or crosses a world boundary.
+struct StandardRenderPipeline::EditorRecording::History {
+    StandardRenderPipeline& p;
+    RHICommandBuffer& command;
+    u64 frame = p.frameCount_, lighting = p.lighting_revision_;
+    std::array<u64, 4> geometry = p.scene_snapshot_->GetDepthIdentity();
+    m4x4 view = p.view_matrix_, projection = p.proj_matrix_;
+    m4x4 previousView = p.prev_view_matrix_, previousProjection = p.prev_proj_matrix_;
+    m4x4 taaVP = p.prev_taa_view_proj_, environmentVP = p.environment_visibility_prev_view_projection_;
+    v3 position = p.camera_position_;
+    u32 environmentFrame = p.environment_visibility_vp_frame_;
+    bool cameraCut = p.camera_cut_this_frame_, hasTaa = p.has_prev_taa_view_proj_;
+    GIAdaptiveGovernor governor = p.gi_governor_;
+    nanite::GPUDrivenDrawPipeline::FrameHistory draw = nanite::GPUDrivenDrawPipeline::Get().CaptureFrameHistory();
+    nanite::DepthHistoryManager::FrameHistory depth = p.depth_history_->CaptureFrameHistory();
+    PostProcess::TAAHistory taa = PostProcess::CaptureTAAHistory();
+    PostProcess::SSRHistory ssr = PostProcess::CaptureSSRHistory();
+    PostProcess::ToneMappingHistory tone = PostProcess::CaptureToneMappingHistory();
+    lumen::SurfaceCachePass::FrameHistory surface = p.surface_cache_pass_->CaptureFrameHistory();
+    std::array<lumen::LumenDDGIPass::FrameHistory, 4> volumes;
+    u32 count = p.ddgi_volume_count_;
+
+    History(StandardRenderPipeline& pipeline, RHICommandBuffer& cmd) : p(pipeline), command(cmd) {}
+};
+
+StandardRenderPipeline::EditorRecording::~EditorRecording() = default;
+
+StandardRenderPipeline::EditorRecording::EditorRecording(StandardRenderPipeline& p, RHICommandBuffer& command) {
+    static const bool enabled = [] {
+        const char* value = std::getenv("PRIMAL_EDITOR_RESUME_RECORDING");
+        return value && std::strcmp(value, "1") == 0;
+    }();
+    if (!enabled) return;
+    // This path does not own borrowed commands, in-flight readers, streaming
+    // changes or the independent temporal cursors of the optional GI passes.
+    if (!p.editor_world_lights_ || !p.world_lights_enabled_ || p.editor_mode_ ||
+        p.track_resource_submissions_ || p.uncertain_submission_ || p.viewport_size_changed_ ||
+        p.settings_dirty_ || p.gi_history_dirty_ || !p.prev_matrices_valid_ ||
+        p.screen_probe_pass_ || p.wrc_volume_count_ || p.froxel_fog_pass_ || p.refl_specular_pass_ ||
+        p.world_bounce_reference_.ReusesStaticInputs() || !p.sc_registration_done_ ||
+        nanite::GPUDrivenDrawPipeline::Get().HasMergedSkinning() ||
+        !p.surface_cache_pass_ || !p.depth_history_ || !p.ddgi_volume_count_ ||
+        !p.current_scene_ || p.current_scene_->SceneIdentity() != p.last_bound_scene_id_ ||
+        !p.scene_snapshot_ || p.scene_snapshot_->HasPendingGeometry() ||
+        p.scene_snapshot_->NeedsFullRebuild(*p.current_scene_, p.current_scene_->GeometryRevision())) return;
+
+    const auto platform = p.device_->GetPlatform();
+#if defined(ENABLE_VULKAN) && ENABLE_VULKAN
+    if (platform == RHIPlatform::Vulkan)
+        static_cast<VulkanCommandBuffer&>(command).BeginEditorLayoutRecording();
+    else
+#endif
+    if (platform != RHIPlatform::Metal) return;
+
+    auto h = std::make_unique<History>(p, command);
+    if (!h->surface.owner) return;
+    for (u32 i = 0; i < h->count; ++i) {
+        if (!p.ddgi_volumes_[i]) return;
+        h->volumes[i] = p.ddgi_volumes_[i]->CaptureFrameHistory();
+        if (!h->volumes[i].owner) return;
+    }
+    history_ = std::move(h);
+}
+
+bool StandardRenderPipeline::EditorRecording::MissingRequestedView() const {
+    return history_ && history_->p.strict_debug_capture_ && !history_->p.WasDebugViewDrawn();
+}
+
+bool StandardRenderPipeline::EditorRecording::TryCancel() {
+    auto h = std::move(history_);
+    if (!h) return false;
+    auto& p = h->p;
+    if (!p.CanRecordFrame() || !p.recorded_temporal_ || !p.recorded_surface_cache_ ||
+        p.recorded_nanite_draw_ != &h->command || p.frameCount_ != h->frame + 1 ||
+        p.ddgi_volume_count_ != h->count || p.lighting_revision_ != h->lighting ||
+        nanite::GPUDrivenDrawPipeline::Get().HasMergedSkinning() ||
+        p.scene_snapshot_->GetDepthIdentity() != h->geometry ||
+        p.current_scene_->GeometryRevision() != h->geometry[1]) return false;
+
+    // End on Metal closes the encoders even if encoding failed. Vulkan
+    // additionally needs a complete layout journal and a successful End.
+#if defined(ENABLE_VULKAN) && ENABLE_VULKAN
+    if (p.device_->GetPlatform() == RHIPlatform::Vulkan) {
+        if (!static_cast<VulkanCommandBuffer&>(h->command).CancelEditorLayoutRecording()) return false;
+    } else
+#endif
+    if (h->command.GetState() != CommandBufferState::RecordingEnded &&
+        h->command.GetState() != CommandBufferState::Recording) return false;
+
+    // If any resource was replaced during recording the caller must discard
+    // and rebuild as usual. No restored metadata is published in that case.
+    if (!PostProcess::RestoreTAAHistory(h->taa) || !PostProcess::RestoreSSRHistory(h->ssr) ||
+        !PostProcess::RestoreToneMappingHistory(h->tone)) return false;
+    for (u32 i = 0; i < h->count; ++i)
+        if (!p.ddgi_volumes_[i] || !p.ddgi_volumes_[i]->RestoreFrameHistory(std::move(h->volumes[i])))
+            return false;
+    if (!p.surface_cache_pass_->RestoreFrameHistory(std::move(h->surface))) return false;
+
+    p.DiscardCurrentRecording(static_cast<u32>(h->frame % 3), true);
+    nanite::GPUDrivenDrawPipeline::Get().RestoreFrameHistory(h->draw);
+    p.depth_history_->RestoreFrameHistory(h->depth);
+    if (p.recorded_voxelization_) nanite::GlobalSDF::Get().MarkAllCascadesForRevox();
+    p.gi_governor_ = h->governor;
+    p.view_matrix_ = h->view;
+    p.proj_matrix_ = h->projection;
+    p.prev_view_matrix_ = h->previousView;
+    p.prev_proj_matrix_ = h->previousProjection;
+    p.camera_position_ = h->position;
+    p.prev_taa_view_proj_ = h->taaVP;
+    p.has_prev_taa_view_proj_ = h->hasTaa;
+    p.camera_cut_this_frame_ = h->cameraCut;
+    p.environment_visibility_prev_view_projection_ = h->environmentVP;
+    p.environment_visibility_vp_frame_ = h->environmentFrame;
+    p.frameCount_ = h->frame;
+    return true;
+}
+
 void StandardRenderPipeline::RenderWithCommandBuffer(
     RenderScene& scene, RenderView& view,
     ResourceHandle target, const TextureDesc& targetDesc,
@@ -7821,6 +7958,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     SyncHandle signalFence)
 {
     cpu_stall_audit::Scope cpuRender("render.with_command_buffer");
+    recorded_voxelization_ = false;
     geometry_frame_deferred_ = false;
     debug_view_drawn_ = false;
     indirect_drawn_ = false;
@@ -8713,6 +8851,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             for (u32 c = 0; c < globalSDF.GetConfig().cascade_count; ++c) {
                 if (globalSDF.CascadeNeedsVoxelization(c)) {
                     globalSDF.DispatchVoxelization(cmd, c, cbIdx);
+                    recorded_voxelization_ = true;
                 }
             }
         }

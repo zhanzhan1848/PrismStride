@@ -62,6 +62,7 @@
 #include <filesystem>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -750,12 +751,20 @@ namespace {
 // The volume constants are written during recording. They identify a slot,
 // but only a completed editor draw makes that slot readable by the inspector.
 u64 completed_probe_frame_count = 0;
+// A discarded request has no inspectable result. The previous completed
+// frame still authorizes another retry even if several requests fail.
+bool editor_frame_discarded = false;
+
+void PublishEditorCompletion(u64 count) {
+    completed_probe_frame_count = count;
+    editor_frame_discarded = false;
+}
 
 lumen::LumenDDGIPass* InspectableProbePass() {
     auto* pipeline = g_owned_pipeline;
     if (!pipeline || !pipeline->CanRecordFrame() || pipeline->ResourceSubmissions().Pending()) return nullptr;
     const u64 count = pipeline->GetFrameCount();
-    if (!count || count != completed_probe_frame_count) return nullptr;
+    if (editor_frame_discarded || !count || count != completed_probe_frame_count) return nullptr;
     auto* pass = pipeline->GetDDGIPass();
     if (!pass || !pass->IsInitialized() || !pass->GetLastUpdateCount() ||
         pass->GetVolumeData().FrameIndex != static_cast<u32>(count - 1))
@@ -1070,6 +1079,11 @@ public:
             lumencompare::Begin(static_cast<u32>(pipeline_->GetFrameCount()) + 1);
             active_ = lumencompare::enabled;
         }
+    }
+    // Only after destruction of a list that never reached Submit. Otherwise
+    // the next capture would report staging copies that never executed.
+    void DiscardUnsubmitted() const {
+        if (active_) lumencompare::DiscardPending(pipeline_->GetDevice());
     }
     bool Finish(bool rendered) const {
         if (!active_) return rendered;
@@ -2251,7 +2265,7 @@ u32 PipelineRenderFrameInternal(u64 target_handle, u32 camera_id_in, u32 surface
         if (p->GetFrameCount() != before + 1) return 0;
         // StandardRenderPipeline::Render waits on cmd->WaitForCompletion() before returning.
         g_editor_slot_completed[slot] = true;
-        if (g_editor_world_generation) completed_probe_frame_count = p->GetFrameCount();
+        if (g_editor_world_generation) PublishEditorCompletion(p->GetFrameCount());
         if (d3d12Frame) {
             device->EndFrame();
             return 1;
@@ -2329,7 +2343,12 @@ EDITOR_INTERFACE u32 PipelineRenderFrameRWCB(u64 target_handle, u32 camera_id_in
         return 0;
     }
     RHICommandBuffer* cmd = rhi::GetCommandBuffer(cmdHandle);
-    if (!cmd || !cmd->Initialize() || !cmd->Begin()) {
+    const bool initialized = cmd && cmd->Initialize();
+    const bool completedWorld = g_editor_world_generation && completed_probe_frame_count &&
+        completed_probe_frame_count == p->GetFrameCount() && !g_fluid_session && !g_point_cache_playback && !track;
+    std::optional<StandardRenderPipeline::EditorRecording> recording;
+    if (completedWorld && initialized) recording.emplace(*p, *cmd);
+    if (!initialized || !cmd->Begin()) {
         g_editor_slot_completed[bufferIndex] = wasComplete;
         get_rhi_device()->DestroyCommandBuffer(cmdHandle);
         finishD3D12Frame();
@@ -2348,6 +2367,7 @@ EDITOR_INTERFACE u32 PipelineRenderFrameRWCB(u64 target_handle, u32 camera_id_in
         g_editor_slot_completed[bufferIndex] = wasComplete;
         cmd->End();
         device->DestroyCommandBuffer(cmdHandle);
+        capture.DiscardUnsubmitted();
         finishD3D12Frame();
         return 0;
     }
@@ -2359,6 +2379,9 @@ EDITOR_INTERFACE u32 PipelineRenderFrameRWCB(u64 target_handle, u32 camera_id_in
     {
         prism::graphics::cpu_stall_audit::Scope phase("render.end_submit");
         bool ready = cmd->End() && p->GetFrameCount() == before + 1;
+        // A strict capture cannot publish a fallback blit. With a retry
+        // checkpoint, reject it before it contaminates the next frame.
+        if (ready && recording && recording->MissingRequestedView()) ready = false;
 #if defined(PRIMAL_EDITOR_RECOVERY_TEST_PROBE)
         if (ready && discard_editor_world && discard_editor_world == g_editor_world_generation) {
             PRIMAL_LOG_STREAM(Info, "Render") << "[EditorRecovery] discard after End world=" << discard_editor_world;
@@ -2369,9 +2392,16 @@ EDITOR_INTERFACE u32 PipelineRenderFrameRWCB(u64 target_handle, u32 camera_id_in
         if (!ready) {
             // This list never reached Submit. A failed queue signal, in
             // contrast, can still leave a command executing on D3D12.
-            p->DiscardResourceRecording(bufferIndex);
+            if (recording && recording->TryCancel()) {
+                editor_frame_discarded = true;
+                PRIMAL_LOG_STREAM(Info, "Render") << "[EditorRecovery] retained world=" << g_editor_world_generation
+                                                  << " next frame=" << before;
+            } else {
+                p->DiscardResourceRecording(bufferIndex);
+            }
             g_editor_slot_completed[bufferIndex] = wasComplete;
             device->DestroyCommandBuffer(cmdHandle);
+            capture.DiscardUnsubmitted();
             finishD3D12Frame();
             return 0;
         }
@@ -2389,7 +2419,7 @@ EDITOR_INTERFACE u32 PipelineRenderFrameRWCB(u64 target_handle, u32 camera_id_in
     device->DestroyCommandBuffer(cmdHandle);
     if (!tracked) return 0;
     if (trackCompletion) g_editor_slot_completed[bufferIndex] = true;
-    if (g_editor_world_generation) completed_probe_frame_count = p->GetFrameCount();
+    if (g_editor_world_generation) PublishEditorCompletion(p->GetFrameCount());
     finishD3D12Frame();
 
     // GC drain（同 PipelineRenderFrameInternal，防 deferred-destroy 积压；

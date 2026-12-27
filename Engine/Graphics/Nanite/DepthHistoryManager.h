@@ -101,6 +101,29 @@ public:
      */
     u32 GetBufferCount() const { return static_cast<u32>(depth_buffers_.size()); }
 
+    // Retract only the CPU frame stamps. The textures never left this ring.
+    struct FrameHistory {
+        struct Stamp { u32 frame; bool valid; };
+        std::array<Stamp, 3> stamps{};
+        u32 writeIndex{};
+    };
+    FrameHistory CaptureFrameHistory() const {
+        std::lock_guard lock(mutex_);
+        FrameHistory history;
+        history.writeIndex = current_write_index_;
+        for (u32 i = 0; i < depth_buffers_.size(); ++i)
+            history.stamps[i] = {depth_buffers_[i].frame_index, depth_buffers_[i].is_valid};
+        return history;
+    }
+    void RestoreFrameHistory(const FrameHistory& history) {
+        std::lock_guard lock(mutex_);
+        current_write_index_ = history.writeIndex;
+        for (u32 i = 0; i < depth_buffers_.size(); ++i) {
+            depth_buffers_[i].frame_index = history.stamps[i].frame;
+            depth_buffers_[i].is_valid = history.stamps[i].valid;
+        }
+    }
+
 private:
     bool CreateDepthResources();
     bool CopyDepthTexture(rhi::ResourceHandle source, rhi::ResourceHandle destination,

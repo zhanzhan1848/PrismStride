@@ -103,6 +103,7 @@ static DescriptorSetHandle s_AdaptSets[3] = {
     handles::INVALID_DESCRIPTOR_SET, handles::INVALID_DESCRIPTOR_SET,
     handles::INVALID_DESCRIPTOR_SET};
 static u32 s_AdaptPing = 0;
+static u64 s_ResourceGeneration = 0;
 // §4.9: 适应参数 UBO（triple-buffered）——rateUp/rateDown 按墙钟帧间隔与
 // 时间常数 τ_up/τ_down 每帧计算；brightness clip 与 EV 上下限给出适应的
 // 合理范围。
@@ -215,6 +216,7 @@ static std::string LoadShaderSource(const std::string& path) {
 
 static void EnsurePipeline(RHIDeviceBase& device) {
     if (s_ToneMapPipeline != handles::INVALID_PIPELINE) return;
+    ++s_ResourceGeneration;
     if (s_ToneMapLayout != handles::INVALID_PIPELINE_LAYOUT || s_ToneMapDSL != handles::INVALID_DESCRIPTOR_SET_LAYOUT)
         ShutdownToneMappingPass(device);
 
@@ -642,6 +644,7 @@ const ToneMappingPassData& AddToneMappingPass(RenderGraph& graph, RGResourceHand
             auto& dev = builder.GetGraph().GetDevice();
             EnsureOutputTextures(dev, outputDesc.size.x, outputDesc.size.y);
             if (s_OutputTex[fi] == handles::INVALID_RESOURCE) {
+                ++s_ResourceGeneration;
                 outputDesc.mipLevels = 1;
                 s_OutputTex[fi] = dev.CreateTexture(outputDesc);
             }
@@ -1011,7 +1014,24 @@ rhi::ResourceHandle GetToneMappingOutputTexture(u32 frameIndex) {
     return s_OutputTex[frameIndex % MAX_FRAMES];
 }
 
+ToneMappingHistory CaptureToneMappingHistory() {
+    return {s_ResourceGeneration, s_NextLog, s_AdaptLastTime, s_AdaptPing, s_LastUboExposure,
+            s_AdaptHasTime, s_AdaptPrimed};
+}
+
+bool RestoreToneMappingHistory(const ToneMappingHistory& history) {
+    // A diagnostic readback has a separate frame receipt and needs a rebuild.
+    if (history.resourceGeneration != s_ResourceGeneration || history.nextLog != s_NextLog) return false;
+    s_AdaptLastTime = history.lastTime;
+    s_AdaptPing = history.ping;
+    s_LastUboExposure = history.exposure;
+    s_AdaptHasTime = history.hasTime;
+    s_AdaptPrimed = history.primed;
+    return true;
+}
+
 void ShutdownToneMappingPass(RHIDeviceBase& device) {
+    ++s_ResourceGeneration;
     for (u32 i = 0; i < MAX_FRAMES; ++i) {
         for (auto& set : s_ToneMapSets[i]) {
             if (set != handles::INVALID_DESCRIPTOR_SET) device.DestroyDescriptorSet(set);

@@ -61,6 +61,7 @@ static void* s_UpsampleParamsMapped[MAX_FRAMES] = {};
 static ResourceHandle s_TraceTexture = handles::INVALID_RESOURCE;       // half-res RGBA16F
 static ResourceHandle s_TemporalTexture = handles::INVALID_RESOURCE;    // half-res RGBA16F (this frame's output)
 static std::optional<u32> s_LastHistoryFrame;
+static u64 s_ResourceGeneration = 0;
 static u32 s_PreviousWidth = 0, s_PreviousHeight = 0;
 static bool s_ensureFailedPermanently = false;
 static ResourceHandle s_TemporalHistory[MAX_FRAMES] = {                 // half-res triple-buffered history
@@ -141,6 +142,7 @@ static bool EnsurePipelines(RHIDeviceBase& device) {
     // 编译 MSL 是可感知的 CPU 卡顿源。置粘性失败位：每会话只尝试一次
     //（代码变更 + 重启即恢复）。
     if (s_ensureFailedPermanently) return false;
+    ++s_ResourceGeneration;
 
     auto platform = device.GetPlatform();
     const char* lumenDir = (platform == RHIPlatform::Metal)
@@ -327,6 +329,7 @@ static bool CreatePersistentTextures(RHIDeviceBase& device, u32 width, u32 heigh
     u32 halfH = height / 2;
 
     auto createHalfTex = [&](const char* name) -> ResourceHandle {
+        ++s_ResourceGeneration;
         TextureDesc desc{};
         desc.name = name;
         desc.size = {halfW, halfH, 1};
@@ -716,7 +719,18 @@ const SSRPassData& AddSSRPass(RenderGraph& graph,
     );
 }
 
+SSRHistory CaptureSSRHistory() {
+    return {s_ResourceGeneration, s_LastHistoryFrame};
+}
+
+bool RestoreSSRHistory(const SSRHistory& history) {
+    if (history.resourceGeneration != s_ResourceGeneration) return false;
+    s_LastHistoryFrame = history.lastFrame;
+    return true;
+}
+
 void ShutdownSSRPass(RHIDeviceBase& device) {
+    ++s_ResourceGeneration;
     auto release = [&](PipelineHandle& pipeline, PipelineLayoutHandle& layout,
                        DescriptorSetLayoutHandle& dsl,
                        DescriptorSetHandle (&sets)[MAX_FRAMES][MAX_SETS],

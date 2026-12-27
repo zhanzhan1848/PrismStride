@@ -193,6 +193,36 @@ TestResult TestVulkanCommandBufferUploadAndMipmap() {
                     "After GenerateMipmaps texture should be in SHADER_READ_ONLY_OPTIMAL");
     }
 
+    // Keep mip 1 in a different submitted layout from mip 0. A whole-image
+    // reset or saving the last barrier instead of the first would lose it.
+    ResourceBarrier mip{};
+    mip.resourceType = ResourceType::Texture;
+    mip.resource = tex;
+    mip.subresource = 1;
+    mip.beforeState = ResourceState::ShaderResource;
+    mip.afterState = ResourceState::CopySource;
+    TEST_ASSERT(vcmd->Reset() && vcmd->Begin(), "Begin mixed mip layouts");
+    vcmd->InsertBarrier(&mip, 1);
+    TEST_ASSERT(vcmd->End() && vcmd->Submit(0) && vcmd->WaitForCompletion(), "Submit mip 1 transition");
+    TEST_ASSERT(vtex->GetMipLayout(1) == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, "Mip 1 must be a copy source");
+
+    TEST_ASSERT(vcmd->Reset(), "Reset before discarded editor recording");
+    vcmd->BeginEditorLayoutRecording();
+    TEST_ASSERT(vcmd->Begin(), "Begin discarded editor recording");
+    mip.beforeState = ResourceState::CopySource;
+    mip.afterState = ResourceState::CopyDest;
+    vcmd->InsertBarrier(&mip, 1);
+    mip.beforeState = ResourceState::CopyDest;
+    mip.afterState = ResourceState::ShaderResource;
+    vcmd->InsertBarrier(&mip, 1);
+    TEST_ASSERT(vcmd->End() && vtex->GetMipLayout(1) == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                "Recording must have advanced the tracked mip");
+    TEST_ASSERT(vcmd->CancelEditorLayoutRecording() && !vcmd->CancelEditorLayoutRecording(),
+                "Only consume a discarded list once");
+    TEST_ASSERT(vtex->GetMipLayout(1) == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL &&
+                vtex->GetCurrentLayout() == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                "Discard must restore distinct submitted layouts");
+
     fx.base->DestroyCommandBuffer(cmd);
     fx.base->DestroyTexture(tex);
     fx.base->DestroyBuffer(staging);

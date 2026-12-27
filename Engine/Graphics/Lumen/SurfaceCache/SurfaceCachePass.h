@@ -131,6 +131,9 @@ public:
         pending_seeds_.Submitted();
     }
     void CancelRecording();
+    struct FrameHistory;
+    FrameHistory CaptureFrameHistory() const;
+    bool RestoreFrameHistory(FrameHistory&& saved);
     bool RecordLedgerLastUseSubmit(u64 frame, u32 frameSlot, u64 submitTicket) {
         const bool accepted = optional_atlases_.Submitted(frame, frameSlot, submitTicket);
         if (accepted) {
@@ -806,6 +809,21 @@ private:
     bool cache_view_ready_{};
     bool on_demand_atlases_requested_{ false };
     u64 last_frame_{};
+};
+
+// Metadata for the same resident atlas, never a copy of the atlas or its
+// submission ledger. Per-card receipts can change before a list is submitted.
+struct SurfaceCachePass::FrameHistory {
+    const SurfaceCachePass* owner{};
+    u64 geometryEpoch{}, materialEpoch{};
+    u32 allocationEpoch{};
+    SurfaceCacheHistory history;
+    u32 cardCursor{}, lightCursor{}, surfaceSeedEpoch{}, compositeEpoch{}, lightSlot{};
+    bool cardsSeeded{}, atlasSeeded{}, resetTiles{}, viewReady{};
+    u64 captureRevision{};
+    const char* emissiveSource{};
+    std::vector<MaterialCard> materials;
+    std::vector<u32> lightFrames, captureFrames;
 };
 
 } // namespace prism::graphics::lumen

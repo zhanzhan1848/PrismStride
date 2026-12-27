@@ -142,6 +142,18 @@ public:
     // Only for a list known never to have reached the queue. A failed
     // fence signal or a timed-out wait must use the completion path.
     void DiscardResourceRecording(u32 slot);
+    // Scoped to one synchronous editor command. Arm before Begin, and only
+    // attempt cancellation when the caller knows Submit was never called.
+    class EditorRecording {
+    public:
+        EditorRecording(StandardRenderPipeline& pipeline, rhi::RHICommandBuffer& command);
+        ~EditorRecording();
+        bool MissingRequestedView() const;
+        [[nodiscard]] bool TryCancel();
+    private:
+        struct History;
+        std::unique_ptr<History> history_;
+    };
     // A slot is reused every third frame. A delayed discard must identify
     // the actual recording captured by the host, just like a submission.
     [[nodiscard]] bool DiscardResourceRecording(u32 slot, rhi::SyncHandle fence,
@@ -757,7 +769,7 @@ private:
     void PublishResourceCompletion();
     void PollResourceSubmissions(u32 slot);
     void InvalidateDiscardedSurfaceState();
-    bool DiscardCurrentRecording(u32 slot);
+    bool DiscardCurrentRecording(u32 slot, bool restored = false);
     void RejectNaniteRecording(u32 slot);
     void RefreshCandidateReceipt();
     bool NeedsFarProbeUpdates() const;
@@ -868,6 +880,7 @@ private:
     bool uncertain_submission_{false};
     bool geometry_frame_deferred_{false};
     bool recorded_temporal_{false};
+    bool recorded_voxelization_{false};
     const rhi::RHICommandBuffer* recorded_nanite_draw_{};
     bool requires_recording_rebuild_{false};
     u32 uncertain_slot_{};
@@ -1010,6 +1023,7 @@ private:
     // GI 能量所有权修复 Phase 5a: GIHistoryValidity 最小版——灯光修改事件
     // 旗标（UpdateLightingSettings 置位，BuildRenderGraph 帧起点消费）。
     bool gi_history_dirty_ = false;
+    u64 lighting_revision_{};
     std::unique_ptr<FusionCompositeModule> fusion_module_;
     // 测试/工具旁路登记（见 AddLightmapBakeMeshOverride）。
     std::vector<std::pair<id::id_type, math::m4x4>> lightmapBakeOverrides_;

@@ -43,6 +43,7 @@
 #include <cmath>
 #include <limits>
 #include <set>
+#include <utility>
 #include <vector>
 #include <algorithm>
 #include "Engine/Common/CoreLogStream.h"
@@ -2594,6 +2595,30 @@ static bool VarianceFenceEnabled(const rhi::RHIDeviceBase* device) {
             platform == rhi::RHIPlatform::D3D12) &&
         GetVarianceReadbackMode() != VarianceReadbackMode::Legacy;
 }
+
+LumenDDGIPass::FrameHistory LumenDDGIPass::CaptureFrameHistory() const {
+    if (!initialized_ || field_reset_pending_ || UsesFarUpdatePolicy() || VarianceFenceEnabled(device_))
+        return {};
+    return {this, variance_generation_, alpha_hold_until_frame_, exec_frame_index_,
+            last_recorded_update_count_, depth_ring_copies_, depth_ring_recorded_frame_,
+            depth_ring_recorded_native_, volume_data_, current_view_projection_, probe_states_};
+}
+
+bool LumenDDGIPass::RestoreFrameHistory(FrameHistory&& saved) {
+    // A field reset or lighting change invalidates even the completed history.
+    if (saved.owner != this || saved.generation != variance_generation_ ||
+        saved.alphaHoldUntil != alpha_hold_until_frame_) return false;
+    exec_frame_index_ = saved.execFrame;
+    last_recorded_update_count_ = saved.updateCount;
+    depth_ring_copies_ = saved.depthCopies;
+    depth_ring_recorded_frame_ = saved.recordedFrames;
+    depth_ring_recorded_native_ = saved.recordedNative;
+    volume_data_ = saved.volume;
+    current_view_projection_ = saved.viewProjection;
+    probe_states_ = std::move(saved.probes);
+    return true;
+}
+
 static bool VarianceFenceAuditEnabled() {
     static const bool enabled=[] {const char* v=std::getenv("DDGI_VARIANCE_FENCE_AUDIT");return v && std::strcmp(v,"1")==0;}();
     return enabled;

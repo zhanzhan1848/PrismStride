@@ -38,14 +38,9 @@ static SamplerHandle s_LinearSampler = handles::INVALID_SAMPLER;
 // previous output already has tracked hazards and the same lifetime.
 static ResourceHandle s_HistoryTex[MAX_FRAMES] = {
     handles::INVALID_RESOURCE, handles::INVALID_RESOURCE, handles::INVALID_RESOURCE};
-static bool s_HistoryInit[MAX_FRAMES] = {}; // false until first write to this slot
-struct RasterHistory {
-    u32 frame{~u32(0)};
-    math::v2 jitter{};
-    ResourceHandle depthSource{handles::INVALID_RESOURCE};
-    bool valid{false};
-};
-static RasterHistory s_RasterHistory[MAX_FRAMES];
+static std::array<bool, MAX_FRAMES> s_HistoryInit{}; // false until first write to this slot
+static std::array<TAAHistory::Raster, MAX_FRAMES> s_RasterHistory{};
+static u64 s_ResourceGeneration = 0;
 static u64 s_ResetGeneration=0;
 
 static bool FiniteJitterComponent(float value) {
@@ -166,6 +161,8 @@ static bool EnsurePipeline(RHIDeviceBase& device, u32 width, u32 height) {
     for (u32 i=0;i<MAX_FRAMES;++i)
         needHistory = needHistory || (copyHistory && s_HistoryTex[i] == handles::INVALID_RESOURCE) ||
             s_OutputTex[i] == handles::INVALID_RESOURCE;
+    const bool createPipeline = s_Pipeline == handles::INVALID_PIPELINE;
+    if (needHistory || createPipeline) ++s_ResourceGeneration;
     if (needHistory) {
         ++s_ResetGeneration;
         for (u32 i = 0; i < MAX_FRAMES; ++i) {
@@ -179,8 +176,6 @@ static bool EnsurePipeline(RHIDeviceBase& device, u32 width, u32 height) {
         s_TexWidth = width;
         s_TexHeight = height;
     }
-
-    const bool createPipeline = s_Pipeline == handles::INVALID_PIPELINE;
 
     if (createPipeline) {
     bool isBinary = false;
@@ -261,6 +256,7 @@ static bool EnsurePipeline(RHIDeviceBase& device, u32 width, u32 height) {
         }
 
         if (s_ParamsBuf[i] == handles::INVALID_RESOURCE) {
+            ++s_ResourceGeneration;
             BufferDesc bufDesc{};
             bufDesc.size = sizeof(TAAGlobalsCPU);
             bufDesc.type = BufferType::Constant;
@@ -274,6 +270,7 @@ static bool EnsurePipeline(RHIDeviceBase& device, u32 width, u32 height) {
         {
             for (u32 j = 0; j < MAX_SETS_PER_FRAME; ++j) {
                 if (s_SetPool[i][j] != handles::INVALID_DESCRIPTOR_SET) continue;
+                ++s_ResourceGeneration;
                 DescriptorSetDesc dsDesc;
                 dsDesc.layout = s_DSL;
                 s_SetPool[i][j] = device.CreateDescriptorSet(dsDesc);
@@ -679,6 +676,20 @@ bool GetTAADiagnosticView(u32 frameIndex, TAADiagnosticView& view) {
     return true;
 }
 
+TAAHistory CaptureTAAHistory() {
+    return {s_ResourceGeneration, s_ResetGeneration, s_LastFrameIndex, s_HistoryInit, s_RasterHistory};
+}
+
+bool RestoreTAAHistory(const TAAHistory& history) {
+    if (history.resourceGeneration != s_ResourceGeneration) return false;
+    s_ResetGeneration = history.resetGeneration;
+    s_LastFrameIndex = history.lastFrame;
+    s_HistoryInit = history.initialized;
+    s_RasterHistory = history.raster;
+    s_DiagnosticView = {}; // The discarded dispatch never produced a sample.
+    return true;
+}
+
 void ResetTAAHistory() {
     ++s_ResetGeneration;
     // Forcing re-init causes next TAA pass to skip blending with the stale
@@ -691,6 +702,7 @@ void ResetTAAHistory() {
 }
 
 void ShutdownTAAPass(RHIDeviceBase& device) {
+    ++s_ResourceGeneration;
     for (u32 i = 0; i < MAX_FRAMES; ++i) {
         for (auto& set : s_SetPool[i]) {
             if (set != handles::INVALID_DESCRIPTOR_SET) device.DestroyDescriptorSet(set);

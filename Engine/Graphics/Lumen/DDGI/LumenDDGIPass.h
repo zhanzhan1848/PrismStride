@@ -10,6 +10,7 @@
 #include "Graphics/Lumen/DDGISlotMap.h"
 #include "FarUpdatePolicy.h"
 #include "Graphics/RHI/Core/RHIReadbackRing.h"
+#include <array>
 #include <vector>
 #include <memory>
 
@@ -201,6 +202,21 @@ public:
         rendergraph::RGResourceHandle sc_lighting_atlas = {});
 
     bool IsInitialized() const { return initialized_; }
+    // CPU scheduling metadata only. An unsubmitted list cannot have advanced
+    // the probe textures or copied the new variance samples into the ring.
+    struct FrameHistory {
+        const LumenDDGIPass* owner{};
+        u64 generation{};
+        u32 alphaHoldUntil{}, execFrame{}, updateCount{}, depthCopies{};
+        std::array<u32, 3> recordedFrames{};
+        std::array<u64, 3> recordedNative{};
+        DDGIVolumeData volume{};
+        math::m4x4 viewProjection{};
+        std::vector<DDGIProbeState> probes;
+    };
+    FrameHistory CaptureFrameHistory() const;
+    bool RestoreFrameHistory(FrameHistory&& saved);
+
     // Explicit host submission handshake; other callers never authorize a read.
     void BeginVarianceFenceFrame(u32 slot,rhi::CommandBufferHandle command,rhi::SyncHandle fence,u64 nativeFrame,u64 ticket);
     void CommitVarianceFenceFrame(u32 slot,rhi::CommandBufferHandle command,rhi::SyncHandle fence,u64 nativeFrame,u64 ticket,bool success);
@@ -976,8 +992,8 @@ private:
     u64 variance_scene_epoch_=0,variance_source_digest_=0;
     rhi_readback_ring depth_readback_ring_;
     u32 depth_ring_copies_ = 0;    // copies issued; consumer waits for > 2
-    u32 depth_ring_recorded_frame_[3]{~u32(0),~u32(0),~u32(0)}; // command recording only, not completion
-    u64 depth_ring_recorded_native_[3]{~u64(0),~u64(0),~u64(0)};
+    std::array<u32, 3> depth_ring_recorded_frame_{~u32(0),~u32(0),~u32(0)}; // command recording only, not completion
+    std::array<u64, 3> depth_ring_recorded_native_{~u64(0),~u64(0),~u64(0)};
     // T1.5 (R4): DispatchIndirect smoke consumer — probe-update dispatch count
     // (group count, platform-encoded) uploaded per frame; opt-in via
     // PRIMAL_DDGI_INDIRECT=1 so the default path stays CPU-computed dispatch.

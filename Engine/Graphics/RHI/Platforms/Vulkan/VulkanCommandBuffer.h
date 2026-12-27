@@ -22,6 +22,7 @@
 
 #include "../../Core/RHICommand.h"
 #include "VulkanStagingAllocator.h"
+#include <memory>
 
 namespace prism::graphics::rhi {
 
@@ -39,6 +40,13 @@ public:
     virtual ~VulkanCommandBuffer();
 
     bool Initialize() override;
+
+    // Exclusive editor primary only. Arm before Begin. Cancel consumes an
+    // ended list that never reached Submit, including its layout changes.
+    void BeginEditorLayoutRecording();
+    bool CancelEditorLayoutRecording();
+    // The albedo mip helpers also write the texture layout cache.
+    void TrackEditorLayout(const VulkanTexture& texture);
 
     VkCommandBuffer GetNativeCmdBuffer() const { return cmdBuffer_; }
     /// Non-blocking. True when this buffer has no submit fence yet, or that fence is signaled.
@@ -151,6 +159,8 @@ private:
     bool            isRecording_{false};
     bool            copyFailed_{false};
     VulkanStagingAllocator::BlitBatch stagedBlits_;
+    struct EditorLayoutRecording;
+    std::unique_ptr<EditorLayoutRecording> editorLayouts_;
 
     // P4c-F7: secondary 状态(SECONDARY 级分配 + 继承 renderpass)
     bool            isSecondary_{false};

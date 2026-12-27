@@ -3,6 +3,7 @@
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 #include "Graphics/RHI/Core/RHIMath.h"
 #include "Graphics/RenderPipeline/PipelineQualityConfig.h"  // SSRConfig
+#include <optional>
 
 namespace prism::graphics::rendergraph {
     class RenderGraph;
@@ -17,6 +18,13 @@ namespace PostProcess {
 
 // Call after draining the device that created the pass resources.
 void ShutdownSSRPass(rhi::RHIDeviceBase& device);
+
+struct SSRHistory {
+    u64 resourceGeneration{};
+    std::optional<u32> lastFrame;
+};
+SSRHistory CaptureSSRHistory();
+bool RestoreSSRHistory(const SSRHistory& history);
 
 struct SSRPassData {
     RGResourceHandle outputColor;   // Full-res RGBA16F: RGB=reflection color, A=strength mask

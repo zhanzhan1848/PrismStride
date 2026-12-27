@@ -1281,6 +1281,42 @@ void SurfaceCachePass::ReleasePassBindings() {
     card_fill_sampler_ = handles::INVALID_SAMPLER;
 }
 
+SurfaceCachePass::FrameHistory SurfaceCachePass::CaptureFrameHistory() const {
+    if (!initialized_ || history_.Recording() || UseLightSlots() ||
+        IsOnDemandAtlasesEnabled() || retain_surfaces_) return {};
+    return {this, geometry_epoch_, material_reuse_epoch_, card_generator_.GetAllocationEpoch(),
+            history_, card_view_cursor_, light_eval_rr_cursor_, surface_seed_epoch_,
+            static_composite_epoch_, last_light_info_slot_, card_view_seeded_, atlas_seeded_,
+            tile_validity_reset_pending_, cache_view_ready_, material_capture_revision_, emissive_source_,
+            material_card_captured_, card_light_last_frame_, card_capture_last_frame_};
+}
+
+bool SurfaceCachePass::RestoreFrameHistory(FrameHistory&& saved) {
+    if (saved.owner != this || saved.geometryEpoch != geometry_epoch_ ||
+        saved.materialEpoch != material_reuse_epoch_ ||
+        saved.allocationEpoch != card_generator_.GetAllocationEpoch()) return false;
+
+    // Cancel page clears, optional atlas work and pending buffer seeds just as
+    // for any other discarded list. Only the completed coverage survives.
+    CancelRecording();
+    history_ = saved.history;
+    card_view_cursor_ = saved.cardCursor;
+    light_eval_rr_cursor_ = saved.lightCursor;
+    surface_seed_epoch_ = saved.surfaceSeedEpoch;
+    static_composite_epoch_ = saved.compositeEpoch;
+    last_light_info_slot_ = saved.lightSlot;
+    card_view_seeded_ = saved.cardsSeeded;
+    atlas_seeded_ = saved.atlasSeeded;
+    tile_validity_reset_pending_ = saved.resetTiles;
+    cache_view_ready_ = saved.viewReady;
+    material_capture_revision_ = saved.captureRevision;
+    emissive_source_ = saved.emissiveSource;
+    material_card_captured_ = std::move(saved.materials);
+    card_light_last_frame_ = std::move(saved.lightFrames);
+    card_capture_last_frame_ = std::move(saved.captureFrames);
+    return true;
+}
+
 void SurfaceCachePass::CancelRecording() {
     page_clear_.CancelRecording();
     optional_atlases_.CancelRecording();

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
+#include <chrono>
 
 namespace prism::graphics::rendergraph {
     class RenderGraph;
@@ -11,6 +12,16 @@ namespace prism::graphics::PostProcess {
 
 // Call after draining the device that created the pass resources.
 void ShutdownToneMappingPass(rhi::RHIDeviceBase& device);
+
+struct ToneMappingHistory {
+    u64 resourceGeneration{}, nextLog{};
+    std::chrono::steady_clock::time_point lastTime{};
+    u32 ping{};
+    float exposure{};
+    bool hasTime{}, primed{};
+};
+ToneMappingHistory CaptureToneMappingHistory();
+bool RestoreToneMappingHistory(const ToneMappingHistory& history);
 
 using namespace rendergraph;
 

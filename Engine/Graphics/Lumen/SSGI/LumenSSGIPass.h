@@ -67,6 +67,8 @@ public:
     void Shutdown();
     // Recording a temporal dispatch does not yet put it on the graphics queue.
     void ResolveRecording(bool submitted);
+    // Only when no Submit was attempted and the frame will be retried in place.
+    void CancelUnsubmittedFrame() { recorded_.reset(); }
     void InvalidateHistory() { submitted_.reset(); }
     bool ReadyFor(u32 width, u32 height) const {
         return initialized_ && width == render_width_ && height == render_height_;

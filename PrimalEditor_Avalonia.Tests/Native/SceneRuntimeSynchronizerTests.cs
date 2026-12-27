@@ -179,7 +179,8 @@ public sealed class SceneRuntimeSynchronizerTests
     private static void RunSponza(Action<SceneRuntimeSynchronizer, NativeEngineBridgeAdapter, Project> check,
         RuntimeEntityMap? entities = null) =>
         RunNativeProject(Path.Combine(Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_PROJECT")!, "Sponza.primal"),
-            check, entities, Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_PHASE") is "route" or "passage" or "recovery" or "look-through-recovery");
+            check, entities, Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_PHASE") is
+                "route" or "passage" or "recovery" or "look-through-recovery" or "history-recovery" or "history-missing");
 
     private static void RunNativeProject(string projectFile,
         Action<SceneRuntimeSynchronizer, NativeEngineBridgeAdapter, Project> check, RuntimeEntityMap? entities, bool wide)
@@ -506,7 +507,16 @@ public sealed class SceneRuntimeSynchronizerTests
     [SponzaFact]
     public void NativeSponzaWorldSession()
     {
-        if (Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_PHASE") == "look-through-recovery")
+        var phase = Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_PHASE");
+        if (phase is "history-recovery" or "history-missing")
+        {
+            Assert.Equal("1", Environment.GetEnvironmentVariable("PRIMAL_EDITOR_RESUME_RECORDING"));
+            foreach (var discard in new[] { true, false })
+                RunSponza((sync, bridge, project) =>
+                    CheckHistoryRecovery(sync, bridge, project.ActiveScene!, discard, phase == "history-missing"));
+            return;
+        }
+        if (phase == "look-through-recovery")
         {
             foreach (var discard in new[] { true, false })
             {
@@ -516,7 +526,7 @@ public sealed class SceneRuntimeSynchronizerTests
             }
             return;
         }
-        if (Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_PHASE") != "recovery")
+        if (phase != "recovery")
         {
             RunSponza(CheckPlaySession);
             return;
@@ -897,16 +907,104 @@ public sealed class SceneRuntimeSynchronizerTests
         }
     }
 
-    private static void CompareRecoveryImages(string output, bool checkMotion = false)
+    private static void CheckHistoryRecovery(SceneRuntimeSynchronizer sync, NativeEngineBridgeAdapter bridge,
+        Scene scene, bool discard, bool missingSource)
     {
-        // Compare the first frame eligible for presentation with the
-        // same pose sequence without the failed request.
+        static void Preset()
+        {
+            NativeEngineBridge.PipelineApplyModePreset(3);
+            NativeEngineBridge.PipelineSetEditorMode(false);
+        }
+        var output = Directory.CreateDirectory(Environment.GetEnvironmentVariable("PRIMAL_PLAY_ROUTE_OUTPUT")!).FullName;
+        var host = bridge.CreateEntity(-3.1f, 2.17f, 0);
+        var camera = NativeEngineBridge.CreateCamera(host, 48f / 180f, (float)RouteWidth / RouteHeight, .05f, 500f);
+        Assert.True(NativeEngineBridge.IsValidCamera(camera));
+        var target = NativeEngineBridge.CreateRenderTarget(RouteWidth, RouteHeight, NativeEngineBridge.RenderTargetFormat.RGBA16F);
+        EditorCameraPose live = default;
+        void Move(float z)
+        {
+            live = new([-3.1f, 2.17f, z], [0, -MathF.PI / 2, 0]);
+            live.Apply(host);
+        }
+        void Draw(string? name = null)
+        {
+            using (sync.ReplayEditorCamera(host, live))
+                Assert.True(NativeEngineBridge.PipelineRenderFrameForEditorCamera(target, camera, uint.MaxValue), name);
+            Assert.True(sync.AcceptEditorSubmission(live));
+            if (name != null)
+                Assert.True(NativeEngineBridge.SaveRenderTargetAsPng(target, Path.Combine(output, name + (discard ? "-test.png" : "-skip.png"))));
+        }
+        try
+        {
+            Preset();
+            sync.Sync(scene);
+            var generation = sync.NativeWorldGeneration(scene);
+            var keys = sync.BoundMeshKeys();
+            Assert.NotEmpty(keys);
+            Move(0);
+            for (int i = 0; i < 8; ++i) Draw(i == 7 ? "fixed" : null);
+            Move(.04f);
+            Draw("last");
+            Assert.Equal(9u, NativeEngineBridge.PipelineEditorRasterSample(generation));
+            Assert.Equal(2u, NativeEngineBridge.GIGetProbeDebugMeta()?.FrameSlot);
+            if (discard)
+            {
+                // The cut is recorded only on this branch. Neither branch replays history.
+                // Preset 3 has no screen probes. A strict request for this
+                // missing source must reject the regular FinalBlit fallback.
+                uint view = 0;
+                if (missingSource)
+                {
+                    view = (uint)Enumerable.Range(0, (int)NativeEngineBridge.PipelineGetPassDebugViewCount())
+                        .Single(i => NativeEngineBridge.PipelineGetPassDebugViewName((uint)i) == "spgi");
+                    NativeEngineBridge.PipelineSetPassDebugView(view);
+                    Assert.Equal(view, NativeEngineBridge.PipelineGetPassDebugView());
+                }
+                else
+                    Assert.Equal(1u, NativeEngineBridge.PipelineTestDiscardNextEditorFrame(generation));
+                Move(12f);
+                // A second missing request must still have the same completed frame to retry.
+                for (int attempt = 0; attempt < (missingSource ? 2 : 1); ++attempt)
+                {
+                    Assert.False(NativeEngineBridge.PipelineRenderDebugFrameWithReceipt(target, camera, uint.MaxValue,
+                        view, generation, out var refused));
+                    Assert.Equal(0ul, refused.WorldGeneration);
+                    Assert.Equal(9u, NativeEngineBridge.PipelineEditorRasterSample(generation));
+                    Assert.Null(NativeEngineBridge.GIGetProbeDebugMeta());
+                }
+                NativeEngineBridge.PipelineSetPassDebugView(0);
+                uint sceneCamera = 0;
+                Assert.False(sync.TryRecoverEditorPipeline(scene, RouteWidth, RouteHeight, ref target, ref sceneCamera, Preset));
+                Assert.Equal(generation, sync.NativeWorldGeneration(scene));
+                Assert.True(keys.SetEquals(sync.BoundMeshKeys()));
+                Assert.False(sync.IsRebuildingEditorHistory);
+            }
+            Move(.09f);
+            Draw("eligible-0");
+            Assert.Equal(0u, NativeEngineBridge.GIGetProbeDebugMeta()?.FrameSlot);
+            for (int i = 1; i <= 6; ++i) Draw(i is 1 or 3 or 6 ? $"eligible-{i}" : null);
+            if (!discard)
+                foreach (var pair in new[] { "fixed", "last", "eligible-0", "eligible-1", "eligible-3", "eligible-6" })
+                    CompareRecoveryImages(output, pair: pair);
+        }
+        finally
+        {
+            NativeEngineBridge.DestroyRenderTarget(target);
+            bridge.DestroyEntity(host);
+        }
+    }
+
+    private static void CompareRecoveryImages(string output, bool checkMotion = false, string? pair = null)
+    {
+        // Compare matching submissions with and without the failed request.
         using var expected = SixLabors.ImageSharp.Image.Load<SixLabors.ImageSharp.PixelFormats.Rgb24>(
-            Path.Combine(output, "skip.png"));
+            Path.Combine(output, pair == null ? "skip.png" : pair + "-skip.png"));
         using var actual = SixLabors.ImageSharp.Image.Load<SixLabors.ImageSharp.PixelFormats.Rgb24>(
-            Path.Combine(output, "continued.png"));
+            Path.Combine(output, pair == null ? "continued.png" : pair + "-test.png"));
         using var before = checkMotion ? SixLabors.ImageSharp.Image.Load<SixLabors.ImageSharp.PixelFormats.Rgb24>(
             Path.Combine(output, "before-skip.png")) : null;
+        Assert.Equal((RouteWidth, RouteHeight), (actual.Width, actual.Height));
+        Assert.Equal((RouteWidth, RouteHeight), (expected.Width, expected.Height));
         long difference = 0;
         int colored = 0, moved = 0;
         for (int y = 0; y < RouteHeight; ++y)
@@ -915,14 +1013,17 @@ public sealed class SceneRuntimeSynchronizerTests
             var a = actual[x, y];
             var b = expected[x, y];
             difference += Math.Abs(a.R - b.R) + Math.Abs(a.G - b.G) + Math.Abs(a.B - b.B);
-            if (before == null) continue;
             if (Math.Abs(a.R - a.B) > 20) ++colored;
+            if (before == null) continue;
             var c = before[x, y];
             if (Math.Abs(a.R - c.R) + Math.Abs(a.G - c.G) + Math.Abs(a.B - c.B) > 36) ++moved;
         }
         if (checkMotion)
             Assert.True(colored > 1000 && moved > 1000, $"Look Through failed: colored={colored}, moved={moved}");
-        Assert.True(difference <= RouteWidth * RouteHeight * 3, "Recovery diverged from the skipped frame");
+        if (pair != null)
+            Assert.True(colored > 1000, $"Missing gallery colors in {pair}");
+        var tolerance = pair is "fixed" or "last" ? 0 : RouteWidth * RouteHeight * 3;
+        Assert.True(difference <= tolerance, $"Recovery diverged from the skipped frame {pair}, RGB difference sum {difference}");
     }
 
     private sealed record RecoveryState(HashSet<string> Meshes, NativeEngineBridge.DebugFrameReceipt Frame,

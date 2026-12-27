@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
+#include <array>
 #include <functional>
 
 namespace prism::graphics::rendergraph {
@@ -62,6 +63,23 @@ const TAAPassData& AddTAAPass(RenderGraph& graph, RGResourceHandle inputHDR,
 // the input as a fresh frame (no blend with stale HDR). Call on render-mode or
 // scene transitions to prevent ghosting from the previous mode's image.
 void ResetTAAHistory();
+
+// A camera cut clears every slot while encoding. An unsubmitted editor
+// recording can restore their metadata only while the same textures exist.
+struct TAAHistory {
+    struct Raster {
+        u32 frame{~u32(0)};
+        math::v2 jitter{};
+        rhi::ResourceHandle depthSource{rhi::handles::INVALID_RESOURCE};
+        bool valid{false};
+    };
+    u64 resourceGeneration{}, resetGeneration{};
+    u32 lastFrame{~u32(0)};
+    std::array<bool, 3> initialized{};
+    std::array<Raster, 3> raster{};
+};
+TAAHistory CaptureTAAHistory();
+bool RestoreTAAHistory(const TAAHistory& history);
 
 // Completed-frame diagnostics; frameIndex is the native pipeline frame.
 rhi::ResourceHandle GetTAAOutputTexture(u32 frameIndex);

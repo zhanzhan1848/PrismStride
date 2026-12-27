@@ -770,7 +770,8 @@ kernel void ddgi_trace_finalize(
     // P0 坐标契约：射线起点 = sdf trace 本帧发布的有效（重定位后）起点。
     // 首帧该 probe 尚未被 trace（w=0）时回退逻辑格点——与旧行为一致。
     float3 rayOrigin = probePos;
-    if (relocated_origins[probeIdx].w > 0.5f) {
+    // Borrowed probes (w=0.5) also traced from the published origin.
+    if (relocated_origins[probeIdx].w >= 0.5f) {
         rayOrigin = relocated_origins[probeIdx].xyz;
     }
     float3 toLight = (volume.LightDirection.xyz[0]*volume.LightDirection.xyz[0] + volume.LightDirection.xyz[1]*volume.LightDirection.xyz[1] + volume.LightDirection.xyz[2]*volume.LightDirection.xyz[2] > 1e-8 ? normalize(-volume.LightDirection.xyz) : float3(0.0f, -1.0f, 0.0f));

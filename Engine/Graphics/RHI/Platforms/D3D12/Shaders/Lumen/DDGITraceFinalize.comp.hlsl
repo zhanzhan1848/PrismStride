@@ -883,7 +883,7 @@ void main(StageInput input)
         float param_4 = volume_ProbeSpacing;
         float3 probePos = ddgiProbeWorldPos(param_2, param_3, param_4);
         float3 rayOrigin = probePos;
-        if (asfloat(robuf.Load(probeIdx * 16 + 12)) > 0.5f)
+        if (asfloat(robuf.Load(probeIdx * 16 + 12)) >= 0.5f)
         {
             rayOrigin = asfloat(robuf.Load4(probeIdx * 16)).xyz;
         }

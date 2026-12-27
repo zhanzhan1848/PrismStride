@@ -1023,7 +1023,7 @@ void main(StageInput input)
         }
         else
         {
-            if (asfloat(robuf.Load(probeIdx * 16 + 12)) > 0.5f)
+            if (asfloat(robuf.Load(probeIdx * 16 + 12)) >= 0.5f)
             {
                 rayOrigin = asfloat(robuf.Load4(probeIdx * 16)).xyz;
             }

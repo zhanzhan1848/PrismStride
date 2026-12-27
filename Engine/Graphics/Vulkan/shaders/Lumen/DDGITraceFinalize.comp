@@ -498,7 +498,8 @@ void ddgi_trace_finalize() {
         if(geometryOriginKnown) rayOrigin=geometryOrigin.xyz;
     } else
 #endif
-    if (robuf.relocated_origin[probeIdx].w > 0.5) {
+    // Borrowed probes (w=0.5) also traced from the published origin.
+    if (robuf.relocated_origin[probeIdx].w >= 0.5) {
         rayOrigin = robuf.relocated_origin[probeIdx].xyz;
     }
 #endif

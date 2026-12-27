@@ -18,9 +18,9 @@ COUNTS = (15, 16, 17, 31, 32, 33, 203, 257)
 NONE = 0xffffffff
 
 
-def texture(path, rgb, flags=0):
+def texture(path, rgb, flags=0, alpha=255):
     # One linear RGBA8 TEXR subresource. No image decoder or source files at runtime.
-    pixels = zlib.compress(pack('<4I', 16, 16, 64, 1024) + bytes((*rgb, 255)) * 256)
+    pixels = zlib.compress(pack('<4I', 16, 16, 64, 1024) + bytes((*rgb, alpha)) * 256)
     path.write_bytes(pack('<4sII7I7I', b'TEXR', 1, 0, 1, 2, 1, 0, 0, 0, 0,
                           16, 16, 1, flags, 1, 28, len(pixels)) + pixels)
 

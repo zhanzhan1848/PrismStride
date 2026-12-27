@@ -141,6 +141,10 @@ graphics::rhi::ResourceHandle get_rhi_texture_handle(id::id_type id) {
     return it->second.handle;
 }
 
+std::shared_ptr<const graphics::WorldSurfaceMaterial> get_texture_cutout(id::id_type) {
+    return {};
+}
+
 u32 get_texture_flags(id::id_type id) {
     std::lock_guard<std::mutex> lock(asset_mutex());
     auto it = texture_table().find(id);

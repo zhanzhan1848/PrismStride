@@ -2,9 +2,16 @@
 
 #include "Content/ModelSurfaceMaterial.h"
 #include <bit>
+#include <cstdlib>
+#include <cstring>
 #include <memory>
 
 namespace prism::graphics {
+
+inline bool WorldTextureMasksEnabled() {
+    const char* option = std::getenv("PRIMAL_WORLD_TEXTURE_MASKS");
+    return option && std::strcmp(option, "1") == 0;
+}
 
 struct WorldSurfaceImage {
     uint32_t width{}, height{};

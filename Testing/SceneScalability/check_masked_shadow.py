@@ -6,29 +6,38 @@ from struct import pack_into, unpack_from
 
 from check_dispatch_limit import entity
 from check_draw_capture import require
+from check_material_layers import texture
 from check_material_normals import quad
 from check_meshlet_identity import SIZE, render
 from check_player_window import fixture_env, rgba
 from report import raw_bytes
 
 
-def check(player, backend, root):
+def check(player, backend, root, texture_mask=False):
     root.mkdir(parents=True)
     scene = '# primal-runtime-scene v2\n' + entity('camera', '0 0 -5', 'camera 0 52 0.1 80 1')
     scene += entity('sun', '0 0 -4', 'light 0 8 1 1 1 10 0 0 1 v2_rad_half 1 1')
     for name, x, opacity in [('solid', -1.25, 1), ('cut', 1.25, 0)]:
         mesh = bytearray(quad(1))
-        # Same two-sided SMAT and cutoff on both panels. Only opacity differs.
-        pack_into('<ffI', mesh, -28, opacity, .5, 3)
+        binding = f'mesh "{name}.mesh"'
+        if texture_mask:
+            del mesh[-52:]  # No SMAT. Test the two sides of the 0.5 cutoff.
+            texture(root / f'{name}.texture', (255, 255, 255), flags=0x102, alpha=127 + opacity)
+            binding += f'\ntex_material 0 0 "{name}.texture"'
+        else:
+            pack_into('<ffI', mesh, -28, opacity, .5, 3)
         (root / f'{name}.mesh').write_bytes(mesh)
-        scene += entity(name, f'{x} 0 0', f'mesh "{name}.mesh"')
-    (root / 'wall.mesh').write_bytes(quad(1))
+        scene += entity(name, f'{x} 0 0', binding)
+    wall = quad(1)
+    (root / 'wall.mesh').write_bytes(wall[:-52] if texture_mask else wall)
     scene += entity('wall', '0 0 1.5', 'scl 4 2.6 1\nmesh "wall.mesh"')
     (root / 'panels.primalrun').write_text(scene)
     world = root / 'panels.primalworld'
     world.write_text('# primal-runtime-world v1\nproject mask\nentry test\nscene test "panels.primalrun"\n')
     draw = root / 'draw'
     env = fixture_env(False)
+    if texture_mask:
+        env['PRIMAL_WORLD_TEXTURE_MASKS'] = '1'
     # Read only the center of each cascade. Light-space X runs opposite screen X.
     extents = (12, 30, 90, 270)
     rois = [f'WorldSunDepth/Cascade{i}@896,896,256,256' for i in range(len(extents))]
@@ -62,5 +71,6 @@ if __name__ == '__main__':
     parser.add_argument('player', type=Path)
     parser.add_argument('backend', choices=('metal', 'vulkan', 'd3d12'))
     parser.add_argument('output', type=Path)
+    parser.add_argument('--texture-mask', action='store_true', help='Use explicitly clipped RGBA8 textures without SMAT')
     args = parser.parse_args()
-    check(args.player.resolve(), args.backend, args.output.resolve())
+    check(args.player.resolve(), args.backend, args.output.resolve(), args.texture_mask)

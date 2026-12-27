@@ -837,8 +837,14 @@ u32 GPUDrivenDrawPipeline::RegisterContentMaterial(const std::array<u32, 3>& tex
     u32 flags = 0;
     if (albedoFlags & content::texture_flags::inverse_emission_mask)
         flags = GPUMaterialRegistry::kMaterialEmissionMaskFlag;
-    else if (albedoFlags & content::texture_flags::alpha_clip)
-        flags = GPUMaterialRegistry::kMaterialAlphaClipFlag;
+    else if (albedoFlags & content::texture_flags::alpha_clip) {
+        // A material without SMAT can use one shared mip-zero mask for all
+        // passes. Avoid a second test against the resampled GBuffer array.
+        auto cutout = visibility_config_.player_world_materials && !surface
+            ? content::get_texture_cutout(textureIds[0]) : nullptr;
+        if (cutout) surface = std::move(cutout);
+        else flags = GPUMaterialRegistry::kMaterialAlphaClipFlag;
+    }
     if (slotTextures && textureIds[1] != id::invalid_id)
         flags |= GPUMaterialRegistry::kMaterialTangentFrameFlag;
 
@@ -866,6 +872,10 @@ u32 GPUDrivenDrawPipeline::RegisterContentMaterial(const std::array<u32, 3>& tex
     } else {
         materialId = RegisterEditorMaterial(handles[0], handles[1], handles[2], std::move(surface), flags, layers);
     }
+    // Zero is also the valid untextured default. Once registration was
+    // attempted, a full mask table must not silently select that default.
+    if (!materialId && visibility_config_.player_world_materials && WorldTextureMasksEnabled())
+        return id::invalid_id;
     if (resolved && materialId) {
         if (content_material_textures_.size() <= materialId) content_material_textures_.resize(size_t(materialId) + 1);
         content_material_textures_[materialId] = textureIds;

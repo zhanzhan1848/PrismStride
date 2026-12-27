@@ -93,6 +93,7 @@ namespace prism::content
 
     // RHI Forwarding Helpers
     u32 get_texture_flags(id::id_type texture_id);
+    std::shared_ptr<const graphics::WorldSurfaceMaterial> get_texture_cutout(id::id_type texture_id);
     graphics::rhi::ResourceHandle get_rhi_texture_handle(id::id_type id);
     std::shared_ptr<const graphics::ray_geometry::MeshBLAS> get_rhi_mesh_blas(id::id_type id);
     bool get_rhi_mesh_asset(id::id_type id, graphics::rhi::RHIMeshAsset& asset);

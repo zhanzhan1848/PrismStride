@@ -4913,7 +4913,7 @@ id::id_type StandardRenderPipeline::RegisterMeshPart(id::id_type geometry_conten
         } else if (texture_count) {
             gpu_material_id = draw.RegisterContentMaterial({albedo_id, normal_id, orm_id}, nullptr);
         }
-        if (requireTextures && !gpu_material_id) {
+        if (gpu_material_id == id::invalid_id || (requireTextures && !gpu_material_id)) {
             PRIMAL_LOG_STREAM(Error, "Render") << "Failed to bind material slot "
                 << content::get_mesh_surface_binding(geometry_content_id).slot;
             forward_renderer_->UnregisterMeshResource(slot);
@@ -5008,17 +5008,19 @@ bool StandardRenderPipeline::UpdateMeshPartTextures(id::id_type eid, const id::i
     const u32 slot = forward_renderer_->ReplaceMeshTextures(eid, textureIds);
     if (slot == u32_invalid_id) return false;
     auto mat = entity.Get<component::Material>();
+    auto* info = forward_renderer_->GetMeshInfoMutable(slot);
+    auto& draw = nanite::GPUDrivenDrawPipeline::Get();
+    const auto next = draw.RegisterContentMaterial({textureIds[0], textureIds[1], textureIds[2]},
+        UsesWorldSurfaceMaterials() ? content::get_mesh_surface(info->meshEntityId) : nullptr);
+    if (next == id::invalid_id) {
+        const id::id_type previous[]{mat.albedo_texture(), mat.normal_texture(), mat.orm_texture()};
+        forward_renderer_->ReplaceMeshTextures(eid, previous);
+        return false;
+    }
+    info->gpuMaterialId = next;
     mat.set_albedo_texture(textureIds[0]);
     mat.set_normal_texture(textureIds[1]);
     mat.set_orm_texture(textureIds[2]);
-    auto* info = forward_renderer_->GetMeshInfoMutable(slot);
-    auto& draw = nanite::GPUDrivenDrawPipeline::Get();
-    if (UsesWorldSurfaceMaterials()) {
-        info->gpuMaterialId = draw.RegisterContentMaterial({textureIds[0], textureIds[1], textureIds[2]},
-                                                         content::get_mesh_surface(info->meshEntityId));
-    } else {
-        info->gpuMaterialId = draw.RegisterContentMaterial({textureIds[0], textureIds[1], textureIds[2]}, nullptr);
-    }
     // The proxy count stays constant when refining an existing material.
     if (scene_snapshot_) scene_snapshot_->MarkFullRebuild();
     return true;

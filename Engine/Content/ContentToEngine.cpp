@@ -1,6 +1,7 @@
 #include "ContentToEngine.h"
 #include "../Animation/AnimationRuntime.h"
 #include "Graphics/Renderer.h"
+#include "Graphics/Scene/WorldSurfaceMaterial.h"
 #include "Utilities/IOStream.h"
 #include <algorithm>
 #include <cstring>
@@ -123,7 +124,28 @@ namespace prism::content
             graphics::rhi::ResourceHandle handle{graphics::rhi::handles::INVALID_RESOURCE};
             graphics::rhi::RHIDeviceBase* device{nullptr};
             u32 flags{};
+            std::shared_ptr<const graphics::WorldSurfaceMaterial> cutout;
         };
+
+        // TEXR and editor uploads share this header after decompression. Retain
+        // mip zero only for explicitly clipped, tightly packed 2D RGBA8 images.
+        std::shared_ptr<const graphics::WorldSurfaceMaterial> texture_cutout(const u8* raw)
+        {
+            if (!graphics::WorldTextureMasksEnabled()) return {};
+            u32 header[6];
+            std::memcpy(header, raw, sizeof(header));
+            const auto [width, height, layers, flags, levels, format] = header;
+            if (!(flags & texture_flags::alpha_clip) || (flags & texture_flags::inverse_emission_mask) ||
+                layers != 1 || !levels || (format != 28 && format != 29 && format != 70)) return {};
+            u32 pitch[2];
+            std::memcpy(pitch, raw + sizeof(header), sizeof(pitch));
+            if (u64(width) * 4 != pitch[0] || u64(pitch[0]) * height != pitch[1]) return {};
+            auto material = std::make_shared<graphics::WorldSurfaceMaterial>();
+            material->opacity.Set(raw + sizeof(header) + sizeof(pitch), width, height);
+            if (material->opacity.rgba.empty()) return {};
+            material->values.masked = true;
+            return material;
+        }
 
         std::unordered_map<id::id_type, rhi_texture_resource>& rhi_texture_map() {
             static std::unordered_map<id::id_type, rhi_texture_resource> m;
@@ -905,6 +927,7 @@ namespace prism::content
 
 			// Try RHI first
 			if (preferred_device || graphics::rhi::g_deviceManager.GetDeviceCount() > 0) {
+				auto cutout = texture_cutout(raw_ptr);
 				auto* device = preferred_device
 					? preferred_device
 					: graphics::rhi::g_deviceManager.GetActiveDevice();
@@ -1037,7 +1060,7 @@ namespace prism::content
 					id::id_type new_id = rhi_texture_id_counter++;
                     {
                         std::lock_guard lock(rhi_texture_mutex());
-                        rhi_texture_map()[new_id] = {handle, device, flags};
+                        rhi_texture_map()[new_id] = {handle, device, flags, std::move(cutout)};
                     }
                     return new_id;
 #endif
@@ -1103,7 +1126,7 @@ namespace prism::content
 					id::id_type new_id = rhi_texture_id_counter++;
 					{
 						std::lock_guard lock(rhi_texture_mutex());
-						rhi_texture_map()[new_id] = {handle, device, flags};
+						rhi_texture_map()[new_id] = {handle, device, flags, {}};
 					}
 					PRIMAL_LOG_STREAM(Error, "Asset") << "[CTE/Dawn] create_texture_resource done id=" << new_id << std::endl;
 					return new_id;
@@ -1235,7 +1258,7 @@ namespace prism::content
                     id::id_type new_id = rhi_texture_id_counter++;
 					{
 						std::lock_guard lock(rhi_texture_mutex());
-						rhi_texture_map()[new_id] = {handle, device, flags};
+						rhi_texture_map()[new_id] = {handle, device, flags, std::move(cutout)};
 					}
 					return new_id;
 #else
@@ -1323,7 +1346,7 @@ namespace prism::content
 					id::id_type new_id = rhi_texture_id_counter++;
 					{
 						std::lock_guard lock(rhi_texture_mutex());
-						rhi_texture_map()[new_id] = {handle, device, flags};
+						rhi_texture_map()[new_id] = {handle, device, flags, std::move(cutout)};
 					}
 					return new_id;
 #else
@@ -1419,6 +1442,14 @@ namespace prism::content
 		}
 		return create_resource(data, type, api, preferred_device);
 	}
+
+    std::shared_ptr<const graphics::WorldSurfaceMaterial> get_texture_cutout(id::id_type texture_id)
+    {
+        std::lock_guard lock(rhi_texture_mutex());
+        const auto& map = rhi_texture_map();
+        const auto it = map.find(texture_id);
+        return it != map.end() ? it->second.cutout : nullptr;
+    }
 
     u32 get_texture_flags(id::id_type texture_id)
     {

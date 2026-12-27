@@ -35,7 +35,8 @@ layout(set = 0, binding = 2, std140) uniform WRCVolumeDataBlock {
     vec4  ProbeOrigin;
     uvec4 ProbeCounts;
     uvec4 ProbeMeta;
-    vec4  TraceParams;
+    vec2  TraceParams;
+    uvec2 FrameAndWarmup; // WRCVolumeData offsets 56 and 60, both u32
     vec4  SdfOrigins[3];
     vec4  SdfVoxelSizes[3];
     vec4  SdfExtents[3];
@@ -86,7 +87,7 @@ void wrc_update_radiance() {
     const uint metaBase = volume.ProbeMeta.y * (K * 2u) + probeIdx * 4u;
 
     // 暖启动冻结（§6-2）：窗口内 EMA 不写——WRC 不采未收敛 SC。
-    if (volume.TraceParams.z < volume.TraceParams.w) return;
+    if (volume.FrameAndWarmup.x < volume.FrameAndWarmup.y) return;
 
     uint state = pd.probe_data[metaBase + 2u];
 

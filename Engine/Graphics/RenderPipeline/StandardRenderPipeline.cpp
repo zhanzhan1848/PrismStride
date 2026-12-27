@@ -6123,7 +6123,7 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
             // SkyColor.w 档位相乘成 tier²（0.15² = 0.0225），WRC 逃逸射线的
             // 天空供给被压死——二层中庭的天光梯度（Lumen 参考的主要来源）
             // 因此消失。档位语义由 w 单次承载。
-            wrcCam.sky_color = {1.0f, 1.0f, 1.0f};
+            wrcCam.sky_color = worldLights.procedural_sky ? math::v3{1.f, 1.f, 1.f} : math::v3{};
             wrcCam.frame_index = static_cast<u32>(frameCount_);
             const RGResourceHandle scRG = (vi == 0) ? scLightingRG : RGResourceHandle{};
             wrc_volumes_[vi]->BeginProbeReadbacks(cbIdx);
@@ -6471,7 +6471,7 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
                 reflIn.signed_sdf = offline_sdf_signed_;
             }
             reflIn.sky_color = {1.0f, 1.0f, 1.0f};   // 同 WRC：去 tier 双重压缩
-            reflIn.sky_tier = lumen::WRCSkyTier();
+            reflIn.sky_tier = worldLights.procedural_sky ? lumen::WRCSkyTier() : 0.f;
             reflIn.probe_mode = ReflProbeEnabled();
             fusionIn.refl_specular_rg = refl_specular_pass_->AddPass(
                 graph, reflIn, static_cast<u32>(frameCount_));
@@ -9241,7 +9241,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
                 wrcCam.light_color = {settings_.lighting.ddgi_light_color.x,
                                       settings_.lighting.ddgi_light_color.y,
                                       settings_.lighting.ddgi_light_color.z};
-                wrcCam.sky_color = {1.0f, 1.0f, 1.0f};   // 去 tier 双重压缩（见 3054 注）
+                wrcCam.sky_color = worldLights.procedural_sky ? math::v3{1.f, 1.f, 1.f} : math::v3{};
                 wrcCam.frame_index = static_cast<u32>(frameCount_);
                 const RGResourceHandle scRG = (vi == 0) ? scLightingRG : RGResourceHandle{};
                 wrc_volumes_[vi]->BeginProbeReadbacks(cbIdx);
@@ -9680,7 +9680,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
                     reflIn.signed_sdf = offline_sdf_signed_;
                 }
                 reflIn.sky_color = {1.0f, 1.0f, 1.0f};   // 同 WRC：去 tier 双重压缩
-                reflIn.sky_tier = lumen::WRCSkyTier();
+                reflIn.sky_tier = worldLights.procedural_sky ? lumen::WRCSkyTier() : 0.f;
                 reflIn.probe_mode = ReflProbeEnabled();
                 fusionIn.refl_specular_rg = refl_specular_pass_->AddPass(
                     graph, reflIn, static_cast<u32>(frameCount_));

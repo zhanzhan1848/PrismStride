@@ -109,16 +109,17 @@ void main() {
         for (int c = 0; c < 4; ++c) sh[c] /= wsum;
     }
 
-    // Per-coefficient temporal EMA (frame_index >= 2 gating preserved).
-    float tw = (cp.frame_index >= 2.0) ? cp.temporal_weight : 0.0;
-    vec3 prevL0  = texelFetch(cascade_prev_l0,  ivec3(tid), 0).rgb;
-    vec3 prevL1x = texelFetch(cascade_prev_l1x, ivec3(tid), 0).rgb;
-    vec3 prevL1y = texelFetch(cascade_prev_l1y, ivec3(tid), 0).rgb;
-    vec3 prevL1z = texelFetch(cascade_prev_l1z, ivec3(tid), 0).rgb;
-    sh[0] = mix(sh[0], prevL0,  tw);
-    sh[1] = mix(sh[1], prevL1x, tw);
-    sh[2] = mix(sh[2], prevL1y, tw);
-    sh[3] = mix(sh[3], prevL1z, tw);
+    // Do not fetch the other slot while seeding the two cascade images.
+    if (cp.frame_index >= 2.0) {
+        vec3 prevL0  = texelFetch(cascade_prev_l0,  ivec3(tid), 0).rgb;
+        vec3 prevL1x = texelFetch(cascade_prev_l1x, ivec3(tid), 0).rgb;
+        vec3 prevL1y = texelFetch(cascade_prev_l1y, ivec3(tid), 0).rgb;
+        vec3 prevL1z = texelFetch(cascade_prev_l1z, ivec3(tid), 0).rgb;
+        sh[0] = mix(sh[0], prevL0,  cp.temporal_weight);
+        sh[1] = mix(sh[1], prevL1x, cp.temporal_weight);
+        sh[2] = mix(sh[2], prevL1y, cp.temporal_weight);
+        sh[3] = mix(sh[3], prevL1z, cp.temporal_weight);
+    }
 
     imageStore(cascade_out_l0,  ivec3(tid), vec4(sh[0], 1.0));
     imageStore(cascade_out_l1x, ivec3(tid), vec4(sh[1], 1.0));

@@ -2,6 +2,7 @@
 #include "Graphics/Lumen/PassResourceRelease.h"
 #include "Graphics/RenderGraph/RenderGraph.h"
 #include "Graphics/RenderGraph/RenderGraphBuilder.h"
+#include "Graphics/RenderGraph/LumenCompareCapture.h"
 #include "Graphics/RHI/Core/RHICommand.h"
 #include "Graphics/RHI/Core/RHIReadbackRing.h"
 #include "Graphics/Utils/ShaderRegistry.h"
@@ -1299,6 +1300,14 @@ cmd->BindComputePipeline(update_pipeline_);
                                    AccessFlag::ShaderWrite, AccessFlag::ShaderRead);
             }
 
+            if (lumencompare::enabled) {
+                lumencompare::BufferSlice(device_, cmd, "WRC.Update", rg_name_prefix_ + "constants",
+                    volume_cb_[frameIdx], 0, sizeof(WRCVolumeData));
+                lumencompare::BufferSlice(device_, cmd, "WRC.Update", rg_name_prefix_ + "metadata",
+                    probe_data_, u64(kWRCMetaBaseU32(probeTotal)) * sizeof(u32),
+                    u64(probeTotal) * kWRCProbeMetaStrideU32 * sizeof(u32));
+            }
+
             // Keep all three reports on the original funnel source frame.
             // The host slot receipt determines when that frame is readable.
             const auto copies = readbacks_.Record(current_frame_index, current_frame_index % 120u == 118u);
@@ -1413,8 +1422,15 @@ cmd->BindComputePipeline(prefilter_pipeline_);
                 cmd->Dispatch((probeTotal + 63) / 64, 1, 1);
             }
 
-            // ---- [A2 验收] prefilter SH9 copy（+2 帧读回对照）----
-            if ((prefilter_enabled_ || WRCDumpEnabled()) && prefilter_ring_.is_initialized()) {
+            const bool copySH = (prefilter_enabled_ || WRCDumpEnabled()) && prefilter_ring_.is_initialized();
+            const bool copyRays = trace_stats_enabled_ && rays_ring_.is_initialized();
+            const bool copyProbes = WRCDumpEnabled() && dump_ring_.is_initialized();
+            // These diagnostic copies also run when no render-graph capture
+            // supplies a compute-to-transfer dependency.
+            if (copySH || copyRays || copyProbes)
+                cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::Transfer,
+                                   AccessFlag::ShaderWrite, AccessFlag::TransferRead);
+            if (copySH) {
                 const u32 pfCopySlot = prefilter_ring_.slot_for_frame(current_frame_index);
                 cmd->CopyBuffer(prefilter_sh_, prefilter_ring_.buffer(pfCopySlot), 0, 0,
                                 u64(probeTotal) * 9u * sizeof(math::v4));
@@ -1422,7 +1438,7 @@ cmd->BindComputePipeline(prefilter_pipeline_);
             }
 
             // ---- [Q2 排查] 射线去向构成 copy（+2 帧读回）----
-            if (trace_stats_enabled_ && rays_ring_.is_initialized()) {
+            if (copyRays) {
                 const u32 raysSlot = rays_ring_.slot_for_frame(current_frame_index);
                 cmd->CopyBuffer(ray_data_, rays_ring_.buffer(raysSlot), 0, 0,
                                 u64(probeTotal) * kWRCDirsPerProbe * sizeof(math::v4));
@@ -1432,7 +1448,7 @@ cmd->BindComputePipeline(prefilter_pipeline_);
             // ---- GIDebug wrc 通道：PRIMAL_WRC_DUMP=1 radiance dump ----
             // 读回环模式（同 DDGI 深度 ring）：本帧 copy，2 帧后 map——
             // BeginFrame fence 保证同槽写者完成。
-            if (WRCDumpEnabled() && dump_ring_.is_initialized()) {
+            if (copyProbes) {
                 const u64 bytes = u64(probeTotal) * kWRCProbeStrideU32 * sizeof(u32);
                 const u32 copySlot = dump_ring_.slot_for_frame(current_frame_index);
                 cmd->CopyBuffer(probe_data_, dump_ring_.buffer(copySlot), 0, 0, bytes);
@@ -1525,11 +1541,15 @@ cmd->BindComputePipeline(prefilter_pipeline_);
                 }
             }
 
+            if (copySH || copyRays || copyProbes)
+                cmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Host | PipelineStage::ComputeShader,
+                                   AccessFlag::TransferRead | AccessFlag::TransferWrite,
+                                   AccessFlag::HostRead | AccessFlag::ShaderWrite);
+
             // ---- [A2 验收] prefilter SH9 vs 消费端 cos 加权积分——探针级
             // 误差统计（+2 帧读回；[P4] PRIMAL_WRC_DUMP=1 即标准输出，
             // PRIMAL_WRC_PREFILTER 保留为独立 A/B 位）。
-            if ((prefilter_enabled_ || WRCDumpEnabled()) && prefilter_ring_.is_initialized() &&
-                WRCDumpEnabled() && dump_ring_.is_initialized() &&
+            if (copySH && copyProbes &&
                 prefilter_copies_ > 2u && current_frame_index >= 2u &&
                 (current_frame_index % 120u) == 0u) {
                 const u32 pfRb = prefilter_ring_.slot_for_frame(current_frame_index - 2u);

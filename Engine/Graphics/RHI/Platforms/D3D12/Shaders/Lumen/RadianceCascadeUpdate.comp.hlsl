@@ -109,24 +109,17 @@ void main(StageInput input)
             sh[c_2] /= wsum.xxx;
         }
     }
-    float _498;
-    if (cp_frame_index >= 2.0f)
-    {
-        _498 = cp_temporal_weight;
+    // Do not fetch the other slot while seeding the two cascade images.
+    if (cp_frame_index >= 2.0f) {
+        float3 prevL0 = cascade_prev_l0.Load(int4(int3(tid), 0)).xyz;
+        float3 prevL1x = cascade_prev_l1x.Load(int4(int3(tid), 0)).xyz;
+        float3 prevL1y = cascade_prev_l1y.Load(int4(int3(tid), 0)).xyz;
+        float3 prevL1z = cascade_prev_l1z.Load(int4(int3(tid), 0)).xyz;
+        sh[0] = lerp(sh[0], prevL0, cp_temporal_weight.xxx);
+        sh[1] = lerp(sh[1], prevL1x, cp_temporal_weight.xxx);
+        sh[2] = lerp(sh[2], prevL1y, cp_temporal_weight.xxx);
+        sh[3] = lerp(sh[3], prevL1z, cp_temporal_weight.xxx);
     }
-    else
-    {
-        _498 = 0.0f;
-    }
-    float tw = _498;
-    float3 prevL0 = cascade_prev_l0.Load(int4(int3(tid), 0)).xyz;
-    float3 prevL1x = cascade_prev_l1x.Load(int4(int3(tid), 0)).xyz;
-    float3 prevL1y = cascade_prev_l1y.Load(int4(int3(tid), 0)).xyz;
-    float3 prevL1z = cascade_prev_l1z.Load(int4(int3(tid), 0)).xyz;
-    sh[0] = lerp(sh[0], prevL0, tw.xxx);
-    sh[1] = lerp(sh[1], prevL1x, tw.xxx);
-    sh[2] = lerp(sh[2], prevL1y, tw.xxx);
-    sh[3] = lerp(sh[3], prevL1z, tw.xxx);
     cascade_out_l0[int3(tid)] = float4(sh[0], 1.0f);
     cascade_out_l1x[int3(tid)] = float4(sh[1], 1.0f);
     cascade_out_l1y[int3(tid)] = float4(sh[2], 1.0f);

@@ -128,15 +128,15 @@ kernel void radianceCascadeUpdate(
         sh1z /= wsum;
     }
 
-    // Per-coefficient temporal EMA. access::read on texture3d does not clamp
-    // coordinates — guard manually.
-    uint3 prevSize = uint3(cascadePrevL0.get_width(), cascadePrevL0.get_height(), cascadePrevL0.get_depth());
-    uint3 prevCoord = min(tid, prevSize - 1u);
-    float tw = (cp.frame_index >= 2.0f) ? cp.temporal_weight : 0.0f;
-    sh0  = mix(sh0,  cascadePrevL0.read(prevCoord).rgb,  tw);
-    sh1x = mix(sh1x, cascadePrevL1x.read(prevCoord).rgb, tw);
-    sh1y = mix(sh1y, cascadePrevL1y.read(prevCoord).rgb, tw);
-    sh1z = mix(sh1z, cascadePrevL1z.read(prevCoord).rgb, tw);
+    // Do not fetch the other slot while seeding the two cascade images.
+    if (cp.frame_index >= 2.0f) {
+        uint3 prevSize = uint3(cascadePrevL0.get_width(), cascadePrevL0.get_height(), cascadePrevL0.get_depth());
+        uint3 prevCoord = min(tid, prevSize - 1u);
+        sh0  = mix(sh0,  cascadePrevL0.read(prevCoord).rgb,  cp.temporal_weight);
+        sh1x = mix(sh1x, cascadePrevL1x.read(prevCoord).rgb, cp.temporal_weight);
+        sh1y = mix(sh1y, cascadePrevL1y.read(prevCoord).rgb, cp.temporal_weight);
+        sh1z = mix(sh1z, cascadePrevL1z.read(prevCoord).rgb, cp.temporal_weight);
+    }
 
     cascadeOutL0.write(float4(sh0, 1.0f), tid);
     cascadeOutL1x.write(float4(sh1x, 1.0f), tid);

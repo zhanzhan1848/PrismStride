@@ -282,8 +282,9 @@ void wrc_trace_finalize() {
                         if (worldToCardUV(probePos, cardF, atlasUVF)) {
                             vec3 fbRad = wrcSampleAtlasBilinear(atlasUVF);
                             if (dot(fbRad, fbRad) > 0.0001) {
-                                vec3 capF = EvaluateSkyBase(rayDir) * volume.SkyColor.xyz
-                                          * volume.SkyColor.w * fbK;
+                                // SkyColor.xyz gates escape light only. Measured card
+                                // radiance keeps the original unit-white reference cap.
+                                vec3 capF = EvaluateSkyBase(rayDir) * volume.SkyColor.w * fbK;
                                 result.xyz = min(fbRad, capF);
                                 break;
                             }

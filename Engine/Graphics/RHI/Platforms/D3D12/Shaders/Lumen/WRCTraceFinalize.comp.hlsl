@@ -665,7 +665,8 @@ void main(StageInput input)
                             float3 fbRad = wrcSampleAtlasBilinear(atlasUVF);
                             if (dot(fbRad, fbRad) > 0.0001f)
                             {
-                                float3 capF = ((EvaluateSkyBase(rayDir) * volume_SkyColor.xyz) * volume_SkyColor.w) * fbK;
+                                // Keep measured card light independent of the escape sky.
+                                float3 capF = (EvaluateSkyBase(rayDir) * volume_SkyColor.w) * fbK;
                                 float3 _1646 = min(fbRad, capF);
                                 result.x = _1646.x;
                                 result.y = _1646.y;

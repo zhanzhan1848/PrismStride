@@ -6,7 +6,8 @@ cbuffer WRCVolumeDataBlock : register(b2, space0)
     float4 volume_ProbeOrigin : packoffset(c0);
     uint4 volume_ProbeCounts : packoffset(c1);
     uint4 volume_ProbeMeta : packoffset(c2);
-    float4 volume_TraceParams : packoffset(c3);
+    float2 volume_TraceParams : packoffset(c3);
+    uint2 volume_FrameAndWarmup : packoffset(c3.z);
     float4 volume_SdfOrigins[3] : packoffset(c4);
     float4 volume_SdfVoxelSizes[3] : packoffset(c7);
     float4 volume_SdfExtents[3] : packoffset(c10);
@@ -58,7 +59,7 @@ void main(StageInput input)
     uint K = volume_ProbeMeta.x;
     uint rbase = probeIdx * (K * 2u);
     uint metaBase = (volume_ProbeMeta.y * (K * 2u)) + (probeIdx * 4u);
-    if (volume_TraceParams.z < volume_TraceParams.w)
+    if (volume_FrameAndWarmup.x < volume_FrameAndWarmup.y)
     {
         return;
     }

@@ -5966,7 +5966,8 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
                                                    const math::v4& card_center,
                                                    const math::v4& card_fwd,
                                                    float depth_near, float depth_far,
-                                                   u32 face_slot, u32 frame_index,
+                                                   u32 first_slot, u32 available_slots, CardCaptureReceipt& receipt,
+                                                   u32 frame_index,
                                                    u32 viewport_x, u32 viewport_y, u32 resolution,
                                                    rhi::ResourceHandle albedo_rt,
                                                    rhi::ResourceHandle normal_rt,
@@ -5979,13 +5980,13 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
                                                    rhi::ResourceHandle geometry_rt1,
                                                    rhi::ResourceHandle geometry_rt2,
                                                    rhi::ResourceHandle geometry_rt3,
-                                                   bool diffuse_reflectance, rhi::ResourceHandle emission_rt,
-                                                   bool* drew_surface) {
-    if (drew_surface) *drew_surface = false;
+                                                   bool diffuse_reflectance, rhi::ResourceHandle emission_rt) {
+    receipt = {};
     const bool surface=emission_rt!=rhi::handles::INVALID_RESOURCE;
     if (surface && card_surface_pipeline_==rhi::handles::INVALID_PIPELINE) return false;
     if (!card_capture_initialized_ || !cmd_buffer) return false;
-    if (face_slot >= kCardCaptureSlots) return false;
+    if (first_slot >= kCardCaptureSlots || !available_slots ||
+        available_slots > kCardCaptureSlots - first_slot) return false;
     if (albedo_rt == rhi::handles::INVALID_RESOURCE ||
         normal_rt == rhi::handles::INVALID_RESOURCE ||
         depth_rt == rhi::handles::INVALID_RESOURCE ||
@@ -6029,7 +6030,7 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
 
     // Triple-buffered scratch: (frame%3) selects the per-frame copy so the
     // CPU upload for a future frame never races this frame's GPU reads.
-    const u32 slot = (frame_index % kCardCaptureFrameCopies) * kCardCaptureSlots + face_slot;
+    const u32 first = (frame_index % kCardCaptureFrameCopies) * kCardCaptureSlots + first_slot;
 
     // --- CPU cull: meshlet world spheres vs the card's view frustum
     // (ortho box encoded in view*proj — ExtractFrustumPlanes works for both).
@@ -6046,15 +6047,14 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
         return true;
     };
 
-    // The first initialization owns the allocation, even if a later caller
-    // requests a larger list. Never count padding as additional cluster slots.
-    u32 visibleCapacity = card_capture_max_clusters_;
-    u64 slotBytes = 0;
-    if (device_->GetBufferByteSize(card_capture_visible_buffer_[slot], slotBytes))
-        visibleCapacity = static_cast<u32>(std::min<u64>(visibleCapacity, slotBytes / sizeof(u32)));
+    // Reserve contiguous scratch slots lazily. A short slot cannot borrow
+    // padding or consume the next card's descriptors. Count the full demand
+    // even on rejection, without allocating beyond this recording's budget.
+    u32 pageSizes[kCardCaptureSlots]{};
+    u32 pageCount = 0;
     bool visibleSurface = false;
     utl::vector<u32> visibleClusters;
-    visibleClusters.reserve(std::min(visibleCapacity, scene_snapshot.GetClusterRefCount()));
+    visibleClusters.reserve(std::min(card_capture_max_clusters_, scene_snapshot.GetClusterRefCount()));
     {
         const auto& instances = scene_snapshot.GetInstanceData();
         if (!cpu_meshlet_cache_.empty()) {
@@ -6079,12 +6079,21 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
                         math::v4{localCenter.x, localCenter.y, localCenter.z, 1.0f};
                     if (!sphereVsFrustum(math::v3{worldCenter4.x, worldCenter4.y, worldCenter4.z},
                                          meshlet.radius * instScale)) continue;
-                    if (visibleClusters.size() >= visibleCapacity) {
-                        PRIMAL_LOG_STREAM(Error, "Render") << "[CardCapture] visible cluster capacity exceeded"
-                            << " owner=" << owning_instance_id << " slot=" << slot
-                            << " capacity=" << visibleCapacity << std::endl;
-                        return false;
+                    if (receipt.requiredClusters == receipt.capacity && pageCount < available_slots) {
+                        u64 bytes = 0;
+                        u32 capacity = card_capture_max_clusters_;
+                        if (device_->GetBufferByteSize(card_capture_visible_buffer_[first + pageCount], bytes))
+                            capacity = static_cast<u32>(std::min<u64>(capacity, bytes / sizeof(u32)));
+                        if (!capacity) return false;
+                        receipt.capacity += capacity;
+                        ++pageCount;
                     }
+                    if (++receipt.requiredClusters > receipt.capacity) {
+                        if (receipt.firstMissingCluster == 0xFFFFFFFFu)
+                            receipt.firstMissingCluster = globalIdx;
+                        continue;
+                    }
+                    ++pageSizes[pageCount - 1];
                     visibleClusters.push_back(globalIdx);
                 }
                 if (surface && !visibleSurface && visibleClusters.size() != firstVisible)
@@ -6093,14 +6102,62 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
         }
     }
 
-    // Upload visible cluster ids + indirect args + params UBO.
-    const u32 totalVisible = static_cast<u32>(visibleClusters.size());
-    if (!totalVisible) return true;
-    {
+    if (!receipt.requiredClusters) return true;
+    if (receipt.requiredClusters > receipt.capacity) return false;
+
+    const u32 bindingCount = (device_->GetPlatform() == rhi::RHIPlatform::Vulkan ||
+                              device_->GetPlatform() == rhi::RHIPlatform::Metal ||
+                              device_->GetPlatform() == rhi::RHIPlatform::D3D12) ? 13u : 12u;
+    rhi::DescriptorBufferInfo bufInfos[10];
+    rhi::DescriptorImageInfo imgInfos[3]{};
+    rhi::WriteDescriptorSet writes[13];
+    for (u32 i = 0; i < bindingCount; ++i) {
+        writes[i] = {};
+        writes[i].dstBinding = i;
+        writes[i].descriptorCount = 1;
+    }
+    writes[0].descriptorType = rhi::DescriptorType::UniformBuffer;
+    writes[0].bufferInfo = &bufInfos[0];
+    for (int i = 1; i <= 8; ++i) {
+        writes[i].descriptorType = rhi::DescriptorType::StorageBuffer;
+        writes[i].bufferInfo = &bufInfos[i];
+    }
+    writes[9].descriptorType = rhi::DescriptorType::StorageBuffer;
+    writes[9].bufferInfo = &bufInfos[9];
+    writes[10].descriptorType = rhi::DescriptorType::SampledImage;
+    writes[10].imageInfo = &imgInfos[0];
+    writes[11].descriptorType = rhi::DescriptorType::Sampler;
+    writes[11].imageInfo = &imgInfos[1];
+
+    bufInfos[1] = { global_meshlet_buffer_, 0, ~0ULL };
+    bufInfos[2] = { global_meshlet_vertices_buffer_, 0, ~0ULL };
+    bufInfos[3] = { global_meshlet_triangles_buffer_, 0, ~0ULL };
+    bufInfos[4] = { global_vertex_buffer_, 0, ~0ULL };
+    bufInfos[6] = { cluster_map_buffer_, 0, ~0ULL };
+    bufInfos[7] = { global_instance_data_buffer_, 0, ~0ULL };
+    bufInfos[8] = { global_element_buffer_, 0, ~0ULL };
+    bufInfos[9] = { global_material_data_buffer_, 0, ~0ULL };
+    imgInfos[0].imageView = albedo_texture_array_;
+    imgInfos[0].imageLayout = rhi::ResourceState::ShaderResource;
+    imgInfos[1].sampler = texture_sampler_;
+
+    if (bindingCount == 13) {
+        imgInfos[2].imageView = orm_texture_array_;
+        imgInfos[2].imageLayout = rhi::ResourceState::ShaderResource;
+        writes[12].descriptorType = rhi::DescriptorType::SampledImage;
+        writes[12].imageInfo = &imgInfos[2];
+    }
+
+    // Prepare every page before entering the render pass. A failed upload
+    // must leave the previously published atlas region untouched.
+    u32 offset = 0;
+    for (u32 page = 0; page < pageCount; ++page) {
+        const u32 slot = first + page;
+        const u32 totalVisible = pageSizes[page];
         const auto bytes = totalVisible * sizeof(u32);
         void* vis = device_->MapBuffer(card_capture_visible_buffer_[slot], 0, bytes);
         if (!vis) return false;
-        memcpy(vis, visibleClusters.data(), bytes);
+        memcpy(vis, visibleClusters.data() + offset, bytes);
         device_->UnmapBuffer(card_capture_visible_buffer_[slot]);
 
         auto* args = static_cast<u32*>(device_->MapBuffer(card_capture_indirect_buffer_[slot], 0, sizeof(u32) * 4));
@@ -6109,8 +6166,7 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
         args[1] = totalVisible;  // instanceCount = visible clusters
         args[2] = args[3] = 0;
         device_->UnmapBuffer(card_capture_indirect_buffer_[slot]);
-    }
-    {
+
         void* cbMem = device_->MapBuffer(card_capture_params_buffer_[slot], 0,
                                          sizeof(CardCaptureParamsCB));
         if (cbMem) {
@@ -6137,54 +6193,13 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
         } else {
             return false;
         }
-    }
 
-    const u32 bindingCount = (device_->GetPlatform() == rhi::RHIPlatform::Vulkan ||
-                              device_->GetPlatform() == rhi::RHIPlatform::Metal ||
-                              device_->GetPlatform() == rhi::RHIPlatform::D3D12) ? 13u : 12u;
-    rhi::DescriptorBufferInfo bufInfos[10];
-    rhi::DescriptorImageInfo imgInfos[3]{};
-    rhi::WriteDescriptorSet writes[13];
-    for (u32 i = 0; i < bindingCount; ++i) {
-        writes[i] = {};
-        writes[i].dstSet = card_capture_ds_[slot];
-        writes[i].dstBinding = i;
-        writes[i].descriptorCount = 1;
+        bufInfos[0] = { card_capture_params_buffer_[slot], 0, sizeof(CardCaptureParamsCB) };
+        bufInfos[5] = { card_capture_visible_buffer_[slot], 0, ~0ULL };
+        for (u32 i = 0; i < bindingCount; ++i) writes[i].dstSet = card_capture_ds_[slot];
+        device_->UpdateDescriptorSets(bindingCount, writes);
+        offset += totalVisible;
     }
-    writes[0].descriptorType = rhi::DescriptorType::UniformBuffer;
-    writes[0].bufferInfo = &bufInfos[0];
-    for (int i = 1; i <= 8; ++i) {
-        writes[i].descriptorType = rhi::DescriptorType::StorageBuffer;
-        writes[i].bufferInfo = &bufInfos[i];
-    }
-    writes[9].descriptorType = rhi::DescriptorType::StorageBuffer;
-    writes[9].bufferInfo = &bufInfos[9];
-    writes[10].descriptorType = rhi::DescriptorType::SampledImage;
-    writes[10].imageInfo = &imgInfos[0];
-    writes[11].descriptorType = rhi::DescriptorType::Sampler;
-    writes[11].imageInfo = &imgInfos[1];
-
-    bufInfos[0] = { card_capture_params_buffer_[slot], 0, sizeof(CardCaptureParamsCB) };
-    bufInfos[1] = { global_meshlet_buffer_, 0, ~0ULL };
-    bufInfos[2] = { global_meshlet_vertices_buffer_, 0, ~0ULL };
-    bufInfos[3] = { global_meshlet_triangles_buffer_, 0, ~0ULL };
-    bufInfos[4] = { global_vertex_buffer_, 0, ~0ULL };
-    bufInfos[5] = { card_capture_visible_buffer_[slot], 0, ~0ULL };
-    bufInfos[6] = { cluster_map_buffer_, 0, ~0ULL };
-    bufInfos[7] = { global_instance_data_buffer_, 0, ~0ULL };
-    bufInfos[8] = { global_element_buffer_, 0, ~0ULL };
-    bufInfos[9] = { global_material_data_buffer_, 0, ~0ULL };
-    imgInfos[0].imageView = albedo_texture_array_;
-    imgInfos[0].imageLayout = rhi::ResourceState::ShaderResource;
-    imgInfos[1].sampler = texture_sampler_;
-
-    if (bindingCount == 13) {
-        imgInfos[2].imageView = orm_texture_array_;
-        imgInfos[2].imageLayout = rhi::ResourceState::ShaderResource;
-        writes[12].descriptorType = rhi::DescriptorType::SampledImage;
-        writes[12].imageInfo = &imgInfos[2];
-    }
-    device_->UpdateDescriptorSets(bindingCount, writes);
 
     // Render one card face into the atlas region. Colors LOAD (preserve every
     // other card's pages); depth CLEARS (scratch, pass-local).
@@ -6236,9 +6251,13 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
                                  {float(resolution), float(resolution)}, 0.0f, 1.0f});
         cmd_buffer->SetScissor({{int(viewport_x), int(viewport_y)}, {resolution, resolution}});
         cmd_buffer->BindGraphicsPipeline(pipeline);
-        const auto ds = card_capture_ds_[slot];
-        cmd_buffer->BindDescriptorSets(rhi::PipelineBindPoint::Graphics,card_capture_layout_,0,1,&ds,0,nullptr);
-        cmd_buffer->DrawIndirect(card_capture_indirect_buffer_[slot],0,1);
+        // One depth clear per face, including the optional material replay.
+        for (u32 page = 0; page < pageCount; ++page) {
+            const u32 slot = first + page;
+            const auto ds = card_capture_ds_[slot];
+            cmd_buffer->BindDescriptorSets(rhi::PipelineBindPoint::Graphics, card_capture_layout_, 0, 1, &ds, 0, nullptr);
+            cmd_buffer->DrawIndirect(card_capture_indirect_buffer_[slot], 0, 1);
+        }
         cmd_buffer->EndRenderPass();
     };
     drawFace(geometry ? card_capture_geometry_pipeline_ : writer ? card_capture_writer_pipeline_ :
@@ -6252,7 +6271,8 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
         rpDesc.colorAttachments[3].format = rhi::DataFormat::RGBA16_Float;
         drawFace(card_surface_pipeline_);
     }
-    if (drew_surface) *drew_surface = visibleSurface;
+    receipt.pages = pageCount;
+    receipt.drewSurface = visibleSurface;
     return true;
 }
 

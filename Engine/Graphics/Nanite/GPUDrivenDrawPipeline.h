@@ -362,7 +362,7 @@ public:
     // ExecuteReflectionPass, but the visible list is CLUSTER IDS (feeding the
     // PipelineDraw-style cib→cmap decode) and the pixel shader writes the
     // card-axis depth (worldToCardUV semantics). Call once per captured card
-    // face; face_slot selects triple-safe scratch buffers (0..31).
+    // face. Each visible-list page needs a unique scratch slot until retirement.
     // `writer_audit` is an opt-in Vulkan-only variant.  The default call keeps
     // the original three-render-target pipeline and descriptor layout.
     static constexpr u32 kCardCaptureSlots = 32;
@@ -372,6 +372,13 @@ public:
     bool IsCardCaptureReady() const { return card_capture_initialized_; }
     bool IsCardCaptureWriterReady() const { return card_capture_writer_initialized_; }
     bool IsCardCaptureGeometryReady() const { return card_capture_geometry_initialized_; }
+    struct CardCaptureReceipt {
+        u32 requiredClusters{};
+        u64 capacity{}; // Measured prefix, including the last page considered.
+        u32 firstMissingCluster{0xFFFFFFFFu};
+        u32 pages{};    // Published only after the complete face has been recorded.
+        bool drewSurface{};
+    };
     bool ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_buffer,
                                 const RenderSceneSnapshot& scene_snapshot,
                                 const math::m4x4& view,
@@ -379,7 +386,8 @@ public:
                                 const math::v4& card_center,
                                 const math::v4& card_fwd,
                                 float depth_near, float depth_far,
-                                u32 face_slot, u32 frame_index,
+                                u32 first_slot, u32 available_slots, CardCaptureReceipt& receipt,
+                                u32 frame_index,
                                 u32 viewport_x, u32 viewport_y, u32 resolution,
                                 rhi::ResourceHandle albedo_rt,
                                 rhi::ResourceHandle normal_rt,
@@ -400,8 +408,7 @@ public:
                                 rhi::ResourceHandle geometry_rt1 = rhi::handles::INVALID_RESOURCE,
                                 rhi::ResourceHandle geometry_rt2 = rhi::handles::INVALID_RESOURCE,
                                 rhi::ResourceHandle geometry_rt3 = rhi::handles::INVALID_RESOURCE,
-                                bool diffuse_reflectance = false, rhi::ResourceHandle emission_rt = rhi::handles::INVALID_RESOURCE,
-                                bool* drew_surface = nullptr);
+                                bool diffuse_reflectance = false, rhi::ResourceHandle emission_rt = rhi::handles::INVALID_RESOURCE);
 
     const ShadowFrameResources& GetShadowFrameResources(u32 buffer_index) const {
         return shadow_frames_[buffer_index % 3];

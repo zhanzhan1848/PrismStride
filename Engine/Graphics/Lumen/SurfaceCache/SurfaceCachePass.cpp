@@ -1328,6 +1328,7 @@ void SurfaceCachePass::CancelRecording() {
         atlas_seeded_ = false;
         card_view_seeded_ = false;
         card_view_cursor_ = 0;
+        card_capture_last_frame_.clear();
         static_composite_epoch_ = 0xFFFFFFFFu;
         material_card_captured_.clear();
     }
@@ -3269,6 +3270,7 @@ void SurfaceCachePass::AddCardCapturePasses(
             atlas_seeded_ = false;
             card_view_seeded_ = false;
             card_view_cursor_ = 0;
+            if (gpuDraw.IsBatchingEnabled()) card_capture_last_frame_.clear();
         }
         material_card_captured_.clear();
         material_reuse_epoch_ = immutableSceneEpoch;
@@ -3373,15 +3375,22 @@ void SurfaceCachePass::AddCardCapturePasses(
             struct CaptureReceipt { u32 index; bool withSurface; };
             CaptureReceipt captured[slots];
             u32 faces = 0;
-            // 单卡片正交捕获（两条调度路径共享；faces = face-slot，帧内唯一）。
-            auto captureOne = [&](u32 index) {
+            // Logical faces and physical pages advance independently. A large
+            // face may fit a fresh frame but not the remaining scratch slots.
+            u32 usedSlots = 0;
+            bool deferred = false;
+            const bool batched = gpuDraw.IsBatchingEnabled();
+            auto needsCapture = [&](u32 index) {
                 const auto& card = cards[index];
-                // [SC per-mesh P2] 静态卡不走运行时 capture：表面数据只能来自
-                // 离线 owner 页（§3.2 生产约束，非诊断开关——合成管线不可用的
-                // 后端不设旗标，走原路径）。
-                if (!card.resolution || (card._pad1[1] & 1u)) return;
-                if (reuseMaterial && index < material_card_captured_.size() &&
-                    material_card_captured_[index].capture != Uncaptured) return;
+                // Offline owner pages and already captured immutable surfaces
+                // consume neither a priority position nor a scratch slot.
+                if (!card.resolution || (card._pad1[1] & 1u)) return false;
+                return !reuseMaterial || index >= material_card_captured_.size() ||
+                       material_card_captured_[index].capture == Uncaptured;
+            };
+            auto captureOne = [&](u32 index) {
+                if (!needsCapture(index)) return;
+                const auto& card = cards[index];
                 if (source_writer_audit_requested_ && !source_writer_audit_enabled_)
                     return;
                 if (geometry_audit_requested_ && !geometry_audit_enabled_)
@@ -3432,13 +3441,13 @@ void SurfaceCachePass::AddCardCapturePasses(
                     mirror_u ? hu : -hu, mirror_u ? -hu : hu, -hv, hv,
                     nearDepth, captureFar);
 
-                bool drewSurface = false;
+                nanite::GPUDrivenDrawPipeline::CardCaptureReceipt receipt;
                 const bool captureOk = gpuDraw.ExecuteCardCapturePass(
                     cmd, scene_snapshot, view, proj,
                     math::v4{center.x, center.y, center.z, 1.0f},
                     math::v4{fwd.x, fwd.y, fwd.z, 0.0f},
                     nearDepth, captureFar,
-                    faces,          // face_slot — unique within this frame
+                    usedSlots, batched ? slots - usedSlots : 1u, receipt,
                     current_frame_index,
                     card.atlas_offset_x, card.atlas_offset_y, card.resolution,
                     albedo_atlas_, normal_atlas_, depth_atlas_, card_view_depth_,
@@ -3449,8 +3458,17 @@ void SurfaceCachePass::AddCardCapturePasses(
                     /*geometry_rt1=*/geometry_audit_enabled_ ? geometry_witness_[1] : handles::INVALID_RESOURCE,
                     /*geometry_rt2=*/geometry_audit_enabled_ ? geometry_witness_[2] : handles::INVALID_RESOURCE,
                     /*geometry_rt3=*/geometry_audit_enabled_ ? geometry_witness_[3] : handles::INVALID_RESOURCE,
-                    /*diffuse_reflectance=*/world_lights_, materialSurface ? emissive_atlas_ : handles::INVALID_RESOURCE,
-                    &drewSurface);
+                    /*diffuse_reflectance=*/world_lights_, materialSurface ? emissive_atlas_ : handles::INVALID_RESOURCE);
+                if (!captureOk && receipt.requiredClusters > receipt.capacity) {
+                    if (batched && usedSlots) {
+                        deferred = true;
+                        return;
+                    }
+                    PRIMAL_LOG_STREAM(Error, "Render") << "[CardCapture] visible cluster capacity exceeded"
+                        << " card=" << index << " owner=" << card.mesh_instance_id
+                        << " required=" << receipt.requiredClusters << " capacity=" << receipt.capacity
+                        << " first_missing=" << receipt.firstMissingCluster << std::endl;
+                }
                 if (!captureOk && (source_writer_audit_requested_ || geometry_audit_requested_)) {
                     source_writer_audit_failed_ = true;
                     source_writer_audit_enabled_ = false;
@@ -3463,7 +3481,8 @@ void SurfaceCachePass::AddCardCapturePasses(
                         << "diagnostic closed without production fallback" << std::endl;
                 }
                 if (captureOk) {
-                    captured[faces++] = {index, drewSurface};
+                    usedSlots += batched ? receipt.pages : 1u;
+                    captured[faces++] = {index, receipt.drewSurface};
                 } else if (gpuDraw.IsBatchingEnabled()) {
                     PRIMAL_LOG_STREAM(Error, "Render") << "[CardCapture] preparation failed"
                         << " card=" << index << " owner=" << card.mesh_instance_id
@@ -3476,43 +3495,72 @@ void SurfaceCachePass::AddCardCapturePasses(
             // 游标——卡片按重要性打分降序取 batch（无相机数据，打分项 =
             // 面积代理 × 新鲜度）；关闭时保留轮转游标逐位不变。
             if (kScPriorityCapture) {
-                if (card_capture_last_frame_.size() < total) {
-                    card_capture_last_frame_.resize(total, 0u);
-                }
-                static thread_local std::vector<std::pair<float, u32>> capRanked;
+                constexpr u32 unseen = 0xFFFFFFFFu;
+                card_capture_last_frame_.resize(total, batched ? unseen : 0u);
+                // In priority mode the rollback-safe cursor is a deferred index
+                // plus one. Recheck eligibility when the next frame is recorded.
+                const u32 retry = card_view_cursor_;
+                card_view_cursor_ = 0;
+                struct RankedCard { float score; u32 index; u32 age; };
+                static thread_local std::vector<RankedCard> capRanked;
                 capRanked.clear();
                 capRanked.reserve(total);
+                u32 remaining = 0;
                 for (u32 k = 0; k < total; ++k) {
                     const auto& c = cards[k];
-                    if (c.resolution == 0) continue;
+                    if (batched ? !needsCapture(k) : !c.resolution) continue;
                     const float ex = c.extent.x, ey = c.extent.y, ez = c.extent.z;
                     const u32 capAxis = c.axis_direction & 0xFFu;
                     const float hu2 = (capAxis == 0u) ? ey : ex;
                     const float hv2 = (capAxis == 0u) ? ez : (capAxis == 1u ? ez : ey);
-                    const u32 age = current_frame_index
-                        - std::min(card_capture_last_frame_[k], current_frame_index);
+                    const u32 last = card_capture_last_frame_[k];
+                    const bool first = batched && last == unseen;
+                    if (first) ++remaining;
+                    const u32 age = first ? unseen : current_frame_index - std::min(last, current_frame_index);
                     const float fresh = std::clamp(float(age) / 30.0f, 0.25f, 1.0f);
-                    capRanked.emplace_back(4.0f * hu2 * hv2 * fresh, k);
+                    capRanked.push_back({4.0f * hu2 * hv2 * fresh, k, age});
                 }
                 std::partial_sort(capRanked.begin(),
                                   capRanked.begin() + std::min<u32>((u32)capRanked.size(), batch),
                                   capRanked.end(),
-                                  [](const std::pair<float, u32>& a, const std::pair<float, u32>& b) {
-                                      return a.first > b.first;
+                                  [batched, retry](const RankedCard& a, const RankedCard& b) {
+                                      if (retry && a.index != b.index) {
+                                          if (a.index + 1 == retry) return true;
+                                          if (b.index + 1 == retry) return false;
+                                      }
+                                      // Drain unseen surfaces before recapturing. Once freshness
+                                      // saturates, prefer older surfaces regardless of area.
+                                      if (batched && a.age != b.age && std::max(a.age, b.age) >= 30u)
+                                          return a.age > b.age;
+                                      return a.score > b.score;
                                   });
-                for (u32 k = 0; k < capRanked.size() && faces < batch; ++k) {
-                    captureOne(capRanked[k].second);
+                for (const auto& card : capRanked) {
+                    if (faces == batch || usedSlots == slots) break;
+                    const u32 before = faces;
+                    captureOne(card.index);
                     if (ctx.HasFailed()) return;
+                    if (deferred) {
+                        card_view_cursor_ = card.index + 1;
+                        break;
+                    }
+                    if (batched && card.age == unseen && faces != before) --remaining;
                 }
-                if (faces > 0) card_view_seeded_ = true;
+                if (batched) card_view_seeded_ = remaining == 0;
+                else if (faces > 0) card_view_seeded_ = true;
             } else {
-                for (u32 k = 0; k < total && faces < batch; ++k) {
-                    captureOne((card_view_cursor_ + k) % total);
+                u32 scanned = 0;
+                for (; scanned < total && faces < batch && usedSlots < slots; ++scanned) {
+                    captureOne((card_view_cursor_ + scanned) % total);
                     if (ctx.HasFailed()) return;
+                    if (deferred) break; // Retry this card with all slots next frame.
                 }
-
-                card_view_cursor_ = (card_view_cursor_ + faces) % total;
-                if (card_view_cursor_ == 0 && faces > 0) card_view_seeded_ = true;
+                if (batched) {
+                    if (card_view_cursor_ + scanned >= total && faces) card_view_seeded_ = true;
+                    card_view_cursor_ = (card_view_cursor_ + scanned) % total;
+                } else {
+                    card_view_cursor_ = (card_view_cursor_ + faces) % total;
+                    if (card_view_cursor_ == 0 && faces) card_view_seeded_ = true;
+                }
             }
 
             if (faces && world_lights_) material_card_captured_.resize(cards.size());

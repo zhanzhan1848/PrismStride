@@ -725,7 +725,7 @@ static TestResult CheckCardCapture(RHIDeviceBase& device, GPUDrivenDrawPipeline&
         clear.colorAttachments.push_back(target);
     }
     const auto& rt = clear.colorAttachments;
-    std::array<u32, W * H> frames[3]{};
+    std::array<u32, W * H> frames[5]{};
     BufferDesc desc{};
     desc.size = sizeof(frames);
     desc.type = BufferType::Raw;
@@ -734,20 +734,32 @@ static TestResult CheckCardCapture(RHIDeviceBase& device, GPUDrivenDrawPipeline&
     const auto readback = device.CreateBuffer(desc);
     TEST_ASSERT(readback != handles::INVALID_RESOURCE, "Create card readback");
 
-    // Reuse the same retired slot. Leave the red page loaded for the over-capacity attempt.
+    // Leave the red atlas loaded while six clusters compete for the last slot.
+    // Retry the same view in two slots and check depth across the page boundary.
     for (u32 i = 0; i < std::size(frames); ++i) {
+        if (i == 4) {
+            draw.ShutdownCardCaptureResources();
+            TEST_ASSERT(draw.InitializeCardCaptureResources(2), "Split a single sphere into two plus one");
+        }
         const auto handle = device.CreateCommandBuffer(CommandQueueType::Graphics);
         auto* cmd = rhi::GetCommandBuffer(handle);
         TEST_ASSERT(cmd && cmd->Reset() && cmd->Begin(), "Begin card capture");
-        const bool ownerOnly = i != 1;
-        if (ownerOnly) {
+        const bool ownerOnly = i != 1 && i != 3;
+        if (i != 1) {
             cmd->BeginRenderPass(clear);
             cmd->EndRenderPass();
         }
+        GPUDrivenDrawPipeline::CardCaptureReceipt receipt;
+        const u32 slots = i >= 3 ? 2u : 1u;
+        const u32 first = GPUDrivenDrawPipeline::kCardCaptureSlots - slots;
         const bool captured = draw.ExecuteCardCapturePass(cmd, snap, view, projection,
-            v4{0, 0, 5, 1}, v4{0, 0, -1, 0}, 0.1f, 100.0f, 0, 0, 0, 0, W,
+            v4{0, 0, 5, 1}, v4{0, 0, -1, 0}, 0.1f, 100.0f,
+            first, slots, receipt, 0, 0, 0, W,
             rt[0].texture, rt[1].texture, rt[2].texture, depth, i == 2 ? 1u : 0u, ownerOnly);
-        TEST_ASSERT(captured == ownerOnly, "Accept three clusters and reject six");
+        TEST_ASSERT(captured == (i != 1) && receipt.requiredClusters == (ownerOnly ? 3u : 6u) &&
+                    receipt.capacity == slots * (i == 4 ? 2u : 3u) && receipt.pages == (i == 1 ? 0u : slots),
+                    "Only complete card captures consume slots");
+        if (!captured) TEST_ASSERT(receipt.firstMissingCluster == 3, "First cluster on missing page");
         BufferTextureCopyRegion region{};
         region.bufferOffset = i * sizeof(frames[0]);
         region.imageSubresource = {0, 0, 1};
@@ -767,7 +779,8 @@ static TestResult CheckCardCapture(RHIDeviceBase& device, GPUDrivenDrawPipeline&
 
     if (const char* root = std::getenv("PRIMAL_BATCH_DRAW_DIR"); root && *root) {
         const auto dir = std::filesystem::path(root) / (device.GetPlatform() == RHIPlatform::Metal ? "metal" : "vulkan");
-        constexpr const char* names[] = {"card-before.rgba", "card-held.rgba", "card-retry.rgba"};
+        constexpr const char* names[] = {"card-before.rgba", "card-held.rgba", "card-retry.rgba",
+                                         "card-paged.rgba", "card-split.rgba"};
         for (u32 i = 0; i < std::size(frames); ++i) {
             std::ofstream file(dir / names[i], std::ios::binary);
             file.write(reinterpret_cast<const char*>(frames[i].data()), sizeof(frames[i]));
@@ -787,6 +800,16 @@ static TestResult CheckCardCapture(RHIDeviceBase& device, GPUDrivenDrawPipeline&
     TEST_ASSERT(singleColor(frames[0], 0x0000FFu), "First card captures only the red sphere");
     TEST_ASSERT(frames[1] == frames[0], "Rejected capture preserves every prior card texel");
     TEST_ASSERT(singleColor(frames[2], 0xFF0000u), "Same slot recovers with only the blue sphere");
+    TEST_ASSERT(frames[4] == frames[0], "Split instance and short tail reproduce the single-page image");
+    u32 overlap = 0, tail = 0;
+    for (u32 p = 0; p < W * H; ++p) {
+        const auto nearPixel = frames[0][p], farPixel = frames[2][p];
+        overlap += nearPixel && farPixel;
+        tail += !nearPixel && farPixel;
+        TEST_ASSERT(frames[3][p] == (nearPixel ? nearPixel : farPixel), "Two pages share the same depth attachment");
+    }
+    TEST_ASSERT(overlap && tail, "Both occlusion and an exposed last-page region are visible");
+    PRIMAL_LOG_STREAM(Info, "Render") << "[CardPages] overlap=" << overlap << " tail=" << tail << std::endl;
     return TestResult::Passed;
 }
 

@@ -369,18 +369,12 @@ public sealed class NativeEngineBridgeAdapter : INativeEngineBridgeLike
 
     public uint CreateMaterial(AssetGuid shaderGuid)
     {
-        if (!NativeEngineBridge.IsLoaded) return 0;
-        // v1 of the engine only exposes one default material; until
-        // per-shader material allocation lands in the C++ API we route
-        // every shader-bound material through CreateDefaultMaterial.
-        // The shader Guid is logged for future inspection but not yet
-        // consumed by the engine.
+        var materialId = CreateDefaultMaterial();
+        if (materialId == 0) return 0;
         if (shaderGuid.Value != Guid.Empty)
         {
             Logger.Info($"NativeEngineBridgeAdapter: binding default material to shader {shaderGuid}");
         }
-        var materialId = NativeEngineBridge.CreateDefaultMaterial();
-        if (materialId == 0 || materialId == NativeEngineBridge.InvalidContentId) return 0;
         return (uint)materialId;
     }
 
@@ -461,8 +455,12 @@ public sealed class NativeEngineBridgeAdapter : INativeEngineBridgeLike
 
     public ulong CreateDefaultMaterial()
     {
-        if (!NativeEngineBridge.IsLoaded) return 0;
-        return NativeEngineBridge.CreateDefaultMaterial();
+        // InitializeEngine only installs the legacy material allocator on Metal.
+        // Fixed texture slots are registered separately on every backend.
+        if (!NativeEngineBridge.IsLoaded ||
+            NativeEngineBridge.GetEngineRHIPlatform() != NativeEngineBridge.RHIPlatformMetal) return 0;
+        var material = NativeEngineBridge.CreateDefaultMaterial();
+        return material == NativeEngineBridge.InvalidContentId ? 0 : material;
     }
 
     public void ApplyMaterialGraph(uint entityId, uint graphId)
@@ -476,27 +474,13 @@ public sealed class NativeEngineBridgeAdapter : INativeEngineBridgeLike
             ? (uint)pipelineEntityId
             : entityId;
 
-        // World-material path: compile the full graph (arbitrary topology,
-        // up to 8 textures) into a GBuffer fragment shader and attach it to
-        // this entity. The serialized JSON gets absolute texture paths via
-        // the same expansion the preview pane uses; the disk sidecar stays
-        // portable. On failure the scalar snapshot below still applies and
-        // the entity keeps the fixed three-slot material.
-        try
-        {
-            var json = MaterialGraphNative.SerializeJson(graphId);
-            var expanded = PrimalEditor_Avalonia.Editors.Material.MaterialGraphSessionLocator
-                .PreparePreviewJson(json ?? string.Empty);
-            if (!string.IsNullOrEmpty(expanded) &&
-                !NativeEngineBridge.PipelineSetEntityMaterialGraph(materialEntityId, expanded))
-            {
-                Logger.Warning($"ApplyMaterialGraph: entity {entityId} keeps fixed material (graph compile failed)");
-            }
-        }
-        catch (Exception ex)
-        {
-            Logger.Warning($"ApplyMaterialGraph: world push skipped ({ex.Message})");
-        }
+        // ForwardSceneRenderer loads the graph vertex shader only on Metal.
+        // All backends still need the evaluated texture and scalar values below.
+        var platform = NativeEngineBridge.GetEngineRHIPlatform();
+        if (platform == NativeEngineBridge.RHIPlatformMetal)
+            AttachWorldGraph(entityId, materialEntityId, graphId);
+        else
+            Logger.Warning($"ApplyMaterialGraph: entity {entityId} keeps fixed material (world graph shaders unavailable on RHI {platform})");
 
         if (!MaterialGraphNative.TryEvaluate(graphId, out var info)) return;
 
@@ -513,6 +497,25 @@ public sealed class NativeEngineBridgeAdapter : INativeEngineBridgeLike
             NativeEngineBridge.SetMaterialNormalTexture(materialEntityId, info.NormalTexture);
         if (info.OrmTexture != 0)
             NativeEngineBridge.SetMaterialOrmTexture(materialEntityId, info.OrmTexture);
+    }
+
+    private static void AttachWorldGraph(uint entityId, uint materialEntityId, uint graphId)
+    {
+        try
+        {
+            var json = MaterialGraphNative.SerializeJson(graphId);
+            var expanded = PrimalEditor_Avalonia.Editors.Material.MaterialGraphSessionLocator
+                .PreparePreviewJson(json ?? string.Empty);
+            if (!string.IsNullOrEmpty(expanded) &&
+                !NativeEngineBridge.PipelineSetEntityMaterialGraph(materialEntityId, expanded))
+            {
+                Logger.Warning($"ApplyMaterialGraph: entity {entityId} keeps fixed material (graph compile failed)");
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Warning($"ApplyMaterialGraph: world push skipped ({ex.Message})");
+        }
     }
 
     public bool SetEntityMaterialGraph(uint entityId, string expandedGraphJson) =>

@@ -391,7 +391,7 @@ public static class NativeEngineBridge
     internal static extern void PlayerD3D12SurfaceClose();
 
     [DllImport("PrimalEngine", CallingConvention = CallingConvention.Cdecl)]
-    private static extern uint GetEngineRHIPlatform();
+    internal static extern uint GetEngineRHIPlatform();
 
     // ====== RHI Engine Lifecycle (EngineAPI.cpp InitializeEngine/ShutdownEngine) ======
 

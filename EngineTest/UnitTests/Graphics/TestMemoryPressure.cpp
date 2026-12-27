@@ -147,18 +147,18 @@ void TestTieredRecoveryOneStepAndGrowthGuard() {
     EXPECT_EQ(dropped.limit, 1u);
     EXPECT_EQ(dropped.expected, 3 * kBlock);
 
-    // Growth safety guard: used = 1*kBlock, budget = 2*kBlock -> safe = 1.7*kBlock, low = 1.4*kBlock.
-    // used < low is true, so low_ reaches 300, BUT used + 1*kBlock = 2*kBlock > safe (1.7*kBlock).
-    // Controller MUST refuse to step up until headroom covers the growth.
-    for (int i = 0; i < 350; ++i) {
-        const auto d = mp.step(1 * kBlock, 2 * kBlock, kBlock, 1);
-        EXPECT_EQ(d.limit, 1u);
-        EXPECT_EQ(d.expected, 0ull);
-    }
+    // Both samples are below 70%. Exceeding the post-growth 85% cap by
+    // one byte interrupts the interval even on the last qualifying frame.
+    const Bytes budget = 3 * kBlock;
+    const Bytes fits = budget * 85 / 100 - kBlock;
+    for (int i = 0; i < 299; ++i)
+        EXPECT_EQ(mp.step(fits, budget, kBlock, 1).limit, 1u);
+    EXPECT_EQ(mp.step(fits + 1, budget, kBlock, 1).limit, 1u);
+    for (int i = 0; i < 299; ++i)
+        EXPECT_EQ(mp.step(fits, budget, kBlock, 1).limit, 1u);
 
-    // Now raise budget to 6*kBlock: low_ is already >= 300 and used + growth (2*kBlock) <= safe (5.1*kBlock).
-    // Must step up at most ONE tier (1 -> 2), never 1 -> 4!
-    const auto step1 = mp.step(1 * kBlock, 6 * kBlock, kBlock, 1);
+    // At exactly the cap, the 300th consecutive sample grants only 1 -> 2.
+    const auto step1 = mp.step(fits, budget, kBlock, 1);
     EXPECT_EQ(step1.limit, 2u);
     EXPECT_EQ(step1.expected, 0ull);
 

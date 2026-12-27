@@ -5,7 +5,7 @@
 
 namespace prism::graphics::vt {
 
-// One call per rendered frame. The caller supplies a single accounting domain
+// One call per distinct completed frame. The caller supplies a single accounting domain
 // (device budget, or an explicit local cap and that pool's own byte count).
 // A decision never changes resources. Shadow users only record the result.
 class MemoryPressure {
@@ -30,8 +30,11 @@ public:
 
         const Bytes safe = budget * 85 / 100;
         high_ = used > safe ? high_ + 1 : 0;
-        low_ = used * 10 < budget * 7 ? low_ + 1 : 0;
         const Count middle = std::max(1u, maximum_ / 2);
+        // Each sample must leave room for the entire next tier.
+        const Count next = limit_ < middle ? middle : maximum_;
+        const Bytes growth = next > allocated ? (next - allocated) * block : 0;
+        low_ = used * 10 < budget * 7 && used + growth <= safe ? low_ + 1 : 0;
         if (shock || high_ >= 120) {
             // Reclaim optional blocks first. An unaffordable middle tier
             // falls directly to the pinned root block.
@@ -40,13 +43,8 @@ public:
             limit_ = std::min(limit_, target);
             high_ = low_ = 0;
         } else if (allowRecovery && low_ >= 300 && limit_ < maximum_) {
-            // Rebuilding a tier must not immediately put us back over budget.
-            const Count next = limit_ < middle ? middle : maximum_;
-            const Bytes growth = next > allocated ? (next - allocated) * block : 0;
-            if (used + growth <= safe) {
-                limit_ = next;
-                low_ = 0;
-            }
+            limit_ = next;
+            low_ = 0;
         }
         return {limit_, allocated > limit_ ? (allocated - limit_) * block : 0};
     }

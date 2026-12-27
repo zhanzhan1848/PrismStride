@@ -153,10 +153,11 @@ return M
         env['PRIMAL_TEST_PLAYER_GRAPH_ENTRY'] = 'scene-camera'
     sequence = 'AA' + 'BBAA' * rounds
     log = root / 'player.log'
+    command = [player, '--backend', backend, '--debug', '--world', path, '--world-gi',
+               '--offscreen', '--width', '256', '--height', '256', '--fixed', '--save-dir', root / 'slots']
     with log.open('wb') as stream:
-        subprocess.run([player, '--backend', backend, '--debug', '--world', path, '--world-gi',
-                        '--offscreen', '--width', '256', '--height', '256', '--fixed', '--dryrun', str(len(sequence)),
-                        '--record', root / 'final', '--record-frames', str(len(sequence)), '--save-dir', root / 'slots'],
+        subprocess.run(command + ['--dryrun', str(len(sequence)), '--record', root / 'final',
+                                  '--record-frames', str(len(sequence))],
                        cwd=root, env=env, stdout=stream, stderr=subprocess.STDOUT, timeout=90 + 6*rounds, check=True)
     text = log.read_text(errors='replace')
     require(f'active RHI backend={backend}' in text and '[Vulkan validation] ERROR:' not in text and
@@ -168,6 +169,35 @@ return M
               for i, key in enumerate(sequence)]
     (root / 'result.json').write_text(json.dumps(dict(panel_rgb=colors, switches=switches), indent=2))
     print(backend, 'rejected texture, switches', len(switches), 'frames', len(colors))
+    require(not list((root / 'slots').glob('*.sav')), 'Successful activation should not write a recovery slot')
+    if not ecs:
+        check_first_frame_recovery(command, root, env)
+
+
+def check_first_frame_recovery(command, root, env):
+    # Make the capture metadata unwritable only on B's first frame. The GPU
+    # can finish that frame even though the render entry reports failure.
+    probe = root / 'fault'
+    (probe / 'frame-3/capture.json').mkdir(parents=True)
+    fault = dict(env, LUMEN_COMPARE_DIR=str(probe), LUMEN_COMPARE_FRAMES='3', LUMEN_COMPARE_PASSES='NoSuchPass')
+    with (probe / 'failed.log').open('wb') as stream:
+        failed = subprocess.run(command + ['--dryrun', '3'], cwd=root, env=fault, timeout=90,
+                                stdout=stream, stderr=subprocess.STDOUT)
+    log = (probe / 'failed.log').read_text(errors='replace')
+    slot, = (root / 'slots').glob('recovery-*.sav')
+    require(failed.returncode == 4 and f'--load-slot {slot.stem}' in log and
+            re.search(r'kind=frame .*scene=B frame=3 .*render_ok=0', log), 'Missing first-frame failure or recovery')
+    saved = slot.read_bytes()
+    with (probe / 'resume.log').open('wb') as stream:
+        subprocess.run(command + ['--dryrun', '5', '--load-slot', slot.stem, '--record', probe / 'final',
+                                  '--record-frames', '5'], cwd=root, env=env, timeout=90, check=True,
+                       stdout=stream, stderr=subprocess.STDOUT)
+    log = (probe / 'resume.log').read_text(errors='replace')
+    steps = re.findall(r'kind=frame .*scene=(\w+) .*local_step=(\d+)', log)
+    require(steps == [('A','4'), ('B','0'), ('B','1'), ('A','5'), ('A','6')] and slot.read_bytes() == saved,
+            'Expected to continue the previous world after step 3 and switch again')
+    for i, (scene, _) in enumerate(steps):
+        panel_colors(probe / f'final/frame_{i:04}.png', scene == 'B', check_camera=True)
 
 
 def check(player, backend, root, world):

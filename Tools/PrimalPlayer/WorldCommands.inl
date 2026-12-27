@@ -1,3 +1,6 @@
+    // Keep the last visible world's CPU snapshot until the replacement has
+    // returned a frame. A failed submit can leave the pipeline unsafe to reuse.
+    std::optional<world::Session> switchCheckpoint;
     const auto releaseWorldScene = [&](const std::string& sceneId) {
         player_stage::event("release", sceneId.c_str());
         const auto idleDevice = headless ? 0u : PlayerWaitForSceneIdle();
@@ -129,6 +132,7 @@
                     retired = true;
                     worldPlayer.session=std::move(next);
                     if (replaceWorld(worldPlayer.session,std::move(targetScene),std::move(dynamic))) {
+                        if (!headless && !switchCheckpoint) switchCheckpoint=std::move(original);
                         ++player_stage::generation;
                         player_stage::event("world_active", worldPlayer.session.active.c_str());
                         player_stage::request = 0;
@@ -140,6 +144,7 @@
                     }
                     auto cause=worldError;
                     if (!releaseWorldScene(worldPlayer.session.active)) {
+                        if (!switchCheckpoint) switchCheckpoint=std::move(original);
                         PRIMAL_LOG_STREAM(Error,"World") << worldError << std::endl;
                         run_failed = true;
                     } else {

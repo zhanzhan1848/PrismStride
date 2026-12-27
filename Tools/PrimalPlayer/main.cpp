@@ -4089,9 +4089,11 @@ extern "C" int player_main(int argc, char** argv)
                 return int(actions.is_down(positive, input.keys)) - int(actions.is_down(negative, input.keys));
             };
             const float view_dt = (std::min)(0.1f, std::chrono::duration<float>(elapsed).count());
-            fly.Apply(camera.entity_id, input, view_dt, axis("MoveForward", "MoveBack"),
-                      axis("MoveRight", "MoveLeft"), axis("MoveUp", "MoveDown"),
-                      actions.is_down("Fast", input.keys));
+            // A switch or rollback can replace the camera after polling input.
+            if (pollGeneration == player_stage::generation)
+                fly.Apply(camera.entity_id, input, view_dt, axis("MoveForward", "MoveBack"),
+                          axis("MoveRight", "MoveLeft"), axis("MoveUp", "MoveDown"),
+                          actions.is_down("Fast", input.keys));
 
 #if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
             PlayerIOSApplyRenderPipelineRequest();
@@ -4303,6 +4305,8 @@ extern "C" int player_main(int argc, char** argv)
 #if defined(PRIMAL_SCAN_LIDAR)
         if (windowed) PlayerIOSPresentLightMarkers(camera_id);
 #endif
+        // A transiently missing drawable has no accepted presentation yet.
+        if (!windowed || blit_ok == 1) switchCheckpoint.reset();
         ++rendered_frames;
         if (measure_fluid_frames) {
             FlushGPU();
@@ -4380,6 +4384,18 @@ extern "C" int player_main(int argc, char** argv)
 
     if (hasWorld && !worldPlayer.waitSave(worldError)) {
         PRIMAL_LOG_STREAM(Error,"World") << worldError << std::endl; run_failed=true;
+    }
+    if (run_failed && switchCheckpoint) {
+        // A fresh slot and an absent expected revision protect user saves.
+        const auto stamp = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        const auto slot = "recovery-" + std::to_string(stamp);
+        const auto file = worldPlayer.slotDirectory / (slot + ".sav");
+        if (world::writeSlot(file, worldPlayer.package, world::encode(*switchCheckpoint), {}, worldError))
+            PRIMAL_LOG_STREAM(Info,"World") << "recovery checkpoint for world " << switchCheckpoint->active
+                << ", resume with --load-slot " << slot << std::endl;
+        else
+            PRIMAL_LOG_STREAM(Error,"World") << "could not save previous world: " << worldError << std::endl;
     }
 #if defined(PRIMAL_PLAYER_WINDOW) && !TARGET_OS_IPHONE
     if (windowed && hasWorld) PlayerWorldMenuClose();

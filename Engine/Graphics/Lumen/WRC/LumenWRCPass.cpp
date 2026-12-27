@@ -670,6 +670,11 @@ bool LumenWRCPass::UpdateProbeCardList(const SurfaceCacheCard* cards, u32 cardCo
     // squared axis distance alone is a lower bound on the full distance.
     // Keep card order through both filters, including ties at the cutoff.
     struct Candidate { u32 index; float area, boundSquared; };
+    constexpr float weightScale = 0.3f, minWeight = 0.01f;
+    // w <= scale * area / max(d², 1). Use 32 rather than the exact
+    // ratio 30 so rounding at the weight cutoff stays in the exact test.
+    constexpr float reachPerArea = 32.0f;
+    static_assert(weightScale < minWeight * reachPerArea);
     std::vector<Candidate> active, slice, row;
     active.reserve(cardCount);
     for (u32 ci = 0; ci < cardCount; ++ci) {
@@ -680,9 +685,10 @@ bool LumenWRCPass::UpdateProbeCardList(const SurfaceCacheCard* cards, u32 cardCo
         const float hu = (axis == 0u) ? ey : ex;
         const float hv = (axis == 0u) ? ez : (axis == 1u ? ez : ey);
         const float faceArea = 4.0f * hu * hv;
-        if (faceArea <= 0.0f) continue;
+        const float weightBound = faceArea * reachPerArea;
+        if (weightBound < 1.0f) continue;
         const float bound = std::sqrt(ex * ex + ey * ey + ez * ez) + radius;
-        active.push_back({ci, faceArea, bound * bound});
+        active.push_back({ci, faceArea, std::min(bound * bound, weightBound)});
     }
     slice.reserve(active.size());
     row.reserve(active.size());
@@ -731,8 +737,8 @@ bool LumenWRCPass::UpdateProbeCardList(const SurfaceCacheCard* cards, u32 cardCo
                 const float v = (float)std::atof(e);
                 return (v > 0.0f && v <= 1.0f) ? v : 0.6f;
             }();
-            const float w = std::min(candidate.area / std::max(d2, 1.0f) * 0.3f, kInjectCap);
-            if (w <= 0.01f) continue;
+            const float w = std::min(candidate.area / std::max(d2, 1.0f) * weightScale, kInjectCap);
+            if (w <= minWeight) continue;
             picked.emplace_back(w, ci);
         }
         if (picked.empty()) continue;
@@ -1393,6 +1399,9 @@ cmd->BindComputePipeline(update_pipeline_);
                 cmd->Dispatch((probeTotal + 63) / 64, 1, 1);
                 cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
                                    AccessFlag::ShaderWrite, AccessFlag::ShaderRead);
+                if (lumencompare::enabled)
+                    lumencompare::BufferSlice(device_, cmd, "WRC.CardInject", rg_name_prefix_ + "probe-cards",
+                                              card_list_, 0, u64(probeTotal) * 17 * 8);
             }
 
             // ---- dispatch 4（调试/降级 + [P4] DUMP=1 标准指标）----

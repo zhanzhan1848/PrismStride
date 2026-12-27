@@ -20,19 +20,49 @@ struct CoverageCardPlan {
     std::vector<CoverageCardPlacement> placements;
     uint32_t cursor_x=0, cursor_y=0, row_height=0;
 };
+
+// Keep only a permutation, never an old card, owner or atlas location.
+// Motion often changes the priority of a small subset of the faces.
+class CoverageCardOrder {
+public:
+    template<class Less>
+    void Sort(std::vector<uint32_t>& order, Less less) {
+        if (previous_.size() != order.size()) {
+            std::sort(order.begin(), order.end(), less);
+        } else {
+            // Compare this frame's keys. Keep an increasing subsequence and
+            // sort the remainder in the unused tail before merging it back.
+            auto kept = order.begin(), tail = order.end();
+            for (uint32_t i : previous_) {
+                if (kept == order.begin() || less(*(kept - 1), i)) *kept++ = i;
+                else *--tail = i;
+            }
+            if (tail != order.end()) {
+                std::sort(tail, order.end(), less);
+                std::inplace_merge(order.begin(), tail, order.end(), less);
+            }
+        }
+        previous_ = order;
+    }
+private:
+    std::vector<uint32_t> previous_;
+};
+
 // Reserve one minimum page for EVERY candidate, then spend the remaining
 // texel budget on rank/area refinement, or experimental world-pitch refinement.
 // Power-of-two squares sorted
 // largest-first on an aligned page grid avoid mixed-height shelf gaps.
 inline bool PlanCoverageCards(std::span<const CoverageCardRequest> requests,
                                uint32_t atlas, uint32_t page, uint32_t max_cards,
-                               CoverageCardPlan& out, bool density_refinement=false) {
+                               CoverageCardPlan& out, bool density_refinement=false,
+                               CoverageCardOrder* priority=nullptr) {
     out={};
     if(page<32 || !std::has_single_bit(page) || !std::has_single_bit(atlas) || page>atlas ||
        requests.size()>max_cards || uint64_t(requests.size())*page*page>uint64_t(atlas)*atlas) return false;
     if(requests.empty()) return true;
     std::vector<uint32_t> order(requests.size()), resolutions(requests.size(),page), caps(requests.size());
     std::vector<uint32_t> ids;
+    ids.reserve(requests.size());
     for(uint32_t i=0;i<requests.size();++i) {
         const auto& r=requests[i];
         volatile uint32_t bits=std::bit_cast<uint32_t>(r.projected_area);
@@ -42,14 +72,17 @@ inline bool PlanCoverageCards(std::span<const CoverageCardRequest> requests,
         ids.push_back(r.pool_index); order[i]=i;
         caps[i]=std::bit_floor(std::min(r.requested_resolution,atlas));
     }
-    std::sort(ids.begin(),ids.end());
+    if (!std::is_sorted(ids.begin(),ids.end())) std::sort(ids.begin(),ids.end());
     if(std::adjacent_find(ids.begin(),ids.end())!=ids.end()) return false;
-    std::stable_sort(order.begin(),order.end(),[&](uint32_t a,uint32_t b) {
+    // The unique pool index breaks every tie, even after reordering.
+    auto lessPriority=[&](uint32_t a,uint32_t b) {
         if(requests[a].rank!=requests[b].rank) return requests[a].rank<requests[b].rank;
         if(requests[a].projected_area!=requests[b].projected_area)
             return requests[a].projected_area>requests[b].projected_area;
         return requests[a].pool_index<requests[b].pool_index;
-    });
+    };
+    if (priority) priority->Sort(order, lessPriority);
+    else std::stable_sort(order.begin(), order.end(), lessPriority);
     uint64_t remaining=uint64_t(atlas)*atlas-uint64_t(requests.size())*page*page;
     uint32_t maximum=*std::max_element(caps.begin(),caps.end());
     if(density_refinement) {
@@ -75,7 +108,8 @@ inline bool PlanCoverageCards(std::span<const CoverageCardRequest> requests,
             resolutions[i]*=2; remaining-=extra;
         }
     }
-    std::stable_sort(order.begin(),order.end(),[&](uint32_t a,uint32_t b) {return resolutions[a]>resolutions[b];});
+    auto larger=[&](uint32_t a,uint32_t b) {return resolutions[a]>resolutions[b];};
+    if (!std::is_sorted(order.begin(),order.end(),larger)) std::stable_sort(order.begin(),order.end(),larger);
     const uint32_t side=atlas/page;
     std::vector<uint8_t> occupied(uint64_t(side)*side,0);
     // Equal-size squares visit the same grid in row-major order. No earlier

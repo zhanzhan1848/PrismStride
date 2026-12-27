@@ -203,6 +203,13 @@ bool TestFallbackCoverage() {
             }
     }
     REQUIRE(counts[0] == 6 && counts[1] == 6);
+    REQUIRE(gen.BindGeometryIdentity(1, 47) && !gen.BindGeometryIdentity(1, 48));
+    REQUIRE(!gen.BindGeometryIdentity(2, 99));
+    gen.ResetRegistrations();
+    gen.RegisterMesh({-1, -1, -1}, {1, 1, 1}, 1);
+    REQUIRE(gen.BindGeometryIdentity(1, 49));
+    gen.RegisterMesh({-1, -1, -1}, {1, 1, 1}, 1);
+    REQUIRE(!gen.BindGeometryIdentity(1, 50));
     gen.Shutdown();
     REQUIRE(d.Clean());
     return true;

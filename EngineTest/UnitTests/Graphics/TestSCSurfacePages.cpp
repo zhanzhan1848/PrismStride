@@ -386,6 +386,19 @@ int main() {
           plan.placements[3].atlas_offset_x==64 && plan.placements[3].atlas_offset_y==64 &&
           plan.placements[4].atlas_offset_x==96 && plan.placements[4].atlas_offset_y==64 && plan.cursor_y==128,
           "smaller cards use the first unoccupied cells in row-major order");
+    CoverageCardOrder previous;
+    CoverageCardPlan reordered;
+    check(PlanCoverageCards(priority,128,32,8,reordered,false,&previous),"record initial face priority");
+    priority[4].projected_area = 3.f;
+    priority[2].requested_resolution = 32;
+    std::swap(priority[0],priority[3]);
+    check(PlanCoverageCards(priority,128,32,8,reordered,false,&previous) &&
+          PlanCoverageCards(priority,128,32,8,plan) && reordered.placements.size()==5 &&
+          std::equal(reordered.placements.begin(),reordered.placements.end(),plan.placements.begin(),
+                     [](const auto& a,const auto& b) {
+                         return a.pool_index==b.pool_index && a.resolution==b.resolution &&
+                                a.atlas_offset_x==b.atlas_offset_x && a.atlas_offset_y==b.atlas_offset_y;
+                     }),"moving face priority and atlas mapping match a fresh plan");
     priority[1].projected_area=std::bit_cast<float>(0x7fc00000u);
     check(!PlanCoverageCards(priority,128,32,8,plan),"nonfinite coverage priority rejected");
     priority[1].projected_area=1.f;

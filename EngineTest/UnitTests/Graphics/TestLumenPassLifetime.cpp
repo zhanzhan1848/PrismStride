@@ -409,6 +409,20 @@ void CheckWRCCardList() {
         CHECK(device.createCalls == creates && verify(7, count) == h);
     }
 
+    // Three unit-area faces straddle the weight cutoff at d² = 30.
+    // Only the nearest contributes to probe zero, even though all
+    // three are within the original geometric radius.
+    for (u32 i = 0; i < 3; ++i) {
+        cards[i].center = {0, 0, 5.47f + float(i) * 0.02f, 0};
+        cards[i].extent = {0.5f, 0.5f, 0.125f, 0};
+    }
+    CHECK(pass.UpdateProbeCardList(cards.data(), 3, ++epoch));
+    std::array<u32, 4> first{};
+    std::memcpy(first.data(), device.bufferStorage_.at(table()).data(), sizeof(first));
+    CHECK(first[0] == 1 && first[2] == 0 && std::bit_cast<float>(first[3]) > 0.01f);
+    place(7);
+    CHECK(pass.UpdateProbeCardList(cards.data(), 17, ++epoch));
+
     // Same cardinality, new generation. A failed candidate must never
     // overwrite the old bytes, leak a new buffer or suppress the retry.
     u32 previous = 7;

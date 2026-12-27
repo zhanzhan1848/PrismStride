@@ -1,6 +1,5 @@
 #include "OwnerCardRanges.h"
 #include "CardGenerator.h"
-#include "CoverageCardBudget.h"
 #include "Common/CoreLogStream.h"
 #include "Graphics/RHI/Core/RHIDevice.h"
 // R3（Windows 首编 IWYU）：algorithm/cmath/cstring/limits 此前靠传递链。
@@ -107,6 +106,7 @@ void CardGenerator::RegisterMesh(const math::v3& aabb_min, const math::v3& aabb_
     info.screen_space_area = 0.0f;
     info.baked_card_start = 0;
     info.baked_card_count = 0;
+    dense_instance_ids_ &= instance_id == meshes_.size();
     meshes_.push_back(info);
     allocation_dirty_ = true;
 }
@@ -177,6 +177,7 @@ void CardGenerator::RegisterMeshBaked(const rhi::RHICardBakeData& bake, const ma
     }
 
     if (info.baked_card_count == 0) return;   // callers fall back to RegisterMesh
+    dense_instance_ids_ &= instance_id == meshes_.size();
     meshes_.push_back(info);
     allocation_dirty_ = true;
 }
@@ -184,6 +185,7 @@ void CardGenerator::RegisterMeshBaked(const rhi::RHICardBakeData& bake, const ma
 void CardGenerator::ResetRegistrations() {
     upload_valid_ = owner_directory_ready_ = false;
     meshes_.clear();
+    dense_instance_ids_ = true;
     baked_cards_pool_.clear();
     baked_local_.clear();
     static_refs_.clear();
@@ -480,6 +482,7 @@ bool CardGenerator::TryRebuildCardAllocation() {
             const u32 base = static_cast<u32>(baked_cards_pool_.size());
             fallback_placement.resize(meshes_.size() * 6u);
             std::vector<CoverageCardRequest> requests;
+            requests.reserve(std::min<size_t>(max_cards_, base + fallback_placement.size()));
             std::vector<size_t> pool_mesh(baked_cards_pool_.size());
             std::vector<u32> pool_rank(baked_cards_pool_.size());
             append_baked_requests(requests, pool_mesh, pool_rank);
@@ -499,7 +502,7 @@ bool CardGenerator::TryRebuildCardAllocation() {
                 });
             }
             CoverageCardPlan plan;
-            if (!PlanCoverageCards(requests, atlas_size_, page_size_, max_cards_, plan) ||
+            if (!PlanCoverageCards(requests, atlas_size_, page_size_, max_cards_, plan, false, &fallback_order_) ||
                 plan.placements.size() != requests.size()) {
                 if (pack_trace) std::fclose(pack_trace);
                 PRIMAL_LOG_STREAM(Error, "Render") << "[SC_FALLBACK_PACK] complete=false candidates="

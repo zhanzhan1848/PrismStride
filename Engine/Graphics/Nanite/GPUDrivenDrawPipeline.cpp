@@ -5773,9 +5773,17 @@ bool GPUDrivenDrawPipeline::InitializeCardCaptureResources(u32 max_clusters,
         PRIMAL_LOG_STREAM(Error, "Render") << "[CardCapture] Failed to load CardCapture shaders" << std::endl;
         return false;
     }
-    auto vs = device_->CreateShader(vsCode.data(), vsCode.size(), rhi::ShaderStage::Vertex, vsEntry);
-    auto fs = device_->CreateShader(fsCode.data(), fsCode.size(), rhi::ShaderStage::Pixel, fsEntry);
-    if (vs == rhi::handles::INVALID_SHADER || fs == rhi::handles::INVALID_SHADER) return false;
+    // Pipeline reload depends on the original shader handles until PSO teardown.
+    card_capture_vs_ = device_->CreateShader(vsCode.data(), vsCode.size(), rhi::ShaderStage::Vertex, vsEntry);
+    card_capture_fs_ = device_->CreateShader(fsCode.data(), fsCode.size(), rhi::ShaderStage::Pixel, fsEntry);
+    // A failed allocation can be retried before recording. Only the slots
+    // actually attempted have valid handles or explicit invalid sentinels.
+    u32 slots = 0;
+    const auto fail = [&] {
+        ReleaseCardCaptureResources(slots);
+        return false;
+    };
+    if (card_capture_vs_ == rhi::handles::INVALID_SHADER || card_capture_fs_ == rhi::handles::INVALID_SHADER) return fail();
 
     // Vulkan also samples the packed ORM array at binding 12 for diffuse transport.
     //   0 UBO params (VS|PS), 1..8 SSBOs (VS: meshlets/mverts/mtris/positions/
@@ -5811,11 +5819,11 @@ bool GPUDrivenDrawPipeline::InitializeCardCaptureResources(u32 max_clusters,
         b[12].stageFlags = rhi::ShaderStage::Pixel;
         rhi::DescriptorSetLayoutDesc dslDesc{count, b};
         card_capture_set_layout_ = device_->CreateDescriptorSetLayout(dslDesc);
-        if (card_capture_set_layout_ == rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) return false;
+        if (card_capture_set_layout_ == rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) return fail();
 
         rhi::PipelineLayoutDesc plDesc{1, &card_capture_set_layout_};
         card_capture_layout_ = device_->CreatePipelineLayout(plDesc);
-        if (card_capture_layout_ == rhi::handles::INVALID_PIPELINE_LAYOUT) return false;
+        if (card_capture_layout_ == rhi::handles::INVALID_PIPELINE_LAYOUT) return fail();
     }
 
     // Graphics pipeline — 3 RTs matching the atlas pages
@@ -5824,8 +5832,8 @@ bool GPUDrivenDrawPipeline::InitializeCardCaptureResources(u32 max_clusters,
     {
         rhi::GraphicsPipelineDesc desc{};
         desc.layout = card_capture_layout_;
-        desc.vertexShader = vs;
-        desc.pixelShader = fs;
+        desc.vertexShader = card_capture_vs_;
+        desc.pixelShader = card_capture_fs_;
         desc.renderTargetCount = 3;
         desc.renderTargetFormats[0] = rhi::DataFormat::RGBA8_UNorm;
         desc.renderTargetFormats[1] = rhi::DataFormat::RG16_Float;
@@ -5840,7 +5848,7 @@ bool GPUDrivenDrawPipeline::InitializeCardCaptureResources(u32 max_clusters,
         card_capture_pipeline_ = device_->CreateGraphicsPipeline(desc);
         if (card_capture_pipeline_ == rhi::handles::INVALID_PIPELINE) {
             PRIMAL_LOG_STREAM(Error, "Render") << "[CardCapture] Failed to create card capture graphics pipeline" << std::endl;
-            return false;
+            return fail();
         }
     }
 
@@ -5851,10 +5859,12 @@ bool GPUDrivenDrawPipeline::InitializeCardCaptureResources(u32 max_clusters,
         const char* surfEntry = isMetalCard ? "card_capture_surface_fragment" : "main";
         auto surfaceCode=LoadShaderBytecode(surfShaderName,surfEntry,device_);
         if (!surfaceCode.empty()) {
-            auto shader=device_->CreateShader(surfaceCode.data(),surfaceCode.size(),rhi::ShaderStage::Pixel,surfEntry);
-            if (shader != rhi::handles::INVALID_SHADER) {
+            card_surface_fs_ = device_->CreateShader(surfaceCode.data(), surfaceCode.size(), rhi::ShaderStage::Pixel, surfEntry);
+            if (card_surface_fs_ != rhi::handles::INVALID_SHADER) {
                 rhi::GraphicsPipelineDesc desc{};
-                desc.layout=card_capture_layout_; desc.vertexShader=vs; desc.pixelShader=shader;
+                desc.layout = card_capture_layout_;
+                desc.vertexShader = card_capture_vs_;
+                desc.pixelShader = card_surface_fs_;
                 desc.renderTargetCount=4;
                 desc.renderTargetFormats[0]=rhi::DataFormat::RGBA8_UNorm;
                 desc.renderTargetFormats[1]=rhi::DataFormat::RG16_Float;
@@ -5864,22 +5874,22 @@ bool GPUDrivenDrawPipeline::InitializeCardCaptureResources(u32 max_clusters,
                 desc.enableDepthTest=desc.enableDepthWrite=true;
                 desc.depthFunc=rhi::ComparisonFunc::Less; desc.cullMode=rhi::CullMode::None;
                 card_surface_pipeline_=device_->CreateGraphicsPipeline(desc);
-                device_->DestroyShader(shader);
             }
         }
     }
     if (writer_audit && !ensureWriterPipeline()) {
         // Keep the failure explicit.  The caller must not silently fall back
         // to the production three-RT pipeline for an audit run.
-        return false;
+        return fail();
     }
     if (geometry_audit && !ensureGeometryPipeline()) {
         // Keep the geometry witness request fail-closed.  The caller must not
         // silently bind the four MRTs to the production or writer-only PSO.
-        return false;
+        return fail();
     }
 
     for (u32 f = 0; f < kCardCaptureFrameCopies * kCardCaptureSlots; ++f) {
+        slots = f + 1;
         rhi::BufferDesc visDesc{};
         visDesc.size = (u64)max_clusters * 4;  // u32 per visible cluster
         visDesc.type = rhi::BufferType::Structured;
@@ -5913,7 +5923,7 @@ bool GPUDrivenDrawPipeline::InitializeCardCaptureResources(u32 max_clusters,
             card_capture_indirect_buffer_[f] == rhi::handles::INVALID_RESOURCE ||
             card_capture_params_buffer_[f] == rhi::handles::INVALID_RESOURCE ||
             card_capture_ds_[f] == rhi::handles::INVALID_DESCRIPTOR_SET) {
-            return false;
+            return fail();
         }
     }
 
@@ -5922,8 +5932,11 @@ bool GPUDrivenDrawPipeline::InitializeCardCaptureResources(u32 max_clusters,
 }
 
 void GPUDrivenDrawPipeline::ShutdownCardCaptureResources() {
-    if (!card_capture_initialized_ || !device_) return;
-    for (u32 f = 0; f < kCardCaptureFrameCopies * kCardCaptureSlots; ++f) {
+    if (card_capture_initialized_ && device_) ReleaseCardCaptureResources(kCardCaptureFrameCopies * kCardCaptureSlots);
+}
+
+void GPUDrivenDrawPipeline::ReleaseCardCaptureResources(u32 slots) {
+    for (u32 f = 0; f < slots; ++f) {
         if (card_capture_visible_buffer_[f] != rhi::handles::INVALID_RESOURCE)
             device_->DestroyBuffer(card_capture_visible_buffer_[f]);
         if (card_capture_indirect_buffer_[f] != rhi::handles::INVALID_RESOURCE)
@@ -5945,6 +5958,10 @@ void GPUDrivenDrawPipeline::ShutdownCardCaptureResources() {
         device_->DestroyPipeline(card_capture_writer_pipeline_);
     if (card_capture_geometry_pipeline_ != rhi::handles::INVALID_PIPELINE)
         device_->DestroyPipeline(card_capture_geometry_pipeline_);
+    for (auto* shader : {&card_capture_vs_, &card_capture_fs_, &card_surface_fs_}) {
+        if (*shader != rhi::handles::INVALID_SHADER) device_->DestroyShader(*shader);
+        *shader = rhi::handles::INVALID_SHADER;
+    }
     if (card_capture_layout_ != rhi::handles::INVALID_PIPELINE_LAYOUT)
         device_->DestroyPipelineLayout(card_capture_layout_);
     if (card_capture_set_layout_ != rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT)
@@ -5957,6 +5974,79 @@ void GPUDrivenDrawPipeline::ShutdownCardCaptureResources() {
     card_capture_initialized_ = false;
     card_capture_writer_initialized_ = false;
     card_capture_geometry_initialized_ = false;
+}
+
+u32 GPUDrivenDrawPipeline::CardSlotCapacity(u32 slot) const {
+    u64 bytes = 0;
+    u32 capacity = card_capture_max_clusters_;
+    if (!device_->GetBufferByteSize(card_capture_visible_buffer_[slot], bytes))
+        return IsBatchingEnabled() ? 0 : capacity;
+    return static_cast<u32>(std::min<u64>(capacity, bytes / sizeof(u32)));
+}
+
+u64 GPUDrivenDrawPipeline::CardCaptureCapacity(u32 frame, u32 upperBound) const {
+    if (!card_capture_initialized_) return 0;
+    const u32 first = (frame % kCardCaptureFrameCopies) * kCardCaptureSlots;
+    u64 capacity = 0;
+    for (u32 i = 0; i < kCardCaptureSlots && capacity < upperBound; ++i) {
+        const u32 size = CardSlotCapacity(first + i);
+        if (!size) break;
+        capacity += size;
+    }
+    return capacity;
+}
+
+template<class Visit>
+void GPUDrivenDrawPipeline::VisitCardClusters(const RenderSceneSnapshot& scene_snapshot,
+                                              const math::m4x4& view_proj, u32 owning_instance_id,
+                                              bool owner_only, Visit visit) const {
+    const auto& instances = scene_snapshot.GetInstanceData();
+    if (cpu_meshlet_cache_.empty() || (owner_only && owning_instance_id >= instances.size())) return;
+    // --- CPU cull: meshlet world spheres vs the card's view frustum
+    // (ortho box encoded in view*proj — ExtractFrustumPlanes works for both).
+    math::v4 frustumPlanes[6];
+    ExtractFrustumPlanes(view_proj, frustumPlanes);
+
+    auto sphereVsFrustum = [&](const math::v3& center, float radius) -> bool {
+        for (int i = 0; i < 6; ++i) {
+            float dist = frustumPlanes[i].x*center.x + frustumPlanes[i].y*center.y +
+                         frustumPlanes[i].z*center.z + frustumPlanes[i].w;
+            if (dist < -radius) return false;
+        }
+        return true;
+    };
+
+    const auto* meshlets = cpu_meshlet_cache_.data();
+    const u32 end = owner_only ? owning_instance_id + 1 : static_cast<u32>(instances.size());
+    for (u32 instIdx = owner_only ? owning_instance_id : 0; instIdx < end; ++instIdx) {
+        const auto& inst = instances[instIdx];
+        if (!sphereVsFrustum(inst.bounds_center, inst.bounds_radius)) continue;
+        const float instScale = BoundingSphereScale(inst.world_matrix);
+        for (u32 c = 0; c < inst.cluster_count; ++c) {
+            u32 globalIdx = inst.cluster_start + c;
+            if (globalIdx >= cpu_cluster_meshlets_.size()) continue;
+            const u32 meshletId = cpu_cluster_meshlets_[globalIdx];
+            if (meshletId >= cpu_meshlet_cache_.size()) continue;
+            const auto& meshlet = meshlets[meshletId];
+            math::v3 localCenter{meshlet.center[0], meshlet.center[1], meshlet.center[2]};
+            math::v4 worldCenter4 = inst.world_matrix *
+                math::v4{localCenter.x, localCenter.y, localCenter.z, 1.0f};
+            if (!sphereVsFrustum(math::v3{worldCenter4.x, worldCenter4.y, worldCenter4.z},
+                                 meshlet.radius * instScale)) continue;
+            visit(globalIdx, inst.material_id);
+        }
+    }
+}
+
+GPUDrivenDrawPipeline::CardCaptureReceipt GPUDrivenDrawPipeline::MeasureCardCapture(
+    const RenderSceneSnapshot& snapshot, const math::m4x4& viewProjection, u32 owner,
+    bool ownerOnly, u64 capacity) const {
+    CardCaptureReceipt result{};
+    result.capacity = capacity;
+    VisitCardClusters(snapshot, viewProjection, owner, ownerOnly, [&](u32 cluster, u32) {
+        if (result.requiredClusters++ == capacity) result.firstMissingCluster = cluster;
+    });
+    return result;
 }
 
 bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_buffer,
@@ -6032,21 +6122,6 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
     // CPU upload for a future frame never races this frame's GPU reads.
     const u32 first = (frame_index % kCardCaptureFrameCopies) * kCardCaptureSlots + first_slot;
 
-    // --- CPU cull: meshlet world spheres vs the card's view frustum
-    // (ortho box encoded in view*proj — ExtractFrustumPlanes works for both).
-    math::m4x4 view_proj = proj * view;
-    math::v4 frustumPlanes[6];
-    ExtractFrustumPlanes(view_proj, frustumPlanes);
-
-    auto sphereVsFrustum = [&](const math::v3& center, float radius) -> bool {
-        for (int i = 0; i < 6; ++i) {
-            float dist = frustumPlanes[i].x*center.x + frustumPlanes[i].y*center.y +
-                         frustumPlanes[i].z*center.z + frustumPlanes[i].w;
-            if (dist < -radius) return false;
-        }
-        return true;
-    };
-
     // Reserve contiguous scratch slots lazily. A short slot cannot borrow
     // padding or consume the next card's descriptors. Count the full demand
     // even on rejection, without allocating beyond this recording's budget.
@@ -6055,52 +6130,27 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
     bool visibleSurface = false;
     utl::vector<u32> visibleClusters;
     visibleClusters.reserve(std::min(card_capture_max_clusters_, scene_snapshot.GetClusterRefCount()));
-    {
-        const auto& instances = scene_snapshot.GetInstanceData();
-        if (!cpu_meshlet_cache_.empty()) {
-            const auto* meshlets = cpu_meshlet_cache_.data();
-            for (u32 instIdx = 0; instIdx < instances.size(); ++instIdx) {
-                const auto& inst = instances[instIdx];
-                // [Phase 3 实验项]（PRIMAL_SC_CAPTURE_OWNER=1）：只提交
-                // owning 实例的 cluster——贴面卡（Phase 1 v2 布局）语义下
-                // "卡片负责的表面 = owning 表面"，近邻遮挡物不再抢深度。
-                if (owner_only && instIdx != owning_instance_id) continue;
-                if (!sphereVsFrustum(inst.bounds_center, inst.bounds_radius)) continue;
-                const float instScale = BoundingSphereScale(inst.world_matrix);
-                const size_t firstVisible = visibleClusters.size();
-                for (u32 c = 0; c < inst.cluster_count; ++c) {
-                    u32 globalIdx = inst.cluster_start + c;
-                    if (globalIdx >= cpu_cluster_meshlets_.size()) continue;
-                    const u32 meshletId = cpu_cluster_meshlets_[globalIdx];
-                    if (meshletId >= cpu_meshlet_cache_.size()) continue;
-                    const auto& meshlet = meshlets[meshletId];
-                    math::v3 localCenter{meshlet.center[0], meshlet.center[1], meshlet.center[2]};
-                    math::v4 worldCenter4 = inst.world_matrix *
-                        math::v4{localCenter.x, localCenter.y, localCenter.z, 1.0f};
-                    if (!sphereVsFrustum(math::v3{worldCenter4.x, worldCenter4.y, worldCenter4.z},
-                                         meshlet.radius * instScale)) continue;
-                    if (receipt.requiredClusters == receipt.capacity && pageCount < available_slots) {
-                        u64 bytes = 0;
-                        u32 capacity = card_capture_max_clusters_;
-                        if (device_->GetBufferByteSize(card_capture_visible_buffer_[first + pageCount], bytes))
-                            capacity = static_cast<u32>(std::min<u64>(capacity, bytes / sizeof(u32)));
-                        if (!capacity) return false;
-                        receipt.capacity += capacity;
-                        ++pageCount;
-                    }
-                    if (++receipt.requiredClusters > receipt.capacity) {
-                        if (receipt.firstMissingCluster == 0xFFFFFFFFu)
-                            receipt.firstMissingCluster = globalIdx;
-                        continue;
-                    }
-                    ++pageSizes[pageCount - 1];
-                    visibleClusters.push_back(globalIdx);
-                }
-                if (surface && !visibleSurface && visibleClusters.size() != firstVisible)
-                    visibleSurface = bool(GetWorldSurfaceSource(inst.material_id));
+    u32 lastMaterial = 0;
+    VisitCardClusters(scene_snapshot, proj * view, owning_instance_id, owner_only,
+                      [&](u32 globalIdx, u32 material) {
+        if (receipt.requiredClusters == receipt.capacity && pageCount < available_slots) {
+            const u32 capacity = CardSlotCapacity(first + pageCount);
+            if (capacity) {
+                receipt.capacity += capacity;
+                ++pageCount;
             }
         }
-    }
+        if (++receipt.requiredClusters > receipt.capacity) {
+            if (receipt.firstMissingCluster == 0xFFFFFFFFu) receipt.firstMissingCluster = globalIdx;
+            return;
+        }
+        if (surface && !visibleSurface && (visibleClusters.empty() || material != lastMaterial)) {
+            visibleSurface = bool(GetWorldSurfaceSource(material));
+            lastMaterial = material;
+        }
+        ++pageSizes[pageCount - 1];
+        visibleClusters.push_back(globalIdx);
+    });
 
     if (!receipt.requiredClusters) return true;
     if (receipt.requiredClusters > receipt.capacity) return false;

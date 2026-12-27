@@ -179,6 +179,8 @@ public:
         return index < 4 ? geometry_witness_[index] : rhi::handles::INVALID_RESOURCE;
     }
     bool IsGeometryWitnessInUAV() const { return geometry_witness_in_uav_; }
+    enum class CardBudget { Ready, Insufficient, Unavailable };
+    CardBudget CheckCardBudget(const RenderSceneSnapshot& snapshot, u32 frame, u64 immutableSceneEpoch) const;
     void AddCardCapturePasses(rendergraph::RenderGraph& graph,
                               const RenderSceneSnapshot& scene_snapshot,
                               u32 current_frame_index, u64 immutableSceneEpoch = 0,

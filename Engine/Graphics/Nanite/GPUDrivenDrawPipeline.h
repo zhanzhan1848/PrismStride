@@ -379,6 +379,12 @@ public:
         u32 pages{};    // Published only after the complete face has been recorded.
         bool drewSurface{};
     };
+    // Stop once even an unculled view would fit. Only tighter budgets
+    // need an exact count against the card frustum before frame recording.
+    u64 CardCaptureCapacity(u32 frame, u32 upperBound) const;
+    CardCaptureReceipt MeasureCardCapture(const RenderSceneSnapshot& snapshot,
+                                          const math::m4x4& viewProjection, u32 owner,
+                                          bool ownerOnly, u64 capacity) const;
     bool ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_buffer,
                                 const RenderSceneSnapshot& scene_snapshot,
                                 const math::m4x4& view,
@@ -812,7 +818,15 @@ private:
     bool card_capture_initialized_{false};
     bool card_capture_writer_initialized_{false};
     bool card_capture_geometry_initialized_{false};
+    void ReleaseCardCaptureResources(u32 slots);
+    u32 CardSlotCapacity(u32 slot) const;
+    template<class Visit>
+    void VisitCardClusters(const RenderSceneSnapshot& snapshot, const math::m4x4& viewProjection,
+                           u32 owner, bool ownerOnly, Visit visit) const;
     u32 card_capture_max_clusters_{0};
+    rhi::ShaderHandle card_capture_vs_{rhi::handles::INVALID_SHADER};
+    rhi::ShaderHandle card_capture_fs_{rhi::handles::INVALID_SHADER};
+    rhi::ShaderHandle card_surface_fs_{rhi::handles::INVALID_SHADER};
     rhi::PipelineHandle card_capture_pipeline_{rhi::handles::INVALID_PIPELINE};
     rhi::PipelineHandle card_capture_writer_pipeline_{rhi::handles::INVALID_PIPELINE};
     rhi::PipelineHandle card_capture_geometry_pipeline_{rhi::handles::INVALID_PIPELINE};

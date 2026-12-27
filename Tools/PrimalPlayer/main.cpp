@@ -401,6 +401,7 @@ void          DestroyRenderTarget(std::uint64_t handle);
 std::uint32_t DebugReadRenderTarget(std::uint64_t target_handle, void* out_buffer,
                                     std::uint64_t buffer_size);
 int           SaveRenderTargetAsPng(std::uint64_t target_handle, const char* path);
+std::uint32_t PipelineCardBudgetDeferred(void);
 std::uint32_t PipelineRenderFrame(std::uint64_t target_handle, std::uint32_t camera_id,
                                   std::uint32_t surface_id);
 std::uint32_t PipelineRenderFrameRWCB(std::uint64_t target_handle, std::uint32_t camera_id,
@@ -4232,9 +4233,18 @@ extern "C" int player_main(int argc, char** argv)
         }
         const auto renderStart = budgetStamp();
         const auto stageRenderStart = player_stage::enabled() ? player_stage::now() : 0;
-        const bool rendered = (useSceneCamera
-            ? PipelineRenderFrameForSceneCamera(target, camera_id, surface_id, camera.entity_id)
-            : render(target, camera_id, surface_id)) != 0;
+        const auto renderFrame = [&] {
+            return (useSceneCamera
+                ? PipelineRenderFrameForSceneCamera(target, camera_id, surface_id, camera.entity_id)
+                : render(target, camera_id, surface_id)) != 0;
+        };
+        bool rendered = renderFrame();
+        // One retry before presentation, without advancing input or simulation.
+        // A persistent shortage still fails the frame and remains observable.
+        if (!rendered && PipelineCardBudgetDeferred()) {
+            PRIMAL_LOG_STREAM(Warn, "Player") << "Retrying deferred frame " << rendered_frames + 1;
+            rendered = renderFrame();
+        }
         const auto stageRenderEnd = player_stage::enabled() ? player_stage::now() : 0;
         int blit_ok = -1;
         if (rendered && windowed) {

@@ -1227,7 +1227,7 @@ bool StandardRenderPipeline::TryShutdown() {
     requires_recording_rebuild_ = false;
     recorded_temporal_ = false;
     recorded_nanite_draw_ = nullptr;
-    geometry_frame_deferred_ = scene_reset_pending_ = false;
+    geometry_frame_deferred_ = card_budget_deferred_ = scene_reset_pending_ = false;
     last_bound_scene_id_ = 0;
     current_scene_ = nullptr;
     device_ = nullptr;
@@ -3364,9 +3364,11 @@ bool StandardRenderPipeline::PrepareBakeScene(baking::CollectedBakeScene& collec
     return true;
 }
 
-// 异步烘焙的主线程消费钩：worker 烘毕后 release 置位 + 写路径；此处
-//（渲染帧 lmMutex 站点，主线程）acquire 消费并 LoadLightmap——GPU 上传
-// 不跨线程。幂等（exchange）。
+bool StandardRenderPipeline::LightmapExclusive() const {
+    return lightmap_module_ && lightmap_module_->IsActive() && !std::getenv("PRIMAL_LIGHTMAP_COEXIST");
+}
+
+// Consume the worker's published path on the render thread, before preflight.
 void StandardRenderPipeline::ConsumePendingLightmapLoad() {
     if (pendingAsyncLightmapLoad_.exchange(false, std::memory_order_acq_rel)) {
         if (lightmap_module_ && lightmap_module_->LoadLightmap(pendingAsyncLightmapPath_)) {
@@ -4044,7 +4046,7 @@ void StandardRenderPipeline::ShutdownLumenPasses() {
 // Per-frame Update
 // ============================================================================
 
-bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view) {
+bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view, bool lightingGraph) {
     // === Phase 3: ECS Camera → RenderView 同步 ===
     // 在读 view.GetViewMatrix() 之前先让 ECS Camera 组件覆盖 RenderView 的矩阵。
     // 如果场景里没有 Camera entity，SyncCamerasFromECS no-op，view 保留上游 caller
@@ -4683,6 +4685,13 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
         }
     }
 
+    // Resolve the baked-lighting path once, before deciding whether this
+    // view needs Surface Cache scratch. A deferred frame never builds a graph.
+    if (lightingGraph && !(editor_mode_ && forward_renderer_) && lightmap_module_) {
+        ConsumePendingLightmapLoad();
+        lightmap_module_->UpdateFrame(scene);
+    }
+
     batch_main_view_ = false;
     if (!(editor_mode_ && forward_renderer_) && culling_pipeline_ && scene_snapshot_ && gpuDraw.IsInitialized()) {
         // Each enabled view needs its own complete list. Never turn off a
@@ -4697,6 +4706,13 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                 culling_pipeline_->CanBatch(*scene_snapshot_);
         }
         if (!batch_main_view_ && !culling_pipeline_->FitsDispatch(*scene_snapshot_)) return false;
+        if (lightingGraph && gpuDraw.IsBatchingEnabled() && surface_cache_pass_ && !LightmapExclusive()) {
+            const u64 epoch = world_bounce_reference_.ReusesStaticInputs() && world_bounce_material_signature_
+                ? surface_scene_epoch_ : 0;
+            const auto budget = surface_cache_pass_->CheckCardBudget(*scene_snapshot_, static_cast<u32>(frameCount_), epoch);
+            card_budget_deferred_ = budget == lumen::SurfaceCachePass::CardBudget::Insufficient;
+            if (budget != lumen::SurfaceCachePass::CardBudget::Ready) return false;
+        }
     }
 
     LatchFrameCamera(candidateView, view.GetProjectionMatrix(), candidatePosition);
@@ -5897,12 +5913,7 @@ void StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
     // render pass 放开仍死）。并存态零影响（不挂 flush，v2 图形状原样）。
     // 零影响不变式：无烘焙场景 IsActive=false ⇒ lmMutex=false ⇒ Lumen 照常。
     // ========================================================================
-    const bool lmMutex = [&] {
-        if (!lightmap_module_) return false;
-        ConsumePendingLightmapLoad();  // 异步烘焙页回主线程加载（GPU 不跨线程）
-        if (current_scene_) lightmap_module_->UpdateFrame(*current_scene_);
-        return lightmap_module_->IsActive() && std::getenv("PRIMAL_LIGHTMAP_COEXIST") == nullptr;
-    }();
+    const bool lmMutex = LightmapExclusive();
 
     // ========================================================================
     // Step 4.5: Volume (Froxel Fog or Ray March)
@@ -7987,7 +7998,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
 {
     cpu_stall_audit::Scope cpuRender("render.with_command_buffer");
     recorded_voxelization_ = false;
-    geometry_frame_deferred_ = false;
+    geometry_frame_deferred_ = card_budget_deferred_ = false;
     debug_view_drawn_ = false;
     indirect_drawn_ = false;
     sc_pass_available_this_frame_ = false;
@@ -8757,9 +8768,16 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         target_height_ = targetDesc.size.y;
     }
 
+    auto& gpuDraw = nanite::GPUDrivenDrawPipeline::Get();
+    const bool sdfView = !strict_debug_capture_ && sdf_visualization_enabled_ &&
+        sdf_viz_module_ && sdf_viz_module_->IsInitialized();
+    const bool neuralView = !strict_debug_capture_ && neural_debug_enabled_ &&
+        neural_debug_module_ && neural_debug_module_->IsInitialized();
+    const bool wants_gbuffer = gpuDraw.GetRenderMode() != nanite::GPURenderMode::VisibilityBufferOnly;
+    const bool deferredView = wants_gbuffer && deferred_module_ && final_blit_module_;
     {
         cpu_stall_audit::Scope phase("render.update_per_frame");
-        geometry_frame_deferred_ = !UpdatePerFrame(scene, view);
+        geometry_frame_deferred_ = !UpdatePerFrame(scene, view, deferredView && !sdfView && !neuralView);
         if (geometry_frame_deferred_) return;
     }
     if (world_lights_enabled_) RefreshLightingHistory();
@@ -8804,17 +8822,10 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     }
 
     recorded_temporal_ = true;
-    auto& gpuDraw = nanite::GPUDrivenDrawPipeline::Get();
     if (gpuDraw.IsInitialized() && scene_snapshot_) gpuDraw.UpdateMergedSkinning(*scene_snapshot_);
 
     // RWCB records the GBuffer immediately, before building the postprocess
     // graph. Select this draw's jitter here, including the first replay frame.
-    const bool sdfView = !strict_debug_capture_ && sdf_visualization_enabled_ &&
-        sdf_viz_module_ && sdf_viz_module_->IsInitialized();
-    const bool neuralView = !strict_debug_capture_ && neural_debug_enabled_ &&
-        neural_debug_module_ && neural_debug_module_->IsInitialized();
-    const bool wants_gbuffer = gpuDraw.GetRenderMode() != nanite::GPURenderMode::VisibilityBufferOnly;
-    const bool deferredView = wants_gbuffer && deferred_module_ && final_blit_module_;
     const bool legacyPostRWCB = std::getenv("PRIMAL_LEGACY_POST") != nullptr;
     const bool taaOffRWCB = std::getenv("TAA_OFF") != nullptr;
 
@@ -9161,12 +9172,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         // 以 deferred 直射输出为底图、UV pass 后追加编码器切换 flush
         //（FrameInputs::encoder_flush）。PRIMAL_LIGHTMAP_COEXIST=1 保留并存
         // 旧形态作 A/B 诊断。UpdateFrame 幂等。
-        const bool lmMutex = [&] {
-            if (!lightmap_module_) return false;
-            ConsumePendingLightmapLoad();  // 异步烘焙页回主线程加载（GPU 不跨线程）
-            if (current_scene_) lightmap_module_->UpdateFrame(*current_scene_);
-            return lightmap_module_->IsActive() && std::getenv("PRIMAL_LIGHTMAP_COEXIST") == nullptr;
-        }();
+        const bool lmMutex = LightmapExclusive();
 
         // P1-B（sponza-gap-audit §4.2）: 世界空间定点 HDR 探针（RWCB 路径，
         // P3 修订：接入点改挂 TAA 解析后的最终 HDR（hdrCleanRWCB），
@@ -10835,7 +10841,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
         PRIMAL_LOG_STREAM(Error, "Render") << "[SurfaceCache] synchronous Render on a borrowed-command pipeline";
         return;
     }
-    geometry_frame_deferred_ = false;
+    geometry_frame_deferred_ = card_budget_deferred_ = false;
     if (!CanRecordFrame() || !RecoverPendingSubmission()) return;
     if(environment_visibility_module_)environment_visibility_module_->ResetPairReceipt();
     if (gi_gather_module_) { gi_gather_module_->ResetCrossRayPairReceipt(); gi_gather_module_->ResetInstancePayloadReceipt(); gi_gather_module_->ResetEqualBoxReceipt(); gi_gather_module_->ResetGeometryCompactTraversalUsed(); gi_gather_module_->ResetGeometryUpperBVHUsed(); gi_gather_module_->ResetGeometryQueryKernelUsed(); gi_gather_module_->ResetGeometryBoundsFirstUsed(); }
@@ -10866,7 +10872,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     if (settings_dirty_ && !ApplyConfigChanges()) return;
     {
         cpu_stall_audit::Scope phase("render.update_per_frame");
-        geometry_frame_deferred_ = !UpdatePerFrame(scene, view);
+        geometry_frame_deferred_ = !UpdatePerFrame(scene, view, true);
         if (geometry_frame_deferred_) return;
     }
 

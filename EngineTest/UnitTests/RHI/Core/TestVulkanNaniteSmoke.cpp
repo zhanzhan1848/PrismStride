@@ -752,6 +752,8 @@ static TestResult CheckCardCapture(RHIDeviceBase& device, GPUDrivenDrawPipeline&
         GPUDrivenDrawPipeline::CardCaptureReceipt receipt;
         const u32 slots = i >= 3 ? 2u : 1u;
         const u32 first = GPUDrivenDrawPipeline::kCardCaptureSlots - slots;
+        const auto planned = draw.MeasureCardCapture(snap, projection * view, i == 2 ? 1u : 0u,
+                                                     ownerOnly, draw.CardCaptureCapacity(0, slots * 2));
         const bool captured = draw.ExecuteCardCapturePass(cmd, snap, view, projection,
             v4{0, 0, 5, 1}, v4{0, 0, -1, 0}, 0.1f, 100.0f,
             first, slots, receipt, 0, 0, 0, W,
@@ -759,6 +761,9 @@ static TestResult CheckCardCapture(RHIDeviceBase& device, GPUDrivenDrawPipeline&
         TEST_ASSERT(captured == (i != 1) && receipt.requiredClusters == (ownerOnly ? 3u : 6u) &&
                     receipt.capacity == slots * (i == 4 ? 2u : 3u) && receipt.pages == (i == 1 ? 0u : slots),
                     "Only complete card captures consume slots");
+        TEST_ASSERT(planned.requiredClusters == receipt.requiredClusters && planned.capacity == receipt.capacity &&
+                    planned.firstMissingCluster == receipt.firstMissingCluster && planned.pages == 0,
+                    "Preflight agrees with the draw and publishes no page");
         if (!captured) TEST_ASSERT(receipt.firstMissingCluster == 3, "First cluster on missing page");
         BufferTextureCopyRegion region{};
         region.bufferOffset = i * sizeof(frames[0]);

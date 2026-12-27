@@ -3154,6 +3154,133 @@ void SurfaceCachePass::CreatePipelines() {
 // ============================================================================
 
 // ============================================================================
+namespace {
+struct CardCaptureCamera {
+    math::m4x4 view, proj;
+    math::v3 center, fwd;
+    f32 nearDepth, captureFar;
+
+    bool Set(const SurfaceCacheCard& card) {
+        const u32 axis = card.axis_direction & 0xFFu;
+        const u32 dir  = (card.axis_direction >> 8u) & 0xFFu;
+
+        math::v3 up;
+        float hu = 0.0f, hv = 0.0f, halfAxis = 0.0f;
+        // A3: worldToCardUV reads u from a fixed card-local axis
+        // (axis0:+y, axis1:+x, axis2:+x) while LookAt's right =
+        // cross(fwd, up) flips with dir. For the three combos where
+        // right lands on −local_u, mirror the ortho horizontally so
+        // the captured atlas matches the lookup convention. Capture shaders
+        // orient two-sided normals toward the card eye, independently
+        // of the mirrored raster winding (culling is disabled).
+        bool mirror_u = false;
+        if (axis == 0u) {
+            fwd = math::v3{dir > 0u ? 1.0f : -1.0f, 0.0f, 0.0f};
+            up  = math::v3{0.0f, 0.0f, -1.0f};
+            hu = card.extent.y; hv = card.extent.z; halfAxis = card.extent.x;
+            mirror_u = (dir == 0u);
+        } else if (axis == 1u) {
+            fwd = math::v3{0.0f, dir > 0u ? 1.0f : -1.0f, 0.0f};
+            up  = math::v3{0.0f, 0.0f, -1.0f};
+            hu = card.extent.x; hv = card.extent.z; halfAxis = card.extent.y;
+            mirror_u = (dir > 0u);
+        } else {
+            fwd = math::v3{0.0f, 0.0f, dir > 0u ? 1.0f : -1.0f};
+            up  = math::v3{0.0f, -1.0f, 0.0f};
+            hu = card.extent.x; hv = card.extent.y; halfAxis = card.extent.z;
+            mirror_u = (dir == 0u);
+        }
+        if (hu <= 0.0f || hv <= 0.0f || halfAxis <= 0.0f) return false;
+
+        center = {card.center.x, card.center.y, card.center.z};
+        const math::v3 at = center + fwd;
+        view = rhimath::CreateLookAtMatrix(center, at, up);
+        // [R2.1 2026-09-20] 捕获近平面参数化：PRIMAL_SC_CAPTURE_NEAR
+        //（默认 0.05 = 历史校准值，逐位现行为）。near 只控制光栅化
+        // 裁剪（存储的 axis-depth 与 near 解耦——机制排查见
+        // Docs/2026-09-20-sc-capture-near-plane-mechanism.md）；
+        // near<0.05 实验须同时开捕获端 min-depth 无效化（同文档 §4）。
+        nearDepth = CardCaptureNear();
+        captureFar = 2.0f * halfAxis * rhi::card_surface_identity::CaptureFarScale + rhi::card_surface_identity::CaptureFarBias;
+        proj = rhimath::CreateOrthographicMatrix(
+            mirror_u ? hu : -hu, mirror_u ? -hu : hu, -hv, hv,
+            nearDepth, captureFar);
+        return true;
+    }
+};
+
+bool QualifiedCards(RHIPlatform platform, bool worldLights) {
+    return ((platform == RHIPlatform::Vulkan || platform == RHIPlatform::D3D12) && !LegacySurfacePolicy()) ||
+           MetalQualifiedSurface(platform, worldLights);
+}
+
+bool PriorityCapture() {
+    static const bool enabled = [] {
+        const char* e = std::getenv("PRIMAL_SC_PRIORITY");
+        return e && e[0] == '1';
+    }();
+    return enabled;
+}
+
+bool CaptureOwnerOnly() {
+    static const bool enabled = [] {
+        const char* e = std::getenv("PRIMAL_SC_CAPTURE_OWNER");
+        return !e || e[0] != '0';
+    }();
+    return enabled;
+}
+
+constexpr u32 kCardPageClusters = 1u << 20;
+} // namespace
+
+SurfaceCachePass::CardBudget SurfaceCachePass::CheckCardBudget(
+    const RenderSceneSnapshot& snapshot, u32 frame, u64 immutableSceneEpoch) const {
+    const u32 count = card_generator_.GetCardCount();
+    if (!card_view_enabled_ || !initialized_ || !count || !snapshot.GetClusterRefCount()) return CardBudget::Ready;
+    auto& draw = nanite::GPUDrivenDrawPipeline::Get();
+
+    // Normally a single slot covers the entire scene. For a tight budget,
+    // reject only a face that cannot fit even a fresh frame. A face that
+    // exceeds the *remaining* slots is still handled by normal scheduling.
+    u64 capacity = draw.CardCaptureCapacity(frame, snapshot.GetClusterRefCount());
+    if (capacity >= snapshot.GetClusterRefCount()) return CardBudget::Ready;
+    const bool qualified = QualifiedCards(device_->GetPlatform(), world_lights_);
+    const bool ownerOnly = (qualified || CaptureOwnerOnly());
+    const bool reuse = immutableSceneEpoch && material_reuse_epoch_ == immutableSceneEpoch &&
+        SurfaceAtlasCurrent() && qualified && !source_writer_audit_requested_ && !geometry_audit_requested_;
+    const auto& instances = snapshot.GetInstanceData();
+    const auto& cards = card_generator_.GetCards();
+    bool checkedGeometry = false;
+    const u32 start = PriorityCapture() && card_view_cursor_ ? card_view_cursor_ - 1 : card_view_cursor_;
+    for (u32 i = 0; i < count; ++i) {
+        const u32 index = (start + i) % count;
+        const auto& card = cards[index];
+        if (!card.resolution || (card._pad1[1] & 1u)) continue;
+        if (reuse && index < material_card_captured_.size() &&
+            material_card_captured_[index].capture != Uncaptured) continue;
+        const u32 owner = card.mesh_instance_id;
+        if (ownerOnly && owner < instances.size() && instances[owner].cluster_count <= capacity) continue;
+        CardCaptureCamera camera;
+        if (!camera.Set(card)) continue;
+        if (!draw.IsCardCaptureReady()) {
+            if (!draw.InitializeCardCaptureResources(kCardPageClusters)) return CardBudget::Unavailable;
+            capacity = draw.CardCaptureCapacity(frame, snapshot.GetClusterRefCount());
+            if (capacity >= snapshot.GetClusterRefCount()) return CardBudget::Ready;
+        }
+        if (!checkedGeometry) {
+            if (!draw.GetCullingMeshletCount(snapshot)) return CardBudget::Unavailable;
+            checkedGeometry = true;
+        }
+        const auto result = draw.MeasureCardCapture(snapshot, camera.proj * camera.view, owner, ownerOnly, capacity);
+        if (result.requiredClusters <= capacity) continue;
+        PRIMAL_LOG_STREAM(Error, "Render") << "[CardCapture] deferred before recording"
+            << " card=" << index << " owner=" << owner << " required=" << result.requiredClusters
+            << " capacity=" << capacity << " first_missing=" << result.firstMissingCluster << std::endl;
+        return CardBudget::Insufficient;
+    }
+    return CardBudget::Ready;
+}
+
 // T8.12: Card-view capture — renders a rotating batch of cards from their own
 // orthographic views directly into the atlas pages. Replaces the camera-bound
 // screen-space gather when SC_CARDVIEW=1. Each card entry IS one face (the
@@ -3186,26 +3313,8 @@ void SurfaceCachePass::AddCardCapturePasses(
         return;
     }
 
-    // [WRC 计划 Stream D1]（PRIMAL_SC_PRIORITY=1）：卡片重要性打分 + Top-K
-    // 替换轮转游标。静态局部定义（文件内 AddPass 侧同读）。
-    static const bool kScPriorityCapture = [] {
-        const char* e = std::getenv("PRIMAL_SC_PRIORITY");
-        return e && e[0] == '1';
-    }();
-
-    // [SC 卡片 Lumen 对齐 Phase 3 实验项 → SC per-mesh 计划 P2 生产约束]
-    // （PRIMAL_SC_CAPTURE_OWNER，默认开；=0 回滚旧全场景写入路径）：
-    // capture 只提交 owning 实例的 cluster。计划 §3.2"owner-only 不能仅作为
-    // 诊断开关；最终生产路径必须建立不可绕过的约束"——静态卡已由离线页
-    // 供给（合成后跳过 capture），本约束管住剩余 fallback 卡的运行时捕获；
-    // 外来几何的 albedo/normal/depth 从此无法进入任何卡片。
-    static const bool kScCaptureOwnerOnly = [] {
-        const char* e = std::getenv("PRIMAL_SC_CAPTURE_OWNER");
-        return !e || e[0] != '0';   // 默认 ON；"0" 显式回滚
-    }();
-
     auto& gpuDraw = nanite::GPUDrivenDrawPipeline::Get();
-    if (!gpuDraw.InitializeCardCaptureResources(1u << 20,
+    if (!gpuDraw.InitializeCardCaptureResources(kCardPageClusters,
                                                 source_writer_audit_requested_,
                                                 geometry_audit_requested_)) {
         if (source_writer_audit_requested_) {
@@ -3260,8 +3369,7 @@ void SurfaceCachePass::AddCardCapturePasses(
     const u32 total = card_generator_.GetCardCount();
     if (total == 0) return;
 
-    const bool qualified = ((device_->GetPlatform() == RHIPlatform::Vulkan ||
-                            device_->GetPlatform() == RHIPlatform::D3D12) && !LegacySurfacePolicy() || MetalQualifiedSurface(device_->GetPlatform(), world_lights_));
+    const bool qualified = QualifiedCards(device_->GetPlatform(), world_lights_);
     // Owner-only card rasterization is view independent. A geometry or material change
     // publishes a new scene epoch; an atlas reallocation clears the per-card receipt.
     const bool reuseMaterial = immutableSceneEpoch && qualified && !source_writer_audit_requested_ && !geometry_audit_requested_;
@@ -3295,7 +3403,7 @@ void SurfaceCachePass::AddCardCapturePasses(
                     ctx.Fail();
                     return;
                 }
-                const bool ownerOnly = kScCaptureOwnerOnly && !immutableSceneEpoch &&
+                const bool ownerOnly = CaptureOwnerOnly() && !immutableSceneEpoch &&
                     !source_writer_audit_requested_ && !geometry_audit_requested_;
                 if (!ResetSurfaceAtlas(ctx.cmdBuffer, slot, ownerOnly ? &scene_snapshot : nullptr)) {
                     if (SurfaceAtlasCurrent()) ctx.MarkNoDispatch();
@@ -3395,64 +3503,20 @@ void SurfaceCachePass::AddCardCapturePasses(
                     return;
                 if (geometry_audit_requested_ && !geometry_audit_enabled_)
                     return;
-                // R4: 裸 uint 是 POSIX typedef，MSVC 无此名（C2065/C2086 级联源）→ u32。
-                const u32 axis = card.axis_direction & 0xFFu;
-                const u32 dir  = (card.axis_direction >> 8u) & 0xFFu;
-
-                math::v3 fwd, up;
-                float hu = 0.0f, hv = 0.0f, halfAxis = 0.0f;
-                // A3: worldToCardUV reads u from a fixed card-local axis
-                // (axis0:+y, axis1:+x, axis2:+x) while LookAt's right =
-                // cross(fwd, up) flips with dir. For the three combos where
-                // right lands on −local_u, mirror the ortho horizontally so
-                // the captured atlas matches the lookup convention. Capture shaders
-                // orient two-sided normals toward the card eye, independently
-                // of the mirrored raster winding (culling is disabled).
-                bool mirror_u = false;
-                if (axis == 0u) {
-                    fwd = math::v3{dir > 0u ? 1.0f : -1.0f, 0.0f, 0.0f};
-                    up  = math::v3{0.0f, 0.0f, -1.0f};
-                    hu = card.extent.y; hv = card.extent.z; halfAxis = card.extent.x;
-                    mirror_u = (dir == 0u);
-                } else if (axis == 1u) {
-                    fwd = math::v3{0.0f, dir > 0u ? 1.0f : -1.0f, 0.0f};
-                    up  = math::v3{0.0f, 0.0f, -1.0f};
-                    hu = card.extent.x; hv = card.extent.z; halfAxis = card.extent.y;
-                    mirror_u = (dir > 0u);
-                } else {
-                    fwd = math::v3{0.0f, 0.0f, dir > 0u ? 1.0f : -1.0f};
-                    up  = math::v3{0.0f, -1.0f, 0.0f};
-                    hu = card.extent.x; hv = card.extent.y; halfAxis = card.extent.z;
-                    mirror_u = (dir == 0u);
-                }
-                if (hu <= 0.0f || hv <= 0.0f || halfAxis <= 0.0f) return;
-
-                const math::v3 center{card.center.x, card.center.y, card.center.z};
-                const math::v3 at = center + fwd;
-                const math::m4x4 view = rhimath::CreateLookAtMatrix(center, at, up);
-                // [R2.1 2026-09-20] 捕获近平面参数化：PRIMAL_SC_CAPTURE_NEAR
-                //（默认 0.05 = 历史校准值，逐位现行为）。near 只控制光栅化
-                // 裁剪（存储的 axis-depth 与 near 解耦——机制排查见
-                // Docs/2026-09-20-sc-capture-near-plane-mechanism.md）；
-                // near<0.05 实验须同时开捕获端 min-depth 无效化（同文档 §4）。
-                const f32 nearDepth = CardCaptureNear();
-                const f32 captureFar = 2.0f * halfAxis * rhi::card_surface_identity::CaptureFarScale + rhi::card_surface_identity::CaptureFarBias;
-                const math::m4x4 proj = rhimath::CreateOrthographicMatrix(
-                    mirror_u ? hu : -hu, mirror_u ? -hu : hu, -hv, hv,
-                    nearDepth, captureFar);
-
+                CardCaptureCamera camera;
+                if (!camera.Set(card)) return;
                 nanite::GPUDrivenDrawPipeline::CardCaptureReceipt receipt;
                 const bool captureOk = gpuDraw.ExecuteCardCapturePass(
-                    cmd, scene_snapshot, view, proj,
-                    math::v4{center.x, center.y, center.z, 1.0f},
-                    math::v4{fwd.x, fwd.y, fwd.z, 0.0f},
-                    nearDepth, captureFar,
+                    cmd, scene_snapshot, camera.view, camera.proj,
+                    math::v4{camera.center.x, camera.center.y, camera.center.z, 1.0f},
+                    math::v4{camera.fwd.x, camera.fwd.y, camera.fwd.z, 0.0f},
+                    camera.nearDepth, camera.captureFar,
                     usedSlots, batched ? slots - usedSlots : 1u, receipt,
                     current_frame_index,
                     card.atlas_offset_x, card.atlas_offset_y, card.resolution,
                     albedo_atlas_, normal_atlas_, depth_atlas_, card_view_depth_,
                     /*owning_instance_id=*/card.mesh_instance_id,
-                    /*owner_only=*/(kScCaptureOwnerOnly || qualified),
+                    /*owner_only=*/(qualified || CaptureOwnerOnly()),
                     /*writer_rt=*/source_writer_audit_enabled_ ? source_writer_atlas_ : handles::INVALID_RESOURCE,
                     /*geometry_rt0=*/geometry_audit_enabled_ ? geometry_witness_[0] : handles::INVALID_RESOURCE,
                     /*geometry_rt1=*/geometry_audit_enabled_ ? geometry_witness_[1] : handles::INVALID_RESOURCE,
@@ -3494,7 +3558,7 @@ void SurfaceCachePass::AddCardCapturePasses(
             // [WRC 计划 Stream D1]（PRIMAL_SC_PRIORITY=1）：Top-K 替换轮转
             // 游标——卡片按重要性打分降序取 batch（无相机数据，打分项 =
             // 面积代理 × 新鲜度）；关闭时保留轮转游标逐位不变。
-            if (kScPriorityCapture) {
+            if (PriorityCapture()) {
                 constexpr u32 unseen = 0xFFFFFFFFu;
                 card_capture_last_frame_.resize(total, batched ? unseen : 0u);
                 // In priority mode the rollback-safe cursor is a deferred index
@@ -3570,7 +3634,7 @@ void SurfaceCachePass::AddCardCapturePasses(
                 // materials. The old snapshot no longer certifies that face.
                 if (index < retained_surface_.cards.size())
                     retained_surface_.cards[index].resolution = 0;
-                if (kScPriorityCapture) card_capture_last_frame_[index] = current_frame_index;
+                if (PriorityCapture()) card_capture_last_frame_[index] = current_frame_index;
                 if (!world_lights_) continue;
                 auto& material = material_card_captured_[index];
                 if (material.capture == Uncaptured) {

@@ -24,7 +24,7 @@ struct DeferredCameraProbe {
         const auto epoch = pipeline.surface_scene_epoch_;
         snapshot->MarkFullRebuild();
         pipeline.latest_graphics_fence_ = rhi::handles::INVALID_SYNC;
-        const bool accepted = pipeline.UpdatePerFrame(scene, view);
+        const bool accepted = pipeline.UpdatePerFrame(scene, view, true);
         pipeline.latest_graphics_fence_ = fence;
         const bool deferred = !accepted && snapshot->NeedsFullRebuild() &&
                               epoch == pipeline.surface_scene_epoch_;

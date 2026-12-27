@@ -87,7 +87,7 @@ static float pointToTriangleDistance(
     float vc = d1 * d4 - d3 * d2;
     if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) {
         float v = d1 / (d1 - d3);
-        return length(ap + v * ab);
+        return length(ap - v * ab);
     }
 
     float3 cp = p - c;
@@ -98,7 +98,7 @@ static float pointToTriangleDistance(
     float vb = d5 * d2 - d1 * d6;
     if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) {
         float w = d2 / (d2 - d6);
-        return length(ap + w * ac);
+        return length(ap - w * ac);
     }
 
     float va = d3 * d6 - d5 * d4;
@@ -110,7 +110,7 @@ static float pointToTriangleDistance(
     float denom = 1.0f / (va + vb + vc);
     float v = vb * denom;
     float w = vc * denom;
-    return length(ap + ab * v + ac * w - p);
+    return length(ap - ab * v - ac * w);
 }
 
 // ============================================================================

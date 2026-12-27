@@ -235,8 +235,10 @@ TestResult TestVulkanHZBSystem_Smoke() {
 }
 
 // ============================================================================
-// Test 2: GlobalSDF smoke — DebugFill test seam (bypasses Nanite voxelization)
+// Test 2: GlobalSDF smoke — DebugFill and production Nanite voxelization
 // ============================================================================
+
+static TestResult CheckTriangleSDF(RHIDeviceBase& device);
 
 TestResult TestVulkanGlobalSDF_Smoke() {
     DeviceFixture fx;
@@ -314,6 +316,90 @@ TestResult TestVulkanGlobalSDF_Smoke() {
     // Cleanup.
     fx.base->DestroyBuffer(readback);
     sdf.Shutdown();
+    return CheckTriangleSDF(*fx.base);
+}
+
+// DebugFill bypasses the production triangle distance kernel. Exercise it on
+// one translated right triangle and read only the slice one voxel above it.
+static TestResult CheckTriangleSDF(RHIDeviceBase& device) {
+    auto& sdf = GlobalSDF::Get();
+    GlobalSDFConfig cfg{};
+    cfg.cascade_count = 1;
+    cfg.base_resolution = 16;
+    TEST_ASSERT(sdf.Initialize(&device, cfg), "triangle SDF cascade");
+    const auto& field = sdf.GetCascade(0);
+    const v3 a = field.origin + v3{2.5f, 2.5f, 2.5f};
+    const float xyz[] = {a.x, a.y, a.z, a.x + 4, a.y, a.z, a.x, a.y + 4, a.z};
+    RHIMeshlet mesh{};
+    mesh.vertex_count = 3;
+    mesh.triangle_count = 1;
+    mesh.center[0] = a.x;
+    mesh.center[1] = a.y;
+    mesh.center[2] = a.z;
+    mesh.radius = 4;
+    const u32 vertices[] = {0, 1, 2};
+    const u8 indices[] = {0, 1, 2, 0};
+    const u32 cluster[4]{};
+    InstanceData instance{};
+    instance.world_matrix = make_identity_m4x4();
+    instance.cluster_count = 1;
+    instance.bounds_center = a;
+    instance.bounds_radius = 4;
+
+    std::vector<ResourceHandle> buffers;
+    bool uploaded = true;
+    auto upload = [&](const auto& src) {
+        BufferDesc desc{};
+        desc.size = sizeof(src);
+        desc.type = BufferType::Raw;
+        desc.bindFlags = u32(BufferUsageFlags::Storage);
+        desc.usage = GPUMemoryUsage::Dynamic;
+        auto buffer = device.CreateBuffer(desc);
+        buffers.push_back(buffer);
+        if (buffer == handles::INVALID_RESOURCE || !device.UpdateBufferData(buffer, &src, sizeof(src)))
+            uploaded = false;
+        return buffer;
+    };
+    SDFVoxelizationResources geometry{upload(xyz), upload(mesh), upload(vertices),
+                                      upload(indices), upload(cluster), upload(instance), 1};
+    TEST_ASSERT(uploaded && sdf.InitVoxelization(geometry), "triangle upload and voxelization pipeline");
+    BufferDesc desc{};
+    desc.size = cfg.base_resolution * cfg.base_resolution * sizeof(float);
+    desc.type = BufferType::Raw;
+    desc.memoryUsage = GPUMemoryUsage::Readback;
+    const auto rb = device.CreateBuffer(desc);
+    const auto handle = device.CreateCommandBuffer(CommandQueueType::Graphics);
+    auto* cmd = rhi::GetCommandBuffer(handle);
+    TEST_ASSERT(rb != handles::INVALID_RESOURCE && cmd && cmd->Reset() && cmd->Begin(), "voxelization readback");
+    sdf.DispatchVoxelization(cmd, 0);
+    ResourceBarrier barrier{};
+    barrier.resource = field.sdf_texture;
+    barrier.resourceType = ResourceType::Texture;
+    barrier.beforeState = ResourceState::ShaderResource;
+    barrier.afterState = ResourceState::CopySource;
+    barrier.subresource = 0xFFFFFFFFu;
+    cmd->InsertBarrier(&barrier, 1);
+    BufferTextureCopyRegion slice{};
+    slice.imageSubresource.layerCount = 1;
+    slice.imageOffset = {0, 0, 3};
+    slice.imageExtent = {cfg.base_resolution, cfg.base_resolution, 1};
+    cmd->CopyTextureToBuffer(field.sdf_texture, rb, &slice, 1);
+    cmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Host,
+                       AccessFlag::TransferWrite, AccessFlag::HostRead);
+    TEST_ASSERT(cmd->End() && cmd->Submit(0) && cmd->WaitForCompletion(), "complete voxelization");
+    device.DestroyCommandBuffer(handle);
+    const auto* values = static_cast<const float*>(device.MapBuffer(rb, 0, desc.size));
+    TEST_ASSERT(values, "triangle distance slice");
+    const float ab = values[1 * cfg.base_resolution + 4];
+    const float ac = values[4 * cfg.base_resolution + 1];
+    const float face = values[3 * cfg.base_resolution + 3];
+    device.UnmapBuffer(rb);
+    device.DestroyBuffer(rb);
+    sdf.Shutdown();
+    for (auto buffer : buffers) device.DestroyBuffer(buffer);
+    PRIMAL_LOG_STREAM(Info, "Render") << "[TriangleSDF] AB=" << ab << " AC=" << ac << " face=" << face << std::endl;
+    TEST_ASSERT(std::abs(ab - std::sqrt(2.f)) < 1e-5f && std::abs(ac - std::sqrt(2.f)) < 1e-5f &&
+                std::abs(face - 1.f) < 1e-5f, "distance to the closest edge or triangle interior");
     return TestResult::Passed;
 }
 
@@ -738,6 +824,8 @@ static TestResult TestGPUCullingPageDraw(RHIPlatform platform, DrawFixture mode 
             << (platform == RHIPlatform::Metal ? "metal" : "d3d12")
             << " hardware=1 adapter=" << info.deviceName << std::endl;
     }
+
+    if (batchDraw) TEST_ASSERT(CheckTriangleSDF(*fx.base) == TestResult::Passed, "global SDF triangle");
 
     constexpr u32 W = 64, H = 64;
 

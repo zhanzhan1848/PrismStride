@@ -74,7 +74,7 @@ fn point_to_triangle_distance(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>, c: vec3<
     let vc = d1 * d4 - d3 * d2;
     if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
         let v = d1 / (d1 - d3);
-        return length(ap + v * ab);
+        return length(ap - v * ab);
     }
 
     let cp = p - c;
@@ -85,7 +85,7 @@ fn point_to_triangle_distance(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>, c: vec3<
     let vb = d5 * d2 - d1 * d6;
     if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
         let w = d2 / (d2 - d6);
-        return length(ap + w * ac);
+        return length(ap - w * ac);
     }
 
     let va = d3 * d6 - d5 * d4;
@@ -97,7 +97,7 @@ fn point_to_triangle_distance(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>, c: vec3<
     let denom = 1.0 / (va + vb + vc);
     let v = vb * denom;
     let w = vc * denom;
-    return length(ap + ab * v + ac * w - p);
+    return length(ap - ab * v - ac * w);
 }
 
 @group(0) @binding(0) var sdf_output: texture_storage_3d<r32float, write>;

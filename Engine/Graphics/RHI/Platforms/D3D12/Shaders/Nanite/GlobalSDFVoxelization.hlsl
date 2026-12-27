@@ -124,7 +124,7 @@ float point_to_triangle_distance(float3 p, float3 a, float3 b, float3 c)
     }
     if (_62)
     {
-        return length(_77 + (_75 * (_78 / (_78 - _90))));
+        return length(_77 - (_75 * (_78 / (_78 - _90))));
     }
     float3 _122 = p - c;
     float _123 = dot(_75, _122);
@@ -160,7 +160,7 @@ float point_to_triangle_distance(float3 p, float3 a, float3 b, float3 c)
     }
     if (_68)
     {
-        return length(_77 + (_76 * (_79 / (_79 - _124))));
+        return length(_77 - (_76 * (_79 / (_79 - _124))));
     }
     float _157 = (_90 * _124) - (_123 * _91);
     if (_157 <= 0.0f)
@@ -184,7 +184,7 @@ float point_to_triangle_distance(float3 p, float3 a, float3 b, float3 c)
         return length((b + ((c - b) * ((_91 - _90) / ((_91 - _90) + (_123 - _124))))) - p);
     }
     float _185 = 1.0f / ((_157 + _136) + _103);
-    return length(((_77 + (_75 * (_136 * _185))) + (_76 * (_103 * _185))) - p);
+    return length((_77 - (_75 * (_136 * _185))) - (_76 * (_103 * _185)));
 }
 
 [numthreads(4, 4, 4)]

@@ -12,6 +12,7 @@
 #include "Engine/Graphics/RHI/Core/RHIDevice.h"
 #include "Engine/Graphics/RHI/Core/RHICommand.h"
 #include <memory>
+#include <cstring>
 #include <thread>
 #include <chrono>
 

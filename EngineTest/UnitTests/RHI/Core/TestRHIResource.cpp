@@ -9,6 +9,7 @@
 #include <vector>
 #include <cstdint>
 #include <string>
+#include <cstring>
 #include <cassert>
 #include <atomic>
 #include <memory>

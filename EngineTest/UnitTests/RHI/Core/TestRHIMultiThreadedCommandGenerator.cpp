@@ -14,6 +14,7 @@
 #include "Engine/Graphics/RHI/Core/RHIMultiThreadedCommandGenerator.h"
 #include "Engine/Graphics/RHI/Core/RHIDevice.h"
 #include <chrono>
+#include <cstring>
 #include <thread>
 #include <vector>
 #include <atomic>

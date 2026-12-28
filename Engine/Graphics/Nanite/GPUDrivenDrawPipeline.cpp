@@ -841,6 +841,10 @@ bool GPUDrivenDrawPipeline::BeginWorldMaterials(const std::array<u32, 3>& counts
     if (!device_ || !initialized_ || editor_material_words_.size() < 12 ||
         global_material_data_buffer_ != editor_material_buffer_) return false;
 
+    // Reject unsupported plans before retiring the current arrays and layer limits.
+    constexpr u32 maxTexturesPerRole = 257;
+    if (*std::max_element(counts.begin(), counts.end()) > maxTexturesPerRole) return false;
+
     // Called only before the first injection or after the old world's GPU
     // drain and proxy removal. Content IDs are not reused across reloads.
     for (auto texture : {editor_albedo_array_, editor_normal_array_, editor_orm_array_})
@@ -861,10 +865,6 @@ bool GPUDrivenDrawPipeline::BeginWorldMaterials(const std::array<u32, 3>& counts
     // An empty plan restores the ordinary path on return to an older scene.
     if (counts == std::array<u32, 3>{}) return true;
 
-    // This single-array path covers up to 257 resident images per role.
-    // A larger manifest requires paging, never wrap it into layer zero.
-    constexpr u32 maxTexturesPerRole = 257;
-    if (*std::max_element(counts.begin(), counts.end()) > maxTexturesPerRole) return false;
     for (size_t i = 0; i < counts.size(); ++i) editor_array_layers_[i] = counts[i] + 1;
     content_layers_reserved_ = true;
     return true;
@@ -923,9 +923,10 @@ u32 GPUDrivenDrawPipeline::RegisterContentMaterial(const std::array<u32, 3>& tex
     } else {
         materialId = RegisterEditorMaterial(handles[0], handles[1], handles[2], std::move(surface), flags, layers);
     }
-    // Zero is also the valid untextured default. Once registration was
-    // attempted, a full mask table must not silently select that default.
-    if (!materialId && visibility_config_.player_world_materials && WorldTextureMasksEnabled())
+    // The untextured default returned above is valid. Failed registration
+    // must not replace a planned or masked material with that default.
+    if (!materialId && (content_layers_reserved_ ||
+                        (visibility_config_.player_world_materials && WorldTextureMasksEnabled())))
         return id::invalid_id;
     if (resolved && materialId) {
         if (content_material_textures_.size() <= materialId) content_material_textures_.resize(size_t(materialId) + 1);

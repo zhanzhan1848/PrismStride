@@ -279,13 +279,16 @@ public sealed class SceneRuntimeSynchronizerTests
                 var start = live.First(e => e.Parent == null && e.GetComponent<PrefabInstanceComponent>() == null &&
                     e.GetComponent<EntityMetadata>()?.Tags.Contains(SceneDefaults.PlayerInitTag) == true).GetTransform()!;
                 const float pitch = .065f, height = 1.8f;
-                var distance = height / (.76f * MathF.Tan(MathF.PI / 6f)) - 1f;
+                var frameSlope = .76f * MathF.Tan(MathF.PI / 6f);
+                var distance = height / frameSlope - 1f;
+                var rise = height * 1.11f + MathF.Sin(pitch) * distance;
                 pose = new Transform
                 {
                     PositionX = start.PositionX - MathF.Cos(pitch) * MathF.Sin(start.RotationY) * distance,
                     PositionY = start.PositionY + height * 1.11f + MathF.Sin(pitch) * distance,
                     PositionZ = start.PositionZ - MathF.Cos(pitch) * MathF.Cos(start.RotationY) * distance,
-                    RotationX = pitch, RotationY = start.RotationY
+                    RotationX = MathF.Atan2(rise, MathF.Cos(pitch) * distance) - MathF.Atan(frameSlope),
+                    RotationY = start.RotationY
                 };
             }
             Assert.NotNull(pose);

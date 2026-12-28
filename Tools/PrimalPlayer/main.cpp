@@ -587,14 +587,18 @@ static bool UsesSceneCameraEntry() {
 // observer, not a camera component on the gameplay spawn entity.
 static void FramePlayerStart(ChosenCamera& camera, const RuntimeEntity& start) {
     constexpr float height = 1.8f, pitch = 0.065f, pi = 3.14159265f;
-    const float distance = height / (0.76f * std::tan(pi / 6.f)) - 1.f;
+    const float frameSlope = 0.76f * std::tan(pi / 6.f);
+    const float distance = height / frameSlope - 1.f;
     const float yaw = start.rot[1];
     camera.pos[0] = start.pos[0] - std::cos(pitch) * std::sin(yaw) * distance;
     camera.pos[1] = start.pos[1] + height * 1.11f + std::sin(pitch) * distance;
     camera.pos[2] = start.pos[2] - std::cos(pitch) * std::cos(yaw) * distance;
     // ECS looks along local -Z. The ordinary Player camera looks along +Z.
     const bool ecs = UsesSceneCameraEntry();
-    camera.rot[0] = ecs ? -pitch : pitch;
+    // ECS projects with w = depth + 1. The ordinary lens uses w = depth.
+    // Keep the same eye and tilt down to frame the feet without backing into props.
+    const float rise = height * 1.11f + std::sin(pitch) * distance;
+    camera.rot[0] = ecs ? -pitch : std::atan2(rise, std::cos(pitch) * distance) - std::atan(frameSlope);
     camera.rot[1] = ecs ? yaw + pi : yaw;
     camera.near_z = 0.05f;
     camera.far_z = 500.f;

@@ -3607,13 +3607,11 @@ void SurfaceCachePass::AddCardCapturePasses(
                     if (ctx.HasFailed()) return;
                     if (deferred) break; // Retry this card with all slots next frame.
                 }
-                if (batched) {
-                    if (card_view_cursor_ + scanned >= total && faces) card_view_seeded_ = true;
-                    card_view_cursor_ = (card_view_cursor_ + scanned) % total;
-                } else {
-                    card_view_cursor_ = (card_view_cursor_ + faces) % total;
-                    if (card_view_cursor_ == 0 && faces) card_view_seeded_ = true;
-                }
+                // Finish the seed sweep when it crosses the last card. A
+                // partial final batch can wrap past zero (e.g. 385 cards).
+                const u32 next = card_view_cursor_ + (batched ? scanned : faces);
+                if (faces && next >= total) card_view_seeded_ = true;
+                card_view_cursor_ = next % total;
             }
 
             if (faces && world_lights_) material_card_captured_.resize(cards.size());

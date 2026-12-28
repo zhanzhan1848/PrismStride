@@ -4,6 +4,12 @@
 #include <metal_stdlib>
 using namespace metal;
 
+// Mirror ShaderLib/SkyAtmosphere.glsl EvaluateSkyBase without the sun halo.
+inline float3 giSkyBase(float3 direction) {
+    const float up = clamp(direction.y, 0.0f, 1.0f);
+    return mix(float3(4.40f, 4.20f, 3.80f), float3(5.50f, 5.76f, 6.00f), pow(up, 0.45f));
+}
+
 // Mirror of SurfaceCacheData.glsl::scTileRayXi. The float/sin hash collapses
 // high atlas tile indices to identical directions on 32-bit shader floats.
 inline uint scTileHash32(uint x) {
@@ -21,6 +27,21 @@ inline float2 scTileRayXi(uint tileIndex, uint rayIndex, uint frameIndex) {
     return float2(float(scTileHash32(seed ^ 0x68bc21ebu) >> 8u),
                   float(scTileHash32(seed ^ 0x02e5be93u) >> 8u)) *
            (1.0f / 16777216.0f);
+}
+
+// Reconstruct the trace direction for surface and sky queries without extending ProbeRayHit.
+inline float3 scTileRayDirection(uint probe_idx, uint r, uint frame_index, float3 probe_normal) {
+    float2 seed = scTileRayXi(probe_idx, r, frame_index);
+    float r1 = seed.x;
+    float r2 = seed.y * 2.0 * 3.14159265;
+    float sin_t = sqrt(r1);
+    float cos_t = sqrt(1.0 - r1);
+    float3 local_dir = float3(cos_t * cos(r2), cos_t * sin(r2), sin_t);
+
+    float3 up = abs(probe_normal.y) < 0.999 ? float3(0,1,0) : float3(1,0,0);
+    float3 tangent = normalize(cross(up, probe_normal));
+    float3 bitangent = cross(probe_normal, tangent);
+    return normalize(tangent * local_dir.x + bitangent * local_dir.y + probe_normal * local_dir.z);
 }
 
 // Uses float4 for 16-byte alignment (matches DDGIVolumeData pattern)

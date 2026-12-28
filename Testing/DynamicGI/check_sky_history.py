@@ -48,6 +48,27 @@ def check(out, *, stratified=False):
             assert linear <= 1e-4 and peak == 0, f'Residual sky lighting at frame {n}'
 
 
+def check_tile_sky(args):
+    from check_receivers import Frame
+    # Refresh every card and use the same unfiltered, unit-weight tile estimate
+    # on both APIs. LightEval reads the same slot three frames later.
+    os.environ.update(SC_INDIRECT='1', PRIMAL_SC_WARMUP_FRAMES='0', PRIMAL_SC_BUDGET='0',
+                      PRIMAL_SC_RADIOSITY_STRIDE='1', PRIMAL_SC_RADIOSITY_TILE='32',
+                      PRIMAL_SC_RADIOSITY_W='1', PRIMAL_SC_TILE_RECON='0',
+                      PRIMAL_GI_SKY_INTENSITY='2', LUMEN_COMPARE_FRAMES='6',
+                      LUMEN_COMPARE_PASSES='SurfaceCache.LightEval',
+                      LUMEN_COMPARE_TEXTURE_ROIS='SurfaceCache.LightEval/lighting@48,16,97,1')
+    args.frames = 6
+    render(args, (MOTION[0],) * args.frames, sky_steps={1: 1}, capture_frames=(6,))
+    frame = Frame(args.out / 'draw', 6)
+    # Tile 1 sees the sky on 16 of 32 rays. Tile 4 sees only the lower
+    # hemisphere, so the expected RGB is twice the horizon color.
+    partial, clear = [frame.read('SurfaceCache.LightEval', 'lighting', '<4e', (x, 16)) for x in (48, 144)]
+    print(f'partially_occluded={partial} clear={clear}')
+    assert all(abs(a - b) < .02 for a, b in zip(clear, (8.8, 8.4, 7.6, 1))), clear
+    assert partial[3] == 1 and 4 < partial[0] < partial[2] < 6.1, partial
+
+
 def check_zero_radiance(args):
     # Leave the scene's ambient multiplier enabled. A disabled environment would
     # also suppress the legacy floor and hide artificial in-volume irradiance.
@@ -74,6 +95,7 @@ if __name__ == '__main__':
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--stratified', action='store_true', help='Check fixed latitude DDGI and floor uniformity')
     mode.add_argument('--zero-radiance', action='store_true', help='Check unlit in-volume diffuse irradiance')
+    mode.add_argument('--tile-sky', action='store_true', help='Check sky radiance and SDF occlusion in two cache tiles')
     args = parser.parse_args()
     if args.stratified:
         os.environ['DDGI_RAY_SAMPLE'] = '3'
@@ -83,7 +105,9 @@ if __name__ == '__main__':
                       LUMEN_COMPARE_DIR=str(args.out.resolve() / 'draw'),
                       LUMEN_COMPARE_FRAMES=','.join(map(str, FRAMES)), LUMEN_COMPARE_PASSES='FusionComposite',
                       LUMEN_COMPARE_TEXTURE_ROIS='FusionComposite/FusionOutput@' + ','.join(map(str, RECEIVER)))
-    if args.zero_radiance:
+    if args.tile_sky:
+        check_tile_sky(args)
+    elif args.zero_radiance:
         check_zero_radiance(args)
     else:
         render(args, (MOTION[0],) * args.frames, sky_steps={1: 0, 5: 1, 105: 0, 145: 1}, capture_frames=FRAMES)

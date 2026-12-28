@@ -849,10 +849,7 @@ static bool spgiWorldRadiance(float3 receiver, float3 receiverNormal, float3 dir
 }
 
 static float3 spgiSkyRadiance(float3 direction, constant ScreenProbeGlobalData& global) {
-    const float up = clamp(direction.y, 0.0f, 1.0f);
-    // Frozen ShaderLib/SkyAtmosphere.glsl EvaluateSkyBase, without sun halo.
-    return mix(float3(4.40f, 4.20f, 3.80f), float3(5.50f, 5.76f, 6.00f), pow(up, 0.45f))
-        * global.sky_params.xyz;
+    return giSkyBase(direction) * global.sky_params.xyz;
 }
 
 kernel void screen_probe_trace_finalize(

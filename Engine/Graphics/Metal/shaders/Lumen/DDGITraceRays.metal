@@ -690,10 +690,8 @@ static float3 scSampleDiffuseHistoryIrradianceOverPi(float3 pos, float3 N,
 // Mirrors EvaluateSkyBase and the lower-hemisphere boundary in DDGITraceFinalize.comp.
 // A scene with authored sky lighting disables this procedural source via SkyColor.xyz.
 static float3 ddgiEscapeSky(float3 dir, constant DDGIVolumeData& volume) {
-    const float up = clamp(dir.y, 0.0f, 1.0f);
     const float lower = dir.y < 0.0f ? 1.0f - clamp(volume.SdfOrigins[0].w, 0.0f, 1.0f) : 1.0f;
-    const float3 sky = mix(float3(4.40f, 4.20f, 3.80f), float3(5.50f, 5.76f, 6.00f), pow(up, 0.45f));
-    return sky * volume.SkyColor.xyz * lower;
+    return giSkyBase(dir) * volume.SkyColor.xyz * lower;
 }
 
 kernel void ddgi_trace_finalize(

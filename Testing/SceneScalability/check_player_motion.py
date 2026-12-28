@@ -9,7 +9,7 @@ import subprocess
 import time
 
 from check_player_input import check as check_timing
-from check_player_window import rgba
+from check_player_window import clear_capture_env, rgba
 
 KEYS = ('13', '1', '0', '2')  # AppKit W, S, A, D
 STRIDE = 6
@@ -79,7 +79,7 @@ def run(args, visual):
                PRIMAL_TONE_ADAPT='0', PRIMAL_TONE_EV='0', PRIMAL_RENDER_SCALE='.5',
                PRIMAL_GI_VIS_DIVISOR='4', PRIMAL_SC_RADIOSITY_STRIDE='4', PRIMAL_VK_WORLD_BOUNCE_REUSE='1',
                PRIMAL_VK_WORLD_BOUNCE_SAMPLES='256', PRIMAL_VK_WORLD_BOUNCE_SPACING='64', PRIMAL_VK_WORLD_SKY_SAMPLES='0')
-    env.pop('LUMEN_COMPARE_DIR', None)  # The timed run must never read back diagnostic resources.
+    clear_capture_env(env)  # Only the separate visual run opts into --record.
     command = [args.player, '--backend', args.backend, '--world-gi', '--world',
                args.rooms / 'panel-world/project.primalworld', '--fixed', '--width', '1920', '--height', '1080',
                '--logic-steps', '320' if visual else '470', '--clock-trace', directory / 'clock.csv']

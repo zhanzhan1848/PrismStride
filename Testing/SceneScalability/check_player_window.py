@@ -70,12 +70,17 @@ def fixture_env(gallery):
     return env
 
 
+def clear_capture_env(env):
+    for key in ('LUMEN_COMPARE_DIR', 'PRIMAL_NEURAL_CAPTURE', 'PRIMAL_PRESENT_CAPTURE_PNG',
+                'PRIMAL_PRESENT_CAPTURE_FRAME'):
+        env.pop(key, None)
+
+
 def profile_submissions(player, rooms, backend, output):
     """Run separate, unrecorded fixed steps on hosts without a display clock."""
     world = rooms / 'panel-world/project.primalworld'
     env = fixture_env(False)
-    for key in ('LUMEN_COMPARE_DIR', 'PRIMAL_PRESENT_CAPTURE_PNG'):
-        env.pop(key, None)
+    clear_capture_env(env)
     env.update(PRIMAL_PLAYER_PRESENT_TIMING='1', PRIMAL_VK_PRESENT_TIMING='1', PRIMAL_FRAME_TIMING='1',
                PRIMAL_PLAYER_STAGE_TIMING='1', PRIMAL_CPU_STALL_AUDIT='1')
     output.mkdir(parents=True)

@@ -18,8 +18,8 @@ class PlayerInputTest(unittest.TestCase):
     def test_first_control_needs_native_display_focus_and_same_world_tick(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / 'clock.csv').write_text('render_frame,step_count,last_step,render_ok,blit_ok\n' +
-                                            ''.join(f'{n},1,{n},1,1\n' for n in range(1, 6)))
+            (root / 'clock.csv').write_text('render_frame,step_count,last_step,render_ok,blit_ok,dropped_steps\n' +
+                                            ''.join(f'{n},1,{n},1,1,0\n' for n in range(1, 6)))
             trace = '[Player.NativeTiming] source=CAMetalLayer\n[Player.Stage] kind=startup_ready\n'
             for n, x in enumerate((0, 0, 0, 1, 1), 1):
                 trace += (f'[Player.InputFocus] render_frame={n} active=1 key_window={int(n != 2)} '
@@ -47,8 +47,10 @@ class PlayerInputTest(unittest.TestCase):
     def test_held_key_requires_new_camera_and_display_frames(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / 'clock.csv').write_text('render_frame,step_count,last_step,render_ok,blit_ok\n' +
-                                            ''.join(f'{n},1,{n},1,1\n' for n in range(1, 5)))
+            clock = root / 'clock.csv'
+            rows = 'render_frame,step_count,last_step,render_ok,blit_ok,dropped_steps\n' + ''.join(
+                f'{n},1,{n},1,1,{int(n == 1)}\n' for n in range(1, 5))
+            clock.write_text(rows)
             trace = """[Player.InputEdge] edge=1 pressed=1 event_ns=11 pump_ns=12
 [Player.InputPoll] render_frame=2 edge=1 edges=1 poll_ns=13
 [Player.InputLogic] render_frame=3 edge=1 boundary_steady_ns=300
@@ -65,6 +67,15 @@ class PlayerInputTest(unittest.TestCase):
             sample = check(root, 1)['presses'][0]
             self.assertEqual(sample['frame'], 2)
             self.assertAlmostEqual(sample['event_to_poll_ms'] + sample['poll_to_display_ms'], sample['latency_ms'])
+            log.write_text(trace + '[SavePNG] frame_1.png\n')
+            with self.assertRaisesRegex(ValueError, 'synchronous capture'):
+                check(root, 1)
+            log.write_text(trace)
+            # The startup drop is outside the press window. A drop on release is not.
+            clock.write_text(rows.replace('4,1,4,1,1,0', '4,1,4,1,1,1'))
+            with self.assertRaisesRegex(ValueError, 'dropped simulation steps'):
+                check(root, 1)
+            clock.write_text(rows)
             # Corrupt only the second moving frame. Checking the press alone misses both failures.
             for old, new, reason in [('x=2', 'x=1', 'Camera motion'), ('actual_ns=30', 'actual_ns=0', 'display')]:
                 log.write_text(trace.replace(old, new, 1))

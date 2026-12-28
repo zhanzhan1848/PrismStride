@@ -11,9 +11,9 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "DynamicGI"))
 from bench_bounce import displayed_intervals, distribution
 if __package__:
-    from .check_player_input import native_display_times, verify_drawable
+    from .check_player_input import native_display_times, reject_capture, verify_drawable
 else:
-    from check_player_input import native_display_times, verify_drawable
+    from check_player_input import native_display_times, reject_capture, verify_drawable
 
 WINDOW = range(121, 721)
 FRAME_STAGES = ("logic", "pre_render", "render_call", "present_call")
@@ -149,10 +149,7 @@ def check(directory, logic_steps=1560, expected_backend=None, *, fixed_submissio
         raise ValueError(f"expected {expected_backend}, got {backend.group(1)}")
     if "activity=suspended" in log:
         raise ValueError("Player suspended during A/A")
-    capture_tags = ("[player] record", "[StrictCapture]", "[SavePNG]", "[NeuralCapture] initialized")
-    if (any(tag in log for tag in capture_tags) or
-            any(directory.rglob("capture.json")) or any(directory.rglob("*.png"))):
-        raise ValueError("synchronous capture in timing run")
+    reject_capture(directory, log)
 
     stages, audits, graphs, commands = {}, {}, {}, {}
     encoders, encoder_slots, encoder_ms = {}, {}, {}

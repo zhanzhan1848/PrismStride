@@ -16,6 +16,13 @@ from pathlib import Path
 import re
 
 
+def reject_capture(directory, log):
+    capture_tags = ('[player] record', '[StrictCapture]', '[SavePNG]', '[NeuralCapture] initialized')
+    if (any(tag in log for tag in capture_tags) or
+            any(directory.rglob('capture.json')) or any(directory.rglob('*.png'))):
+        raise ValueError('synchronous capture in timing run')
+
+
 def native_display_times(log):
     """Pair a no-drop MoltenVK Player run with its own drawable ordinals."""
     if '[Player.NativeTiming]' not in log:
@@ -77,6 +84,7 @@ def first_control_frame(rows, frames, focus, stages, displayed, native):
 
 def check(directory, presses, *, win32=None, launch_ns=None):
     log = (directory / 'player.log').read_text(errors='replace')
+    reject_capture(directory, log)
     rows = list(csv.DictReader((directory / 'clock.csv').read_text().splitlines()))
     if not rows or any(int(r['render_frame']) != i or r['render_ok'] != '1' or r['blit_ok'] != '1'
                        for i, r in enumerate(rows, 1)):
@@ -137,6 +145,9 @@ def check(directory, presses, *, win32=None, launch_ns=None):
         edges[n] = edge
         last_frame, last_event = n, event_ns
         last_logic_frame, last_boundary = logic_frame, boundary
+
+    if any(int(row['dropped_steps']) for row in rows[min(edges) - 1:last_frame]):
+        raise ValueError('dropped simulation steps during motion')
 
     samples = []
     held = False

@@ -9,8 +9,9 @@ import re
 import subprocess
 import tempfile
 
+from check_player_input import check, reject_capture
 from check_player_timing import WINDOW, distribution
-from check_player_window import fixture_env
+from check_player_window import clear_capture_env, fixture_env
 
 
 def match(log, events, pid, *, window=WINDOW, count=724):
@@ -62,9 +63,8 @@ def match(log, events, pid, *, window=WINDOW, count=724):
 def capture(args, folder, scratch, motion=False):
     folder.mkdir(parents=True)
     env = fixture_env(False)
-    for key in ('PRIMAL_PLAYER_PRESENT_TIMING', 'PRIMAL_PRESENT_CAPTURE_PNG', 'PRIMAL_PRESENT_CAPTURE_FRAME',
-                'LUMEN_COMPARE_DIR'):
-        env.pop(key, None)
+    clear_capture_env(env)
+    env.pop('PRIMAL_PLAYER_PRESENT_TIMING', None)
     env['PRIMAL_PLAYER_PRESENT_QPC'] = '1'
     if motion:
         env['PRIMAL_PLAYER_PRESENT_TIMING'] = '1'
@@ -112,17 +112,15 @@ def capture(args, folder, scratch, motion=False):
         writer.writeheader()
         writer.writerows(events)
     if motion:
-        from check_player_input import check
         polls = [int(n) for n in re.findall(r'\[Player.InputPoll\] render_frame=(\d+) ', text)]
         if len(polls) != 8:
             raise ValueError('expected four separate movement presses and releases')
-        if any(int(r['dropped_steps']) for r in frames[polls[0] - 1:polls[-1]]):
-            raise ValueError('dropped simulation steps during motion')
         result = match(text, events, player.pid, window=range(polls[0], polls[-1] + 1), count=len(frames))
         result['posted_qpc'] = posted
         response = check(folder, 4, win32=result)
         (folder / 'motion.json').write_text(json.dumps(response, indent=2))
     else:
+        reject_capture(folder, text)
         if len(frames) != 724:
             raise ValueError('incomplete fixed-step window')
         result = match(text, events, player.pid)

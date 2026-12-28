@@ -363,7 +363,8 @@ public:
         return normal_owners_;
     }
     bool WantsGeometryFirstHit() const { return geometry_first_requested_; }
-    bool SetGeometryScene(std::span<const ray_geometry::InstanceInput> instances, bool persist = true);
+    enum class GeometryBuild { Cached, Assemble, Moving };
+    bool SetGeometryScene(std::span<const ray_geometry::InstanceInput> instances, GeometryBuild build);
     void InvalidateGeometryScene() { retained_surface_={}; pending_surface_={}; hybrid_certified_=false;hybrid_field_.clear();for(auto& b:hybrid_bindings_)b={}; geometry_scene_={}; geometry_equal_box_.reset(); geometry_compact_={}; geometry_upper_nodes_.clear(); geometry_upper_stats_={}; geometry_source_digest_=0; ++geometry_epoch_; RequestTileValidityReset(); }
 
     bool IsInitialized() const { return initialized_; }

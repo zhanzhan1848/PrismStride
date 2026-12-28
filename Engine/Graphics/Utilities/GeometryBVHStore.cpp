@@ -347,6 +347,8 @@ bool SaveMeshBLAS(const std::filesystem::path& path,const MeshBLAS& mesh){
 std::shared_ptr<const MeshBLAS> LoadMeshBLAS(const std::filesystem::path& path,u64 digest){
     SceneBVH scene;if(!read(path,digest,1,scene))return {};
     auto mesh=std::make_shared<MeshBLAS>();mesh->geometry_digest=digest;
+    mesh->nodes.reserve(scene.bottom.size());
+    mesh->triangles.reserve(scene.triangles.size());
     std::vector<u8> ids(scene.triangles.size());
     for(const auto& t:scene.triangles){u32 id=std::bit_cast<u32>(t.a[3]);if(id>=ids.size()||ids[id])return {};ids[id]=1;mesh->triangles.push_back(t);}
     for(auto n:scene.bottom)mesh->nodes.push_back(n);return mesh;

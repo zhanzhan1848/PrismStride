@@ -4535,7 +4535,16 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                             const auto& item=instances[id];
                             geometryInstances.push_back({prism::content::get_rhi_mesh_blas(item.ResolveRHIMeshId()),item.world_matrix,id});
                         }
-                        if (!surface_cache_pass_->SetGeometryScene(geometryInstances, !movingGeometry) &&
+                        // A full scene cache duplicates every validated mesh BLAS. On initial
+                        // batched world registration pack those meshes once and build the top.
+                        using GeometryBuild = lumen::SurfaceCachePass::GeometryBuild;
+                        auto build = movingGeometry ? GeometryBuild::Moving : GeometryBuild::Cached;
+                        if (!movingGeometry && !sc_registration_done_ && product_world_gi_ &&
+                            world_lights_enabled_ && !editor_mode_ && culling_pipeline_ &&
+                            nanite::GPUDrivenDrawPipeline::Get().IsBatchingEnabled() &&
+                            culling_pipeline_->NeedsBatches(*scene_snapshot_) && culling_pipeline_->CanBatch(*scene_snapshot_))
+                            build = GeometryBuild::Assemble;
+                        if (!surface_cache_pass_->SetGeometryScene(geometryInstances, build) &&
                             world_lights_enabled_ && !geometryInstances.empty())
                             scene_snapshot_->MarkFullRebuild(); // retry incomplete streamed geometry
                     }

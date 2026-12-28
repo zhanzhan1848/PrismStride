@@ -79,10 +79,22 @@ bool SceneBVH::BuildInternal(std::span<const InstanceInput> inputs, bool* reused
     std::vector<Entry> entries;
     if (!refit) entries.reserve(inputs.size());
     std::unordered_map<const MeshBLAS*,u32> roots;
+    if (!reuse) {
+        // Assign offsets in input order. Repeated instances share one packed BLAS.
+        u64 nodes = 0, tris = 0;
+        for (const auto& in : inputs) {
+            if (!in.mesh || in.mesh->nodes.empty() || in.mesh->triangles.empty()) return false;
+            if (!roots.emplace(in.mesh.get(), u32(nodes)).second) continue;
+            nodes += in.mesh->nodes.size();
+            tris += in.mesh->triangles.size();
+            if (nodes > std::numeric_limits<u32>::max() || tris > std::numeric_limits<u32>::max()) return false;
+        }
+        bottom.reserve(nodes);
+        triangles.reserve(tris);
+    }
     for (u32 i = 0; i < inputs.size(); ++i) {
         const auto& in = inputs[i];
         if (refit && std::memcmp(&leaves_[i].world, &in.world, sizeof(in.world)) == 0) continue;
-        if(!in.mesh || in.mesh->nodes.empty() || in.mesh->triangles.empty()) { *this={}; return false; }
         double w[3][4];
         for(u32 r=0;r<3;++r) for(u32 c=0;c<4;++c) {
             const float v=math::elem(in.world,c,r);
@@ -129,9 +141,9 @@ bool SceneBVH::BuildInternal(std::span<const InstanceInput> inputs, bool* reused
         if (reuse) {
             e.instance.root = sources_[i].root;
         } else {
-            auto [it,fresh]=roots.emplace(in.mesh.get(),u32(bottom.size()));
-            if(fresh) {
-                const u32 base=it->second,triBase=u32(triangles.size());
+            const u32 base = roots.at(in.mesh.get());
+            if (base == bottom.size()) {
+                const u32 triBase=u32(triangles.size());
                 for(auto node:in.mesh->nodes) {
                     if(node.links[3]) node.links[2]+=triBase;
                     else { node.links[0]+=base; node.links[1]+=base; }
@@ -139,8 +151,8 @@ bool SceneBVH::BuildInternal(std::span<const InstanceInput> inputs, bool* reused
                 }
                 for(auto t:in.mesh->triangles) triangles.push_back(t);
             }
-            e.instance.root = it->second;
-            if (reusedMeshes) sources_.push_back({in.mesh, in.instance_id, it->second});
+            e.instance.root = base;
+            if (reusedMeshes) sources_.push_back({in.mesh, in.instance_id, base});
         }
         e.instance.instance_id=in.instance_id;
         e.instance.pad[0]=u32(in.mesh->geometry_digest); e.instance.pad[1]=u32(in.mesh->geometry_digest>>32u); entries.push_back(e);

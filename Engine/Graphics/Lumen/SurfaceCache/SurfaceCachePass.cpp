@@ -1759,7 +1759,7 @@ void SurfaceCachePass::CreateConstantBuffers() {
 // [SC per-mesh 计划 P4] 射线 lookup 分类统计缓冲（host-visible，原子累加；
 // 15×u32——布局见 SurfaceCacheIndirectResolve.comp binding 17 注释）。
 // PRIMAL_SC_RAY_LOOKUP_STATS=1 时定期读回。
-bool SurfaceCachePass::SetGeometryScene(std::span<const ray_geometry::InstanceInput> instances, bool persist)
+bool SurfaceCachePass::SetGeometryScene(std::span<const ray_geometry::InstanceInput> instances, GeometryBuild build)
 {
     ++geometry_epoch_;
     hybrid_certified_=false;hybrid_field_.clear();for(auto& b:hybrid_bindings_)b={};
@@ -1775,15 +1775,23 @@ bool SurfaceCachePass::SetGeometryScene(std::span<const ray_geometry::InstanceIn
     // A refit can have a different leaf order for the same final transforms.
     const char* refit = std::getenv("PRIMAL_SC_REFIT_TLAS");
     const char* intervals = std::getenv("PRIMAL_VK_SUN_INTERVALS");
-    const bool allowRefit = !persist && refit && std::strcmp(refit, "1") == 0 &&
-        !(intervals && std::strcmp(intervals, "1") == 0) && device_ &&
+    const bool indexedSun = intervals && std::strcmp(intervals, "1") == 0;
+    const bool allowRefit = build == GeometryBuild::Moving && refit && std::strcmp(refit, "1") == 0 &&
+        !indexedSun && device_ &&
         (device_->GetPlatform() == RHIPlatform::Metal || device_->GetPlatform() == RHIPlatform::Vulkan);
     // Moving blockers reuse the meshes' resident BLAS. Persisting a complete
     // scene BVH at each distinct door pose would grow the disk cache per frame.
-    const bool ok = identityValid && (persist
-        ? ray_geometry::LoadOrBuildSceneBVH(instances, ray_geometry::GeometryCacheDirectory(),
-                                            geometry_scene_, &loaded, &persisted)
-        : geometry_scene_.BuildMoving(instances, reusedMeshes, allowRefit));
+    if (indexedSun && build == GeometryBuild::Assemble) build = GeometryBuild::Cached;
+    bool ok = false;
+    if (identityValid) {
+        if (build == GeometryBuild::Moving)
+            ok = geometry_scene_.BuildMoving(instances, reusedMeshes, allowRefit);
+        else if (build == GeometryBuild::Assemble)
+            ok = geometry_scene_.Build(instances);
+        else
+            ok = ray_geometry::LoadOrBuildSceneBVH(instances, ray_geometry::GeometryCacheDirectory(),
+                                                  geometry_scene_, &loaded, &persisted);
+    }
     if (!reusedMeshes) packed_mesh_epoch_ = geometry_epoch_;
     geometry_source_digest_=ok?ray_geometry::SceneSourceDigest(instances):0;
     if(!ok)geometry_scene_={};
@@ -1823,7 +1831,7 @@ bool SurfaceCachePass::SetGeometryScene(std::span<const ray_geometry::InstanceIn
             PRIMAL_LOG_STREAM(Info,"Render") << "[ENV_FIELD_CERT] epoch=" << geometry_epoch_ << " certified=" << hybrid_certified_;
         }
     }
-    if(ok && persist && !persisted)PRIMAL_LOG_STREAM(Warn,"Render") << "[SC_BVH_CACHE] unable to persist scene; using validated memory BVH";
+    if(ok && build == GeometryBuild::Cached && !persisted)PRIMAL_LOG_STREAM(Warn,"Render") << "[SC_BVH_CACHE] unable to persist scene; using validated memory BVH";
     RequestTileValidityReset();
     PRIMAL_LOG_STREAM(Info,"Render") << "[SC_GEOMETRY_FIRST] scene_complete=" << ok
         << " cache=" << (loaded?"loaded":persisted?"saved":"memory") << " source_digest=" << geometry_source_digest_

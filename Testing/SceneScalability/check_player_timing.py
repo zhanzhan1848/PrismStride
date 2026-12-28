@@ -126,17 +126,32 @@ def encoder_intervals(trace, graph, audit, passes, period, previous):
             or trace["epoch"] != audit["scene_epoch"] or trace["slot"] != slot or trace["serial"] <= serial):
         raise ValueError(f"invalid GPU encoder source at {audit['frame']}")
     windows, covered, stages, latest = {}, set(), {}, bound
+    card_ranges = {}
     for index, name, encoder, stage, start, end in trace["ranges"]:
-        key = f"encoder.{index}.{name}.{encoder}.{stage}_ms"
-        if key in windows or not bound < start < end or stage not in ("vertex", "fragment", "compute", "blit"):
+        recorded = stages.setdefault((index, name, encoder), set())
+        if stage in recorded or not bound < start < end or stage not in ("vertex", "fragment", "compute", "blit"):
             raise ValueError(f"invalid GPU encoder range at {audit['frame']}")
-        windows[key] = (end - start) * period / 1e6
+        recorded.add(stage)
+        if name == "SurfaceCacheCardCapture":
+            # The number of card draws changes when the initial atlas fill
+            # finishes. Measure busy time per stage, excluding gaps and overlap.
+            card_ranges.setdefault(f"encoder.{index}.{name}.busy.{stage}_ms", []).append((start, end))
+        else:
+            windows[f"encoder.{index}.{name}.{encoder}.{stage}_ms"] = (end - start) * period / 1e6
         latest = max(latest, end)
         covered.add(name)
-        stages.setdefault((index, name, encoder), set()).add(stage)
+    if any(name == "SurfaceCacheCardCapture" and encoder and (index, name, encoder - 1) not in stages
+           for index, name, encoder in stages):
+        raise ValueError(f"missing card encoder at {audit['frame']}")
     if covered != set(passes) or any(s not in ({"vertex", "fragment"}, {"blit"}, {"compute"})
                                     for s in stages.values()):
         raise ValueError(f"incomplete GPU encoder coverage at {audit['frame']}")
+    for key, ranges in card_ranges.items():
+        ticks = last = 0
+        for start, end in sorted(ranges):
+            ticks += max(0, end - max(start, last))
+            last = max(last, end)
+        windows[key] = ticks * period / 1e6
     previous[slot] = (trace["serial"], latest)
     return windows
 

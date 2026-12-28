@@ -8,6 +8,18 @@ else:
 
 
 class EncoderTimingTest(unittest.TestCase):
+    def test_card_stage_counts_busy_time_once(self):
+        name = "SurfaceCacheCardCapture"
+        audit = dict(frame=8, slot=2, scene_epoch=1)
+        trace = dict(frame=8, slot=2, epoch=1, graph=1, serial=3, valid=True,
+                     ranges=[[8, name, 0, "vertex", 10, 30], [8, name, 0, "fragment", 40, 50],
+                             [8, name, 1, "vertex", 20, 35], [8, name, 1, "fragment", 60, 70]])
+        result = encoder_intervals(trace, dict(graph=1), audit, {name}, 1, {})
+        self.assertEqual(result, {f"encoder.8.{name}.busy.vertex_ms": 25e-6,
+                                  f"encoder.8.{name}.busy.fragment_ms": 20e-6})
+        with self.assertRaisesRegex(ValueError, "missing card encoder"):
+            encoder_intervals(trace | dict(ranges=trace["ranges"][2:]), dict(graph=1), audit, {name}, 1, {})
+
     def test_intervals_require_a_complete_pair_and_fresh_slot(self):
         audit = dict(frame=120, slot=0, scene_epoch=7)
         graph = dict(graph=1)

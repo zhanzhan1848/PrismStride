@@ -4264,22 +4264,22 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
         // unchanged. Compare with the revision captured during extraction.
         if (!tryMotion && (moved || scene_snapshot_->NeedsFullRebuild(scene, revision)))
             scene_snapshot_->MarkFullRebuild();
-        if (world_bounce_reference_.ReusesStaticInputs()) {
+        const auto bounceMaterialSignature = [this]() -> u64 {
             const auto& instances = scene_snapshot_->GetInstanceData();
             auto& draw = nanite::GPUDrivenDrawPipeline::Get();
             const u64 bindings[]{draw.GetMaterialDataBuffer(),draw.GetAlbedoTextureArray(),draw.GetNormalTextureArray()};
             u64 signature = instances.empty() ? 0 : rhi::card_surface_identity::Hash(bindings,sizeof(bindings));
             for (const auto& instance : instances) {
                 const u64 digest = draw.GetWorldBounceMaterialDigest(instance.material_id);
-                if (!digest) {signature = 0; break;}
+                if (!digest) return 0;
                 signature = rhi::card_surface_identity::Hash(&digest,sizeof(digest),signature);
             }
-            if (world_bounce_material_signature_ != signature) {
-                world_bounce_material_signature_ = signature;
-                scene_snapshot_->MarkFullRebuild();
-                gi_history_dirty_ = true;
-            }
-        }
+            return signature;
+        };
+        const bool reuseBounce = world_bounce_reference_.ReusesStaticInputs();
+        if (reuseBounce && !scene_snapshot_->NeedsFullRebuild() &&
+            world_bounce_material_signature_ != bounceMaterialSignature())
+            scene_snapshot_->MarkFullRebuild();
         if (surface_cache_pass_ && surface_cache_pass_->StaticPagesEnabled()) {
             const auto& current = scene_snapshot_->GetInstanceData();
             bool changed = sc_material_signatures_.size() != current.size();
@@ -4340,6 +4340,13 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             // on the initial pose so the first edit can reuse the packed BLAS.
             const bool movingGeometry = trackTransforms || (moved && sc_registration_done_);
             world_geometry_revision_ = revision;
+            if (reuseBounce) {
+                // Rebind and material registration can replace both IDs and arrays.
+                // Remember the bindings actually consumed by this frame.
+                const u64 signature = bounceMaterialSignature();
+                if (world_bounce_material_signature_ != signature) gi_history_dirty_ = true;
+                world_bounce_material_signature_ = signature;
+            }
             sc_material_signatures_.clear();
             for (const auto& inst : scene_snapshot_->GetInstanceData())
                 sc_material_signatures_.push_back(nanite::GPUDrivenDrawPipeline::Get().GetSurfaceBakeMaterialDigest(inst.material_id));

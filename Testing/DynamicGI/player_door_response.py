@@ -109,7 +109,11 @@ def analyze(output, backend='vulkan'):
     restored_frame = step_frames[events[2][0]]
     # Only pre-event warm-up may be unconverged. A transition must enter and
     # remain within the physical target with at least three measured frames.
+    # Warm-up can take several frames. Once the open room is lit, its
+    # reflection must not disappear while the door is stationary.
+    first_open = next((f for f in range(1, closed_frame) if open_match(f)), closed_frame)
     checks = {'open_before_close': all(open_match(f) for f in range(closed_frame-8, closed_frame)),
+              'open_without_blackout': all(indirect[f][0][0] > 0 for f in range(first_open, closed_frame)),
               'direct_zero_every_frame': all(peaks[f][DIRECT] <= 1e-4 for f in frames)}
     transitions = {}
     for name,start,end,match in [('close',closed_frame,restored_frame-1,lambda f: peaks[f][INDIRECT] == 0),

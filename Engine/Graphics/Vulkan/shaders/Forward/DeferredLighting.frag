@@ -145,7 +145,9 @@ int loadWorldSunScreen(uint index, WorldLightRecord light, vec3 world, vec3 norm
 #define GI_LIGHT_BLAS_BINDING 22
 #define GI_LIGHT_TRIANGLE_BINDING 23
 #define GI_LIGHT_INSTANCE_BINDING 24
+#define GI_FRAGMENT_SEGMENTS
 #include "../Lumen/WorldLights.glsl"
+#undef GI_FRAGMENT_SEGMENTS
 #include "../Lumen/WorldSky.glsl"
 #endif
 #endif

@@ -95,8 +95,8 @@ bool geometryBox(GeometryNode n,vec3 o,vec3 d,float nearT,float farT) {
     } return true;
 }
 
-// World-surface closest hits only. DDGI has independent stack, audit and
-// any-hit variants. Keep those and the segment-visibility query unchanged.
+// World-surface closest hits and deferred fragment visibility share the
+// slab test. DDGI has independent stack, audit and any-hit variants.
 #ifndef PRIMAL_GI_COHERENT_BVH
 #define PRIMAL_GI_COHERENT_BVH 1
 #endif

@@ -24,6 +24,13 @@ int environmentTriangleHit(GeometryTriangle triangle,vec3 localOrigin,vec3 local
     if(!finite1(t))return -1;if(t<nearT||t>farT)return 0;
     return 1;
 }
+// Only deferred world fragments share the vector slab test with closest
+// hits. Parallel axes still use geometryBox's original interval checks.
+#if defined(GI_FRAGMENT_SEGMENTS) && PRIMAL_GI_COHERENT_BVH && defined(GI_SURFACE_TABLE_BINDING)
+#define GI_SEGMENT_BOX geometryClosestBox
+#else
+#define GI_SEGMENT_BOX geometryBox
+#endif
 int environmentAnyHit(vec3 origin,vec3 direction,float nearT,float farT) {
     if(!finite3(origin)||!finite3(direction)||!finite1(nearT)||!finite1(farT)||
        nearT<0.||farT<=nearT||dot(direction,direction)<=0.)return -1;
@@ -33,7 +40,7 @@ int environmentAnyHit(vec3 origin,vec3 direction,float nearT,float farT) {
         if(topVisited++>=geometryTop.data.length())return -1;
         uint at=topStack[--topSize];if(at>=geometryTop.data.length())return -1;
         GeometryNode node=geometryTop.data[at];if(!environmentNodeValid(node))return -1;
-        if(!geometryBox(node,origin,direction,nearT,farT))continue;
+        if(!GI_SEGMENT_BOX(node,origin,direction,nearT,farT))continue;
         if(node.links.w==0u) {
             if(topSize+2u>64u||node.links.x>=geometryTop.data.length()||node.links.y>=geometryTop.data.length())return -1;
             topStack[topSize++]=node.links.x;topStack[topSize++]=node.links.y;continue;
@@ -75,7 +82,7 @@ int environmentAnyHit(vec3 origin,vec3 direction,float nearT,float farT) {
             if(bottomVisited++>=geometryBottom.data.length())return -1;
             at=bottomStack[--bottomSize];if(at>=geometryBottom.data.length())return -1;
             GeometryNode bottom=geometryBottom.data[at];if(!environmentNodeValid(bottom))return -1;
-            if(!geometryBox(bottom,localOrigin,localDirection,nearT,farT))continue;
+            if(!GI_SEGMENT_BOX(bottom,localOrigin,localDirection,nearT,farT))continue;
             if(bottom.links.w==0u) {
                 if(bottomSize+2u>64u||bottom.links.x>=geometryBottom.data.length()||bottom.links.y>=geometryBottom.data.length())return -1;
                 bottomStack[bottomSize++]=bottom.links.x;bottomStack[bottomSize++]=bottom.links.y;continue;
@@ -105,3 +112,4 @@ int environmentAnyHit(vec3 origin,vec3 direction,float nearT,float farT) {
     }
     return endpoint?-1:0;
 }
+#undef GI_SEGMENT_BOX

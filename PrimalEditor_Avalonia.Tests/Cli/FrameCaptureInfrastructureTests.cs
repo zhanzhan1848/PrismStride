@@ -21,6 +21,22 @@ public sealed class FrameCaptureInfrastructureTests : IDisposable
     }
 
     [Fact]
+    public async System.Threading.Tasks.Task PassView_DisconnectedWorkflowCancelsBeforeViewportAccess()
+    {
+        var registry = new CliCommandRegistry();
+        registry.Register(new FrameCaptureCommands());
+        var workflow = new CliRequest { IsDisconnected = () => true };
+        var step = workflow.ForStep("wf-0", "editor.pass-view",
+            System.Text.Json.JsonSerializer.SerializeToElement(new { view = "normal", renderPreset = 0 }));
+
+        var response = await registry.InvokeAsync(step);
+
+        Assert.False(response.Ok);
+        Assert.Equal(CliErrorCodes.EngineError, response.Error?.Code);
+        Assert.Contains("已取消", response.Error!.Message);
+    }
+
+    [Fact]
     public void CaptureWithView_RestoresNestedOverridesAndOnlyPersistsSuccess()
     {
         uint current = 3;

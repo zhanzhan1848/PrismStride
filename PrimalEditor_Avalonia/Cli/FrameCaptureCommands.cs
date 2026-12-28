@@ -192,8 +192,9 @@ public sealed class FrameCaptureCommands
                       "附合法名单；目标 pass 未启用/内容未就绪时引擎回退正常画面（日志提示），命令仍成功。" +
                       "返回 shadow、ssao、ddgi 三项原生配置开关，不代表本帧已绘制。editor.pass-capture 可一步切视图+截图。",
         Example = """{"view":"albedo"}""")]
-    public object PassView(string view, int? renderPreset = null)
+    public object PassView(string view, int? renderPreset = null, CliRequest? request = null)
     {
+        request?.ThrowIfCancelled();
         if (string.IsNullOrWhiteSpace(view))
             throw CliError.InvalidParams("view 不能为空", @"示例: {""view"":""albedo""}");
         var index = ResolvePassDebugView(view)

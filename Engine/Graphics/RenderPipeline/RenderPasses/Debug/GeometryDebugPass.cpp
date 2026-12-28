@@ -84,8 +84,7 @@ struct GeometryDebugContext {
     DataFormat depthFormat = DataFormat::D32_Float;
 
     // Shader loading — platform-aware (Vulkan: SPIR-V pair with entry "main";
-    // Metal: .metal source with named entries). Relative paths first (work
-    // next to the binary), then the worktree source root as fallback.
+    // Metal: .metal source with named entries). Honor the deployment override.
     static bool ReadFileBytes(const std::string& path, utl::vector<char>& out) {
         std::ifstream file(path, std::ios::ate | std::ios::binary);
         if (!file.is_open()) return false;
@@ -98,7 +97,6 @@ struct GeometryDebugContext {
     }
 
     static bool ReadShaderFile(const std::string& relPath, utl::vector<char>& out) {
-        if (ReadFileBytes(relPath, out)) return true;
         return ReadFileBytes(utils::ShaderRegistry::ResolveShaderPath(relPath), out);
     }
 
@@ -116,9 +114,7 @@ struct GeometryDebugContext {
             std::string stage = isVertex ? "vert" : "frag";
             std::string rel = std::string("Engine/Graphics/Vulkan/shaders/Debug/") +
                               name + "." + stage + ".spv";
-            bool ok = d3d12
-                ? ReadShaderFile(utils::ShaderRegistry::ResolveShaderPath(device.GetPlatform(), rel), data)
-                : ReadShaderFile(rel, data);
+            const bool ok = ReadFileBytes(utils::ShaderRegistry::ResolveShaderPath(device.GetPlatform(), rel), data);
             if (!ok || data.empty()) {
                 PRIMAL_LOG_STREAM(Error, "Render") << "[GeometryDebug] Failed to load SPIR-V: Debug/" << name
                           << "." << stage << ".spv" << std::endl;

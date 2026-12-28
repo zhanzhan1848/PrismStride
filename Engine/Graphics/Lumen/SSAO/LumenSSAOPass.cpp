@@ -9,6 +9,7 @@
 #include "Graphics/RHI/Core/RHIMath.h"
 #include "Graphics/Utils/ComputeViewAccess.h"
 #include "Graphics/Utils/ShaderRegistry.h"
+#include "Graphics/Lumen/LumenShaderBytecode.h"
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -142,33 +143,7 @@ static std::vector<u8> LoadShaderBytecode(rhi::RHIDeviceBase* device, const char
     const auto platform = device ? device->GetPlatform() : rhi::RHIPlatform::Metal;
 
     if (platform == rhi::RHIPlatform::Vulkan || platform == rhi::RHIPlatform::D3D12) {
-        // D3D12: 同相对路径的 .cso 镜像（spirv-cross 入口恒 "main"）。
-        const std::string suffix =
-            (platform == rhi::RHIPlatform::D3D12) ? ".comp.cso" : ".comp.spv";
-        const std::string relPath =
-            utils::ShaderRegistry::GetShaderBaseDir(platform) + "Lumen/" + shaderName + suffix;
-        // CWD-relative first (works when shaders bundled next to test binary),
-        // then worktree source root (matches GPUDrivenDrawPipeline.cpp:85-88).
-        const std::vector<std::string> candidates = {
-            relPath,
-            utils::ShaderRegistry::ResolveShaderPath(relPath),
-        };
-        for (const auto& path : candidates) {
-            std::ifstream file(path, std::ios::binary | std::ios::ate);
-            if (!file.is_open()) continue;
-            std::streamsize size = file.tellg();
-            file.seekg(0, std::ios::beg);
-            std::vector<u8> bytecode(static_cast<size_t>(size));
-            if (!file.read(reinterpret_cast<char*>(bytecode.data()), size)) {
-                PRIMAL_LOG_STREAM(Error, "Render") << "[LumenSSAO] Failed to read SPIR-V: " << path << std::endl;
-                return {};
-            }
-            return bytecode;
-        }
-        PRIMAL_LOG_STREAM(Error, "Render") << "[LumenSSAO] Failed to load SPIR-V shader: " << shaderName
-                  << "\n  tried: " << candidates[0]
-                  << "\n  tried: " << candidates[1] << std::endl;
-        return {};
+        return LoadLumenComputeBytecode(platform, shaderName);
     }
 
     // Metal path (unchanged)

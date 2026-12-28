@@ -4,10 +4,9 @@
 #include "Graphics/RHI/Core/RHICommand.h"
 #include "Graphics/Nanite/GlobalSDF.h"
 #include "Graphics/Lumen/GIWarmup.h"
-#include "Graphics/Utils/ShaderRegistry.h"
+#include "Graphics/Lumen/LumenShaderBytecode.h"
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
 #include <vector>
 #include "Engine/Common/CoreLogStream.h"
 
@@ -77,23 +76,8 @@ bool ReflSpecularTracePass::Initialize(RHIDeviceBase* device, u32 width, u32 hei
     if (device->GetPlatform() != RHIPlatform::Vulkan) return false;
     device_ = device;
 
-    // SPIR-V 直载（与 WRC 同路径——build_spv.sh LUMEN_GLSL 清单已收录）。
-    const std::string rel = "Engine/Graphics/Vulkan/Shaders/Lumen/ReflSpecularTrace.comp.spv";
-    std::vector<u8> code;
-    for (const std::string& path : { rel, utils::ShaderRegistry::ResolveShaderPath(rel) }) {
-        std::ifstream file(path, std::ios::binary | std::ios::ate);
-        if (!file.is_open()) continue;
-        const std::streamsize size = file.tellg();
-        file.seekg(0, std::ios::beg);
-        code.resize(static_cast<size_t>(size));
-        if (file.read(reinterpret_cast<char*>(code.data()), size)) break;
-        code.clear();
-    }
-    if (code.empty()) {
-        PRIMAL_LOG_STREAM(Error, "Render")
-            << "[REFL] Failed to load ReflSpecularTrace.comp.spv" << std::endl;
-        return false;
-    }
+    const auto code = LoadLumenComputeBytecode(device->GetPlatform(), "ReflSpecularTrace");
+    if (code.empty()) return false;
     const ShaderHandle shader = device->CreateShader(code.data(), code.size(),
                                                      ShaderStage::Compute,
                                                      "refl_specular_trace");

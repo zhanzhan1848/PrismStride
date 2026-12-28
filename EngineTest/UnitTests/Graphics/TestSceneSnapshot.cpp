@@ -10,6 +10,7 @@
 #include "Engine/Graphics/Nanite/GPUCullingPipeline.h"
 #include "Engine/Graphics/Nanite/GPUDrivenDrawPipeline.h"
 #include "Engine/Graphics/Utils/ShaderRegistry.h"
+#include "Engine/Graphics/Lumen/DDGI/LumenDDGIPassIO.h"
 #include "Engine/Graphics/Nanite/NaniteResourceManager.h"
 #include "Engine/Content/ContentToEngine.h"
 #include "Engine/Graphics/RHI/Core/RHIDevice.h"
@@ -285,6 +286,12 @@ namespace {
         for (const auto api : {Platform::Vulkan, Platform::D3D12, Platform::Dawn, Platform::Metal}) {
             SourceDevice device;
             device.platform = api;
+            if (api == Platform::Vulkan || api == Platform::D3D12) {
+                const auto path = utils::ShaderRegistry::GetLumenShaderPath(api, "DDGIUpdateIrradiance.comp");
+                TEST_ASSERT(SourceDevice::Deploy(deployed, path, "gi!"), "Write conflicting GI bytecode");
+                const auto bytes = lumen::LoadShaderBytecode("DDGIUpdateIrradiance", &device);
+                TEST_ASSERT(std::string(bytes.begin(), bytes.end()) == "gi!", "Prefer deployed GI bytecode over CWD");
+            }
             if (api == Platform::D3D12) {
                 for (const char* entry : {"stage0_reset_all_buffers", "stage1_instance_frustum_culling",
                                           "stage2_distance_small_object_culling", "stage3_lod_selection",

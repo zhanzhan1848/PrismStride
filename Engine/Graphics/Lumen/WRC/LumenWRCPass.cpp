@@ -5,7 +5,7 @@
 #include "Graphics/RenderGraph/LumenCompareCapture.h"
 #include "Graphics/RHI/Core/RHICommand.h"
 #include "Graphics/RHI/Core/RHIReadbackRing.h"
-#include "Graphics/Utils/ShaderRegistry.h"
+#include "Graphics/Lumen/LumenShaderBytecode.h"
 #include "Graphics/Utils/ComputeViewAccess.h"
 #include "Graphics/Nanite/GlobalSDF.h"
 #include "Graphics/Lumen/GIWarmup.h"
@@ -13,7 +13,6 @@
 #include "Graphics/Utilities/CPUStallAudit.h"
 #include <algorithm>
 #include <cstring>
-#include <fstream>
 #include <iterator>
 #include <set>
 #include <vector>
@@ -90,28 +89,6 @@ bool ZeroGpuBufferFromCpu(RHIDeviceBase* device, ResourceHandle buffer, u64 byte
         if (!device->UpdateBufferData(buffer, zeros.data(), n, offset)) return false;
     }
     return true;
-}
-
-// Vulkan：预编译 .comp.spv（Vulkan/Shaders/Lumen/，include 已在构建期内联）。
-// D3D12：DXIL .cso 镜像（EngineTest/shaders/d3d12/Lumen/<name>.comp.cso，
-// spirv-cross 包装入口恒 "main"——后端忽略 entry 名）。
-std::vector<u8> LoadWrcSpv(rhi::RHIPlatform platform, const char* shaderName) {
-    const std::string rel = (platform == rhi::RHIPlatform::D3D12)
-        ? std::string("EngineTest/shaders/d3d12/Lumen/") + shaderName + ".comp.cso"
-        : utils::ShaderRegistry::GetShaderBaseDir(rhi::RHIPlatform::Vulkan) + "Lumen/" + shaderName + ".comp.spv";
-    const std::string resolved = utils::ShaderRegistry::ResolveShaderPath(rel);
-    for (const std::string& path : { rel, resolved }) {
-        if (path.empty()) continue;
-        std::ifstream file(path, std::ios::binary | std::ios::ate);
-        if (!file.is_open()) continue;
-        std::streamsize size = file.tellg();
-        file.seekg(0, std::ios::beg);
-        std::vector<u8> bytecode(static_cast<size_t>(size));
-        if (!file.read(reinterpret_cast<char*>(bytecode.data()), size)) continue;
-        return bytecode;
-    }
-    PRIMAL_LOG_STREAM(Error, "Render") << "[WRC] Failed to load SPIR-V: " << shaderName << std::endl;
-    return {};
 }
 
 struct WRCRGData {
@@ -420,7 +397,7 @@ void LumenWRCPass::Shutdown() {
 
 void LumenWRCPass::CreatePipelines() {
     auto Compile = [&](const char* name, const char* entry) -> ShaderHandle {
-        auto code = LoadWrcSpv(device_->GetPlatform(), name);
+        auto code = LoadLumenComputeBytecode(device_->GetPlatform(), name);
         if (code.empty()) return handles::INVALID_SHADER;
         const auto shader = device_->CreateShader(code.data(), code.size(), ShaderStage::Compute, entry);
         if (shader != handles::INVALID_SHADER) owned_shaders_.push_back(shader);

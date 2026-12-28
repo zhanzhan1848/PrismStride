@@ -5,6 +5,7 @@
 #include "Graphics/RHI/Core/RHICommand.h"
 #include "Graphics/Utils/ComputeViewAccess.h"
 #include "Graphics/Utils/ShaderRegistry.h"
+#include "Graphics/Lumen/LumenShaderBytecode.h"
 #include "Graphics/Dawn/ShaderLoader.h"
 #include "Graphics/RenderGraph/LumenCompareCapture.h"
 #include <fstream>
@@ -110,25 +111,7 @@ static std::vector<u8> LoadShaderBytes(RHIPlatform platform, bool* outIsBinary) 
     *outIsBinary = (platform == RHIPlatform::Vulkan || platform == RHIPlatform::D3D12);
 
     if (platform == RHIPlatform::Vulkan || platform == RHIPlatform::D3D12) {
-        // Hand-written GLSL compiled to Lumen/TAA.comp.spv
-        const std::string relPath = (platform == RHIPlatform::D3D12)
-            ? "EngineTest/shaders/d3d12/Lumen/TAA.comp.cso"
-            : "Engine/Graphics/Vulkan/shaders/Lumen/TAA.comp.spv";
-        const std::vector<std::string> candidates = {
-            relPath,
-            utils::ShaderRegistry::ResolveShaderPath(relPath),
-        };
-        for (const auto& path : candidates) {
-            std::ifstream file(path, std::ios::binary | std::ios::ate);
-            if (!file.is_open()) continue;
-            std::streamsize size = file.tellg();
-            file.seekg(0, std::ios::beg);
-            std::vector<u8> bytecode(static_cast<size_t>(size));
-            if (!file.read(reinterpret_cast<char*>(bytecode.data()), size)) continue;
-            return bytecode;
-        }
-        PRIMAL_LOG_STREAM(Error, "Render") << "[TAA] Failed to load bytecode: " << relPath << std::endl;
-        return {};
+        return lumen::LoadLumenComputeBytecode(platform, "TAA");
     }
 
     // Metal / Dawn: source text

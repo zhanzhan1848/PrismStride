@@ -9,6 +9,7 @@
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include "Graphics/RHI/Core/RHIMath.h"
 #include "Graphics/Utils/ShaderRegistry.h"
+#include "Graphics/Lumen/LumenShaderBytecode.h"
 #include "Graphics/Utils/ComputeViewAccess.h"
 #include "Engine/Graphics/Dawn/ShaderLoader.h"  // for dawn::LoadWGSL
 // MetalDevice.h intentionally excluded — causes Rect naming conflict with MacTypes.h
@@ -164,27 +165,7 @@ static std::vector<u8> LoadShaderBytecode(rhi::RHIDeviceBase* device, const char
     }
 
     if (platform == rhi::RHIPlatform::Vulkan || platform == rhi::RHIPlatform::D3D12) {
-        // Load precompiled SPIR-V (.comp.spv) from Vulkan/shaders/Lumen/;
-        // D3D12 loads the .cso mirror at the same relative path (entry "main").
-        const std::string suffix =
-            (platform == rhi::RHIPlatform::D3D12) ? ".comp.cso" : ".comp.spv";
-        const std::string relPath =
-            utils::ShaderRegistry::GetShaderBaseDir(platform) + "Lumen/" + shaderName + suffix;
-        const std::vector<std::string> candidates = {
-            relPath,
-            utils::ShaderRegistry::ResolveShaderPath(relPath),
-        };
-        for (const auto& path : candidates) {
-            std::ifstream file(path, std::ios::binary | std::ios::ate);
-            if (!file.is_open()) continue;
-            std::streamsize size = file.tellg();
-            file.seekg(0, std::ios::beg);
-            std::vector<u8> bytecode(static_cast<size_t>(size));
-            if (!file.read(reinterpret_cast<char*>(bytecode.data()), size)) continue;
-            return bytecode;
-        }
-        PRIMAL_LOG_STREAM(Error, "Render") << "[ScreenProbeGI] Failed to load SPIR-V: " << shaderName << std::endl;
-        return {};
+        return LoadLumenComputeBytecode(platform, shaderName);
     }
 
     // Metal path: load .metal source + resolve #includes

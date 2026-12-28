@@ -3838,8 +3838,14 @@ extern "C" int player_main(int argc, char** argv)
                 last_frame_time = next_presentation = Clock::now();
                 workStart = last_frame_time; // The event pump may have blocked during suspension.
                 drawable_timeout.Expired(false, last_frame_time);
+                const char* state = PlayerActivity::Suspended(activity) ? "suspended" : "active";
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+                // Distinguish the first wait for focus from losing it during play.
+                if (!rendered_frames && PlayerActivity::Suspended(activity) && (activity >> 1) == 1)
+                    state = "awaiting_activation";
+#endif
                 std::fprintf(stderr, "[player] activity=%s logic_step=%llu generation=%llu\n",
-                             PlayerActivity::Suspended(activity) ? "suspended" : "active",
+                             state,
                              static_cast<unsigned long long>(committed_steps),
                              static_cast<unsigned long long>(activity >> 1));
             }
@@ -3860,6 +3866,18 @@ extern "C" int player_main(int argc, char** argv)
                 std::this_thread::sleep_for(std::chrono::milliseconds(12));
                 continue;
             }
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+            // Activation restarts the clock. Wait for an actual fixed step
+            // before the first interactive submission, then pump input again.
+            if (!dryrun_frames && !rendered_frames) {
+                using Tick = std::chrono::duration<int, std::ratio<1, LogicClock::Frequency>>;
+                const auto firstTick = last_frame_time + std::chrono::ceil<Nanoseconds>(Tick{1});
+                if (Clock::now() < firstTick) {
+                    std::this_thread::sleep_until(firstTick);
+                    continue;
+                }
+            }
+#endif
 #ifdef _WIN32
             // GetClientRect and WM_MOUSE coordinates are in the same coordinate
             // space. Applying the DPI scale here again would offset HUD hits.

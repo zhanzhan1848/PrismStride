@@ -24,8 +24,14 @@ int main(int argc, char** argv) {
         PlayerWindowPump();
         NSWindow* window = view.window;
         const auto inspect = [] { return PlayerWindowActivity(); };
-        // Use the native NSWindow delegate path, including two overlapping reasons.
+        CHECK(PlayerActivity::Suspended(inspect()) == (!NSApp.active || !window.keyWindow));
+        // A key window cannot resume input or audio while the app is inactive.
+        auto* notifications = NSNotificationCenter.defaultCenter;
+        [notifications postNotificationName:NSApplicationDidResignActiveNotification object:NSApp];
         [window.delegate windowDidBecomeKey:nil];
+        CHECK(PlayerActivity::Suspended(inspect()));
+        [notifications postNotificationName:NSApplicationDidBecomeActiveNotification object:NSApp];
+        CHECK(!PlayerActivity::Suspended(inspect()));
         auto down = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
             timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber context:nil
             characters:@"w" charactersIgnoringModifiers:@"w" isARepeat:NO keyCode:13];

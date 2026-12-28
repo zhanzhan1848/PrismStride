@@ -99,15 +99,20 @@ def run(args, visual):
             # The helper verifies PID, executable and foreground app before keyDown.
             subprocess.run([args.input_helper, str(proc.pid), args.player, *action], check=True, timeout=6)
 
+        assisted = False
         try:
             deadline = time.monotonic() + 60
             while proc.poll() is None and time.monotonic() < deadline:
-                if b'[Player.InputFrame]' in log.read_bytes():
+                trace = log.read_bytes()
+                if b'[Player.InputFrame]' in trace:
                     break
+                # A background launch now pauses before the first simulation step.
+                if not assisted and b'activity=awaiting_activation' in trace and b'activity=active' not in trace:
+                    send('focus')
+                    assisted = True
                 time.sleep(.1)
             else:
                 raise RuntimeError(f'No rendered frame, see {log}')
-            send('focus')
             time.sleep(.5)
             for key in keys:
                 send('key', key, '.18')
@@ -124,7 +129,10 @@ def run(args, visual):
         raise ValueError(f'Wrong backend or lost focus, see {log}')
     result = check_visual(directory, text) if visual else check_timing(directory, len(keys), launch_ns=launch_ns)
     result['render_hz'] = args.render_hz
+    result['assisted_activation'] = assisted
     (directory / 'motion.json').write_text(json.dumps(result, indent=2))
+    if not visual and result['first_control_displayed_frame'] is None:
+        raise ValueError(f'No displayed frame with focus and a matching simulation step, see {log}')
     print(directory, result['stops'] if visual else result['p95_ms'])
 
 

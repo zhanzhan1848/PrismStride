@@ -79,6 +79,10 @@ unsigned g_ui_text_codepoint = 0;
 
 void UpdateActivity(PlayerActivity::Reason reason, bool blocked) {
     if (!g_activity.Set(reason, blocked)) return;
+    if (g_playerTiming)
+        PRIMAL_LOG_STREAM(Info, "Player") << "[Player.AppKit] reason=" << int(reason)
+            << " blocked=" << int(blocked) << " active=" << int(g_app.active) << " key=" << int(g_window.keyWindow)
+            << " visible=" << int((g_window.occlusionState & NSWindowOcclusionStateVisible) != 0);
     g_keys = g_logic_keys = 0;
     g_pendingEdges = 0;
     g_key_transitions.clear();
@@ -417,6 +421,10 @@ int PlayerWindowPump(void)
             [g_app sendEvent:event];
         }
         [g_app updateWindows];
+        // A new window can still be awaiting its first activation. Until then
+        // AppKit has sent no resign notification to suspend the Player.
+        UpdateActivity(PlayerActivity::Inactive, !g_app.active);
+        UpdateActivity(PlayerActivity::Focus, !g_window.keyWindow);
     }
     return g_shouldClose ? 0 : 1;
 }

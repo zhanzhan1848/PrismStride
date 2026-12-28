@@ -127,10 +127,12 @@ def collect(source, output):
             if path.is_file():
                 results[path.relative_to(source).as_posix()] = timing_summary(read(path))
         motion = source / 'player-input' / run / api
-        summary(motion / 'timing/motion.json', 'p95_ms')
+        summary(motion / 'timing/motion.json',
+                'p95_ms assisted_activation first_displayed_frame first_control_displayed_frame '
+                'launch_to_first_display_ms launch_to_first_control_display_ms')
         for folder in (player / 'motion', motion / 'visual'):
             images(folder, 'frames/frame_*.png')
-            summary(folder / 'motion.json', 'backend display_verified stops')
+            summary(folder / 'motion.json', 'backend display_verified stops assisted_activation')
 
     rooms = source / 'dynamic-gi/rooms'
     for name in ('native', 'metal', 'd3d12'):

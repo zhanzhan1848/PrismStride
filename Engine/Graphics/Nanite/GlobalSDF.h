@@ -191,8 +191,8 @@ private:
     struct CascadeBindings {
         std::array<u64, 4> pose{};
         u64 meshlet_revision{};
-        // The last full grid is immutable. Track the union of movers since
-        // then, promoting the single ID to a bitset on the second mover.
+        // The mover set only grows between full builds. A voxel that loses
+        // both owners can replace them with two still-static contributors.
         rhi::ResourceHandle nearest_pairs{rhi::handles::INVALID_RESOURCE};
         bool pairs_valid{};
         u32 moving_instance{~0u};

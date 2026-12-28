@@ -227,7 +227,9 @@ fn voxelize_sdf(@builtin(global_invocation_id) local_tid: vec3<u32>) {
         var cursor = voxel_tiles[cell];
         var end = voxel_tiles[cell + 1u];
         let base = 4u * (tid.x + resolution.x * (tid.y + resolution.y * tid.z));
-        let build_pair = cascade.tiles.z == 1u;
+        var build_pair = cascade.tiles.z == 1u;
+        var static_start = 0xffffffffu;
+        var moving_dist = 1.0e6;
         var second_dist = 1.0e6;
         var winner = 0xffffffffu;
         var runner_up = 0xffffffffu;
@@ -237,6 +239,7 @@ fn voxelize_sdf(@builtin(global_invocation_id) local_tid: vec3<u32>) {
             min_dist = bitcast<f32>(voxel_pairs[base + other]);
         } else if (cascade.tiles.z == 3u) {
             let moving_end = voxel_tiles[cursor];
+            static_start = moving_end;
             cursor += 1u;
             // The first unchanged contributor is the exact static minimum.
             // If both moved, the complete run list is still needed.
@@ -249,6 +252,13 @@ fn voxelize_sdf(@builtin(global_invocation_id) local_tid: vec3<u32>) {
             }
         }
         while (cursor < end) {
+            if (cursor == static_start) {
+                // Both cached owners moved. Repair this voxel from only the
+                // static suffix. The mover set cannot shrink until a full build.
+                moving_dist = min_dist;
+                min_dist = 1.0e6;
+                build_pair = true;
+            }
             if (select(min_dist, second_dist, build_pair) <= 0.0) { break; }
             let i = voxel_tiles[cursor];
             let count = voxel_tiles[cursor + 1u];
@@ -272,6 +282,7 @@ fn voxelize_sdf(@builtin(global_invocation_id) local_tid: vec3<u32>) {
             voxel_pairs[base + 2u] = winner;
             voxel_pairs[base + 3u] = runner_up;
         }
+        min_dist = min(min_dist, moving_dist);
     }
 
     textureStore(sdf_output, vec3<i32>(tid), vec4<f32>(min_dist, 0.0, 0.0, 0.0));

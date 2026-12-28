@@ -202,6 +202,10 @@ bool findRaySurface(vec3 rayO, vec3 tileRayDir, out float bestT, out vec2 bestUV
 layout(set=0,binding=18,std430) readonly buffer RayTriangles { uint data[]; } rayTriangles;
 layout(set=0,binding=19,std430) readonly buffer AtlasTriangles { uint data[]; } atlasTriangles;
 layout(set=0,binding=20,std430) readonly buffer TriangleSupport { uint data[]; } supportIndex;
+#elif defined(PRIMAL_SC_FAST_RESOLVE)
+layout(set=0,binding=18,std430) readonly buffer TileOwners { uint data[]; } tile_owners;
+layout(set=0,binding=19,std430) readonly buffer SCGridOffsetsBuf { uint sc_grid_offsets[]; } scgo;
+layout(set=0,binding=20,std430) readonly buffer SCGridCardsBuf { uint sc_grid_cards[]; } scgc;
 #endif
 #ifdef SC_GEOMETRY_FIRST
 #include "TriangleSupportIndex.glsl"
@@ -518,8 +522,15 @@ void surface_cache_indirect_resolve()
     // B (plan §三.B): is this tile part of THIS frame's refresh phase? The
     // trace skipped tiles outside the phase (early-out before the march), so
     // their ray_hits are stale by definition and must not be consumed.
+#ifdef PRIMAL_SC_WG_STRIDE
+    const uint groups_x = max(tiles_x >> 3u, 1u);
+    const uint wg_idx = gl_WorkGroupID.y * groups_x + gl_WorkGroupID.x;
+    const bool refreshed = irp.params.refresh_stride <= 1u ||
+                           (wg_idx % irp.params.refresh_stride) == irp.params.refresh_phase;
+#else
     const bool refreshed = irp.params.refresh_stride <= 1u ||
                            (probe_idx % irp.params.refresh_stride) == irp.params.refresh_phase;
+#endif
     const uint tvWord = probe_idx >> 5u;
     const uint tvBit = 1u << (probe_idx & 31u);
     // One uint is shared by 32 tile invocations.  Plain read/modify/write
@@ -546,6 +557,17 @@ void surface_cache_indirect_resolve()
     // Trace marks every ray invalid for a missing centre. Still process
     // history and publish auxiliary data for these tiles below.
     if (refreshed && centerDepth > 0.0 && !isinf(centerDepth)) {
+#if defined(PRIMAL_SC_FAST_RESOLVE) && !defined(SC_GEOMETRY_FIRST)
+    const SCGridParams scGrid = (scgo.sc_grid_offsets.length() >= 16)
+        ? scGridDecode(
+            uvec4(scgo.sc_grid_offsets[0], scgo.sc_grid_offsets[1],
+                  scgo.sc_grid_offsets[2], scgo.sc_grid_offsets[3]),
+            uvec4(scgo.sc_grid_offsets[4], scgo.sc_grid_offsets[5],
+                  scgo.sc_grid_offsets[6], scgo.sc_grid_offsets[7]),
+            uvec4(scgo.sc_grid_offsets[8], scgo.sc_grid_offsets[9],
+                  scgo.sc_grid_offsets[10], scgo.sc_grid_offsets[11]))
+        : SCGridParams(vec3(0.0), vec3(0.0), uvec3(0u), 1.0, 0u);
+#endif
     for (uint r = 0u; r < rays; ++r) {
         uint hit_idx = probe_idx * rays + r;
         vec3 hit_pos = ray_hits.data[hit_idx].hit_position_dist.xyz;
@@ -671,6 +693,28 @@ void surface_cache_indirect_resolve()
             // 的卡片）；关闭时原卡直读。
             const bool ptOn = irp.params.page_table_enabled != 0u;
             const uint ptPage = max(irp.params.sc_params.page_size, 1u);
+#if defined(PRIMAL_SC_FAST_RESOLVE) && !defined(SC_GEOMETRY_FIRST)
+            if (scGrid.card_count > 0u) {
+                uint cell = scGridCellIndex(scGrid, hit_pos);
+                if (cell != 0xFFFFFFFFu) {
+                    uint gBegin = scgo.sc_grid_offsets[16u + cell];
+                    uint gEnd   = scgo.sc_grid_offsets[17u + cell];
+                    for (uint gi = gBegin; gi < gEnd; ++gi) {
+                        uint ci = scgc.sc_grid_cards[gi];
+                        if (ci >= irp.params.card_count) continue;
+                        SurfaceCacheCard card = scResolveCardOrigin(
+                            cards.data[ci], ptOn, pageTable.card_page_table[ci], ptPage);
+                        vec3 cand; float key;
+                        if (scQueryCardCandidate(card, hit_pos, -tileRayDir,
+                                                 max(irp.params.hit_band, 0.15),
+                                                 depth_atlas, prev_lighting,
+                                                 vec3(0.0), cand, key)) {
+                            if (key < bestKey) { bestKey = key; radiance = cand; found = true; }
+                        }
+                    }
+                }
+            } else
+#endif
             for (uint li = 0u; li < irp.params.lookup_count && !found; ++li) {
                 vec3 mn = lookups.data[li].aabb_min.xyz;
                 vec3 mx = lookups.data[li].aabb_max.xyz;
@@ -807,6 +851,12 @@ void surface_cache_indirect_resolve()
         // reconstruct pass interpolates between centers regardless of the
         // refresh schedule.
         uint foundCard = 4095u;   // half-exact sentinel (never a real card id)
+#if defined(PRIMAL_SC_FAST_RESOLVE) && !defined(SC_GEOMETRY_FIRST)
+        if (probe_idx < uint(tile_owners.data.length())) {
+            uint ownerCard = tile_owners.data[probe_idx];
+            if (ownerCard < irp.params.card_count) foundCard = ownerCard;
+        }
+#else
         for (uint ci = 0u; ci < irp.params.card_count; ++ci) {
             SurfaceCacheCard c = cards.data[ci];
             if (c.resolution == 0u) continue;
@@ -816,6 +866,7 @@ void surface_cache_indirect_resolve()
                 break;
             }
         }
+#endif
         imageStore(tile_aux, ivec2(probe_x, probe_y),
                    vec4(enc_n.x, enc_n.y, centerDepth, float(foundCard)));
         return;

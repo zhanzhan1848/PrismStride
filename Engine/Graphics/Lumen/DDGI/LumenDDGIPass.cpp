@@ -1759,8 +1759,26 @@ void LumenDDGIPass::CreatePipelines() {
             std::string(name) == "DDGITraceSDF") {
             const char* sharedRelocEnv = std::getenv("PRIMAL_SDF_SHARED_RELOC");
             const bool sharedReloc = (sharedRelocEnv && std::strcmp(sharedRelocEnv, "1") == 0);
+            const char* fastBvhEnv = std::getenv("PRIMAL_DDGI_FAST_BVH");
+            const bool fastBvh = (measured_geometry_requested_ && fastBvhEnv && std::strcmp(fastBvhEnv, "1") == 0);
             const bool aabbClip = (!measured_geometry_requested_ && IsSDFAabbClipRequested());
-            if (sharedReloc) {
+            if (fastBvh) {
+                const std::string candidate = sharedReloc
+                    ? "DDGITraceSDF_measured_geometry_fast_bvh_shared_reloc"
+                    : "DDGITraceSDF_measured_geometry_fast_bvh";
+                auto candidateCode = LoadShaderBytecode(candidate.c_str(), device_);
+                if (!candidateCode.empty()) {
+                    const char* prefix = rg_name_prefix_.empty() ? "LumenDDGI" : rg_name_prefix_.c_str();
+                    PRIMAL_LOG_STREAM(Info, "Render")
+                        << "[" << prefix << "] Fast measured BVH active: " << candidate << std::endl;
+                    const auto shader = device_->CreateShader(
+                        candidateCode.data(), candidateCode.size(), ShaderStage::Compute, entry);
+                    if (shader != handles::INVALID_SHADER) {
+                        owned_shaders_.push_back(shader);
+                        return shader;
+                    }
+                }
+            } else if (sharedReloc) {
                 const std::string candidate = measured_geometry_requested_
                     ? "DDGITraceSDF_measured_geometry_shared_reloc"
                     : "DDGITraceSDF_shared_reloc";

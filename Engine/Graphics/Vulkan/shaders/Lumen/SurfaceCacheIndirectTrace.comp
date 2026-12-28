@@ -265,8 +265,15 @@ void surface_cache_indirect_trace()
     uint probe_idx = probe_y * tiles_x + probe_x;
     // C3.5 slice 2: stride amortization — non-refreshed tiles exit before the
     // march. Over `refresh_stride` frames every tile is traced exactly once.
+#ifdef PRIMAL_SC_WG_STRIDE
+    uint groups_x = max(tiles_x >> 3u, 1u);
+    uint wg_idx = gl_WorkGroupID.y * groups_x + gl_WorkGroupID.x;
+    if (itp.params.refresh_stride > 1u &&
+        (wg_idx % itp.params.refresh_stride) != itp.params.refresh_phase) return;
+#else
     if (itp.params.refresh_stride > 1u &&
         (probe_idx % itp.params.refresh_stride) != itp.params.refresh_phase) return;
+#endif
 
     uvec2 tile_origin = uvec2(probe_x * itp.params.tile_size + itp.params.tile_size / 2u,
                               probe_y * itp.params.tile_size + itp.params.tile_size / 2u);

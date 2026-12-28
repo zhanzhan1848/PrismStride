@@ -166,7 +166,7 @@ freshness_candidates_for_spv() {
         Nanite/GlobalSDFMipmap.spv)
             printf '%s\n' "$DEST_DIR/Nanite/GlobalSDFVoxelizationGLSL.comp"
             ;;
-        */DDGITraceSDFCone.comp.spv|*/DDGITraceSDF_firstsurface.comp.spv|*/DDGITraceSDF_firstnative.comp.spv|*/DDGITraceSDF_first_zero_cross.comp.spv|*/DDGITraceSDF_shared_reloc.comp.spv|*/DDGITraceSDF_measured_geometry_shared_reloc.comp.spv|*/DDGITraceSDF_hw_linear.comp.spv|*/DDGITraceSDF_shared_reloc_hw_linear.comp.spv|*/DDGITraceSDF_aabb_clip.comp.spv|*/DDGITraceSDF_hw_linear_aabb_clip.comp.spv)
+        */DDGITraceSDFCone.comp.spv|*/DDGITraceSDF_firstsurface.comp.spv|*/DDGITraceSDF_firstnative.comp.spv|*/DDGITraceSDF_first_zero_cross.comp.spv|*/DDGITraceSDF_shared_reloc.comp.spv|*/DDGITraceSDF_measured_geometry_shared_reloc.comp.spv|*/DDGITraceSDF_measured_geometry_fast_bvh.comp.spv|*/DDGITraceSDF_measured_geometry_fast_bvh_shared_reloc.comp.spv|*/DDGITraceSDF_hw_linear.comp.spv|*/DDGITraceSDF_shared_reloc_hw_linear.comp.spv|*/DDGITraceSDF_aabb_clip.comp.spv|*/DDGITraceSDF_hw_linear_aabb_clip.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/DDGITraceSDF.comp"
             ;;
         */ScreenProbeTraceSDF_hw_linear.comp.spv)
@@ -199,10 +199,10 @@ freshness_candidates_for_spv() {
         */DDGIUpdateDepth_provenance.comp.spv|*/DDGIUpdateDepth_peaks.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/DDGIUpdateDepth.comp"
             ;;
-        Lumen/SurfaceCacheIndirectResolve_geometry.comp.spv|Lumen/SurfaceCacheIndirectResolve_consumer.comp.spv|Lumen/SurfaceCacheIndirectResolve_p1.comp.spv)
+        Lumen/SurfaceCacheIndirectResolve_geometry.comp.spv|Lumen/SurfaceCacheIndirectResolve_consumer.comp.spv|Lumen/SurfaceCacheIndirectResolve_p1.comp.spv|Lumen/SurfaceCacheIndirectResolve_fast.comp.spv|Lumen/SurfaceCacheIndirectResolve_wg.comp.spv|Lumen/SurfaceCacheIndirectResolve_fast_wg.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/SurfaceCacheIndirectResolve.comp"
             ;;
-        Lumen/SurfaceCacheIndirectTrace_geometry.comp.spv)
+        Lumen/SurfaceCacheIndirectTrace_geometry.comp.spv|Lumen/SurfaceCacheIndirectTrace_wg.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/SurfaceCacheIndirectTrace.comp"
             ;;
         Lumen/SCGeometrySupportProof_echo.comp.spv|Lumen/SCGeometrySupportProof_trace.comp.spv|Lumen/SCGeometrySupportProof_fixed.comp.spv|Lumen/SCGeometrySupportProof_ray.comp.spv)
@@ -798,18 +798,29 @@ else
     printf "FAIL  Lumen/SurfaceCacheIndirectTrace_geometry.comp.spv\n"
     sed 's/^/    /' "$tmpdir/err"; SPV_FAILURES=$((SPV_FAILURES+1))
 fi
+out="$DEST_DIR/Lumen/SurfaceCacheIndirectTrace_wg.comp.spv"
+if glslangValidator --quiet -V --source-entrypoint main -e surface_cache_indirect_trace \
+        -DPRIMAL_SC_WG_STRIDE=1 "$tmp" -o "$out" 2>"$tmpdir/err" && spirv-val "$out" 2>>"$tmpdir/err"; then
+    printf "OK    Lumen/SurfaceCacheIndirectTrace_wg.comp.spv\n"
+else
+    printf "FAIL  Lumen/SurfaceCacheIndirectTrace_wg.comp.spv\n"
+    sed 's/^/    /' "$tmpdir/err"; SPV_FAILURES=$((SPV_FAILURES+1))
+fi
 rm -rf "$tmpdir"
 
 src="$DEST_DIR/Lumen/SurfaceCacheIndirectResolve.comp"
 tmpdir="$(mktemp -d)"; tmp="$tmpdir/SurfaceCacheIndirectResolve.comp"
 inline_includes "$src" > "$tmp"
 # The P1 tile observer uses the ordinary resolve and its existing 18 bindings.
-for variant in geometry p1; do
-    define=SC_GEOMETRY_FIRST
-    [ "$variant" = p1 ] && define=PRIMAL_P1_TILE_EMA
+for variant in geometry p1 fast wg fast_wg; do
+    defines="-DSC_GEOMETRY_FIRST=1"
+    [ "$variant" = p1 ] && defines="-DPRIMAL_P1_TILE_EMA=1"
+    [ "$variant" = fast ] && defines="-DPRIMAL_SC_FAST_RESOLVE=1"
+    [ "$variant" = wg ] && defines="-DPRIMAL_SC_WG_STRIDE=1"
+    [ "$variant" = fast_wg ] && defines="-DPRIMAL_SC_FAST_RESOLVE=1 -DPRIMAL_SC_WG_STRIDE=1"
     out="$DEST_DIR/Lumen/SurfaceCacheIndirectResolve_${variant}.comp.spv"
     if glslangValidator --quiet -V --source-entrypoint main -e surface_cache_indirect_resolve \
-            "-D${define}=1" "$tmp" -o "$out" 2>"$tmpdir/err" && spirv-val "$out" 2>>"$tmpdir/err"; then
+            $defines "$tmp" -o "$out" 2>"$tmpdir/err" && spirv-val "$out" 2>>"$tmpdir/err"; then
         printf "OK    Lumen/SurfaceCacheIndirectResolve_%s.comp.spv\n" "$variant"
     else
         printf "FAIL  Lumen/SurfaceCacheIndirectResolve_%s.comp.spv\n" "$variant"
@@ -1018,12 +1029,18 @@ else
 fi
 rm -rf "$tmpdir"
 
-# P9A-2 opt-in workgroup-shared relocation, P9B-1 hardware linear SDF filtering & P9C-1 AABB clip variants.
-for variant in shared_reloc measured_geometry_shared_reloc hw_linear shared_reloc_hw_linear aabb_clip hw_linear_aabb_clip; do
+# P9A-2 opt-in workgroup-shared relocation, P9B-1 hardware linear SDF filtering, P9C-1 AABB clip & fast measured BVH variants.
+for variant in shared_reloc measured_geometry_shared_reloc measured_geometry_fast_bvh measured_geometry_fast_bvh_shared_reloc hw_linear shared_reloc_hw_linear aabb_clip hw_linear_aabb_clip; do
     defines="-DDDGI_SHARED_RELOC=1"
     src_file="$DEST_DIR/Lumen/DDGITraceSDF.comp"
     if [ "$variant" = measured_geometry_shared_reloc ]; then
         defines="-DDDGI_MEASURED_GEOMETRY=1 -DDDGI_SHARED_RELOC=1"
+        src_file="$DEST_DIR/Lumen/DDGITraceSDF_measured_geometry.comp"
+    elif [ "$variant" = measured_geometry_fast_bvh ]; then
+        defines="-DDDGI_MEASURED_GEOMETRY=1 -DPRIMAL_DDGI_FAST_BVH=1"
+        src_file="$DEST_DIR/Lumen/DDGITraceSDF_measured_geometry.comp"
+    elif [ "$variant" = measured_geometry_fast_bvh_shared_reloc ]; then
+        defines="-DDDGI_MEASURED_GEOMETRY=1 -DPRIMAL_DDGI_FAST_BVH=1 -DDDGI_SHARED_RELOC=1"
         src_file="$DEST_DIR/Lumen/DDGITraceSDF_measured_geometry.comp"
     elif [ "$variant" = hw_linear ]; then
         defines="-DPRIMAL_SDF_HW_LINEAR=1"

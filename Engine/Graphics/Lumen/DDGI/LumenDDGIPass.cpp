@@ -3024,8 +3024,10 @@ bool LumenDDGIPass::UsesEarlyHistory() const {
         const char* value = std::getenv("PRIMAL_DDGI_EARLY_HISTORY");
         return value && std::strcmp(value, "1") == 0;
     }();
-    return requested && params_.far_update_budget == 0 && ray_sample_mode_ == 0 &&
-           GIProbeFeedBootstrapEnabled() && device_->GetPlatform() != RHIPlatform::Dawn;
+    if (!requested || params_.far_update_budget || !GIProbeFeedBootstrapEnabled()) return false;
+    const auto platform = device_->GetPlatform();
+    if (ray_sample_mode_ == 0) return platform != RHIPlatform::Dawn;
+    return ray_sample_mode_ == 3 && (platform == RHIPlatform::Metal || platform == RHIPlatform::Vulkan);
 }
 
 LumenDDGIOutput LumenDDGIPass::AddPass(

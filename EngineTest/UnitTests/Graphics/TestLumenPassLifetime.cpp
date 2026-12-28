@@ -841,7 +841,7 @@ int main() {
     CheckWRCDiagnosticReadbacks();
     DDGIRuntimeParams nearParams{};
     // PRIMAL_DDGI_EARLY_HISTORY=1 also exercises the transient projection resources.
-    nearParams.seed_first_bounce = true;
+    nearParams.seed_bounce_count = 1;
     CheckLifetime<LumenDDGIPass>("DDGI", nearParams);
     CheckLifetime<LumenWRCPass>("WRC", WRCRuntimeParams{});
     return 0;

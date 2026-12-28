@@ -522,9 +522,10 @@ bool LumenDDGIPass::InitializeResources(RHIDeviceBase* device, const DDGIRuntime
     volume_data_.ProbeOrigin = math::v4{probe_origin_.x, probe_origin_.y, probe_origin_.z, 0.0f};
 
     // Create descriptor set layouts
-    params_.seed_first_bounce = params_.seed_first_bounce && UsesEarlyHistory() &&
-        !params_.deferred_field_reset && !analytic_first_rho_requested_ && !first_surface_requested_ &&
-        !first_zero_cross_requested_ && !first_native_normal_requested_;
+    if (params_.seed_bounce_count && (!UsesEarlyHistory() || params_.deferred_field_reset ||
+        analytic_first_rho_requested_ || first_surface_requested_ || first_zero_cross_requested_ ||
+        first_native_normal_requested_))
+        params_.seed_bounce_count = 0;
     CreateDescriptorSetLayouts();
     if (trace_set_layout_ == handles::INVALID_DESCRIPTOR_SET_LAYOUT ||
         irradiance_set_layout_ == handles::INVALID_DESCRIPTOR_SET_LAYOUT ||
@@ -548,7 +549,7 @@ bool LumenDDGIPass::InitializeResources(RHIDeviceBase* device, const DDGIRuntime
          (sdf_trace_pipeline_ == handles::INVALID_PIPELINE || finalize_pipeline_ == handles::INVALID_PIPELINE)))
         return false;
     for (u32 slot = 0; slot < 3; ++slot) {
-        if (params_.seed_first_bounce && (seed_projection_ds_[slot] == handles::INVALID_DESCRIPTOR_SET ||
+        if (params_.seed_bounce_count && (seed_projection_ds_[slot] == handles::INVALID_DESCRIPTOR_SET ||
                                          seed_finalize_ds_[slot] == handles::INVALID_DESCRIPTOR_SET)) return false;
         if (trace_ds_[slot] == handles::INVALID_DESCRIPTOR_SET ||
             irradiance_ds_[slot] == handles::INVALID_DESCRIPTOR_SET ||
@@ -2009,7 +2010,7 @@ void LumenDDGIPass::CreatePipelines() {
         {
             DescriptorSetDesc dsDesc{irradiance_set_layout_};
             irradiance_ds_[i] = device_->CreateDescriptorSet(dsDesc);
-            if (params_.seed_first_bounce) seed_projection_ds_[i] = device_->CreateDescriptorSet(dsDesc);
+            if (params_.seed_bounce_count) seed_projection_ds_[i] = device_->CreateDescriptorSet(dsDesc);
         }
         {
             DescriptorSetDesc dsDesc{depth_set_layout_};
@@ -2032,7 +2033,7 @@ void LumenDDGIPass::CreatePipelines() {
         if (finalize_set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
             DescriptorSetDesc dsDesc{finalize_set_layout_};
             finalize_ds_[i] = device_->CreateDescriptorSet(dsDesc);
-            if (params_.seed_first_bounce) seed_finalize_ds_[i] = device_->CreateDescriptorSet(dsDesc);
+            if (params_.seed_bounce_count) seed_finalize_ds_[i] = device_->CreateDescriptorSet(dsDesc);
         }
         if (analytic_first_rho_requested_ &&
             analytic_first_rho_finalize_set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
@@ -2225,7 +2226,7 @@ bool LumenDDGIPass::CreateProbeTextures() {
         float initAge = (static_volume_ && static_volume_->IsLoaded() && ray_sample_mode_ != 7u) ? 0.5f : 0.0f;
         confidence_buffer_ = device_->CreateBuffer(desc);
         if (confidence_buffer_ == handles::INVALID_RESOURCE) return false;
-        if (params_.seed_first_bounce) {
+        if (params_.seed_bounce_count) {
             seed_confidence_ = device_->CreateBuffer(desc);
             if (seed_confidence_ == handles::INVALID_RESOURCE) return false;
         }
@@ -2261,7 +2262,7 @@ bool LumenDDGIPass::CreateProbeTextures() {
         desc.structured.elementStride = 2u * sizeof(float);
         opensky_buffer_ = device_->CreateBuffer(desc);
         if (opensky_buffer_ == handles::INVALID_RESOURCE) return false;
-        if (params_.seed_first_bounce) {
+        if (params_.seed_bounce_count) {
             seed_opensky_ = device_->CreateBuffer(desc);
             if (seed_opensky_ == handles::INVALID_RESOURCE) return false;
         }
@@ -4467,12 +4468,12 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
 
                     // Sparse updates inherited the previous field above. Only the
                     // selected probes are projected into the unpublished slot.
-                    const bool seedBounce = params_.seed_first_bounce && camera_data.gi_content_ready &&
+                    const bool seedBounce = params_.seed_bounce_count && camera_data.gi_content_ready &&
                         camera_data.gi_frame_index == 0 && updateCount > 0 &&
                         !(static_volume_ && static_volume_->IsLoaded()) &&
                         !ray_source_audit_enabled_ && !analytic_audit_enabled_ &&
                         volume_data_.SkyColor.w == static_cast<float>(DDGIAnalyticHistoryMode::LambertDiffuse);
-                    // The source witness describes one Finalize, not the pair.
+                    // The source witness describes a single Finalize dispatch.
                     // A capture request must never change the rendered result.
                     const bool sourceFrame = lumencompare::enabled && finIsVk && !useAnalyticFirstRho &&
                         (lumencompare::ordinal == 3 || lumencompare::ordinal == 4) && rg_name_prefix_.empty();
@@ -4660,40 +4661,44 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
 
                     cmd->Dispatch(updateCount, 1, 1);
                     if (seedBounce) {
-                        // Project the first trace into the unpublished output slot.
-                        // Keep age and sky statistics private until the real update.
-                        cmd->MemoryBarrier(PipelineStage::AllCommands | PipelineStage::Host, PipelineStage::Transfer,
-                            AccessFlag::MemoryWrite | AccessFlag::MemoryRead | AccessFlag::HostWrite,
-                            AccessFlag::TransferWrite | AccessFlag::TransferRead);
-                        cmd->CopyBuffer(confidence_buffer_, seed_confidence_, 0, 0, u64(probeCountTotal) * 16);
-                        cmd->CopyBuffer(opensky_buffer_, seed_opensky_, 0, 0, u64(probeCountTotal) * 8);
-                        cmd->MemoryBarrier(PipelineStage::Transfer | PipelineStage::ComputeShader, PipelineStage::ComputeShader,
-                            AccessFlag::TransferWrite | AccessFlag::TransferRead | AccessFlag::ShaderWrite,
-                            AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
+                        // Project into the unpublished slot. Each iteration reads the same
+                        // trace and the previous iteration's incident light, never a new frame.
                         auto projection = std::to_array(irradianceParams);
                         projection[6].resource = seed_confidence_;
                         projection[7].resource = seed_opensky_;
-                        prepareBuffers(ResourceState::ShaderResource, {ray_data_buffer_, irradiance_buffers_[histIdx]});
-                        prepareBuffers(ResourceState::UnorderedAccess, {irradiance_buffers_[outIdx], seed_confidence_, seed_opensky_});
                         UpdateDescriptorSet(device_, seed_projection_ds_[frameIdx], projection.data(), projection.size());
-                        cmd->BindComputePipeline(irradiance_pipeline_);
-                        cmd->BindDescriptorSets(PipelineBindPoint::Compute, irradiance_layout_, 0, 1,
-                                                &seed_projection_ds_[frameIdx], 0, nullptr);
-                        cmd->Dispatch(device_->GetPlatform() == RHIPlatform::Metal ? updateCount : (updateCount + 63) / 64, 1, 1);
-                        // Reuse the same distances, normals and ray origins. Finalize
-                        // can now sample incident light from the current scene.
-                        cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
-                            AccessFlag::ShaderRead | AccessFlag::ShaderWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
-                        prepareBuffers(ResourceState::ShaderResource, {irradiance_buffers_[outIdx]});
-                        prepareBuffers(ResourceState::UnorderedAccess, {ray_data_buffer_});
-                        cmd->BindComputePipeline(finalize_pipeline_);
-                        cmd->BindDescriptorSets(PipelineBindPoint::Compute, finalize_layout_, 0, 1,
-                                                &seed_finalize_ds_[frameIdx], 0, nullptr);
-                        cmd->Dispatch(updateCount, 1, 1);
-                        cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
-                            AccessFlag::ShaderRead | AccessFlag::ShaderWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
+                        for (u32 bounce = 0; bounce < params_.seed_bounce_count; ++bounce) {
+                            // Restart the private statistics so only the real update advances age.
+                            cmd->MemoryBarrier(PipelineStage::AllCommands | PipelineStage::Host, PipelineStage::Transfer,
+                                AccessFlag::MemoryWrite | AccessFlag::MemoryRead | AccessFlag::HostWrite,
+                                AccessFlag::TransferWrite | AccessFlag::TransferRead);
+                            cmd->CopyBuffer(confidence_buffer_, seed_confidence_, 0, 0, u64(probeCountTotal) * 16);
+                            cmd->CopyBuffer(opensky_buffer_, seed_opensky_, 0, 0, u64(probeCountTotal) * 8);
+                            cmd->MemoryBarrier(PipelineStage::Transfer | PipelineStage::ComputeShader, PipelineStage::ComputeShader,
+                                AccessFlag::TransferWrite | AccessFlag::TransferRead | AccessFlag::ShaderWrite,
+                                AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
+                            prepareBuffers(ResourceState::ShaderResource, {ray_data_buffer_, irradiance_buffers_[histIdx]});
+                            prepareBuffers(ResourceState::UnorderedAccess, {irradiance_buffers_[outIdx], seed_confidence_, seed_opensky_});
+                            cmd->BindComputePipeline(irradiance_pipeline_);
+                            cmd->BindDescriptorSets(PipelineBindPoint::Compute, irradiance_layout_, 0, 1,
+                                                    &seed_projection_ds_[frameIdx], 0, nullptr);
+                            cmd->Dispatch(device_->GetPlatform() == RHIPlatform::Metal ? updateCount : (updateCount + 63) / 64, 1, 1);
+                            // Reuse the same distances, normals and ray origins. Finalize
+                            // can now sample incident light from the current scene.
+                            cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
+                                AccessFlag::ShaderRead | AccessFlag::ShaderWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
+                            prepareBuffers(ResourceState::ShaderResource, {irradiance_buffers_[outIdx]});
+                            prepareBuffers(ResourceState::UnorderedAccess, {ray_data_buffer_});
+                            cmd->BindComputePipeline(finalize_pipeline_);
+                            cmd->BindDescriptorSets(PipelineBindPoint::Compute, finalize_layout_, 0, 1,
+                                                    &seed_finalize_ds_[frameIdx], 0, nullptr);
+                            cmd->Dispatch(updateCount, 1, 1);
+                            cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
+                                AccessFlag::ShaderRead | AccessFlag::ShaderWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
+                        }
                         PRIMAL_LOG_STREAM(Info, "Render") << "[DDGISeed] frame=" << current_frame_index
-                                                           << " probes=" << updateCount << "/" << probeCountTotal;
+                            << " probes=" << updateCount << "/" << probeCountTotal
+                            << " bounces=" << u32(params_.seed_bounce_count);
                     }
                     if (sourceFrame && !seedBounce && lumencompare::Selected("DDGI.SourceWitnessNear"))
                         lumencompare::Output(device_, cmd, "DDGI.SourceWitnessNear", "source-witness", hit_normal_buffer_, true);

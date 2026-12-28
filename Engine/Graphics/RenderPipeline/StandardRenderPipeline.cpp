@@ -3722,7 +3722,12 @@ void StandardRenderPipeline::InitializeLumenPasses() {
                 vp.rays_per_probe==128 && !(normalCacheEnv && std::strcmp(normalCacheEnv,"1")==0);
             vp.deferred_field_reset=farExperiment;
             const char* seed = std::getenv("PRIMAL_DDGI_SEED_FIRST_BOUNCE");
-            vp.seed_first_bounce = vi == 0 && !farExperiment && seed && std::strcmp(seed, "1") == 0;
+            if (vi == 0 && !farExperiment && seed) {
+                if (std::strcmp(seed, "1") == 0) vp.seed_bounce_count = 1;
+                else if (std::strcmp(seed, "3") == 0 &&
+                         (device_->GetPlatform() == RHIPlatform::Metal || device_->GetPlatform() == RHIPlatform::Vulkan))
+                    vp.seed_bounce_count = 3;
+            }
             if (vi>0 && farExperiment) {
                 vp.far_update_budget=static_cast<u32>(std::strtoul(farBudgetEnv,nullptr,10));
                 vp.max_probes_per_frame=vp.far_update_budget;
@@ -4848,7 +4853,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
     // Reset the GI histories before reserving a borrowed recording.
     // The editor's forward bounds draw never records a probe update.
     const bool forwardWarmup = editor_mode_ && forward_renderer_ && ddgi_pass_ &&
-                               ddgi_pass_->GetParams().seed_first_bounce;
+                               ddgi_pass_->GetParams().seed_bounce_count;
     if (!forwardWarmup && !TryLatchGIContentReady()) return false;
 
     // Both render entry points go through this preparation before encoding

@@ -65,7 +65,7 @@ struct DDGIRuntimeParams {
     // grid's min corner (probe[0] world position).
     math::v3 probe_origin = math::splat3(0.0f);
     bool     use_probe_origin = false;
-    bool     seed_first_bounce = false;
+    u8       seed_bounce_count = 0; // Extra near-field projections on the first ready frame.
 };
 
 /// Per-frame camera data that the caller must provide.

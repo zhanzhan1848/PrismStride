@@ -461,7 +461,7 @@ kernel void ddgi_trace_sdf(
     // 2026-09-10 sync (Vulkan DDGITraceSDF.comp): buried-start skin crawl —
     // topologically-ambiguous air (open-top courtyards) holds exact-0 voxels
     // from the merge winding; a probe starting there must not register t≈0
-    // hits for all rays (it takes its projected screen color as radiance).
+    // hits for all rays.
     bool clearedSkin = false;
     for (uint step = 0; step < DDGI_SPLIT_MAX_SDF_STEPS; ++step) {
         float3 pos = probePos + rayDir * t;
@@ -537,39 +537,8 @@ kernel void ddgi_trace_sdf(
 }
 
 // ============================================================================
-// Canonical radiance chain helpers (T3.1) — ported from DDGITraceFinalize.comp.
-// T8.13 sync: SC-first hierarchy with 0.70 self-circulating feedback.
+// Probe history interpolation for off-card hits.
 // ============================================================================
-
-static float3 scSamplePrevColor(float3 hitPos, float4x4 vp,
-                                texture2d<float, access::sample> prev_color) {
-    float4 clip = vp * float4(hitPos, 1.0f);
-    if (clip.w <= 0.0f) return float3(0.0f);
-    float3 ndc = clip.xyz / clip.w;
-    if (ndc.x < -1.0f || ndc.x > 1.0f || ndc.y < -1.0f || ndc.y > 1.0f ||
-        ndc.z < 0.0f || ndc.z > 1.0f) {
-        return float3(0.0f);  // off-screen hit
-    }
-    float2 uv = float2(ndc.x * 0.5f + 0.5f, 1.0f - (ndc.y * 0.5f + 0.5f));
-    uint2 dims = uint2(prev_color.get_width(), prev_color.get_height());
-    if (dims.x == 0u || dims.y == 0u) return float3(0.0f);
-    uint2 texel = clamp(uint2(uv * float2(dims)), uint2(0), dims - uint2(1));
-    return prev_color.read(texel).rgb;
-}
-
-static float3 scSampleHitAlbedo(float3 hitPos, float4x4 vp, float3 fallback,
-                                texture2d<float, access::sample> gbuffer_albedo) {
-    float4 clip = vp * float4(hitPos, 1.0f);
-    if (clip.w <= 0.0f) return fallback;
-    float3 ndc = clip.xyz / clip.w;
-    if (ndc.x < -1.0f || ndc.x > 1.0f || ndc.y < -1.0f || ndc.y > 1.0f ||
-        ndc.z < 0.0f || ndc.z > 1.0f) return fallback;
-    float2 uv = float2(ndc.x * 0.5f + 0.5f, 1.0f - (ndc.y * 0.5f + 0.5f));
-    uint2 dims = uint2(gbuffer_albedo.get_width(), gbuffer_albedo.get_height());
-    if (dims.x == 0u || dims.y == 0u) return fallback;
-    uint2 texel = clamp(uint2(uv * float2(dims)), uint2(0), dims - uint2(1));
-    return gbuffer_albedo.read(texel).rgb;
-}
 
 // Tetrahedral 4-probe weights (same case split as the GLSL version).
 struct SCTetraResult {
@@ -730,8 +699,6 @@ kernel void ddgi_trace_finalize(
     uint2 gid2d [[threadgroup_position_in_grid]],
 
     texture2d<float, access::sample> lighting_atlas [[texture(3)]],
-    texture2d<float, access::sample> prev_frame_color [[texture(4)]],
-    texture2d<float, access::sample> gbuffer_albedo [[texture(5)]],
     texture2d<float, access::sample> depth_atlas [[texture(6)]],   // T3.4 (D3)
 
     constant DDGIVolumeData& volume [[buffer(1)]],
@@ -742,7 +709,6 @@ kernel void ddgi_trace_finalize(
     device const SurfaceCacheCard* card_data [[buffer(6)]],
     device const uint* sc_grid_offsets [[buffer(7)]],  // T1.3: header + prefix sums
     device const uint* sc_grid_cards   [[buffer(8)]],  // T1.3: card indices
-    constant float4x4& view_projection [[buffer(9)]],  // T3.1: screen projection
     device const float4* irradiance_history [[buffer(10)]],  // T3.1: multi-bounce
     device const float4* hit_normal_buffer [[buffer(11)]],   // T4.3: refined normals
     // 2026-09-17 P0（probe-selection-density-audit §5）：ddgi_trace_sdf 本帧
@@ -817,13 +783,13 @@ kernel void ddgi_trace_finalize(
             measured.xyz = ddgiEscapeSky(rayDir, volume);
         }
         ray_buffer[probeIdx*volume.RaysPerProbe+rayId].radiance_and_dist=measured;
-        continue; // no legacy prev-screen, analytic, nearby-card or sky fallback
+        continue; // no analytic, nearby-card or sky fallback
     }
 #endif
 
     DDGIRayData result;
 #ifdef DDGI_PATH_DEBUG
-    uint dbgPath = 0u;  // 1=SC atlas 2=prev-screen 3=analytic (miss stays 0)
+    uint dbgPath = 0u;  // 1=SC atlas 3=analytic (miss stays 0)
 #endif
 
     if (hitDistance >= 0.0f) {
@@ -832,17 +798,9 @@ kernel void ddgi_trace_finalize(
         // marched from (relocated when published, grid point otherwise).
         float3 hitPos = rayOrigin + rayDir * hitDistance;
 
-        // ---- 2026-09-02：SC-FIRST 曾因 SC atlas 覆盖不足被改为 prev-first。
-        //
-        // 2026-09-03 与 Vulkan DDGITraceFinalize.comp 逐行核对后确认 Vulkan
-        // 的真实层级是 **SC-first**（0c2e34d9 注释"Vulkan 以 prev 为主"有
-        // 误）。当年 SC-first 失败的根因是 SC atlas 覆盖不足（T1.4 页预算
-        // + seed 未生效），现已由 seed+轮转修复，故回迁 Vulkan 的真实顺序：
-        // 1. SC lighting atlas（能量门，首个覆盖卡即停；自身反馈已含多
-        //    弹射，不再叠加 albedo×L_i_prev 项）。
-        // 2. Prev-frame screen color + material bounce + self-circulating
-        //    （isfinite 门防 NaN 静默失效）。
-        // 3. Analytic direct + sky + multi-bounce 兜底。
+        // The Metal split pass has no matching raster depth and projection
+        // for a screen-space hit. Use the card atlas or the world-space
+        // fallback. Deferred color cannot establish visibility here.
         // T4.3: real gradient normal when the detail-SDF refinement ran;
         // -rayDir fake otherwise (bit-identical default behavior).
         float3 N = -rayDir;
@@ -852,7 +810,7 @@ kernel void ddgi_trace_finalize(
                 N = normalize(hn.xyz);
             }
         }
-        float3 albedo = scSampleHitAlbedo(hitPos, view_projection, volume.Albedo.xyz, gbuffer_albedo);
+        const float3 albedo = volume.Albedo.xyz;
         float3 L_i_prev = scSampleDiffuseHistoryIrradianceOverPi(hitPos, N, volume, irradiance_history);
 
         float3 radiance;
@@ -903,39 +861,6 @@ kernel void ddgi_trace_finalize(
                         }
                     }
                 }
-            }
-            if (!radianceFound) {
-                // 2) Prev-frame screen color（off-screen 或 SC 黑时）。
-                // 门用 isfinite 收紧：屏幕颜色里若有 NaN（specular 除零等），
-                // NaN 参与任何比较恒为 false——能量门会静默失效。
-#ifdef PRIMAL_DDGI_NO_PREVSCREEN
-                // C3 归因旋钮：path 2 直接断电（投影采样无深度测试，
-                // occluded/off-screen hit 会采到无关亮像素）。
-                radianceFound = false;
-#else
-                float3 prevRadiance = scSamplePrevColor(hitPos, view_projection, prev_frame_color);
-                if (all(isfinite(prevRadiance)) && dot(prevRadiance, prevRadiance) > 0.0001f) {
-                    float sourceLum = dot(prevRadiance, float3(0.2126f, 0.7152f, 0.0722f));
-                    // Phase 1.4 孪生同步（DDGITraceFinalize.comp R4）：过亮
-                    // 惩罚 1/(1+max(lum-1,0)·2)——prev-screen 含直射 ×50，
-                    // 无惩罚回喂 = 直射绕过遮挡二次入账。惩罚同时作用于
-                    // screen 项与 materialBounce 的亮度种子。
-                    float brightPenalty = 1.0f / (1.0f + max(sourceLum - 1.0f, 0.0f) * 2.0f);
-                    float albedoMax = max(max(albedo.r, albedo.g), albedo.b);
-                    float albedoMin = min(min(albedo.r, albedo.g), albedo.b);
-                    float saturation = (albedoMax - albedoMin) / max(albedoMax, 1e-3f);
-                    float materialWeight = mix(0.15f, 0.85f, saturation);
-                    float3 materialBounce = albedo * max(sourceLum * brightPenalty, 0.12f) * materialWeight;
-                    // B6: prevRadiance already carries last frame's indirect
-                    // (direct + bounce baked into the screen color) — adding
-                    // the probe feedback again double-counted indirect light.
-                    radiance = prevRadiance * brightPenalty + materialBounce;
-                    radianceFound = true;
-#ifdef DDGI_PATH_DEBUG
-                    dbgPath = 2u;
-#endif
-                }
-#endif // PRIMAL_DDGI_NO_PREVSCREEN
             }
             if (!radianceFound) {
                 // 3) Analytic: sky floor + multi-bounce

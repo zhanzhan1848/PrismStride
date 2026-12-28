@@ -184,8 +184,8 @@ std::vector<u8> LoadShaderBytecode(const char* shaderName, rhi::RHIDeviceBase* d
     std::set<std::string> included;
     std::string resolved = ResolveIncludes(source, DDGI_SHADER_DIR, included);
 
-    // DDGI_PATH_DEBUG=1：finalize 将辐射来源 id（1=SC 2=prev-screen
-    // 3=analytic）编码进命中距离的低两位尾数；保留真实距离供深度矩更新，
+    // DDGI_PATH_DEBUG=1：Metal finalize 将来源（1=SC，3=analytic，保留编号 2）
+    // 编码进命中距离的低两位尾数。保留真实距离供深度矩更新，
     // 配合 DDGI_DUMP=2 的 ray-path 读回定位辐射来源。
     if (std::getenv("DDGI_PATH_DEBUG")) {
         resolved = "#define DDGI_PATH_DEBUG 1\n" + resolved;
@@ -194,7 +194,7 @@ std::vector<u8> LoadShaderBytecode(const char* shaderName, rhi::RHIDeviceBase* d
     // C 系列归因旋钮（编译期诊断变体，默认全部关闭）：逐条断电不查遮挡的
     // 能量注入路径，干预式 A/B 定位探针场能量来源（计划文档 §C3）。
     for (const char* knob : {"PRIMAL_DDGI_NO_ANALYTIC", "PRIMAL_DDGI_NO_SKY",
-                             "PRIMAL_DDGI_NO_PREVSCREEN", "PRIMAL_DDGI_PROJ_NOSKY"}) {
+                             "PRIMAL_DDGI_PROJ_NOSKY"}) {
         if (std::getenv(knob)) {
             resolved = std::string("#define ") + knob + " 1\n" + resolved;
         }

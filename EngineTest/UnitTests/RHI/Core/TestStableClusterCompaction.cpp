@@ -360,7 +360,9 @@ Expansion dispatchBatch(RHIDeviceBase* device, const void* shader, size_t size, 
     uniforms.globalClusterBase = static_cast<u32>(batch.global_base);
     uniforms.packedBatch = 1;
     for (u32 i = 0; i < batch.segments.size(); ++i) {
-        localVisibility[i] = visibility[batch.segments[i].source_instance];
+        const u32 source = batch.segments[i].source_instance;
+        check(local[i].entity_id == instances[source].entity_id, "packed owner lost its entity ID");
+        localVisibility[i] = visibility[source];
         localVisibility[i][1] = i;
     }
     for (u32 i = 0; i < batch.cluster_count; ++i) {
@@ -372,6 +374,61 @@ Expansion dispatchBatch(RHIDeviceBase* device, const void* shader, size_t size, 
               "batch changed meshlet, material or owner");
     }
     return dispatchExpansion(device, shader, size, uniforms, local, localVisibility, meshlets, localMap);
+}
+
+void runExpansionBoundaries(RHIDeviceBase* device, const void* shader, size_t size) {
+    // Pair the two limits. runLargeExpansion already checks 100001 clusters.
+    struct Case { u32 owners, clusters; bool tailOnly{}; };
+    constexpr Case cases[]{{0, 0}, {1, 1}, {9999, 99999}, {10000, 100000}, {10001, 10001},
+                           {20001, 20001, true}, {10037, 144449}, {1, 194322}, {1, 200001}};
+    for (const auto [owners, total, tailOnly] : cases) {
+        // All but the last owner share meshlet zero. The last asset can span
+        // several batches. Flatten the input without using the batch planner.
+        std::vector<graphics::InstanceData> instances(owners + tailOnly);
+        std::vector<Visibility> visibility(instances.size());
+        std::vector<nanite::ClusterMapEntry> expected(total);
+        utl::vector<u32> indices(total);
+        std::vector<RHIMeshlet> meshlets(total - owners + 2);
+        for (u32 i = 0; i < meshlets.size(); ++i) {
+            meshlets[i].center[1] = i / 32768.f;
+            meshlets[i].center[2] = -20.f;
+            meshlets[i].radius = .5f;
+        }
+        for (u32 i = 0; i < owners; ++i) {
+            // Leave an empty instance between the two full hidden batches.
+            const u32 source = i + (tailOnly && i >= 10000);
+            const bool last = i + 1 == owners;
+            auto& inst = instances[source];
+            inst.entity_id = (owners - i) * 97u;
+            inst.geometry_id = last ? 7u : 65537u;
+            inst.material_id = i + 11u;
+            const float x = inst.entity_id / 131072.f;
+            inst.world_matrix = graphics::rhi::math::MatrixTranslation({x, 0.f, 0.f});
+            inst.inverse_world_matrix = graphics::rhi::math::MatrixTranslation({-x, 0.f, 0.f});
+            inst.cluster_start = inst.cluster_map_base = i;
+            inst.cluster_count = last ? total - i : 1u;
+            visibility[source] = {tailOnly && !last ? 0u : 1u, source, i % 4, 0u};
+            for (u32 j = 0; j < inst.cluster_count; ++j) {
+                indices[i + j] = last ? 1u + j : 0u;
+                expected[i + j] = {indices[i + j], source, inst.material_id, 0u};
+            }
+        }
+        const auto uniforms = expansionUniforms(false, static_cast<u32>(meshlets.size()));
+        u32 next = 0, batches = 0;
+        check(nanite::ForEachClusterBatch(instances, total, 10000, 100000, [&](const nanite::ClusterBatch& batch) {
+            check(batch.global_base == next && batch.cluster_count && batch.cluster_count <= 100000 &&
+                  batch.segments.size() <= 10000, "noncontiguous or oversized expansion batch");
+            const auto part = dispatchBatch(device, shader, size, uniforms, instances, visibility, meshlets,
+                                            expected, indices, batch);
+            next += batch.cluster_count;
+            if (tailOnly)
+                check(part.list[0] == (next == total ? total - 1 : kListCanary), "only the final owner should draw");
+            ++batches;
+            return true;
+        }) && next == total, "missing expansion interval");
+        std::cout << "[CLUSTER_EXPANSION] owners=" << owners << " clusters=" << total << " batches=" << batches
+                  << " tail_only=" << tailOnly << " ids=ok guards=ok indirect=ok\n";
+    }
 }
 
 void runLargeExpansion(RHIDeviceBase* device, const void* shader, size_t size) {
@@ -427,10 +484,20 @@ void runLargeExpansion(RHIDeviceBase* device, const void* shader, size_t size) {
         return true;
     }) && batches == 2, "instance-limited plan");
 
-    --instances.back().cluster_map_base;
     bool emitted = false;
-    check(!nanite::ForEachClusterBatch(instances, merged.size(), 10000, 100000,
-        [&](const nanite::ClusterBatch&) { emitted = true; return true; }) && !emitted, "bad tail allowed a partial plan");
+    const auto emit = [&](const nanite::ClusterBatch&) { emitted = true; return true; };
+    check(!nanite::ForEachClusterBatch(instances, merged.size(), 0, 100000, emit) &&
+          !nanite::ForEachClusterBatch(instances, merged.size(), 10000, 0, emit) && !emitted,
+          "nonempty draw accepted a zero capacity");
+    // The global map has room for 370 rows, but owner zero only owns 369.
+    const nanite::ClusterBatch overrun{0, 370, {{0, 0, 0, 370}}};
+    std::array<graphics::InstanceData, 1> local{};
+    std::array<nanite::ClusterMapEntry, 370> localMap{};
+    check(!overrun.Pack(instances, {indices.data(), indices.size()}, local, localMap),
+          "single batch crossed the source asset boundary");
+    --instances.back().cluster_map_base;
+    check(!nanite::ForEachClusterBatch(instances, merged.size(), 10000, 100000, emit) && !emitted,
+          "bad tail allowed a partial plan");
 
     // Check a logical offset beyond u32 without allocating a huge map.
     instances[0].cluster_count = 0xffffffffu;
@@ -589,6 +656,7 @@ void run(RHIPlatform platform, bool expand) {
     check(device != nullptr, "create RHI device");
     if (expand) {
         runLargeExpansion(device.get(), bytes.data(), bytes.size());
+        runExpansionBoundaries(device.get(), bytes.data(), bytes.size());
         runExpansion(device.get(), bytes.data(), bytes.size(), false, true);
         runExpansion(device.get(), bytes.data(), bytes.size(), true, true);
         runExpansion(device.get(), bytes.data(), bytes.size(), false, false);

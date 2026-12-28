@@ -113,8 +113,12 @@ namespace prism::content
 
     // Extract the internal rhi_mesh_assets ID from a geometry_hierarchies ID
     id::id_type get_rhi_mesh_id(id::id_type geometry_id);
-    // Borrowed geometry handles for the source asset's base-level submeshes.
-    // Releasing the source invalidates all returned views.
+    // All parts of a level switch together. The source owns every returned handle.
+    struct MeshLevel {
+        f32 distance;
+        std::vector<id::id_type> parts;
+    };
+    std::vector<MeshLevel> get_mesh_levels(id::id_type geometry_id);
     std::vector<id::id_type> get_base_mesh_parts(id::id_type geometry_id);
     struct MeshSurfaceBinding {
         u32 slot{u32_invalid_id};

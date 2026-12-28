@@ -4352,7 +4352,11 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
 
     // Publish registered ECS transforms before extracting this frame's draw
     // and shadow geometry. The legacy forward pass has its own later sync.
-    if (!product_world_gi_ && !editor_mode_ && forward_renderer_ &&
+    if (product_world_gi_ && !model_lods_.empty()) {
+        // Resolve the authored distance once, using the actual frame camera.
+        // All consumers then see the same immutable geometry and cluster ranges.
+        SyncEntitiesToRenderScene(scene, &candidatePosition);
+    } else if (!product_world_gi_ && !editor_mode_ && forward_renderer_ &&
         (!static_entity_ids_.empty() || !pcg_entity_ids_.empty())) {
         cpu_stall_audit::Scope phase("render.sync_entities");
         SyncEntitiesToRenderScene(scene);
@@ -5132,9 +5136,49 @@ void StandardRenderPipeline::LatchFrameCamera(const m4x4& view, const m4x4& proj
 // PCG Entity → RenderScene Sync (Phase 3c)
 // ============================================================================
 
-void StandardRenderPipeline::SyncEntitiesToRenderScene(RenderScene& scene) {
+void StandardRenderPipeline::SyncEntitiesToRenderScene(RenderScene& scene, const math::v3* camera) {
     if (!forward_renderer_) return;
     if (static_entity_ids_.empty() && pcg_entity_ids_.empty()) return;
+
+    // Keep one logical owner and stable primitive IDs across detail changes.
+    // Each backing slot carries its own cluster component, material and BLAS.
+    for (auto& [owner, model] : model_lods_) {
+        u32 level = 0;
+        if (camera && culling_pipeline_ && culling_pipeline_->GetConfig().enable_lod_selection &&
+            game_entity::is_alive(game_entity::entity_id{owner})) {
+            math::m4x4 world, inverse;
+            transform::get_transform_matrices(game_entity::entity_id{owner}, world, inverse);
+            const auto* policy = cluster::get(owner);
+            const auto distance = rhi::math::Length(*camera - math::xyz(math::column(world, 3)));
+            const auto threshold = distance * culling_pipeline_->GetConfig().lod_bias;
+            while (level + 1 < model.levels.size() && model.levels[level + 1].distance <= threshold) ++level;
+            if (policy && policy->forced_lod >= 0)
+                level = std::min(u32(policy->forced_lod), u32(model.levels.size() - 1));
+        }
+        // Skinning writes the original vertex range. Keep its complete source
+        // mesh until a new level can supply matching weights and remapping.
+        const auto& base = model.levels.front().parts;
+        if (level && std::any_of(base.begin(), base.end(), [&](const LodPart& part) {
+                return forward_renderer_->GetMeshInfo(part.materialSlot)->mesh->HasSkinning();
+            })) level = 0;
+        if (level == model.selected && model.scene == scene.SceneIdentity()) continue;
+        const auto& parts = model.levels[level].parts;
+        const auto& children = mesh_parts_by_owner_.at(owner);
+        for (size_t i = 0; i <= children.size(); ++i) {
+            const auto eid = i ? children[i - 1] : owner;
+            if (i >= parts.size()) {
+                scene.RemoveProxy(eid);
+                selected_parts_[eid] = {};
+                continue;
+            }
+            auto& selected = selected_parts_[eid];
+            selected = parts[i];
+            if (i) selected.previous = i == 1 ? owner : children[i - 2];
+            cluster::set_geometry(eid, selected.geometry);
+        }
+        model.selected = level;
+        model.scene = scene.SceneIdentity();
+    }
 
     // Lambda to sync a group of entity IDs
     auto syncGroup = [&](const std::vector<id::id_type>& ids,
@@ -5147,21 +5191,24 @@ void StandardRenderPipeline::SyncEntitiesToRenderScene(RenderScene& scene) {
                 continue;
             }
 
+            const LodPart* part = nullptr;
+            if (!selected_parts_.empty()) {
+                const auto it = selected_parts_.find(eid);
+                if (it != selected_parts_.end()) {
+                    part = &it->second;
+                    if (part->geometry == id::invalid_id) continue;
+                }
+            }
+            auto* meshInfo = forward_renderer_->GetMeshInfo(part ? part->materialSlot : slots[i]);
+            if (!meshInfo || !meshInfo->mesh) continue;
             math::m4x4 world, inv_world;
             transform::get_transform_matrices(game_entity::entity_id{eid}, world, inv_world);
 
-            u32 slot = slots[i];
-            auto* meshInfo = forward_renderer_->GetMeshInfo(slot);
-            if (!meshInfo || !meshInfo->mesh) continue;
-
-            id::id_type meshId = meshInfo->mesh->GetEntityId();
-            id::id_type materialId = meshInfo->gpuMaterialId;
-
-            RenderProxy proxy = RenderProxy::Create(eid, meshId, materialId);
-            // content geometry id（geometry_hierarchies 空间）——meshId 在编辑器
-            // 管线路径是 mesh 资源绑定的 ECS 实体 id，不能进 content 两步解析
-            // （2026-11-05 lightmap per-instance 排查；离线路径二者同值不变）。
-            proxy.contentMeshId = meshInfo->meshEntityId;
+            // The cluster component belongs to the logical primitive, even
+            // when a different primitive supplies the selected material slot.
+            const auto meshId = part ? eid : meshInfo->mesh->GetEntityId();
+            RenderProxy proxy = RenderProxy::Create(eid, meshId, meshInfo->gpuMaterialId);
+            proxy.contentMeshId = part ? part->geometry : meshInfo->meshEntityId;
             proxy.UpdateTransform(world);
 
             game_entity::entity entity{game_entity::entity_id{eid}};
@@ -5176,7 +5223,7 @@ void StandardRenderPipeline::SyncEntitiesToRenderScene(RenderScene& scene) {
             // registered compiled graph render through the generated shader.
             proxy.graphVariant = forward_renderer_->GetEntityGraphVariant(eid);
 
-            scene.UpdateProxy(eid, proxy);
+            scene.UpdateProxy(eid, proxy, part ? part->previous : id::invalid_id);
         }
     };
 
@@ -5189,11 +5236,13 @@ id::id_type StandardRenderPipeline::RegisterMeshEntity(id::id_type geometry_cont
                                                          u32 texture_count,
                                                          const MeshMaterialTextures* bySlot) {
     if (!forward_renderer_ || geometry_content_id == id::invalid_id) return id::invalid_id;
-    const auto parts = content::get_base_mesh_parts(geometry_content_id);
-    if (parts.empty()) return id::invalid_id;
+    auto levels = content::get_mesh_levels(geometry_content_id);
+    if (levels.empty()) return id::invalid_id;
+    if (!product_world_gi_) levels.resize(1);
+    const auto& parts = levels.front().parts;
     if (bySlot) {
         const auto slotCount = content::get_mesh_surface_binding(parts.front()).slotCount;
-        for (const auto part : parts) {
+        for (const auto& level : levels) for (const auto part : level.parts) {
             if (!slotCount || content::get_mesh_surface_binding(part).slotCount != slotCount) {
                 PRIMAL_LOG_STREAM(Error, "Render") << "Missing or ambiguous material key for geometry " << part;
                 return id::invalid_id;
@@ -5219,22 +5268,58 @@ id::id_type StandardRenderPipeline::RegisterMeshEntity(id::id_type geometry_cont
         return RegisterMeshPart(part, texture_content_ids, texture_count, false);
     };
     const auto owner = registerPart(parts.front());
-    if (owner == id::invalid_id || parts.size() == 1) return owner;
+    if (owner == id::invalid_id || (parts.size() == 1 && levels.size() == 1)) return owner;
 
     // One authored entity owns the model. Its other primitives inherit the same
     // world transform while keeping independent material slots and BLAS geometry.
     auto& children = mesh_parts_by_owner_[owner];
-    for (size_t i = 1; i < parts.size(); ++i) {
-        const auto child = registerPart(parts[i]);
-        if (child == id::invalid_id) {
-            UnregisterMeshEntity(owner);
-            return id::invalid_id;
+    ModelLods model;
+    // Keep one physical forward slot per base primitive. Alternate levels borrow
+    // its material binding and share their immutable geometry via the content ID.
+    // Only a new material or a wider primitive layout needs a new slot.
+    std::unordered_map<u64, u32> materialSlots;
+    for (size_t level = 0; level < levels.size(); ++level) {
+        const auto& source = levels[level];
+        if (levels.size() > 1) model.levels.push_back({source.distance, {}});
+        for (size_t i = 0; i < source.parts.size(); ++i) {
+            const auto geometry = source.parts[i];
+            u64 key = 0;
+            if (levels.size() > 1) {
+                const auto binding = content::get_mesh_surface_binding(geometry);
+                key = (u64(binding.slot) << 1) | binding.hasTangentFrame;
+            }
+            const auto known = materialSlots.find(key);
+            u32 slot = u32_invalid_id;
+            if (level && i <= children.size() && known != materialSlots.end()) {
+                slot = known->second;
+            } else {
+                auto part = owner;
+                if (i || level) {
+                    part = registerPart(geometry);
+                    if (part == id::invalid_id) {
+                        UnregisterMeshEntity(owner);
+                        return id::invalid_id;
+                    }
+                    children.push_back(part);
+                    if (!transform::set_parent(game_entity::entity_id{part}, game_entity::entity_id{owner}, false)) {
+                        UnregisterMeshEntity(owner);
+                        return id::invalid_id;
+                    }
+                }
+                if (levels.size() > 1) {
+                    slot = forward_renderer_->FindMeshSlot(part);
+                    materialSlots.emplace(key, slot);
+                }
+            }
+            if (levels.size() > 1) model.levels.back().parts.push_back({geometry, slot});
         }
-        children.push_back(child);
-        if (!transform::set_parent(game_entity::entity_id{child}, game_entity::entity_id{owner}, false)) {
-            UnregisterMeshEntity(owner);
-            return id::invalid_id;
-        }
+    }
+    if (!model.levels.empty()) {
+        // Keep references through a camera cut until all older snapshots retire.
+        auto& resources = nanite::NaniteResourceManager::Get();
+        for (const auto& level : model.levels)
+            for (const auto& part : level.parts) resources.AddGeometryRef(part.geometry);
+        model_lods_.emplace(owner, std::move(model));
     }
     return owner;
 }
@@ -5264,28 +5349,17 @@ id::id_type StandardRenderPipeline::RegisterMeshPart(id::id_type geometry_conten
     material_info.orm_texture = orm_id;
     info.material = &material_info;
 
+    // ECS removal must release the geometry reference even when registration
+    // fails before this part has been attached to its owner.
+    cluster::init_info cluster_info{};
+    cluster_info.geometry_content_id = geometry_content_id;
+    info.cluster = &cluster_info;
+
     game_entity::entity entity = game_entity::create(info);
     if (!entity.is_valid()) {
         return id::invalid_id;
     }
     const id::id_type eid = entity.get_id();
-
-    // [PassDebugView/RG] 补挂 cluster 组件：RenderSceneSnapshot::ExtractSceneData
-    // 以 cluster::get(proxy.meshId) 命中为唯一收录门禁（proxy.meshId 即本实体
-    // id，SyncEntitiesToRenderScene :2145）。缺此组件的 mesh 实体不进快照 →
-    // 编辑器 RG 路径（Runtime 预览 / pass view）场景几何全空。对齐测试壳
-    // （TestVulkanSponzaRenderGraph :856-858）。前提：NaniteResourceManager 已
-    // 初始化（InitializeSubsystems 先于场景实体注册；AddGeometryRef 对未注册
-    // geometry 静默 no-op，异步 mesh 就绪后再由快照提取补建）。
-    {
-        cluster::init_info cluster_info{};
-        cluster_info.geometry_content_id = geometry_content_id;
-        if (cluster::create(cluster_info, entity) == id::invalid_id) {
-            PRIMAL_LOG_STREAM(Error, "Render")
-                << "[StandardRenderPipeline] cluster::create failed for geometry "
-                << geometry_content_id << " — entity won't enter RG snapshots" << std::endl;
-        }
-    }
 
     u32 slot = forward_renderer_->RegisterMeshResource(
         geometry_content_id, albedo_id, normal_id, orm_id, eid);
@@ -5381,21 +5455,34 @@ bool StandardRenderPipeline::UpdateMeshEntityTextures(id::id_type eid, const id:
 }
 
 std::vector<ray_geometry::InstanceInput> StandardRenderPipeline::CollectPlayGeometry(std::span<const id::id_type> meshes) {
-    SyncEntitiesToRenderScene(*GetCurrentScene());
     std::unordered_set<id::id_type> pending(meshes.begin(), meshes.end());
     for (auto owner : meshes) {
-        if (auto parts = mesh_parts_by_owner_.find(owner); parts != mesh_parts_by_owner_.end())
-            pending.insert(parts->second.begin(), parts->second.end());
+        if (auto parts = mesh_parts_by_owner_.find(owner); parts != mesh_parts_by_owner_.end()) {
+            // Collision stays at full detail even when a distant view uses a coarser mesh.
+            const auto lod = model_lods_.find(owner);
+            const size_t count = lod == model_lods_.end() ? parts->second.size()
+                                                         : lod->second.levels.front().parts.size() - 1;
+            pending.insert(parts->second.begin(), parts->second.begin() + count);
+        }
     }
     std::vector<ray_geometry::InstanceInput> colliders;
     colliders.reserve(pending.size());
-    for (const auto& proxy : GetCurrentScene()->GetProxies()) {
-        if (!pending.erase(proxy.entityId)) continue;
-        const auto geometry = content::get_rhi_mesh_id(proxy.contentMeshId);
-        // Play consumes hit distances only. A new ECS generation of the same
-        // ordered meshes and world transforms should reuse the same collision data.
-        colliders.push_back({content::get_rhi_mesh_blas(geometry), proxy.transform, static_cast<u32>(colliders.size())});
-    }
+    // Use the original slots without changing the active render view.
+    const auto collect = [&](const auto& ids, const auto& slots) {
+        for (size_t i = 0; i < ids.size(); ++i) {
+            const game_entity::entity_id entity{ids[i]};
+            if (!pending.contains(ids[i]) || !game_entity::is_alive(entity)) continue;
+            const auto* info = forward_renderer_->GetMeshInfo(slots[i]);
+            if (!info || !info->mesh) continue;
+            math::m4x4 world, inverse;
+            transform::get_transform_matrices(entity, world, inverse);
+            const auto geometry = content::get_rhi_mesh_id(info->meshEntityId);
+            colliders.push_back({content::get_rhi_mesh_blas(geometry), world, static_cast<u32>(colliders.size())});
+            pending.erase(ids[i]);
+        }
+    };
+    collect(static_entity_ids_, static_mesh_slot_indices_);
+    collect(pcg_entity_ids_, pcg_mesh_slot_indices_);
     if (!pending.empty()) return {}; // Never publish a partial floor or wall.
     return colliders;
 }
@@ -5436,6 +5523,12 @@ float StandardRenderPipeline::TracePlayCameraCollision(const float* origin, cons
 }
 
 void StandardRenderPipeline::UnregisterMeshEntity(id::id_type entity_id) {
+    if (auto model = model_lods_.extract(entity_id); !model.empty()) {
+        auto& resources = nanite::NaniteResourceManager::Get();
+        for (const auto& level : model.mapped().levels)
+            for (const auto& part : level.parts) resources.ReleaseGeometryRef(part.geometry);
+    }
+    selected_parts_.erase(entity_id);
     if (auto group = mesh_parts_by_owner_.extract(entity_id); !group.empty())
         for (auto child : group.mapped()) UnregisterMeshEntity(child);
     if (forward_renderer_) forward_renderer_->ClearEntityGraphMaterial(entity_id);
@@ -5452,13 +5545,8 @@ void StandardRenderPipeline::UnregisterMeshEntity(id::id_type entity_id) {
             static_mesh_slot_indices_[i] = static_mesh_slot_indices_.back();
             static_mesh_slot_indices_.pop_back();
 
-            // Destroy ECS entity（cluster 组件随实体释放；显式 remove 释放
-            // NaniteResourceManager 引用计数）。
             game_entity::entity e{game_entity::entity_id{entity_id}};
-            if (e.is_valid()) {
-                cluster::remove(entity_id);
-                game_entity::remove(game_entity::entity_id{entity_id});
-            }
+            if (e.is_valid()) game_entity::remove(e.get_id());
             return;
         }
     }
@@ -8419,7 +8507,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
                               nanite::GPUDrivenDrawPipeline::Get().IsBatchingEnabled();
     if (!deferBudgets) AdvanceGIBudgets();
 
-    if (product_world_gi_) SyncEntitiesToRenderScene(scene);
+    if (product_world_gi_ && model_lods_.empty()) SyncEntitiesToRenderScene(scene);
     if (!world_lights_enabled_) RefreshLightingHistory();
     {
         cpu_stall_audit::Scope phase("render.scene_change");
@@ -9151,7 +9239,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     // --- Editor mode: lightweight forward rendering ---
     if (editor_mode_ && forward_renderer_) {
         // Sync entities to RenderScene
-        if (!static_entity_ids_.empty() || !pcg_entity_ids_.empty()) {
+        if (model_lods_.empty()) {
             SyncEntitiesToRenderScene(scene);
         }
         forward_renderer_->SetRenderScene(&scene);
@@ -11213,7 +11301,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     if (!CanRecordFrame() || !RecoverPendingSubmission() || !PrepareViewportResources()) return;
     if(environment_visibility_module_)environment_visibility_module_->ResetPairReceipt();
     if (gi_gather_module_) { gi_gather_module_->ResetCrossRayPairReceipt(); gi_gather_module_->ResetInstancePayloadReceipt(); gi_gather_module_->ResetEqualBoxReceipt(); gi_gather_module_->ResetGeometryCompactTraversalUsed(); gi_gather_module_->ResetGeometryUpperBVHUsed(); gi_gather_module_->ResetGeometryQueryKernelUsed(); gi_gather_module_->ResetGeometryBoundsFirstUsed(); }
-    if (product_world_gi_) SyncEntitiesToRenderScene(scene);
+    if (product_world_gi_ && model_lods_.empty()) SyncEntitiesToRenderScene(scene);
     {
         cpu_stall_audit::Scope phase("render.scene_change");
         if (!OnSceneChanged(scene, current_scene_ == nullptr)) {
@@ -11274,7 +11362,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
         cpuAudit.BeginResult(true);
         cpu_stall_audit::BindSlot(cbIdx, 0, false, false);
         // Sync entities to RenderScene
-        if (!static_entity_ids_.empty() || !pcg_entity_ids_.empty()) {
+        if (model_lods_.empty()) {
             SyncEntitiesToRenderScene(scene);
         }
         forward_renderer_->SetRenderScene(&scene);

@@ -1169,6 +1169,22 @@ private:
     id::id_type RegisterMeshPart(id::id_type geometry, const id::id_type* textures, u32 texture_count,
                                  bool requireTextures);
     std::unordered_map<id::id_type, std::vector<id::id_type>> mesh_parts_by_owner_;
+    struct LodPart {
+        id::id_type geometry{id::invalid_id};
+        u32 materialSlot{u32_invalid_id};
+        id::id_type previous{id::invalid_id};
+    };
+    struct MeshLod {
+        f32 distance;
+        std::vector<LodPart> parts;
+    };
+    struct ModelLods {
+        std::vector<MeshLod> levels;
+        u32 selected{u32_invalid_id};
+        u64 scene{};
+    };
+    std::unordered_map<id::id_type, ModelLods> model_lods_;
+    std::unordered_map<id::id_type, LodPart> selected_parts_;
     std::shared_ptr<const ray_geometry::SceneBVH> play_camera_collision_;
     std::vector<id::id_type> static_entity_ids_;
     std::vector<u32> static_mesh_slot_indices_;
@@ -1176,7 +1192,7 @@ private:
     // --- Geometry Entity bridge (Phase 3.5) ---
     std::vector<id::id_type> geometry_entity_ids_;
 
-    void SyncEntitiesToRenderScene(RenderScene& scene);
+    void SyncEntitiesToRenderScene(RenderScene& scene, const math::v3* camera = nullptr);
 
     // --- Persistent render state ---
     math::m4x4 view_matrix_{};

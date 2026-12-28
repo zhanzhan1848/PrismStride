@@ -15,14 +15,16 @@ void RenderScene::RemoveProxy(id::id_type entityId) {
     std::lock_guard<std::mutex> lock(mutex_);
     for (u64 i = 0; i < proxies_.size(); ++i) {
         if (proxies_[i].entityId == entityId) {
-            proxies_.erase(i);
+            // Preserve registration order when a coarser LOD hides a part.
+            std::move(proxies_.begin() + i + 1, proxies_.end(), proxies_.begin() + i);
+            proxies_.erase(proxies_.size() - 1);
             layout_revision_ = ++geometry_revision_;
             return;
         }
     }
 }
 
-void RenderScene::UpdateProxy(id::id_type entityId, const RenderProxy& newProxy) {
+void RenderScene::UpdateProxy(id::id_type entityId, const RenderProxy& newProxy, id::id_type after) {
     std::lock_guard<std::mutex> lock(mutex_);
     // 线性查找并更新
     // 注意：如果 proxies_ 数量很大，这里需要优化（例如使用 map 索引或 spatial partitioning）
@@ -39,8 +41,15 @@ void RenderScene::UpdateProxy(id::id_type entityId, const RenderProxy& newProxy)
             return;
         }
     }
-    // If not found, add it to maintain consistency
     proxies_.push_back(newProxy);
+    // A part reappearing after an LOD change must regain its original
+    // position, otherwise every subsequent global cluster ID would shift.
+    if (after != id::invalid_id) {
+        auto previous = std::find_if(proxies_.begin(), proxies_.end(), [after](const auto& p) {
+            return p.entityId == after;
+        });
+        if (previous != proxies_.end()) std::rotate(previous + 1, proxies_.end() - 1, proxies_.end());
+    }
     layout_revision_ = ++geometry_revision_;
 }
 

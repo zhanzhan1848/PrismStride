@@ -179,6 +179,12 @@ std::vector<id::id_type> get_base_mesh_parts(id::id_type id) {
     return {id};
 }
 
+std::vector<MeshLevel> get_mesh_levels(id::id_type id) {
+    auto parts = get_base_mesh_parts(id);
+    if (parts.empty()) return {};
+    return {{0.f, std::move(parts)}};
+}
+
 void attach_mesh_surfaces(id::id_type id, const WorldSurfaceTable& materials) {
     std::lock_guard lock(asset_mutex());
     const auto mesh = asset_table().find(id);

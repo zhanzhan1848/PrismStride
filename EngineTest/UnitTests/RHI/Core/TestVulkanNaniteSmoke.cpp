@@ -512,7 +512,7 @@ enum class DrawFixture { Page, InstanceStride, Batches };
 
 template<u32 W, u32 H>
 static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cull, HZBSystem& hzb,
-                                   GPUDrivenDrawPipeline& draw, RenderSceneSnapshot& snap,
+                                   GPUDrivenDrawPipeline& draw, RenderSceneSnapshot& snap, const RenderScene& scene,
                                    const m4x4& view, const m4x4& projection, ResourceHandle depth) {
     struct Frame {
         std::array<u32, W * H> visibility;
@@ -520,10 +520,14 @@ static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cu
         std::array<u32, W * H> albedo;
     };
     static_assert(sizeof(Frame) == 3 * W * H * 4);
-    Frame frames[6]{};
-    TEST_ASSERT(snap.GetInstanceCount() == 2 && snap.GetClusterRefCount() == 6 &&
+    Frame frames[7]{};
+    const auto& proxies = scene.GetProxies();
+    TEST_ASSERT(proxies.size() == 2 && snap.GetInstanceCount() == 2 && snap.GetClusterRefCount() == 6 &&
                 cull.GetResults().additional_draws.empty() && draw.GetResults().total_draw_calls == 1,
                 "Single-draw reference must span both three-cluster spheres");
+    RenderScene farFirst;
+    farFirst.AddProxy(proxies[1]);
+    farFirst.AddProxy(proxies[0]);
 
     // A near band covers the cluster centers, leaving both silhouettes exposed.
     BufferDesc upload{};
@@ -554,18 +558,24 @@ static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cu
     BufferTextureCopyRegion region{};
     region.imageSubresource = {0, 0, 1};
     region.imageExtent = {W, H, 1};
-    // Use real merged depth first. Then a full near blocker makes stale
-    // occlusion unambiguous on a projection change and on a camera cut.
-    for (u32 step = 0; step < 7; ++step) {
-        const bool moved = step == 6;
-        const v2 jitter = step == 5 ? v2{0.25f / W, 0.0f} : v2{};
+    // Draw the far sphere first once, then restore the original order for
+    // merged depth, partial occlusion, the full blocker and the camera cut.
+    enum : u32 { FarFirst, NearFirst, History, Stripe, Blocked, LensChange, JitterChange, Cut };
+    for (u32 step = FarFirst; step <= Cut; ++step) {
+        if (step == FarFirst || step == NearFirst) {
+            TEST_ASSERT(snap.Rebind(step == FarFirst ? farFirst : scene) && draw.TryUpdateGeometryData(snap, true),
+                        "Refresh sphere instances in registration order");
+        }
+        const bool moved = step == Cut;
+        const bool render = step <= Stripe || moved;
+        const v2 jitter = step == JitterChange ? v2{0.25f / W, 0.0f} : v2{};
         auto camera = view;
         auto lens = projection;
         if (moved) set_elem(camera, 3, 0, -0.65f);
-        if (step == 4) set_elem(lens, 0, 0, elem(lens, 0, 0) * 0.9f);
+        if (step == LensChange) set_elem(lens, 0, 0, elem(lens, 0, 0) * 0.9f);
         TEST_ASSERT(cull.PrepareBatches(snap, 0) == GPUCullingPipeline::BatchPreparation::Ready,
                     "Pack all batches before recording");
-        if (step == 3) {
+        if (step == Blocked) {
             const auto cancelled = device.CreateCommandBuffer(CommandQueueType::Graphics);
             auto* partial = rhi::GetCommandBuffer(cancelled);
             TEST_ASSERT(partial && partial->Reset() && partial->Begin(), "Begin same-slot cancellation");
@@ -584,16 +594,16 @@ static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cu
                 region.bufferOffset += W * H * 4;
             }
         };
-        if (!step) capture();
+        if (step == FarFirst) capture(); // Original near-first single draw.
         TEST_ASSERT(cull.ExecuteBatched(vcmd, snap, camera, lens, 0, jitter) && !cull.IsForcePassAll(),
                     "Cull two batches on slot 0");
         const auto& split = cull.GetResults();
         TEST_ASSERT(split.additional_draws.size() == 1 && cull.CanConsumeResults(split, 0),
                     "Published both draw lists");
-        if (step >= 3) {
+        if (step >= Blocked) {
             vcmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::Transfer,
                                 AccessFlag::ShaderWrite, AccessFlag::TransferRead);
-            u64 offset = sizeof(frames) + (step - 3) * 2 * sizeof(u32);
+            u64 offset = sizeof(frames) + (step - Blocked) * 2 * sizeof(u32);
             for (auto indirect : {split.indirect_args_buffer, split.additional_draws[0].indirect_args_buffer}) {
                 vcmd->CopyBuffer(indirect, readback, sizeof(u32), offset, sizeof(u32));
                 offset += sizeof(u32);
@@ -607,16 +617,16 @@ static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cu
                         draw.GetResults().total_draw_calls == 0, "Issue no draws for an incomplete list");
             capture();
         }
-        if (step < 3 || moved) {
+        if (render) {
             TEST_ASSERT(draw.Execute(vcmd, snap, camera, lens, split, step + 1, 0) &&
                         draw.GetResults().total_draw_calls == 2, "Draw both batches after culling");
         }
-        if (step < 3) {
-            if (step == 1) {
+        if (step >= NearFirst && step <= Stripe) {
+            if (step == History) {
                 auto whole = region;
                 whole.bufferOffset = 0;
                 vcmd->CopyBufferToTexture(strip, depth, &whole, 1);
-            } else if (step == 2) {
+            } else if (step == Stripe) {
                 RenderPassDesc blocker{};
                 blocker.depthAttachment.texture = depth;
                 blocker.depthAttachment.format = DataFormat::D32_Float;
@@ -626,13 +636,13 @@ static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cu
                 vcmd->BeginRenderPass(blocker);
                 vcmd->EndRenderPass();
             }
-            const auto source = step == 0 ? draw.GetGBufferDepthSampleable() : depth;
+            const auto source = step == NearFirst ? draw.GetGBufferDepthSampleable() : depth;
             const auto built = hzb.BuildHZB(source, vcmd, 0,
                 HZBSystem::OcclusionSource{lens * camera, snap.GetDepthIdentity()});
             TEST_ASSERT(built.hzb_texture != handles::INVALID_RESOURCE && hzb.HasValidHistory(),
                         "Build HZB from the complete two-batch frame or blocker");
         }
-        if (step < 3 || moved) capture();
+        if (render) capture();
         if (moved) {
             // Check a mismatched attachment only after the same-sized cut has drawn.
             const auto smaller = device.CreateTexture(TextureDesc{
@@ -648,7 +658,7 @@ static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cu
         vcmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::Host,
                             AccessFlag::TransferWrite, AccessFlag::HostRead);
         TEST_ASSERT(vcmd->End() && vcmd->Submit(0) && vcmd->WaitForCompletion(), "Complete batch draw");
-        if (step < 3 || moved) draw.CompleteStage3Slot(0, vcmd);
+        if (render) draw.CompleteStage3Slot(0, vcmd);
         device.DestroyCommandBuffer(cmd);
     }
     const auto* mapped = device.MapBuffer(readback, 0, desc.size);
@@ -662,7 +672,7 @@ static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cu
     if (const char* root = std::getenv("PRIMAL_BATCH_DRAW_DIR"); root && *root) {
         const auto dir = std::filesystem::path(root) / (device.GetPlatform() == RHIPlatform::Metal ? "metal" : "vulkan");
         std::filesystem::create_directories(dir);
-        constexpr const char* names[] = {"reference", "batched", "history", "stripe", "held", "recovered"};
+        constexpr const char* names[] = {"reference", "far-first", "batched", "history", "stripe", "held", "recovered"};
         for (u32 i = 0; i < std::size(frames); ++i) {
             const std::string name = names[i];
             const auto write = [&](const char* extension, const auto& pixels) {
@@ -685,14 +695,21 @@ static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cu
         TEST_ASSERT(counts[i][0] == 3 && counts[i][1] == 3, "Changed lens, raster sample or view keeps both batches");
 
     const auto& reference = frames[0];
-    const auto& batched = frames[1];
-    u32 nearPixels = 0, farPixels = 0, invalid = 0, different = 0;
+    const auto& reversed = frames[1];
+    const auto& batched = frames[2];
+    u32 nearPixels = 0, farPixels = 0, invalid = 0, different = 0, reversedDifferent = 0;
     for (u32 i = 0; i < W * H; ++i) {
         const u32 id = batched.visibility[i];
         const float depth = batched.depth[i];
         const u32 color = batched.albedo[i] & 0x00FFFFFFu; // BGRA8, little endian
         if (id != reference.visibility[i] || batched.albedo[i] != reference.albedo[i] ||
             !(std::abs(depth - reference.depth[i]) <= 1e-6f)) ++different;
+        // Swap the two three-cluster ranges, retaining the triangle byte and background.
+        constexpr u32 sphereSpan = 3u << 8;
+        const u32 ref = reference.visibility[i];
+        const u32 swapped = !ref ? 0u : ref < sphereSpan ? ref + sphereSpan : ref - sphereSpan;
+        if (reversed.visibility[i] != swapped || reversed.albedo[i] != reference.albedo[i] ||
+            !(std::abs(reversed.depth[i] - reference.depth[i]) <= 1e-6f)) ++reversedDifferent;
         if (!id) {
             if (depth != 1.0f || color) ++invalid;
             continue;
@@ -708,19 +725,22 @@ static TestResult CheckBatchedDraw(RHIDeviceBase& device, GPUCullingPipeline& cu
         }
     }
     PRIMAL_LOG_STREAM(Info, "Render") << "[NaniteBatchDraw] near=" << nearPixels
-        << " far=" << farPixels << " invalid=" << invalid << " different=" << different << std::endl;
+        << " far=" << farPixels << " invalid=" << invalid << " different=" << different
+        << " farFirstDifferent=" << reversedDifferent << std::endl;
     TEST_ASSERT(!different, "Single and batched visibility, depth and albedo agree over the full frame");
+    TEST_ASSERT(!reversedDifferent, "Far-first batches reproduce all remapped IDs, depths and colors");
     TEST_ASSERT(!invalid && nearPixels && farPixels, "Both materials agree with global cluster ownership");
     // Both silhouettes contain the center ray. The near sphere ends at z=-6,
     // where the far sphere starts, so the center hit must lie closer than that.
     constexpr u32 center = (H / 2) * W + W / 2;
     constexpr float boundary = 100.0f / 99.9f * (1.0f - 0.1f / 6.0f);
     TEST_ASSERT(batched.visibility[center] && (batched.visibility[center] >> 8) < 3 &&
-                batched.depth[center] < boundary, "Near sphere wins the overlap after the far draw");
-    const auto& history = frames[2];
-    const auto& stripe = frames[3];
-    const auto& held = frames[4];
-    const auto& recovered = frames[5];
+                batched.depth[center] < boundary && (reversed.visibility[center] >> 8) >= 3 &&
+                reversed.depth[center] < boundary, "Near sphere wins the overlap in both registration orders");
+    const auto& history = frames[3];
+    const auto& stripe = frames[4];
+    const auto& held = frames[5];
+    const auto& recovered = frames[6];
     TEST_ASSERT(std::memcmp(&history, &batched, sizeof(Frame)) == 0,
                 "Culling against the preceding HZB preserves both visible silhouettes");
     TEST_ASSERT(std::memcmp(&stripe, &batched, sizeof(Frame)) == 0,
@@ -1321,7 +1341,7 @@ static TestResult TestGPUCullingPageDraw(RHIPlatform platform, DrawFixture mode 
     };
 
     if (batchDraw) {
-        auto result = CheckBatchedDraw<W, H>(*fx.base, cull, hzb, gpuDraw, snap, viewMat, projMat, depthTex);
+        auto result = CheckBatchedDraw<W, H>(*fx.base, cull, hzb, gpuDraw, snap, scene, viewMat, projMat, depthTex);
         if (result == TestResult::Passed)
             result = CheckCardCapture<W, H>(*fx.base, gpuDraw, snap, viewMat, projMat, depthTex);
         if (result == TestResult::Passed)

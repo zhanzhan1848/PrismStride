@@ -171,7 +171,7 @@ namespace prism::content
         }
 		std::mutex                                      rhi_mesh_mutex;
         // Protected by geometry_mutex. Secondary views borrow the parent RHI assets.
-        std::unordered_map<id::id_type, std::vector<id::id_type>> mesh_part_views;
+        std::unordered_map<id::id_type, std::vector<MeshLevel>> mesh_part_views;
         std::unordered_map<id::id_type,MeshSurfaceBinding> mesh_surfaces;
 
         // RHI GPU Meshes (created on demand)
@@ -787,8 +787,9 @@ namespace prism::content
 			// already unregistered. Never index an empty or freed free-list slot.
 			if (!geometry_hierarchies.is_valid(id)) return;
             if (const auto parts = mesh_part_views.find(id); parts != mesh_part_views.end()) {
-                for (auto view : parts->second)
-                    if (view != id) geometry_hierarchies.remove(view);
+                for (const auto& level : parts->second)
+                    for (auto view : level.parts)
+                        if (view != id) geometry_hierarchies.remove(view);
                 mesh_part_views.erase(parts);
             }
 			u8* const pointer{ geometry_hierarchies[id] };
@@ -1658,39 +1659,53 @@ namespace prism::content
         return first_rhi_mesh_locked(geometry_id);
     }
 
-    std::vector<id::id_type> get_base_mesh_parts(id::id_type geometry)
+    std::vector<MeshLevel> get_mesh_levels(id::id_type geometry)
     {
         std::scoped_lock lock{geometry_mutex, rhi_mesh_mutex};
         if (!geometry_hierarchies.is_valid(geometry)) return {};
         auto* ptr = geometry_hierarchies[geometry];
-        if (reinterpret_cast<uintptr_t>(ptr) & single_mesh_marker) return {geometry};
+        if (reinterpret_cast<uintptr_t>(ptr) & single_mesh_marker) return {{0.f, {geometry}}};
         if (auto entry = mesh_part_views.find(geometry); entry != mesh_part_views.end()) return entry->second;
 
         geometry_hierarchy_stream stream{ptr};
-        id::id_type* meshes{};
-        u32 count{};
-        stream.gpu_ids(0, meshes, count);
-        if (count == 1) return {geometry};
-
-        // Older normalized blobs stored lower-detail alternatives beside the
-        // full-detail primitives in the first group. Keep only the finest level.
-        auto level = [&](u32 i) {
-            const auto lod = rhi_mesh_assets[meshes[i]].asset->lod_id;
+        // Validate before publishing any borrowed views. Legacy single-group
+        // blobs can contain alternate detail meshes mixed in with the base.
+        u32 finest = u32_invalid_id;
+        auto detail = [](id::id_type mesh) {
+            const auto lod = rhi_mesh_assets[mesh].asset->lod_id;
             return lod == u32_invalid_id ? 0u : lod;
         };
-        u32 finest = u32_invalid_id;
-        for (u32 i = 0; i < count; ++i) {
-            if (!rhi_mesh_assets.is_valid(meshes[i])) return {};
-            finest = std::min(finest, level(i));
+        for (u32 level = 0; level < stream.lod_count(); ++level) {
+            id::id_type* meshes{};
+            u32 count{};
+            stream.gpu_ids(level, meshes, count);
+            if (!count) return {};
+            for (u32 i = 0; i < count; ++i) {
+                if (!rhi_mesh_assets.is_valid(meshes[i])) return {};
+                if (!level) finest = std::min(finest, detail(meshes[i]));
+            }
         }
-        auto& parts = mesh_part_views[geometry];
+        auto& levels = mesh_part_views[geometry];
         constexpr auto shift = (sizeof(uintptr_t) - sizeof(id::id_type)) * 8;
-        for (u32 i = 0; i < count; ++i) {
-            if (level(i) != finest) continue;
-            const auto marker = (uintptr_t(meshes[i]) << shift) | single_mesh_marker;
-            parts.push_back(i == 0 ? geometry : geometry_hierarchies.add(reinterpret_cast<u8*>(marker)));
+        for (u32 level = 0; level < stream.lod_count(); ++level) {
+            id::id_type* meshes{};
+            u32 count{};
+            stream.gpu_ids(level, meshes, count);
+            auto& parts = levels.emplace_back(MeshLevel{stream.thresholds()[level], {}}).parts;
+            for (u32 i = 0; i < count; ++i) {
+                if (stream.lod_count() == 1 && detail(meshes[i]) != finest) continue;
+                const auto marker = (uintptr_t(meshes[i]) << shift) | single_mesh_marker;
+                parts.push_back(!level && !i ? geometry : geometry_hierarchies.add(reinterpret_cast<u8*>(marker)));
+            }
         }
-        return parts;
+        return levels;
+    }
+
+    std::vector<id::id_type> get_base_mesh_parts(id::id_type geometry)
+    {
+        auto levels = get_mesh_levels(geometry);
+        if (levels.empty()) return {};
+        return std::move(levels.front().parts);
     }
 
     void attach_mesh_surfaces(id::id_type geometry, const WorldSurfaceTable& materials)

@@ -41,16 +41,17 @@ void wbytes(const void* p, size_t n) {
 // Serialize one submesh in the exact pack_mesh_data field order
 // (Geometry.cpp:661-745). SDF grid resolution is 2 (res³ = 8).
 void WriteSubmesh(const char* name, u32 num_vertices, u32 num_indices,
-                  u32 elem_size, u32 elements_type, u32 meshlet_count) {
+                  u32 elem_size, u32 elements_type, u32 meshlet_count,
+                  u32 lod = 0, f32 threshold = 0.5f) {
     w32((u32)strlen(name)); wbytes(name, strlen(name));
-    w32(0);                                     // lod_id
+    w32(lod);                                   // lod_id
     w32(7);                                     // material_idx
     w32(elem_size);                             // elements_size
     w32(elements_type);                         // elements_type
     w32(num_vertices);
     w32(num_vertices < (1 << 16) ? 2u : 4u);    // index_size
     w32(num_indices);
-    wf(0.5f);                                   // lod_threshold
+    wf(threshold);                              // lod_threshold
     std::vector<f32> pos(num_vertices * 3);
     for (u32 i = 0; i < pos.size(); ++i) pos[i] = (f32)i * 0.25f;
     wbytes(pos.data(), pos.size() * 4);         // position buffer (12B/vertex)
@@ -96,18 +97,20 @@ void WriteSubmesh(const char* name, u32 num_vertices, u32 num_indices,
 
 // Geometry wrapper expected by create_resource:
 // [lod_count][per-LOD: threshold, submesh_count, size_of_submeshes][submeshes...]
-// All submeshes go into one LOD (single-LOD layout used by the engine converters).
-std::vector<u8> WrapGeometry(std::vector<std::vector<u8>> submeshes) {
+void WriteLevel(f32 threshold, const std::vector<std::vector<u8>>& submeshes) {
     size_t total = 0;
-    for (auto& s : submeshes) total += s.size();
-    g_buf.clear();
-    w32(1);                                 // lod_count
-    wf(0.5f);                               // lod threshold
+    for (const auto& s : submeshes) total += s.size();
+    wf(threshold);
     w32((u32)submeshes.size());             // submesh_count
     w32((u32)total);                        // size_of_submeshes
-    std::vector<u8> blob = g_buf;
-    for (auto& s : submeshes) blob.insert(blob.end(), s.begin(), s.end());
-    return blob;
+    for (const auto& s : submeshes) wbytes(s.data(), s.size());
+}
+
+std::vector<u8> WrapGeometry(const std::vector<std::vector<u8>>& submeshes) {
+    g_buf.clear();
+    w32(1);                                 // lod_count
+    WriteLevel(0.5f, submeshes);
+    return g_buf;
 }
 
 std::vector<u8> MakeSubmesh(const char* name, u32 v, u32 i, u32 es, u32 et, u32 ml) {
@@ -142,10 +145,11 @@ public:
     // + walk) and parse_mesh_to_asset on both submeshes, including the second
     // meshlet of mesh A (proves the 60-byte stride stays in sync).
     TestResult MultiSubmesh_Hierarchy_Parse() {
-        std::vector<u8> blob = WrapGeometry({
+        const std::vector<std::vector<u8>> base = {
             MakeSubmesh("meshA", 8, 24, 20, 3 /*static_normal_texture*/, 2),
             MakeSubmesh("meshB", 4, 12, 8, 1 /*static_normal*/, 1),
-        });
+        };
+        std::vector<u8> blob = WrapGeometry(base);
 
         id::id_type geom = content::create_resource(blob.data(), content::asset_type::mesh);
         if (!id::is_valid(geom)) return TestResult::Failed;
@@ -183,7 +187,14 @@ public:
         // geometry views; each view must resolve to its own backing mesh.
         // Keep a second hierarchy alive before creating borrowed views, so its
         // public handle occupies a slot independent of these two backing meshes.
-        const auto other = content::create_resource(blob.data(), content::asset_type::mesh);
+        g_buf.clear();
+        WriteSubmesh("coarse", 3, 3, 8, 1, 1, 1, 12.f);
+        const auto coarse = g_buf;
+        g_buf.clear();
+        w32(2);
+        WriteLevel(0.5f, base);
+        WriteLevel(12.f, {coarse});
+        const auto other = content::create_resource(g_buf.data(), content::asset_type::mesh);
         if (!id::is_valid(other)) return TestResult::Failed;
         const auto views = content::get_base_mesh_parts(geom);
         if (views.size() != 2u || (views[0] == subs[0] && views[1] == subs[1])) {
@@ -209,7 +220,28 @@ public:
             }
         }
 
+        // Both levels belong to the second hierarchy. Its coarse primitive
+        // has a separate backing mesh and must never enter the base draw.
+        const auto levels = content::get_mesh_levels(other);
+        if (levels.size() != 2 || levels[0].distance != 0.5f || levels[1].distance != 12.f ||
+            levels[0].parts.size() != 2 || levels[1].parts.size() != 1 ||
+            levels[0].parts[0] != other || content::get_base_mesh_parts(other) != levels[0].parts)
+            return TestResult::Failed;
+        id::id_type meshes[3]{};
+        content::get_submesh_gpu_ids(other, 3, meshes);
+        const auto farPart = levels[1].parts[0];
+        const auto nearMesh = content::acquire_rhi_mesh_asset(meshes[0]);
+        const auto farMesh = content::acquire_rhi_mesh_asset(meshes[2]);
+        if (content::get_rhi_mesh_id(levels[0].parts[0]) != meshes[0] ||
+            content::get_rhi_mesh_id(levels[0].parts[1]) != meshes[1] ||
+            content::get_rhi_mesh_id(farPart) != meshes[2] ||
+            !nearMesh || nearMesh->lod_id != 0 || nearMesh->num_vertices != 8 ||
+            !farMesh || farMesh->lod_id != 1 || farMesh->num_vertices != 3)
+            return TestResult::Failed;
         content::destroy_resource(other, content::asset_type::mesh);
+        if (id::is_valid(content::get_rhi_mesh_id(levels[0].parts[1])) ||
+            id::is_valid(content::get_rhi_mesh_id(farPart)) ||
+            content::get_rhi_mesh_id(views[1]) != subs[1]) return TestResult::Failed;
         content::destroy_resource(geom, content::asset_type::mesh);
         return TestResult::Passed;
     }

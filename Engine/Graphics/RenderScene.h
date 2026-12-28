@@ -89,8 +89,9 @@ public:
      * @brief Update Render Proxy
      * @param entityId Entity ID
      * @param proxy New Render Proxy Data
+     * @param after Reinsert a returning LOD part after this logical sibling.
      */
-    void UpdateProxy(id::id_type entityId, const RenderProxy& proxy);
+    void UpdateProxy(id::id_type entityId, const RenderProxy& proxy, id::id_type after = id::invalid_id);
 
     // Distinct lifetimes may share an address and the same local revision.
     u64 SceneIdentity() const { return scene_identity_; }

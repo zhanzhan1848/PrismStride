@@ -221,6 +221,16 @@ def verify_hud(bare, overlay):
 
 
 def check_gallery(pixels, text):
+    # Check the authored directional light, separately from image visibility.
+    entry = re.search(r'\[SunContract\] (.+)', text)
+    if not entry:
+        raise ValueError('Missing gallery lighting inputs')
+    contract = json.loads(entry[1])
+    world = contract.get('world_lights', {})
+    sun = world.get('sun', {})
+    if not (world.get('table_uploaded') and world.get('directional_count') == 1 and
+            sun.get('photometric') and sun.get('intensity') == 8 and sun.get('casts_shadow')):
+        raise ValueError(f'Unexpected gallery lighting inputs: {world}')
     paths = re.findall(r"\[player\] bound world texture '([^']+)'", text)
     if len(set(paths)) != 72:
         raise ValueError('Incomplete Sponza texture bindings')

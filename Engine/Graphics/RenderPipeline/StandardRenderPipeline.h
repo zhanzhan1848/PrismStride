@@ -1219,6 +1219,9 @@ private:
     u32 probe_sample_mask_{0};
     u32 ddgi_sample_mask_{};
     u64 frameCount_{0};
+    bool ShouldLogSunContract();
+    bool logged_sun_startup_{false};
+    bool logged_sun_steady_{false};
     bool subsystems_initialized_{false};
 
     // Convenience accessors for frequently used settings fields

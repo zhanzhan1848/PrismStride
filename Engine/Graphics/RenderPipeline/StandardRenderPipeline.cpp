@@ -64,10 +64,12 @@
 #include "Graphics/Utils/ShaderRegistry.h"
 #include <fstream>
 #include <iomanip>
+#include <locale>
 #include <set>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include "Engine/Common/CoreLogStream.h"
 
 namespace prism::graphics {
@@ -761,33 +763,63 @@ struct SunContractSizes {
     u32 froxel_grid[3] = {};
 };
 
-static void LogSunContractOnce(const SceneLightingParams& l,
-                               const math::m4x4& view, const math::m4x4& proj,
-                               const SunContractSizes& s, u32 frame, bool linearHDR) {
-    // Record startup and steady state after selecting this graph’s display transform.
-    static bool loggedEarly = false;
-    static bool loggedSteady = false;
-    if (frame <= 1) {
-        if (loggedEarly) return;
-        loggedEarly = true;
-    } else if (frame >= 30) {
-        if (loggedSteady) return;
-        loggedSteady = true;
+// The world path uploads a packed table and disables the legacy SC and DDGI
+// sun. Report its input before submission, without inventing a primary sun.
+static std::string SunInputs(const SceneLightingParams& l, const WorldLightBinding* world,
+                             std::span<const WorldLightRecord> lights) {
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    if (!world) {
+        const auto d = rhi::math::Normalize(l.light_direction);
+        out << std::fixed << std::setprecision(6)
+            << "\"light_direction\":[" << d.x << ',' << d.y << ',' << d.z << "],"
+            << "\"to_light\":[" << -d.x << ',' << -d.y << ',' << -d.z << "],"
+            << "\"direct_light_color\":[" << l.light_color.x << ',' << l.light_color.y << ',' << l.light_color.z << "],"
+            << "\"ddgi_probe_light_color\":[" << l.ddgi_light_color.x << ',' << l.ddgi_light_color.y << ',' << l.ddgi_light_color.z << "],"
+            << "\"sc_direct_scale\":" << std::setprecision(3) << SCDirectIntensityScale();
     } else {
-        return;
+        const WorldLightRecord* sun = nullptr;
+        u32 directional = 0;
+        for (const auto& light : lights) {
+            if (light.identity[1] != 0) continue;
+            ++directional;
+            sun = &light;
+        }
+        out << "\"world_lights\":{\"table_uploaded\":" << std::boolalpha << (world->table != rhi::handles::INVALID_RESOURCE)
+            << ",\"records\":" << lights.size() << ",\"sky_samples\":" << world->sky_samples
+            << ",\"directional_count\":" << directional;
+        if (directional == 1) {
+            const auto& d = sun->direction_outer;
+            const auto& c = sun->color_intensity;
+            out << std::setprecision(9) << ",\"sun\":{\"entity\":" << sun->identity[0]
+                << ",\"direction\":[" << d.x << ',' << d.y << ',' << d.z << ']'
+                << ",\"color\":[" << c.x << ',' << c.y << ',' << c.z << ']'
+                << ",\"intensity\":" << c.w << ",\"photometric\":" << (sun->identity[3] != 0)
+                << ",\"casts_shadow\":" << (sun->identity[2] != 0) << '}';
+        }
+        out << '}';
     }
-    const math::v3 D = rhi::math::Normalize(l.light_direction);
+    return out.str();
+}
+
+// One startup and one steady sample per pipeline, including after a rebuild.
+bool StandardRenderPipeline::ShouldLogSunContract() {
+    if (frameCount_ > 1 && frameCount_ < 30) return false;
+    bool& logged = frameCount_ <= 1 ? logged_sun_startup_ : logged_sun_steady_;
+    return !std::exchange(logged, true);
+}
+
+static void LogSunContract(const SceneLightingParams& l,
+                           const math::m4x4& view, const math::m4x4& proj,
+                           const SunContractSizes& s, u32 frame, bool linearHDR,
+                           const WorldLightBinding* world, std::span<const WorldLightRecord> lights) {
     // 0 = 显式关档（旧固定 lightSizeUV），如实上报 0 而非夹紧后的下限。
     const f32 diameter = l.sun_angular_diameter_deg > 0.0f
         ? std::min(std::max(l.sun_angular_diameter_deg, 0.05f), 10.0f)
         : 0.0f;
     const auto tone = PostProcess::GetToneProvenance(linearHDR);
     std::fprintf(stderr,
-                 "[SunContract] {\"light_direction\":[%.6f,%.6f,%.6f],"
-                 "\"to_light\":[%.6f,%.6f,%.6f],"
-                 "\"direct_light_color\":[%.6f,%.6f,%.6f],"
-                 "\"ddgi_probe_light_color\":[%.6f,%.6f,%.6f],"
-                 "\"sc_direct_scale\":%.3f,"
+                 "[SunContract] {\"graph_frame\":%u,%s,"
                  "\"sun_angular_diameter_deg\":%.4f,"
                  "\"exposure\":{\"ev\":%.4f,\"base\":%.6f,\"effective\":%.6f,"
                  "\"adapt_enabled\":%s,\"force_aces\":%s,\"force_passthrough\":%s,"
@@ -803,10 +835,7 @@ static void LogSunContractOnce(const SceneLightingParams& l,
                  "\"sc_atlas\":{\"size\":%u,\"cards\":%u,\"max_cards\":%u},"
                  "\"ddgi\":{\"probe_counts\":[%u,%u,%u],\"probe_spacing\":%.4f},"
                  "\"froxel\":{\"enabled\":%s,\"grid\":[%u,%u,%u]}}}\n",
-                 D.x, D.y, D.z, -D.x, -D.y, -D.z,
-                 l.light_color.x, l.light_color.y, l.light_color.z,
-                 l.ddgi_light_color.x, l.ddgi_light_color.y, l.ddgi_light_color.z,
-                 SCDirectIntensityScale(), diameter,
+                 frame, SunInputs(l, world, lights).c_str(), diameter,
                  tone.exposure_ev, tone.base_exposure, tone.exposure,
                  tone.adapt_enabled ? "true" : "false",
                  tone.force_aces ? "true" : "false",
@@ -7141,12 +7170,15 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
                 static_cast<u32>(frameCount_), -1.0f, linearHDR);  // sun-audit P3: 绝对帧号（fi 取模不变），[ToneAdapt] 采样用
     }
 
-    LogSunContractOnce(viewportLighting, view_matrix_, proj_matrix_,
+    if (ShouldLogSunContract()) {
+        LogSunContract(viewportLighting, view_matrix_, proj_matrix_,
                        GatherSunContractSizes(settings_, render_width_, render_height_,
                                               &shadowOut, surface_cache_pass_.get(),
                                               static_cast<u32>(frameCount_),
                                               ddgi_pass_.get()),
-                       static_cast<u32>(frameCount_), linearHDR);
+                       static_cast<u32>(frameCount_), linearHDR,
+                       world_lights_enabled_ ? &worldLights : nullptr, world_light_records_);
+    }
 
     // ========================================================================
     // Step 10.55 (sun-audit P1 第二层): SC atlas card-space 定点读回
@@ -10729,12 +10761,15 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         }
         }
 
-        LogSunContractOnce(viewportLighting, view_matrix_, proj_matrix_,
+        if (ShouldLogSunContract()) {
+            LogSunContract(viewportLighting, view_matrix_, proj_matrix_,
                            GatherSunContractSizes(settings_, render_width_, render_height_,
                                                   &shadowOut, surface_cache_pass_.get(),
                                                   static_cast<u32>(frameCount_),
                                                   ddgi_pass_.get()),
-                           static_cast<u32>(frameCount_), linearHDR);
+                           static_cast<u32>(frameCount_), linearHDR,
+                           world_lights_enabled_ ? &worldLights : nullptr, world_light_records_);
+        }
 
         // Toon post process — mirrors BuildRenderGraph Step 10.6.
         RGResourceHandle postToonColorRWCB;

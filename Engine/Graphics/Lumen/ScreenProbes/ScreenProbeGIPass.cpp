@@ -1725,12 +1725,12 @@ void ScreenProbeGIPass::DispatchCascadeUpdate(RHICommandBuffer* cmd, u32 frameId
     RadianceCascadeParams params{};
     params.origin_spacing = {cascade_origin_.x, cascade_origin_.y, cascade_origin_.z,
                              cascade_spacing_};
-    params.counts_enabled = {float(kRadianceCascadeRes), float(kRadianceCascadeRes),
-                             float(kRadianceCascadeRes), 1.0f};
+    const auto scale = procedural_sky_scale_;
+    params.ambient_scale_enabled = {scale.x, scale.y, scale.z, 1.f};
     params.ddgi_origin_spacing = {ddgi_fb_origin_.x, ddgi_fb_origin_.y, ddgi_fb_origin_.z,
                                   ddgi_fb_spacing_};
     params.ddgi_counts = {ddgi_fb_counts_.x, ddgi_fb_counts_.y, ddgi_fb_counts_.z,
-                          procedural_sky_ ? 0.f : 1.f};
+                          scale.x == 0.f && scale.y == 0.f && scale.z == 0.f ? 1.f : 0.f};
     params.temporal_weight = 0.9f;
     params.frame_index = float(cascade_update_frame_);
 
@@ -2235,8 +2235,9 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
                 // volume 的 SkyColor 同源（GIDebug 单例，缺省 0.4）。
                 // [F1-a 2026-09-20] w = 失败射线低频回退限幅 k
                 //（PRIMAL_GI_FALLBACK_CLAMP，默认 0.3；0 = 回旧黑语义）。
-                const float proceduralSky = procedural_sky_ ? GIDebug().sky_color_intensity : 0.f;
-                gd.sky_params = {proceduralSky, proceduralSky, proceduralSky,
+                const float tier = GIDebug().sky_color_intensity;
+                const auto scale = procedural_sky_scale_;
+                gd.sky_params = {tier * scale.x, tier * scale.y, tier * scale.z,
                                  [] {
                                      float k = 0.3f;
                                      if (const char* e = std::getenv("PRIMAL_GI_FALLBACK_CLAMP")) {

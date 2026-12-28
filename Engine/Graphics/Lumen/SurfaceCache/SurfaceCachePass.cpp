@@ -6177,8 +6177,9 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                         // env PRIMAL_SC_TILE_SKY_OVERRIDE="r,g,b" 回退常量基色
                         // 路径（w=0，旧语义；旧观感传 "1.1,1.152,1.2"）。
                         {
-                            const float tier = frame_data.world_lights.procedural_sky ? GIDebug().sky_color_intensity : 0.f;
-                            math::v4 sky{tier, tier, tier, 1.0f};
+                            const auto scale = frame_data.world_lights.procedural_sky_scale;
+                            const float tier = GIDebug().sky_color_intensity;
+                            math::v4 sky{tier * scale.x, tier * scale.y, tier * scale.z, 1.0f};
                             if (const char* e = std::getenv("PRIMAL_SC_TILE_SKY_OVERRIDE")) {
                                 float r, g, b;
                                 if (std::sscanf(e, "%f , %f , %f", &r, &g, &b) == 3) {

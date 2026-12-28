@@ -280,7 +280,7 @@ private:
         rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE,
         rhi::handles::INVALID_RESOURCE};
     rhi::ResourceHandle dummy_buffer_{rhi::handles::INVALID_RESOURCE};
-    // T6.3 sub-B → T3.6/D1: N-volume 参数 CB（144B std140）。原 binding 18
+    // T6.3 sub-B → T3.6/D1: N-volume 参数 CB（160B std140）。原 binding 18
     // NVolumeCB 原位改型为 FlatVolumeCB（probe offset 表）。
     rhi::ResourceHandle nvolumes_cb_[3]{
         rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE,

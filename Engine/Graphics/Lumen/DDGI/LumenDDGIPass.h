@@ -184,10 +184,13 @@ struct DDGIRayData {
  *   - Ray data storage buffer
  */
 class LumenDDGIPass {
-    bool procedural_sky_ = true;
+    math::v3 procedural_sky_scale_{1.f, 1.f, 1.f};
 public:
-    void SetProceduralSkyEnabled(bool enabled) { procedural_sky_ = enabled; }
-    bool UsesProceduralSky() const { return procedural_sky_; }
+    void SetProceduralSkyScale(math::v3 scale) { procedural_sky_scale_ = scale; }
+    math::v3 ProceduralSkyScale() const { return procedural_sky_scale_; }
+    bool UsesProceduralSky() const {
+        return procedural_sky_scale_.x > 0.f || procedural_sky_scale_.y > 0.f || procedural_sky_scale_.z > 0.f;
+    }
     LumenDDGIPass();
     ~LumenDDGIPass();
 

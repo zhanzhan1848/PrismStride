@@ -150,16 +150,15 @@ static_assert(offsetof(ScreenProbeGlobalData, sky_params) == 448, "Sky constants
 static_assert(offsetof(ScreenProbeGlobalData, wrc_fb) == 464, "WRC constants offset mismatch");
 
 // ============================================================================
-// RadianceCascadeParams — T3.5 cascade update constants (must match both
-// shader dialects: std140 block in RadianceCascadeUpdate.comp, MSL struct in
-// RadianceCascadeUpdate.metal). 4 × vec4 + 4 scalars = 80B in both layouts.
+// RadianceCascadeParams — shared by RadianceCascadeUpdate in GLSL, MSL and HLSL.
+// 4 × vec4 + 4 scalars = 80B.
 // ============================================================================
 
 struct RadianceCascadeParams {
     math::v4 origin_spacing;        // xyz = cascade origin (world), w = texel spacing
-    math::v4 counts_enabled;        // xyz = cascade resolution (32,32,32), w = enabled (0/1)
+    math::v4 ambient_scale_enabled; // xyz = procedural ambient scale, w = cascade enabled
     math::v4 ddgi_origin_spacing;   // xyz = DDGI probe grid origin, w = probe spacing
-    math::v4 ddgi_counts;           // xyz = DDGI probe counts per axis
+    math::v4 ddgi_counts;           // xyz = DDGI probe counts per axis, w = ambient disabled
     float    temporal_weight;       // EMA factor toward the previous cascade
     float    frame_index;           // EMA engages from frame 2
     float    pad[2];
@@ -186,9 +185,9 @@ static_assert(sizeof(RadianceCascadeParams) == 80, "RadianceCascade shader const
 class SurfaceCachePass;
 
 class ScreenProbeGIPass {
-    bool procedural_sky_ = true;
+    math::v3 procedural_sky_scale_{1.f, 1.f, 1.f};
 public:
-    void SetProceduralSkyEnabled(bool enabled) { procedural_sky_ = enabled; }
+    void SetProceduralSkyScale(math::v3 scale) { procedural_sky_scale_ = scale; }
     ScreenProbeGIPass() = default;
     ~ScreenProbeGIPass();
 

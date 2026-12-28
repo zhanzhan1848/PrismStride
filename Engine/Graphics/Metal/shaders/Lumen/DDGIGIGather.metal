@@ -190,7 +190,7 @@ kernel void ddgi_gi_gather(
     // origin/spacing + counts/probeOffset + meta.x=count。与 Vulkan
     // DDGIGIGather.comp binding 17/18 同构。
     device const float4* flatIrradiance    [[buffer(10)]],
-    constant float4* fvCB                  [[buffer(11)]], // [0..3]=origin+spacing, [4..7]=counts+probeOffset, [8]=meta
+    constant float4* fvCB                  [[buffer(11)]], // [0..3]=origin+spacing, [4..7]=counts+probeOffset, [8]=meta, [9]=ambient scale
     // 2026-09-17 P0（probe-selection-density-audit §5.1 末段）：近场 volume
     // 重定位后有效起点（ddgi_trace_sdf 发布，w=1.0 有效）。八面体深度图记录
     // 自该物理起点，可见性 distToProbe 必须同起点测量；w=0 回退逻辑格点。
@@ -266,8 +266,8 @@ kernel void ddgi_gi_gather(
     }
 
     // Negative cameraPos.w disables ambient floors while preserving sample validity.
-    const bool ambientDisabled = probeCountsData[1].w < 0.0f;
-    const float3 outsideAmbient = ambientDisabled ? float3(0.0f) : float3(0.03f, 0.03f, 0.035f);
+    const float3 ambientScale = probeCountsData[1].w < 0.0f ? float3(0.0f) : fvCB[9].xyz;
+    const float3 outsideAmbient = float3(0.03f, 0.03f, 0.035f) * ambientScale;
     if (inBounds && sel < 0) {
         outputTex.write(float4(outsideAmbient, 1.0f), tid);
         specularTex.write(float4(0.0f), tid);
@@ -434,7 +434,7 @@ kernel void ddgi_gi_gather(
 
         // Radiance-unit base for the specular blend (pre-correction scale);
         // the diffuse output gets the radiance→irradiance factor instead.
-        const float3 nearFloor = ambientDisabled ? float3(0.0f) : float3(0.05f, 0.05f, 0.06f);
+        const float3 nearFloor = float3(0.05f, 0.05f, 0.06f) * ambientScale;
         float3 radBase = max(resultRadiance, nearFloor);
 
         // Glossy output: RGB = lobe radiance, A = NdotV (DFG in FusionComposite).
@@ -496,7 +496,7 @@ kernel void ddgi_gi_gather(
         }
         if (ftotalW > 0.0f) {
             fresult /= ftotalW;
-            const float3 farFloor = ambientDisabled ? float3(0.0f) : float3(0.02f, 0.02f, 0.025f);
+            const float3 farFloor = float3(0.02f, 0.02f, 0.025f) * ambientScale;
             fresult = max(fresult * PROBE_SH_RAD_TO_IRRAD, farFloor);
             outputTex.write(float4(fresult, 1.0f), tid);
             specularTex.write(float4(0.0f), tid);

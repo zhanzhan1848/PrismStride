@@ -74,6 +74,7 @@ cbuffer FlatVolumeCB : register(b18, space0)
                                //     PRIMAL_GI_OPENSKY_V2=0 → CPU 置 0，
                                //     sER=1 = 旧整探针分类）
                                // w = 无可见性低频旁路混合比；-1 保留后端默认。
+    float4 ambientScale;        // xyz = scene multiplier for the legacy ambient floors
 };
 // 2026-09-17 P0（probe-selection-density-audit §5.1 末段）：近场 volume 的
 // 重定位后有效起点（DDGITraceSDF 本帧/近期 trace 时发布，w = 1.0 有效）。
@@ -492,7 +493,7 @@ void main(uint3 threadID : SV_DispatchThreadID, uint3 localID : SV_GroupThreadID
     // A negative cameraPos.w disables legacy ambient while keeping sample validity.
     const bool ambientDisabled = cameraPos.w < 0.0;
     const float4 outsideGI = measuredVisibility ? (float4)(0.0)
-        : (ambientDisabled ? float4(0.0, 0.0, 0.0, 1.0) : float4(0.03, 0.03, 0.035, 1.0));
+        : float4(ambientDisabled ? (float3)(0.0) : float3(0.03, 0.03, 0.035) * ambientScale.xyz, 1.0);
     uint2 tid = threadID.xy;
     uint2 tidInGroup = localID.xy;
     uint2 groupSize = uint3(8, GROUP_HEIGHT, 1).xy;
@@ -1251,7 +1252,7 @@ void main(uint3 threadID : SV_DispatchThreadID, uint3 localID : SV_GroupThreadID
                     float roughness = clamp(gbuffer_orm.Load(int3(fullOrmTexel, 0)).g, 0.04, 1.0);
 #endif
                     float3 radBase = (measuredVisibility || ambientDisabled) ? max(result, (float3)(0.0))
-                        : max(result, float3(0.05, 0.05, 0.06));
+                        : max(result, float3(0.05, 0.05, 0.06) * ambientScale.xyz);
                     // Resolve signed SH first. The filtered texture carries radiance.
                     float3 specIrr = max(lerp(reflResult, radBase, roughness * roughness), 0.0);
                     spec_output_tex[(int2)(tid)] = measuredVisibility && !(totalW > 0.0)

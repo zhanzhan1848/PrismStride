@@ -3489,22 +3489,13 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                     if (probe_light_override_active_) {
                         vd.LightColor = probe_light_override_;
                     }
-                    // Mode 11 canonical radiance inputs — live-tunable (default
-                    // sky 0.4 / albedo 0.5). SkyColor.xyz preserve the 0.85/0.85/1.0
-                    // tint ratio; Albedo.xyz are set uniformly.
-                    const float sky = procedural_sky_ ? GIDebug().sky_color_intensity : 0.f;
-                    float alb = GIDebug().albedo_intensity;
-                    // T8.13 P4: fully neutral sky tint — the old
-                    // (0.85,0.85,1.0) blue bias accumulated in every probe
-                    // via miss rays (measured B-R = +0.03..0.06 across all
-                    // gather windows), washing out colored bounce. The blue
-                    // cast belongs to the sky VISUAL, not the ambient
-                    // integration constant.
+                    const float sky = GIDebug().sky_color_intensity * far_sky_scale_;
+                    const float alb = GIDebug().albedo_intensity;
                     // GI 根治 Phase 3.3: 远场 volume 天空 ×0.5 档——远场
                     // 只表达低频环境，逃逸比例天然高，全额天空会让远场探针
                     // 成为封闭区的隐性泵浦（分类加权的供给端补充）。
-                    vd.SkyColor = {sky * far_sky_scale_, sky * far_sky_scale_,
-                                   sky * far_sky_scale_, static_cast<float>(ResolveDDGIAnalyticHistoryMode(
+                    vd.SkyColor = {sky * procedural_sky_scale_.x, sky * procedural_sky_scale_.y,
+                                   sky * procedural_sky_scale_.z, static_cast<float>(ResolveDDGIAnalyticHistoryMode(
                                        std::getenv("DDGI_ANALYTIC_NO_HISTORY"),
                                        std::getenv("DDGI_ANALYTIC_LEGACY_RADIANCE"),
                                        std::getenv("DDGI_ANALYTIC_IRRADIANCE")))};

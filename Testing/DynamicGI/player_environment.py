@@ -98,18 +98,22 @@ def check(exe, root, forward_backend=None, diagnostic_backend=None, metal_sky_ba
         write_hdr(root/'assets'/f'{name}.hdr',rgb)
     results = {}
     cases = [('visible','red','blue',True)]
+    ambient = {'neutral': (.05, .05, .05, 1.), 'dim_red': (.05, 0., 0., .1)}
     if diagnostic_backend:
+        cases.extend((name, None, None, False) for name in ambient)
         cases.extend((view, 'red', 'blue', True) for view in ('normal', 'albedo'))
     else:
         cases.extend([('hidden','red','blue',False),('same','red','red',True),('blue','blue','blue',True)])
     for name, display, diffuse, shown in cases:
-        if diagnostic_backend and name != 'visible':
+        if name in ('normal', 'albedo'):
             settings['PRIMAL_LIGHTING_DEBUG'] = name
         scene = root/f'{name}.primalrun'
         env = [0.]*24
+        if name in ambient:
+            env[:4] = ambient[name]
         env[14], env[16] = int(shown), 1
         scene.write_text('# primal-runtime-scene v2\nenv '+' '.join(map(str,env))+'\n'+
-                         f'env_display "assets/{display}.hdr"\n' +
+                         (f'env_display "assets/{display}.hdr"\n' if display else '') +
                          (f'env_diffuse "assets/{diffuse}.hdr"\n' if display != diffuse else '')+
                          f'entity\nname "Camera"\npos 0 0 -5\n{rotation}camera 0 52 0.1 80 1\nend\n'+
                          'entity\nname "receiver"\nbuiltin box\nend\n')
@@ -122,7 +126,7 @@ def check(exe, root, forward_backend=None, diagnostic_backend=None, metal_sky_ba
                            stdout=log,stderr=subprocess.STDOUT,check=True,timeout=120,
                            env=settings)
         logs = logfile.read_text(errors='replace')
-        if ('[EnvironmentMaps] display=' not in logs or '[Vulkan validation] ERROR:' in logs
+        if ((display and '[EnvironmentMaps] display=' not in logs) or '[Vulkan validation] ERROR:' in logs
                 or 'severity=ERROR:' in logs or 'severity=CORRUPTION:' in logs):
             raise ValueError(f'{name}: failed real environment import or GPU validation; see {logfile}')
         pixels = rgba(root/name/'frame_0001.png')
@@ -134,6 +138,11 @@ def check(exe, root, forward_backend=None, diagnostic_backend=None, metal_sky_ba
     baseline = results['visible']
     assert baseline['background'][0] > baseline['background'][2]+30
     if diagnostic_backend:
+        # Without HDR, authored ambient changes both the intensity and tint
+        # of the indirect light on the white receiver.
+        neutral = results['neutral']['receiver']
+        red = results['dim_red']['receiver']
+        assert 0 < red[0] < min(neutral) and max(red[1:]) <= 2, results
         # The red display HDR must not fill empty pixels in geometry diagnostics.
         for view in ('normal', 'albedo'):
             assert max(results[view]['background']) <= 2, results[view]

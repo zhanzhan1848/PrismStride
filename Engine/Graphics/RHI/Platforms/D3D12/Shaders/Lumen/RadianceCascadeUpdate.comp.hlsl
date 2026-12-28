@@ -2,7 +2,7 @@
 cbuffer CascadeParams : register(b8, space0)
 {
     float4 cp_origin_spacing : packoffset(c0);
-    float4 cp_counts_enabled : packoffset(c1);
+    float4 cp_ambient_scale_enabled : packoffset(c1);
     float4 cp_ddgi_origin_spacing : packoffset(c2);
     float4 cp_ddgi_counts : packoffset(c3);
     float cp_temporal_weight : packoffset(c4);
@@ -35,7 +35,7 @@ void main(StageInput input)
         return;
     }
     float3 sh[4];
-    if (cp_counts_enabled.w < 0.5f)
+    if (cp_ambient_scale_enabled.w < 0.5f)
     {
         sh[0] = 0.0f.xxx;
         sh[1] = 0.0f.xxx;
@@ -52,7 +52,8 @@ void main(StageInput input)
     float3 gridMax = cp_ddgi_counts.xyz - 1.0f.xxx;
     if (((any(bool3(gp.x < 0.0f.xxx.x, gp.y < 0.0f.xxx.y, gp.z < 0.0f.xxx.z))) || (any(bool3(gp.x > gridMax.x, gp.y > gridMax.y, gp.z > gridMax.z)))))
     {
-        sh[0] = cp_ddgi_counts.w > 0.0f ? 0.0f.xxx : float3(0.10634723f, 0.10634723f, 0.12407177f);
+        sh[0] = cp_ddgi_counts.w > 0.0f ? 0.0f.xxx
+            : float3(0.10634723f, 0.10634723f, 0.12407177f) * cp_ambient_scale_enabled.xyz;
         sh[1] = 0.0f.xxx;
         sh[2] = 0.0f.xxx;
         sh[3] = 0.0f.xxx;

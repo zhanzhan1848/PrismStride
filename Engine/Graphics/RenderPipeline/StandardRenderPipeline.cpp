@@ -144,6 +144,20 @@ static bool BlitRawLightingDebug(rhi::RHIPlatform platform, bool worldLights) {
            (std::strcmp(view, "ndotl") == 0 || std::strcmp(view, "shadow") == 0);
 }
 
+void StandardRenderPipeline::SetSceneAmbient(math::v3 color, float intensity) {
+    // The editor's neutral ambient (.05 linear grey at unit intensity)
+    // preserves the existing GI calibration. An HDR sky has its own radiance.
+    constexpr float neutral = 0.05f;
+    const float gain = std::max(0.f, intensity) / neutral;
+    const math::v3 scale{std::max(0.f, color.x) * gain,
+                         std::max(0.f, color.y) * gain,
+                         std::max(0.f, color.z) * gain};
+    if (diffuse_sky_cleared_ && (scale.x != scene_ambient_scale_.x ||
+        scale.y != scene_ambient_scale_.y || scale.z != scene_ambient_scale_.z))
+        gi_history_dirty_ = true;
+    scene_ambient_scale_ = scale;
+}
+
 void StandardRenderPipeline::CaptureWorldLights(const RenderScene& scene) {
     if (!world_lights_enabled_) return;
     auto records = PackWorldLights(scene.CopyLights(), SCDirectIntensityScale());
@@ -473,10 +487,11 @@ WorldLightBinding StandardRenderPipeline::UploadWorldLights(rendergraph::RenderG
         frame.diffuse_sky = diffuse_sky_cube_;
         frame.sky_samples = static_cast<u32>(std::clamp(samples, 1L, 512L));
     }
-    frame.procedural_sky = frame.sky_samples == 0 && (!diffuse_sky_cleared_ || scene_ambient_enabled_);
-    if (screen_probe_pass_) screen_probe_pass_->SetProceduralSkyEnabled(frame.procedural_sky);
+    if (frame.sky_samples) frame.procedural_sky_scale = {};
+    else if (diffuse_sky_cleared_) frame.procedural_sky_scale = scene_ambient_scale_;
+    if (screen_probe_pass_) screen_probe_pass_->SetProceduralSkyScale(frame.procedural_sky_scale);
     for (auto& volume : ddgi_volumes_)
-        if (volume) volume->SetProceduralSkyEnabled(frame.procedural_sky);
+        if (volume) volume->SetProceduralSkyScale(frame.procedural_sky_scale);
     const u32 header[4]{kWorldLightRecordVersion | (frame.sky_samples << 16), static_cast<u32>(world_light_records_.size()), geometryReady ? 1u : 0u, pages.count};
     const u32 meshEmitterCount = (geometryReady && surface_geometry_words_.size() > 2) ? surface_geometry_words_[2] : 0u;
     frame.sun_only = (world_light_records_.size() == 1 && world_light_records_[0].identity[1] == 0u &&
@@ -6460,7 +6475,7 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
             // SkyColor.w 档位相乘成 tier²（0.15² = 0.0225），WRC 逃逸射线的
             // 天空供给被压死——二层中庭的天光梯度（Lumen 参考的主要来源）
             // 因此消失。档位语义由 w 单次承载。
-            wrcCam.sky_color = worldLights.procedural_sky ? math::v3{1.f, 1.f, 1.f} : math::v3{};
+            wrcCam.sky_color = worldLights.procedural_sky_scale;
             wrcCam.frame_index = static_cast<u32>(frameCount_);
             const RGResourceHandle scRG = (vi == 0) ? scLightingRG : RGResourceHandle{};
             wrc_volumes_[vi]->BeginProbeReadbacks(cbIdx);
@@ -6808,8 +6823,8 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
                 reflIn.offline_sdf_resolution = offline_sdf_resolution_;
                 reflIn.signed_sdf = offline_sdf_signed_;
             }
-            reflIn.sky_color = {1.0f, 1.0f, 1.0f};   // 同 WRC：去 tier 双重压缩
-            reflIn.sky_tier = worldLights.procedural_sky ? lumen::WRCSkyTier() : 0.f;
+            reflIn.sky_color = worldLights.procedural_sky_scale;
+            reflIn.sky_tier = lumen::WRCSkyTier();
             reflIn.probe_mode = ReflProbeEnabled();
             fusionIn.refl_specular_rg = refl_specular_pass_->AddPass(
                 graph, reflIn, static_cast<u32>(frameCount_));
@@ -9695,7 +9710,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
                 wrcCam.light_color = {settings_.lighting.ddgi_light_color.x,
                                       settings_.lighting.ddgi_light_color.y,
                                       settings_.lighting.ddgi_light_color.z};
-                wrcCam.sky_color = worldLights.procedural_sky ? math::v3{1.f, 1.f, 1.f} : math::v3{};
+                wrcCam.sky_color = worldLights.procedural_sky_scale;
                 wrcCam.frame_index = static_cast<u32>(frameCount_);
                 const RGResourceHandle scRG = (vi == 0) ? scLightingRG : RGResourceHandle{};
                 wrc_volumes_[vi]->BeginProbeReadbacks(cbIdx);
@@ -10135,8 +10150,8 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
                     reflIn.offline_sdf_resolution = offline_sdf_resolution_;
                     reflIn.signed_sdf = offline_sdf_signed_;
                 }
-                reflIn.sky_color = {1.0f, 1.0f, 1.0f};   // 同 WRC：去 tier 双重压缩
-                reflIn.sky_tier = worldLights.procedural_sky ? lumen::WRCSkyTier() : 0.f;
+                reflIn.sky_color = worldLights.procedural_sky_scale;
+                reflIn.sky_tier = lumen::WRCSkyTier();
                 reflIn.probe_mode = ReflProbeEnabled();
                 fusionIn.refl_specular_rg = refl_specular_pass_->AddPass(
                     graph, reflIn, static_cast<u32>(frameCount_));

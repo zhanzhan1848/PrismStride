@@ -128,6 +128,7 @@ layout(set = 0, binding = 18, std140) uniform FlatVolumeCB {
                                //     PRIMAL_GI_OPENSKY_V2=0 → CPU 置 0，
                                //     sER=1 = 旧整探针分类）
                                // w = 无可见性低频旁路混合比；-1 保留后端默认。
+    vec4 ambientScale;        // xyz = scene multiplier for the legacy ambient floors
 };
 // 2026-09-17 P0（probe-selection-density-audit §5.1 末段）：近场 volume 的
 // 重定位后有效起点（DDGITraceSDF 本帧/近期 trace 时发布，w = 1.0 有效）。
@@ -550,7 +551,7 @@ void ddgi_gi_gather() {
     // A negative cameraPos.w disables legacy ambient while keeping sample validity.
     const bool ambientDisabled = cameraPos.w < 0.0;
     const vec4 outsideGI = measuredVisibility ? vec4(0.0)
-        : (ambientDisabled ? vec4(0.0, 0.0, 0.0, 1.0) : vec4(0.03, 0.03, 0.035, 1.0));
+        : vec4(ambientDisabled ? vec3(0.0) : vec3(0.03, 0.03, 0.035) * ambientScale.xyz, 1.0);
     uvec2 tid = gl_GlobalInvocationID.xy;
     uvec2 tidInGroup = gl_LocalInvocationID.xy;
     uvec2 groupSize = gl_WorkGroupSize.xy;
@@ -1315,7 +1316,7 @@ void ddgi_gi_gather() {
                     float roughness = clamp(texelFetch(gbuffer_orm, fullOrmTexel, 0).g, 0.04, 1.0);
 #endif
                     vec3 radBase = (measuredVisibility || ambientDisabled) ? max(result, vec3(0.0))
-                        : max(result, vec3(0.05, 0.05, 0.06));
+                        : max(result, vec3(0.05, 0.05, 0.06) * ambientScale.xyz);
                     // Resolve signed SH first. The filtered texture carries radiance.
                     vec3 specIrr = max(mix(reflResult, radBase, roughness * roughness), vec3(0.0));
                     imageStore(spec_output_tex, ivec2(tid), measuredVisibility && !(totalW > 0.0)

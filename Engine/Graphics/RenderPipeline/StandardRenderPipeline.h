@@ -277,12 +277,7 @@ public:
         display_sky_cube_ = cube;
         sky_display_mode_ = enabled && cube != rhi::handles::INVALID_RESOURCE ? 1 : 0;
     }
-    // The world GI fallback has its own radiance control. Respect a scene
-    // that explicitly turns ambient light off without changing its calibration.
-    void SetSceneAmbientEnabled(bool enabled) {
-        if (scene_ambient_enabled_ != enabled) gi_history_dirty_ = true;
-        scene_ambient_enabled_ = enabled;
-    }
+    void SetSceneAmbient(math::v3 color, float intensity);
     void SetSceneFog(bool enabled, float scatteringAlbedo, float extinctionScale, float fadeRange);
     void SetDiffuseSkyCube(rhi::ResourceHandle cube) {
         // Clearing the environment is an explicit lighting choice. Hosts that
@@ -808,7 +803,7 @@ private:
     rhi::ResourceHandle display_sky_cube_{rhi::handles::INVALID_RESOURCE};
     rhi::ResourceHandle diffuse_sky_cube_{rhi::handles::INVALID_RESOURCE};
     bool diffuse_sky_cleared_{false};
-    bool scene_ambient_enabled_{true};
+    math::v3 scene_ambient_scale_{1.f, 1.f, 1.f};
     rhi::ShaderHandle world_light_shader_{rhi::handles::INVALID_SHADER};
     rhi::ShaderHandle world_light_fast_shader_{rhi::handles::INVALID_SHADER};
     rhi::ShaderHandle world_light_miss_cs_{rhi::handles::INVALID_SHADER};

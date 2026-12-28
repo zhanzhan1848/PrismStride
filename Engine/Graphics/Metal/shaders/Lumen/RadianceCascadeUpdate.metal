@@ -19,7 +19,7 @@
  *   buffer(2)  DDGI irradiance — flat 9-vec4-per-probe storage buffer,
  *              coefficients 0..3 (L0 + L1xyz) at [pIdx * 9 + 0..3]; the L2
  *              tail (coeffs 4..8) is deliberately not propagated.
- *   buffer(3)  CascadeParams (96B, setBytes)
+ *   buffer(3)  CascadeParams (80B, setBytes)
  *
  * Dispatch: (32/4)³ = 8³ groups, threadgroup (4,4,4) — matches the .comp's
  * local_size. texture3d<float, access::read>::read() does NOT clamp
@@ -29,10 +29,10 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Must match the Vulkan CascadeParams std140 layout (96B).
+// Must match the Vulkan CascadeParams std140 layout (80B).
 struct CascadeParams {
     float4 origin_spacing;        // xyz = cascade origin (world), w = texel spacing
-    float4 counts_enabled;        // xyz = cascade counts (32,32,32), w = enabled (0/1)
+    float4 ambient_scale_enabled; // xyz = procedural ambient scale, w = cascade enabled
     float4 ddgi_origin_spacing;   // xyz = DDGI probe grid origin, w = probe spacing
     float4 ddgi_counts;           // xyz = probe counts per axis
     float  temporal_weight;       // EMA factor for the previous cascade
@@ -64,7 +64,7 @@ kernel void radianceCascadeUpdate(
     float3 sh1y = float3(0.0f);
     float3 sh1z = float3(0.0f);
 
-    if (cp.counts_enabled.w < 0.5f) {
+    if (cp.ambient_scale_enabled.w < 0.5f) {
         cascadeOutL0.write(float4(sh0, 1.0f), tid);
         cascadeOutL1x.write(float4(sh1x, 1.0f), tid);
         cascadeOutL1y.write(float4(sh1y, 1.0f), tid);
@@ -82,7 +82,8 @@ kernel void radianceCascadeUpdate(
         // so divide by C0 — the finalize evaluation multiplies by C0 again,
         // netting the same 0.03 radiance (constant matches the .comp).
         const float C0 = 0.28209479f;
-        float3 sky = cp.ddgi_counts.w > 0.0f ? float3(0.0f) : float3(0.03f, 0.03f, 0.035f) / C0;
+        float3 sky = cp.ddgi_counts.w > 0.0f ? float3(0.0f)
+            : (float3(0.03f, 0.03f, 0.035f) / C0) * cp.ambient_scale_enabled.xyz;
         cascadeOutL0.write(float4(sky, 1.0f), tid);
         cascadeOutL1x.write(float4(0.0f, 0.0f, 0.0f, 1.0f), tid);
         cascadeOutL1y.write(float4(0.0f, 0.0f, 0.0f, 1.0f), tid);

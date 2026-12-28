@@ -164,9 +164,9 @@ struct Result {Pair baseline,candidate;
 #endif
 };
 struct ViewCB {float invVP[16],origin[4],counts[4],camera[4],debug[4];};
-struct VolumeCB {float origin[4][4],counts[4][4],meta[4];};
+struct VolumeCB {float origin[4][4],counts[4][4],meta[4],ambientScale[4]{1.f,1.f,1.f,0.f};};
 static_assert(sizeof(ViewCB)==128&&offsetof(ViewCB,counts)==80&&offsetof(ViewCB,camera)==96);
-static_assert(sizeof(VolumeCB)==144);
+static_assert(sizeof(VolumeCB)==160);
 
 ray_geometry::SceneBVH buildGeometry(const Config& cfg){
     RHIMeshAsset mesh{};std::vector<float> v;std::vector<u32> indices;

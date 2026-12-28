@@ -105,7 +105,10 @@ struct FlatVolumeCB {
     math::v4 meta;                // x = 有效 volume 数（0 = flat 路径关闭）
                                   // w = low-frequency gather blend override
                                   //     [0,1], -1 keeps backend default.
+    math::v4 ambient_scale;     // xyz = scene multiplier for the legacy ambient floors
 };
+static_assert(offsetof(FlatVolumeCB, ambient_scale) == 144);
+static_assert(sizeof(FlatVolumeCB) == 160);
 
 struct GPUStaticProbeData {
     math::v4 ProbeOrigin;
@@ -711,7 +714,7 @@ bool GIGatherModule::CreateConstantBuffers() {
         probe_cb_[i] = device->CreateBuffer(probeCbDesc);
         // T4.4: far-volume params (origin+spacing, counts).
         far_cb_[i] = device->CreateBuffer(cbDesc);
-        // T6.3 sub-B: N-volume params (144B used in a 256B slot).
+        // T6.3 sub-B: N-volume params (160B used in a 256B slot).
         nvolumes_cb_[i] = device->CreateBuffer(cbDesc);
         if(geometry_connections_enabled_) connection_cb_[i]=device->CreateBuffer(cbDesc);
     }
@@ -1355,13 +1358,14 @@ GIGatherOutputs GIGatherModule::AddPasses(rendergraph::RenderGraph& graph, const
             }
             // T6.3 sub-B → T3.6/D1: upload FlatVolumeCB（binding 18）。flatActive
             // 时写入 volume[0..nvolCount) 的 origin/spacing/counts + probe
-            // offset（w 槽，原 NVolumeCB 的 enabled 位改型）；否则整块清零
+            // offset（w 槽，原 NVolumeCB 的 enabled 位改型）；否则只保留环境光倍率
             // （meta.x=0 → shader 输出 dim ambient 防御路径）。无效中段槽位
             // （spacing=0）被 shader 选择器跳过。
             {
                 auto* nv = static_cast<FlatVolumeCB*>(device_->MapBuffer(nvolumesCB));
                 if (nv) {
                     memset(nv, 0, sizeof(FlatVolumeCB));
+                    nv->ambient_scale = math::make_v4(ddgi->ProceduralSkyScale(), 0.f);
                     if (flatActive) {
                         for (u32 vi = 0; vi < nvolCount; ++vi) {
                             const auto& v = nvolViews[vi];

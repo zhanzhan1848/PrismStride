@@ -2924,8 +2924,9 @@ EDITOR_INTERFACE u32 UpdateSceneEnvironment(const f32* params)
     auto* p = GetStdPipeline();
     auto* fwd = p ? p->GetForwardRenderer() : nullptr;
     if (!fwd) return 0;
-    fwd->SetAmbientLight({params[0], params[1], params[2]}, params[3]);
-    p->SetSceneAmbientEnabled(params[3] > 0.f && (params[0] > 0.f || params[1] > 0.f || params[2] > 0.f));
+    const prism::math::v3 ambient{params[0], params[1], params[2]};
+    fwd->SetAmbientLight(ambient, params[3]);
+    p->SetSceneAmbient(ambient, params[3]);
 
     // B2（plan §6.2）：消费 24-float 布局的雾段——p[4..6] Fog RGB、p[7..9]
     // Near/Far/Density、p[10] FogEnabled——映射到 Froxel 体积雾（完整系统，

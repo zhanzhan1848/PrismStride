@@ -876,10 +876,24 @@ void ScreenProbeGIPass::CreatePipelines() {
         PRIMAL_LOG_STREAM(Error, "Render") << "[ScreenProbeGI] Average shader compilation failed" << std::endl;
         return;
     }
-    auto gatherShader = CompileShader("ScreenProbeGather", "screen_probe_gather");
+    const bool isVulkanOnly = (device_->GetPlatform() == RHIPlatform::Vulkan);
+    const char* spgiFastEnv = std::getenv("PRIMAL_SPGI_FAST");
+    const bool spgiFastRequested = isVulkanOnly && spgiFastEnv && std::strcmp(spgiFastEnv, "1") == 0;
+    auto CompileFastOrFallback = [&](const char* baseName, const char* fastName, const char* entry) -> ShaderHandle {
+        if (spgiFastRequested) {
+            ShaderHandle fast = CompileShader(fastName, entry);
+            if (fast != handles::INVALID_SHADER) return fast;
+            PRIMAL_LOG_STREAM(Warn, "Render")
+                << "[ScreenProbeGI] PRIMAL_SPGI_FAST shader " << fastName
+                << " unavailable, falling back to " << baseName << std::endl;
+        }
+        return CompileShader(baseName, entry);
+    };
+
+    auto gatherShader = CompileFastOrFallback("ScreenProbeGather", "ScreenProbeGather_fast", "screen_probe_gather");
     auto temporalShader = CompileShader("ScreenProbeTemporal", "screen_probe_temporal");
-    auto spatialShader = CompileShader("ScreenProbeSpatialFilter", "screen_probe_spatial_filter");
-    auto denoiseShader = CompileShader("ScreenProbeDenoise", "screen_probe_denoise");
+    auto spatialShader = CompileFastOrFallback("ScreenProbeSpatialFilter", "ScreenProbeSpatialFilter_fast", "screen_probe_spatial_filter");
+    auto denoiseShader = CompileFastOrFallback("ScreenProbeDenoise", "ScreenProbeDenoise_fast", "screen_probe_denoise");
 
     // T5.1 hybrid split trace — HZB near (2a) + SDF far (2b) + finalize (2c).
     // Vulkan: separate SPIR-V files per kernel; Metal: entries in
@@ -893,7 +907,13 @@ void ScreenProbeGIPass::CreatePipelines() {
     if (isVk) {
         hzbTraceShader = CompileShader("ScreenProbeTraceHZB", "screen_probe_trace_hzb");
         sdfTraceShader = CompileShader("ScreenProbeTraceSDF", "screen_probe_trace_sdf");
-        finalizeShader = CompileShader("ScreenProbeTraceFinalize", "screen_probe_trace_finalize");
+        finalizeShader = CompileFastOrFallback("ScreenProbeTraceFinalize", "ScreenProbeTraceFinalize_fast", "screen_probe_trace_finalize");
+        if (spgiFastRequested) {
+            PRIMAL_LOG_STREAM(Info, "Render")
+                << "[ScreenProbeGI] Opt-in PRIMAL_SPGI_FAST active "
+                   "(any-hit spatial BVH, shared-mem denoise/gather, diag-gated finalize stats)"
+                << std::endl;
+        }
     } else {
         hzbTraceShader = CompileShader("ScreenProbeTraceRays", "screen_probe_trace_hzb");
         sdfTraceShader = CompileShader("ScreenProbeTraceRays", "screen_probe_trace_sdf");

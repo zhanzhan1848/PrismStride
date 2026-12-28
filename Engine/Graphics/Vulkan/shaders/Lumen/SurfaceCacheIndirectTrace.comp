@@ -282,6 +282,36 @@ void surface_cache_indirect_trace()
     // A refreshed tile owns every ray slot for this frame. Invalidate first
     // so a later depth/card early-out cannot expose a previous frame's hit.
     uint rays = itp.params.rays_per_probe;
+#if defined(PRIMAL_SC_FAST_RESOLVE) && !defined(SC_GEOMETRY_FIRST)
+    // Check tile validity first and only zero-invalidate on early-out invalid
+    // tiles; valid tiles unconditionally overwrite all `rays` slots below.
+    float depth = imageLoad(depth_atlas, ivec2(tile_origin)).r;
+    bool tileOk = !(isnan(depth) || isinf(depth) || depth <= 0.0);
+    vec3 probe_normal = vec3(0.0);
+    vec3 probe_pos = vec3(0.0);
+    if (tileOk) {
+        vec2 enc_n = imageLoad(normal_atlas, ivec2(tile_origin)).rg;
+        probe_normal = octDecode(enc_n);
+        uint card_idx = owners.data[probe_idx];
+        if (card_idx >= itp.params.sc_params.max_cards) {
+            tileOk = false;
+        } else {
+            probe_pos = cardTexelToWorld(tile_origin, depth, cards.data[card_idx]);
+            if (any(isnan(probe_pos)) || any(isinf(probe_pos)) ||
+                any(isnan(probe_normal)) || any(isinf(probe_normal))) {
+                tileOk = false;
+            }
+        }
+    }
+    if (!tileOk) {
+        for (uint r = 0u; r < rays; ++r) {
+            uint hit_idx = probe_idx * rays + r;
+            ray_hits.data[hit_idx].hit_position_dist = vec4(0.0);
+            ray_hits.data[hit_idx].hit_type_pad = uvec4(4u, 0u, 0u, 0u);
+        }
+        return;
+    }
+#else
     for (uint r = 0u; r < rays; ++r) {
         uint hit_idx = probe_idx * rays + r;
         ray_hits.data[hit_idx].hit_position_dist = vec4(0.0);
@@ -302,6 +332,7 @@ void surface_cache_indirect_trace()
     if (card_idx >= itp.params.sc_params.max_cards) return;
     vec3 probe_pos = cardTexelToWorld(tile_origin, depth, cards.data[card_idx]);
     if (any(isnan(probe_pos)) || any(isinf(probe_pos)) || any(isnan(probe_normal)) || any(isinf(probe_normal))) return;
+#endif
 
 #endif
     // 2026-09-10 C3.5 slice 1: real march parameters. The stub used 4 steps
@@ -321,6 +352,17 @@ void surface_cache_indirect_trace()
     // The first SDF sample is common to every ray of this probe.
     float originDistance = sampleSDF(ray_origin);
 #endif
+#ifdef PRIMAL_SC_FAST_RESOLVE
+    const vec3 tileUp = abs(probe_normal.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    const vec3 tileTangent = normalize(cross(tileUp, probe_normal));
+    const vec3 tileBitangent = cross(probe_normal, tileTangent);
+    const bool singleCascade = (itp.params.sdf_cascade_count.x == 1u);
+    const vec3 sdf0Org = itp.params.sdf_origins[0].xyz;
+    const vec3 sdf0InvExt = 1.0 / itp.params.sdf_extents[0].xyz;
+    const ivec3 sdf0Size = textureSize(sdf0, 0);
+    const vec3 sdf0SizeF = vec3(sdf0Size);
+    const ivec3 sdf0MaxCoord = sdf0Size - ivec3(1);
+#endif
     for (uint r = 0u; r < rays; ++r) {
         vec2 xi = scTileRayXi(probe_idx, r, itp.params.frame_index);
         float r1 = xi.x;
@@ -329,10 +371,14 @@ void surface_cache_indirect_trace()
         float cos_t = sqrt(1.0 - r1);
         vec3 local_dir = vec3(cos_t * cos(r2), cos_t * sin(r2), sin_t);
 
+#ifdef PRIMAL_SC_FAST_RESOLVE
+        vec3 ray_dir = normalize(tileTangent * local_dir.x + tileBitangent * local_dir.y + probe_normal * local_dir.z);
+#else
         vec3 up = abs(probe_normal.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
         vec3 tangent = normalize(cross(up, probe_normal));
         vec3 bitangent = cross(probe_normal, tangent);
         vec3 ray_dir = normalize(tangent * local_dir.x + bitangent * local_dir.y + probe_normal * local_dir.z);
+#endif
 
 #ifdef SC_GEOMETRY_FIRST
 #ifdef SC_BOUNDARY_RADIOSITY_PROOF
@@ -357,7 +403,24 @@ void surface_cache_indirect_trace()
 
         for (uint step = 0u; step < kMaxSDFSteps; ++step) {
             vec3 p = ray_origin + ray_dir * t;
+#ifdef PRIMAL_SC_FAST_RESOLVE
+            float d;
+            if (step == 0u) {
+                d = originDistance;
+            } else if (singleCascade) {
+                vec3 uvw = (p - sdf0Org) * sdf0InvExt;
+                if (all(greaterThanEqual(uvw, vec3(0.0))) && all(lessThanEqual(uvw, vec3(1.0)))) {
+                    ivec3 coord = clamp(ivec3(uvw * sdf0SizeF), ivec3(0), sdf0MaxCoord);
+                    d = texelFetch(sdf0, coord, 0).r;
+                } else {
+                    d = 1e6;
+                }
+            } else {
+                d = sampleSDF(p);
+            }
+#else
             float d = step == 0u ? originDistance : sampleSDF(p);
+#endif
 
             // The signed offline field contains a finite zero-valued skin
             // around captured surfaces. The normal-offset start can still

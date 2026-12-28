@@ -2513,6 +2513,8 @@ void SurfaceCachePass::CreatePipelines() {
     }
     auto lightEvalShader    = CompileComputeShader(lightEvalName, lightEvalEntry);
     const char* traceName = geometry_first_requested_ ? "SurfaceCacheIndirectTrace_geometry"
+                          : (sc_fast_resolve_requested_ && sc_wg_stride_requested_) ? "SurfaceCacheIndirectTrace_fast_wg"
+                          : sc_fast_resolve_requested_ ? "SurfaceCacheIndirectTrace_fast"
                           : sc_wg_stride_requested_ ? "SurfaceCacheIndirectTrace_wg"
                           : "SurfaceCacheIndirectTrace";
     auto indirectTraceShader  = CompileComputeShader(traceName,
@@ -2718,7 +2720,10 @@ void SurfaceCachePass::CreatePipelines() {
     // IndirectReconstruct (A): (8,8,1) over the full atlas — tile-center
     // continuous reconstruction. Metal resolve writes indirect_out directly.
     if (isVk && indirect_reconstruct_set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
-        auto reconstructShader = CompileComputeShader("SurfaceCacheIndirectReconstruct",
+        const char* reconName = sc_fast_resolve_requested_
+            ? "SurfaceCacheIndirectReconstruct_fast"
+            : "SurfaceCacheIndirectReconstruct";
+        auto reconstructShader = CompileComputeShader(reconName,
             "surface_cache_indirect_reconstruct");
         if (reconstructShader != handles::INVALID_SHADER) {
             {

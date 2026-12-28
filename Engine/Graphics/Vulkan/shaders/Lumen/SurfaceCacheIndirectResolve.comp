@@ -567,6 +567,9 @@ void surface_cache_indirect_resolve()
             uvec4(scgo.sc_grid_offsets[8], scgo.sc_grid_offsets[9],
                   scgo.sc_grid_offsets[10], scgo.sc_grid_offsets[11]))
         : SCGridParams(vec3(0.0), vec3(0.0), uvec3(0u), 1.0, 0u);
+    const vec3 tileUp = abs(probe_normal.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    const vec3 tileTangent = normalize(cross(tileUp, probe_normal));
+    const vec3 tileBitangent = cross(probe_normal, tileTangent);
 #endif
     for (uint r = 0u; r < rays; ++r) {
         uint hit_idx = probe_idx * rays + r;
@@ -614,10 +617,14 @@ void surface_cache_indirect_resolve()
             float sin_t = sqrt(r1);
             float cos_t = sqrt(1.0 - r1);
             vec3 local_dir = vec3(cos_t * cos(r2), cos_t * sin(r2), sin_t);
+#if defined(PRIMAL_SC_FAST_RESOLVE) && !defined(SC_GEOMETRY_FIRST)
+            tileRayDir = normalize(tileTangent * local_dir.x + tileBitangent * local_dir.y + probe_normal * local_dir.z);
+#else
             vec3 up = abs(probe_normal.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
             vec3 tangent = normalize(cross(up, probe_normal));
             vec3 bitangent = cross(probe_normal, tangent);
             tileRayDir = normalize(tangent * local_dir.x + bitangent * local_dir.y + probe_normal * local_dir.z);
+#endif
         }
         // Read-only audit: query the SAME trace ray, including sky. Each sampled
         // hit index owns a unique slot; the frame stamp distinguishes refreshes.

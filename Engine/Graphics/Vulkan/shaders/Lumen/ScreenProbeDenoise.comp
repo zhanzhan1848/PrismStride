@@ -92,6 +92,11 @@ vec4 sampleBilinearRGBA(texture2D tex, vec2 uv) {
     return mix(a, b, f.y);
 }
 
+#ifdef PRIMAL_SPGI_FAST
+shared vec4 sDenoiseGI[144];         // 12x12 tile of giInput
+shared vec4 sDenoiseNormDepth[144];  // xyz = decoded normal, w = depth (<0 => out of bounds)
+#endif
+
 // --------------------------------------------------------------------------------
 // Main
 // --------------------------------------------------------------------------------
@@ -100,6 +105,92 @@ void screen_probe_denoise() {
 
     uint width = params.render_width;
     uint height = params.render_height;
+
+#ifdef PRIMAL_SPGI_FAST
+    // At exact full resolution (sampleUV = (samplePos + 0.5) / res), manual
+    // bilinear sampling evaluates fract(px) == 0 and is mathematically equal
+    // to direct texelFetch. Cooperative 12x12 shared-memory preload cuts
+    // texture reads by ~33x (225 -> ~6.75 texelFetch/pixel).
+    const bool exactRes =
+        (textureSize(giInput, 0) == ivec2(width, height)) &&
+        (textureSize(normalTexture, 0) == ivec2(width, height)) &&
+        (textureSize(depthTexture, 0) == ivec2(width, height));
+    if (exactRes) {
+        const ivec2 tileOrigin = ivec2(gl_WorkGroupID.xy) * 8 - ivec2(2);
+        const uint lane = gl_LocalInvocationID.y * 8u + gl_LocalInvocationID.x;
+        for (uint idx = lane; idx < 144u; idx += 64u) {
+            ivec2 p = tileOrigin + ivec2(int(idx % 12u), int(idx / 12u));
+            if (p.x >= 0 && p.y >= 0 && p.x < int(width) && p.y < int(height)) {
+                sDenoiseGI[idx] = texelFetch(giInput, p, 0);
+                vec3 n = decodeNormal(texelFetch(normalTexture, p, 0));
+                float d = texelFetch(depthTexture, p, 0).r;
+                sDenoiseNormDepth[idx] = vec4(n, d);
+            } else {
+                sDenoiseGI[idx] = vec4(0.0);
+                sDenoiseNormDepth[idx] = vec4(0.0, 0.0, 0.0, -1.0);
+            }
+        }
+        barrier();
+
+        if (pixel_pos.x >= width || pixel_pos.y >= height) return;
+
+        const uint cIdx = (gl_LocalInvocationID.y + 2u) * 12u + (gl_LocalInvocationID.x + 2u);
+        const vec4 centerGI = sDenoiseGI[cIdx];
+        const vec4 cND = sDenoiseNormDepth[cIdx];
+        const float centerDepth = cND.w;
+        const vec3 centerNormal = cND.xyz;
+
+        if (centerDepth <= 0.0001 || centerDepth >= 0.999) {
+            imageStore(giOutput, ivec2(pixel_pos), vec4(0.0, 0.0, 0.0, 0.0));
+            return;
+        }
+
+        const int r = int(min(params.kernel_radius, 2u));
+        const float inv2SigmaS2 = -1.0 / (2.0 * params.sigma_spatial * params.sigma_spatial);
+        const float centerConfidence = clamp(centerGI.a, 0.0, 1.0);
+
+        vec3 filteredGI = vec3(0.0);
+        float filteredConfidence = 0.0;
+        float totalWeight = 0.0;
+        const int ly = int(gl_LocalInvocationID.y) + 2;
+        const int lx = int(gl_LocalInvocationID.x) + 2;
+
+        for (int dy = -r; dy <= r; ++dy) {
+            const int rowBase = (ly + dy) * 12 + lx;
+            const float dy2 = float(dy * dy);
+            for (int dx = -r; dx <= r; ++dx) {
+                const uint sIdx = uint(rowBase + dx);
+                const vec4 sND = sDenoiseNormDepth[sIdx];
+                if (sND.w < 0.0) continue;
+
+                const vec4 sampleGI = sDenoiseGI[sIdx];
+                const float w_depth = exp(-abs(centerDepth - sND.w) * params.sigma_depth);
+                const float NdotN = max(0.0, dot(centerNormal, sND.xyz));
+                const float w_normal = pow(NdotN, params.sigma_normal);
+                const float w_spatial = exp((float(dx * dx) + dy2) * inv2SigmaS2);
+                const float sampleConfidence = clamp(sampleGI.a, 0.0, 1.0);
+                const float confidenceWeight = mix(max(sampleConfidence, 0.05), 1.0, centerConfidence);
+                const float weight = w_depth * w_normal * w_spatial * confidenceWeight;
+
+                filteredGI += sampleGI.rgb * weight;
+                filteredConfidence += sampleConfidence * weight;
+                totalWeight += weight;
+            }
+        }
+
+        if (totalWeight > 1e-6) {
+            filteredGI /= totalWeight;
+            filteredConfidence /= totalWeight;
+        } else {
+            filteredGI = centerGI.rgb;
+            filteredConfidence = centerConfidence;
+        }
+
+        imageStore(giOutput, ivec2(pixel_pos),
+                   vec4(filteredGI, max(centerConfidence, filteredConfidence)));
+        return;
+    }
+#endif
 
     if (pixel_pos.x >= width || pixel_pos.y >= height) return;
 

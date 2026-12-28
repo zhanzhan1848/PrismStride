@@ -67,14 +67,100 @@ layout(set = 0, binding = 4) uniform texture2D tile_grid;
 layout(set = 0, binding = 5) uniform texture2D tile_aux;
 layout(set = 0, binding = 6, rgba16f) writeonly uniform image2D indirect_out;
 
+#ifdef PRIMAL_SC_FAST_RESOLVE
+// When T == 8 matches local_size (8,8), every thread in a workgroup belongs to
+// the same tile (gl_WorkGroupID.xy) and only reads the 3x3 surrounding tiles.
+// Preloading those 9 tiles once cuts tile_grid/tile_aux fetches & octDecode 64x.
+shared vec4  sReconGrid[9];
+shared vec3  sReconNorm[9];
+shared float sReconDepth[9];
+shared uint  sReconCard[9];
+#endif
+
 void surface_cache_indirect_reconstruct()
 {
     uvec2 texel = gl_GlobalInvocationID.xy;
     const uint A = irp.params.sc_params.atlas_size;
-    if (texel.x >= A || texel.y >= A) return;
-
     const uint T = irp.params.tile_size;
     const uint tilesX = A / T;
+
+#ifdef PRIMAL_SC_FAST_RESOLVE
+    if (T == 8u) {
+        const ivec2 wgTile = ivec2(gl_WorkGroupID.xy);
+        const ivec2 hi = ivec2(tilesX - 1u);
+        const uint lane = gl_LocalInvocationID.y * 8u + gl_LocalInvocationID.x;
+        if (lane < 9u) {
+            const ivec2 ti = clamp(wgTile + ivec2(int(lane % 3u) - 1, int(lane / 3u) - 1),
+                                   ivec2(0), hi);
+            sReconGrid[lane] = texelFetch(tile_grid, ti, 0);
+            const vec4 aux = texelFetch(tile_aux, ti, 0);
+            sReconNorm[lane] = octDecode(aux.rg);
+            sReconDepth[lane] = aux.b;
+            sReconCard[lane] = uint(round(aux.a));
+        }
+        barrier();
+
+        if (texel.x >= A || texel.y >= A) return;
+
+        // Pixel local offset inside the 8x8 tile determines which 2x2 subset
+        // of the 3x3 shared neighborhood covers this pixel.
+        const vec2 g = (vec2(texel) + 0.5) * 0.125 - 0.5;
+        const ivec2 i0 = ivec2(floor(g));
+        const vec2 f = fract(g);
+        const int bx = clamp(i0.x - wgTile.x + 1, 0, 1);
+        const int by = clamp(i0.y - wgTile.y + 1, 0, 1);
+        const uint id00 = uint(by * 3 + bx);
+        const uint id10 = id00 + 1u;
+        const uint id01 = id00 + 3u;
+        const uint id11 = id01 + 1u;
+
+        const vec4 a = sReconGrid[id00];
+        const vec4 b = sReconGrid[id10];
+        const vec4 c = sReconGrid[id01];
+        const vec4 d = sReconGrid[id11];
+        if (all(lessThanEqual(vec4(a.a, b.a, c.a, d.a), vec4(0.0)))) {
+            imageStore(indirect_out, ivec2(texel), vec4(0.0));
+            return;
+        }
+
+        const float ownDepth = texelFetch(depth_atlas, ivec2(texel), 0).r;
+        const vec3 ownN = octDecode(texelFetch(normal_atlas, ivec2(texel), 0).rg);
+        const uint ownCard = sReconCard[4u];
+        const float maxDepthDiff = 2.0 * max(irp.params.hit_band, 0.30);
+
+        float wsum = 0.0;
+        vec3 incident = vec3(0.0);
+        const uint ids[4] = uint[4](id00, id10, id01, id11);
+        const float ws[4] = float[4]((1.0 - f.x) * (1.0 - f.y),
+                                     f.x * (1.0 - f.y),
+                                     (1.0 - f.x) * f.y,
+                                     f.x * f.y);
+        for (int k = 0; k < 4; ++k) {
+            const float w = ws[k];
+            if (w <= 0.0) continue;
+            const uint id = ids[k];
+            const vec4 grid = sReconGrid[id];
+            if (grid.a <= 0.0) continue;
+            if (sReconCard[id] != ownCard) continue;
+            if (dot(sReconNorm[id], ownN) < 0.7) continue;
+            if (abs(sReconDepth[id] - ownDepth) > maxDepthDiff) continue;
+            incident += grid.rgb * w;
+            wsum += w;
+        }
+
+        vec3 outRadiance = vec3(0.0);
+        float outValid = 0.0;
+        if (wsum > 0.0) {
+            const vec3 albedo = imageLoad(albedo_atlas, ivec2(texel)).rgb;
+            outRadiance = (incident / wsum) * albedo;
+            outValid = 1.0;
+        }
+        imageStore(indirect_out, ivec2(texel), vec4(outRadiance, outValid));
+        return;
+    }
+#endif
+
+    if (texel.x >= A || texel.y >= A) return;
 
     // Bilinear lattice over tile CENTERS: center of tile i sits at
     // (i*T + T/2); this texel's position inside that lattice.

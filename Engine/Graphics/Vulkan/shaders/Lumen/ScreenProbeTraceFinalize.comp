@@ -77,6 +77,118 @@ bool geometryBoxNonzero(GeometryNode n,vec3 o,vec3 d,float nearT,float farT) {
 }
 // -1 unknown, 0 segment miss, 1 first geometric triangle. Material and
 // captured surface qualification are checked separately; never skip it.
+#ifdef PRIMAL_SPGI_FAST
+bool geometryBoxInv(GeometryNode n, vec3 o, vec3 d, vec3 invD, bool nonzero,
+                    float nearT, float farT, out float tHitNear) {
+    if (nonzero) {
+        vec3 a = (n.lo.xyz - o) * invD;
+        vec3 b = (n.hi.xyz - o) * invD;
+        vec3 t0 = min(a, b);
+        vec3 t1 = max(a, b);
+        float tmin = max(max(nearT, t0.x), max(t0.y, t0.z));
+        float tmax = min(min(farT, t1.x), min(t1.y, t1.z));
+        tHitNear = tmin;
+        return tmin <= tmax;
+    }
+    for (uint k = 0u; k < 3u; ++k) {
+        if (d[k] == 0.0) {
+            if (o[k] < n.lo[k] || o[k] > n.hi[k]) { tHitNear = 1e30; return false; }
+        } else {
+            float a = (n.lo[k] - o[k]) * invD[k];
+            float b = (n.hi[k] - o[k]) * invD[k];
+            nearT = max(nearT, min(a, b));
+            farT  = min(farT,  max(a, b));
+            if (nearT > farT) { tHitNear = 1e30; return false; }
+        }
+    }
+    tHitNear = nearT;
+    return true;
+}
+
+int geometryFirstHit(vec3 o,vec3 d,float nearT,float farT,out float bestT,out uint owner,out uint bestPrimitive,out vec3 firstN,out vec3 firstA,out vec3 firstE1,out vec3 firstE2) {
+    firstN=vec3(0);firstA=vec3(0);firstE1=vec3(0);firstE2=vec3(0);bestT=farT; owner=0u; bestPrimitive=0xffffffffu; bool found=false;
+    const uint topLen=uint(geometryTop.data.length());
+    const uint botLen=uint(geometryBottom.data.length());
+    const uint triLen=uint(geometryTriangles.data.length());
+    const uint instLen=uint(geometryInstances.data.length());
+    if(topLen==0u) return -1;
+    const bool topNonzero=all(notEqual(d,vec3(0))) && !any(isnan(d)) && !any(isinf(d));
+    const vec3 topInvD=vec3(d.x!=0.0?1.0/d.x:0.0, d.y!=0.0?1.0/d.y:0.0, d.z!=0.0?1.0/d.z:0.0);
+    float rootNear;
+    if(!geometryBoxInv(geometryTop.data[0],o,d,topInvD,topNonzero,nearT,bestT,rootNear)) return 0;
+    uint ts[64]; float tt[64]; uint tp=1u; ts[0]=0u; tt[0]=rootNear;
+    while(tp!=0u) {
+        uint at=ts[--tp]; if(tt[tp]>bestT) continue; if(at>=topLen) return -1;
+        GeometryNode n=geometryTop.data[at];
+        if(n.links.w==0u) {
+            uint c0=n.links.x, c1=n.links.y; if(c0>=topLen || c1>=topLen) return -1;
+            float t0, t1;
+            bool h0=geometryBoxInv(geometryTop.data[c0],o,d,topInvD,topNonzero,nearT,bestT,t0);
+            bool h1=geometryBoxInv(geometryTop.data[c1],o,d,topInvD,topNonzero,nearT,bestT,t1);
+            if(h0 && h1) {
+                if(tp+2u>64u) return -1;
+                if(t0<=t1){ts[tp]=c1;tt[tp]=t1;++tp;ts[tp]=c0;tt[tp]=t0;++tp;}
+                else      {ts[tp]=c0;tt[tp]=t0;++tp;ts[tp]=c1;tt[tp]=t1;++tp;}
+            } else if(h0){if(tp+1u>64u)return -1;ts[tp]=c0;tt[tp]=t0;++tp;}
+            else if(h1){if(tp+1u>64u)return -1;ts[tp]=c1;tt[tp]=t1;++tp;}
+            continue;
+        }
+        if(n.links.z>=instLen) return -1;
+        GeometryInstance inst=geometryInstances.data[n.links.z];
+        vec3 lo=vec3(dot(inst.inverse0,vec4(o,1)),dot(inst.inverse1,vec4(o,1)),dot(inst.inverse2,vec4(o,1)));
+        vec3 ld=vec3(dot(inst.inverse0.xyz,d),dot(inst.inverse1.xyz,d),dot(inst.inverse2.xyz,d));
+        if(any(isnan(lo))||any(isinf(lo))||any(isnan(ld))||any(isinf(ld))) return -1;
+        uint bRoot=inst.identity.x; if(bRoot>=botLen) return -1;
+        const bool botNonzero=all(notEqual(ld,vec3(0)));
+        const vec3 botInvD=vec3(ld.x!=0.0?1.0/ld.x:0.0, ld.y!=0.0?1.0/ld.y:0.0, ld.z!=0.0?1.0/ld.z:0.0);
+        float bRootNear;
+        if(!geometryBoxInv(geometryBottom.data[bRoot],lo,ld,botInvD,botNonzero,nearT,bestT,bRootNear)) continue;
+        uint bs[64]; float bt[64]; uint bp=1u; bs[0]=bRoot; bt[0]=bRootNear;
+        while(bp!=0u) {
+            at=bs[--bp]; if(bt[bp]>bestT) continue; if(at>=botLen) return -1;
+            GeometryNode b=geometryBottom.data[at];
+            if(b.links.w==0u) {
+                uint c0=b.links.x, c1=b.links.y; if(c0>=botLen || c1>=botLen) return -1;
+                float t0, t1;
+                bool h0=geometryBoxInv(geometryBottom.data[c0],lo,ld,botInvD,botNonzero,nearT,bestT,t0);
+                bool h1=geometryBoxInv(geometryBottom.data[c1],lo,ld,botInvD,botNonzero,nearT,bestT,t1);
+                if(h0 && h1) {
+                    if(bp+2u>64u) return -1;
+                    if(t0<=t1){bs[bp]=c1;bt[bp]=t1;++bp;bs[bp]=c0;bt[bp]=t0;++bp;}
+                    else      {bs[bp]=c0;bt[bp]=t0;++bp;bs[bp]=c1;bt[bp]=t1;++bp;}
+                } else if(h0){if(bp+1u>64u)return -1;bs[bp]=c0;bt[bp]=t0;++bp;}
+                else if(h1){if(bp+1u>64u)return -1;bs[bp]=c1;bt[bp]=t1;++bp;}
+                continue;
+            }
+            if(b.links.z>triLen || b.links.w>triLen-b.links.z) return -1;
+            for(uint i=0u;i<b.links.w;++i) {
+                GeometryTriangle tri=geometryTriangles.data[b.links.z+i];
+                vec3 p=cross(ld,tri.e2.xyz); float det=dot(tri.e1.xyz,p);
+                if(det==0.) continue;
+                float invDet=1.0/det;
+                vec3 v=lo-tri.a.xyz; float u=dot(v,p)*invDet;
+                if(isnan(u)||isinf(u)) return -1;
+                if(u<0. || u>1.) continue;
+                vec3 q=cross(v,tri.e1.xyz); float bary=dot(ld,q)*invDet;
+                if(isnan(bary)||isinf(bary)) return -1;
+                if(bary<0. || u+bary>1.) continue;
+                vec3 normal=geometryTriangleNormal(tri.e1.xyz,tri.e2.xyz);
+                float planeDet=dot(ld,normal);
+                if(planeDet==0.) return -1;
+                float t=dot(tri.a.xyz-lo,normal)/planeDet;
+                if(isnan(t)||isinf(t)) return -1;
+                if(t<nearT || t>bestT) continue;
+                uint primitive=floatBitsToUint(tri.a.w);
+                if(found && t==bestT && (inst.identity.y>owner || (inst.identity.y==owner && primitive>=bestPrimitive))) continue;
+                owner=inst.identity.y; bestPrimitive=primitive; bestT=t; found=true;
+                bool identity=all(equal(inst.inverse0,vec4(1,0,0,0))) && all(equal(inst.inverse1,vec4(0,1,0,0))) && all(equal(inst.inverse2,vec4(0,0,1,0)));
+                firstN=identity?normalize(normal):vec3(0);firstA=tri.a.xyz;firstE1=tri.e1.xyz;firstE2=tri.e2.xyz;
+            }
+        }
+    } return found?1:0;
+}
+#define SPGI_FAIL_STAT_ADD(idx, val) do { if (global.diag_params.x > 0.5) atomicAdd(fail_stats[(idx)], (val)); } while (false)
+#else
 int geometryFirstHit(vec3 o,vec3 d,float nearT,float farT,out float bestT,out uint owner,out uint bestPrimitive,out vec3 firstN,out vec3 firstA,out vec3 firstE1,out vec3 firstE2) {
     bool topNonzero=SC_GEO_NONZERO_ONLY && all(notEqual(d,vec3(0))) && !any(isnan(d)) && !any(isinf(d));
     firstN=vec3(0);firstA=vec3(0);firstE1=vec3(0);firstE2=vec3(0);bestT=farT; owner=0u; bestPrimitive=0xffffffffu; bool found=false;
@@ -127,6 +239,8 @@ int geometryFirstHit(vec3 o,vec3 d,float nearT,float farT,out float bestT,out ui
         }
     } return found?1:0;
 }
+#define SPGI_FAIL_STAT_ADD(idx, val) atomicAdd(fail_stats[(idx)], (val))
+#endif
 
 layout(set=0,binding=30,std430) readonly buffer ZeroOwners {uvec4 data[];} zeroOwners;
 layout(set=0,binding=31,std430) readonly buffer ZeroMaterials {uvec4 data[];} zeroMaterials;
@@ -608,7 +722,7 @@ void screen_probe_trace_finalize() {
                                     : hitNormalHint * (0.5 / max(faceGate, 1e-3));
                 const bool hintSoft = global.tier_counts.z > 0.5;
                     uint scReject = 0u;
-                    atomicAdd(fail_stats[0], 1u);
+                    SPGI_FAIL_STAT_ADD(0, 1u);
                     ++evalCount;
                     SurfaceCacheCard queryCard = cards.data[ci];
                     if(zeroAttempt>=1u && queryCard.mesh_instance_id!=zeroOwner)continue;
@@ -682,13 +796,13 @@ void screen_probe_trace_finalize() {
                         // attenuation so front-side radiance cannot leak
                         // through a weakly transmissive cloth.
                         if (transmissiveBackface) candidate *= backsideTransport;
-                        if (transmissiveBackface) atomicAdd(fail_stats[8], 1u);
+                        if (transmissiveBackface) SPGI_FAIL_STAT_ADD(8, 1u);
                         // [①治理] 软罚候选被接受时 outReject 保留 7。
                         if (scReject == 7u) {
-                            atomicAdd(fail_stats[7], 1u);
+                            SPGI_FAIL_STAT_ADD(7, 1u);
                             if (!hintSoft) {
                                 // 硬模式（回滚位）：等价旧 G2 门——直接拒绝。
-                                atomicAdd(fail_stats[2], 1u);
+                                SPGI_FAIL_STAT_ADD(2, 1u);
                                 anyOrient = true;
                                 ++auditOrient;
                                 continue;
@@ -701,37 +815,37 @@ void screen_probe_trace_finalize() {
                             if(zeroAttempt!=0u)zeroStatus=zeroAttempt==2u?11u:9u;
                         }
                     } else if (scReject == 1u) {
-                        atomicAdd(fail_stats[1], 1u);
+                        SPGI_FAIL_STAT_ADD(1, 1u);
                         anyBounds = true;
                         ++auditBounds;
                     } else if (scReject == 2u) {
-                        atomicAdd(fail_stats[2], 1u);
+                        SPGI_FAIL_STAT_ADD(2, 1u);
                         anyOrient = true;
                         ++auditOrient;
                     } else if (scReject == 7u) {
-                        atomicAdd(fail_stats[7], 1u);   // hint 软罚计数（旧硬门会拒）
+                        SPGI_FAIL_STAT_ADD(7, 1u);   // hint 软罚计数（旧硬门会拒）
                         anyOrient = true;
                         ++auditOrient;
                     } else if (scReject >= 3u) {
-                        atomicAdd(fail_stats[3], 1u);
+                        SPGI_FAIL_STAT_ADD(3, 1u);
                         anyDepth = true;
                         ++auditDepth;
                     }
                 }
                 auditEvalCount = evalCount;
-                if (evalCount == 0u) atomicAdd(fail_stats[11], 1u);   // 空 cell
+                if (evalCount == 0u) SPGI_FAIL_STAT_ADD(11, 1u);   // 空 cell
             } else {
-                atomicAdd(fail_stats[11], 1u);   // cell 无效
+                SPGI_FAIL_STAT_ADD(11, 1u);   // cell 无效
             }
             if (usedSurfaceCache) {
                 scRejectReason = 0u;
-                atomicAdd(fail_stats[4], 1u);
-                atomicAdd(fail_stats[9], 1u);    // 射线级 found
+                SPGI_FAIL_STAT_ADD(4, 1u);
+                SPGI_FAIL_STAT_ADD(9, 1u);    // 射线级 found
             } else if (evalCount > 0u) {
                 // 射线级失败分类（优先级 orient > bounds > depth）
-                if (anyOrient)      { atomicAdd(fail_stats[10], 1u); scRejectReason = 1u; }
-                else if (anyBounds) { atomicAdd(fail_stats[13], 1u); scRejectReason = 2u; }
-                else if (anyDepth)  { atomicAdd(fail_stats[14], 1u); scRejectReason = 3u; }
+                if (anyOrient)      { SPGI_FAIL_STAT_ADD(10, 1u); scRejectReason = 1u; }
+                else if (anyBounds) { SPGI_FAIL_STAT_ADD(13, 1u); scRejectReason = 2u; }
+                else if (anyDepth)  { SPGI_FAIL_STAT_ADD(14, 1u); scRejectReason = 3u; }
                 else scRejectReason = 5u;
             } else {
                 scRejectReason = 4u; // grid cell has no card candidate
@@ -922,7 +1036,7 @@ void screen_probe_trace_finalize() {
                         }
                     }
                 }
-                atomicAdd(fail_stats[servedF1a ? 6u : 5u], 1u);
+                SPGI_FAIL_STAT_ADD(servedF1a ? 6u : 5u, 1u);
             }
         }
     }
@@ -1087,7 +1201,7 @@ void screen_probe_trace_finalize() {
                         }
                     }
                 }
-                atomicAdd(fail_stats[servedF1a ? 6u : 5u], 1u);
+                SPGI_FAIL_STAT_ADD(servedF1a ? 6u : 5u, 1u);
             }
         }
         // Diagnostic-only subtypes preserve the original four-way branch

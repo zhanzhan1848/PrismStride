@@ -172,6 +172,18 @@ freshness_candidates_for_spv() {
         */ScreenProbeTraceSDF_hw_linear.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/ScreenProbeTraceSDF.comp"
             ;;
+        */ScreenProbeSpatialFilter_fast.comp.spv)
+            printf '%s\n' "$DEST_DIR/Lumen/ScreenProbeSpatialFilter.comp"
+            ;;
+        */ScreenProbeDenoise_fast.comp.spv)
+            printf '%s\n' "$DEST_DIR/Lumen/ScreenProbeDenoise.comp"
+            ;;
+        */ScreenProbeGather_fast.comp.spv)
+            printf '%s\n' "$DEST_DIR/Lumen/ScreenProbeGather.comp"
+            ;;
+        */ScreenProbeTraceFinalize_fast.comp.spv)
+            printf '%s\n' "$DEST_DIR/Lumen/ScreenProbeTraceFinalize.comp"
+            ;;
         */WRCTraceSDF_hw_linear.comp.spv|*/WRCTraceSDF_aabb_clip.comp.spv|*/WRCTraceSDF_hw_linear_aabb_clip.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/WRCTraceSDF.comp"
             ;;
@@ -202,8 +214,11 @@ freshness_candidates_for_spv() {
         Lumen/SurfaceCacheIndirectResolve_geometry.comp.spv|Lumen/SurfaceCacheIndirectResolve_consumer.comp.spv|Lumen/SurfaceCacheIndirectResolve_p1.comp.spv|Lumen/SurfaceCacheIndirectResolve_fast.comp.spv|Lumen/SurfaceCacheIndirectResolve_wg.comp.spv|Lumen/SurfaceCacheIndirectResolve_fast_wg.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/SurfaceCacheIndirectResolve.comp"
             ;;
-        Lumen/SurfaceCacheIndirectTrace_geometry.comp.spv|Lumen/SurfaceCacheIndirectTrace_wg.comp.spv)
+        Lumen/SurfaceCacheIndirectTrace_geometry.comp.spv|Lumen/SurfaceCacheIndirectTrace_wg.comp.spv|Lumen/SurfaceCacheIndirectTrace_fast.comp.spv|Lumen/SurfaceCacheIndirectTrace_fast_wg.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/SurfaceCacheIndirectTrace.comp"
+            ;;
+        Lumen/SurfaceCacheIndirectReconstruct_fast.comp.spv)
+            printf '%s\n' "$DEST_DIR/Lumen/SurfaceCacheIndirectReconstruct.comp"
             ;;
         Lumen/SCGeometrySupportProof_echo.comp.spv|Lumen/SCGeometrySupportProof_trace.comp.spv|Lumen/SCGeometrySupportProof_fixed.comp.spv|Lumen/SCGeometrySupportProof_ray.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/SCGeometrySupportProof.comp"
@@ -798,15 +813,54 @@ else
     printf "FAIL  Lumen/SurfaceCacheIndirectTrace_geometry.comp.spv\n"
     sed 's/^/    /' "$tmpdir/err"; SPV_FAILURES=$((SPV_FAILURES+1))
 fi
-out="$DEST_DIR/Lumen/SurfaceCacheIndirectTrace_wg.comp.spv"
-if glslangValidator --quiet -V --source-entrypoint main -e surface_cache_indirect_trace \
-        -DPRIMAL_SC_WG_STRIDE=1 "$tmp" -o "$out" 2>"$tmpdir/err" && spirv-val "$out" 2>>"$tmpdir/err"; then
-    printf "OK    Lumen/SurfaceCacheIndirectTrace_wg.comp.spv\n"
+for variant in wg fast fast_wg; do
+    defines="-DPRIMAL_SC_WG_STRIDE=1"
+    [ "$variant" = fast ] && defines="-DPRIMAL_SC_FAST_RESOLVE=1"
+    [ "$variant" = fast_wg ] && defines="-DPRIMAL_SC_FAST_RESOLVE=1 -DPRIMAL_SC_WG_STRIDE=1"
+    out="$DEST_DIR/Lumen/SurfaceCacheIndirectTrace_${variant}.comp.spv"
+    if glslangValidator --quiet -V --source-entrypoint main -e surface_cache_indirect_trace \
+            $defines "$tmp" -o "$out" 2>"$tmpdir/err" && spirv-val "$out" 2>>"$tmpdir/err"; then
+        printf "OK    Lumen/SurfaceCacheIndirectTrace_%s.comp.spv\n" "$variant"
+    else
+        printf "FAIL  Lumen/SurfaceCacheIndirectTrace_%s.comp.spv\n" "$variant"
+        sed 's/^/    /' "$tmpdir/err"; SPV_FAILURES=$((SPV_FAILURES+1))
+    fi
+done
+rm -rf "$tmpdir"
+
+src="$DEST_DIR/Lumen/SurfaceCacheIndirectReconstruct.comp"
+out="$DEST_DIR/Lumen/SurfaceCacheIndirectReconstruct_fast.comp.spv"
+tmpdir="$(mktemp -d)"; tmp="$tmpdir/SurfaceCacheIndirectReconstruct.comp"
+inline_includes "$src" > "$tmp"
+if glslangValidator --quiet -V --source-entrypoint main -e surface_cache_indirect_reconstruct \
+        -DPRIMAL_SC_FAST_RESOLVE=1 "$tmp" -o "$out" 2>"$tmpdir/err" && spirv-val "$out" 2>>"$tmpdir/err"; then
+    printf "OK    Lumen/SurfaceCacheIndirectReconstruct_fast.comp.spv\n"
 else
-    printf "FAIL  Lumen/SurfaceCacheIndirectTrace_wg.comp.spv\n"
+    printf "FAIL  Lumen/SurfaceCacheIndirectReconstruct_fast.comp.spv\n"
     sed 's/^/    /' "$tmpdir/err"; SPV_FAILURES=$((SPV_FAILURES+1))
 fi
 rm -rf "$tmpdir"
+
+for spec in \
+    "ScreenProbeSpatialFilter:screen_probe_spatial_filter" \
+    "ScreenProbeDenoise:screen_probe_denoise" \
+    "ScreenProbeGather:screen_probe_gather" \
+    "ScreenProbeTraceFinalize:screen_probe_trace_finalize"; do
+    sp_name="${spec%%:*}"
+    sp_entry="${spec#*:}"
+    src="$DEST_DIR/Lumen/${sp_name}.comp"
+    out="$DEST_DIR/Lumen/${sp_name}_fast.comp.spv"
+    tmpdir="$(mktemp -d)"; tmp="$tmpdir/${sp_name}.comp"
+    inline_includes "$src" > "$tmp"
+    if glslangValidator --quiet -V --source-entrypoint main -e "$sp_entry" \
+            -DPRIMAL_SPGI_FAST=1 "$tmp" -o "$out" 2>"$tmpdir/err" && spirv-val "$out" 2>>"$tmpdir/err"; then
+        printf "OK    Lumen/%s_fast.comp.spv\n" "$sp_name"
+    else
+        printf "FAIL  Lumen/%s_fast.comp.spv\n" "$sp_name"
+        sed 's/^/    /' "$tmpdir/err"; SPV_FAILURES=$((SPV_FAILURES+1))
+    fi
+    rm -rf "$tmpdir"
+done
 
 src="$DEST_DIR/Lumen/SurfaceCacheIndirectResolve.comp"
 tmpdir="$(mktemp -d)"; tmp="$tmpdir/SurfaceCacheIndirectResolve.comp"

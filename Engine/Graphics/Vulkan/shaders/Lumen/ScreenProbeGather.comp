@@ -112,6 +112,18 @@ vec4 sampleBilinearRGBA(texture2D tex, vec2 uv) {
     return mix(a, b, f.y);
 }
 
+#ifdef PRIMAL_SPGI_FAST
+// For downsample >= 8 and tier3 off, an 8x8 pixel workgroup spans at most a
+// 5x5 = 25 probe footprint in its 4x4 tent reconstruction. Preloading those
+// 25 probes once per workgroup eliminates >25x redundant SSBO traffic.
+shared vec4 sGatherPos[25];
+shared vec4 sGatherNorm[25];
+shared vec4 sGatherSH0[25];
+shared vec4 sGatherSH1[25];
+shared vec4 sGatherSH2[25];
+shared vec4 sGatherSH3[25];
+#endif
+
 // --------------------------------------------------------------------------------
 // Main
 // --------------------------------------------------------------------------------
@@ -121,11 +133,52 @@ void screen_probe_gather() {
     uint renderW = uint(global.trace_params.z);
     uint renderH = uint(global.trace_params.w);
 
-    if (tid.x >= renderW || tid.y >= renderH) return;
-
     uint gridW = uint(global.grid_params.x);
     uint gridH = uint(global.grid_params.y);
     float downsample = global.grid_params.z;
+
+#ifdef PRIMAL_SPGI_FAST
+    const bool useSharedProbes = (downsample >= 8.0) && (global.tier_params.x <= 0.5);
+    ivec2 wgTileOrigin = ivec2(0);
+    if (useSharedProbes) {
+        const vec2 wgMinCoord = (vec2(gl_WorkGroupID.xy * 8u) + 0.5) / downsample - 0.5;
+        wgTileOrigin = ivec2(floor(wgMinCoord)) - ivec2(1);
+        const uint lane = gl_LocalInvocationID.y * 8u + gl_LocalInvocationID.x;
+        if (lane < 25u) {
+            const ivec2 pc = wgTileOrigin + ivec2(int(lane % 5u), int(lane / 5u));
+            if (pc.x >= 0 && pc.y >= 0 && pc.x < int(gridW) && pc.y < int(gridH)) {
+                const uint probeIdx = uint(pc.y) * gridW + uint(pc.x);
+                const vec4 posData = probePositions.data[probeIdx];
+                sGatherPos[lane] = posData;
+                if (posData.w > 0.0) {
+                    const uint shBase = probeIdx * 4u;
+                    const vec4 sh0 = probeSH.data[shBase + 0u];
+                    sGatherSH0[lane] = sh0;
+                    if (sh0.w > 0.0) {
+                        sGatherSH1[lane] = probeSH.data[shBase + 1u];
+                        sGatherSH2[lane] = probeSH.data[shBase + 2u];
+                        sGatherSH3[lane] = probeSH.data[shBase + 3u];
+                        vec4 nData = probeNormals.data[probeIdx];
+                        if (nData.w > 0.0) nData.xyz = normalize(nData.xyz);
+                        sGatherNorm[lane] = nData;
+                    } else {
+                        sGatherNorm[lane] = vec4(0.0);
+                    }
+                } else {
+                    sGatherSH0[lane] = vec4(0.0);
+                    sGatherNorm[lane] = vec4(0.0);
+                }
+            } else {
+                sGatherPos[lane] = vec4(0.0);
+                sGatherSH0[lane] = vec4(0.0);
+                sGatherNorm[lane] = vec4(0.0);
+            }
+        }
+        barrier();
+    }
+#endif
+
+    if (tid.x >= renderW || tid.y >= renderH) return;
 
     // ---------------------------------------------------------------
     // Read pixel depth + normal
@@ -133,14 +186,28 @@ void screen_probe_gather() {
     vec2 invRes = 1.0 / vec2(renderW, renderH);
     vec2 pixelUV = (vec2(tid) + 0.5) * invRes;
 
+#ifdef PRIMAL_SPGI_FAST
+    const bool exactDepth = (textureSize(depthTexture, 0) == ivec2(renderW, renderH));
+    const bool exactNormal = (textureSize(normalTexture, 0) == ivec2(renderW, renderH));
+    float depth = exactDepth
+        ? texelFetch(depthTexture, ivec2(tid), 0).r
+        : sampleBilinearRGBA(depthTexture, pixelUV).r;
+#else
     float depth = sampleBilinearRGBA(depthTexture, pixelUV).r;
+#endif
 
     if (depth <= 0.0001 || depth >= 0.999) {
         imageStore(outputTexture, ivec2(tid), vec4(0.0, 0.0, 0.0, 0.0));
         return;
     }
 
+#ifdef PRIMAL_SPGI_FAST
+    vec4 normalEncoded = exactNormal
+        ? texelFetch(normalTexture, ivec2(tid), 0)
+        : sampleBilinearRGBA(normalTexture, pixelUV);
+#else
     vec4 normalEncoded = sampleBilinearRGBA(normalTexture, pixelUV);
+#endif
     vec3 surfaceNormal = normalize(normalEncoded.xyz * 2.0 - 1.0);
 
     // Compare actual receiver/probe surface positions, not only screen
@@ -170,6 +237,61 @@ void screen_probe_gather() {
     float fallbackConfidenceOut = 0.0;
     float fallbackWeightSum = 0.0;
 
+#ifdef PRIMAL_SPGI_FAST
+    if (useSharedProbes) {
+        const float inv2PlaneSigma2 = -0.5 / (planeSigma * planeSigma);
+        const ivec2 baseRel = baseProbe - ivec2(1) - wgTileOrigin;
+        for (int dy = 0; dy < 4; ++dy) {
+            const int py = baseProbe.y - 1 + dy;
+            const float ty = max(0.0, 1.0 - abs(float(py) - probeCoord.y) * 0.5);
+            if (ty <= 0.0) continue;
+            const int ry = baseRel.y + dy;
+            if (ry < 0 || ry >= 5) continue;
+            for (int dx = 0; dx < 4; ++dx) {
+                const int px = baseProbe.x - 1 + dx;
+                const float tx = max(0.0, 1.0 - abs(float(px) - probeCoord.x) * 0.5);
+                const float spatialWeight = tx * ty;
+                if (spatialWeight <= 0.0) continue;
+                const int rx = baseRel.x + dx;
+                if (rx < 0 || rx >= 5) continue;
+
+                const uint sIdx = uint(ry * 5 + rx);
+                const vec4 posData = sGatherPos[sIdx];
+                if (posData.w <= 0.0) continue;
+                const vec4 sh0Data = sGatherSH0[sIdx];
+                if (sh0Data.w <= 0.0) continue;
+
+                const vec3 surfaceDelta = posData.xyz - receiverPos;
+                const float planeDistance = abs(dot(surfaceDelta, surfaceNormal));
+                const float geometryWeight = exp(planeDistance * planeDistance * inv2PlaneSigma2);
+                if (geometryWeight < 1e-5) continue;
+
+                vec3 irr = evalSHIrradiance(sh0Data.rgb, sGatherSH1[sIdx].rgb,
+                                            sGatherSH2[sIdx].rgb, sGatherSH3[sIdx].rgb,
+                                            surfaceNormal);
+                irr = max(irr, vec3(0.0));
+
+                const float sh0w = sh0Data.w;
+                const float baseWeight = spatialWeight * geometryWeight * sh0w;
+                fallbackIrradianceSum += irr * baseWeight;
+                fallbackConfidenceOut += sh0w * baseWeight;
+                fallbackWeightSum += baseWeight;
+
+                float normalWeight = 1.0;
+                const vec4 probeNormData = sGatherNorm[sIdx];
+                if (probeNormData.w > 0.0) {
+                    const float nDot = dot(surfaceNormal, probeNormData.xyz);
+                    normalWeight = mix(0.15, 1.0, smoothstep(-0.25, 0.8, nDot));
+                }
+
+                const float w = baseWeight * normalWeight;
+                irradianceSum += irr * w;
+                confidenceOut += sh0w * w;
+                weightSum += w;
+            }
+        }
+    } else
+#endif
     for (int i = 0; i < 16; ++i) {
         ivec2 npc = baseProbe + ivec2(i % 4 - 1, i / 4 - 1);
         vec2 tent = max(vec2(0.0), 1.0 - abs(vec2(npc) - probeCoord) * 0.5);

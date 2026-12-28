@@ -63,6 +63,8 @@ struct CascadeUniforms {
     uint     num_instances;    // offset 28
     uint     tile_axis;        // offset 32, zero for full walk
     uint     tile_offset;      // offset 36: compact workgroup list, or zero
+    uint     pair_mode;        // offset 40: 0 normal, 1 build pair, 2 reuse pair
+    uint     moving_instance;  // offset 44
 };
 
 // ============================================================================
@@ -125,7 +127,7 @@ kernel void voxelize_sdf(
     // Output: cascade SDF texture (R16_Float)
     texture3d<float, access::write> sdf_output [[texture(0)]],
 
-    // Cascade uniforms (only ~32 bytes — safe for constant address space)
+    // Cascade uniforms (48 bytes)
     constant CascadeUniforms& cascade [[buffer(0)]],
 
     // GPU buffers — use 'device const' (NOT 'constant') because Metal constant
@@ -137,7 +139,8 @@ kernel void voxelize_sdf(
     device const uchar* meshlet_triangle_indices  [[buffer(4)]],
     device const ClusterMap* cluster_map          [[buffer(5)]],
     device const InstanceData* instance_data      [[buffer(6)]],
-    device const uint* voxel_tiles                 [[buffer(7)]]
+    device const uint* voxel_tiles                [[buffer(7)]],
+    device uint* voxel_pairs                      [[buffer(8)]]
 )
 {
     uint3 tid = local_tid;
@@ -159,6 +162,10 @@ kernel void voxelize_sdf(
     // B14: far constant must stay BELOW the tracer's out-of-cascade
     // sentinel (1e9) — 1e10 aliased with it and sparse regions read as miss.
     float minDist = 1e6f;
+    float secondDist = 1e6f;
+    uint winner = 0xffffffffu;
+    const bool buildPair = cascade.pair_mode == 1u;
+    const uint base = 3u * (tid.x + resolution.x * (tid.y + resolution.y * tid.z));
 
     uint cursor = 0, end = numInstances;
     if (axis) {
@@ -166,10 +173,14 @@ kernel void voxelize_sdf(
         const uint cell = tile.x + axis * (tile.y + axis * tile.z);
         cursor = voxel_tiles[cell];
         end = voxel_tiles[cell + 1];
+        if (cascade.pair_mode == 2u) {
+            // Remove the moving instance's old contribution, even for an empty tile.
+            const uint other = voxel_pairs[base + 2u] == cascade.moving_instance ? 1u : 0u;
+            minDist = as_type<float>(voxel_pairs[base + other]);
+        }
     }
     while (cursor < end) {
-        // Early out: can't get better than zero
-        if (minDist <= 0.0f) break;
+        if ((buildPair ? secondDist : minDist) <= 0.0f) break;
         // Advance past the complete run before the per-voxel instance cull.
         uint instIdx = cursor++, first = 0, count = 0;
         if (axis) {
@@ -196,6 +207,7 @@ kernel void voxelize_sdf(
         // Iterate clusters (meshlets) for this instance
         uint clusterStart = inst.cluster_start;
         uint clusterCount = axis ? count : inst.cluster_count;
+        float instanceDist = buildPair ? 1e6f : minDist;
 
         for (uint c = 0; c < clusterCount; ++c) {
             uint meshletIdx = axis ? voxel_tiles[first + c] : cluster_map[clusterStart + c].globalMeshletIndex;
@@ -238,9 +250,20 @@ kernel void voxelize_sdf(
                 float3 wp2 = (inst.world_matrix * float4(lp2, 1.0f)).xyz;
 
                 float d = pointToTriangleDistance(voxelPos, wp0, wp1, wp2);
-                minDist = min(minDist, d);
+                instanceDist = min(instanceDist, d);
             }
         }
+        // Each instance contributes one run. Ties must survive removal of the winner.
+        if (buildPair) {
+            if (instanceDist < minDist) winner = instIdx;
+            secondDist = min(secondDist, max(minDist, instanceDist));
+        }
+        minDist = min(minDist, instanceDist);
+    }
+    if (buildPair) {
+        voxel_pairs[base] = as_type<uint>(minDist);
+        voxel_pairs[base + 1u] = as_type<uint>(secondDist);
+        voxel_pairs[base + 2u] = winner;
     }
 
     sdf_output.write(float4(minDist, 0.0f, 0.0f, 0.0f), tid);

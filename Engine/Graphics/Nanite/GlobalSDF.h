@@ -81,6 +81,7 @@ struct SDFVoxelizationInput {
     std::span<const u32> cluster_meshlets;
     const RenderSceneSnapshot* snapshot{};
     u64 meshlet_revision{};
+    bool track_motion{};
 };
 
 class GlobalSDF {
@@ -179,17 +180,29 @@ private:
         rhi::ResourceHandle tiles{rhi::handles::INVALID_RESOURCE};
         u32 tile_capacity{};
     };
-    struct VoxelDispatch { u32 axis{}, tile_offset{}, tile_count{}; };
+    enum class PairMode : u32 { Off, Build, Reuse };
+    struct VoxelDispatch {
+        u32 axis{}, tile_offset{}, tile_count{};
+        PairMode pairs{};
+        u32 moving_instance{~0u};
+    };
+    rhi::ResourceHandle CreateNearestPairs(u32 resolution);
     VoxelDispatch UploadVoxelTiles(VoxelizationSlot& slot, const SDFCascade& cascade, SDFVoxelizationInput input);
     struct CascadeBindings {
         std::array<u64, 4> pose{};
         u64 meshlet_revision{};
+        // Distances of two distinct instances in the last full grid. Once
+        // one instance moves, only that instance may use this grid again.
+        rhi::ResourceHandle nearest_pairs{rhi::handles::INVALID_RESOURCE};
+        bool pairs_valid{};
+        u32 moving_instance{~0u};
         VoxelizationSlot frame[kFrameSlots];
         // The two storage textures of a mip are immutable for this cascade.
         std::array<rhi::DescriptorSetHandle, SDFCascade::kMaxMipLevels> mips;
         CascadeBindings() { mips.fill(rhi::handles::INVALID_DESCRIPTOR_SET); }
     };
     std::vector<CascadeBindings> cascade_bindings_;
+    rhi::ResourceHandle unused_pairs_{rhi::handles::INVALID_RESOURCE};
     rhi::ShaderHandle mip_shader_{ rhi::handles::INVALID_SHADER };
     rhi::DescriptorSetLayoutHandle vox_set_layout_{ rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT };
 

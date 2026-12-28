@@ -115,8 +115,14 @@ void GlobalSDF::Shutdown() {
             if (set != rhi::handles::INVALID_DESCRIPTOR_SET)
                 device_->DestroyDescriptorSet(set);
         }
+        if (bindings.nearest_pairs != rhi::handles::INVALID_RESOURCE)
+            device_->DestroyBuffer(bindings.nearest_pairs);
     }
     cascade_bindings_.clear();
+    if (unused_pairs_ != rhi::handles::INVALID_RESOURCE) {
+        device_->DestroyBuffer(unused_pairs_);
+        unused_pairs_ = rhi::handles::INVALID_RESOURCE;
+    }
     // Layout numbers are local to the device. Retire the lazy mip chain
     // together with the voxelization pipeline before another device starts.
     using namespace rhi;
@@ -635,7 +641,7 @@ bool GlobalSDF::InitVoxelization(const SDFVoxelizationResources& resources) {
     }
 
     // Create descriptor set layout
-    // Metal: texture(0) = SDF output, buffer(0..7) = cascade + geometry and tiles
+    // Metal: texture(0) = SDF output, buffer(0..8) = cascade, geometry, tiles and nearest pairs
     //        (Metal has separate texture/buffer namespaces — indices can overlap)
     // WebGPU/Vulkan: single namespace. D3D12 retains its original 8 bindings.
     bool isDawn = (device_->GetPlatform() == rhi::RHIPlatform::Dawn ||
@@ -644,8 +650,7 @@ bool GlobalSDF::InitVoxelization(const SDFVoxelizationResources& resources) {
     if (isDawn) {
         // WebGPU/WGSL bindings — see GlobalSDFVoxelization.wgsl header comment.
         // F2 (2026-07-13): storage texture is R32Float 3D (was RGBA16Float 2D).
-        // All storage buffers are read-only in WGSL (`var<storage, read>`) — must
-        // mark readonly=true or Dawn validation rejects the pipeline.
+        // Only the nearest-pair buffer is writable in WGSL.
         rhi::DescriptorSetLayoutBinding bindings[] = {
             {0, rhi::DescriptorType::StorageImage,  1, rhi::ShaderStage::Compute, nullptr},  // sdf_output
             {1, rhi::DescriptorType::UniformBuffer, 1, rhi::ShaderStage::Compute, nullptr},  // CascadeUniforms
@@ -656,6 +661,7 @@ bool GlobalSDF::InitVoxelization(const SDFVoxelizationResources& resources) {
             {6, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr},  // cluster_map
             {7, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr},  // instance_data
             {8, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr},  // voxel_tiles
+            {9, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr},  // nearest_pairs
         };
         bindings[0].format = rhi::DataFormat::R32_Float;
         bindings[0].is3D   = true;
@@ -666,7 +672,7 @@ bool GlobalSDF::InitVoxelization(const SDFVoxelizationResources& resources) {
         bindings[6].readonly = true;
         bindings[7].readonly = true;
         bindings[8].readonly = true;
-        rhi::DescriptorSetLayoutDesc layoutDesc{device_->GetPlatform() == rhi::RHIPlatform::D3D12 ? 8u : 9u, bindings};
+        rhi::DescriptorSetLayoutDesc layoutDesc{device_->GetPlatform() == rhi::RHIPlatform::D3D12 ? 8u : 10u, bindings};
         vox_set_layout_ = device_->CreateDescriptorSetLayout(layoutDesc);
     } else {
         rhi::DescriptorSetLayoutBinding bindings[] = {
@@ -681,8 +687,9 @@ bool GlobalSDF::InitVoxelization(const SDFVoxelizationResources& resources) {
             {5, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr},  // cluster map
             {6, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr},  // instance data
             {7, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr},  // voxel tiles
+            {8, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr},  // nearest pairs
         };
-        rhi::DescriptorSetLayoutDesc layoutDesc{9, bindings};
+        rhi::DescriptorSetLayoutDesc layoutDesc{10, bindings};
         vox_set_layout_ = device_->CreateDescriptorSetLayout(layoutDesc);
     }
 
@@ -710,6 +717,14 @@ bool GlobalSDF::InitVoxelization(const SDFVoxelizationResources& resources) {
         return false;
     }
 
+    // The shader still needs a non-aliased writable binding when reuse is off.
+    if (device_->GetPlatform() != rhi::RHIPlatform::D3D12) {
+        unused_pairs_ = CreateNearestPairs(1);
+        if (unused_pairs_ == rhi::handles::INVALID_RESOURCE) {
+            Shutdown();
+            return false;
+        }
+    }
     rhi::BufferDesc cbDesc{};
     cbDesc.size = 64;
     cbDesc.type = rhi::BufferType::Constant;
@@ -895,7 +910,7 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
 // Only discard tiles outside the shader's expanded meshlet sphere. The shader
 // still performs both sphere tests and the original triangle walk per voxel.
 static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxelizationInput& input,
-                                        std::span<const InstanceData> previous, u32& tileOffset, u32& tileCount) {
+                                        std::span<const InstanceData> previous, u32 moving, u32& tileOffset, u32& tileCount) {
     constexpr u32 maxWords = 4u * 1024 * 1024; // Fall back to the full walk, never truncate.
     if (input.meshlets.empty() || input.cluster_meshlets.empty() || cascade.resolution > 128) return {};
     const u32 axis = (cascade.resolution + 3) / 4;
@@ -964,7 +979,10 @@ static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxe
         size += tileCount;
     }
 
-    for (u32 i = 0; i < input.instances.size(); ++i) {
+    // A zero count means a full dispatch, including motion outside this grid.
+    const bool single = tileCount && moving != ~0u;
+    const auto end = single ? moving + 1 : input.instances.size();
+    for (u32 i = single ? moving : 0; i < end; ++i) {
         const auto append = [&](Tile& tile, u32 id) {
             if (tileCount && !tile.dirty) return true;
             if (tile.instance != i) {
@@ -996,16 +1014,40 @@ static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxe
     return table;
 }
 
+rhi::ResourceHandle GlobalSDF::CreateNearestPairs(u32 resolution) {
+    rhi::BufferDesc desc{};
+    desc.name = "GlobalSDF.NearestPairs";
+    desc.type = rhi::BufferType::Structured;
+    desc.usage = desc.memoryUsage = rhi::GPUMemoryUsage::Static;
+    desc.bindFlags = u32(rhi::BufferUsageFlags::Storage);
+    desc.size = u64(resolution) * resolution * resolution * 3 * sizeof(u32);
+    return device_->CreateBuffer(desc);
+}
+
 GlobalSDF::VoxelDispatch GlobalSDF::UploadVoxelTiles(VoxelizationSlot& slot, const SDFCascade& cascade,
                                                     SDFVoxelizationInput input) {
     if (input.instances.size() != vox_resources_.num_instances || input.meshlets.empty()) return {};
-    const auto& bindings = cascade_bindings_[cascade.cascade_index];
+    auto& bindings = cascade_bindings_[cascade.cascade_index];
     std::span<const InstanceData> previous;
     if (input.snapshot && bindings.meshlet_revision && bindings.meshlet_revision == input.meshlet_revision)
         previous = input.snapshot->PreviousTransforms(bindings.pose);
     VoxelDispatch dispatch{(cascade.resolution + 3) / 4};
-    const auto table = BuildVoxelTiles(cascade, input, previous, dispatch.tile_offset, dispatch.tile_count);
+    if (previous.size() == 1 && bindings.pairs_valid) {
+        const u32 moving = input.snapshot->ChangedInstances().front().first;
+        if (bindings.moving_instance == ~0u || bindings.moving_instance == moving)
+            dispatch.moving_instance = moving;
+    }
+    const auto table = BuildVoxelTiles(cascade, input, previous, dispatch.moving_instance,
+                                       dispatch.tile_offset, dispatch.tile_count);
     if (table.empty()) return {};
+    if (!dispatch.tile_count && input.track_motion) {
+        if (bindings.nearest_pairs == rhi::handles::INVALID_RESOURCE)
+            bindings.nearest_pairs = CreateNearestPairs(cascade.resolution);
+        if (bindings.nearest_pairs != rhi::handles::INVALID_RESOURCE) dispatch.pairs = PairMode::Build;
+        dispatch.moving_instance = ~0u;
+    } else if (dispatch.tile_count && dispatch.moving_instance != ~0u) {
+        dispatch.pairs = PairMode::Reuse;
+    }
     if (slot.tile_capacity < table.size()) {
         rhi::BufferDesc desc{};
         desc.name = "GlobalSDF.VoxelTiles";
@@ -1028,7 +1070,8 @@ GlobalSDF::VoxelDispatch GlobalSDF::UploadVoxelTiles(VoxelizationSlot& slot, con
             << " tile_words=" << table.size() << std::endl;
     if (dispatch.tile_count && std::getenv("PRIMAL_PRESENT_DIAG"))
         PRIMAL_LOG_STREAM(Info, "Render") << "[GlobalSDF] cascade=" << cascade.cascade_index
-            << " motion_groups=" << dispatch.tile_count << "/" << dispatch.axis * dispatch.axis * dispatch.axis;
+            << " motion_groups=" << dispatch.tile_count << "/" << dispatch.axis * dispatch.axis * dispatch.axis
+            << " reuse=" << (dispatch.pairs == PairMode::Reuse) << " tile_words=" << table.size();
     return dispatch;
 }
 
@@ -1093,6 +1136,7 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
     auto& slot = bindings.frame[frame_slot % kFrameSlots];
     const auto dispatch = UploadVoxelTiles(slot, cascade, input);
     const auto tileBuffer = dispatch.axis ? slot.tiles : vox_resources_.cluster_map_buffer;
+    const auto pairBuffer = dispatch.pairs == PairMode::Off ? unused_pairs_ : bindings.nearest_pairs;
     bindings.meshlet_revision = 0;
 
     // Upload cascade uniforms
@@ -1106,7 +1150,7 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
             f32 origin_x, origin_y, origin_z, voxel_size;  // offset 0-15
             u32 res_x, res_y, res_z;                      // offset 16-27
             u32 num_instances;                            // offset 28-31
-            u32 tile_axis, tile_offset, _pad[2];
+            u32 tile_axis, tile_offset, pair_mode, moving_instance;
         };
 
         auto* mapped = static_cast<CascadeUniformsCB*>(device_->MapBuffer(slot.uniforms));
@@ -1121,6 +1165,8 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
             mapped->num_instances = vox_resources_.num_instances;
             mapped->tile_axis = dispatch.axis;
             mapped->tile_offset = dispatch.tile_offset;
+            mapped->pair_mode = static_cast<u32>(dispatch.pairs);
+            mapped->moving_instance = dispatch.moving_instance;
             device_->UnmapBuffer(slot.uniforms);
         } else {
             static bool logMapFail = false;
@@ -1138,7 +1184,7 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
                    device_->GetPlatform() == rhi::RHIPlatform::D3D12);
     {
         if (isDawn) {
-            // WebGPU/WGSL bindings: 0=texture, 1=UBO, 2-8=SSBOs.
+            // WebGPU/WGSL bindings: 0=texture, 1=UBO, 2-9=SSBOs.
             DescriptorData params[] = {
                 {0, rhi::DescriptorType::StorageImage,   cascade.sdf_texture},
                 {1, rhi::DescriptorType::UniformBuffer,  slot.uniforms},
@@ -1149,8 +1195,9 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
                 {6, rhi::DescriptorType::StorageBuffer,  vox_resources_.cluster_map_buffer},
                 {7, rhi::DescriptorType::StorageBuffer,  vox_resources_.instance_data_buffer},
                 {8, rhi::DescriptorType::StorageBuffer,  tileBuffer},
+                {9, rhi::DescriptorType::StorageBuffer,  pairBuffer},
             };
-            UpdateDescriptorSet(device_, slot.set, params, device_->GetPlatform() == rhi::RHIPlatform::D3D12 ? 8 : 9);
+            UpdateDescriptorSet(device_, slot.set, params, device_->GetPlatform() == rhi::RHIPlatform::D3D12 ? 8 : 10);
         } else {
             DescriptorData params[] = {
                 // Texture (SDF output)
@@ -1164,14 +1211,19 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
                 {5, rhi::DescriptorType::StorageBuffer, vox_resources_.cluster_map_buffer},
                 {6, rhi::DescriptorType::StorageBuffer, vox_resources_.instance_data_buffer},
                 {7, rhi::DescriptorType::StorageBuffer, tileBuffer},
+                {8, rhi::DescriptorType::StorageBuffer, pairBuffer},
             };
-            UpdateDescriptorSet(device_, slot.set, params, 9);
+            UpdateDescriptorSet(device_, slot.set, params, 10);
         }
     }
 
     if (dispatch.axis) {
         cmd->MemoryBarrier(rhi::PipelineStage::Host, rhi::PipelineStage::ComputeShader,
             rhi::AccessFlag::HostWrite, rhi::AccessFlag::ShaderRead | rhi::AccessFlag::UniformRead);
+    }
+    if (dispatch.pairs != PairMode::Off) {
+        const auto access = rhi::AccessFlag::ShaderRead | rhi::AccessFlag::ShaderWrite;
+        cmd->MemoryBarrier(rhi::PipelineStage::ComputeShader, rhi::PipelineStage::ComputeShader, access, access);
     }
     // Pre-barrier: ensure SDF texture is in GENERAL (UAV) layout for storage write.
     {
@@ -1215,6 +1267,8 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
     if (mipsReady && dispatch.axis && input.snapshot) {
         bindings.pose = input.snapshot->GetDepthIdentity();
         bindings.meshlet_revision = input.meshlet_revision;
+        bindings.pairs_valid = dispatch.pairs != PairMode::Off;
+        bindings.moving_instance = dispatch.moving_instance;
     }
     if (mipsReady && lumencompare::enabled && lumencompare::Selected("GlobalSDF.Volume")) {
         for (u32 level = 0; level <= cascade.mip_count; ++level) {

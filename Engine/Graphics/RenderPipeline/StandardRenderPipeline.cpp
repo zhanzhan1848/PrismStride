@@ -832,6 +832,14 @@ static rendergraph::RGResourceHandle BloomInput(rendergraph::RenderGraph& graph,
     return graph.ImportResource("BloomBlack", black, rhi::ResourceState::ShaderResource);
 }
 
+static bool PatchSceneTransforms() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("PRIMAL_SC_PATCH_TRANSFORMS");
+        return value && std::strcmp(value, "1") == 0;
+    }();
+    return enabled;
+}
+
 static nanite::SDFVoxelizationInput VoxelizationInput(const nanite::GPUDrivenDrawPipeline& draw,
                                                      const RenderSceneSnapshot* snapshot) {
     if (!snapshot) return {};
@@ -839,7 +847,7 @@ static nanite::SDFVoxelizationInput VoxelizationInput(const nanite::GPUDrivenDra
     if (tiles && std::strcmp(tiles, "0") == 0) return {};
     const auto& instances = snapshot->GetInstanceData();
     return {{instances.data(), instances.size()}, draw.GetVoxelizationMeshlets(*snapshot),
-            draw.GetClusterMeshletIndices(), snapshot, draw.GetMeshletRevision()};
+            draw.GetClusterMeshletIndices(), snapshot, draw.GetMeshletRevision(), PatchSceneTransforms()};
 }
 
 // A12/T0.10: cheap scene identity hash — FNV-1a over each proxy's mesh/entity
@@ -4224,11 +4232,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
         // Lighting invalidation and draw extraction must use the same sampled revision.
         const u64 revision = scene.GeometryRevision();
         const bool moved = world_lights_enabled_ && revision != world_geometry_revision_;
-        static const bool patchTransforms = [] {
-            const char* value = std::getenv("PRIMAL_SC_PATCH_TRANSFORMS");
-            return value && std::strcmp(value, "1") == 0;
-        }();
-        const bool trackTransforms = patchTransforms && world_lights_enabled_ &&
+        const bool trackTransforms = PatchSceneTransforms() && world_lights_enabled_ &&
             (device_->GetPlatform() == RHIPlatform::Metal || device_->GetPlatform() == RHIPlatform::Vulkan);
         const bool tryMotion = trackTransforms && moved && frameCount_ && sc_registration_done_ &&
             !scene_snapshot_->HasPendingGeometry();

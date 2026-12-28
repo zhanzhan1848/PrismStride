@@ -125,10 +125,12 @@ def main():
     card = VK / 'Nanite/CardCapture.frag'
     subprocess.run([args.glslang, '--quiet', '-V', '-DPRIMAL_SURFACE_MATERIAL=1', card, '-o',
                     out / 'Nanite/CardCapture_surface.frag.spv'], check=True)
-    cull = ROOT / 'Engine/Graphics/Dawn/shaders/Nanite/GPUCullingPipeline.wgsl'
+    nanite = ROOT / 'Engine/Graphics/Dawn/shaders/Nanite'
     for source, name in ((wgsl, 'GPUDrivenDrawWorld.frag.spv'),
                          (surface, 'GPUDrivenDrawWorldSurface.frag.spv'),
-                         (VK / 'Nanite/EditorTextureCopy.wgsl', 'EditorTextureCopy.spv'), (cull, 'GPUCullingPipeline.spv')):
+                         (VK / 'Nanite/EditorTextureCopy.wgsl', 'EditorTextureCopy.spv'),
+                         (nanite / 'GPUCullingPipeline.wgsl', 'GPUCullingPipeline.spv'),
+                         (nanite / 'GlobalSDFVoxelization.wgsl', 'GlobalSDFVoxelization.spv')):
         subprocess.run([args.naga, source, out / 'Nanite' / name], check=True)
     irradiance = VK / 'Lumen/DDGIUpdateIrradiance.comp'
     subprocess.run([args.glslang, '--quiet', '-V', '--source-entrypoint', 'main', '-e', 'ddgi_update_irradiance',

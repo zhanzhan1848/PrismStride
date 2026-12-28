@@ -246,6 +246,9 @@ public:
     rhi::ResourceHandle GetIrradianceBuffer(u32 frame_idx) const {
         return irradiance_buffers_[DDGISlotsForFrame(frame_idx).currentIndex];
     }
+    u64 IrradianceBufferBytes() const {
+        return u64(params_.probe_count_x) * params_.probe_count_y * params_.probe_count_z * 9 * sizeof(math::v4);
+    }
     // 槽位显式版（Phase 1d）：调用端先取 DDGISlotsForFrame(frame)，再把
     // .previousIndex / .currentIndex 传入——读侧语义自证，禁止裸算槽号。
     rhi::ResourceHandle GetIrradianceBufferBySlot(u32 slot) const {

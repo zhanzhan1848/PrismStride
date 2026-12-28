@@ -374,6 +374,7 @@ void ScreenProbeGIPass::Shutdown() {
     first_materials_ = handles::INVALID_RESOURCE;
     ddgi_measured_visibility_ = false;
     cascade_update_frame_ = 0;
+    cascade_reset_pending_ = false;
     device_ = nullptr;
 }
 
@@ -1732,7 +1733,8 @@ void ScreenProbeGIPass::DispatchCascadeUpdate(RHICommandBuffer* cmd, u32 frameId
     params.ddgi_counts = {ddgi_fb_counts_.x, ddgi_fb_counts_.y, ddgi_fb_counts_.z,
                           scale.x == 0.f && scale.y == 0.f && scale.z == 0.f ? 1.f : 0.f};
     params.temporal_weight = 0.9f;
-    params.frame_index = float(cascade_update_frame_);
+    // Keep the physical ping-pong order, but seed from the new field only.
+    params.frame_index = cascade_reset_pending_ ? 0.f : float(cascade_update_frame_);
 
     {
         auto* cb = static_cast<RadianceCascadeParams*>(device_->MapBuffer(cascade_params_cb_[frameIdx]));
@@ -1781,6 +1783,7 @@ void ScreenProbeGIPass::DispatchCascadeUpdate(RHICommandBuffer* cmd, u32 frameId
     SpgiStageMark(frameIdx, "cascade");
 
     ++cascade_update_frame_;
+    cascade_reset_pending_ = false;
 }
 
 // ============================================================================
@@ -2168,7 +2171,7 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
                                    // initialized, during the first update.
                                    // Enable consumption only after slot 0 has
                                    // received one complete cascade dispatch.
-                                   (cascadeActive && cascade_update_frame_ > 0u) ? 1.0f : 0.0f};
+                                   (cascadeActive && cascade_update_frame_ > 0u && !cascade_reset_pending_) ? 1.0f : 0.0f};
                 // P1（reaudit §4.1/4.2）: trace 诊断模式（0=off 默认零开销）
                 // G2 A/B（2026-09-16）: y = SC 候选朝向门阈值（n_true·hint
                 // 低于阈值拒绝）。PRIMAL_SPGI_FACE_GATE 环境可调（0.5 默认，

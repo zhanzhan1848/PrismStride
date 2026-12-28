@@ -753,7 +753,8 @@ private:
     void ResizeSSAOForGBuffer(rendergraph::RenderGraph& graph, rhi::ResourceHandle normal,
                               rhi::ResourceHandle depth);
     bool BuildRenderGraph(rhi::ResourceHandle backBuffer, u32 currentBufferIndex, bool batchesRecorded);
-    bool WorldLightUploadReady(const WorldLightBinding& binding, u32 slot) const;
+    bool PrepareWorldLighting(const WorldLightBinding& binding, u32 slot);
+    void RecordWorldLightingInputs(rhi::RHICommandBuffer* cmd);
     void CaptureWorldLights(const RenderScene& scene);
     void UploadWorldLightCandidates(u32 index, WorldLightBinding& frame);
     void RefreshLightingHistory();
@@ -831,6 +832,8 @@ private:
         bool external = false;
     };
     std::array<WorldLightSlot, 3> world_light_slots_{};
+    rhi::ResourceHandle radiance_zeros_{rhi::handles::INVALID_RESOURCE};
+    bool world_sky_active_{}, sky_reset_pending_{}, recorded_sky_reset_{};
     std::vector<std::array<float,4>> world_sun_bounds_;
     std::array<float,3> world_sun_bounds_direction_{};
     u64 world_sun_bounds_digest_{}, world_sun_bounds_generation_{};

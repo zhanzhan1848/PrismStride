@@ -2116,7 +2116,7 @@ bool LumenDDGIPass::CreateProbeTextures() {
     u32 totalProbes = nx * ny * nz;
     // 9 SH coeffs per probe, stored as vec4 (16B each) to match GIGather's
     // vec4 irradianceBuffer[] declaration. Total = 9 * 16 = 144 bytes/probe.
-    u64 irradianceSize = (u64)totalProbes * 9 * sizeof(math::v4);
+    const u64 irradianceSize = IrradianceBufferBytes();
 
     for (int i = 0; i < 3; i++) {
         BufferDesc desc{};

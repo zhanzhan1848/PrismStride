@@ -1,0 +1,55 @@
+"""Check sky extinction and relighting in a shader-ready build. Use a new output directory."""
+import argparse
+import json
+import math
+import os
+from pathlib import Path
+import struct
+
+from check_sdf_motion import MOTION
+from moving_geometry import render
+from player_world_lights import rgba
+
+
+# Switch off after the default 90-frame warmup so the world radiance cache
+# has contributed, then sample both the first and fortieth dark frames.
+FRAMES = (4, 104, 105, 144, 145)
+RECEIVER = (217, 208, 32, 12)
+
+
+def check(out):
+    for n in FRAMES:
+        root = out / 'draw' / f'frame-{n}'
+        meta = json.loads((root / 'capture.json').read_text())
+        assert meta['complete'] and meta['completion_checked'] and meta['ordinal'] == n and meta['engine_frame'] == n - 1, n
+        item, = (r for r in meta['resources'] if (r['pass'], r['name']) == ('FusionComposite', 'FusionOutput'))
+        assert item['status'] == 'captured' and item['format'] == 55, item
+        assert (item['source_x'], item['source_y'], item['width'], item['height']) == RECEIVER, item
+        raw = (root / item['file']).read_bytes()
+        assert len(raw) == RECEIVER[2] * RECEIVER[3] * 8
+        rgb = [v for pixel in struct.iter_unpack('<4e', raw) for v in pixel[:3]]
+        assert all(map(math.isfinite, rgb)), n
+        pixels = rgba(out / f'{n - 1}.png', (240, 144))
+        peak = max(max(pixels[c::4]) for c in range(3))
+        linear = max(map(abs, rgb))
+        print(f'frame={n} receiver_peak={linear:g} rgb8_peak={peak}')
+        if n in (104, 145):
+            assert min(rgb) > 1e-4 and peak > 0, f'Unlit sky control at frame {n}'
+        else:
+            assert linear <= 1e-4 and peak == 0, f'Residual sky lighting at frame {n}'
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--engine', type=Path, required=True)
+    parser.add_argument('--backend', choices=['metal', 'vulkan'], required=True)
+    parser.add_argument('--out', type=Path, required=True)
+    args = parser.parse_args()
+    args.static, args.moving, args.frames, args.resize = 31, 0, FRAMES[-1], False
+    os.environ.update(PRIMAL_BATCH_VISIBILITY='1', PRIMAL_PRESENT_DIAG='1',
+                      PRIMAL_SC_PATCH_TRANSFORMS='1', PRIMAL_SDF_VOXEL_TILES='1',
+                      LUMEN_COMPARE_DIR=str(args.out.resolve() / 'draw'),
+                      LUMEN_COMPARE_FRAMES=','.join(map(str, FRAMES)), LUMEN_COMPARE_PASSES='FusionComposite',
+                      LUMEN_COMPARE_TEXTURE_ROIS='FusionComposite/FusionOutput@' + ','.join(map(str, RECEIVER)))
+    render(args, (MOTION[0],) * args.frames, sky_steps={1: 0, 5: 1, 105: 0, 145: 1}, capture_frames=FRAMES)
+    check(args.out)

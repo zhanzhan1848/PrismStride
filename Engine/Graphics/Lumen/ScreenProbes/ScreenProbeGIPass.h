@@ -370,6 +370,7 @@ public:
     // call on camera cut / scene switch so stale probe radiance never bleeds
     // into the new view.
     void RequestTemporalReset() { temporal_reset_pending_ = true; }
+    void InvalidateCascadeRadiance() { cascade_reset_pending_ = true; }
 
     // P1（reaudit §4.1/4.2）: trace 分支诊断。mode 见 diag_params 注释；
     // mode>=1 时 finalize 逐射线记录 hit 分支/亮度统计（Vulkan only），
@@ -602,6 +603,7 @@ private:
         rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET,
         rhi::handles::INVALID_DESCRIPTOR_SET };
     u32 cascade_update_frame_ = 0;   // frame counter for temporal EMA gating
+    bool cascade_reset_pending_ = false;
     // Cascade world extent — covers a larger volume than the DDGI probe grid.
     math::v3 cascade_origin_ = math::splat3(0.0f);
     // 原写法 cascade_extent_{128.0f}：Apple simd 单标量花括号只设 x

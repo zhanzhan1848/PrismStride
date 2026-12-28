@@ -49,8 +49,11 @@ def position(index, frame):
     return vec((cell % 10 - 5) * .77 + x, .38, (cell // 10 - 5) * .76)
 
 
-def render(args, paired_motion=()):
-    """Optional frames specify camera X and the two tall boxes' local X positions."""
+def render(args, paired_motion=(), *, sky_steps=None, capture_frames=None):
+    """Paired motion specifies camera X and two local box positions.
+
+    Sky-only intensity changes and explicit capture frames use one-based ordinals.
+    """
     origin = paired_motion[0][0] if paired_motion else 0
 
     def place(i, frame):
@@ -75,6 +78,12 @@ def render(args, paired_motion=()):
     assert engine.CreateVulkanWorldGIPipeline(engine.GetEngineDeviceHandle())
     engine.PipelineSetEditorMode(0)
     engine.PipelineApplyModePreset(3)
+    if sky_steps:
+        engine.UpdateSceneEnvironment.argtypes = [c.POINTER(c.c_float)]
+        engine.UpdateSceneEnvironment.restype = c.c_uint32
+        environment = (c.c_float * 24)(.05, .05, .05, sky_steps[1], .7, .75, .8, 10, 200, .01,
+                                        0, 0, .2, .4, 0, 2, 1)
+        assert engine.UpdateSceneEnvironment(environment)
     engine.PipelineClearEnvironmentMap()
     eye = engine.CreateEntity(origin, 4.7, 8.5)
     engine.SetEntityTransform(eye, None, vec(-.45, 0, 0), None)
@@ -83,7 +92,7 @@ def render(args, paired_motion=()):
     target = engine.CreateRenderTarget(width, height, 1)
     assert camera != invalid and target
     light = engine.CreateEntity(origin - 3.7, 4, 1.8)
-    assert engine.AddEntityLightV2(light, 1, 650, vec(1, .78, .54), 12, 0, 0, 1, 0, 1)
+    assert engine.AddEntityLightV2(light, 1, 0 if sky_steps else 650, vec(1, .78, .54), 12, 0, 0, 1, 0, 1)
     box = engine.ProceduralMeshCreate(3, vec(1, 1, 1), 3)
     assert box != invalid
     handles = []
@@ -105,7 +114,10 @@ def render(args, paired_motion=()):
     assert len(set(handles)) == args.static + args.moving
     # Keep readback outside the default timing interval (9 through 40).
     # Other lengths observe consecutive frames, e.g. tail capture and reuse.
-    samples = (5, 41) if args.frames == 42 else (args.frames - 2, args.frames - 1)
+    if capture_frames is None:
+        capture_frames = (6, 42) if args.frames == 42 else (args.frames - 1, args.frames)
+        if args.resize or paired_motion:
+            capture_frames = range(1, args.frames + 1)
     for frame in range(args.frames):
         if args.resize and frame in (2, 4):
             width, height = (160, 96) if frame == 2 else (240, 144)
@@ -117,9 +129,12 @@ def render(args, paired_motion=()):
             engine.SetEntityTransform(eye, vec(paired_motion[frame][0], 4.7, 8.5), None, None)
         for i, entity in enumerate(moving):
             engine.SetEntityTransform(entity, place(i, frame), None, None)
+        if sky_steps and frame and frame + 1 in sky_steps:
+            environment[3] = sky_steps[frame + 1]
+            assert engine.UpdateSceneEnvironment(environment)
         engine.PipelineTick(1 / 60)
         assert engine.PipelineRenderFrameForSceneCamera(target, camera, invalid, eye), frame
-        if args.resize or paired_motion or frame in samples:
+        if frame + 1 in capture_frames:
             engine.FlushGPU()
             assert engine.SaveRenderTargetAsPng(target, os.fsencode(args.out / f'{frame}.png'))
     for entity in reversed(handles):

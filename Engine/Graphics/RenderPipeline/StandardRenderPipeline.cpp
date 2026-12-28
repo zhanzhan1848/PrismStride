@@ -244,10 +244,75 @@ u32 StandardRenderPipeline::SelectWorldSun(math::v3& direction, ShadowMapInputs&
     return chosen;
 }
 
-bool StandardRenderPipeline::WorldLightUploadReady(const WorldLightBinding& binding, u32 slot) const {
-    if (!world_lights_enabled_ || (!borrowed_light_slots_ && !(batch_main_view_ && world_shadow_pages_))) return true;
-    return binding.slot == slot && binding.table != rhi::handles::INVALID_RESOURCE && binding.table_bytes >= 16 &&
-           (device_->GetPlatform() != rhi::RHIPlatform::Metal || binding.metal_meta != rhi::handles::INVALID_RESOURCE);
+// Reuse one immutable upload across all probe volumes and subsequent sky cuts.
+static constexpr u64 kRadianceZeroBytes = 1024 * 1024;
+
+bool StandardRenderPipeline::PrepareWorldLighting(const WorldLightBinding& binding, u32 slot) {
+    using namespace rhi;
+    if (!world_lights_enabled_) return true;
+    if ((borrowed_light_slots_ || (batch_main_view_ && world_shadow_pages_)) &&
+        (binding.slot != slot || binding.table == handles::INVALID_RESOURCE || binding.table_bytes < 16 ||
+         (device_->GetPlatform() == RHIPlatform::Metal && binding.metal_meta == handles::INVALID_RESOURCE)))
+        return false;
+
+    const auto scale = binding.procedural_sky_scale;
+    const bool active = binding.sky_samples || scale.x > 0.f || scale.y > 0.f || scale.z > 0.f;
+    if (world_sky_active_ && !active) {
+        if (radiance_zeros_ == handles::INVALID_RESOURCE) {
+            BufferDesc desc{};
+            desc.name = "WorldLighting.RadianceZeros";
+            desc.size = kRadianceZeroBytes;
+            desc.type = BufferType::Structured;
+            desc.usage = desc.memoryUsage = GPUMemoryUsage::Dynamic;
+            desc.bindFlags = static_cast<u32>(BufferUsageFlags::TransferSrc);
+            const auto zeros = device_->CreateBuffer(desc);
+            if (zeros == handles::INVALID_RESOURCE) return false;
+            auto* mapped = device_->MapBuffer(zeros);
+            if (!mapped) {
+                device_->DestroyBuffer(zeros);
+                return false;
+            }
+            std::memset(mapped, 0, desc.size);
+            device_->UnmapBuffer(zeros);
+            radiance_zeros_ = zeros;
+        }
+        sky_reset_pending_ = true;
+        if (screen_probe_pass_) screen_probe_pass_->InvalidateCascadeRadiance();
+    }
+    world_sky_active_ = active;
+    return true;
+}
+
+void StandardRenderPipeline::RecordWorldLightingInputs(RHICommandBuffer* cmd) {
+    using namespace rhi;
+    if (!world_lights_enabled_) return;
+    cmd->MemoryBarrier(PipelineStage::Host, PipelineStage::VertexShader | PipelineStage::FragmentShader | PipelineStage::ComputeShader,
+                       AccessFlag::HostWrite, AccessFlag::ShaderRead | AccessFlag::UniformRead);
+    if (!sky_reset_pending_) return;
+
+    // Before the first graph consumer, retire old sky energy on the graphics
+    // queue. Preserve depth, relocation and visibility. Live lights and mesh
+    // emitters still run through the usual trace, injection and gather passes.
+    cmd->MemoryBarrier(PipelineStage::AllCommands | PipelineStage::Host, PipelineStage::Transfer,
+                       AccessFlag::MemoryRead | AccessFlag::MemoryWrite | AccessFlag::HostWrite,
+                       AccessFlag::TransferRead | AccessFlag::TransferWrite);
+    const auto clear = [&](ResourceHandle dst, u64 bytes) {
+        for (u64 offset = 0; offset < bytes; offset += kRadianceZeroBytes)
+            cmd->CopyBuffer(radiance_zeros_, dst, 0, offset, std::min(bytes - offset, kRadianceZeroBytes));
+    };
+    for (u32 i = 0; i < ddgi_volume_count_; ++i) {
+        const auto& volume = *ddgi_volumes_[i];
+        for (u32 slot = 0; slot < 3; ++slot)
+            clear(volume.GetIrradianceBufferBySlot(slot), volume.IrradianceBufferBytes());
+    }
+    for (u32 i = 0; i < wrc_volume_count_; ++i) {
+        const auto& cache = *wrc_volumes_[i];
+        clear(cache.GetProbeDataBuffer(), u64(cache.GetProbeCountTotal()) * lumen::kWRCProbeStrideU32 * sizeof(u32));
+    }
+    cmd->MemoryBarrier(PipelineStage::Transfer, PipelineStage::ComputeShader | PipelineStage::FragmentShader | PipelineStage::Transfer,
+                       AccessFlag::TransferWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite | AccessFlag::TransferRead | AccessFlag::TransferWrite);
+    recorded_sky_reset_ = true;
+    sky_reset_pending_ = false;
 }
 
 WorldLightBinding StandardRenderPipeline::UploadWorldLights(rendergraph::RenderGraph& graph, u32 index, bool synchronous,
@@ -2095,6 +2160,7 @@ void StandardRenderPipeline::PublishResourceCompletion() {
 void StandardRenderPipeline::PollResourceSubmissions(u32 slot) {
     if (scene_snapshot_) scene_snapshot_->ResolveUpload(false);
     recorded_temporal_ = false;
+    recorded_sky_reset_ = false;
     recorded_nanite_draw_ = nullptr;
     if (renderGraph_) renderGraph_->PollTrackedResources(slot);
     if (culling_pipeline_) culling_pipeline_->CancelIndirectReadback();
@@ -2322,6 +2388,11 @@ bool StandardRenderPipeline::ResolveOffscreenSubmission(u32 slot, CommandBufferH
     nanite::GlobalSDF::Get().MarkAllCascadesForRevox();
     if (submitted || uncertain_submission_) {
         // Idle makes replacement safe but cannot confirm that the copy ran.
+        if (recorded_sky_reset_) {
+            sky_reset_pending_ = true;
+            gi_history_dirty_ = true;
+            if (screen_probe_pass_) screen_probe_pass_->InvalidateCascadeRadiance();
+        }
         if (scene_snapshot_) scene_snapshot_->MarkFullRebuild();
         if (renderGraph_) renderGraph_->QuarantineTrackedResources();
         retained_command_ = handle;
@@ -3330,6 +3401,11 @@ void StandardRenderPipeline::ShutdownSubsystems() {
     world_sun_bounds_.clear();
     world_sun_bounds_digest_=world_sun_bounds_generation_=0;
     world_sun_needs_build_=true;
+    if (radiance_zeros_ != handles::INVALID_RESOURCE) {
+        device_->DestroyBuffer(radiance_zeros_);
+        radiance_zeros_ = handles::INVALID_RESOURCE;
+    }
+    world_sky_active_ = sky_reset_pending_ = recorded_sky_reset_ = false;
     for (auto& slot : world_light_slots_) {
         if (slot.table != handles::INVALID_RESOURCE) device_->DestroyBuffer(slot.table);
         if (slot.sun_info != handles::INVALID_RESOURCE) device_->DestroyBuffer(slot.sun_info);
@@ -5965,7 +6041,7 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
         shadowOut = shadow_module_->AddPasses(graph, shadowIn);
     }
     const auto worldLights = UploadWorldLights(graph, cbIdx, true, worldSun, shadowOut);
-    if (!WorldLightUploadReady(worldLights, cbIdx)) return false;
+    if (!PrepareWorldLighting(worldLights, cbIdx)) return false;
 
     // ========================================================================
     // Step 3: SSAO
@@ -9279,7 +9355,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             shadowOut = shadow_module_->AddPasses(graph, shadowIn);
         }
         const auto worldLights = UploadWorldLights(graph, cbIdx, false, worldSun, shadowOut);
-        if (!WorldLightUploadReady(worldLights, cbIdx)) {
+        if (!PrepareWorldLighting(worldLights, cbIdx)) {
             DiscardCurrentRecording(cbIdx);
             requires_recording_rebuild_ = true;
             PRIMAL_LOG_STREAM(Error, "Render") << "[WorldLights] incomplete slot upload";
@@ -10912,9 +10988,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             AccessFlag::ShaderWrite, AccessFlag::ShaderRead);
 
         graph.Compile();
-        if (world_lights_enabled_)
-            cmd->MemoryBarrier(PipelineStage::Host, PipelineStage::VertexShader | PipelineStage::FragmentShader | PipelineStage::ComputeShader,
-                               AccessFlag::HostWrite, AccessFlag::ShaderRead | AccessFlag::UniformRead);
+        RecordWorldLightingInputs(cmd);
         graph.SetTrackedRecordingSlot(cbIdx);
         const bool executed = graph.ExecuteChecked(cmd);
         if (!executed || (borrowed_light_slots_ && light_slots_.Pending() &&
@@ -11239,9 +11313,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     }
     const auto cmdHandle = main.owned;
     auto* cmd = main.cmd;
-    if (world_lights_enabled_)
-        cmd->MemoryBarrier(PipelineStage::Host, PipelineStage::VertexShader | PipelineStage::FragmentShader | PipelineStage::ComputeShader,
-                           AccessFlag::HostWrite, AccessFlag::ShaderRead | AccessFlag::UniformRead);
+    RecordWorldLightingInputs(cmd);
     renderGraph_->SetTrackedRecordingSlot(cbIdx);
     if (!renderGraph_->ExecuteChecked(cmd)) {
         cmd->End();

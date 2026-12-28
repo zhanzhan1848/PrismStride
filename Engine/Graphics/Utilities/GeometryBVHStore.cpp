@@ -341,7 +341,9 @@ static std::filesystem::path name(const std::filesystem::path& dir,u64 digest,co
     std::ostringstream text;text<<std::hex<<std::setw(16)<<std::setfill('0')<<digest<<extension;return dir/text.str();
 }
 bool SaveMeshBLAS(const std::filesystem::path& path,const MeshBLAS& mesh){
-    SceneBVH scene;for(auto node:mesh.nodes)scene.bottom.push_back(node);for(auto triangle:mesh.triangles)scene.triangles.push_back(triangle);
+    SceneBVH scene;
+    scene.bottom.assign(mesh.nodes.begin(), mesh.nodes.end());
+    scene.triangles.assign(mesh.triangles.begin(), mesh.triangles.end());
     return write(path,scene,mesh.geometry_digest,1);
 }
 std::shared_ptr<const MeshBLAS> LoadMeshBLAS(const std::filesystem::path& path,u64 digest){

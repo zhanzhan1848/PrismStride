@@ -1488,18 +1488,24 @@ namespace prism::content
 
     std::shared_ptr<const graphics::ray_geometry::MeshBLAS> get_rhi_mesh_blas(id::id_type id)
     {
-        std::lock_guard lock{rhi_mesh_mutex};
+        std::unique_lock lock{rhi_mesh_mutex};
         if (!rhi_mesh_assets.is_valid(id)) return {};
-        auto& entry = rhi_mesh_assets[id];
-        const auto& asset = *entry.asset;
-        if (!entry.blas) {
-            bool persisted=false;
-            entry.blas=graphics::ray_geometry::LoadOrBuildMeshBLAS(asset,
-                graphics::ray_geometry::GeometryCacheDirectory(),nullptr,&persisted);
-            if(entry.blas && !persisted)
-                PRIMAL_LOG_STREAM(Warn,"Render") << "[SC_BVH_CACHE] unable to persist mesh digest=" << entry.blas->geometry_digest;
-        }
-        return entry.blas;
+        if (auto ready = rhi_mesh_assets[id].blas) return ready;
+
+        // Hold the immutable asset, not its free-list slot, across file I/O and construction.
+        const auto owner = rhi_mesh_assets[id].asset;
+        lock.unlock();
+        bool persisted = false;
+        auto blas = graphics::ray_geometry::LoadOrBuildMeshBLAS(*owner,
+            graphics::ray_geometry::GeometryCacheDirectory(), nullptr, &persisted);
+        if (blas && !persisted)
+            PRIMAL_LOG_STREAM(Warn,"Render") << "[SC_BVH_CACHE] unable to persist mesh digest=" << blas->geometry_digest;
+
+        lock.lock();
+        if (!rhi_mesh_assets.is_valid(id) || rhi_mesh_assets[id].asset != owner) return {};
+        auto& published = rhi_mesh_assets[id].blas;
+        if (!published) published = std::move(blas);
+        return published;
     }
 
     std::shared_ptr<const graphics::rhi::RHIMeshAsset> acquire_rhi_mesh_asset(id::id_type id)

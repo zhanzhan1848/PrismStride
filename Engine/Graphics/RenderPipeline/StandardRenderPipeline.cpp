@@ -1,4 +1,5 @@
 #include "Graphics/Utilities/CPUStallAudit.h"
+#include "JobSystem/JobSystem.h"
 #include "Graphics/Animation/SkinningPass.h"
 #include "Graphics/Utilities/GeometryBVHStore.h"
 #include "Graphics/RenderPipeline/Modules/ExperimentalSAHWitness.h"
@@ -9,6 +10,7 @@
 #include "Graphics/Scene/WorldLightGrid.h"
 #include "StandardRenderPipeline.h"
 #include "Graphics/Utilities/GeometryFirstHit.h"
+#include <atomic>
 #include <exception>
 #include "Graphics/Fluid/OceanMesh.h"
 #include "Graphics/Lumen/DDGIFitGrid.h"
@@ -4529,12 +4531,6 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                 }
                     if(surface_cache_pass_ && (world_lights_enabled_ || surface_cache_pass_->WantsGeometryFirstHit() || environment_visibility_module_ || (ddgi_pass_ && ddgi_pass_->UsesMeasuredVisibility()))) {
                         cpu_stall_audit::Scope phase("render.scene_bvh_build");
-                        std::vector<ray_geometry::InstanceInput> geometryInstances;
-                        geometryInstances.reserve(instances.size());
-                        for(u32 id=0;id<instances.size();++id) {
-                            const auto& item=instances[id];
-                            geometryInstances.push_back({prism::content::get_rhi_mesh_blas(item.ResolveRHIMeshId()),item.world_matrix,id});
-                        }
                         // A full scene cache duplicates every validated mesh BLAS. On initial
                         // batched world registration pack those meshes once and build the top.
                         using GeometryBuild = lumen::SurfaceCachePass::GeometryBuild;
@@ -4544,6 +4540,34 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                             nanite::GPUDrivenDrawPipeline::Get().IsBatchingEnabled() &&
                             culling_pipeline_->NeedsBatches(*scene_snapshot_) && culling_pipeline_->CanBatch(*scene_snapshot_))
                             build = GeometryBuild::Assemble;
+                        using jobsystem::JobSystem;
+                        if (build == GeometryBuild::Assemble && JobSystem::IsRunning() && JobSystem::GetWorkerCount()) {
+                            std::vector<id::id_type> meshes;
+                            meshes.reserve(instances.size());
+                            for (const auto& item : instances) meshes.push_back(item.ResolveRHIMeshId());
+                            std::sort(meshes.begin(), meshes.end());
+                            meshes.erase(std::unique(meshes.begin(), meshes.end()), meshes.end());
+                            if (meshes.size() > 1) {
+                                // Bound simultaneous cold builders and their temporary geometry.
+                                const u32 count = static_cast<u32>(meshes.size());
+                                std::atomic<u32> next{0};
+                                auto jobs = JobSystem::ParallelFor(std::min(4u, count), [&](u32) {
+                                    for (;;) {
+                                        const u32 i = next.fetch_add(1, std::memory_order_relaxed);
+                                        if (i >= count) break;
+                                        prism::content::get_rhi_mesh_blas(meshes[i]);
+                                    }
+                                });
+                                JobSystem::Wait(jobs);
+                            }
+                        }
+                        // Gather in snapshot order. Missing or unscheduled loads take the normal path.
+                        std::vector<ray_geometry::InstanceInput> geometryInstances;
+                        geometryInstances.reserve(instances.size());
+                        for(u32 id=0;id<instances.size();++id) {
+                            const auto& item=instances[id];
+                            geometryInstances.push_back({prism::content::get_rhi_mesh_blas(item.ResolveRHIMeshId()),item.world_matrix,id});
+                        }
                         if (!surface_cache_pass_->SetGeometryScene(geometryInstances, build) &&
                             world_lights_enabled_ && !geometryInstances.empty())
                             scene_snapshot_->MarkFullRebuild(); // retry incomplete streamed geometry

@@ -178,7 +178,8 @@ kernel void surfaceCacheIndirectResolve(
             }
             float3 albedo = albedo_atlas.read(texel).rgb;
             float3 current = indirect * albedo;
-            if (hasHistory) {
+            // A warm slot can still contain an unmeasured tile after a stride change or reset.
+            if (tileWasValid && hasHistory) {
                 float3 prev = prev_indirect_out.read(texel).rgb;
                 current = mix(current, prev, tw);
             }

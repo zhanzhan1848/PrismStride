@@ -21,9 +21,11 @@ struct IndirectTraceParams {
     float4 sdf_origins[3];
     float4 sdf_voxel_sizes[3];
     float4 sdf_extents[3];
-    uint sdf_resolutions[3];
-    uint sdf_cascade_count;
+    // Match the 16-byte array stride and final count vector in IndirectTraceParamsGPU.
+    uint4 sdf_resolutions[3];
+    uint4 sdf_cascade_count;
 };
+static_assert(sizeof(IndirectTraceParams) == 288, "IndirectTraceParamsGPU layout");
 
 struct ProbeRayHit {
     float3 hit_position;
@@ -44,23 +46,22 @@ static float sampleSDF(float3 pos,
     texture3d<float, access::sample> sdf2,
     constant IndirectTraceParams& params)
 {
-    constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);
+    // Cascades start at the minimum corner. Match the Vulkan nearest texel
+    // lookup, including the last voxel when a coordinate is exactly one.
+    constexpr sampler s(coord::normalized, filter::nearest, address::clamp_to_edge);
 
-    if (params.sdf_cascade_count > 0) {
-        float3 local_p = (pos - params.sdf_origins[0].xyz) / params.sdf_extents[0].xyz;
-        float3 uvw = local_p * 0.5 + 0.5;
+    if (params.sdf_cascade_count.x > 0) {
+        float3 uvw = (pos - params.sdf_origins[0].xyz) / params.sdf_extents[0].xyz;
         if (uvw.x >= 0 && uvw.x <= 1 && uvw.y >= 0 && uvw.y <= 1 && uvw.z >= 0 && uvw.z <= 1)
             return sdf0.sample(s, uvw).r;
     }
-    if (params.sdf_cascade_count > 1) {
-        float3 local_p = (pos - params.sdf_origins[1].xyz) / params.sdf_extents[1].xyz;
-        float3 uvw = local_p * 0.5 + 0.5;
+    if (params.sdf_cascade_count.x > 1) {
+        float3 uvw = (pos - params.sdf_origins[1].xyz) / params.sdf_extents[1].xyz;
         if (uvw.x >= 0 && uvw.x <= 1 && uvw.y >= 0 && uvw.y <= 1 && uvw.z >= 0 && uvw.z <= 1)
             return sdf1.sample(s, uvw).r;
     }
-    if (params.sdf_cascade_count > 2) {
-        float3 local_p = (pos - params.sdf_origins[2].xyz) / params.sdf_extents[2].xyz;
-        float3 uvw = local_p * 0.5 + 0.5;
+    if (params.sdf_cascade_count.x > 2) {
+        float3 uvw = (pos - params.sdf_origins[2].xyz) / params.sdf_extents[2].xyz;
         if (uvw.x >= 0 && uvw.x <= 1 && uvw.y >= 0 && uvw.y <= 1 && uvw.z >= 0 && uvw.z <= 1)
             return sdf2.sample(s, uvw).r;
     }
@@ -127,7 +128,7 @@ kernel void surfaceCacheIndirectTrace(
     // — every ray "hit" instantly and far hits resolved to the Phase-A 0.02
     // placeholder. DDGI-style band from the finest cascade voxel, 32 steps,
     // and a normal offset so tiles starting ON a surface don't self-hit.
-    float voxel0 = params.sdf_extents[0].x / max(float(params.sdf_resolutions[0]), 1.0f);
+    float voxel0 = params.sdf_extents[0].x / max(float(params.sdf_resolutions[0].x), 1.0f);
     float hitThreshold = max(voxel0 * 1.25f, 0.30f);
     float minStep = voxel0 * 0.25f;
     constexpr uint kMaxSDFSteps = 32;
@@ -136,17 +137,7 @@ kernel void surfaceCacheIndirectTrace(
     // texel, and the "transport" degenerates into self-feedback).
     float3 ray_origin = probe_pos + probe_normal * (hitThreshold + 0.05f);
     for (uint r = 0; r < rays; ++r) {
-        float2 seed = scTileRayXi(probe_idx, r, params.frame_index);
-        float r1 = seed.x;
-        float r2 = seed.y * 2.0 * 3.14159265;
-        float sin_t = sqrt(r1);
-        float cos_t = sqrt(1.0 - r1);
-        float3 local_dir = float3(cos_t * cos(r2), cos_t * sin(r2), sin_t);
-
-        float3 up = abs(probe_normal.y) < 0.999 ? float3(0,1,0) : float3(1,0,0);
-        float3 tangent = normalize(cross(up, probe_normal));
-        float3 bitangent = cross(probe_normal, tangent);
-        float3 ray_dir = normalize(tangent * local_dir.x + bitangent * local_dir.y + probe_normal * local_dir.z);
+        float3 ray_dir = scTileRayDirection(probe_idx, r, params.frame_index, probe_normal);
 
         float t = 0.0;
         bool hit = false;

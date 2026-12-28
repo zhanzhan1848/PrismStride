@@ -36,7 +36,7 @@ SAME Engine/Graphics/Metal/shaders/Lumen/SSGITemporal.metal Lumen/SSGITemporal.m
 SAME Engine/Graphics/Metal/shaders/Lumen/SSGITrace.metal Lumen/SSGITrace.metal
 DRIFT Engine/Graphics/Metal/shaders/Lumen/ScreenProbeTraceRays.metal Lumen/ScreenProbeTraceRays.metal
 TEST_ONLY - Lumen/SurfaceCacheCardCapture.metal
-DRIFT Engine/Graphics/Metal/shaders/Lumen/SurfaceCacheData.metal Lumen/SurfaceCacheData.metal
+SAME Engine/Graphics/Metal/shaders/Lumen/SurfaceCacheData.metal Lumen/SurfaceCacheData.metal
 SAME Engine/Graphics/Metal/shaders/Lumen/SurfaceCacheDilate.metal Lumen/SurfaceCacheDilate.metal
 SAME Engine/Graphics/Metal/shaders/Lumen/SurfaceCacheIndirectReconstruct.metal Lumen/SurfaceCacheIndirectReconstruct.metal
 SAME Engine/Graphics/Metal/shaders/Lumen/SurfaceCacheIndirectResolve.metal Lumen/SurfaceCacheIndirectResolve.metal

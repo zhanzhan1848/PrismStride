@@ -61,9 +61,7 @@ kernel void surfaceCacheIndirectResolve(
 
     if (tile_origin.x >= params.sc_params.atlas_size || tile_origin.y >= params.sc_params.atlas_size) return;
 
-    // C (plan §三.C): the tile receiver normal for the contract's orientation
-    // test — the captured card face must face the same side as the querying
-    // surface (two-sided walls have one card per side).
+    // The trace uses the receiver normal at the tile center to build its ray basis.
     const uint2 centerTexel = tile_origin + uint2(tile_size / 2u);
     const float3 tileNormal = octDecode(normal_atlas.read(centerTexel).rg);
 
@@ -99,6 +97,7 @@ kernel void surfaceCacheIndirectResolve(
             continue;
         }
 
+        const float3 dir = scTileRayDirection(probe_idx, r, params.frame_index, tileNormal);
         // 2026-09-11 Metal sync (C3.5 slice 1 parity): near AND far hits both
         // resolve through the atlas — the card lookup is position-based and
         // works at any distance. The old split sent every t≥0.25 m hit to a
@@ -120,7 +119,7 @@ kernel void surfaceCacheIndirectResolve(
                 for (uint ci = lookups[li].card_start;
                      ci < lookups[li].card_start + lookups[li].card_count; ++ci) {
                     float3 cand; float key;
-                    if (scQueryCardCandidate(cards[ci], hit_pos, tileNormal,
+                    if (scQueryCardCandidate(cards[ci], hit_pos, -dir,
                                              max(params.hit_band, 0.15f),
                                              depth_atlas, prev_lighting,
                                              float3(0.0f), cand, key)) {
@@ -130,9 +129,12 @@ kernel void surfaceCacheIndirectResolve(
             }
             if (!found) continue;   // WRC 计划 Stream B3: 查询失败 = 无测量（0.02 灰占位符删除）
         } else {
-            // Sky — [F0] 天空单一事实源收口：档位由 tile_sky_color 驱动
-            //（与探针路径同旋钮）；旧硬编码 float3(2.75,2.88,3.00)*0.4 删除。
+            // w=0 is the explicit constant-color override. Otherwise the RGB
+            // multiplier scales the same directional sky as DDGI and screen probes.
             radiance = params.tile_sky_color.rgb;
+            if (params.tile_sky_color.w > 0.5f) {
+                radiance *= giSkyBase(dir);
+            }
         }
 
         indirect += radiance;
@@ -176,7 +178,8 @@ kernel void surfaceCacheIndirectResolve(
             }
             float3 albedo = albedo_atlas.read(texel).rgb;
             float3 current = indirect * albedo;
-            if (hasHistory) {
+            // A warm slot can still contain an unmeasured tile after a stride change or reset.
+            if (tileWasValid && hasHistory) {
                 float3 prev = prev_indirect_out.read(texel).rgb;
                 current = mix(current, prev, tw);
             }

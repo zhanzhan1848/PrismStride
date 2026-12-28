@@ -778,7 +778,8 @@ void surface_cache_indirect_resolve()
 #endif
                 tileValid = 1.0;
             }
-        } else if (hasHistory) {
+        } else if (tileWasValid && hasHistory) {
+            // The first estimate for a staggered tile must not blend against a cleared slot.
             vec3 prev = texelFetch(prev_tile_grid, ivec2(probe_x, probe_y), 0).rgb;
             tileValue = mix(indirect, prev, tw);
 #ifdef PRIMAL_P1_TILE_EMA
@@ -844,7 +845,7 @@ void surface_cache_indirect_resolve()
 
             vec3 albedo = imageLoad(albedo_atlas, ivec2(texel)).rgb;
             vec3 current = indirect * albedo;
-            if (hasHistory) {
+            if (tileWasValid && hasHistory) {
                 vec3 prev = texelFetch(prev_indirect_out, ivec2(texel), 0).rgb;
                 current = mix(current, prev, tw);
             }

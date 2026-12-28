@@ -1333,7 +1333,7 @@ void main(StageInput input)
         }
         else
         {
-            if (hasHistory)
+            if (tileWasValid && hasHistory)
             {
                 float3 prev_1 = prev_tile_grid.Load(int3(int2(int(probe_x), int(probe_y)), 0)).xyz;
                 tileValue = lerp(indirect, prev_1, tw.xxx);
@@ -1409,7 +1409,7 @@ void main(StageInput input)
             }
             float3 albedo = albedo_atlas[int2(texel_1)].xyz;
             float3 current = indirect * albedo;
-            if (hasHistory)
+            if (tileWasValid && hasHistory)
             {
                 float3 prev_3 = prev_indirect_out.Load(int3(int2(texel_1), 0)).xyz;
                 current = lerp(current, prev_3, tw.xxx);

@@ -714,7 +714,7 @@ void RunResolve(RHIDeviceBase& device, const ResolveKernel& resolve, bool recon)
         for (u32 p = 0; p < grid * grid; ++p) {
             Pixel expected{};
             if (p == 0) expected = {one, half, quarter, one}; // cold measurement, then exact carry
-            if (i && p == 1) expected = {half, quarter, 0x3000, one}; // half weight against cleared history
+            if (i && p == 1) expected = {one, half, quarter, one}; // first measurement in a warm slot
             SC_REQUIRE(result.tiles[p] == (recon ? expected : tilePoison));
             SC_REQUIRE(result.aux[p] == expectedAux);
             expected[1] = 0; // only direct expansion applies albedo

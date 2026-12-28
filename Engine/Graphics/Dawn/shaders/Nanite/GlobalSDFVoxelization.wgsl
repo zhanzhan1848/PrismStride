@@ -25,7 +25,7 @@ struct CascadeUniforms {
     // res_x, res_y, res_z, num_instances. vec4<u32> keeps 16-byte uniform stride.
     params: vec4<u32>,
     // x = tiles per axis, y = compact workgroup list offset or zero,
-    // z = pair mode (0 normal, 1 build, 2 reuse), w = moving instance
+    // z = pair mode (0 normal, 1 build, 2 single, 3 multiple), w = single ID or moved bitset offset.
     tiles: vec4<u32>,
 };
 
@@ -225,15 +225,28 @@ fn voxelize_sdf(@builtin(global_invocation_id) local_tid: vec3<u32>) {
         let tile = tid / 4u;
         let cell = tile.x + axis * (tile.y + axis * tile.z);
         var cursor = voxel_tiles[cell];
-        let end = voxel_tiles[cell + 1u];
-        let base = 3u * (tid.x + resolution.x * (tid.y + resolution.y * tid.z));
+        var end = voxel_tiles[cell + 1u];
+        let base = 4u * (tid.x + resolution.x * (tid.y + resolution.y * tid.z));
         let build_pair = cascade.tiles.z == 1u;
         var second_dist = 1.0e6;
         var winner = 0xffffffffu;
+        var runner_up = 0xffffffffu;
         if (cascade.tiles.z == 2u) {
             // Remove the moving instance's old contribution, even for an empty tile.
             let other = select(0u, 1u, voxel_pairs[base + 2u] == cascade.tiles.w);
             min_dist = bitcast<f32>(voxel_pairs[base + other]);
+        } else if (cascade.tiles.z == 3u) {
+            let moving_end = voxel_tiles[cursor];
+            cursor += 1u;
+            // The first unchanged contributor is the exact static minimum.
+            // If both moved, the complete run list is still needed.
+            for (var k = 0u; k < 2u; k++) {
+                let owner = voxel_pairs[base + 2u + k];
+                if (owner < num_instances && (voxel_tiles[cascade.tiles.w + owner / 32u] & (1u << (owner % 32u))) != 0u) { continue; }
+                min_dist = bitcast<f32>(voxel_pairs[base + k]);
+                end = moving_end;
+                break;
+            }
         }
         while (cursor < end) {
             if (select(min_dist, second_dist, build_pair) <= 0.0) { break; }
@@ -243,8 +256,12 @@ fn voxelize_sdf(@builtin(global_invocation_id) local_tid: vec3<u32>) {
             let dist = instance_distance(i, voxel_pos, voxel_size, best, true, cursor + 2u, count);
             // Each instance contributes one run. Ties must survive removal of the winner.
             if (build_pair) {
-                if (dist < min_dist) { winner = i; }
-                second_dist = min(second_dist, max(min_dist, dist));
+                if (dist < second_dist) {
+                    let first = dist < min_dist;
+                    second_dist = select(dist, min_dist, first);
+                    runner_up = select(i, winner, first);
+                    if (first) { winner = i; }
+                }
             }
             min_dist = min(min_dist, dist);
             cursor += count + 2u;
@@ -253,6 +270,7 @@ fn voxelize_sdf(@builtin(global_invocation_id) local_tid: vec3<u32>) {
             voxel_pairs[base] = bitcast<u32>(min_dist);
             voxel_pairs[base + 1u] = bitcast<u32>(second_dist);
             voxel_pairs[base + 2u] = winner;
+            voxel_pairs[base + 3u] = runner_up;
         }
     }
 

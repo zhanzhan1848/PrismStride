@@ -910,7 +910,8 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
 // Only discard tiles outside the shader's expanded meshlet sphere. The shader
 // still performs both sphere tests and the original triangle walk per voxel.
 static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxelizationInput& input,
-                                        std::span<const InstanceData> previous, u32 moving, u32& tileOffset, u32& tileCount) {
+                                        std::span<const InstanceData> previous, u32 moving, std::span<const u32> movedMask,
+                                        u32& tileOffset, u32& tileCount) {
     constexpr u32 maxWords = 4u * 1024 * 1024; // Fall back to the full walk, never truncate.
     if (input.meshlets.empty() || input.cluster_meshlets.empty() || cascade.resolution > 128) return {};
     const u32 axis = (cascade.resolution + 3) / 4;
@@ -920,6 +921,7 @@ static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxe
         std::vector<u32> words;
         u32 instance = ~0u;
         u32 count_index{};
+        u32 moving_words{};
         bool dirty{};
     };
     std::vector<Tile> tiles(axis * axis * axis);
@@ -981,8 +983,12 @@ static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxe
 
     // A zero count means a full dispatch, including motion outside this grid.
     const bool single = tileCount && moving != ~0u;
-    const auto end = single ? moving + 1 : input.instances.size();
-    for (u32 i = single ? moving : 0; i < end; ++i) {
+    const bool multi = tileCount && !movedMask.empty();
+    if (multi) {
+        size += tileCount + static_cast<u32>(movedMask.size());
+        if (size > maxWords) return {};
+    }
+    const auto appendInstance = [&](u32 i) {
         const auto append = [&](Tile& tile, u32 id) {
             if (tileCount && !tile.dirty) return true;
             if (tile.instance != i) {
@@ -997,12 +1003,27 @@ static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxe
             ++tile.words[tile.count_index];
             return true;
         };
-        if (!visit(input.instances[i], append)) return {};
+        return visit(input.instances[i], append);
+    };
+    if (multi) {
+        // Put all movers first. Only voxels that lost both nearest
+        // contributors need the static suffix to find a replacement.
+        const auto moved = [&](u32 i) { return movedMask[i / 32] & (1u << (i % 32)); };
+        for (u32 i = 0; i < input.instances.size(); ++i)
+            if (moved(i) && !appendInstance(i)) return {};
+        for (auto& tile : tiles) tile.moving_words = static_cast<u32>(tile.words.size());
+        for (u32 i = 0; i < input.instances.size(); ++i)
+            if (!moved(i) && !appendInstance(i)) return {};
+    } else {
+        const auto end = single ? moving + 1 : input.instances.size();
+        for (u32 i = single ? moving : 0; i < end; ++i)
+            if (!appendInstance(i)) return {};
     }
     std::vector<u32> table(tiles.size() + 1);
     table.reserve(size);
     for (size_t i = 0; i < tiles.size(); ++i) {
         table[i] = static_cast<u32>(table.size());
+        if (multi && tiles[i].dirty) table.push_back(table[i] + 1 + tiles[i].moving_words);
         table.insert(table.end(), tiles[i].words.begin(), tiles[i].words.end());
     }
     table[tiles.size()] = static_cast<u32>(table.size());
@@ -1010,6 +1031,7 @@ static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxe
         tileOffset = static_cast<u32>(table.size());
         for (u32 i = 0; i < tiles.size(); ++i)
             if (tiles[i].dirty) table.push_back(i);
+        if (multi) table.insert(table.end(), movedMask.begin(), movedMask.end());
     }
     return table;
 }
@@ -1020,7 +1042,8 @@ rhi::ResourceHandle GlobalSDF::CreateNearestPairs(u32 resolution) {
     desc.type = rhi::BufferType::Structured;
     desc.usage = desc.memoryUsage = rhi::GPUMemoryUsage::Static;
     desc.bindFlags = u32(rhi::BufferUsageFlags::Storage);
-    desc.size = u64(resolution) * resolution * resolution * 3 * sizeof(u32);
+    // Two distances and their distinct 32-bit instance indices per voxel.
+    desc.size = u64(resolution) * resolution * resolution * 4 * sizeof(u32);
     return device_->CreateBuffer(desc);
 }
 
@@ -1032,12 +1055,21 @@ GlobalSDF::VoxelDispatch GlobalSDF::UploadVoxelTiles(VoxelizationSlot& slot, con
     if (input.snapshot && bindings.meshlet_revision && bindings.meshlet_revision == input.meshlet_revision)
         previous = input.snapshot->PreviousTransforms(bindings.pose);
     VoxelDispatch dispatch{(cascade.resolution + 3) / 4};
-    if (previous.size() == 1 && bindings.pairs_valid) {
-        const u32 moving = input.snapshot->ChangedInstances().front().first;
-        if (bindings.moving_instance == ~0u || bindings.moving_instance == moving)
-            dispatch.moving_instance = moving;
+    auto& mask = bindings.moved_mask;
+    if (!previous.empty() && bindings.pairs_valid) {
+        const u32 first = input.snapshot->ChangedInstances().front().first;
+        if (previous.size() == 1 && mask.empty() &&
+            (bindings.moving_instance == ~0u || bindings.moving_instance == first)) {
+            dispatch.moving_instance = first;
+        } else {
+            if (mask.empty()) mask.resize((input.instances.size() + 31) / 32);
+            const auto mark = [&](u32 i) { mask[i / 32] |= 1u << (i % 32); };
+            if (bindings.moving_instance != ~0u) mark(bindings.moving_instance);
+            for (const auto& range : input.snapshot->ChangedInstances())
+                for (u32 i = range.first; i < range.first + range.count; ++i) mark(i);
+        }
     }
-    const auto table = BuildVoxelTiles(cascade, input, previous, dispatch.moving_instance,
+    const auto table = BuildVoxelTiles(cascade, input, previous, dispatch.moving_instance, mask,
                                        dispatch.tile_offset, dispatch.tile_count);
     if (table.empty()) return {};
     if (!dispatch.tile_count && input.track_motion) {
@@ -1047,6 +1079,8 @@ GlobalSDF::VoxelDispatch GlobalSDF::UploadVoxelTiles(VoxelizationSlot& slot, con
         dispatch.moving_instance = ~0u;
     } else if (dispatch.tile_count && dispatch.moving_instance != ~0u) {
         dispatch.pairs = PairMode::Reuse;
+    } else if (dispatch.tile_count && !mask.empty()) {
+        dispatch.pairs = PairMode::Multi;
     }
     if (slot.tile_capacity < table.size()) {
         rhi::BufferDesc desc{};
@@ -1071,7 +1105,8 @@ GlobalSDF::VoxelDispatch GlobalSDF::UploadVoxelTiles(VoxelizationSlot& slot, con
     if (dispatch.tile_count && std::getenv("PRIMAL_PRESENT_DIAG"))
         PRIMAL_LOG_STREAM(Info, "Render") << "[GlobalSDF] cascade=" << cascade.cascade_index
             << " motion_groups=" << dispatch.tile_count << "/" << dispatch.axis * dispatch.axis * dispatch.axis
-            << " reuse=" << (dispatch.pairs == PairMode::Reuse) << " tile_words=" << table.size();
+            << " reuse=" << (dispatch.pairs == PairMode::Reuse) << " tile_words=" << table.size()
+            << " multi=" << (dispatch.pairs == PairMode::Multi);
     return dispatch;
 }
 
@@ -1166,7 +1201,8 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
             mapped->tile_axis = dispatch.axis;
             mapped->tile_offset = dispatch.tile_offset;
             mapped->pair_mode = static_cast<u32>(dispatch.pairs);
-            mapped->moving_instance = dispatch.moving_instance;
+            mapped->moving_instance = dispatch.pairs == PairMode::Multi
+                ? dispatch.tile_offset + dispatch.tile_count : dispatch.moving_instance;
             device_->UnmapBuffer(slot.uniforms);
         } else {
             static bool logMapFail = false;
@@ -1269,6 +1305,7 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
         bindings.meshlet_revision = input.meshlet_revision;
         bindings.pairs_valid = dispatch.pairs != PairMode::Off;
         bindings.moving_instance = dispatch.moving_instance;
+        if (dispatch.pairs != PairMode::Multi) bindings.moved_mask.clear();
     }
     if (mipsReady && lumencompare::enabled && lumencompare::Selected("GlobalSDF.Volume")) {
         for (u32 level = 0; level <= cascade.mip_count; ++level) {

@@ -63,8 +63,8 @@ struct CascadeUniforms {
     uint     num_instances;    // offset 28
     uint     tile_axis;        // offset 32, zero for full walk
     uint     tile_offset;      // offset 36: compact workgroup list, or zero
-    uint     pair_mode;        // offset 40: 0 normal, 1 build pair, 2 reuse pair
-    uint     moving_instance;  // offset 44
+    uint     pair_mode;        // offset 40: 0 normal, 1 build pair, 2 single, 3 multiple
+    uint     moving_instance;  // offset 44: single ID or offset of moved bitset
 };
 
 // ============================================================================
@@ -163,9 +163,9 @@ kernel void voxelize_sdf(
     // sentinel (1e9) — 1e10 aliased with it and sparse regions read as miss.
     float minDist = 1e6f;
     float secondDist = 1e6f;
-    uint winner = 0xffffffffu;
+    uint winner = 0xffffffffu, runnerUp = 0xffffffffu;
     const bool buildPair = cascade.pair_mode == 1u;
-    const uint base = 3u * (tid.x + resolution.x * (tid.y + resolution.y * tid.z));
+    const uint base = 4u * (tid.x + resolution.x * (tid.y + resolution.y * tid.z));
 
     uint cursor = 0, end = numInstances;
     if (axis) {
@@ -177,6 +177,17 @@ kernel void voxelize_sdf(
             // Remove the moving instance's old contribution, even for an empty tile.
             const uint other = voxel_pairs[base + 2u] == cascade.moving_instance ? 1u : 0u;
             minDist = as_type<float>(voxel_pairs[base + other]);
+        } else if (cascade.pair_mode == 3u) {
+            const uint movingEnd = voxel_tiles[cursor++];
+            // The first unchanged contributor is the exact static minimum.
+            // If both moved, the complete run list is still needed.
+            for (uint k = 0; k < 2; ++k) {
+                const uint owner = voxel_pairs[base + 2u + k];
+                if (owner < numInstances && (voxel_tiles[cascade.moving_instance + owner / 32u] & (1u << (owner % 32u)))) continue;
+                minDist = as_type<float>(voxel_pairs[base + k]);
+                end = movingEnd;
+                break;
+            }
         }
     }
     while (cursor < end) {
@@ -255,8 +266,12 @@ kernel void voxelize_sdf(
         }
         // Each instance contributes one run. Ties must survive removal of the winner.
         if (buildPair) {
-            if (instanceDist < minDist) winner = instIdx;
-            secondDist = min(secondDist, max(minDist, instanceDist));
+            if (instanceDist < secondDist) {
+                const bool first = instanceDist < minDist;
+                secondDist = first ? minDist : instanceDist;
+                runnerUp = first ? winner : instIdx;
+                if (first) winner = instIdx;
+            }
         }
         minDist = min(minDist, instanceDist);
     }
@@ -264,6 +279,7 @@ kernel void voxelize_sdf(
         voxel_pairs[base] = as_type<uint>(minDist);
         voxel_pairs[base + 1u] = as_type<uint>(secondDist);
         voxel_pairs[base + 2u] = winner;
+        voxel_pairs[base + 3u] = runnerUp;
     }
 
     sdf_output.write(float4(minDist, 0.0f, 0.0f, 0.0f), tid);

@@ -1168,7 +1168,6 @@ private:
     // --- Static Entity → RenderScene bridge (Phase 3e) ---
     id::id_type RegisterMeshPart(id::id_type geometry, const id::id_type* textures, u32 texture_count,
                                  bool requireTextures);
-    bool UpdateMeshPartTextures(id::id_type entity, const id::id_type textures[3]);
     std::unordered_map<id::id_type, std::vector<id::id_type>> mesh_parts_by_owner_;
     std::shared_ptr<const ray_geometry::SceneBVH> play_camera_collision_;
     std::vector<id::id_type> static_entity_ids_;

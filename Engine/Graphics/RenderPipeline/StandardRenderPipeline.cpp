@@ -5333,10 +5333,50 @@ id::id_type StandardRenderPipeline::RegisterMeshPart(id::id_type geometry_conten
 }
 
 bool StandardRenderPipeline::UpdateMeshEntityTextures(id::id_type eid, const id::id_type textureIds[3]) {
-    if (!UpdateMeshPartTextures(eid, textureIds)) return false;
-    if (auto parts = mesh_parts_by_owner_.find(eid); parts != mesh_parts_by_owner_.end())
-        for (auto child : parts->second)
-            if (!UpdateMeshPartTextures(child, textureIds)) return false;
+    if (!forward_renderer_) return false;
+    // The batch counts owners. A rejected owner must keep its previous bindings
+    // on every primitive, including the Forward descriptors and the ECS.
+    struct Part {
+        game_entity::entity entity;
+        u32 slot;
+        u32 material;
+    };
+    const auto group = mesh_parts_by_owner_.find(eid);
+    std::vector<Part> parts;
+    parts.reserve(group == mesh_parts_by_owner_.end() ? 1 : 1 + group->second.size());
+    auto collect = [&](id::id_type id) {
+        game_entity::entity entity{game_entity::entity_id{id}};
+        if (!game_entity::entity_exists(entity.get_id()) || !entity.Has<component::Material>()) return false;
+        const auto slot = forward_renderer_->FindMeshSlot(id);
+        if (slot == u32_invalid_id) return false;
+        parts.push_back({entity, slot, 0});
+        return true;
+    };
+    if (!collect(eid)) return false;
+    if (group != mesh_parts_by_owner_.end())
+        for (auto child : group->second)
+            if (!collect(child)) return false;
+
+    auto& draw = nanite::GPUDrivenDrawPipeline::Get();
+    const std::array textures{textureIds[0], textureIds[1], textureIds[2]};
+    const bool textured = textures != std::array{id::invalid_id, id::invalid_id, id::invalid_id};
+    if (draw.IsInitialized()) {
+        for (auto& part : parts) {
+            const auto* info = forward_renderer_->GetMeshInfo(part.slot);
+            auto surface = UsesWorldSurfaceMaterials() ? content::get_mesh_surface(info->meshEntityId) : nullptr;
+            const bool needsMaterial = textured || surface;
+            part.material = draw.RegisterContentMaterial(textures, std::move(surface), info->hasTangentFrame);
+            if (part.material == id::invalid_id || (!part.material && needsMaterial)) return false;
+        }
+    }
+    for (auto& part : parts) {
+        forward_renderer_->ReplaceMeshTexturesAtSlot(part.slot, textureIds, part.material);
+        auto mat = part.entity.Get<component::Material>();
+        mat.set_albedo_texture(textureIds[0]);
+        mat.set_normal_texture(textureIds[1]);
+        mat.set_orm_texture(textureIds[2]);
+    }
+    if (scene_snapshot_) scene_snapshot_->MarkFullRebuild();
     return true;
 }
 
@@ -5393,32 +5433,6 @@ float StandardRenderPipeline::TracePlayCameraCollision(const float* origin, cons
         ray_geometry::Trace(*play_camera_collision_, origin, direction, 0.01f, distance, hit) == 1)
         return hit.t;
     return distance;
-}
-
-bool StandardRenderPipeline::UpdateMeshPartTextures(id::id_type eid, const id::id_type textureIds[3]) {
-    game_entity::entity entity{game_entity::entity_id{eid}};
-    if (!forward_renderer_ || !game_entity::entity_exists(entity.get_id()) ||
-        !entity.Has<component::Material>()) return false;
-    const u32 slot = forward_renderer_->ReplaceMeshTextures(eid, textureIds);
-    if (slot == u32_invalid_id) return false;
-    auto mat = entity.Get<component::Material>();
-    auto* info = forward_renderer_->GetMeshInfoMutable(slot);
-    auto& draw = nanite::GPUDrivenDrawPipeline::Get();
-    const auto next = draw.RegisterContentMaterial({textureIds[0], textureIds[1], textureIds[2]},
-        UsesWorldSurfaceMaterials() ? content::get_mesh_surface(info->meshEntityId) : nullptr,
-        info->hasTangentFrame);
-    if (next == id::invalid_id) {
-        const id::id_type previous[]{mat.albedo_texture(), mat.normal_texture(), mat.orm_texture()};
-        forward_renderer_->ReplaceMeshTextures(eid, previous);
-        return false;
-    }
-    info->gpuMaterialId = next;
-    mat.set_albedo_texture(textureIds[0]);
-    mat.set_normal_texture(textureIds[1]);
-    mat.set_orm_texture(textureIds[2]);
-    // The proxy count stays constant when refining an existing material.
-    if (scene_snapshot_) scene_snapshot_->MarkFullRebuild();
-    return true;
 }
 
 void StandardRenderPipeline::UnregisterMeshEntity(id::id_type entity_id) {

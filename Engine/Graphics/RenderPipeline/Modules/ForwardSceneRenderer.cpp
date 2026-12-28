@@ -2354,15 +2354,17 @@ void ForwardSceneRenderer::UpdateMaterialSet(DescriptorSetHandle matSet, Resourc
     UpdateDesc(device_, matSet, params, 4);
 }
 
-u32 ForwardSceneRenderer::ReplaceMeshTextures(id::id_type eid, const id::id_type ids[3]) {
+u32 ForwardSceneRenderer::FindMeshSlot(id::id_type eid) const {
     const auto found = mesh_id_to_index_.find(eid);
-    if (found == mesh_id_to_index_.end()) return u32_invalid_id;
-    const u32 slot = found->second;
+    return found == mesh_id_to_index_.end() ? u32_invalid_id : found->second;
+}
+
+void ForwardSceneRenderer::ReplaceMeshTexturesAtSlot(u32 slot, const id::id_type ids[3], u32 gpuMaterialId) {
     const auto offset = slot * 3;
     WriteMaterialTextures(material_ds_[slot], ids[0], ids[1], ids[2],
                           material_textures_[offset], material_textures_[offset + 1], material_textures_[offset + 2]);
     albedo_flags_[slot] = content::get_texture_flags(ids[0]);
-    return slot;
+    mesh_infos_[slot].gpuMaterialId = gpuMaterialId;
 }
 
 u32 ForwardSceneRenderer::RegisterMeshResource(id::id_type geometry_content_id,

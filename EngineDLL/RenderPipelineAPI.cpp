@@ -428,7 +428,13 @@ EDITOR_INTERFACE u32 PipelineAssignMeshTextureBatch(const u32* entities, const u
     p->GetDevice()->WaitIdle();
     for (u32 i = 0; i < count; ++i) {
         const auto* ids = textureIds + size_t(i) * 3;
-        const id::id_type textures[] = {id::id_type(ids[0]), id::id_type(ids[1]), id::id_type(ids[2])};
+        id::id_type textures[3];
+        for (size_t role = 0; role < 3; ++role) {
+            if (ids[role] > id::invalid_id) return i;
+            textures[role] = static_cast<id::id_type>(ids[role]);
+            if (textures[role] != id::invalid_id &&
+                content::get_rhi_texture_handle(textures[role]) == rhi::handles::INVALID_RESOURCE) return i;
+        }
         if (!p->UpdateMeshEntityTextures(entities[i], textures)) return i;
     }
     return count;

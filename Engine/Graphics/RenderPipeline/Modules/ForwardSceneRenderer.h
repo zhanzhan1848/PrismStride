@@ -165,8 +165,9 @@ public:
                              id::id_type orm_texture_id,
                              id::id_type entity_id = id::invalid_id);
     void UnregisterMeshResource(u32 slot_index);
-    // Caller synchronizes previous draws before updating descriptors in place.
-    u32 ReplaceMeshTextures(id::id_type eid, const id::id_type ids[3]);
+    u32 FindMeshSlot(id::id_type eid) const;
+    // Caller synchronizes previous draws and resolves every slot before publication.
+    void ReplaceMeshTexturesAtSlot(u32 slot, const id::id_type ids[3], u32 gpuMaterialId);
     void SetSpriteDrawLimit(u32 limit) { sprite_draw_limit_ = limit; last_omitted_sprites_ = 0; }
     u32 OmittedSprites() const { return last_omitted_sprites_; }
 

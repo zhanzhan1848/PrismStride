@@ -1760,7 +1760,9 @@ void LumenDDGIPass::CreatePipelines() {
             const char* sharedRelocEnv = std::getenv("PRIMAL_SDF_SHARED_RELOC");
             const bool sharedReloc = (sharedRelocEnv && std::strcmp(sharedRelocEnv, "1") == 0);
             const char* fastBvhEnv = std::getenv("PRIMAL_DDGI_FAST_BVH");
-            const bool fastBvh = (measured_geometry_requested_ && fastBvhEnv && std::strcmp(fastBvhEnv, "1") == 0);
+            // Temporary default ON on Vulkan measured-geometry path (PRIMAL_DDGI_FAST_BVH=0 rolls back).
+            const bool fastBvh = (measured_geometry_requested_ &&
+                                  !(fastBvhEnv && std::strcmp(fastBvhEnv, "0") == 0));
             const bool aabbClip = (!measured_geometry_requested_ && IsSDFAabbClipRequested());
             if (fastBvh) {
                 const std::string candidate = sharedReloc

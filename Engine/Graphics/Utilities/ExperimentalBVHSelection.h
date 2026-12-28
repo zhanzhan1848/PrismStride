@@ -33,8 +33,24 @@ inline std::optional<BvhImpl> SelectExperimentalBvhImpl() {
         return BvhImpl::Median;
     }
     const char* legacy = std::getenv("PRIMAL_EXPERIMENT_ENV_SAH");
-    if (legacy && std::strcmp(legacy, "1") == 0) return BvhImpl::Sah12;
-    return BvhImpl::Median;
+    if (legacy) {
+        if (std::strcmp(legacy, "1") == 0) return BvhImpl::Sah12;
+        if (std::strcmp(legacy, "0") == 0) return BvhImpl::Median;
+    }
+    // Preserve compatibility when an explicit EnvironmentVisibility experiment
+    // that conflicts with experimental BVH is requested without specifying impl.
+    auto envEq1 = [](const char* name) {
+        const char* v = std::getenv(name);
+        return v && std::strcmp(v, "1") == 0;
+    };
+    const char* envWg = std::getenv("PRIMAL_ENV_TRACE_WORKGROUP");
+    if (envEq1("PRIMAL_ENV_SDF_HYBRID") || envEq1("PRIMAL_ENV_CROSS_RAY_PAIR") ||
+        (envWg && std::strcmp(envWg, "0") != 0)) {
+        return BvhImpl::Median;
+    }
+    // Temporary default: 12-bin SAH (PRIMAL_GEOMETRY_BVH_IMPL=median or
+    // PRIMAL_EXPERIMENT_ENV_SAH=0 rolls back to Median).
+    return BvhImpl::Sah12;
 }
 
 inline bool ExperimentalBVHRequested() {

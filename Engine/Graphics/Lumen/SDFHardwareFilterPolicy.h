@@ -8,11 +8,16 @@
 
 namespace primal::graphics::lumen {
 
+// P9B-1: temporary default ON on Vulkan R16_Float / R16_UNorm offline SDFs.
+// Explicit PRIMAL_SDF_HW_LINEAR=0 or PRIMAL_SDF_SW_TRILINEAR=1 rolls back;
+// CanHardwareLinearFilterSDF() still fail-closes on R32_Float dynamic cascades
+// and devices lacking linear 3D format support.
 inline bool IsSDFHwLinearRequested() {
     const char* sw = std::getenv("PRIMAL_SDF_SW_TRILINEAR");
     if (sw && std::strcmp(sw, "1") == 0) return false;
     const char* hw = std::getenv("PRIMAL_SDF_HW_LINEAR");
-    return hw && std::strcmp(hw, "1") == 0;
+    if (hw && std::strcmp(hw, "0") == 0) return false;
+    return true;
 }
 
 inline bool IsSDFHwLinearForcedUnavailable() {
@@ -20,10 +25,12 @@ inline bool IsSDFHwLinearForcedUnavailable() {
     return forceNo && std::strcmp(forceNo, "1") == 0;
 }
 
-// P9C-1: opt-in single-cascade offline SDF AABB entry/exit ray clipping.
+// P9C-1: temporary default ON for single-cascade offline SDF AABB entry/exit
+// ray clipping (PRIMAL_SDF_AABB_CLIP=0 rolls back).
 inline bool IsSDFAabbClipRequested() {
     const char* clip = std::getenv("PRIMAL_SDF_AABB_CLIP");
-    return clip && std::strcmp(clip, "1") == 0;
+    if (clip && std::strcmp(clip, "0") == 0) return false;
+    return true;
 }
 
 // P9B-1: allow hardware linear 3D filtering only on Vulkan scalar R16_Float

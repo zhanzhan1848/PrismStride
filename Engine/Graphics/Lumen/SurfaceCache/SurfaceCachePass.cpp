@@ -2187,9 +2187,11 @@ void SurfaceCachePass::CreateDescriptorSetLayouts() {
         boundary_consumer_requested_=boundary_continuous_requested_ || (geometry_first_requested_ && boundaryConsumer && std::strcmp(boundaryConsumer,"1")==0);
         const char* fastResolveEnv = std::getenv("PRIMAL_SC_FAST_RESOLVE");
         const char* wgStrideEnv = std::getenv("PRIMAL_SC_WG_STRIDE");
+        // Temporary default ON on Vulkan (PRIMAL_SC_FAST_RESOLVE=0 rolls back;
+        // auto-bypassed for geometry-first / P1 EMA / boundary-consumer paths).
         sc_fast_resolve_requested_ = (device_->GetPlatform() == RHIPlatform::Vulkan) &&
             !geometry_first_requested_ && !p1_tile_ema_ && !boundary_consumer_requested_ &&
-            fastResolveEnv && std::strcmp(fastResolveEnv, "1") == 0;
+            !(fastResolveEnv && std::strcmp(fastResolveEnv, "0") == 0);
         sc_wg_stride_requested_ = (device_->GetPlatform() == RHIPlatform::Vulkan) &&
             !geometry_first_requested_ && !p1_tile_ema_ && !boundary_consumer_requested_ &&
             wgStrideEnv && std::strcmp(wgStrideEnv, "1") == 0;

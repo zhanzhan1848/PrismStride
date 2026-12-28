@@ -135,8 +135,8 @@ namespace prism::ui
         RebuildBindings();
     }
 
-    const std::string& UiRuntime::EffectiveProp(const UiNode& node, const std::string& key,
-                                                const std::string& def) const
+    std::string UiRuntime::EffectiveProp(const UiNode& node, const std::string& key,
+                                         std::string_view def) const
     {
         // 1) 绑定覆盖 2) 节点自身（含实例局部覆盖）3) 主题 role 4) def
         auto oit = overrides_.find(node.id);
@@ -153,7 +153,7 @@ namespace prism::ui
             if (const std::string* themed = TryThemeRoleProp(theme_, node.type, key))
                 return *themed;
         }
-        return node.Prop(key, def);
+        return std::string(def);
     }
 
     void UiRuntime::SetTheme(UiTheme theme)

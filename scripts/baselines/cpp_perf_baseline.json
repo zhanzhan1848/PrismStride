@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "platform": "Darwin-arm64",
+  "build_dir": "Darwin/DiagProfile",
+  "targets": [
+    {
+      "name": "HashBenchmark",
+      "status": "OK",
+      "median_ms": 15.06,
+      "peak_rss_mb": 4.97,
+      "delta_pct": null,
+      "runs": 3
+    },
+    {
+      "name": "UnitWorldLightGrid",
+      "status": "OK",
+      "median_ms": 32.95,
+      "peak_rss_mb": 5.94,
+      "delta_pct": null,
+      "runs": 3
+    },
+    {
+      "name": "TestNaniteStreamingManager",
+      "status": "OK",
+      "median_ms": 14.68,
+      "peak_rss_mb": 122.17,
+      "delta_pct": null,
+      "runs": 3
+    },
+    {
+      "name": "TestParticles",
+      "status": "OK",
+      "median_ms": 6.19,
+      "peak_rss_mb": 6.73,
+      "delta_pct": null,
+      "runs": 3
+    },
+    {
+      "name": "UnitTestAnimationRuntime",
+      "status": "OK",
+      "median_ms": 7.59,
+      "peak_rss_mb": 7.64,
+      "delta_pct": null,
+      "runs": 3
+    },
+    {
+      "name": "UnitTestUiRuntime",
+      "status": "OK",
+      "median_ms": 14.97,
+      "peak_rss_mb": 2.84,
+      "delta_pct": null,
+      "runs": 3
+    },
+    {
+      "name": "UnitVTStreamingQueue",
+      "status": "OK",
+      "median_ms": 7.32,
+      "peak_rss_mb": 6.91,
+      "delta_pct": null,
+      "runs": 3
+    },
+    {
+      "name": "StandaloneRHI_MultiThreadedCommandGenerator_Test",
+      "status": "OK",
+      "median_ms": 15.72,
+      "peak_rss_mb": 13.56,
+      "delta_pct": null,
+      "runs": 3
+    },
+    {
+      "name": "StandaloneRHI_Allocator_Test",
+      "status": "OK",
+      "median_ms": 8.27,
+      "peak_rss_mb": 6.98,
+      "delta_pct": null,
+      "runs": 3
+    }
+  ]
+}

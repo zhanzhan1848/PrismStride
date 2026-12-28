@@ -50,8 +50,8 @@ namespace prism::ui
         std::vector<UiBinding> bindings;    ///< S1 仅保真往返；求值见 T2.1
         std::vector<UiNode> children;
 
-        /// 取属性字符串；缺省返回 def。
-        const std::string& Prop(const std::string& key, const std::string& def) const;
+        /// 取属性字符串；缺省返回 def（按值返回，避免绑定字面量临时对象产生悬垂引用）。
+        std::string Prop(const std::string& key, std::string_view def) const;
         bool HasProp(const std::string& key) const { return properties.find(key) != properties.end(); }
     };
 

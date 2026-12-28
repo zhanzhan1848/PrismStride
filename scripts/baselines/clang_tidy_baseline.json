@@ -1,0 +1,290 @@
+{
+  "schema_version": 1,
+  "description": "Ratchet baseline for C++ clang-tidy copy/performance checks. Only allowed to shrink; never add regressions.",
+  "scanned_tus": 400,
+  "total_warnings": 61,
+  "entries": [
+    {
+      "file": "Engine/Animation/AnimGltf.cpp",
+      "check": "performance-inefficient-vector-operation",
+      "message": "'push_back' is called inside a loop; consider pre-allocating the container capacity before the loop",
+      "count": 1
+    },
+    {
+      "file": "Engine/Components/ScriptFilesystem.cpp",
+      "check": "performance-move-const-arg",
+      "message": "std::move of the const variable 'data' has no effect; remove std::move() or make the variable non-const",
+      "count": 1
+    },
+    {
+      "file": "Engine/Components/ScriptFilesystem.cpp",
+      "check": "performance-unnecessary-copy-initialization",
+      "message": "the variable 'path' is copy-constructed from a const reference but is only used as const reference; consider making it a const reference",
+      "count": 1
+    },
+    {
+      "file": "Engine/Content/AsyncResourceLoader.cpp",
+      "check": "performance-unnecessary-value-param",
+      "message": "the parameter 'complete_callback' is copied for each invocation but only used as a const reference; consider making it a const reference",
+      "count": 2
+    },
+    {
+      "file": "Engine/Content/AsyncResourceLoader.cpp",
+      "check": "performance-unnecessary-value-param",
+      "message": "the parameter 'progress_callback' is copied for each invocation but only used as a const reference; consider making it a const reference",
+      "count": 1
+    },
+    {
+      "file": "Engine/Content/ContentLoaderMac.cpp",
+      "check": "performance-unnecessary-value-param",
+      "message": "the parameter 'path' is copied for each invocation but only used as a const reference; consider making it a const reference",
+      "count": 1
+    },
+    {
+      "file": "Engine/Content/ContentToEngine.cpp",
+      "check": "performance-unnecessary-value-param",
+      "message": "the parameter 'callback' is copied for each invocation but only used as a const reference; consider making it a const reference",
+      "count": 1
+    },
+    {
+      "file": "Engine/Content/tiny_obj_loader.h",
+      "check": "performance-unnecessary-copy-initialization",
+      "message": "local copy 'filepath' of the variable 'matId' is never modified; consider avoiding the copy",
+      "count": 1
+    },
+    {
+      "file": "Engine/Gameplay/GameplayRuntime.cpp",
+      "check": "performance-unnecessary-copy-initialization",
+      "message": "local copy 'captured' of the variable 'name' is never modified; consider avoiding the copy",
+      "count": 1
+    },
+    {
+      "file": "Engine/Graphics/Lumen/DDGI/LumenDDGIPassIO.cpp",
+      "check": "performance-inefficient-string-concatenation",
+      "message": "string concatenation results in allocation of unnecessary temporary strings; consider using 'operator+=' or 'string::append()' instead",
+      "count": 1
+    },
+    {
+      "file": "Engine/Graphics/Lumen/StaticProbe/StaticProbeBaker.cpp",
+      "check": "performance-unnecessary-copy-initialization",
+      "message": "local copy 'bvh_ref' of the variable 'bvh' is never modified; consider avoiding the copy",
+      "count": 1
+    },
+    {
+      "file": "Engine/Graphics/Lumen/SurfaceCache/BoundaryMixedIndex.h",
+      "check": "performance-inefficient-vector-operation",
+      "message": "'push_back' is called inside a loop; consider pre-allocating the container capacity before the loop",
+      "count": 1
+    },
+    {
+      "file": "Engine/Graphics/Lumen/SurfaceCache/SurfaceCachePass.cpp",
+      "check": "performance-inefficient-vector-operation",
+      "message": "'push_back' is called inside a loop; consider pre-allocating the container capacity before the loop",
+      "count": 1
+    },
+    {
+      "file": "Engine/Graphics/Nanite/GPUMaterialRegistry.cpp",
+      "check": "performance-inefficient-vector-operation",
+      "message": "'push_back' is called inside a loop; consider pre-allocating the container capacity before the loop",
+      "count": 1
+    },
+    {
+      "file": "Engine/Graphics/Nanite/GlobalSDF.cpp",
+      "check": "performance-unnecessary-value-param",
+      "message": "the parameter 'sdf_fn' is copied for each invocation but only used as a const reference; consider making it a const reference",
+      "count": 1
+    },
+    {
+      "file": "Engine/Graphics/Nanite/MaterialDataBuilder.cpp",
+      "check": "performance-unnecessary-value-param",
+      "message": "the parameter 'getter' is copied for each invocation but only used as a const reference; consider making it a const reference",
+      "count": 1
+    },
+    {
+      "file": "Engine/Graphics/RHI/Core/P2GeometryPagePool.cpp",
+      "check": "performance-move-const-arg",
+      "message": "std::move of the variable 'cfg' of the trivially-copyable type 'PoolConfig' has no effect; remove std::move()",
+      "count": 1
+    },
+    {
+      "file": "Engine/Graphics/RHI/Core/P2GeometryPagePool.cpp",
+      "check": "performance-move-const-arg",
+      "message": "std::move of the variable 'config' of the trivially-copyable type 'PoolConfig' has no effect; remove std::move()",
+      "count": 1
+    },
+    {
+      "file": "Engine/Graphics/RHI/Core/RHIMemoryPool.cpp",
+      "check": "performance-move-const-arg",
+      "message": "std::move of the expression of the trivially-copyable type 'MemoryPoolDesc' has no effect; remove std::move()",
+      "count": 1
+    },
+    {
+      "file": "Engine/Graphics/RHI/Core/RHIMemoryPool.h",
+      "check": "performance-move-const-arg",
+      "message": "std::move of the expression of the trivially-copyable type 'MemoryPoolDesc' has no effect; remove std::move()",
+      "count": 1
+    },
+    {
+      "file": "Engine/Graphics/RHI/Core/RHIMpscQueue.cpp",
+      "check": "performance-move-const-arg",
+      "message": "std::move of the expression of the trivially-copyable type 'QueueConfig' has no effect; remove std::move()",
+      "count": 1
+    },
+    {
+      "file": "Engine/Graphics/RHI/Core/RHIMpscQueue.h",
+      "check": "performance-move-const-arg",
+      "message": "std::move of the expression of the trivially-copyable type 'QueueConfig' has no effect; remove std::move()",
+      "count": 1
+    },
+    {
+      "file": "Engine/Graphics/RHI/Platforms/Metal/MetalBuffer.cpp",
+      "check": "bugprone-use-after-move",
+      "message": "'other' used after it was moved",
+      "count": 7
+    },
+    {
+      "file": "Engine/Graphics/RHI/Platforms/Metal/MetalTexture.cpp",
+      "check": "bugprone-use-after-move",
+      "message": "'other' used after it was moved",
+      "count": 4
+    },
+    {
+      "file": "Engine/Graphics/RHI/Systems/RenderSystem.cpp",
+      "check": "performance-unnecessary-value-param",
+      "message": "the parameter 'materialInstance' is copied for each invocation but only used as a const reference; consider making it a const reference",
+      "count": 1
+    },
+    {
+      "file": "Engine/Graphics/RenderGraph/RenderGraph.h",
+      "check": "performance-unnecessary-value-param",
+      "message": "the parameter 'execute' is copied for each invocation but only used as a const reference; consider making it a const reference",
+      "count": 1
+    },
+    {
+      "file": "Engine/Graphics/RenderGraph/RenderGraph.h",
+      "check": "performance-unnecessary-value-param",
+      "message": "the parameter 'setup' is copied for each invocation but only used as a const reference; consider making it a const reference",
+      "count": 1
+    },
+    {
+      "file": "Engine/Graphics/RenderGraph/RenderGraphPass.h",
+      "check": "performance-unnecessary-value-param",
+      "message": "parameter 'execute' is passed by value and only copied once; consider moving it to avoid unnecessary copies",
+      "count": 1
+    },
+    {
+      "file": "Engine/Graphics/RenderGraph/RenderGraphPass.h",
+      "check": "performance-unnecessary-value-param",
+      "message": "parameter 'setup' is passed by value and only copied once; consider moving it to avoid unnecessary copies",
+      "count": 1
+    },
+    {
+      "file": "Engine/Graphics/RenderPipeline/Modules/ForwardSceneRenderer.cpp",
+      "check": "performance-inefficient-string-concatenation",
+      "message": "string concatenation results in allocation of unnecessary temporary strings; consider using 'operator+=' or 'string::append()' instead",
+      "count": 2
+    },
+    {
+      "file": "Engine/Graphics/RenderPipeline/Modules/FusionCompositeModule.cpp",
+      "check": "performance-unnecessary-value-param",
+      "message": "the parameter 'v' is copied for each invocation but only used as a const reference; consider making it a const reference",
+      "count": 1
+    },
+    {
+      "file": "Engine/Graphics/RenderPipeline/Modules/LightmapModule.cpp",
+      "check": "performance-inefficient-vector-operation",
+      "message": "'push_back' is called inside a loop; consider pre-allocating the container capacity before the loop",
+      "count": 1
+    },
+    {
+      "file": "Engine/Graphics/RenderPipeline/Modules/NeuralCaptureModule.cpp",
+      "check": "performance-unnecessary-value-param",
+      "message": "the parameter 'name' is copied for each invocation but only used as a const reference; consider making it a const reference",
+      "count": 1
+    },
+    {
+      "file": "Engine/Graphics/RenderPipeline/Modules/NeuralDebugModule.cpp",
+      "check": "performance-unnecessary-value-param",
+      "message": "the parameter 'name' is copied for each invocation but only used as a const reference; consider making it a const reference",
+      "count": 1
+    },
+    {
+      "file": "Engine/Graphics/RenderPipeline/Modules/NeuralDenoiseModule.cpp",
+      "check": "performance-unnecessary-value-param",
+      "message": "the parameter 'name' is copied for each invocation but only used as a const reference; consider making it a const reference",
+      "count": 1
+    },
+    {
+      "file": "Engine/Graphics/ShaderIR/ShaderCompiler.cpp",
+      "check": "performance-move-const-arg",
+      "message": "std::move of the const variable 'cb' has no effect; remove std::move() or make the variable non-const",
+      "count": 1
+    },
+    {
+      "file": "Engine/Graphics/WFC/TileAdjacency.cpp",
+      "check": "performance-unnecessary-value-param",
+      "message": "the parameter 'lookup' is copied for each invocation but only used as a const reference; consider making it a const reference",
+      "count": 1
+    },
+    {
+      "file": "Engine/Navigation/NavigationService.cpp",
+      "check": "performance-move-const-arg",
+      "message": "std::move of the const expression has no effect; remove std::move()",
+      "count": 1
+    },
+    {
+      "file": "Engine/ParticleFX/core/ModuleRegistry.cpp",
+      "check": "performance-move-const-arg",
+      "message": "std::move of the variable 'def' of the trivially-copyable type 'module_def' has no effect",
+      "count": 1
+    },
+    {
+      "file": "Engine/ParticleFX/core/PfxJson.cpp",
+      "check": "bugprone-use-after-move",
+      "message": "'item' used after it was moved",
+      "count": 1
+    },
+    {
+      "file": "Engine/Particles/ParticlePreset.cpp",
+      "check": "performance-inefficient-string-concatenation",
+      "message": "string concatenation results in allocation of unnecessary temporary strings; consider using 'operator+=' or 'string::append()' instead",
+      "count": 1
+    },
+    {
+      "file": "Engine/UI/UiDocument.cpp",
+      "check": "performance-inefficient-string-concatenation",
+      "message": "string concatenation results in allocation of unnecessary temporary strings; consider using 'operator+=' or 'string::append()' instead",
+      "count": 3
+    },
+    {
+      "file": "Engine/UI/UiRuntime.cpp",
+      "check": "performance-move-const-arg",
+      "message": "std::move of the const expression has no effect; remove std::move()",
+      "count": 1
+    },
+    {
+      "file": "Engine/UI/UiTheme.cpp",
+      "check": "performance-inefficient-string-concatenation",
+      "message": "string concatenation results in allocation of unnecessary temporary strings; consider using 'operator+=' or 'string::append()' instead",
+      "count": 2
+    },
+    {
+      "file": "Engine/Utilities/Vector.h",
+      "check": "bugprone-use-after-move",
+      "message": "'o' used after it was moved",
+      "count": 1
+    },
+    {
+      "file": "EngineDLL/AssetAPI.cpp",
+      "check": "performance-unnecessary-value-param",
+      "message": "the parameter 'req' is copied for each invocation but only used as a const reference; consider making it a const reference",
+      "count": 1
+    },
+    {
+      "file": "EngineDLL/WorldStateAPI.cpp",
+      "check": "performance-inefficient-vector-operation",
+      "message": "'push_back' is called inside a loop; consider pre-allocating the container capacity before the loop",
+      "count": 1
+    }
+  ]
+}

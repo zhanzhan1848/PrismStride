@@ -4,5 +4,10 @@
          installed .NET runtimes (e.g. .NET 9/10/11 from 'brew install dotnet')
          without forcing a separate legacy dotnet@8 installation on fresh Macs. -->
     <RollForward>Major</RollForward>
+
+    <!-- Enable .NET Roslyn analyzers for memory/disposal/performance checks in CI and IDE.
+         Rule severities are controlled in .editorconfig (CA2000/CA1001/CA18xx). -->
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <AnalysisLevel>latest-minimum</AnalysisLevel>
   </PropertyGroup>
 </Project>

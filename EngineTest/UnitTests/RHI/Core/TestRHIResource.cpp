@@ -579,7 +579,9 @@ bool TestResourceReferenceCounting(std::ofstream& output) {
     resource->Release();
     TEST_ASSERT_EQ(resource->GetRefCount(), 2, "释放两次后应该为2");
     
-    // 最后释放（不会自动删除，因为还有其他引用）
+    // 释放至引用计数归零，避免测试退出时泄漏 MockBuffer
+    resource->Release();
+    TEST_ASSERT_EQ(resource->GetRefCount(), 1, "释放三次后应该为1");
     resource->Release();
     
     output << std::endl;

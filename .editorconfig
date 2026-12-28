@@ -1,0 +1,24 @@
+root = true
+
+[*.cs]
+# Roslyn Reliability & Disposal Analyzers (surface unmanaged/IDisposable leaks at compile time)
+dotnet_diagnostic.CA2000.severity = warning
+dotnet_diagnostic.CA1001.severity = warning
+dotnet_diagnostic.CA2213.severity = warning
+
+# Roslyn Performance & Allocation Analyzers (avoid hot-path GC/LOH churn)
+dotnet_diagnostic.CA1825.severity = warning
+dotnet_diagnostic.CA1826.severity = warning
+dotnet_diagnostic.CA1829.severity = warning
+dotnet_diagnostic.CA1834.severity = suggestion
+dotnet_diagnostic.CA1845.severity = suggestion
+dotnet_diagnostic.CA1851.severity = warning
+dotnet_diagnostic.CA1860.severity = warning
+dotnet_diagnostic.CA1861.severity = suggestion
+
+[PrimalEditor_Avalonia.Tests/**/*.cs]
+# Test fixtures frequently create short-lived helpers/arrays; keep test noise low.
+dotnet_diagnostic.CA2000.severity = none
+dotnet_diagnostic.CA1001.severity = none
+dotnet_diagnostic.CA1825.severity = none
+dotnet_diagnostic.CA1861.severity = none

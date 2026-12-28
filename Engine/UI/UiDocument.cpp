@@ -882,10 +882,10 @@ namespace prism::ui
     // ====================================================================================
     // 公共 API
     // ====================================================================================
-    const std::string& UiNode::Prop(const std::string& key, const std::string& def) const
+    std::string UiNode::Prop(const std::string& key, std::string_view def) const
     {
         const auto it = properties.find(key);
-        return it == properties.end() ? def : it->second;
+        return it == properties.end() ? std::string(def) : it->second;
     }
 
     const char* UiNodeTypeName(UiNodeType t)

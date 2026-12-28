@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Tracked git pre-push hook (enable via: ./scripts/install_git_hooks.sh).
+# Runs fast, diff-only copy/performance & C# editor anti-leak checks on changed files
+# before pushing. Emergency bypass: SKIP_PRE_PUSH_GATES=1 git push
+set -euo pipefail
+
+if [ "${SKIP_PRE_PUSH_GATES:-0}" = "1" ]; then
+  echo "[pre-push] Skipped (SKIP_PRE_PUSH_GATES=1)"
+  exit 0
+fi
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+# Determine base ref (upstream tracking branch or origin/dev or HEAD~1)
+BASE_REF=""
+if git rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
+  BASE_REF="@{u}"
+elif git rev-parse --verify origin/dev >/dev/null 2>&1; then
+  BASE_REF="origin/dev"
+elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+  BASE_REF="HEAD~1"
+fi
+
+echo "[pre-push] Running fast incremental quality gates (base=${BASE_REF:-worktree})..."
+
+# 1. C# editor anti-leak / GC guard ratchet (milliseconds)
+if [ -n "$BASE_REF" ]; then
+  python3 "$ROOT/scripts/check_csharp_editor_guards.py" --diff "$BASE_REF"
+else
+  python3 "$ROOT/scripts/check_csharp_editor_guards.py" --diff
+fi
+
+# 2. C++ clang-tidy copy/performance ratchet (only if Engine/ or EngineDLL/ files changed)
+CHANGED_CPP=""
+if [ -n "$BASE_REF" ]; then
+  CHANGED_CPP="$(git diff --name-only --diff-filter=ACMR "${BASE_REF}...HEAD" -- Engine EngineDLL 2>/dev/null || true)"
+else
+  CHANGED_CPP="$(git diff --name-only --diff-filter=ACMR HEAD -- Engine EngineDLL 2>/dev/null || true)"
+fi
+
+if [ -n "$CHANGED_CPP" ]; then
+  if [ -f "$ROOT/Darwin/DiagCompileDB/compile_commands.json" ] || [ -f "$ROOT/build-tidy/compile_commands.json" ]; then
+    if [ -n "$BASE_REF" ]; then
+      python3 "$ROOT/scripts/check_cpp_clang_tidy.py" --diff "$BASE_REF"
+    else
+      python3 "$ROOT/scripts/check_cpp_clang_tidy.py" --diff
+    fi
+  else
+    echo "[pre-push] Note: compile_commands.json not built yet; skipping local clang-tidy (CI will enforce)."
+    echo "           Run './scripts/ci_quality_gates.sh --diff' once to initialize Darwin/DiagCompileDB."
+  fi
+fi
+
+echo "[pre-push] All incremental quality gates PASSED."

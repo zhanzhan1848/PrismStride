@@ -1,0 +1,33 @@
+# Repository-wide clang-tidy configuration for C++20 Engine/ and EngineDLL/
+# Focus: redundant object copies, move-semantics pitfalls, container/string
+# allocation anti-patterns, and lifetime/use-after-move bugs.
+# Enforced via scripts/check_cpp_clang_tidy.py (incremental on PR/push, full ratchet on nightly).
+
+Checks: >
+  -*,
+  performance-unnecessary-copy-initialization,
+  performance-unnecessary-value-param,
+  performance-for-range-copy,
+  performance-no-automatic-move,
+  performance-move-const-arg,
+  performance-inefficient-vector-operation,
+  performance-inefficient-string-concatenation,
+  performance-inefficient-algorithm,
+  performance-implicit-conversion-in-loop,
+  performance-trivially-destructible,
+  bugprone-use-after-move,
+  bugprone-copy-constructor-init,
+  bugprone-dangling-handle,
+  bugprone-unused-raii
+
+WarningsAsErrors: ''
+HeaderFilterRegex: '(^|[/\\])(Engine|EngineDLL)[/\\]'
+FormatStyle: none
+
+CheckOptions:
+  - key: performance-for-range-copy.WarnOnAllAutoCopies
+    value: 'true'
+  - key: performance-unnecessary-value-param.IgnoreMacros
+    value: 'true'
+  - key: performance-unnecessary-copy-initialization.IgnoreMacros
+    value: 'true'

@@ -83,9 +83,9 @@ namespace prism::ui
         std::uint64_t LayoutPassCount() const { return layout_pass_count_; }
         std::uint64_t DrawPassCount() const { return draw_pass_count_; }
 
-        /// 有效属性（绑定覆盖优先）。
-        const std::string& EffectiveProp(const UiNode& node, const std::string& key,
-                                         const std::string& def) const;
+        /// 有效属性（绑定覆盖优先；按值返回避免字面量 def 悬垂引用）。
+        std::string EffectiveProp(const UiNode& node, const std::string& key,
+                                  std::string_view def) const;
 
         /// S2：相机 viewProj（列主序）+ WorldAnchor 世界位姿；折线采样。
         void SetViewProjection(const float viewProjColMajor[16]);

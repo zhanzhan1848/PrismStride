@@ -129,4 +129,14 @@ fi
 "$ROOT/scripts/check_rhi_backend_deps.sh" || fail "RHI 后端依赖门禁"
 echo "RHI backend deps gate OK"
 
+# 持续质量门禁：C# 编辑器防泄漏/GC 守卫 + GC 回收单测 + C++ 冗余拷贝增量检查
+python3 "$ROOT/scripts/check_csharp_editor_guards.py" --full || fail "C# 编辑器防泄漏/GC 守卫门禁"
+(cd PrimalEditor_Avalonia.Tests && dotnet test -c "${CONFIG}" --no-build --filter "FullyQualifiedName~MemoryLeakGuardTests" --nologo) \
+    | grep -qE "已通过|Passed" || fail "C# GC 泄漏回归单测"
+if [ -f "$ROOT/Darwin/DiagCompileDB/compile_commands.json" ]; then
+    python3 "$ROOT/scripts/check_cpp_clang_tidy.py" --compile-db "$ROOT/Darwin/DiagCompileDB" --diff \
+        || fail "C++ clang-tidy 冗余拷贝/性能门禁"
+fi
+echo "Quality gates (C# guards + GC leak tests + C++ clang-tidy diff) OK"
+
 printf '\nCI LOCAL PASSED（%s）\n' "${CONFIG}" >&2

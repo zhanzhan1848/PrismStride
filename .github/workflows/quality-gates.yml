@@ -1,0 +1,1033 @@
+name: quality-gates
+
+# Cross-Platform Continuous Quality, Redundant-Copy, Memory-Safety & Perf Gates
+# Covers Linux (ubuntu-latest), macOS (self-hosted MacMini M6), and Windows (self-hosted x64):
+#
+# Tier 1 — Every Push / PR to dev:
+#   Linux   (ubuntu-latest):
+#     1) linux-cpp-copy-tidy        : clang-tidy redundant-copy / move / allocation ratchet (diff on PR/push, full on nightly)
+#     2) linux-cpp-asan-lsan-ubsan  : Clang ASan + LSan (detect_leaks=1) + UBSan across headless Engine unit tests
+#     3) linux-csharp-quality       : Roslyn analyzers (CA2000/CA1001/CA2213/CA18xx) + C# anti-leak guard ratchet + GC leak xUnit tests
+#   macOS   (self-hosted MacMini M6, 16GB throttled via scripts/macos_ci_env.sh, isolated build-qg-* trees):
+#     4) macos-quality-gates        : AppleClang ASan + UBSan (core + Metal RHI tests) + macOS `leaks --atExit` + C# GC leak tests
+#   Windows (self-hosted Windows x64, MSVC, pure-ASCII PowerShell, isolated build-qg-* trees):
+#     5) windows-quality-gates      : MSVC `/fsanitize=address` (core + D3D12 neutral unit tests) + C# Roslyn / guards / GC leak tests
+#
+# Tier 2 — Nightly (03:30 Beijing time / 19:30 UTC) & manual workflow_dispatch (mode=nightly):
+#     6) linux-cpp-tsan             : Clang ThreadSanitizer on multi-threaded RHI / streaming / asset job tests
+#     7) linux-cpp-perf             : Release CPU wall-time + peak-RSS benchmark report (Linux x86_64)
+#     + macOS & Windows jobs automatically append CPU wall-time + peak-RSS benchmark tables when mode=nightly / schedule.
+#
+# Summary:
+#     8) quality-gates-summary      : Always-run cross-platform status matrix in GitHub Step Summary.
+
+on:
+  push:
+    branches: [dev]
+    paths:
+      - '.clang-tidy'
+      - '.editorconfig'
+      - 'Directory.Build.props'
+      - 'CMakeLists.txt'
+      - 'Engine/**'
+      - 'EngineDLL/**'
+      - 'EngineTest/UnitTests/**'
+      - 'EngineTest/PhysicsTests/**'
+      - 'EngineTest/NavigationTests/**'
+      - 'EngineTest/AudioTests/**'
+      - 'PrimalEditor_Avalonia/**'
+      - 'PrimalEditor_Avalonia.Tests/**'
+      - 'scripts/check_cpp_clang_tidy.py'
+      - 'scripts/check_csharp_editor_guards.py'
+      - 'scripts/check_cpp_perf_budget.py'
+      - 'scripts/ci_quality_gates.sh'
+      - 'scripts/baselines/**'
+      - '.github/workflows/quality-gates.yml'
+  pull_request:
+    branches: [dev]
+    paths:
+      - '.clang-tidy'
+      - '.editorconfig'
+      - 'Directory.Build.props'
+      - 'CMakeLists.txt'
+      - 'Engine/**'
+      - 'EngineDLL/**'
+      - 'EngineTest/UnitTests/**'
+      - 'EngineTest/PhysicsTests/**'
+      - 'EngineTest/NavigationTests/**'
+      - 'EngineTest/AudioTests/**'
+      - 'PrimalEditor_Avalonia/**'
+      - 'PrimalEditor_Avalonia.Tests/**'
+      - 'scripts/check_cpp_clang_tidy.py'
+      - 'scripts/check_csharp_editor_guards.py'
+      - 'scripts/check_cpp_perf_budget.py'
+      - 'scripts/ci_quality_gates.sh'
+      - 'scripts/baselines/**'
+      - '.github/workflows/quality-gates.yml'
+  schedule:
+    # Daily 03:30 Beijing time (staggered from bvh-perf 02:00 / windows-parity 04:00 / macos-parity 05:00)
+    - cron: '30 19 * * *'
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: 'Which platform(s) to run'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - linux
+          - macos
+          - windows
+      mode:
+        description: 'Gate mode: pr (incremental tidy + sanitizers + C#), full (+ full tidy), nightly (+ TSan + 3-OS perf)'
+        required: false
+        default: 'nightly'
+        type: choice
+        options:
+          - pr
+          - full
+          - nightly
+      clean_build:
+        description: 'Wipe persisted self-hosted quality-gate build trees before building'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-gates-${{ github.ref }}-${{ github.event_name == 'schedule' && 'nightly' || 'ci' }}
+  cancel-in-progress: true
+
+env:
+  IS_FULL: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode != 'pr')) && '1' || '0' }}
+  IS_NIGHTLY: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'nightly')) && '1' || '0' }}
+
+jobs:
+  # ============================================================
+  # 1. Linux — C++ Redundant-Copy & Performance Ratchet (clang-tidy)
+  # ============================================================
+  linux-cpp-copy-tidy:
+    name: Linux — C++ Copy & Perf Ratchet (clang-tidy)
+    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'linux'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Init lightweight submodules
+        run: |
+          git submodule update --init \
+            third_party/stb \
+            third_party/moodycamel-ConcurrentQueue \
+            third_party/lua \
+            third_party/astc-encoder \
+            third_party/JoltPhysics
+          bash scripts/ci_meshopt_fallback.sh
+
+      - name: Install Clang, clang-tidy & build headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang clang-tidy ninja-build libvulkan-dev glslang-tools \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
+            libwayland-dev libxkbcommon-dev
+          clang-tidy --version
+
+      - name: Configure CMake CompileDB
+        run: |
+          cmake -S . -B build-tidy -G Ninja \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DENABLE_VULKAN=ON \
+            -DBUILD_CONTENT_TOOLS=OFF \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+
+      - name: Run clang-tidy copy & performance ratchet
+        run: |
+          if [ "${IS_FULL}" = "1" ]; then
+            python3 scripts/check_cpp_clang_tidy.py \
+              --compile-db build-tidy \
+              --full \
+              --jobs "$(nproc)"
+          else
+            BASE_REF="${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || 'HEAD~1' }}"
+            python3 scripts/check_cpp_clang_tidy.py \
+              --compile-db build-tidy \
+              --diff "${BASE_REF}" \
+              --jobs "$(nproc)"
+          fi
+
+  # ============================================================
+  # 2. Linux — C++ Memory Safety & Leak Gate (ASan + LSan + UBSan)
+  # ============================================================
+  linux-cpp-asan-lsan-ubsan:
+    name: Linux — C++ ASan + LSan + UBSan
+    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'linux'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Init lightweight submodules
+        run: |
+          git submodule update --init \
+            third_party/stb \
+            third_party/moodycamel-ConcurrentQueue \
+            third_party/lua \
+            third_party/astc-encoder \
+            third_party/JoltPhysics
+          bash scripts/ci_meshopt_fallback.sh
+
+      - name: Install Clang, Ninja, ccache & Vulkan headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang llvm ninja-build ccache libvulkan-dev glslang-tools \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
+            libwayland-dev libxkbcommon-dev
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-asan-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'Engine/CMakeLists.txt') }}-${{ github.sha }}
+          restore-keys: |
+            ccache-asan-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'Engine/CMakeLists.txt') }}-
+            ccache-asan-${{ runner.os }}-
+
+      - name: Configure ASan + UBSan build tree
+        run: |
+          ccache -M 2G
+          cmake -S . -B build-asan -G Ninja \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DENABLE_VULKAN=ON \
+            -DBUILD_CONTENT_TOOLS=OFF \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined"
+
+      - name: Build headless core unit test suite
+        run: |
+          TARGETS=(
+            Engine
+            HashBenchmark
+            TestParticles
+            TestEntityIdentityRegistry
+            TestNaniteStreamingManager
+            StandaloneRHI_Test
+            StandaloneRHI_Resource_Test
+            StandaloneRHI_Allocator_Test
+            StandaloneRHI_GarbageCollector_Test
+            StandaloneRHI_AdaptiveMemoryPool_Test
+            StandaloneRHI_BatchRenderer_Test
+            StandaloneRHI_MultiThreadedCommandGenerator_Test
+            TestPhysicsSimulation
+            TestPhysicsComponents
+            TestPhysicsJoints
+            TestPhysicsCharacter
+            TestNavigationPath
+            TestNavigationRuntime
+            TestAudioSpatial
+            UnitRHIResourceLedger
+            UnitMemoryPressure
+            UnitAssetJobLifetime
+            UnitP2GeometryPagePool
+            UnitP1OnDemandLifecycle
+            UnitTransformHierarchy
+            UnitSparseParticleVolume
+            UnitTestAnimationRuntime
+            UnitTestAnimKinematics
+            UnitTestIK
+            UnitTestUiRuntime
+            UnitWorldLightGrid
+            UnitVTStreamingQueue
+          )
+          VALID_TARGETS=()
+          ALL_NINJA="$(ninja -C build-asan -t targets all | awk -F: '{print $1}')"
+          for t in "${TARGETS[@]}"; do
+            if grep -qx "$t" <<< "$ALL_NINJA"; then
+              VALID_TARGETS+=("$t")
+            else
+              echo "[asan] Skipping non-Linux target: $t"
+            fi
+          done
+          cmake --build build-asan --parallel "$(nproc)" --target "${VALID_TARGETS[@]}"
+          ccache -s
+
+      - name: Run unit tests under ASan + LSan + UBSan
+        env:
+          ASAN_OPTIONS: "detect_leaks=1:halt_on_error=1:symbolize=1:print_summary=1"
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+          LSAN_OPTIONS: "print_suppressions=0"
+        run: |
+          set -euo pipefail
+          FAILED=0
+          RAN=0
+          while IFS= read -r bin; do
+            name="$(basename "$bin")"
+            RAN=$((RAN + 1))
+            echo "--- Running $name ---"
+            if ( cd "$(dirname "$bin")" && timeout 60 "$bin" ); then
+              echo "[PASS] $name"
+            else
+              echo "::error::Linux ASan/LSan/UBSan failure in $name"
+              FAILED=$((FAILED + 1))
+            fi
+          done < <(find build-asan/Tests build-asan/artifacts build-asan/EngineTest -maxdepth 3 -type f -executable \
+            ! -name '*.so*' ! -name '*.a' ! -name '*.py' ! -name '*.sh' 2>/dev/null | sort -u)
+          echo "Ran $RAN Linux ASan+LSan+UBSan binaries, failures=$FAILED"
+          [ "$RAN" -gt 0 ]
+          [ "$FAILED" -eq 0 ]
+
+  # ============================================================
+  # 3. Linux — C# Editor Guards, Roslyn Analyzers & GC Leak Tests
+  # ============================================================
+  linux-csharp-quality:
+    name: Linux — C# Guards, Roslyn & GC Leak Tests
+    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'linux'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Run C# editor static anti-leak & GC guard ratchet
+        run: python3 scripts/check_csharp_editor_guards.py --full
+
+      - name: Build PrimalEditor_Avalonia & Tests with Roslyn analyzers
+        run: |
+          set -o pipefail
+          dotnet build PrimalEditor_Avalonia.Tests/PrimalEditor_Avalonia.Tests.csproj \
+            -c DebugEditor --nologo 2>&1 | tee csharp-roslyn-build.log
+          python3 - <<'PY'
+          import collections, os, re
+          pat = re.compile(r"warning (CA\d{4}):")
+          counts = collections.Counter()
+          with open("csharp-roslyn-build.log", errors="ignore") as fh:
+              for line in fh:
+                  m = pat.search(line)
+                  if m:
+                      counts[m.group(1)] += 1
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a") as out:
+                  out.write("## C# Roslyn Memory & Performance Analyzer Summary (Linux)\n\n")
+                  if not counts:
+                      out.write("No `CA*` warnings emitted.\n\n")
+                  else:
+                      out.write("| Rule | Count |\n| :--- | ---: |\n")
+                      for k, v in counts.most_common():
+                          out.write(f"| `{k}` | {v} |\n")
+                      out.write("\n")
+          PY
+
+      - name: Run GC Leak Guard & CLI xUnit tests
+        run: |
+          dotnet test PrimalEditor_Avalonia.Tests/PrimalEditor_Avalonia.Tests.csproj \
+            -c DebugEditor --no-build \
+            --filter "FullyQualifiedName~MemoryLeakGuardTests|FullyQualifiedName~Cli" \
+            --logger "console;verbosity=normal"
+
+  # ============================================================
+  # 4. macOS — AppleClang ASan+UBSan (Core + Metal), `leaks --atExit` & C# GC Tests
+  #    Runs on self-hosted MacMini M6 with 16GB throttling & isolated build-qg-* trees.
+  # ============================================================
+  macos-quality-gates:
+    name: macOS — ASan+UBSan (Core & Metal), leaks & C# GC Tests
+    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'macos'
+    runs-on: [self-hosted, Vulkan, macOS, ARM64, M6, MacMini, Metal]
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          clean: false
+
+      - name: Setup macOS runner environment
+        run: |
+          bash scripts/macos_ci_env.sh setup-github-env
+          rm -f macos-perf-report.json
+
+      - name: Optional clean isolated quality-gate build trees
+        if: github.event_name == 'workflow_dispatch' && inputs.clean_build == true
+        run: rm -rf build-qg-asan build-qg-profile
+
+      - name: Init lightweight submodules
+        run: |
+          git submodule update --init --force --depth 1 \
+            third_party/stb \
+            third_party/moodycamel-ConcurrentQueue \
+            third_party/lua \
+            third_party/astc-encoder \
+            third_party/JoltPhysics
+          bash scripts/ci_meshopt_fallback.sh
+
+      - name: Build macOS isolated ASan + UBSan tree (Core + Metal RHI)
+        run: |
+          JOBS="$(bash scripts/macos_ci_env.sh jobs)"
+          echo "macOS quality-gates throttle: JOBS=${JOBS}"
+          GEN_ARGS=()
+          command -v ninja >/dev/null 2>&1 && GEN_ARGS=(-G Ninja)
+          cmake -S . -B build-qg-asan "${GEN_ARGS[@]}" \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DENABLE_VULKAN=OFF \
+            -DBUILD_CONTENT_TOOLS=OFF \
+            -DPRIMAL_ISOLATED_OUTPUTS=ON \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined"
+
+          TARGETS=(
+            Engine
+            HashBenchmark
+            TestParticles
+            TestEntityIdentityRegistry
+            TestNaniteStreamingManager
+            StandaloneRHI_Test
+            StandaloneRHI_Resource_Test
+            StandaloneRHI_Allocator_Test
+            StandaloneRHI_GarbageCollector_Test
+            StandaloneRHI_AdaptiveMemoryPool_Test
+            StandaloneRHI_BatchRenderer_Test
+            StandaloneRHI_MultiThreadedCommandGenerator_Test
+            TestPhysicsSimulation
+            TestPhysicsComponents
+            TestPhysicsJoints
+            TestPhysicsCharacter
+            TestNavigationPath
+            TestNavigationRuntime
+            TestAudioSpatial
+            UnitRHIResourceLedger
+            UnitMemoryPressure
+            UnitAssetJobLifetime
+            UnitP2GeometryPagePool
+            UnitP1OnDemandLifecycle
+            UnitTransformHierarchy
+            UnitSparseParticleVolume
+            UnitTestAnimationRuntime
+            UnitTestAnimKinematics
+            UnitTestIK
+            UnitTestUiRuntime
+            UnitMetalEncoderTiming
+            UnitWorldLightGrid
+            UnitVTStreamingQueue
+            TestMetalMath
+            TestMetalDevice
+            TestMetalResource
+            TestMetalTexture
+            TestMetalCommandBuffer
+          )
+          bash scripts/macos_ci_env.sh run cmake --build build-qg-asan --parallel "${JOBS}" --target "${TARGETS[@]}"
+
+      - name: Run macOS ASan + UBSan unit & Metal RHI tests
+        env:
+          ASAN_OPTIONS: "detect_leaks=0:halt_on_error=1:symbolize=1:print_summary=1"
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+        run: |
+          set -euo pipefail
+          FAILED=0
+          RAN=0
+          for t in \
+            HashBenchmark TestParticles TestEntityIdentityRegistry TestNaniteStreamingManager \
+            StandaloneRHI_Test StandaloneRHI_Resource_Test StandaloneRHI_Allocator_Test \
+            StandaloneRHI_GarbageCollector_Test StandaloneRHI_AdaptiveMemoryPool_Test \
+            StandaloneRHI_BatchRenderer_Test StandaloneRHI_MultiThreadedCommandGenerator_Test \
+            TestPhysicsSimulation TestPhysicsComponents TestPhysicsJoints TestPhysicsCharacter \
+            TestNavigationPath TestNavigationRuntime TestAudioSpatial \
+            UnitRHIResourceLedger UnitMemoryPressure UnitAssetJobLifetime \
+            UnitP2GeometryPagePool UnitP1OnDemandLifecycle UnitTransformHierarchy \
+            UnitSparseParticleVolume UnitTestAnimationRuntime UnitTestAnimKinematics \
+            UnitTestIK UnitTestUiRuntime UnitMetalEncoderTiming UnitWorldLightGrid UnitVTStreamingQueue \
+            TestMetalMath TestMetalDevice TestMetalResource TestMetalTexture TestMetalCommandBuffer; do
+            bin=""
+            for cand in \
+              "build-qg-asan/Tests/UnitTests/$t" \
+              "build-qg-asan/artifacts/Debug/$t" \
+              "build-qg-asan/EngineTest/UnitTests/$t"; do
+              if [ -x "$cand" ]; then bin="$cand"; break; fi
+            done
+            [ -z "$bin" ] && continue
+            RAN=$((RAN + 1))
+            if ( cd "$(dirname "$bin")" && bash "$GITHUB_WORKSPACE/scripts/macos_ci_env.sh" run "$GITHUB_WORKSPACE/$bin" >/dev/null 2>&1 ); then
+              echo "  [PASS] $t"
+            else
+              echo "  [FAIL] $t — re-running with ASan/UBSan diagnostics:"
+              ( cd "$(dirname "$bin")" && "$GITHUB_WORKSPACE/$bin" ) || true
+              echo "::error::macOS ASan/UBSan failure in $t"
+              FAILED=$((FAILED + 1))
+            fi
+          done
+          echo "Ran $RAN macOS ASan+UBSan binaries, failures=$FAILED"
+          [ "$RAN" -gt 0 ]
+          [ "$FAILED" -eq 0 ]
+
+      - name: Build macOS RelWithDebInfo isolated tree & run native `leaks --atExit`
+        run: |
+          JOBS="$(bash scripts/macos_ci_env.sh jobs)"
+          GEN_ARGS=()
+          command -v ninja >/dev/null 2>&1 && GEN_ARGS=(-G Ninja)
+          cmake -S . -B build-qg-profile "${GEN_ARGS[@]}" \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DENABLE_VULKAN=OFF \
+            -DBUILD_CONTENT_TOOLS=OFF \
+            -DPRIMAL_ISOLATED_OUTPUTS=ON
+
+          TARGETS=(
+            Engine
+            HashBenchmark
+            TestParticles
+            TestEntityIdentityRegistry
+            TestNaniteStreamingManager
+            StandaloneRHI_Test
+            StandaloneRHI_Resource_Test
+            StandaloneRHI_Allocator_Test
+            StandaloneRHI_GarbageCollector_Test
+            StandaloneRHI_AdaptiveMemoryPool_Test
+            StandaloneRHI_BatchRenderer_Test
+            StandaloneRHI_MultiThreadedCommandGenerator_Test
+            TestNavigationPath
+            TestNavigationRuntime
+            TestAudioSpatial
+            UnitRHIResourceLedger
+            UnitMemoryPressure
+            UnitAssetJobLifetime
+            UnitP2GeometryPagePool
+            UnitP1OnDemandLifecycle
+            UnitSparseParticleVolume
+            UnitTestAnimationRuntime
+            UnitTestAnimKinematics
+            UnitTestIK
+            UnitTestUiRuntime
+            UnitMetalEncoderTiming
+            UnitWorldLightGrid
+            UnitVTStreamingQueue
+          )
+          bash scripts/macos_ci_env.sh run cmake --build build-qg-profile --parallel "${JOBS}" --target "${TARGETS[@]}"
+
+          FAILED=0
+          for t in "${TARGETS[@]}"; do
+            [ "$t" = "Engine" ] && continue
+            bin=""
+            for cand in "build-qg-profile/Tests/UnitTests/$t" "build-qg-profile/artifacts/RelWithDebInfo/$t"; do
+              if [ -x "$cand" ]; then bin="$cand"; break; fi
+            done
+            [ -z "$bin" ] && continue
+            out="$( cd "$(dirname "$bin")" && MallocStackLogging=lite leaks --atExit -- "$GITHUB_WORKSPACE/$bin" 2>&1 || true )"
+            if echo "$out" | grep -qE '0 leaks for 0 total leaked bytes'; then
+              echo "  [CLEAN] $t"
+            elif echo "$out" | grep -qE '[1-9][0-9]* leaks? for'; then
+              echo "  [LEAK]  $t"
+              echo "$out" | grep -E 'leaks? for|Leak:' | head -n 10
+              echo "::error::macOS native heap leak detected in $t"
+              FAILED=$((FAILED + 1))
+            else
+              echo "  [INFO]  $t (no leaks summary)"
+            fi
+          done
+          [ "$FAILED" -eq 0 ]
+
+      - name: macOS C# Editor Guards & GC Leak Tests
+        run: |
+          python3 scripts/check_csharp_editor_guards.py --full
+          bash scripts/macos_ci_env.sh run dotnet build PrimalEditor_Avalonia.Tests/PrimalEditor_Avalonia.Tests.csproj \
+            -c DebugEditor -m:2 -nodeReuse:false --nologo -v minimal
+          bash scripts/macos_ci_env.sh run dotnet test PrimalEditor_Avalonia.Tests/PrimalEditor_Avalonia.Tests.csproj \
+            -c DebugEditor --no-build --filter "FullyQualifiedName~MemoryLeakGuardTests" --nologo
+
+      - name: macOS CPU & Peak-RSS Perf Report (Nightly)
+        if: env.IS_NIGHTLY == '1'
+        run: |
+          bash scripts/macos_ci_env.sh run python3 scripts/check_cpp_perf_budget.py \
+            --build-dir build-qg-profile \
+            --runs 3 \
+            --label "macOS ARM64 MacMini" \
+            --out-json macos-perf-report.json
+
+      - name: Upload macOS perf report
+        if: always() && env.IS_NIGHTLY == '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-perf-report-${{ github.run_id }}
+          path: macos-perf-report.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # ============================================================
+  # 5. Windows — MSVC `/fsanitize=address` (Core + D3D12 Neutral), C# Guards & GC Tests
+  #    Runs on self-hosted Windows x64. All PowerShell blocks are strictly pure ASCII.
+  # ============================================================
+  windows-quality-gates:
+    name: Windows — MSVC ASan (Core & D3D12), C# Guards & GC Tests
+    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows'
+    runs-on: [self-hosted, Windows, x64]
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository (5x retry for self-hosted Windows)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $ws  = $env:GITHUB_WORKSPACE
+          $url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY"
+          $ref = $env:GITHUB_SHA
+          $max = 5
+          $deep = '${{ github.event_name == 'workflow_dispatch' && inputs.clean_build == true }}' -eq 'true'
+          git config --global --add safe.directory "$ws" 2>$null | Out-Null
+          $done = $false
+          for ($i = 1; $i -le $max -and -not $done; $i++) {
+            Write-Host "::group::checkout attempt $i/$max"
+            $rc = 0
+            if (-not $deep -and (Test-Path "$ws/.git")) {
+              git -C $ws fetch --depth 1 origin $ref
+              $rc = $LASTEXITCODE
+              if ($rc -eq 0) { git -C $ws checkout --detach --force FETCH_HEAD; $rc = $LASTEXITCODE }
+            } else {
+              Get-ChildItem $ws -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+              git clone --depth 1 --no-checkout $url $ws
+              $rc = $LASTEXITCODE
+              if ($rc -eq 0) {
+                git -C $ws fetch --depth 1 origin $ref; $rc = $LASTEXITCODE
+                if ($rc -eq 0) { git -C $ws checkout --detach --force FETCH_HEAD; $rc = $LASTEXITCODE }
+              }
+            }
+            if ($rc -eq 0) {
+              git -C $ws submodule update --init --recursive --depth 1 -- ':(exclude)third_party/meshoptimizer' ':(exclude)third_party/VHACD'
+              $rc = $LASTEXITCODE
+            }
+            Write-Host "::endgroup::"
+            if ($rc -eq 0) { $done = $true } else {
+              Write-Host "::warning::checkout attempt $i failed (rc=$rc); backing off"
+              Start-Sleep -Seconds (20 * $i)
+            }
+          }
+          if (-not $done) { Write-Host "::error::checkout failed after $max attempts"; exit 1 }
+          & powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/ci_meshopt_fallback.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C $ws rev-parse HEAD
+
+      - name: Optional clean isolated Windows quality-gate trees
+        if: github.event_name == 'workflow_dispatch' && inputs.clean_build == true
+        shell: powershell
+        run: |
+          if (Test-Path build-qg-asan) { Remove-Item build-qg-asan -Recurse -Force }
+          if (Test-Path build-qg-perf) { Remove-Item build-qg-perf -Recurse -Force }
+
+      - name: Configure and build MSVC ASan (RelWithDebInfo, Core + D3D12 neutral tests)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake -S . -B build-qg-asan `
+            -DENABLE_VULKAN=ON `
+            -DENABLE_D3D12=ON `
+            -DBUILD_CONTENT_TOOLS=OFF `
+            "-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=/O2 /Ob1 /Zi /DNDEBUG /fsanitize=address" `
+            "-DCMAKE_C_FLAGS_RELWITHDEBINFO=/O2 /Ob1 /Zi /DNDEBUG /fsanitize=address" `
+            "-DCMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO=/DEBUG /INCREMENTAL:NO" `
+            "-DCMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO=/DEBUG /INCREMENTAL:NO"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $targets = @(
+            'Engine',
+            'HashBenchmark',
+            'TestParticles',
+            'TestEntityIdentityRegistry',
+            'TestNaniteStreamingManager',
+            'StandaloneRHI_Test',
+            'StandaloneRHI_Resource_Test',
+            'StandaloneRHI_Allocator_Test',
+            'StandaloneRHI_GarbageCollector_Test',
+            'StandaloneRHI_AdaptiveMemoryPool_Test',
+            'StandaloneRHI_BatchRenderer_Test',
+            'StandaloneRHI_MultiThreadedCommandGenerator_Test',
+            'TestNavigationPath',
+            'TestNavigationRuntime',
+            'TestAudioSpatial',
+            'UnitRHIResourceLedger',
+            'UnitMemoryPressure',
+            'UnitAssetJobLifetime',
+            'UnitP2GeometryPagePool',
+            'UnitP1OnDemandLifecycle',
+            'UnitSparseParticleVolume',
+            'UnitTestAnimationRuntime',
+            'UnitTestAnimKinematics',
+            'UnitTestIK',
+            'UnitTestUiRuntime',
+            'UnitWorldLightGrid',
+            'UnitVTStreamingQueue',
+            'UnitD3D12Format',
+            'UnitD3D12StateTracker',
+            'UnitD3D12RootSigBudget',
+            'UnitD3D12BindSlotMirror',
+            'UnitD3D12TimestampTracker',
+            'UnitD3D12DescriptorSlotPolicy',
+            'UnitD3D12MathDirectX'
+          )
+          $targetArgs = @()
+          foreach ($t in $targets) {
+            $proj = Get-ChildItem -Path build-qg-asan -Recurse -Filter "$t.vcxproj" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($proj) { $targetArgs += $t } else { Write-Host "[win-asan] Skipping absent target: $t" }
+          }
+          cmd /c "cmake --build build-qg-asan --config RelWithDebInfo --parallel --target $($targetArgs -join ' ') > win-asan-build.log 2>&1"
+          $code = $LASTEXITCODE
+          Get-Content win-asan-build.log | Select-Object -Last 80
+          exit $code
+
+      - name: Run Windows MSVC ASan unit test suite
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          # Ensure MSVC ASan runtime DLL (clang_rt.asan_dynamic-x86_64.dll) is on PATH
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vswhere) {
+            $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if ($vsPath) {
+              $asanDll = Get-ChildItem -Path "$vsPath\VC\Tools\MSVC" -Recurse -Filter "clang_rt.asan_dynamic-x86_64.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($asanDll) {
+                $env:PATH = "$($asanDll.DirectoryName);$env:PATH"
+                Write-Host "Added MSVC ASan runtime dir to PATH: $($asanDll.DirectoryName)"
+              }
+            }
+          }
+          $env:ASAN_OPTIONS = "halt_on_error=1:symbolize=1:print_summary=1"
+
+          $testNames = @(
+            'HashBenchmark',
+            'TestParticles',
+            'TestEntityIdentityRegistry',
+            'TestNaniteStreamingManager',
+            'StandaloneRHI_Test',
+            'StandaloneRHI_Resource_Test',
+            'StandaloneRHI_Allocator_Test',
+            'StandaloneRHI_GarbageCollector_Test',
+            'StandaloneRHI_AdaptiveMemoryPool_Test',
+            'StandaloneRHI_BatchRenderer_Test',
+            'StandaloneRHI_MultiThreadedCommandGenerator_Test',
+            'TestNavigationPath',
+            'TestNavigationRuntime',
+            'TestAudioSpatial',
+            'UnitRHIResourceLedger',
+            'UnitMemoryPressure',
+            'UnitAssetJobLifetime',
+            'UnitP2GeometryPagePool',
+            'UnitP1OnDemandLifecycle',
+            'UnitSparseParticleVolume',
+            'UnitTestAnimationRuntime',
+            'UnitTestAnimKinematics',
+            'UnitTestIK',
+            'UnitTestUiRuntime',
+            'UnitWorldLightGrid',
+            'UnitVTStreamingQueue',
+            'UnitD3D12Format',
+            'UnitD3D12StateTracker',
+            'UnitD3D12RootSigBudget',
+            'UnitD3D12BindSlotMirror',
+            'UnitD3D12TimestampTracker',
+            'UnitD3D12DescriptorSlotPolicy',
+            'UnitD3D12MathDirectX'
+          )
+          $ran = 0
+          $failed = 0
+          foreach ($name in $testNames) {
+            $exe = Get-ChildItem -Path build-qg-asan -Recurse -Filter "$name.exe" -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -notmatch 'CMakeFiles' } | Select-Object -First 1
+            if (-not $exe) { continue }
+            $ran++
+            Write-Host "--- Windows ASan: $name ---"
+            Push-Location $exe.DirectoryName
+            & $exe.FullName
+            $rc = $LASTEXITCODE
+            Pop-Location
+            if ($rc -eq 0) {
+              Write-Host "  [PASS] $name"
+            } else {
+              Write-Host "::error::Windows MSVC ASan failure in $name (rc=$rc)"
+              $failed++
+            }
+          }
+          Write-Host "Ran $ran Windows MSVC ASan binaries, failures=$failed"
+          if ($ran -eq 0 -or $failed -gt 0) { exit 1 }
+
+      - name: Windows C# Editor Guards, Roslyn Build & GC Leak Tests
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $py = (Get-Command python -ErrorAction SilentlyContinue)
+          if (-not $py) { $py = (Get-Command python3 -ErrorAction SilentlyContinue) }
+          if (-not $py) { Write-Host "::error::python not found on Windows runner"; exit 1 }
+          & $py.Source scripts/check_csharp_editor_guards.py --full
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          dotnet build PrimalEditor_Avalonia.Tests/PrimalEditor_Avalonia.Tests.csproj -c DebugEditor --nologo -v minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet test PrimalEditor_Avalonia.Tests/PrimalEditor_Avalonia.Tests.csproj -c DebugEditor --no-build `
+            --filter "FullyQualifiedName~MemoryLeakGuardTests|FullyQualifiedName~Cli" --nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Windows Release CPU & Peak-RSS Perf Report (Nightly)
+        if: env.IS_NIGHTLY == '1'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake -S . -B build-qg-perf -DENABLE_VULKAN=ON -DBUILD_CONTENT_TOOLS=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $perfTargets = @(
+            'Engine', 'HashBenchmark', 'UnitWorldLightGrid', 'TestNaniteStreamingManager',
+            'TestParticles', 'UnitTestAnimationRuntime', 'UnitTestUiRuntime',
+            'UnitVTStreamingQueue', 'StandaloneRHI_MultiThreadedCommandGenerator_Test',
+            'StandaloneRHI_Allocator_Test'
+          )
+          $valid = @()
+          foreach ($t in $perfTargets) {
+            $proj = Get-ChildItem -Path build-qg-perf -Recurse -Filter "$t.vcxproj" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($proj) { $valid += $t }
+          }
+          cmake --build build-qg-perf --config Release --parallel --target $valid
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $py = (Get-Command python -ErrorAction SilentlyContinue)
+          if (-not $py) { $py = (Get-Command python3 -ErrorAction SilentlyContinue) }
+          & $py.Source scripts/check_cpp_perf_budget.py --build-dir build-qg-perf --runs 3 --label "Windows x64 MSVC" --out-json windows-perf-report.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Windows perf & build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-quality-logs-${{ github.run_id }}
+          path: |
+            win-asan-build.log
+            windows-perf-report.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # ============================================================
+  # 6. Nightly Linux — C++ Concurrency Gate (ThreadSanitizer)
+  # ============================================================
+  linux-cpp-tsan:
+    name: Linux — C++ ThreadSanitizer (Nightly)
+    if: >-
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'nightly'))
+      && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'linux')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Init lightweight submodules
+        run: |
+          git submodule update --init \
+            third_party/stb \
+            third_party/moodycamel-ConcurrentQueue \
+            third_party/lua \
+            third_party/astc-encoder \
+            third_party/JoltPhysics
+          bash scripts/ci_meshopt_fallback.sh
+
+      - name: Install Clang, Ninja & Vulkan headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang llvm ninja-build libvulkan-dev glslang-tools \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
+            libwayland-dev libxkbcommon-dev
+
+      - name: Build multi-threaded unit tests under TSan
+        run: |
+          cmake -S . -B build-tsan -G Ninja \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DENABLE_VULKAN=ON \
+            -DBUILD_CONTENT_TOOLS=OFF \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
+            -DCMAKE_C_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=thread"
+          TARGETS=(
+            Engine
+            StandaloneRHI_Allocator_Test
+            StandaloneRHI_MultiThreadedCommandGenerator_Test
+            UnitAssetJobLifetime
+            TestNaniteStreamingManager
+            TestParticles
+          )
+          VALID=()
+          ALL_NINJA="$(ninja -C build-tsan -t targets all | awk -F: '{print $1}')"
+          for t in "${TARGETS[@]}"; do
+            grep -qx "$t" <<< "$ALL_NINJA" && VALID+=("$t")
+          done
+          cmake --build build-tsan --parallel "$(nproc)" --target "${VALID[@]}"
+
+      - name: Run multi-threaded tests under TSan
+        env:
+          TSAN_OPTIONS: "halt_on_error=1:second_deadlock_stack=1"
+        run: |
+          set -euo pipefail
+          while IFS= read -r bin; do
+            echo "--- TSan: $(basename "$bin") ---"
+            ( cd "$(dirname "$bin")" && timeout 90 "$bin" )
+          done < <(find build-tsan/Tests build-tsan/artifacts -maxdepth 3 -type f -executable \
+            ! -name '*.so*' ! -name '*.a' 2>/dev/null | sort -u)
+
+  # ============================================================
+  # 7. Nightly Linux — C++ Headless CPU & Peak-RSS Performance Tracker
+  # ============================================================
+  linux-cpp-perf:
+    name: Linux — C++ CPU & Peak-RSS Perf Report (Nightly)
+    if: >-
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'nightly'))
+      && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'linux')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Init lightweight submodules
+        run: |
+          git submodule update --init \
+            third_party/stb \
+            third_party/moodycamel-ConcurrentQueue \
+            third_party/lua \
+            third_party/astc-encoder \
+            third_party/JoltPhysics
+          bash scripts/ci_meshopt_fallback.sh
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang ninja-build time libvulkan-dev glslang-tools \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
+            libwayland-dev libxkbcommon-dev
+
+      - name: Build Release headless benchmarks
+        run: |
+          cmake -S . -B build-perf -G Ninja \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DENABLE_VULKAN=ON \
+            -DBUILD_CONTENT_TOOLS=OFF \
+            -DCMAKE_BUILD_TYPE=Release
+          TARGETS=(
+            Engine
+            HashBenchmark
+            UnitWorldLightGrid
+            TestNaniteStreamingManager
+            TestParticles
+            UnitTestAnimationRuntime
+            UnitTestUiRuntime
+            UnitVTStreamingQueue
+            StandaloneRHI_MultiThreadedCommandGenerator_Test
+            StandaloneRHI_Allocator_Test
+          )
+          VALID=()
+          ALL_NINJA="$(ninja -C build-perf -t targets all | awk -F: '{print $1}')"
+          for t in "${TARGETS[@]}"; do
+            grep -qx "$t" <<< "$ALL_NINJA" && VALID+=("$t")
+          done
+          cmake --build build-perf --parallel "$(nproc)" --target "${VALID[@]}"
+
+      - name: Measure CPU wall time & peak RSS
+        run: |
+          python3 scripts/check_cpp_perf_budget.py \
+            --build-dir build-perf \
+            --runs 3 \
+            --label "Linux x86_64 Clang" \
+            --out-json linux-perf-report.json
+
+      - name: Upload Linux perf report JSON
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-perf-report-${{ github.run_id }}
+          path: linux-perf-report.json
+          retention-days: 30
+
+  # ============================================================
+  # 8. Cross-Platform Quality Gates Summary (always runs)
+  # ============================================================
+  quality-gates-summary:
+    name: Cross-Platform Quality Gates Summary
+    needs:
+      - linux-cpp-copy-tidy
+      - linux-cpp-asan-lsan-ubsan
+      - linux-csharp-quality
+      - macos-quality-gates
+      - windows-quality-gates
+      - linux-cpp-tsan
+      - linux-cpp-perf
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Render 3-OS quality matrix to Step Summary
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          icons = {"success": "PASS", "failure": "FAIL", "cancelled": "CANCELLED", "skipped": "SKIPPED"}
+          order = [
+              ("linux-cpp-copy-tidy", "Linux", "C++ clang-tidy Copy & Perf Ratchet"),
+              ("linux-cpp-asan-lsan-ubsan", "Linux", "C++ ASan + LSan + UBSan"),
+              ("linux-csharp-quality", "Linux", "C# Guards + Roslyn + GC Leak Tests"),
+              ("macos-quality-gates", "macOS (MacMini M6)", "AppleClang ASan+UBSan (Core & Metal) + leaks + C# GC"),
+              ("windows-quality-gates", "Windows (MSVC x64)", "MSVC ASan (Core & D3D12) + C# Guards/Roslyn/GC"),
+              ("linux-cpp-tsan", "Linux (Nightly)", "C++ ThreadSanitizer"),
+              ("linux-cpp-perf", "Linux (Nightly)", "C++ CPU & Peak-RSS Perf Report"),
+          ]
+          lines = [
+              "# Cross-Platform Quality Gates Matrix (Linux / macOS / Windows)",
+              "",
+              "| Platform | Gate | Result |",
+              "| :--- | :--- | :--- |",
+          ]
+          for key, plat, label in order:
+              res = needs.get(key, {}).get("result", "skipped")
+              lines.append(f"| {plat} | {label} | **{icons.get(res, res)}** |")
+          lines.append("")
+          text = "\n".join(lines) + "\n"
+          print(text)
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as fh:
+                  fh.write(text)
+          PY

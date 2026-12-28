@@ -1,0 +1,260 @@
+{
+  "schema_version": 1,
+  "description": "Ratchet baseline for C# editor anti-leak & hot-path GC guards. Allowed to shrink only.",
+  "scanned_files": 407,
+  "total_findings": 48,
+  "entries": [
+    {
+      "file": "PrimalEditor_Avalonia/Cli/DocsCommands.cs",
+      "rule": "ui-thread-sync-deadlock",
+      "snippet": "}).GetAwaiter().GetResult();",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Cli/GameplayCommands.cs",
+      "rule": "ui-thread-sync-deadlock",
+      "snippet": "}).GetAwaiter().GetResult();",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Editors/Fluid/FluidWorkbenchWindow.cs",
+      "rule": "render-alloc-pen-brush",
+      "snippet": "var background = new SolidColorBrush(Color.FromRgb(24, 29, 37));",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Editors/Fluid/FluidWorkbenchWindow.cs",
+      "rule": "render-alloc-pen-brush",
+      "snippet": "var border = new Pen(new SolidColorBrush(Color.FromRgb(75, 86, 101)), 1);",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Editors/Fluid/FluidWorkbenchWindow.cs",
+      "rule": "render-alloc-pen-brush",
+      "snippet": "var brush = new SolidColorBrush(Color.FromRgb(69, 193, 255));",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Editors/Fluid/FluidWorkbenchWindow.cs",
+      "rule": "render-alloc-pen-brush",
+      "snippet": "var pointPen = new Pen(brush, 0.5);",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Editors/Particle/EmitterCurveEditor.cs",
+      "rule": "render-alloc-pen-brush",
+      "snippet": "ctx.DrawLine(new Pen(AxisBrush, 0.8), new Point(0, h * 0.5), new Point(w, h * 0.5));",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Editors/Particle/EmitterCurveEditor.cs",
+      "rule": "render-alloc-pen-brush",
+      "snippet": "var gridPen = new Pen(GridBrush, 0.5, dashStyle: new DashStyle(new double[] { 2, 3 }, 0));",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Editors/Particle/ParticlePreviewControl.cs",
+      "rule": "render-alloc-pen-brush",
+      "snippet": "new SolidColorBrush(Color.FromRgb(0x8A, 0xC8, 0xFF)));",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Editors/Particle/ParticlePreviewControl.cs",
+      "rule": "render-alloc-pen-brush",
+      "snippet": "var brush = new SolidColorBrush(Color.FromRgb(d.R, d.G, d.B), d.A / 255.0);",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Editors/Particle/ParticlePreviewControl.cs",
+      "rule": "render-alloc-pen-brush",
+      "snippet": "var gridPen = new Pen(GridBrush, 1, dashStyle: DashStyle.Dash, lineCap: PenLineCap.Flat);",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Editors/Particle/ParticlePreviewControl.cs",
+      "rule": "render-alloc-pen-brush",
+      "snippet": "var instanceOutline = new Pen(new SolidColorBrush(Color.FromRgb(0x30, 0x30, 0x40)), 1);",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Editors/Ui/UiCanvasControl.cs",
+      "rule": "render-alloc-pen-brush",
+      "snippet": "context.DrawRectangle(null, new Pen(Brushes.Gold, 2), r);",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Native/NativeEngineBridge.cs",
+      "rule": "unfreed-marshal-utf8",
+      "snippet": "try { return _ImportCookedTexture(MarshalUtf8(path)); }",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Native/NativeEngineBridge.cs",
+      "rule": "unfreed-marshal-utf8",
+      "snippet": "try { return _PipelineImportCookedTexture(MarshalUtf8(path)); }",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Native/NativeEngineBridge.cs",
+      "rule": "unfreed-marshal-utf8",
+      "snippet": "try { return _PipelineSetEntityMaterialGraph(entityId, MarshalUtf8(graphJsonUtf8)) != 0; }",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Native/NativeEngineBridge.cs",
+      "rule": "unfreed-marshal-utf8",
+      "snippet": "try { return _PipelineSetEnvironmentMap(MarshalUtf8(path)) != 0; }",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Native/NativeEngineBridge.cs",
+      "rule": "unfreed-marshal-utf8",
+      "snippet": "try { return _ScriptCreateForEntity(entityId, MarshalUtf8(luaPath), paramKeys, values, (uint)count);",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Native/NativeEngineBridge.cs",
+      "rule": "unfreed-marshal-utf8",
+      "snippet": "var i = MarshalUtf8(input);",
+      "count": 3
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Native/NativeEngineBridge.cs",
+      "rule": "unfreed-marshal-utf8",
+      "snippet": "var o = MarshalUtf8(output);",
+      "count": 2
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Native/NativeEngineBridge.cs",
+      "rule": "unfreed-marshal-utf8",
+      "snippet": "var o = MarshalUtf8(outputPrefix);",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Native/NativeEngineBridge.cs",
+      "rule": "unfreed-marshal-utf8",
+      "snippet": "var p = MarshalUtf8(dllPath);",
+      "count": 2
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Native/NativeEngineBridge.cs",
+      "rule": "unfreed-marshal-utf8",
+      "snippet": "var p = MarshalUtf8(path);",
+      "count": 2
+    },
+    {
+      "file": "PrimalEditor_Avalonia/ViewModels/ContentBrowserViewModel.cs",
+      "rule": "static-event-missing-unsub",
+      "snippet": "ContentWatcher.ContentModified",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/ViewModels/LoggerViewModel.cs",
+      "rule": "static-event-missing-unsub",
+      "snippet": "UiLogger.Entries.CollectionChanged",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/ViewModels/WorldEditorViewModel.cs",
+      "rule": "static-event-missing-unsub",
+      "snippet": "SceneRuntimeSynchronizer.MaterialSavedOnDisk",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Views/Engine3D/GizmoOverlay.cs",
+      "rule": "render-alloc-pen-brush",
+      "snippet": "var fill = new SolidColorBrush(color, active ? 0.2f : 0.1f);",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Views/Engine3D/GizmoOverlay.cs",
+      "rule": "render-alloc-pen-brush",
+      "snippet": "var fill = new SolidColorBrush(color, active ? 0.9 : 0.6);",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Views/Engine3D/GizmoOverlay.cs",
+      "rule": "render-alloc-pen-brush",
+      "snippet": "var headPen = new Pen(new SolidColorBrush(color), active ? 3 : 2);",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Views/Engine3D/GizmoOverlay.cs",
+      "rule": "render-alloc-pen-brush",
+      "snippet": "var pen = new Pen(Brushes.White, 0.5);",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Views/Engine3D/GizmoOverlay.cs",
+      "rule": "render-alloc-pen-brush",
+      "snippet": "var pen = new Pen(new SolidColorBrush(color), active ? 3 : 1.5);",
+      "count": 2
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Views/Engine3D/IkGoalOverlay.cs",
+      "rule": "render-alloc-pen-brush",
+      "snippet": "var pen = new Pen(brush, 2);",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Views/Engine3D/ViewportOverlay.cs",
+      "rule": "render-alloc-pen-brush",
+      "snippet": "var axisPen = new Pen(new SolidColorBrush(Color.FromRgb(120, 120, 130)), 0.8);",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Views/Engine3D/ViewportOverlay.cs",
+      "rule": "render-alloc-pen-brush",
+      "snippet": "var gridPen = new Pen(new SolidColorBrush(Color.FromRgb(80, 80, 90)), 0.5);",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Views/Engine3D/ViewportOverlay.cs",
+      "rule": "render-alloc-pen-brush",
+      "snippet": "var xPen = new Pen(new SolidColorBrush(Color.FromRgb(220, 80, 80)), 1.5);",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Views/Engine3D/ViewportOverlay.cs",
+      "rule": "render-alloc-pen-brush",
+      "snippet": "var xPen = new Pen(new SolidColorBrush(Color.FromRgb(220, 80, 80)), 2);",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Views/Engine3D/ViewportOverlay.cs",
+      "rule": "render-alloc-pen-brush",
+      "snippet": "var yPen = new Pen(new SolidColorBrush(Color.FromRgb(80, 220, 80)), 1.5);",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Views/Engine3D/ViewportOverlay.cs",
+      "rule": "render-alloc-pen-brush",
+      "snippet": "var yPen = new Pen(new SolidColorBrush(Color.FromRgb(80, 220, 80)), 2);",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Views/Engine3D/ViewportOverlay.cs",
+      "rule": "render-alloc-pen-brush",
+      "snippet": "var zPen = new Pen(new SolidColorBrush(Color.FromRgb(80, 120, 220)), 1.5);",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Views/Engine3D/ViewportOverlay.cs",
+      "rule": "render-alloc-pen-brush",
+      "snippet": "var zPen = new Pen(new SolidColorBrush(Color.FromRgb(80, 120, 220)), 2);",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Views/Engine3D/WireframeRenderer.cs",
+      "rule": "render-alloc-pen-brush",
+      "snippet": "var edgePen = new Pen(new SolidColorBrush(Color.FromRgb(80, 200, 255), 0.8));",
+      "count": 1
+    },
+    {
+      "file": "PrimalEditor_Avalonia/Views/Engine3D/WireframeRenderer.cs",
+      "rule": "render-alloc-pen-brush",
+      "snippet": "var fillPen = new Pen(new SolidColorBrush(Color.FromRgb(255, 100, 100), 0.4));",
+      "count": 1
+    }
+  ]
+}

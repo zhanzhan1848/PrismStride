@@ -216,12 +216,25 @@ int Trace(const SceneBVH& scene,const float* o,const float* d,float tmin,float t
             if(!b.links[3]) { if(bp+2>64) return -1; bs[bp++]=b.links[0]; bs[bp++]=b.links[1]; continue; }
             for(u32 i=0;i<b.links[3];++i) {
                 const auto& tri=scene.triangles[b.links[2]+i];
-                double p[3],q[3],v[3];
-                for(u32 k=0;k<3;++k) { u32 a=(k+1)%3,c=(k+2)%3; p[k]=double(localD[a])*tri.e2[c]-double(localD[c])*tri.e2[a]; v[k]=double(localO[k])-tri.a[k]; }
-                double det=0; for(u32 k=0;k<3;++k) det+=tri.e1[k]*p[k]; if(det==0) continue;
-                double u=0; for(u32 k=0;k<3;++k) u+=v[k]*p[k]; u/=det; if(u<0||u>1) continue;
-                for(u32 k=0;k<3;++k) {u32 a=(k+1)%3,c=(k+2)%3;q[k]=v[a]*tri.e1[c]-v[c]*tri.e1[a];}
-                double bary=0,t=0;for(u32 k=0;k<3;++k) {bary+=localD[k]*q[k];t+=tri.e2[k]*q[k];} bary/=det;t/=det;
+                // Evaluate both barycentric numerators with the same cross
+                // product. When two triangles share A and an edge, swapping
+                // that edge between e1 and e2 must only flip the sign.
+                double v[3], normal[3], cross[3];
+                for (u32 k = 0; k < 3; ++k) v[k] = double(localO[k]) - tri.a[k];
+                for (u32 k = 0; k < 3; ++k) {
+                    const u32 a = (k + 1) % 3, c = (k + 2) % 3;
+                    normal[k] = double(tri.e1[a]) * tri.e2[c] - double(tri.e1[c]) * tri.e2[a];
+                    cross[k] = v[a] * localD[c] - v[c] * localD[a];
+                }
+                const auto dot = [](const auto& a, const auto& b) {
+                    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+                };
+                const double det = -dot(normal, localD);
+                if (det == 0) continue;
+                const double u = dot(cross, tri.e2) / det;
+                if (u < 0 || u > 1) continue;
+                const double bary = -dot(cross, tri.e1) / det;
+                const double t = dot(normal, v) / det;
                 // Preserve the original segment endpoints at full precision.
                 // Compare candidates in the reported precision so a rounded
                 // down hit cannot hide an equal-distance, lower-ID candidate.

@@ -218,8 +218,8 @@ jobs:
             -DENABLE_VULKAN=ON \
             -DBUILD_CONTENT_TOOLS=OFF \
             -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
-            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -Wno-unknown-warning-option -Wno-nan-infinity-disabled" \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -Wno-unknown-warning-option -Wno-nan-infinity-disabled" \
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
             -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined"
 
@@ -400,8 +400,8 @@ jobs:
             -DENABLE_VULKAN=OFF \
             -DBUILD_CONTENT_TOOLS=OFF \
             -DPRIMAL_ISOLATED_OUTPUTS=ON \
-            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
-            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -Wno-unknown-warning-option -Wno-nan-infinity-disabled" \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -Wno-unknown-warning-option -Wno-nan-infinity-disabled" \
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
             -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined"
 
@@ -870,8 +870,8 @@ jobs:
             -DENABLE_VULKAN=ON \
             -DBUILD_CONTENT_TOOLS=OFF \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
-            -DCMAKE_C_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
+            -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer -Wno-unknown-warning-option -Wno-nan-infinity-disabled" \
+            -DCMAKE_C_FLAGS="-fsanitize=thread -fno-omit-frame-pointer -Wno-unknown-warning-option -Wno-nan-infinity-disabled" \
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" \
             -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=thread"
           TARGETS=(

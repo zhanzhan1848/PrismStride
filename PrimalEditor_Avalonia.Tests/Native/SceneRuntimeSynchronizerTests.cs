@@ -518,9 +518,10 @@ public sealed class SceneRuntimeSynchronizerTests
     public void NativeSponzaWorldSession()
     {
         var phase = Environment.GetEnvironmentVariable("PRIMAL_PLAY_TEST_PHASE");
+        // "recovery" and "look-through-recovery" exercise the rebuild fallback.
+        // Start those isolated hosts with PRIMAL_EDITOR_RESUME_RECORDING=0.
         if (phase is "history-recovery" or "history-missing")
         {
-            Assert.Equal("1", Environment.GetEnvironmentVariable("PRIMAL_EDITOR_RESUME_RECORDING"));
             foreach (var discard in new[] { true, false })
                 RunSponza((sync, bridge, project) =>
                     CheckHistoryRecovery(sync, bridge, project.ActiveScene!, discard, phase == "history-missing"));

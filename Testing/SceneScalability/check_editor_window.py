@@ -45,7 +45,7 @@ def stage(args, work):
         shutil.copy2(args.engine, runtime / 'libEngineDLL.dylib')
         if not (runtime / 'libPrimalEngine.dylib').exists():
             (runtime / 'libPrimalEngine.dylib').symlink_to('libEngineDLL.dylib')
-        for name in ('libContentTools.dylib', 'libpmp.2.0.1.dylib'):
+        for name in ('libContentTools.dylib', 'libpmp.2.0.1.dylib', 'libfbxsdk.dylib'):
             if (tools / name).is_file() and not (runtime / name).is_symlink():
                 shutil.copy2(tools / name, runtime / name)
         if not (runtime / 'shaders').exists():
@@ -71,6 +71,9 @@ def stage(args, work):
                PATH=os.pathsep.join([str(runtime), str(args.engine.parent), str(tools), os.environ['PATH']]))
     if os.name == 'nt':
         env.update(APPDATA=str(prefs / 'data'), LOCALAPPDATA=str(prefs / 'cache'))
+    elif sys.platform == 'darwin':
+        # Relocated dylibs can still contain the build host's absolute rpaths.
+        env['DYLD_LIBRARY_PATH'] = str(runtime)
     return exe, project, env
 
 

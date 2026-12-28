@@ -8268,10 +8268,10 @@ struct StandardRenderPipeline::EditorRecording::History {
 StandardRenderPipeline::EditorRecording::~EditorRecording() = default;
 
 StandardRenderPipeline::EditorRecording::EditorRecording(StandardRenderPipeline& p, RHICommandBuffer& command) {
-    static const bool enabled = [] {
-        const char* value = std::getenv("PRIMAL_EDITOR_RESUME_RECORDING");
-        return value && std::strcmp(value, "1") == 0;
-    }();
+    // A strict capture can reject a missing view after recording. Keep the
+    // checkpoint off the continuous viewport path unless explicitly requested.
+    const char* resume = std::getenv("PRIMAL_EDITOR_RESUME_RECORDING");
+    const bool enabled = resume ? std::strcmp(resume, "1") == 0 : p.strict_debug_capture_;
     if (!enabled) return;
     // This path does not own borrowed commands, in-flight readers, streaming
     // changes or the independent temporal cursors of the optional GI passes.

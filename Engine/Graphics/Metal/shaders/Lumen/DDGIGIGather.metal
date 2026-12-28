@@ -11,8 +11,8 @@
 //   - NO visibility/normal weighting, NO static-sky fallback, NO confidence
 //     gate, NO cross-bilateral, NO temporal accumulation (the Vulkan legacy
 //     path has none of these; leak safety lives in the probe content)
-//   - diffuse output = radiance × π (PROBE_SH_RAD_TO_IRRAD) with an absolute
-//     sky-leak floor (0.05, 0.05, 0.06) only when ambient is enabled
+//   - diffuse output = nonnegative irradiance. Ambient floors apply only
+//     to the glossy blend and the fallback outside the probe volumes.
 //   - glossy output = R-lobe radiance blended to the diffuse limit by
 //     roughness², alpha = NdotV (DFG happens in FusionComposite)
 //   - outside the near grid: dim ambient (0.03, 0.03, 0.035) — the far
@@ -443,7 +443,7 @@ kernel void ddgi_gi_gather(
         float3 specIrr = max(mix(reflResult, radBase, roughness * roughness), float3(0.0f));
         specularTex.write(float4(specIrr, NdotV), tid);
 
-        float3 diffOut = max(result, nearFloor);   // B4: irradiance built in-band
+        float3 diffOut = max(result, float3(0.0f));   // Irradiance built in-band
 
         // Vulkan legacy parity: the probe/SC chain owns temporal convergence.
         // An additional screen-space EMA masks the triple-buffer phase bug and
@@ -496,8 +496,7 @@ kernel void ddgi_gi_gather(
         }
         if (ftotalW > 0.0f) {
             fresult /= ftotalW;
-            const float3 farFloor = float3(0.02f, 0.02f, 0.025f) * ambientScale;
-            fresult = max(fresult * PROBE_SH_RAD_TO_IRRAD, farFloor);
+            fresult = max(fresult * PROBE_SH_RAD_TO_IRRAD, float3(0.0f));
             outputTex.write(float4(fresult, 1.0f), tid);
             specularTex.write(float4(0.0f), tid);
         } else {

@@ -931,7 +931,8 @@ bool VulkanDevice::SubmitOnGraphicsQueue(const VkSubmitInfo& info, VkFence fence
     VkResult res = VK_ERROR_UNKNOWN;
     {
         std::lock_guard<std::mutex> lock(graphicsQueueMutex_);
-        primal::graphics::cpu_stall_audit::Scope cpuScope("vulkan.submit.queue_submit");
+        // A single scene upload can issue thousands of consecutive submissions.
+        cpu_stall_audit::Scope cpuScope("vulkan.submit.queue_submit", cpu_stall_audit::Group::Adjacent);
         hangdiag::ScopedHangWatch watch("queueSubmit", "SubmitOnGraphicsQueue");
         res = vkQueueSubmit(graphicsQueue_, 1, &info, fence);
         if (res == VK_SUCCESS) {

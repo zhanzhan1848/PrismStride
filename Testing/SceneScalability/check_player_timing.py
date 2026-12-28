@@ -195,6 +195,9 @@ def check(directory, logic_steps=1560, expected_backend=None, *, fixed_submissio
         a, g = pending_a[0], pending_g[0]
         if int(a["frame"]) != n - 1 or int(g["frame"]) != n - 1:
             raise ValueError(f"native frame mismatch at {n}")
+        # Upload bursts can fill the CPU trace before the steady-state window.
+        if a["overflow"]:
+            raise ValueError(f"CPU timing records overflow at frame {n}")
         stages[n], audits[n], graphs[n] = row, a, g
         pending_a, pending_g = [], []
 
@@ -308,7 +311,7 @@ def check(directory, logic_steps=1560, expected_backend=None, *, fixed_submissio
     for n in WINDOW:
         row, audit = stages[n], audits[n]
         if (row["render_ok"] != "1" or row["blit_ok"] != "1" or not audit["frame_complete"]
-                or not audit["submit_called"] or not audit["submit_ok"] or audit["overflow"] or n not in spans):
+                or not audit["submit_called"] or not audit["submit_ok"] or n not in spans):
             raise ValueError(f"incomplete frame or RG result at {n}")
         # Each outer CPU stage occurs once in this static fixture. The two
         # DDGI volumes have repeated nested records that must not be added.

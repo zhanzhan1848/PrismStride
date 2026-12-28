@@ -47,6 +47,8 @@ kernel void surfaceCacheIndirectResolve(
     constant SurfaceCacheCard*         cards        [[buffer(3)]],
     device const ProbeRayHit*          ray_hits     [[buffer(4)]],
     device atomic_uint*                tile_valid   [[buffer(5)]],   // B: per-tile validity bitmask
+    device const uint*                 sc_grid_offsets [[buffer(6)]],
+    device const uint*                 sc_grid_cards   [[buffer(7)]],
     texture2d<float, access::read>     depth_atlas  [[texture(7)]],  // C: capture validation
     texture2d<float, access::read>     normal_atlas [[texture(8)]])  // C: orientation
 {
@@ -82,6 +84,12 @@ kernel void surfaceCacheIndirectResolve(
     float3 indirect = float3(0.0);
     uint currentRayCount = 0u;
     uint measurementCount = 0u;
+    const SCGridParams scGrid = refreshed
+        ? scGridDecode(
+            uint4(sc_grid_offsets[0], sc_grid_offsets[1], sc_grid_offsets[2], sc_grid_offsets[3]),
+            uint4(sc_grid_offsets[4], sc_grid_offsets[5], sc_grid_offsets[6], sc_grid_offsets[7]),
+            uint4(sc_grid_offsets[8], sc_grid_offsets[9], sc_grid_offsets[10], sc_grid_offsets[11]))
+        : SCGridParams{float3(0.0f), float3(0.0f), uint3(0u), 1.0f, 0u};
 
     for (uint r = 0; r < rays && refreshed; ++r) {
         uint hit_idx = probe_idx * rays + r;
@@ -111,6 +119,24 @@ kernel void surfaceCacheIndirectResolve(
         if (hit_type == 0u || hit_type == 1u) {
             bool found = false;
             float bestKey = 1e30f;
+            if (scGrid.card_count > 0u) {
+                uint cell = scGridCellIndex(scGrid, hit_pos);
+                if (cell != 0xFFFFFFFFu) {
+                    uint gBegin = sc_grid_offsets[16u + cell];
+                    uint gEnd   = sc_grid_offsets[17u + cell];
+                    for (uint gi = gBegin; gi < gEnd; ++gi) {
+                        uint ci = sc_grid_cards[gi];
+                        if (ci >= params.card_count) continue;
+                        float3 cand; float key;
+                        if (scQueryCardCandidate(cards[ci], hit_pos, tileNormal,
+                                                 max(params.hit_band, 0.15f),
+                                                 depth_atlas, prev_lighting,
+                                                 float3(0.0f), cand, key)) {
+                            if (key < bestKey) { bestKey = key; radiance = cand; found = true; }
+                        }
+                    }
+                }
+            } else
             for (uint li = 0; li < params.lookup_count && !found; ++li) {
                 float3 mn = lookups[li].aabb_min.xyz;
                 float3 mx = lookups[li].aabb_max.xyz;

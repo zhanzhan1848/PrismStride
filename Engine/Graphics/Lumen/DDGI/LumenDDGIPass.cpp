@@ -1755,15 +1755,17 @@ void LumenDDGIPass::CreatePipelines() {
         }
         if (measured_geometry_requested_ && std::string(name)=="DDGITraceSDF")
             effectiveName="DDGITraceSDF_measured_geometry";
-        if (device_->GetPlatform() == RHIPlatform::Vulkan &&
+        if ((device_->GetPlatform() == RHIPlatform::Vulkan ||
+             device_->GetPlatform() == RHIPlatform::D3D12) &&
             std::string(name) == "DDGITraceSDF") {
+            const bool isVkOnly = (device_->GetPlatform() == RHIPlatform::Vulkan);
             const char* sharedRelocEnv = std::getenv("PRIMAL_SDF_SHARED_RELOC");
-            const bool sharedReloc = (sharedRelocEnv && std::strcmp(sharedRelocEnv, "1") == 0);
+            const bool sharedReloc = (isVkOnly && sharedRelocEnv && std::strcmp(sharedRelocEnv, "1") == 0);
             const char* fastBvhEnv = std::getenv("PRIMAL_DDGI_FAST_BVH");
-            // Temporary default ON on Vulkan measured-geometry path (PRIMAL_DDGI_FAST_BVH=0 rolls back).
+            // Temporary default ON on Vulkan & D3D12 measured-geometry path (PRIMAL_DDGI_FAST_BVH=0 rolls back).
             const bool fastBvh = (measured_geometry_requested_ &&
                                   !(fastBvhEnv && std::strcmp(fastBvhEnv, "0") == 0));
-            const bool aabbClip = (!measured_geometry_requested_ && IsSDFAabbClipRequested());
+            const bool aabbClip = (isVkOnly && !measured_geometry_requested_ && IsSDFAabbClipRequested());
             if (fastBvh) {
                 const std::string candidate = sharedReloc
                     ? "DDGITraceSDF_measured_geometry_fast_bvh_shared_reloc"

@@ -2187,9 +2187,10 @@ void SurfaceCachePass::CreateDescriptorSetLayouts() {
         boundary_consumer_requested_=boundary_continuous_requested_ || (geometry_first_requested_ && boundaryConsumer && std::strcmp(boundaryConsumer,"1")==0);
         const char* fastResolveEnv = std::getenv("PRIMAL_SC_FAST_RESOLVE");
         const char* wgStrideEnv = std::getenv("PRIMAL_SC_WG_STRIDE");
-        // Temporary default ON on Vulkan (PRIMAL_SC_FAST_RESOLVE=0 rolls back;
+        // Temporary default ON on Vulkan & D3D12 (PRIMAL_SC_FAST_RESOLVE=0 rolls back;
         // auto-bypassed for geometry-first / P1 EMA / boundary-consumer paths).
-        sc_fast_resolve_requested_ = (device_->GetPlatform() == RHIPlatform::Vulkan) &&
+        sc_fast_resolve_requested_ = (device_->GetPlatform() == RHIPlatform::Vulkan ||
+                                      device_->GetPlatform() == RHIPlatform::D3D12) &&
             !geometry_first_requested_ && !p1_tile_ema_ && !boundary_consumer_requested_ &&
             !(fastResolveEnv && std::strcmp(fastResolveEnv, "0") == 0);
         sc_wg_stride_requested_ = (device_->GetPlatform() == RHIPlatform::Vulkan) &&
@@ -2198,10 +2199,18 @@ void SurfaceCachePass::CreateDescriptorSetLayouts() {
         std::vector<DescriptorSetLayoutBinding> resolveBindings(
             bindings, bindings + ((geometry_first_requested_ || sc_fast_resolve_requested_) ? 21u : 18u));
         if(boundary_consumer_requested_)for(u32 i=21;i<24;++i)resolveBindings.push_back({i,DescriptorType::StorageBuffer,1,ShaderStage::Compute,nullptr});
-        utils::ExactComputeReads(device_->GetPlatform(), resolveBindings.data(), resolveBindings.size(),
-                                 {2, 6, 7, 16});
+        if (sc_fast_resolve_requested_) {
+            utils::ExactComputeReads(device_->GetPlatform(), resolveBindings.data(), resolveBindings.size(),
+                                     {2, 6, 7, 16, 18, 19, 20});
+        } else {
+            utils::ExactComputeReads(device_->GetPlatform(), resolveBindings.data(), resolveBindings.size(),
+                                     {2, 6, 7, 16});
+        }
         indirect_resolve_set_layout_=device_->CreateDescriptorSetLayout({u32(resolveBindings.size()),resolveBindings.data()});
     } else {
+        const char* fastResolveEnv = std::getenv("PRIMAL_SC_FAST_RESOLVE");
+        sc_fast_resolve_requested_ = (device_->GetPlatform() == RHIPlatform::Metal) &&
+            !(fastResolveEnv && std::strcmp(fastResolveEnv, "0") == 0);
         DescriptorSetLayoutBinding bindings[] = {
             {0, DescriptorType::SampledImage, 1, ShaderStage::Compute, nullptr},   // prev_lighting [[texture(0)]]
             {1, DescriptorType::StorageImage, 1, ShaderStage::Compute, nullptr},   // albedo_atlas  [[texture(1)]]
@@ -2219,8 +2228,10 @@ void SurfaceCachePass::CreateDescriptorSetLayouts() {
             {9, DescriptorType::StorageImage,  1, ShaderStage::Compute, nullptr},  // tile_grid     [[texture(9)]] (A)
             {10, DescriptorType::StorageImage, 1, ShaderStage::Compute, nullptr},  // tile_aux      [[texture(10)]] (A)
             {11, DescriptorType::SampledImage, 1, ShaderStage::Compute, nullptr},  // prev tile_grid [[texture(11)]] (A EMA)
+            {6, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr},  // sc_grid_offsets [[buffer(6)]] (P9)
+            {7, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr},  // sc_grid_cards   [[buffer(7)]] (P9)
         };
-        DescriptorSetLayoutDesc layoutDesc{16, bindings};
+        DescriptorSetLayoutDesc layoutDesc{18, bindings};
         indirect_resolve_set_layout_ = device_->CreateDescriptorSetLayout(layoutDesc);
     }
 
@@ -2514,14 +2525,16 @@ void SurfaceCachePass::CreatePipelines() {
         }
     }
     auto lightEvalShader    = CompileComputeShader(lightEvalName, lightEvalEntry);
-    const char* traceName = geometry_first_requested_ ? "SurfaceCacheIndirectTrace_geometry"
+    const char* traceName = !isVk ? "SurfaceCacheIndirectTrace"
+                          : geometry_first_requested_ ? "SurfaceCacheIndirectTrace_geometry"
                           : (sc_fast_resolve_requested_ && sc_wg_stride_requested_) ? "SurfaceCacheIndirectTrace_fast_wg"
                           : sc_fast_resolve_requested_ ? "SurfaceCacheIndirectTrace_fast"
                           : sc_wg_stride_requested_ ? "SurfaceCacheIndirectTrace_wg"
                           : "SurfaceCacheIndirectTrace";
     auto indirectTraceShader  = CompileComputeShader(traceName,
         isVk ? "surface_cache_indirect_trace" : "surfaceCacheIndirectTrace");
-    const char* resolveName = boundary_consumer_requested_ ? "SurfaceCacheIndirectResolve_consumer"
+    const char* resolveName = !isVk ? "SurfaceCacheIndirectResolve"
+                            : boundary_consumer_requested_ ? "SurfaceCacheIndirectResolve_consumer"
                             : geometry_first_requested_ ? "SurfaceCacheIndirectResolve_geometry"
                             : p1_tile_ema_ ? "SurfaceCacheIndirectResolve_p1"
                             : (sc_fast_resolve_requested_ && sc_wg_stride_requested_) ? "SurfaceCacheIndirectResolve_fast_wg"
@@ -5997,12 +6010,23 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                             rp2[13] = {9, DescriptorType::StorageImage, indirect_tile_tex_[outIdx]};
                             rp2[14] = {10, DescriptorType::StorageImage, indirect_tile_aux_};
                             rp2[15] = {11, DescriptorType::SampledImage, indirect_tile_tex_[temporalPrevIdx]};
+                            // P9: 16^3 uniform spatial card grid [[buffer(6)]]/[[buffer(7)]].
+                            // When PRIMAL_SC_FAST_RESOLVE=0, bind zeroed dummy CB so card_count==0
+                            // cleanly falls back to the legacy lookups loop.
+                            const ResourceHandle mGridOff = sc_fast_resolve_requested_
+                                ? card_generator_.GetGridOffsetsBuffer() : handles::INVALID_RESOURCE;
+                            const ResourceHandle mGridCards = sc_fast_resolve_requested_
+                                ? card_generator_.GetGridCardsBuffer() : handles::INVALID_RESOURCE;
+                            rp2[16] = {6, DescriptorType::StorageBuffer,
+                                       mGridOff != handles::INVALID_RESOURCE ? mGridOff : indirect_dummy_cb_};
+                            rp2[17] = {7, DescriptorType::StorageBuffer,
+                                       mGridCards != handles::INVALID_RESOURCE ? mGridCards : indirect_dummy_cb_};
                         }
-                        if(geometry_first_requested_) {
+                        if(isVk && geometry_first_requested_) {
                             rp2[18]={18,DescriptorType::StorageBuffer,ray_triangle_buffer_!=handles::INVALID_RESOURCE?ray_triangle_buffer_:ownerBuffer};
                             rp2[19]={19,DescriptorType::StorageBuffer,triangle_atlas_buffer_};
                             rp2[20]={20,DescriptorType::StorageBuffer,triangle_support_buffer_!=handles::INVALID_RESOURCE?triangle_support_buffer_:triangle_atlas_buffer_};
-                        } else if (sc_fast_resolve_requested_) {
+                        } else if (isVk && sc_fast_resolve_requested_) {
                             const ResourceHandle gridOff = card_generator_.GetGridOffsetsBuffer();
                             const ResourceHandle gridCards = card_generator_.GetGridCardsBuffer();
                             rp2[18] = {18, DescriptorType::StorageBuffer, ownerBuffer};
@@ -6013,7 +6037,7 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                         }
                         if(!boundary_consumer_requested_){
                         UpdateDescriptorSet(device_, indirect_resolve_set_[frameIdx], rp2,
-                            isVk ? ((geometry_first_requested_ || sc_fast_resolve_requested_) ? 21u : 18u) : 16u);
+                            isVk ? ((geometry_first_requested_ || sc_fast_resolve_requested_) ? 21u : 18u) : 18u);
                         cmd->RequireBufferState(ray_hits_buffer_, ResourceState::ShaderResource);
                         if (geometry_first_requested_) {
                             cmd->RequireBufferState(ray_triangle_buffer_, ResourceState::ShaderResource);

@@ -42,11 +42,10 @@ static bool measuredSpatialConnection(uint center, uint neighbor, float3 p, floa
     const float3 a=p+n*0.01f, b=q+m*0.01f, delta=b-a;
     const float dist=length(delta);
     if (!isfinite(dist) || dist<=0.002f) return false;
-    GeometryHit hit;
     // Raw segment result: a nonzero near distance is intentional here. Only
     // proven miss permits interpolation; hits and incomplete queries reject.
-    return geometryFirstHit(a,delta/dist,0.001f,dist-0.001f,
-        top,bottom,triangles,instances,params.geometryCounts,hit)==0;
+    return geometryAnyHitFast(a,delta/dist,0.001f,dist-0.001f,
+        top,bottom,triangles,instances,params.geometryCounts)==0;
 }
 
 kernel void screen_probe_spatial_filter(

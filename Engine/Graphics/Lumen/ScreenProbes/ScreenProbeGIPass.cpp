@@ -876,13 +876,14 @@ void ScreenProbeGIPass::CreatePipelines() {
         PRIMAL_LOG_STREAM(Error, "Render") << "[ScreenProbeGI] Average shader compilation failed" << std::endl;
         return;
     }
-    const bool isVulkanOnly = (device_->GetPlatform() == RHIPlatform::Vulkan);
+    const bool isVkOrD3D12 = (device_->GetPlatform() == RHIPlatform::Vulkan ||
+                              device_->GetPlatform() == RHIPlatform::D3D12);
     const char* spgiFastEnv = std::getenv("PRIMAL_SPGI_FAST");
     const bool spgiFunnelRequested = (std::getenv("PRIMAL_SPGI_SC_FUNNEL") != nullptr);
-    // Temporary default ON on Vulkan (PRIMAL_SPGI_FAST=0 rolls back; also auto-bypasses
-    // when PRIMAL_SPGI_SC_FUNNEL is set without explicit PRIMAL_SPGI_FAST=1 so diagnostic
-    // rejection counters remain populated).
-    const bool spgiFastRequested = isVulkanOnly &&
+    // Temporary default ON on Vulkan & D3D12 (PRIMAL_SPGI_FAST=0 rolls back;
+    // also auto-bypasses when PRIMAL_SPGI_SC_FUNNEL is set without explicit
+    // PRIMAL_SPGI_FAST=1 so diagnostic rejection counters remain populated).
+    const bool spgiFastRequested = isVkOrD3D12 &&
         !(spgiFastEnv && std::strcmp(spgiFastEnv, "0") == 0) &&
         (!spgiFunnelRequested || (spgiFastEnv && std::strcmp(spgiFastEnv, "1") == 0));
     auto CompileFastOrFallback = [&](const char* baseName, const char* fastName, const char* entry) -> ShaderHandle {

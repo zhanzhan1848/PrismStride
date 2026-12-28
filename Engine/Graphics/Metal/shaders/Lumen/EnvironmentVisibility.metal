@@ -103,6 +103,107 @@ bool environmentNodeValid(GeometryNode node) {
 int environmentAnyHit(float3 origin,float3 direction,float nearT,float farT) {
     if(!finite3(origin)||!finite3(direction)||!finite1(nearT)||!finite1(farT)||
        nearT<0.f||farT<=nearT||dot(direction,direction)<=0.f)return -1;
+#ifndef PRIMAL_ENV_LEGACY_BVH
+    if(cb.counts.x==0u)return -1;
+    const bool topNonzero=(direction.x!=0.f && direction.y!=0.f && direction.z!=0.f);
+    const float3 topInvD=float3(direction.x!=0.f?1.f/direction.x:0.f,
+                                direction.y!=0.f?1.f/direction.y:0.f,
+                                direction.z!=0.f?1.f/direction.z:0.f);
+    GeometryNode rootNode=top[0];
+    if(!environmentNodeValid(rootNode))return -1;
+    float rootNear;
+    if(!geometryBoxInv(rootNode,origin,direction,topInvD,topNonzero,nearT,farT,rootNear))return 0;
+
+    bool endpoint=false;
+    uint topStack[64];uint topSize=1u,topVisited=0u;topStack[0]=0u;
+    while(topSize!=0u) {
+        if(topVisited++>=cb.counts.x)return -1;
+        uint at=topStack[--topSize];if(at>=cb.counts.x)return -1;
+        GeometryNode node=top[at];
+        if(node.links.w==0u) {
+            uint c0=node.links.x, c1=node.links.y;
+            if(c0>=cb.counts.x||c1>=cb.counts.x)return -1;
+            GeometryNode n0=top[c0], n1=top[c1];
+            if(!environmentNodeValid(n0)||!environmentNodeValid(n1))return -1;
+            float t0, t1;
+            bool h0=geometryBoxInv(n0,origin,direction,topInvD,topNonzero,nearT,farT,t0);
+            bool h1=geometryBoxInv(n1,origin,direction,topInvD,topNonzero,nearT,farT,t1);
+            if(h0&&h1) {
+                if(topSize+2u>64u)return -1;
+                if(t0<=t1){topStack[topSize++]=c1;topStack[topSize++]=c0;}
+                else      {topStack[topSize++]=c0;topStack[topSize++]=c1;}
+            } else if(h0){if(topSize+1u>64u)return -1;topStack[topSize++]=c0;}
+            else if(h1)  {if(topSize+1u>64u)return -1;topStack[topSize++]=c1;}
+            continue;
+        }
+        if(node.links.w!=1u||node.links.z>=cb.counts.w)return -1;
+        GeometryInstance instance=instances[node.links.z];
+        if(any(isnan(instance.inverse0))||any(isinf(instance.inverse0))||
+           any(isnan(instance.inverse1))||any(isinf(instance.inverse1))||
+           any(isnan(instance.inverse2))||any(isinf(instance.inverse2)))return -1;
+        float inverseDet=dot(instance.inverse0.xyz,cross(instance.inverse1.xyz,instance.inverse2.xyz));
+        if(!finite1(inverseDet)||inverseDet==0.f)return -1;
+        float3 localOrigin=float3(dot(instance.inverse0,float4(origin,1)),
+            dot(instance.inverse1,float4(origin,1)),dot(instance.inverse2,float4(origin,1)));
+        float3 localDirection=float3(dot(instance.inverse0.xyz,direction),
+            dot(instance.inverse1.xyz,direction),dot(instance.inverse2.xyz,direction));
+        float directionSquared=dot(localDirection,localDirection);
+        if(!finite3(localOrigin)||!finite3(localDirection)||!finite1(directionSquared)||directionSquared<=0.f)return -1;
+        uint bRoot=instance.identity.x;
+        if(bRoot>=cb.counts.y)return -1;
+        GeometryNode bRootNode=bottomNodes[bRoot];
+        if(!environmentNodeValid(bRootNode))return -1;
+        const bool botNonzero=(localDirection.x!=0.f && localDirection.y!=0.f && localDirection.z!=0.f);
+        const float3 botInvD=float3(localDirection.x!=0.f?1.f/localDirection.x:0.f,
+                                    localDirection.y!=0.f?1.f/localDirection.y:0.f,
+                                    localDirection.z!=0.f?1.f/localDirection.z:0.f);
+        float bRootNear;
+        if(!geometryBoxInv(bRootNode,localOrigin,localDirection,botInvD,botNonzero,nearT,farT,bRootNear))continue;
+
+        uint bottomStack[64];uint bottomSize=1u,bottomVisited=0u;bottomStack[0]=bRoot;
+        while(bottomSize!=0u) {
+            if(bottomVisited++>=cb.counts.y)return -1;
+            at=bottomStack[--bottomSize];if(at>=cb.counts.y)return -1;
+            GeometryNode bottom=bottomNodes[at];
+            if(bottom.links.w==0u) {
+                uint c0=bottom.links.x, c1=bottom.links.y;
+                if(c0>=cb.counts.y||c1>=cb.counts.y)return -1;
+                GeometryNode b0=bottomNodes[c0], b1=bottomNodes[c1];
+                if(!environmentNodeValid(b0)||!environmentNodeValid(b1))return -1;
+                float t0, t1;
+                bool h0=geometryBoxInv(b0,localOrigin,localDirection,botInvD,botNonzero,nearT,farT,t0);
+                bool h1=geometryBoxInv(b1,localOrigin,localDirection,botInvD,botNonzero,nearT,farT,t1);
+                if(h0&&h1) {
+                    if(bottomSize+2u>64u)return -1;
+                    if(t0<=t1){bottomStack[bottomSize++]=c1;bottomStack[bottomSize++]=c0;}
+                    else      {bottomStack[bottomSize++]=c0;bottomStack[bottomSize++]=c1;}
+                } else if(h0){if(bottomSize+1u>64u)return -1;bottomStack[bottomSize++]=c0;}
+                else if(h1)  {if(bottomSize+1u>64u)return -1;bottomStack[bottomSize++]=c1;}
+                continue;
+            }
+            if(bottom.links.z>cb.counts.z||bottom.links.w>cb.counts.z-bottom.links.z)return -1;
+            for(uint i=0u;i<bottom.links.w;++i) {
+                GeometryTriangle triangle=triangles[bottom.links.z+i];
+                if(!finite3(triangle.a.xyz)||!finite3(triangle.e1.xyz)||!finite3(triangle.e2.xyz))return -1;
+                float3 p=cross(localDirection,triangle.e2.xyz);float det=dot(triangle.e1.xyz,p);
+                if(!finite1(det))return -1;if(det==0.f)continue;
+                float invDet=1.f/det;
+                float3 delta=localOrigin-triangle.a.xyz;float u=dot(delta,p)*invDet;
+                if(!finite1(u))return -1;if(u<0.f||u>1.f)continue;
+                float3 q=cross(delta,triangle.e1.xyz);float v=dot(localDirection,q)*invDet;
+                if(!finite1(v))return -1;if(v<0.f||u+v>1.f)continue;
+                float3 normal=geometryTriangleNormal(triangle.e1.xyz,triangle.e2.xyz);
+                float planeDet=dot(localDirection,normal);
+                if(!finite3(normal)||!finite1(planeDet)||planeDet==0.f)return -1;
+                float t=dot(triangle.a.xyz-localOrigin,normal)/planeDet;
+                if(!finite1(t))return -1;if(t<nearT||t>farT)continue;
+                if(t<=nearT+2e-5f||t>=farT-2e-5f){endpoint=true;continue;}
+                return 1;
+            }
+        }
+    }
+    return endpoint?-1:0;
+#else
     bool endpoint=false;
     uint topStack[64];uint topSize=1u,topVisited=0u;topStack[0]=0u;
     while(topSize!=0u) {
@@ -161,6 +262,7 @@ int environmentAnyHit(float3 origin,float3 direction,float nearT,float farT) {
         }
     }
     return endpoint?-1:0;
+#endif
 }
 // 0=unknown, 1=known occluded, 2=known complete-scene environment escape.
 int environmentRay(Receiver r,float3 direction) {

@@ -100,27 +100,34 @@ kernel void surfaceCacheIndirectTrace(
                                probe_y * params.tile_size + params.tile_size/2);
     if (tile_origin.x >= params.sc_params.atlas_size || tile_origin.y >= params.sc_params.atlas_size) return;
 
-    // Invalidate every slot owned by this refreshed tile before any early-out.
+    // Check tile validity first and only zero-invalidate on early-out invalid
+    // tiles; valid tiles unconditionally overwrite all `rays` slots below.
     uint rays = params.rays_per_probe;
-    for (uint r = 0; r < rays; ++r) {
-        uint hit_idx = probe_idx * rays + r;
-        ray_hits[hit_idx].hit_position = float3(0.0f);
-        ray_hits[hit_idx].hit_distance = 0.0f;
-        ray_hits[hit_idx].hit_type = 4u;
-        ray_hits[hit_idx]._pad = 0.0f;
-    }
-
     float depth = depth_atlas.read(tile_origin).r;
-    if (!isfinite(depth) || depth <= 0.0) return;
-
-    float2 enc_n = normal_atlas.read(tile_origin).rg;
-    float3 probe_normal = octDecode(enc_n);
-
-    // Find owning card for correct world position
-    uint card_idx = owners[probe_idx];
-    if (card_idx >= params.sc_params.max_cards) return;
-    float3 probe_pos = cardTexelToWorld(tile_origin, depth, cards[card_idx]);
-    if (!all(isfinite(probe_pos)) || !all(isfinite(probe_normal))) return;
+    bool tileOk = isfinite(depth) && depth > 0.0f;
+    float3 probe_normal = float3(0.0f);
+    float3 probe_pos = float3(0.0f);
+    if (tileOk) {
+        float2 enc_n = normal_atlas.read(tile_origin).rg;
+        probe_normal = octDecode(enc_n);
+        uint card_idx = owners[probe_idx];
+        if (card_idx >= params.sc_params.max_cards) {
+            tileOk = false;
+        } else {
+            probe_pos = cardTexelToWorld(tile_origin, depth, cards[card_idx]);
+            if (!all(isfinite(probe_pos)) || !all(isfinite(probe_normal))) tileOk = false;
+        }
+    }
+    if (!tileOk) {
+        for (uint r = 0; r < rays; ++r) {
+            uint hit_idx = probe_idx * rays + r;
+            ray_hits[hit_idx].hit_position = float3(0.0f);
+            ray_hits[hit_idx].hit_distance = 0.0f;
+            ray_hits[hit_idx].hit_type = 4u;
+            ray_hits[hit_idx]._pad = 0.0f;
+        }
+        return;
+    }
 
     // 2026-09-11 Metal sync (C3.5 slice 1 parity): real march parameters.
     // The stub used 4 steps with hitThreshold = cascade extent × 0.5 (21 m)
@@ -135,6 +142,16 @@ kernel void surfaceCacheIndirectTrace(
     // hit band registers an instant t=0 self-hit (the tile reads its own
     // texel, and the "transport" degenerates into self-feedback).
     float3 ray_origin = probe_pos + probe_normal * (hitThreshold + 0.05f);
+    const float3 tileUp = abs(probe_normal.y) < 0.999f ? float3(0,1,0) : float3(1,0,0);
+    const float3 tileTangent = normalize(cross(tileUp, probe_normal));
+    const float3 tileBitangent = cross(probe_normal, tileTangent);
+    const float originDistance = sampleSDF(ray_origin, sdf0, sdf1, sdf2, params);
+    const bool singleCascade = (params.sdf_cascade_count == 1u);
+    const float3 sdf0Org = params.sdf_origins[0].xyz;
+    const float3 sdf0InvExt = 1.0f / params.sdf_extents[0].xyz;
+    const uint3 sdf0Size = uint3(sdf0.get_width(), sdf0.get_height(), sdf0.get_depth());
+    const float3 sdf0SizeF = float3(sdf0Size);
+    const uint3 sdf0MaxCoord = sdf0Size - uint3(1u);
     for (uint r = 0; r < rays; ++r) {
         float2 seed = scTileRayXi(probe_idx, r, params.frame_index);
         float r1 = seed.x;
@@ -143,10 +160,7 @@ kernel void surfaceCacheIndirectTrace(
         float cos_t = sqrt(1.0 - r1);
         float3 local_dir = float3(cos_t * cos(r2), cos_t * sin(r2), sin_t);
 
-        float3 up = abs(probe_normal.y) < 0.999 ? float3(0,1,0) : float3(1,0,0);
-        float3 tangent = normalize(cross(up, probe_normal));
-        float3 bitangent = cross(probe_normal, tangent);
-        float3 ray_dir = normalize(tangent * local_dir.x + bitangent * local_dir.y + probe_normal * local_dir.z);
+        float3 ray_dir = normalize(tileTangent * local_dir.x + tileBitangent * local_dir.y + probe_normal * local_dir.z);
 
         float t = 0.0;
         bool hit = false;
@@ -155,7 +169,20 @@ kernel void surfaceCacheIndirectTrace(
 
         for (uint step = 0; step < kMaxSDFSteps; ++step) {
             float3 p = ray_origin + ray_dir * t;
-            float d = sampleSDF(p, sdf0, sdf1, sdf2, params);
+            float d;
+            if (step == 0u) {
+                d = originDistance;
+            } else if (singleCascade) {
+                float3 uvw = (p - sdf0Org) * sdf0InvExt;
+                if (all(uvw >= float3(0.0f)) && all(uvw <= float3(1.0f))) {
+                    uint3 coord = min(uint3(uvw * sdf0SizeF), sdf0MaxCoord);
+                    d = sdf0.read(coord).r;
+                } else {
+                    d = 1e6f;
+                }
+            } else {
+                d = sampleSDF(p, sdf0, sdf1, sdf2, params);
+            }
 
             // Match Vulkan: signed offline SDF may keep the normal-offset
             // start inside a zero-valued skin. Do not turn that into a t=0

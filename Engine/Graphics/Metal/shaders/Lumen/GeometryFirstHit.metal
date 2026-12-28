@@ -42,6 +42,32 @@ static bool geometryBox(GeometryNode node, float3 o, float3 d, float nearT, floa
 static bool geometryBoundsValid(GeometryNode n) {
     return all(isfinite(n.lo.xyz)) && all(isfinite(n.hi.xyz)) && all(n.lo.xyz<=n.hi.xyz);
 }
+static bool geometryBoxInv(GeometryNode n, float3 o, float3 d, float3 invD, bool nonzero,
+                           float nearT, float farT, thread float& tHitNear) {
+    if (nonzero) {
+        float3 a = (n.lo.xyz - o) * invD;
+        float3 b = (n.hi.xyz - o) * invD;
+        float3 t0 = min(a, b);
+        float3 t1 = max(a, b);
+        float tmin = max(max(nearT, t0.x), max(t0.y, t0.z));
+        float tmax = min(min(farT, t1.x), min(t1.y, t1.z));
+        tHitNear = tmin;
+        return tmin <= tmax;
+    }
+    for (uint k = 0u; k < 3u; ++k) {
+        if (d[k] == 0.0f) {
+            if (o[k] < n.lo[k] || o[k] > n.hi[k]) { tHitNear = 1e30f; return false; }
+        } else {
+            float a = (n.lo[k] - o[k]) * invD[k];
+            float b = (n.hi[k] - o[k]) * invD[k];
+            nearT = max(nearT, min(a, b));
+            farT  = min(farT,  max(a, b));
+            if (nearT > farT) { tHitNear = 1e30f; return false; }
+        }
+    }
+    tHitNear = nearT;
+    return true;
+}
 // -1 unknown, 0 proven segment miss, 1 closest geometric triangle. No material
 // skipping: captured surface qualification must inspect this first surface.
 static int geometryFirstHit(float3 o, float3 d, float nearT, float farT,
@@ -51,16 +77,43 @@ static int geometryFirstHit(float3 o, float3 d, float nearT, float farT,
     result={}; result.distance_normal.x=farT; result.identity.z=0xffffffffu;
     if (any(counts==uint4(0)) || !all(isfinite(o)) || !all(isfinite(d)) ||
         !isfinite(nearT) || !isfinite(farT) || nearT<0 || farT<nearT || dot(d,d)==0) return -1;
+    const bool topNonzero = (d.x != 0.0f && d.y != 0.0f && d.z != 0.0f);
+    const float3 topInvD = float3(d.x != 0.0f ? 1.0f / d.x : 0.0f,
+                                  d.y != 0.0f ? 1.0f / d.y : 0.0f,
+                                  d.z != 0.0f ? 1.0f / d.z : 0.0f);
+    GeometryNode rootNode = top[0];
+    if (!geometryBoundsValid(rootNode)) return -1;
+    float rootNear;
+    if (!geometryBoxInv(rootNode, o, d, topInvD, topNonzero, nearT, farT, rootNear)) return 0;
+
     float bestT=farT; bool found=false;
-    uint ts[64], tp=1, topVisited=0; ts[0]=0;
+    uint ts[64]; float tt[64]; uint tp=1, topVisited=0; ts[0]=0; tt[0]=rootNear;
     while (tp!=0) {
         if (topVisited++>=counts.x) return -1;
-        uint at=ts[--tp]; if (at>=counts.x) return -1;
-        GeometryNode n=top[at]; if (!geometryBoundsValid(n)) return -1;
-        if (!geometryBox(n,o,d,nearT,bestT)) continue;
+        uint at=ts[--tp];
+        if (tt[tp] > bestT) continue;
+        if (at>=counts.x) return -1;
+        GeometryNode n=top[at];
         if (n.links.w==0) {
-            if (tp+2>64) return -1;
-            ts[tp++]=n.links.x; ts[tp++]=n.links.y; continue;
+            uint c0 = n.links.x, c1 = n.links.y;
+            if (c0>=counts.x || c1>=counts.x) return -1;
+            GeometryNode n0 = top[c0], n1 = top[c1];
+            if (!geometryBoundsValid(n0) || !geometryBoundsValid(n1)) return -1;
+            float t0, t1;
+            bool h0 = geometryBoxInv(n0, o, d, topInvD, topNonzero, nearT, bestT, t0);
+            bool h1 = geometryBoxInv(n1, o, d, topInvD, topNonzero, nearT, bestT, t1);
+            if (h0 && h1) {
+                if (tp+2>64) return -1;
+                if (t0 <= t1) { ts[tp]=c1; tt[tp]=t1; ++tp; ts[tp]=c0; tt[tp]=t0; ++tp; }
+                else          { ts[tp]=c0; tt[tp]=t0; ++tp; ts[tp]=c1; tt[tp]=t1; ++tp; }
+            } else if (h0) {
+                if (tp+1>64) return -1;
+                ts[tp]=c0; tt[tp]=t0; ++tp;
+            } else if (h1) {
+                if (tp+1>64) return -1;
+                ts[tp]=c1; tt[tp]=t1; ++tp;
+            }
+            continue;
         }
         if (n.links.z>=counts.w) return -1;
         GeometryInstance inst=instances[n.links.z];
@@ -68,29 +121,62 @@ static int geometryFirstHit(float3 o, float3 d, float nearT, float farT,
         // Never normalize: this preserves world t under inverse scaling.
         float3 localD=float3(dot(inst.inverse0.xyz,d),dot(inst.inverse1.xyz,d),dot(inst.inverse2.xyz,d));
         if (!all(isfinite(localO)) || !all(isfinite(localD))) return -1;
-        uint bs[64], bp=1, bottomVisited=0; bs[0]=inst.identity.x;
+        uint bRoot = inst.identity.x;
+        if (bRoot>=counts.y) return -1;
+        GeometryNode bRootNode = bottom[bRoot];
+        if (!geometryBoundsValid(bRootNode)) return -1;
+        const bool botNonzero = (localD.x != 0.0f && localD.y != 0.0f && localD.z != 0.0f);
+        const float3 botInvD = float3(localD.x != 0.0f ? 1.0f / localD.x : 0.0f,
+                                      localD.y != 0.0f ? 1.0f / localD.y : 0.0f,
+                                      localD.z != 0.0f ? 1.0f / localD.z : 0.0f);
+        float bRootNear;
+        if (!geometryBoxInv(bRootNode, localO, localD, botInvD, botNonzero, nearT, bestT, bRootNear)) continue;
+
+        uint bs[64]; float bt[64]; uint bp=1, bottomVisited=0; bs[0]=bRoot; bt[0]=bRootNear;
         while (bp!=0) {
             if (bottomVisited++>=counts.y) return -1;
-            at=bs[--bp]; if (at>=counts.y) return -1;
-            GeometryNode b=bottom[at]; if (!geometryBoundsValid(b)) return -1;
-            if (!geometryBox(b,localO,localD,nearT,bestT)) continue;
+            at=bs[--bp];
+            if (bt[bp] > bestT) continue;
+            if (at>=counts.y) return -1;
+            GeometryNode b=bottom[at];
             if (b.links.w==0) {
-                if (bp+2>64) return -1;
-                bs[bp++]=b.links.x; bs[bp++]=b.links.y; continue;
+                uint c0 = b.links.x, c1 = b.links.y;
+                if (c0>=counts.y || c1>=counts.y) return -1;
+                GeometryNode b0 = bottom[c0], b1 = bottom[c1];
+                if (!geometryBoundsValid(b0) || !geometryBoundsValid(b1)) return -1;
+                float t0, t1;
+                bool h0 = geometryBoxInv(b0, localO, localD, botInvD, botNonzero, nearT, bestT, t0);
+                bool h1 = geometryBoxInv(b1, localO, localD, botInvD, botNonzero, nearT, bestT, t1);
+                if (h0 && h1) {
+                    if (bp+2>64) return -1;
+                    if (t0 <= t1) { bs[bp]=c1; bt[bp]=t1; ++bp; bs[bp]=c0; bt[bp]=t0; ++bp; }
+                    else          { bs[bp]=c0; bt[bp]=t0; ++bp; bs[bp]=c1; bt[bp]=t1; ++bp; }
+                } else if (h0) {
+                    if (bp+1>64) return -1;
+                    bs[bp]=c0; bt[bp]=t0; ++bp;
+                } else if (h1) {
+                    if (bp+1>64) return -1;
+                    bs[bp]=c1; bt[bp]=t1; ++bp;
+                }
+                continue;
             }
             if (b.links.z>counts.z || b.links.w>counts.z-b.links.z) return -1;
             for (uint i=0; i<b.links.w; ++i) {
                 GeometryTriangle tri=triangles[b.links.z+i];
                 float3 p=cross(localD,tri.e2.xyz); float det=dot(tri.e1.xyz,p);
                 if (det==0) continue;
-                float3 v=localO-tri.a.xyz; float u=dot(v,p)/det;
+                float invDet = 1.0f / det;
+                float3 v=localO-tri.a.xyz; float u=dot(v,p)*invDet;
+                if (!isfinite(u)) return -1;
                 if (u<0 || u>1) continue;
-                float3 q=cross(v,tri.e1.xyz); float bary=dot(localD,q)/det;
+                float3 q=cross(v,tri.e1.xyz); float bary=dot(localD,q)*invDet;
+                if (!isfinite(bary)) return -1;
+                if (bary<0 || u+bary>1) continue;
                 float3 normal=geometryTriangleNormal(tri.e1.xyz,tri.e2.xyz);
                 float planeDet=dot(localD,normal); if (planeDet==0) return -1;
                 float t=dot(tri.a.xyz-localO,normal)/planeDet;
-                if (!isfinite(t) || !isfinite(u) || !isfinite(bary)) return -1;
-                if (bary<0 || u+bary>1 || t<nearT || t>bestT) continue;
+                if (!isfinite(t)) return -1;
+                if (t<nearT || t>bestT) continue;
                 uint primitive=as_type<uint>(tri.a.w);
                 if (found && t==bestT && (inst.identity.y>result.identity.y ||
                     (inst.identity.y==result.identity.y && primitive>=result.identity.z))) continue;
@@ -106,6 +192,102 @@ static int geometryFirstHit(float3 o, float3 d, float nearT, float farT,
         }
     }
     return found?1:0;
+}
+// Any-hit visibility specialization (outcome==0 iff proven miss on [nearT,farT]).
+static int geometryAnyHitFast(float3 o, float3 d, float nearT, float farT,
+    device const GeometryNode* top, device const GeometryNode* bottom,
+    device const GeometryTriangle* triangles, device const GeometryInstance* instances,
+    uint4 counts) {
+    if (any(counts==uint4(0)) || !all(isfinite(o)) || !all(isfinite(d)) ||
+        !isfinite(nearT) || !isfinite(farT) || nearT<0 || farT<nearT || dot(d,d)==0) return -1;
+    const bool topNonzero = (d.x != 0.0f && d.y != 0.0f && d.z != 0.0f);
+    const float3 topInvD = float3(d.x != 0.0f ? 1.0f / d.x : 0.0f,
+                                  d.y != 0.0f ? 1.0f / d.y : 0.0f,
+                                  d.z != 0.0f ? 1.0f / d.z : 0.0f);
+    GeometryNode rootNode = top[0];
+    if (!geometryBoundsValid(rootNode)) return -1;
+    float rootNear;
+    if (!geometryBoxInv(rootNode, o, d, topInvD, topNonzero, nearT, farT, rootNear)) return 0;
+
+    uint ts[64], tp=1, topVisited=0; ts[0]=0;
+    while (tp!=0) {
+        if (topVisited++>=counts.x) return -1;
+        uint at=ts[--tp]; if (at>=counts.x) return -1;
+        GeometryNode n=top[at];
+        if (n.links.w==0) {
+            uint c0=n.links.x, c1=n.links.y;
+            if (c0>=counts.x || c1>=counts.x) return -1;
+            GeometryNode n0=top[c0], n1=top[c1];
+            if (!geometryBoundsValid(n0) || !geometryBoundsValid(n1)) return -1;
+            float t0, t1;
+            bool h0 = geometryBoxInv(n0, o, d, topInvD, topNonzero, nearT, farT, t0);
+            bool h1 = geometryBoxInv(n1, o, d, topInvD, topNonzero, nearT, farT, t1);
+            if (h0 && h1) {
+                if (tp+2>64) return -1;
+                if (t0 <= t1) { ts[tp++]=c1; ts[tp++]=c0; }
+                else          { ts[tp++]=c0; ts[tp++]=c1; }
+            } else if (h0) { if (tp+1>64) return -1; ts[tp++]=c0; }
+            else if (h1)   { if (tp+1>64) return -1; ts[tp++]=c1; }
+            continue;
+        }
+        if (n.links.z>=counts.w) return -1;
+        GeometryInstance inst=instances[n.links.z];
+        float3 localO=float3(dot(inst.inverse0,float4(o,1)),dot(inst.inverse1,float4(o,1)),dot(inst.inverse2,float4(o,1)));
+        float3 localD=float3(dot(inst.inverse0.xyz,d),dot(inst.inverse1.xyz,d),dot(inst.inverse2.xyz,d));
+        if (!all(isfinite(localO)) || !all(isfinite(localD))) return -1;
+        uint bRoot=inst.identity.x;
+        if (bRoot>=counts.y) return -1;
+        GeometryNode bRootNode=bottom[bRoot];
+        if (!geometryBoundsValid(bRootNode)) return -1;
+        const bool botNonzero = (localD.x != 0.0f && localD.y != 0.0f && localD.z != 0.0f);
+        const float3 botInvD = float3(localD.x != 0.0f ? 1.0f / localD.x : 0.0f,
+                                      localD.y != 0.0f ? 1.0f / localD.y : 0.0f,
+                                      localD.z != 0.0f ? 1.0f / localD.z : 0.0f);
+        float bRootNear;
+        if (!geometryBoxInv(bRootNode, localO, localD, botInvD, botNonzero, nearT, farT, bRootNear)) continue;
+
+        uint bs[64], bp=1, bottomVisited=0; bs[0]=bRoot;
+        while (bp!=0) {
+            if (bottomVisited++>=counts.y) return -1;
+            at=bs[--bp]; if (at>=counts.y) return -1;
+            GeometryNode b=bottom[at];
+            if (b.links.w==0) {
+                uint c0=b.links.x, c1=b.links.y;
+                if (c0>=counts.y || c1>=counts.y) return -1;
+                GeometryNode b0=bottom[c0], b1=bottom[c1];
+                if (!geometryBoundsValid(b0) || !geometryBoundsValid(b1)) return -1;
+                float t0, t1;
+                bool h0 = geometryBoxInv(b0, localO, localD, botInvD, botNonzero, nearT, farT, t0);
+                bool h1 = geometryBoxInv(b1, localO, localD, botInvD, botNonzero, nearT, farT, t1);
+                if (h0 && h1) {
+                    if (bp+2>64) return -1;
+                    if (t0 <= t1) { bs[bp++]=c1; bs[bp++]=c0; }
+                    else          { bs[bp++]=c0; bs[bp++]=c1; }
+                } else if (h0) { if (bp+1>64) return -1; bs[bp++]=c0; }
+                else if (h1)   { if (bp+1>64) return -1; bs[bp++]=c1; }
+                continue;
+            }
+            if (b.links.z>counts.z || b.links.w>counts.z-b.links.z) return -1;
+            for (uint i=0; i<b.links.w; ++i) {
+                GeometryTriangle tri=triangles[b.links.z+i];
+                float3 p=cross(localD,tri.e2.xyz); float det=dot(tri.e1.xyz,p);
+                if (det==0) continue;
+                float invDet = 1.0f / det;
+                float3 v=localO-tri.a.xyz; float u=dot(v,p)*invDet;
+                if (!isfinite(u)) return -1;
+                if (u<0 || u>1) continue;
+                float3 q=cross(v,tri.e1.xyz); float bary=dot(localD,q)*invDet;
+                if (!isfinite(bary)) return -1;
+                if (bary<0 || u+bary>1) continue;
+                float3 normal=geometryTriangleNormal(tri.e1.xyz,tri.e2.xyz);
+                float planeDet=dot(localD,normal); if (planeDet==0) return -1;
+                float t=dot(tri.a.xyz-localO,normal)/planeDet;
+                if (!isfinite(t)) return -1;
+                if (t>=nearT && t<=farT) return 1;
+            }
+        }
+    }
+    return 0;
 }
 static void geometryClassifyMeasured(GeometryRay ray, int outcome, GeometryNode root, thread GeometryHit& hit) {
     hit.identity.x=as_type<uint>(outcome); hit.identity.w=0;

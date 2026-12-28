@@ -74,16 +74,63 @@ kernel void screen_probe_gather(
     constant ScreenProbeGlobalData& global [[buffer(3)]],
     device const float4* probeNormals     [[buffer(4)]],
 
-    uint2 tid [[thread_position_in_grid]])
+    uint2 tid [[thread_position_in_grid]],
+    uint2 lid [[thread_position_in_threadgroup]],
+    uint2 gid [[threadgroup_position_in_grid]])
 {
     uint renderW = uint(global.trace_params.z);
     uint renderH = uint(global.trace_params.w);
 
-    if (tid.x >= renderW || tid.y >= renderH) return;
-
     uint gridW = uint(global.grid_params.x);
     uint gridH = uint(global.grid_params.y);
     float downsample = global.grid_params.z;
+
+    threadgroup float4 sGatherPos[25];
+    threadgroup float4 sGatherNorm[25];
+    threadgroup float4 sGatherSH0[25];
+    threadgroup float4 sGatherSH1[25];
+    threadgroup float4 sGatherSH2[25];
+    threadgroup float4 sGatherSH3[25];
+    const bool useSharedProbes = (downsample >= 8.0f);
+    int2 wgTileOrigin = int2(0);
+    if (useSharedProbes) {
+        const float2 wgMinCoord = (float2(gid * 8u) + 0.5f) / downsample - 0.5f;
+        wgTileOrigin = int2(floor(wgMinCoord)) - int2(1);
+        const uint lane = lid.y * 8u + lid.x;
+        if (lane < 25u) {
+            const int2 pc = wgTileOrigin + int2(int(lane % 5u), int(lane / 5u));
+            if (pc.x >= 0 && pc.y >= 0 && pc.x < int(gridW) && pc.y < int(gridH)) {
+                const uint probeIdx = uint(pc.y) * gridW + uint(pc.x);
+                const float4 posData = probePositions[probeIdx];
+                sGatherPos[lane] = posData;
+                if (posData.w > 0.0f) {
+                    const uint shBase = probeIdx * 4u;
+                    const float4 sh0 = probeSH[shBase + 0u];
+                    sGatherSH0[lane] = sh0;
+                    if (sh0.w > 0.0f) {
+                        sGatherSH1[lane] = probeSH[shBase + 1u];
+                        sGatherSH2[lane] = probeSH[shBase + 2u];
+                        sGatherSH3[lane] = probeSH[shBase + 3u];
+                        float4 nData = probeNormals[probeIdx];
+                        if (nData.w > 0.0f) nData.xyz = normalize(nData.xyz);
+                        sGatherNorm[lane] = nData;
+                    } else {
+                        sGatherNorm[lane] = float4(0.0f);
+                    }
+                } else {
+                    sGatherSH0[lane] = float4(0.0f);
+                    sGatherNorm[lane] = float4(0.0f);
+                }
+            } else {
+                sGatherPos[lane] = float4(0.0f);
+                sGatherSH0[lane] = float4(0.0f);
+                sGatherNorm[lane] = float4(0.0f);
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    if (tid.x >= renderW || tid.y >= renderH) return;
 
     // ---------------------------------------------------------------
     // Read pixel depth + normal (normalTexture was previously unused)
@@ -92,14 +139,16 @@ kernel void screen_probe_gather(
     float2 pixelUV = (float2(tid) + 0.5f) * invRes;
 
     constexpr sampler screenSamp(coord::normalized, filter::linear, address::clamp_to_edge);
-    float depth = depthTexture.sample(screenSamp, pixelUV).r;
+    const bool exactDepth = (depthTexture.get_width() == renderW && depthTexture.get_height() == renderH);
+    const bool exactNormal = (normalTexture.get_width() == renderW && normalTexture.get_height() == renderH);
+    float depth = exactDepth ? depthTexture.read(tid, 0).r : depthTexture.sample(screenSamp, pixelUV).r;
 
     if (depth <= 0.0001f || depth >= 0.999f) {
         outputTexture.write(float4(0.0f, 0.0f, 0.0f, 0.0f), tid);
         return;
     }
 
-    float4 normalEncoded = normalTexture.sample(screenSamp, pixelUV);
+    float4 normalEncoded = exactNormal ? normalTexture.read(tid, 0) : normalTexture.sample(screenSamp, pixelUV);
     float3 surfaceNormal = normalize(normalEncoded.xyz * 2.0f - 1.0f);
 
     // Compare actual receiver/probe surface positions, not only screen
@@ -127,6 +176,59 @@ kernel void screen_probe_gather(
     float fallbackConfidenceOut = 0.0f;
     float fallbackWeightSum = 0.0f;
 
+    if (useSharedProbes) {
+        const float inv2PlaneSigma2 = -0.5f / (planeSigma * planeSigma);
+        const int2 baseRel = baseProbe - int2(1) - wgTileOrigin;
+        for (int dy = 0; dy < 4; ++dy) {
+            const int py = baseProbe.y - 1 + dy;
+            const float ty = max(0.0f, 1.0f - abs(float(py) - probeCoord.y) * 0.5f);
+            if (ty <= 0.0f) continue;
+            const int ry = baseRel.y + dy;
+            if (ry < 0 || ry >= 5) continue;
+            for (int dx = 0; dx < 4; ++dx) {
+                const int px = baseProbe.x - 1 + dx;
+                const float tx = max(0.0f, 1.0f - abs(float(px) - probeCoord.x) * 0.5f);
+                const float spatialWeight = tx * ty;
+                if (spatialWeight <= 0.0f) continue;
+                const int rx = baseRel.x + dx;
+                if (rx < 0 || rx >= 5) continue;
+
+                const uint sIdx = uint(ry * 5 + rx);
+                const float4 posData = sGatherPos[sIdx];
+                if (posData.w <= 0.0f) continue;
+                const float4 sh0Data = sGatherSH0[sIdx];
+                if (sh0Data.w <= 0.0f) continue;
+
+                const float3 surfaceDelta = posData.xyz - receiverPos;
+                const float planeDistance = abs(dot(surfaceDelta, surfaceNormal));
+                const float geometryWeight = exp(planeDistance * planeDistance * inv2PlaneSigma2);
+                if (geometryWeight < 1e-5f) continue;
+
+                float3 irr = evalSHIrradiance(sh0Data.rgb, sGatherSH1[sIdx].rgb,
+                                              sGatherSH2[sIdx].rgb, sGatherSH3[sIdx].rgb,
+                                              surfaceNormal);
+                irr = max(irr, float3(0.0f));
+
+                const float sh0w = sh0Data.w;
+                const float baseWeight = spatialWeight * geometryWeight * sh0w;
+                fallbackIrradianceSum += irr * baseWeight;
+                fallbackConfidenceOut += sh0w * baseWeight;
+                fallbackWeightSum += baseWeight;
+
+                float normalWeight = 1.0f;
+                const float4 probeNormData = sGatherNorm[sIdx];
+                if (probeNormData.w > 0.0f) {
+                    const float nDot = dot(surfaceNormal, probeNormData.xyz);
+                    normalWeight = mix(0.15f, 1.0f, smoothstep(-0.25f, 0.8f, nDot));
+                }
+
+                const float w = baseWeight * normalWeight;
+                irradianceSum += irr * w;
+                confidenceOut += sh0w * w;
+                weightSum += w;
+            }
+        }
+    } else
     for (int i = 0; i < 16; ++i) {
         int2 npc = baseProbe + int2(i % 4 - 1, i / 4 - 1);
         float2 tent = max(float2(0.0), 1.0 - abs(float2(npc) - probeCoord) * 0.5);

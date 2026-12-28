@@ -3218,25 +3218,33 @@ void StandardRenderPipeline::InitializeSubsystems() {
         // 平台参数取设备实平台：Vulkan 读 spv、D3D12 读 .cso 镜像（入口均
         // 为 "main"——该 spv 的 OpEntryPoint 就是 main，cso 由包装统一为 main）。
         const bool nativeMetal=device_->GetPlatform()==RHIPlatform::Metal;
-        const bool vkFastEnvBvh = (device_->GetPlatform() == RHIPlatform::Vulkan) && [] {
+        const bool fastEnvBvh = [] {
             const char* e = std::getenv("PRIMAL_ENV_FAST_BVH");
             return !(e && std::strcmp(e, "0") == 0);
         }();
+        const bool vkOrD3D12FastEnvBvh = !nativeMetal && fastEnvBvh &&
+            (device_->GetPlatform() == RHIPlatform::Vulkan ||
+             device_->GetPlatform() == RHIPlatform::D3D12);
         auto traceCode = nativeMetal
             ? SelfLoadShaderSource("EnvironmentVisibility.metal", device_->GetPlatform(), ShaderStage::Compute, "Lumen/")
-            : (vkFastEnvBvh
+            : (vkOrD3D12FastEnvBvh
                 ? SelfLoadShaderSource("Lumen/EnvironmentVisibility_trace_fast.comp", device_->GetPlatform(), ShaderStage::Compute, "")
                 : std::vector<u8>{});
         if (!nativeMetal && traceCode.empty())
             traceCode = SelfLoadShaderSource("Lumen/EnvironmentVisibility_trace.comp", device_->GetPlatform(), ShaderStage::Compute, "");
         auto resolveCode = nativeMetal
             ? traceCode
-            : (vkFastEnvBvh
+            : (vkOrD3D12FastEnvBvh
                 ? SelfLoadShaderSource("Lumen/EnvironmentVisibility_resolve_fast.comp", device_->GetPlatform(), ShaderStage::Compute, "")
                 : std::vector<u8>{});
         if (!nativeMetal && resolveCode.empty())
             resolveCode = SelfLoadShaderSource("Lumen/EnvironmentVisibility_resolve.comp", device_->GetPlatform(), ShaderStage::Compute, "");
-        if (vkFastEnvBvh && !traceCode.empty() && !resolveCode.empty()) {
+        if (nativeMetal && !fastEnvBvh) {
+            const std::string legacyDef = "#define PRIMAL_ENV_LEGACY_BVH 1\n";
+            if (!traceCode.empty()) traceCode.insert(traceCode.begin(), legacyDef.begin(), legacyDef.end());
+            if (!resolveCode.empty()) resolveCode.insert(resolveCode.begin(), legacyDef.begin(), legacyDef.end());
+        }
+        if (fastEnvBvh && !traceCode.empty() && !resolveCode.empty()) {
             PRIMAL_LOG_STREAM(Info, "Render") << "[EnvironmentVisibility] Fast Any-Hit BVH active (PRIMAL_ENV_FAST_BVH=0 rolls back)" << std::endl;
         }
         if(nativeMetal && !resolveCode.empty()) {

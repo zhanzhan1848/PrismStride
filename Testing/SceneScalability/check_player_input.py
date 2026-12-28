@@ -4,7 +4,9 @@ Use PRIMAL_PLAYER_PRESENT_TIMING=1, plus PRIMAL_VK_PRESENT_TIMING=1 on
 MoltenVK, and --clock-trace. The script expects separate press/release
 pairs on an otherwise stationary, unobstructed camera. Each interval from
 press through release requires real display reports. Startup and drain gaps
-are counted separately. Camera telemetry cannot verify image content.
+are counted separately. Enable PRIMAL_PLAYER_STAGE_TIMING=1 for the first
+displayed frame with keyboard focus and a same-world tick on macOS.
+Camera telemetry cannot verify image content.
 """
 import argparse
 import csv
@@ -48,6 +50,31 @@ def mac_display_coverage(times, native, launch_ns=None):
     return coverage
 
 
+def first_control_frame(rows, frames, focus, stages, displayed, native):
+    """Match keyboard readiness at poll time, independently of the first key press."""
+    for n, row in enumerate(rows, 1):
+        poll, stage, report = focus.get(n), stages.get(n), displayed.get(n)
+        if not poll or not stage or not report:
+            continue
+        if not (poll['active'] == poll['key_window'] == poll['input_responder'] == '1'
+                and stage['active'] == stage['render_ok'] == stage['blit_ok'] == '1'
+                and stage['poll_gen'] == stage['first_tick_gen'] == stage['gen'] != '0'
+                and stage['steps'] == stage['scheduled'] == row['step_count'] != '0'
+                and stage['step'] == row['last_step'] == frames[n]['logic_step']
+                and stage['camera'] == frames[n]['camera']
+                and stage.get('pending_materials') == '0'):
+            continue
+        # AppKit poll and native drawable times share the host clock. Stage
+        # timestamps are steady-clock values and are never subtracted here.
+        start, end = int(poll['poll_ns']), int(report['actual_ns'])
+        if native is None:
+            if 0 < start <= int(report.get('submit_ns', 0)) <= end:
+                return n
+        elif 0 < start < end and native.get(n) == end and int(report.get('queried_id', 0)) >= n:
+            return n
+    return None
+
+
 def check(directory, presses, *, win32=None, launch_ns=None):
     log = (directory / 'player.log').read_text(errors='replace')
     rows = list(csv.DictReader((directory / 'clock.csv').read_text().splitlines()))
@@ -55,10 +82,12 @@ def check(directory, presses, *, win32=None, launch_ns=None):
                        for i, r in enumerate(rows, 1)):
         raise ValueError('Frame or window submission missing')
 
-    def records(tag, key):
+    def records(tag, key, kind=None):
         result = {}
         for line in re.findall(re.escape('[' + tag + ']') + r' (.*)', log):
             fields = dict(re.findall(r'(\w+)=([^ ]+)', line))
+            if kind is not None and fields.get('kind') != kind:
+                continue
             index = int(fields[key])
             if index in result:
                 raise ValueError(f'Duplicate {tag} {key}={index}')
@@ -159,6 +188,12 @@ def check(directory, presses, *, win32=None, launch_ns=None):
     ordered = sorted(s['latency_ms'] for s in samples)
     expected = len(rows) if win32 is None else max(edges) - min(edges) + 2
     coverage = mac_display_coverage(times, native, launch_ns) if win32 is None else {}
+    if win32 is None:
+        first = first_control_frame(rows, frames, records('Player.InputFocus', 'render_frame'),
+                                    records('Player.Stage', 'frame', 'frame'), displayed, native)
+        coverage['first_control_displayed_frame'] = first
+        if first is not None and launch_ns is not None:
+            coverage['launch_to_first_control_display_ms'] = (times[first] - launch_ns) / 1e6
     return dict(presses=samples, p95_ms=ordered[math.ceil(.95 * len(ordered)) - 1],
                 **coverage,
                 submitted=len(rows), displayed_reports=len(displayed),

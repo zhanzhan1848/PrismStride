@@ -15,6 +15,35 @@ class PlayerInputTest(unittest.TestCase):
         self.assertEqual(result, dict(matched_reports=2, first_displayed_frame=2,
                                       launch_to_first_display_ms=15 / 1e6))
 
+    def test_first_control_needs_native_display_focus_and_same_world_tick(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'clock.csv').write_text('render_frame,step_count,last_step,render_ok,blit_ok\n' +
+                                            ''.join(f'{n},1,{n},1,1\n' for n in range(1, 6)))
+            trace = '[Player.NativeTiming] source=CAMetalLayer\n[Player.Stage] kind=startup_ready\n'
+            for n, x in enumerate((0, 0, 0, 1, 1), 1):
+                trace += (f'[Player.InputFocus] render_frame={n} active=1 key_window={int(n != 2)} '
+                          f'input_responder=1 poll_ns={10*n-2}\n'
+                          f'[Player.Stage] kind=frame frame={n} step={n} steps=1 scheduled=1 camera=1 '
+                          f'gen=1 poll_gen=1 first_tick_gen={int(n != 3)} active=1 pending_materials=0 render_ok=1 blit_ok=1\n'
+                          f'[Player.InputFrame] render_frame={n} logic_step={n} camera=1 x={x} y=0 z=0 render_ok=1 blit_ok=1\n'
+                          f'[Player.NativeDisplay] id={n} actual_ns={10*n if n > 1 else 0}\n'
+                          f'[WorldGI.Displayed] id={n} actual_ns={10*n} queried_id={n+1}\n')
+            for edge, n in enumerate((4, 5), 1):
+                trace += (f'[Player.InputEdge] edge={edge} pressed={edge%2} event_ns={10*n-4} pump_ns={10*n-3}\n'
+                          f'[Player.InputPoll] render_frame={n} edge={edge} edges=1 poll_ns={10*n-2}\n'
+                          f'[Player.InputLogic] render_frame={n} edge={edge} boundary_steady_ns={100*n}\n')
+            log = root / 'player.log'
+            log.write_text(trace)
+            result = check(root, 1, launch_ns=5)
+            self.assertEqual(result['first_displayed_frame'], 2)
+            self.assertEqual(result['first_control_displayed_frame'], 4)
+            self.assertEqual(result['launch_to_first_control_display_ms'], 35 / 1e6)
+            log.write_text(trace.replace('pending_materials=0', 'pending_materials=1'))
+            result = check(root, 1, launch_ns=5)
+            self.assertIsNone(result['first_control_displayed_frame'])
+            self.assertNotIn('launch_to_first_control_display_ms', result)
+
     def test_held_key_requires_new_camera_and_display_frames(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

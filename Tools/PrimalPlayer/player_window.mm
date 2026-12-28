@@ -428,10 +428,14 @@ void PlayerWindowPollInput(PlayerInputState* out)
     // batched by AppKit can cancel out before the camera sees either state.
     if (g_playerTiming) {
         ++g_inputFrame;
+        const auto pollNs = static_cast<std::int64_t>(CACurrentMediaTime() * 1e9);
+        PRIMAL_LOG_STREAM(Info, "Player") << "[Player.InputFocus] render_frame=" << g_inputFrame
+            << " active=" << int(g_app.active) << " key_window=" << int(g_window.keyWindow)
+            << " input_responder=" << int(g_window.firstResponder == g_content) << " poll_ns=" << pollNs;
         if (g_pendingEdges) {
             PRIMAL_LOG_STREAM(Info, "Player") << "[Player.InputPoll] render_frame=" << g_inputFrame
                 << " edge=" << g_movementEdge << " edges=" << g_pendingEdges
-                << " poll_ns=" << static_cast<std::int64_t>(CACurrentMediaTime() * 1e9);
+                << " poll_ns=" << pollNs;
             g_pendingEdges = 0;
         }
     }

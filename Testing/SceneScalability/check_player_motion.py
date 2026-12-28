@@ -87,6 +87,8 @@ def run(args, visual):
         command += ['--render-hz', str(args.render_hz)]
     if visual:
         command += ['--record', directory / 'frames', '--record-every', str(STRIDE)]
+    else:
+        env['PRIMAL_PLAYER_STAGE_TIMING'] = '1'
     keys = KEYS if visual else KEYS * 2
     with log.open('wb') as stream:
         # Same macOS uptime clock as CACurrentMediaTime, unlike the logic trace.

@@ -145,7 +145,7 @@ freshness_candidates_for_spv() {
         */DDGIGIGather_geometry.comp.spv|*/DDGIGIGather_geometry_replace.comp.spv|*/DDGIGIGather_geometry_anyhit.comp.spv|*/DDGIGIGather_geometry_compact.comp.spv|*/DDGIGIGather_geometry_compact_packed.comp.spv|*/DDGIGIGather_geometry_traversal_audit.comp.spv|*/DDGIGIGather_geometry_query_kernel.comp.spv|*/DDGIGIGather_geometry_bounds_first.comp.spv|*/DDGIGIGather_geometry_cacheless64.comp.spv|*/DDGIGIGather_geometry_cacheless32.comp.spv|*/DDGIGIGather_geometry_equal_box.comp.spv|*/DDGIGIGather_geometry_instance_payload.comp.spv|*/DDGIGIGather_geometry_pair.comp.spv|*/DDGIGIGather_instance_cache.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/DDGIGIGather.comp"
             ;;
-        */EnvironmentVisibility_trace.comp.spv|*/EnvironmentVisibility_trace_wg32.comp.spv|*/EnvironmentVisibility_trace_pair.comp.spv|*/EnvironmentVisibility_resolve.comp.spv)
+        */EnvironmentVisibility_trace.comp.spv|*/EnvironmentVisibility_trace_fast.comp.spv|*/EnvironmentVisibility_trace_wg32.comp.spv|*/EnvironmentVisibility_trace_pair.comp.spv|*/EnvironmentVisibility_resolve.comp.spv|*/EnvironmentVisibility_resolve_fast.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/EnvironmentVisibility.comp"
             ;;
         */DDGIFirstNormalProof_named.comp.spv)
@@ -1052,13 +1052,16 @@ if ! "$SHADER_PYTHON" "$DEST_DIR/../../../../scripts/build_environment_trace_wor
 fi
 
 # Real-scene environment reflection visibility and qualified full-res resolve.
-for variant in trace resolve; do
+for variant in trace resolve trace_fast resolve_fast; do
     defines=""
-    if [ "$variant" = resolve ]; then defines="-DENV_VIS_RESOLVE=1"; fi
+    [ "$variant" = resolve ] && defines="-DENV_VIS_RESOLVE=1"
+    [ "$variant" = trace_fast ] && defines="-DPRIMAL_ENV_FAST_BVH=1"
+    [ "$variant" = resolve_fast ] && defines="-DENV_VIS_RESOLVE=1 -DPRIMAL_ENV_FAST_BVH=1"
     tmpdir="$(mktemp -d)"; tmp="$tmpdir/EnvironmentVisibility.comp"
     inline_includes "$DEST_DIR/Lumen/EnvironmentVisibility.comp" > "$tmp"
     if glslangValidator --quiet -V $defines --source-entrypoint main -e main \
-            "$tmp" -o "$DEST_DIR/Lumen/EnvironmentVisibility_${variant}.comp.spv" 2>"$tmpdir/err"; then
+            "$tmp" -o "$DEST_DIR/Lumen/EnvironmentVisibility_${variant}.comp.spv" 2>"$tmpdir/err" &&
+            spirv-val "$DEST_DIR/Lumen/EnvironmentVisibility_${variant}.comp.spv" 2>>"$tmpdir/err"; then
         printf "OK    Lumen/EnvironmentVisibility_%s.comp.spv\n" "$variant"
     else
         printf "FAIL  Lumen/EnvironmentVisibility_%s.comp.spv\n" "$variant"

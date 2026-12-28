@@ -181,6 +181,13 @@ void taa_main() {
         }
     }
 
+    // A uniform neighborhood admits only the current color. The clip
+    // denominator floor would otherwise let a trace of history through.
+    if (all(equal(neighborMin, neighborMax))) {
+        imageStore(outputTex, pixel, vec4(currColor, 1.0));
+        return;
+    }
+
     // Convert AABB to YCoCg space, clip history.
     // Dilate the 3×3 min/max box by 25% around its center first — thin
     // high-frequency geometry (grilles, foliage) otherwise flickers when

@@ -170,6 +170,13 @@ kernel void taa_main(
         }
     }
 
+    // A uniform neighborhood admits only the current color. The clip
+    // denominator floor would otherwise let a trace of history through.
+    if (all(neighborMin == neighborMax)) {
+        outputTex.write(float4(currColor, 1.0), uint2(pixel));
+        return;
+    }
+
     // Convert AABB to YCoCg space, clip history.
     // Dilate the 3×3 min/max box by 25% around its center first — thin
     // high-frequency geometry otherwise flickers under sub-pixel jitter

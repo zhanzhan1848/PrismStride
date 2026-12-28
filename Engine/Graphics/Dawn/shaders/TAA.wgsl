@@ -133,6 +133,13 @@ fn taa_main(@builtin(global_invocation_id) gid: vec3u) {
     }
     let neighborAvg = neighborSum / f32(max(sampleCount, 1u));
 
+    // A uniform neighborhood admits only the current color. The clip
+    // denominator floor would otherwise let a trace of history through.
+    if (all(neighborMin == neighborMax)) {
+        textureStore(outputTex, pixel, vec4f(currColor, 1.0));
+        return;
+    }
+
     // Convert AABB to YCoCg space, clip history
     let aabbMinYC = rgb_to_ycocg(neighborMin);
     let aabbMaxYC = rgb_to_ycocg(neighborMax);

@@ -139,6 +139,14 @@ void main(StageInput input)
             neighborMax = max(neighborMax, ncolor);
         }
     }
+    // A uniform neighborhood admits only the current color. The clip
+    // denominator floor would otherwise let a trace of history through.
+    if (all(neighborMin == neighborMax))
+    {
+        outputTex[pixel] = float4(currColor, 1.0f);
+        return;
+    }
+
     float3 aabbMinYC = rgbToYCoCg(neighborMin);
     float3 aabbMaxYC = rgbToYCoCg(neighborMax);
     float3 aabbCenter = (aabbMinYC + aabbMaxYC) * 0.5f;

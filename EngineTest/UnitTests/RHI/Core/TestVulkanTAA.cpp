@@ -2,7 +2,7 @@
  * @file TestVulkanTAA.cpp
  * @brief TAA pass on Vulkan — dispatch, history chain, and reprojection math.
  * @details Drives the real PostProcess::AddTAAPass through a RenderGraph (the
- *          same path StandardRenderPipeline uses), two frames in sequence:
+ *          same path StandardRenderPipeline uses), three frames in sequence:
  *
  *          Frame 0 (first-ever): input = vertical grey gradient, velocity = (0, 2/H).
  *          History is invalid → alpha = 1.0 → output must equal the input
@@ -15,7 +15,10 @@
  *          shifted history value (it equals the AABB max), so variance clipping
  *          is a no-op. Expected: out(y) = 0.9·g(y+1) + 0.1·g(y).
  *
- *          This validates the SPIR-V shader, the 5-binding descriptor set, the
+ *          Frame 2: switch to solid black. The previous gradient must leave no
+ *          residue, even below the normal reprojection tolerance.
+ *
+ *          This validates the SPIR-V shader, the descriptor set, the
  *          params UBO (invHistoryValid), triple-buffered history write via
  *          BlitTexture, and the read-slot selection — the pieces the old
  *          "TAA resolve not yet functional on Vulkan" comment was gating on.
@@ -331,6 +334,21 @@ TestResult TestTAA_TwoFrameAccumulation() {
         TEST_ASSERT(badPixels == 0,
                     "Frame 1 out = 0.9*g(y+1) + 0.1*g(y) (history reproject blend)");
     }
+
+    // A flat neighborhood has no room for history, even at the clip epsilon.
+    std::vector<u8> black(gradPixels.size(), 0);
+    const u16 one = float_to_half(1.0f);
+    for (size_t i = 6; i < black.size(); i += 8)
+        std::memcpy(black.data() + i, &one, sizeof(one));
+    fx.base->DestroyTexture(inputTex);
+    inputTex = CreateAndUploadTexture(fx, inDesc, black, "TAA_Test_Black");
+    TEST_ASSERT(inputTex != handles::INVALID_RESOURCE, "CreateTexture black input");
+    runFrame(2);
+    const void* mapped = fx.base->MapBuffer(readbackBuf, 0, 0);
+    TEST_ASSERT(mapped != nullptr, "MapBuffer frame 2");
+    const bool exactBlack = std::memcmp(mapped, black.data(), black.size()) == 0;
+    fx.base->UnmapBuffer(readbackBuf);
+    TEST_ASSERT(exactBlack, "Solid black must fully replace gradient history");
 
     fx.base->DestroyBuffer(readbackBuf);
     fx.base->DestroyTexture(velTex);

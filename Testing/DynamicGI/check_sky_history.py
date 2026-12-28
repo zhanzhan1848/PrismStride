@@ -17,7 +17,7 @@ FRAMES = (4, 104, 105, 144, 145)
 RECEIVER = (217, 208, 32, 12)
 
 
-def check(out):
+def check(out, *, stratified=False):
     for n in FRAMES:
         root = out / 'draw' / f'frame-{n}'
         meta = json.loads((root / 'capture.json').read_text())
@@ -33,6 +33,15 @@ def check(out):
         peak = max(max(pixels[c::4]) for c in range(3))
         linear = max(map(abs, rgb))
         print(f'frame={n} receiver_peak={linear:g} rgb8_peak={peak}')
+        if stratified and n == 104:
+            # Interior of the uniform floor, away from the wall and silhouette.
+            # Vulkan mode 3 reference: mean red 209, mean row range 4 codes.
+            # Check brightness too so a blank or darkened floor cannot pass.
+            rows = [pixels[4*(y*240+56):4*(y*240+184):4] for y in range(76, 116)]
+            mean = sum(map(sum, rows)) / (128 * len(rows))
+            spread = sum(max(row) - min(row) for row in rows) / len(rows)
+            print(f'floor_red={mean:.2f} mean_row_range={spread:.2f}')
+            assert abs(mean - 209) <= 0.05 * 209 and spread <= 8, 'Uneven or mislit floor'
         if n in (104, 145):
             assert min(rgb) > 1e-4 and peak > 0, f'Unlit sky control at frame {n}'
         else:
@@ -44,7 +53,10 @@ if __name__ == '__main__':
     parser.add_argument('--engine', type=Path, required=True)
     parser.add_argument('--backend', choices=['metal', 'vulkan'], required=True)
     parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--stratified', action='store_true', help='Check fixed latitude DDGI and floor uniformity')
     args = parser.parse_args()
+    if args.stratified:
+        os.environ['DDGI_RAY_SAMPLE'] = '3'
     args.static, args.moving, args.frames, args.resize = 31, 0, FRAMES[-1], False
     os.environ.update(PRIMAL_BATCH_VISIBILITY='1', PRIMAL_PRESENT_DIAG='1',
                       PRIMAL_SC_PATCH_TRANSFORMS='1', PRIMAL_SDF_VOXEL_TILES='1',
@@ -52,4 +64,4 @@ if __name__ == '__main__':
                       LUMEN_COMPARE_FRAMES=','.join(map(str, FRAMES)), LUMEN_COMPARE_PASSES='FusionComposite',
                       LUMEN_COMPARE_TEXTURE_ROIS='FusionComposite/FusionOutput@' + ','.join(map(str, RECEIVER)))
     render(args, (MOTION[0],) * args.frames, sky_steps={1: 0, 5: 1, 105: 0, 145: 1}, capture_frames=FRAMES)
-    check(args.out)
+    check(args.out, stratified=args.stratified)

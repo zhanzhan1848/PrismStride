@@ -277,7 +277,9 @@ kernel void ddgi_trace_rays(
     uint3 gc = ddgiProbeGridCoord(probeIdx, ddgiGetProbeCounts(volume));
     float3 probePos = ddgiProbeWorldPos(gc, volume.ProbeOrigin.xyz, volume.ProbeSpacing);
 
-    float3 rayDir = ddgiRayDirection(localRayIdx, volume.RaysPerProbe, volume.FrameIndex);
+    float3 rayDir = volume.RaySampleMode == 3
+        ? ddgiSampleRayDirection(localRayIdx, volume.RaysPerProbe, volume.FrameIndex, 3u, float3(0.0f)).xyz
+        : ddgiRayDirection(localRayIdx, volume.RaysPerProbe, volume.FrameIndex);
 
     // Trace ray through SDF
     SDFHitResult hit = ddgiTraceSDF(

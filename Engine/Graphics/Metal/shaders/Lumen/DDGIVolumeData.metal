@@ -167,6 +167,7 @@ static float3 ddgiRayDirection(uint rayIndex, uint rayCount, uint frameIndex)
 //   0 UNIFORM — legacy fixed spiral, bit-identical to ddgiRayDirection.
 //   1 JITTER  — golden-angle rotation per frame.
 //   2 COSINE  — 50% cosine lobe around the light + 50% uniform mixture.
+//   3 STRATIFIED — fixed azimuth and one sample per equal-area latitude band.
 //   7 OCT_STRATIFIED — hashed 8x8 UV strata, spherical PDF (host still gated
 //       until the measured-geometry producer and consumers are connected).
 // Returns float4(dir, pdf).
@@ -206,7 +207,9 @@ static float4 ddgiSampleRayDirection(uint rayIndex, uint rayCount, uint frameInd
     float u = fract((float(rayIndex) + 0.5f) * INV_PHI);
     float v = fract((float(rayIndex) + 0.5f) * INV_PHI * INV_PHI);
 
-    if (mode != 0u) {
+    if (mode == 3u) {
+        v = (float(rayIndex) + 0.5f) / max(float(rayCount), 1.0f);
+    } else if (mode != 0u) {
         u = fract(u + float(frameIndex) * INV_PHI);
         v = fract(v + float(frameIndex) * INV_PHI * INV_PHI);
     }

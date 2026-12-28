@@ -159,9 +159,9 @@ kernel void ddgi_update_depth(
     float variance = abs(sumDistSq / float(rayCount) - mean * mean);
 
     if (rayCount < 4u) {
-        // A cold field takes the first sample at full weight. Match the
-        // sparse-sample uncertainty used by Vulkan and D3D12 in this mode.
-        float floorScale = volume.EarlyHistory != 0u ? 0.1f : 0.02f;
+        // Stratification spreads 128 rays over 62 cells. Match Vulkan and
+        // D3D12 for sparse cells even without cold-start history.
+        float floorScale = (volume.EarlyHistory != 0u || volume.RaySampleMode == 3) ? 0.1f : 0.02f;
         variance = max(variance, volume.ProbeSpacing * volume.ProbeSpacing * floorScale);
     }
     variance = max(variance, 0.001f);

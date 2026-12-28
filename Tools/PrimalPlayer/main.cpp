@@ -3550,9 +3550,10 @@ extern "C" int player_main(int argc, char** argv)
     // 规避 PipelineRenderFrame 内部互斥锁的双线程崩溃）。无窗口平台跑固定
     // 帧数即退（CI/冒烟用）。
     const bool windowed = host_view != nullptr;
+    bool traceCameraFrames = offscreen && player_stage::enabled();
 #if defined(PRIMAL_PLAYER_WINDOW) && !TARGET_OS_IPHONE
     const char* timingEnv = std::getenv("PRIMAL_PLAYER_PRESENT_TIMING");
-    const bool traceInputFrames = windowed && timingEnv && std::strcmp(timingEnv, "1") == 0;
+    if (windowed) traceCameraFrames = timingEnv && std::strcmp(timingEnv, "1") == 0;
 #endif
     int remaining_frames = windowed ? -1 : 120;
 
@@ -4324,8 +4325,8 @@ extern "C" int player_main(int argc, char** argv)
                     << " sprite_limit=" << visualBudget.SpriteLimit()
                     << " sprites_omitted=" << PipelineOmittedCosmeticSprites() << std::endl;
         }
-#if defined(PRIMAL_PLAYER_WINDOW) && !TARGET_OS_IPHONE
-        if (traceInputFrames && rendered && blit_ok == 1) {
+        // Offline timings need the same pose receipt, with blit_ok=-1.
+        if (traceCameraFrames && rendered && (offscreen || blit_ok == 1)) {
             float eye[3]{}, rotation[3]{};
             GetEntityTransform(camera.entity_id, eye, rotation, nullptr);
             PRIMAL_LOG_STREAM(Info, "Player") << "[Player.InputFrame] render_frame=" << rendered_frames + 1
@@ -4334,7 +4335,6 @@ extern "C" int player_main(int argc, char** argv)
                 << " render_ok=" << int(rendered) << " blit_ok=" << blit_ok
                 << " rx=" << rotation[0] << " ry=" << rotation[1] << " rz=" << rotation[2] << std::endl;
         }
-#endif
         if (clock_trace.is_open()) {
             const auto committed_this_frame = committed_steps - steps_before;
             clock_trace << rendered_frames + 1 << ',' << elapsed.count() << ','

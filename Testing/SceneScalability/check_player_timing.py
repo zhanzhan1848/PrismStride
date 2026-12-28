@@ -16,6 +16,7 @@ else:
     from check_player_input import native_display_times, reject_capture, verify_drawable
 
 WINDOW = range(121, 721)
+OFFSCREEN_FRAMES = 724  # 120 warm-up, 600 measured, four frames for the timestamp ring.
 FRAME_STAGES = ("logic", "pre_render", "render_call", "present_call")
 DISPLAY_BUDGET_MS = 33.34
 PANEL_PASSES = {"NaniteCulling", "NaniteSceneRender", "DeferredLighting", "ShadowFilter",
@@ -140,7 +141,9 @@ def encoder_intervals(trace, graph, audit, passes, period, previous):
     return windows
 
 
-def check(directory, logic_steps=1560, expected_backend=None, *, fixed_submissions=False):
+def check(directory, logic_steps=None, expected_backend=None, *, fixed_submissions=False, offscreen=False):
+    if logic_steps is None:
+        logic_steps = OFFSCREEN_FRAMES if offscreen else 1560
     log = (directory / "player.log").read_text(errors="replace")
     backend = re.search(r"\[player\] active RHI backend=(\w+)", log)
     if not backend:
@@ -150,6 +153,16 @@ def check(directory, logic_steps=1560, expected_backend=None, *, fixed_submissio
     if "activity=suspended" in log:
         raise ValueError("Player suspended during A/A")
     reject_capture(directory, log)
+    if offscreen:
+        if fixed_submissions or not expected_backend or logic_steps != OFFSCREEN_FRAMES:
+            raise ValueError("offscreen requires an explicit backend and 724 fixed steps")
+        if f"[player] dryrun complete: {OFFSCREEN_FRAMES} frames" not in log:
+            raise ValueError("missing offscreen dryrun completion")
+        window_tags = ("[Player.Window]", "[Player.InputFocus]", "[Player.InputPoll]", "[Player.InputLogic]",
+                       "[Player.SurfaceGPU]", "[Player.PresentQPC]", "[Player.NativeTiming]", "[Player.NativeDisplay]",
+                       "[PlayerVulkanSurface]", "[PlayerD3D12Surface]", "[BlitRenderTargetToSurface]", "[WorldGI.Display")
+        if any(tag in log for tag in window_tags):
+            raise ValueError("window, input or presentation in offscreen run")
 
     stages, audits, graphs, commands = {}, {}, {}, {}
     encoders, encoder_slots, encoder_ms = {}, {}, {}
@@ -204,10 +217,11 @@ def check(directory, logic_steps=1560, expected_backend=None, *, fixed_submissio
         raise ValueError("incomplete clock or Player frames")
     # Older logs record position only. New CI jobs request an explicit
     # backend and require orientation on every frame as well.
+    blit = "-1" if offscreen else "1"
     cameras = re.findall(r"\[Player.InputFrame\] render_frame=(\d+) logic_step=(\d+) "
-                         r"(camera=\d+ x=\S+ y=\S+ z=\S+) render_ok=1 blit_ok=1"
+                         rf"(camera=\d+ x=\S+ y=\S+ z=\S+) render_ok=1 blit_ok={blit}"
                          r"(?: (rx=\S+ ry=\S+ rz=\S+))?\s*$", log, re.MULTILINE)
-    if len(cameras) != len(clock) or "[Player.InputEdge]" in log:
+    if len(cameras) != len(clock) or log.count("[Player.InputFrame]") != len(clock) or "[Player.InputEdge]" in log:
         raise ValueError("incomplete camera trace or input in static run")
     position, rotation = cameras[0][2:]
     if expected_backend and not rotation:
@@ -225,6 +239,10 @@ def check(directory, logic_steps=1560, expected_backend=None, *, fixed_submissio
                 or eye != position or angles != rotation):
             raise ValueError(f"camera moved or clock mismatch at {n}")
         count = int(c["step_count"])
+        if offscreen and (row["steps"] != "1" or row["scheduled"] != "1" or row["poll_gen"] != "0"
+                          or row["first_tick_gen"] != row["gen"] or eye.split()[0] != "camera=" + row["camera"]
+                          or row["render_ok"] != "1" or row["blit_ok"] != blit or int(row["present_call_ns"])):
+            raise ValueError(f"invalid offscreen simulation, camera or render at {n}")
         t = int(row["start_ns"])
         end = int(row["ns"])
         # Player.Stage splits one steady-clock interval at three boundaries.
@@ -239,7 +257,7 @@ def check(directory, logic_steps=1560, expected_backend=None, *, fixed_submissio
                 or c["render_ok"] != row["render_ok"] or c["blit_ok"] != row["blit_ok"]):
             raise ValueError(f"invalid clock at {n}")
         step, start, cpu_end = step + count, t, end
-        if n in WINDOW and int(c["dropped_steps"]):
+        if (offscreen or n in WINDOW) and int(c["dropped_steps"]):
             raise ValueError(f"dropped simulation steps at {n}")
     if step != logic_steps:
         raise ValueError(f"expected {logic_steps} steps, got {step}")
@@ -258,6 +276,8 @@ def check(directory, logic_steps=1560, expected_backend=None, *, fixed_submissio
             raise ValueError(f"invalid or duplicate recording sequence at {n}")
         recorded = seq
         slot = audits[n]["slot"]
+        if offscreen and slot != (n - 1) % 3:
+            raise ValueError(f"unexpected offscreen timestamp slot at {n}")
         previous = slots.get(slot)
         slots[slot] = (seq, n)
         if not g["fresh"] or not g["query_read_ok"]:
@@ -296,18 +316,20 @@ def check(directory, logic_steps=1560, expected_backend=None, *, fixed_submissio
             main_spans[source] = command_ms(command, backend.group(1), g, previous_end)
             previous_end = command["end"]
 
-    if fixed_submissions:
+    if fixed_submissions or offscreen:
         if any(int(row["step_count"]) != 1 for row in clock) or "[player] dryrun complete:" not in log:
             raise ValueError("expected a deterministic fixed-step replay")
         display = None
     else:
         display = physical_display(log, backend.group(1), len(clock))
 
-    surfaces = surface_intervals(log, commands, WINDOW, backend.group(1)) if expected_backend or "[Player.SurfaceGPU]" in log else {}
+    surfaces = {}
+    if not offscreen and (expected_backend or "[Player.SurfaceGPU]" in log):
+        surfaces = surface_intervals(log, commands, WINDOW, backend.group(1))
     values = {}
     for n in WINDOW:
         row, audit = stages[n], audits[n]
-        if (row["render_ok"] != "1" or row["blit_ok"] != "1" or not audit["frame_complete"]
+        if (row["render_ok"] != "1" or row["blit_ok"] != blit or not audit["frame_complete"]
                 or not audit["submit_called"] or not audit["submit_ok"] or n not in spans):
             raise ValueError(f"incomplete frame or RG result at {n}")
         # Each outer CPU stage occurs once in this static fixture. The two
@@ -321,6 +343,8 @@ def check(directory, logic_steps=1560, expected_backend=None, *, fixed_submissio
         if not gpu or any(ms <= 0 for ms in gpu.values()):
             raise ValueError(f"missing or invalid GPU pass at {n}")
         sample = {k + "_ms": int(row[k + "_ns"]) / 1e6 for k in FRAME_STAGES}
+        if offscreen:
+            del sample["present_call_ms"]
         sample.update(render_cpu_ms=float(audit["run_ms"]), rg_span_ms=spans[n], main_command_gpu_ms=main_spans[n])
         if surfaces:
             sample["surface_gpu_ms"], sample["main_to_surface_elapsed_ms"] = surfaces[n]
@@ -359,17 +383,24 @@ def check(directory, logic_steps=1560, expected_backend=None, *, fixed_submissio
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rounds", type=Path, nargs=2)
-    parser.add_argument("--logic-steps", type=int, default=1560)
+    parser.add_argument("--logic-steps", type=int)
     parser.add_argument("--backend", choices=("metal", "vulkan", "d3d12"), help="Require the actual backend and full pose")
-    parser.add_argument("--fixed-submissions", action="store_true",
-                        help="Profile deterministic --dryrun CPU/GPU submissions only. No display claim.")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--fixed-submissions", action="store_true",
+                       help="Profile deterministic windowed --dryrun CPU/GPU submissions only. No display claim.")
+    modes.add_argument("--offscreen", action="store_true",
+                       help="Require --offscreen --fixed --dryrun 724. No surface or display measurements.")
     args = parser.parse_args()
-    if args.fixed_submissions and not args.backend:
-        parser.error("--fixed-submissions requires --backend")
+    real_time = not (args.fixed_submissions or args.offscreen)
+    if not real_time and not args.backend:
+        parser.error("--fixed-submissions and --offscreen require --backend")
+    if args.offscreen and args.logic_steps not in (None, OFFSCREEN_FRAMES):
+        parser.error("--offscreen requires 724 steps")
     results = []
     for directory in args.rounds:
         try:
-            results.append(check(directory, args.logic_steps, args.backend, fixed_submissions=args.fixed_submissions))
+            results.append(check(directory, args.logic_steps, args.backend,
+                                 fixed_submissions=args.fixed_submissions, offscreen=args.offscreen))
         except (ValueError, KeyError, OSError, TypeError, OverflowError) as e:
             results.append(dict(directory=str(directory), valid=False, error=str(e)))
     # The host runs the two processes serially. Copying a run to a second
@@ -384,16 +415,19 @@ def main():
     if valid:
         a, b = results
         noise = {k: abs(v["p95"] - b["metrics"][k]["p95"]) for k, v in a["metrics"].items()}
-        if not args.fixed_submissions:
+        if real_time:
             noise["physical_display_ms"] = abs(a["physical_display"]["interval_ms"]["p95"] -
                                                 b["physical_display"]["interval_ms"]["p95"])
     print(json.dumps(dict(valid=valid, rounds=results, p95_absolute_noise_ms=noise,
                           pass_p95_eligible=valid and results[0]["pass_timing_source"] == "command_timestamps",
                           encoder_p95_eligible=valid and results[0]["encoder_stages_measured"],
                           error="overlapping A/A recording intervals" if overlap else None,
-                          measurement="fixed_step_submissions" if args.fixed_submissions else "real_time_display",
-                          physical_display_verified=valid and not args.fixed_submissions,
-                          scope="Main GPU command excludes surface blit. Main-to-surface elapsed includes gaps. GPU passes can overlap. "
+                          measurement=("offscreen_fixed_steps" if args.offscreen else
+                                       "fixed_step_submissions" if args.fixed_submissions else "real_time_display"),
+                          physical_display_verified=valid and real_time,
+                          scope=("No surface, presentation or whole-frame GPU timing. " if args.offscreen else
+                                 "Main GPU command excludes surface blit. Main-to-surface elapsed includes gaps. ") +
+                                "GPU passes can overlap. "
                                 "Metal marker windows are diagnostic only and cannot establish a pass P95 baseline. "
                                 "Compare encoder stages separately. Vertex-to-fragment spans include unrelated work. "
                                 "CPU stages nest, including wait in finish_submission. Do not sum durations."),

@@ -76,29 +76,37 @@ def clear_capture_env(env):
         env.pop(key, None)
 
 
-def profile_submissions(player, rooms, backend, output):
-    """Run separate, unrecorded fixed steps on hosts without a display clock."""
+def profile_submissions(player, rooms, backend, output, *, offscreen=False):
+    """Compare two independent fixed-step runs, keeping offscreen and surface timings separate."""
     world = rooms / 'panel-world/project.primalworld'
     env = fixture_env(False)
     clear_capture_env(env)
-    env.update(PRIMAL_PLAYER_PRESENT_TIMING='1', PRIMAL_VK_PRESENT_TIMING='1', PRIMAL_FRAME_TIMING='1',
-               PRIMAL_PLAYER_STAGE_TIMING='1', PRIMAL_CPU_STALL_AUDIT='1')
+    env.update(PRIMAL_FRAME_TIMING='1', PRIMAL_PLAYER_STAGE_TIMING='1', PRIMAL_CPU_STALL_AUDIT='1')
+    if offscreen:
+        for key in ('PRIMAL_PLAYER_PRESENT_TIMING', 'PRIMAL_VK_PRESENT_TIMING', 'PRIMAL_PRESENT_DIAG'):
+            env.pop(key, None)
+        if backend == 'metal':
+            env['PRIMAL_METAL_ENCODER_TIMING'] = '1'
+    else:
+        env.update(PRIMAL_PLAYER_PRESENT_TIMING='1', PRIMAL_VK_PRESENT_TIMING='1')
+    library = 'libEngineDLL.dylib' if sys.platform == 'darwin' else 'EngineDLL.dll'
     output.mkdir(parents=True)
     (output / 'inputs.sha').write_text(''.join(
         f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n'
-        for p in (player, player.with_name('EngineDLL.dll'), world)))
+        for p in (player, player.with_name(library), world)))
     # Allow the three outstanding timestamp slots to resolve after frame 720.
     for directory in (output / 'a1', output / 'a2'):
         directory.mkdir()
         with (directory / 'player.log').open('wb') as log:
             subprocess.run([player, '--backend', backend, '--world-gi', '--world', world, '--fixed',
+                            *(['--offscreen'] if offscreen else []),
                             '--width', '1920', '--height', '1080', '--dryrun', '724',
                             '--clock-trace', directory / 'clock.csv'], env=env, stdout=log,
                            stderr=subprocess.STDOUT, check=True, timeout=240)
     with (output / 'summary.json').open('wb') as report:
         subprocess.run([sys.executable, '-B', Path(__file__).with_name('check_player_timing.py'),
                         output / 'a1', output / 'a2', '--backend', backend, '--logic-steps', '724',
-                        '--fixed-submissions'], stdout=report, check=True)
+                        '--offscreen' if offscreen else '--fixed-submissions'], stdout=report, check=True)
 
 
 def replay(player, world, backend, output, *, draw_capture=False, hud=False, gallery=False, full_gather=False):
@@ -267,10 +275,15 @@ if __name__ == '__main__':
     parser.add_argument('backend', choices=('vulkan', 'metal', 'd3d12'))
     parser.add_argument('output', type=Path)
     parser.add_argument('--draw-capture', action='store_true', help='Record frame 40 draw inputs and compare a HUD replay')
-    parser.add_argument('--profile-submissions', action='store_true', help='Windows fixed-step CPU and GPU only, no capture or display verdict')
+    profile = parser.add_mutually_exclusive_group()
+    profile.add_argument('--profile-submissions', action='store_true', help='Fixed-step window submissions without a display verdict')
+    profile.add_argument('--profile-offscreen', action='store_true', help='Fixed-step CPU and GPU profiling without a window or presentation')
     parser.add_argument('--gallery', action='store_true', help='Use a cooked gallery world directory and check frame 21 with and without HUD')
     args = parser.parse_args()
-    if args.profile_submissions:
-        profile_submissions(args.player.resolve(), args.rooms.resolve(), args.backend, args.output.resolve())
+    if args.profile_submissions or args.profile_offscreen:
+        if args.draw_capture or args.gallery:
+            parser.error('Submission profiling uses the unrecorded panel fixture')
+        profile_submissions(args.player.resolve(), args.rooms.resolve(), args.backend, args.output.resolve(),
+                            offscreen=args.profile_offscreen)
     else:
         check(args.player.resolve(), args.rooms.resolve(), args.backend, args.output.resolve(), args.draw_capture, args.gallery)

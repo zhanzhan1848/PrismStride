@@ -98,6 +98,7 @@ TestResult TestIdleMeshRelease() {
     RHIGpuMesh source;
     const bool loaded = source.Initialize(device, asset) && device.bufferStorage_.size() == 3;
     RHIGpuMesh owner(std::move(source));
+    const bool moved = owner.IsValid() && !source.IsValid();
     owner.ReleaseAfterIdle(device);
     const bool released = device.bufferStorage_.empty() && !owner.IsValid();
 
@@ -109,6 +110,9 @@ TestResult TestIdleMeshRelease() {
     const bool untouched = device.bufferStorage_.size() == 3;
     // The second buffer fails before the mesh enters the cache.
     device.failAt = device.createCalls + 2;
+    const bool rejected = !source.Initialize(device, asset) && !source.IsValid();
+    source.ReleaseAfterIdle(device);
+    device.failAt = device.createCalls + 2;
     const auto geometry = prism::content::register_mesh_asset(asset);
     const auto part = prism::content::get_rhi_mesh_id(geometry);
     const bool rolledBack = !prism::content::get_rhi_gpu_mesh(part) && device.bufferStorage_.size() == 3;
@@ -116,6 +120,7 @@ TestResult TestIdleMeshRelease() {
     g_deviceManager.UnregisterDevice(id);
     TEST_ASSERT(loaded && released && reloaded && !device.doubleDestroy, "Idle mesh buffers not released exactly once");
     TEST_ASSERT(untouched, "Retired mesh touched the replacement device");
+    TEST_ASSERT(moved && rejected, "Mesh validity must follow completed uploads and ownership");
     TEST_ASSERT(rolledBack, "Failed mesh upload retained its first buffer");
     return TestResult::Passed;
 }

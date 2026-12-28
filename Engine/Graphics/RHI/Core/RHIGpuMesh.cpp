@@ -2,6 +2,7 @@
 #include "RHICommand.h"
 #include <cstring>
 #include <iostream>
+#include <utility>
 #include "Engine/Common/CoreLogStream.h"
 
 namespace prism::graphics::rhi
@@ -9,6 +10,8 @@ namespace prism::graphics::rhi
     RHIGpuMesh::RHIGpuMesh(RHIGpuMesh&& other) noexcept
         : device_(other.device_)
         , registration_(other.registration_)
+        , ready_(std::exchange(other.ready_, false))
+        , pending_upload_(std::move(other.pending_upload_))
         , position_buffer_(other.position_buffer_)
         , element_buffer_(other.element_buffer_)
         , index_buffer_(other.index_buffer_)
@@ -51,6 +54,8 @@ namespace prism::graphics::rhi
 
             device_ = other.device_;
             registration_ = other.registration_;
+            ready_ = std::exchange(other.ready_, false);
+            pending_upload_ = std::move(other.pending_upload_);
             position_buffer_ = other.position_buffer_;
             element_buffer_ = other.element_buffer_;
             index_buffer_ = other.index_buffer_;
@@ -100,6 +105,10 @@ namespace prism::graphics::rhi
         // A device may have been recreated at the same address.
         if (device_ != &owner || !registration_ || g_deviceManager.GetDevice(registration_) != device_)
             return;
+        if (pending_upload_) {
+            owner.DestroyCommandBuffer(pending_upload_->command);
+            for (auto buffer : pending_upload_->staging) owner.DestroyBuffer(buffer);
+        }
         for (auto h : {position_buffer_, element_buffer_, index_buffer_, meshlet_buffer_,
                        meshlet_vertices_buffer_, meshlet_triangles_buffer_})
             if (h != handles::INVALID_RESOURCE) owner.DestroyBuffer(h);
@@ -111,6 +120,8 @@ namespace prism::graphics::rhi
     void RHIGpuMesh::Destroy()
     {
         // Destruction alone does not prove that the device is live or the GPU is idle.
+        ready_ = false;
+        pending_upload_.reset();
         registration_ = 0;
         position_buffer_ = handles::INVALID_RESOURCE;
         element_buffer_ = handles::INVALID_RESOURCE;
@@ -134,6 +145,73 @@ namespace prism::graphics::rhi
         memset(bounds_max_, 0, sizeof(bounds_max_));
     }
 
+    // A Vulkan mesh owns one graphics submission. Other backends still
+    // submit each staging copy separately (Dawn writes buffers directly).
+    class RHIGpuMesh::MeshUpload {
+    public:
+        explicit MeshUpload(RHIGpuMesh& mesh)
+            : mesh_(mesh), device_(mesh.device_), batch_(device_->GetPlatform() == RHIPlatform::Vulkan) {}
+        ~MeshUpload() { Release(); }
+
+        bool Buffer(const void* data, u64 size, ResourceHandle& out_buffer, BufferUsageFlags usage, const char* name);
+        bool Texture3D(const void* data, u32 width, u32 height, u32 depth, DataFormat format, ResourceHandle& out_texture, const char* name);
+
+        bool Flush() {
+            if (!cmd_) return true;
+            if (batch_) {
+                // InsertBarrier only handles images on Vulkan. Geometry
+                // also feeds copies into the shared draw buffers.
+                cmd_->MemoryBarrier(PipelineStage::Transfer,
+                    PipelineStage::AllGraphics | PipelineStage::ComputeShader | PipelineStage::Transfer,
+                    AccessFlag::TransferWrite,
+                    AccessFlag::IndexRead | AccessFlag::VertexAttributeRead | AccessFlag::ShaderRead | AccessFlag::TransferRead);
+            }
+            if (!cmd_->End()) return false;
+            const bool submitted = cmd_->Submit();
+            if (!submitted && batch_) return false; // Vulkan rejected the submission.
+            if (!submitted || !cmd_->WaitForCompletion()) {
+                // The caller drains after dropping the cache lock. Retain
+                // both sides of this copy until the same device confirms idle.
+                UnregisterCommandBuffer(handle_);
+                mesh_.pending_upload_ = std::make_unique<PendingUpload>(handle_, std::move(staging_));
+                handle_ = handles::INVALID_COMMAND_BUFFER;
+                PRIMAL_LOG_STREAM(Error, "RHI") << "Mesh upload completion unknown";
+                return false;
+            }
+            Release();
+            return true;
+        }
+
+    private:
+        RHICommandBuffer* BeginCopy(ResourceHandle staging) {
+            if (staging_.empty() && batch_) staging_.reserve(9); // six geometry buffers and three volumes
+            staging_.push_back(staging);
+            if (cmd_) return cmd_;
+            handle_ = device_->CreateCommandBuffer(CommandQueueType::Graphics);
+            if (handle_ == handles::INVALID_COMMAND_BUFFER) return nullptr;
+            cmd_ = GetCommandBuffer(handle_);
+            if (!cmd_ || !cmd_->Begin()) return nullptr;
+            if (batch_)
+                cmd_->MemoryBarrier(PipelineStage::Host, PipelineStage::Transfer, AccessFlag::HostWrite, AccessFlag::TransferRead);
+            return cmd_;
+        }
+
+        void Release() {
+            if (handle_ != handles::INVALID_COMMAND_BUFFER) device_->DestroyCommandBuffer(handle_);
+            for (auto buffer : staging_) device_->DestroyBuffer(buffer);
+            handle_ = handles::INVALID_COMMAND_BUFFER;
+            cmd_ = nullptr;
+            staging_.clear();
+        }
+
+        RHIGpuMesh& mesh_;
+        RHIDeviceBase* device_;
+        bool batch_;
+        CommandBufferHandle handle_ = handles::INVALID_COMMAND_BUFFER;
+        RHICommandBuffer* cmd_ = nullptr;
+        std::vector<ResourceHandle> staging_;
+    };
+
     bool RHIGpuMesh::Initialize(RHIDeviceBase& device, const RHIMeshAsset& asset)
     {
         Destroy();
@@ -145,17 +223,19 @@ namespace prism::graphics::rhi
         meshlet_count_ = (u32)asset.meshlets.size();
         index_size_ = asset.index_size; // Store index size (2 or 4)
 
+        MeshUpload upload(*this);
+
         // Position Buffer
         if (!asset.position_buffer.empty())
         {
-            if (!CreateAndUploadBuffer(asset.position_buffer.data(), asset.position_buffer.size(), position_buffer_, BufferUsageFlags::Vertex | BufferUsageFlags::Storage, "MeshPositionBuffer")) return false;
+            if (!upload.Buffer(asset.position_buffer.data(), asset.position_buffer.size(), position_buffer_, BufferUsageFlags::Vertex | BufferUsageFlags::Storage, "MeshPositionBuffer")) return false;
         }
 
         // Element Buffer
         if (!asset.element_buffer.empty())
         {
             // std::cout << "RHIGpuMesh: Creating element buffer, size=" << asset.element_buffer.size() << std::endl;
-            if (!CreateAndUploadBuffer(asset.element_buffer.data(), asset.element_buffer.size(), element_buffer_, BufferUsageFlags::Vertex, "MeshElementBuffer")) return false;
+            if (!upload.Buffer(asset.element_buffer.data(), asset.element_buffer.size(), element_buffer_, BufferUsageFlags::Vertex, "MeshElementBuffer")) return false;
         } else {
             PRIMAL_LOG_STREAM(Info, "RHI") << "RHIGpuMesh: WARNING - element_buffer is EMPTY! num_vertices=" << asset.num_vertices << ", elements_type=" << asset.elements_type << std::endl;
         }
@@ -163,26 +243,26 @@ namespace prism::graphics::rhi
         // Index Buffer
         if (!asset.index_buffer.empty())
         {
-            if (!CreateAndUploadBuffer(asset.index_buffer.data(), asset.index_buffer.size(), index_buffer_, BufferUsageFlags::Index, "MeshIndexBuffer")) return false;
+            if (!upload.Buffer(asset.index_buffer.data(), asset.index_buffer.size(), index_buffer_, BufferUsageFlags::Index, "MeshIndexBuffer")) return false;
         }
 
         // 1. Meshlet Buffer
         if (!asset.meshlets.empty())
         {
-            if (!CreateAndUploadBuffer(asset.meshlets.data(), asset.meshlets.size() * sizeof(RHIMeshlet), meshlet_buffer_, BufferUsageFlags::Storage, "MeshletBuffer")) return false;
+            if (!upload.Buffer(asset.meshlets.data(), asset.meshlets.size() * sizeof(RHIMeshlet), meshlet_buffer_, BufferUsageFlags::Storage, "MeshletBuffer")) return false;
             meshlet_count_ = (u32)asset.meshlets.size();
         }
 
         // 2. Meshlet Vertices Buffer
         if (!asset.meshlet_vertices.empty())
         {
-            if (!CreateAndUploadBuffer(asset.meshlet_vertices.data(), asset.meshlet_vertices.size() * sizeof(u32), meshlet_vertices_buffer_, BufferUsageFlags::Storage, "MeshletVerticesBuffer")) return false;
+            if (!upload.Buffer(asset.meshlet_vertices.data(), asset.meshlet_vertices.size() * sizeof(u32), meshlet_vertices_buffer_, BufferUsageFlags::Storage, "MeshletVerticesBuffer")) return false;
         }
 
         // 3. Meshlet Triangles Buffer
         if (!asset.meshlet_triangles.empty())
         {
-            if (!CreateAndUploadBuffer(asset.meshlet_triangles.data(), asset.meshlet_triangles.size() * sizeof(u8), meshlet_triangles_buffer_, BufferUsageFlags::Storage, "MeshletTrianglesBuffer")) return false;
+            if (!upload.Buffer(asset.meshlet_triangles.data(), asset.meshlet_triangles.size() * sizeof(u8), meshlet_triangles_buffer_, BufferUsageFlags::Storage, "MeshletTrianglesBuffer")) return false;
         }
 
         // Initialize bounds and resolutions
@@ -208,7 +288,7 @@ namespace prism::graphics::rhi
             // and every sample was garbage. Upload as R16_UNorm; consumers
             // decode d = unorm * scale + offset with scale/offset from the
             // slot table (signed: 2*max_dim / -max_dim; legacy: max_dim / 0).
-            if (CreateAndUploadTexture3D(asset.sdf.data.data(), asset.sdf.resolution[0], asset.sdf.resolution[1], asset.sdf.resolution[2], DataFormat::R16_UNorm, sdf_texture_, "SDFTexture")) {
+            if (upload.Texture3D(asset.sdf.data.data(), asset.sdf.resolution[0], asset.sdf.resolution[1], asset.sdf.resolution[2], DataFormat::R16_UNorm, sdf_texture_, "SDFTexture")) {
                 sdf_resolution_[0] = asset.sdf.resolution[0];
                 sdf_resolution_[1] = asset.sdf.resolution[1];
                 sdf_resolution_[2] = asset.sdf.resolution[2];
@@ -227,7 +307,7 @@ namespace prism::graphics::rhi
         if (!asset.sdf.voxels.empty())
         {
             // Assume R8_UNorm for voxel density/occupancy
-            if (CreateAndUploadTexture3D(asset.sdf.voxels.data(), asset.sdf.resolution[0], asset.sdf.resolution[1], asset.sdf.resolution[2], DataFormat::R8_UNorm, voxel_texture_, "VoxelTexture")) {
+            if (upload.Texture3D(asset.sdf.voxels.data(), asset.sdf.resolution[0], asset.sdf.resolution[1], asset.sdf.resolution[2], DataFormat::R8_UNorm, voxel_texture_, "VoxelTexture")) {
                 voxel_resolution_[0] = asset.sdf.resolution[0];
                 voxel_resolution_[1] = asset.sdf.resolution[1];
                 voxel_resolution_[2] = asset.sdf.resolution[2];
@@ -251,7 +331,7 @@ namespace prism::graphics::rhi
 
             if (format != DataFormat::Unknown)
             {
-                if (CreateAndUploadTexture3D(asset.sdf.vector_field.data(), asset.sdf.resolution[0], asset.sdf.resolution[1], asset.sdf.resolution[2], format, vector_field_texture_, "VectorFieldTexture")) {
+                if (upload.Texture3D(asset.sdf.vector_field.data(), asset.sdf.resolution[0], asset.sdf.resolution[1], asset.sdf.resolution[2], format, vector_field_texture_, "VectorFieldTexture")) {
                      vector_field_resolution_[0] = asset.sdf.resolution[0];
                      vector_field_resolution_[1] = asset.sdf.resolution[1];
                      vector_field_resolution_[2] = asset.sdf.resolution[2];
@@ -265,10 +345,11 @@ namespace prism::graphics::rhi
             }
         }
 
-        return true;
+        ready_ = upload.Flush();
+        return ready_;
     }
 
-    bool RHIGpuMesh::CreateAndUploadBuffer(const void* data, u64 size, ResourceHandle& out_buffer, BufferUsageFlags usage, const char* name)
+    bool RHIGpuMesh::MeshUpload::Buffer(const void* data, u64 size, ResourceHandle& out_buffer, BufferUsageFlags usage, const char* name)
     {
         if (!data || size == 0) return false;
 
@@ -327,40 +408,13 @@ namespace prism::graphics::rhi
             return false;
         }
 
-        // Command Buffer
-        CommandBufferHandle cmdHandle = device_->CreateCommandBuffer(CommandQueueType::Graphics); // Use Graphics queue for simplicity, should use Transfer if available and distinct
-        if (cmdHandle == handles::INVALID_COMMAND_BUFFER)
-        {
-            PRIMAL_LOG_STREAM(Error, "RHI") << "Failed to create Command Buffer for upload: " << name << std::endl;
-            device_->DestroyBuffer(stagingBuffer);
-            return false;
-        }
-
-        RHICommandBuffer* cmd = GetCommandBuffer(cmdHandle);
-        if (!cmd)
-        {
-             device_->DestroyCommandBuffer(cmdHandle);
-             device_->DestroyBuffer(stagingBuffer);
-             return false;
-        }
-
-        cmd->Begin();
+        auto* cmd = BeginCopy(stagingBuffer);
+        if (!cmd) return false;
         cmd->CopyBuffer(stagingBuffer, out_buffer, 0, 0, size);
-        
-        // Optional: Barrier to ensure transfer is done before usage? 
-        // Submit will wait for completion anyway in this blocking implementation.
-        
-        cmd->End();
-        cmd->Submit();
-        cmd->WaitForCompletion();
-
-        device_->DestroyCommandBuffer(cmdHandle);
-        device_->DestroyBuffer(stagingBuffer);
-
-        return true;
+        return batch_ || Flush();
     }
 
-    bool RHIGpuMesh::CreateAndUploadTexture3D(const void* data, u32 width, u32 height, u32 depth, DataFormat format, ResourceHandle& out_texture, const char* name)
+    bool RHIGpuMesh::MeshUpload::Texture3D(const void* data, u32 width, u32 height, u32 depth, DataFormat format, ResourceHandle& out_texture, const char* name)
     {
         if (!data || width == 0 || height == 0 || depth == 0) return false;
 
@@ -455,15 +509,8 @@ namespace prism::graphics::rhi
             return false;
         }
 
-        CommandBufferHandle cmdHandle = device_->CreateCommandBuffer(CommandQueueType::Graphics);
-        if (cmdHandle == handles::INVALID_COMMAND_BUFFER)
-        {
-            device_->DestroyBuffer(stagingBuffer);
-            return false;
-        }
-        RHICommandBuffer* cmd = GetCommandBuffer(cmdHandle);
-        
-        cmd->Begin();
+        auto* cmd = BeginCopy(stagingBuffer);
+        if (!cmd) return false;
 
         BufferTextureCopyRegion region{};
         region.bufferOffset = 0;
@@ -491,13 +538,6 @@ namespace prism::graphics::rhi
             cmd->InsertBarrier(&sdfBarrier, 1);
         }
 
-        cmd->End();
-        cmd->Submit();
-        cmd->WaitForCompletion();
-
-        device_->DestroyCommandBuffer(cmdHandle);
-        device_->DestroyBuffer(stagingBuffer);
-
-        return true;
+        return batch_ || Flush();
     }
 }

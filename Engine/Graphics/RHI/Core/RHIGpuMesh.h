@@ -2,6 +2,8 @@
 #include "RHITypes.h"
 #include "RHIDevice.h"
 #include "RHIMeshAsset.h"
+#include <memory>
+#include <vector>
 
 namespace prism::graphics::rhi
 {
@@ -26,7 +28,7 @@ namespace prism::graphics::rhi
         // Forget handles without calling a potentially retired device.
         void Destroy();
 
-        [[nodiscard]] bool IsValid() const { return device_ != nullptr; }
+        [[nodiscard]] bool IsValid() const { return ready_; }
 
         // Getters
         ResourceHandle GetPositionBuffer() const { return position_buffer_; }
@@ -62,8 +64,15 @@ namespace prism::graphics::rhi
         u32 GetIndexSize() const { return index_size_; } // Returns 2 or 4
 
     private:
+        class MeshUpload;
+        struct PendingUpload {
+            CommandBufferHandle command;
+            std::vector<ResourceHandle> staging;
+        };
         RHIDeviceBase* device_{ nullptr };
         u32 registration_{};
+        bool ready_{}; // A failed upload still needs its owner for cleanup.
+        std::unique_ptr<PendingUpload> pending_upload_;
         
         ResourceHandle position_buffer_{ handles::INVALID_RESOURCE };
         ResourceHandle element_buffer_{ handles::INVALID_RESOURCE };
@@ -91,9 +100,5 @@ namespace prism::graphics::rhi
 
         // T4.3: SDF distance encoding flag (see IsSDFSigned).
         u8 sdf_signed_{ 0 };
-
-        // Helper for upload
-        bool CreateAndUploadBuffer(const void* data, u64 size, ResourceHandle& out_buffer, BufferUsageFlags usage, const char* name);
-        bool CreateAndUploadTexture3D(const void* data, u32 width, u32 height, u32 depth, DataFormat format, ResourceHandle& out_texture, const char* name);
     };
 }

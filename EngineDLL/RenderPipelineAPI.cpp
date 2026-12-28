@@ -1094,18 +1094,15 @@ public:
             active_ = lumencompare::enabled;
         }
     }
-    // Only after destruction of a list that never reached Submit. Otherwise
-    // the next capture would report staging copies that never executed.
-    void DiscardUnsubmitted() const {
+    // Only after the command has been destroyed and pending GPU use ruled out.
+    void Discard() const {
         if (active_) lumencompare::DiscardPending(pipeline_->GetDevice());
     }
-    bool Finish(bool rendered) const {
-        if (!active_) return rendered;
-        if (!rendered) return false;
+    bool Finish() const {
+        if (!active_) return true;
         const auto count = pipeline_->GetFrameCount();
-        const bool drained = lumencompare::Drain(pipeline_->GetDevice(), count ? count - 1 : 0,
-                                                pipeline_->GetGIFrameIndex());
-        return rendered && drained;
+        return lumencompare::Drain(pipeline_->GetDevice(), count ? count - 1 : 0,
+                                   pipeline_->GetGIFrameIndex());
     }
 private:
     StandardRenderPipeline* pipeline_;
@@ -2092,8 +2089,7 @@ EDITOR_INTERFACE u32 PipelineFrameRetryable() {
 
 EDITOR_INTERFACE u32 PipelineRenderFrame(u64 target_handle, u32 camera_id_in, u32 surface_id) {
     prism::engine_dll::diag::AdvanceFrameCounter();
-    PlayerGraphCapture capture(GetStdPipeline());
-    return capture.Finish(PipelineRenderFrameInternal(target_handle, camera_id_in, surface_id, false, id::invalid_id) != 0);
+    return PipelineRenderFrameInternal(target_handle, camera_id_in, surface_id, false, id::invalid_id);
 }
 
 EDITOR_INTERFACE u32 PipelineRenderFrameForEditorCamera(u64 target_handle, u32 camera_id_in, u32 surface_id) {
@@ -2105,9 +2101,7 @@ EDITOR_INTERFACE u32 PipelineRenderFrameForSceneCamera(u64 target_handle, u32 ca
     frame_retry_reason = FrameRetryReason::None;
     if (!id::is_valid(scene_camera_entity_id)) return 0;
     prism::engine_dll::diag::AdvanceFrameCounter();
-    PlayerGraphCapture capture(GetStdPipeline());
-    return capture.Finish(PipelineRenderFrameInternal(target_handle, camera_id_in, surface_id, false,
-                                                      scene_camera_entity_id) != 0);
+    return PipelineRenderFrameInternal(target_handle, camera_id_in, surface_id, false, scene_camera_entity_id);
 }
 
 // Out-of-line definition below. The helper is file-static (no namespace)
@@ -2182,6 +2176,8 @@ u32 PipelineRenderFrameInternal(u64 target_handle, u32 camera_id_in, u32 surface
     if (track && (g_fluid_session || g_point_cache_playback || !g_player_tracking.Begin(*p, "internal")))
         return 0;
 
+    // RecoverPendingSubmission must retire any previous copies before Begin.
+    PlayerGraphCapture capture(is_editor_camera ? nullptr : p);
     // Sync ECS lights to RenderScene (Path B lights source). Idempotent per-frame.
     scene_sync::SyncLightsFromECS(*scene);
 
@@ -2210,6 +2206,7 @@ u32 PipelineRenderFrameInternal(u64 target_handle, u32 camera_id_in, u32 surface
         const bool wasComplete = g_editor_slot_completed[slot];
         if (!begin_offscreen_frame(device, static_cast<u32>(slot), deviceFrame)) return 0;
         const auto abortFrame = [&](bool attemptedSubmit = false) -> u32 {
+            capture.Discard();
             if (!attemptedSubmit) g_editor_slot_completed[slot] = wasComplete;
             if (deviceFrame) {
                 // A failed recording has no new slot fence. Finish older work
@@ -2274,7 +2271,7 @@ u32 PipelineRenderFrameInternal(u64 target_handle, u32 camera_id_in, u32 surface
         g_fluid_fences[slot] = fence;
         if (deviceFrame) {
             device->EndFrame();
-            return 1;
+            return capture.Finish();
         }
     } else {
         auto* device = p->GetDevice();
@@ -2292,14 +2289,17 @@ u32 PipelineRenderFrameInternal(u64 target_handle, u32 camera_id_in, u32 surface
             frame_retry_reason = p->GetRetryReason();
             return 0;
         }
-        if (track && !g_player_tracking.Finish(*p, before)) return 0;
+        if (track && !g_player_tracking.Finish(*p, before)) {
+            if (p->GetFrameCount() == before + 1) capture.Discard();
+            return 0;
+        }
         if (p->GetFrameCount() != before + 1) return 0;
         // StandardRenderPipeline::Render waits on cmd->WaitForCompletion() before returning.
         g_editor_slot_completed[slot] = true;
         if (g_editor_world_generation) PublishEditorCompletion(p->GetFrameCount());
         if (d3d12Frame) {
             device->EndFrame();
-            return 1;
+            return capture.Finish();
         }
     }
 
@@ -2312,7 +2312,7 @@ u32 PipelineRenderFrameInternal(u64 target_handle, u32 camera_id_in, u32 surface
     // eventually starves the allocator and can cascade into crashes
     // when the same memory is reused.
     collect_offscreen_frame(*p->GetDevice());
-    return 1;
+    return capture.Finish();
 }
 
 // ============================================================================
@@ -2399,7 +2399,7 @@ EDITOR_INTERFACE u32 PipelineRenderFrameRWCB(u64 target_handle, u32 camera_id_in
         g_editor_slot_completed[bufferIndex] = wasComplete;
         const bool ended = cmd->End();
         device->DestroyCommandBuffer(cmdHandle);
-        capture.DiscardUnsubmitted();
+        capture.Discard();
         finishD3D12Frame();
         if (ended) frame_retry_reason = p->GetRetryReason();
         return 0;
@@ -2434,7 +2434,7 @@ EDITOR_INTERFACE u32 PipelineRenderFrameRWCB(u64 target_handle, u32 camera_id_in
             }
             g_editor_slot_completed[bufferIndex] = wasComplete;
             device->DestroyCommandBuffer(cmdHandle);
-            capture.DiscardUnsubmitted();
+            capture.Discard();
             finishD3D12Frame();
             return 0;
         }
@@ -2450,7 +2450,10 @@ EDITOR_INTERFACE u32 PipelineRenderFrameRWCB(u64 target_handle, u32 camera_id_in
     const bool tracked = !track || g_player_tracking.Finish(*p, before, completed);
     if (!completed) return 0; // retained or destroyed by FinishOffscreenSubmission
     device->DestroyCommandBuffer(cmdHandle);
-    if (!tracked) return 0;
+    if (!tracked) {
+        capture.Discard();
+        return 0;
+    }
     if (trackCompletion) g_editor_slot_completed[bufferIndex] = true;
     if (g_editor_world_generation) PublishEditorCompletion(p->GetFrameCount());
     finishD3D12Frame();
@@ -2459,7 +2462,7 @@ EDITOR_INTERFACE u32 PipelineRenderFrameRWCB(u64 target_handle, u32 camera_id_in
     // D3D12 已在上方 BeginFrame/EndFrame 中驱动设备级 GC，避免双时钟竞争）。
     if (!d3d12Frame) collect_offscreen_frame(*device);
     cpuAudit.ReachedFrameTail();
-    return capture.Finish(true);
+    return capture.Finish();
 }
 
 // Capture a completed offscreen frame without UI, probe or geometry debug overlays.

@@ -72,6 +72,8 @@
 #include "stb_image.h"
 
 #include "Utils/ImageCompare.h"  // SavePNG
+#include "EngineTest/Utils/TestEnv.h"
+#include "Graphics/RenderGraph/LumenCompareCapture.h"
 
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
 #include "Graphics/RHI/Platforms/Vulkan/VulkanDevice.h"
@@ -425,6 +427,12 @@ struct OffscreenWaitRecoveryProbe {
                           const rhi::TextureDesc& desc, bool inject) {
         using namespace rhi;
         const auto& timeline = pipeline.ResourceSubmissions();
+        if (inject) {
+            primaltest::SetEnv("LUMEN_COMPARE_DIR", "wait-recovery");
+            primaltest::SetEnv("LUMEN_COMPARE_FRAMES", "1,2");
+            primaltest::SetEnv("LUMEN_COMPARE_PASSES", "DeferredLighting");
+            primaltest::SetEnv("LUMEN_COMPARE_TEXTURE_ROIS", "DeferredLighting/DeferredOutput@600,112,32,16");
+        }
         for (u32 slot = 0; slot < 2; ++slot) {
             const auto fence = device.CreateSync();
             const auto handle = device.CreateCommandBuffer(CommandQueueType::Graphics);
@@ -435,7 +443,13 @@ struct OffscreenWaitRecoveryProbe {
                 TEST_ASSERT(!cmd->End() && !cmd->Submit() && cmd->Reset() && cmd->Begin(),
                             "Missing copy must reject recording and allow retry");
             }
+            if (inject) lumencompare::Begin(slot + 1);
             pipeline.RenderWithCommandBuffer(scene, view, target, desc, cmd, slot, handle, fence);
+            if (inject) {
+                TEST_ASSERT(lumencompare::items.size() == 1 && lumencompare::items.front().name == "DeferredOutput" &&
+                            lumencompare::items.front().staging != handles::INVALID_RESOURCE,
+                            "Each recording must stage only its own deferred output");
+            }
             const auto draws = cmd->GetStats().drawCallCount;
             TEST_ASSERT(pipeline.GetFrameCount() == slot + 1 && draws && pipeline.recorded_surface_cache_,
                         "Expected a rendered frame with Surface Cache");
@@ -457,16 +471,30 @@ struct OffscreenWaitRecoveryProbe {
                     });
                 const bool held = !pipeline.RecoverPendingSubmission() && pipeline.uncertain_submission_ &&
                     pipeline.retained_command_ == handle && rhi::GetCommandBuffer(handle) == cmd &&
+                    lumencompare::items.size() == 1 && lumencompare::items.front().staging != handles::INVALID_RESOURCE &&
                     timeline.Submitted() == 1 && timeline.Completed() == 0;
                 pipeline.device_ = liveDevice;
                 const bool recovered = pipeline.RecoverPendingSubmission();
                 TEST_ASSERT(injected && !accepted && held && recovered && device.GetLastWaitIdleResult() == VK_SUCCESS &&
                             !pipeline.uncertain_submission_ && pipeline.retained_command_ == handles::INVALID_COMMAND_BUFFER &&
                             !rhi::GetCommandBuffer(handle), "Only confirmed idle may retire the timed-out command");
+                TEST_ASSERT(lumencompare::items.empty() && !lumencompare::enabled,
+                            "Confirmed idle must discard the failed frame's diagnostic copy");
             } else {
                 TEST_ASSERT(pipeline.FinishOffscreenSubmission(slot, fence, handle, true) &&
                             rhi::GetCommandBuffer(handle) == cmd, "Next command must complete and remain caller-owned");
                 device.DestroyCommandBuffer(handle);
+                if (inject) {
+                    if (std::getenv("PRIMAL_P1_RECOVERY_CAPTURE")) {
+                        TEST_ASSERT(lumencompare::Drain(&device, slot, pipeline.GetGIFrameIndex()), "Recovered output");
+                    } else {
+                        lumencompare::DiscardPending(&device);
+                    }
+                    primaltest::UnsetEnv("LUMEN_COMPARE_DIR");
+                    primaltest::UnsetEnv("LUMEN_COMPARE_FRAMES");
+                    primaltest::UnsetEnv("LUMEN_COMPARE_PASSES");
+                    primaltest::UnsetEnv("LUMEN_COMPARE_TEXTURE_ROIS");
+                }
             }
             TEST_ASSERT(timeline.Submitted() == slot + 1 && timeline.Completed() == slot + 1 &&
                         pipeline.CanRecordFrame() && pipeline.RecoverPendingSubmission() &&

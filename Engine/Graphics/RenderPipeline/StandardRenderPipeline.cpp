@@ -2331,6 +2331,7 @@ bool StandardRenderPipeline::ResolveOffscreenSubmission(u32 slot, CommandBufferH
     } else {
         if (renderGraph_) renderGraph_->CancelTrackedResources();
         device_->DestroyCommandBuffer(handle);
+        lumencompare::DiscardPending(device_);
     }
     ResolveScreenSpaceRecording(false);
     PRIMAL_LOG_STREAM(Error, "Render") << "Offscreen graphics submission or wait failed";
@@ -2360,6 +2361,9 @@ bool StandardRenderPipeline::DrainResourceSubmissions() {
             device_->DestroyCommandBuffer(retained_command_);
             retained_command_ = handles::INVALID_COMMAND_BUFFER;
         }
+        // This also covers host-owned commands. Idle permits release of the
+        // discarded recording's copies, never publication as a later frame.
+        lumencompare::DiscardPending(device_);
         if (streaming_manager_) streaming_manager_->CancelDraw(uncertain_slot_);
         if (recorded_surface_cache_ && surface_cache_pass_) surface_cache_pass_->CancelRecording();
         uncertain_submission_ = recorded_surface_cache_ = false;

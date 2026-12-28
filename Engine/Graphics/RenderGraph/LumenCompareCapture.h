@@ -273,8 +273,8 @@ inline void BufferSlice(RHIDeviceBase* base, RHICommandBuffer* cmd, const std::s
         AccessFlag::MemoryRead|AccessFlag::MemoryWrite|AccessFlag::HostRead);
     items.push_back(item);
 }
-// Call only after a failed, unsubmitted recording's command buffer has been
-// destroyed. AfterPass records copies that reference these staging allocations.
+// AfterPass records copies referencing these allocations. Discard only once
+// their command can no longer run (never submitted, completed or confirmed idle).
 inline bool DiscardPending(RHIDeviceBase* device) {
     if (!device) return false;
     for (auto& item : items) {

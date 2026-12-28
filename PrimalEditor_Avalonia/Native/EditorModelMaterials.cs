@@ -19,7 +19,21 @@ internal sealed class EditorModelMaterials(INativeEngineBridgeLike bridge) : IDi
     private readonly HashSet<AssetGuid> _manual = new();
     private const int MaxTexturesPerRole = 257;
     private readonly uint[] _counts = new uint[3];
-    internal bool CanFitPlayRobot { get; private set; } = true;
+    private readonly HashSet<string>?[] _fullRoles = new HashSet<string>?[3];
+    // The unreserved editor arrays have 32 layers including the fallback at zero.
+    private const int DefaultUsableLayers = 31;
+
+    internal static bool NeedsManualReservation(Scene scene) =>
+        RuntimeSceneExporter.Enumerate(scene.Entities)
+            .SelectMany(e => e.GetComponent<MeshRendererComponent>()?.MaterialGuids ?? [])
+            .Where(guid => guid.Value != Guid.Empty).Distinct().Skip(DefaultUsableLayers - 1).Any();
+
+    internal bool CanFitPlayRobot(string[] textures)
+    {
+        for (int role = 0; role < _fullRoles.Length; role++)
+            if (_fullRoles[role] is { } paths && !paths.Contains(textures[role])) return false;
+        return true;
+    }
 
     internal static EditorModelMaterials? Prepare(INativeEngineBridgeLike bridge, Scene scene, Func<AssetInfo, string?> resolve)
     {
@@ -52,27 +66,30 @@ internal sealed class EditorModelMaterials(INativeEngineBridgeLike bridge) : IDi
                 cook ??= new ModelTexturePackage(Path.Combine(plan._root.FullName, RuntimeSceneExporter.PortableAssetsDirName), plan.Upload);
                 plan._models.Add(mesh.MeshGuid, cook.Package(cooked, info.FullPath));
             }
-            if (plan == null) return null;
-            var rows = plan._models.Values.SelectMany(model => model.Rows).ToArray();
-            if (rows.Length == 0)
+            var rows = plan?._models.Values.SelectMany(model => model.Rows).ToArray() ?? [];
+            // Keep incremental edits on the ordinary path while all overrides
+            // plus the Play character still fit without a reservation.
+            if (rows.Length == 0 && manual.Count < DefaultUsableLayers)
             {
-                plan.Dispose();
+                plan?.Dispose();
                 return null;
             }
-            plan._manual.UnionWith(manual);
             var overrides = manual.Select(guid => AssetRegistry.GetByGuid(guid.Value))
                 .Where(info => info != null)
                 .Select(info => MaterialWorldTextureResolver.Resolve(info!.FullPath, preserveMissing: true)).ToArray();
+            plan ??= new EditorModelMaterials(bridge);
+            plan._manual.UnionWith(manual);
             for (int role = 0; role < 3; role++)
             {
                 var count = rows.Where(r => r.Role == role).Select(r => r.Texture.ContentId).Distinct().Count();
-                count += overrides.Select(paths => paths.ElementAtOrDefault(role))
-                    .Where(path => !string.IsNullOrWhiteSpace(path)).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+                var shared = overrides.Select(paths => paths[role]).OfType<string>()
+                    .Where(path => !string.IsNullOrWhiteSpace(path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                count += shared.Count;
                 if (count > MaxTexturesPerRole)
                     throw new InvalidDataException($"Model texture role {role} needs {count} layers");
-                // A full array can still preview an authored scene. Only Play
-                // needs the extra albedo, normal and ORM of the default robot.
-                if (count == MaxTexturesPerRole) plan.CanFitPlayRobot = false;
+                // Only manual slots share the editor's imported IDs with Play.
+                // Model-package uploads have separate content IDs even for the same file.
+                if (count == MaxTexturesPerRole) plan._fullRoles[role] = shared;
                 else ++count;
                 plan._counts[role] = (uint)count;
             }

@@ -28,6 +28,13 @@ public sealed class SceneRuntimeSynchronizerTests
         public List<string> Calls { get; } = new();
         public Func<string, ulong>? TextureImport { get; set; }
         public List<(uint[] Slots, ulong[] Ids)> MaterialBindings { get; } = new();
+        public (uint Albedo, uint Normal, uint Orm) ReservedLayers { get; private set; }
+        public ulong PublishEditorWorld(uint[] entities) => 1;
+        public bool BeginWorldMaterials(uint albedo, uint normal, uint orm)
+        {
+            ReservedLayers = (albedo, normal, orm);
+            return true;
+        }
         public ulong ImportCookedTexture(string path) => TextureImport?.Invoke(path) ?? NativeEngineBridge.InvalidContentId;
         public bool SetEntityMeshMaterialTextures(uint entityId, ulong geometryContentId, uint[] slots, ulong[] textureIds)
         {
@@ -1510,6 +1517,66 @@ public sealed class SceneRuntimeSynchronizerTests
         Assert.NotEqual(0u, (uint)(entityId ?? 0u));
     }
 
+    private static string WriteMaterial(string content, string name, int pin)
+    {
+        var path = Path.Combine(content, name + ".material.json");
+        File.WriteAllText(path, "{}");
+        File.WriteAllText(Path.ChangeExtension(path, ".material.graph.json"), JsonSerializer.Serialize(new
+        {
+            nodes = new object[] { new { type = "ConstantTexture", @params = new { asset_path = $"Content/{name}.texture" } },
+                new { type = "MaterialOutput" } },
+            connections = new[] { new { from_node = 0, from_pin = 0, to_node = 1, to_pin = pin } }
+        }));
+        return path;
+    }
+
+    [Fact]
+    public void ManualMaterialSlots_FullRoleAcceptsOnlySharedPlayTexture()
+    {
+        var root = Directory.CreateTempSubdirectory("PrimalManualSlots-");
+        var content = root.CreateSubdirectory("Content").FullName;
+        var previous = Environment.GetEnvironmentVariable("PRIMAL_MODEL_MATERIALS");
+        try
+        {
+            Environment.SetEnvironmentVariable("PRIMAL_MODEL_MATERIALS", "1");
+            AssetRegistry.Initialize(content, root.FullName);
+            AssetGuid Add(string name) => new(AssetRegistry.Register(WriteMaterial(content, name, 4))!.Guid);
+            var scene = new Scene("Manual");
+            var entity = new GameEntity("Panels");
+            var renderer = new MeshRendererComponent { MeshGuid = new AssetGuid(Guid.NewGuid()) };
+            renderer.MaterialGuids.Add(Add("albedo"));
+            for (int i = 1; i < 30; i++) renderer.MaterialGuids.Add(Add($"image{i}"));
+            entity.Components.Add(renderer);
+            scene.Entities.Add(entity);
+            var (sync, _, _, _, bridge) = Build();
+            bridge.TextureImport = _ => 1;
+            Assert.True(sync.Sync(scene));
+            Assert.Equal((0u, 0u, 0u), bridge.ReservedLayers);
+            renderer.MaterialGuids.Add(Add("image30"));
+            sync.RefreshEntityMaterials(entity);
+            Assert.Equal((32u, 1u, 1u), bridge.ReservedLayers);
+            sync.Teardown();
+
+            for (int i = 31; i < 257; i++) renderer.MaterialGuids.Add(Add($"image{i}"));
+            using var plan = EditorModelMaterials.Prepare(bridge, scene, _ => null);
+            Assert.NotNull(plan);
+            Assert.True(plan.Begin());
+            Assert.Equal((257u, 1u, 1u), bridge.ReservedLayers);
+            var shared = Path.Combine(content, "albedo.texture");
+            Assert.True(plan.CanFitPlayRobot([shared, "normal", "orm"]));
+            Assert.False(plan.CanFitPlayRobot(["new-albedo", shared, "orm"]));
+
+            renderer.MaterialGuids.Add(Add("extra"));
+            Assert.Throws<InvalidDataException>(() => EditorModelMaterials.Prepare(bridge, scene, _ => null));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("PRIMAL_MODEL_MATERIALS", previous);
+            AssetRegistry.Reset();
+            root.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public void MaterialSlots_RetryLateTextureWithoutPublishingPartialBindings()
     {
@@ -1520,21 +1587,9 @@ public sealed class SceneRuntimeSynchronizerTests
         try
         {
             Environment.SetEnvironmentVariable("PRIMAL_MODEL_MATERIALS", "1");
-            string WriteMaterial(string name, int pin)
-            {
-                var path = Path.Combine(content, name + ".material.json");
-                File.WriteAllText(path, "{}");
-                File.WriteAllText(Path.ChangeExtension(path, ".material.graph.json"), JsonSerializer.Serialize(new
-                {
-                    nodes = new object[] { new { type = "ConstantTexture", @params = new { asset_path = $"Content/{name}.texture" } },
-                        new { type = "MaterialOutput" } },
-                    connections = new[] { new { from_node = 0, from_pin = 0, to_node = 1, to_pin = pin } }
-                }));
-                return path;
-            }
-            var red = WriteMaterial("red", 4);
-            var normal = WriteMaterial("normal", 5);
-            var pending = WriteMaterial("pending", 6);
+            var red = WriteMaterial(content, "red", 4);
+            var normal = WriteMaterial(content, "normal", 5);
+            var pending = WriteMaterial(content, "pending", 6);
             File.WriteAllText(Path.Combine(content, "red.texture"), "red");
             AssetRegistry.Initialize(content, root);
             AssetGuid Material(string path) => new(AssetRegistry.Get(path)!.Guid);

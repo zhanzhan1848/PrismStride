@@ -1039,7 +1039,11 @@ public sealed class SceneRuntimeSynchronizer
     internal void BeginPlay(Scene scene, string projectRoot, float aspectRatio, Transform? arrival = null)
     {
         if (IsPlaying) throw new InvalidOperationException("The scene is already playing");
-        if (_modelMaterials?.CanFitPlayRobot == false)
+        var meshPath = PlayAssetPath(projectRoot, "robot_v1_play.mesh");
+        var assetRoot = Path.GetDirectoryName(meshPath)!;
+        string[] texturePaths = [Path.Combine(assetRoot, "albedo.texture"),
+            Path.Combine(assetRoot, "normal.texture"), Path.Combine(assetRoot, "orm.texture")];
+        if (_modelMaterials?.CanFitPlayRobot(texturePaths) == false)
             throw new InvalidOperationException("No free texture layer for the Play character");
         IsPlaying = true;
         try
@@ -1051,18 +1055,24 @@ public sealed class SceneRuntimeSynchronizer
             var pose = arrival ?? spawn?.GetTransform() ?? IdentityTransform;
             _portals = _live.Where(e => e.IsEnabled && e.GetComponent<EntityMetadata>()?.Tags
                 .Contains("primal.play-portal") == true && e.GetTransform() != null).ToArray();
-            var meshPath = PlayAssetPath(projectRoot, "robot_v1_play.mesh");
-            var assetRoot = Path.GetDirectoryName(meshPath)!;
             var skeleton = Path.Combine(assetRoot, "robot_v1_play.skel");
             var clips = Path.Combine(assetRoot, "robot_v1_play.anims");
-            if (_defaultRobot?.AssetRoot != assetRoot)
+            if (_defaultRobot is { } cached && cached.AssetRoot == assetRoot)
+            {
+                // A fresh project sync can import the same paths with new content IDs.
+                // Use the active scene's IDs so full arrays really reuse their layers.
+                if (_modelMaterials != null)
+                    for (int i = 0; i < texturePaths.Length; ++i)
+                        if (_worldTextureIds.TryGetValue(texturePaths[i], out var shared))
+                            cached.Textures[i] = shared;
+            }
+            else
             {
                 if (!File.Exists(meshPath)) throw new FileNotFoundException("Missing default Play robot", meshPath);
                 var textures = new ulong[3];
-                var textureNames = new[] { "albedo.texture", "normal.texture", "orm.texture" };
                 for (int i = 0; i < textures.Length; ++i)
                 {
-                    var texturePath = Path.Combine(assetRoot, textureNames[i]);
+                    var texturePath = texturePaths[i];
                     if (!_worldTextureIds.TryGetValue(texturePath, out textures[i]))
                     {
                         textures[i] = _bridge.ImportCookedTexture(texturePath);
@@ -1841,7 +1851,9 @@ public sealed class SceneRuntimeSynchronizer
             return false;
         if (mesh.MaterialGuids.Count != 0)
         {
-            if (_modelMaterials == null || mesh.MaterialGuids.All(g => g.Value == Guid.Empty || _modelMaterials.HasOverride(g)))
+            if (_modelMaterials == null
+                ? !EditorModelMaterials.NeedsManualReservation(_nativeScene)
+                : mesh.MaterialGuids.All(g => g.Value == Guid.Empty || _modelMaterials.HasOverride(g)))
                 return false;
         }
         else if (mesh.MeshGuid.Value == Guid.Empty || _modelMaterials?.HasModel(mesh.MeshGuid) == true ||

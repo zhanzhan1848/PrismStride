@@ -460,6 +460,11 @@ private:
     rhi::PipelineHandle trace_pipeline_{ rhi::handles::INVALID_PIPELINE };
     rhi::PipelineHandle hzb_trace_pipeline_{ rhi::handles::INVALID_PIPELINE };   // T5.1 2a near-field
     rhi::PipelineHandle sdf_trace_pipeline_{ rhi::handles::INVALID_PIPELINE };   // T5.1 2b far-field
+    rhi::PipelineHandle sdf_trace_hw_linear_pipeline_{ rhi::handles::INVALID_PIPELINE }; // P9B-1 opt-in
+    rhi::PipelineLayoutHandle sdf_trace_hw_linear_layout_{ rhi::handles::INVALID_PIPELINE_LAYOUT };
+    rhi::DescriptorSetLayoutHandle sdf_trace_hw_linear_set_layout_{ rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT };
+    rhi::SamplerHandle sdf_linear_sampler_{ rhi::handles::INVALID_SAMPLER };
+    bool sdf_hw_linear_logged_{ false };
     rhi::PipelineHandle finalize_pipeline_{ rhi::handles::INVALID_PIPELINE };    // T5.1 2c radiance
     rhi::PipelineHandle avg_pipeline_{ rhi::handles::INVALID_PIPELINE };
     rhi::PipelineHandle temporal_pipeline_{ rhi::handles::INVALID_PIPELINE };
@@ -502,6 +507,9 @@ private:
         rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET
     };
     rhi::DescriptorSetHandle sdf_trace_ds_[3]{
+        rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET
+    };
+    rhi::DescriptorSetHandle sdf_trace_hw_linear_ds_[3]{
         rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET
     };
     rhi::DescriptorSetHandle finalize_ds_[3]{

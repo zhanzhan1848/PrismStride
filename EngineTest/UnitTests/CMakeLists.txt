@@ -4995,6 +4995,16 @@ add_executable(UnitVulkanPassTimestampTicket Graphics/TestVulkanPassTimestampTic
 target_include_directories(UnitVulkanPassTimestampTicket PRIVATE ${CMAKE_SOURCE_DIR}/Engine)
 add_test(NAME UnitVulkanPassTimestampTicket COMMAND UnitVulkanPassTimestampTicket)
 
+add_executable(UnitGlobalSDFLifetime Graphics/TestGlobalSDFLifetime.cpp)
+target_include_directories(UnitGlobalSDFLifetime PRIVATE
+    ${CMAKE_SOURCE_DIR}
+    ${CMAKE_SOURCE_DIR}/Engine
+    ${CMAKE_SOURCE_DIR}/Engine/Common)
+target_link_libraries(UnitGlobalSDFLifetime PRIVATE Engine)
+add_test(NAME UnitGlobalSDFLifetime COMMAND UnitGlobalSDFLifetime)
+set_tests_properties(UnitGlobalSDFLifetime PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+set_target_properties(UnitGlobalSDFLifetime PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/Tests/UnitTests")
+
 # Explicit isolated Environment pair virtual/physical-stack boundary test.
 if(ENABLE_VULKAN)
     find_program(ENV_BOUNDARY_GLSLANG glslangValidator REQUIRED)

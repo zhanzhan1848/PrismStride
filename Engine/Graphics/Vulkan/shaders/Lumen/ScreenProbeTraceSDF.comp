@@ -21,6 +21,10 @@
 #extension GL_EXT_samplerless_texture_functions : enable
 #extension GL_GOOGLE_include_directive : require
 
+#ifdef PRIMAL_SDF_HW_LINEAR
+layout(set = 0, binding = 14) uniform sampler sdf_linear_sampler;
+#endif
+
 // Shared shader library (axis refactor X1): SDF cascade sampling and
 // Fibonacci + TBN direction generation live in ShaderLib/. This kernel uses
 // a local conservative marcher so other TraceLib consumers keep their policy.
@@ -102,6 +106,9 @@ float detailSampleRaw(texture3D tex, vec3 bounds_min, vec3 extent, float res, ve
     if (uvw.x < 0.0 || uvw.x > 1.0 || uvw.y < 0.0 || uvw.y > 1.0 || uvw.z < 0.0 || uvw.z > 1.0) {
         return 1.0;   // outside → decoded as +max_dim (far)
     }
+#ifdef PRIMAL_SDF_HW_LINEAR
+    return textureLod(sampler3D(tex, sdf_linear_sampler), uvw, 0.0).r;
+#else
     vec3 p = uvw * res - 0.5;
     ivec3 base = ivec3(floor(p));
     vec3 f = p - vec3(base);
@@ -118,6 +125,7 @@ float detailSampleRaw(texture3D tex, vec3 bounds_min, vec3 extent, float res, ve
     float d111 = texelFetch(tex, ivec3(c1.x, c1.y, c1.z), 0).r;
     return mix(mix(mix(d000, d100, f.x), mix(d010, d110, f.x), f.y),
                mix(mix(d001, d101, f.x), mix(d011, d111, f.x), f.y), f.z);
+#endif
 }
 
 float detailSampleK(uint k, vec3 local) {
@@ -206,6 +214,9 @@ float sampleSDFTrilin(texture3D tex, vec3 pos, vec3 origin, vec3 extent, uint re
     vec3 uvw = (pos - origin) / extent;
     if (uvw.x < 0.0 || uvw.x > 1.0 || uvw.y < 0.0 || uvw.y > 1.0 ||
         uvw.z < 0.0 || uvw.z > 1.0) return 1.0e10;
+#ifdef PRIMAL_SDF_HW_LINEAR
+    return textureLod(sampler3D(tex, sdf_linear_sampler), uvw, 0.0).r;
+#else
     vec3 p = clamp(uvw, vec3(0.0), vec3(1.0)) * vec3(float(res)) - 0.5;
     ivec3 c0 = ivec3(floor(p));
     vec3 f = fract(p);
@@ -221,6 +232,7 @@ float sampleSDFTrilin(texture3D tex, vec3 pos, vec3 origin, vec3 extent, uint re
     float v111 = texelFetch(tex, ivec3(c1.x, c1.y, c1.z), 0).r;
     return mix(mix(mix(v000, v100, f.x), mix(v010, v110, f.x), f.y),
                mix(mix(v001, v101, f.x), mix(v011, v111, f.x), f.y), f.z);
+#endif
 }
 
 float sampleBestSDFTrilinear(vec3 pos) {

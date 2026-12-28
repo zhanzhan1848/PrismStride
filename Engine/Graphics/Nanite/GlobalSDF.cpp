@@ -36,12 +36,14 @@ bool GlobalSDF::Initialize(rhi::RHIDeviceBase* device, const GlobalSDFConfig& co
         return true;
     }
     
-    if (!device) {
+    if (!device || config.cascade_count == 0 || config.base_resolution == 0) {
         return false;
     }
     
     device_ = device;
     config_ = config;
+    init_resources_valid_ = false;
+    stats_ = {};
     
     cascades_.resize(config.cascade_count);
     cascade_bindings_.resize(config.cascade_count);
@@ -54,78 +56,124 @@ bool GlobalSDF::Initialize(rhi::RHIDeviceBase* device, const GlobalSDFConfig& co
     }
     
     if (!CreateCascades()) {
+        ReleaseOwnedResources();
         return false;
     }
 
-    if (!CreateGlobalTexture()) {
-        return false;
-    }
-
-    // F4: verify all cascade textures and the global texture are non-INVALID.
-    // CreateCascades/CreateGlobalTexture already return false on allocation
-    // failure, but belt-and-suspenders guards against silent regressions.
-    init_resources_valid_ = true;
+    // F4 + P9A-1: verify all cascade textures are non-INVALID. The unused
+    // global_sdf_texture_ is no longer allocated by default.
+    init_resources_valid_ = !cascades_.empty();
     for (const auto& cascade : cascades_) {
-        if (cascade.sdf_texture == rhi::handles::INVALID_RESOURCE) {
+        if (!cascade.is_valid || cascade.sdf_texture == rhi::handles::INVALID_RESOURCE) {
             init_resources_valid_ = false;
             break;
         }
     }
-    if (global_sdf_texture_ == rhi::handles::INVALID_RESOURCE) {
-        init_resources_valid_ = false;
+    if (!init_resources_valid_) {
+        ReleaseOwnedResources();
+        return false;
     }
 
     initialized_ = true;
+    UpdateStats(0);
     RegisterToFieldRegistry();
     return true;
 }
 
-void GlobalSDF::Shutdown() {
-    if (!initialized_) {
-        // Even when Initialize() never ran, a prior SetDataProvider() may have
-        // plugged in a provider. Reset it here while device_ is still non-null
-        // (set by Initialize on first init) — the provider's destructor calls
-        // device_->Destroy* and needs a live device. Singleton destruction at
-        // program-exit runs after the test has freed its RHI device, so leaving
-        // the provider alive guarantees use-after-free on shutdown.
-        data_provider_.reset();
-        return;
-    }
-
-    UnregisterFromFieldRegistry();
-
+void GlobalSDF::ReleaseOwnedResources() {
     // Tear down data_provider_ BEFORE freeing cascades/device — its destructor
     // issues device_->Destroy* calls that require a live device.
     data_provider_.reset();
 
-    for (auto& bindings : cascade_bindings_) {
-        for (auto& slot : bindings.frame) {
-            if (slot.set != rhi::handles::INVALID_DESCRIPTOR_SET)
-                device_->DestroyDescriptorSet(slot.set);
-            if (slot.uniforms != rhi::handles::INVALID_RESOURCE)
-                device_->DestroyBuffer(slot.uniforms);
+    if (device_) {
+        for (auto& bindings : cascade_bindings_) {
+            for (auto& slot : bindings.frame) {
+                if (slot.set != rhi::handles::INVALID_DESCRIPTOR_SET) {
+                    device_->DestroyDescriptorSet(slot.set);
+                    slot.set = rhi::handles::INVALID_DESCRIPTOR_SET;
+                }
+                if (slot.uniforms != rhi::handles::INVALID_RESOURCE) {
+                    device_->DestroyBuffer(slot.uniforms);
+                    slot.uniforms = rhi::handles::INVALID_RESOURCE;
+                }
+            }
+            for (auto& set : bindings.mips) {
+                if (set != rhi::handles::INVALID_DESCRIPTOR_SET) {
+                    device_->DestroyDescriptorSet(set);
+                    set = rhi::handles::INVALID_DESCRIPTOR_SET;
+                }
+            }
         }
-        for (auto set : bindings.mips) {
-            if (set != rhi::handles::INVALID_DESCRIPTOR_SET)
-                device_->DestroyDescriptorSet(set);
+
+        if (vox_pipeline_ != rhi::handles::INVALID_PIPELINE) {
+            device_->DestroyPipeline(vox_pipeline_);
+            vox_pipeline_ = rhi::handles::INVALID_PIPELINE;
+        }
+        if (vox_layout_ != rhi::handles::INVALID_PIPELINE_LAYOUT) {
+            device_->DestroyPipelineLayout(vox_layout_);
+            vox_layout_ = rhi::handles::INVALID_PIPELINE_LAYOUT;
+        }
+        if (vox_set_layout_ != rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
+            device_->DestroyDescriptorSetLayout(vox_set_layout_);
+            vox_set_layout_ = rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
+        }
+        if (vox_shader_ != rhi::handles::INVALID_SHADER) {
+            device_->DestroyShader(vox_shader_);
+            vox_shader_ = rhi::handles::INVALID_SHADER;
+        }
+
+        if (mip_pipeline_ != rhi::handles::INVALID_PIPELINE) {
+            device_->DestroyPipeline(mip_pipeline_);
+            mip_pipeline_ = rhi::handles::INVALID_PIPELINE;
+        }
+        if (mip_layout_ != rhi::handles::INVALID_PIPELINE_LAYOUT) {
+            device_->DestroyPipelineLayout(mip_layout_);
+            mip_layout_ = rhi::handles::INVALID_PIPELINE_LAYOUT;
+        }
+        if (mip_set_layout_ != rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
+            device_->DestroyDescriptorSetLayout(mip_set_layout_);
+            mip_set_layout_ = rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
+        }
+        if (mip_shader_ != rhi::handles::INVALID_SHADER) {
+            device_->DestroyShader(mip_shader_);
+            mip_shader_ = rhi::handles::INVALID_SHADER;
+        }
+
+        for (auto& cascade : cascades_) {
+            for (u32 k = 0; k < SDFCascade::kMaxMipLevels; ++k) {
+                if (cascade.mip_textures[k] != rhi::handles::INVALID_RESOURCE) {
+                    FreeTexture(cascade.mip_textures[k]);
+                }
+            }
+            cascade.mip_count = 0;
+            if (cascade.sdf_texture != rhi::handles::INVALID_RESOURCE) {
+                FreeTexture(cascade.sdf_texture);
+            }
+            cascade.is_valid = false;
+        }
+
+        if (global_sdf_texture_ != rhi::handles::INVALID_RESOURCE) {
+            FreeTexture(global_sdf_texture_);
         }
     }
+
     cascade_bindings_.clear();
-    for (auto& cascade : cascades_) {
-        if (cascade.sdf_texture != rhi::handles::INVALID_RESOURCE) {
-            FreeTexture(cascade.sdf_texture);
-            cascade.sdf_texture = rhi::handles::INVALID_RESOURCE;
-        }
-    }
-
-    if (global_sdf_texture_ != rhi::handles::INVALID_RESOURCE) {
-        FreeTexture(global_sdf_texture_);
-        global_sdf_texture_ = rhi::handles::INVALID_RESOURCE;
-    }
-
     cascades_.clear();
+    vox_resources_ = {};
+    stats_ = {};
+    voxelization_ready_ = false;
+    mip_pipeline_tried_ = false;
+    init_resources_valid_ = false;
+    provider_frame_counter_ = 0;
     device_ = nullptr;
     initialized_ = false;
+}
+
+void GlobalSDF::Shutdown() {
+    if (initialized_) {
+        UnregisterFromFieldRegistry();
+    }
+    ReleaseOwnedResources();
 }
 
 void GlobalSDF::Update(const RenderSceneSnapshot& snapshot, u64 current_frame, 
@@ -185,6 +233,11 @@ void GlobalSDF::Update(const RenderSceneSnapshot& snapshot, u64 current_frame,
 bool GlobalSDF::CreateCascades() {
     for (auto& cascade : cascades_) {
         u32 resolution = cascade.resolution;
+        cascade.is_valid = false;
+        cascade.sdf_texture = rhi::handles::INVALID_RESOURCE;
+        for (u32 k = 0; k < SDFCascade::kMaxMipLevels; ++k) {
+            cascade.mip_textures[k] = rhi::handles::INVALID_RESOURCE;
+        }
         // T3.2 (D7): mip 0 in sdf_texture, PLUS a conservative min-mip chain
         // as standalone textures (mip_textures[k] holds resolution >> (k+1)).
         // Mip 0 stays the only voxelization target; the chain is regenerated
@@ -213,19 +266,6 @@ bool GlobalSDF::CreateCascades() {
     }
 
     return true;
-}
-
-bool GlobalSDF::CreateGlobalTexture() {
-    u32 max_resolution = 0;
-    for (const auto& cascade : cascades_) {
-        if (cascade.resolution > max_resolution) {
-            max_resolution = cascade.resolution;
-        }
-    }
-    
-    u32 mip_levels = static_cast<u32>(std::log2(max_resolution)) + 1;
-    
-    return AllocateTexture(global_sdf_texture_, max_resolution, mip_levels);
 }
 
 void GlobalSDF::UpdateCascade(SDFCascade& cascade, const RenderSceneSnapshot& snapshot,
@@ -318,29 +358,49 @@ void GlobalSDF::MergeCascades() {
     }
 }
 
-void GlobalSDF::UpdateStats(u64 current_frame) {
+void GlobalSDF::UpdateStats(u64 /*current_frame*/) {
+    constexpr u64 kBytesPerTexel = 4ull; // R32_Float
+    auto tex3dBytes = [](u32 res, u32 mip_levels) -> u64 {
+        u64 bytes = 0;
+        u32 dim = res;
+        for (u32 m = 0; m < mip_levels; ++m) {
+            const u64 d = static_cast<u64>(std::max<u32>(1u, dim));
+            bytes += d * d * d * kBytesPerTexel;
+            dim >>= 1;
+        }
+        return bytes;
+    };
+
     stats_.cascade_count = static_cast<u32>(cascades_.size());
-    stats_.active_cascades = 1;
-    
+    stats_.active_cascades = 0;
+
+    u64 total_bytes = 0;
     for (const auto& cascade : cascades_) {
-        if (cascade.is_valid) {
+        if (cascade.is_valid && cascade.sdf_texture != rhi::handles::INVALID_RESOURCE) {
             stats_.active_cascades++;
         }
-    }
-    
-    u32 total_bytes = 1;
-    for (const auto& cascade : cascades_) {
         if (cascade.sdf_texture != rhi::handles::INVALID_RESOURCE) {
-            total_bytes += cascade.resolution * cascade.resolution * cascade.resolution;
+            total_bytes += tex3dBytes(cascade.resolution, std::max<u32>(1u, cascade.mip_levels));
+        }
+        for (u32 k = 0; k < cascade.mip_count && k < SDFCascade::kMaxMipLevels; ++k) {
+            if (cascade.mip_textures[k] != rhi::handles::INVALID_RESOURCE) {
+                const u32 mipRes = std::max<u32>(1u, cascade.resolution >> (k + 1u));
+                total_bytes += tex3dBytes(mipRes, 1u);
+            }
         }
     }
-    
+
     if (global_sdf_texture_ != rhi::handles::INVALID_RESOURCE) {
-        u32 global_res = config_.base_resolution;
-        total_bytes += global_res * global_res * global_res;
+        u32 max_res = config_.base_resolution;
+        for (const auto& cascade : cascades_) {
+            max_res = std::max(max_res, cascade.resolution);
+        }
+        const u32 mip_levels = max_res > 0 ? static_cast<u32>(std::log2(max_res)) + 1u : 0u;
+        total_bytes += tex3dBytes(max_res, mip_levels);
     }
-    
-    stats_.total_memory_mb = total_bytes / (1024 * 1024);
+
+    stats_.total_memory_bytes = total_bytes;
+    stats_.total_memory_mb = static_cast<u32>(total_bytes / (1024ull * 1024ull));
 }
 
 bool GlobalSDF::AllocateTexture(rhi::ResourceHandle& handle, u32 resolution, u32 mip_levels) {
@@ -578,6 +638,10 @@ static void UpdateDescriptorSet(rhi::RHIDeviceBase* device, rhi::DescriptorSetHa
 
 bool GlobalSDF::InitVoxelization(const SDFVoxelizationResources& resources) {
     if (!initialized_ || !device_) return false;
+    if (voxelization_ready_) {
+        vox_resources_ = resources;
+        return true;
+    }
 
     vox_resources_ = resources;
 
@@ -594,12 +658,11 @@ bool GlobalSDF::InitVoxelization(const SDFVoxelizationResources& resources) {
         return false;
     }
 
-    auto shader = device_->CreateShader(code.data(), code.size(),
-                                         rhi::ShaderStage::Compute, "voxelize_sdf");
-    if (shader == rhi::handles::INVALID_SHADER) {
+    vox_shader_ = device_->CreateShader(code.data(), code.size(),
+                                        rhi::ShaderStage::Compute, "voxelize_sdf");
+    if (vox_shader_ == rhi::handles::INVALID_SHADER) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[GlobalSDF] Failed to compile voxelization shader" << std::endl;
         Shutdown();
-        init_resources_valid_ = false;
         return false;
     }
 
@@ -652,6 +715,12 @@ bool GlobalSDF::InitVoxelization(const SDFVoxelizationResources& resources) {
         vox_set_layout_ = device_->CreateDescriptorSetLayout(layoutDesc);
     }
 
+    if (vox_set_layout_ == rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "[GlobalSDF] Failed to create voxelization descriptor set layout" << std::endl;
+        Shutdown();
+        return false;
+    }
+
     // Create pipeline layout
     {
         rhi::PipelineLayoutDesc plDesc;
@@ -659,11 +728,16 @@ bool GlobalSDF::InitVoxelization(const SDFVoxelizationResources& resources) {
         plDesc.setLayouts = &vox_set_layout_;
         vox_layout_ = device_->CreatePipelineLayout(plDesc);
     }
+    if (vox_layout_ == rhi::handles::INVALID_PIPELINE_LAYOUT) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "[GlobalSDF] Failed to create voxelization pipeline layout" << std::endl;
+        Shutdown();
+        return false;
+    }
 
     // Create compute pipeline
     {
         rhi::ComputePipelineDesc pipeDesc{};
-        pipeDesc.computeShader = shader;
+        pipeDesc.computeShader = vox_shader_;
         pipeDesc.layout = vox_layout_;
         pipeDesc.threadGroupSize = {4, 4, 4};
         vox_pipeline_ = device_->CreateComputePipeline(pipeDesc);
@@ -672,7 +746,6 @@ bool GlobalSDF::InitVoxelization(const SDFVoxelizationResources& resources) {
     if (vox_pipeline_ == rhi::handles::INVALID_PIPELINE) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[GlobalSDF] Failed to create voxelization pipeline" << std::endl;
         Shutdown();
-        init_resources_valid_ = false;
         return false;
     }
 
@@ -723,6 +796,26 @@ bool GlobalSDF::IsVoxelizationReady() const {
 bool GlobalSDF::CreateMipPipeline() {
     if (mip_pipeline_ != rhi::handles::INVALID_PIPELINE) return true;
 
+    auto cleanupPartial = [this]() {
+        if (!device_) return;
+        if (mip_pipeline_ != rhi::handles::INVALID_PIPELINE) {
+            device_->DestroyPipeline(mip_pipeline_);
+            mip_pipeline_ = rhi::handles::INVALID_PIPELINE;
+        }
+        if (mip_layout_ != rhi::handles::INVALID_PIPELINE_LAYOUT) {
+            device_->DestroyPipelineLayout(mip_layout_);
+            mip_layout_ = rhi::handles::INVALID_PIPELINE_LAYOUT;
+        }
+        if (mip_set_layout_ != rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
+            device_->DestroyDescriptorSetLayout(mip_set_layout_);
+            mip_set_layout_ = rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;
+        }
+        if (mip_shader_ != rhi::handles::INVALID_SHADER) {
+            device_->DestroyShader(mip_shader_);
+            mip_shader_ = rhi::handles::INVALID_SHADER;
+        }
+    };
+
     // Metal: the kernel lives in GlobalSDFVoxelization.metal (runtime multi-
     // entry compile). Vulkan: build_spv.sh emits GlobalSDFMipmap.spv from the
     // same source's second entry.
@@ -730,28 +823,39 @@ bool GlobalSDF::CreateMipPipeline() {
         ? "GlobalSDFVoxelization" : "GlobalSDFMipmap";
     auto code = LoadShaderSource(shaderName, device_);
     if (code.empty()) return false;
-    auto shader = device_->CreateShader(code.data(), code.size(),
+    mip_shader_ = device_->CreateShader(code.data(), code.size(),
                                         rhi::ShaderStage::Compute, "global_sdf_mipmap");
-    if (shader == rhi::handles::INVALID_SHADER) return false;
+    if (mip_shader_ == rhi::handles::INVALID_SHADER) return false;
 
     rhi::DescriptorSetLayoutBinding bindings[] = {
         {0, rhi::DescriptorType::StorageImage, 1, rhi::ShaderStage::Compute, nullptr},  // src (read)
         {1, rhi::DescriptorType::StorageImage, 1, rhi::ShaderStage::Compute, nullptr},  // dst (write)
     };
     mip_set_layout_ = device_->CreateDescriptorSetLayout({2, bindings});
-    if (mip_set_layout_ == rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) return false;
+    if (mip_set_layout_ == rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
+        cleanupPartial();
+        return false;
+    }
 
     rhi::PipelineLayoutDesc plDesc;
     plDesc.setLayoutCount = 1;
     plDesc.setLayouts = &mip_set_layout_;
     mip_layout_ = device_->CreatePipelineLayout(plDesc);
+    if (mip_layout_ == rhi::handles::INVALID_PIPELINE_LAYOUT) {
+        cleanupPartial();
+        return false;
+    }
 
     rhi::ComputePipelineDesc pipeDesc{};
-    pipeDesc.computeShader = shader;
+    pipeDesc.computeShader = mip_shader_;
     pipeDesc.layout = mip_layout_;
     pipeDesc.threadGroupSize = {4, 4, 4};
     mip_pipeline_ = device_->CreateComputePipeline(pipeDesc);
-    return mip_pipeline_ != rhi::handles::INVALID_PIPELINE;
+    if (mip_pipeline_ == rhi::handles::INVALID_PIPELINE) {
+        cleanupPartial();
+        return false;
+    }
+    return true;
 }
 
 // Dispatch the min-mip chain for one cascade: level k reads level k-1 (or

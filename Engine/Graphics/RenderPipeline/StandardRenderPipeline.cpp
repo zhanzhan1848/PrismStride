@@ -8578,9 +8578,22 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             // R33：GlobalSDF 内容——SPGI/DDGI 的 ray-trace 共同依赖（若零则
             // GI 归零是其级联）；voxelization 本身也是 UAV compute，"UAV 写
             // 全灭"假说的判别点（Texture3D，dump 读 z=0 切片）。
+            // P9A-1：读取实际写过的级联纹理，不再依赖已移除默认分配的空 global_sdf_texture_。
             {
                 auto& globalSdf = nanite::GlobalSDF::Get();
-                R23BlackStageDumpTexture(device_, "global_sdf", globalSdf.GetGlobalTexture());
+                rhi::ResourceHandle dumpTex = rhi::handles::INVALID_RESOURCE;
+                if (globalSdf.IsInitialized()) {
+                    const bool hasProvider = (globalSdf.GetDataProvider() != nullptr);
+                    for (u32 c = 0; c < globalSdf.GetConfig().cascade_count; ++c) {
+                        const auto& casc = globalSdf.GetCascade(c);
+                        if (casc.is_valid && (casc.ever_voxelized || hasProvider) &&
+                            casc.sdf_texture != rhi::handles::INVALID_RESOURCE) {
+                            dumpTex = casc.sdf_texture;
+                            break;
+                        }
+                    }
+                }
+                R23BlackStageDumpTexture(device_, "global_sdf", dumpTex);
             }
             // R35：最小 UAV 写探针（自建资源自建 dispatch，与业务 pass 零
             // 耦合）——非零=引擎 UAV 写活（死写为 pass 级）；零=引擎级失效。

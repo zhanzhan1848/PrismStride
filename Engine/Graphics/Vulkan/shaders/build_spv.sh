@@ -166,8 +166,14 @@ freshness_candidates_for_spv() {
         Nanite/GlobalSDFMipmap.spv)
             printf '%s\n' "$DEST_DIR/Nanite/GlobalSDFVoxelizationGLSL.comp"
             ;;
-        */DDGITraceSDFCone.comp.spv|*/DDGITraceSDF_firstsurface.comp.spv|*/DDGITraceSDF_firstnative.comp.spv|*/DDGITraceSDF_first_zero_cross.comp.spv)
+        */DDGITraceSDFCone.comp.spv|*/DDGITraceSDF_firstsurface.comp.spv|*/DDGITraceSDF_firstnative.comp.spv|*/DDGITraceSDF_first_zero_cross.comp.spv|*/DDGITraceSDF_shared_reloc.comp.spv|*/DDGITraceSDF_measured_geometry_shared_reloc.comp.spv|*/DDGITraceSDF_hw_linear.comp.spv|*/DDGITraceSDF_shared_reloc_hw_linear.comp.spv|*/DDGITraceSDF_aabb_clip.comp.spv|*/DDGITraceSDF_hw_linear_aabb_clip.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/DDGITraceSDF.comp"
+            ;;
+        */ScreenProbeTraceSDF_hw_linear.comp.spv)
+            printf '%s\n' "$DEST_DIR/Lumen/ScreenProbeTraceSDF.comp"
+            ;;
+        */WRCTraceSDF_hw_linear.comp.spv|*/WRCTraceSDF_aabb_clip.comp.spv|*/WRCTraceSDF_hw_linear_aabb_clip.comp.spv)
+            printf '%s\n' "$DEST_DIR/Lumen/WRCTraceSDF.comp"
             ;;
         */SurfaceCacheCardFill_writer.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/SurfaceCacheCardFill.comp"
@@ -1011,6 +1017,72 @@ else
     SPV_FAILURES=$((SPV_FAILURES+1))
 fi
 rm -rf "$tmpdir"
+
+# P9A-2 opt-in workgroup-shared relocation, P9B-1 hardware linear SDF filtering & P9C-1 AABB clip variants.
+for variant in shared_reloc measured_geometry_shared_reloc hw_linear shared_reloc_hw_linear aabb_clip hw_linear_aabb_clip; do
+    defines="-DDDGI_SHARED_RELOC=1"
+    src_file="$DEST_DIR/Lumen/DDGITraceSDF.comp"
+    if [ "$variant" = measured_geometry_shared_reloc ]; then
+        defines="-DDDGI_MEASURED_GEOMETRY=1 -DDDGI_SHARED_RELOC=1"
+        src_file="$DEST_DIR/Lumen/DDGITraceSDF_measured_geometry.comp"
+    elif [ "$variant" = hw_linear ]; then
+        defines="-DPRIMAL_SDF_HW_LINEAR=1"
+    elif [ "$variant" = shared_reloc_hw_linear ]; then
+        defines="-DDDGI_SHARED_RELOC=1 -DPRIMAL_SDF_HW_LINEAR=1"
+    elif [ "$variant" = aabb_clip ]; then
+        defines="-DPRIMAL_SDF_AABB_CLIP=1"
+    elif [ "$variant" = hw_linear_aabb_clip ]; then
+        defines="-DPRIMAL_SDF_HW_LINEAR=1 -DPRIMAL_SDF_AABB_CLIP=1"
+    fi
+    tmpdir="$(mktemp -d)"; tmp="$tmpdir/DDGITraceSDF_${variant}.comp"
+    inline_includes "$src_file" > "$tmp"
+    if glslangValidator --quiet -V $defines \
+            --source-entrypoint main -e ddgi_trace_sdf "$tmp" \
+            -o "$DEST_DIR/Lumen/DDGITraceSDF_${variant}.comp.spv" 2>"$tmpdir/err"; then
+        printf "OK    Lumen/DDGITraceSDF_%s.comp.spv\n" "$variant"
+    else
+        printf "FAIL  Lumen/DDGITraceSDF_%s.comp.spv\n" "$variant"
+        sed 's/^/    /' "$tmpdir/err"
+        SPV_FAILURES=$((SPV_FAILURES+1))
+    fi
+    rm -rf "$tmpdir"
+done
+
+for pair in "ScreenProbeTraceSDF:screen_probe_trace_sdf" "WRCTraceSDF:wrc_trace_sdf"; do
+    base="${pair%%:*}"
+    entry="${pair##*:}"
+    tmpdir="$(mktemp -d)"; tmp="$tmpdir/${base}_hw_linear.comp"
+    inline_includes "$DEST_DIR/Lumen/${base}.comp" > "$tmp"
+    if glslangValidator --quiet -V -DPRIMAL_SDF_HW_LINEAR=1 \
+            --source-entrypoint main -e "$entry" "$tmp" \
+            -o "$DEST_DIR/Lumen/${base}_hw_linear.comp.spv" 2>"$tmpdir/err"; then
+        printf "OK    Lumen/%s_hw_linear.comp.spv\n" "$base"
+    else
+        printf "FAIL  Lumen/%s_hw_linear.comp.spv\n" "$base"
+        sed 's/^/    /' "$tmpdir/err"
+        SPV_FAILURES=$((SPV_FAILURES+1))
+    fi
+    rm -rf "$tmpdir"
+done
+
+for variant in aabb_clip hw_linear_aabb_clip; do
+    defines="-DPRIMAL_SDF_AABB_CLIP=1"
+    if [ "$variant" = hw_linear_aabb_clip ]; then
+        defines="-DPRIMAL_SDF_HW_LINEAR=1 -DPRIMAL_SDF_AABB_CLIP=1"
+    fi
+    tmpdir="$(mktemp -d)"; tmp="$tmpdir/WRCTraceSDF_${variant}.comp"
+    inline_includes "$DEST_DIR/Lumen/WRCTraceSDF.comp" > "$tmp"
+    if glslangValidator --quiet -V $defines \
+            --source-entrypoint main -e wrc_trace_sdf "$tmp" \
+            -o "$DEST_DIR/Lumen/WRCTraceSDF_${variant}.comp.spv" 2>"$tmpdir/err"; then
+        printf "OK    Lumen/WRCTraceSDF_%s.comp.spv\n" "$variant"
+    else
+        printf "FAIL  Lumen/WRCTraceSDF_%s.comp.spv\n" "$variant"
+        sed 's/^/    /' "$tmpdir/err"
+        SPV_FAILURES=$((SPV_FAILURES+1))
+    fi
+    rm -rf "$tmpdir"
+done
 
 # Paired geometry-qualified Finalize modules. Both use the independent trace
 # owner/status contract; preserve normal and path-debug production controls.

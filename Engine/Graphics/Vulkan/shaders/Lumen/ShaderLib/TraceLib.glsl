@@ -66,6 +66,9 @@ float sampleSDFCascade(texture3D sdfTexture, vec3 worldPos,
         uvw.z < 0.0 || uvw.z > 1.0) {
         return 1e10;
     }
+#ifdef PRIMAL_SDF_HW_LINEAR
+    return textureLod(sampler3D(sdfTexture, sdf_linear_sampler), uvw, 0.0).r;
+#else
     // 2026-09-06 薄墙穿孔修复（与 DDGITraceSDF.comp 同步）：Metal 侧为
     // filter::linear 三线性；nearest 在 0.19m 体素下让 1-2 体素薄墙被
     // 1.5× 过冲步进整块跳过（采样点落到远侧大 d 体素 → 误逃逸）。8 fetch
@@ -86,6 +89,7 @@ float sampleSDFCascade(texture3D sdfTexture, vec3 worldPos,
     float d111 = texelFetch(sdfTexture, ivec3(c1.x, c1.y, c1.z), 0).r;
     return mix(mix(mix(d000, d100, f.x), mix(d010, d110, f.x), f.y),
                mix(mix(d001, d101, f.x), mix(d011, d111, f.x), f.y), f.z);
+#endif
 }
 
 // Scalar-extent convenience overload: originExt = vec4(origin.xyz, extent)

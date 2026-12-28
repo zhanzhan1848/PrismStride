@@ -184,6 +184,7 @@ public:
     VulkanTexture* GetTexture(ResourceHandle handle);
     bool GetTextureSize(ResourceHandle texture, u32& width, u32& height) override;
     DataFormat GetTextureFormat(ResourceHandle texture) override;
+    bool SupportsTexture3DLinearFiltering(DataFormat format) const override;
     /// Vulkan-only read-only diagnostic metadata; does not expose/map storage.
     /// F0-11: 提升为 RHIDeviceBase 虚接口 override（签名不变，调用方零改动）。
     bool GetBufferByteSize(ResourceHandle buffer, u64& bytes) override;

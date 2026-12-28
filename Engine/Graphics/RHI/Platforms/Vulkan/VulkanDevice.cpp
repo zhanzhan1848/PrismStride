@@ -773,6 +773,18 @@ DataFormat VulkanDevice::GetTextureFormat(ResourceHandle texture) {
     return tex && tex->GetNativeImage() ? tex->GetTextureDesc().format : DataFormat::Unknown;
 }
 
+bool VulkanDevice::SupportsTexture3DLinearFiltering(DataFormat format) const {
+    if (physicalDevice_ == VK_NULL_HANDLE || format == DataFormat::Unknown) return false;
+    const VkFormat vkFmt = vulkan::ToVkFormat(format);
+    if (vkFmt == VK_FORMAT_UNDEFINED) return false;
+    VkFormatProperties props{};
+    vkGetPhysicalDeviceFormatProperties(physicalDevice_, vkFmt, &props);
+    constexpr VkFormatFeatureFlags kRequired =
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    return (props.optimalTilingFeatures & kRequired) == kRequired;
+}
+
 VulkanCommandBuffer* VulkanDevice::GetCommandBuffer(CommandBufferHandle handle) {
     if (handle == handles::INVALID_COMMAND_BUFFER || !commandBufferAllocator_) return nullptr;
     return commandBufferAllocator_->Get(static_cast<u32>(handle));

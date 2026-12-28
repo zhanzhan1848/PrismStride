@@ -1,5 +1,6 @@
 #include "Graphics/Utilities/CPUStallAudit.h"
 #include "Graphics/Lumen/PassResourceRelease.h"
+#include "Graphics/Lumen/SDFHardwareFilterPolicy.h"
 #include "Graphics/Lumen/SurfaceCache/SurfaceCachePass.h"
 // R3（MSVC C1001 预防性拆分）：shader 装载/诊断读回辅助已搬至独立 TU
 // （LoadShaderBytecode / DumpRelocatedOriginStats，逐字搬移，行为零变化）。
@@ -1139,19 +1140,22 @@ void LumenDDGIPass::Shutdown() {
     depth_readback_ring_.shutdown(device_);
 
     ReleasePassHandles<&RHIDeviceBase::DestroyDescriptorSet, handles::INVALID_DESCRIPTOR_SET>(
-        *device_, trace_ds_, irradiance_ds_, depth_ds_, sdf_trace_ds_, finalize_ds_,
+        *device_, trace_ds_, irradiance_ds_, depth_ds_, sdf_trace_ds_, sdf_trace_hw_linear_ds_, finalize_ds_,
         first_surface_sdf_trace_ds_, first_native_normal_sdf_trace_ds_, analytic_first_rho_finalize_ds_);
     ReleasePassHandles<&RHIDeviceBase::DestroyPipeline, handles::INVALID_PIPELINE>(
-        *device_, trace_pipeline_, irradiance_pipeline_, depth_pipeline_, sdf_trace_pipeline_, finalize_pipeline_,
+        *device_, trace_pipeline_, irradiance_pipeline_, depth_pipeline_, sdf_trace_pipeline_, sdf_trace_hw_linear_pipeline_, finalize_pipeline_,
         first_surface_sdf_trace_pipeline_, first_zero_cross_sdf_trace_pipeline_,
         first_native_normal_sdf_trace_pipeline_, analytic_first_rho_finalize_pipeline_);
     ReleasePassHandles<&RHIDeviceBase::DestroyPipelineLayout, handles::INVALID_PIPELINE_LAYOUT>(
-        *device_, trace_layout_, irradiance_layout_, depth_layout_, sdf_trace_layout_, finalize_layout_,
+        *device_, trace_layout_, irradiance_layout_, depth_layout_, sdf_trace_layout_, sdf_trace_hw_linear_layout_, finalize_layout_,
         first_surface_sdf_trace_layout_, first_native_normal_sdf_trace_layout_, analytic_first_rho_finalize_layout_);
     ReleasePassHandles<&RHIDeviceBase::DestroyDescriptorSetLayout, handles::INVALID_DESCRIPTOR_SET_LAYOUT>(
-        *device_, trace_set_layout_, irradiance_set_layout_, depth_set_layout_, sdf_trace_set_layout_,
+        *device_, trace_set_layout_, irradiance_set_layout_, depth_set_layout_, sdf_trace_set_layout_, sdf_trace_hw_linear_set_layout_,
         finalize_set_layout_, first_surface_sdf_trace_set_layout_, first_native_normal_sdf_trace_set_layout_,
         analytic_first_rho_finalize_set_layout_);
+    ReleasePassHandles<&RHIDeviceBase::DestroySampler, handles::INVALID_SAMPLER>(
+        *device_, sdf_linear_sampler_);
+    sdf_hw_linear_logged_ = false;
     for (auto shader : owned_shaders_) device_->DestroyShader(shader);
     owned_shaders_.clear();
     ReleasePassHandles<&RHIDeviceBase::DestroyBuffer, handles::INVALID_RESOURCE>(
@@ -1462,6 +1466,25 @@ void LumenDDGIPass::CreateDescriptorSetLayouts() {
                                  {0, 1, 2, 5, 7, 8, 9, 10, 13, 14, 15, 16});
         sdf_trace_set_layout_ = device_->CreateDescriptorSetLayout(layoutDesc);
 
+        // P9B-1: opt-in hardware linear SDF trace layout on Vulkan (scalar path only).
+        if (device_->GetPlatform() == rhi::RHIPlatform::Vulkan && IsSDFHwLinearRequested() &&
+            !measured_geometry_requested_ && !first_surface_requested_ &&
+            !first_zero_cross_requested_ && !first_native_normal_requested_) {
+            sdf_linear_sampler_ = device_->CreateSampler(MakeSDFLinearClampSamplerDesc());
+            DescriptorSetLayoutBinding hwBindings[14] = {
+                sdfTraceBindings[0], sdfTraceBindings[1], sdfTraceBindings[2], sdfTraceBindings[3],
+                sdfTraceBindings[4], sdfTraceBindings[5], sdfTraceBindings[6], sdfTraceBindings[7],
+                sdfTraceBindings[8], sdfTraceBindings[9], sdfTraceBindings[10], sdfTraceBindings[11],
+                sdfTraceBindings[12],
+                {13, DescriptorType::Sampler, 1, ShaderStage::Compute, nullptr},
+            };
+            hwBindings[0].unfilterableFloat = false;
+            hwBindings[1].unfilterableFloat = false;
+            hwBindings[2].unfilterableFloat = false;
+            for (u32 bi = 7; bi <= 10; ++bi) hwBindings[bi].unfilterableFloat = false;
+            sdf_trace_hw_linear_set_layout_ = device_->CreateDescriptorSetLayout({14, hwBindings});
+        }
+
         // DDGI_FIRST_SURFACE=1 and DDGI_FIRST_ZERO_CROSS=1 share this
         // first-surface resource contract.  The incumbent 13-binding layout
         // above is intentionally retained for every default run and for
@@ -1732,6 +1755,43 @@ void LumenDDGIPass::CreatePipelines() {
         }
         if (measured_geometry_requested_ && std::string(name)=="DDGITraceSDF")
             effectiveName="DDGITraceSDF_measured_geometry";
+        if (device_->GetPlatform() == RHIPlatform::Vulkan &&
+            std::string(name) == "DDGITraceSDF") {
+            const char* sharedRelocEnv = std::getenv("PRIMAL_SDF_SHARED_RELOC");
+            const bool sharedReloc = (sharedRelocEnv && std::strcmp(sharedRelocEnv, "1") == 0);
+            const bool aabbClip = (!measured_geometry_requested_ && IsSDFAabbClipRequested());
+            if (sharedReloc) {
+                const std::string candidate = measured_geometry_requested_
+                    ? "DDGITraceSDF_measured_geometry_shared_reloc"
+                    : "DDGITraceSDF_shared_reloc";
+                auto candidateCode = LoadShaderBytecode(candidate.c_str(), device_);
+                if (!candidateCode.empty()) {
+                    PRIMAL_LOG_STREAM(Info, "Render")
+                        << "[LumenDDGI] P9A-2 shared relocation active: " << candidate << std::endl;
+                    const auto shader = device_->CreateShader(
+                        candidateCode.data(), candidateCode.size(), ShaderStage::Compute, entry);
+                    if (shader != handles::INVALID_SHADER) {
+                        owned_shaders_.push_back(shader);
+                        return shader;
+                    }
+                }
+                PRIMAL_LOG_STREAM(Warn, "Render")
+                    << "[LumenDDGI] P9A-2 shared relocation fallback to incumbent: " << effectiveName << std::endl;
+            } else if (aabbClip) {
+                auto candidateCode = LoadShaderBytecode("DDGITraceSDF_aabb_clip", device_);
+                if (!candidateCode.empty()) {
+                    const char* prefix = rg_name_prefix_.empty() ? "LumenDDGI" : rg_name_prefix_.c_str();
+                    PRIMAL_LOG_STREAM(Info, "Render")
+                        << "[" << prefix << "] P9C-1 AABB clip active: DDGITraceSDF_aabb_clip" << std::endl;
+                    const auto shader = device_->CreateShader(
+                        candidateCode.data(), candidateCode.size(), ShaderStage::Compute, entry);
+                    if (shader != handles::INVALID_SHADER) {
+                        owned_shaders_.push_back(shader);
+                        return shader;
+                    }
+                }
+            }
+        }
         if (measured_geometry_requested_ && std::string(name)=="DDGITraceFinalize")
             effectiveName=std::getenv("DDGI_PATH_DEBUG") ? "DDGITraceFinalize_measured_geometry_pathdbg" : "DDGITraceFinalize_measured_geometry";
         auto code = LoadShaderBytecode(effectiveName.c_str(), device_);
@@ -1903,6 +1963,43 @@ void LumenDDGIPass::CreatePipelines() {
             pipeDesc.threadGroupSize = {8, 8, 1};
             sdf_trace_pipeline_ = device_->CreateComputePipeline(pipeDesc);
         }
+        if (isVulkan && IsSDFHwLinearRequested() &&
+            sdf_trace_hw_linear_set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT &&
+            sdf_linear_sampler_ != handles::INVALID_SAMPLER) {
+            PipelineLayoutDesc plDesc{};
+            plDesc.setLayoutCount = 1;
+            plDesc.setLayouts = &sdf_trace_hw_linear_set_layout_;
+            sdf_trace_hw_linear_layout_ = device_->CreatePipelineLayout(plDesc);
+            const char* sharedRelocEnv = std::getenv("PRIMAL_SDF_SHARED_RELOC");
+            const bool sharedReloc = (sharedRelocEnv && std::strcmp(sharedRelocEnv, "1") == 0);
+            const char* hwShaderName = sharedReloc
+                ? "DDGITraceSDF_shared_reloc_hw_linear"
+                : (IsSDFAabbClipRequested() ? "DDGITraceSDF_hw_linear_aabb_clip"
+                                            : "DDGITraceSDF_hw_linear");
+            auto hwCode = LoadShaderBytecode(hwShaderName, device_);
+            if (hwCode.empty() && IsSDFAabbClipRequested() && !sharedReloc) {
+                hwShaderName = "DDGITraceSDF_hw_linear";
+                hwCode = LoadShaderBytecode(hwShaderName, device_);
+            }
+            if (!hwCode.empty() && sdf_trace_hw_linear_layout_ != handles::INVALID_PIPELINE_LAYOUT) {
+                ShaderHandle hwShader = device_->CreateShader(
+                    hwCode.data(), hwCode.size(), ShaderStage::Compute, "ddgi_trace_sdf");
+                if (hwShader != handles::INVALID_SHADER) {
+                    owned_shaders_.push_back(hwShader);
+                    ComputePipelineDesc pipeDesc{};
+                    pipeDesc.computeShader = hwShader;
+                    pipeDesc.layout = sdf_trace_hw_linear_layout_;
+                    pipeDesc.threadGroupSize = {8, 8, 1};
+                    sdf_trace_hw_linear_pipeline_ = device_->CreateComputePipeline(pipeDesc);
+                    if (IsSDFAabbClipRequested() && !sharedReloc &&
+                        sdf_trace_hw_linear_pipeline_ != handles::INVALID_PIPELINE) {
+                        const char* prefix = rg_name_prefix_.empty() ? "LumenDDGI" : rg_name_prefix_.c_str();
+                        PRIMAL_LOG_STREAM(Info, "Render")
+                            << "[" << prefix << "] P9C-1 AABB clip + P9B-1 active: " << hwShaderName << std::endl;
+                    }
+                }
+            }
+        }
         if (first_surface_requested_ &&
             firstSurfaceSdfTraceShader != handles::INVALID_SHADER &&
             first_surface_sdf_trace_layout_ != handles::INVALID_PIPELINE_LAYOUT) {
@@ -2019,6 +2116,10 @@ void LumenDDGIPass::CreatePipelines() {
         if (sdf_trace_set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
             DescriptorSetDesc dsDesc{sdf_trace_set_layout_};
             sdf_trace_ds_[i] = device_->CreateDescriptorSet(dsDesc);
+        }
+        if (sdf_trace_hw_linear_set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
+            DescriptorSetDesc dsDesc{sdf_trace_hw_linear_set_layout_};
+            sdf_trace_hw_linear_ds_[i] = device_->CreateDescriptorSet(dsDesc);
         }
         if ((first_surface_requested_ || first_zero_cross_requested_) &&
             first_surface_sdf_trace_set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
@@ -4291,6 +4392,7 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                         // 2026-09-17 P0：重定位后有效起点（本 pass 写，finalize/gather 读）
                         {splitIsVk ? 12u : 6u, DescriptorType::StorageBuffer, relocated_origins_},
                     };
+                    bool useHwLinear = false;
                     if (measured_geometry_requested_ && device_->GetPlatform() == RHIPlatform::Metal) {
                         cmd->MemoryBarrier(PipelineStage::Host, PipelineStage::ComputeShader,
                                            AccessFlag::HostWrite, AccessFlag::ShaderRead);
@@ -4344,8 +4446,54 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                                                 sdfTraceParams, 16);
                         }
                     } else {
-                        UpdateDescriptorSet(device_, sdf_trace_ds_[frameIdx],
-                                            sdfTraceParams, 13);
+                        if (device_->GetPlatform() == rhi::RHIPlatform::Vulkan && IsSDFHwLinearRequested()) {
+                            bool formatsOk = (!offline_hit_evidence_) &&
+                                             (sdfTextures[0] != handles::INVALID_RESOURCE);
+                            for (u32 c = 0; c < 3 && formatsOk; ++c) {
+                                if (sdfTextures[c] != handles::INVALID_RESOURCE &&
+                                    !CanHardwareLinearFilterSDF(device_, sdfTextures[c])) {
+                                    formatsOk = false;
+                                }
+                            }
+                            for (u32 s = 0; s < detail_sdf_slot_count_ && formatsOk; ++s) {
+                                if (detail_sdf_textures_[s] != handles::INVALID_RESOURCE &&
+                                    !CanHardwareLinearFilterSDF(device_, detail_sdf_textures_[s])) {
+                                    formatsOk = false;
+                                }
+                            }
+                            useHwLinear = formatsOk &&
+                                sdf_trace_hw_linear_pipeline_ != handles::INVALID_PIPELINE &&
+                                sdf_trace_hw_linear_layout_ != handles::INVALID_PIPELINE_LAYOUT &&
+                                sdf_linear_sampler_ != handles::INVALID_SAMPLER &&
+                                sdf_trace_hw_linear_ds_[frameIdx] != handles::INVALID_DESCRIPTOR_SET;
+                            if (!sdf_hw_linear_logged_) {
+                                sdf_hw_linear_logged_ = true;
+                                const char* prefix = rg_name_prefix_.empty() ? "LumenDDGI" : rg_name_prefix_.c_str();
+                                if (useHwLinear) {
+                                    PRIMAL_LOG_STREAM(Info, "Render")
+                                        << "[" << prefix << "] P9B-1 hardware linear SDF filtering active (fmt="
+                                        << static_cast<int>(device_->GetTextureFormat(sdfTextures[0])) << ")"
+                                        << std::endl;
+                                } else {
+                                    PRIMAL_LOG_STREAM(Warn, "Render")
+                                        << "[" << prefix << "] P9B-1 hardware linear SDF filtering unavailable "
+                                           "(fail-closed fallback to software trilinear, fmt="
+                                        << static_cast<int>(device_->GetTextureFormat(sdfTextures[0]))
+                                        << ", evidence=" << (offline_hit_evidence_ ? 1 : 0)
+                                        << ", force_no=" << (IsSDFHwLinearForcedUnavailable() ? 1 : 0) << ")"
+                                        << std::endl;
+                                }
+                            }
+                        }
+                        if (useHwLinear) {
+                            sdfTraceParams[13] = {13, DescriptorType::Sampler,
+                                                  static_cast<ResourceHandle>(sdf_linear_sampler_)};
+                            UpdateDescriptorSet(device_, sdf_trace_hw_linear_ds_[frameIdx],
+                                                sdfTraceParams, 14);
+                        } else {
+                            UpdateDescriptorSet(device_, sdf_trace_ds_[frameIdx],
+                                                sdfTraceParams, 13);
+                        }
                     }
 
                     // barrier: 上一帧 irradiance/depth 写入对本帧 trace 可见
@@ -4358,17 +4506,20 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                         ? first_native_normal_sdf_trace_pipeline_
                         : (useFirstZeroCross ? first_zero_cross_sdf_trace_pipeline_
                                              : (useFirstSurface ? first_surface_sdf_trace_pipeline_
-                                                                 : sdf_trace_pipeline_));
+                                                                 : (useHwLinear ? sdf_trace_hw_linear_pipeline_
+                                                                                : sdf_trace_pipeline_)));
                     const PipelineLayoutHandle traceLayout = useFirstNativeNormal
                         ? first_native_normal_sdf_trace_layout_
                         : (useFirstZeroCross ? first_surface_sdf_trace_layout_
                                              : (useFirstSurface ? first_surface_sdf_trace_layout_
-                                                                 : sdf_trace_layout_));
+                                                                 : (useHwLinear ? sdf_trace_hw_linear_layout_
+                                                                                : sdf_trace_layout_)));
                     const DescriptorSetHandle traceSet = useFirstNativeNormal
                         ? first_native_normal_sdf_trace_ds_[frameIdx]
                         : ((useFirstZeroCross || useFirstSurface)
                                ? first_surface_sdf_trace_ds_[frameIdx]
-                               : sdf_trace_ds_[frameIdx]);
+                               : (useHwLinear ? sdf_trace_hw_linear_ds_[frameIdx]
+                                              : sdf_trace_ds_[frameIdx]));
                     cmd->BindComputePipeline(tracePipeline);
                     cmd->BindDescriptorSets(PipelineBindPoint::Compute, traceLayout,
                                             0, 1, &traceSet, 0, nullptr);

@@ -50,6 +50,10 @@ layout(set = 0, binding = 5, std430) readonly buffer ProbeUpdateBuf {
     uint probe_update_list[];
 } pul;
 
+#ifdef PRIMAL_SDF_HW_LINEAR
+layout(set = 0, binding = 6) uniform sampler sdf_linear_sampler;
+#endif
+
 // ----------------------------------------------------------------------------
 // Fibonacci sphere (fixed direction set — the cache's storage coordinates).
 // ----------------------------------------------------------------------------
@@ -70,6 +74,40 @@ bool isInsideCascade(vec3 pos, vec3 origin, vec3 extent) {
            local.z >= 0.0 && local.z < extent.z;
 }
 
+#ifdef PRIMAL_SDF_AABB_CLIP
+// P9C-1: clip ray [0, rayMax] against single-cascade SDF AABB.
+// Handles parallel axes explicitly without division by zero.
+bool clipRayToSdfBox(vec3 o, vec3 d, vec3 bmin, vec3 extent, float rayMax,
+                     out float tEnter, out float tExit) {
+    float t0 = 0.0;
+    float t1 = rayMax;
+    vec3 bmax = bmin + extent;
+    for (int a = 0; a < 3; ++a) {
+        if (abs(d[a]) < 1.0e-12) {
+            if (o[a] < bmin[a] || o[a] >= bmax[a]) {
+                tEnter = 0.0;
+                tExit = -1.0;
+                return false;
+            }
+        } else {
+            float invD = 1.0 / d[a];
+            float a0 = (bmin[a] - o[a]) * invD;
+            float a1 = (bmax[a] - o[a]) * invD;
+            t0 = max(t0, min(a0, a1));
+            t1 = min(t1, max(a0, a1));
+            if (t0 > t1) {
+                tEnter = 0.0;
+                tExit = -1.0;
+                return false;
+            }
+        }
+    }
+    tEnter = t0;
+    tExit = t1;
+    return true;
+}
+#endif
+
 float sampleSDFCascade(texture3D sdfTexture, vec3 worldPos,
                        vec3 cascadeOrigin, vec3 cascadeExtent, uint resolution) {
     vec3 uvw = (worldPos - cascadeOrigin) / cascadeExtent;
@@ -78,6 +116,9 @@ float sampleSDFCascade(texture3D sdfTexture, vec3 worldPos,
         uvw.z < 0.0 || uvw.z > 1.0) {
         return 1.0e10;
     }
+#ifdef PRIMAL_SDF_HW_LINEAR
+    return textureLod(sampler3D(sdfTexture, sdf_linear_sampler), uvw, 0.0).r;
+#else
     // 手写三线性（同 DDGITraceSDF 的薄墙修复——cache 与被缓存对象共用同一
     // SDF 真值层；采样算法属于共享设施，语义注释见 DDGI 侧）。
     vec3 p = uvw * float(resolution) - 0.5;
@@ -96,6 +137,7 @@ float sampleSDFCascade(texture3D sdfTexture, vec3 worldPos,
     float d111 = texelFetch(sdfTexture, ivec3(c1.x, c1.y, c1.z), 0).r;
     return mix(mix(mix(d000, d100, f.x), mix(d010, d110, f.x), f.y),
                mix(mix(d001, d101, f.x), mix(d011, d111, f.x), f.y), f.z);
+#endif
 }
 
 float sampleBestSDF(vec3 pos) {
@@ -157,12 +199,37 @@ void wrc_trace_sdf() {
     float prevT = 0.0;
     bool clearedSkin = false;
     const bool signedCoarseField = volume.ProbeCounts.w != 0u;
+    float tLimit = volume.TraceParams.x;
+    bool clipActive = false;
+#ifdef PRIMAL_SDF_AABB_CLIP
+    // Single-cascade offline SDF fast-path: clip to [tEnter, tExit] and
+    // treat rays entering from outside free air as having cleared origin skin.
+    if (volume.SdfResolutionsAndCount.w == 1u) {
+        float tEnter = 0.0;
+        float tExit = 0.0;
+        if (!clipRayToSdfBox(probePos, rayDir, volume.SdfOrigins[0].xyz,
+                             volume.SdfExtents[0].xyz, volume.TraceParams.x,
+                             tEnter, tExit)) {
+            hd.hit_distance[group_id * volume.ProbeMeta.x + tid] = -2.0;
+            return;
+        }
+        clipActive = true;
+        if (tEnter > 0.0) {
+            t = tEnter + 1.0e-4;
+            prevT = t;
+            clearedSkin = true;
+        }
+        tLimit = min(volume.TraceParams.x, tExit);
+    }
+#endif
 
     for (uint step = 0u; step < MAX_SDF_STEPS; ++step) {
+        if (t > tLimit) { hitDistance = -2.0; break; }
         vec3 pos = probePos + rayDir * t;
         float d = sampleBestSDF(pos);
 
         if (d >= 1.0e9) {
+            if (clipActive) { hitDistance = -2.0; break; }
             t += fallbackStride;
             if (t > volume.TraceParams.x) { hitDistance = -2.0; break; }
             continue;
@@ -184,7 +251,7 @@ void wrc_trace_sdf() {
         if (d < hitThreshold) {
             if (!clearedSkin) {
                 t += max(d, minStep);
-                if (t > volume.TraceParams.x) { hitDistance = -2.0; break; }
+                if (t > tLimit) { hitDistance = -2.0; break; }
                 continue;
             }
             hitDistance = t;
@@ -204,7 +271,7 @@ void wrc_trace_sdf() {
         prevD = d;
         prevT = t;
         t += advance;
-        if (t > volume.TraceParams.x) { hitDistance = -2.0; break; }
+        if (t > tLimit) { hitDistance = -2.0; break; }
     }
 
     hd.hit_distance[group_id * volume.ProbeMeta.x + tid] = hitDistance;

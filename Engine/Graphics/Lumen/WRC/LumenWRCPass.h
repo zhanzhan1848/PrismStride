@@ -185,6 +185,11 @@ private:
     // --- compute pipelines（trace/finalize/update + 调试 prefilter）---
     utl::vector<rhi::ShaderHandle> owned_shaders_;
     rhi::PipelineHandle trace_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::PipelineHandle trace_hw_linear_pipeline_{ rhi::handles::INVALID_PIPELINE }; // P9B-1 opt-in
+    rhi::PipelineLayoutHandle trace_hw_linear_layout_{ rhi::handles::INVALID_PIPELINE_LAYOUT };
+    rhi::DescriptorSetLayoutHandle trace_hw_linear_set_layout_{ rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT };
+    rhi::SamplerHandle sdf_linear_sampler_{ rhi::handles::INVALID_SAMPLER };
+    bool sdf_hw_linear_logged_{ false };
     rhi::PipelineHandle finalize_pipeline_{ rhi::handles::INVALID_PIPELINE };
     rhi::PipelineHandle update_pipeline_{ rhi::handles::INVALID_PIPELINE };
     rhi::PipelineHandle prefilter_pipeline_{ rhi::handles::INVALID_PIPELINE };
@@ -200,6 +205,9 @@ private:
     rhi::DescriptorSetLayoutHandle prefilter_set_layout_{ rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT };
 
     rhi::DescriptorSetHandle trace_ds_[3]{
+        rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET,
+        rhi::handles::INVALID_DESCRIPTOR_SET };
+    rhi::DescriptorSetHandle trace_hw_linear_ds_[3]{
         rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET,
         rhi::handles::INVALID_DESCRIPTOR_SET };
     rhi::DescriptorSetHandle finalize_ds_[3]{

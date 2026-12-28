@@ -53,11 +53,12 @@ struct SDFCascade {
 
 struct GlobalSDFStats {
     u32 cascade_count{ 0 };
-    u32 total_memory_mb{ 1 };
-    u32 active_cascades{ 1 };
-    u32 updates_this_frame{ 1 };
+    u32 total_memory_mb{ 0 };
+    u64 total_memory_bytes{ 0 };
+    u32 active_cascades{ 0 };
+    u32 updates_this_frame{ 0 };
     f32 update_time_ms{ 0.0f };
-    u32 skipped_updates{ 1 };
+    u32 skipped_updates{ 0 };
 };
 
 /// GPU buffer handles needed for SDF voxelization.
@@ -152,9 +153,11 @@ private:
     // Voxelization pipeline resources
     bool voxelization_ready_{ false };
     SDFVoxelizationResources vox_resources_;
+    rhi::ShaderHandle vox_shader_{ rhi::handles::INVALID_SHADER };
     rhi::PipelineHandle vox_pipeline_{ rhi::handles::INVALID_PIPELINE };
     rhi::PipelineLayoutHandle vox_layout_{ rhi::handles::INVALID_PIPELINE_LAYOUT };
     // T3.2 (D7): min-mipmap chain dispatch primitives (created lazily)
+    rhi::ShaderHandle mip_shader_{ rhi::handles::INVALID_SHADER };
     rhi::PipelineHandle mip_pipeline_{ rhi::handles::INVALID_PIPELINE };
     rhi::PipelineLayoutHandle mip_layout_{ rhi::handles::INVALID_PIPELINE_LAYOUT };
     rhi::DescriptorSetLayoutHandle mip_set_layout_{ rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT };
@@ -186,7 +189,7 @@ private:
     u32 provider_frame_counter_{0};
 
     bool CreateCascades();
-    bool CreateGlobalTexture();
+    void ReleaseOwnedResources();
     void UpdateCascade(SDFCascade& cascade, const RenderSceneSnapshot& snapshot, const math::v3& camera_position);
     void MergeCascades();
 

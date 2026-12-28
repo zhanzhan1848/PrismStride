@@ -1,5 +1,6 @@
 #include "LumenWRCPass.h"
 #include "Graphics/Lumen/PassResourceRelease.h"
+#include "Graphics/Lumen/SDFHardwareFilterPolicy.h"
 #include "Graphics/RenderGraph/RenderGraph.h"
 #include "Graphics/RenderGraph/RenderGraphBuilder.h"
 #include "Graphics/RHI/Core/RHICommand.h"
@@ -60,6 +61,9 @@ void UpdateDescriptorSet(RHIDeviceBase* device, DescriptorSetHandle set,
             bufferInfos[i].offset = 0;
             bufferInfos[i].range = ~0ull;
             writes[i].bufferInfo = &bufferInfos[i];
+        } else if (params[i].type == DescriptorType::Sampler) {
+            imageInfos[i].sampler = static_cast<SamplerHandle>(params[i].resource);
+            writes[i].imageInfo = &imageInfos[i];
         } else {
             imageInfos[i].imageView = params[i].resource;
             imageInfos[i].imageLayout = ResourceState::ShaderResource;
@@ -406,13 +410,16 @@ void LumenWRCPass::Shutdown() {
     rays_ring_.shutdown(device_);
 
     ReleasePassHandles<&RHIDeviceBase::DestroyDescriptorSet, handles::INVALID_DESCRIPTOR_SET>(
-        *device_, trace_ds_, finalize_ds_, update_ds_, prefilter_ds_, inject_ds_);
+        *device_, trace_ds_, trace_hw_linear_ds_, finalize_ds_, update_ds_, prefilter_ds_, inject_ds_);
     ReleasePassHandles<&RHIDeviceBase::DestroyPipeline, handles::INVALID_PIPELINE>(
-        *device_, trace_pipeline_, finalize_pipeline_, update_pipeline_, prefilter_pipeline_, inject_pipeline_);
+        *device_, trace_pipeline_, trace_hw_linear_pipeline_, finalize_pipeline_, update_pipeline_, prefilter_pipeline_, inject_pipeline_);
     ReleasePassHandles<&RHIDeviceBase::DestroyPipelineLayout, handles::INVALID_PIPELINE_LAYOUT>(
-        *device_, trace_layout_, finalize_layout_, update_layout_, prefilter_layout_, inject_layout_);
+        *device_, trace_layout_, trace_hw_linear_layout_, finalize_layout_, update_layout_, prefilter_layout_, inject_layout_);
     ReleasePassHandles<&RHIDeviceBase::DestroyDescriptorSetLayout, handles::INVALID_DESCRIPTOR_SET_LAYOUT>(
-        *device_, trace_set_layout_, finalize_set_layout_, update_set_layout_, prefilter_set_layout_, inject_set_layout_);
+        *device_, trace_set_layout_, trace_hw_linear_set_layout_, finalize_set_layout_, update_set_layout_, prefilter_set_layout_, inject_set_layout_);
+    ReleasePassHandles<&RHIDeviceBase::DestroySampler, handles::INVALID_SAMPLER>(
+        *device_, sdf_linear_sampler_);
+    sdf_hw_linear_logged_ = false;
     for (auto shader : owned_shaders_) device_->DestroyShader(shader);
     owned_shaders_.clear();
     ReleasePassHandles<&RHIDeviceBase::DestroyBuffer, handles::INVALID_RESOURCE>(
@@ -442,7 +449,18 @@ void LumenWRCPass::CreatePipelines() {
         if (shader != handles::INVALID_SHADER) owned_shaders_.push_back(shader);
         return shader;
     };
-    auto traceShader     = Compile("WRCTraceSDF", "wrc_trace_sdf");
+    ShaderHandle traceShader = handles::INVALID_SHADER;
+    if (device_->GetPlatform() == RHIPlatform::Vulkan && IsSDFAabbClipRequested()) {
+        traceShader = Compile("WRCTraceSDF_aabb_clip", "wrc_trace_sdf");
+        if (traceShader != handles::INVALID_SHADER) {
+            const char* prefix = rg_name_prefix_.empty() ? "WRC" : rg_name_prefix_.c_str();
+            PRIMAL_LOG_STREAM(Info, "Render")
+                << "[" << prefix << "] P9C-1 AABB clip active: WRCTraceSDF_aabb_clip" << std::endl;
+        }
+    }
+    if (traceShader == handles::INVALID_SHADER) {
+        traceShader = Compile("WRCTraceSDF", "wrc_trace_sdf");
+    }
     auto finalizeShader  = Compile("WRCTraceFinalize", "wrc_trace_finalize");
     auto updateShader    = Compile("WRCUpdateRadiance", "wrc_update_radiance");
     auto prefilterShader = Compile("WRCPrefilterIrradiance", "wrc_prefilter_irradiance");
@@ -569,6 +587,45 @@ void LumenWRCPass::CreatePipelines() {
         finalize_ds_[i] = device_->CreateDescriptorSet({finalize_set_layout_});
         update_ds_[i] = device_->CreateDescriptorSet({update_set_layout_});
         prefilter_ds_[i] = device_->CreateDescriptorSet({prefilter_set_layout_});
+    }
+
+    // P9B-1: opt-in hardware linear SDF trace variant on Vulkan.
+    if (device_->GetPlatform() == RHIPlatform::Vulkan && IsSDFHwLinearRequested()) {
+        sdf_linear_sampler_ = device_->CreateSampler(MakeSDFLinearClampSamplerDesc());
+        DescriptorSetLayoutBinding hwB[] = {
+            {0, DescriptorType::SampledImage, 1, ShaderStage::Compute, nullptr},
+            {1, DescriptorType::SampledImage, 1, ShaderStage::Compute, nullptr},
+            {2, DescriptorType::SampledImage, 1, ShaderStage::Compute, nullptr},
+            {3, DescriptorType::UniformBuffer, 1, ShaderStage::Compute, nullptr},
+            {4, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr},
+            {5, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr},
+            {6, DescriptorType::Sampler, 1, ShaderStage::Compute, nullptr},
+        };
+        hwB[0].is3D = true; hwB[1].is3D = true; hwB[2].is3D = true;
+        hwB[5].readonly = true;
+        utils::ExactComputeReads(device_->GetPlatform(), hwB, std::size(hwB), {5});
+        trace_hw_linear_set_layout_ = device_->CreateDescriptorSetLayout({7, hwB});
+        if (trace_hw_linear_set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
+            PipelineLayoutDesc pl{}; pl.setLayoutCount = 1; pl.setLayouts = &trace_hw_linear_set_layout_;
+            trace_hw_linear_layout_ = device_->CreatePipelineLayout(pl);
+            const char* hwTraceName = IsSDFAabbClipRequested()
+                ? "WRCTraceSDF_hw_linear_aabb_clip"
+                : "WRCTraceSDF_hw_linear";
+            ShaderHandle hwTraceShader = Compile(hwTraceName, "wrc_trace_sdf");
+            if (hwTraceShader == handles::INVALID_SHADER && IsSDFAabbClipRequested()) {
+                hwTraceName = "WRCTraceSDF_hw_linear";
+                hwTraceShader = Compile(hwTraceName, "wrc_trace_sdf");
+            }
+            trace_hw_linear_pipeline_ = MakePipeline(
+                hwTraceShader, trace_hw_linear_layout_, 8, 8);
+            if (IsSDFAabbClipRequested() && trace_hw_linear_pipeline_ != handles::INVALID_PIPELINE) {
+                const char* prefix = rg_name_prefix_.empty() ? "WRC" : rg_name_prefix_.c_str();
+                PRIMAL_LOG_STREAM(Info, "Render")
+                    << "[" << prefix << "] P9C-1 AABB clip + P9B-1 active: " << hwTraceName << std::endl;
+            }
+            for (u32 i = 0; i < 3; ++i)
+                trace_hw_linear_ds_[i] = device_->CreateDescriptorSet({trace_hw_linear_set_layout_});
+        }
     }
 }
 
@@ -1220,6 +1277,38 @@ void LumenWRCPass::AddPass(
                                AccessFlag::HostWrite, AccessFlag::ShaderRead | AccessFlag::UniformRead);
             // ---- dispatch 1: WRCTraceSDF（1 group/probe，64 lanes = K 方向）----
             {
+                bool useHwLinear = false;
+                if (device_->GetPlatform() == RHIPlatform::Vulkan && IsSDFHwLinearRequested()) {
+                    bool formatsOk = (sdfTextures[0] != handles::INVALID_RESOURCE);
+                    for (u32 c = 0; c < 3 && formatsOk; ++c) {
+                        if (sdfTextures[c] != handles::INVALID_RESOURCE &&
+                            !CanHardwareLinearFilterSDF(device_, sdfTextures[c])) {
+                            formatsOk = false;
+                        }
+                    }
+                    useHwLinear = formatsOk &&
+                        trace_hw_linear_pipeline_ != handles::INVALID_PIPELINE &&
+                        trace_hw_linear_layout_ != handles::INVALID_PIPELINE_LAYOUT &&
+                        sdf_linear_sampler_ != handles::INVALID_SAMPLER &&
+                        trace_hw_linear_ds_[frameIdx] != handles::INVALID_DESCRIPTOR_SET;
+                    if (!sdf_hw_linear_logged_) {
+                        sdf_hw_linear_logged_ = true;
+                        const char* prefix = rg_name_prefix_.empty() ? "WRC" : rg_name_prefix_.c_str();
+                        if (useHwLinear) {
+                            PRIMAL_LOG_STREAM(Info, "Render")
+                                << "[" << prefix << "] P9B-1 hardware linear SDF filtering active (fmt="
+                                << static_cast<int>(device_->GetTextureFormat(sdfTextures[0])) << ")"
+                                << std::endl;
+                        } else {
+                            PRIMAL_LOG_STREAM(Warn, "Render")
+                                << "[" << prefix << "] P9B-1 hardware linear SDF filtering unavailable "
+                                   "(fail-closed fallback to software trilinear, fmt="
+                                << static_cast<int>(device_->GetTextureFormat(sdfTextures[0]))
+                                << ", force_no=" << (IsSDFHwLinearForcedUnavailable() ? 1 : 0) << ")"
+                                << std::endl;
+                        }
+                    }
+                }
                 DescriptorData params[] = {
                     {0, DescriptorType::SampledImage, sdfTextures[0]},
                     {1, DescriptorType::SampledImage, sdfTextures[1]},
@@ -1227,11 +1316,19 @@ void LumenWRCPass::AddPass(
                     {3, DescriptorType::UniformBuffer, volume_cb_[frameIdx]},
                     {4, DescriptorType::StorageBuffer, hit_distance_},
                     {5, DescriptorType::StorageBuffer, update_list_[frameIdx]},
+                    {6, DescriptorType::Sampler, static_cast<ResourceHandle>(sdf_linear_sampler_)},
                 };
-                UpdateDescriptorSet(device_, trace_ds_[frameIdx], params, 6);
-                DescriptorSetHandle sets[] = { trace_ds_[frameIdx] };
-cmd->BindComputePipeline(trace_pipeline_);
-                                cmd->BindDescriptorSets(PipelineBindPoint::Compute, trace_layout_, 0, 1, sets, 0, nullptr);
+                if (useHwLinear) {
+                    UpdateDescriptorSet(device_, trace_hw_linear_ds_[frameIdx], params, 7);
+                    DescriptorSetHandle sets[] = { trace_hw_linear_ds_[frameIdx] };
+                    cmd->BindComputePipeline(trace_hw_linear_pipeline_);
+                    cmd->BindDescriptorSets(PipelineBindPoint::Compute, trace_hw_linear_layout_, 0, 1, sets, 0, nullptr);
+                } else {
+                    UpdateDescriptorSet(device_, trace_ds_[frameIdx], params, 6);
+                    DescriptorSetHandle sets[] = { trace_ds_[frameIdx] };
+                    cmd->BindComputePipeline(trace_pipeline_);
+                    cmd->BindDescriptorSets(PipelineBindPoint::Compute, trace_layout_, 0, 1, sets, 0, nullptr);
+                }
                 cmd->Dispatch(updateCount, 1, 1);
                 cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
                                    AccessFlag::ShaderWrite, AccessFlag::ShaderRead);

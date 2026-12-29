@@ -23,6 +23,10 @@ struct GlobalSDFConfig {
     f32 update_budget_ms{ 2.0f };
     f32 max_cascade_distance{ 1000.0f };
     bool enable_adaptive_quality{ true };
+    // P9B-2: opt-in dynamic R16_Float cascades (also enabled by PRIMAL_SDF_DYNAMIC_R16F=1).
+    // Default false keeps R32_Float; falls back fail-closed to R32_Float if device lacks
+    // 3D R16F storage/typed-UAV support or on Dawn.
+    bool prefer_r16f{ false };
 };
 
 struct SDFCascade {
@@ -49,6 +53,13 @@ struct SDFCascade {
     // dispatches after the initial fill.
     bool needs_voxelization{ true };
     bool ever_voxelized{ false };
+    // Incremental dirty-region voxelization state (in voxel indices [dirty_min, dirty_max)).
+    // full_revox_required stays true on first fill, origin snap, or explicit full revox.
+    bool full_revox_required{ true };
+    bool dirty_region_valid{ false };
+    u32  dirty_min[3]{ 0u, 0u, 0u };
+    u32  dirty_max[3]{ 0u, 0u, 0u };
+    u64  last_dispatch_voxels{ 0u };
 };
 
 struct GlobalSDFStats {
@@ -59,6 +70,11 @@ struct GlobalSDFStats {
     u32 updates_this_frame{ 0 };
     f32 update_time_ms{ 0.0f };
     u32 skipped_updates{ 0 };
+    rhi::DataFormat cascade_format{ rhi::DataFormat::R32_Float };
+    u64 voxels_dispatched_last_frame{ 0 };
+    u64 voxels_saved_by_dirty_region{ 0 };
+    u32 dirty_region_dispatches{ 0 };
+    u32 full_cascade_dispatches{ 0 };
 };
 
 /// GPU buffer handles needed for SDF voxelization.
@@ -85,8 +101,19 @@ public:
     void Update(const RenderSceneSnapshot& snapshot, u64 current_frame, const math::v3& camera_position);
 
     const SDFCascade& GetCascade(u32 index) const;
-    /// T4.1 (D8): mark all cascades for re-voxelization on dirty transforms.
+    /// T4.1 (D8): mark all cascades for full re-voxelization on dirty transforms.
     void MarkAllCascadesForRevox();
+    /// Incremental dirty-region voxelization: mark only the affected world AABB
+    /// (padded conservatively by margin) in each intersecting cascade. Promotes
+    /// automatically to full cascade revox if dirty volume >= 50% or not yet filled.
+    void MarkDirtyWorldBounds(const math::v3& world_min, const math::v3& world_max,
+                              f32 extra_margin_world = 0.0f);
+    /// Active cascade storage format (R32_Float default; R16_Float when P9B-2 active).
+    rhi::DataFormat GetCascadeFormat() const { return cascade_format_; }
+    u32 GetBytesPerTexel() const { return cascade_format_ == rhi::DataFormat::R16_Float ? 2u : 4u; }
+    bool IsDynamicR16FActive() const { return cascade_format_ == rhi::DataFormat::R16_Float; }
+    /// Regenerate the full min-mip chain for a cascade (used after DebugFill/tests).
+    void RebuildMipChain(rhi::RHICommandBuffer* cmd, u32 cascade_index);
     const rhi::ResourceHandle GetGlobalTexture() const { return global_sdf_texture_; }
     const GlobalSDFConfig& GetConfig() const { return config_; }
     const GlobalSDFStats& GetStats() const { return stats_; }
@@ -170,11 +197,17 @@ private:
         VoxelizationSlot frame[kFrameSlots];
         // The two storage textures of a mip are immutable for this cascade.
         std::array<rhi::DescriptorSetHandle, SDFCascade::kMaxMipLevels> mips;
-        CascadeBindings() { mips.fill(rhi::handles::INVALID_DESCRIPTOR_SET); }
+        std::array<rhi::ResourceHandle, SDFCascade::kMaxMipLevels> mip_uniforms;
+        CascadeBindings() {
+            mips.fill(rhi::handles::INVALID_DESCRIPTOR_SET);
+            mip_uniforms.fill(rhi::handles::INVALID_RESOURCE);
+        }
     };
     std::vector<CascadeBindings> cascade_bindings_;
     bool mip_pipeline_tried_{ false };
     rhi::DescriptorSetLayoutHandle vox_set_layout_{ rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT };
+    rhi::DataFormat cascade_format_{ rhi::DataFormat::R32_Float };
+    bool vox_supports_dirty_region_{ false };
 
     // Strategy-pattern provider. When non-null, DispatchVoxelization routes here
     // instead of the legacy vox_pipeline_ path. Allows editor_mode / tests to
@@ -194,7 +227,9 @@ private:
     void MergeCascades();
 
     bool CreateMipPipeline();
-    void DispatchMipChain(rhi::RHICommandBuffer* cmd, u32 cascade_index);
+    void DispatchMipChain(rhi::RHICommandBuffer* cmd, u32 cascade_index,
+                          const u32 region_min[3], const u32 region_max[3]);
+    rhi::DataFormat ResolveCascadeFormat(rhi::RHIDeviceBase* device, const GlobalSDFConfig& config) const;
     void UpdateStats(u64 current_frame);
 
     bool AllocateTexture(rhi::ResourceHandle& handle, u32 resolution, u32 mip_levels);

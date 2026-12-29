@@ -61,7 +61,16 @@ struct CascadeUniforms {
     uint     res_y;            // offset 20
     uint     res_z;            // offset 24
     uint     num_instances;    // offset 28
+    uint4    region_min;       // offset 32: xyz = dirty-region min voxel, w = flags
+    uint4    region_extent;    // offset 48: xyz = dirty-region extent (0 => full), w = reserved
 };
+
+struct MipRegionUniforms {
+    uint4    region_min;       // offset 0
+    uint4    region_extent;    // offset 16 (0 => full dstDims)
+};
+
+constant float kGlobalSDFFarFinite = 32768.0f;
 
 // ============================================================================
 // Point-to-triangle distance
@@ -118,12 +127,12 @@ static float pointToTriangleDistance(
 // ============================================================================
 
 kernel void voxelize_sdf(
-    uint3 tid [[thread_position_in_grid]],
+    uint3 local_tid [[thread_position_in_grid]],
 
-    // Output: cascade SDF texture (R16_Float)
+    // Output: cascade SDF texture (R32_Float or R16_Float)
     texture3d<float, access::write> sdf_output [[texture(0)]],
 
-    // Cascade uniforms (only ~32 bytes — safe for constant address space)
+    // Cascade uniforms (64 bytes — safe for constant address space)
     constant CascadeUniforms& cascade [[buffer(0)]],
 
     // GPU buffers — use 'device const' (NOT 'constant') because Metal constant
@@ -138,6 +147,10 @@ kernel void voxelize_sdf(
 )
 {
     uint3 resolution = uint3(cascade.res_x, cascade.res_y, cascade.res_z);
+    uint3 regExt = (cascade.region_extent.x == 0u || cascade.region_extent.y == 0u || cascade.region_extent.z == 0u)
+        ? resolution : cascade.region_extent.xyz;
+    if (any(local_tid >= regExt)) return;
+    uint3 tid = cascade.region_min.xyz + local_tid;
     if (any(tid >= resolution)) return;
 
     float3 origin = cascade.origin.xyz;
@@ -147,9 +160,9 @@ kernel void voxelize_sdf(
     // World position of this voxel center
     float3 voxelPos = origin + (float3(tid) + 0.5f) * voxelSize;
 
-    // B14: far constant must stay BELOW the tracer's out-of-cascade
-    // sentinel (1e9) — 1e10 aliased with it and sparse regions read as miss.
-    float minDist = 1e6f;
+    // P9B-2: finite far-field sentinel (32768.0) safe for both R16F and R32F.
+    float minDist = kGlobalSDFFarFinite;
+    float cullRange = voxelSize * float(resolution.x) * 0.5f;
 
     for (uint instIdx = 0; instIdx < numInstances; ++instIdx) {
         // Early out: can't get better than zero
@@ -157,11 +170,10 @@ kernel void voxelize_sdf(
         // CRITICAL: Use thread-local copy, NOT 'constant' reference.
         InstanceData inst = instance_data[instIdx];
 
-        // Instance bounding sphere cull
+        // Instance bounding sphere cull (exact against min(cullRange, minDist))
         float3 toCenter = voxelPos - float3(inst.bounds_center);
         float distToBounds = length(toCenter) - inst.bounds_radius;
-        // Skip if voxel is more than 4 voxels outside the instance bounds
-        if (distToBounds > voxelSize * 4.0f) continue;
+        if (distToBounds > min(cullRange, minDist)) continue;
 
         // B12: meshlet radius is local-space; scale by the instance's max axis
         // scale so uniformly-scaled instances are not over-culled.
@@ -181,14 +193,14 @@ kernel void voxelize_sdf(
 
             MeshletData meshlet = meshlets[meshletIdx];
 
-            // Meshlet bounding sphere cull
+            // Meshlet bounding sphere cull (exact against min(cullRange, minDist))
             float3 meshletCenter = float3(meshlet.center[0], meshlet.center[1], meshlet.center[2]);
             float meshletRadius = meshlet.radius * instMaxScale;
 
             // Transform meshlet center to world space
             float4 worldCenter = inst.world_matrix * float4(meshletCenter, 1.0f);
             float distToMeshlet = length(voxelPos - worldCenter.xyz) - meshletRadius;
-            if (distToMeshlet > voxelSize * 2.0f) continue;
+            if (distToMeshlet > min(cullRange, minDist)) continue;
 
             // Iterate triangles in this meshlet
             uint triOffset = meshlet.triangle_offset;
@@ -222,34 +234,36 @@ kernel void voxelize_sdf(
         }
     }
 
-    sdf_output.write(float4(minDist, 0.0f, 0.0f, 0.0f), tid);
+    sdf_output.write(float4(min(minDist, kGlobalSDFFarFinite), 0.0f, 0.0f, 0.0f), tid);
 }
 
 // ============================================================================
-// T3.2 (D7) first slice: conservative min-downsample mip chain.
-// One dispatch per mip level: each destination texel takes the MIN of the
-// 2x2x2 source block — conservative for SDF (a coarse distance never
-// over-estimates, so cone stepping cannot tunnel through thin walls).
-// src/dst are standalone textures per level (no per-mip image views needed).
+// T3.2 (D7) + P9B-2: conservative min-downsample mip chain with dirty-region
+// support (works for both R32_Float and R16_Float 3D textures).
 // ============================================================================
 kernel void global_sdf_mipmap(
-    uint3 tid [[thread_position_in_grid]],
+    uint3 local_tid [[thread_position_in_grid]],
     texture3d<float, access::read>  src [[texture(0)]],
-    texture3d<float, access::write> dst [[texture(1)]]
+    texture3d<float, access::write> dst [[texture(1)]],
+    constant MipRegionUniforms& mip_region [[buffer(0)]]
 )
 {
     uint3 dstDims = uint3(dst.get_width(), dst.get_height(), dst.get_depth());
+    uint3 regExt = (mip_region.region_extent.x == 0u || mip_region.region_extent.y == 0u || mip_region.region_extent.z == 0u)
+        ? dstDims : mip_region.region_extent.xyz;
+    if (any(local_tid >= regExt)) return;
+    uint3 tid = mip_region.region_min.xyz + local_tid;
     if (any(tid >= dstDims)) return;
 
     uint3 srcDims = uint3(src.get_width(), src.get_height(), src.get_depth());
     uint3 c = tid * 2u;
 
-    float best = 3.4e38f;
+    float best = kGlobalSDFFarFinite;
     for (uint z = 0u; z < 2u; ++z)
     for (uint y = 0u; y < 2u; ++y)
     for (uint x = 0u; x < 2u; ++x) {
         uint3 sc = min(c + uint3(x, y, z), srcDims - 1u);
         best = min(best, src.read(sc).r);
     }
-    dst.write(float4(best, 0.0f, 0.0f, 0.0f), tid);
+    dst.write(float4(min(best, kGlobalSDFFarFinite), 0.0f, 0.0f, 0.0f), tid);
 }

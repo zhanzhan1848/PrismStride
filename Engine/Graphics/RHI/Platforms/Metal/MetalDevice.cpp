@@ -365,6 +365,22 @@ bool MetalDevice::GetBufferByteSize(ResourceHandle handle, u64& bytes) {
     return bytes!=0;
 }
 
+DataFormat MetalDevice::GetTextureFormat(ResourceHandle texture) {
+    auto* tex = GetTexture(texture);
+    return (tex && tex->GetNativeTexture()) ? tex->GetTextureDesc().format : DataFormat::Unknown;
+}
+
+bool MetalDevice::SupportsTexture3DLinearFiltering(DataFormat format) const {
+    if (!mtlDevice_) return false;
+    return format == DataFormat::R16_Float || format == DataFormat::R16_UNorm ||
+           format == DataFormat::RGBA16_Float || format == DataFormat::RGBA8_UNorm;
+}
+
+bool MetalDevice::SupportsTexture3DStorageFormat(DataFormat format) const {
+    if (!mtlDevice_) return false;
+    return format == DataFormat::R32_Float || format == DataFormat::R16_Float;
+}
+
 bool MetalDevice::UpdateBufferData(ResourceHandle handle, const void* data, u64 size, u64 offset) {
     MetalBuffer* buffer = GetBuffer(handle);
     if (!buffer || !data || size == 0) return false;

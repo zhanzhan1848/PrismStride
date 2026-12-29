@@ -131,6 +131,7 @@ public:
     u32 GetTextureCopyMipCount(ResourceHandle texture) override;
     DataFormat GetTextureFormat(ResourceHandle texture) override;
     bool SupportsTexture3DLinearFiltering(DataFormat format) const override;
+    bool SupportsTexture3DStorageFormat(DataFormat format) const override;
     bool GetBufferByteSize(ResourceHandle buffer, u64& bytes) override;
     bool SupportsDepthAttachmentRectClear() const override { return true; }
 

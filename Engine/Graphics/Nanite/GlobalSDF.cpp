@@ -18,6 +18,9 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 #include <set>
@@ -29,6 +32,30 @@ namespace primal::graphics::nanite {
 GlobalSDF& GlobalSDF::Get() {
     static GlobalSDF instance;
     return instance;
+}
+
+rhi::DataFormat GlobalSDF::ResolveCascadeFormat(rhi::RHIDeviceBase* device,
+                                                const GlobalSDFConfig& config) const {
+    if (!device) return rhi::DataFormat::R32_Float;
+    if (device->GetPlatform() == rhi::RHIPlatform::Dawn) {
+        return rhi::DataFormat::R32_Float;
+    }
+    if (const char* forceOff = std::getenv("PRIMAL_SDF_FORCE_NO_DYNAMIC_R16F");
+        forceOff && std::strcmp(forceOff, "0") != 0) {
+        return rhi::DataFormat::R32_Float;
+    }
+    bool wantR16F = config.prefer_r16f;
+    if (const char* env = std::getenv("PRIMAL_SDF_DYNAMIC_R16F")) {
+        wantR16F = (std::strcmp(env, "0") != 0);
+    }
+    if (!wantR16F) return rhi::DataFormat::R32_Float;
+    if (!device->SupportsTexture3DStorageFormat(rhi::DataFormat::R16_Float)) {
+        PRIMAL_LOG_STREAM(Warn, "Render")
+            << "[GlobalSDF] P9B-2 R16_Float requested but device lacks 3D storage/typed-UAV support; falling back to R32_Float"
+            << std::endl;
+        return rhi::DataFormat::R32_Float;
+    }
+    return rhi::DataFormat::R16_Float;
 }
 
 bool GlobalSDF::Initialize(rhi::RHIDeviceBase* device, const GlobalSDFConfig& config) {
@@ -44,6 +71,9 @@ bool GlobalSDF::Initialize(rhi::RHIDeviceBase* device, const GlobalSDFConfig& co
     config_ = config;
     init_resources_valid_ = false;
     stats_ = {};
+    cascade_format_ = ResolveCascadeFormat(device, config);
+    vox_supports_dirty_region_ = false;
+    stats_.cascade_format = cascade_format_;
     
     cascades_.resize(config.cascade_count);
     cascade_bindings_.resize(config.cascade_count);
@@ -53,6 +83,8 @@ bool GlobalSDF::Initialize(rhi::RHIDeviceBase* device, const GlobalSDFConfig& co
         cascades_[i].resolution = config.base_resolution;
         cascades_[i].voxel_size = config.voxel_size_base * 
                           std::pow(config.cascade_scale_factor, i);
+        cascades_[i].full_revox_required = true;
+        cascades_[i].dirty_region_valid = false;
     }
     
     if (!CreateCascades()) {
@@ -77,6 +109,11 @@ bool GlobalSDF::Initialize(rhi::RHIDeviceBase* device, const GlobalSDFConfig& co
     initialized_ = true;
     UpdateStats(0);
     RegisterToFieldRegistry();
+    PRIMAL_LOG_STREAM(Info, "Render")
+        << "[GlobalSDF] Initialized cascades=" << config.cascade_count
+        << " res=" << config.base_resolution
+        << " format=" << (cascade_format_ == rhi::DataFormat::R16_Float ? "R16_Float" : "R32_Float")
+        << " bytes=" << stats_.total_memory_bytes << std::endl;
     return true;
 }
 
@@ -101,6 +138,12 @@ void GlobalSDF::ReleaseOwnedResources() {
                 if (set != rhi::handles::INVALID_DESCRIPTOR_SET) {
                     device_->DestroyDescriptorSet(set);
                     set = rhi::handles::INVALID_DESCRIPTOR_SET;
+                }
+            }
+            for (auto& cb : bindings.mip_uniforms) {
+                if (cb != rhi::handles::INVALID_RESOURCE) {
+                    device_->DestroyBuffer(cb);
+                    cb = rhi::handles::INVALID_RESOURCE;
                 }
             }
         }
@@ -164,6 +207,8 @@ void GlobalSDF::ReleaseOwnedResources() {
     voxelization_ready_ = false;
     mip_pipeline_tried_ = false;
     init_resources_valid_ = false;
+    vox_supports_dirty_region_ = false;
+    cascade_format_ = rhi::DataFormat::R32_Float;
     provider_frame_counter_ = 0;
     device_ = nullptr;
     initialized_ = false;
@@ -306,16 +351,101 @@ void GlobalSDF::UpdateCascade(SDFCascade& cascade, const RenderSceneSnapshot& sn
         || new_origin.y != cascade.origin.y
         || new_origin.z != cascade.origin.z) {
         cascade.needs_voxelization = true;
+        cascade.full_revox_required = true;
+        cascade.dirty_region_valid = false;
     }
     cascade.origin = new_origin;
 }
 
-// T4.1 (D8): mark ALL cascades for re-voxelization — called on dirty
+// T4.1 (D8): mark ALL cascades for full re-voxelization — called on dirty
 // transform events so the SDF tracks geometry that moved without changing
 // the proxy count (which A14's count-based check cannot detect).
 void GlobalSDF::MarkAllCascadesForRevox() {
     for (auto& cascade : cascades_) {
-        if (cascade.is_valid) cascade.needs_voxelization = true;
+        if (cascade.is_valid) {
+            cascade.needs_voxelization = true;
+            cascade.full_revox_required = true;
+            cascade.dirty_region_valid = false;
+        }
+    }
+}
+
+void GlobalSDF::MarkDirtyWorldBounds(const math::v3& world_min, const math::v3& world_max,
+                                     f32 extra_margin_world) {
+    if (!initialized_) return;
+    static const bool s_dirtyRegionDisabled = [] {
+        const char* e = std::getenv("PRIMAL_SDF_DIRTY_REGION");
+        return e && std::strcmp(e, "0") == 0;
+    }();
+    if (s_dirtyRegionDisabled) {
+        MarkAllCascadesForRevox();
+        return;
+    }
+    static const u32 s_marginVoxels = [] {
+        const char* e = std::getenv("PRIMAL_SDF_DIRTY_MARGIN_VOXELS");
+        const long v = e ? std::atol(e) : 4;
+        return static_cast<u32>((v >= 1 && v <= 16) ? v : 4);
+    }();
+
+    const f32 lo[3] = { std::min(world_min.x, world_max.x),
+                        std::min(world_min.y, world_max.y),
+                        std::min(world_min.z, world_max.z) };
+    const f32 hi[3] = { std::max(world_min.x, world_max.x),
+                        std::max(world_min.y, world_max.y),
+                        std::max(world_min.z, world_max.z) };
+
+    for (auto& cascade : cascades_) {
+        if (!cascade.is_valid || cascade.resolution == 0 || !(cascade.voxel_size > 0.0f)) continue;
+        if (!cascade.ever_voxelized || cascade.full_revox_required) {
+            cascade.needs_voxelization = true;
+            cascade.full_revox_required = true;
+            continue;
+        }
+        const f32 pad = std::max(extra_margin_world, cascade.voxel_size * static_cast<f32>(s_marginVoxels));
+        const f32 origin[3] = { cascade.origin.x, cascade.origin.y, cascade.origin.z };
+        const f32 invVoxel = 1.0f / cascade.voxel_size;
+        const s32 resI = static_cast<s32>(cascade.resolution);
+
+        u32 vmin[3]{};
+        u32 vmax[3]{};
+        bool intersects = true;
+        for (u32 a = 0; a < 3; ++a) {
+            const s32 mn = static_cast<s32>(std::floor((lo[a] - pad - origin[a]) * invVoxel));
+            const s32 mx = static_cast<s32>(std::ceil((hi[a] + pad - origin[a]) * invVoxel));
+            if (mx <= 0 || mn >= resI) {
+                intersects = false;
+                break;
+            }
+            vmin[a] = static_cast<u32>(std::clamp(mn, 0, resI - 1));
+            vmax[a] = static_cast<u32>(std::clamp(mx, static_cast<s32>(vmin[a]) + 1, resI));
+        }
+        if (!intersects) continue;
+
+        if (!cascade.dirty_region_valid) {
+            for (u32 a = 0; a < 3; ++a) {
+                cascade.dirty_min[a] = vmin[a];
+                cascade.dirty_max[a] = vmax[a];
+            }
+            cascade.dirty_region_valid = true;
+        } else {
+            for (u32 a = 0; a < 3; ++a) {
+                cascade.dirty_min[a] = std::min(cascade.dirty_min[a], vmin[a]);
+                cascade.dirty_max[a] = std::max(cascade.dirty_max[a], vmax[a]);
+            }
+        }
+        cascade.needs_voxelization = true;
+
+        // If accumulated dirty box covers >= 50% of cascade volume, promote to full revox.
+        const u64 dirtyVol = static_cast<u64>(cascade.dirty_max[0] - cascade.dirty_min[0]) *
+                             static_cast<u64>(cascade.dirty_max[1] - cascade.dirty_min[1]) *
+                             static_cast<u64>(cascade.dirty_max[2] - cascade.dirty_min[2]);
+        const u64 fullVol = static_cast<u64>(cascade.resolution) *
+                            static_cast<u64>(cascade.resolution) *
+                            static_cast<u64>(cascade.resolution);
+        if (dirtyVol * 2ull >= fullVol) {
+            cascade.full_revox_required = true;
+            cascade.dirty_region_valid = false;
+        }
     }
 }
 
@@ -359,8 +489,8 @@ void GlobalSDF::MergeCascades() {
 }
 
 void GlobalSDF::UpdateStats(u64 /*current_frame*/) {
-    constexpr u64 kBytesPerTexel = 4ull; // R32_Float
-    auto tex3dBytes = [](u32 res, u32 mip_levels) -> u64 {
+    const u64 kBytesPerTexel = static_cast<u64>(GetBytesPerTexel());
+    auto tex3dBytes = [kBytesPerTexel](u32 res, u32 mip_levels) -> u64 {
         u64 bytes = 0;
         u32 dim = res;
         for (u32 m = 0; m < mip_levels; ++m) {
@@ -373,6 +503,7 @@ void GlobalSDF::UpdateStats(u64 /*current_frame*/) {
 
     stats_.cascade_count = static_cast<u32>(cascades_.size());
     stats_.active_cascades = 0;
+    stats_.cascade_format = cascade_format_;
 
     u64 total_bytes = 0;
     for (const auto& cascade : cascades_) {
@@ -408,7 +539,7 @@ bool GlobalSDF::AllocateTexture(rhi::ResourceHandle& handle, u32 resolution, u32
     desc.size = {resolution, resolution, resolution};
     desc.mipLevels = mip_levels;
     desc.arraySize = 1;
-    desc.format = rhi::DataFormat::R32_Float;
+    desc.format = cascade_format_;
     desc.type = rhi::TextureType::Texture3D;
     desc.usage = rhi::TextureUsage::ShaderResource | rhi::TextureUsage::UnorderedAccess | rhi::TextureUsage::CopySource;
     desc.memoryUsage = rhi::GPUMemoryUsage::Static;
@@ -519,7 +650,7 @@ bool GlobalSDF::CascadeNeedsVoxelization(u32 index) const {
 namespace {
 
 static const std::string SDF_SHADER_DIR =
-    "/Users/zhanyuanwei/Desktop/GameEngine_VulkanCPP/Engine/Graphics/Metal/shaders/Nanite/";
+    utils::ShaderRegistry::ResolveShaderPath("Engine/Graphics/Metal/shaders/Nanite/") + "/";
 
 static std::string ReadFileToString(const std::string& path) {
     std::ifstream file(path);
@@ -645,14 +776,34 @@ bool GlobalSDF::InitVoxelization(const SDFVoxelizationResources& resources) {
 
     vox_resources_ = resources;
 
-    // Load shader source
-    auto code = LoadShaderSource("GlobalSDFVoxelization", device_);
+    // Load format-matched voxelization shader:
+    // - Vulkan/D3D12: GLSL-derived GlobalSDFVoxelization_r16f (when R16_Float)
+    //   or GlobalSDFVoxelization_r32f (when R32_Float, fallback to legacy WGSL spv).
+    // - Metal: GlobalSDFVoxelization.metal (format-agnostic R32F/R16F + dirty region).
+    // - Dawn: GlobalSDFVoxelization.wgsl (R32F full-cascade).
+    const auto platform = device_->GetPlatform();
+    std::vector<u8> code;
+    vox_supports_dirty_region_ = false;
+    if (platform == rhi::RHIPlatform::Vulkan || platform == rhi::RHIPlatform::D3D12) {
+        if (cascade_format_ == rhi::DataFormat::R16_Float) {
+            code = LoadShaderSource("GlobalSDFVoxelization_r16f", device_);
+            vox_supports_dirty_region_ = !code.empty();
+        } else {
+            code = LoadShaderSource("GlobalSDFVoxelization_r32f", device_);
+            if (!code.empty()) {
+                vox_supports_dirty_region_ = true;
+            } else {
+                code = LoadShaderSource("GlobalSDFVoxelization", device_);
+            }
+        }
+    } else if (platform == rhi::RHIPlatform::Metal) {
+        code = LoadShaderSource("GlobalSDFVoxelization", device_);
+        vox_supports_dirty_region_ = !code.empty();
+    } else {
+        code = LoadShaderSource("GlobalSDFVoxelization", device_);
+    }
     if (code.empty()) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[GlobalSDF] Failed to load voxelization shader" << std::endl;
-        // F4: shader/pipeline creation failed — IsInitialized() must return false
-        // so consumers don't proceed with corrupt state. Shutdown() releases the
-        // partial texture resources (already created in Initialize()), then we
-        // clear both flags so Shutdown() can be called again safely if needed.
         Shutdown();
         init_resources_valid_ = false;
         return false;
@@ -688,7 +839,7 @@ bool GlobalSDF::InitVoxelization(const SDFVoxelizationResources& resources) {
             {6, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr},  // cluster_map
             {7, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr},  // instance_data
         };
-        bindings[0].format = rhi::DataFormat::R32_Float;
+        bindings[0].format = cascade_format_;
         bindings[0].is3D   = true;
         bindings[2].readonly = true;
         bindings[3].readonly = true;
@@ -817,21 +968,40 @@ bool GlobalSDF::CreateMipPipeline() {
     };
 
     // Metal: the kernel lives in GlobalSDFVoxelization.metal (runtime multi-
-    // entry compile). Vulkan: build_spv.sh emits GlobalSDFMipmap.spv from the
-    // same source's second entry.
-    const char* shaderName = (device_->GetPlatform() == rhi::RHIPlatform::Metal)
-        ? "GlobalSDFVoxelization" : "GlobalSDFMipmap";
+    // entry compile). Vulkan/D3D12: format-matched GlobalSDFMipmap[_r16f].
+    const auto platform = device_->GetPlatform();
+    const char* shaderName = (platform == rhi::RHIPlatform::Metal)
+        ? "GlobalSDFVoxelization"
+        : (cascade_format_ == rhi::DataFormat::R16_Float ? "GlobalSDFMipmap_r16f" : "GlobalSDFMipmap");
     auto code = LoadShaderSource(shaderName, device_);
     if (code.empty()) return false;
     mip_shader_ = device_->CreateShader(code.data(), code.size(),
                                         rhi::ShaderStage::Compute, "global_sdf_mipmap");
     if (mip_shader_ == rhi::handles::INVALID_SHADER) return false;
 
-    rhi::DescriptorSetLayoutBinding bindings[] = {
-        {0, rhi::DescriptorType::StorageImage, 1, rhi::ShaderStage::Compute, nullptr},  // src (read)
-        {1, rhi::DescriptorType::StorageImage, 1, rhi::ShaderStage::Compute, nullptr},  // dst (write)
-    };
-    mip_set_layout_ = device_->CreateDescriptorSetLayout({2, bindings});
+    const bool flatBindings = (platform == rhi::RHIPlatform::Dawn ||
+                               platform == rhi::RHIPlatform::Vulkan ||
+                               platform == rhi::RHIPlatform::D3D12);
+    if (flatBindings) {
+        rhi::DescriptorSetLayoutBinding bindings[] = {
+            {0, rhi::DescriptorType::StorageImage,  1, rhi::ShaderStage::Compute, nullptr},  // src (read)
+            {1, rhi::DescriptorType::StorageImage,  1, rhi::ShaderStage::Compute, nullptr},  // dst (write)
+            {2, rhi::DescriptorType::UniformBuffer, 1, rhi::ShaderStage::Compute, nullptr},  // MipRegion
+        };
+        bindings[0].format = cascade_format_;
+        bindings[0].is3D = true;
+        bindings[0].readonly = true;
+        bindings[1].format = cascade_format_;
+        bindings[1].is3D = true;
+        mip_set_layout_ = device_->CreateDescriptorSetLayout({3, bindings});
+    } else {
+        rhi::DescriptorSetLayoutBinding bindings[] = {
+            {0, rhi::DescriptorType::StorageImage,  1, rhi::ShaderStage::Compute, nullptr},  // src [[texture(0)]]
+            {1, rhi::DescriptorType::StorageImage,  1, rhi::ShaderStage::Compute, nullptr},  // dst [[texture(1)]]
+            {0, rhi::DescriptorType::UniformBuffer, 1, rhi::ShaderStage::Compute, nullptr},  // MipRegion [[buffer(0)]]
+        };
+        mip_set_layout_ = device_->CreateDescriptorSetLayout({3, bindings});
+    }
     if (mip_set_layout_ == rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
         cleanupPartial();
         return false;
@@ -858,21 +1028,69 @@ bool GlobalSDF::CreateMipPipeline() {
     return true;
 }
 
-// Dispatch the min-mip chain for one cascade: level k reads level k-1 (or
-// mip-0 voxelization output for k=1) and MIN-downsamples 2x2x2 -> 1. One
-// dispatch + barrier per level; all inside the caller's command buffer.
-void GlobalSDF::DispatchMipChain(rhi::RHICommandBuffer* cmd, u32 cascade_index) {
+void GlobalSDF::RebuildMipChain(rhi::RHICommandBuffer* cmd, u32 cascade_index) {
+    if (!cmd || cascade_index >= cascades_.size()) return;
+    const auto& cascade = cascades_[cascade_index];
+    if (!cascade.is_valid || cascade.sdf_texture == rhi::handles::INVALID_RESOURCE) return;
+    const u32 fullMin[3] = {0u, 0u, 0u};
+    const u32 fullMax[3] = {cascade.resolution, cascade.resolution, cascade.resolution};
+    DispatchMipChain(cmd, cascade_index, fullMin, fullMax);
+}
+
+// Dispatch the min-mip chain for one cascade over [region_min, region_max):
+// level k reads level k-1 (or mip-0 voxelization output for k=1) and
+// MIN-downsamples 2x2x2 -> 1. Supports incremental dirty regions.
+void GlobalSDF::DispatchMipChain(rhi::RHICommandBuffer* cmd, u32 cascade_index,
+                                 const u32 region_min[3], const u32 region_max[3]) {
     auto& cascade = cascades_[cascade_index];
     if (cascade.mip_count == 0) return;
     if (!CreateMipPipeline()) return;
+
+    struct alignas(16) MipRegionCB {
+        u32 region_min[4];
+        u32 region_extent[4];
+    };
+    static_assert(sizeof(MipRegionCB) == 32);
+
+    const bool flatBindings = (device_->GetPlatform() == rhi::RHIPlatform::Dawn ||
+                               device_->GetPlatform() == rhi::RHIPlatform::Vulkan ||
+                               device_->GetPlatform() == rhi::RHIPlatform::D3D12);
 
     rhi::ResourceHandle levels[SDFCascade::kMaxMipLevels + 1] = { cascade.sdf_texture,
         cascade.mip_textures[0], cascade.mip_textures[1],
         cascade.mip_textures[2], cascade.mip_textures[3] };
 
     u32 prevRes = cascade.resolution;
+    u32 curMin[3] = { region_min[0], region_min[1], region_min[2] };
+    u32 curMax[3] = { region_max[0], region_max[1], region_max[2] };
     for (u32 k = 0; k < cascade.mip_count; ++k) {
         const u32 curRes = std::max<u32>(1u, prevRes >> 1);
+        u32 mipMin[3]{};
+        u32 mipMax[3]{};
+        u32 mipExt[3]{};
+        for (u32 a = 0; a < 3; ++a) {
+            mipMin[a] = std::min(curMin[a] >> 1u, curRes - 1u);
+            mipMax[a] = std::min(curRes, std::max(mipMin[a] + 1u, (curMax[a] + 1u) >> 1u));
+            mipExt[a] = mipMax[a] - mipMin[a];
+        }
+
+        auto& mipCb = cascade_bindings_[cascade_index].mip_uniforms[k];
+        if (mipCb == rhi::handles::INVALID_RESOURCE) {
+            rhi::BufferDesc cbDesc{};
+            cbDesc.size = sizeof(MipRegionCB);
+            cbDesc.type = rhi::BufferType::Constant;
+            cbDesc.usage = rhi::GPUMemoryUsage::Dynamic;
+            cbDesc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
+            mipCb = device_->CreateBuffer(cbDesc);
+            if (mipCb == rhi::handles::INVALID_RESOURCE) return;
+        }
+        if (auto* mapped = static_cast<MipRegionCB*>(device_->MapBuffer(mipCb))) {
+            *mapped = MipRegionCB{
+                {mipMin[0], mipMin[1], mipMin[2], 0u},
+                {mipExt[0], mipExt[1], mipExt[2], 0u}
+            };
+            device_->UnmapBuffer(mipCb);
+        }
 
         auto& mipSet = cascade_bindings_[cascade_index].mips[k];
         if (mipSet == rhi::handles::INVALID_DESCRIPTOR_SET) {
@@ -881,15 +1099,11 @@ void GlobalSDF::DispatchMipChain(rhi::RHICommandBuffer* cmd, u32 cascade_index) 
             const DescriptorData params[] = {
                 {0, rhi::DescriptorType::StorageImage, levels[k]},
                 {1, rhi::DescriptorType::StorageImage, levels[k + 1]},
+                {flatBindings ? 2u : 0u, rhi::DescriptorType::UniformBuffer, mipCb},
             };
-            UpdateDescriptorSet(device_, mipSet, params, 2);
+            UpdateDescriptorSet(device_, mipSet, params, 3);
         }
 
-        // Storage-image 描述符固定绑 GENERAL,两侧必须真的处于 GENERAL:
-        //   - 源 levels[k]:k==0 上一帧消费者(如 AnalyticSDFProvider)可能把它留在
-        //     SHADER_READ_ONLY;同帧跟在体素化后时已是 GENERAL(屏障自动变 no-op)。
-        //   - 目标 levels[k+1]:新建纹理 tracked=UNDEFINED,从未进过 GENERAL。
-        // InsertBarrier 以跟踪布局推导 oldLayout,声明值只作语义文档。
         {
             rhi::ResourceBarrier srcReady{};
             srcReady.resource = levels[k];
@@ -911,11 +1125,11 @@ void GlobalSDF::DispatchMipChain(rhi::RHICommandBuffer* cmd, u32 cascade_index) 
         cmd->BindComputePipeline(mip_pipeline_);
         const rhi::DescriptorSetHandle sets[] = { mipSet };
         cmd->BindDescriptorSets(rhi::PipelineBindPoint::Compute, mip_layout_, 0, 1, sets, 0, nullptr);
-        const u32 g = (curRes + 3) / 4;
-        cmd->Dispatch(g, g, g);
+        const u32 gx = (mipExt[0] + 3u) / 4u;
+        const u32 gy = (mipExt[1] + 3u) / 4u;
+        const u32 gz = (mipExt[2] + 3u) / 4u;
+        cmd->Dispatch(gx, gy, gz);
 
-        // 级间 write→read 内存依赖。同布局的 image barrier 会被 InsertBarrier
-        // 整体跳过,这里用全局 memory barrier 保证下一级读到本级写入。
         cmd->MemoryBarrier(
             rhi::PipelineStage::ComputeShader,
             rhi::PipelineStage::ComputeShader,
@@ -924,12 +1138,9 @@ void GlobalSDF::DispatchMipChain(rhi::RHICommandBuffer* cmd, u32 cascade_index) 
         );
 
         prevRes = curRes;
+        for (u32 a = 0; a < 3; ++a) { curMin[a] = mipMin[a]; curMax[a] = mipMax[a]; }
     }
 
-    // 链后收尾:同帧下游消费方(SurfaceCache tile march/ATLAS_INIT、SPGI、
-    // DDGI trace)以 SampledImage 采样级联 SDF 与 mip,必须落在
-    // SHADER_READ_ONLY,否则采样描述符(layout=SR)与实际 GENERAL 冲突。
-    // 下一帧 DispatchVoxelization 的 preBarrier(SR→UA)负责转回。
     for (u32 k = 0; k <= cascade.mip_count; ++k) {
         rhi::ResourceBarrier toSr{};
         toSr.resource = levels[k];
@@ -1000,22 +1211,35 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
         return;
     }
 
+    // Determine dispatch sub-region (incremental dirty box vs full cascade).
+    const u32 res = cascade.resolution;
+    const bool useDirtyRegion = vox_supports_dirty_region_ &&
+                                cascade.ever_voxelized &&
+                                !cascade.full_revox_required &&
+                                cascade.dirty_region_valid;
+    u32 regMin[3] = { 0u, 0u, 0u };
+    u32 regMax[3] = { res, res, res };
+    if (useDirtyRegion) {
+        for (u32 a = 0; a < 3; ++a) {
+            regMin[a] = std::min(cascade.dirty_min[a], res - 1u);
+            regMax[a] = std::clamp(cascade.dirty_max[a], regMin[a] + 1u, res);
+        }
+    }
+    const u32 regExt[3] = { regMax[0] - regMin[0], regMax[1] - regMin[1], regMax[2] - regMin[2] };
+
     // Determine frame index for triple-buffered resources
     auto& slot = cascade_bindings_[cascade_index].frame[frame_slot % kFrameSlots];
 
-    // Upload cascade uniforms
+    // Upload cascade uniforms (64 bytes, includes dirty-region offset/extent)
     {
-        // Must match Metal CascadeUniforms layout EXACTLY:
-        // offset 0:  float4 origin (xyz=origin, w=voxel_size) — 16 bytes
-        // offset 16: uint res_x, res_y, res_z              — 12 bytes
-        // offset 28: uint num_instances                  — 4 bytes
-        // Total: 32 bytes
         struct alignas(16) CascadeUniformsCB {
             f32 origin_x, origin_y, origin_z, voxel_size;  // offset 0-15
-            u32 res_x, res_y, res_z;                      // offset 16-27
-            u32 num_instances;                            // offset 28-31
-            u32 _pad[4];                                     // pad to 48 (align to 16)
+            u32 res_x, res_y, res_z;                       // offset 16-27
+            u32 num_instances;                             // offset 28-31
+            u32 region_min_x, region_min_y, region_min_z, flags;       // offset 32-47
+            u32 region_ext_x, region_ext_y, region_ext_z, reserved;    // offset 48-63
         };
+        static_assert(sizeof(CascadeUniformsCB) == 64);
 
         auto* mapped = static_cast<CascadeUniformsCB*>(device_->MapBuffer(slot.uniforms));
         if (mapped) {
@@ -1023,10 +1247,18 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
             mapped->origin_y = cascade.origin.y;
             mapped->origin_z = cascade.origin.z;
             mapped->voxel_size = cascade.voxel_size;
-            mapped->res_x = cascade.resolution;
-            mapped->res_y = cascade.resolution;
-            mapped->res_z = cascade.resolution;
+            mapped->res_x = res;
+            mapped->res_y = res;
+            mapped->res_z = res;
             mapped->num_instances = vox_resources_.num_instances;
+            mapped->region_min_x = regMin[0];
+            mapped->region_min_y = regMin[1];
+            mapped->region_min_z = regMin[2];
+            mapped->flags = useDirtyRegion ? 1u : 0u;
+            mapped->region_ext_x = regExt[0];
+            mapped->region_ext_y = regExt[1];
+            mapped->region_ext_z = regExt[2];
+            mapped->reserved = 0u;
             device_->UnmapBuffer(slot.uniforms);
         } else {
             static bool logMapFail = false;
@@ -1087,19 +1319,29 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
     const rhi::DescriptorSetHandle sets[] = { slot.set };
     cmd->BindDescriptorSets(rhi::PipelineBindPoint::Compute, vox_layout_, 0, 1, sets, 0, nullptr);
 
-    // Dispatch: (resolution/4, resolution/4, resolution/4) groups with threadGroupSize (4,4,4)
-    u32 res = cascade.resolution;
-    u32 gx = (res + 3) / 4;
-    u32 gy = (res + 3) / 4;
-    u32 gz = (res + 3) / 4;
+    // Dispatch: ceil(regExt / 4) groups with threadGroupSize (4,4,4)
+    const u32 gx = (regExt[0] + 3u) / 4u;
+    const u32 gy = (regExt[1] + 3u) / 4u;
+    const u32 gz = (regExt[2] + 3u) / 4u;
     cmd->Dispatch(gx, gy, gz);
 
+    const u64 dispatchedVoxels = static_cast<u64>(regExt[0]) * regExt[1] * regExt[2];
+    const u64 fullVoxels = static_cast<u64>(res) * res * res;
+    cascade.last_dispatch_voxels = dispatchedVoxels;
+    stats_.voxels_dispatched_last_frame = dispatchedVoxels;
+    if (useDirtyRegion) {
+        stats_.dirty_region_dispatches++;
+        stats_.voxels_saved_by_dirty_region += (fullVoxels > dispatchedVoxels) ? (fullVoxels - dispatchedVoxels) : 0ull;
+    } else {
+        stats_.full_cascade_dispatches++;
+    }
+
     // Record the dispatch for this cascade and mark it satisfied until the
-    // next origin snap. One-shot semantics: each origin change records exactly
-    // one dispatch. Without this, needs_voxelization stays true forever and
-    // TestDawnForwardRenderer re-dispatches every frame.
+    // next origin snap or dirty transform.
     cascade.needs_voxelization = false;
     cascade.ever_voxelized     = true;
+    cascade.full_revox_required = false;
+    cascade.dirty_region_valid = false;
 
     // Barrier: SDF texture UAV → SRV (for DDGI trace to read)
     {
@@ -1111,43 +1353,51 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
         cmd->InsertBarrier(&barrier, 1);
     }
 
-    // T3.2 (D7): regenerate the conservative min-mip chain so cone-aware
-    // sampling (and future consumers) see this cascade's fresh data.
-    DispatchMipChain(cmd, cascade_index);
+    // T3.2 (D7) + incremental dirty region: regenerate conservative min-mip
+    // chain over the exact modified voxel sub-region.
+    DispatchMipChain(cmd, cascade_index, regMin, regMax);
 }
 
-// --- f32 → f16 bit conversion (IEEE 754 half) ---
-// Used by DebugFill to write R16_Float cascade textures from CPU.
-static inline u16 f32_to_f16(f32 f) {
+// --- f32 → finite f16 bit conversion (IEEE 754 half, clamped to ±32768) ---
+// Used by DebugFill when P9B-2 R16_Float cascades are active; never emits Inf/NaN.
+static inline u16 f32_to_f16_finite(f32 f) {
+    if (!std::isfinite(f)) f = 32768.0f;
+    f = std::clamp(f, -32768.0f, 32768.0f);
     u32 x;
     std::memcpy(&x, &f, sizeof(x));
-    const u32 sign = (x >> 16) & 0x8000;
-    const int e = static_cast<int>((x >> 23) & 0xFF) - 127 + 15;
-    const u32 m = x & 0x7FFFFF;
+    const u32 sign = (x >> 16) & 0x8000u;
+    const int e = static_cast<int>((x >> 23) & 0xFFu) - 127 + 15;
+    const u32 m = x & 0x7FFFFFu;
 
     if (e <= 0) {
-        // Denormal / underflow → zero (good enough for debug SDF)
         return static_cast<u16>(sign);
     }
     if (e >= 31) {
-        // Inf / NaN / overflow → Inf
-        return static_cast<u16>(sign | 0x7C00);
+        return static_cast<u16>(sign | 0x7800u); // exact 32768.0 in binary16
     }
-    return static_cast<u16>(sign | (e << 10) | (m >> 13));
+    // Round-to-nearest-even for accurate SDF quantization.
+    const u32 halfMant = (m + 0x1000u) >> 13;
+    if (halfMant >= 0x400u) {
+        const int nextE = e + 1;
+        if (nextE >= 31) return static_cast<u16>(sign | 0x7800u);
+        return static_cast<u16>(sign | (static_cast<u32>(nextE) << 10));
+    }
+    return static_cast<u16>(sign | (static_cast<u32>(e) << 10) | halfMant);
 }
 
 bool GlobalSDF::DebugFill(std::function<f32(const math::v3&)> sdf_fn) {
     if (!initialized_ || !device_) return false;
     if (!sdf_fn) return false;
 
-    // Find max cascade resolution to size the staging buffer once.
     u32 max_res = 0;
     for (const auto& c : cascades_) {
         if (c.resolution > max_res) max_res = c.resolution;
     }
     if (max_res == 0) return false;
 
-    const u64 staging_bytes = static_cast<u64>(max_res) * max_res * max_res * sizeof(f32);
+    const bool isR16F = (cascade_format_ == rhi::DataFormat::R16_Float);
+    const u64 bpt = isR16F ? sizeof(u16) : sizeof(f32);
+    const u64 staging_bytes = static_cast<u64>(max_res) * max_res * max_res * bpt;
     rhi::BufferDesc bufDesc{
         staging_bytes,
         rhi::BufferType::Unknown,
@@ -1158,21 +1408,19 @@ bool GlobalSDF::DebugFill(std::function<f32(const math::v3&)> sdf_fn) {
     rhi::ResourceHandle staging = device_->CreateBuffer(bufDesc);
     if (staging == rhi::handles::INVALID_RESOURCE) return false;
 
-    // Scratch CPU buffer for the largest cascade; reused for smaller ones.
-    // Cascade textures are R32_Float (AllocateTexture line 278), so we write
-    // f32 directly — no f32_to_f16 conversion needed.
-    utl::vector<f32> cpu_data;
-    cpu_data.resize(max_res * max_res * max_res);
+    utl::vector<f32> cpu_f32;
+    utl::vector<u16> cpu_f16;
+    if (isR16F) cpu_f16.resize(static_cast<u64>(max_res) * max_res * max_res);
+    else        cpu_f32.resize(static_cast<u64>(max_res) * max_res * max_res);
 
     bool all_ok = true;
 
-    for (const auto& c : cascades_) {
+    for (auto& c : cascades_) {
         if (c.sdf_texture == rhi::handles::INVALID_RESOURCE) continue;
         if (!c.is_valid) continue;
 
         const u32 res = c.resolution;
         const f32 inv_res = 1.0f / static_cast<f32>(res);
-        // Voxel center world position = origin + (voxel + 0.5) * extent / res
         const math::v3 voxel_step{c.extent.x * inv_res,
                                    c.extent.y * inv_res,
                                    c.extent.z * inv_res};
@@ -1185,23 +1433,22 @@ bool GlobalSDF::DebugFill(std::function<f32(const math::v3&)> sdf_fn) {
                         c.origin.y + (static_cast<f32>(y) + 0.5f) * voxel_step.y,
                         c.origin.z + (static_cast<f32>(z) + 0.5f) * voxel_step.z};
                     const f32 d = sdf_fn(p);
-                    cpu_data[(z * res + y) * res + x] = d;
+                    const u64 idx = (static_cast<u64>(z) * res + y) * res + x;
+                    if (isR16F) cpu_f16[idx] = f32_to_f16_finite(d);
+                    else        cpu_f32[idx] = d;
                 }
             }
         }
 
-        const u64 cascade_bytes = static_cast<u64>(res) * res * res * sizeof(f32);
-        if (!device_->UpdateBufferData(staging, cpu_data.data(), cascade_bytes, 0)) {
+        const u64 cascade_bytes = static_cast<u64>(res) * res * res * bpt;
+        const void* srcPtr = isR16F ? static_cast<const void*>(cpu_f16.data())
+                                    : static_cast<const void*>(cpu_f32.data());
+        if (!device_->UpdateBufferData(staging, srcPtr, cascade_bytes, 0)) {
             all_ok = false;
             continue;
         }
 
         auto cmdHandle = device_->CreateCommandBuffer(rhi::CommandQueueType::Graphics);
-        // Bypass rhi::GetCommandBuffer (global singleton): test binaries that use
-        // C++ engine APIs link both libEngine.a (static) and libEngineDLL.dylib,
-        // producing two singleton instances. The dylib registers, the static
-        // reads — lookup fails. PlatformDevice::GetCommandBuffer routes through
-        // the device's own allocator and is singleton-free.
 #if defined(__EMSCRIPTEN__)
         auto* cmd = rhi::GetCommandBuffer(cmdHandle);
 #else
@@ -1233,10 +1480,6 @@ bool GlobalSDF::DebugFill(std::function<f32(const math::v3&)> sdf_fn) {
         region.imageExtent = {res, res, res};
         cmd->CopyBufferToTexture(staging, c.sdf_texture, &region, 1);
 
-        // Vulkan: CopyBufferToTexture leaves dst in TRANSFER_DST_OPTIMAL; cascade
-        // textures are bound as StorageImage in voxelization shaders which
-        // requires GENERAL. Transition back so subsequent dispatches don't hit
-        // VUID-vkCmdDraw-None-09600. Dawn/Metal InsertBarrier are no-ops.
         rhi::ResourceBarrier toUA{};
         toUA.resource = c.sdf_texture;
         toUA.beforeState = rhi::ResourceState::CopyDest;
@@ -1251,6 +1494,8 @@ bool GlobalSDF::DebugFill(std::function<f32(const math::v3&)> sdf_fn) {
         submit.cmdBuffer = cmdHandle;
         device_->Submit(submit);
         cmd->WaitForCompletion();
+        c.ever_voxelized = true;
+        c.full_revox_required = false;
     }
 
     device_->DestroyBuffer(staging);

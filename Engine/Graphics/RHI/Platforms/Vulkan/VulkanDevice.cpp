@@ -785,6 +785,27 @@ bool VulkanDevice::SupportsTexture3DLinearFiltering(DataFormat format) const {
     return (props.optimalTilingFeatures & kRequired) == kRequired;
 }
 
+bool VulkanDevice::SupportsTexture3DStorageFormat(DataFormat format) const {
+    if (physicalDevice_ == VK_NULL_HANDLE || format == DataFormat::Unknown) return false;
+    const VkFormat vkFmt = vulkan::ToVkFormat(format);
+    if (vkFmt == VK_FORMAT_UNDEFINED) return false;
+    VkFormatProperties props{};
+    vkGetPhysicalDeviceFormatProperties(physicalDevice_, vkFmt, &props);
+    constexpr VkFormatFeatureFlags kRequired =
+        VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+        VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
+        VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    if ((props.optimalTilingFeatures & kRequired) != kRequired) return false;
+    VkImageFormatProperties imgProps{};
+    const VkResult r = vkGetPhysicalDeviceImageFormatProperties(
+        physicalDevice_, vkFmt, VK_IMAGE_TYPE_3D, VK_IMAGE_TILING_OPTIMAL,
+        VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+        0, &imgProps);
+    return r == VK_SUCCESS && imgProps.maxExtent.depth >= 128u;
+}
+
 VulkanCommandBuffer* VulkanDevice::GetCommandBuffer(CommandBufferHandle handle) {
     if (handle == handles::INVALID_COMMAND_BUFFER || !commandBufferAllocator_) return nullptr;
     return commandBufferAllocator_->Get(static_cast<u32>(handle));

@@ -243,6 +243,8 @@ public:
     virtual DataFormat GetTextureFormat(ResourceHandle texture) { (void)texture; return DataFormat::Unknown; }
     // P9B-1: format capability query for 3D sampled linear filtering.
     virtual bool SupportsTexture3DLinearFiltering(DataFormat format) const { (void)format; return false; }
+    // P9B-2: format capability query for 3D storage image read/write (voxelization + mipmap).
+    virtual bool SupportsTexture3DStorageFormat(DataFormat format) const { (void)format; return false; }
     virtual RHISwapChain* CreateSwapChain(const SwapChainDesc& desc) = 0;
     virtual void DestroySwapChain(RHISwapChain* swapChain) = 0;
     virtual ResourceHandle CreateBuffer(const BufferDesc& desc) = 0;

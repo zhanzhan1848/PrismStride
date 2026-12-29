@@ -163,7 +163,7 @@ freshness_candidates_for_spv() {
         Nanite/VisibilityBuffer.spv)
             printf '%s\n' "$DEST_DIR/Nanite/VisibilityBuffer.vert" "$DEST_DIR/Nanite/VisibilityBuffer.frag"
             ;;
-        Nanite/GlobalSDFMipmap.spv)
+        Nanite/GlobalSDFMipmap.spv|Nanite/GlobalSDFMipmap_r16f.spv|Nanite/GlobalSDFVoxelization_r32f.spv|Nanite/GlobalSDFVoxelization_r16f.spv)
             printf '%s\n' "$DEST_DIR/Nanite/GlobalSDFVoxelizationGLSL.comp"
             ;;
         */DDGITraceSDFCone.comp.spv|*/DDGITraceSDF_firstsurface.comp.spv|*/DDGITraceSDF_firstnative.comp.spv|*/DDGITraceSDF_first_zero_cross.comp.spv|*/DDGITraceSDF_shared_reloc.comp.spv|*/DDGITraceSDF_measured_geometry_shared_reloc.comp.spv|*/DDGITraceSDF_measured_geometry_fast_bvh.comp.spv|*/DDGITraceSDF_measured_geometry_fast_bvh_shared_reloc.comp.spv|*/DDGITraceSDF_hw_linear.comp.spv|*/DDGITraceSDF_shared_reloc_hw_linear.comp.spv|*/DDGITraceSDF_aabb_clip.comp.spv|*/DDGITraceSDF_hw_linear_aabb_clip.comp.spv)
@@ -1351,21 +1351,33 @@ if [ -f "$src" ]; then
     rm -rf "$tmpdir"
 fi
 
-# T3.2: GlobalSDF min-mipmap kernel — Nanite/GlobalSDFVoxelizationGLSL.comp
-# second entry, same source, into Nanite/GlobalSDFMipmap.spv.
+# T3.2 + P9B-2: GlobalSDF voxelization (R32F + R16F) and min-mipmap (R32F + R16F)
+# with dirty-region support, all compiled from Nanite/GlobalSDFVoxelizationGLSL.comp.
 src="$DEST_DIR/Nanite/GlobalSDFVoxelizationGLSL.comp"
 if [ -f "$src" ]; then
-    out="$DEST_DIR/Nanite/GlobalSDFMipmap.spv"
-    tmpdir="$(mktemp -d)"; tmp="$tmpdir/GlobalSDFVoxelizationGLSL.comp"
-    inline_includes "$src" > "$tmp"
-    if glslangValidator --quiet -V --source-entrypoint main -e global_sdf_mipmap "$tmp" -o "$out" 2>"$tmpdir/err"; then
-        sz=$(wc -c < "$out")
-        printf "OK    Nanite/GlobalSDFMipmap.spv         (%d bytes)\n" "$sz"
-    else
-        echo "FAIL  Nanite/GlobalSDFMipmap"
-        sed 's/^/    /' "$tmpdir/err"
-    fi
-    rm -rf "$tmpdir"
+    for spec in \
+        "GlobalSDFVoxelization_r32f.spv:voxelize_sdf:" \
+        "GlobalSDFVoxelization_r16f.spv:voxelize_sdf:-DSDF_FORMAT_R16F=1" \
+        "GlobalSDFMipmap.spv:global_sdf_mipmap:-DSDF_MIPMAP_ENTRY=1" \
+        "GlobalSDFMipmap_r16f.spv:global_sdf_mipmap:-DSDF_MIPMAP_ENTRY=1 -DSDF_FORMAT_R16F=1"; do
+        out_name="${spec%%:*}"
+        rest="${spec#*:}"
+        entry_name="${rest%%:*}"
+        defs="${rest#*:}"
+        out="$DEST_DIR/Nanite/${out_name}"
+        tmpdir="$(mktemp -d)"; tmp="$tmpdir/GlobalSDFVoxelizationGLSL.comp"
+        inline_includes "$src" > "$tmp"
+        # shellcheck disable=SC2086
+        if glslangValidator --quiet -V $defs --source-entrypoint main -e "$entry_name" "$tmp" -o "$out" 2>"$tmpdir/err"; then
+            sz=$(wc -c < "$out")
+            printf "OK    Nanite/%-34s (%d bytes)\n" "$out_name" "$sz"
+        else
+            echo "FAIL  Nanite/${out_name}"
+            sed 's/^/    /' "$tmpdir/err"
+            SPV_FAILURES=$((SPV_FAILURES+1))
+        fi
+        rm -rf "$tmpdir"
+    done
 fi
 
 # [SC per-mesh 计划 P2] SurfaceCacheCardFill_writer 审计变体（同一源

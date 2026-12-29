@@ -1099,6 +1099,8 @@ bool StandardRenderPipeline::OnSceneChanged(const RenderScene& scene, bool first
     }
     snapshot_proxy_count_ = 0;   // re-arm the A14 growth check
     gi_content_ready_frame_ = 0xFFFFFFFFu;
+    sdf_prev_instance_bounds_.clear();
+    sdf_instance_bounds_valid_ = false;
     sc_registration_done_ = false;
     sc_registration_deferred_frames_ = 0;
     sc_gate_diag_logged_ = false;
@@ -3055,7 +3057,8 @@ void StandardRenderPipeline::InitializeSubsystems() {
 
     // PCG SDF readback — matches cascade 0 resolution
     if (globalSDF.IsInitialized()) {
-        pcg_sdf_readback_initialized_ = pcg_sdf_readback_.Initialize(device_, globalSDF.GetCascade(0).resolution);
+        pcg_sdf_readback_initialized_ = pcg_sdf_readback_.Initialize(
+            device_, globalSDF.GetCascade(0).resolution, globalSDF.GetCascadeFormat());
     }
 
     // GPU Mesher (Phase 9.3a) — singleton bound to device; PCG MarchingCubesNode
@@ -4521,7 +4524,10 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                 if (screen_probe_pass_)
                     screen_probe_pass_->SetOfflineSDFSource(none, offline_sdf_origin_, offline_sdf_extent_, 0);
             }
-            nanite::GlobalSDF::Get().MarkAllCascadesForRevox();
+            // Note: incremental GlobalSDF dirty-region diff runs right after
+            // scene_snapshot_->Rebind(scene) below once updated transforms are
+            // uploaded to GPU (auto-falls back to full revox on first build or
+            // instance count change).
         }
         // A14: game-mode spawn unlock — the snapshot previously refreshed only
         // on its internal NeedsFullRebuild flag, so entities spawned after the
@@ -4588,6 +4594,83 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                 sc_material_signatures_.push_back(nanite::GPUDrivenDrawPipeline::Get().GetSurfaceBakeMaterialDigest(inst.material_id));
             scene_snapshot_->ClearFullRebuildFlag();
             snapshot_proxy_count_ = liveProxies;   // A14: re-arm the growth check
+
+            // P9B-2 incremental GlobalSDF dirty-region tracking:
+            // Compare old vs new world AABBs right after Rebind + GPU geometry
+            // upload so DispatchVoxelization runs on the same frame with up-to-date
+            // instance transforms, clearing old silhouettes and writing new ones.
+            if (nanite::GlobalSDF::Get().IsInitialized()) {
+                const auto& newInstances = scene_snapshot_->GetInstanceData();
+                auto computeWorldBounds = [](const InstanceData& inst) -> std::pair<math::v3, math::v3> {
+                    math::v3 mn = inst.bounds_center - math::v3{inst.bounds_radius, inst.bounds_radius, inst.bounds_radius};
+                    math::v3 mx = inst.bounds_center + math::v3{inst.bounds_radius, inst.bounds_radius, inst.bounds_radius};
+                    if (rhi::RHIGpuMesh* mesh = primal::content::get_rhi_gpu_mesh(inst.ResolveRHIMeshId())) {
+                        const f32* bmin = mesh->GetBoundsMin();
+                        const f32* bmax = mesh->GetBoundsMax();
+                        if (bmin && bmax && bmax[0] > bmin[0] && bmax[1] > bmin[1] && bmax[2] > bmin[2]) {
+                            const math::v3 ext{ (bmax[0] - bmin[0]) * 0.5f,
+                                                (bmax[1] - bmin[1]) * 0.5f,
+                                                (bmax[2] - bmin[2]) * 0.5f };
+                            const math::v3 lc{ (bmax[0] + bmin[0]) * 0.5f,
+                                               (bmax[1] + bmin[1]) * 0.5f,
+                                               (bmax[2] + bmin[2]) * 0.5f };
+                            const math::m4x4& w = inst.world_matrix;
+                            f32 we[3] = {0.f, 0.f, 0.f};
+                            for (u32 k = 0; k < 3; ++k) {
+                                const math::v4 col = math::column(w, k);
+                                const f32 e = (k == 0) ? ext.x : (k == 1) ? ext.y : ext.z;
+                                we[0] += std::abs(col.x) * e;
+                                we[1] += std::abs(col.y) * e;
+                                we[2] += std::abs(col.z) * e;
+                            }
+                            const math::v4 cw = w * math::v4{lc.x, lc.y, lc.z, 1.0f};
+                            mn = {cw.x - we[0], cw.y - we[1], cw.z - we[2]};
+                            mx = {cw.x + we[0], cw.y + we[1], cw.z + we[2]};
+                        }
+                    }
+                    return {mn, mx};
+                };
+
+                std::vector<std::pair<math::v3, math::v3>> newBounds;
+                newBounds.reserve(newInstances.size());
+                for (const auto& inst : newInstances) {
+                    newBounds.push_back(computeWorldBounds(inst));
+                }
+
+                auto& gsdf = nanite::GlobalSDF::Get();
+                if (!sdf_instance_bounds_valid_ || newBounds.size() != sdf_prev_instance_bounds_.size()) {
+                    if (moved || sdf_instance_bounds_valid_) {
+                        gsdf.MarkAllCascadesForRevox();
+                    }
+                } else {
+                    auto boundsDiffer = [](const std::pair<math::v3, math::v3>& a,
+                                           const std::pair<math::v3, math::v3>& b) -> bool {
+                        constexpr f32 kEps = 1e-4f;
+                        return std::abs(a.first.x - b.first.x) > kEps ||
+                               std::abs(a.first.y - b.first.y) > kEps ||
+                               std::abs(a.first.z - b.first.z) > kEps ||
+                               std::abs(a.second.x - b.second.x) > kEps ||
+                               std::abs(a.second.y - b.second.y) > kEps ||
+                               std::abs(a.second.z - b.second.z) > kEps;
+                    };
+                    u32 movedCount = 0;
+                    for (size_t i = 0; i < newBounds.size(); ++i) {
+                        if (boundsDiffer(sdf_prev_instance_bounds_[i], newBounds[i])) {
+                            gsdf.MarkDirtyWorldBounds(sdf_prev_instance_bounds_[i].first,
+                                                      sdf_prev_instance_bounds_[i].second);
+                            gsdf.MarkDirtyWorldBounds(newBounds[i].first, newBounds[i].second);
+                            ++movedCount;
+                        }
+                    }
+                    // If geometry revision bumped without AABB change (e.g. in-place rotation
+                    // with symmetric sphere/box bounds), still mark conservatively.
+                    if (moved && movedCount == 0) {
+                        gsdf.MarkAllCascadesForRevox();
+                    }
+                }
+                sdf_prev_instance_bounds_ = std::move(newBounds);
+                sdf_instance_bounds_valid_ = true;
+            }
 
             // Phase 1 (Lumen architecture): register real mesh bounds with
             // the Surface Cache CardGenerator. Each scene instance gets its
@@ -4830,49 +4913,44 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             static u32 lastDirtyRebuildFrame = 0;
             bool anyDirty = false;
             const auto& proxies = scene.GetProxies();
+            const auto& instances = scene_snapshot_->GetInstanceData();
             for (u32 pi = 0; pi < proxies.size(); ++pi) {
                 u8 flag = 0;
                 game_entity::entity_id eid{ proxies[pi].entityId };
                 transform::get_updated_components_flags(&eid, 1, &flag);
                 if (flag == 0) continue;
                 anyDirty = true;
-                // E2 增量：脏实例的注册 AABB 立即更新（紧致 AABB 配方同上，
-                // 失败回退球转立方体）。allocation_dirty_ 触发下一次
-                // RebuildCardAllocation（Rebind 重建帧内先于注册循环执行）。
-                if (surface_cache_pass_ && surface_cache_pass_->IsInitialized()) {
-                    if (surface_cache_pass_->StaticPagesEnabled()) continue;
-                    auto& cardGen = surface_cache_pass_->GetCardGenerator();
-                    const auto& instances = scene_snapshot_->GetInstanceData();
-                    if (pi < instances.size()) {
-                        const auto& inst = instances[pi];
-                        math::v3 mn = inst.bounds_center - math::v3{inst.bounds_radius, inst.bounds_radius, inst.bounds_radius};
-                        math::v3 mx = inst.bounds_center + math::v3{inst.bounds_radius, inst.bounds_radius, inst.bounds_radius};
-                        if (rhi::RHIGpuMesh* mesh = primal::content::get_rhi_gpu_mesh(inst.ResolveRHIMeshId())) {
-                            const f32* bmin = mesh->GetBoundsMin();
-                            const f32* bmax = mesh->GetBoundsMax();
-                            if (bmin && bmax && bmax[0] > bmin[0] && bmax[1] > bmin[1] && bmax[2] > bmin[2]) {
-                                const math::v3 ext{ (bmax[0] - bmin[0]) * 0.5f,
-                                                    (bmax[1] - bmin[1]) * 0.5f,
-                                                    (bmax[2] - bmin[2]) * 0.5f };
-                                const math::v3 lc{ (bmax[0] + bmin[0]) * 0.5f,
-                                                   (bmax[1] + bmin[1]) * 0.5f,
-                                                   (bmax[2] + bmin[2]) * 0.5f };
-                                const math::m4x4& w = inst.world_matrix;
-                                f32 we[3] = {0.f, 0.f, 0.f};
-                                for (u32 k = 0; k < 3; ++k) {
-                                    const math::v4 col = math::column(w, k);
-                                    const f32 e = (k == 0) ? ext.x : (k == 1) ? ext.y : ext.z;
-                                    we[0] += std::abs(col.x) * e;
-                                    we[1] += std::abs(col.y) * e;
-                                    we[2] += std::abs(col.z) * e;
-                                }
-                                const math::v4 cw = w * math::v4{lc.x, lc.y, lc.z, 1.0f};
-                                mn = {cw.x - we[0], cw.y - we[1], cw.z - we[2]};
-                                mx = {cw.x + we[0], cw.y + we[1], cw.z + we[2]};
+                if (surface_cache_pass_ && surface_cache_pass_->IsInitialized() &&
+                    !surface_cache_pass_->StaticPagesEnabled() &&
+                    pi < instances.size()) {
+                    const auto& inst = instances[pi];
+                    math::v3 mn = inst.bounds_center - math::v3{inst.bounds_radius, inst.bounds_radius, inst.bounds_radius};
+                    math::v3 mx = inst.bounds_center + math::v3{inst.bounds_radius, inst.bounds_radius, inst.bounds_radius};
+                    if (rhi::RHIGpuMesh* mesh = primal::content::get_rhi_gpu_mesh(inst.ResolveRHIMeshId())) {
+                        const f32* bmin = mesh->GetBoundsMin();
+                        const f32* bmax = mesh->GetBoundsMax();
+                        if (bmin && bmax && bmax[0] > bmin[0] && bmax[1] > bmin[1] && bmax[2] > bmin[2]) {
+                            const math::v3 ext{ (bmax[0] - bmin[0]) * 0.5f,
+                                                (bmax[1] - bmin[1]) * 0.5f,
+                                                (bmax[2] - bmin[2]) * 0.5f };
+                            const math::v3 lc{ (bmax[0] + bmin[0]) * 0.5f,
+                                               (bmax[1] + bmin[1]) * 0.5f,
+                                               (bmax[2] + bmin[2]) * 0.5f };
+                            const math::m4x4& w = inst.world_matrix;
+                            f32 we[3] = {0.f, 0.f, 0.f};
+                            for (u32 k = 0; k < 3; ++k) {
+                                const math::v4 col = math::column(w, k);
+                                const f32 e = (k == 0) ? ext.x : (k == 1) ? ext.y : ext.z;
+                                we[0] += std::abs(col.x) * e;
+                                we[1] += std::abs(col.y) * e;
+                                we[2] += std::abs(col.z) * e;
                             }
+                            const math::v4 cw = w * math::v4{lc.x, lc.y, lc.z, 1.0f};
+                            mn = {cw.x - we[0], cw.y - we[1], cw.z - we[2]};
+                            mx = {cw.x + we[0], cw.y + we[1], cw.z + we[2]};
                         }
-                        cardGen.RebuildInstance(pi, mn, mx);
                     }
+                    surface_cache_pass_->GetCardGenerator().RebuildInstance(pi, mn, mx);
                 }
             }
             if (anyDirty && frameCount_ != lastDirtyRebuildFrame) {
@@ -4880,14 +4958,16 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                     surface_cache_pass_->InvalidateGeometryScene();
                 lastDirtyRebuildFrame = static_cast<u32>(frameCount_);
                 scene_snapshot_->MarkFullRebuild();
-                nanite::GlobalSDF::Get().MarkAllCascadesForRevox();
+                if (!sdf_instance_bounds_valid_) {
+                    nanite::GlobalSDF::Get().MarkAllCascadesForRevox();
+                }
                 if (ddgi_pass_ && ddgi_pass_->IsInitialized())
                     ddgi_pass_->BoostProbePriority();
                 if (screen_probe_pass_ && screen_probe_pass_->IsInitialized())
                     screen_probe_pass_->RequestTemporalReset();
                 PRIMAL_LOG_STREAM(Info, "Render")
                     << "[Lumen] Dirty transform (event-driven) — incremental "
-                    << "card rebuild + revox+probe boost." << std::endl;
+                    << "card rebuild + dirty-region SDF revox on rebind + probe boost." << std::endl;
             }
         }            }
         }

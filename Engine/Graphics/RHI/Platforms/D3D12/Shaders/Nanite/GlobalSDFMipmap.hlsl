@@ -1,70 +1,75 @@
-// Vulkan reference: Nanite/GlobalSDFMipmap.spv (global_sdf_mipmap).
-#include "../Common/TextureDimensions.hlsli"
+static const uint3 gl_WorkGroupSize = uint3(4u, 4u, 4u);
 
-struct MeshletData
+cbuffer MipRegion : register(b2, space0)
 {
-    uint4 header;
-    float4 cone0;
-    float4 cone1;
-    float4 cone2;
+    uint4 _28_region_min : packoffset(c0);
+    uint4 _28_region_extent : packoffset(c1);
 };
 
-struct ClusterMap
-{
-    uint4 data;
-};
-
-struct InstanceData
-{
-    float4 world_col0;
-    float4 world_col1;
-    float4 world_col2;
-    float4 world_col3;
-    float4 inv_col0;
-    float4 inv_col1;
-    float4 inv_col2;
-    float4 inv_col3;
-    float4 meta0;
-    float4 meta1;
-    float4 bounds_center;
-    float4 bounds_meta;
-};
-
-cbuffer Cascade : register(b1, space0)
-{
-    float4 _110_origin : packoffset(c0);
-    uint4 _110_params : packoffset(c1);
-};
-
-ByteAddressBuffer _114 : register(t2, space0);
-ByteAddressBuffer _119 : register(t3, space0);
-ByteAddressBuffer _123 : register(t4, space0);
-ByteAddressBuffer _127 : register(t5, space0);
-ByteAddressBuffer _132 : register(t6, space0);
-ByteAddressBuffer _137 : register(t7, space0);
 RWTexture3D<float> mip_dst : register(u1, space0);
 RWTexture3D<float> mip_src : register(u0, space0);
-RWTexture3D<float> sdf_output : register(u0, space0);
 
-struct StageInput
+static uint3 gl_GlobalInvocationID;
+struct SPIRV_Cross_Input
 {
-    uint3 dispatchThreadID : SV_DispatchThreadID;
+    uint3 gl_GlobalInvocationID : SV_DispatchThreadID;
 };
 
-[numthreads(4, 4, 4)]
-void main(StageInput input)
+uint3 spvImageSize(RWTexture3D<float> Tex, out uint Param)
 {
-    uint3 tid = input.dispatchThreadID;
+    uint3 ret;
+    Tex.GetDimensions(ret.x, ret.y, ret.z);
+    Param = 0u;
+    return ret;
+}
 
-    uint3 dstDims = uint3(int3(imageDimensions(mip_dst)));
+void comp_main()
+{
+    uint3 local_tid = gl_GlobalInvocationID;
+    uint _21_dummy_parameter;
+    uint3 dstDims = uint3(int3(spvImageSize(mip_dst, _21_dummy_parameter)));
+    bool _34 = _28_region_extent.x == 0u;
+    bool _42;
+    if (!_34)
+    {
+        _42 = _28_region_extent.y == 0u;
+    }
+    else
+    {
+        _42 = _34;
+    }
+    bool _50;
+    if (!_42)
+    {
+        _50 = _28_region_extent.z == 0u;
+    }
+    else
+    {
+        _50 = _42;
+    }
+    uint3 _51;
+    if (_50)
+    {
+        _51 = dstDims;
+    }
+    else
+    {
+        _51 = _28_region_extent.xyz;
+    }
+    uint3 reg_ext = _51;
+    if (any(bool3(local_tid.x >= reg_ext.x, local_tid.y >= reg_ext.y, local_tid.z >= reg_ext.z)))
+    {
+        return;
+    }
+    uint3 tid = _28_region_min.xyz + local_tid;
     if (any(bool3(tid.x >= dstDims.x, tid.y >= dstDims.y, tid.z >= dstDims.z)))
     {
         return;
     }
-
-    uint3 srcDims = uint3(int3(imageDimensions(mip_src)));
+    uint _86_dummy_parameter;
+    uint3 srcDims = uint3(int3(spvImageSize(mip_src, _86_dummy_parameter)));
     uint3 c = tid * uint3(2u, 2u, 2u);
-    float best = 3.4e+38f;
+    float best = 32768.0f;
     for (uint z = 0u; z < 2u; z++)
     {
         for (uint y = 0u; y < 2u; y++)
@@ -76,5 +81,12 @@ void main(StageInput input)
             }
         }
     }
-    mip_dst[int3(tid)] = float4(best, 0.0f, 0.0f, 0.0f).x;
+    mip_dst[int3(tid)] = float4(min(best, 32768.0f), 0.0f, 0.0f, 0.0f).x;
+}
+
+[numthreads(4, 4, 4)]
+void main(SPIRV_Cross_Input stage_input)
+{
+    gl_GlobalInvocationID = stage_input.gl_GlobalInvocationID;
+    comp_main();
 }

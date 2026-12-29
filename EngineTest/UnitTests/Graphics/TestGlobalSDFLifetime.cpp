@@ -1,15 +1,20 @@
 #include "MockStreamingDevice.h"
 #include "Graphics/Nanite/GlobalSDF.h"
 #include "Graphics/Field/FieldRegistry.h"
+#include "Graphics/PCG/PCGSDFReadbackManager.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <unordered_map>
+#include <vector>
 
 using namespace primal::graphics;
 using namespace primal::graphics::nanite;
 using namespace primal::graphics::rhi;
 using namespace primal::graphics::field;
+namespace math = primal::math;
 
 namespace {
 
@@ -29,6 +34,7 @@ public:
     u32 failAnyAt{0};
     u32 totalTexturesCreated{0};
     RHIPlatform platform_{RHIPlatform::Vulkan};
+    bool supportsR16FStorage_{true};
 
     GlobalSDFLifetimeDevice() { nextBufferHandle_ = 1000; }
 
@@ -44,6 +50,11 @@ public:
     size_t LiveCount() const { return live.size(); }
 
     RHIPlatform GetPlatform() const override { return platform_; }
+    bool SupportsTexture3DStorageFormat(DataFormat format) const override {
+        if (format == DataFormat::R32_Float) return true;
+        if (format == DataFormat::R16_Float) return supportsR16FStorage_;
+        return false;
+    }
 
     ResourceHandle CreateTexture(const TextureDesc& desc) override {
         ++texCreateCalls;
@@ -412,6 +423,223 @@ void TestVoxelizationFailureAndRepeatedRoundTrips(GlobalSDFLifetimeDevice& dev) 
     }
 }
 
+class RecordingComputeCommandBuffer : public RHICommandBuffer {
+public:
+    struct DispatchCall { u32 gx, gy, gz; };
+    std::vector<DispatchCall> dispatches;
+
+    explicit RecordingComputeCommandBuffer(RHIDeviceBase& dev)
+        : RHICommandBuffer(dev, CommandQueueType::Compute) {}
+
+    void ClearDispatches() { dispatches.clear(); }
+
+    bool Initialize() override { return true; }
+    void BeginRenderPass(const RenderPassDesc&) override {}
+    void BeginRenderPass(RenderPassHandle) override {}
+    void EndRenderPass() override {}
+    void SetViewport(const ViewportDesc&) override {}
+    void SetScissor(const Rect&) override {}
+    void BindGraphicsPipeline(PipelineHandle) override {}
+    void BindVertexBuffers(u32, u32, const ResourceHandle*, const u64*) override {}
+    void BindIndexBuffer(ResourceHandle, DataFormat, u64) override {}
+    void BindDescriptorSets(PipelineBindPoint, PipelineLayoutHandle, u32, u32,
+                            const DescriptorSetHandle*, u32, const u32*) override {}
+    void PushConstants(PipelineLayoutHandle, ShaderStage, u32, u32, const void*) override {}
+    void SetComputeBytes(u32, const void*, u32) override {}
+    void WriteTimestamp(QueryPoolHandle, u32) override {}
+    void Draw(u32, u32, u32, u32) override {}
+    void DrawIndexed(u32, u32, u32, u32, u32) override {}
+    void DrawIndirect(ResourceHandle, u64, u32) override {}
+    void BindComputePipeline(PipelineHandle) override {}
+    void Dispatch(u32 gx, u32 gy, u32 gz) override { dispatches.push_back({gx, gy, gz}); }
+    void DispatchIndirect(ResourceHandle, u64) override {}
+    void MemoryBarrier(PipelineStage, PipelineStage, AccessFlag, AccessFlag) override {}
+    void CopyBuffer(ResourceHandle, ResourceHandle, u64, u64, u64) override {}
+    void CopyBufferToTexture(ResourceHandle, ResourceHandle, const BufferTextureCopyRegion*, u32) override {}
+    void CopyTextureToBuffer(ResourceHandle, ResourceHandle, const BufferTextureCopyRegion*, u32) override {}
+    void BlitTexture(ResourceHandle, ResourceHandle, const TextureBlitRegion*, u32, FilterMode) override {}
+    void GenerateMipmaps(ResourceHandle) override {}
+    void InsertBarrier(const ResourceBarrier*, u32) override {}
+protected:
+    bool resetImpl() override { dispatches.clear(); return true; }
+    bool beginImpl() override { return true; }
+    bool endImpl() override { return true; }
+    bool submitImpl(u32) override { return true; }
+    bool waitForCompletionImpl() override { return true; }
+};
+
+void TestDynamicR16FFormatAndFailClosed(GlobalSDFLifetimeDevice& dev) {
+    auto& sdf = GlobalSDF::Get();
+    GlobalSDFConfig cfg{};
+    cfg.cascade_count = 3;
+    cfg.base_resolution = 64;
+    cfg.prefer_r16f = true;
+
+    // 1. Vulkan + R16F storage supported -> R16_Float active, exact 50% bytes.
+    dev.platform_ = RHIPlatform::Vulkan;
+    dev.supportsR16FStorage_ = true;
+    dev.ResetCounters();
+    CHECK(sdf.Initialize(&dev, cfg));
+    CHECK(sdf.GetCascadeFormat() == DataFormat::R16_Float);
+    CHECK(sdf.IsDynamicR16FActive());
+    CHECK(sdf.GetBytesPerTexel() == 2u);
+    const u64 expectedR16Bytes = 3ull * ExpectedCascadeBytesR32F(64u, 4u) / 2ull;
+    CHECK(sdf.GetStats().total_memory_bytes == expectedR16Bytes);
+    CHECK(sdf.GetStats().cascade_format == DataFormat::R16_Float);
+    for (const auto& [h, desc] : dev.liveTextures) {
+        (void)h;
+        CHECK(desc.format == DataFormat::R16_Float);
+    }
+    SDFVoxelizationResources dummyRes{};
+    dummyRes.num_instances = 2;
+    CHECK(sdf.InitVoxelization(dummyRes));
+    sdf.Shutdown();
+    CHECK(dev.LiveCount() == 0);
+    CHECK(!dev.doubleDestroy);
+
+    // 2. Device lacks 3D R16F storage/typed-UAV -> fail-closed to R32_Float.
+    dev.supportsR16FStorage_ = false;
+    dev.ResetCounters();
+    CHECK(sdf.Initialize(&dev, cfg));
+    CHECK(sdf.GetCascadeFormat() == DataFormat::R32_Float);
+    CHECK(!sdf.IsDynamicR16FActive());
+    CHECK(sdf.GetBytesPerTexel() == 4u);
+    CHECK(sdf.GetStats().total_memory_bytes == 3ull * ExpectedCascadeBytesR32F(64u, 4u));
+    for (const auto& [h, desc] : dev.liveTextures) {
+        (void)h;
+        CHECK(desc.format == DataFormat::R32_Float);
+    }
+    sdf.Shutdown();
+    CHECK(dev.LiveCount() == 0);
+
+    // 3. Dawn always stays R32_Float even if prefer_r16f is true.
+    dev.platform_ = RHIPlatform::Dawn;
+    dev.supportsR16FStorage_ = true;
+    dev.ResetCounters();
+    CHECK(sdf.Initialize(&dev, cfg));
+    CHECK(sdf.GetCascadeFormat() == DataFormat::R32_Float);
+    CHECK(!sdf.IsDynamicR16FActive());
+    sdf.Shutdown();
+    CHECK(dev.LiveCount() == 0);
+    dev.platform_ = RHIPlatform::Vulkan;
+}
+
+void TestIncrementalDirtyRegionDispatch(GlobalSDFLifetimeDevice& dev) {
+    auto& sdf = GlobalSDF::Get();
+    dev.platform_ = RHIPlatform::Vulkan;
+    dev.supportsR16FStorage_ = true;
+    dev.ResetCounters();
+
+    GlobalSDFConfig cfg{};
+    cfg.cascade_count = 2;
+    cfg.base_resolution = 64; // mips: 32, 16, 8, 4
+    cfg.voxel_size_base = 1.0f;
+    cfg.cascade_scale_factor = 2;
+    cfg.prefer_r16f = true;
+    CHECK(sdf.Initialize(&dev, cfg));
+
+    // Create dummy geometry buffers so DispatchVoxelization executes instead of early-skipping.
+    BufferDesc bd{};
+    bd.size = 256;
+    bd.type = BufferType::Structured;
+    bd.usage = GPUMemoryUsage::Dynamic;
+    bd.memoryUsage = GPUMemoryUsage::Dynamic;
+    SDFVoxelizationResources res{};
+    res.vertex_buffer = dev.CreateBuffer(bd);
+    res.meshlet_buffer = dev.CreateBuffer(bd);
+    res.meshlet_vertices_buffer = dev.CreateBuffer(bd);
+    res.meshlet_triangles_buffer = dev.CreateBuffer(bd);
+    res.cluster_map_buffer = dev.CreateBuffer(bd);
+    res.instance_data_buffer = dev.CreateBuffer(bd);
+    res.num_instances = 1;
+    CHECK(sdf.InitVoxelization(res));
+
+    // Position cascades centered around origin: cascade 0 covers [-32, +32]^3.
+    RenderSceneSnapshot emptySnap{};
+    sdf.Update(emptySnap, 1, math::v3{0.0f, 0.0f, 0.0f});
+    CHECK(sdf.CascadeNeedsVoxelization(0));
+
+    // 1. First dispatch MUST be full cascade: (16,16,16) + 4 mip dispatches (8,4,2,1).
+    RecordingComputeCommandBuffer cmd(dev);
+    sdf.DispatchVoxelization(&cmd, 0, 0);
+    CHECK(!sdf.CascadeNeedsVoxelization(0));
+    CHECK(cmd.dispatches.size() == 5);
+    CHECK(cmd.dispatches[0].gx == 16 && cmd.dispatches[0].gy == 16 && cmd.dispatches[0].gz == 16);
+    CHECK(cmd.dispatches[1].gx == 8  && cmd.dispatches[1].gy == 8  && cmd.dispatches[1].gz == 8);
+    CHECK(sdf.GetStats().full_cascade_dispatches == 1);
+    CHECK(sdf.GetStats().dirty_region_dispatches == 0);
+
+    // 2. Out-of-bounds dirty AABB must NOT trigger cascade 0 revox.
+    sdf.MarkDirtyWorldBounds(math::v3{200.0f, 200.0f, 200.0f}, math::v3{202.0f, 202.0f, 202.0f});
+    CHECK(!sdf.CascadeNeedsVoxelization(0));
+
+    // 3. Small moving object [-1, +1]^3 in cascade 0 -> incremental dirty box!
+    // Padded by 4 voxels => [-5, +5]^3 = 10x10x10 voxels -> (3,3,3) workgroups (1000 vs 262144 voxels = -99.6%).
+    sdf.MarkDirtyWorldBounds(math::v3{-1.0f, -1.0f, -1.0f}, math::v3{1.0f, 1.0f, 1.0f});
+    CHECK(sdf.CascadeNeedsVoxelization(0));
+    CHECK(sdf.GetCascade(0).dirty_region_valid);
+    CHECK(!sdf.GetCascade(0).full_revox_required);
+
+    cmd.ClearDispatches();
+    sdf.DispatchVoxelization(&cmd, 0, 1);
+    CHECK(!sdf.CascadeNeedsVoxelization(0));
+    CHECK(cmd.dispatches.size() == 5);
+    CHECK(cmd.dispatches[0].gx == 3 && cmd.dispatches[0].gy == 3 && cmd.dispatches[0].gz == 3);
+    CHECK(cmd.dispatches[1].gx < 8 && cmd.dispatches[1].gy < 8 && cmd.dispatches[1].gz < 8);
+    CHECK(sdf.GetStats().dirty_region_dispatches == 1);
+    CHECK(sdf.GetStats().voxels_saved_by_dirty_region > 250000ull);
+    CHECK(sdf.GetCascade(0).last_dispatch_voxels == 1000ull);
+
+    // 4. Huge dirty box (>= 50% volume) promotes automatically to full revox.
+    sdf.MarkDirtyWorldBounds(math::v3{-30.0f, -30.0f, -30.0f}, math::v3{30.0f, 30.0f, 30.0f});
+    CHECK(sdf.CascadeNeedsVoxelization(0));
+    CHECK(sdf.GetCascade(0).full_revox_required);
+    cmd.ClearDispatches();
+    sdf.DispatchVoxelization(&cmd, 0, 2);
+    CHECK(cmd.dispatches[0].gx == 16 && cmd.dispatches[0].gy == 16 && cmd.dispatches[0].gz == 16);
+    CHECK(sdf.GetStats().full_cascade_dispatches == 2);
+
+    // Cleanup all handles (including mip UBOs and dummy geometry buffers) -> zero leaks!
+    sdf.Shutdown();
+    dev.DestroyBuffer(res.vertex_buffer);
+    dev.DestroyBuffer(res.meshlet_buffer);
+    dev.DestroyBuffer(res.meshlet_vertices_buffer);
+    dev.DestroyBuffer(res.meshlet_triangles_buffer);
+    dev.DestroyBuffer(res.cluster_map_buffer);
+    dev.DestroyBuffer(res.instance_data_buffer);
+    CHECK(dev.LiveCount() == 0);
+    CHECK(!dev.doubleDestroy);
+}
+
+void TestPCGReadbackR16F(GlobalSDFLifetimeDevice& dev) {
+    dev.ResetCounters();
+    pcg::PCGSDFReadbackManager mgr;
+    CHECK(mgr.Initialize(&dev, 4u, DataFormat::R16_Float));
+    CHECK(mgr.GetFormat() == DataFormat::R16_Float);
+    CHECK(dev.LiveCount() == 1);
+    // Verify staging buffer is 4^3 * 2B = 128B (half of R32F 256B).
+    const ResourceHandle rbHandle = static_cast<ResourceHandle>(dev.live.begin()->first);
+    const auto bsIt = dev.bufferStorage_.find(static_cast<u64>(rbHandle));
+    CHECK(bsIt != dev.bufferStorage_.end());
+    CHECK(bsIt->second.size() == 4ull * 4ull * 4ull * 2ull);
+
+    // Seed half-float values (32768.0 = 0x7800, -1.0 = 0xBC00, 0.5 = 0x3800) and verify decode.
+    std::vector<u16> halves(64, 0x7800u);
+    halves[0] = 0xBC00u; // -1.0
+    halves[1] = 0x3800u; // +0.5
+    CHECK(dev.UpdateBufferData(rbHandle, halves.data(), halves.size() * sizeof(u16), 0));
+
+    RecordingComputeCommandBuffer cmd(dev);
+    mgr.IssueReadback(&cmd, handles::INVALID_RESOURCE);
+    CHECK(mgr.ReadbackData());
+    CHECK(mgr.IsDataReady());
+    CHECK(std::fabs(mgr.SampleSDF(math::v3{0.0f, 0.0f, 0.0f}, math::v3{0.0f, 0.0f, 0.0f}, 1.0f) - (-1.0f)) < 1e-4f);
+    CHECK(std::fabs(mgr.SampleSDF(math::v3{1.0f, 0.0f, 0.0f}, math::v3{0.0f, 0.0f, 0.0f}, 1.0f) - 0.5f) < 1e-4f);
+    CHECK(std::fabs(mgr.SampleSDF(math::v3{2.0f, 2.0f, 2.0f}, math::v3{0.0f, 0.0f, 0.0f}, 1.0f) - 32768.0f) < 1e-2f);
+    mgr.Shutdown();
+    CHECK(dev.LiveCount() == 0);
+}
+
 } // namespace
 
 int main() {
@@ -421,6 +649,9 @@ int main() {
     TestMainTextureFailureAndRetry(dev);
     TestOptionalMipFailureDegradation(dev);
     TestVoxelizationFailureAndRepeatedRoundTrips(dev);
+    TestDynamicR16FFormatAndFailClosed(dev);
+    TestIncrementalDirtyRegionDispatch(dev);
+    TestPCGReadbackR16F(dev);
     std::printf("UnitGlobalSDFLifetime: ALL PASSED\n");
     return 0;
 }

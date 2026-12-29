@@ -98,6 +98,9 @@ public:
      * @brief 获取纹理对象 (内部使用)
      */
     MetalTexture* GetTexture(ResourceHandle handle);
+    DataFormat GetTextureFormat(ResourceHandle texture) override;
+    bool SupportsTexture3DLinearFiltering(DataFormat format) const override;
+    bool SupportsTexture3DStorageFormat(DataFormat format) const override;
     bool DestroyTextureAfterCompletion(ResourceHandle handle, u64 lastUseTicket,
                                        u64 completedTicket) override;
 

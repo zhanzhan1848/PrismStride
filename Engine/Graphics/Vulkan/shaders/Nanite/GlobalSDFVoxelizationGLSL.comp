@@ -22,11 +22,26 @@
 
 layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 
-layout(set = 0, binding = 0, r32f) writeonly uniform image3D sdf_output;
+#ifdef SDF_FORMAT_R16F
+#define SDF_IMAGE_FMT r16f
+#else
+#define SDF_IMAGE_FMT r32f
+#endif
+
+// Finite far-field sentinel representable exactly in both IEEE 754 binary16
+// (0x7800, max finite 65504.0) and binary32, well below the tracer's 1e9
+// out-of-cascade sentinel and well above any cascade extent.
+const float kGlobalSDFFarFinite = 32768.0;
+
+#ifndef SDF_MIPMAP_ENTRY
+
+layout(set = 0, binding = 0, SDF_IMAGE_FMT) writeonly uniform image3D sdf_output;
 
 layout(set = 0, binding = 1, std140) uniform Cascade {
-    vec4  origin;    // xyz = cascade origin, w = voxel_size
-    uvec4 params;    // xyz = resolution, w = num_instances
+    vec4  origin;        // xyz = cascade origin, w = voxel_size
+    uvec4 params;        // xyz = resolution, w = num_instances
+    uvec4 region_min;    // xyz = dirty-region min voxel, w = flags (bit0 = dirty_region)
+    uvec4 region_extent; // xyz = dirty-region extent (0 => full cascade), w = reserved
 };
 
 // MeshletData — matches RHIMeshlet (RHIMeshAsset.h, sizeof == 64). Packed into
@@ -59,8 +74,8 @@ struct InstanceData {
     vec4 inv_col1;      //  80
     vec4 inv_col2;      //  96
     vec4 inv_col3;      // 112
-    vec4 meta0;         // 128 (x=geometry_id, y=material_id, z=cluster_start, w=cluster_count)
-    vec4 meta1;         // 144 (x=cluster_map_base, yzw=padding)
+    uvec4 meta0;        // 128 (x=geometry_id, y=material_id, z=cluster_start, w=cluster_count)
+    uvec4 meta1;        // 144 (x=cluster_map_base, yzw=padding)
     vec4 bounds_center; // 160 (xyz = center, w = v3 padding — do not read)
     vec4 bounds_meta;   // 176 (x = bounds_radius, yzw = padding)
 };
@@ -113,13 +128,17 @@ float pointToTriangleDistance(vec3 p, vec3 a, vec3 b, vec3 c) {
 }
 
 void voxelize_sdf() {
-    uvec3 tid = gl_GlobalInvocationID.xyz;
+    uvec3 local_tid = gl_GlobalInvocationID.xyz;
     uvec3 resolution = params.xyz;
     // Diagnostic: if resolution is 0, write -1 to voxel (0,0,0).
     if (all(equal(resolution, uvec3(0u)))) {
-        if (tid == uvec3(0u)) imageStore(sdf_output, ivec3(0), vec4(-1.0, 0,0,0));
+        if (local_tid == uvec3(0u)) imageStore(sdf_output, ivec3(0), vec4(-1.0, 0,0,0));
         return;
     }
+    uvec3 reg_ext = (region_extent.x == 0u || region_extent.y == 0u || region_extent.z == 0u)
+        ? resolution : region_extent.xyz;
+    if (any(greaterThanEqual(local_tid, reg_ext))) return;
+    uvec3 tid = region_min.xyz + local_tid;
     if (any(greaterThanEqual(tid, resolution))) return;
 
     vec3 cascade_origin = origin.xyz;
@@ -128,13 +147,12 @@ void voxelize_sdf() {
 
     vec3 voxel_pos = cascade_origin + (vec3(tid) + 0.5) * voxel_size;
 
-    // B14: far constant must stay BELOW the tracer's out-of-cascade
-    // sentinel (1e9) — 1e10 aliased with it and sparse regions read as miss.
-    float min_dist = 1.0e6;
+    // P9B-2: finite far-field sentinel (32768.0) safe for both R16F and R32F.
+    float min_dist = kGlobalSDFFarFinite;
 
-    // Cull range: half the cascade extent. This ensures all geometry within
-    // the cascade volume is evaluated (the WGSL version's voxel_size * 4.0
-    // skips most geometry in large scenes).
+    // Cull range: half the cascade extent. Exact dynamic pruning uses
+    // min(cull_range, min_dist) so once a closer surface is found, distant
+    // instances and meshlets are skipped with zero accuracy loss.
     float cull_range = voxel_size * float(resolution.x) * 0.5;
 
     for (uint inst_idx = 0u; inst_idx < num_instances; inst_idx++) {
@@ -142,18 +160,18 @@ void voxelize_sdf() {
 
         InstanceData inst = instance_data[inst_idx];
 
+        // Instance bounding sphere cull (exact against min(cull_range, min_dist)).
+        vec3 inst_center = inst.bounds_center.xyz;
+        float dist_to_bounds = length(voxel_pos - inst_center) - inst.bounds_meta.x;
+        if (dist_to_bounds > min(cull_range, min_dist)) continue;
+
         // Reconstruct world matrix from 4 columns.
         mat4 world_matrix = mat4(inst.world_col0, inst.world_col1,
                                  inst.world_col2, inst.world_col3);
 
-        // Instance bounding sphere cull.
-        vec3 inst_center = inst.bounds_center.xyz;
-        float dist_to_bounds = length(voxel_pos - inst_center) - inst.bounds_meta.x;
-        if (dist_to_bounds > cull_range) continue;
-
         // meta0 @128: (geometry_id, material_id, cluster_start, cluster_count)
-        uint cluster_start = uint(inst.meta0.z);
-        uint cluster_count = uint(inst.meta0.w);
+        uint cluster_start = inst.meta0.z;
+        uint cluster_count = inst.meta0.w;
 
         // B12: meshlet radius is local-space; scale it by the instance's max
         // axis scale so uniformly-scaled instances are not over-culled.
@@ -174,7 +192,7 @@ void voxelize_sdf() {
 
             vec3 world_center = (world_matrix * vec4(meshlet_center, 1.0)).xyz;
             float dist_to_meshlet = length(voxel_pos - world_center) - meshlet_radius;
-            if (dist_to_meshlet > cull_range) continue;
+            if (dist_to_meshlet > min(cull_range, min_dist)) continue;
 
             uint tri_offset = meshlet.header.y;   // bytes
             uint tri_count  = meshlet.header.w;
@@ -208,33 +226,46 @@ void voxelize_sdf() {
         }
     }
 
-    imageStore(sdf_output, ivec3(tid), vec4(min_dist, 0.0, 0.0, 0.0));
+    imageStore(sdf_output, ivec3(tid), vec4(min(min_dist, kGlobalSDFFarFinite), 0.0, 0.0, 0.0));
 }
 
+#else
+
 // ============================================================================
-// T3.2 (D7) first slice: conservative min-downsample mip chain (Metal twin:
-// global_sdf_mipmap in GlobalSDFVoxelization.metal). Each dst texel = MIN of
-// the 2x2x2 src block — conservative for SDF cone stepping.
-// Bindings: 0 = src image3D r32f (readonly), 1 = dst image3D r32f (writeonly).
+// T3.2 (D7) + P9B-2: conservative min-downsample mip chain (R32F or R16F) with
+// incremental dirty-region support. Each dst texel = MIN of the 2x2x2 src block.
+// Bindings:
+//   0 = src image3D (readonly)
+//   1 = dst image3D (writeonly)
+//   2 = UBO MipRegion { uvec4 region_min; uvec4 region_extent; }
 // ============================================================================
-layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
-layout(set = 0, binding = 0, r32f) readonly uniform image3D mip_src;
-layout(set = 0, binding = 1, r32f) writeonly uniform image3D mip_dst;
+layout(set = 0, binding = 0, SDF_IMAGE_FMT) readonly uniform image3D mip_src;
+layout(set = 0, binding = 1, SDF_IMAGE_FMT) writeonly uniform image3D mip_dst;
+layout(set = 0, binding = 2, std140) uniform MipRegion {
+    uvec4 region_min;
+    uvec4 region_extent;
+};
 
 void global_sdf_mipmap() {
-    uvec3 tid = gl_GlobalInvocationID;
+    uvec3 local_tid = gl_GlobalInvocationID;
     uvec3 dstDims = uvec3(imageSize(mip_dst));
+    uvec3 reg_ext = (region_extent.x == 0u || region_extent.y == 0u || region_extent.z == 0u)
+        ? dstDims : region_extent.xyz;
+    if (any(greaterThanEqual(local_tid, reg_ext))) return;
+    uvec3 tid = region_min.xyz + local_tid;
     if (any(greaterThanEqual(tid, dstDims))) return;
 
     uvec3 srcDims = uvec3(imageSize(mip_src));
     uvec3 c = tid * 2u;
 
-    float best = 3.4e38;
+    float best = kGlobalSDFFarFinite;
     for (uint z = 0u; z < 2u; ++z)
     for (uint y = 0u; y < 2u; ++y)
     for (uint x = 0u; x < 2u; ++x) {
         uvec3 sc = min(c + uvec3(x, y, z), srcDims - uvec3(1u));
         best = min(best, imageLoad(mip_src, ivec3(sc)).r);
     }
-    imageStore(mip_dst, ivec3(tid), vec4(best, 0.0, 0.0, 0.0));
+    imageStore(mip_dst, ivec3(tid), vec4(min(best, kGlobalSDFFarFinite), 0.0, 0.0, 0.0));
 }
+
+#endif

@@ -24,14 +24,18 @@ namespace primal::graphics::pcg {
 // Phase 2 limitation: only cascade 0 (highest detail), 1-frame latency.
 class PCGSDFReadbackManager {
 public:
-    bool Initialize(rhi::RHIDeviceBase* device, u32 cascade_resolution = 128) {
+    bool Initialize(rhi::RHIDeviceBase* device, u32 cascade_resolution = 128,
+                    rhi::DataFormat format = rhi::DataFormat::R32_Float) {
         device_ = device;
         resolution_ = cascade_resolution;
+        format_ = (format == rhi::DataFormat::R16_Float)
+            ? rhi::DataFormat::R16_Float : rhi::DataFormat::R32_Float;
 
-        // GlobalSDF cascade 纹理是 R32_Float（GlobalSDF.cpp 创建处），4 字节/体素。
-        // 此前按 R16_Float（2 字节）分配——缓冲只有一半，CopyTextureToBuffer 在 Metal
-        // 校验层下断言、非校验下静默破坏后续编码器（2026-09-11 物理冒烟测试实证）。
-        u64 buf_size = static_cast<u64>(cascade_resolution) * cascade_resolution * cascade_resolution * 4;
+        // P9B-2: size readback staging buffer to match active cascade format
+        // (R16_Float = 2 B/texel, R32_Float = 4 B/texel) so CopyTextureToBuffer
+        // never under-allocates or corrupts subsequent GPU encoders.
+        const u64 bpt = (format_ == rhi::DataFormat::R16_Float) ? 2ull : 4ull;
+        u64 buf_size = static_cast<u64>(cascade_resolution) * cascade_resolution * cascade_resolution * bpt;
         rhi::BufferDesc desc{};
         desc.size = buf_size;
         desc.type = rhi::BufferType::Raw;
@@ -42,6 +46,8 @@ public:
         data_.resize(static_cast<u64>(cascade_resolution) * cascade_resolution * cascade_resolution, 0.0f);
         return readback_buffer_ != rhi::handles::INVALID_RESOURCE;
     }
+
+    rhi::DataFormat GetFormat() const { return format_; }
 
     void Shutdown() {
         if (device_ && readback_buffer_ != rhi::handles::INVALID_RESOURCE) {
@@ -74,11 +80,20 @@ public:
     bool ReadbackData() {
         if (!issued_ || readback_buffer_ == rhi::handles::INVALID_RESOURCE) return false;
 
-        u64 data_size = static_cast<u64>(resolution_) * resolution_ * resolution_ * sizeof(f32);
+        const u64 voxel_count = static_cast<u64>(resolution_) * resolution_ * resolution_;
+        const u64 bpt = (format_ == rhi::DataFormat::R16_Float) ? 2ull : 4ull;
+        const u64 data_size = voxel_count * bpt;
         void* mapped = device_->MapBuffer(readback_buffer_, 0, data_size);
         if (!mapped) return false;
 
-        memcpy(data_.data(), mapped, data_size);
+        if (format_ == rhi::DataFormat::R16_Float) {
+            const auto* src = static_cast<const u16*>(mapped);
+            for (u64 i = 0; i < voxel_count; ++i) {
+                data_[i] = HalfToFloat(src[i]);
+            }
+        } else {
+            memcpy(data_.data(), mapped, data_size);
+        }
         device_->UnmapBuffer(readback_buffer_);
         data_ready_ = true;
         return true;
@@ -167,6 +182,7 @@ private:
     rhi::ResourceHandle readback_buffer_{rhi::handles::INVALID_RESOURCE};
     std::vector<f32> data_;
     u32 resolution_{128};
+    rhi::DataFormat format_{rhi::DataFormat::R32_Float};
     bool issued_{false};
     bool data_ready_{false};
 };

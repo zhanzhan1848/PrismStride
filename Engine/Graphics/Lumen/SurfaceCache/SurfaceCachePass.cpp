@@ -2313,7 +2313,7 @@ void SurfaceCachePass::CreateDescriptorSetLayouts() {
                     {7, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // active_counts (rw)
                     {8, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // indirect_args (rw)
                 };
-                cb[1].readonly = true; cb[2].readonly = true; cb[3].readonly = true;
+                cb[2].readonly = true; cb[3].readonly = true;
                 utils::ExactComputeReads(device_->GetPlatform(), cb, std::size(cb), {2, 3});
                 active_tile_compact_set_layout_ = device_->CreateDescriptorSetLayout({9, cb});
             }
@@ -2384,7 +2384,7 @@ void SurfaceCachePass::CreateDescriptorSetLayouts() {
                     {22, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // active_args
                 };
                 utils::ExactComputeReads(device_->GetPlatform(), rb, std::size(rb),
-                                         {2, 6, 7, 16, 18, 19, 20, 21, 22});
+                                         {2, 6, 7, 8, 16, 18, 19, 20, 21, 22});
                 indirect_resolve_ind_set_layout_ = device_->CreateDescriptorSetLayout({23, rb});
             }
             {

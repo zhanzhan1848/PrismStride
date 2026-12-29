@@ -1,4 +1,3 @@
-// Vulkan reference: Lumen/SurfaceCacheIndirectTrace.comp (surface_cache_indirect_trace).
 struct SurfaceCacheCard
 {
     float4 center;
@@ -87,11 +86,6 @@ cbuffer GDBlock : register(b5, space0)
     float gd_debug_exposure : packoffset(c29.y);
     float gd_pad_after_debug_0 : packoffset(c29.z);
     float gd_pad_after_debug_1 : packoffset(c29.w);
-};
-
-cbuffer SPIRV_Cross_NumWorkgroups
-{
-    uint3 SPIRV_Cross_NumWorkgroups_1_count : packoffset(c0);
 };
 
 Texture3D<float4> sdf0 : register(t2, space0);
@@ -490,42 +484,42 @@ void comp_main()
 {
     uint lane = gl_LocalInvocationID.x;
     uint sub = gl_LocalInvocationID.y;
-    uint wgLinear = (gl_WorkGroupID.y * SPIRV_Cross_NumWorkgroups_1_count.x) + gl_WorkGroupID.x;
+    uint wgLinear = (gl_WorkGroupID.y * 1024u) + gl_WorkGroupID.x;
     uint activeIdx = (wgLinear * 2u) + sub;
     uint stride = max(itp_params.refresh_stride, 1u);
-    uint _917;
+    uint _915;
     if (stride > 1u)
     {
-        _917 = itp_params.refresh_phase;
+        _915 = itp_params.refresh_phase;
     }
     else
     {
-        _917 = 0u;
+        _915 = 0u;
     }
-    uint phase = _917;
+    uint phase = _915;
     uint tileSize = itp_params.tile_size;
-    uint _931;
+    uint _929;
     if (tileSize > 0u)
     {
-        _931 = itp_params.sc_params.atlas_size / tileSize;
+        _929 = itp_params.sc_params.atlas_size / tileSize;
     }
     else
     {
-        _931 = 0u;
+        _929 = 0u;
     }
-    uint tiles_x = _931;
+    uint tiles_x = _929;
     uint probe_idx = (activeIdx * stride) + phase;
-    bool _949 = tiles_x > 0u;
-    bool _957;
-    if (_949)
+    bool _947 = tiles_x > 0u;
+    bool _955;
+    if (_947)
     {
-        _957 = probe_idx < (tiles_x * tiles_x);
+        _955 = probe_idx < (tiles_x * tiles_x);
     }
     else
     {
-        _957 = _949;
+        _955 = _947;
     }
-    bool inRange = _957;
+    bool inRange = _955;
     float voxel0 = itp_params.sdf_extents[0].x / max(float(itp_params.sdf_resolutions[0]), 1.0f);
     float hitThreshold = max(voxel0 * 1.25f, 0.300000011920928955078125f);
     float minStep = voxel0 * 0.25f;
@@ -542,98 +536,98 @@ void comp_main()
             uint probe_x = probe_idx % tiles_x;
             uint probe_y = probe_idx / tiles_x;
             uint2 tile_origin = uint2((probe_x * tileSize) + (tileSize / 2u), (probe_y * tileSize) + (tileSize / 2u));
-            bool _1020 = tile_origin.x < itp_params.sc_params.atlas_size;
-            bool _1028;
-            if (_1020)
+            bool _1018 = tile_origin.x < itp_params.sc_params.atlas_size;
+            bool _1026;
+            if (_1018)
             {
-                _1028 = tile_origin.y < itp_params.sc_params.atlas_size;
+                _1026 = tile_origin.y < itp_params.sc_params.atlas_size;
             }
             else
             {
-                _1028 = _1020;
+                _1026 = _1018;
             }
-            if (_1028)
+            if (_1026)
             {
                 float depth = depth_atlas[int2(tile_origin)].xxxx.x;
-                bool _1042 = isnan(depth);
-                bool _1048;
-                if (!_1042)
+                bool _1040 = isnan(depth);
+                bool _1046;
+                if (!_1040)
                 {
-                    _1048 = isinf(depth);
+                    _1046 = isinf(depth);
                 }
                 else
                 {
-                    _1048 = _1042;
+                    _1046 = _1040;
                 }
-                if (!(_1048 || (depth <= 0.0f)))
+                if (!(_1046 || (depth <= 0.0f)))
                 {
                     float2 enc_n = normal_atlas[int2(tile_origin)].xyyy.xy;
                     float2 param = enc_n;
-                    float3 _1066 = octDecode(param);
-                    probe_normal = _1066;
+                    float3 _1064 = octDecode(param);
+                    probe_normal = _1064;
                     uint card_idx = owners.Load(probe_idx * 4 + 0);
                     if (card_idx < itp_params.sc_params.max_cards)
                     {
                         uint2 param_1 = tile_origin;
                         float param_2 = depth;
-                        SurfaceCacheCard _1095;
-                        _1095.center = asfloat(cards.Load4(card_idx * 64 + 0));
-                        _1095.extent = asfloat(cards.Load4(card_idx * 64 + 16));
-                        _1095.axis_direction = cards.Load(card_idx * 64 + 32);
-                        _1095.resolution = cards.Load(card_idx * 64 + 36);
-                        _1095.atlas_offset_x = cards.Load(card_idx * 64 + 40);
-                        _1095.atlas_offset_y = cards.Load(card_idx * 64 + 44);
-                        _1095.mesh_instance_id = cards.Load(card_idx * 64 + 48);
-                        _1095.static_mesh_slot = cards.Load(card_idx * 64 + 52);
-                        _1095.flags = cards.Load(card_idx * 64 + 56);
-                        _1095.page_card = cards.Load(card_idx * 64 + 60);
+                        SurfaceCacheCard _1093;
+                        _1093.center = asfloat(cards.Load4(card_idx * 64 + 0));
+                        _1093.extent = asfloat(cards.Load4(card_idx * 64 + 16));
+                        _1093.axis_direction = cards.Load(card_idx * 64 + 32);
+                        _1093.resolution = cards.Load(card_idx * 64 + 36);
+                        _1093.atlas_offset_x = cards.Load(card_idx * 64 + 40);
+                        _1093.atlas_offset_y = cards.Load(card_idx * 64 + 44);
+                        _1093.mesh_instance_id = cards.Load(card_idx * 64 + 48);
+                        _1093.static_mesh_slot = cards.Load(card_idx * 64 + 52);
+                        _1093.flags = cards.Load(card_idx * 64 + 56);
+                        _1093.page_card = cards.Load(card_idx * 64 + 60);
                         SurfaceCacheCard param_3;
-                        param_3.center = _1095.center;
-                        param_3.extent = _1095.extent;
-                        param_3.axis_direction = _1095.axis_direction;
-                        param_3.resolution = _1095.resolution;
-                        param_3.atlas_offset_x = _1095.atlas_offset_x;
-                        param_3.atlas_offset_y = _1095.atlas_offset_y;
-                        param_3.mesh_instance_id = _1095.mesh_instance_id;
-                        param_3.static_mesh_slot = _1095.static_mesh_slot;
-                        param_3.flags = _1095.flags;
-                        param_3.page_card = _1095.page_card;
+                        param_3.center = _1093.center;
+                        param_3.extent = _1093.extent;
+                        param_3.axis_direction = _1093.axis_direction;
+                        param_3.resolution = _1093.resolution;
+                        param_3.atlas_offset_x = _1093.atlas_offset_x;
+                        param_3.atlas_offset_y = _1093.atlas_offset_y;
+                        param_3.mesh_instance_id = _1093.mesh_instance_id;
+                        param_3.static_mesh_slot = _1093.static_mesh_slot;
+                        param_3.flags = _1093.flags;
+                        param_3.page_card = _1093.page_card;
                         float3 probe_pos = cardTexelToWorld(param_1, param_2, param_3);
-                        bool _1120 = any(isnan(probe_pos));
-                        bool _1127;
-                        if (!_1120)
+                        bool _1118 = any(isnan(probe_pos));
+                        bool _1125;
+                        if (!_1118)
                         {
-                            _1127 = any(isinf(probe_pos));
+                            _1125 = any(isinf(probe_pos));
                         }
                         else
                         {
-                            _1127 = _1120;
+                            _1125 = _1118;
                         }
-                        bool _1134;
-                        if (!_1127)
+                        bool _1132;
+                        if (!_1125)
                         {
-                            _1134 = any(isnan(probe_normal));
+                            _1132 = any(isnan(probe_normal));
                         }
                         else
                         {
-                            _1134 = _1127;
+                            _1132 = _1125;
                         }
-                        bool _1141;
-                        if (!_1134)
+                        bool _1139;
+                        if (!_1132)
                         {
-                            _1141 = any(isinf(probe_normal));
+                            _1139 = any(isinf(probe_normal));
                         }
                         else
                         {
-                            _1141 = _1134;
+                            _1139 = _1132;
                         }
-                        if (!_1141)
+                        if (!_1139)
                         {
                             ray_origin = probe_pos + (probe_normal * (hitThreshold + 0.0500000007450580596923828125f));
                             float3 param_4 = ray_origin;
                             originDistance = sampleSDF(param_4);
-                            bool3 _1161 = (abs(probe_normal.y) < 0.999000012874603271484375f).xxx;
-                            float3 tileUp = float3(_1161.x ? float3(0.0f, 1.0f, 0.0f).x : float3(1.0f, 0.0f, 0.0f).x, _1161.y ? float3(0.0f, 1.0f, 0.0f).y : float3(1.0f, 0.0f, 0.0f).y, _1161.z ? float3(0.0f, 1.0f, 0.0f).z : float3(1.0f, 0.0f, 0.0f).z);
+                            bool3 _1159 = (abs(probe_normal.y) < 0.999000012874603271484375f).xxx;
+                            float3 tileUp = float3(_1159.x ? float3(0.0f, 1.0f, 0.0f).x : float3(1.0f, 0.0f, 0.0f).x, _1159.y ? float3(0.0f, 1.0f, 0.0f).y : float3(1.0f, 0.0f, 0.0f).y, _1159.z ? float3(0.0f, 1.0f, 0.0f).z : float3(1.0f, 0.0f, 0.0f).z);
                             tileTangent = normalize(cross(tileUp, probe_normal));
                             tileBitangent = cross(probe_normal, tileTangent);
                             ok = 1u;
@@ -674,28 +668,28 @@ void comp_main()
     float3 sdf0Ext = itp_params.sdf_extents[0].xyz;
     float3 sdf0Max = sdf0Org + sdf0Ext;
     float3 sdf0InvExt = 1.0f.xxx / sdf0Ext;
-    uint _1296_dummy_parameter;
-    int3 sdf0Size = int3(spvTextureSize(sdf0, uint(0), _1296_dummy_parameter));
+    uint _1294_dummy_parameter;
+    int3 sdf0Size = int3(spvTextureSize(sdf0, uint(0), _1294_dummy_parameter));
     float3 sdf0SizeF = float3(sdf0Size);
     int3 sdf0MaxCoord = sdf0Size - int3(1, 1, 1);
-    uint _1306_dummy_parameter;
-    int m0Res = int3(spvTextureSize(sdf0_mip0, uint(0), _1306_dummy_parameter)).x;
-    bool _1314 = (sdf0Size.x > 0) && (m0Res > 0);
-    bool _1321;
-    if (_1314)
+    uint _1304_dummy_parameter;
+    int m0Res = int3(spvTextureSize(sdf0_mip0, uint(0), _1304_dummy_parameter)).x;
+    bool _1312 = (sdf0Size.x > 0) && (m0Res > 0);
+    bool _1319;
+    if (_1312)
     {
-        _1321 = m0Res < sdf0Size.x;
+        _1319 = m0Res < sdf0Size.x;
     }
     else
     {
-        _1321 = _1314;
+        _1319 = _1312;
     }
-    bool hasMipChain = _1321;
+    bool hasMipChain = _1319;
     float maxDist = itp_params.max_ray_distance;
     float d;
-    float _1508;
-    float _1547;
-    float _1591;
+    float _1506;
+    float _1545;
+    float _1589;
     for (uint r_1 = lane; r_1 < rays; r_1 += 32u)
     {
         uint param_5 = probe_idx;
@@ -714,10 +708,10 @@ void comp_main()
         float3 hit_pos = 0.0f.xxx;
         if (singleCascade && (originDistance_1 < 100000.0f))
         {
-            float3 _1401 = 1.0f.xxx / ray_dir;
-            float3 _1403 = abs(ray_dir);
-            bool3 _1404 = bool3(_1403.x > 9.9999999392252902907785028219223e-09f.xxx.x, _1403.y > 9.9999999392252902907785028219223e-09f.xxx.y, _1403.z > 9.9999999392252902907785028219223e-09f.xxx.z);
-            float3 invD = float3(_1404.x ? _1401.x : 100000000.0f.xxx.x, _1404.y ? _1401.y : 100000000.0f.xxx.y, _1404.z ? _1401.z : 100000000.0f.xxx.z);
+            float3 _1399 = 1.0f.xxx / ray_dir;
+            float3 _1401 = abs(ray_dir);
+            bool3 _1402 = bool3(_1401.x > 9.9999999392252902907785028219223e-09f.xxx.x, _1401.y > 9.9999999392252902907785028219223e-09f.xxx.y, _1401.z > 9.9999999392252902907785028219223e-09f.xxx.z);
+            float3 invD = float3(_1402.x ? _1399.x : 100000000.0f.xxx.x, _1402.y ? _1399.y : 100000000.0f.xxx.y, _1402.z ? _1399.z : 100000000.0f.xxx.z);
             float3 t0s = (sdf0Org - ray_origin_1) * invD;
             float3 t1s = (sdf0Max - ray_origin_1) * invD;
             float3 tbg = max(t0s, t1s);
@@ -757,13 +751,13 @@ void comp_main()
                 }
                 if (d > (hitThreshold * 4.0f))
                 {
-                    _1508 = d * 1.2000000476837158203125f;
+                    _1506 = d * 1.2000000476837158203125f;
                 }
                 else
                 {
-                    _1508 = max(d, minStep);
+                    _1506 = max(d, minStep);
                 }
-                t += _1508;
+                t += _1506;
                 if (t > tLimit)
                 {
                     break;
@@ -777,14 +771,14 @@ void comp_main()
                 float3 p_1 = ray_origin_1 + (ray_dir * t);
                 if (_step_1 == 0u)
                 {
-                    _1547 = originDistance_1;
+                    _1545 = originDistance_1;
                 }
                 else
                 {
                     float3 param_8 = p_1;
-                    _1547 = sampleSDF(param_8);
+                    _1545 = sampleSDF(param_8);
                 }
-                float d_1 = _1547;
+                float d_1 = _1545;
                 if (d_1 < hitThreshold)
                 {
                     if (!clearedOriginSkin)
@@ -807,47 +801,47 @@ void comp_main()
                 }
                 if (d_1 > (hitThreshold * 4.0f))
                 {
-                    _1591 = d_1 * 1.2000000476837158203125f;
+                    _1589 = d_1 * 1.2000000476837158203125f;
                 }
                 else
                 {
-                    _1591 = max(d_1, minStep);
+                    _1589 = max(d_1, minStep);
                 }
-                t += _1591;
+                t += _1589;
             }
         }
         uint hit_idx_1 = (probe_idx * rays) + r_1;
-        bool _1617 = (hasMipChain && (!hit)) && clearedOriginSkin;
-        bool _1634;
-        if (_1617)
+        bool _1615 = (hasMipChain && (!hit)) && clearedOriginSkin;
+        bool _1632;
+        if (_1615)
         {
             float3 param_9 = ray_origin_1;
             float3 param_10 = ray_dir;
             float param_11 = t;
             float param_12 = maxDist;
             float param_13 = float(rays);
-            _1634 = coneHitOccluded(sdf0_mip0, sdf0_mip1, sdf0_mip2, param_9, param_10, param_11, param_12, param_13);
+            _1632 = coneHitOccluded(sdf0_mip0, sdf0_mip1, sdf0_mip2, param_9, param_10, param_11, param_12, param_13);
         }
         else
         {
-            _1634 = _1617;
+            _1632 = _1615;
         }
-        bool coneOccluded = _1634;
-        uint3 _1637 = asuint(ray_origin_1);
-        ray_hits.Store(hit_idx_1 * 32 + 20, _1637.x);
-        ray_hits.Store(hit_idx_1 * 32 + 24, _1637.y);
-        ray_hits.Store(hit_idx_1 * 32 + 28, _1637.z);
+        bool coneOccluded = _1632;
+        uint3 _1635 = asuint(ray_origin_1);
+        ray_hits.Store(hit_idx_1 * 32 + 20, _1635.x);
+        ray_hits.Store(hit_idx_1 * 32 + 24, _1635.y);
+        ray_hits.Store(hit_idx_1 * 32 + 28, _1635.z);
         ray_hits.Store(hit_idx_1 * 32 + 12, asuint(t));
-        bool _1654;
+        bool _1652;
         if (hit)
         {
-            _1654 = t < itp_params.near_distance;
+            _1652 = t < itp_params.near_distance;
         }
         else
         {
-            _1654 = hit;
+            _1652 = hit;
         }
-        if (_1654)
+        if (_1652)
         {
             ray_hits.Store(hit_idx_1 * 32 + 16, 0u);
             ray_hits.Store(hit_idx_1 * 32 + 0, asuint(hit_pos.x));

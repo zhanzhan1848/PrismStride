@@ -76,7 +76,7 @@ struct SurfaceCacheCardLookup
 
 static const uint3 gl_WorkGroupSize = uint3(32u, 2u, 1u);
 
-static const SCGridParams _1279 = { 0.0f.xxx, 0.0f.xxx, uint3(0u, 0u, 0u), 1.0f, 0u };
+static const SCGridParams _1277 = { 0.0f.xxx, 0.0f.xxx, uint3(0u, 0u, 0u), 1.0f, 0u };
 
 ByteAddressBuffer scgo : register(t19, space0);
 cbuffer IndirectResolveParamsBlock : register(b5, space0)
@@ -121,11 +121,6 @@ cbuffer GDBlock : register(b4, space0)
 };
 
 RWByteAddressBuffer ray_stats : register(u17, space0);
-cbuffer SPIRV_Cross_NumWorkgroups
-{
-    uint3 SPIRV_Cross_NumWorkgroups_1_count : packoffset(c0);
-};
-
 Texture2D<float4> depth_atlas : register(t11, space0);
 Texture2D<float4> normal_atlas : register(t12, space0);
 Texture2D<float4> prev_lighting : register(t0, space0);
@@ -617,20 +612,20 @@ void comp_main()
         _1037 = 0u;
     }
     uint phase = _1037;
-    uint wgLinear = (gl_WorkGroupID.y * SPIRV_Cross_NumWorkgroups_1_count.x) + gl_WorkGroupID.x;
+    uint wgLinear = (gl_WorkGroupID.y * 1024u) + gl_WorkGroupID.x;
     uint groupIdx = (wgLinear * 2u) + sub;
     uint traceCount = active_args.Load(0);
     bool inRange = (tiles_x > 0u) && (groupIdx < traceCount);
-    uint _1076;
+    uint _1074;
     if (inRange)
     {
-        _1076 = active_trace_tiles.Load(groupIdx * 4 + 0);
+        _1074 = active_trace_tiles.Load(groupIdx * 4 + 0);
     }
     else
     {
-        _1076 = 0u;
+        _1074 = 0u;
     }
-    uint probe_idx = _1076;
+    uint probe_idx = _1074;
     if (lane == 0u)
     {
         if (inRange)
@@ -641,17 +636,17 @@ void comp_main()
             float cd = depth_atlas.Load(int3(int2(centerTexel), 0)).x;
             float2 en = normal_atlas.Load(int3(int2(centerTexel), 0)).xy;
             float2 param = en;
-            float3 _1132 = octDecode(param);
-            float3 pn = _1132;
-            bool3 _1141 = (abs(pn.y) < 0.999000012874603271484375f).xxx;
-            float3 tup = float3(_1141.x ? float3(0.0f, 1.0f, 0.0f).x : float3(1.0f, 0.0f, 0.0f).x, _1141.y ? float3(0.0f, 1.0f, 0.0f).y : float3(1.0f, 0.0f, 0.0f).y, _1141.z ? float3(0.0f, 1.0f, 0.0f).z : float3(1.0f, 0.0f, 0.0f).z);
+            float3 _1130 = octDecode(param);
+            float3 pn = _1130;
+            bool3 _1139 = (abs(pn.y) < 0.999000012874603271484375f).xxx;
+            float3 tup = float3(_1139.x ? float3(0.0f, 1.0f, 0.0f).x : float3(1.0f, 0.0f, 0.0f).x, _1139.y ? float3(0.0f, 1.0f, 0.0f).y : float3(1.0f, 0.0f, 0.0f).y, _1139.z ? float3(0.0f, 1.0f, 0.0f).z : float3(1.0f, 0.0f, 0.0f).z);
             float3 ttan = normalize(cross(tup, pn));
             float3 tbit = cross(pn, ttan);
             uint tvW = probe_idx >> 5u;
             uint tvB = 1u << (probe_idx & 31u);
-            uint _1167;
-            tile_valid.InterlockedOr(tvW * 4 + 0, 0u, _1167);
-            bool wasV = (_1167 & tvB) != 0u;
+            uint _1165;
+            tile_valid.InterlockedOr(tvW * 4 + 0, 0u, _1165);
+            bool wasV = (_1165 & tvB) != 0u;
             s_rpMeta[sub] = float4(en, cd, float(wasV));
             s_rpNormal[sub] = pn;
             s_rpTan[sub] = ttan;
@@ -668,38 +663,38 @@ void comp_main()
     GroupMemoryBarrierWithGroupSync();
     uint rays = irp_params.rays_per_probe;
     float centerDepth = s_rpMeta[sub].z;
-    bool _1223 = inRange && (centerDepth > 0.0f);
-    bool _1229;
-    if (_1223)
+    bool _1221 = inRange && (centerDepth > 0.0f);
+    bool _1227;
+    if (_1221)
     {
-        _1229 = !isinf(centerDepth);
+        _1227 = !isinf(centerDepth);
     }
     else
     {
-        _1229 = _1223;
+        _1227 = _1221;
     }
-    bool activeTrace = _1229;
+    bool activeTrace = _1227;
     float3 laneRad = 0.0f.xxx;
     uint laneCur = 0u;
     uint laneMeas = 0u;
     if (activeTrace)
     {
-        uint _1237;
-        scgo.GetDimensions(_1237);
-        _1237 = (_1237 - 0) / 4;
-        SCGridParams _1240;
-        if (int(_1237) >= 16)
+        uint _1235;
+        scgo.GetDimensions(_1235);
+        _1235 = (_1235 - 0) / 4;
+        SCGridParams _1238;
+        if (int(_1235) >= 16)
         {
             uint4 param_1 = uint4(s_scResHdr[0], s_scResHdr[1], s_scResHdr[2], s_scResHdr[3]);
             uint4 param_2 = uint4(s_scResHdr[4], s_scResHdr[5], s_scResHdr[6], s_scResHdr[7]);
             uint4 param_3 = uint4(s_scResHdr[8], s_scResHdr[9], s_scResHdr[10], s_scResHdr[11]);
-            _1240 = scGridDecode(param_1, param_2, param_3);
+            _1238 = scGridDecode(param_1, param_2, param_3);
         }
         else
         {
-            _1240 = _1279;
+            _1238 = _1277;
         }
-        SCGridParams scGrid = _1240;
+        SCGridParams scGrid = _1238;
         float3 probe_normal = s_rpNormal[sub];
         float3 tileTangent = s_rpTan[sub];
         float3 tileBitangent = s_rpBitan[sub];
@@ -707,11 +702,11 @@ void comp_main()
         uint ptPage = max(irp_params.sc_params.page_size, 1u);
         float hitBand = max(irp_params.hit_band, 0.1500000059604644775390625f);
         SurfaceCacheCard rawCard;
-        SurfaceCacheCard _1510;
+        SurfaceCacheCard _1508;
         float3 param_19;
         float param_20;
         SurfaceCacheCard rawCard_1;
-        SurfaceCacheCard _1695;
+        SurfaceCacheCard _1693;
         float3 param_31;
         float param_32;
         for (uint r = lane; r < rays; r += 32u)
@@ -761,27 +756,27 @@ void comp_main()
                             {
                                 continue;
                             }
-                            SurfaceCacheCard _1477;
-                            _1477.center = asfloat(cards.Load4(ci * 64 + 0));
-                            _1477.extent = asfloat(cards.Load4(ci * 64 + 16));
-                            _1477.axis_direction = cards.Load(ci * 64 + 32);
-                            _1477.resolution = cards.Load(ci * 64 + 36);
-                            _1477.atlas_offset_x = cards.Load(ci * 64 + 40);
-                            _1477.atlas_offset_y = cards.Load(ci * 64 + 44);
-                            _1477.mesh_instance_id = cards.Load(ci * 64 + 48);
-                            _1477.static_mesh_slot = cards.Load(ci * 64 + 52);
-                            _1477.flags = cards.Load(ci * 64 + 56);
-                            _1477.page_card = cards.Load(ci * 64 + 60);
-                            rawCard.center = _1477.center;
-                            rawCard.extent = _1477.extent;
-                            rawCard.axis_direction = _1477.axis_direction;
-                            rawCard.resolution = _1477.resolution;
-                            rawCard.atlas_offset_x = _1477.atlas_offset_x;
-                            rawCard.atlas_offset_y = _1477.atlas_offset_y;
-                            rawCard.mesh_instance_id = _1477.mesh_instance_id;
-                            rawCard.static_mesh_slot = _1477.static_mesh_slot;
-                            rawCard.flags = _1477.flags;
-                            rawCard.page_card = _1477.page_card;
+                            SurfaceCacheCard _1475;
+                            _1475.center = asfloat(cards.Load4(ci * 64 + 0));
+                            _1475.extent = asfloat(cards.Load4(ci * 64 + 16));
+                            _1475.axis_direction = cards.Load(ci * 64 + 32);
+                            _1475.resolution = cards.Load(ci * 64 + 36);
+                            _1475.atlas_offset_x = cards.Load(ci * 64 + 40);
+                            _1475.atlas_offset_y = cards.Load(ci * 64 + 44);
+                            _1475.mesh_instance_id = cards.Load(ci * 64 + 48);
+                            _1475.static_mesh_slot = cards.Load(ci * 64 + 52);
+                            _1475.flags = cards.Load(ci * 64 + 56);
+                            _1475.page_card = cards.Load(ci * 64 + 60);
+                            rawCard.center = _1475.center;
+                            rawCard.extent = _1475.extent;
+                            rawCard.axis_direction = _1475.axis_direction;
+                            rawCard.resolution = _1475.resolution;
+                            rawCard.atlas_offset_x = _1475.atlas_offset_x;
+                            rawCard.atlas_offset_y = _1475.atlas_offset_y;
+                            rawCard.mesh_instance_id = _1475.mesh_instance_id;
+                            rawCard.static_mesh_slot = _1475.static_mesh_slot;
+                            rawCard.flags = _1475.flags;
+                            rawCard.page_card = _1475.page_card;
                             SurfaceCacheCard param_9 = rawCard;
                             if (dot(scCardFaceNormal(param_9), -tileRayDir) >= 0.0f)
                             {
@@ -793,23 +788,23 @@ void comp_main()
                                 bool param_11 = true;
                                 uint param_12 = pageTable.Load(ci * 4 + 0);
                                 uint param_13 = ptPage;
-                                SurfaceCacheCard _1526 = scResolveCardOrigin(param_10, param_11, param_12, param_13);
-                                _1510 = _1526;
+                                SurfaceCacheCard _1524 = scResolveCardOrigin(param_10, param_11, param_12, param_13);
+                                _1508 = _1524;
                             }
                             else
                             {
-                                _1510 = rawCard;
+                                _1508 = rawCard;
                             }
-                            SurfaceCacheCard card = _1510;
+                            SurfaceCacheCard card = _1508;
                             SurfaceCacheCard param_14 = card;
                             float3 param_15 = hit_pos;
                             float3 param_16 = -tileRayDir;
                             float param_17 = hitBand;
                             float3 param_18 = 0.0f.xxx;
-                            bool _1545 = scQueryCardCandidate(param_14, param_15, param_16, param_17, depth_atlas, prev_lighting, param_18, param_19, param_20);
+                            bool _1543 = scQueryCardCandidate(param_14, param_15, param_16, param_17, depth_atlas, prev_lighting, param_18, param_19, param_20);
                             float3 cand = param_19;
                             float key = param_20;
-                            if (_1545)
+                            if (_1543)
                             {
                                 if (key < bestKey)
                                 {
@@ -827,79 +822,79 @@ void comp_main()
                     {
                         float3 mn = asfloat(lookups.Load4(li * 48 + 0)).xyz;
                         float3 mx = asfloat(lookups.Load4(li * 48 + 16)).xyz;
-                        bool _1592 = hit_pos.x < mn.x;
-                        bool _1601;
-                        if (!_1592)
+                        bool _1590 = hit_pos.x < mn.x;
+                        bool _1599;
+                        if (!_1590)
                         {
-                            _1601 = hit_pos.x > mx.x;
+                            _1599 = hit_pos.x > mx.x;
                         }
                         else
                         {
-                            _1601 = _1592;
+                            _1599 = _1590;
                         }
-                        bool _1610;
-                        if (!_1601)
+                        bool _1608;
+                        if (!_1599)
                         {
-                            _1610 = hit_pos.y < mn.y;
+                            _1608 = hit_pos.y < mn.y;
                         }
                         else
                         {
-                            _1610 = _1601;
+                            _1608 = _1599;
                         }
-                        bool _1619;
-                        if (!_1610)
+                        bool _1617;
+                        if (!_1608)
                         {
-                            _1619 = hit_pos.y > mx.y;
+                            _1617 = hit_pos.y > mx.y;
                         }
                         else
                         {
-                            _1619 = _1610;
+                            _1617 = _1608;
                         }
-                        bool _1628;
-                        if (!_1619)
+                        bool _1626;
+                        if (!_1617)
                         {
-                            _1628 = hit_pos.z < mn.z;
+                            _1626 = hit_pos.z < mn.z;
                         }
                         else
                         {
-                            _1628 = _1619;
+                            _1626 = _1617;
                         }
-                        bool _1637;
-                        if (!_1628)
+                        bool _1635;
+                        if (!_1626)
                         {
-                            _1637 = hit_pos.z > mx.z;
+                            _1635 = hit_pos.z > mx.z;
                         }
                         else
                         {
-                            _1637 = _1628;
+                            _1635 = _1626;
                         }
-                        if (_1637)
+                        if (_1635)
                         {
                             continue;
                         }
                         for (uint ci_1 = lookups.Load(li * 48 + 32); ci_1 < (lookups.Load(li * 48 + 32) + lookups.Load(li * 48 + 36)); ci_1++)
                         {
-                            SurfaceCacheCard _1662;
-                            _1662.center = asfloat(cards.Load4(ci_1 * 64 + 0));
-                            _1662.extent = asfloat(cards.Load4(ci_1 * 64 + 16));
-                            _1662.axis_direction = cards.Load(ci_1 * 64 + 32);
-                            _1662.resolution = cards.Load(ci_1 * 64 + 36);
-                            _1662.atlas_offset_x = cards.Load(ci_1 * 64 + 40);
-                            _1662.atlas_offset_y = cards.Load(ci_1 * 64 + 44);
-                            _1662.mesh_instance_id = cards.Load(ci_1 * 64 + 48);
-                            _1662.static_mesh_slot = cards.Load(ci_1 * 64 + 52);
-                            _1662.flags = cards.Load(ci_1 * 64 + 56);
-                            _1662.page_card = cards.Load(ci_1 * 64 + 60);
-                            rawCard_1.center = _1662.center;
-                            rawCard_1.extent = _1662.extent;
-                            rawCard_1.axis_direction = _1662.axis_direction;
-                            rawCard_1.resolution = _1662.resolution;
-                            rawCard_1.atlas_offset_x = _1662.atlas_offset_x;
-                            rawCard_1.atlas_offset_y = _1662.atlas_offset_y;
-                            rawCard_1.mesh_instance_id = _1662.mesh_instance_id;
-                            rawCard_1.static_mesh_slot = _1662.static_mesh_slot;
-                            rawCard_1.flags = _1662.flags;
-                            rawCard_1.page_card = _1662.page_card;
+                            SurfaceCacheCard _1660;
+                            _1660.center = asfloat(cards.Load4(ci_1 * 64 + 0));
+                            _1660.extent = asfloat(cards.Load4(ci_1 * 64 + 16));
+                            _1660.axis_direction = cards.Load(ci_1 * 64 + 32);
+                            _1660.resolution = cards.Load(ci_1 * 64 + 36);
+                            _1660.atlas_offset_x = cards.Load(ci_1 * 64 + 40);
+                            _1660.atlas_offset_y = cards.Load(ci_1 * 64 + 44);
+                            _1660.mesh_instance_id = cards.Load(ci_1 * 64 + 48);
+                            _1660.static_mesh_slot = cards.Load(ci_1 * 64 + 52);
+                            _1660.flags = cards.Load(ci_1 * 64 + 56);
+                            _1660.page_card = cards.Load(ci_1 * 64 + 60);
+                            rawCard_1.center = _1660.center;
+                            rawCard_1.extent = _1660.extent;
+                            rawCard_1.axis_direction = _1660.axis_direction;
+                            rawCard_1.resolution = _1660.resolution;
+                            rawCard_1.atlas_offset_x = _1660.atlas_offset_x;
+                            rawCard_1.atlas_offset_y = _1660.atlas_offset_y;
+                            rawCard_1.mesh_instance_id = _1660.mesh_instance_id;
+                            rawCard_1.static_mesh_slot = _1660.static_mesh_slot;
+                            rawCard_1.flags = _1660.flags;
+                            rawCard_1.page_card = _1660.page_card;
                             SurfaceCacheCard param_21 = rawCard_1;
                             if (dot(scCardFaceNormal(param_21), -tileRayDir) >= 0.0f)
                             {
@@ -911,23 +906,23 @@ void comp_main()
                                 bool param_23 = true;
                                 uint param_24 = pageTable.Load(ci_1 * 4 + 0);
                                 uint param_25 = ptPage;
-                                SurfaceCacheCard _1707 = scResolveCardOrigin(param_22, param_23, param_24, param_25);
-                                _1695 = _1707;
+                                SurfaceCacheCard _1705 = scResolveCardOrigin(param_22, param_23, param_24, param_25);
+                                _1693 = _1705;
                             }
                             else
                             {
-                                _1695 = rawCard_1;
+                                _1693 = rawCard_1;
                             }
-                            SurfaceCacheCard card_1 = _1695;
+                            SurfaceCacheCard card_1 = _1693;
                             SurfaceCacheCard param_26 = card_1;
                             float3 param_27 = hit_pos;
                             float3 param_28 = -tileRayDir;
                             float param_29 = hitBand;
                             float3 param_30 = 0.0f.xxx;
-                            bool _1725 = scQueryCardCandidate(param_26, param_27, param_28, param_29, depth_atlas, prev_lighting, param_30, param_31, param_32);
+                            bool _1723 = scQueryCardCandidate(param_26, param_27, param_28, param_29, depth_atlas, prev_lighting, param_30, param_31, param_32);
                             float3 cand_1 = param_31;
                             float key_1 = param_32;
-                            if (_1725)
+                            if (_1723)
                             {
                                 if (key_1 < bestKey)
                                 {
@@ -996,24 +991,24 @@ void comp_main()
         }
         if (currentEstimateValid)
         {
-            uint _1906;
-            tile_valid.InterlockedOr(tvWord * 4 + 0, tvBit, _1906);
+            uint _1904;
+            tile_valid.InterlockedOr(tvWord * 4 + 0, tvBit, _1904);
         }
         else
         {
-            bool _1914;
+            bool _1912;
             if (tileWasValid)
             {
-                _1914 = irp_params.temporal_weight <= 0.0f;
+                _1912 = irp_params.temporal_weight <= 0.0f;
             }
             else
             {
-                _1914 = tileWasValid;
+                _1912 = tileWasValid;
             }
-            if (_1914)
+            if (_1912)
             {
-                uint _1921;
-                tile_valid.InterlockedAnd(tvWord * 4 + 0, ~tvBit, _1921);
+                uint _1919;
+                tile_valid.InterlockedAnd(tvWord * 4 + 0, ~tvBit, _1919);
             }
         }
         if ((((irp_params.tile_growth_cap > 0.0f) && currentEstimateValid) && tileWasValid) && hasHistory)
@@ -1051,10 +1046,10 @@ void comp_main()
         }
         tile_grid[int2(int(px_1), int(py_1))] = float4(tileValue, tileValid);
         uint foundCard = 4095u;
-        uint _2023;
-        tile_owners.GetDimensions(_2023);
-        _2023 = (_2023 - 0) / 4;
-        if (probe_idx < uint(int(_2023)))
+        uint _2021;
+        tile_owners.GetDimensions(_2021);
+        _2021 = (_2021 - 0) / 4;
+        if (probe_idx < uint(int(_2021)))
         {
             uint ownerCard = tile_owners.Load(probe_idx * 4 + 0);
             if (ownerCard < irp_params.card_count)

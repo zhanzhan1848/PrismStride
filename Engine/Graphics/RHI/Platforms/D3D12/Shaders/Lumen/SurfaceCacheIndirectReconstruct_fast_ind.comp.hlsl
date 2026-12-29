@@ -37,11 +37,6 @@ cbuffer IndirectResolveParamsBlock : register(b0, space0)
 
 ByteAddressBuffer active_args : register(t8, space0);
 ByteAddressBuffer owned_tiles : register(t7, space0);
-cbuffer SPIRV_Cross_NumWorkgroups
-{
-    uint3 SPIRV_Cross_NumWorkgroups_1_count : packoffset(c0);
-};
-
 Texture2D<float4> tile_grid : register(t4, space0);
 Texture2D<float4> tile_aux : register(t5, space0);
 RWTexture2D<float4> indirect_out : register(u6, space0);
@@ -85,7 +80,7 @@ void comp_main()
     uint tilesX = A / T;
     if (T == 8u)
     {
-        uint wgLinear = (gl_WorkGroupID.y * SPIRV_Cross_NumWorkgroups_1_count.x) + gl_WorkGroupID.x;
+        uint wgLinear = (gl_WorkGroupID.y * 1024u) + gl_WorkGroupID.x;
         if (wgLinear >= active_args.Load(8))
         {
             return;
@@ -101,23 +96,23 @@ void comp_main()
             sReconGrid[lane] = tile_grid.Load(int3(ti, 0));
             float4 aux = tile_aux.Load(int3(ti, 0));
             float2 param = aux.xy;
-            float3 _211 = octDecode(param);
-            sReconNorm[lane] = _211;
+            float3 _209 = octDecode(param);
+            sReconNorm[lane] = _209;
             sReconDepth[lane] = aux.z;
             sReconCard[lane] = uint(round(aux.w));
         }
         GroupMemoryBarrierWithGroupSync();
-        bool _236 = texel.x >= A;
-        bool _244;
-        if (!_236)
+        bool _234 = texel.x >= A;
+        bool _242;
+        if (!_234)
         {
-            _244 = texel.y >= A;
+            _242 = texel.y >= A;
         }
         else
         {
-            _244 = _236;
+            _242 = _234;
         }
-        if (_244)
+        if (_242)
         {
             return;
         }
@@ -134,24 +129,24 @@ void comp_main()
         float4 b = sReconGrid[id10];
         float4 c = sReconGrid[id01];
         float4 d = sReconGrid[id11];
-        float4 _322 = float4(a.w, b.w, c.w, d.w);
-        if (all(bool4(_322.x <= 0.0f.xxxx.x, _322.y <= 0.0f.xxxx.y, _322.z <= 0.0f.xxxx.z, _322.w <= 0.0f.xxxx.w)))
+        float4 _320 = float4(a.w, b.w, c.w, d.w);
+        if (all(bool4(_320.x <= 0.0f.xxxx.x, _320.y <= 0.0f.xxxx.y, _320.z <= 0.0f.xxxx.z, _320.w <= 0.0f.xxxx.w)))
         {
             indirect_out[int2(texel)] = 0.0f.xxxx;
             return;
         }
         float ownDepth = depth_atlas.Load(int3(int2(texel), 0)).x;
         float2 param_1 = normal_atlas.Load(int3(int2(texel), 0)).xy;
-        float3 _351 = octDecode(param_1);
-        float3 ownN = _351;
+        float3 _349 = octDecode(param_1);
+        float3 ownN = _349;
         uint ownCard = sReconCard[4];
         float maxDepthDiff = 2.0f * max(irp_params.hit_band, 0.300000011920928955078125f);
         float wsum = 0.0f;
         float3 incident = 0.0f.xxx;
-        uint _375[4] = { id00, id10, id01, id11 };
-        uint ids[4] = _375;
-        float _403[4] = { (1.0f - f.x) * (1.0f - f.y), f.x * (1.0f - f.y), (1.0f - f.x) * f.y, f.x * f.y };
-        float ws[4] = _403;
+        uint _373[4] = { id00, id10, id01, id11 };
+        uint ids[4] = _373;
+        float _401[4] = { (1.0f - f.x) * (1.0f - f.y), f.x * (1.0f - f.y), (1.0f - f.x) * f.y, f.x * f.y };
+        float ws[4] = _401;
         for (int k = 0; k < 4; k++)
         {
             float w = ws[k];
@@ -191,17 +186,17 @@ void comp_main()
         indirect_out[int2(texel)] = float4(outRadiance, outValid);
         return;
     }
-    bool _509 = texel.x >= A;
-    bool _517;
-    if (!_509)
+    bool _507 = texel.x >= A;
+    bool _515;
+    if (!_507)
     {
-        _517 = texel.y >= A;
+        _515 = texel.y >= A;
     }
     else
     {
-        _517 = _509;
+        _515 = _507;
     }
-    if (_517)
+    if (_515)
     {
         return;
     }
@@ -215,8 +210,8 @@ void comp_main()
     float4 b_1 = tile_grid.Load(int3(int2(hiTap.x, loTap.y), 0));
     float4 c_1 = tile_grid.Load(int3(int2(loTap.x, hiTap.y), 0));
     float4 d_1 = tile_grid.Load(int3(hiTap, 0));
-    float4 _586 = float4(a_1.w, b_1.w, c_1.w, d_1.w);
-    if (all(bool4(_586.x <= 0.0f.xxxx.x, _586.y <= 0.0f.xxxx.y, _586.z <= 0.0f.xxxx.z, _586.w <= 0.0f.xxxx.w)))
+    float4 _584 = float4(a_1.w, b_1.w, c_1.w, d_1.w);
+    if (all(bool4(_584.x <= 0.0f.xxxx.x, _584.y <= 0.0f.xxxx.y, _584.z <= 0.0f.xxxx.z, _584.w <= 0.0f.xxxx.w)))
     {
         indirect_out[int2(texel)] = 0.0f.xxxx;
         return;
@@ -224,16 +219,16 @@ void comp_main()
     float ownDepth_1 = depth_atlas.Load(int3(int2(texel), 0)).x;
     float2 ownEnc = normal_atlas.Load(int3(int2(texel), 0)).xy;
     float2 param_2 = ownEnc;
-    float3 _610 = octDecode(param_2);
-    float3 ownN_1 = _610;
+    float3 _608 = octDecode(param_2);
+    float3 ownN_1 = _608;
     uint2 ownTile = texel / T.xx;
     float4 ownAux = tile_aux.Load(int3(int2(ownTile), 0));
     uint ownCard_1 = uint(round(ownAux.w));
     float wsum_1 = 0.0f;
     float3 incident_1 = 0.0f.xxx;
-    float _659;
-    float _671;
-    float4 _690;
+    float _657;
+    float _669;
+    float4 _688;
     for (int dy = 0; dy < 2; dy++)
     {
         for (int dx = 0; dx < 2; dx++)
@@ -241,36 +236,36 @@ void comp_main()
             int2 ti_1 = clamp(i0_1 + int2(dx, dy), int2(0, 0), int(tilesX - 1u).xx);
             if (dx == 0)
             {
-                _659 = 1.0f - f_1.x;
+                _657 = 1.0f - f_1.x;
             }
             else
             {
-                _659 = f_1.x;
+                _657 = f_1.x;
             }
             if (dy == 0)
             {
-                _671 = 1.0f - f_1.y;
+                _669 = 1.0f - f_1.y;
             }
             else
             {
-                _671 = f_1.y;
+                _669 = f_1.y;
             }
-            float w_1 = _659 * _671;
+            float w_1 = _657 * _669;
             if (w_1 <= 0.0f)
             {
                 continue;
             }
             if (dy == 0)
             {
-                bool4 _697 = (dx == 0).xxxx;
-                _690 = float4(_697.x ? a_1.x : b_1.x, _697.y ? a_1.y : b_1.y, _697.z ? a_1.z : b_1.z, _697.w ? a_1.w : b_1.w);
+                bool4 _695 = (dx == 0).xxxx;
+                _688 = float4(_695.x ? a_1.x : b_1.x, _695.y ? a_1.y : b_1.y, _695.z ? a_1.z : b_1.z, _695.w ? a_1.w : b_1.w);
             }
             else
             {
-                bool4 _704 = (dx == 0).xxxx;
-                _690 = float4(_704.x ? c_1.x : d_1.x, _704.y ? c_1.y : d_1.y, _704.z ? c_1.z : d_1.z, _704.w ? c_1.w : d_1.w);
+                bool4 _702 = (dx == 0).xxxx;
+                _688 = float4(_702.x ? c_1.x : d_1.x, _702.y ? c_1.y : d_1.y, _702.z ? c_1.z : d_1.z, _702.w ? c_1.w : d_1.w);
             }
-            float4 grid_1 = _690;
+            float4 grid_1 = _688;
             if (grid_1.w <= 0.0f)
             {
                 continue;
@@ -282,8 +277,8 @@ void comp_main()
                 continue;
             }
             float2 param_3 = aux_1.xy;
-            float3 _732 = octDecode(param_3);
-            float3 tapN = _732;
+            float3 _730 = octDecode(param_3);
+            float3 tapN = _730;
             if (dot(tapN, ownN_1) < 0.699999988079071044921875f)
             {
                 continue;

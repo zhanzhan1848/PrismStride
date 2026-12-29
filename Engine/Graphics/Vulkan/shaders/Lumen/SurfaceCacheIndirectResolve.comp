@@ -540,7 +540,10 @@ void surface_cache_indirect_resolve()
     const uint totalTiles = tiles_x * tiles_x;
     const uint stride = max(irp.params.refresh_stride, 1u);
     const uint phase = (stride > 1u) ? irp.params.refresh_phase : 0u;
-    const uint wgLinear = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    // Dispatch uses gx = min(totalWGs, 1024u); when totalWGs <= 1024, y == 0.
+    // Avoid gl_NumWorkGroups because SPIRV-Cross synthesizes an unbound cb0
+    // (SPIRV_Cross_NumWorkgroups) on D3D12.
+    const uint wgLinear = gl_WorkGroupID.y * 1024u + gl_WorkGroupID.x;
     const uint groupIdx = wgLinear * 2u + sub;
 #ifdef SC_ACTIVE_TILE_INDIRECT
     const uint traceCount = active_args.counts.x;

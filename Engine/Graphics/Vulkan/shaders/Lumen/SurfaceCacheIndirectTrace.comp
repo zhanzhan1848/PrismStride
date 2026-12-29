@@ -267,7 +267,10 @@ void surface_cache_indirect_trace()
 {
     const uint lane = gl_LocalInvocationID.x;   // 0..31 ray lane
     const uint sub  = gl_LocalInvocationID.y;   // 0..1 active tile in WG
-    const uint wgLinear = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    // Dispatch uses gx = min(totalWGs, 1024u); when totalWGs <= 1024, y == 0.
+    // Avoid gl_NumWorkGroups because SPIRV-Cross synthesizes an unbound cb0
+    // (SPIRV_Cross_NumWorkgroups) on D3D12.
+    const uint wgLinear = gl_WorkGroupID.y * 1024u + gl_WorkGroupID.x;
     const uint activeIdx = wgLinear * 2u + sub;
     const uint stride = max(itp.params.refresh_stride, 1u);
     const uint phase = (stride > 1u) ? itp.params.refresh_phase : 0u;

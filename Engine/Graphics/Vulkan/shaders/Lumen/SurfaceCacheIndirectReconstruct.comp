@@ -96,7 +96,9 @@ void surface_cache_indirect_reconstruct()
 #ifdef PRIMAL_SC_FAST_RESOLVE
     if (T == 8u) {
 #ifdef SC_ACTIVE_TILE_INDIRECT
-        const uint wgLinear = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+        // recon_args uses rGx = min(ownedCount, 1024u); avoid gl_NumWorkGroups
+        // (synthesizes unbound SPIRV_Cross_NumWorkgroups cb1 on D3D12).
+        const uint wgLinear = gl_WorkGroupID.y * 1024u + gl_WorkGroupID.x;
         if (wgLinear >= active_args.counts.z) return;
         const uint tileIdx = owned_tiles.data[wgLinear];
         const ivec2 wgTile = ivec2(int(tileIdx % tilesX), int(tileIdx / tilesX));

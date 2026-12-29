@@ -37,8 +37,8 @@ internal sealed class EditorModelMaterials(INativeEngineBridgeLike bridge) : IDi
 
     internal static EditorModelMaterials? Prepare(INativeEngineBridgeLike bridge, Scene scene, Func<AssetInfo, string?> resolve)
     {
-        if (Environment.GetEnvironmentVariable("PRIMAL_MODEL_MATERIALS") != "1") return null;
-
+        var legacySlots = Environment.GetEnvironmentVariable("PRIMAL_MODEL_MATERIALS") == "1";
+        var visited = new HashSet<AssetGuid>();
         EditorModelMaterials? plan = null;
         ModelTexturePackage? cook = null;
         var manual = new HashSet<AssetGuid>();
@@ -54,11 +54,12 @@ internal sealed class EditorModelMaterials(INativeEngineBridgeLike bridge) : IDi
                         if (guid.Value != Guid.Empty) manual.Add(guid);
                     continue;
                 }
-                if (mesh.MeshGuid.Value == Guid.Empty || plan?._models.ContainsKey(mesh.MeshGuid) == true)
+                if (mesh.MeshGuid.Value == Guid.Empty || !visited.Add(mesh.MeshGuid))
                     continue;
                 var info = AssetRegistry.GetByGuid(mesh.MeshGuid.Value);
                 if (info == null || !info.FullPath.EndsWith(".model.json", StringComparison.OrdinalIgnoreCase))
                     continue;
+                if (!ModelSidecar.UseSlots(info.FullPath)) continue;
                 var cooked = resolve(info);
                 if (string.IsNullOrEmpty(cooked))
                     throw new InvalidDataException($"Missing cooked geometry for {info.FullPath}");
@@ -69,7 +70,7 @@ internal sealed class EditorModelMaterials(INativeEngineBridgeLike bridge) : IDi
             var rows = plan?._models.Values.SelectMany(model => model.Rows).ToArray() ?? [];
             // Keep incremental edits on the ordinary path while all overrides
             // plus the Play character still fit without a reservation.
-            if (rows.Length == 0 && manual.Count < DefaultUsableLayers)
+            if (rows.Length == 0 && (!legacySlots || manual.Count < DefaultUsableLayers))
             {
                 plan?.Dispose();
                 return null;

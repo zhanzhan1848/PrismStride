@@ -248,11 +248,13 @@ namespace prism::tools {
 		content::ModelSurfaceMaterial surface;
 	};
 
+	struct ImportedScene;
 	struct scene
 	{
 		std::string								name;
 		utl::vector<lod_group>					lod_groups;
 		utl::vector<material>					materials;
+		ImportedScene*                          authored{};
 	};
 
 	struct geometry_import_settings

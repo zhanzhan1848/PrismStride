@@ -384,19 +384,33 @@ void GPUDrivenDrawPipeline::DestroyPipelineResources() {
     resolve_slot_ = 0;
 }
 
+std::array<rhi::ResourceHandle, 3> GPUDrivenDrawPipeline::TextureArrays(u32 pages) const {
+    return {pages & 1 ? extra_arrays_[0] : albedo_texture_array_,
+            pages & 2 ? extra_arrays_[1] : normal_texture_array_,
+            pages & 4 ? extra_arrays_[2] : orm_texture_array_};
+}
+
+void GPUDrivenDrawPipeline::ReleaseEditorArrays() {
+    for (auto texture : {editor_albedo_array_, editor_normal_array_, editor_orm_array_,
+                         extra_arrays_[0], extra_arrays_[1], extra_arrays_[2]})
+        if (texture != rhi::handles::INVALID_RESOURCE) device_->DestroyTexture(texture);
+    editor_albedo_array_ = editor_normal_array_ = editor_orm_array_ = rhi::handles::INVALID_RESOURCE;
+    extra_arrays_.fill(rhi::handles::INVALID_RESOURCE);
+    paged_materials_ = false;
+}
+
 void GPUDrivenDrawPipeline::ReleaseMaterialBindings() {
     if (editor_material_buffer_ != rhi::handles::INVALID_RESOURCE)
         device_->DestroyBuffer(editor_material_buffer_);
     editor_material_buffer_ = global_material_data_buffer_ = rhi::handles::INVALID_RESOURCE;
     placeholder_textures_layout_done_ = false;
     auto& defaults = material_defaults_;
-    for (auto texture : {defaults.albedo, defaults.normal, defaults.orm,
-                         editor_albedo_array_, editor_normal_array_, editor_orm_array_}) {
+    ReleaseEditorArrays();
+    for (auto texture : {defaults.albedo, defaults.normal, defaults.orm}) {
         if (texture != rhi::handles::INVALID_RESOURCE) device_->DestroyTexture(texture);
     }
     if (defaults.sampler != rhi::handles::INVALID_SAMPLER)
         device_->DestroySampler(defaults.sampler);
-    editor_albedo_array_ = editor_normal_array_ = editor_orm_array_ = rhi::handles::INVALID_RESOURCE;
     editor_array_layers_.fill(32);
     content_layers_reserved_ = false;
     defaults = {};
@@ -847,9 +861,7 @@ bool GPUDrivenDrawPipeline::BeginWorldMaterials(const std::array<u32, 3>& counts
 
     // Called only before the first injection or after the old world's GPU
     // drain and proxy removal. Content IDs are not reused across reloads.
-    for (auto texture : {editor_albedo_array_, editor_normal_array_, editor_orm_array_})
-        if (texture != rhi::handles::INVALID_RESOURCE) device_->DestroyTexture(texture);
-    editor_albedo_array_ = editor_normal_array_ = editor_orm_array_ = rhi::handles::INVALID_RESOURCE;
+    ReleaseEditorArrays();
     const auto& defaults = material_defaults_;
     SetTextureArrays(defaults.albedo, defaults.normal, defaults.orm, defaults.sampler);
     placeholder_textures_layout_done_ = false;
@@ -866,6 +878,13 @@ bool GPUDrivenDrawPipeline::BeginWorldMaterials(const std::array<u32, 3>& counts
     if (counts == std::array<u32, 3>{}) return true;
 
     for (size_t i = 0; i < counts.size(); ++i) editor_array_layers_[i] = counts[i] + 1;
+    // Use the portable 256-layer ceiling on the backends that record
+    // bounded draws. Other paths keep their original single binding.
+    const auto api = device_->GetPlatform();
+    if (visibility_config_.player_world_materials &&
+        (api == rhi::RHIPlatform::Metal || api == rhi::RHIPlatform::Vulkan) &&
+        *std::max_element(counts.begin(), counts.end()) > kPageTextures)
+        paged_materials_ = true;
     content_layers_reserved_ = true;
     return true;
 }
@@ -900,6 +919,10 @@ u32 GPUDrivenDrawPipeline::RegisterContentMaterial(const std::array<u32, 3>& tex
         flags |= GPUMaterialRegistry::kMaterialTangentFrameFlag;
 
     // Meshes can share baked textures while retaining independent emission and opacity.
+    auto logicalLayer = [&](u32 material, size_t role) {
+        const u32 layer = editor_material_words_[12 * material + role];
+        return (MaterialPages(material) & (1u << role)) ? layer + kPageTextures : layer;
+    };
     u32 existing = 0;
     std::array<u32, 3> layers{};
     if (resolved) {
@@ -907,19 +930,20 @@ u32 GPUDrivenDrawPipeline::RegisterContentMaterial(const std::array<u32, 3>& tex
             if (content_layers_reserved_ && content_material_textures_[i]) {
                 for (size_t role = 0; role < 3; ++role)
                     if (textureIds[role] != id::invalid_id && (*content_material_textures_[i])[role] == textureIds[role])
-                        layers[role] = editor_material_words_[12 * i + role];
+                        layers[role] = logicalLayer(i, role);
             }
             if (content_material_textures_[i] != textureIds) continue;
             existing = i;
-            if (editor_surfaces_[existing] == surface && editor_material_words_[12 * existing + 11] == flags)
+            // Placement follows texture identity. It is not a material property.
+            const u32 properties = editor_material_words_[12 * existing + 11] & ~(7u << kPageShift);
+            if (editor_surfaces_[existing] == surface && properties == flags)
                 return existing;
         }
     }
     u32 materialId;
     if (existing) {
-        const size_t offset = size_t(existing) * 12;
-        materialId = AppendEditorMaterial(editor_material_words_[offset], editor_material_words_[offset+1],
-                                          editor_material_words_[offset+2], std::move(surface), flags);
+        materialId = AppendEditorMaterial(logicalLayer(existing, 0), logicalLayer(existing, 1),
+                                          logicalLayer(existing, 2), std::move(surface), flags);
     } else {
         materialId = RegisterEditorMaterial(handles[0], handles[1], handles[2], std::move(surface), flags, layers);
     }
@@ -965,24 +989,37 @@ u32 GPUDrivenDrawPipeline::RegisterEditorMaterial(rhi::ResourceHandle albedo_tex
             arr.arraySize = layers;
             return device_->CreateTexture(arr);
         };
-        const rhi::ResourceHandle arrays[] = {createArray(editor_array_layers_[0]),
-                                              createArray(editor_array_layers_[1]),
-                                              createArray(editor_array_layers_[2])};
+        // Keep the original three descriptor bindings per draw. Only the
+        // roles that cross the page boundary allocate a second array.
+        std::array<rhi::ResourceHandle, 6> arrays;
+        arrays.fill(rhi::handles::INVALID_RESOURCE);
+        rhi::ResourceBarrier barriers[6]{};
+        u32 barrierCount = 0;
+        u64 texelBytes = 0;
+        auto allocate = [&](u32 index, u32 layers) {
+            arrays[index] = createArray(layers);
+            if (arrays[index] == rhi::handles::INVALID_RESOURCE) return false;
+            texelBytes += u64(layers) * arr.size.x * arr.size.y * 4;
+            auto& b = barriers[barrierCount++];
+            b.resource = arrays[index];
+            b.beforeState = rhi::ResourceState::Unknown;
+            b.afterState = rhi::ResourceState::ShaderResource;
+            b.subresource = rhi::RHI_ALL_SUBRESOURCES;
+            return true;
+        };
         auto initialize = [&] {
-            rhi::ResourceBarrier barriers[3]{};
-            for (size_t i = 0; i < 3; ++i) {
-                if (arrays[i] == rhi::handles::INVALID_RESOURCE) return false;
-                barriers[i].resource = arrays[i];
-                barriers[i].beforeState = rhi::ResourceState::Unknown;
-                barriers[i].afterState = rhi::ResourceState::ShaderResource;
-                barriers[i].subresource = rhi::RHI_ALL_SUBRESOURCES;
+            for (u32 i = 0; i < 3; ++i) {
+                const auto layers = editor_array_layers_[i];
+                const bool split = HasMaterialPages() && layers > kPageTextures + 1;
+                if (!allocate(i, split ? kPageTextures + 1 : layers)) return false;
+                if (split && !allocate(i + 3, layers - kPageTextures)) return false;
             }
             const auto handle = device_->CreateCommandBuffer(rhi::CommandQueueType::Graphics);
             if (handle == rhi::handles::INVALID_COMMAND_BUFFER) return false;
             auto* cmd = rhi::GetCommandBuffer(handle);
             bool ready = false;
             if (cmd && cmd->Initialize() && cmd->Begin()) {
-                cmd->InsertBarrier(barriers, 3);
+                cmd->InsertBarrier(barriers, barrierCount);
                 rhi::QueueSubmitInfo submit{};
                 submit.cmdBuffer = handle;
                 ready = cmd->End() && device_->Submit(submit);
@@ -998,16 +1035,22 @@ u32 GPUDrivenDrawPipeline::RegisterEditorMaterial(rhi::ResourceHandle albedo_tex
         editor_albedo_array_ = arrays[0];
         editor_normal_array_ = arrays[1];
         editor_orm_array_ = arrays[2];
+        std::copy_n(arrays.begin() + 3, 3, extra_arrays_.begin());
+        PRIMAL_LOG_STREAM(Info, "Render") << "[MaterialArrays] arrays=" << barrierCount << " bytes=" << texelBytes;
         SetTextureArrays(arrays[0], arrays[1], arrays[2], material_defaults_.sampler);
         placeholder_textures_layout_done_ = true;
     }
 
     auto copyLayer = [&](rhi::ResourceHandle source, rhi::ResourceHandle array, u32 role) {
         if (source == rhi::handles::INVALID_RESOURCE || reusedLayers[role]) return true;
-        const u32 layer = editor_next_texture_layer_[role];
+        u32 layer = editor_next_texture_layer_[role];
         if (layer >= editor_array_layers_[role]) {
             PRIMAL_LOG_STREAM(Error, "Render") << "Material array exhausted, role " << role << " layer " << layer;
             return false;
+        }
+        if (HasMaterialPages() && layer > kPageTextures) {
+            layer -= kPageTextures;
+            array = extra_arrays_[role];
         }
         if (!EnsureEditorCopyPipeline()) return false;
         rhi::ResourceHandle layerView = CreateEditorArrayLayerView(array, layer);
@@ -1053,7 +1096,9 @@ u32 GPUDrivenDrawPipeline::RegisterEditorMaterial(rhi::ResourceHandle albedo_tex
     // 仅 PRIMAL_NANITE_DIAG=1 时启用。
     if (const char* diag=std::getenv("PRIMAL_NANITE_DIAG"); diag && diag[0]=='1' &&
         albedo_tex != rhi::handles::INVALID_RESOURCE) {
-        const u32 layer = reusedLayers[0] ? reusedLayers[0] : editor_next_texture_layer_[0];
+        const u32 logical = reusedLayers[0] ? reusedLayers[0] : editor_next_texture_layer_[0];
+        const bool extra = HasMaterialPages() && logical > kPageTextures;
+        const u32 layer = extra ? logical - kPageTextures : logical;
         u32 sw{}, sh{};
         device_->GetTextureSize(albedo_tex, sw, sh);
         rhi::BufferDesc rbDesc{};
@@ -1070,7 +1115,7 @@ u32 GPUDrivenDrawPipeline::RegisterEditorMaterial(rhi::ResourceHandle albedo_tex
             if (cbh2 != rhi::handles::INVALID_COMMAND_BUFFER) {
                 rhi::RHICommandBuffer* cmd2 = rhi::GetCommandBuffer(cbh2);
                 if (cmd2 && cmd2->Initialize() && cmd2->Begin()) {
-                    cmd2->CopyTextureToBuffer(editor_albedo_array_, rb, &rbRegion, 1);
+                    cmd2->CopyTextureToBuffer(extra ? extra_arrays_[0] : editor_albedo_array_, rb, &rbRegion, 1);
                     cmd2->End();
                     rhi::QueueSubmitInfo sub2{};
                     sub2.cmdBuffer = cbh2;
@@ -1110,12 +1155,23 @@ u32 GPUDrivenDrawPipeline::RegisterEditorMaterial(rhi::ResourceHandle albedo_tex
 u32 GPUDrivenDrawPipeline::AppendEditorMaterial(u32 albedo, u32 normal, u32 orm,
                                                 std::shared_ptr<const WorldSurfaceMaterial> surface, u32 flags) {
     constexpr u32 oneBits = std::bit_cast<u32>(1.f);
-    const u32 words[12] = {
+    u32 words[12] = {
         albedo, normal, orm,
         oneBits, oneBits, oneBits,          // albedo_tint = (1,1,1)
         0u, oneBits, oneBits,               // metallic=0, roughness=1, normal_scale=1
         oneBits, oneBits, flags,            // uv_scale=(1,1)
     };
+    // Keep each shader row at 48 bytes. The draw selects pages and the row
+    // stores the corresponding layers, including for shared textures.
+    u8 pages = 0;
+    if (HasMaterialPages()) {
+        for (u32 role = 0; role < 3; ++role) {
+            if (words[role] == u32_invalid_id || words[role] <= kPageTextures) continue;
+            words[role] -= kPageTextures;
+            pages |= 1u << role;
+        }
+        words[11] |= u32(pages) << kPageShift;
+    }
     auto packed = editor_material_words_;
     packed.insert(packed.end(), std::begin(words), std::end(words));
     auto sources = editor_surfaces_;
@@ -1775,7 +1831,7 @@ bool GPUDrivenDrawPipeline::CreatePipelines() {
         if (gpuDrawPipelineDesc.vertexShader != rhi::handles::INVALID_SHADER &&
             gpuDrawPipelineDesc.pixelShader != rhi::handles::INVALID_SHADER) {
             // Create GPU Draw descriptor layout
-            rhi::DescriptorSetLayoutBinding gpuDrawBindings[14];  // Updated to 9 for element buffer
+            rhi::DescriptorSetLayoutBinding gpuDrawBindings[17]{};
             gpuDrawBindings[0].binding = 0;
             gpuDrawBindings[0].descriptorType = rhi::DescriptorType::UniformBufferDynamic;
             gpuDrawBindings[0].descriptorCount = 1;
@@ -1856,7 +1912,16 @@ bool GPUDrivenDrawPipeline::CreatePipelines() {
             gpuDrawBindings[13].stageFlags = rhi::ShaderStage::Pixel;
 
             rhi::DescriptorSetLayoutDesc gpuDrawLayoutDesc{};
-            gpuDrawLayoutDesc.bindingCount = 14;  // Updated from 9 to 14
+            // Metal can address both pages in one draw. Keep the portable
+            // layout for other APIs and split those draws at binding changes.
+            indexed_pages_ = device_->GetPlatform() == rhi::RHIPlatform::Metal;
+            if (indexed_pages_) {
+                for (u32 i = 0; i < 3; ++i) {
+                    gpuDrawBindings[14+i] = gpuDrawBindings[10+i];
+                    gpuDrawBindings[14+i].binding = 14+i;
+                }
+            }
+            gpuDrawLayoutDesc.bindingCount = indexed_pages_ ? 17 : 14;
             gpuDrawLayoutDesc.bindings = gpuDrawBindings;
 
             draw_descriptor_layout_ = device_->CreateDescriptorSetLayout(gpuDrawLayoutDesc);
@@ -3112,14 +3177,16 @@ bool GPUDrivenDrawPipeline::Stage1_ClusterBinning(rhi::RHICommandBuffer* cmd_buf
 }
 
 // Stage 2 and Stage 3 use the same compact-list binding and full scene
-// map. Only the list and command change between draws, never the pass.
+// map. Stage 3 also binds each list's texture pages in the same pass.
+template<class BindPages = decltype([](u32) {})>
 static void DrawAdditionalClusters(rhi::RHIDeviceBase* device, rhi::RHICommandBuffer* cmd,
                                    std::span<const ClusterDrawBatch> batches, rhi::PipelineLayoutHandle layout,
                                    std::span<const rhi::DescriptorSetHandle> sets,
                                    std::span<rhi::WriteDescriptorSet> writes, rhi::DescriptorBufferInfo& list,
-                                   const u32* dynamicOffset = nullptr) {
+                                   const u32* dynamicOffset = nullptr, BindPages bindPages = {}) {
     for (size_t i = 0; i < batches.size(); ++i) {
         const auto& batch = batches[i];
+        bindPages(batch.materialPages);
         list.buffer = batch.visible_cluster_list_buffer;
         for (auto& w : writes) w.dstSet = sets[i];
         device->UpdateDescriptorSets(static_cast<u32>(writes.size()), writes.data());
@@ -3610,9 +3677,10 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
     bindingHash = mixBinding(bindingHash, global_instance_data_buffer_);
     bindingHash = mixBinding(bindingHash, global_element_buffer_);
     bindingHash = mixBinding(bindingHash, global_material_data_buffer_);
-    bindingHash = mixBinding(bindingHash, albedo_texture_array_);
-    bindingHash = mixBinding(bindingHash, normal_texture_array_);
-    bindingHash = mixBinding(bindingHash, orm_texture_array_);
+    const auto textures = TextureArrays(culling_results.first_material_pages);
+    for (auto texture : textures) bindingHash = mixBinding(bindingHash, texture);
+    if (indexed_pages_)
+        for (auto texture : extra_arrays_) bindingHash = mixBinding(bindingHash, texture);
     bindingHash = mixBinding(bindingHash, texture_sampler_);
 
     rhi::ResourceHandle constBuffer = cameraConstBuffer;
@@ -3655,12 +3723,12 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
 
     // 🎨 NEW: Texture arrays and sampler (for fragment shader)
     // Note: DescriptorImageInfo order is sampler, imageView, imageLayout
-    rhi::DescriptorImageInfo albedoTextureInfo{ texture_sampler_, albedo_texture_array_, rhi::ResourceState::ShaderResource };
-    rhi::DescriptorImageInfo normalTextureInfo{ texture_sampler_, normal_texture_array_, rhi::ResourceState::ShaderResource };
-    rhi::DescriptorImageInfo ormTextureInfo{ texture_sampler_, orm_texture_array_, rhi::ResourceState::ShaderResource };
+    rhi::DescriptorImageInfo albedoTextureInfo{ texture_sampler_, textures[0], rhi::ResourceState::ShaderResource };
+    rhi::DescriptorImageInfo normalTextureInfo{ texture_sampler_, textures[1], rhi::ResourceState::ShaderResource };
+    rhi::DescriptorImageInfo ormTextureInfo{ texture_sampler_, textures[2], rhi::ResourceState::ShaderResource };
     rhi::DescriptorImageInfo samplerInfo{ texture_sampler_, rhi::handles::INVALID_RESOURCE, rhi::ResourceState::General };
 
-    rhi::WriteDescriptorSet writes[14];
+    rhi::WriteDescriptorSet writes[17]{};
     writes[0].dstSet = globalDrawDS;
     writes[0].dstBinding = 0;
     writes[0].descriptorCount = 1;
@@ -3749,12 +3817,24 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
     writes[13].descriptorType = rhi::DescriptorType::Sampler;
     writes[13].imageInfo = &samplerInfo;
 
-    // Cache hit: the 13 non-UBO bindings and this page's UBO buffer are unchanged.
-    // A page switch or any of those 13 bindings still rewrites a non-in-flight set.
+    rhi::DescriptorImageInfo extraInfo[3]{};
+    const u32 writeCount = indexed_pages_ ? 17 : 14;
+    if (indexed_pages_) {
+        for (u32 i = 0; i < 3; ++i) {
+            extraInfo[i] = *writes[10+i].imageInfo;
+            if (extra_arrays_[i] != rhi::handles::INVALID_RESOURCE)
+                extraInfo[i].imageView = extra_arrays_[i];
+            writes[14+i] = writes[10+i];
+            writes[14+i].dstBinding = 14+i;
+            writes[14+i].imageInfo = &extraInfo[i];
+        }
+    }
+
+    // A page switch or any changed binding rewrites a non-in-flight set.
     if (!usedDynamic || slice.descriptorWrite) {
         if (!usedDynamic && stage3_dynamic_ubo_)
             stage3_dynamic_ubo_->InvalidateSnapshot(resourceIndex);
-        device_->UpdateDescriptorSets(14, writes);
+        device_->UpdateDescriptorSets(writeCount, writes);
     }
 
     // Bind Pipeline and Descriptor Set
@@ -3801,7 +3881,12 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
 
     cmd_buffer->DrawIndirect(culling_results.indirect_args_buffer, 0, 1);
     DrawAdditionalClusters(device_, cmd_buffer, culling_results.additional_draws, draw_pipeline_layout_,
-                           currentFrame.extra_draw_sets, writes, compactClusterInfo, dynOffsets);
+                           currentFrame.extra_draw_sets, {writes, writeCount}, compactClusterInfo, dynOffsets, [&](u32 pages) {
+        const auto bound = TextureArrays(pages);
+        albedoTextureInfo.imageView = bound[0];
+        normalTextureInfo.imageView = bound[1];
+        ormTextureInfo.imageView = bound[2];
+    });
     if (pageOwner) pageOwner->RecordPageDraw(buffer_index);
     results_.total_draw_calls = 1 + static_cast<u32>(culling_results.additional_draws.size());
 
@@ -5648,7 +5733,16 @@ bool GPUDrivenDrawPipeline::ExecuteReflectionPass(rhi::RHICommandBuffer* cmd_buf
             capacity = static_cast<u32>(std::min<u64>(capacity, bytes / sizeof(Entry)));
         else if (IsBatchingEnabled()) return false;
         if (!capacity || (!IsBatchingEnabled() && capacity < visible.size())) return false;
-        const u32 count = static_cast<u32>(std::min<size_t>(capacity, visible.size() - offset));
+        u32 count = static_cast<u32>(std::min<size_t>(capacity, visible.size() - offset));
+        if (count && HasMaterialPages()) {
+            // Reflection reads only the albedo array.
+            const auto first = visible.begin() + offset;
+            const u32 albedoPage = MaterialPages(first->material) & 1u;
+            count = static_cast<u32>(std::find_if(first + 1, first + count, [&](const Entry& entry) {
+                return (MaterialPages(entry.material) & 1u) != albedoPage;
+            }) - first);
+            imgInfos[0].imageView = TextureArrays(albedoPage)[0];
+        }
         if (count) {
             auto* list = device_->MapBuffer(page.list, 0, count * sizeof(Entry));
             if (!list) return false;
@@ -6058,7 +6152,7 @@ u32 GPUDrivenDrawPipeline::CardSlotCapacity(u32 slot) const {
     u64 bytes = 0;
     u32 capacity = card_capture_max_clusters_;
     if (!device_->GetBufferByteSize(card_capture_visible_buffer_[slot], bytes))
-        return IsBatchingEnabled() ? 0 : capacity;
+        return NeedsCardBatches() ? 0 : capacity;
     return static_cast<u32>(std::min<u64>(capacity, bytes / sizeof(u32)));
 }
 
@@ -6074,13 +6168,40 @@ u64 GPUDrivenDrawPipeline::CardCaptureCapacity(u32 frame, u32 upperBound) const 
     return capacity;
 }
 
+// The preflight and recorder must agree about unused capacity at a page
+// boundary. Card draws sample albedo and ORM, and use vertex normals.
+bool GPUDrivenDrawPipeline::AppendCardCluster(CardPages& pages, CardCaptureReceipt& receipt,
+    u32 first, u32 slots, u32 cluster, u32 material) const {
+    const u32 textures = MaterialPages(material) & 5u;
+    if (pages.count && pages.textures[pages.count - 1] != textures &&
+        receipt.requiredClusters < receipt.capacity)
+        receipt.capacity = receipt.requiredClusters;
+    if (receipt.requiredClusters == receipt.capacity && pages.count < slots) {
+        const u32 size = CardSlotCapacity(first + pages.count);
+        if (size) {
+            receipt.capacity += size;
+            pages.textures[pages.count++] = textures;
+        }
+    }
+    if (++receipt.requiredClusters > receipt.capacity) {
+        if (receipt.firstMissingCluster == u32_invalid_id) receipt.firstMissingCluster = cluster;
+        return false;
+    }
+    ++pages.sizes[pages.count - 1];
+    return true;
+}
+
 GPUDrivenDrawPipeline::CardCaptureReceipt GPUDrivenDrawPipeline::MeasureCardCapture(
     const RenderSceneSnapshot& snapshot, const math::m4x4& viewProjection, u32 owner,
-    bool ownerOnly, u64 capacity) const {
+    bool ownerOnly, u64 capacity, u32 frame) const {
     CardCaptureReceipt result{};
-    result.capacity = capacity;
-    VisitViewClusters(snapshot, viewProjection, owner, ownerOnly, [&](u32 cluster, u32, u32) {
-        if (result.requiredClusters++ == capacity) result.firstMissingCluster = cluster;
+    const bool paged = HasMaterialPages() && !ownerOnly;
+    if (!paged) result.capacity = capacity;
+    CardPages pages;
+    const u32 first = (frame % kCardCaptureFrameCopies) * kCardCaptureSlots;
+    VisitViewClusters(snapshot, viewProjection, owner, ownerOnly, [&](u32 cluster, u32, u32 material) {
+        if (paged) AppendCardCluster(pages, result, first, kCardCaptureSlots, cluster, material);
+        else if (result.requiredClusters++ == capacity) result.firstMissingCluster = cluster;
     });
     return result;
 }
@@ -6137,7 +6258,7 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
         return false;
     }
     if (scene_snapshot.GetInstanceCount() == 0 || scene_snapshot.GetClusterRefCount() == 0) return true;
-    const bool batched = IsBatchingEnabled();
+    const bool batched = NeedsCardBatches();
     if ((batched || diffuse_reflectance) && !cpu_cluster_meshlets_valid_) return false;
 
     if (cluster_map_buffer_ == rhi::handles::INVALID_RESOURCE ||
@@ -6161,33 +6282,23 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
     // Reserve contiguous scratch slots lazily. A short slot cannot borrow
     // padding or consume the next card's descriptors. Count the full demand
     // even on rejection, without allocating beyond this recording's budget.
-    u32 pageSizes[kCardCaptureSlots]{};
-    u32 pageCount = 0;
+    CardPages pages;
     bool visibleSurface = false;
     utl::vector<u32> visibleClusters;
     visibleClusters.reserve(std::min(card_capture_max_clusters_, scene_snapshot.GetClusterRefCount()));
     u32 lastMaterial = 0;
     VisitViewClusters(scene_snapshot, proj * view, owning_instance_id, owner_only,
                       [&](u32 globalIdx, u32, u32 material) {
-        if (receipt.requiredClusters == receipt.capacity && pageCount < available_slots) {
-            const u32 capacity = CardSlotCapacity(first + pageCount);
-            if (capacity) {
-                receipt.capacity += capacity;
-                ++pageCount;
-            }
-        }
-        if (++receipt.requiredClusters > receipt.capacity) {
-            if (receipt.firstMissingCluster == 0xFFFFFFFFu) receipt.firstMissingCluster = globalIdx;
-            return;
-        }
+        if (!AppendCardCluster(pages, receipt, first, available_slots, globalIdx, material)) return;
         if (surface && !visibleSurface && (visibleClusters.empty() || material != lastMaterial)) {
             visibleSurface = bool(GetWorldSurfaceSource(material));
             lastMaterial = material;
         }
-        ++pageSizes[pageCount - 1];
         visibleClusters.push_back(globalIdx);
     });
 
+    const auto pageCount = pages.count;
+    const auto& pageSizes = pages.sizes;
     if (!receipt.requiredClusters) return true;
     if (receipt.requiredClusters > receipt.capacity) return false;
 
@@ -6282,6 +6393,9 @@ bool GPUDrivenDrawPipeline::ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_bu
 
         bufInfos[0] = { card_capture_params_buffer_[slot], 0, sizeof(CardCaptureParamsCB) };
         bufInfos[5] = { card_capture_visible_buffer_[slot], 0, ~0ULL };
+        const auto bound = TextureArrays(pages.textures[page]);
+        imgInfos[0].imageView = bound[0];
+        imgInfos[2].imageView = bound[2];
         for (u32 i = 0; i < bindingCount; ++i) writes[i].dstSet = card_capture_ds_[slot];
         device_->UpdateDescriptorSets(bindingCount, writes);
         offset += totalVisible;

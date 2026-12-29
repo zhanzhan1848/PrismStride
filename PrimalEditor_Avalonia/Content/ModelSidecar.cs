@@ -46,6 +46,11 @@ public sealed class ModelMaterialEntry
     public string Orm { get; set; } = string.Empty;
 }
 
+// Explicit slot/role rows keep an image used for both colour and data from
+// inheriting the first cook's colour space. All paths are sidecar-relative.
+public sealed record ModelTextureBinding(int Slot, int Role, string Texture);
+public sealed record ModelDependencies(int Version, int SmatVersion, List<ModelTextureBinding> Textures);
+
 /// <summary>
 /// JSON sidecar written by ContentTools (ContentTools.cpp::write_model_sidecar)
 /// alongside the cooked .mesh. The editor reads this to display a model's
@@ -59,6 +64,23 @@ public sealed class ModelSidecar
     public string Mesh { get; set; } = string.Empty;
     public List<ModelMaterialEntry> Materials { get; set; } = new();
     public List<ModelSubmeshEntry> Submeshes { get; set; } = new();
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? Scene { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ModelDependencies? Dependencies { get; set; }
+
+    internal int? ExpectedSmatVersion => Dependencies?.SmatVersion ??
+        (Scene is { } scene && scene.TryGetProperty("smatVersion", out var version) ? version.GetInt32() : null);
+
+    internal bool IsDirectXNormal(int slot) => Scene is { } scene &&
+        scene.TryGetProperty("materials", out var materials) && slot < materials.GetArrayLength() &&
+        materials[slot].TryGetProperty("normalConvention", out var value) && value.GetString() == "DirectX";
+
+    // Keep opt-in behaviour for legacy assets. A project-local dependency
+    // table is an explicit request for slot binding even outside diagnostics.
+    internal static bool UseSlots(string? sidecar, bool allowLegacy = true) =>
+        allowLegacy && Environment.GetEnvironmentVariable("PRIMAL_MODEL_MATERIALS") == "1" ||
+        (sidecar?.EndsWith(".model.json", StringComparison.OrdinalIgnoreCase) == true && Load(sidecar)?.Dependencies != null);
 
     /// <summary>
     /// Inverse of ContentTools/ContentTools.cpp::derive_sidecar_path:

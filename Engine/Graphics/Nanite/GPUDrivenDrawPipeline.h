@@ -302,7 +302,15 @@ public:
     rhi::DescriptorSetLayoutHandle GetShadowDepthSetLayout() const { return shadow_depth_set_layout_; }
     rhi::PipelineLayoutHandle GetShadowDepthLayout() const { return shadow_depth_layout_; }
     rhi::PipelineHandle GetShadowDepthPipeline() const { return HasWorldMaskedMaterials() ? shadow_mask_pipeline_ : shadow_depth_pipeline_; }
+    bool HasMaterialPages() const { return paged_materials_ && global_material_data_buffer_ == editor_material_buffer_; }
+    bool NeedsMaterialBatches() const { return HasMaterialPages() && !indexed_pages_; }
+    u32 MaterialPages(u32 id) const {
+        return HasMaterialPages() && id < editor_material_count_
+            ? (editor_material_words_[12 * id + 11] >> kPageShift) & 7u : 0;
+    }
+    u32 MaterialRevision() const { return editor_material_revision_; }
     bool IsBatchingEnabled() const { return batching_enabled_; }
+    bool NeedsCardBatches() const { return batching_enabled_ || HasMaterialPages(); }
     u32 GetShadowBatchCapacity() const { return shadow_max_clusters_; }
     bool CanCullBatchSides(const RenderSceneSnapshot& snapshot) const;
 
@@ -387,7 +395,7 @@ public:
     u64 CardCaptureCapacity(u32 frame, u32 upperBound) const;
     CardCaptureReceipt MeasureCardCapture(const RenderSceneSnapshot& snapshot,
                                           const math::m4x4& viewProjection, u32 owner,
-                                          bool ownerOnly, u64 capacity) const;
+                                          bool ownerOnly, u64 capacity, u32 frame = 0) const;
     bool ExecuteCardCapturePass(rhi::RHICommandBuffer* cmd_buffer,
                                 const RenderSceneSnapshot& scene_snapshot,
                                 const math::m4x4& view,
@@ -699,6 +707,16 @@ private:
     rhi::ResourceHandle editor_orm_array_{ rhi::handles::INVALID_RESOURCE };
     std::array<u32,3> editor_array_layers_{32, 32, 32};
     std::array<u32,3> editor_next_texture_layer_{1, 1, 1};
+    // The world contract allows 257 textures per role. Two 256-layer
+    // arrays suffice even with layer zero reserved on each page.
+    static constexpr u32 kPageTextures = 255;
+    std::array<rhi::ResourceHandle, 3> extra_arrays_{
+        rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE};
+    static constexpr u32 kPageShift = 24; // flags above transmission and thickness, one bit per role
+    bool paged_materials_{};
+    bool indexed_pages_{};
+    void ReleaseEditorArrays();
+    std::array<rhi::ResourceHandle, 3> TextureArrays(u32 pages) const;
     bool content_layers_reserved_{};
     // Only the content loader supplies immutable, process-unique texture IDs.
     std::vector<std::optional<std::array<u32, 3>>> content_material_textures_;
@@ -834,6 +852,13 @@ private:
     bool card_capture_geometry_initialized_{false};
     void ReleaseCardCaptureResources(u32 slots);
     u32 CardSlotCapacity(u32 slot) const;
+    struct CardPages {
+        u32 count{};
+        u32 sizes[kCardCaptureSlots]{};
+        u32 textures[kCardCaptureSlots]{};
+    };
+    bool AppendCardCluster(CardPages& pages, CardCaptureReceipt& receipt, u32 first, u32 slots,
+                           u32 cluster, u32 material) const;
     template<class Visit>
     void VisitViewClusters(const RenderSceneSnapshot& snapshot, const math::m4x4& viewProjection,
                            u32 owner, bool ownerOnly, Visit visit) const;

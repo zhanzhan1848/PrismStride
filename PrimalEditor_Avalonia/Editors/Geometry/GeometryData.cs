@@ -81,54 +81,7 @@ public class Geometry
                 ReadU32LengthString(br);
             }
 
-            var lodCount = ReadBoundedCount(br, minimumBytesPerItem: 8, "LOD");
-            for (uint i = 0; i < lodCount; ++i)
-            {
-                var lodName = ReadU32LengthString(br);
-                var meshCount = ReadBoundedCount(br, minimumBytesPerItem: 40, "mesh");
-                var lod = new MeshLOD { Name = lodName, LodThreshold = 0f };
-                for (uint m = 0; m < meshCount; ++m)
-                {
-                    var mesh = new Mesh
-                    {
-                        Name = ReadU32LengthString(br),
-                    };
-                    br.ReadUInt32();  // lod_id (unused in CPU preview)
-                    br.ReadUInt32();  // material_idx
-                    var elementSize = br.ReadUInt32();
-                    mesh.ElementsType = (ElementsType)br.ReadUInt32();
-                    var vertexCount = br.ReadUInt32();
-                    var indexSize = br.ReadUInt32();
-                    var indexCount = br.ReadUInt32();
-                    lod.LodThreshold  = br.ReadSingle();
-
-                    if (indexSize is not (sizeof(ushort) or sizeof(uint)))
-                        throw new InvalidDataException($"Unsupported mesh index size: {indexSize}");
-
-                    mesh.VertexCount = CheckedInt(vertexCount, "vertex count");
-                    mesh.IndexSize = (int)indexSize;
-                    mesh.IndexCount = CheckedInt(indexCount, "index count");
-
-                    var posBytes = CheckedByteCount(vertexCount, sizeof(float) * 3, "position buffer");
-                    var elementBytes = CheckedByteCount(vertexCount, elementSize, "element buffer");
-                    var indexBytes = CheckedByteCount(indexCount, indexSize, "index buffer");
-                    mesh.Positions = ReadExactBytes(br, posBytes, "position buffer");
-                    mesh.Elements  = ReadExactBytes(br, elementBytes, "element buffer");
-                    mesh.Indices   = ReadExactBytes(br, indexBytes, "index buffer");
-
-                    ValidateIndices(mesh);
-
-                    SkipMeshletBlock(br);
-                    SkipSdfBlock(br);
-                    if ((mesh.ElementsType & ElementsType.LightmapUv) != 0)
-                        SkipLightmapUvs(br, vertexCount);
-                    if ((mesh.ElementsType & ElementsType.CardBake) != 0)
-                        SkipCardBake(br);
-
-                    lod.Meshes.Add(mesh);
-                }
-                LODs.Add(lod);
-            }
+            ReadLodGroups(br, LODs);
             return LODs.Count > 0;
         }
         catch (Exception ex)
@@ -136,6 +89,68 @@ public class Geometry
             LODs.Clear();
             PrimalEditor_Avalonia.Common.Logger.Warning($"Geometry.Load failed: {ex.Message}");
             return false;
+        }
+    }
+
+    // The packager only needs the exact end of the geometry. Share the
+    // preview reader and seek over the vertex and index data in that case.
+    internal static void ReadLodGroups(BinaryReader br, System.Collections.Generic.List<MeshLOD>? output = null)
+    {
+        var lodCount = ReadBoundedCount(br, minimumBytesPerItem: 8, "LOD");
+        if (lodCount == 0) throw new InvalidDataException("Missing LOD groups");
+        for (uint i = 0; i < lodCount; ++i)
+        {
+            var lodName = ReadU32LengthString(br);
+            var meshCount = ReadBoundedCount(br, minimumBytesPerItem: 40, "mesh");
+            var lod = new MeshLOD { Name = lodName, LodThreshold = 0f };
+            for (uint m = 0; m < meshCount; ++m)
+            {
+                var mesh = new Mesh
+                {
+                    Name = ReadU32LengthString(br),
+                };
+                br.ReadUInt32();  // lod_id (unused in CPU preview)
+                br.ReadUInt32();  // material_idx
+                var elementSize = br.ReadUInt32();
+                mesh.ElementsType = (ElementsType)br.ReadUInt32();
+                var vertexCount = br.ReadUInt32();
+                var indexSize = br.ReadUInt32();
+                var indexCount = br.ReadUInt32();
+                lod.LodThreshold  = br.ReadSingle();
+
+                if (indexSize is not (sizeof(ushort) or sizeof(uint)))
+                    throw new InvalidDataException($"Unsupported mesh index size: {indexSize}");
+
+                mesh.VertexCount = CheckedInt(vertexCount, "vertex count");
+                mesh.IndexSize = (int)indexSize;
+                mesh.IndexCount = CheckedInt(indexCount, "index count");
+
+                var posBytes = CheckedByteCount(vertexCount, sizeof(float) * 3, "position buffer");
+                var elementBytes = CheckedByteCount(vertexCount, elementSize, "element buffer");
+                var indexBytes = CheckedByteCount(indexCount, indexSize, "index buffer");
+                if (output == null)
+                {
+                    SkipExact(br, posBytes, "position buffer");
+                    SkipExact(br, elementBytes, "element buffer");
+                    SkipExact(br, indexBytes, "index buffer");
+                }
+                else
+                {
+                    mesh.Positions = ReadExactBytes(br, posBytes, "position buffer");
+                    mesh.Elements  = ReadExactBytes(br, elementBytes, "element buffer");
+                    mesh.Indices   = ReadExactBytes(br, indexBytes, "index buffer");
+                    ValidateIndices(mesh);
+                    lod.Meshes.Add(mesh);
+                }
+
+                SkipMeshletBlock(br);
+                SkipSdfBlock(br);
+                if ((mesh.ElementsType & ElementsType.LightmapUv) != 0)
+                    SkipLightmapUvs(br, vertexCount);
+                if ((mesh.ElementsType & ElementsType.CardBake) != 0)
+                    SkipCardBake(br);
+            }
+            output?.Add(lod);
         }
     }
 

@@ -121,6 +121,7 @@
     <ClInclude Include="meshoptimizer\meshoptimizer.h" />
     <ClInclude Include="ObjImporter.h" />
     <ClInclude Include="GltfImporter.h" />
+    <ClInclude Include="SceneImport.h" />
     <ClInclude Include="PrimitiveMesh.h" />
     <ClInclude Include="TemplateShader\PBR_Template_Shader_v1.h" />
     <ClInclude Include="ToolsCommon.h" />
@@ -148,6 +149,7 @@
     <ClCompile Include="NormalMapIdentification.cpp" />
     <ClCompile Include="ObjImporter.cpp" />
     <ClCompile Include="GltfImporter.cpp" />
+    <ClCompile Include="SceneImport.cpp" />
     <ClCompile Include="..\Engine\ParticleFX\core\PfxJson.cpp" />
     <ClCompile Include="PrimitiveMesh.cpp" />
     <ClCompile Include="TextureImporter.cpp" />

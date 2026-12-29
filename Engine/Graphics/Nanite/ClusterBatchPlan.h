@@ -53,9 +53,9 @@ struct ClusterBatch {
 
 // The caller supplies the effective per-dispatch limits and a single
 // snapshot. The batch is borrowed only for the duration of the callback.
-template<class Consume>
+template<class Consume, class PageKey = std::nullptr_t>
 bool ForEachClusterBatch(std::span<const InstanceData> instances, u64 clusterCount,
-                         u32 instanceCapacity, u32 clusterCapacity, Consume consume) {
+                         u32 instanceCapacity, u32 clusterCapacity, Consume consume, PageKey pageKey = nullptr) {
     if (instances.size() > std::numeric_limits<u32>::max() ||
         (clusterCount && (!instanceCapacity || !clusterCapacity))) return false;
 
@@ -70,19 +70,31 @@ bool ForEachClusterBatch(std::span<const InstanceData> instances, u64 clusterCou
     if (total != clusterCount) return false;
 
     ClusterBatch batch;
+    auto flush = [&] {
+        if (!consume(std::as_const(batch))) return false;
+        batch.global_base += batch.cluster_count;
+        batch.cluster_count = 0;
+        batch.segments.clear();
+        return true;
+    };
+    u32 pages = 0;
     for (u32 owner = 0; owner < instances.size(); ++owner) {
         const u32 count = instances[owner].cluster_count;
+        if (!count) continue;
+        // Preserve draw order. A texture page switch ends a batch even if
+        // another instance with the previous bindings occurs later.
+        if constexpr (!std::is_same_v<PageKey, std::nullptr_t>) {
+            const u32 next = pageKey(instances[owner].material_id);
+            if (batch.cluster_count && pages != next && !flush()) return false;
+            pages = next;
+        }
         for (u32 first = 0; first < count;) {
             const u32 length = std::min(count - first, clusterCapacity - batch.cluster_count);
             batch.segments.push_back({owner, first, batch.cluster_count, length});
             first += length;
             batch.cluster_count += length;
-            if (batch.cluster_count == clusterCapacity || batch.segments.size() == instanceCapacity) {
-                if (!consume(std::as_const(batch))) return false;
-                batch.global_base += batch.cluster_count;
-                batch.cluster_count = 0;
-                batch.segments.clear();
-            }
+            if ((batch.cluster_count == clusterCapacity || batch.segments.size() == instanceCapacity) &&
+                !flush()) return false;
         }
     }
     return !batch.cluster_count || consume(std::as_const(batch));

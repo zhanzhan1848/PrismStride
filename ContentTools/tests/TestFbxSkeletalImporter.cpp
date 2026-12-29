@@ -16,6 +16,7 @@
 
 #include "GltfImporter.h"
 #include "SkeletalFixtures.h"
+#include "MaterialFixture.h"
 
 #include <cmath>
 #include <cstdio>
@@ -301,8 +302,21 @@ namespace
 	}
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+	if (argc == 4 && std::strcmp(argv[1], "--write-material-fixture") == 0)
+	{
+		const fs::path path = fs::absolute(argv[2]);
+		const bool errors = std::strcmp(argv[3], "negative") == 0;
+		if (!errors && std::strcmp(argv[3], "clean") != 0) return 2;
+		auto* manager = FbxManager::Create();
+		manager->SetIOSettings(FbxIOSettings::Create(manager, IOSROOT));
+		auto* scene = FbxScene::Create(manager, "MaterialFixture");
+		material_fixture::build(scene, path.parent_path(), errors);
+		const bool ok = save_fbx(manager, scene, path);
+		manager->Destroy();
+		return ok ? 0 : 1;
+	}
 	using namespace prism::tools;
 	using namespace skeletal_fixtures;
 

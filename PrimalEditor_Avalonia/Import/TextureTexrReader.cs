@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -7,6 +8,7 @@ using System.Text;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using PrimalEditor_Avalonia.Common;
+using PrimalEditor_Avalonia.Native;
 
 namespace PrimalEditor_Avalonia.Import;
 
@@ -196,8 +198,31 @@ public static class TextureTexrReader
         }
     }
 
+    internal static NativeEngineBridge.CookedTexturePayload ReadPortableRgba8(string path, bool srgb)
+    {
+        var doc = Read(path, out var slices);
+        if (doc == null || doc.Format != (srgb ? 29u : 28u) || ((doc.Flags & 0x40) != 0) != srgb ||
+            doc.ArraySize != 1 || doc.MipLevels != 1 || doc.Width == 0 || doc.Height == 0 ||
+            slices.Length < 16 || BinaryPrimitives.ReadUInt32LittleEndian(slices) != doc.Width ||
+            BinaryPrimitives.ReadUInt32LittleEndian(slices.AsSpan(4)) != doc.Height ||
+            BinaryPrimitives.ReadUInt32LittleEndian(slices.AsSpan(12)) != slices.Length - 16)
+            throw new InvalidDataException("Invalid portable RGBA8 texture " + path);
+        var stride = BinaryPrimitives.ReadUInt32LittleEndian(slices.AsSpan(8));
+        if (stride < 4UL * doc.Width || (ulong)stride * doc.Height != (ulong)(slices.Length - 16))
+            throw new InvalidDataException("Invalid RGBA8 row pitch in " + path);
+        return new("", slices, [], doc.Width, doc.Height, 1, 1, doc.Format, doc.Flags, 0, 1, 0, 1, 0, 0, doc.Format, 0);
+    }
+
     private static TexrDocument? Read(string path)
     {
+        var doc = Read(path, out var slices);
+        if (doc != null) ParseSlices(doc, slices);
+        return doc;
+    }
+
+    private static TexrDocument? Read(string path, out byte[] slices)
+    {
+        slices = [];
         if (!File.Exists(path)) return null;
         using var fs = File.OpenRead(path);
         using var reader = new BinaryReader(fs, Encoding.UTF8, leaveOpen: false);
@@ -234,7 +259,7 @@ public static class TextureTexrReader
         if (compressedLen == 0 || compressedLen > 512 * 1024 * 1024) return null;
         var compressed = reader.ReadBytes((int)compressedLen);
 
-        byte[] slices;
+        if (compressed.Length != compressedLen) return null;
         using (var input = new MemoryStream(compressed))
         using (var output = new MemoryStream())
         {
@@ -245,7 +270,6 @@ public static class TextureTexrReader
             slices = output.ToArray();
         }
 
-        ParseSlices(doc, slices);
         return doc;
     }
 

@@ -23,6 +23,8 @@ set(PROJECTION_SOURCES
     FbxImporter.cpp
     Geometry.cpp
     GltfImporter.cpp
+    SceneImport.cpp
+    SceneImport.h
     NormalMapIdentification.cpp
     ObjImporter.cpp
     PrimitiveMesh.cpp

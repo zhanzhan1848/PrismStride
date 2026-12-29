@@ -1629,18 +1629,18 @@ public uint GetNativeEntityId(GameEntity? entity)
     }
 
     /// <summary>
-    /// A model imported through MeshImporterPlugin gets a sibling default
-    /// material ("&lt;stem&gt;.material.json" with a graph referencing the
-    /// copied textures). Assign it on drop so the placed entity renders
-    /// textured — SceneRuntimeSynchronizer binds the albedo/normal/ORM
-    /// triple from the first entry of MaterialGuids and falls back to the
-    /// white default when the list is empty. No-op when the model has no
-    /// sibling material (e.g. source files dropped without importing).
+    /// A sibling material is a whole-model override. Leave automatic slot
+    /// bindings intact when placing an imported model.
     /// </summary>
     internal static void TryAssignDefaultMaterial(MeshRendererComponent renderer, string modelAssetPath)
     {
+        if (renderer.MaterialGuids.Count != 0) return;
         var fileName = System.IO.Path.GetFileName(modelAssetPath);
         const string modelSidecarSuffix = ".model.json";
+        if (fileName.EndsWith(modelSidecarSuffix, StringComparison.OrdinalIgnoreCase) &&
+            ModelSidecar.Load(modelAssetPath) is { } model &&
+            (model.Dependencies != null || model.Materials.Count > 1 && ModelSidecar.UseSlots(modelAssetPath)))
+            return;
         var stem = fileName.EndsWith(modelSidecarSuffix, StringComparison.OrdinalIgnoreCase)
             ? fileName[..^modelSidecarSuffix.Length]
             : System.IO.Path.GetFileNameWithoutExtension(fileName);

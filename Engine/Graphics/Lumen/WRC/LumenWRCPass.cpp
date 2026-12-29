@@ -121,6 +121,8 @@ bool LumenWRCPass::InitializeResources(rhi::RHIDeviceBase* device, const WRCRunt
 
     device_ = device;
     params_ = params;
+    const char* inject = std::getenv("PRIMAL_WRC_CARD_INJECT");
+    card_inject_enabled_ = !(inject && inject[0] == '0');
 
     const u32 probeTotal = GetProbeCountTotal();
     if (!probeTotal || !params_.update_budget_probes_per_frame) return false;
@@ -613,8 +615,6 @@ WRCCacheView LumenWRCPass::GetCacheView(u32 frame_idx) const {
 // ============================================================================
 bool LumenWRCPass::UpdateProbeCardList(const SurfaceCacheCard* cards, u32 cardCount, u32 epoch) {
     if (!device_ || !initialized_) return false;
-    card_inject_enabled_ = card_inject_enabled_ &&
-        [] { const char* e = std::getenv("PRIMAL_WRC_CARD_INJECT"); return !(e && e[0] == '0'); }();
     if (!card_inject_enabled_) return true;
     if (!cardCount) {
         if (card_list_ != handles::INVALID_RESOURCE) device_->DestroyBuffer(card_list_);

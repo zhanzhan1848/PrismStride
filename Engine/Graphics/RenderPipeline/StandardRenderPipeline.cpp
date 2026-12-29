@@ -5014,16 +5014,17 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
     if (!(editor_mode_ && forward_renderer_) && culling_pipeline_ && scene_snapshot_ && gpuDraw.IsInitialized()) {
         // Each enabled view needs its own complete list. Never turn off a
         // requested shadow or reflection pass to make a scene fit.
-        if (culling_pipeline_->NeedsBatches(*scene_snapshot_)) {
-            batch_main_view_ = gpuDraw.IsBatchingEnabled() && !editor_mode_ &&
+        const bool geometryBatches = culling_pipeline_->NeedsBatches(*scene_snapshot_);
+        if (geometryBatches || gpuDraw.NeedsMaterialBatches()) {
+            batch_main_view_ = (!geometryBatches || gpuDraw.IsBatchingEnabled()) && !editor_mode_ &&
                 settings_.quality.IsPassEnabled(RenderPassID::DeferredLighting) &&
                 (!settings_.quality.IsPassEnabled(RenderPassID::Shadow) || shadow_module_) &&
                 !(surface_cache_pass_ && surface_cache_pass_->IsInitialized() &&
-                  surface_cache_pass_->GetCardGenerator().GetCapacityTruncatedMeshCount()) &&
-                culling_pipeline_->CanBatch(*scene_snapshot_);
+                  surface_cache_pass_->GetCardGenerator().GetCapacityTruncatedMeshCount());
+            if (!batch_main_view_ && gpuDraw.NeedsMaterialBatches()) return false;
         }
         if (!batch_main_view_ && !culling_pipeline_->FitsDispatch(*scene_snapshot_)) return false;
-        if (lightingGraph && gpuDraw.IsBatchingEnabled() && surface_cache_pass_ && !LightmapExclusive()) {
+        if (lightingGraph && gpuDraw.NeedsCardBatches() && surface_cache_pass_ && !LightmapExclusive()) {
             const u64 epoch = world_bounce_reference_.ReusesStaticInputs() && world_bounce_material_signature_
                 ? surface_scene_epoch_ : 0;
             const auto budget = surface_cache_pass_->CheckCardBudget(*scene_snapshot_, static_cast<u32>(frameCount_), epoch);
@@ -5046,7 +5047,9 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             // buffers and dispatch culling against the previous, read-only HZB.
             // Record them before advancing the camera or building any GI passes.
             const auto platform = device_->GetPlatform();
-            if (command && product_world_gi_ && lightingGraph && !borrowed_light_slots_ &&
+            // A change of texture bindings alone needs neither early geometry
+            // recording nor extra shadow passes. Keep the normal culling pass.
+            if (geometryBatches && command && product_world_gi_ && lightingGraph && !borrowed_light_slots_ &&
                 !gpuDraw.HasMergedSkinning() && (platform == RHIPlatform::Metal || platform == RHIPlatform::Vulkan)) {
                 const bool external = command->cmd != nullptr;
                 if (!external && !BeginMainCommand(*command)) return false;

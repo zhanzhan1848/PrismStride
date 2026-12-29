@@ -1,5 +1,10 @@
+using System;
 using System.IO;
+using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
+using PrimalEditor_Avalonia.Content;
+using PrimalEditor_Avalonia.Content.Metadata;
 using PrimalEditor_Avalonia.Editors.Geometry;
 using PrimalEditor_Avalonia.Native;
 using PrimalEditor_Avalonia.Native.Importers;
@@ -17,8 +22,57 @@ namespace PrimalEditor_Avalonia.Tests.Native;
 /// location on disk. This is the regression guard for the no-copy import
 /// feature and the per-model folder layout.
 /// </summary>
+[Collection("AssetRegistry")]
 public sealed class MeshImporterNoCopyTests
 {
+    [Fact]
+    public async Task RunAsync_ParallelCooksCancelAndRetryKeepOneCompleteGeneration()
+    {
+        using var temp = new TemporaryProject();
+        using var cancellation = new CancellationTokenSource();
+        using var writers = new Barrier(2);
+        var stages = new System.Collections.Concurrent.ConcurrentBag<string>();
+        string? Cook(string source, string path, ref AIAssetPipelineSettings settings)
+        {
+            var name = Path.GetDirectoryName(source)!;
+            stages.Add(path);
+            using var writer = new BinaryWriter(File.Create(path));
+            writer.Write(0u); writer.Write(0u); writer.Write(name);
+            new ModelSidecar { Source = source }.Save(Path.ChangeExtension(path, ".model.json"));
+            if (name == "cancel") cancellation.Cancel();
+            if (name is "red" or "blue") Assert.True(writers.SignalAndWait(TimeSpan.FromSeconds(10)));
+            return name == "failed" ? "cook failed" : null;
+        }
+        var plugin = new MeshImporterPlugin(Cook);
+        Task<ImportedAsset> Import(string name, CancellationToken ct = default) => plugin.RunAsync(new ImportRequest
+        {
+            SourcePath = Path.Combine(name, "panel.fbx"), DestinationDir = temp.ContentPath,
+            LoadMeshIntoRuntime = false, Settings = new GeometryImportSettings(),
+        }, null, ct);
+        var first = await Import("original");
+        Assert.True(first.Success, first.ErrorMessage);
+        var sidecar = first.DestinationPath;
+        var meta = new JsonAssetMetaStore();
+        var guid = meta.Read(sidecar)!.Guid;
+        var material = Path.Combine(Path.GetDirectoryName(sidecar)!, "panel.material.json");
+        File.WriteAllText(material, "edited");
+        var mesh = ModelSidecar.SiblingMeshPath(sidecar);
+        var before = File.ReadAllBytes(mesh);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Import("cancel", cancellation.Token));
+        Assert.False((await Import("failed")).Success);
+        Assert.Equal(before, File.ReadAllBytes(mesh));
+        Assert.Equal("original", Path.GetDirectoryName(ModelSidecar.Load(sidecar)!.Source));
+        var results = await Task.WhenAll(Import("red"), Import("blue"));
+        Assert.All(results, r => Assert.True(r.Success, r.ErrorMessage));
+        Assert.Equal(5, stages.Distinct().Count());
+        Assert.Empty(Directory.GetDirectories(temp.ContentPath, ".mesh-import-*"));
+        Assert.Equal(guid, meta.Read(sidecar)!.Guid);
+        Assert.Equal("edited", File.ReadAllText(material));
+        using var reader = new BinaryReader(File.OpenRead(mesh));
+        reader.BaseStream.Position = 8;
+        Assert.Equal(Path.GetDirectoryName(ModelSidecar.Load(sidecar)!.Source), reader.ReadString());
+    }
+
     [Fact]
     public async System.Threading.Tasks.Task RunAsync_WhenEngineNotLoaded_DoesNotCopySourceFile()
     {

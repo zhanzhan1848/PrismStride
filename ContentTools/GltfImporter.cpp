@@ -1,6 +1,7 @@
 #include "GltfImporter.h"
 
 #include "Geometry.h"
+#include "SceneImport.h"
 #include "SkeletalTypes.h"
 #include "../Engine/Utilities/Hash.h"
 #include "../Engine/ParticleFX/core/PfxJson.h"
@@ -113,6 +114,7 @@ namespace prism::tools
 			std::ofstream f{ path, std::ios::binary | std::ios::trunc };
 			if (!f.is_open()) return false;
 			f.write(reinterpret_cast<const char*>(data), (std::streamsize)size);
+			f.close();
 			return f.good();
 		}
 
@@ -357,6 +359,30 @@ namespace prism::tools
 		std::map<u32, std::string> image_refs;  // image index → sidecar reference
 
 		// --- JSON helpers -------------------------------------------------------
+		using Value = pfx::json::value;
+		static const Value* member(const Value* object, const char* key)
+		{
+			return object && object->is_object() ? object->find(key) : nullptr;
+		}
+
+		static std::string text(const Value* object, const char* key, const char* fallback = "")
+		{
+			const auto* v = member(object, key);
+			return v && v->is_string() ? v->as_string() : fallback;
+		}
+
+		static float number(const Value* v, float fallback)
+		{
+			return v && v->is_number() && std::isfinite(v->as_f32()) ? v->as_f32() : fallback;
+		}
+
+		static void color(const Value* array, ImportedScene::Color& rgb)
+		{
+			if (array && array->is_array())
+				for (u32 c = 0; c < 3; ++c)
+					rgb[c] = std::max(0.f, number(array->array_at(c), rgb[c]));
+		}
+
 		const pfx::json::value* obj_at(const pfx::json::value& v, const char* key) const
 		{
 			return v.is_object() ? v.find(key) : nullptr;
@@ -508,12 +534,12 @@ namespace prism::tools
 						  << "character-animation module\n";
 				return false;
 			}
-			if (array_count(*json.root, "extensionsRequired") > 0)
+			for (u32 i = 0; i < array_count(*json.root, "extensionsRequired"); ++i)
 			{
-				const pfx::json::value* first{ array_elem(*json.root, "extensionsRequired", 0) };
-				std::cerr << "GltfImporter: unsupported required extension '"
-						  << (first && first->is_string() ? first->as_string() : "?")
-						  << "' (only plain glTF 2.0 is supported)\n";
+				const auto* entry = array_elem(*json.root, "extensionsRequired", i);
+				const auto name = entry && entry->is_string() ? entry->as_string() : "?";
+				if (name == "KHR_materials_emissive_strength" || name == "KHR_lights_punctual") continue;
+				std::cerr << "GltfImporter: unsupported required extension '" << name << "'\n";
 				return false;
 			}
 			if (const pfx::json::value* asset{ obj_at(*json.root, "asset") })
@@ -715,6 +741,14 @@ namespace prism::tools
 				if (it != image_refs.end()) return it->second;
 			}
 
+			// Disk cooks use their own output directory. The in-memory ABI
+			// retains its original source-relative extraction contract.
+			if (!extract_dir_ready && scene_ptr->authored)
+			{
+				extract_dir = scene_ptr->authored->extracted.string();
+				if (!dir_exists(extract_dir) && !make_dir(extract_dir)) return {};
+				extract_dir_ready = true;
+			}
 			if (!extract_dir_ready)
 			{
 				std::string preferred{ source_dir };
@@ -744,7 +778,11 @@ namespace prism::tools
 			std::string ref;
 			if (write_file_bytes(full, data, size))
 			{
-				if (extract_dir_is_fallback)
+				if (scene_ptr->authored)
+				{
+					ref = scene_ptr->authored->extracted.filename().string() + "/" + filename;
+				}
+				else if (extract_dir_is_fallback)
 				{
 					ref = full;
 				}
@@ -806,7 +844,7 @@ namespace prism::tools
 			const u64 offset{ get_u32(*view, "byteOffset", 0) };
 			const u64 length{ get_u32(*view, "byteLength", 0) };
 			const std::vector<u8>& payload{ buffers[buf_index] };
-			if (offset + length > payload.size())
+			if (!length || offset + length > payload.size())
 			{
 				std::cerr << "GltfImporter: image " << source << " bufferView out of bounds\n";
 				return {};
@@ -822,7 +860,7 @@ namespace prism::tools
 		}
 
 		// --- materials -------------------------------------------------------------------
-		void build_materials()
+		bool build_materials()
 		{
 			const u32 count{ array_count(*json.root, "materials") };
 			scene_ptr->materials.reserve(count);
@@ -842,46 +880,61 @@ namespace prism::tools
 					m.name = "material_" + std::to_string(i);
 				}
 
-				// diffuse ← pbrMetallicRoughness.baseColorTexture
-				// orm     ← pbrMetallicRoughness.metallicRoughnessTexture (G=roughness, B=metallic)
-				if (const pfx::json::value* pbr{ obj_at(*gm, "pbrMetallicRoughness") })
-				{
-					if (const pfx::json::value* bct{ obj_at(*pbr, "baseColorTexture") })
-					{
-						m.diffuse_texture = resolve_texture(get_u32(*bct, "index", u32_invalid_id));
-					}
-					if (const pfx::json::value* mrt{ obj_at(*pbr, "metallicRoughnessTexture") })
-					{
-						m.surface.orm_texture = resolve_texture(get_u32(*mrt, "index", u32_invalid_id));
-					}
-				}
-				// normal ← material.normalTexture (top level, not under pbr)
-				if (const pfx::json::value* nt{ obj_at(*gm, "normalTexture") })
-				{
-					m.normal_texture = resolve_texture(get_u32(*nt, "index", u32_invalid_id));
-				}
+				ImportedScene::Material desc;
+				const auto* extras = member(gm, "extras");
+				desc.normalConvention = text(extras, "PrismNormalConvention", "OpenGL");
+				auto texture = [&](const Value* info, const char* role, const char* channels) {
+					if (!info) return std::string{};
+					const u32 index = get_u32(*info, "index", u32_invalid_id);
+					const auto* tex = array_elem(*json.root, "textures", index);
+					const auto uri = resolve_texture(index);
+					const bool embedded = tex && image_refs.count(get_u32(*tex, "source", u32_invalid_id));
+					desc.textures.push_back({role, uri, channels, get_u32(*info, "texCoord", 0), embedded, {}});
+					return uri;
+				};
 
-				auto number = [&](const pfx::json::value* value, float fallback) {
-                    return value && value->is_number() && std::isfinite(value->as_f32()) ? value->as_f32() : fallback;
-                };
-                if (const auto* f = array_member(*gm, "emissiveFactor"))
-                    for (u32 c=0; c<3; ++c) m.surface.emission[c] = std::max(0.f, number(f->array_at(c), 0.f));
-                if (const auto* e = obj_at(*gm, "emissiveTexture"))
-                    m.surface.emission_texture = resolve_texture(get_u32(*e,"index",u32_invalid_id));
-                if (const auto* ext = obj_at(*gm, "extensions"))
-                    if (const auto* es = obj_at(*ext, "KHR_materials_emissive_strength"))
-                        m.surface.strength = std::max(0.f, number(obj_at(*es,"emissiveStrength"),1.f));
-                if (const auto* pbr = obj_at(*gm, "pbrMetallicRoughness"))
-                    if (const auto* value = array_member(*pbr,"baseColorFactor"))
-                        m.surface.opacity = std::clamp(number(value->array_at(3),1.f),0.f,1.f);
-                if (const auto* mode = obj_at(*gm,"alphaMode"))
-                    m.surface.masked = mode->is_string() && mode->as_string() == "MASK";
-                m.surface.cutoff = std::clamp(number(obj_at(*gm,"alphaCutoff"),.5f),0.f,1.f);
-                if (const auto* sided = obj_at(*gm, "doubleSided"))
-                    m.surface.two_sided = sided->is_bool() && sided->as_bool();
+				const auto* pbr = member(gm, "pbrMetallicRoughness");
+				const auto* factor = member(pbr, "baseColorFactor");
+				color(factor, desc.baseColor);
+				if (factor && factor->is_array())
+					m.surface.opacity = std::clamp(number(factor->array_at(3), 1.f), 0.f, 1.f);
+				m.diffuse_texture = texture(member(pbr, "baseColorTexture"), "diffuse", "RGBA");
+				m.normal_texture = texture(member(gm, "normalTexture"), "normal", "XYZ");
+				const auto* mr = member(pbr, "metallicRoughnessTexture");
+				const auto* ao = member(gm, "occlusionTexture");
+				const bool packed = mr && ao && get_u32(*mr, "index", u32_invalid_id) == get_u32(*ao, "index", u32_invalid_id);
+				m.surface.orm_texture = texture(mr, "orm", packed ? "RGB" : "GB");
+				if (!packed) texture(ao, "occlusion", "R");
+				const auto* extensions = member(gm, "extensions");
+				const auto* spec = member(member(extensions, "KHR_materials_specular"), "specularColorTexture");
+				if (!mr && text(extras, "PrismSpecularChannels") == "ORM")
+					m.surface.orm_texture = texture(spec, "orm", "RGB");
+				else
+					texture(spec, "specular", "RGB");
 
-                scene_ptr->materials.emplace_back(std::move(m));
+				color(member(gm, "emissiveFactor"), m.surface.emission);
+				m.surface.emission_texture = texture(member(gm, "emissiveTexture"), "emission", "RGB");
+				const auto* strength = member(extensions, "KHR_materials_emissive_strength");
+				m.surface.strength = std::max(0.f, number(member(strength, "emissiveStrength"), 1.f));
+				m.surface.masked = text(gm, "alphaMode") == "MASK";
+				m.surface.cutoff = std::clamp(number(member(gm, "alphaCutoff"), .5f), 0.f, 1.f);
+				if (const auto* sided = member(gm, "doubleSided"))
+					m.surface.two_sided = sided->is_bool() && sided->as_bool();
+				if (scene_ptr->authored)
+				{
+					// A missing external file retains its URI for diagnostics. An
+					// unresolved declared image must never publish an empty binding.
+					for (const auto& t : desc.textures)
+						if (t.uri.empty())
+						{
+							std::cerr << "GltfImporter: cannot resolve " << t.role << " image for material " << i << "\n";
+							return false;
+						}
+					scene_ptr->authored->materials.push_back(std::move(desc));
+				}
+				scene_ptr->materials.emplace_back(std::move(m));
 			}
+			return true;
 		}
 
 		// --- scene graph -------------------------------------------------------------------
@@ -1272,7 +1325,43 @@ namespace prism::tools
 			return !m.raw_indices.empty();
 		}
 
-		void walk_node(u32 node_index, const m4x4& parent, u32 depth, utl::vector<mesh>& out)
+		int record_node(const Value& node, int parent, const m4x4& local, const m4x4& world)
+		{
+			auto& scene = *scene_ptr->authored;
+			const int index = int(scene.nodes.size());
+			auto& n = scene.nodes.emplace_back();
+			n.name = text(&node, "name");
+			n.parent = parent;
+			std::copy_n(local.m, 16, n.local.begin());
+			std::copy_n(world.m, 16, n.world.begin());
+			const auto* fixture = member(member(&node, "extras"), "PrismFixture");
+			n.fixture = fixture && fixture->is_bool() && fixture->as_bool();
+
+			const auto* ref = member(member(&node, "extensions"), "KHR_lights_punctual");
+			const auto* group = member(member(json.root.get(), "extensions"), "KHR_lights_punctual");
+			if (ref && group)
+			{
+				const auto* source = array_elem(*group, "lights", get_u32(*ref, "light", u32_invalid_id));
+				if (!source) return index;
+				ImportedScene::Light light{};
+				light.node = index;
+				light.type = text(source, "type");
+				light.unit = text(member(source, "extras"), "PrismLightUnit", light.type == "directional" ? "lx" : "cd");
+				color(member(source, "color"), light.color);
+				light.intensity = number(member(source, "intensity"), 1.f);
+				light.range = number(member(source, "range"), 0.f);
+				if (light.type == "spot")
+				{
+					const auto* spot = member(source, "spot");
+					light.innerCone = number(member(spot, "innerConeAngle"), 0.f);
+					light.outerCone = number(member(spot, "outerConeAngle"), .78539816f);
+				}
+				scene.lights.push_back(std::move(light));
+			}
+			return index;
+		}
+
+		void walk_node(u32 node_index, const m4x4& parent, u32 depth, utl::vector<mesh>& out, int parentIndex = -1)
 		{
 			constexpr u32 MAX_DEPTH{ 128 };
 			if (depth > MAX_DEPTH)
@@ -1283,7 +1372,9 @@ namespace prism::tools
 			const pfx::json::value* node{ array_elem(*json.root, "nodes", node_index) };
 			if (!node) return;
 
-			const m4x4 world{ mat_mul(parent, node_local_matrix(*node)) };
+			const auto local = node_local_matrix(*node);
+			const m4x4 world{ mat_mul(parent, local) };
+			const int index = scene_ptr->authored ? record_node(*node, parentIndex, local, world) : -1;
 
 			if (const pfx::json::value* mesh_idx{ obj_at(*node, "mesh") };
 				mesh_idx && mesh_idx->is_number())
@@ -1309,6 +1400,12 @@ namespace prism::tools
 						mesh m{};
 						if (build_primitive_mesh(*prim, mesh_transform, mesh_name, p, prim_total, m))
 						{
+							if (index >= 0)
+							{
+								const auto slot = get_u32(*prim, "material", u32_invalid_id);
+								scene_ptr->authored->nodes[index].addPart(slot < scene_ptr->materials.size() ? int(slot) : -1,
+								                                          u32(m.raw_indices.size() / 3));
+							}
 							out.emplace_back(std::move(m));
 							prog->callback(prog->value(), prog->max_value() + 1);
 						}
@@ -1322,14 +1419,14 @@ namespace prism::tools
 				const pfx::json::value* child{ array_elem(*node, "children", c) };
 				if (child && child->is_number())
 				{
-					walk_node(child->as_u32(), world, depth + 1, out);
+					walk_node(child->as_u32(), world, depth + 1, out, index);
 				}
 			}
 		}
 
 		void build_base_meshes(utl::vector<mesh>& out)
 		{
-			build_materials();
+			if (!build_materials()) return;
 
 			// Default scene: "scene" index if present, else scene 0, else all nodes.
 			utl::vector<u32> roots;
@@ -1340,6 +1437,8 @@ namespace prism::tools
 				if (!sc) sc = array_elem(*json.root, "scenes", 0);
 				if (sc)
 				{
+					if (scene_ptr->authored)
+						color(member(member(sc, "extras"), "PrismAmbient"), scene_ptr->authored->ambient);
 					const u32 n{ array_count(*sc, "nodes") };
 					for (u32 i{ 0 }; i < n; ++i)
 					{
@@ -1418,8 +1517,15 @@ namespace prism::tools
 
 	EDITOR_INTERFACE void ImportGltfAPI(const char* file, scene_data* data, progression::progress_callback callback)
 	{
+		import_gltf_scene(file, data, callback, nullptr);
+	}
+
+	void import_gltf_scene(const char* file, scene_data* data, progression::progress_callback callback, ImportedScene* authored)
+	{
 		assert(file && data);
 		scene scene{};
+		scene.authored = authored;
+		if (authored) authored->format = "gltf";
 		progression progression{ callback };
 		gltf_context ctx{ file, &scene, data, &progression };
 		ctx.get_scene();

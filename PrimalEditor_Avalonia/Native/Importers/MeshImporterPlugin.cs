@@ -1,6 +1,11 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Controls;
@@ -8,7 +13,6 @@ using PrimalEditor_Avalonia.Common;
 using PrimalEditor_Avalonia.Content;
 using PrimalEditor_Avalonia.Content.Materials;
 using PrimalEditor_Avalonia.Editors.Geometry;
-using PrimalEditor_Avalonia.Editors.Texture;
 using PrimalEditor_Avalonia.Import;
 using PrimalEditor_Avalonia.Import.Settings;
 using PrimalEditor_Avalonia.Native.MaterialGraph;
@@ -42,164 +46,158 @@ public sealed class MeshImporterPlugin : IAssetImporterPlugin
         return panel;
     }
 
+    private static readonly object PublishLock = new();
+    internal delegate string? MeshCook(string source, string mesh, ref AIAssetPipelineSettings settings);
+    private readonly MeshCook _cook;
+
+    public MeshImporterPlugin() : this(NativeEngineBridge.CookMeshToDisk) { }
+    internal MeshImporterPlugin(MeshCook cook) => _cook = cook;
+
     public async Task<ImportedAsset> RunAsync(ImportRequest request, IProgress<double>? progress, CancellationToken ct)
     {
-        // Source file (e.g. .fbx / .obj / .gltf) is NOT copied into the
-        // project; the content browser shows the model via its cooked
-        // .mesh + .model.json sidecar. The source path is recorded in
-        // the sidecar's Source field for traceability and re-cooking.
-        Directory.CreateDirectory(request.DestinationDir);
-
-        var sourceStem = Path.GetFileNameWithoutExtension(request.SourcePath);
-
-        // Per-model asset folder: everything this import produces (cooked
-        // .mesh, .model.json sidecar, default material + graph, cooked
-        // .texture assets) lives under "<DestinationDir>/<stem>/" so the
-        // asset is self-contained and moves/deletes as one unit in the
-        // content browser.
-        var assetDir = Path.Combine(request.DestinationDir, sourceStem);
-        var cookedPath = Path.Combine(assetDir, sourceStem + ".mesh");
-        var sidecarPath = Path.Combine(assetDir, sourceStem + ".model.json");
-
-        var settings = (GeometryImportSettings)request.Settings;
-
-        if (request.LoadMeshIntoRuntime && !NativeEngineBridge.IsLoaded)
-        {
-            return new ImportedAsset
-            {
-                SourcePath = request.SourcePath,
-                DestinationPath = sidecarPath,
-                Type = AssetType.Model,
-                Success = false,
-                ErrorMessage = "Native engine not loaded; cannot load the imported mesh.",
-            };
-        }
-
-        // Validate before any filesystem side effects beyond the
-        // destination root: a failed import must not leave folders behind.
-        if (File.Exists(assetDir))
-        {
-            return new ImportedAsset
-            {
-                SourcePath = request.SourcePath,
-                DestinationPath = request.DestinationDir,
-                Type = AssetType.Model,
-                Success = false,
-                ErrorMessage = $"Cannot create asset folder '{sourceStem}': a file with that name already exists.",
-            };
-        }
-        Directory.CreateDirectory(assetDir);
-
-        var pod = settings.ToPOD();
-        var cookError = await Task.Run(() => NativeEngineBridge.CookMeshToDisk(request.SourcePath, cookedPath, ref pod), ct);
-        if (cookError != null || !File.Exists(sidecarPath))
-        {
-            return new ImportedAsset
-            {
-                SourcePath = request.SourcePath,
-                DestinationPath = sidecarPath,
-                Type = AssetType.Model,
-                Success = false,
-                ErrorMessage = cookError ?? $"ContentTools did not write '{sidecarPath}'.",
-            };
-        }
-
-        if (pod.ValidationErrors > 0 || pod.ValidationWarnings > 0)
-        {
-            Logger.Warning(
-                $"Mesh import: {Path.GetFileName(request.SourcePath)} cooked with " +
-                $"{pod.ValidationErrors} validation errors and {pod.ValidationWarnings} warnings " +
-                $"(meshes={pod.MeshCount}, meshlets={pod.MeshletCount}).");
-        }
-
-        // The cooked .mesh material header references textures by the paths
-        // recorded in the SOURCE asset (bare filenames or source-relative
-        // paths). Cook every referenced file into the engine's native
-        // .texture (TEXR) format under "<stem>_textures/" next to the
-        // cooked mesh — matching the TextureImporterPlugin convention — so
-        // the default material graph can reference them and the world
-        // renderer can bind them (PipelineImportCookedTexture consumes
-        // cooked TEXR only). Missing files are logged, not fatal.
-        // .gltf/.glb embedded images never hit this path as missing: the
-        // C++ glTF importer extracts them to "<stem>_extracted/" beside the
-        // source (absolute temp paths when the source dir is read-only) and
-        // records those references in the sidecar material records.
-        var cookedTextures = CookReferencedTextures(request.SourcePath, assetDir, sourceStem, sidecarPath);
-
-        // Create a per-model default material whose graph references the
-        // cooked textures, so the imported asset renders textured once an
-        // instance is placed (placement auto-assigns this sibling material;
-        // the world renderer binds the albedo/normal/ORM triple from the
-        // first entry of MeshRendererComponent.MaterialGuids).
-        CreateDefaultMaterial(assetDir, sourceStem, sidecarPath, cookedTextures);
-
-        // The .model.json sidecar is already written by ContentTools'
-        // CookMeshWithPipeline (ContentTools.cpp:762) using real per-mesh
-        // metadata. We only need to mint the asset GUID + import settings
-        // here; the sidecar itself is the cooker's responsibility.
-
-        // Save .meta against the sidecar (not the cooked .mesh): the
-        // registry registers the sidecar as the user-visible asset, and
-        // .mesh is a hidden cooked artifact. Keeping .meta with the
-        // user-facing file prevents GUID drift if the mesh is regenerated.
-        AssetImportSettingsStore.Save<GeometryImportSettings>(sidecarPath, settings);
-
-        if (!request.LoadMeshIntoRuntime)
-            return new ImportedAsset
-            {
-                SourcePath = request.SourcePath,
-                DestinationPath = sidecarPath,
-                Type = AssetType.Model,
-                Success = true,
-            };
-
-        var requestId = NativeEngineBridge.ImportMesh(cookedPath);
-        if (requestId == 0)
-        {
-            return new ImportedAsset
-            {
-                SourcePath = request.SourcePath,
-                DestinationPath = sidecarPath,
-                Type = AssetType.Model,
-                Success = false,
-                ErrorMessage = "Mesh loader rejected the request (job system down?)",
-            };
-        }
-
-        var deadline = DateTime.UtcNow.AddMilliseconds(MeshPollTimeoutMs);
-        while (DateTime.UtcNow < deadline)
-        {
-            ct.ThrowIfCancellationRequested();
-            NativeEngineBridge.TickMainThreadJobs();
-            var (meshId, status) = NativeEngineBridge.TryGetMeshImportResult(requestId);
-            if (status != NativeEngineBridge.MeshImportResultStatus.Pending)
-            {
-                return new ImportedAsset
-                {
-                    SourcePath = request.SourcePath,
-                    DestinationPath = sidecarPath,
-                    Type = AssetType.Model,
-                    Success = status == NativeEngineBridge.MeshImportResultStatus.Success,
-                    NativeHandle = meshId,
-                    ErrorMessage = status switch
-                    {
-                        NativeEngineBridge.MeshImportResultStatus.Failed => "Engine create_resource() returned invalid_id",
-                        NativeEngineBridge.MeshImportResultStatus.NotFound => "Internal: request id lost (engine reloaded?)",
-                        _ => null,
-                    },
-                };
-            }
-            await Task.Delay(MeshPollIntervalMs, ct);
-        }
-
-        return new ImportedAsset
+        ct.ThrowIfCancellationRequested();
+        var stem = Path.GetFileNameWithoutExtension(request.SourcePath);
+        var assetDir = Path.Combine(request.DestinationDir, stem);
+        var result = new ImportedAsset
         {
             SourcePath = request.SourcePath,
-            DestinationPath = sidecarPath,
+            DestinationPath = Path.Combine(assetDir, stem + ".model.json"),
             Type = AssetType.Model,
-            Success = false,
-            ErrorMessage = $"Mesh import timed out after {MeshPollTimeoutMs / 1000}s",
         };
+        if (request.LoadMeshIntoRuntime && !NativeEngineBridge.IsLoaded)
+        {
+            result.ErrorMessage = "Native engine not loaded; cannot load the imported mesh.";
+            return result;
+        }
+
+        // Keep in-flight files out of ContentWatcher: registering a staged
+        // sidecar would mint a fresh .meta before the old GUID is merged.
+        var stageRoot = AssetRegistry.ProjectRoot is { } project && AssetRegistry.GetRelativePath(assetDir) != null
+            ? Path.Combine(project, ".Primal") : request.DestinationDir;
+        var stage = Path.Combine(stageRoot, ".mesh-import-" + Guid.NewGuid().ToString("N"));
+        var mesh = Path.Combine(stage, stem + ".mesh");
+        var sidecar = Path.Combine(stage, stem + ".model.json");
+        var settings = (GeometryImportSettings)request.Settings;
+        var pod = settings.ToPOD();
+        try
+        {
+            if (stem is "" or "." or ".." || File.Exists(assetDir))
+                throw new IOException($"Cannot create model folder '{assetDir}'.");
+            Directory.CreateDirectory(request.DestinationDir);
+            Directory.CreateDirectory(stage);
+            // The native cook is synchronous. Always join it before removing
+            // the stage, even when cancellation arrives during a large write.
+            var textures = await Task.Run(() =>
+            {
+                var error = _cook(request.SourcePath, mesh, ref pod);
+                ct.ThrowIfCancellationRequested();
+                if (error != null || !File.Exists(mesh) || !File.Exists(sidecar))
+                    throw new InvalidDataException(error ?? $"Incomplete cooked model '{stem}'.");
+                if (pod.ValidationErrors > 0 || pod.ValidationWarnings > 0)
+                    Logger.Warning($"Mesh import: {stem} has {pod.ValidationErrors} errors and {pod.ValidationWarnings} warnings.");
+                return CookReferencedTextures(request.SourcePath, stage, stem, sidecar, ct);
+            }, ct);
+            ct.ThrowIfCancellationRequested();
+
+            if (request.LoadMeshIntoRuntime)
+            {
+                var requestId = NativeEngineBridge.ImportMesh(mesh);
+                if (requestId == 0) throw new InvalidDataException("Mesh loader rejected the request.");
+                var deadline = DateTime.UtcNow.AddMilliseconds(MeshPollTimeoutMs);
+                while (true)
+                {
+                    NativeEngineBridge.TickMainThreadJobs();
+                    var (id, status) = NativeEngineBridge.TryGetMeshImportResult(requestId);
+                    if (status == NativeEngineBridge.MeshImportResultStatus.Success)
+                    {
+                        result.NativeHandle = id;
+                        break;
+                    }
+                    if (status != NativeEngineBridge.MeshImportResultStatus.Pending)
+                        throw new InvalidDataException($"Mesh load failed ({status})");
+                    if (DateTime.UtcNow >= deadline) throw new IOException("Mesh import timed out.");
+                    await Task.Delay(MeshPollIntervalMs, ct);
+                }
+            }
+
+            // Concurrent cooks do not share paths. Only the final merge and
+            // publication are serialized, including two writers for one stem.
+            lock (PublishLock)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (Directory.Exists(assetDir)) PreserveExisting(assetDir, stage, ct);
+                if (!AssetImportSettingsStore.Save(sidecar, settings))
+                    throw new IOException($"Cannot save import settings for {stem}.");
+                CreateDefaultMaterial(stage, stem, sidecar, textures, assetDir);
+                ct.ThrowIfCancellationRequested();
+                Publish(stage, assetDir);
+                result.Success = true;
+                var material = DefaultMaterialPath(assetDir, stem);
+                if (AssetRegistry.GetRelativePath(material) != null && File.Exists(material))
+                {
+                    AssetRegistry.Register(material);
+                    var graph = Path.ChangeExtension(material, ".material.graph.json");
+                    if (File.Exists(graph)) AssetRegistry.Register(graph);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            if (result.Success) Logger.Warning($"Model published but registry refresh failed: {ex.Message}");
+            else result.ErrorMessage = ex.Message;
+        }
+        finally
+        {
+            try { if (Directory.Exists(stage)) Directory.Delete(stage, recursive: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            { Logger.Warning($"Cannot remove import stage {stage}: {ex.Message}"); }
+        }
+        return result;
+    }
+
+    private static void PreserveExisting(string source, string destination, CancellationToken ct)
+    {
+        // Keep GUID sidecars, author-edited material graphs and other project
+        // files. Newly cooked data always wins over the previous generation.
+        foreach (var file in Directory.EnumerateFiles(source))
+        {
+            ct.ThrowIfCancellationRequested();
+            var target = Path.Combine(destination, Path.GetFileName(file));
+            if (!File.Exists(target)) File.Copy(file, target);
+        }
+        foreach (var dir in Directory.EnumerateDirectories(source))
+        {
+            if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Cannot replace a model folder containing a linked directory: " + dir);
+            var target = Path.Combine(destination, Path.GetFileName(dir));
+            Directory.CreateDirectory(target);
+            PreserveExisting(dir, target, ct);
+        }
+    }
+
+    [DllImport("libSystem.B.dylib", EntryPoint = "renamex_np", SetLastError = true)]
+    private static extern int SwapDirectories(string stage, string destination, uint flags);
+
+    private static void Publish(string stage, string destination)
+    {
+        if (!Directory.Exists(destination)) Directory.Move(stage, destination);
+        else if (OperatingSystem.IsMacOS())
+        {
+            const uint RenameSwap = 2;
+            if (SwapDirectories(stage, destination, RenameSwap) != 0)
+                throw new IOException("Cannot exchange model folders.", new Win32Exception(Marshal.GetLastPInvokeError()));
+        }
+        else
+        {
+            // Directory.Move cannot exchange two existing non-empty trees.
+            var previous = stage + ".previous";
+            Directory.Move(destination, previous);
+            try { Directory.Move(stage, destination); }
+            catch { Directory.Move(previous, destination); throw; }
+            try { Directory.Delete(previous, recursive: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            { Logger.Warning($"Cannot remove previous model generation {previous}: {ex.Message}"); }
+        }
     }
 
     // Directory (relative to the mesh) that receives the cooked .texture
@@ -207,103 +205,106 @@ public sealed class MeshImporterPlugin : IAssetImporterPlugin
     // subdir for RAW texture files when loading EngineTest-style assets.
     internal static string TextureSubdir(string sourceStem) => sourceStem + "_textures";
 
-    // Cooks every texture referenced by the sidecar's material records into
-    // the engine's native .texture (TEXR) format under "<stem>_textures/".
-    // Returns a map from the raw reference string to the cooked file path
-    // (first role wins when a file is referenced by multiple slots).
-    // internal：AiAssetCommands 的骨骼导入路径（AssetImporter.ImportAsync 的
-    // CookCharacter 分支）复用它补齐纹理 cook + 默认材质，不复制实现。
+    // Also used by the character cook. Only the static importer operates
+    // on a private stage. The returned paths are indexed by slot and role.
     internal static IReadOnlyDictionary<string, string> CookReferencedTextures(
-        string sourcePath, string destinationDir, string sourceStem, string sidecarPath)
+        string sourcePath, string destinationDir, string sourceStem, string sidecarPath, CancellationToken ct = default)
     {
-        var cookedByRef = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
-        var sidecar = ModelSidecar.Load(sidecarPath);
-        if (sidecar == null || sidecar.Materials.Count == 0)
-        {
-            Logger.Debug($"Mesh import: no texture references in sidecar for '{sourceStem}'; skipping texture cook.");
-            return cookedByRef;
-        }
-
-        var sourceDir = Path.GetDirectoryName(Path.GetFullPath(sourcePath));
-        if (string.IsNullOrEmpty(sourceDir))
-        {
-            Logger.Warning($"Mesh import: cannot resolve source directory for texture cook of '{sourceStem}'.");
-            return cookedByRef;
-        }
-
-        // Compressed cooks shell out to astcenc; App startup normally exports
-        // it, but re-point the env defensively (idempotent, cheap) so a cook
-        // never fails for a missing tool.
-        AstcencLocator.EnsureExported();
-
-        // Albedo keeps the sRGB BC7 defaults; normals are linear BC5 like
-        // the texture importer's normal-map preset; ORM (occlusion-free
-        // metallicRoughness, G=roughness/B=metallic) is linear BC7 — an
-        // explicit OutputFormat skips the native normal-map BC5 autodetect.
-        var albedoSettings = new TextureImportSettings();
-        var normalSettings = new TextureImportSettings
-        {
-            OutputFormat = TextureFormat.BC5_UNORM,
-            IsSRGB = false,
-            IsNormalMap = true,
-            PreferBC7 = false,
-        };
-        var ormSettings = new TextureImportSettings
-        {
-            OutputFormat = TextureFormat.BC7_UNORM,
-            IsSRGB = false,
-            IsNormalMap = false,
-            PreferBC7 = true,
-        };
-
-        var pending = new List<(string Reference, TextureImportSettings Settings)>();
-        foreach (var mat in sidecar.Materials)
-        {
-            if (TextureRefUsable(mat.Diffuse)) pending.Add((NormalizeRef(mat.Diffuse), albedoSettings));
-            if (TextureRefUsable(mat.Normal)) pending.Add((NormalizeRef(mat.Normal), normalSettings));
-            if (TextureRefUsable(mat.Orm)) pending.Add((NormalizeRef(mat.Orm), ormSettings));
-        }
-        if (pending.Count == 0)
-        {
-            Logger.Debug($"Mesh import: no usable texture references for '{sourceStem}'; skipping texture cook.");
-            return cookedByRef;
-        }
-
+        var model = ModelSidecar.Load(sidecarPath) ?? throw new InvalidDataException("Invalid sidecar " + sidecarPath);
+        var mesh = ModelSidecar.SiblingMeshPath(sidecarPath);
+        var sourceDir = Path.GetDirectoryName(Path.GetFullPath(sourcePath))!;
         var textureRoot = Path.Combine(destinationDir, TextureSubdir(sourceStem));
-        int cooked = 0, missing = 0, failed = 0;
-        foreach (var (reference, settings) in pending)
+        var bindings = new List<ModelTextureBinding>();
+        var cooked = new Dictionary<string, string>();
+        var files = new Dictionary<(string File, int Role, bool Flip), string>();
+
+        string Resolve(string uri, int slot, int role)
         {
-            if (cookedByRef.ContainsKey(reference)) continue; // dedupe; first role wins
-
-            var sourceFile = FindTextureFile(sourceDir, reference);
-            if (sourceFile == null)
-            {
-                ++missing;
-                Logger.Warning($"Mesh import: texture '{reference}' referenced by '{sourceStem}' not found under {sourceDir}.");
-                continue;
-            }
-
-            var destPath = CookedTexturePath(textureRoot, sourceDir, reference);
-            if (!File.Exists(destPath))
-            {
-                var (payload, status, nativeError) = NativeEngineBridge.CookTexture(sourceFile, settings);
-                if (payload == null)
-                {
-                    ++failed;
-                    Logger.Warning($"Mesh import: CookTexture failed for '{reference}' (status={status}, nativeError={nativeError}).");
-                    continue;
-                }
-                Directory.CreateDirectory(textureRoot);
-                TextureTexrWriter.Write(destPath, payload);
-            }
-
-            cookedByRef[reference] = destPath;
-            ++cooked;
+            ct.ThrowIfCancellationRequested();
+            var reference = Uri.UnescapeDataString(NormalizeRef(uri));
+            var embedded = reference.StartsWith(sourceStem + "_extracted/", StringComparison.Ordinal);
+            var file = Path.GetFullPath(reference, embedded ? Path.GetFullPath(destinationDir) : sourceDir);
+            if (File.Exists(file)) return file;
+            if (model.Scene == null && FindTextureFile(sourceDir, reference) is { } legacy) return legacy;
+            throw new FileNotFoundException(
+                $"Missing image for {sourceStem}, material {slot} '{model.Materials[slot].Name}', role {role}: {uri}. Restore it and reimport.", file);
         }
 
-        Logger.Info($"Mesh import: textures for '{sourceStem}' — cooked {cooked}, missing {missing}, failed {failed} → {textureRoot}");
-        return cookedByRef;
+        for (int index = 0; index < model.Materials.Count; ++index)
+        {
+            var material = model.Materials[index];
+            Add(0, material.Diffuse);
+            Add(1, material.Normal);
+            Add(2, material.Orm);
+
+            void Add(int role, string reference)
+            {
+                if (string.IsNullOrEmpty(reference)) return;
+                var file = Resolve(reference, index, role);
+                var flip = role == 1 && model.IsDirectXNormal(index);
+                if (!files.TryGetValue((file, role, flip), out var texture))
+                {
+                    var payload = ModelTexturePackage.Cook(file, role, $"{sourceStem}, material {index}, role {role}: {reference}", flip);
+                    Directory.CreateDirectory(textureRoot);
+                    // Stable names keep edited graph references alive on reimport.
+                    // Include the URI to disambiguate flattened folders and extensions.
+                    var key = Encoding.UTF8.GetBytes($"{role}/{flip}/{NormalizeRef(reference)}");
+                    var name = Path.GetFileNameWithoutExtension(CookedTexturePath(textureRoot, sourceDir, reference));
+                    var suffix = Convert.ToHexString(SHA256.HashData(key))[..16];
+                    texture = Path.Combine(textureRoot, $"{name}_{role}_{suffix}.texture");
+                    TextureTexrWriter.WritePortableRgba8(texture, payload, role == 0);
+                    files.Add((file, role, flip), texture);
+                }
+                cooked.Add($"{index}:{role}", texture);
+                bindings.Add(new(index, role, Path.GetRelativePath(destinationDir, texture).Replace('\\', '/')));
+            }
+        }
+
+        // Surface emission and cutout images are read through stb, not TEXR.
+        // Decode DDS with the native cooker before writing a supported format.
+        var convertedImages = new List<string>();
+        string Surface(int slot, int role, string uri)
+        {
+            var file = Resolve(uri, slot, role);
+            if (Path.GetExtension(file).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".tga" or ".bmp")
+                return file;
+            var payload = role == 3 ? ModelTexturePackage.Cook(file, role, uri, false) :
+                TextureTexrReader.ReadPortableRgba8(cooked[$"{slot}:{role}"], role == 0);
+            var raw = Path.Combine(destinationDir, $".surface-{Guid.NewGuid():N}.tga");
+            convertedImages.Add(raw);
+            WriteTga(raw, payload);
+            return raw;
+        }
+
+        try
+        {
+            var packed = CookedSurfacePackage.Package(mesh, sourcePath, destinationDir, model, Surface);
+            if (packed != null) File.Move(Path.Combine(destinationDir, Path.GetFileName(packed)), mesh, overwrite: true);
+        }
+        finally { foreach (var file in convertedImages) File.Delete(file); }
+        model.Dependencies!.Textures.AddRange(bindings);
+        model.Mesh = Path.GetFileName(mesh);
+        model.Save(sidecarPath);
+        return cooked;
+    }
+
+    private static void WriteTga(string path, NativeEngineBridge.CookedTexturePayload payload)
+    {
+        var stride = (int)BinaryPrimitives.ReadUInt32LittleEndian(payload.Slices.AsSpan(8));
+        using var output = new BinaryWriter(File.Create(path));
+        output.Write(new byte[] { 0, 0, 2 }); // uncompressed true-colour
+        output.Write(new byte[9]);
+        output.Write(checked((ushort)payload.Width));
+        output.Write(checked((ushort)payload.Height));
+        output.Write((byte)32);
+        output.Write((byte)0x28); // top-left origin, eight alpha bits
+        for (int y = 0; y < payload.Height; ++y)
+        {
+            var row = payload.Slices.AsSpan(16 + y * stride, (int)payload.Width * 4);
+            for (var i = 0; i < row.Length; i += 4)
+                (row[i], row[i + 2]) = (row[i + 2], row[i]);
+            output.Write(row);
+        }
     }
 
     // Sibling default-material convention ("<stem>.material.json" next to
@@ -314,7 +315,7 @@ public sealed class MeshImporterPlugin : IAssetImporterPlugin
 
     internal static void CreateDefaultMaterial(
         string destinationDir, string sourceStem, string sidecarPath,
-        IReadOnlyDictionary<string, string> cookedTextures)
+        IReadOnlyDictionary<string, string> cookedTextures, string? publishDir = null)
     {
         var materialPath = DefaultMaterialPath(destinationDir, sourceStem);
         if (File.Exists(materialPath))
@@ -326,7 +327,7 @@ public sealed class MeshImporterPlugin : IAssetImporterPlugin
             // 重建图——绝不按导入期首选材质覆盖用户改过的绑定。
             var missingGraph = Path.ChangeExtension(materialPath, ".material.graph.json");
             if (!File.Exists(missingGraph) && NativeEngineBridge.IsLoaded)
-                TryRecoverGraphFromExistingMaterial(materialPath, missingGraph, sourceStem);
+                TryRecoverGraphFromExistingMaterial(materialPath, missingGraph, sourceStem, publishDir == null);
             Logger.Debug($"Mesh import: default material '{Path.GetFileName(materialPath)}' already exists; keeping it.");
             return;
         }
@@ -339,10 +340,15 @@ public sealed class MeshImporterPlugin : IAssetImporterPlugin
             return;
         }
 
-        string? albedo = null, normal = null, orm = null;
-        if (!string.IsNullOrWhiteSpace(primary.Diffuse)) cookedTextures.TryGetValue(NormalizeRef(primary.Diffuse), out albedo);
-        if (!string.IsNullOrWhiteSpace(primary.Normal)) cookedTextures.TryGetValue(NormalizeRef(primary.Normal), out normal);
-        if (!string.IsNullOrWhiteSpace(primary.Orm)) cookedTextures.TryGetValue(NormalizeRef(primary.Orm), out orm);
+        var slot = sidecar!.Materials.IndexOf(primary);
+        string? Texture(int role)
+        {
+            if (!cookedTextures.TryGetValue($"{slot}:{role}", out var texture)) return null;
+            return publishDir == null ? texture : Path.Combine(publishDir, Path.GetRelativePath(destinationDir, texture));
+        }
+        var albedo = Texture(0);
+        var normal = Texture(1);
+        var orm = Texture(2);
         if (albedo == null)
         {
             Logger.Warning($"Mesh import: diffuse texture '{primary.Diffuse}' was not cooked for '{sourceStem}'; skipping default material.");
@@ -350,7 +356,7 @@ public sealed class MeshImporterPlugin : IAssetImporterPlugin
         }
 
         MaterialSerializer.WriteNew(materialPath, sourceStem);
-        AssetRegistry.Register(materialPath);
+        if (publishDir == null) AssetRegistry.Register(materialPath);
 
         if (!NativeEngineBridge.IsLoaded)
         {
@@ -377,7 +383,7 @@ public sealed class MeshImporterPlugin : IAssetImporterPlugin
             }
             var graphPath = Path.ChangeExtension(materialPath, ".material.graph.json");
             File.WriteAllText(graphPath, json);
-            AssetRegistry.Register(graphPath);
+            if (publishDir == null) AssetRegistry.Register(graphPath);
             var slotSummary = "albedo" + (normal != null ? " + normal" : "") + (orm != null ? " + orm" : "");
             Logger.Info($"Mesh import: default material '{Path.GetFileName(materialPath)}' created with textured graph ({slotSummary}).");
         }
@@ -394,7 +400,7 @@ public sealed class MeshImporterPlugin : IAssetImporterPlugin
     /// 原样保留，下次重导入再试。
     /// </summary>
     private static void TryRecoverGraphFromExistingMaterial(
-        string materialPath, string graphPath, string sourceStem)
+        string materialPath, string graphPath, string sourceStem, bool register)
     {
         try
         {
@@ -421,7 +427,7 @@ public sealed class MeshImporterPlugin : IAssetImporterPlugin
                 return;
             }
             File.WriteAllText(graphPath, json);
-            AssetRegistry.Register(graphPath);
+            if (register) AssetRegistry.Register(graphPath);
             Logger.Info($"Mesh import: recovered missing material graph for '{Path.GetFileName(materialPath)}' from its current textures.");
         }
         catch (Exception ex)
@@ -471,13 +477,6 @@ public sealed class MeshImporterPlugin : IAssetImporterPlugin
             Path.GetFileNameWithoutExtension(flattened) + TextureImporterPlugin.EngineAssetExtension);
     }
 
-    private static bool TextureRefUsable(string? reference)
-    {
-        if (string.IsNullOrWhiteSpace(reference)) return false;
-        // Embedded glTF textures ("*0") carry no usable path.
-        return !string.IsNullOrEmpty(Path.GetExtension(reference));
-    }
-
     // Canonical key for texture references: trimmed, forward slashes, no
     // URI query. Used for the cook map, the cooked file name, and source
     // lookup alike.
@@ -488,8 +487,8 @@ public sealed class MeshImporterPlugin : IAssetImporterPlugin
         return queryStart >= 0 ? clean[..queryStart] : clean;
     }
 
-    // The world renderer binds one texture triple per entity, so the
-    // default material picks the material record the most submeshes use.
+    // The editable sibling is a convenient preview of the most used slot.
+    // It is not a per-instance override for a multi-material model.
     private static ModelMaterialEntry? PickPrimaryMaterial(ModelSidecar sidecar)
     {
         if (sidecar.Materials.Count == 0) return null;

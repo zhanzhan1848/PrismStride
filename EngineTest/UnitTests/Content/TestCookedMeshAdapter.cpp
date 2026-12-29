@@ -195,6 +195,36 @@ int main(int argc, char** argv)
         std::uint32_t key{};
         assert(prism::content::normalize_cooked_mesh_scene(normalized.data(), normalized.size(), legacy, &error, &slots, &key));
         assert(slots.empty() && normalized == legacy && key == UINT32_MAX);
+
+        // Encode the historical records independently of the current writer.
+        // The second slot gains an ORM reference in v2, never a new mesh body.
+        const auto prefix = model.size();
+        for (std::uint32_t version : {1u, 2u}) {
+            model.resize(prefix);
+            write(model, version);
+            write(model, 2u);
+            for (bool lit : {false, true}) {
+                for (float value : {lit ? 1.f : 0.f, 0.f, 0.f, lit ? 8.f : 1.f, 1.f, .5f})
+                    write(model, value);
+                write(model, lit ? 3u : 0u);
+                write_string(model, lit ? "glow.png" : "");
+                if (version == 2) write_string(model, lit ? "orm.png" : "");
+            }
+            write(model, 0x54414d53u); // SMAT
+            write(model, static_cast<std::uint32_t>(model.size() + 4 - prefix));
+            assert(prism::content::normalize_cooked_mesh_scene(model.data(), model.size(), normalized, &error, &slots));
+            assert(normalized == legacy && slots.size() == 2 && slots[0].surface.IsDefault());
+            const auto& glow = slots[1].surface;
+            assert(glow.masked && glow.two_sided && glow.emission[0] == 1.f && glow.strength == 8.f);
+            assert(glow.emission_texture == "glow.png" && glow.orm_texture == (version == 2 ? "orm.png" : ""));
+        }
+
+        assert(!prism::content::normalize_cooked_mesh_scene(model.data(), model.size() - 1, normalized, &error, &slots));
+        assert(normalized.empty() && slots.empty());
+        const std::uint32_t unknown = 99;
+        std::memcpy(model.data() + prefix, &unknown, sizeof(unknown));
+        assert(!prism::content::normalize_cooked_mesh_scene(model.data(), model.size(), normalized, &error, &slots));
+        assert(normalized.empty() && slots.empty());
     }
 
     // A split Play primitive retains its original material index in the body.

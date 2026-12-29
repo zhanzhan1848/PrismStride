@@ -1641,7 +1641,7 @@ public sealed class SceneRuntimeSynchronizer
             return _modelMaterials.Bind(runtimeId, geometry, renderer.MeshGuid);
         }
         bySlot = renderer.MeshGuid.Value != Guid.Empty && materials.Count > 1 &&
-            Environment.GetEnvironmentVariable("PRIMAL_MODEL_MATERIALS") == "1";
+            ModelSidecar.UseSlots(AssetRegistry.GetByGuid(renderer.MeshGuid.Value)?.FullPath);
         if (!bySlot)
         {
             var ids = materials.Count == 0 ? null : ResolveWorldTextureIds(materials[0]);
@@ -1847,7 +1847,8 @@ public sealed class SceneRuntimeSynchronizer
     // may change the array sizes. Never keep using pre-resync entity IDs.
     private bool ReplanIfNeeded(MeshRendererComponent mesh)
     {
-        if (IsPlaying || _nativeScene == null || Environment.GetEnvironmentVariable("PRIMAL_MODEL_MATERIALS") != "1")
+        if (IsPlaying || _nativeScene == null ||
+            !ModelSidecar.UseSlots(AssetRegistry.GetByGuid(mesh.MeshGuid.Value)?.FullPath))
             return false;
         if (mesh.MaterialGuids.Count != 0)
         {

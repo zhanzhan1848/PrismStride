@@ -1,5 +1,6 @@
 #include "FbxImporter.h"
 #include "Geometry.h"
+#include "SceneImport.h"
 #include "SkeletalTypes.h"
 
 #include <algorithm>
@@ -33,6 +34,61 @@ namespace prism::tools
 	namespace
 	{
 		std::mutex						fbx_mutex{};
+
+		template<class T>
+		T property(FbxObject* object, const char* name, T fallback)
+		{
+			const auto prop = object->FindProperty(name);
+			return prop.IsValid() ? prop.Get<T>() : fallback;
+		}
+
+		ImportedScene::Color rgb(const FbxDouble3& value)
+		{
+			return {float(value[0]), float(value[1]), float(value[2])};
+		}
+
+		int record_node(ImportedScene& scene, FbxNode* node, int parent)
+		{
+			auto matrix = [&](const FbxAMatrix& source) {
+				ImportedScene::Matrix result{};
+				for (int i = 0; i < 16; ++i)
+					result[i] = float(source.Get(i / 4, i % 4)) * (i >= 12 && i < 15 ? scene.metersPerUnit : 1.f);
+				return result;
+			};
+			const auto index = int(scene.nodes.size());
+			auto& n = scene.nodes.emplace_back();
+			n.name = node->GetName();
+			n.parent = parent;
+			n.local = matrix(node->EvaluateLocalTransform());
+			n.world = matrix(node->EvaluateGlobalTransform());
+			n.fixture = property(node, "PrismFixture", false);
+			if (auto* source = node->GetLight())
+			{
+				ImportedScene::Light light{};
+				light.node = index;
+				switch (source->LightType.Get())
+				{
+				case FbxLight::ePoint: light.type = "point"; break;
+				case FbxLight::eDirectional: light.type = "directional"; break;
+				case FbxLight::eSpot:
+					light.type = "spot";
+					// FBX full cone degrees to punctual half angles in radians.
+					light.innerCone = float(source->InnerAngle.Get() * 0.008726646259971648);
+					light.outerCone = float(source->OuterAngle.Get() * 0.008726646259971648);
+					break;
+				case FbxLight::eArea: light.type = "area"; break;
+				case FbxLight::eVolume: light.type = "volume"; break;
+				}
+				light.forwardAxis = light.type == "point" ? 2 : 1;
+				light.color = rgb(source->Color.Get());
+				light.intensity = float(source->Intensity.Get());
+				light.unit = property(source, "PrismLightUnit", FbxString("unknown")).Buffer();
+				if (source->EnableFarAttenuation.Get())
+					light.range = float(source->FarAttenuationEnd.Get()) * scene.metersPerUnit;
+				scene.lights.push_back(std::move(light));
+			}
+			return index;
+		}
 	} // anonymous namespace
 
 	bool fbx_context::initialize_fbx()
@@ -54,6 +110,7 @@ namespace prism::tools
 	void fbx_context::load_fbx_file(const char* file)
 	{
 		assert(_fbx_manager && !_fbx_scene);
+		_source_directory = std::filesystem::absolute(std::filesystem::u8path(file)).parent_path().lexically_normal();
 		_fbx_scene = FbxScene::Create(_fbx_manager, "Importer Scene");
 		if (!_fbx_scene)
 		{
@@ -61,6 +118,8 @@ namespace prism::tools
 		}
 
 		FbxImporter* importer{ FbxImporter::Create(_fbx_manager, "Importer") };
+		if (importer && _scene->authored)
+			importer->SetEmbeddingExtractionFolder(_scene->authored->extracted.string().c_str());
 		if (!(importer &&
 			importer->Initialize(file, -1, _fbx_manager->GetIOSettings()) &&
 			importer->Import(_fbx_scene)))
@@ -72,11 +131,23 @@ namespace prism::tools
 
 		// Get Scene scale in meters
 		_scene_scale = (f32)_fbx_scene->GetGlobalSettings().GetSystemUnit().GetConversionFactorTo(FbxSystemUnit::m);
+		if (_scene->authored)
+		{
+			auto& settings = _fbx_scene->GetGlobalSettings();
+			if (settings.GetAxisSystem() != FbxAxisSystem::MayaYUp)
+				FbxAxisSystem::MayaYUp.ConvertScene(_fbx_scene);
+			auto& result = *_scene->authored;
+			result.format = "fbx";
+			result.metersPerUnit = _scene_scale;
+			const auto ambient = settings.GetAmbientColor();
+			result.ambient = {float(ambient.mRed), float(ambient.mGreen), float(ambient.mBlue)};
+		}
 	}
 
-	void fbx_context::get_meshes(FbxNode * node, utl::vector<mesh>& meshes, u32 lod_id, f32 lod_threshold)
+	void fbx_context::get_meshes(FbxNode * node, utl::vector<mesh>& meshes, u32 lod_id, f32 lod_threshold, int parent)
 	{
 		assert(node && lod_id != u32_invalid_id);
+		const int index = _scene->authored ? record_node(*_scene->authored, node, parent) : -1;
 		bool is_lod_group{ false };
 
 		if (const s32 num_attributes{ node->GetNodeAttributeCount() })
@@ -87,11 +158,11 @@ namespace prism::tools
 				const FbxNodeAttribute::EType attribute_type{ attribute->GetAttributeType() };
 				if (attribute_type == FbxNodeAttribute::eMesh)
 				{
-					get_mesh(attribute, meshes, lod_id, lod_threshold);
+					get_mesh(attribute, meshes, lod_id, lod_threshold, index);
 				}
 				else if (attribute_type == FbxNodeAttribute::eLODGroup)
 				{
-					get_lod_group(attribute);
+					get_lod_group(attribute, index);
 					is_lod_group = true;
 				}
 			}
@@ -103,13 +174,13 @@ namespace prism::tools
 			{
 				for (s32 i{ 0 }; i < num_children; ++i)
 				{
-					get_meshes(node->GetChild(i), meshes, lod_id, lod_threshold);
+					get_meshes(node->GetChild(i), meshes, lod_id, lod_threshold, index);
 				}
 			}
 		}
 	}
 
-	void fbx_context::get_mesh(FbxNodeAttribute* attribute, utl::vector<mesh>& meshes, u32 lod_id, f32 lod_threshold)
+	void fbx_context::get_mesh(FbxNodeAttribute* attribute, utl::vector<mesh>& meshes, u32 lod_id, f32 lod_threshold, int index)
 	{
 		assert(attribute);
 		FbxMesh* fbx_mesh{ (FbxMesh*)attribute };
@@ -130,12 +201,19 @@ namespace prism::tools
 
 		if (get_mesh_data(fbx_mesh, m))
 		{
+			if (index >= 0)
+			{
+				auto& part = _scene->authored->nodes[index];
+				if (m.material_indices.empty()) part.addPart(-1, u32(m.raw_indices.size() / 3));
+				for (const auto slot : m.material_indices)
+					part.addPart(slot == u32_invalid_id ? -1 : int(slot), 1);
+			}
 			meshes.emplace_back(m);
 			_progression->callback(_progression->value(), _progression->max_value() + 1);
 		}
 	}
 
-	void fbx_context::get_lod_group(FbxNodeAttribute* attribute)
+	void fbx_context::get_lod_group(FbxNodeAttribute* attribute, int parent)
 	{
 		assert(attribute);
 
@@ -156,7 +234,7 @@ namespace prism::tools
 				lod_grp->GetThreshold(i - 1, threshold);
 				lod_threshold = threshold.value() * _scene_scale;
 			}
-			get_meshes(node->GetChild(i), lod.meshes, (u32)lod.meshes.size(), lod_threshold);
+			get_meshes(node->GetChild(i), lod.meshes, (u32)lod.meshes.size(), lod_threshold, parent);
 		}
 
 		if (lod.meshes.size()) _scene->lod_groups.emplace_back(lod);
@@ -175,25 +253,64 @@ namespace prism::tools
 			m.name = fbx_material->GetName();
 			_material_map[fbx_material] = (u32)_scene->materials.size();
 
-			auto get_texture = [](FbxProperty& prop) -> std::string {
-				if (prop.IsValid()) {
-					const s32 texture_count{ prop.GetSrcObjectCount<FbxFileTexture>() };
-					if (texture_count > 0) {
-						FbxFileTexture* texture{ prop.GetSrcObject<FbxFileTexture>(0) };
-						if (texture && texture->GetRelativeFileName()) {
-							return texture->GetRelativeFileName();
-						}
+			ImportedScene::Material desc;
+			auto texture = [&](const char* propertyName, const char* role, const char* channels) -> std::string {
+				auto prop = fbx_material->FindProperty(propertyName);
+				auto* image = prop.IsValid() ? prop.GetSrcObject<FbxFileTexture>(0) : nullptr;
+				if (!image) return {};
+				const char* relative = image->GetRelativeFileName();
+				std::string filename = image->GetFileName();
+				std::replace(filename.begin(), filename.end(), '\\', '/');
+				const auto path = std::filesystem::u8path(filename).lexically_normal();
+				std::string uri = relative && *relative ? relative : path.generic_string();
+				std::replace(uri.begin(), uri.end(), '\\', '/');
+				// Some SDK exports prefix a same-directory relative URI with '/'.
+				// After moving the model, FileName can still name the old directory.
+				// Keep the relative reference even when its target is missing.
+				if (relative && relative[0] && uri[0] == '/')
+				{
+					const auto local = std::filesystem::u8path(uri.substr(1));
+					if ((!local.has_parent_path() && local == path.filename()) ||
+						path.lexically_relative(_source_directory) == local)
+						uri.erase(0, 1);
+				}
+				bool embedded = false;
+				if (_scene->authored)
+				{
+					const auto& root = _scene->authored->extracted;
+					const auto local = path.lexically_relative(root);
+					if (!local.empty() && *local.begin() != ".." && file_exists(path.string().c_str()))
+					{
+						embedded = true;
+						uri = (root.filename() / local).generic_string();
 					}
 				}
-				return "";
+				desc.textures.push_back({role, uri, channels, 0, embedded, image->UVSet.Get().Buffer()});
+				return uri;
 			};
 
-			FbxProperty diffuse_prop{ fbx_material->FindProperty(FbxSurfaceMaterial::sDiffuse) };
-			m.diffuse_texture = get_texture(diffuse_prop);
+			m.diffuse_texture = texture(FbxSurfaceMaterial::sDiffuse, "diffuse", "RGBA");
+			m.normal_texture = texture(FbxSurfaceMaterial::sNormalMap, "normal", "XYZ");
+			const auto channels = property(fbx_material, "PrismSpecularChannels", FbxString());
+			if (channels == "ORM")
+				m.surface.orm_texture = texture(FbxSurfaceMaterial::sSpecular, "orm", "RGB");
+			else
+				texture(FbxSurfaceMaterial::sSpecular, "specular", "RGB");
 
-			FbxProperty normal_prop{ fbx_material->FindProperty(FbxSurfaceMaterial::sNormalMap) };
-			m.normal_texture = get_texture(normal_prop);
-
+			desc.normalConvention = property(fbx_material, "PrismNormalConvention", FbxString("OpenGL")).Buffer();
+			desc.baseColor = rgb(property(fbx_material, FbxSurfaceMaterial::sDiffuse, FbxDouble3(1, 1, 1)));
+			const auto diffuseFactor = float(property(fbx_material, FbxSurfaceMaterial::sDiffuseFactor, 1.));
+			for (auto& c : desc.baseColor) c *= diffuseFactor;
+			auto& surface = m.surface;
+			surface.emission_texture = texture(FbxSurfaceMaterial::sEmissive, "emission", "RGB");
+			surface.emission = rgb(property(fbx_material, FbxSurfaceMaterial::sEmissive, FbxDouble3(0, 0, 0)));
+			if (!surface.emission_texture.empty() || surface.emission != ImportedScene::Color{})
+				surface.strength = std::max(0.f, float(property(fbx_material, FbxSurfaceMaterial::sEmissiveFactor, 1.)));
+			surface.opacity = std::clamp(1.f - float(property(fbx_material, FbxSurfaceMaterial::sTransparencyFactor, 0.)), 0.f, 1.f);
+			surface.masked = property(fbx_material, "PrismAlphaMode", FbxString()) == "MASK";
+			surface.cutoff = std::clamp(float(property(fbx_material, "PrismAlphaCutoff", .5)), 0.f, 1.f);
+			surface.two_sided = property(fbx_material, "PrismDoubleSided", false);
+			if (_scene->authored) _scene->authored->materials.push_back(std::move(desc));
 			_scene->materials.emplace_back(m);
 		}
 	}
@@ -249,15 +366,14 @@ namespace prism::tools
 
 		// Get material index per polygon
 		assert(num_polys > 0);
-		FbxLayerElementArrayTemplate<s32>* mtl_indices;
-		if (fbx_mesh->GetMaterialIndices(&mtl_indices))
+		if (const auto* mapping = fbx_mesh->GetElementMaterial())
 		{
+			const auto& slots = mapping->GetIndexArray();
 			for (s32 i{ 0 }; i < num_polys; ++i)
 			{
-				const s32 mtl_index{ mtl_indices->GetAt(i) };
-				assert(mtl_index >= 0);
-
-				FbxSurfaceMaterial* material{ node->GetMaterial(mtl_index) };
+				const int entry = mapping->GetMappingMode() == FbxLayerElement::eAllSame ? 0 : i;
+				const int slot = entry < slots.GetCount() ? slots.GetAt(entry) : -1;
+				auto* material = slot >= 0 && slot < node->GetMaterialCount() ? node->GetMaterial(slot) : nullptr;
 				u32 global_material_index{ u32_invalid_id };
 				if (material) {
 					auto it{ _material_map.find(material) };
@@ -335,6 +451,18 @@ namespace prism::tools
 		FbxStringList uv_names;
 		fbx_mesh->GetUVSetNames(uv_names);
 		const s32 uv_set_count{ uv_names.GetCount() };
+		if (auto* authored = _scene->authored)
+		{
+			for (const auto slot : m.material_used)
+			{
+				if (slot == u32_invalid_id) continue;
+				for (auto& texture : authored->materials[slot].textures)
+				{
+					const int set = uv_names.FindIndex(texture.uvSet.c_str());
+					if (set >= 0) texture.uv = u32(set);
+				}
+			}
+		}
 		// NOTE: it's ok if we don't have a uv set. For example , some emissive objects don't need a uv map
 		m.uv_sets.resize(uv_set_count);
 
@@ -519,8 +647,14 @@ namespace prism::tools
 
 	EDITOR_INTERFACE void ImportFbx(const char* file, scene_data* data, progression::progress_callback callback)
 	{
+		import_fbx_scene(file, data, callback, nullptr);
+	}
+
+	void import_fbx_scene(const char* file, scene_data* data, progression::progress_callback callback, ImportedScene* authored)
+	{
 		assert(file && data);
 		scene scene{};
+		scene.authored = authored;
 		progression progression{ callback };
 		// NOTE: anything that involves using the FBX SDK should be single-threaded
 		{
@@ -555,6 +689,11 @@ namespace prism::tools
 		}
 		std::cerr << "ImportFbx: ContentTools was built without Autodesk FBX SDK; cannot import '"
 		          << (file ? file : "") << "'. Convert to glTF/GLB/OBJ or install FBX SDK and rebuild.\n";
+	}
+
+	void import_fbx_scene(const char* file, scene_data* data, progression::progress_callback callback, ImportedScene*)
+	{
+		ImportFbx(file, data, callback);
 	}
 
 	EDITOR_INTERFACE void ImportFbxSkeletal(const char* file, skeletal_import_result* out,

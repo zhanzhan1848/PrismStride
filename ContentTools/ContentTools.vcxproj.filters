@@ -5,6 +5,7 @@
     <ClInclude Include="PrimitiveMesh.h" />
     <ClInclude Include="Geometry.h" />
     <ClInclude Include="FbxImporter.h" />
+    <ClInclude Include="SceneImport.h" />
     <ClInclude Include="ObjImporter.h" />
     <ClInclude Include="TemplateShader\PBR_Template_Shader_v1.h" />
     <ClInclude Include="meshoptimizer\meshoptimizer.h" />
@@ -13,6 +14,7 @@
     <ClCompile Include="PrimitiveMesh.cpp" />
     <ClCompile Include="Geometry.cpp" />
     <ClCompile Include="FbxImporter.cpp" />
+    <ClCompile Include="SceneImport.cpp" />
     <ClCompile Include="ObjImporter.cpp" />
     <ClCompile Include="TextureImporter.cpp" />
     <ClCompile Include="NormalMapIdentification.cpp" />

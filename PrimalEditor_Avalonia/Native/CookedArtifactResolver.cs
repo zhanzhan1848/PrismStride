@@ -46,7 +46,15 @@ public static class CookedArtifactResolver
             projectRoot, ".Primal", "Cooked", platform, configuration,
             artifactRelativePath.Replace('/', Path.DirectorySeparatorChar));
 
-        if (File.Exists(cookedAbsolute)) return cookedAbsolute;
+        if (File.Exists(cookedAbsolute))
+        {
+            // A dependency table and its project mesh are one generation.
+            // Only inspect the sidecar if a stale cache could shadow it.
+            if (useSourceFallback && info.FullPath.EndsWith(modelSidecarSuffix, StringComparison.OrdinalIgnoreCase)
+                && ModelSidecar.Load(info.FullPath)?.Dependencies != null)
+                return File.Exists(sourceArtifactPath) ? sourceArtifactPath : null;
+            return cookedAbsolute;
+        }
         if (useSourceFallback && sourceArtifactPath is not null && File.Exists(sourceArtifactPath))
             return sourceArtifactPath;
         return null;

@@ -3232,9 +3232,10 @@ SurfaceCachePass::CardBudget SurfaceCachePass::CheckCardBudget(
     // reject only a face that cannot fit even a fresh frame. A face that
     // exceeds the *remaining* slots is still handled by normal scheduling.
     u64 capacity = draw.CardCaptureCapacity(frame, snapshot.GetClusterRefCount());
-    if (capacity >= snapshot.GetClusterRefCount()) return CardBudget::Ready;
     const bool qualified = QualifiedCards(device_->GetPlatform(), world_lights_);
     const bool ownerOnly = (qualified || CaptureOwnerOnly());
+    const bool singleBinding = ownerOnly || !draw.HasMaterialPages();
+    if (singleBinding && capacity >= snapshot.GetClusterRefCount()) return CardBudget::Ready;
     const bool reuse = immutableSceneEpoch && material_reuse_epoch_ == immutableSceneEpoch &&
         SurfaceAtlasCurrent() && qualified && !source_writer_audit_requested_ && !geometry_audit_requested_;
     const auto& instances = snapshot.GetInstanceData();
@@ -3254,17 +3255,17 @@ SurfaceCachePass::CardBudget SurfaceCachePass::CheckCardBudget(
         if (!draw.IsCardCaptureReady()) {
             if (!draw.InitializeCardCaptureResources(kCardPageClusters)) return CardBudget::Unavailable;
             capacity = draw.CardCaptureCapacity(frame, snapshot.GetClusterRefCount());
-            if (capacity >= snapshot.GetClusterRefCount()) return CardBudget::Ready;
+            if (singleBinding && capacity >= snapshot.GetClusterRefCount()) return CardBudget::Ready;
         }
         if (!checkedGeometry) {
             if (!draw.GetCullingMeshletCount(snapshot)) return CardBudget::Unavailable;
             checkedGeometry = true;
         }
-        const auto result = draw.MeasureCardCapture(snapshot, camera.proj * camera.view, owner, ownerOnly, capacity);
-        if (result.requiredClusters <= capacity) continue;
+        const auto result = draw.MeasureCardCapture(snapshot, camera.proj * camera.view, owner, ownerOnly, capacity, frame);
+        if (result.requiredClusters <= result.capacity) continue;
         PRIMAL_LOG_STREAM(Error, "Render") << "[CardCapture] deferred before recording"
             << " card=" << index << " owner=" << owner << " required=" << result.requiredClusters
-            << " capacity=" << capacity << " first_missing=" << result.firstMissingCluster << std::endl;
+            << " capacity=" << result.capacity << " first_missing=" << result.firstMissingCluster << std::endl;
         return CardBudget::Insufficient;
     }
     return CardBudget::Ready;
@@ -3316,7 +3317,7 @@ void SurfaceCachePass::AddCardCapturePasses(
         }
         // A batched frame may still use only offline or reused cards. Let
         // ExecuteCardCapturePass reject the first face that needs the resources.
-        if (!gpuDraw.IsBatchingEnabled()) return;
+        if (!gpuDraw.NeedsCardBatches()) return;
     }
     if (source_writer_audit_requested_ && !gpuDraw.IsCardCaptureWriterReady()) {
         source_writer_audit_failed_ = true;
@@ -3367,7 +3368,7 @@ void SurfaceCachePass::AddCardCapturePasses(
             atlas_seeded_ = false;
             card_view_seeded_ = false;
             card_view_cursor_ = 0;
-            if (gpuDraw.IsBatchingEnabled()) card_capture_last_frame_.clear();
+            if (gpuDraw.NeedsCardBatches()) card_capture_last_frame_.clear();
         }
         material_card_captured_.clear();
         material_reuse_epoch_ = immutableSceneEpoch;
@@ -3476,7 +3477,7 @@ void SurfaceCachePass::AddCardCapturePasses(
             // face may fit a fresh frame but not the remaining scratch slots.
             u32 usedSlots = 0;
             bool deferred = false;
-            const bool batched = gpuDraw.IsBatchingEnabled();
+            const bool batched = gpuDraw.NeedsCardBatches();
             auto needsCapture = [&](u32 index) {
                 const auto& card = cards[index];
                 // Offline owner pages and already captured immutable surfaces
@@ -3536,7 +3537,7 @@ void SurfaceCachePass::AddCardCapturePasses(
                 if (captureOk) {
                     usedSlots += batched ? receipt.pages : 1u;
                     captured[faces++] = {index, receipt.drewSurface};
-                } else if (gpuDraw.IsBatchingEnabled()) {
+                } else if (gpuDraw.NeedsCardBatches()) {
                     PRIMAL_LOG_STREAM(Error, "Render") << "[CardCapture] preparation failed"
                         << " card=" << index << " owner=" << card.mesh_instance_id
                         << " frame=" << current_frame_index << std::endl;

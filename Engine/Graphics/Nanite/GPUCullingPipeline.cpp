@@ -444,6 +444,7 @@ void GPUCullingPipeline::Shutdown() {
     }
     
     prepared_ = {};
+    material_batches_ = {};
     for (auto& slot : batches_) {
         for (const auto& batch : slot) {
             if (batch.set != rhi::handles::INVALID_DESCRIPTOR_SET) device_->DestroyDescriptorSet(batch.set);
@@ -697,12 +698,27 @@ bool GPUCullingPipeline::ReserveBatch(BatchResources& batch, u32 instances, u32 
 GPUCullingPipeline::BatchPreparation GPUCullingPipeline::PrepareBatches(
         const RenderSceneSnapshot& snapshot, u32 slot) {
     prepared_ = {};
-    if (slot >= batches_.size() || !CanBatch(snapshot) || !gpuDrawPipeline_->CanRecordSlot(slot))
+    if (slot >= batches_.size() || !gpuDrawPipeline_ || !gpuDrawPipeline_->CanRecordSlot(slot))
         return BatchPreparation::Invalid;
-    const auto& source = snapshot.GetInstanceData();
-    const std::span<const InstanceData> instances{source.data(), source.size()};
     const auto meshlets = gpuDrawPipeline_->GetClusterMeshletIndices();
     if (meshlets.size() != snapshot.GetClusterRefCount()) return BatchPreparation::Invalid;
+    // A texture-only split fits one geometry dispatch. Its input slices are
+    // immutable until an instance, meshlet map or material binding changes.
+    // Visibility, indirect counts and camera constants are rebuilt every frame.
+    auto& cache = material_batches_[slot];
+    const bool splitByPage = gpuDrawPipeline_->NeedsMaterialBatches();
+    const bool materialOnly = splitByPage && !NeedsBatches(snapshot);
+    if (materialOnly && cache.prepared.count && cache.prepared.identity == snapshot.GetDepthIdentity() &&
+        cache.meshletRevision == gpuDrawPipeline_->GetMeshletRevision() &&
+        cache.materialRevision == gpuDrawPipeline_->MaterialRevision() &&
+        config_.enable_gpu_culling && !snapshot.NeedsFullRebuild() && !snapshot.HasPendingGeometry()) {
+        prepared_ = cache.prepared;
+        return BatchPreparation::Ready;
+    }
+    cache = {};
+    if (!CanBatch(snapshot)) return BatchPreparation::Invalid;
+    const auto& source = snapshot.GetInstanceData();
+    const std::span<const InstanceData> instances{source.data(), source.size()};
 
     auto& retained = batches_[slot];
     u32 index = 0;
@@ -735,14 +751,19 @@ GPUCullingPipeline::BatchPreparation GPUCullingPipeline::PrepareBatches(
         storage.instanceCount = count;
         storage.clusterCount = batch.cluster_count;
         storage.globalBase = static_cast<u32>(batch.global_base);
+        const auto owner = batch.segments.front().source_instance;
+        storage.draw.materialPages = splitByPage ? gpuDrawPipeline_->MaterialPages(instances[owner].material_id) : 0;
         ++index;
         return true;
     };
     if (!ForEachClusterBatch(instances, meshlets.size(),
                              std::min(allocated_instances_, config_.max_instances_per_dispatch),
-                             std::min(allocated_clusters_, config_.max_clusters_per_dispatch), prepare)) return failure;
+                             std::min(allocated_clusters_, config_.max_clusters_per_dispatch), prepare,
+                             [&](u32 id) { return splitByPage ? gpuDrawPipeline_->MaterialPages(id) : 0; })) return failure;
     // Retained capacity can exceed this frame's demand after a scene change.
     prepared_ = {snapshot.GetDepthIdentity(), slot, index};
+    if (materialOnly)
+        cache = {prepared_, gpuDrawPipeline_->GetMeshletRevision(), gpuDrawPipeline_->MaterialRevision()};
     return BatchPreparation::Ready;
 }
 
@@ -815,6 +836,7 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
                                       frame.visible_cluster_list_buffer, 0, u64(storage.clusterCount) * sizeof(u32));
         }
         if (index) pending.additional_draws.push_back(storage.draw);
+        else pending.first_material_pages = storage.draw.materialPages;
     }
     cmd->MemoryBarrier(rhi::PipelineStage::ComputeShader,
                        rhi::PipelineStage::DrawIndirect | rhi::PipelineStage::VertexShader,

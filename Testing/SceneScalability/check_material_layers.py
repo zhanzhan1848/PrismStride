@@ -57,14 +57,10 @@ def fixture(root, count):
     return world, cells
 
 
-def verify(root, cells):
+def verify(root, cells, paged=False, split=False):
     frame = root / 'draw/frame-1'
-    report = {}
-    decode(frame, report)
-    rows = report['instances']
-    require(len(rows) == len(cells) and all(r['cluster_count'] == r['visible'] == 1 for r in rows),
-            'Expected one visible cluster per cell')
-    resources = json.loads((frame / 'capture.json').read_text())['resources']
+    meta = json.loads((frame / 'capture.json').read_text())
+    resources = meta['resources']
 
     def read(name, stage='GI.GBuffer'):
         r, = [r for r in resources if (r['pass'], r['name']) == (stage, name)]
@@ -72,14 +68,43 @@ def verify(root, cells):
         require(r['status'] == 'captured' and len(data) == r['bytes'], f'Incomplete {name}')
         return data
 
+    if split:
+        # The batched culler exposes the compact list and command of each
+        # draw, not the transient scratch storage of a single dispatch.
+        require(meta['completion_checked'] and meta['complete'] and meta['engine_frame'] == 0
+                and meta['ordinal'] == 1, 'Incomplete paged readback')
+        require(sum(r['pass'] == 'Culling.Order' for r in resources) == 4, 'Expected two page draws')
+        instances = memoryview(read('draw-instances')).cast('I')
+        clusters = memoryview(read('draw-cluster-map')).cast('I')
+        require(len(instances) == 48 * len(cells) and len(clusters) == 4 * len(cells), 'Invalid grid map')
+        rows = []
+        for page, count in enumerate((255, len(cells)-255)):
+            draw = unpack_from('<4I', read(f'draw-{page}', 'Culling.Order'))
+            ids = memoryview(read(f'ids-{page}', 'Culling.Order')).cast('I')
+            require(draw == (384, count, 0, 0) and list(ids) == list(range(len(rows), len(rows)+count)),
+                    f'Wrong indirect command or cluster order on page {page}')
+            for cid in ids:
+                meshlet, owner, mat = clusters[4*cid:4*cid+3]
+                require((meshlet, owner) == (0, cid)
+                        and list(instances[48*cid+33:48*cid+37]) == [mat, cid, 1, cid],
+                        f'Incorrect instance or material on cluster {cid}')
+                rows.append(dict(draw_material=mat, page=page))
+        textures = {r['name']: r for r in resources if r['pass'] == 'GI.GBuffer'}
+    else:
+        report = {}
+        decode(frame, report)
+        rows = report['instances']
+        require(len(rows) == len(cells) and all(r['cluster_count'] == r['visible'] == 1 for r in rows),
+                'Expected one visible cluster per cell')
+        textures = report['gbuffer']
     table = read('draw-material-rows')
     ids = memoryview(read('packed', 'Nanite.Visibility')).cast('I')
     depth = memoryview(read('depth')).cast('f')
     pixels = read('albedo')
-    color = report['gbuffer']['albedo']
+    color = textures['albedo']
     width, height = color['width'], color['height']
     visibility, = [r for r in resources if (r['pass'], r['name']) == ('Nanite.Visibility', 'packed')]
-    z = report['gbuffer']['depth']
+    z = textures['depth']
     require(width == height and (width, height) == (z['width'], z['height'])
             == (visibility['width'], visibility['height']) and len(ids) == len(depth) == width * height
             and visibility['format'] == 20 and z['format'] == 78 and color['format'] in (32, 36),
@@ -104,9 +129,14 @@ def verify(root, cells):
         k = i % 3
         require(result[k] > 80 and result[k] > max(result[:k] + result[k+1:]) + 25,
                 f'Unlit or incorrect final cell {i} at {u},{v}: {result}')
-        layers.append(dict(cluster=cid, material=material, albedo=layer, normal=normal,
+        pages = (unpack_from('<I', table, 48 * material + 44)[0] >> 24) & 7
+        require(pages == int(paged and i >= 255) and (not split or pages == rows[cid]['page']),
+                f'Wrong texture page on cell {i}')
+        layers.append(dict(cluster=cid, material=material, page=pages, albedo=layer, normal=normal,
                            rgb=list(rgb), final=result, center=[u, v]))
-    require(sorted(r['albedo'] for r in layers) == list(range(1, len(cells)+1)), 'Missing or aliased physical layer')
+    require(sorted((r['page'], r['albedo']) for r in layers) ==
+            [(i // 255, i % 255 + 1) if paged else (0, i + 1) for i in range(len(cells))],
+            'Missing or aliased texture page or layer')
     coverage = [0] * len(cells)
     for p, key in enumerate(ids):
         require(bool(key) == (depth[p] < 1), f'Visibility/depth disagreement at {p}')
@@ -129,6 +159,10 @@ def check(player, backend, root, count):
     env.update(PRIMAL_RENDER_SCALE='1', LUMEN_COMPARE_DIR=str(root / 'draw'), LUMEN_COMPARE_FRAMES='1',
                LUMEN_COMPARE_CULL_STAGES='1', LUMEN_COMPARE_PASSES=(
                    'Culling.Result,Culling.AfterExpansion,Culling.AfterOcclusion,GI.GBuffer,Nanite.Visibility'))
+    paged = count > 255 and backend in ('metal', 'vulkan')
+    split = paged and backend == 'vulkan'
+    if split:
+        env['LUMEN_COMPARE_PASSES'] = 'Culling.Order,GI.GBuffer,Nanite.Visibility'
     log = root / 'player.log'
     with log.open('wb') as stream:
         run = subprocess.run([player, '--backend', backend, '--debug', '--world', world, '--world-gi',
@@ -138,7 +172,9 @@ def check(player, backend, root, count):
     text = log.read_text(errors='replace')
     require(run.returncode == 0 and f'active RHI backend={backend}' in text and '[Vulkan validation] ERROR:' not in text,
             f'Player failure ({run.returncode}), see {log}')
-    print(backend, count, 'unique albedos, 1 shared normal, covered pixels', verify(root, cells), flush=True)
+    if paged:
+        require('[MaterialArrays] arrays=4 ' in text, 'Second albedo page was not allocated')
+    print(backend, count, 'unique albedos, 1 shared normal, covered pixels', verify(root, cells, paged, split), flush=True)
 
 
 if __name__ == '__main__':

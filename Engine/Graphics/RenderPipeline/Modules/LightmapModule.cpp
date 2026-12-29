@@ -836,7 +836,7 @@ void LightmapModule::AddUVPrePass(rendergraph::RenderGraph& graph, const FrameIn
 }
 
 bool LightmapModule::IsActive() const {
-    return LightmapEnabledByEnv() && HasActiveLightmap() && !entities_.empty();
+    return HasActiveLightmap() && !entities_.empty() && LightmapEnabledByEnv();
 }
 
 rendergraph::RGResourceHandle LightmapModule::AddCompositePass(

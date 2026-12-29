@@ -306,6 +306,9 @@ fragment GBufferOutput gpu_driven_fragment_shader(
     texture2d_array<float> albedo_textures [[texture(10)]],     // Albedo texture array (binding 10)
     texture2d_array<float> normal_textures [[texture(11)]],     // Normal texture array (binding 11)
     texture2d_array<float> orm_textures [[texture(12)]],        // ORM texture array (binding 12)
+    texture2d_array<float> albedo_page [[texture(14)]],
+    texture2d_array<float> normal_page [[texture(15)]],
+    texture2d_array<float> orm_page [[texture(16)]],
     sampler texture_sampler [[sampler(13)]])                     // Texture sampler (binding 13)
 {
     GBufferOutput out;
@@ -332,7 +335,8 @@ fragment GBufferOutput gpu_driven_fragment_shader(
     // Honor the bound material sampler, including the Sponza anisotropy setting.
 
     // Get texture array size
-    uint albedo_array_size = albedo_textures.get_array_size();
+    const bool albedo_extra = (material_flags & (1u << 24u)) != 0u;
+    const uint albedo_array_size = albedo_extra ? albedo_page.get_array_size() : albedo_textures.get_array_size();
 
     // 🔥 NEW: Apply UV scaling for texture repetition
     float2 scaled_uv = in.uv * uv_scale;
@@ -345,7 +349,9 @@ fragment GBufferOutput gpu_driven_fragment_shader(
     float4 albedo_sample = float4(1.0, 1.0, 1.0, 1.0);
 
     if (albedo_texture_idx != 0xFFFFFFFF && albedo_texture_idx < albedo_array_size) {
-        albedo_sample = albedo_textures.sample(texture_sampler, scaled_uv, albedo_texture_idx, gradient2d(albedo_dx, albedo_dy));
+        albedo_sample = albedo_extra
+            ? albedo_page.sample(texture_sampler, scaled_uv, albedo_texture_idx, gradient2d(albedo_dx, albedo_dy))
+            : albedo_textures.sample(texture_sampler, scaled_uv, albedo_texture_idx, gradient2d(albedo_dx, albedo_dy));
     }
 
     // Apply albedo tint
@@ -362,10 +368,13 @@ fragment GBufferOutput gpu_driven_fragment_shader(
     float3 B = normalize(cross(N, T)) * handedness;
 
     // Normal mapping: sample normal texture if available, otherwise use vertex normal
-    uint normal_array_size = normal_textures.get_array_size();
+    const bool normal_extra = (material_flags & (1u << 25u)) != 0u;
+    const uint normal_array_size = normal_extra ? normal_page.get_array_size() : normal_textures.get_array_size();
 
     if (normal_texture_idx != 0xFFFFFFFF && normal_texture_idx < normal_array_size) {
-        float3 normalSample = normal_textures.sample(texture_sampler, scaled_uv, normal_texture_idx, level(0.0f)).rgb;
+        float3 normalSample = normal_extra
+            ? normal_page.sample(texture_sampler, scaled_uv, normal_texture_idx, level(0.0f)).rgb
+            : normal_textures.sample(texture_sampler, scaled_uv, normal_texture_idx, level(0.0f)).rgb;
 
         // Check if normal map has actual data (not flat/black default)
         if (length(normalSample) > 0.1) {
@@ -395,9 +404,12 @@ fragment GBufferOutput gpu_driven_fragment_shader(
     float roughness = roughness_factor;
     float metallic = metallic_factor;
 
-    uint orm_array_size = orm_textures.get_array_size();
+    const bool orm_extra = (material_flags & (1u << 26u)) != 0u;
+    const uint orm_array_size = orm_extra ? orm_page.get_array_size() : orm_textures.get_array_size();
     if (orm_texture_idx != 0xFFFFFFFF && orm_texture_idx < orm_array_size) {
-        float4 orm_sample = orm_textures.sample(texture_sampler, scaled_uv, orm_texture_idx, level(0.0f));
+        float4 orm_sample = orm_extra
+            ? orm_page.sample(texture_sampler, scaled_uv, orm_texture_idx, level(0.0f))
+            : orm_textures.sample(texture_sampler, scaled_uv, orm_texture_idx, level(0.0f));
         occlusion = orm_sample.r;
         roughness = orm_sample.g;
         metallic = orm_sample.b;
@@ -472,6 +484,9 @@ fragment GBufferSurfaceOutput gpu_driven_surface_fragment_shader(
     texture2d_array<float> albedo_textures [[texture(10)]],
     texture2d_array<float> normal_textures [[texture(11)]],
     texture2d_array<float> orm_textures [[texture(12)]],
+    texture2d_array<float> albedo_page [[texture(14)]],
+    texture2d_array<float> normal_page [[texture(15)]],
+    texture2d_array<float> orm_page [[texture(16)]],
     sampler texture_sampler [[sampler(13)]])
 {
     GBufferSurfaceOutput out;
@@ -510,16 +525,22 @@ fragment GBufferSurfaceOutput gpu_driven_surface_fragment_shader(
     }
     out.emission = float4(gdSurfaceEmission(material_words, surfaceRec, frac_uv, dot(sourceN, geometricNormal) >= 0.0f), 1.0f);
 
-    uint albedo_array_size = albedo_textures.get_array_size();
+    const bool albedo_extra = (material_flags & (1u << 24u)) != 0u;
+    const uint albedo_array_size = albedo_extra ? albedo_page.get_array_size() : albedo_textures.get_array_size();
     float4 albedo_sample = float4(1.0f, 1.0f, 1.0f, 1.0f);
     if (albedo_texture_idx != 0xFFFFFFFFu && albedo_texture_idx < albedo_array_size) {
-        albedo_sample = albedo_textures.sample(texture_sampler, scaled_uv, albedo_texture_idx, gradient2d(albedo_dx, albedo_dy));
+        albedo_sample = albedo_extra
+            ? albedo_page.sample(texture_sampler, scaled_uv, albedo_texture_idx, gradient2d(albedo_dx, albedo_dy))
+            : albedo_textures.sample(texture_sampler, scaled_uv, albedo_texture_idx, gradient2d(albedo_dx, albedo_dy));
     }
     out.albedo = float4(albedo_sample.rgb * albedo_tint, 1.0f);
 
-    uint normal_array_size = normal_textures.get_array_size();
+    const bool normal_extra = (material_flags & (1u << 25u)) != 0u;
+    const uint normal_array_size = normal_extra ? normal_page.get_array_size() : normal_textures.get_array_size();
     if (normal_texture_idx != 0xFFFFFFFFu && normal_texture_idx < normal_array_size) {
-        float3 normalSample = normal_textures.sample(texture_sampler, scaled_uv, normal_texture_idx, level(0.0f)).rgb;
+        float3 normalSample = normal_extra
+            ? normal_page.sample(texture_sampler, scaled_uv, normal_texture_idx, level(0.0f)).rgb
+            : normal_textures.sample(texture_sampler, scaled_uv, normal_texture_idx, level(0.0f)).rgb;
         if (length(normalSample) > 0.1f) {
             float3 tangentNormal = normalSample * 2.0f - 1.0f;
             float3x3 TBN = float3x3(T, B, N);
@@ -537,9 +558,12 @@ fragment GBufferSurfaceOutput gpu_driven_surface_fragment_shader(
     float occlusion = 1.0f;
     float roughness = roughness_factor;
     float metallic = metallic_factor;
-    uint orm_array_size = orm_textures.get_array_size();
+    const bool orm_extra = (material_flags & (1u << 26u)) != 0u;
+    const uint orm_array_size = orm_extra ? orm_page.get_array_size() : orm_textures.get_array_size();
     if (orm_texture_idx != 0xFFFFFFFFu && orm_texture_idx < orm_array_size) {
-        float4 orm_sample = orm_textures.sample(texture_sampler, scaled_uv, orm_texture_idx, level(0.0f));
+        float4 orm_sample = orm_extra
+            ? orm_page.sample(texture_sampler, scaled_uv, orm_texture_idx, level(0.0f))
+            : orm_textures.sample(texture_sampler, scaled_uv, orm_texture_idx, level(0.0f));
         occlusion = orm_sample.r;
         roughness = orm_sample.g;
         metallic = orm_sample.b;

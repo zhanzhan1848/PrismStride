@@ -5,6 +5,7 @@
 #include <fbxsdk.h>
 #endif
 #include <cstring>
+#include <filesystem>
 #include <unordered_map>
 
 namespace prism::tools
@@ -97,9 +98,9 @@ namespace prism::tools
 
 		bool initialize_fbx();
 		void load_fbx_file(const char* file);
-		void get_meshes(FbxNode* node, utl::vector<mesh>& meshes, u32 lod_id, f32 lod_threshold);
-		void get_mesh(FbxNodeAttribute* attribute, utl::vector<mesh>& meshes, u32 lod_id, f32 lod_threshold);
-		void get_lod_group(FbxNodeAttribute* atrtribute);
+		void get_meshes(FbxNode* node, utl::vector<mesh>& meshes, u32 lod_id, f32 lod_threshold, int parent = -1);
+		void get_mesh(FbxNodeAttribute* attribute, utl::vector<mesh>& meshes, u32 lod_id, f32 lod_threshold, int index);
+		void get_lod_group(FbxNodeAttribute* attribute, int parent);
 		bool get_mesh_data(FbxMesh* fbx_mesh, mesh& m);
 		// character-animation S1: extract the FbxSkin deformer of a skinned
 		// mesh into the per-control-point tables of the mesh IR (top-4
@@ -117,6 +118,7 @@ namespace prism::tools
 		u32								_skin_error{ 0 };
 		bool							_owns_sdk_objects{ true };
 		std::unordered_map<FbxSurfaceMaterial*, u32> _material_map;
+		std::filesystem::path _source_directory;
 	};
 #endif // !defined(ENABLE_FBX_SDK) || ENABLE_FBX_SDK
 

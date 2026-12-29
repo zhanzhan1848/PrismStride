@@ -601,6 +601,20 @@ if((APPLE AND FBX_SDK_FOUND) OR WIN32)
     )
 
     add_test(NAME TestFbxSkeletalImporter COMMAND TestFbxSkeletalImporter)
+    find_program(PRIMAL_IMPORT_TEST_PYTHON NAMES python3 python)
+    if(PRIMAL_IMPORT_TEST_PYTHON)
+        add_test(NAME TestImportSemantics
+            COMMAND ${PRIMAL_IMPORT_TEST_PYTHON} -B
+                    ${CMAKE_SOURCE_DIR}/Testing/SceneScalability/check_import_semantics.py
+                    $<TARGET_FILE:ContentTools> $<TARGET_FILE:TestFbxSkeletalImporter>)
+        if(APPLE)
+            set_tests_properties(TestImportSemantics PROPERTIES
+                ENVIRONMENT "DYLD_LIBRARY_PATH=$<TARGET_FILE_DIR:ContentTools>:${SKEL_FBX_DIR}")
+        elseif(WIN32)
+            set_tests_properties(TestImportSemantics PROPERTIES
+                ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:ContentTools>")
+        endif()
+    endif()
     set_target_properties(TestFbxSkeletalImporter PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/ContentTools
     )

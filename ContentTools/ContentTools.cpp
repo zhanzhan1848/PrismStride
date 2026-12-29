@@ -1,5 +1,6 @@
 #include "ToolsCommon.h"
 #include "Geometry.h"
+#include "SceneImport.h"
 #include "SkeletalTypes.h"
 #include "GltfImporter.h"
 #include "FbxImporter.h"
@@ -43,12 +44,7 @@
 
 namespace prism::tools {
 
-// Forward-declared legacy importers (defined in FbxImporter.cpp /
-// ObjImporter.cpp / GltfImporter.cpp). Same signature: (file, scene_data*,
-// progress callback). Declared at file scope so the C ABI below can name them.
-extern "C" void ImportFbx(const char* file, scene_data* data, void(*callback)(s32, s32));
 extern "C" void ImportObjAPI(const char* file, scene_data* data, void(*callback)(s32, s32));
-extern "C" void ImportGltfAPI(const char* file, scene_data* data, void(*callback)(s32, s32));
 
 extern void ShutDownTextureTools();
 
@@ -65,48 +61,63 @@ static std::string get_extension(const char* path) {
     return ext;
 }
 
+static void import_source(const char* file, scene_data* data, ImportedScene* authored)
+{
+    const auto ext = get_extension(file);
+    if (ext == "fbx") import_fbx_scene(file, data, nullptr, authored);
+    else if (ext == "gltf" || ext == "glb") import_gltf_scene(file, data, nullptr, authored);
+    else if (ext == "obj") ImportObjAPI(file, data, nullptr);
+    else std::cerr << "ProcessAIAsset: unsupported extension '" << ext << "'\n";
+}
+
 }  // namespace prism::tools
 
 
 // Avalonia editor pipeline helpers (preserved from HEAD): model.json sidecar
 // writer + path derivation used by CookMeshWithSettings / WriteModelSidecar.
-namespace {
-
-using namespace prism::tools;
-
-void append_json_escaped(prism::utl::vector<char>& out, const std::string& s)
+std::string prism::tools::quote_json(const std::string& s)
 {
-    out.emplace_back('"');
+    std::string out;
+    out.push_back('"');
     for (char c : s)
     {
         switch (c)
         {
-        case '"':  out.emplace_back('\\'); out.emplace_back('"'); break;
-        case '\\': out.emplace_back('\\'); out.emplace_back('\\'); break;
-        case '\b': out.emplace_back('\\'); out.emplace_back('b'); break;
-        case '\f': out.emplace_back('\\'); out.emplace_back('f'); break;
-        case '\n': out.emplace_back('\\'); out.emplace_back('n'); break;
-        case '\r': out.emplace_back('\\'); out.emplace_back('r'); break;
-        case '\t': out.emplace_back('\\'); out.emplace_back('t'); break;
+        case '"':  out.push_back('\\'); out.push_back('"'); break;
+        case '\\': out.push_back('\\'); out.push_back('\\'); break;
+        case '\b': out.push_back('\\'); out.push_back('b'); break;
+        case '\f': out.push_back('\\'); out.push_back('f'); break;
+        case '\n': out.push_back('\\'); out.push_back('n'); break;
+        case '\r': out.push_back('\\'); out.push_back('r'); break;
+        case '\t': out.push_back('\\'); out.push_back('t'); break;
         default:
             if (static_cast<unsigned char>(c) < 0x20)
             {
                 char buf[8];
                 int n = std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned char>(c));
-                for (int k = 0; k < n; ++k) out.emplace_back(buf[k]);
+                for (int k = 0; k < n; ++k) out.push_back(buf[k]);
             }
             else
             {
-                out.emplace_back(c);
+                out.push_back(c);
             }
             break;
         }
     }
-    out.emplace_back('"');
+    out.push_back('"');
+    return out;
+}
+
+namespace {
+using namespace prism::tools;
+
+void append_json_escaped(prism::utl::vector<char>& out, const std::string& s)
+{
+    for (char c : quote_json(s)) out.emplace_back(c);
 }
 
 u32 write_model_sidecar(const u8* buffer, u32 buffer_size, const char* sidecar_path,
-    const char* source_file, const char* mesh_file)
+    const char* source_file, const char* mesh_file, const ImportedScene* authored = nullptr)
 {
     if (!buffer || buffer_size == 0 || !sidecar_path) return 0;
 
@@ -236,15 +247,20 @@ u32 write_model_sidecar(const u8* buffer, u32 buffer_size, const char* sidecar_p
 
     json.emplace_back(' ');
     json.emplace_back(' ');
-    const char* footer = "]\n}\n";
+    json.emplace_back(']');
+    if (authored && !authored->format.empty())
+    {
+        if (authored->materials.size() != materials.size()) return 0;
+        for (char c : std::string{",\n  \"scene\": "}) json.emplace_back(c);
+        for (char c : authored->json(source_file, materials)) json.emplace_back(c);
+    }
+    const char* footer = "\n}\n";
     for (const char* p = footer; *p; ++p) json.emplace_back(*p);
 
     FILE* f = std::fopen(sidecar_path, "wb");
     if (!f) return 0;
     size_t w = std::fwrite(json.data(), 1, json.size(), f);
-    std::fclose(f);
-
-    return (w == json.size()) ? 1u : 0u;
+    return std::fclose(f) == 0 && w == json.size() ? 1u : 0u;
 }
 
 void derive_sidecar_path(const char* mesh_path, char* out, size_t out_size)
@@ -284,6 +300,25 @@ void free_scene_buffer(scene_data* sd) {
 #endif
     sd->buffer = nullptr;
     sd->buffer_size = 0;
+}
+
+// Both editor settings and the pipeline cook publish the same mesh / sidecar pair.
+// The caller owns the per-job staging directory until both files have closed.
+u32 write_cooked_model(const char* input, const char* output, scene_data& data, const ImportedScene& authored)
+{
+    if (!data.buffer || !data.buffer_size) return 0;
+
+    char sidecar[1024];
+    derive_sidecar_path(output, sidecar, sizeof(sidecar));
+    bool complete = false;
+    if (auto* f = sidecar[0] ? std::fopen(output, "wb") : nullptr)
+    {
+        const auto written = std::fwrite(data.buffer, 1, data.buffer_size, f);
+        complete = std::fclose(f) == 0 && written == data.buffer_size &&
+                   write_model_sidecar(data.buffer, data.buffer_size, sidecar, input, output, &authored);
+    }
+    free_scene_buffer(&data);
+    return complete ? 1u : 0u;
 }
 
 u8* alloc_scene_buffer(size_t bytes) {
@@ -550,17 +585,7 @@ EDITOR_INTERFACE void ProcessAIAsset(ai_asset_pipeline_params* p)
     // Step 1: legacy import — fills p->out_data with the canonical
     // scene_data.buffer layout (the byte format 4 downstream readers depend
     // on). Phase 1 keeps this as the parsing source of truth.
-    const std::string ext = get_extension(p->input_path);
-    if (ext == "fbx") {
-        ImportFbx(p->input_path, p->out_data, nullptr);
-    } else if (ext == "obj") {
-        ImportObjAPI(p->input_path, p->out_data, nullptr);
-    } else if (ext == "gltf" || ext == "glb") {
-        ImportGltfAPI(p->input_path, p->out_data, nullptr);
-    } else {
-        std::cerr << "ProcessAIAsset: unsupported extension '" << ext << "'\n";
-        return;
-    }
+    import_source(p->input_path, p->out_data, nullptr);
 
     if (!p->out_data->buffer || p->out_data->buffer_size == 0) return;
 
@@ -610,9 +635,7 @@ EDITOR_INTERFACE u32 CookMeshWithSettings(const char* input, const char* output,
 
 	if (!input || !output) return 0;
 
-	const char* ext = strrchr(input, '.');
-	if (!ext) return 0;
-
+	ImportedScene authored(output);
 	scene_data data{};
 	data.settings.smoothing_angle = smoothing_angle;
 	data.settings.calculate_normals = calculate_normals;
@@ -622,48 +645,9 @@ EDITOR_INTERFACE u32 CookMeshWithSettings(const char* input, const char* output,
 	data.settings.import_animations = import_animations;
 	data.settings.coalesce_meshes = coalesce_meshes;
 
-	if (strcasecmp(ext, ".fbx") == 0)
-	{
-		ImportFbx(input, &data, nullptr);
-	}
-	else if (strcasecmp(ext, ".obj") == 0)
-	{
-		ImportObjAPI(input, &data, nullptr);
-	}
-	else if (strcasecmp(ext, ".gltf") == 0 || strcasecmp(ext, ".glb") == 0)
-	{
-		ImportGltfAPI(input, &data, nullptr);
-	}
-	else
-	{
-		return 0;
-	}
+	import_source(input, &data, &authored);
 
-	if (!data.buffer || data.buffer_size == 0) return 0;
-
-	FILE* f = std::fopen(output, "wb");
-	if (!f)
-	{
-		std::free(data.buffer);
-		return 0;
-	}
-
-	size_t written = std::fwrite(data.buffer, 1, data.buffer_size, f);
-	std::fclose(f);
-
-	if (written == data.buffer_size)
-	{
-		char sidecar_path[1024];
-		derive_sidecar_path(output, sidecar_path, sizeof(sidecar_path));
-		if (sidecar_path[0] != '\0')
-		{
-			write_model_sidecar(data.buffer, data.buffer_size, sidecar_path, input, output);
-		}
-	}
-
-	std::free(data.buffer);
-
-	return (written == data.buffer_size) ? 1u : 0u;
+	return write_cooked_model(input, output, data, authored);
 }
 
 EDITOR_INTERFACE u32 CookMesh(const char* input, const char* output)
@@ -698,33 +682,11 @@ EDITOR_INTERFACE u32 CookMeshWithPipeline(const char* input, const char* output,
 	params->input_path = input;
 	params->out_data   = &data;
 
-	ProcessAIAsset(params);
+	ImportedScene authored(output);
+	import_source(input, &data, &authored);
+	if (data.buffer && data.buffer_size) ProcessSceneData(params);
 
-	if (!data.buffer || data.buffer_size == 0) return 0;
-
-	FILE* f = std::fopen(output, "wb");
-	if (!f)
-	{
-		std::free(data.buffer);
-		return 0;
-	}
-
-	size_t written = std::fwrite(data.buffer, 1, data.buffer_size, f);
-	std::fclose(f);
-
-	if (written == data.buffer_size)
-	{
-		char sidecar_path[1024];
-		derive_sidecar_path(output, sidecar_path, sizeof(sidecar_path));
-		if (sidecar_path[0] != '\0')
-		{
-			write_model_sidecar(data.buffer, data.buffer_size, sidecar_path, input, output);
-		}
-	}
-
-	std::free(data.buffer);
-
-	return (written == data.buffer_size) ? 1u : 0u;
+	return write_cooked_model(input, output, data, authored);
 }
 
 EDITOR_INTERFACE u32 WriteModelSidecar(const char* cooked_mesh_path, const char* sidecar_path)

@@ -110,7 +110,7 @@ public static class RuntimeSceneExporter
         {
             Directory.CreateDirectory(runtimeDir);
             path = Path.Combine(runtimeDir, "active.primalrun");
-            ctx = new ExportContext(portable: false, assetsDir: null);
+            ctx = new ExportContext(portable: false, Path.Combine(runtimeDir, PortableAssetsDirName));
         }
 
         neural = project == null ? null : NeuralModelStore.Publish(project, Path.GetDirectoryName(path)!);
@@ -279,16 +279,18 @@ public static class RuntimeSceneExporter
 
     /// <summary>包内路径规则：项目相对优先（GetRelativePath，'/' 分隔）；
     /// 越出项目根回退绝对路径并留痕——player 两种都接受。</summary>
-    private static string ToPackagePath(ExportContext ctx, string absolutePath, string entityName)
+    private static string ToPackagePath(ExportContext ctx, string absolutePath, string entityName, bool materialSlot = false)
     {
-        if (ctx.Portable)
+        // Player resolves tex_material only beside its own .primalrun, even
+        // for a direct editor Run whose mesh stays in the project.
+        if (ctx.Portable || materialSlot)
         {
             if (ctx.CopiedFiles.TryGetValue(absolutePath, out var cached)) return cached;
             try
             {
-                Directory.CreateDirectory(ctx.AssetsDir!);
+                Directory.CreateDirectory(ctx.AssetsDir);
                 var fileName = SanitizeFileName(Path.GetFileName(absolutePath));
-                var target = Path.Combine(ctx.AssetsDir!, fileName);
+                var target = Path.Combine(ctx.AssetsDir, fileName);
                 // 同名不同源：追加全路径短哈希，副本互不覆盖（原件永不改写）。
                 if (File.Exists(target))
                 {
@@ -300,7 +302,7 @@ public static class RuntimeSceneExporter
                             System.Text.Encoding.UTF8.GetBytes(absolutePath)))[..6];
                         var stem = Path.GetFileNameWithoutExtension(fileName);
                         fileName = $"{stem}_{hash}{Path.GetExtension(fileName)}";
-                        target = Path.Combine(ctx.AssetsDir!, fileName);
+                        target = Path.Combine(ctx.AssetsDir, fileName);
                     }
                 }
                 File.Copy(absolutePath, target, overwrite: true);
@@ -394,8 +396,8 @@ public static class RuntimeSceneExporter
                 $"[Run] cooked mesh not found for entity '{entity.Name}' (source={info.FullPath}) skipped");
             return;
         }
-        if (ctx.ModelTextures != null && mesh.MaterialGuids.Count == 0 &&
-            info.FullPath.EndsWith(".model.json", StringComparison.OrdinalIgnoreCase))
+        if (mesh.MaterialGuids.Count == 0 &&
+            info.FullPath.EndsWith(".model.json", StringComparison.OrdinalIgnoreCase) && ctx.UseSlots(info))
         {
             var (packed, rows) = ctx.ModelTextures.Package(cooked, info.FullPath);
             if (packed != null) ctx.CopiedFiles[cooked] = packed;
@@ -406,7 +408,7 @@ public static class RuntimeSceneExporter
         }
         if (ctx.Portable && !ctx.CopiedFiles.ContainsKey(cooked))
         {
-            var packed = CookedSurfacePackage.Package(cooked, info.FullPath, ctx.AssetsDir!);
+            var packed = CookedSurfacePackage.Package(cooked, info.FullPath, ctx.AssetsDir);
             if (packed != null) ctx.CopiedFiles[cooked] = packed;
         }
         sb.AppendLine($"mesh \"{ToPackagePath(ctx, cooked, entity.Name)}\"");
@@ -507,7 +509,8 @@ public static class RuntimeSceneExporter
         if (mesh == null || mesh.MaterialGuids.Count == 0) return;
 
         // Builtins and single materials keep the legacy whole-entity override.
-        var bySlot = ctx.ModelTextures != null && mesh.MeshGuid.Value != Guid.Empty && mesh.MaterialGuids.Count > 1;
+        var bySlot = mesh.MeshGuid.Value != Guid.Empty && mesh.MaterialGuids.Count > 1 &&
+            AssetRegistry.GetByGuid(mesh.MeshGuid.Value) is { } info && ctx.UseSlots(info);
         for (var index = 0; index < (bySlot ? mesh.MaterialGuids.Count : 1); ++index)
         {
             var guid = mesh.MaterialGuids[index].Value;
@@ -524,7 +527,7 @@ public static class RuntimeSceneExporter
             for (var slot = 0; slot < paths.Length; slot++)
             {
                 if (string.IsNullOrWhiteSpace(paths[slot])) continue;
-                sb.AppendLine($"{key} {slot} \"{ToPackagePath(ctx, paths[slot]!, entity.Name)}\"");
+                sb.AppendLine($"{key} {slot} \"{ToPackagePath(ctx, paths[slot]!, entity.Name, materialSlot: bySlot)}\"");
             }
         }
     }
@@ -738,8 +741,14 @@ public static class RuntimeSceneExporter
     {
         public readonly StringBuilder Sb = new(64 * 1024);
         public readonly bool Portable;
-        public readonly string? AssetsDir;
-        public readonly ModelTexturePackage? ModelTextures;
+        public readonly string AssetsDir;
+        public readonly ModelTexturePackage ModelTextures;
+        private readonly Dictionary<Guid, bool> _slotModels = new();
+        public bool UseSlots(AssetInfo info)
+        {
+            if (_slotModels.TryGetValue(info.Guid, out var result)) return result;
+            return _slotModels[info.Guid] = ModelSidecar.UseSlots(info.FullPath, allowLegacy: Portable);
+        }
         public readonly System.Collections.Generic.Dictionary<string, string> CopiedFiles = new();
 
         public readonly IReadOnlyDictionary<Guid, Guid>? EntityOwners;
@@ -749,13 +758,12 @@ public static class RuntimeSceneExporter
             Common.Logger.Warning(message);
         }
 
-        public ExportContext(bool portable, string? assetsDir, IReadOnlyDictionary<Guid, Guid>? entityOwners = null)
+        public ExportContext(bool portable, string assetsDir, IReadOnlyDictionary<Guid, Guid>? entityOwners = null)
         {
             EntityOwners = entityOwners;
             Portable = portable;
             AssetsDir = assetsDir;
-            if (portable && Environment.GetEnvironmentVariable("PRIMAL_MODEL_MATERIALS") == "1")
-                ModelTextures = new ModelTexturePackage(assetsDir!);
+            ModelTextures = new ModelTexturePackage(assetsDir);
         }
     }
 

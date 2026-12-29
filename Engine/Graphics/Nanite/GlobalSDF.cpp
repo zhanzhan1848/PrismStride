@@ -164,6 +164,7 @@ void GlobalSDF::Update(const RenderSceneSnapshot& snapshot, u64 current_frame,
     auto start_time = std::chrono::high_resolution_clock::now();
     
     u32 updates_this_frame = 0;
+    bool boundsChanged = false;
     f32 budget_remaining_ms = config_.update_budget_ms;
     
     for (u32 i = 0; i < cascades_.size(); ++i) {
@@ -175,7 +176,12 @@ void GlobalSDF::Update(const RenderSceneSnapshot& snapshot, u64 current_frame,
         if (cascade.needs_update && budget_remaining_ms > 0.0f) {
             auto cascade_start = std::chrono::high_resolution_clock::now();
             
+            const auto origin = cascade.origin;
+            const auto extent = cascade.extent;
             UpdateCascade(cascade, snapshot, camera_position);
+            boundsChanged |= origin.x != cascade.origin.x || origin.y != cascade.origin.y ||
+                             origin.z != cascade.origin.z || extent.x != cascade.extent.x ||
+                             extent.y != cascade.extent.y || extent.z != cascade.extent.z;
             cascade.last_update_frame = current_frame;
             
             auto cascade_end = std::chrono::high_resolution_clock::now();
@@ -201,7 +207,9 @@ void GlobalSDF::Update(const RenderSceneSnapshot& snapshot, u64 current_frame,
     
     UpdateStats(current_frame);
 
-    // Update field registry with latest cascade data (origins may have shifted)
+    // Textures and resolution are registered at initialization. Only the
+    // snapped bounds can change here, independently of re-voxelization.
+    if (!boundsChanged) return;
     auto descs = GetCascadeDescriptors();
     auto& registry = field::FieldRegistry::Get();
     for (u32 i = 0; i < config_.cascade_count && i < 4; ++i) {

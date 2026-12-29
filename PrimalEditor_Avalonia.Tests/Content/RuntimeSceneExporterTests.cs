@@ -6,6 +6,9 @@ using PrimalEditor_Avalonia.Content;
 using PrimalEditor_Avalonia.Entities;
 using PrimalEditor_Avalonia.GameProject;
 using PrimalEditor_Avalonia.GameProject.Identifiers;
+using PrimalEditor_Avalonia.Import;
+using PrimalEditor_Avalonia.Native;
+using PrimalEditor_Avalonia.ViewModels;
 using Xunit;
 
 namespace PrimalEditor_Avalonia.Tests.Content;
@@ -364,6 +367,124 @@ public sealed class RuntimeSceneExporterTests
     }
 
     [Fact]
+    public void PortableModelMaterials_UseProjectTexrAfterMoveAndKeepModelSlotsOnDrop()
+    {
+        using var fx = new Fixture();
+        var sidecar = fx.WriteAsset("Content/panel.model.json", "{}");
+        fx.WriteAsset("Content/panel.material.json", "{}");
+        var model = new ModelSidecar
+        {
+            Source = Path.Combine(fx.Root, "removed", "panel.fbx"),
+            Materials = [new() { Name = "red", Diffuse = "same.png" }, new() { Name = "blue", Normal = "same.png" }],
+            Dependencies = new(1, 0, [new(0, 0, "base.texture"), new(1, 1, "data.texture")]),
+        };
+        model.Save(sidecar);
+        var mesh = fx.WriteAssetBytes("Content/panel.mesh");
+        using (var writer = new BinaryWriter(File.Create(mesh)))
+        {
+            writer.Write(0u); writer.Write(2u);
+            foreach (var mat in model.Materials)
+                foreach (var text in new[] { mat.Name, mat.Diffuse, mat.Normal })
+                {
+                    writer.Write(text.Length);
+                    writer.Write(System.Text.Encoding.UTF8.GetBytes(text));
+                }
+        }
+        var payload = new NativeEngineBridge.CookedTexturePayload("", [
+            1,0,0,0, 1,0,0,0, 4,0,0,0, 4,0,0,0, 255,64,128,255
+        ], [], 1,1,1,1,70,0,0,1,0,1,0,0,0,0);
+        var albedo = fx.WriteAssetBytes("Content/base.texture");
+        var normal = fx.WriteAssetBytes("Content/data.texture");
+        TextureTexrWriter.WritePortableRgba8(albedo, payload, true);
+        TextureTexrWriter.WritePortableRgba8(normal, payload, false);
+        fx.Rescan();
+        var scene = SceneWithMeshEntity("panels", new AssetGuid(AssetRegistry.Get(sidecar)!.Guid), null);
+        var renderer = scene.Entities[0].GetComponent<MeshRendererComponent>()!;
+        WorldEditorViewModel.TryAssignDefaultMaterial(renderer, sidecar);
+        Assert.Empty(renderer.MaterialGuids);
+        var export = RuntimeSceneExporter.Export(scene, fx.ProjectDir, portable: true)!;
+        var rows = File.ReadAllLines(export).Where(l => l.StartsWith("tex")).ToArray();
+        Assert.Equal(2, rows.Length);
+        Assert.StartsWith("tex_material 0 0 ", rows[0]);
+        Assert.StartsWith("tex_material 1 1 ", rows[1]);
+        var direct = RuntimeSceneExporter.Export(scene, fx.ProjectDir)!;
+        Assert.Equal(rows, File.ReadAllLines(direct).Where(l => l.StartsWith("tex")));
+        Assert.All(rows, row => Assert.True(File.Exists(Path.Combine(Path.GetDirectoryName(direct)!, row.Split('"')[1]))));
+        var uploaded = new System.Collections.Generic.List<uint>();
+        var editor = new ModelTexturePackage(fx.Root, (p, role, _) =>
+        {
+            uploaded.Add(p.Format);
+            Assert.Equal(64, p.Slices[17]);
+            return (ulong)role;
+        });
+        Assert.Equal(2, editor.Package(mesh, sidecar).Rows.Count);
+        Assert.Equal(new uint[] { 29, 28 }, uploaded);
+        File.Delete(normal);
+        var missing = Assert.Throws<FileNotFoundException>(() => RuntimeSceneExporter.Export(scene, fx.ProjectDir, portable: true));
+        Assert.Equal(normal, missing.FileName);
+        Assert.Equal(rows, File.ReadAllLines(export).Where(l => l.StartsWith("tex")));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void PortableModelMaterials_KeepLegacySmatAndRejectDamagedTrailer(int version)
+    {
+        using var fx = new Fixture();
+        var mesh = fx.WriteAssetBytes("Content/panel.mesh");
+        var model = new ModelSidecar
+        {
+            Materials = [new() { Name = "panel" }],
+            Submeshes = [new() { VertexCount = 3, IndexCount = 3 }]
+        };
+        var sidecar = fx.WriteAsset("Content/panel.model.json", "{}");
+        model.Save(sidecar);
+        var material = fx.WriteAsset("Content/custom.material.json", "{}");
+        int trailer;
+        using (var writer = new BinaryWriter(File.Create(mesh)))
+        {
+            writer.Write(0u); writer.Write(1u); writer.Write(5u); writer.Write("panel"u8);
+            writer.Write(0u); writer.Write(0u);
+            writer.Write(1u); writer.Write(0u); writer.Write(1u); // one unnamed group
+            WriteTriangle(writer, 0);
+            trailer = (int)writer.BaseStream.Position;
+            writer.Write(version); writer.Write(1u);
+            writer.Write(new byte[32]);
+            if (version == 2) writer.Write(0u);
+            writer.Write("SMAT"u8); writer.Write(version == 1 ? 48 : 52);
+        }
+        Assert.Null(CookedSurfacePackage.Package(mesh, mesh, fx.Root, model));
+        fx.Rescan();
+        var scene = SceneWithMeshEntity("panel", new AssetGuid(AssetRegistry.Get(sidecar)!.Guid),
+            new AssetGuid(AssetRegistry.Get(material)!.Guid));
+        string Export() => RuntimeSceneExporter.Export(scene, fx.ProjectDir, portable: true)!;
+        var data = File.ReadAllBytes(mesh);
+        File.WriteAllBytes(mesh, data[..trailer]); // genuinely bare legacy scene
+        var exported = Export();
+        var before = File.ReadAllBytes(exported);
+        File.WriteAllBytes(mesh, data[..^1]);
+        Assert.Throws<InvalidDataException>(() => CookedSurfacePackage.Package(mesh, mesh, fx.Root, model));
+        Assert.Throws<InvalidDataException>(Export);
+        Assert.Equal(before, File.ReadAllBytes(exported));
+        data[trailer] = 3;
+        File.WriteAllBytes(mesh, data);
+        Assert.Throws<InvalidDataException>(() => CookedSurfacePackage.Package(mesh, mesh, fx.Root, model));
+        model.Dependencies = new(1, version, []);
+        File.WriteAllBytes(mesh, data[..^1]);
+        Assert.Throws<InvalidDataException>(() => CookedSurfacePackage.Package(mesh, mesh, fx.Root, model));
+    }
+
+    private static void WriteTriangle(BinaryWriter w, uint materialIndex)
+    {
+        w.Write(0u); w.Write(0u); w.Write(materialIndex);
+        w.Write(0u); w.Write(0u); w.Write(3u); w.Write(2u); w.Write(3u); w.Write(-1f);
+        foreach (var v in new[] { 0f,0f,0f, 1f,0f,0f, 0f,1f,0f }) w.Write(v);
+        w.Write((ushort)0); w.Write((ushort)1); w.Write((ushort)2);
+        w.Write("MSHL"u8); w.Write(new byte[12]);
+        w.Write("SDF "u8); w.Write(new byte[48]);
+    }
+
+    [Fact]
     public void PortableModelMaterials_KeepSparseOverridesAndSeparateSameNamedImages()
     {
         using var fx = new Fixture();
@@ -411,12 +532,7 @@ public sealed class RuntimeSceneExporterTests
         {
             // Single LOD, one triangle, no meshlets or distance field.
             w.Write(1u); w.Write(-1f); w.Write(1u); w.Write(0u);
-            w.Write(0u); w.Write(0u); w.Write(12u);
-            w.Write(0u); w.Write(0u); w.Write(3u); w.Write(2u); w.Write(3u); w.Write(-1f);
-            foreach (var v in new[] { 0f,0f,0f, 1f,0f,0f, 0f,1f,0f }) w.Write(v);
-            w.Write((ushort)0); w.Write((ushort)1); w.Write((ushort)2);
-            w.Write("MSHL"u8); w.Write(new byte[12]);
-            w.Write("SDF "u8); w.Write(new byte[48]);
+            WriteTriangle(w, 12);
             w.BaseStream.Position = 12;
             w.Write((uint)(w.BaseStream.Length - 16));
         }

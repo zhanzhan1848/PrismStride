@@ -1,6 +1,6 @@
 #pragma once
 
-// Local derived data for the single material-free static mesh built for Play.
+// Local derived data for material-free static meshes built for Play.
 // Jolt's native tree contains unchecked offsets. Only read this process owner's
 // explicit cache directory, never a project, package or scene-provided path.
 #include "SimulationAPI.h"
@@ -45,19 +45,22 @@ struct header {
 static_assert(sizeof(header) == 40);
 constexpr size_t max_bytes = 512ull * 1024 * 1024;
 
-inline fs::path path_for(play_mesh_source input)
+inline fs::path path_for(play_mesh_source input, bool partition)
 {
     if (!input.trusted_directory || !*platform || JPH_CPU_ARCH_BITS != 64 ||
         std::endian::native != std::endian::little) return {};
     fs::path dir(input.trusted_directory);
     if (!dir.is_absolute()) return {};
+    // Each independently reusable partition needs its own immutable key.
+    // Version 1 represents mirrored-winding-corrected world metres, Y up.
+    if (partition) return dir / "cells-v1" / (std::to_string(input.key) + ".jolt");
     const auto slot = (input.key ^ (input.key >> 32)) % 4;
     return dir / ("play-" + std::to_string(slot) + ".jolt");
 }
 
-inline JPH::ShapeRefC load(play_mesh_source input)
+inline JPH::ShapeRefC load(play_mesh_source input, bool partition = false)
 {
-    const auto path = path_for(input);
+    const auto path = path_for(input, partition);
     if (path.empty()) return {};
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     const auto length = file.tellg();
@@ -105,14 +108,14 @@ struct payload_writer final : JPH::StreamOut {
     }
 };
 
-inline void save(play_mesh_source input, const JPH::Shape& shape)
+inline bool save(play_mesh_source input, const JPH::Shape& shape, bool partition = false)
 {
-    const auto path = path_for(input);
+    const auto path = path_for(input, partition);
     if (path.empty() || shape.GetSubType() != JPH::EShapeSubType::Mesh ||
-        !static_cast<const JPH::MeshShape&>(shape).GetMaterialList().empty()) return;
+        !static_cast<const JPH::MeshShape&>(shape).GetMaterialList().empty()) return false;
     std::error_code error;
     fs::create_directories(path.parent_path(), error);
-    if (error) return;
+    if (error) return false;
     // Physics world creation is serialized on the host. Other processes
     // publishing the same slot must not write into our temporary file.
 #ifdef _WIN32
@@ -123,7 +126,7 @@ inline void save(play_mesh_source input, const JPH::Shape& shape)
     auto temp = path;
     temp += ".tmp." + std::to_string(pid);
     std::ofstream file(temp, std::ios::binary | std::ios::trunc);
-    if (!file) return;
+    if (!file) return false;
     header h;
     file.seekp(sizeof(h));
     payload_writer out(file);
@@ -134,6 +137,8 @@ inline void save(play_mesh_source input, const JPH::Shape& shape)
     file.write(reinterpret_cast<const char*>(&h), sizeof(h));
     file.close();
     if (file) fs::rename(temp, path, error);
-    if (!file || error) fs::remove(temp, error);
+    if (file && !error) return true;
+    fs::remove(temp, error);
+    return false;
 }
 } // namespace prism::simulation::play_mesh_cache

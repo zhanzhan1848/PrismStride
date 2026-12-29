@@ -1,7 +1,9 @@
     // Keep the last visible world's CPU snapshot until the replacement has
     // returned a frame. A failed submit can leave the pipeline unsafe to reuse.
     std::optional<world::Session> switchCheckpoint;
-    const auto releaseWorldScene = [&](const std::string& sceneId) {
+    const auto releaseWorldScene = [&](const std::string& sceneId,
+                                       const WorldPlayback::Preparation* next = nullptr,
+                                       RuntimeScene* target = nullptr) {
         player_stage::event("release", sceneId.c_str());
         const auto idleDevice = headless ? 0u : PlayerWaitForSceneIdle();
         if (!headless && !idleDevice) {
@@ -11,6 +13,7 @@
         }
         if (neural_observer) neural_observer->NewScene();
         worldPlayer.accepting=false;
+        worldPlayer.cancelPrefetch();
         if (!headless) {
             if (camera_id!=kInvalidEntityId) RemoveCamera(camera_id);
             camera_id=kInvalidEntityId;
@@ -44,10 +47,26 @@
         if (defaultCamera) DestroyEntity(camera.entity_id);
         camera=ChosenCamera{};
         mesh_entities.clear();
+        // Only a validated target may inherit a shared import. Its material
+        // bindings and layer numbers are still rebuilt for the new scene.
+        const auto shared = [&](const std::string& path, const ImportedAsset& asset) {
+            if (!next || !asset.source) return false;
+            auto it = next->sources.find(path);
+            return it != next->sources.end() && it->second == *asset.source;
+        };
+        if (next && target) {
+            std::erase_if(scene.geometry_assets, [&](const auto& item) {
+                return shared(item.first, item.second) && target->geometry_assets.insert(item).second;
+            });
+        }
         ReleaseSceneGeometry(scene, idleDevice);
-        for (const auto& [_,texture] : texture_cache)
-            if (static_cast<uint32_t>(texture)!=kInvalidEntityId) PipelineReleaseCookedTexture(texture);
-        texture_cache.clear();
+        std::erase_if(texture_cache, [&](const auto& item) {
+            const auto& [path, texture] = item;
+            if (static_cast<uint32_t>(texture.id) == kInvalidEntityId) return true;
+            if (shared(path, texture)) return false;
+            PipelineReleaseCookedTexture(texture.id);
+            return true;
+        });
         PhysicsShutdown();
         worldPlayer.requests.clear();
         worldPlayer.accepting=true;
@@ -92,9 +111,15 @@
     // Requests originate in Lua callbacks or the native menu. Commit between full
     // simulation steps; queued operations from a retired world never run in its successor.
     const auto commitWorldRequests = [&] {
-        std::vector<WorldPlayback::Request> batch;
-        batch.swap(worldPlayer.requests);
-        for (const auto& req : batch) {
+        // Keep pending switches cancellable by begin_play. Requests created
+        // by those callbacks belong to the next step.
+        auto& queue = worldPlayer.requests;
+        const auto last = player_stage::next_request;
+        while (!queue.empty() && queue.front().timingId <= last) {
+            const auto& ticket = queue.front().ticket;
+            if (ticket && !ticket->done && !ticket->cancelled) break;
+            auto req = std::move(queue.front());
+            queue.pop_front();
             player_stage::request = req.timingId;
             player_stage::event("request_dequeued", req.key.c_str());
             worldError.clear();
@@ -129,9 +154,9 @@
                 RuntimeScene targetScene; PrefabInstances dynamic;
                 if (ready) {
                     auto saved=next.scenes.find(next.active);
-                    ready=worldPlayer.prepare(next.active,saved==next.scenes.end() ? nullptr : &saved->second,targetScene,dynamic,worldError);
+                    ready=worldPlayer.prepare(next.active,saved==next.scenes.end() ? nullptr : &saved->second,targetScene,dynamic,worldError,req.ticket);
                 }
-                if (ready && releaseWorldScene(worldPlayer.session.active)) {
+                if (ready && releaseWorldScene(worldPlayer.session.active, req.ticket.get(), &targetScene)) {
                     auto original=std::move(worldPlayer.session);
                     retired = true;
                     worldPlayer.session=std::move(next);
@@ -158,6 +183,7 @@
                         if (!worldPlayer.prepare(old.active,&old.scenes.at(old.active),recovered,oldInstances,worldError)
                             || !replaceWorld(old,std::move(recovered),std::move(oldInstances))) {
                             PRIMAL_LOG_STREAM(Error,"World") << "cannot recover previous scene: " << worldError << std::endl;
+                            if (!switchCheckpoint) switchCheckpoint=std::move(old);
                             run_failed=true;
                         } else {
                             ++player_stage::generation;

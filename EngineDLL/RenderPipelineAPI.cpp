@@ -50,6 +50,7 @@
 #include "Graphics/Lumen/StaticProbe/StaticProbeBaker.h"
 #include "Content/ContentToEngine.h"
 #include "Graphics/Utilities/GeometryFirstHit.h"
+#include "Graphics/RHI/Core/RHIMath.h"
 #include "Graphics/Utilities/GeometryBVHStore.h"
 #include "Graphics/Utilities/CPUStallAudit.h"
 #include <cmath>
@@ -61,7 +62,9 @@
 #include <fstream>
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <string>
@@ -583,12 +586,96 @@ EDITOR_INTERFACE u32 PipelineSetPlayCameraCollision(const u32* meshes, u32 count
     return p && (meshes || !count) && p->SetPlayCameraCollision(meshes, count, play_collision_cache_enabled());
 }
 
+static bool play_partitions_enabled() {
+    const auto* value = std::getenv("PRIMAL_PLAY_COLLISION_PARTITIONS");
+    return value && std::strcmp(value, "1") == 0 && play_collision_cache_enabled();
+}
+
+static bool collect_play_triangles(std::span<const ray_geometry::InstanceInput> geometry,
+                                   std::vector<prism::math::v3>& vertices, bool correctWinding) {
+    for (const auto& instance : geometry) {
+        if (!instance.mesh) return false;
+        bool reverse = false;
+        if (correctWinding) {
+            const auto axis = [&](u32 i) { return prism::math::xyz(prism::math::column(instance.world, i)); };
+            const float det = rhi::math::Dot(axis(0), rhi::math::Cross(axis(1), axis(2)));
+            if (!std::isfinite(det) || det == 0) return false;
+            reverse = det < 0;
+        }
+        for (const auto& triangle : instance.mesh->triangles) {
+            const prism::math::v4 corner{triangle.a[0], triangle.a[1], triangle.a[2], 1.f};
+            const auto a = instance.world * corner;
+            const auto b = instance.world * (corner + prism::math::v4{triangle.e1[0], triangle.e1[1], triangle.e1[2], 0.f});
+            const auto c = instance.world * (corner + prism::math::v4{triangle.e2[0], triangle.e2[1], triangle.e2[2], 0.f});
+            vertices.push_back(prism::math::xyz(a));
+            vertices.push_back(prism::math::xyz(reverse ? c : b));
+            vertices.push_back(prism::math::xyz(reverse ? b : c));
+        }
+    }
+    return !vertices.empty();
+}
+
+static bool prepare_play_cells(std::span<const ray_geometry::InstanceInput> geometry, u64* body) {
+    // Keep crossing objects intact. The owner is the 16 m cell containing
+    // the transformed box centre. Index locally so another cell can unload.
+    std::map<std::array<float, 2>, std::vector<ray_geometry::InstanceInput>> cells;
+    for (const auto& instance : geometry) {
+        if (!instance.mesh || instance.mesh->nodes.empty()) return false;
+        const auto& box = instance.mesh->nodes[0];
+        const auto center = instance.world * prism::math::v4{
+            (box.lo[0] + box.hi[0]) * .5f, (box.lo[1] + box.hi[1]) * .5f,
+            (box.lo[2] + box.hi[2]) * .5f, 1.f};
+        if (!std::isfinite(center.x) || !std::isfinite(center.y) || !std::isfinite(center.z)) return false;
+        auto& cell = cells[{std::floor(center.x / 16.f), std::floor(center.z / 16.f)}];
+        cell.push_back({instance.mesh, instance.world, static_cast<u32>(cell.size())});
+    }
+    std::vector<simulation::play_mesh_partition> parts;
+    parts.reserve(cells.size());
+    for (const auto& entry : cells) {
+        std::span<const ray_geometry::InstanceInput> cell = entry.second;
+        const auto key = ray_geometry::SceneSourceDigest(cell);
+        if (!key) return false;
+        parts.push_back({key, [cell](auto& vertices) { return collect_play_triangles(cell, vertices, true); }});
+    }
+    return simulation::prepare_play_partitions(parts, std::getenv("PRIMAL_PLAY_SHAPE_CACHE_DIR"), body);
+}
+
+// Offline only, after registering the static proxies and initializing physics.
+// Cache both selections without installing a camera collider or creating a body.
+EDITOR_INTERFACE u32 PipelineBakePlayCollision(const u32* characterMeshes, u32 characterCount,
+                                              const u32* cameraMeshes, u32 cameraCount) {
+    auto* p = GetStdPipeline();
+    if (!p || !play_partitions_enabled() || (!characterCount && !cameraCount) ||
+        (characterCount && !characterMeshes) || (cameraCount && !cameraMeshes)) return 0;
+    if (characterCount && !prepare_play_cells(p->CollectPlayGeometry({characterMeshes, characterCount}), nullptr))
+        return 0;
+    if (cameraCount) {
+        const auto geometry = p->CollectPlayGeometry({cameraMeshes, cameraCount});
+        const auto key = ray_geometry::SceneSourceDigest(geometry);
+        if (!key) return 0;
+        // Use the same camera slots and full source check as SetPlayCameraCollision.
+        const auto slot = (key ^ (key >> 32)) % 4;
+        const auto path = ray_geometry::GeometryCacheDirectory() / "play" /
+                          ("camera-" + std::to_string(slot) + ".tlas");
+        ray_geometry::SceneBVH collision;
+        const bool hit = ray_geometry::LoadSceneBVH(path, key, collision);
+        if (!hit && (!collision.Build(geometry) || !ray_geometry::SaveSceneBVH(path, collision, key))) return 0;
+        PRIMAL_LOG_STREAM(Info, "Render") << "[PlayCollision] camera cached=" << hit
+            << " instances=" << geometry.size() << " bake=1";
+    }
+    return 1;
+}
+
 // Turn the selected render proxies (including their mesh parts) into a single
 // Jolt static surface in world metres. The Play session owns the returned body.
 EDITOR_INTERFACE u64 PipelineCreatePlayMeshBody(const u32* meshes, u32 count) {
     auto* pipeline = GetStdPipeline();
     if (!pipeline || !meshes || !count) return 0;
     const auto geometry = pipeline->CollectPlayGeometry({meshes, count});
+    if (play_partitions_enabled()) {
+        u64 id = 0;
+        return prepare_play_cells(geometry, &id) ? id : 0;
+    }
     simulation::body_desc body{};
     body.m = simulation::body_desc::mode::static_body;
     body.layer = simulation::layers::kStatic;
@@ -605,22 +692,9 @@ EDITOR_INTERFACE u64 PipelineCreatePlayMeshBody(const u32* meshes, u32 count) {
         if (hit) return id;
     }
     std::vector<prism::math::v3> vertices;
-    std::vector<u32> indices;
-    for (const auto& instance : geometry) {
-        if (!instance.mesh) return 0;
-        for (const auto& triangle : instance.mesh->triangles) {
-            const prism::math::v4 corner{triangle.a[0], triangle.a[1], triangle.a[2], 1.f};
-            const auto a = instance.world * corner;
-            const auto b = instance.world * (corner + prism::math::v4{triangle.e1[0], triangle.e1[1], triangle.e1[2], 0.f});
-            const auto c = instance.world * (corner + prism::math::v4{triangle.e2[0], triangle.e2[1], triangle.e2[2], 0.f});
-            const auto base = static_cast<u32>(vertices.size());
-            vertices.push_back(prism::math::v3{a.x, a.y, a.z});
-            vertices.push_back(prism::math::v3{b.x, b.y, b.z});
-            vertices.push_back(prism::math::v3{c.x, c.y, c.z});
-            indices.insert(indices.end(), {base, base + 1, base + 2});
-        }
-    }
-    if (indices.empty()) return 0;
+    if (!collect_play_triangles(geometry, vertices, false) || vertices.size() > UINT32_MAX) return 0;
+    std::vector<u32> indices(vertices.size());
+    std::iota(indices.begin(), indices.end(), 0u);
     return simulation::body_create_mesh(body, vertices.data(), static_cast<u32>(vertices.size()),
         indices.data(), static_cast<u32>(indices.size()), source);
 }
@@ -1556,9 +1630,7 @@ EDITOR_INTERFACE u32 CreateVulkanWorldGIPipeline(u64 device_handle) {
 // Player replaces the contents of one RenderScene in place. Its object
 // identity cannot distinguish the replacement from an incremental edit.
 EDITOR_INTERFACE u32 PipelinePublishPlayerWorld() {
-    if (!g_owned_pipeline) return 0;
-    g_owned_pipeline->InvalidateSceneBinding();
-    return 1;
+    return g_owned_pipeline && g_owned_pipeline->PublishPlayerWorld() ? 1u : 0u;
 }
 
 // Publish only after a full scene sync. Incremental edits keep their world.

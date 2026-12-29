@@ -9,6 +9,9 @@
 
 #include "CommonHeaders.h"
 #include "EngineAPI/GameEntity.h"
+#include <functional>
+#include <span>
+#include <vector>
 
 namespace prism::simulation {
 
@@ -208,6 +211,14 @@ struct play_mesh_source {
     u64 key{};
     const char* trusted_directory{};
 };
+// Supply world-space corners on a local-cache miss only. The callback is
+// consumed synchronously and never retained by the physics world.
+struct play_mesh_partition {
+    u64 key;
+    std::function<bool(std::vector<math::v3>&)> read_triangles;
+};
+// With no body output, persist all partitions without publishing a collider.
+bool prepare_play_partitions(std::span<const play_mesh_partition> parts, const char* directory, u64* body);
 bool try_create_cached_play_body(const body_desc& d, play_mesh_source source, u64& body);
 void clear_play_shape_cache();
 u64  body_create_mesh(const body_desc& d, const math::v3* vertices, u32 vcount,

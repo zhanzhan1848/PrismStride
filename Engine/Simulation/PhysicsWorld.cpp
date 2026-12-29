@@ -38,6 +38,7 @@
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
+#include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Core/TempAllocator.h>
 
@@ -964,6 +965,68 @@ bool try_create_cached_play_body(const body_desc& d, play_mesh_source source, u6
     return true;
 }
 
+static JPH::ShapeRefC build_static_mesh(const math::v3* vertices, u32 vcount,
+                                        const u32* indices, u32 icount)
+{
+    JPH::TriangleList triangles;
+    triangles.reserve(icount / 3);
+    for (u32 i = 0; i + 2 < icount; i += 3) {
+        const u32 a = indices ? indices[i] : i;
+        const u32 b = indices ? indices[i + 1] : i + 1;
+        const u32 c = indices ? indices[i + 2] : i + 2;
+        if (a >= vcount || b >= vcount || c >= vcount) return {};
+        triangles.push_back(JPH::Triangle{
+            JPH::Float3{ vertices[a].x, vertices[a].y, vertices[a].z },
+            JPH::Float3{ vertices[b].x, vertices[b].y, vertices[b].z },
+            JPH::Float3{ vertices[c].x, vertices[c].y, vertices[c].z } });
+    }
+    JPH::MeshShapeSettings settings{ triangles };
+    const auto result = settings.Create();
+    if (result.HasError()) {
+        PRIMAL_LOG_STREAM(Error, "Simulation") << "body_create_mesh: " << result.GetError().c_str() << std::endl;
+        return {};
+    }
+    return result.Get();
+}
+
+bool prepare_play_partitions(std::span<const play_mesh_partition> parts, const char* directory, u64* body)
+{
+    if (!is_initialized() || parts.empty()) return false;
+    JPH::StaticCompoundShapeSettings compound;
+    u32 restored = 0;
+    for (const auto& part : parts) {
+        const play_mesh_source source{part.key, directory};
+        auto shape = play_mesh_cache::load(source, true);
+        if (shape) {
+            ++restored;
+        } else {
+            std::vector<math::v3> vertices;
+            if (!part.read_triangles(vertices) || vertices.empty() ||
+                vertices.size() % 3 || vertices.size() > UINT32_MAX) return false;
+            const auto count = static_cast<u32>(vertices.size());
+            shape = build_static_mesh(vertices.data(), count, nullptr, count);
+            if (!shape) return false;
+            // Runtime may use the in-memory result if persistence failed.
+            if (!play_mesh_cache::save(source, *shape, true) && !body) return false;
+        }
+        if (body) compound.AddShape(JPH::Vec3::sZero(), JPH::Quat::sIdentity(), shape.GetPtr());
+    }
+    PRIMAL_LOG_STREAM(Info, "Simulation") << "[PlayCollision] partitions=" << parts.size()
+        << " restored=" << restored << " built=" << parts.size() - restored << " bake=" << (body ? 0 : 1);
+    if (!body) return true;
+    // Only the small tree over complete partitions is constructed on a hot load.
+    const auto result = compound.Create();
+    if (result.HasError()) {
+        PRIMAL_LOG_STREAM(Error, "Simulation") << "[PlayCollision] " << result.GetError().c_str();
+        return false;
+    }
+    body_desc desc{};
+    desc.m = body_desc::mode::static_body;
+    desc.layer = layers::kStatic;
+    *body = create_body_with_shape(desc, result.Get());
+    return *body != 0;
+}
+
 u64 body_create_mesh(const body_desc& d, const math::v3* vertices, u32 vcount,
                      const u32* indices, u32 icount, play_mesh_source source)
 {
@@ -976,25 +1039,11 @@ u64 body_create_mesh(const body_desc& d, const math::v3* vertices, u32 vcount,
 
     // Keep just one shape per physics world. Live bodies own their own reference.
     if (source.key) clear_play_shape_cache();
-    JPH::TriangleList triangles;
-    triangles.reserve(icount / 3);
-    for (u32 i = 0; i + 2 < icount; i += 3) {
-        const u32 a = indices[i], b = indices[i + 1], c = indices[i + 2];
-        if (a >= vcount || b >= vcount || c >= vcount) return 0;
-        triangles.push_back(JPH::Triangle{
-            JPH::Float3{ vertices[a].x, vertices[a].y, vertices[a].z },
-            JPH::Float3{ vertices[b].x, vertices[b].y, vertices[b].z },
-            JPH::Float3{ vertices[c].x, vertices[c].y, vertices[c].z } });
-    }
-    JPH::MeshShapeSettings settings{ triangles };
-    const auto result = settings.Create();
-    if (result.HasError()) {
-        PRIMAL_LOG_STREAM(Error, "Simulation") << "body_create_mesh: " << result.GetError().c_str() << std::endl;
-        return 0;
-    }
-    const auto body = create_body_with_shape(d, result.Get());
+    auto shape = build_static_mesh(vertices, vcount, indices, icount);
+    if (!shape) return 0;
+    const auto body = create_body_with_shape(d, shape);
     if (body && source.key) {
-        ws.play_shape = result.Get();
+        ws.play_shape = shape;
         ws.play_shape_key = source.key;
         play_mesh_cache::save(source, *ws.play_shape);
     }

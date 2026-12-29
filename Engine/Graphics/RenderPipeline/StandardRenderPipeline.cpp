@@ -986,6 +986,14 @@ static u32 ComputeSceneHash(const RenderScene& scene) {
     return h ? h : 1u;
 }
 
+bool StandardRenderPipeline::PublishPlayerWorld() {
+    InvalidateSceneBinding();
+    // There is no previous binding if a script switches before frame one.
+    if (!current_scene_) return true;
+    if (product_world_gi_ && model_lods_.empty()) SyncEntitiesToRenderScene(*current_scene_);
+    return OnSceneChanged(*current_scene_, false);
+}
+
 bool StandardRenderPipeline::OnSceneChanged(const RenderScene& scene, bool first_bind) {
     if (!first_bind && !scene_reset_pending_ && last_bound_scene_id_ == scene.SceneIdentity()) return true;
     if (!first_bind && !scene_reset_pending_) {

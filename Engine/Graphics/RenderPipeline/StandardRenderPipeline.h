@@ -729,6 +729,10 @@ public:
     // normal scene-switch drain, cache reset and retry path.
     void InvalidateSceneBinding() { last_bound_scene_id_ = 0; }
 
+    // Player has finished injecting the replacement after retiring the
+    // previous scene. Complete the reset before acknowledging activation.
+    [[nodiscard]] bool PublishPlayerWorld();
+
     // Diagnostic phase boundary: retain prepared geometry, recreate GI state
     // on the next render. Requires the opt-in comparison capture environment.
     void ResetComparisonGIHistory();

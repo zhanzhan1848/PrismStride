@@ -25,6 +25,9 @@
 #include "WorldSession.h"
 #include "PrefabInstances.h"
 #include "../../EngineDLL/WorldScriptHost.h"
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
 #include <functional>
 #include <future>
 #include "PlayerContentUI.h"
@@ -61,6 +64,9 @@ extern "C" void PlayerIOSPresentLightMarkers(std::uint32_t cameraId);
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 #include <fstream>
 #include <iomanip>
 #include <map>
@@ -78,6 +84,7 @@ extern "C" void PlayerIOSPresentLightMarkers(std::uint32_t cameraId);
 // GetModuleFileNameA，cwd 切换走 std::filesystem::current_path）。
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
+#include <time.h>
 #include <TargetConditionals.h>
 #define PRIMAL_PLAYER_WINDOW 1
 #elif defined(_WIN32)
@@ -677,9 +684,49 @@ struct RuntimeSequence {
     }
 };
 
+struct FileStamp {
+    std::uint64_t bytes, identity;
+    std::int64_t changed, fraction;
+    bool operator==(const FileStamp&) const = default;
+
+    // A package replacement may preserve length and modification time.
+    // Check the filesystem's identity and change time instead.
+    static std::optional<FileStamp> read(const std::string& path) {
+#if defined(_WIN32)
+        auto file = CreateFileA(path.c_str(), FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return {};
+        BY_HANDLE_FILE_INFORMATION info{};
+        FILE_BASIC_INFO basic{};
+        const bool valid = GetFileInformationByHandle(file, &info) &&
+            GetFileInformationByHandleEx(file, FileBasicInfo, &basic, sizeof(basic));
+        CloseHandle(file);
+        if (!valid || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return {};
+        return FileStamp{(std::uint64_t(info.nFileSizeHigh)<<32) | info.nFileSizeLow,
+                         (std::uint64_t(info.nFileIndexHigh)<<32) | info.nFileIndexLow,
+                         basic.ChangeTime.QuadPart, info.dwVolumeSerialNumber};
+#else
+        struct stat info{};
+        if (::stat(path.c_str(), &info) || !S_ISREG(info.st_mode)) return {};
+#if defined(__APPLE__)
+        const auto change = info.st_ctimespec;
+#else
+        const auto change = info.st_ctim;
+#endif
+        return FileStamp{std::uint64_t(info.st_size), std::uint64_t(info.st_ino), change.tv_sec, change.tv_nsec};
+#endif
+    }
+};
+
+struct ImportedAsset {
+    std::uint64_t id{kInvalidEntityId};
+    std::optional<FileStamp> source;
+};
+using ImportedAssets = std::unordered_map<std::string, ImportedAsset>;
+
 struct RuntimeScene {
     const RuntimeScene* mounting_prefab{}; // Visible to synchronous begin_play reference queries.
-    std::unordered_map<std::string, std::uint64_t> geometry_assets;
+    ImportedAssets geometry_assets;
     prism::player::VisualWorkPolicy visual_budget;
     std::deque<std::size_t> pending_materials;
     RuntimeSequence sequence;   // sequence S1：顶层序列行
@@ -804,7 +851,7 @@ bool ParseGameplayPredicate(const std::string& rest, PlayerGameplayPredicate& ou
     return false;
 }
 
-bool LoadRuntimeScene(const std::string& path, RuntimeScene& out)
+bool LoadRuntimeScene(const std::string& path, RuntimeScene& out, const std::atomic_bool* cancelled=nullptr)
 {
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) {
@@ -836,6 +883,7 @@ bool LoadRuntimeScene(const std::string& path, RuntimeScene& out)
     RuntimeEntity current;
     int line_no = 1;   // gameplay：错误定位到契约行（其他行型不用）
     while (std::fgets(line, sizeof(line), f)) {
+        if (cancelled && *cancelled) { std::fclose(f); return false; }
         ++line_no;
         std::string text = Trim(line);
         if (text.empty() || text[0] == '#') continue;
@@ -1556,7 +1604,8 @@ std::string ResolveAssetPath(const std::string& raw, const std::string& package_
     if (raw.empty() || raw.front() == '/') return raw;
     std::filesystem::path pkg(package_path);
     const auto beside = (pkg.parent_path() / std::filesystem::path(raw)).lexically_normal();
-    if (std::filesystem::exists(beside)) return beside.string();
+    std::error_code ec;
+    if (std::filesystem::exists(beside, ec) || ec) return beside.string();
     const auto root = pkg.parent_path().parent_path().parent_path();
     return (root / std::filesystem::path(raw)).lexically_normal().string();
 }
@@ -1902,7 +1951,7 @@ struct FlyCameraControls {
 #endif
 
 std::uint32_t ReadMaterialTextures(const MaterialPaths& paths, const std::string& package_path,
-                                   std::unordered_map<std::string, std::uint64_t>& texture_cache,
+                                   ImportedAssets& texture_cache,
                                    std::array<std::uint64_t, kMaxTextureSlots>& ids, bool* complete = nullptr) {
     if (complete) *complete = true;
     ids.fill(kInvalidEntityId);
@@ -1911,17 +1960,18 @@ std::uint32_t ReadMaterialTextures(const MaterialPaths& paths, const std::string
         if (paths[slot].empty()) continue;
         count = slot + 1;
         const auto path = ResolveAssetPath(paths[slot], package_path);
-        auto [entry, fresh] = texture_cache.try_emplace(path, kInvalidEntityId);
+        auto [entry, fresh] = texture_cache.try_emplace(path);
         if (fresh) {
-            entry->second = PipelineImportCookedTexture(path.c_str());
-            if (static_cast<std::uint32_t>(entry->second) == kInvalidEntityId)
+            entry->second.source = FileStamp::read(path);
+            entry->second.id = PipelineImportCookedTexture(path.c_str());
+            if (static_cast<std::uint32_t>(entry->second.id) == kInvalidEntityId)
                 std::fprintf(stderr, "[player] texture import failed: %s\n", path.c_str());
             else
                 std::fprintf(stderr, "[player] bound world texture '%s' (content=%llu)\n", path.c_str(),
-                             static_cast<unsigned long long>(entry->second));
+                             static_cast<unsigned long long>(entry->second.id));
         }
-        ids[slot] = entry->second;
-        if (complete && static_cast<std::uint32_t>(entry->second) == kInvalidEntityId) {
+        ids[slot] = entry->second.id;
+        if (complete && static_cast<std::uint32_t>(entry->second.id) == kInvalidEntityId) {
             *complete = false;
             texture_cache.erase(entry);  // An asset streaming into the package may be readable next frame.
         }
@@ -1931,7 +1981,7 @@ std::uint32_t ReadMaterialTextures(const MaterialPaths& paths, const std::string
 
 std::uint32_t InjectScene(RuntimeScene& scene,
                           const std::string& package_path,
-                          std::unordered_map<std::string, std::uint64_t>& texture_cache,
+                          ImportedAssets& texture_cache,
                           ChosenCamera& out_camera,
                           std::vector<std::uint64_t>& out_mesh_entities,
                           std::vector<std::uint64_t>& out_script_handles,
@@ -1991,7 +2041,7 @@ std::uint32_t InjectScene(RuntimeScene& scene,
         const std::string geometry_key = e.builtin.empty() ? ResolveAssetPath(e.mesh_path, package_path)
                                                             : "builtin:" + e.builtin;
         if (const auto it = geometries.find(geometry_key); it != geometries.end()) {
-            mesh_id = it->second;
+            mesh_id = it->second.id;
         } else if (!e.builtin.empty()) {
             std::uint32_t type = 0, count = 0;
             float params[4]{};
@@ -2006,17 +2056,18 @@ std::uint32_t InjectScene(RuntimeScene& scene,
                 if (strict) return 0;
                 continue;
             }
-            geometries.emplace(geometry_key, mesh_id);
+            geometries.emplace(geometry_key, ImportedAsset{mesh_id, {}});
             std::fprintf(stderr, "[player] builtin geometry '%s' created (content=%llu)\n",
                          e.builtin.c_str(), static_cast<unsigned long long>(mesh_id));
         } else {
+            const auto version = FileStamp::read(geometry_key);
             mesh_id = PlayerImportCookedMesh(geometry_key.c_str(), 60'000);
             if (static_cast<std::uint32_t>(mesh_id) == kInvalidEntityId) {
                 std::fprintf(stderr, "[player] mesh import failed or timed out: %s\n", geometry_key.c_str());
                 if (strict || !e.material_textures.empty()) return 0;
                 continue;
             }
-            geometries.emplace(geometry_key, mesh_id);
+            geometries.emplace(geometry_key, ImportedAsset{mesh_id, version});
         }
         std::uint64_t entity;
         bool delay_material = false;
@@ -2646,7 +2697,7 @@ std::uint32_t InjectScene(RuntimeScene& scene,
 static void ReleaseSceneGeometry(RuntimeScene& scene, std::uint32_t idleDevice)
 {
     for (const auto& [key, content] : scene.geometry_assets)
-        if (static_cast<std::uint32_t>(content) != kInvalidEntityId) PlayerReleaseMeshAfterIdle(content, idleDevice);
+        if (static_cast<std::uint32_t>(content.id) != kInvalidEntityId) PlayerReleaseMeshAfterIdle(content.id, idleDevice);
     scene.geometry_assets.clear();
 }
 
@@ -2666,11 +2717,20 @@ static std::int64_t now() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
 }
 static std::uint64_t request = 0, next_request = 0, generation = 1;
-static void event(const char* kind, const char* scene, bool ok = true) {
+// The input poll and drawable timestamp use host uptime on Apple.
+static std::int64_t hostNow() {
+#if defined(__APPLE__)
+    return static_cast<std::int64_t>(clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+#else
+    return now();
+#endif
+}
+static void event(const char* kind, const char* scene, bool ok = true, std::int64_t requestedAt = 0, int prefetched = -1) {
     if (!enabled()) return;
     PRIMAL_LOG_STREAM(Info, "Player") << "[Player.Stage] kind=" << kind << " ns=" << now()
         << " req=" << request << " gen=" << generation << " scene=" << (scene && *scene ? scene : "-")
-        << " ok=" << int(ok) << std::endl;
+        << " ok=" << int(ok) << " request_host_ns=" << requestedAt
+        << " prefetch_ready=" << prefetched << std::endl;
 }
 struct Scope {
     const char* name;
@@ -3089,7 +3149,7 @@ extern "C" int player_main(int argc, char** argv)
     const bool hasWorld = !world_path.empty();
     std::string worldError;
     if (hasWorld) {
-        if (!scene_path.empty() || !fluid_case_path.empty() || !worldPlayer.package.read(world_path,worldError)) {
+        if (!scene_path.empty() || !fluid_case_path.empty() || !worldPlayer.loadPackage(world_path,worldError)) {
             PRIMAL_LOG_STREAM(Error,"World") << "invalid world launch " << worldError << std::endl;
             return 2;
         }
@@ -3236,7 +3296,7 @@ extern "C" int player_main(int argc, char** argv)
     ChosenCamera camera{};
     std::vector<std::uint64_t> mesh_entities;
     std::vector<std::uint64_t> script_handles;
-    std::unordered_map<std::string, std::uint64_t> texture_cache;
+    ImportedAssets texture_cache;
     const auto shutdown_scene = [&]() {
         if (neural_observer) neural_observer->NewScene();
         if (headless) {
@@ -3262,9 +3322,9 @@ extern "C" int player_main(int argc, char** argv)
         ReleaseSceneGeometry(scene, PlayerWaitForSceneIdle());
         std::size_t owned = 0, released = 0;
         for (const auto& entry : texture_cache) {
-            if (static_cast<std::uint32_t>(entry.second) == kInvalidEntityId) continue;
+            if (static_cast<std::uint32_t>(entry.second.id) == kInvalidEntityId) continue;
             ++owned;
-            released += PipelineReleaseCookedTexture(entry.second);
+            released += PipelineReleaseCookedTexture(entry.second.id);
         }
         if (scene.visual_budget.targetWorkUs || released != owned)
             PRIMAL_LOG_STREAM(Info, "Player") << "[VisualBudget] owned_textures=" << owned
@@ -3824,6 +3884,7 @@ extern "C" int player_main(int argc, char** argv)
             if (now < next_presentation) std::this_thread::sleep_until(next_presentation);
             else if (now - next_presentation >= render_period) next_presentation = now;
         }
+        const auto dispatchStart = player_stage::enabled() ? player_stage::now() : 0;
         auto workStart = budgetStamp(); // Exclude the intentional render-rate sleep.
         std::uint64_t pollGeneration = 0;
         bool windowActive = false;
@@ -4074,6 +4135,16 @@ extern "C" int player_main(int argc, char** argv)
         }
         const auto stageLogicEnd = player_stage::enabled() ? player_stage::now() : 0;
         const auto logicEnd = budgetStamp();
+        std::int64_t transitionPumpStart{}, transitionPumpEnd{};
+#if defined(PRIMAL_PLAYER_WINDOW) && !TARGET_OS_IPHONE
+        // Service the window once the new world (or rollback) owns the UI.
+        // Input stays queued until the next poll, after its first submission.
+        if (windowed && firstTickGeneration != player_stage::generation) {
+            if (player_stage::enabled()) transitionPumpStart = player_stage::now();
+            if (!PlayerWindowPump()) break;
+            if (player_stage::enabled()) transitionPumpEnd = player_stage::now();
+        }
+#endif
         if (step_count && !fluid_case_path.empty() && !FluidSessionPublish()) {
             std::fprintf(stderr, "[player] native fluid session publication failed\n");
             run_failed = true;
@@ -4305,7 +4376,10 @@ extern "C" int player_main(int argc, char** argv)
         if (player_stage::enabled()) {
             const auto frameStart = std::chrono::duration_cast<Nanoseconds>(frame_now.time_since_epoch()).count();
             PRIMAL_LOG_STREAM(Info, "Player") << "[Player.Stage] kind=frame ns=" << stagePresentEnd
-                << " start_ns=" << frameStart << " gen=" << player_stage::generation
+                << " start_ns=" << frameStart << " dispatch_start_ns=" << dispatchStart
+                << " transition_pump_start_ns=" << transitionPumpStart
+                << " transition_pump_end_ns=" << transitionPumpEnd
+                << " gen=" << player_stage::generation
                 << " scene=" << (hasWorld ? worldPlayer.session.active : "-")
                 << " frame=" << rendered_frames + 1 << " step=" << committed_steps
                 << " poll_gen=" << pollGeneration << " active=" << int(windowActive)

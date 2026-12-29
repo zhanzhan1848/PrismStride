@@ -85,7 +85,7 @@ inline int lua_world_request(lua_State* L)
 inline void register_world_table(lua_State* L)
 {
     lua_newtable(L);
-    for (const char* name : {"switch", "save", "load", "resolve", "reference", "new", "error", "previous", "spawn", "destroy"}) {
+    for (const char* name : {"switch", "prefetch", "cancel", "save", "load", "resolve", "reference", "new", "error", "previous", "spawn", "destroy"}) {
         lua_pushstring(L, name);
         lua_pushcclosure(L, lua_world_request, 1);
         lua_setfield(L, -2, name);

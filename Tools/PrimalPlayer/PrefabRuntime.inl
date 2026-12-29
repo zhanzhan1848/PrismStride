@@ -206,7 +206,7 @@ static bool DestroyPrefab(RuntimeScene& active, const std::string& id,
 }
 
 static bool SpawnPrefab(RuntimeScene& active, const std::string& path, const PrefabInstance& instance,
-                        std::unordered_map<std::string, std::uint64_t>& textures,
+                        ImportedAssets& textures,
                         std::vector<std::uint64_t>& meshes, std::vector<std::uint64_t>& scripts,
                         bool headless, std::string& error)
 {

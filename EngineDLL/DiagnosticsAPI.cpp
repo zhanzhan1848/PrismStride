@@ -28,6 +28,7 @@
 #include <deque>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -70,7 +71,22 @@ struct RingEntry
     std::uint32_t level = 0;
     std::string timestamp;   // "HH:MM:SS.mmm"（发射时刻，本地时钟）
     std::string category;
-    std::string message;
+    // Common scene and frame messages stay in the preallocated ring.
+    // Oversize records keep their full text only until this slot rotates.
+    char local[128]{};
+    std::string overflow;
+
+    void SetMessage(const char* text)
+    {
+        const auto length = std::strlen(text);
+        if (length < sizeof(local)) {
+            std::memcpy(local, text, length + 1);
+            if (!overflow.empty()) std::string{}.swap(overflow);
+        } else {
+            overflow = std::string(text, length);
+        }
+    }
+    std::string_view Message() const { return overflow.empty() ? std::string_view(local) : std::string_view(overflow); }
 };
 
 constexpr std::size_t kRingCapacity = 2048;
@@ -187,7 +203,8 @@ void PublishCrashSnapshot()
         append("][", 2);
         append(entry.category.c_str(), entry.category.size());
         append("] ", 2);
-        append(entry.message.c_str(), entry.message.size());
+        const auto message = entry.Message();
+        append(message.data(), message.size());
         append("\n", 1);
         if (used >= kSnapshotBytes - 256) break; // 快照满，保留最新已写入部分
     }
@@ -310,7 +327,7 @@ void Dispatch(void* host, std::uint32_t level, const char* category, const char*
         entry.level = level;
         entry.timestamp = FormatTimestamp();
         entry.category = categoryText;
-        entry.message = message;
+        entry.SetMessage(message);
         State().ringHead = (State().ringHead + 1) % kRingCapacity;
         if (State().ringCount < kRingCapacity) ++State().ringCount;
         PublishCrashSnapshot();
@@ -577,7 +594,7 @@ EDITOR_INTERFACE std::uint32_t CopyRecentLogs(char* buffer, std::uint32_t buffer
             out += "][";
             out += entry.category;
             out += "] ";
-            out += entry.message;
+            out += entry.Message();
             out += '\n';
         }
     };

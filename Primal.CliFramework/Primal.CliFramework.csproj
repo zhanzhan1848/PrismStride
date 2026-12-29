@@ -15,10 +15,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="SixLabors.ImageSharp" Version="3.1.7" />
-  </ItemGroup>
-
-  <ItemGroup>
     <!-- 单测直接覆盖 internal 基础设施（半浮点解码等）。 -->
     <InternalsVisibleTo Include="PrimalEditor_Avalonia.Tests" />
   </ItemGroup>

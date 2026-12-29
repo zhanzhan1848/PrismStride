@@ -1,7 +1,5 @@
 using System;
 using System.IO;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
 
 namespace Primal.CliFramework;
 
@@ -35,8 +33,8 @@ public static class ImageDiff
     public static Result Compare(string pathA, string pathB, string? heatmapPath = null,
         int threshold = DefaultThreshold)
     {
-        using var a = Image.Load<Rgba32>(pathA);
-        using var b = Image.Load<Rgba32>(pathB);
+        var a = PngImage.Load(pathA);
+        var b = PngImage.Load(pathB);
 
         var result = new Result
         {
@@ -49,11 +47,9 @@ public static class ImageDiff
 
         int width = a.Width, height = a.Height;
         long pixelCount = (long)width * height;
-        var pixelsA = new Rgba32[pixelCount];
-        var pixelsB = new Rgba32[pixelCount];
-        a.CopyPixelDataTo(pixelsA);
-        b.CopyPixelDataTo(pixelsB);
-        Rgba32[]? heatPixels = heatmapPath != null ? new Rgba32[pixelCount] : null;
+        var pixelsA = a.Pixels;
+        var pixelsB = b.Pixels;
+        Rgba8[]? heatPixels = heatmapPath != null ? new Rgba8[pixelCount] : null;
 
         long sumDelta = 0;
         int maxDelta = 0;
@@ -72,7 +68,7 @@ public static class ImageDiff
             bool changed = delta > threshold;
             if (changed) changedCount++;
             if (heatPixels != null)
-                heatPixels[p] = changed ? HeatColor(delta) : new Rgba32(0, 0, 0, 255);
+                heatPixels[p] = changed ? HeatColor(delta) : new Rgba8(0, 0, 0, 255);
         }
 
         result = result with
@@ -86,21 +82,19 @@ public static class ImageDiff
 
         if (heatPixels != null)
         {
-            using var heatmap = Image.LoadPixelData<Rgba32>(heatPixels, width, height);
-            var dir = Path.GetDirectoryName(heatmapPath!);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            heatmap.SaveAsPng(heatmapPath!);
+            var heatmap = new PngImage(width, height, heatPixels);
+            heatmap.Save(heatmapPath!);
         }
         return result;
     }
 
-    private static Rgba32 HeatColor(int delta)
+    private static Rgba8 HeatColor(int delta)
     {
         // 黑→红→黄→白 的简易热色带：差异越大越亮。
         int d = Math.Clamp(delta, 0, 255);
         byte r = (byte)Math.Min(255, d * 3);
         byte g = (byte)Math.Max(0, Math.Min(255, d * 3 - 255));
-        byte b = (byte)Math.Max(0, d * 3 - 510);
-        return new Rgba32(r, g, b, 255);
+        byte b = (byte)Math.Max(0, Math.Min(255, d * 3 - 510));
+        return new Rgba8(r, g, b, 255);
     }
 }

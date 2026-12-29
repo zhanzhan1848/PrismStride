@@ -381,7 +381,7 @@ public sealed class SceneRuntimeSynchronizerTests
                 NativeEngineBridge.FlushGPU();
                 var path = slot + "." + phase + ".png";
                 Assert.True(NativeEngineBridge.SaveRenderTargetAsPng(target, path));
-                using var image = SixLabors.ImageSharp.Image.Load<SixLabors.ImageSharp.PixelFormats.Rgb24>(path);
+                var image = Primal.CliFramework.PngImage.Load(path);
                 var width = Enumerable.Range(45, 73).Count(x =>
                     image[x, 33] is { R: >= 83 and <= 87, G: >= 231 and <= 235, B: >= 247 and <= 251 });
                 Assert.Equal(52, width);

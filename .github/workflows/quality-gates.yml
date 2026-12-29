@@ -284,7 +284,7 @@ jobs:
             name="$(basename "$bin")"
             RAN=$((RAN + 1))
             echo "--- Running $name ---"
-            if ( cd "$(dirname "$bin")" && timeout 60 "$bin" ); then
+            if ( cd "$(dirname "$bin")" && timeout 60 "./$name" ); then
               echo "[PASS] $name"
             else
               echo "::error::Linux ASan/LSan/UBSan failure in $name"
@@ -558,7 +558,7 @@ jobs:
         run: |
           python3 scripts/check_csharp_editor_guards.py --full
           bash scripts/macos_ci_env.sh run dotnet build PrimalEditor_Avalonia.Tests/PrimalEditor_Avalonia.Tests.csproj \
-            -c DebugEditor -m:2 -nodeReuse:false --nologo -v minimal
+            -c DebugEditor -p:PrimalSkipAppWrap=true -m:2 -nodeReuse:false --nologo -v minimal
           bash scripts/macos_ci_env.sh run dotnet test PrimalEditor_Avalonia.Tests/PrimalEditor_Avalonia.Tests.csproj \
             -c DebugEditor --no-build --filter "FullyQualifiedName~MemoryLeakGuardTests" --nologo
 
@@ -774,6 +774,15 @@ jobs:
           }
           Write-Host "Ran $ran Windows MSVC ASan binaries, failures=$failed"
           if ($ran -eq 0 -or $failed -gt 0) { exit 1 }
+
+      - name: Setup .NET 8 + 10 SDK (Roslyn 5 for Avalonia 12 generators)
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/qg-dotnet
 
       - name: Windows C# Editor Guards, Roslyn Build & GC Leak Tests
         shell: powershell

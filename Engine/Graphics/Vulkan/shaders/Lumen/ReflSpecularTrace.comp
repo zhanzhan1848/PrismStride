@@ -83,6 +83,9 @@ layout(set = 0, binding = 14, std430) readonly buffer SCGridCardsBuf {
 } scgc;
 
 layout(set = 0, binding = 15) uniform texture2D gbufferNormalTex;
+#ifdef PRIMAL_SDF_HW_LINEAR
+layout(set = 0, binding = 16) uniform sampler sdf_linear_sampler;
+#endif
 
 // ----------------------------------------------------------------------------
 // SDF 步进（与 WRCTraceSDF 同构——shared truth layer 语义，非复制实现细节：
@@ -103,6 +106,9 @@ float sampleSDFCascade(texture3D sdfTexture, vec3 worldPos,
         uvw.z < 0.0 || uvw.z > 1.0) {
         return 1.0e10;
     }
+#ifdef PRIMAL_SDF_HW_LINEAR
+    return textureLod(sampler3D(sdfTexture, sdf_linear_sampler), uvw, 0.0).r;
+#else
     vec3 p = uvw * float(resolution) - 0.5;
     ivec3 base = ivec3(floor(p));
     vec3 f = p - vec3(base);
@@ -119,6 +125,7 @@ float sampleSDFCascade(texture3D sdfTexture, vec3 worldPos,
     float d111 = texelFetch(sdfTexture, ivec3(c1.x, c1.y, c1.z), 0).r;
     return mix(mix(mix(d000, d100, f.x), mix(d010, d110, f.x), f.y),
                mix(mix(d001, d101, f.x), mix(d011, d111, f.x), f.y), f.z);
+#endif
 }
 
 float sampleBestSDF(vec3 pos) {

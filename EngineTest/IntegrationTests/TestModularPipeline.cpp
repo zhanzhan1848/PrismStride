@@ -1522,6 +1522,26 @@ void TestModularPipeline::Run() {
                   << ": CPU=" << stats.cpuFrameTimeMs << "ms"
                   << ", Draws=" << stats.drawCallCount << std::endl;
     }
+    {
+        static const bool timingAll = [] {
+            const char* e = std::getenv("PRIMAL_FRAME_TIMING_ALL");
+            return e && std::strcmp(e, "1") == 0;
+        }();
+        if (timingAll && frameCount_ >= 20 && (frameCount_ % 4) == 0) {
+            const auto& stats = pipeline_->GetStats();
+            double totalMs = 0.0;
+            for (const auto& [name, ms] : stats.passExecutionTimes) {
+                totalMs += ms;
+                std::cout << "[PASS_TIME] frame=" << frameCount_
+                          << " name=" << name << " ms=" << ms << std::endl;
+            }
+            if (!stats.passExecutionTimes.empty()) {
+                std::cout << "[METAL_GPU_TOTAL] frame=" << frameCount_
+                          << " fresh=" << stats.timestampResultsFresh
+                          << " gpu_pass_total_ms=" << totalMs << std::endl;
+            }
+        }
+    }
 
 #ifdef TEST_METAL_GI_FUSION
     // GI_VERIFY_FRAME 环境变量可调（默认 90）：探针收敛时间序列 A/B——

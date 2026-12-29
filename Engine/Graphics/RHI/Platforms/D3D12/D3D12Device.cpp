@@ -1173,6 +1173,21 @@ DataFormat D3D12Device::GetTextureFormat(ResourceHandle texture) {
     return tex ? tex->GetTextureDesc().format : DataFormat::Unknown;
 }
 
+bool D3D12Device::SupportsTexture3DLinearFiltering(DataFormat format) const {
+    if (!device_ || format == DataFormat::Unknown) return false;
+    const u32 dxgi = d3d12::ToDxgiFormat(format);
+    if (dxgi == d3d12::kDXGIFormat_Unknown) return false;
+    D3D12_FEATURE_DATA_FORMAT_SUPPORT support{};
+    support.Format = static_cast<DXGI_FORMAT>(dxgi);
+    if (FAILED(device_->CheckFeatureSupport(
+            D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support)))) {
+        return false;
+    }
+    constexpr D3D12_FORMAT_SUPPORT1 kRequired =
+        D3D12_FORMAT_SUPPORT1_TEXTURE3D | D3D12_FORMAT_SUPPORT1_SHADER_SAMPLE;
+    return (support.Support1 & kRequired) == kRequired;
+}
+
 bool D3D12Device::GetBufferByteSize(ResourceHandle buffer, u64& bytes) {
     d3d12::D3D12Buffer* buf = GetBuffer(buffer);
     if (!buf) { bytes = 0; return false; }

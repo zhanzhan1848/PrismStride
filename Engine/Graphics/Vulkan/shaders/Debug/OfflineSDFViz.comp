@@ -12,6 +12,9 @@
 
 layout(set = 0, binding = 0) uniform texture3D sdf_volume;
 layout(set = 0, binding = 3) writeonly uniform image2D output_image;
+#ifdef PRIMAL_SDF_HW_LINEAR
+layout(set = 0, binding = 5) uniform sampler sdf_linear_sampler;
+#endif
 
 layout(set = 0, binding = 4) uniform SDFVizUniforms {
     vec4  SdfOrigins[3];
@@ -36,6 +39,9 @@ float sampleSDF(vec3 worldPos) {
         uvw.y < 0.0 || uvw.y > 1.0 ||
         uvw.z < 0.0 || uvw.z > 1.0) return 1.0e10;
 
+#ifdef PRIMAL_SDF_HW_LINEAR
+    return textureLod(sampler3D(sdf_volume, sdf_linear_sampler), uvw, 0.0).r;
+#else
     // Trilinear interpolation
     vec3 gridF = uvw * res - 0.5;
     ivec3 i0 = ivec3(clamp(gridF, vec3(0.0), vec3(res - 1.0)));
@@ -53,6 +59,7 @@ float sampleSDF(vec3 worldPos) {
 
     return mix(mix(mix(c000, c100, f.x), mix(c010, c110, f.x), f.y),
                mix(mix(c001, c101, f.x), mix(c011, c111, f.x), f.y), f.z);
+#endif
 }
 
 vec3 computeNormal(vec3 pos) {

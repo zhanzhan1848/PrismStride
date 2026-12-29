@@ -1,4 +1,5 @@
 #include "ReflSpecularTrace.h"
+#include "Graphics/Lumen/SDFHardwareFilterPolicy.h"
 #include "Graphics/RenderGraph/RenderGraph.h"
 #include "Graphics/RenderGraph/RenderGraphBuilder.h"
 #include "Graphics/RHI/Core/RHICommand.h"
@@ -41,6 +42,9 @@ void UpdateDescSet(RHIDeviceBase* device, DescriptorSetHandle set,
             bufferInfos[i].offset = 0;
             bufferInfos[i].range = ~0ull;
             writes[i].bufferInfo = &bufferInfos[i];
+        } else if (params[i].type == DescriptorType::Sampler) {
+            imageInfos[i].sampler = static_cast<SamplerHandle>(params[i].resource);
+            writes[i].imageInfo = &imageInfos[i];
         } else {
             imageInfos[i].imageView = params[i].resource;
             imageInfos[i].imageLayout = ResourceState::ShaderResource;
@@ -136,6 +140,46 @@ bool ReflSpecularTracePass::Initialize(RHIDeviceBase* device, u32 width, u32 hei
         d.layout = layout_;
         d.threadGroupSize = {8, 8, 1};
         pipeline_ = device->CreateComputePipeline(d);
+
+        // P9B-1: opt-in hardware linear SDF filtering variant (binding 16 = Sampler).
+        if (IsSDFHwLinearRequested()) {
+            sdf_linear_sampler_ = device->CreateSampler(MakeSDFLinearClampSamplerDesc());
+            const std::string hwRel = "Engine/Graphics/Vulkan/Shaders/Lumen/ReflSpecularTrace_hw_linear.comp.spv";
+            std::vector<u8> hwCode;
+            for (const std::string& path : { hwRel, utils::ShaderRegistry::ResolveShaderPath(hwRel) }) {
+                std::ifstream file(path, std::ios::binary | std::ios::ate);
+                if (!file.is_open()) continue;
+                const std::streamsize size = file.tellg();
+                file.seekg(0, std::ios::beg);
+                hwCode.resize(static_cast<size_t>(size));
+                if (file.read(reinterpret_cast<char*>(hwCode.data()), size)) break;
+                hwCode.clear();
+            }
+            if (!hwCode.empty() && sdf_linear_sampler_ != handles::INVALID_SAMPLER) {
+                const ShaderHandle hwShader = device->CreateShader(
+                    hwCode.data(), hwCode.size(), ShaderStage::Compute, "refl_specular_trace");
+                if (hwShader != handles::INVALID_SHADER) {
+                    DescriptorSetLayoutBinding hwB[17];
+                    for (u32 i = 0; i < 16; ++i) hwB[i] = b[i];
+                    hwB[16] = {16, DescriptorType::Sampler, 1, ShaderStage::Compute, nullptr};
+                    hw_linear_set_layout_ = device->CreateDescriptorSetLayout({17, hwB});
+                    if (hw_linear_set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
+                        PipelineLayoutDesc hwPl{};
+                        hwPl.setLayoutCount = 1;
+                        hwPl.setLayouts = &hw_linear_set_layout_;
+                        hw_linear_layout_ = device->CreatePipelineLayout(hwPl);
+                        ComputePipelineDesc hwD{};
+                        hwD.computeShader = hwShader;
+                        hwD.layout = hw_linear_layout_;
+                        hwD.threadGroupSize = {8, 8, 1};
+                        hw_linear_pipeline_ = device->CreateComputePipeline(hwD);
+                        for (u32 i = 0; i < 3; ++i) {
+                            hw_linear_ds_[i] = device->CreateDescriptorSet({hw_linear_set_layout_});
+                        }
+                    }
+                }
+            }
+        }
     }
     if (pipeline_ == handles::INVALID_PIPELINE) return false;
 
@@ -189,6 +233,10 @@ bool ReflSpecularTracePass::Initialize(RHIDeviceBase* device, u32 width, u32 hei
 
 void ReflSpecularTracePass::Shutdown() {
     if (!initialized_) return;
+    if (device_ && sdf_linear_sampler_ != handles::INVALID_SAMPLER) {
+        device_->DestroySampler(sdf_linear_sampler_);
+        sdf_linear_sampler_ = handles::INVALID_SAMPLER;
+    }
     initialized_ = false;
     device_ = nullptr;
 }
@@ -358,11 +406,49 @@ RGResourceHandle ReflSpecularTracePass::AddPass(RenderGraph& graph, const FrameD
                 {14, DescriptorType::StorageBuffer,  scOk ? data.sc.grid_cards : dummy_buffer_},
                 {15, DescriptorType::SampledImage,   data.normal != handles::INVALID_RESOURCE
                     ? data.normal : dummy_2d_},
+                {16, DescriptorType::Sampler,        static_cast<ResourceHandle>(sdf_linear_sampler_)},
             };
-            UpdateDescSet(device_, ds_[slot], params, 16);
-            cmd->BindComputePipeline(pipeline_);
-            const DescriptorSetHandle sets[] = { ds_[slot] };
-            cmd->BindDescriptorSets(PipelineBindPoint::Compute, layout_, 0, 1, sets, 0, nullptr);
+            bool useHwLinear = false;
+            if (IsSDFHwLinearRequested()) {
+                bool formatsOk = (sdfTextures[0] != handles::INVALID_RESOURCE);
+                for (u32 c = 0; c < sdfCount && formatsOk; ++c) {
+                    if (sdfTextures[c] != handles::INVALID_RESOURCE &&
+                        !CanHardwareLinearFilterSDF(device_, sdfTextures[c])) {
+                        formatsOk = false;
+                    }
+                }
+                useHwLinear = formatsOk &&
+                    hw_linear_pipeline_ != handles::INVALID_PIPELINE &&
+                    hw_linear_layout_ != handles::INVALID_PIPELINE_LAYOUT &&
+                    sdf_linear_sampler_ != handles::INVALID_SAMPLER &&
+                    hw_linear_ds_[slot] != handles::INVALID_DESCRIPTOR_SET;
+                if (!sdf_hw_linear_logged_) {
+                    sdf_hw_linear_logged_ = true;
+                    if (useHwLinear) {
+                        PRIMAL_LOG_STREAM(Info, "Render")
+                            << "[REFL] P9B-1 hardware linear SDF filtering active (fmt="
+                            << static_cast<int>(device_->GetTextureFormat(sdfTextures[0])) << ")"
+                            << std::endl;
+                    } else {
+                        PRIMAL_LOG_STREAM(Warn, "Render")
+                            << "[REFL] P9B-1 hardware linear SDF filtering unavailable "
+                               "(fail-closed fallback to software trilinear, fmt="
+                            << static_cast<int>(device_->GetTextureFormat(sdfTextures[0])) << ")"
+                            << std::endl;
+                    }
+                }
+            }
+            if (useHwLinear) {
+                UpdateDescSet(device_, hw_linear_ds_[slot], params, 17);
+                cmd->BindComputePipeline(hw_linear_pipeline_);
+                const DescriptorSetHandle sets[] = { hw_linear_ds_[slot] };
+                cmd->BindDescriptorSets(PipelineBindPoint::Compute, hw_linear_layout_, 0, 1, sets, 0, nullptr);
+            } else {
+                UpdateDescSet(device_, ds_[slot], params, 16);
+                cmd->BindComputePipeline(pipeline_);
+                const DescriptorSetHandle sets[] = { ds_[slot] };
+                cmd->BindDescriptorSets(PipelineBindPoint::Compute, layout_, 0, 1, sets, 0, nullptr);
+            }
             const u32 w = data.width ? data.width : render_width_;
             const u32 h = data.height ? data.height : render_height_;
             cmd->Dispatch((w + 7) / 8, (h + 7) / 8, 1);

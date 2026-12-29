@@ -53,6 +53,22 @@ layout(set = 0, binding = 5, std430) readonly buffer ProbeUpdateBuf {
 #ifdef PRIMAL_SDF_HW_LINEAR
 layout(set = 0, binding = 6) uniform sampler sdf_linear_sampler;
 #endif
+#ifdef PRIMAL_SDF_TRACE_AUDIT
+layout(set = 0, binding = 7, std430) buffer SdfAuditBuf {
+    uint audit[];
+} sdfAudit;
+shared uint wgSdfAudit[16];
+uint sdfAuditStepBucket(uint s) {
+    if (s == 0u)  return 0u;
+    if (s <= 4u)  return 1u;
+    if (s <= 8u)  return 2u;
+    if (s <= 16u) return 3u;
+    if (s <= 24u) return 4u;
+    if (s <= 32u) return 5u;
+    if (s <= 47u) return 6u;
+    return 7u;
+}
+#endif
 
 // ----------------------------------------------------------------------------
 // Fibonacci sphere (fixed direction set — the cache's storage coordinates).
@@ -75,7 +91,7 @@ bool isInsideCascade(vec3 pos, vec3 origin, vec3 extent) {
 }
 
 #ifdef PRIMAL_SDF_AABB_CLIP
-// P9C-1: clip ray [0, rayMax] against single-cascade SDF AABB.
+// P9C-1: clip ray [0, rayMax] against SDF AABB (single & nested multi-cascade).
 // Handles parallel axes explicitly without division by zero.
 bool clipRayToSdfBox(vec3 o, vec3 d, vec3 bmin, vec3 extent, float rayMax,
                      out float tEnter, out float tExit) {
@@ -105,6 +121,13 @@ bool clipRayToSdfBox(vec3 o, vec3 d, vec3 bmin, vec3 extent, float rayMax,
     tEnter = t0;
     tExit = t1;
     return true;
+}
+
+bool isCascadeContained(vec3 innerMin, vec3 innerExt, vec3 outerMin, vec3 outerExt) {
+    vec3 innerMax = innerMin + innerExt;
+    vec3 outerMax = outerMin + outerExt;
+    return all(greaterThanEqual(innerMin, outerMin - vec3(1.0e-5))) &&
+           all(lessThanEqual(innerMax, outerMax + vec3(1.0e-5)));
 }
 #endif
 
@@ -140,6 +163,18 @@ float sampleSDFCascade(texture3D sdfTexture, vec3 worldPos,
 #endif
 }
 
+float sampleSDFCascadeByIndex(uint c, vec3 pos) {
+    if (c == 0u) {
+        return sampleSDFCascade(sdf_cascade_0, pos, volume.SdfOrigins[0].xyz,
+                                volume.SdfExtents[0].xyz, volume.SdfResolutionsAndCount.x);
+    } else if (c == 1u) {
+        return sampleSDFCascade(sdf_cascade_1, pos, volume.SdfOrigins[1].xyz,
+                                volume.SdfExtents[1].xyz, volume.SdfResolutionsAndCount.y);
+    }
+    return sampleSDFCascade(sdf_cascade_2, pos, volume.SdfOrigins[2].xyz,
+                            volume.SdfExtents[2].xyz, volume.SdfResolutionsAndCount.z);
+}
+
 float sampleBestSDF(vec3 pos) {
     uint cc = volume.SdfResolutionsAndCount.w;
     if (cc > 0u && isInsideCascade(pos, volume.SdfOrigins[0].xyz, volume.SdfExtents[0].xyz)) {
@@ -163,10 +198,18 @@ void wrc_trace_sdf() {
     uint group_id = gl_WorkGroupID.x;
 
     if (group_id >= volume.ProbeMeta.w) return;   // updateCount
-    if (tid >= volume.ProbeMeta.x) return;        // K
 
     uint probeIdx = pul.probe_update_list[group_id];
     if (probeIdx >= volume.ProbeMeta.y) return;
+
+#ifdef PRIMAL_SDF_TRACE_AUDIT
+    if (tid < 16u) wgSdfAudit[tid] = 0u;
+    memoryBarrierShared();
+    barrier();
+#else
+    if (tid >= volume.ProbeMeta.x) return;        // K
+#endif
+    bool laneActive = (tid < volume.ProbeMeta.x);
 
     uvec3 counts = volume.ProbeCounts.xyz;
     uint pz  = probeIdx / (counts.x * counts.y);
@@ -177,12 +220,13 @@ void wrc_trace_sdf() {
 
     // A2 入几何排除的数据源：lane 0 把探针起点的 SDF 距离写到 hit 缓冲尾部
     //（updateCount*K + group_id 槽），update 端按 skin 阈值置 in-geometry 位。
-    if (tid == 0u) {
+    if (tid == 0u && laneActive) {
         float d0 = sampleBestSDF(probePos);
         hd.hit_distance[volume.ProbeMeta.w * volume.ProbeMeta.x + group_id] =
             (d0 >= 1.0e9) ? 1.0e9f : d0;
     }
 
+    if (laneActive) {
     vec3 rayDir = wrcSampleDirection(tid, volume.ProbeMeta.x);
 
     float t = 0.0;
@@ -191,7 +235,8 @@ void wrc_trace_sdf() {
 
     float hitThreshold = max(volume.SdfVoxelSizes[0].x * 1.25, 0.45);
     float minStep      = volume.SdfVoxelSizes[0].x * 0.25;
-    uint coarsest      = min(2u, volume.SdfResolutionsAndCount.w - 1u);
+    uint cc            = min(3u, volume.SdfResolutionsAndCount.w);
+    uint coarsest      = (cc > 0u) ? (cc - 1u) : 0u;
     float fallbackStride = volume.SdfExtents[coarsest].x * 0.1;
 
     const uint MAX_SDF_STEPS = 48u;
@@ -201,32 +246,103 @@ void wrc_trace_sdf() {
     const bool signedCoarseField = volume.ProbeCounts.w != 0u;
     float tLimit = volume.TraceParams.x;
     bool clipActive = false;
+    bool skipMarch = false;
 #ifdef PRIMAL_SDF_AABB_CLIP
-    // Single-cascade offline SDF fast-path: clip to [tEnter, tExit] and
-    // treat rays entering from outside free air as having cleared origin skin.
-    if (volume.SdfResolutionsAndCount.w == 1u) {
+    bool monotonicNested = false;
+    uint minCascade = 0u;
+    bool cHit[3] = bool[3](false, false, false);
+    float cEnter[3] = float[3](0.0, 0.0, 0.0);
+    float cExit[3] = float[3](-1.0, -1.0, -1.0);
+    if (cc == 1u) {
         float tEnter = 0.0;
         float tExit = 0.0;
         if (!clipRayToSdfBox(probePos, rayDir, volume.SdfOrigins[0].xyz,
                              volume.SdfExtents[0].xyz, volume.TraceParams.x,
                              tEnter, tExit)) {
-            hd.hit_distance[group_id * volume.ProbeMeta.x + tid] = -2.0;
-            return;
+            hitDistance = -2.0;
+            skipMarch = true;
+        } else {
+            clipActive = true;
+            if (tEnter > 0.0) {
+                t = tEnter + 1.0e-4;
+                prevT = t;
+                clearedSkin = true;
+            }
+            tLimit = min(volume.TraceParams.x, tExit);
         }
-        clipActive = true;
-        if (tEnter > 0.0) {
-            t = tEnter + 1.0e-4;
-            prevT = t;
-            clearedSkin = true;
+    } else if (cc > 1u) {
+        bool anyHit = false;
+        float uEnter = volume.TraceParams.x;
+        float uExit = -1.0;
+        for (uint c = 0u; c < cc; ++c) {
+            float e0 = 0.0, e1 = -1.0;
+            if (clipRayToSdfBox(probePos, rayDir, volume.SdfOrigins[c].xyz,
+                                volume.SdfExtents[c].xyz, volume.TraceParams.x, e0, e1)) {
+                cHit[c] = true;
+                cEnter[c] = e0;
+                cExit[c] = e1;
+                anyHit = true;
+                uEnter = min(uEnter, e0);
+                uExit = max(uExit, e1);
+            }
         }
-        tLimit = min(volume.TraceParams.x, tExit);
+        if (!anyHit) {
+            hitDistance = -2.0;
+            skipMarch = true;
+        } else {
+            clipActive = true;
+            if (uEnter > 0.0) {
+                t = uEnter + 1.0e-4;
+                prevT = t;
+                clearedSkin = true;
+            }
+            tLimit = min(volume.TraceParams.x, uExit);
+            bool nested = isCascadeContained(volume.SdfOrigins[0].xyz, volume.SdfExtents[0].xyz,
+                                             volume.SdfOrigins[1].xyz, volume.SdfExtents[1].xyz);
+            if (nested && cc > 2u) {
+                nested = isCascadeContained(volume.SdfOrigins[1].xyz, volume.SdfExtents[1].xyz,
+                                            volume.SdfOrigins[2].xyz, volume.SdfExtents[2].xyz);
+            }
+            monotonicNested = nested && cHit[0] &&
+                              isInsideCascade(probePos, volume.SdfOrigins[0].xyz, volume.SdfExtents[0].xyz);
+        }
     }
 #endif
 
-    for (uint step = 0u; step < MAX_SDF_STEPS; ++step) {
+#ifdef PRIMAL_SDF_TRACE_AUDIT
+    uint auditSteps = 0u;
+    uint auditSamples = 0u;
+    bool auditEntered = !skipMarch;
+#endif
+
+    for (uint step = 0u; !skipMarch && step < MAX_SDF_STEPS; ++step) {
         if (t > tLimit) { hitDistance = -2.0; break; }
+#ifdef PRIMAL_SDF_TRACE_AUDIT
+        ++auditSteps;
+        ++auditSamples;
+#endif
         vec3 pos = probePos + rayDir * t;
-        float d = sampleBestSDF(pos);
+        float d = 1.0e10;
+#ifdef PRIMAL_SDF_AABB_CLIP
+        if (monotonicNested) {
+            while (minCascade < cc && t >= cExit[minCascade]) {
+                ++minCascade;
+            }
+            if (minCascade >= cc) { hitDistance = -2.0; break; }
+            d = sampleSDFCascadeByIndex(minCascade, pos);
+        } else if (clipActive && cc > 1u) {
+            for (uint c = 0u; c < cc; ++c) {
+                if (cHit[c] && t >= cEnter[c] && t < cExit[c]) {
+                    d = sampleSDFCascadeByIndex(c, pos);
+                    break;
+                }
+            }
+        } else {
+            d = sampleBestSDF(pos);
+        }
+#else
+        d = sampleBestSDF(pos);
+#endif
 
         if (d >= 1.0e9) {
             if (clipActive) { hitDistance = -2.0; break; }
@@ -241,6 +357,9 @@ void wrc_trace_sdf() {
             float tHi = t;
             for (int b = 0; b < 5; ++b) {
                 float tMid = 0.5 * (tLo + tHi);
+#ifdef PRIMAL_SDF_TRACE_AUDIT
+                ++auditSamples;
+#endif
                 float dMid = sampleBestSDF(probePos + rayDir * tMid);
                 if (dMid <= 0.0) { tHi = tMid; } else { tLo = tMid; }
             }
@@ -275,4 +394,30 @@ void wrc_trace_sdf() {
     }
 
     hd.hit_distance[group_id * volume.ProbeMeta.x + tid] = hitDistance;
+#ifdef PRIMAL_SDF_TRACE_AUDIT
+    atomicAdd(wgSdfAudit[0], 1u);
+    if (auditEntered) atomicAdd(wgSdfAudit[1], 1u);
+    if (auditSteps > 0u) atomicAdd(wgSdfAudit[2], auditSteps);
+    if (auditSamples > 0u) atomicAdd(wgSdfAudit[3], auditSamples);
+    if (skipMarch) {
+        atomicAdd(wgSdfAudit[7], 1u);
+        atomicAdd(wgSdfAudit[6], 1u);
+    } else if (hitDistance >= 0.0) {
+        atomicAdd(wgSdfAudit[4], 1u);
+    } else if (hitDistance < -1.5) {
+        atomicAdd(wgSdfAudit[6], 1u);
+    } else {
+        atomicAdd(wgSdfAudit[5], 1u);
+    }
+    atomicAdd(wgSdfAudit[8u + sdfAuditStepBucket(auditSteps)], 1u);
+#endif
+    }
+
+#ifdef PRIMAL_SDF_TRACE_AUDIT
+    memoryBarrierShared();
+    barrier();
+    if (tid < 16u && wgSdfAudit[tid] != 0u) {
+        atomicAdd(sdfAudit.audit[tid], wgSdfAudit[tid]);
+    }
+#endif
 }

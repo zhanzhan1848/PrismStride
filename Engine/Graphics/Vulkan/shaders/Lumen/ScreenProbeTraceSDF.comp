@@ -24,6 +24,22 @@
 #ifdef PRIMAL_SDF_HW_LINEAR
 layout(set = 0, binding = 14) uniform sampler sdf_linear_sampler;
 #endif
+#ifdef PRIMAL_SDF_TRACE_AUDIT
+layout(set = 0, binding = 15, std430) buffer SdfAuditBuf {
+    uint audit[];
+} sdfAudit;
+shared uint wgSdfAudit[16];
+uint sdfAuditStepBucket(uint s) {
+    if (s == 0u)  return 0u;
+    if (s <= 4u)  return 1u;
+    if (s <= 8u)  return 2u;
+    if (s <= 16u) return 3u;
+    if (s <= 24u) return 4u;
+    if (s <= 32u) return 5u;
+    if (s <= 47u) return 6u;
+    return 7u;
+}
+#endif
 
 // Shared shader library (axis refactor X1): SDF cascade sampling and
 // Fibonacci + TBN direction generation live in ShaderLib/. This kernel uses
@@ -109,10 +125,12 @@ float detailSampleRaw(texture3D tex, vec3 bounds_min, vec3 extent, float res, ve
 #ifdef PRIMAL_SDF_HW_LINEAR
     return textureLod(sampler3D(tex, sdf_linear_sampler), uvw, 0.0).r;
 #else
-    vec3 p = uvw * res - 0.5;
+    ivec3 texDims = textureSize(tex, 0);
+    vec3 dimsF = (texDims.x > 0 && texDims.y > 0 && texDims.z > 0) ? vec3(texDims) : vec3(res);
+    vec3 p = uvw * dimsF - 0.5;
     ivec3 base = ivec3(floor(p));
     vec3 f = p - vec3(base);
-    ivec3 resI = ivec3(int(res) - 1);
+    ivec3 resI = max(ivec3(dimsF) - ivec3(1), ivec3(0));
     ivec3 c0 = clamp(base, ivec3(0), resI);
     ivec3 c1 = clamp(base + ivec3(1), ivec3(0), resI);
     float d000 = texelFetch(tex, ivec3(c0.x, c0.y, c0.z), 0).r;
@@ -248,16 +266,20 @@ float sampleBestSDFTrilinear(vec3 pos) {
 // 1.2x policy for other consumers. At the Sponza right arcade, 1.2x skips a
 // real 0.5 m foreground wall (2.64 -> 3.99 m); 1.0x hits at 3.45 m.
 SDFTraceResult traceSDFStepScale(vec3 origin, vec3 direction, float maxDist,
-                                float stepScale) {
+                                float stepScale, out uint outSteps, out uint outSamples) {
     SDFTraceResult result;
     result.hit = false;
     result.position = origin;
     result.distance = 0.0;
+    outSteps = 0u;
+    outSamples = 0u;
     vec3 pos = origin;
     float remaining = maxDist;
     float hitThreshold = global.sdf_voxel_sizes[0].x * 0.5;
     float minStep = global.sdf_voxel_sizes[0].x * 0.25;
     for (uint step = 0u; step < LUMEN_MAX_SDF_STEPS; ++step) {
+        ++outSteps;
+        ++outSamples;
         float d = sampleBestSDF(pos, sdf0, sdf1, sdf2,
                                 global.sdf_origins, global.sdf_extents,
                                 uint(global.sdf_resolutions.w));
@@ -279,36 +301,48 @@ SDFTraceResult traceSDFStepScale(vec3 origin, vec3 direction, float maxDist,
 
 void screen_probe_trace_sdf() {
     uint global_id = gl_GlobalInvocationID.x;
+    uint lid = gl_LocalInvocationID.x;
     uint gridW = uint(global.grid_params.x);
     uint gridH = uint(global.grid_params.y);
     uint raysPerProbe = uint(global.grid_params.w);
 
+#ifdef PRIMAL_SDF_TRACE_AUDIT
+    if (lid < 16u) wgSdfAudit[lid] = 0u;
+    memoryBarrierShared();
+    barrier();
+#endif
+
     // P2/P4: compacted slot indirection + per-slot tier gate (see HZB).
-    uint probeIdx;
-    uint rayIdx;
+    bool activeRay = true;
+    uint probeIdx = 0u;
+    uint rayIdx = 0u;
     if (global.tier_params.x > 0.5) {
         probeIdx = compactList.data[global_id / raysPerProbe];
-        if (probeIdx == 0xFFFFFFFFu) return;
+        if (probeIdx == 0xFFFFFFFFu) activeRay = false;
         rayIdx = global_id % raysPerProbe;
-        if (global.tier_params.w > 0.5 &&
+        if (activeRay && global.tier_params.w > 0.5 &&
             float(rayIdx) >= probeNormals.data[probeIdx].w) {
-            return;   // tier-gated: Finalize zero-fills this ray
+            activeRay = false;   // tier-gated: Finalize zero-fills this ray
         }
     } else {
         uint totalRays = gridW * gridH * raysPerProbe;
-        if (global_id >= totalRays) return;
+        if (global_id >= totalRays) activeRay = false;
         probeIdx = global_id / raysPerProbe;
         rayIdx = global_id % raysPerProbe;
     }
 
     // HZB kernel already resolved this ray — keep its result.
-    if (global.hzb_params.z > 0.0 && hit_buffer.data[global_id].w == 1.0) return;
+    if (activeRay && global.hzb_params.z > 0.0 && hit_buffer.data[global_id].w == 1.0) {
+        activeRay = false;
+    }
 
+    if (activeRay) {
     vec4 posData = probePositions.data[probeIdx];
     if (posData.w <= 0.0) {
         hit_buffer.data[global_id] = vec4(-1.0, 0.0, 0.0, 0.0);
-        return;
+        activeRay = false;
     }
+    if (activeRay) {
     vec3 probeNormal = normalize(probeNormals.data[probeIdx].xyz);
     vec3 probePos = posData.xyz;
 
@@ -347,8 +381,10 @@ void screen_probe_trace_sdf() {
     // Conservative SPGI march: 32 steps, hitThreshold = voxel0 * 0.5,
     // minStep = voxel0 * 0.25. The 1.2x legacy scale remains available as an
     // explicit A/B/rollback through SPGI_SDF_STEP_SCALE.
+    uint spgiSteps = 0u;
+    uint spgiSamples = 0u;
     SDFTraceResult res = traceSDFStepScale(origin, rayDir, marchDist,
-                                          global.hint_params.z);
+                                          global.hint_params.z, spgiSteps, spgiSamples);
 
     if (res.hit) {
         // T4.3 二批: refine the coarse hit distance against detail slots.
@@ -414,4 +450,29 @@ void screen_probe_trace_sdf() {
     } else {
         hit_buffer.data[global_id] = vec4(-1.0, 0.0, 0.0, 0.0);
     }
+
+#ifdef PRIMAL_SDF_TRACE_AUDIT
+    atomicAdd(wgSdfAudit[0], 1u);
+    atomicAdd(wgSdfAudit[1], 1u);
+    atomicAdd(wgSdfAudit[2], spgiSteps);
+    atomicAdd(wgSdfAudit[3], spgiSamples);
+    if (res.hit) {
+        atomicAdd(wgSdfAudit[4], 1u);
+    } else if (spgiSteps >= LUMEN_MAX_SDF_STEPS) {
+        atomicAdd(wgSdfAudit[5], 1u);
+    } else {
+        atomicAdd(wgSdfAudit[6], 1u);
+    }
+    atomicAdd(wgSdfAudit[8u + sdfAuditStepBucket(spgiSteps)], 1u);
+#endif
+    }
+    }
+
+#ifdef PRIMAL_SDF_TRACE_AUDIT
+    memoryBarrierShared();
+    barrier();
+    if (lid < 16u && wgSdfAudit[lid] != 0u) {
+        atomicAdd(sdfAudit.audit[lid], wgSdfAudit[lid]);
+    }
+#endif
 }

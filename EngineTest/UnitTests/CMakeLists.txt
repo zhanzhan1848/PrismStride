@@ -5005,6 +5005,16 @@ add_test(NAME UnitGlobalSDFLifetime COMMAND UnitGlobalSDFLifetime)
 set_tests_properties(UnitGlobalSDFLifetime PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 set_target_properties(UnitGlobalSDFLifetime PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/Tests/UnitTests")
 
+add_executable(UnitSDFCascadeClip Graphics/TestSDFCascadeClip.cpp)
+target_include_directories(UnitSDFCascadeClip PRIVATE
+    ${CMAKE_SOURCE_DIR}
+    ${CMAKE_SOURCE_DIR}/Engine
+    ${CMAKE_SOURCE_DIR}/Engine/Common)
+target_link_libraries(UnitSDFCascadeClip PRIVATE Engine)
+add_test(NAME UnitSDFCascadeClip COMMAND UnitSDFCascadeClip)
+set_tests_properties(UnitSDFCascadeClip PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+set_target_properties(UnitSDFCascadeClip PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/Tests/UnitTests")
+
 # Explicit isolated Environment pair virtual/physical-stack boundary test.
 if(ENABLE_VULKAN)
     find_program(ENV_BOUNDARY_GLSLANG glslangValidator REQUIRED)

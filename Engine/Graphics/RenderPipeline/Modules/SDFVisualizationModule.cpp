@@ -1,4 +1,5 @@
 #include "SDFVisualizationModule.h"
+#include "Graphics/Lumen/SDFHardwareFilterPolicy.h"
 #include "Graphics/RenderGraph/RenderGraph.h"
 #include "Graphics/RenderGraph/RenderGraphBuilder.h"
 #include "Graphics/Nanite/GlobalSDF.h"
@@ -139,6 +140,48 @@ bool SDFVisualizationModule::Initialize(RHIDeviceBase* device,
         PRIMAL_LOG_STREAM(Error, "Render") << "[SDFViz] OfflineSDFViz.comp.spv NOT FOUND" << std::endl;
     }
 
+    // P9B-1: opt-in hardware linear offline SDF visualization (Vulkan & D3D12).
+    if ((device->GetPlatform() == RHIPlatform::Vulkan || d3d12Mirror) &&
+        lumen::IsSDFHwLinearRequested()) {
+        sdf_linear_sampler_ = device->CreateSampler(lumen::MakeSDFLinearClampSamplerDesc());
+        const char* offlineHwPath = "Engine/Graphics/Vulkan/shaders/Debug/OfflineSDFViz_hw_linear.comp.spv";
+        std::vector<u8> offlineHwBytes = d3d12Mirror
+            ? tryPath(utils::ShaderRegistry::ResolveShaderPath(device->GetPlatform(), offlineHwPath))
+            : tryPath(offlineHwPath);
+        if (!d3d12Mirror)
+            for (int i = 1; i <= 6 && offlineHwBytes.empty(); ++i) {
+                std::string pfx;
+                for (int j = 0; j < i; ++j) pfx += "../";
+                offlineHwBytes = tryPath(pfx + offlineHwPath);
+            }
+        if (!offlineHwBytes.empty() && sdf_linear_sampler_ != handles::INVALID_SAMPLER) {
+            ShaderHandle offlineHwShader = device->CreateShader(
+                offlineHwBytes.data(), offlineHwBytes.size(),
+                ShaderStage::Compute, "main");
+            if (offlineHwShader != handles::INVALID_SHADER) {
+                DescriptorSetLayoutBinding hwBindings[6];
+                for (int c = 0; c < 3; ++c) {
+                    hwBindings[c] = compBindings[c];
+                    hwBindings[c].unfilterableFloat = false;
+                }
+                hwBindings[3] = compBindings[3];
+                hwBindings[4] = compBindings[4];
+                hwBindings[5] = { 5, DescriptorType::Sampler, 1, ShaderStage::Compute, nullptr };
+                offline_hw_set_layout_ = device->CreateDescriptorSetLayout({6, hwBindings});
+                if (offline_hw_set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
+                    offline_hw_layout_ = device->CreatePipelineLayout({1, &offline_hw_set_layout_});
+                    for (int i = 0; i < 3; ++i)
+                        offline_hw_sets_[i] = device->CreateDescriptorSet({offline_hw_set_layout_});
+                    ComputePipelineDesc cpdHw{};
+                    cpdHw.computeShader = offlineHwShader;
+                    cpdHw.layout = offline_hw_layout_;
+                    cpdHw.threadGroupSize = {8, 8, 1};
+                    offline_hw_compute_pipeline_ = device->CreateComputePipeline(cpdHw);
+                }
+            }
+        }
+    }
+
     // ---- Blit pipeline (SampledImage + Sampler → backbuffer) ----
     DescriptorSetLayoutBinding blitBindings[] = {
         {0, DescriptorType::SampledImage, 1, ShaderStage::Pixel, nullptr},
@@ -200,6 +243,10 @@ void SDFVisualizationModule::Shutdown() {
     if (blit_sampler_ != handles::INVALID_SAMPLER) {
         device_->DestroySampler(blit_sampler_);
         blit_sampler_ = handles::INVALID_SAMPLER;
+    }
+    if (sdf_linear_sampler_ != handles::INVALID_SAMPLER) {
+        device_->DestroySampler(sdf_linear_sampler_);
+        sdf_linear_sampler_ = handles::INVALID_SAMPLER;
     }
     for (int i = 0; i < 3; ++i) {
         if (ubo_[i] != handles::INVALID_RESOURCE) {
@@ -422,43 +469,67 @@ void SDFVisualizationModule::AddPass(RenderGraph& graph,
             uboInfo.offset = 0;
             uboInfo.range = sizeof(SDFVizUniforms);
 
-            WriteDescriptorSet writes[5] = {};
+            // Dispatch — choose pipeline based on offline vs cascade mode.
+            const bool useOfflineHw =
+                inputs.use_offline_sdf &&
+                lumen::IsSDFHwLinearRequested() &&
+                lumen::CanHardwareLinearFilterSDF(device_, sdfTex[0]) &&
+                offline_hw_compute_pipeline_ != handles::INVALID_PIPELINE &&
+                offline_hw_layout_ != handles::INVALID_PIPELINE_LAYOUT &&
+                sdf_linear_sampler_ != handles::INVALID_SAMPLER &&
+                offline_hw_sets_[cbIdx] != handles::INVALID_DESCRIPTOR_SET;
+
+            PipelineHandle activePipeline = useOfflineHw
+                ? offline_hw_compute_pipeline_
+                : ((inputs.use_offline_sdf && HasOfflinePipeline())
+                   ? offline_compute_pipeline_ : compute_pipeline_);
+            PipelineLayoutHandle activeLayout = useOfflineHw ? offline_hw_layout_ : compute_layout_;
+            DescriptorSetHandle activeSet = useOfflineHw ? offline_hw_sets_[cbIdx] : compute_sets_[cbIdx];
+
+            WriteDescriptorSet writes[6] = {};
             for (u32 c = 0; c < 3; ++c) {
-                writes[c].dstSet = compute_sets_[cbIdx];
+                writes[c].dstSet = activeSet;
                 writes[c].dstBinding = c;
                 writes[c].descriptorCount = 1;
                 writes[c].descriptorType = DescriptorType::SampledImage;
                 writes[c].imageInfo = &sdfInfo[c];
             }
-            writes[3].dstSet = compute_sets_[cbIdx];
+            writes[3].dstSet = activeSet;
             writes[3].dstBinding = 3;
             writes[3].descriptorCount = 1;
             writes[3].descriptorType = DescriptorType::StorageImage;
             writes[3].imageInfo = &outInfo;
-            writes[4].dstSet = compute_sets_[cbIdx];
+            writes[4].dstSet = activeSet;
             writes[4].dstBinding = 4;
             writes[4].descriptorCount = 1;
             writes[4].descriptorType = DescriptorType::UniformBuffer;
             writes[4].bufferInfo = &uboInfo;
-            device_->UpdateDescriptorSets(5, writes);
+            DescriptorImageInfo samplerInfo{};
+            if (useOfflineHw) {
+                samplerInfo.sampler = sdf_linear_sampler_;
+                writes[5].dstSet = activeSet;
+                writes[5].dstBinding = 5;
+                writes[5].descriptorCount = 1;
+                writes[5].descriptorType = DescriptorType::Sampler;
+                writes[5].imageInfo = &samplerInfo;
+            }
+            device_->UpdateDescriptorSets(useOfflineHw ? 6u : 5u, writes);
 
-            // Dispatch — choose pipeline based on offline vs cascade mode.
-            PipelineHandle activePipeline = (inputs.use_offline_sdf && HasOfflinePipeline())
-                                           ? offline_compute_pipeline_ : compute_pipeline_;
             // Log which pipeline and data source is used (first frame only).
             static bool loggedViz = false;
             if (!loggedViz) {
                 loggedViz = true;
                 PRIMAL_LOG_STREAM(Error, "Render") << "[SDFViz] Dispatch: use_offline=" << inputs.use_offline_sdf
                           << " hasOffline=" << HasOfflinePipeline()
+                          << " hwLinear=" << (useOfflineHw ? 1 : 0)
                           << " pipeline=" << activePipeline
                           << " sdfTex=" << sdfTex[0]
                           << " resolution=" << inputs.offline_sdf_resolution
                           << std::endl;
             }
             cmd->BindComputePipeline(activePipeline);
-            const DescriptorSetHandle sets[] = {compute_sets_[cbIdx]};
-            cmd->BindDescriptorSets(PipelineBindPoint::Compute, compute_layout_,
+            const DescriptorSetHandle sets[] = {activeSet};
+            cmd->BindDescriptorSets(PipelineBindPoint::Compute, activeLayout,
                                     0, 1, sets, 0, nullptr);
             cmd->Dispatch((inputs.render_width + 7) / 8,
                           (inputs.render_height + 7) / 8, 1);

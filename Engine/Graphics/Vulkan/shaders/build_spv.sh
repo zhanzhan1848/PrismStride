@@ -1086,8 +1086,8 @@ else
 fi
 rm -rf "$tmpdir"
 
-# P9A-2 opt-in workgroup-shared relocation, P9B-1 hardware linear SDF filtering, P9C-1 AABB clip & fast measured BVH variants.
-for variant in shared_reloc measured_geometry_shared_reloc measured_geometry_fast_bvh measured_geometry_fast_bvh_shared_reloc hw_linear shared_reloc_hw_linear aabb_clip hw_linear_aabb_clip; do
+# P9A-2 opt-in workgroup-shared relocation, P9B-1 hardware linear SDF filtering, P9C-1 AABB clip, P9.0 trace audit & fast measured BVH variants.
+for variant in shared_reloc measured_geometry_shared_reloc measured_geometry_fast_bvh measured_geometry_fast_bvh_shared_reloc hw_linear shared_reloc_hw_linear aabb_clip hw_linear_aabb_clip audit hw_linear_aabb_clip_audit; do
     defines="-DDDGI_SHARED_RELOC=1"
     src_file="$DEST_DIR/Lumen/DDGITraceSDF.comp"
     if [ "$variant" = measured_geometry_shared_reloc ]; then
@@ -1107,6 +1107,10 @@ for variant in shared_reloc measured_geometry_shared_reloc measured_geometry_fas
         defines="-DPRIMAL_SDF_AABB_CLIP=1"
     elif [ "$variant" = hw_linear_aabb_clip ]; then
         defines="-DPRIMAL_SDF_HW_LINEAR=1 -DPRIMAL_SDF_AABB_CLIP=1"
+    elif [ "$variant" = audit ]; then
+        defines="-DPRIMAL_SDF_AABB_CLIP=1 -DPRIMAL_SDF_TRACE_AUDIT=1"
+    elif [ "$variant" = hw_linear_aabb_clip_audit ]; then
+        defines="-DPRIMAL_SDF_HW_LINEAR=1 -DPRIMAL_SDF_AABB_CLIP=1 -DPRIMAL_SDF_TRACE_AUDIT=1"
     fi
     tmpdir="$(mktemp -d)"; tmp="$tmpdir/DDGITraceSDF_${variant}.comp"
     inline_includes "$src_file" > "$tmp"
@@ -1122,7 +1126,7 @@ for variant in shared_reloc measured_geometry_shared_reloc measured_geometry_fas
     rm -rf "$tmpdir"
 done
 
-for pair in "ScreenProbeTraceSDF:screen_probe_trace_sdf" "WRCTraceSDF:wrc_trace_sdf"; do
+for pair in "ScreenProbeTraceSDF:screen_probe_trace_sdf" "WRCTraceSDF:wrc_trace_sdf" "ReflSpecularTrace:refl_specular_trace"; do
     base="${pair%%:*}"
     entry="${pair##*:}"
     tmpdir="$(mktemp -d)"; tmp="$tmpdir/${base}_hw_linear.comp"
@@ -1139,10 +1143,28 @@ for pair in "ScreenProbeTraceSDF:screen_probe_trace_sdf" "WRCTraceSDF:wrc_trace_
     rm -rf "$tmpdir"
 done
 
-for variant in aabb_clip hw_linear_aabb_clip; do
+# P9B-1 offline SDF visualization hardware linear variant
+tmpdir="$(mktemp -d)"; tmp="$tmpdir/OfflineSDFViz_hw_linear.comp"
+inline_includes "$DEST_DIR/Debug/OfflineSDFViz.comp" > "$tmp"
+if glslangValidator --quiet -V -DPRIMAL_SDF_HW_LINEAR=1 \
+        --source-entrypoint main -e main "$tmp" \
+        -o "$DEST_DIR/Debug/OfflineSDFViz_hw_linear.comp.spv" 2>"$tmpdir/err"; then
+    printf "OK    Debug/OfflineSDFViz_hw_linear.comp.spv\n"
+else
+    printf "FAIL  Debug/OfflineSDFViz_hw_linear.comp.spv\n"
+    sed 's/^/    /' "$tmpdir/err"
+    SPV_FAILURES=$((SPV_FAILURES+1))
+fi
+rm -rf "$tmpdir"
+
+for variant in aabb_clip hw_linear_aabb_clip audit hw_linear_aabb_clip_audit; do
     defines="-DPRIMAL_SDF_AABB_CLIP=1"
     if [ "$variant" = hw_linear_aabb_clip ]; then
         defines="-DPRIMAL_SDF_HW_LINEAR=1 -DPRIMAL_SDF_AABB_CLIP=1"
+    elif [ "$variant" = audit ]; then
+        defines="-DPRIMAL_SDF_AABB_CLIP=1 -DPRIMAL_SDF_TRACE_AUDIT=1"
+    elif [ "$variant" = hw_linear_aabb_clip_audit ]; then
+        defines="-DPRIMAL_SDF_HW_LINEAR=1 -DPRIMAL_SDF_AABB_CLIP=1 -DPRIMAL_SDF_TRACE_AUDIT=1"
     fi
     tmpdir="$(mktemp -d)"; tmp="$tmpdir/WRCTraceSDF_${variant}.comp"
     inline_includes "$DEST_DIR/Lumen/WRCTraceSDF.comp" > "$tmp"
@@ -1152,6 +1174,25 @@ for variant in aabb_clip hw_linear_aabb_clip; do
         printf "OK    Lumen/WRCTraceSDF_%s.comp.spv\n" "$variant"
     else
         printf "FAIL  Lumen/WRCTraceSDF_%s.comp.spv\n" "$variant"
+        sed 's/^/    /' "$tmpdir/err"
+        SPV_FAILURES=$((SPV_FAILURES+1))
+    fi
+    rm -rf "$tmpdir"
+done
+
+for variant in audit hw_linear_audit; do
+    defines="-DPRIMAL_SDF_TRACE_AUDIT=1"
+    if [ "$variant" = hw_linear_audit ]; then
+        defines="-DPRIMAL_SDF_HW_LINEAR=1 -DPRIMAL_SDF_TRACE_AUDIT=1"
+    fi
+    tmpdir="$(mktemp -d)"; tmp="$tmpdir/ScreenProbeTraceSDF_${variant}.comp"
+    inline_includes "$DEST_DIR/Lumen/ScreenProbeTraceSDF.comp" > "$tmp"
+    if glslangValidator --quiet -V $defines \
+            --source-entrypoint main -e screen_probe_trace_sdf "$tmp" \
+            -o "$DEST_DIR/Lumen/ScreenProbeTraceSDF_${variant}.comp.spv" 2>"$tmpdir/err"; then
+        printf "OK    Lumen/ScreenProbeTraceSDF_%s.comp.spv\n" "$variant"
+    else
+        printf "FAIL  Lumen/ScreenProbeTraceSDF_%s.comp.spv\n" "$variant"
         sed 's/^/    /' "$tmpdir/err"
         SPV_FAILURES=$((SPV_FAILURES+1))
     fi

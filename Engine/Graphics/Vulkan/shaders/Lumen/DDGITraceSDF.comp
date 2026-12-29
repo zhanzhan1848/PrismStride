@@ -109,6 +109,22 @@ layout(set = 0, binding = 12) writeonly buffer RelocatedOriginBuf {
 #if defined(PRIMAL_SDF_HW_LINEAR) && !defined(DDGI_MEASURED_GEOMETRY) && !defined(DDGI_FIRST_SURFACE)
 layout(set = 0, binding = 13) uniform sampler sdf_linear_sampler;
 #endif
+#if defined(PRIMAL_SDF_TRACE_AUDIT) && !defined(DDGI_MEASURED_GEOMETRY) && !defined(DDGI_FIRST_SURFACE)
+layout(set = 0, binding = 14, std430) buffer SdfAuditBuf {
+    uint audit[];
+} sdfAudit;
+shared uint wgSdfAudit[16];
+uint sdfAuditStepBucket(uint s) {
+    if (s == 0u)  return 0u;
+    if (s <= 4u)  return 1u;
+    if (s <= 8u)  return 2u;
+    if (s <= 16u) return 3u;
+    if (s <= 24u) return 4u;
+    if (s <= 32u) return 5u;
+    if (s <= 47u) return 6u;
+    return 7u;
+}
+#endif
 
 #ifdef DDGI_FIRST_SURFACE
 // Optional first-surface candidate inputs.  The buffers use the established
@@ -319,6 +335,13 @@ bool ddgiClipRayToSdfBox(vec3 o, vec3 d, vec3 bmin, vec3 extent, float rayMax,
     tEnter = t0;
     tExit = t1;
     return true;
+}
+
+bool ddgiIsCascadeContained(vec3 innerMin, vec3 innerExt, vec3 outerMin, vec3 outerExt) {
+    vec3 innerMax = innerMin + innerExt;
+    vec3 outerMax = outerMin + outerExt;
+    return all(greaterThanEqual(innerMin, outerMin - vec3(1.0e-5))) &&
+           all(lessThanEqual(innerMax, outerMax + vec3(1.0e-5)));
 }
 #endif
 
@@ -548,10 +571,12 @@ float detailSampleRaw(texture3D tex, vec3 bounds_min, vec3 extent, float res, ve
 #if defined(PRIMAL_SDF_HW_LINEAR) && !defined(DDGI_MEASURED_GEOMETRY) && !defined(DDGI_FIRST_SURFACE)
     return textureLod(sampler3D(tex, sdf_linear_sampler), uvw, 0.0).r;
 #else
-    vec3 p = uvw * res - 0.5;
+    ivec3 texDims = textureSize(tex, 0);
+    vec3 dimsF = (texDims.x > 0 && texDims.y > 0 && texDims.z > 0) ? vec3(texDims) : vec3(res);
+    vec3 p = uvw * dimsF - 0.5;
     ivec3 base = ivec3(floor(p));
     vec3 f = p - vec3(base);
-    ivec3 resI = ivec3(int(res) - 1);
+    ivec3 resI = max(ivec3(dimsF) - ivec3(1), ivec3(0));
     ivec3 c0 = clamp(base, ivec3(0), resI);
     ivec3 c1 = clamp(base + ivec3(1), ivec3(0), resI);
     float d000 = texelFetch(tex, ivec3(c0.x, c0.y, c0.z), 0).r;
@@ -696,12 +721,18 @@ void ddgi_trace_sdf() {
     uint group_id = gl_WorkGroupID.x;
 
     if (group_id >= volume.ProbeUpdateCount) return;
-#ifndef DDGI_SHARED_RELOC
+#if !defined(DDGI_SHARED_RELOC) && !defined(PRIMAL_SDF_TRACE_AUDIT)
     if (tid >= volume.RaysPerProbe && volume.RaySampleMode != 5) return;
 #endif
 
     uint probeIdx = pul.probe_update_list[group_id];
     if (probeIdx >= volume.ProbeCountTotal) return;
+
+#if defined(PRIMAL_SDF_TRACE_AUDIT) && !defined(DDGI_MEASURED_GEOMETRY) && !defined(DDGI_FIRST_SURFACE)
+    if (tid < 16u) wgSdfAudit[tid] = 0u;
+    memoryBarrierShared();
+    barrier();
+#endif
 
     uvec3 counts = volume.ProbeCounts.xyz;
     uvec3 gc = ddgiProbeGridCoord(probeIdx, counts);
@@ -719,7 +750,9 @@ void ddgi_trace_sdf() {
     }
     memoryBarrierShared();
     barrier();
+#ifndef PRIMAL_SDF_TRACE_AUDIT
     if (tid >= volume.RaysPerProbe && volume.RaySampleMode != 5) return;
+#endif
     probePos = s_ddgi_relocated_origin.xyz;
     originState = s_ddgi_relocated_origin.w;
 #else
@@ -843,7 +876,13 @@ void ddgi_trace_sdf() {
     bool clipActive = false;
     bool skipMarch = false;
 #if defined(PRIMAL_SDF_AABB_CLIP) && !defined(DDGI_MEASURED_GEOMETRY)
-    if (volume.SdfResolutionsAndCount.w == 1u && evidenceMode == 0u) {
+    uint ccClip = min(3u, volume.SdfResolutionsAndCount.w);
+    bool monotonicNested = false;
+    uint minCascade = 0u;
+    bool cHit[3] = bool[3](false, false, false);
+    float cEnter[3] = float[3](0.0, 0.0, 0.0);
+    float cExit[3] = float[3](-1.0, -1.0, -1.0);
+    if (ccClip == 1u && evidenceMode == 0u) {
         float tEnter = 0.0;
         float tExit = 0.0;
         if (!ddgiClipRayToSdfBox(probePos, rayDir, volume.SdfOrigins[0].xyz,
@@ -860,12 +899,95 @@ void ddgi_trace_sdf() {
             }
             tLimit = min(volume.RayMaxDistance, tExit);
         }
+    } else if (ccClip > 1u && evidenceMode == 0u) {
+        bool anyHit = false;
+        float uEnter = volume.RayMaxDistance;
+        float uExit = -1.0;
+        for (uint c = 0u; c < ccClip; ++c) {
+            float e0 = 0.0, e1 = -1.0;
+            if (ddgiClipRayToSdfBox(probePos, rayDir, volume.SdfOrigins[c].xyz,
+                                    volume.SdfExtents[c].xyz, volume.RayMaxDistance, e0, e1)) {
+                cHit[c] = true;
+                cEnter[c] = e0;
+                cExit[c] = e1;
+                anyHit = true;
+                uEnter = min(uEnter, e0);
+                uExit = max(uExit, e1);
+            }
+        }
+        if (!anyHit) {
+            hitDistance = -2.0;
+            skipMarch = true;
+        } else {
+            clipActive = true;
+            if (uEnter > 0.0) {
+                t = uEnter + 1.0e-4;
+                prevT = t;
+                clearedSkin = true;
+            }
+            tLimit = min(volume.RayMaxDistance, uExit);
+            bool nested = ddgiIsCascadeContained(volume.SdfOrigins[0].xyz, volume.SdfExtents[0].xyz,
+                                                 volume.SdfOrigins[1].xyz, volume.SdfExtents[1].xyz);
+            if (nested && ccClip > 2u) {
+                nested = ddgiIsCascadeContained(volume.SdfOrigins[1].xyz, volume.SdfExtents[1].xyz,
+                                                volume.SdfOrigins[2].xyz, volume.SdfExtents[2].xyz);
+            }
+            monotonicNested = nested && cHit[0] &&
+                              isInsideCascade(probePos, volume.SdfOrigins[0].xyz, volume.SdfExtents[0].xyz);
+        }
     }
+#endif
+#if defined(PRIMAL_SDF_TRACE_AUDIT) && !defined(DDGI_MEASURED_GEOMETRY) && !defined(DDGI_FIRST_SURFACE)
+    uint auditSteps = 0u;
+    uint auditSamples = 0u;
+    bool auditEntered = !skipMarch;
 #endif
     for (uint step = 0u; !skipMarch && step < MAX_SDF_STEPS; ++step) {
         if (t > tLimit) { hitDistance = -2.0; break; }
+#if defined(PRIMAL_SDF_TRACE_AUDIT) && !defined(DDGI_MEASURED_GEOMETRY) && !defined(DDGI_FIRST_SURFACE)
+        ++auditSteps;
+        ++auditSamples;
+#endif
         vec3 pos = probePos + rayDir * t;
-        float d = sampleBestSDF(pos);
+        float d = 1.0e10;
+#if defined(PRIMAL_SDF_AABB_CLIP) && !defined(DDGI_MEASURED_GEOMETRY)
+        if (monotonicNested) {
+            while (minCascade < ccClip && t >= cExit[minCascade]) {
+                ++minCascade;
+            }
+            if (minCascade >= ccClip) { hitDistance = -2.0; break; }
+            if (minCascade == 0u) {
+                d = sampleSDFCascade(sdf_cascade_0, pos, volume.SdfOrigins[0].xyz,
+                                     volume.SdfExtents[0].xyz, volume.SdfResolutionsAndCount.x);
+            } else if (minCascade == 1u) {
+                d = sampleSDFCascade(sdf_cascade_1, pos, volume.SdfOrigins[1].xyz,
+                                     volume.SdfExtents[1].xyz, volume.SdfResolutionsAndCount.y);
+            } else {
+                d = sampleSDFCascade(sdf_cascade_2, pos, volume.SdfOrigins[2].xyz,
+                                     volume.SdfExtents[2].xyz, volume.SdfResolutionsAndCount.z);
+            }
+        } else if (clipActive && ccClip > 1u) {
+            for (uint c = 0u; c < ccClip; ++c) {
+                if (cHit[c] && t >= cEnter[c] && t < cExit[c]) {
+                    if (c == 0u) {
+                        d = sampleSDFCascade(sdf_cascade_0, pos, volume.SdfOrigins[0].xyz,
+                                             volume.SdfExtents[0].xyz, volume.SdfResolutionsAndCount.x);
+                    } else if (c == 1u) {
+                        d = sampleSDFCascade(sdf_cascade_1, pos, volume.SdfOrigins[1].xyz,
+                                             volume.SdfExtents[1].xyz, volume.SdfResolutionsAndCount.y);
+                    } else {
+                        d = sampleSDFCascade(sdf_cascade_2, pos, volume.SdfOrigins[2].xyz,
+                                             volume.SdfExtents[2].xyz, volume.SdfResolutionsAndCount.z);
+                    }
+                    break;
+                }
+            }
+        } else {
+            d = sampleBestSDF(pos);
+        }
+#else
+        d = sampleBestSDF(pos);
+#endif
         float evidence=evidenceMode>0u?sampleHitEvidence(pos):d;
         bool supportedHit=evidence< hitThreshold;
 
@@ -889,6 +1011,9 @@ void ddgi_trace_sdf() {
             float tHi = t;
             for (int b = 0; b < 5; ++b) {
                 float tMid = 0.5 * (tLo + tHi);
+#if defined(PRIMAL_SDF_TRACE_AUDIT) && !defined(DDGI_MEASURED_GEOMETRY) && !defined(DDGI_FIRST_SURFACE)
+                ++auditSamples;
+#endif
                 float dMid = evidenceMode>0u?sampleHitEvidence(probePos + rayDir*tMid):sampleBestSDF(probePos + rayDir * tMid);
                 if (dMid <= 0.0) { tHi = tMid; } else { tLo = tMid; }
             }
@@ -1112,5 +1237,31 @@ void ddgi_trace_sdf() {
         globalRayIdx = volume.ProbeCountTotal * volume.RaysPerProbe + group_id * 128u + rayId - volume.RaysPerProbe;
 
     hd.hit_distance[globalRayIdx] = hitDistance;
+#if defined(PRIMAL_SDF_TRACE_AUDIT) && !defined(DDGI_MEASURED_GEOMETRY) && !defined(DDGI_FIRST_SURFACE)
+    if (!depthOnly) {
+        atomicAdd(wgSdfAudit[0], 1u);
+        if (auditEntered) atomicAdd(wgSdfAudit[1], 1u);
+        if (auditSteps > 0u) atomicAdd(wgSdfAudit[2], auditSteps);
+        if (auditSamples > 0u) atomicAdd(wgSdfAudit[3], auditSamples);
+        if (skipMarch) {
+            atomicAdd(wgSdfAudit[7], 1u);
+            atomicAdd(wgSdfAudit[6], 1u);
+        } else if (hitDistance >= 0.0) {
+            atomicAdd(wgSdfAudit[4], 1u);
+        } else if (hitDistance < -1.5) {
+            atomicAdd(wgSdfAudit[6], 1u);
+        } else {
+            atomicAdd(wgSdfAudit[5], 1u);
+        }
+        atomicAdd(wgSdfAudit[8u + sdfAuditStepBucket(auditSteps)], 1u);
+    }
+#endif
     } // T8.13 P2 stride loop
+#if defined(PRIMAL_SDF_TRACE_AUDIT) && !defined(DDGI_MEASURED_GEOMETRY) && !defined(DDGI_FIRST_SURFACE)
+    memoryBarrierShared();
+    barrier();
+    if (tid < 16u && wgSdfAudit[tid] != 0u) {
+        atomicAdd(sdfAudit.audit[tid], wgSdfAudit[tid]);
+    }
+#endif
 }

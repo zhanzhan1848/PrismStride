@@ -9,6 +9,7 @@
 #include "Graphics/Lumen/WRC/WRCProbeReadbacks.h"
 #include "Graphics/Lumen/WRC/WRCCacheView.h"
 #include "Graphics/Lumen/GICacheView.h"
+#include "Graphics/Lumen/SDFTraceAudit.h"
 #include "Graphics/RHI/Core/RHIReadbackRing.h"
 #include <vector>
 #include <string>
@@ -190,6 +191,20 @@ private:
     rhi::DescriptorSetLayoutHandle trace_hw_linear_set_layout_{ rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT };
     rhi::SamplerHandle sdf_linear_sampler_{ rhi::handles::INVALID_SAMPLER };
     bool sdf_hw_linear_logged_{ false };
+    // P9.0: opt-in lightweight GPU SDF trace audit (PRIMAL_SDF_TRACE_AUDIT=1; zero overhead when off).
+    SDFTraceAuditRing sdf_trace_audit_ring_{};
+    rhi::PipelineHandle trace_audit_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::PipelineLayoutHandle trace_audit_layout_{ rhi::handles::INVALID_PIPELINE_LAYOUT };
+    rhi::DescriptorSetLayoutHandle trace_audit_set_layout_{ rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT };
+    rhi::DescriptorSetHandle trace_audit_ds_[3]{
+        rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET,
+        rhi::handles::INVALID_DESCRIPTOR_SET };
+    rhi::PipelineHandle trace_hw_linear_audit_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::PipelineLayoutHandle trace_hw_linear_audit_layout_{ rhi::handles::INVALID_PIPELINE_LAYOUT };
+    rhi::DescriptorSetLayoutHandle trace_hw_linear_audit_set_layout_{ rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT };
+    rhi::DescriptorSetHandle trace_hw_linear_audit_ds_[3]{
+        rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET,
+        rhi::handles::INVALID_DESCRIPTOR_SET };
     rhi::PipelineHandle finalize_pipeline_{ rhi::handles::INVALID_PIPELINE };
     rhi::PipelineHandle update_pipeline_{ rhi::handles::INVALID_PIPELINE };
     rhi::PipelineHandle prefilter_pipeline_{ rhi::handles::INVALID_PIPELINE };

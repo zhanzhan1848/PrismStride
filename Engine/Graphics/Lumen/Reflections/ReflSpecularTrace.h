@@ -94,6 +94,15 @@ private:
     rhi::DescriptorSetHandle ds_[3]{
         rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET,
         rhi::handles::INVALID_DESCRIPTOR_SET};
+    // P9B-1: opt-in hardware linear SDF filtering path (binding 16 = Sampler).
+    rhi::SamplerHandle sdf_linear_sampler_{rhi::handles::INVALID_SAMPLER};
+    rhi::PipelineHandle hw_linear_pipeline_{rhi::handles::INVALID_PIPELINE};
+    rhi::PipelineLayoutHandle hw_linear_layout_{rhi::handles::INVALID_PIPELINE_LAYOUT};
+    rhi::DescriptorSetLayoutHandle hw_linear_set_layout_{rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT};
+    rhi::DescriptorSetHandle hw_linear_ds_[3]{
+        rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET,
+        rhi::handles::INVALID_DESCRIPTOR_SET};
+    bool sdf_hw_linear_logged_{false};
     rhi::ResourceHandle output_tex_[3]{
         rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE,
         rhi::handles::INVALID_RESOURCE};

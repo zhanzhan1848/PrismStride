@@ -63,6 +63,16 @@ private:
         rhi::handles::INVALID_DESCRIPTOR_SET,
         rhi::handles::INVALID_DESCRIPTOR_SET
     };
+    // P9B-1: opt-in hardware linear filtering for offline scalar R16F SDF viz.
+    rhi::SamplerHandle sdf_linear_sampler_{ rhi::handles::INVALID_SAMPLER };
+    rhi::PipelineHandle offline_hw_compute_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::PipelineLayoutHandle offline_hw_layout_{ rhi::handles::INVALID_PIPELINE_LAYOUT };
+    rhi::DescriptorSetLayoutHandle offline_hw_set_layout_{ rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT };
+    rhi::DescriptorSetHandle offline_hw_sets_[3]{
+        rhi::handles::INVALID_DESCRIPTOR_SET,
+        rhi::handles::INVALID_DESCRIPTOR_SET,
+        rhi::handles::INVALID_DESCRIPTOR_SET
+    };
 
     // Blit pipeline (StorageImage → backbuffer)
     rhi::PipelineHandle blit_pipeline_{ rhi::handles::INVALID_PIPELINE };

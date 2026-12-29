@@ -1050,9 +1050,9 @@ bool StandardRenderPipeline::Initialize(RHIDeviceBase* device) {
 
 void StandardRenderPipeline::Shutdown() {
     if (!device_) return;
+    device_->WaitIdle();
     if (s_instance == this) s_instance = nullptr;
     if (deferred_samples_ != handles::INVALID_RESOURCE) {
-        device_->WaitIdle();
         device_->DestroyBuffer(deferred_samples_);
         deferred_samples_ = handles::INVALID_RESOURCE;
     }

@@ -1180,8 +1180,13 @@ EDITOR_INTERFACE void DestroyStandardRenderPipeline() {
     stop_fluid_session();
     destroy_float_sphere_mesh_cache();
     if (g_owned_pipeline) {
+        auto* dev = g_owned_pipeline->GetDevice();
         g_editor_slot_completed = {true, true, true};
         g_owned_pipeline->Shutdown();
+        if (dev) {
+            dev->WaitIdle();
+            dev->GetGarbageCollector().Flush();
+        }
         delete g_owned_pipeline;
         g_owned_pipeline = nullptr;
     }

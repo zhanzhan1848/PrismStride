@@ -289,6 +289,7 @@ public:
         view.grid_cards = card_generator_.GetGridCardsBuffer();
         view.depth_atlas = depth_atlas_;               // T3.4 (D3)
         view.material_capture_revision = &material_capture_revision_;
+        view.motion = &surface_motion_;
         view.atlas_size = atlas_size_;                 // == LumenConfig::surface_cache_atlas_size
         view.card_count = card_generator_.GetCardCount();
         view.max_card_count = card_generator_.GetMaxCardCount();
@@ -414,6 +415,7 @@ private:
     bool geometry_first_requested_ = false;
     bool p1_tile_ema_ = false;  // Opt-in Vulkan resolve instrumentation, fixed for this pipeline.
     ray_geometry::SceneBVH geometry_scene_;
+    std::vector<u64> geometry_prefixes_;
     bool hybrid_certified_=false;u64 hybrid_owner_id_=environment_hybrid::NewProducerId(),hybrid_generation_=0;std::vector<u8> hybrid_field_;environment_hybrid::Binding hybrid_bindings_[3]{};
     u64 normal_owner_epoch_=~u64(0);
     std::shared_ptr<const ray_geometry::InstanceNormalOwnerCertificate> normal_owners_;
@@ -432,6 +434,7 @@ private:
         // Opt-in CPU copies describe the last successful upload of this slot.
         std::vector<ray_geometry::Node> sparse_top;
         std::vector<ray_geometry::Instance> sparse_instances;
+        std::vector<u64> pose_digests;
         u64 sparse_serial = 0;
         rhi::ResourceHandle equal_box_buffer{rhi::handles::INVALID_RESOURCE};
         u64 equal_box_size=0,equal_box_epoch=~u64(0),equal_box_digest=0,equal_box_flags_hash=0,equal_box_payload_hash=0,equal_box_serial=0;
@@ -481,6 +484,7 @@ private:
     bool card_view_enabled_{ false };
     u32  card_view_cursor_{ 0 };          // face cursor over card indices
     u64 material_capture_revision_{};
+    SurfaceMotionBounds surface_motion_{};
     enum CardCapture : u8 { Uncaptured, Captured, CapturedWithSurface };
     struct MaterialCard {
         CardCapture capture{Uncaptured};

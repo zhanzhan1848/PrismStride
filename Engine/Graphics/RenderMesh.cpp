@@ -7,6 +7,7 @@
  */
 
 #include "RenderMesh.h"
+#include "Scene/RenderSceneSnapshot.h"
 #include "RHI/Core/RHIResource.h"
 #include "RHI/Core/RHICommand.h"
 #include "RHI/Core/RHIMeshAsset.h"
@@ -289,18 +290,15 @@ bool RenderMesh::HasSkinning() const {
     return skeleton && prism::animation::skin_matches_mesh(*skeleton, vertexCount_);
 }
 
-void RenderMesh::UpdateSkinning(rhi::RHIDeviceBase* device, u32 frameSlot, u32 firstMergedVertex,
-                               rhi::ResourceHandle mergedPositions, rhi::ResourceHandle mergedElements) {
-    const bool merged = firstMergedVertex != u32_invalid_id;
-    if (!merged) skinnedReady_[frameSlot] = false;
-    if (!HasSkinning()) return;
+std::span<const f32> RenderMesh::EvaluateSkinning(id::id_type& skeletonIdOut) {
+    if (!HasSkinning()) return {};
     const auto source = animationSource_ == id::invalid_id ? entityId_ : animationSource_;
-    using namespace rhi;
     animation_player::component player{ animation_player::animation_player_component_id{ source } };
     u64 skeletonId{};
     player.read_references(&skeletonId, nullptr, nullptr);
     const auto* skeleton = prism::animation::get_skeleton(static_cast<id::id_type>(skeletonId));
 
+    skeletonIdOut = static_cast<id::id_type>(skeletonId);
     f32 time{};
     player.read_state(&time, nullptr, nullptr, nullptr);
     auto jointCount = animation_player::sequence_pose_count(player)
@@ -312,9 +310,25 @@ void RenderMesh::UpdateSkinning(rhi::RHIDeviceBase* device, u32 frameSlot, u32 f
     } else {
         skinPose_.resize(skeleton->joints.size() * 16);
         jointCount = animation_player::evaluate(player, time, skinPose_.data(), static_cast<u32>(skinPose_.size()));
-        if (!jointCount) return;
+        if (!jointCount) return {};
         matrices = skinPose_.data();
     }
+    return {matrices, size_t(jointCount) * 16};
+}
+
+void RenderMesh::UpdateSkinning(rhi::RHIDeviceBase* device, u32 frameSlot, u32 firstMergedVertex,
+                               rhi::ResourceHandle mergedPositions, rhi::ResourceHandle mergedElements,
+                               const SkinPose* sampledPose) {
+    const bool merged = firstMergedVertex != u32_invalid_id;
+    if (!merged) skinnedReady_[frameSlot] = false;
+    using namespace rhi;
+    id::id_type skeletonId = sampledPose ? sampledPose->skeleton : id::invalid_id;
+    const auto pose = sampledPose ? std::span<const f32>(sampledPose->matrices) : EvaluateSkinning(skeletonId);
+    if (pose.empty()) return;
+    const auto* skeleton = prism::animation::get_skeleton(skeletonId);
+    if (!skeleton) return;
+    const u32 jointCount = static_cast<u32>(pose.size() / 16);
+    const auto* matrices = pose.data();
     const auto matrixBytes = u64(jointCount) * 16 * sizeof(f32);
 
     const auto makeBuffer = [&](u64 bytes, u32 extraFlags, const char* name) {

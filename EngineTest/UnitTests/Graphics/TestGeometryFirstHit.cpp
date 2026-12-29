@@ -1,4 +1,5 @@
 #include "Graphics/Utilities/GeometryFirstHit.h"
+#include "Graphics/Scene/WorldSurfaceMaterial.h"
 #include "Graphics/Lumen/SurfaceCache/SparseUploadRanges.h"
 #include "Graphics/Utilities/GeometryBVHStore.h"
 #include "Graphics/RHI/Core/FrameSlotCompletion.h"
@@ -287,10 +288,15 @@ int main() {
         bool reused = false;
         check(moving.BuildMoving(poses, reused, true) && !reused && !moving.RefittedLeaves(),
               "initial refit layout uses a full build");
+        std::vector<u64> prefixes(poses.size());
+        ray_geometry::SceneSourceDigest(poses, prefixes);
         const auto before = moving.instances;
         math::set_elem(poses[1].world, 3, 0, -12);
         check(reference.Build(poses) && moving.BuildMoving(poses, reused, true) && reused &&
               moving.RefittedLeaves() == 1, "crossing both static leaves only refits one instance");
+        check(moving.UnchangedPrefix() == 1 &&
+              ray_geometry::SceneSourceDigest(poses, prefixes, moving.UnchangedPrefix()) ==
+              ray_geometry::SceneSourceDigest(poses), "refit keeps the full scene key including the unchanged suffix");
         bool stable = moving.instances.size() == before.size();
         for (size_t i = 0; stable && i < before.size(); ++i)
             stable = before[i].instance_id == moving.instances[i].instance_id &&
@@ -308,6 +314,55 @@ int main() {
         };
         check(matches(12, 10, ~0u) && matches(-11, 10, 22) && matches(-11, 1.9f, ~0u) &&
               matches(-6, 10, 35) && matches(0, 10, 10), "refit matches rebuilt hits and segment misses");
+
+        // SMAT mip zero, linear alpha and repeat/bilinear sampling. The moving
+        // face has U = (-1.5, 2.5, .5) at its three vertices and constant V.
+        WorldSurfaceMaterial cutout;
+        cutout.values.masked = true;
+        const unsigned char rgba[]{255,255,255,127, 255,255,255,128};
+        cutout.opacity.Set(rgba, 2, 1);
+        const ray_geometry::HitCoverage coverage = [&](const ray_geometry::Hit& h) {
+            if (h.instance_id != 22 || !cutout.values.masked) return 1;
+            if (h.triangle_id != 0 || cutout.opacity.rgba.empty()) return -1;
+            const float u = -1.5f + 4*h.u + 2*h.v;
+            const float pixel = (u - std::floor(u))*2 - .5f;
+            const int left = int(std::floor(pixel));
+            const auto alpha = [&](int x) { return float(cutout.opacity.rgba[(x+2)%2] >> 24)/255.f; };
+            const float a = std::lerp(alpha(left), alpha(left+1), pixel-left);
+            return int(cutout.values.opacity*a >= cutout.values.cutoff);
+        };
+        using Ray = std::array<float,3>;
+        auto paired = [&](Ray origin, Ray direction, float limit, u32 owner, float distance, bool front) {
+            ray_geometry::Hit a,b;
+            const int ra = ray_geometry::Trace(reference, origin.data(), direction.data(), 0, limit, a, coverage);
+            const int rb = ray_geometry::Trace(moving, origin.data(), direction.data(), 0, limit, b, coverage);
+            if (owner == ~0u) return ra == 0 && rb == 0;
+            return ra == 1 && rb == 1 && a.instance_id == owner && b.instance_id == owner &&
+                   a.triangle_id == 0 && b.triangle_id == 0 && a.front_facing == front && b.front_facing == front &&
+                   a.t == distance && b.t == distance && a.u == b.u && a.v == b.v;
+        };
+        const auto behind = [](float x) { return x == 0 ? 10u : x == -6 ? 35u : ~0u; };
+        float old = -12;
+        for (float x : {-6.f, 0.f, 12.f, -12.f}) {
+            math::set_elem(poses[1].world, 3, 0, x);
+            check(reference.Build(poses) && moving.BuildMoving(poses, reused, true) && reused &&
+                  moving.RefittedLeaves() == 1, "one leaf refitted at each pose");
+            check(paired({old-.5f,0,0}, {0,0,1}, 10, behind(old), 5, false) &&
+                  paired({x-.5f,0,0}, {0,0,1}, 10, 22, 2, true) &&
+                  paired({x+.5f,0,0}, {0,0,1}, 10, behind(x), 5, false),
+                  "old footprint clears and a hole exposes the receiver or sky");
+            constexpr float step = 1.f/4096;
+            check(paired({x-1.5f,0,2-step}, {1,0,step}, 2, 22, 1, true) &&
+                  paired({x-.5f,0,2+step}, {0,0,-1}, 2*step, 22, step, false) &&
+                  paired({x-.5f,0,2+step}, {0,0,-1}, step/2, ~0u, 0, false),
+                  "grazing ray and short reverse segments keep world t and winding");
+            old = x;
+        }
+        cutout.opacity = {};
+        const float probe[]{old-.5f, 0, 0};
+        check(ray_geometry::Trace(reference, probe, d, 0, 10, hit, coverage) == -1 &&
+              ray_geometry::Trace(moving, probe, d, 0, 10, hit, coverage) == -1,
+              "unavailable mask cannot certify an open segment");
         check(moving.BuildMoving(poses, reused, true) && reused && !moving.RefittedLeaves(),
               "unchanged transforms need no refit");
         std::swap(poses[0], poses[2]);

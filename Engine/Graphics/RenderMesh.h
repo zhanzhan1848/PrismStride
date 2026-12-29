@@ -17,9 +17,11 @@
 #include "RHI/Core/RHIGeometry.h"
 #include <unordered_map>
 #include <mutex>
+#include <span>
 #include <vector>
 
 namespace prism::graphics {
+struct SkinPose;
 
 /**
  * @brief 渲染网格类
@@ -104,7 +106,9 @@ public:
     void UpdateSkinning(rhi::RHIDeviceBase* device, u32 frameSlot,
                         u32 firstMergedVertex = u32_invalid_id,
                         rhi::ResourceHandle mergedPositions = rhi::handles::INVALID_RESOURCE,
-                        rhi::ResourceHandle mergedElements = rhi::handles::INVALID_RESOURCE);
+                        rhi::ResourceHandle mergedElements = rhi::handles::INVALID_RESOURCE,
+                        const SkinPose* sampledPose = nullptr);
+    std::span<const f32> EvaluateSkinning(id::id_type& skeleton);
     bool HasSkinning() const;
     void SetAnimationSource(id::id_type id) { animationSource_ = id; }
 

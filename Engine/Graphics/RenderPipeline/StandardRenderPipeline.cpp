@@ -4366,13 +4366,14 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
     if (scene_snapshot_) {
         // Lighting invalidation and draw extraction must use the same sampled revision.
         const u64 revision = scene.GeometryRevision();
-        const bool moved = world_lights_enabled_ && revision != world_geometry_revision_;
         const bool trackTransforms = PatchSceneTransforms() && world_lights_enabled_ &&
             (device_->GetPlatform() == RHIPlatform::Metal || device_->GetPlatform() == RHIPlatform::Vulkan);
+        const bool poseChanged = scene_snapshot_->PollSkinning(trackTransforms);
+        const bool moved = poseChanged || (world_lights_enabled_ && revision != world_geometry_revision_);
         const bool tryMotion = trackTransforms && moved && frameCount_ && sc_registration_done_ &&
             !scene_snapshot_->HasPendingGeometry();
         if (moved) {
-            gi_history_dirty_ = true;
+            if (!tryMotion) gi_history_dirty_ = true;
             if (sc_registration_done_ && has_offline_sdf_) {
                 // A baked world field certifies the previous pose. Keep the
                 // fitted probe bounds, but route traces to the runtime field
@@ -4464,6 +4465,22 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                            previousMeshlets != geometry.GetMeshletRevision()))
                 nanite::GlobalSDF::Get().MarkAllCascadesForRevox();
             ++surface_scene_epoch_;
+            if (tryMotion) {
+                // Only a committed layout match certifies local motion. Geometry,
+                // SDF and shadow consumers still see the new scene epoch.
+                if (!scene_snapshot_->LastUpdateWasPartial()) gi_history_dirty_ = true;
+                else if (reuseBounce) world_bounce_reference_.SetMotionEpoch(surface_scene_epoch_);
+                else if (!gi_history_dirty_ && !scene_snapshot_->ChangedInstances().empty()) {
+                    // The probe path has no per-ray motion bounds. Its screen
+                    // traces use the previous colour and can see a moved blocker
+                    // anywhere along the path. Keep the DDGI field, but restore
+                    // its rapid convergence window and reject those traces.
+                    for (u32 vi = 0; vi < ddgi_volume_count_; ++vi)
+                        if (ddgi_volumes_[vi]) ddgi_volumes_[vi]->NotifyLightingChanged(static_cast<u32>(frameCount_));
+                    ResetScreenSpaceGIHistory();
+                    PRIMAL_LOG_STREAM(Info, "Render") << "[ProbeMotion] unbounded visibility at frame " << frameCount_;
+                }
+            }
             // A persisted scene has no live mesh owners. Start the motion path
             // on the initial pose so the first edit can reuse the packed BLAS.
             const bool movingGeometry = trackTransforms || (moved && sc_registration_done_);
@@ -4476,8 +4493,10 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                 world_bounce_material_signature_ = signature;
             }
             sc_material_signatures_.clear();
-            for (const auto& inst : scene_snapshot_->GetInstanceData())
-                sc_material_signatures_.push_back(nanite::GPUDrivenDrawPipeline::Get().GetSurfaceBakeMaterialDigest(inst.material_id));
+            if (surface_cache_pass_ && surface_cache_pass_->StaticPagesEnabled()) {
+                for (const auto& inst : scene_snapshot_->GetInstanceData())
+                    sc_material_signatures_.push_back(geometry.GetSurfaceBakeMaterialDigest(inst.material_id));
+            }
             scene_snapshot_->ClearFullRebuildFlag();
 
             // Phase 1 (Lumen architecture): register real mesh bounds with
@@ -4566,10 +4585,23 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                             << sc_registration_deferred_frames_ << " deferred frames."
                             << std::endl;
                     }
-                    // T4.2: the loop runs on every full rebuild — drop the
-                    // previous registration set first, otherwise instances
-                    // accumulate and duplicate cards.
-                    cardGen.ResetRegistrations();
+                    // The snapshot certifies the ordered owners and resource epoch.
+                    // Only procedural boxes can be refitted without replacing the
+                    // bake, page ownership and static-slot registrations.
+                    const bool refitBoxes = tryMotion && !poseChanged && scene_snapshot_->LastUpdateWasPartial() &&
+                        cardGen.HasValidUpload() && !cardGen.IsPageTableEnabled() &&
+                        !cardGen.GetBakedMeshCount() && cardGen.GetFallbackMeshCount() == instances.size();
+                    if (!refitBoxes) cardGen.ResetRegistrations();
+                    const auto registerBox = [&](const math::v3& lo, const math::v3& hi, u32 i) {
+                        if (refitBoxes) {
+                            if (cardGen.RebuildInstance(i, lo, hi)) return true;
+                            sc_registration_done_ = false;
+                            scene_snapshot_->MarkFullRebuild();
+                            return false;
+                        }
+                        cardGen.RegisterMesh(lo, hi, i);
+                        return true;
+                    };
                     // [F5 2026-09-20 能量不对称修复] 手工卡片 override 表——
                     // PRIMAL_SC_CARD_OVERRIDE="mesh_id:x0,y0,z0,x1,y1,z1[;...]"
                     //（世界系 AABB；多 mesh 用 ';' 分隔）。命中表项的实例
@@ -4603,18 +4635,33 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                         }
                         return m;
                     }();
-                    for (u32 i = 0; i < instances.size(); ++i) {
+                    const RenderSceneSnapshot::InstanceRange all{0, static_cast<u32>(instances.size())};
+                    const auto ranges = refitBoxes ? scene_snapshot_->ChangedInstances() : std::span(&all, 1);
+                    for (const auto range : ranges)
+                    for (u32 i = range.first; i < range.first + range.count; ++i) {
                     const auto& inst = instances[i];
                     // [F5] override 表命中 → 手工 AABB 6 向发卡（优先级最高）。
                     if (auto it = scCardOverrides.find(inst.geometry_id); it != scCardOverrides.end()) {
-                        cardGen.RegisterMesh(it->second.first, it->second.second, i);
+                        if (!registerBox(it->second.first, it->second.second, i)) return false;
+                        continue;
+                    }
+                    if (const auto* pose = scene_snapshot_->GetSkinPose(inst.entity_id)) {
+                        // Offline cards describe the bind mesh, not this pose.
+                        const auto& w = inst.world_matrix;
+                        math::v3 half{};
+                        for (u32 axis = 0; axis < 3; ++axis) {
+                            const auto column = math::column(w, axis);
+                            const float extent = axis == 0 ? pose->extent.x : axis == 1 ? pose->extent.y : pose->extent.z;
+                            half += math::v3{std::abs(column.x), std::abs(column.y), std::abs(column.z)} * extent;
+                        }
+                        if (!registerBox(inst.bounds_center - half, inst.bounds_center + half, i)) return false;
                         continue;
                     }
                     // T4.2: prefer the mesh's offline card bake; fall back to
                     // the sphere-derived cube AABB when absent (procedural
                     // meshes, pre-T4.2 blobs, zero-occupancy geometry).
                     rhi::RHICardBakeData bake;
-                    if (prism::content::get_rhi_mesh_card_bake(inst.ResolveRHIMeshId(), bake)) {
+                    if (!refitBoxes && prism::content::get_rhi_mesh_card_bake(inst.ResolveRHIMeshId(), bake)) {
                         // [SC per-mesh 计划 P2] 双摘要键控静态页槽位；无页/
                         // 无合成能力 = INVALID → 原 capture 路径。
                         const u32 staticSlot = surface_cache_pass_
@@ -4658,14 +4705,14 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                                 const math::v4 cw = w * math::v4{lc.x, lc.y, lc.z, 1.0f};
                                 const math::v3 wmin{cw.x - we[0], cw.y - we[1], cw.z - we[2]};
                                 const math::v3 wmax{cw.x + we[0], cw.y + we[1], cw.z + we[2]};
-                                cardGen.RegisterMesh(wmin, wmax, i);
+                                if (!registerBox(wmin, wmax, i)) return false;
                                 tightApplied = true;
                             }
                         }
                         if (!tightApplied) {
                             math::v3 aabbMin = inst.bounds_center - math::v3{inst.bounds_radius, inst.bounds_radius, inst.bounds_radius};
                             math::v3 aabbMax = inst.bounds_center + math::v3{inst.bounds_radius, inst.bounds_radius, inst.bounds_radius};
-                            cardGen.RegisterMesh(aabbMin, aabbMax, i);
+                            if (!registerBox(aabbMin, aabbMax, i)) return false;
                         }
                     }
                 }
@@ -4706,7 +4753,13 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                         geometryInstances.reserve(instances.size());
                         for(u32 id=0;id<instances.size();++id) {
                             const auto& item=instances[id];
-                            geometryInstances.push_back({prism::content::get_rhi_mesh_blas(item.ResolveRHIMeshId()),item.world_matrix,id});
+                            if (const auto* pose = scene_snapshot_->GetSkinPose(item.entity_id))
+                                geometryInstances.push_back({pose->mesh, item.world_matrix, id, pose->bind});
+                            else if (id && instances[id-1].geometry_id == item.geometry_id &&
+                                     geometryInstances.back().mesh && !geometryInstances.back().bind_mesh)
+                                geometryInstances.push_back({geometryInstances.back().mesh, item.world_matrix, id});
+                            else
+                                geometryInstances.push_back({prism::content::get_rhi_mesh_blas(item.ResolveRHIMeshId()),item.world_matrix,id});
                         }
                         if (!surface_cache_pass_->SetGeometryScene(geometryInstances, build) &&
                             world_lights_enabled_ && !geometryInstances.empty())
@@ -4838,7 +4891,9 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             for (u32 i = 0; i < instances.size(); ++i) {
                 const auto& inst = instances[i];
                 rhi::RHIGpuMesh* mesh = prism::content::get_rhi_gpu_mesh(inst.ResolveRHIMeshId());
-                if (!mesh || mesh->GetSDFTexture() == handles::INVALID_RESOURCE) continue;
+                // The offline detail field only represents the bind pose.
+                if (scene_snapshot_->GetSkinPose(inst.entity_id) || !mesh ||
+                    mesh->GetSDFTexture() == handles::INVALID_RESOURCE) continue;
 
                 // Mesh-local SDF bounds → world AABB (axis-expanded extents
                 // under rotation+scale, same recipe as RegisterMeshBaked).

@@ -390,6 +390,10 @@ int main() {
     CoverageCardPlan reordered;
     check(PlanCoverageCards(priority,128,32,8,reordered,false,&previous),"record initial face priority");
     priority[4].projected_area = 3.f;
+    check(PlanCoverageCards(priority,128,32,8,reordered,false,&previous) &&
+          reordered.placements.front().pool_index==4 && reordered.placements[1].pool_index==2 &&
+          reordered.placements[2].pool_index==1 && reordered.cursor_y==128,
+          "same resolution caps follow the current priority, not last frame's owners");
     priority[2].requested_resolution = 32;
     std::swap(priority[0],priority[3]);
     check(PlanCoverageCards(priority,128,32,8,reordered,false,&previous) &&

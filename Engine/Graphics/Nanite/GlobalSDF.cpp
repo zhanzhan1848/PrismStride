@@ -1050,8 +1050,9 @@ rhi::ResourceHandle GlobalSDF::CreateNearestPairs(u32 resolution) {
     desc.type = rhi::BufferType::Structured;
     desc.usage = desc.memoryUsage = rhi::GPUMemoryUsage::Static;
     desc.bindFlags = u32(rhi::BufferUsageFlags::Storage);
-    // Two distances and their distinct 32-bit instance indices per voxel.
-    desc.size = u64(resolution) * resolution * resolution * 4 * sizeof(u32);
+    // Three (distance, owner) pairs keep one static contributor when two
+    // coincident surfaces move together. Preserve full float and ID precision.
+    desc.size = u64(resolution) * resolution * resolution * 6 * sizeof(u32);
     return device_->CreateBuffer(desc);
 }
 

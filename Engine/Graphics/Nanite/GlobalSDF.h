@@ -192,7 +192,7 @@ private:
         std::array<u64, 4> pose{};
         u64 meshlet_revision{};
         // The mover set only grows between full builds. A voxel that loses
-        // both owners can replace them with two still-static contributors.
+        // all three owners repairs its list from the remaining static runs.
         rhi::ResourceHandle nearest_pairs{rhi::handles::INVALID_RESOURCE};
         bool pairs_valid{};
         u32 moving_instance{~0u};

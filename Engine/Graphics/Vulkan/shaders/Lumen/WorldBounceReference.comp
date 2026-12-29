@@ -17,6 +17,7 @@ layout(set=0,binding=6,std140) uniform View {
     uvec4 counts; // cards, owners, sample count, phase flags
     mat4 forward[16];
     vec4 poses[16];
+    vec4 motionLo, motionHi;
 } frame;
 #include "SurfaceCacheData.glsl"
 layout(set=0,binding=7,std430) readonly buffer Cards {SurfaceCacheCard data[];} cards;
@@ -87,9 +88,12 @@ vec3 orientedDirection(vec3 axis, float cosine, float angle) {
     return axis*cosine+sqrt(max(0.0,1.0-cosine*cosine))*(tangent*cos(angle)+cross(axis,tangent)*sin(angle));
 }
 
-vec4 incidentRadiance(vec3 origin, vec3 ray, float farT, uint pathIndex) {
+vec4 incidentRadiance(vec3 origin, vec3 ray, float farT, uint pathIndex, inout float reach) {
     float t; uint owner, primitive;
     int hit = geometryFirstHit(origin,ray,0.00001,farT,t,owner,primitive);
+    // A miss or an unknown hit has no finite dependency bound. Only
+    // terminal surfaces can reuse a primary segment without secondary rays.
+    reach = max(reach, hit == 1 ? t : 32.0f);
     if (hit == 0) return vec4(0,0,0,1); // Primary escape belongs to the deferred sky estimator.
     if (hit < 0 || owner >= min(frame.counts.y,uint(owners.data.length()))) return vec4(0);
     uint materialRecord;
@@ -123,6 +127,7 @@ vec4 incidentRadiance(vec3 origin, vec3 ray, float farT, uint pathIndex) {
     if (best == 1e30) return vec4(emitted, any(greaterThan(emitted,vec3(0))) ? 1.0 : 0.0);
     vec3 light = vec3(0);
     if (any(greaterThan(reflectance,vec3(0)))) {
+        reach = 32.0f;
         WorldLightCandidates candidates=worldLightCandidates(p);
         for (uint ordinal=0u; ordinal<candidates.count; ++ordinal) {
             uint i=worldCandidateIndex(candidates,ordinal);
@@ -214,6 +219,21 @@ void main() {
         ivec2 fine = ivec2(grid) * 8;
         ivec2 fxy = tile * 8 + ivec2(int(lane & 7u), int(lane >> 3u));
         uint at = uint(fine.x * fine.y) * age + uint(fxy.y * fine.x + fxy.x);
+        if (frame.motionLo.w != 0.0f) {
+            // This lane owns this pixel in all phases. Discard affected keys
+            // before the reconstruction pass can sample any of the old phases.
+            for (uint h = 0u; h < 16u; ++h) {
+                if (frame.poses[h].z == 0.0f || (h == age && (frame.counts.w & 0x100u) == 0u)) continue;
+                uint j = uint(fine.x * fine.y) * h + uint(fxy.y * fine.x + fxy.x);
+                uvec4 key = history.entries[j].key;
+                if (key.w == 0u) continue;
+                uint bound = key.w >> 24u;
+                vec3 pos = uintBitsToFloat(key.xyz);
+                vec3 d = pos - clamp(pos, frame.motionLo.xyz, frame.motionHi.xyz);
+                if (bound == 255u || length(d) <= float(bound) * 0.125f)
+                    history.entries[j].key.w = 0u;
+            }
+        }
         vec2 off = vec2((float(age) + 0.5) / 16.0, fract(unitPhase(age) + 1.0 / 32.0));
         ivec2 fpixel = clamp(ivec2((vec2(fxy) + off) / vec2(fine) * vec2(full)), ivec2(0), full - 1);
         float fdepth = texelFetch(receiverDepth, fpixel, 0).r;
@@ -242,7 +262,7 @@ void main() {
             depthBits = floatBitsToUint(fdepth);
             atomicOr(sharedStateFlags, 1u);
             if ((frame.counts.w & 0x100u) != 0u &&
-                history.entries[at].key.w == packedRawN &&
+                history.entries[at].key.w != 0u && (history.entries[at].key.w | 0xff000000u) == packedRawN &&
                 history.entries[at].irradiance.w == depthBits) {
                 reused = true;
                 uvec2 stored = history.entries[at].irradiance.xy;
@@ -288,6 +308,7 @@ void main() {
             uint count = frame.counts.z;
             uint nRays = max(count >> 6u, 1u);
             uint b = spacetimeRank64(uvec2(fxy), age);
+            float reach = 0.0f;
             vec4 accum = vec4(0.0);
             for (uint k = 0u; k < nRays; ++k) {
                 uint i = min(k * 64u + b, count - 1u);
@@ -305,15 +326,19 @@ void main() {
                     float conePDF = dot(localCone.xyz, ray) >= localCone.w
                         ? 1.0 / (2.0 * bouncePi * (1.0 - localCone.w)) : 0.0;
                     if (cosPDF > 0.0)
-                        accum += incidentRadiance(origin, ray, farT, skyPath) * (2.0 * cosPDF / (cosPDF + conePDF));
+                        accum += incidentRadiance(origin, ray, farT, skyPath, reach) * (2.0 * cosPDF / (cosPDF + conePDF));
                 } else {
                     float r2 = (float(i) + 0.5) / float(count);
                     float angle = (unitPhase(i) + 0.137) * 2.0 * bouncePi;
                     vec3 ray = fn * sqrt(1.0 - r2) + sqrt(r2) * (tangent * cos(angle) + bitangent * sin(angle));
-                    accum += incidentRadiance(origin, ray, farT, skyPath);
+                    accum += incidentRadiance(origin, ray, farT, skyPath, reach);
                 }
             }
             laneValue = accum * vec4(vec3(bouncePi), 1.0) / float(nRays);
+            // RGB carries the original normal. The unused high byte stores
+            // a conservative path radius in eighths of a metre, 255 = unbounded.
+            uint radius = uint(min(255.0f, ceil((reach + 0.001f) * 8.0f)));
+            packedRawN = (packedRawN & 0x00ffffffu) | (radius << 24u);
             history.entries[at].key = uvec4(floatBitsToUint(fp), packedRawN);
             history.entries[at].irradiance = uvec4(
                 packHalf2x16(laneValue.xy),
@@ -370,6 +395,7 @@ void main() {
                 vec3 bitangent = cross(n,tangent);
                 GeometryNode root = geometryTop.data[0];
                 float farT = length(max(abs(root.hi.xyz-origin),abs(root.lo.xyz-origin))) + 0.01;
+                float reach = 0.0f;
                 vec4 sum = vec4(0);
                 uint count = frame.counts.z;
                 if (lane==0u) guideCone=count<2048u ? spotFootprint(p,root) : vec4(0);
@@ -385,13 +411,13 @@ void main() {
                                              : orientedDirection(guideCone.xyz,mix(1.0,guideCone.w,r),azimuth);
                         float cosPDF=max(0.0,dot(n,ray))/bouncePi;
                         float conePDF=dot(guideCone.xyz,ray)>=guideCone.w ? 1.0/(2.0*bouncePi*(1.0-guideCone.w)) : 0.0;
-                        if(cosPDF>0.0) sum += incidentRadiance(origin,ray,farT,i)*(2.0*cosPDF/(cosPDF+conePDF));
+                        if(cosPDF>0.0) sum += incidentRadiance(origin,ray,farT,i, reach)*(2.0*cosPDF/(cosPDF+conePDF));
                         continue;
                     }
                     float r2 = (float(i)+0.5)/float(count);
                     float angle = (unitPhase(i) + 0.137)*2.0*bouncePi;
                     vec3 ray = n*sqrt(1.0-r2) + sqrt(r2)*(tangent*cos(angle)+bitangent*sin(angle));
-                    sum += incidentRadiance(origin,ray,farT,i);
+                    sum += incidentRadiance(origin,ray,farT,i, reach);
                 }
                 sums[lane]=sum;
                 barrier();

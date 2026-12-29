@@ -18,6 +18,11 @@ namespace prism::graphics::lumen {
 // ============================================================================
 
 /// Surface Cache atlas + 卡片缓冲的只读快照。
+struct SurfaceMotionBounds {
+    math::v3 lo{}, hi{};
+    u64 previous_capture{};
+};
+
 struct SurfaceCacheView {
     /// Material payload atlas. Alpha packs validity/transmission/thickness;
     /// consumers use it to distinguish a transmissive back face from an
@@ -37,6 +42,7 @@ struct SurfaceCacheView {
     rendergraph::RGResourceHandle lighting_rg{};
 
     const u64* material_capture_revision{}; ///< Read on the render thread after the card capture pass.
+    const SurfaceMotionBounds* motion{};
     u32 atlas_size = 0;       ///< == SurfaceCachePass::GetAtlasSize()（来自 LumenConfig）
     u32 card_count = 0;       ///< 当前帧实际分配的卡片数（CardGenerator::GetCardCount，活跃值）
     u32 max_card_count = 0;   ///< 卡片缓冲容量（CardGenerator::GetMaxCardCount == LumenConfig::surface_cache_max_cards）

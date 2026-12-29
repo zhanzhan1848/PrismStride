@@ -30,6 +30,7 @@ namespace prism::animation_player
 	component create(init_info info, game_entity::entity entity);
 	void remove(component c);
 	bool exists(game_entity::entity_id id);
+	bool any();
 
 	// 状态读写（EngineDLL AnimationAPI 的落点）。
 	bool set_state(component c, f32 time, f32 speed, u32 playing, u32 loop);

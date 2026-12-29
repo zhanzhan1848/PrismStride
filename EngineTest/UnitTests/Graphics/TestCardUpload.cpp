@@ -183,6 +183,14 @@ bool TestFallbackCoverage() {
     GuardedDevice d;
     CardGenerator gen;
     gen.Initialize(&d, 128, 32, 32);
+    // Refit only a moving box. Its six new faces would overflow the atlas.
+    Register(gen, 2);
+    gen.RegisterMesh({0, 0, 0}, {0, 0, 0}, 2);
+    REQUIRE(gen.TryRebuildCardAllocation() && gen.GetCardCount() == 12);
+    REQUIRE(gen.RebuildInstance(2, {-1, -1, -1}, {1, 1, 1}));
+    REQUIRE(!gen.TryRebuildCardAllocation() && Unpublished(gen) && gen.GetCards().empty());
+    gen.Shutdown();
+    gen.Initialize(&d, 128, 32, 32);
     gen.EnablePageTable();
     Register(gen, 3); // 18 faces cannot fit in 16 pages.
     REQUIRE(!gen.TryRebuildCardAllocation() && Unpublished(gen) && !gen.GetAllocationEpoch());

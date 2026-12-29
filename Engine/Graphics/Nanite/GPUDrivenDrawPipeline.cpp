@@ -356,7 +356,7 @@ void GPUDrivenDrawPipeline::DestroyPipelineResources() {
     // The solid, wireframe and WorldSurface PSOs share a single draw layout.
     // DestroyPipeline also unregisters shader dependencies on Vulkan and Metal.
     for (auto* pipeline : {&surface_pipeline_, &draw_pipeline_wireframe_, &draw_pipeline_,
-                           &visibility_pipeline_, &binning_pipeline_, &resolve_pipeline_}) {
+                           &visibility_mask_pipeline_, &visibility_pipeline_, &binning_pipeline_, &resolve_pipeline_}) {
         if (*pipeline != handles::INVALID_PIPELINE) device_->DestroyPipeline(*pipeline);
         *pipeline = handles::INVALID_PIPELINE;
     }
@@ -371,7 +371,8 @@ void GPUDrivenDrawPipeline::DestroyPipelineResources() {
         *layout = handles::INVALID_DESCRIPTOR_SET_LAYOUT;
     }
     for (auto* shader : {&surface_base_pipeline_.vertexShader, &surface_base_pipeline_.pixelShader,
-                         &surface_fs_, &visibility_vs_, &visibility_fs_, &binning_shader_, &resolve_shader_}) {
+                         &surface_fs_, &visibility_vs_, &visibility_fs_, &visibility_mask_vs_, &visibility_mask_fs_,
+                         &binning_shader_, &resolve_shader_}) {
         if (*shader != handles::INVALID_SHADER) device_->DestroyShader(*shader);
         *shader = handles::INVALID_SHADER;
     }
@@ -1455,6 +1456,42 @@ bool GPUDrivenDrawPipeline::CreateRenderPasses() {
     return true;
 }
 
+// Keep the default depth-only material path free of UV pulls and fragment discards.
+static rhi::GraphicsPipelineDesc VisibilityRaster(rhi::PipelineLayoutHandle layout,
+                                                 rhi::ShaderHandle vs, rhi::ShaderHandle fs) {
+    rhi::GraphicsPipelineDesc desc{};
+    desc.vertexShader = vs;
+    desc.pixelShader = fs;
+    desc.layout = layout;
+    desc.renderTargetCount = 1;
+    desc.renderTargetFormats[0] = rhi::DataFormat::R32_UInt;
+    desc.depthStencilFormat = rhi::DataFormat::D32_Float;
+    desc.enableDepthTest = desc.enableDepthWrite = true;
+    desc.depthFunc = rhi::ComparisonFunc::Less;
+    desc.cullMode = rhi::CullMode::None;
+    desc.enableBlend = false;
+    return desc;
+}
+
+bool GPUDrivenDrawPipeline::EnsureMaskedVisibilityPipeline() {
+    using namespace rhi;
+    if (visibility_mask_pipeline_ != handles::INVALID_PIPELINE) return true;
+    const bool metal = device_->GetPlatform() == RHIPlatform::Metal;
+    auto load = [&](const char* name, const char* entry, ShaderStage stage, ShaderHandle& shader) {
+        if (shader != handles::INVALID_SHADER) return true;
+        auto code = LoadShaderBytecode(metal ? "GPUDrivenDraw" : name, entry, device_);
+        if (code.empty()) return false;
+        shader = device_->CreateShader(code.data(), code.size(), stage, entry);
+        return shader != handles::INVALID_SHADER;
+    };
+    if (!load("VisibilityBufferMasked.vert", "visibility_mask_vertex_shader", ShaderStage::Vertex, visibility_mask_vs_) ||
+        !load("VisibilityBufferMasked.frag", "visibility_mask_fragment_shader", ShaderStage::Pixel, visibility_mask_fs_))
+        return false;
+    visibility_mask_pipeline_ = device_->CreateGraphicsPipeline(
+        VisibilityRaster(visibility_pipeline_layout_, visibility_mask_vs_, visibility_mask_fs_));
+    return visibility_mask_pipeline_ != handles::INVALID_PIPELINE;
+}
+
 bool GPUDrivenDrawPipeline::CreatePipelines() {
     PRIMAL_LOG_STREAM(Info, "Render") << "[GPUDrivenDrawPipeline] CreatePipelines enter (platform="
               << (device_ ? static_cast<int>(device_->GetPlatform()) : -1) << ")" << std::endl;
@@ -1637,54 +1674,21 @@ bool GPUDrivenDrawPipeline::CreatePipelines() {
         if (visibility_vs_ != rhi::handles::INVALID_SHADER && visibility_fs_ != rhi::handles::INVALID_SHADER) {
             // T4.6.5 part 22.1: Vulkan validation rejects pipelines whose SPIR-V
             // uses descriptors not declared in the layout. Metal is permissive.
-            // Build an 8-binding DSL matching the rewritten VisibilityBuffer.vert
-            // (meshlet-aware vertex pulling, mirrors Stage3).
-            // T4.6.5 part 22.4: Retain the DSL as a member so we can allocate
-            // descriptor sets from it after pipeline creation. Was destroyed
-            // immediately before, which made it impossible to write Stage2 descriptors.
-            const bool isVulkan = (device_->GetPlatform() == rhi::RHIPlatform::Vulkan);
-            // [PassDebugView 排查] 原本整块 `if (isVulkan)`：Metal 上不建 DSL →
-            // per-frame visibility_cb/descriptor 恒 INVALID → Stage2 在
-            // visibility_cb 检查处静默 return → visibility buffer 永不写入，
-            // visibility/meshlet/cluster/mesh 四视图全空。Metal 的
-            // DSL/PipelineLayout/DescriptorSet 三件套实现齐全，全平台创建。
+            // Opaque and masked draws share sets. Only the masked stages
+            // read the UV stream (8) and the logical material table (9).
             {
-                rhi::DescriptorSetLayoutBinding visBindings[8]{};
-                visBindings[0].binding = 0;  // UBO  DrawConstants
-                visBindings[0].descriptorType = rhi::DescriptorType::UniformBuffer;
-                visBindings[0].descriptorCount = 1;
+                const auto platform = device_->GetPlatform();
+                const u32 count = (platform == rhi::RHIPlatform::Metal || platform == rhi::RHIPlatform::Vulkan) ? 10u : 8u;
+                rhi::DescriptorSetLayoutBinding visBindings[10]{};
+                for (u32 i = 0; i < count; ++i) {
+                    visBindings[i].binding = i;
+                    visBindings[i].descriptorType = i ? rhi::DescriptorType::StorageBuffer : rhi::DescriptorType::UniformBuffer;
+                    visBindings[i].descriptorCount = 1;
+                    visBindings[i].stageFlags = i == 9 ? rhi::ShaderStage::Pixel : rhi::ShaderStage::Vertex;
+                }
                 visBindings[0].stageFlags = rhi::ShaderStage::Vertex | rhi::ShaderStage::Pixel;
-                visBindings[1].binding = 1;  // SSBO meshlets
-                visBindings[1].descriptorType = rhi::DescriptorType::StorageBuffer;
-                visBindings[1].descriptorCount = 1;
-                visBindings[1].stageFlags = rhi::ShaderStage::Vertex;
-                visBindings[2].binding = 2;  // SSBO meshlet_vertices
-                visBindings[2].descriptorType = rhi::DescriptorType::StorageBuffer;
-                visBindings[2].descriptorCount = 1;
-                visBindings[2].stageFlags = rhi::ShaderStage::Vertex;
-                visBindings[3].binding = 3;  // SSBO meshlet_triangles
-                visBindings[3].descriptorType = rhi::DescriptorType::StorageBuffer;
-                visBindings[3].descriptorCount = 1;
-                visBindings[3].stageFlags = rhi::ShaderStage::Vertex;
-                visBindings[4].binding = 4;  // SSBO positions (tightly packed float[])
-                visBindings[4].descriptorType = rhi::DescriptorType::StorageBuffer;
-                visBindings[4].descriptorCount = 1;
-                visBindings[4].stageFlags = rhi::ShaderStage::Vertex;
-                visBindings[5].binding = 5;  // SSBO compact_cluster_ids (visible cluster list)
-                visBindings[5].descriptorType = rhi::DescriptorType::StorageBuffer;
-                visBindings[5].descriptorCount = 1;
-                visBindings[5].stageFlags = rhi::ShaderStage::Vertex;
-                visBindings[6].binding = 6;  // SSBO cluster_map (uvec4 per entry)
-                visBindings[6].descriptorType = rhi::DescriptorType::StorageBuffer;
-                visBindings[6].descriptorCount = 1;
-                visBindings[6].stageFlags = rhi::ShaderStage::Vertex;
-                visBindings[7].binding = 7;  // SSBO instance_data (192B per entry)
-                visBindings[7].descriptorType = rhi::DescriptorType::StorageBuffer;
-                visBindings[7].descriptorCount = 1;
-                visBindings[7].stageFlags = rhi::ShaderStage::Vertex;
-
                 rhi::DescriptorSetLayoutDesc dslDesc{};
-                dslDesc.bindingCount = 8;
+                dslDesc.bindingCount = count;
                 dslDesc.bindings = visBindings;
                 visibility_descriptor_set_layout_ = device_->CreateDescriptorSetLayout(dslDesc);
             }
@@ -1699,31 +1703,8 @@ bool GPUDrivenDrawPipeline::CreatePipelines() {
             // It must remain alive for descriptor set allocation below + each frame.
 
             if (visibility_pipeline_layout_ != rhi::handles::INVALID_PIPELINE_LAYOUT) {
-                rhi::GraphicsPipelineDesc visibilityPipelineDesc{};
-                visibilityPipelineDesc.vertexShader = visibility_vs_;
-                visibilityPipelineDesc.pixelShader = visibility_fs_;
-                visibilityPipelineDesc.layout = visibility_pipeline_layout_;
-
-                // Visibility buffer format: R32_UINT (packed cluster_id + primitive_id)
-                visibilityPipelineDesc.renderTargetCount = 1;
-                visibilityPipelineDesc.renderTargetFormats[0] = rhi::DataFormat::R32_UInt;
-
-                // Depth settings for conservative rasterization
-                visibilityPipelineDesc.depthStencilFormat = rhi::DataFormat::D32_Float;
-                visibilityPipelineDesc.enableDepthTest = true;
-                visibilityPipelineDesc.enableDepthWrite = true;
-                visibilityPipelineDesc.depthFunc = rhi::ComparisonFunc::Less;
-                // [PassDebugView 排查] 默认 Back 剔除会随相机绕向丢一半三角形
-                //（ID 视图"缺 triangle/随角度变"的直接原因）→ None。
-                visibilityPipelineDesc.cullMode = rhi::CullMode::None;
-
-                // No blending for visibility buffer
-                visibilityPipelineDesc.enableBlend = false;
-
-                // Conservative rasterization is not directly supported in current RHI
-                // Would be implemented via depth bias or other techniques
-
-                visibility_pipeline_ = device_->CreateGraphicsPipeline(visibilityPipelineDesc);
+                visibility_pipeline_ = device_->CreateGraphicsPipeline(
+                    VisibilityRaster(visibility_pipeline_layout_, visibility_vs_, visibility_fs_));
                 if (visibility_pipeline_ != rhi::handles::INVALID_PIPELINE) {
                     // T4.6.5 part 22.4 + part 30 X10: Allocate per-frame CB + descriptor
                     // set for Stage2, triple-buffered (one slot per FrameResource).
@@ -2295,9 +2276,10 @@ void GPUDrivenDrawPipeline::UpdateMergedSkinning(const RenderSceneSnapshot& snap
         })) return;
 
     UpdateGeometryData(snapshot);
-    for (const auto& [entity, firstVertex] : skinned_vertex_ranges_) {
-        if (auto* mesh = RenderMesh::GetByEntityId(entity))
-            mesh->UpdateSkinning(device_, 0, firstVertex, global_vertex_buffer_, global_element_buffer_);
+    for (const auto& range : skinned_vertex_ranges_) {
+        if (auto* mesh = RenderMesh::GetByEntityId(range.entity))
+            mesh->UpdateSkinning(device_, 0, range.first_vertex, global_vertex_buffer_, global_element_buffer_,
+                                 snapshot.GetSkinPose(range.entity));
     }
 }
 
@@ -2331,10 +2313,36 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
         if (total_meshlet_count_) DestroyGlobalGeometryBuffers();
         return false;
     }
+    // Private skinned ranges have no valid bind-pose culling sphere.
+    // Retain previous coverage as well: the SDF marks both footprints
+    // with this same meshlet table when an animated blocker moves away.
+    const auto expandSkinBounds = [&](auto& meshlets, bool upload) {
+        for (const auto& range : skinned_vertex_ranges_) {
+            const auto* pose = scene_snapshot.GetSkinPose(range.entity);
+            if (!pose) continue;
+            auto* data = meshlets.data() + range.first_meshlet;
+            bool changed = false;
+            for (u32 i = 0; i < range.meshlets; ++i) {
+                auto& m = data[i];
+                const float x = std::abs(m.center[0] - pose->center.x) + pose->extent.x;
+                const float y = std::abs(m.center[1] - pose->center.y) + pose->extent.y;
+                const float z = std::abs(m.center[2] - pose->center.z) + pose->extent.z;
+                const float radius = std::nextafter(std::sqrt(x*x + y*y + z*z), std::numeric_limits<float>::infinity());
+                if (radius > m.radius) {
+                    m.radius = radius;
+                    changed = true;
+                }
+            }
+            if (changed && upload && !device_->UpdateBufferData(global_meshlet_buffer_, data,
+                    range.meshlets * sizeof(*data), range.first_meshlet * sizeof(*data))) return false;
+        }
+        return true;
+    };
     const auto& instanceData = scene_snapshot.GetInstanceData();
     if (total_meshlet_count_ > 0) {
         if (instanceData.empty()) { DestroyGlobalGeometryBuffers(); return true; }
         if (GetCullingMeshletCount(scene_snapshot)) {
+            if (refreshInstances && !expandSkinBounds(cpu_meshlet_cache_, true)) return failUpload();
             if (drainedPose && *drainedPose == instance_pose_ &&
                 global_instance_data_buffer_ != rhi::handles::INVALID_RESOURCE) {
                 u64 bytes = 0;
@@ -2393,7 +2401,8 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
         if (positions > UINT32_MAX - mergedPositions.size()) return 0;
         const u32 posCount = static_cast<u32>(positions);
         const u32 currentPositionOffset = static_cast<u32>(mergedPositions.size());
-        if (key >> 32) skinned_vertex_ranges_.emplace_back(instance.entity_id, currentPositionOffset);
+        if (key >> 32) skinned_vertex_ranges_.push_back({instance.entity_id, currentPositionOffset,
+            static_cast<u32>(mergedMeshlets.size()), instance.cluster_count});
         const u64 required = currentPositionOffset + positions;
         if (required > mergedPositions.capacity()) {
             const u64 capacity = mergedPositions.capacity();
@@ -2513,6 +2522,7 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
     if (!BuildMergedClusterMapKeyed(instanceData, totalClusters, MergedGeometryKey, appendGeometry, clusterMapData,
                                     cpu_cluster_meshlets_)) return failUpload();
     if (!totalClusters) return true;
+    expandSkinBounds(mergedMeshlets, false);
 
     const u32 totalMeshlets = static_cast<u32>(mergedMeshlets.size());
     const u32 totalVertices = static_cast<u32>(mergedVertices.size());
@@ -3241,13 +3251,7 @@ bool GPUDrivenDrawPipeline::Stage2_VisibilityBuffer(rhi::RHICommandBuffer* cmd_b
     if (visFrame.visibility_cb == rhi::handles::INVALID_RESOURCE) return true;
     if (visFrame.visibility_descriptor_set == rhi::handles::INVALID_DESCRIPTOR_SET) return true;
 
-    // T4.6.5 part 30.3 (null-buffer guard): Stage2 writes 8 descriptor bindings
-    // from global geometry buffers. If UpdateGeometryData hasn't populated them
-    // yet (first frame, or empty scene slipped past the Execute-level guard),
-    // the writes would feed VK_NULL_HANDLE to vkUpdateDescriptorSets and the
-    // subsequent DrawIndirect would fire VUID-vkCmdDraw-None-02729. Skip
-    // cleanly — Stage3 has the same guard, and Execute's auto-resolve is a
-    // no-op when visibility_buffer_ was never written.
+    // Do not bind a partial Vulkan descriptor set before geometry is ready.
     if (global_meshlet_buffer_           == rhi::handles::INVALID_RESOURCE ||
         global_meshlet_vertices_buffer_  == rhi::handles::INVALID_RESOURCE ||
         global_meshlet_triangles_buffer_ == rhi::handles::INVALID_RESOURCE ||
@@ -3262,6 +3266,14 @@ bool GPUDrivenDrawPipeline::Stage2_VisibilityBuffer(rhi::RHICommandBuffer* cmd_b
         results_.total_clusters_rendered = 0;
     }
 
+    const auto platform = device_->GetPlatform();
+    const bool masked = HasWorldMaskedMaterials() &&
+        (platform == rhi::RHIPlatform::Metal || platform == rhi::RHIPlatform::Vulkan);
+    if (masked && (global_element_buffer_ == rhi::handles::INVALID_RESOURCE || !EnsureMaskedVisibilityPipeline())) {
+        PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDraw] Masked visibility raster unavailable";
+        return false;
+    }
+
     // 1. Fill DrawConstants CB (matches VisibilityBuffer.vert struct layout:
     // 3 m4x4 + 4 u32 = 208 bytes).
     struct VisDrawConstants {
@@ -3271,7 +3283,7 @@ bool GPUDrivenDrawPipeline::Stage2_VisibilityBuffer(rhi::RHICommandBuffer* cmd_b
         u32 view_width;
         u32 view_height;
         u32 meshlet_count;
-        u32 _pad;
+        u32 surface_word_count;
     };
     VisDrawConstants dc{};
     dc.view_matrix = view_matrix;
@@ -3280,6 +3292,7 @@ bool GPUDrivenDrawPipeline::Stage2_VisibilityBuffer(rhi::RHICommandBuffer* cmd_b
     dc.view_width = visibility_config_.width;
     dc.view_height = visibility_config_.height;
     dc.meshlet_count = total_meshlet_count_;
+    dc.surface_word_count = masked ? static_cast<u32>(world_surface_bytes_ / sizeof(u32)) : 0u;
 
     void* mapped = device_->MapBuffer(visFrame.visibility_cb);
     if (!mapped) {
@@ -3292,65 +3305,30 @@ bool GPUDrivenDrawPipeline::Stage2_VisibilityBuffer(rhi::RHICommandBuffer* cmd_b
     const auto indirectBuffer = culling_results.indirect_args_buffer;
     const auto correctVisibleClusterBuffer = culling_results.visible_cluster_list_buffer;
 
-    // 3. Write descriptor set every frame (8 bindings) into the per-frame set.
-    rhi::DescriptorBufferInfo cbInfo{ visFrame.visibility_cb, 0, ~0ULL };
-    rhi::DescriptorBufferInfo meshletVertsInfo{ global_meshlet_vertices_buffer_, 0, ~0ULL };
-    rhi::DescriptorBufferInfo meshletTrisInfo{ global_meshlet_triangles_buffer_, 0, ~0ULL };
-    rhi::DescriptorBufferInfo positionsInfo{ global_vertex_buffer_, 0, ~0ULL };
-    rhi::DescriptorBufferInfo compactClusterInfo{ correctVisibleClusterBuffer, 0, ~0ULL };
-    rhi::DescriptorBufferInfo clusterMapInfo{ cluster_map_buffer_, 0, ~0ULL };
-    rhi::DescriptorBufferInfo instanceInfo{ global_instance_data_buffer_, 0, ~0ULL };
-
-    rhi::WriteDescriptorSet writes[8];
-    writes[0].dstSet = visFrame.visibility_descriptor_set;
-    writes[0].dstBinding = 0;
-    writes[0].descriptorCount = 1;
-    writes[0].descriptorType = rhi::DescriptorType::UniformBuffer;
-    writes[0].bufferInfo = &cbInfo;
-
-    writes[1].dstSet = visFrame.visibility_descriptor_set;
-    writes[1].dstBinding = 1;
-    writes[1].descriptorCount = 1;
-    writes[1].descriptorType = rhi::DescriptorType::StorageBuffer;
-    writes[1].bufferInfo = &meshletInfo;
-
-    writes[2].dstSet = visFrame.visibility_descriptor_set;
-    writes[2].dstBinding = 2;
-    writes[2].descriptorCount = 1;
-    writes[2].descriptorType = rhi::DescriptorType::StorageBuffer;
-    writes[2].bufferInfo = &meshletVertsInfo;
-
-    writes[3].dstSet = visFrame.visibility_descriptor_set;
-    writes[3].dstBinding = 3;
-    writes[3].descriptorCount = 1;
-    writes[3].descriptorType = rhi::DescriptorType::StorageBuffer;
-    writes[3].bufferInfo = &meshletTrisInfo;
-
-    writes[4].dstSet = visFrame.visibility_descriptor_set;
-    writes[4].dstBinding = 4;
-    writes[4].descriptorCount = 1;
-    writes[4].descriptorType = rhi::DescriptorType::StorageBuffer;
-    writes[4].bufferInfo = &positionsInfo;
-
-    writes[5].dstSet = visFrame.visibility_descriptor_set;
-    writes[5].dstBinding = 5;
-    writes[5].descriptorCount = 1;
-    writes[5].descriptorType = rhi::DescriptorType::StorageBuffer;
-    writes[5].bufferInfo = &compactClusterInfo;
-
-    writes[6].dstSet = visFrame.visibility_descriptor_set;
-    writes[6].dstBinding = 6;
-    writes[6].descriptorCount = 1;
-    writes[6].descriptorType = rhi::DescriptorType::StorageBuffer;
-    writes[6].bufferInfo = &clusterMapInfo;
-
-    writes[7].dstSet = visFrame.visibility_descriptor_set;
-    writes[7].dstBinding = 7;
-    writes[7].descriptorCount = 1;
-    writes[7].descriptorType = rhi::DescriptorType::StorageBuffer;
-    writes[7].bufferInfo = &instanceInfo;
-
-    device_->UpdateDescriptorSets(8, writes);
+    // The opacity source is indexed by global material ID, independently
+    // of the albedo/normal/ORM pages selected by each Stage 3 draw.
+    const u32 bindingCount = masked ? 10u : 8u;
+    rhi::DescriptorBufferInfo buffers[10]{
+        {visFrame.visibility_cb, 0, ~0ULL},
+        meshletInfo,
+        {global_meshlet_vertices_buffer_, 0, ~0ULL},
+        {global_meshlet_triangles_buffer_, 0, ~0ULL},
+        {global_vertex_buffer_, 0, ~0ULL},
+        {correctVisibleClusterBuffer, 0, ~0ULL},
+        {cluster_map_buffer_, 0, ~0ULL},
+        {global_instance_data_buffer_, 0, ~0ULL},
+        {global_element_buffer_, 0, ~0ULL},
+        {global_material_data_buffer_, 0, ~0ULL},
+    };
+    rhi::WriteDescriptorSet writes[10]{};
+    for (u32 i = 0; i < bindingCount; ++i) {
+        writes[i].dstSet = visFrame.visibility_descriptor_set;
+        writes[i].dstBinding = i;
+        writes[i].descriptorCount = 1;
+        writes[i].descriptorType = i ? rhi::DescriptorType::StorageBuffer : rhi::DescriptorType::UniformBuffer;
+        writes[i].bufferInfo = &buffers[i];
+    }
+    device_->UpdateDescriptorSets(bindingCount, writes);
 
     // 4. BeginRenderPass + viewport + bind + draw.
     cmd_buffer->BeginRenderPass(visibility_render_pass_);
@@ -3363,7 +3341,7 @@ bool GPUDrivenDrawPipeline::Stage2_VisibilityBuffer(rhi::RHICommandBuffer* cmd_b
         {0, 0},
         {visibility_config_.width, visibility_config_.height}
     });
-    cmd_buffer->BindGraphicsPipeline(visibility_pipeline_);
+    cmd_buffer->BindGraphicsPipeline(masked ? visibility_mask_pipeline_ : visibility_pipeline_);
 
     const rhi::DescriptorSetHandle dsHandles[] = { visFrame.visibility_descriptor_set };
     cmd_buffer->BindDescriptorSets(rhi::PipelineBindPoint::Graphics,
@@ -3372,7 +3350,7 @@ bool GPUDrivenDrawPipeline::Stage2_VisibilityBuffer(rhi::RHICommandBuffer* cmd_b
 
     cmd_buffer->DrawIndirect(indirectBuffer, 0, 1);
     DrawAdditionalClusters(device_, cmd_buffer, culling_results.additional_draws, visibility_pipeline_layout_,
-                           visFrame.extra_visibility_sets, writes, compactClusterInfo);
+                           visFrame.extra_visibility_sets, {writes, bindingCount}, buffers[5]);
     if (pageOwner) pageOwner->RecordPageDraw(buffer_index);
     cmd_buffer->EndRenderPass();
     results_.visibility_buffer = visibility_buffer_;

@@ -1,5 +1,9 @@
 #include "RenderSceneSnapshot.h"
 #include "../RenderScene.h"
+#include "../RenderMesh.h"
+#include "../Utilities/GeometryFirstHit.h"
+#include "../../Components/AnimationPlayer.h"
+#include "../../Animation/AnimationRuntime.h"
 #include "../RenderProxy.h"
 #include "../../Components/Cluster.h"
 #include "../../Graphics/Nanite/NaniteResourceManager.h"
@@ -36,9 +40,23 @@ void AppendGeometrySignature(u64& signature, const InstanceData& instance,
         signature = (signature ^ resource->gpu_mesh->GetMeshletCount()) * 1099511628211ull;
 }
 
+void UpdateBounds(InstanceData& instance, const math::v3& center, const math::v3& extent) {
+    instance.bounds_center = rhi::math::TransformPoint(instance.world_matrix, center);
+    // Opposite corners have the same distance from the transformed center.
+    // Four half-diagonals give the tight enclosing radius of the affine box,
+    // including shear and reflection, without inflating rotated rigid meshes.
+    const auto x = math::xyz(math::column(instance.world_matrix, 0)) * extent.x;
+    const auto y = math::xyz(math::column(instance.world_matrix, 1)) * extent.y;
+    const auto z = math::xyz(math::column(instance.world_matrix, 2)) * extent.z;
+    instance.bounds_radius = std::sqrt(std::max({
+        rhi::math::LengthSquared(x + y + z), rhi::math::LengthSquared(x + y - z),
+        rhi::math::LengthSquared(x - y + z), rhi::math::LengthSquared(x - y - z)}));
+}
+
 void UpdateInstanceTransformAndBounds(InstanceData& instance,
                                       const RenderProxy& proxy,
-                                      const std::optional<nanite::NaniteResourceManager::GeometryView>& resource) {
+                                      const std::optional<nanite::NaniteResourceManager::GeometryView>& resource,
+                                      const SkinPose* pose = nullptr) {
     instance.world_matrix = proxy.transform;
     instance.inverse_world_matrix = rhi::math::Inverse(proxy.transform);
     if (!resource || !resource->asset_resolved) {
@@ -47,17 +65,8 @@ void UpdateInstanceTransformAndBounds(InstanceData& instance,
         return;
     }
 
-    const auto& bounds = resource->local_bounds;
-    instance.bounds_center = rhi::math::TransformPoint(proxy.transform, bounds.center);
-    // Opposite corners have the same distance from the transformed center.
-    // Four half-diagonals give the tight enclosing radius of the affine box,
-    // including shear and reflection, without inflating rotated rigid meshes.
-    const auto x = math::xyz(math::column(proxy.transform, 0)) * bounds.extent.x;
-    const auto y = math::xyz(math::column(proxy.transform, 1)) * bounds.extent.y;
-    const auto z = math::xyz(math::column(proxy.transform, 2)) * bounds.extent.z;
-    instance.bounds_radius = std::sqrt(std::max({
-        rhi::math::LengthSquared(x + y + z), rhi::math::LengthSquared(x + y - z),
-        rhi::math::LengthSquared(x - y + z), rhi::math::LengthSquared(x - y - z)}));
+    if (pose) UpdateBounds(instance, pose->center, pose->extent);
+    else UpdateBounds(instance, resource->local_bounds.center, resource->local_bounds.extent);
 }
 } // anonymous namespace
 
@@ -114,6 +123,10 @@ void RenderSceneSnapshot::Shutdown() {
     source_revision_ = 0;
     resource_epoch_ = 0;
     pending_geometry_count_ = 0;
+    poses_.clear();
+    sampled_poses_.clear();
+    pose_revision_ = 0;
+    track_skinning_ = false;
     last_update_was_partial_ = false;
     changed_instances_.clear();
     motion_upload_ = copy_recorded_ = false;
@@ -239,6 +252,71 @@ bool RenderSceneSnapshot::ResizeBuffersIfNeeded(u32 required_instances, u32 requ
     return true;
 }
 
+bool RenderSceneSnapshot::PollSkinning(bool enabled) {
+    track_skinning_ = enabled;
+    if (!SampleSkinning({instance_data_cpu_.data(), instance_data_cpu_.size()}) ||
+        poses_.size() != sampled_poses_.size() ||
+        std::any_of(poses_.begin(), poses_.end(), [this](const auto& p) { return !sampled_poses_.contains(p.first); })) {
+        // Entering or leaving skinning changes the private vertex ranges.
+        MarkFullRebuild();
+        return true;
+    }
+    return poses_ != sampled_poses_;
+}
+
+bool RenderSceneSnapshot::SampleSkinning(std::span<const InstanceData> instances) {
+    sampled_poses_.clear();
+    if (!track_skinning_ || !animation_player::any()) return true;
+    // Copy out the player cache before evaluating another animation source.
+    // Two instances may reference one clip yet have different poses.
+    for (const auto& instance : instances) {
+        auto* mesh = RenderMesh::GetByEntityId(instance.entity_id);
+        if (!mesh) continue;
+        id::id_type skeletonId{};
+        const auto matrices = mesh->EvaluateSkinning(skeletonId);
+        if (matrices.empty()) continue;
+        const auto meshId = instance.ResolveRHIMeshId();
+        const auto bind = content::get_rhi_mesh_blas(meshId);
+        if (!bind) return false;
+        auto old = poses_.find(instance.entity_id);
+        if (old != poses_.end() && old->second->bind == bind && old->second->skeleton == skeletonId &&
+            std::equal(matrices.begin(), matrices.end(), old->second->matrices.begin(), old->second->matrices.end())) {
+            sampled_poses_.emplace(instance.entity_id, old->second);
+            continue;
+        }
+        const auto asset = content::acquire_rhi_mesh_asset(meshId);
+        const auto* skeleton = prism::animation::get_skeleton(skeletonId);
+        if (!asset || !skeleton || !prism::animation::skin_matches_mesh(*skeleton, asset->num_vertices)) return false;
+        auto pose = std::make_shared<SkinPose>();
+        pose->bind = bind;
+        pose->skeleton = skeletonId;
+        pose->matrices.assign(matrices.begin(), matrices.end());
+        auto& positions = pose->positions;
+        positions.resize(3ull * asset->num_vertices);
+        if (asset->position_buffer.size() != positions.size() * sizeof(float)) return false;
+        std::memcpy(positions.data(), asset->position_buffer.data(), asset->position_buffer.size());
+        prism::animation::skin_vertices_cpu(*skeleton, skeleton->skin.data(), positions.data(),
+            asset->num_vertices, pose->matrices.data(), positions.data(), nullptr);
+        pose->mesh = ray_geometry::RefitMeshPose(*bind, *asset, positions);
+        if (!pose->mesh) return false;
+        const auto& root = pose->mesh->nodes[0];
+        const math::v3 low{root.lo[0], root.lo[1], root.lo[2]};
+        const math::v3 high{root.hi[0], root.hi[1], root.hi[2]};
+        pose->center = (low + high) * .5f;
+        pose->extent = (high - low) * .5f;
+        sampled_poses_.emplace(instance.entity_id, std::move(pose));
+    }
+    return true;
+}
+
+void RenderSceneSnapshot::PublishSkinning() {
+    if (poses_ != sampled_poses_) {
+        ++pose_revision_;
+        poses_.swap(sampled_poses_);
+    }
+    sampled_poses_.clear();
+}
+
 bool RenderSceneSnapshot::NeedsFullRebuild(const RenderScene& scene, u64 revision) const {
     auto& resources = nanite::NaniteResourceManager::Get();
     if (needs_full_rebuild_ || source_scene_id_ != scene.SceneIdentity() ||
@@ -278,6 +356,16 @@ bool RenderSceneSnapshot::Rebind(const RenderScene& scene, std::optional<u64> ex
         *missingGeometry = pendingGeometry;
         return false;
     }
+    if (track_skinning_ && !SampleSkinning({instances.data(), instances.size()})) return false;
+    if (!sampled_poses_.empty()) {
+        for (u32 i = 0; i < instances.size(); ++i) {
+            auto& instance = instances[i];
+            if (const auto* pose = FindPose(sampled_poses_, instance.entity_id)) {
+                UpdateBounds(instance, pose->center, pose->extent);
+                local_extents[i] = pose->extent;
+            }
+        }
+    }
 
     last_update_was_partial_ = false;
     changed_instances_.clear();
@@ -306,6 +394,7 @@ bool RenderSceneSnapshot::Rebind(const RenderScene& scene, std::optional<u64> ex
     source_revision_ = revision;
     resource_epoch_ = epoch;
     pending_geometry_count_ = pendingGeometry;
+    PublishSkinning();
     needs_full_rebuild_ = false;
 
     // [PassDebugView 排查] Rebind 完成摘要（实例/引用计数 + GPU 缓冲有效性）。
@@ -371,6 +460,7 @@ bool RenderSceneSnapshot::UpdateInstances(const RenderScene& scene,
     const auto proxies = scene.CopyProxies(&revision, &layoutRevision);
     if (expectedRevision && revision != *expectedRevision) return false;
     if (layoutRevision > source_revision_) return fullRebind();
+    std::optional<nanite::NaniteResourceManager::GeometryView> resource;
     for (const RenderProxy& proxy : proxies) {
         const cluster::component_cache* cache = cluster::get(proxy.meshId);
         if (!cache || !cache->exists) {
@@ -380,7 +470,11 @@ bool RenderSceneSnapshot::UpdateInstances(const RenderScene& scene,
         if (snapshotIndex >= instance_data_cpu_.size()) return fullRebind();
 
         const InstanceData& current = instance_data_cpu_[snapshotIndex];
-        const auto resource = resourceManager.GetOrCreateGeometryView(cache->geometry_content_id);
+        // Consecutive instances share the resolved asset. A late binding
+        // still gets polled, and the resource epoch is checked before commit.
+        if (!resource || !resource->asset_resolved || !resource->gpu_mesh ||
+            instance_data_cpu_[snapshotIndex - 1].geometry_id != cache->geometry_content_id)
+            resource = resourceManager.GetOrCreateGeometryView(cache->geometry_content_id);
         if (missingGeometry && (!resource || !resource->asset_resolved)) return fullRebind();
         const u32 clusterCount = resource ? resource->cluster_data.cluster_count : 0;
         if (resource && !resource->asset_resolved) ++pendingGeometry;
@@ -397,9 +491,10 @@ bool RenderSceneSnapshot::UpdateInstances(const RenderScene& scene,
         const bool transformChanged = std::memcmp(&current.world_matrix, &proxy.transform,
                                                    sizeof(proxy.transform)) != 0;
         if (transformChanged && !expectedRevision && !isDirty) return fullRebind();
-        if (transformChanged) {
+        const auto* pose = FindPose(sampled_poses_, current.entity_id);
+        if (transformChanged || pose != GetSkinPose(current.entity_id)) {
             InstanceData updated = current;
-            UpdateInstanceTransformAndBounds(updated, proxy, resource);
+            UpdateInstanceTransformAndBounds(updated, proxy, resource, pose);
             changedIndices.push_back(snapshotIndex);
             changedInstances.push_back(updated);
         }
@@ -435,8 +530,12 @@ bool RenderSceneSnapshot::UpdateInstances(const RenderScene& scene,
         first = end;
     }
     previous_pose_ = GetDepthIdentity();
-    for (u32 i = 0; i < changedInstances.size(); ++i)
+    for (u32 i = 0; i < changedInstances.size(); ++i) {
+        if (const auto* pose = FindPose(sampled_poses_, changedInstances[i].entity_id))
+            instance_local_extents_cpu_[changedIndices[i]] = pose->extent;
         std::swap(instance_data_cpu_[changedIndices[i]], changedInstances[i]);
+    }
+    PublishSkinning();
     previous_transforms_ = std::move(changedInstances);
     source_revision_ = revision;
     last_update_was_partial_ = motion_upload_ || !dirty_entities.empty();

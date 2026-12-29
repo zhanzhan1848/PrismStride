@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <cmath>
 #include <queue>
@@ -23,7 +24,7 @@ struct CoverageCardPlan {
 
 // Keep only a permutation, never an old card, owner or atlas location.
 // Motion often changes the priority of a small subset of the faces.
-class CoverageCardOrder {
+class CardIndexOrder {
 public:
     template<class Less>
     void Sort(std::vector<uint32_t>& order, Less less) {
@@ -44,8 +45,49 @@ public:
         }
         previous_ = order;
     }
+    const std::vector<uint32_t>& Indices() const { return previous_; }
 private:
     std::vector<uint32_t> previous_;
+};
+
+// In the rank-based policy the sequence of caps in priority order determines
+// every refinement and shelf coordinate. Equal caps can swap owners without
+// changing any rectangle. Store priority ordinals, never old pool indices.
+class CoverageCardOrder {
+public:
+    CardIndexOrder faces;
+
+    bool Reuse(std::span<const CoverageCardRequest> requests, std::span<const uint32_t> caps,
+               uint32_t atlas, uint32_t page, CoverageCardPlan& out) const {
+        if (atlas_ != atlas || page_ != page || caps_.size() != caps.size()) return false;
+        const auto& order = faces.Indices();
+        for (std::size_t rank = 0; rank < order.size(); ++rank)
+            if (caps_[rank] != caps[order[rank]]) return false;
+        out = layout_;
+        for (auto& placement : out.placements)
+            placement.pool_index = requests[order[placement.pool_index]].pool_index;
+        return true;
+    }
+
+    void Remember(std::span<const uint32_t> caps, std::span<const uint32_t> emitted,
+                  uint32_t atlas, uint32_t page, const CoverageCardPlan& plan) {
+        atlas_ = atlas;
+        page_ = page;
+        const auto& order = faces.Indices();
+        std::vector<uint32_t> rank(order.size());
+        caps_.resize(order.size());
+        for (uint32_t i = 0; i < order.size(); ++i) {
+            caps_[i] = caps[order[i]];
+            rank[order[i]] = i;
+        }
+        layout_ = plan;
+        for (std::size_t i = 0; i < emitted.size(); ++i)
+            layout_.placements[i].pool_index = rank[emitted[i]];
+    }
+private:
+    uint32_t atlas_ = 0, page_ = 0;
+    std::vector<uint32_t> caps_;
+    CoverageCardPlan layout_;
 };
 
 // Reserve one minimum page for EVERY candidate, then spend the remaining
@@ -60,20 +102,25 @@ inline bool PlanCoverageCards(std::span<const CoverageCardRequest> requests,
     if(page<32 || !std::has_single_bit(page) || !std::has_single_bit(atlas) || page>atlas ||
        requests.size()>max_cards || uint64_t(requests.size())*page*page>uint64_t(atlas)*atlas) return false;
     if(requests.empty()) return true;
-    std::vector<uint32_t> order(requests.size()), resolutions(requests.size(),page), caps(requests.size());
-    std::vector<uint32_t> ids;
-    ids.reserve(requests.size());
+    std::vector<uint32_t> order(requests.size()), caps(requests.size());
+    bool increasing = true;
     for(uint32_t i=0;i<requests.size();++i) {
         const auto& r=requests[i];
         volatile uint32_t bits=std::bit_cast<uint32_t>(r.projected_area);
         if((bits&0x7f800000u)==0x7f800000u || !(r.projected_area>0) || r.requested_resolution<page) return false;
         volatile uint32_t spanBits=std::bit_cast<uint32_t>(r.projected_span);
         if((spanBits&0x7f800000u)==0x7f800000u || r.projected_span<0) return false;
-        ids.push_back(r.pool_index); order[i]=i;
+        if (i && r.pool_index <= requests[i-1].pool_index) increasing = false;
+        order[i]=i;
         caps[i]=std::bit_floor(std::min(r.requested_resolution,atlas));
     }
-    if (!std::is_sorted(ids.begin(),ids.end())) std::sort(ids.begin(),ids.end());
-    if(std::adjacent_find(ids.begin(),ids.end())!=ids.end()) return false;
+    if (!increasing) {
+        std::vector<uint32_t> ids;
+        ids.reserve(requests.size());
+        for (const auto& r : requests) ids.push_back(r.pool_index);
+        std::sort(ids.begin(), ids.end());
+        if (std::adjacent_find(ids.begin(), ids.end()) != ids.end()) return false;
+    }
     // The unique pool index breaks every tie, even after reordering.
     auto lessPriority=[&](uint32_t a,uint32_t b) {
         if(requests[a].rank!=requests[b].rank) return requests[a].rank<requests[b].rank;
@@ -81,8 +128,11 @@ inline bool PlanCoverageCards(std::span<const CoverageCardRequest> requests,
             return requests[a].projected_area>requests[b].projected_area;
         return requests[a].pool_index<requests[b].pool_index;
     };
-    if (priority) priority->Sort(order, lessPriority);
-    else std::stable_sort(order.begin(), order.end(), lessPriority);
+    if (priority) {
+        priority->faces.Sort(order, lessPriority);
+        if (!density_refinement && priority->Reuse(requests, caps, atlas, page, out)) return true;
+    } else std::stable_sort(order.begin(), order.end(), lessPriority);
+    std::vector<uint32_t> resolutions(requests.size(),page);
     uint64_t remaining=uint64_t(atlas)*atlas-uint64_t(requests.size())*page*page;
     uint32_t maximum=*std::max_element(caps.begin(),caps.end());
     if(density_refinement) {
@@ -138,6 +188,7 @@ inline bool PlanCoverageCards(std::span<const CoverageCardRequest> requests,
     // Legacy fallback emit may append only below the packed rectangles.
     // Holes in earlier rows are owned by this grid, not the shelf cursor.
     out.cursor_x=0;out.row_height=0;
+    if (priority && !density_refinement) priority->Remember(caps, order, atlas, page, out);
     return true;
 }
 } // namespace prism::graphics::lumen

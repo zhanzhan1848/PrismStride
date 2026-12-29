@@ -167,6 +167,12 @@ namespace prism::animation_player
 		states().erase(static_cast<u64>(static_cast<id::id_type>(c.get_id())));
 	}
 
+	bool any()
+	{
+		const std::lock_guard lock{ state_mutex() };
+		return !states().empty();
+	}
+
 	bool exists(game_entity::entity_id id)
 	{
 		const std::lock_guard lock{ state_mutex() };

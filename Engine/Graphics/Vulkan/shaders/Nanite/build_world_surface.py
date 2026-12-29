@@ -48,7 +48,15 @@ fn shadow_mask_fs(in: VSOut) {
 """+(ROOT/"WorldSurfaceMaterial.wgsl").read_text(encoding="utf-8")
 
 
+def build_masked_visibility(destination, glslang="glslangValidator"):
+    for stage, entry in (("vert", "visibility_mask_vertex_shader"), ("frag", "visibility_mask_fragment_shader")):
+        subprocess.run([glslang, "--quiet", "-V", "--source-entrypoint", "main", "-e", entry,
+                        "-DPRIMAL_SURFACE_MATERIAL=1", ROOT / f"VisibilityBuffer.{stage}",
+                        "-o", destination / f"VisibilityBufferMasked.{stage}.spv"], check=True)
+
+
 if __name__ == "__main__":
+    build_masked_visibility(ROOT)
     with tempfile.TemporaryDirectory() as directory:
         variant = Path(directory) / "draw.wgsl"
         draw_source = (ROOT / "GPUDrivenDraw.wgsl").read_text(encoding="utf-8")

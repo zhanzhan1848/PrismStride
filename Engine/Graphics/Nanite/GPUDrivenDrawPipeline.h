@@ -513,8 +513,10 @@ public:
     u32 GetClusterMapEntryCount() const { return cluster_map_entry_count_; }
     u64 GetMeshletRevision() const { return meshlet_revision_; }
     std::span<const rhi::RHIMeshlet> GetVoxelizationMeshlets(const RenderSceneSnapshot& snapshot) const {
-        if (!batching_enabled_ || HasMergedSkinning() || instance_pose_ != snapshot.GetDepthIdentity() ||
+        if (!batching_enabled_ || instance_pose_ != snapshot.GetDepthIdentity() ||
             !GetCullingMeshletCount(snapshot) || cpu_meshlet_cache_.size() != total_meshlet_count_) return {};
+        for (const auto& range : skinned_vertex_ranges_)
+            if (!snapshot.GetSkinPose(range.entity)) return {};
         return {cpu_meshlet_cache_.data(), cpu_meshlet_cache_.size()};
     }
     std::span<const u32> GetClusterMeshletIndices() const {
@@ -616,6 +618,8 @@ private:
     rhi::ShaderHandle binning_shader_{ rhi::handles::INVALID_SHADER };
     rhi::ShaderHandle visibility_vs_{ rhi::handles::INVALID_SHADER };
     rhi::ShaderHandle visibility_fs_{ rhi::handles::INVALID_SHADER };
+    rhi::ShaderHandle visibility_mask_vs_{ rhi::handles::INVALID_SHADER };
+    rhi::ShaderHandle visibility_mask_fs_{ rhi::handles::INVALID_SHADER };
     rhi::ShaderHandle surface_fs_{ rhi::handles::INVALID_SHADER };
     rhi::ShaderHandle resolve_shader_{ rhi::handles::INVALID_SHADER };
     rhi::DescriptorSetLayoutHandle binning_descriptor_layout_{ rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT };
@@ -624,6 +628,8 @@ private:
 
     rhi::PipelineLayoutHandle visibility_pipeline_layout_{ rhi::handles::INVALID_PIPELINE_LAYOUT };
     rhi::PipelineHandle visibility_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::PipelineHandle visibility_mask_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    bool EnsureMaskedVisibilityPipeline();
 
     rhi::PipelineLayoutHandle draw_pipeline_layout_{ rhi::handles::INVALID_PIPELINE_LAYOUT };
     rhi::PipelineHandle draw_pipeline_{ rhi::handles::INVALID_PIPELINE };
@@ -698,7 +704,11 @@ private:
     // 变化时触发全局几何缓冲重建，晚注册实体不再缺 mesh
     u64 geometry_signature_{ 0 };
     std::array<u64, 4> instance_pose_{};
-    std::vector<std::pair<id::id_type, u32>> skinned_vertex_ranges_;
+    struct SkinnedRange {
+        id::id_type entity;
+        u32 first_vertex, first_meshlet, meshlets;
+    };
+    std::vector<SkinnedRange> skinned_vertex_ranges_;
     u64 meshlet_revision_{ 0 };
     bool ReplaceMergedInstances(const RenderSceneSnapshot& scene_snapshot);
     // 编辑器材质数组（GPUMaterialRegistry 未接入前的轻量路径）

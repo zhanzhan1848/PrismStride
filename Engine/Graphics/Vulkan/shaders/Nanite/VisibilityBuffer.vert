@@ -4,7 +4,7 @@
 // Mirrors Engine/Graphics/Dawn/shaders/Nanite/GPUDrivenDraw.wgsl:211-328 (Stage3 vertex shader).
 // Source fn is `main`; -e renames the SPIR-V entry point to `visibility_vertex_shader`.
 //
-// Bindings (8 total):
+// Bindings (8 opaque, 10 masked):
 //   0: UBO  DrawConstants
 //   1: SSBO Meshlet[]               meshlets (64B each: 4×uvec4)
 //   2: SSBO uint[]                  meshlet_vertices
@@ -13,6 +13,8 @@
 //   5: SSBO uint[]                  compact_cluster_ids (visible cluster list)
 //   6: SSBO uvec4[]                 cluster_map (global_meshlet_index, instance_index, material_id, _pad)
 //   7: SSBO InstanceData[]          instance_data (192B each)
+//   8: SSBO uint[]                  elements (masked vertex)
+//   9: SSBO uint[]                  material_words (masked fragment)
 
 // 64B Meshlet struct — matches C++ RHIMeshlet.
 struct Meshlet {
@@ -48,7 +50,7 @@ struct DrawConstants {
     uint view_width;
     uint view_height;
     uint meshlet_count;
-    uint _pad;
+    uint surface_word_count;
 };
 
 layout(set = 0, binding = 0) uniform ConstantsBlock {
@@ -83,6 +85,14 @@ layout(set = 0, binding = 7) readonly buffer InstanceDataBuffer {
     InstanceData instance_data[];
 } idb;
 
+#ifdef PRIMAL_SURFACE_MATERIAL
+layout(set = 0, binding = 8) readonly buffer ElementBuffer {
+    uint elements[];
+};
+layout(location = 4) out vec2 uv;
+layout(location = 5) flat out uint material_id;
+#endif
+
 layout(location = 0) out VSOut {
     vec4 position;
     float depth;
@@ -101,7 +111,6 @@ void main() {
     uvec4 cmap = cmb.cluster_map[global_cluster_id];
     uint global_meshlet_index = cmap.x;
     uint instance_index = cmap.y;
-    // uint material_id = cmap.z;  // unused in visibility pass
 
     InstanceData inst = idb.instance_data[instance_index];
     Meshlet meshlet = mb.meshlets[global_meshlet_index];
@@ -129,6 +138,12 @@ void main() {
     // Step 5: index into meshlet_vertices to get global position index.
     uint vert_offset = meshlet.header.x;
     uint vert_idx = mvb.meshlet_vertices[vert_offset + local_vertex_idx];
+
+#ifdef PRIMAL_SURFACE_MATERIAL
+    uint offset = vert_idx * 6u + 4u;
+    uv = vec2(uintBitsToFloat(elements[offset]), 1.0 - uintBitsToFloat(elements[offset + 1u]));
+    material_id = cmap.z;
+#endif
 
     // Step 6: pull position (tightly packed float[3]).
     vec3 pos = vec3(

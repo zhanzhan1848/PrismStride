@@ -60,6 +60,8 @@ inline bool BuildWorldSurfaceGeometry(const RenderSceneSnapshot& scene,
         const auto& emission = source->values.emission;
         const bool luminous = source->values.strength * *std::max_element(emission.begin(), emission.end()) >= 1.f;
         if (luminous && mesh.position_buffer.size() != size_t(mesh.num_vertices) * 12) return false;
+        const auto* pose = luminous ? scene.GetSkinPose(inst.entity_id) : nullptr;
+        if (pose && pose->positions.size() != size_t(mesh.num_vertices) * 3) return false;
         const size_t firstEmitter = emitters.size();
         float totalArea = 0.f;
         math::v3 triangle[3]{};
@@ -69,7 +71,8 @@ inline bool BuildWorldSurfaceGeometry(const RenderSceneSnapshot& scene,
             if (vertex >= mesh.num_vertices) return false;
             if (luminous) {
                 float xyz[3];
-                std::memcpy(xyz, mesh.position_buffer.data() + size_t(vertex) * 12, sizeof(xyz));
+                if (pose) std::copy_n(pose->positions.data() + size_t(vertex) * 3, 3, xyz);
+                else std::memcpy(xyz, mesh.position_buffer.data() + size_t(vertex) * 12, sizeof(xyz));
                 triangle[k%3] = rhi::math::TransformPoint(inst.world_matrix,{xyz[0],xyz[1],xyz[2]});
                 if (k%3 == 2) {
                     const auto e1 = triangle[1] - triangle[0];

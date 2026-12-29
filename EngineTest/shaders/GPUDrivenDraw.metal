@@ -581,3 +581,62 @@ fragment GBufferSurfaceOutput gpu_driven_surface_fragment_shader(
 
     return out;
 }
+
+// Stage 2 uses the same SMAT opacity source as the GBuffer. Keep this
+// variant here so both passes use gdSurfaceCovered and the same UV layout.
+struct VisibilityMaskConstants {
+    float4x4 view_matrix;
+    float4x4 proj_matrix;
+    float4x4 world_matrix;
+    uint view_width, view_height, meshlet_count, surface_word_count;
+};
+
+struct VisibilityMaskOut {
+    float4 position [[position]];
+    float2 uv;
+    uint materialID [[flat]];
+    uint packedID [[flat]];
+};
+
+vertex VisibilityMaskOut visibility_mask_vertex_shader(
+    constant VisibilityMaskConstants& camera [[buffer(0)]],
+    device const Meshlet* meshlets [[buffer(1)]],
+    device const uint* vertices [[buffer(2)]],
+    device const uchar* triangles [[buffer(3)]],
+    device const packed_float3* positions [[buffer(4)]],
+    device const uint* visible [[buffer(5)]],
+    device const ClusterMap* clusters [[buffer(6)]],
+    device const InstanceData* instances [[buffer(7)]],
+    device const VertexElement* elements [[buffer(8)]],
+    uint vid [[vertex_id]], uint iid [[instance_id]])
+{
+    VisibilityMaskOut out{};
+    uint cluster = visible[iid];
+    ClusterMap map = clusters[cluster];
+    Meshlet meshlet = meshlets[map.globalMeshletIndex];
+    if (vid >= meshlet.triangle_count * 3u) {
+        out.position = float4(2.0f, 2.0f, 2.0f, 1.0f);
+        return out;
+    }
+    uint index = vertices[meshlet.vertex_offset + triangles[meshlet.triangle_offset + vid]];
+    float4 world = instances[map.instanceIndex].world_matrix * float4(float3(positions[index]), 1.0f);
+    out.position = camera.proj_matrix * (camera.view_matrix * world);
+    out.uv = float2(elements[index].uv.x, 1.0f - elements[index].uv.y);
+    out.materialID = map.materialID;
+    out.packedID = (cluster << 8u) | (vid / 3u + 1u);
+    return out;
+}
+
+fragment uint visibility_mask_fragment_shader(
+    VisibilityMaskOut in [[stage_in]],
+    constant VisibilityMaskConstants& camera [[buffer(0)]],
+    device const uint* words [[buffer(9)]])
+{
+    uint record = gdSurfaceRecord(words, camera.surface_word_count, in.materialID);
+    if (record != 0u) {
+        uint base = in.materialID * 12u;
+        float2 scale = float2(as_type<float>(words[base + 9u]), as_type<float>(words[base + 10u]));
+        if (!gdSurfaceCovered(words, record, in.uv * scale)) discard_fragment();
+    }
+    return in.packedID;
+}

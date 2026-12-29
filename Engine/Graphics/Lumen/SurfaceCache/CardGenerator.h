@@ -67,12 +67,7 @@ public:
         if(coverage_packing_default_!=enabled) {coverage_packing_default_=enabled;allocation_dirty_=true;}
     }
     bool BindGeometryIdentity(u32 instance_id,u64 digest) {
-        // Snapshot registrations normally arrive in dense instance order.
-        // Sparse or repeated IDs retain the original first-match behavior.
-        auto it = dense_instance_ids_
-            ? meshes_.begin() + std::min<size_t>(instance_id, meshes_.size())
-            : std::find_if(meshes_.begin(), meshes_.end(),
-                           [instance_id](const auto& m) { return m.instance_id == instance_id; });
+        const auto it = FindRegistration(instance_id);
         if (it == meshes_.end() || (it->geometry_digest && it->geometry_digest != digest)) return false;
         it->geometry_digest = digest;
         return true;
@@ -144,6 +139,15 @@ public:
     uint32_t GetStaticCardCount() const { return static_card_count_; }
 
 private:
+    std::vector<MeshInstanceInfo>::iterator FindRegistration(u32 instance_id) {
+        // Snapshot registrations normally arrive in dense instance order.
+        // Sparse or repeated IDs retain the original first-match behavior.
+        return dense_instance_ids_
+            ? meshes_.begin() + std::min<size_t>(instance_id, meshes_.size())
+            : std::find_if(meshes_.begin(), meshes_.end(),
+                           [instance_id](const auto& m) { return m.instance_id == instance_id; });
+    }
+    bool PublishAllocation();
     bool EnsureBaseBuffers();
     bool UploadToGPU();
     void BuildCardGrid(std::vector<u32>& offsets_buf, std::vector<u32>& flat_cards) const;
@@ -156,7 +160,13 @@ private:
 
     std::vector<MeshInstanceInfo> meshes_;
     bool dense_instance_ids_{true};
+    bool packed_boxes_ = false;
+    // Indices into the last full box plan, never GPU handles or page owners.
+    struct BoxRanks { u32 lookup; u32 faces[6]; };
+    std::vector<BoxRanks> box_ranks_;
+    std::vector<u32> ordered_faces_, changed_boxes_;
     CoverageCardOrder fallback_order_;
+    CardIndexOrder volume_order_;
     std::vector<SurfaceCacheCard> baked_cards_pool_;
     // [P2] pool 卡片的离线局部帧 + 页卡序号（合成引用的来源）。
     struct BakedLocal { math::v3 center; math::v3 extent; uint32_t page_card; uint32_t axis_direction; };

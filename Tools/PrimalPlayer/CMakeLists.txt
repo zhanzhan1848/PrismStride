@@ -111,6 +111,7 @@ if(ENABLE_VULKAN AND NOT CMAKE_CROSSCOMPILING)
                 "${vk_shader_dir}/Nanite/GPUDrivenDraw.wgsl" "${vk_shader_dir}/Nanite/EditorTextureCopy.wgsl"
                 "${CMAKE_SOURCE_DIR}/Engine/Graphics/Dawn/shaders/Nanite/ShadowDepth.wgsl"
                 "${vk_shader_dir}/Nanite/build_world_surface.py" "${vk_shader_dir}/Nanite/WorldSurfaceMaterial.wgsl"
+                "${vk_shader_dir}/Nanite/VisibilityBuffer.vert" "${vk_shader_dir}/Nanite/VisibilityBuffer.frag"
                 "${vk_shader_dir}/Nanite/CardCapture.frag" "${vk_shader_dir}/Nanite/WorldSurfaceMaterial.glsl"
                 "${vk_shader_dir}/Forward/DeferredLighting.frag" "${vk_shader_dir}/Lumen/SurfaceCacheLightEval.comp"
                 "${vk_shader_dir}/Forward/ScreenSunAudit.glsl"

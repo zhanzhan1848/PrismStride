@@ -28,8 +28,9 @@ struct alignas(16) BounceView {
     u32 counts[4];
     math::m4x4 forward[16];
     math::v4 poses[16];
+    math::v4 motion_lo, motion_hi;
 };
-static_assert(sizeof(BounceView) == 96 + 16 * 80);
+static_assert(sizeof(BounceView) == 96 + 16 * 80 + 32);
 }
 
 bool WorldBounceReference::Initialize(RHIDeviceBase& device, ShaderHandle shader, u32 width, u32 height, u32 samples,
@@ -332,6 +333,25 @@ void WorldBounceReference::AddPass(RenderGraph& graph, FusionInputs& fusion,
                 const u32 index = frame % 16;
                 auto& phase = phases_[index];
                 const u64 captureRevision = *cache.material_capture_revision;
+                // Every fine-field lane prunes its own 16 records before
+                // reconstruction. Skipped epochs and full recaptures stay cold.
+                if (fine_field_ && motion_epoch_ == lights.scene_epoch &&
+                    cache.motion && cache.motion->previous_capture) {
+                    const auto& change = *cache.motion;
+                    for (auto& h : phases_) {
+                        if (!h.valid) continue;
+                        const bool moved = h.scene_epoch + 1 == motion_epoch_ &&
+                            h.capture_revision == change.previous_capture;
+                        // Newly uncovered pages may take several capture batches.
+                        const bool filled = h.scene_epoch == motion_epoch_ &&
+                            h.capture_revision >= change.previous_capture && h.capture_revision < captureRevision;
+                        if (!moved && !filled) continue;
+                        view.motion_lo = {change.lo.x, change.lo.y, change.lo.z, 1.f};
+                        view.motion_hi = {change.hi.x, change.hi.y, change.hi.z, 0.f};
+                        h.scene_epoch = motion_epoch_;
+                        h.capture_revision = captureRevision;
+                    }
+                }
                 const bool same = phase.valid && phase.scene_epoch == lights.scene_epoch &&
                     phase.capture_revision == captureRevision && phase.material == lights.immutable_material &&
                     phase.sky == lights.diffuse_sky &&
@@ -350,7 +370,11 @@ void WorldBounceReference::AddPass(RenderGraph& graph, FusionInputs& fusion,
                     }
                 }
             }
-            device_->UpdateBufferData(slot.uniform,&view,sizeof(view),0);
+            if (!device_->UpdateBufferData(slot.uniform,&view,sizeof(view),0)) {
+                Invalidate();
+                ctx.Fail();
+                return;
+            }
             auto* cmd = ctx.cmdBuffer;
             if (device_->GetPlatform() == RHIPlatform::D3D12) {
                 ResourceBarrier uavBarriers[2]{};

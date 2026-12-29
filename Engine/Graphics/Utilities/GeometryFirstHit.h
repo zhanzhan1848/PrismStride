@@ -1,6 +1,7 @@
 #pragma once
 #include "BVH.hpp"
 #include "Graphics/RHI/Core/RHIMeshAsset.h"
+#include <functional>
 #include <span>
 #include <memory>
 #include <vector>
@@ -15,10 +16,17 @@ struct MeshBLAS {
 };
 // Reject malformed/nonfinite geometry before calling the existing CPU builder.
 std::shared_ptr<const MeshBLAS> BuildMeshBLAS(const rhi::RHIMeshAsset& mesh);
+// Preserve primitive IDs and the bind mesh's packed topology. Positions
+// are in mesh space, with three tightly packed floats per vertex.
+std::shared_ptr<const MeshBLAS> RefitMeshPose(const MeshBLAS& bind, const rhi::RHIMeshAsset& asset,
+                                             std::span<const f32> positions);
 struct InstanceInput {
     std::shared_ptr<const MeshBLAS> mesh;
     math::m4x4 world;
     u32 instance_id;
+    // Posed instances use the immutable bind mesh for topology identity and
+    // a private, refitted copy for the current pose.
+    std::shared_ptr<const MeshBLAS> bind_mesh{};
 };
 struct Instance {
     float inverse_rows[3][4]{};
@@ -35,12 +43,21 @@ struct SceneBVH {
     // identities and input order match. Full builds remain the reference.
     bool BuildMoving(std::span<const InstanceInput> inputs, bool& reusedMeshes, bool allowRefit = false);
     u32 RefittedLeaves() const { return refitted_leaves_; }
+    // In input order. A new layout invalidates the complete prefix.
+    u32 UnchangedPrefix() const { return unchanged_prefix_; }
+    struct PoseRange {
+        u32 root, nodes, first, triangles;
+        u64 digest;
+    };
+    std::span<const PoseRange> PoseRanges() const { return pose_ranges_; }
 private:
     struct PackedSource {
         std::weak_ptr<const MeshBLAS> mesh;
         u32 instance, root;
+        u32 pose_range{~0u};
     };
     std::vector<PackedSource> sources_;
+    std::vector<PoseRange> pose_ranges_;
     struct MotionLeaf {
         math::m4x4 world;
         u32 node;
@@ -48,11 +65,20 @@ private:
     std::vector<MotionLeaf> leaves_; // indexed before partitioning, not by entity ID
     std::vector<u32> parents_;
     u32 refitted_leaves_{};
+    u32 unchanged_prefix_{};
     void RefitBounds(u32 node, const Node& bounds);
     bool BuildInternal(std::span<const InstanceInput> inputs, bool* reusedMeshes, bool allowRefit);
 };
-struct Hit { float t{}, u{}, v{}; u32 instance_id{~0u}, triangle_id{~0u}; u64 geometry_digest{}; };
-// 0 = segment miss, 1 = nearest opaque two-sided triangle, -1 = invalid/overflow.
+struct Hit {
+    float t{}, u{}, v{};
+    u32 instance_id{~0u}, triangle_id{~0u};
+    bool front_facing{}; // World winding for a scene trace, including mirrored instances.
+    u64 geometry_digest{};
+};
+// Coverage uses the source primitive and barycentrics. Return 1 for a covered
+// texel, 0 to continue through a cutout, -1 for unavailable surface data.
+using HitCoverage = std::function<int(const Hit&)>;
+// 0 = segment miss, 1 = nearest covered two-sided triangle, -1 = unknown.
 int Trace(const SceneBVH&, const float origin[3], const float direction[3],
-          float tmin, float tmax, Hit&);
+          float tmin, float tmax, Hit&, const HitCoverage& coverage = {});
 }

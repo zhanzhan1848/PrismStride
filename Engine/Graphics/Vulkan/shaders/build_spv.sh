@@ -166,6 +166,9 @@ freshness_candidates_for_spv() {
         IBL_SpecularPrefilter.spv)
             printf '%s\n' "$DEST_DIR/IBL_SpecularPrefilter.comp"
             ;;
+        Nanite/VisibilityBufferMasked.vert.spv|Nanite/VisibilityBufferMasked.frag.spv)
+            printf '%s\n' "$DEST_DIR/Nanite/VisibilityBuffer.${stem##*.}" "$DEST_DIR/Nanite/build_world_surface.py"
+            ;;
         Nanite/VisibilityBuffer.spv)
             printf '%s\n' "$DEST_DIR/Nanite/VisibilityBuffer.vert" "$DEST_DIR/Nanite/VisibilityBuffer.frag"
             ;;

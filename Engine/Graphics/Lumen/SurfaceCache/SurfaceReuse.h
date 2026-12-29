@@ -17,6 +17,7 @@ struct SurfaceReuseSnapshot {
     std::vector<SurfaceReuseOwner> owners;
     std::vector<SurfaceCacheCard> cards;
     std::array<u64, 5> bindings{};
+    u64 geometry_signature{};
 };
 
 inline bool CanRetainSurfaceCard(const SurfaceReuseSnapshot& previous,
@@ -24,7 +25,8 @@ inline bool CanRetainSurfaceCard(const SurfaceReuseSnapshot& previous,
     // GetDepthIdentity()[1] advances when any object moves. Check the actual
     // owner of this card instead, including its full entity generation.
     if (!now.scene[0] || previous.scene[0] != now.scene[0] ||
-        previous.scene[2] != now.scene[2] || previous.scene[3] != now.scene[3] || previous.bindings != now.bindings ||
+        previous.scene[2] != now.scene[2] || previous.geometry_signature != now.geometry_signature ||
+        (!now.geometry_signature && previous.scene[3] != now.scene[3]) || previous.bindings != now.bindings ||
         index >= previous.cards.size() || index >= now.cards.size()) return false;
     const auto& card = now.cards[index];
     const u32 owner = card.mesh_instance_id;

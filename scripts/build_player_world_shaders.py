@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 VK = ROOT / 'Engine/Graphics/Vulkan/shaders'
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(VK / 'Nanite'))
-from build_world_surface import surface_fragment, masked_shadow
+from build_world_surface import surface_fragment, masked_shadow, build_masked_visibility
 from build_builtin_scene_shaders import build_vulkan_multilight
 from build_vulkan_tangent_frame_spv import HELPER as unpack_tangent, replace_once
 
@@ -122,6 +122,7 @@ def main():
     shadow = (ROOT / 'Engine/Graphics/Dawn/shaders/Nanite/ShadowDepth.wgsl').read_text(encoding='utf-8')
     masked.write_text(masked_shadow(shadow), encoding='utf-8')
     subprocess.run([args.naga, masked, out / 'Nanite/ShadowDepthMasked.spv'], check=True)
+    build_masked_visibility(out / 'Nanite', args.glslang)
     card = VK / 'Nanite/CardCapture.frag'
     subprocess.run([args.glslang, '--quiet', '-V', '-DPRIMAL_SURFACE_MATERIAL=1', card, '-o',
                     out / 'Nanite/CardCapture_surface.frag.spv'], check=True)

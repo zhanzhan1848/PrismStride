@@ -226,25 +226,27 @@ fn voxelize_sdf(@builtin(global_invocation_id) local_tid: vec3<u32>) {
         let cell = tile.x + axis * (tile.y + axis * tile.z);
         var cursor = voxel_tiles[cell];
         var end = voxel_tiles[cell + 1u];
-        let base = 4u * (tid.x + resolution.x * (tid.y + resolution.y * tid.z));
+        let base = 6u * (tid.x + resolution.x * (tid.y + resolution.y * tid.z));
         var build_pair = cascade.tiles.z == 1u;
         var static_start = 0xffffffffu;
         var moving_dist = 1.0e6;
         var second_dist = 1.0e6;
+        var third_dist = 1.0e6;
         var winner = 0xffffffffu;
         var runner_up = 0xffffffffu;
+        var third = 0xffffffffu;
         if (cascade.tiles.z == 2u) {
             // Remove the moving instance's old contribution, even for an empty tile.
-            let other = select(0u, 1u, voxel_pairs[base + 2u] == cascade.tiles.w);
+            let other = select(0u, 1u, voxel_pairs[base + 3u] == cascade.tiles.w);
             min_dist = bitcast<f32>(voxel_pairs[base + other]);
         } else if (cascade.tiles.z == 3u) {
             let moving_end = voxel_tiles[cursor];
             static_start = moving_end;
             cursor += 1u;
             // The first unchanged contributor is the exact static minimum.
-            // If both moved, the complete run list is still needed.
-            for (var k = 0u; k < 2u; k++) {
-                let owner = voxel_pairs[base + 2u + k];
+            // If all moved, the complete run list is still needed.
+            for (var k = 0u; k < 3u; k++) {
+                let owner = voxel_pairs[base + 3u + k];
                 if (owner < num_instances && (voxel_tiles[cascade.tiles.w + owner / 32u] & (1u << (owner % 32u))) != 0u) { continue; }
                 min_dist = bitcast<f32>(voxel_pairs[base + k]);
                 end = moving_end;
@@ -253,19 +255,21 @@ fn voxelize_sdf(@builtin(global_invocation_id) local_tid: vec3<u32>) {
         }
         while (cursor < end) {
             if (cursor == static_start) {
-                // Both cached owners moved. Repair this voxel from only the
+                // All cached owners moved. Repair this voxel from only the
                 // static suffix. The mover set cannot shrink until a full build.
                 moving_dist = min_dist;
                 min_dist = 1.0e6;
                 build_pair = true;
             }
-            if (select(min_dist, second_dist, build_pair) <= 0.0) { break; }
+            if (select(min_dist, third_dist, build_pair) <= 0.0) { break; }
             let i = voxel_tiles[cursor];
             let count = voxel_tiles[cursor + 1u];
             let best = select(min_dist, 1.0e6, build_pair);
             let dist = instance_distance(i, voxel_pos, voxel_size, best, true, cursor + 2u, count);
             // Each instance contributes one run. Ties must survive removal of the winner.
-            if (build_pair) {
+            if (build_pair && dist < third_dist) {
+                third_dist = max(second_dist, dist);
+                third = select(i, runner_up, dist < second_dist);
                 if (dist < second_dist) {
                     let first = dist < min_dist;
                     second_dist = select(dist, min_dist, first);
@@ -279,8 +283,10 @@ fn voxelize_sdf(@builtin(global_invocation_id) local_tid: vec3<u32>) {
         if (build_pair) {
             voxel_pairs[base] = bitcast<u32>(min_dist);
             voxel_pairs[base + 1u] = bitcast<u32>(second_dist);
-            voxel_pairs[base + 2u] = winner;
-            voxel_pairs[base + 3u] = runner_up;
+            voxel_pairs[base + 2u] = bitcast<u32>(third_dist);
+            voxel_pairs[base + 3u] = winner;
+            voxel_pairs[base + 4u] = runner_up;
+            voxel_pairs[base + 5u] = third;
         }
         min_dist = min(min_dist, moving_dist);
     }

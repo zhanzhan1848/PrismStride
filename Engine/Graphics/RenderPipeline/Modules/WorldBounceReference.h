@@ -17,7 +17,8 @@ public:
                     u32 spacing, rhi::ShaderHandle reconstructShader);
     bool ReusesStaticInputs() const { return IsEnabled() && reuse_; }
     bool Resize(u32 width, u32 height);
-    void Invalidate() { for (auto& phase : phases_) phase.valid = false; }
+    void Invalidate() { for (auto& phase : phases_) phase.valid = false; motion_epoch_ = 0; }
+    void SetMotionEpoch(u64 epoch) { motion_epoch_ = epoch; }
     void Shutdown(rhi::RHIDeviceBase& device);
     bool IsEnabled() const { return pipeline_ != rhi::handles::INVALID_PIPELINE; }
     void AddPass(rendergraph::RenderGraph& graph, FusionInputs& fusion,
@@ -56,6 +57,7 @@ private:
         bool valid{};
     };
     Phase phases_[16]{};
+    u64 motion_epoch_{};
     math::m4x4 previous_camera_{};
     bool have_camera_{};
     rhi::ResourceHandle cache_buffer_{rhi::handles::INVALID_RESOURCE};

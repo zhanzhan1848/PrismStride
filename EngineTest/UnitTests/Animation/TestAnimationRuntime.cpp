@@ -11,6 +11,8 @@
 // 求值 oracle 独立于引擎实现（直接 TRS 数学），与 ContentTools 测试夹具
 // 同一逻辑模型但代码独立——跨实现一致性本身就是门禁。
 #include "Animation/AnimationRuntime.h"
+#include "Graphics/Utilities/GeometryFirstHit.h"
+#include "Graphics/RHI/Core/RHIMath.h"
 #include "Components/Entity.h"
 #include "Components/AnimationPlayer.h"
 #include "EngineAPI/GameEntity_impl.h"
@@ -247,13 +249,56 @@ int main()
 		// 槽 → 源顶点（raw_indices 序：0,1,2,1,3,2,2,3,4,3,5,4 → 源 0,1,2,1,3,2,...）
 		static const u32 kSlotSource[kVertexCount]{ 0,1,2,3,4,5,0,1,2,3,4,5 };
 
-		std::vector<f32> skinned(kVertexCount * 3);
+        // A fixed entity root with a rotating limb. The other two instances
+        // share the immutable asset and must not enter the dynamic range.
+        using namespace graphics::ray_geometry;
+        graphics::rhi::RHIMeshAsset bar{};
+        const u16 indices[]{0, 2, 6, 6, 2, 8, 2, 4, 8, 8, 4, 10};
+        bar.num_vertices = kVertexCount;
+        bar.num_indices = 12;
+        bar.index_size = sizeof(u16);
+        bar.position_buffer.resize(sizeof(kPositions));
+        bar.index_buffer.resize(sizeof(indices));
+        std::memcpy(bar.position_buffer.data(), kPositions, sizeof(kPositions));
+        std::memcpy(bar.index_buffer.data(), indices, sizeof(indices));
+        const auto bind = BuildMeshBLAS(bar);
+        REQUIRE_CONT(bind);
+        const auto fixed = graphics::rhi::math::MatrixIdentity();
+        auto behind = fixed;
+        math::set_elem(behind, 3, 2, 5);
+        SceneBVH moving;
+        std::vector<f32> skinned(kVertexCount * 3);
 		for (double t : { 0.0, 0.5, 1.0, 1.5, 2.0 })
 		{
 			evaluate_skinning_matrices(skeleton, clips[0], (f32)t, matrices.data());
 			skin_vertices_cpu(skeleton, skeleton.skin.data(), kPositions, kVertexCount,
-				matrices.data(), skinned.data(), nullptr);
-			for (u32 v{ 0 }; v < kVertexCount; ++v)
+                matrices.data(), skinned.data(), nullptr);
+            const auto posed = RefitMeshPose(*bind, bar, skinned);
+            REQUIRE_CONT(posed);
+            InstanceInput instances[]{{bind, behind, 10}, {posed, fixed, 11, bind}, {bind, behind, 12}};
+            bool reused{};
+            REQUIRE_CONT(moving.BuildMoving(instances, reused, true));
+            CHECK(reused == (t != 0) && moving.RefittedLeaves() == (t != 0 ? 1u : 0u) &&
+                  moving.PoseRanges().size() == 1 && moving.triangles.size() == 8,
+                  "one private pose range with the static BLAS retained");
+            auto fresh = bar;
+            std::memcpy(fresh.position_buffer.data(), skinned.data(), fresh.position_buffer.size());
+            instances[1].mesh = BuildMeshBLAS(fresh);
+            SceneBVH full;
+            REQUIRE_CONT(full.Build(instances));
+            const float direction[]{0, 0, 1};
+            for (const float y : {0.f, 1.f}) {
+                const float origin[]{1.7f - y, y, -1};
+                Hit live{}, truth{};
+                const int a = Trace(moving, origin, direction, 0, 2, live);
+                const int b = Trace(full, origin, direction, 0, 2, truth);
+                CHECK(a == b && a >= 0 && live.instance_id == truth.instance_id &&
+                      live.triangle_id == truth.triangle_id && std::abs(live.t - truth.t) < 1e-5f,
+                      "posed blocker matches rebuilt triangles at old and new locations");
+                if (t == 0 || t == 1 || t == 2)
+                    CHECK(a == (y == (t == 1 ? 1.f : 0.f)), "tip vacates the old location and returns");
+            }
+            for (u32 v{ 0 }; v < kVertexCount; ++v)
 			{
 				double expect[3];
 				const double op[3]{ kPositions[v * 3 + 0], kPositions[v * 3 + 1], kPositions[v * 3 + 2] };

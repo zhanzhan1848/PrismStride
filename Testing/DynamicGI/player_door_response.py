@@ -40,21 +40,23 @@ def read_events(log):
     return events
 
 
-def capture(player, root, output, backend='vulkan'):
+def capture(player, root, output, backend='vulkan', *, witness=False):
     output.mkdir(parents=True)
     world = root/'offscreen-world'
     save(output/'package-sha256.json', {path.relative_to(world).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
                                        for path in sorted(world.rglob('*')) if path.is_file()})
+    passes = 'DeferredLighting,FusionIndirect' + (',WorldBounce.Work' if witness else '')
     env = capture_environment(output, 256, 64, ','.join(map(str, range(1, END+1))),
-                              'DeferredLighting,FusionIndirect', [r+'@956,536,8,8' for r in (DIRECT, INDIRECT)])
+                              passes, [r+'@956,536,8,8' for r in (DIRECT, INDIRECT)])
+    record = ['--record', output/'final', '--record-every', '10'] if witness else []
     with (output/'player.log').open('w') as log:
         subprocess.run([player, '--world', world/'project.primalworld', '--backend', backend,
                         '--world-gi', '--offscreen', '--debug', '--width', '1920', '--height', '1080',
-                        '--dryrun', str(END), '--clock-trace', output/'clock.csv'],
+                        '--dryrun', str(END), '--clock-trace', output/'clock.csv', *record],
                        env=env, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=360)
 
 
-def analyze(output, backend='vulkan'):
+def read_response(output, backend):
     log = (output/'player.log').read_text(errors='replace')
     if backend == 'vulkan':
         if ('Initialized with validation layers enabled.' not in log or '[Vulkan validation] ERROR:' in log
@@ -98,6 +100,12 @@ def analyze(output, backend='vulkan'):
                 raise ValueError(f'Incorrect receiver footprint {item}')
             texels = struct.iter_unpack('<4e', (folder/item['file']).read_bytes())
             peaks[f][key] = max(abs(channel) for texel in texels for channel in texel[:3])
+    return events, step_frames, direct, indirect, peaks
+
+
+def analyze(output, backend='vulkan'):
+    events, step_frames, direct, indirect, peaks = read_response(output, backend)
+    frames = range(1, END+1)
     open_boxes = [b for b in BOXES if b[0] != 'door']
     opened = reference(open_boxes, 96, True)['corner']
     closed = reference(BOXES, 96, True)['corner']

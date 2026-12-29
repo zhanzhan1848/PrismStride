@@ -8,6 +8,8 @@
 #include <array>
 #include <mutex>
 #include <optional>
+#include <memory>
+#include <unordered_map>
 #include <span>
 #include <vector>
 
@@ -19,6 +21,17 @@ namespace prism::graphics {
 
 class RenderScene;
 struct RenderProxy;
+namespace ray_geometry { struct MeshBLAS; }
+
+// Sample once per snapshot. Merged drawing and first-hit geometry must use
+// the same joint matrices, even when the entity transform does not change.
+struct SkinPose {
+    id::id_type skeleton{};
+    std::vector<f32> matrices;
+    std::vector<f32> positions;
+    std::shared_ptr<const ray_geometry::MeshBLAS> bind, mesh;
+    math::v3 center{}, extent{};
+};
 
 // GPU memory layout: 192 bytes total, 16-byte aligned for optimal GPU access
 struct InstanceData {
@@ -75,6 +88,9 @@ public:
     // The world pipeline samples a revision, not an ECS dirty list. Extract
     // changed rows from that exact revision or rebind if the layout changed.
     bool RefreshTransforms(const RenderScene& scene, u64 expectedRevision, u32* missingGeometry = nullptr);
+    bool PollSkinning(bool enabled);
+    const SkinPose* GetSkinPose(id::id_type entity) const { return FindPose(poses_, entity); }
+    u64 PoseRevision() const { return pose_revision_; }
     struct InstanceRange { u32 first, count; };
     std::span<const InstanceRange> ChangedInstances() const { return changed_instances_; }
     // An incremental consumer needs both footprints, including the one vacated.
@@ -92,7 +108,7 @@ public:
     u64 GetGeometrySignature() const { return geometry_signature_; }
     // A transform-only edit can keep the mesh map while changing occluder depth.
     std::array<u64, 4> GetDepthIdentity() const {
-        return {source_scene_id_, source_revision_, resource_epoch_, geometry_signature_};
+        return {source_scene_id_, source_revision_, resource_epoch_, geometry_signature_ ^ pose_revision_};
     }
     // A pending one-cluster placeholder must not qualify as real draw data.
     bool HasPendingGeometry() const { return pending_geometry_count_ != 0; }
@@ -133,6 +149,16 @@ private:
     u64 source_scene_id_{};
     u64 source_revision_{};
     u64 resource_epoch_{};
+    u64 pose_revision_{};
+    bool track_skinning_{};
+    using PoseMap = std::unordered_map<id::id_type, std::shared_ptr<const SkinPose>>;
+    PoseMap poses_, sampled_poses_;
+    static const SkinPose* FindPose(const PoseMap& poses, id::id_type entity) {
+        const auto it = poses.find(entity);
+        return it == poses.end() ? nullptr : it->second.get();
+    }
+    bool SampleSkinning(std::span<const InstanceData> instances);
+    void PublishSkinning();
     u32 pending_geometry_count_{};
     bool last_update_was_partial_{};
     std::vector<InstanceRange> changed_instances_;

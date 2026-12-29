@@ -363,6 +363,9 @@ bool SurfaceCachePass::PrepareSurfacePages(const RenderSceneSnapshot& scene, u32
     auto& draw = nanite::GPUDrivenDrawPipeline::Get();
     auto& current = pending_surface_;
     current.scene = scene.GetDepthIdentity();
+    // Pose is tracked in the depth identity, but only the skinned owners
+    // below have to forfeit static material pages for a pose-only edit.
+    current.geometry_signature = scene.GetGeometrySignature();
     current.bindings = {draw.GetMaterialDataBuffer(), draw.GetAlbedoTextureArray(),
                         draw.GetNormalTextureArray(), draw.GetORMTextureArray(), draw.GetTextureSampler()};
     current.cards = card_generator_.GetCards();
@@ -375,6 +378,26 @@ bool SurfaceCachePass::PrepareSurfacePages(const RenderSceneSnapshot& scene, u32
     auto& pages = reset_pages_[slot];
     const auto& completed = device_->FrameSlotCompletions();
     if (!atlas_seeded_ || retained_surface_.cards.empty() || !completed.CanReuse(slot, pages.serial)) return false;
+    // A partially preserved atlas can still relocate an unchanged owner's
+    // cards. Include such owners as well as the two poses of every mover.
+    const auto old = scene.PreviousTransforms(retained_surface_.scene);
+    const auto& instances = scene.GetInstanceData();
+    const bool local = !old.empty() && current.cards.size() == retained_surface_.cards.size();
+    const auto include = [&](const InstanceData& inst) {
+        const auto c = inst.bounds_center;
+        const auto r = inst.bounds_radius;
+        for (u32 axis = 0; axis < 3; ++axis) {
+            surface_motion_.lo[axis] = std::min(surface_motion_.lo[axis], c[axis] - r);
+            surface_motion_.hi[axis] = std::max(surface_motion_.hi[axis], c[axis] + r);
+        }
+    };
+    if (local) {
+        surface_motion_.lo = old.front().bounds_center;
+        surface_motion_.hi = surface_motion_.lo;
+        for (const auto& inst : old) include(inst);
+        for (const auto& range : scene.ChangedInstances())
+            for (u32 i = range.first; i < range.first + range.count; ++i) include(instances[i]);
+    }
 
     // Start dirty, including any pages vacated by a changed allocation.
     const u32 side = atlas_size_ / 32;
@@ -384,6 +407,10 @@ bool SurfaceCachePass::PrepareSurfacePages(const RenderSceneSnapshot& scene, u32
     for (u32 i = 0; i < current.cards.size(); ++i) {
         auto& receipt = material_card_captured_[i];
         if (receipt.capture == Uncaptured || !CanRetainSurfaceCard(retained_surface_, current, i)) {
+            if (local) {
+                include(instances[current.cards[i].mesh_instance_id]);
+                include(instances[retained_surface_.cards[i].mesh_instance_id]);
+            }
             receipt = {};
             continue;
         }
@@ -408,7 +435,11 @@ bool SurfaceCachePass::PrepareSurfacePages(const RenderSceneSnapshot& scene, u32
     }
     if (cpu_stall_audit::Timing())
         PRIMAL_LOG_STREAM(Info, "Render") << "[SC_SURFACE_REUSE] epoch=" << card_generator_.GetAllocationEpoch()
-            << " retained=" << kept << " clear_pages=" << pageCount;
+            << " retained=" << kept << " clear_pages=" << pageCount
+            << " previous_capture=" << (local ? material_capture_revision_ : 0)
+            << " bounds=" << surface_motion_.lo.x << "," << surface_motion_.lo.y << "," << surface_motion_.lo.z
+            << ".." << surface_motion_.hi.x << "," << surface_motion_.hi.y << "," << surface_motion_.hi.z;
+    if (local) surface_motion_.previous_capture = material_capture_revision_;
     return true;
 }
 
@@ -417,6 +448,7 @@ bool SurfaceCachePass::ResetSurfaceAtlas(RHICommandBuffer* cmd, u32 slot, const 
     if (!cmd || atlas_init_pipeline_ == handles::INVALID_PIPELINE ||
         (!texturesOnly && atlas_reset_cb_ == handles::INVALID_RESOURCE)) return false;
     if (SurfaceAtlasCurrent()) return false;
+    surface_motion_ = {};
     u32 pageCount = 0;
     bool partial = false;
     if (retain_surfaces_) {
@@ -1304,6 +1336,7 @@ void SurfaceCachePass::CancelRecording() {
     if (history_.Recording()) {
         retained_surface_ = {};
         pending_surface_ = {};
+        surface_motion_ = {};
         ResetEmissiveSource();
         // A discarded capture must not suppress the next material reset.
         atlas_seeded_ = false;
@@ -1321,6 +1354,7 @@ void SurfaceCachePass::CancelRecording() {
 void SurfaceCachePass::Shutdown() {
     retained_surface_ = {};
     pending_surface_ = {};
+    surface_motion_ = {};
     retain_surfaces_ = false;
     history_.Reset();
     pending_seeds_ = {};
@@ -1381,6 +1415,7 @@ void SurfaceCachePass::Shutdown() {
         slot.epoch=~u64(0); slot.ready=false;
         std::vector<ray_geometry::Node>().swap(slot.sparse_top);
         std::vector<ray_geometry::Instance>().swap(slot.sparse_instances);
+        std::vector<u64>().swap(slot.pose_digests);
         slot.sparse_serial=0;
     }
     hybrid_certified_=false;hybrid_field_.clear();for(auto& b:hybrid_bindings_)b={};
@@ -1774,7 +1809,10 @@ bool SurfaceCachePass::SetGeometryScene(std::span<const ray_geometry::InstanceIn
                                                   geometry_scene_, &loaded, &persisted);
     }
     if (!reusedMeshes) packed_mesh_epoch_ = geometry_epoch_;
-    geometry_source_digest_=ok?ray_geometry::SceneSourceDigest(instances):0;
+    const size_t prefix = geometry_source_digest_ && geometry_prefixes_.size() == instances.size()
+        ? geometry_scene_.UnchangedPrefix() : 0;
+    geometry_prefixes_.resize(ok && allowRefit ? instances.size() : 0);
+    geometry_source_digest_ = ok ? ray_geometry::SceneSourceDigest(instances, geometry_prefixes_, prefix) : 0;
     if(!ok)geometry_scene_={};
     else {
         const char* equalBox=std::getenv("PRIMAL_DDGI_GEOMETRY_EQUAL_BOX");
@@ -1813,12 +1851,16 @@ bool SurfaceCachePass::SetGeometryScene(std::span<const ray_geometry::InstanceIn
         }
     }
     if(ok && build == GeometryBuild::Cached && !persisted)PRIMAL_LOG_STREAM(Warn,"Render") << "[SC_BVH_CACHE] unable to persist scene; using validated memory BVH";
+    // Occlusion can change an indirect path outside the moved box. Relight
+    // those atlas samples, independently of retained material captures and
+    // the screen receivers that have their own bounded ray evidence.
     RequestTileValidityReset();
     PRIMAL_LOG_STREAM(Info,"Render") << "[SC_GEOMETRY_FIRST] scene_complete=" << ok
         << " cache=" << (loaded?"loaded":persisted?"saved":"memory") << " source_digest=" << geometry_source_digest_
         << " instances=" << geometry_scene_.instances.size() << " blas_nodes=" << geometry_scene_.bottom.size()
         << " triangles=" << geometry_scene_.triangles.size() << " mesh_epoch=" << packed_mesh_epoch_
-        << " refitted_leaves=" << geometry_scene_.RefittedLeaves();
+        << " refitted_leaves=" << geometry_scene_.RefittedLeaves()
+        << " relight=" << (reusedMeshes ? "geometry_visibility" : "scene_layout");
     return ok;
 }
 
@@ -1863,6 +1905,8 @@ bool SurfaceCachePass::UploadGeometryScene(u32 frame)
     // intact until its last use has completed, including unchanged frames.
     const auto& completion = device_->FrameSlotCompletions();
     if (slot.sparse_serial && !completion.CanReuse(frame, slot.sparse_serial)) return false;
+    const auto poses = geometry_scene_.PoseRanges();
+    if (resident && !poses.empty() && !completion.CanReuse(frame, 0)) return false;
     const bool sparseEnabled = sparseRequested && !hybrid_certified_ && completion.CanReuse(frame, 0) &&
         (device_->GetPlatform() == RHIPlatform::Metal || device_->GetPlatform() == RHIPlatform::Vulkan);
     const bool sparse = sparseEnabled && resident &&
@@ -1890,7 +1934,24 @@ bool SurfaceCachePass::UploadGeometryScene(u32 frame)
         });
     };
     for(u32 i=0;i<4;++i) {
-        if (resident && (i == 1 || i == 2)) continue;
+        if (resident && (i == 1 || i == 2)) {
+            // This physical slot can trail several poses. Copy only changed
+            // private BLAS ranges, never an unrelated static mesh.
+            for (size_t k = 0; k < poses.size(); ++k) {
+                const auto& pose = poses[k];
+                if (slot.pose_digests[k] == pose.digest) continue;
+                const auto stride = i == 1 ? sizeof(ray_geometry::Node) : sizeof(ray_geometry::Triangle);
+                const auto offset = (i == 1 ? pose.root : pose.first) * stride;
+                const auto bytes = (i == 1 ? pose.nodes : pose.triangles) * stride;
+                if (!device_->UpdateBufferData(slot.buffers[i], static_cast<const u8*>(data[i]) + offset, bytes, offset)) {
+                    ok = false;
+                    break;
+                }
+                written[i] += bytes;
+            }
+            if (!ok) break;
+            continue;
+        }
         if (sparse && (i == 0 || i == 3)) {
             const bool uploaded = i == 0 ? uploadRanges(i, geometry_scene_.top, slot.sparse_top)
                                          : uploadRanges(i, geometry_scene_.instances, slot.sparse_instances);
@@ -1912,7 +1973,11 @@ bool SurfaceCachePass::UploadGeometryScene(u32 frame)
         ranges[i] = 1;
     }
     slot.epoch=ok?geometry_epoch_:~u64(0); slot.ready=ok;
-    if (ok) slot.packed_mesh_epoch = packed_mesh_epoch_;
+    if (ok) {
+        slot.packed_mesh_epoch = packed_mesh_epoch_;
+        slot.pose_digests.resize(poses.size());
+        for (size_t i = 0; i < poses.size(); ++i) slot.pose_digests[i] = poses[i].digest;
+    }
     if (ok && sparseEnabled) {
         if (!sparse) {
             slot.sparse_top = geometry_scene_.top;
@@ -1929,7 +1994,8 @@ bool SurfaceCachePass::UploadGeometryScene(u32 frame)
         PRIMAL_LOG_STREAM(Info,"Render") << "[SC_BVH_UPLOAD] slot=" << frame << " epoch=" << geometry_epoch_
             << " mesh_epoch=" << packed_mesh_epoch_ << " tlas=" << (sparseEnabled ? written[0] : size[0])
             << " blas=" << (resident ? 0 : size[1]) << " triangles=" << (resident ? 0 : size[2])
-            << " instances=" << (sparseEnabled ? written[3] : size[3]);
+            << " instances=" << (sparseEnabled ? written[3] : size[3])
+            << " pose_blas=" << (resident ? written[1] : 0) << " pose_triangles=" << (resident ? written[2] : 0);
         if (sparseEnabled) {
             PRIMAL_LOG_STREAM(Info,"Render") << "[SC_BVH_SPARSE] slot=" << frame << " epoch=" << geometry_epoch_
                 << " partial=" << sparse << " tlas_bytes=" << written[0] << " instance_bytes=" << written[3]
@@ -3364,13 +3430,17 @@ void SurfaceCachePass::AddCardCapturePasses(
     // publishes a new scene epoch; an atlas reallocation clears the per-card receipt.
     const bool reuseMaterial = immutableSceneEpoch && qualified && !source_writer_audit_requested_ && !geometry_audit_requested_;
     if (material_reuse_epoch_ != immutableSceneEpoch) {
+        // Keep the old receipts until PrepareSurfacePages has verified
+        // individual owners. A full reset still drops every receipt.
+        const bool checkPages = retain_surfaces_ && reuseMaterial && material_reuse_epoch_ &&
+            scene_snapshot.LastUpdateWasPartial() && !SurfaceAtlasCurrent();
         if (material_reuse_epoch_) {
-            atlas_seeded_ = false;
+            if (!checkPages) atlas_seeded_ = false;
             card_view_seeded_ = false;
             card_view_cursor_ = 0;
             if (gpuDraw.NeedsCardBatches()) card_capture_last_frame_.clear();
         }
-        material_card_captured_.clear();
+        if (!checkPages) material_card_captured_.clear();
         material_reuse_epoch_ = immutableSceneEpoch;
     }
     RGResourceHandle materialDependency{};
@@ -3383,7 +3453,7 @@ void SurfaceCachePass::AddCardCapturePasses(
                 builder.Write(materialDependency, ResourceState::UnorderedAccess);
                 builder.SideEffect();
             },
-            [this, current_frame_index, recording, &scene_snapshot, immutableSceneEpoch](const PrepareData&, RenderGraphContext& ctx) {
+            [this, current_frame_index, recording, &scene_snapshot, immutableSceneEpoch, reuseMaterial](const PrepareData&, RenderGraphContext& ctx) {
                 const auto slot = DDGISlotsForFrame(current_frame_index).writeIndex;
                 if (borrowed_light_slots_ &&
                     (!ctx.cmdBuffer || !ctx.cmdBuffer->CanRecord() ||
@@ -3393,8 +3463,8 @@ void SurfaceCachePass::AddCardCapturePasses(
                     ctx.Fail();
                     return;
                 }
-                const bool ownerOnly = CaptureOwnerOnly() && !immutableSceneEpoch &&
-                    !source_writer_audit_requested_ && !geometry_audit_requested_;
+                const bool ownerOnly = reuseMaterial || (CaptureOwnerOnly() && !immutableSceneEpoch &&
+                    !source_writer_audit_requested_ && !geometry_audit_requested_);
                 if (!ResetSurfaceAtlas(ctx.cmdBuffer, slot, ownerOnly ? &scene_snapshot : nullptr)) {
                     if (SurfaceAtlasCurrent()) ctx.MarkNoDispatch();
                     else ctx.Fail();
@@ -3620,7 +3690,9 @@ void SurfaceCachePass::AddCardCapturePasses(
                 const auto [index, withSurface] = captured[i];
                 // A recapture without reallocation may borrow different
                 // materials. The old snapshot no longer certifies that face.
-                if (index < retained_surface_.cards.size())
+                // In immutable mode needsCapture() only fills previously
+                // empty faces. The first capture completes their receipt.
+                if (!reuseMaterial && index < retained_surface_.cards.size())
                     retained_surface_.cards[index].resolution = 0;
                 if (PriorityCapture()) card_capture_last_frame_[index] = current_frame_index;
                 if (!world_lights_) continue;

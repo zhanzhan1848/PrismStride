@@ -360,11 +360,19 @@ std::shared_ptr<const MeshBLAS> LoadOrBuildMeshBLAS(const rhi::RHIMeshAsset& sou
     if(auto mesh=LoadMeshBLAS(path,digest)){if(loaded)*loaded=true;if(persisted)*persisted=true;return mesh;}
     auto mesh=BuildMeshBLAS(source);if(mesh){bool saved=SaveMeshBLAS(path,*mesh);if(persisted)*persisted=saved;}return mesh;
 }
-u64 SceneSourceDigest(std::span<const InstanceInput> inputs){
-    if(inputs.empty())return 0;u64 count=inputs.size(),digest=Hash(&count,8);
-    for(const auto& input:inputs){if(!input.mesh||!input.mesh->geometry_digest)return 0;
-        digest=Hash(&input.mesh->geometry_digest,8,digest);digest=Hash(&input.instance_id,4,digest);
-        digest=Hash(&input.world,sizeof(input.world),digest);}
+u64 SceneSourceDigest(std::span<const InstanceInput> inputs, std::span<u64> prefixes, size_t unchanged) {
+    if (inputs.empty()) return 0;
+    const u64 count = inputs.size();
+    if (prefixes.size() != count || unchanged > count) unchanged = 0;
+    u64 digest = unchanged ? prefixes[unchanged - 1] : Hash(&count, sizeof(count));
+    for (size_t i = unchanged; i < count; ++i) {
+        const auto& input = inputs[i];
+        if (!input.mesh || !input.mesh->geometry_digest) return 0;
+        digest = Hash(&input.mesh->geometry_digest, 8, digest);
+        digest = Hash(&input.instance_id, 4, digest);
+        digest = Hash(&input.world, sizeof(input.world), digest);
+        if (prefixes.size() == count) prefixes[i] = digest;
+    }
     return digest;
 }
 bool SaveSceneBVH(const std::filesystem::path& path,const SceneBVH& scene,u64 digest){return write(path,scene,digest,2);}

@@ -74,7 +74,9 @@ inline bool EqualBoxBindingMatches(u64 epoch,u64 digest,u32 slot,u64 payload,u64
 std::filesystem::path GeometryCacheDirectory();
 std::shared_ptr<const MeshBLAS> LoadOrBuildMeshBLAS(const rhi::RHIMeshAsset&,
     const std::filesystem::path& directory,bool* loaded=nullptr,bool* persisted=nullptr);
-u64 SceneSourceDigest(std::span<const InstanceInput>);
+// Optional running hashes are valid only for the prefix certified by the
+// corresponding SceneBVH refit. The bytes hashed match a cold build exactly.
+u64 SceneSourceDigest(std::span<const InstanceInput>, std::span<u64> prefixes = {}, size_t unchanged = 0);
 bool SaveMeshBLAS(const std::filesystem::path&,const MeshBLAS&);
 std::shared_ptr<const MeshBLAS> LoadMeshBLAS(const std::filesystem::path&,u64 geometry_digest);
 bool SaveSceneBVH(const std::filesystem::path&,const SceneBVH&,u64 source_digest);

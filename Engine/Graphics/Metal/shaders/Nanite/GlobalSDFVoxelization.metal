@@ -162,12 +162,12 @@ kernel void voxelize_sdf(
     // B14: far constant must stay BELOW the tracer's out-of-cascade
     // sentinel (1e9) — 1e10 aliased with it and sparse regions read as miss.
     float minDist = 1e6f;
-    float secondDist = 1e6f;
-    uint winner = 0xffffffffu, runnerUp = 0xffffffffu;
+    float secondDist = 1e6f, thirdDist = 1e6f;
+    uint winner = 0xffffffffu, runnerUp = 0xffffffffu, third = 0xffffffffu;
     bool buildPair = cascade.pair_mode == 1u;
     uint staticStart = 0xffffffffu;
     float movingDist = 1e6f;
-    const uint base = 4u * (tid.x + resolution.x * (tid.y + resolution.y * tid.z));
+    const uint base = 6u * (tid.x + resolution.x * (tid.y + resolution.y * tid.z));
 
     uint cursor = 0, end = numInstances;
     if (axis) {
@@ -177,15 +177,15 @@ kernel void voxelize_sdf(
         end = voxel_tiles[cell + 1];
         if (cascade.pair_mode == 2u) {
             // Remove the moving instance's old contribution, even for an empty tile.
-            const uint other = voxel_pairs[base + 2u] == cascade.moving_instance ? 1u : 0u;
+            const uint other = voxel_pairs[base + 3u] == cascade.moving_instance ? 1u : 0u;
             minDist = as_type<float>(voxel_pairs[base + other]);
         } else if (cascade.pair_mode == 3u) {
             const uint movingEnd = voxel_tiles[cursor++];
             staticStart = movingEnd;
             // The first unchanged contributor is the exact static minimum.
-            // If both moved, the complete run list is still needed.
-            for (uint k = 0; k < 2; ++k) {
-                const uint owner = voxel_pairs[base + 2u + k];
+            // If all moved, the complete run list is still needed.
+            for (uint k = 0; k < 3; ++k) {
+                const uint owner = voxel_pairs[base + 3u + k];
                 if (owner < numInstances && (voxel_tiles[cascade.moving_instance + owner / 32u] & (1u << (owner % 32u)))) continue;
                 minDist = as_type<float>(voxel_pairs[base + k]);
                 end = movingEnd;
@@ -195,13 +195,13 @@ kernel void voxelize_sdf(
     }
     while (cursor < end) {
         if (cursor == staticStart) {
-            // Both cached owners moved. Repair this voxel from only the
+            // All cached owners moved. Repair this voxel from only the
             // static suffix. The mover set cannot shrink until a full build.
             movingDist = minDist;
             minDist = 1e6f;
             buildPair = true;
         }
-        if ((buildPair ? secondDist : minDist) <= 0.0f) break;
+        if ((buildPair ? thirdDist : minDist) <= 0.0f) break;
         // Advance past the complete run before the per-voxel instance cull.
         uint instIdx = cursor++, first = 0, count = 0;
         if (axis) {
@@ -275,7 +275,9 @@ kernel void voxelize_sdf(
             }
         }
         // Each instance contributes one run. Ties must survive removal of the winner.
-        if (buildPair) {
+        if (buildPair && instanceDist < thirdDist) {
+            thirdDist = max(secondDist, instanceDist);
+            third = instanceDist < secondDist ? runnerUp : instIdx;
             if (instanceDist < secondDist) {
                 const bool first = instanceDist < minDist;
                 secondDist = first ? minDist : instanceDist;
@@ -288,8 +290,10 @@ kernel void voxelize_sdf(
     if (buildPair) {
         voxel_pairs[base] = as_type<uint>(minDist);
         voxel_pairs[base + 1u] = as_type<uint>(secondDist);
-        voxel_pairs[base + 2u] = winner;
-        voxel_pairs[base + 3u] = runnerUp;
+        voxel_pairs[base + 2u] = as_type<uint>(thirdDist);
+        voxel_pairs[base + 3u] = winner;
+        voxel_pairs[base + 4u] = runnerUp;
+        voxel_pairs[base + 5u] = third;
     }
 
     sdf_output.write(float4(min(minDist, movingDist), 0.0f, 0.0f, 0.0f), tid);

@@ -1099,6 +1099,8 @@ bool StandardRenderPipeline::OnSceneChanged(const RenderScene& scene, bool first
     }
     snapshot_proxy_count_ = 0;   // re-arm the A14 growth check
     gi_content_ready_frame_ = 0xFFFFFFFFu;
+    sc_prev_instance_worlds_.clear();
+    sc_prev_instance_mesh_ids_.clear();
     sdf_prev_instance_bounds_.clear();
     sdf_instance_bounds_valid_ = false;
     sc_registration_done_ = false;
@@ -4758,6 +4760,98 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                             << sc_registration_deferred_frames_ << " deferred frames."
                             << std::endl;
                     }
+
+                    // Dynamic SurfaceCache In-Place Transform Fast Path:
+                    // When the scene was already registered, instance count & mesh/material
+                    // identities are unchanged, and only transforms moved, update ONLY moved
+                    // instances' cards in-place without wiping the atlas or re-compositing
+                    // untouched static cards.
+                    bool didIncrementalCardUpdate = false;
+                    if (sc_registration_done_ && cardGen.HasValidUpload() &&
+                        sc_prev_instance_worlds_.size() == instances.size() &&
+                        sc_prev_instance_mesh_ids_.size() == instances.size()) {
+                        bool sameMeshes = true;
+                        for (size_t i = 0; i < instances.size(); ++i) {
+                            if (sc_prev_instance_mesh_ids_[i] != instances[i].ResolveRHIMeshId()) {
+                                sameMeshes = false;
+                                break;
+                            }
+                        }
+                        if (sameMeshes) {
+                            auto worldChanged = [](const math::m4x4& a, const math::m4x4& b) -> bool {
+                                for (u32 col = 0; col < 4; ++col) {
+                                    const math::v4 ca = math::column(a, col);
+                                    const math::v4 cb = math::column(b, col);
+                                    if (std::abs(ca.x - cb.x) > 1e-5f ||
+                                        std::abs(ca.y - cb.y) > 1e-5f ||
+                                        std::abs(ca.z - cb.z) > 1e-5f ||
+                                        std::abs(ca.w - cb.w) > 1e-5f) return true;
+                                }
+                                return false;
+                            };
+                            std::vector<lumen::CardGenerator::InstanceTransformUpdate> movedUpdates;
+                            for (u32 i = 0; i < instances.size(); ++i) {
+                                if (!worldChanged(sc_prev_instance_worlds_[i], instances[i].world_matrix)) continue;
+                                const auto& inst = instances[i];
+                                math::v3 mn = inst.bounds_center - math::v3{inst.bounds_radius, inst.bounds_radius, inst.bounds_radius};
+                                math::v3 mx = inst.bounds_center + math::v3{inst.bounds_radius, inst.bounds_radius, inst.bounds_radius};
+                                if (rhi::RHIGpuMesh* mesh = primal::content::get_rhi_gpu_mesh(inst.ResolveRHIMeshId())) {
+                                    const f32* bmin = mesh->GetBoundsMin();
+                                    const f32* bmax = mesh->GetBoundsMax();
+                                    if (bmin && bmax &&
+                                        bmax[0] >= bmin[0] - 1e-4f && bmax[1] >= bmin[1] - 1e-4f &&
+                                        bmax[2] >= bmin[2] - 1e-4f) {
+                                        const math::v3 ext{ (bmax[0] - bmin[0]) * 0.5f,
+                                                            (bmax[1] - bmin[1]) * 0.5f,
+                                                            (bmax[2] - bmin[2]) * 0.5f };
+                                        const math::v3 lc{ (bmax[0] + bmin[0]) * 0.5f,
+                                                           (bmax[1] + bmin[1]) * 0.5f,
+                                                           (bmax[2] + bmin[2]) * 0.5f };
+                                        const math::m4x4& w = inst.world_matrix;
+                                        f32 we[3] = {0.f, 0.f, 0.f};
+                                        for (u32 k = 0; k < 3; ++k) {
+                                            const math::v4 col = math::column(w, k);
+                                            const f32 e = (k == 0) ? ext.x : (k == 1) ? ext.y : ext.z;
+                                            we[0] += std::abs(col.x) * e;
+                                            we[1] += std::abs(col.y) * e;
+                                            we[2] += std::abs(col.z) * e;
+                                        }
+                                        const math::v4 cw = w * math::v4{lc.x, lc.y, lc.z, 1.0f};
+                                        mn = {cw.x - we[0], cw.y - we[1], cw.z - we[2]};
+                                        mx = {cw.x + we[0], cw.y + we[1], cw.z + we[2]};
+                                    }
+                                }
+                                movedUpdates.push_back({i, inst.world_matrix, mn, mx});
+                            }
+                            if (!movedUpdates.empty() &&
+                                cardGen.TryUpdateInstanceTransformsInPlace(movedUpdates)) {
+                                didIncrementalCardUpdate = true;
+                                for (const auto& u : movedUpdates) {
+                                    sc_prev_instance_worlds_[u.instance_id] = u.world;
+                                }
+                                if (surface_cache_pass_ && (world_lights_enabled_ || surface_cache_pass_->WantsGeometryFirstHit() || environment_visibility_module_ || (ddgi_pass_ && ddgi_pass_->UsesMeasuredVisibility()))) {
+                                    std::vector<ray_geometry::InstanceInput> geometryInstances;
+                                    geometryInstances.reserve(instances.size());
+                                    for (u32 id = 0; id < instances.size(); ++id) {
+                                        const auto& item = instances[id];
+                                        geometryInstances.push_back({primal::content::get_rhi_mesh_blas(item.ResolveRHIMeshId()), item.world_matrix, id});
+                                    }
+                                    if (!surface_cache_pass_->SetGeometryScene(geometryInstances, false) &&
+                                        world_lights_enabled_ && !geometryInstances.empty())
+                                        scene_snapshot_->MarkFullRebuild();
+                                }
+                                PRIMAL_LOG_STREAM(Info, "Render")
+                                    << "[LumenSC] Incremental in-place card update: moved="
+                                    << movedUpdates.size() << "/" << instances.size()
+                                    << " instances, dirty_cards=" << cardGen.GetDirtyCardIndices().size()
+                                    << " (static atlas preserved, alloc_epoch=" << cardGen.GetAllocationEpoch()
+                                    << ", inc_epoch=" << cardGen.GetIncrementalUpdateEpoch() << ")"
+                                    << std::endl;
+                            }
+                        }
+                    }
+
+                    if (!didIncrementalCardUpdate) {
                     // T4.2: the loop runs on every full rebuild — drop the
                     // previous registration set first, otherwise instances
                     // accumulate and duplicate cards.
@@ -4880,6 +4974,12 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                         return false;
                     }
                     sc_registration_done_ = true;
+                    sc_prev_instance_worlds_.resize(instances.size());
+                    sc_prev_instance_mesh_ids_.resize(instances.size());
+                    for (size_t i = 0; i < instances.size(); ++i) {
+                        sc_prev_instance_worlds_[i] = instances[i].world_matrix;
+                        sc_prev_instance_mesh_ids_[i] = instances[i].ResolveRHIMeshId();
+                    }
                     PRIMAL_LOG_STREAM(Info, "Render") << "[LumenSC] Registered " << instances.size()
                               << " scene instances with CardGenerator → "
                               << cardGen.GetCardCount() << " cards"
@@ -4903,6 +5003,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                             << " carry bake; repair via `primal-engine bake-cards`."
                             << std::endl;
                     }
+                    } // !didIncrementalCardUpdate
                 }
 
         // [WRC 计划 Stream E2]: dirty-transform GI invalidation 改事件驱动
@@ -4914,13 +5015,22 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             bool anyDirty = false;
             const auto& proxies = scene.GetProxies();
             const auto& instances = scene_snapshot_->GetInstanceData();
+            static const bool s_scIncrementalEnabled = [] {
+                const char* e = std::getenv("PRIMAL_SC_INCREMENTAL_UPDATE");
+                return !(e && std::strcmp(e, "0") == 0);
+            }();
+            const bool deferToIncrementalRebind =
+                s_scIncrementalEnabled && sc_registration_done_ &&
+                surface_cache_pass_ && surface_cache_pass_->IsInitialized() &&
+                surface_cache_pass_->GetCardGenerator().HasValidUpload();
             for (u32 pi = 0; pi < proxies.size(); ++pi) {
                 u8 flag = 0;
                 game_entity::entity_id eid{ proxies[pi].entityId };
                 transform::get_updated_components_flags(&eid, 1, &flag);
                 if (flag == 0) continue;
                 anyDirty = true;
-                if (surface_cache_pass_ && surface_cache_pass_->IsInitialized() &&
+                if (!deferToIncrementalRebind &&
+                    surface_cache_pass_ && surface_cache_pass_->IsInitialized() &&
                     !surface_cache_pass_->StaticPagesEnabled() &&
                     pi < instances.size()) {
                     const auto& inst = instances[pi];

@@ -130,6 +130,15 @@ layout(set = 0, binding = 8, std430) buffer RayHitsBlock {
 // Helpers
 // --------------------------------------------------------------------------------
 layout(set=0,binding=12,std430) readonly buffer TileOwners { uint data[]; } owners;
+#ifdef SC_ACTIVE_TILE_INDIRECT
+layout(set=0,binding=13,std430) readonly buffer ActiveTraceTiles { uint data[]; } active_trace_tiles;
+layout(set=0,binding=14,std430) readonly buffer ActiveArgs {
+    uvec4 counts;
+    uvec4 trace_args;
+    uvec4 carry_args;
+    uvec4 recon_args;
+} active_args;
+#endif
 // Nearest-sample SDF from a 3D texture at normalized uvw (samplerless texelFetch).
 // uvw==1 lands exactly on coord==size — clamp the INTEGER coord to size-1
 // (plan §三.E 边界漏洞；Shadow 孪生早已夹取，此处补齐半开域语义).
@@ -264,8 +273,14 @@ void surface_cache_indirect_trace()
     const uint phase = (stride > 1u) ? itp.params.refresh_phase : 0u;
     const uint tileSize = itp.params.tile_size;
     const uint tiles_x = (tileSize > 0u) ? (itp.params.sc_params.atlas_size / tileSize) : 0u;
+#ifdef SC_ACTIVE_TILE_INDIRECT
+    const uint traceCount = active_args.counts.x;
+    const bool inRange = (tiles_x > 0u) && (activeIdx < traceCount);
+    const uint probe_idx = inRange ? active_trace_tiles.data[activeIdx] : 0u;
+#else
     const uint probe_idx = activeIdx * stride + phase;
     const bool inRange = (tiles_x > 0u) && (probe_idx < tiles_x * tiles_x);
+#endif
 
     const float voxel0 = itp.params.sdf_extents[0].x / max(float(itp.params.sdf_resolutions[0]), 1.0);
     const float hitThreshold = max(voxel0 * 1.25, 0.30);
@@ -320,7 +335,11 @@ void surface_cache_indirect_trace()
     const uint rays = itp.params.rays_per_probe;
     if (s_tileOk[sub] == 0u) {
         for (uint r = lane; r < rays; r += 32u) {
+#ifdef SC_ACTIVE_TILE_INDIRECT
+            uint hit_idx = activeIdx * rays + r;
+#else
             uint hit_idx = probe_idx * rays + r;
+#endif
             ray_hits.data[hit_idx].hit_position_dist = vec4(0.0);
             ray_hits.data[hit_idx].hit_type_pad = uvec4(4u, 0u, 0u, 0u);
         }
@@ -411,7 +430,11 @@ void surface_cache_indirect_trace()
             }
         }
 
+#ifdef SC_ACTIVE_TILE_INDIRECT
+        uint hit_idx = activeIdx * rays + r;
+#else
         uint hit_idx = probe_idx * rays + r;
+#endif
         const bool coneOccluded = hasMipChain && !hit && clearedOriginSkin &&
             coneHitOccluded(sdf0_mip0, sdf0_mip1, sdf0_mip2,
                             ray_origin, ray_dir, t, maxDist, float(rays));

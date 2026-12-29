@@ -66,6 +66,15 @@ layout(set = 0, binding = 3) uniform texture2D normal_atlas;
 layout(set = 0, binding = 4) uniform texture2D tile_grid;
 layout(set = 0, binding = 5) uniform texture2D tile_aux;
 layout(set = 0, binding = 6, rgba16f) writeonly uniform image2D indirect_out;
+#ifdef SC_ACTIVE_TILE_INDIRECT
+layout(set = 0, binding = 7, std430) readonly buffer OwnedTilesBlock { uint data[]; } owned_tiles;
+layout(set = 0, binding = 8, std430) readonly buffer ActiveArgsBlock {
+    uvec4 counts;
+    uvec4 trace_args;
+    uvec4 carry_args;
+    uvec4 recon_args;
+} active_args;
+#endif
 
 #ifdef PRIMAL_SC_FAST_RESOLVE
 // When T == 8 matches local_size (8,8), every thread in a workgroup belongs to
@@ -86,7 +95,15 @@ void surface_cache_indirect_reconstruct()
 
 #ifdef PRIMAL_SC_FAST_RESOLVE
     if (T == 8u) {
+#ifdef SC_ACTIVE_TILE_INDIRECT
+        const uint wgLinear = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+        if (wgLinear >= active_args.counts.z) return;
+        const uint tileIdx = owned_tiles.data[wgLinear];
+        const ivec2 wgTile = ivec2(int(tileIdx % tilesX), int(tileIdx / tilesX));
+        texel = uvec2(wgTile) * 8u + gl_LocalInvocationID.xy;
+#else
         const ivec2 wgTile = ivec2(gl_WorkGroupID.xy);
+#endif
         const ivec2 hi = ivec2(tilesX - 1u);
         const uint lane = gl_LocalInvocationID.y * 8u + gl_LocalInvocationID.x;
         if (lane < 9u) {

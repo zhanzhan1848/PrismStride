@@ -353,7 +353,24 @@ public:
     }
     bool WantsGeometryFirstHit() const { return geometry_first_requested_; }
     bool SetGeometryScene(std::span<const ray_geometry::InstanceInput> instances, bool persist = true);
-    void InvalidateGeometryScene() { hybrid_certified_=false;hybrid_field_.clear();for(auto& b:hybrid_bindings_)b={}; geometry_scene_={}; geometry_equal_box_.reset(); geometry_compact_={}; geometry_upper_nodes_.clear(); geometry_upper_stats_={}; geometry_source_digest_=0; ++geometry_epoch_; RequestTileValidityReset(); }
+    // P9B-2+ Dynamic SurfaceCache observability & active-tile indirect telemetry
+    bool IsActiveTileIndirectReady() const {
+        return active_tile_reset_pipeline_ != rhi::handles::INVALID_PIPELINE &&
+               active_tile_compact_pipeline_ != rhi::handles::INVALID_PIPELINE &&
+               active_tile_args_pipeline_ != rhi::handles::INVALID_PIPELINE &&
+               indirect_carry_pipeline_ != rhi::handles::INVALID_PIPELINE &&
+               indirect_trace_ind_pipeline_ != rhi::handles::INVALID_PIPELINE &&
+               indirect_resolve_ind_pipeline_ != rhi::handles::INVALID_PIPELINE &&
+               indirect_reconstruct_ind_pipeline_ != rhi::handles::INVALID_PIPELINE &&
+               active_tile_counts_buffer_ != rhi::handles::INVALID_RESOURCE &&
+               active_tile_args_buffer_ != rhi::handles::INVALID_RESOURCE;
+    }
+    uint32_t GetLastOwnedTileCount() const { return last_owned_tile_count_; }
+    uint32_t GetLastDirtyStaticCompositeCards() const { return last_dirty_static_composite_cards_; }
+    uint32_t GetLastDirtyInvalidatedTiles() const { return last_dirty_invalidated_tiles_; }
+    uint64_t GetActiveTileIndirectDispatchCount() const { return active_tile_indirect_dispatches_; }
+
+    void InvalidateGeometryScene(bool resetTiles = true) { hybrid_certified_=false;hybrid_field_.clear();for(auto& b:hybrid_bindings_)b={}; geometry_scene_={}; geometry_equal_box_.reset(); geometry_compact_={}; geometry_upper_nodes_.clear(); geometry_upper_stats_={}; geometry_source_digest_=0; ++geometry_epoch_; if (resetTiles) RequestTileValidityReset(); }
 
     bool IsInitialized() const { return initialized_; }
     bool HasWorldLightPipeline() const {
@@ -632,6 +649,68 @@ private:
         rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET,
         rhi::handles::INVALID_DESCRIPTOR_SET
     };
+    // Dynamic SurfaceCache: Sparse-Atlas Active-Tile Compaction + DispatchIndirect
+    // + Local Invalidation (PRIMAL_SC_ACTIVE_TILE_INDIRECT, PRIMAL_SC_INCREMENTAL_UPDATE).
+    bool sc_active_tile_indirect_requested_{ false };
+    rhi::DescriptorSetLayoutHandle active_tile_compact_set_layout_{ rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT };
+    rhi::PipelineLayoutHandle active_tile_compact_layout_{ rhi::handles::INVALID_PIPELINE_LAYOUT };
+    rhi::PipelineHandle active_tile_reset_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::PipelineHandle active_tile_compact_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::PipelineHandle active_tile_args_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::DescriptorSetHandle active_tile_compact_set_[3]{
+        rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET
+    };
+    rhi::DescriptorSetLayoutHandle indirect_carry_set_layout_{ rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT };
+    rhi::PipelineLayoutHandle indirect_carry_layout_{ rhi::handles::INVALID_PIPELINE_LAYOUT };
+    rhi::PipelineHandle indirect_carry_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::DescriptorSetHandle indirect_carry_set_[3]{
+        rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET
+    };
+    rhi::DescriptorSetLayoutHandle indirect_trace_ind_set_layout_{ rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT };
+    rhi::PipelineLayoutHandle indirect_trace_ind_layout_{ rhi::handles::INVALID_PIPELINE_LAYOUT };
+    rhi::PipelineHandle indirect_trace_ind_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::DescriptorSetHandle indirect_trace_ind_set_[3]{
+        rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET
+    };
+    rhi::DescriptorSetLayoutHandle indirect_resolve_ind_set_layout_{ rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT };
+    rhi::PipelineLayoutHandle indirect_resolve_ind_layout_{ rhi::handles::INVALID_PIPELINE_LAYOUT };
+    rhi::PipelineHandle indirect_resolve_ind_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::DescriptorSetHandle indirect_resolve_ind_set_[3]{
+        rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET
+    };
+    rhi::DescriptorSetLayoutHandle indirect_reconstruct_ind_set_layout_{ rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT };
+    rhi::PipelineLayoutHandle indirect_reconstruct_ind_layout_{ rhi::handles::INVALID_PIPELINE_LAYOUT };
+    rhi::PipelineHandle indirect_reconstruct_ind_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::DescriptorSetHandle indirect_reconstruct_ind_set_[3]{
+        rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET
+    };
+    rhi::ResourceHandle active_tile_compact_cb_[3]{
+        rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE
+    };
+    rhi::ResourceHandle active_tile_owned_buffers_[3]{
+        rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE
+    };
+    u64 active_tile_owned_bytes_[3]{};
+    u32 active_tile_owned_counts_[3]{};
+    rhi::ResourceHandle active_tile_dirty_mask_buffers_[3]{
+        rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE
+    };
+    u64 active_tile_dirty_mask_bytes_[3]{};
+    rhi::ResourceHandle active_tile_trace_buffer_{ rhi::handles::INVALID_RESOURCE };
+    rhi::ResourceHandle active_tile_carry_buffer_{ rhi::handles::INVALID_RESOURCE };
+    u64 active_tile_list_capacity_{ 0 };
+    rhi::ResourceHandle active_tile_counts_buffer_{ rhi::handles::INVALID_RESOURCE };
+    rhi::ResourceHandle active_tile_args_buffer_{ rhi::handles::INVALID_RESOURCE };
+    rhi::ResourceHandle dirty_rect_clear_buffers_[3]{
+        rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE
+    };
+    u64 dirty_rect_clear_bytes_[3]{};
+    uint32_t last_incremental_update_epoch_{ 0 };
+    uint32_t last_owned_tile_count_{ 0 };
+    uint32_t last_dirty_static_composite_cards_{ 0 };
+    uint32_t last_dirty_invalidated_tiles_{ 0 };
+    uint64_t active_tile_indirect_dispatches_{ 0 };
+    std::vector<uint32_t> pending_dirty_tile_cards_;
     // A7: nearest-depth scratch (u32 floatBits per atlas texel) for the
     // three-dispatch GBuffer-gather capture (clear → atomicMin → write).
     rhi::ResourceHandle capture_min_depth_buffer_{ rhi::handles::INVALID_RESOURCE };

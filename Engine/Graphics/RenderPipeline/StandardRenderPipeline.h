@@ -988,6 +988,8 @@ private:
     // TIMEOUT（默认 600 帧）后按现状注册并告警，防几何永远缺 bounds 的
     // 资产卡死 SC。
     std::vector<u64> sc_material_signatures_;
+    std::vector<math::m4x4> sc_prev_instance_worlds_;
+    std::vector<u32> sc_prev_instance_mesh_ids_;
     std::vector<std::pair<math::v3, math::v3>> sdf_prev_instance_bounds_;
     bool sdf_instance_bounds_valid_ = false;
     bool sc_registration_done_ = false;

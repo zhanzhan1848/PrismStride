@@ -4,6 +4,8 @@
 #include "Graphics/Lumen/WRC/LumenWRCPass.h"
 
 #include "Graphics/Lumen/SurfaceCache/SurfaceCacheTypes.h"
+#include "Graphics/Lumen/SurfaceCache/CardGenerator.h"
+#include "Graphics/Lumen/SurfaceCache/SurfaceCachePass.h"
 #include "Graphics/MaterialInstance.h"
 #include "Graphics/Nanite/GPUDrivenDrawPipeline.h"
 #include "EngineTest/Utils/TestEnv.h"
@@ -786,6 +788,110 @@ void CheckLifetime(const char* name, Params params) {
     std::fprintf(stderr, "%s CPU lifetime: %u injected failures, %u rollbacks, %u fallbacks\n",
                  name, count, failed, count - failed);
 }
+void CheckDynamicSurfaceCacheInPlaceAndLifetime() {
+    using primal::math::m4x4;
+    using primal::math::v3;
+    using primal::math::v4;
+    auto makeTrans = [](float tx, float ty, float tz, float s = 1.0f) {
+        return m4x4{
+            v4{s, 0, 0, 0},
+            v4{0, s, 0, 0},
+            v4{0, 0, s, 0},
+            v4{tx, ty, tz, 1}
+        };
+    };
+
+    // 1) CardGenerator::TryUpdateInstanceTransformsInPlace:
+    //    Baked static-page instance + baked dynamic instance + fallback instance.
+    LifetimeDevice dev;
+    CardGenerator gen;
+    gen.Initialize(&dev, 1024, 64, 64);
+
+    RHICardBakeData bake{};
+    bake.geometry_digest = 0x123456789ull;
+    bake.layout_digest = 0x987654321ull;
+    for (u32 axis = 0; axis < 3; ++axis) {
+        for (u32 dir = 0; dir < 2; ++dir) {
+            RHICardBakeCard e{};
+            e.center[0] = e.center[1] = e.center[2] = 0.0f;
+            e.extent[0] = e.extent[1] = e.extent[2] = 1.0f;
+            e.axis_direction = axis | (dir << 8);
+            bake.cards.push_back(e);
+        }
+    }
+    gen.RegisterMeshBaked(bake, makeTrans(-10.0f, 0.0f, 0.0f), /*id=*/0, /*staticSlot=*/5u);
+    gen.RegisterMeshBaked(bake, makeTrans(  0.0f, 2.0f, 0.0f), /*id=*/1, /*staticSlot=*/7u);
+    gen.RegisterMesh(v3{8.0f, 0.0f, -1.0f}, v3{10.0f, 2.0f, 1.0f}, /*id=*/2);
+    CHECK(gen.TryRebuildCardAllocation());
+    const u32 allocEpoch0 = gen.GetAllocationEpoch();
+    const auto cardsBefore = gen.GetCards();
+    CHECK(cardsBefore.size() == 18u);
+
+    // Move instance 1 (baked + staticSlot) from (0,2,0) -> (+4,2,0) and instance 2 (fallback) by (+0,+1,+2)
+    CardGenerator::InstanceTransformUpdate upds[2] = {
+        {1u, makeTrans(4.0f, 2.0f, 0.0f), v3{3.0f, 1.0f, -1.0f}, v3{5.0f, 3.0f, 1.0f}},
+        {2u, makeTrans(9.0f, 2.0f, 2.0f), v3{8.0f, 1.0f, 1.0f}, v3{10.0f, 3.0f, 3.0f}},
+    };
+    CHECK(gen.TryUpdateInstanceTransformsInPlace(upds));
+    // Allocation epoch MUST NOT bump (static atlas preserved!)
+    CHECK(gen.GetAllocationEpoch() == allocEpoch0);
+    CHECK(gen.GetIncrementalUpdateEpoch() == 1u);
+    CHECK(gen.GetDirtyCardIndices().size() == 12u);
+    CHECK(gen.GetDirtyCardRects().size() == 12u);
+    CHECK(gen.GetDirtyWorldBoxes().size() == 4u); // old+new for 2 moved instances
+
+    const auto& cardsAfter = gen.GetCards();
+    CHECK(cardsAfter.size() == cardsBefore.size());
+    for (size_t i = 0; i < cardsAfter.size(); ++i) {
+        // Atlas placements & resolutions MUST be bit-identical for every card!
+        CHECK(cardsAfter[i].atlas_offset_x == cardsBefore[i].atlas_offset_x);
+        CHECK(cardsAfter[i].atlas_offset_y == cardsBefore[i].atlas_offset_y);
+        CHECK(cardsAfter[i].resolution == cardsBefore[i].resolution);
+        if (cardsAfter[i].mesh_instance_id == 0u) {
+            // Untouched static instance 0 is completely unchanged!
+            CHECK(std::memcmp(&cardsAfter[i], &cardsBefore[i], sizeof(SurfaceCacheCard)) == 0);
+        } else if (cardsAfter[i].mesh_instance_id == 1u) {
+            CHECK(std::abs(cardsAfter[i].center.x - 4.0f) < 1e-4f);
+            CHECK(std::abs(cardsAfter[i].center.y - 2.0f) < 1e-4f);
+        } else if (cardsAfter[i].mesh_instance_id == 2u) {
+            CHECK(std::abs(cardsAfter[i].center.z - 2.0f) < 1e-4f);
+        }
+    }
+
+    // Fail-closed test 1: large non-uniform scale change (>25%) must return false without mutating!
+    CardGenerator::InstanceTransformUpdate badScale[1] = {
+        {1u, makeTrans(4.0f, 2.0f, 0.0f, 3.0f), v3{1.0f, -1.0f, -3.0f}, v3{7.0f, 5.0f, 3.0f}},
+    };
+    CHECK(!gen.TryUpdateInstanceTransformsInPlace(badScale));
+    CHECK(gen.GetIncrementalUpdateEpoch() == 1u);
+
+    // Fail-closed test 2: off-axis rotation on static-page mesh must return false!
+    m4x4 rot45{
+        v4{0.70710678f, 0.70710678f, 0, 0},
+        v4{-0.70710678f, 0.70710678f, 0, 0},
+        v4{0, 0, 1, 0},
+        v4{4, 2, 0, 1}
+    };
+    CardGenerator::InstanceTransformUpdate badRot[1] = {
+        {1u, rot45, v3{2.5f, 0.5f, -1.0f}, v3{5.5f, 3.5f, 1.0f}},
+    };
+    CHECK(!gen.TryUpdateInstanceTransformsInPlace(badRot));
+
+    gen.Shutdown();
+    dev.CheckDrained();
+
+    // 2) SurfaceCachePass with active-tile DispatchIndirect pipelines: zero leaked handles on Shutdown!
+    LumenConfig cfg{};
+    cfg.surface_cache_atlas_size = 512;
+    cfg.surface_cache_page_size = 64;
+    cfg.surface_cache_max_cards = 64;
+    SurfaceCachePass scPass;
+    CHECK(scPass.Initialize(&dev, cfg));
+    CHECK(scPass.IsActiveTileIndirectReady());
+    scPass.Shutdown();
+    dev.CheckDrained();
+    std::fprintf(stderr, "Dynamic SurfaceCache in-place & active-tile indirect lifetime: PASSED\n");
+}
 } // namespace
 
 int main() {
@@ -795,6 +901,7 @@ int main() {
     CheckWRCCardList();
     CheckWRCProbeReadbacks();
     CheckWRCDiagnosticReadbacks();
+    CheckDynamicSurfaceCacheInPlaceAndLifetime();
     CheckLifetime<LumenDDGIPass>("DDGI", DDGIRuntimeParams{});
     CheckLifetime<LumenWRCPass>("WRC", WRCRuntimeParams{});
     return 0;

@@ -1174,6 +1174,8 @@ void SurfaceCachePass::OnFrameSlotCompleted(u64 completedTicket, u64 frame) {
 void SurfaceCachePass::ReleasePassBindings() {
     for (auto* sets : {&capture_set_, &dilate_set_, &light_cull_set_, &light_eval_set_,
                        &indirect_trace_set_, &indirect_resolve_set_, &indirect_reconstruct_set_,
+                       &active_tile_compact_set_, &indirect_carry_set_,
+                       &indirect_trace_ind_set_, &indirect_resolve_ind_set_, &indirect_reconstruct_ind_set_,
                        &atlas_init_set_, &capture_gather_set_, &card_fill_set_, &shadow_set_}) {
         for (auto& set : *sets) {
             if (set != handles::INVALID_DESCRIPTOR_SET) device_->DestroyDescriptorSet(set);
@@ -1183,6 +1185,9 @@ void SurfaceCachePass::ReleasePassBindings() {
     for (auto* pipeline : {&capture_pipeline_, &dilate_pipeline_, &light_cull_pipeline_, &light_eval_pipeline_,
                            &indirect_trace_pipeline_, &indirect_resolve_pipeline_, &indirect_resolve_rp_pipeline_,
                            &indirect_reconstruct_pipeline_,
+                           &active_tile_reset_pipeline_, &active_tile_compact_pipeline_, &active_tile_args_pipeline_,
+                           &indirect_carry_pipeline_,
+                           &indirect_trace_ind_pipeline_, &indirect_resolve_ind_pipeline_, &indirect_reconstruct_ind_pipeline_,
                            &atlas_init_pipeline_, &capture_gather_pipeline_, &capture_write_pipeline_,
                            &capture_clear_pipeline_, &card_fill_pipeline_, &shadow_pipeline_}) {
         if (*pipeline != handles::INVALID_PIPELINE) device_->DestroyPipeline(*pipeline);
@@ -1190,12 +1195,16 @@ void SurfaceCachePass::ReleasePassBindings() {
     }
     for (auto* layout : {&capture_layout_, &dilate_layout_, &light_cull_layout_, &light_eval_layout_,
                          &indirect_trace_layout_, &indirect_resolve_layout_, &indirect_reconstruct_layout_,
+                         &active_tile_compact_layout_, &indirect_carry_layout_,
+                         &indirect_trace_ind_layout_, &indirect_resolve_ind_layout_, &indirect_reconstruct_ind_layout_,
                          &atlas_init_layout_, &capture_gather_layout_, &card_fill_layout_, &shadow_layout_}) {
         if (*layout != handles::INVALID_PIPELINE_LAYOUT) device_->DestroyPipelineLayout(*layout);
         *layout = handles::INVALID_PIPELINE_LAYOUT;
     }
     for (auto* layout : {&capture_set_layout_, &dilate_set_layout_, &light_cull_set_layout_, &light_eval_set_layout_,
                          &indirect_trace_set_layout_, &indirect_resolve_set_layout_, &indirect_reconstruct_set_layout_,
+                         &active_tile_compact_set_layout_, &indirect_carry_set_layout_,
+                         &indirect_trace_ind_set_layout_, &indirect_resolve_ind_set_layout_, &indirect_reconstruct_ind_set_layout_,
                          &atlas_init_set_layout_, &capture_gather_set_layout_, &card_fill_set_layout_, &shadow_set_layout_}) {
         if (*layout != handles::INVALID_DESCRIPTOR_SET_LAYOUT) device_->DestroyDescriptorSetLayout(*layout);
         *layout = handles::INVALID_DESCRIPTOR_SET_LAYOUT;
@@ -1260,12 +1269,27 @@ void SurfaceCachePass::Shutdown() {
         buffer = handles::INVALID_RESOURCE;
     };
     for (auto* slots : {&global_cb_, &params_cb_, &capture_cb_, &capture_emissive_cb_, &card_fill_cb_,
-                        &shadow_cb_, &indirect_trace_params_cb_, &indirect_resolve_params_cb_})
+                        &shadow_cb_, &indirect_trace_params_cb_, &indirect_resolve_params_cb_,
+                        &active_tile_compact_cb_, &active_tile_owned_buffers_,
+                        &active_tile_dirty_mask_buffers_, &dirty_rect_clear_buffers_})
         for (auto& buffer : *slots) releaseBuffer(buffer);
+    for (auto& c : active_tile_owned_counts_) c = 0;
+    for (auto& b : active_tile_owned_bytes_) b = 0;
+    for (auto& b : active_tile_dirty_mask_bytes_) b = 0;
+    for (auto& b : dirty_rect_clear_bytes_) b = 0;
     for (auto* buffer : {&ray_hits_buffer_, &indirect_tile_valid_buffer_, &capture_min_depth_buffer_,
                          &indirect_dummy_cb_, &shadow_visibility_buffer_, &instance_emissive_buffer_,
+                         &active_tile_trace_buffer_, &active_tile_carry_buffer_,
+                         &active_tile_counts_buffer_, &active_tile_args_buffer_,
                          &card_fill_audit_.staging, &card_fill_audit_.sdf_staging, &cone_staging_})
         releaseBuffer(*buffer);
+    active_tile_list_capacity_ = 0;
+    last_incremental_update_epoch_ = 0;
+    last_owned_tile_count_ = 0;
+    last_dirty_static_composite_cards_ = 0;
+    last_dirty_invalidated_tiles_ = 0;
+    active_tile_indirect_dispatches_ = 0;
+    pending_dirty_tile_cards_.clear();
     for (auto* resource : {&sun_visibility_cache_, &static_composite_info_buffer_, &static_composite_pool_buffer_, &ray_lookup_stats_buffer_, &triangle_atlas_buffer_, &triangle_support_buffer_, &ray_triangle_buffer_}) {
         if (*resource != handles::INVALID_RESOURCE) device_->DestroyBuffer(*resource);
         *resource = handles::INVALID_RESOURCE;
@@ -1445,6 +1469,12 @@ void SurfaceCachePass::CreateAtlasTextures() {
 
             cbDesc.size = 128;  // sizeof(IndirectResolveParamsGPU) padded (std140 round-up; K-1 tile_sky_color + 稳定性 tile_growth_cap)
             indirect_resolve_params_cb_[i] = device_->CreateBuffer(cbDesc);
+
+            if (device_->GetPlatform() == RHIPlatform::Vulkan ||
+                device_->GetPlatform() == RHIPlatform::D3D12) {
+                cbDesc.size = 32;  // sizeof(CompactParamsGPU)
+                active_tile_compact_cb_[i] = device_->CreateBuffer(cbDesc);
+            }
 
             TextureDesc outDesc{};
             // Resolve expands each tile into material-weighted atlas texels.
@@ -2261,6 +2291,121 @@ void SurfaceCachePass::CreateDescriptorSetLayouts() {
         indirect_reconstruct_set_layout_ = device_->CreateDescriptorSetLayout({7, bindings});
     }
 
+    // --- Dynamic SurfaceCache: Sparse-Atlas Active-Tile Compaction + DispatchIndirect ---
+    // Enabled on Vulkan & D3D12 fast path (PRIMAL_SC_ACTIVE_TILE_INDIRECT=0 rolls back).
+    {
+        const char* indEnv = std::getenv("PRIMAL_SC_ACTIVE_TILE_INDIRECT");
+        sc_active_tile_indirect_requested_ = isVk &&
+            sc_fast_resolve_requested_ && !sc_wg_stride_requested_ &&
+            !geometry_first_requested_ && !p1_tile_ema_ && !boundary_consumer_requested_ &&
+            !P1RecoveryReadback(device_) &&
+            !(indEnv && std::strcmp(indEnv, "0") == 0);
+        if (sc_active_tile_indirect_requested_) {
+            {
+                DescriptorSetLayoutBinding cb[] = {
+                    {0, DescriptorType::UniformBuffer, 1, ShaderStage::Compute, nullptr}, // CompactParams
+                    {1, DescriptorType::StorageImage,  1, ShaderStage::Compute, nullptr}, // depth_atlas (ro)
+                    {2, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // owned_tiles (ro)
+                    {3, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // dirty_mask (ro)
+                    {4, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // tile_valid (rw)
+                    {5, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // active_trace_tiles (rw)
+                    {6, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // active_carry_tiles (rw)
+                    {7, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // active_counts (rw)
+                    {8, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // indirect_args (rw)
+                };
+                cb[1].readonly = true; cb[2].readonly = true; cb[3].readonly = true;
+                utils::ExactComputeReads(device_->GetPlatform(), cb, std::size(cb), {2, 3});
+                active_tile_compact_set_layout_ = device_->CreateDescriptorSetLayout({9, cb});
+            }
+            {
+                DescriptorSetLayoutBinding carryB[] = {
+                    {0, DescriptorType::UniformBuffer, 1, ShaderStage::Compute, nullptr}, // IndirectResolveParams
+                    {1, DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // depth_atlas
+                    {2, DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // normal_atlas
+                    {3, DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // prev_tile_grid
+                    {4, DescriptorType::StorageImage,  1, ShaderStage::Compute, nullptr}, // tile_grid
+                    {5, DescriptorType::StorageImage,  1, ShaderStage::Compute, nullptr}, // tile_aux
+                    {6, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // tile_valid (rw)
+                    {7, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // tile_owners (ro)
+                    {8, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // active_carry_tiles (ro)
+                    {9, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // active_args (ro)
+                };
+                carryB[7].readonly = true; carryB[8].readonly = true; carryB[9].readonly = true;
+                utils::ExactComputeReads(device_->GetPlatform(), carryB, std::size(carryB), {1, 2, 3, 7, 8, 9});
+                indirect_carry_set_layout_ = device_->CreateDescriptorSetLayout({10, carryB});
+            }
+            {
+                DescriptorSetLayoutBinding tb[] = {
+                    {0,  DescriptorType::StorageImage,  1, ShaderStage::Compute, nullptr}, // depth_atlas
+                    {1,  DescriptorType::StorageImage,  1, ShaderStage::Compute, nullptr}, // normal_atlas
+                    {2,  DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // sdf0 (3D)
+                    {3,  DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // sdf1 (3D)
+                    {4,  DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // sdf2 (3D)
+                    {5,  DescriptorType::UniformBuffer, 1, ShaderStage::Compute, nullptr}, // global_cb
+                    {6,  DescriptorType::UniformBuffer, 1, ShaderStage::Compute, nullptr}, // params
+                    {7,  DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // cards
+                    {8,  DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // ray_hits
+                    {9,  DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // mip0 (3D)
+                    {10, DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // mip1 (3D)
+                    {11, DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // mip2 (3D)
+                    {12, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // owners
+                    {13, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // active_trace_tiles
+                    {14, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // active_args
+                };
+                tb[2].is3D = tb[3].is3D = tb[4].is3D = tb[9].is3D = tb[10].is3D = tb[11].is3D = true;
+                tb[7].readonly = tb[12].readonly = tb[13].readonly = tb[14].readonly = true;
+                utils::ExactComputeReads(device_->GetPlatform(), tb, std::size(tb), {2, 3, 4, 7, 9, 10, 11, 12, 13, 14});
+                indirect_trace_ind_set_layout_ = device_->CreateDescriptorSetLayout({15, tb});
+            }
+            {
+                DescriptorSetLayoutBinding rb[] = {
+                    {0,  DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // prev_lighting
+                    {1,  DescriptorType::StorageImage,  1, ShaderStage::Compute, nullptr}, // albedo_atlas
+                    {2,  DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // sky_cubemap
+                    {3,  DescriptorType::StorageImage,  1, ShaderStage::Compute, nullptr}, // indirect_out
+                    {4,  DescriptorType::UniformBuffer, 1, ShaderStage::Compute, nullptr}, // global_cb
+                    {5,  DescriptorType::UniformBuffer, 1, ShaderStage::Compute, nullptr}, // params
+                    {6,  DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // lookups
+                    {7,  DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // cards
+                    {8,  DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // ray_hits
+                    {9,  DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // prev_indirect_out
+                    {10, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // tile_valid
+                    {11, DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // depth_atlas
+                    {12, DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // normal_atlas
+                    {13, DescriptorType::StorageImage,  1, ShaderStage::Compute, nullptr}, // tile_grid
+                    {14, DescriptorType::StorageImage,  1, ShaderStage::Compute, nullptr}, // tile_aux
+                    {15, DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // prev_tile_grid
+                    {16, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // pageTable
+                    {17, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // ray_lookup_stats
+                    {18, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // tile_owners
+                    {19, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // sc_grid_offsets
+                    {20, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // sc_grid_cards
+                    {21, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // active_trace_tiles
+                    {22, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // active_args
+                };
+                utils::ExactComputeReads(device_->GetPlatform(), rb, std::size(rb),
+                                         {2, 6, 7, 16, 18, 19, 20, 21, 22});
+                indirect_resolve_ind_set_layout_ = device_->CreateDescriptorSetLayout({23, rb});
+            }
+            {
+                DescriptorSetLayoutBinding rcb[] = {
+                    {0, DescriptorType::UniformBuffer, 1, ShaderStage::Compute, nullptr}, // params
+                    {1, DescriptorType::StorageImage,  1, ShaderStage::Compute, nullptr}, // albedo (ro)
+                    {2, DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // depth_atlas
+                    {3, DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // normal_atlas
+                    {4, DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // tile_grid
+                    {5, DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // tile_aux
+                    {6, DescriptorType::StorageImage,  1, ShaderStage::Compute, nullptr}, // indirect_out
+                    {7, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // owned_tiles
+                    {8, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // active_args
+                };
+                rcb[7].readonly = rcb[8].readonly = true;
+                utils::ExactComputeReads(device_->GetPlatform(), rcb, std::size(rcb), {7, 8});
+                indirect_reconstruct_ind_set_layout_ = device_->CreateDescriptorSetLayout({9, rcb});
+            }
+        }
+    }
+
     // --- AtlasInit: 4 write images + 1 UBO + 1 SSBO ---
     // Populates card atlas regions with default material data. T8.13 sync:
     // enabled on Metal too — heap-allocated Metal atlases start as garbage and
@@ -2773,6 +2918,97 @@ void SurfaceCachePass::CreatePipelines() {
             }
         }
     }
+    // Dynamic SurfaceCache: Active-Tile Compaction + DispatchIndirect pipelines
+    if (isVk && sc_active_tile_indirect_requested_ &&
+        active_tile_compact_set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT &&
+        indirect_carry_set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT &&
+        indirect_trace_ind_set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT &&
+        indirect_resolve_ind_set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT &&
+        indirect_reconstruct_ind_set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
+        auto resetSh   = CompileComputeShader("SurfaceCacheActiveTileReset", "surface_cache_active_tile_reset");
+        auto compactSh = CompileComputeShader("SurfaceCacheActiveTileCompact", "surface_cache_active_tile_compact");
+        auto argsSh    = CompileComputeShader("SurfaceCacheActiveTileArgs", "surface_cache_active_tile_args");
+        auto carrySh   = CompileComputeShader("SurfaceCacheIndirectCarry", "surface_cache_indirect_carry");
+        auto traceISh  = CompileComputeShader("SurfaceCacheIndirectTrace_fast_ind", "surface_cache_indirect_trace");
+        auto resISh    = CompileComputeShader("SurfaceCacheIndirectResolve_fast_rp_ind", "surface_cache_indirect_resolve");
+        auto reconISh  = CompileComputeShader("SurfaceCacheIndirectReconstruct_fast_ind", "surface_cache_indirect_reconstruct");
+        if (resetSh != handles::INVALID_SHADER && compactSh != handles::INVALID_SHADER &&
+            argsSh != handles::INVALID_SHADER && carrySh != handles::INVALID_SHADER &&
+            traceISh != handles::INVALID_SHADER && resISh != handles::INVALID_SHADER &&
+            reconISh != handles::INVALID_SHADER) {
+            PipelineLayoutDesc pl{}; pl.setLayoutCount = 1;
+            pl.setLayouts = &active_tile_compact_set_layout_;
+            active_tile_compact_layout_ = device_->CreatePipelineLayout(pl);
+            pl.setLayouts = &indirect_carry_set_layout_;
+            indirect_carry_layout_ = device_->CreatePipelineLayout(pl);
+            pl.setLayouts = &indirect_trace_ind_set_layout_;
+            indirect_trace_ind_layout_ = device_->CreatePipelineLayout(pl);
+            pl.setLayouts = &indirect_resolve_ind_set_layout_;
+            indirect_resolve_ind_layout_ = device_->CreatePipelineLayout(pl);
+            pl.setLayouts = &indirect_reconstruct_ind_set_layout_;
+            indirect_reconstruct_ind_layout_ = device_->CreatePipelineLayout(pl);
+
+            if (active_tile_compact_layout_ != handles::INVALID_PIPELINE_LAYOUT &&
+                indirect_carry_layout_ != handles::INVALID_PIPELINE_LAYOUT &&
+                indirect_trace_ind_layout_ != handles::INVALID_PIPELINE_LAYOUT &&
+                indirect_resolve_ind_layout_ != handles::INVALID_PIPELINE_LAYOUT &&
+                indirect_reconstruct_ind_layout_ != handles::INVALID_PIPELINE_LAYOUT) {
+                ComputePipelineDesc pd{};
+                pd.layout = active_tile_compact_layout_;
+                pd.computeShader = resetSh;   pd.threadGroupSize = {1, 1, 1};
+                active_tile_reset_pipeline_ = device_->CreateComputePipeline(pd);
+                pd.computeShader = compactSh; pd.threadGroupSize = {64, 1, 1};
+                active_tile_compact_pipeline_ = device_->CreateComputePipeline(pd);
+                pd.computeShader = argsSh;    pd.threadGroupSize = {1, 1, 1};
+                active_tile_args_pipeline_ = device_->CreateComputePipeline(pd);
+
+                pd.layout = indirect_carry_layout_;
+                pd.computeShader = carrySh;   pd.threadGroupSize = {64, 1, 1};
+                indirect_carry_pipeline_ = device_->CreateComputePipeline(pd);
+
+                pd.layout = indirect_trace_ind_layout_;
+                pd.computeShader = traceISh;  pd.threadGroupSize = {32, 2, 1};
+                indirect_trace_ind_pipeline_ = device_->CreateComputePipeline(pd);
+
+                pd.layout = indirect_resolve_ind_layout_;
+                pd.computeShader = resISh;    pd.threadGroupSize = {32, 2, 1};
+                indirect_resolve_ind_pipeline_ = device_->CreateComputePipeline(pd);
+
+                pd.layout = indirect_reconstruct_ind_layout_;
+                pd.computeShader = reconISh;  pd.threadGroupSize = {8, 8, 1};
+                indirect_reconstruct_ind_pipeline_ = device_->CreateComputePipeline(pd);
+            }
+            if (active_tile_counts_buffer_ == handles::INVALID_RESOURCE) {
+                BufferDesc cd{};
+                cd.size = 64; // uvec4 counts (+ 48B pad for uniform ActiveArgs struct compatibility)
+                cd.type = BufferType::Structured;
+                cd.memoryUsage = GPUMemoryUsage::Dynamic;
+                cd.bindFlags = static_cast<u32>(ResourceUsage::UnorderedAccess) |
+                               static_cast<u32>(BufferUsageFlags::Storage);
+                cd.structured.elementCount = 4;
+                cd.structured.elementStride = 16;
+                cd.name = "SurfaceCache.ActiveTileCounts";
+                active_tile_counts_buffer_ = device_->CreateBuffer(cd);
+            }
+            if (active_tile_args_buffer_ == handles::INVALID_RESOURCE) {
+                BufferDesc ad{};
+                ad.size = 48; // 3 x uvec4: trace_args@0, carry_args@16, recon_args@32
+                ad.type = BufferType::Structured;
+                ad.memoryUsage = GPUMemoryUsage::Dynamic;
+                ad.bindFlags = static_cast<u32>(ResourceUsage::IndirectArg) |
+                               static_cast<u32>(BufferUsageFlags::TransferDst) |
+                               static_cast<u32>(ResourceUsage::UnorderedAccess);
+                ad.structured.elementCount = 3;
+                ad.structured.elementStride = 16;
+                ad.name = "SurfaceCache.ActiveTileArgs";
+                active_tile_args_buffer_ = device_->CreateBuffer(ad);
+            }
+            if (IsActiveTileIndirectReady()) {
+                PRIMAL_LOG_STREAM(Info, "Render")
+                    << "[SurfaceCache] Sparse-atlas active-tile DispatchIndirect pipelines ready" << std::endl;
+            }
+        }
+    }
     // Capture gather (Vulkan-only): (8,8,1) over render resolution
     if (isVk && captureGatherShader != handles::INVALID_SHADER) {
         {
@@ -2960,6 +3196,13 @@ void SurfaceCachePass::CreatePipelines() {
         if (indirect_reconstruct_pipeline_ != handles::INVALID_PIPELINE) {
             DescriptorSetDesc dsDesc{indirect_reconstruct_set_layout_};
             indirect_reconstruct_set_[i] = device_->CreateDescriptorSet(dsDesc);
+        }
+        if (IsActiveTileIndirectReady()) {
+            active_tile_compact_set_[i] = device_->CreateDescriptorSet({active_tile_compact_set_layout_});
+            indirect_carry_set_[i] = device_->CreateDescriptorSet({indirect_carry_set_layout_});
+            indirect_trace_ind_set_[i] = device_->CreateDescriptorSet({indirect_trace_ind_set_layout_});
+            indirect_resolve_ind_set_[i] = device_->CreateDescriptorSet({indirect_resolve_ind_set_layout_});
+            indirect_reconstruct_ind_set_[i] = device_->CreateDescriptorSet({indirect_reconstruct_ind_set_layout_});
         }
     }
 
@@ -4266,6 +4509,236 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                     if(collectBoundaryAtlas && boundaryAtlasValid)boundary_atlas_epoch_=static_composite_epoch_;
             }
 
+            // ================================================================
+            // 3.56 Dynamic SurfaceCache Local Invalidation & Selective Rebake:
+            //      Triggered when CardGenerator::TryUpdateInstanceTransformsInPlace
+            //      updated only moving instances without bumping allocation_epoch_.
+            //      1) Re-composites ONLY dirty static cards (updating world normals
+            //         and depth while leaving all untouched static cards intact);
+            //      2) Clears ONLY dirty non-static card rects in lighting atlases;
+            //      3) Boosts LightEval priority and queues selective indirect-tile
+            //         validity invalidation + 0-frame force-trace for dirty & nearby
+            //         cards.
+            // ================================================================
+            if (card_generator_.GetIncrementalUpdateEpoch() != last_incremental_update_epoch_) {
+                last_incremental_update_epoch_ = card_generator_.GetIncrementalUpdateEpoch();
+                const auto& dirtyCards = card_generator_.GetDirtyCardIndices();
+                const auto& dirtyBoxes = card_generator_.GetDirtyWorldBoxes();
+                const auto& allCards   = card_generator_.GetCards();
+                const auto& allRefs    = card_generator_.GetStaticRefs();
+                last_dirty_static_composite_cards_ = 0u;
+
+                // (1) Selective StaticComposite for ONLY moved static-page cards.
+                if (static_composite_pipeline_ != handles::INVALID_PIPELINE &&
+                    static_composite_set_ != handles::INVALID_DESCRIPTOR_SET &&
+                    StaticPagesEnabled() &&
+                    card_generator_.GetAllocationEpoch() == static_composite_epoch_ &&
+                    !dirtyCards.empty()) {
+                    std::vector<StaticCompositeInfo> dirtyInfos;
+                    std::vector<u32> dirtyPool;
+                    u32 dirtyTexelOffset = 0u;
+                    for (u32 ci : dirtyCards) {
+                        if (ci >= allCards.size() || ci >= allRefs.size()) continue;
+                        const SurfaceCacheCard& c = allCards[ci];
+                        const CardGenerator::CardStaticRef& ref = allRefs[ci];
+                        if ((c._pad1[1] & 1u) == 0u ||
+                            ref.mesh_slot == CardGenerator::kNoStaticSlot) continue;
+                        std::vector<u8> pageAlbedo, pageNormal;
+                        std::vector<f32> pageDepth;
+                        std::vector<u32> pageTriangles;
+                        u32 pageRes = 0u;
+                        if (!static_pages_->ReadCardPlanes(ref.mesh_slot, c._pad1[2],
+                                                           pageAlbedo, pageNormal, pageDepth, pageRes, &pageTriangles)) {
+                            continue;
+                        }
+                        const u32 res = c.resolution;
+                        StaticCompositeInfo info{};
+                        info.meta0[0] = c.atlas_offset_x;
+                        info.meta0[1] = c.atlas_offset_y;
+                        info.meta0[2] = res;
+                        info.meta0[3] = pageRes;
+                        info.meta1[0] = dirtyTexelOffset;
+                        info.meta1[1] = 0u;
+                        info.meta1[2] = c.axis_direction;
+                        info.meta1[3] = ref.local_axis_direction;
+                        info.meta2[0] = (u32)dirtyPool.size();
+                        dirtyPool.insert(dirtyPool.end(), pageAlbedo.size() / 4u, 0u);
+                        memcpy(dirtyPool.data() + info.meta2[0], pageAlbedo.data(), pageAlbedo.size());
+                        info.meta2[1] = (u32)dirtyPool.size();
+                        dirtyPool.insert(dirtyPool.end(), pageNormal.size() / 4u, 0u);
+                        memcpy(dirtyPool.data() + info.meta2[1], pageNormal.data(), pageNormal.size());
+                        info.meta2[2] = AppendStaticDepthPlane(dirtyPool, pageDepth);
+                        info.meta2[3] = (u32)dirtyPool.size();
+                        dirtyPool.insert(dirtyPool.end(), pageTriangles.begin(), pageTriangles.end());
+                        info.center_w[0] = c.center.x; info.center_w[1] = c.center.y;
+                        info.center_w[2] = c.center.z; info.center_w[3] = 0.0f;
+                        for (u32 k = 0; k < 3; ++k) {
+                            const math::v4 col = math::column(ref.world, k);
+                            float* dst = (k == 0) ? info.mcol0 : (k == 1) ? info.mcol1 : info.mcol2;
+                            dst[0] = col.x; dst[1] = col.y; dst[2] = col.z; dst[3] = 0.0f;
+                        }
+                        math::v4 emission{};
+                        if (c.mesh_instance_id < kMaxEmissiveInstances && instance_emissive_cpu_[c.mesh_instance_id].w > 0.5f)
+                            emission = instance_emissive_cpu_[c.mesh_instance_id];
+                        info.local0[0] = emission.x; info.local0[1] = emission.y;
+                        info.local0[2] = emission.z; info.local0[3] = ref.local_extent.x;
+                        info.local1[0] = ref.local_extent.y; info.local1[1] = ref.local_extent.z;
+                        dirtyInfos.push_back(info);
+                        dirtyTexelOffset += res * res;
+                    }
+                    if (!dirtyInfos.empty() && dirtyTexelOffset > 0u) {
+                        dirtyInfos[0].meta1[1] = (u32)dirtyInfos.size();
+                        if (static_composite_info_buffer_ != handles::INVALID_RESOURCE)
+                            device_->DestroyBuffer(static_composite_info_buffer_);
+                        if (static_composite_pool_buffer_ != handles::INVALID_RESOURCE)
+                            device_->DestroyBuffer(static_composite_pool_buffer_);
+                        auto makeDirtyBuf = [&](rhi::ResourceHandle& h, const void* data, u64 bytes) {
+                            rhi::BufferDesc desc{};
+                            desc.size = bytes;
+                            desc.type = rhi::BufferType::Structured;
+                            desc.usage = desc.memoryUsage = rhi::GPUMemoryUsage::Dynamic;
+                            desc.structured.elementCount = (u32)((bytes + 3u) / 4u);
+                            desc.structured.elementStride = 4;
+                            h = device_->CreateBuffer(desc);
+                            if (h != handles::INVALID_RESOURCE) {
+                                if (void* mapped = device_->MapBuffer(h)) {
+                                    memcpy(mapped, data, bytes);
+                                    device_->UnmapBuffer(h);
+                                } else {
+                                    device_->DestroyBuffer(h);
+                                    h = handles::INVALID_RESOURCE;
+                                }
+                            }
+                        };
+                        makeDirtyBuf(static_composite_info_buffer_, dirtyInfos.data(),
+                                     u64(dirtyInfos.size()) * sizeof(StaticCompositeInfo));
+                        makeDirtyBuf(static_composite_pool_buffer_, dirtyPool.data(),
+                                     u64(dirtyPool.size()) * sizeof(u32));
+                        if (static_composite_info_buffer_ != handles::INVALID_RESOURCE &&
+                            static_composite_pool_buffer_ != handles::INVALID_RESOURCE) {
+                            DescriptorData ccParams[] = {
+                                {0, DescriptorType::StorageImage,  albedo_atlas_},
+                                {1, DescriptorType::StorageImage,  normal_atlas_},
+                                {2, DescriptorType::StorageImage,  depth_atlas_},
+                                {3, DescriptorType::StorageBuffer, static_composite_info_buffer_},
+                                {4, DescriptorType::StorageBuffer, static_composite_pool_buffer_},
+                                {5, DescriptorType::StorageImage,  emissive_atlas_},
+                                {6, DescriptorType::StorageBuffer, triangle_atlas_buffer_},
+                            };
+                            cmd->RequireBufferState(triangle_atlas_buffer_, ResourceState::UnorderedAccess);
+                            UpdateDescriptorSet(device_, static_composite_set_, ccParams, 7);
+                            cmd->MemoryBarrier(PipelineStage::Host, PipelineStage::ComputeShader,
+                                               AccessFlag::HostWrite, AccessFlag::ShaderRead);
+                            cmd->BindComputePipeline(static_composite_pipeline_);
+                            const DescriptorSetHandle ccSets[] = { static_composite_set_ };
+                            cmd->BindDescriptorSets(PipelineBindPoint::Compute, static_composite_layout_,
+                                                    0, 1, ccSets, 0, nullptr);
+                            cmd->Dispatch((dirtyTexelOffset + 255u) / 256u, 1, 1);
+                            cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
+                                               AccessFlag::ShaderWrite, AccessFlag::ShaderRead);
+                            last_dirty_static_composite_cards_ = (u32)dirtyInfos.size();
+                        }
+                    }
+                }
+
+                // (2) Selective PageClear for ONLY moved non-static card rects
+                //     so old-pose lighting cannot ghost across frames.
+                if (page_clear_pipeline_ != handles::INVALID_PIPELINE &&
+                    !DesktopMetal(device_->GetPlatform()) &&
+                    !dirtyCards.empty()) {
+                    std::vector<u32> rectWords;
+                    rectWords.push_back(0u); // count filled below
+                    u64 totalDirtyArea = 0;
+                    for (u32 ci : dirtyCards) {
+                        if (ci >= allCards.size()) continue;
+                        const auto& c = allCards[ci];
+                        if ((c._pad1[1] & 1u) != 0u || c.resolution == 0u) continue;
+                        rectWords.push_back(c.atlas_offset_x);
+                        rectWords.push_back(c.atlas_offset_y);
+                        rectWords.push_back(c.resolution);
+                        rectWords.push_back(c.resolution);
+                        totalDirtyArea += u64(c.resolution) * c.resolution;
+                    }
+                    const u32 rectCount = (u32)((rectWords.size() - 1u) / 4u);
+                    if (rectCount > 0u && totalDirtyArea > 0u) {
+                        rectWords[0] = rectCount;
+                        const u64 bytes = rectWords.size() * sizeof(u32);
+                        auto& rBuf = dirty_rect_clear_buffers_[frameIdx];
+                        if (rBuf == handles::INVALID_RESOURCE || dirty_rect_clear_bytes_[frameIdx] < bytes) {
+                            if (rBuf != handles::INVALID_RESOURCE) device_->DestroyBuffer(rBuf);
+                            BufferDesc rd{};
+                            rd.size = bytes;
+                            rd.type = BufferType::Structured;
+                            rd.usage = rd.memoryUsage = GPUMemoryUsage::Dynamic;
+                            rd.structured.elementCount = (u32)rectWords.size();
+                            rd.structured.elementStride = sizeof(u32);
+                            rBuf = device_->CreateBuffer(rd);
+                            dirty_rect_clear_bytes_[frameIdx] = (rBuf != handles::INVALID_RESOURCE) ? bytes : 0;
+                        }
+                        if (rBuf != handles::INVALID_RESOURCE) {
+                            if (void* dst = device_->MapBuffer(rBuf, 0, bytes)) {
+                                memcpy(dst, rectWords.data(), bytes);
+                                device_->UnmapBuffer(rBuf);
+                                const bool hasOptional = HasOptionalAtlases();
+                                DescriptorData pcParams[7]{};
+                                for (u32 k = 0; k < 3; ++k) {
+                                    pcParams[k] = {k, DescriptorType::StorageImage, lighting_atlas_[k]};
+                                    pcParams[3 + k] = {3 + k, DescriptorType::StorageImage,
+                                        hasOptional ? lighting_nodirect_atlas_[k] : lighting_atlas_[k]};
+                                }
+                                pcParams[6] = {6, DescriptorType::StorageBuffer, rBuf};
+                                cmd->MemoryBarrier(PipelineStage::Host, PipelineStage::ComputeShader,
+                                                   AccessFlag::HostWrite, AccessFlag::ShaderRead);
+                                UpdateDescriptorSet(device_, page_clear_sets_[frameIdx], pcParams, 7);
+                                cmd->BindComputePipeline(page_clear_pipeline_);
+                                cmd->BindDescriptorSets(PipelineBindPoint::Compute, page_clear_layout_,
+                                                        0, 1, &page_clear_sets_[frameIdx], 0, nullptr);
+                                if (hasOptional) for (u32 k = 0; k < 3; ++k)
+                                    optional_atlases_.BindNoDirect(k, current_frame_index);
+                                cmd->Dispatch((u32)((totalDirtyArea + 255ull) / 256ull), 1, 1);
+                                cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
+                                                   AccessFlag::ShaderWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
+                            }
+                        }
+                    }
+                }
+
+                // (3) Selective LightEval priority boost + indirect tile dirty set:
+                //     include all moved cards PLUS neighbor cards overlapping the
+                //     expanded dirty world AABBs so nearby bounce reacts immediately.
+                static const f32 s_neighborRadius = [] {
+                    const char* e = std::getenv("PRIMAL_SC_DIRTY_NEIGHBOR_RADIUS");
+                    const float v = e ? static_cast<float>(std::atof(e)) : 4.0f;
+                    return (v >= 0.0f && v <= 64.0f) ? v : 4.0f;
+                }();
+                std::vector<u8> cardMarked(allCards.size(), 0u);
+                for (u32 ci : dirtyCards) {
+                    if (ci < allCards.size()) cardMarked[ci] = 1u;
+                }
+                if (s_neighborRadius > 0.0f && !dirtyBoxes.empty()) {
+                    for (u32 ci = 0; ci < allCards.size(); ++ci) {
+                        if (cardMarked[ci]) continue;
+                        const auto& c = allCards[ci];
+                        const f32 cmin[3] = {c.center.x - c.extent.x, c.center.y - c.extent.y, c.center.z - c.extent.z};
+                        const f32 cmax[3] = {c.center.x + c.extent.x, c.center.y + c.extent.y, c.center.z + c.extent.z};
+                        for (const auto& box : dirtyBoxes) {
+                            if (cmax[0] >= box.min.x - s_neighborRadius && cmin[0] <= box.max.x + s_neighborRadius &&
+                                cmax[1] >= box.min.y - s_neighborRadius && cmin[1] <= box.max.y + s_neighborRadius &&
+                                cmax[2] >= box.min.z - s_neighborRadius && cmin[2] <= box.max.z + s_neighborRadius) {
+                                cardMarked[ci] = 1u;
+                                break;
+                            }
+                        }
+                    }
+                }
+                pending_dirty_tile_cards_.clear();
+                for (u32 ci = 0; ci < allCards.size(); ++ci) {
+                    if (!cardMarked[ci]) continue;
+                    pending_dirty_tile_cards_.push_back(ci);
+                    if (ci < card_light_last_frame_.size()) card_light_last_frame_[ci] = 0u;
+                }
+            }
+
 
             // ================================================================
             // 3.6 Capture dispatch (Vulkan-only, EVERY FRAME): GBuffer-gather —
@@ -5552,9 +6025,222 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                             std::memcpy(dst,owners.data(),ownerBytes); device_->UnmapBuffer(ownerBuffer);
                             indirect_tile_owner_signatures_[frameIdx]=ownerSig;
                         } else kTilesEff=0;
+
+                        // Build compact owned-tile list alongside BuildCardTileOwners
+                        // (rebuilt only on allocation epoch change — zero per-frame CPU work).
+                        std::vector<u32> ownedTiles;
+                        ownedTiles.reserve(owners.size());
+                        for (u32 t = 0; t < static_cast<u32>(owners.size()); ++t) {
+                            if (owners[t] != 0xFFFFFFFFu) ownedTiles.push_back(t);
+                        }
+                        active_tile_owned_counts_[frameIdx] = static_cast<u32>(ownedTiles.size());
+                        last_owned_tile_count_ = active_tile_owned_counts_[frameIdx];
+                        if (sc_active_tile_indirect_requested_ && !ownedTiles.empty()) {
+                            const u64 ownedBytes = ownedTiles.size() * sizeof(u32);
+                            auto& ownedBuf = active_tile_owned_buffers_[frameIdx];
+                            if (ownedBuf == handles::INVALID_RESOURCE || active_tile_owned_bytes_[frameIdx] < ownedBytes) {
+                                if (ownedBuf != handles::INVALID_RESOURCE) device_->DestroyBuffer(ownedBuf);
+                                BufferDesc od{};
+                                od.size = ownedBytes;
+                                od.type = BufferType::Structured;
+                                od.usage = od.memoryUsage = GPUMemoryUsage::Dynamic;
+                                od.structured.elementCount = static_cast<u32>(ownedTiles.size());
+                                od.structured.elementStride = sizeof(u32);
+                                od.name = "SurfaceCache.OwnedTiles";
+                                ownedBuf = device_->CreateBuffer(od);
+                                active_tile_owned_bytes_[frameIdx] = (ownedBuf != handles::INVALID_RESOURCE) ? ownedBytes : 0;
+                            }
+                            if (ownedBuf != handles::INVALID_RESOURCE) {
+                                if (void* odst = device_->MapBuffer(ownedBuf, 0, ownedBytes)) {
+                                    std::memcpy(odst, ownedTiles.data(), ownedBytes);
+                                    device_->UnmapBuffer(ownedBuf);
+                                } else {
+                                    active_tile_owned_counts_[frameIdx] = 0;
+                                }
+                            } else {
+                                active_tile_owned_counts_[frameIdx] = 0;
+                            }
+                        }
                     }
 
                     if (!kTilesEff) return failUpload();
+
+                    // Determine whether sparse-atlas active-tile DispatchIndirect runs this frame.
+                    // Gate off when ray-lookup diagnostic stats are requested or tile size != 8.
+                    const bool scLookupStatsActive = [] {
+                        const char* e = std::getenv("PRIMAL_SC_RAY_LOOKUP_STATS");
+                        const char* m = std::getenv("PRIMAL_SC_RAY_LOOKUP_MODE");
+                        return (e && std::strcmp(e, "1") == 0) || (m && std::atoi(m) > 0);
+                    }();
+                    const u32 ownedTileCount = active_tile_owned_counts_[frameIdx];
+                    bool useActiveTileIndirect =
+                        sc_active_tile_indirect_requested_ &&
+                        IsActiveTileIndirectReady() &&
+                        reconActive &&
+                        !scLookupStatsActive &&
+                        !boundaryProofNow &&
+                        !boundary_consumer_requested_ &&
+                        kTile == 8u &&
+                        ownedTileCount > 0u &&
+                        active_tile_owned_buffers_[frameIdx] != handles::INVALID_RESOURCE &&
+                        active_tile_compact_cb_[frameIdx] != handles::INVALID_RESOURCE;
+                    const u32 dirtyTileWords = std::max(1u, (kTilesEff * kTilesEff + 31u) / 32u);
+                    if (useActiveTileIndirect) {
+                        const u64 neededTileElems = u64(kTilesEff) * kTilesEff;
+                        if (active_tile_trace_buffer_ == handles::INVALID_RESOURCE ||
+                            active_tile_carry_buffer_ == handles::INVALID_RESOURCE ||
+                            active_tile_list_capacity_ < neededTileElems) {
+                            if (active_tile_trace_buffer_ != handles::INVALID_RESOURCE) device_->DestroyBuffer(active_tile_trace_buffer_);
+                            if (active_tile_carry_buffer_ != handles::INVALID_RESOURCE) device_->DestroyBuffer(active_tile_carry_buffer_);
+                            BufferDesc td{};
+                            td.size = neededTileElems * sizeof(u32);
+                            td.type = BufferType::Structured;
+                            td.usage = td.memoryUsage = GPUMemoryUsage::Dynamic;
+                            td.bindFlags = static_cast<u32>(ResourceUsage::UnorderedAccess) |
+                                           static_cast<u32>(BufferUsageFlags::Storage);
+                            td.structured.elementCount = static_cast<u32>(neededTileElems);
+                            td.structured.elementStride = sizeof(u32);
+                            td.name = "SurfaceCache.ActiveTraceTiles";
+                            active_tile_trace_buffer_ = device_->CreateBuffer(td);
+                            td.name = "SurfaceCache.ActiveCarryTiles";
+                            active_tile_carry_buffer_ = device_->CreateBuffer(td);
+                            active_tile_list_capacity_ = (active_tile_trace_buffer_ != handles::INVALID_RESOURCE &&
+                                                          active_tile_carry_buffer_ != handles::INVALID_RESOURCE)
+                                ? neededTileElems : 0;
+                        }
+                        const u64 maskBytes = std::max<u64>(u64(dirtyTileWords) * sizeof(u32), 4ull);
+                        auto& maskBuf = active_tile_dirty_mask_buffers_[frameIdx];
+                        if (maskBuf == handles::INVALID_RESOURCE || active_tile_dirty_mask_bytes_[frameIdx] < maskBytes) {
+                            if (maskBuf != handles::INVALID_RESOURCE) device_->DestroyBuffer(maskBuf);
+                            BufferDesc md{};
+                            md.size = maskBytes;
+                            md.type = BufferType::Structured;
+                            md.usage = md.memoryUsage = GPUMemoryUsage::Dynamic;
+                            md.structured.elementCount = static_cast<u32>(maskBytes / sizeof(u32));
+                            md.structured.elementStride = sizeof(u32);
+                            md.name = "SurfaceCache.DirtyTileMask";
+                            maskBuf = device_->CreateBuffer(md);
+                            active_tile_dirty_mask_bytes_[frameIdx] = (maskBuf != handles::INVALID_RESOURCE) ? maskBytes : 0;
+                        }
+                        if (active_tile_trace_buffer_ == handles::INVALID_RESOURCE ||
+                            active_tile_carry_buffer_ == handles::INVALID_RESOURCE ||
+                            maskBuf == handles::INVALID_RESOURCE) {
+                            useActiveTileIndirect = false;
+                        }
+                    }
+
+                    if (useActiveTileIndirect) {
+                        u32 hasDirtyMask = 0u;
+                        u32 dirtyTileCount = 0u;
+                        if (!pending_dirty_tile_cards_.empty()) {
+                            std::vector<u32> maskWords(dirtyTileWords, 0u);
+                            const auto& allCards = card_generator_.GetCards();
+                            for (u32 ci : pending_dirty_tile_cards_) {
+                                if (ci >= allCards.size()) continue;
+                                const auto& c = allCards[ci];
+                                if (c.resolution == 0u) continue;
+                                const u32 tx0 = c.atlas_offset_x / kTile;
+                                const u32 ty0 = c.atlas_offset_y / kTile;
+                                const u32 tx1 = std::min(kTilesEff, (c.atlas_offset_x + c.resolution + kTile - 1u) / kTile);
+                                const u32 ty1 = std::min(kTilesEff, (c.atlas_offset_y + c.resolution + kTile - 1u) / kTile);
+                                for (u32 ty = ty0; ty < ty1; ++ty) {
+                                    for (u32 tx = tx0; tx < tx1; ++tx) {
+                                        const u32 tid = ty * kTilesEff + tx;
+                                        const u32 w = tid >> 5u;
+                                        const u32 b = 1u << (tid & 31u);
+                                        if (w < dirtyTileWords && (maskWords[w] & b) == 0u) {
+                                            maskWords[w] |= b;
+                                            ++dirtyTileCount;
+                                        }
+                                    }
+                                }
+                            }
+                            if (dirtyTileCount > 0u) {
+                                if (void* dst = device_->MapBuffer(active_tile_dirty_mask_buffers_[frameIdx], 0, u64(dirtyTileWords) * sizeof(u32))) {
+                                    std::memcpy(dst, maskWords.data(), u64(dirtyTileWords) * sizeof(u32));
+                                    device_->UnmapBuffer(active_tile_dirty_mask_buffers_[frameIdx]);
+                                    hasDirtyMask = 1u;
+                                }
+                            }
+                            pending_dirty_tile_cards_.clear();
+                        }
+                        last_dirty_invalidated_tiles_ = dirtyTileCount;
+
+                        struct CompactParamsGPU {
+                            u32 owned_tile_count;
+                            u32 atlas_size;
+                            u32 tile_size;
+                            u32 refresh_stride;
+                            u32 refresh_phase;
+                            u32 has_dirty_mask;
+                            u32 clear_all_valid;
+                            u32 _pad;
+                        };
+                        if (auto* cp = static_cast<CompactParamsGPU*>(device_->MapBuffer(active_tile_compact_cb_[frameIdx]))) {
+                            cp->owned_tile_count = ownedTileCount;
+                            cp->atlas_size = atlas_size_;
+                            cp->tile_size = kTile;
+                            cp->refresh_stride = kStride;
+                            cp->refresh_phase = (kStride > 1u) ? (current_frame_index % kStride) : 0u;
+                            cp->has_dirty_mask = hasDirtyMask;
+                            cp->clear_all_valid = 0u;
+                            cp->_pad = 0u;
+                            device_->UnmapBuffer(active_tile_compact_cb_[frameIdx]);
+                        } else {
+                            useActiveTileIndirect = false;
+                        }
+                    } else if (!pending_dirty_tile_cards_.empty()) {
+                        // Rollback / dense path: fall back conservatively to full tile validity reset.
+                        pending_dirty_tile_cards_.clear();
+                        RequestTileValidityReset();
+                    }
+
+                    if (useActiveTileIndirect) {
+                        DescriptorData cd[9] = {
+                            {0, DescriptorType::UniformBuffer, active_tile_compact_cb_[frameIdx]},
+                            {1, DescriptorType::StorageImage,  depth_atlas_},
+                            {2, DescriptorType::StorageBuffer, active_tile_owned_buffers_[frameIdx]},
+                            {3, DescriptorType::StorageBuffer, active_tile_dirty_mask_buffers_[frameIdx]},
+                            {4, DescriptorType::StorageBuffer, indirect_tile_valid_buffer_},
+                            {5, DescriptorType::StorageBuffer, active_tile_trace_buffer_},
+                            {6, DescriptorType::StorageBuffer, active_tile_carry_buffer_},
+                            {7, DescriptorType::StorageBuffer, active_tile_counts_buffer_},
+                            {8, DescriptorType::StorageBuffer, active_tile_args_buffer_},
+                        };
+                        UpdateDescriptorSet(device_, active_tile_compact_set_[frameIdx], cd, 9);
+                        cmd->MemoryBarrier(PipelineStage::Host, PipelineStage::ComputeShader,
+                                           AccessFlag::HostWrite, AccessFlag::ShaderRead);
+                        cmd->RequireBufferState(indirect_tile_valid_buffer_, ResourceState::UnorderedAccess);
+                        cmd->RequireBufferState(active_tile_trace_buffer_, ResourceState::UnorderedAccess);
+                        cmd->RequireBufferState(active_tile_carry_buffer_, ResourceState::UnorderedAccess);
+                        cmd->RequireBufferState(active_tile_counts_buffer_, ResourceState::UnorderedAccess);
+                        cmd->RequireBufferState(active_tile_args_buffer_, ResourceState::UnorderedAccess);
+                        const DescriptorSetHandle csets[] = { active_tile_compact_set_[frameIdx] };
+
+                        // 1) Reset counters (bind pipeline BEFORE descriptor set!)
+                        cmd->BindComputePipeline(active_tile_reset_pipeline_);
+                        cmd->BindDescriptorSets(PipelineBindPoint::Compute, active_tile_compact_layout_, 0, 1, csets, 0, nullptr);
+                        cmd->Dispatch(1u, 1u, 1u);
+                        cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
+                                           AccessFlag::ShaderWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
+
+                        // 2) Compact active traced & carried owned tiles + clear dirty tile_valid bits
+                        cmd->BindComputePipeline(active_tile_compact_pipeline_);
+                        cmd->BindDescriptorSets(PipelineBindPoint::Compute, active_tile_compact_layout_, 0, 1, csets, 0, nullptr);
+                        cmd->Dispatch((ownedTileCount + 63u) / 64u, 1u, 1u);
+                        cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
+                                           AccessFlag::ShaderWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
+
+                        // 3) Synthesize DispatchIndirectCommand arguments (trace/resolve@0, carry@16, reconstruct@32)
+                        cmd->BindComputePipeline(active_tile_args_pipeline_);
+                        cmd->BindDescriptorSets(PipelineBindPoint::Compute, active_tile_compact_layout_, 0, 1, csets, 0, nullptr);
+                        cmd->Dispatch(1u, 1u, 1u);
+                        cmd->MemoryBarrier(PipelineStage::ComputeShader,
+                                           PipelineStage::DrawIndirect | PipelineStage::ComputeShader,
+                                           AccessFlag::ShaderWrite,
+                                           AccessFlag::IndirectCommandRead | AccessFlag::ShaderRead);
+                        ++active_tile_indirect_dispatches_;
+                    }
                     // Trace and resolve use one invocation per tile in 8x8 groups.
                     // Reconstruction below still dispatches over individual atlas texels.
                     const u32 tileGroups = (kTilesEff + 7u) / 8u;
@@ -5677,27 +6363,42 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                             ip[11] = {3, DescriptorType::StorageBuffer, ray_hits_buffer_};
                         }
                         ip[12] = {isVk ? 12u : 4u, DescriptorType::StorageBuffer, ownerBuffer};
-                        if(geometry_first_requested_) for(u32 g=0;g<4;++g)
-                            ip[13+g]={13+g,DescriptorType::StorageBuffer,geometry_buffers_[frameIdx].buffers[g]!=handles::INVALID_RESOURCE?geometry_buffers_[frameIdx].buffers[g]:ownerBuffer};
-                        if(geometry_first_requested_) ip[17]={17,DescriptorType::StorageBuffer,ray_triangle_buffer_!=handles::INVALID_RESOURCE?ray_triangle_buffer_:ownerBuffer};
-                        UpdateDescriptorSet(device_, indirect_trace_set_[frameIdx], ip, geometry_first_requested_?18u:13u);
-                        cmd->MemoryBarrier(PipelineStage::Host,PipelineStage::ComputeShader,AccessFlag::HostWrite,AccessFlag::ShaderRead);
-                        cmd->RequireBufferState(ray_hits_buffer_, ResourceState::UnorderedAccess);
-                        if (geometry_first_requested_) cmd->RequireBufferState(ray_triangle_buffer_, ResourceState::UnorderedAccess);
-                        cmd->BindComputePipeline(indirect_trace_pipeline_);
-                        const DescriptorSetHandle isets[] = { indirect_trace_set_[frameIdx] };
-                        cmd->BindDescriptorSets(PipelineBindPoint::Compute, indirect_trace_layout_, 0, 1, isets, 0, nullptr);
-                        if (indirect_trace_ray_parallel_) {
-                            const u32 totalTiles = kTilesEff * kTilesEff;
-                            const u32 stride = std::max(kStride, 1u);
-                            const u32 phase = stride > 1u ? (current_frame_index % stride) : 0u;
-                            const u32 activeTiles = (totalTiles > phase) ? ((totalTiles - 1u - phase) / stride + 1u) : 0u;
-                            const u32 totalWGs = (activeTiles + 1u) / 2u;
-                            const u32 gx = std::min(totalWGs, 1024u);
-                            const u32 gy = totalWGs ? ((totalWGs + gx - 1u) / gx) : 0u;
-                            DispatchScNativeLabel(device_, cmd, "SC.main.trace", gx, gy, 1u);
+                        if (useActiveTileIndirect) {
+                            ip[13] = {13, DescriptorType::StorageBuffer, active_tile_trace_buffer_};
+                            ip[14] = {14, DescriptorType::StorageBuffer, active_tile_counts_buffer_};
+                            UpdateDescriptorSet(device_, indirect_trace_ind_set_[frameIdx], ip, 15u);
+                            cmd->MemoryBarrier(PipelineStage::Host, PipelineStage::ComputeShader,
+                                               AccessFlag::HostWrite, AccessFlag::ShaderRead);
+                            cmd->RequireBufferState(ray_hits_buffer_, ResourceState::UnorderedAccess);
+                            cmd->RequireBufferState(active_tile_trace_buffer_, ResourceState::ShaderResource);
+                            cmd->RequireBufferState(active_tile_counts_buffer_, ResourceState::ShaderResource);
+                            cmd->BindComputePipeline(indirect_trace_ind_pipeline_);
+                            const DescriptorSetHandle isets[] = { indirect_trace_ind_set_[frameIdx] };
+                            cmd->BindDescriptorSets(PipelineBindPoint::Compute, indirect_trace_ind_layout_, 0, 1, isets, 0, nullptr);
+                            cmd->DispatchIndirect(active_tile_args_buffer_, 0u);
                         } else {
-                            DispatchScNativeLabel(device_, cmd, "SC.main.trace", tileGroups, tileGroups, 1u);
+                            if(geometry_first_requested_) for(u32 g=0;g<4;++g)
+                                ip[13+g]={13+g,DescriptorType::StorageBuffer,geometry_buffers_[frameIdx].buffers[g]!=handles::INVALID_RESOURCE?geometry_buffers_[frameIdx].buffers[g]:ownerBuffer};
+                            if(geometry_first_requested_) ip[17]={17,DescriptorType::StorageBuffer,ray_triangle_buffer_!=handles::INVALID_RESOURCE?ray_triangle_buffer_:ownerBuffer};
+                            UpdateDescriptorSet(device_, indirect_trace_set_[frameIdx], ip, geometry_first_requested_?18u:13u);
+                            cmd->MemoryBarrier(PipelineStage::Host,PipelineStage::ComputeShader,AccessFlag::HostWrite,AccessFlag::ShaderRead);
+                            cmd->RequireBufferState(ray_hits_buffer_, ResourceState::UnorderedAccess);
+                            if (geometry_first_requested_) cmd->RequireBufferState(ray_triangle_buffer_, ResourceState::UnorderedAccess);
+                            cmd->BindComputePipeline(indirect_trace_pipeline_);
+                            const DescriptorSetHandle isets[] = { indirect_trace_set_[frameIdx] };
+                            cmd->BindDescriptorSets(PipelineBindPoint::Compute, indirect_trace_layout_, 0, 1, isets, 0, nullptr);
+                            if (indirect_trace_ray_parallel_) {
+                                const u32 totalTiles = kTilesEff * kTilesEff;
+                                const u32 stride = std::max(kStride, 1u);
+                                const u32 phase = stride > 1u ? (current_frame_index % stride) : 0u;
+                                const u32 activeTiles = (totalTiles > phase) ? ((totalTiles - 1u - phase) / stride + 1u) : 0u;
+                                const u32 totalWGs = (activeTiles + 1u) / 2u;
+                                const u32 gx = std::min(totalWGs, 1024u);
+                                const u32 gy = totalWGs ? ((totalWGs + gx - 1u) / gx) : 0u;
+                                DispatchScNativeLabel(device_, cmd, "SC.main.trace", gx, gy, 1u);
+                            } else {
+                                DispatchScNativeLabel(device_, cmd, "SC.main.trace", tileGroups, tileGroups, 1u);
+                            }
                         }
                         if (kTilesEff) ++indirect_dispatch_counts_.trace;
                 if (lumencompare::enabled) lumencompare::Output(device_, cmd, "SurfaceCache.IndirectTrace", "ray-hits", ray_hits_buffer_, true);
@@ -6066,8 +6767,6 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                                        gridCards != handles::INVALID_RESOURCE ? gridCards : ownerBuffer};
                         }
                         if(!boundary_consumer_requested_){
-                        UpdateDescriptorSet(device_, indirect_resolve_set_[frameIdx], rp2,
-                            isVk ? ((geometry_first_requested_ || sc_fast_resolve_requested_) ? 21u : 18u) : 18u);
                         cmd->RequireBufferState(ray_hits_buffer_, ResourceState::ShaderResource);
                         if (geometry_first_requested_) {
                             cmd->RequireBufferState(ray_triangle_buffer_, ResourceState::ShaderResource);
@@ -6075,25 +6774,61 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                         }
                         cmd->RequireBufferState(indirect_tile_valid_buffer_, ResourceState::UnorderedAccess);
                         cmd->RequireBufferState(ray_lookup_stats_buffer_, ResourceState::UnorderedAccess);
-                        const bool useRayParallelResolve =
-                            reconActive && (resolveRayLookupBits & 15u) == 0u &&
-                            kStride <= 32u &&
-                            indirect_resolve_rp_pipeline_ != handles::INVALID_PIPELINE;
-                        cmd->BindComputePipeline(useRayParallelResolve ? indirect_resolve_rp_pipeline_ : indirect_resolve_pipeline_);
-                        const DescriptorSetHandle rsets[] = { indirect_resolve_set_[frameIdx] };
-                        cmd->BindDescriptorSets(PipelineBindPoint::Compute, indirect_resolve_layout_, 0, 1, rsets, 0, nullptr);
                         optional_atlases_.BindIndirect(outIdx, current_frame_index);
                         optional_atlases_.BindIndirect(temporalPrevIdx, current_frame_index);
-                        if (useRayParallelResolve) {
-                            const u32 totalTiles = kTilesEff * kTilesEff;
-                            const u32 stride = std::max(kStride, 1u);
-                            const u32 groupCount = (totalTiles + stride - 1u) / stride;
-                            const u32 totalWGs = (groupCount + 1u) / 2u;
-                            const u32 gx = std::min(totalWGs, 1024u);
-                            const u32 gy = totalWGs ? ((totalWGs + gx - 1u) / gx) : 0u;
-                            DispatchScNativeLabel(device_, cmd, "SC.main.resolve.base", gx, gy, 1u);
+                        if (useActiveTileIndirect) {
+                            DescriptorData rpInd[23];
+                            for (u32 k = 0; k < 21u; ++k) rpInd[k] = rp2[k];
+                            rpInd[21] = {21, DescriptorType::StorageBuffer, active_tile_trace_buffer_};
+                            rpInd[22] = {22, DescriptorType::StorageBuffer, active_tile_counts_buffer_};
+                            UpdateDescriptorSet(device_, indirect_resolve_ind_set_[frameIdx], rpInd, 23u);
+                            cmd->RequireBufferState(active_tile_trace_buffer_, ResourceState::ShaderResource);
+                            cmd->RequireBufferState(active_tile_counts_buffer_, ResourceState::ShaderResource);
+                            cmd->BindComputePipeline(indirect_resolve_ind_pipeline_);
+                            const DescriptorSetHandle rsets[] = { indirect_resolve_ind_set_[frameIdx] };
+                            cmd->BindDescriptorSets(PipelineBindPoint::Compute, indirect_resolve_ind_layout_, 0, 1, rsets, 0, nullptr);
+                            cmd->DispatchIndirect(active_tile_args_buffer_, 0u);
+
+                            // Carry non-traced owned tiles in a flat 1D indirect pass (zero ray-lane waste).
+                            DescriptorData carryD[10] = {
+                                {0, DescriptorType::UniformBuffer, indirect_resolve_params_cb_[frameIdx]},
+                                {1, DescriptorType::SampledImage,  depth_atlas_},
+                                {2, DescriptorType::SampledImage,  normal_atlas_},
+                                {3, DescriptorType::SampledImage,  indirect_tile_tex_[temporalPrevIdx]},
+                                {4, DescriptorType::StorageImage,  indirect_tile_tex_[outIdx]},
+                                {5, DescriptorType::StorageImage,  indirect_tile_aux_},
+                                {6, DescriptorType::StorageBuffer, indirect_tile_valid_buffer_},
+                                {7, DescriptorType::StorageBuffer, ownerBuffer},
+                                {8, DescriptorType::StorageBuffer, active_tile_carry_buffer_},
+                                {9, DescriptorType::StorageBuffer, active_tile_counts_buffer_},
+                            };
+                            UpdateDescriptorSet(device_, indirect_carry_set_[frameIdx], carryD, 10u);
+                            cmd->RequireBufferState(active_tile_carry_buffer_, ResourceState::ShaderResource);
+                            cmd->BindComputePipeline(indirect_carry_pipeline_);
+                            const DescriptorSetHandle csets[] = { indirect_carry_set_[frameIdx] };
+                            cmd->BindDescriptorSets(PipelineBindPoint::Compute, indirect_carry_layout_, 0, 1, csets, 0, nullptr);
+                            cmd->DispatchIndirect(active_tile_args_buffer_, 16u);
                         } else {
-                            DispatchScNativeLabel(device_,cmd,"SC.main.resolve.base",tileGroups,tileGroups,1);
+                            UpdateDescriptorSet(device_, indirect_resolve_set_[frameIdx], rp2,
+                                isVk ? ((geometry_first_requested_ || sc_fast_resolve_requested_) ? 21u : 18u) : 18u);
+                            const bool useRayParallelResolve =
+                                reconActive && (resolveRayLookupBits & 15u) == 0u &&
+                                kStride <= 32u &&
+                                indirect_resolve_rp_pipeline_ != handles::INVALID_PIPELINE;
+                            cmd->BindComputePipeline(useRayParallelResolve ? indirect_resolve_rp_pipeline_ : indirect_resolve_pipeline_);
+                            const DescriptorSetHandle rsets[] = { indirect_resolve_set_[frameIdx] };
+                            cmd->BindDescriptorSets(PipelineBindPoint::Compute, indirect_resolve_layout_, 0, 1, rsets, 0, nullptr);
+                            if (useRayParallelResolve) {
+                                const u32 totalTiles = kTilesEff * kTilesEff;
+                                const u32 stride = std::max(kStride, 1u);
+                                const u32 groupCount = (totalTiles + stride - 1u) / stride;
+                                const u32 totalWGs = (groupCount + 1u) / 2u;
+                                const u32 gx = std::min(totalWGs, 1024u);
+                                const u32 gy = totalWGs ? ((totalWGs + gx - 1u) / gx) : 0u;
+                                DispatchScNativeLabel(device_, cmd, "SC.main.resolve.base", gx, gy, 1u);
+                            } else {
+                                DispatchScNativeLabel(device_,cmd,"SC.main.resolve.base",tileGroups,tileGroups,1);
+                            }
                         }
                         if (kTilesEff) {
                             ++indirect_dispatch_counts_.resolve;
@@ -6203,12 +6938,26 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                                 rc[5] = {4, DescriptorType::SampledImage,  depth_atlas_};
                                 rc[6] = {5, DescriptorType::SampledImage,  normal_atlas_};
                             }
-                            UpdateDescriptorSet(device_, indirect_reconstruct_set_[frameIdx], rc, 7);
-                            cmd->BindComputePipeline(indirect_reconstruct_pipeline_);
-                            const DescriptorSetHandle rcSets[] = { indirect_reconstruct_set_[frameIdx] };
-                            cmd->BindDescriptorSets(PipelineBindPoint::Compute, indirect_reconstruct_layout_, 0, 1, rcSets, 0, nullptr);
-                            optional_atlases_.BindIndirect(outIdx, current_frame_index);
-                            cmd->Dispatch(atlas_size_ / 8u, atlas_size_ / 8u, 1);
+                            if (useActiveTileIndirect) {
+                                DescriptorData rcInd[9] = {
+                                    rc[0], rc[1], rc[2], rc[3], rc[4], rc[5], rc[6],
+                                    {7, DescriptorType::StorageBuffer, active_tile_owned_buffers_[frameIdx]},
+                                    {8, DescriptorType::StorageBuffer, active_tile_counts_buffer_},
+                                };
+                                UpdateDescriptorSet(device_, indirect_reconstruct_ind_set_[frameIdx], rcInd, 9u);
+                                cmd->BindComputePipeline(indirect_reconstruct_ind_pipeline_);
+                                const DescriptorSetHandle rcSets[] = { indirect_reconstruct_ind_set_[frameIdx] };
+                                cmd->BindDescriptorSets(PipelineBindPoint::Compute, indirect_reconstruct_ind_layout_, 0, 1, rcSets, 0, nullptr);
+                                optional_atlases_.BindIndirect(outIdx, current_frame_index);
+                                cmd->DispatchIndirect(active_tile_args_buffer_, 32u);
+                            } else {
+                                UpdateDescriptorSet(device_, indirect_reconstruct_set_[frameIdx], rc, 7);
+                                cmd->BindComputePipeline(indirect_reconstruct_pipeline_);
+                                const DescriptorSetHandle rcSets[] = { indirect_reconstruct_set_[frameIdx] };
+                                cmd->BindDescriptorSets(PipelineBindPoint::Compute, indirect_reconstruct_layout_, 0, 1, rcSets, 0, nullptr);
+                                optional_atlases_.BindIndirect(outIdx, current_frame_index);
+                                cmd->Dispatch(atlas_size_ / 8u, atlas_size_ / 8u, 1);
+                            }
                             if (atlas_size_ >= 8u && atlas_size_ % 8u == 0u) {
                                 ++indirect_dispatch_counts_.reconstruct;
                                 history_.RecordIndirect(true);

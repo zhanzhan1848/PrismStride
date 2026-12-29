@@ -1,6 +1,8 @@
 #pragma once
 
 #include "CommonHeaders.h"
+#include <span>
+#include <unordered_map>
 #include <vector>   // R3 IWYU: std::vector 使用点直接补齐（MSVC 传递链风险）
 #include "SurfaceCacheTypes.h"
 #include "Graphics/RHI/Core/RHIMeshAsset.h"  // rhi::RHICardBakeData (T4.2)
@@ -138,6 +140,32 @@ public:
     const std::vector<CardStaticRef>& GetStaticRefs() const { return static_refs_; }
     uint32_t GetStaticCardCount() const { return static_card_count_; }
 
+    // ========================================================================
+    // Dynamic Scene Local Invalidation & In-Place Transform Update:
+    // When moving instances keep their card count and atlas resolution (rigid
+    // body motion / translation / compatible rotation), update ONLY those
+    // instances' cards, lookups, and spatial grid in-place WITHOUT bumping
+    // allocation_epoch_ or invalidating static cards' atlas contents/history.
+    // Returns false (fail-closed) when a full card rebuild is required.
+    // ========================================================================
+    struct InstanceTransformUpdate {
+        uint32_t   instance_id = 0;
+        math::m4x4 world{};
+        math::v3   aabb_min{};
+        math::v3   aabb_max{};
+    };
+    struct DirtyWorldBox {
+        math::v3 min{};
+        math::v3 max{};
+    };
+    [[nodiscard]] bool TryUpdateInstanceTransformsInPlace(
+        std::span<const InstanceTransformUpdate> updates);
+    uint32_t GetIncrementalUpdateEpoch() const { return incremental_update_epoch_; }
+    uint64_t GetIncrementalUpdateCount() const { return incremental_update_count_; }
+    const std::vector<uint32_t>& GetDirtyCardIndices() const { return dirty_card_indices_; }
+    const std::vector<EvictedRect>& GetDirtyCardRects() const { return dirty_card_rects_; }
+    const std::vector<DirtyWorldBox>& GetDirtyWorldBoxes() const { return dirty_world_boxes_; }
+
 private:
     bool EnsureBaseBuffers();
     bool UploadToGPU();
@@ -156,8 +184,11 @@ private:
     std::vector<BakedLocal> baked_local_;
     std::vector<SurfaceCacheCard> cards_;
     std::vector<CardStaticRef> static_refs_;   // cards_ 平行
+    std::vector<uint32_t> card_baked_pool_idx_; // cards_ 平行（UINT32_MAX = fallback）
     uint32_t static_card_count_ = 0;
     std::vector<SurfaceCacheCardLookup> lookups_;
+    std::vector<uint32_t> lookup_mesh_index_;  // lookups_ 平行 → meshes_ 索引
+    std::unordered_map<uint32_t, uint32_t> instance_to_lookup_; // instance_id → lookups_ 索引
     bool owner_directory_ready_=false;
     bool upload_valid_ = false;
     uint32_t lookup_capacity_ = 0;
@@ -166,6 +197,11 @@ private:
     uint32_t fallback_mesh_count_ = 0;
     uint32_t capacity_truncated_meshes_ = 0;   // [Phase 0 仪表]
     uint32_t allocation_epoch_ = 0;            // [P2]
+    uint32_t incremental_update_epoch_ = 0;    // 动态原位更新纪元（不触发全图重合成）
+    uint64_t incremental_update_count_ = 0;
+    std::vector<uint32_t> dirty_card_indices_;
+    std::vector<EvictedRect> dirty_card_rects_;
+    std::vector<DirtyWorldBox> dirty_world_boxes_;
     bool allocation_dirty_ = true;
     bool coverage_packing_default_ = false;
 

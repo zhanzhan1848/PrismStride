@@ -187,6 +187,12 @@ void CardGenerator::ResetRegistrations() {
     baked_cards_pool_.clear();
     baked_local_.clear();
     static_refs_.clear();
+    card_baked_pool_idx_.clear();
+    lookup_mesh_index_.clear();
+    instance_to_lookup_.clear();
+    dirty_card_indices_.clear();
+    dirty_card_rects_.clear();
+    dirty_world_boxes_.clear();
     static_card_count_ = 0;
     page_table_.clear();
     card_last_touch_.clear();
@@ -225,6 +231,12 @@ bool CardGenerator::TryRebuildCardAllocation() {
     cards_.clear();
     lookups_.clear();
     static_refs_.clear();
+    card_baked_pool_idx_.clear();
+    lookup_mesh_index_.clear();
+    instance_to_lookup_.clear();
+    dirty_card_indices_.clear();
+    dirty_card_rects_.clear();
+    dirty_world_boxes_.clear();
     static_card_count_ = 0;
     baked_mesh_count_ = 0;
     fallback_mesh_count_ = 0;
@@ -560,6 +572,7 @@ bool CardGenerator::TryRebuildCardAllocation() {
             card._pad1[1] = 0u;
             card._pad1[2] = 0u;
             static_refs_.push_back(CardStaticRef{});
+            card_baked_pool_idx_.push_back(0xFFFFFFFFu);
             cards_.push_back(card);
             lookup.card_count++;
             return true;
@@ -608,6 +621,7 @@ bool CardGenerator::TryRebuildCardAllocation() {
                     page_table_.push_back((px << 16) | (py & 0xFFFFu));
                     card_last_touch_.push_back(0u);
                 }
+                card_baked_pool_idx_.push_back(pool_idx);
                 cards_.push_back(card);
                 lookup.card_count++;
             }
@@ -724,8 +738,12 @@ bool CardGenerator::TryRebuildCardAllocation() {
         sorted_cards.reserve(cards_.size());
         std::vector<CardStaticRef> sorted_static_refs;
         sorted_static_refs.reserve(cards_.size());
+        std::vector<u32> sorted_baked_pool_idx;
+        sorted_baked_pool_idx.reserve(cards_.size());
         std::vector<SurfaceCacheCardLookup> sorted_lookups;
         sorted_lookups.reserve(lookups_.size());
+        std::vector<u32> sorted_mesh_indices;
+        sorted_mesh_indices.reserve(lookups_.size());
         // [WRC 计划 Stream D2]: 页表/LRU 并行表随卡片置换同步重排。
         std::vector<u32> sorted_pages;
         std::vector<u32> sorted_touch;
@@ -741,6 +759,7 @@ bool CardGenerator::TryRebuildCardAllocation() {
                 const u32 src = lk.card_start + c;
                 sorted_cards.push_back(cards_[src]);
                 if (src < static_refs_.size()) sorted_static_refs.push_back(static_refs_[src]);
+                if (src < card_baked_pool_idx_.size()) sorted_baked_pool_idx.push_back(card_baked_pool_idx_[src]);
                 if (page_table_enabled_) {
                     sorted_pages.push_back(src < page_table_.size() ? page_table_[src] : 0u);
                     sorted_touch.push_back(src < card_last_touch_.size() ? card_last_touch_[src] : 0u);
@@ -748,14 +767,29 @@ bool CardGenerator::TryRebuildCardAllocation() {
             }
             lk.card_start = new_start;
             sorted_lookups.push_back(lk);
+            sorted_mesh_indices.push_back(static_cast<u32>(idx));
         }
         cards_ = std::move(sorted_cards);
         static_refs_ = std::move(sorted_static_refs);
+        card_baked_pool_idx_ = std::move(sorted_baked_pool_idx);
         lookups_ = std::move(sorted_lookups);
+        lookup_mesh_index_ = std::move(sorted_mesh_indices);
         if (page_table_enabled_) {
             page_table_ = std::move(sorted_pages);
             card_last_touch_ = std::move(sorted_touch);
             free_runs_.clear();   // 重排后自由段坐标失效（全量重排即重整）
+        }
+    } else {
+        lookup_mesh_index_.resize(lookups_.size());
+        for (u32 i = 0; i < lookups_.size(); ++i) lookup_mesh_index_[i] = i;
+    }
+
+    instance_to_lookup_.clear();
+    instance_to_lookup_.reserve(lookup_mesh_index_.size());
+    for (u32 li = 0; li < lookup_mesh_index_.size(); ++li) {
+        const u32 mi = lookup_mesh_index_[li];
+        if (mi < meshes_.size()) {
+            instance_to_lookup_[meshes_[mi].instance_id] = li;
         }
     }
 
@@ -763,6 +797,209 @@ bool CardGenerator::TryRebuildCardAllocation() {
     allocation_dirty_ = false;
     ++allocation_epoch_;   // [P2] 合成门控：SurfaceCachePass 以 epoch 变化重合成
     upload_valid_ = true;
+    return true;
+}
+
+bool CardGenerator::TryUpdateInstanceTransformsInPlace(
+    std::span<const InstanceTransformUpdate> updates) {
+    static const bool s_incrementalDisabled = [] {
+        const char* e = std::getenv("PRIMAL_SC_INCREMENTAL_UPDATE");
+        return e && std::strcmp(e, "0") == 0;
+    }();
+    if (s_incrementalDisabled) return false;
+    if (!device_ || !upload_valid_ || allocation_dirty_ || updates.empty() ||
+        lookups_.size() != meshes_.size() || lookup_mesh_index_.size() != lookups_.size()) {
+        return false;
+    }
+
+    auto isDiagonalTransform = [](const math::m4x4& w) -> bool {
+        for (u32 k = 0; k < 3; ++k) {
+            const auto col = math::column(w, k);
+            const f32 xyz[3] = {col.x, col.y, col.z};
+            for (u32 j = 0; j < 3; ++j) {
+                if (!std::isfinite(xyz[j])) return false;
+                if (j == k) { if (std::abs(xyz[j]) <= 1e-6f) return false; }
+                else        { if (std::abs(xyz[j]) >= 1e-6f) return false; }
+            }
+        }
+        return true;
+    };
+
+    auto extentCompatible = [](const f32 oldE[3], const f32 newE[3]) -> bool {
+        for (u32 a = 0; a < 3; ++a) {
+            if (!std::isfinite(newE[a]) || newE[a] < 0.0f) return false;
+            const f32 ref = std::max(oldE[a], 0.05f);
+            if (std::abs(newE[a] - oldE[a]) > ref * 0.25f + 0.02f) return false;
+        }
+        return true;
+    };
+
+    // Phase 1: atomic fail-closed validation across every moved instance.
+    for (const auto& upd : updates) {
+        auto it = instance_to_lookup_.find(upd.instance_id);
+        if (it == instance_to_lookup_.end()) return false;
+        const u32 li = it->second;
+        if (li >= lookups_.size()) return false;
+        const u32 mi = lookup_mesh_index_[li];
+        if (mi >= meshes_.size()) return false;
+        const auto& mesh = meshes_[mi];
+        const auto& lk = lookups_[li];
+        if (lk.card_start + lk.card_count > cards_.size()) return false;
+
+        if (mesh.baked_card_count > 0) {
+            const bool diag = isDiagonalTransform(upd.world);
+            if (mesh.static_mesh_slot != MeshInstanceInfo::kNoStaticSlot && !diag) {
+                // Static-page cards require axis-aligned/diagonal transforms;
+                // off-axis rotation falls back to full non-static rebuild.
+                return false;
+            }
+            for (u32 c = lk.card_start; c < lk.card_start + lk.card_count; ++c) {
+                if (c >= card_baked_pool_idx_.size()) return false;
+                const u32 pool_idx = card_baked_pool_idx_[c];
+                if (pool_idx >= baked_local_.size()) return false;
+                const auto& bl = baked_local_[pool_idx];
+                f32 extent_w[3] = {0.0f, 0.0f, 0.0f};
+                for (u32 k = 0; k < 3; ++k) {
+                    const math::v4 col = math::column(upd.world, k);
+                    const f32 e = (k == 0) ? bl.extent.x : (k == 1) ? bl.extent.y : bl.extent.z;
+                    extent_w[0] += std::abs(col.x) * e;
+                    extent_w[1] += std::abs(col.y) * e;
+                    extent_w[2] += std::abs(col.z) * e;
+                }
+                const f32 oldE[3] = {cards_[c].extent.x, cards_[c].extent.y, cards_[c].extent.z};
+                if (!extentCompatible(oldE, extent_w)) return false;
+            }
+        } else {
+            if (upd.aabb_max.x < upd.aabb_min.x || upd.aabb_max.y < upd.aabb_min.y || upd.aabb_max.z < upd.aabb_min.z) {
+                return false;
+            }
+            const f32 oldE[3] = {
+                (mesh.aabb_max.x - mesh.aabb_min.x) * 0.5f,
+                (mesh.aabb_max.y - mesh.aabb_min.y) * 0.5f,
+                (mesh.aabb_max.z - mesh.aabb_min.z) * 0.5f
+            };
+            const f32 newE[3] = {
+                (upd.aabb_max.x - upd.aabb_min.x) * 0.5f,
+                (upd.aabb_max.y - upd.aabb_min.y) * 0.5f,
+                (upd.aabb_max.z - upd.aabb_min.z) * 0.5f
+            };
+            if (!extentCompatible(oldE, newE)) return false;
+        }
+    }
+
+    // Phase 2: apply transforms in-place — atlas offsets, resolutions, and
+    // allocation_epoch_ remain untouched so all static cards keep their cache.
+    dirty_card_indices_.clear();
+    dirty_card_rects_.clear();
+    dirty_world_boxes_.clear();
+
+    for (const auto& upd : updates) {
+        const u32 li = instance_to_lookup_[upd.instance_id];
+        const u32 mi = lookup_mesh_index_[li];
+        auto& mesh = meshes_[mi];
+        auto& lk = lookups_[li];
+
+        dirty_world_boxes_.push_back({
+            math::v3{lk.aabb_min.x, lk.aabb_min.y, lk.aabb_min.z},
+            math::v3{lk.aabb_max.x, lk.aabb_max.y, lk.aabb_max.z}
+        });
+
+        if (mesh.baked_card_count > 0) {
+            const bool diag = isDiagonalTransform(upd.world);
+            math::v3 newMin{3.402823466e+38f, 3.402823466e+38f, 3.402823466e+38f};
+            math::v3 newMax{-3.402823466e+38f, -3.402823466e+38f, -3.402823466e+38f};
+            for (u32 bi = 0; bi < mesh.baked_card_count; ++bi) {
+                const u32 pool_idx = mesh.baked_card_start + bi;
+                const auto& bl = baked_local_[pool_idx];
+                const math::v4 cw = upd.world * math::v4{bl.center.x, bl.center.y, bl.center.z, 1.0f};
+                f32 ew[3] = {0.0f, 0.0f, 0.0f};
+                for (u32 k = 0; k < 3; ++k) {
+                    const math::v4 col = math::column(upd.world, k);
+                    const f32 e = (k == 0) ? bl.extent.x : (k == 1) ? bl.extent.y : bl.extent.z;
+                    ew[0] += std::abs(col.x) * e;
+                    ew[1] += std::abs(col.y) * e;
+                    ew[2] += std::abs(col.z) * e;
+                }
+                u32 axis_dir = bl.axis_direction;
+                if (diag) {
+                    const u32 a = axis_dir & 0xFFu;
+                    const auto col = math::column(upd.world, a);
+                    const f32 scale = (a == 0u) ? col.x : (a == 1u) ? col.y : col.z;
+                    if (scale < 0.f) axis_dir ^= 1u << 8u;
+                }
+                baked_cards_pool_[pool_idx].center = {cw.x, cw.y, cw.z, 0.0f};
+                baked_cards_pool_[pool_idx].extent = {ew[0], ew[1], ew[2], 0.0f};
+                baked_cards_pool_[pool_idx].axis_direction = axis_dir;
+
+                newMin = {std::min(newMin.x, cw.x - ew[0]),
+                          std::min(newMin.y, cw.y - ew[1]),
+                          std::min(newMin.z, cw.z - ew[2])};
+                newMax = {std::max(newMax.x, cw.x + ew[0]),
+                          std::max(newMax.y, cw.y + ew[1]),
+                          std::max(newMax.z, cw.z + ew[2])};
+            }
+            for (u32 c = lk.card_start; c < lk.card_start + lk.card_count; ++c) {
+                const u32 pool_idx = card_baked_pool_idx_[c];
+                cards_[c].center = baked_cards_pool_[pool_idx].center;
+                cards_[c].extent = baked_cards_pool_[pool_idx].extent;
+                cards_[c].axis_direction = baked_cards_pool_[pool_idx].axis_direction;
+                if (c < static_refs_.size() && static_refs_[c].mesh_slot != MeshInstanceInfo::kNoStaticSlot) {
+                    static_refs_[c].world = upd.world;
+                }
+                dirty_card_indices_.push_back(c);
+                dirty_card_rects_.push_back({
+                    cards_[c].atlas_offset_x, cards_[c].atlas_offset_y,
+                    cards_[c].resolution, cards_[c].resolution
+                });
+            }
+            mesh.world = upd.world;
+            mesh.aabb_min = newMin;
+            mesh.aabb_max = newMax;
+            lk.aabb_min = {newMin.x, newMin.y, newMin.z, 0.0f};
+            lk.aabb_max = {newMax.x, newMax.y, newMax.z, 0.0f};
+        } else {
+            mesh.world = upd.world;
+            mesh.aabb_min = upd.aabb_min;
+            mesh.aabb_max = upd.aabb_max;
+            lk.aabb_min = {upd.aabb_min.x, upd.aabb_min.y, upd.aabb_min.z, 0.0f};
+            lk.aabb_max = {upd.aabb_max.x, upd.aabb_max.y, upd.aabb_max.z, 0.0f};
+            const math::v3 half_extent = (upd.aabb_max - upd.aabb_min) * 0.5f;
+            const math::v3 center = (upd.aabb_min + upd.aabb_max) * 0.5f;
+            for (u32 c = lk.card_start; c < lk.card_start + lk.card_count; ++c) {
+                const u32 axis = cards_[c].axis_direction & 0xFFu;
+                const u32 dir  = (cards_[c].axis_direction >> 8u) & 0xFFu;
+                f32 origin[3]{center.x, center.y, center.z};
+                f32 extent[3]{half_extent.x, half_extent.y, half_extent.z};
+                if (fallback_capture_near_ >= 0.f && axis < 3u) {
+                    const f32 padding = std::max(.001f, 8.f * std::numeric_limits<f32>::epsilon() *
+                                                        std::abs(origin[axis]));
+                    const f32 shift = extent[axis] + fallback_capture_near_ + padding;
+                    origin[axis] += dir ? -shift : shift;
+                    extent[axis] += shift;
+                }
+                cards_[c].center = {origin[0], origin[1], origin[2], 0.0f};
+                cards_[c].extent = {extent[0], extent[1], extent[2], 0.0f};
+                dirty_card_indices_.push_back(c);
+                dirty_card_rects_.push_back({
+                    cards_[c].atlas_offset_x, cards_[c].atlas_offset_y,
+                    cards_[c].resolution, cards_[c].resolution
+                });
+            }
+        }
+
+        dirty_world_boxes_.push_back({
+            math::v3{lk.aabb_min.x, lk.aabb_min.y, lk.aabb_min.z},
+            math::v3{lk.aabb_max.x, lk.aabb_max.y, lk.aabb_max.z}
+        });
+    }
+
+    if (!EnsureBaseBuffers() || !UploadToGPU()) {
+        upload_valid_ = false;
+        allocation_dirty_ = true;
+        return false;
+    }
+    ++incremental_update_epoch_;
+    ++incremental_update_count_;
     return true;
 }
 

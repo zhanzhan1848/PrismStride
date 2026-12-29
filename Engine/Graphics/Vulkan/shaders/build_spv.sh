@@ -229,14 +229,17 @@ freshness_candidates_for_spv() {
         */DDGIUpdateDepth_provenance.comp.spv|*/DDGIUpdateDepth_peaks.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/DDGIUpdateDepth.comp"
             ;;
-        Lumen/SurfaceCacheIndirectResolve_geometry.comp.spv|Lumen/SurfaceCacheIndirectResolve_consumer.comp.spv|Lumen/SurfaceCacheIndirectResolve_p1.comp.spv|Lumen/SurfaceCacheIndirectResolve_fast.comp.spv|Lumen/SurfaceCacheIndirectResolve_fast_rp.comp.spv|Lumen/SurfaceCacheIndirectResolve_wg.comp.spv|Lumen/SurfaceCacheIndirectResolve_fast_wg.comp.spv)
+        Lumen/SurfaceCacheIndirectResolve_geometry.comp.spv|Lumen/SurfaceCacheIndirectResolve_consumer.comp.spv|Lumen/SurfaceCacheIndirectResolve_p1.comp.spv|Lumen/SurfaceCacheIndirectResolve_fast.comp.spv|Lumen/SurfaceCacheIndirectResolve_fast_rp.comp.spv|Lumen/SurfaceCacheIndirectResolve_fast_rp_ind.comp.spv|Lumen/SurfaceCacheIndirectResolve_wg.comp.spv|Lumen/SurfaceCacheIndirectResolve_fast_wg.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/SurfaceCacheIndirectResolve.comp"
             ;;
-        Lumen/SurfaceCacheIndirectTrace_geometry.comp.spv|Lumen/SurfaceCacheIndirectTrace_wg.comp.spv|Lumen/SurfaceCacheIndirectTrace_fast.comp.spv|Lumen/SurfaceCacheIndirectTrace_fast_wg.comp.spv)
+        Lumen/SurfaceCacheIndirectTrace_geometry.comp.spv|Lumen/SurfaceCacheIndirectTrace_wg.comp.spv|Lumen/SurfaceCacheIndirectTrace_fast.comp.spv|Lumen/SurfaceCacheIndirectTrace_fast_ind.comp.spv|Lumen/SurfaceCacheIndirectTrace_fast_wg.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/SurfaceCacheIndirectTrace.comp"
             ;;
-        Lumen/SurfaceCacheIndirectReconstruct_fast.comp.spv)
+        Lumen/SurfaceCacheIndirectReconstruct_fast.comp.spv|Lumen/SurfaceCacheIndirectReconstruct_fast_ind.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/SurfaceCacheIndirectReconstruct.comp"
+            ;;
+        Lumen/SurfaceCacheActiveTileReset.comp.spv|Lumen/SurfaceCacheActiveTileCompact.comp.spv|Lumen/SurfaceCacheActiveTileArgs.comp.spv|Lumen/SurfaceCacheIndirectCarry.comp.spv)
+            printf '%s\n' "$DEST_DIR/Lumen/SurfaceCacheActiveTileCompact.comp"
             ;;
         Lumen/SCGeometrySupportProof_echo.comp.spv|Lumen/SCGeometrySupportProof_trace.comp.spv|Lumen/SCGeometrySupportProof_fixed.comp.spv|Lumen/SCGeometrySupportProof_ray.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/SCGeometrySupportProof.comp"
@@ -831,9 +834,10 @@ else
     printf "FAIL  Lumen/SurfaceCacheIndirectTrace_geometry.comp.spv\n"
     sed 's/^/    /' "$tmpdir/err"; SPV_FAILURES=$((SPV_FAILURES+1))
 fi
-for variant in wg fast fast_wg; do
+for variant in wg fast fast_ind fast_wg; do
     defines="-DPRIMAL_SC_WG_STRIDE=1"
     [ "$variant" = fast ] && defines="-DPRIMAL_SC_FAST_RESOLVE=1"
+    [ "$variant" = fast_ind ] && defines="-DPRIMAL_SC_FAST_RESOLVE=1 -DSC_ACTIVE_TILE_INDIRECT=1"
     [ "$variant" = fast_wg ] && defines="-DPRIMAL_SC_FAST_RESOLVE=1 -DPRIMAL_SC_WG_STRIDE=1"
     out="$DEST_DIR/Lumen/SurfaceCacheIndirectTrace_${variant}.comp.spv"
     if glslangValidator --quiet -V --source-entrypoint main -e surface_cache_indirect_trace \
@@ -847,16 +851,43 @@ done
 rm -rf "$tmpdir"
 
 src="$DEST_DIR/Lumen/SurfaceCacheIndirectReconstruct.comp"
-out="$DEST_DIR/Lumen/SurfaceCacheIndirectReconstruct_fast.comp.spv"
 tmpdir="$(mktemp -d)"; tmp="$tmpdir/SurfaceCacheIndirectReconstruct.comp"
 inline_includes "$src" > "$tmp"
-if glslangValidator --quiet -V --source-entrypoint main -e surface_cache_indirect_reconstruct \
-        -DPRIMAL_SC_FAST_RESOLVE=1 "$tmp" -o "$out" 2>"$tmpdir/err" && spirv-val "$out" 2>>"$tmpdir/err"; then
-    printf "OK    Lumen/SurfaceCacheIndirectReconstruct_fast.comp.spv\n"
-else
-    printf "FAIL  Lumen/SurfaceCacheIndirectReconstruct_fast.comp.spv\n"
-    sed 's/^/    /' "$tmpdir/err"; SPV_FAILURES=$((SPV_FAILURES+1))
-fi
+for variant in fast fast_ind; do
+    defines="-DPRIMAL_SC_FAST_RESOLVE=1"
+    [ "$variant" = fast_ind ] && defines="-DPRIMAL_SC_FAST_RESOLVE=1 -DSC_ACTIVE_TILE_INDIRECT=1"
+    out="$DEST_DIR/Lumen/SurfaceCacheIndirectReconstruct_${variant}.comp.spv"
+    if glslangValidator --quiet -V --source-entrypoint main -e surface_cache_indirect_reconstruct \
+            $defines "$tmp" -o "$out" 2>"$tmpdir/err" && spirv-val "$out" 2>>"$tmpdir/err"; then
+        printf "OK    Lumen/SurfaceCacheIndirectReconstruct_%s.comp.spv\n" "$variant"
+    else
+        printf "FAIL  Lumen/SurfaceCacheIndirectReconstruct_%s.comp.spv\n" "$variant"
+        sed 's/^/    /' "$tmpdir/err"; SPV_FAILURES=$((SPV_FAILURES+1))
+    fi
+done
+rm -rf "$tmpdir"
+
+src="$DEST_DIR/Lumen/SurfaceCacheActiveTileCompact.comp"
+tmpdir="$(mktemp -d)"; tmp="$tmpdir/SurfaceCacheActiveTileCompact.comp"
+inline_includes "$src" > "$tmp"
+for spec in \
+    "SurfaceCacheActiveTileReset:surface_cache_active_tile_reset:-DSC_COMPACT_RESET=1" \
+    "SurfaceCacheActiveTileCompact:surface_cache_active_tile_compact:-DSC_COMPACT_MAIN=1" \
+    "SurfaceCacheActiveTileArgs:surface_cache_active_tile_args:-DSC_COMPACT_ARGS=1" \
+    "SurfaceCacheIndirectCarry:surface_cache_indirect_carry:-DSC_INDIRECT_CARRY=1"; do
+    out_name="${spec%%:*}"
+    rest="${spec#*:}"
+    entry="${rest%%:*}"
+    def="${rest#*:}"
+    out="$DEST_DIR/Lumen/${out_name}.comp.spv"
+    if glslangValidator --quiet -V --source-entrypoint main -e "$entry" \
+            $def "$tmp" -o "$out" 2>"$tmpdir/err" && spirv-val "$out" 2>>"$tmpdir/err"; then
+        printf "OK    Lumen/%s.comp.spv\n" "$out_name"
+    else
+        printf "FAIL  Lumen/%s.comp.spv\n" "$out_name"
+        sed 's/^/    /' "$tmpdir/err"; SPV_FAILURES=$((SPV_FAILURES+1))
+    fi
+done
 rm -rf "$tmpdir"
 
 for spec in \
@@ -951,11 +982,12 @@ src="$DEST_DIR/Lumen/SurfaceCacheIndirectResolve.comp"
 tmpdir="$(mktemp -d)"; tmp="$tmpdir/SurfaceCacheIndirectResolve.comp"
 inline_includes "$src" > "$tmp"
 # The P1 tile observer uses the ordinary resolve and its existing 18 bindings.
-for variant in geometry p1 fast fast_rp wg fast_wg; do
+for variant in geometry p1 fast fast_rp fast_rp_ind wg fast_wg; do
     defines="-DSC_GEOMETRY_FIRST=1"
     [ "$variant" = p1 ] && defines="-DPRIMAL_P1_TILE_EMA=1"
     [ "$variant" = fast ] && defines="-DPRIMAL_SC_FAST_RESOLVE=1"
     [ "$variant" = fast_rp ] && defines="-DPRIMAL_SC_FAST_RESOLVE=1 -DSC_RAY_PARALLEL_RESOLVE=1"
+    [ "$variant" = fast_rp_ind ] && defines="-DPRIMAL_SC_FAST_RESOLVE=1 -DSC_RAY_PARALLEL_RESOLVE=1 -DSC_ACTIVE_TILE_INDIRECT=1"
     [ "$variant" = wg ] && defines="-DPRIMAL_SC_WG_STRIDE=1"
     [ "$variant" = fast_wg ] && defines="-DPRIMAL_SC_FAST_RESOLVE=1 -DPRIMAL_SC_WG_STRIDE=1"
     out="$DEST_DIR/Lumen/SurfaceCacheIndirectResolve_${variant}.comp.spv"

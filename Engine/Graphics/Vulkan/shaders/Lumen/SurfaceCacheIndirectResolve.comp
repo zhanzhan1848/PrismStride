@@ -509,6 +509,15 @@ void recordP1Tile(uint probe, uint currentRays, uint measurements, uint flags,
 
 #ifndef SC_BOUNDARY_RADIOSITY_PROOF
 #if defined(SC_RAY_PARALLEL_RESOLVE) && defined(PRIMAL_SC_FAST_RESOLVE) && !defined(SC_GEOMETRY_FIRST)
+#ifdef SC_ACTIVE_TILE_INDIRECT
+layout(set = 0, binding = 21, std430) readonly buffer ActiveTraceTiles { uint data[]; } active_trace_tiles;
+layout(set = 0, binding = 22, std430) readonly buffer ActiveArgs {
+    uvec4 counts;
+    uvec4 trace_args;
+    uvec4 carry_args;
+    uvec4 recon_args;
+} active_args;
+#endif
 shared uint  s_scResHdr[12];
 shared vec3  s_rpRad[2][32];
 shared uvec2 s_rpCnt[2][32];
@@ -533,9 +542,15 @@ void surface_cache_indirect_resolve()
     const uint phase = (stride > 1u) ? irp.params.refresh_phase : 0u;
     const uint wgLinear = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
     const uint groupIdx = wgLinear * 2u + sub;
+#ifdef SC_ACTIVE_TILE_INDIRECT
+    const uint traceCount = active_args.counts.x;
+    const bool inRange = (tiles_x > 0u) && (groupIdx < traceCount);
+    const uint probe_idx = inRange ? active_trace_tiles.data[groupIdx] : 0u;
+#else
     const uint baseTile = groupIdx * stride;
     const uint probe_idx = baseTile + phase;
     const bool inRange = (tiles_x > 0u) && (probe_idx < totalTiles);
+#endif
 
     if (lane == 0u) {
         if (inRange) {
@@ -588,7 +603,11 @@ void surface_cache_indirect_resolve()
         const float hitBand = max(irp.params.hit_band, 0.15);
 
         for (uint r = lane; r < rays; r += 32u) {
+#ifdef SC_ACTIVE_TILE_INDIRECT
+            uint hit_idx = groupIdx * rays + r;
+#else
             uint hit_idx = probe_idx * rays + r;
+#endif
             vec3 hit_pos = ray_hits.data[hit_idx].hit_position_dist.xyz;
             uint hit_identity = ray_hits.data[hit_idx].hit_type_pad.x;
             uint hit_type = hit_identity & 7u;
@@ -737,7 +756,9 @@ void surface_cache_indirect_resolve()
         }
         imageStore(tile_aux, ivec2(px, py),
                    vec4(s_rpMeta[sub].x, s_rpMeta[sub].y, centerDepth, float(foundCard)));
-    } else if (stride > 1u && lane >= 1u && lane < stride) {
+    }
+#ifndef SC_ACTIVE_TILE_INDIRECT
+    else if (stride > 1u && lane >= 1u && lane < stride) {
         // Carry tiles (non-refreshed this frame): bijection maps lane in [1..stride-1]
         // onto every offset in [0..stride-1] \ {phase}.
         uint carryOffset = (lane <= phase) ? (lane - 1u) : lane;
@@ -771,6 +792,7 @@ void surface_cache_indirect_resolve()
                        vec4(cEncN.x, cEncN.y, cDepth, float(foundCard)));
         }
     }
+#endif
 }
 #else
 #if defined(PRIMAL_SC_FAST_RESOLVE) && !defined(SC_GEOMETRY_FIRST)

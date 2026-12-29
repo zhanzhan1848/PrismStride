@@ -547,40 +547,43 @@ kernel void screen_probe_trace_hzb(
     const float2 uv1=clip1.xy/clip1.w*0.5f+0.5f;
     if(distance(uv0,uv1)>1.5f)return;
 
+    // Clip-space linear stepping: clip(t) = clip0 + clipDelta * (t / maxDist),
+    // eliminating up to 32 mat4x4 multiplies per ray + monotonic NDC depth compare.
+    const float4 clipDelta = clip1 - clip0;
+    const float invMaxDist = 1.0f / maxDist;
+    const float farMinusNear = far - near;
+    const float nearTimesFar = near * far;
+    const float2 hzbBaseDims = float2(hzb_texture.get_width(), hzb_texture.get_height());
+
     for (uint step = 0u; step < MAX_HZB_STEPS; ++step) {
         float mipScale = float(1u << mip);
         t += baseStep * mipScale;
         if (t > maxDist) break;
 
-        float3 world = origin + rayDir * t;
-        float4 clip = global.view_projection * float4(world, 1.0f);
+        float4 clip = clip0 + clipDelta * (t * invMaxDist);
         if (clip.w <= 0.0f) break;
-        float3 ndc = clip.xyz / clip.w;
-        float2 uv = float2(ndc.x * 0.5f + 0.5f, 1.0f - (ndc.y * 0.5f + 0.5f));
+        float invW = 1.0f / clip.w;
+        float3 ndc = clip.xyz * invW;
+        float2 uv = float2(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f);
         if (uv.x < 0.0f || uv.x > 1.0f || uv.y < 0.0f || uv.y > 1.0f) break;
 
-        // Explicit texel coordinates preserve Vulkan texelFetch boundaries;
-        // normalized sampler precision can select a neighboring HZB cell.
-        const uint2 mipSize(hzb_texture.get_width(mip),hzb_texture.get_height(mip));
-        const uint2 mipCoord=min(uint2(uv*float2(mipSize)),mipSize-1);
-        float sceneNDC = hzb_texture.read(mipCoord,mip).r;
-        // Linearize both (Vulkan [0,1] NDC convention, matches the HZB chain).
-        float sceneLin = near * far / (far - sceneNDC * (far - near));
-        float rayLin   = near * far / (far - ndc.z * (far - near));
+        const uint2 mipSize(hzb_texture.get_width(mip), hzb_texture.get_height(mip));
+        const uint2 mipCoord = min(uint2(uv * float2(mipSize)), mipSize - 1u);
+        float sceneNDC = hzb_texture.read(mipCoord, mip).r;
 
-        if (rayLin > sceneLin) {
+        // Perspective NDC depth is strictly increasing with linear depth, so
+        // (rayLin > sceneLin) <=> (ndc.z > sceneNDC) — skip 2 divisions on misses.
+        if (ndc.z > sceneNDC) {
             if (mip == 0u) {
+                float sceneLin = nearTimesFar / (far - sceneNDC * farMinusNear);
+                float rayLin   = nearTimesFar / (far - ndc.z * farMinusNear);
                 if (rayLin <= sceneLin + thickness) {
-                    // A depth-thickness overlap is only a candidate. The
-                    // captured surface must also lie within the ray's pixel
-                    // footprint, otherwise it borrows light from a neighbor.
-                    float2 dims = float2(hzb_texture.get_width(), hzb_texture.get_height());
-                    float2 center = (floor(uv * dims) + 0.5f) / dims;
+                    float2 center = (floor(uv * hzbBaseDims) + 0.5f) / hzbBaseDims;
                     float2 screenNDC = float2(center.x * 2.0f - 1.0f, 1.0f - center.y * 2.0f);
                     float4 hp = global.inv_view_projection * float4(screenNDC, sceneNDC, 1.0f);
                     if (abs(hp.w) < 1e-6f) continue;
                     float3 surface = hp.xyz / hp.w;
-                    float4 px = global.inv_view_projection * float4(screenNDC + float2(2.0f/dims.x, 0.0f), sceneNDC, 1.0f);
+                    float4 px = global.inv_view_projection * float4(screenNDC + float2(2.0f / hzbBaseDims.x, 0.0f), sceneNDC, 1.0f);
                     if (abs(px.w) < 1e-6f) continue;
                     float footprint = distance(surface, px.xyz / px.w);
                     float alongRay = dot(surface - origin, rayDir);
@@ -676,29 +679,50 @@ kernel void screen_probe_trace_sdf(
     float hitThreshold = global.sdf_voxel_sizes[0].x * 0.5f;
     float minStep = global.sdf_voxel_sizes[0].x * 0.25f;
 
-    float3 pos = origin;
-    float remainingDist = maxDist;
-    float hitDistance = -1.0f; // miss
-
-    for (uint step = 0; step < MAX_SDF_STEPS; ++step) {
-        float d = screenProbeSampleBestSDF(pos, sdf0, sdf1, sdf2, global);
-
-        if (d < hitThreshold) {
-            hitDistance = length(pos - origin);
-            break;
-        }
-
-        // Relaxed advancement: overstep when far, conservative when close
-        float advance;
-        if (d > hitThreshold * 4.0f) {
-            advance = d * (measured ? global.hint_params.z : 1.2f);
+    // Single-cascade ray-AABB clipping (P9C-1 Metal parity): skip empty space
+    // outside the cascade volume and stop as soon as the ray exits the AABB.
+    float marchT = 0.0f;
+    float marchMax = maxDist;
+    const uint cascadeCount = uint(global.sdf_resolutions.w);
+    if (cascadeCount == 1u) {
+        const float3 bMin = global.sdf_origins[0].xyz;
+        const float3 bMax = bMin + global.sdf_extents[0].xyz;
+        const float3 invD = select(float3(1e20f), 1.0f / rayDir, abs(rayDir) > float3(1e-8f));
+        const float3 t0 = (bMin - origin) * invD;
+        const float3 t1 = (bMax - origin) * invD;
+        const float3 tlo = min(t0, t1);
+        const float3 thi = max(t0, t1);
+        const float tEnter = max(max(tlo.x, tlo.y), max(tlo.z, 0.0f));
+        const float tExit  = min(min(thi.x, thi.y), min(thi.z, maxDist));
+        if (tExit > tEnter) {
+            marchT = tEnter;
+            marchMax = tExit;
         } else {
-            advance = max(d, minStep);
+            marchMax = -1.0f;
         }
-        if (advance > remainingDist) break;
+    }
 
-        pos += rayDir * advance;
-        remainingDist -= advance;
+    float hitDistance = -1.0f; // miss
+    if (marchMax >= marchT) {
+        for (uint step = 0; step < MAX_SDF_STEPS; ++step) {
+            float3 pos = origin + rayDir * marchT;
+            float d = screenProbeSampleBestSDF(pos, sdf0, sdf1, sdf2, global);
+
+            if (d < hitThreshold) {
+                hitDistance = marchT;
+                break;
+            }
+
+            // Relaxed advancement: overstep when far, conservative when close
+            float advance;
+            if (d > hitThreshold * 4.0f) {
+                advance = d * (measured ? global.hint_params.z : 1.2f);
+            } else {
+                advance = max(d, minStep);
+            }
+            if (marchT + advance > marchMax) break;
+            marchT += advance;
+        }
     }
 
     if (measured ? hitDistance >= 0.0f : hitDistance > 0.0f) {
@@ -735,7 +759,7 @@ kernel void screen_probe_trace_sdf(
         hit_buffer[global_id] = float4(hitDistance, packedHint, 0.0f, 2.0f);
     } else if (cacheStart > 0.0f) {
         // F1 far-cache: x = travelled distance (stop point = origin + dir * x).
-        hit_buffer[global_id] = float4(length(pos - origin), 0.0f, 0.0f, 3.0f);
+        hit_buffer[global_id] = float4(marchT, 0.0f, 0.0f, 3.0f);
     } else {
         hit_buffer[global_id] = float4(-1.0f, 0.0f, 0.0f, 0.0f);
     }

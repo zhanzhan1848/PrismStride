@@ -1564,7 +1564,13 @@ void MetalCommandBuffer::Dispatch(u32 groupCountX, u32 groupCountY, u32 groupCou
 void MetalCommandBuffer::DispatchIndirect(ResourceHandle buffer, u64 offset) {
     MTL::ComputeCommandEncoder* encoder = getComputeEncoder();
     if (!encoder) return;
-    
+    if (computePipelineBoundEncoder_ != encoder) {
+        PRIMAL_LOG_STREAM(Error, "RHI")
+            << "[MetalCommandBuffer] DispatchIndirect skipped — no verified compute pipeline bind on this encoder (offset="
+            << offset << ")" << std::endl;
+        return;
+    }
+
     MetalDevice& metalDevice = static_cast<MetalDevice&>(device_);
     MetalBuffer* mtlBuffer = metalDevice.GetBuffer(buffer);
     

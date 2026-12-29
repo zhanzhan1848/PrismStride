@@ -964,11 +964,16 @@ void ScreenProbeGIPass::CreatePipelines() {
     }
     ShaderHandle spatialEdgesShader = handles::INVALID_SHADER;
     ShaderHandle spatialApplyShader = handles::INVALID_SHADER;
+    const bool spgiMetalFast = (device_->GetPlatform() == RHIPlatform::Metal) &&
+        !(spgiFastEnv && std::strcmp(spgiFastEnv, "0") == 0);
     if (spgiFastRequested &&
         (device_->GetPlatform() == RHIPlatform::Vulkan ||
          device_->GetPlatform() == RHIPlatform::D3D12)) {
         spatialEdgesShader = CompileShader("ScreenProbeSpatialEdges_fast", "screen_probe_spatial_edges");
         spatialApplyShader = CompileShader("ScreenProbeSpatialApply_fast", "screen_probe_spatial_apply");
+    } else if (spgiMetalFast) {
+        spatialEdgesShader = CompileShader("ScreenProbeSpatialFilter", "screen_probe_spatial_edges");
+        spatialApplyShader = CompileShader("ScreenProbeSpatialFilter", "screen_probe_spatial_apply");
     }
     auto denoiseShader = CompileFastOrFallback("ScreenProbeDenoise", "ScreenProbeDenoise_fast", "screen_probe_denoise");
 
@@ -3289,7 +3294,7 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
                     lumencompare::Output(device_, cmd, "ScreenProbe.spatial", "constants", spatial_cb_[frameIdx], true);
 
                 const bool useTwoPassEdges =
-                    measuredVisibility && splitIsVk &&
+                    measuredVisibility && (splitIsVk || splitIsMetal) &&
                     spatial_edges_pipeline_ != handles::INVALID_PIPELINE &&
                     spatial_apply_pipeline_ != handles::INVALID_PIPELINE &&
                     probe_spatial_edges_[frameIdx] != handles::INVALID_RESOURCE &&

@@ -9,6 +9,7 @@
 #include "Graphics/MaterialInstance.h"
 #include "Graphics/Nanite/GPUDrivenDrawPipeline.h"
 #include "EngineTest/Utils/TestEnv.h"
+#include "Utilities/MathAccess.h"
 
 #include <algorithm>
 #include <array>
@@ -793,12 +794,12 @@ void CheckDynamicSurfaceCacheInPlaceAndLifetime() {
     using primal::math::v3;
     using primal::math::v4;
     auto makeTrans = [](float tx, float ty, float tz, float s = 1.0f) {
-        return m4x4{
+        return primal::math::make_m4x4(
             v4{s, 0, 0, 0},
             v4{0, s, 0, 0},
             v4{0, 0, s, 0},
             v4{tx, ty, tz, 1}
-        };
+        );
     };
 
     // 1) CardGenerator::TryUpdateInstanceTransformsInPlace:
@@ -866,12 +867,12 @@ void CheckDynamicSurfaceCacheInPlaceAndLifetime() {
     CHECK(gen.GetIncrementalUpdateEpoch() == 1u);
 
     // Fail-closed test 2: off-axis rotation on static-page mesh must return false!
-    m4x4 rot45{
+    m4x4 rot45 = primal::math::make_m4x4(
         v4{0.70710678f, 0.70710678f, 0, 0},
         v4{-0.70710678f, 0.70710678f, 0, 0},
         v4{0, 0, 1, 0},
         v4{4, 2, 0, 1}
-    };
+    );
     CardGenerator::InstanceTransformUpdate badRot[1] = {
         {1u, rot45, v3{2.5f, 0.5f, -1.0f}, v3{5.5f, 3.5f, 1.0f}},
     };

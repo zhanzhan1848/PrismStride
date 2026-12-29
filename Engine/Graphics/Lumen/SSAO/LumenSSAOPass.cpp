@@ -390,7 +390,23 @@ void LumenSSAOPass::CreatePipelines() {
         const char* e = std::getenv("PRIMAL_SSAO_FAST");
         return !(e && std::strcmp(e, "0") == 0);
     }();
-    auto traceShader = CompileShader(ssaoFast ? "SSAOTrace_fast" : "SSAOTrace", "ssao_trace");
+    auto CompileMetalToggle = [&](const char* name, const char* entry) -> ShaderHandle {
+        auto code = LoadShaderBytecode(device_, name);
+        if (code.empty()) return handles::INVALID_SHADER;
+        if (device_->GetPlatform() == rhi::RHIPlatform::Metal) {
+            const char* e = std::getenv("PRIMAL_SSAO_FAST");
+            if (e && std::strcmp(e, "0") == 0) {
+                static const char kDisable[] = "#define PRIMAL_SSAO_FAST 0\n";
+                code.insert(code.begin(), kDisable, kDisable + sizeof(kDisable) - 1);
+            }
+        }
+        const auto shader = device_->CreateShader(code.data(), code.size(), ShaderStage::Compute, entry);
+        if (shader != handles::INVALID_SHADER) owned_shaders_.push_back(shader);
+        return shader;
+    };
+    auto traceShader = (device_->GetPlatform() == rhi::RHIPlatform::Metal)
+        ? CompileMetalToggle("SSAOTrace", "ssao_trace")
+        : CompileShader(ssaoFast ? "SSAOTrace_fast" : "SSAOTrace", "ssao_trace");
     auto filterShader = CompileShader(ssaoFast ? "SSAOFilter_fast" : "SSAOFilter", "ssao_filter");
     if (ssaoFast && (traceShader == handles::INVALID_SHADER || filterShader == handles::INVALID_SHADER)) {
         traceShader = CompileShader("SSAOTrace", "ssao_trace");

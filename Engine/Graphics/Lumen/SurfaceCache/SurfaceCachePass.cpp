@@ -1471,7 +1471,8 @@ void SurfaceCachePass::CreateAtlasTextures() {
             indirect_resolve_params_cb_[i] = device_->CreateBuffer(cbDesc);
 
             if (device_->GetPlatform() == RHIPlatform::Vulkan ||
-                device_->GetPlatform() == RHIPlatform::D3D12) {
+                device_->GetPlatform() == RHIPlatform::D3D12 ||
+                device_->GetPlatform() == RHIPlatform::Metal) {
                 cbDesc.size = 32;  // sizeof(CompactParamsGPU)
                 active_tile_compact_cb_[i] = device_->CreateBuffer(cbDesc);
             }
@@ -1515,10 +1516,16 @@ void SurfaceCachePass::CreateAtlasTextures() {
         }
 
         BufferDesc dummyDesc{};
-        dummyDesc.size = 16;
+        dummyDesc.size = 64; // >= 48B so Metal fallback sc_grid_offsets[0..11] reads stay in-bounds (0 card_count)
         // 按 UniformBuffer 描述符绑定(:2514 等),同上需 Constant 产出 UNIFORM usage。
         dummyDesc.type = BufferType::Constant;
         indirect_dummy_cb_ = device_->CreateBuffer(dummyDesc);
+        if (indirect_dummy_cb_ != handles::INVALID_RESOURCE) {
+            if (void* p = device_->MapBuffer(indirect_dummy_cb_, 0, 64)) {
+                std::memset(p, 0, 64);
+                device_->UnmapBuffer(indirect_dummy_cb_);
+            }
+        }
 
         // P0-B: unused SampledImage slots in the resolve/reconstruct layouts
         // need a binding that is not a live atlas (see header note).
@@ -2292,15 +2299,16 @@ void SurfaceCachePass::CreateDescriptorSetLayouts() {
     }
 
     // --- Dynamic SurfaceCache: Sparse-Atlas Active-Tile Compaction + DispatchIndirect ---
-    // Enabled on Vulkan & D3D12 fast path (PRIMAL_SC_ACTIVE_TILE_INDIRECT=0 rolls back).
+    // Enabled on Vulkan, D3D12 & Desktop Metal fast path (PRIMAL_SC_ACTIVE_TILE_INDIRECT=0 rolls back).
     {
+        const bool isDesktopMetal = DesktopMetal(device_->GetPlatform());
         const char* indEnv = std::getenv("PRIMAL_SC_ACTIVE_TILE_INDIRECT");
-        sc_active_tile_indirect_requested_ = isVk &&
+        sc_active_tile_indirect_requested_ = (isVk || isDesktopMetal) &&
             sc_fast_resolve_requested_ && !sc_wg_stride_requested_ &&
             !geometry_first_requested_ && !p1_tile_ema_ && !boundary_consumer_requested_ &&
             !P1RecoveryReadback(device_) &&
             !(indEnv && std::strcmp(indEnv, "0") == 0);
-        if (sc_active_tile_indirect_requested_) {
+        if (sc_active_tile_indirect_requested_ && isVk) {
             {
                 DescriptorSetLayoutBinding cb[] = {
                     {0, DescriptorType::UniformBuffer, 1, ShaderStage::Compute, nullptr}, // CompactParams
@@ -2402,6 +2410,77 @@ void SurfaceCachePass::CreateDescriptorSetLayouts() {
                 rcb[7].readonly = rcb[8].readonly = true;
                 utils::ExactComputeReads(device_->GetPlatform(), rcb, std::size(rcb), {7, 8});
                 indirect_reconstruct_ind_set_layout_ = device_->CreateDescriptorSetLayout({9, rcb});
+            }
+        } else if (sc_active_tile_indirect_requested_ && isDesktopMetal) {
+            {
+                DescriptorSetLayoutBinding cb[] = {
+                    {0, DescriptorType::UniformBuffer, 1, ShaderStage::Compute, nullptr}, // CompactParams [[buffer(0)]]
+                    {0, DescriptorType::StorageImage,  1, ShaderStage::Compute, nullptr}, // depth_atlas [[texture(0)]]
+                    {1, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // owned_tiles [[buffer(1)]]
+                    {2, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // dirty_mask [[buffer(2)]]
+                    {3, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // tile_valid [[buffer(3)]]
+                    {4, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // active_trace_tiles [[buffer(4)]]
+                    {5, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // active_carry_tiles [[buffer(5)]]
+                    {6, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // active_counts [[buffer(6)]]
+                    {7, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // indirect_args [[buffer(7)]]
+                };
+                active_tile_compact_set_layout_ = device_->CreateDescriptorSetLayout({9, cb});
+            }
+            {
+                DescriptorSetLayoutBinding carryB[] = {
+                    {0, DescriptorType::UniformBuffer, 1, ShaderStage::Compute, nullptr}, // IndirectResolveParams [[buffer(0)]]
+                    {0, DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // prev_indirect_out [[texture(0)]]
+                    {1, DescriptorType::StorageImage,  1, ShaderStage::Compute, nullptr}, // indirect_out [[texture(1)]]
+                    {1, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // tile_valid [[buffer(1)]]
+                    {2, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // active_carry_tiles [[buffer(2)]]
+                    {3, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // active_counts [[buffer(3)]]
+                };
+                indirect_carry_set_layout_ = device_->CreateDescriptorSetLayout({6, carryB});
+            }
+            {
+                DescriptorSetLayoutBinding tb[] = {
+                    {0, DescriptorType::StorageImage,  1, ShaderStage::Compute, nullptr}, // depth_atlas  [[texture(0)]]
+                    {1, DescriptorType::StorageImage,  1, ShaderStage::Compute, nullptr}, // normal_atlas [[texture(1)]]
+                    {2, DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // sdf0         [[texture(2)]]
+                    {3, DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // sdf1         [[texture(3)]]
+                    {4, DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // sdf2         [[texture(4)]]
+                    {5, DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // mip0         [[texture(5)]]
+                    {6, DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // mip1         [[texture(6)]]
+                    {7, DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // mip2         [[texture(7)]]
+                    {0, DescriptorType::UniformBuffer, 1, ShaderStage::Compute, nullptr}, // global_cb    [[buffer(0)]]
+                    {1, DescriptorType::UniformBuffer, 1, ShaderStage::Compute, nullptr}, // params       [[buffer(1)]]
+                    {2, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // cards        [[buffer(2)]]
+                    {3, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // ray_hits     [[buffer(3)]]
+                    {4, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // owners       [[buffer(4)]]
+                    {5, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // active_trace_tiles [[buffer(5)]]
+                    {6, DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // active_counts      [[buffer(6)]]
+                };
+                indirect_trace_ind_set_layout_ = device_->CreateDescriptorSetLayout({15, tb});
+            }
+            {
+                DescriptorSetLayoutBinding rb[] = {
+                    {0,  DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // prev_lighting [[texture(0)]]
+                    {1,  DescriptorType::StorageImage,  1, ShaderStage::Compute, nullptr}, // albedo_atlas  [[texture(1)]]
+                    {2,  DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // sky_cubemap   [[texture(2)]]
+                    {3,  DescriptorType::StorageImage,  1, ShaderStage::Compute, nullptr}, // indirect_out  [[texture(3)]]
+                    {0,  DescriptorType::UniformBuffer, 1, ShaderStage::Compute, nullptr}, // global_cb     [[buffer(0)]]
+                    {1,  DescriptorType::UniformBuffer, 1, ShaderStage::Compute, nullptr}, // params        [[buffer(1)]]
+                    {2,  DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // lookups       [[buffer(2)]]
+                    {3,  DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // cards         [[buffer(3)]]
+                    {4,  DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // ray_hits      [[buffer(4)]]
+                    {5,  DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // tile_valid    [[buffer(5)]]
+                    {6,  DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // prev_indirect_out [[texture(6)]]
+                    {7,  DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // depth_atlas   [[texture(7)]]
+                    {8,  DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // normal_atlas  [[texture(8)]]
+                    {9,  DescriptorType::StorageImage,  1, ShaderStage::Compute, nullptr}, // tile_grid     [[texture(9)]]
+                    {10, DescriptorType::StorageImage,  1, ShaderStage::Compute, nullptr}, // tile_aux      [[texture(10)]]
+                    {11, DescriptorType::SampledImage,  1, ShaderStage::Compute, nullptr}, // prev_tile_grid [[texture(11)]]
+                    {6,  DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // sc_grid_offsets [[buffer(6)]]
+                    {7,  DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // sc_grid_cards   [[buffer(7)]]
+                    {8,  DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // active_trace_tiles [[buffer(8)]]
+                    {9,  DescriptorType::StorageBuffer, 1, ShaderStage::Compute, nullptr}, // active_counts      [[buffer(9)]]
+                };
+                indirect_resolve_ind_set_layout_ = device_->CreateDescriptorSetLayout({20, rb});
             }
         }
     }
@@ -2671,6 +2750,8 @@ void SurfaceCachePass::CreatePipelines() {
         }
     }
     auto lightEvalShader    = CompileComputeShader(lightEvalName, lightEvalEntry);
+    const bool metalRayParallelTrace = !isVk && DesktopMetal(device_->GetPlatform()) &&
+        sc_fast_resolve_requested_ && !geometry_first_requested_ && !sc_wg_stride_requested_;
     const char* traceName = !isVk ? "SurfaceCacheIndirectTrace"
                           : geometry_first_requested_ ? "SurfaceCacheIndirectTrace_geometry"
                           : (sc_fast_resolve_requested_ && sc_wg_stride_requested_) ? "SurfaceCacheIndirectTrace_fast_wg"
@@ -2678,7 +2759,8 @@ void SurfaceCachePass::CreatePipelines() {
                           : sc_wg_stride_requested_ ? "SurfaceCacheIndirectTrace_wg"
                           : "SurfaceCacheIndirectTrace";
     auto indirectTraceShader  = CompileComputeShader(traceName,
-        isVk ? "surface_cache_indirect_trace" : "surfaceCacheIndirectTrace");
+        isVk ? "surface_cache_indirect_trace"
+             : (metalRayParallelTrace ? "surfaceCacheIndirectTraceFast" : "surfaceCacheIndirectTrace"));
     const char* resolveName = !isVk ? "SurfaceCacheIndirectResolve"
                             : boundary_consumer_requested_ ? "SurfaceCacheIndirectResolve_consumer"
                             : geometry_first_requested_ ? "SurfaceCacheIndirectResolve_geometry"
@@ -2813,7 +2895,7 @@ void SurfaceCachePass::CreatePipelines() {
         light_eval_pipeline_ = device_->CreateComputePipeline(pipeDesc);
     }
     indirect_trace_ray_parallel_ =
-        isVk && !geometry_first_requested_ && sc_fast_resolve_requested_ && !sc_wg_stride_requested_;
+        (isVk || metalRayParallelTrace) && !geometry_first_requested_ && sc_fast_resolve_requested_ && !sc_wg_stride_requested_;
     // IndirectTrace: ray-parallel (32,2,1) when fast trace is active, else (8,8,1)
     {
         ComputePipelineDesc pipeDesc{};
@@ -2822,7 +2904,7 @@ void SurfaceCachePass::CreatePipelines() {
         pipeDesc.threadGroupSize = indirect_trace_ray_parallel_ ? math::u32v3{32, 2, 1} : math::u32v3{8, 8, 1};
         indirect_trace_pipeline_ = device_->CreateComputePipeline(pipeDesc);
     }
-    // IndirectResolve: (8,8,1) + optional ray-parallel (32,2,1) when reconActive & ray_lookup==0
+    // IndirectResolve: (8,8,1) + optional ray-parallel (32,2,1) when fast path is active
     {
         ComputePipelineDesc pipeDesc{};
         pipeDesc.computeShader = indirectResolveShader;
@@ -2830,12 +2912,12 @@ void SurfaceCachePass::CreatePipelines() {
         pipeDesc.threadGroupSize = {8, 8, 1};
         indirect_resolve_pipeline_ = device_->CreateComputePipeline(pipeDesc);
     }
-    if ((device_->GetPlatform() == RHIPlatform::Vulkan ||
-         device_->GetPlatform() == RHIPlatform::D3D12) &&
+    if ((isVk || DesktopMetal(device_->GetPlatform())) &&
         sc_fast_resolve_requested_ && !sc_wg_stride_requested_ &&
         !geometry_first_requested_ && !boundary_consumer_requested_ && !p1_tile_ema_) {
-        auto rpShader = CompileComputeShader("SurfaceCacheIndirectResolve_fast_rp",
-                                             "surface_cache_indirect_resolve");
+        auto rpShader = isVk
+            ? CompileComputeShader("SurfaceCacheIndirectResolve_fast_rp", "surface_cache_indirect_resolve")
+            : CompileComputeShader("SurfaceCacheIndirectResolve", "surfaceCacheIndirectResolveFastRP");
         if (rpShader != handles::INVALID_SHADER) {
             ComputePipelineDesc rpDesc{};
             rpDesc.computeShader = rpShader;
@@ -2919,23 +3001,39 @@ void SurfaceCachePass::CreatePipelines() {
         }
     }
     // Dynamic SurfaceCache: Active-Tile Compaction + DispatchIndirect pipelines
-    if (isVk && sc_active_tile_indirect_requested_ &&
+    // (Vulkan, D3D12 & Desktop Metal).
+    const bool isDesktopMetalInd = DesktopMetal(device_->GetPlatform());
+    if ((isVk || isDesktopMetalInd) && sc_active_tile_indirect_requested_ &&
         active_tile_compact_set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT &&
         indirect_carry_set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT &&
         indirect_trace_ind_set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT &&
         indirect_resolve_ind_set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT &&
-        indirect_reconstruct_ind_set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
-        auto resetSh   = CompileComputeShader("SurfaceCacheActiveTileReset", "surface_cache_active_tile_reset");
-        auto compactSh = CompileComputeShader("SurfaceCacheActiveTileCompact", "surface_cache_active_tile_compact");
-        auto argsSh    = CompileComputeShader("SurfaceCacheActiveTileArgs", "surface_cache_active_tile_args");
-        auto carrySh   = CompileComputeShader("SurfaceCacheIndirectCarry", "surface_cache_indirect_carry");
-        auto traceISh  = CompileComputeShader("SurfaceCacheIndirectTrace_fast_ind", "surface_cache_indirect_trace");
-        auto resISh    = CompileComputeShader("SurfaceCacheIndirectResolve_fast_rp_ind", "surface_cache_indirect_resolve");
-        auto reconISh  = CompileComputeShader("SurfaceCacheIndirectReconstruct_fast_ind", "surface_cache_indirect_reconstruct");
+        (!isVk || indirect_reconstruct_ind_set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT)) {
+        auto resetSh   = isVk
+            ? CompileComputeShader("SurfaceCacheActiveTileReset", "surface_cache_active_tile_reset")
+            : CompileComputeShader("SurfaceCacheActiveTileCompact", "surfaceCacheActiveTileReset");
+        auto compactSh = isVk
+            ? CompileComputeShader("SurfaceCacheActiveTileCompact", "surface_cache_active_tile_compact")
+            : CompileComputeShader("SurfaceCacheActiveTileCompact", "surfaceCacheActiveTileCompact");
+        auto argsSh    = isVk
+            ? CompileComputeShader("SurfaceCacheActiveTileArgs", "surface_cache_active_tile_args")
+            : CompileComputeShader("SurfaceCacheActiveTileCompact", "surfaceCacheActiveTileArgs");
+        auto carrySh   = isVk
+            ? CompileComputeShader("SurfaceCacheIndirectCarry", "surface_cache_indirect_carry")
+            : CompileComputeShader("SurfaceCacheActiveTileCompact", "surfaceCacheIndirectCarry");
+        auto traceISh  = isVk
+            ? CompileComputeShader("SurfaceCacheIndirectTrace_fast_ind", "surface_cache_indirect_trace")
+            : CompileComputeShader("SurfaceCacheIndirectTrace", "surfaceCacheIndirectTraceInd");
+        auto resISh    = isVk
+            ? CompileComputeShader("SurfaceCacheIndirectResolve_fast_rp_ind", "surface_cache_indirect_resolve")
+            : CompileComputeShader("SurfaceCacheIndirectResolve", "surfaceCacheIndirectResolveInd");
+        auto reconISh  = isVk
+            ? CompileComputeShader("SurfaceCacheIndirectReconstruct_fast_ind", "surface_cache_indirect_reconstruct")
+            : handles::INVALID_SHADER;
         if (resetSh != handles::INVALID_SHADER && compactSh != handles::INVALID_SHADER &&
             argsSh != handles::INVALID_SHADER && carrySh != handles::INVALID_SHADER &&
             traceISh != handles::INVALID_SHADER && resISh != handles::INVALID_SHADER &&
-            reconISh != handles::INVALID_SHADER) {
+            (!isVk || reconISh != handles::INVALID_SHADER)) {
             PipelineLayoutDesc pl{}; pl.setLayoutCount = 1;
             pl.setLayouts = &active_tile_compact_set_layout_;
             active_tile_compact_layout_ = device_->CreatePipelineLayout(pl);
@@ -2945,14 +3043,16 @@ void SurfaceCachePass::CreatePipelines() {
             indirect_trace_ind_layout_ = device_->CreatePipelineLayout(pl);
             pl.setLayouts = &indirect_resolve_ind_set_layout_;
             indirect_resolve_ind_layout_ = device_->CreatePipelineLayout(pl);
-            pl.setLayouts = &indirect_reconstruct_ind_set_layout_;
-            indirect_reconstruct_ind_layout_ = device_->CreatePipelineLayout(pl);
+            if (isVk) {
+                pl.setLayouts = &indirect_reconstruct_ind_set_layout_;
+                indirect_reconstruct_ind_layout_ = device_->CreatePipelineLayout(pl);
+            }
 
             if (active_tile_compact_layout_ != handles::INVALID_PIPELINE_LAYOUT &&
                 indirect_carry_layout_ != handles::INVALID_PIPELINE_LAYOUT &&
                 indirect_trace_ind_layout_ != handles::INVALID_PIPELINE_LAYOUT &&
                 indirect_resolve_ind_layout_ != handles::INVALID_PIPELINE_LAYOUT &&
-                indirect_reconstruct_ind_layout_ != handles::INVALID_PIPELINE_LAYOUT) {
+                (!isVk || indirect_reconstruct_ind_layout_ != handles::INVALID_PIPELINE_LAYOUT)) {
                 ComputePipelineDesc pd{};
                 pd.layout = active_tile_compact_layout_;
                 pd.computeShader = resetSh;   pd.threadGroupSize = {1, 1, 1};
@@ -2974,9 +3074,11 @@ void SurfaceCachePass::CreatePipelines() {
                 pd.computeShader = resISh;    pd.threadGroupSize = {32, 2, 1};
                 indirect_resolve_ind_pipeline_ = device_->CreateComputePipeline(pd);
 
-                pd.layout = indirect_reconstruct_ind_layout_;
-                pd.computeShader = reconISh;  pd.threadGroupSize = {8, 8, 1};
-                indirect_reconstruct_ind_pipeline_ = device_->CreateComputePipeline(pd);
+                if (isVk) {
+                    pd.layout = indirect_reconstruct_ind_layout_;
+                    pd.computeShader = reconISh;  pd.threadGroupSize = {8, 8, 1};
+                    indirect_reconstruct_ind_pipeline_ = device_->CreateComputePipeline(pd);
+                }
             }
             if (active_tile_counts_buffer_ == handles::INVALID_RESOURCE) {
                 BufferDesc cd{};
@@ -3202,7 +3304,9 @@ void SurfaceCachePass::CreatePipelines() {
             indirect_carry_set_[i] = device_->CreateDescriptorSet({indirect_carry_set_layout_});
             indirect_trace_ind_set_[i] = device_->CreateDescriptorSet({indirect_trace_ind_set_layout_});
             indirect_resolve_ind_set_[i] = device_->CreateDescriptorSet({indirect_resolve_ind_set_layout_});
-            indirect_reconstruct_ind_set_[i] = device_->CreateDescriptorSet({indirect_reconstruct_ind_set_layout_});
+            if (indirect_reconstruct_ind_set_layout_ != handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
+                indirect_reconstruct_ind_set_[i] = device_->CreateDescriptorSet({indirect_reconstruct_ind_set_layout_});
+            }
         }
     }
 
@@ -6076,7 +6180,7 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                     bool useActiveTileIndirect =
                         sc_active_tile_indirect_requested_ &&
                         IsActiveTileIndirectReady() &&
-                        reconActive &&
+                        (!isVk || reconActive) &&
                         !scLookupStatsActive &&
                         !boundaryProofNow &&
                         !boundary_consumer_requested_ &&
@@ -6196,17 +6300,28 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                     }
 
                     if (useActiveTileIndirect) {
-                        DescriptorData cd[9] = {
-                            {0, DescriptorType::UniformBuffer, active_tile_compact_cb_[frameIdx]},
-                            {1, DescriptorType::StorageImage,  depth_atlas_},
-                            {2, DescriptorType::StorageBuffer, active_tile_owned_buffers_[frameIdx]},
-                            {3, DescriptorType::StorageBuffer, active_tile_dirty_mask_buffers_[frameIdx]},
-                            {4, DescriptorType::StorageBuffer, indirect_tile_valid_buffer_},
-                            {5, DescriptorType::StorageBuffer, active_tile_trace_buffer_},
-                            {6, DescriptorType::StorageBuffer, active_tile_carry_buffer_},
-                            {7, DescriptorType::StorageBuffer, active_tile_counts_buffer_},
-                            {8, DescriptorType::StorageBuffer, active_tile_args_buffer_},
-                        };
+                        DescriptorData cd[9];
+                        if (isVk) {
+                            cd[0] = {0, DescriptorType::UniformBuffer, active_tile_compact_cb_[frameIdx]};
+                            cd[1] = {1, DescriptorType::StorageImage,  depth_atlas_};
+                            cd[2] = {2, DescriptorType::StorageBuffer, active_tile_owned_buffers_[frameIdx]};
+                            cd[3] = {3, DescriptorType::StorageBuffer, active_tile_dirty_mask_buffers_[frameIdx]};
+                            cd[4] = {4, DescriptorType::StorageBuffer, indirect_tile_valid_buffer_};
+                            cd[5] = {5, DescriptorType::StorageBuffer, active_tile_trace_buffer_};
+                            cd[6] = {6, DescriptorType::StorageBuffer, active_tile_carry_buffer_};
+                            cd[7] = {7, DescriptorType::StorageBuffer, active_tile_counts_buffer_};
+                            cd[8] = {8, DescriptorType::StorageBuffer, active_tile_args_buffer_};
+                        } else {
+                            cd[0] = {0, DescriptorType::UniformBuffer, active_tile_compact_cb_[frameIdx]};
+                            cd[1] = {0, DescriptorType::StorageImage,  depth_atlas_};
+                            cd[2] = {1, DescriptorType::StorageBuffer, active_tile_owned_buffers_[frameIdx]};
+                            cd[3] = {2, DescriptorType::StorageBuffer, active_tile_dirty_mask_buffers_[frameIdx]};
+                            cd[4] = {3, DescriptorType::StorageBuffer, indirect_tile_valid_buffer_};
+                            cd[5] = {4, DescriptorType::StorageBuffer, active_tile_trace_buffer_};
+                            cd[6] = {5, DescriptorType::StorageBuffer, active_tile_carry_buffer_};
+                            cd[7] = {6, DescriptorType::StorageBuffer, active_tile_counts_buffer_};
+                            cd[8] = {7, DescriptorType::StorageBuffer, active_tile_args_buffer_};
+                        }
                         UpdateDescriptorSet(device_, active_tile_compact_set_[frameIdx], cd, 9);
                         cmd->MemoryBarrier(PipelineStage::Host, PipelineStage::ComputeShader,
                                            AccessFlag::HostWrite, AccessFlag::ShaderRead);
@@ -6364,8 +6479,8 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                         }
                         ip[12] = {isVk ? 12u : 4u, DescriptorType::StorageBuffer, ownerBuffer};
                         if (useActiveTileIndirect) {
-                            ip[13] = {13, DescriptorType::StorageBuffer, active_tile_trace_buffer_};
-                            ip[14] = {14, DescriptorType::StorageBuffer, active_tile_counts_buffer_};
+                            ip[13] = {isVk ? 13u : 5u, DescriptorType::StorageBuffer, active_tile_trace_buffer_};
+                            ip[14] = {isVk ? 14u : 6u, DescriptorType::StorageBuffer, active_tile_counts_buffer_};
                             UpdateDescriptorSet(device_, indirect_trace_ind_set_[frameIdx], ip, 15u);
                             cmd->MemoryBarrier(PipelineStage::Host, PipelineStage::ComputeShader,
                                                AccessFlag::HostWrite, AccessFlag::ShaderRead);
@@ -6777,11 +6892,19 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                         optional_atlases_.BindIndirect(outIdx, current_frame_index);
                         optional_atlases_.BindIndirect(temporalPrevIdx, current_frame_index);
                         if (useActiveTileIndirect) {
-                            DescriptorData rpInd[23];
-                            for (u32 k = 0; k < 21u; ++k) rpInd[k] = rp2[k];
-                            rpInd[21] = {21, DescriptorType::StorageBuffer, active_tile_trace_buffer_};
-                            rpInd[22] = {22, DescriptorType::StorageBuffer, active_tile_counts_buffer_};
-                            UpdateDescriptorSet(device_, indirect_resolve_ind_set_[frameIdx], rpInd, 23u);
+                            if (isVk) {
+                                DescriptorData rpInd[23];
+                                for (u32 k = 0; k < 21u; ++k) rpInd[k] = rp2[k];
+                                rpInd[21] = {21, DescriptorType::StorageBuffer, active_tile_trace_buffer_};
+                                rpInd[22] = {22, DescriptorType::StorageBuffer, active_tile_counts_buffer_};
+                                UpdateDescriptorSet(device_, indirect_resolve_ind_set_[frameIdx], rpInd, 23u);
+                            } else {
+                                DescriptorData rpInd[20];
+                                for (u32 k = 0; k < 18u; ++k) rpInd[k] = rp2[k];
+                                rpInd[18] = {8, DescriptorType::StorageBuffer, active_tile_trace_buffer_};
+                                rpInd[19] = {9, DescriptorType::StorageBuffer, active_tile_counts_buffer_};
+                                UpdateDescriptorSet(device_, indirect_resolve_ind_set_[frameIdx], rpInd, 20u);
+                            }
                             cmd->RequireBufferState(active_tile_trace_buffer_, ResourceState::ShaderResource);
                             cmd->RequireBufferState(active_tile_counts_buffer_, ResourceState::ShaderResource);
                             cmd->BindComputePipeline(indirect_resolve_ind_pipeline_);
@@ -6790,19 +6913,31 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                             cmd->DispatchIndirect(active_tile_args_buffer_, 0u);
 
                             // Carry non-traced owned tiles in a flat 1D indirect pass (zero ray-lane waste).
-                            DescriptorData carryD[10] = {
-                                {0, DescriptorType::UniformBuffer, indirect_resolve_params_cb_[frameIdx]},
-                                {1, DescriptorType::SampledImage,  depth_atlas_},
-                                {2, DescriptorType::SampledImage,  normal_atlas_},
-                                {3, DescriptorType::SampledImage,  indirect_tile_tex_[temporalPrevIdx]},
-                                {4, DescriptorType::StorageImage,  indirect_tile_tex_[outIdx]},
-                                {5, DescriptorType::StorageImage,  indirect_tile_aux_},
-                                {6, DescriptorType::StorageBuffer, indirect_tile_valid_buffer_},
-                                {7, DescriptorType::StorageBuffer, ownerBuffer},
-                                {8, DescriptorType::StorageBuffer, active_tile_carry_buffer_},
-                                {9, DescriptorType::StorageBuffer, active_tile_counts_buffer_},
-                            };
-                            UpdateDescriptorSet(device_, indirect_carry_set_[frameIdx], carryD, 10u);
+                            if (isVk) {
+                                DescriptorData carryD[10] = {
+                                    {0, DescriptorType::UniformBuffer, indirect_resolve_params_cb_[frameIdx]},
+                                    {1, DescriptorType::SampledImage,  depth_atlas_},
+                                    {2, DescriptorType::SampledImage,  normal_atlas_},
+                                    {3, DescriptorType::SampledImage,  indirect_tile_tex_[temporalPrevIdx]},
+                                    {4, DescriptorType::StorageImage,  indirect_tile_tex_[outIdx]},
+                                    {5, DescriptorType::StorageImage,  indirect_tile_aux_},
+                                    {6, DescriptorType::StorageBuffer, indirect_tile_valid_buffer_},
+                                    {7, DescriptorType::StorageBuffer, ownerBuffer},
+                                    {8, DescriptorType::StorageBuffer, active_tile_carry_buffer_},
+                                    {9, DescriptorType::StorageBuffer, active_tile_counts_buffer_},
+                                };
+                                UpdateDescriptorSet(device_, indirect_carry_set_[frameIdx], carryD, 10u);
+                            } else {
+                                DescriptorData carryD[6] = {
+                                    {0, DescriptorType::UniformBuffer, indirect_resolve_params_cb_[frameIdx]},
+                                    {0, DescriptorType::SampledImage,  indirect_out_tex_[temporalPrevIdx]},
+                                    {1, DescriptorType::StorageImage,  indirect_out_tex_[outIdx]},
+                                    {1, DescriptorType::StorageBuffer, indirect_tile_valid_buffer_},
+                                    {2, DescriptorType::StorageBuffer, active_tile_carry_buffer_},
+                                    {3, DescriptorType::StorageBuffer, active_tile_counts_buffer_},
+                                };
+                                UpdateDescriptorSet(device_, indirect_carry_set_[frameIdx], carryD, 6u);
+                            }
                             cmd->RequireBufferState(active_tile_carry_buffer_, ResourceState::ShaderResource);
                             cmd->BindComputePipeline(indirect_carry_pipeline_);
                             const DescriptorSetHandle csets[] = { indirect_carry_set_[frameIdx] };
@@ -6812,7 +6947,7 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                             UpdateDescriptorSet(device_, indirect_resolve_set_[frameIdx], rp2,
                                 isVk ? ((geometry_first_requested_ || sc_fast_resolve_requested_) ? 21u : 18u) : 18u);
                             const bool useRayParallelResolve =
-                                reconActive && (resolveRayLookupBits & 15u) == 0u &&
+                                (!isVk || reconActive) && (resolveRayLookupBits & 15u) == 0u &&
                                 kStride <= 32u &&
                                 indirect_resolve_rp_pipeline_ != handles::INVALID_PIPELINE;
                             cmd->BindComputePipeline(useRayParallelResolve ? indirect_resolve_rp_pipeline_ : indirect_resolve_pipeline_);

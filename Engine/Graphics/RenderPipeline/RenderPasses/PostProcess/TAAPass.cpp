@@ -148,6 +148,12 @@ static std::vector<u8> LoadShaderBytes(RHIPlatform platform, bool* outIsBinary) 
     // build dir (Darwin/Debug), silently disabling TAA on Metal.
     path = utils::ShaderRegistry::ResolveShaderPath(path);
     std::string src = LoadShaderSource(path);
+    if (platform == RHIPlatform::Metal && !src.empty()) {
+        const char* e = std::getenv("PRIMAL_TAA_FAST");
+        if (e && std::strcmp(e, "0") == 0) {
+            src = "#define PRIMAL_TAA_FAST 0\n" + src;
+        }
+    }
     return std::vector<u8>(src.begin(), src.end());
 #endif
 }

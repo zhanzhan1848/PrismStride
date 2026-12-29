@@ -170,3 +170,168 @@ kernel void screen_probe_spatial_filter(
     outputSH[outBase + 2] = float4(filteredSH[2] * invWeight, 1.0f);
     outputSH[outBase + 3] = float4(filteredSH[3] * invWeight, 1.0f);
 }
+
+// ============================================================================
+// Exact 2-pass symmetric edge deduplication for Mode 7 measured visibility:
+// Pass 1 (screen_probe_spatial_edges): traces AT MOST 2 BVH rays (Right & Down)
+//   per probe — cutting BVH Any-Hit ray count and critical path by 50%.
+// Pass 2 (screen_probe_spatial_apply): 0 BVH rays — reads symmetric edge bits.
+// ============================================================================
+static bool isProbeValidEdgePass(uint idx,
+                                 device const float4* probePos,
+                                 device const float4* inputSH,
+                                 thread float4& posData) {
+    posData = probePos[idx];
+    if (posData.w <= 0.0f || !all(isfinite(posData))) return false;
+    uint b = idx * 4u;
+    float4 s0 = inputSH[b + 0u];
+    if (s0.w <= 0.0f || !all(isfinite(s0))) return false;
+    if (!all(isfinite(inputSH[b + 1u])) || !all(isfinite(inputSH[b + 2u])) ||
+        !all(isfinite(inputSH[b + 3u]))) return false;
+    return true;
+}
+
+kernel void screen_probe_spatial_edges(
+    device const float4* inputSH      [[buffer(0)]],
+    device uint*         edgeMask     [[buffer(1)]],
+    device const float4* probePos     [[buffer(2)]],
+    constant SpatialConstants& params [[buffer(3)]],
+    device const float4* probeNormals [[buffer(4)]],
+    device const GeometryNode* geometryTop [[buffer(5)]],
+    device const GeometryNode* geometryBottom [[buffer(6)]],
+    device const GeometryTriangle* geometryTriangles [[buffer(7)]],
+    device const GeometryInstance* geometryInstances [[buffer(8)]],
+    uint global_id [[thread_position_in_grid]])
+{
+    if (global_id >= params.totalProbes || params.gridW == 0u) return;
+
+    float4 cPos;
+    if (!isProbeValidEdgePass(global_id, probePos, inputSH, cPos)) {
+        edgeMask[global_id] = 0u;
+        return;
+    }
+
+    uint gridW = params.gridW;
+    uint gx = global_id % gridW;
+    uint mask = 4u; // bit 2 = center probe valid
+
+    if (gx + 1u < gridW && (global_id + 1u) < params.totalProbes) {
+        float4 rPos;
+        if (isProbeValidEdgePass(global_id + 1u, probePos, inputSH, rPos) &&
+            measuredSpatialConnection(global_id, global_id + 1u, cPos.xyz, rPos.xyz,
+                params, probeNormals, geometryTop, geometryBottom, geometryTriangles, geometryInstances)) {
+            mask |= 1u; // bit 0 = right edge connected
+        }
+    }
+    if (global_id + gridW < params.totalProbes) {
+        float4 dPos;
+        if (isProbeValidEdgePass(global_id + gridW, probePos, inputSH, dPos) &&
+            measuredSpatialConnection(global_id, global_id + gridW, cPos.xyz, dPos.xyz,
+                params, probeNormals, geometryTop, geometryBottom, geometryTriangles, geometryInstances)) {
+            mask |= 2u; // bit 1 = down edge connected
+        }
+    }
+    edgeMask[global_id] = mask;
+}
+
+kernel void screen_probe_spatial_apply(
+    device const float4* inputSH      [[buffer(0)]],
+    device float4*       outputSH     [[buffer(1)]],
+    device const float4* probePos     [[buffer(2)]],
+    constant SpatialConstants& params [[buffer(3)]],
+    device const uint*   edgeMask     [[buffer(4)]],
+    device const GeometryNode* geometryTop [[buffer(5)]],
+    device const GeometryNode* geometryBottom [[buffer(6)]],
+    device const GeometryTriangle* geometryTriangles [[buffer(7)]],
+    device const GeometryInstance* geometryInstances [[buffer(8)]],
+    uint global_id [[thread_position_in_grid]])
+{
+    (void)geometryTop; (void)geometryBottom; (void)geometryTriangles; (void)geometryInstances;
+    if (global_id >= params.totalProbes || params.gridW == 0u) return;
+
+    uint myMask = edgeMask[global_id];
+    uint centerBase = global_id * 4u;
+    if ((myMask & 4u) == 0u) {
+        outputSH[centerBase + 0u] = float4(0.0f);
+        outputSH[centerBase + 1u] = float4(0.0f);
+        outputSH[centerBase + 2u] = float4(0.0f);
+        outputSH[centerBase + 3u] = float4(0.0f);
+        return;
+    }
+
+    uint gridW = params.gridW;
+    uint gx = global_id % gridW;
+    uint gy = global_id / gridW;
+
+    float3 centerPos = probePos[global_id].xyz;
+    float invTwoSigmaSq = 1.0f / (2.0f * params.sigma * params.sigma);
+
+    float4 c0 = inputSH[centerBase + 0u];
+    float3 filteredSH[4] = {
+        c0.rgb * 2.0f,
+        inputSH[centerBase + 1u].rgb * 2.0f,
+        inputSH[centerBase + 2u].rgb * 2.0f,
+        inputSH[centerBase + 3u].rgb * 2.0f
+    };
+    float filteredConf = c0.w * 2.0f;
+    float totalWeight = 2.0f;
+
+    // Left neighbor: its Right bit (bit 0)
+    if (gx > 0u && (edgeMask[global_id - 1u] & 1u) != 0u) {
+        uint nidx = global_id - 1u;
+        float w = exp(-distance_squared(centerPos, probePos[nidx].xyz) * invTwoSigmaSq);
+        uint nb = nidx * 4u;
+        float4 s0 = inputSH[nb + 0u];
+        filteredSH[0] += s0.rgb * w;
+        filteredSH[1] += inputSH[nb + 1u].rgb * w;
+        filteredSH[2] += inputSH[nb + 2u].rgb * w;
+        filteredSH[3] += inputSH[nb + 3u].rgb * w;
+        filteredConf += s0.w * w;
+        totalWeight += w;
+    }
+    // Right neighbor: our Right bit (bit 0)
+    if ((myMask & 1u) != 0u) {
+        uint nidx = global_id + 1u;
+        float w = exp(-distance_squared(centerPos, probePos[nidx].xyz) * invTwoSigmaSq);
+        uint nb = nidx * 4u;
+        float4 s0 = inputSH[nb + 0u];
+        filteredSH[0] += s0.rgb * w;
+        filteredSH[1] += inputSH[nb + 1u].rgb * w;
+        filteredSH[2] += inputSH[nb + 2u].rgb * w;
+        filteredSH[3] += inputSH[nb + 3u].rgb * w;
+        filteredConf += s0.w * w;
+        totalWeight += w;
+    }
+    // Up neighbor: its Down bit (bit 1)
+    if (gy > 0u && (edgeMask[global_id - gridW] & 2u) != 0u) {
+        uint nidx = global_id - gridW;
+        float w = exp(-distance_squared(centerPos, probePos[nidx].xyz) * invTwoSigmaSq);
+        uint nb = nidx * 4u;
+        float4 s0 = inputSH[nb + 0u];
+        filteredSH[0] += s0.rgb * w;
+        filteredSH[1] += inputSH[nb + 1u].rgb * w;
+        filteredSH[2] += inputSH[nb + 2u].rgb * w;
+        filteredSH[3] += inputSH[nb + 3u].rgb * w;
+        filteredConf += s0.w * w;
+        totalWeight += w;
+    }
+    // Down neighbor: our Down bit (bit 1)
+    if ((myMask & 2u) != 0u) {
+        uint nidx = global_id + gridW;
+        float w = exp(-distance_squared(centerPos, probePos[nidx].xyz) * invTwoSigmaSq);
+        uint nb = nidx * 4u;
+        float4 s0 = inputSH[nb + 0u];
+        filteredSH[0] += s0.rgb * w;
+        filteredSH[1] += inputSH[nb + 1u].rgb * w;
+        filteredSH[2] += inputSH[nb + 2u].rgb * w;
+        filteredSH[3] += inputSH[nb + 3u].rgb * w;
+        filteredConf += s0.w * w;
+        totalWeight += w;
+    }
+
+    float invWeight = 1.0f / totalWeight;
+    outputSH[centerBase + 0u] = float4(filteredSH[0] * invWeight, filteredConf * invWeight);
+    outputSH[centerBase + 1u] = float4(filteredSH[1] * invWeight, 1.0f);
+    outputSH[centerBase + 2u] = float4(filteredSH[2] * invWeight, 1.0f);
+    outputSH[centerBase + 3u] = float4(filteredSH[3] * invWeight, 1.0f);
+}

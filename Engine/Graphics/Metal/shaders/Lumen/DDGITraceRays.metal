@@ -391,26 +391,28 @@ kernel void ddgi_trace_sdf(
     uint group_id = gid2d.x;
 
     if (group_id >= volume.ProbeUpdateCount) return;
-    if (tid >= volume.RaysPerProbe) return;
 
     uint probeIdx = probeUpdateList[group_id];
     if (probeIdx >= volume.ProbeCountTotal) return;
 
-    uint3 gc = ddgiProbeGridCoord(probeIdx, ddgiGetProbeCounts(volume));
-    float3 probePos = ddgiProbeWorldPos(gc, volume.ProbeOrigin.xyz, volume.ProbeSpacing);
-    // T8.13 sync: relocate buried ray origins (multi-axis deepest-free-point,
-    // same policy as DDGITraceSDF.comp::ddgiRelocateProbeOrigin).
-    float originState = 1.0f;
-    float3 relocatedPos = ddgiRelocateProbeOrigin(probePos, volume.ProbeSpacing, volume,
-                                       sdf_cascade_0, sdf_cascade_1, sdf_cascade_2,
-                                       originState);
-    float3 probePosRel = relocatedPos;
-    probePos = probePosRel;
-    // P0 坐标契约：发布本 probe 的有效起点与分类（同帧版本唯一事实源，
-    // tid 0 写一次）。w：1.0 本格 / 0.5 借格（gather 半权）/ 0 未 trace。
+    // P9A-2 Metal parity: compute probe relocation once on tid==0 and broadcast
+    // via threadgroup memory (eliminates 63x redundant 3D SDF samples per probe).
+    // Per-lane early return on tid >= RaysPerProbe sits AFTER threadgroup_barrier.
+    threadgroup float4 s_reloc;
     if (tid == 0u) {
-        relocated_origins[probeIdx] = float4(probePos, originState);
+        uint3 gc = ddgiProbeGridCoord(probeIdx, ddgiGetProbeCounts(volume));
+        float3 basePos = ddgiProbeWorldPos(gc, volume.ProbeOrigin.xyz, volume.ProbeSpacing);
+        float originState = 1.0f;
+        float3 relocatedPos = ddgiRelocateProbeOrigin(basePos, volume.ProbeSpacing, volume,
+                                           sdf_cascade_0, sdf_cascade_1, sdf_cascade_2,
+                                           originState);
+        s_reloc = float4(relocatedPos, originState);
+        relocated_origins[probeIdx] = s_reloc;
     }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid >= volume.RaysPerProbe) return;
+
+    float3 probePos = s_reloc.xyz;
     float3 toLight = (volume.LightDirection.xyz[0]*volume.LightDirection.xyz[0] + volume.LightDirection.xyz[1]*volume.LightDirection.xyz[1] + volume.LightDirection.xyz[2]*volume.LightDirection.xyz[2] > 1e-8 ? normalize(-volume.LightDirection.xyz) : float3(0.0f, -1.0f, 0.0f));
 
     // T8.13 P2 sync: lane-strided ray loop — 64 lanes serve any RaysPerProbe
@@ -458,12 +460,34 @@ kernel void ddgi_trace_sdf(
     // Vulkan port defines the same 64 locally in DDGITraceSDF.comp.
     const uint DDGI_SPLIT_MAX_SDF_STEPS = 64u;
     float prevD = 3.4e38f;   // B13: distance trend across steps
-    // 2026-09-10 sync (Vulkan DDGITraceSDF.comp): buried-start skin crawl —
-    // topologically-ambiguous air (open-top courtyards) holds exact-0 voxels
-    // from the merge winding; a probe starting there must not register t≈0
-    // hits for all rays (it takes its projected screen color as radiance).
     bool clearedSkin = false;
-    for (uint step = 0; step < DDGI_SPLIT_MAX_SDF_STEPS; ++step) {
+    float rayMaxT = volume.RayMaxDistance;
+
+    // P9C-1 Metal parity: single-cascade ray-AABB clipping skips empty space
+    // outside the cascade volume and exits immediately on volume exit.
+    if (volume.SdfCascadeCount == 1u) {
+        const float3 bMin = volume.SdfOrigins[0].xyz;
+        const float3 bMax = bMin + volume.SdfExtents[0].xyz;
+        const float3 invD = select(float3(1e20f), 1.0f / rayDir, abs(rayDir) > float3(1e-8f));
+        const float3 t0 = (bMin - probePos) * invD;
+        const float3 t1 = (bMax - probePos) * invD;
+        const float3 tlo = min(t0, t1);
+        const float3 thi = max(t0, t1);
+        const float tEnter = max(max(tlo.x, tlo.y), max(tlo.z, 0.0f));
+        const float tExit  = min(min(thi.x, thi.y), min(thi.z, volume.RayMaxDistance));
+        if (tExit > tEnter) {
+            if (tEnter > 0.0f) {
+                t = tEnter;
+                clearedSkin = true;
+            }
+            rayMaxT = tExit;
+        } else {
+            hitDistance = -2.0f;
+            rayMaxT = -1.0f;
+        }
+    }
+
+    for (uint step = 0; step < DDGI_SPLIT_MAX_SDF_STEPS && rayMaxT >= t; ++step) {
         float3 pos = probePos + rayDir * t;
 
         // else-if cascade selection — 1 texture3D read
@@ -475,17 +499,14 @@ kernel void ddgi_trace_sdf(
         // Outside all cascades — fallback stride
         if (d >= 1e9f) {
             t += fallbackStride;
-            if (t > volume.RayMaxDistance) { hitDistance = -2.0f; break; }
+            if (t > rayMaxT) { hitDistance = -2.0f; break; }
             continue;
         }
 
         if (d < hitThreshold) {
             if (!clearedSkin) {
-                // Buried origin — crawl out, don't register a t≈0 hit;
-                // rays that never exit exhaust into the miss branch (dim SC
-                // fallback), the correct answer for wall-interior probes.
                 t += max(d, minStep);
-                if (t > volume.RayMaxDistance) { hitDistance = -2.0f; break; }
+                if (t > rayMaxT) { hitDistance = -2.0f; break; }
                 continue;
             }
             hitDistance = t;
@@ -509,7 +530,7 @@ kernel void ddgi_trace_sdf(
         }
         prevD = d;
         t += advance;
-        if (t > volume.RayMaxDistance) { hitDistance = -2.0f; break; }
+        if (t > rayMaxT) { hitDistance = -2.0f; break; }
     }
 
     // Indexed by update-slot (group) — finalize re-maps to absolute probe index.
@@ -765,6 +786,11 @@ kernel void ddgi_trace_finalize(
         rayOrigin = relocated_origins[probeIdx].xyz;
     }
     float3 toLight = (volume.LightDirection.xyz[0]*volume.LightDirection.xyz[0] + volume.LightDirection.xyz[1]*volume.LightDirection.xyz[1] + volume.LightDirection.xyz[2]*volume.LightDirection.xyz[2] > 1e-8 ? normalize(-volume.LightDirection.xyz) : float3(0.0f, -1.0f, 0.0f));
+    // Hoist uniform 16^3 SurfaceCache spatial grid header once per probe (shared across rays).
+    const SCGridParams hoistedGrid = scGridDecode(
+        uint4(sc_grid_offsets[0], sc_grid_offsets[1], sc_grid_offsets[2], sc_grid_offsets[3]),
+        uint4(sc_grid_offsets[4], sc_grid_offsets[5], sc_grid_offsets[6], sc_grid_offsets[7]),
+        uint4(sc_grid_offsets[8], sc_grid_offsets[9], sc_grid_offsets[10], sc_grid_offsets[11]));
 
     // T8.13 P2 sync: lane-strided ray loop (mirrors ddgi_trace_sdf).
     for (uint rayId = tid; rayId < volume.RaysPerProbe; rayId += 64u) {
@@ -837,32 +863,16 @@ kernel void ddgi_trace_finalize(
         // 3. Analytic direct + sky + multi-bounce 兜底。
         // T4.3: real gradient normal when the detail-SDF refinement ran;
         // -rayDir fake otherwise (bit-identical default behavior).
-        float3 N = -rayDir;
-        {
-            const float4 hn = hit_normal_buffer[globalRayIdx];
-            if (hn.w > 0.5f && dot(hn.xyz, hn.xyz) > 0.25f) {
-                N = normalize(hn.xyz);
-            }
-        }
-        float3 albedo = scSampleHitAlbedo(hitPos, view_projection, volume.Albedo.xyz, gbuffer_albedo);
-        float3 L_i_prev = scSampleDiffuseHistoryIrradianceOverPi(hitPos, N, volume, irradiance_history);
-
         float3 radiance;
         bool radianceFound = false;
         {
             // 1) SC-first（与 DDGITraceFinalize.comp 相同：首个覆盖卡采完
             //    即 break，黑卡/未写入卡能量门失败则落下一层）。
-            float atlasSize = float(volume.SCAtlasSize);
+            // Defer scSampleHitAlbedo & scSampleDiffuseHistoryIrradianceOverPi
+            // until SC-first lookup actually misses (0 calls on SC hits).
             uint deviceReads = 0u;
             constexpr uint kMaxDeviceReads = 16u;
-            uint4 gh0 = uint4(sc_grid_offsets[0], sc_grid_offsets[1],
-                              sc_grid_offsets[2], sc_grid_offsets[3]);
-            uint4 gh1 = uint4(sc_grid_offsets[4], sc_grid_offsets[5],
-                              sc_grid_offsets[6], sc_grid_offsets[7]);
-            uint4 gh2 = uint4(sc_grid_offsets[8], sc_grid_offsets[9],
-                              sc_grid_offsets[10], sc_grid_offsets[11]);
-            SCGridParams gp = scGridDecode(gh0, gh1, gh2);
-            uint cell = scGridCellIndex(gp, hitPos);
+            uint cell = scGridCellIndex(hoistedGrid, hitPos);
             float bestKey = 1e30f;
             if (cell != 0xFFFFFFFFu) {
                 uint begin = sc_grid_offsets[16u + cell];
@@ -872,14 +882,6 @@ kernel void ddgi_trace_finalize(
                     if (cardIdx >= 4096u) continue;
                     device const SurfaceCacheCard& card = card_data[cardIdx];
                     ++deviceReads;
-                    // C (plan §三.C): unified query contract (shared helper,
-                    // Vulkan twin DDGITraceFinalize.comp) — capture depth
-                    // validity, side orientation vs the incoming ray,
-                    // decomposed along/perp error with footprint tolerances,
-                    // min-key selection over ALL candidates. Replaces the
-                    // extent-proportional single-sided plane test, the
-                    // first-accept break, and the >0 luminance gate (valid
-                    // black is a measurement).
                     float3 scRadiance; float key;
                     if (scQueryCardCandidate(card, hitPos, -rayDir,
                                              max(volume.SdfVoxelSizes[0].x * 1.25f, 0.45f),
@@ -896,31 +898,33 @@ kernel void ddgi_trace_finalize(
                     }
                 }
             }
+            float3 N = -rayDir;
+            float3 albedo = float3(0.0f);
+            float3 L_i_prev = float3(0.0f);
             if (!radianceFound) {
+                {
+                    const float4 hn = hit_normal_buffer[globalRayIdx];
+                    if (hn.w > 0.5f && dot(hn.xyz, hn.xyz) > 0.25f) {
+                        N = normalize(hn.xyz);
+                    }
+                }
+                albedo = scSampleHitAlbedo(hitPos, view_projection, volume.Albedo.xyz, gbuffer_albedo);
+                L_i_prev = scSampleDiffuseHistoryIrradianceOverPi(hitPos, N, volume, irradiance_history);
                 // 2) Prev-frame screen color（off-screen 或 SC 黑时）。
                 // 门用 isfinite 收紧：屏幕颜色里若有 NaN（specular 除零等），
                 // NaN 参与任何比较恒为 false——能量门会静默失效。
 #ifdef PRIMAL_DDGI_NO_PREVSCREEN
-                // C3 归因旋钮：path 2 直接断电（投影采样无深度测试，
-                // occluded/off-screen hit 会采到无关亮像素）。
                 radianceFound = false;
 #else
                 float3 prevRadiance = scSamplePrevColor(hitPos, view_projection, prev_frame_color);
                 if (all(isfinite(prevRadiance)) && dot(prevRadiance, prevRadiance) > 0.0001f) {
                     float sourceLum = dot(prevRadiance, float3(0.2126f, 0.7152f, 0.0722f));
-                    // Phase 1.4 孪生同步（DDGITraceFinalize.comp R4）：过亮
-                    // 惩罚 1/(1+max(lum-1,0)·2)——prev-screen 含直射 ×50，
-                    // 无惩罚回喂 = 直射绕过遮挡二次入账。惩罚同时作用于
-                    // screen 项与 materialBounce 的亮度种子。
                     float brightPenalty = 1.0f / (1.0f + max(sourceLum - 1.0f, 0.0f) * 2.0f);
                     float albedoMax = max(max(albedo.r, albedo.g), albedo.b);
                     float albedoMin = min(min(albedo.r, albedo.g), albedo.b);
                     float saturation = (albedoMax - albedoMin) / max(albedoMax, 1e-3f);
                     float materialWeight = mix(0.15f, 0.85f, saturation);
                     float3 materialBounce = albedo * max(sourceLum * brightPenalty, 0.12f) * materialWeight;
-                    // B6: prevRadiance already carries last frame's indirect
-                    // (direct + bounce baked into the screen color) — adding
-                    // the probe feedback again double-counted indirect light.
                     radiance = prevRadiance * brightPenalty + materialBounce;
                     radianceFound = true;
 #ifdef DDGI_PATH_DEBUG

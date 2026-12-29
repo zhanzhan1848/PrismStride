@@ -355,13 +355,15 @@ public:
     bool SetGeometryScene(std::span<const ray_geometry::InstanceInput> instances, bool persist = true);
     // P9B-2+ Dynamic SurfaceCache observability & active-tile indirect telemetry
     bool IsActiveTileIndirectReady() const {
+        const bool needRecon = device_ && (device_->GetPlatform() == rhi::RHIPlatform::Vulkan ||
+                                           device_->GetPlatform() == rhi::RHIPlatform::D3D12);
         return active_tile_reset_pipeline_ != rhi::handles::INVALID_PIPELINE &&
                active_tile_compact_pipeline_ != rhi::handles::INVALID_PIPELINE &&
                active_tile_args_pipeline_ != rhi::handles::INVALID_PIPELINE &&
                indirect_carry_pipeline_ != rhi::handles::INVALID_PIPELINE &&
                indirect_trace_ind_pipeline_ != rhi::handles::INVALID_PIPELINE &&
                indirect_resolve_ind_pipeline_ != rhi::handles::INVALID_PIPELINE &&
-               indirect_reconstruct_ind_pipeline_ != rhi::handles::INVALID_PIPELINE &&
+               (!needRecon || indirect_reconstruct_ind_pipeline_ != rhi::handles::INVALID_PIPELINE) &&
                active_tile_counts_buffer_ != rhi::handles::INVALID_RESOURCE &&
                active_tile_args_buffer_ != rhi::handles::INVALID_RESOURCE;
     }

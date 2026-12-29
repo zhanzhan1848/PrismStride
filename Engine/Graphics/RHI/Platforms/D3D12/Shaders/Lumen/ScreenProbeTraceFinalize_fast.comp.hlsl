@@ -1,3 +1,4 @@
+// Vulkan reference: Lumen/ScreenProbeTraceFinalize.comp (screen_probe_trace_finalize).
 struct SurfaceCacheCard
 {
     float4 center;
@@ -45,7 +46,7 @@ struct GeometryInstance
 
 static const uint3 gl_WorkGroupSize = uint3(64u, 1u, 1u);
 
-static const float4 _6521[6] = { float4(0.4600000083446502685546875f, 0.2599999904632568359375f, 0.60000002384185791015625f, 0.439999997615814208984375f), float4(0.0f, 0.4199999868869781494140625f, 0.2199999988079071044921875f, 0.7799999713897705078125f), float4(0.800000011920928955078125f, 0.4199999868869781494140625f, 1.0f, 0.7799999713897705078125f), float4(0.4199999868869781494140625f, 0.5f, 0.579999983310699462890625f, 0.75f), float4(0.439999997615814208984375f, 0.100000001490116119384765625f, 0.550000011920928955078125f, 0.2199999988079071044921875f), float4(0.300000011920928955078125f, 0.87999999523162841796875f, 0.699999988079071044921875f, 1.0f) };
+static const float4 _6572[6] = { float4(0.4600000083446502685546875f, 0.2599999904632568359375f, 0.60000002384185791015625f, 0.439999997615814208984375f), float4(0.0f, 0.4199999868869781494140625f, 0.2199999988079071044921875f, 0.7799999713897705078125f), float4(0.800000011920928955078125f, 0.4199999868869781494140625f, 1.0f, 0.7799999713897705078125f), float4(0.4199999868869781494140625f, 0.5f, 0.579999983310699462890625f, 0.75f), float4(0.439999997615814208984375f, 0.100000001490116119384765625f, 0.550000011920928955078125f, 0.2199999988079071044921875f), float4(0.300000011920928955078125f, 0.87999999523162841796875f, 0.699999988079071044921875f, 1.0f) };
 
 ByteAddressBuffer geometryTop : register(t26, space0);
 ByteAddressBuffer geometryBottom : register(t27, space0);
@@ -78,6 +79,7 @@ cbuffer GlobalData : register(b5, space0)
 ByteAddressBuffer _2697 : register(t19, space0);
 RWByteAddressBuffer _2843 : register(u20, space0);
 RWByteAddressBuffer _3037 : register(u18, space0);
+ByteAddressBuffer scgo : register(t9, space0);
 ByteAddressBuffer compactList : register(t21, space0);
 RWByteAddressBuffer probeRadiance : register(u6, space0);
 ByteAddressBuffer probeNormals : register(t3, space0);
@@ -88,9 +90,8 @@ ByteAddressBuffer zeroOwners : register(t30, space0);
 ByteAddressBuffer zeroMaterials : register(t31, space0);
 ByteAddressBuffer cardLookup : register(t8, space0);
 ByteAddressBuffer cards : register(t7, space0);
-ByteAddressBuffer scgo : register(t9, space0);
 ByteAddressBuffer scgc : register(t10, space0);
-RWByteAddressBuffer _3989 : register(u22, space0);
+RWByteAddressBuffer _4025 : register(u22, space0);
 ByteAddressBuffer ddgiIrr : register(t11, space0);
 ByteAddressBuffer ddgiOrigins : register(t25, space0);
 ByteAddressBuffer ddgiDepth : register(t24, space0);
@@ -103,11 +104,15 @@ Texture3D<float4> radianceCascadeL1x : register(t14, space0);
 Texture3D<float4> radianceCascadeL1y : register(t15, space0);
 Texture3D<float4> radianceCascadeL1z : register(t16, space0);
 
+static uint3 gl_LocalInvocationID;
 static uint3 gl_GlobalInvocationID;
 struct SPIRV_Cross_Input
 {
+    uint3 gl_LocalInvocationID : SV_GroupThreadID;
     uint3 gl_GlobalInvocationID : SV_DispatchThreadID;
 };
+
+groupshared uint s_scGridHdr[12];
 
 uint2 spvTextureSize(Texture2D<float4> Tex, uint Level, out uint Param)
 {
@@ -1546,6 +1551,20 @@ void spgiStatRecord(uint probeIdx, uint branch, float3 radiance, float cosTheta)
 
 void comp_main()
 {
+    if (gl_LocalInvocationID.x < 12u)
+    {
+        uint _3090;
+        if (global_surface_cache_params.z > 0.5f)
+        {
+            _3090 = scgo.Load(gl_LocalInvocationID.x * 4 + 0);
+        }
+        else
+        {
+            _3090 = 0u;
+        }
+        s_scGridHdr[gl_LocalInvocationID.x] = _3090;
+    }
+    GroupMemoryBarrierWithGroupSync();
     uint global_id = gl_GlobalInvocationID.x;
     uint gridW = uint(global_grid_params.x);
     uint gridH = uint(global_grid_params.y);
@@ -1561,17 +1580,17 @@ void comp_main()
             return;
         }
         rayIdx = global_id % raysPerProbe;
-        bool _3124 = global_tier_params.w > 0.5f;
-        bool _3137;
-        if (_3124)
+        bool _3156 = global_tier_params.w > 0.5f;
+        bool _3169;
+        if (_3156)
         {
-            _3137 = float(rayIdx) >= asfloat(probeNormals.Load(probeIdx * 16 + 12));
+            _3169 = float(rayIdx) >= asfloat(probeNormals.Load(probeIdx * 16 + 12));
         }
         else
         {
-            _3137 = _3124;
+            _3169 = _3156;
         }
-        if (_3137)
+        if (_3169)
         {
             probeRadiance.Store4(global_id * 16 + 0, asuint(0.0f.xxxx));
             return;
@@ -1617,9 +1636,9 @@ void comp_main()
         float3 param_7 = h2.xyz;
         float3 param_8 = h3.xyz;
         float param_9;
-        float3 _3259 = spgiImportanceDirection(param, param_1, param_2, param_3, param_4, param_5, param_6, param_7, param_8, param_9);
+        float3 _3290 = spgiImportanceDirection(param, param_1, param_2, param_3, param_4, param_5, param_6, param_7, param_8, param_9);
         invNq = param_9;
-        rayDir = _3259;
+        rayDir = _3290;
         float3 param_10 = rayDir;
         float3 param_11 = probeNormal;
         rayDir = orientAroundNormalTBN(param_10, param_11);
@@ -1638,16 +1657,16 @@ void comp_main()
     }
     float3 origin = probePos + ((probeNormal * global_sdf_voxel_sizes[0].x) * 0.25f);
     float4 hit = asfloat(hit_buffer.Load4(global_id * 16 + 0));
-    bool _3309;
+    bool _3340;
     if (measuredVisibility)
     {
-        _3309 = hit.w == 3.0f;
+        _3340 = hit.w == 3.0f;
     }
     else
     {
-        _3309 = measuredVisibility;
+        _3340 = measuredVisibility;
     }
-    if (_3309)
+    if (_3340)
     {
         hit = float4(-1.0f, 0.0f, 0.0f, 0.0f);
     }
@@ -1660,127 +1679,127 @@ void comp_main()
     uint auditOrient = 0u;
     uint auditDepth = 0u;
     uint auditCardSlot = 4294967295u;
-    bool _3324 = global_diag_params.x > 5.5f;
-    bool _3331;
-    if (_3324)
+    bool _3355 = global_diag_params.x > 5.5f;
+    bool _3362;
+    if (_3355)
     {
-        _3331 = global_diag_params.x < 6.5f;
+        _3362 = global_diag_params.x < 6.5f;
     }
     else
     {
-        _3331 = _3324;
+        _3362 = _3355;
     }
-    if (_3331)
+    if (_3362)
     {
         uint px = probeIdx % gridW;
         uint py = probeIdx / gridW;
-        uint _3346;
+        uint _3377;
         if (px == 260u)
         {
-            _3346 = 0u;
+            _3377 = 0u;
         }
         else
         {
-            uint _3353;
+            uint _3384;
             if (px == 285u)
             {
-                _3353 = 1u;
+                _3384 = 1u;
             }
             else
             {
-                _3353 = (px == 310u) ? 2u : 3u;
+                _3384 = (px == 310u) ? 2u : 3u;
             }
-            _3346 = _3353;
+            _3377 = _3384;
         }
-        uint sx = _3346;
-        uint _3367;
+        uint sx = _3377;
+        uint _3398;
         if (py == 82u)
         {
-            _3367 = 0u;
+            _3398 = 0u;
         }
         else
         {
-            uint _3374;
+            uint _3405;
             if (py == 112u)
             {
-                _3374 = 1u;
+                _3405 = 1u;
             }
             else
             {
-                _3374 = (py == 138u) ? 2u : 3u;
+                _3405 = (py == 138u) ? 2u : 3u;
             }
-            _3367 = _3374;
+            _3398 = _3405;
         }
-        uint sy = _3367;
+        uint sy = _3398;
         if (global_hint_params.y > 0.5f)
         {
-            uint _3393;
+            uint _3424;
             if (px == 110u)
             {
-                _3393 = 0u;
+                _3424 = 0u;
             }
             else
             {
-                uint _3400;
+                uint _3431;
                 if (px == 160u)
                 {
-                    _3400 = 1u;
+                    _3431 = 1u;
                 }
                 else
                 {
-                    _3400 = (px == 210u) ? 2u : 3u;
+                    _3431 = (px == 210u) ? 2u : 3u;
                 }
-                _3393 = _3400;
+                _3424 = _3431;
             }
-            sx = _3393;
-            uint _3412;
+            sx = _3424;
+            uint _3443;
             if (py == 160u)
             {
-                _3412 = 0u;
+                _3443 = 0u;
             }
             else
             {
-                uint _3419;
+                uint _3450;
                 if (py == 168u)
                 {
-                    _3419 = 1u;
+                    _3450 = 1u;
                 }
                 else
                 {
-                    _3419 = (py == 176u) ? 2u : 3u;
+                    _3450 = (py == 176u) ? 2u : 3u;
                 }
-                _3412 = _3419;
+                _3443 = _3450;
             }
-            sy = _3412;
+            sy = _3443;
         }
-        uint _3432;
+        uint _3463;
         if (rayIdx == 0u)
         {
-            _3432 = 0u;
+            _3463 = 0u;
         }
         else
         {
-            uint _3439;
+            uint _3469;
             if (rayIdx == 12u)
             {
-                _3439 = 1u;
+                _3469 = 1u;
             }
             else
             {
-                uint _3446;
+                uint _3476;
                 if (rayIdx == 24u)
                 {
-                    _3446 = 2u;
+                    _3476 = 2u;
                 }
                 else
                 {
-                    _3446 = (rayIdx == 36u) ? 3u : 4u;
+                    _3476 = (rayIdx == 36u) ? 3u : 4u;
                 }
-                _3439 = _3446;
+                _3469 = _3476;
             }
-            _3432 = _3439;
+            _3463 = _3469;
         }
-        uint sr = _3432;
+        uint sr = _3463;
         if (((sx < 3u) && (sy < 3u)) && (sr < 4u))
         {
             auditCardSlot = (((sy * 3u) + sx) * 4u) + sr;
@@ -1791,32 +1810,32 @@ void comp_main()
     {
         float2 param_18 = hit.yz;
         radiance = samplePrevFrameColorAt(param_18);
-        bool _3485 = any(isnan(radiance));
-        bool _3492;
-        if (!_3485)
+        bool _3515 = any(isnan(radiance));
+        bool _3522;
+        if (!_3515)
         {
-            _3492 = any(isinf(radiance));
+            _3522 = any(isinf(radiance));
         }
         else
         {
-            _3492 = _3485;
+            _3522 = _3515;
         }
-        if (_3492)
+        if (_3522)
         {
             radiance = 0.0f.xxx;
         }
         float hzbHitLum = dot(radiance, float3(0.2125999927520751953125f, 0.715200006961822509765625f, 0.072200000286102294921875f));
-        bool _3500 = global_diag_params.x < 1.5f;
-        bool _3508;
-        if (!_3500)
+        bool _3530 = global_diag_params.x < 1.5f;
+        bool _3538;
+        if (!_3530)
         {
-            _3508 = global_diag_params.x > 2.5f;
+            _3538 = global_diag_params.x > 2.5f;
         }
         else
         {
-            _3508 = _3500;
+            _3538 = _3530;
         }
-        if (_3508)
+        if (_3538)
         {
             radiance *= (1.0f / (1.0f + (max(hzbHitLum - global_tier_counts.y, 0.0f) * 2.0f)));
         }
@@ -1831,8 +1850,8 @@ void comp_main()
             float3 hitNormalHint = 0.0f.xxx;
             float2 octS = spvUnpackSnorm2x16(asuint(hit.y));
             float2 param_19 = clamp((octS * 0.5f) + 0.5f.xx, 0.0f.xx, 1.0f.xx);
-            float3 _3552 = octDecode(param_19);
-            float3 decoded = _3552;
+            float3 _3582 = octDecode(param_19);
+            float3 decoded = _3582;
             if (dot(decoded, decoded) > 0.25f)
             {
                 hitNormalHint = decoded;
@@ -1854,11 +1873,11 @@ void comp_main()
             float3 param_28;
             float3 param_29;
             float3 param_30;
-            uint _3629;
-            uint _3903;
-            uint _3919;
+            uint _3659;
+            uint _3929;
             uint _3945;
-            float3 _3961;
+            float3 _3962;
+            uint _3999;
             SurfaceCacheCard queryCard;
             float2 param_39;
             float3 param_48;
@@ -1870,25 +1889,25 @@ void comp_main()
             {
                 if (zeroAttempt == 1u)
                 {
-                    bool _3591;
+                    bool _3621;
                     if (!usedSurfaceCache)
                     {
-                        _3591 = (zeroFlags & 1u) == 0u;
+                        _3621 = (zeroFlags & 1u) == 0u;
                     }
                     else
                     {
-                        _3591 = usedSurfaceCache;
+                        _3621 = usedSurfaceCache;
                     }
-                    bool _3598;
-                    if (!_3591)
+                    bool _3628;
+                    if (!_3621)
                     {
-                        _3598 = hit.x != 0.0f;
+                        _3628 = hit.x != 0.0f;
                     }
                     else
                     {
-                        _3598 = _3591;
+                        _3628 = _3621;
                     }
-                    if (_3598)
+                    if (_3628)
                     {
                         break;
                     }
@@ -1897,7 +1916,7 @@ void comp_main()
                     float3 param_21 = rayDir;
                     float param_22 = 1.9999999494757503271102905273438e-05f;
                     float param_23 = global_trace_params.x;
-                    int _3619 = geometryFirstHit(param_20, param_21, param_22, param_23, param_24, param_25, param_26, param_27, param_28, param_29, param_30);
+                    int _3649 = geometryFirstHit(param_20, param_21, param_22, param_23, param_24, param_25, param_26, param_27, param_28, param_29, param_30);
                     firstT = param_24;
                     zeroOwner = param_25;
                     zeroPrimitive = param_26;
@@ -1905,84 +1924,84 @@ void comp_main()
                     zeroA = param_28;
                     zeroE1 = param_29;
                     zeroE2 = param_30;
-                    int first = _3619;
+                    int first = _3649;
                     if (first < 0)
                     {
-                        _3629 = 2u;
+                        _3659 = 2u;
                     }
                     else
                     {
-                        _3629 = (first == 0) ? 3u : 4u;
+                        _3659 = (first == 0) ? 3u : 4u;
                     }
-                    zeroStatus = _3629;
-                    bool _3638 = first != 1;
-                    bool _3646;
-                    if (!_3638)
+                    zeroStatus = _3659;
+                    bool _3668 = first != 1;
+                    bool _3676;
+                    if (!_3668)
                     {
-                        _3646 = dot(zeroN, zeroN) < 0.5f;
+                        _3676 = dot(zeroN, zeroN) < 0.5f;
                     }
                     else
                     {
-                        _3646 = _3638;
+                        _3676 = _3668;
                     }
-                    bool _3654;
-                    if (!_3646)
+                    bool _3684;
+                    if (!_3676)
                     {
-                        _3654 = dot(zeroN, rayDir) >= 0.0f;
+                        _3684 = dot(zeroN, rayDir) >= 0.0f;
                     }
                     else
                     {
-                        _3654 = _3646;
+                        _3684 = _3676;
                     }
-                    bool _3667;
-                    if (!_3654)
+                    bool _3697;
+                    if (!_3684)
                     {
-                        uint _3663;
-                        zeroOwners.GetDimensions(_3663);
-                        _3663 = (_3663 - 0) / 16;
-                        _3667 = zeroOwner >= uint(int(_3663));
+                        uint _3693;
+                        zeroOwners.GetDimensions(_3693);
+                        _3693 = (_3693 - 0) / 16;
+                        _3697 = zeroOwner >= uint(int(_3693));
                     }
                     else
                     {
-                        _3667 = _3654;
+                        _3697 = _3684;
                     }
-                    if (_3667)
+                    if (_3697)
                     {
                         break;
                     }
                     uint4 own = zeroOwners.Load4(zeroOwner * 16 + 0);
-                    bool _3678 = own.y != 1u;
-                    bool _3686;
-                    if (!_3678)
+                    bool _3708 = own.y != 1u;
+                    bool _3716;
+                    if (!_3708)
                     {
-                        _3686 = own.z != zeroOwner;
+                        _3716 = own.z != zeroOwner;
                     }
                     else
                     {
-                        _3686 = _3678;
+                        _3716 = _3708;
                     }
-                    bool _3696;
-                    if (!_3686)
+                    bool _3726;
+                    if (!_3716)
                     {
-                        _3696 = own.w != uint(global_camera_position.w);
+                        _3726 = own.w != uint(global_camera_position.w);
                     }
                     else
                     {
-                        _3696 = _3686;
+                        _3726 = _3716;
                     }
-                    bool _3711;
-                    if (!_3696)
+                    bool _3741;
+                    if (!_3726)
                     {
-                        uint _3706;
-                        zeroMaterials.GetDimensions(_3706);
-                        _3706 = (_3706 - 0) / 16;
-                        _3711 = own.x >= (uint(int(_3706)) / 3u);
+                        uint _3736;
+                        zeroMaterials.GetDimensions(_3736);
+                        _3736 = (_3736 - 0) / 16;
+                        _3741 = own.x >= (uint(int(_3736)) / 3u);
                     }
                     else
                     {
-                        _3711 = _3696;
+                        _3741 = _3726;
                     }
-                    if (_3711)
+                    if (_3741)
                     {
                         zeroStatus = 5u;
                         break;
@@ -1992,17 +2011,17 @@ void comp_main()
                         zeroStatus = 6u;
                         break;
                     }
-                    bool _3727 = global_cache_params.x > 0.0f;
-                    bool _3734;
-                    if (_3727)
+                    bool _3757 = global_cache_params.x > 0.0f;
+                    bool _3764;
+                    if (_3757)
                     {
-                        _3734 = firstT > global_cache_params.x;
+                        _3764 = firstT > global_cache_params.x;
                     }
                     else
                     {
-                        _3734 = _3727;
+                        _3764 = _3757;
                     }
-                    if (_3734)
+                    if (_3764)
                     {
                         zeroStatus = 7u;
                         break;
@@ -2013,78 +2032,78 @@ void comp_main()
                 }
                 if (zeroAttempt == 2u)
                 {
-                    bool _3751 = usedSurfaceCache || (zeroStatus != 8u);
-                    bool _3758;
-                    if (!_3751)
+                    bool _3781 = usedSurfaceCache || (zeroStatus != 8u);
+                    bool _3788;
+                    if (!_3781)
                     {
-                        _3758 = (zeroFlags & 4u) == 0u;
+                        _3788 = (zeroFlags & 4u) == 0u;
                     }
                     else
                     {
-                        _3758 = _3751;
+                        _3788 = _3781;
                     }
-                    if (_3758)
+                    if (_3788)
                     {
                         break;
                     }
-                    uint _3767;
-                    cardLookup.GetDimensions(_3767);
-                    _3767 = (_3767 - 0) / 4;
-                    if (zeroOwner >= (uint(int(_3767)) / 12u))
+                    uint _3797;
+                    cardLookup.GetDimensions(_3797);
+                    _3797 = (_3797 - 0) / 4;
+                    if (zeroOwner >= (uint(int(_3797)) / 12u))
                     {
                         zeroStatus = 12u;
                         break;
                     }
                     uint db = cardLookup.Load(((zeroOwner * 12u) + 10u) * 4 + 0);
                     uint de = cardLookup.Load(((zeroOwner * 12u) + 11u) * 4 + 0);
-                    bool _3791 = db > de;
-                    bool _3805;
-                    if (!_3791)
+                    bool _3821 = db > de;
+                    bool _3835;
+                    if (!_3821)
                     {
-                        uint _3801;
-                        cards.GetDimensions(_3801);
-                        _3801 = (_3801 - 0) / 64;
-                        _3805 = de > uint(int(_3801));
+                        uint _3831;
+                        cards.GetDimensions(_3831);
+                        _3831 = (_3831 - 0) / 64;
+                        _3835 = de > uint(int(_3831));
                     }
                     else
                     {
-                        _3805 = _3791;
+                        _3835 = _3821;
                     }
-                    bool _3814;
-                    if (!_3805)
+                    bool _3844;
+                    if (!_3835)
                     {
-                        _3814 = de > uint(global_surface_cache_params.y);
+                        _3844 = de > uint(global_surface_cache_params.y);
                     }
                     else
                     {
-                        _3814 = _3805;
+                        _3844 = _3835;
                     }
-                    if (_3814)
+                    if (_3844)
                     {
                         zeroStatus = 12u;
                         break;
                     }
                     zeroStatus = 10u;
                 }
-                bool _3820 = global_surface_cache_params.z > 0.5f;
-                bool _3832;
-                if (_3820)
+                bool _3850 = global_surface_cache_params.z > 0.5f;
+                bool _3862;
+                if (_3850)
                 {
-                    uint _3825_dummy_parameter;
-                    int2 _3825 = int2(spvTextureSize(surface_cache_depth, uint(0), _3825_dummy_parameter));
-                    uint _3828_dummy_parameter;
-                    int2 _3828 = int2(spvTextureSize(surface_cache_lighting, uint(0), _3828_dummy_parameter));
-                    _3832 = all(bool2(_3825.x == _3828.x, _3825.y == _3828.y));
+                    uint _3855_dummy_parameter;
+                    int2 _3855 = int2(spvTextureSize(surface_cache_depth, uint(0), _3855_dummy_parameter));
+                    uint _3858_dummy_parameter;
+                    int2 _3858 = int2(spvTextureSize(surface_cache_lighting, uint(0), _3858_dummy_parameter));
+                    _3862 = all(bool2(_3855.x == _3858.x, _3855.y == _3858.y));
                 }
                 else
                 {
-                    _3832 = _3820;
+                    _3862 = _3850;
                 }
-                if (_3832)
+                if (_3862)
                 {
-                    uint4 gh0 = uint4(scgo.Load(0), scgo.Load(4), scgo.Load(8), scgo.Load(12));
-                    uint4 gh1 = uint4(scgo.Load(16), scgo.Load(20), scgo.Load(24), scgo.Load(28));
-                    uint4 gh2 = uint4(scgo.Load(32), scgo.Load(36), scgo.Load(40), scgo.Load(44));
+                    uint4 gh0 = uint4(s_scGridHdr[0], s_scGridHdr[1], s_scGridHdr[2], s_scGridHdr[3]);
+                    uint4 gh1 = uint4(s_scGridHdr[4], s_scGridHdr[5], s_scGridHdr[6], s_scGridHdr[7]);
+                    uint4 gh2 = uint4(s_scGridHdr[8], s_scGridHdr[9], s_scGridHdr[10], s_scGridHdr[11]);
                     uint4 param_31 = gh0;
                     uint4 param_32 = gh1;
                     uint4 param_33 = gh2;
@@ -2103,90 +2122,90 @@ void comp_main()
                     {
                         if (ownerRetry)
                         {
-                            _3903 = cardLookup.Load(((zeroOwner * 12u) + 10u) * 4 + 0);
+                            _3929 = cardLookup.Load(((zeroOwner * 12u) + 10u) * 4 + 0);
                         }
                         else
                         {
-                            _3903 = scgo.Load((16u + cell) * 4 + 0);
+                            _3929 = scgo.Load((16u + cell) * 4 + 0);
                         }
-                        uint begin = _3903;
+                        uint begin = _3929;
                         if (ownerRetry)
                         {
-                            _3919 = cardLookup.Load(((zeroOwner * 12u) + 11u) * 4 + 0);
+                            _3945 = cardLookup.Load(((zeroOwner * 12u) + 11u) * 4 + 0);
                         }
                         else
                         {
-                            _3919 = scgo.Load((17u + cell) * 4 + 0);
+                            _3945 = scgo.Load((17u + cell) * 4 + 0);
                         }
-                        uint end = _3919;
+                        uint end = _3945;
+                        if (faceGate < 0.0f)
+                        {
+                            _3962 = 0.0f.xxx;
+                        }
+                        else
+                        {
+                            _3962 = hitNormalHint * (0.5f / max(faceGate, 0.001000000047497451305389404296875f));
+                        }
+                        float3 hintForQuery = _3962;
+                        bool hintSoft = global_tier_counts.z > 0.5f;
+                        float queryTol = max(0.1500000059604644775390625f, global_sdf_voxel_sizes[0].x * 1.25f);
+                        float queryPad = min(queryTol, 0.449999988079071044921875f);
                         for (uint gi = begin; gi < end; gi++)
                         {
                             if (ownerRetry)
                             {
-                                _3945 = gi;
+                                _3999 = gi;
                             }
                             else
                             {
-                                _3945 = scgc.Load(gi * 4 + 0);
+                                _3999 = scgc.Load(gi * 4 + 0);
                             }
-                            uint ci = _3945;
-                            if (faceGate < 0.0f)
-                            {
-                                _3961 = 0.0f.xxx;
-                            }
-                            else
-                            {
-                                _3961 = hitNormalHint * (0.5f / max(faceGate, 0.001000000047497451305389404296875f));
-                            }
-                            float3 hintForQuery = _3961;
-                            bool hintSoft = global_tier_counts.z > 0.5f;
+                            uint ci = _3999;
                             uint scReject = 0u;
                             do
                             {
                                 if (global_diag_params.x > 0.5f)
                                 {
-                                    uint _3991;
-                                    _3989.InterlockedAdd(0, 1u, _3991);
+                                    uint _4027;
+                                    _4025.InterlockedAdd(0, 1u, _4027);
                                 }
                             } while (false);
                             evalCount++;
-                            SurfaceCacheCard _3998;
-                            _3998.center = asfloat(cards.Load4(ci * 64 + 0));
-                            _3998.extent = asfloat(cards.Load4(ci * 64 + 16));
-                            _3998.axis_direction = cards.Load(ci * 64 + 32);
-                            _3998.resolution = cards.Load(ci * 64 + 36);
-                            _3998.atlas_offset_x = cards.Load(ci * 64 + 40);
-                            _3998.atlas_offset_y = cards.Load(ci * 64 + 44);
-                            _3998.mesh_instance_id = cards.Load(ci * 64 + 48);
-                            _3998.static_mesh_slot = cards.Load(ci * 64 + 52);
-                            _3998.flags = cards.Load(ci * 64 + 56);
-                            _3998.page_card = cards.Load(ci * 64 + 60);
-                            queryCard.center = _3998.center;
-                            queryCard.extent = _3998.extent;
-                            queryCard.axis_direction = _3998.axis_direction;
-                            queryCard.resolution = _3998.resolution;
-                            queryCard.atlas_offset_x = _3998.atlas_offset_x;
-                            queryCard.atlas_offset_y = _3998.atlas_offset_y;
-                            queryCard.mesh_instance_id = _3998.mesh_instance_id;
-                            queryCard.static_mesh_slot = _3998.static_mesh_slot;
-                            queryCard.flags = _3998.flags;
-                            queryCard.page_card = _3998.page_card;
-                            bool _4020 = zeroAttempt >= 1u;
-                            bool _4027;
-                            if (_4020)
+                            SurfaceCacheCard _4034;
+                            _4034.center = asfloat(cards.Load4(ci * 64 + 0));
+                            _4034.extent = asfloat(cards.Load4(ci * 64 + 16));
+                            _4034.axis_direction = cards.Load(ci * 64 + 32);
+                            _4034.resolution = cards.Load(ci * 64 + 36);
+                            _4034.atlas_offset_x = cards.Load(ci * 64 + 40);
+                            _4034.atlas_offset_y = cards.Load(ci * 64 + 44);
+                            _4034.mesh_instance_id = cards.Load(ci * 64 + 48);
+                            _4034.static_mesh_slot = cards.Load(ci * 64 + 52);
+                            _4034.flags = cards.Load(ci * 64 + 56);
+                            _4034.page_card = cards.Load(ci * 64 + 60);
+                            queryCard.center = _4034.center;
+                            queryCard.extent = _4034.extent;
+                            queryCard.axis_direction = _4034.axis_direction;
+                            queryCard.resolution = _4034.resolution;
+                            queryCard.atlas_offset_x = _4034.atlas_offset_x;
+                            queryCard.atlas_offset_y = _4034.atlas_offset_y;
+                            queryCard.mesh_instance_id = _4034.mesh_instance_id;
+                            queryCard.static_mesh_slot = _4034.static_mesh_slot;
+                            queryCard.flags = _4034.flags;
+                            queryCard.page_card = _4034.page_card;
+                            bool _4056 = zeroAttempt >= 1u;
+                            bool _4063;
+                            if (_4056)
                             {
-                                _4027 = queryCard.mesh_instance_id != zeroOwner;
+                                _4063 = queryCard.mesh_instance_id != zeroOwner;
                             }
                             else
                             {
-                                _4027 = _4020;
+                                _4063 = _4056;
                             }
-                            if (_4027)
+                            if (_4063)
                             {
                                 continue;
                             }
-                            float queryTol = max(0.1500000059604644775390625f, global_sdf_voxel_sizes[0].x * 1.25f);
-                            float queryPad = min(queryTol, 0.449999988079071044921875f);
                             float3 queryFacing = -rayDir;
                             float backsideTransport = 1.0f;
                             bool transmissiveBackface = false;
@@ -2197,9 +2216,9 @@ void comp_main()
                                 SurfaceCacheCard param_38 = queryCard;
                                 float param_40 = 1.0f / float(max(queryCard.resolution, 1u));
                                 float param_41 = queryPad;
-                                bool _4068 = worldToCardUVMarginPad(param_37, param_38, param_39, param_40, param_41);
+                                bool _4094 = worldToCardUVMarginPad(param_37, param_38, param_39, param_40, param_41);
                                 float2 materialUV = param_39;
-                                if (_4068)
+                                if (_4094)
                                 {
                                     uint2 materialTexel = uint2(clamp(materialUV, 0.0f.xx, float2(float((queryCard.atlas_offset_x + queryCard.resolution) - 1u), float((queryCard.atlas_offset_y + queryCard.resolution) - 1u))));
                                     uint transportBits = uint(round(clamp(surface_cache_albedo.Load(int3(int2(materialTexel), 0)).w, 0.0f, 1.0f) * 255.0f));
@@ -2212,6 +2231,23 @@ void comp_main()
                                 {
                                     queryFacing = rayDir;
                                 }
+                                else
+                                {
+                                    if (auditCardSlot == 4294967295u)
+                                    {
+                                        do
+                                        {
+                                            if (global_diag_params.x > 0.5f)
+                                            {
+                                                uint _4174;
+                                                _4025.InterlockedAdd(8, 1u, _4174);
+                                            }
+                                        } while (false);
+                                        anyOrient = true;
+                                        auditOrient++;
+                                        continue;
+                                    }
+                                }
                             }
                             SurfaceCacheCard param_42 = queryCard;
                             float3 param_43 = hitPos;
@@ -2219,22 +2255,22 @@ void comp_main()
                             float param_45 = queryTol;
                             float param_46 = queryPad;
                             float3 param_47 = hintForQuery;
-                            bool _4151 = scQueryCardCandidateDbg(param_42, param_43, param_44, param_45, param_46, surface_cache_depth, surface_cache_lighting, param_47, param_48, param_49, param_50);
+                            bool _4196 = scQueryCardCandidateDbg(param_42, param_43, param_44, param_45, param_46, surface_cache_depth, surface_cache_lighting, param_47, param_48, param_49, param_50);
                             float3 candidate = param_48;
                             float key = param_49;
                             scReject = param_50;
-                            bool candidateAccepted = _4151;
-                            bool _4156 = auditCardSlot != 4294967295u;
-                            bool _4163;
-                            if (_4156)
+                            bool candidateAccepted = _4196;
+                            bool _4201 = auditCardSlot != 4294967295u;
+                            bool _4208;
+                            if (_4201)
                             {
-                                _4163 = (gi - begin) < 8u;
+                                _4208 = (gi - begin) < 8u;
                             }
                             else
                             {
-                                _4163 = _4156;
+                                _4208 = _4201;
                             }
-                            if (_4163)
+                            if (_4208)
                             {
                                 _3037.Store4(auditCardSlot * 128 + (gi - begin) * 16 + 4208, uint4(ci, scReject, queryCard.mesh_instance_id, queryCard.axis_direction | (candidateAccepted ? 65536u : 0u)));
                                 float4 metrics = (-1.0f).xxxx;
@@ -2242,23 +2278,23 @@ void comp_main()
                                 SurfaceCacheCard param_52 = queryCard;
                                 float param_54 = 1.0f / float(max(queryCard.resolution, 1u));
                                 float param_55 = queryPad;
-                                bool _4198 = worldToCardUVMarginPad(param_51, param_52, param_53, param_54, param_55);
+                                bool _4243 = worldToCardUVMarginPad(param_51, param_52, param_53, param_54, param_55);
                                 float2 auditUV = param_53;
-                                if (_4198)
+                                if (_4243)
                                 {
                                     uint2 auditTexel = uint2(clamp(auditUV, 0.0f.xx, float2(float((queryCard.atlas_offset_x + queryCard.resolution) - 1u), float((queryCard.atlas_offset_y + queryCard.resolution) - 1u))));
                                     float capturedDepth = surface_cache_depth.Load(int3(int2(auditTexel), 0)).x;
-                                    bool _4229 = !isnan(capturedDepth);
-                                    bool _4235;
-                                    if (_4229)
+                                    bool _4274 = !isnan(capturedDepth);
+                                    bool _4280;
+                                    if (_4274)
                                     {
-                                        _4235 = !isinf(capturedDepth);
+                                        _4280 = !isinf(capturedDepth);
                                     }
                                     else
                                     {
-                                        _4235 = _4229;
+                                        _4280 = _4274;
                                     }
-                                    if (_4235 && (capturedDepth >= 0.0f))
+                                    if (_4280 && (capturedDepth >= 0.0f))
                                     {
                                         uint2 param_56 = auditTexel;
                                         float param_57 = capturedDepth;
@@ -2279,9 +2315,9 @@ void comp_main()
                                 SurfaceCacheCard param_61 = queryCard;
                                 float param_63 = 1.0f / float(max(queryCard.resolution, 1u));
                                 float param_64 = queryPad;
-                                bool _4307 = worldToCardUVMarginPad(param_60, param_61, param_62, param_63, param_64);
+                                bool _4352 = worldToCardUVMarginPad(param_60, param_61, param_62, param_63, param_64);
                                 float2 uv = param_62;
-                                candidateAccepted = _4307;
+                                candidateAccepted = _4352;
                                 if (candidateAccepted)
                                 {
                                     int2 px_1 = int2(clamp(uv, 0.0f.xx, float2(float((queryCard.atlas_offset_x + queryCard.resolution) - 1u), float((queryCard.atlas_offset_y + queryCard.resolution) - 1u))));
@@ -2291,32 +2327,32 @@ void comp_main()
                                     SurfaceCacheCard param_67 = queryCard;
                                     float3 p = cardTexelToWorld(param_65, param_66, param_67);
                                     uint transport = uint(round(clamp(surface_cache_albedo.Load(int3(px_1, 0)).w, 0.0f, 1.0f) * 255.0f));
-                                    bool _4356 = (transport & 128u) != 0u;
-                                    bool _4363;
-                                    if (_4356)
+                                    bool _4401 = (transport & 128u) != 0u;
+                                    bool _4408;
+                                    if (_4401)
                                     {
-                                        _4363 = ((transport >> 3u) & 15u) == 0u;
+                                        _4408 = ((transport >> 3u) & 15u) == 0u;
                                     }
                                     else
                                     {
-                                        _4363 = _4356;
+                                        _4408 = _4401;
                                     }
-                                    bool _4366 = _4363 && (!transmissiveBackface);
-                                    bool _4380;
-                                    if (_4366)
+                                    bool _4411 = _4408 && (!transmissiveBackface);
+                                    bool _4425;
+                                    if (_4411)
                                     {
                                         float3 param_68 = p;
                                         float3 param_69 = zeroA;
                                         float3 param_70 = zeroE1;
                                         float3 param_71 = zeroE2;
                                         float3 param_72 = zeroN;
-                                        _4380 = zeroTrianglePoint(param_68, param_69, param_70, param_71, param_72);
+                                        _4425 = zeroTrianglePoint(param_68, param_69, param_70, param_71, param_72);
                                     }
                                     else
                                     {
-                                        _4380 = _4366;
+                                        _4425 = _4411;
                                     }
-                                    candidateAccepted = _4380;
+                                    candidateAccepted = _4425;
                                 }
                             }
                             if (candidateAccepted)
@@ -2331,8 +2367,8 @@ void comp_main()
                                     {
                                         if (global_diag_params.x > 0.5f)
                                         {
-                                            uint _4403;
-                                            _3989.InterlockedAdd(32, 1u, _4403);
+                                            uint _4448;
+                                            _4025.InterlockedAdd(32, 1u, _4448);
                                         }
                                     } while (false);
                                 }
@@ -2342,8 +2378,8 @@ void comp_main()
                                     {
                                         if (global_diag_params.x > 0.5f)
                                         {
-                                            uint _4418;
-                                            _3989.InterlockedAdd(28, 1u, _4418);
+                                            uint _4463;
+                                            _4025.InterlockedAdd(28, 1u, _4463);
                                         }
                                     } while (false);
                                     if (!hintSoft)
@@ -2352,8 +2388,8 @@ void comp_main()
                                         {
                                             if (global_diag_params.x > 0.5f)
                                             {
-                                                uint _4433;
-                                                _3989.InterlockedAdd(8, 1u, _4433);
+                                                uint _4478;
+                                                _4025.InterlockedAdd(8, 1u, _4478);
                                             }
                                         } while (false);
                                         anyOrient = true;
@@ -2380,8 +2416,8 @@ void comp_main()
                                     {
                                         if (global_diag_params.x > 0.5f)
                                         {
-                                            uint _4467;
-                                            _3989.InterlockedAdd(4, 1u, _4467);
+                                            uint _4512;
+                                            _4025.InterlockedAdd(4, 1u, _4512);
                                         }
                                     } while (false);
                                     anyBounds = true;
@@ -2395,8 +2431,8 @@ void comp_main()
                                         {
                                             if (global_diag_params.x > 0.5f)
                                             {
-                                                uint _4485;
-                                                _3989.InterlockedAdd(8, 1u, _4485);
+                                                uint _4530;
+                                                _4025.InterlockedAdd(8, 1u, _4530);
                                             }
                                         } while (false);
                                         anyOrient = true;
@@ -2410,8 +2446,8 @@ void comp_main()
                                             {
                                                 if (global_diag_params.x > 0.5f)
                                                 {
-                                                    uint _4503;
-                                                    _3989.InterlockedAdd(28, 1u, _4503);
+                                                    uint _4548;
+                                                    _4025.InterlockedAdd(28, 1u, _4548);
                                                 }
                                             } while (false);
                                             anyOrient = true;
@@ -2425,8 +2461,8 @@ void comp_main()
                                                 {
                                                     if (global_diag_params.x > 0.5f)
                                                     {
-                                                        uint _4521;
-                                                        _3989.InterlockedAdd(12, 1u, _4521);
+                                                        uint _4566;
+                                                        _4025.InterlockedAdd(12, 1u, _4566);
                                                     }
                                                 } while (false);
                                                 anyDepth = true;
@@ -2444,8 +2480,8 @@ void comp_main()
                             {
                                 if (global_diag_params.x > 0.5f)
                                 {
-                                    uint _4541;
-                                    _3989.InterlockedAdd(44, 1u, _4541);
+                                    uint _4586;
+                                    _4025.InterlockedAdd(44, 1u, _4586);
                                 }
                             } while (false);
                         }
@@ -2456,8 +2492,8 @@ void comp_main()
                         {
                             if (global_diag_params.x > 0.5f)
                             {
-                                uint _4553;
-                                _3989.InterlockedAdd(44, 1u, _4553);
+                                uint _4598;
+                                _4025.InterlockedAdd(44, 1u, _4598);
                             }
                         } while (false);
                     }
@@ -2468,16 +2504,16 @@ void comp_main()
                         {
                             if (global_diag_params.x > 0.5f)
                             {
-                                uint _4567;
-                                _3989.InterlockedAdd(16, 1u, _4567);
+                                uint _4612;
+                                _4025.InterlockedAdd(16, 1u, _4612);
                             }
                         } while (false);
                         do
                         {
                             if (global_diag_params.x > 0.5f)
                             {
-                                uint _4578;
-                                _3989.InterlockedAdd(36, 1u, _4578);
+                                uint _4623;
+                                _4025.InterlockedAdd(36, 1u, _4623);
                             }
                         } while (false);
                     }
@@ -2491,8 +2527,8 @@ void comp_main()
                                 {
                                     if (global_diag_params.x > 0.5f)
                                     {
-                                        uint _4597;
-                                        _3989.InterlockedAdd(40, 1u, _4597);
+                                        uint _4642;
+                                        _4025.InterlockedAdd(40, 1u, _4642);
                                     }
                                 } while (false);
                                 scRejectReason = 1u;
@@ -2505,8 +2541,8 @@ void comp_main()
                                     {
                                         if (global_diag_params.x > 0.5f)
                                         {
-                                            uint _4612;
-                                            _3989.InterlockedAdd(52, 1u, _4612);
+                                            uint _4657;
+                                            _4025.InterlockedAdd(52, 1u, _4657);
                                         }
                                     } while (false);
                                     scRejectReason = 2u;
@@ -2519,8 +2555,8 @@ void comp_main()
                                         {
                                             if (global_diag_params.x > 0.5f)
                                             {
-                                                uint _4627;
-                                                _3989.InterlockedAdd(56, 1u, _4627);
+                                                uint _4672;
+                                                _4025.InterlockedAdd(56, 1u, _4672);
                                             }
                                         } while (false);
                                         scRejectReason = 3u;
@@ -2544,8 +2580,8 @@ void comp_main()
                 useWorldFallback = true;
                 if (global_diag_params.x > 0.5f)
                 {
-                    uint _4649;
-                    _3989.InterlockedAdd(((hit.x <= (global_sdf_voxel_sizes[0].x * 0.5f)) ? 12u : 15u) * 4 + 0, 1u, _4649);
+                    uint _4694;
+                    _4025.InterlockedAdd(((hit.x <= (global_sdf_voxel_sizes[0].x * 0.5f)) ? 12u : 15u) * 4 + 0, 1u, _4694);
                 }
             }
             if (global_diag_params.w < 0.5f)
@@ -2553,17 +2589,17 @@ void comp_main()
                 float scLum = dot(radiance, float3(0.2125999927520751953125f, 0.715200006961822509765625f, 0.072200000286102294921875f));
                 radiance *= (1.0f / (1.0f + (max(scLum - global_tier_counts.y, 0.0f) * 2.0f)));
             }
-            bool _4670 = any(isnan(radiance));
-            bool _4677;
-            if (!_4670)
+            bool _4715 = any(isnan(radiance));
+            bool _4722;
+            if (!_4715)
             {
-                _4677 = any(isinf(radiance));
+                _4722 = any(isinf(radiance));
             }
             else
             {
-                _4677 = _4670;
+                _4722 = _4715;
             }
-            if (_4677)
+            if (_4722)
             {
                 radiance = 0.0f.xxx;
             }
@@ -2581,82 +2617,82 @@ void comp_main()
                 float3 param_73 = stopPos;
                 float3 param_74 = rayDir;
                 bool param_75;
-                float3 _4708 = wrcSampleRadiance(param_73, param_74, param_75);
+                float3 _4753 = wrcSampleRadiance(param_73, param_74, param_75);
                 wrcOk = param_75;
-                float3 wrcRad = _4708;
+                float3 wrcRad = _4753;
                 if (wrcOk)
                 {
                     radiance = max(wrcRad, 0.0f.xxx);
                     cosTheta = max(dot(probeNormal, rayDir), 0.0f);
                     ddgiOk = true;
                 }
-                bool _4720 = !ddgiOk;
-                bool _4726;
-                if (_4720)
+                bool _4765 = !ddgiOk;
+                bool _4771;
+                if (_4765)
                 {
-                    _4726 = global_cache_params.w > 0.5f;
+                    _4771 = global_cache_params.w > 0.5f;
                 }
                 else
                 {
-                    _4726 = _4720;
+                    _4771 = _4765;
                 }
-                bool _4732;
-                if (_4726)
+                bool _4777;
+                if (_4771)
                 {
-                    _4732 = global_ddgi_fb[1].w > 0.5f;
+                    _4777 = global_ddgi_fb[1].w > 0.5f;
                 }
                 else
                 {
-                    _4732 = _4726;
+                    _4777 = _4771;
                 }
-                if (_4732)
+                if (_4777)
                 {
                     float ddgiSpan = max(max(global_ddgi_fb[1].x, global_ddgi_fb[1].y), global_ddgi_fb[1].z) * global_ddgi_fb[0].w;
                     float cExtent = max(ddgiSpan * 2.0f, 1.0f);
                     float3 cOrg = global_ddgi_fb[0].xyz - (cExtent * 0.25f).xxx;
                     float cSpacing = cExtent / 32.0f;
                     float3 cgp = (stopPos - cOrg) / cSpacing.xxx;
-                    bool _4771 = all(bool3(cgp.x >= 0.0f.xxx.x, cgp.y >= 0.0f.xxx.y, cgp.z >= 0.0f.xxx.z));
-                    bool _4778;
-                    if (_4771)
+                    bool _4816 = all(bool3(cgp.x >= 0.0f.xxx.x, cgp.y >= 0.0f.xxx.y, cgp.z >= 0.0f.xxx.z));
+                    bool _4823;
+                    if (_4816)
                     {
-                        _4778 = all(bool3(cgp.x < 32.0f.xxx.x, cgp.y < 32.0f.xxx.y, cgp.z < 32.0f.xxx.z));
+                        _4823 = all(bool3(cgp.x < 32.0f.xxx.x, cgp.y < 32.0f.xxx.y, cgp.z < 32.0f.xxx.z));
                     }
                     else
                     {
-                        _4778 = _4771;
+                        _4823 = _4816;
                     }
-                    if (_4778)
+                    if (_4823)
                     {
                         int3 ct = clamp(int3(floor(cgp)), int3(0, 0, 0), int3(31, 31, 31));
                         float4 cL0 = radianceCascadeL0.Load(int4(ct, 0));
                         float3 cL1x = radianceCascadeL1x.Load(int4(ct, 0)).xyz;
                         float3 cL1y = radianceCascadeL1y.Load(int4(ct, 0)).xyz;
                         float3 cL1z = radianceCascadeL1z.Load(int4(ct, 0)).xyz;
-                        bool _4815 = cL0.w > 0.5f;
-                        bool _4822;
-                        if (_4815)
+                        bool _4860 = cL0.w > 0.5f;
+                        bool _4867;
+                        if (_4860)
                         {
-                            _4822 = any(bool3(cL0.xyz.x > 0.0f.xxx.x, cL0.xyz.y > 0.0f.xxx.y, cL0.xyz.z > 0.0f.xxx.z));
+                            _4867 = any(bool3(cL0.xyz.x > 0.0f.xxx.x, cL0.xyz.y > 0.0f.xxx.y, cL0.xyz.z > 0.0f.xxx.z));
                         }
                         else
                         {
-                            _4822 = _4815;
+                            _4867 = _4860;
                         }
-                        if (_4822)
+                        if (_4867)
                         {
                             float3 irr = (((cL0.xyz * 0.2820949852466583251953125f) - ((cL1x * 0.48860299587249755859375f) * rayDir.y)) + ((cL1y * 0.48860299587249755859375f) * rayDir.z)) - ((cL1z * 0.48860299587249755859375f) * rayDir.x);
-                            bool _4849 = any(isnan(irr));
-                            bool _4856;
-                            if (!_4849)
+                            bool _4894 = any(isnan(irr));
+                            bool _4901;
+                            if (!_4894)
                             {
-                                _4856 = any(isinf(irr));
+                                _4901 = any(isinf(irr));
                             }
                             else
                             {
-                                _4856 = _4849;
+                                _4901 = _4894;
                             }
-                            if (_4856)
+                            if (_4901)
                             {
                                 irr = 0.0f.xxx;
                             }
@@ -2666,57 +2702,57 @@ void comp_main()
                         }
                     }
                 }
-                bool _4867 = !ddgiOk;
-                bool _4873;
-                if (_4867)
+                bool _4912 = !ddgiOk;
+                bool _4918;
+                if (_4912)
                 {
-                    _4873 = global_ddgi_fb[1].w > 0.5f;
+                    _4918 = global_ddgi_fb[1].w > 0.5f;
                 }
                 else
                 {
-                    _4873 = _4867;
+                    _4918 = _4912;
                 }
-                if (_4873)
+                if (_4918)
                 {
                     float3 org = global_ddgi_fb[0].xyz;
                     float spacing = max(global_ddgi_fb[0].w, 0.00999999977648258209228515625f);
                     int3 counts = int3(global_ddgi_fb[1].xyz);
                     float3 gp_1 = (stopPos - org) / spacing.xxx;
                     float3 gridMax = float3(counts - int3(1, 1, 1));
-                    bool _4902 = all(bool3(gp_1.x >= 0.0f.xxx.x, gp_1.y >= 0.0f.xxx.y, gp_1.z >= 0.0f.xxx.z));
-                    bool _4909;
-                    if (_4902)
+                    bool _4947 = all(bool3(gp_1.x >= 0.0f.xxx.x, gp_1.y >= 0.0f.xxx.y, gp_1.z >= 0.0f.xxx.z));
+                    bool _4954;
+                    if (_4947)
                     {
-                        _4909 = all(bool3(gp_1.x <= gridMax.x, gp_1.y <= gridMax.y, gp_1.z <= gridMax.z));
+                        _4954 = all(bool3(gp_1.x <= gridMax.x, gp_1.y <= gridMax.y, gp_1.z <= gridMax.z));
                     }
                     else
                     {
-                        _4909 = _4902;
+                        _4954 = _4947;
                     }
-                    if (_4909)
+                    if (_4954)
                     {
                         float3 f = clamp(frac(gp_1), 0.0f.xxx, 1.0f.xxx);
                         int3 b0 = clamp(int3(floor(gp_1)), int3(0, 0, 0), counts - int3(1, 1, 1));
-                        bool _4929 = f.x >= f.y;
-                        bool _4937;
-                        if (_4929)
+                        bool _4974 = f.x >= f.y;
+                        bool _4982;
+                        if (_4974)
                         {
-                            _4937 = f.x >= f.z;
+                            _4982 = f.x >= f.z;
                         }
                         else
                         {
-                            _4937 = _4929;
+                            _4982 = _4974;
                         }
-                        int _4938;
-                        if (_4937)
+                        int _4983;
+                        if (_4982)
                         {
-                            _4938 = 0;
+                            _4983 = 0;
                         }
                         else
                         {
-                            _4938 = (f.y >= f.z) ? 1 : 2;
+                            _4983 = (f.y >= f.z) ? 1 : 2;
                         }
-                        int ax = _4938;
+                        int ax = _4983;
                         int ay;
                         if (ax == 0)
                         {
@@ -2738,20 +2774,20 @@ void comp_main()
                         float fb = f[ay];
                         float fc = f[az];
                         int3 c0 = b0;
-                        int3 _5000 = ax.xxx;
-                        int3 c1 = min((b0 + int3(bool3(_5000.x == int3(0, 1, 2).x, _5000.y == int3(0, 1, 2).y, _5000.z == int3(0, 1, 2).z))), (counts - int3(1, 1, 1)));
-                        int3 _5011 = ay.xxx;
-                        int3 c2 = min((c1 + int3(bool3(_5011.x == int3(0, 1, 2).x, _5011.y == int3(0, 1, 2).y, _5011.z == int3(0, 1, 2).z))), (counts - int3(1, 1, 1)));
-                        int3 _5021 = az.xxx;
-                        int3 c3 = min((c2 + int3(bool3(_5021.x == int3(0, 1, 2).x, _5021.y == int3(0, 1, 2).y, _5021.z == int3(0, 1, 2).z))), (counts - int3(1, 1, 1)));
+                        int3 _5045 = ax.xxx;
+                        int3 c1 = min((b0 + int3(bool3(_5045.x == int3(0, 1, 2).x, _5045.y == int3(0, 1, 2).y, _5045.z == int3(0, 1, 2).z))), (counts - int3(1, 1, 1)));
+                        int3 _5056 = ay.xxx;
+                        int3 c2 = min((c1 + int3(bool3(_5056.x == int3(0, 1, 2).x, _5056.y == int3(0, 1, 2).y, _5056.z == int3(0, 1, 2).z))), (counts - int3(1, 1, 1)));
+                        int3 _5066 = az.xxx;
+                        int3 c3 = min((c2 + int3(bool3(_5066.x == int3(0, 1, 2).x, _5066.y == int3(0, 1, 2).y, _5066.z == int3(0, 1, 2).z))), (counts - int3(1, 1, 1)));
                         float w0 = 1.0f - fa;
                         float w1 = fa - fb;
                         float w2 = fb - fc;
                         float w3 = fc;
-                        int3 _5048[4] = { c0, c1, c2, c3 };
-                        int3 cn[4] = _5048;
-                        float _5056[4] = { w0, w1, w2, w3 };
-                        float wn[4] = _5056;
+                        int3 _5093[4] = { c0, c1, c2, c3 };
+                        int3 cn[4] = _5093;
+                        float _5101[4] = { w0, w1, w2, w3 };
+                        float wn[4] = _5101;
                         float3 acc = 0.0f.xxx;
                         float wsum = 0.0f;
                         for (int i = 0; i < 4; i++)
@@ -2772,17 +2808,17 @@ void comp_main()
                         if (wsum > 0.0f)
                         {
                             radiance = acc / wsum.xxx;
-                            bool _5175 = any(isnan(radiance));
-                            bool _5182;
-                            if (!_5175)
+                            bool _5220 = any(isnan(radiance));
+                            bool _5227;
+                            if (!_5220)
                             {
-                                _5182 = any(isinf(radiance));
+                                _5227 = any(isinf(radiance));
                             }
                             else
                             {
-                                _5182 = _5175;
+                                _5227 = _5220;
                             }
-                            if (_5182)
+                            if (_5227)
                             {
                                 radiance = 0.0f.xxx;
                             }
@@ -2804,69 +2840,69 @@ void comp_main()
                     else
                     {
                         bool servedF1a = false;
-                        bool _5217 = global_sky_params.w > 0.0f;
-                        bool _5223;
-                        if (_5217)
+                        bool _5262 = global_sky_params.w > 0.0f;
+                        bool _5268;
+                        if (_5262)
                         {
-                            _5223 = global_ddgi_fb[1].w > 0.5f;
+                            _5268 = global_ddgi_fb[1].w > 0.5f;
                         }
                         else
                         {
-                            _5223 = _5217;
+                            _5268 = _5262;
                         }
-                        bool _5229;
-                        if (_5223)
+                        bool _5274;
+                        if (_5268)
                         {
-                            _5229 = global_cache_params.w > 0.5f;
+                            _5274 = global_cache_params.w > 0.5f;
                         }
                         else
                         {
-                            _5229 = _5223;
+                            _5274 = _5268;
                         }
-                        if (_5229)
+                        if (_5274)
                         {
                             float ddgiSpanF = max(max(global_ddgi_fb[1].x, global_ddgi_fb[1].y), global_ddgi_fb[1].z) * global_ddgi_fb[0].w;
                             float cExtentF = max(ddgiSpanF * 2.0f, 1.0f);
                             float3 cOrgF = global_ddgi_fb[0].xyz - (cExtentF * 0.25f).xxx;
                             float3 cgpF = (probePos - cOrgF) / (cExtentF / 32.0f).xxx;
-                            bool _5266 = all(bool3(cgpF.x >= 0.0f.xxx.x, cgpF.y >= 0.0f.xxx.y, cgpF.z >= 0.0f.xxx.z));
-                            bool _5272;
-                            if (_5266)
+                            bool _5311 = all(bool3(cgpF.x >= 0.0f.xxx.x, cgpF.y >= 0.0f.xxx.y, cgpF.z >= 0.0f.xxx.z));
+                            bool _5317;
+                            if (_5311)
                             {
-                                _5272 = all(bool3(cgpF.x < 32.0f.xxx.x, cgpF.y < 32.0f.xxx.y, cgpF.z < 32.0f.xxx.z));
+                                _5317 = all(bool3(cgpF.x < 32.0f.xxx.x, cgpF.y < 32.0f.xxx.y, cgpF.z < 32.0f.xxx.z));
                             }
                             else
                             {
-                                _5272 = _5266;
+                                _5317 = _5311;
                             }
-                            if (_5272)
+                            if (_5317)
                             {
                                 int3 ctF = clamp(int3(floor(cgpF)), int3(0, 0, 0), int3(31, 31, 31));
                                 float4 cL0F = radianceCascadeL0.Load(int4(ctF, 0));
-                                bool _5286 = cL0F.w > 0.5f;
-                                bool _5293;
-                                if (_5286)
+                                bool _5331 = cL0F.w > 0.5f;
+                                bool _5338;
+                                if (_5331)
                                 {
-                                    _5293 = any(bool3(cL0F.xyz.x > 0.0f.xxx.x, cL0F.xyz.y > 0.0f.xxx.y, cL0F.xyz.z > 0.0f.xxx.z));
+                                    _5338 = any(bool3(cL0F.xyz.x > 0.0f.xxx.x, cL0F.xyz.y > 0.0f.xxx.y, cL0F.xyz.z > 0.0f.xxx.z));
                                 }
                                 else
                                 {
-                                    _5293 = _5286;
+                                    _5338 = _5331;
                                 }
-                                if (_5293)
+                                if (_5338)
                                 {
                                     float3 fb_1 = cL0F.xyz * 0.2820949852466583251953125f;
-                                    bool _5302 = any(isnan(fb_1));
-                                    bool _5309;
-                                    if (!_5302)
+                                    bool _5347 = any(isnan(fb_1));
+                                    bool _5354;
+                                    if (!_5347)
                                     {
-                                        _5309 = any(isinf(fb_1));
+                                        _5354 = any(isinf(fb_1));
                                     }
                                     else
                                     {
-                                        _5309 = _5302;
+                                        _5354 = _5347;
                                     }
-                                    if (_5309)
+                                    if (_5354)
                                     {
                                         fb_1 = 0.0f.xxx;
                                     }
@@ -2882,8 +2918,8 @@ void comp_main()
                         {
                             if (global_diag_params.x > 0.5f)
                             {
-                                uint _5342;
-                                _3989.InterlockedAdd((servedF1a ? 6u : 5u) * 4 + 0, 1u, _5342);
+                                uint _5387;
+                                _4025.InterlockedAdd((servedF1a ? 6u : 5u) * 4 + 0, 1u, _5387);
                             }
                         } while (false);
                     }
@@ -2891,35 +2927,35 @@ void comp_main()
             }
         }
     }
-    bool _5362;
+    bool _5407;
     if (!useWorldFallback)
     {
-        bool _5349 = hit.w != 1.0f;
-        bool _5355;
-        if (_5349)
+        bool _5394 = hit.w != 1.0f;
+        bool _5400;
+        if (_5394)
         {
-            _5355 = hit.w != 2.0f;
+            _5400 = hit.w != 2.0f;
         }
         else
         {
-            _5355 = _5349;
+            _5400 = _5394;
         }
-        bool _5361;
-        if (_5355)
+        bool _5406;
+        if (_5400)
         {
-            _5361 = hit.w != 3.0f;
+            _5406 = hit.w != 3.0f;
         }
         else
         {
-            _5361 = _5355;
+            _5406 = _5400;
         }
-        _5362 = _5361;
+        _5407 = _5406;
     }
     else
     {
-        _5362 = useWorldFallback;
+        _5407 = useWorldFallback;
     }
-    if (_5362)
+    if (_5407)
     {
         bool ddgiOk_1 = false;
         if (global_ddgi_fb[1].w > 0.5f)
@@ -2929,17 +2965,17 @@ void comp_main()
             int3 counts_1 = int3(global_ddgi_fb[1].xyz);
             float3 gp_2 = (probePos - org_1) / spacing_1.xxx;
             float3 gridMax_1 = float3(counts_1 - int3(1, 1, 1));
-            bool _5397 = all(bool3(gp_2.x >= 0.0f.xxx.x, gp_2.y >= 0.0f.xxx.y, gp_2.z >= 0.0f.xxx.z));
-            bool _5404;
-            if (_5397)
+            bool _5442 = all(bool3(gp_2.x >= 0.0f.xxx.x, gp_2.y >= 0.0f.xxx.y, gp_2.z >= 0.0f.xxx.z));
+            bool _5449;
+            if (_5442)
             {
-                _5404 = all(bool3(gp_2.x <= gridMax_1.x, gp_2.y <= gridMax_1.y, gp_2.z <= gridMax_1.z));
+                _5449 = all(bool3(gp_2.x <= gridMax_1.x, gp_2.y <= gridMax_1.y, gp_2.z <= gridMax_1.z));
             }
             else
             {
-                _5404 = _5397;
+                _5449 = _5442;
             }
-            if (_5404)
+            if (_5449)
             {
                 int3 b0_1 = clamp(int3(floor(gp_2)), int3(0, 0, 0), counts_1 - int3(1, 1, 1));
                 int3 b1 = min((b0_1 + int3(1, 1, 1)), (counts_1 - int3(1, 1, 1)));
@@ -2947,15 +2983,26 @@ void comp_main()
                 float3 acc_1 = 0.0f.xxx;
                 float wsum_1 = 0.0f;
                 float unoccludedWsum = 0.0f;
-                float3 _5602;
-                float3 _5606;
-                float3 _5623;
-                float3 _5652;
-                float _5718;
+                float shDx = rayDir.x;
+                float shDy = rayDir.y;
+                float shDz = rayDir.z;
+                float shB1 = (-0.48860299587249755859375f) * shDy;
+                float shB2 = 0.48860299587249755859375f * shDz;
+                float shB3 = (-0.48860299587249755859375f) * shDx;
+                float shB4 = (1.09254801273345947265625f * shDy) * shDx;
+                float shB5 = ((-1.09254801273345947265625f) * shDy) * shDz;
+                float shB6 = 0.3153919875621795654296875f * (((3.0f * shDz) * shDz) - 1.0f);
+                float shB7 = ((-1.09254801273345947265625f) * shDx) * shDz;
+                float shB8 = 0.546274006366729736328125f * ((shDx * shDx) - (shDy * shDy));
+                float3 _5700;
+                float3 _5704;
+                float3 _5721;
+                float3 _5750;
+                float _5816;
                 float visibility;
-                float _5780;
-                float _5785;
-                float _5813;
+                float _5878;
+                float _5883;
+                float _5911;
                 for (int z = 0; z < 2; z++)
                 {
                     for (int y = 0; y < 2; y++)
@@ -2975,106 +3022,106 @@ void comp_main()
                             unoccludedWsum += w;
                             if ((global_hint_params.w > 0.5f) || measuredVisibility)
                             {
-                                bool _5574;
+                                bool _5672;
                                 if (measuredVisibility)
                                 {
-                                    uint _5556;
-                                    ddgiOrigins.GetDimensions(_5556);
-                                    _5556 = (_5556 - 0) / 16;
-                                    bool _5559 = pidx_1 >= uint(int(_5556));
-                                    bool _5573;
-                                    if (!_5559)
+                                    uint _5654;
+                                    ddgiOrigins.GetDimensions(_5654);
+                                    _5654 = (_5654 - 0) / 16;
+                                    bool _5657 = pidx_1 >= uint(int(_5654));
+                                    bool _5671;
+                                    if (!_5657)
                                     {
-                                        uint _5568;
-                                        ddgiDepth.GetDimensions(_5568);
-                                        _5568 = (_5568 - 0) / 4;
-                                        _5573 = pidx_1 >= (uint(int(_5568)) / 128u);
+                                        uint _5666;
+                                        ddgiDepth.GetDimensions(_5666);
+                                        _5666 = (_5666 - 0) / 4;
+                                        _5671 = pidx_1 >= (uint(int(_5666)) / 128u);
                                     }
                                     else
                                     {
-                                        _5573 = _5559;
+                                        _5671 = _5657;
                                     }
-                                    _5574 = _5573;
+                                    _5672 = _5671;
                                 }
                                 else
                                 {
-                                    _5574 = measuredVisibility;
+                                    _5672 = measuredVisibility;
                                 }
-                                if (_5574)
+                                if (_5672)
                                 {
                                     continue;
                                 }
                                 float4 relocated = asfloat(ddgiOrigins.Load4(pidx_1 * 16 + 0));
-                                bool _5585 = relocated.w > 0.25f;
-                                bool _5592;
-                                if (_5585)
+                                bool _5683 = relocated.w > 0.25f;
+                                bool _5690;
+                                if (_5683)
                                 {
-                                    _5592 = !any(isnan(relocated));
+                                    _5690 = !any(isnan(relocated));
                                 }
                                 else
                                 {
-                                    _5592 = _5585;
+                                    _5690 = _5683;
                                 }
-                                bool _5599;
-                                if (_5592)
+                                bool _5697;
+                                if (_5690)
                                 {
-                                    _5599 = !any(isinf(relocated));
+                                    _5697 = !any(isinf(relocated));
                                 }
                                 else
                                 {
-                                    _5599 = _5592;
+                                    _5697 = _5690;
                                 }
-                                bool measuredOrigin = _5599;
+                                bool measuredOrigin = _5697;
                                 if (measuredVisibility)
                                 {
                                     if (measuredOrigin)
                                     {
-                                        _5606 = relocated.xyz;
+                                        _5704 = relocated.xyz;
                                     }
                                     else
                                     {
-                                        _5606 = org_1 + (float3(pc) * spacing_1);
+                                        _5704 = org_1 + (float3(pc) * spacing_1);
                                     }
-                                    _5602 = _5606;
+                                    _5700 = _5704;
                                 }
                                 else
                                 {
                                     if (relocated.w > 0.0f)
                                     {
-                                        _5623 = relocated.xyz;
+                                        _5721 = relocated.xyz;
                                     }
                                     else
                                     {
-                                        _5623 = org_1 + (float3(pc) * spacing_1);
+                                        _5721 = org_1 + (float3(pc) * spacing_1);
                                     }
-                                    _5602 = _5623;
+                                    _5700 = _5721;
                                 }
-                                float3 anchor = _5602;
+                                float3 anchor = _5700;
                                 float3 delta_1 = probePos - anchor;
                                 float distanceToProbe = length(delta_1);
-                                bool _5651;
+                                bool _5749;
                                 if (measuredVisibility)
                                 {
-                                    _5651 = !(distanceToProbe > 9.9999997473787516355514526367188e-05f);
+                                    _5749 = !(distanceToProbe > 9.9999997473787516355514526367188e-05f);
                                 }
                                 else
                                 {
-                                    _5651 = measuredVisibility;
+                                    _5749 = measuredVisibility;
                                 }
-                                if (_5651)
+                                if (_5749)
                                 {
-                                    _5652 = probeNormal;
+                                    _5750 = probeNormal;
                                 }
                                 else
                                 {
-                                    _5652 = delta_1 / max(distanceToProbe, 9.9999997473787516355514526367188e-05f).xxx;
+                                    _5750 = delta_1 / max(distanceToProbe, 9.9999997473787516355514526367188e-05f).xxx;
                                 }
-                                float3 direction = _5652;
+                                float3 direction = _5750;
                                 float2 oct = direction.xy / max(dot(abs(direction), 1.0f.xxx), 9.9999997473787516355514526367188e-05f).xx;
                                 if (direction.z < 0.0f)
                                 {
-                                    bool2 _5684 = bool2(oct.x >= 0.0f.xx.x, oct.y >= 0.0f.xx.y);
-                                    oct = (1.0f.xx - abs(oct.yx)) * float2(_5684.x ? 1.0f.xx.x : (-1.0f).xx.x, _5684.y ? 1.0f.xx.y : (-1.0f).xx.y);
+                                    bool2 _5782 = bool2(oct.x >= 0.0f.xx.x, oct.y >= 0.0f.xx.y);
+                                    oct = (1.0f.xx - abs(oct.yx)) * float2(_5782.x ? 1.0f.xx.x : (-1.0f).xx.x, _5782.y ? 1.0f.xx.y : (-1.0f).xx.y);
                                 }
                                 uint2 texel = uint2(clamp(((oct * 0.5f) + 0.5f.xx) * 8.0f, 0.0f.xx, 7.0f.xx));
                                 uint depthIndex = ((pidx_1 * 128u) + (texel.y * 8u)) + texel.x;
@@ -3082,89 +3129,89 @@ void comp_main()
                                 float storedVariance = asfloat(ddgiDepth.Load((depthIndex + 64u) * 4 + 0));
                                 if (measuredVisibility)
                                 {
-                                    _5718 = storedVariance;
+                                    _5816 = storedVariance;
                                 }
                                 else
                                 {
-                                    _5718 = max(storedVariance, 9.9999997473787516355514526367188e-05f);
+                                    _5816 = max(storedVariance, 9.9999997473787516355514526367188e-05f);
                                 }
-                                float variance = _5718;
+                                float variance = _5816;
                                 float beyond = max(distanceToProbe - mean, 0.0f);
                                 if (measuredVisibility)
                                 {
-                                    bool _5741;
+                                    bool _5839;
                                     if (measuredOrigin)
                                     {
-                                        _5741 = !isnan(distanceToProbe);
+                                        _5839 = !isnan(distanceToProbe);
                                     }
                                     else
                                     {
-                                        _5741 = measuredOrigin;
+                                        _5839 = measuredOrigin;
                                     }
-                                    bool _5747;
-                                    if (_5741)
+                                    bool _5845;
+                                    if (_5839)
                                     {
-                                        _5747 = !isinf(distanceToProbe);
+                                        _5845 = !isinf(distanceToProbe);
                                     }
                                     else
                                     {
-                                        _5747 = _5741;
+                                        _5845 = _5839;
                                     }
-                                    bool _5753;
-                                    if (_5747)
+                                    bool _5851;
+                                    if (_5845)
                                     {
-                                        _5753 = !isnan(mean);
+                                        _5851 = !isnan(mean);
                                     }
                                     else
                                     {
-                                        _5753 = _5747;
+                                        _5851 = _5845;
                                     }
-                                    bool _5759;
-                                    if (_5753)
+                                    bool _5857;
+                                    if (_5851)
                                     {
-                                        _5759 = !isinf(mean);
+                                        _5857 = !isinf(mean);
                                     }
                                     else
                                     {
-                                        _5759 = _5753;
+                                        _5857 = _5851;
                                     }
-                                    bool _5762 = _5759 && (mean >= 0.0f);
-                                    bool _5768;
-                                    if (_5762)
+                                    bool _5860 = _5857 && (mean >= 0.0f);
+                                    bool _5866;
+                                    if (_5860)
                                     {
-                                        _5768 = !isnan(variance);
+                                        _5866 = !isnan(variance);
                                     }
                                     else
                                     {
-                                        _5768 = _5762;
+                                        _5866 = _5860;
                                     }
-                                    bool _5774;
-                                    if (_5768)
+                                    bool _5872;
+                                    if (_5866)
                                     {
-                                        _5774 = !isinf(variance);
+                                        _5872 = !isinf(variance);
                                     }
                                     else
                                     {
-                                        _5774 = _5768;
+                                        _5872 = _5866;
                                     }
-                                    bool known = _5774 && (variance >= 0.0f);
+                                    bool known = _5872 && (variance >= 0.0f);
                                     if (known)
                                     {
                                         if (beyond == 0.0f)
                                         {
-                                            _5785 = 1.0f;
+                                            _5883 = 1.0f;
                                         }
                                         else
                                         {
-                                            _5785 = variance / (variance + (beyond * beyond));
+                                            _5883 = variance / (variance + (beyond * beyond));
                                         }
-                                        _5780 = _5785;
+                                        _5878 = _5883;
                                     }
                                     else
                                     {
-                                        _5780 = 0.0f;
+                                        _5878 = 0.0f;
                                     }
-                                    visibility = _5780;
+                                    visibility = _5878;
                                 }
                                 else
                                 {
@@ -3172,13 +3219,13 @@ void comp_main()
                                 }
                                 if (relocated.w > 0.75f)
                                 {
-                                    _5813 = 1.0f;
+                                    _5911 = 1.0f;
                                 }
                                 else
                                 {
-                                    _5813 = (relocated.w > 0.0f) ? 0.5f : 0.0f;
+                                    _5911 = (relocated.w > 0.0f) ? 0.5f : 0.0f;
                                 }
-                                visibility *= _5813;
+                                visibility *= _5911;
                                 if (auditCardSlot != 4294967295u)
                                 {
                                     uint ordinal = uint(((z * 4) + (y * 2)) + x);
@@ -3188,39 +3235,31 @@ void comp_main()
                                 }
                                 w *= visibility;
                             }
-                            float3 sh0v = asfloat(ddgiIrr.Load4(((pidx_1 * 9u) + 0u) * 16 + 0)).xyz;
-                            float3 sh1v = asfloat(ddgiIrr.Load4(((pidx_1 * 9u) + 1u) * 16 + 0)).xyz;
-                            float3 sh2v = asfloat(ddgiIrr.Load4(((pidx_1 * 9u) + 2u) * 16 + 0)).xyz;
-                            float3 sh3v = asfloat(ddgiIrr.Load4(((pidx_1 * 9u) + 3u) * 16 + 0)).xyz;
-                            float3 sh4v = asfloat(ddgiIrr.Load4(((pidx_1 * 9u) + 4u) * 16 + 0)).xyz;
-                            float3 sh5v = asfloat(ddgiIrr.Load4(((pidx_1 * 9u) + 5u) * 16 + 0)).xyz;
-                            float3 sh6v = asfloat(ddgiIrr.Load4(((pidx_1 * 9u) + 6u) * 16 + 0)).xyz;
-                            float3 sh7v = asfloat(ddgiIrr.Load4(((pidx_1 * 9u) + 7u) * 16 + 0)).xyz;
-                            float3 sh8v = asfloat(ddgiIrr.Load4(((pidx_1 * 9u) + 8u) * 16 + 0)).xyz;
-                            float dx = rayDir.x;
-                            float dy = rayDir.y;
-                            float dz = rayDir.z;
-                            float3 irr_2 = ((((((((sh0v * 0.2820949852466583251953125f) + (sh1v * ((-0.48860299587249755859375f) * dy))) + (sh2v * (0.48860299587249755859375f * dz))) + (sh3v * ((-0.48860299587249755859375f) * dx))) + (sh4v * ((1.09254801273345947265625f * dy) * dx))) + (sh5v * (((-1.09254801273345947265625f) * dy) * dz))) + (sh6v * (0.3153919875621795654296875f * (((3.0f * dz) * dz) - 1.0f)))) + (sh7v * (((-1.09254801273345947265625f) * dx) * dz))) + (sh8v * (0.546274006366729736328125f * ((dx * dx) - (dy * dy))));
-                            bool _6020;
+                            if ((w <= 0.0f) && (auditCardSlot == 4294967295u))
+                            {
+                                continue;
+                            }
+                            float3 irr_2 = ((((((((asfloat(ddgiIrr.Load4(((pidx_1 * 9u) + 0u) * 16 + 0)).xyz * 0.2820949852466583251953125f) + (asfloat(ddgiIrr.Load4(((pidx_1 * 9u) + 1u) * 16 + 0)).xyz * shB1)) + (asfloat(ddgiIrr.Load4(((pidx_1 * 9u) + 2u) * 16 + 0)).xyz * shB2)) + (asfloat(ddgiIrr.Load4(((pidx_1 * 9u) + 3u) * 16 + 0)).xyz * shB3)) + (asfloat(ddgiIrr.Load4(((pidx_1 * 9u) + 4u) * 16 + 0)).xyz * shB4)) + (asfloat(ddgiIrr.Load4(((pidx_1 * 9u) + 5u) * 16 + 0)).xyz * shB5)) + (asfloat(ddgiIrr.Load4(((pidx_1 * 9u) + 6u) * 16 + 0)).xyz * shB6)) + (asfloat(ddgiIrr.Load4(((pidx_1 * 9u) + 7u) * 16 + 0)).xyz * shB7)) + (asfloat(ddgiIrr.Load4(((pidx_1 * 9u) + 8u) * 16 + 0)).xyz * shB8);
+                            bool _6071;
                             if (measuredVisibility)
                             {
-                                bool _6012 = any(isnan(irr_2));
-                                bool _6019;
-                                if (!_6012)
+                                bool _6063 = any(isnan(irr_2));
+                                bool _6070;
+                                if (!_6063)
                                 {
-                                    _6019 = any(isinf(irr_2));
+                                    _6070 = any(isinf(irr_2));
                                 }
                                 else
                                 {
-                                    _6019 = _6012;
+                                    _6070 = _6063;
                                 }
-                                _6020 = _6019;
+                                _6071 = _6070;
                             }
                             else
                             {
-                                _6020 = measuredVisibility;
+                                _6071 = measuredVisibility;
                             }
-                            if (_6020)
+                            if (_6071)
                             {
                                 continue;
                             }
@@ -3233,48 +3272,48 @@ void comp_main()
                         }
                     }
                 }
-                bool _6066;
+                bool _6117;
                 if (measuredVisibility)
                 {
-                    _6066 = !(wsum_1 > 0.0f);
+                    _6117 = !(wsum_1 > 0.0f);
                 }
                 else
                 {
-                    _6066 = measuredVisibility;
+                    _6117 = measuredVisibility;
                 }
-                if (_6066)
+                if (_6117)
                 {
                     probeRadiance.Store4(global_id * 16 + 0, asuint(0.0f.xxxx));
                     return;
                 }
-                bool _6073 = wsum_1 > 0.0f;
-                bool _6080;
-                if (!_6073)
+                bool _6124 = wsum_1 > 0.0f;
+                bool _6131;
+                if (!_6124)
                 {
-                    _6080 = global_hint_params.w > 0.5f;
+                    _6131 = global_hint_params.w > 0.5f;
                 }
                 else
                 {
-                    _6080 = _6073;
+                    _6131 = _6124;
                 }
-                if (_6080)
+                if (_6131)
                 {
                     radiance = acc_1 / max(wsum_1, 9.9999997473787516355514526367188e-05f).xxx;
                     if ((global_hint_params.w > 1.5f) || measuredVisibility)
                     {
                         radiance *= clamp(wsum_1 / max(unoccludedWsum, 9.9999997473787516355514526367188e-05f), 0.0f, 1.0f);
                     }
-                    bool _6104 = any(isnan(radiance));
-                    bool _6111;
-                    if (!_6104)
+                    bool _6155 = any(isnan(radiance));
+                    bool _6162;
+                    if (!_6155)
                     {
-                        _6111 = any(isinf(radiance));
+                        _6162 = any(isinf(radiance));
                     }
                     else
                     {
-                        _6111 = _6104;
+                        _6162 = _6155;
                     }
-                    if (_6111)
+                    if (_6162)
                     {
                         radiance = 0.0f.xxx;
                     }
@@ -3301,69 +3340,69 @@ void comp_main()
             else
             {
                 bool servedF1a_1 = false;
-                bool _6154 = global_sky_params.w > 0.0f;
-                bool _6160;
-                if (_6154)
+                bool _6205 = global_sky_params.w > 0.0f;
+                bool _6211;
+                if (_6205)
                 {
-                    _6160 = global_ddgi_fb[1].w > 0.5f;
+                    _6211 = global_ddgi_fb[1].w > 0.5f;
                 }
                 else
                 {
-                    _6160 = _6154;
+                    _6211 = _6205;
                 }
-                bool _6166;
-                if (_6160)
+                bool _6217;
+                if (_6211)
                 {
-                    _6166 = global_cache_params.w > 0.5f;
+                    _6217 = global_cache_params.w > 0.5f;
                 }
                 else
                 {
-                    _6166 = _6160;
+                    _6217 = _6211;
                 }
-                if (_6166)
+                if (_6217)
                 {
                     float ddgiSpanF_1 = max(max(global_ddgi_fb[1].x, global_ddgi_fb[1].y), global_ddgi_fb[1].z) * global_ddgi_fb[0].w;
                     float cExtentF_1 = max(ddgiSpanF_1 * 2.0f, 1.0f);
                     float3 cOrgF_1 = global_ddgi_fb[0].xyz - (cExtentF_1 * 0.25f).xxx;
                     float3 cgpF_1 = (probePos - cOrgF_1) / (cExtentF_1 / 32.0f).xxx;
-                    bool _6203 = all(bool3(cgpF_1.x >= 0.0f.xxx.x, cgpF_1.y >= 0.0f.xxx.y, cgpF_1.z >= 0.0f.xxx.z));
-                    bool _6209;
-                    if (_6203)
+                    bool _6254 = all(bool3(cgpF_1.x >= 0.0f.xxx.x, cgpF_1.y >= 0.0f.xxx.y, cgpF_1.z >= 0.0f.xxx.z));
+                    bool _6260;
+                    if (_6254)
                     {
-                        _6209 = all(bool3(cgpF_1.x < 32.0f.xxx.x, cgpF_1.y < 32.0f.xxx.y, cgpF_1.z < 32.0f.xxx.z));
+                        _6260 = all(bool3(cgpF_1.x < 32.0f.xxx.x, cgpF_1.y < 32.0f.xxx.y, cgpF_1.z < 32.0f.xxx.z));
                     }
                     else
                     {
-                        _6209 = _6203;
+                        _6260 = _6254;
                     }
-                    if (_6209)
+                    if (_6260)
                     {
                         int3 ctF_1 = clamp(int3(floor(cgpF_1)), int3(0, 0, 0), int3(31, 31, 31));
                         float4 cL0F_1 = radianceCascadeL0.Load(int4(ctF_1, 0));
-                        bool _6223 = cL0F_1.w > 0.5f;
-                        bool _6230;
-                        if (_6223)
+                        bool _6274 = cL0F_1.w > 0.5f;
+                        bool _6281;
+                        if (_6274)
                         {
-                            _6230 = any(bool3(cL0F_1.xyz.x > 0.0f.xxx.x, cL0F_1.xyz.y > 0.0f.xxx.y, cL0F_1.xyz.z > 0.0f.xxx.z));
+                            _6281 = any(bool3(cL0F_1.xyz.x > 0.0f.xxx.x, cL0F_1.xyz.y > 0.0f.xxx.y, cL0F_1.xyz.z > 0.0f.xxx.z));
                         }
                         else
                         {
-                            _6230 = _6223;
+                            _6281 = _6274;
                         }
-                        if (_6230)
+                        if (_6281)
                         {
                             float3 fb_2 = cL0F_1.xyz * 0.2820949852466583251953125f;
-                            bool _6239 = any(isnan(fb_2));
-                            bool _6246;
-                            if (!_6239)
+                            bool _6290 = any(isnan(fb_2));
+                            bool _6297;
+                            if (!_6290)
                             {
-                                _6246 = any(isinf(fb_2));
+                                _6297 = any(isinf(fb_2));
                             }
                             else
                             {
-                                _6246 = _6239;
+                                _6297 = _6290;
                             }
-                            if (_6246)
+                            if (_6297)
                             {
                                 fb_2 = 0.0f.xxx;
                             }
@@ -3379,8 +3418,8 @@ void comp_main()
                 {
                     if (global_diag_params.x > 0.5f)
                     {
-                        uint _6279;
-                        _3989.InterlockedAdd((servedF1a_1 ? 6u : 5u) * 4 + 0, 1u, _6279);
+                        uint _6330;
+                        _4025.InterlockedAdd((servedF1a_1 ? 6u : 5u) * 4 + 0, 1u, _6330);
                     }
                 } while (false);
             }
@@ -3404,36 +3443,36 @@ void comp_main()
         uint slot = auditCardSlot;
         _3037.Store4(slot * 64 + 1904, asuint(float4(origin + (rayDir * max(hit.x, 0.0f)), hit.x)));
         _3037.Store4(slot * 64 + 1920, asuint(float4(probePos, float(probeIdx))));
-        float _6338;
+        float _6389;
         if (hit.w == 2.0f)
         {
-            _6338 = float(scRejectReason);
+            _6389 = float(scRejectReason);
         }
         else
         {
-            float _6347;
+            float _6398;
             if (hit.w == 1.0f)
             {
-                _6347 = -1.0f;
+                _6398 = -1.0f;
             }
             else
             {
-                _6347 = (hit.w == 3.0f) ? (-3.0f) : (-4.0f);
+                _6398 = (hit.w == 3.0f) ? (-3.0f) : (-4.0f);
             }
-            _6338 = _6347;
+            _6389 = _6398;
         }
-        float reason = _6338;
+        float reason = _6389;
         _3037.Store4(slot * 64 + 1936, asuint(float4(rayDir, reason)));
-        float _6377;
+        float _6428;
         if (hit.w == 2.0f)
         {
-            _6377 = hit.z;
+            _6428 = hit.z;
         }
         else
         {
-            _6377 = -1.0f;
+            _6428 = -1.0f;
         }
-        _3037.Store4(slot * 64 + 1952, asuint(float4(float(auditEvalCount), float(auditBounds), float(auditOrient), _6377)));
+        _3037.Store4(slot * 64 + 1952, asuint(float4(float(auditEvalCount), float(auditBounds), float(auditOrient), _6428)));
     }
     bool geoHit = statBranch <= 1u;
     uint param_88 = probeIdx;
@@ -3441,17 +3480,17 @@ void comp_main()
     float3 param_90 = radiance;
     float param_91 = cosTheta;
     spgiStatRecord(param_88, param_89, param_90, param_91);
-    bool _6401 = global_diag_params.x > 3.5f;
-    bool _6408;
-    if (_6401)
+    bool _6452 = global_diag_params.x > 3.5f;
+    bool _6459;
+    if (_6452)
     {
-        _6408 = global_diag_params.x < 4.5f;
+        _6459 = global_diag_params.x < 4.5f;
     }
     else
     {
-        _6408 = _6401;
+        _6459 = _6452;
     }
-    if (_6408)
+    if (_6459)
     {
         if (statBranch <= 1u)
         {
@@ -3460,17 +3499,17 @@ void comp_main()
     }
     else
     {
-        bool _6418 = global_diag_params.x > 4.5f;
-        bool _6424;
-        if (_6418)
+        bool _6469 = global_diag_params.x > 4.5f;
+        bool _6475;
+        if (_6469)
         {
-            _6424 = global_diag_params.x < 5.5f;
+            _6475 = global_diag_params.x < 5.5f;
         }
         else
         {
-            _6424 = _6418;
+            _6475 = _6469;
         }
-        if (_6424)
+        if (_6475)
         {
             if (statBranch >= 2u)
             {
@@ -3485,61 +3524,62 @@ void comp_main()
         {
             float2 uv_1 = float2(((clip.x / clip.w) * 0.5f) + 0.5f, 0.5f - ((clip.y / clip.w) * 0.5f));
             uint category = (statBranch <= 1u) ? 2u : 3u;
-            bool _6477;
+            bool _6528;
             if (useWorldFallback)
             {
-                _6477 = hit.w == 2.0f;
+                _6528 = hit.w == 2.0f;
             }
             else
             {
-                _6477 = useWorldFallback;
+                _6528 = useWorldFallback;
             }
-            if (_6477)
+            if (_6528)
             {
                 category = (hit.x <= (global_sdf_voxel_sizes[0].x * 0.5f)) ? 0u : 1u;
             }
             float lum = clamp(dot(radiance, float3(0.2125999927520751953125f, 0.715200006961822509765625f, 0.072200000286102294921875f)), 0.0f, 64.0f);
             for (uint r = 0u; r < 6u; r++)
             {
-                bool _6529 = all(bool2(uv_1.x >= _6521[r].xy.x, uv_1.y >= _6521[r].xy.y));
-                bool _6540;
-                if (_6529)
+                bool _6580 = all(bool2(uv_1.x >= _6572[r].xy.x, uv_1.y >= _6572[r].xy.y));
+                bool _6591;
+                if (_6580)
                 {
-                    _6540 = all(bool2(uv_1.x < _6521[r].zw.x, uv_1.y < _6521[r].zw.y));
+                    _6591 = all(bool2(uv_1.x < _6572[r].zw.x, uv_1.y < _6572[r].zw.y));
                 }
                 else
                 {
-                    _6540 = _6529;
+                    _6591 = _6580;
                 }
-                if (_6540)
+                if (_6591)
                 {
-                    uint _6546;
-                    _3037.InterlockedAdd(r * 64 + category * 16 + 13424, 1u, _6546);
-                    uint _6553;
-                    _3037.InterlockedAdd(r * 64 + category * 16 + 13428, uint(lum * 64.0f), _6553);
-                    uint _6563;
-                    _3037.InterlockedAdd(r * 64 + category * 16 + 13432, uint((lum * max(cosTheta, 0.0f)) * 64.0f), _6563);
-                    uint _6572;
-                    _3037.InterlockedAdd(r * 64 + category * 16 + 13436, uint(clamp(cosTheta, 0.0f, 1.0f) * 256.0f), _6572);
+                    uint _6597;
+                    _3037.InterlockedAdd(r * 64 + category * 16 + 13424, 1u, _6597);
+                    uint _6604;
+                    _3037.InterlockedAdd(r * 64 + category * 16 + 13428, uint(lum * 64.0f), _6604);
+                    uint _6614;
+                    _3037.InterlockedAdd(r * 64 + category * 16 + 13432, uint((lum * max(cosTheta, 0.0f)) * 64.0f), _6614);
+                    uint _6623;
+                    _3037.InterlockedAdd(r * 64 + category * 16 + 13436, uint(clamp(cosTheta, 0.0f, 1.0f) * 256.0f), _6623);
                 }
             }
         }
     }
-    float _6578;
+    float _6629;
     if (geoHit)
     {
-        _6578 = cosTheta * invNq;
+        _6629 = cosTheta * invNq;
     }
     else
     {
-        _6578 = (-cosTheta) * invNq;
+        _6629 = (-cosTheta) * invNq;
     }
-    probeRadiance.Store4(global_id * 16 + 0, asuint(float4(radiance, _6578)));
+    probeRadiance.Store4(global_id * 16 + 0, asuint(float4(radiance, _6629)));
 }
 
 [numthreads(64, 1, 1)]
 void main(SPIRV_Cross_Input stage_input)
 {
+    gl_LocalInvocationID = stage_input.gl_LocalInvocationID;
     gl_GlobalInvocationID = stage_input.gl_GlobalInvocationID;
     comp_main();
 }

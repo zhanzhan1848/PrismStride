@@ -97,8 +97,122 @@ float sampleHalfResBilinear(vec2 uv) {
 // --------------------------------------------------------------------------------
 // Main — bilateral filter (full-res)
 // --------------------------------------------------------------------------------
+#ifdef PRIMAL_SSAO_FAST
+shared float s_halfAO[8][8];
+shared float s_ao[12][12];
+shared float s_linDepth[12][12];
+shared vec3  s_normal[12][12];
+#endif
+
 void ssao_filter() {
     uvec2 pixel_pos = gl_GlobalInvocationID.xy;
+#ifdef PRIMAL_SSAO_FAST
+    // Shared-memory cooperative preload for radius in [1, 2] (default 2 = 5x5):
+    // reduces per-pixel texture fetches from 150 (25*(4 AO + 1 N + 1 D)) to ~5.5,
+    // eliminates 25 spatial exp() calls via separable lookup, and replaces
+    // pow(x, 32.0) with 5 multiplications. Mathematically identical to the legacy loop.
+    if (params.kernel_radius >= 1u && params.kernel_radius <= 2u &&
+        params.half_width > 0u && params.half_height > 0u &&
+        params.half_width * 2u <= params.full_width + 2u &&
+        params.half_height * 2u <= params.full_height + 2u) {
+        uvec2 lid = gl_LocalInvocationID.xy;
+        uint tid = lid.y * 8u + lid.x;
+        ivec2 fullMax = ivec2(int(params.full_width) - 1, int(params.full_height) - 1);
+        ivec2 halfMax = ivec2(int(params.half_width) - 1, int(params.half_height) - 1);
+        vec2 full_size = vec2(params.full_width, params.full_height);
+        vec2 half_size = vec2(params.half_width, params.half_height);
+        vec2 inv_full_size = 1.0 / full_size;
+        ivec2 tileOrigin = ivec2(gl_WorkGroupID.xy * 8u) - ivec2(2);
+        ivec2 fpMin = clamp(tileOrigin, ivec2(0), fullMax);
+        vec2 hMinCoord = ((vec2(fpMin) + 0.5) * inv_full_size) * half_size - 0.5;
+        ivec2 hBase = clamp(ivec2(floor(hMinCoord)), ivec2(0), halfMax);
+
+        s_halfAO[lid.y][lid.x] =
+            texelFetch(ssao_input, clamp(hBase + ivec2(lid), ivec2(0), halfMax), 0).r;
+        memoryBarrierShared();
+        barrier();
+
+        for (uint idx = tid; idx < 144u; idx += 64u) {
+            int ty = int(idx / 12u);
+            int tx = int(idx % 12u);
+            ivec2 fp = tileOrigin + ivec2(tx, ty);
+            if (fp.x < 0 || fp.x >= int(params.full_width) ||
+                fp.y < 0 || fp.y >= int(params.full_height)) {
+                s_linDepth[ty][tx] = -1.0;
+            } else {
+                float d = texelFetch(gbuffer_depth, fp, 0).r;
+                s_linDepth[ty][tx] = NDCDepthToLinear(d, 0.1, 1000.0);
+                vec4 ne = texelFetch(gbuffer_normal, fp, 0);
+                s_normal[ty][tx] = normalize(ne.xyz * 2.0 - 1.0);
+                vec2 hcoord = ((vec2(fp) + 0.5) * inv_full_size) * half_size - 0.5;
+                ivec2 p0 = clamp(ivec2(floor(hcoord)), ivec2(0), halfMax);
+                vec2 f = fract(hcoord);
+                ivec2 p1 = clamp(p0 + ivec2(1), ivec2(0), halfMax);
+                ivec2 r0 = clamp(p0 - hBase, ivec2(0), ivec2(7));
+                ivec2 r1 = clamp(p1 - hBase, ivec2(0), ivec2(7));
+                float v00 = s_halfAO[r0.y][r0.x];
+                float v10 = s_halfAO[r0.y][r1.x];
+                float v01 = s_halfAO[r1.y][r0.x];
+                float v11 = s_halfAO[r1.y][r1.x];
+                s_ao[ty][tx] = mix(mix(v00, v10, f.x), mix(v01, v11, f.x), f.y);
+            }
+        }
+        memoryBarrierShared();
+        barrier();
+
+        if (pixel_pos.x >= params.full_width || pixel_pos.y >= params.full_height) return;
+        float center_depth = texelFetch(gbuffer_depth, ivec2(pixel_pos), 0).r;
+        if (center_depth >= 1.0) {
+            imageStore(ssao_out, ivec2(pixel_pos), vec4(1.0, 0.0, 0.0, 0.0));
+            return;
+        }
+
+        int cx = int(lid.x) + 2;
+        int cy = int(lid.y) + 2;
+        float center_linear = s_linDepth[cy][cx];
+        vec3 center_normal = s_normal[cy][cx];
+        int radius = int(params.kernel_radius);
+        float inv2r2 = 1.0 / (2.0 * float(radius * radius));
+        float ws[3];
+        ws[0] = 1.0;
+        ws[1] = exp(-1.0 * inv2r2);
+        ws[2] = exp(-4.0 * inv2r2);
+        const bool pow32 = (params.sigma_normal == 32.0);
+        float ao_sum = 0.0;
+        float weight_sum = 0.0;
+
+        for (int dy = -radius; dy <= radius; ++dy) {
+            float wy = ws[abs(dy)];
+            int sy = cy + dy;
+            for (int dx = -radius; dx <= radius; ++dx) {
+                int sx = cx + dx;
+                float sample_linear = s_linDepth[sy][sx];
+                if (sample_linear < 0.0) continue;
+                float depth_diff = abs(center_linear - sample_linear);
+                float min_depth = max(min(center_linear, sample_linear), 0.001);
+                float w_depth = exp(-(depth_diff / min_depth) * params.sigma_depth);
+                float normal_sim = max(dot(center_normal, s_normal[sy][sx]), 0.0);
+                float w_normal;
+                if (pow32) {
+                    float n2 = normal_sim * normal_sim;
+                    float n4 = n2 * n2;
+                    float n8 = n4 * n4;
+                    float n16 = n8 * n8;
+                    w_normal = n16 * n16;
+                } else {
+                    w_normal = pow(normal_sim, params.sigma_normal);
+                }
+                float w = w_depth * w_normal * (wy * ws[abs(dx)]);
+                ao_sum += s_ao[sy][sx] * w;
+                weight_sum += w;
+            }
+        }
+
+        float ao = clamp((weight_sum > 0.0) ? ao_sum / weight_sum : 1.0, 0.0, 1.0);
+        imageStore(ssao_out, ivec2(pixel_pos), vec4(ao, 0.0, 0.0, 0.0));
+        return;
+    }
+#endif
     if (pixel_pos.x >= params.full_width || pixel_pos.y >= params.full_height) return;
 
     // Sky pixels: no occlusion

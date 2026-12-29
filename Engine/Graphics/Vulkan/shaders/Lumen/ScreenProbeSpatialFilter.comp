@@ -16,7 +16,11 @@
 
 #extension GL_EXT_samplerless_texture_functions : enable
 
+#if defined(PRIMAL_SPGI_FAST) && !defined(PRIMAL_SPGI_SPATIAL_EDGES) && !defined(PRIMAL_SPGI_SPATIAL_APPLY)
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+#else
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+#endif
 
 // --------------------------------------------------------------------------------
 // Bindings (flat)
@@ -25,9 +29,15 @@ layout(set = 0, binding = 0, std430) readonly buffer InputSHBlock {
     vec4 data[];
 } inputSH;
 
+#ifdef PRIMAL_SPGI_SPATIAL_EDGES
+layout(set = 0, binding = 1, std430) buffer EdgeMaskBlock {
+    uint data[];
+} edgeMask;
+#else
 layout(set = 0, binding = 1, std430) buffer OutputSHBlock {
     vec4 data[];
 } outputSH;
+#endif
 
 layout(set = 0, binding = 2, std430) readonly buffer ProbePosBlock {
     vec4 data[];
@@ -42,7 +52,13 @@ layout(set = 0, binding = 3, std140) uniform SpatialConstantsBlock {
 
 // Vulkan-only mode7 spatial connection inputs. All are bound to valid
 // descriptors in legacy mode too; params.pad gates every additional read.
+#ifdef PRIMAL_SPGI_SPATIAL_APPLY
+layout(set = 0, binding = 4, std430) readonly buffer EdgeMaskReadBlock {
+    uint data[];
+} edgeMask;
+#else
 layout(set=0,binding=4,std430) readonly buffer ProbeNormalBlock { vec4 data[]; } probeNormal;
+#endif
 // 48B nodes/triangles, 64B instances; mirrors GeometryFirstHit.h.
 struct GeometryNode { vec4 lo; vec4 hi; uvec4 links; };
 struct GeometryTriangle { vec4 a; vec4 e1; vec4 e2; };
@@ -276,6 +292,7 @@ int geometryFirstHit(vec3 o,vec3 d,float nearT,float farT,out float bestT,out ui
 #endif
 
 
+#ifndef PRIMAL_SPGI_SPATIAL_APPLY
 bool measuredSpatialConnection(uint center, uint neighbor, vec3 p, vec3 q) {
     if ((params.pad & 2u) == 0u) return false; // absent scene epoch, keep center
     vec3 n=probeNormal.data[center].xyz, m=probeNormal.data[neighbor].xyz;
@@ -299,10 +316,415 @@ bool measuredSpatialConnection(uint center, uint neighbor, vec3 p, vec3 q) {
     // We do not skip a material or pretend an unknown first surface is open.
     return outcome==0;
 }
+#endif
 
 // --------------------------------------------------------------------------------
 // Main
 // --------------------------------------------------------------------------------
+#if defined(PRIMAL_SPGI_SPATIAL_EDGES)
+bool isProbeValidEdgePass(uint idx, out vec4 posData) {
+    posData = probePos.data[idx];
+    if (posData.w <= 0.0 || any(isnan(posData)) || any(isinf(posData))) return false;
+    uint b = idx * 4u;
+    vec4 s0 = inputSH.data[b + 0u];
+    if (s0.w <= 0.0 || any(isnan(s0)) || any(isinf(s0))) return false;
+    vec4 s1 = inputSH.data[b + 1u];
+    vec4 s2 = inputSH.data[b + 2u];
+    vec4 s3 = inputSH.data[b + 3u];
+    if (any(isnan(s1)) || any(isinf(s1)) || any(isnan(s2)) || any(isinf(s2)) ||
+        any(isnan(s3)) || any(isinf(s3))) return false;
+    return true;
+}
+
+// Pass 1 of exact 2-edge symmetric deduplication (Mode 7):
+// Each probe traces AT MOST 2 BVH rays (Right and Down) — 50.0% fewer BVH rays
+// and 50.0% shorter critical path than 4-edge per-probe traversal.
+void screen_probe_spatial_edges() {
+    uint global_id = gl_GlobalInvocationID.x;
+    if (global_id >= params.totalProbes || params.gridW == 0u) return;
+
+    vec4 cPos;
+    if (!isProbeValidEdgePass(global_id, cPos)) {
+        edgeMask.data[global_id] = 0u;
+        return;
+    }
+
+    uint gridW = params.gridW;
+    uint gx = global_id % gridW;
+    uint mask = 4u; // bit 2 = center probe valid
+
+    if (gx + 1u < gridW && (global_id + 1u) < params.totalProbes) {
+        vec4 rPos;
+        if (isProbeValidEdgePass(global_id + 1u, rPos) &&
+            measuredSpatialConnection(global_id, global_id + 1u, cPos.xyz, rPos.xyz)) {
+            mask |= 1u; // bit 0 = right edge connected
+        }
+    }
+    if (global_id + gridW < params.totalProbes) {
+        vec4 dPos;
+        if (isProbeValidEdgePass(global_id + gridW, dPos) &&
+            measuredSpatialConnection(global_id, global_id + gridW, cPos.xyz, dPos.xyz)) {
+            mask |= 2u; // bit 1 = down edge connected
+        }
+    }
+    edgeMask.data[global_id] = mask;
+}
+#elif defined(PRIMAL_SPGI_SPATIAL_APPLY)
+// Pass 2 of exact 2-edge symmetric deduplication (Mode 7):
+// Zero BVH rays — reads symmetric edge bits written by screen_probe_spatial_edges.
+void screen_probe_spatial_apply() {
+    uint global_id = gl_GlobalInvocationID.x;
+    if (global_id >= params.totalProbes || params.gridW == 0u) return;
+
+    uint myMask = edgeMask.data[global_id];
+    uint centerBase = global_id * 4u;
+    if ((myMask & 4u) == 0u) {
+        outputSH.data[centerBase + 0u] = vec4(0.0);
+        outputSH.data[centerBase + 1u] = vec4(0.0);
+        outputSH.data[centerBase + 2u] = vec4(0.0);
+        outputSH.data[centerBase + 3u] = vec4(0.0);
+        return;
+    }
+
+    uint gridW = params.gridW;
+    uint gx = global_id % gridW;
+    uint gy = global_id / gridW;
+
+    vec3 centerPos = probePos.data[global_id].xyz;
+    float invTwoSigmaSq = 1.0 / (2.0 * params.sigma * params.sigma);
+
+    vec4 c0 = inputSH.data[centerBase + 0u];
+    vec3 filteredSH[4] = vec3[4](
+        c0.rgb * 2.0,
+        inputSH.data[centerBase + 1u].rgb * 2.0,
+        inputSH.data[centerBase + 2u].rgb * 2.0,
+        inputSH.data[centerBase + 3u].rgb * 2.0
+    );
+    float filteredConf = c0.w * 2.0;
+    float totalWeight = 2.0;
+
+    // Left neighbor: its Right bit (bit 0)
+    if (gx > 0u && (edgeMask.data[global_id - 1u] & 1u) != 0u) {
+        uint nidx = global_id - 1u;
+        vec3 delta = centerPos - probePos.data[nidx].xyz;
+        float w = exp(-dot(delta, delta) * invTwoSigmaSq);
+        uint nb = nidx * 4u;
+        vec4 s0 = inputSH.data[nb + 0u];
+        filteredSH[0] += s0.rgb * w;
+        filteredSH[1] += inputSH.data[nb + 1u].rgb * w;
+        filteredSH[2] += inputSH.data[nb + 2u].rgb * w;
+        filteredSH[3] += inputSH.data[nb + 3u].rgb * w;
+        filteredConf += s0.w * w;
+        totalWeight += w;
+    }
+    // Right neighbor: our Right bit (bit 0)
+    if ((myMask & 1u) != 0u) {
+        uint nidx = global_id + 1u;
+        vec3 delta = centerPos - probePos.data[nidx].xyz;
+        float w = exp(-dot(delta, delta) * invTwoSigmaSq);
+        uint nb = nidx * 4u;
+        vec4 s0 = inputSH.data[nb + 0u];
+        filteredSH[0] += s0.rgb * w;
+        filteredSH[1] += inputSH.data[nb + 1u].rgb * w;
+        filteredSH[2] += inputSH.data[nb + 2u].rgb * w;
+        filteredSH[3] += inputSH.data[nb + 3u].rgb * w;
+        filteredConf += s0.w * w;
+        totalWeight += w;
+    }
+    // Up neighbor: its Down bit (bit 1)
+    if (gy > 0u && (edgeMask.data[global_id - gridW] & 2u) != 0u) {
+        uint nidx = global_id - gridW;
+        vec3 delta = centerPos - probePos.data[nidx].xyz;
+        float w = exp(-dot(delta, delta) * invTwoSigmaSq);
+        uint nb = nidx * 4u;
+        vec4 s0 = inputSH.data[nb + 0u];
+        filteredSH[0] += s0.rgb * w;
+        filteredSH[1] += inputSH.data[nb + 1u].rgb * w;
+        filteredSH[2] += inputSH.data[nb + 2u].rgb * w;
+        filteredSH[3] += inputSH.data[nb + 3u].rgb * w;
+        filteredConf += s0.w * w;
+        totalWeight += w;
+    }
+    // Down neighbor: our Down bit (bit 1)
+    if ((myMask & 2u) != 0u) {
+        uint nidx = global_id + gridW;
+        vec3 delta = centerPos - probePos.data[nidx].xyz;
+        float w = exp(-dot(delta, delta) * invTwoSigmaSq);
+        uint nb = nidx * 4u;
+        vec4 s0 = inputSH.data[nb + 0u];
+        filteredSH[0] += s0.rgb * w;
+        filteredSH[1] += inputSH.data[nb + 1u].rgb * w;
+        filteredSH[2] += inputSH.data[nb + 2u].rgb * w;
+        filteredSH[3] += inputSH.data[nb + 3u].rgb * w;
+        filteredConf += s0.w * w;
+        totalWeight += w;
+    }
+
+    float invWeight = 1.0 / totalWeight;
+    outputSH.data[centerBase + 0u] = vec4(filteredSH[0] * invWeight, filteredConf * invWeight);
+    outputSH.data[centerBase + 1u] = vec4(filteredSH[1] * invWeight, 1.0);
+    outputSH.data[centerBase + 2u] = vec4(filteredSH[2] * invWeight, 1.0);
+    outputSH.data[centerBase + 3u] = vec4(filteredSH[3] * invWeight, 1.0);
+}
+#elif defined(PRIMAL_SPGI_FAST)
+shared uint s_valid[8][8];
+shared vec4 s_pos[8][8];
+shared uint s_rightConn[8][8];
+shared uint s_downConn[8][8];
+
+bool isNeighborValidFast(uint nidx, bool checkFinite, out vec4 nPos) {
+    nPos = probePos.data[nidx];
+    if (nPos.w <= 0.0) return false;
+    uint nb = nidx * 4u;
+    vec4 sh0 = inputSH.data[nb + 0u];
+    if (sh0.w <= 0.0) return false;
+    if (checkFinite) {
+        if (any(isnan(nPos)) || any(isinf(nPos))) return false;
+        if (any(isnan(sh0)) || any(isinf(sh0))) return false;
+        for (int b = 1; b < 4; ++b) {
+            vec4 shb = inputSH.data[nb + uint(b)];
+            if (any(isnan(shb)) || any(isinf(shb))) return false;
+        }
+    }
+    return true;
+}
+
+void screen_probe_spatial_filter() {
+    uint gx = gl_GlobalInvocationID.x;
+    uint gy = gl_GlobalInvocationID.y;
+    uint lx = gl_LocalInvocationID.x;
+    uint ly = gl_LocalInvocationID.y;
+    uint gridW = params.gridW;
+    bool measuredMode = (params.pad & 1u) != 0u;
+    bool inBounds = (gridW > 0u) && (gx < gridW) && (gy * gridW + gx < params.totalProbes);
+    uint global_id = inBounds ? (gy * gridW + gx) : 0u;
+
+    vec4 centerPosData = vec4(0.0);
+    vec3 centerSH[4];
+    float centerConf = 0.0;
+    bool centerValid = false;
+
+    if (inBounds) {
+        centerPosData = probePos.data[global_id];
+        bool posOk = (centerPosData.w > 0.0) &&
+                     (!measuredMode || (!any(isnan(centerPosData)) && !any(isinf(centerPosData))));
+        uint centerBase = global_id * 4u;
+        if (posOk) {
+            vec4 sh0 = inputSH.data[centerBase + 0u];
+            vec4 sh1 = inputSH.data[centerBase + 1u];
+            vec4 sh2 = inputSH.data[centerBase + 2u];
+            vec4 sh3 = inputSH.data[centerBase + 3u];
+            centerSH[0] = sh0.rgb;
+            centerSH[1] = sh1.rgb;
+            centerSH[2] = sh2.rgb;
+            centerSH[3] = sh3.rgb;
+            centerConf = sh0.w;
+            bool finiteCenter = true;
+            if (measuredMode) {
+                finiteCenter = !any(isnan(sh0)) && !any(isinf(sh0)) &&
+                               !any(isnan(sh1)) && !any(isinf(sh1)) &&
+                               !any(isnan(sh2)) && !any(isinf(sh2)) &&
+                               !any(isnan(sh3)) && !any(isinf(sh3));
+            }
+            centerValid = (centerConf > 0.0) && finiteCenter;
+        }
+        if (!centerValid) {
+            outputSH.data[centerBase + 0u] = vec4(0.0);
+            outputSH.data[centerBase + 1u] = vec4(0.0);
+            outputSH.data[centerBase + 2u] = vec4(0.0);
+            outputSH.data[centerBase + 3u] = vec4(0.0);
+        }
+    }
+
+    s_valid[ly][lx] = centerValid ? 1u : 0u;
+    s_pos[ly][lx] = centerPosData;
+    s_rightConn[ly][lx] = 0u;
+    s_downConn[ly][lx] = 0u;
+    memoryBarrierShared();
+    barrier();
+
+    bool borderLeftConn = false;
+    bool borderUpConn = false;
+    vec3 borderLeftPos = vec3(0.0);
+    vec3 borderUpPos = vec3(0.0);
+    vec3 borderRightPos = vec3(0.0);
+    vec3 borderDownPos = vec3(0.0);
+
+    // Symmetric edge deduplication for Mode 7 measuredSpatialConnection:
+    // Each probe traces only its Right and Down edges (plus lx==0 Left and ly==0 Up borders),
+    // reducing total BVH Any-Hit ray traces by 43.75% per 8x8 tile with identical semantics.
+    if (measuredMode) {
+        if (centerValid) {
+            if (gx + 1u < gridW && (global_id + 1u) < params.totalProbes) {
+                uint ridx = global_id + 1u;
+                if (lx < 7u) {
+                    if (s_valid[ly][lx + 1u] != 0u &&
+                        measuredSpatialConnection(global_id, ridx, centerPosData.xyz, s_pos[ly][lx + 1u].xyz)) {
+                        s_rightConn[ly][lx] = 1u;
+                    }
+                } else {
+                    vec4 rPos;
+                    if (isNeighborValidFast(ridx, true, rPos) &&
+                        measuredSpatialConnection(global_id, ridx, centerPosData.xyz, rPos.xyz)) {
+                        s_rightConn[ly][lx] = 1u;
+                        borderRightPos = rPos.xyz;
+                    }
+                }
+            }
+            if ((gy + 1u) * gridW + gx < params.totalProbes) {
+                uint didx = global_id + gridW;
+                if (ly < 7u) {
+                    if (s_valid[ly + 1u][lx] != 0u &&
+                        measuredSpatialConnection(global_id, didx, centerPosData.xyz, s_pos[ly + 1u][lx].xyz)) {
+                        s_downConn[ly][lx] = 1u;
+                    }
+                } else {
+                    vec4 dPos;
+                    if (isNeighborValidFast(didx, true, dPos) &&
+                        measuredSpatialConnection(global_id, didx, centerPosData.xyz, dPos.xyz)) {
+                        s_downConn[ly][lx] = 1u;
+                        borderDownPos = dPos.xyz;
+                    }
+                }
+            }
+            if (lx == 0u && gx > 0u) {
+                uint lidx = global_id - 1u;
+                vec4 lPos;
+                if (isNeighborValidFast(lidx, true, lPos) &&
+                    measuredSpatialConnection(global_id, lidx, centerPosData.xyz, lPos.xyz)) {
+                    borderLeftConn = true;
+                    borderLeftPos = lPos.xyz;
+                }
+            }
+            if (ly == 0u && gy > 0u) {
+                uint uidx = global_id - gridW;
+                vec4 uPos;
+                if (isNeighborValidFast(uidx, true, uPos) &&
+                    measuredSpatialConnection(global_id, uidx, centerPosData.xyz, uPos.xyz)) {
+                    borderUpConn = true;
+                    borderUpPos = uPos.xyz;
+                }
+            }
+        }
+        memoryBarrierShared();
+        barrier();
+    }
+
+    if (!centerValid) return;
+
+    vec3 centerPos = centerPosData.xyz;
+    float invTwoSigmaSq = 1.0 / (2.0 * params.sigma * params.sigma);
+
+    vec3 filteredSH[4] = vec3[4](
+        centerSH[0] * 2.0,
+        centerSH[1] * 2.0,
+        centerSH[2] * 2.0,
+        centerSH[3] * 2.0
+    );
+    float totalWeight = 2.0;
+    float filteredConf = centerConf * 2.0;
+
+    if (measuredMode) {
+        // Left
+        if ((lx > 0u) ? (s_rightConn[ly][lx - 1u] != 0u) : borderLeftConn) {
+            uint nidx = global_id - 1u;
+            vec3 nPos = (lx > 0u) ? s_pos[ly][lx - 1u].xyz : borderLeftPos;
+            vec3 delta = centerPos - nPos;
+            float w = exp(-dot(delta, delta) * invTwoSigmaSq);
+            uint nb = nidx * 4u;
+            vec4 s0 = inputSH.data[nb + 0u];
+            filteredSH[0] += s0.rgb * w;
+            filteredSH[1] += inputSH.data[nb + 1u].rgb * w;
+            filteredSH[2] += inputSH.data[nb + 2u].rgb * w;
+            filteredSH[3] += inputSH.data[nb + 3u].rgb * w;
+            filteredConf += s0.w * w;
+            totalWeight += w;
+        }
+        // Right
+        if (s_rightConn[ly][lx] != 0u) {
+            uint nidx = global_id + 1u;
+            vec3 nPos = (lx < 7u) ? s_pos[ly][lx + 1u].xyz : borderRightPos;
+            vec3 delta = centerPos - nPos;
+            float w = exp(-dot(delta, delta) * invTwoSigmaSq);
+            uint nb = nidx * 4u;
+            vec4 s0 = inputSH.data[nb + 0u];
+            filteredSH[0] += s0.rgb * w;
+            filteredSH[1] += inputSH.data[nb + 1u].rgb * w;
+            filteredSH[2] += inputSH.data[nb + 2u].rgb * w;
+            filteredSH[3] += inputSH.data[nb + 3u].rgb * w;
+            filteredConf += s0.w * w;
+            totalWeight += w;
+        }
+        // Up
+        if ((ly > 0u) ? (s_downConn[ly - 1u][lx] != 0u) : borderUpConn) {
+            uint nidx = global_id - gridW;
+            vec3 nPos = (ly > 0u) ? s_pos[ly - 1u][lx].xyz : borderUpPos;
+            vec3 delta = centerPos - nPos;
+            float w = exp(-dot(delta, delta) * invTwoSigmaSq);
+            uint nb = nidx * 4u;
+            vec4 s0 = inputSH.data[nb + 0u];
+            filteredSH[0] += s0.rgb * w;
+            filteredSH[1] += inputSH.data[nb + 1u].rgb * w;
+            filteredSH[2] += inputSH.data[nb + 2u].rgb * w;
+            filteredSH[3] += inputSH.data[nb + 3u].rgb * w;
+            filteredConf += s0.w * w;
+            totalWeight += w;
+        }
+        // Down
+        if (s_downConn[ly][lx] != 0u) {
+            uint nidx = global_id + gridW;
+            vec3 nPos = (ly < 7u) ? s_pos[ly + 1u][lx].xyz : borderDownPos;
+            vec3 delta = centerPos - nPos;
+            float w = exp(-dot(delta, delta) * invTwoSigmaSq);
+            uint nb = nidx * 4u;
+            vec4 s0 = inputSH.data[nb + 0u];
+            filteredSH[0] += s0.rgb * w;
+            filteredSH[1] += inputSH.data[nb + 1u].rgb * w;
+            filteredSH[2] += inputSH.data[nb + 2u].rgb * w;
+            filteredSH[3] += inputSH.data[nb + 3u].rgb * w;
+            filteredConf += s0.w * w;
+            totalWeight += w;
+        }
+    } else {
+        ivec2 offsets[4] = ivec2[4](ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));
+        for (int n = 0; n < 4; ++n) {
+            int nx = int(gx) + offsets[n].x;
+            int ny = int(gy) + offsets[n].y;
+            if (nx < 0 || nx >= int(gridW) || ny < 0) continue;
+            uint nidx = uint(ny) * gridW + uint(nx);
+            if (nidx >= params.totalProbes) continue;
+            int nlx = int(lx) + offsets[n].x;
+            int nly = int(ly) + offsets[n].y;
+            vec3 nPos;
+            if (nlx >= 0 && nlx < 8 && nly >= 0 && nly < 8) {
+                if (s_valid[nly][nlx] == 0u) continue;
+                nPos = s_pos[nly][nlx].xyz;
+            } else {
+                vec4 pData = probePos.data[nidx];
+                if (pData.w <= 0.0 || inputSH.data[nidx * 4u + 0u].w <= 0.0) continue;
+                nPos = pData.xyz;
+            }
+            vec3 delta = centerPos - nPos;
+            float w = exp(-dot(delta, delta) * invTwoSigmaSq);
+            uint nb = nidx * 4u;
+            vec4 s0 = inputSH.data[nb + 0u];
+            filteredSH[0] += s0.rgb * w;
+            filteredSH[1] += inputSH.data[nb + 1u].rgb * w;
+            filteredSH[2] += inputSH.data[nb + 2u].rgb * w;
+            filteredSH[3] += inputSH.data[nb + 3u].rgb * w;
+            filteredConf += s0.w * w;
+            totalWeight += w;
+        }
+    }
+
+    float invWeight = 1.0 / totalWeight;
+    uint outBase = global_id * 4u;
+    outputSH.data[outBase + 0u] = vec4(filteredSH[0] * invWeight, filteredConf * invWeight);
+    outputSH.data[outBase + 1u] = vec4(filteredSH[1] * invWeight, 1.0);
+    outputSH.data[outBase + 2u] = vec4(filteredSH[2] * invWeight, 1.0);
+    outputSH.data[outBase + 3u] = vec4(filteredSH[3] * invWeight, 1.0);
+}
+#else
 void screen_probe_spatial_filter() {
     uint global_id = gl_GlobalInvocationID.x;
 
@@ -417,3 +839,4 @@ void screen_probe_spatial_filter() {
     outputSH.data[outBase + 2u] = vec4(filteredSH[2] * invWeight, 1.0);
     outputSH.data[outBase + 3u] = vec4(filteredSH[3] * invWeight, 1.0);
 }
+#endif

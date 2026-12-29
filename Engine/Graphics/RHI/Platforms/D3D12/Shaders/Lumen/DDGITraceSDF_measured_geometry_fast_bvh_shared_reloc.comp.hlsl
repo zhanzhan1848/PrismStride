@@ -1,3 +1,4 @@
+// Vulkan reference: Lumen/DDGITraceSDF_measured_geometry.comp (ddgi_trace_sdf).
 struct GeometryNode
 {
     float4 lo;
@@ -22,7 +23,7 @@ struct GeometryInstance
 
 static const uint3 gl_WorkGroupSize = uint3(8u, 8u, 1u);
 
-static const float3 _2870[14] = { float3(1.0f, 0.0f, 0.0f), float3(-1.0f, 0.0f, 0.0f), float3(0.0f, 1.0f, 0.0f), float3(0.0f, -1.0f, 0.0f), float3(0.0f, 0.0f, 1.0f), float3(0.0f, 0.0f, -1.0f), 0.57735025882720947265625f.xxx, float3(-0.57735025882720947265625f, 0.57735025882720947265625f, 0.57735025882720947265625f), float3(0.57735025882720947265625f, -0.57735025882720947265625f, 0.57735025882720947265625f), float3(-0.57735025882720947265625f, -0.57735025882720947265625f, 0.57735025882720947265625f), float3(0.57735025882720947265625f, 0.57735025882720947265625f, -0.57735025882720947265625f), float3(-0.57735025882720947265625f, 0.57735025882720947265625f, -0.57735025882720947265625f), float3(0.57735025882720947265625f, -0.57735025882720947265625f, -0.57735025882720947265625f), (-0.57735025882720947265625f).xxx };
+static const float3 _2890[14] = { float3(1.0f, 0.0f, 0.0f), float3(-1.0f, 0.0f, 0.0f), float3(0.0f, 1.0f, 0.0f), float3(0.0f, -1.0f, 0.0f), float3(0.0f, 0.0f, 1.0f), float3(0.0f, 0.0f, -1.0f), 0.57735025882720947265625f.xxx, float3(-0.57735025882720947265625f, 0.57735025882720947265625f, 0.57735025882720947265625f), float3(0.57735025882720947265625f, -0.57735025882720947265625f, 0.57735025882720947265625f), float3(-0.57735025882720947265625f, -0.57735025882720947265625f, 0.57735025882720947265625f), float3(0.57735025882720947265625f, 0.57735025882720947265625f, -0.57735025882720947265625f), float3(-0.57735025882720947265625f, 0.57735025882720947265625f, -0.57735025882720947265625f), float3(0.57735025882720947265625f, -0.57735025882720947265625f, -0.57735025882720947265625f), (-0.57735025882720947265625f).xxx };
 
 ByteAddressBuffer geometryTop : register(t13, space0);
 ByteAddressBuffer geometryBottom : register(t14, space0);
@@ -111,105 +112,105 @@ float3 ddgiProbeWorldPos(uint3 gc, float3 origin, float spacing)
 bool isInsideCascade(float3 pos, float3 origin, float3 extent)
 {
     float3 local = pos - origin;
-    bool _2154 = local.x >= 0.0f;
-    bool _2162;
-    if (_2154)
-    {
-        _2162 = local.x < extent.x;
-    }
-    else
-    {
-        _2162 = _2154;
-    }
-    bool _2168;
-    if (_2162)
-    {
-        _2168 = local.y >= 0.0f;
-    }
-    else
-    {
-        _2168 = _2162;
-    }
-    bool _2176;
-    if (_2168)
-    {
-        _2176 = local.y < extent.y;
-    }
-    else
-    {
-        _2176 = _2168;
-    }
+    bool _2174 = local.x >= 0.0f;
     bool _2182;
-    if (_2176)
+    if (_2174)
     {
-        _2182 = local.z >= 0.0f;
+        _2182 = local.x < extent.x;
     }
     else
     {
-        _2182 = _2176;
+        _2182 = _2174;
     }
-    bool _2190;
+    bool _2188;
     if (_2182)
     {
-        _2190 = local.z < extent.z;
+        _2188 = local.y >= 0.0f;
     }
     else
     {
-        _2190 = _2182;
+        _2188 = _2182;
     }
-    return _2190;
+    bool _2196;
+    if (_2188)
+    {
+        _2196 = local.y < extent.y;
+    }
+    else
+    {
+        _2196 = _2188;
+    }
+    bool _2202;
+    if (_2196)
+    {
+        _2202 = local.z >= 0.0f;
+    }
+    else
+    {
+        _2202 = _2196;
+    }
+    bool _2210;
+    if (_2202)
+    {
+        _2210 = local.z < extent.z;
+    }
+    else
+    {
+        _2210 = _2202;
+    }
+    return _2210;
 }
 
 float sampleSDFCascade(Texture3D<float4> sdfTexture, float3 worldPos, float3 cascadeOrigin, float3 cascadeExtent, uint resolution)
 {
     float3 uvw = (worldPos - cascadeOrigin) / cascadeExtent;
-    bool _2201 = uvw.x < 0.0f;
-    bool _2208;
-    if (!_2201)
+    bool _2221 = uvw.x < 0.0f;
+    bool _2228;
+    if (!_2221)
     {
-        _2208 = uvw.x > 1.0f;
+        _2228 = uvw.x > 1.0f;
     }
     else
     {
-        _2208 = _2201;
+        _2228 = _2221;
     }
-    bool _2215;
-    if (!_2208)
+    bool _2235;
+    if (!_2228)
     {
-        _2215 = uvw.y < 0.0f;
+        _2235 = uvw.y < 0.0f;
     }
     else
     {
-        _2215 = _2208;
+        _2235 = _2228;
     }
-    bool _2222;
-    if (!_2215)
+    bool _2242;
+    if (!_2235)
     {
-        _2222 = uvw.y > 1.0f;
+        _2242 = uvw.y > 1.0f;
     }
     else
     {
-        _2222 = _2215;
+        _2242 = _2235;
     }
-    bool _2229;
-    if (!_2222)
+    bool _2249;
+    if (!_2242)
     {
-        _2229 = uvw.z < 0.0f;
+        _2249 = uvw.z < 0.0f;
     }
     else
     {
-        _2229 = _2222;
+        _2249 = _2242;
     }
-    bool _2236;
-    if (!_2229)
+    bool _2256;
+    if (!_2249)
     {
-        _2236 = uvw.z > 1.0f;
+        _2256 = uvw.z > 1.0f;
     }
     else
     {
-        _2236 = _2229;
+        _2256 = _2249;
     }
-    if (_2236)
+    if (_2256)
     {
         return 10000000000.0f;
     }
@@ -233,20 +234,20 @@ float sampleSDFCascade(Texture3D<float4> sdfTexture, float3 worldPos, float3 cas
 float sampleBestSDF(float3 pos)
 {
     uint cc = volume_SdfResolutionsAndCount.w;
-    bool _2717 = cc > 0u;
-    bool _2731;
-    if (_2717)
+    bool _2737 = cc > 0u;
+    bool _2751;
+    if (_2737)
     {
         float3 param = pos;
         float3 param_1 = volume_SdfOrigins[0].xyz;
         float3 param_2 = volume_SdfExtents[0].xyz;
-        _2731 = isInsideCascade(param, param_1, param_2);
+        _2751 = isInsideCascade(param, param_1, param_2);
     }
     else
     {
-        _2731 = _2717;
+        _2751 = _2737;
     }
-    if (_2731)
+    if (_2751)
     {
         float3 param_3 = pos;
         float3 param_4 = volume_SdfOrigins[0].xyz;
@@ -256,20 +257,20 @@ float sampleBestSDF(float3 pos)
     }
     else
     {
-        bool _2751 = cc > 1u;
-        bool _2765;
-        if (_2751)
+        bool _2771 = cc > 1u;
+        bool _2785;
+        if (_2771)
         {
             float3 param_7 = pos;
             float3 param_8 = volume_SdfOrigins[1].xyz;
             float3 param_9 = volume_SdfExtents[1].xyz;
-            _2765 = isInsideCascade(param_7, param_8, param_9);
+            _2785 = isInsideCascade(param_7, param_8, param_9);
         }
         else
         {
-            _2765 = _2751;
+            _2785 = _2771;
         }
-        if (_2765)
+        if (_2785)
         {
             float3 param_10 = pos;
             float3 param_11 = volume_SdfOrigins[1].xyz;
@@ -279,20 +280,20 @@ float sampleBestSDF(float3 pos)
         }
         else
         {
-            bool _2786 = cc > 2u;
-            bool _2800;
-            if (_2786)
+            bool _2806 = cc > 2u;
+            bool _2820;
+            if (_2806)
             {
                 float3 param_14 = pos;
                 float3 param_15 = volume_SdfOrigins[2].xyz;
                 float3 param_16 = volume_SdfExtents[2].xyz;
-                _2800 = isInsideCascade(param_14, param_15, param_16);
+                _2820 = isInsideCascade(param_14, param_15, param_16);
             }
             else
             {
-                _2800 = _2786;
+                _2820 = _2806;
             }
-            if (_2800)
+            if (_2820)
             {
                 float3 param_17 = pos;
                 float3 param_18 = volume_SdfOrigins[2].xyz;
@@ -329,7 +330,7 @@ float3 ddgiRelocateProbeOrigin(float3 probePos, float spacing, out float outStat
             float3 p = best;
             for (int st = 0; st < 10; st++)
             {
-                p += (_2870[k] * stepLen);
+                p += (_2890[k] * stepLen);
                 float3 delta = p - probePos;
                 if (dot(delta, delta) > (maxPush * maxPush))
                 {
@@ -520,168 +521,168 @@ float4 ddgiSampleRayDirection(uint rayIndex, uint rayCount, uint frameIndex, ino
 
 bool measuredGeometryReady(float3 origin, float3 direction, float maxDistance)
 {
-    bool _1960 = volume_SdfVoxelSizes[2].w != 1.0f;
-    bool _1970;
-    if (!_1960)
+    bool _1980 = volume_SdfVoxelSizes[2].w != 1.0f;
+    bool _1990;
+    if (!_1980)
     {
-        _1970 = volume_RaySampleMode != 7;
+        _1990 = volume_RaySampleMode != 7;
     }
     else
     {
-        _1970 = _1960;
+        _1990 = _1980;
     }
-    bool _1977;
-    if (!_1970)
+    bool _1997;
+    if (!_1990)
     {
-        uint _1974;
-        geometryTop.GetDimensions(_1974);
-        _1974 = (_1974 - 0) / 48;
-        _1977 = int(_1974) == 0;
-    }
-    else
-    {
-        _1977 = _1970;
-    }
-    bool _1984;
-    if (!_1977)
-    {
-        uint _1981;
-        geometryBottom.GetDimensions(_1981);
-        _1981 = (_1981 - 0) / 48;
-        _1984 = int(_1981) == 0;
+        uint _1994;
+        geometryTop.GetDimensions(_1994);
+        _1994 = (_1994 - 0) / 48;
+        _1997 = int(_1994) == 0;
     }
     else
     {
-        _1984 = _1977;
+        _1997 = _1990;
     }
-    bool _1991;
-    if (!_1984)
+    bool _2004;
+    if (!_1997)
     {
-        uint _1988;
-        geometryTriangles.GetDimensions(_1988);
-        _1988 = (_1988 - 0) / 48;
-        _1991 = int(_1988) == 0;
-    }
-    else
-    {
-        _1991 = _1984;
-    }
-    bool _1998;
-    if (!_1991)
-    {
-        uint _1995;
-        geometryInstances.GetDimensions(_1995);
-        _1995 = (_1995 - 0) / 64;
-        _1998 = int(_1995) == 0;
+        uint _2001;
+        geometryBottom.GetDimensions(_2001);
+        _2001 = (_2001 - 0) / 48;
+        _2004 = int(_2001) == 0;
     }
     else
     {
-        _1998 = _1991;
+        _2004 = _1997;
     }
-    bool _2005;
-    if (!_1998)
+    bool _2011;
+    if (!_2004)
     {
-        _2005 = any(isnan(origin));
-    }
-    else
-    {
-        _2005 = _1998;
-    }
-    bool _2012;
-    if (!_2005)
-    {
-        _2012 = any(isinf(origin));
+        uint _2008;
+        geometryTriangles.GetDimensions(_2008);
+        _2008 = (_2008 - 0) / 48;
+        _2011 = int(_2008) == 0;
     }
     else
     {
-        _2012 = _2005;
+        _2011 = _2004;
     }
-    bool _2019;
-    if (!_2012)
+    bool _2018;
+    if (!_2011)
     {
-        _2019 = any(isnan(direction));
-    }
-    else
-    {
-        _2019 = _2012;
-    }
-    bool _2026;
-    if (!_2019)
-    {
-        _2026 = any(isinf(direction));
+        uint _2015;
+        geometryInstances.GetDimensions(_2015);
+        _2015 = (_2015 - 0) / 64;
+        _2018 = int(_2015) == 0;
     }
     else
     {
-        _2026 = _2019;
+        _2018 = _2011;
+    }
+    bool _2025;
+    if (!_2018)
+    {
+        _2025 = any(isnan(origin));
+    }
+    else
+    {
+        _2025 = _2018;
     }
     bool _2032;
-    if (!_2026)
+    if (!_2025)
     {
-        _2032 = isnan(maxDistance);
+        _2032 = any(isinf(origin));
     }
     else
     {
-        _2032 = _2026;
+        _2032 = _2025;
     }
-    bool _2038;
+    bool _2039;
     if (!_2032)
     {
-        _2038 = isinf(maxDistance);
+        _2039 = any(isnan(direction));
     }
     else
     {
-        _2038 = _2032;
+        _2039 = _2032;
     }
-    if (_2038 || (maxDistance <= 0.0f))
+    bool _2046;
+    if (!_2039)
+    {
+        _2046 = any(isinf(direction));
+    }
+    else
+    {
+        _2046 = _2039;
+    }
+    bool _2052;
+    if (!_2046)
+    {
+        _2052 = isnan(maxDistance);
+    }
+    else
+    {
+        _2052 = _2046;
+    }
+    bool _2058;
+    if (!_2052)
+    {
+        _2058 = isinf(maxDistance);
+    }
+    else
+    {
+        _2058 = _2052;
+    }
+    if (_2058 || (maxDistance <= 0.0f))
     {
         return false;
     }
-    GeometryNode _2047;
-    _2047.lo = asfloat(geometryTop.Load4(0));
-    _2047.hi = asfloat(geometryTop.Load4(16));
-    _2047.links = geometryTop.Load4(32);
+    GeometryNode _2067;
+    _2067.lo = asfloat(geometryTop.Load4(0));
+    _2067.hi = asfloat(geometryTop.Load4(16));
+    _2067.links = geometryTop.Load4(32);
     GeometryNode root;
-    root.lo = _2047.lo;
-    root.hi = _2047.hi;
-    root.links = _2047.links;
-    bool _2059 = !any(isnan(root.lo.xyz));
-    bool _2068;
-    if (_2059)
+    root.lo = _2067.lo;
+    root.hi = _2067.hi;
+    root.links = _2067.links;
+    bool _2079 = !any(isnan(root.lo.xyz));
+    bool _2088;
+    if (_2079)
     {
-        _2068 = !any(isinf(root.lo.xyz));
+        _2088 = !any(isinf(root.lo.xyz));
     }
     else
     {
-        _2068 = _2059;
-    }
-    bool _2077;
-    if (_2068)
-    {
-        _2077 = !any(isnan(root.hi.xyz));
-    }
-    else
-    {
-        _2077 = _2068;
-    }
-    bool _2086;
-    if (_2077)
-    {
-        _2086 = !any(isinf(root.hi.xyz));
-    }
-    else
-    {
-        _2086 = _2077;
+        _2088 = _2079;
     }
     bool _2097;
-    if (_2086)
+    if (_2088)
     {
-        _2097 = all(bool3(root.lo.xyz.x <= root.hi.xyz.x, root.lo.xyz.y <= root.hi.xyz.y, root.lo.xyz.z <= root.hi.xyz.z));
+        _2097 = !any(isnan(root.hi.xyz));
     }
     else
     {
-        _2097 = _2086;
+        _2097 = _2088;
     }
-    return _2097;
+    bool _2106;
+    if (_2097)
+    {
+        _2106 = !any(isinf(root.hi.xyz));
+    }
+    else
+    {
+        _2106 = _2097;
+    }
+    bool _2117;
+    if (_2106)
+    {
+        _2117 = all(bool3(root.lo.xyz.x <= root.hi.xyz.x, root.lo.xyz.y <= root.hi.xyz.y, root.lo.xyz.z <= root.hi.xyz.z));
+    }
+    else
+    {
+        _2117 = _2106;
+    }
+    return _2117;
 }
 
 bool geometryBoxInv(GeometryNode n, float3 o, float3 d, float3 invD, bool nonzero, inout float nearT, inout float farT, inout float tHitNear)
@@ -860,6 +861,8 @@ int geometryFirstHit(float3 o, float3 d, float nearT, float farT, inout float be
         return 0;
     }
     uint topVisited = 0u;
+    uint bestInstIdx = 0u;
+    float3 bestLocalNormal = 0.0f.xxx;
     uint tp = 1u;
     uint ts[64];
     ts[0] = 0u;
@@ -871,9 +874,9 @@ int geometryFirstHit(float3 o, float3 d, float nearT, float farT, inout float be
     GeometryNode param_16;
     float param_23;
     GeometryInstance inst;
-    float _1369;
-    float _1380;
-    float _1391;
+    float _1372;
+    float _1383;
+    float _1394;
     GeometryNode param_24;
     float param_31;
     uint bs[64];
@@ -886,16 +889,16 @@ int geometryFirstHit(float3 o, float3 d, float nearT, float farT, inout float be
     GeometryTriangle tri;
     while (tp != 0u)
     {
-        uint _1070 = topVisited;
-        topVisited = _1070 + uint(1);
-        if (_1070 >= topLen)
+        uint _1072 = topVisited;
+        topVisited = _1072 + uint(1);
+        if (_1072 >= topLen)
         {
             return -1;
         }
-        uint _1078 = tp;
-        uint _1079 = _1078 - uint(1);
-        tp = _1079;
-        uint at = ts[_1079];
+        uint _1080 = tp;
+        uint _1081 = _1080 - uint(1);
+        tp = _1081;
+        uint at = ts[_1081];
         if (tt[tp] > bestT)
         {
             continue;
@@ -904,13 +907,13 @@ int geometryFirstHit(float3 o, float3 d, float nearT, float farT, inout float be
         {
             return -1;
         }
-        GeometryNode _1099;
-        _1099.lo = asfloat(geometryTop.Load4(at * 48 + 0));
-        _1099.hi = asfloat(geometryTop.Load4(at * 48 + 16));
-        _1099.links = geometryTop.Load4(at * 48 + 32);
-        n.lo = _1099.lo;
-        n.hi = _1099.hi;
-        n.links = _1099.links;
+        GeometryNode _1101;
+        _1101.lo = asfloat(geometryTop.Load4(at * 48 + 0));
+        _1101.hi = asfloat(geometryTop.Load4(at * 48 + 16));
+        _1101.links = geometryTop.Load4(at * 48 + 32);
+        n.lo = _1101.lo;
+        n.hi = _1101.hi;
+        n.links = _1101.links;
         if (n.links.w == 0u)
         {
             uint c0 = n.links.x;
@@ -919,38 +922,38 @@ int geometryFirstHit(float3 o, float3 d, float nearT, float farT, inout float be
             {
                 return -1;
             }
-            GeometryNode _1132;
-            _1132.lo = asfloat(geometryTop.Load4(c0 * 48 + 0));
-            _1132.hi = asfloat(geometryTop.Load4(c0 * 48 + 16));
-            _1132.links = geometryTop.Load4(c0 * 48 + 32);
-            param_8.lo = _1132.lo;
-            param_8.hi = _1132.hi;
-            param_8.links = _1132.links;
+            GeometryNode _1134;
+            _1134.lo = asfloat(geometryTop.Load4(c0 * 48 + 0));
+            _1134.hi = asfloat(geometryTop.Load4(c0 * 48 + 16));
+            _1134.links = geometryTop.Load4(c0 * 48 + 32);
+            param_8.lo = _1134.lo;
+            param_8.hi = _1134.hi;
+            param_8.links = _1134.links;
             float3 param_9 = o;
             float3 param_10 = d;
             float3 param_11 = topInvD;
             bool param_12 = topNonzero;
             float param_13 = nearT;
             float param_14 = bestT;
-            bool _1152 = geometryBoxInv(param_8, param_9, param_10, param_11, param_12, param_13, param_14, param_15);
+            bool _1154 = geometryBoxInv(param_8, param_9, param_10, param_11, param_12, param_13, param_14, param_15);
             float t0 = param_15;
-            bool h0 = _1152;
-            GeometryNode _1159;
-            _1159.lo = asfloat(geometryTop.Load4(c1 * 48 + 0));
-            _1159.hi = asfloat(geometryTop.Load4(c1 * 48 + 16));
-            _1159.links = geometryTop.Load4(c1 * 48 + 32);
-            param_16.lo = _1159.lo;
-            param_16.hi = _1159.hi;
-            param_16.links = _1159.links;
+            bool h0 = _1154;
+            GeometryNode _1161;
+            _1161.lo = asfloat(geometryTop.Load4(c1 * 48 + 0));
+            _1161.hi = asfloat(geometryTop.Load4(c1 * 48 + 16));
+            _1161.links = geometryTop.Load4(c1 * 48 + 32);
+            param_16.lo = _1161.lo;
+            param_16.hi = _1161.hi;
+            param_16.links = _1161.links;
             float3 param_17 = o;
             float3 param_18 = d;
             float3 param_19 = topInvD;
             bool param_20 = topNonzero;
             float param_21 = nearT;
             float param_22 = bestT;
-            bool _1179 = geometryBoxInv(param_16, param_17, param_18, param_19, param_20, param_21, param_22, param_23);
+            bool _1181 = geometryBoxInv(param_16, param_17, param_18, param_19, param_20, param_21, param_22, param_23);
             float t1 = param_23;
-            bool h1 = _1179;
+            bool h1 = _1181;
             if (h0 && h1)
             {
                 if ((tp + 2u) > 64u)
@@ -1004,100 +1007,101 @@ int geometryFirstHit(float3 o, float3 d, float nearT, float farT, inout float be
             }
             continue;
         }
-        if (n.links.z >= instLen)
+        uint curInstIdx = n.links.z;
+        if (curInstIdx >= instLen)
         {
             return -1;
         }
-        GeometryInstance _1281;
-        _1281.inverse0 = asfloat(geometryInstances.Load4(n.links.z * 64 + 0));
-        _1281.inverse1 = asfloat(geometryInstances.Load4(n.links.z * 64 + 16));
-        _1281.inverse2 = asfloat(geometryInstances.Load4(n.links.z * 64 + 32));
-        _1281.identity = geometryInstances.Load4(n.links.z * 64 + 48);
-        inst.inverse0 = _1281.inverse0;
-        inst.inverse1 = _1281.inverse1;
-        inst.inverse2 = _1281.inverse2;
-        inst.identity = _1281.identity;
+        GeometryInstance _1284;
+        _1284.inverse0 = asfloat(geometryInstances.Load4(curInstIdx * 64 + 0));
+        _1284.inverse1 = asfloat(geometryInstances.Load4(curInstIdx * 64 + 16));
+        _1284.inverse2 = asfloat(geometryInstances.Load4(curInstIdx * 64 + 32));
+        _1284.identity = geometryInstances.Load4(curInstIdx * 64 + 48);
+        inst.inverse0 = _1284.inverse0;
+        inst.inverse1 = _1284.inverse1;
+        inst.inverse2 = _1284.inverse2;
+        inst.identity = _1284.identity;
         float3 lo = float3(dot(inst.inverse0, float4(o, 1.0f)), dot(inst.inverse1, float4(o, 1.0f)), dot(inst.inverse2, float4(o, 1.0f)));
         float3 ld = float3(dot(inst.inverse0.xyz, d), dot(inst.inverse1.xyz, d), dot(inst.inverse2.xyz, d));
-        bool _1336 = any(isnan(lo));
-        bool _1343;
-        if (!_1336)
+        bool _1339 = any(isnan(lo));
+        bool _1346;
+        if (!_1339)
         {
-            _1343 = any(isinf(lo));
+            _1346 = any(isinf(lo));
         }
         else
         {
-            _1343 = _1336;
+            _1346 = _1339;
         }
-        bool _1350;
-        if (!_1343)
+        bool _1353;
+        if (!_1346)
         {
-            _1350 = any(isnan(ld));
+            _1353 = any(isnan(ld));
         }
         else
         {
-            _1350 = _1343;
+            _1353 = _1346;
         }
-        bool _1357;
-        if (!_1350)
+        bool _1360;
+        if (!_1353)
         {
-            _1357 = any(isinf(ld));
+            _1360 = any(isinf(ld));
         }
         else
         {
-            _1357 = _1350;
+            _1360 = _1353;
         }
-        if (_1357)
+        if (_1360)
         {
             return -1;
         }
         bool botNonzero = all(bool3(ld.x != 0.0f.xxx.x, ld.y != 0.0f.xxx.y, ld.z != 0.0f.xxx.z));
         if (ld.x != 0.0f)
         {
-            _1369 = 1.0f / ld.x;
+            _1372 = 1.0f / ld.x;
         }
         else
         {
-            _1369 = 0.0f;
+            _1372 = 0.0f;
         }
         if (ld.y != 0.0f)
         {
-            _1380 = 1.0f / ld.y;
+            _1383 = 1.0f / ld.y;
         }
         else
         {
-            _1380 = 0.0f;
+            _1383 = 0.0f;
         }
         if (ld.z != 0.0f)
         {
-            _1391 = 1.0f / ld.z;
+            _1394 = 1.0f / ld.z;
         }
         else
         {
-            _1391 = 0.0f;
+            _1394 = 0.0f;
         }
-        float3 botInvD = float3(_1369, _1380, _1391);
+        float3 botInvD = float3(_1372, _1383, _1394);
         uint bRoot = inst.identity.x;
         if (bRoot >= botLen)
         {
             return -1;
         }
-        GeometryNode _1413;
-        _1413.lo = asfloat(geometryBottom.Load4(bRoot * 48 + 0));
-        _1413.hi = asfloat(geometryBottom.Load4(bRoot * 48 + 16));
-        _1413.links = geometryBottom.Load4(bRoot * 48 + 32);
-        param_24.lo = _1413.lo;
-        param_24.hi = _1413.hi;
-        param_24.links = _1413.links;
+        GeometryNode _1416;
+        _1416.lo = asfloat(geometryBottom.Load4(bRoot * 48 + 0));
+        _1416.hi = asfloat(geometryBottom.Load4(bRoot * 48 + 16));
+        _1416.links = geometryBottom.Load4(bRoot * 48 + 32);
+        param_24.lo = _1416.lo;
+        param_24.hi = _1416.hi;
+        param_24.links = _1416.links;
         float3 param_25 = lo;
         float3 param_26 = ld;
         float3 param_27 = botInvD;
         bool param_28 = botNonzero;
         float param_29 = nearT;
         float param_30 = bestT;
-        bool _1433 = geometryBoxInv(param_24, param_25, param_26, param_27, param_28, param_29, param_30, param_31);
+        bool _1436 = geometryBoxInv(param_24, param_25, param_26, param_27, param_28, param_29, param_30, param_31);
         float bRootNear = param_31;
-        if (!_1433)
+        if (!_1436)
         {
             continue;
         }
@@ -1107,16 +1111,16 @@ int geometryFirstHit(float3 o, float3 d, float nearT, float farT, inout float be
         bt[0] = bRootNear;
         while (bp != 0u)
         {
-            uint _1454 = bottomVisited;
-            bottomVisited = _1454 + uint(1);
-            if (_1454 >= botLen)
+            uint _1457 = bottomVisited;
+            bottomVisited = _1457 + uint(1);
+            if (_1457 >= botLen)
             {
                 return -1;
             }
-            uint _1461 = bp;
-            uint _1462 = _1461 - uint(1);
-            bp = _1462;
-            at = bs[_1462];
+            uint _1464 = bp;
+            uint _1465 = _1464 - uint(1);
+            bp = _1465;
+            at = bs[_1465];
             if (bt[bp] > bestT)
             {
                 continue;
@@ -1125,13 +1129,13 @@ int geometryFirstHit(float3 o, float3 d, float nearT, float farT, inout float be
             {
                 return -1;
             }
-            GeometryNode _1482;
-            _1482.lo = asfloat(geometryBottom.Load4(at * 48 + 0));
-            _1482.hi = asfloat(geometryBottom.Load4(at * 48 + 16));
-            _1482.links = geometryBottom.Load4(at * 48 + 32);
-            b.lo = _1482.lo;
-            b.hi = _1482.hi;
-            b.links = _1482.links;
+            GeometryNode _1485;
+            _1485.lo = asfloat(geometryBottom.Load4(at * 48 + 0));
+            _1485.hi = asfloat(geometryBottom.Load4(at * 48 + 16));
+            _1485.links = geometryBottom.Load4(at * 48 + 32);
+            b.lo = _1485.lo;
+            b.hi = _1485.hi;
+            b.links = _1485.links;
             if (b.links.w == 0u)
             {
                 uint c0_1 = b.links.x;
@@ -1140,38 +1144,38 @@ int geometryFirstHit(float3 o, float3 d, float nearT, float farT, inout float be
                 {
                     return -1;
                 }
-                GeometryNode _1515;
-                _1515.lo = asfloat(geometryBottom.Load4(c0_1 * 48 + 0));
-                _1515.hi = asfloat(geometryBottom.Load4(c0_1 * 48 + 16));
-                _1515.links = geometryBottom.Load4(c0_1 * 48 + 32);
-                param_32.lo = _1515.lo;
-                param_32.hi = _1515.hi;
-                param_32.links = _1515.links;
+                GeometryNode _1518;
+                _1518.lo = asfloat(geometryBottom.Load4(c0_1 * 48 + 0));
+                _1518.hi = asfloat(geometryBottom.Load4(c0_1 * 48 + 16));
+                _1518.links = geometryBottom.Load4(c0_1 * 48 + 32);
+                param_32.lo = _1518.lo;
+                param_32.hi = _1518.hi;
+                param_32.links = _1518.links;
                 float3 param_33 = lo;
                 float3 param_34 = ld;
                 float3 param_35 = botInvD;
                 bool param_36 = botNonzero;
                 float param_37 = nearT;
                 float param_38 = bestT;
-                bool _1535 = geometryBoxInv(param_32, param_33, param_34, param_35, param_36, param_37, param_38, param_39);
+                bool _1538 = geometryBoxInv(param_32, param_33, param_34, param_35, param_36, param_37, param_38, param_39);
                 float t0_1 = param_39;
-                bool h0_1 = _1535;
-                GeometryNode _1542;
-                _1542.lo = asfloat(geometryBottom.Load4(c1_1 * 48 + 0));
-                _1542.hi = asfloat(geometryBottom.Load4(c1_1 * 48 + 16));
-                _1542.links = geometryBottom.Load4(c1_1 * 48 + 32);
-                param_40.lo = _1542.lo;
-                param_40.hi = _1542.hi;
-                param_40.links = _1542.links;
+                bool h0_1 = _1538;
+                GeometryNode _1545;
+                _1545.lo = asfloat(geometryBottom.Load4(c1_1 * 48 + 0));
+                _1545.hi = asfloat(geometryBottom.Load4(c1_1 * 48 + 16));
+                _1545.links = geometryBottom.Load4(c1_1 * 48 + 32);
+                param_40.lo = _1545.lo;
+                param_40.hi = _1545.hi;
+                param_40.links = _1545.links;
                 float3 param_41 = lo;
                 float3 param_42 = ld;
                 float3 param_43 = botInvD;
                 bool param_44 = botNonzero;
                 float param_45 = nearT;
                 float param_46 = bestT;
-                bool _1562 = geometryBoxInv(param_40, param_41, param_42, param_43, param_44, param_45, param_46, param_47);
+                bool _1565 = geometryBoxInv(param_40, param_41, param_42, param_43, param_44, param_45, param_46, param_47);
                 float t1_1 = param_47;
-                bool h1_1 = _1562;
+                bool h1_1 = _1565;
                 if (h0_1 && h1_1)
                 {
                     if ((bp + 2u) > 64u)
@@ -1225,29 +1229,29 @@ int geometryFirstHit(float3 o, float3 d, float nearT, float farT, inout float be
                 }
                 continue;
             }
-            bool _1653 = b.links.z > triLen;
-            bool _1664;
-            if (!_1653)
+            bool _1656 = b.links.z > triLen;
+            bool _1667;
+            if (!_1656)
             {
-                _1664 = b.links.w > (triLen - b.links.z);
+                _1667 = b.links.w > (triLen - b.links.z);
             }
             else
             {
-                _1664 = _1653;
+                _1667 = _1656;
             }
-            if (_1664)
+            if (_1667)
             {
                 return -1;
             }
             for (uint i = 0u; i < b.links.w; i++)
             {
-                GeometryTriangle _1687;
-                _1687.a = asfloat(geometryTriangles.Load4((b.links.z + i) * 48 + 0));
-                _1687.e1 = asfloat(geometryTriangles.Load4((b.links.z + i) * 48 + 16));
-                _1687.e2 = asfloat(geometryTriangles.Load4((b.links.z + i) * 48 + 32));
-                tri.a = _1687.a;
-                tri.e1 = _1687.e1;
-                tri.e2 = _1687.e2;
+                GeometryTriangle _1690;
+                _1690.a = asfloat(geometryTriangles.Load4((b.links.z + i) * 48 + 0));
+                _1690.e1 = asfloat(geometryTriangles.Load4((b.links.z + i) * 48 + 16));
+                _1690.e2 = asfloat(geometryTriangles.Load4((b.links.z + i) * 48 + 32));
+                tri.a = _1690.a;
+                tri.e1 = _1690.e1;
+                tri.e2 = _1690.e2;
                 float3 p = cross(ld, tri.e2.xyz);
                 float det = dot(tri.e1.xyz, p);
                 if (det == 0.0f)
@@ -1257,17 +1261,17 @@ int geometryFirstHit(float3 o, float3 d, float nearT, float farT, inout float be
                 float invDet = 1.0f / det;
                 float3 v = lo - tri.a.xyz;
                 float u = dot(v, p) * invDet;
-                bool _1727 = isnan(u);
-                bool _1733;
-                if (!_1727)
+                bool _1730 = isnan(u);
+                bool _1736;
+                if (!_1730)
                 {
-                    _1733 = isinf(u);
+                    _1736 = isinf(u);
                 }
                 else
                 {
-                    _1733 = _1727;
+                    _1736 = _1730;
                 }
-                if (_1733)
+                if (_1736)
                 {
                     return -1;
                 }
@@ -1277,31 +1281,31 @@ int geometryFirstHit(float3 o, float3 d, float nearT, float farT, inout float be
                 }
                 float3 q = cross(v, tri.e1.xyz);
                 float bary = dot(ld, q) * invDet;
-                bool _1758 = isnan(bary);
-                bool _1764;
-                if (!_1758)
+                bool _1761 = isnan(bary);
+                bool _1767;
+                if (!_1761)
                 {
-                    _1764 = isinf(bary);
+                    _1767 = isinf(bary);
                 }
                 else
                 {
-                    _1764 = _1758;
+                    _1767 = _1761;
                 }
-                if (_1764)
+                if (_1767)
                 {
                     return -1;
                 }
-                bool _1769 = bary < 0.0f;
-                bool _1777;
-                if (!_1769)
+                bool _1772 = bary < 0.0f;
+                bool _1780;
+                if (!_1772)
                 {
-                    _1777 = (u + bary) > 1.0f;
+                    _1780 = (u + bary) > 1.0f;
                 }
                 else
                 {
-                    _1777 = _1769;
+                    _1780 = _1772;
                 }
-                if (_1777)
+                if (_1780)
                 {
                     continue;
                 }
@@ -1314,74 +1318,74 @@ int geometryFirstHit(float3 o, float3 d, float nearT, float farT, inout float be
                     return -1;
                 }
                 float t = dot(tri.a.xyz - lo, normal) / planeDet;
-                bool _1811 = isnan(t);
-                bool _1817;
-                if (!_1811)
+                bool _1814 = isnan(t);
+                bool _1820;
+                if (!_1814)
                 {
-                    _1817 = isinf(t);
+                    _1820 = isinf(t);
                 }
                 else
                 {
-                    _1817 = _1811;
+                    _1820 = _1814;
                 }
-                if (_1817)
+                if (_1820)
                 {
                     return -1;
                 }
-                bool _1823 = t < nearT;
-                bool _1830;
-                if (!_1823)
+                bool _1826 = t < nearT;
+                bool _1833;
+                if (!_1826)
                 {
-                    _1830 = t > bestT;
+                    _1833 = t > bestT;
                 }
                 else
                 {
-                    _1830 = _1823;
+                    _1833 = _1826;
                 }
-                if (_1830)
+                if (_1833)
                 {
                     continue;
                 }
                 uint primitive = asuint(tri.a.w);
-                bool _1844;
+                bool _1847;
                 if (found)
                 {
-                    _1844 = t == bestT;
+                    _1847 = t == bestT;
                 }
                 else
                 {
-                    _1844 = found;
+                    _1847 = found;
                 }
-                bool _1865;
-                if (_1844)
+                bool _1868;
+                if (_1847)
                 {
-                    bool _1850 = inst.identity.y > owner;
-                    bool _1864;
-                    if (!_1850)
+                    bool _1853 = inst.identity.y > owner;
+                    bool _1867;
+                    if (!_1853)
                     {
-                        bool _1857 = inst.identity.y == owner;
-                        bool _1863;
-                        if (_1857)
+                        bool _1860 = inst.identity.y == owner;
+                        bool _1866;
+                        if (_1860)
                         {
-                            _1863 = primitive >= bestPrimitive;
+                            _1866 = primitive >= bestPrimitive;
                         }
                         else
                         {
-                            _1863 = _1857;
+                            _1866 = _1860;
                         }
-                        _1864 = _1863;
+                        _1867 = _1866;
                     }
                     else
                     {
-                        _1864 = _1850;
+                        _1867 = _1853;
                     }
-                    _1865 = _1864;
+                    _1868 = _1867;
                 }
                 else
                 {
-                    _1865 = _1844;
+                    _1868 = _1847;
                 }
-                if (_1865)
+                if (_1868)
                 {
                     continue;
                 }
@@ -1389,30 +1393,46 @@ int geometryFirstHit(float3 o, float3 d, float nearT, float farT, inout float be
                 bestPrimitive = primitive;
                 bestT = t;
                 found = true;
-                float3 worldN = float3(dot(float3(inst.inverse0.x, inst.inverse1.x, inst.inverse2.x), normal), dot(float3(inst.inverse0.y, inst.inverse1.y, inst.inverse2.y), normal), dot(float3(inst.inverse0.z, inst.inverse1.z, inst.inverse2.z), normal));
-                float normalScale = max(abs(worldN.x), max(abs(worldN.y), abs(worldN.z)));
-                bool _1916 = any(isnan(worldN));
-                bool _1923;
-                if (!_1916)
-                {
-                    _1923 = any(isinf(worldN));
-                }
-                else
-                {
-                    _1923 = _1916;
-                }
-                if (_1923 || (normalScale <= 0.0f))
-                {
-                    return -1;
-                }
-                firstN = normalize(worldN / normalScale.xxx);
+                bestInstIdx = curInstIdx;
+                bestLocalNormal = normal;
                 firstA = tri.a.xyz;
                 firstE1 = tri.e1.xyz;
                 firstE2 = tri.e2.xyz;
             }
         }
     }
-    return int(found);
+    if (!found)
+    {
+        return 0;
+    }
+    GeometryInstance _1897;
+    _1897.inverse0 = asfloat(geometryInstances.Load4(bestInstIdx * 64 + 0));
+    _1897.inverse1 = asfloat(geometryInstances.Load4(bestInstIdx * 64 + 16));
+    _1897.inverse2 = asfloat(geometryInstances.Load4(bestInstIdx * 64 + 32));
+    _1897.identity = geometryInstances.Load4(bestInstIdx * 64 + 48);
+    GeometryInstance winInst;
+    winInst.inverse0 = _1897.inverse0;
+    winInst.inverse1 = _1897.inverse1;
+    winInst.inverse2 = _1897.inverse2;
+    winInst.identity = _1897.identity;
+    float3 worldN = float3(dot(float3(winInst.inverse0.x, winInst.inverse1.x, winInst.inverse2.x), bestLocalNormal), dot(float3(winInst.inverse0.y, winInst.inverse1.y, winInst.inverse2.y), bestLocalNormal), dot(float3(winInst.inverse0.z, winInst.inverse1.z, winInst.inverse2.z), bestLocalNormal));
+    float normalScale = max(abs(worldN.x), max(abs(worldN.y), abs(worldN.z)));
+    bool _1949 = any(isnan(worldN));
+    bool _1956;
+    if (!_1949)
+    {
+        _1956 = any(isinf(worldN));
+    }
+    else
+    {
+        _1956 = _1949;
+    }
+    if (_1956 || (normalScale <= 0.0f))
+    {
+        return -1;
+    }
+    firstN = normalize(worldN / normalScale.xxx);
+    return 1;
 }
 
 bool geometryBox(GeometryNode n, float3 o, float3 d, inout float nearT, inout float farT)
@@ -1478,41 +1498,41 @@ void comp_main()
         float3 param_5 = probePos;
         float param_6 = volume_ProbeSpacing;
         float param_7;
-        float3 _3919 = ddgiRelocateProbeOrigin(param_5, param_6, param_7);
+        float3 _3939 = ddgiRelocateProbeOrigin(param_5, param_6, param_7);
         originState = param_7;
-        probePos = _3919;
+        probePos = _3939;
         s_ddgi_relocated_origin = float4(probePos, originState);
         robuf.Store4(probeIdx * 16 + 0, asuint(s_ddgi_relocated_origin));
     }
     GroupMemoryBarrierWithGroupSync();
-    bool _3940 = tid >= volume_RaysPerProbe;
-    bool _3946;
-    if (_3940)
+    bool _3960 = tid >= volume_RaysPerProbe;
+    bool _3966;
+    if (_3960)
     {
-        _3946 = volume_RaySampleMode != 5;
+        _3966 = volume_RaySampleMode != 5;
     }
     else
     {
-        _3946 = _3940;
+        _3966 = _3960;
     }
-    if (_3946)
+    if (_3966)
     {
         return;
     }
     probePos = s_ddgi_relocated_origin.xyz;
     originState = s_ddgi_relocated_origin.w;
-    float3 _3975;
+    float3 _3995;
     if ((((volume_LightDirection.x * volume_LightDirection.x) + (volume_LightDirection.y * volume_LightDirection.y)) + (volume_LightDirection.z * volume_LightDirection.z)) > 9.9999999392252902907785028219223e-09f)
     {
-        _3975 = normalize(-volume_LightDirection.xyz);
+        _3995 = normalize(-volume_LightDirection.xyz);
     }
     else
     {
-        _3975 = float3(0.0f, -1.0f, 0.0f);
+        _3995 = float3(0.0f, -1.0f, 0.0f);
     }
-    float3 toLight = _3975;
+    float3 toLight = _3995;
     uint traceRayCount = volume_RaysPerProbe;
-    float3 _4005;
+    float3 _4025;
     float param_21;
     uint param_22;
     uint param_23;
@@ -1527,7 +1547,7 @@ void comp_main()
         if (depthOnly)
         {
             uint param_8 = rayId - volume_RaysPerProbe;
-            _4005 = ddgiDepthRayDirection(param_8);
+            _4025 = ddgiDepthRayDirection(param_8);
         }
         else
         {
@@ -1536,21 +1556,21 @@ void comp_main()
             uint param_11 = volume_FrameIndex;
             uint param_12 = uint(volume_RaySampleMode);
             float3 param_13 = toLight;
-            float4 _4030 = ddgiSampleRayDirection(param_9, param_10, param_11, param_12, param_13);
-            _4005 = _4030.xyz;
+            float4 _4050 = ddgiSampleRayDirection(param_9, param_10, param_11, param_12, param_13);
+            _4025 = _4050.xyz;
         }
-        float3 rayDir = _4005;
-        bool _4034 = !depthOnly;
-        bool _4041;
-        if (_4034)
+        float3 rayDir = _4025;
+        bool _4054 = !depthOnly;
+        bool _4061;
+        if (_4054)
         {
-            _4041 = volume_Albedo.w > 0.5f;
+            _4061 = volume_Albedo.w > 0.5f;
         }
         else
         {
-            _4041 = _4034;
+            _4061 = _4054;
         }
-        if (_4041)
+        if (_4061)
         {
             uint sourceRayIdx = (group_id * volume_RaysPerProbe) + rayId;
             uint sourceBase = ((5u * volume_ProbeCountTotal) * volume_RaysPerProbe) + (4u * sourceRayIdx);
@@ -1560,26 +1580,26 @@ void comp_main()
         uint measuredRayIdx = (group_id * volume_RaysPerProbe) + rayId;
         float measuredDistance = -1.0f;
         float4 measuredNormal = 0.0f.xxxx;
-        bool _4104 = !depthOnly;
-        bool _4116;
-        if (_4104)
+        bool _4124 = !depthOnly;
+        bool _4136;
+        if (_4124)
         {
             float3 param_14 = probePos;
             float3 param_15 = rayDir;
             float param_16 = volume_RayMaxDistance;
-            _4116 = measuredGeometryReady(param_14, param_15, param_16);
+            _4136 = measuredGeometryReady(param_14, param_15, param_16);
         }
         else
         {
-            _4116 = _4104;
+            _4136 = _4124;
         }
-        if (_4116)
+        if (_4136)
         {
             float3 param_17 = probePos;
             float3 param_18 = rayDir;
             float param_19 = 0.0f;
             float param_20 = volume_RayMaxDistance;
-            int _4142 = geometryFirstHit(param_17, param_18, param_19, param_20, param_21, param_22, param_23, param_24, param_25, param_26, param_27);
+            int _4162 = geometryFirstHit(param_17, param_18, param_19, param_20, param_21, param_22, param_23, param_24, param_25, param_26, param_27);
             float firstT = param_21;
             uint owner = param_22;
             uint primitive = param_23;
@@ -1587,58 +1607,58 @@ void comp_main()
             float3 firstA = param_25;
             float3 firstE1 = param_26;
             float3 firstE2 = param_27;
-            int outcome = _4142;
+            int outcome = _4162;
             if (outcome == 1)
             {
-                bool _4156 = !isnan(firstT);
-                bool _4162;
-                if (_4156)
+                bool _4176 = !isnan(firstT);
+                bool _4182;
+                if (_4176)
                 {
-                    _4162 = !isinf(firstT);
+                    _4182 = !isinf(firstT);
                 }
                 else
                 {
-                    _4162 = _4156;
+                    _4182 = _4176;
                 }
-                bool _4166 = _4162 && (firstT > 1.9999999494757503271102905273438e-05f);
-                bool _4174;
-                if (_4166)
+                bool _4186 = _4182 && (firstT > 1.9999999494757503271102905273438e-05f);
+                bool _4194;
+                if (_4186)
                 {
-                    _4174 = firstT < (volume_RayMaxDistance - 1.9999999494757503271102905273438e-05f);
+                    _4194 = firstT < (volume_RayMaxDistance - 1.9999999494757503271102905273438e-05f);
                 }
                 else
                 {
-                    _4174 = _4166;
+                    _4194 = _4186;
                 }
-                bool _4177 = _4174 && (owner <= 65535u);
-                bool _4184;
-                if (_4177)
+                bool _4197 = _4194 && (owner <= 65535u);
+                bool _4204;
+                if (_4197)
                 {
-                    _4184 = !any(isnan(firstN));
+                    _4204 = !any(isnan(firstN));
                 }
                 else
                 {
-                    _4184 = _4177;
+                    _4204 = _4197;
                 }
-                bool _4191;
-                if (_4184)
+                bool _4211;
+                if (_4204)
                 {
-                    _4191 = !any(isinf(firstN));
+                    _4211 = !any(isinf(firstN));
                 }
                 else
                 {
-                    _4191 = _4184;
+                    _4211 = _4204;
                 }
-                bool _4198;
-                if (_4191)
+                bool _4218;
+                if (_4211)
                 {
-                    _4198 = dot(firstN, firstN) > 0.25f;
+                    _4218 = dot(firstN, firstN) > 0.25f;
                 }
                 else
                 {
-                    _4198 = _4191;
+                    _4218 = _4211;
                 }
-                if (_4198)
+                if (_4218)
                 {
                     if (dot(firstN, rayDir) > 0.0f)
                     {
@@ -1652,19 +1672,19 @@ void comp_main()
             {
                 if (outcome == 0)
                 {
-                    GeometryNode _4227;
-                    _4227.lo = asfloat(geometryTop.Load4(0));
-                    _4227.hi = asfloat(geometryTop.Load4(16));
-                    _4227.links = geometryTop.Load4(32);
-                    param_28.lo = _4227.lo;
-                    param_28.hi = _4227.hi;
-                    param_28.links = _4227.links;
+                    GeometryNode _4247;
+                    _4247.lo = asfloat(geometryTop.Load4(0));
+                    _4247.hi = asfloat(geometryTop.Load4(16));
+                    _4247.links = geometryTop.Load4(32);
+                    param_28.lo = _4247.lo;
+                    param_28.hi = _4247.hi;
+                    param_28.links = _4247.links;
                     float3 param_29 = probePos;
                     float3 param_30 = rayDir;
                     float param_31 = volume_RayMaxDistance;
                     float param_32 = 3.4028234663852885981170418348452e+38f;
-                    bool _4242 = geometryBox(param_28, param_29, param_30, param_31, param_32);
-                    bool sceneAhead = _4242;
+                    bool _4262 = geometryBox(param_28, param_29, param_30, param_31, param_32);
+                    bool sceneAhead = _4262;
                     measuredDistance = sceneAhead ? (-3.0f) : (-2.0f);
                 }
             }

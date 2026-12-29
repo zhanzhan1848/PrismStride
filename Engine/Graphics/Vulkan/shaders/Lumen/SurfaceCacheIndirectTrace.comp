@@ -26,6 +26,11 @@ layout(local_size_x=64) in;
 #include "BoundaryLightingData.glsl"
 layout(set=0,binding=18,std430) readonly buffer BoundaryPoints { SCBoundaryLightPoint boundaryPoints[]; };
 layout(set=0,binding=19,std430) writeonly buffer BoundaryRays { vec4 boundaryQueries[]; };
+#elif defined(PRIMAL_SC_FAST_RESOLVE) && !defined(SC_GEOMETRY_FIRST) && !defined(PRIMAL_SC_WG_STRIDE)
+// Ray-parallel layout: 2 active tiles per WG x 32 parallel ray lanes = 64 threads/WG.
+// Eliminates 50% stride-idle lanes, 2048B uncoalesced ray_hits writes, and 32-ray serial tail latency.
+layout(local_size_x = 32, local_size_y = 2, local_size_z = 1) in;
+#define SC_RAY_PARALLEL_TRACE 1
 #else
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 #endif
@@ -242,6 +247,192 @@ float sampleSDF(vec3 pos) {
 }
 
 // --------------------------------------------------------------------------------
+#ifdef SC_RAY_PARALLEL_TRACE
+shared uint s_tileOk[2];
+shared vec4 s_rayOriginDist[2];
+shared vec3 s_probeNormal[2];
+shared vec3 s_tileTangent[2];
+shared vec3 s_tileBitangent[2];
+
+void surface_cache_indirect_trace()
+{
+    const uint lane = gl_LocalInvocationID.x;   // 0..31 ray lane
+    const uint sub  = gl_LocalInvocationID.y;   // 0..1 active tile in WG
+    const uint wgLinear = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    const uint activeIdx = wgLinear * 2u + sub;
+    const uint stride = max(itp.params.refresh_stride, 1u);
+    const uint phase = (stride > 1u) ? itp.params.refresh_phase : 0u;
+    const uint tileSize = itp.params.tile_size;
+    const uint tiles_x = (tileSize > 0u) ? (itp.params.sc_params.atlas_size / tileSize) : 0u;
+    const uint probe_idx = activeIdx * stride + phase;
+    const bool inRange = (tiles_x > 0u) && (probe_idx < tiles_x * tiles_x);
+
+    const float voxel0 = itp.params.sdf_extents[0].x / max(float(itp.params.sdf_resolutions[0]), 1.0);
+    const float hitThreshold = max(voxel0 * 1.25, 0.30);
+    const float minStep = voxel0 * 0.25;
+    const uint kMaxSDFSteps = 32u;
+
+    if (lane == 0u) {
+        uint ok = 0u;
+        vec3 ray_origin = vec3(0.0);
+        float originDistance = 1e6;
+        vec3 probe_normal = vec3(0.0, 1.0, 0.0);
+        vec3 tileTangent = vec3(1.0, 0.0, 0.0);
+        vec3 tileBitangent = vec3(0.0, 0.0, 1.0);
+        if (inRange) {
+            uint probe_x = probe_idx % tiles_x;
+            uint probe_y = probe_idx / tiles_x;
+            uvec2 tile_origin = uvec2(probe_x * tileSize + tileSize / 2u,
+                                      probe_y * tileSize + tileSize / 2u);
+            if (tile_origin.x < itp.params.sc_params.atlas_size &&
+                tile_origin.y < itp.params.sc_params.atlas_size) {
+                float depth = imageLoad(depth_atlas, ivec2(tile_origin)).r;
+                if (!(isnan(depth) || isinf(depth) || depth <= 0.0)) {
+                    vec2 enc_n = imageLoad(normal_atlas, ivec2(tile_origin)).rg;
+                    probe_normal = octDecode(enc_n);
+                    uint card_idx = owners.data[probe_idx];
+                    if (card_idx < itp.params.sc_params.max_cards) {
+                        vec3 probe_pos = cardTexelToWorld(tile_origin, depth, cards.data[card_idx]);
+                        if (!(any(isnan(probe_pos)) || any(isinf(probe_pos)) ||
+                              any(isnan(probe_normal)) || any(isinf(probe_normal)))) {
+                            ray_origin = probe_pos + probe_normal * (hitThreshold + 0.05);
+                            originDistance = sampleSDF(ray_origin);
+                            vec3 tileUp = abs(probe_normal.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+                            tileTangent = normalize(cross(tileUp, probe_normal));
+                            tileBitangent = cross(probe_normal, tileTangent);
+                            ok = 1u;
+                        }
+                    }
+                }
+            }
+        }
+        s_tileOk[sub] = ok;
+        s_rayOriginDist[sub] = vec4(ray_origin, originDistance);
+        s_probeNormal[sub] = probe_normal;
+        s_tileTangent[sub] = tileTangent;
+        s_tileBitangent[sub] = tileBitangent;
+    }
+    memoryBarrierShared();
+    barrier();
+
+    if (!inRange) return;
+
+    const uint rays = itp.params.rays_per_probe;
+    if (s_tileOk[sub] == 0u) {
+        for (uint r = lane; r < rays; r += 32u) {
+            uint hit_idx = probe_idx * rays + r;
+            ray_hits.data[hit_idx].hit_position_dist = vec4(0.0);
+            ray_hits.data[hit_idx].hit_type_pad = uvec4(4u, 0u, 0u, 0u);
+        }
+        return;
+    }
+
+    const vec3 ray_origin = s_rayOriginDist[sub].xyz;
+    const float originDistance = s_rayOriginDist[sub].w;
+    const vec3 probe_normal = s_probeNormal[sub];
+    const vec3 tileTangent = s_tileTangent[sub];
+    const vec3 tileBitangent = s_tileBitangent[sub];
+
+    const bool singleCascade = (itp.params.sdf_cascade_count.x == 1u);
+    const vec3 sdf0Org = itp.params.sdf_origins[0].xyz;
+    const vec3 sdf0Ext = itp.params.sdf_extents[0].xyz;
+    const vec3 sdf0Max = sdf0Org + sdf0Ext;
+    const vec3 sdf0InvExt = 1.0 / sdf0Ext;
+    const ivec3 sdf0Size = textureSize(sdf0, 0);
+    const vec3 sdf0SizeF = vec3(sdf0Size);
+    const ivec3 sdf0MaxCoord = sdf0Size - ivec3(1);
+    const int m0Res = textureSize(sdf0_mip0, 0).x;
+    const bool hasMipChain = (sdf0Size.x > 0 && m0Res > 0 && m0Res < sdf0Size.x);
+    const float maxDist = itp.params.max_ray_distance;
+
+    for (uint r = lane; r < rays; r += 32u) {
+        vec2 xi = scTileRayXi(probe_idx, r, itp.params.frame_index);
+        float r1 = xi.x;
+        float r2 = xi.y * 2.0 * 3.14159265;
+        float sin_t = sqrt(r1);
+        float cos_t = sqrt(1.0 - r1);
+        vec3 local_dir = vec3(cos_t * cos(r2), cos_t * sin(r2), sin_t);
+        vec3 ray_dir = normalize(tileTangent * local_dir.x + tileBitangent * local_dir.y + probe_normal * local_dir.z);
+
+        float t = 0.0;
+        bool hit = false;
+        bool clearedOriginSkin = false;
+        vec3 hit_pos = vec3(0.0);
+
+        if (singleCascade && originDistance < 1e5) {
+            // Origin is inside sdf0: compute exact exit distance tLimit along ray_dir.
+            vec3 invD = mix(vec3(1e8), 1.0 / ray_dir, greaterThan(abs(ray_dir), vec3(1e-8)));
+            vec3 t0s = (sdf0Org - ray_origin) * invD;
+            vec3 t1s = (sdf0Max - ray_origin) * invD;
+            vec3 tbg = max(t0s, t1s);
+            float tLimit = min(maxDist, min(min(tbg.x, tbg.y), tbg.z));
+            for (uint step = 0u; step < kMaxSDFSteps; ++step) {
+                float d;
+                vec3 p = ray_origin + ray_dir * t;
+                if (step == 0u) {
+                    d = originDistance;
+                } else {
+                    vec3 uvw = (p - sdf0Org) * sdf0InvExt;
+                    ivec3 coord = clamp(ivec3(uvw * sdf0SizeF), ivec3(0), sdf0MaxCoord);
+                    d = texelFetch(sdf0, coord, 0).r;
+                }
+                if (d < hitThreshold) {
+                    if (!clearedOriginSkin) {
+                        t += max(abs(d), max(minStep, 0.05));
+                        if (t > tLimit) break;
+                        continue;
+                    }
+                    hit = true;
+                    hit_pos = p;
+                    break;
+                }
+                clearedOriginSkin = true;
+                if (t > tLimit) break;
+                t += (d > hitThreshold * 4.0) ? (d * 1.2) : max(d, minStep);
+                if (t > tLimit) break;
+            }
+        } else {
+            for (uint step = 0u; step < kMaxSDFSteps; ++step) {
+                vec3 p = ray_origin + ray_dir * t;
+                float d = (step == 0u) ? originDistance : sampleSDF(p);
+                if (d < hitThreshold) {
+                    if (!clearedOriginSkin) {
+                        t += max(abs(d), max(minStep, 0.05));
+                        if (t > maxDist) break;
+                        continue;
+                    }
+                    hit = true;
+                    hit_pos = p;
+                    break;
+                }
+                clearedOriginSkin = true;
+                if (t > maxDist) break;
+                t += (d > hitThreshold * 4.0) ? (d * 1.2) : max(d, minStep);
+            }
+        }
+
+        uint hit_idx = probe_idx * rays + r;
+        const bool coneOccluded = hasMipChain && !hit && clearedOriginSkin &&
+            coneHitOccluded(sdf0_mip0, sdf0_mip1, sdf0_mip2,
+                            ray_origin, ray_dir, t, maxDist, float(rays));
+        ray_hits.data[hit_idx].hit_type_pad.yzw = floatBitsToUint(ray_origin);
+        ray_hits.data[hit_idx].hit_position_dist.w = t;
+        if (hit && t < itp.params.near_distance) {
+            ray_hits.data[hit_idx].hit_type_pad.x = 0u;
+            ray_hits.data[hit_idx].hit_position_dist.xyz = hit_pos;
+        } else if (hit) {
+            ray_hits.data[hit_idx].hit_type_pad.x = 1u;
+            ray_hits.data[hit_idx].hit_position_dist.xyz = hit_pos;
+        } else if (coneOccluded || !clearedOriginSkin) {
+            ray_hits.data[hit_idx].hit_type_pad.x = 3u;
+            ray_hits.data[hit_idx].hit_position_dist.xyz = vec3(0.0);
+        } else {
+            ray_hits.data[hit_idx].hit_type_pad.x = 2u;
+            ray_hits.data[hit_idx].hit_position_dist.xyz = vec3(0.0);
+        }
+    }
+}
+#else
 void surface_cache_indirect_trace()
 {
 #ifdef SC_BOUNDARY_RADIOSITY_PROOF
@@ -479,3 +670,4 @@ void surface_cache_indirect_trace()
 #endif
     }
 }
+#endif

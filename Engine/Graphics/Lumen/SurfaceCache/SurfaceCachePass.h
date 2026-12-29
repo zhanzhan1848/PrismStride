@@ -402,6 +402,7 @@ private:
     bool geometry_first_requested_ = false;
     bool sc_fast_resolve_requested_ = false;
     bool sc_wg_stride_requested_ = false;
+    bool indirect_trace_ray_parallel_ = false;
     bool p1_tile_ema_ = false;  // Opt-in Vulkan resolve instrumentation, fixed for this pipeline.
     ray_geometry::SceneBVH geometry_scene_;
     bool hybrid_certified_=false;u64 hybrid_owner_id_=environment_hybrid::NewProducerId(),hybrid_generation_=0;std::vector<u8> hybrid_field_;environment_hybrid::Binding hybrid_bindings_[3]{};
@@ -527,6 +528,7 @@ private:
     rhi::PipelineHandle light_eval_pipeline_{ rhi::handles::INVALID_PIPELINE };
     rhi::PipelineHandle indirect_trace_pipeline_{ rhi::handles::INVALID_PIPELINE };
     rhi::PipelineHandle indirect_resolve_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::PipelineHandle indirect_resolve_rp_pipeline_{ rhi::handles::INVALID_PIPELINE };
     rhi::PipelineHandle atlas_init_pipeline_{ rhi::handles::INVALID_PIPELINE };
     // [SC per-mesh P2] 静态页合成（Vulkan-only；Metal 走原 capture 路径）。
     rhi::PipelineHandle static_composite_pipeline_{ rhi::handles::INVALID_PIPELINE };

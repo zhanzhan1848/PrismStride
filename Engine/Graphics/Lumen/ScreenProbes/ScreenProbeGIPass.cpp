@@ -361,11 +361,12 @@ void ScreenProbeGIPass::Shutdown() {
     ReleasePassHandles<&RHIDeviceBase::DestroyDescriptorSet, handles::INVALID_DESCRIPTOR_SET>(
         *device_, place_ds_, trace_ds_, hzb_trace_ds_, sdf_trace_ds_, sdf_trace_hw_linear_ds_,
         sdf_trace_audit_ds_, sdf_trace_hw_linear_audit_ds_, finalize_ds_, avg_ds_, temporal_ds_,
-        spatial_ds_, denoise_ds_, gather_ds_, cascade_update_set_, compact_ds_, lightvar_ds_);
+        spatial_ds_, spatial_edges_ds_, denoise_ds_, gather_ds_, cascade_update_set_, compact_ds_, lightvar_ds_);
     ReleasePassHandles<&RHIDeviceBase::DestroyPipeline, handles::INVALID_PIPELINE>(
         *device_, place_pipeline_, trace_pipeline_, hzb_trace_pipeline_, sdf_trace_pipeline_,
         sdf_trace_hw_linear_pipeline_, sdf_trace_audit_pipeline_, sdf_trace_hw_linear_audit_pipeline_,
-        finalize_pipeline_, avg_pipeline_, temporal_pipeline_, spatial_pipeline_, gather_pipeline_,
+        finalize_pipeline_, avg_pipeline_, temporal_pipeline_, spatial_pipeline_,
+        spatial_edges_pipeline_, spatial_apply_pipeline_, gather_pipeline_,
         denoise_pipeline_, cascade_update_pipeline_, compact_pipeline_, lightvar_pipeline_);
     ReleasePassHandles<&RHIDeviceBase::DestroyPipelineLayout, handles::INVALID_PIPELINE_LAYOUT>(
         *device_, place_layout_, trace_layout_, hzb_trace_layout_, sdf_trace_layout_,
@@ -385,7 +386,8 @@ void ScreenProbeGIPass::Shutdown() {
         *device_, output_texture_, output_texture_filtered_, radiance_cascade_, radiance_cascade_l1_,
         dummy_texture_3d_, dummy_texture_2d_);
     ReleasePassHandles<&RHIDeviceBase::DestroyBuffer, handles::INVALID_RESOURCE>(
-        *device_, global_cb_, detail_table_cb_, avg_constants_, temporal_cb_, spatial_cb_, denoise_cb_,
+        *device_, global_cb_, detail_table_cb_, avg_constants_, temporal_cb_, spatial_cb_,
+        probe_spatial_edges_, denoise_cb_,
         cascade_params_cb_, dummy_buffer_, first_owner_buffers_, compact_constants_cb_,
         lightvar_constants_cb_, slot_to_compact_buffer_, compact_list_buffer_, compact_stats_buffer_,
         lightvar_state_buffer_, lightvar_mask_buffer_, lightvar_stats_buffer_, zero_buffer_);
@@ -928,7 +930,29 @@ void ScreenProbeGIPass::CreatePipelines() {
 
     auto gatherShader = CompileFastOrFallback("ScreenProbeGather", "ScreenProbeGather_fast", "screen_probe_gather");
     auto temporalShader = CompileShader("ScreenProbeTemporal", "screen_probe_temporal");
-    auto spatialShader = CompileFastOrFallback("ScreenProbeSpatialFilter", "ScreenProbeSpatialFilter_fast", "screen_probe_spatial_filter");
+    spatial_fast_2d_ = false;
+    ShaderHandle spatialShader = handles::INVALID_SHADER;
+    if (spgiFastRequested) {
+        spatialShader = CompileShader("ScreenProbeSpatialFilter_fast", "screen_probe_spatial_filter");
+        if (spatialShader != handles::INVALID_SHADER) {
+            spatial_fast_2d_ = true;
+        } else {
+            PRIMAL_LOG_STREAM(Warn, "Render")
+                << "[ScreenProbeGI] PRIMAL_SPGI_FAST shader ScreenProbeSpatialFilter_fast "
+                   "unavailable, falling back to ScreenProbeSpatialFilter" << std::endl;
+        }
+    }
+    if (spatialShader == handles::INVALID_SHADER) {
+        spatialShader = CompileShader("ScreenProbeSpatialFilter", "screen_probe_spatial_filter");
+    }
+    ShaderHandle spatialEdgesShader = handles::INVALID_SHADER;
+    ShaderHandle spatialApplyShader = handles::INVALID_SHADER;
+    if (spgiFastRequested &&
+        (device_->GetPlatform() == RHIPlatform::Vulkan ||
+         device_->GetPlatform() == RHIPlatform::D3D12)) {
+        spatialEdgesShader = CompileShader("ScreenProbeSpatialEdges_fast", "screen_probe_spatial_edges");
+        spatialApplyShader = CompileShader("ScreenProbeSpatialApply_fast", "screen_probe_spatial_apply");
+    }
     auto denoiseShader = CompileFastOrFallback("ScreenProbeDenoise", "ScreenProbeDenoise_fast", "screen_probe_denoise");
 
     // T5.1 hybrid split trace — HZB near (2a) + SDF far (2b) + finalize (2c).
@@ -941,7 +965,7 @@ void ScreenProbeGIPass::CreatePipelines() {
     ShaderHandle sdfTraceShader = handles::INVALID_SHADER;
     ShaderHandle finalizeShader = handles::INVALID_SHADER;
     if (isVk) {
-        hzbTraceShader = CompileShader("ScreenProbeTraceHZB", "screen_probe_trace_hzb");
+        hzbTraceShader = CompileFastOrFallback("ScreenProbeTraceHZB", "ScreenProbeTraceHZB_fast", "screen_probe_trace_hzb");
         sdfTraceShader = CompileShader("ScreenProbeTraceSDF", "screen_probe_trace_sdf");
         finalizeShader = CompileFastOrFallback("ScreenProbeTraceFinalize", "ScreenProbeTraceFinalize_fast", "screen_probe_trace_finalize");
         if (spgiFastRequested) {
@@ -1175,8 +1199,21 @@ void ScreenProbeGIPass::CreatePipelines() {
         ComputePipelineDesc pipeDesc{};
         pipeDesc.computeShader = spatialShader;
         pipeDesc.layout = spatial_layout_;
-        pipeDesc.threadGroupSize = {64, 1, 1};
+        pipeDesc.threadGroupSize = spatial_fast_2d_ ? math::u32v3{8, 8, 1} : math::u32v3{64, 1, 1};
         spatial_pipeline_ = device_->CreateComputePipeline(pipeDesc);
+    }
+    if (spatialEdgesShader != handles::INVALID_SHADER && spatialApplyShader != handles::INVALID_SHADER) {
+        ComputePipelineDesc edgeDesc{};
+        edgeDesc.computeShader = spatialEdgesShader;
+        edgeDesc.layout = spatial_layout_;
+        edgeDesc.threadGroupSize = {64, 1, 1};
+        spatial_edges_pipeline_ = device_->CreateComputePipeline(edgeDesc);
+
+        ComputePipelineDesc applyDesc{};
+        applyDesc.computeShader = spatialApplyShader;
+        applyDesc.layout = spatial_layout_;
+        applyDesc.threadGroupSize = {64, 1, 1};
+        spatial_apply_pipeline_ = device_->CreateComputePipeline(applyDesc);
     }
     {
         ComputePipelineDesc pipeDesc{};
@@ -1253,6 +1290,10 @@ void ScreenProbeGIPass::CreatePipelines() {
         {
             DescriptorSetDesc dsDesc{spatial_set_layout_};
             spatial_ds_[i] = device_->CreateDescriptorSet(dsDesc);
+        }
+        {
+            DescriptorSetDesc dsDesc{spatial_set_layout_};
+            spatial_edges_ds_[i] = device_->CreateDescriptorSet(dsDesc);
         }
         {
             DescriptorSetDesc dsDesc{denoise_set_layout_};
@@ -1500,7 +1541,7 @@ void ScreenProbeGIPass::CreateBuffers() {
         temporal_cb_[i] = device_->CreateBuffer(desc);
     }
 
-    // Spatial filter constant buffers (triple-buffered)
+    // Spatial filter constant buffers + 2-edge symmetric visibility buffer (triple-buffered)
     for (int i = 0; i < 3; ++i) {
         BufferDesc desc{};
         desc.size = device_->GetPlatform() == RHIPlatform::Metal ? 32 : 16; // Metal geometry counts tail
@@ -1508,6 +1549,17 @@ void ScreenProbeGIPass::CreateBuffers() {
         desc.usage = GPUMemoryUsage::Dynamic;
         desc.memoryUsage = GPUMemoryUsage::Dynamic;
         spatial_cb_[i] = device_->CreateBuffer(desc);
+
+        if (spatial_edges_pipeline_ != handles::INVALID_PIPELINE && slot_count_ > 0u) {
+            BufferDesc eDesc{};
+            eDesc.size = static_cast<u64>(slot_count_) * sizeof(u32);
+            eDesc.type = BufferType::Structured;
+            eDesc.usage = GPUMemoryUsage::Static;
+            eDesc.memoryUsage = GPUMemoryUsage::Static;
+            eDesc.structured.elementCount = slot_count_;
+            eDesc.structured.elementStride = sizeof(u32);
+            probe_spatial_edges_[i] = device_->CreateBuffer(eDesc);
+        }
     }
 
     // Denoise constant buffers (triple-buffered)
@@ -3219,6 +3271,60 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
                 if (lumencompare::enabled)
                     lumencompare::Output(device_, cmd, "ScreenProbe.spatial", "constants", spatial_cb_[frameIdx], true);
 
+                const bool useTwoPassEdges =
+                    measuredVisibility && splitIsVk &&
+                    spatial_edges_pipeline_ != handles::INVALID_PIPELINE &&
+                    spatial_apply_pipeline_ != handles::INVALID_PIPELINE &&
+                    probe_spatial_edges_[frameIdx] != handles::INVALID_RESOURCE &&
+                    spatial_edges_ds_[frameIdx] != handles::INVALID_DESCRIPTOR_SET;
+                if (useTwoPassEdges) {
+                    // Exact 2-edge symmetric split: each probe traces at most 2 BVH rays (Right/Down),
+                    // then Apply reads symmetric neighbor bits with 0 BVH rays.
+                    DescriptorData edgeParams[] = {
+                        {0, DescriptorType::StorageBuffer, filteredSH},
+                        {1, DescriptorType::StorageBuffer, probe_spatial_edges_[frameIdx]},
+                        {2, DescriptorType::StorageBuffer, probe_positions_buffer_[frameIdx]},
+                        {3, DescriptorType::UniformBuffer, spatial_cb_[frameIdx]},
+                        {4, DescriptorType::StorageBuffer, probe_normals_buffer_[frameIdx] != handles::INVALID_RESOURCE
+                            ? probe_normals_buffer_[frameIdx] : dummy_buffer_},
+                        {5, DescriptorType::StorageBuffer, spatialGeometry[0]},
+                        {6, DescriptorType::StorageBuffer, spatialGeometry[1]},
+                        {7, DescriptorType::StorageBuffer, spatialGeometry[2]},
+                        {8, DescriptorType::StorageBuffer, spatialGeometry[3]},
+                    };
+                    UpdateDescriptorSet(device_, spatial_edges_ds_[frameIdx], edgeParams, 9);
+
+                    cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
+                        AccessFlag::ShaderWrite, AccessFlag::ShaderRead);
+                    cmd->MemoryBarrier(PipelineStage::Host, PipelineStage::ComputeShader,
+                        AccessFlag::HostWrite, AccessFlag::ShaderRead);
+                    cmd->RequireBufferState(probe_spatial_edges_[frameIdx], ResourceState::UnorderedAccess);
+                    cmd->BindComputePipeline(spatial_edges_pipeline_);
+                    const DescriptorSetHandle edgeSets[] = { spatial_edges_ds_[frameIdx] };
+                    cmd->BindDescriptorSets(PipelineBindPoint::Compute, spatial_layout_, 0, 1, edgeSets, 0, nullptr);
+                    cmd->Dispatch((slot_count_ + 63u) / 64u, 1u, 1u);
+
+                    cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
+                        AccessFlag::ShaderWrite, AccessFlag::ShaderRead);
+
+                    DescriptorData applyParams[] = {
+                        {0, DescriptorType::StorageBuffer, filteredSH},
+                        {1, DescriptorType::StorageBuffer, spatialOutput},
+                        {2, DescriptorType::StorageBuffer, probe_positions_buffer_[frameIdx]},
+                        {3, DescriptorType::UniformBuffer, spatial_cb_[frameIdx]},
+                        {4, DescriptorType::StorageBuffer, probe_spatial_edges_[frameIdx]},
+                        {5, DescriptorType::StorageBuffer, spatialGeometry[0]},
+                        {6, DescriptorType::StorageBuffer, spatialGeometry[1]},
+                        {7, DescriptorType::StorageBuffer, spatialGeometry[2]},
+                        {8, DescriptorType::StorageBuffer, spatialGeometry[3]},
+                    };
+                    UpdateDescriptorSet(device_, spatial_ds_[frameIdx], applyParams, 9);
+                    cmd->RequireBufferState(spatialOutput, ResourceState::UnorderedAccess);
+                    cmd->BindComputePipeline(spatial_apply_pipeline_);
+                    const DescriptorSetHandle applySets[] = { spatial_ds_[frameIdx] };
+                    cmd->BindDescriptorSets(PipelineBindPoint::Compute, spatial_layout_, 0, 1, applySets, 0, nullptr);
+                    cmd->Dispatch((slot_count_ + 63u) / 64u, 1u, 1u);
+                } else {
                 DescriptorData params[] = {
                     {0, DescriptorType::StorageBuffer, filteredSH},
                     {1, DescriptorType::StorageBuffer, spatialOutput},
@@ -3247,7 +3353,13 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
                 cmd->BindDescriptorSets(PipelineBindPoint::Compute, spatial_layout_, 0, 1, sets, 0, nullptr);
                 if (!splitIsVk) cmd->SetComputeBytes(3, spatialConstants, spatialConstantSize);
 
-                cmd->Dispatch((slot_count_ + 63) / 64, 1, 1);
+                if (spatial_fast_2d_ && scb.gridW > 0u) {
+                    const u32 gridH = (scb.totalProbes + scb.gridW - 1u) / scb.gridW;
+                    cmd->Dispatch((scb.gridW + 7u) / 8u, (gridH + 7u) / 8u, 1u);
+                } else {
+                    cmd->Dispatch((slot_count_ + 63) / 64, 1, 1);
+                }
+                }
                 filteredSH = spatialOutput;
                 SpgiStageMark(frameIdx, "spatial");
                 if (lumencompare::enabled) lumencompare::Output(device_, cmd, "ScreenProbe.spatial", "SH", spatialOutput, true);

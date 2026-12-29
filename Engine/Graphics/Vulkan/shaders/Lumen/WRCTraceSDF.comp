@@ -91,6 +91,7 @@ bool isInsideCascade(vec3 pos, vec3 origin, vec3 extent) {
 }
 
 #ifdef PRIMAL_SDF_AABB_CLIP
+shared uint s_wrcInSkin;
 // P9C-1: clip ray [0, rayMax] against SDF AABB (single & nested multi-cascade).
 // Handles parallel axes explicitly without division by zero.
 bool clipRayToSdfBox(vec3 o, vec3 d, vec3 bmin, vec3 extent, float rayMax,
@@ -206,7 +207,7 @@ void wrc_trace_sdf() {
     if (tid < 16u) wgSdfAudit[tid] = 0u;
     memoryBarrierShared();
     barrier();
-#else
+#elif !defined(PRIMAL_SDF_AABB_CLIP)
     if (tid >= volume.ProbeMeta.x) return;        // K
 #endif
     bool laneActive = (tid < volume.ProbeMeta.x);
@@ -220,11 +221,25 @@ void wrc_trace_sdf() {
 
     // A2 入几何排除的数据源：lane 0 把探针起点的 SDF 距离写到 hit 缓冲尾部
     //（updateCount*K + group_id 槽），update 端按 skin 阈值置 in-geometry 位。
+#ifdef PRIMAL_SDF_AABB_CLIP
+    if (tid == 0u) {
+        float d0 = sampleBestSDF(probePos);
+        hd.hit_distance[volume.ProbeMeta.w * volume.ProbeMeta.x + group_id] =
+            (d0 >= 1.0e9) ? 1.0e9f : d0;
+        const float wrcSkin = max(volume.SdfVoxelSizes[0].x * 1.5, volume.ProbeOrigin.w * 0.05);
+        s_wrcInSkin = (d0 >= 0.0 && d0 < wrcSkin) ? 1u : 0u;
+    }
+    memoryBarrierShared();
+    barrier();
+    const bool probeInSkin = (s_wrcInSkin != 0u);
+#else
     if (tid == 0u && laneActive) {
         float d0 = sampleBestSDF(probePos);
         hd.hit_distance[volume.ProbeMeta.w * volume.ProbeMeta.x + group_id] =
             (d0 >= 1.0e9) ? 1.0e9f : d0;
     }
+    const bool probeInSkin = false;
+#endif
 
     if (laneActive) {
     vec3 rayDir = wrcSampleDirection(tid, volume.ProbeMeta.x);
@@ -253,7 +268,11 @@ void wrc_trace_sdf() {
     bool cHit[3] = bool[3](false, false, false);
     float cEnter[3] = float[3](0.0, 0.0, 0.0);
     float cExit[3] = float[3](-1.0, -1.0, -1.0);
-    if (cc == 1u) {
+    if (probeInSkin) {
+        // WRCUpdateRadiance zeroes all probes with 0 <= d0 < skin; skip marching & SC lookup.
+        hitDistance = -1.0;
+        skipMarch = true;
+    } else if (cc == 1u) {
         float tEnter = 0.0;
         float tExit = 0.0;
         if (!clipRayToSdfBox(probePos, rayDir, volume.SdfOrigins[0].xyz,

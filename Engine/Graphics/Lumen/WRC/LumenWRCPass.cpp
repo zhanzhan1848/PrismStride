@@ -468,7 +468,19 @@ void LumenWRCPass::CreatePipelines() {
     if (traceShader == handles::INVALID_SHADER) {
         traceShader = Compile("WRCTraceSDF", "wrc_trace_sdf");
     }
-    auto finalizeShader  = Compile("WRCTraceFinalize", "wrc_trace_finalize");
+    const bool wrcFast = [&]() {
+        if (!device_ || (device_->GetPlatform() != rhi::RHIPlatform::Vulkan &&
+                         device_->GetPlatform() != rhi::RHIPlatform::D3D12)) return false;
+        const char* e = std::getenv("PRIMAL_WRC_FAST");
+        return !(e && std::strcmp(e, "0") == 0);
+    }();
+    ShaderHandle finalizeShader = handles::INVALID_SHADER;
+    if (wrcFast) {
+        finalizeShader = Compile("WRCTraceFinalize_fast", "wrc_trace_finalize");
+    }
+    if (finalizeShader == handles::INVALID_SHADER) {
+        finalizeShader = Compile("WRCTraceFinalize", "wrc_trace_finalize");
+    }
     auto updateShader    = Compile("WRCUpdateRadiance", "wrc_update_radiance");
     auto prefilterShader = Compile("WRCPrefilterIrradiance", "wrc_prefilter_irradiance");
 

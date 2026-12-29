@@ -529,7 +529,21 @@ void spgiStatRecord(uint probeIdx, uint branch, vec3 radiance, float cosTheta) {
     atomicAdd(spgi_stats[branch][bucket].w, cosQ);
 }
 
+#ifdef PRIMAL_SPGI_FAST
+shared uint s_scGridHdr[12];
+#endif
+
 void screen_probe_trace_finalize() {
+#ifdef PRIMAL_SPGI_FAST
+    // Cooperatively preload uniform SC grid header once per 64-lane workgroup
+    // before any early return so every lane reaches the barrier safely.
+    if (gl_LocalInvocationID.x < 12u) {
+        s_scGridHdr[gl_LocalInvocationID.x] =
+            (global.surface_cache_params.z > 0.5) ? scgo.sc_grid_offsets[gl_LocalInvocationID.x] : 0u;
+    }
+    memoryBarrierShared();
+    barrier();
+#endif
     uint global_id = gl_GlobalInvocationID.x;
     uint gridW = uint(global.grid_params.x);
     uint gridH = uint(global.grid_params.y);
@@ -688,9 +702,15 @@ void screen_probe_trace_finalize() {
         // Validate against captured geometry and choose the closest matching
         // surface, rather than the first card in the spatial bucket.
         if (global.surface_cache_params.z > 0.5 && (textureSize(surface_cache_depth, 0) == textureSize(surface_cache_lighting, 0))) {
+#ifdef PRIMAL_SPGI_FAST
+            uvec4 gh0 = uvec4(s_scGridHdr[0], s_scGridHdr[1], s_scGridHdr[2], s_scGridHdr[3]);
+            uvec4 gh1 = uvec4(s_scGridHdr[4], s_scGridHdr[5], s_scGridHdr[6], s_scGridHdr[7]);
+            uvec4 gh2 = uvec4(s_scGridHdr[8], s_scGridHdr[9], s_scGridHdr[10], s_scGridHdr[11]);
+#else
             uvec4 gh0 = uvec4(scgo.sc_grid_offsets[0], scgo.sc_grid_offsets[1], scgo.sc_grid_offsets[2], scgo.sc_grid_offsets[3]);
             uvec4 gh1 = uvec4(scgo.sc_grid_offsets[4], scgo.sc_grid_offsets[5], scgo.sc_grid_offsets[6], scgo.sc_grid_offsets[7]);
             uvec4 gh2 = uvec4(scgo.sc_grid_offsets[8], scgo.sc_grid_offsets[9], scgo.sc_grid_offsets[10], scgo.sc_grid_offsets[11]);
+#endif
             SCGridParams gp = scGridDecode(gh0, gh1, gh2);
             uint cell = scGridCellIndex(gp, hitPos);
             // C (plan §三.C): unified query contract (shared helper) — adds
@@ -708,29 +728,19 @@ void screen_probe_trace_finalize() {
             if (ownerRetry || cell != 0xFFFFFFFFu) {
                 uint begin = ownerRetry?cardLookup.data[zeroOwner*12u+10u]:scgo.sc_grid_offsets[16u + cell];
                 uint end = ownerRetry?cardLookup.data[zeroOwner*12u+11u]:scgo.sc_grid_offsets[17u + cell];
+                const vec3 hintForQuery = (faceGate < 0.0) ? vec3(0.0)
+                                        : hitNormalHint * (0.5 / max(faceGate, 1e-3));
+                const bool hintSoft = global.tier_counts.z > 0.5;
+                const float queryTol = max(0.15, global.sdf_voxel_sizes[0].x * 1.25);
+                const float queryPad = min(queryTol, 0.45);
                 for (uint gi = begin; gi < end; ++gi) {
                     uint ci = ownerRetry?gi:scgc.sc_grid_cards[gi];
                     vec3 candidate; float key;
-                // 门阈值经 hint 缩放实现（SurfaceCacheData 的硬编码门
-                // 是 n_true·hint < 0.5 拒绝）：k=0.5/T 使有效阈值=T。
-                // T<0 → 零向量（门关）。[①治理] hint 错位软键惩罚：
-                // tier_counts.z>0.5 时放行错位候选（key 加罚、码 7 计数），
-                // 否则回旧硬拒绝语义（PRIMAL_SPGI_HINT_SOFT 默认关——
-                // 软罚放大 found 3× 后与 SC↔probe 双稳态边界相互作用，
-                // 780 帧间歇发散，见完工文档；单变量重开验证后再定默认）。
-                vec3 hintForQuery = (faceGate < 0.0) ? vec3(0.0)
-                                    : hitNormalHint * (0.5 / max(faceGate, 1e-3));
-                const bool hintSoft = global.tier_counts.z > 0.5;
                     uint scReject = 0u;
                     SPGI_FAIL_STAT_ADD(0, 1u);
                     ++evalCount;
                     SurfaceCacheCard queryCard = cards.data[ci];
                     if(zeroAttempt>=1u && queryCard.mesh_instance_id!=zeroOwner)continue;
-                    const float queryTol = max(0.15, global.sdf_voxel_sizes[0].x * 1.25);
-                    // Expand only the UV discovery domain.  The shared query
-                    // still requires captured-depth along/perp agreement, so
-                    // a clamped edge texel cannot validate unrelated geometry.
-                    const float queryPad = min(queryTol, 0.45);
 
                     vec3 queryFacing = -rayDir;
                     float backsideTransport = 1.0;
@@ -751,7 +761,18 @@ void screen_probe_trace_finalize() {
                             transmissiveBackface = (transportBits & 0x80u) != 0u &&
                                                    backsideTransport > (1.0 / 255.0);
                         }
-                        if (transmissiveBackface) queryFacing = rayDir;
+                        if (transmissiveBackface) {
+                            queryFacing = rayDir;
+                        }
+#ifdef PRIMAL_SPGI_FAST
+                        else if (auditCardSlot == 0xFFFFFFFFu) {
+                            // Opaque back-facing card: scQueryCardCandidateDbg rejects with code 2.
+                            SPGI_FAIL_STAT_ADD(2, 1u);
+                            anyOrient = true;
+                            ++auditOrient;
+                            continue;
+                        }
+#endif
                     }
 
                     bool candidateAccepted=scQueryCardCandidateDbg(queryCard,hitPos,queryFacing,queryTol,queryPad,surface_cache_depth,surface_cache_lighting,hintForQuery,candidate,key,scReject);
@@ -1060,6 +1081,19 @@ void screen_probe_trace_finalize() {
                 vec3 acc = vec3(0.0);
                 float wsum = 0.0;
                 float unoccludedWsum = 0.0;
+#ifdef PRIMAL_SPGI_FAST
+                // Hoist SH basis (depends only on rayDir) out of the 8-corner loop.
+                const float shDx = rayDir.x, shDy = rayDir.y, shDz = rayDir.z;
+                const float shB0 =  0.282095;
+                const float shB1 = -0.488603 * shDy;
+                const float shB2 =  0.488603 * shDz;
+                const float shB3 = -0.488603 * shDx;
+                const float shB4 =  1.092548 * shDy * shDx;
+                const float shB5 = -1.092548 * shDy * shDz;
+                const float shB6 =  0.315392 * (3.0 * shDz * shDz - 1.0);
+                const float shB7 = -1.092548 * shDx * shDz;
+                const float shB8 =  0.546274 * (shDx * shDx - shDy * shDy);
+#endif
                 for (int z = 0; z < 2; ++z)
                 for (int y = 0; y < 2; ++y)
                 for (int x = 0; x < 2; ++x) {
@@ -1116,7 +1150,19 @@ void screen_probe_trace_finalize() {
                         }
                         w *= visibility;
                     }
-
+#ifdef PRIMAL_SPGI_FAST
+                    // Skip 9-vec4 SH SSBO loads when occluded/invalid corner contributes zero weight.
+                    if (w <= 0.0 && auditCardSlot == 0xFFFFFFFFu) continue;
+                    vec3 irr = ddgiIrr.ddgi_irradiance_vec4[pidx * 9u + 0u].xyz * shB0
+                             + ddgiIrr.ddgi_irradiance_vec4[pidx * 9u + 1u].xyz * shB1
+                             + ddgiIrr.ddgi_irradiance_vec4[pidx * 9u + 2u].xyz * shB2
+                             + ddgiIrr.ddgi_irradiance_vec4[pidx * 9u + 3u].xyz * shB3
+                             + ddgiIrr.ddgi_irradiance_vec4[pidx * 9u + 4u].xyz * shB4
+                             + ddgiIrr.ddgi_irradiance_vec4[pidx * 9u + 5u].xyz * shB5
+                             + ddgiIrr.ddgi_irradiance_vec4[pidx * 9u + 6u].xyz * shB6
+                             + ddgiIrr.ddgi_irradiance_vec4[pidx * 9u + 7u].xyz * shB7
+                             + ddgiIrr.ddgi_irradiance_vec4[pidx * 9u + 8u].xyz * shB8;
+#else
                     // Full L0-L2 evaluation, canonical basis (matches
                     // DDGIUpdateIrradiance's projection).
                     vec3 sh0v = ddgiIrr.ddgi_irradiance_vec4[pidx * 9u + 0u].xyz;
@@ -1138,6 +1184,7 @@ void screen_probe_trace_finalize() {
                              + sh6v * ( 0.315392 * (3.0 * dz * dz - 1.0))
                              + sh7v * (-1.092548 * dx * dz)
                              + sh8v * ( 0.546274 * (dx * dx - dy * dy));
+#endif
                     if (measuredVisibility && (any(isnan(irr)) || any(isinf(irr)))) continue;
                     if (global.hint_params.w > 0.5 && auditCardSlot != 0xFFFFFFFFu)
                         audit_ddgi[auditCardSlot][uint(z * 4 + y * 2 + x)][2].z =

@@ -273,10 +273,55 @@ SDFTraceResult traceSDFStepScale(vec3 origin, vec3 direction, float maxDist,
     result.distance = 0.0;
     outSteps = 0u;
     outSamples = 0u;
-    vec3 pos = origin;
-    float remaining = maxDist;
     float hitThreshold = global.sdf_voxel_sizes[0].x * 0.5;
     float minStep = global.sdf_voxel_sizes[0].x * 0.25;
+#ifdef PRIMAL_SDF_HW_LINEAR
+    if (uint(global.sdf_resolutions.w) == 1u) {
+        vec3 bmin = global.sdf_origins[0].xyz;
+        vec3 ext = global.sdf_extents[0].xyz;
+        vec3 bmax = bmin + ext;
+        float t0 = 0.0;
+        float t1 = maxDist;
+        bool valid = true;
+        for (int a = 0; a < 3; ++a) {
+            if (abs(direction[a]) < 1.0e-12) {
+                if (origin[a] < bmin[a] || origin[a] >= bmax[a]) { valid = false; break; }
+            } else {
+                float invD = 1.0 / direction[a];
+                float a0 = (bmin[a] - origin[a]) * invD;
+                float a1 = (bmax[a] - origin[a]) * invD;
+                t0 = max(t0, min(a0, a1));
+                t1 = min(t1, max(a0, a1));
+                if (t0 > t1) { valid = false; break; }
+            }
+        }
+        if (!valid) return result;
+        vec3 invExt = 1.0 / ext;
+        float t = (t0 > 0.0) ? (t0 + 1.0e-4) : 0.0;
+        for (uint step = 0u; step < LUMEN_MAX_SDF_STEPS; ++step) {
+            if (t > t1) break;
+            ++outSteps;
+            ++outSamples;
+            vec3 pos = origin + direction * t;
+            vec3 uvw = (pos - bmin) * invExt;
+            float d = textureLod(sampler3D(sdf0, sdf_linear_sampler), uvw, 0.0).r;
+            if (d < hitThreshold) {
+                result.hit = true;
+                result.position = pos;
+                result.distance = t;
+                return result;
+            }
+            float advance = (d > hitThreshold * 4.0) ? (d * stepScale) : max(d, minStep);
+            if (t + advance > maxDist) break;
+            t += advance;
+        }
+        result.position = origin + direction * t;
+        result.distance = t;
+        return result;
+    }
+#endif
+    vec3 pos = origin;
+    float remaining = maxDist;
     for (uint step = 0u; step < LUMEN_MAX_SDF_STEPS; ++step) {
         ++outSteps;
         ++outSamples;

@@ -1,3 +1,4 @@
+// Vulkan reference: Lumen/ScreenProbeGather.comp (screen_probe_gather).
 static const uint3 gl_WorkGroupSize = uint3(8u, 8u, 1u);
 
 cbuffer GlobalBlock : register(b5, space0)
@@ -236,7 +237,7 @@ void comp_main()
     float2 ndc = float2((pixelUV.x * 2.0f) - 1.0f, 1.0f - (pixelUV.y * 2.0f));
     float4 receiverH = mul(float4(ndc, depth, 1.0f), global_inv_view_projection);
     float3 receiverPos = receiverH.xyz / receiverH.w.xxx;
-    float4 footprintH = mul(float4(ndc + float2((2.0f * downsample) / float(renderW), 0.0f), depth, 1.0f), global_inv_view_projection);
+    float4 footprintH = receiverH + (global_inv_view_projection[0] * ((2.0f * downsample) * invRes.x));
     float planeSigma = max(0.0199999995529651641845703125f, distance(receiverPos, footprintH.xyz / footprintH.w.xxx) * 0.25f);
     float2 probeCoord = ((float2(tid) + 0.5f.xx) / downsample.xx) - 0.5f.xx;
     int2 baseProbe = int2(floor(probeCoord));
@@ -250,6 +251,9 @@ void comp_main()
     {
         float inv2PlaneSigma2 = (-0.5f) / (planeSigma * planeSigma);
         int2 baseRel = (baseProbe - int2(1, 1)) - wgTileOrigin;
+        float shB1 = (-1.02332770824432373046875f) * surfaceNormal.y;
+        float shB2 = 1.02332770824432373046875f * surfaceNormal.z;
+        float shB3 = (-1.02332770824432373046875f) * surfaceNormal.x;
         for (int dy = 0; dy < 4; dy++)
         {
             int py = (baseProbe.y - 1) + dy;
@@ -289,24 +293,16 @@ void comp_main()
                     continue;
                 }
                 float3 surfaceDelta = posData_1.xyz - receiverPos;
-                float planeDistance = abs(dot(surfaceDelta, surfaceNormal));
-                float geometryWeight = exp((planeDistance * planeDistance) * inv2PlaneSigma2);
-                if (geometryWeight < 9.9999997473787516355514526367188e-06f)
+                float planeDistance = dot(surfaceDelta, surfaceNormal);
+                float expArg = (planeDistance * planeDistance) * inv2PlaneSigma2;
+                if (expArg < (-11.51292514801025390625f))
                 {
                     continue;
                 }
-                float3 param_2 = sh0Data.xyz;
-                float3 param_3 = sGatherSH1[sIdx].xyz;
-                float3 param_4 = sGatherSH2[sIdx].xyz;
-                float3 param_5 = sGatherSH3[sIdx].xyz;
-                float3 param_6 = surfaceNormal;
-                float3 irr = evalSHIrradiance(param_2, param_3, param_4, param_5, param_6);
+                float geometryWeight = exp(expArg);
+                float3 irr = (((sh0Data.xyz * 0.88622760772705078125f) + (sGatherSH1[sIdx].xyz * shB1)) + (sGatherSH2[sIdx].xyz * shB2)) + (sGatherSH3[sIdx].xyz * shB3);
                 irr = max(irr, 0.0f.xxx);
                 float sh0w = sh0Data.w;
-                float baseWeight = (spatialWeight * geometryWeight) * sh0w;
-                fallbackIrradianceSum += (irr * baseWeight);
-                fallbackConfidenceOut += (sh0w * baseWeight);
-                fallbackWeightSum += baseWeight;
                 float normalWeight = 1.0f;
                 float4 probeNormData = sGatherNorm[sIdx];
                 if (probeNormData.w > 0.0f)
@@ -314,7 +310,7 @@ void comp_main()
                     float nDot = dot(surfaceNormal, probeNormData.xyz);
                     normalWeight = lerp(0.1500000059604644775390625f, 1.0f, smoothstep(-0.25f, 0.800000011920928955078125f, nDot));
                 }
-                float w = baseWeight * normalWeight;
+                float w = ((spatialWeight * geometryWeight) * sh0w) * normalWeight;
                 irradianceSum += (irr * w);
                 confidenceOut += (sh0w * w);
                 weightSum += w;
@@ -332,35 +328,35 @@ void comp_main()
             {
                 continue;
             }
-            bool _872 = npc.x < 0;
-            bool _879;
-            if (!_872)
+            bool _868 = npc.x < 0;
+            bool _875;
+            if (!_868)
             {
-                _879 = npc.y < 0;
+                _875 = npc.y < 0;
             }
             else
             {
-                _879 = _872;
+                _875 = _868;
             }
-            bool _888;
-            if (!_879)
+            bool _884;
+            if (!_875)
             {
-                _888 = npc.x >= int(gridW);
+                _884 = npc.x >= int(gridW);
             }
             else
             {
-                _888 = _879;
+                _884 = _875;
             }
-            bool _897;
-            if (!_888)
+            bool _893;
+            if (!_884)
             {
-                _897 = npc.y >= int(gridH);
+                _893 = npc.y >= int(gridH);
             }
             else
             {
-                _897 = _888;
+                _893 = _884;
             }
-            if (_897)
+            if (_893)
             {
                 continue;
             }
@@ -408,17 +404,17 @@ void comp_main()
             float3 sh1 = asfloat(probeSH.Load4((shBase_1 + 1u) * 16 + 0)).xyz;
             float3 sh2 = asfloat(probeSH.Load4((shBase_1 + 2u) * 16 + 0)).xyz;
             float3 sh3 = asfloat(probeSH.Load4((shBase_1 + 3u) * 16 + 0)).xyz;
-            float3 param_7 = sh0_1;
-            float3 param_8 = sh1;
-            float3 param_9 = sh2;
-            float3 param_10 = sh3;
-            float3 param_11 = surfaceNormal;
-            float3 irr_1 = evalSHIrradiance(param_7, param_8, param_9, param_10, param_11);
+            float3 param_2 = sh0_1;
+            float3 param_3 = sh1;
+            float3 param_4 = sh2;
+            float3 param_5 = sh3;
+            float3 param_6 = surfaceNormal;
+            float3 irr_1 = evalSHIrradiance(param_2, param_3, param_4, param_5, param_6);
             irr_1 = max(irr_1, 0.0f.xxx);
-            float baseWeight_1 = (spatialWeight_1 * geometryWeight_2) * sh0w_1;
-            fallbackIrradianceSum += (irr_1 * baseWeight_1);
-            fallbackConfidenceOut += (sh0w_1 * baseWeight_1);
-            fallbackWeightSum += baseWeight_1;
+            float baseWeight = (spatialWeight_1 * geometryWeight_2) * sh0w_1;
+            fallbackIrradianceSum += (irr_1 * baseWeight);
+            fallbackConfidenceOut += (sh0w_1 * baseWeight);
+            fallbackWeightSum += baseWeight;
             float normalWeight_1 = 1.0f;
             float4 probeNormData_1 = asfloat(probeNormals.Load4(probeIdx_1 * 16 + 0));
             if (probeNormData_1.w > 0.0f)
@@ -427,7 +423,7 @@ void comp_main()
                 float nDot_1 = dot(surfaceNormal, probeN);
                 normalWeight_1 = lerp(0.1500000059604644775390625f, 1.0f, smoothstep(-0.25f, 0.800000011920928955078125f, nDot_1));
             }
-            float w_1 = baseWeight_1 * normalWeight_1;
+            float w_1 = baseWeight * normalWeight_1;
             irradianceSum += (irr_1 * w_1);
             confidenceOut += (sh0w_1 * w_1);
             weightSum += w_1;

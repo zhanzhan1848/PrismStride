@@ -118,6 +118,128 @@ void ssao_trace() {
     float bias = 0.005 * abs(view_pos.z);
     vec3 biased_pos = view_pos + normal_vs * bias;
 
+#ifdef PRIMAL_SSAO_FAST
+    // View ray is exact negation of view_dir (avoids redundant normalize)
+    vec3 view_ray = -view_dir;
+    float noise = InterleavedGradientNoise(pixel_pos, 0u);
+    float visibility = 0.0;
+
+    float step_size = min(params.radius / max(abs(view_pos.z), 0.01), 0.2);
+    float invRadiusSq = 1.0 / (params.radius * params.radius);
+    float invSamples = 1.0 / float(params.sample_count);
+    float invDirs = 1.0 / float(params.direction_count);
+    float sliceAngleStep = PI_VAL * invDirs;
+    vec2 full_max = full_size - 1.0;
+
+    // Fast perspective view-position reconstruction (falls back to full mat4 for oblique matrices)
+    vec4 ip0 = gd.invProjection[0];
+    vec4 ip1 = gd.invProjection[1];
+    vec4 ip2 = gd.invProjection[2];
+    vec4 ip3 = gd.invProjection[3];
+    bool simplePersp = (ip0.y == 0.0 && ip0.z == 0.0 && ip0.w == 0.0 &&
+                        ip1.x == 0.0 && ip1.z == 0.0 && ip1.w == 0.0 &&
+                        ip2.x == 0.0 && ip2.y == 0.0);
+
+    for (uint slice = 0u; slice < params.direction_count; ++slice) {
+        float slice_angle = (float(slice) + noise) * sliceAngleStep;
+        vec2 slice_dir = vec2(cos(slice_angle), sin(slice_angle));
+        vec2 slice_step = slice_dir * step_size;
+
+        float horizon_pos = -1.0;
+        float horizon_neg = -1.0;
+
+        for (uint step = 1u; step <= params.sample_count; ++step) {
+            float jitter = hashStep(pixel_pos, slice, step);
+            float t = (float(step) - 0.5 + jitter) * invSamples;
+            vec2 offset_uv = slice_step * t;
+
+            // --- March positive direction ---
+            {
+                vec2 sample_uv = uv + offset_uv;
+                if (sample_uv.x > 0.0 && sample_uv.x < 1.0 &&
+                    sample_uv.y > 0.0 && sample_uv.y < 1.0) {
+                    ivec2 sp = ivec2(clamp(sample_uv * full_size, vec2(0.0), full_max));
+                    float sd = texelFetch(gbuffer_depth, sp, 0).r;
+                    if (sd < 1.0) {
+                        vec3 sv;
+                        if (simplePersp) {
+                            vec2 ndc = vec2(sample_uv.x * 2.0 - 1.0, 1.0 - sample_uv.y * 2.0);
+                            float invW = 1.0 / (ip2.w * sd + ip3.w);
+                            sv = vec3((ip0.x * ndc.x + ip3.x) * invW,
+                                      (ip1.y * ndc.y + ip3.y) * invW,
+                                     -(ip2.z * sd + ip3.z) * invW);
+                        } else {
+                            sv = ReconstructViewPosAO(sample_uv, sd);
+                        }
+                        vec3 delta = sv - biased_pos;
+                        float lenSq = dot(delta, delta);
+                        if (lenSq > 1e-6) {
+                            float invLen = inversesqrt(lenSq);
+                            float falloff = 1.0 - clamp(lenSq * invRadiusSq, 0.0, 1.0);
+                            float thickness_w = (sd < depth_ndc)
+                                ? clamp(1.0 - (depth_ndc - sd) * 30.0, 0.0, 1.0) : 1.0;
+                            float cos_a = dot(delta, view_dir) * invLen;
+                            float weighted = mix(-1.0, cos_a, falloff * thickness_w);
+                            horizon_pos = max(horizon_pos, weighted);
+                        }
+                    }
+                }
+            }
+
+            // --- March negative direction ---
+            {
+                vec2 sample_uv = uv - offset_uv;
+                if (sample_uv.x > 0.0 && sample_uv.x < 1.0 &&
+                    sample_uv.y > 0.0 && sample_uv.y < 1.0) {
+                    ivec2 sp = ivec2(clamp(sample_uv * full_size, vec2(0.0), full_max));
+                    float sd = texelFetch(gbuffer_depth, sp, 0).r;
+                    if (sd < 1.0) {
+                        vec3 sv;
+                        if (simplePersp) {
+                            vec2 ndc = vec2(sample_uv.x * 2.0 - 1.0, 1.0 - sample_uv.y * 2.0);
+                            float invW = 1.0 / (ip2.w * sd + ip3.w);
+                            sv = vec3((ip0.x * ndc.x + ip3.x) * invW,
+                                      (ip1.y * ndc.y + ip3.y) * invW,
+                                     -(ip2.z * sd + ip3.z) * invW);
+                        } else {
+                            sv = ReconstructViewPosAO(sample_uv, sd);
+                        }
+                        vec3 delta = sv - biased_pos;
+                        float lenSq = dot(delta, delta);
+                        if (lenSq > 1e-6) {
+                            float invLen = inversesqrt(lenSq);
+                            float falloff = 1.0 - clamp(lenSq * invRadiusSq, 0.0, 1.0);
+                            float thickness_w = (sd < depth_ndc)
+                                ? clamp(1.0 - (depth_ndc - sd) * 30.0, 0.0, 1.0) : 1.0;
+                            float cos_a = dot(delta, view_dir) * invLen;
+                            float weighted = mix(-1.0, cos_a, falloff * thickness_w);
+                            horizon_neg = max(horizon_neg, weighted);
+                        }
+                    }
+                }
+            }
+        }
+
+        vec3 slice_3d = vec3(slice_dir.x, slice_dir.y, 0.0);
+        vec3 slice_normal = normalize(cross(view_ray, slice_3d));
+        vec3 proj = normal_vs - slice_normal * dot(normal_vs, slice_normal);
+        float plSq = dot(proj, proj);
+        proj = (plSq > 1e-6) ? (proj * inversesqrt(plSq)) : view_dir;
+        float n_cos = dot(proj, view_dir);
+        float h1 = clamp(horizon_pos - n_cos, -1.0, 1.0);
+        float h2 = clamp(horizon_neg - n_cos, -1.0, 1.0);
+        // Eberly polynomial fastAcos (max error < 6.8e-5 rad): replaces 12 acos()/px.
+        float a1 = abs(h1);
+        float acos1 = (((-0.0187293 * a1 + 0.0742610) * a1 - 0.2121144) * a1 + 1.5707288) * sqrt(max(1.0 - a1, 0.0));
+        acos1 = (h1 < 0.0) ? (PI_VAL - acos1) : acos1;
+        float a2 = abs(h2);
+        float acos2 = (((-0.0187293 * a2 + 0.0742610) * a2 - 0.2121144) * a2 + 1.5707288) * sqrt(max(1.0 - a2, 0.0));
+        acos2 = (h2 < 0.0) ? (PI_VAL - acos2) : acos2;
+        visibility += 0.25 * (-h2 * sqrt(max(1.0 - h2 * h2, 0.0)) + acos2)
+                    + 0.25 * ( h1 * sqrt(max(1.0 - h1 * h1, 0.0)) + acos1);
+    }
+    float ao = clamp(visibility * invDirs, 0.0, 1.0);
+#else
     // View ray: camera -> pixel (for slice plane cross product)
     vec3 view_ray = normalize(view_pos);
 
@@ -216,6 +338,7 @@ void ssao_trace() {
     }
 
     float ao = clamp(visibility / float(params.direction_count), 0.0, 1.0);
+#endif
     ao = pow(ao, params.power);
     // AO floor: even deepest corners retain faint bounce light, prevent dead black
     ao = max(ao, 0.1);

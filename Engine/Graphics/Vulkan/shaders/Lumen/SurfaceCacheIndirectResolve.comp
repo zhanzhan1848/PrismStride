@@ -27,6 +27,8 @@
 
 #ifdef SC_BOUNDARY_RADIOSITY_PROOF
 layout(local_size_x=64) in;
+#elif defined(SC_RAY_PARALLEL_RESOLVE)
+layout(local_size_x = 32, local_size_y = 2, local_size_z = 1) in;
 #else
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 #endif
@@ -506,8 +508,285 @@ void recordP1Tile(uint probe, uint currentRays, uint measurements, uint flags,
 #endif
 
 #ifndef SC_BOUNDARY_RADIOSITY_PROOF
+#if defined(SC_RAY_PARALLEL_RESOLVE) && defined(PRIMAL_SC_FAST_RESOLVE) && !defined(SC_GEOMETRY_FIRST)
+shared uint  s_scResHdr[12];
+shared vec3  s_rpRad[2][32];
+shared uvec2 s_rpCnt[2][32];
+shared vec4  s_rpMeta[2];     // xy=enc_n, z=centerDepth, w=tileWasValid(0/1)
+shared vec3  s_rpNormal[2];
+shared vec3  s_rpTan[2];
+shared vec3  s_rpBitan[2];
+
 void surface_cache_indirect_resolve()
 {
+    const uint lane = gl_LocalInvocationID.x;  // 0..31
+    const uint sub  = gl_LocalInvocationID.y;  // 0..1
+    const uint resTid = sub * 32u + lane;
+    if (resTid < 12u) {
+        s_scResHdr[resTid] = (scgo.sc_grid_offsets.length() >= 16) ? scgo.sc_grid_offsets[resTid] : 0u;
+    }
+
+    const uint tile_size = irp.params.tile_size;
+    const uint tiles_x = (tile_size > 0u) ? (irp.params.sc_params.atlas_size / tile_size) : 0u;
+    const uint totalTiles = tiles_x * tiles_x;
+    const uint stride = max(irp.params.refresh_stride, 1u);
+    const uint phase = (stride > 1u) ? irp.params.refresh_phase : 0u;
+    const uint wgLinear = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    const uint groupIdx = wgLinear * 2u + sub;
+    const uint baseTile = groupIdx * stride;
+    const uint probe_idx = baseTile + phase;
+    const bool inRange = (tiles_x > 0u) && (probe_idx < totalTiles);
+
+    if (lane == 0u) {
+        if (inRange) {
+            uint px = probe_idx % tiles_x;
+            uint py = probe_idx / tiles_x;
+            uvec2 centerTexel = uvec2(px * tile_size, py * tile_size) + uvec2(tile_size / 2u);
+            float cd = texelFetch(depth_atlas, ivec2(centerTexel), 0).r;
+            vec2 en = texelFetch(normal_atlas, ivec2(centerTexel), 0).rg;
+            vec3 pn = octDecode(en);
+            vec3 tup = abs(pn.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+            vec3 ttan = normalize(cross(tup, pn));
+            vec3 tbit = cross(pn, ttan);
+            uint tvW = probe_idx >> 5u;
+            uint tvB = 1u << (probe_idx & 31u);
+            bool wasV = (atomicOr(tile_valid.data[tvW], 0u) & tvB) != 0u;
+            s_rpMeta[sub] = vec4(en, cd, wasV ? 1.0 : 0.0);
+            s_rpNormal[sub] = pn;
+            s_rpTan[sub] = ttan;
+            s_rpBitan[sub] = tbit;
+        } else {
+            s_rpMeta[sub] = vec4(0.0);
+            s_rpNormal[sub] = vec3(0.0, 1.0, 0.0);
+            s_rpTan[sub] = vec3(1.0, 0.0, 0.0);
+            s_rpBitan[sub] = vec3(0.0, 0.0, 1.0);
+        }
+    }
+    memoryBarrierShared();
+    barrier();
+
+    const uint rays = irp.params.rays_per_probe;
+    const float centerDepth = s_rpMeta[sub].z;
+    const bool activeTrace = inRange && (centerDepth > 0.0) && !isinf(centerDepth);
+
+    vec3 laneRad = vec3(0.0);
+    uint laneCur = 0u;
+    uint laneMeas = 0u;
+
+    if (activeTrace) {
+        const SCGridParams scGrid = (scgo.sc_grid_offsets.length() >= 16)
+            ? scGridDecode(
+                uvec4(s_scResHdr[0], s_scResHdr[1], s_scResHdr[2], s_scResHdr[3]),
+                uvec4(s_scResHdr[4], s_scResHdr[5], s_scResHdr[6], s_scResHdr[7]),
+                uvec4(s_scResHdr[8], s_scResHdr[9], s_scResHdr[10], s_scResHdr[11]))
+            : SCGridParams(vec3(0.0), vec3(0.0), uvec3(0u), 1.0, 0u);
+        const vec3 probe_normal = s_rpNormal[sub];
+        const vec3 tileTangent = s_rpTan[sub];
+        const vec3 tileBitangent = s_rpBitan[sub];
+        const bool ptOn = irp.params.page_table_enabled != 0u;
+        const uint ptPage = max(irp.params.sc_params.page_size, 1u);
+        const float hitBand = max(irp.params.hit_band, 0.15);
+
+        for (uint r = lane; r < rays; r += 32u) {
+            uint hit_idx = probe_idx * rays + r;
+            vec3 hit_pos = ray_hits.data[hit_idx].hit_position_dist.xyz;
+            uint hit_identity = ray_hits.data[hit_idx].hit_type_pad.x;
+            uint hit_type = hit_identity & 7u;
+            if (hit_type >= 4u) continue;
+            ++laneCur;
+            if (hit_type == 3u) {
+                ++laneMeas;
+                continue;
+            }
+            vec2 xi = scTileRayXi(probe_idx, r, irp.params.frame_index);
+            float r1 = xi.x;
+            float r2 = xi.y * 2.0 * 3.14159265;
+            float sin_t = sqrt(r1);
+            float cos_t = sqrt(1.0 - r1);
+            vec3 local_dir = vec3(cos_t * cos(r2), cos_t * sin(r2), sin_t);
+            vec3 tileRayDir = normalize(tileTangent * local_dir.x + tileBitangent * local_dir.y + probe_normal * local_dir.z);
+
+            vec3 radiance = vec3(0.0);
+            if (hit_type == 0u || hit_type == 1u) {
+                bool found = false;
+                float bestKey = 1e30;
+                if (scGrid.card_count > 0u) {
+                    uint cell = scGridCellIndex(scGrid, hit_pos);
+                    if (cell != 0xFFFFFFFFu) {
+                        uint gBegin = scgo.sc_grid_offsets[16u + cell];
+                        uint gEnd   = scgo.sc_grid_offsets[17u + cell];
+                        for (uint gi = gBegin; gi < gEnd; ++gi) {
+                            uint ci = scgc.sc_grid_cards[gi];
+                            if (ci >= irp.params.card_count) continue;
+                            SurfaceCacheCard rawCard = cards.data[ci];
+                            if (dot(scCardFaceNormal(rawCard), -tileRayDir) >= 0.0) continue;
+                            SurfaceCacheCard card = ptOn
+                                ? scResolveCardOrigin(rawCard, true, pageTable.card_page_table[ci], ptPage)
+                                : rawCard;
+                            vec3 cand; float key;
+                            if (scQueryCardCandidate(card, hit_pos, -tileRayDir,
+                                                     hitBand, depth_atlas, prev_lighting,
+                                                     vec3(0.0), cand, key)) {
+                                if (key < bestKey) { bestKey = key; radiance = cand; found = true; }
+                            }
+                        }
+                    }
+                } else {
+                    for (uint li = 0u; li < irp.params.lookup_count && !found; ++li) {
+                        vec3 mn = lookups.data[li].aabb_min.xyz;
+                        vec3 mx = lookups.data[li].aabb_max.xyz;
+                        if (hit_pos.x < mn.x || hit_pos.x > mx.x ||
+                            hit_pos.y < mn.y || hit_pos.y > mx.y ||
+                            hit_pos.z < mn.z || hit_pos.z > mx.z) continue;
+                        for (uint ci = lookups.data[li].card_start;
+                             ci < lookups.data[li].card_start + lookups.data[li].card_count; ++ci) {
+                            SurfaceCacheCard rawCard = cards.data[ci];
+                            if (dot(scCardFaceNormal(rawCard), -tileRayDir) >= 0.0) continue;
+                            SurfaceCacheCard card = ptOn
+                                ? scResolveCardOrigin(rawCard, true, pageTable.card_page_table[ci], ptPage)
+                                : rawCard;
+                            vec3 cand; float key;
+                            if (scQueryCardCandidate(card, hit_pos, -tileRayDir,
+                                                     hitBand, depth_atlas, prev_lighting,
+                                                     vec3(0.0), cand, key)) {
+                                if (key < bestKey) { bestKey = key; radiance = cand; found = true; }
+                            }
+                        }
+                    }
+                }
+                if (!found) continue;
+            } else {
+                if (irp.params.tile_sky_color.w > 0.5) {
+                    radiance = EvaluateSkyBase(tileRayDir) * irp.params.tile_sky_color.xyz;
+                } else {
+                    radiance = irp.params.tile_sky_color.rgb;
+                }
+            }
+            laneRad += radiance;
+            ++laneMeas;
+        }
+    }
+
+    s_rpRad[sub][lane] = laneRad;
+    s_rpCnt[sub][lane] = uvec2(laneCur, laneMeas);
+    memoryBarrierShared();
+    barrier();
+
+    // 5-step parallel tree reduction across the 32 ray lanes of each tile.
+    for (uint off = 16u; off > 0u; off >>= 1u) {
+        if (lane < off) {
+            s_rpRad[sub][lane] += s_rpRad[sub][lane + off];
+            s_rpCnt[sub][lane] += s_rpCnt[sub][lane + off];
+        }
+        memoryBarrierShared();
+        barrier();
+    }
+
+    const float tw = clamp(irp.params.temporal_weight, 0.0, 0.95);
+    const bool hasHistory = irp.params.frame_index >= 2u && tw > 0.0;
+
+    // Lane 0 writes the refreshed tile; lanes < stride (lane != phase) write carry tiles in parallel.
+    if (lane == 0u && inRange) {
+        uint px = probe_idx % tiles_x;
+        uint py = probe_idx / tiles_x;
+        vec3 indirect = s_rpRad[sub][0];
+        uint currentRayCount = s_rpCnt[sub][0].x;
+        uint measurementCount = s_rpCnt[sub][0].y;
+        const bool tileWasValid = s_rpMeta[sub].w > 0.5;
+        const uint tvWord = probe_idx >> 5u;
+        const uint tvBit = 1u << (probe_idx & 31u);
+
+        const uint minMeasurements = min(rays, 4u);
+        const bool currentEstimateValid = (currentRayCount == rays) && (measurementCount >= minMeasurements);
+        if (currentEstimateValid) indirect /= float(max(rays, 1u));
+        else indirect = vec3(0.0);
+
+        if (currentEstimateValid) atomicOr(tile_valid.data[tvWord], tvBit);
+        else if (tileWasValid && irp.params.temporal_weight <= 0.0)
+            atomicAnd(tile_valid.data[tvWord], ~tvBit);
+
+        if (irp.params.tile_growth_cap > 0.0 && currentEstimateValid && tileWasValid && hasHistory) {
+            vec3 prevCap = texelFetch(prev_tile_grid, ivec2(px, py), 0).rgb;
+            if (all(greaterThanEqual(prevCap, vec3(0.0)))) {
+                vec3 cap = prevCap * irp.params.tile_growth_cap + vec3(0.02);
+                indirect = min(indirect, prevCap + cap);
+            }
+        }
+
+        vec3 tileValue = indirect;
+        float tileValid;
+        if (!currentEstimateValid) {
+            tileValid = 0.0;
+            if (tileWasValid && hasHistory) {
+                tileValue = texelFetch(prev_tile_grid, ivec2(px, py), 0).rgb;
+                tileValid = 1.0;
+            }
+        } else if (hasHistory) {
+            vec3 prev = texelFetch(prev_tile_grid, ivec2(px, py), 0).rgb;
+            tileValue = mix(indirect, prev, tw);
+            tileValid = 1.0;
+        } else {
+            tileValid = 1.0;
+        }
+        imageStore(tile_grid, ivec2(px, py), vec4(tileValue, tileValid));
+
+        uint foundCard = 4095u;
+        if (probe_idx < uint(tile_owners.data.length())) {
+            uint ownerCard = tile_owners.data[probe_idx];
+            if (ownerCard < irp.params.card_count) foundCard = ownerCard;
+        }
+        imageStore(tile_aux, ivec2(px, py),
+                   vec4(s_rpMeta[sub].x, s_rpMeta[sub].y, centerDepth, float(foundCard)));
+    } else if (stride > 1u && lane >= 1u && lane < stride) {
+        // Carry tiles (non-refreshed this frame): bijection maps lane in [1..stride-1]
+        // onto every offset in [0..stride-1] \ {phase}.
+        uint carryOffset = (lane <= phase) ? (lane - 1u) : lane;
+        uint c_idx = baseTile + carryOffset;
+        if (tiles_x > 0u && c_idx < totalTiles) {
+            uint cx = c_idx % tiles_x;
+            uint cy = c_idx / tiles_x;
+            uint tvW = c_idx >> 5u;
+            uint tvB = 1u << (c_idx & 31u);
+            bool wasV = (atomicOr(tile_valid.data[tvW], 0u) & tvB) != 0u;
+            if (wasV && irp.params.temporal_weight <= 0.0) {
+                atomicAnd(tile_valid.data[tvW], ~tvB);
+            }
+            vec3 tileValue = vec3(0.0);
+            float tileValid = 0.0;
+            if (wasV && hasHistory) {
+                tileValue = texelFetch(prev_tile_grid, ivec2(cx, cy), 0).rgb;
+                tileValid = 1.0;
+            }
+            imageStore(tile_grid, ivec2(cx, cy), vec4(tileValue, tileValid));
+
+            uvec2 cTexel = uvec2(cx * tile_size, cy * tile_size) + uvec2(tile_size / 2u);
+            float cDepth = texelFetch(depth_atlas, ivec2(cTexel), 0).r;
+            vec2 cEncN = texelFetch(normal_atlas, ivec2(cTexel), 0).rg;
+            uint foundCard = 4095u;
+            if (c_idx < uint(tile_owners.data.length())) {
+                uint ownerCard = tile_owners.data[c_idx];
+                if (ownerCard < irp.params.card_count) foundCard = ownerCard;
+            }
+            imageStore(tile_aux, ivec2(cx, cy),
+                       vec4(cEncN.x, cEncN.y, cDepth, float(foundCard)));
+        }
+    }
+}
+#else
+#if defined(PRIMAL_SC_FAST_RESOLVE) && !defined(SC_GEOMETRY_FIRST)
+shared uint s_scResHdr[12];
+#endif
+
+void surface_cache_indirect_resolve()
+{
+#if defined(PRIMAL_SC_FAST_RESOLVE) && !defined(SC_GEOMETRY_FIRST)
+    const uint resTid = gl_LocalInvocationID.y * 8u + gl_LocalInvocationID.x;
+    if (resTid < 12u) {
+        s_scResHdr[resTid] = (scgo.sc_grid_offsets.length() >= 16) ? scgo.sc_grid_offsets[resTid] : 0u;
+    }
+    memoryBarrierShared();
+    barrier();
+#endif
     uint probe_x = gl_GlobalInvocationID.x;
     uint probe_y = gl_GlobalInvocationID.y;
     uint tiles_x = irp.params.sc_params.atlas_size / irp.params.tile_size;
@@ -560,12 +839,9 @@ void surface_cache_indirect_resolve()
 #if defined(PRIMAL_SC_FAST_RESOLVE) && !defined(SC_GEOMETRY_FIRST)
     const SCGridParams scGrid = (scgo.sc_grid_offsets.length() >= 16)
         ? scGridDecode(
-            uvec4(scgo.sc_grid_offsets[0], scgo.sc_grid_offsets[1],
-                  scgo.sc_grid_offsets[2], scgo.sc_grid_offsets[3]),
-            uvec4(scgo.sc_grid_offsets[4], scgo.sc_grid_offsets[5],
-                  scgo.sc_grid_offsets[6], scgo.sc_grid_offsets[7]),
-            uvec4(scgo.sc_grid_offsets[8], scgo.sc_grid_offsets[9],
-                  scgo.sc_grid_offsets[10], scgo.sc_grid_offsets[11]))
+            uvec4(s_scResHdr[0], s_scResHdr[1], s_scResHdr[2], s_scResHdr[3]),
+            uvec4(s_scResHdr[4], s_scResHdr[5], s_scResHdr[6], s_scResHdr[7]),
+            uvec4(s_scResHdr[8], s_scResHdr[9], s_scResHdr[10], s_scResHdr[11]))
         : SCGridParams(vec3(0.0), vec3(0.0), uvec3(0u), 1.0, 0u);
     const vec3 tileUp = abs(probe_normal.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
     const vec3 tileTangent = normalize(cross(tileUp, probe_normal));
@@ -709,8 +985,12 @@ void surface_cache_indirect_resolve()
                     for (uint gi = gBegin; gi < gEnd; ++gi) {
                         uint ci = scgc.sc_grid_cards[gi];
                         if (ci >= irp.params.card_count) continue;
-                        SurfaceCacheCard card = scResolveCardOrigin(
-                            cards.data[ci], ptOn, pageTable.card_page_table[ci], ptPage);
+                        SurfaceCacheCard rawCard = cards.data[ci];
+                        // Early-skip back-facing cards before page-table lookup and atlas fetches.
+                        if (dot(scCardFaceNormal(rawCard), -tileRayDir) >= 0.0) continue;
+                        SurfaceCacheCard card = ptOn
+                            ? scResolveCardOrigin(rawCard, true, pageTable.card_page_table[ci], ptPage)
+                            : rawCard;
                         vec3 cand; float key;
                         if (scQueryCardCandidate(card, hit_pos, -tileRayDir,
                                                  max(irp.params.hit_band, 0.15),
@@ -914,6 +1194,7 @@ void surface_cache_indirect_resolve()
         }
     }
 }
+#endif
 #else
 #include "BoundaryLightingData.glsl"
 struct SCBoundaryRadiosity {vec4 incident;vec4 outgoing;uvec4 counts;uvec4 identity;};

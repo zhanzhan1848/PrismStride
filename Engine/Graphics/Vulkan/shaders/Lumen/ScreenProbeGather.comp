@@ -215,8 +215,13 @@ void screen_probe_gather() {
     vec2 ndc = vec2(pixelUV.x * 2.0 - 1.0, 1.0 - pixelUV.y * 2.0);
     vec4 receiverH = global.inv_view_projection * vec4(ndc, depth, 1.0);
     vec3 receiverPos = receiverH.xyz / receiverH.w;
+#ifdef PRIMAL_SPGI_FAST
+    // Linearity of inv_view_projection: shifting ndc.x by dx adds col0 * dx (saves a full mat4*vec4).
+    vec4 footprintH = receiverH + global.inv_view_projection[0] * (2.0 * downsample * invRes.x);
+#else
     vec4 footprintH = global.inv_view_projection * vec4(
         ndc + vec2(2.0 * downsample / float(renderW), 0.0), depth, 1.0);
+#endif
     float planeSigma = max(0.02, distance(receiverPos, footprintH.xyz / footprintH.w) * 0.25);
 
     // Continuous tent reconstruction on the probe-center lattice. Radius two
@@ -241,6 +246,11 @@ void screen_probe_gather() {
     if (useSharedProbes) {
         const float inv2PlaneSigma2 = -0.5 / (planeSigma * planeSigma);
         const ivec2 baseRel = baseProbe - ivec2(1) - wgTileOrigin;
+        // Hoist SH irradiance basis multipliers (depend only on surfaceNormal) out of the 4x4 loop.
+        const float shB0 =  0.282095 * 3.14159265;
+        const float shB1 = -0.488603 * 2.09439510 * surfaceNormal.y;
+        const float shB2 =  0.488603 * 2.09439510 * surfaceNormal.z;
+        const float shB3 = -0.488603 * 2.09439510 * surfaceNormal.x;
         for (int dy = 0; dy < 4; ++dy) {
             const int py = baseProbe.y - 1 + dy;
             const float ty = max(0.0, 1.0 - abs(float(py) - probeCoord.y) * 0.5);
@@ -262,21 +272,19 @@ void screen_probe_gather() {
                 if (sh0Data.w <= 0.0) continue;
 
                 const vec3 surfaceDelta = posData.xyz - receiverPos;
-                const float planeDistance = abs(dot(surfaceDelta, surfaceNormal));
-                const float geometryWeight = exp(planeDistance * planeDistance * inv2PlaneSigma2);
-                if (geometryWeight < 1e-5) continue;
+                const float planeDistance = dot(surfaceDelta, surfaceNormal);
+                const float expArg = planeDistance * planeDistance * inv2PlaneSigma2;
+                // exp(-11.512925) == 1e-5: early-skip before exp() and SH1..3 shared loads.
+                if (expArg < -11.512925) continue;
+                const float geometryWeight = exp(expArg);
 
-                vec3 irr = evalSHIrradiance(sh0Data.rgb, sGatherSH1[sIdx].rgb,
-                                            sGatherSH2[sIdx].rgb, sGatherSH3[sIdx].rgb,
-                                            surfaceNormal);
+                vec3 irr = sh0Data.rgb * shB0
+                         + sGatherSH1[sIdx].rgb * shB1
+                         + sGatherSH2[sIdx].rgb * shB2
+                         + sGatherSH3[sIdx].rgb * shB3;
                 irr = max(irr, vec3(0.0));
 
                 const float sh0w = sh0Data.w;
-                const float baseWeight = spatialWeight * geometryWeight * sh0w;
-                fallbackIrradianceSum += irr * baseWeight;
-                fallbackConfidenceOut += sh0w * baseWeight;
-                fallbackWeightSum += baseWeight;
-
                 float normalWeight = 1.0;
                 const vec4 probeNormData = sGatherNorm[sIdx];
                 if (probeNormData.w > 0.0) {
@@ -284,7 +292,7 @@ void screen_probe_gather() {
                     normalWeight = mix(0.15, 1.0, smoothstep(-0.25, 0.8, nDot));
                 }
 
-                const float w = baseWeight * normalWeight;
+                const float w = spatialWeight * geometryWeight * sh0w * normalWeight;
                 irradianceSum += irr * w;
                 confidenceOut += sh0w * w;
                 weightSum += w;

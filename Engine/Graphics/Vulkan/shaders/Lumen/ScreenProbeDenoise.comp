@@ -148,6 +148,14 @@ void screen_probe_denoise() {
         const int r = int(min(params.kernel_radius, 2u));
         const float inv2SigmaS2 = -1.0 / (2.0 * params.sigma_spatial * params.sigma_spatial);
         const float centerConfidence = clamp(centerGI.a, 0.0, 1.0);
+        // Separable 1D spatial Gaussian weights (eliminates 25 exp() calls/pixel).
+        float ws[3];
+        ws[0] = 1.0;
+        ws[1] = exp(1.0 * inv2SigmaS2);
+        ws[2] = exp(4.0 * inv2SigmaS2);
+        const float sn = params.sigma_normal;
+        const int powMode = (sn == 32.0) ? 32 : (sn == 16.0) ? 16 : (sn == 8.0) ? 8 :
+                            (sn == 64.0) ? 64 : (sn == 4.0)  ? 4  : (sn == 2.0) ? 2 : 0;
 
         vec3 filteredGI = vec3(0.0);
         float filteredConfidence = 0.0;
@@ -157,17 +165,39 @@ void screen_probe_denoise() {
 
         for (int dy = -r; dy <= r; ++dy) {
             const int rowBase = (ly + dy) * 12 + lx;
-            const float dy2 = float(dy * dy);
+            const float wy = ws[abs(dy)];
             for (int dx = -r; dx <= r; ++dx) {
                 const uint sIdx = uint(rowBase + dx);
                 const vec4 sND = sDenoiseNormDepth[sIdx];
                 if (sND.w < 0.0) continue;
 
+                const float NdotN = dot(centerNormal, sND.xyz);
+                if (NdotN <= 0.0) continue;
+                float w_normal;
+                if (powMode == 32) {
+                    float x2 = NdotN * NdotN; float x4 = x2 * x2; float x8 = x4 * x4; float x16 = x8 * x8;
+                    w_normal = x16 * x16;
+                } else if (powMode == 16) {
+                    float x2 = NdotN * NdotN; float x4 = x2 * x2; float x8 = x4 * x4;
+                    w_normal = x8 * x8;
+                } else if (powMode == 8) {
+                    float x2 = NdotN * NdotN; float x4 = x2 * x2;
+                    w_normal = x4 * x4;
+                } else if (powMode == 64) {
+                    float x2 = NdotN * NdotN; float x4 = x2 * x2; float x8 = x4 * x4; float x16 = x8 * x8; float x32 = x16 * x16;
+                    w_normal = x32 * x32;
+                } else if (powMode == 4) {
+                    float x2 = NdotN * NdotN;
+                    w_normal = x2 * x2;
+                } else if (powMode == 2) {
+                    w_normal = NdotN * NdotN;
+                } else {
+                    w_normal = pow(NdotN, sn);
+                }
+
                 const vec4 sampleGI = sDenoiseGI[sIdx];
                 const float w_depth = exp(-abs(centerDepth - sND.w) * params.sigma_depth);
-                const float NdotN = max(0.0, dot(centerNormal, sND.xyz));
-                const float w_normal = pow(NdotN, params.sigma_normal);
-                const float w_spatial = exp((float(dx * dx) + dy2) * inv2SigmaS2);
+                const float w_spatial = wy * ws[abs(dx)];
                 const float sampleConfidence = clamp(sampleGI.a, 0.0, 1.0);
                 const float confidenceWeight = mix(max(sampleConfidence, 0.05), 1.0, centerConfidence);
                 const float weight = w_depth * w_normal * w_spatial * confidenceWeight;

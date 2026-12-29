@@ -1,3 +1,4 @@
+// Vulkan reference: Lumen/ScreenProbeTraceSDF.comp (screen_probe_trace_sdf).
 struct SDFTraceResult
 {
     bool hit;
@@ -374,18 +375,113 @@ SDFTraceResult traceSDFStepScale(float3 origin, float3 direction, float maxDist,
     result._distance = 0.0f;
     outSteps = 0u;
     outSamples = 0u;
-    float3 pos = origin;
-    float remaining = maxDist;
     float hitThreshold = global_sdf_voxel_sizes[0].x * 0.5f;
     float minStep = global_sdf_voxel_sizes[0].x * 0.25f;
+    if (uint(global_sdf_resolutions.w) == 1u)
+    {
+        float3 bmin = global_sdf_origins[0].xyz;
+        float3 ext = global_sdf_extents[0].xyz;
+        float3 bmax = bmin + ext;
+        float t0 = 0.0f;
+        float t1 = maxDist;
+        bool valid = true;
+        for (int a = 0; a < 3; a++)
+        {
+            if (abs(direction[a]) < 9.9999999600419720025001879548654e-13f)
+            {
+                bool _1397 = origin[a] < bmin[a];
+                bool _1408;
+                if (!_1397)
+                {
+                    _1408 = origin[a] >= bmax[a];
+                }
+                else
+                {
+                    _1408 = _1397;
+                }
+                if (_1408)
+                {
+                    valid = false;
+                    break;
+                }
+            }
+            else
+            {
+                float invD = 1.0f / direction[a];
+                float a0 = (bmin[a] - origin[a]) * invD;
+                float a1 = (bmax[a] - origin[a]) * invD;
+                t0 = max(t0, min(a0, a1));
+                t1 = min(t1, max(a0, a1));
+                if (t0 > t1)
+                {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+        if (!valid)
+        {
+            return result;
+        }
+        float3 invExt = 1.0f.xxx / ext;
+        float _1469;
+        if (t0 > 0.0f)
+        {
+            _1469 = t0 + 9.9999997473787516355514526367188e-05f;
+        }
+        else
+        {
+            _1469 = 0.0f;
+        }
+        float t = _1469;
+        float _1533;
+        for (uint _step = 0u; _step < 32u; _step++)
+        {
+            if (t > t1)
+            {
+                break;
+            }
+            outSteps++;
+            outSamples++;
+            float3 pos = origin + (direction * t);
+            float3 uvw = (pos - bmin) * invExt;
+            float d = sdf0.SampleLevel(sdf_linear_sampler, uvw, 0.0f).x;
+            if (d < hitThreshold)
+            {
+                result.hit = true;
+                result.position = pos;
+                result._distance = t;
+                return result;
+            }
+            if (d > (hitThreshold * 4.0f))
+            {
+                _1533 = d * stepScale;
+            }
+            else
+            {
+                _1533 = max(d, minStep);
+            }
+            float advance = _1533;
+            if ((t + advance) > maxDist)
+            {
+                break;
+            }
+            t += advance;
+        }
+        result.position = origin + (direction * t);
+        result._distance = t;
+        return result;
+    }
+    float3 pos_1 = origin;
+    float remaining = maxDist;
     float4 param_1[3];
     float4 param_2[3];
-    float _1421;
-    for (uint _step = 0u; _step < 32u; _step++)
+    float _1633;
+    for (uint _step_1 = 0u; _step_1 < 32u; _step_1++)
     {
         outSteps++;
         outSamples++;
-        float3 param = pos;
+        float3 param = pos_1;
         param_1[0] = global_sdf_origins[0];
         param_1[1] = global_sdf_origins[1];
         param_1[2] = global_sdf_origins[2];
@@ -393,31 +489,31 @@ SDFTraceResult traceSDFStepScale(float3 origin, float3 direction, float maxDist,
         param_2[1] = global_sdf_extents[1];
         param_2[2] = global_sdf_extents[2];
         uint param_3 = uint(global_sdf_resolutions.w);
-        float d = sampleBestSDF(param, sdf0, sdf1, sdf2, param_1, param_2, param_3);
-        if (d < hitThreshold)
+        float d_1 = sampleBestSDF(param, sdf0, sdf1, sdf2, param_1, param_2, param_3);
+        if (d_1 < hitThreshold)
         {
             result.hit = true;
-            result.position = pos;
-            result._distance = length(pos - origin);
+            result.position = pos_1;
+            result._distance = length(pos_1 - origin);
             return result;
         }
-        if (d > (hitThreshold * 4.0f))
+        if (d_1 > (hitThreshold * 4.0f))
         {
-            _1421 = d * stepScale;
+            _1633 = d_1 * stepScale;
         }
         else
         {
-            _1421 = max(d, minStep);
+            _1633 = max(d_1, minStep);
         }
-        float advance = _1421;
-        if (advance > remaining)
+        float advance_1 = _1633;
+        if (advance_1 > remaining)
         {
             break;
         }
-        pos += (direction * advance);
-        remaining -= advance;
+        pos_1 += (direction * advance_1);
+        remaining -= advance_1;
     }
-    result._distance = length(pos - origin);
+    result._distance = length(pos_1 - origin);
     return result;
 }
 
@@ -767,25 +863,25 @@ void comp_main()
             activeRay = false;
         }
         rayIdx = global_id % raysPerProbe;
-        bool _1512;
+        bool _1724;
         if (activeRay)
         {
-            _1512 = global_tier_params.w > 0.5f;
+            _1724 = global_tier_params.w > 0.5f;
         }
         else
         {
-            _1512 = activeRay;
+            _1724 = activeRay;
         }
-        bool _1525;
-        if (_1512)
+        bool _1737;
+        if (_1724)
         {
-            _1525 = float(rayIdx) >= asfloat(probeNormals.Load(probeIdx * 16 + 12));
+            _1737 = float(rayIdx) >= asfloat(probeNormals.Load(probeIdx * 16 + 12));
         }
         else
         {
-            _1525 = _1512;
+            _1737 = _1724;
         }
-        if (_1525)
+        if (_1737)
         {
             activeRay = false;
         }
@@ -800,25 +896,25 @@ void comp_main()
         probeIdx = global_id / raysPerProbe;
         rayIdx = global_id % raysPerProbe;
     }
-    bool _1553;
+    bool _1765;
     if (activeRay)
     {
-        _1553 = global_hzb_params.z > 0.0f;
+        _1765 = global_hzb_params.z > 0.0f;
     }
     else
     {
-        _1553 = activeRay;
+        _1765 = activeRay;
     }
-    bool _1564;
-    if (_1553)
+    bool _1776;
+    if (_1765)
     {
-        _1564 = asfloat(hit_buffer.Load(global_id * 16 + 12)) == 1.0f;
+        _1776 = asfloat(hit_buffer.Load(global_id * 16 + 12)) == 1.0f;
     }
     else
     {
-        _1564 = _1553;
+        _1776 = _1765;
     }
-    if (_1564)
+    if (_1776)
     {
         activeRay = false;
     }
@@ -852,9 +948,9 @@ void comp_main()
                 float3 param_7 = h2.xyz;
                 float3 param_8 = h3.xyz;
                 float param_9;
-                float3 _1657 = spgiImportanceDirection(param, param_1, param_2, param_3, param_4, param_5, param_6, param_7, param_8, param_9);
+                float3 _1869 = spgiImportanceDirection(param, param_1, param_2, param_3, param_4, param_5, param_6, param_7, param_8, param_9);
                 float invNq = param_9;
-                rayDir = _1657;
+                rayDir = _1869;
                 float3 param_10 = rayDir;
                 float3 param_11 = probeNormal;
                 rayDir = orientAroundNormalTBN(param_10, param_11);
@@ -873,16 +969,16 @@ void comp_main()
             }
             float3 origin = probePos + ((probeNormal * global_sdf_voxel_sizes[0].x) * 0.25f);
             float cacheStart = global_cache_params.x;
-            float _1697;
+            float _1909;
             if (cacheStart > 0.0f)
             {
-                _1697 = min(global_trace_params.x, cacheStart);
+                _1909 = min(global_trace_params.x, cacheStart);
             }
             else
             {
-                _1697 = global_trace_params.x;
+                _1909 = global_trace_params.x;
             }
-            float marchDist = _1697;
+            float marchDist = _1909;
             uint spgiSteps = 0u;
             uint spgiSamples = 0u;
             float3 param_18 = origin;
@@ -891,17 +987,17 @@ void comp_main()
             float param_21 = global_hint_params.z;
             uint param_22;
             uint param_23;
-            SDFTraceResult _1723 = traceSDFStepScale(param_18, param_19, param_20, param_21, param_22, param_23);
+            SDFTraceResult _1935 = traceSDFStepScale(param_18, param_19, param_20, param_21, param_22, param_23);
             spgiSteps = param_22;
             spgiSamples = param_23;
-            SDFTraceResult res = _1723;
+            SDFTraceResult res = _1935;
             if (res.hit)
             {
                 float t = res._distance;
                 float3 param_24 = origin;
                 float3 param_25 = rayDir;
                 float param_26 = t;
-                bool _1739 = detailSDFRefine(param_24, param_25, param_26);
+                bool _1951 = detailSDFRefine(param_24, param_25, param_26);
                 t = param_26;
                 float3 hitPos = origin + (rayDir * t);
                 float3 gNormal = 0.0f.xxx;
@@ -987,26 +1083,26 @@ void comp_main()
                 float3 param_57 = gNormal;
                 float2 oct = octEncode(param_57);
                 float2 octS = clamp((oct * 2.0f) - 1.0f.xx, (-1.0f).xx, 1.0f.xx);
-                bool _2012 = global_diag_params.x > 5.5f;
-                bool _2019;
-                if (_2012)
+                bool _2223 = global_diag_params.x > 5.5f;
+                bool _2230;
+                if (_2223)
                 {
-                    _2019 = global_diag_params.x < 6.5f;
+                    _2230 = global_diag_params.x < 6.5f;
                 }
                 else
                 {
-                    _2019 = _2012;
+                    _2230 = _2223;
                 }
-                float _2020;
-                if (_2019)
+                float _2231;
+                if (_2230)
                 {
-                    _2020 = res._distance;
+                    _2231 = res._distance;
                 }
                 else
                 {
-                    _2020 = 0.0f;
+                    _2231 = 0.0f;
                 }
-                hit_buffer.Store4(global_id * 16 + 0, asuint(float4(t, asfloat(spvPackSnorm2x16(octS)), _2020, 2.0f)));
+                hit_buffer.Store4(global_id * 16 + 0, asuint(float4(t, asfloat(spvPackSnorm2x16(octS)), _2231, 2.0f)));
             }
             else
             {

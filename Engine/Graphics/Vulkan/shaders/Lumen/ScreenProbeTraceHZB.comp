@@ -164,15 +164,65 @@ void screen_probe_trace_hzb() {
     // immediately — the ray's screen path over its world budget exceeding
     // ~1.5 UV units (> 1 screen diagonal) marks it as grazing. Rays that
     // cross the camera plane (either endpoint behind the eye) defer too.
-    {
-        vec4 clip0 = global.view_projection * vec4(origin, 1.0);
-        vec4 clip1 = global.view_projection * vec4(origin + rayDir * maxDist, 1.0);
-        if (clip0.w <= 0.0 || clip1.w <= 0.0) return;
-        vec2 uv0 = (clip0.xy / clip0.w) * 0.5 + 0.5;
-        vec2 uv1 = (clip1.xy / clip1.w) * 0.5 + 0.5;
-        if (distance(uv0, uv1) > 1.5) return;
-    }
+    vec4 clip0 = global.view_projection * vec4(origin, 1.0);
+    vec4 clip1 = global.view_projection * vec4(origin + rayDir * maxDist, 1.0);
+    if (clip0.w <= 0.0 || clip1.w <= 0.0) return;
+    vec2 uv0 = (clip0.xy / clip0.w) * 0.5 + 0.5;
+    vec2 uv1 = (clip1.xy / clip1.w) * 0.5 + 0.5;
+    if (distance(uv0, uv1) > 1.5) return;
 
+#ifdef PRIMAL_SPGI_FAST
+    // Perspective projection is linear in clip space: clip(t) = clip0 + clipStep * t.
+    // Eliminates up to 32 mat4*vec4 multiplies and 64 NDCDepthToLinear divisions per ray.
+    vec4 clipStep = (clip1 - clip0) / maxDist;
+    ivec2 mip0Size = textureSize(hzb_texture, 0);
+    if (mip0Size.x <= 0 || mip0Size.y <= 0) return;
+    vec2 mip0Dims = vec2(mip0Size);
+
+    for (uint step = 0u; step < MAX_HZB_STEPS; ++step) {
+        float mipScale = float(1u << mip);
+        t += baseStep * mipScale;
+        if (t > maxDist) break;
+
+        vec4 clip = clip0 + clipStep * t;
+        if (clip.w <= 0.0) break;
+        vec3 ndc = clip.xyz / clip.w;
+        vec2 uv = vec2(ndc.x * 0.5 + 0.5, 1.0 - (ndc.y * 0.5 + 0.5));
+        if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) break;
+
+        ivec2 mipSize = max(mip0Size >> int(mip), ivec2(1));
+        ivec2 mipCoord = clamp(ivec2(uv * vec2(mipSize)), ivec2(0), mipSize - ivec2(1));
+
+        float sceneNDC = texelFetch(hzb_texture, mipCoord, int(mip)).r;
+        // NDCDepthToLinear is strictly increasing on [0, 1) for far > near > 0.
+        if (ndc.z > sceneNDC) {
+            if (mip == 0u) {
+                float sceneLin = NDCDepthToLinear(sceneNDC, near, far);
+                float rayLin = NDCDepthToLinear(ndc.z, near, far);
+                if (rayLin <= sceneLin + thickness) {
+                    vec2 center = (floor(uv * mip0Dims) + 0.5) / mip0Dims;
+                    vec2 screenNDC = vec2(center.x * 2.0 - 1.0, 1.0 - center.y * 2.0);
+                    vec4 hp = global.inv_view_projection * vec4(screenNDC, sceneNDC, 1.0);
+                    if (abs(hp.w) < 1e-6) continue;
+                    vec3 surface = hp.xyz / hp.w;
+                    vec4 px = global.inv_view_projection * vec4(screenNDC + vec2(2.0 / mip0Dims.x, 0.0), sceneNDC, 1.0);
+                    if (abs(px.w) < 1e-6) continue;
+                    float footprint = distance(surface, px.xyz / px.w);
+                    float alongRay = dot(surface - origin, rayDir);
+                    float rayError = distance(surface, origin + rayDir * alongRay);
+                    if (alongRay <= 0.0 || alongRay > maxDist || rayError > max(0.02, footprint * 1.5)) continue;
+                    hit_buffer.data[global_id] = vec4(alongRay, center.x, center.y, 1.0);
+                    return;
+                }
+            } else {
+                t -= baseStep * mipScale;
+                mip--;
+            }
+        } else {
+            mip = min(mip + 1u, mipLevels - 1u);
+        }
+    }
+#else
     for (uint step = 0u; step < MAX_HZB_STEPS; ++step) {
         float mipScale = float(1u << mip);
         t += baseStep * mipScale;
@@ -223,4 +273,5 @@ void screen_probe_trace_hzb() {
             mip = min(mip + 1u, mipLevels - 1u);
         }
     }
+#endif
 }

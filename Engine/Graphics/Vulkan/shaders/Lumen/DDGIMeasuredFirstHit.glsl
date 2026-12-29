@@ -43,6 +43,8 @@ int geometryFirstHit(vec3 o,vec3 d,float nearT,float farT,out float bestT,out ui
     if (!geometryBoxInv(geometryTop.data[0], o, d, topInvD, topNonzero, nearT, bestT, rootNear)) return 0;
 
     uint topVisited=0u;
+    uint bestInstIdx = 0u;
+    vec3 bestLocalNormal = vec3(0.0);
     uint ts[64]; float tt[64]; uint tp=1u; ts[0]=0u; tt[0]=rootNear;
     while(tp!=0u) {
         if(topVisited++>=topLen) return -1;
@@ -74,8 +76,9 @@ int geometryFirstHit(vec3 o,vec3 d,float nearT,float farT,out float bestT,out ui
             }
             continue;
         }
-        if(n.links.z>=instLen) return -1;
-        GeometryInstance inst=geometryInstances.data[n.links.z];
+        uint curInstIdx = n.links.z;
+        if(curInstIdx>=instLen) return -1;
+        GeometryInstance inst=geometryInstances.data[curInstIdx];
         vec3 lo=vec3(dot(inst.inverse0,vec4(o,1)),dot(inst.inverse1,vec4(o,1)),dot(inst.inverse2,vec4(o,1)));
         vec3 ld=vec3(dot(inst.inverse0.xyz,d),dot(inst.inverse1.xyz,d),dot(inst.inverse2.xyz,d));
         if(any(isnan(lo))||any(isinf(lo))||any(isnan(ld))||any(isinf(ld))) return -1;
@@ -140,17 +143,23 @@ int geometryFirstHit(vec3 o,vec3 d,float nearT,float farT,out float bestT,out ui
                 uint primitive=floatBitsToUint(tri.a.w);
                 if(found && t==bestT && (inst.identity.y>owner || (inst.identity.y==owner && primitive>=bestPrimitive))) continue;
                 owner=inst.identity.y; bestPrimitive=primitive; bestT=t; found=true;
-                vec3 worldN=vec3(
-                    dot(vec3(inst.inverse0.x,inst.inverse1.x,inst.inverse2.x),normal),
-                    dot(vec3(inst.inverse0.y,inst.inverse1.y,inst.inverse2.y),normal),
-                    dot(vec3(inst.inverse0.z,inst.inverse1.z,inst.inverse2.z),normal));
-                float normalScale=max(abs(worldN.x),max(abs(worldN.y),abs(worldN.z)));
-                if(any(isnan(worldN))||any(isinf(worldN))||normalScale<=0.) return -1;
-                firstN=normalize(worldN/normalScale);
+                bestInstIdx = curInstIdx;
+                bestLocalNormal = normal;
                 firstA=tri.a.xyz;firstE1=tri.e1.xyz;firstE2=tri.e2.xyz;
             }
         }
-    } return found?1:0;
+    }
+    if (!found) return 0;
+    // Transform & normalize world normal once for the final winning hit.
+    GeometryInstance winInst = geometryInstances.data[bestInstIdx];
+    vec3 worldN=vec3(
+        dot(vec3(winInst.inverse0.x,winInst.inverse1.x,winInst.inverse2.x),bestLocalNormal),
+        dot(vec3(winInst.inverse0.y,winInst.inverse1.y,winInst.inverse2.y),bestLocalNormal),
+        dot(vec3(winInst.inverse0.z,winInst.inverse1.z,winInst.inverse2.z),bestLocalNormal));
+    float normalScale=max(abs(worldN.x),max(abs(worldN.y),abs(worldN.z)));
+    if(any(isnan(worldN))||any(isinf(worldN))||normalScale<=0.) return -1;
+    firstN=normalize(worldN/normalScale);
+    return 1;
 }
 #else
 int geometryFirstHit(vec3 o,vec3 d,float nearT,float farT,out float bestT,out uint owner,out uint bestPrimitive,out vec3 firstN,out vec3 firstA,out vec3 firstE1,out vec3 firstE2) {

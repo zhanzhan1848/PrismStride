@@ -1,8 +1,9 @@
+// Vulkan reference: Lumen/WRCTraceSDF.comp (wrc_trace_sdf).
 static const uint3 gl_WorkGroupSize = uint3(8u, 8u, 1u);
 
-static const bool _842[3] = { false, false, false };
-static const float _846[3] = { 0.0f, 0.0f, 0.0f };
-static const float _848[3] = { -1.0f, -1.0f, -1.0f };
+static const bool _856[3] = { false, false, false };
+static const float _860[3] = { 0.0f, 0.0f, 0.0f };
+static const float _862[3] = { -1.0f, -1.0f, -1.0f };
 
 cbuffer WRCVolumeDataBlock : register(b3, space0)
 {
@@ -33,6 +34,8 @@ struct SPIRV_Cross_Input
     uint3 gl_WorkGroupID : SV_GroupID;
     uint3 gl_LocalInvocationID : SV_GroupThreadID;
 };
+
+groupshared uint s_wrcInSkin;
 
 bool isInsideCascade(float3 pos, float3 origin, float3 extent)
 {
@@ -346,10 +349,6 @@ void comp_main()
     {
         return;
     }
-    if (tid >= volume_ProbeMeta.x)
-    {
-        return;
-    }
     bool laneActive = tid < volume_ProbeMeta.x;
     uint3 counts = volume_ProbeCounts.xyz;
     uint pz = probeIdx / (counts.x * counts.y);
@@ -357,12 +356,16 @@ void comp_main()
     uint py = rem / counts.x;
     uint px = rem % counts.x;
     float3 probePos = volume_ProbeOrigin.xyz + (float3(float(px), float(py), float(pz)) * volume_ProbeOrigin.w);
-    if ((tid == 0u) && laneActive)
+    if (tid == 0u)
     {
         float3 param = probePos;
         float d0 = sampleBestSDF(param);
         hd.Store(((volume_ProbeMeta.w * volume_ProbeMeta.x) + group_id) * 4 + 0, asuint((d0 >= 1000000000.0f) ? 1000000000.0f : d0));
+        float wrcSkin = max(volume_SdfVoxelSizes[0].x * 1.5f, volume_ProbeOrigin.w * 0.0500000007450580596923828125f);
+        s_wrcInSkin = uint((d0 >= 0.0f) && (d0 < wrcSkin));
     }
+    GroupMemoryBarrierWithGroupSync();
+    bool probeInSkin = s_wrcInSkin != 0u;
     if (laneActive)
     {
         uint param_1 = tid;
@@ -373,16 +376,16 @@ void comp_main()
         float hitThreshold = max(volume_SdfVoxelSizes[0].x * 1.25f, 0.449999988079071044921875f);
         float minStep = volume_SdfVoxelSizes[0].x * 0.25f;
         uint cc = min(3u, volume_SdfResolutionsAndCount.w);
-        uint _811;
+        uint _825;
         if (cc > 0u)
         {
-            _811 = cc - 1u;
+            _825 = cc - 1u;
         }
         else
         {
-            _811 = 0u;
+            _825 = 0u;
         }
-        uint coarsest = _811;
+        uint coarsest = _825;
         float fallbackStride = volume_SdfExtents[coarsest].x * 0.100000001490116119384765625f;
         float prevD = 3.3999999521443642490773241379936e+38f;
         float prevT = 0.0f;
@@ -393,72 +396,31 @@ void comp_main()
         bool skipMarch = false;
         bool monotonicNested = false;
         uint minCascade = 0u;
-        bool cHit[3] = _842;
-        float cEnter[3] = _846;
-        float cExit[3] = _848;
-        if (cc == 1u)
+        bool cHit[3] = _856;
+        float cEnter[3] = _860;
+        float cExit[3] = _862;
+        if (probeInSkin)
         {
-            float tEnter = 0.0f;
-            float tExit = 0.0f;
-            float3 param_3 = probePos;
-            float3 param_4 = rayDir;
-            float3 param_5 = volume_SdfOrigins[0].xyz;
-            float3 param_6 = volume_SdfExtents[0].xyz;
-            float param_7 = volume_TraceParams.x;
-            float param_8;
-            float param_9;
-            bool _872 = clipRayToSdfBox(param_3, param_4, param_5, param_6, param_7, param_8, param_9);
-            tEnter = param_8;
-            tExit = param_9;
-            if (!_872)
-            {
-                hitDistance = -2.0f;
-                skipMarch = true;
-            }
-            else
-            {
-                clipActive = true;
-                if (tEnter > 0.0f)
-                {
-                    t = tEnter + 9.9999997473787516355514526367188e-05f;
-                    prevT = t;
-                    clearedSkin = true;
-                }
-                tLimit = min(volume_TraceParams.x, tExit);
-            }
+            hitDistance = -1.0f;
+            skipMarch = true;
         }
         else
         {
-            if (cc > 1u)
+            if (cc == 1u)
             {
-                bool anyHit = false;
-                float uEnter = volume_TraceParams.x;
-                float uExit = -1.0f;
-                float param_15;
-                float param_16;
-                for (uint c = 0u; c < cc; c++)
-                {
-                    float e0 = 0.0f;
-                    float e1 = -1.0f;
-                    float3 param_10 = probePos;
-                    float3 param_11 = rayDir;
-                    float3 param_12 = volume_SdfOrigins[c].xyz;
-                    float3 param_13 = volume_SdfExtents[c].xyz;
-                    float param_14 = volume_TraceParams.x;
-                    bool _932 = clipRayToSdfBox(param_10, param_11, param_12, param_13, param_14, param_15, param_16);
-                    e0 = param_15;
-                    e1 = param_16;
-                    if (_932)
-                    {
-                        cHit[c] = true;
-                        cEnter[c] = e0;
-                        cExit[c] = e1;
-                        anyHit = true;
-                        uEnter = min(uEnter, e0);
-                        uExit = max(uExit, e1);
-                    }
-                }
-                if (!anyHit)
+                float tEnter = 0.0f;
+                float tExit = 0.0f;
+                float3 param_3 = probePos;
+                float3 param_4 = rayDir;
+                float3 param_5 = volume_SdfOrigins[0].xyz;
+                float3 param_6 = volume_SdfExtents[0].xyz;
+                float param_7 = volume_TraceParams.x;
+                float param_8;
+                float param_9;
+                bool _890 = clipRayToSdfBox(param_3, param_4, param_5, param_6, param_7, param_8, param_9);
+                tEnter = param_8;
+                tExit = param_9;
+                if (!_890)
                 {
                     hitDistance = -2.0f;
                     skipMarch = true;
@@ -466,40 +428,89 @@ void comp_main()
                 else
                 {
                     clipActive = true;
-                    if (uEnter > 0.0f)
+                    if (tEnter > 0.0f)
                     {
-                        t = uEnter + 9.9999997473787516355514526367188e-05f;
+                        t = tEnter + 9.9999997473787516355514526367188e-05f;
                         prevT = t;
                         clearedSkin = true;
                     }
-                    tLimit = min(volume_TraceParams.x, uExit);
-                    float3 param_17 = volume_SdfOrigins[0].xyz;
-                    float3 param_18 = volume_SdfExtents[0].xyz;
-                    float3 param_19 = volume_SdfOrigins[1].xyz;
-                    float3 param_20 = volume_SdfExtents[1].xyz;
-                    bool nested = isCascadeContained(param_17, param_18, param_19, param_20);
-                    if (nested && (cc > 2u))
+                    tLimit = min(volume_TraceParams.x, tExit);
+                }
+            }
+            else
+            {
+                if (cc > 1u)
+                {
+                    bool anyHit = false;
+                    float uEnter = volume_TraceParams.x;
+                    float uExit = -1.0f;
+                    float param_15;
+                    float param_16;
+                    for (uint c = 0u; c < cc; c++)
                     {
-                        float3 param_21 = volume_SdfOrigins[1].xyz;
-                        float3 param_22 = volume_SdfExtents[1].xyz;
-                        float3 param_23 = volume_SdfOrigins[2].xyz;
-                        float3 param_24 = volume_SdfExtents[2].xyz;
-                        nested = isCascadeContained(param_21, param_22, param_23, param_24);
+                        float e0 = 0.0f;
+                        float e1 = -1.0f;
+                        float3 param_10 = probePos;
+                        float3 param_11 = rayDir;
+                        float3 param_12 = volume_SdfOrigins[c].xyz;
+                        float3 param_13 = volume_SdfExtents[c].xyz;
+                        float param_14 = volume_TraceParams.x;
+                        bool _950 = clipRayToSdfBox(param_10, param_11, param_12, param_13, param_14, param_15, param_16);
+                        e0 = param_15;
+                        e1 = param_16;
+                        if (_950)
+                        {
+                            cHit[c] = true;
+                            cEnter[c] = e0;
+                            cExit[c] = e1;
+                            anyHit = true;
+                            uEnter = min(uEnter, e0);
+                            uExit = max(uExit, e1);
+                        }
                     }
-                    bool _1013 = nested && cHit[0];
-                    bool _1027;
-                    if (_1013)
+                    if (!anyHit)
                     {
-                        float3 param_25 = probePos;
-                        float3 param_26 = volume_SdfOrigins[0].xyz;
-                        float3 param_27 = volume_SdfExtents[0].xyz;
-                        _1027 = isInsideCascade(param_25, param_26, param_27);
+                        hitDistance = -2.0f;
+                        skipMarch = true;
                     }
                     else
                     {
-                        _1027 = _1013;
+                        clipActive = true;
+                        if (uEnter > 0.0f)
+                        {
+                            t = uEnter + 9.9999997473787516355514526367188e-05f;
+                            prevT = t;
+                            clearedSkin = true;
+                        }
+                        tLimit = min(volume_TraceParams.x, uExit);
+                        float3 param_17 = volume_SdfOrigins[0].xyz;
+                        float3 param_18 = volume_SdfExtents[0].xyz;
+                        float3 param_19 = volume_SdfOrigins[1].xyz;
+                        float3 param_20 = volume_SdfExtents[1].xyz;
+                        bool nested = isCascadeContained(param_17, param_18, param_19, param_20);
+                        if (nested && (cc > 2u))
+                        {
+                            float3 param_21 = volume_SdfOrigins[1].xyz;
+                            float3 param_22 = volume_SdfExtents[1].xyz;
+                            float3 param_23 = volume_SdfOrigins[2].xyz;
+                            float3 param_24 = volume_SdfExtents[2].xyz;
+                            nested = isCascadeContained(param_21, param_22, param_23, param_24);
+                        }
+                        bool _1031 = nested && cHit[0];
+                        bool _1045;
+                        if (_1031)
+                        {
+                            float3 param_25 = probePos;
+                            float3 param_26 = volume_SdfOrigins[0].xyz;
+                            float3 param_27 = volume_SdfExtents[0].xyz;
+                            _1045 = isInsideCascade(param_25, param_26, param_27);
+                        }
+                        else
+                        {
+                            _1045 = _1031;
+                        }
+                        monotonicNested = _1045;
                     }
-                    monotonicNested = _1027;
                 }
             }
         }
@@ -517,17 +528,17 @@ void comp_main()
             {
                 for (;;)
                 {
-                    bool _1063 = minCascade < cc;
-                    bool _1071;
-                    if (_1063)
+                    bool _1081 = minCascade < cc;
+                    bool _1089;
+                    if (_1081)
                     {
-                        _1071 = t >= cExit[minCascade];
+                        _1089 = t >= cExit[minCascade];
                     }
                     else
                     {
-                        _1071 = _1063;
+                        _1089 = _1081;
                     }
-                    if (_1071)
+                    if (_1089)
                     {
                         minCascade++;
                         continue;
@@ -552,25 +563,25 @@ void comp_main()
                 {
                     for (uint c_1 = 0u; c_1 < cc; c_1++)
                     {
-                        bool _1111;
+                        bool _1129;
                         if (cHit[c_1])
                         {
-                            _1111 = t >= cEnter[c_1];
+                            _1129 = t >= cEnter[c_1];
                         }
                         else
                         {
-                            _1111 = cHit[c_1];
+                            _1129 = cHit[c_1];
                         }
-                        bool _1119;
-                        if (_1111)
+                        bool _1137;
+                        if (_1129)
                         {
-                            _1119 = t < cExit[c_1];
+                            _1137 = t < cExit[c_1];
                         }
                         else
                         {
-                            _1119 = _1111;
+                            _1137 = _1129;
                         }
-                        if (_1119)
+                        if (_1137)
                         {
                             uint param_30 = c_1;
                             float3 param_31 = pos;

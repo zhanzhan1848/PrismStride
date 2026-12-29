@@ -466,25 +466,36 @@ void ddgi_trace_finalize() {
     uint probeIdx = pul.probe_update_list[group_id];
     if (probeIdx >= volume.ProbeCountTotal) return;
 
+    const uvec3 counts = volume.ProbeCounts.xyz;
+    const uvec3 gc = ddgiProbeGridCoord(probeIdx, counts);
+    const vec3 probePos = ddgiProbeWorldPos(gc, volume.ProbeOrigin.xyz, volume.ProbeSpacing);
+    const vec4 relocatedOriginVal = robuf.relocated_origin[probeIdx];
+    const vec3 toLight = (dot(volume.LightDirection.xyz, volume.LightDirection.xyz) > 1e-8
+                          ? normalize(-volume.LightDirection.xyz) : vec3(0.0, -1.0, 0.0));
+#ifdef DDGI_MEASURED_GEOMETRY
+    const bool measuredGeometry = volume.RaySampleMode == 7;
+    const vec4 geometryOrigin = relocatedOriginVal;
+    const bool geometryOriginKnown = geometryOrigin.w >= 0.5 &&
+        !any(isnan(geometryOrigin)) && !any(isinf(geometryOrigin));
+#endif
+    vec3 rayOrigin = probePos;
+#ifndef DDGI_LEGACY_CONSUMERS
+#ifdef DDGI_MEASURED_GEOMETRY
+    if (measuredGeometry) {
+        if (geometryOriginKnown) rayOrigin = geometryOrigin.xyz;
+    } else
+#endif
+    if (relocatedOriginVal.w > 0.5) {
+        rayOrigin = relocatedOriginVal.xyz;
+    }
+#endif
+
     // T8.13 P2: lane-strided ray loop (mirrors DDGITraceSDF).
     for (uint rayId = tid; rayId < volume.RaysPerProbe; rayId += 64u) {
     uint globalRayIdx = group_id * volume.RaysPerProbe + rayId;
     float hitDistance = hd.hit_distance[globalRayIdx];
-
-    uvec3 counts = volume.ProbeCounts.xyz;
-    uvec3 gc = ddgiProbeGridCoord(probeIdx, counts);
-    vec3 probePos = ddgiProbeWorldPos(gc, volume.ProbeOrigin.xyz, volume.ProbeSpacing);
-    // P0 坐标契约：射线起点 = TraceSDF 本帧发布的有效（重定位后）起点。
-    // 首帧该 probe 尚未被 trace（w=0）时回退逻辑格点——与旧行为一致。
-    // DDGI_LEGACY_CONSUMERS=1（编译期变体，-DDDGI_LEGACY_CONSUMERS，C++ 侧
-    // 按 env 选择 bytecode）：归因 A/B——消费端回到旧原格点行为（缓冲仍写）。
-    vec3 rayOrigin = probePos;
 #ifdef DDGI_MEASURED_GEOMETRY
-    const bool measuredGeometry = volume.RaySampleMode == 7;
     const vec4 geometryHN = hnb.hit_normal[globalRayIdx];
-    const vec4 geometryOrigin = robuf.relocated_origin[probeIdx];
-    const bool geometryOriginKnown = geometryOrigin.w >= 0.5 &&
-        !any(isnan(geometryOrigin)) && !any(isinf(geometryOrigin));
     const bool geometryOwnerTagKnown = measuredGeometry && !isnan(geometryHN.w) && !isinf(geometryHN.w) &&
         geometryHN.w >= 2.0 && geometryHN.w <= 65537.0 && floor(geometryHN.w)==geometryHN.w;
     const uint geometryOwner = geometryOwnerTagKnown ? uint(geometryHN.w-2.0) : 0u;
@@ -492,20 +503,9 @@ void ddgi_trace_finalize() {
         volume.SdfVoxelSizes[2].w == 1.0 && !any(isnan(geometryHN)) && !any(isinf(geometryHN)) &&
         dot(geometryHN.xyz,geometryHN.xyz)>0.25;
 #endif
-#ifndef DDGI_LEGACY_CONSUMERS
-#ifdef DDGI_MEASURED_GEOMETRY
-    if (measuredGeometry) {
-        if(geometryOriginKnown) rayOrigin=geometryOrigin.xyz;
-    } else
-#endif
-    if (robuf.relocated_origin[probeIdx].w > 0.5) {
-        rayOrigin = robuf.relocated_origin[probeIdx].xyz;
-    }
-#endif
     vec3 rayDir = ddgiSampleRayDirection(rayId, volume.RaysPerProbe,
                                          volume.FrameIndex,
-                                         uint(volume.RaySampleMode),
-                                         (volume.LightDirection.xyz[0]*volume.LightDirection.xyz[0] + volume.LightDirection.xyz[1]*volume.LightDirection.xyz[1] + volume.LightDirection.xyz[2]*volume.LightDirection.xyz[2] > 1e-8 ? normalize(-volume.LightDirection.xyz) : vec3(0.0, -1.0, 0.0))).xyz;
+                                         uint(volume.RaySampleMode), toLight).xyz;
 
 #if defined(DDGI_ANALYTIC_FIRST_RHO_VARIANT) && DDGI_ANALYTIC_FIRST_RHO_VARIANT
     const float analyticRhoMode = volume.SdfExtents[1].w;
@@ -603,26 +603,24 @@ void ddgi_trace_finalize() {
                 N = normalize(hn.xyz);
             }
         }
-        uint albedoSource;
-        vec3 materialPos=hitPos;
-        bool materialProjected=false;
-        if (analyticAudit && volume.SdfExtents[0].w>.5) {
-            vec4 projected=hnb.hit_normal[auditBase+3u];
-            if (projected.w>.5) {
-                materialPos=projected.xyz;
-                materialProjected=true;
+        uint albedoSource = 1u;
+        vec3 albedo = volume.Albedo.xyz;
+#if defined(DDGI_ANALYTIC_FIRST_RHO_VARIANT) && DDGI_ANALYTIC_FIRST_RHO_VARIANT
+        {
+            vec3 materialPos=hitPos;
+            bool materialProjected=false;
+            if (analyticAudit && volume.SdfExtents[0].w>.5) {
+                vec4 projected=hnb.hit_normal[auditBase+3u];
+                if (projected.w>.5) {
+                    materialPos=projected.xyz;
+                    materialProjected=true;
+                }
             }
+            albedo = sampleHitAlbedo(materialPos,albedoSource);
+            if (materialProjected && albedoSource!=4u)
+                albedo=sampleHitAlbedo(hitPos,albedoSource);
+            analyticRhoAlbedoSource = albedoSource;
         }
-        vec3 albedo = sampleHitAlbedo(materialPos,albedoSource);
-        // A failed projected lookup must not discard a previously valid
-        // original material measurement. No visibility tolerance relaxation.
-        if (materialProjected && albedoSource!=4u)
-            albedo=sampleHitAlbedo(hitPos,albedoSource);
-#if defined(DDGI_ANALYTIC_FIRST_RHO_VARIANT) && DDGI_ANALYTIC_FIRST_RHO_VARIANT
-        analyticRhoAlbedoSource = albedoSource;
-#endif
-#if defined(DDGI_ANALYTIC_FIRST_RHO_VARIANT) && DDGI_ANALYTIC_FIRST_RHO_VARIANT
-        analyticRhoAlbedoSource = albedoSource;
 #endif
 
         bool scUsed = false;
@@ -877,6 +875,24 @@ void ddgi_trace_finalize() {
                 dbgPath = 2u;
 #endif
             } else {
+#if !defined(DDGI_ANALYTIC_FIRST_RHO_VARIANT) || !DDGI_ANALYTIC_FIRST_RHO_VARIANT
+                // Defer GBuffer albedo projection until the analytic fallback actually runs
+                // (never executed in Mode 7 measuredGeometry or on Mode 0 SC/prev-screen hits).
+                {
+                    vec3 materialPos = hitPos;
+                    bool materialProjected = false;
+                    if (analyticAudit && volume.SdfExtents[0].w > 0.5) {
+                        vec4 projected = hnb.hit_normal[auditBase + 3u];
+                        if (projected.w > 0.5) {
+                            materialPos = projected.xyz;
+                            materialProjected = true;
+                        }
+                    }
+                    albedo = sampleHitAlbedo(materialPos, albedoSource);
+                    if (materialProjected && albedoSource != 4u)
+                        albedo = sampleHitAlbedo(hitPos, albedoSource);
+                }
+#endif
                 vec3 historyPos = hitPos;
 #if defined(DDGI_ANALYTIC_FIRST_RHO_VARIANT) && DDGI_ANALYTIC_FIRST_RHO_VARIANT
                 analyticRho.old_rho = albedo;

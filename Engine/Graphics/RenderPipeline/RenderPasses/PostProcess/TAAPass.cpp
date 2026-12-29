@@ -107,13 +107,22 @@ static std::vector<u8> LoadShaderBytes(RHIPlatform platform, bool* outIsBinary) 
     *outIsBinary = (platform == RHIPlatform::Vulkan || platform == RHIPlatform::D3D12);
 
     if (platform == RHIPlatform::Vulkan || platform == RHIPlatform::D3D12) {
-        // Hand-written GLSL compiled to Lumen/TAA.comp.spv
-        const std::string relPath = (platform == RHIPlatform::D3D12)
+        const bool taaFast = []() {
+            const char* e = std::getenv("PRIMAL_TAA_FAST");
+            return !(e && std::strcmp(e, "0") == 0);
+        }();
+        // Hand-written GLSL compiled to Lumen/TAA[_fast].comp.{spv,cso}
+        const std::string fallbackPath = (platform == RHIPlatform::D3D12)
             ? "EngineTest/shaders/d3d12/Lumen/TAA.comp.cso"
             : "Engine/Graphics/Vulkan/shaders/Lumen/TAA.comp.spv";
+        const std::string primaryPath = (platform == RHIPlatform::D3D12)
+            ? (taaFast ? "EngineTest/shaders/d3d12/Lumen/TAA_fast.comp.cso" : fallbackPath)
+            : (taaFast ? "Engine/Graphics/Vulkan/shaders/Lumen/TAA_fast.comp.spv" : fallbackPath);
         const std::vector<std::string> candidates = {
-            relPath,
-            utils::ShaderRegistry::ResolveShaderPath(relPath),
+            primaryPath,
+            utils::ShaderRegistry::ResolveShaderPath(primaryPath),
+            fallbackPath,
+            utils::ShaderRegistry::ResolveShaderPath(fallbackPath),
         };
         for (const auto& path : candidates) {
             std::ifstream file(path, std::ios::binary | std::ios::ate);
@@ -124,7 +133,7 @@ static std::vector<u8> LoadShaderBytes(RHIPlatform platform, bool* outIsBinary) 
             if (!file.read(reinterpret_cast<char*>(bytecode.data()), size)) continue;
             return bytecode;
         }
-        PRIMAL_LOG_STREAM(Error, "Render") << "[TAA] Failed to load bytecode: " << relPath << std::endl;
+        PRIMAL_LOG_STREAM(Error, "Render") << "[TAA] Failed to load bytecode: " << primaryPath << std::endl;
         return {};
     }
 

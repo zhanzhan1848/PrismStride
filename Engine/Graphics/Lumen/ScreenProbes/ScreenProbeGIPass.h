@@ -484,6 +484,9 @@ private:
     rhi::PipelineHandle avg_pipeline_{ rhi::handles::INVALID_PIPELINE };
     rhi::PipelineHandle temporal_pipeline_{ rhi::handles::INVALID_PIPELINE };
     rhi::PipelineHandle spatial_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::PipelineHandle spatial_edges_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::PipelineHandle spatial_apply_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    bool                spatial_fast_2d_{ false };
     rhi::PipelineHandle gather_pipeline_{ rhi::handles::INVALID_PIPELINE };
     rhi::PipelineHandle denoise_pipeline_{ rhi::handles::INVALID_PIPELINE };
 
@@ -537,6 +540,9 @@ private:
         rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET
     };
     rhi::DescriptorSetHandle spatial_ds_[3]{
+        rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET
+    };
+    rhi::DescriptorSetHandle spatial_edges_ds_[3]{
         rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET, rhi::handles::INVALID_DESCRIPTOR_SET
     };
     rhi::DescriptorSetHandle denoise_ds_[3]{
@@ -599,6 +605,9 @@ private:
     rhi::ResourceHandle spatial_cb_[3]{
         rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE
     };  // SpatialConstants: totalProbes, gridW, sigma, pad
+    rhi::ResourceHandle probe_spatial_edges_[3]{
+        rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE
+    };
     rhi::ResourceHandle denoise_cb_[3]{
         rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE
     };  // DenoiseParams: sigma_depth, sigma_normal, sigma_spatial, kernel_radius, width, height

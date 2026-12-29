@@ -1,3 +1,4 @@
+// Vulkan reference: Lumen/ScreenProbeDenoise.comp (screen_probe_denoise).
 static const uint3 gl_WorkGroupSize = uint3(8u, 8u, 1u);
 
 cbuffer DenoiseParamsBlock : register(b4, space0)
@@ -193,18 +194,70 @@ void comp_main()
         int r = int(min(params_kernel_radius, 2u));
         float inv2SigmaS2 = (-1.0f) / ((2.0f * params_sigma_spatial) * params_sigma_spatial);
         float centerConfidence = clamp(centerGI.w, 0.0f, 1.0f);
+        float ws[3];
+        ws[0] = 1.0f;
+        ws[1] = exp(1.0f * inv2SigmaS2);
+        ws[2] = exp(4.0f * inv2SigmaS2);
+        float sn = params_sigma_normal;
+        int _500;
+        if (sn == 32.0f)
+        {
+            _500 = 32;
+        }
+        else
+        {
+            int _508;
+            if (sn == 16.0f)
+            {
+                _508 = 16;
+            }
+            else
+            {
+                int _516;
+                if (sn == 8.0f)
+                {
+                    _516 = 8;
+                }
+                else
+                {
+                    int _523;
+                    if (sn == 64.0f)
+                    {
+                        _523 = 64;
+                    }
+                    else
+                    {
+                        int _530;
+                        if (sn == 4.0f)
+                        {
+                            _530 = 4;
+                        }
+                        else
+                        {
+                            _530 = (sn == 2.0f) ? 2 : 0;
+                        }
+                        _523 = _530;
+                    }
+                    _516 = _523;
+                }
+                _508 = _516;
+            }
+            _500 = _508;
+        }
+        int powMode = _500;
         float3 filteredGI = 0.0f.xxx;
         float filteredConfidence = 0.0f;
         float totalWeight = 0.0f;
         int ly = int(gl_LocalInvocationID.y) + 2;
         int lx = int(gl_LocalInvocationID.x) + 2;
-        int _496 = -r;
-        for (int dy = _496; dy <= r; dy++)
+        int _558 = -r;
+        float w_normal;
+        for (int dy = _558; dy <= r; dy++)
         {
             int rowBase = ((ly + dy) * 12) + lx;
-            float dy2 = float(dy * dy);
-            int _520 = -r;
-            for (int dx = _520; dx <= r; dx++)
+            float wy = ws[abs(dy)];
+            int _582 = -r;
+            for (int dx = _582; dx <= r; dx++)
             {
                 uint sIdx = uint(rowBase + dx);
                 float4 sND = sDenoiseNormDepth[sIdx];
@@ -212,11 +265,72 @@ void comp_main()
                 {
                     continue;
                 }
+                float NdotN = dot(centerNormal, sND.xyz);
+                if (NdotN <= 0.0f)
+                {
+                    continue;
+                }
+                if (powMode == 32)
+                {
+                    float x2 = NdotN * NdotN;
+                    float x4 = x2 * x2;
+                    float x8 = x4 * x4;
+                    float x16 = x8 * x8;
+                    w_normal = x16 * x16;
+                }
+                else
+                {
+                    if (powMode == 16)
+                    {
+                        float x2_1 = NdotN * NdotN;
+                        float x4_1 = x2_1 * x2_1;
+                        float x8_1 = x4_1 * x4_1;
+                        w_normal = x8_1 * x8_1;
+                    }
+                    else
+                    {
+                        if (powMode == 8)
+                        {
+                            float x2_2 = NdotN * NdotN;
+                            float x4_2 = x2_2 * x2_2;
+                            w_normal = x4_2 * x4_2;
+                        }
+                        else
+                        {
+                            if (powMode == 64)
+                            {
+                                float x2_3 = NdotN * NdotN;
+                                float x4_3 = x2_3 * x2_3;
+                                float x8_2 = x4_3 * x4_3;
+                                float x16_1 = x8_2 * x8_2;
+                                float x32 = x16_1 * x16_1;
+                                w_normal = x32 * x32;
+                            }
+                            else
+                            {
+                                if (powMode == 4)
+                                {
+                                    float x2_4 = NdotN * NdotN;
+                                    w_normal = x2_4 * x2_4;
+                                }
+                                else
+                                {
+                                    if (powMode == 2)
+                                    {
+                                        w_normal = NdotN * NdotN;
+                                    }
+                                    else
+                                    {
+                                        w_normal = pow(NdotN, sn);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 float4 sampleGI = sDenoiseGI[sIdx];
                 float w_depth = exp((-abs(centerDepth - sND.w)) * params_sigma_depth);
-                float NdotN = max(0.0f, dot(centerNormal, sND.xyz));
-                float w_normal = pow(NdotN, params_sigma_normal);
-                float w_spatial = exp((float(dx * dx) + dy2) * inv2SigmaS2);
+                float w_spatial = wy * ws[abs(dx)];
                 float sampleConfidence = clamp(sampleGI.w, 0.0f, 1.0f);
                 float confidenceWeight = lerp(max(sampleConfidence, 0.0500000007450580596923828125f), 1.0f, centerConfidence);
                 float weight = ((w_depth * w_normal) * w_spatial) * confidenceWeight;
@@ -238,17 +352,17 @@ void comp_main()
         giOutput[int2(pixel_pos)] = float4(filteredGI, max(centerConfidence, filteredConfidence));
         return;
     }
-    bool _647 = pixel_pos.x >= width;
-    bool _655;
-    if (!_647)
+    bool _817 = pixel_pos.x >= width;
+    bool _825;
+    if (!_817)
     {
-        _655 = pixel_pos.y >= height;
+        _825 = pixel_pos.y >= height;
     }
     else
     {
-        _655 = _647;
+        _825 = _817;
     }
-    if (_655)
+    if (_825)
     {
         return;
     }
@@ -270,42 +384,42 @@ void comp_main()
     float filteredConfidence_1 = 0.0f;
     float totalWeight_1 = 0.0f;
     float centerConfidence_1 = clamp(centerGI_1.w, 0.0f, 1.0f);
-    int _719 = -int(radius);
-    for (int dy_1 = _719; dy_1 <= int(radius); dy_1++)
+    int _889 = -int(radius);
+    for (int dy_1 = _889; dy_1 <= int(radius); dy_1++)
     {
-        int _732 = -int(radius);
-        for (int dx_1 = _732; dx_1 <= int(radius); dx_1++)
+        int _902 = -int(radius);
+        for (int dx_1 = _902; dx_1 <= int(radius); dx_1++)
         {
             int2 samplePos = int2(pixel_pos) + int2(dx_1, dy_1);
-            bool _751 = samplePos.x < 0;
-            bool _758;
-            if (!_751)
+            bool _921 = samplePos.x < 0;
+            bool _928;
+            if (!_921)
             {
-                _758 = samplePos.y < 0;
+                _928 = samplePos.y < 0;
             }
             else
             {
-                _758 = _751;
+                _928 = _921;
             }
-            bool _767;
-            if (!_758)
+            bool _937;
+            if (!_928)
             {
-                _767 = samplePos.x >= int(width);
+                _937 = samplePos.x >= int(width);
             }
             else
             {
-                _767 = _758;
+                _937 = _928;
             }
-            bool _776;
-            if (!_767)
+            bool _946;
+            if (!_937)
             {
-                _776 = samplePos.y >= int(height);
+                _946 = samplePos.y >= int(height);
             }
             else
             {
-                _776 = _767;
+                _946 = _937;
             }
-            if (_776)
+            if (_946)
             {
                 continue;
             }

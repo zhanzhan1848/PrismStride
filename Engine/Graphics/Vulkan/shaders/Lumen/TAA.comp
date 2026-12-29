@@ -111,9 +111,108 @@ vec3 clipToAABB(vec3 aabbMin, vec3 aabbMax, vec3 p) {
 // --------------------------------------------------------------------------------
 // Main
 // --------------------------------------------------------------------------------
+#ifdef PRIMAL_TAA_FAST
+shared vec3  s_currColor[10][10];
+shared float s_prevDepth[10][10];
+#endif
+
 void taa_main() {
     uvec2 gid = gl_GlobalInvocationID.xy;
     ivec2 dims = ivec2(globals.screenSize.xy);
+
+#ifdef PRIMAL_TAA_FAST
+    // Cooperative 10x10 shared-memory preload for currentColorTex (3x3 AABB) and
+    // prevDepthTex (3x3 disocclusion). Cuts global texture fetches ~3x on 3.69M pixels.
+    const uvec2 lid = gl_LocalInvocationID.xy;
+    const uint tid = lid.y * 8u + lid.x;
+    const ivec2 tileOrigin = ivec2(gl_WorkGroupID.xy * 8u) - ivec2(1);
+    const ivec2 prevDims = (globals.depthValid > 0u) ? textureSize(prevDepthTex, 0) : ivec2(0);
+    const bool cachePrevDepth = (globals.depthValid > 0u) && (prevDims == dims);
+    const ivec2 maxDim = max(dims - ivec2(1), ivec2(0));
+    for (uint idx = tid; idx < 100u; idx += 64u) {
+        int ty = int(idx / 10u);
+        int tx = int(idx % 10u);
+        ivec2 fp = tileOrigin + ivec2(tx, ty);
+        ivec2 cfp = clamp(fp, ivec2(0), maxDim);
+        s_currColor[ty][tx] = texelFetch(currentColorTex, cfp, 0).rgb;
+        if (cachePrevDepth) {
+            s_prevDepth[ty][tx] = texelFetch(prevDepthTex, cfp, 0).r;
+        }
+    }
+    memoryBarrierShared();
+    barrier();
+
+    if (gid.x >= uint(dims.x) || gid.y >= uint(dims.y)) return;
+
+    ivec2 pixel = ivec2(gid);
+    int cx = int(lid.x) + 1;
+    int cy = int(lid.y) + 1;
+
+    vec3 currColor = s_currColor[cy][cx];
+    vec2 velocity  = texelFetch(velocityTex, pixel, 0).xy;
+
+    vec2 currUV    = (vec2(pixel) + 0.5) * globals.screenSize.zw;
+    vec2 historyUV = currUV - vec2(velocity.x, -velocity.y) * 0.5;
+
+    bool disoccluded = false;
+    if (globals.depthValid > 0u) {
+        float currDepth = texelFetch(currDepthTex, pixel, 0).r;
+        vec3 ndc = vec3(currUV.x * 2.0 - 1.0, 1.0 - currUV.y * 2.0, currDepth);
+        vec4 worldH = globals.currInvViewProj * vec4(ndc, 1.0);
+        vec3 world = worldH.xyz / max(worldH.w, 1e-6);
+        vec4 prevClip = globals.prevViewProj * vec4(world, 1.0);
+        float invPrevW = 1.0 / prevClip.w;
+        vec2 prevNDC = prevClip.xy * invPrevW;
+        float expectedPrevDepth = prevClip.z * invPrevW;
+
+        historyUV = vec2(prevNDC.x * 0.5 + 0.5, 0.5 - prevNDC.y * 0.5);
+
+        ivec2 prevPixel = ivec2(historyUV * vec2(prevDims));
+        float closestPrev = 1.0;
+        ivec2 prevRel = prevPixel - tileOrigin;
+        if (cachePrevDepth &&
+            prevRel.x >= 1 && prevRel.x <= 8 &&
+            prevRel.y >= 1 && prevRel.y <= 8) {
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    closestPrev = min(closestPrev, s_prevDepth[prevRel.y + dy][prevRel.x + dx]);
+                }
+            }
+        } else {
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    ivec2 sp = clamp(prevPixel + ivec2(dx, dy), ivec2(0), prevDims - 1);
+                    closestPrev = min(closestPrev, texelFetch(prevDepthTex, sp, 0).r);
+                }
+            }
+        }
+        disoccluded = expectedPrevDepth > closestPrev + max(closestPrev * 0.1, 0.002);
+    }
+
+    vec3 historyColor = currColor;
+    if (globals.invHistoryValid < 0.5 &&
+        historyUV.x >= 0.0 && historyUV.x <= 1.0 &&
+        historyUV.y >= 0.0 && historyUV.y <= 1.0) {
+        ivec2 histDims = textureSize(historyColorTex, 0);
+        historyColor = sampleBilinear(historyColorTex, historyUV, histDims);
+    }
+
+    vec3 neighborMin = currColor;
+    vec3 neighborMax = currColor;
+    for (int dy = -1; dy <= 1; dy++) {
+        int py = pixel.y + dy;
+        if (py < 0 || py >= dims.y) continue;
+        int sy = cy + dy;
+        for (int dx = -1; dx <= 1; dx++) {
+            if (dx == 0 && dy == 0) continue;
+            int px = pixel.x + dx;
+            if (px < 0 || px >= dims.x) continue;
+            vec3 ncolor = s_currColor[sy][cx + dx];
+            neighborMin = min(neighborMin, ncolor);
+            neighborMax = max(neighborMax, ncolor);
+        }
+    }
+#else
     if (gid.x >= uint(dims.x) || gid.y >= uint(dims.y)) return;
 
     ivec2 pixel = ivec2(gid);
@@ -180,6 +279,7 @@ void taa_main() {
             neighborMax = max(neighborMax, ncolor);
         }
     }
+#endif
 
     // Convert AABB to YCoCg space, clip history.
     // Dilate the 3×3 min/max box by 25% around its center first — thin

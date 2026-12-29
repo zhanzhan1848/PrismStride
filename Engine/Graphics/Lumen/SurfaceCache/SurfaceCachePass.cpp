@@ -1181,7 +1181,8 @@ void SurfaceCachePass::ReleasePassBindings() {
         }
     }
     for (auto* pipeline : {&capture_pipeline_, &dilate_pipeline_, &light_cull_pipeline_, &light_eval_pipeline_,
-                           &indirect_trace_pipeline_, &indirect_resolve_pipeline_, &indirect_reconstruct_pipeline_,
+                           &indirect_trace_pipeline_, &indirect_resolve_pipeline_, &indirect_resolve_rp_pipeline_,
+                           &indirect_reconstruct_pipeline_,
                            &atlas_init_pipeline_, &capture_gather_pipeline_, &capture_write_pipeline_,
                            &capture_clear_pipeline_, &card_fill_pipeline_, &shadow_pipeline_}) {
         if (*pipeline != handles::INVALID_PIPELINE) device_->DestroyPipeline(*pipeline);
@@ -2666,21 +2667,37 @@ void SurfaceCachePass::CreatePipelines() {
         pipeDesc.threadGroupSize = {256, 1, 1};
         light_eval_pipeline_ = device_->CreateComputePipeline(pipeDesc);
     }
-    // IndirectTrace: (8,8,1)
+    indirect_trace_ray_parallel_ =
+        isVk && !geometry_first_requested_ && sc_fast_resolve_requested_ && !sc_wg_stride_requested_;
+    // IndirectTrace: ray-parallel (32,2,1) when fast trace is active, else (8,8,1)
     {
         ComputePipelineDesc pipeDesc{};
         pipeDesc.computeShader = indirectTraceShader;
         pipeDesc.layout = indirect_trace_layout_;
-        pipeDesc.threadGroupSize = {8, 8, 1};
+        pipeDesc.threadGroupSize = indirect_trace_ray_parallel_ ? math::u32v3{32, 2, 1} : math::u32v3{8, 8, 1};
         indirect_trace_pipeline_ = device_->CreateComputePipeline(pipeDesc);
     }
-    // IndirectResolve: (8,8,1)
+    // IndirectResolve: (8,8,1) + optional ray-parallel (32,2,1) when reconActive & ray_lookup==0
     {
         ComputePipelineDesc pipeDesc{};
         pipeDesc.computeShader = indirectResolveShader;
         pipeDesc.layout = indirect_resolve_layout_;
         pipeDesc.threadGroupSize = {8, 8, 1};
         indirect_resolve_pipeline_ = device_->CreateComputePipeline(pipeDesc);
+    }
+    if ((device_->GetPlatform() == RHIPlatform::Vulkan ||
+         device_->GetPlatform() == RHIPlatform::D3D12) &&
+        sc_fast_resolve_requested_ && !sc_wg_stride_requested_ &&
+        !geometry_first_requested_ && !boundary_consumer_requested_ && !p1_tile_ema_) {
+        auto rpShader = CompileComputeShader("SurfaceCacheIndirectResolve_fast_rp",
+                                             "surface_cache_indirect_resolve");
+        if (rpShader != handles::INVALID_SHADER) {
+            ComputePipelineDesc rpDesc{};
+            rpDesc.computeShader = rpShader;
+            rpDesc.layout = indirect_resolve_layout_;
+            rpDesc.threadGroupSize = {32, 2, 1};
+            indirect_resolve_rp_pipeline_ = device_->CreateComputePipeline(rpDesc);
+        }
     }
     // AtlasInit: (256,1,1) — same flattened texel dispatch as LightEval.
     // T8.13 sync: also built on Metal (see layout note above).
@@ -5670,7 +5687,18 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                         cmd->BindComputePipeline(indirect_trace_pipeline_);
                         const DescriptorSetHandle isets[] = { indirect_trace_set_[frameIdx] };
                         cmd->BindDescriptorSets(PipelineBindPoint::Compute, indirect_trace_layout_, 0, 1, isets, 0, nullptr);
-                        DispatchScNativeLabel(device_,cmd,"SC.main.trace",tileGroups,tileGroups,1);
+                        if (indirect_trace_ray_parallel_) {
+                            const u32 totalTiles = kTilesEff * kTilesEff;
+                            const u32 stride = std::max(kStride, 1u);
+                            const u32 phase = stride > 1u ? (current_frame_index % stride) : 0u;
+                            const u32 activeTiles = (totalTiles > phase) ? ((totalTiles - 1u - phase) / stride + 1u) : 0u;
+                            const u32 totalWGs = (activeTiles + 1u) / 2u;
+                            const u32 gx = std::min(totalWGs, 1024u);
+                            const u32 gy = totalWGs ? ((totalWGs + gx - 1u) / gx) : 0u;
+                            DispatchScNativeLabel(device_, cmd, "SC.main.trace", gx, gy, 1u);
+                        } else {
+                            DispatchScNativeLabel(device_, cmd, "SC.main.trace", tileGroups, tileGroups, 1u);
+                        }
                         if (kTilesEff) ++indirect_dispatch_counts_.trace;
                 if (lumencompare::enabled) lumencompare::Output(device_, cmd, "SurfaceCache.IndirectTrace", "ray-hits", ray_hits_buffer_, true);
                         if(boundaryProofNow && isVk && geometry_first_requested_){
@@ -5770,8 +5798,9 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                         }
                     }
 
-                    // ---- resolve params upload ----
+                        // ---- resolve params upload ----
                     float resolveTemporalWeight = -1.0f; // failed upload is neither cold nor warm
+                    u32 resolveRayLookupBits = 0u;
                     if (auto* rp = static_cast<IndirectResolveParamsGPU*>(
                             device_->MapBuffer(indirect_resolve_params_cb_[frameIdx]))) {
                         *rp = IndirectResolveParamsGPU{};
@@ -5885,6 +5914,7 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                             rp->ray_lookup|=2048u;
                             if(card_generator_.HasOwnerCardDirectory())rp->ray_lookup|=4096u;
                         }
+                        resolveRayLookupBits = rp->ray_lookup;
                         device_->UnmapBuffer(indirect_resolve_params_cb_[frameIdx]);
                     } else {
                         PRIMAL_LOG_STREAM(Error, "Render") << "[SurfaceCache] resolve parameters unavailable";
@@ -6045,12 +6075,26 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                         }
                         cmd->RequireBufferState(indirect_tile_valid_buffer_, ResourceState::UnorderedAccess);
                         cmd->RequireBufferState(ray_lookup_stats_buffer_, ResourceState::UnorderedAccess);
-                        cmd->BindComputePipeline(indirect_resolve_pipeline_);
+                        const bool useRayParallelResolve =
+                            reconActive && (resolveRayLookupBits & 15u) == 0u &&
+                            kStride <= 32u &&
+                            indirect_resolve_rp_pipeline_ != handles::INVALID_PIPELINE;
+                        cmd->BindComputePipeline(useRayParallelResolve ? indirect_resolve_rp_pipeline_ : indirect_resolve_pipeline_);
                         const DescriptorSetHandle rsets[] = { indirect_resolve_set_[frameIdx] };
                         cmd->BindDescriptorSets(PipelineBindPoint::Compute, indirect_resolve_layout_, 0, 1, rsets, 0, nullptr);
                         optional_atlases_.BindIndirect(outIdx, current_frame_index);
                         optional_atlases_.BindIndirect(temporalPrevIdx, current_frame_index);
-                        DispatchScNativeLabel(device_,cmd,"SC.main.resolve.base",tileGroups,tileGroups,1);
+                        if (useRayParallelResolve) {
+                            const u32 totalTiles = kTilesEff * kTilesEff;
+                            const u32 stride = std::max(kStride, 1u);
+                            const u32 groupCount = (totalTiles + stride - 1u) / stride;
+                            const u32 totalWGs = (groupCount + 1u) / 2u;
+                            const u32 gx = std::min(totalWGs, 1024u);
+                            const u32 gy = totalWGs ? ((totalWGs + gx - 1u) / gx) : 0u;
+                            DispatchScNativeLabel(device_, cmd, "SC.main.resolve.base", gx, gy, 1u);
+                        } else {
+                            DispatchScNativeLabel(device_,cmd,"SC.main.resolve.base",tileGroups,tileGroups,1);
+                        }
                         if (kTilesEff) {
                             ++indirect_dispatch_counts_.resolve;
                             if (resolveTemporalWeight == 0.0f) ++indirect_dispatch_counts_.coldResolve;

@@ -153,9 +153,21 @@ uint wrcRejectBin(SCGridParams gp, vec3 p) {
     return c.x + 8u * (c.y + 8u * c.z);
 }
 
+#ifdef PRIMAL_WRC_FAST
+shared uint s_wrcGridHdr[12];
+#endif
+
 void wrc_trace_finalize() {
     uint tid      = gl_LocalInvocationID.y * 8u + gl_LocalInvocationID.x;
     uint group_id = gl_WorkGroupID.x;
+
+#ifdef PRIMAL_WRC_FAST
+    if (tid < 12u) {
+        s_wrcGridHdr[tid] = (volume.SCParams.z != 0u) ? scgo.sc_grid_offsets[tid] : 0u;
+    }
+    memoryBarrierShared();
+    barrier();
+#endif
 
     if (group_id >= volume.ProbeMeta.w) return;
     if (tid >= volume.ProbeMeta.x) return;
@@ -192,7 +204,18 @@ void wrc_trace_finalize() {
             if (volume.SCParams.w != 0u) atomicAdd(dbg.wrc_dbg.y, 1u);
             uint deviceReads = 0u;
             const uint kMaxReads = 16u;
+#ifdef PRIMAL_WRC_FAST
+            SCGridParams gp = scGridDecode(
+                uvec4(s_wrcGridHdr[0], s_wrcGridHdr[1], s_wrcGridHdr[2], s_wrcGridHdr[3]),
+                uvec4(s_wrcGridHdr[4], s_wrcGridHdr[5], s_wrcGridHdr[6], s_wrcGridHdr[7]),
+                uvec4(s_wrcGridHdr[8], s_wrcGridHdr[9], s_wrcGridHdr[10], s_wrcGridHdr[11]));
+            const float kQueryTol = volume.SCQueryParams.x > 0.0
+                ? volume.SCQueryParams.x
+                : max(volume.SdfVoxelSizes[0].x * 1.25, 0.9);
+            const bool dbgOn = (volume.SCParams.w != 0u);
+#else
             SCGridParams gp = wrcGridLoad();
+#endif
             uint cell = scGridCellIndex(gp, hitPos);
             if (cell != 0xFFFFFFFFu) {
                 if (volume.SCParams.w != 0u) atomicAdd(dbg.wrc_dbg.z, 1u);
@@ -205,6 +228,26 @@ void wrc_trace_finalize() {
                     if (cardIdx >= 4096u) continue;
                     SurfaceCacheCard card = cd.card_data[cardIdx];
                     ++deviceReads;
+#ifdef PRIMAL_WRC_FAST
+                    if (!dbgOn) {
+                        // Back-facing cards always fail orientation in scQueryCardCandidateDbg;
+                        // skip UV projection and depth/lighting atlas reads (~50% of candidates).
+                        if (dot(scCardFaceNormal(card), -rayDir) >= 0.0) continue;
+                        vec3 scRadiance; float key; uint reject;
+                        if (scQueryCardCandidateDbg(card, hitPos, -rayDir,
+                                                    kQueryTol,
+                                                    volume.SCQueryParams.y,
+                                                    depth_atlas, lighting_atlas,
+                                                    vec3(0.0), scRadiance, key, reject)) {
+                            if (key < bestKey) {
+                                bestKey = key;
+                                result.xyz = scRadiance;
+                                found = true;
+                            }
+                        }
+                        continue;
+                    }
+#endif
                     if (volume.SCParams.w != 0u) atomicAdd(dbg.wrc_dbg2.x, 1u);
                     // [R0 漏斗细分] 严格边界预判（margin=0/pad=0）：命中投影
                     // 在卡片严格域外 = "卡外"候选；查询侧 margin+pad 把其中
@@ -216,9 +259,11 @@ void wrc_trace_finalize() {
                     //（PRIMAL_WRC_QUERY_TOL；0 = 编译期缺省 max(voxel*1.25,
                     // 0.9)）。tolPerp = max(footprint*1.5, tolFloor) 同步。
                     // qpad = SCQueryParams.y（PRIMAL_SC_QPAD_M，0 = 关）。
+#ifndef PRIMAL_WRC_FAST
                     const float kQueryTol = volume.SCQueryParams.x > 0.0
                         ? volume.SCQueryParams.x
                         : max(volume.SdfVoxelSizes[0].x * 1.25, 0.9);
+#endif
                     vec3 scRadiance; float key; uint reject;
                     if (scQueryCardCandidateDbg(card, hitPos, -rayDir,
                                                 kQueryTol,

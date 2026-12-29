@@ -372,8 +372,18 @@ void LumenSSAOPass::CreatePipelines() {
         return shader;
     };
 
-    auto traceShader = CompileShader("SSAOTrace", "ssao_trace");
-    auto filterShader = CompileShader("SSAOFilter", "ssao_filter");
+    const bool ssaoFast = [&]() {
+        if (!device_ || (device_->GetPlatform() != rhi::RHIPlatform::Vulkan &&
+                         device_->GetPlatform() != rhi::RHIPlatform::D3D12)) return false;
+        const char* e = std::getenv("PRIMAL_SSAO_FAST");
+        return !(e && std::strcmp(e, "0") == 0);
+    }();
+    auto traceShader = CompileShader(ssaoFast ? "SSAOTrace_fast" : "SSAOTrace", "ssao_trace");
+    auto filterShader = CompileShader(ssaoFast ? "SSAOFilter_fast" : "SSAOFilter", "ssao_filter");
+    if (ssaoFast && (traceShader == handles::INVALID_SHADER || filterShader == handles::INVALID_SHADER)) {
+        traceShader = CompileShader("SSAOTrace", "ssao_trace");
+        filterShader = CompileShader("SSAOFilter", "ssao_filter");
+    }
 
     if (traceShader == handles::INVALID_SHADER ||
         filterShader == handles::INVALID_SHADER) {

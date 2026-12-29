@@ -260,6 +260,18 @@ bool LumenSSAOPass::Initialize(RHIDeviceBase* device, u32 render_width, u32 rend
     if (const char* e = std::getenv("SSAO_SAMPLES")) {
         params_.sample_count = std::max(1u, (u32)atoi(e));
     }
+    if (const char* e = std::getenv("PRIMAL_SSAO_FILTER_RADIUS")) {
+        const long v = std::atol(e);
+        if (v >= 1 && v <= 2) params_.filter_kernel_radius = static_cast<u32>(v);
+    }
+    if (const char* e = std::getenv("PRIMAL_SSAO_ADAPTIVE_RADIUS")) {
+        if (std::strcmp(e, "0") == 0) {
+            params_.filter_adaptive_threshold = 0.0f;
+        } else {
+            const float v = std::strtof(e, nullptr);
+            if (v > 0.0f) params_.filter_adaptive_threshold = v;
+        }
+    }
 
     u32 half_w = render_width / 2;
     u32 half_h = render_height / 2;
@@ -667,7 +679,9 @@ LumenSSAOOutput LumenSSAOPass::AddPass(
             u32   full_height;
             u32   half_width;
             u32   half_height;
+            float adaptive_threshold;
         };
+        static_assert(sizeof(FilterParamsData) == 32);
         auto* filterParams = static_cast<FilterParamsData*>(device_->MapBuffer(filter_params_cb_[frameIdx]));
         if (!filterParams) return fail(context, "filter_constants");
         {
@@ -678,6 +692,7 @@ LumenSSAOOutput LumenSSAOPass::AddPass(
             filterParams->full_height = render_height_;
             filterParams->half_width = half_w;
             filterParams->half_height = half_h;
+            filterParams->adaptive_threshold = params_.filter_adaptive_threshold;
             device_->UnmapBuffer(filter_params_cb_[frameIdx]);
             if (auto* r = p0rg::Match(context.graph)) {
                 r->mapMask |= 4u;

@@ -57,9 +57,18 @@ kernel void ssao_trace(
     uint2 pixel_pos = global_id.xy;
     if (pixel_pos.x >= params.output_width || pixel_pos.y >= params.output_height) return;
 
-    uint2 full_pixel = pixel_pos * 2;
-    float2 full_size = float2(gd.CameraPositionAndViewWidth.w, gd.CameraDirectionAndViewHeight.w);
-    float2 uv = (float2(full_pixel) + 0.5f) / full_size;
+    uint2 gbuf_size = uint2(gbuffer_depth.get_width(), gbuffer_depth.get_height());
+    float2 full_size = float2(gbuf_size);
+    const bool exactHalf = (params.output_width * 2u == gbuf_size.x && params.output_height * 2u == gbuf_size.y);
+    uint2 full_pixel;
+    float2 uv;
+    if (exactHalf) {
+        full_pixel = pixel_pos * 2u;
+        uv = (float2(full_pixel) + 0.5f) / full_size;
+    } else {
+        uv = (float2(pixel_pos) + 0.5f) / float2(params.output_width, params.output_height);
+        full_pixel = clamp(uint2(uv * full_size), uint2(0u), gbuf_size - uint2(1u));
+    }
 
     float depth_ndc = gbuffer_depth.read(full_pixel);
     if (depth_ndc >= 1.0f) {

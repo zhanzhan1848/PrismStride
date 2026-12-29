@@ -1,4 +1,3 @@
-// Vulkan reference: Lumen/SSAOTrace.comp (ssao_trace).
 static const uint3 gl_WorkGroupSize = uint3(8u, 8u, 1u);
 
 cbuffer GDBlock : register(b3, space0)
@@ -51,6 +50,13 @@ struct SPIRV_Cross_Input
     uint3 gl_GlobalInvocationID : SV_DispatchThreadID;
 };
 
+uint2 spvTextureSize(Texture2D<float4> Tex, uint Level, out uint Param)
+{
+    uint2 ret;
+    Tex.GetDimensions(Level, ret.x, ret.y, Param);
+    return ret;
+}
+
 float3 ReconstructViewPosAO(float2 uv, float depth_ndc)
 {
     float2 ndc = float2((uv.x * 2.0f) - 1.0f, 1.0f - (uv.y * 2.0f));
@@ -92,16 +98,30 @@ void comp_main()
     {
         return;
     }
-    uint2 full_pixel = pixel_pos * uint2(2u, 2u);
-    float2 full_size = float2(gd_cameraPositionAndViewWidth.w, gd_cameraDirectionAndViewHeight.w);
-    float2 uv = (float2(full_pixel) + 0.5f.xx) / full_size;
-    float depth_ndc = gbuffer_depth.Load(int3(int2(full_pixel), 0)).x;
+    uint _183_dummy_parameter;
+    int2 gbuf_size = int2(spvTextureSize(gbuffer_depth, uint(0), _183_dummy_parameter));
+    float2 full_size = float2(gbuf_size);
+    int2 _197 = int2(int(params_output_width), int(params_output_height)) * int2(2, 2);
+    bool exactHalf = all(bool2(_197.x == gbuf_size.x, _197.y == gbuf_size.y));
+    int2 full_pixel;
+    float2 uv;
+    if (exactHalf)
+    {
+        full_pixel = int2(pixel_pos * uint2(2u, 2u));
+        uv = (float2(full_pixel) + 0.5f.xx) / full_size;
+    }
+    else
+    {
+        uv = (float2(pixel_pos) + 0.5f.xx) / float2(float(params_output_width), float(params_output_height));
+        full_pixel = clamp(int2(uv * full_size), int2(0, 0), gbuf_size - int2(1, 1));
+    }
+    float depth_ndc = gbuffer_depth.Load(int3(full_pixel, 0)).x;
     if (depth_ndc >= 1.0f)
     {
         ssao_out[int2(pixel_pos)] = float4(1.0f, 0.0f, 0.0f, 0.0f).x;
         return;
     }
-    float4 normal_encoded = gbuffer_normal.Load(int3(int2(full_pixel), 0));
+    float4 normal_encoded = gbuffer_normal.Load(int3(full_pixel, 0));
     float3 normal_vs = normalize((normal_encoded.xyz * 2.0f) - 1.0f.xxx);
     float2 param = uv;
     float param_1 = depth_ndc;
@@ -124,78 +144,78 @@ void comp_main()
     float4 ip1 = gd_invProjection[1];
     float4 ip2 = gd_invProjection[2];
     float4 ip3 = gd_invProjection[3];
-    bool _318 = ip0.y == 0.0f;
-    bool _324;
-    if (_318)
+    bool _356 = ip0.y == 0.0f;
+    bool _362;
+    if (_356)
     {
-        _324 = ip0.z == 0.0f;
+        _362 = ip0.z == 0.0f;
     }
     else
     {
-        _324 = _318;
+        _362 = _356;
     }
-    bool _330;
-    if (_324)
+    bool _368;
+    if (_362)
     {
-        _330 = ip0.w == 0.0f;
+        _368 = ip0.w == 0.0f;
     }
     else
     {
-        _330 = _324;
+        _368 = _362;
     }
-    bool _336;
-    if (_330)
+    bool _374;
+    if (_368)
     {
-        _336 = ip1.x == 0.0f;
+        _374 = ip1.x == 0.0f;
     }
     else
     {
-        _336 = _330;
+        _374 = _368;
     }
-    bool _342;
-    if (_336)
+    bool _380;
+    if (_374)
     {
-        _342 = ip1.z == 0.0f;
+        _380 = ip1.z == 0.0f;
     }
     else
     {
-        _342 = _336;
+        _380 = _374;
     }
-    bool _348;
-    if (_342)
+    bool _386;
+    if (_380)
     {
-        _348 = ip1.w == 0.0f;
+        _386 = ip1.w == 0.0f;
     }
     else
     {
-        _348 = _342;
+        _386 = _380;
     }
-    bool _354;
-    if (_348)
+    bool _392;
+    if (_386)
     {
-        _354 = ip2.x == 0.0f;
+        _392 = ip2.x == 0.0f;
     }
     else
     {
-        _354 = _348;
+        _392 = _386;
     }
-    bool _360;
-    if (_354)
+    bool _398;
+    if (_392)
     {
-        _360 = ip2.y == 0.0f;
+        _398 = ip2.y == 0.0f;
     }
     else
     {
-        _360 = _354;
+        _398 = _392;
     }
-    bool simplePersp = _360;
+    bool simplePersp = _398;
     float3 sv;
-    float _552;
+    float _589;
     float3 sv_1;
-    float _707;
-    float3 _760;
-    float _808;
-    float _836;
+    float _744;
+    float3 _797;
+    float _845;
+    float _873;
     for (uint slice = 0u; slice < params_direction_count; slice++)
     {
         float slice_angle = (float(slice) + _noise) * sliceAngleStep;
@@ -212,35 +232,35 @@ void comp_main()
             float t = ((float(_step) - 0.5f) + jitter) * invSamples;
             float2 offset_uv = slice_step * t;
             float2 sample_uv = uv + offset_uv;
-            bool _427 = sample_uv.x > 0.0f;
-            bool _433;
-            if (_427)
+            bool _465 = sample_uv.x > 0.0f;
+            bool _471;
+            if (_465)
             {
-                _433 = sample_uv.x < 1.0f;
+                _471 = sample_uv.x < 1.0f;
             }
             else
             {
-                _433 = _427;
+                _471 = _465;
             }
-            bool _439;
-            if (_433)
+            bool _477;
+            if (_471)
             {
-                _439 = sample_uv.y > 0.0f;
+                _477 = sample_uv.y > 0.0f;
             }
             else
             {
-                _439 = _433;
+                _477 = _471;
             }
-            bool _445;
-            if (_439)
+            bool _483;
+            if (_477)
             {
-                _445 = sample_uv.y < 1.0f;
+                _483 = sample_uv.y < 1.0f;
             }
             else
             {
-                _445 = _439;
+                _483 = _477;
             }
-            if (_445)
+            if (_483)
             {
                 int2 sp = int2(clamp(sample_uv * full_size, 0.0f.xx, full_max));
                 float sd = gbuffer_depth.Load(int3(sp, 0)).x;
@@ -266,13 +286,13 @@ void comp_main()
                         float falloff = 1.0f - clamp(lenSq * invRadiusSq, 0.0f, 1.0f);
                         if (sd < depth_ndc)
                         {
-                            _552 = clamp(1.0f - ((depth_ndc - sd) * 30.0f), 0.0f, 1.0f);
+                            _589 = clamp(1.0f - ((depth_ndc - sd) * 30.0f), 0.0f, 1.0f);
                         }
                         else
                         {
-                            _552 = 1.0f;
+                            _589 = 1.0f;
                         }
-                        float thickness_w = _552;
+                        float thickness_w = _589;
                         float cos_a = dot(delta, view_dir) * invLen;
                         float weighted = lerp(-1.0f, cos_a, falloff * thickness_w);
                         horizon_pos = max(horizon_pos, weighted);
@@ -280,35 +300,35 @@ void comp_main()
                 }
             }
             float2 sample_uv_1 = uv - offset_uv;
-            bool _585 = sample_uv_1.x > 0.0f;
-            bool _591;
-            if (_585)
+            bool _622 = sample_uv_1.x > 0.0f;
+            bool _628;
+            if (_622)
             {
-                _591 = sample_uv_1.x < 1.0f;
+                _628 = sample_uv_1.x < 1.0f;
             }
             else
             {
-                _591 = _585;
+                _628 = _622;
             }
-            bool _597;
-            if (_591)
+            bool _634;
+            if (_628)
             {
-                _597 = sample_uv_1.y > 0.0f;
+                _634 = sample_uv_1.y > 0.0f;
             }
             else
             {
-                _597 = _591;
+                _634 = _628;
             }
-            bool _603;
-            if (_597)
+            bool _640;
+            if (_634)
             {
-                _603 = sample_uv_1.y < 1.0f;
+                _640 = sample_uv_1.y < 1.0f;
             }
             else
             {
-                _603 = _597;
+                _640 = _634;
             }
-            if (_603)
+            if (_640)
             {
                 int2 sp_1 = int2(clamp(sample_uv_1 * full_size, 0.0f.xx, full_max));
                 float sd_1 = gbuffer_depth.Load(int3(sp_1, 0)).x;
@@ -334,13 +354,13 @@ void comp_main()
                         float falloff_1 = 1.0f - clamp(lenSq_1 * invRadiusSq, 0.0f, 1.0f);
                         if (sd_1 < depth_ndc)
                         {
-                            _707 = clamp(1.0f - ((depth_ndc - sd_1) * 30.0f), 0.0f, 1.0f);
+                            _744 = clamp(1.0f - ((depth_ndc - sd_1) * 30.0f), 0.0f, 1.0f);
                         }
                         else
                         {
-                            _707 = 1.0f;
+                            _744 = 1.0f;
                         }
-                        float thickness_w_1 = _707;
+                        float thickness_w_1 = _744;
                         float cos_a_1 = dot(delta_1, view_dir) * invLen_1;
                         float weighted_1 = lerp(-1.0f, cos_a_1, falloff_1 * thickness_w_1);
                         horizon_neg = max(horizon_neg, weighted_1);
@@ -354,13 +374,13 @@ void comp_main()
         float plSq = dot(proj, proj);
         if (plSq > 9.9999999747524270787835121154785e-07f)
         {
-            _760 = proj * rsqrt(plSq);
+            _797 = proj * rsqrt(plSq);
         }
         else
         {
-            _760 = view_dir;
+            _797 = view_dir;
         }
-        proj = _760;
+        proj = _797;
         float n_cos = dot(proj, view_dir);
         float h1 = clamp(horizon_pos - n_cos, -1.0f, 1.0f);
         float h2 = clamp(horizon_neg - n_cos, -1.0f, 1.0f);
@@ -368,24 +388,24 @@ void comp_main()
         float acos1 = (((((((-0.0187292993068695068359375f) * a1) + 0.074261002242565155029296875f) * a1) - 0.212114393711090087890625f) * a1) + 1.570728778839111328125f) * sqrt(max(1.0f - a1, 0.0f));
         if (h1 < 0.0f)
         {
-            _808 = 3.1415927410125732421875f - acos1;
+            _845 = 3.1415927410125732421875f - acos1;
         }
         else
         {
-            _808 = acos1;
+            _845 = acos1;
         }
-        acos1 = _808;
+        acos1 = _845;
         float a2 = abs(h2);
         float acos2 = (((((((-0.0187292993068695068359375f) * a2) + 0.074261002242565155029296875f) * a2) - 0.212114393711090087890625f) * a2) + 1.570728778839111328125f) * sqrt(max(1.0f - a2, 0.0f));
         if (h2 < 0.0f)
         {
-            _836 = 3.1415927410125732421875f - acos2;
+            _873 = 3.1415927410125732421875f - acos2;
         }
         else
         {
-            _836 = acos2;
+            _873 = acos2;
         }
-        acos2 = _836;
+        acos2 = _873;
         visibility += ((0.25f * (((-h2) * sqrt(max(1.0f - (h2 * h2), 0.0f))) + acos2)) + (0.25f * ((h1 * sqrt(max(1.0f - (h1 * h1), 0.0f))) + acos1)));
     }
     float ao = clamp(visibility * invDirs, 0.0f, 1.0f);

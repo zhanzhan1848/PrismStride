@@ -61,6 +61,7 @@ layout(set = 0, binding = 5, std140) uniform SSAOFilterParams {
     uint  full_height;
     uint  half_width;
     uint  half_height;
+    float adaptive_threshold;
 } params;
 
 // --------------------------------------------------------------------------------
@@ -102,21 +103,28 @@ shared float s_halfAO[8][8];
 shared float s_ao[12][12];
 shared float s_linDepth[12][12];
 shared vec3  s_normal[12][12];
+shared uint  s_needWide;
 #endif
 
 void ssao_filter() {
     uvec2 pixel_pos = gl_GlobalInvocationID.xy;
+    ivec2 gbuf_size = textureSize(gbuffer_depth, 0);
+    ivec2 gbuf_max = gbuf_size - ivec2(1);
+    vec2 gbuf_size_f = vec2(gbuf_size);
+    const bool exactGbuf = (gbuf_size == ivec2(params.full_width, params.full_height));
 #ifdef PRIMAL_SSAO_FAST
     // Shared-memory cooperative preload for radius in [1, 2] (default 2 = 5x5):
     // reduces per-pixel texture fetches from 150 (25*(4 AO + 1 N + 1 D)) to ~5.5,
-    // eliminates 25 spatial exp() calls via separable lookup, and replaces
-    // pow(x, 32.0) with 5 multiplications. Mathematically identical to the legacy loop.
+    // eliminates 25 spatial exp() calls via separable lookup, replaces
+    // pow(x, 32.0) with 5 multiplications, and shrinks smooth tiles to r=1 when
+    // adaptive_threshold > 0. Bit-exact to legacy when exactGbuf && adaptive_threshold == 0.
     if (params.kernel_radius >= 1u && params.kernel_radius <= 2u &&
         params.half_width > 0u && params.half_height > 0u &&
         params.half_width * 2u <= params.full_width + 2u &&
         params.half_height * 2u <= params.full_height + 2u) {
         uvec2 lid = gl_LocalInvocationID.xy;
         uint tid = lid.y * 8u + lid.x;
+        if (tid == 0u) s_needWide = 0u;
         ivec2 fullMax = ivec2(int(params.full_width) - 1, int(params.full_height) - 1);
         ivec2 halfMax = ivec2(int(params.half_width) - 1, int(params.half_height) - 1);
         vec2 full_size = vec2(params.full_width, params.full_height);
@@ -140,9 +148,11 @@ void ssao_filter() {
                 fp.y < 0 || fp.y >= int(params.full_height)) {
                 s_linDepth[ty][tx] = -1.0;
             } else {
-                float d = texelFetch(gbuffer_depth, fp, 0).r;
+                ivec2 gp = exactGbuf ? fp
+                    : clamp(ivec2(((vec2(fp) + 0.5) * inv_full_size) * gbuf_size_f), ivec2(0), gbuf_max);
+                float d = texelFetch(gbuffer_depth, gp, 0).r;
                 s_linDepth[ty][tx] = NDCDepthToLinear(d, 0.1, 1000.0);
-                vec4 ne = texelFetch(gbuffer_normal, fp, 0);
+                vec4 ne = texelFetch(gbuffer_normal, gp, 0);
                 s_normal[ty][tx] = normalize(ne.xyz * 2.0 - 1.0);
                 vec2 hcoord = ((vec2(fp) + 0.5) * inv_full_size) * half_size - 0.5;
                 ivec2 p0 = clamp(ivec2(floor(hcoord)), ivec2(0), halfMax);
@@ -160,51 +170,104 @@ void ssao_filter() {
         memoryBarrierShared();
         barrier();
 
-        if (pixel_pos.x >= params.full_width || pixel_pos.y >= params.full_height) return;
-        float center_depth = texelFetch(gbuffer_depth, ivec2(pixel_pos), 0).r;
+        const bool inBounds = (pixel_pos.x < params.full_width && pixel_pos.y < params.full_height);
+        float center_depth = 1.0;
+        if (inBounds) {
+            ivec2 cgp = exactGbuf ? ivec2(pixel_pos)
+                : clamp(ivec2(((vec2(pixel_pos) + 0.5) * inv_full_size) * gbuf_size_f), ivec2(0), gbuf_max);
+            center_depth = texelFetch(gbuffer_depth, cgp, 0).r;
+        }
+        int cx = int(lid.x) + 2;
+        int cy = int(lid.y) + 2;
+        if (inBounds && center_depth < 1.0 &&
+            params.kernel_radius >= 2u && params.adaptive_threshold > 0.0) {
+            float cAO = s_ao[cy][cx];
+            float maxAoDiff = max(
+                max(abs(cAO - s_ao[cy][cx - 1]), abs(cAO - s_ao[cy][cx + 1])),
+                max(abs(cAO - s_ao[cy - 1][cx]), abs(cAO - s_ao[cy + 1][cx])));
+            if (maxAoDiff > params.adaptive_threshold) {
+                atomicOr(s_needWide, 1u);
+            }
+        }
+        memoryBarrierShared();
+        barrier();
+
+        if (!inBounds) return;
         if (center_depth >= 1.0) {
             imageStore(ssao_out, ivec2(pixel_pos), vec4(1.0, 0.0, 0.0, 0.0));
             return;
         }
 
-        int cx = int(lid.x) + 2;
-        int cy = int(lid.y) + 2;
         float center_linear = s_linDepth[cy][cx];
         vec3 center_normal = s_normal[cy][cx];
-        int radius = int(params.kernel_radius);
-        float inv2r2 = 1.0 / (2.0 * float(radius * radius));
-        float ws[3];
-        ws[0] = 1.0;
-        ws[1] = exp(-1.0 * inv2r2);
-        ws[2] = exp(-4.0 * inv2r2);
+        const bool useWide = (params.kernel_radius >= 2u) &&
+                             (params.adaptive_threshold <= 0.0 || s_needWide != 0u);
         const bool pow32 = (params.sigma_normal == 32.0);
         float ao_sum = 0.0;
         float weight_sum = 0.0;
 
-        for (int dy = -radius; dy <= radius; ++dy) {
-            float wy = ws[abs(dy)];
-            int sy = cy + dy;
-            for (int dx = -radius; dx <= radius; ++dx) {
-                int sx = cx + dx;
-                float sample_linear = s_linDepth[sy][sx];
-                if (sample_linear < 0.0) continue;
-                float depth_diff = abs(center_linear - sample_linear);
-                float min_depth = max(min(center_linear, sample_linear), 0.001);
-                float w_depth = exp(-(depth_diff / min_depth) * params.sigma_depth);
-                float normal_sim = max(dot(center_normal, s_normal[sy][sx]), 0.0);
-                float w_normal;
-                if (pow32) {
-                    float n2 = normal_sim * normal_sim;
-                    float n4 = n2 * n2;
-                    float n8 = n4 * n4;
-                    float n16 = n8 * n8;
-                    w_normal = n16 * n16;
-                } else {
-                    w_normal = pow(normal_sim, params.sigma_normal);
+        if (!useWide) {
+            // Compile-time unrolled 3x3 (radius=1): Low tier or converged smooth tile.
+            const float ws1_0 = 1.0;
+            const float ws1_1 = exp(-0.5);
+            for (int dy = -1; dy <= 1; ++dy) {
+                float wy = (dy == 0) ? ws1_0 : ws1_1;
+                int sy = cy + dy;
+                for (int dx = -1; dx <= 1; ++dx) {
+                    int sx = cx + dx;
+                    float sample_linear = s_linDepth[sy][sx];
+                    if (sample_linear < 0.0) continue;
+                    float depth_diff = abs(center_linear - sample_linear);
+                    float min_depth = max(min(center_linear, sample_linear), 0.001);
+                    float w_depth = exp(-(depth_diff / min_depth) * params.sigma_depth);
+                    float normal_sim = max(dot(center_normal, s_normal[sy][sx]), 0.0);
+                    float w_normal;
+                    if (pow32) {
+                        float n2 = normal_sim * normal_sim;
+                        float n4 = n2 * n2;
+                        float n8 = n4 * n4;
+                        float n16 = n8 * n8;
+                        w_normal = n16 * n16;
+                    } else {
+                        w_normal = pow(normal_sim, params.sigma_normal);
+                    }
+                    float wx = (dx == 0) ? ws1_0 : ws1_1;
+                    float w = w_depth * w_normal * (wy * wx);
+                    ao_sum += s_ao[sy][sx] * w;
+                    weight_sum += w;
                 }
-                float w = w_depth * w_normal * (wy * ws[abs(dx)]);
-                ao_sum += s_ao[sy][sx] * w;
-                weight_sum += w;
+            }
+        } else {
+            // Full 5x5 (radius=2): high-variance crevices / edges / fixed High+.
+            float ws[3];
+            ws[0] = 1.0;
+            ws[1] = exp(-1.0 / 8.0);
+            ws[2] = exp(-4.0 / 8.0);
+            for (int dy = -2; dy <= 2; ++dy) {
+                float wy = ws[abs(dy)];
+                int sy = cy + dy;
+                for (int dx = -2; dx <= 2; ++dx) {
+                    int sx = cx + dx;
+                    float sample_linear = s_linDepth[sy][sx];
+                    if (sample_linear < 0.0) continue;
+                    float depth_diff = abs(center_linear - sample_linear);
+                    float min_depth = max(min(center_linear, sample_linear), 0.001);
+                    float w_depth = exp(-(depth_diff / min_depth) * params.sigma_depth);
+                    float normal_sim = max(dot(center_normal, s_normal[sy][sx]), 0.0);
+                    float w_normal;
+                    if (pow32) {
+                        float n2 = normal_sim * normal_sim;
+                        float n4 = n2 * n2;
+                        float n8 = n4 * n4;
+                        float n16 = n8 * n8;
+                        w_normal = n16 * n16;
+                    } else {
+                        w_normal = pow(normal_sim, params.sigma_normal);
+                    }
+                    float w = w_depth * w_normal * (wy * ws[abs(dx)]);
+                    ao_sum += s_ao[sy][sx] * w;
+                    weight_sum += w;
+                }
             }
         }
 
@@ -215,21 +278,21 @@ void ssao_filter() {
 #endif
     if (pixel_pos.x >= params.full_width || pixel_pos.y >= params.full_height) return;
 
+    vec2 full_size = vec2(params.full_width, params.full_height);
+    vec2 center_uv = (vec2(pixel_pos) + 0.5) / full_size;
+    ivec2 center_gp = exactGbuf ? ivec2(pixel_pos)
+        : clamp(ivec2(center_uv * gbuf_size_f), ivec2(0), gbuf_max);
+
     // Sky pixels: no occlusion
-    float center_depth = texelFetch(gbuffer_depth, ivec2(pixel_pos), 0).r;
+    float center_depth = texelFetch(gbuffer_depth, center_gp, 0).r;
     if (center_depth >= 1.0) {
         imageStore(ssao_out, ivec2(pixel_pos), vec4(1.0, 0.0, 0.0, 0.0));
         return;
     }
 
     // Read center normal
-    vec4 normal_encoded = texelFetch(gbuffer_normal, ivec2(pixel_pos), 0);
+    vec4 normal_encoded = texelFetch(gbuffer_normal, center_gp, 0);
     vec3 center_normal = normalize(normal_encoded.xyz * 2.0 - 1.0);
-
-    vec2 full_size = vec2(params.full_width, params.full_height);
-
-    // Center UV for sampling the half-res texture
-    vec2 center_uv = (vec2(pixel_pos) + 0.5) / full_size;
 
     // Linear depth for center pixel (for bilateral weight)
     float center_linear = NDCDepthToLinear(center_depth, 0.1, 1000.0);
@@ -241,7 +304,7 @@ void ssao_filter() {
 
     for (int dy = -radius; dy <= radius; ++dy) {
         for (int dx = -radius; dx <= radius; ++dx) {
-            // Sample position at full-res
+            // Sample position at target resolution
             ivec2 sample_full = ivec2(pixel_pos) + ivec2(dx, dy);
             if (sample_full.x < 0 || sample_full.x >= int(params.full_width) ||
                 sample_full.y < 0 || sample_full.y >= int(params.full_height)) {
@@ -253,9 +316,11 @@ void ssao_filter() {
             float ao_val = sampleHalfResBilinear(sample_uv);
 
             // Read sample normal and depth for bilateral weight
-            vec4 s_normal_enc = texelFetch(gbuffer_normal, sample_full, 0);
+            ivec2 sample_gp = exactGbuf ? sample_full
+                : clamp(ivec2(sample_uv * gbuf_size_f), ivec2(0), gbuf_max);
+            vec4 s_normal_enc = texelFetch(gbuffer_normal, sample_gp, 0);
             vec3 sample_normal = normalize(s_normal_enc.xyz * 2.0 - 1.0);
-            float sample_depth = texelFetch(gbuffer_depth, sample_full, 0).r;
+            float sample_depth = texelFetch(gbuffer_depth, sample_gp, 0).r;
             float sample_linear = NDCDepthToLinear(sample_depth, 0.1, 1000.0);
 
             // Bilateral weights — use relative depth for consistent behavior across distance

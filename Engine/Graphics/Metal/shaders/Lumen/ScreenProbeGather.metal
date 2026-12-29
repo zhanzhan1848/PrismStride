@@ -78,12 +78,17 @@ kernel void screen_probe_gather(
     uint2 lid [[thread_position_in_threadgroup]],
     uint2 gid [[threadgroup_position_in_grid]])
 {
+    uint outW = outputTexture.get_width();
+    uint outH = outputTexture.get_height();
     uint renderW = uint(global.trace_params.z);
     uint renderH = uint(global.trace_params.w);
 
     uint gridW = uint(global.grid_params.x);
     uint gridH = uint(global.grid_params.y);
     float downsample = global.grid_params.z;
+    float2 outToRender = float2(float(renderW) / float(max(outW, 1u)),
+                                float(renderH) / float(max(outH, 1u)));
+    float2 effDownsample = float2(downsample) / outToRender;
 
     threadgroup float4 sGatherPos[25];
     threadgroup float4 sGatherNorm[25];
@@ -91,10 +96,10 @@ kernel void screen_probe_gather(
     threadgroup float4 sGatherSH1[25];
     threadgroup float4 sGatherSH2[25];
     threadgroup float4 sGatherSH3[25];
-    const bool useSharedProbes = (downsample >= 8.0f);
+    const bool useSharedProbes = (effDownsample.x >= 8.0f) && (effDownsample.y >= 8.0f);
     int2 wgTileOrigin = int2(0);
     if (useSharedProbes) {
-        const float2 wgMinCoord = (float2(gid * 8u) + 0.5f) / downsample - 0.5f;
+        const float2 wgMinCoord = ((float2(gid * 8u) + 0.5f) * outToRender) / downsample - 0.5f;
         wgTileOrigin = int2(floor(wgMinCoord)) - int2(1);
         const uint lane = lid.y * 8u + lid.x;
         if (lane < 25u) {
@@ -130,25 +135,28 @@ kernel void screen_probe_gather(
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 
-    if (tid.x >= renderW || tid.y >= renderH) return;
+    if (tid.x >= outW || tid.y >= outH) return;
 
     // ---------------------------------------------------------------
-    // Read pixel depth + normal (normalTexture was previously unused)
+    // Read pixel depth + normal (nearest GBuffer texel avoids edge depth bleed)
     // ---------------------------------------------------------------
-    float2 invRes = 1.0f / float2(renderW, renderH);
-    float2 pixelUV = (float2(tid) + 0.5f) * invRes;
+    float2 invOutRes = 1.0f / float2(outW, outH);
+    float2 pixelUV = (float2(tid) + 0.5f) * invOutRes;
 
-    constexpr sampler screenSamp(coord::normalized, filter::linear, address::clamp_to_edge);
-    const bool exactDepth = (depthTexture.get_width() == renderW && depthTexture.get_height() == renderH);
-    const bool exactNormal = (normalTexture.get_width() == renderW && normalTexture.get_height() == renderH);
-    float depth = exactDepth ? depthTexture.read(tid, 0).r : depthTexture.sample(screenSamp, pixelUV).r;
+    uint2 depthSize = uint2(depthTexture.get_width(), depthTexture.get_height());
+    uint2 normalSize = uint2(normalTexture.get_width(), normalTexture.get_height());
+    uint2 depthCoord = (depthSize.x == outW && depthSize.y == outH)
+        ? tid : clamp(uint2(pixelUV * float2(depthSize)), uint2(0u), depthSize - uint2(1u));
+    float depth = depthTexture.read(depthCoord, 0).r;
 
     if (depth <= 0.0001f || depth >= 0.999f) {
         outputTexture.write(float4(0.0f, 0.0f, 0.0f, 0.0f), tid);
         return;
     }
 
-    float4 normalEncoded = exactNormal ? normalTexture.read(tid, 0) : normalTexture.sample(screenSamp, pixelUV);
+    uint2 normalCoord = (normalSize.x == outW && normalSize.y == outH)
+        ? tid : clamp(uint2(pixelUV * float2(normalSize)), uint2(0u), normalSize - uint2(1u));
+    float4 normalEncoded = normalTexture.read(normalCoord, 0);
     float3 surfaceNormal = normalize(normalEncoded.xyz * 2.0f - 1.0f);
 
     // Compare actual receiver/probe surface positions, not only screen
@@ -164,7 +172,7 @@ kernel void screen_probe_gather(
     // includes diagonal/coarse probes when the adaptive fine tier is inactive.
     // A tap enters/leaves the 4x4 footprint at zero weight, avoiding the old
     // fixed cross's discontinuities at every downsample-sized pixel block.
-    float2 probeCoord = (float2(tid) + 0.5) / downsample - 0.5;
+    float2 probeCoord = ((float2(tid) + 0.5f) * outToRender) / downsample - 0.5f;
     int2 baseProbe = int2(floor(probeCoord));
 
     float3 irradianceSum = float3(0.0f);

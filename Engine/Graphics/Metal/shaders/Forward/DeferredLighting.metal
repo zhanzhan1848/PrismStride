@@ -944,7 +944,13 @@ kernel void computeFusionIndirect(
 
     float4 ssgi4  = ssgiColor.read(gid);
     float3 albedo = albedoTex.read(gid).rgb;
-    float4 spgi4  = spgiColor.read(gid);
+    uint spgiW = spgiColor.get_width();
+    uint spgiH = spgiColor.get_height();
+    uint2 spgiCoord = (spgiW == w && spgiH == h)
+        ? gid
+        : clamp(uint2(((float2(gid) + 0.5f) / float2(w, h)) * float2(spgiW, spgiH)),
+                uint2(0u), uint2(max(spgiW, 1u) - 1u, max(spgiH, 1u) - 1u));
+    float4 spgi4  = spgiColor.read(spgiCoord);
 
     // DDGI is half-resolution: read at half pixel coords
     uint2 ddgiCoord = gid / 2u;

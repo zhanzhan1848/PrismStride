@@ -53,6 +53,15 @@ struct ScreenProbeParams {
     // neighbors, world units). 0 falls back to the T5.3 depth/normal
     // variance heuristic.
     float adaptive_pos_threshold = 0.35f;
+    // Gather/Denoise output dimensions decoupled from raster supersampling
+    // (0 = default to render_width / render_height for backward compatibility).
+    u32   output_width = 0;
+    u32   output_height = 0;
+    // Denoise bilateral radius ceiling (1 = Low tier / 3x3; 2 = Medium+ / 5x5
+    // on disoccluded/low-confidence pixels). When confidence_threshold > 0,
+    // high-confidence converged pixels (>= threshold) dynamically drop to r=1.
+    u32   denoise_kernel_radius = 2;
+    float denoise_confidence_threshold = 0.75f;
 };
 
 /// Per-frame camera data.
@@ -453,6 +462,8 @@ private:
     ScreenProbeParams params_{};
     u32               render_width_{ 0 };
     u32               render_height_{ 0 };
+    u32               output_width_{ 0 };
+    u32               output_height_{ 0 };
     u32               grid_width_{ 0 };
     u32               grid_height_{ 0 };
 

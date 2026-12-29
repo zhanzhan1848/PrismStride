@@ -1,4 +1,3 @@
-// Vulkan reference: Lumen/ScreenProbeGather.comp (screen_probe_gather).
 static const uint3 gl_WorkGroupSize = uint3(8u, 8u, 1u);
 
 cbuffer GlobalBlock : register(b5, space0)
@@ -27,9 +26,9 @@ cbuffer GlobalBlock : register(b5, space0)
 ByteAddressBuffer probePositions : register(t3, space0);
 ByteAddressBuffer probeSH : register(t4, space0);
 ByteAddressBuffer probeNormals : register(t6, space0);
+RWTexture2D<float4> outputTexture : register(u2, space0);
 Texture2D<float4> depthTexture : register(t0, space0);
 Texture2D<float4> normalTexture : register(t1, space0);
-RWTexture2D<float4> outputTexture : register(u2, space0);
 
 static uint3 gl_WorkGroupID;
 static uint3 gl_LocalInvocationID;
@@ -55,24 +54,12 @@ uint2 spvTextureSize(Texture2D<float4> Tex, uint Level, out uint Param)
     return ret;
 }
 
-float4 sampleBilinearRGBA(Texture2D<float4> tex, float2 uv)
+uint2 spvImageSize(RWTexture2D<float4> Tex, out uint Param)
 {
-    uint _62_dummy_parameter;
-    float2 size = float2(int2(spvTextureSize(tex, uint(0), _62_dummy_parameter)));
-    float2 px = (uv * size) - 0.5f.xx;
-    int2 p0 = int2(floor(px));
-    float2 f = frac(px);
-    int2 c00 = clamp(p0, int2(0, 0), int2(size) - int2(1, 1));
-    int2 c10 = clamp(p0 + int2(1, 0), int2(0, 0), int2(size) - int2(1, 1));
-    int2 c01 = clamp(p0 + int2(0, 1), int2(0, 0), int2(size) - int2(1, 1));
-    int2 c11 = clamp(p0 + int2(1, 1), int2(0, 0), int2(size) - int2(1, 1));
-    float4 s00 = tex.Load(int3(c00, 0));
-    float4 s10 = tex.Load(int3(c10, 0));
-    float4 s01 = tex.Load(int3(c01, 0));
-    float4 s11 = tex.Load(int3(c11, 0));
-    float4 a = lerp(s00, s10, f.x.xxxx);
-    float4 b = lerp(s01, s11, f.x.xxxx);
-    return lerp(a, b, f.y.xxxx);
+    uint2 ret;
+    Tex.GetDimensions(ret.x, ret.y);
+    Param = 0u;
+    return ret;
 }
 
 float3 evalSHIrradiance(float3 sh0, float3 sh1, float3 sh2, float3 sh3, float3 N)
@@ -83,60 +70,75 @@ float3 evalSHIrradiance(float3 sh0, float3 sh1, float3 sh2, float3 sh3, float3 N
 void comp_main()
 {
     uint2 tid = gl_GlobalInvocationID.xy;
+    uint _63_dummy_parameter;
+    int2 outSize = int2(spvImageSize(outputTexture, _63_dummy_parameter));
+    uint outW = uint(outSize.x);
+    uint outH = uint(outSize.y);
     uint renderW = uint(global_trace_params.z);
     uint renderH = uint(global_trace_params.w);
     uint gridW = uint(global_grid_params.x);
     uint gridH = uint(global_grid_params.y);
     float downsample = global_grid_params.z;
-    bool _201 = downsample >= 8.0f;
-    bool _208;
-    if (_201)
+    float2 outToRender = float2(float(renderW) / float(max(outW, 1u)), float(renderH) / float(max(outH, 1u)));
+    float2 effDownsample = downsample.xx / outToRender;
+    bool _135 = effDownsample.x >= 8.0f;
+    bool _141;
+    if (_135)
     {
-        _208 = global_tier_params.x <= 0.5f;
+        _141 = effDownsample.y >= 8.0f;
     }
     else
     {
-        _208 = _201;
+        _141 = _135;
     }
-    bool useSharedProbes = _208;
+    bool _149;
+    if (_141)
+    {
+        _149 = global_tier_params.x <= 0.5f;
+    }
+    else
+    {
+        _149 = _141;
+    }
+    bool useSharedProbes = _149;
     int2 wgTileOrigin = int2(0, 0);
     if (useSharedProbes)
     {
-        float2 wgMinCoord = ((float2(gl_WorkGroupID.xy * uint2(8u, 8u)) + 0.5f.xx) / downsample.xx) - 0.5f.xx;
+        float2 wgMinCoord = (((float2(gl_WorkGroupID.xy * uint2(8u, 8u)) + 0.5f.xx) * outToRender) / downsample.xx) - 0.5f.xx;
         wgTileOrigin = int2(floor(wgMinCoord)) - int2(1, 1);
         uint lane = (gl_LocalInvocationID.y * 8u) + gl_LocalInvocationID.x;
         if (lane < 25u)
         {
             int2 pc = wgTileOrigin + int2(int(lane % 5u), int(lane / 5u));
-            bool _260 = pc.x >= 0;
-            bool _266;
-            if (_260)
+            bool _206 = pc.x >= 0;
+            bool _212;
+            if (_206)
             {
-                _266 = pc.y >= 0;
+                _212 = pc.y >= 0;
             }
             else
             {
-                _266 = _260;
+                _212 = _206;
             }
-            bool _274;
-            if (_266)
+            bool _220;
+            if (_212)
             {
-                _274 = pc.x < int(gridW);
+                _220 = pc.x < int(gridW);
             }
             else
             {
-                _274 = _266;
+                _220 = _212;
             }
-            bool _282;
-            if (_274)
+            bool _228;
+            if (_220)
             {
-                _282 = pc.y < int(gridH);
+                _228 = pc.y < int(gridH);
             }
             else
             {
-                _282 = _274;
+                _228 = _220;
             }
-            if (_282)
+            if (_228)
             {
                 uint probeIdx = (uint(pc.y) * gridW) + uint(pc.x);
                 float4 posData = asfloat(probePositions.Load4(probeIdx * 16 + 0));
@@ -154,11 +156,11 @@ void comp_main()
                         float4 nData = asfloat(probeNormals.Load4(probeIdx * 16 + 0));
                         if (nData.w > 0.0f)
                         {
-                            float4 _373 = nData;
-                            float3 _375 = normalize(_373.xyz);
-                            nData.x = _375.x;
-                            nData.y = _375.y;
-                            nData.z = _375.z;
+                            float4 _320 = nData;
+                            float3 _322 = normalize(_320.xyz);
+                            nData.x = _322.x;
+                            nData.y = _322.y;
+                            nData.z = _322.z;
                         }
                         sGatherNorm[lane] = nData;
                     }
@@ -182,64 +184,60 @@ void comp_main()
         }
         GroupMemoryBarrierWithGroupSync();
     }
-    bool _406 = tid.x >= renderW;
-    bool _414;
-    if (!_406)
+    bool _353 = tid.x >= outW;
+    bool _361;
+    if (!_353)
     {
-        _414 = tid.y >= renderH;
+        _361 = tid.y >= outH;
     }
     else
     {
-        _414 = _406;
+        _361 = _353;
     }
-    if (_414)
+    if (_361)
     {
         return;
     }
-    float2 invRes = 1.0f.xx / float2(float(renderW), float(renderH));
-    float2 pixelUV = (float2(tid) + 0.5f.xx) * invRes;
-    uint _437_dummy_parameter;
-    int2 _437 = int2(spvTextureSize(depthTexture, uint(0), _437_dummy_parameter));
-    int2 _442 = int2(int(renderW), int(renderH));
-    bool exactDepth = all(bool2(_437.x == _442.x, _437.y == _442.y));
-    uint _449_dummy_parameter;
-    int2 _449 = int2(spvTextureSize(normalTexture, uint(0), _449_dummy_parameter));
-    int2 _454 = int2(int(renderW), int(renderH));
-    bool exactNormal = all(bool2(_449.x == _454.x, _449.y == _454.y));
-    float _459;
-    if (exactDepth)
+    float2 invOutRes = 1.0f.xx / float2(float(outW), float(outH));
+    float2 pixelUV = (float2(tid) + 0.5f.xx) * invOutRes;
+    uint _386_dummy_parameter;
+    int2 depthSize = int2(spvTextureSize(depthTexture, uint(0), _386_dummy_parameter));
+    uint _390_dummy_parameter;
+    int2 normalSize = int2(spvTextureSize(normalTexture, uint(0), _390_dummy_parameter));
+    int2 _397;
+    if (all(bool2(depthSize.x == outSize.x, depthSize.y == outSize.y)))
     {
-        _459 = depthTexture.Load(int3(int2(tid), 0)).x;
+        _397 = int2(tid);
     }
     else
     {
-        float2 param = pixelUV;
-        _459 = sampleBilinearRGBA(depthTexture, param).x;
+        _397 = clamp(int2(pixelUV * float2(depthSize)), int2(0, 0), depthSize - int2(1, 1));
     }
-    float depth = _459;
+    int2 depthCoord = _397;
+    float depth = depthTexture.Load(int3(depthCoord, 0)).x;
     if ((depth <= 9.9999997473787516355514526367188e-05f) || (depth >= 0.999000012874603271484375f))
     {
         outputTexture[int2(tid)] = 0.0f.xxxx;
         return;
     }
-    float4 _491;
-    if (exactNormal)
+    int2 _435;
+    if (all(bool2(normalSize.x == outSize.x, normalSize.y == outSize.y)))
     {
-        _491 = normalTexture.Load(int3(int2(tid), 0));
+        _435 = int2(tid);
     }
     else
     {
-        float2 param_1 = pixelUV;
-        _491 = sampleBilinearRGBA(normalTexture, param_1);
+        _435 = clamp(int2(pixelUV * float2(normalSize)), int2(0, 0), normalSize - int2(1, 1));
     }
-    float4 normalEncoded = _491;
+    int2 normalCoord = _435;
+    float4 normalEncoded = normalTexture.Load(int3(normalCoord, 0));
     float3 surfaceNormal = normalize((normalEncoded.xyz * 2.0f) - 1.0f.xxx);
     float2 ndc = float2((pixelUV.x * 2.0f) - 1.0f, 1.0f - (pixelUV.y * 2.0f));
     float4 receiverH = mul(float4(ndc, depth, 1.0f), global_inv_view_projection);
     float3 receiverPos = receiverH.xyz / receiverH.w.xxx;
-    float4 footprintH = receiverH + (global_inv_view_projection[0] * ((2.0f * downsample) * invRes.x));
+    float4 footprintH = receiverH + (global_inv_view_projection[0] * ((2.0f * downsample) / float(renderW)));
     float planeSigma = max(0.0199999995529651641845703125f, distance(receiverPos, footprintH.xyz / footprintH.w.xxx) * 0.25f);
-    float2 probeCoord = ((float2(tid) + 0.5f.xx) / downsample.xx) - 0.5f.xx;
+    float2 probeCoord = (((float2(tid) + 0.5f.xx) * outToRender) / downsample.xx) - 0.5f.xx;
     int2 baseProbe = int2(floor(probeCoord));
     float3 irradianceSum = 0.0f.xxx;
     float confidenceOut = 0.0f;
@@ -328,35 +326,35 @@ void comp_main()
             {
                 continue;
             }
-            bool _868 = npc.x < 0;
-            bool _875;
-            if (!_868)
+            bool _821 = npc.x < 0;
+            bool _828;
+            if (!_821)
             {
-                _875 = npc.y < 0;
+                _828 = npc.y < 0;
             }
             else
             {
-                _875 = _868;
+                _828 = _821;
             }
-            bool _884;
-            if (!_875)
+            bool _837;
+            if (!_828)
             {
-                _884 = npc.x >= int(gridW);
+                _837 = npc.x >= int(gridW);
             }
             else
             {
-                _884 = _875;
+                _837 = _828;
             }
-            bool _893;
-            if (!_884)
+            bool _846;
+            if (!_837)
             {
-                _893 = npc.y >= int(gridH);
+                _846 = npc.y >= int(gridH);
             }
             else
             {
-                _893 = _884;
+                _846 = _837;
             }
-            if (_893)
+            if (_846)
             {
                 continue;
             }
@@ -404,12 +402,12 @@ void comp_main()
             float3 sh1 = asfloat(probeSH.Load4((shBase_1 + 1u) * 16 + 0)).xyz;
             float3 sh2 = asfloat(probeSH.Load4((shBase_1 + 2u) * 16 + 0)).xyz;
             float3 sh3 = asfloat(probeSH.Load4((shBase_1 + 3u) * 16 + 0)).xyz;
-            float3 param_2 = sh0_1;
-            float3 param_3 = sh1;
-            float3 param_4 = sh2;
-            float3 param_5 = sh3;
-            float3 param_6 = surfaceNormal;
-            float3 irr_1 = evalSHIrradiance(param_2, param_3, param_4, param_5, param_6);
+            float3 param = sh0_1;
+            float3 param_1 = sh1;
+            float3 param_2 = sh2;
+            float3 param_3 = sh3;
+            float3 param_4 = surfaceNormal;
+            float3 irr_1 = evalSHIrradiance(param, param_1, param_2, param_3, param_4);
             irr_1 = max(irr_1, 0.0f.xxx);
             float baseWeight = (spatialWeight_1 * geometryWeight_2) * sh0w_1;
             fallbackIrradianceSum += (irr_1 * baseWeight);

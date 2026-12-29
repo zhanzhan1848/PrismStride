@@ -284,6 +284,19 @@ bool ScreenProbeGIPass::Initialize(RHIDeviceBase* device,
     params_ = params;
     render_width_ = render_width;
     render_height_ = render_height;
+    output_width_ = params_.output_width ? params_.output_width : render_width;
+    output_height_ = params_.output_height ? params_.output_height : render_height;
+    params_.denoise_kernel_radius = std::clamp(params_.denoise_kernel_radius, 1u, 2u);
+    if (const char* e = std::getenv("PRIMAL_SPGI_DENOISE_DYNAMIC")) {
+        if (std::strcmp(e, "0") == 0) {
+            params_.denoise_confidence_threshold = 0.0f;
+            params_.denoise_kernel_radius = 1u;
+        }
+    }
+    if (const char* e = std::getenv("PRIMAL_SPGI_DENOISE_RADIUS")) {
+        const long v = std::atol(e);
+        if (v >= 1 && v <= 2) params_.denoise_kernel_radius = static_cast<u32>(v);
+    }
 
     // Compute probe grid dimensions
     grid_width_ = 1 + (render_width - 1) / params_.downsample_factor;
@@ -338,6 +351,10 @@ bool ScreenProbeGIPass::Initialize(RHIDeviceBase* device,
               << " = " << totalProbes << " probes, "
               << params_.rays_per_probe << " rays/probe, "
               << "downsample=" << params_.downsample_factor
+              << ", output=" << output_width_ << "x" << output_height_
+              << " [render=" << render_width_ << "x" << render_height_ << "]"
+              << ", denoise_r=" << params_.denoise_kernel_radius
+              << " conf_thr=" << params_.denoise_confidence_threshold
               << "; plan: repr=" << SpgiPlanEnvU32("PRIMAL_SPGI_PLACE_REPR", 1)
               << " adaptiveN=" << SpgiPlanEnvU32("PRIMAL_SPGI_ADAPTIVE_NORMAL", 1)
               << " tier3=" << (tier3_enabled_ ? "1" : "0")
@@ -1572,10 +1589,10 @@ void ScreenProbeGIPass::CreateBuffers() {
         denoise_cb_[i] = device_->CreateBuffer(desc);
     }
 
-    // Output texture: full-resolution RGBA16_Float (raw Gather output)
+    // Output texture: logical/decoupled RGBA16_Float (raw Gather output)
     {
         TextureDesc desc{};
-        desc.size = {render_width_, render_height_, 1};
+        desc.size = {output_width_, output_height_, 1};
         desc.format = DataFormat::RGBA16_Float;
         desc.type = TextureType::Texture2D;
         desc.usage = TextureUsage::ShaderResource | TextureUsage::UnorderedAccess;
@@ -1583,10 +1600,10 @@ void ScreenProbeGIPass::CreateBuffers() {
         device_->PrimeTextureLayout(output_texture_);  // P0-B 首帧 priming
     }
 
-    // Filtered output texture: full-resolution RGBA16_Float (Denoise output)
+    // Filtered output texture: logical/decoupled RGBA16_Float (Denoise output)
     {
         TextureDesc desc{};
-        desc.size = {render_width_, render_height_, 1};
+        desc.size = {output_width_, output_height_, 1};
         desc.format = DataFormat::RGBA16_Float;
         desc.type = TextureType::Texture2D;
         desc.usage = TextureUsage::ShaderResource | TextureUsage::UnorderedAccess;
@@ -3449,8 +3466,8 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
                 cmd->BindDescriptorSets(PipelineBindPoint::Compute, gather_layout_, 0, 1, sets, 0, nullptr);
                 if (!splitIsVk) cmd->SetComputeBytes(3, &gd, sizeof(ScreenProbeGlobalData));
 
-                u32 dispatchX = (render_width_ + 7) / 8;
-                u32 dispatchY = (render_height_ + 7) / 8;
+                u32 dispatchX = (output_width_ + 7) / 8;
+                u32 dispatchY = (output_height_ + 7) / 8;
                 cmd->Dispatch(dispatchX, dispatchY, 1);
                 SpgiStageMark(frameIdx, "gather");
             }
@@ -3473,10 +3490,12 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
                 !SpgiStageSkipped("denoise") &&
                 filteredTex != handles::INVALID_RESOURCE) {
                 struct DenoiseCB {
-                    float sigma_depth; float sigma_normal; float sigma_spatial; float pad1;
+                    float sigma_depth; float sigma_normal; float sigma_spatial; float confidence_threshold;
                     u32 kernel_radius; u32 render_width; u32 render_height; u32 pad2;
                 };
-                DenoiseCB dcb{8.0f, 8.0f, 1.2f, 0.0f, 1, render_width_, render_height_, 0};
+                static_assert(sizeof(DenoiseCB) == 32);
+                DenoiseCB dcb{8.0f, 8.0f, 1.2f, params_.denoise_confidence_threshold,
+                              params_.denoise_kernel_radius, output_width_, output_height_, 0};
 
                 // T5.3: Vulkan flat DSL puts depth at StorageImage(2, readonly)
                 // and params at UBO(4) — the previous single Metal-style write
@@ -3509,8 +3528,8 @@ ScreenProbeGIOutput ScreenProbeGIPass::AddPass(
                 cmd->BindDescriptorSets(PipelineBindPoint::Compute, denoise_layout_, 0, 1, sets, 0, nullptr);
                 if (!splitIsVk) cmd->SetComputeBytes(0, &dcb, sizeof(DenoiseCB));
 
-                u32 dispatchX = (render_width_ + 7) / 8;
-                u32 dispatchY = (render_height_ + 7) / 8;
+                u32 dispatchX = (output_width_ + 7) / 8;
+                u32 dispatchY = (output_height_ + 7) / 8;
                 cmd->Dispatch(dispatchX, dispatchY, 1);
                 SpgiStageMark(frameIdx, "denoise");
             }

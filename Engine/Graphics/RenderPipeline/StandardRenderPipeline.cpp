@@ -4116,17 +4116,44 @@ void StandardRenderPipeline::InitializeLumenPasses() {
         }
     }
 
-    // SSAO
+    // SSAO — decouple target resolution from Retina render_scale (logical_viewport_derived,
+    // matching EnvironmentVisibility/DDGI Gather) and scale filter radius by quality tier.
     if (settings_.quality.enable_ssao) {
+        static const bool s_ssaoRenderRes = [] {
+            const char* e = std::getenv("PRIMAL_SSAO_RES_MODE");
+            return e && std::strcmp(e, "render") == 0;
+        }();
+        static const u32 s_ssaoResDiv = [] {
+            const char* e = std::getenv("PRIMAL_SSAO_RES_DIV");
+            const long v = e ? std::atol(e) : 1;
+            return static_cast<u32>((v >= 1 && v <= 2) ? v : 1);
+        }();
+        const u32 ssaoBaseW = s_ssaoRenderRes ? render_width_ : (logical_width_ ? logical_width_ : render_width_);
+        const u32 ssaoBaseH = s_ssaoRenderRes ? render_height_ : (logical_height_ ? logical_height_ : render_height_);
+        const u32 ssaoW = std::max(2u, ssaoBaseW / s_ssaoResDiv);
+        const u32 ssaoH = std::max(2u, ssaoBaseH / s_ssaoResDiv);
+        const bool ssaoLowTier = (settings_.quality.preset == lumen::LumenQualityPreset::Low ||
+                                  settings_.quality.preset == lumen::LumenQualityPreset::Off);
+
         ssao_pass_ = std::make_unique<lumen::LumenSSAOPass>();
         lumen::SSAOParams ssaoParams{};
         ssaoParams.radius = config.gtao_radius;
         ssaoParams.power = config.gtao_power;
         ssaoParams.direction_count = config.gtao_direction_count;
         ssaoParams.sample_count = config.gtao_sample_count;
-        if (!ssao_pass_->Initialize(device_, render_width_, render_height_, ssaoParams)) {
+        ssaoParams.filter_kernel_radius = ssaoLowTier ? 1u : 2u;
+        ssaoParams.filter_adaptive_threshold = ssaoLowTier ? 0.0f : 0.06f;
+        if (!ssao_pass_->Initialize(device_, ssaoW, ssaoH, ssaoParams)) {
             PRIMAL_LOG_STREAM(Error, "Render") << "[Lumen] SSAO init failed" << std::endl;
             ssao_pass_.reset();
+        } else {
+            PRIMAL_LOG_STREAM(Info, "Render")
+                << "[LumenSSAO] source=" << render_width_ << "x" << render_height_
+                << " target=" << ssaoW << "x" << ssaoH
+                << " trace=" << (ssaoW / 2) << "x" << (ssaoH / 2)
+                << " policy=" << (s_ssaoRenderRes ? "render" : "logical_viewport_derived")
+                << " max_r=" << ssaoParams.filter_kernel_radius
+                << " adaptive_thr=" << ssaoParams.filter_adaptive_threshold << std::endl;
         }
     }
 
@@ -4236,6 +4263,19 @@ void StandardRenderPipeline::InitializeLumenPasses() {
                 << " clamped to 64 (ScreenProbeAverage 64-lane limit)" << std::endl;
             probeParams.rays_per_probe = 64u;
         }
+        // Decouple Gather/Denoise output resolution from Retina render_scale
+        // (matching EnvironmentVisibility & DDGI Gather logical_viewport_derived)
+        // and apply quality/confidence-adaptive bilateral denoise radius.
+        static const bool s_spgiRenderOutput = [] {
+            const char* e = std::getenv("PRIMAL_SPGI_OUTPUT_RES_MODE");
+            return e && std::strcmp(e, "render") == 0;
+        }();
+        const bool spgiLowTier = (settings_.quality.preset == lumen::LumenQualityPreset::Low ||
+                                  settings_.quality.preset == lumen::LumenQualityPreset::Off);
+        probeParams.output_width = s_spgiRenderOutput ? render_width_ : (logical_width_ ? logical_width_ : render_width_);
+        probeParams.output_height = s_spgiRenderOutput ? render_height_ : (logical_height_ ? logical_height_ : render_height_);
+        probeParams.denoise_kernel_radius = spgiLowTier ? 1u : 2u;
+        probeParams.denoise_confidence_threshold = spgiLowTier ? 0.0f : 0.75f;
         // P1（reaudit §4.1/4.2）: 重建后保持诊断模式（测试在 init 前设定）
         screen_probe_pass_->SetTraceDiagMode(spgi_trace_diag_mode_);
         if (!screen_probe_pass_->Initialize(device_, render_width_, render_height_, probeParams)) {
@@ -5605,7 +5645,18 @@ void StandardRenderPipeline::ResizeSSAOForGBuffer(RenderGraph& graph, ResourceHa
         !device_->GetTextureSize(depth, depthWidth, depthHeight) ||
         normalWidth != render_width_ || normalHeight != render_height_ ||
         depthWidth != normalWidth || depthHeight != normalHeight) return;
-    ssao_pass_->Resize(graph, normalWidth, normalHeight);
+    static const bool s_ssaoRenderRes = [] {
+        const char* e = std::getenv("PRIMAL_SSAO_RES_MODE");
+        return e && std::strcmp(e, "render") == 0;
+    }();
+    static const u32 s_ssaoResDiv = [] {
+        const char* e = std::getenv("PRIMAL_SSAO_RES_DIV");
+        const long v = e ? std::atol(e) : 1;
+        return static_cast<u32>((v >= 1 && v <= 2) ? v : 1);
+    }();
+    const u32 targetW = s_ssaoRenderRes ? normalWidth : std::max(2u, (logical_width_ ? logical_width_ : normalWidth) / s_ssaoResDiv);
+    const u32 targetH = s_ssaoRenderRes ? normalHeight : std::max(2u, (logical_height_ ? logical_height_ : normalHeight) / s_ssaoResDiv);
+    ssao_pass_->Resize(graph, targetW, targetH);
 }
 
 bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbIdx) {

@@ -130,18 +130,25 @@ shared vec4 sGatherSH3[25];
 void screen_probe_gather() {
     uvec2 tid = gl_GlobalInvocationID.xy;
 
+    ivec2 outSize = imageSize(outputTexture);
+    uint outW = uint(outSize.x);
+    uint outH = uint(outSize.y);
     uint renderW = uint(global.trace_params.z);
     uint renderH = uint(global.trace_params.w);
 
     uint gridW = uint(global.grid_params.x);
     uint gridH = uint(global.grid_params.y);
     float downsample = global.grid_params.z;
+    vec2 outToRender = vec2(float(renderW) / float(max(outW, 1u)),
+                            float(renderH) / float(max(outH, 1u)));
+    vec2 effDownsample = vec2(downsample) / outToRender;
 
 #ifdef PRIMAL_SPGI_FAST
-    const bool useSharedProbes = (downsample >= 8.0) && (global.tier_params.x <= 0.5);
+    const bool useSharedProbes = (effDownsample.x >= 8.0) && (effDownsample.y >= 8.0) &&
+                                 (global.tier_params.x <= 0.5);
     ivec2 wgTileOrigin = ivec2(0);
     if (useSharedProbes) {
-        const vec2 wgMinCoord = (vec2(gl_WorkGroupID.xy * 8u) + 0.5) / downsample - 0.5;
+        const vec2 wgMinCoord = ((vec2(gl_WorkGroupID.xy * 8u) + 0.5) * outToRender) / downsample - 0.5;
         wgTileOrigin = ivec2(floor(wgMinCoord)) - ivec2(1);
         const uint lane = gl_LocalInvocationID.y * 8u + gl_LocalInvocationID.x;
         if (lane < 25u) {
@@ -178,36 +185,30 @@ void screen_probe_gather() {
     }
 #endif
 
-    if (tid.x >= renderW || tid.y >= renderH) return;
+    if (tid.x >= outW || tid.y >= outH) return;
 
     // ---------------------------------------------------------------
-    // Read pixel depth + normal
+    // Read pixel depth + normal (nearest GBuffer texel avoids edge depth bleed)
     // ---------------------------------------------------------------
-    vec2 invRes = 1.0 / vec2(renderW, renderH);
-    vec2 pixelUV = (vec2(tid) + 0.5) * invRes;
+    vec2 invOutRes = 1.0 / vec2(outW, outH);
+    vec2 pixelUV = (vec2(tid) + 0.5) * invOutRes;
 
-#ifdef PRIMAL_SPGI_FAST
-    const bool exactDepth = (textureSize(depthTexture, 0) == ivec2(renderW, renderH));
-    const bool exactNormal = (textureSize(normalTexture, 0) == ivec2(renderW, renderH));
-    float depth = exactDepth
-        ? texelFetch(depthTexture, ivec2(tid), 0).r
-        : sampleBilinearRGBA(depthTexture, pixelUV).r;
-#else
-    float depth = sampleBilinearRGBA(depthTexture, pixelUV).r;
-#endif
+    ivec2 depthSize = textureSize(depthTexture, 0);
+    ivec2 normalSize = textureSize(normalTexture, 0);
+    ivec2 depthCoord = (depthSize == outSize)
+        ? ivec2(tid)
+        : clamp(ivec2(pixelUV * vec2(depthSize)), ivec2(0), depthSize - ivec2(1));
+    float depth = texelFetch(depthTexture, depthCoord, 0).r;
 
     if (depth <= 0.0001 || depth >= 0.999) {
         imageStore(outputTexture, ivec2(tid), vec4(0.0, 0.0, 0.0, 0.0));
         return;
     }
 
-#ifdef PRIMAL_SPGI_FAST
-    vec4 normalEncoded = exactNormal
-        ? texelFetch(normalTexture, ivec2(tid), 0)
-        : sampleBilinearRGBA(normalTexture, pixelUV);
-#else
-    vec4 normalEncoded = sampleBilinearRGBA(normalTexture, pixelUV);
-#endif
+    ivec2 normalCoord = (normalSize == outSize)
+        ? ivec2(tid)
+        : clamp(ivec2(pixelUV * vec2(normalSize)), ivec2(0), normalSize - ivec2(1));
+    vec4 normalEncoded = texelFetch(normalTexture, normalCoord, 0);
     vec3 surfaceNormal = normalize(normalEncoded.xyz * 2.0 - 1.0);
 
     // Compare actual receiver/probe surface positions, not only screen
@@ -217,7 +218,7 @@ void screen_probe_gather() {
     vec3 receiverPos = receiverH.xyz / receiverH.w;
 #ifdef PRIMAL_SPGI_FAST
     // Linearity of inv_view_projection: shifting ndc.x by dx adds col0 * dx (saves a full mat4*vec4).
-    vec4 footprintH = receiverH + global.inv_view_projection[0] * (2.0 * downsample * invRes.x);
+    vec4 footprintH = receiverH + global.inv_view_projection[0] * (2.0 * downsample / float(renderW));
 #else
     vec4 footprintH = global.inv_view_projection * vec4(
         ndc + vec2(2.0 * downsample / float(renderW), 0.0), depth, 1.0);
@@ -228,7 +229,7 @@ void screen_probe_gather() {
     // includes diagonal/coarse probes when the adaptive fine tier is inactive.
     // A tap enters/leaves the 4x4 footprint at zero weight, avoiding the old
     // fixed cross's discontinuities at every downsample-sized pixel block.
-    vec2 probeCoord = (vec2(tid) + 0.5) / downsample - 0.5;
+    vec2 probeCoord = ((vec2(tid) + 0.5) * outToRender) / downsample - 0.5;
     ivec2 baseProbe = ivec2(floor(probeCoord));
 
     vec3 irradianceSum = vec3(0.0);

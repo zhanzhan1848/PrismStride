@@ -1,4 +1,3 @@
-// Vulkan reference: Lumen/SSAOFilter.comp (ssao_filter).
 static const uint3 gl_WorkGroupSize = uint3(8u, 8u, 1u);
 
 cbuffer SSAOFilterParams : register(b5, space0)
@@ -10,6 +9,7 @@ cbuffer SSAOFilterParams : register(b5, space0)
     uint params_full_height : packoffset(c1);
     uint params_half_width : packoffset(c1.y);
     uint params_half_height : packoffset(c1.z);
+    float params_adaptive_threshold : packoffset(c1.w);
 };
 
 cbuffer GDBlock : register(b4, space0)
@@ -54,10 +54,18 @@ struct SPIRV_Cross_Input
     uint3 gl_GlobalInvocationID : SV_DispatchThreadID;
 };
 
+groupshared uint s_needWide;
 groupshared float s_halfAO[8][8];
 groupshared float s_linDepth[12][12];
 groupshared float3 s_normal[12][12];
 groupshared float s_ao[12][12];
+
+uint2 spvTextureSize(Texture2D<float4> Tex, uint Level, out uint Param)
+{
+    uint2 ret;
+    Tex.GetDimensions(Level, ret.x, ret.y, Param);
+    return ret;
+}
 
 float NDCDepthToLinear(float ndcDepth, float nearPlane, float farPlane)
 {
@@ -83,56 +91,66 @@ float sampleHalfResBilinear(float2 uv)
 void comp_main()
 {
     uint2 pixel_pos = gl_GlobalInvocationID.xy;
-    bool _161 = params_kernel_radius >= 1u;
-    bool _168;
-    if (_161)
+    uint _160_dummy_parameter;
+    int2 gbuf_size = int2(spvTextureSize(gbuffer_depth, uint(0), _160_dummy_parameter));
+    int2 gbuf_max = gbuf_size - int2(1, 1);
+    float2 gbuf_size_f = float2(gbuf_size);
+    int2 _179 = int2(int(params_full_width), int(params_full_height));
+    bool exactGbuf = all(bool2(gbuf_size.x == _179.x, gbuf_size.y == _179.y));
+    bool _186 = params_kernel_radius >= 1u;
+    bool _193;
+    if (_186)
     {
-        _168 = params_kernel_radius <= 2u;
+        _193 = params_kernel_radius <= 2u;
     }
     else
     {
-        _168 = _161;
+        _193 = _186;
     }
-    bool _174;
-    if (_168)
+    bool _199;
+    if (_193)
     {
-        _174 = params_half_width > 0u;
+        _199 = params_half_width > 0u;
     }
     else
     {
-        _174 = _168;
+        _199 = _193;
     }
-    bool _180;
-    if (_174)
+    bool _205;
+    if (_199)
     {
-        _180 = params_half_height > 0u;
+        _205 = params_half_height > 0u;
     }
     else
     {
-        _180 = _174;
+        _205 = _199;
     }
-    bool _191;
-    if (_180)
+    bool _215;
+    if (_205)
     {
-        _191 = (params_half_width * 2u) <= (params_full_width + 2u);
+        _215 = (params_half_width * 2u) <= (params_full_width + 2u);
     }
     else
     {
-        _191 = _180;
+        _215 = _205;
     }
-    bool _202;
-    if (_191)
+    bool _225;
+    if (_215)
     {
-        _202 = (params_half_height * 2u) <= (params_full_height + 2u);
+        _225 = (params_half_height * 2u) <= (params_full_height + 2u);
     }
     else
     {
-        _202 = _191;
+        _225 = _215;
     }
-    if (_202)
+    if (_225)
     {
         uint2 lid = gl_LocalInvocationID.xy;
         uint tid = (lid.y * 8u) + lid.x;
+        if (tid == 0u)
+        {
+            s_needWide = 0u;
+        }
         int2 fullMax = int2(int(params_full_width) - 1, int(params_full_height) - 1);
         int2 halfMax = int2(int(params_half_width) - 1, int(params_half_height) - 1);
         float2 full_size = float2(float(params_full_width), float(params_full_height));
@@ -144,51 +162,61 @@ void comp_main()
         int2 hBase = clamp(int2(floor(hMinCoord)), int2(0, 0), halfMax);
         s_halfAO[lid.y][lid.x] = ssao_input.Load(int3(clamp(hBase + int2(lid), int2(0, 0), halfMax), 0)).x;
         GroupMemoryBarrierWithGroupSync();
+        int2 _406;
         for (uint idx = tid; idx < 144u; idx += 64u)
         {
             int ty = int(idx / 12u);
             int tx = int(idx % 12u);
             int2 fp = tileOrigin + int2(tx, ty);
-            bool _336 = fp.x < 0;
-            bool _346;
-            if (!_336)
+            bool _365 = fp.x < 0;
+            bool _375;
+            if (!_365)
             {
-                _346 = fp.x >= int(params_full_width);
+                _375 = fp.x >= int(params_full_width);
             }
             else
             {
-                _346 = _336;
+                _375 = _365;
             }
-            bool _353;
-            if (!_346)
+            bool _382;
+            if (!_375)
             {
-                _353 = fp.y < 0;
+                _382 = fp.y < 0;
             }
             else
             {
-                _353 = _346;
+                _382 = _375;
             }
-            bool _363;
-            if (!_353)
+            bool _392;
+            if (!_382)
             {
-                _363 = fp.y >= int(params_full_height);
+                _392 = fp.y >= int(params_full_height);
             }
             else
             {
-                _363 = _353;
+                _392 = _382;
             }
-            if (_363)
+            if (_392)
             {
                 s_linDepth[ty][tx] = -1.0f;
             }
             else
             {
-                float d = gbuffer_depth.Load(int3(fp, 0)).x;
+                if (exactGbuf)
+                {
+                    _406 = fp;
+                }
+                else
+                {
+                    _406 = clamp(int2(((float2(fp) + 0.5f.xx) * inv_full_size) * gbuf_size_f), int2(0, 0), gbuf_max);
+                }
+                int2 gp = _406;
+                float d = gbuffer_depth.Load(int3(gp, 0)).x;
                 float param = d;
                 float param_1 = 0.100000001490116119384765625f;
                 float param_2 = 1000.0f;
                 s_linDepth[ty][tx] = NDCDepthToLinear(param, param_1, param_2);
-                float4 ne = gbuffer_normal.Load(int3(fp, 0));
+                float4 ne = gbuffer_normal.Load(int3(gp, 0));
                 s_normal[ty][tx] = normalize((ne.xyz * 2.0f) - 1.0f.xxx);
                 float2 hcoord = (((float2(fp) + 0.5f.xx) * inv_full_size) * half_size) - 0.5f.xx;
                 int2 p0 = clamp(int2(floor(hcoord)), int2(0, 0), halfMax);
@@ -204,191 +232,314 @@ void comp_main()
             }
         }
         GroupMemoryBarrierWithGroupSync();
-        bool _501 = pixel_pos.x >= params_full_width;
-        bool _510;
-        if (!_501)
+        bool _549 = pixel_pos.x < params_full_width;
+        bool _557;
+        if (_549)
         {
-            _510 = pixel_pos.y >= params_full_height;
+            _557 = pixel_pos.y < params_full_height;
         }
         else
         {
-            _510 = _501;
+            _557 = _549;
         }
-        if (_510)
+        bool inBounds = _557;
+        float center_depth = 1.0f;
+        if (inBounds)
+        {
+            int2 _564;
+            if (exactGbuf)
+            {
+                _564 = int2(pixel_pos);
+            }
+            else
+            {
+                _564 = clamp(int2(((float2(pixel_pos) + 0.5f.xx) * inv_full_size) * gbuf_size_f), int2(0, 0), gbuf_max);
+            }
+            int2 cgp = _564;
+            center_depth = gbuffer_depth.Load(int3(cgp, 0)).x;
+        }
+        int cx = int(lid.x) + 2;
+        int cy = int(lid.y) + 2;
+        bool _599 = inBounds && (center_depth < 1.0f);
+        bool _605;
+        if (_599)
+        {
+            _605 = params_kernel_radius >= 2u;
+        }
+        else
+        {
+            _605 = _599;
+        }
+        bool _613;
+        if (_605)
+        {
+            _613 = params_adaptive_threshold > 0.0f;
+        }
+        else
+        {
+            _613 = _605;
+        }
+        if (_613)
+        {
+            float cAO = s_ao[cy][cx];
+            float maxAoDiff = max(max(abs(cAO - s_ao[cy][cx - 1]), abs(cAO - s_ao[cy][cx + 1])), max(abs(cAO - s_ao[cy - 1][cx]), abs(cAO - s_ao[cy + 1][cx])));
+            if (maxAoDiff > params_adaptive_threshold)
+            {
+                uint _663;
+                InterlockedOr(s_needWide, 1u, _663);
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if (!inBounds)
         {
             return;
         }
-        float center_depth = gbuffer_depth.Load(int3(int2(pixel_pos), 0)).x;
         if (center_depth >= 1.0f)
         {
             ssao_out[int2(pixel_pos)] = float4(1.0f, 0.0f, 0.0f, 0.0f).x;
             return;
         }
-        int cx = int(lid.x) + 2;
-        int cy = int(lid.y) + 2;
         float center_linear = s_linDepth[cy][cx];
         float3 center_normal = s_normal[cy][cx];
-        int radius = int(params_kernel_radius);
-        float inv2r2 = 1.0f / (2.0f * float(radius * radius));
-        float ws[3];
-        ws[0] = 1.0f;
-        ws[1] = exp((-1.0f) * inv2r2);
-        ws[2] = exp((-4.0f) * inv2r2);
-        bool pow32 = params_sigma_normal == 32.0f;
-        float ao_sum = 0.0f;
-        float weight_sum = 0.0f;
-        int _590 = -radius;
-        float w_normal;
-        for (int dy = _590; dy <= radius; dy++)
+        bool _695 = params_kernel_radius >= 2u;
+        bool _707;
+        if (_695)
         {
-            float wy = ws[abs(dy)];
-            int sy = cy + dy;
-            int _610 = -radius;
-            for (int dx = _610; dx <= radius; dx++)
+            bool _700 = params_adaptive_threshold <= 0.0f;
+            bool _706;
+            if (!_700)
             {
-                int sx = cx + dx;
-                float sample_linear = s_linDepth[sy][sx];
-                if (sample_linear < 0.0f)
-                {
-                    continue;
-                }
-                float depth_diff = abs(center_linear - sample_linear);
-                float min_depth = max(min(center_linear, sample_linear), 0.001000000047497451305389404296875f);
-                float w_depth = exp((-(depth_diff / min_depth)) * params_sigma_depth);
-                float normal_sim = max(dot(center_normal, s_normal[sy][sx]), 0.0f);
-                if (pow32)
-                {
-                    float n2 = normal_sim * normal_sim;
-                    float n4 = n2 * n2;
-                    float n8 = n4 * n4;
-                    float n16 = n8 * n8;
-                    w_normal = n16 * n16;
-                }
-                else
-                {
-                    w_normal = pow(normal_sim, params_sigma_normal);
-                }
-                float w = (w_depth * w_normal) * (wy * ws[abs(dx)]);
-                ao_sum += (s_ao[sy][sx] * w);
-                weight_sum += w;
+                _706 = s_needWide != 0u;
             }
-        }
-        float _718;
-        if (weight_sum > 0.0f)
-        {
-            _718 = ao_sum / weight_sum;
+            else
+            {
+                _706 = _700;
+            }
+            _707 = _706;
         }
         else
         {
-            _718 = 1.0f;
+            _707 = _695;
         }
-        float ao = clamp(_718, 0.0f, 1.0f);
+        bool useWide = _707;
+        bool pow32 = params_sigma_normal == 32.0f;
+        float ao_sum = 0.0f;
+        float weight_sum = 0.0f;
+        if (!useWide)
+        {
+            float w_normal;
+            for (int dy = -1; dy <= 1; dy++)
+            {
+                float wy = (dy == 0) ? 1.0f : 0.606530666351318359375f;
+                int sy = cy + dy;
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    int sx = cx + dx;
+                    float sample_linear = s_linDepth[sy][sx];
+                    if (sample_linear < 0.0f)
+                    {
+                        continue;
+                    }
+                    float depth_diff = abs(center_linear - sample_linear);
+                    float min_depth = max(min(center_linear, sample_linear), 0.001000000047497451305389404296875f);
+                    float w_depth = exp((-(depth_diff / min_depth)) * params_sigma_depth);
+                    float normal_sim = max(dot(center_normal, s_normal[sy][sx]), 0.0f);
+                    if (pow32)
+                    {
+                        float n2 = normal_sim * normal_sim;
+                        float n4 = n2 * n2;
+                        float n8 = n4 * n4;
+                        float n16 = n8 * n8;
+                        w_normal = n16 * n16;
+                    }
+                    else
+                    {
+                        w_normal = pow(normal_sim, params_sigma_normal);
+                    }
+                    float wx = (dx == 0) ? 1.0f : 0.606530666351318359375f;
+                    float w = (w_depth * w_normal) * (wy * wx);
+                    ao_sum += (s_ao[sy][sx] * w);
+                    weight_sum += w;
+                }
+            }
+        }
+        else
+        {
+            float ws[3];
+            ws[0] = 1.0f;
+            ws[1] = 0.882496893405914306640625f;
+            ws[2] = 0.606530666351318359375f;
+            float w_normal_1;
+            for (int dy_1 = -2; dy_1 <= 2; dy_1++)
+            {
+                float wy_1 = ws[abs(dy_1)];
+                int sy_1 = cy + dy_1;
+                for (int dx_1 = -2; dx_1 <= 2; dx_1++)
+                {
+                    int sx_1 = cx + dx_1;
+                    float sample_linear_1 = s_linDepth[sy_1][sx_1];
+                    if (sample_linear_1 < 0.0f)
+                    {
+                        continue;
+                    }
+                    float depth_diff_1 = abs(center_linear - sample_linear_1);
+                    float min_depth_1 = max(min(center_linear, sample_linear_1), 0.001000000047497451305389404296875f);
+                    float w_depth_1 = exp((-(depth_diff_1 / min_depth_1)) * params_sigma_depth);
+                    float normal_sim_1 = max(dot(center_normal, s_normal[sy_1][sx_1]), 0.0f);
+                    if (pow32)
+                    {
+                        float n2_1 = normal_sim_1 * normal_sim_1;
+                        float n4_1 = n2_1 * n2_1;
+                        float n8_1 = n4_1 * n4_1;
+                        float n16_1 = n8_1 * n8_1;
+                        w_normal_1 = n16_1 * n16_1;
+                    }
+                    else
+                    {
+                        w_normal_1 = pow(normal_sim_1, params_sigma_normal);
+                    }
+                    float w_1 = (w_depth_1 * w_normal_1) * (wy_1 * ws[abs(dx_1)]);
+                    ao_sum += (s_ao[sy_1][sx_1] * w_1);
+                    weight_sum += w_1;
+                }
+            }
+        }
+        float _975;
+        if (weight_sum > 0.0f)
+        {
+            _975 = ao_sum / weight_sum;
+        }
+        else
+        {
+            _975 = 1.0f;
+        }
+        float ao = clamp(_975, 0.0f, 1.0f);
         ssao_out[int2(pixel_pos)] = float4(ao, 0.0f, 0.0f, 0.0f).x;
         return;
     }
-    bool _737 = pixel_pos.x >= params_full_width;
-    bool _746;
-    if (!_737)
+    bool _994 = pixel_pos.x >= params_full_width;
+    bool _1003;
+    if (!_994)
     {
-        _746 = pixel_pos.y >= params_full_height;
+        _1003 = pixel_pos.y >= params_full_height;
     }
     else
     {
-        _746 = _737;
+        _1003 = _994;
     }
-    if (_746)
+    if (_1003)
     {
         return;
     }
-    float center_depth_1 = gbuffer_depth.Load(int3(int2(pixel_pos), 0)).x;
+    float2 full_size_1 = float2(float(params_full_width), float(params_full_height));
+    float2 center_uv = (float2(pixel_pos) + 0.5f.xx) / full_size_1;
+    int2 _1024;
+    if (exactGbuf)
+    {
+        _1024 = int2(pixel_pos);
+    }
+    else
+    {
+        _1024 = clamp(int2(center_uv * gbuf_size_f), int2(0, 0), gbuf_max);
+    }
+    int2 center_gp = _1024;
+    float center_depth_1 = gbuffer_depth.Load(int3(center_gp, 0)).x;
     if (center_depth_1 >= 1.0f)
     {
         ssao_out[int2(pixel_pos)] = float4(1.0f, 0.0f, 0.0f, 0.0f).x;
         return;
     }
-    float4 normal_encoded = gbuffer_normal.Load(int3(int2(pixel_pos), 0));
+    float4 normal_encoded = gbuffer_normal.Load(int3(center_gp, 0));
     float3 center_normal_1 = normalize((normal_encoded.xyz * 2.0f) - 1.0f.xxx);
-    float2 full_size_1 = float2(float(params_full_width), float(params_full_height));
-    float2 center_uv = (float2(pixel_pos) + 0.5f.xx) / full_size_1;
     float param_3 = center_depth_1;
     float param_4 = 0.100000001490116119384765625f;
     float param_5 = 1000.0f;
     float center_linear_1 = NDCDepthToLinear(param_3, param_4, param_5);
     float ao_sum_1 = 0.0f;
     float weight_sum_1 = 0.0f;
-    int radius_1 = int(params_kernel_radius);
-    int _805 = -radius_1;
-    for (int dy_1 = _805; dy_1 <= radius_1; dy_1++)
+    int radius = int(params_kernel_radius);
+    int _1075 = -radius;
+    int2 _1148;
+    for (int dy_2 = _1075; dy_2 <= radius; dy_2++)
     {
-        int _816 = -radius_1;
-        for (int dx_1 = _816; dx_1 <= radius_1; dx_1++)
+        int _1086 = -radius;
+        for (int dx_2 = _1086; dx_2 <= radius; dx_2++)
         {
-            int2 sample_full = int2(pixel_pos) + int2(dx_1, dy_1);
-            bool _834 = sample_full.x < 0;
-            bool _844;
-            if (!_834)
+            int2 sample_full = int2(pixel_pos) + int2(dx_2, dy_2);
+            bool _1104 = sample_full.x < 0;
+            bool _1114;
+            if (!_1104)
             {
-                _844 = sample_full.x >= int(params_full_width);
+                _1114 = sample_full.x >= int(params_full_width);
             }
             else
             {
-                _844 = _834;
+                _1114 = _1104;
             }
-            bool _851;
-            if (!_844)
+            bool _1121;
+            if (!_1114)
             {
-                _851 = sample_full.y < 0;
+                _1121 = sample_full.y < 0;
             }
             else
             {
-                _851 = _844;
+                _1121 = _1114;
             }
-            bool _861;
-            if (!_851)
+            bool _1131;
+            if (!_1121)
             {
-                _861 = sample_full.y >= int(params_full_height);
+                _1131 = sample_full.y >= int(params_full_height);
             }
             else
             {
-                _861 = _851;
+                _1131 = _1121;
             }
-            if (_861)
+            if (_1131)
             {
                 continue;
             }
             float2 sample_uv = (float2(sample_full) + 0.5f.xx) / full_size_1;
             float2 param_6 = sample_uv;
             float ao_val = sampleHalfResBilinear(param_6);
-            float4 s_normal_enc = gbuffer_normal.Load(int3(sample_full, 0));
+            if (exactGbuf)
+            {
+                _1148 = sample_full;
+            }
+            else
+            {
+                _1148 = clamp(int2(sample_uv * gbuf_size_f), int2(0, 0), gbuf_max);
+            }
+            int2 sample_gp = _1148;
+            float4 s_normal_enc = gbuffer_normal.Load(int3(sample_gp, 0));
             float3 sample_normal = normalize((s_normal_enc.xyz * 2.0f) - 1.0f.xxx);
-            float sample_depth = gbuffer_depth.Load(int3(sample_full, 0)).x;
+            float sample_depth = gbuffer_depth.Load(int3(sample_gp, 0)).x;
             float param_7 = sample_depth;
             float param_8 = 0.100000001490116119384765625f;
             float param_9 = 1000.0f;
-            float sample_linear_1 = NDCDepthToLinear(param_7, param_8, param_9);
-            float depth_diff_1 = abs(center_linear_1 - sample_linear_1);
-            float min_depth_1 = max(min(center_linear_1, sample_linear_1), 0.001000000047497451305389404296875f);
-            float relative_depth = depth_diff_1 / min_depth_1;
-            float w_depth_1 = exp((-relative_depth) * params_sigma_depth);
-            float normal_sim_1 = max(dot(center_normal_1, sample_normal), 0.0f);
-            float w_normal_1 = pow(normal_sim_1, params_sigma_normal);
-            float dist2 = float((dx_1 * dx_1) + (dy_1 * dy_1));
-            float w_spatial = exp((-dist2) / ((2.0f * float(radius_1)) * float(radius_1)));
-            float w_1 = (w_depth_1 * w_normal_1) * w_spatial;
-            ao_sum_1 += (ao_val * w_1);
-            weight_sum_1 += w_1;
+            float sample_linear_2 = NDCDepthToLinear(param_7, param_8, param_9);
+            float depth_diff_2 = abs(center_linear_1 - sample_linear_2);
+            float min_depth_2 = max(min(center_linear_1, sample_linear_2), 0.001000000047497451305389404296875f);
+            float relative_depth = depth_diff_2 / min_depth_2;
+            float w_depth_2 = exp((-relative_depth) * params_sigma_depth);
+            float normal_sim_2 = max(dot(center_normal_1, sample_normal), 0.0f);
+            float w_normal_2 = pow(normal_sim_2, params_sigma_normal);
+            float dist2 = float((dx_2 * dx_2) + (dy_2 * dy_2));
+            float w_spatial = exp((-dist2) / ((2.0f * float(radius)) * float(radius)));
+            float w_2 = (w_depth_2 * w_normal_2) * w_spatial;
+            ao_sum_1 += (ao_val * w_2);
+            weight_sum_1 += w_2;
         }
     }
-    float _970;
+    float _1254;
     if (weight_sum_1 > 0.0f)
     {
-        _970 = ao_sum_1 / weight_sum_1;
+        _1254 = ao_sum_1 / weight_sum_1;
     }
     else
     {
-        _970 = 1.0f;
+        _1254 = 1.0f;
     }
-    float ao_1 = _970;
+    float ao_1 = _1254;
     ao_1 = clamp(ao_1, 0.0f, 1.0f);
     ssao_out[int2(pixel_pos)] = float4(ao_1, 0.0f, 0.0f, 0.0f).x;
 }

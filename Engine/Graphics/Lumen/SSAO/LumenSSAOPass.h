@@ -22,7 +22,8 @@ struct SSAOParams {
     u32   sample_count = 3;
     float filter_sigma_depth = 2.0f;    // Relaxed depth tolerance for smoother filtering
     float filter_sigma_normal = 32.0f;  // Relaxed normal tolerance to blur out grain
-    u32   filter_kernel_radius = 2;     // 5x5 — stays within Apple Silicon texture read limits
+    u32   filter_kernel_radius = 2;     // Max radius: 2 (5x5) High+, 1 (3x3) Low
+    float filter_adaptive_threshold = 0.0f; // >0: smooth tiles shrink to r=1; 0=fixed radius (P3 fixture bit-exact)
 };
 
 /// Per-frame camera data that the caller must provide.

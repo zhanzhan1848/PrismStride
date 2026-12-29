@@ -1,0 +1,230 @@
+#version 450 core
+// SurfaceCacheActiveTileCompact.comp — Sparse-atlas active-tile compaction,
+// local dirty-tile validity invalidation, DispatchIndirect argument synthesis,
+// and flat 1D carry-tile propagation for SurfaceCache indirect radiosity.
+//
+// Compiled into 4 lightweight compute modules via build_spv.sh:
+//   -DSC_COMPACT_RESET=1  -> surface_cache_active_tile_reset   (1,1,1)
+//   -DSC_COMPACT_MAIN=1   -> surface_cache_active_tile_compact (64,1,1)
+//   -DSC_COMPACT_ARGS=1   -> surface_cache_active_tile_args    (1,1,1)
+//   -DSC_INDIRECT_CARRY=1 -> surface_cache_indirect_carry      (64,1,1)
+
+#extension GL_EXT_samplerless_texture_functions : enable
+
+#ifndef SC_INDIRECT_CARRY
+
+struct CompactParams {
+    uint owned_tile_count;
+    uint atlas_size;
+    uint tile_size;
+    uint refresh_stride;
+    uint refresh_phase;
+    uint has_dirty_mask;
+    uint clear_all_valid;
+    uint _pad;
+};
+
+layout(set = 0, binding = 0, std140) uniform CompactParamsBlock {
+    CompactParams p;
+} cp;
+
+layout(set = 0, binding = 1, r32f) readonly uniform image2D depth_atlas;
+layout(set = 0, binding = 2, std430) readonly buffer OwnedTilesBlock { uint data[]; } owned_tiles;
+layout(set = 0, binding = 3, std430) readonly buffer DirtyTileMaskBlock { uint data[]; } dirty_mask;
+layout(set = 0, binding = 4, std430) buffer TileValidBlock { uint data[]; } tile_valid;
+layout(set = 0, binding = 5, std430) buffer ActiveTraceTilesBlock { uint data[]; } active_trace_tiles;
+layout(set = 0, binding = 6, std430) buffer ActiveCarryTilesBlock { uint data[]; } active_carry_tiles;
+layout(set = 0, binding = 7, std430) buffer ActiveCountsBlock {
+    uvec4 counts;      // x=traceCount, y=carryCount, z=ownedCount, w=invalidatedDirtyCount
+} active_counts;
+layout(set = 0, binding = 8, std430) buffer ActiveIndirectArgsBlock {
+    uvec4 trace_args;  // offset 0:  DispatchIndirectCommand for Trace & Resolve (32,2,1)
+    uvec4 carry_args;  // offset 16: DispatchIndirectCommand for IndirectCarry (64,1,1)
+    uvec4 recon_args;  // offset 32: DispatchIndirectCommand for IndirectReconstruct (8,8,1)
+} indirect_args;
+
+#if defined(SC_COMPACT_RESET)
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+
+void surface_cache_active_tile_reset()
+{
+    active_counts.counts = uvec4(0u, 0u, cp.p.owned_tile_count, 0u);
+    indirect_args.trace_args = uvec4(1u, 1u, 1u, 0u);
+    indirect_args.carry_args = uvec4(1u, 1u, 1u, 0u);
+    indirect_args.recon_args = uvec4(1u, 1u, 1u, 0u);
+}
+
+#elif defined(SC_COMPACT_ARGS)
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+
+void surface_cache_active_tile_args()
+{
+    const uint tc = active_counts.counts.x;
+    const uint tWGs = (tc + 1u) / 2u;
+    const uint tGx = (tWGs > 0u) ? min(tWGs, 1024u) : 1u;
+    const uint tGy = (tWGs > 0u) ? ((tWGs + tGx - 1u) / tGx) : 1u;
+    indirect_args.trace_args = uvec4(tGx, tGy, 1u, 0u);
+
+    const uint cc = active_counts.counts.y;
+    const uint cWGs = (cc + 63u) / 64u;
+    indirect_args.carry_args = uvec4(max(cWGs, 1u), 1u, 1u, 0u);
+
+    const uint oc = cp.p.owned_tile_count;
+    active_counts.counts.z = oc;
+    const uint rGx = (oc > 0u) ? min(oc, 1024u) : 1u;
+    const uint rGy = (oc > 0u) ? ((oc + rGx - 1u) / rGx) : 1u;
+    indirect_args.recon_args = uvec4(rGx, rGy, 1u, 0u);
+}
+
+#else // SC_COMPACT_MAIN
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+void surface_cache_active_tile_compact()
+{
+    const uint idx = gl_GlobalInvocationID.x;
+    if (idx >= cp.p.owned_tile_count) return;
+
+    const uint tileSize = cp.p.tile_size;
+    const uint tilesX = (tileSize > 0u) ? (cp.p.atlas_size / tileSize) : 0u;
+    if (tilesX == 0u) return;
+
+    const uint tileIdx = owned_tiles.data[idx];
+    const uint wordIdx = tileIdx >> 5u;
+    const uint bitMask = 1u << (tileIdx & 31u);
+
+    bool isDirty = false;
+    if (cp.p.has_dirty_mask != 0u && wordIdx < uint(dirty_mask.data.length())) {
+        isDirty = (dirty_mask.data[wordIdx] & bitMask) != 0u;
+    }
+
+    // Local dirty-tile validity invalidation (or full reset): flush stale
+    // indirect radiosity history ONLY on affected tiles in-place.
+    if ((isDirty || cp.p.clear_all_valid != 0u) && wordIdx < uint(tile_valid.data.length())) {
+        atomicAnd(tile_valid.data[wordIdx], ~bitMask);
+        if (isDirty) {
+            atomicAdd(active_counts.counts.w, 1u);
+        }
+    }
+
+    const uint tx = tileIdx % tilesX;
+    const uint ty = tileIdx / tilesX;
+    const ivec2 centerTexel = ivec2(int(tx * tileSize + tileSize / 2u),
+                                    int(ty * tileSize + tileSize / 2u));
+    const float depth = imageLoad(depth_atlas, centerTexel).r;
+    const bool validSurf = (depth > 0.0) && !isinf(depth) && !isnan(depth);
+
+    const uint stride = max(cp.p.refresh_stride, 1u);
+    const uint phase = (stride > 1u) ? cp.p.refresh_phase : 0u;
+    const bool inPhase = (stride <= 1u) || ((tileIdx % stride) == phase);
+
+    // Dirty valid tiles bypass refresh_stride wait for 0-frame latency GI response.
+    if (validSurf && (inPhase || isDirty)) {
+        const uint slot = atomicAdd(active_counts.counts.x, 1u);
+        active_trace_tiles.data[slot] = tileIdx;
+    } else {
+        const uint slot = atomicAdd(active_counts.counts.y, 1u);
+        active_carry_tiles.data[slot] = tileIdx;
+    }
+}
+#endif
+
+#else // SC_INDIRECT_CARRY
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct SurfaceCacheParamsLite {
+    uint  atlas_size;
+    uint  page_size;
+    uint  capture_budget_pages;
+    uint  max_cards;
+    float update_distance;
+    float importance_weight;
+    uint  max_lights_per_tile;
+    uint  indirect_rays_per_probe;
+    float indirect_temporal_weight;
+    float indirect_near_distance;
+    uint  lookup_count;
+    uint  _pad;
+};
+
+struct IndirectResolveParams {
+    SurfaceCacheParamsLite sc_params;
+    uint tile_size;
+    uint rays_per_probe;
+    float temporal_weight;
+    uint frame_index;
+    uint lookup_count;
+    uint refresh_stride;
+    uint refresh_phase;
+    float hit_band;
+    uint recon_enabled;
+    uint card_count;
+    uint page_table_enabled;
+    uint ray_lookup;
+    vec4 tile_sky_color;
+    float tile_growth_cap;
+    float ray_max_distance;
+    float _pad_tail0;
+    float _pad_tail1;
+};
+
+layout(set = 0, binding = 0, std140) uniform IndirectResolveParamsBlock {
+    IndirectResolveParams params;
+} irp;
+
+layout(set = 0, binding = 1) uniform texture2D depth_atlas;
+layout(set = 0, binding = 2) uniform texture2D normal_atlas;
+layout(set = 0, binding = 3) uniform texture2D prev_tile_grid;
+layout(set = 0, binding = 4, rgba16f) writeonly uniform image2D tile_grid;
+layout(set = 0, binding = 5, rgba16f) writeonly uniform image2D tile_aux;
+layout(set = 0, binding = 6, std430) buffer TileValidBlock { uint data[]; } tile_valid;
+layout(set = 0, binding = 7, std430) readonly buffer TileOwnersBlock { uint data[]; } tile_owners;
+layout(set = 0, binding = 8, std430) readonly buffer ActiveCarryTilesBlock { uint data[]; } active_carry_tiles;
+layout(set = 0, binding = 9, std430) readonly buffer ActiveArgsBlock {
+    uvec4 counts;
+    uvec4 trace_args;
+    uvec4 carry_args;
+    uvec4 recon_args;
+} active_args;
+
+void surface_cache_indirect_carry()
+{
+    const uint idx = gl_GlobalInvocationID.x;
+    if (idx >= active_args.counts.y) return;
+
+    const uint tile_size = irp.params.tile_size;
+    const uint tiles_x = (tile_size > 0u) ? (irp.params.sc_params.atlas_size / tile_size) : 0u;
+    if (tiles_x == 0u) return;
+
+    const uint c_idx = active_carry_tiles.data[idx];
+    const uint cx = c_idx % tiles_x;
+    const uint cy = c_idx / tiles_x;
+    const uint tvW = c_idx >> 5u;
+    const uint tvB = 1u << (c_idx & 31u);
+
+    const float tw = clamp(irp.params.temporal_weight, 0.0, 0.95);
+    const bool hasHistory = irp.params.frame_index >= 2u && tw > 0.0;
+    const bool wasV = (atomicOr(tile_valid.data[tvW], 0u) & tvB) != 0u;
+    if (wasV && irp.params.temporal_weight <= 0.0) {
+        atomicAnd(tile_valid.data[tvW], ~tvB);
+    }
+
+    vec3 tileValue = vec3(0.0);
+    float tileValid = 0.0;
+    if (wasV && hasHistory) {
+        tileValue = texelFetch(prev_tile_grid, ivec2(cx, cy), 0).rgb;
+        tileValid = 1.0;
+    }
+    imageStore(tile_grid, ivec2(cx, cy), vec4(tileValue, tileValid));
+
+    const uvec2 cTexel = uvec2(cx * tile_size, cy * tile_size) + uvec2(tile_size / 2u);
+    const float cDepth = texelFetch(depth_atlas, ivec2(cTexel), 0).r;
+    const vec2 cEncN = texelFetch(normal_atlas, ivec2(cTexel), 0).rg;
+    uint foundCard = 4095u;
+    if (c_idx < uint(tile_owners.data.length())) {
+        uint ownerCard = tile_owners.data[c_idx];
+        if (ownerCard < irp.params.card_count) foundCard = ownerCard;
+    }
+    imageStore(tile_aux, ivec2(cx, cy), vec4(cEncN.x, cEncN.y, cDepth, float(foundCard)));
+}
+#endif

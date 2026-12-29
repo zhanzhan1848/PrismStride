@@ -22,7 +22,8 @@ import zlib
 
 REF_SHA256 = ("f0b032b3b006f6655e510f77c0ece832341678215df9fb3b2cd5272fa"
               "9477158")
-GIOFF_REF_SHA256 = ("358be857973d4cffd30deaeabfffd13374d5c9ea40f4b7c0f26c35e8b633a450")
+# Post-4e1b6c3e Mac Vulkan GI-off f350 capture (IBL_EquirectangularToCube full faceSize fix).
+GIOFF_REF_SHA256 = ("9264c6202ba04cf3c517cab81d4f9b26066c4ec500bec7fa1bed66f10c8264f7")
 # Frozen Windows/Vulkan DDGI mode-0 f350 capture (dev 762ea971, 2026-11-25).
 # Same assets, camera, resolution and frame as the Windows runs, so it is the
 # mode-0 counterpart of the Mac mode-7 reference.

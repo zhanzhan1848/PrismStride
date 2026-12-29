@@ -36,7 +36,7 @@ REFS = {
     },
     "mac-vulkan-gioff": {
         "rel": ".github/ci-assets/ref_mac_vulkan_gioff_f350.ppm",
-        "sha256": "358be857973d4cffd30deaeabfffd13374d5c9ea40f4b7c0f26c35e8b633a450",
+        "sha256": "9264c6202ba04cf3c517cab81d4f9b26066c4ec500bec7fa1bed66f10c8264f7",
         "label": "Mac Vulkan GI-off",
         "ppm": "art2_mac_vulkan_gioff_f350.ppm",
         "triptych": "triptych_gioff_vs_ref.png",

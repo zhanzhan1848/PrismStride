@@ -4243,7 +4243,7 @@ add_executable(UnitWorldSunBounds Graphics/TestWorldSunBounds.cpp
 target_include_directories(UnitWorldSunBounds PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
 add_test(NAME UnitWorldSunBounds COMMAND UnitWorldSunBounds)
 
-foreach(shadow_test IN ITEMS WorldShadowCull ShadowSegments)
+foreach(shadow_test IN ITEMS WorldShadowPolicy WorldShadowCull ShadowSegments)
     add_executable(Unit${shadow_test} Graphics/Test${shadow_test}.cpp)
     target_include_directories(Unit${shadow_test} PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
     add_test(NAME Unit${shadow_test} COMMAND Unit${shadow_test})

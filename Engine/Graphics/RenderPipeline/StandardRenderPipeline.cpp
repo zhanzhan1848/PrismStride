@@ -3335,11 +3335,12 @@ void StandardRenderPipeline::InitializeSubsystems() {
         if (!world_bounce_reference_.Initialize(*device_,shader,render_width_,render_height_,bounceSamples,spacing,reconstruct))
             PRIMAL_LOG_STREAM(Error,"Render") << "[WorldBounceReference] initialization failed";
     }
-    world_shadow_map_ = world_lights_enabled_ && WantsWorldShadowMap(wlPlatform);
+    const auto shadowMode = GetWorldShadowMode(wlPlatform);
+    world_shadow_map_ = world_lights_enabled_ && shadowMode == WorldShadowMode::Map;
     world_shadow_pages_ = 0;
     const char* shadowPagesOpt = std::getenv("PRIMAL_LIGHT_SHADOW_PAGES");
     if (!shadowPagesOpt) shadowPagesOpt = std::getenv("PRIMAL_VK_LIGHT_SHADOW_PAGES");
-    if (world_lights_enabled_ && shadowPagesOpt) {
+    if (world_lights_enabled_ && shadowMode != WorldShadowMode::Exact && shadowPagesOpt) {
         char* end = nullptr;
         long requested = std::strtol(shadowPagesOpt, &end, 10);
         if (end != shadowPagesOpt && !*end && requested >= 0 && requested <= WorldShadowAtlas::kPages)

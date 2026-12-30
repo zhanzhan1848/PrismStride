@@ -8,11 +8,28 @@
 
 namespace prism::graphics {
 
-// Independent from the conservative atlas mode. The reference redraw uses
-// identical light projections and sampling, but no caster packing or reuse.
+// Vulkan world lighting defaults to hard shadow maps. Explicit page budgets
+// without a mode switch retain the conservative atlas / BVH test contract.
+enum class WorldShadowMode { Legacy, Exact, Map };
+
+inline WorldShadowMode SelectWorldShadowMode(rhi::RHIPlatform platform, const char* mode,
+                                             const char* pages, const char* vkPages, const char* audit) {
+    if (platform != rhi::RHIPlatform::Vulkan) return WorldShadowMode::Legacy;
+    if (mode && std::strcmp(mode, "0") == 0) return WorldShadowMode::Exact;
+    if (mode && std::strcmp(mode, "1") == 0) return WorldShadowMode::Map;
+    if (pages || vkPages || (audit && std::strcmp(audit, "1") == 0)) return WorldShadowMode::Legacy;
+    return WorldShadowMode::Map;
+}
+
+inline WorldShadowMode GetWorldShadowMode(rhi::RHIPlatform platform) {
+    return SelectWorldShadowMode(platform, std::getenv("PRIMAL_VK_WORLD_SHADOW_MAP"),
+                                 std::getenv("PRIMAL_LIGHT_SHADOW_PAGES"),
+                                 std::getenv("PRIMAL_VK_LIGHT_SHADOW_PAGES"),
+                                 std::getenv("PRIMAL_VK_SUN_SCREEN_AUDIT"));
+}
+
 inline bool WantsWorldShadowMap(rhi::RHIPlatform platform) {
-    const char* value = std::getenv("PRIMAL_VK_WORLD_SHADOW_MAP");
-    return platform == rhi::RHIPlatform::Vulkan && value && std::strcmp(value, "1") == 0;
+    return GetWorldShadowMode(platform) == WorldShadowMode::Map;
 }
 
 inline bool ForceWorldShadowRedraw() {

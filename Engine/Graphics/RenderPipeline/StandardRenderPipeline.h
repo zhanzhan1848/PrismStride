@@ -802,6 +802,7 @@ private:
                                         u32 sun_index, const ShadowMapOutputs& shadows);
     WorldShadowAtlas world_shadow_atlas_;
     u32 world_shadow_pages_ = 0;
+    bool world_shadow_map_ = false;
     bool UsesWorldSurfaceMaterials() const {
         return product_world_gi_ || (editor_world_lights_ && world_lights_enabled_);
     }

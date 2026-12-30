@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 VK = ROOT / 'Engine/Graphics/Vulkan/shaders'
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(VK / 'Nanite'))
-from build_world_surface import surface_fragment, masked_shadow, build_masked_visibility
+from build_world_surface import surface_fragment, masked_shadow, ordered_shadow, build_masked_visibility
 from build_builtin_scene_shaders import build_vulkan_multilight
 from build_vulkan_tangent_frame_spv import HELPER as unpack_tangent, replace_once
 
@@ -154,10 +154,15 @@ def main():
     ordered.write_text(ordered_vertex(normal_view), encoding='utf-8')
     shaded.write_text(normal_view, encoding='utf-8')
     shaded_surface.write_text(surface_fragment(normal_view), encoding='utf-8')
-    masked = out / 'Nanite/ShadowDepthMasked.wgsl'
     shadow = (ROOT / 'Engine/Graphics/Dawn/shaders/Nanite/ShadowDepth.wgsl').read_text(encoding='utf-8')
-    masked.write_text(masked_shadow(shadow), encoding='utf-8')
-    subprocess.run([args.naga, masked, out / 'Nanite/ShadowDepthMasked.spv'], check=True)
+    segments = ordered_shadow(shadow)
+    for name, source in (('ShadowDepthMasked', masked_shadow(shadow)),
+                         ('ShadowDepthOrdered63', segments),
+                         ('ShadowDepthMaskedOrdered63', masked_shadow(segments))):
+        variant = out / 'Nanite' / (name + '.wgsl')
+        variant.write_text(source, encoding='utf-8')
+        subprocess.run([args.naga, variant, variant.with_suffix('.spv')], check=True)
+    subprocess.run([args.glslang, '--quiet', '-V', VK / 'ShadowMerge.comp', '-o', out / 'ShadowMerge.spv'], check=True)
     build_masked_visibility(out / 'Nanite', args.glslang)
     card = VK / 'Nanite/CardCapture.frag'
     subprocess.run([args.glslang, '--quiet', '-V', '-DPRIMAL_SURFACE_MATERIAL=1', card, '-o',
@@ -169,6 +174,9 @@ def main():
                          (ordered, 'GPUDrivenDrawWorldOrdered63.vert.spv'),
                          (shaded_surface, 'GPUDrivenDrawWorldSurfaceShaded.frag.spv'),
                          (VK / 'Nanite/EditorTextureCopy.wgsl', 'EditorTextureCopy.spv'),
+                         (nanite / 'ShadowCulling.wgsl', 'ShadowCulling.spv'),
+                         (nanite / 'ShadowDepth.wgsl', 'ShadowDepth.spv'),
+                         (nanite / 'ShadowBlit.wgsl', 'ShadowBlit.spv'),
                          (nanite / 'GPUCullingPipeline.wgsl', 'GPUCullingPipeline.spv'),
                          (nanite / 'GlobalSDFVoxelization.wgsl', 'GlobalSDFVoxelization.spv')):
         subprocess.run([args.naga, source, out / 'Nanite' / name], check=True)
@@ -186,10 +194,13 @@ def main():
     subprocess.run([args.glslang, '--quiet', '-V', reconstruct, '-o', out / 'Lumen/WorldBounceReconstruct.comp.spv'], check=True)
     bounce = VK / 'Lumen/WorldBounceReference.comp'
     subprocess.run([args.glslang, '--quiet', '-V', bounce, '-o', out / 'Lumen/WorldBounceReference.comp.spv'], check=True)
-    for suffix, define in (('world', 'PRIMAL_WORLD_LIGHTS'), ('world_atlas', 'PRIMAL_WORLD_SHADOW_ATLAS')):
+    for suffix, define in (('world', 'PRIMAL_WORLD_LIGHTS'), ('world_atlas', 'PRIMAL_WORLD_SHADOW_ATLAS'),
+                           ('world_shadowmap', 'PRIMAL_WORLD_SHADOW_ATLAS')):
         for folder, name, stage in (('Forward', 'DeferredLighting', 'frag'), ('Lumen', 'SurfaceCacheLightEval', 'comp')):
             source = VK / folder / f'{name}.{stage}'
             command = [args.glslang, '--quiet', '-V', '-D' + define]
+            if suffix == 'world_shadowmap':
+                command += ['-DPRIMAL_WORLD_SHADOW_MAP']
             if stage == 'comp':
                 command += ['--source-entrypoint', 'main', '-e', 'surface_cache_light_eval', '-Dsurface_cache_light_eval=main']
             subprocess.run(command + [source, '-o', out / folder / f'{name}_{suffix}.{stage}.spv'], check=True)

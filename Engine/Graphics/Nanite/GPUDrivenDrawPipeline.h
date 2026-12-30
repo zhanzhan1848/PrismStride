@@ -200,6 +200,7 @@ public:
     }
 
     void RegisterWorldSurfaceTable(rhi::ResourceHandle table, bool masked, u64 bytes, u32 count) {
+        ++world_surface_revision_;
         world_surface_material_count_ = count;
         world_surface_bytes_ = bytes;
         world_surface_table_ = table; world_masked_ = masked;
@@ -208,6 +209,7 @@ public:
         return world_surface_table_ != rhi::handles::INVALID_RESOURCE && global_material_data_buffer_ == world_surface_table_;
     }
     rhi::ResourceHandle GetWorldSurfaceTable() const { return world_surface_table_; }
+    u64 GetWorldSurfaceRevision() const { return world_surface_revision_; }
     u64 GetWorldSurfaceBytes() const { return world_surface_bytes_; }
     u32 GetWorldSurfaceMaterialCount() const { return world_surface_material_count_; }
     std::shared_ptr<const WorldSurfaceMaterial> GetWorldSurfaceSource(u32 id) const;
@@ -297,6 +299,7 @@ public:
         std::vector<ClusterDrawBatch> additional_draws[kShadowCascades];
         std::vector<rhi::DescriptorSetHandle> additional_sets[kShadowCascades];
         u32 active_draws[kShadowCascades]{};
+        bool ordered_segments[kShadowCascades]{};
     };
 
     bool InitializeShadowResources(u32 num_instances, u32 max_clusters);
@@ -304,7 +307,14 @@ public:
 
     rhi::DescriptorSetLayoutHandle GetShadowDepthSetLayout() const { return shadow_depth_set_layout_; }
     rhi::PipelineLayoutHandle GetShadowDepthLayout() const { return shadow_depth_layout_; }
-    rhi::PipelineHandle GetShadowDepthPipeline() const { return HasWorldMaskedMaterials() ? shadow_mask_pipeline_ : shadow_depth_pipeline_; }
+    rhi::PipelineHandle GetShadowDepthPipeline(bool ordered63 = false) const {
+        if (ordered63) return HasWorldMaskedMaterials() ? shadow_mask_ordered_pipeline_ : shadow_depth_ordered_pipeline_;
+        return HasWorldMaskedMaterials() ? shadow_mask_pipeline_ : shadow_depth_pipeline_;
+    }
+    bool SupportsShadowOrdered63() const;
+    // Append the same 24-bit cluster and 8-bit segment words as the main view.
+    // The caller must use the matching shadow PSO and exactly 63 vertices.
+    bool AppendShadowSegments(u32 cluster, std::vector<u32>& stream) const;
     bool HasMaterialPages() const { return paged_materials_ && global_material_data_buffer_ == editor_material_buffer_; }
     bool NeedsMaterialBatches() const { return HasMaterialPages() && !indexed_pages_; }
     u32 MaterialPages(u32 id) const {
@@ -331,7 +341,9 @@ public:
                               const RenderSceneSnapshot& scene_snapshot,
                               const DirectionalLightData& light_data,
                               u32 cascade_index,
-                              u32 buffer_index);
+                              u32 buffer_index,
+                              std::span<const u8> exclude_instances = {},
+                              bool allowOrdered63 = false);
 
     bool ExecuteShadowRaster(rhi::RHICommandBuffer* cmd_buffer,
                              const math::m4x4& light_view_projection,
@@ -798,6 +810,7 @@ private:
     rhi::PipelineHandle surface_pipeline_{rhi::handles::INVALID_PIPELINE}, card_surface_pipeline_{rhi::handles::INVALID_PIPELINE};
     bool world_masked_{};
     u64 world_surface_bytes_{};
+    u64 world_surface_revision_{};
     u32 world_surface_material_count_{};
     rhi::RenderPassHandle final_render_pass_{ rhi::handles::INVALID_RENDER_PASS };
     rhi::ResourceHandle final_color_texture_{ rhi::handles::INVALID_RESOURCE };
@@ -905,6 +918,8 @@ private:
     rhi::PipelineHandle shadow_cull_pipeline_{ rhi::handles::INVALID_PIPELINE };    // Compute: cluster culling
     rhi::PipelineHandle shadow_depth_pipeline_{ rhi::handles::INVALID_PIPELINE };   // Graphics: depth-only raster
     rhi::PipelineHandle shadow_mask_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::PipelineHandle shadow_depth_ordered_pipeline_{ rhi::handles::INVALID_PIPELINE };
+    rhi::PipelineHandle shadow_mask_ordered_pipeline_{ rhi::handles::INVALID_PIPELINE };
     rhi::PipelineHandle shadow_moments_pipeline_{ rhi::handles::INVALID_PIPELINE }; // Graphics: VSM moments raster (ShadowDepth VS + moments FS)
     rhi::PipelineHandle shadow_finalize_pipeline_{ rhi::handles::INVALID_PIPELINE }; // Compute: finalize indirect args
     rhi::PipelineHandle shadow_blit_pipeline_{ rhi::handles::INVALID_PIPELINE };    // Compute: D32→R32 blit

@@ -8,6 +8,18 @@
 
 namespace prism::graphics {
 
+// Independent from the conservative atlas mode. The reference redraw uses
+// identical light projections and sampling, but no caster packing or reuse.
+inline bool WantsWorldShadowMap(rhi::RHIPlatform platform) {
+    const char* value = std::getenv("PRIMAL_VK_WORLD_SHADOW_MAP");
+    return platform == rhi::RHIPlatform::Vulkan && value && std::strcmp(value, "1") == 0;
+}
+
+inline bool ForceWorldShadowRedraw() {
+    const char* value = std::getenv("PRIMAL_VK_SHADOW_FORCE_REDRAW");
+    return value && std::strcmp(value, "1") == 0;
+}
+
 inline bool WantsWorldLights(rhi::RHIPlatform platform) {
     if (const char* shared = std::getenv("PRIMAL_WORLD_LIGHTS");
         shared && std::strcmp(shared, "1") == 0 &&

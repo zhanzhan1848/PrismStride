@@ -123,7 +123,10 @@ freshness_candidates_for_spv() {
         BlurPassRG32F.spv)
             printf '%s\n' "$ENGINE_DAWN_DIR/BlurPass.wgsl"
             ;;
-        Nanite/ShadowDepthMasked.spv)
+        ShadowMerge.spv)
+            printf '%s\n' "$DEST_DIR/ShadowMerge.comp"
+            ;;
+        Nanite/ShadowDepthMasked.spv|Nanite/ShadowDepthOrdered63.spv|Nanite/ShadowDepthMaskedOrdered63.spv)
             printf '%s\n' "$ENGINE_DAWN_DIR/Nanite/ShadowDepth.wgsl" "$DEST_DIR/Nanite/WorldSurfaceMaterial.wgsl" "$DEST_DIR/Nanite/build_world_surface.py"
             return
             ;;
@@ -220,10 +223,10 @@ freshness_candidates_for_spv() {
         Lumen/SurfaceCacheCaptureWrite.comp.spv|Lumen/SurfaceCacheCaptureClear.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/SurfaceCacheCapture.comp"
             ;;
-        Forward/DeferredLighting_world_atlas_screen*.frag.spv|Forward/DeferredLighting_world_atlas.frag.spv|Forward/DeferredLighting_world.frag.spv|Forward/DeferredLighting_world_screen.frag.spv|Forward/DeferredLighting_probeocc.frag.spv|Forward/DeferredLighting_specocc.frag.spv)
+        Forward/DeferredLighting_world_shadowmap.frag.spv|Forward/DeferredLighting_world_atlas_screen*.frag.spv|Forward/DeferredLighting_world_atlas.frag.spv|Forward/DeferredLighting_world.frag.spv|Forward/DeferredLighting_world_screen.frag.spv|Forward/DeferredLighting_probeocc.frag.spv|Forward/DeferredLighting_specocc.frag.spv)
             printf '%s\n' "$DEST_DIR/Forward/DeferredLighting.frag"
             ;;
-        Lumen/SurfaceCacheLightEval_world_atlas.comp.spv|Lumen/SurfaceCacheLightEval_world.comp.spv|Lumen/SurfaceCacheLightEval_pi.comp.spv|Lumen/SurfaceCacheLightEval_pi_r2.comp.spv|Lumen/SurfaceCacheLightEval_r2.comp.spv)
+        Lumen/SurfaceCacheLightEval_world_shadowmap.comp.spv|Lumen/SurfaceCacheLightEval_world_atlas.comp.spv|Lumen/SurfaceCacheLightEval_world.comp.spv|Lumen/SurfaceCacheLightEval_pi.comp.spv|Lumen/SurfaceCacheLightEval_pi_r2.comp.spv|Lumen/SurfaceCacheLightEval_r2.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/SurfaceCacheLightEval.comp"
             ;;
         *.spv)
@@ -420,6 +423,12 @@ if [ -f "$DEST_DIR/Bloom.vert" ] && [ -f "$DEST_DIR/Bloom.frag" ]; then
     rm -rf "$tmpdir"
 else
     echo "MISS  Bloom.vert/Bloom.frag (skipped)"
+fi
+
+if ! glslangValidator --quiet -V "$DEST_DIR/ShadowMerge.comp" -o "$DEST_DIR/ShadowMerge.spv" ||
+   ! spirv-val "$DEST_DIR/ShadowMerge.spv"; then
+    echo "FAIL  ShadowMerge.spv"
+    SPV_FAILURES=$((SPV_FAILURES+1))
 fi
 
 # Nanite subdir (T4.4.1+) — WGSL shaders in Dawn/shaders/Nanite/, output to Vulkan/shaders/Nanite/
@@ -832,7 +841,8 @@ else
 fi
 rm -rf "$tmpdir"
 
-for v in "SurfaceCacheLightEval_world_atlas:PRIMAL_WORLD_SHADOW_ATLAS" \
+for v in "SurfaceCacheLightEval_world_shadowmap:PRIMAL_WORLD_SHADOW_ATLAS" \
+         "SurfaceCacheLightEval_world_atlas:PRIMAL_WORLD_SHADOW_ATLAS" \
          "SurfaceCacheLightEval_world:PRIMAL_WORLD_LIGHTS" \
          "SurfaceCacheLightEval_pi:" \
          "SurfaceCacheLightEval_r2:PRIMAL_SC_GATHER_R2" \
@@ -843,6 +853,7 @@ for v in "SurfaceCacheLightEval_world_atlas:PRIMAL_WORLD_SHADOW_ATLAS" \
     tmpdir="$(mktemp -d)"; tmp="$tmpdir/SurfaceCacheLightEval.comp"
     inline_includes "$src" > "$tmp"
     args=(--quiet -V --source-entrypoint main -e surface_cache_light_eval)
+    [ "$out_name" = "SurfaceCacheLightEval_world_shadowmap" ] && args+=("-DPRIMAL_WORLD_SHADOW_MAP")
     [ -n "$define" ] && args+=("-D$define")
     if glslangValidator "${args[@]}" "$tmp" -o "$out" 2>"$tmpdir/err"; then
         printf "OK    Lumen/%s.comp.spv\n" "$out_name"
@@ -853,7 +864,8 @@ for v in "SurfaceCacheLightEval_world_atlas:PRIMAL_WORLD_SHADOW_ATLAS" \
     rm -rf "$tmpdir"
 done
 
-for v in "DeferredLighting_world_atlas_screen_audit:PRIMAL_WORLD_SHADOW_ATLAS" \
+for v in "DeferredLighting_world_shadowmap:PRIMAL_WORLD_SHADOW_ATLAS" \
+         "DeferredLighting_world_atlas_screen_audit:PRIMAL_WORLD_SHADOW_ATLAS" \
          "DeferredLighting_world_atlas_screen_fast:PRIMAL_WORLD_SHADOW_ATLAS" \
          "DeferredLighting_world_atlas_screen:PRIMAL_WORLD_SHADOW_ATLAS" \
          "DeferredLighting_world_atlas:PRIMAL_WORLD_SHADOW_ATLAS" \
@@ -863,6 +875,9 @@ for v in "DeferredLighting_world_atlas_screen_audit:PRIMAL_WORLD_SHADOW_ATLAS" \
          "DeferredLighting_probeocc:PRIMAL_PROBE_OCC"; do
     out_name="${v%%:*}"; define="${v#*:}"
     extra_flags=()
+    if [ "$out_name" = "DeferredLighting_world_shadowmap" ]; then
+        extra_flags+=("-DPRIMAL_WORLD_SHADOW_MAP")
+    fi
     if [ "$out_name" = "DeferredLighting_world_screen" ]; then
         extra_flags+=("-DPRIMAL_WORLD_RECEIVER_CACHE")
     fi

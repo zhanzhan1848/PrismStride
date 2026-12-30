@@ -28,6 +28,7 @@
 #include "Graphics/Nanite/GlobalSDF.h"
 #include "Graphics/Nanite/GPUDrivenDrawPipeline.h"
 #include "Graphics/Scene/RenderSceneSnapshot.h"
+#include "Graphics/Scene/WorldLightBinding.h"
 #include "Graphics/RenderMesh.h"
 #include <fstream>
 #include <iostream>
@@ -1778,7 +1779,8 @@ void SurfaceCachePass::CreateConstantBuffers() {
     // T3.3: atlas-space visibility buffer (float per atlas texel), CPU-
     // initialized to 1.0 so untraced texels / SDF-unavailable frames stay lit.
     const char* receiverCache = std::getenv("PRIMAL_VK_SUN_RECEIVER_CACHE");
-    if (world_lights_ && shadow_atlas_ && receiverCache && std::strcmp(receiverCache, "1") == 0 &&
+    if (world_lights_ && shadow_atlas_ && !WantsWorldShadowMap(device_->GetPlatform()) &&
+        receiverCache && std::strcmp(receiverCache, "1") == 0 &&
         !ExactWorldAtlasLayout(device_->GetPlatform(), world_lights_, shadow_atlas_) &&
         sun_visibility_cache_==handles::INVALID_RESOURCE && atlas_size_>1 && atlas_size_<=2048) {
         BufferDesc desc{};
@@ -1837,7 +1839,8 @@ bool SurfaceCachePass::SetGeometryScene(std::span<const ray_geometry::InstanceIn
     // A refit can have a different leaf order for the same final transforms.
     const char* refit = std::getenv("PRIMAL_SC_REFIT_TLAS");
     const char* intervals = std::getenv("PRIMAL_VK_SUN_INTERVALS");
-    const bool indexedSun = intervals && std::strcmp(intervals, "1") == 0;
+    const bool indexedSun = !(device_ && shadow_atlas_ && WantsWorldShadowMap(device_->GetPlatform())) &&
+                            intervals && std::strcmp(intervals, "1") == 0;
     const bool allowRefit = build == GeometryBuild::Moving && refit && std::strcmp(refit, "1") == 0 &&
         !indexedSun && device_ &&
         (device_->GetPlatform() == RHIPlatform::Metal || device_->GetPlatform() == RHIPlatform::Vulkan);
@@ -2854,7 +2857,9 @@ void SurfaceCachePass::CreatePipelines() {
     const char* lightEvalEntry = isVk ? "surface_cache_light_eval" : "surfaceCacheLightEval";
     if (world_lights_) {
         if (isVk) {
-            lightEvalName = shadow_atlas_ ? "SurfaceCacheLightEval_world_atlas" : "SurfaceCacheLightEval_world";
+            lightEvalName = shadow_atlas_ && WantsWorldShadowMap(device_->GetPlatform())
+                ? "SurfaceCacheLightEval_world_shadowmap"
+                : shadow_atlas_ ? "SurfaceCacheLightEval_world_atlas" : "SurfaceCacheLightEval_world";
         } else {
             lightEvalName = "SurfaceCacheLightEval_world";
             lightEvalEntry = shadow_atlas_ ? "surfaceCacheLightEval_world_atlas" : "surfaceCacheLightEval_world";

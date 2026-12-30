@@ -1,5 +1,10 @@
 #include "Graphics/RenderGraph/LumenCompareCapture.h"
 #include "ShadowMapModule.h"
+#include "Graphics/Scene/WorldLightBinding.h"
+#include "Graphics/Nanite/ShadowSegments.h"
+#include "Graphics/Nanite/MeshletSynthesis.h"
+#include "Graphics/Utils/ShaderRegistry.h"
+#include <fstream>
 #include "Graphics/Nanite/GPUDrivenDrawPipeline.h"
 #include "Graphics/Scene/RenderSceneSnapshot.h"
 #include "Graphics/RHI/Core/RHIMath.h"
@@ -52,6 +57,8 @@ static void UpdateDesc(RHIDeviceBase* device, DescriptorSetHandle set, const Des
     device->UpdateDescriptorSets(count, writes.data());
 }
 
+#include "WorldSunLayers.inl"
+
 // --- ShadowMapModule ---
 
 bool ShadowMapModule::Initialize(RHIDeviceBase* device, nanite::GPUDrivenDrawPipeline* gpu_draw_pipeline,
@@ -98,12 +105,15 @@ bool ShadowMapModule::EnsureCascades() {
 
 void ShadowMapModule::InvalidateCascades() {
     shadow_cache_globally_valid_ = false;
+    for (auto& slot : sun_slots_)
+        for (auto& c : slot.cascades) c.receipt = {};
     for (int b = 0; b < 3; ++b)
         for (int c = 0; c < 4; ++c)
             shadow_cache_valid_[b][c] = world_depth_[b][c].encoded = false;
 }
 
 void ShadowMapModule::Shutdown() {
+    ReleaseMerge();
     if (gpu_draw_pipeline_) {
         gpu_draw_pipeline_->ShutdownShadowResources();
     }
@@ -234,7 +244,7 @@ bool ShadowMapModule::Resize(u32 width, u32 height) {
 
 math::m4x4 ShadowMapModule::ComputeCascadeVP(math::v3 lightDir, math::v3 cameraPos,
                                               float orthoExtent, u32 shadowMapSize,
-                                              const ShadowMapInputs& inputs, u32 cascade,
+                                              const ShadowMapInputs& inputs, u32 cascade, bool stable,
                                               float* outNearPlane, float* outFarPlane) {
     math::v3 lightUp = (std::abs(lightDir.y) < 0.99f)
         ? math::v3{0.0f, 1.0f, 0.0f} : math::v3{1.0f, 0.0f, 0.0f};
@@ -244,7 +254,11 @@ math::m4x4 ShadowMapModule::ComputeCascadeVP(math::v3 lightDir, math::v3 cameraP
     u32 instanceCount = 0;
     if (inputs.scene_snapshot) {
         const auto& instances = inputs.scene_snapshot->ActiveInstances();
-        for (const auto& inst : instances) {
+        for (size_t i = 0; i < instances.size(); ++i) {
+            // Rigid anchors keep the snapped projection stable while actors
+            // move. All casters still contribute to the depth interval below.
+            if (stable && !sun_layout_.fixed.empty() && sun_layout_.moving[i]) continue;
+            const auto& inst = instances[i];
             sceneCenter.x += inst.bounds_center.x;
             sceneCenter.y += inst.bounds_center.y;
             sceneCenter.z += inst.bounds_center.z;
@@ -293,7 +307,15 @@ math::m4x4 ShadowMapModule::ComputeCascadeVP(math::v3 lightDir, math::v3 cameraP
             float dz = inst.bounds_center.z - lightEye.z;
             float dist = dx * lightDir.x + dy * lightDir.y + dz * lightDir.z;
             float projRadius = inst.bounds_radius;
-            if (hasLocalExtents && localExtents[i].x >= 0.0f) {
+            if (stable && hasLocalExtents && localExtents[i].x >= 0.f) {
+                // Support of the entire transformed local box along the sun,
+                // including non-uniform scale, rotation and shear.
+                const auto& m = inst.world_matrix;
+                const auto& e = localExtents[i];
+                projRadius = std::abs(Dot(lightDir, math::xyz(math::column(m, 0)))) * e.x +
+                             std::abs(Dot(lightDir, math::xyz(math::column(m, 1)))) * e.y +
+                             std::abs(Dot(lightDir, math::xyz(math::column(m, 2)))) * e.z;
+            } else if (hasLocalExtents && localExtents[i].x >= 0.0f) {
                 // Keep cascade near/far depth fitting calibrated to the
                 // max-axis extent (matching pre-sphere-radius shadow cascades
                 // and PCSS physicalLightSizeUV span) while InstanceData::bounds_radius
@@ -316,6 +338,13 @@ math::m4x4 ShadowMapModule::ComputeCascadeVP(math::v3 lightDir, math::v3 cameraP
     float margin = depthSpan * 0.1f;
     float nearPlane = std::max(minDist - margin, 0.5f);
     float farPlane = maxDist + margin;
+    if (stable) {
+        // Round out, never in. A moving caster outside this interval changes
+        // the projection key and invalidates the retained D32 automatically.
+        constexpr float quantum = 4.f;
+        nearPlane = std::floor(minDist / quantum) * quantum - quantum;
+        farPlane = std::ceil(maxDist / quantum) * quantum + quantum;
+    }
 
     // B17 诊断：级联深度跨度真值。0.003 NDC 的旧常数 bias 折算世界深度 =
     // 0.003 × (farPlane - nearPlane)。实测 span≈51wu → 0.003 NDC ≈ 0.15wu。
@@ -423,9 +452,11 @@ ShadowMapOutputs ShadowMapModule::AddPasses(rendergraph::RenderGraph& graph, con
     for (u32 c = 0; c < 4; ++c) outputs.shadow_cascade_extents[c] = kCascadeExtents[c];
     const auto& completions = device_->FrameSlotCompletions();
     const auto& draw = *gpu_draw_pipeline_;
-    // An encoded depth is not a completed submission. Until both caches
-    // track rejection of a trailing batch, never reuse a batched recording.
     const bool batching = draw.IsBatchingEnabled();
+    const bool mapMode = inputs.refresh_world_depth && WantsWorldShadowMap(device_->GetPlatform());
+    const bool layered = mapMode && PrepareSun(*inputs.scene_snapshot, cbIdx);
+    auto& slot = sun_slots_[cbIdx];
+    u32 reused = 0;
     WorldCascadeSource worldSource{};
     worldSource.sunId = inputs.world_sun_id;
     worldSource.sceneEpoch = inputs.world_scene_epoch;
@@ -436,16 +467,24 @@ ShadowMapOutputs ShadowMapModule::AddPasses(rendergraph::RenderGraph& graph, con
     worldSource.pipeline = draw.GetShadowDepthPipeline();
     worldSource.disableFrustumCull = std::getenv("PRIMAL_SHADOW_NO_CULL") != nullptr;
     const char* reuseOption = std::getenv("PRIMAL_VK_SUN_DEPTH_REUSE");
-    const bool certify = !batching && inputs.refresh_world_depth && worldSource.sunId != ~u32(0) &&
+    const bool certify = !mapMode && !batching && inputs.refresh_world_depth && worldSource.sunId != ~u32(0) &&
         worldSource.sceneEpoch && worldSource.geometryDigest && !draw.HasWorldMaskedMaterials() &&
         (reuseOption && std::strcmp(reuseOption,"1") == 0) &&
         std::none_of(worldSource.casterBuffers.begin(), worldSource.casterBuffers.end(),
                      [](auto buffer){ return buffer == handles::INVALID_RESOURCE; });
 
+    if (layered) {
+        worldSource.sceneEpoch = sun_layout_.scene;
+        worldSource.geometryDigest = sun_layout_.generation;
+        // The static key tracks exactly the instance rows that can cast.
+        // Uploading a new buffer for a moving actor does not change those rows.
+        worldSource.casterBuffers[1] = 0;
+        worldSource.pipeline = draw.GetShadowDepthPipeline(slot.ordered);
+    }
     for (u32 cascade = 0; cascade < 4; ++cascade) {
         float orthoExtent = kCascadeExtents[cascade];
         float cascadeNear = 0.0f, cascadeFar = 0.0f;
-        math::m4x4 lightVP = ComputeCascadeVP(lightDir, inputs.camera_position, orthoExtent, 2048, inputs, cascade,
+        math::m4x4 lightVP = ComputeCascadeVP(lightDir, inputs.camera_position, orthoExtent, 2048, inputs, cascade, mapMode,
                                               &cascadeNear, &cascadeFar);
         filterCascadeParams[cascade][0] = (orthoExtent * 2.0f) / 2048.0f;
         filterCascadeParams[cascade][1] = cascadeFar - cascadeNear;
@@ -457,6 +496,13 @@ ShadowMapOutputs ShadowMapModule::AddPasses(rendergraph::RenderGraph& graph, con
         std::memcpy(worldSource.projection.data(), &lightVP, sizeof(lightVP));
         worldSource.depthTarget = draw.GetShadowDepthRenderTarget(cascade, cbIdx);
         worldSource.sampledDepth = draw.GetShadowMap(cascade, cbIdx);
+        auto& receipt = slot.cascades[cascade].receipt;
+        const SunDepthKey key{worldSource, inputs.scene_snapshot->GetDepthIdentity()[2],
+                              draw.GetWorldSurfaceTable(), draw.GetWorldSurfaceRevision(),
+                              draw.GetGlobalElementBuffer()};
+        const bool staticHit = layered && receipt.Reusable(key, completions, cbIdx);
+        if (staticHit) reused |= 1u << cascade;
+        else receipt = {};
         const bool canPublish = certify && worldSource.depthTarget != handles::INVALID_RESOURCE &&
             worldSource.sampledDepth != handles::INVALID_RESOURCE;
         const bool cache_hit = inputs.refresh_world_depth
@@ -511,15 +557,19 @@ ShadowMapOutputs ShadowMapModule::AddPasses(rendergraph::RenderGraph& graph, con
         graph.AddPass<ShadowPassData>("ShadowCulling_C" + std::to_string(cascade),
             rendergraph::RGPassType::Compute, rendergraph::RGPassCategory::Lighting,
             [](ShadowPassData&, rendergraph::RenderGraphBuilder& builder) { builder.SideEffect(); },
-            [this, lightData, cascade, bufIdx = inputs.current_buffer_index, snap = inputs.scene_snapshot, batching]
+            [this, lightData, cascade, bufIdx = inputs.current_buffer_index, snap = inputs.scene_snapshot,
+             batching, mapMode, layered, staticHit]
             (const ShadowPassData&, rendergraph::RenderGraphContext& context) {
-                world_recording_ok_[bufIdx % 3][cascade] =
-                    gpu_draw_pipeline_->ExecuteShadowCulling(context.cmdBuffer, *snap, lightData, cascade, bufIdx);
-                if (batching && !world_recording_ok_[bufIdx % 3][cascade]) context.Fail();
+                const std::span<const u8> exclude = layered ? std::span<const u8>(sun_layout_.moving)
+                                                            : std::span<const u8>{};
+                world_recording_ok_[bufIdx % 3][cascade] = staticHit ||
+                    gpu_draw_pipeline_->ExecuteShadowCulling(context.cmdBuffer, *snap, lightData, cascade,
+                                                              bufIdx, exclude, mapMode);
+                if ((batching || mapMode) && !world_recording_ok_[bufIdx % 3][cascade]) context.Fail();
                 // The CPU writes visible IDs and draw arguments. Only the optional
                 // order capture records a copy here. Raster work belongs to the next pass.
-                if (world_recording_ok_[bufIdx % 3][cascade] &&
-                    !(batching && lumencompare::enabled && lumencompare::Selected("Shadow.Order")))
+                if (staticHit || (world_recording_ok_[bufIdx % 3][cascade] &&
+                    !(batching && lumencompare::enabled && lumencompare::Selected("Shadow.Order"))))
                     context.MarkNoDispatch();
             }
         );
@@ -529,13 +579,14 @@ ShadowMapOutputs ShadowMapModule::AddPasses(rendergraph::RenderGraph& graph, con
         graph.AddPass<ShadowPassData>("ShadowRaster_C" + std::to_string(cascade),
             rendergraph::RGPassType::Graphics, rendergraph::RGPassCategory::Lighting,
             [](ShadowPassData&, rendergraph::RenderGraphBuilder& builder) { builder.SideEffect(); },
-            [this, lightVP, cascade, bufIdx = inputs.current_buffer_index, vsm, batching]
+            [this, lightVP, cascade, bufIdx = inputs.current_buffer_index, vsm, batching, mapMode, layered, staticHit]
             (const ShadowPassData&, rendergraph::RenderGraphContext& context) {
-                const bool raster = vsm
+                bool raster = staticHit || (vsm
                     ? gpu_draw_pipeline_->ExecuteShadowMomentsRaster(context.cmdBuffer, lightVP, cascade, bufIdx)
-                    : gpu_draw_pipeline_->ExecuteShadowRaster(context.cmdBuffer, lightVP, cascade, bufIdx);
+                    : gpu_draw_pipeline_->ExecuteShadowRaster(context.cmdBuffer, lightVP, cascade, bufIdx));
+                if (layered && raster) raster = DrawMoving(*context.cmdBuffer, bufIdx % 3, cascade, lightVP);
                 world_recording_ok_[bufIdx % 3][cascade] &= raster;
-                if (batching && !raster) context.Fail();
+                if ((batching || mapMode) && !raster) context.Fail();
             }
         );
 
@@ -548,11 +599,17 @@ ShadowMapOutputs ShadowMapModule::AddPasses(rendergraph::RenderGraph& graph, con
                     if (shadowMapRG[cascade].IsValid())
                         builder.Write(shadowMapRG[cascade], ResourceState::UnorderedAccess);
                 },
-                [this, cascade, bufIdx = inputs.current_buffer_index, canPublish, worldSource, batching,
-                 serial = completions.Serial(cbIdx)]
+                [this, cascade, bufIdx = inputs.current_buffer_index, canPublish, worldSource, batching, mapMode,
+                 serial = completions.Serial(cbIdx), layered, staticHit, key]
                 (const ShadowPassData&, rendergraph::RenderGraphContext& context) {
+                    if (layered) {
+                        if (!world_recording_ok_[bufIdx % 3][cascade]) { context.Fail(); return; }
+                        MergeDepth(*context.cmdBuffer, bufIdx % 3, cascade, !staticHit);
+                        if (!staticHit) sun_slots_[bufIdx % 3].cascades[cascade].receipt.Record(key, serial);
+                        return;
+                    }
                     const bool blit = gpu_draw_pipeline_->ExecuteShadowDepthBlit(context.cmdBuffer, cascade, bufIdx);
-                    if (batching && !blit) context.Fail();
+                    if ((batching || mapMode) && !blit) context.Fail();
                     if (canPublish && blit && world_recording_ok_[bufIdx % 3][cascade])
                         world_depth_[bufIdx % 3][cascade] = {worldSource, serial, true};
                 }
@@ -564,6 +621,14 @@ ShadowMapOutputs ShadowMapModule::AddPasses(rendergraph::RenderGraph& graph, con
     }
 
     shadow_cache_globally_valid_ = true;
+    if (mapMode && (std::getenv("PRIMAL_RG_TIMESTAMPS") || lumencompare::enabled)) {
+        PRIMAL_LOG_STREAM(Info, "Render") << "[SunShadowLayers] slot=" << cbIdx
+            << " static_instances=" << sun_layout_.fixed.size()
+            << " dynamic_instances=" << sun_layout_.moving.size() - sun_layout_.fixed.size()
+            << " dynamic_clusters=" << slot.clusters << " dynamic_segments=" << slot.count
+            << " ordered63=" << slot.ordered << " reuse_mask=" << reused
+            << " force=" << ForceWorldShadowRedraw() << " layered=" << layered;
+    }
 
     if (vsm) {
         // VSM moments blur — H+V Gaussian ping-pong per cascade. T8.13:

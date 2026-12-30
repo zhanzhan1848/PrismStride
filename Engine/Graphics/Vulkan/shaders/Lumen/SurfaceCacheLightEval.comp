@@ -27,7 +27,11 @@
 #ifdef PRIMAL_WORLD_SHADOW_ATLAS
 #define PRIMAL_WORLD_LIGHTS 1
 #define WORLD_CSM_BINDING 24
+#ifndef PRIMAL_WORLD_SHADOW_MAP
+// A hard shadow result depends on the current cascade projection. Never
+// reuse the projection-independent geometric visibility cache here.
 #define WORLD_SC_SUN_CACHE 34
+#endif
 #define WORLD_ATLAS_VIEWS_BINDING 22
 #define WORLD_ATLAS_DEPTH_BINDING 23
 #endif

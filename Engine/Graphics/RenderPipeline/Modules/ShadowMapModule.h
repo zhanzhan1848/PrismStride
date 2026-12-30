@@ -4,7 +4,7 @@
 #include "Graphics/RenderGraph/RenderGraphDefinitions.h"
 #include "Graphics/RenderPipeline/PipelineQualityConfig.h"
 #include "Graphics/Passes/BlurPass.h"
-#include "WorldCascadeResidency.h"
+#include "WorldSunLayers.h"
 
 #include <memory>
 
@@ -68,6 +68,8 @@ public:
                     bool defer_cascades = false);
     bool EnsureCascades();
     void InvalidateCascades();
+    void ResolveRecording(u32 slot, bool submitted);
+    void CompleteAfterWait(u32 slot, bool success);
     bool Resize(u32 width, u32 height);
     void Shutdown();
 
@@ -86,10 +88,35 @@ public:
     bool IsVSMEnabled() const { return vsm_enabled_; }
 
 private:
+    struct SunSlot {
+        rhi::ResourceHandle scratch{rhi::handles::INVALID_RESOURCE};
+        rhi::ResourceHandle casters{rhi::handles::INVALID_RESOURCE};
+        u32 capacity{}, count{}, clusters{};
+        bool ordered{};
+        struct Cascade {
+            rhi::ResourceHandle uniform{rhi::handles::INVALID_RESOURCE};
+            rhi::DescriptorSetHandle draw{rhi::handles::INVALID_DESCRIPTOR_SET};
+            rhi::DescriptorSetHandle merge{rhi::handles::INVALID_DESCRIPTOR_SET};
+            SunDepthReceipt receipt;
+        };
+        std::array<Cascade,4> cascades;
+    };
+    std::array<SunSlot,3> sun_slots_;
+    SunCasterLayout sun_layout_;
+    rhi::ShaderHandle merge_shader_{rhi::handles::INVALID_SHADER};
+    rhi::DescriptorSetLayoutHandle merge_set_{rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT};
+    rhi::PipelineLayoutHandle merge_layout_{rhi::handles::INVALID_PIPELINE_LAYOUT};
+    rhi::PipelineHandle merge_pipeline_{rhi::handles::INVALID_PIPELINE};
+    bool merge_tried_{};
+    bool InitializeMerge();
+    void ReleaseMerge();
+    bool PrepareSun(const RenderSceneSnapshot& snapshot, u32 slot);
+    bool DrawMoving(rhi::RHICommandBuffer& cmd, u32 slot, u32 cascade, const math::m4x4& vp);
+    void MergeDepth(rhi::RHICommandBuffer& cmd, u32 slot, u32 cascade, bool refreshed);
     void ReleaseFilterTargets();
     math::m4x4 ComputeCascadeVP(math::v3 lightDir, math::v3 cameraPos,
                                 float orthoExtent, u32 shadowMapSize,
-                                const ShadowMapInputs& inputs, u32 cascade,
+                                const ShadowMapInputs& inputs, u32 cascade, bool stable,
                                 float* outNearPlane = nullptr, float* outFarPlane = nullptr);
 
     rhi::RHIDeviceBase* device_ = nullptr;

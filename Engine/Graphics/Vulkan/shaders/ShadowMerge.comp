@@ -1,0 +1,15 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+// Both depths use the same quantized light projection and clear to 1.0.
+// Replacing the original D32 -> R32 blit avoids a third depth surface.
+layout(local_size_x=8, local_size_y=8) in;
+layout(set=0, binding=0) uniform texture2D staticDepth;
+layout(set=0, binding=1) uniform texture2D dynamicDepth;
+layout(set=0, binding=2, r32f) writeonly uniform image2D shadowMap;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    float z = min(texelFetch(staticDepth, p, 0).r, texelFetch(dynamicDepth, p, 0).r);
+    imageStore(shadowMap, p, vec4(z));
+}

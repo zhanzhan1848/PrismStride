@@ -45,11 +45,13 @@ private:
         rhi::ResourceHandle views{rhi::handles::INVALID_RESOURCE};
         rhi::ResourceHandle uniforms{rhi::handles::INVALID_RESOURCE};
         rhi::ResourceHandle clusters{rhi::handles::INVALID_RESOURCE};
-        u32 cluster_count{};
+        u32 cluster_capacity{};
+        bool identity_stream{};
         std::array<rhi::DescriptorSetHandle, kPages> sets;
         Slot() { sets.fill(rhi::handles::INVALID_DESCRIPTOR_SET); }
     };
     static bool CreateAtlas(rhi::RHIDeviceBase& device, Slot& slot);
     std::array<Slot, 3> slots_;
+    u32 map_frames_{};
 };
 } // namespace prism::graphics

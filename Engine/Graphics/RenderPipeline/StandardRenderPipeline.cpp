@@ -479,7 +479,7 @@ WorldLightBinding StandardRenderPipeline::UploadWorldLights(rendergraph::RenderG
         SunInfo sun{{sun_index, world_light_records_[sun_index].identity[0], 4u, 0u}, {}};
         std::copy_n(shadows.shadow_matrix, 4, sun.matrices);
         const char* gridOption = std::getenv("PRIMAL_VK_SUN_INTERVALS");
-        bool useBounds = gridOption && std::strcmp(gridOption,"1")==0 && !surfaceDraw.HasWorldMaskedMaterials();
+        bool useBounds = !world_shadow_map_ && gridOption && std::strcmp(gridOption,"1")==0 && !surfaceDraw.HasWorldMaskedMaterials();
         const auto& d=world_light_records_[sun_index].direction_outer;
         const std::array<float,3> direction{-d.x,-d.y,-d.z};
         if (useBounds) {
@@ -917,7 +917,7 @@ void StandardRenderPipeline::UploadWorldLightCandidates(u32 index, WorldLightBin
         UploadStaticLightCells(index,frame,pointBuild)) return;
     // The hint occupies a different magic. Light iteration therefore remains
     // the original complete ordered scan, and WLG retains priority.
-    if (witness && std::strcmp(witness,"1")==0 && (!option || std::strcmp(option,"0")==0) && world_light_records_.size()<8 &&
+    if (!world_shadow_map_ && witness && std::strcmp(witness,"1")==0 && (!option || std::strcmp(option,"0")==0) && world_light_records_.size()<8 &&
         frame.geometry_bytes[2] >= sizeof(ray_geometry::Triangle) &&
         scene_snapshot_ && !scene_snapshot_->NeedsFullRebuild() && surface_cache_pass_) {
         u32 sun=0;
@@ -2533,6 +2533,7 @@ void StandardRenderPipeline::PublishResourceCompletion() {
 
 void StandardRenderPipeline::PollResourceSubmissions(u32 slot) {
     if (scene_snapshot_) scene_snapshot_->ResolveUpload(false);
+    if (shadow_module_) shadow_module_->ResolveRecording(slot, false);
     recorded_temporal_ = false;
     recorded_sky_reset_ = false;
     recorded_nanite_draw_ = nullptr;
@@ -2612,6 +2613,7 @@ bool StandardRenderPipeline::DiscardCurrentRecording(u32 slot, bool restored) {
         if (wrc_volumes_[i]) wrc_volumes_[i]->CancelProbeReadbacks();
     if (renderGraph_) renderGraph_->CancelTrackedResources();
     if (scene_snapshot_) scene_snapshot_->ResolveUpload(false);
+    if (shadow_module_) shadow_module_->ResolveRecording(slot, false);
     if (restored) {
         if (ssgi_pass_) ssgi_pass_->CancelUnsubmittedFrame();
         if (ssao_pass_) ssao_pass_->ResolveRecording(false);
@@ -2694,6 +2696,7 @@ bool StandardRenderPipeline::CommitResourceSubmission(u32 slot, SyncHandle fence
         return false;
     }
     if (scene_snapshot_) scene_snapshot_->ResolveUpload(true);
+    if (shadow_module_) shadow_module_->ResolveRecording(slot, true);
     ResolveScreenSpaceRecording(true);
     recorded_temporal_ = false;
     if (!track_resource_submissions_) {
@@ -2739,6 +2742,7 @@ bool StandardRenderPipeline::FinishOffscreenSubmission(u32 slot, SyncHandle fenc
 
 bool StandardRenderPipeline::ResolveOffscreenSubmission(u32 slot, CommandBufferHandle handle,
                                                          bool submitted, bool completed) {
+    if (shadow_module_) shadow_module_->CompleteAfterWait(slot, submitted && completed);
     if (completed) {
         if (recorded_nanite_draw_)
             nanite::GPUDrivenDrawPipeline::Get().CompleteStage3Slot(slot, rhi::GetCommandBuffer(handle));
@@ -3331,6 +3335,7 @@ void StandardRenderPipeline::InitializeSubsystems() {
         if (!world_bounce_reference_.Initialize(*device_,shader,render_width_,render_height_,bounceSamples,spacing,reconstruct))
             PRIMAL_LOG_STREAM(Error,"Render") << "[WorldBounceReference] initialization failed";
     }
+    world_shadow_map_ = world_lights_enabled_ && WantsWorldShadowMap(wlPlatform);
     world_shadow_pages_ = 0;
     const char* shadowPagesOpt = std::getenv("PRIMAL_LIGHT_SHADOW_PAGES");
     if (!shadowPagesOpt) shadowPagesOpt = std::getenv("PRIMAL_VK_LIGHT_SHADOW_PAGES");
@@ -3339,6 +3344,13 @@ void StandardRenderPipeline::InitializeSubsystems() {
         long requested = std::strtol(shadowPagesOpt, &end, 10);
         if (end != shadowPagesOpt && !*end && requested >= 0 && requested <= WorldShadowAtlas::kPages)
             world_shadow_pages_ = static_cast<u32>(requested);
+    }
+    if (world_shadow_map_) {
+        // The same atlas layout binds the four sun depths even with no local
+        // light. Reserve a full cube by default. Unassigned lights use BVH.
+        if (!world_shadow_pages_) world_shadow_pages_ = 6;
+        PRIMAL_LOG_STREAM(Info, "Render") << "[WorldShadowMap] pages=" << world_shadow_pages_
+            << " force_redraw=" << ForceWorldShadowRedraw();
     }
     SelfLoadPipelineShaders();
     rhi::ShaderHandle glossySourceAuditShader = rhi::handles::INVALID_SHADER;
@@ -3509,7 +3521,7 @@ void StandardRenderPipeline::InitializeSubsystems() {
 
     // --- Initialize pipeline modules ---
     const char* screenCacheOption = std::getenv("PRIMAL_VK_SUN_SCREEN_CACHE");
-    bool screenCache = screenCacheOption && std::strcmp(screenCacheOption, "1") == 0 &&
+    bool screenCache = !world_shadow_map_ && screenCacheOption && std::strcmp(screenCacheOption, "1") == 0 &&
                        device_->GetPlatform() == RHIPlatform::Vulkan && device_->SupportsFragmentStorageWrites();
     shadow_module_ = std::make_unique<ShadowMapModule>();
     shadow_module_->Initialize(device_, &gpuDraw, render_width_, render_height_, 1000, 10000,
@@ -3562,8 +3574,8 @@ void StandardRenderPipeline::InitializeSubsystems() {
                 }
             }
             if (!screenCache) {
-                world_light_shader_ = loadWorldShader(world_shadow_pages_ ? "Forward/DeferredLighting_world_atlas" :
-                                                                           "Forward/DeferredLighting_world");
+                world_light_shader_ = loadWorldShader(world_shadow_map_ ? "Forward/DeferredLighting_world_shadowmap" :
+                    world_shadow_pages_ ? "Forward/DeferredLighting_world_atlas" : "Forward/DeferredLighting_world");
             }
         }
         if (world_light_shader_ == handles::INVALID_SHADER)

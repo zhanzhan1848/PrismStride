@@ -21,6 +21,23 @@ def surface_fragment(source):
     return source + "\n" + (ROOT / "WorldSurfaceMaterial.wgsl").read_text(encoding="utf-8")
 
 
+def ordered_shadow(source):
+    """Use the main view's 24-bit cluster ID and 8-bit segment number."""
+    changes = {
+        "@builtin(vertex_index) vertex_id: u32,": "@builtin(vertex_index) segment_vertex: u32,",
+        "let triangle_index = vertex_id / 3u;": """let encoded = visible_clusters[instance_id];
+    let vertex_id = segment_vertex + (encoded >> 24u) * 63u;
+    let triangle_index = vertex_id / 3u;""",
+        "let global_cluster_idx = visible_clusters[instance_id];":
+            "let global_cluster_idx = encoded & 0x00ffffffu;",
+    }
+    for anchor, replacement in changes.items():
+        if source.count(anchor) != 1:
+            raise ValueError(f"Unexpected shadow vertex insertion point {anchor!r}")
+        source = source.replace(anchor, replacement)
+    return source
+
+
 def masked_shadow(source):
     vs_interface="@builtin(position) position: vec4<f32>,"
     vertex="    out.position = clip;"
@@ -65,7 +82,11 @@ if __name__ == "__main__":
         subprocess.run(["naga", str(variant), str(out)], check=True)
         subprocess.run(["spirv-val", str(out)], check=True)
         shadow_source = (ROOT / "../../../Dawn/shaders/Nanite/ShadowDepth.wgsl").read_text(encoding="utf-8")
-        variant.write_text(masked_shadow(shadow_source), encoding="utf-8")
-        out = ROOT / "ShadowDepthMasked.spv"
-        subprocess.run(["naga", str(variant), str(out)], check=True)
-        subprocess.run(["spirv-val", str(out)], check=True)
+        ordered = ordered_shadow(shadow_source)
+        for name, source in (("ShadowDepthMasked", masked_shadow(shadow_source)),
+                             ("ShadowDepthOrdered63", ordered),
+                             ("ShadowDepthMaskedOrdered63", masked_shadow(ordered))):
+            variant.write_text(source, encoding="utf-8")
+            out = ROOT / (name + ".spv")
+            subprocess.run(["naga", str(variant), str(out)], check=True)
+            subprocess.run(["spirv-val", str(out)], check=True)

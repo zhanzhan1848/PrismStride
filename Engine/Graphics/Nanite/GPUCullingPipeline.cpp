@@ -160,7 +160,7 @@ bool GPUCullingPipeline::CreatePipelines() {
         { 5, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr },
         // Binding 6: Visible cluster list (write-only)
         { 6, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr },
-        // Binding 7: Indirect commands buffer (write-only)
+        // Binding 7: Indirect commands (ordered scatter reads the selected width)
         { 7, rhi::DescriptorType::StorageBuffer, 1, rhi::ShaderStage::Compute, nullptr },
         // Binding 8: HZB texture (read-only, for occlusion culling).
         // HZB is R32Float which is UnfilterableFloat in WebGPU — the layout
@@ -769,7 +769,7 @@ GPUCullingPipeline::BatchPreparation GPUCullingPipeline::PrepareBatches(
 
 bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const RenderSceneSnapshot& snapshot,
                                          const math::m4x4& view, const math::m4x4& projection, u32 slot,
-                                         math::v2 jitter) {
+                                         math::v2 jitter, bool allowOrderedSegments) {
     results_ = {};
     const auto prepared = prepared_;
     prepared_ = {};
@@ -788,7 +788,12 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
         hzb_system_->GetHZBTexture() == rhi::handles::INVALID_RESOURCE ||
         hzb_system_->GetHZBTexture() == hiz_buffer_)) return false;
     constants.enable_debug_output = 0;
-    constants.packed_batch = 1;
+    // CanBatch requires a complete dense map and stable compaction. The
+    // segmented decoder also accepts the original plain IDs on GPU fallback.
+    static_assert(kMaxClusters <= (1u << 24));
+    const bool ordered = allowOrderedSegments && !force_pass_all_debug_ &&
+        !config_.enable_debug_output && !config_.debug_visualization && gpuDrawPipeline_->SupportsOrdered63();
+    constants.packed_batch = ordered ? 2u : 1u;
     if (!force_pass_all_debug_ && gpuDrawPipeline_->CanCullBatchSides(snapshot)) {
         // Cover both the unjittered view and the actual raster shift, with
         // a small NDC margin for projection roundoff at the viewport edge.
@@ -845,6 +850,7 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
     // Like Execute, the counts are upper bounds. The per-draw indirect args
     // contain actual counts. Never publish the final batch's scratch as a full frame.
     pending.visible_cluster_count = snapshot.GetClusterRefCount();
+    pending.ordered_segments = ordered;
     pending.batch_map = gpuDrawPipeline_->GetClusterMapBuffer();
     pending.batch_instances = gpuDrawPipeline_->GetGlobalInstanceDataBuffer();
     pending.visible_instance_count = snapshot.GetInstanceCount();

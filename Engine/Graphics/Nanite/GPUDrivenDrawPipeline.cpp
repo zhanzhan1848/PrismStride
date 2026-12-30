@@ -1237,8 +1237,18 @@ void GPUDrivenDrawPipeline::TryCreateShadedRaster(const rhi::GraphicsPipelineDes
         if (bytes.size() < 20 || bytes.size() % 4) return handles::INVALID_SHADER;
         return device_->CreateShader(bytes.data(), bytes.size(), stage, entry);
     };
-    if (!surface)
-        shaded_vs_ = load("GPUDrivenDrawWorldShaded.frag", ShaderStage::Vertex);
+    if (!surface) {
+        // The five-draw bucket layout uses plain IDs and its own commands.
+        // Never feed it a segmented list, even with both switches enabled.
+        const auto* buckets = std::getenv("PRIMAL_DRAW_BUCKETS");
+        const auto* ordered = std::getenv("PRIMAL_NANITE_ORDERED_63");
+        const bool request = (!ordered || *ordered != '0') && (!buckets || *buckets != '1');
+        shaded_vs_ = request ? load("GPUDrivenDrawWorldOrdered63.vert", ShaderStage::Vertex)
+                             : handles::INVALID_SHADER;
+        ordered63_decoder_ = shaded_vs_ != handles::INVALID_SHADER;
+        if (!ordered63_decoder_)
+            shaded_vs_ = load("GPUDrivenDrawWorldShaded.frag", ShaderStage::Vertex);
+    }
     if (shaded_vs_ == handles::INVALID_SHADER) return;
     auto desc = base;
     desc.vertexShader = shaded_vs_;
@@ -1252,7 +1262,8 @@ void GPUDrivenDrawPipeline::TryCreateShadedRaster(const rhi::GraphicsPipelineDes
     }
     (surface ? shaded_surface_fs_ : shaded_fs_) = desc.pixelShader;
     (surface ? shaded_surface_pipeline_ : shaded_pipeline_) = pipeline;
-    PRIMAL_LOG_STREAM(Info, "Render") << "[NaniteRaster] shaded PSO ready surface=" << surface;
+    PRIMAL_LOG_STREAM(Info, "Render") << "[NaniteRaster] shaded PSO ready surface=" << surface
+                                      << " ordered63_decoder=" << ordered63_decoder_;
 }
 
 bool GPUDrivenDrawPipeline::EnsureWorldSurfaceRaster() {
@@ -2288,6 +2299,19 @@ u64 MergedGeometrySignature(const RenderSceneSnapshot& snapshot) {
 }
 } // namespace
 
+bool GPUDrivenDrawPipeline::RequiresVisibilityRaster() const {
+    const char* force = std::getenv("PRIMAL_NANITE_FULL_VISIBILITY");
+    return render_mode_ != GPURenderMode::GBuffer || device_->GetPlatform() != rhi::RHIPlatform::Vulkan ||
+           (force && std::strcmp(force, "1") == 0) ||
+           (lumencompare::enabled && lumencompare::Selected("Nanite.Visibility"));
+}
+
+bool GPUDrivenDrawPipeline::SupportsOrdered63() const {
+    const auto pipeline = HasWorldSurfaceMaterials() ? shaded_surface_pipeline_ : shaded_pipeline_;
+    return ordered63_decoder_ && pipeline != rhi::handles::INVALID_PIPELINE &&
+           !meshlet_debug_mode_ && !RequiresVisibilityRaster();
+}
+
 bool GPUDrivenDrawPipeline::CanCullBatchSides(const RenderSceneSnapshot& snapshot) const {
     return batch_frustum_enabled_ && instance_pose_ == snapshot.GetDepthIdentity();
 }
@@ -2967,11 +2991,11 @@ bool GPUDrivenDrawPipeline::Execute(rhi::RHICommandBuffer* cmd_buffer,
     // Both Stage3 passes clear their own depth, including world materials.
     // Keep visibility for explicit consumers, diagnostic captures and page
     // draw tests. No depth prepass data or visibility IDs feed Stage3.
-    const char* forceVisibility = std::getenv("PRIMAL_NANITE_FULL_VISIBILITY");
-    const bool drawVisibility = requireVisibility || render_mode_ != GPURenderMode::GBuffer ||
-        device_->GetPlatform() != rhi::RHIPlatform::Vulkan || streaming ||
-        (forceVisibility && std::strcmp(forceVisibility, "1") == 0) ||
-        (lumencompare::enabled && lumencompare::Selected("Nanite.Visibility"));
+    const bool drawVisibility = requireVisibility || streaming || RequiresVisibilityRaster();
+    // A view or PSO change between early culling and rasterization must never
+    // expose segment bits to a raw-ID consumer.
+    if (culling_results.ordered_segments && (drawVisibility || view_mode_ || !SupportsOrdered63()))
+        return false;
 
     // Reserve before either pass clears its targets. Each extra list is
     // produced by the same slot as the first pair, checked above.
@@ -3156,7 +3180,8 @@ bool GPUDrivenDrawPipeline::Execute(rhi::RHICommandBuffer* cmd_buffer,
         PRIMAL_LOG_STREAM(Info, "Render") << "[NaniteRaster] frame=" << frame_index
             << " refs=" << scene_snapshot.GetClusterRefCount() << " batches=" << batches
             << " visibility_draws=" << vis << " gbuffer_draws=" << gbuffer
-            << " repeated_lists=" << std::min(vis, gbuffer);
+            << " repeated_lists=" << std::min(vis, gbuffer)
+            << " ordered63_allowed=" << culling_results.ordered_segments;
     }
 
     // [PassDebugView 排查] PRIMAL_NANITE_DIAG=1：读回 indirect args（GPU 写入的

@@ -120,6 +120,16 @@ def shaded_fragment(source):
     return source
 
 
+def ordered_vertex(source):
+    # A plain ID (including an entire batch that fell back to 384) is segment 0.
+    source = replace_once(source, '@builtin(vertex_index) vertex_id: u32,',
+                          '@builtin(vertex_index) segment_vertex: u32,')
+    return replace_once(source, 'let global_cluster_id = compact_cluster_ids[instance_id];',
+                        '''let encoded = compact_cluster_ids[instance_id];
+    let global_cluster_id = encoded & 0x00ffffffu;
+    let vertex_id = segment_vertex + (encoded >> 24u) * 63u;''')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('destination', type=Path)
@@ -139,7 +149,9 @@ def main():
     surface.write_text(surface_fragment(base), encoding='utf-8')
     shaded = out / 'Nanite/GPUDrivenDrawWorldShaded.frag.wgsl'
     shaded_surface = out / 'Nanite/GPUDrivenDrawWorldSurfaceShaded.frag.wgsl'
+    ordered = out / 'Nanite/GPUDrivenDrawWorldOrdered63.vert.wgsl'
     normal_view = shaded_fragment(base)
+    ordered.write_text(ordered_vertex(normal_view), encoding='utf-8')
     shaded.write_text(normal_view, encoding='utf-8')
     shaded_surface.write_text(surface_fragment(normal_view), encoding='utf-8')
     masked = out / 'Nanite/ShadowDepthMasked.wgsl'
@@ -154,6 +166,7 @@ def main():
     for source, name in ((wgsl, 'GPUDrivenDrawWorld.frag.spv'),
                          (surface, 'GPUDrivenDrawWorldSurface.frag.spv'),
                          (shaded, 'GPUDrivenDrawWorldShaded.frag.spv'),
+                         (ordered, 'GPUDrivenDrawWorldOrdered63.vert.spv'),
                          (shaded_surface, 'GPUDrivenDrawWorldSurfaceShaded.frag.spv'),
                          (VK / 'Nanite/EditorTextureCopy.wgsl', 'EditorTextureCopy.spv'),
                          (nanite / 'GPUCullingPipeline.wgsl', 'GPUCullingPipeline.spv'),

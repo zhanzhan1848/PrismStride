@@ -316,6 +316,7 @@ public:
     bool NeedsCardBatches() const { return batching_enabled_ || HasMaterialPages(); }
     u32 GetShadowBatchCapacity() const { return shadow_max_clusters_; }
     bool CanCullBatchSides(const RenderSceneSnapshot& snapshot) const;
+    bool SupportsOrdered63() const;
 
     bool CanSupplyShadowDepth(u32 count) const {
         return shadow_initialized_ && count != 0 && shadow_max_clusters_ != 0 &&
@@ -782,6 +783,8 @@ private:
 
     rhi::RenderPassHandle visibility_render_pass_{ rhi::handles::INVALID_RENDER_PASS };
     bool EnsureWorldSurfaceRaster();
+    bool RequiresVisibilityRaster() const;
+    bool ordered63_decoder_{false};
     void TryCreateShadedRaster(const rhi::GraphicsPipelineDesc& base, bool surface);
     rhi::ShaderHandle shaded_vs_{rhi::handles::INVALID_SHADER};
     rhi::ShaderHandle shaded_fs_{rhi::handles::INVALID_SHADER};

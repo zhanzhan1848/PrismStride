@@ -44,7 +44,7 @@ def entity(name, position, component):
     return f'entity\nidentity {name}\nname "{name}"\npos {position}\n{component}\nend\n'
 
 
-def decode_order(directory, batches, *, shadows=False, reference=False):
+def decode_order(directory, batches, *, shadows=False, reference=False, allow_segments=False):
     meta = json.loads((directory / 'capture.json').read_text())
     if not (meta['completion_checked'] and meta['complete'] and meta['ordinal'] == 1 and meta['engine_frame'] == 0):
         raise ValueError(f'Incomplete first-frame GPU readback in {directory}')
@@ -68,7 +68,10 @@ def decode_order(directory, batches, *, shadows=False, reference=False):
         count = len(witnesses)
         expected.extend(witnesses)
         args = unpack_from('<4I', read('Culling.Order', 'draw' + suffix, 4))
-        if args != (384, count, 0, 0):
+        # The only survivors here are single-segment boxes. Shadows and
+        # reference draws still use the unsegmented command layout.
+        widths = (63, 384) if allow_segments else (384,)
+        if args[0] not in widths or args[1:] != (count, 0, 0):
             raise ValueError(f'Unexpected main draw{suffix} {args} in {directory}')
         commands.append(args)
         ids.extend(unpack_from(f'<{count}I', read('Culling.Order', 'ids' + suffix, capacity)))
@@ -215,7 +218,8 @@ def check(player, backend, root, *, batched=False, shadows=False, boundaries=Fal
                     or f'[NaniteDraw] draw_calls={len(plans[count])} ' not in text
                     or 'Validation Error' in text or 'MTLCommandBufferError' in text):
                 raise ValueError(f'Expected a clean runtime view, see {log}')
-            report, maps = decode_order(out / 'draw/frame-1', plans[count], shadows=shadow, reference=reference)
+            report, maps = decode_order(out / 'draw/frame-1', plans[count], shadows=shadow, reference=reference,
+                                        allow_segments=backend == 'vulkan' and not reference and len(plans[count]) > 1)
         else:
             report = {}
             decode(out / 'draw/frame-1', report)

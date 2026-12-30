@@ -925,6 +925,12 @@ private:
 
     // --- Nanite subsystems ---
     nanite::GPUCullingPipeline* culling_pipeline_ = nullptr;
+    bool RequiresNaniteVisibility() const {
+        return editor_mode_ || strict_debug_capture_ || debug_view_ != static_cast<u32>(PassDebugView::Off);
+    }
+    bool AllowOrderedSegments() const {
+        return !view_mode_ && !meshlet_page_draw_ && !RequiresNaniteVisibility();
+    }
     bool batch_main_view_ = false;
     nanite::NaniteStreamingManager* streaming_manager_ = nullptr;
     std::unique_ptr<nanite::DepthHistoryManager> depth_history_;

@@ -96,6 +96,9 @@ struct CullingResults {
     // The first draw uses the two handles above. Later draws follow in map order.
     std::vector<ClusterDrawBatch> additional_draws;
     u32 first_material_pages{};
+    // A 63-vertex draw uses the high byte of each ID for the in-cluster segment.
+    // Any batch may still emit a 384-vertex draw with plain IDs.
+    bool ordered_segments{};
     rhi::ResourceHandle batch_map{rhi::handles::INVALID_RESOURCE};
     rhi::ResourceHandle batch_instances{rhi::handles::INVALID_RESOURCE};
 };
@@ -130,7 +133,7 @@ public:
     BatchPreparation PrepareBatches(const RenderSceneSnapshot& snapshot, u32 slot);
     bool ExecuteBatched(rhi::RHICommandBuffer* cmd, const RenderSceneSnapshot& snapshot,
                         const math::m4x4& view, const math::m4x4& projection, u32 bufferIndex,
-                        math::v2 jitter = {});
+                        math::v2 jitter = {}, bool allowOrderedSegments = false);
 
     const CullingResults& GetResults() {
         // Try to update results from GPU if readback is needed
@@ -146,6 +149,7 @@ public:
                value.visible_cluster_list_buffer != rhi::handles::INVALID_RESOURCE &&
                value.indirect_args_buffer == results_.indirect_args_buffer &&
                value.visible_cluster_list_buffer == results_.visible_cluster_list_buffer &&
+               value.ordered_segments == results_.ordered_segments &&
                value.first_material_pages == results_.first_material_pages &&
                value.additional_draws == results_.additional_draws &&
                value.batch_map == results_.batch_map && value.batch_instances == results_.batch_instances &&
@@ -370,7 +374,7 @@ private:
         // Rows stay local through occlusion. Stage 6 publishes indices into
         // the full cluster map shared by the visibility and GBuffer draws.
         u32 global_cluster_base{};
-        u32 packed_batch{}; // ClusterBatch::Pack supplies a dense map with local owners.
+        u32 packed_batch{}; // 0 serial, 1 dense, 2 dense with ordered 63-slot draws.
         float clip_guard_x{}, clip_guard_y{}; // Zero keeps all side-plane candidates.
         u32 reserved{};
     };

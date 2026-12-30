@@ -5121,7 +5121,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                     !std::getenv("TAA_OFF") && !(external && std::getenv("PRIMAL_LEGACY_POST")));
                 const auto jitter = gpuDraw.RasterJitterNDC(static_cast<u32>(frameCount_), jitter_sample_offset_);
                 if (!culling_pipeline_->ExecuteBatched(command->cmd, *scene_snapshot_, candidateView,
-                                                       view.GetProjectionMatrix(), slot, jitter)) {
+                                                       view.GetProjectionMatrix(), slot, jitter, AllowOrderedSegments())) {
                     scene_snapshot_->ResolveUpload(false);
                     retry_reason_ = RetryReason::BatchRecording;
                     return false;
@@ -6077,7 +6077,8 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
                     static_cast<u32>(data.frame_count), jitter_sample_offset_);
                 const bool ok = batch_main_view_
                     ? data.culling_pipeline->ExecuteBatched(cmd, *data.scene_snapshot, data.view_matrix,
-                                                          data.proj_matrix, data.buffer_index, jitter)
+                                                          data.proj_matrix, data.buffer_index, jitter,
+                                                          AllowOrderedSegments())
                     : data.culling_pipeline->Execute(cmd, *data.scene_snapshot, data.view_matrix,
                                                    data.proj_matrix, data.streaming_manager, data.buffer_index, jitter);
                 if (!ok) ctx.Fail();
@@ -6131,7 +6132,7 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
                 if (!gpuDraw.Execute(cmd, *data.scene_snapshot, data.view_matrix, data.proj_matrix,
                                      cullingResults, static_cast<u32>(data.frame_count), data.buffer_index,
                                      meshlet_page_draw_ ? data.streaming_manager : nullptr, jitter_sample_offset_,
-                                     editor_mode_ || strict_debug_capture_ || debug_view_ != static_cast<u32>(PassDebugView::Off))) {
+                                     RequiresNaniteVisibility())) {
                     ctx.Fail();
                     return;
                 }
@@ -9361,7 +9362,8 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         cpu_stall_audit::Scope phase("render.culling");
         const auto jitter = gpuDraw.RasterJitterNDC(static_cast<u32>(frameCount_), jitter_sample_offset_);
         const bool ok = batch_main_view_
-            ? culling_pipeline_->ExecuteBatched(cmd, *scene_snapshot_, view_matrix_, proj_matrix_, cbIdx, jitter)
+            ? culling_pipeline_->ExecuteBatched(cmd, *scene_snapshot_, view_matrix_, proj_matrix_, cbIdx, jitter,
+                                                AllowOrderedSegments())
             : culling_pipeline_->Execute(cmd, *scene_snapshot_, view_matrix_, proj_matrix_, streaming_manager_, cbIdx, jitter);
         if (!ok) {
             RejectNaniteRecording(cbIdx);
@@ -9378,7 +9380,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         if (!gpuDraw.Execute(cmd, *scene_snapshot_, view_matrix_, proj_matrix_,
                              cullingResults, static_cast<u32>(frameCount_), cbIdx,
                              meshlet_page_draw_ ? streaming_manager_ : nullptr, jitter_sample_offset_,
-                             editor_mode_ || strict_debug_capture_ || debug_view_ != static_cast<u32>(PassDebugView::Off))) {
+                             RequiresNaniteVisibility())) {
             RejectNaniteRecording(cbIdx);
             return;
         }

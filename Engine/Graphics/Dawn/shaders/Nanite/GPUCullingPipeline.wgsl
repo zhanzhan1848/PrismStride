@@ -359,6 +359,11 @@ fn magnitude_bound(m: mat4x4<f32>, p: vec4<f32>) -> vec4<f32> {
     return abs(m[0])*p.x + abs(m[1])*p.y + abs(m[2])*p.z + abs(m[3])*p.w;
 }
 
+// packed_batch = 2 is reserved for the stable, single-command Player GBuffer.
+// The visibility, shadow and multi-command bucket paths all retain raw IDs.
+const ORDERED_63: u32 = 2u;
+const TRIANGLES_PER_SEGMENT: u32 = 21u;
+
 // Writes cluster_visibility[write_pos] from packed fields.
 fn store_cluster_vis(write_pos: u32, is_visible: u32, cluster_index: u32,
                      instance_index: u32, lod_level: u32, frame_index: u32,
@@ -436,6 +441,7 @@ fn stage4_cluster_expansion(@builtin(global_invocation_id) gid: vec3<u32>) {
             var cluster_world_radius = inst.bounds_radius;
             // When the map is unavailable binding 12 holds only a placeholder.
             // Test the real geometry pair before accessing even the first row.
+            var segments = 0u;
             var meshlet_idx = uniforms.total_meshlet_count;
             if (uniforms.total_meshlet_count != 0u) {
                 let entry = cluster_map[cluster_map_idx];
@@ -445,6 +451,11 @@ fn stage4_cluster_expansion(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
             if (meshlet_idx < uniforms.total_meshlet_count) {
                 let m = meshlets[meshlet_idx];
+                // Reuse the header fetched for the sphere. Zero tells the scan
+                // to keep the original draw if this row survives occlusion.
+                if (uniforms.packed_batch == ORDERED_63 && m.header.w > 0u && m.header.w <= 128u) {
+                    segments = (m.header.w + TRIANGLES_PER_SEGMENT - 1u) / TRIANGLES_PER_SEGMENT;
+                }
                 // MeshletData packing (mirrors RHIMeshlet): cone1.w = center.x,
                 // cone2.xy = center.yz, cone2.z = radius.
                 let local_center = vec3<f32>(m.cone1.w, m.cone2.x, m.cone2.y);
@@ -494,6 +505,9 @@ fn stage4_cluster_expansion(@builtin(global_invocation_id) gid: vec3<u32>) {
                 store_cluster_vis(write_pos, 1u, cluster_map_idx, instance_id,
                                   lod_level, uniforms.frame_index,
                                   cluster_world_center, cluster_world_radius);
+                if (uniforms.packed_batch == ORDERED_63) {
+                    cluster_visibility[write_pos * 12u + 11u] = segments;
+                }
                 write_pos = write_pos + 1u;
             }
         }
@@ -594,10 +608,10 @@ fn stage6_compact_visible_list(@builtin(global_invocation_id) gid: vec3<u32>) {
 // One group owns the entire input. Each lane processes a contiguous slice,
 // so the prefix of 64 counts is also the prefix in Stage 4 input order.
 // The separate entry leaves the original dispatch and bindings unchanged.
-// Each nonempty slice lends one of its first row's three padding
-// words to the scan. This avoids a second resource and a Workgroup
-// array with an explicit ArrayStride in the pinned SPIR-V compiler.
-// Only word 9 is scratch. Stages 4 and 5 own words 0 through 8.
+// Each nonempty slice lends words 9 and 10 of its first row to the
+// cluster and segment scans. Stage 4 owns word 11 of every ordered row.
+// This avoids a second resource and a Workgroup array with an explicit
+// ArrayStride in the pinned SPIR-V compiler.
 fn stage6_offset(first: u32) -> u32 {
     return first * 12u + 9u;
 }
@@ -614,30 +628,68 @@ fn stage6_compact_stable(@builtin(local_invocation_index) lane: u32) {
     let width = (total + 63u) / 64u;
     let first = lane * width;
     let limit = min(first + width, total);
+    let ordered = uniforms.packed_batch == ORDERED_63;
     var count = 0u;
+    var segments = 0u;
     for (var i = first; i < limit; i++) {
-        if (stage6_id(i) != 0xFFFFFFFFu) { count++; }
+        if (stage6_id(i) != 0xFFFFFFFFu) {
+            count++;
+            if (ordered) {
+                let n = cluster_visibility[i * 12u + 11u];
+                // One invalid row disqualifies the whole draw. Even 64 such
+                // slice totals fit u32 at the 1M cluster dispatch limit.
+                segments = select(segments + n, uniforms.cluster_count + 1u, n == 0u);
+            }
+        }
     }
-    if (first < total) { cluster_visibility[stage6_offset(first)] = count; }
+    if (first < total) {
+        let at = stage6_offset(first);
+        cluster_visibility[at] = count;
+        if (ordered) { cluster_visibility[at + 1u] = segments; }
+    }
     storageBarrier();
     if (lane == 0u) {
         var prefix = 0u;
+        var expanded = 0u;
         for (var start = 0u; start < total; start += width) {
             let at = stage6_offset(start);
             let n = cluster_visibility[at];
             cluster_visibility[at] = prefix;
             prefix += n;
+            if (ordered) {
+                let pieces = cluster_visibility[at + 1u];
+                cluster_visibility[at + 1u] = expanded;
+                expanded += pieces;
+            }
         }
         atomicStore(&visible_counter, prefix);
+        if (ordered) {
+            // Decide before any lane scatters. Preserve the entire plain list
+            // when expansion would overflow or increase submitted vertex work.
+            let split = expanded <= uniforms.cluster_count && expanded * 63u < prefix * 384u;
+            indirect_commands[0] = select(384u, 63u, split);
+            indirect_commands[1] = select(prefix, expanded, split);
+        }
     }
     storageBarrier();
     if (first >= total) { return; }
-    var dst = cluster_visibility[stage6_offset(first)];
+    let split = ordered && indirect_commands[0] == 63u;
+    var dst = cluster_visibility[stage6_offset(first) + select(0u, 1u, split)];
     for (var i = first; i < limit; i++) {
         let id = stage6_id(i);
         if (id != 0xFFFFFFFFu) {
-            visible_cluster_list[dst] = uniforms.global_cluster_base + id;
+            var pieces = 1u;
+            if (split) { pieces = cluster_visibility[i * 12u + 11u]; }
+            let global_id = uniforms.global_cluster_base + id;
+            visible_cluster_list[dst] = global_id;
             dst++;
+            // Most rows have one segment. Keep them out of the inner loop.
+            if (pieces > 1u) {
+                for (var segment = 1u; segment < pieces; segment++) {
+                    visible_cluster_list[dst] = global_id | (segment << 24u);
+                    dst++;
+                }
+            }
         }
     }
 }
@@ -655,9 +707,11 @@ fn stage7_build_indirect_commands(@builtin(global_invocation_id) gid: vec3<u32>)
         visible_count = uniforms.cluster_count;
     }
 
-    // One draw instance per visible cluster, independent of scene instance count.
-    indirect_commands[0] = 384u;            // vertex_count
-    indirect_commands[1] = visible_count;   // instance_count (one draw per visible meshlet)
+    // Ordered compaction publishes both counts together before scatter.
+    if (uniforms.packed_batch != ORDERED_63) {
+        indirect_commands[0] = 384u;
+        indirect_commands[1] = visible_count;
+    }
     indirect_commands[2] = 0u;              // first_vertex
     indirect_commands[3] = 0u;              // first_instance
 }

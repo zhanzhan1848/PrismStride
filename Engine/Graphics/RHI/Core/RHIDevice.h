@@ -187,6 +187,9 @@ public:
     // For owners without a frame fence. Never infer completion from a void
     // wait. Backends without a synchronous witness leave this unsupported.
     virtual bool WaitIdleConfirmed() const { return false; }
+    // Only for a serialized scene rewrite. Covers submitted RHI commands on
+    // all queues and views, not native presentation, teardown or recovery.
+    virtual bool SceneSubmissionsComplete() const { return false; }
     virtual void Shutdown() = 0;
     // R12-E（D3D12 设备移除关机路径）：设备是否已被驱动移除（device lost/
     // removed）。默认 false——现役后端除 D3D12 外无逐设备查询语义，行为
@@ -216,6 +219,9 @@ public:
     virtual u32 QueryTextureUsage(ResourceHandle handle) { return 0; }
     virtual QueryPoolHandle CreateQueryPool(const QueryPoolDesc& desc) = 0;
     virtual void DestroyQueryPool(QueryPoolHandle handle) = 0;
+    // Only a completed synchronous upload may return its timestamp pair.
+    virtual QueryPoolHandle TakeUploadQueries() { return handles::INVALID_QUERY_POOL; }
+    virtual void ReturnUploadQueries(QueryPoolHandle pool) { DestroyQueryPool(pool); }
     // T4.6.5 part 24.2 (B6 fix): non-pure virtual — backends without query pool
     // support (Metal, Dawn) inherit empty default.
     virtual void ResetQueryPool(QueryPoolHandle handle, u32 firstQuery, u32 queryCount) {}

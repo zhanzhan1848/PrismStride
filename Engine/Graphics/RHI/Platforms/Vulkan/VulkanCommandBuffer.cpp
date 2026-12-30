@@ -314,6 +314,13 @@ bool VulkanCommandBuffer::beginImpl() {
     isRecording_ = true;
     static_cast<VulkanDevice&>(device_).IncrementRecording();
     if (!isSecondary_) {
+        if (stats_.gpuCommandPool != handles::INVALID_QUERY_POOL) {
+            auto* pool = static_cast<VulkanDevice&>(device_).GetQueryPool(stats_.gpuCommandPool);
+            if (pool && pool->GetNativePool()) {
+                vkCmdResetQueryPool(cmdBuffer_, pool->GetNativePool(), 0, 2);
+                vkCmdWriteTimestamp(cmdBuffer_, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, pool->GetNativePool(), 0);
+            }
+        }
         // P4c-F4 接线:帧首把 staging 队列的 pending blits 编码进本 cmdbuf
         // (用户 pass 之前 — 对齐 Metal "单 blit encoder 前置" 语义)。
         // 帧内 Queue 的上传由此落 GPU,消除逐次 fence 等待。
@@ -327,6 +334,8 @@ bool VulkanCommandBuffer::endImpl() {
     // while recording in its fence, before rotating to the next staging page.
     if (!isSecondary_ && scope_ != Scope::RenderPass)
         static_cast<VulkanDevice&>(device_).GetStagingAllocator().EncodePendingBlits(cmdBuffer_, stagedBlits_);
+    if (!isSecondary_ && stats_.gpuCommandPool != handles::INVALID_QUERY_POOL)
+        WriteTimestamp(stats_.gpuCommandPool, 1);
     VkResult res = vkEndCommandBuffer(cmdBuffer_);
     if (res != VK_SUCCESS) {
         PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanCommandBuffer] vkEndCommandBuffer failed: " << res << std::endl;
@@ -387,7 +396,7 @@ bool VulkanCommandBuffer::submitImpl(u32 /*waitFlags*/) {
 
     auto* audit = upload_audit::active ? upload_audit::active->command : nullptr;
     const auto start = upload_audit::Start(audit);
-    const bool ok = vk.SubmitOnGraphicsQueue(si, submitFence_, nullptr);
+    const bool ok = vk.SubmitOnGraphicsQueue(si, submitFence_, &stats_.gpuSubmissionTicket);
     if (audit) upload_audit::Record(audit->submit, start, ok ? VK_SUCCESS : VK_ERROR_UNKNOWN);
     if (!ok) {
         PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanCommandBuffer] vkQueueSubmit failed" << std::endl;

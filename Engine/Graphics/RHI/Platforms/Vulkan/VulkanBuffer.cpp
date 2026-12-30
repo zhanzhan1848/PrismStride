@@ -13,6 +13,7 @@
 #include "VulkanDevice.h"
 #include "VulkanHangDiag.h"
 #include "VulkanUploadAudit.h"
+#include "Graphics/Utilities/CommandGpuTiming.h"
 #include "Engine/Common/CoreLogStream.h"
 
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
@@ -431,6 +432,23 @@ bool VulkanBuffer::updateDataImpl(const void* data, u64 size, u64 offset) {
     const auto beginResult = vkBeginCommandBuffer(cmd, &beginInfo);
     if (audit && beginResult != VK_SUCCESS) upload_audit::StopProbe("begin upload", beginResult);
 
+    auto cleanup = [&](QueryPoolHandle release) {
+        vkFreeCommandBuffers(vkDevice, pool, 1, &cmd);
+        vkDestroyCommandPool(vkDevice, pool, nullptr);
+        vmaDestroyBuffer(allocator, stagingBuf, stagingAlloc);
+        if (release != handles::INVALID_QUERY_POOL) vkDev.ReturnUploadQueries(release);
+    };
+    if (beginResult != VK_SUCCESS) {
+        cleanup(handles::INVALID_QUERY_POOL);
+        return false;
+    }
+    const auto timestamps = CommandGpuTiming::AcquireUploadPool(vkDev);
+    auto* queries = timestamps != handles::INVALID_QUERY_POOL ? vkDev.GetQueryPool(timestamps) : nullptr;
+    const VkQueryPool native = queries ? queries->GetNativePool() : VK_NULL_HANDLE;
+    if (native) {
+        vkCmdResetQueryPool(cmd, native, 0, 2);
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, native, 0);
+    }
     VkBufferCopy region{};
     region.srcOffset = 0;
     region.dstOffset = offset;
@@ -453,8 +471,14 @@ bool VulkanBuffer::updateDataImpl(const void* data, u64 size, u64 offset) {
             | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         0, 0, nullptr, 1, &barrier, 0, nullptr);
 
+    if (native) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, native, 1);
     const auto endResult = vkEndCommandBuffer(cmd);
     if (audit && endResult != VK_SUCCESS) upload_audit::StopProbe("end upload", endResult);
+
+    if (endResult != VK_SUCCESS) {
+        cleanup(timestamps);
+        return false;
+    }
 
     // 3. Submit + wait (synchronous — caller expects data ready on return).
     VkSubmitInfo si{};
@@ -466,9 +490,7 @@ bool VulkanBuffer::updateDataImpl(const void* data, u64 size, u64 offset) {
     const bool submitted = vkDev.SubmitOnGraphicsQueue(si, VK_NULL_HANDLE, &submitTicket);
     if (audit) upload_audit::Record(audit->submit, submitStart, submitted ? VK_SUCCESS : VK_ERROR_UNKNOWN);
     if (!submitted) {
-        vkFreeCommandBuffers(vkDevice, pool, 1, &cmd);
-        vkDestroyCommandPool(vkDevice, pool, nullptr);
-        vmaDestroyBuffer(allocator, stagingBuf, stagingAlloc);
+        cleanup(timestamps);
         return false;
     }
     VkResult waitResult = VK_SUCCESS;
@@ -483,10 +505,11 @@ bool VulkanBuffer::updateDataImpl(const void* data, u64 size, u64 offset) {
         vkDev.GraphicsTimeline().CompleteLatest(submitTicket, waitResult == VK_SUCCESS);
     }
 
-    vkFreeCommandBuffers(vkDevice, pool, 1, &cmd);
-    vkDestroyCommandPool(vkDevice, pool, nullptr);
-    vmaDestroyBuffer(allocator, stagingBuf, stagingAlloc);
-    return true;
+    // Without completion, leave the query in the device allocator until teardown.
+    if (waitResult == VK_SUCCESS)
+        CommandGpuTiming::UploadAfterWait(vkDev, timestamps, submitTicket, "buffer");
+    cleanup(waitResult == VK_SUCCESS ? timestamps : handles::INVALID_QUERY_POOL);
+    return waitResult == VK_SUCCESS;
 }
 
 } // namespace prism::graphics::rhi

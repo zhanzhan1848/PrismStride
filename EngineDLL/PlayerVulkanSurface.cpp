@@ -142,9 +142,9 @@ EDITOR_INTERFACE u32 PlayerVulkanSurfacePresent(u64 target) {
         if (!command || image.renderDone == rhi::handles::INVALID_SYNC || !command->Initialize()) return 0;
     }
     auto* command = device->GetCommandBuffer(image.command);
-    if (!command || !command->Reset() || !command->Begin()) return 0;
+    if (!command || !command->Reset()) return 0;
     image.timing.Resolve(*device);
-    image.timing.query.Begin(*device, *command);
+    if (!image.timing.query.BeginCommand(*device, *command)) return 0;
     const auto& sourceDesc = entry->texture->GetDesc();
     const auto& destinationDesc = window.chain->GetDesc();
     rhi::TextureBlitRegion region{};
@@ -169,7 +169,10 @@ EDITOR_INTERFACE u32 PlayerVulkanSurfacePresent(u64 target) {
         return window.chain->PresentChecked(image.renderDone, &window.presentOutOfDate);
     })) return 0;
     ++window.presented;
-    if (graphics::CommandGpuTiming::Requested()) image.timing.presentId = window.presented;
+    if (graphics::CommandGpuTiming::Requested()) {
+        image.timing.presentId = window.presented;
+        image.timing.ticket = command->GetStats().gpuSubmissionTicket;
+    }
     return 1;
 }
 EDITOR_INTERFACE u32 PlayerVulkanSurfacePresentOutOfDate() { return window.presentOutOfDate ? 1u : 0u; }

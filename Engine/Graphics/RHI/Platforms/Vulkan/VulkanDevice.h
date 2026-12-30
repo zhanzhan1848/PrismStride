@@ -236,6 +236,13 @@ protected:
     void destroySyncImpl(SyncHandle handle);
 
     QueryPoolHandle createQueryPoolImpl(const QueryPoolDesc& desc);
+    QueryPoolHandle TakeUploadQueries() override {
+        return idle_upload_queries_.exchange(handles::INVALID_QUERY_POOL);
+    }
+    void ReturnUploadQueries(QueryPoolHandle pool) override {
+        auto empty = handles::INVALID_QUERY_POOL;
+        if (!idle_upload_queries_.compare_exchange_strong(empty, pool)) DestroyQueryPool(pool);
+    }
     void destroyQueryPoolImpl(QueryPoolHandle handle);
     bool getQueryPoolResultsImpl(QueryPoolHandle handle, u32 firstQuery, u32 queryCount, void* data, size_t stride);
 
@@ -343,6 +350,9 @@ private:
     RHIAllocator<VulkanBuffer>   bufferAllocator_;
     RHIAllocator<VulkanSync>     syncAllocator_;
     RHIAllocator<VulkanQueryPool> queryPoolAllocator_;
+    // Per-mesh deferred destruction can exhaust MoltenVK counters before
+    // the first frame drains the queue. Reuse one idle pair per device.
+    std::atomic<QueryPoolHandle> idle_upload_queries_{handles::INVALID_QUERY_POOL};
     // Phase 3: Texture / CommandBuffer allocators — 不完整类型,用 unique_ptr 持有
     // (简化:直接用完整类型,因为 .h 已 include VulkanBuffer.h 模式;Phase 3 改成 ptr 或 fwd declare)
     // 用 forward declare + std::unique_ptr 简化头依赖

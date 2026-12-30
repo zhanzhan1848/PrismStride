@@ -3,6 +3,7 @@
  */
 
 #include "MetalStagingAllocator.h"
+#include "Graphics/Utilities/CommandGpuTiming.h"
 #include <algorithm>
 #include <cassert>
 #include <cstring>
@@ -216,6 +217,7 @@ void MetalStagingAllocator::FlushBlocking() {
 
     Batch uploads;
     if (!EncodePendingBlits(cmd, uploads)) return;
+    CommandGpuTiming::NextMetalTicket();
     cmd->commit();
     cmd->waitUntilCompleted();
     if (cmd->status() != MTL::CommandBufferStatusCompleted) Cancel(uploads);

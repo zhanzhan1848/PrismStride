@@ -1,5 +1,6 @@
 #include "RHIGpuMesh.h"
 #include "RHICommand.h"
+#include "Graphics/Utilities/CommandGpuTiming.h"
 #include <cstring>
 #include <iostream>
 #include <utility>
@@ -107,6 +108,8 @@ namespace prism::graphics::rhi
             return;
         if (pending_upload_) {
             owner.DestroyCommandBuffer(pending_upload_->command);
+            if (pending_upload_->timestamps != handles::INVALID_QUERY_POOL)
+                owner.DestroyQueryPool(pending_upload_->timestamps);
             for (auto buffer : pending_upload_->staging) owner.DestroyBuffer(buffer);
         }
         for (auto h : {position_buffer_, element_buffer_, index_buffer_, meshlet_buffer_,
@@ -173,11 +176,16 @@ namespace prism::graphics::rhi
                 // The caller drains after dropping the cache lock. Retain
                 // both sides of this copy until the same device confirms idle.
                 UnregisterCommandBuffer(handle_);
-                mesh_.pending_upload_ = std::make_unique<PendingUpload>(handle_, std::move(staging_));
+                mesh_.pending_upload_ = std::make_unique<PendingUpload>(handle_, std::move(staging_),
+                    std::exchange(timestamps_, handles::INVALID_QUERY_POOL));
                 handle_ = handles::INVALID_COMMAND_BUFFER;
                 PRIMAL_LOG_STREAM(Error, "RHI") << "Mesh upload completion unknown";
                 return false;
             }
+            if (timestamps_ != handles::INVALID_QUERY_POOL)
+                CommandGpuTiming::UploadAfterWait(*device_, timestamps_, cmd_->GetStats().gpuSubmissionTicket, "mesh");
+            else if (device_->GetPlatform() == RHIPlatform::Metal && CommandGpuTiming::WholeFrameRequested())
+                CommandGpuTiming{}.AfterWait(*device_, *cmd_, handle_, "upload");
             Release();
             return true;
         }
@@ -190,7 +198,12 @@ namespace prism::graphics::rhi
             handle_ = device_->CreateCommandBuffer(CommandQueueType::Graphics);
             if (handle_ == handles::INVALID_COMMAND_BUFFER) return nullptr;
             cmd_ = GetCommandBuffer(handle_);
-            if (!cmd_ || !cmd_->Begin()) return nullptr;
+            if (!cmd_) return nullptr;
+            if (batch_) {
+                timestamps_ = CommandGpuTiming::AcquireUploadPool(*device_);
+                if (timestamps_ != handles::INVALID_QUERY_POOL) cmd_->SetGpuCommandPool(timestamps_);
+            }
+            if (!cmd_->Begin()) return nullptr;
             if (batch_)
                 cmd_->MemoryBarrier(PipelineStage::Host, PipelineStage::Transfer, AccessFlag::HostWrite, AccessFlag::TransferRead);
             return cmd_;
@@ -198,6 +211,8 @@ namespace prism::graphics::rhi
 
         void Release() {
             if (handle_ != handles::INVALID_COMMAND_BUFFER) device_->DestroyCommandBuffer(handle_);
+            if (timestamps_ != handles::INVALID_QUERY_POOL)
+                device_->ReturnUploadQueries(std::exchange(timestamps_, handles::INVALID_QUERY_POOL));
             for (auto buffer : staging_) device_->DestroyBuffer(buffer);
             handle_ = handles::INVALID_COMMAND_BUFFER;
             cmd_ = nullptr;
@@ -209,6 +224,7 @@ namespace prism::graphics::rhi
         bool batch_;
         CommandBufferHandle handle_ = handles::INVALID_COMMAND_BUFFER;
         RHICommandBuffer* cmd_ = nullptr;
+        QueryPoolHandle timestamps_ = handles::INVALID_QUERY_POOL;
         std::vector<ResourceHandle> staging_;
     };
 

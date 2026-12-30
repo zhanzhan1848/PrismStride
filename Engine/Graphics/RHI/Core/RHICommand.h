@@ -225,6 +225,10 @@ struct CommandStats {
     // Native command timestamps when provided by the backend, in seconds.
     double gpuStartSeconds{};
     double gpuEndSeconds{};
+    // Optional Player timing. The ticket only identifies a submission.
+    // Completion still comes from the native command wait or surface callback.
+    u64 gpuSubmissionTicket{};
+    QueryPoolHandle gpuCommandPool{handles::INVALID_QUERY_POOL};
     
     CommandStats() : drawCallCount(0), computeDispatchCount(0),
                     copyCommandCount(0), barrierCount(0),
@@ -739,6 +743,7 @@ public:
      * @return 统计信息的常量引用
      */
     const CommandStats& GetStats() const { return stats_; }
+    void SetGpuCommandPool(QueryPoolHandle pool) { stats_.gpuCommandPool = pool; }
 
     /**
      * @brief 设置状态

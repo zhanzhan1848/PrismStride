@@ -68,6 +68,7 @@ namespace prism::graphics::rhi
         struct PendingUpload {
             CommandBufferHandle command;
             std::vector<ResourceHandle> staging;
+            QueryPoolHandle timestamps{handles::INVALID_QUERY_POOL};
         };
         RHIDeviceBase* device_{ nullptr };
         u32 registration_{};

@@ -7,6 +7,7 @@
  */
 
 #include "MetalDevice.h"
+#include "Graphics/Utilities/CommandGpuTiming.h"
 #include "MetalBuffer.h"
 #include "MetalTexture.h"
 #include "MetalCommandBuffer.h"
@@ -19,6 +20,8 @@
 #include "MetalSync.h"
 #include "MetalRenderPass.h"
 #include <iostream>
+#include <iomanip>
+#include <sstream>
 #include <cstdlib>
 #include <cstring>
 #include <TargetConditionals.h>
@@ -269,17 +272,32 @@ static MTL::TextureType ToMTLTextureType(TextureType type) {
 void MetalDevice::waitIdleImpl() const { (void)WaitIdleConfirmed(); }
 
 bool MetalDevice::WaitIdleConfirmed() const {
-    const auto waitQueue = [](MTL::CommandQueue* queue) {
+    const auto waitQueue = [](MTL::CommandQueue* queue, const char* name) {
         if (!queue) return true; // optional queue
         auto* marker = queue->commandBuffer();
         if (!marker) return false;
+        const auto ticket = CommandGpuTiming::NextMetalTicket();
         marker->commit();
         marker->waitUntilCompleted();
-        return marker->status() == MTL::CommandBufferStatusCompleted;
+        const bool completed = marker->status() == MTL::CommandBufferStatusCompleted;
+        if (ticket && cpu_stall_audit::state.active) {
+            // These are the existing queue drains. A missing device timestamp
+            // must remain unmeasured, even if the CPU wait succeeded.
+            std::ostringstream out;
+            out << "[GPU_COMMAND] {\"frame\":" << cpu_stall_audit::state.frame
+                << ",\"kind\":\"idle\",\"queue\":" << std::quoted(name)
+                << ",\"ticket\":" << ticket << ",\"completed\":" << int(completed);
+            if (completed)
+                out << std::setprecision(17) << ",\"start\":" << marker->GPUStartTime()
+                    << ",\"end\":" << marker->GPUEndTime() << ",\"period_ns\":1000000000";
+            out << '}';
+            prism::diag::Emit(prism::diag::kLevelInfo, "Render", out.str().c_str());
+        }
+        return completed;
     };
-    const bool graphics = graphicsQueue_ && waitQueue(graphicsQueue_);
-    const bool compute = waitQueue(computeQueue_);
-    const bool transfer = waitQueue(transferQueue_);
+    const bool graphics = graphicsQueue_ && waitQueue(graphicsQueue_, "graphics");
+    const bool compute = waitQueue(computeQueue_, "compute");
+    const bool transfer = waitQueue(transferQueue_, "transfer");
     return graphics && compute && transfer;
 }
 

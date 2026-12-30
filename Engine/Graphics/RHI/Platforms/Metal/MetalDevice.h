@@ -29,6 +29,7 @@
 #include "../../Core/RHIAdaptiveMemoryPool.h"
 #include <iostream>
 #include <atomic>
+#include <memory>
 
 namespace prism::graphics::rhi {
 
@@ -204,6 +205,9 @@ protected:
      */
     void waitIdleImpl() const;
     bool WaitIdleConfirmed() const override;
+    bool SceneSubmissionsComplete() const override {
+        return sceneSubmissions_->load(std::memory_order_acquire) == 0;
+    }
 
     /**
      * @brief 开始新帧实现
@@ -355,6 +359,8 @@ protected:
     void destroyRenderPassImpl(RenderPassHandle handle);
 
 private:
+    // A completion block can outlive the pooled command and its device.
+    std::shared_ptr<std::atomic<u64>> sceneSubmissions_ = std::make_shared<std::atomic<u64>>(0);
     MTL::Device* mtlDevice_{nullptr};           ///< Metal 设备对象
     bool ownsNativeDevice_{false};
     MTL::CommandQueue* graphicsQueue_{nullptr}; ///< 图形命令队列

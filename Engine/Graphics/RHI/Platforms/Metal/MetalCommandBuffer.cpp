@@ -7,6 +7,7 @@
  */
 
 #include "MetalCommandBuffer.h"
+#include "Graphics/Utilities/CommandGpuTiming.h"
 #include "../../Core/EncoderTimestamps.h"
 #include <cstdlib>
 #include "MetalDevice.h"
@@ -309,9 +310,14 @@ bool MetalCommandBuffer::submitImpl(u32 waitFlags) {
     // target permanently unreachable (every later frame times out). No 'this'
     // capture — safe against the pooled-command-buffer use-after-free noted
     // above.
-    mtlCommandBuffer_->addCompletedHandler([](MTL::CommandBuffer* buffer) {
+    auto submissions = metalDevice.sceneSubmissions_;
+    submissions->fetch_add(1, std::memory_order_relaxed);
+    mtlCommandBuffer_->addCompletedHandler([submissions](MTL::CommandBuffer* buffer) {
         MTL::CommandBufferStatus st = buffer->status();
-        if (st != MTL::CommandBufferStatusCompleted) {
+        if (st == MTL::CommandBufferStatusCompleted) {
+            submissions->fetch_sub(1, std::memory_order_release);
+        } else {
+            // An error permanently disables the fast path on this device.
             NS::Error* err = buffer->error();
             // 命令缓冲失败重定向进 diag 通道（CLI 规划 §11.3 轨道 B）——历史 Metal
             // 取证（fence 超时/indirect args 撕裂）全靠这行 cerr，装了回调后
@@ -341,7 +347,11 @@ bool MetalCommandBuffer::submitImpl(u32 waitFlags) {
         }
     });
 
-    if (waits) waits->commit();
+    if (waits) {
+        CommandGpuTiming::NextMetalTicket();
+        waits->commit();
+    }
+    stats_.gpuSubmissionTicket = CommandGpuTiming::NextMetalTicket();
     mtlCommandBuffer_->commit();
     
     return true;

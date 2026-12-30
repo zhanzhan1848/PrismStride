@@ -1,4 +1,5 @@
 #include "MetalCore.h"
+#include "Graphics/Utilities/CommandGpuTiming.h"
 
 #include <QuartzCore/CABase.h>
 #include <cstdlib>
@@ -107,6 +108,7 @@ namespace prism::graphics::metal::core
                 {
                     _cmd_buffer->presentDrawable( drawable );
                 }
+                CommandGpuTiming::NextMetalTicket();
                 _cmd_buffer->commit();
                 // _cmd_buffer->waitUntilCompleted();
 
@@ -688,6 +690,7 @@ namespace prism::graphics::metal::core
         }
         cmd->presentDrawable(drawable);
 
+        const u64 ticket = CommandGpuTiming::NextMetalTicket();
         __block CA::MetalDrawable* block_drawable = drawable;
         cmd->addCompletedHandler(^(MTL::CommandBuffer* cb) {
             if (serial && cb->status() == MTL::CommandBufferStatusCompleted) {
@@ -695,7 +698,8 @@ namespace prism::graphics::metal::core
                 const u64 end = static_cast<u64>(cb->GPUEndTime() * 1e9);
                 if (start && end > start)
                     PRIMAL_LOG_STREAM(Info, "Player") << "[Player.SurfaceGPU] id=" << serial
-                        << " start=" << start << " end=" << end << " period_ns=1";
+                        << " start=" << start << " end=" << end << " period_ns=1"
+                        << (ticket ? " ticket=" + std::to_string(ticket) : "");
             }
             // GPU is done with the drawable. Metal's presentDrawable:
             // completion block has fired (or been skipped on error paths —

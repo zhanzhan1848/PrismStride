@@ -5,6 +5,7 @@
  */
 
 #include "VulkanDevice.h"
+#include "Graphics/Utilities/CommandGpuTiming.h"
 #include "Engine/Common/CoreLogStream.h"
 
 #if defined(ENABLE_VULKAN) && ENABLE_VULKAN
@@ -292,6 +293,7 @@ void VulkanDevice::shutdownImpl() {
     }
 
     // 1) GC 双趟:第一趟把所有延迟销毁的 lambda 执行;allocators 释放时可能再入队
+    destroyQueryPoolImpl(TakeUploadQueries());
     gc_.Shutdown();
     trace("initial_gc");
 
@@ -1011,7 +1013,7 @@ bool VulkanDevice::submitImpl(const QueueSubmitInfo& info) {
     si.signalSemaphoreCount = signalSem != VK_NULL_HANDLE ? 1 : 0;
     si.pSignalSemaphores = &signalSem;
 
-    if (!SubmitOnGraphicsQueue(si, signalFence, nullptr)) {
+    if (!SubmitOnGraphicsQueue(si, signalFence, &cmd->stats_.gpuSubmissionTicket)) {
         PRIMAL_LOG_STREAM(Error, "RHI") << "[VulkanDevice] submitImpl vkQueueSubmit failed" << std::endl;
         return false;
     }
@@ -1864,6 +1866,14 @@ bool VulkanDevice::createLogicalDevice() {
         return false;
     }
     // Phase 1: 复用 graphics queue 作为 compute / transfer；Phase 3+ 找专用 async queue。
+    if (CommandGpuTiming::WholeFrameRequested()) {
+        u32 count{};
+        vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice_, &count, nullptr);
+        std::vector<VkQueueFamilyProperties> families(count);
+        vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice_, &count, families.data());
+        PRIMAL_LOG_STREAM(Info, "RHI") << "[Player.QueueGPU] timestamp_bits="
+            << families[graphicsQueueFamily_].timestampValidBits;
+    }
     computeQueueFamily_ = graphicsQueueFamily_;
     transferQueueFamily_ = graphicsQueueFamily_;
 
@@ -2161,6 +2171,8 @@ void VulkanDevice::PrimeTextureLayout(rhi::ResourceHandle texture) {
     si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cmd;
+    if (CommandGpuTiming::WholeFrameRequested())
+        PRIMAL_LOG_STREAM(Info, "RHI") << "[Player.UnmeasuredGPU] PrimeTextureLayout";
     vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE);
     {
         // R10 taskC：queueWaitIdle 门控看门狗（PrimeToShaderRead 同步上传）。

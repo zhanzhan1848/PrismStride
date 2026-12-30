@@ -39,6 +39,7 @@ bool PresentPlayerFrame([[maybe_unused]] u64 id, Present present) {
 struct PlayerSurfaceTiming {
     graphics::CommandGpuTiming query;
     u64 presentId = 0;
+    u64 ticket = 0;
 
     void Resolve(graphics::rhi::RHIDeviceBase& device) {
         if (!presentId) return;
@@ -47,6 +48,7 @@ struct PlayerSurfaceTiming {
             std::ostringstream out;
             out << "[Player.SurfaceGPU] id=" << presentId << " start=" << ticks[0]
                 << " end=" << ticks[1] << " period_ns=" << std::setprecision(12) << device.GetTimestampPeriod();
+            if (graphics::CommandGpuTiming::WholeFrameRequested()) out << " ticket=" << ticket;
             diag::Emit(diag::kLevelInfo, "Player", out.str().c_str());
         }
         presentId = 0;

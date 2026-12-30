@@ -21,7 +21,7 @@ namespace prism::graphics {
 
 class RenderScene;
 struct RenderProxy;
-namespace ray_geometry { struct MeshBLAS; }
+namespace ray_geometry { struct MeshBLAS; class MeshPoseRefitter; }
 
 // Sample once per snapshot. Merged drawing and first-hit geometry must use
 // the same joint matrices, even when the entity transform does not change.
@@ -30,6 +30,7 @@ struct SkinPose {
     std::vector<f32> matrices;
     std::vector<f32> positions;
     std::shared_ptr<const ray_geometry::MeshBLAS> bind, mesh;
+    std::shared_ptr<ray_geometry::MeshPoseRefitter> refitter;
     math::v3 center{}, extent{};
 };
 
@@ -78,6 +79,16 @@ public:
                     u32 initial_cluster_capacity = 10000);
     
     void Shutdown();
+
+    // Warm a tail of identical, untextured draw slots without creating scene
+    // entities. Culling and drawing use the resident layout. World queries
+    // use only the live prefix, whose order and cluster IDs are unchanged.
+    void ReserveTransientMesh(id::id_type geometry, u32 slots);
+    std::span<const InstanceData> ActiveInstances() const {
+        return {instance_data_cpu_.data(), active_instance_count_};
+    }
+    u32 ActiveClusterCount() const { return active_cluster_count_; }
+    u64 ActiveGeometrySignature() const { return active_signature_; }
     
     // Pin extraction to the revision used for lighting invalidation, when supplied.
     // Supplying missingGeometry requires a complete snapshot. Report the number
@@ -106,6 +117,7 @@ public:
     u32 GetInstanceCount() const { return instance_count_; }
     u32 GetClusterRefCount() const { return cluster_ref_count_; }
     u64 GetGeometrySignature() const { return geometry_signature_; }
+    // Per-owner revisions and local extents use ActiveInstances() indices.
     u64 GeometryRevision(u32 instance) const { return geometry_revisions_[instance]; }
     // A transform-only edit can keep the mesh map while changing occluder depth.
     std::array<u64, 4> GetDepthIdentity() const {
@@ -145,6 +157,10 @@ private:
     
     u32 instance_count_{ 0 };
     u32 cluster_ref_count_{ 0 };
+    u32 active_instance_count_{}, active_cluster_count_{};
+    u64 active_signature_{};
+    id::id_type transient_geometry_{id::invalid_id};
+    u32 transient_slots_{};
     u32 instance_capacity_{ 0 };
     u32 cluster_ref_capacity_{ 0 };
     u64 geometry_signature_{ 0 };

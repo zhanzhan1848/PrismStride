@@ -955,7 +955,16 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
     // An old pair may be retired by the draw pass later in this recording.
     // Even when the shader skips its reads the descriptor sources must stay
     // valid through submission. Select both handles from the same snapshot.
-    const bool mapReady = gpuDrawPipeline_ && gpuDrawPipeline_->GetCullingMeshletCount(snapshot);
+    // BuildMergedClusterMapKeyed also guarantees dense rows in instance order.
+    // CanBatch requires the current complete map and stable Stage 6. Keep the
+    // serial layout for raw row captures and the per-cluster debug ring.
+    const char* dense = std::getenv("PRIMAL_CULL_DENSE_EXPANSION");
+    const bool parallel = dense && std::strcmp(dense, "1") == 0 &&
+        !force_pass_all_debug_ && !config_.enable_debug_output && !config_.debug_visualization &&
+        !(lumencompare::enabled && (std::getenv("LUMEN_COMPARE_CULL_STAGES") ||
+                                   lumencompare::Selected("Culling.Result"))) &&
+        CanBatch(snapshot);
+    const bool mapReady = parallel || (gpuDrawPipeline_ && gpuDrawPipeline_->GetCullingMeshletCount(snapshot));
     if (!mapReady && placeholder_meshlet_buffer_ == rhi::handles::INVALID_RESOURCE) {
         rhi::BufferDesc desc{};
         desc.size = 64;
@@ -995,7 +1004,14 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
     }
 
     // Update culling constants data
-    const auto constants = MakeCullingConstants(snapshot, viewMatrix, projectionMatrix, viewProjection, cameraPos, bufferIndex, jitter);
+    auto constants = MakeCullingConstants(snapshot, viewMatrix, projectionMatrix, viewProjection, cameraPos, bufferIndex, jitter);
+    if (parallel) {
+        // No split or extra side-plane rejection. Base and clip guards stay zero.
+        constants.packed_batch = 1;
+        constants.enable_debug_output = 0;
+        if (std::getenv("PRIMAL_PRESENT_DIAG"))
+            PRIMAL_LOG_STREAM(Info, "Render") << "[GPUCulling] parallel_clusters=" << constants.cluster_count;
+    }
     if (!WriteBuffer(current_frame_res.culling_constants_buffer, &constants, sizeof(constants))) {
         PRIMAL_LOG_STREAM(Error, "Render") << "GPUCullingPipeline: Failed to update culling constants" << std::endl;
         return false;
@@ -1094,7 +1110,7 @@ bool GPUCullingPipeline::Execute(rhi::RHICommandBuffer* cmdBuffer,
 
     // Distance filtering and LOD selection are not scheduled in this pipeline.
     // === STAGE 4: Cluster Expansion ===
-    if (!Stage4_ClusterExpansion(cmdBuffer, dispatch.set, dispatch.instances)) {
+    if (!Stage4_ClusterExpansion(cmdBuffer, dispatch.set, parallel ? dispatch.clusters : dispatch.instances)) {
         PRIMAL_LOG_STREAM(Error, "Render") << "GPUCullingPipeline: Stage 4 failed" << std::endl;
         return false;
     }

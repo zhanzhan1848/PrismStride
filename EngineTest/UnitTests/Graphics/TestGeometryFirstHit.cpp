@@ -58,6 +58,8 @@ int main() {
     auto world=matrix(1,1,1),nearWorld=matrix(-2,3,.25);math::set_elem(world,3,2,5);math::set_elem(nearWorld,3,2,2);
     std::vector<ray_geometry::InstanceInput> in{{blas,world,10},{blas,nearWorld,22}};
     ray_geometry::SceneBVH scene;check(scene.Build(in),"scene build");
+    check(scene.top.front().lo[2] < 2.f && scene.top.front().hi[2] > 5.f,
+          "world bounds expand outward on both sides under fast math");
     check(scene.triangles.size()==1 && scene.bottom.size()==blas->nodes.size(),"shared BLAS");
     {
         // A skewed full binary tree whose pending bound is exactly leaf count:
@@ -271,6 +273,33 @@ int main() {
         check(ray_geometry::Trace(moving,o,d,.05,50,hit)==1 && hit.instance_id==10 &&
               ray_geometry::Trace(moving,movedOrigin,d,.05,50,hit)==1 && hit.instance_id==22,
               "old position clears and mirrored blocker follows its transform");
+        poses.push_back({sah, world, 35});
+        for (bool adding : {true, false}) {
+            if (!adding) poses.pop_back();
+            check(reference.Build(poses) && moving.BuildMoving(poses, reused, true) && !reused &&
+                  moving.RetainedMeshes().nodes == blas->nodes.size() &&
+                  moving.RetainedMeshes().triangles == blas->triangles.size() &&
+                  same(moving.top, reference.top) && same(moving.instances, reference.instances) &&
+                  same(moving.bottom, reference.bottom) && same(moving.triangles, reference.triangles),
+                  "adding or removing a mesh preserves the immutable prefix and matches a full build");
+        }
+        // A temporary light may follow an animated owner. Only the static
+        // prefix is upload-free, even when the pose keeps its packed links.
+        auto animated = poses;
+        animated[1].bind_mesh = blas;
+        animated[1].mesh = std::make_shared<ray_geometry::MeshBLAS>(*blas);
+        check(moving.BuildMoving(animated, reused, true), "seed posed prefix");
+        auto changed = std::make_shared<ray_geometry::MeshBLAS>(*blas);
+        ++changed->geometry_digest;
+        changed->triangles[0].a[0] += .01f;
+        changed->nodes[0].hi[0] += .01f;
+        animated[1].mesh = changed;
+        animated.push_back({sah, world, 35});
+        check(moving.BuildMoving(animated, reused, true) && !reused && reference.Build(animated) &&
+              moving.RetainedMeshes().nodes == blas->nodes.size() &&
+              same(moving.top, reference.top) && same(moving.instances, reference.instances) &&
+              same(moving.bottom, reference.bottom) && same(moving.triangles, reference.triangles),
+              "rebase added mesh without stale posed geometry");
         poses[1].mesh = sah;
         check(moving.BuildMoving(poses, reused) && !reused && moving.triangles.size()==2,
               "same digest with different packing cannot retain the shared root");

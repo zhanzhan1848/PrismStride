@@ -865,6 +865,28 @@ namespace {
             content::destroy_resource(unrelated, content::asset_type::mesh);
             TEST_ASSERT(other && other->asset_resolved && noUpload,
                         "Resolving unrelated geometry does not invalidate the snapshot");
+
+            // A transient untextured instance can occupy the trailing draw
+            // slot without becoming a persistent scene or shadow owner.
+            snapshot.ReserveTransientMesh(geometry, 1);
+            TEST_ASSERT(snapshot.Rebind(scene) && snapshot.GetInstanceCount() == 2 &&
+                        snapshot.ActiveInstances().size() == 1 && snapshot.GetInstanceData()[1].bounds_radius < 0,
+                        "Warm only the resident draw layout");
+            const auto layout = snapshot.GetGeometrySignature();
+            const auto active = snapshot.ActiveGeometrySignature();
+            auto extra = proxy;
+            extra.entityId = previousOwner;
+            extra.materialId = 0;
+            scene.AddProxy(extra);
+            TEST_ASSERT(snapshot.Rebind(scene) && snapshot.GetGeometrySignature() == layout &&
+                        snapshot.ActiveGeometrySignature() != active && snapshot.ActiveClusterCount() == 2 &&
+                        snapshot.ActiveInstances()[1].entity_id == previousOwner, "Activate the reserved row");
+            scene.RemoveProxy(previousOwner);
+            TEST_ASSERT(snapshot.Rebind(scene) && snapshot.GetGeometrySignature() == layout &&
+                        snapshot.ActiveGeometrySignature() == active && snapshot.ActiveClusterCount() == 1 &&
+                        snapshot.GetInstanceData()[1].entity_id == primal::id::invalid_id, "Release the live owner");
+            snapshot.ReserveTransientMesh(primal::id::invalid_id, 0);
+            TEST_ASSERT(snapshot.Rebind(scene) && snapshot.GetGeometrySignature() == active, "Retire the draw slot");
             return TestResult::Passed;
         };
         const auto result = verify();

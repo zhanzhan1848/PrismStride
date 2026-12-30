@@ -4,6 +4,7 @@
 #include "../Utilities/GeometryFirstHit.h"
 #include "../../Components/AnimationPlayer.h"
 #include "../../Animation/AnimationRuntime.h"
+#include "../../JobSystem/JobSystem.h"
 #include "../RenderProxy.h"
 #include "../../Components/Cluster.h"
 #include "../../Graphics/Nanite/NaniteResourceManager.h"
@@ -14,6 +15,7 @@
 #include "../../Content/ContentToEngine.h"
 #include <iostream>
 #include <cmath>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <algorithm>
@@ -38,6 +40,14 @@ void AppendGeometrySignature(u64& signature, const InstanceData& instance,
     // revision. Its cluster references then stop using the fallback ID 0.
     if (resource && resource->gpu_mesh && instance.cluster_count > 1)
         signature = (signature ^ resource->gpu_mesh->GetMeshletCount()) * 1099511628211ull;
+}
+
+void AppendClusterRefs(utl::vector<ClusterRef>& refs, const InstanceData& instance,
+                       const nanite::NaniteResourceManager::GeometryView& mesh) {
+    for (u32 i = 0; i < instance.cluster_count; ++i) {
+        const u32 local = mesh.gpu_mesh && i < mesh.gpu_mesh->GetMeshletCount() ? i : 0;
+        refs.push_back({instance.geometry_id, instance.cluster_start + i, local, 0});
+    }
 }
 
 void UpdateBounds(InstanceData& instance, const math::v3& center, const math::v3& extent) {
@@ -116,6 +126,9 @@ void RenderSceneSnapshot::Shutdown() {
     
     instance_count_ = 0;
     cluster_ref_count_ = 0;
+    ReserveTransientMesh(id::invalid_id, 0);
+    active_instance_count_ = active_cluster_count_ = 0;
+    active_signature_ = 0;
     instance_capacity_ = 0;
     cluster_ref_capacity_ = 0;
     geometry_signature_ = 0;
@@ -255,7 +268,7 @@ bool RenderSceneSnapshot::ResizeBuffersIfNeeded(u32 required_instances, u32 requ
 
 bool RenderSceneSnapshot::PollSkinning(bool enabled) {
     track_skinning_ = enabled;
-    if (!SampleSkinning({instance_data_cpu_.data(), instance_data_cpu_.size()}) ||
+    if (!SampleSkinning(ActiveInstances()) ||
         poses_.size() != sampled_poses_.size() ||
         std::any_of(poses_.begin(), poses_.end(), [this](const auto& p) { return !sampled_poses_.contains(p.first); })) {
         // Entering or leaving skinning changes the private vertex ranges.
@@ -265,8 +278,19 @@ bool RenderSceneSnapshot::PollSkinning(bool enabled) {
     return poses_ != sampled_poses_;
 }
 
+static void RunPoseRanges(u32 count, const std::function<void(u32)>& task) {
+    using jobsystem::JobSystem;
+    auto jobs = JobSystem::ParallelFor(count, task);
+    JobSystem::Wait(jobs);
+    if (jobs.IsValid() && !jobs.HasFailed()) return;
+    // Each range starts from immutable bind data, including on a partial submit.
+    for (u32 i = 0; i < count; ++i) task(i);
+}
+
 bool RenderSceneSnapshot::SampleSkinning(std::span<const InstanceData> instances) {
-    sampled_poses_.clear();
+    // A layout rebind can follow a poll in the same frame.
+    PoseMap pending;
+    pending.swap(sampled_poses_);
     if (!track_skinning_ || !animation_player::any()) return true;
     // Copy out the player cache before evaluating another animation source.
     // Two instances may reference one clip yet have different poses.
@@ -279,12 +303,15 @@ bool RenderSceneSnapshot::SampleSkinning(std::span<const InstanceData> instances
         const auto meshId = instance.ResolveRHIMeshId();
         const auto bind = content::get_rhi_mesh_blas(meshId);
         if (!bind) return false;
-        auto old = poses_.find(instance.entity_id);
-        if (old != poses_.end() && old->second->bind == bind && old->second->skeleton == skeletonId &&
-            std::equal(matrices.begin(), matrices.end(), old->second->matrices.begin(), old->second->matrices.end())) {
+        const auto reuse = [&](const PoseMap& source) {
+            auto old = source.find(instance.entity_id);
+            if (old == source.end() || old->second->bind != bind || old->second->skeleton != skeletonId ||
+                !std::equal(matrices.begin(), matrices.end(), old->second->matrices.begin(), old->second->matrices.end()))
+                return false;
             sampled_poses_.emplace(instance.entity_id, old->second);
-            continue;
-        }
+            return true;
+        };
+        if (reuse(pending) || reuse(poses_)) continue;
         const auto asset = content::acquire_rhi_mesh_asset(meshId);
         const auto* skeleton = prism::animation::get_skeleton(skeletonId);
         if (!asset || !skeleton || !prism::animation::skin_matches_mesh(*skeleton, asset->num_vertices)) return false;
@@ -295,10 +322,26 @@ bool RenderSceneSnapshot::SampleSkinning(std::span<const InstanceData> instances
         auto& positions = pose->positions;
         positions.resize(3ull * asset->num_vertices);
         if (asset->position_buffer.size() != positions.size() * sizeof(float)) return false;
-        std::memcpy(positions.data(), asset->position_buffer.data(), asset->position_buffer.size());
-        prism::animation::skin_vertices_cpu(*skeleton, skeleton->skin.data(), positions.data(),
-            asset->num_vertices, pose->matrices.data(), positions.data(), nullptr);
-        pose->mesh = ray_geometry::RefitMeshPose(*bind, *asset, positions);
+        const bool parallel = asset->num_vertices >= 16384 && jobsystem::JobSystem::IsRunning() &&
+                              jobsystem::JobSystem::GetWorkerCount() > 1;
+        const u32 block = parallel ? 8192u : asset->num_vertices;
+        const auto skin = [&](u32 i) {
+            const u32 first = i * block, count = std::min(block, asset->num_vertices - first);
+            auto* dst = positions.data() + 3ull * first;
+            std::memcpy(dst, asset->position_buffer.data() + 3ull * first * sizeof(f32), 3ull * count * sizeof(f32));
+            prism::animation::skin_vertices_cpu(*skeleton, skeleton->skin.data() + first, dst,
+                count, pose->matrices.data(), dst, nullptr);
+        };
+        if (parallel) RunPoseRanges(1 + (asset->num_vertices - 1) / block, skin);
+        else skin(0);
+        const auto* current = GetSkinPose(instance.entity_id);
+        pose->refitter = current && current->bind == bind && current->skeleton == skeletonId ? current->refitter
+            : std::make_shared<ray_geometry::MeshPoseRefitter>(bind);
+        // Bind geometry and the registered skeleton are immutable. Under those
+        // identities the same matrix bytes produce the same position stream.
+        const bool cacheDigest = parallel && device_ && device_->GetPlatform() == rhi::RHIPlatform::Vulkan;
+        pose->mesh = pose->refitter->Refit(*asset, positions, parallel ? RunPoseRanges : nullptr,
+            cacheDigest ? std::span<const f32>(pose->matrices) : std::span<const f32>{});
         if (!pose->mesh) return false;
         const auto& root = pose->mesh->nodes[0];
         const math::v3 low{root.lo[0], root.lo[1], root.lo[2]};
@@ -326,13 +369,27 @@ bool RenderSceneSnapshot::NeedsFullRebuild(const RenderScene& scene, u64 revisio
     // An unresolved placeholder can have the same cluster count as the
     // eventual mesh. Only retry extraction when an asset actually arrived.
     if (HasPendingGeometry()) {
-        for (u32 i = 0; i < instance_data_cpu_.size(); ++i) {
+        for (u32 i = 0; i < active_instance_count_; ++i) {
             if (instance_local_extents_cpu_[i].x >= 0) continue;
             const auto mesh = resources.GetOrCreateGeometryView(instance_data_cpu_[i].geometry_id);
             if (mesh && mesh->asset_resolved) return true;
         }
     }
     return false;
+}
+
+void RenderSceneSnapshot::ReserveTransientMesh(id::id_type geometry, u32 slots) {
+    if (!slots) geometry = id::invalid_id;
+    if (geometry != transient_geometry_) {
+        // Hold one reference across the intervals with no live component.
+        // The gameplay asset cache outlives this reservation.
+        auto& resources = nanite::NaniteResourceManager::Get();
+        resources.ReleaseGeometryRef(transient_geometry_);
+        resources.AddGeometryRef(geometry);
+        transient_geometry_ = geometry;
+    }
+    transient_slots_ = geometry == id::invalid_id ? 0 : slots;
+    MarkFullRebuild();
 }
 
 bool RenderSceneSnapshot::Rebind(const RenderScene& scene, std::optional<u64> expectedRevision, u32* missingGeometry) {
@@ -369,6 +426,40 @@ bool RenderSceneSnapshot::Rebind(const RenderScene& scene, std::optional<u64> ex
         }
     }
 
+    const auto activeCount = static_cast<u32>(instances.size());
+    const auto activeClusters = static_cast<u32>(cluster_refs.size());
+    const auto activeSignature = geometry_signature;
+    if (transient_slots_ && activeCount && !pendingGeometry) {
+        u32 used = 0;
+        while (used < activeCount) {
+            const auto& tail = instances[activeCount - used - 1];
+            if (tail.geometry_id != transient_geometry_ || tail.material_id) break;
+            ++used;
+        }
+        const auto mesh = nanite::NaniteResourceManager::Get().GetOrCreateGeometryView(transient_geometry_);
+        const u32 spare = transient_slots_ - std::min(used, transient_slots_);
+        // A warm capacity hint cannot consume space needed by real geometry.
+        // These are the culling shader's global instance and cluster limits.
+        if (mesh && mesh->asset_resolved && mesh->cluster_data.cluster_count &&
+            u64(activeCount) + spare <= 100'000 &&
+            activeClusters + u64(spare) * mesh->cluster_data.cluster_count <= 1'000'000) {
+            // A negative radius denotes the empty sphere. Both the view and
+            // cascade frustum tests discard it before pulling vertices.
+            // Padding never enters pose evaluation, inversion or world bounds.
+            for (; used < transient_slots_; ++used) {
+                InstanceData slot{};
+                slot.bounds_radius = std::numeric_limits<float>::lowest();
+                slot.geometry_id = transient_geometry_;
+                slot.cluster_map_base = slot.cluster_start = static_cast<u32>(cluster_refs.size());
+                slot.cluster_count = mesh->cluster_data.cluster_count;
+                AppendClusterRefs(cluster_refs, slot, *mesh);
+                instances.push_back(slot);
+                AppendGeometrySignature(geometry_signature, slot, mesh);
+            }
+        }
+        if (epoch != resources.ResourceEpoch()) return false;
+    }
+
     last_update_was_partial_ = false;
     changed_instances_.clear();
     motion_upload_ = copy_recorded_ = false;
@@ -388,6 +479,9 @@ bool RenderSceneSnapshot::Rebind(const RenderScene& scene, std::optional<u64> ex
     }
     
     instance_count_ = static_cast<u32>(instances.size());
+    active_instance_count_ = activeCount;
+    active_cluster_count_ = activeClusters;
+    active_signature_ = activeSignature;
     cluster_ref_count_ = static_cast<u32>(cluster_refs.size());
     instance_data_cpu_ = std::move(instances);
     instance_local_extents_cpu_ = std::move(local_extents);
@@ -403,6 +497,7 @@ bool RenderSceneSnapshot::Rebind(const RenderScene& scene, std::optional<u64> ex
     // [PassDebugView 排查] Rebind 完成摘要（实例/引用计数 + GPU 缓冲有效性）。
     PRIMAL_LOG_STREAM(Info, "Render")
         << "[SnapshotRebind] instances=" << instance_count_
+        << " active=" << active_instance_count_
         << " clusterRefs=" << cluster_ref_count_
         << " staging=" << (instance_staging_buffer_ != rhi::handles::INVALID_RESOURCE ? "ok" : "INVALID")
         << " gpuBuffer=" << (instance_buffer_ != rhi::handles::INVALID_RESOURCE ? "ok" : "INVALID")
@@ -470,7 +565,7 @@ bool RenderSceneSnapshot::UpdateInstances(const RenderScene& scene,
             if (missingGeometry) return fullRebind();
             continue;
         }
-        if (snapshotIndex >= instance_data_cpu_.size()) return fullRebind();
+        if (snapshotIndex >= active_instance_count_) return fullRebind();
 
         const InstanceData& current = instance_data_cpu_[snapshotIndex];
         // Consecutive instances share the resolved asset. A late binding
@@ -505,9 +600,9 @@ bool RenderSceneSnapshot::UpdateInstances(const RenderScene& scene,
         ++snapshotIndex;
     }
 
-    if (snapshotIndex != instance_data_cpu_.size() || clusterOffset != cluster_ref_count_ ||
+    if (snapshotIndex != active_instance_count_ || clusterOffset != active_cluster_count_ ||
         matchedDirty != sortedDirty.size() || pendingGeometry != pending_geometry_count_ ||
-        signature != geometry_signature_ || resource_epoch_ != resourceManager.ResourceEpoch())
+        signature != active_signature_ || resource_epoch_ != resourceManager.ResourceEpoch())
         return fullRebind();
 
     // Both arrays follow snapshot order. Map each contiguous run once, without
@@ -659,21 +754,7 @@ bool RenderSceneSnapshot::ExtractSceneData(std::span<const RenderProxy> proxies,
             // std::cout << "[RenderSceneSnapshot]   geometry_id " << instance.geometry_id
             //           << " -> " << instance.cluster_count << " clusters" << std::endl;
 
-            for (u32 i = 0; i < instance.cluster_count; ++i) {
-                ClusterRef ref{};
-                ref.geometry_id = instance.geometry_id;
-                ref.cluster_index = instance.cluster_start + i;
-
-                // Set meshlet_id: simplified 1:1 mapping with cluster_index
-                // TODO: Implement proper meshlet_id mapping when needed
-                if (resource->gpu_mesh && i < resource->gpu_mesh->GetMeshletCount()) {
-                    ref.meshlet_id = i;  // Direct cluster->meshlet mapping
-                } else {
-                    ref.meshlet_id = 0;  // Fallback to first meshlet
-                }
-
-                out_cluster_refs.push_back(ref);
-            }
+            AppendClusterRefs(out_cluster_refs, instance, *resource);
         } else {
             if (requireComplete) ++out_pending_geometry_count;
             instance.cluster_count = 0;

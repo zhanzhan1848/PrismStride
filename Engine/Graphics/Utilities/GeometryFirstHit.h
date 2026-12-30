@@ -16,10 +16,31 @@ struct MeshBLAS {
 };
 // Reject malformed/nonfinite geometry before calling the existing CPU builder.
 std::shared_ptr<const MeshBLAS> BuildMeshBLAS(const rhi::RHIMeshAsset& mesh);
+// A synchronous range runner lets offline callers refit without a job pool.
+using PoseParallelFor = void (*)(u32, const std::function<void(u32)>&);
 // Preserve primitive IDs and the bind mesh's packed topology. Positions
 // are in mesh space, with three tightly packed floats per vertex.
 std::shared_ptr<const MeshBLAS> RefitMeshPose(const MeshBLAS& bind, const rhi::RHIMeshAsset& asset,
-                                             std::span<const f32> positions);
+                                             std::span<const f32> positions, PoseParallelFor run = nullptr);
+
+// Owned by one animated instance. Published poses remain read-only until
+// every consumer has released them. Both slots share the same bind topology.
+class MeshPoseRefitter {
+public:
+    explicit MeshPoseRefitter(std::shared_ptr<const MeshBLAS> bind) : bind_(std::move(bind)) {}
+    // Optional exact input to CPU skinning. Only supply this for a fixed
+    // bind asset and skeleton. Arbitrary position streams always hash in full.
+    std::shared_ptr<const MeshBLAS> Refit(const rhi::RHIMeshAsset& asset,
+                                         std::span<const f32> positions, PoseParallelFor run = nullptr,
+                                         std::span<const f32> skinMatrices = {});
+private:
+    std::shared_ptr<const MeshBLAS> bind_;
+    std::shared_ptr<MeshBLAS> slots_[2];
+    struct PoseDigest { std::vector<f32> matrices; u64 digest; };
+    std::vector<PoseDigest> recent_;
+    size_t next_{};
+};
+
 struct InstanceInput {
     std::shared_ptr<const MeshBLAS> mesh;
     math::m4x4 world;
@@ -43,8 +64,14 @@ struct SceneBVH {
     // identities and input order match. Full builds remain the reference.
     bool BuildMoving(std::span<const InstanceInput> inputs, bool& reusedMeshes, bool allowRefit = false);
     u32 RefittedLeaves() const { return refitted_leaves_; }
+    u32 SingleRefittedLeaf() const {
+        return refitted_leaves_ == 1 ? leaves_[unchanged_prefix_].node : ~0u;
+    }
     // In input order. A new layout invalidates the complete prefix.
     u32 UnchangedPrefix() const { return unchanged_prefix_; }
+    // Immutable prefix common to the current and immediately preceding layouts.
+    struct PackedPrefix { u32 nodes{}, triangles{}; };
+    PackedPrefix RetainedMeshes() const { return retained_meshes_; }
     struct PoseRange {
         u32 root, nodes, first, triangles;
         u64 digest;
@@ -57,6 +84,7 @@ private:
         u32 pose_range{~0u};
     };
     std::vector<PackedSource> sources_;
+    PackedPrefix retained_meshes_{};
     std::vector<PoseRange> pose_ranges_;
     struct MotionLeaf {
         math::m4x4 world;

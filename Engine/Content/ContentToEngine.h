@@ -96,7 +96,7 @@ namespace prism::content
     u32 get_texture_flags(id::id_type texture_id);
     std::shared_ptr<const graphics::WorldSurfaceMaterial> get_texture_cutout(id::id_type texture_id);
     graphics::rhi::ResourceHandle get_rhi_texture_handle(id::id_type id);
-    std::shared_ptr<const graphics::ray_geometry::MeshBLAS> get_rhi_mesh_blas(id::id_type id);
+    std::shared_ptr<const graphics::ray_geometry::MeshBLAS> get_rhi_mesh_blas(id::id_type id, bool renderSah = false);
     // Keeps the immutable CPU data alive independently of the registry slot.
     std::shared_ptr<const graphics::rhi::RHIMeshAsset> acquire_rhi_mesh_asset(id::id_type id);
     bool get_rhi_mesh_asset(id::id_type id, graphics::rhi::RHIMeshAsset& asset);

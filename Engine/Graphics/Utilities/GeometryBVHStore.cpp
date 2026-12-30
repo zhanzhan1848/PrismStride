@@ -378,7 +378,12 @@ u64 SceneSourceDigest(std::span<const InstanceInput> inputs, std::span<u64> pref
 bool SaveSceneBVH(const std::filesystem::path& path,const SceneBVH& scene,u64 digest){return write(path,scene,digest,2);}
 bool LoadSceneBVH(const std::filesystem::path& path,u64 digest,SceneBVH& scene){return read(path,digest,2,scene);}
 bool LoadOrBuildSceneBVH(std::span<const InstanceInput> inputs,const std::filesystem::path& dir,SceneBVH& scene,bool* loaded,bool* persisted){
-    if(loaded)*loaded=false;if(persisted)*persisted=false;u64 digest=SceneSourceDigest(inputs);auto path=name(dir,digest,".tlas");
+    if(loaded)*loaded=false;
+    if(persisted)*persisted=false;
+    const u64 digest=SceneSourceDigest(inputs);
+    // The old fast-math build could round TLAS boxes inwards for the same
+    // source digest. Keep explicit offline files and mesh BLAS independent.
+    const auto path=name(dir,digest,".bounds2.tlas");
     if(digest && LoadSceneBVH(path,digest,scene)){if(loaded)*loaded=true;if(persisted)*persisted=true;return true;}
     if(!scene.Build(inputs))return false;if(digest){bool saved=SaveSceneBVH(path,scene,digest);if(persisted)*persisted=saved;}return true;
 }

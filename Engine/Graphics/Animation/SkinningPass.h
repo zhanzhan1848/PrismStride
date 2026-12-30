@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CommonHeaders.h"
+#include <functional>
 #include "Graphics/RHI/Core/RHITypes.h"
 
 // character-animation S1：统一 RHI Compute Skinning Pass（Metal 优先）。
@@ -61,6 +62,13 @@ namespace prism::graphics::animation
 	// 提交并等待完成。失败（参数无效/资源创建失败/提交失败）记 stderr 日志
 	// 并返回 false。
 	[[nodiscard]] bool dispatch_skinning(rhi::RHIDeviceBase* device, const SkinningDispatchInputs& inputs);
+
+	// Run CPU-only graph preparation once, between the first merged submit and
+	// its fence wait (or after update if there was no submit). Both callbacks
+	// execute synchronously on the caller's thread. Preparation must not read
+	// the skinned vertices or dispatch more skinning.
+	[[nodiscard]] bool overlap_merged_skinning(rhi::RHIDeviceBase* device, const std::function<void()>& update,
+		const std::function<bool()>& prepare);
 
 	// 释放该设备缓存的 skinning 管线/布局/计数缓冲。device Shutdown 前调用；
 	// 同一设备随后再 dispatch_skinning 会自动重建缓存。

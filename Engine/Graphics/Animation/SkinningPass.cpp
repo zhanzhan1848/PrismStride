@@ -3,6 +3,7 @@
 #include "Graphics/RHI/Core/RHIDevice.h"
 #include "Graphics/RHI/Core/RHICommand.h"
 #include "Graphics/Utilities/CommandGpuTiming.h"
+#include "Graphics/Utilities/CPUStallAudit.h"
 #include "Graphics/Utils/ShaderRegistry.h"
 #include "Animation/AnimationAssets.h"
 #include "Engine/Common/CoreLogStream.h"
@@ -136,6 +137,7 @@ kernel void skinVerticesKernel(
 		// ---- 每设备管线缓存（shader/layout/pipeline + 计数 UBO）----
 		struct SkinPipelineCache
 		{
+			CommandGpuTiming timing;
 			ShaderHandle					shader{ handles::INVALID_SHADER };
 			DescriptorSetLayoutHandle		setLayout{ handles::INVALID_DESCRIPTOR_SET_LAYOUT };
 			PipelineLayoutHandle			pipelineLayout{ handles::INVALID_PIPELINE_LAYOUT };
@@ -163,6 +165,7 @@ kernel void skinVerticesKernel(
 
 		void destroy_cache(RHIDeviceBase* device, SkinPipelineCache& cache)
 		{
+			cache.timing.Shutdown(*device);
 			if (cache.pipeline != handles::INVALID_PIPELINE) device->DestroyPipeline(cache.pipeline);
 			if (cache.pipelineLayout != handles::INVALID_PIPELINE_LAYOUT) device->DestroyPipelineLayout(cache.pipelineLayout);
 			if (cache.setLayout != handles::INVALID_DESCRIPTOR_SET_LAYOUT) device->DestroyDescriptorSetLayout(cache.setLayout);
@@ -268,9 +271,40 @@ kernel void skinVerticesKernel(
 			caches[device] = cache;
 			return &caches[device];
 		}
+
+		// The merged mesh loop owns the dispatch. Only expose the callback to
+		// this synchronous call chain, never to another device or render thread.
+		struct MergedPreparation;
+		thread_local MergedPreparation* pendingPreparation = nullptr;
+		struct MergedPreparation
+		{
+			RHIDeviceBase* device;
+			const std::function<bool()>& prepare;
+			bool prepared = false;
+			bool ok = true;
+			void Run() {
+				if (!prepared && ok) {
+					prepared = true;
+					ok = prepare();
+				}
+			}
+			MergedPreparation* previous = pendingPreparation;
+			~MergedPreparation() { pendingPreparation = previous; }
+		};
 	} // anonymous namespace
 
-	bool dispatch_skinning(RHIDeviceBase* device, const SkinningDispatchInputs& inputs)
+	bool overlap_merged_skinning(RHIDeviceBase* device, const std::function<void()>& update,
+		const std::function<bool()>& prepare)
+	{
+		MergedPreparation scope{device, prepare};
+		pendingPreparation = &scope;
+		update();
+		scope.Run();
+		return scope.ok;
+	}
+
+	static bool dispatch_skinning_impl(RHIDeviceBase* device, const SkinningDispatchInputs& inputs,
+		MergedPreparation* work)
 	{
 		if (!device || !device->IsValid())
 		{
@@ -352,7 +386,8 @@ kernel void skinVerticesKernel(
 
 		RHICommandBuffer* c{ GetCommandBuffer(cmd) };
 		bool ok{ c != nullptr };
-		if (ok) ok = c->Reset() && c->Begin();
+		const bool timed = CommandGpuTiming::WholeFrameRequested() && device->GetPlatform() == RHIPlatform::Vulkan;
+		if (ok) ok = c->Reset() && (timed ? cache->timing.BeginCommand(*device, *c) : c->Begin());
 		if (ok)
 		{
 			ResourceBarrier outputs[2]{};
@@ -375,10 +410,14 @@ kernel void skinVerticesKernel(
 				output.afterState = ResourceState::General;
 			}
 			c->InsertBarrier(outputs, 2);
-			ok = c->End() && c->Submit(0) && c->WaitForCompletion();
-			// Report this independent submission. Only Metal supplies native
-			// command timestamps without allocating queries on this path.
-			if (ok) CommandGpuTiming{}.AfterWait(*device, *c, cmd, "skin");
+			ok = c->End() && c->Submit(0);
+			if (ok) {
+				if (work) work->Run();
+				cpu_stall_audit::Scope wait("skin.wait_completion");
+				ok = c->WaitForCompletion();
+			}
+			// The per-device query pair is reusable after this existing synchronous wait.
+			if (ok) cache->timing.AfterWait(*device, *c, cmd, "skin");
 		}
 
 		device->DestroyCommandBuffer(cmd);
@@ -387,6 +426,17 @@ kernel void skinVerticesKernel(
 		{
 			PRIMAL_LOG_STREAM(Error, "Engine") << "[SkinningPass] compute dispatch failed" << std::endl;
 		}
+		return ok;
+	}
+
+	bool dispatch_skinning(RHIDeviceBase* device, const SkinningDispatchInputs& inputs)
+	{
+		auto* work = pendingPreparation;
+		if (inputs.first_merged_vertex == u32_invalid_id || !work || work->device != device)
+			return dispatch_skinning_impl(device, inputs, nullptr);
+		if (!work->ok) return false;
+		const bool ok = dispatch_skinning_impl(device, inputs, work);
+		if (!ok) work->ok = false;
 		return ok;
 	}
 

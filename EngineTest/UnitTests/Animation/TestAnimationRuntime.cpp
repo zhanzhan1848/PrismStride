@@ -267,14 +267,29 @@ int main()
         auto behind = fixed;
         math::set_elem(behind, 3, 2, 5);
         SceneBVH moving;
+        MeshPoseRefitter refitter(bind);
+        std::shared_ptr<const MeshBLAS> previous;
+        std::weak_ptr<const MeshBLAS> firstSlot;
         std::vector<f32> skinned(kVertexCount * 3);
 		for (double t : { 0.0, 0.5, 1.0, 1.5, 2.0 })
 		{
 			evaluate_skinning_matrices(skeleton, clips[0], (f32)t, matrices.data());
 			skin_vertices_cpu(skeleton, skeleton.skin.data(), kPositions, kVertexCount,
                 matrices.data(), skinned.data(), nullptr);
-            const auto posed = RefitMeshPose(*bind, bar, skinned);
+            const auto posed = refitter.Refit(bar, skinned, nullptr, matrices);
             REQUIRE_CONT(posed);
+            CHECK(posed->geometry_digest == graphics::rhi::card_surface_identity::Hash(
+                      skinned.data(), skinned.size() * sizeof(f32), bind->geometry_digest),
+                  "looping pose keeps the full position digest");
+            CHECK(posed != previous, "the published pose stays immutable");
+            if (t == 0) firstSlot = posed;
+            if (t == 0.5) {
+                const auto extra = refitter.Refit(bar, skinned);
+                CHECK(extra && extra != posed && extra != previous, "two retained poses stay private");
+            }
+            if (t == 1) CHECK(!firstSlot.owner_before(posed) && !posed.owner_before(firstSlot),
+                              "retired pose storage reused");
+            previous = posed;
             InstanceInput instances[]{{bind, behind, 10}, {posed, fixed, 11, bind}, {bind, behind, 12}};
             bool reused{};
             REQUIRE_CONT(moving.BuildMoving(instances, reused, true));

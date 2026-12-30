@@ -18,7 +18,7 @@ namespace prism::graphics {
 inline bool BuildWorldSurfaceGeometry(const RenderSceneSnapshot& scene,
                                       const std::unordered_map<id::id_type, std::vector<id::id_type>>& meshParts,
                                       std::vector<u32>& words) {
-    const auto& instances = scene.GetInstanceData();
+    const auto& instances = scene.ActiveInstances();
     constexpr size_t maxWords = (128ull << 20) / sizeof(u32);
     if (instances.size() > (maxWords - 4) / 4) return false;
     words.assign(4 + 4 * instances.size(), 0);

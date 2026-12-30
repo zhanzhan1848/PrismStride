@@ -13,11 +13,13 @@
 #include "Graphics/RHI/Core/RHIMeshAsset.h"
 #include "Graphics/Utilities/GeometryFirstHit.h"
 #include "Graphics/Utilities/GeometryBVHStore.h"
+#include "Graphics/Utilities/ExperimentalSAHMesh.h"
 #include "Graphics/RHI/Core/RHIGpuMesh.h"
 #include "Engine/Common/CoreLogStream.h"
 #ifdef __APPLE__
 #if defined(__APPLE__)
 #include "Graphics/RHI/Platforms/Metal/MetalDevice.h"
+#include "Graphics/Utilities/CommandGpuTiming.h"
 #include "Graphics/RHI/Platforms/Metal/MetalTexture.h"
 #endif
 #endif
@@ -158,6 +160,7 @@ namespace prism::content
 		struct MeshEntry {
             std::shared_ptr<const graphics::rhi::RHIMeshAsset> asset;
             std::shared_ptr<const graphics::ray_geometry::MeshBLAS> blas;
+            std::shared_ptr<const graphics::ray_geometry::MeshBLAS> render_blas{};
         };
         utl::free_list<MeshEntry> rhi_mesh_assets;
 
@@ -1054,6 +1057,7 @@ namespace prism::content
                                               );
                                               
                                               blitEncoder->endEncoding();
+                                              graphics::CommandGpuTiming::NextMetalTicket();
                                               cmdBuffer->commit();
                                               // std::cout << "Waiting for completion..." << std::endl;
                                               cmdBuffer->waitUntilCompleted();
@@ -1487,8 +1491,24 @@ namespace prism::content
         return graphics::rhi::handles::INVALID_RESOURCE;
     }
 
-    std::shared_ptr<const graphics::ray_geometry::MeshBLAS> get_rhi_mesh_blas(id::id_type id)
+    std::shared_ptr<const graphics::ray_geometry::MeshBLAS> get_rhi_mesh_blas(id::id_type id, bool renderSah)
     {
+        if (renderSah) {
+            // Cooking, collision and the disk cache use the original primitive
+            // order. Only reuse a render layout for that exact live mesh.
+            auto bind = get_rhi_mesh_blas(id);
+            if (!bind) return {};
+            std::unique_lock lock{rhi_mesh_mutex};
+            if (!rhi_mesh_assets.is_valid(id) || rhi_mesh_assets[id].blas != bind) return {};
+            if (auto ready = rhi_mesh_assets[id].render_blas) return ready;
+            lock.unlock();
+            auto packed = graphics::ray_geometry::BuildExperimentalSAHMesh(*bind);
+            lock.lock();
+            if (!rhi_mesh_assets.is_valid(id) || rhi_mesh_assets[id].blas != bind) return {};
+            auto& published = rhi_mesh_assets[id].render_blas;
+            if (!published) published = packed ? std::move(packed) : std::move(bind);
+            return published;
+        }
         std::unique_lock lock{rhi_mesh_mutex};
         if (!rhi_mesh_assets.is_valid(id)) return {};
         if (auto ready = rhi_mesh_assets[id].blas) return ready;

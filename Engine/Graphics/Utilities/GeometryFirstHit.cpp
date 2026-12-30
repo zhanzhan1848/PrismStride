@@ -1,5 +1,6 @@
 #include "GeometryFirstHit.h"
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <limits>
@@ -28,39 +29,38 @@ std::shared_ptr<const MeshBLAS> BuildMeshBLAS(const rhi::RHIMeshAsset& m) {
         if (!finite(t.e1[k])||!finite(t.e2[k])) return {};
     return result;
 }
-std::shared_ptr<const MeshBLAS> RefitMeshPose(const MeshBLAS& bind, const rhi::RHIMeshAsset& asset,
-                                            std::span<const f32> positions) {
+static std::shared_ptr<const MeshBLAS> RefitPose(const MeshBLAS& bind, const rhi::RHIMeshAsset& asset,
+                                                 std::span<const f32> positions, PoseParallelFor run,
+                                                 std::shared_ptr<MeshBLAS>& mesh, u64 knownDigest = 0) {
     if (positions.size() != 3ull * asset.num_vertices || bind.triangles.size() * 3 != asset.num_indices ||
         (asset.index_size != 2 && asset.index_size != 4) ||
         asset.index_buffer.size() != u64(asset.num_indices) * asset.index_size) return {};
-    auto mesh = std::make_shared<MeshBLAS>(bind);
-    mesh->geometry_digest = rhi::card_surface_identity::Hash(positions.data(), positions.size_bytes(),
-                                                            bind.geometry_digest);
-    // The builder emits parents before both children. A reverse walk can
-    // therefore recompute every bound without repartitioning the triangles.
-    for (size_t n = mesh->nodes.size(); n-- > 0;) {
+    // Links, primitive IDs and padding stay immutable. Each refit overwrites
+    // every triangle, all leaf and parent bounds, and the position digest.
+    if (!mesh) mesh = std::make_shared<MeshBLAS>(bind);
+    const auto refitLeaf = [&](size_t n) -> bool {
         auto& node = mesh->nodes[n];
         const auto& link = node.links;
-        if (!link[3]) {
-            const auto& a = mesh->nodes[link[0]];
-            const auto& b = mesh->nodes[link[1]];
-            for (u32 axis = 0; axis < 3; ++axis) {
-                node.lo[axis] = std::min(a.lo[axis], b.lo[axis]);
-                node.hi[axis] = std::max(a.hi[axis], b.hi[axis]);
-            }
-            continue;
-        }
+        if (!link[3]) return true;
         for (u32 t = 0; t < link[3]; ++t) {
             auto& tri = mesh->triangles[link[2] + t];
             const auto primitive = std::bit_cast<u32>(tri.a[3]);
             if (primitive >= bind.triangles.size()) return {};
+            // The index stream is byte packed. Decode a complete triangle
+            // with fixed-size, unaligned-safe loads for either supported width.
+            const auto* indices = asset.index_buffer.data() + size_t(primitive) * 3 * asset.index_size;
+            u32 index[3];
+            if (asset.index_size == 4) {
+                std::memcpy(index, indices, sizeof(index));
+            } else {
+                u16 narrow[3];
+                std::memcpy(narrow, indices, sizeof(narrow));
+                for (u32 v = 0; v < 3; ++v) index[v] = narrow[v];
+            }
             const f32* vertex[3];
             for (u32 v = 0; v < 3; ++v) {
-                u32 index = 0;
-                const auto offset = (size_t(primitive) * 3 + v) * asset.index_size;
-                std::memcpy(&index, asset.index_buffer.data() + offset, asset.index_size);
-                if (index >= asset.num_vertices) return {};
-                vertex[v] = positions.data() + 3ull * index;
+                if (index[v] >= asset.num_vertices) return {};
+                vertex[v] = positions.data() + 3ull * index[v];
             }
             for (u32 k = 0; k < 3; ++k) {
                 const f32 a = vertex[0][k], b = vertex[1][k], c = vertex[2][k];
@@ -72,8 +72,78 @@ std::shared_ptr<const MeshBLAS> RefitMeshPose(const MeshBLAS& bind, const rhi::R
                 node.hi[k] = std::max({t ? node.hi[k] : a, a, b, c});
             }
         }
+        return true;
+    };
+    // Leaves own disjoint triangle spans. Hash the original byte stream in
+    // one task so the identity does not depend on worker count or ordering.
+    constexpr u32 block = 4096;
+    std::atomic<bool> valid{true};
+    const auto update = [&](u32 i) {
+        if (i == 0) {
+            mesh->geometry_digest = knownDigest ? knownDigest :
+                rhi::card_surface_identity::Hash(positions.data(), positions.size_bytes(), bind.geometry_digest);
+            return;
+        }
+        const size_t first = size_t(i - 1) * block;
+        const size_t end = std::min<size_t>(first + block, mesh->nodes.size());
+        for (size_t n = first; n < end; ++n) {
+            if (!refitLeaf(n)) { valid.store(false, std::memory_order_relaxed); return; }
+        }
+    };
+    const u32 count = 1 + static_cast<u32>((mesh->nodes.size() + block - 1) / block);
+    if (run) run(count, update);
+    else for (u32 i = 0; i < count; ++i) update(i);
+    if (!valid.load(std::memory_order_relaxed)) return {};
+    // The builder emits each parent before both children.
+    for (size_t n = mesh->nodes.size(); n-- > 0;) {
+        auto& node = mesh->nodes[n];
+        if (node.links[3]) continue;
+        const auto& a = mesh->nodes[node.links[0]];
+        const auto& b = mesh->nodes[node.links[1]];
+        for (u32 axis = 0; axis < 3; ++axis) {
+            node.lo[axis] = std::min(a.lo[axis], b.lo[axis]);
+            node.hi[axis] = std::max(a.hi[axis], b.hi[axis]);
+        }
     }
     return mesh;
+}
+
+std::shared_ptr<const MeshBLAS> RefitMeshPose(const MeshBLAS& bind, const rhi::RHIMeshAsset& asset,
+                                             std::span<const f32> positions, PoseParallelFor run) {
+    std::shared_ptr<MeshBLAS> mesh;
+    return RefitPose(bind, asset, positions, run, mesh);
+}
+
+std::shared_ptr<const MeshBLAS> MeshPoseRefitter::Refit(const rhi::RHIMeshAsset& asset,
+                                                       std::span<const f32> positions, PoseParallelFor run,
+                                                       std::span<const f32> skinMatrices) {
+    // Only memoize the serial position digest. Keep refreshing every triangle
+    // and bound, even on a looping animation. No additional BLAS is retained.
+    u64 knownDigest = 0;
+    if (!skinMatrices.empty()) {
+        for (const auto& entry : recent_) {
+            if (entry.matrices.size() == skinMatrices.size() &&
+                std::memcmp(entry.matrices.data(), skinMatrices.data(), skinMatrices.size_bytes()) == 0) {
+                knownDigest = entry.digest;
+                break;
+            }
+        }
+    }
+    for (auto& slot : slots_) {
+        if (slot.use_count() > 1) continue;
+        auto result = RefitPose(*bind_, asset, positions, run, slot, knownDigest);
+        if (result && !knownDigest && !skinMatrices.empty()) {
+            constexpr size_t history = 32;
+            if (recent_.size() < history) recent_.emplace_back();
+            auto& entry = recent_[next_];
+            entry.matrices.assign(skinMatrices.begin(), skinMatrices.end());
+            entry.digest = result->geometry_digest;
+            next_ = (next_ + 1) % history;
+        }
+        return result;
+    }
+    // A reader retained both previous poses. Leave them intact.
+    return RefitMeshPose(*bind_, asset, positions, run);
 }
 
 bool SceneBVH::Build(std::span<const InstanceInput> inputs) {
@@ -117,39 +187,59 @@ bool SceneBVH::BuildInternal(std::span<const InstanceInput> inputs, bool* reused
         });
     const bool refit = allowRefit && reuse && !leaves_.empty();
     unchanged_prefix_ = refit ? static_cast<u32>(inputs.size()) : 0;
-    if (!reuse) {
-        *this = {};
-        if (reusedMeshes) sources_.reserve(inputs.size());
-    } else if (!refit) {
-        top.clear();
-        instances.clear();
-        leaves_.clear();
-        parents_.clear();
-    }
     struct Entry { Node bounds; Instance instance; u32 source; };
     std::vector<Entry> entries;
     if (!refit) entries.reserve(inputs.size());
     std::unordered_map<const MeshBLAS*,u32> roots;
+    size_t keptSources = 0;
     if (!reuse) {
-        // Assign offsets in input order. Repeated instances share one packed BLAS.
+        // A spawned or expired mesh changes the TLAS, but need not displace
+        // the earlier immutable BLAS. Keep only a verified, contiguous prefix.
         u64 nodes = 0, tris = 0;
-        for (const auto& in : inputs) {
-            if (!in.mesh || in.mesh->nodes.empty() || in.mesh->triangles.empty()) return false;
-            if (!roots.emplace(in.mesh.get(), u32(nodes)).second) {
-                if (in.bind_mesh) return false; // Each pose needs a private range.
-                continue;
+        bool retaining = allowRefit && reusedMeshes;
+        PackedPrefix packed{};
+        size_t keptPoses = 0;
+        retained_meshes_ = {};
+        for (size_t i = 0; i < inputs.size(); ++i) {
+            const auto& in = inputs[i];
+            if (!in.mesh || in.mesh->nodes.empty() || in.mesh->triangles.empty()) { *this = {}; return false; }
+            const auto [root, first] = roots.emplace(in.mesh.get(), u32(nodes));
+            if (first) {
+                nodes += in.mesh->nodes.size();
+                tris += in.mesh->triangles.size();
+                if (nodes > std::numeric_limits<u32>::max() || tris > std::numeric_limits<u32>::max()) {
+                    *this = {};
+                    return false;
+                }
+            } else if (in.bind_mesh) {
+                *this = {};
+                return false; // Each pose needs a private range.
             }
-            nodes += in.mesh->nodes.size();
-            tris += in.mesh->triangles.size();
-            if (nodes > std::numeric_limits<u32>::max() || tris > std::numeric_limits<u32>::max()) return false;
+            retaining = retaining && i < sources_.size() && sources_[i].root == root->second &&
+                sources_[i].instance == in.instance_id && (sources_[i].pose_range != ~0u) == bool(in.bind_mesh) &&
+                sources_[i].mesh.lock() == (in.bind_mesh ? in.bind_mesh : in.mesh);
+            if (!retaining) continue;
+            // Pose links are already rebased. Update its bounds/triangles in
+            // place below, but only the immutable prefix can skip GPU upload.
+            if (in.bind_mesh) ++keptPoses;
+            packed = {u32(nodes), u32(tris)};
+            if (!keptPoses) retained_meshes_ = packed;
+            ++keptSources;
         }
-        bottom.reserve(nodes);
-        triangles.reserve(tris);
+        sources_.resize(keptSources);
+        pose_ranges_.resize(keptPoses);
+        if (reusedMeshes) sources_.reserve(inputs.size());
+        bottom.resize(packed.nodes);
+        triangles.resize(packed.triangles);
+        // Leave one small allocation block for transient geometry in moving scenes.
+        if (bottom.capacity() < nodes) bottom.reserve(nodes + (allowRefit ? 65536 / sizeof(Node) : 0));
+        if (triangles.capacity() < tris) triangles.reserve(tris + (allowRefit ? 65536 / sizeof(Triangle) : 0));
     }
     for (u32 i = 0; i < inputs.size(); ++i) {
         const auto& in = inputs[i];
         bool posed = false;
-        if (reuse && in.bind_mesh) {
+        const bool keepLayout = reuse || i < keptSources;
+        if (keepLayout && in.bind_mesh) {
             auto& range = pose_ranges_[sources_[i].pose_range];
             if (in.mesh->nodes.size() != range.nodes || in.mesh->triangles.size() != range.triangles) {
                 *this = {};
@@ -169,7 +259,16 @@ bool SceneBVH::BuildInternal(std::span<const InstanceInput> inputs, bool* reused
                 posed = true;
             }
         }
-        if (refit && !posed && std::memcmp(&leaves_[i].world, &in.world, sizeof(in.world)) == 0) continue;
+        // When only the suffix changes, the old TLAS still holds the current
+        // world bounds and inverse of every unchanged owner. Reuse those
+        // records without paging in the root of every immutable mesh again.
+        if (allowRefit && keepLayout && !posed && i < leaves_.size() &&
+            std::memcmp(&leaves_[i].world, &in.world, sizeof(in.world)) == 0) {
+            if (refit) continue;
+            const auto& leaf = top[leaves_[i].node];
+            entries.push_back({leaf, instances[leaf.links[2]], i});
+            continue;
+        }
         double w[3][4];
         for(u32 r=0;r<3;++r) for(u32 c=0;c<4;++c) {
             const float v=math::elem(in.world,c,r);
@@ -199,9 +298,16 @@ bool SceneBVH::BuildInternal(std::span<const InstanceInput> inputs, bool* reused
                 double x=w[r][c]*bound.lo[c],y=w[r][c]*bound.hi[c];
                 lo+=std::min(x,y); hi+=std::max(x,y);
             }
-            e.bounds.lo[r]=std::nextafter(float(lo),-std::numeric_limits<float>::infinity());
-            e.bounds.hi[r]=std::nextafter(float(hi),std::numeric_limits<float>::infinity());
-            if(!finite(e.bounds.lo[r])||!finite(e.bounds.hi[r])) { *this={}; return false; }
+            // The release build assumes finite operands. An infinite target for
+            // nextafter can become an undefined argument under -ffast-math.
+            constexpr float limit = std::numeric_limits<float>::max();
+            const float lower = float(lo), upper = float(hi);
+            if (!finite(lower) || !finite(upper) || lower == -limit || upper == limit) {
+                *this = {};
+                return false;
+            }
+            e.bounds.lo[r] = std::nextafter(lower, -limit);
+            e.bounds.hi[r] = std::nextafter(upper, limit);
         }
         if (refit) {
             unchanged_prefix_ = std::min(unchanged_prefix_, i);
@@ -216,7 +322,7 @@ bool SceneBVH::BuildInternal(std::span<const InstanceInput> inputs, bool* reused
             continue;
         }
         e.source = i;
-        if (reuse) {
+        if (keepLayout) {
             e.instance.root = sources_[i].root;
         } else {
             const u32 base = roots.at(in.mesh.get());
@@ -245,6 +351,10 @@ bool SceneBVH::BuildInternal(std::span<const InstanceInput> inputs, bool* reused
     }
     if (reusedMeshes) *reusedMeshes = reuse;
     if (refit) return true;
+    top.clear();
+    instances.clear();
+    leaves_.clear();
+    parents_.clear();
     if (allowRefit) {
         leaves_.resize(inputs.size());
         parents_.resize(2 * inputs.size() - 1);

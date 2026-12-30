@@ -1,6 +1,7 @@
 """Build the Vulkan Player's world-light shader bundle from engine sources."""
 from pathlib import Path
 import argparse
+import re
 import subprocess
 import sys
 
@@ -101,6 +102,24 @@ fn raster_projection(matrix: mat4x4<f32>, jitter: vec2<f32>) -> mat4x4<f32> {
     return source.replace(old, '    } else if (mat.albedo_texture_idx != 0xFFFFFFFFu) {\n        // Bad idx → RED')
 
 
+def shaded_fragment(source):
+    """Keep the shaded VS/FS pair free of meshlet debug interpolants."""
+    start = source.index('    // === Debug visualization override ===')
+    source = source[:start] + source[source.index('    return out;', start):]
+    for a, b in (('    // Object-space normal captured BEFORE', '    // World-space position for'),
+                 ('    // Capture object-space normal BEFORE', '    var world_normal = normalize(')):
+        start = source.index(a)
+        source = source[:start] + source[source.index(b, start):]
+    for location, name in ((5, 'meshlet_id'), (6, 'triangle_id'), (7, 'mesh_id')):
+        field = f'    @location({location}) @interpolate(flat) {name}: u32,\n'
+        source = replace_once(source, field, '')
+    source, count = re.subn(r'^ +out\.(meshlet_id|triangle_id|mesh_id|object_normal) = [^;]+;\n',
+                            '', source, flags=re.M)
+    if count != 7 or 'uniforms.debug_mode' in source:
+        raise ValueError('Unexpected Player debug varyings')
+    return source
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('destination', type=Path)
@@ -118,6 +137,11 @@ def main():
     wgsl.write_text(base, encoding='utf-8')
     surface = out / 'Nanite/GPUDrivenDrawWorldSurface.frag.wgsl'
     surface.write_text(surface_fragment(base), encoding='utf-8')
+    shaded = out / 'Nanite/GPUDrivenDrawWorldShaded.frag.wgsl'
+    shaded_surface = out / 'Nanite/GPUDrivenDrawWorldSurfaceShaded.frag.wgsl'
+    normal_view = shaded_fragment(base)
+    shaded.write_text(normal_view, encoding='utf-8')
+    shaded_surface.write_text(surface_fragment(normal_view), encoding='utf-8')
     masked = out / 'Nanite/ShadowDepthMasked.wgsl'
     shadow = (ROOT / 'Engine/Graphics/Dawn/shaders/Nanite/ShadowDepth.wgsl').read_text(encoding='utf-8')
     masked.write_text(masked_shadow(shadow), encoding='utf-8')
@@ -129,6 +153,8 @@ def main():
     nanite = ROOT / 'Engine/Graphics/Dawn/shaders/Nanite'
     for source, name in ((wgsl, 'GPUDrivenDrawWorld.frag.spv'),
                          (surface, 'GPUDrivenDrawWorldSurface.frag.spv'),
+                         (shaded, 'GPUDrivenDrawWorldShaded.frag.spv'),
+                         (shaded_surface, 'GPUDrivenDrawWorldSurfaceShaded.frag.spv'),
                          (VK / 'Nanite/EditorTextureCopy.wgsl', 'EditorTextureCopy.spv'),
                          (nanite / 'GPUCullingPipeline.wgsl', 'GPUCullingPipeline.spv'),
                          (nanite / 'GlobalSDFVoxelization.wgsl', 'GlobalSDFVoxelization.spv')):

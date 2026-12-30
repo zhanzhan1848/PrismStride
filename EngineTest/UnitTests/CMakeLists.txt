@@ -401,6 +401,9 @@ endif()
 add_test(NAME UnitMeshletSynthesis COMMAND UnitMeshletSynthesis)
 set_target_properties(UnitMeshletSynthesis PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests)
 
+add_executable(UnitGlobalSDFMotion TestGlobalSDFMotion.cpp)
+add_test(NAME UnitGlobalSDFMotion COMMAND UnitGlobalSDFMotion)
+
 add_executable(UnitOfflineSDFInput Nanite/TestOfflineSDFInput.cpp)
 target_include_directories(UnitOfflineSDFInput PRIVATE
     ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)

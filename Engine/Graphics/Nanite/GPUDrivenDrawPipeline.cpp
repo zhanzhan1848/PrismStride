@@ -355,7 +355,8 @@ void GPUDrivenDrawPipeline::DestroyPipelineResources() {
 
     // The solid, wireframe and WorldSurface PSOs share a single draw layout.
     // DestroyPipeline also unregisters shader dependencies on Vulkan and Metal.
-    for (auto* pipeline : {&surface_pipeline_, &draw_pipeline_wireframe_, &draw_pipeline_,
+    for (auto* pipeline : {&shaded_surface_pipeline_, &shaded_pipeline_,
+                           &surface_pipeline_, &draw_pipeline_wireframe_, &draw_pipeline_,
                            &visibility_mask_pipeline_, &visibility_pipeline_, &binning_pipeline_, &resolve_pipeline_}) {
         if (*pipeline != handles::INVALID_PIPELINE) device_->DestroyPipeline(*pipeline);
         *pipeline = handles::INVALID_PIPELINE;
@@ -371,6 +372,7 @@ void GPUDrivenDrawPipeline::DestroyPipelineResources() {
         *layout = handles::INVALID_DESCRIPTOR_SET_LAYOUT;
     }
     for (auto* shader : {&surface_base_pipeline_.vertexShader, &surface_base_pipeline_.pixelShader,
+                         &shaded_vs_, &shaded_fs_, &shaded_surface_fs_,
                          &surface_fs_, &visibility_vs_, &visibility_fs_, &visibility_mask_vs_, &visibility_mask_fs_,
                          &binning_shader_, &resolve_shader_}) {
         if (*shader != handles::INVALID_SHADER) device_->DestroyShader(*shader);
@@ -1213,6 +1215,46 @@ u32 GPUDrivenDrawPipeline::AppendEditorMaterial(u32 albedo, u32 normal, u32 orm,
     return id;
 }
 
+// Optional Vulkan Player PSOs. Keep both original stages intact for debug,
+// older packs and any failure. The four- and five-target variants share a VS.
+void GPUDrivenDrawPipeline::TryCreateShadedRaster(const rhi::GraphicsPipelineDesc& base, bool surface) {
+    using namespace rhi;
+    if (device_->GetPlatform() != RHIPlatform::Vulkan || !visibility_config_.player_world_materials ||
+        LegacyNormalSignsEnabled(device_)) return;
+    if (const char* opt = std::getenv("PRIMAL_NANITE_SHADED"); opt && *opt == '0') return;
+
+    const auto load = [&](const char* name, ShaderStage stage) {
+        const char* entry = stage == ShaderStage::Vertex ? "gpu_driven_vertex_shader" : "gpu_driven_fragment_shader";
+        // Never source optional modules from an unrelated working directory
+        // when the selected Player bundle predates this specialization.
+        if (const char* root = std::getenv("PRIMAL_SHADER_ROOT"); root && *root) {
+            const auto file = utils::ShaderRegistry::GetNaniteShaderPath(RHIPlatform::Vulkan, name);
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(std::filesystem::path(root) / file, ec))
+                return handles::INVALID_SHADER;
+        }
+        auto bytes = LoadShaderBytecode(name, entry, device_, true);
+        if (bytes.size() < 20 || bytes.size() % 4) return handles::INVALID_SHADER;
+        return device_->CreateShader(bytes.data(), bytes.size(), stage, entry);
+    };
+    if (!surface)
+        shaded_vs_ = load("GPUDrivenDrawWorldShaded.frag", ShaderStage::Vertex);
+    if (shaded_vs_ == handles::INVALID_SHADER) return;
+    auto desc = base;
+    desc.vertexShader = shaded_vs_;
+    desc.pixelShader = load(surface ? "GPUDrivenDrawWorldSurfaceShaded.frag" : "GPUDrivenDrawWorldShaded.frag",
+                            ShaderStage::Pixel);
+    if (desc.pixelShader == handles::INVALID_SHADER) return;
+    auto pipeline = device_->CreateGraphicsPipeline(desc);
+    if (pipeline == handles::INVALID_PIPELINE) {
+        device_->DestroyShader(desc.pixelShader);
+        return;
+    }
+    (surface ? shaded_surface_fs_ : shaded_fs_) = desc.pixelShader;
+    (surface ? shaded_surface_pipeline_ : shaded_pipeline_) = pipeline;
+    PRIMAL_LOG_STREAM(Info, "Render") << "[NaniteRaster] shaded PSO ready surface=" << surface;
+}
+
 bool GPUDrivenDrawPipeline::EnsureWorldSurfaceRaster() {
     using namespace rhi;
     if (surface_pipeline_ != handles::INVALID_PIPELINE) return true;
@@ -1244,6 +1286,7 @@ bool GPUDrivenDrawPipeline::EnsureWorldSurfaceRaster() {
     }
     surface_fs_=shader;
     surface_pipeline_=pipeline;
+    TryCreateShadedRaster(pso, true);
     PRIMAL_LOG_STREAM(Info,"Render") << "[WorldSurface] GBuffer emission target ready; shader=" << name;
     return true;
 }
@@ -1963,6 +2006,7 @@ bool GPUDrivenDrawPipeline::CreatePipelines() {
             // state, fill mode = lines). Failure is non-fatal — view mode 1
             // falls back to the solid pipeline.
             if (draw_pipeline_ != rhi::handles::INVALID_PIPELINE) {
+                TryCreateShadedRaster(gpuDrawPipelineDesc, false);
                 auto wireframe = gpuDrawPipelineDesc;
                 wireframe.fillMode = rhi::FillMode::Wireframe;
                 draw_pipeline_wireframe_ = device_->CreateGraphicsPipeline(wireframe);
@@ -2892,7 +2936,8 @@ bool GPUDrivenDrawPipeline::Execute(rhi::RHICommandBuffer* cmd_buffer,
                                    u32 frame_index,
                                    u32 buffer_index,
                                    NaniteStreamingManager* streaming,
-                                   u32 jitterSampleOffset) {
+                                   u32 jitterSampleOffset,
+                                   bool requireVisibility) {
     if (!initialized_) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Not initialized" << std::endl;
         return false;
@@ -2919,6 +2964,15 @@ bool GPUDrivenDrawPipeline::Execute(rhi::RHICommandBuffer* cmd_buffer,
         return false;
     }
 
+    // Both Stage3 passes clear their own depth, including world materials.
+    // Keep visibility for explicit consumers, diagnostic captures and page
+    // draw tests. No depth prepass data or visibility IDs feed Stage3.
+    const char* forceVisibility = std::getenv("PRIMAL_NANITE_FULL_VISIBILITY");
+    const bool drawVisibility = requireVisibility || render_mode_ != GPURenderMode::GBuffer ||
+        device_->GetPlatform() != rhi::RHIPlatform::Vulkan || streaming ||
+        (forceVisibility && std::strcmp(forceVisibility, "1") == 0) ||
+        (lumencompare::enabled && lumencompare::Selected("Nanite.Visibility"));
+
     // Reserve before either pass clears its targets. Each extra list is
     // produced by the same slot as the first pair, checked above.
     if (culling_results.batch_map != rhi::handles::INVALID_RESOURCE || !culling_results.additional_draws.empty()) {
@@ -2936,7 +2990,7 @@ bool GPUDrivenDrawPipeline::Execute(rhi::RHICommandBuffer* cmd_buffer,
             }
             return true;
         };
-        if (!reserveSets(frame.extra_visibility_sets, visibility_descriptor_set_layout_) ||
+        if ((drawVisibility && !reserveSets(frame.extra_visibility_sets, visibility_descriptor_set_layout_)) ||
             (render_mode_ != GPURenderMode::VisibilityBufferOnly &&
              !reserveSets(frame.extra_draw_sets, draw_descriptor_layout_))) return false;
     }
@@ -3045,21 +3099,23 @@ bool GPUDrivenDrawPipeline::Execute(rhi::RHICommandBuffer* cmd_buffer,
     // Both rasters must cover the same pixels. Stage 2 has no jitter field
     // in its constants, so apply the same clip-space shift to its projection.
     const auto jitter = RasterJitterNDC(frame_index, jitterSampleOffset);
-    const auto visibilityProjection = rhi::math::MatrixTranslation({jitter.x, jitter.y, 0.f}) * projection_matrix;
-    if (!Stage2_VisibilityBuffer(cmd_buffer, scene_snapshot, view_matrix, visibilityProjection,
-                                  culling_results, frame_index, buffer_index, meshlets, pageOwner)) {
-        PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Visibility Buffer failed" << std::endl;
-        return false;
+    if (drawVisibility) {
+        const auto visibilityProjection = rhi::math::MatrixTranslation({jitter.x, jitter.y, 0.f}) * projection_matrix;
+        if (!Stage2_VisibilityBuffer(cmd_buffer, scene_snapshot, view_matrix, visibilityProjection,
+                                      culling_results, frame_index, buffer_index, meshlets, pageOwner)) {
+            PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] Visibility Buffer failed" << std::endl;
+            return false;
+        }
+        if (!culling_results.additional_draws.empty() &&
+            results_.visibility_buffer == rhi::handles::INVALID_RESOURCE) return false;
     }
-    if (!culling_results.additional_draws.empty() &&
-        results_.visibility_buffer == rhi::handles::INVALID_RESOURCE) return false;
 
     // T4.6.5 part 39: Stage3 only runs in GBuffer (default) or Hybrid modes.
     // VisibilityBufferOnly mode skips Stage3 — downstream passes read
     // resolve_output_texture_ instead of GBuffer RTs.
     if (render_mode_ != GPURenderMode::VisibilityBufferOnly) {
         // Stage 3: GPU Draw Calls
-        if (!Stage3_GPUDrawCalls(cmd_buffer, scene_snapshot, culling_results, results_, frame_index, buffer_index,
+        if (!Stage3_GPUDrawCalls(cmd_buffer, scene_snapshot, culling_results, !drawVisibility, frame_index, buffer_index,
                                 meshlets, pageOwner, jitter)) {
             PRIMAL_LOG_STREAM(Error, "Render") << "[GPUDrivenDrawPipeline] GPU Draw Calls failed" << std::endl;
             return false;
@@ -3078,11 +3134,30 @@ bool GPUDrivenDrawPipeline::Execute(rhi::RHICommandBuffer* cmd_buffer,
         }
     }
 
-    // T4.6.5 part 23: auto-resolve. Execute() now leaves resolve_output_texture_
-    // populated; callers no longer need a separate ResolveVisibilityBuffer() call.
-    // Self-gates on INVALID handles, so this is safe even when Stage2 was skipped.
-    resolve_slot_ = buffer_index;
-    ResolveVisibilityBuffer(cmd_buffer);
+    if (drawVisibility) {
+        resolve_slot_ = buffer_index;
+        ResolveVisibilityBuffer(cmd_buffer);
+    } else {
+        // Resolve normally publishes final depth to HZB and the render graph.
+        // This path has no visibility image to transition or resolve.
+        rhi::ResourceBarrier depth{};
+        depth.resource = final_depth_texture_;
+        depth.beforeState = rhi::ResourceState::DepthStencil;
+        depth.afterState = rhi::ResourceState::ShaderResource;
+        cmd_buffer->InsertBarrier(&depth, 1);
+    }
+
+    if (const char* stats = std::getenv("PRIMAL_NANITE_RASTER_STATS"); stats && *stats == '1') {
+        // Count recorded cluster commands only. CullingResults stores upper
+        // bounds, so actual GPU counts must come from Culling.Order.
+        const size_t batches = 1 + culling_results.additional_draws.size();
+        const size_t vis = results_.visibility_buffer != rhi::handles::INVALID_RESOURCE ? batches : 0;
+        const size_t gbuffer = render_mode_ == GPURenderMode::VisibilityBufferOnly ? 0 : batches;
+        PRIMAL_LOG_STREAM(Info, "Render") << "[NaniteRaster] frame=" << frame_index
+            << " refs=" << scene_snapshot.GetClusterRefCount() << " batches=" << batches
+            << " visibility_draws=" << vis << " gbuffer_draws=" << gbuffer
+            << " repeated_lists=" << std::min(vis, gbuffer);
+    }
 
     // [PassDebugView 排查] PRIMAL_NANITE_DIAG=1：读回 indirect args（GPU 写入的
     // 绘制参数）一次。instanceCount=0 = culling dispatch 输出空；>0 = draw 有
@@ -3517,15 +3592,12 @@ bool GPUDrivenDrawPipeline::CommitStage3DynamicUbo(const rhi::p2_ubo::Slice& sli
 bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffer,
                                                  const RenderSceneSnapshot& scene_snapshot,
                                                  const CullingResults& culling_results,
-                                                 const GPUDrawResults& intermediate_results,
+                                                 bool shadedOnly,
                                                  u32 frame_index,
                                                  u32 buffer_index,
                                                  const rhi::DescriptorBufferInfo& meshletBufferInfo,
                                                  NaniteStreamingManager* pageOwner,
                                                  math::v2 jitter) {
-    (void)intermediate_results;
-
-
     if (results_.bin_count == 0) {
         results_.bin_count = 1;
         results_.total_clusters_rendered = 0;
@@ -3823,7 +3895,9 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
         (view_mode_ == 1 && draw_pipeline_wireframe_ != rhi::handles::INVALID_PIPELINE)
             ? draw_pipeline_wireframe_
             : draw_pipeline_;
-    cmd_buffer->BindGraphicsPipeline(materialSurface ? surface_pipeline_ : gbufferPipeline);
+    const auto shaded = materialSurface ? shaded_surface_pipeline_ : shaded_pipeline_;
+    const bool useShaded = shadedOnly && !meshlet_debug_mode_ && !view_mode_ && shaded != rhi::handles::INVALID_PIPELINE;
+    cmd_buffer->BindGraphicsPipeline(useShaded ? shaded : (materialSurface ? surface_pipeline_ : gbufferPipeline));
 
     rhi::DescriptorSetHandle dsHandles[1] = { globalDrawDS };
     u32 dynOffsets[1] = { slice.dynamicOffset };
@@ -3921,7 +3995,7 @@ rhi::ResourceHandle GPUDrivenDrawPipeline::GetPreviousFrameDepth() {
 }
 
 void GPUDrivenDrawPipeline::ResolveVisibilityBuffer(rhi::RHICommandBuffer* cmd_buffer) {
-    if (!initialized_) return;
+    if (!initialized_ || results_.visibility_buffer == rhi::handles::INVALID_RESOURCE) return;
     if (resolve_pipeline_ == rhi::handles::INVALID_PIPELINE) return;
     if (visibility_buffer_ == rhi::handles::INVALID_RESOURCE) return;
     if (final_depth_texture_ == rhi::handles::INVALID_RESOURCE) return;

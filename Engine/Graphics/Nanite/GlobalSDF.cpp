@@ -913,13 +913,25 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
         DispatchVoxelization(cmd, cascade_index, static_cast<u32>(cascades_[cascade_index].last_update_frame % kFrameSlots));
 }
 
+static bool TrackVoxelLayout() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("PRIMAL_SDF_LOCAL_REBIND");
+        return value && std::strcmp(value, "1") == 0;
+    }();
+    return enabled;
+}
+
 // Each 4x4x4 workgroup reads one ordered list of [instance, count, meshlet...]
 // runs. The prefix contains absolute word offsets, including an end sentinel.
 // Only discard tiles outside the shader's expanded meshlet sphere. The shader
 // still performs both sphere tests and the original triangle walk per voxel.
+enum class StaticSource : u32 { None, Scan, Cached };
+
 static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxelizationInput& input,
                                         std::span<const InstanceData> previous, u32 moving, std::span<const u32> movedMask,
-                                        u32& tileOffset, u32& tileCount) {
+                                        u32& tileOffset, u32& tileCount,
+                                        std::span<const math::v4> changedSpheres, u32 pairDomain,
+                                        sdf_motion::StaticRuns& cache, StaticSource& staticSource) {
     constexpr u32 maxWords = 4u * 1024 * 1024; // Fall back to the full walk, never truncate.
     if (input.meshlets.empty() || input.cluster_meshlets.empty() || cascade.resolution > 128) return {};
     const u32 axis = (cascade.resolution + 3) / 4;
@@ -977,6 +989,25 @@ static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxe
         return true;
     };
 
+    // Old meshlet IDs cannot address the rebuilt buffers. Both shaders
+    // reject beyond the world-space instance sphere plus four voxels,
+    // before looking up a single meshlet. Cover both versions of each row.
+    for (const auto& sphere : changedSpheres) {
+        const float radius = sphere.w + side;
+        u32 lo[3], hi[3];
+        for (u32 k = 0; k < 3; ++k) {
+            const float d = sphere[k] - origin[k];
+            const float magnitude = std::abs(sphere[k]) + std::abs(origin[k]) + radius + axis * side;
+            const float expanded = radius + 32.f * std::numeric_limits<float>::epsilon() * magnitude;
+            if (!std::isfinite(d) || !std::isfinite(expanded) || sphere.w < 0.f) return {};
+            lo[k] = u32(std::clamp(std::floor((d - expanded) / side), 0.f, float(axis)));
+            hi[k] = u32(std::clamp(std::floor((d + expanded) / side) + 1.f, 0.f, float(axis)));
+        }
+        for (u32 z = lo[2]; z < hi[2]; ++z)
+        for (u32 y = lo[1]; y < hi[1]; ++y)
+        for (u32 x = lo[0]; x < hi[0]; ++x)
+            tiles[x + axis * (y + axis * z)].dirty = true;
+    }
     // Use the same conservative test on the old and new poses. Even tiles
     // that lost their last contributor must run to restore the empty value.
     if (!previous.empty()) {
@@ -985,6 +1016,8 @@ static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxe
         for (const auto& range : input.snapshot->ChangedInstances())
             for (u32 i = range.first; i < range.first + range.count; ++i)
                 if (!visit(input.instances[i], mark)) return {};
+    }
+    if (!previous.empty() || !changedSpheres.empty()) {
         tileCount = static_cast<u32>(std::count_if(tiles.begin(), tiles.end(), [](const Tile& t) { return t.dirty; }));
         size += tileCount;
     }
@@ -1020,8 +1053,26 @@ static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxe
         for (u32 i = 0; i < input.instances.size(); ++i)
             if (moved(i) && !appendInstance(i)) return {};
         for (auto& tile : tiles) tile.moving_words = static_cast<u32>(tile.words.size());
-        for (u32 i = 0; i < input.instances.size(); ++i)
-            if (!moved(i) && !appendInstance(i)) return {};
+        if (sdf_motion::NeedsStaticRuns(movedMask, pairDomain)) {
+            const u32 cells = static_cast<u32>(tiles.size());
+            if (cache.Covers(movedMask, cells, [&](u32 i) { return tiles[i].dirty; })) {
+                staticSource = StaticSource::Cached;
+                for (u32 i = 0; i < cells; ++i)
+                    if (tiles[i].dirty) size += cache.ranges[i].count;
+                if (size > maxWords) return {};
+            } else {
+                staticSource = StaticSource::Scan;
+                const u32 before = size;
+                for (u32 i = 0; i < input.instances.size(); ++i)
+                    if (!moved(i) && !appendInstance(i)) return {};
+                cache.Reset(movedMask, cells, size - before);
+                for (u32 i = 0; i < cells; ++i) {
+                    const auto& tile = tiles[i];
+                    if (tile.dirty)
+                        cache.Store(i, std::span<const u32>(tile.words).subspan(tile.moving_words));
+                }
+            }
+        }
     } else {
         const auto end = single ? moving + 1 : input.instances.size();
         for (u32 i = single ? moving : 0; i < end; ++i)
@@ -1033,6 +1084,10 @@ static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxe
         table[i] = static_cast<u32>(table.size());
         if (multi && tiles[i].dirty) table.push_back(table[i] + 1 + tiles[i].moving_words);
         table.insert(table.end(), tiles[i].words.begin(), tiles[i].words.end());
+        if (staticSource == StaticSource::Cached && tiles[i].dirty) {
+            const auto suffix = cache.Read(static_cast<u32>(i));
+            table.insert(table.end(), suffix.begin(), suffix.end());
+        }
     }
     table[tiles.size()] = static_cast<u32>(table.size());
     if (tileCount) {
@@ -1064,7 +1119,50 @@ GlobalSDF::VoxelDispatch GlobalSDF::UploadVoxelTiles(VoxelizationSlot& slot, con
     if (input.snapshot && bindings.meshlet_revision && bindings.meshlet_revision == input.meshlet_revision)
         previous = input.snapshot->PreviousTransforms(bindings.pose);
     VoxelDispatch dispatch{(cascade.resolution + 3) / 4};
+    // PreviousTransforms certifies an unbroken partial-update chain on
+    // the same meshlet revision and grid. Layout rebinds, origin snaps,
+    // failed dispatches and geometry changes all break this chain.
+    if (previous.empty() || !bindings.pairs_valid) bindings.static_runs = {};
     auto& mask = bindings.moved_mask;
+    std::vector<math::v4> changedSpheres;
+    const auto& owners = bindings.owners;
+    // A Multi repair may write only unmarked owners. Since every inserted
+    // slot is marked, no saved owner can exceed the last full build's domain.
+    // A shrink below that domain needs a rebuild: the shader treats an
+    // out-of-range owner as the empty sentinel, not as a deleted instance.
+    if (TrackVoxelLayout() && input.track_motion && input.snapshot && previous.empty() &&
+        bindings.pairs_valid && bindings.meshlet_revision && bindings.pair_domain &&
+        !owners.empty() && owners.size() != input.instances.size() &&
+        input.instances.size() >= bindings.pair_domain && !input.snapshot->HasPendingGeometry() &&
+        bindings.pose[0] && bindings.pose[0] == input.snapshot->GetDepthIdentity()[0]) {
+        const size_t count = std::max(input.instances.size(), owners.size());
+        mask.resize(std::max(mask.size(), (count + 31) / 32));
+        auto mark = [&](u32 i) { mask[i / 32] |= 1u << (i % 32); };
+        if (bindings.moving_instance != ~0u) mark(bindings.moving_instance);
+        for (u32 i = 0; i < count; ++i) {
+            if (i < input.instances.size()) {
+                const auto& row = input.instances[i];
+                const math::v4 sphere{row.bounds_center.x, row.bounds_center.y, row.bounds_center.z, row.bounds_radius};
+                if (i < owners.size()) {
+                    const auto& prior = owners[i];
+                    if (prior.entity == row.entity_id && prior.geometry == row.geometry_id &&
+                        prior.revision && prior.revision == input.snapshot->GeometryRevision(i) &&
+                        !input.snapshot->GetSkinPose(row.entity_id) && prior.clusters == row.cluster_count &&
+                        !std::memcmp(&prior.world, &row.world_matrix, sizeof(prior.world)) &&
+                        !std::memcmp(&prior.sphere, &sphere, sizeof(sphere))) continue;
+                }
+                changedSpheres.push_back(sphere);
+            }
+            if (i < owners.size()) changedSpheres.push_back(owners[i].sphere);
+            mark(i);
+        }
+        // If a removal also displaced several surviving ordinals (e.g.
+        // swap-removal), rebuilding once is the only safe way to forget
+        // those stale owners. Empty footprints force a full Build below.
+        if (owners.size() > input.instances.size() &&
+            !sdf_motion::CanRetireTail(mask, bindings.pair_domain, static_cast<u32>(input.instances.size())))
+            changedSpheres.clear();
+    }
     if (!previous.empty() && bindings.pairs_valid) {
         const u32 first = input.snapshot->ChangedInstances().front().first;
         if (previous.size() == 1 && mask.empty() &&
@@ -1078,9 +1176,15 @@ GlobalSDF::VoxelDispatch GlobalSDF::UploadVoxelTiles(VoxelizationSlot& slot, con
                 for (u32 i = range.first; i < range.first + range.count; ++i) mark(i);
         }
     }
+    StaticSource staticSource{};
     const auto table = BuildVoxelTiles(cascade, input, previous, dispatch.moving_instance, mask,
-                                       dispatch.tile_offset, dispatch.tile_count);
+                                       dispatch.tile_offset, dispatch.tile_count, changedSpheres,
+                                       bindings.pair_domain, bindings.static_runs, staticSource);
     if (table.empty()) return {};
+    if (!changedSpheres.empty() && std::getenv("PRIMAL_PRESENT_DIAG"))
+        PRIMAL_LOG_STREAM(Info, "Render") << "[SDF_REBIND] cascade=" << cascade.cascade_index
+            << " before=" << owners.size() << " after=" << input.instances.size()
+            << " spheres=" << changedSpheres.size() << " tiles=" << dispatch.tile_count;
     if (!dispatch.tile_count && input.track_motion) {
         if (bindings.nearest_pairs == rhi::handles::INVALID_RESOURCE)
             bindings.nearest_pairs = CreateNearestPairs(cascade.resolution);
@@ -1115,7 +1219,9 @@ GlobalSDF::VoxelDispatch GlobalSDF::UploadVoxelTiles(VoxelizationSlot& slot, con
         PRIMAL_LOG_STREAM(Info, "Render") << "[GlobalSDF] cascade=" << cascade.cascade_index
             << " motion_groups=" << dispatch.tile_count << "/" << dispatch.axis * dispatch.axis * dispatch.axis
             << " reuse=" << (dispatch.pairs == PairMode::Reuse) << " tile_words=" << table.size()
-            << " multi=" << (dispatch.pairs == PairMode::Multi);
+            << " multi=" << (dispatch.pairs == PairMode::Multi)
+            << " static_runs=" << (staticSource == StaticSource::Cached ? "cached" :
+                                    staticSource == StaticSource::Scan ? "scan" : "none");
     return dispatch;
 }
 
@@ -1314,7 +1420,47 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
         bindings.meshlet_revision = input.meshlet_revision;
         bindings.pairs_valid = dispatch.pairs != PairMode::Off;
         bindings.moving_instance = dispatch.moving_instance;
-        if (dispatch.pairs != PairMode::Multi) bindings.moved_mask.clear();
+        if (dispatch.pairs != PairMode::Multi) {
+            bindings.moved_mask.clear();
+            bindings.static_runs = {};
+        } else if (bindings.owners.size() > input.instances.size() &&
+                   sdf_motion::CanRetireTail(bindings.moved_mask, bindings.pair_domain,
+                                             static_cast<u32>(input.instances.size()))) {
+            // This dispatch still used the full mask and covered the deleted
+            // row's old footprint. Only now can we drop tail rows that never
+            // entered the saved owner domain. Preserve the surviving stale
+            // owner in Single so a different next mover promotes back to Multi.
+            const auto live = sdf_motion::Count(bindings.moved_mask, static_cast<u32>(input.instances.size()));
+            bindings.moving_instance = live.first;
+            bindings.moved_mask.clear();
+            bindings.static_runs = {};
+            if (std::getenv("PRIMAL_PRESENT_DIAG"))
+                PRIMAL_LOG_STREAM(Info, "Render") << "[SDF_REBIND] cascade=" << cascade_index
+                    << " repaired=1 surviving_movers=" << live.count;
+        }
+        if (TrackVoxelLayout() && input.track_motion && bindings.pairs_valid) {
+            if (dispatch.pairs == PairMode::Build)
+                bindings.pair_domain = static_cast<u32>(input.instances.size());
+            const bool refreshAll = dispatch.pairs == PairMode::Build ||
+                                    bindings.owners.size() != input.instances.size();
+            bindings.owners.resize(input.instances.size());
+            const auto record = [&](u32 i) {
+                const auto& row = input.instances[i];
+                const auto c = row.bounds_center;
+                // A skinned mesh can deform with bit-identical bounds.
+                const u64 revision = input.snapshot->GetSkinPose(row.entity_id) ? 0 : input.snapshot->GeometryRevision(i);
+                bindings.owners[i] = {row.world_matrix, {c.x, c.y, c.z, row.bounds_radius},
+                                      revision, row.entity_id, row.geometry_id, row.cluster_count};
+            };
+            if (refreshAll) {
+                for (u32 i = 0; i < input.instances.size(); ++i) record(i);
+            } else {
+                for (const auto& range : input.snapshot->ChangedInstances())
+                    for (u32 i = range.first; i < range.first + range.count; ++i) record(i);
+            }
+        } else {
+            bindings.pair_domain = 0;
+        }
     }
     if (mipsReady && lumencompare::enabled && lumencompare::Selected("GlobalSDF.Volume")) {
         for (u32 level = 0; level <= cascade.mip_count; ++level) {

@@ -133,6 +133,7 @@ void RenderSceneSnapshot::Shutdown() {
     full_copy_pending_ = true;
     instance_data_cpu_.clear();
     instance_local_extents_cpu_.clear();
+    geometry_revisions_.clear();
     initialized_ = false;
 }
 
@@ -345,10 +346,11 @@ bool RenderSceneSnapshot::Rebind(const RenderScene& scene, std::optional<u64> ex
 
     utl::vector<InstanceData> instances;
     utl::vector<math::v3> local_extents;
+    utl::vector<u64> geometry_revisions;
     utl::vector<ClusterRef> cluster_refs;
     u64 geometry_signature = 1469598103934665603ull;
     u32 pendingGeometry = 0;
-    if (!ExtractSceneData(proxies, instances, local_extents, cluster_refs, geometry_signature,
+    if (!ExtractSceneData(proxies, instances, local_extents, geometry_revisions, cluster_refs, geometry_signature,
                           pendingGeometry, missingGeometry != nullptr) || epoch != resources.ResourceEpoch()) {
         return false;
     }
@@ -389,6 +391,7 @@ bool RenderSceneSnapshot::Rebind(const RenderScene& scene, std::optional<u64> ex
     cluster_ref_count_ = static_cast<u32>(cluster_refs.size());
     instance_data_cpu_ = std::move(instances);
     instance_local_extents_cpu_ = std::move(local_extents);
+    geometry_revisions_ = std::move(geometry_revisions);
     geometry_signature_ = geometry_signature;
     source_scene_id_ = scene.SceneIdentity();
     source_revision_ = revision;
@@ -587,6 +590,7 @@ bool RenderSceneSnapshot::UploadClusterRefs(const ClusterRef* refs, u32 count) {
 bool RenderSceneSnapshot::ExtractSceneData(std::span<const RenderProxy> proxies,
                                           utl::vector<InstanceData>& out_instances,
                                           utl::vector<math::v3>& out_local_extents,
+                                          utl::vector<u64>& out_revisions,
                                           utl::vector<ClusterRef>& out_cluster_refs,
                                           u64& out_geometry_signature,
                                           u32& out_pending_geometry_count, bool requireComplete) {
@@ -598,6 +602,7 @@ bool RenderSceneSnapshot::ExtractSceneData(std::span<const RenderProxy> proxies,
 
     out_instances.reserve(proxies.size());
     out_local_extents.reserve(proxies.size());
+    out_revisions.reserve(proxies.size());
 
     auto& resource_manager = nanite::NaniteResourceManager::Get();
 
@@ -677,6 +682,7 @@ bool RenderSceneSnapshot::ExtractSceneData(std::span<const RenderProxy> proxies,
         }
 
         out_instances.push_back(instance);
+        out_revisions.push_back(resource && resource->asset_resolved ? resource->revision : 0);
         out_local_extents.push_back(
             (resource && resource->asset_resolved)
                 ? resource->local_bounds.extent

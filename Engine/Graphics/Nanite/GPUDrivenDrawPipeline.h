@@ -50,8 +50,9 @@ struct VisibilityBufferConfig {
 // T4.6.5 part 39: Stage2/Stage3 mutual exclusion. Determines which raster
 // path runs in Execute() and what downstream passes (HZB / Shadow / Deferred
 // / FinalBlit) read from.
-//   GBuffer              — (default) Stage3 rasterizes GBuffer RTs; Stage2
-//                          skipped. DeferredLighting + shadows + SSAO all
+//   GBuffer              — (default) Stage3 rasterizes GBuffer RTs. A shaded
+//                          view may omit Stage2 when no visibility IDs are
+//                          requested. DeferredLighting + shadows + SSAO all
 //                          consume GBuffer. FinalBlit reads deferred output.
 //   VisibilityBufferOnly — Stage2 rasterizes visibility_buffer_; Stage3 +
 //                          DeferredLighting + shadows + SSAO skipped (HZB
@@ -107,7 +108,8 @@ public:
                  u32 frame_index = 0,
                  u32 buffer_index = 0,
                  NaniteStreamingManager* streaming = nullptr,
-                 u32 jitterSampleOffset = 0);
+                 u32 jitterSampleOffset = 0,
+                 bool requireVisibility = true);
 
     // Only after the matching command completed or was definitively discarded.
     void CompleteStage3Slot(u32 slot, const rhi::RHICommandBuffer* command);
@@ -218,7 +220,8 @@ public:
     rhi::ResourceHandle GetFinalOutputTexture() const { return final_color_texture_; }
 
     // T4.6.5 part 23: ResolveVisibilityBuffer output (RGBA8_UNorm, W×H from
-    // VisibilityBufferConfig). Populated automatically at the end of Execute().
+    // VisibilityBufferConfig). Current only when GetResults().visibility_buffer
+    // is valid. Execute defaults to producing both outputs for direct callers.
     rhi::ResourceHandle GetResolveOutputTexture() const { return resolve_output_texture_; }
 
     // T4.6.5 part 22.1: diagnostic accessor for tests to read back visibility_buffer_
@@ -583,7 +586,7 @@ private:
     bool Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffer,
                              const RenderSceneSnapshot& scene_snapshot,
                              const CullingResults& culling_results,
-                             const GPUDrawResults& intermediate_results,
+                             bool shadedOnly,
                              u32 frame_index,
                              u32 buffer_index,
                              const rhi::DescriptorBufferInfo& meshletInfo,
@@ -779,6 +782,12 @@ private:
 
     rhi::RenderPassHandle visibility_render_pass_{ rhi::handles::INVALID_RENDER_PASS };
     bool EnsureWorldSurfaceRaster();
+    void TryCreateShadedRaster(const rhi::GraphicsPipelineDesc& base, bool surface);
+    rhi::ShaderHandle shaded_vs_{rhi::handles::INVALID_SHADER};
+    rhi::ShaderHandle shaded_fs_{rhi::handles::INVALID_SHADER};
+    rhi::ShaderHandle shaded_surface_fs_{rhi::handles::INVALID_SHADER};
+    rhi::PipelineHandle shaded_pipeline_{rhi::handles::INVALID_PIPELINE};
+    rhi::PipelineHandle shaded_surface_pipeline_{rhi::handles::INVALID_PIPELINE};
     rhi::RenderPassDesc surface_base_pass_{};
     rhi::GraphicsPipelineDesc surface_base_pipeline_{};
     rhi::ResourceHandle world_surface_table_{rhi::handles::INVALID_RESOURCE}, surface_emission_{rhi::handles::INVALID_RESOURCE};

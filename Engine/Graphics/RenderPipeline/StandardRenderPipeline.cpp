@@ -6130,7 +6130,8 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
 
                 if (!gpuDraw.Execute(cmd, *data.scene_snapshot, data.view_matrix, data.proj_matrix,
                                      cullingResults, static_cast<u32>(data.frame_count), data.buffer_index,
-                                     meshlet_page_draw_ ? data.streaming_manager : nullptr, jitter_sample_offset_)) {
+                                     meshlet_page_draw_ ? data.streaming_manager : nullptr, jitter_sample_offset_,
+                                     editor_mode_ || strict_debug_capture_ || debug_view_ != static_cast<u32>(PassDebugView::Off))) {
                     ctx.Fail();
                     return;
                 }
@@ -9376,7 +9377,8 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         cpu_stall_audit::Scope phase("render.gpu_draw_record");
         if (!gpuDraw.Execute(cmd, *scene_snapshot_, view_matrix_, proj_matrix_,
                              cullingResults, static_cast<u32>(frameCount_), cbIdx,
-                             meshlet_page_draw_ ? streaming_manager_ : nullptr, jitter_sample_offset_)) {
+                             meshlet_page_draw_ ? streaming_manager_ : nullptr, jitter_sample_offset_,
+                             editor_mode_ || strict_debug_capture_ || debug_view_ != static_cast<u32>(PassDebugView::Off))) {
             RejectNaniteRecording(cbIdx);
             return;
         }

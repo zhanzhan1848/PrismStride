@@ -106,6 +106,7 @@ public:
     u32 GetInstanceCount() const { return instance_count_; }
     u32 GetClusterRefCount() const { return cluster_ref_count_; }
     u64 GetGeometrySignature() const { return geometry_signature_; }
+    u64 GeometryRevision(u32 instance) const { return geometry_revisions_[instance]; }
     // A transform-only edit can keep the mesh map while changing occluder depth.
     std::array<u64, 4> GetDepthIdentity() const {
         return {source_scene_id_, source_revision_, resource_epoch_, geometry_signature_ ^ pose_revision_};
@@ -140,6 +141,7 @@ private:
     
     utl::vector<InstanceData> instance_data_cpu_;
     utl::vector<math::v3> instance_local_extents_cpu_;
+    utl::vector<u64> geometry_revisions_;
     
     u32 instance_count_{ 0 };
     u32 cluster_ref_count_{ 0 };
@@ -181,6 +183,7 @@ private:
     bool ExtractSceneData(std::span<const RenderProxy> proxies,
                          utl::vector<InstanceData>& out_instances,
                          utl::vector<math::v3>& out_local_extents,
+                         utl::vector<u64>& out_revisions,
                          utl::vector<ClusterRef>& out_cluster_refs,
                          u64& out_geometry_signature,
                          u32& out_pending_geometry_count, bool requireComplete);

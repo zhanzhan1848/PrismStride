@@ -8,6 +8,7 @@
 #include "../Scene/RenderSceneSnapshot.h"
 #include "Graphics/Field/FieldDescriptor.h"
 #include "ISDFDataProvider.h"
+#include "GlobalSDFMotion.h"
 #include <mutex>
 #include <atomic>
 #include <functional>
@@ -191,12 +192,23 @@ private:
     struct CascadeBindings {
         std::array<u64, 4> pose{};
         u64 meshlet_revision{};
-        // The mover set only grows between full builds. A voxel that loses
+        // The set of stale owners within pair_domain grows monotonically.
+        // Inserted rows can retire after a successful repair. A voxel that loses
         // all three owners repairs its list from the remaining static runs.
         rhi::ResourceHandle nearest_pairs{rhi::handles::INVALID_RESOURCE};
         bool pairs_valid{};
         u32 moving_instance{~0u};
         std::vector<u32> moved_mask;
+        sdf_motion::StaticRuns static_runs;
+        // Stored by instance ordinal, the identity used by nearest_pairs.
+        struct Owner {
+            math::m4x4 world;
+            math::v4 sphere;
+            u64 revision;
+            u32 entity, geometry, clusters;
+        };
+        std::vector<Owner> owners;
+        u32 pair_domain{};
         VoxelizationSlot frame[kFrameSlots];
         // The two storage textures of a mip are immutable for this cascade.
         std::array<rhi::DescriptorSetHandle, SDFCascade::kMaxMipLevels> mips;

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <bit>
 #include <limits>
+#include <memory>
 
 namespace prism::graphics {
 namespace {
@@ -134,10 +135,63 @@ struct Grid {
 
 #include "WorldPointCells.inl"
 
+namespace {
+// A sun ray has a fixed projection. Each edge defines a half-plane in
+// light space. Inflate it by the support radius of the entire cell, plus
+// the same rounding envelope as the original prism/box test. This only
+// removes candidates. Hits are still decided by environmentTriangleHit.
+struct SunFootprint {
+    struct Edge { double x, y, constant; };
+    Edge edges[3];
+    double dx, dy, upper;
+
+    bool project(const ray_geometry::Triangle& t, const Point& center,
+                 const Point& u, const Point& v, const Point& axis, double radius, double pad) {
+        const Point a{t.a[0]-center[0], t.a[1]-center[1], t.a[2]-center[2]};
+        const Point b{t.e1[0],t.e1[1],t.e1[2]}, c{t.e2[0],t.e2[1],t.e2[2]};
+        const double ax=dot(a,u), ay=dot(a,v), bx=dot(b,u), by=dot(b,v), cx=dot(c,u), cy=dot(c,v);
+        const double det=bx*cy-by*cx;
+        // Needles and grazing faces retain their original box. Never
+        // derive a plane or a separating edge from an unstable projection.
+        if (!finite(det) || std::abs(det)<=std::max(1e-12, .001*std::max(dot(b,b),dot(c,c)))) return false;
+        const double sign=det>0 ? 1.0 : -1.0;
+        auto edge = [&](double x,double y,double ex,double ey) -> Edge {
+            return {-sign*ey,sign*ex,sign*(ey*x-ex*y)+radius*(std::abs(ex)+std::abs(ey))};
+        };
+        edges[0]=edge(ax,ay,bx,by);
+        edges[1]=edge(ax+bx,ay+by,cx-bx,cy-by);
+        edges[2]=edge(ax+cx,ay+cy,-cx,-cy);
+        const double bz=dot(b,axis), cz=dot(c,axis);
+        dx=(bz*cy-by*cz)/det;
+        dy=(bx*cz-bz*cx)/det;
+        upper=dot(a,axis)-dx*ax-dy*ay+radius*(std::abs(dx)+std::abs(dy))+pad;
+        return finite(upper);
+    }
+
+    double depth(double x, double y) const {
+        for (const auto& e : edges)
+            if (e.x*x+e.y*y+e.constant<0) return emptyDepth;
+        return upper+dx*x+dy*y;
+    }
+};
+
+struct SunLeaf {
+    SunFootprint faces[2];
+    u32 count{};
+    u32 id{};
+    float depth(double x, double y, float box) const {
+        if (!count || box==emptyDepth) return box;
+        double z=faces[0].depth(x,y);
+        if (count==2) z=std::max(z,faces[1].depth(x,y));
+        return std::min(box,float(z));
+    }
+};
+} // namespace
+
 // Each cell stores the nearest static subtrees along the sun
 // direction, plus an upper bound for every omitted leaf. A cell is never
 // sampled as a visibility bit. The fragment tests the current segment.
-template<int side, int keep, int units, int innerRadius = 0>
+template<int side, int units, int innerRadius = 0>
 static std::vector<u32> buildSunLevel(const ray_geometry::SceneBVH& geometry,
     std::span<const u32> slots, math::v3 towardSun, math::v3 anchor,
     void (*run)(u32, const std::function<void(u32)>&), size_t tailWords=0) {
@@ -160,11 +214,46 @@ static std::vector<u32> buildSunLevel(const ray_geometry::SceneBVH& geometry,
     const double pad=std::max(.00015,double(envelope)*128*std::numeric_limits<float>::epsilon());
     // Stable identity BLAS owners fit in one high byte on the fast path.
     if (slots.size()>256 || geometry.bottom.size()>(1u<<24)) return {};
+    constexpr int primary=63, keep=2*primary;
     struct Entry { float depth; u32 id; };
     struct Cell {
-        Entry entries[keep];
-        int count{};
-        float omitted{emptyDepth};
+        Entry entries[primary];
+        int count;
+        float omitted;
+        std::unique_ptr<Entry[]> tail;
+        // Leave unused entries untouched. Only dense cells allocate the
+        // second span, rather than reserving it for all 512 x 512 cells.
+        Cell() : count(0), omitted(emptyDepth) {}
+        void add(Entry e) {
+            if (e.depth<=omitted) return;
+            if (count==primary) tail=std::make_unique_for_overwrite<Entry[]>(primary);
+            auto insert=[](Entry* list,int n,Entry e) {
+                while (n && list[n-1].depth<e.depth) {
+                    list[n]=list[n-1];
+                    --n;
+                }
+                list[n]=e;
+            };
+            if (count<primary) {
+                insert(entries,count++,e);
+                return;
+            }
+            if (e.depth>entries[primary-1].depth) {
+                Entry displaced=entries[primary-1];
+                insert(entries,primary-1,e);
+                e=displaced;
+            }
+            if (count==keep) {
+                if (e.depth<=tail[primary-1].depth) {
+                    omitted=e.depth;
+                    return;
+                }
+                omitted=tail[primary-1].depth;
+                --count;
+            }
+            insert(tail.get(),count-primary,e);
+            ++count;
+        }
     };
     std::array<std::vector<Cell>,bands> cells;
     std::vector<u32> result(16+side*side*2);
@@ -232,6 +321,33 @@ static std::vector<u32> buildSunLevel(const ray_geometry::SceneBVH& geometry,
                         continue;
                     }
                 }
+                // A retained subtree covers at most four leaves. Project
+                // once per band, not once per texel in a large triangle.
+                SunLeaf leaves[4];
+                auto prepareLeaf = [&](u32 id, int which) {
+                    const auto& node=geometry.bottom[id];
+                    auto& leaf=leaves[which];
+                    leaf.id=id;
+                    if (!node.links[3] || u64(node.links[2])+node.links[3]>geometry.triangles.size()) return false;
+                    if (node.links[3]>2) return true;
+                    for (u32 i=0; i<node.links[3]; ++i)
+                        if (!leaf.faces[i].project(geometry.triangles[node.links[2]+i],
+                                center,u,v,axis,.5*step+pad,pad)) return true;
+                    leaf.count=node.links[3];
+                    return true;
+                };
+                if (b.links[3]) {
+                    if (!prepareLeaf(at,0)) return;
+                } else {
+                    for (int child=0;child<2;++child) {
+                        const u32 id=b.links[child];
+                        const auto& node=geometry.bottom[id];
+                        if (node.links[3]) {
+                            if (!prepareLeaf(id,2*child)) return;
+                        } else if (!prepareLeaf(node.links[0],2*child) ||
+                                   !prepareLeaf(node.links[1],2*child+1)) return;
+                    }
+                }
                 const int left=int(std::max(0.,x-rx)), right=int(std::min(double(side-1),x+rx));
                 const int low=int(std::max(double(y0),y-ry)), high=int(std::min(double(y1-1),y+ry));
                 const double maxZ=dot(mid,axis)+span(axis);
@@ -260,34 +376,27 @@ static std::vector<u32> buildSunLevel(const ray_geometry::SceneBVH& geometry,
                         if (b.depth==emptyDepth) return a;
                         return Entry{std::max(a.depth,b.depth),parent};
                     };
-                    auto leaf=[&](u32 n) { return Entry{upper(geometry.bottom[n]),n}; };
-                    auto branch=[&](u32 n) {
-                        const auto& c=geometry.bottom[n];
-                        return c.links[3] ? leaf(n) : merge(n,leaf(c.links[0]),leaf(c.links[1]));
+                    const double px=(i+.5-side/2)*step, py=(j+.5-side/2)*step;
+                    auto leaf=[&](int which) {
+                        const auto& entry=leaves[which];
+                        return Entry{entry.depth(px,py,upper(geometry.bottom[entry.id])),entry.id};
                     };
-                    const auto [z,id]=b.links[3] ? leaf(at) :
-                        merge(at,branch(b.links[0]),branch(b.links[1]));
-                    Cell& cell=block[(j-y0)*side+i];
-                    if (z<=cell.omitted) continue;
-                    auto* list=cell.entries;
-                    int p=cell.count;
-                    if (p==keep) {
-                        if (z<=list[keep-1].depth) {
-                            cell.omitted=z;
-                            continue;
-                        }
-                        cell.omitted=list[--p].depth;
-                    } else ++cell.count;
-                    while (p && list[p-1].depth<z) {
-                        list[p]=list[p-1];
-                        --p;
-                    }
-                    list[p]={z,(owner<<24)|id};
+                    auto branch=[&](int child) {
+                        const u32 n=b.links[child];
+                        return geometry.bottom[n].links[3] ? leaf(2*child) :
+                            merge(n,leaf(2*child),leaf(2*child+1));
+                    };
+                    const auto [z,id]=b.links[3] ? leaf(0) : merge(at,branch(0),branch(1));
+                    block[(j-y0)*side+i].add({z,(owner<<24)|id});
                 }
             }
         }
         size_t words=0;
-        for (const Cell& cell:block) words+=cell.count+(cell.count+7)/8;
+        for (const Cell& cell:block) {
+            const int first=std::min(cell.count,primary), rest=cell.count-first;
+            words+=first+(first+7)/8;
+            if (first==primary) words+=2+rest+(rest+7)/8;
+        }
         sizes[band]=words+1;
     };
     if (run) run(bands,projectBand);
@@ -297,16 +406,32 @@ static std::vector<u32> buildSunLevel(const ray_geometry::SceneBVH& geometry,
         if (size==0) return {};
         words+=size-1;
     }
-    result.reserve(words+tailWords);
+    // A six-bit primary count and the old cutoff stay readable by
+    // existing shaders. On unusually dense scenes omit the extensions
+    // for this level to bound total storage (three levels + 12 MiB point
+    // reserve fit within 128 MiB). The first omitted depth remains valid.
+    const bool extend=words<=size_t(side)*side*76;
+    result[15]=extend ? 1u : 0u;
+    result.reserve((extend ? words : size_t(side)*side*74)+tailWords);
     u32 at=16;
     for (const auto& block:cells) for (const auto& cell:block) {
-        result[at++]=(u32(result.size())<<6)|u32(cell.count);
-        result[at++]=bits(cell.omitted);
-        // One upper depth per eight leaves, rounded conservatively by pad.
-        for (int j=0;j<cell.count;++j) {
-            if ((j&7)==0) result.push_back(bits(cell.entries[j].depth));
-            result.push_back(cell.entries[j].id);
+        const int first=std::min(cell.count,primary);
+        const bool hasHeader=extend && first==primary;
+        if (hasHeader) {
+            result.push_back(u32(cell.count-first));
+            result.push_back(bits(cell.omitted));
         }
+        result[at++]=(u32(result.size())<<6)|u32(first);
+        result[at++]=bits(cell.count>first ? cell.tail[0].depth : cell.omitted);
+        // Each span starts its own group of eight, including the tail.
+        auto append=[&](const Entry* entries,int count) {
+            for (int j=0;j<count;++j) {
+                if ((j&7)==0) result.push_back(bits(entries[j].depth));
+                result.push_back(entries[j].id);
+            }
+        };
+        append(cell.entries,first);
+        if (hasHeader) append(cell.tail.get(),cell.count-first);
     }
     return result;
 }
@@ -317,9 +442,9 @@ std::vector<u32> BuildWorldSunCells(const ray_geometry::SceneBVH& geometry,
     // Each level has its own candidate budget and relative offsets. Round
     // the inner exclusion down so the coarse grid overlaps the finer grid.
     constexpr int nearSide=512, nearUnits=16, side=256, units=3;
-    const auto farCells=buildSunLevel<side,60,1,side/(2*units)>(geometry,slots,towardSun,anchor,run);
-    const auto outer=buildSunLevel<side,56,units,nearSide/(2*nearUnits)>(geometry,slots,towardSun,anchor,run);
-    auto cells=buildSunLevel<nearSide,60,nearUnits>(geometry,slots,towardSun,anchor,run,outer.size()+farCells.size());
+    const auto farCells=buildSunLevel<side,1,side/(2*units)>(geometry,slots,towardSun,anchor,run);
+    const auto outer=buildSunLevel<side,units,nearSide/(2*nearUnits)>(geometry,slots,towardSun,anchor,run);
+    auto cells=buildSunLevel<nearSide,nearUnits>(geometry,slots,towardSun,anchor,run,outer.size()+farCells.size());
     if (cells.empty()) return {};
     if (!outer.empty()) {
         const u32 outerStart=u32(cells.size());

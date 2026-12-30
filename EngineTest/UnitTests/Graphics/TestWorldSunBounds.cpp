@@ -137,8 +137,7 @@ Point transformPoint(const math::m4x4& world, const Point& point) {
     return result;
 }
 
-ray_geometry::SceneBVH makeScene(const std::vector<Triangle>& triangles,
-                                 const std::vector<math::m4x4>& transforms) {
+std::shared_ptr<ray_geometry::MeshBLAS> makeMesh(const std::vector<Triangle>& triangles) {
     auto mesh = std::make_shared<ray_geometry::MeshBLAS>();
     mesh->geometry_digest = 912;
     ray_geometry::Node leaf{};
@@ -162,7 +161,12 @@ ray_geometry::SceneBVH makeScene(const std::vector<Triangle>& triangles,
     }
     leaf.links[3] = static_cast<u32>(mesh->triangles.size());
     mesh->nodes.push_back(leaf);
+    return mesh;
+}
 
+ray_geometry::SceneBVH makeScene(const std::vector<Triangle>& triangles,
+                                 const std::vector<math::m4x4>& transforms) {
+    const auto mesh = makeMesh(triangles);
     std::vector<ray_geometry::InstanceInput> instances;
     for (const auto& world : transforms)
         instances.push_back({mesh, world, static_cast<u32>(instances.size())});
@@ -333,17 +337,143 @@ bool checkStaticSiblings(const math::m4x4& identity) {
            one(252, 3, 1) && one(255, 1, 2) && one(256, 0, 4) && one(260, 4, 2);
 }
 
-// A dense stack viewed from above overflows both static tables. Neither
-// table may certify a ray through the discarded layers as unobstructed.
-bool checkStaticCellOverflow(const std::vector<Triangle>& triangles, const math::m4x4& identity) {
-    u32 slots[64]; // More than the six-bit sun cell count can represent.
+// A single vertical stack exercises both limits without allocating a grid
+// per boundary case. For +Y sunlight the projected columns follow +Z and
+// rows follow +X. Higher layers arrive last, forcing sorted-list eviction.
+bool checkSunCellContinuation(const math::m4x4& identity) {
+    constexpr u32 layers = 128;
+    constexpr u32 counts[]{128, 127, 126, 64, 63, 62};
+    const auto height = [](u32 owner) { return float(owner + 1) / 16.f; };
+    std::vector<ray_geometry::InstanceInput> instances;
+    for (u32 owner = 0; owner < layers; ++owner) {
+        u32 width = 0;
+        while (width < std::size(counts) && owner >= layers - counts[width]) ++width;
+        const float z = (float(width) - .5f) / 16.f, y = height(owner);
+        // Only the 64th and 127th entries cover the two probe rays below.
+        const float left = owner == 64 ? -.125f : -.025f;
+        const float right = owner == 1 ? .125f : .025f;
+        Triangle triangle{Point{left, y, z}, Point{right, y, z}, Point{0, y, -.125f}};
+        if (owner & 1u) std::swap(triangle[0], triangle[1]); // Two-sided blockers.
+        auto mesh = makeMesh({triangle});
+        mesh->geometry_digest += owner;
+        instances.push_back({mesh, identity, owner});
+    }
+    ray_geometry::SceneBVH scene;
+    if (!scene.Build(instances)) return false;
+    u32 slots[layers];
+    for (u32 i = 0; i < layers; ++i) slots[scene.instances[i].instance_id] = i;
+    const auto sun = BuildWorldSunCells(scene, slots, math::v3{0,1,0}, math::v3{0,0,0});
+    if (sun.size() < 16 || sun[15] != 1) return false;
+    auto cell = [](u32 row, u32 column) { return 16 + 2 * (512 * row + column); };
+    auto depth = [&](u32 word) { return std::bit_cast<float>(sun.at(word)); };
+    auto upper = [&](u32 word, u32 rank) {
+        const float h = height(layers - rank);
+        return depth(word) >= h && depth(word) < h + .03125f;
+    };
+    auto check = [&](u32 index, u32 count) {
+        const u32 span = sun.at(index), first = span >> 6;
+        if ((span & 63u) != std::min(count, 63u)) return false;
+        // An old reader must still fall back at or below the 64th layer.
+        if (count > 63 ? !upper(index + 1, 64) : depth(index + 1) >= 0) return false;
+        if (count >= 63) {
+            if (sun.at(first - 2) != std::min(count - 63, 63u)) return false;
+            if (count > 126 ? !upper(first - 1, 127) : depth(first - 1) >= 0) return false;
+        }
+        u32 at = first;
+        for (u32 k = 0; k < std::min(count, 126u); ++k) {
+            // The continuation starts its own group even though 63 % 8 != 0.
+            if ((k % 63) % 8 == 0 && !upper(at++, k + 1)) return false;
+            const u32 owner = layers - 1 - k;
+            const u32 node = scene.instances[slots[owner]].root;
+            if (sun.at(at++) != ((owner << 24) | node)) return false;
+        }
+        return true;
+    };
+    for (u32 column = 0; column < std::size(counts); ++column)
+        if (!check(cell(256, 256 + column), counts[column])) return false;
+    // The apex touches this cell at a single corner. The other cell is
+    // inside a leaf box, but separated from the projected triangle.
+    if (!check(cell(256, 253), layers) || (sun.at(cell(257, 254)) & 63u) != 0) return false;
+    const Point up{0,1,0};
+    auto blocker = [&](Point receiver, u32 owner) {
+        ray_geometry::Hit hit{};
+        return ray_geometry::Trace(scene, receiver.data(), up.data(), .00001f, 10.f, hit) == 1 &&
+               hit.instance_id == owner;
+    };
+    return check(cell(255, 259), 64) && blocker({-.05f,0,.2f}, 64) && blocker({.05f,0,.08f}, 1);
+}
+
+// Sample known points on the original faces. The first two straddle the
+// near/middle and middle/far seams for this oblique sun and offset anchor.
+bool checkSlopedSunCells(const math::m4x4& identity) {
+    const auto slope = [](float x) {
+        return Triangle{Point{x - 1, .25f, 2.6f}, Point{x + 1, 1, 3.3f}, Point{x - .2f, -.8f, 3.5f}};
+    };
+    const Triangle faces[]{
+        slope(22.f), slope(55.333f),
+        {Point{-3, 3, -1}, Point{-1, 2, 1}, Point{-1, 2, 1.000005f}},
+        {Point{4, 1, 11}, Point{5, 2, 11}, Point{4, 1, 12}}
+    };
+    std::vector<ray_geometry::InstanceInput> instances;
+    for (u32 owner = 0; owner < std::size(faces); ++owner) {
+        std::vector<Triangle> leaf{faces[owner]};
+        if (owner == 3) leaf.push_back({Point{10, 1, 10}, Point{10, 2, 10}, Point{10, 1, 10}});
+        instances.push_back({makeMesh(leaf), identity, owner});
+    }
+    ray_geometry::SceneBVH scene;
+    if (!scene.Build(instances)) return false;
+    u32 slots[std::size(faces)];
+    for (u32 i = 0; i < scene.instances.size(); ++i) slots[scene.instances[i].instance_id] = i;
+    const auto sun = BuildWorldSunCells(scene, slots, math::v3{.36f,.8f,-.48f}, math::v3{2,-1,3});
+    const auto read = [&](u32 word) { return std::bit_cast<float>(sun.at(word)); };
+    u32 levels[std::size(faces)]{};
+    auto retained = [&](u32 owner, const Point& point) {
+        Point projected{};
+        for (u32 axis = 0; axis < 3; ++axis)
+            for (u32 k = 0; k < 3; ++k)
+                projected[axis] += (point[k] - read(k)) * read(3 + 3 * axis + k);
+        u32 base = 0;
+        for (u32 level = 0; level < 3; ++level) {
+            const u32 side = level == 0 ? 512 : 256;
+            const float x = projected[0] * read(base + 13) + side / 2;
+            const float y = projected[1] * read(base + 13) + side / 2;
+            if (x >= 0 && y >= 0 && x < side && y < side) {
+                const u32 span = sun.at(base + 16 + 2 * (u32(y) * side + u32(x)));
+                const u32 first = base + (span >> 6);
+                const u32 root = scene.instances[slots[owner]].root;
+                levels[owner] |= 1u << level;
+                // The fixtures have disjoint projections and one leaf apiece.
+                return (span & 63u) == 1 && sun.at(first + 1) == ((owner << 24) | root) &&
+                       read(first) >= projected[2];
+            }
+            if (!sun.at(base + 14)) return false;
+            base += sun.at(base + 14);
+        }
+        return false;
+    };
+    for (u32 owner = 0; owner < std::size(faces); ++owner) {
+        const auto& t = faces[owner];
+        // Include all three vertices, each edge and the interior.
+        for (int i = 0; i <= 16; ++i) for (int j = 0; j <= 16 - i; ++j) {
+            Point point{};
+            for (u32 k = 0; k < 3; ++k)
+                point[k] = (t[0][k] * (16 - i - j) + t[1][k] * i + t[2][k] * j) / 16.f;
+            if (!retained(owner, point)) return false;
+        }
+    }
+    // Inside each box but off both faces. A needle or one degenerate
+    // sibling disables the projected-plane shortcut for the whole leaf.
+    return levels[0] == 0b011 && levels[1] == 0b110 &&
+           retained(2, {-2.9f, 2.1f, .9f}) && retained(3, {7, 1.5f, 10.5f});
+}
+
+bool checkPointCellOverflow(const std::vector<Triangle>& triangles, const math::m4x4& identity) {
+    u32 slots[64];
     const auto scene = makeScene({triangles.back()}, std::vector<math::m4x4>(std::size(slots), identity));
     for (u32 i = 0; i < scene.instances.size(); ++i) slots[scene.instances[i].instance_id] = i;
-    const auto sun = BuildWorldSunCells(scene, slots, math::v3{0,1,0}, math::v3{0,0,0});
     auto point = BuildWorldPointCells(scene, slots, math::v3{0,1,0}, 2.f);
-    const u32 center = 16 + 2 * (256 * 512 + 256);
     const u32 downward = 2 * ((3 * 128 + 64) * 128 + 64);
-    if (sun.size() <= center + 1 || point.size() <= downward + 1) return false;
+    if (point.size() <= downward + 1) return false;
     if ((point[downward] & 31u) != 31u) return false;
     const u32 extra = point.at((point[downward] >> 5) - 1);
     if ((extra & 255u) != 54u || (extra >> 24) >= 128u || (point[downward+1] >> 24) >= 128u)
@@ -354,8 +484,7 @@ bool checkStaticCellOverflow(const std::vector<Triangle>& triangles, const math:
     const auto compact = BuildWorldPointCells(scene, slots, math::v3{0,.58f,0}, 2.f);
     const auto reused = BuildWorldPointCells(scene, slots, math::v3{0,.58f,0}, 2.f, nullptr, std::move(point));
     constexpr u32 cells = 6 * 128 * 128;
-    return reused == compact && (sun[center] & 63u) != 0 && std::bit_cast<float>(sun[center+1]) > 0 &&
-           compact.size() == cells * 32 && (compact[downward] & 31u) == 30u &&
+    return reused == compact && compact.size() == cells * 32 && (compact[downward] & 31u) == 30u &&
            (compact[downward+1] >> 24) == 0 && (compact[2*cells-2] >> 5) + 30 == compact.size();
 }
 
@@ -423,7 +552,15 @@ int main() {
                              Point{.016f, .33f + layer, .043f}});
     }
     passed &= checkStaticSiblings(identity);
-    passed &= checkStaticCellOverflow(triangles, identity);
+    if (!checkSunCellContinuation(identity)) {
+        std::cerr << "Static sun projection or continuation mismatch\n";
+        passed = false;
+    }
+    if (!checkSlopedSunCells(identity)) {
+        std::cerr << "Static sun cell lost a sloped or grazing blocker\n";
+        passed = false;
+    }
+    passed &= checkPointCellOverflow(triangles, identity);
     passed &= checkTriangleLists("dense", triangles, {identity}, math::v3{0, 1, 0}, 50000, true);
 
     for (float width : {.000002f, .00001f, .00007f, .0003f}) {

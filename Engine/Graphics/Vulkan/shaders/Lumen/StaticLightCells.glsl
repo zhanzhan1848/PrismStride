@@ -110,8 +110,17 @@ int worldSunCellVisibility(WorldLightRecord light,vec3 world,vec3 normal,vec3 to
     vec3 scaled=direction*scale;
     uint span=worldGrid.words[cell];
     uint at=base+(span>>6u);
-    for(uint k=0u;k<(span&63u);++k) {
-        if ((k&7u)==0u && z>uintBitsToFloat(worldGrid.words[at++])) break;
+    uint count=span&63u;
+    float omitted=uintBitsToFloat(worldGrid.words[cell+1u]);
+    // Only read the additional depth groups when the original cutoff
+    // cannot certify a miss. Older tables have a zero in level word 15.
+    if (count==63u && z<=omitted && worldGrid.words[base+15u]==1u) {
+        count+=worldGrid.words[at-2u];
+        omitted=uintBitsToFloat(worldGrid.words[at-1u]);
+    }
+    for(uint k=0u;k<count;++k) {
+        uint local=k<63u ? k : k-63u;
+        if ((local&7u)==0u && z>uintBitsToFloat(worldGrid.words[at++])) break;
         uint id=worldGrid.words[at++];
         GeometryNode node=geometryBottom.data[id&0x00ffffffu];
         bool split=node.links.w==0u;
@@ -123,7 +132,7 @@ int worldSunCellVisibility(WorldLightRecord light,vec3 world,vec3 normal,vec3 to
             if(hit!=1)return hit;
         }
     }
-    if (z<=uintBitsToFloat(worldGrid.words[cell+1u])) return -1;
+    if (z<=omitted) return -1;
     return worldMoversClear(origin,scaled,limit,0.0) ? 1 : -1;
 }
 

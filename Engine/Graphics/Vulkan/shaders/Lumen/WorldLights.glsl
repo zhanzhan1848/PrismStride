@@ -85,6 +85,46 @@ uint worldLightCount() {
 #ifdef WORLD_GRID_BINDING
 #include "../Lumen/WorldLightGrid.glsl"
 #endif
+#ifdef WORLD_STATIC_LIGHT_CELLS
+#include "../Lumen/StaticLightCells.glsl"
+#endif
+#if defined(WORLD_GRID_BINDING) && defined(GI_FRAGMENT_SEGMENTS) && defined(GI_SURFACE_TABLE_BINDING)
+bool worldSunBlockerWitness(uint index,WorldLightRecord light,vec3 position,vec3 geometricNormal,vec3 towardLight) {
+    if(worldGrid.words.length()<36+2*512*512 || worldGrid.words[0]!=0x53425731u ||
+       worldGrid.words[11]!=index || worldGrid.words[12]!=light.identity.x || light.coneBias.w>0.0 ||
+       !lightSceneAvailable(worldLights.header.z==1u)) return false;
+    vec3 normal,origin;
+    if(!lightRayOrigin(position,geometricNormal,light.coneBias.y,normal,origin)) return false;
+    float len=length(towardLight);
+    if(!lightFinite1(len) || len<=0.) return false;
+    vec3 direction=towardLight/len;
+    if(dot(normal,direction)<=0.) return false;
+    vec3 center=uintBitsToFloat(uvec3(worldGrid.words[20],worldGrid.words[21],worldGrid.words[22]));
+    vec3 u=uintBitsToFloat(uvec3(worldGrid.words[27],worldGrid.words[28],worldGrid.words[29]));
+    vec3 v=uintBitsToFloat(uvec3(worldGrid.words[30],worldGrid.words[31],worldGrid.words[32]));
+    vec2 q=(vec2(dot(origin-center,u),dot(origin-center,v))-
+        uintBitsToFloat(uvec2(worldGrid.words[23],worldGrid.words[24])))*
+        uintBitsToFloat(uvec2(worldGrid.words[25],worldGrid.words[26]));
+    if(any(isnan(q)) || any(isinf(q)) || any(lessThan(q,vec2(0))) || any(greaterThanEqual(q,vec2(512)))) return false;
+    uvec2 cell=uvec2(q);
+    uint at=36u+2u*(cell.x+512u*cell.y);
+    uint slot=worldGrid.words[at],triId=worldGrid.words[at+1u];
+    if(slot==0u || slot>uint(geometryInstances.data.length()) || triId>=uint(geometryTriangles.data.length())) return false;
+    GeometryInstance inst=geometryInstances.data[slot-1u];
+    GeometryTriangle tri=geometryTriangles.data[triId];
+    vec3 o=vec3(dot(inst.inverse0,vec4(origin,1)),dot(inst.inverse1,vec4(origin,1)),dot(inst.inverse2,vec4(origin,1)));
+    float radius=length(max(abs(geometryTop.data[0].lo.xyz-origin),abs(geometryTop.data[0].hi.xyz-origin)));
+    float farT=radius+max(.001,radius*1e-5);
+    if(!lightFinite1(farT)) return false;
+    float scale=max(1.,farT/32.);
+    vec3 scaled=direction*scale;
+    vec3 d=vec3(dot(inst.inverse0.xyz,scaled),dot(inst.inverse1.xyz,scaled),dot(inst.inverse2.xyz,scaled));
+    float a,b,t,limit=farT/scale+1e-5;
+    if(environmentTriangleHit(tri,o,d,0.,limit,a,b,t)!=1 || t<=2e-5 || t>=limit-2e-5) return false;
+    return worldHitCoverage(inst.identity.y,floatBitsToUint(tri.a.w),vec2(a,b))==1;
+}
+#endif
+
 
 #ifdef GI_SURFACE_TABLE_BINDING
 const uint meshSampleSide=4u;
@@ -210,6 +250,9 @@ bool worldLightSample(uint index, uint sampleIndex, vec3 world, vec3 normal, out
         ) visibility = worldSunVisibility(index, light, world, normal);
         if ((type == 1u || type == 2u) && ready && worldLights.header.w > 0u)
             visibility = worldAtlasVisibility(index, light, world, normal);
+#elif defined(PRIMAL_WORLD_RECEIVER_CACHE)
+        bool screenSun = index == 0u && type == 0u && ready;
+        if (screenSun) visibility = loadWorldSunScreen(index, light, world, normal);
 #elif defined(WORLD_CSM_BINDING)
         if (type==0u && ready && worldSunOwner(index,light))
             visibility=worldSunBoundVisibility(world+normalize(normal)*light.coneBias.y,L);
@@ -231,14 +274,38 @@ bool worldLightSample(uint index, uint sampleIndex, vec3 world, vec3 normal, out
             else atomicAdd(worldGrid.words[18],1u);
         }
 #endif
+#if defined(SC_RETAINED_SUN) && defined(WORLD_STATIC_LIGHT_CELLS)
+        // SBW5 is published for a single sun and, optionally, one point light.
+        bool cells = ready && worldGrid.words.length() >= 40 && worldGrid.words[0] == 0x53425735u;
+        bool sunCells = cells && type == 0u && index == 0u && light.identity.x == worldGrid.words[12];
+        if (cells && type == 1u && index == worldGrid.words[9] && worldGrid.words[8] != 0u)
+            visibility = worldPointCellVisibility(worldGrid.words[8], light, world, normal);
+#elif defined(WORLD_GRID_BINDING) && defined(GI_FRAGMENT_SEGMENTS) && defined(GI_SURFACE_TABLE_BINDING)
+#ifdef WORLD_STATIC_LIGHT_CELLS
+        if(visibility<0 && ready && worldGrid.words.length()>=40 && worldGrid.words[0]==0x53425735u) {
+            if(type==0u && index==0u && light.identity.x==worldGrid.words[12])
+                visibility=worldSunCellVisibility(light,world,normal,L);
+            if(type==1u && index==worldGrid.words[9] && worldGrid.words[8]!=0u)
+                visibility=worldPointCellVisibility(worldGrid.words[8],light,world,normal);
+        } else
+#endif
+        if(visibility<0 && type==0u && ready && worldSunBlockerWitness(index,light,world,normal,L)) visibility=0;
+#endif
         if (visibility < 0) {
 #ifdef GI_SURFACE_TABLE_BINDING
             if (light.coneBias.w>0.0)
                 worldEmitterEndpoint=type==1u ? uvec2(index,0xfffffffeu) : uvec2(uint(light.coneBias.w)-1u,0xffffffffu);
 #endif
             visibility = type == 0u
+#if defined(SC_RETAINED_SUN) && defined(WORLD_STATIC_LIGHT_CELLS)
+                ? analyticDirectionalVisibility(world, normal, L, light.coneBias.y, ready, sunCells)
+#else
                 ? analyticDirectionalVisibility(world, normal, L, light.coneBias.y, ready)
+#endif
                 : analyticLocalVisibility(world, normal, source, light.coneBias.y, ready);
+#ifdef WORLD_STATIC_LIGHT_CELLS
+            worldSegmentRoot=0u;
+#endif
 #ifdef GI_SURFACE_TABLE_BINDING
             worldEmitterEndpoint=uvec2(0xffffffffu);
 #endif
@@ -250,6 +317,9 @@ bool worldLightSample(uint index, uint sampleIndex, vec3 world, vec3 normal, out
         #ifdef PRIMAL_WORLD_SCREEN_AUDIT
         if(screenSun) auditWorldSunScreen(index,light,world,normal,L,screenAuditSaved,visibility);
         if(screenSun && visibility>=0) storeWorldSunScreen(index,light,world,normal,visibility);
+        #elif defined(PRIMAL_WORLD_RECEIVER_CACHE)
+        // Unknown endpoints never become reusable occluders. Misses finish inline.
+        if (screenSun) storeWorldSunScreen(index, light, world, normal, visibility);
         #else
         // Deferred shading treats visibility != 1 identically (returns false / unlit).
         // Cache deterministic complete-BVH undetermined (-1) endpoint rays as 0 so

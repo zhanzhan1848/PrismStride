@@ -460,6 +460,20 @@ void CheckPageClearSubmission() {
     pages.Recorded(UINT32_MAX);
     pages.OnRecordingSubmitted();
     CHECK(!pages.NeedsClear(UINT32_MAX));
+
+    // One submitted clear and one write leave the other two slots zero.
+    pages.Recorded(10, 20, 2);
+    pages.RecordLighting();
+    pages.OnRecordingSubmitted();
+    CHECK(pages.ClearSlot(11, 21) == 2);
+    CHECK(pages.ClearSlot(12, 21) == 3 && pages.ClearSlot(11, 22) == 3);
+    pages.RecordLighting(); // another write without a clear
+    pages.OnRecordingSubmitted();
+    CHECK(pages.ClearSlot(11, 21) == 3);
+    pages.Recorded(11, 21, 0);
+    pages.RecordLighting();
+    pages.CancelRecording();
+    CHECK(pages.ClearSlot(12, 22) == 3);
     pages.Shutdown(device);
     CHECK(pages.NeedsClear(UINT32_MAX));
     CHECK(owner.Shutdown(device, 3) && !device.buffers && !device.sets);

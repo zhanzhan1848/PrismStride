@@ -60,8 +60,12 @@ public:
     }
 
     template<class Device>
-    static rhi::ResourceHandle CreateFullClearRects(Device& device, u32 size, bool mainOnly) {
-        const auto words = FullClearRects(size, mainOnly);
+    static rhi::ResourceHandle CreateFullClearRects(Device& device, u32 size, bool mainOnly,
+                                                     u32 slot = 3) {
+        auto words = FullClearRects(size, mainOnly);
+        // Old kernels see the same full rectangle. Only the single-slot
+        // Vulkan variant uses the otherwise unused tail of its descriptor.
+        if (!mainOnly && slot < 3) words[5] = 0x53434330u + slot;
         rhi::BufferDesc desc{};
         desc.size = sizeof(words);
         desc.type = rhi::BufferType::Structured;
@@ -262,18 +266,18 @@ private:
 };
 
 // The three lighting images outlive optional atlas generations. A full-page
-// clear has only two possible read-only payloads for a fixed atlas size.
-// Never edit either payload while an earlier frame can still reference it.
+// clear uses immutable payloads, including one per possible Vulkan write
+// slot. Never edit one while an earlier submission can still reference it.
 class SurfaceCachePageClear {
 public:
     SurfaceCachePageClear() = default;
     DISABLE_COPY_AND_MOVE(SurfaceCachePageClear)
 
     template<class Device>
-    rhi::ResourceHandle Prepare(Device& device, u32 size, bool mainOnly) {
-        auto& rects = rects_[mainOnly ? 1 : 0];
+    rhi::ResourceHandle Prepare(Device& device, u32 size, bool mainOnly, u32 slot = 3) {
+        auto& rects = rects_[mainOnly ? 4 : slot];
         if (rects == rhi::handles::INVALID_RESOURCE)
-            rects = SurfaceCacheOptionalAtlases::CreateFullClearRects(device, size, mainOnly);
+            rects = SurfaceCacheOptionalAtlases::CreateFullClearRects(device, size, mainOnly, slot);
         return rects;
     }
 
@@ -283,18 +287,36 @@ public:
         return !submitted_ || submittedEpoch_ != epoch || (neutral && hasLighting_);
     }
     bool HasRecordedClear() const { return recorded_; }
-    void Recorded(u32 epoch) { recordedEpoch_ = epoch; recorded_ = true; }
+    // After a submitted clear followed by LightEval, only its write slot
+    // can contain lighting. CardFill writes the same slot before LightEval.
+    u32 ClearSlot(u32 epoch, u32 frame) const {
+        return submitted_ && epoch == submittedEpoch_ + 1u && frame == submittedFrame_ + 1u
+            ? submittedSlot_ : 3u;
+    }
+    void Recorded(u32 epoch, u32 frame = 0, u32 slot = 3) {
+        recordedEpoch_ = epoch;
+        recordedFrame_ = frame;
+        recordedSlot_ = slot;
+        recorded_ = true;
+    }
     void RecordLighting() { recordedLighting_ = true; }
     void OnRecordingSubmitted() {
+        // No clear, a skipped producer or an incomplete recording must
+        // never let an earlier slot prove the other two are still zero.
+        submittedSlot_ = recorded_ && recordedLighting_ ? recordedSlot_ : 3u;
+        submittedFrame_ = recordedFrame_;
         if (recorded_) {
             submittedEpoch_ = recordedEpoch_;
             submitted_ = true;
             hasLighting_ = false;
         }
         if (recordedLighting_) hasLighting_ = true;
-        CancelRecording();
+        recorded_ = recordedLighting_ = false;
     }
-    void CancelRecording() { recorded_ = recordedLighting_ = false; }
+    void CancelRecording() {
+        if (recorded_ || recordedLighting_) submittedSlot_ = 3;
+        recorded_ = recordedLighting_ = false;
+    }
     void Invalidate() {
         CancelRecording();
         submitted_ = hasLighting_ = false;
@@ -310,7 +332,10 @@ public:
     }
 
 private:
-    rhi::ResourceHandle rects_[2]{rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE};
+    static constexpr auto invalid = rhi::handles::INVALID_RESOURCE;
+    rhi::ResourceHandle rects_[5]{invalid, invalid, invalid, invalid, invalid};
+    u32 recordedFrame_{}, submittedFrame_{};
+    u32 recordedSlot_{3}, submittedSlot_{3};
     u32 recordedEpoch_{}, submittedEpoch_{};
     bool recorded_{}, submitted_{}, recordedLighting_{}, hasLighting_{};
 };

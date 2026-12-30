@@ -691,6 +691,7 @@ public:
                                    u32 texture_count,
                                    const MeshMaterialTextures* bySlot = nullptr);
     void UnregisterMeshEntity(id::id_type entity_id);
+    void ReserveTransientMesh(id::id_type geometry, u32 slots);
     std::vector<ray_geometry::InstanceInput> CollectPlayGeometry(std::span<const id::id_type> meshes);
     bool SetPlayCameraCollision(const id::id_type* meshes, u32 count, bool cache);
     float TracePlayCameraCollision(const float* origin, const float* direction, float distance) const;
@@ -756,11 +757,15 @@ private:
     bool CanTraceScreenReflections() const;
     void ResizeSSAOForGBuffer(rendergraph::RenderGraph& graph, rhi::ResourceHandle normal,
                               rhi::ResourceHandle depth);
-    bool BuildRenderGraph(rhi::ResourceHandle backBuffer, u32 currentBufferIndex, bool batchesRecorded);
+    struct PointCellBuild;
+    bool FinishPointCells(PointCellBuild& build);
+    bool BuildRenderGraph(rhi::ResourceHandle backBuffer, u32 currentBufferIndex, bool batchesRecorded,
+                          PointCellBuild& pointBuild);
     bool PrepareWorldLighting(const WorldLightBinding& binding, u32 slot);
     void RecordWorldLightingInputs(rhi::RHICommandBuffer* cmd);
     void CaptureWorldLights(const RenderScene& scene);
-    void UploadWorldLightCandidates(u32 index, WorldLightBinding& frame);
+    bool UploadStaticLightCells(u32 index, WorldLightBinding& frame, PointCellBuild* pointBuild);
+    void UploadWorldLightCandidates(u32 index, WorldLightBinding& frame, PointCellBuild* pointBuild);
     void RefreshLightingHistory();
     void AdvanceGIBudgets();
     void ResetScreenSpaceGIHistory();
@@ -788,11 +793,12 @@ private:
     void RefreshCandidateReceipt();
     bool NeedsFarProbeUpdates() const;
     bool NeedsGlossyProbeIrradiance() const;
-    bool NeedsScreenSpaceAO() const;
+    bool NeedsScreenSpaceAO(bool synchronous = false) const;
     WorldBounceReference world_bounce_reference_;
     u64 world_bounce_material_signature_{};
+    bool NeedsShadowCascades(u32 slot) const;
     u32 SelectWorldSun(math::v3& direction, ShadowMapInputs& shadow, u32 slot) const;
-    WorldLightBinding UploadWorldLights(rendergraph::RenderGraph& graph, u32 slot, bool synchronous,
+    WorldLightBinding UploadWorldLights(rendergraph::RenderGraph& graph, u32 slot, PointCellBuild* pointBuild,
                                         u32 sun_index, const ShadowMapOutputs& shadows);
     WorldShadowAtlas world_shadow_atlas_;
     u32 world_shadow_pages_ = 0;
@@ -817,13 +823,23 @@ private:
     u32 candidate_cell_capacity_{};
     std::vector<WorldLightRecord> candidate_lights_;
     std::vector<u32> candidate_words_;
+    struct StaticLightCells {
+        std::vector<u32> header, roots, sun, point;
+        std::array<float,3> axis{};
+        std::array<float,4> last_point{};
+        u64 layout{}, sun_revision{}, point_revision{}, sun_bytes{};
+        u32 node_end{};
+    } static_light_cells_;
+    std::vector<u32> sun_witness_words_;
+    u64 sun_witness_layout_{}, sun_witness_revision_{};
+    std::array<float,3> sun_witness_direction_{};
     u64 surface_scene_epoch_{};
     u64 surface_geometry_epoch_{~u64(0)};
     rhi::ResourceHandle surface_geometry_table_{rhi::handles::INVALID_RESOURCE};
     std::vector<u32> surface_geometry_words_;
     struct WorldLightSlot {
         rhi::ResourceHandle candidates{rhi::handles::INVALID_RESOURCE};
-        u64 candidate_revision{}, candidate_capacity{};
+        u64 candidate_revision{}, candidate_capacity{}, point_revision{};
         u32 candidate_audit{};
         rhi::ResourceHandle surface_geometry{rhi::handles::INVALID_RESOURCE};
         rhi::ResourceHandle surface_table{rhi::handles::INVALID_RESOURCE};

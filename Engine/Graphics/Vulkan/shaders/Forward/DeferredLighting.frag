@@ -101,6 +101,9 @@ const float SHADOW_SPECULAR_SCALE = 0.35;
 #define WORLD_ATLAS_DEPTH_BINDING 26
 #endif
 #endif
+#ifdef PRIMAL_WORLD_RECEIVER_CACHE
+#define WORLD_SCREEN_SUN_CACHE 37
+#endif
 #ifdef PRIMAL_WORLD_LIGHTS
 layout(set=0,binding=35) uniform textureCube displaySky;
 #ifdef PRIMAL_WORLD_SCREEN_FAST
@@ -261,11 +264,34 @@ uvec2 screenSunKey;
 
 int loadWorldSunScreen(uint index, WorldLightRecord light, vec3 world, vec3 normal) {
     screenSunPixel = -1;
-    uint generation = uint(_timePad);
-    if (generation == 0u || gl_HelperInvocation || !worldSunOwner(index, light) ||
-        (worldSun.owner.z >> 8) == 0u || shadowParams.z == 12.0) return -1;
+    uint generation = uint(_timePad) & 127u;
+    if (generation == 0u || gl_HelperInvocation || shadowParams.z == 12.0) return -1;
     ivec2 size = textureSize(normalTex, 0);
     if (screenSun.entries.length() <= 1 || screenSun.entries.length() != size.x * size.y) return -1;
+#ifdef PRIMAL_WORLD_SHADOW_ATLAS
+    if (!worldSunOwner(index, light) || (worldSun.owner.z >> 8) == 0u) return -1;
+#elif defined(PRIMAL_WORLD_RECEIVER_CACHE)
+    // Never read or populate a background answer along a ray intersecting
+    // this pose. The full query below still shades the moving silhouette.
+    uint moving = uint(_timePad) >> 7;
+    if (moving != 0u) {
+        vec3 unitNormal, origin;
+        if (!lightRayOrigin(world, normal, light.coneBias.y, unitNormal, origin)) return -1;
+        vec3 L = -normalize(light.directionOuter.xyz);
+        vec3 direction = L / length(L);
+        GeometryNode root = geometryTop.data[0];
+        float radius = length(max(abs(root.lo.xyz - origin), abs(root.hi.xyz - origin)));
+        float farT = radius + max(0.001, radius * 1e-5);
+        float scale = max(1.0, farT / 32.0);
+        if (!lightFinite1(farT)) return -1;
+        GeometryNode bounds = geometryTop.data[moving - 1u];
+#if PRIMAL_GI_COHERENT_BVH
+        if (geometryClosestBox(bounds, origin, direction * scale, 0.0, farT / scale + 1e-5)) return -1;
+#else
+        if (geometryBox(bounds, origin, direction * scale, 0.0, farT / scale + 1e-5)) return -1;
+#endif
+    }
+#endif
     // The lighting pass uses filtered texture(). Its value can differ from
     // the source texel at silhouettes, so require an exact match before the
     // 24-bit UNorm key can represent the normal used for this ray.

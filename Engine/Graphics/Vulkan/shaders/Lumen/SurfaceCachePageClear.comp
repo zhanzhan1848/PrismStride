@@ -42,6 +42,17 @@ void surface_cache_page_clear() {
         uint lx = tid % rb.words[base + 2u];
         uint ly = tid / rb.words[base + 2u];
         ivec2 uv = ivec2(int(rb.words[base + 0u] + lx), int(rb.words[base + 1u] + ly));
+        // The single-rectangle payload may carry an SC slot marker.
+        // Legacy short descriptors and multi-rect clears keep their full writes.
+        if (count == 1u && rb.words.length() == 9) {
+            uint slot = rb.words[5] - 0x53434330u;
+            if (slot < 3u) {
+                if (slot == 0u) { imageStore(lighting0, uv, vec4(0.0)); imageStore(nodirect0, uv, vec4(0.0)); }
+                if (slot == 1u) { imageStore(lighting1, uv, vec4(0.0)); imageStore(nodirect1, uv, vec4(0.0)); }
+                if (slot == 2u) { imageStore(lighting2, uv, vec4(0.0)); imageStore(nodirect2, uv, vec4(0.0)); }
+                return;
+            }
+        }
         imageStore(lighting0, uv, vec4(0.0));
         imageStore(lighting1, uv, vec4(0.0));
         imageStore(lighting2, uv, vec4(0.0));

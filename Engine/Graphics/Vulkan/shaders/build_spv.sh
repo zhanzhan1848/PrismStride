@@ -220,7 +220,7 @@ freshness_candidates_for_spv() {
         Lumen/SurfaceCacheCaptureWrite.comp.spv|Lumen/SurfaceCacheCaptureClear.comp.spv)
             printf '%s\n' "$DEST_DIR/Lumen/SurfaceCacheCapture.comp"
             ;;
-        Forward/DeferredLighting_world_atlas_screen*.frag.spv|Forward/DeferredLighting_world_atlas.frag.spv|Forward/DeferredLighting_world.frag.spv|Forward/DeferredLighting_probeocc.frag.spv|Forward/DeferredLighting_specocc.frag.spv)
+        Forward/DeferredLighting_world_atlas_screen*.frag.spv|Forward/DeferredLighting_world_atlas.frag.spv|Forward/DeferredLighting_world.frag.spv|Forward/DeferredLighting_world_screen.frag.spv|Forward/DeferredLighting_probeocc.frag.spv|Forward/DeferredLighting_specocc.frag.spv)
             printf '%s\n' "$DEST_DIR/Forward/DeferredLighting.frag"
             ;;
         Lumen/SurfaceCacheLightEval_world_atlas.comp.spv|Lumen/SurfaceCacheLightEval_world.comp.spv|Lumen/SurfaceCacheLightEval_pi.comp.spv|Lumen/SurfaceCacheLightEval_pi_r2.comp.spv|Lumen/SurfaceCacheLightEval_r2.comp.spv)
@@ -857,11 +857,15 @@ for v in "DeferredLighting_world_atlas_screen_audit:PRIMAL_WORLD_SHADOW_ATLAS" \
          "DeferredLighting_world_atlas_screen_fast:PRIMAL_WORLD_SHADOW_ATLAS" \
          "DeferredLighting_world_atlas_screen:PRIMAL_WORLD_SHADOW_ATLAS" \
          "DeferredLighting_world_atlas:PRIMAL_WORLD_SHADOW_ATLAS" \
+         "DeferredLighting_world_screen:PRIMAL_WORLD_LIGHTS" \
          "DeferredLighting_world:PRIMAL_WORLD_LIGHTS" \
          "DeferredLighting_specocc:PRIMAL_SPEC_OCC" \
          "DeferredLighting_probeocc:PRIMAL_PROBE_OCC"; do
     out_name="${v%%:*}"; define="${v#*:}"
     extra_flags=()
+    if [ "$out_name" = "DeferredLighting_world_screen" ]; then
+        extra_flags+=("-DPRIMAL_WORLD_RECEIVER_CACHE")
+    fi
     if [[ "$out_name" = DeferredLighting_world_atlas_screen* ]]; then
         extra_flags+=("-DPRIMAL_WORLD_SCREEN_CACHE")
     fi

@@ -78,6 +78,10 @@ public:
                     rhi::ShaderHandle vertex_shader, rhi::ShaderHandle pixel_shader,
                     u32 render_width, u32 render_height, bool world_lights = false, bool shadow_atlas = false,
                     bool screen_sun_cache = false, bool screen_sun_audit = false);
+    bool UsesWorldShadowQueriesOnly() const {
+        return screen_sun_cache_ && !shadow_atlas_ && fallback_tex_ != rhi::handles::INVALID_RESOURCE;
+    }
+    bool UsesScreenSunCache() const { return screen_sun_cache_; }
     void SetScreenSunFastShaders(rhi::ShaderHandle fast_pixel_shader, rhi::ShaderHandle miss_compute_shader);
     bool Resize(u32 width, u32 height);
     void Shutdown();
@@ -155,6 +159,7 @@ private:
     rhi::PipelineHandle screen_sun_miss_pipeline_{rhi::handles::INVALID_PIPELINE};
     std::array<math::m4x4, 2> last_screen_sun_camera_matrices_{};
     std::array<float, 3> last_screen_sun_camera_position_{};
+    u64 last_screen_sun_generation_{};
     bool last_screen_sun_camera_valid_ = false;
     void PrepareScreenSun(const DeferredLightingInputs& inputs, rhi::RHICommandBuffer& cmd);
     rhi::ResourceHandle UpdateLightingBindings(const DeferredLightingInputs& inputs, u32 cbIdx,

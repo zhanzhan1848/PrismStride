@@ -75,6 +75,8 @@ struct WorldLightBinding {
     std::array<rhi::ResourceHandle, 4> sun_depth{};
     std::array<rendergraph::RGResourceHandle, 4> sun_depth_rg{};
     rhi::ResourceHandle metal_meta{rhi::handles::INVALID_RESOURCE};
+    // One-based TLAS node excluded from the background visibility key.
+    u32 sun_moving_leaf{};
     bool sun_only{false};
     math::v3 procedural_sky_scale{1.f, 1.f, 1.f};
 };

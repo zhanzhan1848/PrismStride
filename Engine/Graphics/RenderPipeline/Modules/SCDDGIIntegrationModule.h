@@ -80,7 +80,9 @@ private:
     // CPU-side contribution lists (once per scene — cards and the DDGI grid
     // are static between pass rebuilds).
     bool EnsureResources(lumen::LumenDDGIPass* ddgi, lumen::SurfaceCachePass* sc);
-    bool BuildCardProbeAssignment(lumen::LumenDDGIPass* ddgi, lumen::SurfaceCachePass* sc);
+    struct ProjectionBounds;
+    bool BuildCardProbeAssignment(lumen::LumenDDGIPass* ddgi, lumen::SurfaceCachePass* sc,
+                                  const std::vector<u8>& changedBlocks, const ProjectionBounds& changes);
 
     rhi::RHIDeviceBase* device_ = nullptr;
 
@@ -117,6 +119,21 @@ private:
     std::vector<lumen::SurfaceCacheCard> assignment_cards_;
     u32 assignment_epoch_ = 0;
     math::v3 assignment_origin_{};
+
+    // Only retain rays actually tested for a moving layout. A recorded blocker
+    // proves occlusion, while an unobstructed ray must check every changed block.
+    struct ProbeVisibility {
+        struct Ray { u32 target, blocker; };
+        Ray rays[SC_MAX_CONTRIBS_PER_PROBE * 3];
+        u32 count{};
+        // Selection slots before sorting, in the original replacement order.
+        u32 ranked[SC_MAX_CONTRIBS_PER_PROBE * 3];
+        u32 rankedCount{};
+        // Geometry weights only. The GPU reads this frame's block radiance.
+        SCProbeCardContrib entries[SC_MAX_CONTRIBS_PER_PROBE];
+        u32 entryCount{}, visible{};
+    };
+    std::vector<ProbeVisibility> visibility_;
 
     // Phase 3（GI 能量所有权修复）: confidence 零 stand-in——PRIMAL_SC_
     // INJECT_SETTLED=0 或 DDGI confidence 无效时绑定（settled=0 = 旧式注入）。

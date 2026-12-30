@@ -214,6 +214,7 @@ public sealed class SceneRuntimeSynchronizer
     private const int PlayLightSteps = 480;
     private const float PlayLightSpeed = 12f;
     private GameEntity? _playOrbPrefab;
+    private bool _reservedPlayMesh;
 
     internal Scene? PlayScene { get; private set; }
     internal ulong PlaySceneStep { get; private set; }
@@ -1169,8 +1170,23 @@ public sealed class SceneRuntimeSynchronizer
                 var rules = PlayAssetPath(projectRoot, "DefaultPlay.lua");
                 if (_bridge.ScriptCreateForEntity(PlayPlayer, rules, null, null) == NativeEngineBridge.InvalidContentId)
                     throw new IOException($"无法载入试玩 Lua 规则 {rules}");
-                _ = PlayMana;
-                _ = GameplayNative.PlayerInteger(PlayPlayer, "castCost");
+                var mana = PlayMana;
+                var cost = GameplayNative.PlayerInteger(PlayPlayer, "castCost");
+                var renderer = _playOrbPrefab.GetComponent<MeshRendererComponent>()!;
+                // Only the untextured built-in has a known single-part draw layout.
+                // This is a warm capacity hint. Lua still decides every cast.
+                if (_bridge is NativeEngineBridgeAdapter && OperatingSystem.IsMacOS() &&
+                    NativeEngineBridge.GetEngineRHIPlatform() == NativeEngineBridge.RHIPlatformVulkan &&
+                    renderer.BuiltinMesh == BuiltinMeshKind.Sphere && renderer.MeshGuid.Value == Guid.Empty &&
+                    renderer.MaterialGuids.Count == 0 && cost > 0 && mana >= cost)
+                {
+                    var geometry = EnsureBuiltinGeometry(renderer.BuiltinMesh);
+                    if (geometry != NativeEngineBridge.InvalidContentId)
+                    {
+                        NativeEngineBridge.PipelineReserveTransientMesh(geometry, (uint)Math.Min(8, mana / cost));
+                        _reservedPlayMesh = true;
+                    }
+                }
             }
             foreach (var entity in _live)
                 if (_entities.GetEntityId(entity.EntityGuid) is { } id)
@@ -1393,6 +1409,11 @@ public sealed class SceneRuntimeSynchronizer
         GameplayNative.ScriptEndPlaySession();
         foreach (var orb in _playLights) _bridge.DestroyEntity(orb.Entity);
         _playLights.Clear();
+        if (_reservedPlayMesh)
+        {
+            NativeEngineBridge.PipelineReserveTransientMesh(NativeEngineBridge.InvalidContentId, 0);
+            _reservedPlayMesh = false;
+        }
         _playLightQueued = false;
         _playOrbPrefab = null;
         PlayLightMessage = null;

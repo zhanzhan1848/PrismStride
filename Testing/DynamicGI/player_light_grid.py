@@ -59,11 +59,10 @@ def render(exe, backend, scene, cap, out):
     env.setdefault('PRIMAL_SHADER_ROOT', str(Path(__file__).resolve().parents[2] if backend == 'metal' else exe.parent))
     env.pop('PRIMAL_LIGHTING_DEBUG', None)
     if scene.stem == 'room8':
-        env.update(PRIMAL_LIGHT_SHADOW_PAGES='1', PRIMAL_VK_WORLD_BOUNCE_SAMPLES='32',
-                   PRIMAL_VK_WORLD_BOUNCE_SPACING='8', PRIMAL_VK_WORLD_BOUNCE_REUSE='1')
+        env['PRIMAL_LIGHT_SHADOW_PAGES'] = '1'
         passes.append('SurfaceCache.LightEval')
         rois.append(CARD + '@0,0,256,256')
-    env.update(LUMEN_COMPARE_DIR=str(out / 'draw'), LUMEN_COMPARE_FRAMES='4',
+    env.update(LUMEN_COMPARE_DIR=str(out / 'draw'), LUMEN_COMPARE_FRAMES='4', LUMEN_COMPARE_LIGHT_CELLS='1',
                LUMEN_COMPARE_PASSES=','.join(passes), LUMEN_COMPARE_TEXTURE_ROIS=';'.join(rois))
     log = out / 'player.log'
     with log.open('wb') as stream:
@@ -76,6 +75,48 @@ def render(exe, backend, scene, cap, out):
     if backend == 'vulkan':
         assert 'Initialized with validation layers enabled' in text, log
         assert '[Vulkan validation] ERROR:' not in text and 'Validation Error' not in text, log
+
+
+def check_cells(header, data, records):
+    """Test omitted UIDs against cell bounds, independently of the rendered pixels."""
+    words = struct.unpack('<20I', header)
+    side, capacity, count = words[1:4]
+    origin = struct.unpack_from('<3f', header, 16)
+    inv = struct.unpack_from('<3f', header, 32)
+    assert side == 8 and count == len(records) and all(x > 0 and math.isfinite(x) for x in inv)
+    bounds = []
+    for light in records:
+        radius = light[3]
+        if light[17] == 0 or radius <= 0:
+            radius = math.inf
+        elif light[17] == 3:
+            # Enclose the four possible corners of the rectangular emitter.
+            radius += max(math.hypot(*(light[20+i] + s * light[24+i] for i in range(3))) for s in (-1, 1))
+        bounds.append((light[:3], radius))
+    cursor = 20 + 2 * side**3
+    overflow = 0
+    for cell in range(side**3):
+        start, size = struct.unpack_from('<2I', data, 8 * cell)
+        assert start == cursor, cell
+        if size == 0xffffffff:  # Shader enumerates the full table in this cell.
+            overflow += 1
+            continue
+        assert size <= capacity
+        indices = struct.unpack_from(f'<{size}I', data, 4 * (cursor - 20))
+        cursor += size
+        assert (not indices or indices[-1] < count) and all(x < y for x, y in zip(indices, indices[1:])), cell
+        present = set(indices)
+        xyz = (cell % side, cell // side % side, cell // (side * side))
+        # Account for rounding in the two float32 operations used to look up the cell.
+        pad = 4 * 2**-23 * side
+        lo = [o + (x - pad) / v for o, x, v in zip(origin, xyz, inv)]
+        hi = [o + (x + 1 + pad) / v for o, x, v in zip(origin, xyz, inv)]
+        for i, (position, radius) in enumerate(bounds):
+            if i not in present:
+                nearest = [min(max(x, low), high) for x, low, high in zip(position, lo, hi)]
+                assert math.dist(position, nearest) > radius, (cell, records[i][16])
+    assert overflow == words[11] and cursor == 20 + 2 * side**3 + words[13] == 20 + len(data) // 4
+    return side**3
 
 
 def read_frame(out, backend, name, count, cap):
@@ -98,8 +139,10 @@ def read_frame(out, backend, name, count, cap):
         assert records[-1][4:7] == (1, 0, 0) and records[-1][7] > 0, folder
     stats = dict(lights=count, snapshot_sha256=hashlib.sha256(table).hexdigest())
     if cap and count:
-        words = struct.unpack('<20I', raw('SurfaceCache.LightCandidates/counts'))
+        header = raw('SurfaceCache.LightCandidates/counts')
+        words = struct.unpack('<20I', header)
         assert words[0] == 0x574c4731 and words[2:4] == (cap, count), folder
+        stats['checked_cells'] = check_cells(header, raw('SurfaceCache.LightCandidates/cells'), records)
         overflow = count > cap
         assert (words[11] > 0) == overflow, folder
         if not overflow:
@@ -130,7 +173,7 @@ def compare(ref, image, label):
     worst = max(errors)
     width = 256 if label == 'card' else 128
     y, x = divmod(errors.index(worst), width)
-    p99 = sorted(errors)[math.ceil(.99 * (len(errors) - 1))]
+    p99 = sorted(errors)[math.ceil(.99 * len(errors)) - 1]
     passed = worst <= (1 if rgb else .002) and (label != 'direct' or p99 <= .001)
     return dict(maximum=worst, p99=p99, worst_pixel=[x, y], lit_pixels=lit, passed=passed)
 

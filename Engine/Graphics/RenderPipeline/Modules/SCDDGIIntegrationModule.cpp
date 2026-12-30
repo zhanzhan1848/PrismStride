@@ -28,6 +28,7 @@ using namespace rhi;
 // ============================================================================
 
 namespace {
+constexpr u32 kCardBlockSize = 16;
 bool UsesSurfaceValidity(RHIPlatform platform) {
     return platform == RHIPlatform::Vulkan || platform == RHIPlatform::D3D12 ||
            platform == RHIPlatform::Metal;
@@ -169,13 +170,42 @@ void SCDDGIIntegrationModule::Shutdown() {}
 // because probe reads clamp by contribution count).
 // ============================================================================
 
+struct SCDDGIIntegrationModule::ProjectionBounds {
+    static constexpr float limit = std::numeric_limits<float>::max();
+    float low[3]{limit, limit, limit}, high[3]{-limit, -limit, -limit};
+
+    void Include(const lumen::SurfaceCacheCard& c, float maxDist) {
+        if (!c.resolution) return;
+        const float center[]{c.center.x, c.center.y, c.center.z};
+        const float halfSize[]{c.extent.x, c.extent.y, c.extent.z};
+        for (u32 k = 0; k < 3; ++k) {
+            // Include the rectangle epsilon and roundoff at large origins.
+            const float extent = std::abs(halfSize[k]);
+            const float pad = 0.002f + 8.0f * std::numeric_limits<float>::epsilon() *
+                (std::abs(center[k]) + extent + maxDist);
+            low[k] = std::min(low[k], center[k] - extent - pad);
+            high[k] = std::max(high[k], center[k] + extent + pad);
+        }
+    }
+
+    bool Outside(const math::v3& a, const math::v3& b) const {
+        return high[0] < a.x || high[1] < a.y || high[2] < a.z ||
+               low[0] > b.x || low[1] > b.y || low[2] > b.z;
+    }
+};
+
+static float ProjectionDistance(float spacing) { return std::max(spacing * 6.0f, 24.0f); }
+
 bool SCDDGIIntegrationModule::EnsureResources(lumen::LumenDDGIPass* ddgi, lumen::SurfaceCachePass* sc) {
     if (!ddgi || !sc || !ddgi->IsInitialized() || !sc->IsInitialized()) return false;
 
     const auto& generator = sc->GetCardGenerator();
     const auto& cards = generator.GetCards();
     const auto& origin = ddgi->GetVolumeData().ProbeOrigin;
-    if (!assignment_cards_.empty() && assignment_cards_.size() == generator.GetCardCount() &&
+    std::vector<u8> changedBlocks;
+    ProjectionBounds changes;
+    const float maxDist = ProjectionDistance(ddgi->GetParams().probe_spacing);
+    if (!assignment_cards_.empty() &&
         assignment_origin_.x == origin.x && assignment_origin_.y == origin.y && assignment_origin_.z == origin.z) {
         // Re-registering a moving entity can reupload the very same projection.
         // Block weights depend on the ordered rectangles, not their atlas offsets.
@@ -184,8 +214,21 @@ bool SCDDGIIntegrationModule::EnsureResources(lumen::LumenDDGIPass* ddgi, lumen:
                    a.center.x == b.center.x && a.center.y == b.center.y && a.center.z == b.center.z &&
                    a.extent.x == b.extent.x && a.extent.y == b.extent.y && a.extent.z == b.extent.z;
         };
-        if (assignment_epoch_ == generator.GetAllocationEpoch() ||
-            std::equal(cards.begin(), cards.end(), assignment_cards_.begin(), sameProjection)) {
+        if (assignment_epoch_ == generator.GetAllocationEpoch() && assignment_cards_.size() == cards.size())
+            return true;
+        // Old blockers can refer to a removed tail block. Keep it dirty even
+        // when the current layout has no more rectangles in that block.
+        const size_t common = std::min(cards.size(), assignment_cards_.size());
+        const size_t extent = std::max(cards.size(), assignment_cards_.size());
+        for (size_t i = 0; i < extent; ++i) {
+            if (i < common && sameProjection(cards[i], assignment_cards_[i])) continue;
+            if (changedBlocks.empty())
+                changedBlocks.resize((extent + kCardBlockSize - 1) / kCardBlockSize);
+            changedBlocks[i / kCardBlockSize] = 1;
+            if (i < assignment_cards_.size()) changes.Include(assignment_cards_[i], maxDist);
+            if (i < cards.size()) changes.Include(cards[i], maxDist);
+        }
+        if (changedBlocks.empty()) {
             assignment_epoch_ = generator.GetAllocationEpoch();
             return true;
         }
@@ -281,7 +324,7 @@ bool SCDDGIIntegrationModule::EnsureResources(lumen::LumenDDGIPass* ddgi, lumen:
         }
     }
 
-    if (!BuildCardProbeAssignment(ddgi, sc)) return false;
+    if (!BuildCardProbeAssignment(ddgi, sc, changedBlocks, changes)) return false;
     assignment_cards_ = cards;
     assignment_origin_ = {origin.x, origin.y, origin.z};
     assignment_epoch_ = generator.GetAllocationEpoch();
@@ -296,7 +339,8 @@ bool SCDDGIIntegrationModule::EnsureResources(lumen::LumenDDGIPass* ddgi, lumen:
 // the old 40B contribution ABI while making the radiance lookup spatial.
 // ============================================================================
 
-bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddgi, lumen::SurfaceCachePass* sc) {
+bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddgi, lumen::SurfaceCachePass* sc,
+                                                       const std::vector<u8>& changedBlocks, const ProjectionBounds& changes) {
     const auto& cards = sc->GetCardGenerator().GetCards();
     const u32 cardCount = sc->GetCardGenerator().GetCardCount();
 
@@ -310,11 +354,10 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
     // cards and DDGI collapsed there. 6× spacing (min 24m) lets the dominant
     // distant emitters into the contribution set; the top-N weight cap keeps
     // the per-probe read budget unchanged.
-    const float maxDist = std::max(probeSpacing * 6.0f, 24.0f);
+    const float maxDist = ProjectionDistance(probeSpacing);
 
     std::vector<SCProbeContribRange> ranges(total_probes_);
-    std::vector<SCProbeCardContrib> flat;
-    flat.reserve(size_t(total_probes_) * SC_MAX_CONTRIBS_PER_PROBE);
+    u32 contributionCount = 0;
 
     struct Candidate {
         SCProbeCardContrib contribution{};
@@ -327,38 +370,27 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
     constexpr u32 kCandidateLimit = SC_MAX_CONTRIBS_PER_PROBE * 3u;
     // Keep the original card order for equal weights. Each consecutive
     // block bounds both projection targets and potential occluders.
-    constexpr u32 blockSize = 16;
-    struct Bounds {
-        float low[3], high[3];
-        bool Outside(const math::v3& a, const math::v3& b) const {
-            return high[0] < a.x || high[1] < a.y || high[2] < a.z ||
-                   low[0] > b.x || low[1] > b.y || low[2] > b.z;
-        }
-    };
-    std::vector<Bounds> blocks;
-    for (u32 first = 0; first < cardCount; first += blockSize) {
-        constexpr float limit = std::numeric_limits<float>::max();
-        Bounds box{{limit, limit, limit}, {-limit, -limit, -limit}};
-        for (u32 i = first; i < std::min(first + blockSize, cardCount); ++i) {
-            const auto& c = cards[i];
-            if (!c.resolution) continue;
-            const float center[]{c.center.x, c.center.y, c.center.z};
-            const float halfSize[]{c.extent.x, c.extent.y, c.extent.z};
-            for (u32 k = 0; k < 3; ++k) {
-                // Include the rectangle epsilon and roundoff at large origins.
-                const float extent = std::abs(halfSize[k]);
-                const float pad = 0.002f + 8.0f * std::numeric_limits<float>::epsilon() *
-                    (std::abs(center[k]) + extent + maxDist);
-                box.low[k] = std::min(box.low[k], center[k] - extent - pad);
-                box.high[k] = std::max(box.high[k], center[k] + extent + pad);
-            }
-        }
-        blocks.push_back(box);
+    constexpr u32 blockSize = kCardBlockSize;
+    std::vector<ProjectionBounds> blocks((cardCount + blockSize - 1) / blockSize);
+    for (u32 c = 0; c < cardCount; ++c)
+        blocks[c / blockSize].Include(cards[c], maxDist);
+
+    // Empty on the first frame, after a world/grid change, or after an upload
+    // failure. No prior ray can survive those boundaries. The second moving
+    // layout records the proof for the next one, with no cost to static scenes.
+    const char* option = std::getenv("PRIMAL_SC_REUSE_PROBE_VISIBILITY");
+    const bool track = !changedBlocks.empty() && option && std::strcmp(option, "1") == 0;
+    const bool reuse = track && visibility_.size() == total_probes_;
+    visibility_.resize(track ? total_probes_ : 0);
+    std::vector<u32> changedCards;
+    if (reuse) {
+        for (u32 c = 0; c < cardCount; ++c)
+            if (changedBlocks[c / blockSize]) changedCards.push_back(c);
     }
 
     struct Batch {
         std::vector<SCProbeCardContrib> entries;
-        u32 visible{}, backfill{};
+        u32 visible{}, backfill{}, reused{}, retested{}, full{}, retained{};
     };
 
     constexpr float SH_C0   = 0.282095f;
@@ -382,9 +414,28 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
         Candidate* weakest = nullptr;
         const math::v3 low{probePos.x - maxDist, probePos.y - maxDist, probePos.z - maxDist};
         const math::v3 high{probePos.x + maxDist, probePos.y + maxDist, probePos.z + maxDist};
-        for (u32 c = 0; c < cardCount; ++c) {
-            if (c % blockSize == 0 && blocks[c / blockSize].Outside(low, high)) {
-                c += blockSize - 1;
+        auto* trace = track ? &visibility_[probeIdx] : nullptr;
+        // Every eligible target and its entire visibility segment lie inside
+        // this cube. Check both old and new rectangles, including removed cards.
+        if (reuse && changes.Outside(low, high)) {
+            range.count = trace->entryCount;
+            batch.entries.insert(batch.entries.end(), trace->entries, trace->entries + range.count);
+            batch.visible += trace->visible;
+            batch.backfill += range.count - trace->visible;
+            ++batch.retained;
+            return;
+        }
+        const u32 unchangedPrefix = changedCards.empty() ? cardCount : changedCards.front();
+        const bool rankReuse = reuse && trace &&
+            (trace->rankedCount == 0 ||
+             *std::max_element(trace->ranked, trace->ranked + trace->rankedCount) < unchangedPrefix);
+        const u32 priorCount = rankReuse ? trace->rankedCount : 0u;
+        const u32 iterations = rankReuse ? priorCount + static_cast<u32>(changedCards.size()) : cardCount;
+        for (u32 ordinal = 0; ordinal < iterations; ++ordinal) {
+            const u32 c = rankReuse ? (ordinal < priorCount ? trace->ranked[ordinal] :
+                                      changedCards[ordinal - priorCount]) : ordinal;
+            if (!rankReuse && c % blockSize == 0 && blocks[c / blockSize].Outside(low, high)) {
+                ordinal += blockSize - 1;
                 continue;
             }
             const auto& card = cards[c];
@@ -520,6 +571,13 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
             }
         }
 
+        // An unchanged prefix ends at its last retained insertion. All
+        // subsequent unchanged rejected cards still fail the increasing
+        // minimum weight. Preserve slot order for equal-weight sort ties.
+        if (trace) {
+            trace->rankedCount = static_cast<u32>(candidates.size());
+            for (u32 i = 0; i < trace->rankedCount; ++i) trace->ranked[i] = candidates[i].card;
+        }
         std::sort(candidates.begin(), candidates.end(),
                   [](const Candidate& a, const Candidate& z) { return a.weight > z.weight; });
 
@@ -528,7 +586,8 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
         // ignored so the target card (and a probe starting on a card) cannot
         // self-occlude.  This is O(topCandidates * cardCount), instead of
         // doing a visibility walk for every probe/card pair.
-        auto isOccluded = [&](const Candidate& candidate) {
+        constexpr u32 clear = ~0u;
+        auto firstBlocker = [&](const Candidate& candidate, bool changedOnly) -> u32 {
             // Cards are conservative boxes and often overlap at the target
             // mesh. Ignore the final 2% of the segment so sibling faces at
             // the destination are not mistaken for intervening occluders.
@@ -537,15 +596,17 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
             const float sy = candidate.target_y - probePos.y;
             const float sz = candidate.target_z - probePos.z;
             const float segmentLength2 = sx * sx + sy * sy + sz * sz;
-            if (segmentLength2 <= 1e-8f) return false;
+            if (segmentLength2 <= 1e-8f) return clear;
 
             const math::v3 start{std::min(probePos.x, candidate.target_x), std::min(probePos.y, candidate.target_y),
                                  std::min(probePos.z, candidate.target_z)};
             const math::v3 end{std::max(probePos.x, candidate.target_x), std::max(probePos.y, candidate.target_y),
                                std::max(probePos.z, candidate.target_z)};
-            for (u32 blockerIndex = 0; blockerIndex < cardCount; ++blockerIndex) {
+            const u32 count = changedOnly ? static_cast<u32>(changedCards.size()) : cardCount;
+            for (u32 i = 0; i < count; ++i) {
+                const u32 blockerIndex = changedOnly ? changedCards[i] : i;
                 if (blockerIndex % blockSize == 0 && blocks[blockerIndex / blockSize].Outside(start, end)) {
-                    blockerIndex += blockSize - 1;
+                    i += blockSize - 1;
                     continue;
                 }
                 if (blockerIndex == candidate.card) continue;
@@ -582,9 +643,36 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
                 constexpr float kRectangleEpsilon = 1e-3f;
                 if (std::abs(du) <= extentU + kRectangleEpsilon &&
                     std::abs(dv) <= extentV + kRectangleEpsilon)
-                    return true;
+                    return blockerIndex;
             }
-            return false;
+            return clear;
+        };
+
+        // Projection, candidate replacement, sorting and SH arithmetic above
+        // remain in their original order. Reuse only a geometrically identical
+        // segment (fixed probe, same ordered card rectangle and radiance block).
+        const u32 previous = reuse ? trace->count : 0;
+        if (trace) trace->count = 0;
+        auto isOccluded = [&](const Candidate& candidate) {
+            const auto target = candidate.contribution.card_index;
+            const u32 index = trace ? trace->count++ : 0;
+            if (index < previous && trace->rays[index].target == target &&
+                !changedBlocks[candidate.card / blockSize]) {
+                auto& blocker = trace->rays[index].blocker;
+                if (blocker == clear) {
+                    ++batch.retested;
+                    blocker = firstBlocker(candidate, true);
+                    return blocker != clear;
+                }
+                if (!changedBlocks[blocker / blockSize]) {
+                    ++batch.reused;
+                    return true;
+                }
+            }
+            ++batch.full;
+            const auto blocker = firstBlocker(candidate, false);
+            if (trace) trace->rays[index] = {target, blocker};
+            return blocker != clear;
         };
 
         // Visible blocks always win the fixed probe budget.  Card rectangles
@@ -608,6 +696,7 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
             ++range.count;
             ++batch.visible;
         }
+        if (trace) trace->visible = range.count;
         constexpr float kOccludedBackfillWeight = 0.15f;
         for (u32 i = 0; i < blockedCount && range.count < SC_MAX_CONTRIBS_PER_PROBE; ++i) {
             SCProbeCardContrib attenuated = blocked[i]->contribution;
@@ -616,6 +705,10 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
             batch.entries.push_back(attenuated);
             ++range.count;
             ++batch.backfill;
+        }
+        if (trace) {
+            trace->entryCount = range.count;
+            std::copy_n(batch.entries.begin() + range.start, range.count, trace->entries);
         }
     };
 
@@ -628,6 +721,7 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
         std::vector<Candidate> candidates;
         candidates.reserve(kCandidateLimit);
         const u32 stop = std::min(total_probes_, (index + 1) * probesPerBatch);
+        batches[index].entries.reserve((stop - index * probesPerBatch) * SC_MAX_CONTRIBS_PER_PROBE);
         for (u32 p = index * probesPerBatch; p < stop; ++p)
             assign(p, candidates, batches[index]);
     };
@@ -641,14 +735,19 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
     }
     u64 visibleContributionCount = 0;
     u64 occludedBackfillCount = 0;
+    u64 reused = 0, retested = 0, full = 0, retained = 0;
     for (u32 i = 0; i < count; ++i) {
         const auto& batch = batches[i];
         const u32 stop = std::min(total_probes_, (i + 1) * probesPerBatch);
         for (u32 p = i * probesPerBatch; p < stop; ++p)
-            ranges[p].start += static_cast<u32>(flat.size());
-        flat.insert(flat.end(), batch.entries.begin(), batch.entries.end());
+            ranges[p].start += contributionCount;
+        contributionCount += static_cast<u32>(batch.entries.size());
         visibleContributionCount += batch.visible;
         occludedBackfillCount += batch.backfill;
+        reused += batch.reused;
+        retested += batch.retested;
+        full += batch.full;
+        retained += batch.retained;
     }
 
     {
@@ -657,10 +756,15 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
         memcpy(mapped, ranges.data(), ranges.size() * sizeof(SCProbeContribRange));
         device_->UnmapBuffer(probe_contrib_range_buf_);
     }
-    if (!flat.empty()) {
+    if (contributionCount) {
         auto* mapped = static_cast<SCProbeCardContrib*>(device_->MapBuffer(flat_contrib_buf_));
         if (!mapped) return false;
-        memcpy(mapped, flat.data(), flat.size() * sizeof(SCProbeCardContrib));
+        // The batch prefix offsets already describe the final GPU order.
+        for (const auto& batch : batches) {
+            if (batch.entries.empty()) continue;
+            memcpy(mapped, batch.entries.data(), batch.entries.size() * sizeof(SCProbeCardContrib));
+            mapped += batch.entries.size();
+        }
         device_->UnmapBuffer(flat_contrib_buf_);
     }
     {
@@ -679,9 +783,10 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
     }
 
     PRIMAL_LOG_STREAM(Info, "Render") << "[SC→DDGI] Card→Probe assignment built: " << cardCount << " cards, "
-              << total_probes_ << " probes, " << flat.size() << " contributions (visible="
+              << total_probes_ << " probes, " << contributionCount << " contributions (visible="
               << visibleContributionCount << ", occluded-backfill=" << occludedBackfillCount
-              << ", attenuation=0.15)" << std::endl;
+              << ", attenuation=0.15) reused=" << reused << " retested=" << retested
+              << " full=" << full << " retained_probes=" << retained << std::endl;
     return true;
 }
 

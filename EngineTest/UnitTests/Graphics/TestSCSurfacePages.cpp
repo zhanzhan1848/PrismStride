@@ -76,6 +76,13 @@ int main() {
         ++now.bindings[1];
         check(!CanRetainSurfaceCard(previous, now, 1), "borrowed albedo binding changed");
         now = previous;
+        previous.geometry_signature = 3;
+        now.geometry_signature = 4;
+        now.owners[1].geometryRevision = previous.owners[1].geometryRevision = 9;
+        check(CanRetainSurfaceCard(previous, now, 1), "adding a light mesh preserves an unchanged resolved surface");
+        ++now.owners[1].geometryRevision;
+        check(!CanRetainSurfaceCard(previous, now, 1), "reused geometry ID needs its own revision");
+        now = previous;
         now.owners[1].materialDigest = previous.owners[1].materialDigest = 0;
         check(!CanRetainSurfaceCard(previous, now, 1), "unknown material cannot certify reuse");
     }

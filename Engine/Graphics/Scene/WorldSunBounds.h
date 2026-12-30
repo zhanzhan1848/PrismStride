@@ -2,6 +2,7 @@
 #include "Utilities/MathTypes.h"
 #include <array>
 #include <atomic>
+#include <functional>
 #include <span>
 #include <vector>
 
@@ -21,6 +22,19 @@ inline constexpr int kWorldSunGridRecords = 5 + 2 * kWorldSunGridSide * kWorldSu
 constexpr bool CanPublishWorldSun(bool useIntervals, u64 records) {
     return !useIntervals || records >= kWorldSunGridRecords;
 }
+
+// Hint only. Every candidate is re-intersected against the current GPU scene.
+std::vector<u32> BuildSunBlockerWitness(const ray_geometry::SceneBVH& geometry,
+    std::span<const math::m4x4> transforms, math::v3 towardSun, u32 sunIndex, u32 sunId, u32 lightCount);
+
+// Used only with the verified static identity roots in the owner map.
+std::vector<u32> BuildWorldSunCells(const ray_geometry::SceneBVH& geometry,
+    std::span<const u32> slots, math::v3 towardSun, math::v3 anchor,
+    void (*run)(u32, const std::function<void(u32)>&) = nullptr);
+std::vector<u32> BuildWorldPointCells(const ray_geometry::SceneBVH& geometry,
+    std::span<const u32> slots, math::v3 position, float radius,
+    void (*run)(u32, const std::function<void(u32)>&) = nullptr,
+    std::vector<u32> data = {}, bool* overBudget = nullptr);
 
 WorldSunBounds BuildWorldSunBounds(const ray_geometry::SceneBVH& geometry,
                                   std::span<const math::m4x4> transforms,

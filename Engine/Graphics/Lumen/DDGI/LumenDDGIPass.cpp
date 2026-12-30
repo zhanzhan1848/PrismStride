@@ -96,6 +96,7 @@ struct DescriptorData {
     DescriptorType type;
     ResourceHandle resource;
     uint32_t count = 1;
+    u64 range = ~0ull;
 };
 
 // The measured geometry DXIL skips per-mesh SDF refinement. Its reflection
@@ -144,7 +145,7 @@ static void UpdateDescriptorSet(RHIDeviceBase* device, DescriptorSetHandle set,
             params[i].type == DescriptorType::StorageBuffer) {
             bufferInfos[i].buffer = params[i].resource;
             bufferInfos[i].offset = 0;
-            bufferInfos[i].range = ~0ull;
+            bufferInfos[i].range = params[i].range;
             writes[i].bufferInfo = &bufferInfos[i];
         } else if (params[i].type == DescriptorType::SampledImage ||
                    params[i].type == DescriptorType::StorageImage ||
@@ -1131,8 +1132,8 @@ bool LumenDDGIPass::HasCurrentMeasuredGeometry(u32 frame) const {
     for (u32 i = 0; i < 4; ++i) {
         u64 bytes = 0;
         if (view.buffers[i] != measured_geometry_[i] ||
-            !device_->GetBufferByteSize(view.buffers[i], bytes) || bytes != view.sizes[i] ||
-            bytes < strides[i] || bytes > std::numeric_limits<u32>::max())
+            !device_->GetBufferByteSize(view.buffers[i], bytes) || bytes != view.capacity[i] ||
+            view.sizes[i] > bytes || view.sizes[i] < strides[i] || view.sizes[i] > std::numeric_limits<u32>::max())
             return false;
     }
     return true;
@@ -4306,8 +4307,12 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
                     } else if (measured_geometry_requested_) {
                         cmd->MemoryBarrier(PipelineStage::Host, PipelineStage::ComputeShader,
                                            AccessFlag::HostWrite, AccessFlag::ShaderRead);
-                        for (u32 i=0;i<4;++i) sdfTraceParams[13+i]={13+i,DescriptorType::StorageBuffer,
-                            measured_geometry_[i]!=handles::INVALID_RESOURCE ? measured_geometry_[i] : probe_update_list_buffers_[frameIdx]};
+                        for (u32 i=0;i<4;++i) {
+                            const bool bound = measured_geometry_[i] != handles::INVALID_RESOURCE;
+                            sdfTraceParams[13+i]={13+i, DescriptorType::StorageBuffer,
+                                bound ? measured_geometry_[i] : probe_update_list_buffers_[frameIdx], 1,
+                                bound && splitIsVk ? measured_source_->GeometryBufferRange(frameIdx,i) : ~0ull};
+                        }
                         const auto count = MeasuredSDFBindings(device_->GetPlatform(), sdfTraceParams);
                         UpdateDescriptorSet(device_, sdf_trace_ds_[frameIdx], sdfTraceParams, count);
                     } else if (useFirstNativeNormal || useFirstSurface || useFirstZeroCross) {

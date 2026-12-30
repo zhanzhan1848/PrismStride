@@ -20,6 +20,7 @@ struct EnvironmentVisibilityInputs {
     rendergraph::RGResourceHandle depth_rg{}, normal_rg{}, orm_rg{};
     // SC TLAS, BLAS, triangles, instances; caller certifies complete current
     // scene epoch and supported opaque occluders before setting ready.
+    u64 geometry_bytes[4]{};
     rhi::ResourceHandle geometry[4]{rhi::handles::INVALID_RESOURCE,
         rhi::handles::INVALID_RESOURCE, rhi::handles::INVALID_RESOURCE,
         rhi::handles::INVALID_RESOURCE};

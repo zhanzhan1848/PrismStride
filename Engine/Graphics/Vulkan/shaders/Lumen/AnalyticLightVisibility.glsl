@@ -59,8 +59,18 @@ int analyticLocalVisibility(vec3 position, vec3 geometricNormal, vec3 lightPosit
     return lightSegmentVisibility(origin, segment / distanceToLight, distanceToLight);
 }
 
+#if defined(SC_RETAINED_SUN) && defined(WORLD_STATIC_LIGHT_CELLS)
+bool worldSunMissesMovers(vec3 origin, vec3 scaled, float limit);
+int worldSunCellVisibility(WorldLightRecord light,vec3 world,vec3 normal,vec3 towardLight);
+#endif
+
+#ifdef SC_RETAINED_SUN
+int analyticDirectionalVisibility(vec3 position, vec3 geometricNormal, vec3 towardLight,
+                                  float receiverBias, bool geometryReady, bool sunCells) {
+#else
 int analyticDirectionalVisibility(vec3 position, vec3 geometricNormal, vec3 towardLight,
                                   float receiverBias, bool geometryReady) {
+#endif
     vec3 normal, origin;
     float directionLength = length(towardLight);
     if (!lightSceneAvailable(geometryReady) || !lightFinite1(directionLength) ||
@@ -76,6 +86,46 @@ int analyticDirectionalVisibility(vec3 position, vec3 geometricNormal, vec3 towa
     float radius = length(max(abs(root.lo.xyz - origin), abs(root.hi.xyz - origin)));
     float farT = radius + max(0.001, radius * 1e-5);
     if (!lightFinite1(farT)) return -1;
+#ifdef SC_RETAINED_SUN
+    // A retained texel can only read or seed history if its ray misses
+    // the current moving leaf. Cold rays still use the static scene table.
+    bool canStore = false;
+    if (scSunLeaf != 0u) {
+        uint leaf = (scSunLeaf & 0x7fffffffu) - 1u;
+        float scale = max(1.0, farT / 32.0);
+#ifdef WORLD_STATIC_LIGHT_CELLS
+        if (leaf == 0x7ffffffeu)
+            canStore = sunCells && worldSunMissesMovers(origin, direction * scale, farT / scale + 1e-5);
+        else
+#endif
+            canStore = leaf < uint(geometryTop.data.length()) && !geometryBox(geometryTop.data[leaf], origin,
+                direction * scale, 0.0, farT / scale + 1e-5);
+        if (canStore && (scSunLeaf >> 31u) != 0u) {
+            uint saved = scSunRays.entries[scSunTexel];
+            if ((saved & ~1u) == scSunStamp - 2u) {
+                scSunRays.entries[scSunTexel] = scSunStamp | (saved & 1u);
+                return int(saved & 1u);
+            }
+        }
+    }
+    int value = -1;
+#ifdef WORLD_STATIC_LIGHT_CELLS
+    if (sunCells)
+        value = worldSunCellVisibility(worldLights.records[0],position,geometricNormal,towardLight);
+#endif
+    if (value < 0) value = lightSegmentVisibility(origin, direction, farT);
+    if (canStore && value >= 0) scSunRays.entries[scSunTexel] = scSunStamp | uint(value);
+    return value;
+#else
     return lightSegmentVisibility(origin, direction, farT);
+#endif
 }
+
+#ifdef SC_RETAINED_SUN
+// Environment rays have their own direction and bias, even in a scene with a sun.
+int analyticDirectionalVisibility(vec3 position, vec3 normal, vec3 towardLight,
+                                  float receiverBias, bool geometryReady) {
+    return analyticDirectionalVisibility(position, normal, towardLight, receiverBias, geometryReady, false);
+}
+#endif
 #endif

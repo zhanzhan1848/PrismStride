@@ -13,7 +13,7 @@
 namespace prism::graphics::lumen {
 
 void CardGenerator::Initialize(rhi::RHIDeviceBase* device, uint32_t atlas_size, uint32_t page_size, uint32_t max_cards,
-                               float fallback_capture_near) {
+                               float fallback_capture_near, bool retain_surfaces) {
     if (device_) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[CardGen] Initialize requires prior Shutdown";
         return;
@@ -23,6 +23,8 @@ void CardGenerator::Initialize(rhi::RHIDeviceBase* device, uint32_t atlas_size, 
     page_size_ = page_size;
     max_cards_ = max_cards;
     fallback_capture_near_ = fallback_capture_near;
+    retain_surfaces_ = retain_surfaces;
+    baked_cells_.clear();
 
     // The empty view is safe while asynchronous mesh registration is pending.
     upload_valid_ = EnsureBaseBuffers();
@@ -599,6 +601,34 @@ bool CardGenerator::TryRebuildCardAllocation() {
                     << requests.size() << " placed=" << plan.placements.size() << " atlas=" << atlas_size_
                     << " page=" << page_size_ << " max_cards=" << max_cards_;
                 return false;
+            }
+            if (retain_surfaces_ && base && !page_table_enabled_ &&
+                std::none_of(meshes_.begin(), meshes_.end(), [](const auto& m) { return m.static_mesh_slot != kNoStaticSlot; })) {
+                // Moving fallback faces can change packing rank for hundreds of
+                // static cards. Only permute equal-size slots in the new plan.
+                // The pool index is a placement hint, never a material receipt.
+                const u32 side = atlas_size_ / page_size_;
+                auto cell = [&](const CoverageCardPlacement& p) {
+                    return p.atlas_offset_y / page_size_ * side + p.atlas_offset_x / page_size_;
+                };
+                auto& slots = plan.placements;
+                std::vector<u32> at(side * side, UINT32_MAX);
+                for (u32 i = 0; i < slots.size(); ++i) at[cell(slots[i])] = i;
+                baked_cells_.resize(base, UINT32_MAX);
+                for (u32 i = 0; i < slots.size(); ++i) {
+                    auto& p = slots[i];
+                    if (p.pool_index >= base) continue;
+                    const u32 old = baked_cells_[p.pool_index];
+                    if (old == UINT32_MAX || old == cell(p)) continue;
+                    const u32 j = at[old];
+                    if (j == UINT32_MAX || slots[j].resolution != p.resolution) continue;
+                    std::swap(at[cell(p)], at[old]);
+                    std::swap(p.atlas_offset_x, slots[j].atlas_offset_x);
+                    std::swap(p.atlas_offset_y, slots[j].atlas_offset_y);
+                }
+                std::fill(baked_cells_.begin(), baked_cells_.end(), UINT32_MAX);
+                for (const auto& p : slots)
+                    if (p.pool_index < base) baked_cells_[p.pool_index] = cell(p);
             }
             if (packed_boxes_) {
                 box_ranks_.resize(meshes_.size());

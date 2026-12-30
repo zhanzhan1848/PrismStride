@@ -64,7 +64,10 @@ struct ShadowMapOutputs {
 class ShadowMapModule {
 public:
     bool Initialize(rhi::RHIDeviceBase* device, nanite::GPUDrivenDrawPipeline* gpu_draw_pipeline,
-                    u32 render_width, u32 render_height, u32 num_instances, u32 max_clusters);
+                    u32 render_width, u32 render_height, u32 num_instances, u32 max_clusters,
+                    bool defer_cascades = false);
+    bool EnsureCascades();
+    void InvalidateCascades();
     bool Resize(u32 width, u32 height);
     void Shutdown();
 
@@ -91,6 +94,8 @@ private:
 
     rhi::RHIDeviceBase* device_ = nullptr;
     nanite::GPUDrivenDrawPipeline* gpu_draw_pipeline_ = nullptr;
+    bool cascades_ready_ = false;
+    u32 pending_instances_ = 0, pending_clusters_ = 0;
     u32 render_width_ = 0;
     u32 render_height_ = 0;
 

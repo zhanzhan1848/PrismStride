@@ -219,6 +219,11 @@ public:
     }
     bool HasGenerationClearSet() const { return optional_atlases_.ClearSet() != rhi::handles::INVALID_DESCRIPTOR_SET; }
     bool UsesWorldLights() const { return world_lights_; }
+    bool UsesSunRays() const { return !shadow_atlas_ && sun_visibility_cache_ != rhi::handles::INVALID_RESOURCE; }
+    void SetSunRayRevision(u64 revision, std::span<const u32> staticRoots = {}) {
+        sun_ray_revision_ = revision;
+        sun_static_roots_.assign(staticRoots.begin(), staticRoots.end());
+    }
     // Diagnostic readback only; 32 ProbeRayHit records per tile, 32 B each.
     rhi::ResourceHandle GetIndirectRayHitsBuffer() const { return ray_hits_buffer_; }
     // Host diagnostics, cumulative per pass instance. These are recorded,
@@ -306,9 +311,14 @@ public:
         const auto& s=geometry_buffers_[frame%3];
         return i<4 && s.ready && s.epoch==geometry_epoch_ ? s.buffers[i] : rhi::handles::INVALID_RESOURCE;
     }
+    u64 GeometryBufferRange(u32 frame, u32 i) const {
+        const auto& slot = geometry_buffers_[frame % 3];
+        return i < 4 && slot.ready && slot.epoch == geometry_epoch_ && slot.capacity[i] != slot.sizes[i]
+            ? slot.sizes[i] : ~0ull;
+    }
     struct GeometryWitnessView {
         rhi::ResourceHandle buffers[4]{};
-        u64 sizes[4]{}, scene_epoch{}, slot_epoch{}, source_digest{};
+        u64 sizes[4]{}, capacity[4]{}, scene_epoch{}, slot_epoch{}, source_digest{};
         u32 slot{};
         bool ready=false;
         bool equal_box_ready=false;
@@ -325,7 +335,7 @@ public:
         const auto& s=geometry_buffers_[frame%3];GeometryWitnessView v{};
         v.slot=frame%3;v.scene_epoch=geometry_epoch_;v.slot_epoch=s.epoch;
         v.source_digest=geometry_source_digest_;v.ready=s.ready && s.epoch==geometry_epoch_;
-        for(u32 i=0;i<4;++i){v.buffers[i]=s.buffers[i];v.sizes[i]=s.sizes[i];
+        for(u32 i=0;i<4;++i){v.buffers[i]=s.buffers[i];v.sizes[i]=s.sizes[i];v.capacity[i]=s.capacity[i];
             v.ready=v.ready && s.buffers[i]!=rhi::handles::INVALID_RESOURCE && s.sizes[i]>0;}
         v.equal_box_buffer=s.equal_box_buffer;v.equal_box_size=s.equal_box_size;
         v.equal_box_flags_hash=s.equal_box_flags_hash;v.equal_box_payload_hash=s.equal_box_payload_hash;v.equal_box_serial=s.equal_box_serial;
@@ -350,6 +360,8 @@ public:
     std::span<const u8> GetHybridField() const {return hybrid_certified_?std::span<const u8>(hybrid_field_):std::span<const u8>{};}
     // Publish fenced geometry to independent visibility consumers without
     // changing the Surface Cache trace/resolve algorithm.
+    u64 PreviousPackedGeometryLayoutEpoch() const { return previous_packed_mesh_epoch_; }
+    u64 GetPackedGeometryLayoutEpoch() const { return packed_mesh_epoch_; }
     const ray_geometry::SceneBVH& GetCertifiedSceneGeometry() const { return geometry_scene_; }
     bool PrepareGeometryConsumer(u32 frame) { return device_ && UploadGeometryScene(frame % 3u); }
     bool PrepareEqualBoxConsumer(u32 frame);
@@ -424,12 +436,13 @@ private:
     std::vector<ray_geometry::Node> geometry_upper_nodes_;
     ray_geometry::UpperBVHStats geometry_upper_stats_{};
     u64 geometry_epoch_ = 0;
-    u64 packed_mesh_epoch_ = 0;
+    u64 packed_mesh_epoch_ = 0, previous_packed_mesh_epoch_ = 0;
     u64 geometry_source_digest_ = 0;
     struct GeometryBuffers {
         rhi::ResourceHandle buffers[4]{rhi::handles::INVALID_RESOURCE,rhi::handles::INVALID_RESOURCE,
             rhi::handles::INVALID_RESOURCE,rhi::handles::INVALID_RESOURCE};
-        u64 sizes[4]{}, epoch{~u64(0)}, packed_mesh_epoch{~u64(0)};
+        // Descriptors expose only the active records, never spare capacity.
+        u64 sizes[4]{}, capacity[4]{}, epoch{~u64(0)}, packed_mesh_epoch{~u64(0)};
         bool ready = false;
         // Opt-in CPU copies describe the last successful upload of this slot.
         std::vector<ray_geometry::Node> sparse_top;
@@ -488,6 +501,7 @@ private:
     enum CardCapture : u8 { Uncaptured, Captured, CapturedWithSurface };
     struct MaterialCard {
         CardCapture capture{Uncaptured};
+        bool retained{};
         u8 unlit_slots{};  // One initial lighting evaluation per atlas slot.
     };
     std::vector<MaterialCard> material_card_captured_;
@@ -816,6 +830,17 @@ private:
     bool cache_view_ready_{};
     bool on_demand_atlases_requested_{ false };
     u64 last_frame_{};
+    // One write per atlas coordinate. Only the preceding preparation may be read.
+    u64 sun_ray_revision_{}, sun_ray_stamp_{};
+    // The largest encoded leaf is reserved for the SBW5 mover list.
+    static constexpr u32 SunMoverList = 0x7ffffffeu;
+    std::vector<u32> sun_static_roots_;
+    struct SunRayState {
+        u64 epoch{}, lights{};
+        u32 leaf{}, materials{};
+        ray_geometry::Node root{};
+        bool reuse{};
+    } sun_rays_;
 };
 
 // Metadata for the same resident atlas, never a copy of the atlas or its

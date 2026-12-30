@@ -360,6 +360,11 @@ EDITOR_INTERFACE u32 PipelineReleaseCookedTexture(u64 id64) {
     return 1;
 }
 
+EDITOR_INTERFACE void PipelineReserveTransientMesh(u64 geometry, u32 slots) {
+    if (auto* pipeline = GetStdPipeline())
+        pipeline->ReserveTransientMesh(static_cast<id::id_type>(geometry), slots);
+}
+
 // Register a mesh resource with the pipeline and create an ECS entity that
 // participates in rendering. geometry_content_id from ProceduralMeshCreate or
 // ImportSceneBinary; texture_content_ids is typically [albedo, normal, orm]

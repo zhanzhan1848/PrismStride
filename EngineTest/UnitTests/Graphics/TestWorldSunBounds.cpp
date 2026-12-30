@@ -12,6 +12,7 @@
 #include <random>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -296,6 +297,68 @@ bool checkExpandedTableBudget(const math::m4x4& identity) {
     return false;
 }
 
+// One cell sees all four leaves, its neighbor only the first pair. A
+// vertical sun also exercises both parallel slab axes.
+bool checkStaticSiblings(const math::m4x4& identity) {
+    const Triangle left{Point{-.5f, 1, 0}, Point{.1f, 1, 0}, Point{0, 1, .5f}};
+    const Triangle right{Point{-.1f, 2, 0}, Point{.5f, 2, 0}, Point{0, 2, .5f}};
+    const Triangle front{Point{.01f, 3, 0}, Point{.05f, 3, 0}, Point{.02f, 3, .05f}};
+    const Triangle back{Point{.01f, 4, 0}, Point{.05f, 4, 0}, Point{.02f, 4, .05f}};
+    auto scene = makeScene({left, right, front, back}, {identity});
+    scene.bottom.push_back(makeScene({left, right}, {identity}).bottom.front());
+    scene.bottom.push_back(makeScene({front, back}, {identity}).bottom.front());
+    for (u32 i = 0; i < 3; ++i) {
+        auto& node = scene.bottom[i];
+        node.links[0] = 2*i + 1;
+        node.links[1] = 2*i + 2;
+        node.links[3] = 0;
+    }
+    for (const auto& t : {left, right, front, back}) {
+        scene.bottom.push_back(makeScene({t}, {identity}).bottom.front());
+        scene.bottom.back().links[2] = u32(scene.bottom.size()) - 4;
+    }
+    const u32 slots[]{0};
+    const auto cells = BuildWorldSunCells(scene, slots, math::v3{0,1,0}, math::v3{0,0,0});
+    auto one = [&](int row, u32 node, float depth) {
+        const u32 span = cells.at(16 + 2 * (row * 512 + 256));
+        const u32 first = span >> 6;
+        return (span & 63u) == 1 && cells.at(first + 1) == node &&
+               std::bit_cast<float>(cells.at(first)) >= depth;
+    };
+    // The two small leaves also share a point-light cone. Its nearest
+    // entry must reference their parent, not just one of the blockers.
+    const auto point = BuildWorldPointCells(scene, slots, math::v3{.03f,10,.025f}, 12.f);
+    const u32 down = point.at(2 * ((3 * 128 + 64) * 128 + 64));
+    return (down & 31u) != 0 && point.at(down >> 5) == 2 &&
+           one(252, 3, 1) && one(255, 1, 2) && one(256, 0, 4) && one(260, 4, 2);
+}
+
+// A dense stack viewed from above overflows both static tables. Neither
+// table may certify a ray through the discarded layers as unobstructed.
+bool checkStaticCellOverflow(const std::vector<Triangle>& triangles, const math::m4x4& identity) {
+    u32 slots[64]; // More than the six-bit sun cell count can represent.
+    const auto scene = makeScene({triangles.back()}, std::vector<math::m4x4>(std::size(slots), identity));
+    for (u32 i = 0; i < scene.instances.size(); ++i) slots[scene.instances[i].instance_id] = i;
+    const auto sun = BuildWorldSunCells(scene, slots, math::v3{0,1,0}, math::v3{0,0,0});
+    auto point = BuildWorldPointCells(scene, slots, math::v3{0,1,0}, 2.f);
+    const u32 center = 16 + 2 * (256 * 512 + 256);
+    const u32 downward = 2 * ((3 * 128 + 64) * 128 + 64);
+    if (sun.size() <= center + 1 || point.size() <= downward + 1) return false;
+    if ((point[downward] & 31u) != 31u) return false;
+    const u32 extra = point.at((point[downward] >> 5) - 1);
+    if ((extra & 255u) != 54u || (extra >> 24) >= 128u || (point[downward+1] >> 24) >= 128u)
+        return false;
+
+    // Inside every box, all six faces overflow. The compact table must
+    // keep the first 30 candidates and flag possible blockers from depth 0.
+    const auto compact = BuildWorldPointCells(scene, slots, math::v3{0,.58f,0}, 2.f);
+    const auto reused = BuildWorldPointCells(scene, slots, math::v3{0,.58f,0}, 2.f, nullptr, std::move(point));
+    constexpr u32 cells = 6 * 128 * 128;
+    return reused == compact && (sun[center] & 63u) != 0 && std::bit_cast<float>(sun[center+1]) > 0 &&
+           compact.size() == cells * 32 && (compact[downward] & 31u) == 30u &&
+           (compact[downward+1] >> 24) == 0 && (compact[2*cells-2] >> 5) + 30 == compact.size();
+}
+
 bool checkTriangleLists(std::string_view name, const std::vector<Triangle>& triangles,
                         const std::vector<math::m4x4>& transforms, math::v3 direction,
                         int edgeSamples, bool requireDense = false) {
@@ -359,6 +422,8 @@ int main() {
         triangles.push_back({Point{-.034f, .31f + layer, -.03f}, Point{.038f, .32f + layer, -.017f},
                              Point{.016f, .33f + layer, .043f}});
     }
+    passed &= checkStaticSiblings(identity);
+    passed &= checkStaticCellOverflow(triangles, identity);
     passed &= checkTriangleLists("dense", triangles, {identity}, math::v3{0, 1, 0}, 50000, true);
 
     for (float width : {.000002f, .00001f, .00007f, .0003f}) {

@@ -47,7 +47,7 @@ public:
     CardGenerator() = default;
 
     void Initialize(rhi::RHIDeviceBase* device, uint32_t atlas_size, uint32_t page_size, uint32_t max_cards,
-                    float fallback_capture_near = -1.f);
+                    float fallback_capture_near = -1.f, bool retain_surfaces = false);
     void Shutdown();
     void RegisterMesh(const math::v3& aabb_min, const math::v3& aabb_max, uint32_t instance_id);
     // T4.2: register an instance whose mesh carries offline card bake data.
@@ -166,6 +166,8 @@ private:
     std::vector<BoxRanks> box_ranks_;
     std::vector<u32> ordered_faces_, changed_boxes_;
     CoverageCardOrder fallback_order_;
+    bool retain_surfaces_ = false;
+    std::vector<u32> baked_cells_;
     CardIndexOrder volume_order_;
     std::vector<SurfaceCacheCard> baked_cards_pool_;
     // [P2] pool 卡片的离线局部帧 + 页卡序号（合成引用的来源）。

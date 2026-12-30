@@ -12,7 +12,9 @@
 #include <metal_stdlib>
 using namespace metal;
 
+#define GI_FRAGMENT_SEGMENTS
 #include "../Lumen/WorldLightsCommon.metal"
+#undef GI_FRAGMENT_SEGMENTS
 
 struct WorldDeferredVertexOut {
     float4 position [[position]];

@@ -991,6 +991,9 @@ public static class NativeEngineBridge
         try { _PipelineSetSkyboxEnabled(enabled ? 1u : 0u); } catch (Exception ex) { Logger.Error("PipelineSetSkyboxEnabled failed", ex); }
     }
 
+    [DllImport("PrimalEngine", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void PipelineReserveTransientMesh(ulong geometryContentId, uint slots);
+
     [DllImport("PrimalEngine", EntryPoint = "PipelineRegisterMeshEntity", CallingConvention = CallingConvention.Cdecl)]
     private static extern UInt64 _PipelineRegisterMeshEntity(UInt64 geometryContentId, IntPtr textureContentIds, uint textureCount);
     public static UInt64 PipelineRegisterMeshEntity(UInt64 geometryContentId, UInt64[] textureContentIds)

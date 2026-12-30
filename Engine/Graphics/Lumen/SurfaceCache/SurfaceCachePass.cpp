@@ -2,6 +2,7 @@
 #include "OwnerCardRanges.h"
 #include "BoundaryLightingPoints.h"
 #include "CardTileOwners.h"
+#include "CardLookupMasks.h"
 #include "StaticSurfacePool.h"
 #include "TriangleSupportIndex.h"
 #include "GeometrySurfaceResample.h"
@@ -358,22 +359,24 @@ struct SurfaceCacheRGData {
 } // anonymous namespace
 
 bool SurfaceCachePass::PrepareSurfacePages(const RenderSceneSnapshot& scene, u32 slot, u32& pageCount) {
-    // Reuse is limited to owner-only, rigid fallback cards. A slot index
+    // Reuse is limited to owner-only, rigid runtime captures. A slot index
     // alone is not an identity across a scene rebind.
     auto& draw = nanite::GPUDrivenDrawPipeline::Get();
     auto& current = pending_surface_;
     current.scene = scene.GetDepthIdentity();
     // Pose is tracked in the depth identity, but only the skinned owners
     // below have to forfeit static material pages for a pose-only edit.
-    current.geometry_signature = scene.GetGeometrySignature();
+    current.geometry_signature = scene.ActiveGeometrySignature();
     current.bindings = {draw.GetMaterialDataBuffer(), draw.GetAlbedoTextureArray(),
                         draw.GetNormalTextureArray(), draw.GetORMTextureArray(), draw.GetTextureSampler()};
     current.cards = card_generator_.GetCards();
     current.owners.reserve(scene.GetInstanceCount());
-    for (const auto& inst : scene.GetInstanceData()) {
+    for (const auto& inst : scene.ActiveInstances()) {
         const auto* mesh = RenderMesh::GetByEntityId(inst.entity_id);
         const u64 material = mesh && mesh->HasSkinning() ? 0 : draw.GetWorldBounceMaterialDigest(inst.material_id);
-        current.owners.push_back({inst.entity_id, inst.geometry_id, inst.material_id, material, inst.world_matrix});
+        const u64 revision = card_generator_.GetBakedMeshCount()
+            ? scene.GeometryRevision(static_cast<u32>(current.owners.size())) : 0;
+        current.owners.push_back({inst.entity_id, inst.geometry_id, inst.material_id, material, inst.world_matrix, revision});
     }
     auto& pages = reset_pages_[slot];
     const auto& completed = device_->FrameSlotCompletions();
@@ -381,7 +384,7 @@ bool SurfaceCachePass::PrepareSurfacePages(const RenderSceneSnapshot& scene, u32
     // A partially preserved atlas can still relocate an unchanged owner's
     // cards. Include such owners as well as the two poses of every mover.
     const auto old = scene.PreviousTransforms(retained_surface_.scene);
-    const auto& instances = scene.GetInstanceData();
+    const auto& instances = scene.ActiveInstances();
     const bool local = !old.empty() && current.cards.size() == retained_surface_.cards.size();
     const auto include = [&](const InstanceData& inst) {
         const auto c = inst.bounds_center;
@@ -414,11 +417,41 @@ bool SurfaceCachePass::PrepareSurfacePages(const RenderSceneSnapshot& scene, u32
             receipt = {};
             continue;
         }
+        receipt.retained = true;
         const auto& c = current.cards[i];
         for (u32 y = 0; y < c.resolution; y += 32)
             for (u32 x = 0; x < c.resolution; x += 32)
                 dirty[(c.atlas_offset_y + y) / 32 * side + (c.atlas_offset_x + x) / 32] = 0;
         ++kept;
+    }
+    // Without a static projection only a single refitted leaf can move.
+    // SBW5 separately identifies every current mover, even after a TLAS reorder.
+    const bool projected = !sun_static_roots_.empty();
+    const u32 leaf = projected ? SunMoverList : geometry_scene_.SingleRefittedLeaf();
+    if (kept && UsesSunRays() && sun_ray_revision_ && leaf <= SunMoverList &&
+        !card_generator_.IsPageTableEnabled()) {
+        // A material-page refresh can run twice in one geometry epoch.
+        // Unwritten texels from an older preparation must not match.
+        ++sun_ray_stamp_;
+        const auto& root = geometry_scene_.top.front();
+        const u32 moving = projected ? ~0u : geometry_scene_.instances[geometry_scene_.top[leaf].links[2]].instance_id;
+        const size_t owners = projected ? sun_static_roots_.size() : current.owners.size();
+        // Only the root bounds affect ray length. Links may change when a mover is added.
+        bool same = sun_rays_.epoch + 1 == geometry_epoch_ && sun_rays_.lights == sun_ray_revision_ &&
+                    sun_rays_.leaf == leaf && !std::memcmp(sun_rays_.root.lo, root.lo, 3 * sizeof(float)) &&
+                    !std::memcmp(sun_rays_.root.hi, root.hi, 3 * sizeof(float)) &&
+                    (projected ? (owners <= current.owners.size() && owners <= retained_surface_.owners.size())
+                               : (sun_rays_.materials == draw.MaterialRevision() && owners == retained_surface_.owners.size()));
+        // Mask coverage belongs to the whole casting scene, not just the receiver.
+        for (size_t i = 0; same && i < owners; ++i) {
+            if (projected ? sun_static_roots_[i] == ~0u : i == moving) continue;
+            const auto& a = retained_surface_.owners[i];
+            const auto& b = current.owners[i];
+            same = a.entity == b.entity && a.geometry == b.geometry && a.geometryRevision == b.geometryRevision &&
+                   a.material == b.material && a.materialDigest == b.materialDigest &&
+                   (!draw.HasWorldMaskedMaterials() || b.materialDigest != 0);
+        }
+        sun_rays_ = {geometry_epoch_, sun_ray_revision_, leaf, draw.MaterialRevision(), root, same};
     }
     if (!kept) return false;
     pageCount = static_cast<u32>(std::count(dirty.begin(), dirty.end(), u8{1}));
@@ -453,8 +486,13 @@ bool SurfaceCachePass::ResetSurfaceAtlas(RHICommandBuffer* cmd, u32 slot, const 
     bool partial = false;
     if (retain_surfaces_) {
         pending_surface_ = {};
-        if (scene && !scene->HasPendingGeometry() && !card_generator_.GetBakedMeshCount())
+        // Baked projections can still be rasterized by their owner at runtime.
+        // Include them only for direct placement without offline surface pages.
+        const bool runtimePages = !card_generator_.GetBakedMeshCount() ||
+            (!card_generator_.GetStaticCardCount() && !card_generator_.IsPageTableEnabled());
+        if (scene && !scene->HasPendingGeometry() && runtimePages)
             partial = PrepareSurfacePages(*scene, slot, pageCount);
+        if (!partial || sun_rays_.epoch != geometry_epoch_) sun_rays_ = {};
         // Only a successful submission publishes the new owner evidence.
         retained_surface_ = {};
         if (partial && !pageCount) {
@@ -752,7 +790,8 @@ bool SurfaceCachePass::Initialize(RHIDeviceBase* device, const LumenConfig& conf
     card_generator_.Initialize(device, atlas_size_, page_size_, config.surface_cache_max_cards,
                                worldLights && (device->GetPlatform() == RHIPlatform::Vulkan ||
                                                device->GetPlatform() == RHIPlatform::Metal ||
-                                               device->GetPlatform() == RHIPlatform::D3D12) ? CardCaptureNear() : -1.f);
+                                               device->GetPlatform() == RHIPlatform::D3D12) ? CardCaptureNear() : -1.f,
+                               retain_surfaces_);
     if (card_generator_.GetCardDataBuffer() == handles::INVALID_RESOURCE ||
         card_generator_.GetCardLookupBuffer() == handles::INVALID_RESOURCE) return false;
     // [WRC 计划 Stream D2]（PRIMAL_SC_PAGE_TABLE=1）: 页表间接化分配——
@@ -1255,7 +1294,7 @@ void SurfaceCachePass::ClearReassignedPages(RHICommandBuffer* cmd, u32 frame, u3
     cmd->Dispatch((atlas_size_ * atlas_size_ + 255) / 256, 1, 1);
     cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
                        AccessFlag::ShaderWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
-    page_clear_.Recorded(epoch);
+    page_clear_.Recorded(epoch, frame, hasOptional ? slot : 3u);
 }
 
 void SurfaceCachePass::OnFrameSlotCompleted(u64 completedTicket, u64 frame) {
@@ -1768,6 +1807,13 @@ void SurfaceCachePass::CreateConstantBuffers() {
         visDesc.structured.elementCount = atlas_size_ * atlas_size_;
         visDesc.structured.elementStride = sizeof(float);
         visDesc.name = "SurfaceCache.ShadowVisibility";
+        const char* reuseSun = std::getenv("PRIMAL_SC_REUSE_SUN_RAYS");
+        if (retain_surfaces_ && !shadow_atlas_ && reuseSun && std::strcmp(reuseSun, "1") == 0 &&
+            sun_visibility_cache_ == handles::INVALID_RESOURCE) {
+            auto cache = visDesc;
+            cache.name = "SurfaceCache.SunRays";
+            sun_visibility_cache_ = CreateSurfaceWriteBuffer(device_, cache, 0u);
+        }
         shadow_visibility_buffer_ = CreateSurfaceWriteBuffer(device_, visDesc, std::bit_cast<u32>(1.f));
     }
 }
@@ -1808,7 +1854,10 @@ bool SurfaceCachePass::SetGeometryScene(std::span<const ray_geometry::InstanceIn
             ok = ray_geometry::LoadOrBuildSceneBVH(instances, ray_geometry::GeometryCacheDirectory(),
                                                   geometry_scene_, &loaded, &persisted);
     }
-    if (!reusedMeshes) packed_mesh_epoch_ = geometry_epoch_;
+    if (!reusedMeshes) {
+        previous_packed_mesh_epoch_ = packed_mesh_epoch_;
+        packed_mesh_epoch_ = geometry_epoch_;
+    }
     const size_t prefix = geometry_source_digest_ && geometry_prefixes_.size() == instances.size()
         ? geometry_scene_.UnchangedPrefix() : 0;
     geometry_prefixes_.resize(ok && allowRefit ? instances.size() : 0);
@@ -1867,7 +1916,7 @@ bool SurfaceCachePass::SetGeometryScene(std::span<const ray_geometry::InstanceIn
 environment_hybrid::Binding SurfaceCachePass::GetHybridBinding(u32 frame) const {
     frame%=3;auto b=hybrid_bindings_[frame];const auto& s=geometry_buffers_[frame];
     b.ready=b.ready && hybrid_certified_ && device_ && device_->FrameSlotCompletions().CanReuse(frame,0) && s.ready && s.epoch==geometry_epoch_ && b.epoch==geometry_epoch_ && b.digest==geometry_source_digest_;
-    for(u32 i=0;i<4;++i)b.ready=b.ready && b.handles[i]==s.buffers[i] && b.allocated[i]==s.sizes[i];return b;
+    for(u32 i=0;i<4;++i)b.ready=b.ready && b.handles[i]==s.buffers[i] && b.allocated[i]==s.capacity[i];return b;
 }
 
 bool SurfaceCachePass::UploadGeometryScene(u32 frame)
@@ -1914,6 +1963,12 @@ bool SurfaceCachePass::UploadGeometryScene(u32 frame)
         slot.sizes[0] == std::max<u64>(64, size[0]) && slot.sizes[3] == std::max<u64>(64, size[3]) &&
         slot.sparse_top.size() == geometry_scene_.top.size() &&
         slot.sparse_instances.size() == geometry_scene_.instances.size();
+    // The three fenced slots may have skipped different layout changes. Only
+    // the direct predecessor of this layout can share its static prefix.
+    const bool expandable = sparseEnabled && device_->GetPlatform() == RHIPlatform::Vulkan && !poses.empty();
+    const bool predecessor = expandable && slot.ready && slot.sparse_serial &&
+        slot.packed_mesh_epoch == previous_packed_mesh_epoch_;
+    const auto prefix = geometry_scene_.RetainedMeshes();
     u64 written[4]{};
     u64 ranges[4]{};
     hybrid_bindings_[frame]={};
@@ -1959,12 +2014,29 @@ bool SurfaceCachePass::UploadGeometryScene(u32 frame)
             continue;
         }
         const u64 bytes=std::max<u64>(64,size[i]);
-        if(slot.sizes[i]!=bytes || slot.buffers[i]==handles::INVALID_RESOURCE) {
-            if(slot.buffers[i]!=handles::INVALID_RESOURCE) device_->DestroyBuffer(slot.buffers[i]);
-            BufferDesc desc{}; desc.size=bytes; desc.type=BufferType::Structured;
-            desc.usage=desc.memoryUsage=GPUMemoryUsage::Dynamic;
-            slot.buffers[i]=device_->CreateBuffer(desc); slot.sizes[i]=bytes;
+        const bool packed = expandable && (i == 1 || i == 2);
+        const bool fits = slot.buffers[i] != handles::INVALID_RESOURCE &&
+            (slot.capacity[i] == bytes || (packed && slot.capacity[i] >= bytes));
+        const u64 skip = i == 1 ? u64(prefix.nodes) * sizeof(ray_geometry::Node)
+                                : u64(prefix.triangles) * sizeof(ray_geometry::Triangle);
+        if (packed && fits && predecessor && skip && skip <= slot.sizes[i] && skip <= bytes) {
+            const u64 tail = bytes - skip;
+            if (tail && !device_->UpdateBufferData(slot.buffers[i], static_cast<const u8*>(data[i]) + skip, tail, skip)) {
+                ok = false;
+                break;
+            }
+            slot.sizes[i] = bytes;
+            written[i] = tail;
+            continue;
         }
+        if (!fits) {
+            if(slot.buffers[i]!=handles::INVALID_RESOURCE) device_->DestroyBuffer(slot.buffers[i]);
+            BufferDesc desc{}; desc.size = bytes + (packed ? 65536u : 0u); desc.type=BufferType::Structured;
+            desc.usage=desc.memoryUsage=GPUMemoryUsage::Dynamic;
+            slot.buffers[i]=device_->CreateBuffer(desc);
+            slot.capacity[i]=desc.size;
+        }
+        slot.sizes[i]=bytes;
         auto* dst=slot.buffers[i]!=handles::INVALID_RESOURCE?device_->MapBuffer(slot.buffers[i]):nullptr;
         if(!dst) { ok=false; continue; }
         if(size[i]) std::memcpy(dst,data[i],size[i]); else std::memcpy(dst,zero,64);
@@ -1993,7 +2065,7 @@ bool SurfaceCachePass::UploadGeometryScene(u32 frame)
     if (ok && cpu_stall_audit::Timing()) {
         PRIMAL_LOG_STREAM(Info,"Render") << "[SC_BVH_UPLOAD] slot=" << frame << " epoch=" << geometry_epoch_
             << " mesh_epoch=" << packed_mesh_epoch_ << " tlas=" << (sparseEnabled ? written[0] : size[0])
-            << " blas=" << (resident ? 0 : size[1]) << " triangles=" << (resident ? 0 : size[2])
+            << " blas=" << (resident ? 0 : written[1]) << " triangles=" << (resident ? 0 : written[2])
             << " instances=" << (sparseEnabled ? written[3] : size[3])
             << " pose_blas=" << (resident ? written[1] : 0) << " pose_triangles=" << (resident ? written[2] : 0);
         if (sparseEnabled) {
@@ -2004,7 +2076,7 @@ bool SurfaceCachePass::UploadGeometryScene(u32 frame)
     }
     if(ok && hybridCompletion && hybrid_generation_!=~u64(0)) {
         auto& b=hybrid_bindings_[frame];b.producer=this;b.producer_id=hybrid_owner_id_;b.epoch=geometry_epoch_;b.digest=geometry_source_digest_;b.generation=++hybrid_generation_;b.completion=hybridCompletionSerial;b.slot=frame;b.ready=true;
-        for(u32 i=0;i<4;++i){b.handles[i]=slot.buffers[i];b.allocated[i]=slot.sizes[i];b.logical[i]=size[i];b.ready=b.ready && size[i]>0 && slot.buffers[i]!=handles::INVALID_RESOURCE;}
+        for(u32 i=0;i<4;++i){b.handles[i]=slot.buffers[i];b.allocated[i]=slot.capacity[i];b.logical[i]=size[i];b.ready=b.ready && size[i]>0 && slot.buffers[i]!=handles::INVALID_RESOURCE;}
     }
     if(ok && geometry_compact_.Fits()) {
         slot.compact=geometry_compact_; slot.compact_epoch=geometry_epoch_;
@@ -2268,7 +2340,7 @@ void SurfaceCachePass::CreateDescriptorSetLayouts() {
             {16, DescriptorType::StorageImage, 1, ShaderStage::Compute, nullptr},  // [E0-B] nodirect 副本输出
         };
         DescriptorSetLayoutBinding* b = bindings;
-        b[9].readonly = true;
+        b[9].readonly = !world_lights_ || shadow_atlas_ || device_->GetPlatform() != RHIPlatform::Vulkan;
         b[10].readonly = true;
         b[13].readonly = true;
         b[14].readonly = true;
@@ -2334,7 +2406,8 @@ void SurfaceCachePass::CreateDescriptorSetLayouts() {
             {7, DescriptorType::StorageImage, 1, ShaderStage::Compute, nullptr},   // [E0-B] nodirect 副本输出 [[texture(7)]]
         };
         bindings[5].readonly = true;
-        bindings[8].readonly = true;  // ddgi irradiance
+        bindings[8].readonly = !world_lights_ || shadow_atlas_; // buffer(5), visibility or retained sun rays
+        bindings[11].readonly = true; // ddgi irradiance
         bindings[13].readonly = true; // ddgi depth
         bindings[14].readonly = true; // GI 根治 Phase 3.2: ddgi openSky
         if (world_lights_) {
@@ -3304,7 +3377,7 @@ SurfaceCachePass::CardBudget SurfaceCachePass::CheckCardBudget(
     if (singleBinding && capacity >= snapshot.GetClusterRefCount()) return CardBudget::Ready;
     const bool reuse = immutableSceneEpoch && material_reuse_epoch_ == immutableSceneEpoch &&
         SurfaceAtlasCurrent() && qualified && !source_writer_audit_requested_ && !geometry_audit_requested_;
-    const auto& instances = snapshot.GetInstanceData();
+    const auto& instances = snapshot.ActiveInstances();
     const auto& cards = card_generator_.GetCards();
     bool checkedGeometry = false;
     const u32 start = PriorityCapture() && card_view_cursor_ ? card_view_cursor_ - 1 : card_view_cursor_;
@@ -3697,6 +3770,7 @@ void SurfaceCachePass::AddCardCapturePasses(
                 if (PriorityCapture()) card_capture_last_frame_[index] = current_frame_index;
                 if (!world_lights_) continue;
                 auto& material = material_card_captured_[index];
+                material.retained = false;
                 if (material.capture == Uncaptured) {
                     ++material_capture_revision_;
                     material.unlit_slots = 0x7u;
@@ -3864,7 +3938,11 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
         if (page_clear_sets_[outIdx] == handles::INVALID_DESCRIPTOR_SET)
             page_clear_sets_[outIdx] = device_->CreateDescriptorSet({page_clear_set_layout_});
         if (page_clear_sets_[outIdx] == handles::INVALID_DESCRIPTOR_SET) return output;
-        clearRects = page_clear_.Prepare(*device_, atlas_size_, !HasOptionalAtlases());
+        const bool canReuseClear = device_->GetPlatform() == RHIPlatform::Vulkan &&
+            needsLighting && HasOptionalAtlases() && !optional_atlases_.NeedsClear();
+        const u32 clearSlot = canReuseClear
+            ? page_clear_.ClearSlot(card_generator_.GetAllocationEpoch(), current_frame_index) : 3u;
+        clearRects = page_clear_.Prepare(*device_, atlas_size_, !HasOptionalAtlases(), clearSlot);
         if (clearRects == handles::INVALID_RESOURCE) {
             PRIMAL_LOG_STREAM(Error, "Render") << "[SurfaceCache] page clear upload unavailable";
             return output;
@@ -3982,6 +4060,10 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
             u32 card_count = card_generator_.GetCardCount();
             u32 total_texels = 0;
 
+            const auto& world = frame_data.world_lights;
+            const bool sunRays = UsesSunRays() && sun_ray_stamp_ < 0x80000000ull &&
+                sun_rays_.epoch == geometry_epoch_ && sun_rays_.lights && sun_rays_.lights == sun_ray_revision_ &&
+                !pending_surface_.cards.empty() && world.geometry[0] == GetGeometryFirstHitBuffer(outIdx, 0);
             std::vector<CardDispatchInfo> dispatch_info(card_count);
             std::vector<CardDispatchInfo> firstLighting;
             const u8 slotBit = 1u << outIdx;
@@ -4003,6 +4085,12 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                 // [SC per-mesh P2] bit0 = static：CardFill 据此跳过（静态卡
                 // 表面只能来自离线 owner 页，SDF 回填不得覆盖——§3.2）。
                 dispatch_info[i]._pad[0] = cards[i]._pad1[1] & 1u;
+                // Only untouched owner pages retain the exact ray origin and normal.
+                if (sunRays && i < material_card_captured_.size() && material_card_captured_[i].retained) {
+                    dispatch_info[i]._pad[0] |= u32(sun_ray_stamp_) << 1;
+                    dispatch_info[i]._pad[1] = sun_rays_.leaf + 1u;
+                    if (sun_rays_.reuse) dispatch_info[i]._pad[1] |= 0x80000000u;
+                }
                 if (i < material_card_captured_.size() && (material_card_captured_[i].unlit_slots & slotBit))
                     firstLighting.push_back(dispatch_info[i]);
                 total_texels += count;
@@ -4165,6 +4253,12 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                 card_count = static_cast<u32>(dispatch_info.size());
             }
 
+            if (UsesSunRays() && cpu_stall_audit::Timing()) {
+                const auto eligible = std::count_if(dispatch_info.begin(), dispatch_info.end(),
+                    [](const CardDispatchInfo& card) { return (card._pad[1] >> 31) != 0; });
+                PRIMAL_LOG_STREAM(Info, "Render") << "[SC_SUN_RAYS] epoch=" << geometry_epoch_
+                    << " active=" << sunRays << " reusable_cards=" << eligible;
+            }
             // Upload dispatch info to GPU
             {
                 auto* mapped = static_cast<CardDispatchInfo*>(device_->MapBuffer(GetCardDispatchBuffer(frameIdx)));
@@ -5331,7 +5425,10 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
             // [F3-V4] sc_lighting 门控：false = 跳过 dispatch（lighting atlas
             // 保持上帧内容）。GI_ALL_OFF 的 direct-only A/B 语义由此生效。
             if (GIDebug().sc_lighting) {
-                cmd->RequireBufferState(shadow_visibility_buffer_, ResourceState::ShaderResource);
+                const auto visibility = sunRays ? sun_visibility_cache_ : shadow_visibility_buffer_;
+                if (sunRays) cmd->MemoryBarrier(PipelineStage::ComputeShader, PipelineStage::ComputeShader,
+                    AccessFlag::ShaderRead | AccessFlag::ShaderWrite, AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
+                cmd->RequireBufferState(visibility, sunRays ? ResourceState::UnorderedAccess : ResourceState::ShaderResource);
                 const bool isVk = device_->GetPlatform() == rhi::RHIPlatform::Vulkan ||
                                   device_->GetPlatform() == rhi::RHIPlatform::D3D12;
                 // feedbackIdx = 2 frames ago — the lighting atlas from 2
@@ -5375,7 +5472,7 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                         {6, DescriptorType::StorageBuffer, GetLightInfoBuffer(frameIdx)},
                         {7, DescriptorType::StorageBuffer, GetCardDispatchBuffer(frameIdx)},
                         {8, DescriptorType::StorageImage,  prevLightingAtlas},  // prev for multi-bounce [E0-B: nodirect]
-                        {9, DescriptorType::StorageBuffer, shadow_visibility_buffer_},  // T3.3
+                        {9, DescriptorType::StorageBuffer, visibility},
                         // Probe-fed indirect: bind the previous-frame slot
                         // even when invalid (CB flag gates the shader term).
                         {10, DescriptorType::StorageBuffer,
@@ -5418,7 +5515,7 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                         {2, DescriptorType::StorageBuffer, card_generator_.GetCardDataBuffer()},
                         {3, DescriptorType::StorageBuffer, GetLightInfoBuffer(frameIdx)},
                         {4, DescriptorType::StorageBuffer, GetCardDispatchBuffer(frameIdx)},
-                        {5, DescriptorType::StorageBuffer, shadow_visibility_buffer_},  // T3.3
+                        {5, DescriptorType::StorageBuffer, visibility},
                         {4, DescriptorType::StorageImage,  prevLightingAtlas},   // prev for multi-bounce [E0-B: nodirect]
                         {5, DescriptorType::StorageImage,  depth_atlas_},               // surface-point probe gather
                         // Probe-fed indirect: bind the previous-frame slot even
@@ -5675,6 +5772,9 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                         cmd->MemoryBarrier(PipelineStage::ComputeShader,PipelineStage::Transfer,
                                            AccessFlag::ShaderWrite,AccessFlag::TransferRead);
                         lumencompare::BufferSlice(device_,cmd,"SurfaceCache.LightCandidates","counts",binding.candidates,0,80);
+                        if (binding.candidate_bytes > 80 && cpu_stall_audit::Flag("LUMEN_COMPARE_LIGHT_CELLS"))
+                            lumencompare::BufferSlice(device_, cmd, "SurfaceCache.LightCandidates", "cells",
+                                                      binding.candidates, 80, binding.candidate_bytes - 80);
                     }
                     if (world_lights_ && lumencompare::Selected("SurfaceCache.WorldLights")) {
                         const auto& frame = frame_data.world_lights;
@@ -5920,14 +6020,21 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
 
                     // Triple-buffered exact owner lookup. Rebuild on atlas allocation
                     // epoch, not merely card count: same-count relocation changes ownership.
-                    const u64 ownerBytes = u64(kTiles)*kTiles*sizeof(u32);
+                    // Trace keeps its tile owners at offset zero. The ordinary Vulkan
+                    // resolve reuses binding 16 for a mask suffix when paging is disabled.
+                    const u32 lookupCount = card_generator_.GetLookupCount();
+                    const bool indexedResolve = device_->GetPlatform() == RHIPlatform::Vulkan &&
+                        !geometry_first_requested_ && !p1_tile_ema_ && !card_generator_.IsPageTableEnabled() &&
+                        lookupCount != 0u;
+                    const u32 maskWords = indexedResolve ? 3u * lookup_masks::AxisWords(lookupCount) : 0u;
+                    const u64 ownerBytes = (u64(kTiles)*kTiles + maskWords)*sizeof(u32);
                     const u64 ownerSig = (u64(card_generator_.GetAllocationEpoch())<<32) ^ kTile;
                     auto& ownerBuffer = indirect_tile_owner_buffers_[frameIdx];
                     if (ownerBuffer == handles::INVALID_RESOURCE || indirect_tile_owner_bytes_[frameIdx] != ownerBytes) {
                         if (ownerBuffer != handles::INVALID_RESOURCE) device_->DestroyBuffer(ownerBuffer);
                         BufferDesc desc{}; desc.size=ownerBytes; desc.type=BufferType::Structured;
                         desc.memoryUsage=desc.usage=GPUMemoryUsage::Dynamic;
-                        desc.structured.elementCount=kTiles*kTiles; desc.structured.elementStride=sizeof(u32);
+                        desc.structured.elementCount=kTiles*kTiles + maskWords; desc.structured.elementStride=sizeof(u32);
                         ownerBuffer=device_->CreateBuffer(desc);
                         indirect_tile_owner_bytes_[frameIdx]=ownerBytes;
                         indirect_tile_owner_signatures_[frameIdx]=~u64(0);
@@ -5941,6 +6048,10 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                             owners.assign(u64(kTiles)*kTiles,0xFFFFFFFFu);
                             PRIMAL_LOG_STREAM(Error,"Render") << "[SC_TILE_OWNER] invalid/overlapping atlas placement";
                         }
+                        if (indexedResolve) {
+                            const auto& rows = card_generator_.GetLookups();
+                            lookup_masks::Append(std::span<const SurfaceCacheCardLookup>(rows), owners);
+                        }
                         auto* dst=ownerBuffer!=handles::INVALID_RESOURCE ? device_->MapBuffer(ownerBuffer) : nullptr;
                         if (dst) {
                             std::memcpy(dst,owners.data(),ownerBytes); device_->UnmapBuffer(ownerBuffer);
@@ -5949,6 +6060,10 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                     }
 
                     if (!kTilesEff) return failUpload();
+                    // Vulkan trace and resolve address one radiosity tile per invocation
+                    // in an 8x8 group. Reconstruction below addresses atlas texels.
+                    const u32 tileGroups = device_->GetPlatform() == RHIPlatform::Vulkan
+                        ? (kTilesEff + 7u) / 8u : kTilesEff;
                     // C3.5 slice 4: offline propagated SDF for the tile march
                     // (thin-arch sky leaks in the coarse runtime GlobalSDF).
                     const bool useOfflineSdf = HasOfflineSDFSource();
@@ -6069,7 +6184,7 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                         }
                         ip[12] = {isVk ? 12u : 4u, DescriptorType::StorageBuffer, ownerBuffer};
                         if(geometry_first_requested_) for(u32 g=0;g<4;++g)
-                            ip[13+g]={13+g,DescriptorType::StorageBuffer,geometry_buffers_[frameIdx].buffers[g]!=handles::INVALID_RESOURCE?geometry_buffers_[frameIdx].buffers[g]:ownerBuffer};
+                            ip[13+g]={13+g,DescriptorType::StorageBuffer,geometry_buffers_[frameIdx].buffers[g]!=handles::INVALID_RESOURCE?geometry_buffers_[frameIdx].buffers[g]:ownerBuffer,1,GeometryBufferRange(frameIdx,g)};
                         if(geometry_first_requested_) ip[17]={17,DescriptorType::StorageBuffer,ray_triangle_buffer_!=handles::INVALID_RESOURCE?ray_triangle_buffer_:ownerBuffer};
                         UpdateDescriptorSet(device_, indirect_trace_set_[frameIdx], ip, geometry_first_requested_?18u:13u);
                         cmd->MemoryBarrier(PipelineStage::Host,PipelineStage::ComputeShader,AccessFlag::HostWrite,AccessFlag::ShaderRead);
@@ -6078,7 +6193,7 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                         cmd->BindComputePipeline(indirect_trace_pipeline_);
                         const DescriptorSetHandle isets[] = { indirect_trace_set_[frameIdx] };
                         cmd->BindDescriptorSets(PipelineBindPoint::Compute, indirect_trace_layout_, 0, 1, isets, 0, nullptr);
-                        DispatchScNativeLabel(device_,cmd,"SC.main.trace",kTilesEff,kTilesEff,1);
+                        DispatchScNativeLabel(device_,cmd,"SC.main.trace",tileGroups,tileGroups,1);
                         if (kTilesEff) ++indirect_dispatch_counts_.trace;
                 if (lumencompare::enabled) lumencompare::Output(device_, cmd, "SurfaceCache.IndirectTrace", "ray-hits", ray_hits_buffer_, true);
                         if(boundaryProofNow && isVk && geometry_first_requested_){
@@ -6206,6 +6321,7 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                         rp->refresh_phase = kStride > 1u ? current_frame_index % kStride : 0u;
                         rp->recon_enabled = reconActive ? 1u : 0u;
                         rp->card_count = (u32)card_generator_.GetCards().size();
+                        rp->lookup_mask_offset = indexedResolve ? kTiles*kTiles : 0u;
                         // [WRC 计划 Stream D2]: resolve 查询契约过表寻址开关。
                         rp->page_table_enabled =
                             card_generator_.IsPageTableEnabled() ? 1u : 0u;
@@ -6391,7 +6507,7 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                             rp2[14] = {14, DescriptorType::StorageImage, indirect_tile_aux_};
                             rp2[15] = {15, DescriptorType::SampledImage, indirect_tile_tex_[temporalPrevIdx]};
                             // [WRC 计划 Stream D2]: 卡片页表（过表寻址）。
-                            rp2[16] = {16, DescriptorType::StorageBuffer, pageTableBuf};
+                            rp2[16] = {16, DescriptorType::StorageBuffer, indexedResolve ? ownerBuffer : pageTableBuf};
                             // [SC per-mesh P4]: 射线 lookup 分类统计（原子累加）。
                             rp2[17] = {17, DescriptorType::StorageBuffer, ray_lookup_stats_buffer_};
                         } else {
@@ -6440,7 +6556,7 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                         cmd->BindDescriptorSets(PipelineBindPoint::Compute, indirect_resolve_layout_, 0, 1, rsets, 0, nullptr);
                         optional_atlases_.BindIndirect(outIdx, current_frame_index);
                         optional_atlases_.BindIndirect(temporalPrevIdx, current_frame_index);
-                        DispatchScNativeLabel(device_,cmd,"SC.main.resolve.base",kTilesEff,kTilesEff,1);
+                        DispatchScNativeLabel(device_,cmd,"SC.main.resolve.base",tileGroups,tileGroups,1);
                         if (kTilesEff) {
                             ++indirect_dispatch_counts_.resolve;
                             if (resolveTemporalWeight == 0.0f) ++indirect_dispatch_counts_.coldResolve;
@@ -6497,7 +6613,7 @@ SurfaceCacheOutput SurfaceCachePass::AddPass(
                                 AccessFlag::ShaderWrite|AccessFlag::TransferRead|AccessFlag::HostWrite,AccessFlag::ShaderRead|AccessFlag::ShaderWrite);
                             cmd->BindComputePipeline(indirect_resolve_pipeline_);
                             cmd->BindDescriptorSets(PipelineBindPoint::Compute,indirect_resolve_layout_,0,1,&indirect_resolve_set_[frameIdx],0,nullptr);
-                            if(ready)BoundaryTimestamp(cmd,10);DispatchScNativeLabel(device_,cmd,"SC.main.resolve.consumer",kTilesEff,kTilesEff,1);if(ready)BoundaryTimestamp(cmd,11);
+                            if(ready)BoundaryTimestamp(cmd,10);DispatchScNativeLabel(device_,cmd,"SC.main.resolve.consumer",tileGroups,tileGroups,1);if(ready)BoundaryTimestamp(cmd,11);
                             p.consumer_recorded=ready;
                             if(ready)PRIMAL_LOG_STREAM(Info,"Render")<<"[SC_BOUNDARY_CONSUMER] main resolve frame="<<current_frame_index<<" slot="<<frameIdx
                                 <<" completion="<<p.completion_serial<<" readback="<<p.readback_requested<<" reused="<<p.reused

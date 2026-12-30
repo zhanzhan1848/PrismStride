@@ -112,7 +112,7 @@ struct IndirectResolveParamsGPU {
     // lookup 开关（resolve shader IndirectResolveParams.ray_lookup 同位）。
     uint32_t ray_lookup;
     float    ray_max_distance;
-    float    _pad;
+    uint32_t lookup_mask_offset;   // Word offset in binding 16, zero selects the ordinary scan (offset 124).
 };
 static_assert(sizeof(IndirectResolveParamsGPU) == 128, "std140 layout drift");
 

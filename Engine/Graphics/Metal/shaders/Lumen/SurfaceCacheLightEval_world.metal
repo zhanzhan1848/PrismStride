@@ -15,6 +15,7 @@
 using namespace metal;
 #include "CommonTypes.metal"
 #include "Lumen/SurfaceCacheData.metal"
+#define SC_RETAINED_SUN
 #include "Lumen/WorldLightsCommon.metal"
 
 constant uint WL_SC_DEPTH_RES = 8u;
@@ -215,6 +216,11 @@ static inline void evaluateSurfaceCacheWorld(
     float3 world_pos = cardTexelToWorld(atlas_uv, max(depth, 0.0f), cards[card_idx]);
 
     float3 direct_light = wlSkyIrradiance(ctx, diffuseSky, skySampler, world_pos, normal);
+    if (!useAtlas) {
+        ctx.scSunLeaf = card_dispatch[lo]._pad[1];
+        ctx.scSunStamp = card_dispatch[lo]._pad[0] & ~1u;
+        ctx.scSunIndex = atlas_uv.y * params.sc_params.atlas_size + atlas_uv.x;
+    }
     WorldLightCandidates candidates = wlLightCandidates(ctx, world_pos);
     for (uint ordinal = 0u; ordinal < candidates.count; ++ordinal) {
         uint i = wlCandidateIndex(ctx, candidates, ordinal);
@@ -266,6 +272,7 @@ kernel void surfaceCacheLightEval_world(
     constant FlattenedLightingParams& params         [[buffer(1)]],
     device const SurfaceCacheCard*    cards          [[buffer(2)]],
     device const CardDispatchInfo*    card_dispatch  [[buffer(4)]],
+    device uint*                      sunRays         [[buffer(5)]],
     device const float4*              ddgi_irradiance [[buffer(6)]],
     device const float*               ddgi_depth_buffer [[buffer(7)]],
     device const float*               ddgi_opensky_buffer [[buffer(8)]],
@@ -280,6 +287,7 @@ kernel void surfaceCacheLightEval_world(
     constant WorldLightMetalMeta&     metalMeta      [[buffer(19)]])
 {
     WorldLightContext ctx{};
+    ctx.scSunRays = sunRays;
     ctx.worldLights = worldLights;
     ctx.geometryTop = geometryTop;
     ctx.geometryBottom = geometryBottom;

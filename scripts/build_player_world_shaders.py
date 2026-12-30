@@ -172,10 +172,16 @@ def main():
                          (nanite / 'GPUCullingPipeline.wgsl', 'GPUCullingPipeline.spv'),
                          (nanite / 'GlobalSDFVoxelization.wgsl', 'GlobalSDFVoxelization.spv')):
         subprocess.run([args.naga, source, out / 'Nanite' / name], check=True)
-    irradiance = VK / 'Lumen/DDGIUpdateIrradiance.comp'
-    subprocess.run([args.glslang, '--quiet', '-V', '--source-entrypoint', 'main', '-e', 'ddgi_update_irradiance',
-                    '-Dddgi_update_irradiance=main', irradiance, '-o',
-                    out / 'Lumen/DDGIUpdateIrradiance.comp.spv'], check=True)
+    for name, entry in (('SSGITrace', 'ssgi_trace'), ('SSGIFilter', 'ssgi_filter'),
+                        ('SSGITemporal', 'ssgi_temporal'),
+                        ('SSAOFilter', 'ssao_filter'),
+                        ('SurfaceCachePageClear', 'surface_cache_page_clear'),
+                        ('DDGIUpdateIrradiance', 'ddgi_update_irradiance'),
+                        ('DDGITraceSDF', 'ddgi_trace_sdf'), ('DDGITraceFinalize', 'ddgi_trace_finalize'),
+                        ('TAA', 'taa_main')):
+        subprocess.run([args.glslang, '--quiet', '-V', '--source-entrypoint', 'main', '-e', entry,
+                        '-D' + entry + '=main', VK / 'Lumen' / (name + '.comp'),
+                        '-o', out / 'Lumen' / (name + '.comp.spv')], check=True)
     reconstruct = VK / 'Lumen/WorldBounceReconstruct.comp'
     subprocess.run([args.glslang, '--quiet', '-V', reconstruct, '-o', out / 'Lumen/WorldBounceReconstruct.comp.spv'], check=True)
     bounce = VK / 'Lumen/WorldBounceReference.comp'
@@ -188,6 +194,9 @@ def main():
                 command += ['--source-entrypoint', 'main', '-e', 'surface_cache_light_eval', '-Dsurface_cache_light_eval=main']
             subprocess.run(command + [source, '-o', out / folder / f'{name}_{suffix}.{stage}.spv'], check=True)
     screen = VK / 'Forward/DeferredLighting.frag'
+    subprocess.run([args.glslang, '--quiet', '-V', '-DPRIMAL_WORLD_LIGHTS',
+                    '-DPRIMAL_WORLD_RECEIVER_CACHE', screen, '-o',
+                    out / 'Forward/DeferredLighting_world_screen.frag.spv'], check=True)
     for suffix, diagnostic in (('screen', []), ('screen_audit', ['-DPRIMAL_WORLD_SCREEN_AUDIT'])):
         subprocess.run([args.glslang, '--quiet', '-V', '-DPRIMAL_WORLD_SHADOW_ATLAS',
                         '-DPRIMAL_WORLD_SCREEN_CACHE', *diagnostic, screen, '-o',

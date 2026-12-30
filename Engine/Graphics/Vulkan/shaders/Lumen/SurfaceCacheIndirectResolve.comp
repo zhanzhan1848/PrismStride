@@ -101,7 +101,7 @@ struct IndirectResolveParams {
     // lookup 开关（C++ IndirectResolveParamsGPU._pad[0] 同位）。Offset 116。
     uint  ray_lookup;
     float ray_max_distance;
-    float _pad_gr;
+    uint lookup_mask_offset;
 };
 
 layout(set = 0, binding = 5, std140) uniform IndirectResolveParamsBlock {
@@ -146,8 +146,22 @@ layout(set = 0, binding = 8, std430) readonly buffer RayHitsBlock {
 // 契约经 scResolveCardOrigin 过表解析卡片 atlas 原点，替换直读
 // card.atlas_offset_*；flag 关闭时原卡直读（逐位旧行为）。
 layout(set = 0, binding = 16, std430) readonly buffer PageTableBlock {
-    uint card_page_table[];        // card_index → (x_page<<16|y_page)
+    uint card_page_table[];        // Page entries or the resolve masks when lookup_mask_offset != 0.
 } pageTable;
+
+// Same upper_bound over integer float keys as CardLookupMasks.h.
+uint scLookupAxis(uint base, uint words, uint bits)
+{
+    uint key = (bits & 0x7fffffffu) < 0x00800000u ? 0x80000000u
+        : (bits & 0x80000000u) != 0u ? ~bits : bits ^ 0x80000000u;
+    uint bin = 0u;
+    for (uint step = 16u; step != 0u; step >>= 1u) {
+        uint next = bin + step;
+        if (key >= pageTable.card_page_table[base + next - 1u]) bin = next;
+    }
+    return base + 31u + bin * words;
+}
+
 
 // B (plan §三.B): per-tile validity bitmask (1 bit per tile, packed u32).
 // Written by this shader for tiles whose hits were consumed while CURRENT;
@@ -181,7 +195,7 @@ bool findRaySurface(vec3 rayO, vec3 tileRayDir, out float bestT, out vec2 bestUV
         for (uint ci = lookups.data[li].card_start;
              ci < lookups.data[li].card_start + lookups.data[li].card_count; ++ci) {
             SurfaceCacheCard card = scResolveCardOrigin(
-                cards.data[ci], ptOn2, pageTable.card_page_table[ci], ptPage2);
+                cards.data[ci], ptOn2, ptOn2 ? pageTable.card_page_table[ci] : 0u, ptPage2);
             float tS; vec3 pS; vec2 uvS; uint rej;
             bool surfaceHit;
             if ((irp.params.ray_lookup & 4u) != 0u)
@@ -667,7 +681,32 @@ void surface_cache_indirect_resolve()
             // 的卡片）；关闭时原卡直读。
             const bool ptOn = irp.params.page_table_enabled != 0u;
             const uint ptPage = max(irp.params.sc_params.page_size, 1u);
+            uint maskBase = irp.params.lookup_mask_offset;
+            uvec3 bits = floatBitsToUint(hit_pos);
+            bool indexed = maskBase != 0u && all(lessThanEqual(bits & 0x7fffffffu, uvec3(0x7f800000u)));
+            uint words = (irp.params.lookup_count + 31u) / 32u;
+            uvec3 axes;
+            if (indexed) {
+                uint axisWords = 31u + 32u * words;
+                axes.x = scLookupAxis(maskBase, words, bits.x);
+                axes.y = scLookupAxis(maskBase + axisWords, words, bits.y);
+                axes.z = scLookupAxis(maskBase + 2u * axisWords, words, bits.z);
+            }
+            uint word = 0u, candidates = 0u;
             for (uint li = 0u; li < irp.params.lookup_count && !found; ++li) {
+                // Ascending word and bit order preserves the first matching
+                // lookup. Validate its exact AABB and all its cards as before.
+                if (indexed) {
+                    while (candidates == 0u && word < words) {
+                        candidates = pageTable.card_page_table[axes.x + word]
+                                   & pageTable.card_page_table[axes.y + word]
+                                   & pageTable.card_page_table[axes.z + word];
+                        ++word;
+                    }
+                    if (candidates == 0u) break;
+                    li = (word - 1u) * 32u + uint(findLSB(candidates));
+                    candidates &= candidates - 1u;
+                }
                 vec3 mn = lookups.data[li].aabb_min.xyz;
                 vec3 mx = lookups.data[li].aabb_max.xyz;
                 if (hit_pos.x < mn.x || hit_pos.x > mx.x ||
@@ -676,7 +715,7 @@ void surface_cache_indirect_resolve()
                 for (uint ci = lookups.data[li].card_start;
                      ci < lookups.data[li].card_start + lookups.data[li].card_count; ++ci) {
                     SurfaceCacheCard card = scResolveCardOrigin(
-                        cards.data[ci], ptOn, pageTable.card_page_table[ci], ptPage);
+                        cards.data[ci], ptOn, ptOn ? pageTable.card_page_table[ci] : 0u, ptPage);
                     vec3 cand; float key;
                     if (scQueryCardCandidate(card, hit_pos, -tileRayDir,
                                              max(irp.params.hit_band, 0.15),

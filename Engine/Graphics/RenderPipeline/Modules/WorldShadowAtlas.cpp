@@ -51,7 +51,7 @@ std::vector<Page> AllocateViews(std::span<const WorldLightRecord> lights, const 
         if (farPlane <= 0.f) {
             // An unbounded photometric source needs a finite projection.
             // Receivers beyond these conservative instance bounds use BVH.
-            for (const auto& inst : snapshot.GetInstanceData())
+            for (const auto& inst : snapshot.ActiveInstances())
                 farPlane = std::max(farPlane, math::Length(inst.bounds_center - pos) + inst.bounds_radius + .1f);
         }
         if (!(farPlane > .1f) || !std::isfinite(farPlane)) continue;
@@ -118,13 +118,13 @@ WorldShadowPages WorldShadowAtlas::AddPass(RenderGraph& graph, nanite::GPUDriven
     if (pages.empty()) return result;
     result.failed = true;
     if (!draw.TryUpdateGeometryData(snapshot)) return result;
-    const u32 clusters = draw.GetClusterMapEntryCount();
+    const u32 clusters = snapshot.ActiveClusterCount();
     const u32 batchSize = draw.IsBatchingEnabled() ? draw.GetShadowBatchCapacity() : clusters;
     if (!batchSize) return result;
     auto pipeline = draw.GetShadowDepthPipeline();
     auto layout = draw.GetShadowDepthLayout();
     auto setLayout = draw.GetShadowDepthSetLayout();
-    if (!clusters || clusters != snapshot.GetClusterRefCount() || pipeline == handles::INVALID_PIPELINE ||
+    if (!clusters || draw.GetClusterMapEntryCount() != snapshot.GetClusterRefCount() || pipeline == handles::INVALID_PIPELINE ||
         layout == handles::INVALID_PIPELINE_LAYOUT || setLayout == handles::INVALID_DESCRIPTOR_SET_LAYOUT)
         return result;
 

@@ -56,15 +56,15 @@ static void UpdateDesc(RHIDeviceBase* device, DescriptorSetHandle set, const Des
 
 bool ShadowMapModule::Initialize(RHIDeviceBase* device, nanite::GPUDrivenDrawPipeline* gpu_draw_pipeline,
                                  u32 render_width, u32 render_height,
-                                 u32 num_instances, u32 max_clusters) {
+                                 u32 num_instances, u32 max_clusters, bool defer_cascades) {
     device_ = device;
     gpu_draw_pipeline_ = gpu_draw_pipeline;
     render_width_ = render_width;
     render_height_ = render_height;
 
-    if (gpu_draw_pipeline_) {
-        gpu_draw_pipeline_->InitializeShadowResources(num_instances, max_clusters);
-    }
+    pending_instances_ = num_instances;
+    pending_clusters_ = max_clusters;
+    if (gpu_draw_pipeline_ && !defer_cascades) EnsureCascades();
 
     // VSM blur infrastructure (harmless on PCSS — only dispatched when VSM is
     // enabled). BlurPass loads its own platform-aware shader.
@@ -86,14 +86,29 @@ bool ShadowMapModule::Initialize(RHIDeviceBase* device, nanite::GPUDrivenDrawPip
     return true;
 }
 
-void ShadowMapModule::Shutdown() {
-    if (gpu_draw_pipeline_) {
-        gpu_draw_pipeline_->ShutdownShadowResources();
+bool ShadowMapModule::EnsureCascades() {
+    // Initialization may leave partial allocations on failure. Do not retry
+    // those allocations until the pipeline is rebuilt.
+    if (pending_clusters_) {
+        cascades_ready_ = gpu_draw_pipeline_->InitializeShadowResources(pending_instances_, pending_clusters_);
+        pending_clusters_ = 0;
     }
+    return cascades_ready_;
+}
+
+void ShadowMapModule::InvalidateCascades() {
     shadow_cache_globally_valid_ = false;
     for (int b = 0; b < 3; ++b)
         for (int c = 0; c < 4; ++c)
             shadow_cache_valid_[b][c] = world_depth_[b][c].encoded = false;
+}
+
+void ShadowMapModule::Shutdown() {
+    if (gpu_draw_pipeline_) {
+        gpu_draw_pipeline_->ShutdownShadowResources();
+    }
+    InvalidateCascades();
+    cascades_ready_ = false;
 
     ReleaseFilterTargets();
     if (shadow_filter_sampler_ != handles::INVALID_SAMPLER && device_) {
@@ -228,7 +243,7 @@ math::m4x4 ShadowMapModule::ComputeCascadeVP(math::v3 lightDir, math::v3 cameraP
     math::v3 sceneCenter = {0.0f, 0.0f, 0.0f};
     u32 instanceCount = 0;
     if (inputs.scene_snapshot) {
-        const auto& instances = inputs.scene_snapshot->GetInstanceData();
+        const auto& instances = inputs.scene_snapshot->ActiveInstances();
         for (const auto& inst : instances) {
             sceneCenter.x += inst.bounds_center.x;
             sceneCenter.y += inst.bounds_center.y;
@@ -268,7 +283,7 @@ math::m4x4 ShadowMapModule::ComputeCascadeVP(math::v3 lightDir, math::v3 cameraP
     float minDist = 1e10f;
     float maxDist = 0.0f;
     if (inputs.scene_snapshot) {
-        const auto& instances = inputs.scene_snapshot->GetInstanceData();
+        const auto& instances = inputs.scene_snapshot->ActiveInstances();
         const auto& localExtents = inputs.scene_snapshot->GetInstanceLocalExtents();
         const bool hasLocalExtents = localExtents.size() == instances.size();
         for (size_t i = 0; i < instances.size(); ++i) {
@@ -501,6 +516,11 @@ ShadowMapOutputs ShadowMapModule::AddPasses(rendergraph::RenderGraph& graph, con
                 world_recording_ok_[bufIdx % 3][cascade] =
                     gpu_draw_pipeline_->ExecuteShadowCulling(context.cmdBuffer, *snap, lightData, cascade, bufIdx);
                 if (batching && !world_recording_ok_[bufIdx % 3][cascade]) context.Fail();
+                // The CPU writes visible IDs and draw arguments. Only the optional
+                // order capture records a copy here. Raster work belongs to the next pass.
+                if (world_recording_ok_[bufIdx % 3][cascade] &&
+                    !(batching && lumencompare::enabled && lumencompare::Selected("Shadow.Order")))
+                    context.MarkNoDispatch();
             }
         );
 

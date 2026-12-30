@@ -102,7 +102,7 @@ bool DeferredLightingModule::Initialize(RHIDeviceBase* device,
                                          bool screen_sun_cache, bool screen_sun_audit) {
     world_lights_ = world_lights;
     shadow_atlas_ = shadow_atlas;
-    screen_sun_cache_ = screen_sun_cache && world_lights && shadow_atlas && device->GetPlatform() == RHIPlatform::Vulkan;
+    screen_sun_cache_ = screen_sun_cache && world_lights && device->GetPlatform() == RHIPlatform::Vulkan;
     screen_sun_audit_ = screen_sun_audit && screen_sun_cache_;
     device_ = device;
     vertex_shader_ = vertex_shader;
@@ -166,6 +166,8 @@ bool DeferredLightingModule::Initialize(RHIDeviceBase* device,
             }
         }
     }
+    if (screen_sun_cache_)
+        layoutBindings.push_back({37, DescriptorType::StorageBuffer, 1, ShaderStage::Pixel, nullptr});
     if (shadow_atlas_) {
         if (isMetalWorld) {
             layoutBindings.push_back({10, DescriptorType::StorageBuffer, 1, ShaderStage::Pixel, nullptr});
@@ -174,8 +176,6 @@ bool DeferredLightingModule::Initialize(RHIDeviceBase* device,
             for (u32 b = 20; b < 24; ++b)
                 layoutBindings.push_back({b, DescriptorType::SampledImage, 1, ShaderStage::Pixel, nullptr});
         } else {
-            if (screen_sun_cache_)
-                layoutBindings.push_back({37, DescriptorType::StorageBuffer, 1, ShaderStage::Pixel, nullptr});
             if (screen_sun_audit_)
                 layoutBindings.push_back({38, DescriptorType::StorageBuffer, 1, ShaderStage::Pixel, nullptr});
             else if (screen_sun_cache_) {
@@ -190,7 +190,7 @@ bool DeferredLightingModule::Initialize(RHIDeviceBase* device,
                 layoutBindings.push_back({b, DescriptorType::SampledImage, 1, ShaderStage::Pixel, nullptr});
         }
     }
-    if (screen_sun_cache_ && !screen_sun_audit_) {
+    if (shadow_atlas_ && screen_sun_cache_ && !screen_sun_audit_) {
         for (auto& b : layoutBindings) {
             if (b.binding <= 38) b.stageFlags = b.stageFlags | ShaderStage::Compute;
         }
@@ -520,7 +520,7 @@ bool DeferredLightingModule::Resize(u32 width, u32 height) {
     desc.size = {width, height, 1};
     desc.format = DataFormat::RGBA16_Float;
     desc.usage = TextureUsage::RenderTarget | TextureUsage::ShaderResource | TextureUsage::CopySource;
-    if (screen_sun_cache_ && !screen_sun_audit_)
+    if (shadow_atlas_ && screen_sun_cache_ && !screen_sun_audit_)
         desc.usage = desc.usage | TextureUsage::UnorderedAccess;
     desc.memoryUsage = GPUMemoryUsage::Static;
     for (u32 i = 0; i < 3; ++i) {
@@ -597,7 +597,16 @@ void DeferredLightingModule::PrepareScreenSun(const DeferredLightingInputs& inpu
     // A successfully uploaded world table certifies this descriptor slot's previous
     // submission (host fence or synchronous Render). Other slots can still be in flight.
     const u32 slotBit = 1u << slot;
-    for (auto& phase : screen_sun_phases_) phase.pending_slots &= ~slotBit;
+    for (auto& phase : screen_sun_phases_) {
+        phase.pending_slots &= ~slotBit;
+        // Extra lights disable this single-sun variant. Release idle phases
+        // once their last slot retires, before keeping a second layout resident.
+        if (!shadow_atlas_ && !frame.sun_only && !phase.pending_slots &&
+            phase.buffer != handles::INVALID_RESOURCE) {
+            device_->DestroyBuffer(phase.buffer);
+            phase = {};
+        }
+    }
     if (!frame.sun_cache_generation || !inputs.gpu_draw_pipeline) {
         last_screen_sun_camera_valid_ = false;
         return;
@@ -612,8 +621,10 @@ void DeferredLightingModule::PrepareScreenSun(const DeferredLightingInputs& inpu
     const std::array<math::m4x4, 2> cameraMatrices{inputs.view_matrix, inputs.proj_matrix};
     const std::array<float, 3> cameraPosition{inputs.camera_position.x, inputs.camera_position.y, inputs.camera_position.z};
     const bool stationary = last_screen_sun_camera_valid_ &&
+        last_screen_sun_generation_ == frame.sun_cache_generation &&
         std::memcmp(cameraMatrices.data(), last_screen_sun_camera_matrices_.data(), sizeof(cameraMatrices)) == 0 &&
         std::memcmp(cameraPosition.data(), last_screen_sun_camera_position_.data(), sizeof(cameraPosition)) == 0;
+    last_screen_sun_generation_ = frame.sun_cache_generation;
     last_screen_sun_camera_matrices_ = cameraMatrices;
     last_screen_sun_camera_position_ = cameraPosition;
     last_screen_sun_camera_valid_ = true;
@@ -632,10 +643,17 @@ void DeferredLightingModule::PrepareScreenSun(const DeferredLightingInputs& inpu
     const bool zeroJitter = jitter.x == 0.f && jitter.y == 0.f;
     const u32 phaseIndex = zeroJitter ? 0u : static_cast<u32>(inputs.raster_frame % screen_sun_phases_.size());
     auto& phase = screen_sun_phases_[phaseIndex];
-    const ScreenSunKey key{{inputs.view_matrix, inputs.proj_matrix, inputs.shadow_matrix0, inputs.shadow_matrix1,
-                            inputs.shadow_matrix2, inputs.shadow_matrix3},
-                           {inputs.camera_position.x, inputs.camera_position.y, inputs.camera_position.z,
-                            jitter.x, jitter.y, frame.sun_bias}, frame.sun_entity, frame.sun_cache_generation};
+    ScreenSunKey key{{inputs.view_matrix, inputs.proj_matrix},
+                     {inputs.camera_position.x, inputs.camera_position.y, inputs.camera_position.z,
+                      jitter.x, jitter.y, frame.sun_bias}, frame.sun_entity, frame.sun_cache_generation};
+    // Only the atlas shader consults the cascades. Animated caster bounds can
+    // change their projections independently of an exact world-space query.
+    if (shadow_atlas_) {
+        key.matrices[2] = inputs.shadow_matrix0;
+        key.matrices[3] = inputs.shadow_matrix1;
+        key.matrices[4] = inputs.shadow_matrix2;
+        key.matrices[5] = inputs.shadow_matrix3;
+    }
     if (phase.buffer == handles::INVALID_RESOURCE) {
         BufferDesc desc{};
         desc.name = "DeferredSunScreenPhase";
@@ -759,7 +777,9 @@ ResourceHandle DeferredLightingModule::UpdateLightingBindings(const DeferredLigh
             sd->jitter = {0.f, 0.f};
             if (world_lights_ && inputs.gpu_draw_pipeline)
                 inputs.gpu_draw_pipeline->GetLastRasterJitterNDC(inputs.raster_frame, sd->jitter);
-            sd->_timePad = float(screen.generation);
+            // The float represents 24 integer bits exactly. Keep the existing
+            // seven phase-tag bits and use the upper 17 for the moving leaf.
+            sd->_timePad = screen.generation ? float(screen.generation | (inputs.world_lights.sun_moving_leaf << 7)) : 0.f;
             sd->lightPos = inputs.light_pos;
             sd->lightColor = inputs.light_color;
             sd->reflectionPlane = inputs.cascade_splits;
@@ -960,18 +980,18 @@ ResourceHandle DeferredLightingModule::UpdateLightingBindings(const DeferredLigh
             world[7] = {35,DescriptorType::SampledImage,validOrFallback(frame.display_sky,iblCubeFallback)};
             world[8] = {36,DescriptorType::StorageBuffer,frame.candidates,1,frame.candidate_bytes};
             UpdateDesc(device_, descriptor_sets_[cbIdx], world, 9);
+            if (screen_sun_cache_) {
+                const DescData cache{37, DescriptorType::StorageBuffer,
+                    screen.generation ? screen.buffer : frame.table, 1,
+                    screen.generation ? u64(render_width_) * render_height_ * 8 : 8};
+                UpdateDesc(device_, descriptor_sets_[cbIdx], &cache, 1);
+            }
             if (shadow_atlas_) {
                 DescData atlas[7]{{25, DescriptorType::StorageBuffer, frame.shadow_views, 1, frame.shadow_view_bytes},
                                  {26, DescriptorType::SampledImage, frame.shadow_atlas},
                                  {27, DescriptorType::StorageBuffer, frame.sun_info, 1, frame.sun_info_bytes}};
                 for (u32 c=0; c<4; ++c) atlas[3+c] = {28+c, DescriptorType::SampledImage, frame.sun_depth[c]};
                 UpdateDesc(device_, descriptor_sets_[cbIdx], atlas, 7);
-                if (screen_sun_cache_) {
-                    const DescData cache{37, DescriptorType::StorageBuffer,
-                        screen.generation ? screen.buffer : frame.table, 1,
-                        screen.generation ? u64(render_width_) * render_height_ * 8 : 8};
-                    UpdateDesc(device_, descriptor_sets_[cbIdx], &cache, 1);
-                }
                 if (screen_sun_audit_) {
                     const bool active = auditResource != handles::INVALID_RESOURCE;
                     const DescData audit{38, DescriptorType::StorageBuffer, active ? auditResource : frame.table, 1,
@@ -1101,7 +1121,7 @@ DeferredLightingOutputs DeferredLightingModule::AddPasses(rendergraph::RenderGra
     deferredOutDesc.format = DataFormat::RGBA16_Float;
     deferredOutDesc.type = TextureType::Texture2D;
     deferredOutDesc.usage = TextureUsage::RenderTarget | TextureUsage::ShaderResource | TextureUsage::CopySource;
-    if (screen_sun_cache_ && !screen_sun_audit_)
+    if (shadow_atlas_ && screen_sun_cache_ && !screen_sun_audit_)
         deferredOutDesc.usage = deferredOutDesc.usage | TextureUsage::UnorderedAccess;
     deferredOutDesc.memoryUsage = GPUMemoryUsage::Static;
     auto deferredRG = graph.ImportTexture("DeferredOutput", currentTex, deferredOutDesc);

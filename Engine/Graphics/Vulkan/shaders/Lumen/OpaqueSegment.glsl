@@ -24,18 +24,25 @@ int environmentTriangleHit(GeometryTriangle triangle,vec3 localOrigin,vec3 local
     if(!finite1(t))return -1;if(t<nearT||t>farT)return 0;
     return 1;
 }
-// Only deferred world fragments share the vector slab test with closest
-// hits. Parallel axes still use geometryBox's original interval checks.
-#if defined(GI_FRAGMENT_SEGMENTS) && PRIMAL_GI_COHERENT_BVH && defined(GI_SURFACE_TABLE_BINDING)
+// Preserve per-axis division and inclusive bounds, including parallel rays.
+#if (defined(GI_FRAGMENT_SEGMENTS) || defined(SC_RETAINED_SUN)) && PRIMAL_GI_COHERENT_BVH && defined(GI_SURFACE_TABLE_BINDING)
 #define GI_SEGMENT_BOX geometryClosestBox
 #else
 #define GI_SEGMENT_BOX geometryBox
+#endif
+#if defined(WORLD_GRID_BINDING) && defined(GI_SURFACE_TABLE_BINDING) && PRIMAL_GI_COHERENT_BVH && \
+    ((defined(PRIMAL_WORLD_RECEIVER_CACHE) && defined(GI_FRAGMENT_SEGMENTS)) || defined(SC_RETAINED_SUN))
+#define WORLD_STATIC_LIGHT_CELLS
+// A certified clear static segment can leave just one moving TLAS leaf.
+uint worldSegmentRoot = 0u;
+#else
+const uint worldSegmentRoot = 0u;
 #endif
 int environmentAnyHit(vec3 origin,vec3 direction,float nearT,float farT) {
     if(!finite3(origin)||!finite3(direction)||!finite1(nearT)||!finite1(farT)||
        nearT<0.||farT<=nearT||dot(direction,direction)<=0.)return -1;
     bool endpoint=false;
-    uint topStack[64];uint topSize=1u,topVisited=0u;topStack[0]=0u;
+    uint topStack[64];uint topSize=1u,topVisited=0u;topStack[0]=worldSegmentRoot;
     while(topSize!=0u) {
         if(topVisited++>=geometryTop.data.length())return -1;
         uint at=topStack[--topSize];if(at>=geometryTop.data.length())return -1;

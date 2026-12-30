@@ -216,6 +216,35 @@ void StandardRenderPipeline::RefreshLightingHistory() {
     }
 }
 
+// The Vulkan world-screen shader computes visibility per light, including
+// exact tracing on cache misses. Without an atlas neither it nor world
+// Surface Cache uses legacy PCSS. Keep the maps for all other consumers.
+bool StandardRenderPipeline::NeedsShadowCascades(u32 slot) const {
+    if (!UsesWorldSurfaceMaterials() || !WorldGIReady() || world_shadow_pages_ || debug_view_ ||
+        !deferred_module_->UsesWorldShadowQueriesOnly() ||
+        !settings_.quality.IsPassEnabled(RenderPassID::DeferredLighting) ||
+        deferred_module_->GetOutputTexture(slot % 3) == rhi::handles::INVALID_RESOURCE ||
+        shadow_module_->IsVSMEnabled() || (froxel_fog_pass_ && froxel_fog_pass_->IsInitialized()) ||
+        (volume_pass_ && volume_pass_->IsInitialized())) return true;
+
+    for (auto name : {"PRIMAL_SHADOW_VIS_DEBUG", "PRIMAL_LIGHTING_DEBUG", "PRIMAL_DUMP_MATRIX",
+                      "PRIMAL_SHADOW_CULL_DIAG", "PRIMAL_SHADOW_NO_CULL", "PRIMAL_SHADOW_WHITE",
+                      "PRIMAL_SHADOW_DBG_DEPTH", "PRIMAL_SHADOW_DBG_RECV", "PRIMAL_SHADOW_DBG_HARD",
+                      "PRIMAL_SHADOW_DBG_BLOCKER", "PRIMAL_SHADOW_DBG_NORMAL", "GI_LADDER_DUMP",
+                      "PRIMAL_VK_BOUNCE_KEEP_PRODUCERS", "SC_DUMP_CARDS", "DDGI_DUMP"})
+        if (std::getenv(name)) return true;
+    if (std::getenv("LUMEN_COMPARE_DIR")) {
+        for (auto pass : {"SurfaceCache.Shadow", "Shadow.Order", "WorldSunDepth", "ShadowFilter", "ShadowMomentsBlur"})
+            if (lumencompare::Selected(pass)) return true;
+        for (u32 c = 0; c < 4; ++c)
+            for (auto prefix : {"ShadowCulling_C", "ShadowRaster_C", "ShadowBlit_C"})
+                if (lumencompare::Selected(prefix + std::to_string(c))) return true;
+    }
+    // A later change to a consumer (e.g. fog) must not resurrect old slot depths.
+    shadow_module_->InvalidateCascades();
+    return false;
+}
+
 u32 StandardRenderPipeline::SelectWorldSun(math::v3& direction, ShadowMapInputs& shadow, u32 slot) const {
     u32 chosen = ~u32(0);
     if (!world_shadow_pages_ || !scene_snapshot_ || scene_snapshot_->NeedsFullRebuild()) return chosen;
@@ -317,7 +346,7 @@ void StandardRenderPipeline::RecordWorldLightingInputs(RHICommandBuffer* cmd) {
     sky_reset_pending_ = false;
 }
 
-WorldLightBinding StandardRenderPipeline::UploadWorldLights(rendergraph::RenderGraph& graph, u32 index, bool synchronous,
+WorldLightBinding StandardRenderPipeline::UploadWorldLights(rendergraph::RenderGraph& graph, u32 index, PointCellBuild* pointBuild,
                                                             u32 sun_index, const ShadowMapOutputs& shadows) {
     using namespace rhi;
     WorldLightBinding frame{};
@@ -481,7 +510,7 @@ WorldLightBinding StandardRenderPipeline::UploadWorldLights(rendergraph::RenderG
                     geometry.triangles.size()*sizeof(ray_geometry::Triangle)+geometry.instances.size()*sizeof(ray_geometry::Instance);
                 if (geometryBytes<=64u*1024u*1024u) {
                     std::vector<math::m4x4> transforms;
-                    for(const auto& instance:scene_snapshot_->GetInstanceData()) transforms.push_back(instance.world_matrix);
+                    for(const auto& instance:scene_snapshot_->ActiveInstances()) transforms.push_back(instance.world_matrix);
                     world_sun_pending_digest_=rasterGeometryDigest;
                     world_sun_pending_direction_=direction;
                     world_sun_cancel_=std::make_shared<std::atomic_bool>(false);
@@ -563,6 +592,36 @@ WorldLightBinding StandardRenderPipeline::UploadWorldLights(rendergraph::RenderG
     const u32 meshEmitterCount = (geometryReady && surface_geometry_words_.size() > 2) ? surface_geometry_words_[2] : 0u;
     frame.sun_only = (world_light_records_.size() == 1 && world_light_records_[0].identity[1] == 0u &&
                       frame.sky_samples == 0u && meshEmitterCount == 0u);
+    // No atlas or projected copy required. With one refitted leaf the shader
+    // excludes its bounds on both cache reads and writes. Hash the entire
+    // remaining background, not just the last frame's refit notification.
+    if (geometryReady && frame.sun_only && world_light_records_.front().identity[2] &&
+        !world_shadow_pages_ && deferred_module_->UsesScreenSunCache() && !surfaceDraw.HasWorldMaskedMaterials()) {
+        using rhi::card_surface_identity::Hash;
+        const auto& sun = world_light_records_.front();
+        const auto& geo = surface_cache_pass_->GetCertifiedSceneGeometry();
+        const auto leaf = geo.SingleRefittedLeaf();
+        const u64 material = surfaceDraw.MaterialRevision();
+        u64 key = Hash(&material, sizeof(material));
+        if (leaf < 0x1ffffu) {
+            const u32 moving = geo.top[leaf].links[2];
+            frame.sun_moving_leaf = leaf + 1;
+            const u64 layout[]{surface_cache_pass_->GetPackedGeometryLayoutEpoch(), leaf, moving, geo.instances.size()};
+            key = Hash(layout, sizeof(layout), key);
+            // Root bounds also determine the precise directional ray length.
+            key = Hash(&geo.top.front(), sizeof(geo.top.front()), key);
+            const auto instances = std::span(geo.instances);
+            key = Hash(instances.data(), instances.first(moving).size_bytes(), key);
+            const auto suffix = instances.subspan(moving + 1);
+            key = Hash(suffix.data(), suffix.size_bytes(), key);
+        } else {
+            const u64 scene[]{rasterGeometryDigest, surface_scene_epoch_};
+            key = Hash(scene, sizeof(scene), key);
+        }
+        frame.sun_cache_generation = Hash(&sun.direction_outer, sizeof(sun.direction_outer), key);
+        frame.sun_entity = sun.identity[0];
+        frame.sun_bias = sun.cone_bias.y;
+    }
     auto* mapped = static_cast<u8*>(device_->MapBuffer(slot.table));
     if (!mapped) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[WorldLights] upload mapping failed for slot " << index;
@@ -575,7 +634,7 @@ WorldLightBinding StandardRenderPipeline::UploadWorldLights(rendergraph::RenderG
         // TLAS owners are compact ordinals, recreated when the scene changes.
         // Resolve the complete authored entity ID against this frame's instances.
         if (geometryReady) {
-            const auto& instances = scene_snapshot_->GetInstanceData();
+            const auto& instances = scene_snapshot_->ActiveInstances();
             for (size_t i = 0; i < world_light_records_.size(); ++i) {
                 if (uploaded[i].cone_bias.z == 0.f) continue;
                 for (u32 owner = 0; owner < instances.size(); ++owner) {
@@ -593,11 +652,21 @@ WorldLightBinding StandardRenderPipeline::UploadWorldLights(rendergraph::RenderG
         frame.geometry.fill(slot.table);
         frame.geometry_bytes.fill(sizeof(header));
     }
-    slot.external = !synchronous;
+    slot.external = pointBuild == nullptr;
     slot.completion = fences.Serial(index);
     frame.table = slot.table;
     frame.table_bytes = bytes;
-    UploadWorldLightCandidates(index,frame);
+    if (surface_cache_pass_ && surface_cache_pass_->UsesSunRays()) {
+        u32 suns = 0;
+        bool tagged = false;
+        for (const auto& l : world_light_records_) {
+            if (l.identity[1] || !l.identity[2]) continue;
+            ++suns;
+            tagged |= l.cone_bias.z != 0.f || l.cone_bias.w != 0.f;
+        }
+        surface_cache_pass_->SetSunRayRevision(geometryReady && suns == 1 && !tagged ? lighting_revision_ : 0);
+    }
+    UploadWorldLightCandidates(index,frame,pointBuild);
     if (device_->GetPlatform() == RHIPlatform::Metal) {
         if (slot.metal_meta == handles::INVALID_RESOURCE) {
             BufferDesc mdesc{};
@@ -630,11 +699,275 @@ WorldLightBinding StandardRenderPipeline::UploadWorldLights(rendergraph::RenderG
     return frame;
 }
 
-void StandardRenderPipeline::UploadWorldLightCandidates(u32 index, WorldLightBinding& frame) {
+// Owned by a single synchronous Render call. The certified geometry is
+// immutable from graph construction through recording. Join on early exits
+// too, before another pose can replace the BLAS or instance arrays.
+struct StandardRenderPipeline::PointCellBuild {
+    jobsystem::JobHandle job;
+    std::array<float,4> position{};
+    bool overBudget{};
+    std::vector<u32> words;
+    ~PointCellBuild() { if (job.IsValid()) jobsystem::JobSystem::Wait(job); }
+};
+
+bool StandardRenderPipeline::FinishPointCells(PointCellBuild& build) {
+    if (!build.job.IsValid()) return true;
+    cpu_stall_audit::Scope wait("point.wait_upload");
+    jobsystem::JobSystem::Wait(build.job);
+    // The already uploaded header has no point table. An unavailable
+    // projection leaves the exact BVH fallback in effect for this frame.
+    if (build.job.HasFailed()) return true;
+    auto& cache = static_light_cells_;
+    if (build.words.empty()) {
+        // A fixed light that exceeds the projection budget stays on the BVH.
+        if (build.overBudget) cache.last_point = build.position;
+        return true;
+    }
+    auto& slot = world_light_slots_[0];
+    const u64 offset = cache.header.size()*sizeof(u32) + cache.sun_bytes;
+    const u64 bytes = build.words.size()*sizeof(u32);
+    const u32 point[2]{u32(offset/sizeof(u32)), 1};
+    if (!device_->UpdateBufferData(slot.candidates, build.words.data(), bytes, offset)) return true;
+    if (!device_->UpdateBufferData(slot.candidates, point, sizeof(point), 8*sizeof(u32))) {
+        // A failed flush may already have changed the mapped header.
+        return device_->UpdateBufferData(slot.candidates, cache.header.data(), cache.header.size()*sizeof(u32), 0);
+    }
+    cache.point = std::move(build.words);
+    cache.last_point = build.position;
+    slot.point_revision = ++cache.point_revision;
+    PRIMAL_LOG_STREAM(Info,"Render") << "[StaticLightCells] point_bytes=" << bytes;
+    return true;
+}
+
+bool StandardRenderPipeline::UploadStaticLightCells(u32 index, WorldLightBinding& frame, PointCellBuild* pointBuild) {
+    using namespace rhi;
+    // Render waits for completion before the next frame. Share one projection
+    // there, never the storage of a borrowed command that may still be in flight.
+    const bool shared = !world_light_slots_[index].external && !world_light_slots_[0].external;
+    auto& slot = world_light_slots_[shared ? 0 : index];
+    auto& cache = static_light_cells_;
+    const auto& geometry = surface_cache_pass_->GetCertifiedSceneGeometry();
+    const auto& sun = world_light_records_.front();
+    const auto& light = world_light_records_.back();
+    const bool point = world_light_records_.size()==2;
+    if (sun.identity[1]!=0 || !sun.identity[2] || sun.cone_bias.z!=0 ||
+        (point && (light.identity[1]!=1 || !light.identity[2]))) return false;
+
+    // TLAS order may change. Track each static owner by its stable BLAS root.
+    const auto& owners = scene_snapshot_->ActiveInstances();
+    if (owners.size()!=geometry.instances.size() || owners.empty()) return false;
+    std::vector<u32> slots(owners.size(),~0u), roots(owners.size(),~0u);
+    const auto poses = geometry.PoseRanges();
+    const u32 end = poses.empty() ? u32(geometry.bottom.size()) : poses.front().root;
+    auto& head=cache.header;
+    head.assign(40,0u);
+    head[0]=0x53425735u;
+    head[3]=u32(world_light_records_.size());
+    head[12]=sun.identity[0];
+    for(u32 at=0;at<geometry.top.size();++at) {
+        const auto& node=geometry.top[at];
+        if(!node.links[3]) continue;
+        const u32 physical=node.links[2];
+        const auto& instance=geometry.instances[physical];
+        const u32 id=instance.instance_id;
+        if (id>=slots.size()) return false;
+        bool fixed=instance.root<end && !(point && owners[id].entity_id==light.identity[0]);
+        for(int r=0;r<3 && fixed;++r)for(int c=0;c<4;++c)
+            fixed &= instance.inverse_rows[r][c]==float(r==c);
+        if(fixed) {
+            slots[id]=physical;
+            roots[id]=instance.root;
+        } else {
+            if (head[4]==8) return false;
+            head[13+head[4]++]=at;
+        }
+    }
+    while(!roots.empty() && roots.back()==~0u) roots.pop_back();
+    if (roots.empty()) return false;
+    slots.resize(roots.size());
+    head[1]=u32(head.size());
+    const auto& d=sun.direction_outer;
+    const std::array<float,3> axis{-d.x,-d.y,-d.z};
+    const u64 layout=surface_cache_pass_->GetPackedGeometryLayoutEpoch();
+    const bool sameLayout=layout==cache.layout ||
+        (surface_cache_pass_->PreviousPackedGeometryLayoutEpoch()==cache.layout &&
+         geometry.RetainedMeshes().nodes>=cache.node_end);
+    auto run = [](u32 count, const std::function<void(u32)>& task) {
+        using jobsystem::JobSystem;
+        if (JobSystem::IsRunning() && JobSystem::GetWorkerCount()) {
+            auto jobs = JobSystem::ParallelFor(count, task);
+            JobSystem::Wait(jobs);
+        } else {
+            for (u32 i=0; i<count; ++i) task(i);
+        }
+    };
+    // Synchronous draws can reuse the uploaded projection without keeping
+    // its full CPU copy. A different buffer or a borrowed command needs it
+    // rebuilt before upload, even if the geometry layout has not changed.
+    constexpr u64 pointCapacity = 6ull * 128 * 128 * (2 + 30) * sizeof(u32);
+    const u64 sunOffset=head.size()*sizeof(u32);
+    const bool resident=shared && slot.candidate_revision==(cache.sun_revision | (u64(1)<<62)) &&
+        slot.candidate_capacity>=sunOffset+cache.sun_bytes+pointCapacity;
+    if (!sameLayout || roots!=cache.roots || axis!=cache.axis ||
+        (cache.sun_bytes && cache.sun.empty() && !resident)) {
+        cpu_stall_audit::Scope build("sun.static_cells");
+        cache.sun=BuildWorldSunCells(geometry,slots,math::v3{axis[0],axis[1],axis[2]},camera_position_,run);
+        cache.sun_bytes=cache.sun.size()*sizeof(u32);
+        cache.roots=std::move(roots);
+        cache.axis=axis;
+        cache.node_end=end;
+        cache.point.clear();
+        cache.last_point={};
+        ++cache.sun_revision;
+        PRIMAL_LOG_STREAM(Info,"Render") << "[StaticLightCells] sun_bytes=" << cache.sun_bytes
+            << " owners=" << slots.size() << " movers=" << head[4] << " layout=" << layout;
+    }
+    cache.layout=layout;
+    if (!cache.sun_bytes) return false;
+    const auto& p=light.position_range;
+    const std::array<float,4> position{p.x,p.y,p.z,p.w};
+    // A new segment end cannot use the previous point's projection. Publish
+    // its own table on the first frame and reuse it while the source is fixed.
+    const bool overlap = shared && point && position != cache.last_point &&
+        jobsystem::JobSystem::IsRunning() && jobsystem::JobSystem::GetWorkerCount() > 1;
+    if (!point || overlap) {
+        cache.point.clear();
+        cache.last_point={};
+    } else if (position!=cache.last_point) {
+        cpu_stall_audit::Scope build("point.static_cells");
+        cache.point=BuildWorldPointCells(geometry,slots,math::v3{p.x,p.y,p.z},p.w,run,
+                                         std::move(cache.point));
+        cache.last_point=position;
+        ++cache.point_revision;
+        PRIMAL_LOG_STREAM(Info,"Render") << "[StaticLightCells] point_bytes=" << cache.point.size()*4;
+    }
+    const u64 pointOffset=sunOffset+cache.sun_bytes;
+    if (!cache.point.empty()) {
+        head[8]=u32(pointOffset/4);
+        head[9]=1;
+    }
+    const u64 bytes=pointOffset+cache.point.size()*4;
+    const u64 required=shared ? pointOffset+pointCapacity : bytes;
+    if (slot.candidate_capacity<required) {
+        BufferDesc desc{};
+        desc.name="StaticLightCells";
+        desc.size=required;
+        desc.type=BufferType::Structured;
+        desc.usage=desc.memoryUsage=GPUMemoryUsage::Dynamic;
+        desc.bindFlags=u32(BufferUsageFlags::Storage|BufferUsageFlags::TransferSrc);
+        auto replacement=device_->CreateBuffer(desc);
+        if (replacement==handles::INVALID_RESOURCE) return false;
+        if (slot.candidates!=handles::INVALID_RESOURCE) device_->DestroyBuffer(slot.candidates);
+        slot.candidates=replacement;
+        slot.candidate_capacity=desc.size;
+        slot.candidate_revision=0;
+        PRIMAL_LOG_STREAM(Info,"Render") << "[StaticLightCells] storage_bytes=" << desc.size
+            << " shared=" << shared;
+    }
+    // The caller already verified the frame slot fence. Only the short
+    // owner map and current dynamic TLAS leaves normally need an upload.
+    const u64 revision=cache.sun_revision | (u64(1)<<62);
+    const bool upload=slot.candidate_revision!=revision;
+    if ((upload && !device_->UpdateBufferData(slot.candidates,cache.sun.data(),cache.sun_bytes,sunOffset)) ||
+        (!cache.point.empty() && (upload || slot.point_revision!=cache.point_revision) &&
+         !device_->UpdateBufferData(slot.candidates,cache.point.data(),cache.point.size()*4,pointOffset)) ||
+        !device_->UpdateBufferData(slot.candidates,head.data(),sunOffset,0)) {
+        slot.candidate_revision=0;
+        return false;
+    }
+    slot.candidate_revision=revision;
+    slot.point_revision=cache.point_revision;
+    if (shared && !cache.sun.empty()) std::vector<u32>().swap(cache.sun);
+    frame.candidates=slot.candidates;
+    frame.candidate_bytes=overlap ? required : bytes;
+    if (overlap) {
+        // Record descriptors for the reserved range while the workers build
+        // the six faces. Publish the offset only after uploading, before Submit.
+        pointBuild->position = position;
+        pointBuild->words = std::move(cache.point);
+        pointBuild->job = jobsystem::JobSystem::Schedule([pointBuild, &geometry, slots=std::move(slots), run] {
+            const auto& a = pointBuild->position;
+            pointBuild->words = BuildWorldPointCells(geometry, slots, math::v3{a[0],a[1],a[2]}, a[3], run,
+                                                     std::move(pointBuild->words), &pointBuild->overBudget);
+        });
+    }
+    // Only a published SBW5 table proves which casters remain static across
+    // a TLAS rebuild. Point light changes do not change a directional ray.
+    if (surface_cache_pass_->UsesSunRays() && sun.cone_bias.w == 0.f) {
+        using rhi::card_surface_identity::Hash;
+        const u64 key = Hash(&sun.cone_bias, sizeof(sun.cone_bias), cache.sun_revision);
+        surface_cache_pass_->SetSunRayRevision(key, cache.roots);
+    }
+    return true;
+}
+
+
+void StandardRenderPipeline::UploadWorldLightCandidates(u32 index, WorldLightBinding& frame, PointCellBuild* pointBuild) {
     auto& slot=world_light_slots_[index];
     frame.candidates=slot.table;
     frame.candidate_bytes=16;
+    const char* witness=std::getenv("PRIMAL_SUN_BLOCKER_WITNESS");
     const char* option=std::getenv("PRIMAL_VK_LIGHT_GRID");
+    const char* cells=std::getenv("PRIMAL_VK_STATIC_LIGHT_CELLS");
+    if (cells && std::strcmp(cells,"1")==0 && (!option || std::strcmp(option,"0")==0) &&
+        device_->GetPlatform()==rhi::RHIPlatform::Vulkan && deferred_module_->UsesScreenSunCache() &&
+        !world_shadow_pages_ && !world_light_records_.empty() && world_light_records_.size()<=2 &&
+        frame.geometry_bytes[2]>=sizeof(ray_geometry::Triangle) && scene_snapshot_ && surface_cache_pass_ &&
+        !scene_snapshot_->NeedsFullRebuild() && !nanite::GPUDrivenDrawPipeline::Get().HasWorldMaskedMaterials() &&
+        UploadStaticLightCells(index,frame,pointBuild)) return;
+    // The hint occupies a different magic. Light iteration therefore remains
+    // the original complete ordered scan, and WLG retains priority.
+    if (witness && std::strcmp(witness,"1")==0 && (!option || std::strcmp(option,"0")==0) && world_light_records_.size()<8 &&
+        frame.geometry_bytes[2] >= sizeof(ray_geometry::Triangle) &&
+        scene_snapshot_ && !scene_snapshot_->NeedsFullRebuild() && surface_cache_pass_) {
+        u32 sun=0;
+        while (sun<world_light_records_.size() && !(world_light_records_[sun].identity[1]==0 &&
+               world_light_records_[sun].identity[2]!=0)) ++sun;
+        if (sun<world_light_records_.size()) {
+            const auto& geo=surface_cache_pass_->GetCertifiedSceneGeometry();
+            const auto& rec=world_light_records_[sun];
+            std::array<float,3> direction{-rec.direction_outer.x,-rec.direction_outer.y,-rec.direction_outer.z};
+            // Layout changes invalidate physical slots. Motion can retain hints:
+            // only a fresh triangle/instance/material intersection can block.
+            u64 layout=surface_cache_pass_->GetPackedGeometryLayoutEpoch();
+            auto mix=[&](u32 v){layout=(layout^v)*1099511628211ull;};
+            mix(u32(geo.triangles.size())); mix(u32(geo.bottom.size()));
+            for(const auto& inst:geo.instances) {mix(inst.root);mix(inst.instance_id);}
+            const bool changed=layout!=sun_witness_layout_ || direction!=sun_witness_direction_ ||
+                sun_witness_words_.empty() || sun_witness_words_[11]!=sun ||
+                sun_witness_words_[12]!=rec.identity[0] || sun_witness_words_[3]!=world_light_records_.size();
+            if (changed) {
+                cpu_stall_audit::Scope buildWitness("sun.build_witness");
+                const auto& instances=scene_snapshot_->ActiveInstances();
+                std::vector<math::m4x4> transforms;
+                transforms.reserve(instances.size());
+                for(const auto& inst:instances) transforms.push_back(inst.world_matrix);
+                sun_witness_words_=BuildSunBlockerWitness(geo,transforms,
+                    math::v3{direction[0],direction[1],direction[2]},sun,rec.identity[0],u32(world_light_records_.size()));
+                sun_witness_layout_=layout; sun_witness_direction_=direction;
+                sun_witness_revision_=(++candidate_revision_) | (u64(1)<<63);
+            }
+            if (!sun_witness_words_.empty()) {
+                const u64 bytes=sun_witness_words_.size()*sizeof(u32);
+                if (slot.candidate_capacity<bytes) {
+                    rhi::BufferDesc desc{}; desc.name="SunBlockerWitness"; desc.size=bytes;
+                    desc.type=rhi::BufferType::Structured;
+                    desc.usage=desc.memoryUsage=rhi::GPUMemoryUsage::Dynamic;
+                    desc.bindFlags=u32(rhi::BufferUsageFlags::Storage|rhi::BufferUsageFlags::TransferSrc);
+                    auto replacement=device_->CreateBuffer(desc);
+                    if (replacement==rhi::handles::INVALID_RESOURCE) return;
+                    if (slot.candidates!=rhi::handles::INVALID_RESOURCE) device_->DestroyBuffer(slot.candidates);
+                    slot.candidates=replacement;slot.candidate_capacity=bytes;slot.candidate_revision=0;
+                }
+                if (slot.candidate_revision==sun_witness_revision_ ||
+                    device_->UpdateBufferData(slot.candidates,sun_witness_words_.data(),bytes,0)) {
+                    slot.candidate_revision=sun_witness_revision_;
+                    frame.candidates=slot.candidates;frame.candidate_bytes=bytes;
+                }
+                return;
+            }
+        }
+    }
     if ((option && std::strcmp(option,"0")==0) || !scene_snapshot_ || scene_snapshot_->NeedsFullRebuild() ||
         world_light_records_.empty() || (!option && world_light_records_.size()<8)) return;
     const char* cap=std::getenv("PRIMAL_VK_LIGHT_CELL_CAPACITY");
@@ -642,7 +975,7 @@ void StandardRenderPipeline::UploadWorldLightCandidates(u32 index, WorldLightBin
     if (candidate_scene_epoch_!=surface_scene_epoch_ || capacity!=candidate_cell_capacity_ ||
         candidate_lights_.size()!=world_light_records_.size() ||
         std::memcmp(candidate_lights_.data(),world_light_records_.data(),world_light_records_.size()*sizeof(WorldLightRecord))!=0) {
-        const auto& instances = scene_snapshot_->GetInstanceData();
+        const auto& instances = scene_snapshot_->ActiveInstances();
         const std::span<const InstanceData> receivers{instances.data(), static_cast<std::size_t>(instances.size())};
         candidate_words_ = BuildWorldLightGrid(receivers, world_light_records_, capacity);
         candidate_lights_=world_light_records_;
@@ -956,9 +1289,11 @@ static nanite::SDFVoxelizationInput VoxelizationInput(const nanite::GPUDrivenDra
     if (!snapshot) return {};
     const char* tiles = std::getenv("PRIMAL_SDF_VOXEL_TILES");
     if (tiles && std::strcmp(tiles, "0") == 0) return {};
-    const auto& instances = snapshot->GetInstanceData();
-    return {{instances.data(), instances.size()}, draw.GetVoxelizationMeshlets(*snapshot),
-            draw.GetClusterMeshletIndices(), snapshot, draw.GetMeshletRevision(), PatchSceneTransforms()};
+    const auto& instances = snapshot->ActiveInstances();
+    auto indices = draw.GetClusterMeshletIndices();
+    if (indices.size() < snapshot->ActiveClusterCount()) return {};
+    return {instances, draw.GetVoxelizationMeshlets(*snapshot), indices.first(snapshot->ActiveClusterCount()),
+            snapshot, draw.GetMeshletRevision(), PatchSceneTransforms()};
 }
 
 // A12/T0.10: cheap scene identity hash — FNV-1a over each proxy's mesh/entity
@@ -1935,7 +2270,7 @@ EnvironmentVisibilityOutputs StandardRenderPipeline::AddEnvironmentVisibility(
         std::vector<ray_geometry::InstanceInput> instances;
         bool complete=scene_snapshot_ && view.ready && view.source_digest;
         if(scene_snapshot_) {
-            const auto& source=scene_snapshot_->GetInstanceData();instances.reserve(source.size());
+            const auto& source=scene_snapshot_->ActiveInstances();instances.reserve(source.size());
             complete &= !source.empty();
             for(u32 i=0;i<source.size();++i) {
                 auto mesh=prism::content::get_rhi_mesh_blas(source[i].ResolveRHIMeshId());
@@ -1952,7 +2287,7 @@ EnvironmentVisibilityOutputs StandardRenderPipeline::AddEnvironmentVisibility(
             const auto current=sc->GetGeometryWitnessView(slot);
             if(!experimental_sah::WitnessStillCurrent(view,current,digest))return false;
             std::vector<ray_geometry::InstanceInput> currentInstances;
-            const auto& source=scene_snapshot_->GetInstanceData();currentInstances.reserve(source.size());
+            const auto& source=scene_snapshot_->ActiveInstances();currentInstances.reserve(source.size());
             if(source.empty())return false;
             for(u32 i=0;i<source.size();++i) {
                 auto mesh=prism::content::get_rhi_mesh_blas(source[i].ResolveRHIMeshId());
@@ -1963,9 +2298,11 @@ EnvironmentVisibilityOutputs StandardRenderPipeline::AddEnvironmentVisibility(
         };
     } else if(surface_cache_pass_) {
         surface_cache_pass_->PrepareGeometryConsumer(slot);
-        inputs.geometry_ready=true;
+        const auto view = surface_cache_pass_->GetGeometryWitnessView(slot);
+        inputs.geometry_ready=view.ready;
         for(u32 i=0;i<4;++i) {
-            inputs.geometry[i]=surface_cache_pass_->GetGeometryFirstHitBuffer(slot,i);
+            inputs.geometry[i]=view.ready ? view.buffers[i] : rhi::handles::INVALID_RESOURCE;
+            if (view.ready && view.capacity[i] != view.sizes[i]) inputs.geometry_bytes[i]=view.sizes[i];
             inputs.geometry_ready &= inputs.geometry[i]!=rhi::handles::INVALID_RESOURCE;
         }
     }
@@ -1980,7 +2317,7 @@ EnvironmentVisibilityOutputs StandardRenderPipeline::AddEnvironmentVisibility(
     }
     if(!useExperimentalSAH && !inputs.geometry_ready && scene_snapshot_) {
         std::vector<ray_geometry::InstanceInput> instances;
-        const auto& source=scene_snapshot_->GetInstanceData();instances.reserve(source.size());
+        const auto& source=scene_snapshot_->ActiveInstances();instances.reserve(source.size());
         bool complete=!source.empty();
         for(u32 i=0;i<source.size();++i) {
             auto mesh=prism::content::get_rhi_mesh_blas(source[i].ResolveRHIMeshId());complete &= mesh!=nullptr;
@@ -2835,11 +3172,19 @@ void StandardRenderPipeline::SetScreenSpaceAOSuspended(bool suspended) {
     if (suspended && ssao_pass_) ssao_pass_->InvalidateSubmittedFilter();
 }
 
-bool StandardRenderPipeline::NeedsScreenSpaceAO() const {
+bool StandardRenderPipeline::NeedsScreenSpaceAO(bool synchronous) const {
     if (screen_space_ao_suspended_) return false;
     // In world mode the measured reflection lobe uses material AO, and the
     // one-bounce diffuse already includes geometric visibility. Neither samples SSAO.
-    if (!world_bounce_reference_.ReusesStaticInputs() || std::getenv("PRIMAL_VK_BOUNCE_KEEP_PRODUCERS") ||
+    // In the synchronous Vulkan world path Fusion writes the final indirect
+    // color without SSAO. The borrowed path may still sample the prior filter.
+    const bool worldFusion = synchronous && !p0rg::active && UsesWorldSurfaceMaterials() && WorldGIReady() &&
+        !world_shadow_pages_ && deferred_module_->UsesWorldShadowQueriesOnly() &&
+        settings_.quality.IsPassEnabled(RenderPassID::DeferredLighting) &&
+        !std::getenv("GI_ROI_AUDIT") && !std::getenv("PRIMAL_P3_RG_AUDIT") &&
+        !std::getenv("PRIMAL_F350_GI_BINDINGS") && ssao_pass_ && !ssao_pass_->IsTransientRequested() &&
+        fusion_module_->GetFusionOutput(static_cast<u32>(frameCount_)) != rhi::handles::INVALID_RESOURCE;
+    if ((!worldFusion && !world_bounce_reference_.ReusesStaticInputs()) || std::getenv("PRIMAL_VK_BOUNCE_KEEP_PRODUCERS") ||
         !EnvironmentVisibilityRequested(device_) ||
         !fusion_module_ || !fusion_module_->IsInitialized() || !lumen::GIDebug().fusion ||
         !(settings_.quality.enable_ssr || settings_.quality.enable_ssgi || settings_.quality.enable_screen_probes)) return true;
@@ -3163,8 +3508,12 @@ void StandardRenderPipeline::InitializeSubsystems() {
     // Modules that receive INVALID_SHADER handles will skip their passes gracefully.
 
     // --- Initialize pipeline modules ---
+    const char* screenCacheOption = std::getenv("PRIMAL_VK_SUN_SCREEN_CACHE");
+    bool screenCache = screenCacheOption && std::strcmp(screenCacheOption, "1") == 0 &&
+                       device_->GetPlatform() == RHIPlatform::Vulkan && device_->SupportsFragmentStorageWrites();
     shadow_module_ = std::make_unique<ShadowMapModule>();
-    shadow_module_->Initialize(device_, &gpuDraw, render_width_, render_height_, 1000, 10000);
+    shadow_module_->Initialize(device_, &gpuDraw, render_width_, render_height_, 1000, 10000,
+                               UsesWorldSurfaceMaterials() && screenCache && !world_shadow_pages_);
     shadow_module_->SetVSMEnabled(std::getenv("PRIMAL_VSM_SHADOWS") && !std::getenv("PRIMAL_SHADOW_PCSS"));
     if (shadow_filter_shader_ != handles::INVALID_SHADER) {
         shadow_module_->InitializeShadowFilter(shadow_filter_shader_);
@@ -3180,11 +3529,8 @@ void StandardRenderPipeline::InitializeSubsystems() {
     }
 
     deferred_module_ = std::make_unique<DeferredLightingModule>();
-    const char* screenCacheOption = std::getenv("PRIMAL_VK_SUN_SCREEN_CACHE");
-    bool screenCache = screenCacheOption && std::strcmp(screenCacheOption, "1") == 0 &&
-                       world_shadow_pages_ && device_->SupportsFragmentStorageWrites();
     const char* auditOption = std::getenv("PRIMAL_VK_SUN_SCREEN_AUDIT");
-    const bool screenAudit = screenCache && auditOption && std::strcmp(auditOption, "1") == 0;
+    const bool screenAudit = screenCache && world_shadow_pages_ && auditOption && std::strcmp(auditOption, "1") == 0;
     if (world_lights_enabled_) {
         if (device_->GetPlatform() == RHIPlatform::Metal) {
             auto bytes = SelfLoadShaderSource("DeferredLighting_world.metal", RHIPlatform::Metal, ShaderStage::Pixel, "Forward/");
@@ -3198,7 +3544,10 @@ void StandardRenderPipeline::InitializeSubsystems() {
                 return bytes.empty() ? handles::INVALID_SHADER :
                        device_->CreateShader(bytes.data(), bytes.size(), ShaderStage::Pixel, "main");
             };
-            if (screenCache) {
+            if (screenCache && !world_shadow_pages_) {
+                world_light_shader_ = loadWorldShader("Forward/DeferredLighting_world_screen");
+                screenCache = world_light_shader_ != handles::INVALID_SHADER;
+            } else if (screenCache) {
                 world_light_shader_ = loadWorldShader(screenAudit ? "Forward/DeferredLighting_world_atlas_screen_audit" :
                                                                     "Forward/DeferredLighting_world_atlas_screen");
                 screenCache = world_light_shader_ != handles::INVALID_SHADER;
@@ -3443,6 +3792,7 @@ void StandardRenderPipeline::ShutdownSubsystems() {
         radiance_zeros_ = handles::INVALID_RESOURCE;
     }
     world_sky_active_ = sky_reset_pending_ = recorded_sky_reset_ = false;
+    static_light_cells_={};
     for (auto& slot : world_light_slots_) {
         if (slot.table != handles::INVALID_RESOURCE) device_->DestroyBuffer(slot.table);
         if (slot.sun_info != handles::INVALID_RESOURCE) device_->DestroyBuffer(slot.sun_info);
@@ -4279,6 +4629,11 @@ void StandardRenderPipeline::InitializeLumenPasses() {
 }
 
 void StandardRenderPipeline::ShutdownLumenPasses() {
+    // Layout epochs are local to a SurfaceCachePass. Preserve the monotonic
+    // upload revisions, but require new roots when the pass is replaced.
+    static_light_cells_.roots.clear();
+    // A rebuilt grid can share its origin and the previous card allocation epoch.
+    if (sc_ddgi_module_) sc_ddgi_module_->InvalidateAssignment();
     if (fluid_render_pass_) { fluid_render_pass_->Shutdown(); fluid_render_pass_.reset(); }
     if (froxel_fog_pass_) { froxel_fog_pass_->Shutdown(); froxel_fog_pass_.reset(); }
     if (volume_renderer_) { volume_renderer_->Shutdown(); volume_renderer_.reset(); }
@@ -4307,13 +4662,12 @@ bool StandardRenderPipeline::BeginMainCommand(FrameCommand& command) {
     const auto handle = device_->CreateCommandBuffer(CommandQueueType::Graphics);
     if (handle == handles::INVALID_COMMAND_BUFFER) return false;
     auto* cmd = GetCommandBuffer(handle);
-    if (!cmd || !cmd->Initialize() || !cmd->Begin()) {
+    if (!cmd || !cmd->Initialize() || !main_command_timing_.BeginCommand(*device_, *cmd)) {
         device_->DestroyCommandBuffer(handle);
         return false;
     }
     command.cmd = cmd;
     command.owned = handle;
-    main_command_timing_.Begin(*device_, *cmd);
     return true;
 }
 
@@ -4376,7 +4730,10 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
         const u64 revision = scene.GeometryRevision();
         const bool trackTransforms = PatchSceneTransforms() && world_lights_enabled_ &&
             (device_->GetPlatform() == RHIPlatform::Metal || device_->GetPlatform() == RHIPlatform::Vulkan);
-        const bool poseChanged = scene_snapshot_->PollSkinning(trackTransforms);
+        const bool poseChanged = [&] {
+            cpu_stall_audit::Scope phase("render.pose");
+            return scene_snapshot_->PollSkinning(trackTransforms);
+        }();
         const bool moved = poseChanged || (world_lights_enabled_ && revision != world_geometry_revision_);
         const bool tryMotion = trackTransforms && moved && frameCount_ && sc_registration_done_ &&
             !scene_snapshot_->HasPendingGeometry();
@@ -4402,7 +4759,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
         if (!tryMotion && (moved || scene_snapshot_->NeedsFullRebuild(scene, revision)))
             scene_snapshot_->MarkFullRebuild();
         const auto bounceMaterialSignature = [this]() -> u64 {
-            const auto& instances = scene_snapshot_->GetInstanceData();
+            const auto& instances = scene_snapshot_->ActiveInstances();
             auto& draw = nanite::GPUDrivenDrawPipeline::Get();
             const u64 bindings[]{draw.GetMaterialDataBuffer(),draw.GetAlbedoTextureArray(),draw.GetNormalTextureArray()};
             u64 signature = instances.empty() ? 0 : rhi::card_surface_identity::Hash(bindings,sizeof(bindings));
@@ -4418,7 +4775,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             world_bounce_material_signature_ != bounceMaterialSignature())
             scene_snapshot_->MarkFullRebuild();
         if (surface_cache_pass_ && surface_cache_pass_->StaticPagesEnabled()) {
-            const auto& current = scene_snapshot_->GetInstanceData();
+            const auto& current = scene_snapshot_->ActiveInstances();
             bool changed = sc_material_signatures_.size() != current.size();
             for (u32 i = 0; i < current.size() && !changed; ++i)
                 changed = sc_material_signatures_[i] != nanite::GPUDrivenDrawPipeline::Get().GetSurfaceBakeMaterialDigest(current[i].material_id);
@@ -4435,7 +4792,13 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             // snapshot and its retry flag until the previous copy completes.
             if (frameCount_) {
                 cpu_stall_audit::Scope phase("render.scene_drain");
-                if (!DrainResourceSubmissions()) return false;
+                // Only the synchronous Render path owns an empty prefix here.
+                // The native present blit reads the final target, not scene data.
+                if (trackTransforms && command && !command->cmd && !borrowed_light_slots_ &&
+                    !track_resource_submissions_ && !uncertain_submission_ &&
+                    device_->SceneSubmissionsComplete()) {
+                    if (renderGraph_) renderGraph_->CompleteTrackedResourcesAfterWait(false);
+                } else if (!DrainResourceSubmissions()) return false;
             }
             const auto previousPose = scene_snapshot_->GetDepthIdentity();
             u32 missingGeometry = 0;
@@ -4463,7 +4826,8 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             // idle. A pipeline-local fence cannot retire another view's reads.
             const bool patchDraw = tryMotion && scene_snapshot_->LastUpdateWasPartial() &&
                                    !track_resource_submissions_;
-            if (geometry.IsInitialized() &&
+            if (cpu_stall_audit::Scope phase("render.draw_geometry");
+                geometry.IsInitialized() &&
                 !geometry.TryUpdateGeometryData(*scene_snapshot_, true, patchDraw ? &previousPose : nullptr)) {
                 if (surface_cache_pass_) surface_cache_pass_->InvalidateGeometryScene();
                 scene_snapshot_->MarkFullRebuild();
@@ -4502,7 +4866,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             }
             sc_material_signatures_.clear();
             if (surface_cache_pass_ && surface_cache_pass_->StaticPagesEnabled()) {
-                for (const auto& inst : scene_snapshot_->GetInstanceData())
+                for (const auto& inst : scene_snapshot_->ActiveInstances())
                     sc_material_signatures_.push_back(geometry.GetSurfaceBakeMaterialDigest(inst.material_id));
             }
             scene_snapshot_->ClearFullRebuildFlag();
@@ -4514,7 +4878,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             // improvement to SC atlas coverage and per-mesh detail.
             if (surface_cache_pass_ && surface_cache_pass_->IsInitialized()) {
                 auto& cardGen = surface_cache_pass_->GetCardGenerator();
-                const auto& instances = scene_snapshot_->GetInstanceData();
+                const auto& instances = scene_snapshot_->ActiveInstances();
 
                 // ==========================================================
                 // [SC 卡片 Lumen 对齐 Phase 2]（2026-09-19 计划，WRC 遗留
@@ -4587,6 +4951,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                 // before allowing even a placeholder SC view to be consumed.
                 if (!doRegister && !cardGen.HasValidUpload()) return false;
                 if (doRegister) {
+                    cpu_stall_audit::Scope registration("render.surface_registration");
                     if (!sc_registration_done_ && sc_registration_deferred_frames_ > 0) {
                         PRIMAL_LOG_STREAM(Info, "Render")
                             << "[LumenSC] Content-ready gate passed after "
@@ -4668,8 +5033,12 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                     // T4.2: prefer the mesh's offline card bake; fall back to
                     // the sphere-derived cube AABB when absent (procedural
                     // meshes, pre-T4.2 blobs, zero-occupancy geometry).
-                    rhi::RHICardBakeData bake;
-                    if (!refitBoxes && prism::content::get_rhi_mesh_card_bake(inst.ResolveRHIMeshId(), bake)) {
+                    // Registration reads cards and digests only. Pin the immutable
+                    // asset through the call instead of copying its surfels per pose.
+                    const auto asset = refitBoxes ? nullptr :
+                        prism::content::acquire_rhi_mesh_asset(inst.ResolveRHIMeshId());
+                    if (asset && !asset->card_bake.cards.empty()) {
+                        const auto& bake = asset->card_bake;
                         // [SC per-mesh 计划 P2] 双摘要键控静态页槽位；无页/
                         // 无合成能力 = INVALID → 原 capture 路径。
                         const u32 staticSlot = surface_cache_pass_
@@ -4736,6 +5105,8 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                             culling_pipeline_->NeedsBatches(*scene_snapshot_) && culling_pipeline_->CanBatch(*scene_snapshot_))
                             build = GeometryBuild::Assemble;
                         using jobsystem::JobSystem;
+                        const char* sah = std::getenv("PRIMAL_SC_SAH12");
+                        const bool renderSah = build == GeometryBuild::Moving && sah && std::strcmp(sah, "1") == 0;
                         if (build == GeometryBuild::Assemble && JobSystem::IsRunning() && JobSystem::GetWorkerCount()) {
                             std::vector<id::id_type> meshes;
                             meshes.reserve(instances.size());
@@ -4767,7 +5138,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                                      geometryInstances.back().mesh && !geometryInstances.back().bind_mesh)
                                 geometryInstances.push_back({geometryInstances.back().mesh, item.world_matrix, id});
                             else
-                                geometryInstances.push_back({prism::content::get_rhi_mesh_blas(item.ResolveRHIMeshId()),item.world_matrix,id});
+                                geometryInstances.push_back({prism::content::get_rhi_mesh_blas(item.ResolveRHIMeshId(), renderSah),item.world_matrix,id});
                         }
                         if (!surface_cache_pass_->SetGeometryScene(geometryInstances, build) &&
                             world_lights_enabled_ && !geometryInstances.empty())
@@ -4895,7 +5266,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             u32 candCount = 0;
             u32 worstSlot = 0;
 
-            const auto& instances = scene_snapshot_->GetInstanceData();
+            const auto& instances = scene_snapshot_->ActiveInstances();
             for (u32 i = 0; i < instances.size(); ++i) {
                 const auto& inst = instances[i];
                 rhi::RHIGpuMesh* mesh = prism::content::get_rhi_gpu_mesh(inst.ResolveRHIMeshId());
@@ -5005,10 +5376,10 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                             screen_probe_pass_->SetDetailSDFSlots(nullptr, nullptr, 0);
                 // One-shot diagnostics: why no slot activated.
                 static bool diagLogged = false;
-                if (!diagLogged && !scene_snapshot_->GetInstanceData().empty()) {
+                if (!diagLogged && !scene_snapshot_->ActiveInstances().empty()) {
                     diagLogged = true;
                     u32 meshNull = 0, texInvalid = 0, total = 0;
-                    const auto& insts = scene_snapshot_->GetInstanceData();
+                    const auto& insts = scene_snapshot_->ActiveInstances();
                     for (u32 i = 0; i < insts.size(); ++i) {
                         ++total;
                         rhi::RHIGpuMesh* mesh = prism::content::get_rhi_gpu_mesh(insts[i].ResolveRHIMeshId());
@@ -5295,6 +5666,15 @@ void StandardRenderPipeline::SyncEntitiesToRenderScene(RenderScene& scene, const
 
     syncGroup(static_entity_ids_, static_mesh_slot_indices_);
     syncGroup(pcg_entity_ids_, pcg_mesh_slot_indices_);
+}
+
+void StandardRenderPipeline::ReserveTransientMesh(id::id_type geometry, u32 slots) {
+    if (!scene_snapshot_ || device_->GetPlatform() != rhi::RHIPlatform::Vulkan) return;
+    // Diagnostic modes that force every cluster into a draw have no empty slots.
+    const auto* force = std::getenv("PRIMAL_CULL_FORCEPASS");
+    if (!nanite::GPUDrivenDrawPipeline::Get().IsBatchingEnabled() ||
+        (force && *force == '1') || std::getenv("PRIMAL_SHADOW_NO_CULL")) slots = 0;
+    scene_snapshot_->ReserveTransientMesh(geometry, slots);
 }
 
 id::id_type StandardRenderPipeline::RegisterMeshEntity(id::id_type geometry_content_id,
@@ -5986,7 +6366,8 @@ void StandardRenderPipeline::ResizeSSAOForGBuffer(RenderGraph& graph, ResourceHa
     ssao_pass_->Resize(graph, normalWidth, normalHeight);
 }
 
-bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbIdx, bool batchesRecorded) {
+bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbIdx, bool batchesRecorded,
+                                               PointCellBuild& pointBuild) {
     sc_pass_available_this_frame_ = false;
     auto& graph = *renderGraph_;
     auto& gpuDraw = nanite::GPUDrivenDrawPipeline::Get();
@@ -6170,7 +6551,7 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
                     voxResources.meshlet_triangles_buffer = gpuDraw.GetGlobalMeshletTrianglesBuffer();
                     voxResources.cluster_map_buffer = gpuDraw.GetClusterMapBuffer();
                     voxResources.instance_data_buffer = gpuDraw.GetGlobalInstanceDataBuffer();
-                    voxResources.num_instances = data.scene_snapshot->GetInstanceCount();
+                    voxResources.num_instances = static_cast<u32>(data.scene_snapshot->ActiveInstances().size());
                     globalSDF.SetVoxelizationResources(voxResources);
 
                     bool needed = false;
@@ -6216,14 +6597,18 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
     // Step 2: Shadow Map Module
     // ========================================================================
 
-    ShadowMapOutputs shadowOut;
+    ShadowMapOutputs shadowOut{};
     const auto viewportLighting = world_lights_enabled_ ? settings_.lighting :
         ResolveViewportLighting(*current_scene_, settings_.lighting);
     math::v3 lightDir = Normalize(viewportLighting.light_direction);
     ShadowMapInputs shadowIn;
     const bool shadows = settings_.quality.IsPassEnabled(RenderPassID::Shadow);
     const u32 worldSun = shadows ? SelectWorldSun(lightDir, shadowIn, cbIdx) : u32_invalid_id;
-    if (shadows && shadow_module_) {
+    if (shadows && shadow_module_ && NeedsShadowCascades(cbIdx)) {
+        if (!shadow_module_->EnsureCascades()) {
+            requires_recording_rebuild_ = true;
+            return false;
+        }
         shadowIn.gpu_draw_pipeline = &gpuDraw;
         shadowIn.scene_snapshot = scene_snapshot_.get();
         shadowIn.camera_position = camera_position_;
@@ -6239,7 +6624,7 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
         }
         shadowOut = shadow_module_->AddPasses(graph, shadowIn);
     }
-    const auto worldLights = UploadWorldLights(graph, cbIdx, true, worldSun, shadowOut);
+    const auto worldLights = UploadWorldLights(graph, cbIdx, &pointBuild, worldSun, shadowOut);
     if (!PrepareWorldLighting(worldLights, cbIdx)) return false;
 
     // ========================================================================
@@ -6247,8 +6632,9 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
     // ========================================================================
 
     ResizeSSAOForGBuffer(graph, gpuDraw.GetGBufferNormal(), gpuDraw.GetGBufferDepthSampleable());
+    const bool useSSAO = ssao_pass_ && ssao_pass_->IsInitialized() && NeedsScreenSpaceAO(true);
     lumen::LumenSSAOOutput ssaoOut{};
-    if (ssao_pass_ && ssao_pass_->IsInitialized() && NeedsScreenSpaceAO()) {
+    if (useSSAO) {
         // Import GBuffer under UNIQUE names for SSAO — the RG should NOT know
         // these are the same physical textures written by NaniteSceneRender.
         // Metal's encoder boundary synchronization handles transitions.
@@ -6281,7 +6667,7 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
 
         DeferredLightingInputs deferredIn;
         deferredIn.gpu_draw_pipeline = &gpuDraw;
-        deferredIn.ssao_pass = NeedsScreenSpaceAO() ? ssao_pass_.get() : nullptr;
+        deferredIn.ssao_pass = useSSAO ? ssao_pass_.get() : nullptr;
         if (ssao_pass_ && ssao_pass_->IsTransientRequested()) deferredIn.ssao_rg = ssaoOut.ssao_output;
         deferredIn.measured_environment_visibility=EnvironmentVisibilityRequested(device_);
         deferredIn.view_matrix = view_matrix_;
@@ -6582,7 +6968,7 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
             frameData.shadow_depth[c] = shadowOut.shadow_depth_rg[c];
             frameData.shadow_matrices[c] = shadowOut.shadow_matrix[c];
         }
-        frameData.shadow_cascade_count = 4u;
+        frameData.shadow_cascade_count = shadowOut.shadow_cascade_count;
 
         ResourceHandle nullLightBuf{handles::INVALID_RESOURCE};
         // T8.12: card-view capture (SC_CARDVIEW=1) — runs instead of the
@@ -6630,7 +7016,7 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
             const char* firstEnv=std::getenv("PRIMAL_SPGI_ZERO_HIT_GEOMETRY");
             if(scene_snapshot_ && device_->GetPlatform()==rhi::RHIPlatform::Vulkan && firstEnv &&
                (std::strcmp(firstEnv,"1")==0 || std::strcmp(firstEnv,"2")==0)) {
-                for(const auto& inst:scene_snapshot_->GetInstanceData()) {
+                for(const auto& inst:scene_snapshot_->ActiveInstances()) {
                     bool found=false,supported=true;
                     for(const auto& proxy:GetCurrentScene()->GetProxies()) {
                         const auto* cache=cluster::get(proxy.meshId);
@@ -7054,7 +7440,7 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
         fusionIn.spgi_pass = screen_probe_pass_.get();
         fusionIn.gbuffer_albedo = gpuDraw.GetGBufferAlbedo();
         fusionIn.ssao_rg = ssaoOut.ssao_output;
-        fusionIn.ssao_tex = ssao_pass_ && NeedsScreenSpaceAO() ? ssao_pass_->GetFilterTexture() : black_texture_;
+        fusionIn.ssao_tex = useSSAO ? ssao_pass_->GetFilterTexture() : black_texture_;
         fusionIn.ssr_rg = ssrOut.outputColor;
         fusionIn.ssr_tex = handles::INVALID_RESOURCE;  // RG-resolved inside module
         fusionIn.gbuffer_orm = gpuDraw.GetGBufferORM();
@@ -9408,7 +9794,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             voxResources.meshlet_triangles_buffer = gpuDraw.GetGlobalMeshletTrianglesBuffer();
             voxResources.cluster_map_buffer = gpuDraw.GetClusterMapBuffer();
             voxResources.instance_data_buffer = gpuDraw.GetGlobalInstanceDataBuffer();
-            voxResources.num_instances = scene_snapshot_ ? scene_snapshot_->GetInstanceCount() : 0;
+            voxResources.num_instances = scene_snapshot_ ? static_cast<u32>(scene_snapshot_->ActiveInstances().size()) : 0;
             globalSDF.SetVoxelizationResources(voxResources);
 
             for (u32 c = 0; c < globalSDF.GetConfig().cascade_count; ++c) {
@@ -9541,8 +9927,13 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         const u32 worldSun = shadows ? SelectWorldSun(lightDir, shadowIn, cbIdx) : u32_invalid_id;
 
         // Shadow Map
-        ShadowMapOutputs shadowOut;
-        if (shadows && shadow_module_) {
+        ShadowMapOutputs shadowOut{};
+        if (shadows && shadow_module_ && NeedsShadowCascades(cbIdx)) {
+            if (!shadow_module_->EnsureCascades()) {
+                DiscardCurrentRecording(cbIdx);
+                requires_recording_rebuild_ = true;
+                return;
+            }
             shadowIn.gpu_draw_pipeline = &gpuDraw;
             shadowIn.scene_snapshot = scene_snapshot_.get();
             shadowIn.camera_position = camera_position_;
@@ -9558,7 +9949,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
         }
             shadowOut = shadow_module_->AddPasses(graph, shadowIn);
         }
-        const auto worldLights = UploadWorldLights(graph, cbIdx, false, worldSun, shadowOut);
+        const auto worldLights = UploadWorldLights(graph, cbIdx, nullptr, worldSun, shadowOut);
         if (!PrepareWorldLighting(worldLights, cbIdx)) {
             DiscardCurrentRecording(cbIdx);
             requires_recording_rebuild_ = true;
@@ -9823,7 +10214,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
                 frameData.shadow_depth[c] = shadowOut.shadow_depth_rg[c];
                 frameData.shadow_matrices[c] = shadowOut.shadow_matrix[c];
             }
-            frameData.shadow_cascade_count = 4u;
+            frameData.shadow_cascade_count = shadowOut.shadow_cascade_count;
 
             ResourceHandle nullLightBuf{handles::INVALID_RESOURCE};
             // Reserve before SurfaceCachePrepare can register its first descriptor write.
@@ -9896,7 +10287,7 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
             const char* firstEnv=std::getenv("PRIMAL_SPGI_ZERO_HIT_GEOMETRY");
             if(scene_snapshot_ && device_->GetPlatform()==rhi::RHIPlatform::Vulkan && firstEnv &&
                (std::strcmp(firstEnv,"1")==0 || std::strcmp(firstEnv,"2")==0)) {
-                for(const auto& inst:scene_snapshot_->GetInstanceData()) {
+                for(const auto& inst:scene_snapshot_->ActiveInstances()) {
                     bool found=false,supported=true;
                     for(const auto& proxy:GetCurrentScene()->GetProxies()) {
                         const auto* cache=cluster::get(proxy.meshId);
@@ -11499,16 +11890,29 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     }
 
     auto& gpuDraw = nanite::GPUDrivenDrawPipeline::Get();
-    if (gpuDraw.IsInitialized() && scene_snapshot_) gpuDraw.UpdateMergedSkinning(*scene_snapshot_);
-
-    renderGraph_->Clear(cbIdx);
-    current_output_format_ = targetDesc.format;  // PassDebugView 管线变体选择用
-    if (!BuildRenderGraph(target, cbIdx, main.batchesRecorded)) {
+    PointCellBuild pointBuild;
+    const auto prepare = [&] {
+        renderGraph_->Clear(cbIdx);
+        current_output_format_ = targetDesc.format;
+        if (!BuildRenderGraph(target, cbIdx, main.batchesRecorded, pointBuild)) return false;
+        renderGraph_->Compile();
+        return true;
+    };
+    const auto update = [&] {
+        if (gpuDraw.IsInitialized() && scene_snapshot_) gpuDraw.UpdateMergedSkinning(*scene_snapshot_);
+    };
+    bool built;
+    if (device_->GetPlatform() == RHIPlatform::Vulkan && gpuDraw.HasMergedSkinning()) {
+        built = animation::overlap_merged_skinning(device_, update, prepare);
+    } else {
+        update();
+        built = prepare();
+    }
+    if (!built) {
         DiscardCurrentRecording(cbIdx);
         discardPrefix();
         return;
     }
-    renderGraph_->Compile();
 
     recorded_temporal_ = true;
     if (!main.cmd) {
@@ -11522,7 +11926,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     auto* cmd = main.cmd;
     RecordWorldLightingInputs(cmd);
     renderGraph_->SetTrackedRecordingSlot(cbIdx);
-    if (!renderGraph_->ExecuteChecked(cmd)) {
+    if (!renderGraph_->ExecuteChecked(cmd) || !FinishPointCells(pointBuild)) {
         cmd->End();
         RejectNaniteRecording(cbIdx);
         device_->DestroyCommandBuffer(cmdHandle);

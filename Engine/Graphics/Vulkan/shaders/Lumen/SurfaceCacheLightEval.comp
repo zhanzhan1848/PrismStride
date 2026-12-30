@@ -32,6 +32,11 @@
 #define WORLD_ATLAS_DEPTH_BINDING 23
 #endif
 #ifdef PRIMAL_WORLD_LIGHTS
+#if !defined(PRIMAL_WORLD_SHADOW_ATLAS) && !defined(SC_BOUNDARY_LIGHT_PROOF)
+#define SC_RETAINED_SUN
+layout(set=0, binding=9, std430) buffer SurfaceSunRays { uint entries[]; } scSunRays;
+uint scSunLeaf = 0u, scSunStamp = 0u, scSunTexel = 0u;
+#endif
 #define WORLD_TABLE_BINDING 17
 #define WORLD_GRID_AUDIT 1
 #define WORLD_GRID_BINDING 33
@@ -86,9 +91,11 @@ layout(set = 0, binding = 8, rgba16f) readonly uniform image2D prev_lighting_atl
 
 // T3.3: per-texel directional-light visibility from SurfaceCacheShadow
 // (atlas-space float; CPU-initialized to 1.0, so untraced texels stay lit).
+#ifndef SC_RETAINED_SUN
 layout(set = 0, binding = 9, std430) readonly buffer ShadowVisibilityBlock {
     float shadow_visibility[];
 } shadow_vis;
+#endif
 
 // Probe-fed indirect (Lumen hierarchy): 9 vec4 SH coefficients per probe from
 // the near DDGI volume (previous-frame slot — SC runs before the DDGI update).
@@ -472,8 +479,23 @@ void surface_cache_light_eval()
 
     uint local_texel = global_tid - card_dispatch.data[lo].texel_offset;
     uint res = card_dispatch.data[lo].resolution;
+#ifdef PRIMAL_WORLD_LIGHTS
+    // An 8 x 4 tile keeps 32 adjacent lanes on the same patch of the card.
+    // Only change thread order, including all invalid texels that must write zero.
+    uint local_x, local_y;
+    if ((res & 7u) == 0u) {
+        uint tile = local_texel >> 5u;
+        uint across = res >> 3u;
+        local_x = (tile % across) * 8u + (local_texel & 7u);
+        local_y = (tile / across) * 4u + ((local_texel >> 3u) & 3u);
+    } else {
+        local_x = local_texel % res;
+        local_y = local_texel / res;
+    }
+#else
     uint local_x = local_texel % res;
     uint local_y = local_texel / res;
+#endif
     // [WRC 计划 Stream D2]: 过表寻址——page_table_enabled 时卡片 atlas
     // 原点经 card_page_table[card_index] 解析（x_page<<16|y_page × 页尺寸），
     // 替换直读 card_dispatch.atlas_offset_*；关闭时逐位旧行为。
@@ -539,6 +561,11 @@ void surface_cache_light_eval()
     scSunIndex = atlas_uv.x + flp.params.sc_params.atlas_size*atlas_uv.y;
     #endif
     direct_light = worldSkyIrradiance(diffuseSky,skySampler,world_pos,normal);
+#ifdef SC_RETAINED_SUN
+    scSunLeaf = card_dispatch.data[lo]._pad2;
+    scSunStamp = card_dispatch.data[lo]._pad1 & ~1u;
+    scSunTexel = atlas_uv.y * flp.params.sc_params.atlas_size + atlas_uv.x;
+#endif
     WorldLightCandidates candidates=worldLightCandidates(world_pos);
     for (uint ordinal=0u; ordinal<candidates.count; ++ordinal) {
         uint i=worldCandidateIndex(candidates,ordinal);

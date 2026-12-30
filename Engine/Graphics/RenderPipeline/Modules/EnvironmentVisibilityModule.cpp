@@ -417,7 +417,8 @@ EnvironmentVisibilityOutputs EnvironmentVisibilityModule::AddPasses(RenderGraph&
                 buffers[0].buffer=parameterBuffer;buffers[0].range=VisibilityCBSize(device_);
                 writes[5].dstSet=selectedSet;writes[5].dstBinding=4;writes[5].descriptorCount=1;writes[5].descriptorType=DescriptorType::UniformBuffer;writes[5].bufferInfo=&buffers[0];
                 for(u32 i=0;i<4;++i) {
-                    buffers[i+1].buffer=metal?nativeGeometry[i]:(inputs.geometry[i]!=handles::INVALID_RESOURCE?inputs.geometry[i]:dummy_geometry_);buffers[i+1].range=~0ull;
+                    buffers[i+1].buffer=metal?nativeGeometry[i]:(inputs.geometry[i]!=handles::INVALID_RESOURCE?inputs.geometry[i]:dummy_geometry_);
+                    buffers[i+1].range=inputs.geometry_bytes[i] ? inputs.geometry_bytes[i] : ~0ull;
                     writes[i+6].dstSet=selectedSet;writes[i+6].dstBinding=13+i;writes[i+6].descriptorCount=1;writes[i+6].descriptorType=DescriptorType::StorageBuffer;writes[i+6].bufferInfo=&buffers[i+1];
                 }
                 if(useHybrid){buffers[5]={hybrid_buffers_[slot],0,environment_hybrid::kFieldBytes};writes[10].dstSet=selectedSet;writes[10].dstBinding=17;writes[10].descriptorCount=1;writes[10].descriptorType=DescriptorType::StorageBuffer;writes[10].bufferInfo=&buffers[5];}
@@ -443,13 +444,13 @@ EnvironmentVisibilityOutputs EnvironmentVisibilityModule::AddPasses(RenderGraph&
                     // LumenCompareCapture.h 传递 include 的 VulkanDevice.h，属
                     // 隐藏传递依赖；Vulkan override 行为不变）。
                     for (u32 i=0;i<4;++i) {
-                        current=current && buffers[i+1].buffer==inputs.geometry[i] &&
-                            buffers[i+1].buffer!=handles::INVALID_RESOURCE &&
-                            buffers[i+1].range==~u64(0);
-                        const bool sized=device_->GetBufferByteSize(buffers[i+1].buffer,physical[i]);
-                        current=current && sized && buffers[i+1].offset<physical[i];
-                        if (sized && buffers[i+1].offset<physical[i])
-                            visible[i]=physical[i]-buffers[i+1].offset;
+                        const auto& binding = buffers[i+1];
+                        const bool sized = device_->GetBufferByteSize(binding.buffer, physical[i]);
+                        const u64 available = sized && binding.offset < physical[i] ? physical[i] - binding.offset : 0;
+                        visible[i] = binding.range == ~0ull ? available : binding.range;
+                        current = current && binding.buffer == inputs.geometry[i] &&
+                            binding.buffer != handles::INVALID_RESOURCE && visible[i] && visible[i] <= available &&
+                            visible[i] == (inputs.geometry_bytes[i] ? inputs.geometry_bytes[i] : available);
                     }
                     const auto directory=std::filesystem::path(std::getenv("LUMEN_COMPARE_DIR")) /
                         ("frame-"+std::to_string(lumencompare::ordinal));
@@ -467,7 +468,8 @@ EnvironmentVisibilityOutputs EnvironmentVisibilityModule::AddPasses(RenderGraph&
                     for(u32 i=0;i<4;++i){
                         if(i)bridge << ',';
                         bridge << "{\"binding\":" << (13+i) << ",\"handle\":" << buffers[i+1].buffer
-                               << ",\"offset\":" << buffers[i+1].offset << ",\"range\":\"whole_size\",\"physical_bytes\":"
+                               << ",\"offset\":" << buffers[i+1].offset << ",\"range\":\""
+                               << (buffers[i+1].range == ~0ull ? "whole_size" : "explicit") << "\",\"physical_bytes\":"
                                << physical[i] << ",\"visible_bytes\":" << visible[i] << '}';
                     }
                     bridge << "]}\n";

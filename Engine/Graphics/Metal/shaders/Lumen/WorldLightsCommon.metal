@@ -59,6 +59,10 @@ struct WorldLightMetalMeta {
 static_assert(sizeof(WorldLightMetalMeta) == 48, "WorldLightMetalMeta ABI");
 
 struct WorldLightContext {
+#ifdef SC_RETAINED_SUN
+    device uint* scSunRays;
+    uint scSunLeaf, scSunStamp, scSunIndex;
+#endif
     device const WorldLightsBuffer* worldLights;
     device const GeometryNode* geometryTop;
     device const GeometryNode* geometryBottom;
@@ -231,6 +235,25 @@ static inline int wlTriangleHit(GeometryTriangle triangle, float3 localOrigin, f
     return 1;
 }
 
+// Only the deferred any-hit traversal uses this slab test. The caller
+// validates finite ordered bounds and a nonempty segment before each test.
+#ifdef GI_FRAGMENT_SEGMENTS
+static inline bool wlSegmentBox(GeometryNode n, float3 o, float3 d, float nearT, float farT) {
+    const bool3 parallel = d == 0.0f;
+    // A parallel ray must lie inside its slab, including either face.
+    const float3 p = select(n.lo.xyz, o, parallel);
+    if (any(p < n.lo.xyz) || any(p > n.hi.xyz)) return false;
+    const float3 divisor = select(d, float3(1.0f), parallel);
+    const float3 a = (n.lo.xyz - o) / divisor;
+    const float3 b = (n.hi.xyz - o) / divisor;
+    const float3 lo = select(min(a, b), float3(nearT), parallel);
+    const float3 hi = select(max(a, b), float3(farT), parallel);
+    return max(max(max(nearT, lo.x), lo.y), lo.z) <= min(min(min(farT, hi.x), hi.y), hi.z);
+}
+#else
+#define wlSegmentBox wlGeometryBox
+#endif
+
 static inline int wlEnvironmentAnyHit(thread const WorldLightContext& ctx,
                                       float3 origin, float3 direction, float nearT, float farT) {
     if (!wlFinite3(origin) || !wlFinite3(direction) || !wlFinite1(nearT) || !wlFinite1(farT) ||
@@ -249,7 +272,7 @@ static inline int wlEnvironmentAnyHit(thread const WorldLightContext& ctx,
         if (at >= topN) return -1;
         GeometryNode node = ctx.geometryTop[at];
         if (!wlNodeValid(node)) return -1;
-        if (!wlGeometryBox(node, origin, direction, nearT, farT)) continue;
+        if (!wlSegmentBox(node, origin, direction, nearT, farT)) continue;
         if (node.links.w == 0u) {
             if (topSize + 2u > 64u || node.links.x >= topN || node.links.y >= topN) return -1;
             topStack[topSize++] = node.links.x;
@@ -296,7 +319,7 @@ static inline int wlEnvironmentAnyHit(thread const WorldLightContext& ctx,
             if (at >= botN) return -1;
             GeometryNode bottom = ctx.geometryBottom[at];
             if (!wlNodeValid(bottom)) return -1;
-            if (!wlGeometryBox(bottom, localOrigin, localDirection, nearT, farT)) continue;
+            if (!wlSegmentBox(bottom, localOrigin, localDirection, nearT, farT)) continue;
             if (bottom.links.w == 0u) {
                 if (bottomSize + 2u > 64u || bottom.links.x >= botN || bottom.links.y >= botN) return -1;
                 bottomStack[bottomSize++] = bottom.links.x;
@@ -328,6 +351,8 @@ static inline int wlEnvironmentAnyHit(thread const WorldLightContext& ctx,
     }
     return endpoint ? -1 : 0;
 }
+
+#undef wlSegmentBox
 
 #ifndef PRIMAL_GI_COHERENT_BVH
 #define PRIMAL_GI_COHERENT_BVH 1
@@ -501,6 +526,22 @@ static inline int wlAnalyticDirectionalVisibility(thread const WorldLightContext
     float radius = length(max(abs(root.lo.xyz - origin), abs(root.hi.xyz - origin)));
     float farT = radius + max(0.001f, radius * 1e-5f);
     if (!wlFinite1(farT)) return -1;
+#ifdef SC_RETAINED_SUN
+    // An entry is written only for a miss of the moving leaf in that
+    // epoch. Test the current bounds with the very same scaled segment.
+    if (ctx.scSunLeaf != 0u) {
+        uint leaf = (ctx.scSunLeaf & 0x7fffffffu) - 1u;
+        float scale = max(1.0f, farT / 32.0f);
+        if (leaf < ctx.meta.geomCounts.x && !wlGeometryBox(ctx.geometryTop[leaf], origin,
+                direction * scale, 0.0f, farT / scale + 1e-5f)) {
+            uint saved = ctx.scSunRays[ctx.scSunIndex];
+            int value = (ctx.scSunLeaf >> 31u) != 0u && (saved & ~1u) == ctx.scSunStamp - 2u
+                ? int(saved & 1u) : wlSegmentVisibility(ctx, origin, direction, farT);
+            if (value >= 0) ctx.scSunRays[ctx.scSunIndex] = ctx.scSunStamp | uint(value);
+            return value;
+        }
+    }
+#endif
     return wlSegmentVisibility(ctx, origin, direction, farT);
 }
 
@@ -711,6 +752,45 @@ static inline WorldLightCandidates wlLightCandidates(thread const WorldLightCont
     return { first, count, count + total - analytic };
 }
 
+
+#ifdef GI_FRAGMENT_SEGMENTS
+static inline bool wlSunBlockerWitness(thread const WorldLightContext& ctx, uint index,
+    WorldLightRecord light, float3 position, float3 geometricNormal, float3 towardLight) {
+    device const uint* w=ctx.worldGrid;
+    if(!w || ctx.meta.gridWords<36u+2u*512u*512u || w[0]!=0x53425731u ||
+       w[11]!=index || w[12]!=light.identity.x || light.coneBias.w>0.0f || !wlSceneAvailable(ctx,ctx.worldLights->header.z==1u)) return false;
+    float3 normal,origin;
+    if(!wlRayOrigin(position,geometricNormal,light.coneBias.y,normal,origin)) return false;
+    float len=length(towardLight);
+    if(!wlFinite1(len) || len<=0.0f) return false;
+    float3 direction=towardLight/len;
+    if(dot(normal,direction)<=0.0f) return false;
+    float3 center=as_type<float3>(uint3(w[20],w[21],w[22]));
+    float3 u=as_type<float3>(uint3(w[27],w[28],w[29]));
+    float3 v=as_type<float3>(uint3(w[30],w[31],w[32]));
+    float2 q=(float2(dot(origin-center,u),dot(origin-center,v))-
+        as_type<float2>(uint2(w[23],w[24])))*as_type<float2>(uint2(w[25],w[26]));
+    if(any(!isfinite(q)) || any(q<float2(0)) || any(q>=float2(512))) return false;
+    uint2 cell=uint2(q);
+    uint at=36u+2u*(cell.x+512u*cell.y);
+    uint slot=w[at],triId=w[at+1u];
+    if(!slot || slot>ctx.meta.geomCounts.w || triId>=ctx.meta.geomCounts.z) return false;
+    GeometryInstance inst=ctx.geometryInstances[slot-1u];
+    GeometryTriangle tri=ctx.geometryTriangles[triId];
+    float3 o=float3(dot(inst.inverse0,float4(origin,1)),dot(inst.inverse1,float4(origin,1)),
+                     dot(inst.inverse2,float4(origin,1)));
+    float radius=length(max(abs(ctx.geometryTop[0].lo.xyz-origin),abs(ctx.geometryTop[0].hi.xyz-origin)));
+    float farT=radius+max(0.001f,radius*1e-5f);
+    if(!wlFinite1(farT)) return false;
+    float scale=max(1.0f,farT/32.0f);
+    float3 scaled=direction*scale;
+    float3 d=float3(dot(inst.inverse0.xyz,scaled),dot(inst.inverse1.xyz,scaled),dot(inst.inverse2.xyz,scaled));
+    float a,b,t,limit=farT/scale+1e-5f;
+    if(wlTriangleHit(tri,o,d,0.0f,limit,a,b,t)!=1 || t<=2e-5f || t>=limit-2e-5f) return false;
+    return wlHitCoverage(ctx,inst.identity.y,as_type<uint>(tri.a.w),float2(a,b))==1;
+}
+#endif
+
 static inline uint wlCandidateIndex(thread const WorldLightContext& ctx, WorldLightCandidates list, uint ordinal) {
     if (list.first == 0u) return ordinal;
     return ordinal < list.analytic ? ctx.worldGrid[list.first + ordinal] : wlAnalyticCount(ctx) + ordinal - list.analytic;
@@ -824,6 +904,10 @@ static inline bool wlSampleCore(thread WorldLightContext& ctx,
         } else if (type == 0u && ready && wlSunOwner(ctx, index, light)) {
             visibility = wlSunBoundVisibility(ctx, world + normalize(normal) * light.coneBias.y, L);
         }
+#ifdef GI_FRAGMENT_SEGMENTS
+        if (visibility < 0 && type == 0u && ready && wlSunBlockerWitness(ctx,index,light,world,normal,L))
+            visibility=0;
+#endif
         if (visibility < 0) {
             if (light.coneBias.w > 0.0f)
                 ctx.emitterEndpoint = type == 1u ? uint2(index, 0xfffffffeu) : uint2(uint(light.coneBias.w) - 1u, 0xffffffffu);

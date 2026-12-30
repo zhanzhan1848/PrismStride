@@ -131,6 +131,292 @@ struct Grid {
 };
 }
 
+
+#include "WorldPointCells.inl"
+
+// Each cell stores the nearest static subtrees along the sun
+// direction, plus an upper bound for every omitted leaf. A cell is never
+// sampled as a visibility bit. The fragment tests the current segment.
+template<int side, int keep, int units, int innerRadius = 0>
+static std::vector<u32> buildSunLevel(const ray_geometry::SceneBVH& geometry,
+    std::span<const u32> slots, math::v3 towardSun, math::v3 anchor,
+    void (*run)(u32, const std::function<void(u32)>&), size_t tailWords=0) {
+    constexpr int bands=8, rows=side/bands;
+    constexpr double step=1.0/units;
+    Point dir{towardSun.x,towardSun.y,towardSun.z};
+    if (!finite(dot(dir,dir)) || dot(dir,dir)<1e-10 || geometry.top.empty()) return {};
+    Point axis=normalized(dir);
+    const Point u=normalized(cross(std::abs(axis[1])<.9?Point{0,1,0}:Point{1,0,0},axis));
+    const Point v=normalized(cross(axis,u));
+    const Point center{anchor.x,anchor.y,anchor.z};
+    double extent=1;
+    for (int k=0;k<3;++k)
+        extent=std::max({extent,std::abs(center[k]),std::abs(double(geometry.top[0].lo[k])),
+                         std::abs(double(geometry.top[0].hi[k]))});
+    if (extent>10000 || !finite(extent)) return {};
+    // Cover float projection, normalization and ray/slab rounding. Restrict
+    // receivers and future poses to the same coordinate envelope in GLSL.
+    const float envelope=float(2*extent);
+    const double pad=std::max(.00015,double(envelope)*128*std::numeric_limits<float>::epsilon());
+    // Stable identity BLAS owners fit in one high byte on the fast path.
+    if (slots.size()>256 || geometry.bottom.size()>(1u<<24)) return {};
+    struct Entry { float depth; u32 id; };
+    struct Cell {
+        Entry entries[keep];
+        int count{};
+        float omitted{emptyDepth};
+    };
+    std::array<std::vector<Cell>,bands> cells;
+    std::vector<u32> result(16+side*side*2);
+    const auto bits=[](float x){return std::bit_cast<u32>(x);};
+    for (int k=0;k<3;++k) {
+        result[k]=bits(float(center[k])); result[3+k]=bits(float(u[k]));
+        result[6+k]=bits(float(v[k])); result[9+k]=bits(float(axis[k]));
+    }
+    result[12]=bits(envelope);
+    result[13]=bits(float(1/step));
+    // Project the cell along the ray. Precompute
+    // the half width of that prism on each world axis for both children.
+    Point radius{};
+    for (int k=0;k<3;++k)
+        radius[k]=(.5*step+pad)*(std::abs(u[k])+std::abs(v[k]))+pad;
+    // Each band touches only its own rows and prunes unrelated subtrees.
+    // Prefix sums after the join give deterministic offsets in one buffer.
+    std::array<size_t,bands> sizes{};
+    auto projectBand=[&](u32 band) {
+        const int y0=band*rows, y1=y0+rows;
+        auto& block=cells[band];
+        block.resize(side*rows);
+        std::vector<u32> stack;
+        for(u32 owner=0;owner<slots.size();++owner) {
+            const u32 slot=slots[owner];
+            if (slot==~0u) continue;
+            if (slot>=geometry.instances.size()) return;
+            stack.assign(1,geometry.instances[slot].root);
+            size_t visited=0;
+            while (!stack.empty()) {
+                const u32 at=stack.back(); stack.pop_back();
+                if (at>=geometry.bottom.size() || ++visited>geometry.bottom.size()) return;
+                const auto& b=geometry.bottom[at];
+                Point mid{}, half{};
+                for(int k=0;k<3;++k) {
+                    mid[k]=.5*(double(b.lo[k])+b.hi[k])-center[k];
+                    half[k]=.5*(double(b.hi[k])-b.lo[k]);
+                }
+                const auto span=[&](Point a) {
+                    return std::abs(a[0])*half[0]+std::abs(a[1])*half[1]+std::abs(a[2])*half[2]+pad;
+                };
+                const double x=dot(mid,u)/step+side/2, y=dot(mid,v)/step+side/2;
+                const double rx=span(u)/step, ry=span(v)/step;
+                if(x+rx<0 || y+ry<y0 || x-rx>=side || y-ry>=y1) continue;
+                if constexpr (innerRadius>0) {
+                    // A subtree wholly inside the finer grid is never queried here.
+                    if (std::abs(x-side/2)+rx<innerRadius*units && std::abs(y-side/2)+ry<innerRadius*units) continue;
+                }
+                // Each candidate may cover at most two internal levels.
+                // Deeper subtrees are split here, before rasterization.
+                if (!b.links[3]) {
+                    bool split=false;
+                    for (int k=0;k<2;++k) {
+                        if (b.links[k]>=geometry.bottom.size()) return;
+                        const auto& child=geometry.bottom[b.links[k]];
+                        if (child.links[3]) continue;
+                        for (int l=0;l<2;++l) {
+                            if (child.links[l]>=geometry.bottom.size()) return;
+                            split |= !geometry.bottom[child.links[l]].links[3];
+                        }
+                    }
+                    if (split) {
+                        stack.push_back(b.links[0]);
+                        stack.push_back(b.links[1]);
+                        continue;
+                    }
+                }
+                const int left=int(std::max(0.,x-rx)), right=int(std::min(double(side-1),x+rx));
+                const int low=int(std::max(double(y0),y-ry)), high=int(std::min(double(y1-1),y+ry));
+                const double maxZ=dot(mid,axis)+span(axis);
+                for (int j=low;j<=high;++j) for (int i=left;i<=right;++i) {
+                    Point origin{};
+                    for (int k=0;k<3;++k)
+                        origin[k]=center[k]+(i+.5-side/2)*step*u[k]+(j+.5-side/2)*step*v[k];
+                    auto upper=[&](const ray_geometry::Node& node) {
+                        double front=maxZ, back=emptyDepth;
+                        for(int k=0;k<3;++k) {
+                            if (std::abs(axis[k])<1e-6) {
+                                if (axis[k]==0 && (node.lo[k]>origin[k]+radius[k] ||
+                                                  node.hi[k]<origin[k]-radius[k])) return emptyDepth;
+                                continue;
+                            }
+                            const double a=(node.lo[k]-origin[k]-radius[k])/axis[k];
+                            const double c=(node.hi[k]-origin[k]+radius[k])/axis[k];
+                            front=std::min(front,std::max(a,c)); back=std::max(back,std::min(a,c));
+                        }
+                        return front<back ? emptyDepth : float(front+pad);
+                    };
+                    // Collapse only overlapping projections. Keep the deepest
+                    // occupied branch if its sibling misses this cell entirely.
+                    auto merge=[](u32 parent, Entry a, Entry b) {
+                        if (a.depth==emptyDepth) return b;
+                        if (b.depth==emptyDepth) return a;
+                        return Entry{std::max(a.depth,b.depth),parent};
+                    };
+                    auto leaf=[&](u32 n) { return Entry{upper(geometry.bottom[n]),n}; };
+                    auto branch=[&](u32 n) {
+                        const auto& c=geometry.bottom[n];
+                        return c.links[3] ? leaf(n) : merge(n,leaf(c.links[0]),leaf(c.links[1]));
+                    };
+                    const auto [z,id]=b.links[3] ? leaf(at) :
+                        merge(at,branch(b.links[0]),branch(b.links[1]));
+                    Cell& cell=block[(j-y0)*side+i];
+                    if (z<=cell.omitted) continue;
+                    auto* list=cell.entries;
+                    int p=cell.count;
+                    if (p==keep) {
+                        if (z<=list[keep-1].depth) {
+                            cell.omitted=z;
+                            continue;
+                        }
+                        cell.omitted=list[--p].depth;
+                    } else ++cell.count;
+                    while (p && list[p-1].depth<z) {
+                        list[p]=list[p-1];
+                        --p;
+                    }
+                    list[p]={z,(owner<<24)|id};
+                }
+            }
+        }
+        size_t words=0;
+        for (const Cell& cell:block) words+=cell.count+(cell.count+7)/8;
+        sizes[band]=words+1;
+    };
+    if (run) run(bands,projectBand);
+    else for (int i=0;i<bands;++i) projectBand(i);
+    size_t words=result.size();
+    for (size_t size:sizes) {
+        if (size==0) return {};
+        words+=size-1;
+    }
+    result.reserve(words+tailWords);
+    u32 at=16;
+    for (const auto& block:cells) for (const auto& cell:block) {
+        result[at++]=(u32(result.size())<<6)|u32(cell.count);
+        result[at++]=bits(cell.omitted);
+        // One upper depth per eight leaves, rounded conservatively by pad.
+        for (int j=0;j<cell.count;++j) {
+            if ((j&7)==0) result.push_back(bits(cell.entries[j].depth));
+            result.push_back(cell.entries[j].id);
+        }
+    }
+    return result;
+}
+
+std::vector<u32> BuildWorldSunCells(const ray_geometry::SceneBVH& geometry,
+    std::span<const u32> slots, math::v3 towardSun, math::v3 anchor,
+    void (*run)(u32, const std::function<void(u32)>&)) {
+    // Each level has its own candidate budget and relative offsets. Round
+    // the inner exclusion down so the coarse grid overlaps the finer grid.
+    constexpr int nearSide=512, nearUnits=16, side=256, units=3;
+    const auto farCells=buildSunLevel<side,60,1,side/(2*units)>(geometry,slots,towardSun,anchor,run);
+    const auto outer=buildSunLevel<side,56,units,nearSide/(2*nearUnits)>(geometry,slots,towardSun,anchor,run);
+    auto cells=buildSunLevel<nearSide,60,nearUnits>(geometry,slots,towardSun,anchor,run,outer.size()+farCells.size());
+    if (cells.empty()) return {};
+    if (!outer.empty()) {
+        const u32 outerStart=u32(cells.size());
+        cells[14]=outerStart;
+        cells.insert(cells.end(),outer.begin(),outer.end());
+        if (!farCells.empty()) {
+            cells[outerStart+14]=u32(outer.size());
+            cells.insert(cells.end(),farCells.begin(),farCells.end());
+        }
+    }
+    return cells;
+}
+
+std::vector<u32> BuildSunBlockerWitness(const ray_geometry::SceneBVH& geometry,
+    std::span<const math::m4x4> transforms, math::v3 towardSun, u32 sunIndex, u32 sunId, u32 lightCount) {
+    constexpr u32 n=512, header=36;
+    if (geometry.top.empty() || geometry.instances.empty() || transforms.empty()) return {};
+    Point dir{towardSun.x,towardSun.y,towardSun.z};
+    if (!finite(dot(dir,dir)) || dot(dir,dir)<1e-10) return {};
+    Point axis=normalized(dir);
+    Point u=normalized(cross(std::abs(axis[1])<.9?Point{0,1,0}:Point{1,0,0},axis));
+    Point v=normalized(cross(axis,u));
+    const auto& box=geometry.top.front();
+    Point center{};
+    for(int k=0;k<3;++k) {
+        if(!finite(box.lo[k]) || !finite(box.hi[k]) || box.lo[k]>box.hi[k]) return {};
+        center[k]=float((double(box.lo[k])+box.hi[k])*.5);
+    }
+    double lo[2]{},hi[2]{};
+    for(int k=0;k<2;++k) {
+        const Point& a=k==0?u:v;
+        for(int j=0;j<3;++j) {
+            double a0=(box.lo[j]-center[j])*a[j],a1=(box.hi[j]-center[j])*a[j];
+            lo[k]+=std::min(a0,a1); hi[k]+=std::max(a0,a1);
+        }
+        if(hi[k]-lo[k]<1e-5) return {};
+    }
+    auto bits=[](float x){return std::bit_cast<u32>(x);};
+    std::vector<u32> result(header+2*n*n);
+    result[0]=0x53425731u; result[1]=n; result[3]=lightCount;
+    result[11]=sunIndex; result[12]=sunId;
+    for(int j=0;j<3;++j) {
+        result[20+j]=bits(float(center[j])); result[27+j]=bits(float(u[j])); result[30+j]=bits(float(v[j]));
+    }
+    result[23]=bits(float(lo[0])); result[24]=bits(float(lo[1]));
+    result[25]=bits(float(n/(hi[0]-lo[0]))); result[26]=bits(float(n/(hi[1]-lo[1])));
+    std::vector<float> depth(n*n,-std::numeric_limits<float>::infinity());
+    std::vector<u32> stack;
+    for(u32 i=0;i<geometry.instances.size();++i) {
+        const auto& inst=geometry.instances[i];
+        if(inst.instance_id>=transforms.size()) return {};
+        const auto& world=transforms[inst.instance_id];
+        stack.assign(1,inst.root);
+        size_t visits=0;
+        while(!stack.empty()) {
+            u32 at=stack.back();stack.pop_back();
+            if(at>=geometry.bottom.size() || ++visits>geometry.bottom.size()) return {};
+            const auto& node=geometry.bottom[at];
+            if(!node.links[3]) {stack.push_back(node.links[0]);stack.push_back(node.links[1]);continue;}
+            if(u64(node.links[2])+node.links[3]>geometry.triangles.size()) return {};
+            for(u32 t=node.links[2];t<node.links[2]+node.links[3];++t) {
+                const auto& tri=geometry.triangles[t];
+                Point p[3]{};
+                for(int corner=0;corner<3;++corner) {
+                    Point w{};
+                    for(int r=0;r<3;++r) {
+                        w[r]=math::elem(world,3,r)-center[r];
+                        for(int c=0;c<3;++c)
+                            w[r]+=double(math::elem(world,c,r))*(double(tri.a[c])+(corner==1?tri.e1[c]:corner==2?tri.e2[c]:0));
+                    }
+                    p[corner]={(dot(w,u)-lo[0])*n/(hi[0]-lo[0]),(dot(w,v)-lo[1])*n/(hi[1]-lo[1]),dot(w,axis)};
+                }
+                double ax=p[1][0]-p[0][0],ay=p[1][1]-p[0][1],bx=p[2][0]-p[0][0],by=p[2][1]-p[0][1];
+                double det=ax*by-ay*bx;
+                double area=std::abs(det)*(hi[0]-lo[0])*(hi[1]-lo[1])/(n*n);
+                if(!finite(det) || area<=.25) continue;
+                int x0=std::clamp(int(std::floor(std::min({p[0][0],p[1][0],p[2][0]}))),0,int(n)-1);
+                int x1=std::clamp(int(std::floor(std::max({p[0][0],p[1][0],p[2][0]}))),0,int(n)-1);
+                int y0=std::clamp(int(std::floor(std::min({p[0][1],p[1][1],p[2][1]}))),0,int(n)-1);
+                int y1=std::clamp(int(std::floor(std::max({p[0][1],p[1][1],p[2][1]}))),0,int(n)-1);
+                for(int y=y0;y<=y1;++y) for(int x=x0;x<=x1;++x) {
+                    double dx=x+.5-p[0][0],dy=y+.5-p[0][1];
+                    double a=(dx*by-dy*bx)/det,b=(ax*dy-ay*dx)/det;
+                    if(a<0 || b<0 || a+b>1) continue;
+                    float z=float(p[0][2]+a*(p[1][2]-p[0][2])+b*(p[2][2]-p[0][2]));
+                    u32 cell=y*n+x;
+                    if(z>depth[cell]) {
+                        depth[cell]=z;
+                        result[header+2*cell]=i+1; result[header+2*cell+1]=t;
+                    }
+                }
+            }
+        }
+    }
+    return result;
+}
+
 WorldSunBounds BuildWorldSunBounds(const ray_geometry::SceneBVH& geometry,
                                   std::span<const math::m4x4> transforms, math::v3 towardSun, const std::atomic_bool* cancel) {
     if(geometry.top.empty() || geometry.instances.empty() || transforms.empty()) return {};

@@ -1,4 +1,5 @@
 #version 450 core
+#extension GL_GOOGLE_include_directive : require
 // Vulkan DDGI Split-Pass 1 — SDF trace (texture3D-only).
 // GLSL port of the `ddgi_trace_sdf` entry in DDGITraceRays.metal.
 // Entry point: ddgi_trace_sdf
@@ -638,6 +639,11 @@ bool ddgiDetailRefine(vec3 probePos, vec3 rayDir, inout float t, out vec3 outN) 
 // Main
 // ----------------------------------------------------------------------------
 
+#if !defined(DDGI_FIRST_SURFACE) && !defined(DDGI_MEASURED_GEOMETRY) && !defined(PRIMAL_SDF_CONE)
+#define DDGI_GROUP_RELOCATION 1
+shared vec3 sharedProbePosition;
+#endif
+
 void ddgi_trace_sdf() {
     uint tid      = gl_LocalInvocationID.y * 8u + gl_LocalInvocationID.x;  // ray lane 0..63
     // One group per probe (Dispatch(updateCount), local 8×8 = 64 ray lanes).
@@ -648,7 +654,12 @@ void ddgi_trace_sdf() {
     uint group_id = gl_WorkGroupID.x;
 
     if (group_id >= volume.ProbeUpdateCount) return;
+#ifdef DDGI_GROUP_RELOCATION
+    // All lanes must reach the barrier, including short probes and Mode 5's depth tail.
+    if (volume.RaysPerProbe == 0u && volume.RaySampleMode != 5) return;
+#else
     if (tid >= volume.RaysPerProbe && volume.RaySampleMode != 5) return;
+#endif
 
     uint probeIdx = pul.probe_update_list[group_id];
     if (probeIdx >= volume.ProbeCountTotal) return;
@@ -658,12 +669,21 @@ void ddgi_trace_sdf() {
     vec3 probePos = ddgiProbeWorldPos(gc, volume.ProbeOrigin.xyz, volume.ProbeSpacing);
     // Relocate buried ray origins (see ddgiRelocateProbeOrigin).
     float originState = 1.0;
+#ifdef DDGI_GROUP_RELOCATION
+    if (tid == 0u) {
+        sharedProbePosition = ddgiRelocateProbeOrigin(probePos, volume.ProbeSpacing, originState);
+        robuf.relocated_origin[probeIdx] = vec4(sharedProbePosition, originState);
+    }
+    barrier();
+    probePos = sharedProbePosition;
+#else
     probePos = ddgiRelocateProbeOrigin(probePos, volume.ProbeSpacing, originState);
     // P0 坐标契约：发布本 probe 的有效起点与分类（同帧版本唯一事实源）。
     // 重定位对同一 SDF/UBO 确定性，本帧 Finalize 直接消费，不重推。
     if (tid == 0u) {
         robuf.relocated_origin[probeIdx] = vec4(probePos, originState);
     }
+#endif
     vec3 toLight = (volume.LightDirection.xyz[0]*volume.LightDirection.xyz[0] + volume.LightDirection.xyz[1]*volume.LightDirection.xyz[1] + volume.LightDirection.xyz[2]*volume.LightDirection.xyz[2] > 1e-8 ? normalize(-volume.LightDirection.xyz) : vec3(0.0, -1.0, 0.0));
     // T8.13 P2: lane-strided ray loop — 64 lanes serve any RaysPerProbe
     // multiple of 64 (128 = two strided rays per lane).

@@ -88,8 +88,11 @@ inline std::uint32_t DDGISelectTopProbes(
     std::vector<DDGIProbePriority>& priorities, std::uint32_t count) {
     if (count > priorities.size()) count = static_cast<std::uint32_t>(priorities.size());
     if (count == 0) return 0;
-    std::partial_sort(priorities.begin(), priorities.begin() + count,
-                      priorities.end(), DDGIProbePriorityBefore);
+    // Probe index breaks all score ties, so partitioning preserves the selected set.
+    auto middle = priorities.begin() + count;
+    if (middle != priorities.end())
+        std::nth_element(priorities.begin(), middle, priorities.end(), DDGIProbePriorityBefore);
+    std::sort(priorities.begin(), middle, DDGIProbePriorityBefore);
     return count;
 }
 

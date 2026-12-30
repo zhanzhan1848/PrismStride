@@ -111,14 +111,31 @@ vec3 clipToAABB(vec3 aabbMin, vec3 aabbMax, vec3 p) {
 // --------------------------------------------------------------------------------
 // Main
 // --------------------------------------------------------------------------------
+// The 8x8 workgroup owns a 3x3 neighborhood for every output pixel.
+shared vec3  tileColor[10][10];
+shared float tileDepth[10][10];
+
 void taa_main() {
     uvec2 gid = gl_GlobalInvocationID.xy;
     ivec2 dims = ivec2(globals.screenSize.xy);
+    ivec2 origin = ivec2(gl_WorkGroupID.xy) * 8 - 1;
+    ivec2 prevDims = globals.depthValid > 0u ? textureSize(prevDepthTex, 0) : ivec2(0);
+    bool cacheDepth = globals.depthValid > 0u && prevDims == dims;
+    for (uint i = gl_LocalInvocationIndex; i < 100u; i += 64u) {
+        ivec2 offset = ivec2(i % 10u, i / 10u);
+        ivec2 pos = clamp(origin + offset, ivec2(0), dims - 1);
+        tileColor[offset.y][offset.x] = texelFetch(currentColorTex, pos, 0).rgb;
+        if (cacheDepth)
+            tileDepth[offset.y][offset.x] = texelFetch(prevDepthTex, pos, 0).r;
+    }
+    // Out-of-frame lanes still supply the halo to their neighbors.
+    barrier();
     if (gid.x >= uint(dims.x) || gid.y >= uint(dims.y)) return;
 
     ivec2 pixel = ivec2(gid);
 
-    vec3 currColor = texelFetch(currentColorTex, pixel, 0).rgb;
+    ivec2 local = ivec2(gl_LocalInvocationID.xy) + 1;
+    vec3 currColor = tileColor[local.y][local.x];
     vec2 velocity  = texelFetch(velocityTex,     pixel, 0).xy;
 
     // Velocity is clip-space NDC (Y up). Convert to UV-space delta (Y down).
@@ -145,13 +162,21 @@ void taa_main() {
         // Disocclusion: 3×3 closest-depth compare. If the surface we expect to
         // find is farther than everything the previous frame saw around the
         // reprojected position, the history pixel belongs to other geometry.
-        ivec2 prevDims = textureSize(prevDepthTex, 0);
         ivec2 prevPixel = ivec2(historyUV * vec2(prevDims));
+        ivec2 prior = prevPixel - origin;
+        bool localHistory = cacheDepth && all(greaterThanEqual(prior, ivec2(1))) &&
+                            all(lessThanEqual(prior, ivec2(8)));
         float closestPrev = 1.0;
-        for (int dy = -1; dy <= 1; dy++) {
-            for (int dx = -1; dx <= 1; dx++) {
-                ivec2 sp = clamp(prevPixel + ivec2(dx, dy), ivec2(0), prevDims - 1);
-                closestPrev = min(closestPrev, texelFetch(prevDepthTex, sp, 0).r);
+        if (localHistory) {
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++)
+                    closestPrev = min(closestPrev, tileDepth[prior.y + dy][prior.x + dx]);
+        } else {
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    ivec2 sp = clamp(prevPixel + ivec2(dx, dy), ivec2(0), prevDims - 1);
+                    closestPrev = min(closestPrev, texelFetch(prevDepthTex, sp, 0).r);
+                }
             }
         }
         disoccluded = expectedPrevDepth > closestPrev + max(closestPrev * 0.1, 0.002);
@@ -166,16 +191,13 @@ void taa_main() {
         historyColor = sampleBilinear(historyColorTex, historyUV, histDims);
     }
 
-    // 3×3 neighborhood of current color (for variance clipping).
+    // The clamped halo only repeats edge samples, leaving the min/max unchanged.
     vec3 neighborMin = currColor;
     vec3 neighborMax = currColor;
     for (int dy = -1; dy <= 1; dy++) {
         for (int dx = -1; dx <= 1; dx++) {
             if (dx == 0 && dy == 0) continue;
-            ivec2 npixel = pixel + ivec2(dx, dy);
-            if (npixel.x < 0 || npixel.x >= dims.x ||
-                npixel.y < 0 || npixel.y >= dims.y) continue;
-            vec3 ncolor = texelFetch(currentColorTex, npixel, 0).rgb;
+            vec3 ncolor = tileColor[local.y + dy][local.x + dx];
             neighborMin = min(neighborMin, ncolor);
             neighborMax = max(neighborMax, ncolor);
         }

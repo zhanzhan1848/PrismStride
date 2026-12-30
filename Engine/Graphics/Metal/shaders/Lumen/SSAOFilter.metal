@@ -22,6 +22,7 @@ struct SSAOFilterParams {
 
 kernel void ssao_filter(
     uint3 global_id [[thread_position_in_grid]],
+    uint3 local_id  [[thread_position_in_threadgroup]],
 
     texture2d<float, access::sample> ssao_input      [[texture(0)]],  // Half-res AO (hardware bilinear)
     texture2d<float, access::read>   gbuffer_normal  [[texture(1)]],  // Full-res normal
@@ -33,6 +34,27 @@ kernel void ssao_filter(
 )
 {
     uint2 pixel_pos = global_id.xy;
+    constexpr sampler ssao_sampler(coord::normalized, filter::linear, address::clamp_to_edge);
+    float2 full_size = float2(params.full_width, params.full_height);
+    int2 local = int2(local_id.xy);
+    // An 8x8 group shares the 12x12 full-resolution footprint of the 5x5 filter.
+    // All lanes, including sky and partial edge groups, must finish the halo first.
+    threadgroup float4 surface[144];
+    threadgroup float occlusion[144];
+    bool tiled = params.kernel_radius == 2u;
+    if (tiled) {
+        int2 origin = int2(pixel_pos) - local - 2;
+        for (int i = local.y * 8 + local.x; i < 144; i += 64) {
+            int2 pos = origin + int2(i % 12, i / 12);
+            if (any(pos < 0) || any(pos >= int2(params.full_width, params.full_height))) continue;
+            uint2 p = uint2(pos);
+            float2 uv = (float2(p) + 0.5f) / full_size;
+            occlusion[i] = ssao_input.sample(ssao_sampler, uv).r;
+            float3 normal = normalize(gbuffer_normal.read(p).xyz * 2.0f - 1.0f);
+            surface[i] = float4(normal, NDCDepthToLinear(gbuffer_depth.read(p), 0.1f, 1000.0f));
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
 
     if (pixel_pos.x >= params.full_width || pixel_pos.y >= params.full_height) {
         return;
@@ -49,15 +71,8 @@ kernel void ssao_filter(
     float4 normal_encoded = gbuffer_normal.read(pixel_pos);
     float3 center_normal = normalize(normal_encoded.xyz * 2.0f - 1.0f);
 
-    float2 full_size = float2(params.full_width, params.full_height);
-
-    // Center UV for sampling the half-res texture
-    float2 center_uv = (float2(pixel_pos) + 0.5f) / full_size;
-
     // Linear depth for center pixel (for bilateral weight)
     float center_linear = NDCDepthToLinear(center_depth, 0.1f, 1000.0f);
-
-    constexpr sampler ssao_sampler(coord::normalized, filter::linear, address::clamp_to_edge);
 
     float ao_sum = 0.0f;
     float weight_sum = 0.0f;
@@ -73,17 +88,20 @@ kernel void ssao_filter(
                 continue;
             }
 
-            uint2 sample_full_u = uint2(sample_full);
-
-            // Sample half-res AO with hardware bilinear interpolation
-            float2 sample_uv = (float2(sample_full_u) + 0.5f) / full_size;
-            float ao_val = ssao_input.sample(ssao_sampler, sample_uv).r;
-
-            // Read sample normal and depth for bilateral weight
-            float4 s_normal_enc = gbuffer_normal.read(sample_full_u);
-            float3 sample_normal = normalize(s_normal_enc.xyz * 2.0f - 1.0f);
-            float sample_depth = gbuffer_depth.read(sample_full_u);
-            float sample_linear = NDCDepthToLinear(sample_depth, 0.1f, 1000.0f);
+            float ao_val, sample_linear;
+            float3 sample_normal;
+            if (tiled) {
+                int i = (local.y + dy + 2) * 12 + local.x + dx + 2;
+                ao_val = occlusion[i];
+                sample_normal = surface[i].xyz;
+                sample_linear = surface[i].w;
+            } else {
+                uint2 p = uint2(sample_full);
+                float2 uv = (float2(p) + 0.5f) / full_size;
+                ao_val = ssao_input.sample(ssao_sampler, uv).r;
+                sample_normal = normalize(gbuffer_normal.read(p).xyz * 2.0f - 1.0f);
+                sample_linear = NDCDepthToLinear(gbuffer_depth.read(p), 0.1f, 1000.0f);
+            }
 
             // Bilateral weights — use relative depth for consistent behavior across distance
             float depth_diff = abs(center_linear - sample_linear);

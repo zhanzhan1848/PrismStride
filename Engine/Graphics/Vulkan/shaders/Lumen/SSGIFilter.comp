@@ -18,7 +18,7 @@
 
 #extension GL_EXT_samplerless_texture_functions : enable
 
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) uniform texture2D ssgi_input;
 layout(set = 0, binding = 1) uniform texture2D gbuffer_depth;
@@ -60,53 +60,73 @@ vec4 sampleBilinear(texture2D tex, vec2 uv, ivec2 dims) {
 // same plane share similar gradients; across an edge they diverge.
 vec2 depthGradient(ivec2 pixel) {
     float dC = texelFetch(gbuffer_depth, pixel, 0).r;
-    float dR = texelFetch(gbuffer_depth, pixel + ivec2(1, 0), 0).r;
-    float dD = texelFetch(gbuffer_depth, pixel + ivec2(0, 1), 0).r;
+    ivec2 last = textureSize(gbuffer_depth, 0) - 1;
+    float dR = texelFetch(gbuffer_depth, min(pixel + ivec2(1, 0), last), 0).r;
+    float dD = texelFetch(gbuffer_depth, min(pixel + ivec2(0, 1), last), 0).r;
     return vec2(dR - dC, dD - dC);
 }
+
+// 16x8 output pixels with a four-pixel halo, all at full precision.
+const ivec2 groupSize = ivec2(gl_WorkGroupSize.xy);
+const int pitch = groupSize.x + 8;
+const int tileArea = pitch * (groupSize.y + 8);
+shared vec4 radiance[tileArea];
+shared vec4 surface[tileArea]; // depth gradient, its length, depth
 
 void main() {
     uvec2 gid = gl_GlobalInvocationID.xy;
     ivec2 pixel_pos = ivec2(gid);
 
     ivec2 outDims = imageSize(ssgi_output);
-    if (pixel_pos.x >= outDims.x || pixel_pos.y >= outDims.y) return;
-
     uint width  = uint(outDims.x);
     uint height = uint(outDims.y);
 
     vec2 invRes = 1.0 / vec2(width, height);
-
-    // --- Center pixel ---
-    vec2 center_uv = (vec2(pixel_pos) + 0.5) * invRes;
     ivec2 inputDims = textureSize(ssgi_input, 0);
-    vec4 center_ssgi = sampleBilinear(ssgi_input, center_uv, inputDims);
-    float center_depth = texelFetch(gbuffer_depth, pixel_pos, 0).r;
-    vec2 center_grad = depthGradient(pixel_pos);
+    // The common dispatch covers 8x8 blocks. Only whole groups may
+    // return before the barrier, including at odd output widths.
+    ivec2 base = ivec2(gl_WorkGroupID.xy) * groupSize;
+    if (base.x >= outDims.x) return;
+    ivec2 origin = base - 4;
+    for (int i = int(gl_LocalInvocationIndex); i < tileArea; i += groupSize.x * groupSize.y) {
+        ivec2 pos = origin + ivec2(i % pitch, i / pitch);
+        if (any(lessThan(pos, ivec2(0))) || any(greaterThanEqual(pos, outDims))) continue;
+        vec2 uv = (vec2(pos) + 0.5) * invRes;
+        radiance[i] = sampleBilinear(ssgi_input, uv, inputDims);
+        vec2 gradient = depthGradient(pos);
+        surface[i] = vec4(gradient, length(gradient), texelFetch(gbuffer_depth, pos, 0).r);
+    }
+    barrier();
+    // The partial groups at the image edges also supply in-bounds halo samples.
+    if (pixel_pos.x >= outDims.x || pixel_pos.y >= outDims.y) return;
+
+    ivec2 local = ivec2(gl_LocalInvocationID.xy);
+    int center = (local.y + 4) * pitch + local.x + 4;
+    vec4 center_ssgi = radiance[center];
+    float center_depth = surface[center].w;
+    vec2 center_grad = surface[center].xy;
+    float gLenC = surface[center].z;
 
     vec3 center_irradiance = center_ssgi.rgb;
     float center_hit_dist  = center_ssgi.a;
 
     // --- Bilateral filter ---
-    uint radius = min(params.kernel_radius, 4u);
+    int radius = int(min(params.kernel_radius, 4u));
+    ivec2 first = max(ivec2(-radius), -pixel_pos);
+    ivec2 last = min(ivec2(radius), outDims - 1 - pixel_pos);
+    float adaptive_sigma = max(params.sigma_spatial * center_hit_dist * 0.5,
+                               params.sigma_spatial * 0.5);
 
     vec3 filtered_irradiance = vec3(0.0);
     float filtered_hit_dist  = 0.0;
     float total_weight       = 0.0;
 
-    for (int dy = -int(radius); dy <= int(radius); dy++) {
-        for (int dx = -int(radius); dx <= int(radius); dx++) {
-            ivec2 sample_pos = pixel_pos + ivec2(dx, dy);
-            if (sample_pos.x < 0 || sample_pos.y < 0 ||
-                sample_pos.x >= int(width) || sample_pos.y >= int(height)) {
-                continue;
-            }
-
-            vec2 sample_uv = (vec2(sample_pos) + 0.5) * invRes;
-            vec4 sample_ssgi = sampleBilinear(ssgi_input, sample_uv, inputDims);
-
-            float sample_depth = texelFetch(gbuffer_depth, sample_pos, 0).r;
-            vec2 sample_grad = depthGradient(sample_pos);
+    for (int dy = first.y; dy <= last.y; dy++) {
+        for (int dx = first.x; dx <= last.x; dx++) {
+            int index = center + dy * pitch + dx;
+            vec4 sample_ssgi = radiance[index];
+            float sample_depth = surface[index].w;
+            vec2 sample_grad = surface[index].xy;
 
             // Depth weight
             float depth_diff = abs(center_depth - sample_depth);
@@ -115,8 +135,7 @@ void main() {
             // Normal weight (gradient-dot proxy): gradients aligned → same surface.
             // Normalize and dot, clamp to [0,1]. Small gradients (head-on) →
             // near-zero vector; use maxmag fallback to avoid div-by-zero noise.
-            float gLenC = length(center_grad);
-            float gLenS = length(sample_grad);
+            float gLenS = surface[index].z;
             float w_normal;
             if (gLenC < 1e-5 && gLenS < 1e-5) {
                 w_normal = 1.0;  // both head-on → same orientation
@@ -131,8 +150,6 @@ void main() {
             float w_dist = exp(-dist_diff * params.sigma_hit_dist);
 
             // Adaptive spatial weight (close = small kernel, far = large kernel)
-            float adaptive_sigma = max(params.sigma_spatial * center_hit_dist * 0.5,
-                                       params.sigma_spatial * 0.5);
             float spatial_dist2 = float(dx * dx + dy * dy);
             float w_spatial = exp(-spatial_dist2 / (2.0 * adaptive_sigma * adaptive_sigma));
 

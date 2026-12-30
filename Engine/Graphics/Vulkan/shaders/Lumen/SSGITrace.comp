@@ -64,12 +64,12 @@ float hash(vec2 p) {
     return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
 }
 
-// Vulkan [0,1] NDC depth → linear view depth.
-// The old OpenGL [-1,1] formula gave near-zero values for valid Vulkan
-// depths, causing the sky check (linear < near) to reject EVERYTHING —
-// all pixels early-outed and the SSGI output was solid black.
-float NDCDepthToLinear(float ndcDepth, float nearPlane, float farPlane) {
-    return nearPlane * farPlane / (farPlane - ndcDepth * (farPlane - nearPlane));
+// Match the magnitude of screenToView(...).z for perspective and orthographic views.
+// Solve ndc = clip.z / clip.w for view.z. The active projection can
+// include a constant in clip.w, so near/far alone do not determine depth.
+float viewDepth(float ndc) {
+    return abs((ndc * gd.Projection[3].w - gd.Projection[3].z) /
+               (gd.Projection[2].z - ndc * gd.Projection[2].w));
 }
 
 vec3 viewToScreen(vec3 viewPos) {
@@ -112,7 +112,10 @@ bool traceRayHZB(vec2 origin_uv, vec3 ray_origin_view, vec3 ray_dir_view,
                 out vec2 hit_uv, out float hit_depth) {
     float baseStep = params.max_trace_distance / float(MAX_STEPS);
     float t = 0.0;
+    // The march starts on level one. A tiny viewport may only have level zero.
+    if (params.hzb_mip_levels < 2u) return false;
     uint mip = 1;
+    ivec2 levelZero = textureSize(hzb_texture, 0);
 
     for (uint step = 0u; step < MAX_STEPS; ++step) {
         float mipScale = float(1u << mip);
@@ -125,17 +128,16 @@ bool traceRayHZB(vec2 origin_uv, vec3 ray_origin_view, vec3 ray_dir_view,
 
         if (sample_uv.x < 0.0 || sample_uv.x > 1.0 ||
             sample_uv.y < 0.0 || sample_uv.y > 1.0) break;
-        if (ray_pos.z > -params.near_plane) continue;
+        if (ray_pos.z > -viewDepth(0.0)) continue;
 
         // Sample HZB at current mip
-        ivec2 mipSize = textureSize(hzb_texture, int(mip));
-        if (mipSize.x == 0 || mipSize.y == 0) break;
+        ivec2 mipSize = max(levelZero >> int(mip), ivec2(1));
 
         vec2 mipCoordF = sample_uv * vec2(mipSize);
         ivec2 mipCoord = clamp(ivec2(mipCoordF), ivec2(0), mipSize - ivec2(1));
 
         float sceneDepthNDC = texelFetch(hzb_texture, mipCoord, int(mip)).r;
-        float sceneDepthLinear = NDCDepthToLinear(sceneDepthNDC, params.near_plane, params.far_plane);
+        float sceneDepthLinear = viewDepth(sceneDepthNDC);
         float rayDepthLinear = -ray_pos.z;
 
         if (rayDepthLinear > sceneDepthLinear) {
@@ -179,9 +181,9 @@ void ssgi_trace() {
 
     // Read depth (full-res)
     float depth_ndc = texelFetch(gbuffer_depth, ivec2(full_res_pos), 0).r;
-    float linear_depth = NDCDepthToLinear(depth_ndc, params.near_plane, params.far_plane);
+    float linear_depth = viewDepth(depth_ndc);
 
-    if (linear_depth < params.near_plane || linear_depth > params.far_plane * 0.999) {
+    if (linear_depth < viewDepth(0.0) || depth_ndc >= 1.0) {
         imageStore(ssgi_output, ivec2(half_res_pos), vec4(0.0));
         return;
     }

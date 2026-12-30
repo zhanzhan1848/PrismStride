@@ -186,8 +186,9 @@ private:
         u32 axis{}, tile_offset{}, tile_count{};
         PairMode pairs{};
         u32 moving_instance{~0u};
+        u32 bound_count{};
     };
-    rhi::ResourceHandle CreateNearestPairs(u32 resolution);
+    rhi::ResourceHandle CreateNearestPairs(u32 resolution, u32 bound_capacity = 0);
     VoxelDispatch UploadVoxelTiles(VoxelizationSlot& slot, const SDFCascade& cascade, SDFVoxelizationInput input);
     struct CascadeBindings {
         std::array<u64, 4> pose{};
@@ -196,6 +197,7 @@ private:
         // Inserted rows can retire after a successful repair. A voxel that loses
         // all three owners repairs its list from the remaining static runs.
         rhi::ResourceHandle nearest_pairs{rhi::handles::INVALID_RESOURCE};
+        u32 bound_capacity{};
         bool pairs_valid{};
         u32 moving_instance{~0u};
         std::vector<u32> moved_mask;

@@ -123,6 +123,8 @@ static float pointToTriangleDistance(
 
 kernel void voxelize_sdf(
     uint3 local_tid [[thread_position_in_grid]],
+    uint3 groups [[threadgroups_per_grid]],
+    uint lane [[thread_index_in_threadgroup]],
 
     // Output: cascade SDF texture (R16_Float)
     texture3d<float, access::write> sdf_output [[texture(0)]],
@@ -143,11 +145,40 @@ kernel void voxelize_sdf(
     device uint* voxel_pairs                      [[buffer(8)]]
 )
 {
+    threadgroup float distances[64];
+    const bool splitMotion = cascade.tile_offset && groups.y == 64u;
     uint3 tid = local_tid;
     const uint axis = cascade.tile_axis;
+    const uint prefix = axis * axis * axis + 1u;
+    const uint volume = cascade.res_x * cascade.res_y * cascade.res_z;
+    // Two rows of groups build world bounds from the same GPU-skinned
+    // positions as the subsequent distance queries. No pose readback.
+    if (cascade.tile_offset && groups.y == 2u) {
+        const uint i = (local_tid.x / 4u * 2u + local_tid.y / 4u) * 64u + lane;
+        const uint entry = prefix + 2u * i;
+        if (entry >= voxel_tiles[0]) return;
+        const float4x4 world = instance_data[voxel_tiles[entry]].world_matrix;
+        const MeshletData mesh = meshlets[voxel_tiles[entry + 1u]];
+        float3 lo(1e30f), hi(-1e30f);
+        for (uint j = 0; j < mesh.vertex_count; ++j) {
+            const uint v = meshlet_vertex_indices[mesh.vertex_offset + j];
+            const float3 p = (world * float4(float3(vertex_positions[v]), 1.0f)).xyz;
+            lo = min(lo, p);
+            hi = max(hi, p);
+        }
+        const float3 pad = 0.000008f * max(float3(1.0f), max(abs(lo), abs(hi)));
+        const uint offset = 6u * (volume + i);
+        for (uint k = 0; k < 3; ++k) {
+            voxel_pairs[offset+k] = as_type<uint>(lo[k] - pad[k]);
+            voxel_pairs[offset+3u+k] = as_type<uint>(hi[k] + pad[k]);
+        }
+        return;
+    }
     if (cascade.tile_offset) {
         const uint cell = voxel_tiles[cascade.tile_offset + local_tid.x / 4u];
-        tid = 4u * uint3(cell % axis, (cell / axis) % axis, cell / (axis * axis)) + (local_tid % 4u);
+        const uint voxel = local_tid.y / 4u;
+        const uint3 offset = splitMotion ? uint3(voxel % 4, voxel / 4 % 4, voxel / 16) : local_tid % 4u;
+        tid = 4u * uint3(cell % axis, (cell / axis) % axis, cell / (axis * axis)) + offset;
     }
     uint3 resolution = uint3(cascade.res_x, cascade.res_y, cascade.res_z);
     if (any(tid >= resolution)) return;
@@ -195,6 +226,7 @@ kernel void voxelize_sdf(
     }
     while (cursor < end) {
         if (cursor == staticStart) {
+            if (splitMotion && lane != 0) break;
             // All cached owners moved. Repair this voxel from only the
             // static suffix. The mover set cannot shrink until a full build.
             movingDist = minDist;
@@ -230,8 +262,18 @@ kernel void voxelize_sdf(
         uint clusterCount = axis ? count : inst.cluster_count;
         float instanceDist = buildPair ? 1e6f : minDist;
 
-        for (uint c = 0; c < clusterCount; ++c) {
+        // Leave the ordered static repair (including ties) to lane zero.
+        const bool share = splitMotion && !buildPair;
+        for (uint c = share ? lane : 0; c < clusterCount; c += share ? 64u : 1u) {
             uint meshletIdx = axis ? voxel_tiles[first + c] : cluster_map[clusterStart + c].globalMeshletIndex;
+            if (share && voxel_tiles[0] > prefix) {
+                const uint offset = 6u * (volume + meshletIdx);
+                const float3 lo = as_type<float3>(uint3(voxel_pairs[offset], voxel_pairs[offset+1], voxel_pairs[offset+2]));
+                const float3 hi = as_type<float3>(uint3(voxel_pairs[offset+3], voxel_pairs[offset+4], voxel_pairs[offset+5]));
+                const float3 delta = max(max(lo - voxelPos, voxelPos - hi), float3(0.0f));
+                if (dot(delta, delta) > instanceDist * instanceDist) continue;
+                meshletIdx = voxel_tiles[prefix + 2u * meshletIdx + 1u];
+            }
 
             MeshletData meshlet = meshlets[meshletIdx];
 
@@ -286,6 +328,12 @@ kernel void voxelize_sdf(
             }
         }
         minDist = min(minDist, instanceDist);
+    }
+    if (splitMotion) {
+        distances[lane] = min(minDist, movingDist);
+        threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
+        if (lane != 0) return;
+        for (uint i = 1; i < 64; ++i) movingDist = min(movingDist, distances[i]);
     }
     if (buildPair) {
         voxel_pairs[base] = as_type<uint>(minDist);

@@ -167,7 +167,7 @@ fn meshlet_distance(meshlet_idx: u32, inst: InstanceData, inst_max_scale: f32,
 }
 
 fn instance_distance(inst_idx: u32, voxel_pos: vec3<f32>, voxel_size: f32, best: f32,
-                     tiled: bool, first: u32, count: u32) -> f32 {
+                     tiled: bool, first: u32, count: u32, start: u32, stride: u32) -> f32 {
     var min_dist = best;
     let inst = instance_data[inst_idx];
 
@@ -182,8 +182,18 @@ fn instance_distance(inst_idx: u32, voxel_pos: vec3<f32>, voxel_size: f32, best:
     let inst_max_scale = max(max(length(inst.world_matrix[0].xyz), length(inst.world_matrix[1].xyz)), length(inst.world_matrix[2].xyz));
 
     if (tiled) {
-        for (var c = 0u; c < count; c++) {
-            min_dist = meshlet_distance(voxel_tiles[first + c], inst, inst_max_scale, voxel_pos, voxel_size, min_dist);
+        for (var c = start; c < count; c += stride) {
+            var id = voxel_tiles[first + c];
+            let prefix = cascade.tiles.x * cascade.tiles.x * cascade.tiles.x + 1u;
+            if (stride == 64u && voxel_tiles[0] > prefix) {
+                let address = 6u * (cascade.params.x * cascade.params.y * cascade.params.z + id);
+                let lo = bitcast<vec3<f32>>(vec3<u32>(voxel_pairs[address],voxel_pairs[address+1u],voxel_pairs[address+2u]));
+                let hi = bitcast<vec3<f32>>(vec3<u32>(voxel_pairs[address+3u],voxel_pairs[address+4u],voxel_pairs[address+5u]));
+                let delta = max(max(lo-voxel_pos, voxel_pos-hi), vec3<f32>(0.0));
+                if (dot(delta, delta) > min_dist * min_dist) { continue; }
+                id = voxel_tiles[prefix + 2u * id + 1u];
+            }
+            min_dist = meshlet_distance(id, inst, inst_max_scale, voxel_pos, voxel_size, min_dist);
         }
     } else {
         for (var c = 0u; c < inst.meta0.w; c++) {
@@ -193,16 +203,48 @@ fn instance_distance(inst_idx: u32, voxel_pos: vec3<f32>, voxel_size: f32, best:
     return min_dist;
 }
 
+var<workgroup> closest_distance: atomic<u32>;
+
 @compute @workgroup_size(4, 4, 4)
-fn voxelize_sdf(@builtin(global_invocation_id) local_tid: vec3<u32>) {
+fn voxelize_sdf(@builtin(global_invocation_id) local_tid: vec3<u32>,
+                @builtin(num_workgroups) groups: vec3<u32>,
+                @builtin(local_invocation_index) lane: u32) {
+    let split_motion = cascade.tiles.y != 0u && groups.y == 64u;
     var tid = local_tid;
     let axis = cascade.tiles.x;
+    // Two rows of groups build world bounds from the same GPU-skinned
+    // positions as the subsequent distance queries. No pose readback.
+    if (cascade.tiles.y != 0u && groups.y == 2u) {
+        let i = (local_tid.x / 4u * 2u + local_tid.y / 4u) * 64u + lane;
+        let entry = axis * axis * axis + 1u + 2u * i;
+        if (entry >= voxel_tiles[0]) { return; }
+        let world = instance_data[voxel_tiles[entry]].world_matrix;
+        let mesh = meshlets[voxel_tiles[entry+1u]];
+        var lo = vec3<f32>(1e30);
+        var hi = -lo;
+        for (var j = 0u; j < mesh.header.z; j++) {
+            let v = 3u * meshlet_vertex_indices[mesh.header.x+j];
+            let p = (world * vec4<f32>(vertex_positions[v], vertex_positions[v+1u], vertex_positions[v+2u], 1.0)).xyz;
+            lo = min(lo, p);
+            hi = max(hi, p);
+        }
+        let pad = 0.000008 * max(vec3<f32>(1.0), max(abs(lo), abs(hi)));
+        let offset = 6u * (cascade.params.x * cascade.params.y * cascade.params.z + i);
+        for (var k = 0u; k < 3u; k++) {
+            voxel_pairs[offset+k] = bitcast<u32>(lo[k]-pad[k]);
+            voxel_pairs[offset+3u+k] = bitcast<u32>(hi[k]+pad[k]);
+        }
+        return;
+    }
     if (cascade.tiles.y != 0u) {
         let cell = voxel_tiles[cascade.tiles.y + local_tid.x / 4u];
-        tid = 4u * vec3<u32>(cell % axis, (cell / axis) % axis, cell / (axis * axis)) + local_tid % 4u;
+        let voxel = local_tid.y / 4u;
+        let offset = select(local_tid % 4u, vec3<u32>(voxel % 4u, voxel / 4u % 4u, voxel / 16u), split_motion);
+        tid = 4u * vec3<u32>(cell % axis, (cell / axis) % axis, cell / (axis * axis)) + offset;
     }
     let resolution = cascade.params.xyz;
-    if (any(tid >= resolution)) { return; }
+    // Partial edge groups must reach the same barriers as their neighbours.
+    let in_bounds = all(tid < resolution);
 
     let origin = cascade.origin.xyz;
     let voxel_size = cascade.origin.w;
@@ -217,9 +259,10 @@ fn voxelize_sdf(@builtin(global_invocation_id) local_tid: vec3<u32>) {
     // Keep the full walk separate so its inner loop still uses a direct
     // cluster-map load on MoltenVK.
     if (axis == 0u) {
+        if (!in_bounds) { return; }
         for (var i = 0u; i < num_instances; i++) {
             if (min_dist <= 0.0) { break; }
-            min_dist = instance_distance(i, voxel_pos, voxel_size, min_dist, false, 0u, 0u);
+            min_dist = instance_distance(i, voxel_pos, voxel_size, min_dist, false, 0u, 0u, 0u, 1u);
         }
     } else {
         let tile = tid / 4u;
@@ -235,7 +278,9 @@ fn voxelize_sdf(@builtin(global_invocation_id) local_tid: vec3<u32>) {
         var winner = 0xffffffffu;
         var runner_up = 0xffffffffu;
         var third = 0xffffffffu;
-        if (cascade.tiles.z == 2u) {
+        if (!in_bounds) {
+            end = cursor;
+        } else if (cascade.tiles.z == 2u) {
             // Remove the moving instance's old contribution, even for an empty tile.
             let other = select(0u, 1u, voxel_pairs[base + 3u] == cascade.tiles.w);
             min_dist = bitcast<f32>(voxel_pairs[base + other]);
@@ -255,6 +300,7 @@ fn voxelize_sdf(@builtin(global_invocation_id) local_tid: vec3<u32>) {
         }
         while (cursor < end) {
             if (cursor == static_start) {
+                if (split_motion && lane != 0u) { break; }
                 // All cached owners moved. Repair this voxel from only the
                 // static suffix. The mover set cannot shrink until a full build.
                 moving_dist = min_dist;
@@ -265,7 +311,10 @@ fn voxelize_sdf(@builtin(global_invocation_id) local_tid: vec3<u32>) {
             let i = voxel_tiles[cursor];
             let count = voxel_tiles[cursor + 1u];
             let best = select(min_dist, 1.0e6, build_pair);
-            let dist = instance_distance(i, voxel_pos, voxel_size, best, true, cursor + 2u, count);
+            // Lane zero alone repairs the ordered list of static owners.
+            let share = split_motion && !build_pair;
+            let dist = instance_distance(i, voxel_pos, voxel_size, best, true, cursor + 2u, count,
+                                         select(0u, lane, share), select(1u, 64u, share));
             // Each instance contributes one run. Ties must survive removal of the winner.
             if (build_pair && dist < third_dist) {
                 third_dist = max(second_dist, dist);
@@ -280,7 +329,19 @@ fn voxelize_sdf(@builtin(global_invocation_id) local_tid: vec3<u32>) {
             min_dist = min(min_dist, dist);
             cursor += count + 2u;
         }
-        if (build_pair) {
+        if (split_motion) {
+            // Distances are lengths. Their nonnegative float bits sort as u32.
+            // A scalar also avoids emitting ArrayStride on Vulkan Workgroup memory.
+            let bits = bitcast<u32>(min(min_dist, moving_dist));
+            if (lane == 0u) { atomicStore(&closest_distance, bits); }
+            workgroupBarrier();
+            atomicMin(&closest_distance, bits);
+            workgroupBarrier();
+            storageBarrier();
+            if (lane != 0u) { return; }
+            moving_dist = bitcast<f32>(atomicLoad(&closest_distance));
+        }
+        if (build_pair && in_bounds) {
             voxel_pairs[base] = bitcast<u32>(min_dist);
             voxel_pairs[base + 1u] = bitcast<u32>(second_dist);
             voxel_pairs[base + 2u] = bitcast<u32>(third_dist);
@@ -291,5 +352,5 @@ fn voxelize_sdf(@builtin(global_invocation_id) local_tid: vec3<u32>) {
         min_dist = min(min_dist, moving_dist);
     }
 
-    textureStore(sdf_output, vec3<i32>(tid), vec4<f32>(min_dist, 0.0, 0.0, 0.0));
+    if (in_bounds) { textureStore(sdf_output, vec3<i32>(tid), vec4<f32>(min_dist, 0.0, 0.0, 0.0)); }
 }

@@ -929,7 +929,7 @@ enum class StaticSource : u32 { None, Scan, Cached };
 
 static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxelizationInput& input,
                                         std::span<const InstanceData> previous, u32 moving, std::span<const u32> movedMask,
-                                        u32& tileOffset, u32& tileCount,
+                                        u32& tileOffset, u32& tileCount, u32 boundCapacity,
                                         std::span<const math::v4> changedSpheres, u32 pairDomain,
                                         sdf_motion::StaticRuns& cache, StaticSource& staticSource) {
     constexpr u32 maxWords = 4u * 1024 * 1024; // Fall back to the full walk, never truncate.
@@ -1029,7 +1029,11 @@ static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxe
         size += tileCount + static_cast<u32>(movedMask.size());
         if (size > maxWords) return {};
     }
-    const auto appendInstance = [&](u32 i) {
+    // For a large mover the bind-pose spheres cover the whole animated
+    // character. Reference the current posed meshlet bounds across all tiles.
+    std::vector<u32> bounds;
+    const auto appendInstance = [&](u32 i, bool movingOwner) {
+        u32 last = ~0u;
         const auto append = [&](Tile& tile, u32 id) {
             if (tileCount && !tile.dirty) return true;
             if (tile.instance != i) {
@@ -1040,7 +1044,16 @@ static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxe
                 size += 2;
             }
             if (++size > maxWords) return false;
-            tile.words.push_back(id);
+            if (movingOwner && boundCapacity) {
+                if (id != last) {
+                    if (size + 2 > maxWords || bounds.size() / 2 >= boundCapacity) return false;
+                    bounds.push_back(i);
+                    bounds.push_back(id);
+                    size += 2;
+                    last = id;
+                }
+                tile.words.push_back(static_cast<u32>(bounds.size() / 2 - 1));
+            } else tile.words.push_back(id);
             ++tile.words[tile.count_index];
             return true;
         };
@@ -1051,7 +1064,7 @@ static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxe
         // contributors need the static suffix to find a replacement.
         const auto moved = [&](u32 i) { return movedMask[i / 32] & (1u << (i % 32)); };
         for (u32 i = 0; i < input.instances.size(); ++i)
-            if (moved(i) && !appendInstance(i)) return {};
+            if (moved(i) && !appendInstance(i, true)) return {};
         for (auto& tile : tiles) tile.moving_words = static_cast<u32>(tile.words.size());
         if (sdf_motion::NeedsStaticRuns(movedMask, pairDomain)) {
             const u32 cells = static_cast<u32>(tiles.size());
@@ -1064,7 +1077,7 @@ static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxe
                 staticSource = StaticSource::Scan;
                 const u32 before = size;
                 for (u32 i = 0; i < input.instances.size(); ++i)
-                    if (!moved(i) && !appendInstance(i)) return {};
+                    if (!moved(i) && !appendInstance(i, false)) return {};
                 cache.Reset(movedMask, cells, size - before);
                 for (u32 i = 0; i < cells; ++i) {
                     const auto& tile = tiles[i];
@@ -1076,10 +1089,11 @@ static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxe
     } else {
         const auto end = single ? moving + 1 : input.instances.size();
         for (u32 i = single ? moving : 0; i < end; ++i)
-            if (!appendInstance(i)) return {};
+            if (!appendInstance(i, single)) return {};
     }
     std::vector<u32> table(tiles.size() + 1);
     table.reserve(size);
+    table.insert(table.end(), bounds.begin(), bounds.end());
     for (size_t i = 0; i < tiles.size(); ++i) {
         table[i] = static_cast<u32>(table.size());
         if (multi && tiles[i].dirty) table.push_back(table[i] + 1 + tiles[i].moving_words);
@@ -1099,7 +1113,7 @@ static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxe
     return table;
 }
 
-rhi::ResourceHandle GlobalSDF::CreateNearestPairs(u32 resolution) {
+rhi::ResourceHandle GlobalSDF::CreateNearestPairs(u32 resolution, u32 bound_capacity) {
     rhi::BufferDesc desc{};
     desc.name = "GlobalSDF.NearestPairs";
     desc.type = rhi::BufferType::Structured;
@@ -1107,7 +1121,7 @@ rhi::ResourceHandle GlobalSDF::CreateNearestPairs(u32 resolution) {
     desc.bindFlags = u32(rhi::BufferUsageFlags::Storage);
     // Three (distance, owner) pairs keep one static contributor when two
     // coincident surfaces move together. Preserve full float and ID precision.
-    desc.size = u64(resolution) * resolution * resolution * 6 * sizeof(u32);
+    desc.size = (u64(resolution) * resolution * resolution + bound_capacity) * 6 * sizeof(u32);
     return device_->CreateBuffer(desc);
 }
 
@@ -1176,18 +1190,33 @@ GlobalSDF::VoxelDispatch GlobalSDF::UploadVoxelTiles(VoxelizationSlot& slot, con
                 for (u32 i = range.first; i < range.first + range.count; ++i) mark(i);
         }
     }
+    const char* option = std::getenv("PRIMAL_SDF_PARALLEL_MOTION");
+    const bool parallel = option && std::strcmp(option, "1") == 0 && cascade.resolution % 4 == 0;
+    // Only the moving prefix uses the bound scratch. A small insertion
+    // need not disable it for the entire lifetime of the new layout.
+    size_t required = input.cluster_meshlets.size();
+    if (parallel && required > bindings.bound_capacity && !mask.empty() && TrackVoxelLayout() &&
+        (!previous.empty() || !changedSpheres.empty())) {
+        required = 0;
+        for (u32 i = 0; i < input.instances.size(); ++i)
+            if (mask[i / 32] & (1u << (i % 32))) required += input.instances[i].cluster_count;
+    }
+    const u32 capacity = parallel && required <= bindings.bound_capacity ? bindings.bound_capacity : 0;
     StaticSource staticSource{};
     const auto table = BuildVoxelTiles(cascade, input, previous, dispatch.moving_instance, mask,
-                                       dispatch.tile_offset, dispatch.tile_count, changedSpheres,
+                                       dispatch.tile_offset, dispatch.tile_count, capacity, changedSpheres,
                                        bindings.pair_domain, bindings.static_runs, staticSource);
     if (table.empty()) return {};
     if (!changedSpheres.empty() && std::getenv("PRIMAL_PRESENT_DIAG"))
         PRIMAL_LOG_STREAM(Info, "Render") << "[SDF_REBIND] cascade=" << cascade.cascade_index
             << " before=" << owners.size() << " after=" << input.instances.size()
             << " spheres=" << changedSpheres.size() << " tiles=" << dispatch.tile_count;
+    dispatch.bound_count = (table.front() - dispatch.axis * dispatch.axis * dispatch.axis - 1) / 2;
     if (!dispatch.tile_count && input.track_motion) {
-        if (bindings.nearest_pairs == rhi::handles::INVALID_RESOURCE)
-            bindings.nearest_pairs = CreateNearestPairs(cascade.resolution);
+        if (bindings.nearest_pairs == rhi::handles::INVALID_RESOURCE) {
+            bindings.bound_capacity = parallel ? static_cast<u32>(input.cluster_meshlets.size()) : 0;
+            bindings.nearest_pairs = CreateNearestPairs(cascade.resolution, bindings.bound_capacity);
+        }
         if (bindings.nearest_pairs != rhi::handles::INVALID_RESOURCE) dispatch.pairs = PairMode::Build;
         dispatch.moving_instance = ~0u;
     } else if (dispatch.tile_count && dispatch.moving_instance != ~0u) {
@@ -1392,7 +1421,20 @@ void GlobalSDF::DispatchVoxelization(rhi::RHICommandBuffer* cmd, u32 cascade_ind
     cmd->BindDescriptorSets(rhi::PipelineBindPoint::Compute, vox_layout_, 0, 1, sets, 0, nullptr);
 
     const u32 axis = (cascade.resolution + 3) / 4;
-    if (dispatch.tile_count) cmd->Dispatch(dispatch.tile_count, 1, 1);
+    // A small moving footprint can still contain thousands of triangles at
+    // each voxel. Share one voxel per group only for cached motion updates.
+    const char* split = std::getenv("PRIMAL_SDF_PARALLEL_MOTION");
+    const bool splitMotion = (dispatch.pairs == PairMode::Reuse || dispatch.pairs == PairMode::Multi) &&
+                             cascade.resolution % 4 == 0 && split && std::strcmp(split, "1") == 0;
+    if (dispatch.bound_count) {
+        cmd->Dispatch((dispatch.bound_count + 127u) / 128u, 2, 1);
+        cmd->MemoryBarrier(rhi::PipelineStage::ComputeShader, rhi::PipelineStage::ComputeShader,
+                           rhi::AccessFlag::ShaderWrite, rhi::AccessFlag::ShaderRead);
+    }
+    if (splitMotion && std::getenv("PRIMAL_PRESENT_DIAG"))
+        PRIMAL_LOG_STREAM(Info, "Render") << "[GlobalSDF] cascade=" << cascade_index
+            << " parallel_voxels=" << 64u * dispatch.tile_count << " bounds=" << dispatch.bound_count;
+    if (dispatch.tile_count) cmd->Dispatch(dispatch.tile_count, splitMotion ? 64u : 1u, 1);
     else cmd->Dispatch(axis, axis, axis);
 
     // Record the dispatch for this cascade and mark it satisfied until the

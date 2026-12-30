@@ -51,6 +51,8 @@ def compare(out):
     # Two grid crossings rebuild only cascade 0. Each resets that cascade
     # to single-mover reuse, while cascades 1 and 2 retain both movers.
     groups = [row for row in log.splitlines() if 'motion_groups=' in row]
+    if os.getenv('PRIMAL_SDF_PARALLEL_MOTION') == '1':
+        assert log.count('parallel_voxels=') == len(groups)
     for level, expected in enumerate(('SMMSS', 'SMMMMMM', 'SMMMMMM')):
         modes = ''.join('M' if 'multi=true' in row else 'S' if 'reuse=true' in row else '?'
                         for row in groups if f'cascade={level} ' in row)

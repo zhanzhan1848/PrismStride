@@ -751,6 +751,7 @@ private:
     u32 AppendEditorMaterial(u32 albedo, u32 normal, u32 orm, std::shared_ptr<const WorldSurfaceMaterial> surface,
                              u32 flags);
     u32 editor_material_count_{ 1 };   // 记录 0 = 白模默认，注册材质从 1 开始
+    bool editor_alpha_clip_{}; // Legacy albedo cutoff is independent of the surface mask.
     std::vector<u32> editor_material_words_;
     std::vector<std::shared_ptr<const WorldSurfaceMaterial>> editor_surfaces_{1};
     rhi::ResourceHandle editor_material_buffer_{rhi::handles::INVALID_RESOURCE};
@@ -801,8 +802,12 @@ private:
     rhi::ShaderHandle shaded_vs_{rhi::handles::INVALID_SHADER};
     rhi::ShaderHandle shaded_fs_{rhi::handles::INVALID_SHADER};
     rhi::ShaderHandle shaded_surface_fs_{rhi::handles::INVALID_SHADER};
+    rhi::ShaderHandle opaque_fs_{rhi::handles::INVALID_SHADER};
+    rhi::ShaderHandle opaque_surface_fs_{rhi::handles::INVALID_SHADER};
     rhi::PipelineHandle shaded_pipeline_{rhi::handles::INVALID_PIPELINE};
     rhi::PipelineHandle shaded_surface_pipeline_{rhi::handles::INVALID_PIPELINE};
+    rhi::PipelineHandle opaque_pipeline_{rhi::handles::INVALID_PIPELINE};
+    rhi::PipelineHandle opaque_surface_pipeline_{rhi::handles::INVALID_PIPELINE};
     rhi::RenderPassDesc surface_base_pass_{};
     rhi::GraphicsPipelineDesc surface_base_pipeline_{};
     rhi::ResourceHandle world_surface_table_{rhi::handles::INVALID_RESOURCE}, surface_emission_{rhi::handles::INVALID_RESOURCE};

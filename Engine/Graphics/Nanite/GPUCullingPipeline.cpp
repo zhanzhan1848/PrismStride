@@ -14,6 +14,7 @@
 #include "../Utils/ShaderRegistry.h"
 #include <iostream>
 #include <fstream>
+#include <filesystem>
 #include <sstream>
 #include <cmath>
 #include <cstdlib>
@@ -40,7 +41,7 @@ namespace {
     //           via ShaderRegistry. No null terminator (VulkanShader rejects if
     //           size % 4 != 0 — padding bytes would break the SPIR-V parser).
     utl::vector<u8> LoadShaderBytecode(const char* shaderName, const char* entryPoint,
-                                       rhi::RHIPlatform platform) {
+                                       rhi::RHIPlatform platform, bool optional = false) {
 #ifdef __EMSCRIPTEN__
         if (platform == rhi::RHIPlatform::Dawn) {
             const std::string fullName = std::string("Nanite/") + shaderName;
@@ -67,13 +68,18 @@ namespace {
         } else {
             relative = std::string("EngineTest/shaders/") + shaderName + ".metal";
         }
-        std::string path = utils::ShaderRegistry::ResolveShaderPath(relative);
+        // An optional Player module must come from the requested deployment.
+        // In particular, never borrow a stale 256-wide module from the CWD.
+        const char* root = optional ? std::getenv("PRIMAL_SHADER_ROOT") : nullptr;
+        std::string path = root && *root ? (std::filesystem::path(root) / relative).string()
+                                         : utils::ShaderRegistry::ResolveShaderPath(relative);
         std::ifstream file(path, std::ios::binary | std::ios::ate);
         if (!file.is_open() && platform == rhi::RHIPlatform::Metal) {
             path = utils::ShaderRegistry::ResolveShaderPath(std::string("shaders/") + shaderName + ".metal");
             file.open(path, std::ios::binary | std::ios::ate);
         }
         if (!file.is_open()) {
+            if (optional) return {};
             PRIMAL_LOG_STREAM(Error, "Render") << "[GPUCullingPipeline] Failed to load " << path
                                               << " (entry: " << entryPoint << ")" << std::endl;
             return {};
@@ -134,7 +140,8 @@ bool GPUCullingPipeline::Initialize(rhi::RHIDeviceBase* device, const CullingCon
     
     initialized_ = true;
     if (stable_compaction_) {
-        PRIMAL_LOG_STREAM(Info, "Render") << "[P1Compaction] entry=stage6_compact_stable group=64 capacity="
+        PRIMAL_LOG_STREAM(Info, "Render") << "[P1Compaction] entry=stage6_compact_stable group="
+                                         << compaction_group_size_ << " capacity="
                                          << allocated_clusters_ << std::endl;
     }
     if(device_->GetPlatform()==rhi::RHIPlatform::Vulkan)
@@ -228,6 +235,45 @@ bool GPUCullingPipeline::CreatePipelines() {
         return false;
     }
 
+    // Each module contains all stages. If the optional module fails to
+    // initialize, discard every stage before retrying the baseline module.
+    const auto& limits = device_->GetDeviceInfo();
+    if (stable_compaction_ && platform == rhi::RHIPlatform::Vulkan &&
+        limits.maxComputeWorkGroupSizeX >= 256 && limits.maxComputeWorkGroupInvocations >= 256) {
+        if (CreateCullingStages(true)) return true;
+        DestroyCullingStages();
+    }
+    return CreateCullingStages(false);
+}
+
+void GPUCullingPipeline::DestroyCullingStages() {
+    // Stage 0-7 compute pipelines. CreatePipelines() recreates them on re-init.
+    auto destroyPipe = [this](rhi::PipelineHandle& p) {
+        if (p != rhi::handles::INVALID_PIPELINE) {
+            device_->DestroyPipeline(p);
+            p = rhi::handles::INVALID_PIPELINE;
+        }
+    };
+    destroyPipe(reset_buffers_pipeline_);
+    destroyPipe(frustum_culling_pipeline_);
+    destroyPipe(distance_culling_pipeline_);
+    destroyPipe(lod_selection_pipeline_);
+    destroyPipe(cluster_expansion_pipeline_);
+    destroyPipe(occlusion_culling_pipeline_);
+    destroyPipe(compaction_pipeline_);
+    destroyPipe(indirect_command_pipeline_);
+    for (auto& shader : stage_shaders_) {
+        if (shader != rhi::handles::INVALID_SHADER) {
+            device_->DestroyShader(shader);
+            shader = rhi::handles::INVALID_SHADER;
+        }
+    }
+}
+
+bool GPUCullingPipeline::CreateCullingStages(bool wide) {
+    const auto platform = device_->GetPlatform();
+    const bool exact = ExactNaniteComputeViews(platform);
+    compaction_group_size_ = wide ? 256u : 64u;
     // Stage 0 does not initialize the indirect command written by Stage 7.
     // D3D12 exact-view validation also checks the two dormant shader entries.
     struct Stage {
@@ -250,10 +296,11 @@ bool GPUCullingPipeline::CreatePipelines() {
     utl::vector<u8> code;
     for (u32 i = 0; i < std::size(stages); ++i) {
         if (!exact && (i == 2 || i == 3)) continue;
-        const bool optional = !exact && i == 5; // checked before any HZB dispatch
+        const bool optional = !wide && !exact && i == 5; // checked before any HZB dispatch
         const auto& stage = stages[i];
         if (code.empty() || platform == rhi::RHIPlatform::D3D12)
-            code = LoadShaderBytecode("GPUCullingPipeline", stage.entry, platform);
+            code = LoadShaderBytecode(wide ? "GPUCullingPipeline256" : "GPUCullingPipeline",
+                                      stage.entry, platform, wide);
         if (code.empty()) {
             if (optional) continue;
             return false;
@@ -262,16 +309,24 @@ bool GPUCullingPipeline::CreatePipelines() {
         shader = device_->CreateShader(code.data(), code.size(), rhi::ShaderStage::Compute, stage.entry);
         if (shader == rhi::handles::INVALID_SHADER) {
             if (optional) continue;
+            if (wide) {
+                PRIMAL_LOG_STREAM(Warn, "Render") << "[GPUCulling] Retrying 64-wide shader after " << stage.entry;
+                return false;
+            }
             PRIMAL_LOG_STREAM(Error, "Render") << "[GPUCulling] Failed to create shader " << stage.entry;
             return false;
         }
         rhi::ComputePipelineDesc desc{};
         desc.layout = culling_pipeline_layout_;
         desc.computeShader = shader;
-        desc.threadGroupSize = {64, 1, 1};
+        desc.threadGroupSize = {i == 6 ? compaction_group_size_ : 64u, 1, 1};
         stage.pipeline = device_->CreateComputePipeline(desc);
         if (stage.pipeline == rhi::handles::INVALID_PIPELINE) {
             if (optional) continue;
+            if (wide) {
+                PRIMAL_LOG_STREAM(Warn, "Render") << "[GPUCulling] Retrying 64-wide pipeline after " << stage.entry;
+                return false;
+            }
             PRIMAL_LOG_STREAM(Error, "Render") << "[GPUCulling] Failed to create pipeline " << stage.entry;
             return false;
         }
@@ -530,27 +585,7 @@ void GPUCullingPipeline::Shutdown() {
         device_->DestroyBuffer(placeholder_meshlet_buffer_);
         placeholder_meshlet_buffer_ = rhi::handles::INVALID_RESOURCE;
     }
-    // Stage 0-7 compute pipelines. CreatePipelines() recreates them on re-init.
-    auto destroyPipe = [this](rhi::PipelineHandle& p) {
-        if (p != rhi::handles::INVALID_PIPELINE) {
-            device_->DestroyPipeline(p);
-            p = rhi::handles::INVALID_PIPELINE;
-        }
-    };
-    destroyPipe(reset_buffers_pipeline_);
-    destroyPipe(frustum_culling_pipeline_);
-    destroyPipe(distance_culling_pipeline_);
-    destroyPipe(lod_selection_pipeline_);
-    destroyPipe(cluster_expansion_pipeline_);
-    destroyPipe(occlusion_culling_pipeline_);
-    destroyPipe(compaction_pipeline_);
-    destroyPipe(indirect_command_pipeline_);
-    for (auto& shader : stage_shaders_) {
-        if (shader != rhi::handles::INVALID_SHADER) {
-            device_->DestroyShader(shader);
-            shader = rhi::handles::INVALID_SHADER;
-        }
-    }
+    DestroyCullingStages();
     if (culling_descriptor_layout_ != rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
         device_->DestroyDescriptorSetLayout(culling_descriptor_layout_);
         culling_descriptor_layout_ = rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT;

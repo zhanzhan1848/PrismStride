@@ -30,6 +30,8 @@ using namespace primal::graphics::rhi;
 
 namespace {
 constexpr u32 kGroupSize = 64;
+u32 scanWidth = kGroupSize;
+bool playerModule = false;
 constexpr u32 kCanary = 0xC0FFEE11u;
 constexpr u32 kInputCanary = 0xA55A1234u;
 constexpr u32 kListCanary = 0xD15EA5E0u;
@@ -151,7 +153,8 @@ struct Fixture {
         ComputePipelineDesc desc{};
         desc.layout = pipelineLayout;
         desc.computeShader = shader;
-        desc.threadGroupSize = {kGroupSize, 1, 1};
+        const bool scan = std::strcmp(entrypoint, "stage6_compact_stable") == 0;
+        desc.threadGroupSize = {scan ? scanWidth : kGroupSize, 1, 1};
         auto pipeline = device->CreateComputePipeline(desc);
         check(pipeline != handles::INVALID_PIPELINE, "create compute pipeline");
         pipelines.push_back(pipeline);
@@ -262,7 +265,47 @@ void runCase(RHIDeviceBase* device, const void* shader, size_t shaderSize, u32 c
     checkCommand(command, static_cast<u32>(expected.size()));
     std::cout << "[STABLE_CLUSTER_COMPACTION] platform=" << (device->GetPlatform() == RHIPlatform::Vulkan ? "Vulkan" : "Metal")
               << " capacity=" << capacity << " rows=" << submittedRows << " visible=" << visibleCount
-              << " group_size=" << kGroupSize << " order=stable guards=ok indirect=ok\n";
+              << " group_size=" << scanWidth << " order=stable guards=ok indirect=ok\n";
+}
+
+// Exercise segment prefix sums across slices and whole-draw fallbacks.
+void runOrdered(RHIDeviceBase* device, const void* shader, size_t size, u32 pieces) {
+    constexpr u32 capacity = 1025;
+    CullingUniforms u{};
+    u.clusterCount = capacity;
+    u.packedBatch = 2;
+    u.globalClusterBase = 100000;
+    std::vector<Row> rows(capacity);
+    std::vector<u32> expected;
+    // One in three rows is visible. Two segments fit, seven overflow, zero
+    // means the meshlet header could not certify the ordered draw.
+    const bool split = pieces == 2;
+    for (u32 i = 0; i < capacity; i += 3) {
+        rows[i].visible = 1;
+        rows[i].clusterId = i;
+        rows[i].scratch[2] = pieces;
+        expected.push_back(u.globalClusterBase + i);
+        if (split) expected.push_back((u.globalClusterBase + i) | (1u << 24));
+    }
+    std::vector<u32> list(capacity + 1, kListCanary);
+    u32 visible = kCanary;
+    std::array<u32, 6> command;
+    command.fill(kCommandCanary);
+    Fixture f(device);
+    const auto buffers = f.bind({
+        {2, &u, sizeof(u)}, {4, rows.data(), rows.size() * sizeof(Row)}, {5, &visible, sizeof(visible)},
+        {6, list.data(), list.size() * sizeof(u32)}, {7, command.data(), sizeof(command)},
+        {9, &capacity, sizeof(capacity)},
+    });
+    f.dispatchAndRead(shader, size, {"stage6_compact_stable", "stage7_build_indirect_commands"}, {
+        {buffers[5], &visible, sizeof(visible)}, {buffers[6], list.data(), list.size() * sizeof(u32)},
+        {buffers[7], command.data(), sizeof(command)},
+    });
+    check(visible == (capacity + 2) / 3 && command[0] == (split ? 63u : 384u) &&
+          command[1] == expected.size() && command[2] == 0 && command[3] == 0 &&
+          command[4] == kCommandCanary && command[5] == kCommandCanary, "ordered command mismatch");
+    check(std::equal(expected.begin(), expected.end(), list.begin()) &&
+          list[expected.size()] == kListCanary && list.back() == kListCanary, "ordered output mismatch");
 }
 
 namespace nanite = primal::graphics::nanite;
@@ -594,6 +637,20 @@ void runExpansion(RHIDeviceBase* device, const void* shader, size_t size, bool f
     sides.forcePassAll = 1;
     dispatchExpansion(device, shader, size, sides, instances, visibility, meshlets, map);
 
+    if (playerModule) {
+        // w=-z. Cull only a strictly rear, verified sphere. Retain a
+        // tangent, a crossing sphere and an unverified rear sphere.
+        sides.forcePassAll = 0;
+        for (u32 i = 0; i < 4; ++i) meshlets[i].center[0] = 0.f;
+        meshlets[0].center[2] = 1.f;
+        meshlets[1].center[2] = 0.5f;
+        meshlets[2].center[2] = 0.25f;
+        meshlets[3].center[2] = 1.f;
+        dispatchExpansion(device, shader, size, sides, instances, visibility, meshlets, map, {0});
+        sides.forcePassAll = 1;
+        dispatchExpansion(device, shader, size, sides, instances, visibility, meshlets, map);
+    }
+
     // Rounding a large world translation before subtracting the eye moves
     // the center outside the viewport, but x=0.2532 still rasterizes inside.
     sides.forcePassAll = 0;
@@ -638,6 +695,12 @@ void run(RHIPlatform platform, bool expand) {
 #if defined(STABLE_COMPACTION_VULKAN)
         const char* overridePath = std::getenv("STABLE_COMPACTION_VULKAN_SPV");
         bytes = readFile(overridePath ? overridePath : STABLE_COMPACTION_VULKAN_SPV);
+        if (const char* width = std::getenv("STABLE_COMPACTION_VULKAN_GROUP")) {
+            check(overridePath && (!std::strcmp(width, "256") || !std::strcmp(width, "64")),
+                  "Player group override requires an explicit module and 64 or 256");
+            scanWidth = !std::strcmp(width, "256") ? 256 : 64;
+            playerModule = true;
+        }
 #else
         throw std::runtime_error("Vulkan backend is not built");
 #endif
@@ -654,6 +717,11 @@ void run(RHIPlatform platform, bool expand) {
     desc.enableDebug = true;
     const std::unique_ptr<RHIDeviceBase, decltype(&DestroyRHIDevice)> device(CreateRHIDevice(desc), DestroyRHIDevice);
     check(device != nullptr, "create RHI device");
+    if (scanWidth > kGroupSize) {
+        const auto& limits = device->GetDeviceInfo();
+        check(limits.maxComputeWorkGroupSizeX >= scanWidth && limits.maxComputeWorkGroupInvocations >= scanWidth,
+              "device cannot run the wide Player module");
+    }
     if (expand) {
         runLargeExpansion(device.get(), bytes.data(), bytes.size());
         runExpansionBoundaries(device.get(), bytes.data(), bytes.size());
@@ -664,6 +732,12 @@ void run(RHIPlatform platform, bool expand) {
     } else {
         for (u32 capacity : kCapacities)
             runCase(device.get(), bytes.data(), bytes.size(), capacity);
+        if (playerModule) {
+            for (u32 capacity : {255u, 256u, 257u, 100000u})
+                runCase(device.get(), bytes.data(), bytes.size(), capacity);
+            for (u32 pieces : {2u, 7u, 0u})
+                runOrdered(device.get(), bytes.data(), bytes.size(), pieces);
+        }
     }
 }
 } // namespace

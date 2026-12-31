@@ -429,6 +429,12 @@ if(APPLE)
 endif()
 add_test(NAME TestNaniteStreamingManager COMMAND TestNaniteStreamingManager)
 
+add_executable(UnitNaniteCullingPolicy Graphics/TestNaniteCullingPolicy.cpp)
+target_include_directories(UnitNaniteCullingPolicy PRIVATE
+    ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
+target_link_libraries(UnitNaniteCullingPolicy PRIVATE Engine)
+add_test(NAME UnitNaniteCullingPolicy COMMAND UnitNaniteCullingPolicy)
+
 add_executable(UnitMemoryPressure Graphics/TestMemoryPressure.cpp)
 target_include_directories(UnitMemoryPressure PRIVATE ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
 add_test(NAME UnitMemoryPressure COMMAND UnitMemoryPressure)

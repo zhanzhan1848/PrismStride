@@ -490,6 +490,8 @@ void VulkanDevice::queryDeviceInfo(DeviceInfo& info) {
         info.maxVertexAttributes = props.limits.maxVertexInputAttributes;
         info.maxSamplerStates = props.limits.maxPerStageDescriptorSamplers;
         info.maxConstantBufferSize = props.limits.maxUniformBufferRange;
+        info.maxComputeWorkGroupSizeX = props.limits.maxComputeWorkGroupSize[0];
+        info.maxComputeWorkGroupInvocations = props.limits.maxComputeWorkGroupInvocations;
         timestampPeriodNs_ = props.limits.timestampPeriod;
         // P4c-F6: SetComputeBytes 回退阈值
         maxPushConstantsSize_ = props.limits.maxPushConstantsSize;

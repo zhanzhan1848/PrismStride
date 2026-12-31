@@ -357,7 +357,7 @@ void GPUDrivenDrawPipeline::DestroyPipelineResources() {
 
     // The solid, wireframe and WorldSurface PSOs share a single draw layout.
     // DestroyPipeline also unregisters shader dependencies on Vulkan and Metal.
-    for (auto* pipeline : {&shaded_surface_pipeline_, &shaded_pipeline_,
+    for (auto* pipeline : {&opaque_surface_pipeline_, &opaque_pipeline_, &shaded_surface_pipeline_, &shaded_pipeline_,
                            &surface_pipeline_, &draw_pipeline_wireframe_, &draw_pipeline_,
                            &visibility_mask_pipeline_, &visibility_pipeline_, &binning_pipeline_, &resolve_pipeline_}) {
         if (*pipeline != handles::INVALID_PIPELINE) device_->DestroyPipeline(*pipeline);
@@ -374,7 +374,7 @@ void GPUDrivenDrawPipeline::DestroyPipelineResources() {
         *layout = handles::INVALID_DESCRIPTOR_SET_LAYOUT;
     }
     for (auto* shader : {&surface_base_pipeline_.vertexShader, &surface_base_pipeline_.pixelShader,
-                         &shaded_vs_, &shaded_fs_, &shaded_surface_fs_,
+                         &shaded_vs_, &shaded_fs_, &shaded_surface_fs_, &opaque_fs_, &opaque_surface_fs_,
                          &surface_fs_, &visibility_vs_, &visibility_fs_, &visibility_mask_vs_, &visibility_mask_fs_,
                          &binning_shader_, &resolve_shader_}) {
         if (*shader != handles::INVALID_SHADER) device_->DestroyShader(*shader);
@@ -426,6 +426,7 @@ void GPUDrivenDrawPipeline::Shutdown() {
     content_material_textures_.clear();
     editor_surfaces_.assign(1, nullptr);
     editor_material_words_.clear();
+    editor_alpha_clip_ = false;
     editor_next_texture_layer_.fill(1);
     editor_material_count_ = 1;
     editor_array_layers_.fill(32);
@@ -874,6 +875,7 @@ bool GPUDrivenDrawPipeline::BeginWorldMaterials(const std::array<u32, 3>& counts
     content_material_textures_.clear();
     editor_surfaces_.assign(1, nullptr);
     editor_material_words_.resize(12); // row zero is the same in every SSBO
+    editor_alpha_clip_ = false;
     editor_material_count_ = 1;
     ++editor_material_revision_;
     editor_next_texture_layer_.fill(1);
@@ -1205,6 +1207,7 @@ u32 GPUDrivenDrawPipeline::AppendEditorMaterial(u32 albedo, u32 normal, u32 orm,
     editor_material_buffer_ = global_material_data_buffer_ = replacement;
     ++editor_material_revision_;
     editor_material_words_.insert(editor_material_words_.end(),std::begin(words),std::end(words));
+    editor_alpha_clip_ |= (flags & GPUMaterialRegistry::kMaterialAlphaClipFlag) != 0;
     editor_surfaces_ = std::move(sources);
     const u32 id = editor_material_count_++;
     if (hasSurface) {
@@ -1254,18 +1257,26 @@ void GPUDrivenDrawPipeline::TryCreateShadedRaster(const rhi::GraphicsPipelineDes
     if (shaded_vs_ == handles::INVALID_SHADER) return;
     auto desc = base;
     desc.vertexShader = shaded_vs_;
-    desc.pixelShader = load(surface ? "GPUDrivenDrawWorldSurfaceShaded.frag" : "GPUDrivenDrawWorldShaded.frag",
-                            ShaderStage::Pixel);
-    if (desc.pixelShader == handles::INVALID_SHADER) return;
-    auto pipeline = device_->CreateGraphicsPipeline(desc);
-    if (pipeline == handles::INVALID_PIPELINE) {
-        device_->DestroyShader(desc.pixelShader);
+    const auto create = [&](const char* name, ShaderHandle& shader, PipelineHandle& pipeline) {
+        desc.pixelShader = load(name, ShaderStage::Pixel);
+        if (desc.pixelShader == handles::INVALID_SHADER) return false;
+        pipeline = device_->CreateGraphicsPipeline(desc);
+        if (pipeline == handles::INVALID_PIPELINE) {
+            device_->DestroyShader(desc.pixelShader);
+            return false;
+        }
+        shader = desc.pixelShader;
+        return true;
+    };
+    // Keep the general PSO resident for late material registration and old bundles.
+    if (!create(surface ? "GPUDrivenDrawWorldSurfaceShaded.frag" : "GPUDrivenDrawWorldShaded.frag",
+                surface ? shaded_surface_fs_ : shaded_fs_, surface ? shaded_surface_pipeline_ : shaded_pipeline_))
         return;
-    }
-    (surface ? shaded_surface_fs_ : shaded_fs_) = desc.pixelShader;
-    (surface ? shaded_surface_pipeline_ : shaded_pipeline_) = pipeline;
+    const bool opaque = create(surface ? "GPUDrivenDrawWorldSurfaceOpaque.frag" : "GPUDrivenDrawWorldOpaque.frag",
+                               surface ? opaque_surface_fs_ : opaque_fs_,
+                               surface ? opaque_surface_pipeline_ : opaque_pipeline_);
     PRIMAL_LOG_STREAM(Info, "Render") << "[NaniteRaster] shaded PSO ready surface=" << surface
-                                      << " ordered63_decoder=" << ordered63_decoder_;
+                                      << " ordered63_decoder=" << ordered63_decoder_ << " opaque_available=" << opaque;
 }
 
 bool GPUDrivenDrawPipeline::EnsureWorldSurfaceRaster() {
@@ -3938,7 +3949,19 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
             : draw_pipeline_;
     const auto shaded = materialSurface ? shaded_surface_pipeline_ : shaded_pipeline_;
     const bool useShaded = shadedOnly && !meshlet_debug_mode_ && !view_mode_ && shaded != rhi::handles::INVALID_PIPELINE;
-    cmd_buffer->BindGraphicsPipeline(useShaded ? shaded : (materialSurface ? surface_pipeline_ : gbufferPipeline));
+    // One PSO covers every additional draw and texture page. Only the owned
+    // table has a complete CPU record of both coverage mechanisms.
+    const auto opaque = materialSurface ? opaque_surface_pipeline_ : opaque_pipeline_;
+    const bool useOpaque = useShaded && opaque != rhi::handles::INVALID_PIPELINE &&
+        editor_material_buffer_ != rhi::handles::INVALID_RESOURCE &&
+        global_material_data_buffer_ == editor_material_buffer_ && !editor_alpha_clip_ &&
+        (!materialSurface || (!world_masked_ && world_surface_material_count_ == editor_material_count_));
+    const auto raster = useShaded ? (useOpaque ? opaque : shaded) : (materialSurface ? surface_pipeline_ : gbufferPipeline);
+    cmd_buffer->BindGraphicsPipeline(raster);
+    if (const char* stats = std::getenv("PRIMAL_NANITE_RASTER_STATS"); stats && *stats == '1')
+        PRIMAL_LOG_STREAM(Info, "Render") << "[NaniteCoverage] frame=" << frame_index
+            << " shaded=" << useShaded << " opaque=" << useOpaque << " surface=" << materialSurface
+            << " masked=" << HasWorldMaskedMaterials() << " alpha_clip=" << editor_alpha_clip_;
 
     rhi::DescriptorSetHandle dsHandles[1] = { globalDrawDS };
     u32 dynOffsets[1] = { slice.dynamicOffset };

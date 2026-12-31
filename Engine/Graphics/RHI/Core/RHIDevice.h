@@ -66,6 +66,9 @@ struct DeviceInfo {
     bool supportsASTC;                  ///< 是否支持 ASTC 纹理采样(VT tile 格式,Apple/移动平台)
     bool supportsShaderSignedZeroInfNanPreserveFloat32; ///< Compute f32 float-controls 精确模式
     AdapterKind adapterKind{AdapterKind::Unknown};
+    // Zero means the backend has not reported this limit.
+    u32 maxComputeWorkGroupSizeX{};
+    u32 maxComputeWorkGroupInvocations{};
     
     DeviceInfo() : platform(RHIPlatform::Unknown), deviceName{0}, driverVersion{0},
                   dedicatedVideoMemory(0), sharedSystemMemory(0),

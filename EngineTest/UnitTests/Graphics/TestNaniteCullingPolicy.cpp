@@ -1,0 +1,98 @@
+#include "MockStreamingDevice.h"
+#include "../../Utils/TestEnv.h"
+#include "Graphics/Nanite/GPUCullingPipeline.h"
+#include "Graphics/Utils/ShaderRegistry.h"
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <stdexcept>
+#include <string_view>
+
+using namespace prism::graphics;
+namespace fs = std::filesystem;
+
+namespace {
+void check(bool ok, const char* reason) {
+    if (!ok) throw std::runtime_error(reason);
+}
+
+struct Device final : MockRHIDeviceForStreaming {
+    enum class Failure { None, Shader, Pipeline } fail{};
+    bool wide{}, scan{}, attemptedWide{};
+    u32 shaders{}, pipelines{}, group{};
+    rhi::RHIPlatform GetPlatform() const override { return rhi::RHIPlatform::Vulkan; }
+    rhi::ShaderHandle CreateShader(const void* data, size_t size, rhi::ShaderStage, const char* name) override {
+        const std::string_view source(static_cast<const char*>(data), size);
+        check(source == "wide" || source == "base", "unexpected shader source");
+        if (wide && source == "base") check(!shaders && !pipelines, "mixed stages during retry");
+        wide = source == "wide";
+        attemptedWide |= wide;
+        scan = std::string_view(name) == "stage6_compact_stable";
+        if (scan && wide && fail == Failure::Shader) return rhi::handles::INVALID_SHADER;
+        return ++shaders;
+    }
+    rhi::PipelineHandle CreateComputePipeline(const rhi::ComputePipelineDesc& desc) override {
+        const auto x = desc.threadGroupSize.x;
+        check(x == (scan && wide ? 256u : 64u), "only stable compaction may use 256 threads");
+        if (scan && wide && fail == Failure::Pipeline) return rhi::handles::INVALID_PIPELINE;
+        if (scan) group = x;
+        return ++pipelines;
+    }
+    void DestroyShader(rhi::ShaderHandle) override { --shaders; }
+    void DestroyPipeline(rhi::PipelineHandle) override { --pipelines; }
+};
+
+void exercise(u32 maxX, u32 invocations, bool attempted, u32 activated,
+              Device::Failure failure = Device::Failure::None) {
+    Device d;
+    d.deviceInfo_.maxComputeWorkGroupSizeX = maxX;
+    d.deviceInfo_.maxComputeWorkGroupInvocations = invocations;
+    d.fail = failure;
+    nanite::CullingConfig config{};
+    config.max_instances_per_dispatch = config.max_clusters_per_dispatch = 4;
+    nanite::GPUCullingPipeline pipeline;
+    check(pipeline.Initialize(&d, config), "culling initialization");
+    check(attempted == d.attemptedWide && d.group == activated, "unexpected compaction variant");
+    check(d.shaders == 6 && d.pipelines == 6, "missing or duplicate stages");
+    pipeline.Shutdown();
+    check(!d.shaders && !d.pipelines && !d.doubleDestroy && d.bufferStorage_.empty(), "leaked stage handles");
+}
+} // namespace
+
+int main() {
+    const auto root = fs::temp_directory_path() / ("nanite-policy-" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    if (!fs::create_directory(root)) return 1;
+    struct Cleanup {
+        fs::path root, previous;
+        ~Cleanup() {
+            std::error_code ec;
+            fs::current_path(previous, ec);
+            fs::remove_all(root, ec);
+        }
+    } cleanup{root, fs::current_path()};
+    fs::current_path(root);
+    const auto deploy = root / "player";
+    check(!primaltest::SetEnv("PRIMAL_SHADER_ROOT", deploy.string().c_str()), "set deployment");
+    check(!primaltest::SetEnv("PRIMAL_P1_STABLE_COMPACTION", "1"), "select stable compaction");
+    const auto path = [](const char* name) {
+        return utils::ShaderRegistry::GetNaniteShaderPath(rhi::RHIPlatform::Vulkan, name);
+    };
+    const auto base = deploy / path("GPUCullingPipeline");
+    const auto wide = path("GPUCullingPipeline256");
+    fs::create_directories(base.parent_path());
+    fs::create_directories(fs::path(wide).parent_path());
+    std::ofstream(base, std::ios::binary) << "base";
+    std::ofstream(wide, std::ios::binary) << "stale";
+    exercise(256, 256, false, 64); // missing optional shader must not resolve outside deployment
+    std::ofstream(deploy / wide, std::ios::binary) << "wide";
+    exercise(0, 0, false, 64);
+    exercise(128, 256, false, 64);
+    exercise(256, 128, false, 64);
+    exercise(256, 256, true, 256);
+    exercise(512, 512, true, 64, Device::Failure::Shader);
+    exercise(512, 512, true, 64, Device::Failure::Pipeline);
+    check(!primaltest::SetEnv("PRIMAL_P1_STABLE_COMPACTION", "0"), "select atomic compaction");
+    exercise(512, 512, false, 0);
+}

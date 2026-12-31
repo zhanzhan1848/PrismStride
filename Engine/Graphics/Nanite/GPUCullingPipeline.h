@@ -341,6 +341,7 @@ private:
     // Default false so production behavior is unchanged.
     bool force_pass_all_debug_{false};
     bool stable_compaction_{false};
+    u32 compaction_group_size_{64};
     u32 allocated_clusters_{};
     u32 allocated_instances_{};
 
@@ -380,6 +381,8 @@ private:
     };
 
     bool CreatePipelines();
+    bool CreateCullingStages(bool wide);
+    void DestroyCullingStages();
     bool CreateBuffers();
     bool CreateDescriptorSets(const RenderSceneSnapshot& snapshot,
                               rhi::ResourceHandle meshlets, rhi::ResourceHandle clusterMap);

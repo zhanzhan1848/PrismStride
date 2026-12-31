@@ -120,6 +120,35 @@ def shaded_fragment(source):
     return source
 
 
+def opaque_fragment(source, surface):
+    """Specialize only the two coverage tests. Keep the complete shaded outputs."""
+    if surface:
+        source = replace_once(source, '    if (!surface_covered(record, scaled_uv)) { discard; }', '')
+    source = replace_once(source,
+                          '    if ((mat.flags & 4u) != 0u && albedo_sample.a < 0.5) { discard; }', '')
+    if re.search(r'\bdiscard\b', source):
+        raise ValueError('Unexpected coverage test in opaque Player fragment')
+    return source
+
+
+def player_culling(source, width):
+    # dw already includes the verified sphere extent and outward rounding.
+    # Retain spheres touching the eye plane or crossing it.
+    source = replace_once(source,
+                          'if (clip.w > dw && any(abs(clip.xy) > guard * (clip.w + dw) + dxy)) {',
+                          'if (clip.w < -dw || (clip.w > dw && any(abs(clip.xy) > guard * (clip.w + dw) + dxy))) {')
+    if width == 64:
+        return source
+    if width != 256:
+        raise ValueError('Unsupported stable compaction width')
+    # Each invocation scans one contiguous slice. Keep the divisor and the
+    # stable entry point in sync without resizing other stages or backends.
+    source = replace_once(source, '@workgroup_size(64, 1, 1)\nfn stage6_compact_stable',
+                          f'@workgroup_size({width}, 1, 1)\nfn stage6_compact_stable')
+    return replace_once(source, 'let width = (total + 63u) / 64u;',
+                        f'let width = (total + {width - 1}u) / {width}u;')
+
+
 def ordered_vertex(source):
     # A plain ID (including an entire batch that fell back to 384) is segment 0.
     source = replace_once(source, '@builtin(vertex_index) vertex_id: u32,',
@@ -153,10 +182,16 @@ def main():
     normal_view = shaded_fragment(base)
     ordered.write_text(ordered_vertex(normal_view), encoding='utf-8')
     shaded.write_text(normal_view, encoding='utf-8')
-    shaded_surface.write_text(surface_fragment(normal_view), encoding='utf-8')
+    surface_view = surface_fragment(normal_view)
+    shaded_surface.write_text(surface_view, encoding='utf-8')
+    culling = (ROOT / 'Engine/Graphics/Dawn/shaders/Nanite/GPUCullingPipeline.wgsl').read_text(encoding='utf-8')
     shadow = (ROOT / 'Engine/Graphics/Dawn/shaders/Nanite/ShadowDepth.wgsl').read_text(encoding='utf-8')
     segments = ordered_shadow(shadow)
-    for name, source in (('ShadowDepthMasked', masked_shadow(shadow)),
+    for name, source in (('GPUDrivenDrawWorldOpaque.frag', opaque_fragment(normal_view, False)),
+                         ('GPUDrivenDrawWorldSurfaceOpaque.frag', opaque_fragment(surface_view, True)),
+                         ('GPUCullingPipeline', player_culling(culling, 64)),
+                         ('GPUCullingPipeline256', player_culling(culling, 256)),
+                         ('ShadowDepthMasked', masked_shadow(shadow)),
                          ('ShadowDepthOrdered63', segments),
                          ('ShadowDepthMaskedOrdered63', masked_shadow(segments))):
         variant = out / 'Nanite' / (name + '.wgsl')
@@ -177,7 +212,6 @@ def main():
                          (nanite / 'ShadowCulling.wgsl', 'ShadowCulling.spv'),
                          (nanite / 'ShadowDepth.wgsl', 'ShadowDepth.spv'),
                          (nanite / 'ShadowBlit.wgsl', 'ShadowBlit.spv'),
-                         (nanite / 'GPUCullingPipeline.wgsl', 'GPUCullingPipeline.spv'),
                          (nanite / 'GlobalSDFVoxelization.wgsl', 'GlobalSDFVoxelization.spv')):
         subprocess.run([args.naga, source, out / 'Nanite' / name], check=True)
     for name, entry in (('SSGITrace', 'ssgi_trace'), ('SSGIFilter', 'ssgi_filter'),

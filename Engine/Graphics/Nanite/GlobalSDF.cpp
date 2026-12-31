@@ -1279,11 +1279,11 @@ GlobalSDF::VoxelDispatch GlobalSDF::UploadVoxelTiles(VoxelizationSlot& slot, con
     }
     const u32 capacity = parallel && required <= bindings.bound_capacity ? bindings.bound_capacity : 0;
     StaticSource staticSource{};
-    const auto enabled = [](const char* key) {
+    const auto enabled = [](const char* key, bool fallback = false) {
         const char* value = std::getenv(key);
-        return value && std::strcmp(value, "1") == 0;
+        return value ? std::strcmp(value, "1") == 0 : fallback;
     };
-    static const bool incremental = enabled("PRIMAL_SDF_INCREMENTAL");
+    static const bool incremental = enabled("PRIMAL_SDF_INCREMENTAL", true);
     static const bool verify = enabled("PRIMAL_SDF_VERIFY");
     static const bool trace = enabled("PRIMAL_P0_STATS");
     const bool candidate = incremental && device_->GetPlatform() == rhi::RHIPlatform::Vulkan;

@@ -404,11 +404,11 @@ WorldLightBinding StandardRenderPipeline::UploadWorldLights(rendergraph::RenderG
     frame.surface_table_bytes = frame.surface_geometry_bytes = 16;
     const auto& surfaceWords = surface_uv_.words;
     if (surfaceDraw.HasWorldSurfaceMaterials() && geometryReady) {
-        const auto enabled = [](const char* key) {
+        const auto enabled = [](const char* key, bool fallback = false) {
             const auto* value = std::getenv(key);
-            return value && std::strcmp(value, "1") == 0;
+            return value ? std::strcmp(value, "1") == 0 : fallback;
         };
-        static const bool cache = enabled("PRIMAL_STATIC_UV_CACHE");
+        static const bool cache = enabled("PRIMAL_STATIC_UV_CACHE", true);
         static const bool verify = enabled("PRIMAL_STATIC_UV_VERIFY");
         static const bool trace = enabled("PRIMAL_P0_STATS");
         const bool cacheUV = cache && device_->GetPlatform() == RHIPlatform::Vulkan;
@@ -12042,7 +12042,7 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     // batches, streaming pages and masked materials keep their recording path.
     const auto& passes = renderGraph_->GetPasses();
     const char* early = std::getenv("PRIMAL_NANITE_EARLY_SUBMIT");
-    const bool split = early && std::strcmp(early, "1") == 0 && !editor_mode_ && UsesWorldSurfaceMaterials() &&
+    const bool split = (!early || std::strcmp(early, "1") == 0) && !editor_mode_ && UsesWorldSurfaceMaterials() &&
         device_->GetPlatform() == RHIPlatform::Vulkan && batch_main_view_ && !meshlet_page_draw_ &&
         gpuDraw.HasOpaqueWorldCoverage() && passes.size() > 4 &&
         passes[0]->GetName() == "NaniteStaticDepth" && passes[1]->GetName() == "NaniteStaticHZB" &&

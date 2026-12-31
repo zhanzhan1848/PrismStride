@@ -389,6 +389,30 @@ TestResult TestVulkanEditorRender_ForwardSceneRenderer() {
 
 namespace prism::graphics {
 struct OffscreenWaitRecoveryProbe {
+    static TestResult CheckNanitePrefixAbort() {
+        DeviceFixture fx;
+        TEST_ASSERT(fx.Init(), "Vulkan device init");
+        StandardRenderPipeline pipeline;
+        TEST_ASSERT(pipeline.Initialize(fx.base), "Initialize");
+        StandardRenderPipeline::FrameCommand first;
+        TEST_ASSERT(pipeline.BeginMainCommand(first), "Begin prefix");
+        pipeline.main_command_timing_.End(*first.cmd);
+        TEST_ASSERT(first.cmd->End(), "End prefix");
+        rhi::QueueSubmitInfo info{};
+        info.cmdBuffer = first.owned;
+        TEST_ASSERT(fx.base->Submit(info), "Submit prefix with its own fence");
+        pipeline.nanite_prefix_ = first.owned;
+        // A failure to start the continuation must keep the submitted
+        // command alive until idle. Never publish this partial frame.
+        pipeline.AbortAfterNaniteSubmit(0);
+        TEST_ASSERT(pipeline.nanite_prefix_ == rhi::handles::INVALID_COMMAND_BUFFER &&
+                    !pipeline.uncertain_submission_ && !pipeline.CanRecordFrame() &&
+                    pipeline.GetFrameCount() == 0, "Prefix retired after idle, graph needs recreation");
+        TEST_ASSERT(pipeline.TryShutdown(), "Clean shutdown after abort");
+        return TestResult::Passed;
+    }
+
+
     // Reproduce the first and fourth recording using the same handles.
     // No queue submission is made. The test owns the synthetic publication.
     static TestResult CheckDiscardIdentity() {
@@ -1477,6 +1501,9 @@ void RegisterVulkanStandardPipelineSmoke_Tests() {
 
 int main(int argc, char** argv) {
     primal::diag::SetEmitter(SmokeEmitter, nullptr);
+    if (argc == 2 && std::strcmp(argv[1], "--nanite-prefix-abort") == 0)
+        return OffscreenWaitRecoveryProbe::CheckNanitePrefixAbort() == TestResult::Passed &&
+               !validationFailed.load() ? 0 : 1;
     if (argc == 2 && std::strcmp(argv[1], "--p1-wait-recovery") == 0) {
         if (OffscreenWaitRecoveryProbe::CheckDiscardIdentity() != TestResult::Passed) return 1;
         const auto result = TestVulkanStandardPipelineRender_NonEditor(true);

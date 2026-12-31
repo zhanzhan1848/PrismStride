@@ -8,7 +8,7 @@
 #include "../Scene/RenderSceneSnapshot.h"
 #include "Graphics/Field/FieldDescriptor.h"
 #include "ISDFDataProvider.h"
-#include "GlobalSDFMotion.h"
+#include "GlobalSDFDynamicTiles.h"
 #include <mutex>
 #include <atomic>
 #include <functional>
@@ -202,6 +202,7 @@ private:
         u32 moving_instance{~0u};
         std::vector<u32> moved_mask;
         sdf_motion::StaticRuns static_runs;
+        sdf_motion::DynamicTiles dynamic_tiles;
         // Stored by instance ordinal, the identity used by nearest_pairs.
         struct Owner {
             math::m4x4 world;
@@ -217,6 +218,7 @@ private:
         CascadeBindings() { mips.fill(rhi::handles::INVALID_DESCRIPTOR_SET); }
     };
     std::vector<CascadeBindings> cascade_bindings_;
+    sdf_motion::MotionBounds motion_bounds_;
     rhi::ResourceHandle unused_pairs_{rhi::handles::INVALID_RESOURCE};
     rhi::ShaderHandle mip_shader_{ rhi::handles::INVALID_SHADER };
     rhi::DescriptorSetLayoutHandle vox_set_layout_{ rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT };

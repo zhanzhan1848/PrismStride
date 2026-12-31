@@ -1,10 +1,11 @@
 #pragma once
 
 #include "Graphics/Scene/RenderSceneSnapshot.h"
-#include "Graphics/Nanite/GPUDrivenDrawPipeline.h"
-#include "Content/ContentToEngine.h"
+#include "Graphics/Scene/WorldPrimitiveUV.h"
+#include "Graphics/RHI/Core/RHIMeshAsset.h"
 #include "Graphics/Scene/WorldSurfaceMaterial.h"
 #include "Graphics/RHI/Core/RHIMath.h"
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -15,13 +16,24 @@ namespace prism::graphics {
 
 // Instance identity and primitive identity come directly from the current
 // scene TLAS and the unsorted source index buffer, independent of BLAS order.
-inline bool BuildWorldSurfaceGeometry(const RenderSceneSnapshot& scene,
+template<class Snapshot, class MaterialLookup, class MeshLookup>
+inline bool BuildWorldSurfaceGeometry(const Snapshot& scene,
                                       const std::unordered_map<id::id_type, std::vector<id::id_type>>& meshParts,
-                                      std::vector<u32>& words) {
+                                      WorldPrimitiveUV& table, bool cacheUV,
+                                      MaterialLookup material, MeshLookup asset) {
+    auto& words = table.words;
     const auto& instances = scene.ActiveInstances();
     constexpr size_t maxWords = (128ull << 20) / sizeof(u32);
     if (instances.size() > (maxWords - 4) / 4) return false;
-    words.assign(4 + 4 * instances.size(), 0);
+    size_t cursor = 4 + 4 * instances.size();
+    if (cacheUV) {
+        table.Begin(instances.size());
+        if (words.size() < cursor) words.resize(cursor);
+        std::fill_n(words.begin(), cursor, 0u);
+    } else {
+        table.Invalidate();
+        words.assign(cursor, 0);
+    }
     words[0] = 0x53555631u;
     words[1] = u32(instances.size());
     std::vector<u32> emitters; // 16 words per luminous triangle (owner, primitive, material, positions, area)
@@ -39,14 +51,16 @@ inline bool BuildWorldSurfaceGeometry(const RenderSceneSnapshot& scene,
             }
         }
     }
-    auto& draw = nanite::GPUDrivenDrawPipeline::Get();
     for (u32 i = 0; i < instances.size(); ++i) {
         const auto& inst = instances[i];
         const size_t record = 4 + 4 * i;
         words[record] = inst.material_id;
-        const auto source = draw.GetWorldSurfaceSource(inst.material_id);
-        if (!source) continue;
-        const auto meshOwner = content::acquire_rhi_mesh_asset(inst.ResolveRHIMeshId());
+        const auto source = material(inst.material_id);
+        if (!source) {
+            if (cacheUV) table.Skip(i);
+            continue;
+        }
+        const auto meshOwner = asset(inst);
         if (!meshOwner) return false;
         const auto& mesh = *meshOwner;
         if (!mesh.num_vertices || mesh.num_indices % 3 || (mesh.index_size != 2 && mesh.index_size != 4) ||
@@ -54,11 +68,18 @@ inline bool BuildWorldSurfaceGeometry(const RenderSceneSnapshot& scene,
             mesh.element_buffer.size() % mesh.num_vertices) return false;
         const size_t stride = mesh.element_buffer.size() / mesh.num_vertices;
         if (stride != 20 && stride != 24) return false;
-        if (words.size() + 2ull * mesh.num_indices > maxWords) return false;
-        words[record + 1] = u32(words.size());
+        if (cursor + 2ull * mesh.num_indices > maxWords) return false;
+        const auto first = u32(cursor);
+        cursor += 2ull * mesh.num_indices;
+        words[record + 1] = first;
         words[record + 2] = mesh.num_indices / 3;
         const auto& emission = source->values.emission;
         const bool luminous = source->values.strength * *std::max_element(emission.begin(), emission.end()) >= 1.f;
+        // Ranges are processed in increasing address order. A hit at the
+        // same offset cannot overlap any header or UVs written this frame.
+        const bool reuse = cacheUV && table.Reuse(i, meshOwner, first, 2u * mesh.num_indices);
+        if (reuse && !luminous) continue;
+        if (cacheUV && words.size() < cursor) words.resize(cursor);
         if (luminous && mesh.position_buffer.size() != size_t(mesh.num_vertices) * 12) return false;
         const auto* pose = luminous ? scene.GetSkinPose(inst.entity_id) : nullptr;
         if (pose && pose->positions.size() != size_t(mesh.num_vertices) * 3) return false;
@@ -88,22 +109,26 @@ inline bool BuildWorldSurfaceGeometry(const RenderSceneSnapshot& scene,
                     }
                 }
             }
+            if (reuse) continue;
             float uv[2];
             std::memcpy(uv, mesh.element_buffer.data() + vertex * stride + stride - sizeof(uv), sizeof(uv));
             if (!std::isfinite(uv[0]) || !std::isfinite(uv[1])) return false;
             // Match CardCapture and the GBuffer vertex stage before UV tiling.
             uv[1] = 1.f - uv[1];
-            for (float f : uv) words.push_back(std::bit_cast<u32>(f));
+            if (cacheUV) std::memcpy(words.data() + first + 2ull * k, uv, sizeof(uv));
+            else for (float f : uv) words.push_back(std::bit_cast<u32>(f));
         }
         // Classify by the total world-space area of this mesh. All faces of
         // a luminaire share one estimator, including back faces of thin shells.
         if (totalArea > 1.f) emitters.resize(firstEmitter);
         else if (emitters.size() != firstEmitter) words[record+3] |= 1;
     }
-    if (words.size() + emitters.size() > maxWords) return false;
+    if (cursor + emitters.size() > maxWords) return false;
+    if (cacheUV) words.resize(cursor);
     words[2] = u32(emitters.size()/16);
     words[3] = u32(words.size());
     words.insert(words.end(), emitters.begin(), emitters.end());
+    if (cacheUV) table.Publish();
     return true;
 }
 

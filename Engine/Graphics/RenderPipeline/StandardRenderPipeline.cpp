@@ -402,18 +402,47 @@ WorldLightBinding StandardRenderPipeline::UploadWorldLights(rendergraph::RenderG
     }
     frame.surface_table = frame.surface_geometry = slot.table;
     frame.surface_table_bytes = frame.surface_geometry_bytes = 16;
+    const auto& surfaceWords = surface_uv_.words;
     if (surfaceDraw.HasWorldSurfaceMaterials() && geometryReady) {
+        const auto enabled = [](const char* key) {
+            const auto* value = std::getenv(key);
+            return value && std::strcmp(value, "1") == 0;
+        };
+        static const bool cache = enabled("PRIMAL_STATIC_UV_CACHE");
+        static const bool verify = enabled("PRIMAL_STATIC_UV_VERIFY");
+        static const bool trace = enabled("PRIMAL_P0_STATS");
+        const bool cacheUV = cache && device_->GetPlatform() == RHIPlatform::Vulkan;
         const auto table = surfaceDraw.GetWorldSurfaceTable();
+        using Clock = std::chrono::steady_clock;
+        double buildMs = 0;
+        bool verified = false;
         if (surface_geometry_epoch_ != surface_scene_epoch_ || surface_geometry_table_ != table) {
-            if (BuildWorldSurfaceGeometry(*scene_snapshot_, mesh_parts_by_owner_, surface_geometry_words_)) {
+            const auto build = [&](WorldPrimitiveUV& data, bool reuse) {
+                return BuildWorldSurfaceGeometry(*scene_snapshot_, mesh_parts_by_owner_, data, reuse,
+                    [&](u32 id) { return surfaceDraw.GetWorldSurfaceSource(id); },
+                    [](const InstanceData& inst) { return content::acquire_rhi_mesh_asset(inst.ResolveRHIMeshId()); });
+            };
+            const auto start = trace ? Clock::now() : Clock::time_point{};
+            geometryReady = build(surface_uv_, cacheUV);
+            if (trace) buildMs = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+            if (geometryReady && cacheUV && verify) {
+                WorldPrimitiveUV reference;
+                verified = build(reference, false) && reference.words == surfaceWords;
+                if (!verified) {
+                    PRIMAL_LOG_STREAM(Error, "Render") << "[StaticUV] reference mismatch epoch=" << surface_scene_epoch_;
+                    geometryReady = false;
+                }
+            }
+            if (geometryReady) {
                 surface_geometry_epoch_ = surface_scene_epoch_;
                 surface_geometry_table_ = table;
             } else {
-                surface_geometry_words_.clear();
-                geometryReady = false;
+                surface_uv_.Invalidate();
+                surface_uv_.words.clear();
+                surface_geometry_epoch_ = ~u64(0);
             }
         }
-        const u64 size = surface_geometry_words_.size() * sizeof(u32);
+        const u64 size = surfaceWords.size() * sizeof(u32);
         if (size > slot.surface_capacity) {
             BufferDesc desc{};
             desc.name = "WorldSurfacePrimitiveUV";
@@ -426,13 +455,26 @@ WorldLightBinding StandardRenderPipeline::UploadWorldLights(rendergraph::RenderG
                 if (slot.surface_geometry != handles::INVALID_RESOURCE) device_->DestroyBuffer(slot.surface_geometry);
                 slot.surface_geometry = replacement;
                 slot.surface_capacity = size;
+                slot.uv_generation = 0;
+                slot.surface_epoch = ~u64(0);
             }
         }
         if (!size || slot.surface_capacity < size) geometryReady = false;
         if (geometryReady && (slot.surface_epoch != surface_scene_epoch_ || slot.surface_table != table)) {
+            const auto start = trace ? Clock::now() : Clock::time_point{};
             if (void* dst = device_->MapBuffer(slot.surface_geometry)) {
-                std::memcpy(dst, surface_geometry_words_.data(), size);
+                const size_t copied = surface_uv_.Upload(dst, slot.uv_generation);
                 device_->UnmapBuffer(slot.surface_geometry);
+                if (trace) {
+                    const double uploadMs = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+                    PRIMAL_LOG_STREAM(Info, "Render") << "[StaticUV] slot=" << index
+                        << " epoch=" << surface_scene_epoch_ << " hits=" << surface_uv_.hits
+                        << " misses=" << surface_uv_.misses << " reused_bytes=" << surface_uv_.reused_bytes
+                        << " rebuilt_bytes=" << (cacheUV ? surface_uv_.rebuilt_bytes :
+                            (surfaceWords[3] - 4u - 4u * surfaceWords[1]) * sizeof(u32))
+                        << " upload_bytes=" << copied << " emitters=" << surfaceWords[2]
+                        << " verified=" << u32(verified) << " build_ms=" << buildMs << " upload_ms=" << uploadMs;
+                }
                 slot.surface_epoch = surface_scene_epoch_;
                 slot.surface_table = table;
             } else geometryReady = false;
@@ -589,7 +631,7 @@ WorldLightBinding StandardRenderPipeline::UploadWorldLights(rendergraph::RenderG
     for (auto& volume : ddgi_volumes_)
         if (volume) volume->SetProceduralSkyScale(frame.procedural_sky_scale);
     const u32 header[4]{kWorldLightRecordVersion | (frame.sky_samples << 16), static_cast<u32>(world_light_records_.size()), geometryReady ? 1u : 0u, pages.count};
-    const u32 meshEmitterCount = (geometryReady && surface_geometry_words_.size() > 2) ? surface_geometry_words_[2] : 0u;
+    const u32 meshEmitterCount = (geometryReady && surfaceWords.size() > 2) ? surfaceWords[2] : 0u;
     frame.sun_only = (world_light_records_.size() == 1 && world_light_records_[0].identity[1] == 0u &&
                       frame.sky_samples == 0u && meshEmitterCount == 0u);
     // No atlas or projected copy required. With one refitted leaf the shader
@@ -1688,6 +1730,7 @@ bool StandardRenderPipeline::TryShutdown() {
     }
     if (s_instance == this) s_instance = nullptr;
     main_command_timing_.Shutdown(*device_);
+    continuation_timing_.Shutdown(*device_);
     if (deferred_samples_ != handles::INVALID_RESOURCE) {
         device_->WaitIdle();
         device_->DestroyBuffer(deferred_samples_);
@@ -2744,8 +2787,10 @@ bool StandardRenderPipeline::ResolveOffscreenSubmission(u32 slot, CommandBufferH
                                                          bool submitted, bool completed) {
     if (shadow_module_) shadow_module_->CompleteAfterWait(slot, submitted && completed);
     if (completed) {
-        if (recorded_nanite_draw_)
-            nanite::GPUDrivenDrawPipeline::Get().CompleteStage3Slot(slot, rhi::GetCommandBuffer(handle));
+        if (recorded_nanite_draw_) {
+            const auto producer = nanite_prefix_ != handles::INVALID_COMMAND_BUFFER ? nanite_prefix_ : handle;
+            nanite::GPUDrivenDrawPipeline::Get().CompleteStage3Slot(slot, rhi::GetCommandBuffer(producer));
+        }
         if (renderGraph_) renderGraph_->CompleteTrackedResourcesAfterWait(true);
         ResolveScreenSpaceRecording(true);
         if (culling_pipeline_) culling_pipeline_->CompleteIndirectReadbackAfterWait(slot);
@@ -2787,6 +2832,25 @@ bool StandardRenderPipeline::ResolveOffscreenSubmission(u32 slot, CommandBufferH
     return false;
 }
 
+void StandardRenderPipeline::RetireNanitePrefix() {
+    if (nanite_prefix_ == handles::INVALID_COMMAND_BUFFER) return;
+    device_->DestroyCommandBuffer(nanite_prefix_);
+    nanite_prefix_ = handles::INVALID_COMMAND_BUFFER;
+}
+
+// The first submission may still be writing GBuffer, timestamps and readbacks.
+// On failure, do not discard any of them until the queue is known to be idle.
+void StandardRenderPipeline::AbortAfterNaniteSubmit(u32 slot) {
+    requires_recording_rebuild_ = true;
+    uncertain_submission_ = true;
+    uncertain_slot_ = slot;
+    if (scene_snapshot_) scene_snapshot_->MarkFullRebuild();
+    if (renderGraph_) renderGraph_->QuarantineTrackedResources();
+    nanite::GlobalSDF::Get().MarkAllCascadesForRevox();
+    if (DrainResourceSubmissions()) DiscardCurrentRecording(slot);
+    PRIMAL_LOG_STREAM(Error, "Render") << "Incomplete graph after Nanite submission requires pipeline recreation";
+}
+
 bool StandardRenderPipeline::DrainResourceSubmissions() {
     // Queue idle does not cancel an unsubmitted recording still owned by the host.
     if (borrowed_light_slots_ && !uncertain_submission_ &&
@@ -2806,6 +2870,7 @@ bool StandardRenderPipeline::DrainResourceSubmissions() {
             light_recording_ = {};
         }
         if (surface_cache_pass_) surface_cache_pass_->OnConfirmedDeviceIdle();
+        RetireNanitePrefix();
         if (retained_command_ != handles::INVALID_COMMAND_BUFFER) {
             device_->DestroyCommandBuffer(retained_command_);
             retained_command_ = handles::INVALID_COMMAND_BUFFER;
@@ -3806,6 +3871,9 @@ void StandardRenderPipeline::ShutdownSubsystems() {
     }
     world_sky_active_ = sky_reset_pending_ = recorded_sky_reset_ = false;
     static_light_cells_={};
+    surface_uv_ = {};
+    surface_geometry_epoch_ = ~u64(0);
+    surface_geometry_table_ = handles::INVALID_RESOURCE;
     for (auto& slot : world_light_slots_) {
         if (slot.table != handles::INVALID_RESOURCE) device_->DestroyBuffer(slot.table);
         if (slot.sun_info != handles::INVALID_RESOURCE) device_->DestroyBuffer(slot.sun_info);
@@ -4671,11 +4739,11 @@ void StandardRenderPipeline::ShutdownLumenPasses() {
 // Per-frame Update
 // ============================================================================
 
-bool StandardRenderPipeline::BeginMainCommand(FrameCommand& command) {
+bool StandardRenderPipeline::BeginMainCommand(FrameCommand& command, CommandGpuTiming& timing) {
     const auto handle = device_->CreateCommandBuffer(CommandQueueType::Graphics);
     if (handle == handles::INVALID_COMMAND_BUFFER) return false;
     auto* cmd = GetCommandBuffer(handle);
-    if (!cmd || !cmd->Initialize() || !main_command_timing_.BeginCommand(*device_, *cmd)) {
+    if (!cmd || !cmd->Initialize() || !timing.BeginCommand(*device_, *cmd)) {
         device_->DestroyCommandBuffer(handle);
         return false;
     }
@@ -11968,17 +12036,67 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
         }
         markRecording();
     }
-    const auto cmdHandle = main.owned;
-    auto* cmd = main.cmd;
-    RecordWorldLightingInputs(cmd);
+    RecordWorldLightingInputs(main.cmd);
     renderGraph_->SetTrackedRecordingSlot(cbIdx);
-    if (!renderGraph_->ExecuteChecked(cmd) || !FinishPointCells(pointBuild)) {
-        cmd->End();
-        RejectNaniteRecording(cbIdx);
-        device_->DestroyCommandBuffer(cmdHandle);
-        lumencompare::DiscardPending(device_);
+    // Only split the known opaque Player graph. Borrowed commands, editor
+    // batches, streaming pages and masked materials keep their recording path.
+    const auto& passes = renderGraph_->GetPasses();
+    const char* early = std::getenv("PRIMAL_NANITE_EARLY_SUBMIT");
+    const bool split = early && std::strcmp(early, "1") == 0 && !editor_mode_ && UsesWorldSurfaceMaterials() &&
+        device_->GetPlatform() == RHIPlatform::Vulkan && batch_main_view_ && !meshlet_page_draw_ &&
+        gpuDraw.HasOpaqueWorldCoverage() && passes.size() > 4 &&
+        passes[0]->GetName() == "NaniteStaticDepth" && passes[1]->GetName() == "NaniteStaticHZB" &&
+        passes[2]->GetName() == "NaniteCulling" && passes[3]->GetName() == "NaniteSceneRender" &&
+        passes[4]->GetName() == "GlobalSDF_Voxelization";
+    if (const auto* stats = std::getenv("PRIMAL_P0_STATS"); stats && *stats == '1' && frameCount_ < 8) {
+        std::string prefix;
+        for (size_t i = 0; i < std::min<size_t>(passes.size(), 7); ++i)
+            prefix += " " + passes[i]->GetName();
+        PRIMAL_LOG_STREAM(Info, "Render") << "[NaniteSubmit] split=" << split
+            << " world=" << UsesWorldSurfaceMaterials() << " batch=" << batch_main_view_ << " page=" << meshlet_page_draw_
+            << " opaque=" << gpuDraw.HasOpaqueWorldCoverage() << " prefix=" << prefix;
+    }
+    FrameCommand continuation;
+    bool prefixEnded = false;
+    const auto submitNanite = [&]() -> RHICommandBuffer* {
+        cpu_stall_audit::Scope phase("render.nanite_submit");
+        if (recorded_nanite_draw_ != main.cmd) return nullptr;
+        main_command_timing_.End(*main.cmd);
+        prefixEnded = true;
+        if (!main.cmd->End()) return nullptr;
+        QueueSubmitInfo prefix{};
+        prefix.cmdBuffer = main.owned; // Internal fence. Only the last submit signals the frame.
+        if (!device_->Submit(prefix)) return nullptr;
+        nanite_prefix_ = main.owned;
+        if (!BeginMainCommand(continuation, continuation_timing_)) return nullptr;
+        // Same graphics queue. Preserve the graph's image transitions and
+        // order earlier writes, including SSBOs, before downstream accesses.
+        continuation.cmd->MemoryBarrier(PipelineStage::AllCommands | PipelineStage::Host,
+            PipelineStage::AllCommands, AccessFlag::MemoryRead | AccessFlag::MemoryWrite | AccessFlag::HostWrite,
+            AccessFlag::MemoryRead | AccessFlag::MemoryWrite);
+        return continuation.cmd;
+    };
+    const bool executed = split ? renderGraph_->ExecuteChecked(main.cmd, 4, submitNanite)
+                                : renderGraph_->ExecuteChecked(main.cmd);
+    auto& finalCommand = split ? continuation : main;
+    auto* cmd = finalCommand.cmd;
+    const auto cmdHandle = finalCommand.owned;
+    if (!executed || !FinishPointCells(pointBuild)) {
+        if (nanite_prefix_ != handles::INVALID_COMMAND_BUFFER) {
+            if (cmd) {
+                cmd->End();
+                device_->DestroyCommandBuffer(cmdHandle);
+            }
+            AbortAfterNaniteSubmit(cbIdx);
+        } else {
+            if (!prefixEnded) main.cmd->End();
+            RejectNaniteRecording(cbIdx);
+            device_->DestroyCommandBuffer(main.owned);
+            lumencompare::DiscardPending(device_);
+        }
         return;
     }
+    auto& finalTiming = split ? continuation_timing_ : main_command_timing_;
 
     AuditGraphTiming(*renderGraph_, frameCount_, "render");
     CaptureDrawGBuffer(device_, cmd, gpuDraw, scene_snapshot_.get());
@@ -12005,8 +12123,13 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
     bool submitted = false;
     {
         cpu_stall_audit::Scope phase("render.end_submit");
-        main_command_timing_.End(*cmd);
+        finalTiming.End(*cmd);
         if (!cmd->End()) {
+            if (split) {
+                device_->DestroyCommandBuffer(cmdHandle);
+                AbortAfterNaniteSubmit(cbIdx);
+                return;
+            }
             DiscardCurrentRecording(cbIdx);
             device_->DestroyCommandBuffer(cmdHandle);
             lumencompare::DiscardPending(device_);
@@ -12016,19 +12139,31 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
         cpuAudit.SubmitResult(submitted);
     }
     {
+        if (split && !submitted) {
+            device_->DestroyCommandBuffer(cmdHandle);
+            AbortAfterNaniteSubmit(cbIdx);
+            return;
+        }
         // Includes the existing completion wait and resource retirement.
         cpu_stall_audit::Scope phase("render.finish_submission");
         if (!FinishOffscreenSubmission(cbIdx, signalFence, cmdHandle, submitted)) return;
     }
-    main_command_timing_.AfterWait(*device_, *cmd, cmdHandle, "main");
+    if (split) main_command_timing_.AfterWait(*device_, *main.cmd, main.owned, "nanite");
+    finalTiming.AfterWait(*device_, *cmd, cmdHandle, "main");
     if (lumencompare::enabled && std::getenv("LUMEN_COMPARE_CULL_STAGES")) {
         PRIMAL_LOG_STREAM(Info, "Render") << "[DrawCapture] completed_frame=" << frameCount_
-            << " slot=" << cbIdx << " command=" << cmdHandle << " fence=" << signalFence;
+            << " slot=" << cbIdx << " command=" << cmdHandle << " fence=" << signalFence
+            << " producer_command=" << main.owned;
     }
 
     const auto& cmdStats = cmd->GetStats();
     stats_.drawCallCount = cmdStats.drawCallCount;
     stats_.gpuFrameTimeMs = cmdStats.commandExecutionTime;
+    if (split) {
+        stats_.drawCallCount += main.cmd->GetStats().drawCallCount;
+        stats_.gpuFrameTimeMs += main.cmd->GetStats().commandExecutionTime;
+        RetireNanitePrefix();
+    }
     stats_.passExecutionTimes = renderGraph_->GetPassExecutionTimes();
     stats_.timestampRecordingSequence = renderGraph_->GetTimestampRecordingSequence();
     stats_.timestampResolvedSequence = renderGraph_->GetTimestampResolvedSequence();

@@ -1,5 +1,5 @@
 // Standalone C++20 CPU checks. No graphics device or assets needed.
-#include "../../Engine/Graphics/Nanite/GlobalSDFMotion.h"
+#include "../../Engine/Graphics/Nanite/GlobalSDFDynamicTiles.h"
 #include <array>
 #include <cstdio>
 
@@ -7,7 +7,167 @@ using namespace prism::graphics::nanite::sdf_motion;
 
 #define CHECK(expr) do { if (!(expr)) { std::fprintf(stderr, "line %d: %s\n", __LINE__, #expr); return 1; } } while (0)
 
+namespace {
+// Dense, uncached reference: project old and new geometry separately, then
+// walk every current meshlet in owner order for every touched tile.
+bool CheckTable(const MotionGrid& grid, const MotionBounds& source, std::span<const Word> mask,
+                const DynamicTiles& cache) {
+    const Word n = grid.axis * grid.axis * grid.axis;
+    std::vector<Word> expected(n + 1);
+    std::vector<std::vector<Word>> cells(n);
+    std::vector<bool> dirty(n);
+    const auto project = [&](const MotionTransform& m, const MotionSphere& s, auto emit) {
+        Word lo[3], hi[3];
+        const float side = grid.voxel * 4;
+        const float radius = s.radius * m.Scale() + grid.voxel * 2;
+        for (Word k = 0; k < 3; ++k) {
+            float center = m.columns[3][k];
+            float magnitude = std::abs(center) + std::abs(grid.origin[k]) + radius + grid.axis * side;
+            for (Word i = 0; i < 3; ++i) {
+                const float term = m.columns[i][k] * s.center[i];
+                center += term;
+                magnitude += std::abs(term);
+            }
+            const float r = radius + 32.f * std::numeric_limits<float>::epsilon() * magnitude;
+            const float d = center - grid.origin[k];
+            lo[k] = Word(std::clamp(std::floor((d-r)/side), 0.f, float(grid.axis)));
+            hi[k] = Word(std::clamp(std::floor((d+r)/side)+1, 0.f, float(grid.axis)));
+        }
+        for (Word z = lo[2]; z < hi[2]; ++z)
+        for (Word y = lo[1]; y < hi[1]; ++y)
+        for (Word x = lo[0]; x < hi[0]; ++x) emit(x + grid.axis * (y + grid.axis * z));
+    };
+    for (const auto& row : source.owners) {
+        if (!row.changed) continue;
+        for (Word i = row.first; i < row.first + row.count; ++i) {
+            auto mark = [&](Word index) { dirty[index] = true; };
+            project(row.previous, source.entries[i].local, mark);
+            project(row.current, source.entries[i].local, mark);
+        }
+    }
+    for (const auto& row : source.owners) {
+        std::vector<Word> counter(n);
+        for (Word i = row.first; i < row.first + row.count; ++i) {
+            const auto& entry = source.entries[i];
+            expected.push_back(row.index);
+            expected.push_back(entry.id);
+            project(row.current, entry.local, [&](Word index) {
+                if (!dirty[index]) return;
+                auto& words = cells[index];
+                if (!counter[index]) {
+                    words.push_back(row.index);
+                    counter[index] = Word(words.size());
+                    words.push_back(0);
+                }
+                ++words[counter[index]];
+                words.push_back(i);
+            });
+        }
+    }
+    for (Word i = 0; i < n; ++i) {
+        expected[i] = Word(expected.size());
+        if (!dirty[i]) continue;
+        if (!mask.empty()) expected.push_back(expected[i] + 1u + Word(cells[i].size()));
+        expected.insert(expected.end(), cells[i].begin(), cells[i].end());
+    }
+    expected[n] = Word(expected.size());
+    for (Word i = 0; i < n; ++i) if (dirty[i]) expected.push_back(i);
+    if (expected[n] != cache.tileOffset || expected.size() - expected[n] != cache.tileCount) return false;
+    expected.insert(expected.end(), mask.begin(), mask.end());
+    return expected == cache.table;
+}
+
+int CheckDynamicTiles() {
+    MotionBounds source;
+    std::array<DynamicTiles, 3> cascades;
+    MotionTransform pose{{{1,0,0}, {0,1,0}, {0,0,1}, {0,0,0}}};
+    std::vector<MotionBounds::Owner> owners{{1, 0, 79, pose, pose}};
+    std::vector<Word> mask;
+    std::vector<MotionSphere> local;
+    for (Word i=0; i<85; ++i)
+        local.push_back({{float(i%7)/4.f, -float(i%3)/5.f, float(i%5)/3.f}, .125f * float(i%9)});
+    Word idBase = 100;
+    auto read = [&](Word owner, Word j, MotionSphere& s) {
+        Word index = j + (owner == 33 ? 79u : 0u);
+        s = local[index];
+        return idBase + index;
+    };
+    Word partial = 0;
+    for (Word frame=0; frame<130; ++frame) {
+        if (frame == 41) {
+            owners.push_back({33,79,6,pose,pose}); // appended orb
+            mask = {2,2};
+        }
+        if (frame == 87) { owners.resize(1); mask.clear(); }
+        if (frame == 3) local[23].radius += 1.5f; // enlarged skin bounds on unchanged pose
+        if (frame == 4) ++idBase;                   // rebound IDs, identical projection
+        if (frame > 4) {
+            for (auto& row : owners) {
+                row.previous = row.current;
+                row.current.columns[3][0] = frame % 13 * .13f;
+                row.current.columns[3][1] = frame % 19 * -.07f;
+                row.current.columns[1][2] = frame % 5 * .01f;
+            }
+        }
+        for (Word level=0; level<3; ++level) {
+            auto& cache = cascades[level];
+            MotionGrid grid{{frame < 80 ? -4.f : -3.f, -4, -4}, float(1u << level) * .25f, 10};
+            MotionStats stats;
+            source.Update(owners, owners.size() == 1 ? 79 : 85, read, stats);
+            if (level) CHECK(stats.transforms == 0);
+            CHECK(cache.Build(grid, source, mask, stats));
+            CHECK(CheckTable(grid, source, mask, cache));
+            if (frame == 1) CHECK(!stats.rebuilt && !stats.projections && stats.reused == cache.tileCount);
+            if (frame == 3) CHECK(stats.projections == 1);
+            if (stats.reused && stats.rebuilt) ++partial;
+        }
+    }
+    CHECK(partial > 0);
+    MotionStats stats;
+    MotionGrid grid{{-4,-4,-4}, .25f, 10};
+    owners[0].current.columns[3][0] = 100.f;
+    source.Update(owners, 79, read, stats);
+    CHECK(!cascades.front().Build(grid, source, mask, stats)); // no dense ranks outside grid
+    owners[0].previous = owners[0].current;
+    owners[0].current = pose;
+    source.Update(owners, 79, read, stats);
+    CHECK(cascades.front().Build(grid, source, mask, stats));
+    CHECK(CheckTable(grid, source, mask, cascades.front()));
+
+    // A new ordinal with the same matrix and bounds still needs new run headers.
+    owners[0].index = 2;
+    source.Update(owners, 79, read, stats);
+    CHECK(cascades.front().Build(grid, source, mask, stats));
+    CHECK(CheckTable(grid, source, mask, cascades.front()));
+    // The second owner has landed. Retain its dirty-tile contributions,
+    // including ranks that touch the first owner's old footprint only.
+    owners = {{1,0,1,pose,pose},{33,1,1,pose,pose,false}};
+    local[0] = {{0,0,0},.1f};
+    local[79] = {{1,0,0},.1f};
+    mask = {2,2};
+    source.Update(owners, 2, read, stats);
+    CHECK(cascades.front().Build(grid, source, mask, stats));
+    CHECK(CheckTable(grid, source, mask, cascades.front()));
+    owners[0].current.columns[3][0] = -2.5f;
+    source.Update(owners, 2, read, stats);
+    CHECK(cascades.front().Build(grid, source, mask, stats));
+    CHECK(CheckTable(grid, source, mask, cascades.front()));
+    owners[0].previous = owners[0].current;
+    source.Update(owners, 2, read, stats);
+    CHECK(!cascades.front().Build(grid, source, mask, stats)); // rank clipped
+    owners[1].changed = true;
+    source.Update(owners, 2, read, stats);
+    CHECK(cascades.front().Build(grid, source, mask, stats));
+    CHECK(CheckTable(grid, source, mask, cascades.front()));
+    owners[1].changed = false;
+    source.Update(owners, 2, read, stats);
+    CHECK(!cascades.front().Build(grid, source, mask, stats));
+    return 0;
+}
+} // namespace
+
 int main() {
+    CHECK(CheckDynamicTiles() == 0);
     // The ball occupies appended ordinal 133. Its old footprint must still
     // be repaired as Multi before the post-dispatch transition below.
     std::array<Word, 5> mask{0, 0, 0, 0, 0b110000};

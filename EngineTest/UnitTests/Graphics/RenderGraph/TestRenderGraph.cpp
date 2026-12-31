@@ -725,8 +725,53 @@ Engine::Test::TestResult TestFullWidthImportIdentity() {
     return correct && typed ? Engine::Test::TestResult::Passed : Engine::Test::TestResult::Failed;
 }
 
+Engine::Test::TestResult TestCommandBoundary() {
+    const char* old = std::getenv("PRIMAL_RG_TIMESTAMPS");
+    const std::string previous = old ? old : "";
+    const bool hadOld = old != nullptr;
+    primaltest::SetEnv("PRIMAL_RG_TIMESTAMPS", "1");
+    bool passed = true;
+    enum class Outcome { Success, ProducerFailure, SubmitFailure, ConsumerFailure };
+    for (auto outcome : {Outcome::Success, Outcome::ProducerFailure, Outcome::SubmitFailure, Outcome::ConsumerFailure}) {
+        MockRHIDevice device;
+        device.timestampsAvailable = true;
+        MockRHICommandBuffer first(device), second(device);
+        RenderGraph graph(device);
+        struct Data {};
+        auto setup = [](Data&, RenderGraphBuilder& builder) { builder.SideEffect(); };
+        graph.AddPass<Data>("Producer", RGPassType::Compute, setup, [&](const Data&, RenderGraphContext& ctx) {
+            passed &= ctx.cmdBuffer == &first;
+            ctx.cmdBuffer->Dispatch(1, 1, 1);
+            if (outcome == Outcome::ProducerFailure) ctx.Fail();
+        });
+        graph.AddPass<Data>("Consumer", RGPassType::Compute, setup, [&](const Data&, RenderGraphContext& ctx) {
+            passed &= ctx.cmdBuffer == &second;
+            ctx.cmdBuffer->Dispatch(1, 1, 1);
+            if (outcome == Outcome::ConsumerFailure) ctx.Fail();
+        });
+        graph.Compile();
+        unsigned boundaries = 0;
+        const auto next = [&]() -> RHICommandBuffer* {
+            ++boundaries;
+            passed &= first.dispatches == 1 && first.timestampWrites == 2 && second.dispatches == 0;
+            return outcome == Outcome::SubmitFailure ? nullptr : &second;
+        };
+        passed &= !graph.ExecuteChecked(&first, 2, next) && !graph.ExecuteChecked(&first, 1, {});
+        passed &= graph.ExecuteChecked(&first, 1, next) == (outcome == Outcome::Success);
+        passed &= boundaries == unsigned(outcome != Outcome::ProducerFailure);
+        passed &= first.timestampResets == 1 && second.timestampResets == 0;
+        passed &= first.dispatches == 1;
+        passed &= second.dispatches == unsigned(outcome == Outcome::Success || outcome == Outcome::ConsumerFailure);
+        if (outcome == Outcome::Success) passed &= second.timestampWrites == 2;
+    }
+    if (hadOld) primaltest::SetEnv("PRIMAL_RG_TIMESTAMPS", previous.c_str());
+    else primaltest::UnsetEnv("PRIMAL_RG_TIMESTAMPS");
+    return passed ? Engine::Test::TestResult::Passed : Engine::Test::TestResult::Failed;
+}
+
 int main() {
     std::vector<Engine::Test::TestCase> tests = {
+        {"CommandBoundary", TestCommandBoundary, "One query sequence across two commands, including failed continuations"},
         {"FullWidthImportIdentity", TestFullWidthImportIdentity, "Buffer and texture pool slots have distinct physical identities"},
         {"BasicGraphBuild", TestBasicGraphBuild, "Tests basic render graph construction and execution"},
         {"ResourceDependency", TestResourceDependency, "Tests resource dependency between passes"},

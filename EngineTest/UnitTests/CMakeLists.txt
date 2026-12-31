@@ -1332,6 +1332,7 @@ if(ENABLE_VULKAN)
     target_link_libraries(TestVulkanStandardPipelineSmoke PRIVATE Engine)
     target_compile_definitions(TestVulkanStandardPipelineSmoke PRIVATE ENABLE_VULKAN=1)
     add_test(NAME TestVulkanStandardPipelineSmoke COMMAND TestVulkanStandardPipelineSmoke)
+    add_test(NAME TestVulkanNanitePrefixAbort COMMAND TestVulkanStandardPipelineSmoke --nanite-prefix-abort)
     set_target_properties(TestVulkanStandardPipelineSmoke PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/Tests/UnitTests
     )
@@ -4248,6 +4249,10 @@ add_executable(UnitWorldSunBounds Graphics/TestWorldSunBounds.cpp
     ${CMAKE_SOURCE_DIR}/Engine/Graphics/Utilities/BVH.cpp)
 target_include_directories(UnitWorldSunBounds PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
 add_test(NAME UnitWorldSunBounds COMMAND UnitWorldSunBounds)
+
+add_executable(UnitWorldPrimitiveUV Graphics/TestWorldPrimitiveUV.cpp)
+target_include_directories(UnitWorldPrimitiveUV PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/Engine ${CMAKE_SOURCE_DIR}/Engine/Common)
+add_test(NAME UnitWorldPrimitiveUV COMMAND UnitWorldPrimitiveUV)
 
 foreach(shadow_test IN ITEMS WorldShadowPolicy WorldShadowCull ShadowSegments)
     add_executable(Unit${shadow_test} Graphics/Test${shadow_test}.cpp)

@@ -763,6 +763,12 @@ void RenderGraph::Execute(rhi::RHICommandBuffer* cmdBuffer) {
 }
 
 bool RenderGraph::ExecuteChecked(rhi::RHICommandBuffer* cmdBuffer) {
+    return ExecuteChecked(cmdBuffer, 0, {});
+}
+
+bool RenderGraph::ExecuteChecked(rhi::RHICommandBuffer* cmdBuffer, size_t prefixPasses,
+                                 const ContinueRecording& resume) {
+    if (!cmdBuffer || (prefixPasses && (!resume || prefixPasses >= activePasses_.size()))) return false;
     if (hasTrackedRecording_ || trackedCompletionUncertain_) return false;
     // A different Trace texture does not protect the same slot's descriptors or constants.
     if (trackedRecordingSlot_ < trackedSlotTickets_.size() &&
@@ -936,6 +942,15 @@ bool RenderGraph::ExecuteChecked(rhi::RHICommandBuffer* cmdBuffer) {
 
         if (enableTimestamp && (!hasRenderPass || !timestampInRenderPass)) {
             cmdBuffer->WriteTimestamp(queryPool, static_cast<u32>(i * 2 + 1));
+        }
+        // EndRenderPass, readbacks and the end timestamp all belong to the
+        // producer. The consumer's barriers use the new command below.
+        if (i + 1 == prefixPasses) {
+            cmdBuffer = resume();
+            if (!cmdBuffer) {
+                if (enableTimestamp) currentFrameData.ready = false;
+                return false;
+            }
         }
     }
 

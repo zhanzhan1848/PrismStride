@@ -119,6 +119,7 @@ void GlobalSDF::Shutdown() {
             device_->DestroyBuffer(bindings.nearest_pairs);
     }
     cascade_bindings_.clear();
+    motion_bounds_ = {};
     if (unused_pairs_ != rhi::handles::INVALID_RESOURCE) {
         device_->DestroyBuffer(unused_pairs_);
         unused_pairs_ = rhi::handles::INVALID_RESOURCE;
@@ -1113,6 +1114,81 @@ static std::vector<u32> BuildVoxelTiles(const SDFCascade& cascade, const SDFVoxe
     return table;
 }
 
+// The compact dynamic builder is an exact specialization of BuildVoxelTiles.
+// It leaves initial fills, resource rebinds, saved static suffixes and sparse
+// bound ranks on the original path. The GPU still visits every dirty tile.
+static bool BuildMovingTiles(const SDFCascade& cascade, const SDFVoxelizationInput& input,
+                             std::span<const InstanceData> previous, u32 moving,
+                             std::span<const u32> mask, u32 capacity, u32 domain,
+                             sdf_motion::MotionBounds& bounds, sdf_motion::DynamicTiles& tiles,
+                             sdf_motion::MotionStats& stats) {
+    if (!capacity || previous.empty() || !input.snapshot || !input.track_motion ||
+        cascade.resolution > 128 || input.cluster_meshlets.empty()) return false;
+    if (mask.empty()) {
+        if (moving == ~0u || previous.size() != 1) return false;
+    } else if (sdf_motion::NeedsStaticRuns(mask, domain) ||
+               mask.size() < (input.instances.size() + 31) / 32) return false;
+
+    const auto transform = [](const InstanceData& inst) {
+        sdf_motion::MotionTransform result{};
+        for (u32 col = 0; col < 4; ++col)
+            for (u32 r = 0; r < 3; ++r)
+                result.columns[col][r] = math::elem(inst.world_matrix, col, r);
+        return result;
+    };
+    u32 count = 0, retained = 0;
+    std::vector<sdf_motion::MotionBounds::Owner> owners;
+    owners.reserve(previous.size());
+    const auto add = [&](u32 i, const InstanceData* prior) {
+        const auto& row = input.instances[i];
+        const auto& old = prior ? *prior : row;
+        if (row.cluster_start != old.cluster_start || row.cluster_count != old.cluster_count ||
+            u64(row.cluster_start) + row.cluster_count > input.cluster_meshlets.size() ||
+            u64(count) + row.cluster_count > std::min(capacity, sdf_motion::DynamicTiles::maxBounds))
+            return false;
+        // A landed emitter may stay in the moving prefix. Limit the extra
+        // rank checks for unchanged owners; larger changes use the fallback.
+        if (!prior && (retained += row.cluster_count) > 64) return false;
+        owners.push_back({i, count, row.cluster_count, transform(old), transform(row), prior != nullptr});
+        count += row.cluster_count;
+        return true;
+    };
+    u32 cursor = 0, changed = 0;
+    const auto moved = [&](u32 i) { return mask[i / 32] & (1u << (i % 32)); };
+    for (const auto& range : input.snapshot->ChangedInstances()) {
+        if (range.first < cursor || u64(range.first) + range.count > input.instances.size()) return false;
+        if (!mask.empty()) {
+            for (; cursor < range.first; ++cursor)
+                if (moved(cursor) && !add(cursor, nullptr)) return false;
+        }
+        for (cursor = range.first; cursor < range.first + range.count; ++cursor) {
+            if (changed >= previous.size() || (mask.empty() ? cursor != moving : !moved(cursor)) ||
+                !add(cursor, &previous[changed++])) return false;
+        }
+    }
+    if (!mask.empty()) {
+        for (; cursor < input.instances.size(); ++cursor)
+            if (moved(cursor) && !add(cursor, nullptr)) return false;
+    }
+    if (!count || changed != previous.size()) return false;
+    bool valid = true;
+    bounds.Update(owners, count, [&](u32 owner, u32 index, sdf_motion::MotionSphere& local) {
+        const auto at = input.instances[owner].cluster_start + index;
+        const auto id = input.cluster_meshlets[at];
+        if (id >= input.meshlets.size() || (index && input.cluster_meshlets[at - 1] == id)) {
+            valid = false;
+            local = {};
+            return id;
+        }
+        const auto& m = input.meshlets[id];
+        local = {{m.center[0], m.center[1], m.center[2]}, m.radius};
+        return id;
+    }, stats);
+    const auto& p = cascade.origin;
+    return valid && tiles.Build({{p.x, p.y, p.z}, cascade.voxel_size, (cascade.resolution + 3) / 4},
+                                bounds, mask, stats);
+}
+
 rhi::ResourceHandle GlobalSDF::CreateNearestPairs(u32 resolution, u32 bound_capacity) {
     rhi::BufferDesc desc{};
     desc.name = "GlobalSDF.NearestPairs";
@@ -1203,9 +1279,42 @@ GlobalSDF::VoxelDispatch GlobalSDF::UploadVoxelTiles(VoxelizationSlot& slot, con
     }
     const u32 capacity = parallel && required <= bindings.bound_capacity ? bindings.bound_capacity : 0;
     StaticSource staticSource{};
-    const auto table = BuildVoxelTiles(cascade, input, previous, dispatch.moving_instance, mask,
-                                       dispatch.tile_offset, dispatch.tile_count, capacity, changedSpheres,
-                                       bindings.pair_domain, bindings.static_runs, staticSource);
+    const auto enabled = [](const char* key) {
+        const char* value = std::getenv(key);
+        return value && std::strcmp(value, "1") == 0;
+    };
+    static const bool incremental = enabled("PRIMAL_SDF_INCREMENTAL");
+    static const bool verify = enabled("PRIMAL_SDF_VERIFY");
+    static const bool trace = enabled("PRIMAL_P0_STATS");
+    const bool candidate = incremental && device_->GetPlatform() == rhi::RHIPlatform::Vulkan;
+    using Clock = std::chrono::steady_clock;
+    const auto start = trace ? Clock::now() : Clock::time_point{};
+    auto& cached = bindings.dynamic_tiles;
+    sdf_motion::MotionStats stats;
+    const bool applied = candidate && BuildMovingTiles(cascade, input, previous, dispatch.moving_instance,
+        mask, capacity, bindings.pair_domain, motion_bounds_, cached, stats);
+    std::vector<u32> reference;
+    if (!applied || verify) {
+        reference = BuildVoxelTiles(cascade, input, previous, dispatch.moving_instance, mask,
+                                    dispatch.tile_offset, dispatch.tile_count, capacity, changedSpheres,
+                                    bindings.pair_domain, bindings.static_runs, staticSource);
+    }
+    const bool match = !applied || !verify || (cached.table == reference &&
+        cached.tileOffset == dispatch.tile_offset && cached.tileCount == dispatch.tile_count);
+    if (!match) PRIMAL_LOG_STREAM(Error, "Render") << "[SDFIncremental] mismatch cascade=" << cascade.cascade_index;
+    if (applied && match) {
+        dispatch.tile_offset = cached.tileOffset;
+        dispatch.tile_count = cached.tileCount;
+    }
+    const auto& table = applied && match ? cached.table : reference;
+    if (trace || (applied && verify)) {
+        const auto ms = trace ? std::chrono::duration<double, std::milli>(Clock::now() - start).count() : 0.;
+        PRIMAL_LOG_STREAM(Info, "Render") << "[SDFIncremental] cascade=" << cascade.cascade_index
+            << " applied=" << int(applied) << " verified=" << int(applied && verify && match)
+            << " transforms=" << stats.transforms << " projections=" << stats.projections
+            << " changed=" << stats.changed << " rebuilt=" << stats.rebuilt << " reused=" << stats.reused
+            << " tiles=" << dispatch.tile_count << " words=" << table.size() << " build_ms=" << ms;
+    }
     if (table.empty()) return {};
     if (!changedSpheres.empty() && std::getenv("PRIMAL_PRESENT_DIAG"))
         PRIMAL_LOG_STREAM(Info, "Render") << "[SDF_REBIND] cascade=" << cascade.cascade_index

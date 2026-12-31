@@ -7,6 +7,7 @@
 #include "Graphics/Scene/WorldLightSnapshot.h"
 #include "Graphics/RenderPipeline/Modules/WorldShadowAtlas.h"
 #include "Graphics/Scene/WorldLightBinding.h"
+#include "Graphics/Scene/WorldPrimitiveUV.h"
 #include "Graphics/RenderPipeline/Modules/WorldBounceReference.h"
 #include "Graphics/RenderGraph/RenderGraph.h"
 #include "Graphics/RHI/Core/RHIGPUOptimizer.h"
@@ -749,7 +750,10 @@ private:
         rhi::CommandBufferHandle owned{rhi::handles::INVALID_COMMAND_BUFFER};
         bool batchesRecorded{};
     };
-    bool BeginMainCommand(FrameCommand& command);
+    bool BeginMainCommand(FrameCommand& command, CommandGpuTiming& timing);
+    bool BeginMainCommand(FrameCommand& command) { return BeginMainCommand(command, main_command_timing_); }
+    void RetireNanitePrefix();
+    void AbortAfterNaniteSubmit(u32 slot);
     bool UpdatePerFrame(RenderScene& scene, RenderView& view, bool lightingGraph, u32 slot,
                         FrameCommand* command = nullptr);
     void LatchFrameCamera(const math::m4x4& view, const math::m4x4& projection,
@@ -837,14 +841,14 @@ private:
     u64 surface_scene_epoch_{};
     u64 surface_geometry_epoch_{~u64(0)};
     rhi::ResourceHandle surface_geometry_table_{rhi::handles::INVALID_RESOURCE};
-    std::vector<u32> surface_geometry_words_;
+    WorldPrimitiveUV surface_uv_;
     struct WorldLightSlot {
         rhi::ResourceHandle candidates{rhi::handles::INVALID_RESOURCE};
         u64 candidate_revision{}, candidate_capacity{}, point_revision{};
         u32 candidate_audit{};
         rhi::ResourceHandle surface_geometry{rhi::handles::INVALID_RESOURCE};
         rhi::ResourceHandle surface_table{rhi::handles::INVALID_RESOURCE};
-        u64 surface_epoch{~u64(0)}, surface_capacity{};
+        u64 surface_epoch{~u64(0)}, surface_capacity{}, uv_generation{};
         rhi::ResourceHandle table{rhi::handles::INVALID_RESOURCE};
         rhi::ResourceHandle sun_info{rhi::handles::INVALID_RESOURCE};
         rhi::ResourceHandle metal_meta{rhi::handles::INVALID_RESOURCE};
@@ -896,6 +900,9 @@ private:
     rhi::RHIDeviceBase* device_{nullptr};
     std::unique_ptr<rendergraph::RenderGraph> renderGraph_;
     CommandGpuTiming main_command_timing_;
+    CommandGpuTiming continuation_timing_;
+    // The continuation's fence covers both submissions on the graphics queue.
+    rhi::CommandBufferHandle nanite_prefix_{rhi::handles::INVALID_COMMAND_BUFFER};
     std::unique_ptr<rhi::RHIGPUOptimizer> gpuOptimizer_;
     // P1 step ①: shared ledger + dual candidate switches (default both off = legacy alloc).
     rhi::RHIResourceLedger resource_ledger_{false};

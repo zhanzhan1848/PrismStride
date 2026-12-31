@@ -7,6 +7,7 @@
 #include "Graphics/RHI/Core/FrameSlotCompletion.h"
 #include "Graphics/RHI/Core/EncoderTimestamps.h"
 #include <array>
+#include <functional>
 #include <memory>
 #include <unordered_map>
 
@@ -94,6 +95,12 @@ public:
     // Execute and report whether every active pass produced valid outputs.
     // Existing callers retain the legacy void entry point above.
     bool ExecuteChecked(rhi::RHICommandBuffer* cmdBuffer);
+    // Optional boundary between completed passes on the same graphics queue.
+    // The caller owns both commands. A null continuation aborts the recording.
+    // The graph keeps one logical resource lifetime and timestamp sequence.
+    using ContinueRecording = std::function<rhi::RHICommandBuffer*()>;
+    bool ExecuteChecked(rhi::RHICommandBuffer* cmdBuffer, size_t prefixPasses,
+                        const ContinueRecording& resume);
 
     // The host resolves tracked graph recordings through its real submission path.
     void SetTrackedRecordingSlot(u32 slot) { trackedRecordingSlot_ = slot; }

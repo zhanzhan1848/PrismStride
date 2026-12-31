@@ -3,6 +3,7 @@
 #import <QuartzCore/QuartzCore.h>
 
 #include "player_window.h"
+#include "PlayerInputStep.h"
 #include "PlayerActivity.h"
 #include "../../Engine/Common/CoreLogStream.h"
 
@@ -13,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <thread>
 
 static void PlayerAudioSetSuspended(bool suspended);
 
@@ -468,6 +470,21 @@ void PlayerWindowPollInput(PlayerInputState* out)
     g_pointer_released = 0;
     g_ui_tab_pressed = g_ui_shift_tab_pressed = g_ui_backspace_pressed = 0;
     g_ui_text_codepoint = 0;
+}
+
+void PlayerWindowWaitForMovementStep(const prism::simulation::RuntimeClock& clock,
+                                     std::chrono::steady_clock::time_point previous)
+{
+    constexpr unsigned movement = kPlayerKeyW | kPlayerKeyA | kPlayerKeyS | kPlayerKeyD | kPlayerKeyQ | kPlayerKeyE;
+    // Leave bursts, short taps and unrelated UI input to the normal queue.
+    // movementEdge is a diagnostic ID and is zero outside timing runs.
+    if (g_key_transitions.size() != 1 || !((g_logic_keys ^ g_keys) & movement)) return;
+    using namespace std::chrono;
+    const auto now = steady_clock::now();
+    const auto age = duration_cast<nanoseconds>(now.time_since_epoch()) -
+                     nanoseconds(g_key_transitions.front().time_ns);
+    const auto wait = player_input::WaitForMovementStep(clock, duration_cast<nanoseconds>(now - previous), age);
+    if (wait.count() > 0) std::this_thread::sleep_until(now + wait);
 }
 
 unsigned PlayerWindowKeysAtTime(int64_t boundary_ns)

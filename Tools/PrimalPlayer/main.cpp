@@ -19,6 +19,7 @@
 // =============================================================================
 
 #include "player_window.h"
+#include "PlayerInputStep.h"
 #include "VisualWorkBudget.h"
 #include "../../Engine/Common/CoreLogStream.h"
 #include "PlayerActivity.h"
@@ -3972,6 +3973,10 @@ extern "C" int player_main(int argc, char** argv)
         if (windowed) {
             pollGeneration = player_stage::generation;
             windowActive = !PlayerActivity::Suspended(observed_activity);
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+            if (windowActive && !headless && !dryrun_frames && !logic_limit)
+                PlayerWindowWaitForMovementStep(logic_clock, last_frame_time);
+#endif
             PlayerWindowPollInput(&input);
         }
         if (has_runtime_ui && windowed) {

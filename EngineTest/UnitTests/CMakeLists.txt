@@ -5283,6 +5283,10 @@ add_executable(UnitPlayerVisualWorkBudget ${CMAKE_SOURCE_DIR}/Testing/PlayerBudg
 target_include_directories(UnitPlayerVisualWorkBudget PRIVATE ${CMAKE_SOURCE_DIR})
 add_test(NAME UnitPlayerVisualWorkBudget COMMAND UnitPlayerVisualWorkBudget)
 
+add_executable(UnitPlayerInputStep ${CMAKE_SOURCE_DIR}/Testing/PlayerBudget/TestPlayerInputStep.cpp)
+target_include_directories(UnitPlayerInputStep PRIVATE ${CMAKE_SOURCE_DIR})
+add_test(NAME UnitPlayerInputStep COMMAND UnitPlayerInputStep)
+
 set(fluid_tests Gas Liquid LiquidSurfaceMesh SmokeVolume Ocean OceanMesh OceanWaveMesh DamBreak WaterFountain CoupledWaterSphere DropImpact)
 if(NOT DISABLE_PARTICLE_SYSTEM)
     list(APPEND fluid_tests Cache Session PointPlayback)

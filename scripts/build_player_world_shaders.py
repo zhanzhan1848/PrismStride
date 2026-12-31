@@ -149,6 +149,25 @@ def player_culling(source, width):
                         f'let width = (total + {width - 1}u) / {width}u;')
 
 
+def static_culling(source, helper):
+    # Append just the Player Stage 4 constants. The first word reuses the
+    # original tail padding so other modules retain the common prefix.
+    source = replace_once(source, '// Matches C++ CullingConstants (284 bytes rounded to 288).',
+                          '// Player static MAX depth variant (304 bytes).')
+    source = replace_once(source, '    clip_guard_y: f32,', '''    clip_guard_y: f32,
+    static_hzb_levels: u32,
+    static_hzb_jitter: vec2<f32>,
+    static_hzb_size: vec2<u32>,''')
+    anchor = '                }\n                cluster_world_center = world_center_4.xyz;'
+    # Keep the side-plane test's force-pass and verified-sphere guards. The
+    # CPU marks only qualified static rows. Keep all large prepass seeds.
+    return replace_once(source, anchor, '''                    if (uniforms.static_hzb_levels != 0u && inst.meta1.y == 1u && r <= 2.0 &&
+                        static_occluded(clip, rows, r, error, dw)) {
+                        continue;
+                    }
+''' + anchor) + '\n' + helper
+
+
 def ordered_vertex(source):
     # A plain ID (including an entire batch that fell back to 384) is segment 0.
     source = replace_once(source, '@builtin(vertex_index) vertex_id: u32,',
@@ -184,13 +203,19 @@ def main():
     shaded.write_text(normal_view, encoding='utf-8')
     surface_view = surface_fragment(normal_view)
     shaded_surface.write_text(surface_view, encoding='utf-8')
-    culling = (ROOT / 'Engine/Graphics/Dawn/shaders/Nanite/GPUCullingPipeline.wgsl').read_text(encoding='utf-8')
-    shadow = (ROOT / 'Engine/Graphics/Dawn/shaders/Nanite/ShadowDepth.wgsl').read_text(encoding='utf-8')
+    nanite = ROOT / 'Engine/Graphics/Dawn/shaders/Nanite'
+    culling = (nanite / 'GPUCullingPipeline.wgsl').read_text(encoding='utf-8')
+    cull64 = player_culling(culling, 64)
+    cull256 = player_culling(culling, 256)
+    occlusion = (nanite / 'StaticOcclusion.wgsl').read_text(encoding='utf-8')
+    shadow = (nanite / 'ShadowDepth.wgsl').read_text(encoding='utf-8')
     segments = ordered_shadow(shadow)
     for name, source in (('GPUDrivenDrawWorldOpaque.frag', opaque_fragment(normal_view, False)),
                          ('GPUDrivenDrawWorldSurfaceOpaque.frag', opaque_fragment(surface_view, True)),
-                         ('GPUCullingPipeline64', player_culling(culling, 64)),
-                         ('GPUCullingPipeline256', player_culling(culling, 256)),
+                         ('GPUCullingPipeline64', cull64),
+                         ('GPUCullingPipeline256', cull256),
+                         ('GPUCullingPipelineHZB64', static_culling(cull64, occlusion)),
+                         ('GPUCullingPipelineHZB256', static_culling(cull256, occlusion)),
                          ('ShadowDepthMasked', masked_shadow(shadow)),
                          ('ShadowDepthOrdered63', segments),
                          ('ShadowDepthMaskedOrdered63', masked_shadow(segments))):
@@ -202,13 +227,14 @@ def main():
     card = VK / 'Nanite/CardCapture.frag'
     subprocess.run([args.glslang, '--quiet', '-V', '-DPRIMAL_SURFACE_MATERIAL=1', card, '-o',
                     out / 'Nanite/CardCapture_surface.frag.spv'], check=True)
-    nanite = ROOT / 'Engine/Graphics/Dawn/shaders/Nanite'
     for source, name in ((wgsl, 'GPUDrivenDrawWorld.frag.spv'),
                          (surface, 'GPUDrivenDrawWorldSurface.frag.spv'),
                          (shaded, 'GPUDrivenDrawWorldShaded.frag.spv'),
                          (ordered, 'GPUDrivenDrawWorldOrdered63.vert.spv'),
                          (shaded_surface, 'GPUDrivenDrawWorldSurfaceShaded.frag.spv'),
                          (VK / 'Nanite/EditorTextureCopy.wgsl', 'EditorTextureCopy.spv'),
+                         (nanite / 'StaticOccluderDepth.wgsl', 'StaticOccluderDepth.spv'),
+                         (nanite / 'StaticOccluderMax.wgsl', 'StaticOccluderMax.spv'),
                          (nanite / 'ShadowCulling.wgsl', 'ShadowCulling.spv'),
                          (nanite / 'ShadowDepth.wgsl', 'ShadowDepth.spv'),
                          (nanite / 'ShadowBlit.wgsl', 'ShadowBlit.spv'),

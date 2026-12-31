@@ -5486,7 +5486,7 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                 return false;
             }
             using Preparation = nanite::GPUCullingPipeline::BatchPreparation;
-            const auto result = culling_pipeline_->PrepareBatches(*scene_snapshot_, slot);
+            const auto result = culling_pipeline_->PrepareBatches(*scene_snapshot_, slot, world_light_records_);
             if (result == Preparation::MapFailed) retry_reason_ = RetryReason::BatchMap;
             if (result != Preparation::Ready) return false;
 
@@ -5497,7 +5497,8 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
             // A change of texture bindings alone needs neither early geometry
             // recording nor extra shadow passes. Keep the normal culling pass.
             if (geometryBatches && command && product_world_gi_ && lightingGraph && !borrowed_light_slots_ &&
-                !gpuDraw.HasMergedSkinning() && (platform == RHIPlatform::Metal || platform == RHIPlatform::Vulkan)) {
+                !gpuDraw.HasMergedSkinning() && !culling_pipeline_->HasStaticOccluders() &&
+                (platform == RHIPlatform::Metal || platform == RHIPlatform::Vulkan)) {
                 const bool external = command->cmd != nullptr;
                 if (!external && !BeginMainCommand(*command)) return false;
                 cpu_stall_audit::Scope phase("render.culling");
@@ -6451,6 +6452,32 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
 
     // Pass 1a: HZB + Culling
     if (!batchesRecorded && culling_pipeline_ && scene_snapshot_ && gpuDraw.IsInitialized()) {
+        // The depth, MAX pyramid and descriptor sets are private to this
+        // command and physical frame slot. The producer implements its D32
+        // and per-mip transitions, as in BuildMainHZB. Keep the three side
+        // effects in record order, and measure both producers separately.
+        if (batch_main_view_ && AllowOrderedSegments() && culling_pipeline_->HasStaticOccluders()) {
+            const auto setupDepth = [&](NanitePassData& data, RenderGraphBuilder& builder) {
+                builder.SideEffect();
+                data.culling_pipeline = culling_pipeline_;
+                data.scene_snapshot = scene_snapshot_.get();
+                data.view_matrix = view_matrix_;
+                data.proj_matrix = proj_matrix_;
+                data.buffer_index = cbIdx;
+                data.frame_count = frameCount_;
+            };
+            graph.AddPass<NanitePassData>("NaniteStaticDepth", RGPassType::Graphics, setupDepth,
+                [this](const NanitePassData& data, RenderGraphContext& ctx) {
+                    const auto jitter = nanite::GPUDrivenDrawPipeline::Get().RasterJitterNDC(
+                        static_cast<u32>(data.frame_count), jitter_sample_offset_);
+                    if (!data.culling_pipeline->RasterStaticOccluders(ctx.cmdBuffer, *data.scene_snapshot,
+                        data.view_matrix, data.proj_matrix, data.buffer_index, jitter)) ctx.Fail();
+                });
+            graph.AddPass<NanitePassData>("NaniteStaticHZB", RGPassType::Compute, setupDepth,
+                [](const NanitePassData& data, RenderGraphContext& ctx) {
+                    if (!data.culling_pipeline->ReduceStaticOccluders(ctx.cmdBuffer, data.buffer_index)) ctx.Fail();
+                });
+        }
         graph.AddPass<NanitePassData>(
             "NaniteCulling",
             RGPassType::Compute,
@@ -9760,6 +9787,12 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     if (!prefix.batchesRecorded && culling_pipeline_ && scene_snapshot_ && gpuDraw.IsInitialized()) {
         cpu_stall_audit::Scope phase("render.culling");
         const auto jitter = gpuDraw.RasterJitterNDC(static_cast<u32>(frameCount_), jitter_sample_offset_);
+        if (batch_main_view_ && AllowOrderedSegments() && culling_pipeline_->HasStaticOccluders() &&
+            (!culling_pipeline_->RasterStaticOccluders(cmd, *scene_snapshot_, view_matrix_, proj_matrix_, cbIdx, jitter) ||
+             !culling_pipeline_->ReduceStaticOccluders(cmd, cbIdx))) {
+            RejectNaniteRecording(cbIdx);
+            return;
+        }
         const bool ok = batch_main_view_
             ? culling_pipeline_->ExecuteBatched(cmd, *scene_snapshot_, view_matrix_, proj_matrix_, cbIdx, jitter,
                                                 AllowOrderedSegments())

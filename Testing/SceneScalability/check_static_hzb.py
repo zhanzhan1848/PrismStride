@@ -1,0 +1,99 @@
+"""Check Vulkan static occlusion across batches, including holes in masked coverage."""
+import argparse
+import json
+from pathlib import Path
+from struct import pack_into, unpack_from
+
+from check_dispatch_limit import entity, tile
+from check_draw_capture import require
+from check_material_layers import texture
+from check_material_normals import quad
+from check_meshlet_identity import render
+from check_player_window import fixture_env
+from report import capture, raw_bytes
+
+
+def fixture(root, case):
+    root.mkdir(parents=True)
+    (root / 'grid.mesh').write_bytes(tile())
+    (root / 'marker.mesh').write_bytes(quad(1)[:-52])
+    # The culler verifies radii in mesh-local coordinates. Scale the cooked
+    # vertices of the blocker, not its world transform.
+    panel = bytearray(quad(1))
+    for i in range(6):
+        offset = 36 + 36 + i * 12  # scene mesh header, then LOD header
+        x, y = unpack_from('<2f', panel, offset)
+        pack_into('<2f', panel, offset, 2 * x, 2 * y)
+    pack_into('<f', panel, panel.index(b'MSHL') + 64, 2.56)
+    binding = 'mesh "panel.mesh"'
+    if case == 'masked':
+        pack_into('<ffI', panel, -28, 0, .5, 3)
+    elif case in ('alpha', 'alpha-texture'):
+        del panel[-52:]
+        texture(root / 'panel.texture', (255, 255, 255), flags=0x102, alpha=127)
+        binding += '\ntex_material 0 0 "panel.texture"'
+    (root / 'panel.mesh').write_bytes(panel)
+    scene = '# primal-runtime-scene v2\n'
+    scene += entity('camera', '0 0 -5', 'camera 0 52 0.1 80 1')
+    scene += entity('sun', '0 0 -4', 'light 0 8 1 1 1 10 0 0 1 v2_rad_half 1 1')
+    # 271 * 369 hidden clusters put the blocker last in batch 0. Both
+    # markers are in batch 1. Only the middle one can be occluded.
+    scene += ''.join(entity(f'grid{i}', '0 0 -8', 'mesh "grid.mesh"') for i in range(271))
+    scene += entity('panel', '0 0 0', binding)
+    scene += entity('behind', '0 0 2', 'scl .25 .25 .25\nmesh "marker.mesh"')
+    scene += entity('beside', '2.6 0 0', 'scl .25 .25 .25\nmesh "marker.mesh"')
+    (root / 'test.primalrun').write_text(scene)
+    world = root / 'test.primalworld'
+    world.write_text('# primal-runtime-world v1\nproject hzb\nentry test\nscene test "test.primalrun"\n')
+    return world
+
+
+def check(player, world, case, enabled):
+    root = world.parent / ('on' if enabled else 'off')
+    root.mkdir()
+    draw = root / 'draw'
+    env = fixture_env(False)
+    env.update(PRIMAL_SHADER_ROOT=str(player.parent), PRIMAL_BATCH_VISIBILITY='1', PRIMAL_BATCH_FRUSTUM='1',
+               PRIMAL_NANITE_STATIC_HZB=str(int(enabled)), PRIMAL_NANITE_RASTER_STATS='1',
+               PRIMAL_WORLD_TEXTURE_MASKS='0' if case == 'alpha' else '1', PRIMAL_RENDER_SCALE='1',
+               LUMEN_COMPARE_DIR=str(draw), LUMEN_COMPARE_FRAMES='1', LUMEN_COMPARE_PASSES='Culling.Order,GI.GBuffer')
+    text = render(player, 'vulkan', world, root, env)
+    frame = draw / 'frame-1'
+    meta = json.loads((frame / 'capture.json').read_text())
+    require(meta['complete'] and meta['completion_checked'], 'Incomplete GPU capture')
+    capture.archive(argparse.Namespace(output=draw, clean=True))
+    active = enabled and case == 'opaque'
+    require(('[StaticHZB] slot=' in text) == active and (not active or ' seeds=1 segments=1 ' in text),
+            f'Unexpected static HZB path, see {root}/player.log')
+    expected = dict(opaque='opaque=true surface=true masked=false alpha_clip=false',
+                    masked='opaque=false surface=true masked=true alpha_clip=false',
+                    alpha='opaque=false surface=false masked=false alpha_clip=true')
+    coverage = 'masked' if case == 'alpha-texture' else case
+    require('shaded=true ' + expected[coverage] in text, f'Incorrect coverage path, see {root}/player.log')
+    order = {r['name']: raw_bytes(draw, frame / r['file']) for r in meta['resources'] if r['pass'] == 'Culling.Order'}
+    for i, ids in enumerate(((99999,), (100001,) if active else (100000, 100001))):
+        args = unpack_from('<4I', order[f'draw-{i}'])
+        words = unpack_from(f'<{len(ids)}I', order[f'ids-{i}'])
+        require(args == (63, len(ids), 0, 0) and words == ids, f'Incorrect draw {i}: {args}, {words} in {root}')
+    depth, = [r for r in meta['resources'] if r['name'] == 'depth' and r['pass'] == 'GI.GBuffer']
+    require((depth['format'], depth['bpp']) == (78, 4), 'Expected D32')
+    data = raw_bytes(draw, frame / depth['file'])
+    w, h = depth['width'], depth['height']
+    center, = unpack_from('<f', data, 4 * (h // 2 * w + w // 2))
+    require(0 < center < 1, f'Missing center geometry in {root}')
+    print(case, root.name, 'culled', int(active), 'center', center)
+    return data, center
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('player', type=Path)
+    parser.add_argument('output', type=Path)
+    args = parser.parse_args()
+    depths = {}
+    for case in ('opaque', 'masked', 'alpha', 'alpha-texture'):
+        world = fixture(args.output.resolve() / case, case)
+        baseline = check(args.player.resolve(), world, case, False)
+        require(check(args.player.resolve(), world, case, True) == baseline, f'HZB changed {case} depth')
+        depths[case] = baseline[1]
+    require(depths['opaque'] < depths['masked'] == depths['alpha'] == depths['alpha-texture'], 'Cutouts should reveal the rear marker')

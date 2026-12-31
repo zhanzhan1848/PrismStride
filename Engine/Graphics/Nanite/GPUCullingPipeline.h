@@ -4,10 +4,14 @@
 #include "../RHI/Core/RHITypes.h"
 #include "../RHI/Core/FrameSlotCompletion.h"
 #include "../Scene/RenderSceneSnapshot.h"
+#include <memory>
+#include <span>
 #include <mutex>
 #include <atomic>
 #include <array>
 #include <vector>
+
+namespace prism::graphics { struct WorldLightRecord; }
 
 namespace prism::graphics::rhi {
     class RHIDeviceBase;
@@ -107,9 +111,8 @@ class GPUCullingPipeline {
 public:
     static GPUCullingPipeline& Get();
 
-    GPUCullingPipeline() = default;
-
-    ~GPUCullingPipeline() { Shutdown(); }
+    GPUCullingPipeline();
+    ~GPUCullingPipeline();
     
     GPUCullingPipeline(const GPUCullingPipeline&) = delete;
     GPUCullingPipeline& operator=(const GPUCullingPipeline&) = delete;
@@ -130,7 +133,12 @@ public:
     // Prepare before accepting the camera. Recording consumes this slot's
     // packed ranges once, with the actual jitter and occlusion history.
     enum class BatchPreparation { Ready, MapFailed, Invalid };
-    BatchPreparation PrepareBatches(const RenderSceneSnapshot& snapshot, u32 slot);
+    BatchPreparation PrepareBatches(const RenderSceneSnapshot& snapshot, u32 slot,
+                                    std::span<const WorldLightRecord> lights = {});
+    bool HasStaticOccluders() const;
+    bool RasterStaticOccluders(rhi::RHICommandBuffer* cmd, const RenderSceneSnapshot& snapshot,
+                                const math::m4x4& view, const math::m4x4& projection, u32 slot, math::v2 jitter);
+    bool ReduceStaticOccluders(rhi::RHICommandBuffer* cmd, u32 slot);
     bool ExecuteBatched(rhi::RHICommandBuffer* cmd, const RenderSceneSnapshot& snapshot,
                         const math::m4x4& view, const math::m4x4& projection, u32 bufferIndex,
                         math::v2 jitter = {}, bool allowOrderedSegments = false);
@@ -255,6 +263,8 @@ private:
     };
     friend struct BatchRecordingProbe;
     std::array<std::vector<BatchResources>, 3> batches_;
+    struct StaticOcclusionState;
+    std::unique_ptr<StaticOcclusionState> static_occlusion_;
     struct PreparedBatches {
         std::array<u64, 4> identity{};
         u32 slot{}, count{};
@@ -377,7 +387,9 @@ private:
         u32 global_cluster_base{};
         u32 packed_batch{}; // 0 serial, 1 dense, 2 dense with ordered 63-slot draws.
         float clip_guard_x{}, clip_guard_y{}; // Zero keeps all side-plane candidates.
-        u32 reserved{};
+        u32 static_hzb_levels{};
+        float static_hzb_jitter[2]{};
+        u32 static_hzb_size[2]{};
     };
 
     bool CreatePipelines();
@@ -391,7 +403,8 @@ private:
     bool UpdateHZBBinding(u32 slot);
     void WriteCullingDescriptors(u32 slot, const FrameResources& frame, rhi::DescriptorSetHandle set,
                                  rhi::ResourceHandle instances, rhi::ResourceHandle refs,
-                                 rhi::ResourceHandle meshlets, rhi::ResourceHandle clusterMap);
+                                 rhi::ResourceHandle meshlets, rhi::ResourceHandle clusterMap,
+                                 rhi::ResourceHandle staticDepth = rhi::handles::INVALID_RESOURCE);
     bool UploadSnapshot(rhi::RHICommandBuffer* cmd, const RenderSceneSnapshot& snapshot);
     bool WriteBuffer(rhi::ResourceHandle buffer, const void* data, u64 size);
 
@@ -417,7 +430,7 @@ private:
                                const RenderSceneSnapshot& snapshot,
                                u32 frame_index);
 
-    bool Stage4_ClusterExpansion(rhi::RHICommandBuffer* cmd_buffer, rhi::DescriptorSetHandle set, u32 workItems);
+    bool Stage4_ClusterExpansion(rhi::RHICommandBuffer* cmd_buffer, rhi::DescriptorSetHandle set, u32 workItems, bool staticDepth = false);
 
     bool Stage5_OcclusionCulling(rhi::RHICommandBuffer* cmd_buffer, const Dispatch& dispatch);
 

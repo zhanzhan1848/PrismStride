@@ -8,7 +8,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -19,7 +21,7 @@ HZBSystem::~HZBSystem() {
     Shutdown();
 }
 
-bool HZBSystem::Initialize(rhi::RHIDeviceBase* device, const Config& config) {
+bool HZBSystem::Initialize(rhi::RHIDeviceBase* device, const Config& config, Reduction reduction) {
     if (initialized_) {
         PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Already initialized" << std::endl;
         return false;
@@ -27,6 +29,9 @@ bool HZBSystem::Initialize(rhi::RHIDeviceBase* device, const Config& config) {
 
     if (!device || !config.max_width || !config.max_height || !config.min_mip_size)
         return false;
+    if (reduction == Reduction::Farthest &&
+        (device->GetPlatform() != rhi::RHIPlatform::Vulkan || !config.generate_on_gpu)) return false;
+    reduction_ = reduction;
     history_valid_ = false;
     device_ = device;
     config_ = config;
@@ -101,7 +106,9 @@ bool HZBSystem::CreateHZBResources() {
 
     // Calculate number of mip levels
     u32 max_dim = std::max(config_.max_width, config_.max_height);
-    mip_levels_ = 0;
+    // The farthest-depth pyramid includes the final mip. With min_mip_size
+    // 1 this guarantees one bounded lookup even for a full-screen footprint.
+    mip_levels_ = reduction_ == Reduction::Farthest ? 1u : 0u;
     while (max_dim > config_.min_mip_size) {
         max_dim /= 2;
         mip_levels_++;
@@ -223,7 +230,7 @@ bool HZBSystem::CreateHZBComputePipeline() {
 
         // Shader loader: Dawn loads WGSL text (null-terminated for WGPU_STRLEN);
         // Vulkan loads SPIR-V binary (no null terminator, multiple of 4 bytes).
-        auto loadShader = [platform](const char* name) -> std::vector<u8> {
+        auto loadShader = [platform, farthest = reduction_ == Reduction::Farthest](const char* name) -> std::vector<u8> {
 #ifdef __EMSCRIPTEN__
             std::string fullName = std::string("Nanite/") + name;
             std::string src = dawn::LoadWGSL(fullName.c_str());
@@ -232,11 +239,17 @@ bool HZBSystem::CreateHZBComputePipeline() {
             bytecode.push_back(0);
             return bytecode;
 #else
-            // T4.6.5 part 35.3: try CWD-relative first, then worktree source root.
             const std::string relPath = utils::ShaderRegistry::GetNaniteShaderPath(platform, name);
             std::vector<std::string> candidates;
-            candidates.push_back(relPath);
-            candidates.push_back(utils::ShaderRegistry::ResolveShaderPath(relPath));
+            // An optional Player pyramid must use the same deployment as
+            // the test that consumes it, including the odd-tail convention.
+            const char* root = farthest ? std::getenv("PRIMAL_SHADER_ROOT") : nullptr;
+            if (root && *root) {
+                candidates.push_back((std::filesystem::path(root) / relPath).string());
+            } else {
+                candidates.push_back(relPath);
+                candidates.push_back(utils::ShaderRegistry::ResolveShaderPath(relPath));
+            }
 
             std::ifstream file;
             std::string openedPath;
@@ -250,7 +263,7 @@ bool HZBSystem::CreateHZBComputePipeline() {
             if (!file.is_open()) {
                 PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Failed to open shader: " << name
                           << "\n  tried: " << candidates[0]
-                          << "\n  tried: " << candidates[1] << std::endl;
+                          << (candidates.size() > 1 ? "\n  tried: " + candidates[1] : "") << std::endl;
                 return {};
             }
             std::streamsize size = file.tellg();
@@ -274,13 +287,14 @@ bool HZBSystem::CreateHZBComputePipeline() {
             PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Failed to load HZBCopy shader" << std::endl;
             return false;
         }
-        std::vector<u8> mipSrc = loadShader("HZBMip");
+        const char* mipName = reduction_ == Reduction::Farthest ? "StaticOccluderMax" : "HZBMip";
+        std::vector<u8> mipSrc = loadShader(mipName);
         if (mipSrc.empty()) {
-            PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Failed to load HZBMip shader" << std::endl;
+            PRIMAL_LOG_STREAM(Error, "Render") << "[HZBSystem] Failed to load " << mipName << std::endl;
             return false;
         }
         PRIMAL_LOG_STREAM(Info, "Render") << "[HZB] Loaded shaders: HZBCopy=" << copySrc.size()
-                  << " HZBMip=" << mipSrc.size() << std::endl;
+                  << " " << mipName << "=" << mipSrc.size() << std::endl;
 
         copy_shader_ = device_->CreateShader(
             copySrc.data(), copySrc.size(), rhi::ShaderStage::Compute, "copy_depth_to_hzb_mip0");
@@ -715,7 +729,7 @@ bool HZBSystem::UpdateConfig(const Config& new_config) {
         auto* device = device_;
         if (!device->WaitIdleConfirmed()) return false;
         Shutdown();
-        return Initialize(device, new_config);
+        return Initialize(device, new_config, reduction_);
     }
 
     config_ = new_config;

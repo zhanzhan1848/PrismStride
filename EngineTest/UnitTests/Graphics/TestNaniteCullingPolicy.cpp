@@ -1,6 +1,7 @@
 #include "MockStreamingDevice.h"
 #include "../../Utils/TestEnv.h"
 #include "Graphics/Nanite/GPUCullingPipeline.h"
+#include "Graphics/Nanite/StaticOcclusion.h"
 #include "Graphics/Utils/ShaderRegistry.h"
 
 #include <chrono>
@@ -15,6 +16,52 @@ namespace fs = std::filesystem;
 namespace {
 void check(bool ok, const char* reason) {
     if (!ok) throw std::runtime_error(reason);
+}
+
+void testStaticOccluders() {
+    struct Snapshot {
+        std::vector<InstanceData> rows;
+        u64 scene{1};
+        std::span<const InstanceData> ActiveInstances() const { return rows; }
+        u64 GeometryRevision(u32) const { return 1; }
+        const void* GetSkinPose(u32 id) const { return id == 2 ? this : nullptr; }
+        std::array<u64, 4> GetDepthIdentity() const { return {scene}; }
+    } snap;
+    const auto identity = rhi::math::MatrixIdentity();
+    for (u32 i = 1; i <= 3; ++i) {
+        auto& row = snap.rows.emplace_back();
+        row.entity_id = i;
+        row.world_matrix = identity;
+        row.bounds_center = {0, 0, .5f};
+        row.bounds_radius = 3;
+    }
+    nanite::StaticOccluderSelection selection;
+    const auto update = [&] {
+        selection.layout.UpdateFromSnapshot(snap, [](u32 id) { return id == 3; });
+    };
+    update();
+    check(selection.Eligible(0) && !selection.Eligible(1) && !selection.Eligible(2), "skin or initial emitter");
+    const auto first = selection.layout.generation;
+    snap.rows.emplace_back().entity_id = 4;
+    update();
+    check(!selection.Eligible(3) && selection.layout.generation == first, "late arrival changed rigid set");
+    snap.rows[0].material_id = 12;
+    update();
+    check(!selection.Eligible(0) && first != selection.layout.generation, "stale static material");
+    ++snap.scene;
+    update();
+    check(selection.Eligible(0) && selection.Eligible(3), "new scene did not reset base");
+    snap.rows[0].world_matrix = {};
+    update();
+    check(!selection.Eligible(0), "changed transform remained static");
+    snap.rows[0].world_matrix = identity;
+    update();
+    selection.seeds = {{0, 7, 22, {0, 0, .5f}, 2.5f}, {0, 8, 21, {20, 0, .5f}, 2.5f}};
+    check(selection.Project(snap.rows, identity, identity, 1, 100, {}) && selection.clusterCount == 1 &&
+          selection.segments == std::vector<u32>{7, 7 | (1u << 24)}, "prepass segment or projection");
+    snap.rows[0].bounds_center.z = -5;
+    check(!selection.Project(snap.rows, identity, identity, 1, 100, {}) && selection.segments.empty(),
+          "out-of-view owner or stale prepass");
 }
 
 struct Device final : MockRHIDeviceForStreaming {
@@ -63,6 +110,8 @@ void exercise(u32 maxX, u32 invocations, bool attempted, u32 activated,
 } // namespace
 
 int main() {
+    testStaticOccluders();
+    check(!primaltest::SetEnv("PRIMAL_NANITE_STATIC_HZB", "1"), "test optional HZB shader fallback");
     const auto root = fs::temp_directory_path() / ("nanite-policy-" +
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     if (!fs::create_directory(root)) return 1;

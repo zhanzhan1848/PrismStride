@@ -3953,9 +3953,7 @@ bool GPUDrivenDrawPipeline::Stage3_GPUDrawCalls(rhi::RHICommandBuffer* cmd_buffe
     // table has a complete CPU record of both coverage mechanisms.
     const auto opaque = materialSurface ? opaque_surface_pipeline_ : opaque_pipeline_;
     const bool useOpaque = useShaded && opaque != rhi::handles::INVALID_PIPELINE &&
-        editor_material_buffer_ != rhi::handles::INVALID_RESOURCE &&
-        global_material_data_buffer_ == editor_material_buffer_ && !editor_alpha_clip_ &&
-        (!materialSurface || (!world_masked_ && world_surface_material_count_ == editor_material_count_));
+        HasOpaqueWorldCoverage();
     const auto raster = useShaded ? (useOpaque ? opaque : shaded) : (materialSurface ? surface_pipeline_ : gbufferPipeline);
     cmd_buffer->BindGraphicsPipeline(raster);
     if (const char* stats = std::getenv("PRIMAL_NANITE_RASTER_STATS"); stats && *stats == '1')

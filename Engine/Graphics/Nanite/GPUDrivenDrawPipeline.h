@@ -327,6 +327,13 @@ public:
     u32 GetShadowBatchCapacity() const { return shadow_max_clusters_; }
     bool CanCullBatchSides(const RenderSceneSnapshot& snapshot) const;
     bool SupportsOrdered63() const;
+    // A shared draw can include several material pages. Unknown or masked
+    // coverage must never produce an opaque occluder.
+    bool HasOpaqueWorldCoverage() const {
+        return editor_material_buffer_ != rhi::handles::INVALID_RESOURCE &&
+            global_material_data_buffer_ == editor_material_buffer_ && !editor_alpha_clip_ &&
+            (!HasWorldSurfaceMaterials() || (!world_masked_ && world_surface_material_count_ == editor_material_count_));
+    }
 
     bool CanSupplyShadowDepth(u32 count) const {
         return shadow_initialized_ && count != 0 && shadow_max_clusters_ != 0 &&

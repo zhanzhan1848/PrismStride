@@ -3,6 +3,7 @@
 #include "WorldCascadeResidency.h"
 #include "Graphics/RHI/Core/FrameSlotCompletion.h"
 #include <span>
+#include <cstring>
 #include <vector>
 
 namespace prism::graphics {
@@ -21,6 +22,23 @@ struct SunCasterLayout {
     std::vector<SunCaster> base;
     std::vector<uint32_t> fixed;
     std::vector<uint8_t> moving;
+
+    // The main view and shadow cascades use the same definition of rigid geometry.
+    template<class Snapshot, class Exclude = decltype([](uint32_t) { return false; })>
+    void UpdateFromSnapshot(const Snapshot& snapshot, Exclude exclude = {}) {
+        const auto instances = snapshot.ActiveInstances();
+        std::vector<SunCaster> rows(instances.size());
+        std::vector<uint8_t> animated(instances.size());
+        for (uint32_t i = 0; i < instances.size(); ++i) {
+            const auto& inst = instances[i];
+            rows[i] = {snapshot.GeometryRevision(i), inst.entity_id, inst.geometry_id, inst.material_id,
+                       inst.cluster_start, inst.cluster_count, inst.cluster_map_base};
+            static_assert(sizeof(rows[i].transform) == sizeof(inst.world_matrix));
+            std::memcpy(rows[i].transform.data(), &inst.world_matrix, sizeof(inst.world_matrix));
+            animated[i] = snapshot.GetSkinPose(inst.entity_id) != nullptr || exclude(inst.entity_id);
+        }
+        Update(snapshot.GetDepthIdentity()[0], rows, animated);
+    }
 
     // A transformed rigid mesh loses its place in the static layer immediately.
     // Later arrivals (including a live light in a reserved slot) and skins

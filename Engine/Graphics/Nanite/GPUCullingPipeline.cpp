@@ -1,5 +1,7 @@
 #include "GPUCullingPipeline.h"
 #include "ClusterBatchPlan.h"
+#include "StaticOcclusion.h"
+#include "StaticOccluderDepth.h"
 #include "Graphics/RenderGraph/LumenCompareCapture.h"
 #include "GPUDrivenDrawPipeline.h"
 #include "HZBSystem.h"
@@ -22,6 +24,20 @@
 #include "Engine/Common/CoreLogStream.h"
 
 namespace prism::graphics::nanite {
+
+struct GPUCullingPipeline::StaticOcclusionState {
+    StaticOccluderSelection selection;
+    StaticOccluderDepth depth;
+    rhi::ShaderHandle shader{rhi::handles::INVALID_SHADER};
+    rhi::PipelineHandle pipeline{rhi::handles::INVALID_PIPELINE};
+    bool prepared{}, published{};
+    rhi::RHICommandBuffer* recording{};
+    math::m4x4 view{}, projection{};
+    math::v2 jitter{};
+};
+
+GPUCullingPipeline::GPUCullingPipeline() = default;
+GPUCullingPipeline::~GPUCullingPipeline() { Shutdown(); }
 
 GPUCullingPipeline& GPUCullingPipeline::Get() {
     static GPUCullingPipeline instance;
@@ -132,6 +148,30 @@ bool GPUCullingPipeline::Initialize(rhi::RHIDeviceBase* device, const CullingCon
         return false;
     }
     
+    // Keep the original Stage 4 for the control, non-batched views, and
+    // frames whose depth producer is ineligible. No new mandatory shader.
+    const char* staticHZB = std::getenv("PRIMAL_NANITE_STATIC_HZB");
+    if (stable_compaction_ && config_.enable_occlusion_culling &&
+        device_->GetPlatform() == rhi::RHIPlatform::Vulkan && staticHZB && std::strcmp(staticHZB, "1") == 0) {
+        const char* entry = "stage4_cluster_expansion";
+        auto bytes = LoadShaderBytecode(compaction_group_size_ == 256 ? "GPUCullingPipelineHZB256" :
+                                        "GPUCullingPipelineHZB64", entry, device_->GetPlatform(), true);
+        if (!bytes.empty()) {
+            auto state = std::make_unique<StaticOcclusionState>();
+            state->shader = device_->CreateShader(bytes.data(), bytes.size(), rhi::ShaderStage::Compute, entry);
+            if (state->shader != rhi::handles::INVALID_SHADER) {
+                rhi::ComputePipelineDesc desc{};
+                desc.layout = culling_pipeline_layout_;
+                desc.computeShader = state->shader;
+                desc.threadGroupSize = {64, 1, 1};
+                state->pipeline = device_->CreateComputePipeline(desc);
+                if (state->pipeline != rhi::handles::INVALID_PIPELINE) static_occlusion_ = std::move(state);
+                else device_->DestroyShader(state->shader);
+            }
+        }
+        if (!static_occlusion_)
+            PRIMAL_LOG_STREAM(Warn, "Render") << "[StaticHZB] unavailable, retaining original cluster expansion";
+    }
     if (!CreateBuffers()) {
         PRIMAL_LOG_STREAM(Error, "Render") << "Failed to create buffers" << std::endl;
         Shutdown();
@@ -405,7 +445,10 @@ bool GPUCullingPipeline::CreateBuffers() {
 
         // Culling constants buffer
         rhi::BufferDesc constantsDesc{};
-        static_assert(sizeof(CullingConstants) == 288);
+        static_assert(sizeof(CullingConstants) == 304);
+        static_assert(offsetof(CullingConstants, static_hzb_levels) == 284);
+        static_assert(offsetof(CullingConstants, static_hzb_jitter) == 288);
+        static_assert(offsetof(CullingConstants, static_hzb_size) == 296);
         static_assert(offsetof(CullingConstants, cluster_count) == 248);
         static_assert(offsetof(CullingConstants, global_cluster_base) == 268);
         static_assert(offsetof(CullingConstants, packed_batch) == 272);
@@ -590,6 +633,12 @@ void GPUCullingPipeline::Shutdown() {
         device_->DestroyBuffer(placeholder_meshlet_buffer_);
         placeholder_meshlet_buffer_ = rhi::handles::INVALID_RESOURCE;
     }
+    if (static_occlusion_) {
+        static_occlusion_->depth.Shutdown();
+        device_->DestroyPipeline(static_occlusion_->pipeline);
+        device_->DestroyShader(static_occlusion_->shader);
+        static_occlusion_.reset();
+    }
     DestroyCullingStages();
     if (culling_descriptor_layout_ != rhi::handles::INVALID_DESCRIPTOR_SET_LAYOUT) {
         device_->DestroyDescriptorSetLayout(culling_descriptor_layout_);
@@ -735,9 +784,48 @@ bool GPUCullingPipeline::ReserveBatch(BatchResources& batch, u32 instances, u32 
     return true;
 }
 
+bool GPUCullingPipeline::HasStaticOccluders() const {
+    return static_occlusion_ && static_occlusion_->prepared && prepared_.count;
+}
+
+bool GPUCullingPipeline::RasterStaticOccluders(rhi::RHICommandBuffer* cmd, const RenderSceneSnapshot& snapshot,
+                                              const math::m4x4& view, const math::m4x4& projection, u32 slot,
+                                              math::v2 jitter) {
+    if (!HasStaticOccluders() || prepared_.slot != slot || prepared_.identity != snapshot.GetDepthIdentity() ||
+        !gpuDrawPipeline_->HasOpaqueWorldCoverage() || !gpuDrawPipeline_->CanCullBatchSides(snapshot)) return true;
+    auto& state = *static_occlusion_;
+    auto& selection = state.selection;
+    const auto& size = gpuDrawPipeline_->GetVisibilityConfig();
+    const auto constants = MakeCullingConstants(snapshot, view, projection, projection * view,
+                                                 extract_camera_position(view), slot, jitter);
+    if (!selection.Project(snapshot.ActiveInstances(), view, projection, constants.view_forward_sign,
+                           constants.far_plane, jitter)) return true;
+
+    if (!state.depth.Prepare(device_, size.width, size.height, slot, view, projection, jitter, selection.segments))
+        return true; // optional resources unavailable, leave all primary geometry alone
+    if (!state.depth.Raster(cmd, slot)) return true; // no commands recorded, no depth to publish
+    state.view = view;
+    state.projection = projection;
+    state.jitter = jitter;
+    state.recording = cmd;
+    return true;
+}
+
+bool GPUCullingPipeline::ReduceStaticOccluders(rhi::RHICommandBuffer* cmd, u32 slot) {
+    if (!HasStaticOccluders() || prepared_.slot != slot || static_occlusion_->recording != cmd) return true;
+    auto& state = *static_occlusion_;
+    state.published = state.depth.Reduce(cmd, slot) &&
+                      state.depth.Texture(slot) != rhi::handles::INVALID_RESOURCE && state.depth.MipCount() > 0;
+    return true;
+}
+
 GPUCullingPipeline::BatchPreparation GPUCullingPipeline::PrepareBatches(
-        const RenderSceneSnapshot& snapshot, u32 slot) {
+        const RenderSceneSnapshot& snapshot, u32 slot, std::span<const WorldLightRecord> lights) {
     prepared_ = {};
+    if (static_occlusion_) {
+        static_occlusion_->prepared = static_occlusion_->published = false;
+        static_occlusion_->recording = nullptr;
+    }
     if (slot >= batches_.size() || !gpuDrawPipeline_ || !gpuDrawPipeline_->CanRecordSlot(slot))
         return BatchPreparation::Invalid;
     const auto meshlets = gpuDrawPipeline_->GetClusterMeshletIndices();
@@ -760,6 +848,12 @@ GPUCullingPipeline::BatchPreparation GPUCullingPipeline::PrepareBatches(
     const auto& source = snapshot.GetInstanceData();
     const std::span<const InstanceData> instances{source.data(), source.size()};
 
+    const bool staticCandidates = static_occlusion_ && config_.enable_occlusion_culling &&
+        !force_pass_all_debug_ && !config_.enable_debug_output && !config_.debug_visualization &&
+        !splitByPage && gpuDrawPipeline_->SupportsOrdered63() && gpuDrawPipeline_->HasOpaqueWorldCoverage() &&
+        gpuDrawPipeline_->CanCullBatchSides(snapshot) &&
+        static_occlusion_->selection.Update(snapshot, gpuDrawPipeline_->GetMeshletRevision(), meshlets,
+                                            gpuDrawPipeline_->GetVoxelizationMeshlets(snapshot), lights);
     auto& retained = batches_[slot];
     u32 index = 0;
     auto failure = BatchPreparation::Invalid;
@@ -785,6 +879,12 @@ GPUCullingPipeline::BatchPreparation GPUCullingPipeline::PrepareBatches(
         }
         const bool packed = batch.Pack(instances, meshlets,
             {localInstances, count}, {localMap, batch.cluster_count});
+        // Only the local culling copy carries this flag. The global draw
+        // map, emitter identity and CPU snapshot remain unchanged.
+        if (packed && staticCandidates) {
+            for (u32 i = 0; i < count; ++i)
+                localInstances[i].padding = static_occlusion_->selection.Eligible(batch.segments[i].source_instance);
+        }
         device_->UnmapBuffer(storage.map);
         device_->UnmapBuffer(storage.instances);
         if (!packed) return false;
@@ -802,6 +902,7 @@ GPUCullingPipeline::BatchPreparation GPUCullingPipeline::PrepareBatches(
                              [&](u32 id) { return splitByPage ? gpuDrawPipeline_->MaterialPages(id) : 0; })) return failure;
     // Retained capacity can exceed this frame's demand after a scene change.
     prepared_ = {snapshot.GetDepthIdentity(), slot, index};
+    if (static_occlusion_) static_occlusion_->prepared = staticCandidates;
     if (materialOnly)
         cache = {prepared_, gpuDrawPipeline_->GetMeshletRevision(), gpuDrawPipeline_->MaterialRevision()};
     return BatchPreparation::Ready;
@@ -824,6 +925,29 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
     if (const char* force = std::getenv("PRIMAL_CULL_FORCEPASS"); force && *force == '1')
         force_pass_all_debug_ = true;
     auto constants = MakeCullingConstants(snapshot, view, projection, projection * view, extract_camera_position(view), slot, jitter);
+    const bool useStatic = static_occlusion_ && static_occlusion_->published && static_occlusion_->recording == cmd &&
+        allowOrderedSegments && !force_pass_all_debug_ && config_.enable_occlusion_culling &&
+        !std::memcmp(&view, &static_occlusion_->view, sizeof(view)) &&
+        !std::memcmp(&projection, &static_occlusion_->projection, sizeof(projection)) &&
+        jitter.x == static_occlusion_->jitter.x && jitter.y == static_occlusion_->jitter.y;
+    if (static_occlusion_) static_occlusion_->published = false;
+    auto staticDepth = rhi::handles::INVALID_RESOURCE;
+    if (useStatic) {
+        const auto& size = gpuDrawPipeline_->GetVisibilityConfig();
+        staticDepth = static_occlusion_->depth.Texture(slot);
+        constants.static_hzb_levels = static_occlusion_->depth.MipCount();
+        constants.static_hzb_size[0] = size.width;
+        constants.static_hzb_size[1] = size.height;
+        constants.static_hzb_jitter[0] = jitter.x;
+        constants.static_hzb_jitter[1] = jitter.y;
+        constants.enable_occlusion_culling = 0;
+        if (const char* stats = std::getenv("PRIMAL_NANITE_RASTER_STATS"); stats && *stats == '1') {
+            const auto& selection = static_occlusion_->selection;
+            PRIMAL_LOG_STREAM(Info, "Render") << "[StaticHZB] slot=" << slot << " seeds=" << selection.clusterCount
+                << " segments=" << selection.segments.size() << " fixed=" << selection.layout.fixed.size()
+                << " levels=" << constants.static_hzb_levels << " size=" << size.width << "x" << size.height;
+        }
+    }
     if (constants.enable_occlusion_culling && (!hzb_system_->IsReady() ||
         hzb_system_->GetHZBTexture() == rhi::handles::INVALID_RESOURCE ||
         hzb_system_->GetHZBTexture() == hiz_buffer_)) return false;
@@ -861,7 +985,7 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
         };
         if (!WriteBuffer(frame.culling_constants_buffer, &constants, sizeof(constants))) return cancel("constants");
         WriteCullingDescriptors(slot, frame, storage.set, storage.instances, snapshot.GetClusterRefBuffer(),
-                                gpuDrawPipeline_->GetGlobalMeshletBuffer(), storage.map);
+                                gpuDrawPipeline_->GetGlobalMeshletBuffer(), storage.map, staticDepth);
         // The next reset overwrites visibility rows and both counters, including
         // the count read by Stage 7. Inputs and constants are host-written.
         cmd->MemoryBarrier(rhi::PipelineStage::Host | rhi::PipelineStage::ComputeShader,
@@ -870,7 +994,7 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
                            rhi::AccessFlag::UniformRead | rhi::AccessFlag::ShaderRead | rhi::AccessFlag::ShaderWrite);
         const Dispatch dispatch{storage.set, constants.instance_count, constants.cluster_count};
         if (!Stage0_ResetBuffers(cmd, dispatch) || !Stage1_FrustumCulling(cmd, dispatch) ||
-            !Stage4_ClusterExpansion(cmd, dispatch.set, dispatch.clusters) ||
+            !Stage4_ClusterExpansion(cmd, dispatch.set, dispatch.clusters, useStatic) ||
             (constants.enable_occlusion_culling && !Stage5_OcclusionCulling(cmd, dispatch)) ||
             !Stage6_Compaction(cmd, dispatch) || !Stage7_BuildIndirectCommands(cmd, dispatch)) return cancel("dispatch");
         if (lumencompare::enabled && lumencompare::Selected("Culling.Order")) {
@@ -1710,7 +1834,8 @@ void GPUCullingPipeline::WriteCullingDescriptors(u32 slot, const RenderSceneSnap
 
 void GPUCullingPipeline::WriteCullingDescriptors(u32 slot, const FrameResources& frame, rhi::DescriptorSetHandle set,
                                                  rhi::ResourceHandle instances, rhi::ResourceHandle refs,
-                                                 rhi::ResourceHandle meshlets, rhi::ResourceHandle clusterMap) {
+                                                 rhi::ResourceHandle meshlets, rhi::ResourceHandle clusterMap,
+                                                 rhi::ResourceHandle staticDepth) {
     rhi::WriteDescriptorSet writes[13]{};
     rhi::DescriptorBufferInfo buffers[13]{};
     u32 count = 0;
@@ -1736,6 +1861,7 @@ void GPUCullingPipeline::WriteCullingDescriptors(u32 slot, const FrameResources&
     rhi::DescriptorImageInfo hzb{};
     hzb.imageView = hzb_system_ && hzb_system_->IsReady() ? hzb_system_->GetHZBTexture() : hiz_buffer_;
     if (hzb.imageView == rhi::handles::INVALID_RESOURCE) hzb.imageView = hiz_buffer_;
+    if (staticDepth != rhi::handles::INVALID_RESOURCE) hzb.imageView = staticDepth;
     hzb.imageLayout = rhi::ResourceState::ShaderResource;
     auto& image = writes[count++];
     image.dstSet = set;
@@ -1967,14 +2093,14 @@ bool GPUCullingPipeline::Stage3_LODSelection(rhi::RHICommandBuffer* cmdBuffer,
 }
 
 bool GPUCullingPipeline::Stage4_ClusterExpansion(rhi::RHICommandBuffer* cmdBuffer,
-                                               rhi::DescriptorSetHandle set, u32 workItems) {
+                                               rhi::DescriptorSetHandle set, u32 workItems, bool staticDepth) {
     if (cluster_expansion_pipeline_ == rhi::handles::INVALID_PIPELINE) {
         return false;
     }
 
     if (workItems == 0) return true;
 
-    cmdBuffer->BindComputePipeline(cluster_expansion_pipeline_);
+    cmdBuffer->BindComputePipeline(staticDepth ? static_occlusion_->pipeline : cluster_expansion_pipeline_);
 
     if (set != rhi::handles::INVALID_DESCRIPTOR_SET) {
         cmdBuffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute,

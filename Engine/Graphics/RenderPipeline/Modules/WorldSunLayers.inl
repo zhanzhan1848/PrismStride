@@ -72,17 +72,7 @@ static_assert(sizeof(SunDepthUniform) == 80);
 
 bool ShadowMapModule::PrepareSun(const RenderSceneSnapshot& snapshot, u32 slot) {
     const auto instances = snapshot.ActiveInstances();
-    std::vector<SunCaster> rows(instances.size());
-    std::vector<u8> animated(instances.size());
-    for (u32 i = 0; i < instances.size(); ++i) {
-        const auto& inst = instances[i];
-        rows[i] = {snapshot.GeometryRevision(i), inst.entity_id, inst.geometry_id, inst.material_id,
-                   inst.cluster_start, inst.cluster_count, inst.cluster_map_base};
-        static_assert(sizeof(rows[i].transform) == sizeof(inst.world_matrix));
-        std::memcpy(rows[i].transform.data(), &inst.world_matrix, sizeof(inst.world_matrix));
-        animated[i] = snapshot.GetSkinPose(inst.entity_id) != nullptr;
-    }
-    sun_layout_.Update(snapshot.GetDepthIdentity()[0], rows, animated);
+    sun_layout_.UpdateFromSnapshot(snapshot);
     auto& s = sun_slots_[slot];
     auto& draw = *gpu_draw_pipeline_;
     s.ordered = draw.SupportsShadowOrdered63();

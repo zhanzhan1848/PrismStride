@@ -55,7 +55,9 @@ public:
     /**
      * @brief Initialize HZB system
      */
-    bool Initialize(rhi::RHIDeviceBase* device, const Config& config = Config{});
+    enum class Reduction { Nearest, Farthest };
+    bool Initialize(rhi::RHIDeviceBase* device, const Config& config = Config{},
+                    Reduction reduction = Reduction::Nearest);
 
     /**
      * @brief Shutdown HZB system
@@ -130,6 +132,7 @@ private:
 
     rhi::RHIDeviceBase* device_{ nullptr };
     Config config_;
+    Reduction reduction_{Reduction::Nearest};
     BuildResult last_result_;
 
     rhi::ResourceHandle hzb_texture_{ rhi::handles::INVALID_RESOURCE };

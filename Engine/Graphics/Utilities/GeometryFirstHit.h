@@ -6,6 +6,7 @@
 #include <memory>
 #include <vector>
 
+namespace prism::animation { class PoseDigestTable; }
 namespace prism::graphics::ray_geometry {
 using Node = utl::BVH::PackedNode;
 using Triangle = utl::BVH::PackedTriangle;
@@ -27,16 +28,23 @@ std::shared_ptr<const MeshBLAS> RefitMeshPose(const MeshBLAS& bind, const rhi::R
 // every consumer has released them. Both slots share the same bind topology.
 class MeshPoseRefitter {
 public:
-    explicit MeshPoseRefitter(std::shared_ptr<const MeshBLAS> bind) : bind_(std::move(bind)) {}
+    enum class DigestSource { Computed, Offline, Recent, Mismatch };
+    explicit MeshPoseRefitter(std::shared_ptr<const MeshBLAS> bind,
+        std::shared_ptr<const prism::animation::PoseDigestTable> baked = {})
+        : bind_(std::move(bind)), baked_(std::move(baked)) {}
+    DigestSource LastDigestSource() const { return source_; }
     // Optional exact input to CPU skinning. Only supply this for a fixed
     // bind asset and skeleton. Arbitrary position streams always hash in full.
     std::shared_ptr<const MeshBLAS> Refit(const rhi::RHIMeshAsset& asset,
                                          std::span<const f32> positions, PoseParallelFor run = nullptr,
-                                         std::span<const f32> skinMatrices = {});
+                                         std::span<const f32> skinMatrices = {}, bool verify = false);
 private:
     std::shared_ptr<const MeshBLAS> bind_;
     std::shared_ptr<MeshBLAS> slots_[2];
     struct PoseDigest { std::vector<f32> matrices; u64 digest; };
+    std::shared_ptr<const prism::animation::PoseDigestTable> baked_;
+    DigestSource source_{};
+    bool checked_bake_{};
     std::vector<PoseDigest> recent_;
     size_t next_{};
 };

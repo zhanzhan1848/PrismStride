@@ -1,0 +1,3 @@
+add_executable(PoseDigestBake main.cpp)
+target_compile_features(PoseDigestBake PRIVATE cxx_std_20)
+target_link_libraries(PoseDigestBake PRIVATE Engine)

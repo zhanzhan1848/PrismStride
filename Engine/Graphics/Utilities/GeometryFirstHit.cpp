@@ -1,4 +1,5 @@
 #include "GeometryFirstHit.h"
+#include "Animation/PoseDigests.h"
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -116,24 +117,43 @@ std::shared_ptr<const MeshBLAS> RefitMeshPose(const MeshBLAS& bind, const rhi::R
 
 std::shared_ptr<const MeshBLAS> MeshPoseRefitter::Refit(const rhi::RHIMeshAsset& asset,
                                                        std::span<const f32> positions, PoseParallelFor run,
-                                                       std::span<const f32> skinMatrices) {
+                                                       std::span<const f32> skinMatrices, bool verify) {
     // Only memoize the serial position digest. Keep refreshing every triangle
     // and bound, even on a looping animation. No additional BLAS is retained.
-    u64 knownDigest = 0;
-    if (!skinMatrices.empty()) {
+    source_ = DigestSource::Computed;
+    u64 knownDigest = baked_ ? baked_->find(bind_->geometry_digest, skinMatrices) : 0;
+    if (knownDigest) source_ = DigestSource::Offline;
+    if (!knownDigest && !skinMatrices.empty()) {
         for (const auto& entry : recent_) {
             if (entry.matrices.size() == skinMatrices.size() &&
                 std::memcmp(entry.matrices.data(), skinMatrices.data(), skinMatrices.size_bytes()) == 0) {
                 knownDigest = entry.digest;
+                source_ = DigestSource::Recent;
                 break;
             }
         }
     }
     for (auto& slot : slots_) {
         if (slot.use_count() > 1) continue;
+        // Cross-check the first baked hit against this platform's live
+        // positions. In verification runs check every hit, including FIFO.
+        if (knownDigest && (verify || (source_ == DigestSource::Offline && !checked_bake_))) {
+            const u64 actual = rhi::card_surface_identity::Hash(
+                positions.data(), positions.size_bytes(), bind_->geometry_digest);
+            if (actual != knownDigest) {
+                baked_.reset();
+                recent_.clear();
+                next_ = 0;
+                source_ = DigestSource::Mismatch;
+                knownDigest = actual;
+            } else if (source_ == DigestSource::Offline) {
+                checked_bake_ = true;
+            }
+        }
         auto result = RefitPose(*bind_, asset, positions, run, slot, knownDigest);
         if (result && !knownDigest && !skinMatrices.empty()) {
-            constexpr size_t history = 32;
+            // Offline rows never compete with new blends or unevaluated clips.
+            constexpr size_t history = 128;
             if (recent_.size() < history) recent_.emplace_back();
             auto& entry = recent_[next_];
             entry.matrices.assign(skinMatrices.begin(), skinMatrices.end());
@@ -143,6 +163,7 @@ std::shared_ptr<const MeshBLAS> MeshPoseRefitter::Refit(const rhi::RHIMeshAsset&
         return result;
     }
     // A reader retained both previous poses. Leave them intact.
+    source_ = DigestSource::Computed;
     return RefitMeshPose(*bind_, asset, positions, run);
 }
 

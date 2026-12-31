@@ -1,4 +1,5 @@
 #include "AnimationRuntime.h"
+#include "PoseDigests.h"
 
 #include <algorithm>
 #include <cmath>
@@ -171,6 +172,7 @@ namespace prism::animation
 		struct skeleton_entry
 		{
 			std::unique_ptr<skeleton_data> data;
+			std::shared_ptr<const PoseDigestTable> digests;
 			std::vector<u32> eval_order;
 		};
 		struct clip_entry
@@ -206,17 +208,19 @@ namespace prism::animation
 	// ---------------------------------------------------------------------------
 	// 资源注册表（ContentToEngine asset_type::skeleton / animation 的后端）
 	// ---------------------------------------------------------------------------
-	id::id_type register_skeleton_resource(const void* data, u64 size, parse_error& error)
+	id::id_type register_skeleton_resource(const void* data, u64 size, parse_error& error, const char* sourcePath)
 	{
 		auto entry{ std::make_unique<skeleton_data>() };
 		if (!parse_skeleton(data, size, *entry, error))
 		{
 			return 0;
 		}
+		skeleton_entry se{};
+		if (sourcePath)
+			se.digests = PoseDigestTable::load(sourcePath, {static_cast<const u8*>(data), size_t(size)}, *entry);
+		se.data = std::move(entry);
 		const std::lock_guard lock{ registry_mutex() };
 		const id::id_type id{ next_id() };
-		skeleton_entry se{};
-		se.data = std::move(entry);
 		skeletons()[id] = std::move(se);
 		return id;
 	}
@@ -248,6 +252,13 @@ namespace prism::animation
 	{
 		const std::lock_guard lock{ registry_mutex() };
 		clips().erase(id);
+	}
+
+	std::shared_ptr<const PoseDigestTable> get_pose_digests(id::id_type id)
+	{
+		const std::lock_guard lock{ registry_mutex() };
+		const auto it = skeletons().find(id);
+		return it != skeletons().end() ? it->second.digests : nullptr;
 	}
 
 	const skeleton_data* get_skeleton(id::id_type id)

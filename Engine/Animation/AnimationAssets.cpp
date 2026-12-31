@@ -14,6 +14,11 @@ namespace prism::animation
 			u64 pos{ 0 };
 			bool ok{ true };
 
+			bool fits(u32 count, u32 stride) const
+			{
+				return ok && pos <= size && count <= (size - pos) / stride;
+			}
+
 			u32 read_u32()
 			{
 				if (pos + 4 > size) { ok = false; return 0; }
@@ -95,6 +100,11 @@ namespace prism::animation
 		if (!r.ok) { set_error(error, anim_error_truncated, "name table out of bounds"); return false; }
 
 		skeleton_data result{};
+		if (!r.fits(joint_count, 2 * sizeof(u32) + 26 * sizeof(f32)))
+		{
+			set_error(error, anim_error_truncated, "joint records truncated");
+			return false;
+		}
 		result.joints.resize(joint_count);
 		for (u32 j{ 0 }; j < joint_count; ++j)
 		{
@@ -125,6 +135,11 @@ namespace prism::animation
 		{
 			const u32 mesh_name_offset{ r.read_u32() };
 			result.vertex_count = r.read_u32();
+			if (!r.fits(result.vertex_count, 4 * (sizeof(u16) + sizeof(f32))))
+			{
+				set_error(error, anim_error_truncated, "skin records truncated");
+				return false;
+			}
 			result.skin.resize(result.vertex_count);
 			for (u32 v{ 0 }; v < result.vertex_count; ++v)
 			{
@@ -189,6 +204,11 @@ namespace prism::animation
 			return false;
 		}
 		const u32 clip_count{ r.read_u32() };
+		if (!r.fits(clip_count, sizeof(u32)))
+		{
+			set_error(error, anim_error_truncated, "clip offset records truncated");
+			return false;
+		}
 		std::vector<u32> offsets(clip_count);
 		for (u32& o : offsets) o = r.read_u32();
 		if (!r.ok) { set_error(error, anim_error_truncated, "clip offset table truncated"); return false; }
@@ -211,9 +231,15 @@ namespace prism::animation
 				clip.name[clipped] = '\0';
 				r.pos += name_size;	// 名字原始字节数推进，随后对齐
 			}
-			while (r.pos % 4) r.skip(1);
+			r.skip((4 - r.pos % 4) % 4);
+			if (!r.ok) { set_error(error, anim_error_truncated, "clip name alignment truncated"); return false; }
 			clip.duration = r.read_f32();
 			const u32 track_count{ r.read_u32() };
+			if (!r.fits(track_count, 4 * sizeof(u32)))
+			{
+				set_error(error, anim_error_truncated, "track records truncated");
+				return false;
+			}
 			clip.tracks.resize(track_count);
 			for (u32 ti{ 0 }; ti < track_count; ++ti)
 			{
@@ -226,6 +252,11 @@ namespace prism::animation
 				if (track.target > 2 || track.interpolation > 1)
 				{
 					set_error(error, anim_error_bad_version, "track target/interpolation out of range");
+					return false;
+				}
+				if (!r.fits(key_count, (1 + ncomp) * sizeof(f32)))
+				{
+					set_error(error, anim_error_truncated, "key records truncated");
 					return false;
 				}
 				track.times.resize(key_count);

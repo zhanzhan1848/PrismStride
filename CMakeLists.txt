@@ -531,6 +531,7 @@ if(NOT EMSCRIPTEN)
         endif()
         # 离线通道 one-shot CLI（CLI 规划 §10 Phase 2）：engine info / render / schema
         add_subdirectory(Tools/PrimalEngineCli)
+        add_subdirectory(Tools/PoseDigestBake)
         # 运行时宿主（编辑器 Run 按钮启动目标，规划 §Run/Stop 2026-09-03）
         option(PRIMAL_BUILD_PLAYER "Build the desktop player and its world shaders" ON)
         if(PRIMAL_BUILD_PLAYER)

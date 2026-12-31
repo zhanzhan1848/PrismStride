@@ -162,7 +162,7 @@ EDITOR_INTERFACE std::uint64_t CreateSkeletonResourceFromFile(const char* path)
 		return 0;
 	}
 	prism::animation::parse_error error{};
-	const prism::id::id_type id{ prism::animation::register_skeleton_resource(bytes.data(), bytes.size(), error) };
+	const prism::id::id_type id{ prism::animation::register_skeleton_resource(bytes.data(), bytes.size(), error, path) };
 	if (!prism::id::is_valid(id))
 	{
 		std::cerr << "AnimationAPI: skeleton rejected (code " << error.code

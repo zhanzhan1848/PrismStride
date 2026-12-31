@@ -4,6 +4,7 @@
 #include "AnimationAssets.h"
 
 #include <vector>
+#include <memory>
 
 // character-animation S1 运行时：确定性 FK 求值 + CPU 蒙皮参考 + 资源注册表。
 //
@@ -58,7 +59,10 @@ namespace prism::animation
 
 	// --- 资源注册表（ContentToEngine asset_type::skeleton / animation 的后端）---
 	// id 从 1 开始；0 = 无效。线程安全（全局锁；S1 编辑器/Player 单线程使用）。
-	[[nodiscard]] id::id_type register_skeleton_resource(const void* data, u64 size, parse_error& error);
+	class PoseDigestTable;
+	[[nodiscard]] id::id_type register_skeleton_resource(const void* data, u64 size, parse_error& error,
+		const char* sourcePath = nullptr);
+	std::shared_ptr<const PoseDigestTable> get_pose_digests(id::id_type id);
 	// 动画容器注册：一个 id 持有全部 clip；out_clip_count 可空。
 	[[nodiscard]] id::id_type register_clip_resource(const void* data, u64 size,
 		u32* out_clip_count, parse_error& error);

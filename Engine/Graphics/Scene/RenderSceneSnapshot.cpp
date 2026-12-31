@@ -2,6 +2,7 @@
 #include "../RenderScene.h"
 #include "../RenderMesh.h"
 #include "../Utilities/GeometryFirstHit.h"
+#include "../Utilities/CPUStallAudit.h"
 #include "../../Components/AnimationPlayer.h"
 #include "../../Animation/AnimationRuntime.h"
 #include "../../JobSystem/JobSystem.h"
@@ -335,14 +336,28 @@ bool RenderSceneSnapshot::SampleSkinning(std::span<const InstanceData> instances
         if (parallel) RunPoseRanges(1 + (asset->num_vertices - 1) / block, skin);
         else skin(0);
         const auto* current = GetSkinPose(instance.entity_id);
-        pose->refitter = current && current->bind == bind && current->skeleton == skeletonId ? current->refitter
-            : std::make_shared<ray_geometry::MeshPoseRefitter>(bind);
         // Bind geometry and the registered skeleton are immutable. Under those
         // identities the same matrix bytes produce the same position stream.
         const bool cacheDigest = parallel && device_ && device_->GetPlatform() == rhi::RHIPlatform::Vulkan;
+        using Refitter = ray_geometry::MeshPoseRefitter;
+        pose->refitter = current && current->bind == bind && current->skeleton == skeletonId ? current->refitter
+            : std::make_shared<Refitter>(bind, cacheDigest ? prism::animation::get_pose_digests(skeletonId) : nullptr);
+        static const bool audit = cpu_stall_audit::Flag("PRIMAL_POSE_DIGEST_AUDIT");
+        static const bool verify = cpu_stall_audit::Flag("PRIMAL_POSE_DIGEST_VERIFY");
         pose->mesh = pose->refitter->Refit(*asset, positions, parallel ? RunPoseRanges : nullptr,
-            cacheDigest ? std::span<const f32>(pose->matrices) : std::span<const f32>{});
+            cacheDigest ? std::span<const f32>(pose->matrices) : std::span<const f32>{}, verify);
         if (!pose->mesh) return false;
+        const auto source = pose->refitter->LastDigestSource();
+        if (source == Refitter::DigestSource::Mismatch)
+            PRIMAL_LOG_STREAM(Error, "Render") << "[PoseDigest] mismatch, discarded cached digests";
+        if (audit || verify) {
+            const char* kind = source == Refitter::DigestSource::Offline ? "offline" :
+                               source == Refitter::DigestSource::Recent ? "recent" : "computed";
+            PRIMAL_LOG_STREAM(Info, "Render") << "[PoseDigest] frame="
+                << (cpu_stall_audit::state.active ? cpu_stall_audit::state.frame + 1 : 0)
+                << " entity=" << instance.entity_id << " source=" << kind << " verify=" << int(verify)
+                << " digest=" << pose->mesh->geometry_digest;
+        }
         const auto& root = pose->mesh->nodes[0];
         const math::v3 low{root.lo[0], root.lo[1], root.lo[2]};
         const math::v3 high{root.hi[0], root.hi[1], root.hi[2]};

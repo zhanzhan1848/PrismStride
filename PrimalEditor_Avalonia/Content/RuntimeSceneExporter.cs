@@ -279,7 +279,7 @@ public static class RuntimeSceneExporter
 
     /// <summary>包内路径规则：项目相对优先（GetRelativePath，'/' 分隔）；
     /// 越出项目根回退绝对路径并留痕——player 两种都接受。</summary>
-    private static string ToPackagePath(ExportContext ctx, string absolutePath, string entityName, bool materialSlot = false)
+    private static string ToPackagePath(ExportContext ctx, string absolutePath, string entityName, bool materialSlot = false, bool skeleton = false)
     {
         // Player resolves tex_material only beside its own .primalrun, even
         // for a direct editor Run whose mesh stays in the project.
@@ -291,12 +291,17 @@ public static class RuntimeSceneExporter
                 Directory.CreateDirectory(ctx.AssetsDir);
                 var fileName = SanitizeFileName(Path.GetFileName(absolutePath));
                 var target = Path.Combine(ctx.AssetsDir, fileName);
+                var poses = skeleton && File.Exists(absolutePath + ".poses");
                 // 同名不同源：追加全路径短哈希，副本互不覆盖（原件永不改写）。
                 if (File.Exists(target))
                 {
                     var existing = System.Security.Cryptography.SHA1.HashData(File.ReadAllBytes(target));
                     var incoming = System.Security.Cryptography.SHA1.HashData(File.ReadAllBytes(absolutePath));
-                    if (!existing.SequenceEqual(incoming))
+                    // Two rigs can share skeleton bytes but have different bind meshes.
+                    // Keep their optional digest tables paired with the packaged name.
+                    var differentBake = skeleton && (poses != File.Exists(target + ".poses") ||
+                        (poses && !File.ReadAllBytes(absolutePath + ".poses").SequenceEqual(File.ReadAllBytes(target + ".poses"))));
+                    if (!existing.SequenceEqual(incoming) || differentBake)
                     {
                         var hash = Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(
                             System.Text.Encoding.UTF8.GetBytes(absolutePath)))[..6];
@@ -306,6 +311,7 @@ public static class RuntimeSceneExporter
                     }
                 }
                 File.Copy(absolutePath, target, overwrite: true);
+                if (poses) File.Copy(absolutePath + ".poses", target + ".poses", overwrite: true);
                 var packageRelative = $"{PortableAssetsDirName}/{fileName}";
                 ctx.CopiedFiles[absolutePath] = packageRelative;
                 return packageRelative;
@@ -495,7 +501,7 @@ public static class RuntimeSceneExporter
         }
 
         sb.AppendLine(
-            $"animation \"{ToPackagePath(ctx, skeletonAbs, entity.Name)}\" \"{ToPackagePath(ctx, clipsAbs, entity.Name)}\" " +
+            $"animation \"{ToPackagePath(ctx, skeletonAbs, entity.Name, skeleton: true)}\" \"{ToPackagePath(ctx, clipsAbs, entity.Name)}\" " +
             $"{player.ClipIndex} {Fmt(player.Speed)} {(player.Loop ? 1 : 0)}");
     }
 

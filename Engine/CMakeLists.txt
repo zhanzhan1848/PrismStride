@@ -479,6 +479,15 @@ set(ALL_SOURCES
 
 # 创建静态库
 add_library(${PROJECT_NAME} STATIC ${ALL_SOURCES})
+
+# Pose sidecars store the output of native floating-point skinning. Scope
+# this build identity to the codec so unrelated TUs can remain incremental.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS Animation/AnimationRuntime.cpp)
+file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/Animation/AnimationRuntime.cpp" PRIMAL_SKIN_SHA)
+string(SHA256 PRIMAL_SKIN_BUILD
+    "${PRIMAL_SKIN_SHA}|${CMAKE_SYSTEM_NAME}|${CMAKE_SYSTEM_PROCESSOR}|${CMAKE_CXX_COMPILER_ID}|${CMAKE_CXX_COMPILER_VERSION}|${CMAKE_CXX_FLAGS}|${CMAKE_CXX_FLAGS_RELEASE}|${CMAKE_CXX_FLAGS_DEBUG}")
+set_property(SOURCE Animation/PoseDigests.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    "PRIMAL_SKIN_BUILD=\"${PRIMAL_SKIN_BUILD}-$<CONFIG>\"")
 add_subdirectory(Neural)
 target_link_libraries(${PROJECT_NAME} PRIVATE PrimalNeuralCPU PrimalNeuralMLX)
 

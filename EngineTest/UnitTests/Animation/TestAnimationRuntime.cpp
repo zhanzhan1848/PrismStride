@@ -11,6 +11,7 @@
 // 求值 oracle 独立于引擎实现（直接 TRS 数学），与 ContentTools 测试夹具
 // 同一逻辑模型但代码独立——跨实现一致性本身就是门禁。
 #include "Animation/AnimationRuntime.h"
+#include "Animation/PoseDigests.h"
 #include "Graphics/Utilities/GeometryFirstHit.h"
 #include "Graphics/RHI/Core/RHIMath.h"
 #include "Components/Entity.h"
@@ -144,6 +145,25 @@ int main()
 		CHECK(skeleton.vertex_count == kVertexCount, "skin vertex count");
 		CHECK(skeleton.skin[2].weights[0] == 0.5f && skeleton.skin[2].weights[1] == 0.5f, "mixed weights");
 		CHECK(parse_animations(anim_blob.data(), anim_blob.size(), clips, err), "animations blob parses");
+        {
+            auto shortName = anim_blob;
+            u32 firstOffset;
+            std::memcpy(&firstOffset, shortName.data()+12, sizeof(u32));
+            const u32 one = 1;
+            std::memcpy(shortName.data()+firstOffset+8, &one, sizeof(u32));
+            shortName.resize(firstOffset+13);
+            std::vector<clip_data> sink;
+            parse_error bad{};
+            CHECK(!parse_animations(shortName.data(), shortName.size(), sink, bad) &&
+                  bad.code == anim_error_truncated, "missing name alignment bytes");
+            auto counts = anim_blob;
+            std::memset(counts.data()+8, 0xff, sizeof(u32));
+            CHECK(!parse_animations(counts.data(), counts.size(), sink, bad), "reject impossible clip count");
+            auto bones = skel_blob;
+            std::memset(bones.data()+8, 0xff, sizeof(u32));
+            skeleton_data tmp{};
+            CHECK(!parse_skeleton(bones.data(), bones.size(), tmp, bad), "reject impossible joint count");
+        }
 		if (err.code) std::cerr << "  anim err: " << err.code << " " << err.message
 			  << " (blob " << anim_blob.size() << "B)\n";
 		if (clips.empty())
@@ -271,6 +291,76 @@ int main()
         std::shared_ptr<const MeshBLAS> previous;
         std::weak_ptr<const MeshBLAS> firstSlot;
         std::vector<f32> skinned(kVertexCount * 3);
+        {
+            using Source = MeshPoseRefitter::DigestSource;
+            const auto bytes = build_skeleton_blob();
+            std::vector<u8> blob, again;
+            REQUIRE_CONT(bake_pose_digests(skeleton, clips, kPositions, bind->geometry_digest, bytes, blob));
+            REQUIRE_CONT(bake_pose_digests(skeleton, clips, kPositions, bind->geometry_digest, bytes, again));
+            CHECK(blob == again, "deterministic offline bake");
+            const auto table = PoseDigestTable::decode(blob, bytes, skeleton);
+            REQUIRE_CONT(table && table->count() > 1);
+            auto altered = bytes;
+            altered.back() ^= 1;
+            CHECK(!PoseDigestTable::decode(blob, altered, skeleton), "reject changed skeleton or weights");
+            for (auto i : {size_t(0), size_t(4), size_t(16), size_t(24), blob.size()-1}) {
+                auto corrupt = blob;
+                corrupt[i] ^= 0xff;
+                CHECK(!PoseDigestTable::decode(corrupt, bytes, skeleton), "reject changed header or payload");
+            }
+            blob.pop_back();
+            CHECK(!PoseDigestTable::decode(blob, bytes, skeleton), "reject truncated table");
+            MeshPoseRefitter offline(bind, table);
+            f32 seconds = 0;
+            for (int frame = 0; frame < 30; ++frame, seconds += 1.f / 60.f) {
+                evaluate_skinning_matrices(skeleton, clips.front(), seconds, matrices.data());
+                skin_vertices_cpu(skeleton, skeleton.skin.data(), kPositions, kVertexCount,
+                                  matrices.data(), skinned.data(), nullptr);
+                const auto expected = graphics::rhi::card_surface_identity::Hash(
+                    skinned.data(), skinned.size() * sizeof(f32), bind->geometry_digest);
+                CHECK(!table->find(bind->geometry_digest ^ 1, matrices), "reject changed bind mesh");
+                CHECK(table->find(bind->geometry_digest, matrices) == expected, "baked digest matches live skin");
+                const auto baked = offline.Refit(bar, skinned, nullptr, matrices);
+                const auto full = RefitMeshPose(*bind, bar, skinned);
+                REQUIRE_CONT(baked && full);
+                CHECK(offline.LastDigestSource() == Source::Offline && baked->geometry_digest == expected &&
+                      !std::memcmp(baked->nodes.data(), full->nodes.data(), full->nodes.size()*sizeof(Node)) &&
+                      !std::memcmp(baked->triangles.data(), full->triangles.data(), full->triangles.size()*sizeof(Triangle)),
+                      "a cache hit still refreshes all triangles and bounds");
+            }
+            MeshPoseRefitter incompatible(bind, table);
+            skinned[0] += 1;
+            auto corrected = incompatible.Refit(bar, skinned, nullptr, matrices);
+            REQUIRE_CONT(corrected);
+            CHECK(incompatible.LastDigestSource() == Source::Mismatch &&
+                  corrected->geometry_digest == RefitMeshPose(*bind, bar, skinned)->geometry_digest,
+                  "first live check discards a numerically incompatible table");
+            corrected.reset();
+            CHECK(incompatible.Refit(bar, skinned, nullptr, matrices) &&
+                  incompatible.LastDigestSource() == Source::Computed, "discarded table stays disabled");
+
+            const auto sample = [&](int key, Source source) {
+                matrices[12] = float(100 + key);
+                skin_vertices_cpu(skeleton, skeleton.skin.data(), kPositions, kVertexCount,
+                                  matrices.data(), skinned.data(), nullptr);
+                const auto posed = offline.Refit(bar, skinned, nullptr, matrices);
+                CHECK(posed && offline.LastDigestSource() == source &&
+                      posed->geometry_digest == graphics::rhi::card_surface_identity::Hash(
+                          skinned.data(), skinned.size()*sizeof(f32), bind->geometry_digest),
+                      "uncooked pose and FIFO retain exact geometry identity");
+            };
+            for (int key = 0; key < 128; ++key) sample(key, Source::Computed);
+            sample(0, Source::Recent);
+            sample(128, Source::Computed);
+            sample(0, Source::Computed);
+            evaluate_skinning_matrices(skeleton, clips.front(), 0, matrices.data());
+            skin_vertices_cpu(skeleton, skeleton.skin.data(), kPositions, kVertexCount,
+                              matrices.data(), skinned.data(), nullptr);
+            CHECK(offline.Refit(bar, skinned, nullptr, matrices, true) &&
+                  offline.LastDigestSource() == Source::Offline, "FIFO eviction preserves offline entries");
+            CHECK(offline.Refit(bar, skinned) && offline.LastDigestSource() == Source::Computed,
+                  "arbitrary position streams bypass both caches");
+        }
 		for (double t : { 0.0, 0.5, 1.0, 1.5, 2.0 })
 		{
 			evaluate_skinning_matrices(skeleton, clips[0], (f32)t, matrices.data());

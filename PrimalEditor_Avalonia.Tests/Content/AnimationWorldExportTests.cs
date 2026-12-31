@@ -30,8 +30,10 @@ public sealed class AnimationWorldExportTests
         return Path.Combine(dir!.FullName, "Testing", "CharacterAnimation", "fixtures");
     }
 
-    [Fact]
-    public void WorldExport_EmitsAnimationRowAndStagesAssets()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WorldExport_EmitsAnimationRowAndStagesAssets(bool withBake)
     {
         var fixtures = RepoFixturesDir();
         using var temp = new TemporaryProject();
@@ -43,6 +45,8 @@ public sealed class AnimationWorldExportTests
         {
             File.Copy(Path.Combine(fixtures, "bar" + ext), Path.Combine(content, "bar" + ext));
         }
+
+        if (withBake) File.WriteAllBytes(Path.Combine(content, "bar.skel.poses"), [1, 3, 5]);
 
         var project = new Project
         {
@@ -89,6 +93,9 @@ public sealed class AnimationWorldExportTests
         Assert.Equal(5, parts.Length);  // animation|"<skel>"|space|"<clips>"|tail
         Assert.EndsWith(".skel", parts[1]);
         Assert.EndsWith(".anims", parts[3]);
+        var baked = Path.Combine(Path.GetDirectoryName(runPath)!, parts[1] + ".poses");
+        Assert.Equal(withBake, File.Exists(baked));
+        if (withBake) Assert.Equal(new byte[] { 1, 3, 5 }, File.ReadAllBytes(baked));
         var tail = parts[4].Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
         Assert.Equal(new[] { "0", "1", "1" }, tail);  // clipIndex speed loop
 

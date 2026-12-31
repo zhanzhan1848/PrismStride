@@ -189,7 +189,7 @@ def main():
     segments = ordered_shadow(shadow)
     for name, source in (('GPUDrivenDrawWorldOpaque.frag', opaque_fragment(normal_view, False)),
                          ('GPUDrivenDrawWorldSurfaceOpaque.frag', opaque_fragment(surface_view, True)),
-                         ('GPUCullingPipeline', player_culling(culling, 64)),
+                         ('GPUCullingPipeline64', player_culling(culling, 64)),
                          ('GPUCullingPipeline256', player_culling(culling, 256)),
                          ('ShadowDepthMasked', masked_shadow(shadow)),
                          ('ShadowDepthOrdered63', segments),

@@ -294,6 +294,11 @@ bool GPUCullingPipeline::CreateCullingStages(bool wide) {
     // Keep a single revision across stages, including during a shader reload.
     // A retry starts with a fresh read.
     utl::vector<u8> code;
+    // Integration tests can deploy the generic module into the same directory.
+    // Prefer the Player's rear-plane test even on devices limited to 64 lanes.
+    // Old deployments without either specialization retain the generic path.
+    if (!wide && stable_compaction_ && platform == rhi::RHIPlatform::Vulkan)
+        code = LoadShaderBytecode("GPUCullingPipeline64", stages[0].entry, platform, true);
     for (u32 i = 0; i < std::size(stages); ++i) {
         if (!exact && (i == 2 || i == 3)) continue;
         const bool optional = !wide && !exact && i == 5; // checked before any HZB dispatch

@@ -19,14 +19,15 @@ void check(bool ok, const char* reason) {
 
 struct Device final : MockRHIDeviceForStreaming {
     enum class Failure { None, Shader, Pipeline } fail{};
-    bool wide{}, scan{}, attemptedWide{};
+    bool wide{}, scan{}, attemptedWide{}, player64{};
     u32 shaders{}, pipelines{}, group{};
     rhi::RHIPlatform GetPlatform() const override { return rhi::RHIPlatform::Vulkan; }
     rhi::ShaderHandle CreateShader(const void* data, size_t size, rhi::ShaderStage, const char* name) override {
         const std::string_view source(static_cast<const char*>(data), size);
-        check(source == "wide" || source == "base", "unexpected shader source");
-        if (wide && source == "base") check(!shaders && !pipelines, "mixed stages during retry");
+        check(source == "wide" || source == "base" || source == "player64", "unexpected shader source");
+        if (wide && source != "wide") check(!shaders && !pipelines, "mixed stages during retry");
         wide = source == "wide";
+        player64 = source == "player64";
         attemptedWide |= wide;
         scan = std::string_view(name) == "stage6_compact_stable";
         if (scan && wide && fail == Failure::Shader) return rhi::handles::INVALID_SHADER;
@@ -44,7 +45,7 @@ struct Device final : MockRHIDeviceForStreaming {
 };
 
 void exercise(u32 maxX, u32 invocations, bool attempted, u32 activated,
-              Device::Failure failure = Device::Failure::None) {
+              Device::Failure failure = Device::Failure::None, bool expectPlayer64 = false) {
     Device d;
     d.deviceInfo_.maxComputeWorkGroupSizeX = maxX;
     d.deviceInfo_.maxComputeWorkGroupInvocations = invocations;
@@ -54,6 +55,7 @@ void exercise(u32 maxX, u32 invocations, bool attempted, u32 activated,
     nanite::GPUCullingPipeline pipeline;
     check(pipeline.Initialize(&d, config), "culling initialization");
     check(attempted == d.attemptedWide && d.group == activated, "unexpected compaction variant");
+    check(d.player64 == expectPlayer64, "incorrect 64-lane module selection");
     check(d.shaders == 6 && d.pipelines == 6, "missing or duplicate stages");
     pipeline.Shutdown();
     check(!d.shaders && !d.pipelines && !d.doubleDestroy && d.bufferStorage_.empty(), "leaked stage handles");
@@ -86,13 +88,15 @@ int main() {
     std::ofstream(base, std::ios::binary) << "base";
     std::ofstream(wide, std::ios::binary) << "stale";
     exercise(256, 256, false, 64); // missing optional shader must not resolve outside deployment
+    std::ofstream(deploy / path("GPUCullingPipeline64"), std::ios::binary) << "player64";
+    exercise(256, 256, false, 64, Device::Failure::None, true);
     std::ofstream(deploy / wide, std::ios::binary) << "wide";
-    exercise(0, 0, false, 64);
-    exercise(128, 256, false, 64);
-    exercise(256, 128, false, 64);
+    exercise(0, 0, false, 64, Device::Failure::None, true);
+    exercise(128, 256, false, 64, Device::Failure::None, true);
+    exercise(256, 128, false, 64, Device::Failure::None, true);
     exercise(256, 256, true, 256);
-    exercise(512, 512, true, 64, Device::Failure::Shader);
-    exercise(512, 512, true, 64, Device::Failure::Pipeline);
+    exercise(512, 512, true, 64, Device::Failure::Shader, true);
+    exercise(512, 512, true, 64, Device::Failure::Pipeline, true);
     check(!primaltest::SetEnv("PRIMAL_P1_STABLE_COMPACTION", "0"), "select atomic compaction");
     exercise(512, 512, false, 0);
 }

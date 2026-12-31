@@ -263,6 +263,8 @@ private:
     };
     friend struct BatchRecordingProbe;
     std::array<std::vector<BatchResources>, 3> batches_;
+    struct StaticDagState;
+    std::unique_ptr<StaticDagState> dag_;
     struct StaticOcclusionState;
     std::unique_ptr<StaticOcclusionState> static_occlusion_;
     struct PreparedBatches {
@@ -430,11 +432,11 @@ private:
                                const RenderSceneSnapshot& snapshot,
                                u32 frame_index);
 
-    bool Stage4_ClusterExpansion(rhi::RHICommandBuffer* cmd_buffer, rhi::DescriptorSetHandle set, u32 workItems, bool staticDepth = false);
+    bool Stage4_ClusterExpansion(rhi::RHICommandBuffer* cmd_buffer, rhi::DescriptorSetHandle set, u32 workItems, bool staticDepth = false, bool useDag = false);
 
     bool Stage5_OcclusionCulling(rhi::RHICommandBuffer* cmd_buffer, const Dispatch& dispatch);
 
-    bool Stage6_Compaction(rhi::RHICommandBuffer* cmd_buffer, const Dispatch& dispatch);
+    bool Stage6_Compaction(rhi::RHICommandBuffer* cmd_buffer, const Dispatch& dispatch, bool useDag = false);
 
     bool Stage7_BuildIndirectCommands(rhi::RHICommandBuffer* cmd_buffer, const Dispatch& dispatch);
 

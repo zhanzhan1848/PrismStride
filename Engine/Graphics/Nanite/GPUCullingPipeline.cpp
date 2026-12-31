@@ -25,6 +25,22 @@
 
 namespace prism::graphics::nanite {
 
+struct GPUCullingPipeline::StaticDagState {
+    enum Index { Walk, Expand, Compact, Count };
+    std::array<rhi::ShaderHandle, Count> shaders;
+    std::array<rhi::PipelineHandle, Count> pipelines;
+    SunCasterLayout layout;
+    bool prepared{};
+    StaticDagState() {
+        shaders.fill(rhi::handles::INVALID_SHADER);
+        pipelines.fill(rhi::handles::INVALID_PIPELINE);
+    }
+    void Release(rhi::RHIDeviceBase& device) {
+        for (auto p : pipelines) if (p!=rhi::handles::INVALID_PIPELINE) device.DestroyPipeline(p);
+        for (auto s : shaders) if (s!=rhi::handles::INVALID_SHADER) device.DestroyShader(s);
+    }
+};
+
 struct GPUCullingPipeline::StaticOcclusionState {
     StaticOccluderSelection selection;
     StaticOccluderDepth depth;
@@ -171,6 +187,29 @@ bool GPUCullingPipeline::Initialize(rhi::RHIDeviceBase* device, const CullingCon
         }
         if (!static_occlusion_)
             PRIMAL_LOG_STREAM(Warn, "Render") << "[StaticHZB] unavailable, retaining original cluster expansion";
+    }
+    const auto* directory = std::getenv("PRIMAL_NANITE_DAG_DIR");
+    if (directory && *directory && stable_compaction_ && device_->GetPlatform() == rhi::RHIPlatform::Vulkan) {
+        constexpr const char* names[] = {"stage4_dag_bvh4","stage4_cluster_expansion","stage6_compact_stable"};
+        const auto bytes = LoadShaderBytecode(compaction_group_size_ == 256 ? "GPUCullingPipelineDag256" :
+                                             "GPUCullingPipelineDag64", names[0], device_->GetPlatform(), true);
+        auto state = std::make_unique<StaticDagState>();
+        for (u32 i=0; i<StaticDagState::Count && !bytes.empty(); ++i) {
+            const auto s = device_->CreateShader(bytes.data(), bytes.size(), rhi::ShaderStage::Compute, names[i]);
+            if (s == rhi::handles::INVALID_SHADER) break;
+            state->shaders[i] = s;
+            rhi::ComputePipelineDesc d{};
+            d.layout = culling_pipeline_layout_;
+            d.computeShader = s;
+            d.threadGroupSize = {i == StaticDagState::Compact ? compaction_group_size_ : 64u, 1, 1};
+            state->pipelines[i] = device_->CreateComputePipeline(d);
+            if (state->pipelines[i] == rhi::handles::INVALID_PIPELINE) break;
+        }
+        if (state->pipelines.back() != rhi::handles::INVALID_PIPELINE) dag_ = std::move(state);
+        else {
+            state->Release(*device_);
+            PRIMAL_LOG_STREAM(Warn, "Render") << "[StaticDag] optional traversal unavailable, using original geometry";
+        }
     }
     if (!CreateBuffers()) {
         PRIMAL_LOG_STREAM(Error, "Render") << "Failed to create buffers" << std::endl;
@@ -633,6 +672,10 @@ void GPUCullingPipeline::Shutdown() {
         device_->DestroyBuffer(placeholder_meshlet_buffer_);
         placeholder_meshlet_buffer_ = rhi::handles::INVALID_RESOURCE;
     }
+    if (dag_) {
+        dag_->Release(*device_);
+        dag_.reset();
+    }
     if (static_occlusion_) {
         static_occlusion_->depth.Shutdown();
         device_->DestroyPipeline(static_occlusion_->pipeline);
@@ -822,6 +865,7 @@ bool GPUCullingPipeline::ReduceStaticOccluders(rhi::RHICommandBuffer* cmd, u32 s
 GPUCullingPipeline::BatchPreparation GPUCullingPipeline::PrepareBatches(
         const RenderSceneSnapshot& snapshot, u32 slot, std::span<const WorldLightRecord> lights) {
     prepared_ = {};
+    if (dag_) dag_->prepared = false;
     if (static_occlusion_) {
         static_occlusion_->prepared = static_occlusion_->published = false;
         static_occlusion_->recording = nullptr;
@@ -848,10 +892,19 @@ GPUCullingPipeline::BatchPreparation GPUCullingPipeline::PrepareBatches(
     const auto& source = snapshot.GetInstanceData();
     const std::span<const InstanceData> instances{source.data(), source.size()};
 
-    const bool staticCandidates = static_occlusion_ && config_.enable_occlusion_culling &&
-        !force_pass_all_debug_ && !config_.enable_debug_output && !config_.debug_visualization &&
+    const bool opaque = (dag_ || static_occlusion_) && !force_pass_all_debug_ && !config_.enable_debug_output && !config_.debug_visualization &&
         !splitByPage && gpuDrawPipeline_->SupportsOrdered63() && gpuDrawPipeline_->HasOpaqueWorldCoverage() &&
-        gpuDrawPipeline_->CanCullBatchSides(snapshot) &&
+        gpuDrawPipeline_->CanCullBatchSides(snapshot);
+    const auto& dag = gpuDrawPipeline_->MainDag();
+    const bool useDag = dag_ && opaque && dag.tasks && !snapshot.HasPendingGeometry() && snapshot.GetDepthIdentity()[0];
+    if (useDag) {
+        dag_->layout.UpdateFromSnapshot(snapshot, [lights](u32 entity) {
+            return std::any_of(lights.begin(), lights.end(), [entity](const auto& light) {
+                return light.identity[0] == entity;
+            });
+        });
+    }
+    const bool staticCandidates = opaque && static_occlusion_ && config_.enable_occlusion_culling &&
         static_occlusion_->selection.Update(snapshot, gpuDrawPipeline_->GetMeshletRevision(), meshlets,
                                             gpuDrawPipeline_->GetVoxelizationMeshlets(snapshot), lights);
     auto& retained = batches_[slot];
@@ -881,9 +934,14 @@ GPUCullingPipeline::BatchPreparation GPUCullingPipeline::PrepareBatches(
             {localInstances, count}, {localMap, batch.cluster_count});
         // Only the local culling copy carries this flag. The global draw
         // map, emitter identity and CPU snapshot remain unchanged.
-        if (packed && staticCandidates) {
-            for (u32 i = 0; i < count; ++i)
-                localInstances[i].padding = static_occlusion_->selection.Eligible(batch.segments[i].source_instance);
+        if (packed && (staticCandidates || useDag)) {
+            for (u32 i = 0; i < count; ++i) {
+                const auto owner = batch.segments[i].source_instance;
+                const bool covered = useDag && owner < dag.eligible.size() && dag.eligible[owner] &&
+                    owner < dag_->layout.moving.size() && !dag_->layout.moving[owner];
+                localInstances[i].padding = covered ? 2u :
+                    u32(staticCandidates && static_occlusion_->selection.Eligible(owner));
+            }
         }
         device_->UnmapBuffer(storage.map);
         device_->UnmapBuffer(storage.instances);
@@ -903,6 +961,7 @@ GPUCullingPipeline::BatchPreparation GPUCullingPipeline::PrepareBatches(
     // Retained capacity can exceed this frame's demand after a scene change.
     prepared_ = {snapshot.GetDepthIdentity(), slot, index};
     if (static_occlusion_) static_occlusion_->prepared = staticCandidates;
+    if (dag_) dag_->prepared = useDag;
     if (materialOnly)
         cache = {prepared_, gpuDrawPipeline_->GetMeshletRevision(), gpuDrawPipeline_->MaterialRevision()};
     return BatchPreparation::Ready;
@@ -958,6 +1017,20 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
     const bool ordered = allowOrderedSegments && !force_pass_all_debug_ &&
         !config_.enable_debug_output && !config_.debug_visualization && gpuDrawPipeline_->SupportsOrdered63();
     constants.packed_batch = ordered ? 2u : 1u;
+    const auto& dag = gpuDrawPipeline_->MainDag();
+    const bool useDag = ordered && dag_ && dag_->prepared && dag.tasks &&
+        gpuDrawPipeline_->CanCullBatchSides(snapshot) && gpuDrawPipeline_->HasOpaqueWorldCoverage();
+    if (useDag) {
+        const auto& size = gpuDrawPipeline_->GetVisibilityConfig();
+        constants.total_meshlet_count = dag.meshlets;
+        constants.static_hzb_size[0] = size.width;
+        constants.static_hzb_size[1] = size.height;
+        // Legacy history tests refer to the flat list and cannot filter a DAG cut.
+        constants.enable_occlusion_culling = 0;
+        if (const char* stats = std::getenv("PRIMAL_NANITE_RASTER_STATS"); stats && *stats == '1')
+            PRIMAL_LOG_STREAM(Info, "Render") << "[DagWalk] slot=" << slot << " tasks=" << dag.tasks
+                << " batches=" << prepared.count << " max=" << constants.static_hzb_levels;
+    }
     if (!force_pass_all_debug_ && gpuDrawPipeline_->CanCullBatchSides(snapshot)) {
         // Cover both the unjittered view and the actual raster shift, with
         // a small NDC margin for projection roundoff at the viewport edge.
@@ -984,7 +1057,7 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
             return false;
         };
         if (!WriteBuffer(frame.culling_constants_buffer, &constants, sizeof(constants))) return cancel("constants");
-        WriteCullingDescriptors(slot, frame, storage.set, storage.instances, snapshot.GetClusterRefBuffer(),
+        WriteCullingDescriptors(slot, frame, storage.set, storage.instances, useDag ? dag.hierarchy : snapshot.GetClusterRefBuffer(),
                                 gpuDrawPipeline_->GetGlobalMeshletBuffer(), storage.map, staticDepth);
         // The next reset overwrites visibility rows and both counters, including
         // the count read by Stage 7. Inputs and constants are host-written.
@@ -994,9 +1067,9 @@ bool GPUCullingPipeline::ExecuteBatched(rhi::RHICommandBuffer* cmd, const Render
                            rhi::AccessFlag::UniformRead | rhi::AccessFlag::ShaderRead | rhi::AccessFlag::ShaderWrite);
         const Dispatch dispatch{storage.set, constants.instance_count, constants.cluster_count};
         if (!Stage0_ResetBuffers(cmd, dispatch) || !Stage1_FrustumCulling(cmd, dispatch) ||
-            !Stage4_ClusterExpansion(cmd, dispatch.set, dispatch.clusters, useStatic) ||
+            !Stage4_ClusterExpansion(cmd, dispatch.set, dispatch.clusters, useStatic, useDag) ||
             (constants.enable_occlusion_culling && !Stage5_OcclusionCulling(cmd, dispatch)) ||
-            !Stage6_Compaction(cmd, dispatch) || !Stage7_BuildIndirectCommands(cmd, dispatch)) return cancel("dispatch");
+            !Stage6_Compaction(cmd, dispatch, useDag) || !Stage7_BuildIndirectCommands(cmd, dispatch)) return cancel("dispatch");
         if (lumencompare::enabled && lumencompare::Selected("Culling.Order")) {
             const auto suffix = "-" + std::to_string(index);
             lumencompare::BufferSlice(device_, cmd, "Culling.Order", "draw" + suffix,
@@ -2093,14 +2166,27 @@ bool GPUCullingPipeline::Stage3_LODSelection(rhi::RHICommandBuffer* cmdBuffer,
 }
 
 bool GPUCullingPipeline::Stage4_ClusterExpansion(rhi::RHICommandBuffer* cmdBuffer,
-                                               rhi::DescriptorSetHandle set, u32 workItems, bool staticDepth) {
+                                               rhi::DescriptorSetHandle set, u32 workItems, bool staticDepth, bool useDag) {
     if (cluster_expansion_pipeline_ == rhi::handles::INVALID_PIPELINE) {
         return false;
     }
 
     if (workItems == 0) return true;
 
-    cmdBuffer->BindComputePipeline(staticDepth ? static_occlusion_->pipeline : cluster_expansion_pipeline_);
+    if (useDag) {
+        // Stage 0 cleared all visibility slots. Each threaded subtree writes
+        // a disjoint subset of them, Stage 4 refines only those survivors.
+        cmdBuffer->MemoryBarrier(rhi::PipelineStage::ComputeShader, rhi::PipelineStage::ComputeShader,
+            rhi::AccessFlag::ShaderWrite, rhi::AccessFlag::ShaderRead | rhi::AccessFlag::ShaderWrite);
+        cmdBuffer->BindComputePipeline(dag_->pipelines[StaticDagState::Walk]);
+        cmdBuffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute, culling_pipeline_layout_, 0, 1, &set, 0, nullptr);
+        // Eight lanes cooperate on one stackless subtree (StaticDag.wgsl).
+        cmdBuffer->Dispatch((gpuDrawPipeline_->MainDag().tasks + 7u) / 8u, 1, 1);
+        cmdBuffer->MemoryBarrier(rhi::PipelineStage::ComputeShader, rhi::PipelineStage::ComputeShader,
+            rhi::AccessFlag::ShaderWrite, rhi::AccessFlag::ShaderRead | rhi::AccessFlag::ShaderWrite);
+    }
+    cmdBuffer->BindComputePipeline(useDag ? dag_->pipelines[StaticDagState::Expand] :
+                                    staticDepth ? static_occlusion_->pipeline : cluster_expansion_pipeline_);
 
     if (set != rhi::handles::INVALID_DESCRIPTOR_SET) {
         cmdBuffer->BindDescriptorSets(rhi::PipelineBindPoint::Compute,
@@ -2153,7 +2239,7 @@ bool GPUCullingPipeline::Stage5_OcclusionCulling(rhi::RHICommandBuffer* cmdBuffe
     return true;
 }
 
-bool GPUCullingPipeline::Stage6_Compaction(rhi::RHICommandBuffer* cmdBuffer, const Dispatch& dispatch) {
+bool GPUCullingPipeline::Stage6_Compaction(rhi::RHICommandBuffer* cmdBuffer, const Dispatch& dispatch, bool useDag) {
     if (compaction_pipeline_ == rhi::handles::INVALID_PIPELINE) {
         return false;
     }
@@ -2161,7 +2247,7 @@ bool GPUCullingPipeline::Stage6_Compaction(rhi::RHICommandBuffer* cmdBuffer, con
     const u32 clusterCount = dispatch.clusters;
     if (clusterCount == 0) return true;
 
-    cmdBuffer->BindComputePipeline(compaction_pipeline_);
+    cmdBuffer->BindComputePipeline(useDag ? dag_->pipelines[StaticDagState::Compact] : compaction_pipeline_);
 
     rhi::DescriptorSetHandle current_descriptor_set = dispatch.set;
     if (current_descriptor_set != rhi::handles::INVALID_DESCRIPTOR_SET) {

@@ -41,6 +41,8 @@ struct SCProbeContribRange {
 // stay well-conditioned; 12 top-weight cards per probe keeps it stable.
 constexpr u32 SC_MAX_CONTRIBS_PER_PROBE = 12;
 
+static_assert(sizeof(SCProbeCardContrib) == 40 && sizeof(SCProbeContribRange) == 8);
+
 struct SCDDGIInputs {
     lumen::LumenDDGIPass* ddgi_pass = nullptr;
     lumen::SurfaceCachePass* surface_cache_pass = nullptr;
@@ -52,6 +54,7 @@ struct SCDDGIInputs {
     // would bind slots that were never written this frame.
     u32 frame_index = 0;
     u32 current_buffer_index = 0;  // descriptor-set rotation only
+    bool synchronous_frame = false; // owned Render waits for the final submission
     rendergraph::RGResourceHandle sc_lighting_rg;        // SC lighting atlas dependency
     rendergraph::RGResourceHandle ddgi_irradiance;       // ordering guard: DDGI writes first
     rendergraph::RGResourceHandle ddgi_irradiance_hist;  // (this pass read+modifies both)
@@ -64,6 +67,8 @@ public:
                     rhi::ShaderHandle probe_irradiance_shader,
                     u32 render_width, u32 render_height);
     void Shutdown();
+    // Only after draining the previous grid's submissions.
+    void ReleaseProjectionBuffers();
     bool IsInitialized() const {
         return card_radiance_pipeline_ != rhi::handles::INVALID_PIPELINE &&
                probe_irradiance_pipeline_ != rhi::handles::INVALID_PIPELINE;
@@ -79,7 +84,7 @@ private:
     // T2.1: lazily create the card→probe projection buffers and build the
     // CPU-side contribution lists (once per scene — cards and the DDGI grid
     // are static between pass rebuilds).
-    bool EnsureResources(lumen::LumenDDGIPass* ddgi, lumen::SurfaceCachePass* sc);
+    bool EnsureResources(lumen::LumenDDGIPass* ddgi, lumen::SurfaceCachePass* sc, bool fixedSlots);
     struct ProjectionBounds;
     bool BuildCardProbeAssignment(lumen::LumenDDGIPass* ddgi, lumen::SurfaceCachePass* sc,
                                   const std::vector<u8>& changedBlocks, const ProjectionBounds& changes);
@@ -119,6 +124,11 @@ private:
     std::vector<lumen::SurfaceCacheCard> assignment_cards_;
     u32 assignment_epoch_ = 0;
     math::v3 assignment_origin_{};
+    // The two contribution buffers are single, not descriptor-slot rotated.
+    // A published row survives until an overlapping card or the grid changes.
+    bool fixed_slots_ = false;
+    struct RowCounts { u8 count, visible; };
+    std::vector<RowCounts> published_rows_;
 
     // Only retain rays actually tested for a moving layout. A recorded blocker
     // proves occlusion, while an unobstructed ray must check every changed block.

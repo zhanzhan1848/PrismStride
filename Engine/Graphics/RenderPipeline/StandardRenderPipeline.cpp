@@ -4714,8 +4714,8 @@ void StandardRenderPipeline::ShutdownLumenPasses() {
     // Layout epochs are local to a SurfaceCachePass. Preserve the monotonic
     // upload revisions, but require new roots when the pass is replaced.
     static_light_cells_.roots.clear();
-    // A rebuilt grid can share its origin and the previous card allocation epoch.
-    if (sc_ddgi_module_) sc_ddgi_module_->InvalidateAssignment();
+    // A drained rebuild can change grid or card capacity at the same origin.
+    if (sc_ddgi_module_) sc_ddgi_module_->ReleaseProjectionBuffers();
     if (fluid_render_pass_) { fluid_render_pass_->Shutdown(); fluid_render_pass_.reset(); }
     if (froxel_fog_pass_) { froxel_fog_pass_->Shutdown(); froxel_fog_pass_.reset(); }
     if (volume_renderer_) { volume_renderer_->Shutdown(); volume_renderer_.reset(); }
@@ -7274,6 +7274,7 @@ bool StandardRenderPipeline::BuildRenderGraph(ResourceHandle backBuffer, u32 cbI
         scDDGIIn.surface_cache_pass = surface_cache_pass_.get();
         scDDGIIn.frame_index = static_cast<u32>(frameCount_);
         scDDGIIn.current_buffer_index = cbIdx;
+        scDDGIIn.synchronous_frame = true; // Render owns and waits for this command
         scDDGIIn.sc_lighting_rg = scLightingRG;
         scDDGIIn.ddgi_irradiance = ddgiOut.ddgi_irradiance;
         scDDGIIn.ddgi_irradiance_hist = ddgiOut.ddgi_irradiance_hist;

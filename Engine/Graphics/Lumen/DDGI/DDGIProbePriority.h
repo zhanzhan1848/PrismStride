@@ -82,12 +82,17 @@ inline float DDGIPriorityScore(float distScore, float varianceScore,
     return distScore + varianceScore * 0.5f + ageScore * 0.3f;
 }
 
+enum class DDGIProbeOrder { Priority, KeepInputIfFull };
+
 /// Deterministic top-N selection (in place). Returns the number of valid
-/// leading entries, which is `min(count, priorities.size())`.
+/// leading entries, which is `min(count, priorities.size())`. A consumer that
+/// needs only membership can keep the grid's input order for a complete update.
 inline std::uint32_t DDGISelectTopProbes(
-    std::vector<DDGIProbePriority>& priorities, std::uint32_t count) {
+    std::vector<DDGIProbePriority>& priorities, std::uint32_t count,
+    DDGIProbeOrder order = DDGIProbeOrder::Priority) {
     if (count > priorities.size()) count = static_cast<std::uint32_t>(priorities.size());
     if (count == 0) return 0;
+    if (order == DDGIProbeOrder::KeepInputIfFull && count == priorities.size()) return count;
     // Probe index breaks all score ties, so partitioning preserves the selected set.
     auto middle = priorities.begin() + count;
     if (middle != priorities.end())

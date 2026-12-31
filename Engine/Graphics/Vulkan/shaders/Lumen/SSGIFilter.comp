@@ -83,7 +83,7 @@ void main() {
 
     vec2 invRes = 1.0 / vec2(width, height);
     ivec2 inputDims = textureSize(ssgi_input, 0);
-    // The common dispatch covers 8x8 blocks. Only whole groups may
+    // The legacy 8x8 dispatch overcovers X. Only whole groups may
     // return before the barrier, including at odd output widths.
     ivec2 base = ivec2(gl_WorkGroupID.xy) * groupSize;
     if (base.x >= outDims.x) return;

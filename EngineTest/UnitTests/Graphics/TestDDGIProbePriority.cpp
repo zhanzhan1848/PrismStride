@@ -26,6 +26,7 @@
 #include <vector>
 
 using prism::graphics::lumen::DDGIProbePriority;
+using prism::graphics::lumen::DDGIProbeOrder;
 using prism::graphics::lumen::DDGIProbePriorityBefore;
 using prism::graphics::lumen::DDGIVarianceScore;
 using prism::graphics::lumen::DDGIPriorityScore;
@@ -188,6 +189,27 @@ int main() {
         check(h1 == h2 && h1 != 1469598103934665603ull, "digest is stable and non-trivial");
         h2 = DDGIFnv1aU32(h2, 99u);
         check(h1 != h2, "digest separates different lists");
+    }
+
+    // A full budget keeps probe IDs in grid order. A reduced budget must
+    // immediately resume the original deterministic ranking, including ties.
+    {
+        constexpr auto grid = DDGIProbeOrder::KeepInputIfFull;
+        const auto probes = MakePriorities({0.1f, 0.4f, 0.8f, 0.4f});
+        for (const auto budget : {4u, 8u}) {
+            auto v = probes;
+            const auto n = DDGISelectTopProbes(v, budget, grid);
+            check(n == 4 && SelectedIndices(v, n) == SelectedIndices(probes, 4),
+                  "full or excess budget preserves grid order");
+        }
+        for (const auto budget : {0u, 1u, 2u, 3u}) {
+            auto v = probes;
+            auto ranked = probes;
+            const auto n = DDGISelectTopProbes(v, budget, grid);
+            DDGISelectTopProbes(ranked, budget);
+            check(n == budget && SelectedIndices(v, n) == SelectedIndices(ranked, budget),
+                  "sparse or suppressed updates preserve priority selection");
+        }
     }
 
     std::printf("UnitDDGIProbePriority: %d/%d checks passed\n", tests - fail, tests);

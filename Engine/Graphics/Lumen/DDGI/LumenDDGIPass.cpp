@@ -3898,10 +3898,19 @@ LumenDDGIOutput LumenDDGIPass::AddPass(
 
                 if(cpuHistory)cpuHistory->scores_valid=true;
                 segment("ddgi.priority");
-                // Partial sort: top-N only, deterministic total order.
-                // Priority sorting must not reinstate updates before the world is ready.
-                updateCount = DDGISelectTopProbes(priorities, earlyHistory ? updateCount :
-                    std::min(max_probes_per_frame_, probeCountTotal));
+                // Vulkan trace and finalize share the same update slots. History
+                // and radiance are addressed by absolute probe ID, so a full
+                // grid can stay in ID order. Preserve ranked diagnostic captures.
+                static const bool allowGridOrder = [] {
+                    const char* value = std::getenv("PRIMAL_DDGI_FULL_NO_SORT");
+                    return (!value || std::strcmp(value, "1") == 0) &&
+                        !std::getenv("PRIMAL_F350_GI_BINDINGS") && !std::getenv("DDGI_DUMP");
+                }();
+                const auto order = allowGridOrder && device_->GetPlatform() == RHIPlatform::Vulkan
+                    ? DDGIProbeOrder::KeepInputIfFull : DDGIProbeOrder::Priority;
+                // Early history can suppress updates while the world warms up.
+                const u32 budget = earlyHistory ? updateCount : max_probes_per_frame_;
+                updateCount = DDGISelectTopProbes(priorities, budget, order);
 
                 segment("ddgi.priority_sort");
                 // Write update list buffer

@@ -161,7 +161,22 @@ bool SCDDGIIntegrationModule::Initialize(RHIDeviceBase* device,
     return true;
 }
 
-void SCDDGIIntegrationModule::Shutdown() {}
+void SCDDGIIntegrationModule::ReleaseProjectionBuffers() {
+    InvalidateAssignment();
+    visibility_.clear();
+    published_rows_.clear();
+    // These allocations depend on the grid or card capacity, which can
+    // change on a quality rebuild even when the new origin is identical.
+    for (auto* handle : {&probe_contrib_range_buf_, &flat_contrib_buf_, &card_radiance_buf_,
+                         &confidence_standin_, &card_radiance_staging_, &ddgi_irr_staging_}) {
+        if (*handle != handles::INVALID_RESOURCE) device_->DestroyBuffer(*handle);
+        *handle = handles::INVALID_RESOURCE;
+    }
+}
+
+void SCDDGIIntegrationModule::Shutdown() {
+    ReleaseProjectionBuffers();
+}
 
 // ============================================================================
 // Resources — card_radiance uses 16B/card stride: Metal's device float3* array
@@ -196,9 +211,13 @@ struct SCDDGIIntegrationModule::ProjectionBounds {
 
 static float ProjectionDistance(float spacing) { return std::max(spacing * 6.0f, 24.0f); }
 
-bool SCDDGIIntegrationModule::EnsureResources(lumen::LumenDDGIPass* ddgi, lumen::SurfaceCachePass* sc) {
+bool SCDDGIIntegrationModule::EnsureResources(lumen::LumenDDGIPass* ddgi, lumen::SurfaceCachePass* sc, bool fixedSlots) {
     if (!ddgi || !sc || !ddgi->IsInitialized() || !sc->IsInitialized()) return false;
 
+    if (fixedSlots != fixed_slots_) {
+        InvalidateAssignment();
+        fixed_slots_ = fixedSlots;
+    }
     const auto& generator = sc->GetCardGenerator();
     const auto& cards = generator.GetCards();
     const auto& origin = ddgi->GetVolumeData().ProbeOrigin;
@@ -356,7 +375,12 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
     // the per-probe read budget unchanged.
     const float maxDist = ProjectionDistance(probeSpacing);
 
-    std::vector<SCProbeContribRange> ranges(total_probes_);
+    // Map once on the render thread. Jobs own disjoint 12-entry spans.
+    // The compact fallback still uses ordered per-batch staging.
+    const bool fixedSlots = fixed_slots_;
+    std::vector<SCProbeContribRange> ranges(fixedSlots ? 0 : total_probes_);
+    SCProbeContribRange* rowRanges = ranges.data();
+    SCProbeCardContrib* rowEntries = nullptr;
     u32 contributionCount = 0;
 
     struct Candidate {
@@ -390,6 +414,7 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
 
     struct Batch {
         std::vector<SCProbeCardContrib> entries;
+        u32 written{};
         u32 visible{}, backfill{}, reused{}, retested{}, full{}, retained{};
     };
 
@@ -399,9 +424,22 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
     constexpr float SH_C2_1 = 0.315392f;
     constexpr float SH_C2_2 = 0.546274f;
 
+    // A nonempty change mask proves that the previous upload completed
+    // with this origin and layout. A newly enabled ray cache needs seeding.
+    const bool keepRows = fixedSlots && !changedBlocks.empty() && (!track || reuse);
+    if (fixedSlots) {
+        published_rows_.resize(total_probes_);
+        rowRanges = static_cast<SCProbeContribRange*>(device_->MapBuffer(probe_contrib_range_buf_));
+        if (!rowRanges) return false;
+        rowEntries = static_cast<SCProbeCardContrib*>(device_->MapBuffer(flat_contrib_buf_));
+        if (!rowEntries) {
+            device_->UnmapBuffer(probe_contrib_range_buf_);
+            return false;
+        }
+    }
     auto assign = [&](u32 probeIdx, std::vector<Candidate>& candidates, Batch& batch) {
-        auto& range = ranges[probeIdx];
-        range.start = static_cast<u32>(batch.entries.size());
+        SCProbeContribRange range{fixedSlots ? probeIdx * SC_MAX_CONTRIBS_PER_PROBE :
+                                static_cast<u32>(batch.entries.size()), 0};
         const u32 ix = probeIdx % ddgiParams.probe_count_x;
         const u32 iy = (probeIdx / ddgiParams.probe_count_x) % ddgiParams.probe_count_y;
         const u32 iz = probeIdx / (ddgiParams.probe_count_x * ddgiParams.probe_count_y);
@@ -417,11 +455,18 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
         auto* trace = track ? &visibility_[probeIdx] : nullptr;
         // Every eligible target and its entire visibility segment lie inside
         // this cube. Check both old and new rectangles, including removed cards.
-        if (reuse && changes.Outside(low, high)) {
-            range.count = trace->entryCount;
-            batch.entries.insert(batch.entries.end(), trace->entries, trace->entries + range.count);
-            batch.visible += trace->visible;
-            batch.backfill += range.count - trace->visible;
+        if ((fixedSlots ? keepRows : reuse) && changes.Outside(low, high)) {
+            if (fixedSlots) {
+                const auto row = published_rows_[probeIdx];
+                batch.visible += row.visible;
+                batch.backfill += row.count - row.visible;
+            } else {
+                range.count = trace->entryCount;
+                batch.entries.insert(batch.entries.end(), trace->entries, trace->entries + range.count);
+                rowRanges[probeIdx] = range;
+                batch.visible += trace->visible;
+                batch.backfill += range.count - trace->visible;
+            }
             ++batch.retained;
             return;
         }
@@ -684,6 +729,7 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
         // overlap into false black occlusion.
         // Keep the first blocked candidates in weight order. Backfill never
         // needs more than a probe budget and must not repeat the blocker scan.
+        SCProbeCardContrib selected[SC_MAX_CONTRIBS_PER_PROBE];
         const Candidate* blocked[SC_MAX_CONTRIBS_PER_PROBE];
         u32 blockedCount = 0;
         for (const Candidate& candidate : candidates) {
@@ -692,28 +738,38 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
                 if (blockedCount < SC_MAX_CONTRIBS_PER_PROBE) blocked[blockedCount++] = &candidate;
                 continue;
             }
-            batch.entries.push_back(candidate.contribution);
-            ++range.count;
+            selected[range.count++] = candidate.contribution;
             ++batch.visible;
         }
-        if (trace) trace->visible = range.count;
+        const u32 visible = range.count;
         constexpr float kOccludedBackfillWeight = 0.15f;
         for (u32 i = 0; i < blockedCount && range.count < SC_MAX_CONTRIBS_PER_PROBE; ++i) {
             SCProbeCardContrib attenuated = blocked[i]->contribution;
             for (float& shWeight : attenuated.sh_weights)
                 shWeight *= kOccludedBackfillWeight;
-            batch.entries.push_back(attenuated);
-            ++range.count;
+            selected[range.count++] = attenuated;
             ++batch.backfill;
         }
-        if (trace) {
-            trace->entryCount = range.count;
-            std::copy_n(batch.entries.begin() + range.start, range.count, trace->entries);
+        if (fixedSlots) {
+            // Only the active prefix is read. A shrinking or empty row must
+            // publish its new count, without shifting any subsequent probe.
+            rowRanges[probeIdx] = range;
+            std::copy_n(selected, range.count, rowEntries + range.start);
+            published_rows_[probeIdx] = {static_cast<u8>(range.count), static_cast<u8>(visible)};
+            batch.written += range.count;
+        } else {
+            batch.entries.insert(batch.entries.end(), selected, selected + range.count);
+            rowRanges[probeIdx] = range;
+            if (trace) {
+                trace->visible = visible;
+                trace->entryCount = range.count;
+                std::copy_n(selected, range.count, trace->entries);
+            }
         }
     };
 
-    // Jobs only touch their own probes. Publish the compact list in probe
-    // order after every batch has finished, regardless of worker scheduling.
+    // Wait for every writer before flushing mapped memory or publishing
+    // the fallback's batch prefixes, regardless of scheduling order.
     constexpr u32 probesPerBatch = 64;
     const u32 count = (total_probes_ + probesPerBatch - 1) / probesPerBatch;
     std::vector<Batch> batches(count);
@@ -721,27 +777,40 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
         std::vector<Candidate> candidates;
         candidates.reserve(kCandidateLimit);
         const u32 stop = std::min(total_probes_, (index + 1) * probesPerBatch);
-        batches[index].entries.reserve((stop - index * probesPerBatch) * SC_MAX_CONTRIBS_PER_PROBE);
+        if (!fixedSlots)
+            batches[index].entries.reserve((stop - index * probesPerBatch) * SC_MAX_CONTRIBS_PER_PROBE);
         for (u32 p = index * probesPerBatch; p < stop; ++p)
             assign(p, candidates, batches[index]);
     };
+    bool success = true;
     using jobsystem::JobSystem;
     if (count > 1 && JobSystem::IsRunning() && JobSystem::GetWorkerCount()) {
         const auto jobs = JobSystem::ParallelFor(count, build);
         JobSystem::Wait(jobs);
-        if (!jobs.IsValid() || jobs.HasFailed()) return false;
+        success = jobs.IsValid() && !jobs.HasFailed();
     } else {
         for (u32 i = 0; i < count; ++i) build(i);
     }
+    if (fixedSlots) {
+        device_->UnmapBuffer(flat_contrib_buf_);
+        device_->UnmapBuffer(probe_contrib_range_buf_);
+    }
+    if (!success) return false; // assignment_cards_ stays empty, forcing a full rebuild
+    u32 written = 0;
     u64 visibleContributionCount = 0;
     u64 occludedBackfillCount = 0;
     u64 reused = 0, retested = 0, full = 0, retained = 0;
     for (u32 i = 0; i < count; ++i) {
         const auto& batch = batches[i];
-        const u32 stop = std::min(total_probes_, (i + 1) * probesPerBatch);
-        for (u32 p = i * probesPerBatch; p < stop; ++p)
-            ranges[p].start += contributionCount;
-        contributionCount += static_cast<u32>(batch.entries.size());
+        if (fixedSlots) {
+            written += batch.written;
+            contributionCount += batch.visible + batch.backfill;
+        } else {
+            const u32 stop = std::min(total_probes_, (i + 1) * probesPerBatch);
+            for (u32 p = i * probesPerBatch; p < stop; ++p)
+                ranges[p].start += contributionCount;
+            contributionCount += static_cast<u32>(batch.entries.size());
+        }
         visibleContributionCount += batch.visible;
         occludedBackfillCount += batch.backfill;
         reused += batch.reused;
@@ -750,13 +819,13 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
         retained += batch.retained;
     }
 
-    {
+    if (!fixedSlots) {
         auto* mapped = static_cast<SCProbeContribRange*>(device_->MapBuffer(probe_contrib_range_buf_));
         if (!mapped) return false;
         memcpy(mapped, ranges.data(), ranges.size() * sizeof(SCProbeContribRange));
         device_->UnmapBuffer(probe_contrib_range_buf_);
     }
-    if (contributionCount) {
+    if (!fixedSlots && contributionCount) {
         auto* mapped = static_cast<SCProbeCardContrib*>(device_->MapBuffer(flat_contrib_buf_));
         if (!mapped) return false;
         // The batch prefix offsets already describe the final GPU order.
@@ -786,7 +855,9 @@ bool SCDDGIIntegrationModule::BuildCardProbeAssignment(lumen::LumenDDGIPass* ddg
               << total_probes_ << " probes, " << contributionCount << " contributions (visible="
               << visibleContributionCount << ", occluded-backfill=" << occludedBackfillCount
               << ", attenuation=0.15) reused=" << reused << " retested=" << retested
-              << " full=" << full << " retained_probes=" << retained << std::endl;
+              << " full=" << full << " retained_probes=" << retained
+              << " stride=" << (fixedSlots ? SC_MAX_CONTRIBS_PER_PROBE : 0)
+              << " written=" << (fixedSlots ? written : contributionCount) << std::endl;
     return true;
 }
 
@@ -852,10 +923,20 @@ void SCDDGIIntegrationModule::AddPass(rendergraph::RenderGraph& graph, const SCD
                 InvalidateAssignment();
                 return;
             }
-            if (!EnsureResources(ddgi, sc)) {
+            static const bool incremental = [] {
+                const char* value = std::getenv("PRIMAL_SC_DDGI_INCREMENTAL");
+                return !value || std::strcmp(value, "1") == 0;
+            }();
+            const bool fixedSlots = incremental && inputs.synchronous_frame &&
+                                    device_->GetPlatform() == RHIPlatform::Vulkan;
+            if (!EnsureResources(ddgi, sc, fixedSlots)) {
                 context.Fail();
                 return;
             }
+
+            if (fixedSlots)
+                cmd->MemoryBarrier(PipelineStage::Host, PipelineStage::ComputeShader,
+                                   AccessFlag::HostWrite, AccessFlag::ShaderRead | AccessFlag::UniformRead);
 
             // SC_DUMP_CARDS=1 — deferred print of the previous dump's copy.
             if (dump_pending_frame_ != 0xFFFFFFFFu &&
@@ -1143,6 +1224,7 @@ void SCDDGIIntegrationModule::AddPass(rendergraph::RenderGraph& graph, const SCD
                      << ",\"write_slot\":" << frameIdx << ",\"history_slot\":" << histIdx
                      << ",\"card_count\":" << cardCount << ",\"allocation_epoch\":" << sc->GetCardGenerator().GetAllocationEpoch()
                      << ",\"assignment_card_count\":" << assignment_cards_.size()
+                     << ",\"contribution_stride\":" << (fixedSlots ? SC_MAX_CONTRIBS_PER_PROBE : 0)
                      << ",\"blocks_per_card\":" << SC_CARD_BLOCK_COUNT
                      << ",\"radiance_block_count\":" << cardCount * SC_CARD_BLOCK_COUNT
                      << ",\"probe_count\":" << ddgi->GetVolumeData().ProbeCountTotal

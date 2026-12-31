@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <cstdlib>
 #include <cstring>
 #include <set>
 #include <vector>
@@ -26,6 +27,21 @@ using namespace rhi;
 using namespace rendergraph;
 
 namespace {
+
+// Only the Vulkan spatial filter uses a 16x8 tile. D3D12 shares the
+// descriptor layout, but its filter and the Metal filter still use 8x8.
+constexpr u32 FilterGroupWidth(RHIPlatform platform) {
+    return platform == RHIPlatform::Vulkan ? 16u : 8u;
+}
+
+u32 FilterGroupsX(RHIPlatform platform, u32 width) {
+    static const bool nativeGrid = [] {
+        const char* value = std::getenv("PRIMAL_SSGI_FILTER_GRID");
+        return !value || std::strcmp(value, "1") == 0;
+    }();
+    const u32 groupWidth = nativeGrid ? FilterGroupWidth(platform) : 8u;
+    return (width + groupWidth - 1) / groupWidth;
+}
 
 TextureDesc SSGITextureDesc(u32 width, u32 height) {
     TextureDesc desc{};
@@ -250,7 +266,8 @@ bool LumenSSGIPass::Initialize(RHIDeviceBase* device, u32 render_width, u32 rend
     }
 
     PRIMAL_LOG_STREAM(Info, "Render") << "[LumenSSGI] Initialized (" << render_width << "x" << render_height
-              << ", half-res: " << half_w << "x" << half_h << ")" << std::endl;
+              << ", half-res: " << half_w << "x" << half_h << ") filter_groups_x="
+              << FilterGroupsX(device_->GetPlatform(), render_width) << std::endl;
     return true;
 }
 
@@ -457,7 +474,7 @@ void LumenSSGIPass::CreatePipelines() {
         ComputePipelineDesc pipeDesc{};
         pipeDesc.computeShader = filterShader;
         pipeDesc.layout = filter_layout_;
-        pipeDesc.threadGroupSize = {8, 8, 1};
+        pipeDesc.threadGroupSize = {FilterGroupWidth(device_->GetPlatform()), 8, 1};
         filter_pipeline_ = device_->CreateComputePipeline(pipeDesc);
     }
     {
@@ -947,8 +964,8 @@ LumenSSGIOutput LumenSSGIPass::AddPass(
                 const DescriptorSetHandle sets[] = { filter_ds_[frameIdx] };
                 cmd->BindDescriptorSets(PipelineBindPoint::Compute, filter_layout_, 0, 1, sets, 0, nullptr);
 
-                u32 gx = (render_width_ + TG - 1) / TG;
-                u32 gy = (render_height_ + TG - 1) / TG;
+                const u32 gx = FilterGroupsX(device_->GetPlatform(), render_width_);
+                const u32 gy = (render_height_ + TG - 1) / TG;
                 cmd->Dispatch(gx, gy, 1);
             }
 

@@ -163,6 +163,18 @@ kernel void skinVerticesKernel(
 			return bytes < 16 ? 16 : bytes;	// 与 Metal 测试模板的 CreateBuffer 下限一致
 		}
 
+		ResourceHandle create_counts(RHIDeviceBase& device)
+		{
+			BufferDesc countsDesc{};
+			countsDesc.size = 16;
+			countsDesc.type = BufferType::Constant;
+			countsDesc.usage = GPUMemoryUsage::Dynamic;
+			countsDesc.memoryUsage = GPUMemoryUsage::Dynamic;
+			countsDesc.bindFlags = static_cast<u32>(BufferUsageFlags::Uniform);
+			countsDesc.name = "SkinningCountsCB";
+			return device.CreateBuffer(countsDesc);
+		}
+
 		void destroy_cache(RHIDeviceBase* device, SkinPipelineCache& cache)
 		{
 			cache.timing.Shutdown(*device);
@@ -251,14 +263,7 @@ kernel void skinVerticesKernel(
 			}
 
 			// 计数 UBO（vertex/joint count；每 dispatch 前 UpdateBufferData 重传）
-			BufferDesc countsDesc{};
-			countsDesc.size = 16;
-			countsDesc.type = BufferType::Constant;
-			countsDesc.usage = GPUMemoryUsage::Dynamic;
-			countsDesc.memoryUsage = GPUMemoryUsage::Dynamic;
-			countsDesc.bindFlags = static_cast<u32>(BufferUsageFlags::Uniform);
-			countsDesc.name = "SkinningCountsCB";
-			cache.countsCB = device->CreateBuffer(countsDesc);
+			cache.countsCB = create_counts(*device);
 			if (cache.countsCB == handles::INVALID_RESOURCE)
 			{
 				PRIMAL_LOG_STREAM(Error, "Engine") << "[SkinningPass] CreateBuffer(SkinningCountsCB) failed" << std::endl;
@@ -272,39 +277,18 @@ kernel void skinVerticesKernel(
 			return &caches[device];
 		}
 
-		// The merged mesh loop owns the dispatch. Only expose the callback to
-		// this synchronous call chain, never to another device or render thread.
-		struct MergedPreparation;
-		thread_local MergedPreparation* pendingPreparation = nullptr;
-		struct MergedPreparation
-		{
-			RHIDeviceBase* device;
-			const std::function<bool()>& prepare;
-			bool prepared = false;
-			bool ok = true;
-			void Run() {
-				if (!prepared && ok) {
-					prepared = true;
-					ok = prepare();
-				}
-			}
-			MergedPreparation* previous = pendingPreparation;
-			~MergedPreparation() { pendingPreparation = previous; }
-		};
 	} // anonymous namespace
 
-	bool overlap_merged_skinning(RHIDeviceBase* device, const std::function<void()>& update,
-		const std::function<bool()>& prepare)
+	void release_skinning_bindings(RHIDeviceBase& device, SkinningBindings& bindings)
 	{
-		MergedPreparation scope{device, prepare};
-		pendingPreparation = &scope;
-		update();
-		scope.Run();
-		return scope.ok;
+		if (bindings.set != handles::INVALID_DESCRIPTOR_SET) device.DestroyDescriptorSet(bindings.set);
+		if (bindings.counts != handles::INVALID_RESOURCE) device.DestroyBuffer(bindings.counts);
+		if (bindings.pose != handles::INVALID_RESOURCE) device.DestroyBuffer(bindings.pose);
+		bindings = {};
 	}
 
 	static bool dispatch_skinning_impl(RHIDeviceBase* device, const SkinningDispatchInputs& inputs,
-		MergedPreparation* work)
+		RHICommandBuffer* frame, SkinningBindings* bindings)
 	{
 		if (!device || !device->IsValid())
 		{
@@ -339,16 +323,22 @@ kernel void skinVerticesKernel(
 		static_assert(sizeof(CountsGPU) == 16);
 		const CountsGPU counts{ inputs.vertex_count, inputs.joint_count, inputs.packed_vertices ? 1u : 0u,
 			inputs.first_merged_vertex };
-		if (!device->UpdateBufferData(cache->countsCB, &counts, sizeof(counts), 0))
+		if (bindings && bindings->counts == handles::INVALID_RESOURCE)
+			bindings->counts = create_counts(*device);
+		const auto countsBuffer = bindings ? bindings->counts : cache->countsCB;
+		if (countsBuffer == handles::INVALID_RESOURCE ||
+			!device->UpdateBufferData(countsBuffer, &counts, sizeof(counts), 0))
 		{
 			PRIMAL_LOG_STREAM(Error, "Engine") << "[SkinningPass] UpdateBufferData(counts) failed" << std::endl;
 			return false;
 		}
 
-		// 描述符集（每次 dispatch 新建——S1 单次/低频路径；批量帧内使用时
-		// 再引入按输入组合缓存）
-		const DescriptorSetDesc setDesc{ cache->setLayout };
-		DescriptorSetHandle set{ device->CreateDescriptorSet(setDesc) };
+		// Rebind the current bank only after the owner has proven slot completion.
+		DescriptorSetHandle set = bindings ? bindings->set : handles::INVALID_DESCRIPTOR_SET;
+		if (set == handles::INVALID_DESCRIPTOR_SET) {
+			set = device->CreateDescriptorSet(DescriptorSetDesc{cache->setLayout});
+			if (bindings) bindings->set = set;
+		}
 		if (set == handles::INVALID_DESCRIPTOR_SET)
 		{
 			PRIMAL_LOG_STREAM(Error, "Engine") << "[SkinningPass] CreateDescriptorSet failed" << std::endl;
@@ -364,7 +354,7 @@ kernel void skinVerticesKernel(
 			{ inputs.matrices,      0, min_buffer_range((u64)inputs.joint_count * 16 * sizeof(f32)) },
 			{ inputs.out_positions, 0, merged ? min_buffer_range(mergedEnd * 12) : vertexBytes },
 			{ inputs.out_normals,   0, merged ? min_buffer_range(mergedEnd * 24) : (inputs.packed_vertices ? 16 : vertexBytes) },
-			{ cache->countsCB,      0, 16 },
+			{ countsBuffer,         0, 16 },
 		};
 		WriteDescriptorSet writes[6];
 		for (u32 i{ 0 }; i < 6; ++i)
@@ -374,6 +364,38 @@ kernel void skinVerticesKernel(
 				nullptr, &bufferInfos[i] };
 		}
 		device->UpdateDescriptorSets(6, writes);
+
+		const auto record = [&](RHICommandBuffer* c) {
+			ResourceBarrier outputs[2]{};
+			outputs[0].resource = inputs.out_positions;
+			outputs[1].resource = inputs.out_normals;
+			for (auto& output : outputs) {
+				output.resourceType = ResourceType::Buffer;
+				output.afterState = ResourceState::UnorderedAccess;
+			}
+			if (!frame) c->InsertBarrier(outputs, 2);
+			c->MemoryBarrier(PipelineStage::VertexShader | PipelineStage::FragmentShader |
+				PipelineStage::ComputeShader | PipelineStage::Transfer | PipelineStage::Host,
+				PipelineStage::ComputeShader, AccessFlag::ShaderRead | AccessFlag::ShaderWrite |
+				AccessFlag::TransferRead | AccessFlag::TransferWrite | AccessFlag::HostWrite,
+				AccessFlag::ShaderRead | AccessFlag::ShaderWrite);
+			c->BindComputePipeline(cache->pipeline);
+			c->BindDescriptorSets(PipelineBindPoint::Compute, cache->pipelineLayout, 0, 1, &set, 0, nullptr);
+			const u32 groupsX{ (inputs.vertex_count + skinning_thread_group_size - 1) / skinning_thread_group_size };
+			c->Dispatch(groupsX, 1, 1);
+			c->MemoryBarrier(PipelineStage::ComputeShader,
+				PipelineStage::VertexInput | PipelineStage::VertexShader | PipelineStage::FragmentShader | PipelineStage::ComputeShader | PipelineStage::Transfer,
+				AccessFlag::ShaderWrite, AccessFlag::VertexAttributeRead | AccessFlag::ShaderRead | AccessFlag::TransferRead);
+			for (auto& output : outputs) {
+				output.beforeState = ResourceState::UnorderedAccess;
+				output.afterState = ResourceState::General;
+			}
+			if (!frame) c->InsertBarrier(outputs, 2);
+		};
+		if (frame) {
+			record(frame);
+			return true;
+		}
 
 		// 同步提交（S1 语义；命令缓冲获取方式同 Metal compute 测试模板）
 		const CommandBufferHandle cmd{ device->CreateCommandBuffer(CommandQueueType::Graphics) };
@@ -390,29 +412,9 @@ kernel void skinVerticesKernel(
 		if (ok) ok = c->Reset() && (timed ? cache->timing.BeginCommand(*device, *c) : c->Begin());
 		if (ok)
 		{
-			ResourceBarrier outputs[2]{};
-			outputs[0].resource = inputs.out_positions;
-			outputs[1].resource = inputs.out_normals;
-			for (auto& output : outputs) {
-				output.resourceType = ResourceType::Buffer;
-				output.afterState = ResourceState::UnorderedAccess;
-			}
-			c->InsertBarrier(outputs, 2);
-			c->BindComputePipeline(cache->pipeline);
-			c->BindDescriptorSets(PipelineBindPoint::Compute, cache->pipelineLayout, 0, 1, &set, 0, nullptr);
-			const u32 groupsX{ (inputs.vertex_count + skinning_thread_group_size - 1) / skinning_thread_group_size };
-			c->Dispatch(groupsX, 1, 1);
-			c->MemoryBarrier(PipelineStage::ComputeShader,
-				PipelineStage::VertexInput | PipelineStage::VertexShader | PipelineStage::ComputeShader | PipelineStage::Transfer,
-				AccessFlag::ShaderWrite, AccessFlag::VertexAttributeRead | AccessFlag::ShaderRead | AccessFlag::TransferRead);
-			for (auto& output : outputs) {
-				output.beforeState = ResourceState::UnorderedAccess;
-				output.afterState = ResourceState::General;
-			}
-			c->InsertBarrier(outputs, 2);
+			record(c);
 			ok = c->End() && c->Submit(0);
 			if (ok) {
-				if (work) work->Run();
 				cpu_stall_audit::Scope wait("skin.wait_completion");
 				ok = c->WaitForCompletion();
 			}
@@ -429,15 +431,15 @@ kernel void skinVerticesKernel(
 		return ok;
 	}
 
+	bool record_skinning(RHIDeviceBase* device, RHICommandBuffer& cmd,
+		const SkinningDispatchInputs& inputs, SkinningBindings& bindings)
+	{
+		return dispatch_skinning_impl(device, inputs, &cmd, &bindings);
+	}
+
 	bool dispatch_skinning(RHIDeviceBase* device, const SkinningDispatchInputs& inputs)
 	{
-		auto* work = pendingPreparation;
-		if (inputs.first_merged_vertex == u32_invalid_id || !work || work->device != device)
-			return dispatch_skinning_impl(device, inputs, nullptr);
-		if (!work->ok) return false;
-		const bool ok = dispatch_skinning_impl(device, inputs, work);
-		if (!ok) work->ok = false;
-		return ok;
+		return dispatch_skinning_impl(device, inputs, nullptr, nullptr);
 	}
 
 	void shutdown_skinning_pass(RHIDeviceBase* device)

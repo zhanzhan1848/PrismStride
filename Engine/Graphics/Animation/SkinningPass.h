@@ -1,7 +1,6 @@
 #pragma once
 
 #include "CommonHeaders.h"
-#include <functional>
 #include "Graphics/RHI/Core/RHITypes.h"
 
 // character-animation S1：统一 RHI Compute Skinning Pass（Metal 优先）。
@@ -24,12 +23,12 @@
 //                   一致；每线程只触碰自己的顶点，无跨线程竞争）
 //
 // S1 语义：dispatch_skinning 是同步 dispatch——自建命令缓冲、录制、提交并
-// WaitForCompletion 后返回（离线/编辑器预览/单测路径）。渲染图内的异步录制
-// 接入留给后续阶段（届时以 frame cmd buffer 替换内部创建）。
+// WaitForCompletion 后返回（离线/编辑器预览/单测路径）。帧内路径使用 record_skinning。
 
 namespace prism::graphics::rhi
 {
 	class RHIDeviceBase;
+	class RHICommandBuffer;
 }
 
 namespace prism::graphics::animation
@@ -56,19 +55,24 @@ namespace prism::graphics::animation
 	// 线程组大小（X 维）。Dispatch 组数 = ceil(vertex_count / 此值)。
 	constexpr u32 skinning_thread_group_size{ 64 };
 
+	// One instance per character and completed frame slot. The caller owns
+	// the descriptor and counts until the enclosing submission has retired.
+	struct SkinningBindings {
+		rhi::DescriptorSetHandle set{ rhi::handles::INVALID_DESCRIPTOR_SET };
+		rhi::ResourceHandle counts{ rhi::handles::INVALID_RESOURCE };
+		rhi::ResourceHandle pose{ rhi::handles::INVALID_RESOURCE };
+		u64 poseBytes{};
+	};
+	[[nodiscard]] bool record_skinning(rhi::RHIDeviceBase* device, rhi::RHICommandBuffer& cmd,
+		const SkinningDispatchInputs& inputs, SkinningBindings& bindings);
+	void release_skinning_bindings(rhi::RHIDeviceBase& device, SkinningBindings& bindings);
+
 	// 同步蒙皮 dispatch：创建/缓存 compute pipeline → 绑定 3 个 SSRV +
 	// 计数 UBO + 2 个 UAV → Dispatch(ceil(vertex_count/64),1,1) →
 	// MemoryBarrier(ComputeShader→ComputeShader, ShaderWrite→ShaderRead) →
 	// 提交并等待完成。失败（参数无效/资源创建失败/提交失败）记 stderr 日志
 	// 并返回 false。
 	[[nodiscard]] bool dispatch_skinning(rhi::RHIDeviceBase* device, const SkinningDispatchInputs& inputs);
-
-	// Run CPU-only graph preparation once, between the first merged submit and
-	// its fence wait (or after update if there was no submit). Both callbacks
-	// execute synchronously on the caller's thread. Preparation must not read
-	// the skinned vertices or dispatch more skinning.
-	[[nodiscard]] bool overlap_merged_skinning(rhi::RHIDeviceBase* device, const std::function<void()>& update,
-		const std::function<bool()>& prepare);
 
 	// 释放该设备缓存的 skinning 管线/布局/计数缓冲。device Shutdown 前调用；
 	// 同一设备随后再 dispatch_skinning 会自动重建缓存。

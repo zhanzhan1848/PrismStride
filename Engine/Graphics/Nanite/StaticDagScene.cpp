@@ -1,5 +1,6 @@
 #include "StaticDagScene.h"
 #include "StaticDagFile.h"
+#include "StaticDagPages.h"
 #include "../RenderMesh.h"
 #include "../RHI/Core/RHIDevice.h"
 #include "../../Content/ContentToEngine.h"
@@ -56,10 +57,12 @@ struct Builder {
                      utl::vector<u8>& triangles, utl::vector<ClusterMapEntry>& map) {
         const auto& first = headers[map[start].globalMeshletIndex];
         const u32 posBase = vertices[first.vertex_offset] - mesh.meshlet_vertices[mesh.meshlets[0].vertex_offset];
-        const u32 firstVertex = u32(vertices.size());
-        const u32 firstTriangle = u32(triangles.size());
-        for (auto v : file.vertices) vertices.push_back(posBase+v);
-        for (auto t : file.triangles) triangles.push_back(t);
+        const u32 firstVertex = file.payload.empty() ? u32(vertices.size()) : 0;
+        const u32 firstTriangle = file.payload.empty() ? u32(triangles.size()) : 0;
+        if (file.payload.empty()) {
+            for (auto v : file.vertices) vertices.push_back(posBase+v);
+            for (auto t : file.triangles) triangles.push_back(t);
+        }
         std::vector<u8> assigned(count), pin(file.groups.size());
         for (const auto& c : file.clusters) {
             if (c.refined_group_id != kInvalid) continue;
@@ -214,6 +217,12 @@ void StaticDagScene::Build(rhi::RHIDeviceBase& device,const char* directory,
     Builder data;
     const auto oldHeaders=headers.size(), oldVertices=vertices.size(), oldTriangles=triangles.size(), oldMap=map.size();
     eligible.assign(instances.size(),0);
+    const char* streaming = std::getenv("PRIMAL_DAG_STREAMING");
+    if (streaming && !std::strcmp(streaming, "1")) {
+        const auto* mb = std::getenv("PRIMAL_DAG_STREAM_BUDGET_MB");
+        const long budget = mb ? std::strtol(mb, nullptr, 10) : 20;
+        if (budget > 0 && budget <= 4096) pages = std::make_shared<StaticDagPages>(u64(budget) << 20);
+    }
     u32 loaded=0;
     if (const auto* value=std::getenv("PRIMAL_NANITE_DAG_PIXEL_ERROR")) {
         char* end=nullptr;
@@ -231,7 +240,7 @@ void StaticDagScene::Build(rhi::RHIDeviceBase& device,const char* directory,
         const auto asset=content::acquire_rhi_mesh_asset(content::get_rhi_mesh_id(instance.geometry_id));
         if (!asset || asset->meshlets.size()!=count || asset->meshlet_vertices.empty()) continue;
         File file;
-        if (!file.Load(directory,*asset)) continue;
+        if (!file.Load(directory,*asset,bool(pages))) continue;
         if (map.size()+file.clusters.size() > (1u<<24) ||
             vertices.size()+file.vertices.size()>UINT32_MAX ||
             triangles.size()+file.triangles.size()>UINT32_MAX-6ull) continue;
@@ -245,11 +254,23 @@ void StaticDagScene::Build(rhi::RHIDeviceBase& device,const char* directory,
             if(map[start+j].globalMeshletIndex!=first+j || map[start+j].instanceIndex!=i) consistent=false;
         if (!consistent) continue;
         while (triangles.size()%4) triangles.push_back(0);
+        if (pages) {
+            const u32 base = vertices[headers[first].vertex_offset] - asset->meshlet_vertices[asset->meshlets[0].vertex_offset];
+            pages->Add(file, i, base, u32(headers.size()), instance);
+        }
         data.AddGeometry(file,*asset,i,start,count,headers,vertices,triangles,map);
-        eligible[i]=1;
+        eligible[i]=!pages;
         ++loaded;
     }
-    if (data.tasks.empty()) { eligible.clear(); return; }
+    if (data.tasks.empty()) { eligible.clear(); pages.reset(); return; }
+    if (pages) {
+        pages->firstIndex = u32(vertices.size());
+        pages->firstByte = u32(triangles.size());
+        // PDG1 stores 32-bit vertex indices and byte triangle corners.
+        // Partition one payload budget and keep both GPU offsets aligned.
+        reservedIndices = u32(std::min({pages->bytes / 16 * 3, pages->totalIndices, u64(UINT32_MAX - vertices.size())}));
+        reservedBytes = u32(std::min({pages->bytes / 16 * 4, pages->totalBytes, u64(UINT32_MAX - 3 - triangles.size())})) & ~3u;
+    }
     const auto offset=u32(data.rows.size());
     data.rows[0]={u32(data.tasks.size()),Bits(pixelError),offset,0};
     data.rows.insert(data.rows.end(),data.tasks.begin(),data.tasks.end());
@@ -274,6 +295,163 @@ void StaticDagScene::Build(rhi::RHIDeviceBase& device,const char* directory,
     PRIMAL_LOG_STREAM(Info,"Render") << "[StaticDag] owners=" << loaded << " leaves=" << data.leaves
         << " clusters=" << meshlets-originals << " groups=" << data.groups << " locked=" << data.locked
         << " nodes=" << data.nodes << " tasks=" << tasks << " error_px=" << pixelError;
+}
+
+bool StaticDagScene::Publish(rhi::RHIDeviceBase& device, std::span<const InstanceData> instances,
+                             const math::m4x4& view, rhi::ResourceHandle headers, rhi::ResourceHandle indices,
+                             rhi::ResourceHandle triangles, u64 frame) {
+    using Clock = std::chrono::steady_clock;
+    auto& pool = *pages;
+    // Transient actors (e.g. an expiring light) only change the active
+    // tail. Check the actual owners, never the transient count.
+    for (const auto& page : pool.pages) {
+        if (page.owner >= instances.size() || instances[page.owner].entity_id != page.entity ||
+            instances[page.owner].geometry_id != page.geometry) {
+            std::fill(eligible.begin(),eligible.end(),0);
+            pool.valid=false;
+            pool.active.clear();
+            pool.layout={};
+            return true;
+        }
+    }
+    const auto start = Clock::now();
+    const auto deadline = start + std::chrono::milliseconds(24);
+    std::array<float,6> camera{};
+    float delta=0, rotation=0;
+    for (u32 i=0;i<3;++i) {
+        camera[i]=math::elem(view,3,i);
+        camera[i+3]=math::elem(view,i,2);
+        delta += std::abs(camera[i]-pool.anchor[i]);
+        rotation += std::abs(camera[i+3]-pool.anchor[i+3]);
+    }
+    // Keep a stable cut across sub-pixel jitter and small pose changes.
+    if (pool.valid && delta < 1.f && rotation < .25f) return true;
+    std::vector<std::pair<float,u32>> order;
+    for (u32 i=0;i<pool.pages.size();++i) {
+        const auto& owner=instances[pool.pages[i].owner];
+        const auto& c=owner.bounds_center;
+        const auto axis=[&](u32 j) {
+            return math::elem(view,0,j)*c.x + math::elem(view,1,j)*c.y + math::elem(view,2,j)*c.z + camera[j];
+        };
+        const float z=axis(2);
+        const float score=std::abs(axis(0))+std::abs(axis(1))+std::abs(z)+
+                          4.f*std::max(0.f,z-owner.bounds_radius);
+        order.emplace_back(score,i);
+    }
+    std::sort(order.begin(),order.end());
+    StaticDagPages::Cut request;
+    for (const auto& entry : order) {
+        const auto& p=pool.pages[entry.second];
+        if (p.indices > reservedIndices-request.indexCount || p.bytes > reservedBytes-request.byteCount) continue;
+        request.owners.push_back(entry.second);
+        request.indexCount+=p.indices;
+        request.byteCount+=p.bytes;
+    }
+    std::sort(request.owners.begin(),request.owners.end());
+    if (request.owners==pool.active) {
+        pool.anchor=camera;
+        pool.valid=true;
+        return true;
+    }
+    // Keep at most one read batch in flight. Avoid blocking on
+    // destruction of its future and never publish a superseded camera cut.
+    auto late=[&]() {
+        PRIMAL_LOG_STREAM(Warn,"Render") << "[DagCut] frame=" << frame << " ready=false generation=" << generation;
+        return true;
+    };
+    if (pool.pending.valid()) {
+        if (pool.pending.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return late();
+        (void)pool.pending.get();
+    }
+    DagResidentLayout next;
+    next.pinned={pool.firstIndex,pool.firstByte,0};
+    next.capacity={pool.firstIndex+reservedIndices,pool.firstByte+reservedBytes,0};
+    next.live={pool.firstIndex+request.indexCount,pool.firstByte+request.byteCount,0};
+    next.meshes.resize(pool.pages.size());
+    std::vector<u8> dirty(pool.pages.size());
+    std::vector<StaticDagPages::Page> reads;
+    request.indexCount=request.byteCount=0;
+    for (auto i : request.owners) {
+        const auto& page=pool.pages[i];
+        if (eligible[page.owner]) {
+            next.meshes[i]=pool.layout.meshes[i];
+            continue;
+        }
+        dirty[i]=1;
+        next.meshes[i].count={page.indices,page.bytes,0};
+        request.patches.push_back({i,{request.indexCount,request.byteCount,0}});
+        request.indexCount+=page.indices;
+        request.byteCount+=page.bytes;
+        reads.push_back(page);
+    }
+    const bool compact=!PlaceDagPatches(next,request.patches,dirty);
+    pool.pending=std::async(std::launch::async,StaticDagPages::Read,std::move(reads),std::move(request));
+    if (pool.pending.wait_until(deadline)!=std::future_status::ready) return late();
+    auto cut=pool.pending.get();
+    if (cut.owners.empty()) return late();
+    const auto ready=Clock::now();
+    if (ready>deadline) return late();
+    auto* h=static_cast<rhi::RHIMeshlet*>(device.MapBuffer(headers));
+    auto* v=static_cast<u32*>(device.MapBuffer(indices));
+    auto* t=static_cast<u8*>(device.MapBuffer(triangles));
+    const bool ok=h && v && t;
+    if (ok) {
+        if (compact) {
+            // Compact retained intervals toward the pinned prefix, in their
+            // original order. No second buffer or disk reread is necessary.
+            auto pack=[&](auto* dest, u32 DagRegion::*field) {
+                auto order=cut.owners;
+                std::sort(order.begin(),order.end(),[&](u32 a,u32 b) {
+                    if (dirty[a]!=dirty[b]) return dirty[a]<dirty[b];
+                    return next.meshes[a].offset.*field < next.meshes[b].offset.*field;
+                });
+                u32 cursor=next.pinned.*field;
+                for (auto i : order) {
+                    auto& m=next.meshes[i];
+                    if (!dirty[i] && cursor!=m.offset.*field)
+                        std::memmove(dest+cursor,dest+(m.offset.*field),sizeof(*dest)*(m.count.*field));
+                    m.offset.*field=cursor;
+                    cursor+=m.count.*field;
+                }
+            };
+            pack(v,&DagRegion::index);
+            pack(t,&DagRegion::triangle);
+        }
+        for (const auto& patch : cut.patches) {
+            const auto& m=next.meshes[patch.mesh];
+            std::memcpy(v+m.offset.index,cut.indices.get()+patch.staging.index,4ull*m.count.index);
+            std::memcpy(t+m.offset.triangle,cut.triangles.get()+patch.staging.triangle,m.count.triangle);
+        }
+        std::fill(eligible.begin(),eligible.end(),0);
+        for (auto i : cut.owners) {
+            auto& p=pool.pages[i];
+            const auto& offset=next.meshes[i].offset;
+            if (offset.index!=p.previousIndex || offset.triangle!=p.previousByte) {
+                for (u32 j=p.first;j<p.first+p.count;++j) {
+                    h[j].vertex_offset=h[j].vertex_offset-p.previousIndex+offset.index;
+                    h[j].triangle_offset=h[j].triangle_offset-p.previousByte+offset.triangle;
+                }
+                p.previousIndex=offset.index;
+                p.previousByte=offset.triangle;
+            }
+            eligible[p.owner]=1;
+        }
+        pool.layout=std::move(next);
+        pool.active=std::move(cut.owners);
+        pool.anchor=camera;
+        pool.valid=true;
+        ++generation;
+    }
+    if (h) device.UnmapBuffer(headers);
+    if (v) device.UnmapBuffer(indices);
+    if (t) device.UnmapBuffer(triangles);
+    if (std::getenv("PRIMAL_DAG_STREAM_STATS"))
+        PRIMAL_LOG_STREAM(Info,"Render") << "[DagCut] frame=" << frame << " generation=" << generation
+            << " ready=" << ok << " owners=" << pool.active.size() << " budget=" << pool.bytes
+            << " payload=" << (pool.layout.live.Bytes()-pool.layout.pinned.Bytes())
+            << " read_bytes=" << 4ull*cut.indexCount+cut.byteCount << " repack=" << compact
+            << " wait_ms=" << std::chrono::duration<double,std::milli>(ready-start).count();
+    return ok;
 }
 
 void StaticDagScene::Release(rhi::RHIDeviceBase& device) {

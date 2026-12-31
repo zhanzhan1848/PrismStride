@@ -316,17 +316,18 @@ std::span<const f32> RenderMesh::EvaluateSkinning(id::id_type& skeletonIdOut) {
     return {matrices, size_t(jointCount) * 16};
 }
 
-void RenderMesh::UpdateSkinning(rhi::RHIDeviceBase* device, u32 frameSlot, u32 firstMergedVertex,
+bool RenderMesh::UpdateSkinning(rhi::RHIDeviceBase* device, u32 frameSlot, u32 firstMergedVertex,
                                rhi::ResourceHandle mergedPositions, rhi::ResourceHandle mergedElements,
-                               const SkinPose* sampledPose) {
+                               const SkinPose* sampledPose, rhi::RHICommandBuffer* cmd,
+                               animation::SkinningBindings* bindings) {
     const bool merged = firstMergedVertex != u32_invalid_id;
     if (!merged) skinnedReady_[frameSlot] = false;
     using namespace rhi;
     id::id_type skeletonId = sampledPose ? sampledPose->skeleton : id::invalid_id;
     const auto pose = sampledPose ? std::span<const f32>(sampledPose->matrices) : EvaluateSkinning(skeletonId);
-    if (pose.empty()) return;
+    if (pose.empty()) return false;
     const auto* skeleton = prism::animation::get_skeleton(skeletonId);
-    if (!skeleton) return;
+    if (!skeleton) return false;
     const u32 jointCount = static_cast<u32>(pose.size() / 16);
     const auto* matrices = pose.data();
     const auto matrixBytes = u64(jointCount) * 16 * sizeof(f32);
@@ -348,20 +349,27 @@ void RenderMesh::UpdateSkinning(rhi::RHIDeviceBase* device, u32 frameSlot, u32 f
         }
         const auto bytes = u64(skeleton->skin.size()) * sizeof(prism::animation::skin_vertex);
         skinWeights_ = makeBuffer(bytes, 0, "SkinningWeights");
-        skinMatrices_ = makeBuffer(matrixBytes, 0, "SkinningMatrices");
-        if (skinWeights_ == handles::INVALID_RESOURCE || skinMatrices_ == handles::INVALID_RESOURCE ||
-            !device->UpdateBufferData(skinWeights_, skeleton->skin.data(), bytes)) return;
+        if (skinWeights_ == handles::INVALID_RESOURCE ||
+            !device->UpdateBufferData(skinWeights_, skeleton->skin.data(), bytes)) return false;
         skinSkeleton_ = static_cast<id::id_type>(skeletonId);
     }
-    if (!device->UpdateBufferData(skinMatrices_, matrices, matrixBytes)) return;
+    if (cmd && (!bindings || !merged)) return false;
+    auto& matrixBuffer = cmd ? bindings->pose : skinMatrices_;
+    if (cmd && bindings->poseBytes != matrixBytes) {
+        if (matrixBuffer != handles::INVALID_RESOURCE) device->DestroyBuffer(matrixBuffer);
+        matrixBuffer = handles::INVALID_RESOURCE;
+        bindings->poseBytes = matrixBytes;
+    }
+    if (matrixBuffer == handles::INVALID_RESOURCE)
+        matrixBuffer = makeBuffer(matrixBytes, 0, "SkinningMatrices");
+    if (matrixBuffer == handles::INVALID_RESOURCE || !device->UpdateBufferData(matrixBuffer, matrices, matrixBytes))
+        return false;
 
     if (merged) {
-        if (!animation::dispatch_skinning(device,
-            {vertexBuffer_, skinWeights_, skinMatrices_, mergedPositions, mergedElements, vertexCount_,
-             jointCount, true, firstMergedVertex})) {
-            PRIMAL_LOG_STREAM(Error, "Render") << "Merged skinning failed for mesh entity " << entityId_ << std::endl;
-        }
-        return;
+        const animation::SkinningDispatchInputs inputs{vertexBuffer_, skinWeights_, matrixBuffer,
+            mergedPositions, mergedElements, vertexCount_, jointCount, true, firstMergedVertex};
+        if (cmd) return bindings && animation::record_skinning(device, *cmd, inputs, *bindings);
+        return animation::dispatch_skinning(device, inputs);
     }
 
     const u32 uav = static_cast<u32>(ResourceUsage::UnorderedAccess);
@@ -373,6 +381,7 @@ void RenderMesh::UpdateSkinning(rhi::RHIDeviceBase* device, u32 frameSlot, u32 f
     if (skinScratch_ == handles::INVALID_RESOURCE) skinScratch_ = makeBuffer(16, uav, "SkinningScratch");
     skinnedReady_[frameSlot] = animation::dispatch_skinning(device,
         {vertexBuffer_, skinWeights_, skinMatrices_, output, skinScratch_, vertexCount_, jointCount, true});
+    return skinnedReady_[frameSlot];
 }
 
 void RenderMesh::Draw(rhi::RHICommandBuffer* cmdBuffer, u32 instanceCount, u32 startInstance, u32 bindingSlot,

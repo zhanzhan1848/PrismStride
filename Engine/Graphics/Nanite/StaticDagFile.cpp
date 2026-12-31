@@ -131,7 +131,7 @@ bool ValidateBvh(const StaticDagFile& dag) {
 }
 } // namespace
 
-bool StaticDagFile::Load(const char* directory, const rhi::RHIMeshAsset& mesh) {
+bool StaticDagFile::Load(const char* directory, const rhi::RHIMeshAsset& mesh, bool locatePayload) {
     *this = {};
     if (std::endian::native != std::endian::little || !directory || !*directory ||
         mesh.meshlets.empty() || mesh.meshlets.size() > (1u << 20) || mesh.position_buffer.empty() ||
@@ -169,6 +169,10 @@ bool StaticDagFile::Load(const char* directory, const rhi::RHIMeshAsset& mesh) {
         !read(candidate.clusters, h.clusters) || !read(candidate.vertices, h.indices) ||
         !read(candidate.triangles, h.bytes) || !ValidateCut(candidate, h, mesh) || !ValidateBvh(candidate))
         return false;
+    if (locatePayload) {
+        candidate.payloadOffset = std::streamoff(length) - h.bytes - 4ll * h.indices;
+        candidate.payload = std::filesystem::path(directory) / filename;
+    }
     *this = std::move(candidate);
     return true;
 }

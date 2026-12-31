@@ -2,6 +2,7 @@
 
 #include "../RHI/Core/RHIMeshAsset.h"
 #include <vector>
+#include <filesystem>
 
 namespace prism::graphics::nanite {
 
@@ -37,8 +38,12 @@ struct StaticDagFile {
     std::vector<u32> vertices;
     std::vector<u8> triangles;
 
+    // Keep the validated payload location, not an open file per scene asset.
+    std::filesystem::path payload;
+    std::streamoff payloadOffset{};
+
     // Failure clears all tables. No partial hierarchy is published.
-    bool Load(const char* directory, const rhi::RHIMeshAsset& mesh);
+    bool Load(const char* directory, const rhi::RHIMeshAsset& mesh, bool locatePayload = false);
 };
 
 } // namespace prism::graphics::nanite

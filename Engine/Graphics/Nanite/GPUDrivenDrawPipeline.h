@@ -6,6 +6,7 @@
 #include "../RHI/Core/P2DynamicUbo.h"
 #include "GPUCullingPipeline.h"
 #include "StaticDagScene.h"
+#include "../Animation/SkinningPass.h"
 #include <array>
 #include <memory>
 #include <mutex>
@@ -156,7 +157,8 @@ public:
 
     void UpdateGeometryData(const RenderSceneSnapshot& scene_snapshot);
     void UpdateGeometryData(const RenderSceneSnapshot& scene_snapshot, bool refreshInstances);
-    void UpdateMergedSkinning(const RenderSceneSnapshot& scene_snapshot);
+    bool UpdateMergedSkinning(const RenderSceneSnapshot& scene_snapshot,
+                              rhi::RHICommandBuffer* cmd = nullptr, u32 slot = 0);
     bool HasMergedSkinning() const { return !skinned_vertex_ranges_.empty(); }
     // Pass the prior pose only after draining shared draw buffer readers.
     bool TryUpdateGeometryData(const RenderSceneSnapshot& scene_snapshot, bool refreshInstances = false,
@@ -535,6 +537,10 @@ public:
     rhi::ResourceHandle GetClusterMapBuffer() const { return cluster_map_buffer_; }
     // cluster map 条目数（PassDebugView 的 ClusterID/MeshID 反查扫描上限）。
     u32 GetClusterMapEntryCount() const { return cluster_map_entry_count_; }
+    bool PublishMainDag(const RenderSceneSnapshot& snapshot, const math::m4x4& view, u64 frame) {
+        return !main_dag_.pages || main_dag_.Publish(*device_, snapshot.ActiveInstances(), view,
+            global_meshlet_buffer_, global_meshlet_vertices_buffer_, global_meshlet_triangles_buffer_, frame);
+    }
     const StaticDagScene& MainDag() const { return main_dag_; }
     u64 GetMeshletRevision() const { return meshlet_revision_; }
     std::span<const rhi::RHIMeshlet> GetVoxelizationMeshlets(const RenderSceneSnapshot& snapshot) const {
@@ -733,6 +739,7 @@ private:
     struct SkinnedRange {
         id::id_type entity;
         u32 first_vertex, first_meshlet, meshlets;
+        std::array<animation::SkinningBindings, rhi::MAX_FRAMES_IN_FLIGHT> bindings{};
     };
     std::vector<SkinnedRange> skinned_vertex_ranges_;
     u64 meshlet_revision_{ 0 };

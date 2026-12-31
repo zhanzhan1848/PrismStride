@@ -1729,6 +1729,7 @@ bool StandardRenderPipeline::TryShutdown() {
         return false;
     }
     if (s_instance == this) s_instance = nullptr;
+    skin_command_timing_.Shutdown(*device_);
     main_command_timing_.Shutdown(*device_);
     continuation_timing_.Shutdown(*device_);
     if (deferred_samples_ != handles::INVALID_RESOURCE) {
@@ -5554,6 +5555,10 @@ bool StandardRenderPipeline::UpdatePerFrame(RenderScene& scene, RenderView& view
                 return false;
             }
             using Preparation = nanite::GPUCullingPipeline::BatchPreparation;
+            // The owned path waits for every graphics frame. Publish the
+            // camera cut before packing the per-batch DAG eligibility bits.
+            if (command && !command->cmd && !gpuDraw.PublishMainDag(*scene_snapshot_, candidateView, frameCount_ + 1))
+                return false;
             const auto result = culling_pipeline_->PrepareBatches(*scene_snapshot_, slot, world_light_records_);
             if (result == Preparation::MapFailed) retry_reason_ = RetryReason::BatchMap;
             if (result != Preparation::Ready) return false;
@@ -9838,7 +9843,10 @@ void StandardRenderPipeline::RenderWithCommandBuffer(
     }
 
     recorded_temporal_ = true;
-    if (gpuDraw.IsInitialized() && scene_snapshot_) gpuDraw.UpdateMergedSkinning(*scene_snapshot_);
+    if (gpuDraw.IsInitialized() && scene_snapshot_ && !gpuDraw.UpdateMergedSkinning(*scene_snapshot_)) {
+        RejectNaniteRecording(cbIdx);
+        return;
+    }
 
     // RWCB records the GBuffer immediately, before building the postprocess
     // graph. Select this draw's jitter here, including the first replay frame.
@@ -12012,16 +12020,40 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
         renderGraph_->Compile();
         return true;
     };
-    const auto update = [&] {
-        if (gpuDraw.IsInitialized() && scene_snapshot_) gpuDraw.UpdateMergedSkinning(*scene_snapshot_);
-    };
-    bool built;
-    if (device_->GetPlatform() == RHIPlatform::Vulkan && gpuDraw.HasMergedSkinning()) {
-        built = animation::overlap_merged_skinning(device_, update, prepare);
-    } else {
-        update();
-        built = prepare();
+    // Render owns the whole graphics frame, including the final completion
+    // wait. A borrowed command has no such guarantee and stays synchronous.
+    // Keep a distinct query pair and ticket in whole-frame audit mode only.
+    struct SkinSubmission {
+        RHIDeviceBase& device;
+        CommandBufferHandle handle{handles::INVALID_COMMAND_BUFFER};
+        RHICommandBuffer* cmd{};
+        bool pending{};
+        ~SkinSubmission() {
+            if (handle == handles::INVALID_COMMAND_BUFFER) return;
+            // An early failure may have skipped the final queue fence.
+            if (pending && !cmd->WaitForCompletion()) device.WaitIdle();
+            device.DestroyCommandBuffer(handle);
+        }
+    } skin{*device_};
+    const bool hasSkin = gpuDraw.IsInitialized() && scene_snapshot_ && gpuDraw.HasMergedSkinning();
+    const bool recordSkin = hasSkin && (device_->GetPlatform() == RHIPlatform::Vulkan ||
+                                        device_->GetPlatform() == RHIPlatform::Metal);
+    const bool separate = recordSkin && device_->GetPlatform() == RHIPlatform::Vulkan &&
+                          CommandGpuTiming::WholeFrameRequested();
+    bool built = true;
+    if (separate) {
+        skin.handle = device_->CreateCommandBuffer(CommandQueueType::Graphics);
+        skin.cmd = skin.handle == handles::INVALID_COMMAND_BUFFER ? nullptr : GetCommandBuffer(skin.handle);
+        built = skin.cmd && skin.cmd->Reset() && skin_command_timing_.BeginCommand(*device_, *skin.cmd)
+            && gpuDraw.UpdateMergedSkinning(*scene_snapshot_, skin.cmd, cbIdx);
+        if (built) {
+            skin_command_timing_.End(*skin.cmd);
+            built = skin.pending = skin.cmd->End() && skin.cmd->Submit(0);
+        }
+    } else if (!recordSkin && gpuDraw.IsInitialized() && scene_snapshot_) {
+        built = gpuDraw.UpdateMergedSkinning(*scene_snapshot_);
     }
+    if (built) built = prepare();
     if (!built) {
         DiscardCurrentRecording(cbIdx);
         discardPrefix();
@@ -12035,6 +12067,11 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
             return;
         }
         markRecording();
+    }
+    if (recordSkin && !separate && !gpuDraw.UpdateMergedSkinning(*scene_snapshot_, main.cmd, cbIdx)) {
+        DiscardCurrentRecording(cbIdx);
+        discardPrefix();
+        return;
     }
     RecordWorldLightingInputs(main.cmd);
     renderGraph_->SetTrackedRecordingSlot(cbIdx);
@@ -12147,6 +12184,10 @@ void StandardRenderPipeline::Render(RenderScene& scene, RenderView& view,
         // Includes the existing completion wait and resource retirement.
         cpu_stall_audit::Scope phase("render.finish_submission");
         if (!FinishOffscreenSubmission(cbIdx, signalFence, cmdHandle, submitted)) return;
+    }
+    if (skin.pending) {
+        skin.pending = false;
+        skin_command_timing_.AfterWait(*device_, *skin.cmd, skin.handle, "skin");
     }
     if (split) main_command_timing_.AfterWait(*device_, *main.cmd, main.owned, "nanite");
     finalTiming.AfterWait(*device_, *cmd, cmdHandle, "main");

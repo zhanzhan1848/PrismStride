@@ -899,6 +899,7 @@ private:
 
     rhi::RHIDeviceBase* device_{nullptr};
     std::unique_ptr<rendergraph::RenderGraph> renderGraph_;
+    CommandGpuTiming skin_command_timing_;
     CommandGpuTiming main_command_timing_;
     CommandGpuTiming continuation_timing_;
     // The continuation's fence covers both submissions on the graphics queue.

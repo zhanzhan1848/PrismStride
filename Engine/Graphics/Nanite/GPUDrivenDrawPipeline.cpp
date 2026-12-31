@@ -2261,6 +2261,8 @@ void GPUDrivenDrawPipeline::DestroyGlobalGeometryBuffers() {
     cluster_map_buffer_ = rhi::handles::INVALID_RESOURCE;
     total_meshlet_count_ = 0;
     cluster_map_entry_count_ = 0;
+    for (auto& range : skinned_vertex_ranges_)
+        for (auto& binding : range.bindings) animation::release_skinning_bindings(*device_, binding);
     skinned_vertex_ranges_.clear();
     total_meshlet_vertex_count_ = total_meshlet_triangle_count_ = total_vertex_count_ = 0;
     cpu_meshlet_cache_.clear();
@@ -2363,20 +2365,29 @@ void GPUDrivenDrawPipeline::UpdateGeometryData(const RenderSceneSnapshot& scene_
     UpdateGeometryData(scene_snapshot, false);
 }
 
-void GPUDrivenDrawPipeline::UpdateMergedSkinning(const RenderSceneSnapshot& snapshot) {
+bool GPUDrivenDrawPipeline::UpdateMergedSkinning(const RenderSceneSnapshot& snapshot,
+                                                 rhi::RHICommandBuffer* cmd, u32 slot) {
     const auto& instances = snapshot.GetInstanceData();
-    if (instances.empty()) return;
+    if (instances.empty()) return true;
     if (skinned_vertex_ranges_.empty() && std::none_of(instances.begin(), instances.end(), [](const auto& instance) {
             const auto* mesh = RenderMesh::GetByEntityId(instance.entity_id);
             return mesh && mesh->HasSkinning();
-        })) return;
+        })) return true;
 
-    UpdateGeometryData(snapshot);
-    for (const auto& range : skinned_vertex_ranges_) {
-        if (auto* mesh = RenderMesh::GetByEntityId(range.entity))
-            mesh->UpdateSkinning(device_, 0, range.first_vertex, global_vertex_buffer_, global_element_buffer_,
-                                 snapshot.GetSkinPose(range.entity));
+    if (slot >= rhi::MAX_FRAMES_IN_FLIGHT || !TryUpdateGeometryData(snapshot, false)) return false;
+    for (auto& range : skinned_vertex_ranges_) {
+        auto* mesh = RenderMesh::GetByEntityId(range.entity);
+        if (!mesh || !mesh->UpdateSkinning(device_, slot, range.first_vertex, global_vertex_buffer_,
+                global_element_buffer_, snapshot.GetSkinPose(range.entity), cmd, &range.bindings[slot])) {
+            PRIMAL_LOG_STREAM(Error, "Render") << "Merged skinning failed for mesh entity " << range.entity;
+            return false;
+        }
     }
+    if (std::getenv("PRIMAL_DAG_STREAM_STATS")) {
+        PRIMAL_LOG_STREAM(Info, "Render") << "[DagSkin] generation=" << main_dag_.generation
+            << " ranges=" << skinned_vertex_ranges_.size() << " recorded=" << (cmd != nullptr);
+    }
+    return true;
 }
 
 void GPUDrivenDrawPipeline::UpdateGeometryData(const RenderSceneSnapshot& scene_snapshot, bool refreshInstances) {
@@ -2650,7 +2661,7 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
 
     // Meshlet Vertices (Global Vertex Indices)
     rhi::BufferDesc meshletVerticesDesc{};
-    meshletVerticesDesc.size = totalVertices * sizeof(u32);
+    meshletVerticesDesc.size = (u64(totalVertices) + main_dag_.reservedIndices) * sizeof(u32);
     meshletVerticesDesc.bindFlags = (u32)(rhi::BufferUsageFlags::Storage) | (u32)(rhi::ResourceUsage::UnorderedAccess);
     meshletVerticesDesc.usage = rhi::GPUMemoryUsage::Dynamic; // Changed to Dynamic
     global_meshlet_vertices_buffer_ = device_->CreateBuffer(meshletVerticesDesc);
@@ -2658,7 +2669,7 @@ bool GPUDrivenDrawPipeline::TryUpdateGeometryData(const RenderSceneSnapshot& sce
     // Meshlet Triangles (Local Indices) — byte-packed u8.
     rhi::BufferDesc meshletTrianglesDesc{};
     const u32 triangleBytesPadded = (totalTriangles + 3u) & ~3u;
-    meshletTrianglesDesc.size = triangleBytesPadded;
+    meshletTrianglesDesc.size = u64(triangleBytesPadded) + main_dag_.reservedBytes;
     meshletTrianglesDesc.bindFlags = (u32)(rhi::BufferUsageFlags::Storage) | (u32)(rhi::ResourceUsage::UnorderedAccess);
     meshletTrianglesDesc.usage = rhi::GPUMemoryUsage::Dynamic; // Changed to Dynamic
     global_meshlet_triangles_buffer_ = device_->CreateBuffer(meshletTrianglesDesc);

@@ -395,6 +395,36 @@ namespace
 			check(std::bit_cast<u32>(e[2]) == ((deformed.tangent << 16) | (deformed.tangent >> 16)), "merged tangent order");
 			check(std::equal(e + 3, e + 6, staticElements.data() + i * 6 + 3), "merged UV and padding unchanged");
 		}
+		// Two draws in one submission must retain different destination offsets.
+		// Rebind both descriptors after the fence to simulate a bank rotation.
+		if (test_platform == RHIPlatform::Metal || test_platform == RHIPlatform::Vulkan) {
+			namespace skin = prism::graphics::animation;
+			skin::SkinningBindings bindings[2]{};
+			constexpr u32 size = total + kVertexCount;
+			const std::vector<f32> pos(size * 3, 11.0f), elem(size * 6, 12.0f);
+			for (u32 bank = 0; bank < 2; ++bank) {
+				const auto dst = gpu.buffer(size * 12, GPUMemoryUsage::Dynamic, pos.data(), true);
+				const auto attr = gpu.buffer(size * 24, GPUMemoryUsage::Dynamic, elem.data(), true);
+				const auto cmd = gpu.base->CreateCommandBuffer(CommandQueueType::Graphics);
+				auto* c = GetCommandBuffer(cmd);
+				check(c && c->Reset() && c->Begin(), "begin shared skinning command");
+				for (u32 j = 0; j < 2; ++j) {
+					check(skin::record_skinning(gpu.base, *c,
+						{input, weights, pose, dst, attr, kVertexCount, kJointCount, true, first + j * kVertexCount},
+						bindings[j ^ bank]), "record independent skinning range");
+				}
+				check(c->End() && c->Submit(0) && c->WaitForCompletion(), "submit shared skinning command");
+				gpu.base->DestroyCommandBuffer(cmd);
+				const auto p = gpu.readback(dst, size * 3);
+				const auto e = gpu.readback(attr, size * 6);
+				for (u32 i = 0; i < size; ++i) {
+					const u32 src = i < first + kVertexCount ? i : i - kVertexCount;
+					check(!std::memcmp(&p[i * 3], &mergedPositions[src * 3], 12), "recorded position matches sync");
+					check(!std::memcmp(&e[i * 6], &mergedElements[src * 6], 24), "recorded attributes match sync");
+				}
+			}
+			for (auto& binding : bindings) skin::release_skinning_bindings(*gpu.base, binding);
+		}
 		return TestResult::Passed;
 	}
 
